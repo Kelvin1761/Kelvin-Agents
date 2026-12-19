@@ -246,3 +246,76 @@ def test_shared_selector_uses_latest_snapshot_containing_race():
     assert preview._select_race_snapshot is b._select_race_snapshot
     assert b._select_race_snapshot(pool, 1, t + timedelta(minutes=2)) == (t, ['r1'])
     assert b._select_race_snapshot(pool, 2, t + timedelta(minutes=2)) == (t + timedelta(minutes=1), ['new'])
+
+
+@pytest.mark.parametrize('arm', ['bf_t10', 'bf_place_t10'])
+@pytest.mark.parametrize('reason', ['no_match', 'no_quote', 'unknown_status'])
+def test_bf_diagnostic_source_reason_does_not_change_result(monkeypatch, arm, reason):
+    monkeypatch.setattr(b, 'betfair_files' if arm == 'bf_t10' else 'betfair_place_files',
+                        lambda *a, **k: {'status': reason})
+    meeting = {'day': '2026-12-18', 'log_root': Path('/synthetic')}
+    race = {'rows': [{'horse_name': 'A'}, {'horse_name': 'B'}], 'venue': 'V',
+            'number': 1, 'created': datetime(2026, 12, 18, tzinfo=timezone.utc)}
+    old = b.compute_stage2(arm, meeting, race, None)
+    diagnostic = {}
+    new = b.compute_stage2(arm, meeting, race, None, diagnostic=diagnostic)
+    assert new == old == {'source': {'status': reason}, 'pi': None, 'p': None}
+    assert diagnostic == {'reason': reason}
+
+
+@pytest.mark.parametrize('arm', ['bf_t10', 'bf_place_t10'])
+@pytest.mark.parametrize('late', [False, True])
+def test_bf_diagnostic_time_and_calibration_preserve_result(monkeypatch, arm, late):
+    created = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    source = {'status': 'ok', 'ts': (created.timestamp() + (-1 if late else 1))*1000,
+              'pi': {'A': .5, 'B': .5}, 'k': 2}
+    monkeypatch.setattr(b, 'betfair_files' if arm == 'bf_t10' else 'betfair_place_files',
+                        lambda *a, **k: source.copy())
+    meeting = {'day': '2026-12-18', 'log_root': Path('/synthetic'), 'prior': [],
+               'predictions': [], 'results': [], 'params': {'status': 'insufficient'},
+               '_place_params': {2: {'status': 'insufficient'}}}
+    race = {'rows': [{'horse_name': 'A', 'ability_score': 1}, {'horse_name': 'B', 'ability_score': 2}],
+            'venue': 'V', 'number': 1, 'created': created}
+    old = b.compute_stage2(arm, meeting, race, None)
+    diagnostic = {}
+    assert b.compute_stage2(arm, meeting, race, None, diagnostic=diagnostic) == old
+    assert diagnostic['reason'] == ('scoring_after_quote' if late else 'calibration_unavailable')
+
+
+def test_no_probability_details_are_anonymous_and_leave_existing_counts():
+    counts = b._arm_counts()
+    for reason in ('no_match', 'no_quote', 'unknown_status', 'scoring_after_quote',
+                   'calibration_unavailable', 'unrecognised'):
+        b._skipped(counts, 'bf_t10', 'no_probability', reason)
+    b._skipped(counts, 'bf_t10', 'already_sealed')
+    info = counts['bf_t10']
+    assert info['skipped'] == 7
+    assert info['skip_reasons'] == {'no_probability': 6, 'already_sealed': 1}
+    assert info['no_probability_details'] == {k: 1 for k in
+        ('no_match', 'no_quote', 'unknown_status', 'scoring_after_quote', 'calibration_unavailable', 'unknown')}
+    b._skipped(counts, 'sb_early', 'no_probability', 'no_match')
+    assert 'no_probability_details' not in counts['sb_early']
+
+
+@pytest.mark.parametrize('arm', ['bf_t10', 'bf_place_t10'])
+def test_bf_diagnostic_success_keeps_probability_and_source(monkeypatch, arm):
+    created = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    source = {'status': 'ok', 'ts': (created.timestamp() + 1)*1000,
+              'pi': {'A': .6, 'B': .4}, 'k': 2}
+    monkeypatch.setattr(b, 'betfair_files' if arm == 'bf_t10' else 'betfair_place_files',
+                        lambda *a, **k: source.copy())
+    monkeypatch.setattr(b, 'fundamental_probs', lambda *a: {'A': .55, 'B': .45})
+    monkeypatch.setattr(b, 'coefficients', lambda *a: {'alpha': 1., 'beta': 1.})
+    monkeypatch.setattr(b.model_probability, 'top2_probs', lambda *a: [.55, .45])
+    monkeypatch.setattr(b, 'place_coefficients', lambda *a: {'alpha': 1., 'beta': 1., 'version': 'test'})
+    monkeypatch.setattr(b, 'place_combine', lambda *a: {'A': .55, 'B': .45})
+    meeting = {'day': '2026-12-18', 'log_root': Path('/synthetic'), 'prior': [],
+               'predictions': [], 'results': [], 'params': {'status': 'ok'},
+               '_place_params': {2: {'status': 'ok', 'fit_until': '2026-12-17'}}}
+    race = {'rows': [{'horse_name': 'A', 'ability_score': 1}, {'horse_name': 'B', 'ability_score': 2}],
+            'venue': 'V', 'number': 1, 'created': created}
+    before = b.compute_stage2(arm, meeting, race, None)
+    diagnostic = {}
+    after = b.compute_stage2(arm, meeting, race, None, diagnostic=diagnostic)
+    assert before == after and after['p'] and after['source'] == source
+    assert diagnostic == {}

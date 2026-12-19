@@ -25,14 +25,20 @@ def _au_root() -> Path:
     return Path(os.environ.get("WONGCHOI_AU_DATA_ROOT") or marker.read_text(encoding="utf-8").strip())
 
 
-def odds_index(root: Path | None = None) -> dict[str, Path]:
+def odds_index(root: Path | None = None, meeting: str | None = None) -> dict[str, Path]:
     """→ {場次資料夾名: Odds.json 路徑}（root 同 Archive/ 都搵）。"""
     root = root or _au_root()
     out = {}
     for base in (root, root / "Archive"):
         if not base.is_dir():
             continue
-        for d in base.iterdir():
+        # Compare the directory entry verbatim (case-insensitive APFS can
+        # otherwise resolve an unrelated name). Re-list on every request:
+        # prices arrive and meetings move to Archive while the worker runs.
+        for name in os.listdir(base):
+            if meeting is not None and name != meeting:
+                continue
+            d = base / name
             p = d / "Odds.json"
             if p.is_file():
                 out.setdefault(d.name, p)

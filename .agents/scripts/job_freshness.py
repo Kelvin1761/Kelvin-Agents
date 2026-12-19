@@ -663,6 +663,8 @@ def _au_switch_day():
 
 def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tuple[str, str] | None:
     """Check completed meetings against the latest status for each day."""
+    from au_postrun_health import benter_race_key
+
     days = set()
     switch_day = _au_switch_day()
     for base in (root, root / 'Archive'):
@@ -714,15 +716,37 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
                     or sum(reasons.values()) != skipped):
                 errors.append(f'AU Benter {day} {arm} 候選或跳場紀錄不完整')
                 continue
-            seal_count = sum(isinstance(seal, dict) and seal.get('day') == day and seal.get('arm') == arm for seal in seals)
-            if written and seal_count < written:
-                errors.append(f'AU Benter {day} {arm} 封印不足：{seal_count}/{written}')
-            if reasons.get('already_sealed') and seal_count < reasons['already_sealed']:
-                warnings.append(f'AU Benter {day} {arm} already_sealed 但封印不足')
+            breakdown = ''
+            if 'no_probability_details' in counts:
+                detail = counts['no_probability_details']
+                labels = {'no_match': '來源或名單未能配對', 'no_quote': '無合資格報價',
+                          'unknown_status': '出賽狀態未明', 'scoring_after_quote': '評分遲過報價',
+                          'calibration_unavailable': '未能校準', 'unknown': '原因待查'}
+                if (arm not in ('bf_t10', 'bf_place_t10') or not isinstance(detail, dict) or not detail
+                        or any(k not in labels or type(v) is not int or v <= 0 for k, v in detail.items())
+                        or sum(detail.values()) != reasons.get('no_probability')):
+                    errors.append(f'AU Benter {day} {arm} 原因分類同缺少機率嘅場數不符')
+                else:
+                    breakdown = '（' + '、'.join(f'{labels[k]} {detail[k]}' for k in labels if k in detail) + '）'
+            relevant = [s for s in seals if isinstance(s, dict) and s.get('day') == day and s.get('arm') == arm]
+            prior = reasons.get('already_sealed', 0)
+            try:
+                keys = {benter_race_key(s, day) for s in relevant}
+            except (KeyError, TypeError, ValueError):
+                errors.append(f'AU Benter {day} {arm} 封印缺少有效場地或場次')
+                continue
+            if len(keys) != len(relevant):
+                errors.append(f'AU Benter {day} {arm} 同一場重複封印')
+            if len(keys) != written + prior:
+                # A rerun can append one new prediction as well as retaining earlier ones.
+                # A single seal must never satisfy both counts.
+                bucket = warnings if not written and prior and len(keys) < prior else errors
+                bucket.append(f'AU Benter {day} {arm} 封印場數不符，見 {len(keys)}，已存 {prior} 加新增 {written}')
             if written == 0 and skipped == n and set(reasons) != {'already_sealed'}:
-                warnings.append(f"AU Benter {day} {arm} 全部跳過：{reasons}")
+                other = ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items()) if k != 'already_sealed')
+                warnings.append(f'AU Benter {day} {arm} {n} 場候選，原有封印 {len(keys)} 場，今次無新增，{other}{breakdown}')
             if skipped:
-                summaries.append(f"{day} {arm} " + ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items())))
+                summaries.append(f"{day} {arm} " + ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items())) + breakdown)
     if errors:
         return 'bad', '；'.join(errors + warnings)
     if warnings:

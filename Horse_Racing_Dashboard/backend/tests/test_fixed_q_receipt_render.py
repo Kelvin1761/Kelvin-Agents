@@ -194,3 +194,10 @@ def test_cross_pool_reuse_invalidates_both_displays(sample, pool):
     assert shadow["fixed_q_status"] == {"status": "invalid"}
     assert "bonus" not in out
     assert not any("price" in row for row in out["pools"]["Q"]["rows"])
+
+
+def test_rescheduled_current_race_drops_the_old_archive_as_well_as_prices(sample):
+    attach(sample)
+    out = render(sample, start=sample['start'] + timedelta(minutes=1))
+    assert out.get('notice') == 'changed' and 'bonus' not in out
+    assert 'au_exotic_shadow' not in sample['race']

@@ -8,8 +8,13 @@ _SCORE_PATHS=tuple(f'$.player_{side}_{field}' for side in ('a','b')
     '$.retired','$.walkover','$.incomplete_scoreline')
 
 
+def score_json_sql(result: str) -> str:
+    """Use with a fixed SQL alias only. Invalid JSON remains a dispute, never score evidence."""
+    return f"CASE WHEN json_valid({result}.score_json) THEN {result}.score_json ELSE '{{}}' END"
+
+
 def _dispute_having(result: str, match: str) -> str:
-    score=f"CASE WHEN json_valid({result}.score_json) THEN {result}.score_json ELSE '{{}}' END"
+    score = score_json_sql(result)
     return (
         f'COUNT(DISTINCT {result}.winner_player_id)>1'
         f' OR SUM(CASE WHEN {result}.winner_player_id IS NULL OR {result}.winner_player_id'

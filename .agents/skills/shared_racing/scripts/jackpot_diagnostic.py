@@ -115,17 +115,50 @@ def consecutive(accepted, final, length):
     return legs
 
 
+def line_costs(lines, pool):
+    """Comparable fixed-unit costs, excluding payouts and other Flexi levels."""
+    if type(lines) is not int or lines < 1 or pool not in ("triple_trio", "double_trio", "six_up"):
+        raise ValueError("invalid line count or pool")
+    rate = 1 if pool == "double_trio" else 2
+    flexi = lines * rate
+    return {"full_cost_per_ticket_hkd": lines * 10,
+            "flexi_cost_per_ticket_hkd": flexi if flexi >= 100 else None,
+            "flexi_unit_hkd": rate if flexi >= 100 else None}
+
+
+def six_up_covered_lines(legs, size):
+    """Count top-two covered lines and winner-only lines for six complete legs."""
+    if len(legs) != 6 or type(size) is not int or size < 1:
+        raise ValueError("invalid six-up ticket")
+    hits = []
+    winners = []
+    for race in legs:
+        picks, finish = race["picks"][:size], race["finish"][:2]
+        if (len(picks) != size or len(set(picks)) != size or len(finish) != 2
+                or len(set(finish)) != 2):
+            raise ValueError("incomplete six-up leg")
+        hits.append(len(set(picks) & set(finish)))
+        winners.append(int(finish[0] in picks))
+    return math.prod(hits), math.prod(winners)
+
+
 def record_trios(out, legs):
     if min(len(r["picks"]) for r in legs) < 6:
         raise ValueError("common field incomplete")
     for size, bankers in STRATEGIES:
         hits = [covered(r["picks"], r["finish"], size, bankers) for r in legs]
         row = out[f"{size}_{bankers}"]
-        row["lines"] = combinations(size, bankers)**len(legs)
+        per_leg = combinations(size, bankers)
+        row["lines"] = per_leg**len(legs)
+        for key, value in line_costs(row["lines"], "triple_trio" if len(legs) == 3 else "double_trio").items():
+            row[key] = value
         row["eligible"] += 1
         row["first"] += int(hits[0])
         row["two"] += int(all(hits[:2]))
         row["all"] += int(all(hits))
+        row["full_covered_lines_total"] += int(all(hits))
+        if len(legs) == 3:
+            row["consolation_covered_lines_total"] += int(all(hits[:2])) * per_leg
 
 
 def run(path, source, extra):
@@ -170,12 +203,17 @@ def run(path, source, extra):
                         if (len(field) not in (1, 2) or not _valid(field[0], pairs)
                                 or (len(field) == 2 and not _valid(field[1], winners))):
                             raise ValueError("six")
+                        coverage = {size: six_up_covered_lines(legs, size) for size in (1, 2, 3)}
                         for size in (1, 2, 3):
                             block = result["six"][str(size)]
                             block["lines"] = size**6
+                            for key, value in line_costs(block["lines"], "six_up").items():
+                                block[key] = value
                             block["eligible"] += 1
-                            block["all"] += int(all(set(r["picks"][:size]) & set(r["finish"][:2]) for r in legs))
-                            block["winners"] += int(all(r["finish"][0] in r["picks"][:size] for r in legs))
+                            top_two, winners = coverage[size]
+                            block["all"] += int(top_two > 0)
+                            block["top_two_covered_lines_total"] += top_two
+                            block["winners"] += winners
                     except (KeyError, ValueError):
                         issues["unverified_six"] += 1
     if sum(issues[k] for k in ("triple_complete", "unverified_legs_or_payout", "no_unique_announcement")) != len(grouped):

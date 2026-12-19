@@ -43,7 +43,8 @@ def test_normal_shadow_attaches_race_entry_without_touching_rankings(tmp_path):
                 "status": "ok",
                 "source": "stage2",
                 "lambdas": [0.85, 0.75, 0.65],
-                "runners": [{"no": 1, "name": "X", "p_win": 0.2, "p_place": 0.5}],
+                "runners": [{"no": 3, "name": "X", "p_win": 0.2, "p_place": 0.5},
+                            {"no": 11, "name": "Y", "p_win": 0.8, "p_place": 1.0}],
                 "Q": [{"combo": [3, 11], "p": 0.237, "fair_odds": 4.22, "bonus80_price": 4.38, "price": None}],
                 "Duet": [],
                 "Exacta": [],
@@ -58,7 +59,9 @@ def test_normal_shadow_attaches_race_entry_without_touching_rankings(tmp_path):
     }
     (tmp_path / AU_EXOTIC_SHADOW_FILE).write_text(json.dumps(doc), encoding="utf-8")
 
-    race1 = {"race_number": 1, "horses": [{"horse_number": 1, "rank": 1}]}
+    horses = [{"horse_number": 3, "horse_name": "X", "rank": 2},
+              {"horse_number": 11, "horse_name": "Y", "rank": 1}]
+    race1 = {"race_number": 1, "horses": [h.copy() for h in horses]}
     race2 = {"race_number": 2}
     race3 = {"race_number": 3}
 
@@ -69,7 +72,7 @@ def test_normal_shadow_attaches_race_entry_without_touching_rankings(tmp_path):
     assert race1["au_exotic_shadow"]["status"] == "ok"
     assert race1["au_exotic_shadow"]["source"] == "stage2"
     assert race1["au_exotic_shadow"]["Q"][0]["combo"] == [3, 11]
-    assert race1["horses"] == [{"horse_number": 1, "rank": 1}]
+    assert race1["horses"] == horses
     assert race2["au_exotic_shadow"] == {"status": "no_price", "source": "early_market"}
     assert "au_exotic_shadow" not in race3
 

@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import offsite_backup as ob  # noqa: E402
@@ -299,6 +301,36 @@ class UploadRobustnessTests(unittest.TestCase):
         res2 = self.run_with(FlakyBackend(self.remote))
         self.assertFalse(res2["failed_groups"])
         self.assertEqual(res2["uploaded_groups"], 1)
+
+    def test_failed_upload_keeps_the_previous_file_list_and_payload_together(self):
+        be = FlakyBackend(self.remote)
+        self.run_with(be)
+        work = Path(self.tmp.name)
+        _, previous = ob._remote_manifest(be, self.cfg, work)
+        expected = next(g for g in previous["groups"] if g["name"] == "data/A")
+        (self.src / "A" / "one.json").unlink()
+        (self.src / "A" / "renamed.json").write_text("larger replacement payload")
+        be.fail_prefix = "objects/data/A/"
+        assert len(self.run_with(be)["failed_groups"]) == 1
+        _, latest = ob._remote_manifest(be, self.cfg, work)
+        actual = next(g for g in latest["groups"] if g["name"] == "data/A")
+        assert actual == {**expected, "stale": True}
+        restored = work / "restore-group"
+        ob.cmd_restore(dest=restored, group="data/A", cfg=self.cfg)
+        assert [p.read_text() for p in restored.rglob("one.json")] == ['{"a": 1}']
+        assert not list(restored.rglob("renamed.json"))
+
+    def test_failed_upload_cannot_carry_unavailable_manifest(self):
+        be = FlakyBackend(self.remote)
+        self.run_with(be)
+        latest = self.remote / "manifests/LATEST"
+        before = latest.read_bytes()
+        (self.src / "A" / "one.json").write_text("different size")
+        be.fail_prefix = "objects/data/A/"
+        (self.remote / "manifests" / (before.decode().strip() + ".enc")).rename(self.remote / "away")
+        with self.assertRaises((ob.BackupError, OSError)):
+            self.run_with(be)
+        self.assertEqual(latest.read_bytes(), before)
 
     def test_failed_new_group_not_in_manifest(self) -> None:
         be = FlakyBackend(self.remote, fail_prefix="objects/data/A/")
@@ -626,8 +658,9 @@ def test_pack_preserves_tar_error_if_listing_disappears(tmp_path, monkeypatch):
         (tmp_path / "files.txt").unlink(missing_ok=True)
         return subprocess.CompletedProcess([], 2, "", "tar: Cannot stat")
     monkeypatch.setattr(ob.subprocess, "run", fail)
-    with pytest.raises(ob.BackupError, match="Cannot stat"):
+    with pytest.raises(ob.BackupError, match="Cannot stat") as error:
         ob.pack({"base": str(tmp_path), "name": "test"}, [["x"]], "key", tmp_path)
+    assert type(error.value) is ob.BackupError
 
 
 def test_pack_retry_rejects_deleted_file(tmp_path, monkeypatch):
@@ -732,3 +765,91 @@ def test_changed_retry_never_publishes_latest(tmp_path, monkeypatch):
         ob._run_locked(False, cfg, ob.backend_for(cfg["backend"]), [("data", root)])
     assert not (tmp_path / "remote" / "manifests" / "LATEST").exists()
     assert not list((tmp_path / "remote").rglob("LATEST.*"))
+
+
+@pytest.mark.parametrize('message', ['tar: Cannot stat', 'tar: file changed as we read it'])
+def test_second_transient_failure_never_replaces_latest(tmp_path, monkeypatch, message):
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'a').write_text('synthetic')
+    key = tmp_path / 'key'
+    key.write_text('synthetic')
+    remote = tmp_path / 'remote'
+    latest = remote / 'manifests' / 'LATEST'
+    latest.parent.mkdir(parents=True)
+    latest.write_text('previous-generation\n')
+    cfg = {'backend': 'local:' + str(remote), 'key_file': str(key)}
+    monkeypatch.setattr(ob, 'STATE', tmp_path / 'state')
+    monkeypatch.setattr(ob, '_workroot', lambda *args: tmp_path)
+    monkeypatch.setattr(ob, '_zstd', lambda: 'zstd')
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        return subprocess.CompletedProcess([], 1, '', message)
+    monkeypatch.setattr(ob.subprocess, 'run', fail)
+    with pytest.raises(ob.SourceChanged):
+        ob._run_locked(False, cfg, ob.backend_for(cfg['backend']), [('data', root)])
+    assert len(calls) == 2
+    assert latest.read_text() == 'previous-generation\n'
+    assert not list(latest.parent.glob('LATEST.*'))
+    assert sorted(p.name for p in latest.parent.iterdir()) == ['LATEST']
+
+
+def test_source_changed_marks_failed_attempt(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(ob, 'STATE', tmp_path / 'state.json')
+    monkeypatch.setattr(ob, 'backend_for', lambda name: object())
+    monkeypatch.setattr(ob, '_lock', lambda: open(tmp_path / 'lock', 'w'))
+    monkeypatch.setattr(ob, '_run_locked', lambda *args: (_ for _ in ()).throw(ob.SourceChanged('synthetic')))
+    with pytest.raises(ob.SourceChanged):
+        ob.cmd_run(cfg={'backend': 'test'})
+    attempts = list(tmp_path.glob('runs/central/*/offsite-backup/attempt-*.json'))
+    assert len(attempts) == 1
+    record = json.loads(attempts[0].read_text())
+    assert record['state'] == record['status'] == 'failed' and record['source_changed'] is True
+
+
+def test_missing_member_classifies_without_guessing_or_logging_private_names(tmp_path):
+    import hashlib
+    import pytest
+    group = {"base": str(tmp_path), "name": "data/test/AU_Raci"}
+    for path, kind in [
+        ("AU_Racing/private/.time-private", "au_active/working_name"),
+        ("AU_Racing_Time_Evidence/private.xml", "au_time_evidence/regular_name"),
+        ("AU_Racing/Archive/private/_prediction_snapshots/build.json", "au_archive/prediction"),
+        ("HK_Racing/private/Prediction_Snapshots/card.json", "other/prediction"),
+        ("HK_Racing/private/_prediction_snapshots/old.json", "other/prediction"),
+        ("AU_Racing/Archive/private/Odds.json", "au_archive/regular_name"),
+    ]:
+        with pytest.raises(ob.SourceChanged) as err:
+            ob._validate_group(group, [[path, 22, 10]])
+        message = str(err.value)
+        assert kind in message and "private" not in message and str(tmp_path) not in message
+        assert hashlib.sha256(os.fsencode(path)).hexdigest()[:16] in message
+
+
+def test_missing_group_never_replaces_an_existing_generation(tmp_path, monkeypatch):
+    import pytest
+    root = tmp_path / "source"
+    (root / "AU_Racing").mkdir(parents=True)
+    original = root / "AU_Racing" / "private.csv"
+    original.write_text("first")
+    key = tmp_path / "key"
+    key.write_text("test")
+    remote = tmp_path / "simulation"
+    cfg = {"backend": "local:" + str(remote), "key_file": str(key)}
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state")
+    monkeypatch.setattr(ob, "_workroot", lambda *args: tmp_path)
+    be = ob.backend_for(cfg["backend"])
+    ob._run_locked(False, cfg, be, [("data", root)])
+    old = {p.relative_to(remote): p.read_bytes() for p in remote.rglob("*") if p.is_file()}
+    assert (remote / "manifests" / "LATEST").is_file()
+    original_validate = ob._validate_group
+    def disappear(group, files):
+        original.rename(original.with_name("moved"))
+        original_validate(group, files)
+    monkeypatch.setattr(ob, "_validate_group", disappear)
+    with pytest.raises(ob.SourceChanged, match="au_active/regular_name"):
+        ob._run_locked(False, cfg, be, [("data", root)])
+    assert old == {p.relative_to(remote): p.read_bytes() for p in remote.rglob("*") if p.is_file()}

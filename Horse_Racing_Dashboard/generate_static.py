@@ -587,6 +587,9 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
         meeting_data["first_start"] = min(starts.values())
     else:
         meeting_data.pop("first_start", None)
+    if str(meeting_data.get("region", "")).lower() == "hkjc" or "jackpot_summary" in meeting_data:
+        from services.hkjc_jackpot_display import attach_jackpot
+        attach_jackpot(meeting, meeting_data, races_data, starts)
 
 
 def _upgrade_open_projections(data, *, now=None):
@@ -1752,6 +1755,8 @@ def main():
     
     if args.from_snapshot or args.base_snapshot:
         _upgrade_open_projections(data)
+        from services.hkjc_jackpot_display import refresh_jackpots
+        refresh_jackpots(data, discover_meetings)
     apply_au_display_policy(data)
     attach_benter(data, AU_ANALYSIS_ROOT)
     attach_hkjc_benter(data, HKJC_ANALYSIS_ROOT)

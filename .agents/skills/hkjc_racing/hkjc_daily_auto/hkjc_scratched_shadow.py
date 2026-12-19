@@ -19,6 +19,7 @@ ORCHESTRATOR = ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi/scripts/hkjc_or
 SHARED = ROOT / '.agents/skills/shared_racing/scripts'
 sys.path.insert(0, str(SHARED))
 import model_probability as probability  # noqa: E402
+import hkjc_shadow_timing as shadow_timer  # noqa: E402
 
 OUTPUT = 'HKJC_Scratched_Starts_Shadow.json'
 
@@ -57,12 +58,22 @@ def _run_copy(copy_dir, timeout, legacy):
     env['WC_HKJC_PROFILE_CACHE_DIR'] = str(copy_dir / '.hkjc_cache')
     cmd = [sys.executable, str(ORCHESTRATOR), str(copy_dir), '--auto',
            '--validate-engine', '--skip-cloudflare-deploy']
+    # Keep both subprocesses in the scheduler's process group so its race-day
+    # cutoff can always stop the complete tree. Standalone runs own a group.
+    standalone = not (env.get('WC_HKJC_OUTER_SHADOW') == '1' and os.getpid() == os.getpgrp())
     process = subprocess.Popen(cmd, env=env, cwd=ROOT, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
+                               stderr=subprocess.DEVNULL, pass_fds=shadow_timer.pass_fds(),
+                               start_new_session=standalone)
     try:
         code = process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
+        try:
+            if standalone:
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
         process.wait()
         raise TimeoutError('shadow scoring timed out')
     if code:
@@ -82,9 +93,14 @@ def run(meeting_dir, calibration_path, timeout=900):
     production = _read_races(meeting_dir)
     deadline = time.monotonic() + min(timeout, 1200)
     # A copied symlink could redirect a child process into production.
-    if any(path.is_symlink() for path in meeting_dir.rglob('*')):
-        raise ValueError('meeting contains symlinks; cannot safely copy')
-    size = sum(p.stat().st_size for p in meeting_dir.rglob('*') if p.is_file())
+    size = 0
+    if meeting_dir.is_symlink():
+        raise ValueError('cannot copy symlinked meeting')
+    for path in meeting_dir.rglob('*'):
+        if path.is_symlink():
+            raise ValueError('meeting contains symlinks; cannot safely copy')
+        if path.is_file():
+            size += path.stat().st_size
     if size > 1_000_000_000:
         tmp = Path(tempfile.gettempdir()).resolve()
         external = Path('/Volumes/Kelvin Hardisk 1')
@@ -96,15 +112,25 @@ def run(meeting_dir, calibration_path, timeout=900):
         outputs = []
         for label, legacy_mode in (('new', False), ('legacy', True)):
             copy_dir = Path(temp) / label / meeting_dir.name
-            shutil.copytree(meeting_dir, copy_dir)
-            # Force both copies to rebuild from identical initial inputs.
-            for path in copy_dir.glob('Race_*_Logic.json'):
-                path.unlink()
+            shadow_timer.begin(label, 'copy')
+            copied = False
+            try:
+                shutil.copytree(meeting_dir, copy_dir, symlinks=True)
+                if any(p.is_symlink() for p in copy_dir.rglob('*')):
+                    raise ValueError('copy contains symlink')
+                # Force both copies to rebuild from identical initial inputs.
+                for path in copy_dir.glob('Race_*_Logic.json'):
+                    path.unlink()
+                copied = True
+            finally:
+                shadow_timer.end(label, 'copy', ok=copied)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('shadow scoring timed out')
             _run_copy(copy_dir, remaining, legacy_mode)
             outputs.append(_read_races(copy_dir))
+            # Never keep two complete sets of temporary inputs on disk.
+            shutil.rmtree(copy_dir)
         new, legacy = outputs
         if new.keys() != legacy.keys() or new.keys() != production.keys():
             raise ValueError('race fields differ')

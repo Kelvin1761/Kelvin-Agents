@@ -54,6 +54,7 @@ for item in (PROJECT_ROOT, SHARED_RACING, SHARED_WC):
         sys.path.insert(0, str(item))
 
 from racing_telegram import send_message  # noqa: E402
+import hkjc_shadow_timing as shadow_timer  # noqa: E402
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
@@ -365,16 +366,40 @@ def _shadow_deadline(meeting_dir: Path, now: datetime) -> float:
 def _run_shadow(cmd, timeout, env_overlay):
     env = os.environ.copy()
     env.update(env_overlay)
-    process = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, start_new_session=True,
-                               encoding="utf-8", errors="replace")
+    env["WC_HKJC_OUTER_SHADOW"] = "1"
+    env.pop(shadow_timer.ENV, None)
     try:
-        output, _ = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        return 124, "shadow_timeout"
-    return process.returncode, output
+        timer = tempfile.TemporaryFile()
+    except OSError:
+        timer = None
+    fds = ()
+    timed_out = False
+    try:
+        if timer is not None:
+            env[shadow_timer.ENV] = str(timer.fileno())
+            fds = (timer.fileno(),)
+        process = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, start_new_session=True, pass_fds=fds,
+                                   encoding="utf-8", errors="replace")
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            return 124, "shadow_timeout"
+        return process.returncode, output
+    finally:
+        if timer is not None:
+            try:
+                _PRERACE_STEPS.extend(shadow_timer.collect(timer, timed_out=timed_out))
+            except (OSError, ValueError):
+                log("HKJC 退出馬測試分段用時未能核實")
+            finally:
+                timer.close()
 
 
 def notify(message: str, *, audience: str = "primary", require_complete: bool = False) -> bool:
@@ -1221,6 +1246,20 @@ def collect_speedpro_best_effort(state: dict, state_path: Path, meeting: dict) -
         return "failed"
 
 
+def observe_jackpots_after_lineup(folder: Path):
+    """Public reference data only, after urgent runner checks and odds collection."""
+    if os.environ.get("WC_HKJC_ODDS_CAPTURE", "1") == "0":
+        return {"status": "skipped", "detail": "disabled"}
+    try:
+        from wongchoi_paths import control_state_root
+        from hkjc_jackpot_observation import observe
+        result = observe(folder, control_state_root(), datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 - an optional observation cannot fail the lineup
+        result = {"status": "failed", "detail": "unavailable"}
+    log(f"HKJC jackpot observation {result['status']} {result['detail']}")
+    return result
+
+
 def run_lineup(
     state: dict,
     state_path: Path,
@@ -1278,6 +1317,8 @@ def run_lineup(
             return EXIT_OK
     logic_files = sorted(meeting_dir.glob("Race_*_Logic.json"))
     if not logic_files:
+        if meeting_dir.is_dir():
+            observe_jackpots_after_lineup(meeting_dir)
         log(f"HKJC lineup skipped: {meeting_dir.name} 未分析過")
         set_control_outcome("dormant", reason="not_analysed_yet", meeting=meeting["date"])
         return EXIT_OK
@@ -1309,6 +1350,7 @@ def run_lineup(
         record["last_lineup_scan_changes"] = 0
         save_state(state_path, state)
         log(f"HKJC lineup: {meeting_dir.name} 名單冇變（{len(logic_files)} 場）")
+        observe_jackpots_after_lineup(meeting_dir)
         set_control_outcome("ok", reason="lineup_unchanged", meeting=meeting["date"])
         return EXIT_OK
 
@@ -1316,6 +1358,7 @@ def run_lineup(
     # 同一批變動唔好重複通知同重複重跑 —— 重跑要 7 分鐘，賽日唔可以打圈。
     if record.get("last_lineup_signature") == summary:
         log(f"HKJC lineup: 同一批變動已經處理過，唔重複重跑\n{summary}")
+        observe_jackpots_after_lineup(meeting_dir)
         set_control_outcome("ok", reason="lineup_already_applied", meeting=meeting["date"])
         return EXIT_OK
 

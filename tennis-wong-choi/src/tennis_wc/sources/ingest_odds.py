@@ -597,7 +597,8 @@ def _normalise_name(value: str | None) -> str:
     return " ".join(str(value or "").lower().strip().split())
 
 
-def ingest_event_odds(event_id: str, match_id: int | None = None, *, preclose: bool = False) -> int:
+def ingest_event_odds(event_id: str, match_id: int | None = None, *, preclose: bool = False,
+                      receipt_ids: list[int] | None = None) -> int:
     """Fetch one event page and store every market on it.
 
     `preclose=True` (2026-10-14) writes to `preclose_odds_snapshots` /
@@ -620,6 +621,8 @@ def ingest_event_odds(event_id: str, match_id: int | None = None, *, preclose: b
         "odds_preclose" if preclose else "odds",
         event_id,
     )
+    if receipt_ids is not None:
+        receipt_ids.append(raw_id)
     _validate_sportsbet_event_response(provider.provider_name, event_id, row)
     if preclose and _sportsbet_in_play(provider.provider_name, row):
         return 0
@@ -863,10 +866,23 @@ def enrich_sportsbet_event_markets(match_date: str) -> dict:
         ).fetchall()
     enriched = 0
     failed: list[dict] = []
+    receipt_attempts: list[dict] = []
+    def ingest_attempt(row, event_ref):
+        raw_ids: list[int] = []
+        ok = False
+        try:
+            count = ingest_event_odds(event_ref, int(row["match_id"]) if row["match_id"] is not None else None,
+                                      receipt_ids=raw_ids)
+            ok = count != 0
+            return count
+        finally:
+            receipt_attempts.append({"raw_id": raw_ids[-1] if len(raw_ids) == 1 else None,
+                "match_id": int(row["match_id"]) if row["match_id"] is not None else None,
+                "event_id": str(row["event_id"] or ""), "success": ok})
     for row in rows:
         event_ref = row["event_url"] or row["event_id"]
         try:
-            if ingest_event_odds(event_ref, int(row["match_id"]) if row["match_id"] is not None else None) == 0:
+            if ingest_attempt(row, event_ref) == 0:
                 raise ValueError("event_identity_rejected")
             enriched += 1
         except Exception as exc:  # noqa: BLE001
@@ -882,7 +898,7 @@ def enrich_sportsbet_event_markets(match_date: str) -> dict:
             row = item["row"]
             event_ref = row["event_url"] or row["event_id"]
             try:
-                if ingest_event_odds(event_ref, int(row["match_id"]) if row["match_id"] is not None else None) == 0:
+                if ingest_attempt(row, event_ref) == 0:
                     raise ValueError("event_identity_rejected")
                 enriched += 1
             except Exception as exc:  # noqa: BLE001
@@ -895,6 +911,7 @@ def enrich_sportsbet_event_markets(match_date: str) -> dict:
         "events": len(rows),
         "enriched": enriched,
         "failed": len(errors),
+        "receipt_attempts": receipt_attempts,
         "coverage": round(enriched / len(rows), 3) if rows else 0.0,
         "errors": errors,
     }

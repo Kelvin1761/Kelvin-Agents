@@ -132,7 +132,8 @@ def test_night_21_failure_is_silent(monkeypatch, isolated):
     assert calls == [("21:00", False, False)] and isolated == []
 
 
-def test_daily_reviews_yesterday_then_warms_tomorrow(monkeypatch):
+@pytest.mark.parametrize('new_observations', [False, True])
+def test_daily_reviews_yesterday_then_warms_tomorrow(monkeypatch, new_observations):
     from tennis_wc import run
     from tennis_wc.publish import telegram
 
@@ -141,8 +142,10 @@ def test_daily_reviews_yesterday_then_warms_tomorrow(monkeypatch):
     evidence = {"source": "tennisexplorer_history", "date": "2026-11-04", "parsed_rows": 1}
     scheduler._CONTROL_ANALYSES.clear()
     monkeypatch.setattr(scheduler, "_lowtier_corpus", lambda d: order.append(("corpus", d)) or {"source_observations": [evidence]})
+    result_evidence = {"source": "composite_results", "state": "empty"}
     monkeypatch.setattr(run, "review_day", lambda d: order.append(("review", d)) or
-                        {"settlement": {"graded": 1, "voided": 0}, "pending_for_date": 0, "results": {}})
+                        {"settlement": {"graded": 1, "voided": 0}, "pending_for_date": 0,
+                         "results": {"source_observations": [result_evidence]} if new_observations else {}})
     monkeypatch.setattr(telegram, "forward_milestone", lambda log_dir: None)
     monkeypatch.setattr(scheduler, "_dashboard_settlements", lambda d: None)
     monkeypatch.setattr(scheduler, "_archive", lambda d: order.append(("archive", d)))
@@ -150,7 +153,8 @@ def test_daily_reviews_yesterday_then_warms_tomorrow(monkeypatch):
     assert scheduler.main(["--today", "2026-11-05"]) == 0  # a Thursday: no weekly
     assert order == [("corpus", "2026-11-04"), ("review", "2026-11-04"),
                      ("archive", "2026-11-04"), ("analyse", "2026-11-06")]
-    assert scheduler._CONTROL_ANALYSES[-1]["source_observations"] == [evidence]
+    assert scheduler._CONTROL_ANALYSES[-1]["source_observations"] == (
+        [evidence, result_evidence] if new_observations else [evidence])
 
 
 def test_the_dashboard_is_deployed_after_the_picks_are_recorded(monkeypatch):
@@ -198,7 +202,9 @@ def test_a_failed_analysis_records_picks_but_does_not_deploy(monkeypatch):
 def test_control_json_reports_partial_source_imports(monkeypatch, capsys):
     payload = _payload()
     payload.update(source_imports={"rankings_atp": {"imported_rows": 90, "held_rows": 6},
-                                   "history_lowtier": {"matches": 10, "held_identity_conflicts": 344}},
+                                   "history_lowtier": {"matches": 10, "held_identity_conflicts": 344},
+                                   "market_coverage": {"code": "unverified", "expected_events": 1,
+                                                       "verified_events": 0, "unknown_events": 1}},
                    source_errors=[{"source": "rankings_atp", "error": "identity holds"}],
                    source_warnings=[{"source": "history_lowtier", "warning": "identity_conflicts_summary"}])
     _stub_analysis(monkeypatch, payload)
@@ -209,6 +215,7 @@ def test_control_json_reports_partial_source_imports(monkeypatch, capsys):
     assert result["status"] == "succeeded"
     assert analysis["imports"]["rankings_atp"]["held_rows"] == 6
     assert analysis["imports"]["history_lowtier"]["held_identity_conflicts"] == 344
+    assert analysis["imports"]["market_coverage"]["code"] == "unverified"
     assert analysis["error_count"] == analysis["warning_count"] == 1
 
 
@@ -248,3 +255,23 @@ def test_lowtier_failure_produces_redacted_unknown_observation(monkeypatch):
     assert observation['ingestion_state'] == 'failed_unknown_phase'
     assert observation['warning'] is True
     assert 'private' not in repr(observation)
+
+
+def test_lowtier_corpus_store_error_keeps_only_a_bounded_failure_receipt(monkeypatch):
+    from tennis_wc.sources import ingest_tennisexplorer_history as ingest
+    day = '2026-12-18'
+    exc = OSError('database failure')
+    exc.tennis_source_observation = {
+        'source':'tennisexplorer_history', 'date':day, 'observed_at':'2026-12-19T02:00:00+00:00',
+        'source_identity':'requested_url_checked', 'parser_passed':True, 'parsed_rows':93,
+        'parse_skipped':0, 'parser_state':'nonempty', 'ingestion_state':'failed_during_store',
+        'source_error_code':'ingestion_error', 'warning':True, 'omit':'private'}
+
+    def fail(*args):
+        raise exc
+    monkeypatch.setattr(ingest, 'ingest_tennisexplorer_history', fail)
+    result = scheduler._lowtier_corpus(day)
+    assert 'private' not in repr(result)
+    assert result['source_observations'][0]['ingestion_state']=='failed_during_store'
+    assert result['errors'][0]['phase']=='store'
+    assert scheduler._lowtier_corpus('2026-12-19')['source_observations'][0]['ingestion_state']=='failed_unknown_phase'

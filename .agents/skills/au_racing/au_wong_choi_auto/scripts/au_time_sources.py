@@ -65,7 +65,7 @@ def publish_bundle(events, sources, path, *, valid_from=None, now=None):
     payload = gzip.compress(json.dumps(obj, ensure_ascii=False).encode(), mtime=0)
     temp = None
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".time-", delete=False) as handle:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".time-", suffix=".tmp", delete=False) as handle:
             temp = Path(handle.name)
             handle.write(payload)
             handle.flush()

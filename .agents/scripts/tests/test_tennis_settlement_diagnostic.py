@@ -95,3 +95,96 @@ def test_diagnostic_budget_failure_cannot_change_existing_checks(tmp_path,monkey
     limited=health.tennis_output_checks('2026-12-20',p,now=NOW.timestamp())
     assert [(x['status'],x['error']) for x in limited] == [(x['status'],x['error']) for x in normal]
     assert limited[2]['note']==''
+
+
+def build_details(path):
+    import json
+    c = sqlite3.connect(path)
+    c.executescript('''CREATE TABLE matches(id INTEGER,player_a_id INTEGER,player_b_id INTEGER,fixture_status TEXT);
+      CREATE TABLE match_results(id INTEGER,match_id INTEGER,winner_player_id INTEGER,score_json TEXT);
+      CREATE TABLE prop_tracker(match_id INTEGER,match_date TEXT,result_status TEXT,prop_scope TEXT,subject_player_id INTEGER);''')
+    c.executemany('INSERT INTO matches VALUES (?,?,?,?)', [(1,11,12,'ACTIVE'),(2,21,22,'ACTIVE'),
+        (3,31,32,'ACTIVE'),(4,41,42,'ACTIVE'),(5,51,52,'ACTIVE'),(6,61,62,'ACTIVE')])
+    c.executemany('INSERT INTO match_results VALUES (?,?,?,?)', [
+        (1,1,11,json.dumps({'player_a_sets':2,'player_b_sets':0,'player_a_games':12,'player_b_games':0})),
+        (2,2,21,json.dumps({'player_a_sets':2,'player_b_sets':0})),
+        (3,2,21,json.dumps({'player_a_sets':2,'player_b_sets':1})),
+        (4,3,31,'{malformed'),
+        (5,4,41,json.dumps({'player_a_aces':0, 'player_b_aces':3})),
+        (6,5,51,None)])
+    c.executemany('INSERT INTO prop_tracker VALUES (?,?,?,?,?)', [
+        (1,'2026-12-18','PENDING','player_games',11),
+        (1,'2026-12-18','PENDING','player_games',11),
+        (1,'2026-12-18','PENDING','player_first_set',11),
+        (1,'2026-12-18','PENDING','player_games',999),
+        (2,'2026-12-18','PENDING','player_win_set',21),
+        (3,'2026-12-18','PENDING','player_games',31),
+        (4,'2026-12-18','PENDING','player_aces',41),
+        (4,'2026-12-18','PENDING','player_double_faults',41),
+        (5,'2026-12-18','PENDING','player_exact_set_score',51),
+        (6,'2026-12-18','PENDING','player_games',61),
+        (99,'2026-12-18','PENDING','player_games',11),
+        (1,'2026-12-18','PENDING','unrecognised',11),
+        (1,'2026-12-18','WON','player_games',11),
+        (1,'2026-12-19','PENDING','player_games',11)])
+    c.commit(); c.close()
+
+
+def test_pending_field_breakdown_is_aggregate_readonly_and_distinguishes_reasons(tmp_path):
+    p = tmp_path / 'details.db'; build_details(p); before = p.read_bytes(); c = snapshot(p)
+    result = diag.pending_data_breakdown(c, '2026-12-18', NOW); c.close()
+    assert result['status'] == 'observed' and result['pending_rows'] == 12
+    families = result['families']
+    assert families['player_games'] == {'conflicting_results': 1, 'fields_observed_unverified': 2,
+                                       'fixture_unverified': 1, 'no_result_row': 1, 'subject_unverified': 1}
+    assert families['first_set'] == {'required_fields_missing': 1}
+    assert families['player_sets'] == {'conflicting_results': 1}
+    assert families['player_aces'] == {'fields_observed_unverified': 1}
+    assert families['player_double_faults'] == {'history_fallback_unchecked': 1}
+    assert families['exact_set_score'] == {'selection_unchecked': 1}
+    assert families['unknown_scope'] == {'unknown_scope': 1}
+    assert sum(sum(v.values()) for v in families.values()) == result['pending_rows']
+    assert 'synthetic' not in repr(result) and 'player_a_games' not in repr(result)
+    assert p.read_bytes() == before
+
+
+def test_pending_breakdown_legacy_schema_and_result_size_are_unavailable(tmp_path):
+    p = tmp_path / 'legacy.db'; build(p); c = snapshot(p)
+    assert diag.pending_data_breakdown(c, '2026-12-18', NOW) == {'status': 'unavailable', 'reason': 'schema_missing'}
+    c.close()
+    p = tmp_path / 'large.db'; build_details(p); c = sqlite3.connect(p)
+    c.execute("UPDATE match_results SET score_json=? WHERE id=1", ('x' * 65537,)); c.commit(); c.close()
+    c = snapshot(p)
+    assert diag.pending_data_breakdown(c, '2026-12-18', NOW) == {'status': 'unavailable', 'reason': 'result_byte_limit'}
+    c.close()
+
+
+def test_pending_breakdown_timeout_does_not_return_partial_counts(tmp_path, monkeypatch):
+    p = tmp_path / 'details.db'; build_details(p); c = snapshot(p)
+    monkeypatch.setattr(diag, 'DEADLINE_SECONDS', -1)
+    result = diag.pending_data_breakdown(c, '2026-12-18', NOW)
+    assert result['status'] == 'unavailable' and result['reason'] in ('query_incomplete', 'time_limit')
+    assert c.execute('SELECT 1').fetchone()[0] == 1
+    c.close()
+
+
+def test_detail_counts_hide_unknown_keys_and_require_complete_denominator():
+    sample = {'status': 'observed', 'pending_rows': 101, 'families': {
+        'first_set': {'no_result_row': 89}, 'player_set_margin': {'no_result_row': 4},
+        'player_sets': {'no_result_row': 8}}}
+    note = diag.breakdown_note(sample, 101)
+    assert '未收到同場賽果 101' in note and '首盤 89、取盤 8、盤差 4' in note
+    assert diag.breakdown_note(sample, 100) == ''
+    sample['families']['private_label'] = {'private_code': 1}
+    assert diag.breakdown_note(sample, 101) == ''
+    sample['pending_rows'] = 102
+    assert 'private' not in diag.breakdown_note(sample, 102)
+
+
+def test_breakdown_failure_preserves_original_note_and_alert(tmp_path, monkeypatch):
+    p = tmp_path / 'test.db'
+    build(p)
+    normal = health.tennis_output_checks('2026-12-20', p, now=NOW.timestamp())
+    monkeypatch.setattr(diag, 'pending_data_breakdown', lambda *args: 1/0)
+    failed = health.tennis_output_checks('2026-12-20', p, now=NOW.timestamp())
+    assert failed == normal and '待結算 6' in failed[2]['note']

@@ -253,7 +253,7 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
             published = datetime.fromisoformat(item['published_at'].replace('Z', '+00:00')) if item.get('published_at') else None
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError('invalid knowledge timestamp') from exc
-        if observed.tzinfo is None or observed > as_of or (published and (published.tzinfo is None or published > as_of)):
+        if observed.tzinfo is None or observed > as_of or (published and (published.tzinfo is None or published > observed)):
             raise ValueError('future or unzoned knowledge')
         references.append({k: item.get(k) for k in ('url', 'published_at', 'observed_at', 'license', 'content_sha256')})
     if limit is None and fitted is not None:
@@ -286,7 +286,23 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
                            'metric': '組別預測與實際結果的偏差',
                            'decision_rule': '必須先由獨立審核確定效應門檻、功效及驗證方法；未確定前不可判決',
                            'source': {'kind': 'hypothesis_ledger', 'id': row.get('id'), 'born': row['born']}})
-    candidates.extend(external_candidates)
+    # A template or a ledger lead is not derived from every fetched document.
+    # Require each literature proposal to cite its own retained observation.
+    by_source = {}
+    for ref in references:
+        pair = (ref['content_sha256'], ref['url'])
+        if not all(isinstance(value, str) for value in pair):
+            continue
+        if pair in by_source and by_source[pair] != ref:
+            raise ValueError('ambiguous observed knowledge reference')
+        by_source[pair] = ref
+    for draft in external_candidates:
+        source = draft.get('source')
+        if isinstance(source, dict) and source.get('kind') == 'knowledge':
+            pair = (source.get('sha256'), source.get('url'))
+            if not all(isinstance(v, str) for v in pair) or pair not in by_source:
+                raise ValueError('missing observed knowledge reference')
+        candidates.append(draft)
     gaps = gap['data'].get('domains', {}).get(domain, {}).get('gaps', []) if gap else []
     misses = specificity.load_dev_misses(root, domain, as_of=as_of)
     import learning_prioritiser
@@ -411,7 +427,8 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
             key = hashlib.sha256(canonical([identity, candidate.get('source'), as_of.isoformat()]).encode()).hexdigest()[:20]
             new = {**candidate, 'id': 'HQ-' + key, 'domain': domain, 'as_of': as_of.astimezone(timezone.utc).isoformat(),
                    'state': 'pending_review', 'dev_window': '全歷史 dev，依現有分區規則；不包括 holdout',
-                   'knowledge_references': references}
+                   'knowledge_references': ([by_source[source['sha256'], source['url']]]
+                                            if source['kind'] == 'knowledge' else [])}
             rows.append(new)
             created.append(new)
             index_recent(new)
@@ -443,10 +460,15 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
 def run(root, domain, *, knowledge_root=None, as_of=None, use_writer=False, limit=50, fitted=None):
     """Collect configured sources and stage suggestions for one domain."""
     import knowledge_ingest
-    as_of = as_of or datetime.now(timezone.utc)
-    options = {'root': knowledge_root, 'now': as_of}
-    result = knowledge_ingest.collect(domain, **options)
-    return build_queue(root, domain, result, as_of=as_of, use_writer=use_writer, limit=limit, fitted=fitted)
+    store = knowledge_root or knowledge_ingest.storage_root()
+    result = knowledge_ingest.collect(domain, root=store, now=as_of)
+    cutoff = as_of or datetime.now(timezone.utc)
+    questions = literature_catalogue(domain)
+    linked, failed = external_candidates(domain, [x for x in result['items'] if x['url'] in questions],
+                                         store, use_llm=False, as_of=cutoff)
+    result['errors'].extend(failed)
+    return build_queue(root, domain, result, as_of=cutoff, external_candidates=linked,
+                       use_writer=use_writer, limit=limit, fitted=fitted)
 
 
 def ruler(domain):
@@ -490,20 +512,43 @@ def knowledge_text(raw, url):
             'source': clean_text(urlparse(url).hostname or '')}
 
 
-def external_candidates(domain, records, knowledge_root, *, use_llm):
+def literature_catalogue(domain):
+    """Only these locally reviewed questions are eligible without a writer."""
+    import knowledge_ingest
+    sources = json.loads(knowledge_ingest.RESOURCES.read_text(encoding='utf-8'))[domain]
+    rules = {}
+    for item in sources:
+        draft = item.get('study_draft')
+        if not draft:
+            continue
+        url = 'https://doi.org/' + item['doi']
+        if (item.get('kind') != 'europepmc' or url in rules
+                or not re.fullmatch(r'[0-9a-f]{64}', draft['content_sha256'])):
+            raise ValueError('invalid curated study')
+        rules[url] = (draft['content_sha256'], item['license'], writer_proposal(
+            {**draft, 'domain': domain}, domain))
+    return rules
+
+
+def external_candidates(domain, records, knowledge_root, *, use_llm, as_of=None):
+    from knowledge_ingest import verified_content
+    cutoff = datetime.now(timezone.utc)
+    if as_of is not None:
+        cutoff = min(as_of, cutoff)
+    questions = literature_catalogue(domain)
     candidates, errors = [], []
     for item in records:
-        digest = item.get('content_sha256', '')
+        digest = item.get('content_sha256', '') if isinstance(item, dict) else ''
         try:
-            if not re.fullmatch(r'[0-9a-f]{64}', digest):
-                raise ValueError('invalid content hash')
-            raw = (Path(knowledge_root) / 'content' / digest).read_bytes()
-            if hashlib.sha256(raw).hexdigest() != digest:
-                raise ValueError('content hash mismatch')
+            raw = verified_content(knowledge_root, domain, item, as_of=cutoff)
             data = knowledge_text(raw, item['url'])
             if not data['title'] and not data['summary']:
                 raise ValueError('empty sanitized content')
-            if use_llm:
+            if item['url'] in questions:
+                expected, license_name, proposal = questions[item['url']]
+                if digest != expected or item['license'] != license_name:
+                    raise ValueError('paper changed, needs re-review')
+            elif use_llm:
                 with tempfile.TemporaryDirectory(prefix='knowledge-hypothesis-') as folder:
                     path = Path(folder) / 'review.json'
                     path.write_text(json.dumps(dict(data, domain=domain, catalogue=specificity.catalogue(domain)), ensure_ascii=False), encoding='utf-8')
@@ -521,9 +566,38 @@ def external_candidates(domain, records, knowledge_root, *, use_llm):
             proposal['needed_n'] = None
             proposal['power_note'] = '未提供效應量及 dev 覆蓋率；power_precheck 未執行'
             candidates.append(proposal)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
             errors.append({'domain': domain, 'content_sha256': digest, 'error': str(exc)})
     return candidates, errors
+
+
+def _verified_records(knowledge, domain, *, as_of):
+    """Read retained records independently; report only anonymous failure counts."""
+    import knowledge_ingest
+    items, failures = [], 0
+    try:
+        _, folder = knowledge_ingest._folders(knowledge, domain)
+    except (OSError, ValueError):
+        return [], 1
+    for path in sorted(folder.glob('*.json')):
+        try:
+            item = json.loads(knowledge_ingest._read_regular(path))
+            knowledge_ingest.verified_content(knowledge, domain, item, as_of=as_of)
+            items.append(item)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            failures += 1
+    # Multiple receipts for one URL/content pair cannot be attributed uniquely.
+    groups = {}
+    for item in items:
+        pair = (item['content_sha256'], item['url'])
+        groups.setdefault(pair, []).append(item)
+    valid = []
+    for group in groups.values():
+        if any(item != group[0] for item in group[1:]):
+            failures += len(group)
+        else:
+            valid.append(group[0])
+    return valid, failures
 
 
 def main():
@@ -549,17 +623,12 @@ def main():
     now = datetime.now(timezone.utc)
     errors, counts = [], {}
     for domain in DOMAINS:
-        items = []
-        for path in sorted((knowledge / 'records' / domain).glob('*.json')):
-            try:
-                item = json.loads(path.read_text(encoding='utf-8'))
-                if item.get('domain') != domain:
-                    raise ValueError('record domain mismatch')
-                items.append(item)
-            except (ValueError, OSError) as exc:
-                errors.append({'record': str(path), 'error': str(exc)})
-        candidates, failed = external_candidates(domain, items, knowledge, use_llm=not args.no_llm)
-        errors.extend(failed)
+        items, invalid_count = _verified_records(knowledge, domain, as_of=now)
+        if invalid_count:
+            errors.append({'domain': domain, 'source': 'knowledge', 'error': 'invalid_record', 'count': invalid_count})
+        candidates, failed = external_candidates(domain, items, knowledge, use_llm=not args.no_llm, as_of=now)
+        if failed:
+            errors.append({'domain': domain, 'source': 'knowledge', 'error': 'candidate_rejected', 'count': len(failed)})
         if root.name == 'learning':
             result = build_queue(root.parent, domain, {'items': items}, as_of=now, use_writer=not args.no_llm, external_candidates=candidates, limit=args.limit, fitted=fitted.get(domain))
         else:

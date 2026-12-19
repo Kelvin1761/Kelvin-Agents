@@ -33,6 +33,40 @@ def _output(code, rows=None, skipped=None):
             'coverage_proven': False, 'independent_persistence_proven': False}
 
 
+def _lookup_summary(observations, day, start, end):
+    """Keep only the five entries from one provider attempt, with exact date roles."""
+    from datetime import timedelta
+    sources = ('composite_results', 'other_provider_results',
+               'tennismylife_results', 'tennisexplorer_results')
+    rows = [o for o in observations if isinstance(o, dict) and o.get('source') in sources]
+    if len(rows) != 5:
+        return None
+    when = _instant(rows[0].get('observed_at'))
+    if when is None or not start <= when <= end:
+        return None
+    raw = {'target_date': day}
+    for o in rows:
+        src, role = o['source'], o.get('date_role')
+        if o.get('target_date') != day or _instant(o.get('observed_at')) != when:
+            return None
+        if src in sources[:2]:
+            if (raw.setdefault('provider', src) != src or role not in ('target', 'previous', 'next')
+                    or role in raw):
+                return None
+            offset = {'target': 0, 'previous': -1, 'next': 1}[role]
+            if (date.fromisoformat(day) + timedelta(days=offset)).isoformat() != o.get('date'):
+                return None
+            raw[role] = o
+        else:
+            if src in raw or role != 'target' or o.get('date') != day:
+                return None
+            raw[src] = o.get('state')
+            if src == 'tennisexplorer_results' and 'parse_skipped' in o:
+                raw['result_rows_skipped'] = o['parse_skipped']
+    from shared_wong_choi.daily_data_health import tennis_lookup_summary
+    return tennis_lookup_summary(raw, day)
+
+
 def inspect_manifest(manifest, *, run_start, run_end, day, review_day, source, now):
     """Inspect exactly one selected manifest; caller provides its run window.
 
@@ -83,6 +117,17 @@ def inspect_manifest(manifest, *, run_start, run_end, day, review_day, source, n
         return _output('legacy_unverified')
     if not isinstance(observations, list) or len(observations) > _MAX_ITEMS:
         return _output('invalid_observation')
+    summary = _history_summary(observations, source, review_day, start, end, relevant_errors, review)
+    try:
+        lookup = _lookup_summary(observations, review_day, start, end)
+    except (ValueError, TypeError, OverflowError, ImportError):
+        lookup = None
+    if lookup:
+        summary['lookup'] = lookup
+    return summary
+
+
+def _history_summary(observations, source, review_day, start, end, relevant_errors, review):
     matches = [o for o in observations if isinstance(o, dict) and o.get('source') == source and o.get('date') == review_day]
     if not matches:
         return _output('legacy_unverified')
@@ -103,6 +148,13 @@ def inspect_manifest(manifest, *, run_start, run_end, day, review_day, source, n
     if type(warning) is not bool:
         return _output('invalid_observation')
     if passed is True:
+        if ingestion == 'failed_during_store':
+            if (warning and relevant_errors and o.get('source_error_code') == 'ingestion_error'
+                    and identity == 'requested_url_checked' and type(rows) is int and 0 <= rows <= _MAX_COUNT
+                    and type(skipped) is int and 0 <= skipped <= _MAX_COUNT
+                    and state == ('nonempty' if rows else 'empty_unconfirmed')):
+                return _output('history_store_failed', rows, skipped)
+            return _output('invalid_observation')
         if relevant_errors:
             return _output('conflicting_observation')
         if (identity != 'requested_url_checked' or ingestion != 'completed'
@@ -112,7 +164,7 @@ def inspect_manifest(manifest, *, run_start, run_end, day, review_day, source, n
                 or (not rows or skipped) and not warning):
             return _output('invalid_observation')
         if not rows:
-            return _output('empty_unconfirmed', rows, skipped)
+            return _output('no_parsed_rows' if skipped else 'empty_unconfirmed', rows, skipped)
         return _output('source_warning' if warning else 'history_store_completed_nonempty', rows, skipped)
     if passed is False:
         if not relevant_errors:
@@ -130,6 +182,13 @@ def inspect_manifest(manifest, *, run_start, run_end, day, review_day, source, n
         return _output('invalid_observation')
     if not relevant_errors:
         return _output('conflicting_observation')
+    if state == 'not_reached':
+        code = o.get('source_error_code')
+        if isinstance(code, str):
+            cause = {'cross_host_redirect': 'redirect_detected', 'layout_missing': 'parser_failed',
+                     'transport_error': 'connection_failed', 'http_status': 'http_failed'}.get(code)
+            if cause:
+                return _output(cause)
     # Existing error text is read only to recognise the provider's exact known
     # redirect exception prefix; it is never copied into the output.
     errors = review.get('errors')
@@ -142,6 +201,42 @@ def inspect_manifest(manifest, *, run_start, run_end, day, review_day, source, n
                     and message.startswith('SourceLayoutChanged: TennisExplorer redirected to ')):
                 return _output('redirect_detected')
     return _output('source_failure_before_parser' if state == 'not_reached' else 'ingestion_failure_unknown_phase')
+
+
+def _pricing_summary(manifest, day, now):
+    """One D+1 analysis in the D 18:00 daily attempt, never another run."""
+    from datetime import timedelta
+    from shared_wong_choi.daily_data_health import tennis_pricing_summary
+    start, end, current = (_instant(manifest.get('started_at')),
+                           _instant(manifest.get('completed_at')), _instant(now))
+    if not start or not end or not current or not start <= end <= current:
+        return None
+    operations = manifest.get('operations')
+    if not isinstance(operations, list) or len(operations) > _MAX_ITEMS:
+        return None
+    target = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    selected = []
+    for op in operations:
+        if not isinstance(op, dict):
+            return None
+        detail = op.get('detail')
+        payload = detail.get('source_payload') if isinstance(detail, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        analyses = payload.get('source_analyses', [])
+        if not isinstance(analyses, list) or len(analyses) > _MAX_ITEMS:
+            return None
+        for item in analyses:
+            if not isinstance(item, dict):
+                return None
+            if item.get('date') == target and item.get('stage') in (None, 'analysis'):
+                selected.append(item)
+    if len(selected) != 1 or not isinstance(selected[0].get('imports'), dict):
+        return None
+    imports = selected[0]['imports']
+    return tennis_pricing_summary({'match_date': target,
+                                   'priced_serve_freshness': imports.get('priced_serve_freshness'),
+                                   'market_coverage': imports.get('market_coverage')}, target)
 
 
 def inspect_selected_path(path, *, day, review_day, source, now, directory=False, enforce_daily_slot=False):
@@ -234,8 +329,13 @@ def inspect_selected_path(path, *, day, review_day, source, now, directory=False
             local_start = start.astimezone(ZoneInfo('Australia/Sydney'))
             if local_start.date().isoformat() != day or (local_start.hour, local_start.minute) < (18, 0):
                 return _output('outside_scheduled_day')
-        return inspect_manifest(payload, run_start=payload.get('started_at'), run_end=payload.get('completed_at'),
-                                day=day, review_day=review_day, source=source, now=now)
+        summary = inspect_manifest(payload, run_start=payload.get('started_at'), run_end=payload.get('completed_at'),
+                                   day=day, review_day=review_day, source=source, now=now)
+        if enforce_daily_slot:
+            pricing = _pricing_summary(payload, day, now)
+            if pricing:
+                summary['pricing'] = pricing
+        return summary
     except (OSError, ValueError, TypeError, UnicodeError, IndexError, RecursionError):
         return _output('invalid_selection')
 

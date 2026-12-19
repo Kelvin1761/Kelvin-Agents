@@ -24,8 +24,11 @@ def _stamp(value):
 
 
 def _field(race):
+    if str(SHARED) not in sys.path:
+        sys.path.insert(0, str(SHARED))
+    from fixed_q_evidence import _number
     horses = race["horses"]
-    field = {int(h["horse_number"]): h for h in horses}
+    field = {_number(h["horse_number"]): h for h in horses}
     if len(field) != len(horses) or any(
         h.get("scratched") or h.get("is_scratched") or h.get("withdrawn") for h in horses
     ):
@@ -166,10 +169,18 @@ def _hk_quotes(doc, number, dist, field):
     return quotes, _stamp(source["start_at"]), _stamp(doc["sealed_at"]), same_model
 
 
-def _au_quotes(source, field):
-    runners = {int(r["no"]): _name(r["name"]) for r in source["runners"]}
+def _check_au_field(source, field):
+    """All archived probabilities have the same field boundary as a quotation."""
+    if str(SHARED) not in sys.path:
+        sys.path.insert(0, str(SHARED))
+    from fixed_q_evidence import _number
+    runners = {_number(r["no"]): _name(r["name"]) for r in source["runners"]}
     if len(runners) != len(source["runners"]) or runners != {i: _name(h["horse_name"]) for i, h in field.items()}:
         raise ValueError("replaced runner")
+
+
+def _au_quotes(source, field):
+    _check_au_field(source, field)
     # There is no supported fixed Duet/QP quotation source. Preserve its
     # model projection without presenting any unsupported price.
     quotes = {"Q": source.get("Q", []), "QP": [], "Trifecta": source.get("Trifecta", [])}
@@ -237,6 +248,8 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
         try:
             if fixed:
                 quotes, original, seal = _au_quotes(shadow, field)
+                if original != start:
+                    raise ValueError("rescheduled race")
             else:
                 quotes, original, seal, unchanged = _hk_quotes(doc, str(race["race_number"]), dist, field)
                 seal = max(seal, model_time)

@@ -121,7 +121,7 @@ def summarize(observations):
                             'expected': dict(zip(methods, sub[:, 4].tolist()))}
     return {'paired_races': len(observations), 'days': len(days), 'results': main, 'bands': bands}
 
-def run(path, audit, root, *, observe=None):
+def run(path, audit, root, *, observe=None, observe_level=None):
     raw = path.read_bytes()
     previous = json.loads(audit.read_bytes())['diagnostic']
     if hashlib.sha256(raw).hexdigest() != SHA or previous['source_sha256'] != SHA:
@@ -181,6 +181,9 @@ def run(path, audit, root, *, observe=None):
                     # names, runner ids or held-out records.
                     observe(day, predictors['model'][0].copy(), predictors['power'][0].copy(),
                             pos.index(1), pos.index(2))
+                if observe_level is not None:
+                    observe_level(day, level, predictors['model'][0].copy(),
+                                  predictors['power'][0].copy(), pos.index(1), pos.index(2))
         train.extend(days[day])
     if len(data) + sum(ignored.values()) != len(seen):
         raise ValueError('denominator mismatch')

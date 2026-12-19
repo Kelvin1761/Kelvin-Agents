@@ -262,6 +262,7 @@ def probabilities(numbers, win, place, fit, meeting_date, *, place_k=None):
             weights = ipf(order, weights, p, target, tol=1e-11)
     result = {'exacta': {}, 'trifecta': {}, 'first4': {}, 'quinella': {}, 'duet': {}}
     w4 = p ** gs[2]
+    w4_total = w4.sum()
     for row, value in zip(order, weights):
         a, b, c = map(int, row)
         triple = tuple(numbers[i] for i in row)
@@ -270,7 +271,7 @@ def probabilities(numbers, win, place, fit, meeting_date, *, place_k=None):
         result['exacta'][pair] = result['exacta'].get(pair, 0.) + float(value)
         for d in range(n):
             if d not in (a, b, c):
-                result['first4'][triple + (numbers[d],)] = float(value * w4[d] / (w4.sum() - w4[a] - w4[b] - w4[c]))
+                result['first4'][triple + (numbers[d],)] = float(value * w4[d] / (w4_total - w4[a] - w4[b] - w4[c]))
         for indexes in itertools.combinations(sorted((a, b, c)), 2):
             key = tuple(numbers[i] for i in indexes)
             result['duet'][key] = result['duet'].get(key, 0.) + float(value)
@@ -426,7 +427,7 @@ def race_exotics(meeting_dir, race_no, now):
     if now.tzinfo is None or now.utcoffset() is None or now.astimezone(early.SYD).date().isoformat() != day:
         raise ValueError('now must be timezone-aware and on the meeting day')
     root = model_probability.default_root('au')
-    path = early.odds_index(root).get(meeting_dir.name)
+    path = early.odds_index(root, meeting_dir.name).get(meeting_dir.name)
     if not path:
         result['reason'] = 'no_early_odds'
         return result

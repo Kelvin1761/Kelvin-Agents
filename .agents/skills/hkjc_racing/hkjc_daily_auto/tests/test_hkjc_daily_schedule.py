@@ -574,6 +574,7 @@ def test_lineup_does_not_scan_or_force_rerun_after_all_pools_closed(tmp_path, mo
     monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
     monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: {'status': 'closed'})
     monkeypatch.setattr(schedule, 'collect_speedpro_best_effort', lambda *a: None)
+    monkeypatch.syspath_prepend(str(schedule.EXTRACTOR_SCRIPTS))
     import scan_lineup
     with mock.patch.object(scan_lineup, 'scan_race') as scan:
         assert schedule.run_lineup({}, tmp_path / 'state.json', meeting=meeting) == schedule.EXIT_OK
@@ -1067,3 +1068,32 @@ def test_notify_complete_requires_all_parts():
     for result, expected in cases:
         with mock.patch.object(schedule, "send_message", return_value=result):
             assert schedule.notify("週報", require_complete=True) is expected
+
+
+def test_jackpot_disabled_by_default_in_offline_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule.subprocess, 'Popen', lambda *a, **k: pytest.fail('network disabled'))
+    assert schedule.observe_jackpots_after_lineup(tmp_path)['detail'] == 'disabled'
+
+
+def test_jackpot_unavailable_never_changes_lineup_result_or_leaks_detail(tmp_path, monkeypatch):
+    import hkjc_jackpot_observation as obs
+    import wongchoi_paths
+    monkeypatch.setenv('WC_HKJC_ODDS_CAPTURE', '1')
+    monkeypatch.setattr(wongchoi_paths, 'control_state_root', lambda: tmp_path / 'ctrl')
+    meeting = {'date': '2026-10-25', 'venue':'ShaTin', 'course':'ST','url':'fixture'}
+    history = []
+    logs = []
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 10, 25))
+    monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
+    monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: history.append('odds') or {})
+    monkeypatch.setattr(schedule, 'collect_speedpro_best_effort', lambda *a: None)
+    monkeypatch.setattr(schedule, 'log', logs.append)
+    def fail(folder, root, now):
+        history.append((folder, root, now.utcoffset().total_seconds()))
+        raise RuntimeError('private-data')
+    monkeypatch.setattr(obs, 'observe', fail)
+    assert schedule.run_lineup({}, tmp_path / 'state.json', meeting=meeting) == schedule.EXIT_OK
+    assert schedule._CONTROL_OUTCOME['reason'] == 'not_analysed_yet'
+    assert history == ['odds', (tmp_path, tmp_path / 'ctrl', 0)]
+    assert any('jackpot observation failed unavailable' in msg for msg in logs)
+    assert 'private-data' not in repr(logs)

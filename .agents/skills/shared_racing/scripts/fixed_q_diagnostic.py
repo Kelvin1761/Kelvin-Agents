@@ -122,8 +122,12 @@ def audit_quote(race, row):
 
 def audit_adjacent_quote(race, row, *, day, venue, race_number):
     """Evaluate one bound adjacent win book, solely as a diagnostic."""
-    from fixed_q_evidence import validate
-    inputs = validate(race['fixed_q_evidence'], race, row, day=day, venue=venue,
+    from fixed_q_evidence import bound_row, validate
+    evidence = race['fixed_q_evidence']
+    bound = bound_row(race, evidence['combo'], evidence['quote_id'])
+    if row != bound:
+        raise ValueError('quote row does not match unique binding')
+    inputs = validate(evidence, race, bound, day=day, venue=venue,
                       race_number=race_number)
     return {**quote_math(inputs['odds'], inputs['price'], inputs['pair']),
             'elapsed_seconds': inputs['elapsed_seconds'], 'diagnostic_only': True}

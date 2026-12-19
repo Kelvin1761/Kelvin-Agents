@@ -56,6 +56,14 @@ def attach_au_exotic(race_dict, meeting_dir, race_no, *, board=_MISSING):
         return race_dict
 
     payload = {"status": str(entry.get("status") or "error")}
+    if payload["status"] == "ok":
+        try:
+            from .ticket_display import _check_au_field, _field
+            _check_au_field(entry, _field(race_dict))
+        except (ValueError, TypeError, KeyError, AttributeError, ImportError, OverflowError):
+            race_dict["au_exotic_shadow"] = {
+                "status": "field_changed", "fixed_q_status": {"status": "invalid"}}
+            return race_dict
     if entry.get("source") is not None:
         payload["source"] = entry["source"]
     if entry.get("reason") is not None:

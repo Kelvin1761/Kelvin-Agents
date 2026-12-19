@@ -193,6 +193,7 @@ def test_adjacent_evidence_rejects_stale_crossed_and_tampered_fields(card, tmp_p
     assert check()['odds'] == {1: 2.0, 2: 2.5, 3: 3.0}
     from fixed_q_diagnostic import audit_adjacent_quote
     race['fixed_q_evidence'] = evidence
+    race['Q'] = [row]
     analysis = audit_adjacent_quote(race, row, day='2026-12-19', venue='Test', race_number=2)
     assert analysis['diagnostic_only'] is True
     assert analysis['snr'] == pytest.approx(analysis['harville'] * (quote['price'] - 1))

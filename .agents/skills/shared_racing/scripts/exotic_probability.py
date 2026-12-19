@@ -65,8 +65,11 @@ def ipf(order, base, f, target, tol=1e-9, max_iter=10000):
     if p.sum() <= 0: raise ValueError('empty IPF support')
     p /= p.sum()
     # Cyclic exact KL projections onto each binary marginal constraint.
+    constraints = None
     for _ in range(max_iter):
-        for mask, desired in [(order[:, 0] == i, f[i]) for i in range(len(f))] + [(np.any(order == i, axis=1), target[i]) for i in range(len(f))]:
+        if constraints is None:
+            constraints = [(order[:, 0] == i, f[i]) for i in range(len(f))] + [(np.any(order == i, axis=1), target[i]) for i in range(len(f))]
+        for mask, desired in constraints:
             current = p[mask].sum()
             if abs(current-desired) < 1e-14: continue
             if current <= 0 or current >= 1 or desired <= 0 or desired >= 1:

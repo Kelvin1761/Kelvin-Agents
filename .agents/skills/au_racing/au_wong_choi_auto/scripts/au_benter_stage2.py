@@ -541,10 +541,14 @@ def _arm_counts():
             for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
 
 
-def _skipped(counts, arm, reason):
+def _skipped(counts, arm, reason, detail=None):
     item = counts[arm]
     item['skipped'] += 1
     item['skip_reasons'][reason] = item['skip_reasons'].get(reason, 0) + 1
+    if arm in ('bf_t10', 'bf_place_t10') and reason == 'no_probability':
+        details = item.setdefault('no_probability_details', {})
+        detail = detail if detail in ('no_match', 'no_quote', 'unknown_status', 'scoring_after_quote', 'calibration_unavailable') else 'unknown'
+        details[detail] = details.get(detail, 0) + 1
 
 
 def retry_days(root: Path, day: date) -> list[date]:
@@ -582,7 +586,7 @@ def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, na
         return {'status': 'no_match'}
 
 
-def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None):
+def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None, diagnostic=None):
     """Select and calculate the same observable market for preview and sealing."""
     from au_racing_engine.market_reference import places_paid
     day_s = meeting['day']
@@ -612,12 +616,16 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None):
             except (OSError, ValueError, TypeError, KeyError, OverflowError, AttributeError):
                 source = {'status': 'no_match'}
         if source.get('status') != 'ok':
+            if diagnostic is not None:
+                diagnostic['reason'] = source.get('status')
             return {'source': source, 'pi': None, 'p': None}
         ts = source.get('ts')
         if (isinstance(ts, bool) or not isinstance(ts, (int, float))
                 or not math.isfinite(ts) or not isinstance(source.get('pi'), dict)):
             return {'source': {'status': 'no_match'}, 'pi': None, 'p': None}
         if created.timestamp() * 1000 > ts:
+            if diagnostic is not None:
+                diagnostic['reason'] = 'scoring_after_quote'
             return {'source': source, 'pi': None, 'p': None}
         pi, k = source['pi'], source.get('k')
     else:
@@ -669,6 +677,8 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None):
             if cached_params is not None:
                 cached_params[k] = calibration
         if calibration.get('status') != 'ok':
+            if diagnostic is not None:
+                diagnostic['reason'] = 'calibration_unavailable'
             return {'source': source, 'pi': pi, 'k': k, 'p': None}
         if not calibration.get('fit_until') or calibration['fit_until'] >= day_s:
             raise ValueError('place calibration is not strictly prior')
@@ -699,6 +709,8 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None):
     params = meeting['params']
     f = fundamental_probs(abilities, params, day_s)
     if f is None:
+        if diagnostic is not None:
+            diagnostic['reason'] = 'calibration_unavailable'
         return {'source': source, 'pi': pi, 'k': k, 'p': None}
     settled = {(r['meeting'], str(r['race'])): r for r in old_results
                if r.get('day', '') < day_s and r.get('status') == 'matched' and not r.get('arm')}
@@ -728,16 +740,18 @@ def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
                     _skipped(counts, arm, 'before_switch' if day_s < SB_V2_SWITCH_DAY else 'no_eligible_scoring_snapshot')
                 continue
             rows, snap, created, hashes = sb_bundle
+        diagnostic = {} if arm == 'bf_place_t10' else None
         computed = compute_stage2(arm, {'day': day_s, 'prior': prior, 'predictions': old_predictions,
                                         'results': old_results, 'log_root': log_root,
                                         '_recorder': recorder, '_place_params': place_params,
                                         'model_version': model_probability.model_id('au')},
                                   {'rows': rows, 'number': race, 'venue': venue, 'created': created,
                                    'sb_evidence': sb_evidence, 'race_start': race_start,
-                                   'start_evidence': start_evidence}, None)
+                                   'start_evidence': start_evidence}, None, diagnostic=diagnostic)
         if not computed or not computed.get('p'):
             if counts is not None:
-                _skipped(counts, arm, (computed or {}).get('source', {}).get('skip_reason', 'no_probability'))
+                _skipped(counts, arm, (computed or {}).get('source', {}).get('skip_reason', 'no_probability'),
+                         (diagnostic or {}).get('reason'))
             continue
         pi, k, source = (computed[x] for x in ('pi', 'k', 'source'))
         if computed is None:
@@ -935,19 +949,21 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                         _skipped(counts, arm, 'before_switch' if day_s < SB_V2_SWITCH_DAY else 'no_eligible_scoring_snapshot')
                         continue
                     arm_rows, arm_snap, arm_created, arm_hashes = sb_bundle
+                diagnostic = {} if arm == 'bf_t10' else None
                 computed = compute_stage2(arm, {'day': day_s, 'prior': prior, 'params': params,
                                                 'predictions': old_predictions, 'results': old_results,
                                                 '_recorder': recorder, 'log_root': log_root,
                                                 'model_version': model_probability.model_id('au')},
                                           {'rows': arm_rows, 'number': race, 'venue': venue, 'created': arm_created,
                                            'sb_evidence': sb_evidence, 'race_start': race_start,
-                                           'start_evidence': start_evidence}, None)
+                                           'start_evidence': start_evidence}, None, diagnostic=diagnostic)
                 if computed and computed['source'].get('status') == 'offline':
                     _skipped(counts, arm, 'offline')
                     _status(out, day_s, 'offline', counts)
                     return {'day': day_s, 'status': 'offline', 'written': written}
                 if not computed or not computed.get('p'):
-                    _skipped(counts, arm, (computed or {}).get('source', {}).get('skip_reason', 'no_probability'))
+                    _skipped(counts, arm, (computed or {}).get('source', {}).get('skip_reason', 'no_probability'),
+                             (diagnostic or {}).get('reason'))
                     continue
                 pi, source = computed['pi'], computed['source']
                 if computed is None:

@@ -202,7 +202,7 @@ def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=No
                 raise ValueError('invalid existing shadow file')
         else:
             doc = {'races': {}}
-        odds_path = exotic.early.odds_index(exotic.model_probability.default_root('au')).get(meeting.name)
+        odds_path = exotic.early.odds_index(exotic.model_probability.default_root('au'), meeting.name).get(meeting.name)
         race_numbers = set()
         match = re.search(r'Race\s+(\d+)-(\d+)', meeting.name, re.I)
         if match:

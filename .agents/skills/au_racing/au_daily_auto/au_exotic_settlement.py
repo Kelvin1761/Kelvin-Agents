@@ -21,7 +21,7 @@ LABELS = ('Q', 'Exacta', 'Trifecta')
 def atomic_json(path, doc):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name, suffix='.tmp')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(doc, f, ensure_ascii=False, indent=2, allow_nan=False)

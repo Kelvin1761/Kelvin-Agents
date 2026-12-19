@@ -76,15 +76,9 @@ def snapshot_headroom_advisories(size: int | None = None) -> list[str]:
             f"（2026-10-31 就係咁漏咗 7 個場次）。睇 deploy log 嘅「最大嘅部份」"]
 
 
-def live_meetings() -> set[str] | None:
-    payload = read_live_dashboard()
+def live_odds_issues(day: str, *, payload=None) -> list[str]:
     if payload is None:
-        return None
-    return {f"{m.get('date')}|{m.get('venue')}" for m in payload.get("meetings") or []}
-
-
-def live_odds_issues(day: str) -> list[str]:
-    payload = read_live_dashboard()
+        payload = read_live_dashboard()
     if payload is None:
         return ["live dashboard odds 未能核實（讀取失敗）"]
     # 同 run 嘅判斷一樣（一樣嘢只准一個標準）：整個場次未開盤唔算問題
@@ -92,7 +86,7 @@ def live_odds_issues(day: str) -> list[str]:
 
 
 
-def au_venues_today(day: str) -> set[str] | None:
+def au_venues_today(day: str, *, observation=None) -> set[str] | None:
     """今日應該有邊幾個澳洲馬場（Sportsbet API，curl 得到，唔使瀏覽器）。"""
     try:
         import au_daily_schedule as S
@@ -103,14 +97,17 @@ def au_venues_today(day: str) -> set[str] | None:
             def retry(self, *a, **k): pass
             data: dict = {}
 
-        events = S.api_next_events(_Quiet())
-        by_day = S.events_by_day(events)
+        try:
+            by_day = S.events_by_day(S.api_next_events(_Quiet()))
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            by_day = {}
         # 全場取消（每場 statusCode 'B'）冇嘢好分析，唔算「應該有」。
         venues = {v for v, slot in (by_day.get(day) or {}).items()
                   if slot.get("status_codes") != [S.ABANDONED_STATUS]}
         # NextEvents 只有最近約 30 場 —— 後面嘅場次（2026-10-26 Newcastle）唔喺
         # 度，用佢做「應該有咩」會令漏咗嘅場次睇落似冇漏。AllRacing 有成日名單。
-        for name in S.api_day_meetings(_Quiet(), day):
+        opts = {'observation': observation} if observation is not None else {}
+        for name in S.api_day_meetings(_Quiet(), day, **opts):
             if not any(S._venue_key(name) == S._venue_key(v) for v in venues):
                 venues.add(name)
         return venues
@@ -600,7 +597,7 @@ def lpos_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]
         return [f'⚠️ Lpos 7 日覆蓋讀取失敗：{type(exc).__name__}']
 
 
-def quality_issues(day: str) -> tuple[list[str], list[str]]:
+def quality_issues(day: str, *, payload=None) -> tuple[list[str], list[str]]:
     """`(阻塞, best-effort)`。
 
     ⚠️ 兩者一定要分開。之前係同一個 list，所以一個 Drive 鏡像落後會出一句
@@ -608,7 +605,8 @@ def quality_issues(day: str) -> tuple[list[str], list[str]]:
     鏡像落後影響唔到預測同發佈。報得比實際嚴重同報得比實際輕微一樣壞，因為兩樣
     都會令人開始唔信呢條通知。
     """
-    blocking = local_quality_issues(day) + live_odds_issues(day)
+    odds = live_odds_issues(day) if payload is None else live_odds_issues(day, payload=payload)
+    blocking = local_quality_issues(day) + odds
     for critical_step in ("data-contract", "ingest-results"):
         issue = latest_step_issue(critical_step)
         if issue:
@@ -986,22 +984,69 @@ def weekly_field_health_digest(today: date | None = None, *, root: Path | None =
     return text
 
 
+def _board_inputs(day, *, root=None):
+    """Read the live board only once, then compare an independent schedule."""
+    import au_daily_schedule as schedule
+    import au_board_coverage as coverage
+    from wongchoi_paths import AU_RACING
+    payload = read_live_dashboard()
+    if not isinstance(payload, dict) or not isinstance(payload.get("meetings"), list):
+        return None, None, None, []
+    if (not isinstance(payload.get('races'), dict)
+            or any(not isinstance(m, dict) or any(not isinstance(m.get(k), str) or not m[k].strip()
+                                                   for k in ('date', 'region', 'venue'))
+                   for m in payload['meetings'])):
+        return None, None, None, []
+    today = [m for m in payload['meetings'] if m['date'] == day and m['region'] == 'au']
+    if (any(not isinstance(m.get('venue'), str) or not m['venue'].strip() for m in today)
+            or len({schedule._venue_key(m['venue']) for m in today}) != len(today)):
+        return None, None, None, []
+    live = {m['venue'] for m in today}
+    observation = {}
+    discovered = au_venues_today(day, observation=observation)
+    try:
+        times = coverage.roster(observation, day)
+    except (coverage.Incomplete, ValueError, TypeError, OSError, OverflowError, KeyError, AttributeError):
+        # Existing scored folders can still expose a missing publication, but
+        # NextEvents alone cannot establish whether an entire meeting is absent.
+        return live, None, payload, ['未能核對今日全日賽程，場次完整度未確認']
+    expected = {v for v, slot in times.items() if slot['races']}
+    issues = []
+    if discovered and {schedule._venue_key(v) for v in discovered} - {schedule._venue_key(v) for v in times}:
+        issues.append('即將開跑名單有場地未見於全日賽程')
+    try:
+        live_keys = {schedule._venue_key(v) for v in live}
+        missing = [v for v in expected if schedule._venue_key(v) not in live_keys]
+        issues.extend(coverage.compare(day, times, payload, Path(root or AU_RACING), missing_live=missing))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        issues.append('公開頁與全日賽程未能逐場核對')
+    return live, expected, payload, issues
+
+
 def check(day: str) -> dict:
     if run_in_progress():
         return {"state": "in-progress",
                 "detail": "而家有排程 run 跑緊 —— 發佈係最後一步，仲未到"}
-    live = live_meetings()
-    expect = au_venues_today(day)
+    import au_daily_schedule as schedule
+    live_today, expect, payload, mismatches = _board_inputs(day)
     scored = local_scored(day)
-    if live is None:
+    if live_today is None:
         return {"state": "unknown", "detail": "讀唔到 live dashboard"}
-    live_today = {k.split("|", 1)[1] for k in live if k.startswith(day)}
+    live_keys = {schedule._venue_key(v) for v in live_today}
     if expect is None:
-        # API 唔通就退而求其次：本機有評分而 live 冇，一樣係漏咗。
-        expect = set(scored)
-    missing_live = sorted(v for v in expect if v not in live_today)
+        # Keep local discrepancies for diagnosis, never use an unconfirmed card
+        # to start analysis or publish a stale / cancelled meeting.
+        possible = sorted(v for v in scored if schedule._venue_key(v) not in live_keys)
+        return {"state": "degraded", "issues": mismatches or ["未能核對全日賽程"],
+                "missing": possible, "publishable": [], "scored": scored,
+                "live": sorted(live_today), "expected": None}
+    missing_live = sorted(v for v in expect if schedule._venue_key(v) not in live_keys)
     if not missing_live:
-        issues, advisories = quality_issues(day)
+        try:
+            issues, advisories = quality_issues(day, payload=payload)
+        except (OSError, KeyError, AttributeError, TypeError, ValueError, OverflowError):
+            issues, advisories = ['未能核對本機資料或公開價格'], []
+        issues = mismatches + issues
         advisories = list(advisories) + corpus_column_advisories()
         base = {"live": sorted(live_today), "expected": sorted(expect),
                 "advisories": advisories}
@@ -1012,9 +1057,15 @@ def check(day: str) -> dict:
             # 講件事，但退出碼要係 0，唔可以令 ./健康.sh 見到個排程好似壞咗。
             return {"state": "ok-with-advisories", **base}
         return {"state": "ok", **base}
-    # 本機有冇評分？有 = 純發佈問題（補得到）；冇 = 分析根本未做（補唔到）。
-    publishable = [v for v in missing_live if scored.get(v, 0) > 0]
-    return {"state": "unpublished" if publishable else "unanalysed",
+    if mismatches:
+        return {"state": "degraded", "issues": mismatches, "missing": missing_live,
+                "live": sorted(live_today), "expected": sorted(expect),
+                "scored": scored, "publishable": []}
+    # Only a fully matched local card and no other data issues allow republishing.
+    scored_keys = {schedule._venue_key(k) for k, n in scored.items() if n > 0}
+    publishable = [v for v in missing_live if schedule._venue_key(v) in scored_keys]
+    unanalysed = sorted(set(missing_live) - set(publishable))
+    return {"state": "unanalysed" if unanalysed else "unpublished", "unanalysed": unanalysed,
             "missing": missing_live, "publishable": publishable,
             "live": sorted(live_today), "expected": sorted(expect),
             "scored": scored}
@@ -1057,7 +1108,8 @@ def main() -> int:
         # 唔出聲。跑緊唔係問題，而為咗「有嘢報」而報就係製造雜訊。
         return 0
     if res["state"] == "degraded":
-        notify(f"⚠️ AU 體檢 {day}\n場次已上線，但資料品質未過：\n- "
+        missing_note = ("公開頁待核對：" + "、".join(res["missing"]) + "\n") if res.get("missing") else ""
+        notify(f"⚠️ AU 體檢 {day}\n{missing_note}資料完整度未過，暫停自動補發佈\n- "
                + "\n- ".join(res.get("issues") or []) + advisory_text())
         return 1
     if res["state"] == "unknown":
@@ -1066,10 +1118,10 @@ def main() -> int:
     if res["state"] == "unanalysed":
         started, detail = start_analysis_recovery(day)
         if started:
-            notify(f"🔄 AU 體檢 {day}\n未分析：{'、'.join(res['missing'])}\n"
+            notify(f"🔄 AU 體檢 {day}\n未分析：{'、'.join(res.get('unanalysed') or res['missing'])}\n"
                    "已自動開始一次受保護補跑；完成後會再發分析／部署結果")
             return 0
-        notify(f"❌ AU 體檢 {day}\n未分析：{'、'.join(res['missing'])}\n"
+        notify(f"❌ AU 體檢 {day}\n未分析：{'、'.join(res.get('unanalysed') or res['missing'])}\n"
                f"自動補跑冇開：{detail}\n需要人手處理")
         return 1
 

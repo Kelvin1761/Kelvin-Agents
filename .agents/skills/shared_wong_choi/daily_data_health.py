@@ -45,6 +45,85 @@ def _redact(value):
     return value
 
 
+def tennis_pricing_summary(raw, day):
+    """Public counters only. Re-validate at both report and dashboard boundaries."""
+    if not isinstance(raw, dict) or raw.get('match_date') != day:
+        return None
+    out = {'match_date': day}
+
+    def counts(section, fields):
+        obj = raw.get(section)
+        if (not isinstance(obj, dict) or not all(type(obj.get(k)) is int
+                and 0 <= obj[k] <= 10000 for k in fields)):
+            return {}
+        return {k: obj[k] for k in fields}
+
+    market = counts('market_coverage', ('expected_events', 'verified_events', 'unknown_events'))
+    if market and market['expected_events'] == market['verified_events'] + market['unknown_events']:
+        source = raw['market_coverage']
+        unbound = source.get('unbound_attempts', 0)
+        if type(unbound) is int and 0 <= unbound <= 10000:
+            expected = ('unverified' if not market['verified_events'] else
+                        'partial' if market['unknown_events'] or unbound else 'observed')
+            if source.get('code') == expected and (market['expected_events'] or unbound):
+                out['market_coverage'] = dict(market, code=expected, unbound_attempts=unbound)
+    key = 'priced_serve_freshness'
+    sides = counts(key, ('wta_matches', 'match_sides', 'fresh', 'stale',
+                         'no_history', 'unknown', 'unknown_tour_matches'))
+    if (sides and raw[key].get('status') == 'observed'
+            and raw[key].get('scope') == 'emitted_priced_wta_match_sides'
+            and sides['wta_matches'] + sides['unknown_tour_matches'] <= 2000
+            and sides['match_sides'] == 2 * sides['wta_matches']
+            and sides['match_sides'] == sum(sides[k] for k in ('fresh', 'stale', 'no_history', 'unknown'))
+            and (sides['match_sides'] or sides['unknown_tour_matches'])):
+        out[key] = dict(sides, status='observed', scope='emitted_priced_wta_match_sides')
+    return out if len(out) > 1 else None
+
+
+def tennis_lookup_summary(raw, day):
+    """Screen the three provider lookups for one review. No match or player IDs."""
+    if (not isinstance(raw, dict) or raw.get('target_date') != day
+            or raw.get('provider') not in ('composite_results', 'other_provider_results')):
+        return None
+    out = {'target_date': day, 'provider': raw['provider']}
+    stopped = False
+    acquired = discarded = 0
+    for role in ('target', 'previous', 'next'):
+        item = raw.get(role)
+        if not isinstance(item, dict):
+            return None
+        state, n, lost = (item.get(key) for key in ('state', 'rows', 'discarded_rows'))
+        if stopped and state != 'not_attempted':
+            return None
+        if state in ('empty', 'nonempty'):
+            if (type(n) is not int or not 0 <= n <= 10_000_000 or (n == 0) != (state == 'empty')
+                    or type(lost) is not int or lost not in (0, n)):
+                return None
+            acquired += n
+            discarded += lost
+        elif state in ('failed', 'unknown', 'not_attempted'):
+            if n is not None or lost is not None or (state == 'not_attempted' and not stopped):
+                return None
+            stopped |= state == 'failed'
+        else:
+            return None
+        out[role] = {'state': state, 'rows': n, 'discarded_rows': lost}
+    if discarded != (acquired if stopped else 0):
+        return None
+    out['discarded_rows'] = discarded
+    for source in ('tennismylife_results', 'tennisexplorer_results'):
+        if raw.get(source) not in ('nonempty', 'empty', 'partial', 'failed', 'unknown'):
+            return None
+        out[source] = raw[source]
+    if 'result_rows_skipped' in raw:
+        n = raw['result_rows_skipped']
+        if (type(n) is not int or not 0 <= n <= 10_000_000
+                or (n and out['tennisexplorer_results'] not in ('partial', 'failed'))):
+            return None
+        out['result_rows_skipped'] = n
+    return out
+
+
 def source_observation(domain, record, day):
     """Bounded diagnostic context only. No retries, alarm masking or names."""
     if not isinstance(record, dict):
@@ -58,6 +137,7 @@ def source_observation(domain, record, day):
         approved = ('legacy_unverified', 'redirect_detected', 'parser_failed', 'empty_unconfirmed',
                     'source_warning', 'history_store_completed_nonempty', 'ambiguous_selection',
                     'source_failure_before_parser', 'ingestion_failure_unknown_phase',
+                    'no_parsed_rows', 'history_store_failed', 'connection_failed', 'http_failed',
                     'missing_selection', 'check_unavailable')
         out = {'code': code if code in approved else 'check_unavailable',
                'run_day': record['run_day'], 'review_day': review}
@@ -67,6 +147,12 @@ def source_observation(domain, record, day):
                 out[key] = n
         if out['code'] == 'history_store_completed_nonempty' and not out.get('parsed_rows'):
             out['code'] = 'check_unavailable'
+        lookup = tennis_lookup_summary(record.get('lookup'), review)
+        if lookup:
+            out['lookup'] = lookup
+        pricing = tennis_pricing_summary(record.get('pricing'), day.isoformat())
+        if pricing:
+            out['pricing'] = pricing
         return out
     if domain == 'au' and record.get('day') == day.isoformat() and record.get('diagnostic_only') is True:
         n = record.get('races_expected')

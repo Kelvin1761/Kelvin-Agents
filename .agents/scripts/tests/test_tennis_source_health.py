@@ -286,3 +286,135 @@ def test_previous_daily_no_reviews_or_events_never_proves_success(tmp_path, monk
     out = health.audit_previous_daily(tmp_path, now)
     assert out['code'] == 'legacy_unverified' and out['current_run_evidence'] == 'unverified'
     assert out['automatic_alert'] is False
+
+
+def test_exact_daily_pricing_counters_sanitized_end_to_end(tmp_path, monkeypatch):
+    import json
+    from zoneinfo import ZoneInfo
+    now = datetime(2026, 12, 20, 7, 45, tzinfo=ZoneInfo('Australia/Sydney'))
+    path, manifest = previous_fixture(tmp_path, monkeypatch, now)
+    rows = manifest['operations'][0]['detail']['source_payload']['source_analyses']
+    imports = {
+        'market_coverage': {'code': 'partial', 'expected_events': 4, 'verified_events': 3, 'unknown_events': 1,
+                            'secret': 'private'},
+        'priced_serve_freshness': {'scope': 'emitted_priced_wta_match_sides', 'status': 'observed',
+            'wta_matches': 2, 'match_sides': 4, 'fresh': 1, 'stale': 1, 'no_history': 2, 'unknown': 0,
+            'unknown_tour_matches': 7, 'secret': 'private'}}
+    rows.append({'date': '2026-12-20', 'imports': imports, 'errors': [], 'warnings': []})
+
+    def inspect():
+        path.write_text(json.dumps(manifest))
+        report = health.audit_previous_daily(tmp_path, now)
+        from shared_wong_choi.daily_data_health import source_observation
+        projected = source_observation('tennis', report, now.date())
+        assert 'private' not in repr(projected)
+        assert projected['code'] == 'empty_unconfirmed'
+        return projected.get('pricing')
+
+    summary = inspect()
+    assert summary['market_coverage']['verified_events'] == 3
+    assert summary['priced_serve_freshness']['no_history'] == 2
+    rows.append(rows[-1])
+    assert inspect() is None
+    rows.pop()
+    rows[-1]['date'] = '2026-12-19'
+    assert inspect() is None
+    rows[-1]['date'] = '2026-12-20'
+    imports['market_coverage']['unknown_events'] = False
+    assert 'market_coverage' not in inspect()
+    imports['priced_serve_freshness']['fresh'] = 2
+    assert inspect() is None
+
+
+def test_daily_lookup_lost_rows_are_one_attempt_and_strictly_scoped(tmp_path, monkeypatch):
+    import json
+    from zoneinfo import ZoneInfo
+    from shared_wong_choi.daily_data_health import source_observation
+    from tennis_wc.settle.results import _source_observations
+    now = datetime(2026, 12, 20, 7, 45, tzinfo=ZoneInfo('Australia/Sydney'))
+    path, manifest = previous_fixture(tmp_path, monkeypatch, now)
+    observations = review(manifest)['source_observations']
+    when = observations[0]['observed_at']
+    target = '2026-12-18'
+    items = _source_observations(target, {'provider': 'composite', 'error': 'private', 'lookup_audit': [
+        {'date': target, 'state': 'ok', 'rows': 21},
+        {'date': '2026-12-17', 'state': 'empty', 'rows': 0},
+        {'date': '2026-12-19', 'state': 'error', 'rows': None}],
+        'tennismylife': {'files': 1, 'rows_seen': 6, 'results_imported': 1},
+        'tennisexplorer': {'error': 'private'}}, when)
+    items[0]['message'] = 'private'
+    original = deepcopy(observations)
+
+    def inspect(values):
+        observations[:] = original + values
+        path.write_text(json.dumps(manifest))
+        report = health.audit_previous_daily(tmp_path, now)
+        assert 'private' not in repr(report) and report['coverage_proven'] is False
+        projected = source_observation('tennis', report, now.date())
+        assert projected['code'] == 'empty_unconfirmed'
+        return projected.get('lookup')
+
+    summary = inspect(items[::-1])
+    assert summary['discarded_rows'] == 21
+    assert summary['target']['rows'] == 21
+    assert summary['previous']['state'] == 'empty' and summary['next']['state'] == 'failed'
+    assert summary['tennisexplorer_results'] == 'failed'
+    assert summary['tennismylife_results'] == 'nonempty'
+    assert inspect(items + items) is None
+    assert inspect(items[1:] + [items[-1]]) is None
+    for index, field, value in [(0, 'target_date', '2026-12-17'), (0, 'date', '2026-12-19'),
+            (0, 'rows', True), (0, 'rows', 10_000_001), (0, 'discarded_rows', 0),
+            (1, 'date_role', 'next'), (1, 'state', ['nonempty']), (1, 'source', 'other_provider_results'),
+            (3, 'observed_at', '2026-12-19T07:04:00Z'), (4, 'state', 'private')]:
+        bad = deepcopy(items)
+        bad[index][field] = value
+        assert inspect(bad) is None
+    assert inspect([dict(i, observed_at='2026-12-21T00:00:00Z') for i in items]) is None
+    assert inspect([dict(i, observed_at='2026-12-12T00:00:00Z') for i in items]) is None
+    ok = deepcopy(items)
+    ok[0]['discarded_rows'] = 0
+    ok[2].update(state='empty', rows=0, discarded_rows=0)
+    assert inspect(ok)['discarded_rows'] == 0
+    ok[0]['discarded_rows'] = 21
+    assert inspect(ok) is None
+
+
+def test_history_diagnostic_codes_do_not_depend_on_private_error_text(monkeypatch):
+    m, a = produce(monkeypatch, fail=True)
+    row = review(m)['source_observations'][0]
+    for label, expected in [('cross_host_redirect', 'redirect_detected'), ('http_status', 'http_failed'),
+                            ('transport_error', 'connection_failed')]:
+        row['source_error_code'] = label
+        review(m)['errors'][0]['error'] = 'private'
+        out = call(m, a)
+        assert out['code'] == expected and 'private' not in repr(out)
+    row.update(source_error_code='ingestion_error', parser_passed=True, parsed_rows=2, parse_skipped=0,
+               parser_state='nonempty', source_identity='requested_url_checked', ingestion_state='failed_during_store')
+    assert call(m, a)['code'] == 'history_store_failed'
+    row['parsed_rows'] = False
+    assert call(m, a)['code'] == 'invalid_observation'
+
+
+def test_every_score_row_skipped_does_not_mean_rest_day(monkeypatch):
+    m, a = produce(monkeypatch, '<table class="result"></table>')
+    record = review(m)['source_observations'][0]
+    record['parse_skipped'] = 11
+    assert call(m, a)['code'] == 'no_parsed_rows'
+
+
+def test_provider_skipped_rows_reach_daily_note_but_never_imply_success():
+    from shared_wong_choi.daily_data_health import tennis_lookup_summary
+    from tennis_wc.settle.results import _source_observations
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    when = now.isoformat()
+    dates = ['2026-03-01', '2026-02-28', '2026-03-02']
+    for n in (0, 3):
+        value = {'provider': 'composite', 'lookup_audit': [
+            {'date': day, 'state': 'empty', 'rows': 0} for day in dates],
+            'tennisexplorer': {'rows_parsed': n, 'rows_skipped': 11, 'imported': 0}}
+        observed = _source_observations(REVIEW, value, when)
+        out = health._lookup_summary(observed, REVIEW, now-timedelta(seconds=60), now)
+        assert out['tennisexplorer_results'] == 'partial' and out['result_rows_skipped'] == 11
+        assert tennis_lookup_summary(dict(out, result_rows_skipped=True), REVIEW) is None
+        assert tennis_lookup_summary(dict(out, tennisexplorer_results='nonempty'), REVIEW) is None

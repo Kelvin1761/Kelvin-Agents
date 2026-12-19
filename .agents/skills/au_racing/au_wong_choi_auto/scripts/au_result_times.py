@@ -195,7 +195,7 @@ def _fill_locked(results_csv, official, winning, runners, apply, report_path):
         shutil.copy2(results_csv, backup)
         tmp_name = None
         try:
-            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8', newline='', dir=results_csv.parent, delete=False) as handle:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8-sig' if original.startswith(b'\xef\xbb\xbf') else 'utf-8', newline='', dir=results_csv.parent, suffix='.tmp', delete=False) as handle:
                 tmp_name = handle.name
                 writer = csv.DictWriter(handle, fieldnames=fields)
                 writer.writeheader()

@@ -97,7 +97,7 @@ def _ingest_odds_reporting(ingest_odds, match_date: str) -> dict:
     return {"rows": rows, "errors": rejected}
 
 
-def refresh_sources(match_date: str, stages: Stages) -> None:
+def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
     from tennis_wc.sources.confirmed_metadata import backfill_confirmed_metadata_for_date
     from tennis_wc.sources.ingest_matches import ingest_default_history, ingest_upcoming_matches
     from tennis_wc.sources.ingest_odds import enrich_sportsbet_event_markets, ingest_odds
@@ -107,6 +107,7 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
     from tennis_wc.model.elo_builder import build_sackmann_elo
 
     year = int(match_date[:4])
+    event_receipts = None
     for label, step in (
         ("tournaments", lambda: ingest_tournaments(match_date, match_date)),
         ("rankings_atp", lambda: ingest_rankings("ATP", match_date)),
@@ -119,7 +120,9 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
         ("event_markets", lambda: enrich_sportsbet_event_markets(match_date)),
         ("metadata_backfill", lambda: backfill_confirmed_metadata_for_date(match_date)),
     ):
-        stages.run(label, step)
+        result = stages.run(label, step)
+        if label == "event_markets" and isinstance(result, dict):
+            event_receipts = result.get("receipt_attempts")
     # A day with only match-winner odds means the per-event pages failed.
     with get_connection() as conn:
         rows, markets = conn.execute("""
@@ -129,6 +132,7 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
     if rows and markets <= 1:
         stages.errors.append({"source": "event_markets",
                               "error": "only_match_winner_odds_captured__multi_market_enrichment_incomplete"})
+    return event_receipts
 
 
 def merge_identities() -> dict:
@@ -210,7 +214,7 @@ def predict_matches(match_date: str, stages: Stages) -> dict:
             "predictions": stored, "pregame_skipped": skipped}
 
 
-def price_props(match_date: str) -> int:
+def price_props(match_date: str, serve_diagnostic: dict | None = None) -> int:
     from tennis_wc.pricing.props import price_date_witnessed
     from tennis_wc.settle.props import settle_props
     from tennis_wc.store.ledger import record_rows
@@ -225,7 +229,14 @@ def price_props(match_date: str) -> int:
                              f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}-{uuid.uuid4().hex[:8]}")
         except Exception as exc:  # noqa: BLE001 - archival must never block record_rows
             _LOG.warning("prop seal skipped: %s", exc)
-        return record_rows(conn, rows, now)
+        recorded = record_rows(conn, rows, now)
+        if serve_diagnostic is not None:
+            try:
+                from tennis_wc.monitor import priced_serve_freshness
+                serve_diagnostic.update(priced_serve_freshness(conn, rows, match_date))
+            except Exception:  # noqa: BLE001 - diagnostics cannot alter pricing
+                serve_diagnostic.update({"status": "unavailable"})
+        return recorded
 
 
 def price_day(match_date: str, *, today: str) -> dict:
@@ -239,7 +250,7 @@ def price_day(match_date: str, *, today: str) -> dict:
 
     stages = Stages()
     stages.run("settlement_backlog", lambda: settle_backlog(match_date))
-    refresh_sources(match_date, stages)
+    event_receipts = refresh_sources(match_date, stages)
     stages.run("identity_merge", merge_identities)
     with get_connection() as conn:
         slate = audit_current_slate(conn, match_date, apply=True)
@@ -247,13 +258,18 @@ def price_day(match_date: str, *, today: str) -> dict:
         stages.warnings.append({"source": "slate_integrity",
                                 "warning": f"held fixtures (excluded from card): {slate['held']}"})
     model = predict_matches(match_date, stages)
-    props = stages.run("prop_pricing", lambda: price_props(match_date))
+    serve_diagnostic = {"status": "unavailable"}
+    props = stages.run("prop_pricing", lambda: price_props(match_date, serve_diagnostic))
+    market_coverage_diagnostic = {}
     with get_connection() as conn:
         from tennis_wc import monitor
 
         stages.warnings += (monitor.silent_prop_families(conn, match_date)
-                            + monitor.market_group_coverage(conn, match_date)
+                            + monitor.market_group_coverage(conn, match_date, monitor.MIN_MARKET_COVERAGE,
+                                                            event_receipts, market_coverage_diagnostic)
                             + monitor.stale_serve_history(conn, match_date))
+    stages.imports["market_coverage"] = market_coverage_diagnostic
+    stages.imports["priced_serve_freshness"] = serve_diagnostic
     report = stages.run("daily_report", lambda: write_report(match_date), source=False)
     payload = {
         "date": match_date, **model,
@@ -262,6 +278,7 @@ def price_day(match_date: str, *, today: str) -> dict:
         "report_path": str(report),
         "source_errors": stages.errors, "source_warnings": stages.warnings, "source_imports": stages.imports,
         "slate_integrity": slate, "stage_timings": stages.timings,
+        "market_coverage_diagnostic": market_coverage_diagnostic,
     }
     payload["readiness"] = readiness(payload, horizon=horizon(match_date, today))
     _record_run(match_date, payload)

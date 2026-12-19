@@ -72,7 +72,7 @@ def _rows(root, suffix, day):
                 yield item
 
 
-def _key(item, day):
+def benter_race_key(item, day):
     name = item["meeting"]
     match = re.fullmatch(re.escape(day) + r" .+ Race 1-([1-9]\d*)", name)
     _require(match and 1 <= _count(item["race"]) <= int(match[1]))
@@ -88,7 +88,7 @@ def _benter(root, day, expected, meetings):
     counts = Counter()
     for item in _rows(root, "", day):
         arm = item["arm"]
-        key = (*_key(item, day), arm)
+        key = (*benter_race_key(item, day), arm)
         _require(arm in _ARMS and key not in predictions)
         counts[arm] += 1
         if arm in _PLACES:
@@ -108,7 +108,7 @@ def _benter(root, day, expected, meetings):
                  and counts[arm] == written + _count(reasons.get("already_sealed", 0)))
     for item in _rows(root, "_Results", day):
         arm = item.get("arm")
-        key = (*_key(item, day), arm)
+        key = (*benter_race_key(item, day), arm)
         _require(key not in outcomes)
         state = item["status"]
         if arm is None:

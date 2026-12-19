@@ -165,8 +165,8 @@ def _research(root, now):
     done = _time(work.get("completed_at"))
     started = _time(work.get("started_at"))
     stamp = _time(loop.get("as_of"))
-    stage = loop.get("dev_screen") or {}
-    counts = stage.get("counts") or {}
+    stage = loop.get("dev_screen") if isinstance(loop.get("dev_screen"), dict) else {}
+    counts = stage.get("counts") if isinstance(stage.get("counts"), dict) else {}
     state = "unknown"
     if work.get("status") == "error" or (failed and (not done or failed > done)):
         state = "error"
@@ -183,7 +183,15 @@ def _research(root, now):
             state = "empty"
         elif stage.get("status") == "missing_queue":
             state = "missing_queue"
-    return {"status": state, "date": stamp.astimezone(_SYDNEY).date().isoformat() if stamp else None,
+    totals = {}
+    if state in ("blocked", "empty") and "worklist" in stage:
+        from research_counts import counts_for_display
+        try:
+            totals = {"intake": counts_for_display(stage)}
+        except ValueError:
+            state = "error"
+            counts = {}
+    return {"status": state, **totals, "date": stamp.astimezone(_SYDNEY).date().isoformat() if stamp else None,
             "leads": _n(loop.get("leads")), "evaluated": _count(stage.get("evaluated")),
             "missing_evidence": _count(counts.get("blocked_full_dev_unverified")),
             "missing_adapter": _count(counts.get("blocked_no_dev_adapter")),

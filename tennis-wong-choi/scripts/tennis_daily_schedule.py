@@ -367,9 +367,13 @@ def daily(today: date) -> None:
     review = run.review_day(yesterday)
     review.setdefault("source_errors", []).extend({"source": "tennisexplorer_history", **e}
                                    for e in (history or {}).get("errors", []))
+    result_payload = review.get("results")
+    result_observations = result_payload.get("source_observations") if isinstance(result_payload, dict) else None
+    result_observations = result_observations if isinstance(result_observations, list) else []
     _CONTROL_ANALYSES.append({"date": yesterday, "stage": "review", "errors": review["source_errors"],
                               "error_count": len(review["source_errors"]),
-                              "source_observations": (history or {}).get("source_observations", [])})
+                              "source_observations": ((history or {}).get("source_observations") or [])
+                              + result_observations})
     if review["source_errors"]:
         log(f"WARNING: review source_errors: {json.dumps(review['source_errors'], ensure_ascii=False)}")
     try:
@@ -466,6 +470,14 @@ def _lowtier_corpus(match_date: str) -> dict:
         return summary
     except Exception as exc:  # noqa: BLE001
         log(f"WARNING: lower-tier corpus top-up failed: {exc}")
+        try:
+            from tennis_wc.sources.ingest_tennisexplorer_history import store_failure_observation
+            failed = store_failure_observation(exc, match_date)
+        except Exception:  # observation is optional, never replace the existing failure
+            failed = None
+        if failed is not None:
+            return {"errors": [{"date": match_date, "phase": "store", "error": "history store failed"}],
+                    "source_observations": [failed]}
         return {"errors": [{"error": f"{type(exc).__name__}: {exc}"}],
                 "source_observations": [{"source": "tennisexplorer_history", "date": match_date,
                     "observed_at": datetime.now(timezone.utc).isoformat(),

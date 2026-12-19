@@ -954,6 +954,13 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
             diagnostic_note = explain(diagnostics) if diagnostics["pending"] else ""
         except Exception:  # additive details must never alter the established alerts
             diagnostic_note = ""
+        if diagnostic_note:
+            try:
+                from tennis_settlement_diagnostic import pending_data_breakdown, breakdown_note
+                detail_counts = pending_data_breakdown(con, end, local_now)
+                diagnostic_note += breakdown_note(detail_counts, diagnostics["pending"])
+            except Exception:  # this optional breakdown may never erase the base note
+                pass
     finally:
         con.close()
     return [{"domain": "tennis", "source": name, "status": status, "error": detail,

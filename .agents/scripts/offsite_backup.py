@@ -41,10 +41,12 @@ import secrets
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -104,14 +106,20 @@ SYSTEM_ITEMS = [
     ("repo-state", PRIMARY_REPO, _STATE_GLOBS),
 ]
 SYSTEM_MAX_FILE = 200 * 1024 * 1024     # 大過呢個（例如網球 DB）另外處理
+SYSTEM_MAX_STAGE = 1024 ** 3 - 1
+LOCAL_RESERVE = 10 * 1024 ** 3
+LOCAL_PRIVATE_TMP = Path('/private/tmp')
+LOCAL_DEVICE_ANCHOR = Path('/System/Volumes/Data')
+EXTERNAL_VOLUME = Path('/Volumes/Kelvin Hardisk 1')
 
 
-def stage_system(work: Path, items=None) -> Path | None:
+def stage_system(work: Path, items=None, *, max_bytes: int | None = None) -> Path | None:
     """將系統狀態抄去 work/system/<標籤>/...，寫 `_manifest.json`。→ 暫存根目錄（冇嘢就 None）。"""
     items = SYSTEM_ITEMS if items is None else items
     root = work / "system"
     manifest = {"home": str(HOME), "items": {}}
     copied = 0
+    copied_bytes = 0
     for label, base, globs in items:
         if not base.is_dir():
             continue
@@ -127,15 +135,53 @@ def stage_system(work: Path, items=None) -> Path | None:
                 seen.add(src)
                 dst = root / label / src.relative_to(base)
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                if max_bytes is None:
+                    shutil.copy2(src, dst)
+                else:
+                    copied_bytes += _copy_system_bounded(src, dst, max_bytes - copied_bytes)
                 copied += 1
         if seen:
             manifest["items"][label] = str(base)
     if not copied:
         return None
-    (root / "_manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=1)
+    if max_bytes is not None and copied_bytes + len(manifest_text.encode('utf-8')) > max_bytes:
+        raise BackupError('系統暫存超出本機安全上限')
+    if max_bytes is not None and shutil.disk_usage(root).free - len(manifest_text.encode('utf-8')) < LOCAL_RESERVE:
+        raise BackupError('本機系統暫存空間不足')
+    (root / "_manifest.json").write_text(manifest_text, encoding="utf-8")
     os.utime(root / "_manifest.json", (0, 0))     # 固定 mtime：內容唔變就唔令成組重傳
     return root
+
+
+def _copy_system_bounded(src: Path, dst: Path, remaining: int) -> int:
+    """Copy no more than the remaining local-only budget, rejecting races."""
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_size > remaining:
+            raise BackupError('系統暫存超出本機安全上限或來源無效')
+        total = 0
+        with os.fdopen(fd, 'rb', closefd=False) as reader, dst.open('xb') as writer:
+            while True:
+                chunk = reader.read(min(1024 * 1024, remaining - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > remaining:
+                    raise BackupError('系統暫存超出本機安全上限')
+                if shutil.disk_usage(dst.parent).free - len(chunk) < LOCAL_RESERVE:
+                    raise BackupError('本機系統暫存空間不足')
+                writer.write(chunk)
+        after = os.fstat(fd)
+        current = os.stat(src, follow_symlinks=False)
+        identity = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+        if total != before.st_size or identity(before) != identity(after) or identity(after) != identity(current):
+            raise BackupError('系統暫存來源在複製期間改變')
+        shutil.copystat(src, dst, follow_symlinks=False)
+        return total
+    finally:
+        os.close(fd)
 
 
 def place_system(restored: Path, *, overwrite: bool = False, dry_run: bool = False) -> dict:
@@ -400,14 +446,41 @@ def _zstd() -> str:
     return shlex.quote(found)
 
 
+def _missing_member(group: dict, relative: str, *, is_file: bool) -> SourceChanged:
+    """Give operators a reproducible clue without emitting private file names."""
+    parts = Path(relative).parts
+    if 'AU_Racing_Time_Evidence' in parts:
+        area = 'au_time_evidence'
+    elif 'AU_Racing' in parts:
+        area = 'au_archive' if 'Archive' in parts else 'au_active'
+    else:
+        area = 'other'
+    name = Path(relative).name
+    # Classification only. Resolve the folder vocabulary from the archive
+    # writer so the hint does not become a second snapshot discovery path.
+    from offload_prediction_snapshots import PLATFORMS, HKJC_LEGACY
+    prediction = any(p.name in parts for p in (*PLATFORMS.values(), HKJC_LEGACY))
+    kind = ('member' if not is_file else
+            'prediction' if prediction else
+            'working_name' if name.startswith(('.', 'tmp')) else 'regular_name')
+    # Hint only. A name that looks temporary is still a hard failure.
+    token = hashlib.sha256(os.fsencode(relative)).hexdigest()[:16]
+    reason = '來源清單包含不存在的檔案' if is_file else '來源清單為空或缺少組別'
+    return SourceChanged(f"{reason}：{group['name']} [{area}/{kind} ref={token}]")
+
+
 def _validate_group(group: dict, files: list[list]) -> None:
     base = Path(group["base"])
     if not base.is_dir() or ("source_dev" in group and base.stat().st_dev != group["source_dev"]):
         raise BackupError(f"來源消失或卸載：{group['name']}")
-    if not files or any(not (base / member).exists() for member in group.get("members", [])):
+    if not files:
         raise BackupError(f"來源清單為空或缺少組別：{group['name']}")
-    if any(not (base / f[0]).is_file() for f in files):
-        raise BackupError(f"來源清單包含不存在的檔案：{group['name']}")
+    for member in group.get("members", []):
+        if not (base / member).exists():
+            raise _missing_member(group, member, is_file=False)
+    for f in files:
+        if not (base / f[0]).is_file():
+            raise _missing_member(group, f[0], is_file=True)
 
 
 def pack(group: dict, files: list[list], key_file: str, workdir: Path) -> list[Path]:
@@ -441,7 +514,10 @@ def pack(group: dict, files: list[list], key_file: str, workdir: Path) -> list[P
             break
         transient = "cannot stat" in proc.stderr.lower() or "file changed" in proc.stderr.lower()
         if not transient or attempt:
+            listing_present = listing.is_file()
             listing.unlink(missing_ok=True)
+            if transient and listing_present:
+                raise SourceChanged(f"打包 {group['name']} 失敗：{proc.stderr[-400:]}")
             raise BackupError(f"打包 {group['name']} 失敗：{proc.stderr[-400:]}")
         for part in workdir.glob("part.*"):
             part.unlink(missing_ok=True)
@@ -517,20 +593,154 @@ def read_state() -> dict:
 
 def write_state(state: dict) -> None:
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(STATE)
+    fd, name = tempfile.mkstemp(dir=STATE.parent, prefix='.backup-state-', suffix='.tmp')
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            json.dump(state, output, ensure_ascii=False, indent=1)
+            output.flush()
+            os.fsync(output.fileno())
+        tmp.replace(STATE)
+        parent = os.open(STATE.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(parent)
+        finally:
+            os.close(parent)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def _workroot(estimated_bytes: int = 0) -> Path:
-    """Use local temporary storage unless the estimate breaches the 10 GB reserve."""
+def _workroot(estimated_bytes: int | None = None) -> Path:
+    """Large work requires the designated mounted external volume."""
+    # Historical inspection API only. All writers pass an explicit estimate.
+    if estimated_bytes is None:
+        return Path(tempfile.gettempdir())
+    if type(estimated_bytes) is not int or estimated_bytes < 0:
+        raise BackupError('無效暫存空間估算')
     local = Path(tempfile.gettempdir())
-    if estimated_bytes > max(0, shutil.disk_usage(local).free - 10 * 1024**3):
-        if not os.path.ismount("/Volumes/Kelvin Hardisk 1"):
+    if estimated_bytes > 1024**3 or shutil.disk_usage(local).free - estimated_bytes < LOCAL_RESERVE:
+        if EXTERNAL_VOLUME.is_symlink() or not os.path.ismount(EXTERNAL_VOLUME):
             raise BackupError("暫存空間不足，外置碟未掛載")
-        SCRATCH.mkdir(parents=True, exist_ok=True)
+        volume_dev = EXTERNAL_VOLUME.stat().st_dev
+        if volume_dev == LOCAL_DEVICE_ANCHOR.stat().st_dev:
+            raise BackupError('外置暫存與本機在同一裝置')
+        try:
+            relative = SCRATCH.relative_to(EXTERNAL_VOLUME)
+        except ValueError as exc:
+            raise BackupError('外置暫存路徑無效') from exc
+        current = EXTERNAL_VOLUME
+        for part in relative.parts:
+            if part in ('.', '..'):
+                raise BackupError('外置暫存路徑無效')
+            if not os.path.ismount(EXTERNAL_VOLUME) or EXTERNAL_VOLUME.stat().st_dev != volume_dev:
+                raise BackupError('外置碟已卸載或更換')
+            current = current / part
+            if current.is_symlink():
+                raise BackupError('外置暫存路徑不可是 symlink')
+            current.mkdir(exist_ok=True)
+            if current.is_symlink() or current.stat().st_dev != volume_dev:
+                raise BackupError('外置暫存裝置不符')
+        if shutil.disk_usage(SCRATCH).free < estimated_bytes:
+            raise BackupError('外置暫存空間不足')
         return SCRATCH
     return local
+
+
+def _system_workroot() -> tuple[Path, int]:
+    """A fixed local-only root; never consult TMPDIR for credential staging."""
+    root = LOCAL_PRIVATE_TMP
+    if (root.is_symlink() or not root.is_dir() or root.stat().st_dev != LOCAL_DEVICE_ANCHOR.stat().st_dev
+            or root.stat().st_dev != HOME.stat().st_dev):
+        raise BackupError('系統暫存目錄非可信本機裝置')
+    info = root.stat()
+    if info.st_uid not in (0, os.geteuid()) or (info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX):
+        raise BackupError('系統暫存目錄權限不安全')
+    available = shutil.disk_usage(root).free - LOCAL_RESERVE
+    if available <= 0:
+        raise BackupError('本機系統暫存空間不足')
+    return root, min(available, SYSTEM_MAX_STAGE)
+
+
+def _check_external_work(root: Path, device: int | None) -> None:
+    if device is None:
+        return
+    if (EXTERNAL_VOLUME.is_symlink() or not os.path.ismount(EXTERNAL_VOLUME) or EXTERNAL_VOLUME.stat().st_dev != device
+            or root.is_symlink() or root.stat().st_dev != device):
+        raise BackupError('外置暫存已卸載或更換')
+    try:
+        parts = root.relative_to(EXTERNAL_VOLUME).parts
+    except ValueError as exc:
+        raise BackupError('外置暫存路徑無效') from exc
+    current = EXTERNAL_VOLUME
+    for part in parts:
+        if part in ('.', '..'):
+            raise BackupError('外置暫存路徑無效')
+        current = current / part
+        if current.is_symlink() or current.stat().st_dev != device:
+            raise BackupError('外置暫存路徑已改變')
+
+
+@contextmanager
+def _private_work(estimate: int):
+    """Never send plaintext SQLite, extracted contents or file lists to bare removable storage."""
+    root = _workroot(estimate)
+    if root == SCRATCH:
+        from offsite_scratch import ScratchError, encrypted_workspace
+        device = EXTERNAL_VOLUME.stat().st_dev
+        try:
+            with encrypted_workspace(root, estimate, lambda p: _check_external_work(p, device)) as pair:
+                yield pair
+        except ScratchError as exc:
+            raise BackupError(str(exc)) from exc
+        return
+    if (root.is_symlink() or not root.is_dir() or root.stat().st_dev != HOME.stat().st_dev
+            or estimate > 1024**3):
+        raise BackupError('本機暫存位置不安全')
+    folder = Path(tempfile.mkdtemp(prefix='offsite-', dir=root))
+    identity = folder.stat()
+
+    def verify():
+        current = folder.lstat()
+        if (not stat.S_ISDIR(current.st_mode) or not os.path.samestat(identity, current)
+                or current.st_uid != os.geteuid() or stat.S_IMODE(current.st_mode) != 0o700
+                or current.st_dev != HOME.stat().st_dev):
+            raise BackupError('本機暫存位置已更換')
+
+    try:
+        verify()
+        yield folder, verify
+    finally:
+        verify()
+        shutil.rmtree(folder)
+
+
+def _recovery_bytes(groups, *, drill):
+    """One group at a time. Only drills unpack plaintext in temporary storage."""
+    def required(group):
+        sizes = [o['bytes'] for o in group['objects']]
+        if drill:
+            sizes += [row[1] for row in group['files']]
+        if any(type(n) is not int or n < 0 for n in sizes):
+            raise BackupError('還原清單容量無效')
+        return sum(sizes) + 1024**2
+
+    return max((required(g) for g in groups), default=0)
+
+
+def _download_parts(be, group, work, check):
+    check()
+    folder = work / 'dl'
+    folder.mkdir()
+    parts = []
+    for i, obj in enumerate(group['objects']):
+        check()
+        part = folder / f'part.{i:03d}'
+        be.get(obj['key'], part)
+        check()
+        if _sha256(part) != obj['sha256'] or part.stat().st_size != obj['bytes']:
+            raise BackupError(f"{obj['key']} sha256 或容量對唔上")
+        parts.append(part)
+    return folder, parts
 
 
 def _tennis_snapshot(workdir: Path) -> Path | None:
@@ -544,12 +754,13 @@ def _tennis_snapshot(workdir: Path) -> Path | None:
     out = workdir / "tennis-db"
     out.mkdir(parents=True, exist_ok=True)
     target = out / "tennis_wc.db"
-    src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    dst = sqlite3.connect(target)
-    with dst:
-        src.backup(dst)
-    src.close()
-    dst.close()
+    with ExitStack() as stack:
+        src = sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)
+        stack.callback(src.close)
+        dst = sqlite3.connect(target)
+        stack.callback(dst.close)
+        with dst:
+            src.backup(dst)
     return out
 
 
@@ -600,6 +811,8 @@ def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dic
         return result
     except BaseException as exc:
         record.update(state="failed", error=f"{type(exc).__name__}: {exc}")
+        if isinstance(exc, SourceChanged):
+            record['source_changed'] = True
         print(f"❌ {exc}", file=sys.stderr, flush=True)
         raise
     finally:
@@ -622,6 +835,68 @@ def _latest_key(key_file: str | Path) -> str:
     return f"manifests/LATEST.{_key_fingerprint(key_file)}"
 
 
+def _retired_key(key: str) -> bool:
+    """Only generation manifests and numbered payload parts may be retired."""
+    if not isinstance(key, str) or chr(92) in key or any(ord(ch) < 32 for ch in key):
+        return False
+    parts = key.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    base, dot, suffix = parts[-1].rpartition(".")
+    if not dot or not base or base in (".", "..", "LATEST"):
+        return False
+    if parts[0] == "manifests":
+        return len(parts) == 2 and suffix == "enc"
+    return (parts[0] == "objects" and len(parts) >= 3 and len(suffix) >= 3
+            and suffix.isascii() and suffix.isdigit())
+
+
+def _resume_publication(be, cfg, state, work, *, dry_run):
+    """Complete an interrupted pointer update before considering another generation.
+
+    The durable intent pins the encrypted manifest and the exact replacement
+    index. Never reuse the old index while a newer profile pointer may be live.
+    This function does no retirement; a subsequent successful generation will
+    compute the protected set again, taking all profiles into account.
+    """
+    if "publication" not in state:
+        return state
+    if dry_run:
+        raise BackupError("上一次備份尚待核對發布狀態，試算不會改動指標")
+    intent = state["publication"]
+    if not isinstance(intent, dict) or not isinstance(intent.get("index"), dict):
+        raise BackupError("備份發布日誌無效")
+    index = intent["index"]
+    gen = intent.get("generation")
+    before = state.get("generations") or []
+    if (not isinstance(gen, str) or not _retired_key(f"manifests/{gen}.enc")
+            or not gen.isascii() or not gen.replace("-", "").isalnum()
+            or not isinstance(before, list) or index.get("backend") != cfg["backend"]
+            or index.get("generations") != (before + [gen])[-KEEP_GENERATIONS:]
+            or "publication" in index):
+        raise BackupError("待完成備份與原發布序列不一致")
+    latest = work / "LATEST"
+    pointer = _latest_key(cfg["key_file"])
+    if before:
+        be.get(pointer, latest)
+        if latest.read_text(encoding="utf-8").strip() not in (before[-1], gen):
+            raise BackupError("遠端發布指標已變更，保留原有物件")
+    manifest_path = work / "resume-manifest.enc"
+    be.get(f"manifests/{gen}.enc", manifest_path)
+    if _sha256(manifest_path) != intent.get("digest"):
+        raise BackupError("待發布備份清單未能核實")
+    manifest = _decrypt_json(manifest_path, cfg["key_file"])
+    if (not isinstance(manifest, dict) or manifest.get("generation") != gen
+            or not isinstance(manifest.get("groups"), list)
+            or [{k: v for k, v in group.items() if k != "files"} for group in manifest["groups"]]
+            != index.get("last_manifest_groups")):
+        raise BackupError("待發布備份清單與新索引不一致")
+    latest.write_text(gen + "\n", encoding="utf-8")
+    be.put(pointer, latest)
+    be.put("manifests/LATEST", latest)
+    return index
+
+
 def _run_locked(dry_run, cfg, be, sources):
     stored = read_state()
     identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
@@ -631,7 +906,6 @@ def _run_locked(dry_run, cfg, be, sources):
     if not profiles and (stored.get("generations") or stored.get("pending")) and not stored.get("profile_id"):
         profiles["legacy_unverified"] = {k: v for k, v in stored.items() if k != "profiles"}
     state = dict(profiles.get(identity) or {})
-    prev = {g["name"]: g for g in (state.get("last_manifest_groups") or [])}
     gen = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)   # 同一秒兩次唔撞名
     # Optional allow_empty is retained for caller-supplied sources; production sources require files.
     srcs = [(item[0], item[1], item[2] if len(item) > 2 else False)
@@ -648,12 +922,30 @@ def _run_locked(dry_run, cfg, be, sources):
             estimate = max(estimate, snapshot_size) + snapshot_size
         except OSError:
             pass
-    work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot(estimate)))
-    try:
+    with ExitStack() as stack:
+        work, check_work = stack.enter_context(_private_work(estimate))
+        check_work()
+        if "publication" in state:
+            state = _resume_publication(be, cfg, state, work, dry_run=dry_run)
+            profiles[identity] = dict(state)
+            write_state({**state, "profile_id": identity, "profiles": profiles})
+        prev = {g["name"]: g for g in (state.get("last_manifest_groups") or [])}
+        check_work()
         tdb = _tennis_snapshot(work) if sources is None else None
+        check_work()
         if tdb:
             srcs.append(("tennis", tdb.parent, False))
-        sysroot = stage_system(work) if sources is None else None
+        sysroot = None
+        if sources is None:
+            local_root, system_budget = _system_workroot()
+            system_work = Path(tempfile.mkdtemp(prefix='offsite-system-', dir=local_root))
+            if (system_work.is_symlink() or system_work.stat().st_dev != local_root.stat().st_dev
+                    or stat.S_IMODE(system_work.stat().st_mode) != 0o700):
+                raise BackupError('系統暫存目錄不安全')
+            stack.callback(shutil.rmtree, system_work)
+            sysroot = stage_system(system_work, max_bytes=system_budget)
+            if sysroot is None:
+                raise BackupError('未能收集系統設定，沿用原有備份')
         if sysroot:
             srcs.append(("system", sysroot.parent, False))
         # 來源唔喺度（外置碟冇插／網球 DB 讀唔到）→ 上一代嗰啲組原封不動帶落新一代。
@@ -668,14 +960,39 @@ def _run_locked(dry_run, cfg, be, sources):
         if sources is None and not tdb:
             absent.add("tennis")
         carried = []
-        if absent and not state.get("generations") and profiles:
+        if absent and not state.get("generations") and (profiles or not dry_run):
             raise BackupError("新備份組合缺少來源，不能安全沿用其他鑰匙的備份：" + ", ".join(sorted(absent)))
+        old_index = None
+
+        def previous_groups():
+            # Read the manifest pinned by this profile, never a shared LATEST.
+            nonlocal old_index
+            if old_index is None:
+                generations = state.get("generations") or []
+                if not generations:
+                    raise BackupError('冇可核對嘅上一代清單')
+                generation = generations[-1]
+                _, prior = _remote_manifest(be, cfg, work, generation=generation)
+                if (not isinstance(prior, dict) or prior.get("generation") != generation
+                        or not isinstance(prior.get("groups"), list)):
+                    raise BackupError('上一代備份清單唔一致')
+                verified = {}
+                for group in prior["groups"]:
+                    name = group.get("name") if isinstance(group, dict) else None
+                    if (not isinstance(name, str) or name in verified or name not in prev
+                            or not group.get("objects") or not isinstance(group.get("files"), list)
+                            or group["objects"] != prev[name].get("objects")
+                            or not group.get("fingerprint")
+                            or group["fingerprint"] != prev[name].get("fingerprint")):
+                        raise BackupError('上一代備份組別唔一致')
+                    verified[name] = group
+                if verified.keys() != prev.keys():
+                    raise BackupError('上一代備份組別唔齊')
+                old_index = verified
+            return old_index
+
         if absent and state.get("generations"):
-            # LATEST is shared across keys; read this profile’s own last generation.
-            previous = work / "previous-manifest.enc"
-            be.get(f"manifests/{state['generations'][-1]}.enc", previous)
-            prev_manifest = _decrypt_json(previous, cfg["key_file"])
-            carried = [g for g in prev_manifest["groups"] if g["name"].split("/", 1)[0] in absent]
+            carried = [g for name, g in previous_groups().items() if name.split("/", 1)[0] in absent]
         staged_names = {"tennis", "system"} if sources is None else set()
         staged_groups = plan_groups([(p, root) for p, (root, _, dev) in snapshot.items()
                                      if p in staged_names and dev is not None])
@@ -708,6 +1025,7 @@ def _run_locked(dry_run, cfg, be, sources):
         failed: list[dict] = []
         pend = dict(state.get("pending") or {})
         for g, files in group_files:
+            check_work()
             _validate_group(g, files)
             fp = g.get("content_hash") or fingerprint(files)
             old = prev.get(g["name"])
@@ -723,6 +1041,9 @@ def _run_locked(dry_run, cfg, be, sources):
                 entry["objects"] = pend.pop(g["name"])["objects"]
                 resumed += 1
             else:
+                reserve = LOCAL_RESERVE if work.stat().st_dev == HOME.stat().st_dev else 0
+                if shutil.disk_usage(work).free < reserve + sum(f[1] for f in files) + 1024 * 1024:
+                    raise BackupError('暫存空間不足')
                 gdir = work / "g"
                 gdir.mkdir()
                 objs: list[dict] = []
@@ -731,6 +1052,7 @@ def _run_locked(dry_run, cfg, be, sources):
                     fp = g.get("content_hash") or fingerprint(files)
                     entry["fingerprint"] = fp
                     for i, p in enumerate(parts):
+                        check_work()
                         key = f"objects/{g['name']}/{gen}.{i:03d}"
                         be.put(key, p)
                         objs.append({"key": key, "sha256": _sha256(p), "bytes": p.stat().st_size})
@@ -738,6 +1060,9 @@ def _run_locked(dry_run, cfg, be, sources):
                 except SourceChanged:
                     raise
                 except BackupError as exc:
+                    check_work()
+                    if 'no space left on device' in str(exc).lower():
+                        raise
                     # 一組失敗：manifest 唔可以指住唔存在嘅 object。有上一代版本就帶舊版（fingerprint 唔變，
                     # 下次 run 會再試）；冇就成組唔入呢代 manifest。其餘組照做，最後 run 報失敗（exit 2）。
                     failed.append({"name": g["name"], "error": str(exc)[:300]})
@@ -749,8 +1074,9 @@ def _run_locked(dry_run, cfg, be, sources):
                         except BackupError:
                             pass
                     if old and old.get("objects"):
-                        manifest["groups"].append({"name": g["name"], "fingerprint": old["fingerprint"],
-                                                   "files": files, "objects": old["objects"], "stale": True})
+                        # The previous payload and its own file list are indivisible.
+                        previous = previous_groups()[g["name"]]
+                        manifest["groups"].append({**previous, "stale": True})
                     continue
                 shutil.rmtree(gdir)
                 entry["objects"] = objs
@@ -763,6 +1089,7 @@ def _run_locked(dry_run, cfg, be, sources):
                 profiles[identity] = dict(state)
                 write_state({**state, "profile_id": identity, "profiles": profiles})
             manifest["groups"].append(entry)
+        check_work()
         check_sources()
         manifest["groups"].extend(carried)
         summary = {"generation": gen, "groups": len(groups) + len(carried), "uploaded_groups": uploaded,
@@ -775,10 +1102,6 @@ def _run_locked(dry_run, cfg, be, sources):
         mpath = work / "manifest.enc"
         _encrypt_json(manifest, cfg["key_file"], mpath)
         be.put(f"manifests/{gen}.enc", mpath)
-        latest = work / "LATEST"
-        latest.write_text(gen + "\n", encoding="utf-8")
-        be.put(_latest_key(cfg["key_file"]), latest)
-        be.put("manifests/LATEST", latest)
         gens = (state.get("generations") or []) + [gen]
         # 保留最近幾代；其餘 manifest 同冇被保留代引用嘅 object 刪走
         keep, drop = gens[-KEEP_GENERATIONS:], gens[:-KEEP_GENERATIONS]
@@ -786,28 +1109,57 @@ def _run_locked(dry_run, cfg, be, sources):
         gen_objects[gen] = sorted({o["key"] for g in manifest["groups"] for o in g["objects"]})
         gen_objects = {k: v for k, v in gen_objects.items() if k in keep}
         live = {key for keys in gen_objects.values() for key in keys}
-        for old_gen in drop:
-            be.delete(f"manifests/{old_gen}.enc")
-        for key in sorted(set(state.get("all_objects") or []) - live):   # 冇保留代引用 = 刪
-            be.delete(key)
-        # journal 入面今次冇用到嘅（內容已經變咗／組已消失）= 孤兒 object，刪走；失敗組嘅唔會喺度（冇寫 journal）
-        for ent in pend.values():
-            for o in ent["objects"]:
-                if o["key"] not in live:
-                    be.delete(o["key"])
-        state.update({
+        # Publish the durable replacement index before deleting old payloads.
+        # A failed delete is retried only after checking all retained references.
+        retired = set(state.get("cleanup_pending") or [])
+        retired.update(f"manifests/{old_gen}.enc" for old_gen in drop)
+        retired.update(state.get("all_objects") or [])
+        retired.update(o["key"] for ent in pend.values() for o in ent["objects"])
+        protected = live | {f"manifests/{retained}.enc" for retained in keep}
+        for other_id, other in profiles.items():
+            if other_id == identity:
+                continue
+            inflight = (other.get("publication") or {}).get("index") or {}
+            protected.update(inflight.get("all_objects") or [])
+            protected.update(f"manifests/{g}.enc" for g in inflight.get("generations", []))
+            protected.update(other.get("all_objects") or [])
+            protected.update(f"manifests/{g}.enc" for g in other.get("generations", []))
+            protected.update(o["key"] for entry in (other.get("pending") or {}).values()
+                             for o in entry["objects"])
+        cleanup = sorted(retired - protected)
+        if any(not _retired_key(key) for key in cleanup):
+            raise BackupError('舊備份清理清單有不明項目，停止清理')
+        replacement = {**state,
+            "cleanup_pending": cleanup,
             "backend": cfg["backend"], "generations": keep,
             # 有組失敗 = 唔更新 last_success，健康檢查 30 鐘後照嗌（manifest 仍然一致、可還原）
             "last_success": state.get("last_success") if failed else manifest["created_at"],
             "last_summary": summary, "pending": {},
             "last_manifest_groups": [{k: v for k, v in g.items() if k != "files"} for g in manifest["groups"]],
             "gen_objects": gen_objects, "all_objects": sorted(live),
-        })
+        }
+        # Replacement is durable before the first externally visible pointer.
+        # If either put or the following local commit fails, resume this generation.
+        pending_publication = {**state, "publication": {
+            "generation": gen, "digest": _sha256(mpath), "index": replacement}}
+        profiles[identity] = pending_publication
+        write_state({**pending_publication, "profile_id": identity, "profiles": profiles})
+        latest = work / "LATEST"
+        latest.write_text(gen + "\n", encoding="utf-8")
+        check_work()
+        be.put(_latest_key(cfg["key_file"]), latest)
+        check_work()
+        be.put("manifests/LATEST", latest)
+        state = replacement
         profiles[identity] = dict(state)
         write_state({**state, "profile_id": identity, "profiles": profiles})
+        if cleanup:
+            for key in cleanup:
+                be.delete(key)
+            state["cleanup_pending"] = []
+            profiles[identity] = dict(state)
+            write_state({**state, "profile_id": identity, "profiles": profiles})
         return summary
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- drill
@@ -816,8 +1168,9 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
     """還原演練：攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。"""
     cfg = cfg or load_config()
     be = backend_for(cfg["backend"])
-    work = Path(tempfile.mkdtemp(prefix="offsite-drill-", dir=_workroot()))
-    try:
+    with ExitStack() as stack:
+        work, metadata_check = stack.enter_context(_private_work(1024**2))
+        metadata_check()
         gen, manifest = _remote_manifest(be, cfg, work)
         rng = random.Random(seed)
         groups = [g for g in manifest["groups"] if g["objects"]]
@@ -826,18 +1179,14 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         picked = rng.sample(groups, min(n_groups, len(groups)))
         base_of = {g["name"]: g["base"] for g in plan_groups([(item[0], item[1]) for item in (SOURCES if sources is None else sources)])}
         results = []
+        budget = _recovery_bytes(picked, drill=True)
+        work, verify = stack.enter_context(_private_work(budget))
         for g in picked:
-            gdir = work / "dl"
-            gdir.mkdir()
-            parts = []
-            for i, o in enumerate(g["objects"]):
-                p = gdir / f"part.{i:03d}"
-                be.get(o["key"], p)
-                if _sha256(p) != o["sha256"]:
-                    raise BackupError(f"{o['key']} sha256 對唔上")
-                parts.append(p)
+            gdir, parts = _download_parts(be, g, work, verify)
+            verify()
             out = work / "restore"
             unpack(parts, cfg["key_file"], out)
+            verify()
             restored = {f.relative_to(out).as_posix(): f for f in _walk(out)}
             missing = [f[0] for f in g["files"] if f[0] not in restored]
             size_bad = [f[0] for f in g["files"] if f[0] in restored and restored[f[0]].stat().st_size != f[1]]
@@ -878,8 +1227,7 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         finally:
             lock.close()
         return report
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+
 
 
 def _remote_manifest(be, cfg, work: Path, generation: str | None = None) -> tuple[str, dict]:
@@ -904,30 +1252,26 @@ def cmd_restore(dest: Path, group: str | None = None, generation: str | None = N
     dest = dest.expanduser()
     if dest.exists() and any(dest.iterdir()):
         raise BackupError(f"{dest} 唔係空資料夾 —— 還原唔會覆蓋現有檔案")
-    work = Path(tempfile.mkdtemp(prefix="offsite-restore-", dir=_workroot()))
-    try:
+    with ExitStack() as stack:
+        work, metadata_check = stack.enter_context(_private_work(1024**2))
+        metadata_check()
         gen, manifest = _remote_manifest(be, cfg, work, generation)
         groups = [g for g in manifest["groups"] if g["objects"] and (group is None or g["name"] == group)]
         if not groups:
             raise BackupError(f"冇組可以還原（group={group}）")
         files = 0
+        budget = _recovery_bytes(groups, drill=False)
+        work, verify = stack.enter_context(_private_work(budget))
         for g in groups:
-            gdir = work / "dl"
-            gdir.mkdir()
-            parts = []
-            for i, o in enumerate(g["objects"]):
-                p = gdir / f"part.{i:03d}"
-                be.get(o["key"], p)
-                if _sha256(p) != o["sha256"]:
-                    raise BackupError(f"{o['key']} sha256 對唔上")
-                parts.append(p)
+            gdir, parts = _download_parts(be, g, work, verify)
+            verify()
             prefix = g["name"].split("/", 1)[0]
             unpack(parts, cfg["key_file"], dest / prefix)
+            verify()
             files += len(g["files"])
             shutil.rmtree(gdir)
         return {"generation": gen, "groups": len(groups), "files": files, "dest": str(dest)}
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+
 
 
 # ---------------------------------------------------------------- status

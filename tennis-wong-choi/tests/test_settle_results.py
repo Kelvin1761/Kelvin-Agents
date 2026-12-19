@@ -163,6 +163,10 @@ def test_composite_date_audit_keeps_partial_fetch_out_of_settlement(monkeypatch)
         {'date': '2026-01-03', 'state': 'not_attempted', 'rows': None}]
     assert seen == [[]] and out['lookup_rows_seen'] == 0
     assert 'private details' not in repr(out['lookup_audit'])
+    observations = out['source_observations']
+    assert [x['state'] for x in observations[:3]] == ['nonempty', 'failed', 'not_attempted']
+    assert [x['discarded_rows'] for x in observations[:3]] == [1, None, None]
+    assert 'private details' not in repr(observations)
 
 
 def test_fetch_diagnostic_distinguishes_errors_empty_and_unknown():
@@ -192,6 +196,94 @@ def test_composite_empty_days_recorded_without_guessing_fallback(monkeypatch):
     out = results.fetch_results_for_date('2026-01-02')
     assert [x['state'] for x in out['lookup_audit']] == ['empty'] * 3
     assert results._result_lookup_dates('2026-01-02') == [x['date'] for x in out['lookup_audit']]
+    assert [x['state'] for x in out['source_observations'][:3]] == ['empty'] * 3
+    assert [x['discarded_rows'] for x in out['source_observations'][:3]] == [0] * 3
+
+
+def test_source_observations_are_per_attempt_fixed_and_do_not_copy_private_content():
+    from tennis_wc.settle.results import _source_observations
+    result = {'provider': 'composite', 'error': 'PRIVATE', 'lookup_audit': [
+        {'date': '2026-01-02', 'state': 'ok', 'rows': 3},
+        {'date': '2026-01-01', 'state': 'empty', 'rows': 0},
+        {'date': '2026-01-03', 'state': 'error', 'rows': None}],
+        'tennismylife': {'files': 1, 'rows_seen': 5, 'results_imported': 2, 'errors': ['PRIVATE']},
+        'tennisexplorer': {'rows_parsed': 0, 'imported': 0, 'errors': []}}
+    first = _source_observations('2026-01-02', result, '2026-01-03T00:00:00Z')
+    second = _source_observations('2026-01-02', result, '2026-01-03T00:01:00Z')
+    assert [o['state'] for o in first] == ['nonempty', 'empty', 'failed', 'partial', 'empty']
+    assert [o['discarded_rows'] for o in first[:3]] == [3, 0, None]
+    assert first[0]['rows'] == second[0]['rows'] == 3
+    assert all(set(o) == {'source', 'date', 'target_date', 'date_role', 'observed_at',
+                          'state', 'rows', 'discarded_rows', 'imported_rows'} for o in first)
+    assert 'PRIVATE' not in repr(first)
+    result['tennismylife'] = {'files': 0, 'rows_seen': 0, 'results_imported': 0, 'errors': []}
+    assert _source_observations('2026-01-02', result, '2026-01-03T00:00:00Z')[3]['state'] == 'unknown'
+
+
+def test_observation_errors_do_not_change_fetch_or_settlement(monkeypatch):
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+    class Provider:
+        provider_name = 'composite'
+        def fetch_historical_matches(self, start, end): return []
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: Provider())
+    monkeypatch.setattr(results, '_store_result_rows', lambda *a: 0)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *a: {})
+    monkeypatch.setattr(results, '_source_observations', lambda *a: (_ for _ in ()).throw(ValueError('private')))
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: {})
+    out = results.fetch_results_for_date('2026-01-02')
+    assert out['source_observations'] == [] and out['error'] is None and out['lookup_rows_seen'] == 0
+
+
+def test_each_fetch_failure_position_keeps_partial_rows_out(monkeypatch):
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+    days = ['2026-01-02', '2026-01-01', '2026-01-03']
+    seen = []
+    class Provider:
+        provider_name = 'composite'
+        fail_day = None
+        def fetch_historical_matches(self, start, end):
+            if start == self.fail_day:
+                raise RuntimeError('hidden')
+            return [{'won': True}]
+    provider = Provider()
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: provider)
+    monkeypatch.setattr(results, '_store_result_rows', lambda day, rows, source: seen.append(list(rows)) or 0)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *a: {})
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: {})
+    for i, day in enumerate(days):
+        provider.fail_day = day
+        obs = results.fetch_results_for_date('2026-01-02')['source_observations'][:3]
+        assert [x['state'] for x in obs] == ['nonempty'] * i + ['failed'] + ['not_attempted'] * (2 - i)
+        assert [x['discarded_rows'] for x in obs] == [1] * i + [None] * (3 - i)
+    assert seen == [[], [], []]
+
+
+def test_empty_message_exception_records_discarded_and_date_error_stays_safe(monkeypatch):
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+    class Provider:
+        provider_name = 'composite'
+        def fetch_historical_matches(self, start, end):
+            if start == '2026-01-01':
+                raise TimeoutError()
+            return [{'won': True}]
+    received = []
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: Provider())
+    monkeypatch.setattr(results, '_store_result_rows', lambda day, rows, source: received.append(list(rows)) or 0)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *a: {})
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: {})
+    out = results.fetch_results_for_date('2026-01-02')
+    assert out['error'] == '' and out['source_observations'][0]['discarded_rows'] == 1
+    assert out['source_observations'][1]['state'] == 'failed'
+    monkeypatch.setattr(results, '_result_lookup_dates', lambda day: (_ for _ in ()).throw(ValueError()))
+    out = results.fetch_results_for_date('2026-01-02')
+    assert out['lookup_dates'] == ['2026-01-02'] and out['source_observations'] == []
+    assert received == [[], []]
 
 
 def test_fetch_diagnostic_rejects_malformed_metadata_and_keeps_fallback_signal():

@@ -109,3 +109,60 @@ def test_diagnostic_rejects_invalid_window_and_does_not_write(tmp_path):
     assert report['warning_sample_available'] is False
     assert report['rounds_by_tour'] == []
     assert report['player_total_games']['latest_date'] is None
+
+
+def test_priced_freshness_counts_match_sides_once_and_excludes_unrelated_history():
+    import json
+    from tennis_wc.monitor import priced_serve_freshness
+
+    db = sqlite3.connect(':memory:')
+    db.execute('''CREATE TABLE player_match_history
+        (id INTEGER, player_id INTEGER, match_date TEXT, created_at TEXT,
+         history_status TEXT, opponent_id INTEGER, hold_rate REAL)''')
+    db.executemany('INSERT INTO player_match_history VALUES (?,?,?,?,?,?,?)', [
+        (1, 11, '2026-05-01', '2026-05-02T00:00:00Z', 'ACTIVE', 20, .8),
+        (2, 99, '2026-11-30', '2026-11-30T00:00:00Z', 'ACTIVE', 20, .8),
+    ])
+    fixture = {'id': 7, 'match_date': '2026-12-01', 'tour': 'WTA',
+               'player_a_id': 11, 'player_b_id': 12}
+    profile = lambda player, ids: {'player_id': player, 'as_of_date': '2026-12-01',
+                                    'matches': len(ids), 'history_ids': ids}
+    evidence = {'version': 1, 'fixture': fixture, 'priced_at': '2026-11-30T12:00:00Z',
+                'profiles': {'serve_return': {'11': profile(11, [1]), '12': profile(12, [])}}}
+    rows = [{'match_id': 7, 'pricing_evidence_json': json.dumps({**evidence, 'quote': i})}
+            for i in range(3)]
+    result = priced_serve_freshness(db, rows, '2026-12-01')
+    assert (result['wta_matches'], result['match_sides'], result['stale'],
+            result['no_history'], result['fresh'], result['unknown']) == (1, 2, 1, 1, 0, 0)
+    assert '11' not in json.dumps(result)
+    evidence['profiles']['serve_return']['11']['history_ids'] = [2]
+    result = priced_serve_freshness(db, [dict(match_id=7, pricing_evidence_json=json.dumps(evidence))], '2026-12-01')
+    assert result['unknown'] == 1 and result['fresh'] == 0
+
+
+def test_priced_freshness_missing_evidence_and_late_history_are_unknown():
+    import json
+    from tennis_wc.monitor import priced_serve_freshness
+    db = sqlite3.connect(':memory:')
+    db.execute('''CREATE TABLE player_match_history
+        (id INTEGER, player_id INTEGER, match_date TEXT, created_at TEXT,
+         history_status TEXT, opponent_id INTEGER, hold_rate REAL)''')
+    db.execute("INSERT INTO player_match_history VALUES (1,11,'2026-11-29','2026-12-02T00:00:00Z','ACTIVE',12,.8)")
+    fixture = {'id': 7, 'match_date': '2026-12-01', 'tour': 'WTA', 'player_a_id': 11, 'player_b_id': 12}
+    profile = {'player_id': 11, 'as_of_date': '2026-12-01', 'matches': 1, 'history_ids': [1]}
+    evidence = {'version': 1, 'fixture': fixture, 'priced_at': '2026-11-30T12:00:00Z',
+                'profiles': {'serve_return': {'11': profile}}}
+    row = {'match_id': 7, 'pricing_evidence_json': json.dumps(evidence)}
+    result = priced_serve_freshness(db, [row], '2026-12-01')
+    assert result['unknown'] == 2 and result['fresh'] == 0
+    db.execute("UPDATE player_match_history SET created_at='2026-11-29T01:00:00Z' WHERE id=1")
+    result = priced_serve_freshness(db, [row], '2026-12-01')
+    assert result['fresh'] == 1 and result['unknown'] == 1
+    conflict = json.loads(row['pricing_evidence_json'])
+    conflict['profiles']['serve_return']['11']['history_ids'] = []
+    result = priced_serve_freshness(db, [row, {'match_id': 7, 'pricing_evidence_json': json.dumps(conflict)}], '2026-12-01')
+    assert result['unknown_tour_matches'] == 1 and result['fresh'] == 0
+    evidence['profiles'] = {}
+    result = priced_serve_freshness(db, [{'match_id': 7, 'pricing_evidence_json': json.dumps(evidence)}], '2026-12-01')
+    assert result['match_sides'] == 2 and result['unknown'] == 2
+    assert priced_serve_freshness(db, [], '2026-12-01')['match_sides'] == 0

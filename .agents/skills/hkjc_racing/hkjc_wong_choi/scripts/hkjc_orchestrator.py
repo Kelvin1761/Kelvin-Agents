@@ -50,6 +50,7 @@ from hkjc_orchestrator_helpers import (
 from cloudflare_deploy_hook import run_post_success_cloudflare_deploy
 from drift_monitor_hook import run_drift_advisory
 from racing_data_health import scan_meeting, status_line, write_report
+import hkjc_shadow_timing as shadow_timer
 from subprocess_pool import bounded_workers
 from wongchoi_paths import is_materialized_file
 
@@ -72,9 +73,17 @@ TEMP_FILE_PATTERNS = (
 def _timed_step(name: str):
     started_at = datetime.now(timezone.utc).isoformat()
     start = time.monotonic()
+    arm = None
+    if os.environ.get('WC_HKJC_SHADOW') == '1':
+        arm = 'legacy' if os.environ.get('WC_HKJC_LEGACY_SCRATCH_COUNT') == '1' else 'new'
+        shadow_timer.begin(arm, name)
+    ok = False
     try:
         yield
+        ok = True
     finally:
+        if arm:
+            shadow_timer.end(arm, name, ok=ok)
         record = {"name": name, "started_at": started_at,
                   "finished_at": datetime.now(timezone.utc).isoformat(),
                   "seconds": max(0.0, time.monotonic() - start)}

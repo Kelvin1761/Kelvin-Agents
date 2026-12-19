@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import dev_judge
+import research_counts
 from learning_chain import Chain, atomic_replace, fsync_dir
 
 MAX_ROW_BYTES = 4 * 1024 * 1024
@@ -25,8 +26,10 @@ INLINE_BYTES = 32 * 1024
 def _code_hash():
     import hypothesis_factory
     import learning_specificity
+    import lord
     code_paths = [Path(__file__), Path(__file__).with_name('research_loop.py'), Path(dev_judge.__file__), Path(hypothesis_factory.__file__),
-                  Path(learning_specificity.__file__),
+                  Path(learning_specificity.__file__), Path(lord.__file__),
+                  Path(__file__).with_name('research_worklist.py'), Path(research_counts.__file__),
                   Path(__file__).parent / 'resources' / 'learning_field_catalogue.json']
     return hashlib.sha256(b''.join(p.read_bytes() for p in code_paths)).hexdigest()
 
@@ -55,9 +58,15 @@ def _identity(stat_result):
             stat_result.st_mtime_ns, stat_result.st_ctime_ns)
 
 
-def _pages(path, as_of, digest):
+def _pages(path, as_of, digest, tally):
     """One finite resource limit per row and per page. Never truncate a queue."""
     seen = set()
+
+    def triage(rows):
+        outcomes = list(_outcomes(rows, seen))
+        tally.add(rows, outcomes)
+        return outcomes
+
     if path.is_symlink() or not path.is_file():
         raise ValueError("invalid queue file")
     with path.open('rb') as stream:
@@ -75,7 +84,7 @@ def _pages(path, as_of, digest):
             if not line.strip():
                 continue
             if rows and (len(rows) >= PAGE_ROWS or size + len(line) > MAX_ROW_BYTES):
-                yield list(_outcomes(rows, seen))
+                yield triage(rows)
                 rows, size = [], 0
             row = json.loads(line)
             try:
@@ -87,7 +96,7 @@ def _pages(path, as_of, digest):
             rows.append(row)
             size += len(line)
         if rows:
-            yield list(_outcomes(rows, seen))
+            yield triage(rows)
         if (_identity(before) != _identity(os.fstat(stream.fileno()))
                 or _identity(before) != _identity(path.stat())):
             raise ValueError('queue changed during intake')
@@ -126,10 +135,14 @@ def _receipt(root, event, as_of):
         stamp = datetime.fromisoformat(event['recorded_at'].replace('Z', '+00:00'))
         if stamp.tzinfo is None or stamp > as_of:
             raise ValueError('cached research result is newer than as-of')
-    if event.get('pages'):
-        counts = Counter(row['status'] for row in read_outcomes(root, event))
-        if dict(counts) != event['counts']:
-            raise ValueError('screening page total mismatch')
+    summary = research_counts.counts_for_display(event)
+    counts = {domain: Counter() for domain in research_counts.DOMAINS}
+    for row in read_outcomes(root, event):
+        if row.get('domain') not in counts:
+            raise ValueError('unrecognized screening domain')
+        counts[row['domain']][row['status']] += 1
+    if any(dict(counts[d]) != event['worklist'][d]['statuses'] for d in summary['domains']):
+        raise ValueError('screening page total mismatch')
     return {k: v for k, v in event.items() if k not in ('seq', 'prev_hash', 'hash', 'recorded_at')}
 
 
@@ -146,6 +159,8 @@ def screen(root, queue_path, *, as_of, source_version=None, factory=None):
     """Triage an entire queue once. Never read results or issue a dev verdict."""
     if as_of.tzinfo is None or as_of > datetime.now(timezone.utc):
         raise ValueError('invalid as-of')
+    from research_worklist import TriageCounts
+    tally = TriageCounts()
     path, code = Path(queue_path), _code_hash()
     digest = hashlib.sha256()
     counts, pages = Counter(), []
@@ -153,7 +168,7 @@ def screen(root, queue_path, *, as_of, source_version=None, factory=None):
     folder = chain.dir / 'research_screen_pages'
     chain.dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=chain.dir, prefix='.screen-stage-') as temp:
-        for values in _pages(path, as_of, digest):
+        for values in _pages(path, as_of, digest, tally):
             raw = (json.dumps(values, ensure_ascii=False, sort_keys=True, allow_nan=False) + '\n').encode()
             sha = hashlib.sha256(raw).hexdigest()
             _page_path(Path(temp), sha).write_bytes(raw)
@@ -165,11 +180,15 @@ def screen(root, queue_path, *, as_of, source_version=None, factory=None):
             prior = next((r for r in events if r.get('source_version') == version
                           and r.get('code_sha256') == code), None)
             if prior:
+                if (prior.get('source_sha256') != digest.hexdigest()
+                        or prior.get('worklist') != tally.summary()):
+                    raise ValueError('source changed for the same screening version')
                 return _receipt(root, prior, as_of)
             summary = {'version': 2, 'source_sha256': digest.hexdigest(), 'source_version': version,
                        'code_sha256': code, 'research_only': True, 'evaluated': 0,
                        'status': 'blocked_no_verified_full_dev' if pages else 'empty',
                        'counts': dict(sorted(counts.items())), 'outcomes': [],
+                       'worklist': tally.summary(),
                        **({'factory': factory} if factory is not None else {})}
             if len(pages) == 1 and pages[0]['bytes'] <= INLINE_BYTES:
                 summary['outcomes'] = values
@@ -189,6 +208,7 @@ def screen(root, queue_path, *, as_of, source_version=None, factory=None):
                     else:
                         atomic_replace(target, staged)
                 summary['pages'] = pages
+            research_counts.counts_for_display(summary)
             chain.append(events, {**summary, 'recorded_at': as_of.astimezone(timezone.utc).isoformat()})
             return summary
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, timedelta
 import json
+import sqlite3
 
 from tennis_wc.pricing.families import family_for_market
 
@@ -119,34 +120,80 @@ def _absent_families(conn, window_start: str, in_window: set[str]) -> list[dict]
 
 
 def market_group_coverage(conn, as_of_date: str,
-                          min_coverage: float = MIN_MARKET_COVERAGE) -> list[dict]:
-    """Page-advertised vs stored markets for the day's event fetches.
+                          min_coverage: float = MIN_MARKET_COVERAGE,
+                          receipt_attempts=None, diagnostic=None) -> list[dict]:
+    """Inspect this run's exact event receipts, never a UTC calendar-day proxy.
 
-    Reads the `market_coverage` block the scrape provider writes into each
-    stored `/event-odds` response. Responses from before that block existed
-    are ignored, so this is silent on history rather than wrong about it.
+    Missing/unbound records are unknown, not healthy. `diagnostic` receives
+    aggregate counts only; existing low-coverage warning thresholds are unchanged.
     """
-    rows = conn.execute(
-        """
-        SELECT response_json FROM raw_api_responses
-        WHERE endpoint = '/event-odds' AND substr(fetched_at, 1, 10) = ?
-        """,
-        (as_of_date,),
-    ).fetchall()
-    advertised = stored = events = failed_events = 0
-    for row in rows:
-        try:
-            coverage = json.loads(row["response_json"]).get("market_coverage")
-        except (TypeError, ValueError, AttributeError):
+    def report(code, **counts):
+        if isinstance(diagnostic, dict):
+            diagnostic.update({"code": code, **counts})
+
+    if not isinstance(receipt_attempts, list) or len(receipt_attempts) > 10000:
+        report("unverified", expected_events=0, verified_events=0, unknown_events=0)
+        return []
+    latest = {}
+    malformed = 0
+    for attempt in receipt_attempts:
+        if (not isinstance(attempt, dict) or type(attempt.get("match_id")) is not int
+                or not isinstance(attempt.get("event_id"), str) or not attempt["event_id"]
+                or type(attempt.get("success")) is not bool):
+            malformed += 1
             continue
-        if not isinstance(coverage, dict) or not coverage.get("num_markets"):
+        latest[(attempt["match_id"], attempt["event_id"])] = attempt
+    # A duplicate fixture under multiple event IDs is not a provable pairing.
+    events_per_match = defaultdict(set)
+    owners = defaultdict(set)
+    for match, event in latest:
+        events_per_match[match].add(event)
+        owners[event].add(match)
+    raw_owners = defaultdict(set)
+    for key, attempt in latest.items():
+        if type(attempt.get("raw_id")) is int:
+            raw_owners[attempt["raw_id"]].add(key)
+    advertised = stored = events = failed_events = unknown = 0
+    for (match_id, event_id), attempt in latest.items():
+        raw_id = attempt.get("raw_id")
+        if (len(events_per_match[match_id]) != 1 or len(owners[event_id]) != 1 or not attempt["success"]
+                or type(raw_id) is not int or raw_id <= 0 or len(raw_owners[raw_id]) != 1):
+            unknown += 1
+            continue
+        try:
+            raw = conn.execute("""SELECT CASE WHEN length(r.response_json) <= 2097152
+                    THEN r.response_json ELSE NULL END
+                FROM raw_api_responses r JOIN matches m ON m.id=? AND m.match_date=?
+                WHERE r.id=? AND r.provider_name='sportsbet' AND r.endpoint='/event-odds'
+                  AND r.status_code=200 AND m.market_event_id=?
+                  AND EXISTS (SELECT 1 FROM market_captures c WHERE c.raw_response_id=r.id
+                      AND c.match_id=m.id AND c.event_id=? AND c.source_provider='sportsbet'
+                      AND c.target_table='market_odds_snapshots' AND c.listed=1)
+                """, (match_id, as_of_date, raw_id, event_id, event_id)).fetchone()
+            document = json.loads(raw[0]) if raw and raw[0] else None
+            if not isinstance(document, dict) or str(document.get("event_id") or "") != event_id:
+                unknown += 1
+                continue
+            coverage = document.get("market_coverage")
+            num = coverage.get("num_markets") if isinstance(coverage, dict) else None
+            page = coverage.get("page_markets") if isinstance(coverage, dict) else None
+            added = coverage.get("group_markets_added") if isinstance(coverage, dict) else None
+            failed = coverage.get("groups_failed") if isinstance(coverage, dict) else None
+            if (type(num) is not int or num <= 0 or type(page) is not int or page < 0
+                    or type(added) is not int or added < 0 or not isinstance(failed, list)
+                    or page + added > num or num > 2_097_152):
+                unknown += 1
+                continue
+        except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+            unknown += 1
             continue
         events += 1
-        advertised += int(coverage["num_markets"])
-        stored += int(coverage.get("page_markets") or 0) + int(
-            coverage.get("group_markets_added") or 0)
-        if coverage.get("groups_failed"):
-            failed_events += 1
+        advertised += num
+        stored += page + added
+        failed_events += bool(failed)
+    code = "unverified" if not events else "partial" if unknown or malformed else "observed"
+    report(code, expected_events=len(latest), verified_events=events, unknown_events=unknown,
+           **({"unbound_attempts": malformed} if malformed else {}))
     if not events or not advertised:
         return []
     ratio = stored / advertised
@@ -154,17 +201,115 @@ def market_group_coverage(conn, as_of_date: str,
         return []
     return [{
         "source": "sportsbet_market_coverage",
-        "warning": (
-            f"stored {stored}/{advertised} advertised markets ({ratio:.0%}) over "
-            f"{events} event pages; {failed_events} with failed market tabs"
-        ),
-        "coverage": round(ratio, 3),
-        "events": events,
+        "warning": (f"stored {stored}/{advertised} advertised markets ({ratio:.0%}) over "
+                    f"{events} event pages; {failed_events} with failed market tabs"),
+        "coverage": round(ratio, 3), "events": events,
         "events_with_failed_tabs": failed_events,
     }]
 
 
 SERVE_STALE_DAYS = 30
+
+
+def priced_serve_freshness(conn, rows, match_date: str) -> dict:
+    """Count WTA match-sides in emitted pricing evidence, never identifiers.
+
+    This is a freshness diagnostic, not profile usability or full-slate coverage.
+    It runs on the pricing connection; unverifiable evidence stays unknown.
+    """
+    import json
+    from datetime import date, datetime
+
+    day = date.fromisoformat(match_date)
+    grouped = {}
+    for row in rows:
+        mid = row.get('match_id')
+        if type(mid) is not int or mid <= 0:
+            return {'status': 'unavailable'}
+        try:
+            e = json.loads(row.get('pricing_evidence_json'))
+            # Quote and replay details differ by market; compare the common
+            # fixture and captured profiles only.
+            profiles = e.get('profiles')
+            profiles = profiles.get('serve_return') if isinstance(profiles, dict) else None
+            projection = json.dumps([e.get('version'), e.get('priced_at'), e.get('fixture'),
+                                     profiles], sort_keys=True)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            projection = None
+        grouped.setdefault(mid, set()).add(projection)
+    if len(grouped) > 2000:
+        return {'status': 'unavailable'}
+    result = {'status': 'observed', 'scope': 'emitted_priced_wta_match_sides',
+              'wta_matches': 0, 'match_sides': 0, 'fresh': 0, 'stale': 0,
+              'no_history': 0, 'unknown': 0, 'unknown_tour_matches': 0}
+
+    def timestamp(value):
+        if not isinstance(value, str):
+            raise ValueError('missing timestamp')
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            raise ValueError('naive timestamp')
+        return parsed
+
+    for mid, documents in grouped.items():
+        try:
+            if len(documents) != 1:
+                raise ValueError('conflicting evidence')
+            version, priced_at, fixture, profiles = json.loads(next(iter(documents)))
+            if version != 1 or fixture['id'] != mid or fixture['match_date'] != match_date:
+                raise ValueError('fixture mismatch')
+            tour = fixture.get('tour')
+            if tour not in ('ATP', 'WTA'):
+                raise ValueError('unknown tour')
+            if tour != 'WTA':
+                continue
+        except (ValueError, TypeError, KeyError, AttributeError):
+            result['unknown_tour_matches'] += 1
+            continue
+        result['wta_matches'] += 1
+        result['match_sides'] += 2
+        try:
+            priced = timestamp(priced_at)
+            players = (fixture['player_a_id'], fixture['player_b_id'])
+            if any(type(p) is not int or p <= 0 for p in players) or players[0] == players[1]:
+                raise ValueError('invalid players')
+            if not isinstance(profiles, dict):
+                raise ValueError('invalid profiles')
+        except (ValueError, TypeError, KeyError, AttributeError):
+            result['unknown'] += 2
+            continue
+        for player in players:
+            try:
+                profile = profiles[str(player)]
+                ids = profile['history_ids']
+                count = profile['matches']
+                if (profile['player_id'] != player or profile['as_of_date'] != match_date
+                        or type(count) is not int or not isinstance(ids, (list, tuple))
+                        or count != len(ids) or count > 25
+                        or any(type(i) is not int or i <= 0 for i in ids)
+                        or len(set(ids)) != len(ids)):
+                    raise ValueError('invalid profile')
+                if not ids:
+                    result['no_history'] += 1
+                    continue
+                placeholders = ','.join('?' for _ in ids)
+                history = conn.execute(
+                    f'SELECT id, player_id, match_date, created_at, history_status, opponent_id, hold_rate '
+                    f'FROM player_match_history WHERE id IN ({placeholders})', tuple(ids)).fetchall()
+                if len(history) != len(ids):
+                    raise ValueError('missing history')
+                dates = []
+                for _, owner, history_day, created, status, opponent, hold in history:
+                    hd = date.fromisoformat(history_day)
+                    if (owner != player or opponent is None or opponent == player or status != 'ACTIVE'
+                            or hd >= day or timestamp(created) >= priced
+                            or type(hold) not in (int, float) or not 0 <= hold <= 1):
+                        raise ValueError('unverified history')
+                    dates.append(hd)
+                result['fresh' if (day - max(dates)).days <= SERVE_STALE_DAYS else 'stale'] += 1
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                result['unknown'] += 1
+    return result
 
 
 def stale_serve_history(conn, as_of_date: str) -> list[dict]:

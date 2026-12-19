@@ -940,11 +940,15 @@ def step_race_start_times(runlog: RunLog, day: date) -> list[Path]:
 
 def api_day_meetings(runlog: RunLog, day: str,
                      starts: dict[str, int] | None = None,
-                     race_starts: dict[str, dict] | None = None) -> list[str]:
+                     race_starts: dict[str, dict] | None = None, *,
+                     observation: dict | None = None) -> list[str]:
     """AU thoroughbred meetings for one date from AllRacing. [] on failure (logged).
 
     `starts`, when given, is filled with {venue: first race start epoch};
-    `race_starts` with every race's start (see au_race_start_times)."""
+    `race_starts` with every race's start (see au_race_start_times).
+    Optional observation is cleared even on failure, so a stale day cannot be reused."""
+    if observation is not None:
+        observation.clear()
     from claw_sportsbet_form import SportsbetFormFetcher
     fetcher = SportsbetFormFetcher(delay=fetch_delay(), use_cache=False,
                                    verbose=False, cache_only=False)
@@ -964,7 +968,10 @@ def api_day_meetings(runlog: RunLog, day: str,
         starts.update(au_meeting_first_starts(payload))
     if race_starts is not None:
         race_starts.update(au_race_start_times(payload))
-    return au_thoroughbred_meetings(payload)
+    venues = au_thoroughbred_meetings(payload)
+    if observation is not None:
+        observation.update(payload)
+    return venues
 
 
 def events_by_day(events: list[dict]) -> dict[str, dict[str, dict]]:
