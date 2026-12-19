@@ -393,6 +393,11 @@ def prediction_snapshot_dir(
     return target
 
 
+def hkjc_prediction_snapshot_dir(meeting_dir: Path, archive_root: Path | None = None) -> Path:
+    """Resolve the HKJC snapshot tree with the same archive and offline handling as AU."""
+    return prediction_snapshot_dir(meeting_dir, "Prediction_Snapshots", archive_root=archive_root)
+
+
 def au_racing_is_relocated() -> bool:
     """True when AU_RACING has been moved out from under HORSE_RACE_ANALYSIS.
 

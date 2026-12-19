@@ -188,3 +188,22 @@ def test_only_days_with_priced_decisions_contribute_to_exotic_progress(tmp_path)
     assert "合資格賽日 1/10" in tracker.summary_line({test.key: item})
     assert not item["ready"]
     assert tracker._board_note(test, dict(item, error="bad data")) == "bad data"
+
+
+def test_prices_precede_jump_but_must_not_precede_selection(tmp_path):
+    folder = meeting(tmp_path)
+    path = folder / 'AU_Exotic_Shadow.json'
+    doc = json.loads(path.read_bytes())
+    race = doc['races']['1']
+    for label in ('Q', 'Exacta', 'Trifecta'):
+        for item in race[label]:
+            item['price_captured_at'] = '2026-12-17T22:59:59.999999Z'
+    path.write_text(json.dumps(doc))
+    rows = settle.preview_meeting(folder)['rows']
+    assert rows and all(not row['priced'] for row in rows)
+    assert settle.summary(rows)['total']['all']['bets'] == 0
+    item = dict(race['Q'][0], price_captured_at='2026-12-17T23:00:00Z')
+    assert settle.valid_price(item, race['race_start'], race['sealed_at'])
+    for bad in (True, None, '2026-12-18T01:00:00Z', '2026-12-18T10:59:00', 'not a date'):
+        assert not settle.valid_price(dict(item, price_captured_at=bad), race['race_start'], race['sealed_at'])
+    assert not settle.valid_price(dict(item, price=10**500), race['race_start'], race['sealed_at'])

@@ -104,7 +104,7 @@ def filter_profile_as_of(profile: dict, race_date: str) -> dict:
 # Import scraper for enriched data
 try:
     from scrape_hkjc_horse_profile import (
-        scrape_horse_profile, parse_margin,
+        scrape_horse_profile, cached_horse_profile, parse_margin,
         compute_weight_trend, detect_gear_changes,
         compute_margin_trend, compute_rating_trend, compute_running_pi
     )
@@ -3314,7 +3314,21 @@ def main():
     # Scrape horse profiles if IDs provided
     profiles = {}  # {horse_num: profile_data}
     form_lines_map = {}  # {horse_num: form_lines_data}
-    if HAS_SCRAPER and horse_id_map:
+    shadow = os.environ.get("WC_HKJC_SHADOW") == "1"
+    freeze_to = os.environ.get("WC_HKJC_FREEZE_STATS_TO")
+    frozen_args = (fg_path, race_date, race_num, data["horses"], horse_id_map, enable_form_lines)
+    if shadow:
+        # Observational only. A failed replay aborts its isolated rebuild, never
+        # the live run. Both arms see exactly the same gaps as production.
+        from hkjc_frozen_enrichment import replay
+        profiles, form_lines_map = replay(os.environ["WC_HKJC_STATS_ROOT"], frozen_args, filter_profile_as_of)
+        if (profiles and not HAS_SCRAPER) or (form_lines_map and not HAS_FORM_LINES):
+            raise ValueError("missing enrichment dependencies")
+        for horse in data["horses"]:
+            profile = profiles.get(horse["num"])
+            if profile and not horse["races"]:
+                horse["races"] = profile_entries_as_races(profile["entries"])
+    elif HAS_SCRAPER and horse_id_map:
         import time
         declared = {h['num']: h for h in data['horses']}
         for idx, (horse_num, hid) in enumerate(horse_id_map.items()):
@@ -3323,8 +3337,11 @@ def main():
             if horse_num not in declared:
                 continue
             print(f"   Scraping {hid}...", file=sys.stderr)
+            cache_hit = False
             try:
+                cached = cached_horse_profile(hid)
                 profile = scrape_horse_profile(hid)
+                cache_hit = cached is not None and profile is cached
                 if not profile.get('error'):
                     if profile.get('name') != declared[horse_num]['name']:
                         raise ValueError(f'Profile identity mismatch for horse {horse_num}: {hid}')
@@ -3348,9 +3365,16 @@ def main():
                     print(f"     ❌ {hid}: {profile['error']}", file=sys.stderr)
             except Exception as e:
                 print(f"     ❌ {hid}: {e}", file=sys.stderr)
-            if idx < len(horse_id_map) - 1:
-                time.sleep(0.5)  # Rate limiting
+            if idx < len(horse_id_map) - 1 and (not cache_hit or (enable_form_lines and HAS_FORM_LINES)):
+                time.sleep(0.5)  # Keep rate limiting for every possible network request.
     
+    if freeze_to and not shadow:
+        try:
+            from hkjc_frozen_enrichment import capture
+            capture(freeze_to, frozen_args, profiles, form_lines_map)
+        except Exception as exc:  # Optional local comparison, isolated from scoring.
+            print(f"⚠️ 未能保留今場比較用資料（{type(exc).__name__}）", file=sys.stderr)
+
     # Generate output
     output_lines = []
     output_lines.append(f"# 📌 V2 HKJC 完整賽績檔案 — {len(data['horses'])} 匹馬")

@@ -196,11 +196,18 @@ def verified_settlement(row):
                  and not isinstance(actual, bool) and math.isfinite(actual))))
 
 
-def settled_records(path=RECORDS, ledger_root=None):
+def verified_rows(ledger_root, day):
+    """Filter before materialising. Preserve ledger order for first-settlement wins."""
+    return [row for row in nba_market_ledger._iter_rows(ledger_root, day)
+            if row.get('row_type') == 'settlement' and verified_settlement(row)]
+
+
+def settled_records(path=RECORDS, ledger_root=None, *, target_date=None):
     out = []
     for day in records(path):
-        rows = nba_market_ledger.read_rows(ledger_root or nba_market_ledger.read_root(), day['target_date'])
-        rows = [row for row in rows if verified_settlement(row)]
+        if target_date is not None and day['target_date'] != target_date:
+            continue
+        rows = verified_rows(ledger_root or nba_market_ledger.read_root(), day['target_date'])
         out.extend({**p, 'state': settle_pick(p, rows)} for p in day.get('picks', []))
     return out
 
@@ -261,7 +268,7 @@ def card(target_date, picks, reasons=None, game_reasons=None):
 
 
 def postgame_text(target_date, path=RECORDS, ledger_root=None):
-    rows = [r for r in settled_records(path, ledger_root) if r['target_date'] == target_date]
+    rows = [r for r in settled_records(path, ledger_root, target_date=target_date) if r['target_date'] == target_date]
     if not rows or any(r['state'] == 'pending' for r in rows):
         return None
     labels = {'won': '全中', 'one_miss': '失一腳退注碼', 'lost': '失兩腳或以上', 'void_refund': '作廢退款', 'pending': '待結算'}

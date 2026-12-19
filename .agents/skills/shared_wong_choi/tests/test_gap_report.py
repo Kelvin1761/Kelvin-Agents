@@ -226,3 +226,17 @@ def test_tennis_profile_breakdown_counts_distinct_players_and_id2(tmp_path, monk
     assert result['id2_hold_available'] == 1
     assert result['fixture_surface_known'] == 2 and result['used_surface'] == 1
     assert result['insufficient_surface_samples'] == 1
+
+
+def test_gap_marks_missing_applicable_days_and_does_not_compare_denominators():
+    rows = _rows("p_3pm_bb", [1.0, .5], src="daily")
+    rows[-1].update(scope="fg3m", scope_missing_dates=["2026-10-09"])
+    gap, = G.field_gaps(rows, today="2026-12-20")["gaps"]
+    assert "10-09" in gap["why"] and "三分球" in gap["why"]
+    assert "跌到" not in gap["why"]
+    rows[0]["scope"] = "fg3m"
+    gap, = G.field_gaps(rows, today="2026-12-20")["gaps"]
+    assert "跌到" in gap["why"]
+    rows[-1].update(fill_rate=None, n=0)
+    gap, = G.field_gaps(rows, today="2026-12-20")["gaps"]
+    assert gap["fill_rate"] is None and "三分球" in gap["why"]

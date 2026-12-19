@@ -104,3 +104,97 @@ def test_wrong_date_or_game_id_stays_pending():
     d = decision(); d['source']['game_id'] = 'espn:456'
     result = state(d, e)['legs'][0]
     assert result['state'] == 'pending' and result['reason'] == 'game_identity_mismatch_or_missing'
+
+
+def inactive_briefs():
+    game = {'away': {'team': 'BOS'}, 'home': {'team': 'LAL'}, 'status': 'Final',
+            'final_score': 'BOS 100 - 99 LAL', 'sydney_date': '2026-12-15',
+            'espn_event_id': '17', 'game_id': 'espn:17',
+            'players': [{'name': 'B Two', 'team': 'LAL', 'minutes': '32', 'pts': 14}]}
+    inactive = dict(name='A One', team='BOS', minutes='0', starter=False,
+                    comment='Inactive (ESPN injuries: Out)', pts=0, ast=0, reb=0,
+                    stl=0, blk=0, fg3m=0, tov=0)
+    brief = {'_version': 'RESULTS_BRIEF_V1', 'date': '2026-12-14', 'games': [game]}
+    raw = json.dumps(brief).encode()
+    old = {**brief, 'games': [{**game, 'players': [inactive] + game['players']}]}
+    return {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest(),
+            'observed_at': '2026-12-15T10:00:00Z', 'previous_results': {}}, old
+
+
+def add_version(ev, brief):
+    raw = json.dumps(brief).encode()
+    sha = hashlib.sha256(raw).hexdigest()
+    ev['previous_results'][sha] = raw
+    return sha
+
+
+def test_verified_inactive_evidence_retains_source_hash_and_is_idempotent():
+    ev, old = inactive_briefs()
+    assert state(decision(), ev)['state'] == 'pending'
+    sha = add_version(ev, old)
+    event = settle(decision(), ev, NOW)
+    assert event['source']['state'] == 'void'
+    assert event['source']['legs'][0]['actual'] is None
+    assert event['provenance']['confirmed_inactive'] == [
+        {'espn_event_id': '17', 'team': 'BOS', 'player': 'A One', 'results_sha256': [sha]}]
+    assert settle(decision(), ev, NOW) == event
+    assert state(decision('return'), ev)['state'] == 'void_refund'
+    ev['previous_results'][sha] += b' '
+    assert state(decision(), ev)['state'] == 'pending'
+
+
+def test_inactivity_requires_matching_final_explicit_identity_and_zero_stats():
+    for changed in ({'team': 'OTHER'}, {'minutes': ''}, {'comment': ''}, {'starter': True},
+                    {'name': 'A. One'}, {'pts': 1}, {'minutes': True}, {'tov': None}):
+        ev, old = inactive_briefs()
+        old['games'][0]['players'][0].update(changed)
+        add_version(ev, old)
+        assert state(decision(), ev)['state'] == 'pending', changed
+    for changed in ({'espn_event_id': '18'}, {'status': 'in progress'}, {'game_id': 'espn:99'},
+                    {'away': {'team': 'NYK'}}, {'sydney_date': None}, {'final_score': 'BOS 100 - 98 LAL'}):
+        ev, old = inactive_briefs()
+        old['games'][0].update(changed)
+        add_version(ev, old)
+        assert state(decision(), ev)['state'] == 'pending', changed
+    ev, old = inactive_briefs()
+    add_version(ev, old)
+    d = decision()
+    d['source']['legs'][0]['team'] = 'LAL'
+    assert state(d, ev)['state'] == 'pending'
+    assert state(decision(), dict(ev, observed_at='2026-12-17T00:00:00Z'))['state'] == 'pending'
+    assert state(decision(), dict(ev, results_sha256='0'*64))['state'] == 'pending'
+    old['games'][0]['players'][0]['minutes'] = '12'
+    add_version(ev, old)
+    assert state(decision(), ev)['state'] == 'pending'
+
+
+def test_archive_cannot_override_a_current_player_or_use_a_partial_index():
+    ev, old = inactive_briefs()
+    add_version(ev, dict(old, index_partial=True))
+    assert state(decision(), ev)['state'] == 'pending'
+    add_version(ev, old)
+    new = json.loads(ev['results_bytes'])
+    new['games'][0]['players'].append(dict(name='A One', team='BOS', minutes='10', pts=11))
+    raw = json.dumps(new).encode()
+    ev.update(results_bytes=raw, results_sha256=hashlib.sha256(raw).hexdigest())
+    assert state(decision(), ev)['state'] == 'won'
+    assert 'confirmed_inactive' not in settle(decision(), ev, NOW)['provenance']
+
+
+def test_inactive_archive_rejects_tampering_and_links(tmp_path):
+    import pytest
+    import nba_results_brief as archive
+    assert archive.archived_results(tmp_path) == {}
+    folder = tmp_path / '_results_brief_versions'
+    folder.mkdir()
+    sha = hashlib.sha256(b'{}').hexdigest()
+    path = folder / (sha + '.json')
+    path.write_bytes(b'{}')
+    assert archive.archived_results(tmp_path) == {sha: b'{}'}
+    path.write_bytes(b'{ }')
+    with pytest.raises(ValueError):
+        archive.archived_results(tmp_path)
+    path.unlink()
+    path.symlink_to(tmp_path / 'other')
+    with pytest.raises(ValueError):
+        archive.archived_results(tmp_path)

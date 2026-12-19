@@ -1,0 +1,353 @@
+"""Read-only display of model estimates and paper tickets. Never writes a seal."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .model_prob_display import REPO, SHARED, _mp, calibrated, load_params
+
+_ERRORS = (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError,
+           ImportError, ArithmeticError, IndexError, StopIteration)
+
+
+def _stamp(value):
+    at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if at.utcoffset() is None:
+        raise ValueError("missing timezone")
+    return at
+
+
+def _field(race):
+    horses = race["horses"]
+    field = {int(h["horse_number"]): h for h in horses}
+    if len(field) != len(horses) or any(
+        h.get("scratched") or h.get("is_scratched") or h.get("withdrawn") for h in horses
+    ):
+        raise ValueError("field changed")
+    names = {_name(h.get("horse_name")) for h in horses}
+    if not field or min(field) < 1 or len(names) != len(field) or "" in names:
+        raise ValueError("incomplete identities")
+    return field
+
+
+def _name(text):
+    return " ".join(str(text or "").casefold().split())
+
+
+def _au_scripts():
+    scripts = str(REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+
+
+def _start(race, day, region, venue=None):
+    """A late WA meeting can already be tomorrow in Sydney."""
+    start = datetime.fromtimestamp(race["start_time"], timezone.utc)
+    zones = {"Asia/Hong_Kong"}
+    if region == "au":
+        _au_scripts()
+        from au_venue_state import STATE_TIMEZONES, venue_state_exact
+        zone = STATE_TIMEZONES.get(venue_state_exact(venue or ""))
+        # For an unknown track accept only a date common to all supported zones.
+        zones = {zone} if zone else set(STATE_TIMEZONES.values())
+    if {start.astimezone(ZoneInfo(z)).date() for z in zones} != {date.fromisoformat(day)}:
+        raise ValueError("meeting day mismatch")
+    return start
+
+
+def _gap(field, region):
+    from leader_gap import classify_gap
+    ordered = sorted(field, key=lambda n: int(field[n]["rank"]))
+    if [int(field[n]["rank"]) for n in ordered] != list(range(1, len(field) + 1)):
+        raise ValueError("ranking not unique")
+    first, second = ordered[:2]
+    return {**classify_gap(field[first]["ability_score"], field[second]["ability_score"], region),
+            "leader": first, "second": second}
+
+
+def au_fit(folder, day):
+    root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData/WongChoiControl")
+    fit = json.loads((root / "au_exotic_lambda" / (day + ".json")).read_bytes())
+    _au_scripts()
+    from au_exotic_probability import _cache_key, _valid_fit
+    if (not _valid_fit(fit, day)
+            or fit["key"] != list(_cache_key(day, Path(folder).parent))):
+        raise ValueError("incompatible fit")
+    return fit
+
+
+def _au_dist(field, fit, day, mid):
+    from ticket_preview import distribution
+
+    ids = sorted(field)
+    probs = [field[i]["model_probability"] for i in ids]
+    if not all(p["model_id"] == mid and p["field_n"] == len(ids)
+               and date.fromisoformat(p["fit_until"]) < date.fromisoformat(day) for p in probs):
+        raise ValueError("model or field changed")
+    if len({p["fit_until"] for p in probs}) != 1:
+        raise ValueError("mixed calibration")
+    win = [float(p["win"]) for p in probs]
+    total = sum(win)
+    if not math.isclose(total, 1., abs_tol=len(ids) * .00005 + 1e-9):
+        raise ValueError("incomplete model probabilities")
+    # Published probabilities are rounded to four decimals. Restore unit mass.
+    return distribution(ids, [p / total for p in win], [p["top3"] for p in probs], fit, day)
+
+
+def _hk_dist(race, field, snap, day, start, params, fit):
+    """Read current immutable pre-race logic even if a previous ticket seal went stale."""
+    mp = _mp()
+    from ticket_preview import distribution
+
+    folder, manifest = snap
+    if (not manifest["immutable_prediction_snapshot"] or _stamp(manifest["created_at"]) >= start
+            or folder.is_symlink()):
+        raise ValueError("invalid pre-race snapshot")
+    filename = f"Race_{int(race['race_number'])}_Logic.json"
+    hashes = [r["sha256"] for r in manifest["files"] if r["name"] == filename]
+    raw = (folder / filename).read_bytes()
+    if hashes != [hashlib.sha256(raw).hexdigest()]:
+        raise ValueError("logic digest mismatch")
+    horses = json.loads(raw)["horses"]
+    ids = sorted(field)
+    if set(horses) != set(map(str, ids)) or any(
+            _name(horses[str(i)]["horse_name"]) != _name(field[i]["horse_name"]) for i in ids):
+        raise ValueError("verified snapshot differs from current runners")
+    auto = [horses[str(i)]["python_auto"] for i in ids]
+    if not all(h["scoring_contract_id"] == params["model_id"]
+               and math.isclose(float(h["ability_score"]), float(field[i]["ability_score"]), abs_tol=.005)
+               for i, h in zip(ids, auto)):
+        raise ValueError("model or scores differ")
+    scores = [float(h["ability_score_raw"]) for h in auto]
+    probs = calibrated(ids, scores, params, "hkjc", day)
+    if set(probs) != set(ids):
+        raise ValueError("model probabilities unavailable")
+    for i in ids:
+        field[i]["model_probability"] = probs[i]
+    if not fit or fit["model_id"] != params["model_id"]:
+        raise ValueError("no joint calibration")
+    return distribution(ids, mp.win_probs(scores, params["beta_win"]),
+                        mp.top3_probs(scores, params, "hkjc"), fit, day)
+
+
+def _hk_quotes(doc, number, dist, field):
+    source = doc["races"][number]
+    from hkjc_exotic_shadow import matching_field
+    if (number in (doc.get("quote_vetoes") or {}) or number in doc.get("failed_races", ())
+            or not matching_field(source, field.items())):
+        raise ValueError("replaced runner")
+    # Keep the old archive visible only when its marginals still match.
+    # Ordered Trifecta comes solely from the new model, never the old Trio.
+    frozen = doc["prediction"]["races"][number]["pools"]
+    same_model = True
+    quotes = {}
+    for key in ("Q", "QP"):
+        expected = {tuple(x["combination"]): x["model_probability"] for x in frozen[key]}
+        if (len(expected) != len(frozen[key]) or expected.keys() != dist[key].keys()
+                or any(not math.isclose(p, expected[k], rel_tol=1e-9, abs_tol=1e-11)
+                       for k, p in dist[key].items())):
+            same_model = False
+        pool = source["pools"][key]
+        # Reuse only the raw verified price snapshot (not a previous selection
+        # or its model probability). The field and prices are checked above.
+        seal = pool.get("snapshot")
+        if not seal:
+            continue
+        kind = "QIN" if key == "Q" else "QPL"
+        prices = seal["snapshot"]["races"][number][kind]["odds"]
+        quotes[key] = [{"combination": combo.split(","), "price_captured_at": seal["captured_at"],
+                        "odds": price} for combo, price in prices.items()]
+    return quotes, _stamp(source["start_at"]), _stamp(doc["sealed_at"]), same_model
+
+
+def _au_quotes(source, field):
+    runners = {int(r["no"]): _name(r["name"]) for r in source["runners"]}
+    if len(runners) != len(source["runners"]) or runners != {i: _name(h["horse_name"]) for i, h in field.items()}:
+        raise ValueError("replaced runner")
+    # There is no supported fixed Duet/QP quotation source. Preserve its
+    # model projection without presenting any unsupported price.
+    quotes = {"Q": source.get("Q", []), "QP": [], "Trifecta": source.get("Trifecta", [])}
+    return quotes, _stamp(source["race_start"]), _stamp(source["sealed_at"])
+
+
+def _fixed_q_binding(shadow, status):
+    """Detect cache drift on the one certified pair without exposing the win book."""
+    from fixed_q_evidence import _digest, _number
+    a, b = status["numbers"]
+    if any(type(n) is not int or n <= 0 for n in (a, b)) or a >= b:
+        raise ValueError("invalid verified pair")
+    target = [r for r in shadow.get("Q") or [] if sorted(map(_number, r["combo"])) == [a, b]]
+    if len(target) != 1 or status.get("diagnostic_only") is not True:
+        raise ValueError("changed, missing or ambiguous verified pair")
+    row = target[0]
+    identity = row["quotation_id"]
+    if not identity or row["price_captured_at"] != status["captured_at"]:
+        # Timestamps can be serialised in a different offset on rehydration.
+        if not identity or _stamp(row["price_captured_at"]) != _stamp(status["captured_at"]):
+            raise ValueError("quote clock changed")
+    if sum(item.get("quotation_id") == identity for key in ("Q", "Duet", "QP", "Exacta", "Trifecta", "First4")
+           for item in shadow.get(key) or []) != 1:
+        raise ValueError("reused quote identifier")
+    return _digest({"pool": "Q", "pair": [a, b], "quote": identity, "at": status["captured_at"],
+                    "price": row["price"], "start": shadow["race_start"], "seal": shadow["sealed_at"],
+                    "runners": sorted((_number(x["no"]), _name(x["name"])) for x in shadow["runners"])})
+
+
+def _fixed_q_status(shadow, *, day, venue, number, start, now):
+    """Validate the adjacent source against the current meeting and roster."""
+    evidence = shadow.get('fixed_q_evidence')
+    if not evidence:
+        return {'status': 'unverified'}
+    if not isinstance(evidence, dict):
+        return {'status': 'invalid'}
+    if evidence.get('version') != 2:
+        return {'status': 'unverified'}
+    try:
+        if str(SHARED) not in sys.path:
+            sys.path.insert(0, str(SHARED))
+        from fixed_q_evidence import validate
+        rows = [row for row in shadow.get('Q') or []
+                if row.get('quotation_id') == evidence.get('quote_id')]
+        pair = sorted(int(n) for n in evidence['combo'])
+        pair_rows = [row for row in shadow.get('Q') or []
+                     if sorted(int(n) for n in row.get('combo', [])) == pair]
+        if len(rows) != 1 or len(pair_rows) != 1 or rows[0] is not pair_rows[0] or _stamp(shadow['race_start']) != start:
+            raise ValueError('ambiguous quote or changed start')
+        verified = validate(evidence, shadow, rows[0], day=day, venue=venue,
+                            race_number=number)
+        quoted = _stamp(evidence['price_captured_at'])
+        age = (now - quoted).total_seconds()
+        status = {'status': 'stale' if now >= start or age < 0 or age > 60 else 'verified',
+                  'numbers': list(verified['pair']), 'captured_at': evidence['price_captured_at'],
+                  'diagnostic_only': True}
+        status['binding'] = _fixed_q_binding(shadow, status)
+        return status
+    except _ERRORS:
+        return {'status': 'invalid'}
+
+
+def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, meta=None, now=None):
+    from ticket_preview import preview
+    fixed = region == "au"
+    key = "au_exotic_shadow" if fixed else "exotic_shadow"
+    shadow = race.get(key) or {}
+    if (fixed and shadow.get("status") == "ok") or (not fixed and doc):
+        try:
+            if fixed:
+                quotes, original, seal = _au_quotes(shadow, field)
+            else:
+                quotes, original, seal, unchanged = _hk_quotes(doc, str(race["race_number"]), dist, field)
+                seal = max(seal, model_time)
+                if not unchanged:
+                    race.pop(key, None)
+            output = preview(dist, quotes=quotes, start=min(start, original), sealed=seal, fixed=fixed)
+            if fixed:
+                meta = meta or {}
+                status = shadow.get('fixed_q_status') or {'status': 'unverified'}
+                status = dict(status)
+                if status.get('status') in ('verified', 'stale'):
+                    try:
+                        from fixed_q_evidence import _norm
+                        instant = now or datetime.now(timezone.utc)
+                        age = (instant - _stamp(status['captured_at'])).total_seconds()
+                        if (status.get('binding') != _fixed_q_binding(shadow, status)
+                                or status['day'] != meta.get('date') or _norm(status['venue']) != _norm(meta.get('venue'))
+                                or status['race_number'] != str(race.get('race_number'))
+                                or _stamp(status['race_start']) != start):
+                            status = {'status': 'invalid'}
+                        elif age < 0 or age > 60 or instant >= start:
+                            status = {'status': 'stale'}
+                    except _ERRORS:
+                        status = {'status': 'invalid'}
+                if status.get('status') not in ('verified', 'stale', 'unverified'):
+                    status = {'status': 'invalid'}
+                    shadow['fixed_q_status'] = dict(status)
+                    # Drop the inconsistent Q prices before any bonus comparison.
+                    output = preview(dist, quotes={**quotes, "Q": []}, start=min(start, original),
+                                     sealed=seal, fixed=True)
+                    output.pop("bonus", None)
+                output['fixed_q_evidence'] = {k: v for k, v in status.items()
+                                              if k in ('status', 'numbers', 'captured_at', 'diagnostic_only')}
+            if not fixed and not unchanged:
+                output["notice"] = "updated"
+            return output
+        except _ERRORS:
+            race.pop(key, None)
+            # Keep the verified current field, without inheriting stale prices,
+            # projected outcomes, or identities, even when a number was reused.
+            return {**preview(dist, quotes={}, start=start, sealed=None, fixed=fixed), "notice": "changed"}
+    return preview(dist, quotes={}, start=start, sealed=None, fixed=fixed)
+
+
+def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
+    """One input per meeting. Isolate malformed cards and clear cached projections."""
+    region = str(meta.get("region", "")).lower()
+    day = str(meta.get("date", ""))
+    analysts = race_data.get("races_by_analyst") or {}
+    folders = getattr(meeting, "folder_paths", None) or {}
+    if region not in ("au", "hkjc"):
+        return
+    fit, params, mid = None, None, None
+    try:
+        mid = _mp().model_id(region)
+        if region == "hkjc":
+            daily = str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+            if daily not in sys.path:
+                sys.path.insert(0, daily)
+            if hk_doc and hk_doc["meeting"][:10] != day:
+                hk_doc = None
+            stored = (hk_doc or {}).get("params") or {}
+            live = load_params(region) or {}
+            params = stored or live
+            if (params.get("status") != "ok" or params.get("model_id") != mid
+                    or date.fromisoformat(params["fit_until"]) >= date.fromisoformat(day)):
+                params = None
+            elif live.get("fit_until") == params["fit_until"] and live.get("top2"):
+                params = {**params, "top2": live["top2"]}
+            fit = (hk_doc or {}).get("fit")
+        else:
+            fit = au_fit(next(iter(folders.values())), day)
+    except _ERRORS:
+        fit = None
+    for analyst, races in analysts.items():
+        for race in races:
+            race.pop("ticket_preview", None)
+            race.pop("leader_gap", None)
+            if region == "hkjc":
+                for h in race.get("horses") or []:
+                    h.pop("model_probability", None)
+            if race.get("abandoned") or not race.get("horses"):
+                race.pop("exotic_shadow", None)
+                race.pop("au_exotic_shadow", None)
+                continue
+            try:
+                field = _field(race)
+                start = _start(race, day, region, meta.get("venue"))
+                try:
+                    race["leader_gap"] = _gap(field, region)
+                except _ERRORS:
+                    pass  # A missing rank need not invalidate calibrated probabilities.
+                model_time = None
+                if region == "hkjc":
+                    snap = (hk_snapshots or {})[analyst]
+                    if Path(folders[analyst]).name[:10] != day:
+                        raise ValueError("wrong meeting")
+                    model_time = _stamp(snap[1]["created_at"])
+                    dist = _hk_dist(race, field, snap, day, start, params, fit)
+                else:
+                    if fit is None:
+                        race.pop("au_exotic_shadow", None)
+                        race["ticket_preview"] = {"unavailable": True, "notice": "awaiting_fit"}
+                        continue
+                    dist = _au_dist(field, fit, day, mid)
+                race["ticket_preview"] = _attach_prices(race, field, dist, start, region, hk_doc, model_time, meta=meta)
+            except _ERRORS:
+                race.pop("exotic_shadow", None)
+                race.pop("au_exotic_shadow", None)
+                race["ticket_preview"] = {"unavailable": True}

@@ -93,7 +93,7 @@ def test_postgame_stop_check_pauses_and_notifies_once(state, monkeypatch):
     schedule = _schedule()
     import services.nba_tracking as tracking
     sent = []
-    monkeypatch.setattr(tracking, 'export_tracking', lambda root: {'status': 'valid', 'records': records([-1] * 11, policy=steady.C_POLICY)})
+    monkeypatch.setattr(tracking, 'export_tracking', lambda root, *, cards_only: {'status': 'valid', 'records': records([-1] * 11, policy=steady.C_POLICY)})
     monkeypatch.setattr(schedule, 'notify_once', lambda key, message, **kw: sent.append((key, message)))
     log = _Log()
     text = schedule._steady_stop_text('2026-11-02', log)
@@ -106,7 +106,7 @@ def test_postgame_stop_check_pauses_and_notifies_once(state, monkeypatch):
 def test_postgame_stop_check_never_pauses_on_missing_tracking(state, monkeypatch):
     schedule = _schedule()
     import services.nba_tracking as tracking
-    monkeypatch.setattr(tracking, 'export_tracking', lambda root: {'status': 'unavailable', 'records': []})
+    monkeypatch.setattr(tracking, 'export_tracking', lambda root, *, cards_only: {'status': 'unavailable', 'records': []})
     assert '冇檢查' in schedule._steady_stop_text('2026-11-02', _Log())
     assert not state.exists()
 

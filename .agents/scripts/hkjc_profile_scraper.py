@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
 from hkjc_racing_engine.margins import to_lengths
 import json
+from hkjc_enrichment_cache import merge_record, read_records
 import time
 import argparse
 from datetime import date, datetime
@@ -47,30 +48,27 @@ for i, arg in enumerate(sys.argv):
             file_dir = os.path.dirname(os.path.abspath(arg))
             if file_dir: CACHE_DIR = os.path.join(file_dir, '.hkjc_cache')
 
-os.makedirs(CACHE_DIR, exist_ok=True)
+if os.environ.get("WC_HKJC_SHADOW") != "1":
+    os.makedirs(CACHE_DIR, exist_ok=True)
 RESULT_CACHE_FILE = os.path.join(CACHE_DIR, 'result_cache.json')
 
-def _load_result_cache():
-    if os.path.exists(RESULT_CACHE_FILE):
-        try:
-            with open(RESULT_CACHE_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
+_result_cache = read_records(RESULT_CACHE_FILE)
 
-def _save_result_cache(cache):
-    try:
-        with open(RESULT_CACHE_FILE, 'w', encoding='utf-8') as f:
-            json.dump(cache, f, ensure_ascii=False)
-    except Exception:
-        pass
 
-_result_cache = _load_result_cache()
+def _result_key(link):
+    return f"https://racing.hkjc.com{link}" if link.startswith("/") else link
+
+
+def _usable_results(rows):
+    return (isinstance(rows, list) and bool(rows)
+            and all(isinstance(row, dict) and type(row.get("placing")) is int and row["placing"] > 0
+                    and isinstance(row.get("horse_id"), str) and bool(row["horse_id"].strip())
+                    and isinstance(row.get("horse_name"), str) and bool(row["horse_name"].strip()) for row in rows))
+
 
 # Import the profile scraper for horse data
 try:
-    from scrape_hkjc_horse_profile import scrape_horse_profile, parse_margin
+    from scrape_hkjc_horse_profile import cached_horse_profile, scrape_horse_profile, parse_margin
 except ImportError:
     print("ERROR: scrape_hkjc_horse_profile.py not found", file=sys.stderr)
     sys.exit(1)
@@ -97,16 +95,12 @@ def scrape_race_result(result_url: str, timeout: int = 15) -> list[dict]:
         ...
     ]
     """
-    # Normalize URL
-    if result_url.startswith('/'):
-        result_url = f"https://racing.hkjc.com{result_url}"
-    
-    global _result_cache
-    
-    # Check cache
-    if result_url in _result_cache:
+    if os.environ.get("WC_HKJC_SHADOW") == "1":
+        raise RuntimeError("shadow mode forbids result HTTP")
+    result_url = _result_key(result_url)
+    if _usable_results(_result_cache.get(result_url)):
         return _result_cache[result_url]
-    
+
     try:
         resp = requests.get(result_url, timeout=timeout)
         if resp.status_code != 200:
@@ -168,9 +162,9 @@ def scrape_race_result(result_url: str, timeout: int = 15) -> list[dict]:
             continue
     
     # Cache the result
-    if results:
+    if _usable_results(results):
         _result_cache[result_url] = results
-        _save_result_cache(_result_cache)
+        merge_record(RESULT_CACHE_FILE, result_url, results, lambda old: not _usable_results(old))
         
     return results
 
@@ -280,7 +274,7 @@ def compute_form_lines(entries: list[dict], max_races: int = 5,
     output_rows = []
     for q_idx, q in enumerate(queries):
         # Rate limiting
-        if q_idx > 0:
+        if q_idx > 0 and not _usable_results(_result_cache.get(_result_key(q['race_link']))):
             time.sleep(rate_limit)
         
         # Scrape race results
@@ -324,7 +318,8 @@ def compute_form_lines(entries: list[dict], max_races: int = 5,
             
             # Check opponent's future form
             if opponent['horse_id']:
-                time.sleep(rate_limit)
+                if cached_horse_profile(opponent['horse_id']) is None:
+                    time.sleep(rate_limit)
                 opp_profile = scrape_horse_profile(opponent['horse_id'])
                 if opp_profile.get('error') or not opp_profile.get('entries'):
                     output_rows.append({"date": q["race_date"], "horse_id": opponent.get("horse_id"),

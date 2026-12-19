@@ -214,3 +214,21 @@ def test_telegram_disabled_before_credentials_read(monkeypatch):
     monkeypatch.setenv('WC_TELEGRAM_DISABLE', 'true')
     monkeypatch.setattr(telegram, '_env', lambda *a: (_ for _ in ()).throw(AssertionError('credentials read')))
     assert telegram.notify('message') is False
+
+
+def test_audit_counts_doubles_and_started_are_not_missing_predictions():
+    measures = scheduler._quality_counts({
+        "matches_analysed": 38, "predictions": 37,
+        "pregame_skipped": [{"reason": "doubles_competition"}] * 4 + [
+            {"reason": "match_already_started"}, {"reason": "match_started_during_pricing"}],
+        "source_warnings": [{"source": "history_lowtier", "held_identity_conflicts": 361}]
+                           + [{"source": "history_lowtier", "warning": "identity_conflict_held"}] * 50
+                           + [{"source": "wta_serve_stats", "model_serve_age_days": 216},
+                              {"source": "prop_family_absent"}]})
+    assert measures == {"doubles": 4, "started": 2, "skipped_error": 0, "predicted": 37,
+                        "missing_predictions": 0, "conflicts": 361, "conflict_examples": 50, "serve_age_days": 216,
+                        "missing_families": 1}
+    counts = scheduler._quality_counts({"matches_analysed": 3, "predictions": 2,
+                                        "pregame_skipped": [{"reason": "Exception: fixture-private"}]})
+    assert counts["skipped_error"] == counts["missing_predictions"] == 1
+    assert "fixture-private" not in str(counts)

@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
 from hkjc_racing_engine.margins import to_lengths
 import json
+from hkjc_enrichment_cache import merge_record, read_records
 import time
 import argparse
 from typing import Optional
@@ -49,27 +50,45 @@ for i, arg in enumerate(sys.argv):
             if file_dir: CACHE_DIR = os.path.join(file_dir, '.hkjc_cache')
 
 CACHE_DIR = os.environ.get('WC_HKJC_PROFILE_CACHE_DIR', CACHE_DIR)
-os.makedirs(CACHE_DIR, exist_ok=True)
+if os.environ.get("WC_HKJC_SHADOW") != "1":
+    os.makedirs(CACHE_DIR, exist_ok=True)
 PROFILE_CACHE_FILE = os.path.join(CACHE_DIR, 'profile_cache.json')
 
 def _load_profile_cache():
-    if os.path.exists(PROFILE_CACHE_FILE):
-        try:
-            with open(PROFILE_CACHE_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
+    return read_records(PROFILE_CACHE_FILE)
 
-def _save_profile_cache(cache):
-    try:
-        with open(PROFILE_CACHE_FILE, 'w', encoding='utf-8') as f:
-            json.dump(cache, f, ensure_ascii=False)
-    except Exception:
-        pass
+
+def _valid_stamp(horse_id, record, now):
+    if not isinstance(record, dict):
+        return None
+    stamp, data = record.get("_ts"), record.get("data")
+    if (type(stamp) not in (int, float) or not 0 < stamp <= now or now - stamp >= 2 * 86400
+            or not isinstance(data, dict) or data.get("error") or data.get("full_record") is not True
+            or data.get("horse_id") != horse_id or not isinstance(data.get("name"), str)
+            or not data["name"].strip() or not isinstance(data.get("entries"), list)
+            or not all(isinstance(row, dict) for row in data["entries"])):
+        return None
+    return stamp
+
+
+def cached_horse_profile(horse_id):
+    """Only a complete, fresh record for this exact identity can avoid HTTP."""
+    record = _profile_cache.get(horse_id)
+    if _valid_stamp(horse_id, record, time.time()) is not None:
+        return record["data"]
+    return None
+
+
+def _save_profile_cache(horse_id, record):
+    def newer(previous):
+        now = time.time()
+        stamp = _valid_stamp(horse_id, record, now)
+        other = _valid_stamp(horse_id, previous, now)
+        return stamp is not None and (other is None or stamp > other)
+    merge_record(PROFILE_CACHE_FILE, horse_id, record, newer)
+
 
 _profile_cache = _load_profile_cache()
-
 
 
 # ── HKJC Margin Format → Numeric Lengths ────────────────────────────────
@@ -147,14 +166,14 @@ def scrape_horse_profile(horse_id: str, timeout: int = 15) -> dict:
             'error': None
         }
     """
+    if os.environ.get("WC_HKJC_SHADOW") == "1":
+        raise RuntimeError("shadow mode forbids profile HTTP")
     global _profile_cache
     now = time.time()
     
-    # Check disk cache (48 hours expiry)
-    if horse_id in _profile_cache:
-        cached = _profile_cache[horse_id]
-        if now - cached.get('_ts', 0) < 86400 * 2 and (cached.get('data') or {}).get('full_record'):  # 2026-11-18：舊快取（只有近季往績）重抓一次
-            return cached['data']
+    cached = cached_horse_profile(horse_id)
+    if cached is not None:
+        return cached
 
     # Option=1 = 全部往績。預設頁只顯示近幾季（例如 42 場只出 26 場），令轉場組件嘅「初次田草／初次泥地」
     # 對長年資馬判錯（EXP-20261118-03；K2 測試用嘅係完整往績）。
@@ -309,9 +328,10 @@ def scrape_horse_profile(horse_id: str, timeout: int = 15) -> dict:
             # Skip malformed rows
             continue
             
-    if not result['error']:
-        _profile_cache[horse_id] = {'_ts': now, 'data': result}
-        _save_profile_cache(_profile_cache)
+    record = {"_ts": now, "data": result}
+    if os.environ.get("WC_HKJC_SHADOW") != "1" and _valid_stamp(horse_id, record, now) is not None:
+        _profile_cache[horse_id] = record
+        _save_profile_cache(horse_id, record)
     
     return result
 

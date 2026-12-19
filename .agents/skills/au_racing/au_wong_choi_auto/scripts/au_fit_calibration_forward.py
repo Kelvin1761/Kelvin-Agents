@@ -112,7 +112,9 @@ def probability_rows(races, snapshots):
                 bad.add((race["date"], race["meeting"]))
             continue
         clean.append(race)
-    wf = M.walk_forward(clean, "au")
+    output_days = len({r["date"] for r in M.eligible(clean, "au") if r["date"] >= START})
+    # Keep all earlier races as training input; skip only unused fit outputs.
+    wf = M.walk_forward(clean, "au", output_days=output_days) if output_days else M.walk_forward(clean, "au")
     for race in clean:
         day = race["date"]
         if day < START:

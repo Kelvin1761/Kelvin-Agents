@@ -143,6 +143,13 @@ def _price_combinations(result, meeting, race_no, start, clock, reserve=None):
                 combo['ev_reason'] = 'price_unavailable'
                 continue
             combo.update(quote)
+            if label == 'Q' and 'fixed_q_evidence' not in result:
+                pair = sb.fixed_q_evidence(card, combo['combo'], quote, sealed=probability_at, start=start,
+                                           request_body=getattr(quoter, 'last_request', None))
+                if pair:
+                    # Local-only research evidence. Do not publish the raw book,
+                    # change selections, or revise the original probability seal.
+                    result['fixed_q_evidence'] = pair
             combo.pop('price_reason', None)
             combo.pop('last_quote_failure', None)
             combo.pop('ev_reason', None)

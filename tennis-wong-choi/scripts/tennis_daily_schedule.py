@@ -184,6 +184,40 @@ def weekly_vacuum(today: date, *, db_path: Path | None = None,
     return result
 
 
+def _quality_counts(payload: dict) -> dict:
+    """Compact, non-identifying counters for the daily audit, independent of readiness."""
+    warnings = [w for w in (payload.get("source_warnings") or []) if isinstance(w, dict)]
+    from tennis_wc.monitor import diagnostic_warning_counts
+    warning_counts = diagnostic_warning_counts(warnings)["warning_counts"]
+    skips = payload.get("pregame_skipped") or []
+    started = {"match_already_started", "match_started_during_feature_build",
+               "match_already_started_at_pricing", "match_started_during_pricing"}
+    counts = {"doubles": 0, "started": 0, "skipped_error": 0}
+    pricing_skips = 0
+    for entry in skips:
+        reason = entry.get("reason") if isinstance(entry, dict) else None
+        if reason == "doubles_competition":
+            counts["doubles"] += 1
+        elif isinstance(reason, str) and reason in started:
+            counts["started"] += 1
+            pricing_skips += int(reason in ("match_already_started_at_pricing", "match_started_during_pricing"))
+        else:
+            counts["skipped_error"] += 1
+    analysed, stored = payload.get("matches_analysed"), payload.get("predictions")
+    if type(stored) is int and type(analysed) is int:
+        counts["predicted"] = stored
+        counts["missing_predictions"] = max(0, analysed - stored - pricing_skips)
+    def maximum(key):
+        return max((w[key] for w in warnings if type(w.get(key)) is int and w[key] >= 0), default=0)
+    counts["conflicts"] = maximum("held_identity_conflicts")
+    # Examples are a capped sample of incidents, not extra conflicted records.
+    if warning_counts.get("identity_conflict_examples"):
+        counts["conflict_examples"] = warning_counts["identity_conflict_examples"]
+    counts["serve_age_days"] = maximum("model_serve_age_days")
+    counts["missing_families"] = sum(w.get("source") == "prop_family_absent" for w in warnings)
+    return counts
+
+
 def analyse(match_date: str, *, today: str) -> dict:
     """Price one date; raise when readiness says the board is broken or incomplete."""
     from tennis_wc import run
@@ -218,7 +252,8 @@ def analyse(match_date: str, *, today: str) -> dict:
         "date": match_date, "horizon": ready["horizon"], "severity": ready["severity"],
         "fixtures": coverage.get("fixtures"), "priced": coverage.get("priced_matches"),
         "analysed": payload["matches_analysed"], "props": payload["props_priced"],
-        "source_errors": len(errors), "source_warnings": len(warnings)}, ensure_ascii=False))
+        "source_errors": len(errors), "source_warnings": len(warnings),
+        "quality": _quality_counts(payload)}, ensure_ascii=False))
     observed = "; ".join(ready["observed"]) or "none"
     if ready["severity"] == "error":
         raise AnalysisBoardMissing(f"analysis for {match_date} is BROKEN, not merely early: {observed}")

@@ -983,3 +983,36 @@ def test_refuse_cross_date_ledger_row(root, tmp_path):
         output.write(json.dumps({"target_date": "2000-01-01", "row_type": "no_prediction"}) + "\n")
     with pytest.raises(ValueError, match="ledger date mismatch"):
         ledger.evaluate(root=root)
+
+
+@pytest.mark.parametrize("fragment", ["{", "[]", '{"row_type":" "}', '{}'])
+def test_strict_health_scan_rejects_missing_rows_without_changing_default_reader(root, fragment):
+    path = ledger.ledger_path(root, DAY)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"row_type":"model_obs"}\n' + fragment + '\n{"row_type":"settlement"}\n')
+    with pytest.raises(ValueError):
+        list(ledger._iter_rows(root, DAY, strict=True))
+    default = ledger.read_rows(root, DAY)
+    assert default[0]["row_type"] == "model_obs"
+    assert default[-1]["row_type"] == "settlement"
+
+
+@pytest.mark.parametrize("mutation", ["append", "replace", "delete"])
+def test_strict_health_scan_is_invalid_if_ledger_changes(root, mutation):
+    path = ledger.ledger_path(root, DAY)
+    path.parent.mkdir(parents=True)
+    source = '{"row_type":"model_obs"}\n'
+    path.write_text(source)
+    scan = ledger._iter_rows(root, DAY, strict=True)
+    assert next(scan)["row_type"] == "model_obs"
+    if mutation == "append":
+        with path.open("a") as handle:
+            handle.write(source)
+    elif mutation == "replace":
+        other = path.with_name("tmp")
+        other.write_text(source)
+        other.replace(path)
+    else:
+        path.unlink()
+    with pytest.raises(OSError):
+        list(scan)

@@ -71,7 +71,7 @@ from models.race import AnalystName, Meeting, Region
 # report bytes must not reuse a cache made before the parser carried the spec.
 # 7: AU modern panorama class is parsed from its third component; invalidate
 # unchanged-report cache entries carrying the old "Race N" class value.
-CACHE_VERSION = 14  # HKJC 評分管理新增顯示欄位，舊快取需要重建
+CACHE_VERSION = 15  # 每匹勝率、按派位數計入位率同賽前組合
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent / ".cache" / "meeting-snapshot-cache.json"
 AU_MEETING_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(.+?)(?:\s+Race\s+\d+-\d+)?$")
 
@@ -518,9 +518,10 @@ def _read_race_watch(meeting):
 
 def _attach_meeting_context(meeting, meeting_data, races_data):
     """`start_time` (epoch) on each race, both regions; state / tier for AU."""
+    hk_doc, hk_snapshots = None, {}
     if str(meeting_data.get("region") or "").lower() in {"au", "australia"}:
         meeting_data.update(au_venue_profile(meeting_data.get("venue")))
-        from services.au_exotic_display import AU_EXOTIC_SHADOW_FILE, attach_au_exotic
+        from services.au_exotic_display import AU_EXOTIC_SHADOW_FILE, attach_au_exotic, read_au_board
         folders = getattr(meeting, "folder_paths", None) or {}
         canonical = next(
             (Path(f) for f in folders.values() if (Path(f) / AU_EXOTIC_SHADOW_FILE).is_file()),
@@ -528,11 +529,12 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
         )
         for analyst, races in (races_data.get("races_by_analyst") or {}).items():
             meeting_dir = canonical or folders.get(analyst)
+            board = read_au_board(meeting_dir)
             for race in races:
-                attach_au_exotic(race, meeting_dir, race.get("race_number"))
+                attach_au_exotic(race, meeting_dir, race.get("race_number"), board=board)
     if str(meeting_data.get("region") or "").lower() == "hkjc":
         from services.hkjc_exotic_display import attach_exotic
-        attach_exotic(meeting, races_data)
+        hk_doc = attach_exotic(meeting, races_data)
         # Bind the display to the same verified pre-race snapshot as the monitor.
         scripts = Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
         if str(scripts) not in sys.path:
@@ -540,7 +542,8 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
         from hkjc_shadow_monitor import _prerace_snapshot
         for analyst, folder in (getattr(meeting, "folder_paths", None) or {}).items():
             try:
-                snapshot, _ = _prerace_snapshot(Path(folder))
+                snapshot, manifest = _prerace_snapshot(Path(folder))
+                hk_snapshots[analyst] = (snapshot, manifest)
                 shadow = json.loads((Path(folder) / "L200C_Shadow" / snapshot.name / "L200C_Shadow.json").read_text(encoding="utf-8"))
                 if shadow.get("snapshot") != snapshot.name:
                     continue
@@ -577,10 +580,111 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
                 race["start_time"] = starts[number]
             elif number in abandoned:
                 race["abandoned"] = True
+    # Project after binding start times. No ranking, quote or snapshot is changed.
+    from services.ticket_display import attach_tickets
+    attach_tickets(meeting, meeting_data, races_data, hk_doc=hk_doc, hk_snapshots=hk_snapshots)
     if starts:
         meeting_data["first_start"] = min(starts.values())
     else:
         meeting_data.pop("first_start", None)
+
+
+def _upgrade_open_projections(data, *, now=None):
+    """Fill display-only additions on legacy live snapshots without re-parsing a card.
+
+    Bind by public region/date/venue, require identical start times and horse
+    identities, and never copy ranks, prices on horses, race times or results.
+    Already started races and complete fresh projections are immutable here.
+    """
+    from services.model_prob_display import race_probabilities
+    instant = datetime.now().timestamp() if now is None else now
+
+    def needs(race):
+        start = race.get("start_time")
+        ticket = race.get("ticket_preview")
+        return (type(start) in (float, int) and math.isfinite(start) and start > instant
+                and not race.get("abandoned") and race.get("horses")
+                and (ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
+
+    jobs = {}
+    for item in data.get("meetings") or []:
+        day, venue = item.get("date"), item.get("venue")
+        region = str(item.get("region", "")).lower()
+        key = (day, venue, region)
+        published = (data.get("races") or {}).get(f"{day}|{venue}") or {}
+        meta = published.get("meeting") or {}
+        if (region not in {"au", "hkjc"} or meta.get("date") != day or meta.get("venue") != venue
+                or str(meta.get("region", "")).lower() != region):
+            continue
+        unfinished = {a: [r for r in races if needs(r)]
+                      for a, races in (published.get("races_by_analyst") or {}).items()}
+        if any(unfinished.values()):
+            jobs[key] = (item, unfinished)
+    if not jobs:
+        return
+    local = {}
+    for candidate in discover_meetings():
+        key = candidate.date, candidate.venue, str(candidate.region.value).lower()
+        if key in jobs:
+            local[key] = None if key in local else candidate
+    for key, (item, old) in jobs.items():
+        day, venue, region = key
+        meeting = local.get(key)
+        # A legacy exotic record has not been checked for replacements. Never
+        # preserve its prices when the new verification cannot bind the field.
+        for races in old.values():
+            for race in races:
+                race.pop("exotic_shadow", None)
+                race.pop("au_exotic_shadow", None)
+        if meeting is None:
+            continue
+        fresh = copy.deepcopy(old)
+        try:
+            if region == "au":
+                for analyst, races in fresh.items():
+                    folder = (meeting.folder_paths or {}).get(analyst)
+                    if not folder:
+                        continue
+                    for race in races:
+                        horses = race["horses"]
+                        field = {int(h["horse_number"]): h for h in horses}
+                        number = race.get("race_number")
+                        if type(number) is not int or number < 1 or len(field) != len(horses):
+                            continue
+                        probs = race_probabilities(Path(folder) / f"Race_{number}_Auto_Scoring.csv",
+                                                   "au", race_date=day, expected=field)
+                        if field.keys() == probs.keys() and all(
+                                not horse.get("model_probability") or all(
+                                    horse["model_probability"].get(k) == probs[n][k]
+                                    for k in ("win", "top3", "field_n", "model_id", "fit_until"))
+                                for n, horse in field.items()):
+                            for n, horse in field.items():
+                                horse["model_probability"] = probs[n]
+            _attach_meeting_context(meeting, dict(item), {"races_by_analyst": fresh})
+            for analyst, races in old.items():
+                for original, new in zip(races, fresh[analyst]):
+                    if (new.get("race_number") != original.get("race_number") or new.get("abandoned")
+                            or new.get("start_time") != original.get("start_time") or not needs(original)):
+                        continue
+                    # A missing daily fit blocks tickets, not the independently
+                    # validated rank gap. Retry unavailable tickets before the off.
+                    for k in ("leader_gap", "ticket_preview"):
+                        if k in new:
+                            original[k] = new[k]
+                        else:
+                            original.pop(k, None)
+                    if not new.get("ticket_preview", {}).get("unavailable"):
+                        for k in ("exotic_shadow", "au_exotic_shadow"):
+                            if k in new:
+                                original[k] = new[k]
+                    for before, after in zip(original["horses"], new["horses"]):
+                        if (before.get("horse_number"), before.get("horse_name")) != (
+                                after.get("horse_number"), after.get("horse_name")):
+                            continue
+                        if after.get("model_probability"):
+                            before["model_probability"] = after["model_probability"]
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, AttributeError) as exc:
+            print(f"   ⚠️ {day} {venue} 未能核對舊版顯示 ({type(exc).__name__})")
 
 
 def _ensure_au_venue_profiles(data):
@@ -1138,6 +1242,13 @@ def generate_html(data):
         if data.get("hkjc_insights"):
             data["hkjc_insights"]["status"] = "valid"
             data["hkjc_insights"]["stale"] = True
+    # Paper selections have a separate denominator and are never added to ROI.
+    try:
+        from services.leader_board_export import build as export_leaders
+        data["leader_paper"] = export_leaders(data.get("meetings") or [])
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
+        print(f"   ⚠️ 未能核對精選帳本 ({type(exc).__name__})")
+        data["leader_paper"] = {domain: {"status": "unavailable"} for domain in ("au", "hkjc")}
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
@@ -1639,6 +1750,8 @@ def main():
     else:
         data = collect_all_data(args.cache_path)
     
+    if args.from_snapshot or args.base_snapshot:
+        _upgrade_open_projections(data)
     apply_au_display_policy(data)
     attach_benter(data, AU_ANALYSIS_ROOT)
     attach_hkjc_benter(data, HKJC_ANALYSIS_ROOT)
@@ -1672,7 +1785,7 @@ def main():
     html = generate_html(html_payload)
     # generate_html rebuilds the live sports feed on the copy it is handed;
     # carry that back so the snapshot JSON does not ship yesterday's feed.
-    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board"):
+    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper"):
         if key in html_payload:
             data[key] = html_payload[key]
     

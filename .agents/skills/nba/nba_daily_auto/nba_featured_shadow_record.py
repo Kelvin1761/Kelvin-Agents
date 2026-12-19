@@ -102,7 +102,7 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
     if not sidecars:
         return 'after_tip'
     picks = [p for p in daily_top(picks) if p['game_tag'] in sidecars]
-    tracking = export_tracking(Path(__file__).resolve().parents[4])
+    tracking = export_tracking(Path(__file__).resolve().parents[4], cards_only=True, target_date=day)
     if tracking.get('status') not in ('valid', 'stale'):
         raise ValueError('featured tracking unavailable')
     def identity(p):

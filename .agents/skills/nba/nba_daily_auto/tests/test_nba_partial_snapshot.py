@@ -320,7 +320,7 @@ def test_shadow_withdrawal_uses_partial_snapshot_across_roots(tmp_path, monkeypa
     pick = {'player': 'A', 'market': 'pts', 'side': 'over', 'edge': .2, 'price': 2}
     (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'featured_legacy': [pick]}))
     monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda repo: [runtime, archive])
-    monkeypatch.setattr(nba_tracking, 'export_tracking', lambda repo: {'featured_records': []})
+    monkeypatch.setattr(nba_tracking, 'export_tracking', lambda repo, *, cards_only, target_date: {'featured_records': []})
     calls = []
     monkeypatch.setattr(schedule.featured_availability, 'check', lambda *a, **kw: calls.append((a, kw)) or [])
     monkeypatch.setattr(schedule, '_deploy', lambda *a: pytest.fail('shadow must not deploy'))

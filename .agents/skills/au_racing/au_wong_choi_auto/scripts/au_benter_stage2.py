@@ -15,6 +15,7 @@ if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 import devig
 import model_probability
+from au_recorder_book import RecorderBook
 
 
 
@@ -192,7 +193,7 @@ def valid_scoring_rows(rows):
         return False
 
 
-def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None) -> dict:
+def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None, *, recorder=None) -> dict:
     """Read a recorder day's immutable prefix once, including its SHA-256.
 
     No file is created when the archive is unavailable. The caller owns retry
@@ -218,21 +219,13 @@ def betfair_files(log_root: Path, race_day: str, venue: str, race: int, names: l
         if len(candidates) != 1:
             return {'status': 'no_match'}
         catalogue = candidates[0]
-        file_hash = hashlib.sha256()
-        file_bytes = 0
-        matching = []
-        with (folder / 'snapshots.jsonl').open('rb') as fh:
-            for line in fh:
-                file_hash.update(line)
-                file_bytes += len(line)
-                row = json.loads(line)
-                if row.get('market') == catalogue['market']:
-                    matching.append(row)
+        matching, file_hash, file_bytes = (recorder or RecorderBook()).read(
+            folder / 'snapshots.jsonl', [catalogue['market']])
         result = betfair_quote(catalogue, matching, names, now=now)
         result['catalogue_path'] = str(folder / 'catalogue.jsonl')
         result['snapshots_path'] = str(folder / 'snapshots.jsonl')
         result['catalogue_sha256'] = cat_hash.hexdigest()
-        result['snapshots_sha256'] = file_hash.hexdigest()
+        result['snapshots_sha256'] = file_hash
         result['catalogue_bytes'] = cat_bytes
         result['snapshots_bytes'] = file_bytes
         return result
@@ -560,26 +553,30 @@ def retry_days(root: Path, day: date) -> list[date]:
                            if latest.get((day - timedelta(days=i)).isoformat()) in ('offline', 'pending_catalogue')])
 
 
-def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None) -> dict:
+def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None, *, recorder=None) -> dict:
     """Read and hash the exact recorder prefixes used to pair WIN and PLACE."""
     folder = Path(log_root) / race_day
     try:
         cat_raw = (folder / 'catalogue.jsonl').read_bytes()
-        snap_raw = (folder / 'snapshots.jsonl').read_bytes()
         cats = [json.loads(line) for line in cat_raw.splitlines() if line.strip()]
-        snaps = [json.loads(line) for line in snap_raw.splitlines() if line.strip()]
         wins = [c for c in cats if c.get('type') == 'WIN'
                 and normalise_name(c.get('venue', '')) == normalise_name(venue)
                 and re.match(r'^R' + str(int(race)) + r'\b', c.get('name', ''), re.I)
                 and _time(c['start']).astimezone(ZoneInfo('Australia/Sydney')).date().isoformat() == race_day]
         if len(wins) != 1:
             return {'status': 'no_match'}
+        # Restrict decoding by event only. The existing matcher still enforces
+        # the exact start, unique PLACE market, runner identities and cutoff.
+        markets = [c.get('market') for c in cats if c.get('type') == 'PLACE'
+                   and c.get('event_id') == wins[0].get('event_id')]
+        snaps, snap_hash, snap_bytes = (recorder or RecorderBook()).read(
+            folder / 'snapshots.jsonl', markets, skip_blank=True)
         result = betfair_place_quote(wins[0], cats, snaps, names, now=now)
         result.update(catalogue_path=str(folder / 'catalogue.jsonl'),
                       snapshots_path=str(folder / 'snapshots.jsonl'),
                       catalogue_sha256=hashlib.sha256(cat_raw).hexdigest(),
-                      snapshots_sha256=hashlib.sha256(snap_raw).hexdigest(),
-                      catalogue_bytes=len(cat_raw), snapshots_bytes=len(snap_raw))
+                      snapshots_sha256=snap_hash,
+                      catalogue_bytes=len(cat_raw), snapshots_bytes=snap_bytes)
         return result
     except (OSError, ValueError, TypeError, KeyError, OverflowError, AttributeError):
         return {'status': 'no_match'}
@@ -598,7 +595,8 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None):
         if preview_books is None:
             # Sealing always reads and hashes the original recorder files.
             reader = betfair_files if arm == 'bf_t10' else betfair_place_files
-            source = reader(meeting['log_root'], day_s, race['venue'], race['number'], names, now=cutoff)
+            source = reader(meeting['log_root'], day_s, race['venue'], race['number'], names, now=cutoff,
+                            recorder=meeting.get('_recorder'))
         else:
             try:
                 catalogues, snapshots = preview_books
@@ -718,7 +716,7 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None):
 
 def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
                        sb_evidence, race_start, start_evidence, log_root, old_predictions, old_results, predictions,
-                       sb_bundle=None, counts=None):
+                       sb_bundle=None, counts=None, recorder=None, place_params=None):
     venue = re.sub(r'\s+Race\s+\d+.*$', '', meeting.name[11:], flags=re.I)
     written = 0
     for arm in ('bf_place_t10', 'sb_place_early'):
@@ -732,6 +730,7 @@ def _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
             rows, snap, created, hashes = sb_bundle
         computed = compute_stage2(arm, {'day': day_s, 'prior': prior, 'predictions': old_predictions,
                                         'results': old_results, 'log_root': log_root,
+                                        '_recorder': recorder, '_place_params': place_params,
                                         'model_version': model_probability.model_id('au')},
                                   {'rows': rows, 'number': race, 'venue': venue, 'created': created,
                                    'sb_evidence': sb_evidence, 'race_start': race_start,
@@ -871,6 +870,9 @@ def run_day(day: date | str, *, data_root: Path | None = None,
     written = 0
     pending_catalogue = False
     counts = _arm_counts()
+    # The market archive and the calibration inputs are specific to this day.
+    recorder = RecorderBook()
+    place_params = {}
     for meeting, pool, disk_pool, cutoff in snapshots:
         race_numbers = sorted({r for _created, race_map in pool.values() for r in race_map})
         races = {}
@@ -935,7 +937,8 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                     arm_rows, arm_snap, arm_created, arm_hashes = sb_bundle
                 computed = compute_stage2(arm, {'day': day_s, 'prior': prior, 'params': params,
                                                 'predictions': old_predictions, 'results': old_results,
-                                                'log_root': log_root, 'model_version': model_probability.model_id('au')},
+                                                '_recorder': recorder, 'log_root': log_root,
+                                                'model_version': model_probability.model_id('au')},
                                           {'rows': arm_rows, 'number': race, 'venue': venue, 'created': arm_created,
                                            'sb_evidence': sb_evidence, 'race_start': race_start,
                                            'start_evidence': start_evidence}, None)
@@ -966,7 +969,8 @@ def run_day(day: date | str, *, data_root: Path | None = None,
                     _skipped(counts, arm, 'already_sealed')
             written += _place_predictions(day_s, meeting, race, rows, snap, created, hashes, prior,
                                           sb_evidence, race_start, start_evidence, log_root, old_predictions, old_results, predictions,
-                                          sb_bundle=sb_bundle, counts=counts)
+                                          sb_bundle=sb_bundle, counts=counts,
+                                          recorder=recorder, place_params=place_params)
         # Settlement is deliberately read only after all predictions in this meeting.
         result_file = core.find_existing_results_file('au', meeting)
         if result_file:

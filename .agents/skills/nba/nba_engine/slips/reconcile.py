@@ -1,5 +1,6 @@
 """Offline shadow replay and comparison; never writes to the legacy sources."""
 import argparse
+from copy import deepcopy
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 import hashlib
@@ -73,7 +74,7 @@ def _legacy(day, cache_dir=None):
     sys.path.insert(0, str(repo / 'Horse_Racing_Dashboard'))
     from backend.services.nba_tracking import export_tracking, _tracking_roots
     from nba_daily_auto import nba_bonus_sgm as bonus, nba_market_ledger
-    tracking = export_tracking(repo, cache_dir=cache_dir)
+    tracking = export_tracking(repo, cache_dir=cache_dir, cards_only=True, target_date=day)
     reasons = []
     if not (nba_market_ledger.read_root() / 'ledger' / (day + '.jsonl')).is_file():
         reasons.append('market ledger source missing for day')
@@ -116,12 +117,15 @@ def _legacy(day, cache_dir=None):
         reasons.append('Bet Return frozen card missing')
     if len(matching) > 1:
         reasons.append('duplicate Bet Return frozen cards')
-    settled = [r for r in bonus.settled_records(path) if r.get('target_date') == day] if matching else []
-    rows = nba_market_ledger.read_rows(nba_market_ledger.read_root(), day) if matching else []
+    # The frozen cards must not receive settlement fields. Derive both the
+    # outcome and the per-leg evidence from the same verified daily snapshot.
+    rows = bonus.verified_rows(nba_market_ledger.read_root(), day) if matching else []
+    settled = [{**deepcopy(pick), 'state': bonus.settle_pick(pick, rows)}
+               for card in matching for pick in card.get('picks', [])
+               if pick.get('target_date') == day]
     leg_results = {}
     for entry in rows:
-        if bonus.verified_settlement(entry):
-            leg_results.setdefault(nba_market_ledger._leg_key(entry), entry)
+        leg_results.setdefault(nba_market_ledger._leg_key(entry), entry)
     for pick in settled:
         for leg in pick.get('legs', []):
             key = nba_market_ledger._leg_key({**leg, 'game_tag': pick['game_tag'], 'target_date': day})
@@ -195,7 +199,19 @@ def _raw_evidence(day):
                         availability.append({**entry, 'game_tag': tag})
             except (OSError, ValueError, AttributeError):
                 errors.append(f'invalid availability: {path}')
+    # Independent checks use raw source snapshots only, never ledger decisions.
+    versions = {}
+    if raw is not None and not errors:
+        from nba_results_brief import archived_results
+        try:
+            for folder in folders:
+                versions.update(archived_results(folder))
+            versions.pop(hashlib.sha256(raw).hexdigest(), None)
+        except (OSError, ValueError) as exc:
+            versions = {}
+            errors.append(f'invalid results archive: {type(exc).__name__}')
     return {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest() if raw else None,
+            'previous_results': versions,
             'observed_at': datetime.now(timezone.utc).isoformat(),
             'availability': availability}, errors
 

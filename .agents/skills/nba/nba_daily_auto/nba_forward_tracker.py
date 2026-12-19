@@ -655,10 +655,55 @@ def _append_registered_rows(fb, rows, registered):
                 print(f"NBA 自學 arm 錯誤列都寫唔到 {aid}: {inner}")
 
 
+def _tracking_receipt(tests, report, registered, rows, board_published, *, asynchronous):
+    """Aggregate evidence only; no runner data, arm names or verdicts.
+
+    Registered-arm scans are asynchronous and cached. This receipt never
+    claims that the newly launched background scan or a notification finished.
+    """
+    result = {'version': 1, 'active_total': 0, 'active_checked': 0, 'active_deferred': 0,
+              'active_failed': 0, 'active_unknown': 0, 'stopped_total': 0,
+              'stopped_verified': 0, 'stopped_unverified': 0,
+              'registered_total': len(registered), 'registered_errors': 0,
+              'registered_mode': 'deferred' if asynchronous else 'not_applicable',
+              'board_published': bool(board_published), 'board_error_rows': 0,
+              'notifications': 'unverified'}
+    for test in tests:
+        item = report.get(test.key)
+        if test.stopped:
+            result['stopped_total'] += 1
+            if (isinstance(item, dict) and item.get('stopped') is True and isinstance(item.get('frozen_result'), dict)
+                    and isinstance(item['frozen_result'].get('progress'), dict) and item['frozen_result']['progress']
+                    and isinstance(item['frozen_result']['progress'].get('checkpoint'), dict)
+                    and item['frozen_result']['progress']['checkpoint'] and not item.get('frozen_error')):
+                result['stopped_verified'] += 1
+            else:
+                result['stopped_unverified'] += 1
+            continue
+        result['active_total'] += 1
+        if not isinstance(item, dict):
+            result['active_unknown'] += 1
+        elif item.get('error'):
+            result['active_failed'] += 1
+        elif type(item.get('ready')) is not bool or not isinstance(item.get('checkpoint'), dict) or not item['checkpoint']:
+            result['active_unknown'] += 1
+        elif item.get('blocked_reason') or (isinstance(item.get('evaluation'), dict) and item['evaluation'].get('status') == 'not_ready'):
+            result['active_deferred'] += 1
+        else:
+            result['active_checked'] += 1
+    for _, _, state in registered:
+        judgment = state.get('judgment') if isinstance(state, dict) else None
+        if (not isinstance(state, dict) or state.get('error') or state.get('state') in ('error', 'invalid')
+                or (isinstance(judgment, dict) and judgment.get('state') in ('error', 'invalid', 'registry_error'))):
+            result['registered_errors'] += 1
+    result['board_error_rows'] = sum(1 for row in rows if isinstance(row, dict) and row.get('status') == 'error')
+    return result
+
+
 def check(*, ledger: Path, analysis: Path, reports: Path,
           notify: Callable[[str, str], object],
           tests: tuple[ForwardTest, ...] = FORWARD_TESTS,
-          loader: Callable = _load) -> dict:
+          loader: Callable = _load, receipt: dict | None = None) -> dict:
     """→ {key: progress}。夠數就凍結評估一次並 notify（notify_once 保證唔會重覆推）。"""
     report: dict = {}
     # A frozen evaluator's status() describes all its checkpoints. Avoid reading
@@ -743,6 +788,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     registered = _registered_cached_and_start() if tests is FORWARD_TESTS and loader is _load else []
     for aid, arm, state in registered:
         report[f"learn_{aid}_{arm['sha'][:12]}"] = state
+    board_published, rows = False, []
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
         rows = [_board_row(fb, t, report.get(t.key) or {}) for t in tests]
@@ -752,8 +798,16 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         if start_error:
             rows.append(fb.row('worker_start_error', 'NBA 背景掃描', '自學登記', status='error', note=start_error))
         fb.publish("nba", rows, preserve_prefix='learn_', observed_at=getattr(registered, 'observed_at', None))
+        board_published = True
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}")
+    if receipt is not None:
+        try:
+            receipt.update(_tracking_receipt(tests, report, registered, rows, board_published,
+                                              asynchronous=tests is FORWARD_TESTS and loader is _load))
+        except Exception:  # Observational metadata must never alter tracker outcomes.
+            receipt.clear()
+            receipt.update({'version': 1, 'status': 'unavailable'})
     return report
 
 

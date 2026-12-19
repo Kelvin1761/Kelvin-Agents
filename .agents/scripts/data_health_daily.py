@@ -34,8 +34,9 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date as Date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -913,7 +914,10 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
     end = target.isoformat()
     checks = []
     con = _ro(db)
+    diagnostic_note = ""
     try:
+        con.execute("PRAGMA query_only=ON")
+        con.execute("BEGIN")  # one consistent read-only snapshot for checks and details
         scheduled = con.execute("SELECT 1 FROM prop_tracker WHERE match_date = ? LIMIT 1", (end,)).fetchone() is not None
         queries = {
             "TennisExplorer 賽果有效行": """SELECT m.match_date, COUNT(*) FROM match_results r
@@ -944,17 +948,285 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
             detail += f"，樣本不足（{current_total}/20）"
         detail += f"，之前七日中位數 {baseline:.1%}" if baseline is not None else "，之前七日資料不足"
         checks.append(("網球 prop 結算率", "dead" if bad else ("warn" if warn else ("ok" if sufficient and current is not None and baseline is not None else "dormant")), detail))
+        try:
+            from tennis_settlement_diagnostic import diagnose, explain
+            diagnostics = diagnose(con, end, local_now)
+            diagnostic_note = explain(diagnostics) if diagnostics["pending"] else ""
+        except Exception:  # additive details must never alter the established alerts
+            diagnostic_note = ""
     finally:
         con.close()
     return [{"domain": "tennis", "source": name, "status": status, "error": detail,
              "model_input": False, "max_age_h": None, "age_h": None, "fresh": status == "ok",
-             "active": status != "dormant", "active_reason": "", "note": "", "measurement": True}
+             "active": status != "dormant", "active_reason": "",
+             "note": diagnostic_note if name == "網球 prop 結算率" else "", "measurement": True}
             for name, status, detail in checks]
 
 
+def tennis_round_check(now: float, *, db: Path | None = None) -> dict:
+    """Use the target of the most recent card. Do not infer knockout rounds from dates."""
+    title = {"domain": "tennis", "source": "掛牌賽事輪次"}
+    try:
+        from field_health_sports import MISSING_TOKENS
+        src = str(REPO / "tennis-wong-choi" / "src")
+        if src not in sys.path:
+            sys.path.insert(0, src)
+        from tennis_wc.sources.fixture_versions import active_fixture_clause
+        local = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
+        today = local.date()
+        conn = _ro(db)
+        try:
+            conn.row_factory = sqlite3.Row
+            # The 21:00 pass can run for half an hour. Count tomorrow only once
+            # the frozen run actually exists, not when the wall clock ticks.
+            next_day = (today + timedelta(days=1)).isoformat()
+            target = today.isoformat()
+            if local.hour >= 21 and conn.execute("""SELECT 1 FROM featured_run_log
+                    WHERE match_date=? AND run_label IN ('21:00','23:00')
+                    AND julianday(ran_at) <= julianday(?) LIMIT 1""",
+                    (next_day, local.isoformat())).fetchone():
+                target = next_day
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(matches)")}
+            if not {"fixture_status", "round", "match_date"} <= columns:
+                raise ValueError("cannot verify fixture scope")
+            active = active_fixture_clause(conn)
+            rows = conn.execute(f"SELECT {active} AS listed, m.round FROM matches m WHERE match_date=?",
+                                (target,)).fetchall()
+        finally:
+            conn.close()
+        listed = [row for row in rows if row["listed"]]
+        complete = sum(bool(str(row["round"] or "").strip()) and
+                       str(row["round"]).strip().upper() not in MISSING_TOKENS for row in listed)
+        total, excluded = len(listed), len(rows) - len(listed)
+        # A partial feed is useful but cannot clear a prior missing-field alert.
+        status = "dormant" if not total else "warn" if complete < total else "ok"
+        message = f"{target} 掛牌 {total} 場，有輪次 {complete} 場，另有 {excluded} 場不在名單"
+        return {**title, "status": status, "error": message,
+                "runtime": {"code": "round_coverage", "target": target, "samples": total,
+                            "filled": complete, "excluded": excluded}}
+    except (OSError, ValueError, ImportError, TypeError, sqlite3.Error) as exc:
+        return {**title, "status": "error", "error": f"未能核對網球賽程（{type(exc).__name__}）",
+                "runtime": {"code": "round_unreadable"}}
+
+
+HK_FIELD_SOURCE = "港馬組合出賽名單"
+
+
+def hk_exotic_field_checks(now: float, *, root: Path | None = None, runs: Path | None = None) -> list[dict]:
+    """Look at today's and upcoming cards. No writes to forecasts or settlements."""
+    tag = {"domain": "hkjc", "source": HK_FIELD_SOURCE}
+    try:
+        today = hk_today(now)
+        end = today + timedelta(days=HK_CARD_LEAD_DAYS)
+        base = root or _hk_root()
+        meetings = {folder.name: (day, folder) for day, folder in hk_meeting_dirs(base)
+                    if today <= day <= end and re.fullmatch(r"\d{4}-\d\d-\d\d_(ShaTin|HappyValley)", folder.name)}
+        fixture = hk_fixture(now, runs)
+        if fixture["state"] == "fixture" and today <= fixture["date"] <= end:
+            if fixture["venue"] not in HK_VENUES:
+                raise ValueError("unknown venue")
+            folder = base / f'{fixture["date"]}_{fixture["venue"]}'
+            meetings.setdefault(folder.name, (fixture["date"], folder))
+        if not meetings:
+            status = "dormant" if fixture["state"] != "unknown" else "warn"
+            return [{**tag, "status": status, "error": "未有可核對場次",
+                     "runtime": {"code": "no_fixture" if status == "dormant" else "read_error"}}]
+        scripts = str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        from hkjc_exotic_shadow import checked_quote_vetoes, refresh_prices
+        labels = {"withdrawal": "退出", "changed_field": "馬匹有變", "changed_card": "排位表有變",
+                  "retimed": "改咗開跑時間", "unreadable_logic": "欠分析檔", "unreadable_card": "欠排位表"}
+        records = []
+        for name, (day, folder) in sorted(meetings.items()):
+            source = {**tag, "source": f"{tag['source']} {name}"}
+            path = folder / "HKJC_Exotic_Shadow.json"
+            if not path.exists() and day > today:
+                records.append({**source, "status": "dormant", "error": "等賽前預測",
+                                "runtime": {"code": "waiting"}})
+                continue
+            try:
+                if path.is_symlink() or folder.is_symlink():
+                    raise ValueError("linked source")
+                doc = json.loads(path.read_bytes())
+                if doc["meeting"] != name or doc["schema_version"] != 1:
+                    raise ValueError("meeting mismatch")
+                refresh_prices(doc, [], datetime.fromtimestamp(now, timezone.utc), day.isoformat(), quote_races=set())
+                forecasts = doc["prediction"]["races"]
+                if not forecasts or any(not re.fullmatch(r"[1-9]\d?", n) for n in forecasts):
+                    raise ValueError("invalid race list")
+                vetoes = checked_quote_vetoes(folder, forecasts)
+                affected = sorted(int(n) for n in vetoes)
+                reasons = [f"第 {n} 場" + labels.get(vetoes[str(n)], "未核實") for n in affected]
+                message = "、".join(reasons) + "，暫停引用舊組合" if reasons else f"{len(forecasts)} 場已核對"
+                records.append({**source, "status": "warn" if reasons else "ok", "error": message,
+                                "runtime": {"code": "hk_field", "samples": len(forecasts), "races": affected}})
+            except (OSError, TypeError, KeyError, ValueError, AttributeError, OverflowError):
+                records.append({**source, "status": "error", "error": "未能核對賽前組合封印",
+                                "runtime": {"code": "hk_field_error"}})
+        return records
+    except Exception as exc:
+        return [{**tag, "status": "error", "error": f"未能核對港馬名單（{type(exc).__name__}）",
+                 "runtime": {"code": "hk_field_error"}}]
+
+
+def au_result_check(now: float, *, root: Path | None = None, runs: Path | None = None) -> dict:
+    """Audit yesterday's finish sheets and paper combinations. Never settle or rewrite a file."""
+    from collections import Counter, defaultdict
+    zone = ZoneInfo("Australia/Sydney")
+    yesterday = datetime.fromtimestamp(now, zone).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(seconds=1)
+    day = yesterday.date().isoformat()
+    source = {"domain": "au", "source": "賽果逐場核對同組合結算"}
+    try:
+        base = REPO / ".agents/skills/au_racing"
+        for module in (base / "au_daily_auto", base / "au_wong_choi_auto/scripts"):
+            if str(module) not in sys.path:
+                sys.path.insert(0, str(module))
+        import au_exotic_settlement as settle
+        from au_sectional_audit import venue_key, is_excluded
+        expected = au_expected(yesterday.timestamp(), runs)
+        root = root or _au_root()
+        venues = {venue_key(v) for d, v in expected["meetings"] if d == day}
+        by_venue = defaultdict(list)
+        for folder in (root, root / "Archive"):
+            for p in folder.glob(f"{day} * Race 1-*"):
+                match = re.fullmatch(r"\d{4}-\d\d-\d\d (.+) Race 1-([1-9]\d*)", p.name)
+                if match and p.is_dir():
+                    by_venue[venue_key(match[1])].append((p, int(match[2])))
+        stats = Counter(missing_meetings=len(venues - set(by_venue)))
+        for paths in by_venue.values():
+            if len(paths) != 1 or paths[0][0].is_symlink():
+                stats["ambiguous"] += 1
+                continue
+            meeting, count = paths[0]
+            if is_excluded("au", meeting.name):
+                stats["excluded"] += 1
+                continue
+            stats["samples"] += count
+            sheet = meeting / "Race_Results_Reflector.md"
+            source_path = meeting / "AU_Exotic_Shadow.json"
+            saved = meeting / "AU_Exotic_Shadow_Settlement.json"
+            if (not sheet.is_file() or any(p.is_symlink() or (p.is_file() and p.stat().st_size > 16 * 1024 * 1024)
+                                            for p in (sheet, source_path, saved))):
+                stats["unreadable"] += 1
+                continue
+            try:
+                text = sheet.read_text(encoding="utf-8")
+                sections = re.split(r"^## Race (\d+)\s*$", text, flags=re.M)
+                races = sections[1::2]
+                finishes = settle.results(sheet)
+                stats["irregular"] += len(re.findall(r"^(?:-\d+(?:st|nd|rd|th):|0th:|未列名次（來源代碼 )", text, re.M))
+                if len(set(races)) != len(races) or set(races) != {str(i) for i in range(1, count + 1)}:
+                    stats["wrong_sections"] += 1
+                for race, body in zip(races, sections[2::2]):
+                    positions = list(finishes.get(race, {}).values())
+                    if (len(positions) == len(settle.RE_FINISH.findall(body))
+                            and all(positions.count(i) == 1 for i in (1, 2, 3))):
+                        stats["podiums"] += 1
+                        if sorted(positions) != list(range(1, len(positions) + 1)):
+                            stats["finish_gaps"] += 1
+                if not source_path.is_file():
+                    stats["no_shadow"] += 1
+                    continue
+                replay = settle.preview_meeting(meeting)
+                if not saved.is_file() or json.loads(saved.read_text(encoding="utf-8")) != replay:
+                    stats["stale"] += 1
+                pending = [r for r in replay["rows"] if r["result"] == "pending"]
+                stats["pending_races"] += len({r["race"] for r in pending})
+                stats["pending"] += len(pending)
+                stats["pending_priced"] += sum(bool(r["priced"]) for r in pending)
+            except (OSError, TypeError, KeyError, AttributeError, ValueError, OverflowError):
+                stats["unreadable"] += 1
+        problems = sum(stats[k] for k in ("ambiguous", "unreadable", "wrong_sections", "missing_meetings"))
+        warning = any(stats[k] for k in ("irregular", "pending", "no_shadow", "finish_gaps", "stale"))
+        if problems or stats["podiums"] != stats["samples"]:
+            state = "error"
+        elif warning or not expected["known"]:
+            state = "warn"
+        else:
+            state = "ok" if stats["samples"] else "dormant"
+        detail = [f"{day} 頭三名齊 {stats['podiums']}/{stats['samples']} 場"]
+        for key, title in (("missing_meetings", "缺馬場"), ("ambiguous", "場次重複或路徑異常"),
+                           ("wrong_sections", "場號有缺漏或重複"), ("unreadable", "未能核對"),
+                           ("irregular", "未列名次"), ("finish_gaps", "名次有缺口"),
+                           ("no_shadow", "未有組合記錄"), ("stale", "未有結算或同重算不符")):
+            if stats[key]:
+                detail.append(f"{title} {stats[key]}")
+        if stats["pending"]:
+            detail.append(f"{stats['pending_races']} 場共 {stats['pending']} 組待查（有價 {stats['pending_priced']}）")
+        if not expected["known"]:
+            detail.append("未能確認完整馬場名單")
+        return {**source, "status": state, "error": "，".join(detail),
+                "runtime": {"code": "au_results", "date": day, "known": bool(expected["known"]), **stats}}
+    except Exception as exc:
+        return {**source, "status": "error", "error": f"{day} 賽果核對未完成（{type(exc).__name__}）",
+                "runtime": {"code": "read_error"}}
+
+
+def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | None = None) -> dict:
+    """昨日逐場賽前封印，不共用前向測試嘅分母，唔會追寫開跑後嘅數據。"""
+    zone = ZoneInfo("Australia/Sydney")
+    end = datetime.fromtimestamp(now, zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday = end - timedelta(seconds=1)
+    day = yesterday.date().isoformat()
+    source = {"domain": "au", "source": "賽前分段留證"}
+    try:
+        scripts = str(REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import au_sectional_audit
+        expected = au_expected(yesterday.timestamp(), runs)
+        venues = [v for d, v in expected["meetings"] if d == day]
+        report = au_sectional_audit.audit_day(root or _au_root(), day, expected_venues=venues)
+        stats = report["verified"]
+        total = report.get("expected", 0)
+        sealed = stats.get("races", 0)
+        missing = report.get("missing_meetings", 0)
+        pages = stats.get("unavailable_races", 0)
+        horses = stats.get("horses", 0)
+        ok = stats.get("ok", 0)
+        history = stats.get("no_history", 0)
+        identity = stats.get("identity_mismatch", 0)
+        changed = stats.get("missing_moved", 0)
+        legacy = report["creation_only"].get("races", 0)
+        summary = [f"{day} 有完成時間嘅封存 {sealed}/{total} 場"]
+        if horses:
+            summary.append(f"{ok}/{horses} 匹有分段數據，{history} 匹冇往績")
+        if legacy:
+            summary.append(f"{legacy} 場舊格式只有建立時間，另列唔計")
+        if missing:
+            summary.append(f"{missing} 個馬場搵唔到資料夾")
+        if not expected["known"]:
+            summary.append("未核實完整馬場名單")
+        if pages:
+            summary.append(f"{pages} 場全場缺賽前分段頁")
+        if identity:
+            summary.append(f"{identity} 匹身份對唔上")
+        if changed:
+            summary.append(f"{changed} 匹冇分段數據但分數有變")
+        if missing or sealed + legacy != total or identity or changed:
+            state = "error"
+        elif legacy or not expected["known"] or pages or stats.get("no_prerace_page"):
+            state = "warn"
+        else:
+            state = "ok" if total else "dormant"
+        return {**source, "status": state, "error": "，".join(summary),
+                "runtime": {"code": "sectional", "samples": total, "sealed": sealed, "pages": pages, "legacy": legacy,
+                            "horses": horses, "covered": ok, "no_history": history,
+                            "moved": changed, "missing_venues": missing, "mismatched": identity,
+                            "known": bool(expected["known"]), "date": day}}
+    except Exception as exc:
+        return {**source, "status": "error", "error": f"{day} 未完成核對（{type(exc).__name__}）",
+                "runtime": {"code": "read_error"}}
+
+
 def build(day: str | None = None, now: float | None = None) -> dict:
-    day = day or Date.today().isoformat()
-    now = now or time.time()
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            raise ValueError("timezone required")
+        now = now.timestamp()
+    now = time.time() if now is None else float(now)
+    day = day or datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney")).date().isoformat()
     src = check_sources(build_sources(now), now)
     try:
         src.extend(tennis_output_checks(day, now=now))
@@ -963,12 +1235,29 @@ def build(day: str | None = None, now: float | None = None) -> dict:
                     "error": f"{type(exc).__name__}: {exc}", "model_input": False,
                     "max_age_h": None, "age_h": None, "fresh": False, "active": None,
                     "active_reason": "", "note": ""})
+    try:
+        from runtime_health import check_slots
+        runtime = check_slots(control_root(), now)
+    except Exception as exc:  # The audit itself must never disappear as an apparent success.
+        runtime = [{"domain": "system", "source": "排程巡查", "status": "error",
+                    "error": type(exc).__name__, "runtime": {"code": "read_error"}}]
+    runtime.append(au_sectional_check(now))
+    au_result = au_result_check(now)
+    runtime.append(au_result)
+    try:
+        from au_postrun_health import check as check_au_outputs
+        runtime.extend(check_au_outputs(_au_root(), control_root(), now, au_result))
+    except Exception as exc:
+        runtime.append({"domain": "au", "source": "賽後成品巡查", "status": "error",
+                        "error": type(exc).__name__, "runtime": {"code": "read_error"}})
+    runtime.append(tennis_round_check(now))
+    runtime.extend(hk_exotic_field_checks(now))
     fa = field_alerts(day)
     cg = coverage_gaps(day)
     job_levels: dict = {}
     rep = {"version": VERSION, "date": day, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "sources": src, "field_alerts": fa, "coverage_gaps": cg, "stale_jobs": schedule_freshness(job_levels),
-           "job_levels": job_levels}
+           "job_levels": job_levels, "runtime_checks": runtime, "hk_date": hk_today(now).isoformat()}
     errors = [s for s in src if s["status"] in ("error", "warn")]
     dead = [s for s in src if s["status"] == "dead"]
     check_errors = ([fa["error"]] if isinstance(fa.get("error"), str) else []) + \
@@ -981,10 +1270,11 @@ def build(day: str | None = None, now: float | None = None) -> dict:
         if isinstance(v, dict) and v.get("error"):
             check_errors.append(f"coverage[{d}]: {v['error']}")
     nfa = sum(len(v) for v in fa.values() if isinstance(v, list))
-    rep["summary"] = {"dead_sources": len(dead), "error_sources": len(errors), "check_errors": check_errors,
+    runtime_alerts = sum(r["status"] in {"error", "warn"} for r in runtime)
+    rep["summary"] = {"runtime_alerts": runtime_alerts, "dead_sources": len(dead), "error_sources": len(errors), "check_errors": check_errors,
                       "dormant_domains": sorted({s["domain"] for s in src if s["status"] == "dormant"}),
                       "field_alerts": nfa, "stale_jobs": len(rep["stale_jobs"]),
-                      "ok": not dead and not errors and not check_errors and nfa == 0 and not rep["stale_jobs"]}
+                      "ok": not runtime_alerts and not dead and not errors and not check_errors and nfa == 0 and not rep["stale_jobs"]}
     return rep
 
 
@@ -995,6 +1285,10 @@ def render(rep: dict) -> str:
     s = rep["summary"]
     L.append(f"死來源 {s['dead_sources']}｜讀唔到／未能確認 {s.get('error_sources', 0)}｜欄位警報 {s['field_alerts']}｜過期排程 {s['stale_jobs']}"
              + (f"｜休季／冇賽事：{'、'.join(s['dormant_domains'])}" if s["dormant_domains"] else ""))
+    for r in rep.get("runtime_checks", []):
+        if r["status"] in ("error", "warn"):
+            icon = "❌" if r["status"] == "error" else "⚠️"
+            L.append(f"  {icon} [{r['domain']}] {r['source']}　{r['error']}")
     for e in s.get("check_errors", []):
         L.append(f"  ❌ 檢查本身出錯：{e}")
     for r in rep["sources"]:
@@ -1032,6 +1326,12 @@ def _alarm_state(rep: dict) -> dict[str, str]:
             m[k] = "bad"
         elif r["status"] == "ok":
             m[k] = "ok"
+    for r in rep.get("runtime_checks", []):
+        k = f"runtime:{r['domain']}:{r['source']}"
+        if r["status"] in ("warn", "error"):
+            m[k] = "bad"
+        elif r["status"] == "ok":
+            m[k] = "ok"
     for label, level in (rep.get("job_levels") or {}).items():
         k = f"job:{label}"
         if level == "ok":
@@ -1048,17 +1348,65 @@ def _delivered(res) -> bool:
             and int(res.get("sent_parts") or 0) > 0)
 
 
+def _night_signals(rep: dict) -> dict:
+    """Track categories, not counts. One persistent data gap must not hide a new one."""
+    current = {}
+    for row in rep.get("runtime_checks", []):
+        rt = row.get("runtime") or {}
+        if (row.get("domain") != "tennis" or rt.get("code") not in {"night_source", "night_missing"}
+                or row.get("status") not in ("warn", "error")):
+            continue
+        key = f"runtime:tennis:{row['source']}"
+        fields = ("source_issues", "held", "conflicts", "serve_age_days", "missing_families",
+                  "skipped_error", "missing_predictions")
+        current[key] = sorted(k for k in fields if rt.get(k))
+    return current
+
+
+def _retire_old_hk_cards(rep: dict, opened: dict, cur: dict) -> None:
+    """Once Hong Kong rolls over, an old card has left the audit window, not recovered."""
+    try:
+        today = Date.fromisoformat(rep["hk_date"])
+    except (KeyError, TypeError, ValueError):
+        return
+    prefix = f"runtime:hkjc:{HK_FIELD_SOURCE}"
+    for key in opened:
+        if key in cur:
+            continue
+        if key == prefix and any(k.startswith(prefix + " ") for k in cur):
+            cur[key] = "gone"
+            continue
+        match = re.fullmatch(re.escape(prefix) + r" (\d{4}-\d\d-\d\d)_(ShaTin|HappyValley)", key)
+        if match and match[1] < today.isoformat():
+            cur[key] = "gone"
+
+
 def _write_state(state_p: Path, state: dict) -> None:
     tmp = state_p.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, state_p)
 
 
-def write_and_notify(rep: dict, telegram: bool) -> dict:
+def _atomic_report(path: Path, payload: str) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.data-health-')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def write_and_notify(rep: dict, telegram: bool, *, refresh: bool = False) -> dict:
     out_dir = control_root() / "data_health"
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{rep['date']}.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
-    (out_dir / "latest.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+    rep = dict(rep, scheduled_check=bool(refresh and telegram))
+    payload = json.dumps(rep, ensure_ascii=False, indent=1)
+    _atomic_report(out_dir / f"{rep['date']}.json", payload)
+    _atomic_report(out_dir / "latest.json", payload)
     sent = 0
     if telegram:
         state_p = out_dir / "alert_state.json"
@@ -1070,15 +1418,40 @@ def write_and_notify(rep: dict, telegram: bool) -> dict:
                 state = {}
             cur = _alarm_state(rep)
             opened = state.get("open", {})
+            _retire_old_hk_cards(rep, opened, cur)
             new = [k for k, v in cur.items() if v == "bad" and k not in opened]
+            # A slow run can become a timeout before it ever turns green.
+            severe = {f"runtime:{r['domain']}:{r['source']}" for r in rep.get("runtime_checks", [])
+                      if r.get("status") == "error"}
+            escalated = [k for k in severe if k in opened and k not in state.get("severe", [])]
+            new.extend(escalated)
+            previous_signals = state.get("night_signals", {})
+            observed = _night_signals(rep)
+            for key, signals in observed.items():
+                if key in opened and key not in new and set(signals) - set(previous_signals.get(key, [])):
+                    new.append(key)
+            next_signals = {**previous_signals, **observed}
             healed = [k for k in opened if cur.get(k) == "ok"]       # 只有確實觀察到健康先算恢復（dead→dormant／error 唔算）
             gone = [k for k in opened if cur.get(k) == "gone"]       # 刻意暫停嘅 job：靜靜清走
-            if gone and not (new or healed):
+            # Re-arm escalation on a measured downgrade, never on an unknown/skipped run.
+            warning = {f"runtime:{r['domain']}:{r['source']}" for r in rep.get("runtime_checks", [])
+                       if r.get("status") == "warn"}
+            prior_severe = set(state.get("severe", []))
+            downgraded = prior_severe.intersection(warning)
+            if (gone or downgraded or previous_signals != next_signals) and not (new or healed):
+                state["night_signals"] = {k: v for k, v in next_signals.items() if k not in gone}
+                state["severe"] = sorted(prior_severe - downgraded - set(gone))
                 state["open"] = {k: v for k, v in opened.items() if k not in gone}
                 _write_state(state_p, state)
             if new or healed:
                 import racing_telegram as T
-                msg = render(rep)
+                # Full detail stays in the daily report. Telegram only needs the changes.
+                changed = dict(rep, sources=[r for r in rep["sources"] if f"src:{r['domain']}:{r['source']}" in new],
+                               runtime_checks=[r for r in rep.get("runtime_checks", [])
+                                               if f"runtime:{r['domain']}:{r['source']}" in new],
+                               stale_jobs=[j for j in rep["stale_jobs"] if f"job:{j.get('label')}" in new],
+                               field_alerts={}, coverage_gaps={})
+                msg = render(changed)
                 if healed:
                     msg += "\n✅ 已恢復：" + "、".join(k.split(":", 2)[-1] for k in healed)
                 res = T.send_message(msg, audience="primary")
@@ -1087,7 +1460,15 @@ def write_and_notify(rep: dict, telegram: bool) -> dict:
                     keep = {k: v for k, v in opened.items() if cur.get(k) not in ("ok", "gone")}
                     keep.update({k: rep["date"] for k in new})
                     state["open"] = keep
+                    state["night_signals"] = {k: v for k, v in next_signals.items() if k in keep}
+                    state["severe"] = sorted(severe | ((prior_severe - downgraded) & set(keep)))
                     _write_state(state_p, state)
+    if refresh and telegram and rep["date"] == datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat():
+        try:
+            import research_update_worker
+            research_update_worker.launch(control_root(), mode="health")
+        except Exception as exc:  # noqa: BLE001 - health output must still complete
+            print(f"daily health update launch failed: {type(exc).__name__}", file=sys.stderr)
     return {"written": str(out_dir / f"{rep['date']}.json"), "telegram_sent": sent}
 
 
@@ -1100,9 +1481,20 @@ def main(argv=None) -> int:
     ap.add_argument("--telegram", action="store_true")
     a = ap.parse_args(argv)
     try:
+        if a.date and Date.fromisoformat(a.date).isoformat() != a.date:
+            raise ValueError("invalid date")
         rep = build(a.date)
-        if a.write:
-            rep["output"] = write_and_notify(rep, a.telegram)
+        if a.write and a.date and a.date != datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat():
+            # A replay mixes historic fields with present-day checks. Never
+            # replace a real daily report or touch the current notification state.
+            out = control_root() / "data_health" / "replays"
+            out.mkdir(parents=True, exist_ok=True)
+            path = out / f"{a.date}.json"
+            rep["replay"] = True
+            _atomic_report(path, json.dumps(rep, ensure_ascii=False, indent=1))
+            rep["output"] = {"written": str(path), "telegram_sent": 0}
+        elif a.write:
+            rep["output"] = write_and_notify(rep, a.telegram, refresh=bool(a.telegram and not a.date))
     except Exception as exc:  # noqa: BLE001
         import traceback
         traceback.print_exc()

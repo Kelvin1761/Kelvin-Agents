@@ -247,13 +247,7 @@ def recover_pending(meeting, corrected_result, official_html, event_files, outpu
             continue
         if new['result'] not in ('win', 'loss', 'void') or not new['priced']:
             continue
-        try:
-            seal_at = datetime.fromisoformat(shadow['races'][str(race)]['sealed_at'].replace('Z', '+00:00'))
-            quote_at = datetime.fromisoformat(new['price_captured_at'].replace('Z', '+00:00'))
-            start_at = datetime.fromisoformat(new['race_start'].replace('Z', '+00:00'))
-            if not all(t.utcoffset() is not None for t in (seal_at, quote_at, start_at)) or not seal_at <= quote_at < start_at:
-                continue
-        except (ValueError, TypeError, KeyError, AttributeError):
+        if not settlement.valid_price(new, new.get('race_start'), shadow['races'][str(race)].get('sealed_at')):
             continue
         changes.append({'race': key[0], 'type': key[1], 'combo': list(key[2]),
                         'from': 'pending', 'result': new['result'], 'void_reason': new.get('void_reason')})

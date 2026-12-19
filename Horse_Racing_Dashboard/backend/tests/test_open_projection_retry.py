@@ -1,0 +1,90 @@
+"""Legacy snapshot upgrades must not couple the rank gap to daily fit readiness."""
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+for directory in (Path(__file__).resolve().parents[2], Path(__file__).resolve().parents[1]):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
+
+import generate_static as generator
+from services import ticket_display, model_prob_display
+
+
+@pytest.fixture
+def board(monkeypatch, tmp_path):
+    day = "2026-12-20"
+    t = datetime(2026, 12, 20, 6, tzinfo=timezone.utc).timestamp()
+    meta = {"date": day, "venue": "Bunbury", "region": "au"}
+    meeting = SimpleNamespace(folder_paths={"Kelvin": str(tmp_path)}, venue="Bunbury",
+                              date=day, region=SimpleNamespace(value="au"))
+    horses = [{"horse_number": i, "horse_name": f"Horse {i}", "rank": i, "ability_score": 100 - 7*i}
+              for i in range(1, 5)]
+    race = {"race_number": 1, "start_time": t, "horses": horses, "au_exotic_shadow": {"Q": [{"price": 99}]}}
+    data = {"meetings": [meta], "races": {f"{day}|Bunbury": {
+        "meeting": meta, "races_by_analyst": {"Kelvin": [race]}}}}
+    monkeypatch.setattr(generator, "discover_meetings", lambda: [meeting])
+    monkeypatch.setattr(generator, "_read_race_start_times", lambda m: ({"1": t}, set()))
+    monkeypatch.setattr(generator, "_read_race_watch", lambda m: {})
+    monkeypatch.setattr(ticket_display, "_mp", lambda: SimpleNamespace(model_id=lambda _: "m"))
+    monkeypatch.setattr(model_prob_display, "race_probabilities", lambda *a, **k: {
+        i: {"win": .25, "top3": .75, "place": .5, "field_n": 4, "model_id": "m",
+            "fit_until": "2026-12-19"} for i in range(1, 5)})
+    def absent(*args):
+        raise FileNotFoundError("not ready")
+    monkeypatch.setattr(ticket_display, "au_fit", absent)
+    return data, race, t
+
+
+def test_rank_gap_survives_pending_fit_then_only_open_ticket_is_retried(board, monkeypatch):
+    data, race, start = board
+    generator._upgrade_open_projections(data, now=start - 90)
+    assert race["ticket_preview"] == {"unavailable": True, "notice": "awaiting_fit"}
+    assert race["leader_gap"]["gap"] == 7
+    assert race["horses"][0]["model_probability"]["place"] == .5
+    assert "au_exotic_shadow" not in race
+    snapshot = deepcopy(data)
+    fit = {"lambda2": .8, "lambda3": .7, "fit_until":"2026-12-19"}
+    monkeypatch.setattr(ticket_display, "au_fit", lambda *a: fit)
+    generator._upgrade_open_projections(data, now=start)
+    assert data == snapshot
+    generator._upgrade_open_projections(data, now=start - 45)
+    assert set(race["ticket_preview"]["pools"]) == {"Q", "QP", "Trifecta"}
+    assert race["leader_gap"]["gap"] == 7
+    assert "au_exotic_shadow" not in race
+    frozen = deepcopy(data)
+    monkeypatch.setattr(generator, "discover_meetings", lambda: pytest.fail("must not refresh complete projections"))
+    generator._upgrade_open_projections(data, now=start - 22)
+    assert data == frozen
+
+
+def test_start_drift_does_not_copy_the_gap(board, monkeypatch):
+    data, race, start = board
+    monkeypatch.setattr(generator, "_read_race_start_times", lambda m: ({"1": start + 60}, set()))
+    generator._upgrade_open_projections(data, now=start - 1)
+    assert "ticket_preview" not in race and "leader_gap" not in race
+    assert "au_exotic_shadow" not in race
+
+
+def test_read_only_daily_cache_checks_code_identity(tmp_path, monkeypatch):
+    ticket_display._au_scripts()
+    import au_exotic_probability as engine
+    day = "2026-12-20"
+    folder = tmp_path / "meeting"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    cache = tmp_path / "au_exotic_lambda" / f"{day}.json"
+    cache.parent.mkdir()
+    monkeypatch.setattr(engine, "_cache_key", lambda d, root: (d, str(root), "active"))
+    record = {"key":[day,str(tmp_path),"obsolete"], "status":"ok", "fit_until":"2026-12-19"}
+    cache.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="incompatible fit"):
+        ticket_display.au_fit(folder, day)
+    assert json.loads(cache.read_text()) == record
+    record["key"][-1] = "active"
+    cache.write_text(json.dumps(record))
+    assert ticket_display.au_fit(folder, day) == record

@@ -182,7 +182,10 @@ def test_official_start_excludes_quotes_received_at_tipoff(tmp_path, monkeypatch
 
 def test_postgame_waits_for_all_settlements(monkeypatch):
     rows = [{'target_date': '2026-12-07', 'state': 'pending', 'platform': 'Sportsbet', 'leg_count': 3, 'game_tag': 'A_B'}]
-    monkeypatch.setattr(bonus, 'settled_records', lambda *args: rows)
+    def daily(*args, target_date):
+        assert target_date == '2026-12-07'
+        return rows
+    monkeypatch.setattr(bonus, 'settled_records', daily)
     assert bonus.postgame_text('2026-12-07') is None
     rows[0]['state'] = 'won'
     assert '全中' in bonus.postgame_text('2026-12-07')
@@ -248,3 +251,35 @@ def test_historical_bonus_settlement_replay():
     spec = importlib.util.spec_from_file_location('bonus_replay', path)
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     assert mod.check() == 6
+
+
+def test_stream_verified_rows_preserves_duplicates_and_filters_unverified(tmp_path, monkeypatch):
+    import json
+    day = '2026-10-31'
+    source = tmp_path / 'ledger'
+    source.mkdir()
+    common = dict(target_date=day, row_type='settlement', actual=7, player='A', market='pts',
+                  line=5, game_tag='TEST', outcome='hit', results_sha256='a'*64,
+                  settled_at='2026-11-02T00:00:00+00:00')
+    rows = [dict(common, row_type='model_obs'), dict(common, settled_at='2099-01-01T00:00:00Z'),
+            dict(common, results_sha256='bad'), common, dict(common, actual=4, outcome='miss')]
+    (source / (day + '.jsonl')).write_text('bad\n[]\n\n' + '\n'.join(map(json.dumps, rows)))
+    def forbidden(*args):
+        raise AssertionError('must stream before filtering')
+    monkeypatch.setattr(bonus.nba_market_ledger, 'read_rows', forbidden)
+    valid = bonus.verified_rows(tmp_path, day)
+    assert valid == rows[-2:]
+    assert bonus.settle_pick(dict(game_tag='TEST', target_date=day, legs=[common]), valid) == 'won'
+
+
+def test_daily_message_does_not_reparse_the_season(tmp_path, monkeypatch):
+    days = ['2026-12-06', '2026-12-07']
+    path = tmp_path / 'records.jsonl'
+    path.write_text(''.join(json.dumps(dict(target_date=d, picks=[])) + '\n' for d in days))
+    seen = []
+    monkeypatch.setattr(bonus, 'verified_rows', lambda root, d: seen.append(d) or [])
+    assert bonus.postgame_text(days[-1], path, tmp_path) is None
+    assert seen == [days[-1]]
+    seen.clear()
+    assert bonus.settled_records(path, tmp_path) == []
+    assert seen == days

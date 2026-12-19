@@ -40,11 +40,13 @@ PYTIMING
 timing_exit() {
     local rc=$?
     if [ "$rc" -eq 0 ]; then timing_end ok; else timing_end failed; fi
+    if [ -n "${PAPER_PRIOR:-}" ]; then rm -f "$PAPER_PRIOR" || true; fi
     if [ -n "$WC_TIMING_WRANGLER_OUTPUT" ]; then rm -f "$WC_TIMING_WRANGLER_OUTPUT" || true; fi
 }
 trap timing_exit EXIT
 
 BUILD_ONLY=0
+PAPER_PRIOR=""
 KEEP_DIST=0
 PAGES_PROJECT="${WC_CLOUDFLARE_PAGES_PROJECT:-wongchoi-dashboard}"
 DEPLOY_CWD="${WC_CLOUDFLARE_DEPLOY_CWD:-${TMPDIR:-/private/tmp}}"
@@ -242,6 +244,19 @@ if [ "$BUILD_ONLY" -eq 0 ]; then
         GUARD_ARGS+=(--allow-hkjc-replacement)
     fi
     "$PYTHON_BIN" scripts/guard_live_meetings.py "$GUARD_LIVE" "$JSON_OUT" ${GUARD_ARGS[@]+"${GUARD_ARGS[@]}"}
+    if [ "$PAGES_PROJECT" = "wongchoi-dashboard" ] && [ "$LIVE_SNAPSHOT_URL" = "https://wongchoi-dashboard.pages.dev/dashboard-data.json" ]; then
+        # The guard is the currently public snapshot. The candidate must never
+        # enter this ledger before it is independently visible on Pages.
+        if ! "$PYTHON_BIN" scripts/observe_leader_paper.py "$GUARD_LIVE"; then
+            echo "⚠️ 無法核對現有公開精選，留待下次重試" >&2
+        fi
+        if PAPER_PRIOR="$(mktemp "${TMPDIR:-/tmp}/wc-paper-prior.XXXXXX")"; then
+            if ! mv -f "$GUARD_LIVE" "$PAPER_PRIOR"; then
+                rm -f "$PAPER_PRIOR" || true
+                PAPER_PRIOR=""
+            fi
+        fi
+    fi
     rm -f "$GUARD_LIVE"
 fi
 if [ ! -f "$HTML_OUT" ]; then
@@ -435,6 +450,14 @@ text = re.sub(r'(?<![A-Za-z0-9_])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_])', '[REDAC
 sys.stdout.write(text)
 PYREDACT
 if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+
+if [ -n "$PAPER_PRIOR" ]; then
+    if ! "$PYTHON_BIN" scripts/observe_leader_paper.py --after-publication "$PAPER_PRIOR" "$JSON_OUT"; then
+        echo "⚠️ 新版精選未能喺公開頁核實，留待下次檢查" >&2
+    fi
+    rm -f "$PAPER_PRIOR"
+    PAPER_PRIOR=""
+fi
 
 if [[ "$DASHBOARD_RECEIPT" =~ ^[0-9a-f]{64}$ ]]; then
     # Wrangler output may end without a newline. Keep the receipt on its own line.

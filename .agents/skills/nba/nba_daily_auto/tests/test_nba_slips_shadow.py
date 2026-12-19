@@ -119,8 +119,18 @@ def test_reconcile_does_not_touch_tracking_reports(monkeypatch, tmp_path, mode):
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, 'write_text', record_write)
     reconcile.main(['--day', DAY, mode, '--root', str(tmp_path / 'slips')])
+    # Daily reconciliation must skip both season-wide research scans entirely.
+    assert not any('picks-cache' in p.name or 'legs-cache' in p.name for p in written)
+    assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in reports.iterdir()} == before
+    # Positive control: the full dashboard export must still exercise both
+    # calculations, and even then it may only use the supplied cache folder.
+    from backend.services.nba_tracking import export_tracking
+    cache = tmp_path / 'full-export'
+    cache.mkdir()
+    export_tracking(Path(__file__).resolve().parents[5], cache_dir=cache)
     assert any('picks-cache' in p.name for p in written)
     assert any('legs-cache' in p.name for p in written)
+    assert all(cache in p.parents for p in written if 'picks-cache' in p.name or 'legs-cache' in p.name)
     assert {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in reports.iterdir()} == before
 
 
@@ -135,3 +145,20 @@ def test_health(tmp_path, report, age, text):
     path.write_text(json.dumps(report))
     os.utime(path, (100, 100))
     assert text in ' '.join(nba_slips_health.summary(tmp_path, now=100 + age * 86400))
+
+
+@pytest.mark.parametrize('status', ['matched', 'different', 'incomplete'])
+def test_shadow_exposes_counts_not_private_details(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(schedule, 'SLIPS_SHADOW', True)
+    doc = {'status': status, 'difference_count': int(status == 'different'),
+           'incomplete': ['private detail'] if status == 'incomplete' else []}
+    monkeypatch.setattr(schedule.subprocess, 'run', lambda *a, **k:
+                        subprocess.CompletedProcess(a[0], int(status != 'matched'), json.dumps(doc), ''))
+    log = Log()
+    schedule._slips_shadow(DAY, tmp_path, log)
+    [(args, facts)] = log.steps
+    assert args == ('slips_shadow', status)
+    assert facts['duration_s'] >= 0
+    assert facts['incomplete_reasons'] == len(doc['incomplete'])
+    assert facts['differences'] == doc['difference_count']
+    assert 'private detail' not in str(facts)

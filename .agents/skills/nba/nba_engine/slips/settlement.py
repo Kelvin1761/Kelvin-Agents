@@ -26,6 +26,81 @@ def _time(value):
         return None
 
 
+def _archived_inactive(game, leg, evidence, day, expected_date):
+    """An ESPN refresh can lose confirmed inactive rows. Shadow reconciliation only.
+
+    A missing name never proves DNP. Require the same final, a verified raw
+    snapshot, an exact full name and an explicit inactive row. Veto conflicts.
+    """
+    event = str(game.get('espn_event_id') or '')
+    score = game.get('final_score')
+    name = leg.get('player')
+    if (not event.isdigit() or game.get('game_id') != 'espn:' + event
+            or game.get('sydney_date') != day or not isinstance(score, str)
+            or not re.search(r'\d+\s*-\s*\d+', score)
+            or not isinstance(name, str) or len(name.split()) < 2):
+        return None
+    teams = tuple(game[side]['team'] for side in ('away', 'home'))
+    if not all(isinstance(t, str) and t for t in teams) or teams[0] == teams[1]:
+        return None
+    expected_team = leg.get('team')
+    if expected_team and not isinstance(expected_team, str):
+        return None
+    previous = evidence.get('previous_results', {})
+    if not isinstance(previous, dict):
+        return None
+    found, team = [], None
+    for sha, data in previous.items():
+        if not isinstance(data, bytes) or hashlib.sha256(data).hexdigest() != sha:
+            return None
+        try:
+            brief = json.loads(data)
+        except (UnicodeError, ValueError):
+            return None
+        if (not isinstance(brief, dict) or brief.get('_version') != 'RESULTS_BRIEF_V1'
+                or brief.get('index_partial') or brief.get('date') != expected_date):
+            continue
+        games = brief.get('games')
+        if not isinstance(games, list) or any(not isinstance(g, dict) for g in games):
+            return None
+        matches = [g for g in games if str(g.get('espn_event_id')) == event
+                   or g.get('game_id') == game['game_id']]
+        if not matches:
+            continue
+        if len(matches) != 1:
+            return None
+        old = matches[0]
+        if not re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', str(old.get('status') or '').strip(), re.I):
+            continue
+        if (str(old.get('espn_event_id')) != event or old.get('game_id') != game['game_id']
+                or old.get('sydney_date') != day or old.get('final_score') != score
+                or old.get('void_reason') or any(not isinstance(old.get(k), dict)
+                    or old[k].get('team') != t for k, t in zip(('away', 'home'), teams))):
+            return None
+        players = old.get('players')
+        if not isinstance(players, list) or any(not isinstance(p, dict) or not isinstance(p.get('name'), str)
+                                                for p in players):
+            return None
+        exact = [p for p in players if p['name'] == name]
+        if not exact and get_player_actual(players, name) is None:
+            continue
+        if len(exact) != 1:
+            return None
+        player = exact[0]
+        if (player.get('team') not in teams or (team and player['team'] != team)
+                or (expected_team and canonical_team_abbr(expected_team) != canonical_team_abbr(player['team']))
+                or player.get('comment') != 'Inactive (ESPN injuries: Out)'
+                or player.get('minutes') != '0' or player.get('starter') is not False
+                or any(not _number(player.get(k)) or player[k] != 0
+                       for k in ('pts', 'reb', 'ast', 'fg3m', 'stl', 'blk', 'tov'))):
+            return None
+        team = player['team']
+        found.append(sha)
+    if found:
+        return {'player': name, 'team': team, 'espn_event_id': event, 'results_sha256': sorted(found)}
+    return None
+
+
 def settle(decision, evidence, as_of):
     """Evidence contains raw brief bytes, their SHA256, and availability entries.
 
@@ -61,7 +136,7 @@ def settle(decision, evidence, as_of):
     invalid_reason = 'results_date_mismatch_or_missing' if not date_ok else 'game_identity_mismatch_or_missing'
     if not date_ok or not identity_ok:
         game = None
-    results = []
+    results, inactive_sources = [], []
     for leg in (source.get('legs') or []):
         leg = leg if isinstance(leg, dict) else {}
         state, actual, pending_reason = 'pending', None, (invalid_reason if not game else 'game_or_player_unavailable')
@@ -73,6 +148,11 @@ def settle(decision, evidence, as_of):
             elif final and leg.get('player'):
                 players = [p for p in (game.get('players') or []) if isinstance(p, dict) and isinstance(p.get('name'), str)]
                 player = get_player_actual(players, leg['player']) if isinstance(leg['player'], str) else None
+                if player is None and isinstance(game.get('players'), list) and len(players) == len(game['players']):
+                    archived = _archived_inactive(game, leg, evidence, decision['day'], expected_date)
+                    if archived:
+                        state = 'void'
+                        inactive_sources.append(archived)
                 expected_team = leg.get('team')
                 if player and expected_team and (not isinstance(expected_team, str) or not isinstance(player.get('team'), str) or canonical_team_abbr(expected_team) != canonical_team_abbr(player['team'])):
                     player = None
@@ -136,6 +216,8 @@ def settle(decision, evidence, as_of):
     if kind == 'return':
         outcome.update(profit_bonus=profit(state, price, REFUND), profit_cash=profit(state, price, 1))
     provenance = {'results_sha256': digest, 'availability': evidence.get('availability') or []}
+    if inactive_sources:
+        provenance['confirmed_inactive'] = inactive_sources
     event = {'day': decision['day'], 'slip_id': decision['slip_id'], 'source': outcome, 'provenance': provenance}
     event['evidence_hash'] = evidence_hash(event)
     return event

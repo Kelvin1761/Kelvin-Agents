@@ -731,14 +731,25 @@ def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[di
 def daily(domain: str, day: str, telegram: bool = False, out_dir: Path | None = None, force: bool = False) -> dict:
     out = Path(out_dir) if out_dir else PR.output_dir(domain)
     try:
-        return _daily_locked(domain, day, telegram, out, force)
+        result = _daily_locked(domain, day, telegram, out, force)
     finally:
-        # 今日做完先補審舊嘅（Opus 2026-11-27：放前面會令今日覆盤排喺最多 ~40 分鐘補審後面）
+        # 今日做完先補審舊嘅；研究 sidecar 在補審後讀取一致的假設帳。
         if not os.environ.get("PYTEST_CURRENT_TEST") or out_dir is not None:
             try:
                 retry_pending(root=out if out_dir is not None else None, max_files=2)
-            except Exception as exc:  # noqa: BLE001 —— 補審唔可以令當日失敗
+            except Exception as exc:  # noqa: BLE001
                 print(f"retry_pending 失敗：{exc}", file=sys.stderr)
+    if result.get("status") != "busy":
+        try:
+            from wongchoi_paths import control_state_root
+            import research_update_worker
+            root = control_state_root()
+            # An isolated custom output must never cause writes to the live control root.
+            if out_dir is None or out.resolve().is_relative_to((root / "reviews").resolve()):
+                research_update_worker.launch(root, mode="all")
+        except Exception as exc:  # noqa: BLE001 - never break the review
+            print(f"research update launch failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+    return result
 
 
 def _daily_locked(domain: str, day: str, telegram: bool, out: Path, force: bool) -> dict:

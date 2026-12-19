@@ -67,6 +67,37 @@ def _norm(value) -> str:
     return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
 
 
+def fixed_win_source(event, day, venue, event_id, race_no, response_at):
+    """Preserve the Win or Place evidence returned with an existing racecard.
+
+    Keep the same projection for early analysis and later exotic quotes.
+    Never issue a second request or copy the complete response to a dashboard.
+    """
+    markets = event.get("markets") or []
+    def encode(v):
+        return json.dumps(v, sort_keys=True, ensure_ascii=False,
+                          separators=(",", ":"), allow_nan=False).encode("utf-8")
+    event_hash = hashlib.sha256(encode(event)).hexdigest()
+    projection = {key: event.get(key) for key in ("id", "raceNumber", "startTime")}
+    projection["markets"] = []
+    for market in markets:
+        if _norm(market.get("name")) != "winorplace":
+            continue
+        entries = []
+        for selection in market.get("selections") or []:
+            item = {key: selection[key] for key in ("runnerNumber", "name", "isOut", "statusCode") if key in selection}
+            item["prices"] = [{key: price[key] for key in ("priceCode", "winPrice") if key in price}
+                              for price in (selection.get("prices") or []) if price.get("priceCode") == "L"]
+            entries.append(item)
+        projection["markets"].append({"name": market.get("name"), "selections": entries})
+    return {
+        "version": 1, "captured_at": response_at, "date": day,
+        "venue": venue, "event_id": str(event_id),
+        "race_number": race_no, "source_event_sha256": event_hash,
+        "event_sha256": hashlib.sha256(encode(projection)).hexdigest(), "event": projection,
+    }
+
+
 def _parse_topn(event, markets):
     """Isolate optional exotic data from the primary Win/Place prices."""
     result, errors, numbers = {}, [], {}
@@ -380,28 +411,8 @@ class HttpFetcher:
         # response into every Odds.json snapshot.  Both hashes are canonical
         # JSON hashes, not hashes of HTTP wire bytes.
         try:
-            def encode(v):
-                return json.dumps(v, sort_keys=True, ensure_ascii=False,
-                                  separators=(",", ":"), allow_nan=False).encode("utf-8")
-            event_hash = hashlib.sha256(encode(event)).hexdigest()
-            projection = {key: event.get(key) for key in ("id", "raceNumber", "startTime")}
-            projection["markets"] = []
-            for market in markets:
-                if _norm(market.get("name")) != "winorplace":
-                    continue
-                entries = []
-                for selection in market.get("selections") or []:
-                    item = {key: selection[key] for key in ("runnerNumber", "name", "isOut", "statusCode") if key in selection}
-                    item["prices"] = [{key: price[key] for key in ("priceCode", "winPrice") if key in price}
-                                      for price in (selection.get("prices") or []) if price.get("priceCode") == "L"]
-                    entries.append(item)
-                projection["markets"].append({"name": market.get("name"), "selections": entries})
-            self._api_paper_source = {
-                "version": 1, "captured_at": response_at, "date": day,
-                "venue": meta.get("venue") or api_venue, "event_id": str(event_id),
-                "race_number": race_no, "source_event_sha256": event_hash,
-                "event_sha256": hashlib.sha256(encode(projection)).hexdigest(), "event": projection,
-            }
+            self._api_paper_source = fixed_win_source(
+                event, day, meta.get("venue") or api_venue, event_id, race_no, response_at)
         except (TypeError, ValueError, OverflowError, AttributeError):
             self._api_paper_source = None
         self._api_topn, self._api_topn_errors = _parse_topn(event, markets)

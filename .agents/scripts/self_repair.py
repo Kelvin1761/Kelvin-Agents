@@ -1097,6 +1097,16 @@ class SelfRepair:
                    "at": datetime.fromtimestamp(self.now).astimezone().isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
                    "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest}
+        if not historical and label == "nba-wong-choi.postgame" and data:
+            # A timeout can have two empty stdio tails. This is metadata only:
+            # no arbitrary log text, odds, predictions or underlying records.
+            try:
+                from runtime_health import nba_failure_progress
+                observed = nba_failure_progress(data)
+                if observed:
+                    payload["postgame_progress"] = observed
+            except Exception:
+                payload["postgame_progress"] = {"status": "unavailable"}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         known = self_repair_triage.known_cause(
@@ -1605,6 +1615,47 @@ class SelfRepair:
         self.report.notes.append(f"已開 Hydrogen 診斷 pid {pid} → {out}（detached worktree {wt}）")
 
     # ── 主流程 ──
+    def check_prevention(self) -> None:
+        """Give existing incident diagnosis the remaining budget after real failures."""
+        if (not self.allow_llm or self.dry_run or self.frozen_reason or not self.state_ok
+                or not self._allowed("llm", "all")):
+            return
+        from runtime_health import preventive_diagnostics
+        signals = preventive_diagnostics(self.control, self.now)
+        if not signals:
+            return
+        disabled = self.sys.disabled_labels()
+        if disabled is None:
+            return
+        excluded = set(disabled) | self.sys.paused_labels() | self._ignored()
+        excluded.update(self.state["pending_verification"])
+        excluded.update(u["label"] for u in self.report.unknown)
+        excluded.update(a["label"] for a in self.report.actions if "label" in a)
+        installed = self.sys.installed_plists()
+        # A subsequent successful production slot can clear the general incident
+        # fingerprint. A separate cooldown keeps a slow/locked slot from re-queuing.
+        recent = self.state.setdefault("preventive_diagnoses", {})
+        for signal in signals:
+            label = signal["label"]
+            fingerprint = cause_fingerprint(signal["cause"])
+            if (label not in installed or label in excluded
+                    or self.now - recent.get(fingerprint, 0) < 3 * 86400):
+                continue
+            status, info = self.sys.launchctl_print(label)
+            if status != "loaded" or not isinstance(info, dict) or info.get("running") is not False:
+                continue
+            bundle = self.control / "self_repair" / self.today / f"{label}.preventive-{fingerprint[:10]}.json"
+            if (bundle.is_symlink() or bundle.with_suffix(".triage.json").exists()
+                    or self.now - self.state["llm_fingerprints"].get(fingerprint, 0) < 3 * 86400):
+                continue
+            atomic_write(bundle, signal)
+            used = self._used("llm", "all")
+            self._launch_llm({**signal, "bundle": str(bundle)})
+            if self._used("llm", "all") > used:
+                recent[fingerprint] = self.now
+                self.report.notes.append(f"{label} {signal['reason']}，已交現有維修流程診斷")
+                return  # At most one preventive diagnosis per sweep.
+
     def check_shadow(self) -> None:
         if self.dry_run:
             return
@@ -1668,6 +1719,11 @@ class SelfRepair:
                     self.report.unknown.append({"label": f"self_repair.{step.__name__}",
                                                 "reason": f"{type(exc).__name__}: {exc}"})
             self.notify()
+            if jobs_checked:
+                try:
+                    self.check_prevention()
+                except Exception as exc:  # cannot suppress the original failure report or its state
+                    self.report.notes.append(f"提早診斷失敗（{type(exc).__name__}）")
             self._save_state()
             name = "latest-dryrun.json" if self.dry_run else "latest.json"
             atomic_write(self.control / "self_repair" / name, self.report.as_dict())

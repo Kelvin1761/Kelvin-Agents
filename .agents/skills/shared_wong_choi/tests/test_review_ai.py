@@ -655,3 +655,27 @@ def test_weekly_prompt_defers_retired_fields_to_gap_report():
     rendered = R.OPUS_WEEKLY.format(reviews_dir="r", since="2026-12-07", until="2026-12-14",
                                     ledger="l", sweep_dir="s", gap_report="g")
     assert "唔准當異常重報" in rendered
+
+
+def test_daily_fallback_triggers_nonblocking_research_update(monkeypatch, tmp_path):
+    import research_update_worker
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(R, '_daily_locked', lambda *args: {'status': 'fallback'})
+    monkeypatch.setattr(R, 'retry_pending', lambda **kwargs: None)
+    calls = []
+    monkeypatch.setattr(research_update_worker, 'launch', lambda root, **kwargs: calls.append((root, kwargs)))
+    out = tmp_path / 'reviews' / 'au'
+    assert R.daily('au', '2026-12-19', out_dir=out)['status'] == 'fallback'
+    assert calls == [(tmp_path, {'mode': 'all'})]
+
+
+def test_custom_review_outside_control_root_never_launches_live_update(monkeypatch, tmp_path):
+    import research_update_worker
+    root = tmp_path / 'control'
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(root))
+    monkeypatch.setattr(R, '_daily_locked', lambda *args: {'status': 'fallback'})
+    monkeypatch.setattr(R, 'retry_pending', lambda **kwargs: None)
+    calls = []
+    monkeypatch.setattr(research_update_worker, 'launch', lambda *args, **kwargs: calls.append(args))
+    R.daily('au', '2026-12-19', out_dir=tmp_path / 'isolated')
+    assert calls == []

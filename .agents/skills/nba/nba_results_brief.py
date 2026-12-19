@@ -40,6 +40,26 @@ def results_brief_by_sha(folder, sha):
     return match[0] if match else None
 
 
+def archived_results(folder):
+    """Verified prior source bytes. Never treat an archive filename as proof."""
+    directory = Path(folder) / '_results_brief_versions'
+    if directory.is_symlink():
+        raise ValueError('invalid results archive directory')
+    if not directory.exists():
+        return {}
+    versions = {}
+    for path in directory.iterdir():
+        if path.suffix != '.json':
+            continue
+        if (path.is_symlink() or not path.is_file() or not re.fullmatch(r'[0-9a-f]{64}', path.stem)):
+            raise ValueError('invalid results archive entry')
+        data = path.read_bytes()
+        if _sha(data) != path.stem:
+            raise ValueError('corrupt results archive')
+        versions[path.stem] = data
+    return versions
+
+
 def _archive(folder, raw):
     versions = folder / '_results_brief_versions'
     versions.mkdir(exist_ok=True)

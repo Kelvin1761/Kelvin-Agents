@@ -22,6 +22,12 @@ import，所以**呢份文件係唯一真源** —— 新規則加喺呢度，�
 `./整理.sh`（清已合併嘅分支）。**`檢查.sh` 查 code，`健康.sh` 查資料同排程 ——
 兩者唔互相覆蓋。**
 
+**每日數據總檢同排查順序**（2026-12-19）
+
+- 每朝悉尼 07:45 由現有 `central-wong-choi.data-health` 行 `.agents/scripts/data_health_daily.py --write --telegram`。核對 `<WongChoiControl>/data_health/latest.json` 嘅時間、各項樣本同告警。手動複核用 `python3 .agents/scripts/data_health_daily.py --json`，避免改寫上次告警狀態。
+- 查漏跑要逐個時段對照實際啟動紀錄、control plane 嘅 `scheduled_slot`、同一輪 RunLog 嘅最後成功步驟同輸出內容。排程已觸發仍可能等鎖逾時。要再核對公開頁嘅場次、馬匹、退出馬、時間同報價，唔好單靠發佈成功判斷資料齊全。
+- NBA 賽後逾時先睇生產 checkout 嘅 `nba_daily_auto/logs/run-*-postgame.json`，按 `settlement_ledger_settle`、`settlement_ledger_evaluate`、`settlement_ledger_write_evaluation`、組合、forward 同覆盤記錄分段核對。重播先用隔離副本確認數目、結果同重跑唔重複入帳，再決定修復範圍。
+
 **30 日 SLO 唔計嘅嘢**（2026-11-25）：高頻 poller `skipped_locked` 而之後同 mode／日子有成功 run = 被取代（`superseded_locked`）；
 AU 成個場次 0 價、其他場次正常 = Sportsbet 未開盤（`odds_quality.split_unopened_markets`，run 同 healthcheck 共用），唔令 run partial。
 
@@ -429,7 +435,7 @@ assert 緊兩個冇 merge 過嘅嘢 —— `rating_series` 只存在於
   排名尺 PASS 而且差距唔變大（追市場軌），或者市場尺 B PASS（贏市場軌）。真錢落注只准用贏市場軌。實驗記錄一定要報差距變化。
 - **研究範圍（Kelvin 2026-11-25；同日更新：「唔好放棄改善同調整模型」）**：調權重／改 leaf 照做，目標係收窄同市場差距（追市場軌）；
   優先：失手研究（市場中模型唔中）搵出嘅假設、市場未有嘅新資料（逐駒段速、臨場變化，用 `--price early` 判）、
-  唔靠模型嘅價差／時機（EXP-20261121-31）。失手結果只可以出假設，唔准直接調（EXP-20261013-01）。NBA SGM 唔再開研究（只追蹤）。紙上 arm 照預先登記判決點收，
+  唔靠模型嘅價差／時機（EXP-20261121-31）。失手結果只可以出假設，唔准直接調（EXP-20261013-01）。NBA 現行 SGM 只追蹤。另有 Kelvin 批准嘅獨立紙上研究 EXP-20261218-09，細節見下文。紙上 arm 照預先登記判決點收，
   唔准提早停（optional stopping）；總板 ⛔ 先提 Kelvin 決定停唔停。
 - **開實驗之前先跑功效預估**（`shared_racing/scripts/power_precheck.py`，合約 §6）：理想訊號都量唔到（PASS < 50%）就唔好開。
 - **改之前先量 baseline。** baseline 同 candidate 要行同一份語料、同一個時間窗。
@@ -449,6 +455,7 @@ assert 緊兩個冇 merge 過嘅嘢 —— `rating_series` 只存在於
   只做評估基準或結算，唔准倒灌揀注。dashboard 標「Shadow・未入分」，上真錢要過市場尺 A（Δll 下界 >0）同 Kelvin 拍板。
   回測取賠率一定要最早快照（tennis：`MIN(id)`，後面嘅係走地價）；**賽馬第二階段例外**：可以用預先登記嘅決策截點快照
   （例如開跑前 10 分鐘最後一張），截點要喺睇結果之前寫低，唔准事後揀價。
+  **賠率研究（2026-12-19）** 以原模型做首選同排名基準。另列純市場、模型加市場、純模型嘅結果，報埋換咗幾多次首選。以同場、同出賽名單、同截點比較勝率校準同回報。Fixed Q 只配對賽前 Fixed Win 同指定組合嘅實際固定價，彩池價、估算公平價、開跑後報價唔可以補位。冇證據要列缺口。獎賞注嘅兌現率、紙上現金損益同正式 ROI 分開。未入分訊號用白話交代用途、覆蓋同限制，唔好單列「shadow」。
   **入位延伸（Kelvin 2026-12-16 批「分開兩行＋開入位 arm」）**：同一規則套用入位率 —— `p = σ(α·logit 模型入位率 + β·logit 去水位置市場率 + δ_場)`（δ 令全場總和 = 派位數），AU arm `bf_place_t10`／`sb_place_early`（EXP-20261216-19）、HKJC `hkjc_pla_t10`（EXP-20261217-01）。**賽前預覽**（`au_benter_preview.py`／`hkjc_benter_preview.py`）同封印共用 `compute_stage2`，只寫獨立預覽檔、唔准入 forward／擬合／評分，dashboard 標「賽前預覽」；forward 一律用官方賽果重核。
 - **唔准只針對最近一日／一個場次去調。** 單日結果冇功效。
 - **優先睇 out-of-sample。** dev + 時間 fold 揀，holdout 只做最後確認。
@@ -613,6 +620,10 @@ macOS 安裝入口：
 5. 交畀 `au_wong_choi_auto/scripts/au_auto_orchestrator.py` 做 scoring、ranking、markdown / CSV render
 6. 成功後觸發共用 Cloudflare post-success hook
 
+### AU 自動刷新
+
+晚更準備翌日賽事，晨更刷新兼補漏。悉尼中午另有 `au-wong-choi.midday`，共用 `au_daily_auto/au_daily_schedule.py` 嘅 `morning` 模式，加 `--skip-analysis --skip-review` 更新現有賽事。實際時間、輪數同間距以已安裝嘅 plist 為準。午更獨立用 `--slot` 識別，預設等鎖上限見 `MIDDAY_LOCK_WAIT_SECONDS`。診斷時用 `job_freshness._midday_slot()`，晨更成功唔代表午更成功。已開跑場次要保留賽前證據，唔可以事後補價當賽前資料。
+
 ### Supported inputs
 
 - Racenet form-guide URL
@@ -686,7 +697,8 @@ Deploy wrapper：
 
 - 冇 ML、冇 Monte Carlo、冇 10 因子調整、冇 shadow 欄位。舊引擎逐場 replay 對比：腿 16,934/16,934 一樣、B2 89 場 88 場一樣。
 - 改 `config.json` 嘅係數 = 改模型，要過 `model-regression-gate`；`docs/experiments/patches/nba_rebuild/evaluate.py` 可以用 ledger 重跑同一把尺。
-- 所有 forward／shadow 測試已於 EXP-20261103-16 中止（冇判決）。
+- EXP-20261103-16 停止當時嗰批舊測試。現役項目睇 `nba_daily_auto/nba_forward_tracker.py` 嘅 `FORWARD_TESTS` 同 forward 總板。
+- EXP-20261218-09 係已批准嘅獨立 `sgm_edge` 紙上測試。記錄 21:00 production 快照同真實組合報價，缺價唔計注。賽後核對 `sgm_edge_settle` 同首次夠數通知。唔改原本 SGM、精選、正式 ROI 或 content Telegram。
 - **大細盤精選（紙上盤，EXP-20261110-01）**：`nba_engine/featured.py` 每場揀一注寫入 sidecar `featured`；dashboard tracking 放喺
   `featured_records`（**唔入** `records`，所以 SGM 嗰行 ROI、穩膽停損、SGM 顯示都唔受影響）；21:00 card 同覆盤文字喺
   `nba_daily_auto/nba_featured_card.py`。改揀注規則 = 開新版本（新 `RULE`），唔准改舊版。
@@ -703,9 +715,6 @@ Deploy wrapper：
   精選嘅「球員 - 項目」大細盤；成個盤冇咗（同場同項目其他球員仲有盤）就寫入當日 `Featured_Availability.json`，**永久**作廢
   （`void_reason = market_withdrawn`，之後盤返嚟都唔變），dashboard 標「已收盤 · 不計」並 content Telegram 一次。
   只係轉線（`line_moved`）照計；成場冇大細盤（`unknown`）唔下判斷。只睇盤口唔睇賽果，所以唔會令紀錄偏向有利結果。
-- **（歷史）SGM 照發，精選排喺後面（Kelvin 2026-11-10 改決定）**：SGM card 每日照發，「⭐ 大細盤精選（紙上盤）」card 跟喺 SGM 後面；
-  覆盤先報 SGM 再報精選；ROI 板分兩行（`nba` = SGM、`nba_featured` = 精選）；穩膽停損照舊檢查。精選仍然係紙上盤、
-  forward 測試照跑（F250／F1000）。同日較早嗰個「停發 SGM」決定（5b45a24e）未影響過任何一張 card 就已撤回。
 
 ### Supported inputs
 

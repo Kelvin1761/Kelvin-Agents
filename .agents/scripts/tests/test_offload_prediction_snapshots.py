@@ -181,6 +181,14 @@ class HkjcOffloadTest(unittest.TestCase):
         self.assertEqual(folder, dest / self.snap.name)
         self.assertTrue(manifest["immutable_prediction_snapshot"])
 
+    def test_shared_hkjc_resolution_retains_offline_failure(self) -> None:
+        resolve = wongchoi_paths.hkjc_prediction_snapshot_dir
+        self.assertEqual(resolve(self.meeting), self.meeting / "Prediction_Snapshots")
+        ops.offload(self.meeting, self.archive, ops.HKJC)
+        self.assertEqual(resolve(self.meeting), self.archive / "hkjc" / self.meeting.name / "Prediction_Snapshots")
+        with self.assertRaises(SnapshotArchiveOffline):
+            resolve(self.meeting, archive_root=Path(self.tmp.name) / "offline")
+
     def test_research_evidence_paths_follow_marker(self) -> None:
         sys.path.insert(0, str(REPO / ".agents/skills"))
         from shared_wong_choi.research_prediction_artifacts import _offloaded_candidate

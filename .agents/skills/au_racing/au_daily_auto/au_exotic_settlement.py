@@ -47,17 +47,25 @@ def results(path):
     return out
 
 
+def _at(value):
+    # Python 3.9 does not recognise the UTC suffix. Never infer a missing zone.
+    if not isinstance(value, str):
+        raise ValueError("missing price time")
+    return datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+
+
 def valid_price(item, start, sealed_at):
+    """The selected combination must already exist when the price arrives."""
     try:
         price = item['price']
         if isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 1:
             return False
-        at = datetime.fromisoformat(item['price_captured_at'])
-        race_start = datetime.fromisoformat(start)
-        sealed = datetime.fromisoformat(sealed_at)
+        at = _at(item['price_captured_at'])
+        race_start = _at(start)
+        sealed = _at(sealed_at)
         return (at.utcoffset() is not None and race_start.utcoffset() is not None
-                and sealed.utcoffset() is not None and at < race_start and sealed < race_start)
-    except (KeyError, TypeError, ValueError):
+                and sealed.utcoffset() is not None and sealed <= at < race_start)
+    except (KeyError, TypeError, ValueError, OverflowError):
         return False
 
 

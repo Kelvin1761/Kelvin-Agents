@@ -370,6 +370,9 @@ def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str
                     "field_logit": "log(3/max(N-3,1e-9)) (AU ruler v2)" if platform == "au"
                     else "log(3/(max(N,4)-3)) (HKJC replay ruler v5)"},
         **p,
+        # Same pre-meeting top-two calibration used by both second-stage
+        # place models. Cache it once here, even when there are no odds.
+        "top2": top2_params_before(cur, target, platform),
         "reference_all_models": {k: ref[k] for k in ("status", "fit_until", "n_races", "n_days", "a", "alpha",
                                                      "gamma", "beta_win")},
         "sources": sources or {},

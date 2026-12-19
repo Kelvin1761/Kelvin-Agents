@@ -28,7 +28,7 @@ def test_partial_schedule_records_only_before_tip(tmp_path, monkeypatch, record_
     }))
     monkeypatch.setattr(nba_published_analysis, 'verified_published_reports', lambda *a, **k: [
         ('A_B', report, odds, '2026-12-15T01:00:00+00:00')])
-    monkeypatch.setattr('services.nba_tracking.export_tracking', lambda *_: {
+    monkeypatch.setattr('services.nba_tracking.export_tracking', lambda *_, cards_only, target_date: {
         'status': 'valid', 'featured_records': [{'day': '2026-12-15', 'tracking_kind': 'featured',
             'game_tag': 'A_B', 'odds': 2.0, 'legs': [pick]}]})
 
@@ -93,7 +93,7 @@ def prepare_day(tmp_path, monkeypatch):
     odds = snapshot / 'Sportsbet_Odds_A_B.json'
     odds.write_text(json.dumps({'event_start_time': '2026-12-16T01:10:00+00:00'}))
     (snapshot / (report.name + '.market_legs.json')).write_text(json.dumps({'featured': [], 'legs': [], 'two_way_legs': []}))
-    monkeypatch.setattr('services.nba_tracking.export_tracking', lambda *_: {'status': 'valid', 'featured_records': []})
+    monkeypatch.setattr('services.nba_tracking.export_tracking', lambda *_, cards_only, target_date: {'status': 'valid', 'featured_records': []})
     return folder, snapshot, report, odds
 
 
@@ -147,7 +147,7 @@ def test_immutable_record_and_shared_settlement(tmp_path, monkeypatch):
             'two_way_legs': [{'player': 'P', 'market': 'pts', 'line': 9.5, 'side': s, 'price': 2.0, 'p_final': p} for s, p in [('over', .6), ('under', .4)]]}
     (snapshot / (report.name + '.market_legs.json')).write_text(json.dumps(side))
     monkeypatch.setattr(nba_published_analysis, 'verified_published_reports', lambda *a, **k: [('A_B', report, odds, '2026-12-15T01:00:00+00:00')])
-    monkeypatch.setattr('services.nba_tracking.export_tracking', lambda *_: {'status': 'valid', 'featured_records': [
+    monkeypatch.setattr('services.nba_tracking.export_tracking', lambda *_, cards_only, target_date: {'status': 'valid', 'featured_records': [
         {'day': day, 'tracking_kind': 'featured', 'game_tag': 'A_B', 'odds': 2.0, 'legs': [pick]}]})
     now = datetime(2026, 12, 15, tzinfo=timezone.utc)
     assert shadow.record(day, folder, snapshot, tmp_path, None, now=now) == 'recorded'

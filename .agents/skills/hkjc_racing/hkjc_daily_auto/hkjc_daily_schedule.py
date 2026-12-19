@@ -127,10 +127,11 @@ _PRERACE_STEPS: list[dict[str, object]] = []
 def timed_prerace_step(name: str):
     started_at = stamp()
     started = time.monotonic()
+    detail = {}
     try:
-        yield
+        yield detail
     finally:
-        _PRERACE_STEPS.append({"name": name, "started_at": started_at,
+        _PRERACE_STEPS.append({**detail, "name": name, "started_at": started_at,
                                "finished_at": stamp(),
                                "seconds": max(0.0, time.monotonic() - started)})
 
@@ -1484,10 +1485,12 @@ def _run_prerace_impl(
     shadow_ok = False
     try:
         (meeting_dir / "HKJC_Scratched_Starts_Shadow.json").unlink(missing_ok=True)
-        with timed_prerace_step("scratched_shadow"):
+        with timed_prerace_step("scratched_shadow") as step:
+            step["result"] = "failed"
             timeout = _shadow_deadline(meeting_dir, datetime.now(timezone.utc))
             if timeout <= 0:
-                shadow_code, shadow_output = 124, "shadow_timeout"
+                step["result"] = "outside_window"
+                shadow_code, shadow_output = 124, "shadow_window_closed"
             elif not (Path(frozen_stats.name) / ".complete").is_file():
                 shadow_code, shadow_output = 1, "shadow_stats_unavailable"
             else:
@@ -1496,11 +1499,17 @@ def _run_prerace_impl(
                      str(HK_RACING / "HKJC_Prob_Calibration.json")], timeout,
                     {"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1",
                      "WC_HKJC_STATS_ROOT": frozen_stats.name})
-            if shadow_code:
+            if timeout <= 0:
+                log("scratched starts shadow 已過賽前時限，略過對照")
+            elif shadow_code:
+                if shadow_code == 124:
+                    step["result"] = "timeout"
                 log(f"⚠️ scratched starts shadow 失敗：{shadow_output[-500:]}")
             else:
                 shadow_ok = True
+                step["result"] = "complete"
                 if "control_mismatch" in shadow_output:
+                    step["result"] = "mismatch"
                     log(shadow_output[-500:])
     except Exception as exc:  # observation must never block the production run
         log(f"⚠️ scratched starts shadow 失敗：{type(exc).__name__}: {exc}")

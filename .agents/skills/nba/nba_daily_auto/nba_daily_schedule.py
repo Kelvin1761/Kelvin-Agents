@@ -986,15 +986,17 @@ def _sgm_edge_step(day: str, log: Any, *, snapshot: Path | None = None, folder: 
 
 def _forward_tracker(log: Any) -> None:
     """EXP-20261109-04: forward tests — first time a checkpoint is reached, freeze + Telegram once."""
+    receipt = {}
     try:
         root = market_ledger.ledger_root()
         report = forward_tracker.check(
             ledger=root / "ledger", analysis=NBA_ANALYSIS, reports=root / "reports",
             notify=lambda key, message: notify_once(key, message, audience="primary"),
+            receipt=receipt,
         )
-        log.step("forward_tracker", "ok", summary=forward_tracker.summary_line(report))
+        log.step("forward_tracker", "ok", summary=forward_tracker.summary_line(report), tracker_receipt=receipt)
     except Exception as exc:  # noqa: BLE001 — a monitoring add-on must not fail postgame
-        log.step("forward_tracker", "failed", error=f"{type(exc).__name__}: {exc}")
+        log.step("forward_tracker", "failed", error=f"{type(exc).__name__}: {exc}", tracker_receipt=receipt)
 
 
 def _settle_market_ledger(archive: Path, target_date: str, log: Any) -> None:
@@ -1025,8 +1027,9 @@ def _slips_shadow(target_date: str, root: Path, log: Any) -> None:
     try:
         if _time.monotonic() - getattr(log, '_postgame_started', _time.monotonic()) > 5400:
             log.payload['warnings'].append('slips shadow skipped: budget')
-            log.write()
+            log.step("slips_shadow", "skipped", reason="budget")
             return
+        started = _time.monotonic()
         result = subprocess.run(
             [sys.executable, "-m", "nba_engine.slips.reconcile", "--day", target_date,
              "--root", str(root / "slips" / "v1"), "--write", "--independent"],
@@ -1035,10 +1038,14 @@ def _slips_shadow(target_date: str, root: Path, log: Any) -> None:
         report = _last_json_line(result.stdout) or {}
         if result.returncode not in (0, 1) or report.get("status") not in ("matched", "different", "incomplete"):
             raise RuntimeError(f"reconcile exit {result.returncode}: {result.stderr[-500:]}")
+        log.step("slips_shadow", report["status"],
+                 duration_s=round(_time.monotonic()-started, 2),
+                 differences=report.get("difference_count", 0),
+                 incomplete_reasons=len(report.get("incomplete", [])))
     except Exception as exc:  # noqa: BLE001 — shadow failures and logging must never affect postgame
         try:
             log.payload["warnings"].append(f"slips shadow: {type(exc).__name__}: {exc}")
-            log.write()
+            log.step("slips_shadow", "failed", reason=type(exc).__name__)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1338,7 +1345,7 @@ def morning_update_message(target_date: str, records: list[dict]) -> str | None:
 def _morning_update_text(target_date: str, log: Any) -> str | None:
     try:
         from services.nba_tracking import export_tracking
-        return morning_update_message(target_date, export_tracking(PROJECT_ROOT).get("records") or [])
+        return morning_update_message(target_date, export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("records") or [])
     except Exception as exc:  # noqa: BLE001 — a notice must not fail the refresh
         log.step("morning_update", "failed", error=f"{type(exc).__name__}: {exc}")
         return None
@@ -1388,7 +1395,7 @@ def _check_featured_availability(
             log.step("featured_shadow_availability", "ok", checked=checked)
         except Exception as exc:  # noqa: BLE001 — shadow must not block the live check
             log.step("featured_shadow_availability", "failed", error=f"{type(exc).__name__}: {exc}")
-        rows = [r for r in export_tracking(PROJECT_ROOT).get("featured_records") or []
+        rows = [r for r in export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("featured_records") or []
                 if r.get("day") == target_date and r.get("state") == "pending" and r.get("legs")]
         picks = [{**r["legs"][0], "game_tag": r.get("game_tag")} for r in rows]
         newly = featured_availability.check(folder, picks, eligible_tags, now=check_now)
@@ -1427,7 +1434,7 @@ def _check_featured_availability(
 def _featured_postgame_text(target_date: str, log: Any) -> str | None:
     try:
         from services.nba_tracking import export_tracking
-        return featured_card.postgame_lines(target_date, export_tracking(PROJECT_ROOT).get("featured_records") or [])
+        return featured_card.postgame_lines(target_date, export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("featured_records") or [])
     except Exception as exc:  # noqa: BLE001 — a reporting add-on must not fail postgame
         log.step("featured_postgame", "failed", error=f"{type(exc).__name__}: {exc}")
         return None
@@ -1985,7 +1992,7 @@ def _record_roi_board(target_date: str, log: RunLog) -> bool:
     try:
         import wongchoi_roi
         from services.nba_tracking import export_tracking
-        tracking = export_tracking(PROJECT_ROOT)
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True)
         log.step("bet_tracking", str(tracking.get("status")), records=len(tracking.get("records") or []))
         nba_combo_roi.require_board_coverage(tracking, target_date)
         entry = wongchoi_roi.record_days("nba", nba_combo_roi.tracking_days(tracking), day=target_date,
@@ -2008,7 +2015,7 @@ def _steady_stop_text(target_date: str, log: RunLog) -> str:
     """
     try:
         from services.nba_tracking import export_tracking
-        tracking = export_tracking(PROJECT_ROOT)
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True)
         if tracking.get("status") != "valid":
             log.step("steady_stop", "skipped", reason=f"tracking_{tracking.get('status')}")
             return "🛡️ 穩膽停損：追蹤記錄未齊，今次冇檢查；狀態不變。"

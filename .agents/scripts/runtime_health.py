@@ -1,0 +1,711 @@
+"""Daily diagnostics for the *same* production slot over successive days.
+
+No SLO changes. A later production run can cover a missed warmup for the
+customer and still leave a repeatable capacity problem in the 19:00 slot.
+Only read local metadata and return bounded labels, never stderr or records.
+"""
+from __future__ import annotations
+
+import json
+import re
+import statistics
+import sys
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import unquote
+from zoneinfo import ZoneInfo
+
+import job_freshness
+
+_SKILLS = Path(__file__).resolve().parents[1] / "skills"
+if str(_SKILLS) not in sys.path:
+    sys.path.insert(0, str(_SKILLS))
+from shared_wong_choi.registry import adapter_spec  # noqa: E402
+from shared_wong_choi.schedule_policy import jobs_for  # noqa: E402
+
+SYDNEY = ZoneInfo("Australia/Sydney")
+WINDOW = 14
+
+
+def _slot_catalog():
+    """Use actual control-plane identities, including aliases and the installed AU midday job."""
+    # Roles mapping to the same identity (e.g. a later production catch-up)
+    # are one slot. Pollers and stand-alone logs have their own health checks.
+    names = {
+        "nba": {"warmup": "預熱", "production": "賽前", "final-refresh": "臨場更新",
+                "health": "健康檢查", "postgame": "賽後"},
+        "au": {"morning": "晨更", "midday": "午更", "evening": "翌日賽事"},
+        "hkjc": {"watch": "賽期檢查", "prerace": "賽前", "postrace": "賽後"},
+        "tennis": {"daily": "每日覆盤", "card": "補充"},
+    }
+    catalog = {key: {} for key in names}
+    labels = {}
+    for domain, titles in names.items():
+        for job in jobs_for(domain):
+            role = (job.freshness_role.value.replace("_", "-")
+                    if (domain, job.mode) == ("nba", "pregame") else job.mode)
+            if role not in titles:
+                continue
+            configured = tuple(t.strftime("%H:%M") for t in job.times)
+            fixed = job_freshness.FIXED_MODE_SLOTS.get((job_freshness.Domain(domain), job.mode))
+            if role == "final-refresh":
+                slots = job_freshness.NBA_FINAL_REFRESH_SLOTS
+            elif domain == "nba" and role in job_freshness.NBA_ROLE_SLOTS:
+                slots = (job_freshness.NBA_ROLE_SLOTS[role],)
+            else:
+                slots = (fixed,) if fixed else configured
+            entries = catalog[domain].setdefault(job.mode, {})
+            for i, slot in enumerate(slots):
+                entries[slot] = titles[role] + ("補核" if role == "postgame" and i else "")
+                labels[domain, job.mode, slot] = role
+    midday = job_freshness._midday_slot()
+    if midday and midday not in catalog["au"]["morning"]:
+        catalog["au"]["morning"][midday] = names["au"]["midday"]
+        labels["au", "morning", midday] = "midday"
+    return catalog, labels
+
+
+SLOTS, _SLOT_JOBS = _slot_catalog()
+STEP_NAMES = {
+    "settlement_evidence": "結算證據", "market_ledger": "結算帳", "slips_shadow": "獨立對帳",
+    "forward_tracker": "前向追蹤", "post_review": "覆盤", "field_health": "欄位檢查",
+    "report_recovery": "補漏", "bet_tracking": "總板", "combo_roi": "組合統計", "dashboard": "網頁更新",
+}
+
+
+def _ts(val):
+    ts = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+    if ts.tzinfo is None:
+        raise ValueError("missing offset")
+    return ts.timestamp()
+
+
+def _read(path):
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(obj, dict):
+        raise ValueError("expected object")
+    return obj
+
+
+def _slot(text):
+    match = re.fullmatch(r"postgame-\d{8}-(\d{2})-(\d{2})", text)
+    return ":".join(match.groups()) if match else text
+
+
+def _hk_comparison(row):
+    """The prediction can succeed even when the optional paired comparison fails."""
+    if row.get("mode") != "prerace" or row.get("state") not in {"partial", "succeeded"}:
+        return None
+    for item in row.get("operations") or ():
+        if not isinstance(item, dict) or not isinstance(item.get("detail"), dict):
+            continue
+        payload = item["detail"].get("source_payload")
+        if not isinstance(payload, dict):
+            continue
+        steps = payload.get("steps")
+        if not isinstance(steps, list):
+            continue
+        for step in reversed(steps):
+            if not isinstance(step, dict) or step.get("name") != "scratched_shadow":
+                continue
+            state = step.get("result")
+            seconds = step.get("seconds")
+            if type(seconds) not in (int, float) or not 0 <= seconds < 86400:
+                return "unverified"
+            if state in ("complete", "failed", "timeout", "mismatch", "outside_window"):
+                return state
+            # Pre-instrumentation logs show only elapsed time, never infer a pass.
+            return "budget" if state is None and seconds >= 899 else "unverified"
+    return None
+
+
+def _hk_comparison_check(groups, now):
+    recent = sorted((r for (m, _), rows in groups.items() if m == "prerace"
+                     for r in rows if now - r["start"] <= 48 * 3600 and r.get("comparison")),
+                    key=lambda r: r["start"])
+    relevant = [r for r in recent if r["comparison"] != "outside_window"]
+    if not relevant:
+        return _metric("hkjc", "退出紀錄對照", "dormant", "最近未有適合對照嘅賽前分析",
+                       code="comparison_wait")
+    last = relevant[-1]["comparison"]
+    meanings = {"timeout": "逾時未完成", "failed": "未能完成", "mismatch": "重播同原分析有差異",
+                "budget": "用盡 15 分鐘，舊紀錄未能確認結果", "unverified": "未能確認結果",
+                "complete": "完成並核對一致"}
+    problems = sum(x["comparison"] in {"timeout", "failed", "mismatch", "budget"} for x in relevant)
+    state = "ok" if last == "complete" else ("dormant" if last == "unverified" else "warn")
+    return _metric("hkjc", "退出紀錄對照", state,
+                   f"最近一次{meanings[last]}，48 小時內 {len(relevant)} 次有 {problems} 次需核對",
+                   code="comparison_" + last, samples=len(relevant), issues=problems)
+
+
+def _runs(root, domain, now):
+    groups = defaultdict(dict)
+    today = datetime.fromtimestamp(now, SYDNEY).date()
+    bad = 0
+    for offset in range(-2, WINDOW + 2):
+        target = (today - timedelta(days=offset)).isoformat()
+        for mode, slots in SLOTS[domain].items():
+            folder = root / "runs" / domain / target / mode
+            for path in folder.glob("*/attempt-*.json"):
+                slot = _slot(unquote(path.parent.name))
+                if slot not in slots:
+                    continue
+                try:
+                    row = _read(path)
+                    if (row["domain"] != domain or row["mode"] != mode or row["target_date"] != target
+                            or row["scheduled_slot"] != unquote(path.parent.name)):
+                        raise ValueError("wrong run identity")
+                    start = _ts(row["started_at"])
+                    if not 0 <= now - start < WINDOW * 86400:
+                        continue
+                    end = _ts(row["completed_at"]) if row.get("completed_at") else None
+                    state = str(row["state"])
+                    if end and end > now:
+                        end, state = None, "running"
+                    if (not end and state != "running") or (end and end < start):
+                        raise ValueError("invalid run interval")
+                    duration = (end or now) - start
+                    info = {"start": start, "seconds": duration, "target": target, "state": state,
+                            "lock": state == "blocked" and job_freshness._is_lock_blocked(row),
+                            "timeout": any(isinstance(op, dict) and op.get("status") == "adapter_timeout"
+                                           for op in row.get("operations") or [])}
+                    if domain == "hkjc" and end:
+                        info["comparison"] = _hk_comparison(row)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                    bad += 1
+                    continue
+                # Same-day retries replace each other, never a different slot.
+                group = groups[mode, slot]
+                if start > group.get(target, {}).get("start", -1):
+                    group[target] = info
+    return {key: sorted(v.values(), key=lambda r: r["start"]) for key, v in groups.items()}, bad
+
+
+def _metric(domain, name, state, message, *, code, **counts):
+    return {"domain": domain, "source": name, "status": state, "error": message,
+            "model_input": False, "max_age_h": None, "age_h": None, "measurement": True,
+            "active": None if state == "dormant" else True, "active_reason": "", "note": "",
+            "fresh": state == "ok", "runtime": {"code": code, **counts}}
+
+
+def _missed_daily_slot(domain, slot, latest, now):
+    # HK runners are conditional on the fixture. The job registry separately
+    # owns cold/missing jobs. This protects yesterday's green from healing a gap.
+    if domain == "hkjc":
+        return False
+    hour, minute = map(int, slot.split(":"))
+    local = datetime.fromtimestamp(now, SYDNEY)
+    expected = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if local < expected + timedelta(hours=1):
+        expected -= timedelta(days=1)
+    return datetime.fromtimestamp(latest["start"], SYDNEY).date() < expected.date()
+
+
+def _slot_health(domain, mode, slot, runs, now):
+    limit = adapter_spec(domain).run_timeout_seconds(mode)
+    latest = runs[-1]
+    duration = latest["seconds"]
+    name = f"{slot} {SLOTS[domain][mode][slot]}運行時間"
+    locked = sum(r["lock"] for r in runs)
+    stats = {"slot": slot, "seconds": round(duration), "limit": limit, "samples": len(runs),
+             "locked": locked, "target": latest["target"]}
+    if type(limit) not in (int, float) or not limit > 0:
+        stats.pop("limit")
+        return _metric(domain, name, "error", "未能核對排程時限", code="read_error", **stats)
+    active = [r["seconds"] for r in runs if r["state"] in ("succeeded", "partial")]
+    state = latest["state"]
+    if state == "running" and duration >= limit:
+        level, code, reason = "error", "overdue", "已過時限，仍未有完成紀錄"
+    elif state == "running" and duration < .8 * limit:
+        level, code, reason = "dormant", "running", "進行中，未確認結果"
+    elif now - latest["start"] > 48 * 3600 or state == "dormant":
+        level, code, reason = "dormant", "inactive", "近日未有可比較嘅同時段工作"
+    elif (_missed_daily_slot(domain, slot, latest, now) and state == "succeeded"):
+        level, code, reason = "warn", "missed", "上一輪之後未見新紀錄"
+    elif latest["lock"]:
+        level, code, reason = "warn", "locked", f"今次撞鎖跳過，近 {len(runs)} 次有 {locked} 次"
+    elif latest.get("timeout"):
+        level, code, reason = "error", "timeout", "超時停咗"
+    elif state in ("failed", "error", "blocked"):
+        level, code, reason = "error", "failed", "最後一次未成功"
+    elif duration >= .8 * limit:
+        level, code, reason = "warn", "near_limit", f"已用時限 {duration / limit:.0%}"
+    elif state == "partial":
+        level, code, reason = "warn", "partial", "只完成部分步驟"
+    elif state != "succeeded":
+        level, code, reason = "error", "unknown", "未能確認結果"
+    elif len(active) >= 7 and min(active[-3:]) >= 300 and (
+            statistics.median(active[-3:]) >= 1.5 * statistics.median(active[:-3])
+            and statistics.median(active[-3:]) - statistics.median(active[:-3]) >= 300):
+        prev = statistics.median(active[:-3])
+        recent = statistics.median(active[-3:])
+        stats.update(baseline_seconds=round(prev), recent_seconds=round(recent))
+        level, code, reason = "warn", "slower", f"近三次中位數由 {prev/60:.0f} 增至 {recent/60:.0f} 分鐘"
+    else:
+        level, code, reason = "ok", "normal", "已完成"
+    return _metric(domain, name, level, f"{latest['target']}　{reason}（{duration/60:.1f}／{limit/60:.0f} 分鐘）",
+                   code=code, **stats)
+
+_STAGES = set(STEP_NAMES) | {
+    "reflector_archive", "settlement_freeze_artifacts", "settlement_record_evidence",
+    "settlement_ledger_settle", "settlement_ledger_evaluate", "settlement_ledger_write_evaluation",
+    "featured_shadow_settle", "sgm_edge_settle",
+}
+_STATES = {"matched", "incomplete", "different", "ok", "created", "duplicate", "failed", "skipped", "blocked", "unavailable",
+           "valid", "not_recorded", "error", "settled", "disabled"}
+
+
+def _logs_for_attempt(log_dir, start, end, day):
+    # Do not use the last log on disk. Incremental postgame shares the same
+    # name and lock. The full attempt may also wait before writing its log.
+    dt = datetime.fromtimestamp(start, SYDNEY)
+    local_day = datetime.fromtimestamp(end, SYDNEY).date()
+    days = {dt.date(), local_day}
+    for calendar in sorted(days):
+        for p in sorted(Path(log_dir).glob(f"run-{calendar:%Y%m%d}-*-postgame.json")):
+            # Reject unrelated files before reading. Local clocks only
+            # narrow the search; timestamps with offsets establish identity.
+            match = re.fullmatch(r"run-(\d{8}-\d{6})-postgame\.json", p.name)
+            if not match or p.is_symlink():
+                continue
+            wall = datetime.strptime(match[1], "%Y%m%d-%H%M%S").replace(tzinfo=SYDNEY)
+            if not any(start-2 <= wall.replace(fold=f).timestamp() <= end+1 for f in (0, 1)):
+                continue
+            obj = _read(p)
+            if obj.get("target_date") != day or obj.get("mode") != "postgame" or not obj.get("steps"):
+                continue
+            stamp = _ts(obj.get("started_at"))
+            if start-1 <= stamp <= end and any(s.get("step") in _STAGES - {"dashboard", "market_ledger"}
+                                              for s in obj["steps"]):
+                yield stamp, obj
+
+
+def nba_failure_progress(manifest, log_dir=None):
+    """Bounded, allowlisted facts for the existing incident bundle. No arbitrary text."""
+    if (manifest.get("domain") != "nba" or manifest.get("mode") != "postgame"
+            or _slot(str(manifest.get("scheduled_slot"))) not in SLOTS["nba"]["postgame"]):
+        return None
+    try:
+        start, end = _ts(manifest["started_at"]), _ts(manifest["completed_at"])
+        limit = adapter_spec("nba").run_timeout_seconds("postgame")
+        day = manifest["target_date"]
+        if not 0 < end - start <= 2 * limit or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            return None
+        logs = list(_logs_for_attempt(log_dir or _nba_logs(), start, end, day))
+        if len(logs) != 1:
+            return None
+        prev, obj = logs[0]
+        output = []
+        for step in obj["steps"]:
+            at = _ts(step["at"])
+            if not prev <= at <= end:
+                return None
+            name, state = step.get("step"), step.get("status")
+            if name in _STAGES:
+                row = {"step": name, "status": state if state in _STATES else "other",
+                       "gap_since_previous_s": round(at - prev, 1)}
+                secs = step.get("elapsed_s")
+                if type(secs) in (int, float) and 0 <= secs <= at - start + 1:
+                    row["measured_s"] = round(secs, 1)
+                output.append(row)
+            prev = at
+        if output:
+            return {"limit_s": limit, "unobserved_tail_s": round(end - prev, 1),
+                    "steps": output[-24:]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return None
+    return None
+
+
+def _nba_logs():
+    return job_freshness.SCHED / ".agents/skills/nba/nba_daily_auto/logs"
+
+
+def _nba_forward_receipt_state(step):
+    """Interpret bounded tracker metadata, never arm content or decisions."""
+    legacy = {"state": "legacy_unverified", "sync": "unverified", "board": "unverified", "registered": "unverified"}
+    receipt = step.get("tracker_receipt")
+    if not isinstance(receipt, dict) or type(receipt.get("version")) is not int or receipt["version"] != 1:
+        return legacy
+    keys = ("active_total", "active_checked", "active_deferred", "active_failed", "active_unknown",
+            "stopped_total", "stopped_verified", "stopped_unverified", "registered_total",
+            "registered_errors", "board_error_rows")
+    if (any(type(receipt.get(k)) is not int or not 0 <= receipt[k] <= 10000 for k in keys)
+            or receipt["active_total"] < 1
+            or receipt["active_total"] != sum(receipt[k] for k in ("active_checked", "active_deferred", "active_failed", "active_unknown"))
+            or receipt["stopped_total"] != receipt["stopped_verified"] + receipt["stopped_unverified"]
+            or receipt["registered_errors"] > receipt["registered_total"]
+            or type(receipt.get("board_published")) is not bool
+            or receipt.get("registered_mode") != "deferred"
+            or receipt.get("notifications") != "unverified"):
+        return legacy
+    problems = (receipt["active_failed"] or receipt["active_unknown"] or receipt["stopped_unverified"]
+                or receipt["registered_errors"] or not receipt["board_published"])
+    deferred = receipt["active_deferred"] or receipt["board_error_rows"] or receipt["registered_mode"] == "deferred"
+    return {"state": "partial" if problems else "deferred" if deferred else "unverified",
+            "sync": "partial" if problems else "checked",
+            "board": ("published_with_errors" if receipt["board_error_rows"] else "published") if receipt["board_published"] else "failed",
+            "registered": "deferred"}
+
+
+def _postgame(log_dir, root, runs, now):
+    """One verified day. A dormant 15-min poll or an already-archived no-op cannot heal it."""
+    name = "賽後步驟同交付"
+    full = [r for r in runs if r["state"] not in ("dormant", "running") and now - r["start"] < 48 * 3600]
+    if not full:
+        return None
+    day = max(r["target"] for r in full)
+    active = [r for r in full if r["target"] == day]
+    if not log_dir or not Path(log_dir).is_dir():
+        return _metric("nba", name, "error", "未能讀取正式執行紀錄", code="missing_log")
+    stamps = {}
+    for r in active:
+        matching = list(_logs_for_attempt(log_dir, r["start"], min(now, r["start"] + r["seconds"]), day))
+        if len(matching) == 1:
+            for stamp, obj in matching:
+                stamps[stamp] = (obj, r["start"], min(now, r["start"] + r["seconds"]))
+        elif matching:
+            return _metric("nba", name, "error", "同時段有多份賽後紀錄，待核對", code="ambiguous")
+    if not stamps:
+        return _metric("nba", name, "error", "未有對應賽後步驟紀錄", code="missing_log")
+    steps = {}
+    for _, (obj, attempt_start, attempt_end) in sorted(stamps.items()):
+        # Older scripts only logged failed attempts in warnings. Don't expose the
+        # original command or treat a later no-op as proof the check passed.
+        slips_warning = any(isinstance(w, str) and w.startswith(("slips shadow:", "slips shadow skipped:"))
+                            for w in (obj.get("warnings") or []))
+        if slips_warning:
+            steps["slips_shadow"] = {"status": "failed"}
+        for step in obj["steps"]:
+            key = step.get("step")
+            if key in STEP_NAMES and (key != "market_ledger" or step.get("action") == "settle"):
+                if key == "slips_shadow" and slips_warning and step.get("status") == "matched":
+                    continue  # A contradictory warning in this attempt cannot prove success.
+                # Failures remain visible even if timing metadata is damaged.
+                # A positive proof must belong to its actual attempt window.
+                if key in ("forward_tracker", "slips_shadow", "market_ledger") and step.get("status") in ("ok", "matched"):
+                    try:
+                        at = _ts(step["at"])
+                        if not attempt_start - 1 <= at <= attempt_end:
+                            step = {**step, "status": "unverified"}
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        step = {**step, "status": "unverified"}
+                steps[key] = step
+    evidence = steps.get("settlement_evidence", {})
+    if evidence.get("reason") == "no_prediction" and evidence.get("status") == "skipped":
+        return _metric("nba", name, "dormant", "當日無預測，毋須結算", code="no_prediction")
+    issues = [STEP_NAMES[k] for k, s in steps.items() if s.get("status") in
+              ("failed", "error", "blocked", "unavailable") and k not in ("post_review", "bet_tracking", "slips_shadow")]
+    if evidence.get("status") in ("created", "duplicate"):
+        forward = steps.get("forward_tracker", {})
+        if not forward:
+            issues.append("前向追蹤沒有完成證據")
+        elif forward.get("status") == "ok" and ("⚠" in str(forward.get("summary") or "")
+                                                or _nba_forward_receipt_state(forward)["state"] == "partial"):
+            issues.append("前向追蹤部分項目未完成")
+        elif forward.get("status") not in ("ok", "failed", "error", "blocked", "unavailable"):
+            issues.append("前向追蹤未能核實")
+        out = root / "reviews" / "nba"
+        try:
+            review = _read(out / f"{day}.json")
+            check = review["reconciliation"]
+            legs = review["summary"]["legs"]
+            valid = (review["date"] == day and review["domain"] == "nba" and check["ok"] is True
+                     and check["legs_settled"] == legs and not check["featured_unsettled"]
+                     and legs > 0 and (out / f"{day}.md").stat().st_size > 0)
+        except (OSError, ValueError, KeyError, TypeError):
+            valid = False
+        if not valid:
+            issues.append("覆盤未齊或未核對")
+        try:
+            board = _read(root / "roi_board.json")["domains"]
+            current = all(board[k]["day"] == day or (board[k]["day"] > day and day in board[k]["days"])
+                          for k in ("nba", "nba_featured"))
+        except (OSError, ValueError, KeyError, TypeError):
+            current = False
+        if not current:
+            issues.append("總板未齊")
+        if (Path(log_dir).parent / "state" / f"dashboard_pending_{day}.json").exists():
+            issues.append("網頁待更新")
+    else:
+        issues.append("結算未核實")
+    primary = bool(issues)
+    secondary = steps.get("slips_shadow")
+    shadow_proof = "missing"
+    if secondary:
+        state = secondary.get("status")
+        if state == "matched":
+            values = (secondary.get("differences"), secondary.get("incomplete_reasons"))
+            if all(type(v) is int and v == 0 for v in values):
+                shadow_proof = "verified"
+            elif all(type(v) is int and v >= 0 for v in values):
+                shadow_proof = "incomplete"
+                issues.append("獨立對帳結果不一致")
+            else:
+                shadow_proof = "missing"
+        else:
+            shadow_proof = "incomplete"
+            detail = {"different": "獨立對帳有差異", "incomplete": "獨立對帳資料未齊",
+                      "skipped": "獨立對帳跳過"}.get(state, "獨立對帳未完成")
+            issues.append(detail)
+    # Older/disabled shadow versions have no receipt. Do not invent failure,
+    # and do not label the separate independent comparison as verified.
+    market_proof = "verified" if steps.get("market_ledger", {}).get("status") == "ok" else "unverified"
+    # Tracker catches per-arm and board-publication errors, so its enclosing
+    # ok is evidence of the step returning, not proof that all arms succeeded.
+    forward_step = steps.get("forward_tracker", {})
+    forward_detail = (_nba_forward_receipt_state(forward_step) if forward_step.get("status") == "ok"
+                      else {"state": "unverified", "sync": "unverified", "board": "unverified", "registered": "unverified"})
+    if forward_step.get("status") == "ok" and "⚠" in str(forward_step.get("summary") or ""):
+        forward_detail["state"] = "partial"
+    forward_proof = forward_detail["state"]
+    note = "；獨立對帳沒有完整證據" if shadow_proof == "missing" else ""
+    if market_proof == "unverified":
+        note += "；結算帳沒有完成證據"
+    return _metric("nba", name, "error" if primary else "warn" if issues else "ok",
+                   day + ("　待處理 " + "、".join(issues) if issues else "　已核對覆盤同總板") + note,
+                   code="incomplete" if primary else "shadow_unverified" if issues else
+                        "verified_partial",
+                   issues=len(issues), day=day,
+                   forward_evidence=forward_proof, forward_sync=forward_detail["sync"],
+                   forward_board=forward_detail["board"], forward_registered=forward_detail["registered"],
+                   slips_evidence=shadow_proof, market_evidence=market_proof)
+
+
+# Only slots already supervised by self_repair. Neither the label nor the diagnostic
+# is copied from the daily report. The report merely identifies what to recheck.
+def preventive_diagnostics(root, now):
+    """Recheck repeated infrastructure symptoms against original manifests, not prose."""
+    root = Path(root)
+    path = root / "data_health" / "latest.json"
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 2_000_000:
+        return []
+    report = _read(path)
+    day = datetime.fromtimestamp(now, SYDNEY).date().isoformat()
+    if (report.get("scheduled_check") is not True or report.get("replay") or report.get("date") != day
+            or not 0 <= now - _ts(report["generated_at"]) <= 6 * 3600):
+        return []
+    signals = set()
+    for row in report.get("runtime_checks") or []:
+        data = row.get("runtime") or {}
+        if row.get("status") == "warn" and data.get("code") in {"locked", "slower", "near_limit"}:
+            signals.add((row["domain"], data["slot"], data["target"], data["code"]))
+    out = []
+    for domain in SLOTS:
+        if not any(key[0] == domain for key in signals):
+            continue
+        groups, bad = _runs(root, domain, now)
+        if bad:
+            continue
+        for (mode, slot), runs in groups.items():
+            role = _SLOT_JOBS.get((domain, mode, slot))
+            if not role or now - runs[-1]["start"] > 36 * 3600:
+                continue
+            row = _slot_health(domain, mode, slot, runs, now)
+            data = row["runtime"]
+            code = data["code"]
+            if (domain, slot, data["target"], code) not in signals:
+                continue
+            if code == "locked":
+                k = job_freshness.LOCK_STARVATION_STREAK
+                if len(runs) < k or not all(run["lock"] for run in runs[-k:]):
+                    continue
+                reason = f"同一時段連續至少 {k} 次撞鎖"
+            else:
+                if len(runs) < 3 or not all(run["state"] == "succeeded" for run in runs[-3:]):
+                    continue
+                if code == "near_limit" and not all(r["seconds"] >= .8 * data["limit"] for r in runs[-3:]):
+                    continue
+                reason = "連續三次接近時限" if code == "near_limit" else "近期運行時間持續增加"
+            label = f"{domain}-wong-choi.{role}"
+            if label not in job_freshness.REGISTRY:
+                continue
+            # Numeric operational evidence only. No untrusted text, names, paths, or inputs.
+            summary = {k: data[k] for k in ("samples", "limit", "seconds", "locked",
+                       "baseline_seconds", "recent_seconds") if k in data}
+            summary["last_seconds"] = [round(r["seconds"]) for r in runs[-5:]]
+            out.append({"label": label, "reason": slot + " " + reason, "timing": summary,
+                        "at": datetime.fromtimestamp(now, SYDNEY).isoformat(),
+                        "cause": {"label": label, "state": "preventive", "exit": None,
+                                  "error": f"{slot}-{code}"}})
+    return sorted(out, key=lambda row: (row["label"], row["cause"]["error"]))
+
+
+def tennis_nights(now, *, directory=None):
+    """The two night passes share a log with successful daytime work; verify them separately."""
+    titles = {"21:00": "明日精選記錄", "23:00": "主精選"}
+    path = Path(directory or job_freshness.TLOG) / "tennis_daily_schedule.log"
+    local = datetime.fromtimestamp(now, SYDNEY)
+    runs, active = {}, None
+    try:
+        for file in (path.with_suffix(".log.1"), path):
+            if file != path and not file.exists():
+                continue
+            if file.is_symlink() or not file.is_file() or file.stat().st_size > 16 * 1024 * 1024:
+                raise ValueError("no bounded activity log")
+            with file.open(encoding="utf-8") as history:
+                for line in history:
+                    m = re.match(r"^\[([^\]]+)\] (.*)", line)
+                    if not m:
+                        continue
+                    stamp = _ts(m[1])
+                    if not 0 <= now - stamp <= 4 * 86400:
+                        continue
+                    date = datetime.fromtimestamp(stamp, SYDNEY).date()
+                    msg = m[2]
+                    start = re.fullmatch(r"Starting NIGHT (21:00|23:00) for (\d{4}-\d\d-\d\d)\. "
+                                         r"run_source=launchd mode=night", msg)
+                    busy = re.match(r"NIGHT (21:00|23:00): scheduler busy ", msg)
+                    if start:
+                        valid_target = start[2] == (date + timedelta(days=1)).isoformat()
+                        active = {"slot": start[1], "start": stamp, "target": start[2],
+                                  "analysed": False, "deployed": False, "done": False, "ended": False,
+                                  "bad": not valid_target, "holds": 0, "sources": 0}
+                        runs[start[1], date] = active
+                    elif busy:
+                        runs[busy[1], date] = {"busy": True, "start": stamp}
+                    elif msg.startswith("Starting "):
+                        active = None
+                    elif active and stamp >= active["start"]:
+                        slot = active["slot"]
+                        if msg.startswith("Analysis complete. "):
+                            active["analysed"] = True
+                        elif msg.startswith("WARNING: ") and "source(s) failed:" in msg:
+                            failure_count = re.match(r"WARNING: (\d+) source\(s\) failed:", msg)
+                            active["sources"] = int(failure_count[1]) if failure_count else 1
+                            active["holds"] = sum(map(int, re.findall(
+                                r"RankingIdentityHoldError: ranking identity holds: imported=\d+ held=(\d+)", msg)))
+                        elif msg.startswith("HEALTH_JSON "):
+                            try:
+                                report = json.loads(msg.partition(" ")[2])
+                                if report["date"] != active["target"]:
+                                    raise ValueError("wrong night")
+                                quality = report.get("quality", {})
+                                for key in ("predicted", "doubles", "started", "skipped_error",
+                                            "missing_predictions", "conflicts", "conflict_examples", "serve_age_days", "missing_families"):
+                                    if key in quality:
+                                        value = quality[key]
+                                        if type(value) is not int or not 0 <= value <= 10000000:
+                                            raise ValueError("invalid night count")
+                                        active[key] = value
+                                for key in ("source_errors", "source_warnings", "analysed", "priced"):
+                                    value = report.get(key)
+                                    if value is not None:
+                                        if type(value) is not int or not 0 <= value <= 10000000:
+                                            raise ValueError("invalid health count")
+                                        active["rows" if key == "analysed" else key] = value
+                                if active.get("conflict_examples", 0) > active.get("source_warnings", 0):
+                                    raise ValueError("identity examples exceed warnings")
+                                active["sources"] = max(active["sources"], active.get("source_errors", 0))
+                            except (ValueError, TypeError, AttributeError, KeyError):
+                                active["bad"] = True
+                        elif msg.startswith("Dashboard deploy: "):
+                            deploy = json.loads(msg.partition(": ")[2])
+                            active["deployed"] = deploy.get("status") == "deployed"
+                        elif msg.startswith((f"精選 {slot} failed:", f"NIGHT {slot}: analysis failed:",
+                                             "Dashboard deploy failed:", "Dashboard deploy skipped")):
+                            active["bad"] = True
+                        elif msg.startswith(f"NIGHT {slot}: done,"):
+                            active["ended"] = stamp
+                            active["done"] = True
+                            active = None
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return [_metric("tennis", f"{slot} {name}", "error", "未能核對晚間工作紀錄", code="night_unreadable")
+                for slot, name in titles.items()]
+
+    records = []
+    for slot, title in titles.items():
+        scheduled = local.replace(hour=int(slot[:2]), minute=0, second=0, microsecond=0)
+        if local < scheduled or (local < scheduled + timedelta(hours=1) and (slot, local.date()) not in runs):
+            scheduled -= timedelta(days=1)
+        day = scheduled.date()
+        r = runs.get((slot, day))
+        meta = {"slot": slot, "target": (day + timedelta(days=1)).isoformat()}
+        if not r:
+            status, code, text = "error", "night_missed", "未見呢一輪開始"
+        elif r.get("busy"):
+            status, code, text = "error", "night_locked", "等鎖逾時，未能開始"
+        elif not r["done"]:
+            if now - r["start"] < 2 * 3600 and not r["bad"]:
+                status, code, text = "dormant", "running", "進行中，未確認結果"
+            else:
+                status, code, text = "error", "night_unfinished", "未見有效完成紀錄"
+        elif r["bad"] or not (r["analysed"] and r["deployed"]):
+            status, code, text = "error", "night_partial", "分析、精選或網頁發佈未能核實"
+        elif r.get("skipped_error") or r.get("missing_predictions"):
+            status, code, text = "error", "night_missing", "已發佈，有賽前資料或預測缺漏"
+        elif r["sources"] or r.get("source_warnings"):
+            status, code, text = "warn", "night_source", "已發佈"
+        else:
+            status, code, text = "ok", "normal", "分析同網頁發佈有紀錄"
+        if r and r.get("done"):
+            meta.update(held=r["holds"], source_issues=r["sources"])
+            labels = {"predicted": "場有預測", "doubles": "場雙打排除", "started": "場已開賽",
+                      "skipped_error": "場因錯誤跳過", "missing_predictions": "場分析後缺預測",
+                      "sources": "個資料來源有缺漏", "holds": "行排名待核對", "conflicts": "項低級別賽事身份衝突",
+                      "missing_families": "類盤口停更", "serve_age_days": "日未更新發球資料"}
+            for key, label in labels.items():
+                if r.get(key):
+                    text += f"，{r[key]} {label}"
+            if r.get("conflict_examples"):
+                meta["conflict_examples"] = r["conflict_examples"]
+                text += f"，{r['source_warnings']} 項來源提示之中有 {r['conflict_examples']} 個身份衝突例子"
+            elif r.get("source_warnings") and not any(r.get(k) for k in ("conflicts", "serve_age_days", "missing_families")):
+                text += f"，{r['source_warnings']} 項來源提示待分類"
+            meta.update({k: r[k] for k in (*labels, "source_warnings", "rows", "priced") if k in r})
+        if r and r.get("ended"):
+            meta["seconds"] = round(r["ended"] - r["start"])
+        records.append(_metric("tennis", f"{slot} {title}", status, f"{day}　{text}", code=code, **meta))
+    return records
+
+
+def _missing_slots(domain, groups, now):
+    """Spot a lost individual firing even if another slot keeps the same job fresh."""
+    if not groups:
+        return []
+    lost = []
+    for mode, slots in SLOTS[domain].items():
+        for slot in slots:
+            cohort = groups.get((mode, slot), ())
+            # The scheduler writes a dormant manifest on a quiet day too. Never
+            # declare the current run finished or assume a race should exist.
+            if not cohort or now - cohort[-1]["start"] > 48 * 3600:
+                lost.append(slot)
+    return sorted(set(lost))
+
+
+def check_slots(root, now, *, nba_logs=None, tennis_logs=None):
+    root = Path(root)
+    findings = []
+    for domain in SLOTS:
+        try:
+            groups, bad = _runs(root, domain, now)
+            if not groups or bad:
+                findings.append(_metric(domain, "排程紀錄", "error",
+                    f"{bad} 份紀錄無法核實" if bad else "近兩星期未有可核實紀錄", code="unreadable"))
+            else:
+                findings.append(_metric(domain, "排程紀錄", "ok", "近期紀錄可讀", code="readable"))
+            if groups and not bad:
+                missing = _missing_slots(domain, groups, now)
+                findings.append(_metric(domain, "固定時段覆蓋", "warn" if missing else "ok",
+                    "過去 48 小時未見排程紀錄 " + "、".join(missing) if missing else "各時段都有紀錄",
+                    code="slot_missing" if missing else "slot_coverage", missing=len(missing)))
+            for (mode, slot), runs in sorted(groups.items()):
+                findings.append(_slot_health(domain, mode, slot, runs, now))
+            if domain == "hkjc" and groups:
+                findings.append(_hk_comparison_check(groups, now))
+            if domain == "nba" and groups:
+                try:
+                    post = _postgame(nba_logs or _nba_logs(), root, [r for (m, _), rs in groups.items()
+                                                      if m == "postgame" for r in rs], now)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                    post = _metric("nba", "賽後步驟同交付", "error", "賽後步驟紀錄無法核實", code="unreadable")
+                if post:
+                    findings.append(post)
+        except Exception as exc:  # Keep other domains visible if one local report is broken.
+            findings = [row for row in findings if row["domain"] != domain]
+            findings.append(_metric(domain, "排程紀錄", "error",
+                                    "讀取排程紀錄失敗 " + type(exc).__name__, code="read_error"))
+    findings.extend(tennis_nights(now, directory=tennis_logs))
+    return findings

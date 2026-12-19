@@ -6,6 +6,7 @@
 
 每日（NBA = target_date，網球 = match_date）將**所有**輸入欄位攤平，逐欄記：n、填充率、唔同值數目、平均、SD。
   NBA：當日 ledger 嘅 `model_obs`（賽前、已發佈快照；每條腿最後一份）＋ `settlement`（分鐘、實際數字）＋ `availability_obs`。
+  三分專用欄同時記全體及三分球適用分母，原欄繼續監察總量，週報用適用分母。
   網球：當日已定價 prop（`prop_tracker`）嘅模型／市場機率、賠率、`pricing_evidence_json`（資料質素、選手 serve／return、fixture、quote）。
 寫入 `<WongChoiControl>/field_health/<domain>.jsonl`（同一日重跑會覆蓋嗰日）。
 
@@ -103,24 +104,41 @@ def profile(rows: list[dict]) -> list[dict]:
 
 # ---------------------------------------------------------------- 讀數
 
+# EXP-20261220-02. Retain the original all-market observations and alerts.
+# The three new health measurements use the same FG3M scope as nba_engine.legs.
+THREE_FIELDS = ("p_3pm_bb", "p_3pm_bb_reason", "p_3pm_bb_formula")
+THREE_SCOPE = "fg3m."
+
+
+def _nba_model_health(row, ledger) -> dict:
+    projected = flatten(row)
+    if ledger.market_label(row.get("market")) == ledger.MARKET_LABEL["fg3m"]:
+        for field in THREE_FIELDS:
+            value = row.get(field)
+            if field == "p_3pm_bb" and (type(value) not in (int, float) or not 0 <= value <= 1):
+                value = None
+            elif field != "p_3pm_bb" and (not isinstance(value, str) or not value.strip()):
+                value = None
+            # Even an absent key must count against eligible legs.
+            projected[THREE_SCOPE + field] = value
+    return projected
+
+
 def nba_rows(day: str) -> list[dict]:
     sys.path.insert(0, str(NBA_AUTO))
     import nba_market_ledger as L
-    rows = L.read_rows(Path(L.ledger_root()), day)
     by_leg: dict[tuple, dict] = {}
-    for r in rows:
+    settlements, availability = [], []
+    for r in L._iter_rows(Path(L.ledger_root()), day, strict=True):
         if r.get("row_type") == "model_obs" and L._pre_tip(r) and r.get("snapshot_role") != "warmup":
             k = L._leg_key(r)
             if k not in by_leg or str(r.get("snapshot_created_at") or "") >= str(by_leg[k].get("snapshot_created_at") or ""):
                 by_leg[k] = r
-    out = [dict(flatten(r), _kind="model") for r in by_leg.values()]
-    out += [dict(flatten({"settle": {k: r.get(k) for k in ("actual", "minutes", "outcome", "y")}}), _kind="settle")
-            for r in rows if r.get("row_type") == "settlement"]
-    out += [dict(flatten({"availability": {k: r[k] for k in ("espn_level", "espn_status", "official_level", "team") if k in r}}),
-                 _kind="availability") for r in rows if r.get("row_type") == "availability_obs"]
-    for x in out:
-        x.pop("_kind", None)
-    return out
+        elif r.get("row_type") == "settlement":
+            settlements.append(flatten({"settle": {k: r.get(k) for k in ("actual", "minutes", "outcome", "y")}}))
+        elif r.get("row_type") == "availability_obs":
+            availability.append(flatten({"availability": {k: r[k] for k in ("espn_level", "espn_status", "official_level", "team") if k in r}}))
+    return [_nba_model_health(r, L) for r in by_leg.values()] + settlements + availability
 
 
 def tennis_db() -> Path:
@@ -337,7 +355,7 @@ def mark_sent(domain: str, day: str, sent: list[dict]) -> None:
 
 
 def telegram_text(domain: str, day: str, due: list[dict]) -> str:
-    zh = {"dead": "死咗", "constant": "變常數", "shrunk": "成批少咗", "empty": "成日冇數據", "stale": "來源停咗更新"}
+    zh = {"unreadable": "今次讀取唔完整", "dead": "死咗", "constant": "變常數", "shrunk": "成批少咗", "empty": "成日冇數據", "stale": "來源停咗更新"}
     lines = [f"🩺 {'NBA' if domain == 'nba' else '網球'} 欄位健康 {day}：{len(due)} 個欄位突然唔妥（同之前 {BASELINE_DAYS} 日比）"]
     lines += [f"・{a['field']}：{zh[a['kind']]}（{a['detail']}）" for a in due[:10]]
     if len(due) > 10:
@@ -357,12 +375,42 @@ def weekly_table(domain: str, weeks: int = 8, today: str | Date | None = None) -
         if (current_monday - Date.fromisocalendar(y, w, 1)).days // 7 < 1:
             continue
         agg[(f"{y}-W{w:02d}", r["field"])].append(r)
+    # Never average all-market rates and applicable rates together. Historical
+    # rows stay untouched, and alerts() still sees both independent time series.
+    # Only expect dedicated measurements after the first one was actually
+    # recorded. Missing later days are visible, even across week boundaries.
+    scopes = {}
+    if domain == "nba":
+        scoped = {THREE_SCOPE + name for name in THREE_FIELDS}
+        measured = [r["date"] for (_, f), xs in agg.items() if f in scoped for r in xs]
+        if measured:
+            start = min(measured)
+            for wk in sorted({k[0] for k in agg}):
+                for field in THREE_FIELDS:
+                    days = {x["date"] for f in ("market", field)
+                            for x in agg.get((wk, f), ()) if x["date"] >= start}
+                    key = (wk, field)
+                    raw = agg.get(key, [])
+                    xs = agg.pop((wk, THREE_SCOPE + field), [])
+                    if not xs and not days:
+                        continue
+                    missing = sorted(days - {x["date"] for x in xs})
+                    scopes[key] = {"scope": "fg3m", "scope_days": len(xs), "raw_days": len(raw),
+                                   "raw_n": sum(x["n"] for x in raw),
+                                   "scope_n": sum(x["n"] for x in xs),
+                                   "scope_missing_dates": missing}
+                    agg[key] = xs
     keep = sorted({k[0] for k in agg})[-weeks:]
     out = []
     for (wk, field), xs in sorted(agg.items()):
         if wk in keep:
+            if not xs:
+                out.append({"week": wk, "source": "daily", "field": field, **scopes[(wk, field)],
+                            "n": 0, "fill_rate": None, "distinct": 0})
+                continue
             latest = max(xs, key=lambda x: x["date"])
-            out.append({"week": wk, "source": "daily", "field": field, "n": round(statistics.fmean(x["n"] for x in xs)),
+            out.append({"week": wk, "source": "daily", "field": field, **scopes.get((wk, field), {}),
+                        "n": round(statistics.fmean(x["n"] for x in xs)),
                         "fill_rate": round(statistics.fmean(x["fill_rate"] for x in xs), 4),
                         "distinct": round(statistics.fmean(x["distinct"] for x in xs), 1),
                         **({"mean": round(latest["mean"], 2)} if field.startswith("source_lag.") and latest.get("mean") is not None else {})})
@@ -370,11 +418,13 @@ def weekly_table(domain: str, weeks: int = 8, today: str | Date | None = None) -
 
 
 def run_day(domain: str, day: str, telegram: bool = False) -> dict:
+    read_error = None
     try:
         rows = nba_rows(day) if domain == "nba" else tennis_rows(day)
-    except Exception:  # A failed NBA ledger read must not replace the saved day.
+    except Exception as exc:  # A failed read must not replace the saved day.
         if domain != "nba":
             raise
+        read_error = type(exc).__name__
         rows = []
     prof = profile(rows)
     if domain == "nba":
@@ -383,6 +433,8 @@ def run_day(domain: str, day: str, telegram: bool = False) -> dict:
             from nba_schedule import load_espn_schedule
             games, reachable = load_espn_schedule(day)
             if reachable:
+                if games and not read_error and not any("market" in r for r in rows):
+                    read_error = "missing_pre_tip_models"
                 prof.append({"field": "scheduled_games", "n": 1, "fill_rate": 1.0,
                              "distinct": 1, "mean": len(games), "sd": None})
         except Exception:  # 賽程讀唔到唔當零場
@@ -394,9 +446,17 @@ def run_day(domain: str, day: str, telegram: bool = False) -> dict:
             pass
     lock = _lock(domain)
     try:
-        if prof and (domain != "nba" or rows):
-            write_day(domain, day, prof)
-        found = alerts(domain, day)          # 冇數據都要判（「成日冇數據」）
+        if read_error:
+            # Compare the current scan instead of reporting a previous good
+            # rerun as today's result. Retain the last complete day on disk.
+            current = [r for r in load(domain) if r["date"] != day] + [dict(r, date=day) for r in prof]
+            detail = "有賽程但冇賽前模型預測" if read_error == "missing_pre_tip_models" else f"讀取失敗（{read_error}）"
+            found = [{"field": "NBA 預測帳本", "kind": "unreadable",
+                      "detail": detail + "，今次冇覆寫健康紀錄"}] + alerts(domain, day, current)
+        else:
+            if prof and (domain != "nba" or rows):
+                write_day(domain, day, prof)
+            found = alerts(domain, day)          # 冇數據都要判（「成日冇數據」）
         due = due_alerts(domain, day, found) if telegram else []
         sent = 0
         if telegram and due:
@@ -409,7 +469,7 @@ def run_day(domain: str, day: str, telegram: bool = False) -> dict:
     finally:
         lock.close()
     return {"version": VERSION, "domain": domain, "date": day, "rows": len(rows), "fields": len(prof),
-            "alerts": found, "sent": sent}
+            "alerts": found, "sent": sent, **({"read_error": read_error} if read_error else {})}
 
 
 def main(argv=None) -> int:
@@ -421,18 +481,20 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.backfill:
         end = Date.fromisoformat(a.date) if a.date else Date.today()
+        failed = False
         for i in range(a.backfill, -1, -1):
             d = (end - timedelta(days=i)).isoformat()
             r = run_day(a.domain, d)
-            print(f"{d}: rows={r['rows']} fields={r['fields']} alerts={len(r['alerts'])}")
-        return 0
+            failed = failed or bool(r.get("read_error"))
+            print(f"{d}: rows={r['rows']} fields={r['fields']} alerts={len(r['alerts'])} {r.get('read_error', '')}")
+        return int(failed)
     if not a.date:
         ap.error("要 --date 或者 --backfill")
     r = run_day(a.domain, a.date, a.telegram)
     print(json.dumps({k: v for k, v in r.items() if k != "alerts"}, ensure_ascii=False))
     for x in r["alerts"]:
         print(f"  ⚠️ {x['field']}: {x['kind']} {x['detail']}")
-    return 0
+    return int(bool(r.get("read_error")))
 
 
 if __name__ == "__main__":

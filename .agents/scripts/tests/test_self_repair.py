@@ -153,6 +153,49 @@ class SelfRepairTests(unittest.TestCase):
     def kinds(self, fake, kind):
         return [c for c in fake.calls if c[0] == kind]
 
+
+    def test_prevention_uses_only_existing_diagnosis_and_cooldown(self):
+        label = "nba-wong-choi.warmup"
+        data = {"label": label, "reason": "同一時段連續撞鎖", "timing": {"seconds": 600},
+                "cause": {"label": label, "state": "preventive", "exit": None, "error": "19:00-locked"}}
+        fake = FakeSystem(self.tmp, {label: loaded()})
+        action = self.make(fake, allow_llm=True)
+        with mock.patch("runtime_health.preventive_diagnostics", return_value=[data]):
+            action.check_prevention()
+            action._resolve_llm(label)
+            action._save_state()
+            self.make(fake, now=NOW+600, allow_llm=True).check_prevention()
+        assert len(self.kinds(fake, "llm")) == 1
+        assert not self.kinds(fake, "kickstart") and not self.kinds(fake, "bootstrap")
+        bundle, = (self.control / "self_repair" / action.today).glob("*.preventive-*.json")
+        assert json.loads(bundle.read_text()) == data
+
+    def test_prevention_never_bypasses_existing_limits(self):
+        label = "nba-wong-choi.warmup"
+        info = {"label": label, "reason": "測試", "cause": {"label": label}}
+        for mode in ("disabled", "busy", "paused", "ignored", "release", "pending", "dry",
+                     "not_installed", "budget", "no_llm", "other_failure", "action", "corrupt"):
+            fake = FakeSystem(self.tmp, {} if mode == "not_installed" else {label: loaded(mode == "busy")},
+                              disabled=[label] if mode == "disabled" else [], paused=[label] if mode == "paused" else [])
+            action = self.make(fake, allow_llm=mode != "no_llm", dry_run=mode == "dry")
+            if mode == "ignored":
+                action._ignored = lambda: {label}
+            if mode == "release":
+                action.frozen_reason = "release"
+            if mode == "pending":
+                action.state["pending_verification"] = {label: {}}
+            if mode == "budget":
+                action.state["actions"][action.today] = {"llm:all": sr.DAILY_LIMIT["llm"]}
+            if mode == "other_failure":
+                action.report.unknown.append({"label": label})
+            if mode == "action":
+                action.report.actions.append({"label": label})
+            if mode == "corrupt":
+                action.state_ok = False
+            with mock.patch("runtime_health.preventive_diagnostics", return_value=[info]):
+                action.check_prevention()
+            assert not fake.calls, mode
+
     # ── 1. bootstrap ──
     def test_unloaded_tick_job_bootstraps_only_on_second_confirming_run(self):
         fake = FakeSystem(self.tmp, {TICK: MISSING})

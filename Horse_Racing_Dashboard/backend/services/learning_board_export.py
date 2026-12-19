@@ -478,7 +478,12 @@ def export_learning_board(root: Path | None = None) -> dict:
         proposal_summary = learning_proposer.status(root)
     except Exception as exc:  # Keep existing board fields available if new data is corrupt.
         proposal_summary = {"error": str(exc)}
-    return {"proposal_summary": proposal_summary, "schema_version": SCHEMA_VERSION, "status": "valid",
+    try:
+        from services.decision_center import export_center
+        center = export_center(root)
+    except (ImportError, OSError, TypeError, AttributeError, ValueError):
+        center = {"status": "unavailable"}
+    return {"decision_center": center, "proposal_summary": proposal_summary, "schema_version": SCHEMA_VERSION, "status": "valid",
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
             "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap}

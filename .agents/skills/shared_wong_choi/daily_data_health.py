@@ -1,0 +1,244 @@
+"""Read-only daily aggregation of existing health evidence; never changes source data."""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
+VERSION = 'daily-data-health-v1'
+
+
+def _time(value):
+    try:
+        d = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        return d if d.tzinfo else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _check(id, status, day, count, reason, next_step, details=None):
+    return dict(id=id, status=status, date=day, count=count, reason=reason,
+                next_step=next_step, details=details or {})
+
+
+def _read(path):
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _redact(value):
+    if isinstance(value, str):
+        return re.sub(r'(?<![\w:])(?:~?/)[^\s,，；]+', '[路徑已隱藏]', value)
+    if isinstance(value, list):
+        return [_redact(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact(v) for k, v in value.items()}
+    return value
+
+
+def build_report(root, *, now=None):
+    root = Path(root)
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError('now must be timezone-aware')
+    day = now.astimezone(ZoneInfo('Australia/Sydney')).date()
+    yesterday = day - timedelta(days=1)
+    result = {'version': VERSION, 'date': day.isoformat(), 'generated_at': now.isoformat(),
+              'domains': {d: {'status': 'unknown', 'checks': []} for d in DOMAINS}}
+    health = _read(root / 'data_health' / 'latest.json')
+    if health and (not _time(health.get('generated_at')) or _time(health['generated_at']) > now or
+                   str(health.get('date', '')) > day.isoformat()):
+        health = None
+    if health:
+        summary = health.get('summary') or {}
+        jobs = health.get('stale_jobs') or []
+        errors = summary.get('check_errors') or []
+        if any(r.get('domain') == 'system' and r.get('status') == 'error'
+               for r in health.get('runtime_checks') or [] if isinstance(r, dict)):
+            errors = [*errors, '未能完成運行時間巡查']
+        result['system'] = {'status': 'warning' if jobs or errors else 'ok',
+                            'stale_jobs': _redact(jobs), 'check_errors': _redact(errors),
+                            'source_date': health.get('date')}
+        if health.get('date') != day.isoformat():
+            result['system']['status'] = 'unknown'
+    else:
+        result['system'] = {'status': 'unknown', 'stale_jobs': [], 'check_errors': [], 'source_date': None}
+    for domain in DOMAINS:
+        checks = result['domains'][domain]['checks']
+        try:
+            sources = [s for s in (health or {}).get('sources', []) if s.get('domain') == domain]
+            if not health or not sources:
+                checks.append(_check('sources', 'unknown', None, 0, '未有可用來源健康報告', '檢查每日數據健康總檢'))
+            else:
+                stale = health.get('date') != day.isoformat()
+                bad = [s for s in sources if s.get('status') in ('dead', 'error', 'warn')]
+                dormant = all(s.get('status') == 'dormant' for s in sources)
+                status = 'unknown' if stale else ('warning' if bad else ('no_events' if dormant else 'ok'))
+                details = {'issues': [{'source': str(s.get('source', ''))[:120],
+                                        'status': s.get('status')} for s in bad]}
+                checks.append(_check('sources', status, health.get('date'), len(sources),
+                    '來源健康報告非今日' if stale else (f'{len(bad)} 個來源有警示' if bad else '來源健康報告已檢查'),
+                    '檢查每日數據健康總檢' if stale or bad else '繼續監察', details))
+            if health and health.get('date') == day.isoformat():
+                for entry in health.get('runtime_checks') or []:
+                    if not isinstance(entry, dict) or entry.get('domain') != domain:
+                        continue
+                    if entry.get('status') not in ('warn', 'error'):
+                        continue
+                    meta = entry.get('runtime') or {}
+                    checks.append(_check('runtime', 'failed' if entry['status'] == 'error' else 'warning',
+                        health['date'], meta.get('samples'), '例行工作需跟進',
+                        '核對賽日輸出及排程耗時', {k: meta.get(k) for k in (
+                            'code', 'slot', 'seconds', 'limit', 'locked', 'baseline_seconds', 'recent_seconds', 'issues',
+                            'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races',
+                            'podiums', 'pending', 'pending_races', 'pending_priced', 'irregular', 'finish_gaps',
+                            'stale', 'matched', 'void', 'unpaired', 'expected', 'missing_meetings')}))
+            alerts = ((health or {}).get('field_alerts') or {}).get(domain, [])
+            if domain in ('nba', 'tennis'):
+                safe = [{'field': str(a.get('field', ''))[:160], 'kind': a.get('kind'),
+                         'detail': str(a.get('detail', ''))[:200]} for a in alerts if isinstance(a, dict)]
+                field_error = ((health or {}).get('field_alerts') or {}).get('error')
+                invalid = not isinstance(alerts, list) or bool(field_error)
+                status = 'unknown' if not health or health.get('date') != day.isoformat() or invalid else ('warning' if safe else 'ok')
+                checks.append(_check('field_alerts', status, (health or {}).get('date'), len(safe),
+                    f'{len(safe)} 個現有欄位警示' if status != 'unknown' else '今日欄位警示未確認',
+                    '檢查欄位健康及來源' if safe or status == 'unknown' else '繼續監察', {'alerts': safe}))
+            review_day = yesterday.isoformat()
+            if domain == 'hkjc':
+                latest_run = next((re.search(r'應已覆蓋賽日 (\d{4}-\d{2}-\d{2})', str(s.get('active_reason') or ''))
+                                   for s in sources if '逐駒分段' in str(s.get('source') or '')
+                                   and s.get('status') == 'ok'), None)
+                if latest_run:
+                    review_day = latest_run.group(1)
+            review = _read(root / 'reviews' / domain / (review_day + '.json'))
+            generated = _time((review or {}).get('generated_at'))
+            if review and (not generated or generated > now or review.get('date') != review_day or
+                           (review.get('domain') or review.get('platform')) != domain):
+                review = None
+            summary = (review or {}).get('summary') or {}
+            count = next((summary[k] for k in ('props', 'races', 'games', 'legs') if isinstance(summary.get(k), int)), None)
+            no_events = bool(sources) and health.get('date') == day.isoformat() and all(s.get('status') == 'dormant' for s in sources)
+            review_status = 'ok' if review else ('no_events' if no_events else 'unknown')
+            recon = (review or {}).get('reconciliation') or {}
+            if review and (recon.get('ok') is False or recon.get('featured_unsettled') or count is None):
+                review_status = 'warning'
+            checks.append(_check('review', review_status, review_day, count,
+                '已找到相關賽日覆盤' if review else ('來源活動顯示休季或無賽事' if no_events else '覆盤未找到或無法確認；未推斷有否賽事或是否到期'),
+                '核對賽程、覆盤時段及排程紀錄' if not review else '繼續監察'))
+        except Exception:
+            checks.append(_check('domain_read', 'unknown', day.isoformat(), None, '資料格式異常', '檢查該域健康資料格式'))
+    # Weekly racing gap report already applies retired-field and lag rules.
+    gaps = _read(root / 'learning' / 'gap_report.json')
+    generated = _time((gaps or {}).get('generated_at'))
+    if not generated or generated > now or now - generated > timedelta(days=8) or str((gaps or {}).get('date', '')) > day.isoformat():
+        gaps = None
+    for domain in ('au', 'hkjc'):
+        checks = result['domains'][domain]['checks']
+        data = ((gaps or {}).get('domains') or {}).get(domain)
+        if not isinstance(data, dict):
+            checks.append(_check('field_profile', 'unknown', None, 0, '未有可用賽馬欄位健康摘要', '檢查每週改善空間及欄位健康'))
+            continue
+        items = [{'field': str(x.get('field', ''))[:120], 'n': x.get('n'),
+                  'fill_rate': x.get('fill_rate')} for x in data.get('gaps', []) if isinstance(x, dict)]
+        checks.append(_check('field_profile', 'warning' if data.get('gaps_total') else 'ok',
+            (gaps or {}).get('date'), data.get('gaps_total'),
+            '按現有每週欄位健康規則整理；未代表今日即時狀態',
+            '檢查欄位來源及最近欄位健康' if items else '繼續監察',
+            {'week': data.get('week'), 'gaps': items}))
+    # Sports ledgers are already daily profiles. Reuse their alert rules on the
+    # most recent completed day; do not run profilers or scan source databases.
+    for domain in ('nba', 'tennis'):
+        checks = result['domains'][domain]['checks']
+        try:
+            import field_health_sports as fields
+            import gap_report
+            path = root / 'field_health' / (domain + '.jsonl')
+            rows = []
+            with path.open(encoding='utf-8') as stream:
+                for line in stream:
+                    try:
+                        row = json.loads(line)
+                        if isinstance(row, dict) and (yesterday - timedelta(days=fields.BASELINE_DAYS)).isoformat() <= str(row.get('date', '')) <= yesterday.isoformat():
+                            rows.append(row)
+                    except (ValueError, TypeError):
+                        continue
+            latest = max((r['date'] for r in rows), default=None)
+            today_rows = [r for r in rows if r.get('date') == latest]
+            if not latest:
+                raise ValueError('empty')
+            found = fields.alerts(domain, latest, history=rows)
+            details = {'alerts': [{'field': a['field'], 'kind': a['kind'], 'detail': a['detail']} for a in found]}
+            if domain == 'tennis':
+                round_row = next((r for r in today_rows if r.get('field') == 'evidence.fixture.round'), None)
+                if round_row:
+                    details['round'] = {'field': 'evidence.fixture.round', 'n': round_row.get('n'),
+                                        'fill_rate': round_row.get('fill_rate')}
+                    if isinstance(round_row.get('fill_rate'), (int, float)) and round_row['fill_rate'] < gap_report.LOW_FILL:
+                        details['round']['low_fill'] = True
+            warning = bool(found or details.get('round', {}).get('low_fill'))
+            status = 'unknown' if latest != yesterday.isoformat() else ('warning' if warning else 'ok')
+            checks.append(_check('field_profile', status, latest, len(today_rows),
+                '欄位健康並非昨日' if status == 'unknown' else ('欄位健康有警示或低填充' if warning else '欄位健康已檢查'),
+                '檢查欄位來源及當日樣本' if status != 'ok' else '繼續監察', details))
+        except FileNotFoundError:
+            source_status = next((c['status'] for c in checks if c['id'] == 'sources'), 'unknown')
+            status = 'no_events' if source_status == 'no_events' else 'unknown'
+            checks.append(_check('field_profile', status, None, 0,
+                                 '來源活動顯示休季或無賽事' if status == 'no_events' else '欄位健康資料無法讀取或分析',
+                                 '檢查欄位健康紀錄'))
+        except Exception:
+            checks.append(_check('field_profile', 'unknown', None, 0, '欄位健康資料無法讀取或分析', '檢查欄位健康紀錄'))
+    # Inspect only today's midday slot, preserving the control-plane slot identity.
+    checks = result['domains']['au']['checks']
+    attempts = []
+    for path in (root / 'runs' / 'au' / day.isoformat() / 'morning' / '12%3A00').glob('attempt-*.json'):
+        row = _read(path)
+        stamp = _time((row or {}).get('completed_at'))
+        if row and stamp and stamp <= now:
+            attempts.append((stamp, row))
+    if attempts:
+        _, row = max(attempts, key=lambda x: x[0])
+        payloads = [((op.get('detail') or {}).get('source_payload') or {}) for op in row.get('operations', []) if isinstance(op, dict)]
+        blocked = any(p.get('reason') == 'another_run_active_timeout' for p in payloads if isinstance(p, dict))
+        state = row.get('state')
+        status = {'failed': 'failed', 'blocked': 'failed', 'partial': 'warning',
+                  'dormant': 'no_events', 'succeeded': 'ok', 'completed': 'ok', 'ok': 'ok'}.get(state, 'unknown')
+        checks.append(_check('midday_lock', 'warning' if blocked else status,
+            day.isoformat(), len(attempts), '午更等鎖超時' if blocked else f'午更最新狀態：{state}',
+            '檢查共用鎖及午更重試' if blocked else '核對午更執行結果'))
+    else:
+        checks.append(_check('midday_lock', 'not_due' if now.astimezone(ZoneInfo('Australia/Sydney')).hour < 12 else 'unknown', day.isoformat(), 0, '午更尚未到時' if now.astimezone(ZoneInfo('Australia/Sydney')).hour < 12 else '未找到可確認的今日午更完成紀錄', '核對午更時段及執行紀錄'))
+    for d in DOMAINS:
+        statuses = {c['status'] for c in result['domains'][d]['checks']}
+        result['domains'][d]['status'] = next((s for s in ('failed', 'warning', 'unknown', 'not_due', 'no_events', 'ok') if s in statuses), 'unknown')
+    return _redact(result)
+
+
+def daily_refresh(root, *, now=None):
+    root = Path(root)
+    out = root / 'learning' / 'daily_data_health.json'
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with (out.parent / '.daily_data_health.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        report = build_report(root, now=now)
+        fd, name = tempfile.mkstemp(prefix='.daily_data_health.', dir=out.parent)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(report, f, ensure_ascii=False, sort_keys=True, indent=2)
+                f.write('\n')
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(name, out)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+        return report

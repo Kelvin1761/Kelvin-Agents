@@ -733,3 +733,67 @@ def test_registered_sealed_and_fit_share_trip_and_require_venue_witness(tmp_path
     del horse['_data']['form_quality_runs']
     (snap / 'Race_1_Logic.json').write_text(json.dumps({'race_analysis': race, 'horses': {'1': horse}}))
     assert F.load_logic_fields(snap, 1, fields, meeting)[1]['trip_cut'] is None
+
+
+@pytest.mark.parametrize("mode", ["stable", "conflict", "offline", "new_observation"])
+def test_venue_status_pins_witness_once_and_checks_again_before_writing(monkeypatch, tmp_path, mode):
+    arm = CORR["EXP-20261201-05"]
+    out = tmp_path / "status.json"
+    out.write_text(json.dumps({"ready": True, "state": "ready"}))
+    monkeypatch.setattr(F, "production_learning_root", lambda: tmp_path / "learning")
+    monkeypatch.setattr(F, "load_verdict", lambda _: None)
+    monkeypatch.setattr(F, "load_frozen", lambda _: {})
+    monkeypatch.setattr(F.H1, "meeting_list", lambda *a: [])
+    checks = []
+    obs = F.observer
+    def read(**kwargs):
+        checks.append(True)
+        if len(checks) == 2:
+            if mode == "offline":
+                raise obs.WitnessOffline("no heartbeat")
+            if mode == "conflict":
+                return [{"event": "conflict", "domain": "au", "path": "a", "manifest_sha256": "1"*64}]
+            if mode == "new_observation":
+                return [{"event": "observe", "domain": "au", "path": "a", "manifest_sha256": "1"*64,
+                         "observed_at": "2026-12-01T05:00:00Z"}]
+        return []
+    monkeypatch.setattr(obs, "verified_observations", read)
+    def collect(*args):
+        for _ in range(20):
+            assert obs.first_observation("au", "1"*64, "2026-12-01T06:00:00Z") is None
+        return [], {"offline": []}
+    monkeypatch.setattr(F, "collect", collect)
+    monkeypatch.setattr(F, "status", lambda *args: {"ready": True, "state": "ready"})
+    result = F.run_arm(arm, "status", out, tmp_path)
+    assert len(checks) == 2
+    ok = mode in {"stable", "new_observation"}
+    assert result["ready"] is ok
+    assert result["state"] == ("ready" if ok else "blocked_offline")
+    assert json.loads(out.read_bytes()) == result
+    assert obs._BATCH_ROWS.get() is None
+
+
+def test_no_batch_when_evaluating_or_status_has_no_venue(monkeypatch, tmp_path):
+    monkeypatch.setattr(F, "production_learning_root", lambda: tmp_path / "learning")
+    monkeypatch.setattr(F, "load_verdict", lambda _: None)
+    monkeypatch.setattr(F, "load_frozen", lambda _: {})
+    monkeypatch.setattr(F.H1, "meeting_list", lambda *a: [])
+    monkeypatch.setattr(F, "collect", lambda *a: ([], {"offline": []}))
+    monkeypatch.setattr(F, "status", lambda *a: {"ready": False, "state": "collecting"})
+    monkeypatch.setattr(F.observer, "observation_batch", lambda: pytest.fail("unexpected witness cache"))
+    for arm, command in [(CORR["EXP-20261201-05"], "evaluate"), (H2, "status")]:
+        result = F.run_arm(arm, command, tmp_path / "status.json", tmp_path)
+        assert result["state"] == "collecting"
+
+
+def test_witness_unavailable_is_not_a_horse_with_missing_venue(monkeypatch, tmp_path):
+    m = tmp_path / "2026-12-01 Randwick Race 1-8"
+    m.mkdir()
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "manifest.json").write_text('{"files":[]}')
+    def offline(*a, **kwargs):
+        raise F.observer.WitnessOffline("lost heartbeat")
+    monkeypatch.setattr(F.learning_sealed_extract, "validate_sealed_extract", offline)
+    with pytest.raises(F.observer.WitnessOffline):
+        F.collect_meeting(CORR["EXP-20261201-05"], m, FakeCore(snap), {})

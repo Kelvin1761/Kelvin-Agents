@@ -986,3 +986,73 @@ def test_tennis_output_checks_sydney_settlement_boundary_and_warning(tmp_path):
     output = D.render(rep)
     assert '2026-12-17 有效行 0' in output
     assert '從未（按賽程）' not in output
+
+
+def test_scheduled_health_alone_triggers_detached_summary(monkeypatch, tmp_path):
+    import research_update_worker
+    monkeypatch.setattr(D, 'control_root', lambda: tmp_path)
+    calls = []
+    monkeypatch.setattr(research_update_worker, 'launch', lambda root, **kwargs: calls.append((root, kwargs)))
+    report = _rep([])
+    report["date"] = datetime.now(D.ZoneInfo("Australia/Sydney")).date().isoformat()
+    D.write_and_notify(report, telegram=False)
+    assert not calls
+    D.write_and_notify(report, telegram=True, refresh=True)
+    assert calls == [(tmp_path, {'mode': 'health'})]
+    assert (tmp_path / 'data_health/latest.json').exists()
+
+
+def test_atomic_report_failure_preserves_previous_latest(tmp_path, monkeypatch):
+    target = tmp_path / 'latest.json'
+    target.write_text('{"version":"old"}')
+    def fail(*args):
+        raise OSError('interrupted')
+    monkeypatch.setattr(D.os, 'replace', fail)
+    import pytest
+    with pytest.raises(OSError):
+        D._atomic_report(target, '{"version":"new"}')
+    assert json.loads(target.read_text()) == {'version': 'old'}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['latest.json']
+
+
+def test_au_result_audit_uses_paper_settlement_without_rewriting(tmp_path, monkeypatch):
+    day = '2026-12-19'
+    now = datetime(2026, 12, 20, 7, 45, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    monkeypatch.setattr(D, 'au_expected', lambda *a: {'known': True, 'meetings': [(day, 'Example')]})
+    def audit():
+        return D.au_result_check(now, root=tmp_path)
+    assert audit()['status'] == 'error'
+    folder = tmp_path / 'Archive' / (day + ' Example Race 1-1')
+    folder.mkdir(parents=True)
+    sheet = folder / 'Race_Results_Reflector.md'
+    shadow = folder / 'AU_Exotic_Shadow.json'
+    saved = folder / 'AU_Exotic_Shadow_Settlement.json'
+    sheet.write_text('## Race 1\n1st: #1 A\n2nd: #2 B\n3rd: #3 C\n5th: #4 D\n-5th: #6 F\n')
+    race = {'sealed_at': day+'T10:00:00+11:00', 'race_start': day+'T14:00:00+11:00',
+            'Q': [{'combo': [1, 6], 'price': 6, 'price_captured_at': day+'T10:03:00+11:00'},
+                  {'combo': [2, 6]}]}
+    shadow.write_text(json.dumps({'races': {'1': race}}))
+    result = audit()
+    assert result['status'] == 'warn' and not saved.exists()
+    counts = result['runtime']
+    assert counts['pending_priced'] == 1 and counts['pending'] == 2 and counts['pending_races'] == 1
+    assert counts['irregular'] == counts['finish_gaps'] == counts['stale'] == counts['podiums'] == 1
+    sheet.write_text('## Race 1\n1st: #1 A\n2nd: #2 B\n3rd: #3 C\n4th: #4 D\n5th: #6 F\n')
+    import au_exotic_settlement
+    au_exotic_settlement.settle_meeting(folder)
+    before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in folder.iterdir()}
+    assert audit()['status'] == 'ok'
+    assert before == {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in folder.iterdir()}
+    saved.write_text('{}')
+    assert audit()['runtime']['stale'] == 1 and saved.read_text() == '{}'
+    sheet.write_text(sheet.read_text() + '## Race 1\n1st: #2 B\n')
+    assert audit()['status'] == 'error'
+    sheet.write_text('## Race 1\n1st: #1 A\n2nd: #2 B\n3rd: #3 C\n4th: #1 A\n')
+    assert audit()['status'] == 'error'
+
+
+def test_au_result_audit_distinguishes_closed_day_from_missing_feed(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 20, 7, 45, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    for known, status in [(False, 'warn'), (True, 'dormant')]:
+        monkeypatch.setattr(D, 'au_expected', lambda *a: {'known': known, 'meetings': []})
+        assert D.au_result_check(now, root=tmp_path)['status'] == status

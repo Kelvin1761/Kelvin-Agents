@@ -74,12 +74,24 @@ def test_normal_shadow_attaches_race_entry_without_touching_rankings(tmp_path):
     assert "au_exotic_shadow" not in race3
 
 
-def test_generate_static_attaches_au_exotic_in_meeting_context(tmp_path):
-    doc = {"races": {"1": {"status": "ok", "source": "stage2", "runners": [], "Q": []}}}
+def test_generate_static_attaches_au_exotic_in_meeting_context(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from services import ticket_display
+    start = datetime(2026, 12, 17, 4, tzinfo=timezone.utc)
+    seal = datetime(2026, 12, 17, 3, tzinfo=timezone.utc)
+    runners = [{"no": n, "name": f"Horse {n}"} for n in range(1, 5)]
+    doc = {"races": {"1": {"status": "ok", "source": "stage2", "runners": runners,
+                              "race_start": start.isoformat(), "sealed_at": seal.isoformat(), "Q": []}}}
     (tmp_path / AU_EXOTIC_SHADOW_FILE).write_text(json.dumps(doc), encoding="utf-8")
     meeting = SimpleNamespace(folder_paths={"Kelvin": str(tmp_path)})
     meeting_data = {"date": "2026-12-17", "venue": "Randwick", "region": "au"}
-    races_data = {"races_by_analyst": {"Kelvin": [{"race_number": 1}, {"race_number": 2}]}}
+    horses = [{"horse_number": r["no"], "horse_name": r["name"]} for r in runners]
+    races_data = {"races_by_analyst": {"Kelvin": [{"race_number": 1, "horses": horses}, {"race_number": 2}]}}
+    monkeypatch.setattr(generate_static, '_read_race_start_times', lambda _: ({'1': start.timestamp()}, set()))
+    monkeypatch.setattr(ticket_display, '_mp', lambda: SimpleNamespace(model_id=lambda _: 'model'))
+    monkeypatch.setattr(ticket_display, 'au_fit', lambda *_: {})
+    monkeypatch.setattr(ticket_display, '_au_dist', lambda *_: {
+        'Q': {(1, 2): .2}, 'QP': {(1, 2): .4}, 'Trifecta': {(1, 2, 3): .1}})
 
     generate_static._attach_meeting_context(meeting, meeting_data, races_data)
 
@@ -87,3 +99,15 @@ def test_generate_static_attaches_au_exotic_in_meeting_context(tmp_path):
     assert r1["au_exotic_shadow"]["status"] == "ok"
     assert r1["au_exotic_shadow"]["source"] == "stage2"
     assert "au_exotic_shadow" not in r2
+    assert r1['ticket_preview']['fixed_q_evidence']['status'] == 'unverified'
+
+
+def test_generate_static_clears_shadow_for_missing_horses(tmp_path):
+    doc = {"races": {"1": {"status": "ok", "runners": [], "Q": [{"price": 10}]}}}
+    (tmp_path / AU_EXOTIC_SHADOW_FILE).write_text(json.dumps(doc), encoding="utf-8")
+    meeting = SimpleNamespace(folder_paths={"Kelvin": str(tmp_path)})
+    race = {"race_number": 1}
+    generate_static._attach_meeting_context(meeting, {"date": "2026-12-17", "venue": "Randwick", "region": "au"},
+                                            {"races_by_analyst": {"Kelvin": [race]}})
+    assert 'au_exotic_shadow' not in race
+    assert 'ticket_preview' not in race

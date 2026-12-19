@@ -4435,8 +4435,35 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
     """
     from claw_sportsbet_form import BASE, SportsbetFormFetcher, cached_page_odds, cached_page_race_number
 
+    # Advisory only: never alter capture, status, retry or scoring if telemetry fails.
+    coverage = None
+    try:
+        from au_price_coverage import create
+        coverage = create()
+    except Exception:
+        pass
+
+    def diagnostic(method, *args):
+        if coverage is not None:
+            try:
+                getattr(coverage, method)(*args)
+            except Exception:
+                pass
+
+    def diagnostic_page(race, live, field):
+        if coverage is None:
+            return
+        try:
+            from odds_quality import starter_count
+            active_count = starter_count(folder, race)
+            coverage.page(race, live, field, active_count)
+        except Exception:
+            pass
+
     meta = (load_mapping().get(key) or {})
     if not meta.get("races"):
+        diagnostic('event', 'mapping_missing')
+        diagnostic('emit', runlog, label)
         return 0
     fetch = SportsbetFormFetcher(delay=0.0, verbose=False)
     path = folder / ODDS_HISTORY
@@ -4449,15 +4476,18 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
     for rid in meta["races"]:
         cache = fetch._cache_path(f"{BASE}/{meta['meetingId']}/{rid}/")
         if not cache.exists():
+            diagnostic('event', 'cache_missing')
             continue
         # ⚠️ 場次由頁面讀，唔好用 raceId 嘅位置（見 market_drift）。讀唔到場次就唔影 ——
         # 寧願少一個時間點，都唔好將一場嘅賠率寫落另一場。
         i = cached_page_race_number(cache)
         if not i:
+            diagnostic('event', 'race_number_missing')
             continue
         try:
             live = cached_page_odds(cache)
         except Exception:  # noqa: BLE001
+            diagnostic('event', 'parse_error')
             continue
         prices = {}
         for num, mk in live.items():
@@ -4467,18 +4497,28 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                 prices[str(num)] = [str(w), str(pl) if pl else "-"]
         if prices:
             from odds_quality import field_numbers, outside_field  # noqa: PLC0415
-            wrong = outside_field(prices, field_numbers(folder, i))
+            field = field_numbers(folder, i)
+            diagnostic_page(i, live, field)
+            wrong = outside_field(prices, field)
             if wrong:
                 # 唔寫：入錯場嘅價會直接去到落注單（2026-11-21 Cranbourne）。
                 runlog.warn(f"{folder.name} R{i}：早更賠率{wrong}，疑似入錯場，冇寫入")
                 continue
             hist.setdefault(str(i), {})[stamp_label] = prices
             added += 1
+        elif coverage is not None:
+            # Racecard lookup here is diagnostics-only; any failure is ignored.
+            try:
+                from odds_quality import field_numbers
+                diagnostic_page(i, live, field_numbers(folder, i))
+            except Exception:
+                pass
     if added:
         path.write_text(json.dumps(hist, ensure_ascii=False, indent=1),
                         encoding="utf-8")
         runlog.step("odds-snapshot", "ok", meeting=folder.name, races=added,
                     label=label)
+    diagnostic('emit', runlog, label)
     return added
 
 

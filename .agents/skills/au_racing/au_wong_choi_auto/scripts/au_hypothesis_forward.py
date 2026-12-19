@@ -54,6 +54,7 @@ for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_
         sys.path.insert(0, _p)
 
 import learning_sealed_extract  # noqa: E402
+import learning_snapshot_observer as observer  # noqa: E402
 from immutable_snapshot import bounded_regular_read  # noqa: E402
 
 import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、meeting_list、_atomic_write）
@@ -513,6 +514,9 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
                     "au", None, {"meeting": meeting_dir.name, "race": int(race_num)},
                     manifest_bytes=manifest_raw, sources=sources, extractor_id="au-v1")
                 witnessed = bool(ok and evidence.get("observed_at"))
+            except observer.WitnessOffline:
+                # A missing observer is different from one race with no usable evidence.
+                raise
             except (OSError, ValueError, KeyError, TypeError):
                 witnessed = False
         logic = load_logic_fields(Path(snapshot), int(race_num), arm.logic_fields, meeting_dir,
@@ -1357,7 +1361,17 @@ def run_arm(arm: Arm, command: str, out_path: Path, root: Path, *, production_ro
     try:
         weights = load_frozen(arm)
         meetings = strict_meeting_list(root, since) if arm.registered else H1.meeting_list(root, since)
-        races, sources = collect(arm, meetings, weights)
+        if command == "status" and not arm.registered and "venue_poor" in arm.logic_fields:
+            # Read-only counts for the legacy venue arm. Pin a verified witness
+            # view and check it again *before* publishing readiness. Do not
+            # batch decisions or registered-family evidence checks.
+            try:
+                with observer.observation_batch():
+                    races, sources = collect(arm, meetings, weights)
+            except observer.WitnessChanged as exc:
+                return block(exc, "witness_changed")
+        else:
+            races, sources = collect(arm, meetings, weights)
         st = status(arm, races, sources, weights)
     except (WitnessOffline, OSError, ValueError, KeyError, TypeError) as exc:
         if not arm.registered and not isinstance(exc, WitnessOffline):
