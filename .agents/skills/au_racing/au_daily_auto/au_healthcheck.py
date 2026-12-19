@@ -1023,7 +1023,7 @@ def _board_inputs(day, *, root=None):
     return live, expected, payload, issues
 
 
-def check(day: str) -> dict:
+def check(day: str, *, review_withdrawals=False) -> dict:
     if run_in_progress():
         return {"state": "in-progress",
                 "detail": "而家有排程 run 跑緊 —— 發佈係最後一步，仲未到"}
@@ -1052,7 +1052,18 @@ def check(day: str) -> dict:
                 "advisories": advisories}
         if issues:
             return {"state": "degraded", "issues": issues, **base}
-        if advisories:
+        if review_withdrawals:
+            try:
+                import au_withdrawal_audit as withdrawals
+                report = withdrawals.assess(day, payload)
+                if report:
+                    base["withdrawals"] = report
+                    note = withdrawals.message(report)
+                    if note:
+                        base["withdrawal_notice"] = note
+            except Exception:  # Separate advisory; never recover or publish on a scratchings lookup.
+                base["withdrawal_notice"] = "未能核對官方退出表，請留意最新出馬名單。"
+        if advisories or base.get("withdrawal_notice"):
             # 「best-effort 項目落後」唔係 degraded：發佈同資料都過關。照出通知
             # 講件事，但退出碼要係 0，唔可以令 ./健康.sh 見到個排程好似壞咗。
             return {"state": "ok-with-advisories", **base}
@@ -1073,7 +1084,7 @@ def check(day: str) -> dict:
 
 def main() -> int:
     day = sys.argv[1] if len(sys.argv) > 1 else date.today().isoformat()
-    res = check(day)
+    res = check(day, review_withdrawals=True)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     try:
         digest = weekly_field_health_digest()
@@ -1090,9 +1101,11 @@ def main() -> int:
             print("通知送唔出:", exc)
 
     def advisory_text() -> str:
-        return ("\nbest-effort 落後（唔影響預測同發佈）：\n- "
-                + "\n- ".join(res.get("advisories") or [])
-                if res.get("advisories") else "")
+        notice = res.get("withdrawal_notice")
+        extra = "\n⚠️ " + notice if notice else ""
+        if res.get("advisories"):
+            extra += "\n其他資料提示\n- " + "\n- ".join(res["advisories"])
+        return extra
 
     if res["state"] in ("ok", "ok-with-advisories"):
         # 今日場次上晒線唔代表上一個 run 冇死喺第二度（例如剪走失敗、合併空殼）。
@@ -1100,6 +1113,8 @@ def main() -> int:
         if fixed:
             print(fixed)
             notify(fixed + advisory_text())
+        elif res.get("withdrawal_notice"):
+            notify(f"⚠️ AU 出馬名單待確認 {day}" + advisory_text())
         elif res.get("advisories"):
             notify(f"ℹ️ AU 體檢 {day}\n場次已上線、資料品質過關。"
                    + advisory_text())

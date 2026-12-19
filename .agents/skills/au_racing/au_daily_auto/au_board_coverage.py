@@ -78,8 +78,15 @@ def roster(payload, day):
     return schedule.au_race_start_times(payload)
 
 
-def _numbers_in_scores(folder, number):
-    from racing_data_health import _source_runner_numbers
+def _runner_name(value):
+    import au_daily_schedule as schedule
+    if not isinstance(value, str) or not schedule.normalise(value):
+        raise Incomplete('馬名缺失')
+    return schedule.normalise(value)
+
+
+def _names_in_scores(folder, number):
+    from racing_data_health import _source_runner_names, _source_runner_numbers
     starters, cards = _source_runner_numbers(folder, number, 'au')
     if len(cards) != 1 or not starters:
         raise Incomplete('未有唯一有效排位表')
@@ -88,7 +95,13 @@ def _numbers_in_scores(folder, number):
         scored = _one_per(list(csv.DictReader(f)), 'horse_number')
     if set(scored) != want or any(_number(r['race_number']) != number for r in scored.values()):
         raise Incomplete('評分表同排位表馬號唔一致')
-    return want
+    names = _source_runner_names(cards[0])
+    expected = {n: _runner_name(names.get(str(n))) for n in want}
+    if len(set(expected.values())) != len(expected):
+        raise Incomplete('排位表有重複馬名')
+    if any(_runner_name(r.get('horse_name')) != expected[n] for n, r in scored.items()):
+        raise Incomplete('評分表同排位表馬名唔一致')
+    return expected
 
 
 def _meeting_issues(venue, slot, folder, entry):
@@ -115,7 +128,8 @@ def _meeting_issues(venue, slot, folder, entry):
                     or _number(starts['races'][key]) != slot['races'][key]
                     or (n in available and _number(available[n]['start_time']) != slot['races'][key])):
                 issues.append(prefix + ' 賽事編號或時間與全日賽程不符')
-            expected = _numbers_in_scores(folder, n)
+            names = _names_in_scores(folder, n)
+            expected = set(names)
             analysis = folder / f'Race_{n}_Auto_Analysis.md'
             if not analysis.is_file() or not analysis.read_text(encoding='utf-8').strip():
                 issues.append(prefix + ' 欠本機分析')
@@ -124,9 +138,12 @@ def _meeting_issues(venue, slot, folder, entry):
             if n not in available:
                 issues.append(prefix + ' 公開頁欠整場分析')
                 continue
-            public = set(_one_per(available[n]['horses'], 'horse_number'))
+            by_no = _one_per(available[n]['horses'], 'horse_number')
+            public = set(by_no)
             if public != expected:
                 issues.append(f'{prefix} 公開頁馬號同排位表不符，欠 {len(expected-public)}、多 {len(public-expected)}')
+            elif any(_runner_name(h.get('horse_name')) != names[j] for j, h in by_no.items()):
+                issues.append(f'{prefix} 公開頁馬名同排位表不符')
         except Incomplete as exc:
             issues.append(f'{prefix} {exc}')
         except (OSError, ValueError, TypeError, KeyError, AttributeError, csv.Error):

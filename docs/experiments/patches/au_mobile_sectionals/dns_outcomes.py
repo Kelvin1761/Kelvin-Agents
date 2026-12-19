@@ -78,7 +78,7 @@ def dns_quality(tree):
     return ok,size,reasons,states
 
 
-def audit(metadata, source_root, *, expect_capture_sha256=None):
+def audit(metadata, source_root, *, expect_capture_sha256=None, prior_measure=None):
     records, quality, counts = [], {}, Counter()
     def callback(event, tree, captured):
         ok, size, reasons, states=dns_quality(tree)
@@ -96,6 +96,11 @@ def audit(metadata, source_root, *, expect_capture_sha256=None):
             if not ok or row['code'] in dns_codes:
                 row['stage']=None
                 row['outcome']=None
+        if ok and prior_measure is not None:
+            values = prior_measure(tree, event['distance'])
+            for row in observations:
+                if row['stage'] is not None and row['outcome'] is not None:
+                    row['prior_markers'] = values.get(row['code'])
         records.extend(observations)
     options={} if expect_capture_sha256 is None else {'expect_capture_sha256':expect_capture_sha256}
     baseline=prior.collect(metadata,source_root,event_callback=callback,**options)

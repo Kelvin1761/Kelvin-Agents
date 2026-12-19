@@ -34,14 +34,14 @@ def board(tmp_path, monkeypatch):
     venue = 'Mt Gambier'
     meta = dict(date=DAY, region='au', venue=venue)
     listing = [{'race_number': n, 'start_time': START+n*1200,
-                'horses': [{'horse_number': k} for k in (1, 3)]} for n in (1, 2)]
+                'horses': [{'horse_number': k, 'horse_name': v} for k, v in ((1, 'ONE'), (3, 'Three'))]} for n in (1, 2)]
     live = {'meetings': [meta], 'races': {DAY+'|'+venue: {'meeting': meta, 'races_by_analyst': {'Kelvin': listing}}}}
     folder = tmp_path / f'{DAY} {venue} Race 1-2'
     folder.mkdir()
     for n in (1, 2):
         (folder / f'A Race {n} Racecard.md').write_text(
-            '1. One\n2. Two status:Scratched\n3. Three\n')
-        (folder / f'Race_{n}_Auto_Scoring.csv').write_text(f'race_number,horse_number\n{n},1\n{n},3\n')
+            '1. One (檔位 5)\n2. Two status:Scratched\n3. Three\n')
+        (folder / f'Race_{n}_Auto_Scoring.csv').write_text(f'race_number,horse_number,horse_name\n{n},1,One\n{n},3,Three\n')
         (folder / f'Race_{n}_Auto_Analysis.md').write_text('synthetic')
     starts = schedule.au_race_start_times(full)['Mount Gambier']
     (folder / schedule.RACE_START_TIMES_FILE).write_text(json.dumps(
@@ -80,7 +80,8 @@ def test_consistent_card_reads_once_and_normalises_existing_venue_aliases(board)
 @pytest.mark.parametrize('kind', ['race_missing', 'wrong_race', 'duplicate_race', 'runner_missing',
                                   'runner_swapped', 'duplicate_runner', 'invalid_runner', 'wrong_time',
                                   'event_reassigned', 'one_price_no_horses', 'foreign_key',
-                                  'local_wrong_number', 'local_missing', 'two_live_entries'])
+                                  'local_wrong_number', 'local_missing', 'two_live_entries',
+                                  'replaced', 'no_name', 'wrong_csv', 'duplicate_name', 'wrong_card'])
 def test_missing_rows_or_substitutions_do_not_pass(board, kind):
     full, venue, board_data, rows, folder, _ = board
     if kind == 'race_missing': rows.pop()
@@ -94,6 +95,13 @@ def test_missing_rows_or_substitutions_do_not_pass(board, kind):
     elif kind == 'event_reassigned': venue['events'][1]['id'] += 80
     elif kind == 'one_price_no_horses': rows[1]['horses'] = []
     elif kind == 'foreign_key': board_data['races']['wrong'] = board_data['races'].pop(DAY+'|Mt Gambier')
+    elif kind == 'replaced': rows[0]['horses'][0]['horse_name'] = 'Different'
+    elif kind == 'no_name': rows[0]['horses'][0]['horse_name'] = None
+    elif kind == 'wrong_csv':
+        (folder / 'Race_1_Auto_Scoring.csv').write_text('race_number,horse_number,horse_name\n1,1,Two\n1,3,Three\n')
+    elif kind in ('duplicate_name', 'wrong_card'):
+        name = 'THREE' if kind == 'duplicate_name' else 'Two'
+        (folder / 'A Race 1 Racecard.md').write_text(f'1. {name}\n3. Three\n')
     elif kind == 'local_wrong_number':
         (folder / 'Race_1_Auto_Scoring.csv').write_text('race_number,horse_number\n1,1\n1,2\n')
     elif kind == 'local_missing': (folder / 'Race_1_Auto_Scoring.csv').unlink()

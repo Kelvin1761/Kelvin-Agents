@@ -758,21 +758,40 @@ def domain_activity(now: float) -> dict:
     return out
 
 
+def _valid_epoch(value) -> bool:
+    # bool is a subclass of int. Avoid coercing arbitrary-size integers to float.
+    return type(value) in (int, float) and 0 <= value < 253402300800  # start of year 10000
+
+
 def check_sources(sources: list[Source], now: float | None = None, activity: dict | None = None) -> list[dict]:
-    now = now or time.time()
+    now = time.time() if now is None else now
     activity = activity if activity is not None else domain_activity(now)
     rows = []
     for s in sources:
         err = None
         ts = None
+        failed = False
+        clock_error = None
         try:
             ts = s.reader()
+            if ts is not None:
+                if not _valid_epoch(ts):
+                    clock_error = "來源時間格式無效"
+                elif ts > now:
+                    clock_error = "來源時間遲過檢查時間，請核對時區同系統時鐘"
+                if clock_error:
+                    ts = None
         except Exception as exc:  # noqa: BLE001 —— 一個來源讀唔到唔阻其他；但係唔會當休季（SQLite 撞鎖、路徑讀唔到都係問題）
+            failed = True
             err = f"{type(exc).__name__}: {exc}"
         age = None if ts is None else (now - ts) / H
         try:
             since = s.since() if s.since else None
+            if since is not None and not _valid_epoch(since):
+                since = None
+                clock_error = "檢查時限格式無效"
         except Exception as exc:  # noqa: BLE001
+            failed = True
             since, err = None, err or f"{type(exc).__name__}: {exc}"
         if s.since:
             fresh = ts is not None and (since is None or ts >= since)
@@ -781,12 +800,16 @@ def check_sources(sources: list[Source], now: float | None = None, activity: dic
         try:
             act, why = s.active() if s.active else activity.get(s.domain, (None, "未知 domain"))
         except Exception as exc:  # noqa: BLE001
+            failed = True
             act, why, err = None, "", err or f"{type(exc).__name__}: {exc}"
         try:
             warning = s.warning() if s.warning else None
         except Exception as exc:  # noqa: BLE001
+            failed = True
             warning = f"{type(exc).__name__}: {exc}"
-        if warning:
+        if clock_error:
+            status, err, fresh = "error", clock_error, False
+        elif warning:
             status, err = "warn", warning
         elif err:
             status = "error"
@@ -805,7 +828,7 @@ def check_sources(sources: list[Source], now: float | None = None, activity: dic
             err = why or "未能確認 domain 今日應否活躍"
         rows.append({"domain": s.domain, "source": s.name, "model_input": s.model_input, "max_age_h": s.max_age_h,
                      "age_h": None if age is None else round(age, 1), "fresh": fresh, "active": act, "active_reason": why,
-                     "error": err, "status": status, "note": s.note})
+                     "error": err, "status": status, "note": s.note, "read_failure": failed})
     return rows
 
 
@@ -885,7 +908,7 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
     try:
         import job_freshness as J
     except Exception as exc:  # noqa: BLE001
-        return [{"label": "（job_freshness 讀唔到）", "level": "bad", "message": str(exc)}]
+        return [{"label": "（job_freshness 讀唔到）", "level": "bad", "message": str(exc), "read_failure": True}]
     out = []
     plist_dir = HOME / "Library" / "LaunchAgents"
     for label in J.REGISTRY:
@@ -902,14 +925,16 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
             if levels is not None:
                 levels[label] = "removed"              # 刻意暫停／未安裝（例如 research-review 11-25 暫停）
             continue
+        failed = False
         try:
             level, msg = J.classify(label, None if label in J.STEP_LABELS else launchd_last_exit(label))
         except Exception as exc:  # noqa: BLE001
+            failed = True
             level, msg = "warn", f"{type(exc).__name__}: {exc}"
         if levels is not None:
             levels[label] = level
         if level in ("bad", "warn"):
-            out.append({"label": label, "level": level, "message": msg})
+            out.append({"label": label, "level": level, "message": msg, "read_failure": failed})
     return out
 
 
@@ -1277,7 +1302,7 @@ def build(day: str | None = None, now: float | None = None) -> dict:
         src.extend(tennis_output_checks(day, now=now))
     except Exception as exc:  # noqa: BLE001
         src.append({"domain": "tennis", "source": "網球有效行及結算率檢查", "status": "error",
-                    "error": f"{type(exc).__name__}: {exc}", "model_input": False,
+                    "error": f"{type(exc).__name__}: {exc}", "model_input": False, "read_failure": True,
                     "max_age_h": None, "age_h": None, "fresh": False, "active": None,
                     "active_reason": "", "note": ""})
     try:
@@ -1480,6 +1505,38 @@ def _atomic_report(path: Path, payload: str) -> None:
             os.unlink(name)
 
 
+def _telegram_detail(raw: object) -> str:
+    """Full diagnostics stay on disk. Keep counts, dates and normal operational notices."""
+    text = str(raw or "")
+    if not text:
+        return text
+    # A provider or subprocess can include its input, a local file or a URL in an exception.
+    # Discard that whole detail, rather than attempting to edit individual secrets.
+    if re.search(r"[\r\n\x00]|://|(?:^|[\s('\"=])/[^/\s]|~/|\\|"
+                 r"(?:Error|Exception|Warning|Interrupt|Timeout)\s*[:：]|"
+                 r"\b(?:authorization|bearer|password|passwd|cookie|token|secret|api[_-]?key)\b"
+                 r"|[a-z0-9_-]{30,}|\d{8,}:[A-Za-z0-9_-]{12,}", text, re.I):
+        return "未能完成核對，詳情見本機每日報告"
+    return text
+
+
+def _telegram_changes(changed: dict) -> dict:
+    """Never send an exception body; callers may still inspect the unmodified local report."""
+    def row(r):
+        title = "未能完成核對，詳情見本機每日報告"
+        error = title if r.get("read_failure") else _telegram_detail(r.get("error"))
+        return dict(r, error=error, note=_telegram_detail(r.get("note")),
+                    domain=_telegram_detail(r.get("domain")), source=_telegram_detail(r.get("source")))
+
+    jobs = [dict(j, label=_telegram_detail(j.get("label")),
+                 message=("未能讀取排程，詳情見本機每日報告" if j.get("read_failure")
+                          else _telegram_detail(j.get("message")))) for j in changed["stale_jobs"]]
+    summary = dict(changed["summary"], dormant_domains=[
+        _telegram_detail(d) for d in changed["summary"].get("dormant_domains", [])])
+    return dict(changed, summary=summary, sources=[row(r) for r in changed["sources"]],
+                runtime_checks=[row(r) for r in changed.get("runtime_checks", [])], stale_jobs=jobs)
+
+
 def write_and_notify(rep: dict, telegram: bool, *, refresh: bool = False) -> dict:
     out_dir = control_root() / "data_health"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1548,9 +1605,10 @@ def write_and_notify(rep: dict, telegram: bool, *, refresh: bool = False) -> dic
                 # Raw inspector exceptions belong in the local report only.
                 changed["summary"] = dict(rep["summary"], check_errors=[
                     k.partition(":")[2] + "未能完成，詳情見本機每日報告" for k in new if k.startswith("check:")])
-                msg = render(changed)
+                msg = render(_telegram_changes(changed))
                 if healed:
-                    msg += "\n✅ 已恢復：" + "、".join(k.split(":", 2)[-1] for k in healed)
+                    names = [k.split(":", 1 if k.startswith("job:") else 2)[-1] for k in healed]
+                    msg += "\n✅ 已恢復：" + "、".join(map(_telegram_detail, names))
                 res = T.send_message(msg, audience="primary")
                 if _delivered(res):                                   # disabled／dry_run／失敗 → 唔更新 state，下次再試
                     sent = 1

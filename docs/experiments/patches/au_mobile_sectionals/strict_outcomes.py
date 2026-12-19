@@ -81,6 +81,9 @@ def strict_pairs(records, quality, secret, counters):
                 counters['excluded_target_event_quality'] += 1
                 continue
             row = rows[0]
+            if 'prior_markers' in old:
+                # EXP-117 is a research-only annotation. Never use the target markers.
+                row['prior_markers'] = old['prior_markers']
             # The key is never stored. A random per-run key prevents stable linkage.
             message = json.dumps(target['event'], separators=(',', ':')).encode()
             row['event_cluster_id'] = hmac.new(secret, message, hashlib.sha256).hexdigest()[:32]

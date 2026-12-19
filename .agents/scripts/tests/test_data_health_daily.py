@@ -1169,3 +1169,64 @@ def test_missing_configured_backup_job_is_not_an_intentional_pause(tmp_path, mon
     (tmp_path / "paused-launchd").mkdir()
     (tmp_path / "paused-launchd" / f"com.antigravity.{name}.plist").touch()
     assert not D.schedule_freshness(levels) and levels[name] == "removed"
+
+
+@pytest.mark.parametrize("value", [NOW + 1, NOW + 86400, float('nan'), float('inf'), 'tomorrow', True, 10**500])
+@pytest.mark.parametrize("by_schedule", [True, False])
+def test_clock_failure_does_not_clear_or_stop_other_checks(value, by_schedule):
+    broken = D.Source("x", "clock", None if by_schedule else 30, lambda: value,
+                      since=(lambda: NOW-H) if by_schedule else None)
+    a, b = D.check_sources([broken, src('next', 1, 30)], NOW, ACT)
+    assert a['status'] == 'error' and not a['fresh'] and a['age_h'] is None
+    assert b['status'] == 'ok'
+    assert D._alarm_state(_rep([("clock", a['status'])]))["src:tennis:clock"] == "bad"
+
+
+def test_timestamp_exactly_now_is_valid_and_warning_cannot_hide_a_future_value():
+    regular, other = D.check_sources([
+        src('match', 0, 30), src('conflict', -5, 30, warning=lambda: 'otherwise warn')], NOW, ACT)
+    assert regular['status'] == 'ok'
+    assert other['status'] == 'error' and '時鐘' in other['error']
+
+
+def test_exception_body_in_local_report_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+
+    def broken():
+        raise RuntimeError("individual-confidential-reason")
+
+    r = _rep([], jobs=['auditjob'], levels={'auditjob': 'bad'})
+    r['sources'] = D.check_sources([D.Source("x", "read-A", 5, broken),
+                                    D.Source("x", "read-B", 5, lambda: NOW, warning=broken)], NOW, ACT)
+    r['stale_jobs'][0].update(level="bad", read_failure=True, message="individual-confidential-reason")
+    D.write_and_notify(r, telegram=True)
+    assert len(sent) == 1 and "read-A" in sent[0][0] and 'auditjob' in sent[0][0]
+    assert 'individual-confidential-reason' not in sent[0][0]
+    assert "individual-confidential-reason" in (tmp_path/'data_health'/'latest.json').read_text()
+
+
+@pytest.mark.parametrize('sample', ['https://example.invalid/?data=private', "token=private",
+                                   "job\n/private/var/private", "Error: private", '/Users/private/log',
+                                   'API_KEY=private', '/private', 'failed path=/private'])
+def test_telegram_changes_keep_operational_information_and_drop_sensitive_fields(sample):
+    report = _rep([('first', 'warn')], jobs=['job'])
+    report['sources'][0].update(note=sample, error='今日候選 3 場')
+    report['stale_jobs'][0]['message'] = sample
+    report['runtime_checks'] = [{'domain': 'x', 'status': 'warn', 'source': 'r', 'error': sample}]
+    safe = D.render(D._telegram_changes(report))
+    assert 'private' not in safe and '今日候選 3 場' in safe and '本機每日報告' in safe
+    assert sample == report['stale_jobs'][0]['message']
+
+
+def test_dynamic_names_and_recovery_notice_do_not_repeat_sensitive_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    label = 'https://example.invalid/private'
+    for state, level in (('dead', 'bad'), ('ok', 'ok')):
+        report = _rep([('/private', state)], jobs=[label] if level == 'bad' else [], levels={label: level})
+        report['summary']['dormant_domains'] = ['path=/private']
+        D.write_and_notify(report, telegram=True)
+    assert len(sent) == 2 and '已恢復' in sent[-1][0]
+    assert all('private' not in text and '本機每日報告' in text for text, *_ in sent)
+    assert D._telegram_detail('12/20 共 3/10，平均 0.4 秒') == '12/20 共 3/10，平均 0.4 秒'

@@ -1,0 +1,169 @@
+"""Official withdrawal checks are independently observable and never trigger recovery."""
+from datetime import datetime, timedelta
+from pathlib import Path
+import sys
+import json
+from urllib.parse import quote
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import au_healthcheck as health
+import au_withdrawal_audit as audit
+
+NOW = datetime(2026, 12, 20, 9, 15, tzinfo=audit.SYDNEY)
+DAY = NOW.date().isoformat()
+KEY = '2026Dec20,SA,Mount Gambier'
+
+
+def source(key=KEY):
+    return (f'<a href="/FreeFields/RaceProgram.aspx?Key={quote(key)}">Programme</a>'
+            '<h3>Scratchings</h3><table><tr><td>Race 5:</td><td>5 ALPHA TEST (19/12 1300)</td></tr>'
+            '<tr><td></td><td>7 GONE (19/12 1300)</td></tr></table>'
+            '<h3>Late Scratchings</h3><table><tr><td>There are no late scratchings</td></tr></table>')
+
+
+@pytest.fixture
+def state(tmp_path):
+    path = tmp_path / f'{DAY} Mt Gambier Race 1-8'
+    path.mkdir()
+    marker = path / '.ra_meeting.json'
+    marker.write_text(json.dumps({'venue': 'Mount Gambier', 'key': KEY}))
+    row = dict(race_number=5, start_time=int(NOW.timestamp())+3000, horses=[
+        dict(horse_number=5, horse_name='Alpha Test'), dict(horse_number=8, horse_name='Beta')])
+    meeting = dict(date=DAY, region='au', venue='Mt Gambier')
+    grid = dict(meeting=meeting, races_by_analyst={'Kelvin': [row]})
+    payload = {'races': {DAY+'|Mt Gambier': grid}}
+    calls = []
+
+    def get(k):
+        calls.append(k)
+        return source(k)
+
+    collect = audit.assess
+
+    def inspect(**overrides):
+        opts = dict(day=DAY, root=tmp_path, fetch=get, payload=payload, now=NOW)
+        return collect(**{**opts, **overrides})
+    return inspect, calls, row, marker, payload
+
+
+def test_alert_only_for_still_listed_then_clear(state):
+    scan, calls, row, _, _ = state
+    report = scan()
+    assert calls == [KEY]
+    assert report == {'checked_meetings': 1, 'uncertain_meetings': 0, 'stale_runners': 1,
+                      'affected_races': 1, 'races': ['Mt Gambier R5']}
+    assert '1 匹' in audit.message(report)
+    row['horses'].pop(0)
+    assert audit.message(scan()) == ''
+    assert calls == [KEY, KEY]
+
+
+def test_no_night_past_or_started_fetch(state):
+    scan, calls, row, _, _ = state
+    assert scan(now=NOW.replace(hour=2)) is None
+    assert scan(now=NOW+timedelta(days=1)) is None
+    assert scan(now=NOW+timedelta(seconds=3000))['checked_meetings'] == 0
+    assert not calls
+
+
+@pytest.mark.parametrize('kind', ['duplicate', 'wrong_name', 'wrong_day', 'missing_file',
+                                    'wrong_venue', 'wrong_link', 'broken', 'timeout'])
+def test_no_silent_clearance_or_false_scratch_on_uncertainty(state, kind):
+    scan, calls, row, marker, _ = state
+    opts = {}
+    if kind == 'duplicate':
+        row['horses'].append(row['horses'][0])
+    if kind == 'wrong_name':
+        row['horses'][0]['horse_name'] = 'Other'
+    if kind == 'wrong_day':
+        marker.write_text(marker.read_text().replace('Dec20', 'Dec18'))
+    if kind == 'missing_file':
+        marker.unlink()
+    if kind == 'wrong_venue':
+        marker.write_text(marker.read_text().replace('Mount Gambier', 'Bunbury'))
+    if kind == 'wrong_link':
+        opts['fetch'] = lambda k: source(k+'other')
+    if kind == 'broken':
+        opts['fetch'] = lambda k: '<body>empty'
+    if kind == 'timeout':
+        def timeout(k):
+            raise TimeoutError('sensitive')
+        opts['fetch'] = timeout
+    report = scan(**opts)
+    assert report['uncertain_meetings'] == 1 and report['stale_runners'] == 0
+    assert '未能' in audit.message(report) and 'sensitive' not in str(report)
+    if kind in ('wrong_day', 'wrong_venue', 'missing_file'):
+        assert not calls
+
+
+def test_skip_check_on_existing_problem_and_convey_notice(monkeypatch, state):
+    scan, _, _, _, payload = state
+    monkeypatch.setattr(health, 'run_in_progress', lambda: False)
+    monkeypatch.setattr(health, 'local_scored', lambda day: {})
+    monkeypatch.setattr(health, 'corpus_column_advisories', lambda: [])
+    monkeypatch.setattr(health, '_board_inputs', lambda d: ({'Mt Gambier'}, {'Mt Gambier'}, payload, []))
+    monkeypatch.setattr(health, 'quality_issues', lambda *a, **k: ([], []))
+    calls = []
+    def read(day, board):
+        assert day == DAY and board is payload
+        calls.append(day)
+        return scan()
+    monkeypatch.setattr(audit, 'assess', read)
+    assert health.check(DAY)['state'] == 'ok'
+    assert not calls
+    res = health.check(DAY, review_withdrawals=True)
+    assert calls == [DAY]
+    assert res['state'] == 'ok-with-advisories' and '1 匹' in res['withdrawal_notice']
+    assert not res.get('publishable')
+    monkeypatch.setattr(health, 'quality_issues', lambda *a, **k: (['older issue'], []))
+    assert health.check(DAY, review_withdrawals=True)['state'] == 'degraded'
+    assert calls == [DAY]
+
+
+def test_main_does_not_announce_clean_quality_for_withdrawals(monkeypatch):
+    import au_notify
+    sent = []
+    monkeypatch.setattr(sys, 'argv', ['healthcheck', DAY])
+    monkeypatch.setattr(health, 'check', lambda day, review_withdrawals: {
+        "state": "ok-with-advisories", "withdrawal_notice": "仍有退出馬", "advisories": ["另有提示"]})
+    monkeypatch.setattr(health, 'weekly_field_health_digest', lambda: None)
+    monkeypatch.setattr(health, 'autofix_last_failure', lambda: None)
+    monkeypatch.setattr(au_notify, 'push', lambda message: sent.append(message))
+    assert health.main() == 0
+    assert len(sent) == 1 and '仍有退出馬' in sent[0] and '另有提示' in sent[0]
+    assert '品質過關' not in sent[0]
+
+
+def test_empty_future_card_is_not_clear(state):
+    scan, calls, _, _, payload = state
+    next(iter(payload['races'].values()))['races_by_analyst']['Kelvin'] = []
+    report = scan()
+    assert report['uncertain_meetings'] == 1 and report['checked_meetings'] == 0
+    assert not calls
+
+
+def test_live_timeout_is_per_request_and_budget_is_shared(monkeypatch, state):
+    scan, _, _, _, _ = state
+    clock = [1000]
+    calls = []
+
+    def elapsed(seconds):
+        clock[0] += seconds
+
+    def blocked(args, *, input, timeout, **kwargs):
+        assert input.decode() == KEY and args[-1] == '--one'
+        calls.append(timeout)
+        elapsed(timeout)
+        raise audit.subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(audit.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(audit.time, 'sleep', elapsed)
+    monkeypatch.setattr(audit.subprocess, 'run', blocked)
+    fetch = audit._read_live()
+    for _ in range(10):
+        report = scan(fetch=fetch)
+        assert report['uncertain_meetings'] == 1 and report['checked_meetings'] == 0
+    assert 1 < len(calls) < 10 and max(calls) <= 13
+    assert clock[0] <= 1120
