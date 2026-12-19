@@ -475,3 +475,53 @@ def test_race_start_during_snapshot_copy_rejects_evidence(tmp_path, monkeypatch)
     record.assert_not_called()
     assert not list((folder / '_prediction_snapshots').glob('*/manifest.json'))
     assert any('封印完成時' in str(item) for item in log.data.get('warnings', []))
+
+
+@pytest.mark.parametrize('case', ['ok', 'started', 'unknown', 'abandoned', 'mismatch',
+                                  'wrong_field', 'priced', 'merged', 'pending', 'local_started'])
+def test_price_gap_only_on_unchanged_future_card(snapshot_fixture, tmp_path, case):
+    log, work = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    log.data['display_odds'] = {str(folder): [1]}
+    key = '2026-10-24|Alpha'
+    runner = {'horse_name': 'Alpha', 'horse_number': 1}
+    horses = [dict(runner, rank=1)]
+    if case == 'priced':
+        horses[0].update(market_win_odds=9, market_place_odds=3)
+    row = dict(race_number=1, horses=horses, start_time=4102444800,
+               top_picks=[runner], abandoned=case == 'abandoned')
+    if case in ('started', 'unknown'):
+        row['start_time'] = 1 if case == 'started' else None
+    payload = {'races': {key: {'meeting': dict(region='au', date='2026-10-24', venue='Alpha'),
+                               'races_by_analyst': {'Kelvin': [row]}}},
+               'consensus': {key+'|1': {'consensus': {'consensus_horses': [runner]},
+                                        'betting_suggestions': [runner]}}}
+    base = work / 'base.json'
+    base.write_text(json.dumps(payload))
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({
+        'races': {'1': 1 if case == 'local_started' else 4102444800}}))
+    (folder / 'Race_1_Logic.json').write_text(json.dumps({'horses': {
+        '1': {'horse_name': 'Beta' if case == 'mismatch' else 'Alpha'}}}))
+    prices = {'1': [4, 2]}
+    if case == 'wrong_field':
+        prices.update({'8': [9, 3], '9': [11, 4]})
+    if case == 'pending':
+        (folder / S.ANALYSIS_PENDING).touch()
+    (folder / S.ODDS_HISTORY).write_text(json.dumps({
+        '1': {'2025-01-01T08:00:00|morning-refresh': prices}}))
+    initial = [folder] if case == 'merged' else []
+    dest, gated = S._fill_published_odds(log, base, initial)
+    assert json.loads(base.read_text()) == payload
+    if case != 'ok':
+        assert (dest, gated) == (base, initial)
+        return
+    assert gated == [folder]
+    output = json.loads(dest.read_text())
+    race = output['races'][key]['races_by_analyst']['Kelvin'][0]
+    assert race['top_picks'] == [runner] and race['horses'][0]['rank'] == 1
+    assert race['horses'][0]['market_odds_captured_at'].startswith('2025-01-01')
+    group = output['consensus'][key+'|1']
+    for item in (race['horses'][0], group['consensus']['consensus_horses'][0],
+                 group['betting_suggestions'][0]):
+        assert (item['market_win_odds'], item['market_place_odds']) == (4, 2)
+    assert S.snapshot_signature(output) != S.snapshot_signature(payload)

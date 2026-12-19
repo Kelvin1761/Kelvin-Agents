@@ -4710,6 +4710,9 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
 
     lpos_races = lpos_races_needing_rescore(folder)
     if not changes and not going_moved and not lpos_races:
+        if odds_races:
+            # Display only. Never trigger another prediction seal or betting notification.
+            runlog.data.setdefault("display_odds", {})[str(folder)] = sorted(set(stored).intersection(live))
         confirmed = confirm_unchanged_going(folder, going) if going else []
         runlog.meeting(folder.name, "unchanged", races=len(stored),
                        going_confirmed=going or None, audited=confirmed)
@@ -5473,6 +5476,79 @@ def verify_live(runlog: RunLog, expect_present: list[str],
 
 
 @serialized_publication
+def _fill_published_odds(runlog, snapshot, merged):
+    """Fill gaps on existing cards without reloading scores or creating decisions."""
+    candidates = runlog.data.get("display_odds") or {}
+    if not isinstance(candidates, dict) or not candidates:
+        return snapshot, merged
+    from types import SimpleNamespace
+    from Horse_Racing_Dashboard.backend.services.au_market_odds import enrich_au_market_odds
+    from odds_quality import NO_PLACE_MAX_RUNNERS
+
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
+    touched = []
+    for raw, numbers in candidates.items():
+        folder = Path(raw)
+        if folder in merged or not folder.is_dir() or (folder / ANALYSIS_PENDING).exists():
+            continue
+        key = archive_dashboard_key(folder.name)
+        card = data.get("races", {}).get(key, {})
+        meta = card.get("meeting", {})
+        if meta.get("region") != "au" or key != f"{meta.get('date')}|{meta.get('venue')}":
+            continue
+        meeting = SimpleNamespace(region=SimpleNamespace(value="au"), date=meta["date"],
+                                  folder_paths={"Kelvin": folder})
+        for row in card.get("races_by_analyst", {}).get("Kelvin", []):
+            n = row.get("race_number")
+            start = row.get("start_time")
+            if (n not in numbers or row.get("abandoned") or type(start) not in (float, int)
+                    or not math.isfinite(start) or start <= time.time() or not _race_is_future(folder, n)):
+                continue
+            horses = row.get("horses") or []
+            need_place = len(horses) > NO_PLACE_MAX_RUNNERS
+            def missing(h):
+                return not h.get("market_win_odds") or (need_place and not h.get("market_place_odds"))
+            if not any(map(missing, horses)):
+                continue
+            try:
+                logic = json.loads((folder / f"Race_{n}_Logic.json").read_text(encoding="utf-8"))
+                names = {str(i): normalise(h["horse_name"]) for i, h in logic["horses"].items()}
+                shown = {str(h["horse_number"]): normalise(h["horse_name"]) for h in horses}
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+            if len(shown) != len(horses) or not all(shown.values()) or names != shown:
+                continue
+            race = SimpleNamespace(race_number=n, horses=[
+                SimpleNamespace(horse_number=h["horse_number"]) for h in horses])
+            enrich_au_market_odds(meeting, {"Kelvin": [race]})
+            consensus = data.get("consensus", {}).get(f"{key}|{n}", {})
+            copies = (consensus.get("consensus", {}).get("consensus_horses") or []) + (
+                consensus.get("betting_suggestions") or [])
+            for h, quote in zip(horses, race.horses):
+                if not missing(h) or not getattr(quote, "market_win_odds", None):
+                    continue
+                if h.get("market_odds_captured_at"):
+                    old = _parse_start_timestamp(h["market_odds_captured_at"])
+                    fresh = _parse_start_timestamp(quote.market_odds_captured_at)
+                    if not old or not fresh or fresh <= old:
+                        continue
+                prices = dict(market_win_odds=quote.market_win_odds,
+                              market_place_odds=quote.market_place_odds)
+                h.update(prices, market_odds_captured_at=quote.market_odds_captured_at)
+                for copy in copies:
+                    if (copy.get("horse_number") == h["horse_number"]
+                            and copy.get("horse_name") == h.get("horse_name")):
+                        copy.update(prices)
+                if folder not in touched:
+                    touched.append(folder)
+    if not touched:
+        return snapshot, merged
+    dest = WORK_DIR / "odds-fill.json"
+    dest.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    runlog.step("dashboard-odds-fill", "ok", meetings=[f.name for f in touched])
+    return dest, [*merged, *touched]
+
+
 def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
                    archived_names: list[str], *, skip_deploy: bool = False,
                    recover_unpublished: bool = True,
@@ -5491,7 +5567,11 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
         recover_unpublished=recover_unpublished, isolate_failures=isolate_failures,
         retain_intermediates=retain_intermediates)
     # 欄位級合約仍然喺任何驗證／deploy 之前 —— 建好本機暫存 snapshot 唔會改 live。
+    # A price-only display change must pass the same contract but never advance model versions.
+    analysis_dirs = merged_meeting_dirs
+    snapshot, merged_meeting_dirs = _fill_published_odds(runlog, snapshot, analysis_dirs)
     contract_problems = check_data_contract(runlog, merged_meeting_dirs)
+    merged_meeting_dirs = analysis_dirs  # Only analysis merges can advance the shadow index.
     if contract_problems:
         runlog.error("dashboard", f"數據合約有 {len(contract_problems)} 個死欄位 —— 唔發佈")
         return False
