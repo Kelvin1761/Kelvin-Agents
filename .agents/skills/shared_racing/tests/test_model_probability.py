@@ -132,3 +132,20 @@ class ModelProbabilityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_optional_top2_singular_fit_does_not_break_existing_calibration(monkeypatch):
+    rows = fixture()
+    for r in rows:
+        r['model_ids'] = {'current'}
+    target = '2026-11-01'
+    control = MP.params_before(rows, target, 'hkjc')
+    assert control['status'] == 'ok'
+    def fail(*args):
+        raise np.linalg.LinAlgError('singular top2 design')
+    monkeypatch.setattr(MP, 'top2_params_before', fail)
+    built = MP.build('hkjc', rows, target, mid='current', epoch=None)
+    assert built['top2']['status'] == 'fit_failed'
+    assert all(built[key] == value for key, value in control.items())
+    monkeypatch.setattr(MP, 'top2_params_before', lambda *a: {'status': 'ok', 'a': float('nan')})
+    assert MP.build('hkjc', rows, target, mid='current', epoch=None)['top2']['status'] == 'fit_failed'

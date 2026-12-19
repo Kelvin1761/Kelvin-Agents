@@ -200,18 +200,24 @@ def _raw_evidence(day):
             except (OSError, ValueError, AttributeError):
                 errors.append(f'invalid availability: {path}')
     # Independent checks use raw source snapshots only, never ledger decisions.
-    versions = {}
+    versions, observed_versions = {}, {}
     if raw is not None and not errors:
-        from nba_results_brief import archived_results
+        from nba_results_brief import archived_results, observations
         try:
             for folder in folders:
-                versions.update(archived_results(folder))
+                folder_versions = archived_results(folder)
+                folder_observations = observations(folder)
+                versions.update(folder_versions)
+                for sha in folder_versions.keys() & folder_observations.keys():
+                    at = folder_observations[sha]
+                    if sha not in observed_versions or at < observed_versions[sha]:
+                        observed_versions[sha] = at
             versions.pop(hashlib.sha256(raw).hexdigest(), None)
         except (OSError, ValueError) as exc:
             versions = {}
             errors.append(f'invalid results archive: {type(exc).__name__}')
     return {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest() if raw else None,
-            'previous_results': versions,
+            'previous_results': versions, 'previous_observed_at': observed_versions,
             'observed_at': datetime.now(timezone.utc).isoformat(),
             'availability': availability}, errors
 

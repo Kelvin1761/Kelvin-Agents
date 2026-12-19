@@ -78,6 +78,8 @@ def test_valid_receipt_only_certifies_exact_pair_and_hides_private_book(sample):
     assert status(out) == 'verified'
     assert out['fixed_q_evidence']['numbers'] == [1, 2]
     assert out['fixed_q_evidence']['numbers'] != [1, 3]
+    priced = [r['numbers'] for r in out['pools']['Q']['rows'] if 'ev' in r]
+    assert priced == [[1, 2]]
     encoded = json.dumps({'payload': payload, 'preview': out})
     for private in ('fixed_q_evidence": {"source', 'outcomesExternalIds', 'market-1', 'outcome-1', 'winPrice'):
         assert private not in encoded
@@ -87,7 +89,10 @@ def test_valid_receipt_only_certifies_exact_pair_and_hides_private_book(sample):
 @pytest.mark.parametrize('delta', [-1, 61])
 def test_receipt_future_or_old_at_render_is_never_verified(sample, delta):
     attach(sample)
-    assert status(render(sample, now=sample['now'] + timedelta(seconds=delta))) != 'verified'
+    view = render(sample, now=sample['now'] + timedelta(seconds=delta))
+    assert status(view) != 'verified'
+    assert all('price' not in r and 'ev' not in r for r in view['pools']['Q']['rows'])
+    assert 'bonus' not in view
 
 
 @pytest.mark.parametrize('changed', ['date', 'venue', 'start', 'race'])

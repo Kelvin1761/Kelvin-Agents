@@ -62,7 +62,7 @@ def rank_days(cards):
     return by_day, selected
 
 
-def settle(race, raw, supplemental, counts):
+def payout_tables(race, raw, supplemental, counts):
     name = f"{race['date']}_{race['race']}.html.gz"
     path = raw / name
     if not path.is_file():
@@ -85,6 +85,13 @@ def settle(race, raw, supplemental, counts):
         except (ValueError, KeyError, TypeError):
             counts["unpriced_" + market] += 1
             continue
+        out[market] = table
+    return out
+
+
+def settle(race, raw, supplemental, counts):
+    out = {}
+    for market, table in payout_tables(race, raw, supplemental, counts).items():
         arms = historic.bets(market, race["picks"])
         out[market] = {
             key: math.fsum(table.get(x, 0) / 10 for x in tickets) / len(tickets) for key, tickets in arms.items()

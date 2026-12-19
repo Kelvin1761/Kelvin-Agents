@@ -330,6 +330,13 @@ def _valid_fit(fit, day):
 
 
 
+def _model_cutoff(epoch):
+    cut = datetime.fromisoformat(epoch.replace('Z', '+00:00'))
+    if cut.utcoffset() is None:
+        raise ValueError('AU model epoch requires a timezone')
+    return cut
+
+
 def _history_for_existing_fit(root, day, epoch):
     """Collect only possible current-model rows when lambdas need no refit.
 
@@ -339,7 +346,7 @@ def _history_for_existing_fit(root, day, epoch):
     """
     from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
 
-    cut = datetime.fromisoformat(epoch)
+    cut = _model_cutoff(epoch)
     core = model_probability._core()
     history = []
     for meeting in model_probability.meeting_list('au', root):
@@ -347,9 +354,10 @@ def _history_for_existing_fit(root, day, epoch):
             continue
         post = core.au_prerace_cutoff(meeting)
         if post is not None and post <= cut:
-            if core.find_existing_results_file('au', meeting):
-                for name in core.SNAPSHOT_DIRS:
-                    prediction_snapshot_dir(meeting, name)
+            # Probe the offload marker even if the results file is missing.
+            # Otherwise a disconnected archive can look like a harmless gap.
+            for name in core.SNAPSHOT_DIRS:
+                prediction_snapshot_dir(meeting, name)
             continue
         got, source = model_probability.collect_meeting('au', meeting, core)
         if source == 'offline':
@@ -362,6 +370,8 @@ def _daily_context(day, root, log_root):
     key = _cache_key(day, root)
     if key not in _DAILY:
         epoch = model_probability.au_model_epoch()
+        if epoch:
+            epoch = _model_cutoff(epoch).isoformat()
         if key in _HISTORY:
             history = _HISTORY[key][1]
         elif epoch and _stored_fit(_fit_path(day), key) is not None:

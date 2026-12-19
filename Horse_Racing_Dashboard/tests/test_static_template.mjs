@@ -107,6 +107,9 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       wcFoldContent: typeof wcFoldContent === 'function' ? wcFoldContent : null,
       wcReports: typeof wcReports === 'function' ? wcReports : null,
       wcCopyStudy: typeof wcCopyStudy === 'function' ? wcCopyStudy : null,
+      featuredRows: typeof featuredRows === 'function' ? featuredRows : null,
+      renderRunnerChances: typeof renderRunnerChances === 'function' ? renderRunnerChances : null,
+      getRacesDataForTest: getRacesData,
       renderFeatured: typeof renderFeatured === 'function' ? renderFeatured : null,
       showFeatured: typeof showFeatured === 'function' ? showFeatured : null,
       renderModelProbChip: typeof renderModelProbChip === "function" ? renderModelProbChip : null, renderRaceTakeaways: typeof renderRaceTakeaways === "function" ? renderRaceTakeaways : null, renderTicketPreview: typeof renderTicketPreview === "function" ? renderTicketPreview : null, refreshFixedReceipts: typeof refreshFixedReceipts === "function" ? refreshFixedReceipts : null, renderRatingManage: typeof renderRatingManage === 'function' ? renderRatingManage : null, renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
@@ -1140,7 +1143,9 @@ test("retrospective results stay in research history and separate costs from hit
   assert.match(body, /1,959 場.*−15\.31%/);
   assert.match(body, /352 個賽日.*36 日.*15 次.*−11\.53%.*−17\.19%.*187 日.*−6\.93%/);
   assert.match(body, /一膽四腳.*0\.80.*2\.50.*三重彩.*8\.05.*兩邊都蝕.*波動/);
-  assert.doesNotMatch(closed, /一膽四腳定首五全包|分差最大嗰場首選/);
+  assert.match(body, /平分三注.*1,939 場.*−18\.43%.*−32\.17%.*1,918 場.*−17\.41%.*三季都蝕/);
+  assert.match(body, /548 個馬次.*800 米、400 米.*16 種.*7 種.*誤差全部升咗/);
+  assert.doesNotMatch(closed, /一膽四腳定首五全包|分差最大嗰場首選|畫面上三組都買|548 個馬次/);
   assert.match(body, /3,425 場估 28\.00%.*26\.83%.*2,980 場估 27\.15%.*26\.31%/);
   assert.match(body, /派三位.*57\.09%.*56\.73%.*派兩位.*31 場/);
   assert.match(body, /8,172 個馬次.*1,199 個.*核對/);
@@ -4159,4 +4164,70 @@ test('daily research counts are triage only and hide on bad or stale inputs',()=
   assert.doesNotMatch(render(sample,48*3600000),/2,251 個構思/);
   assert.doesNotMatch(render(sample,0,'error'),/2,251 個構思/);
   assert.match(render(null),/99 條線索/);
+});
+
+function leaderMatchForTest() {
+  return {race_number:1,start_time:Date.parse('2099-01-01T03:00:00Z')/1000,
+    leader_gap:{leader:5,second:2,gap:4.5,category:'clear'},
+    horses:[{horse_number:5,horse_name:'大步',rank:1,
+             model_probability:{win:.25,places_paid:2,place:.45,field_n:6,fit_until:'2026-01-01',n_days:20,n_races:198}},
+            {horse_number:2,horse_name:'隨風',rank:'2',
+             model_probability:{win:.18,places_paid:2,place:.33,field_n:6,fit_until:'2026-01-01',n_days:20,n_races:198}}]};
+}
+
+test("Race takeaways and featured use the same identified and active pair", () => {
+  const r = leaderMatchForTest();
+  const day = "2099-01-01", m = {date:day,region:"au",venue:"Test"};
+  const a = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],
+    races:{[day+'|Test']:{meeting:m,races_by_analyst:{Kelvin:[r]}}},
+    leader_paper:{au:{cumulative:{settled:0,hits:0}}}});
+  a.setActiveRegionForTest("au");
+  const show = a.renderRaceTakeaways;
+  assert.match(show(r),/大步.*隨風/s);
+  assert.match(show(r),/領先 4\.5 分/);
+  assert.match(show(r),/獨贏打和價 <b>4\.00/);
+  assert.equal(show({}),"");
+  assert.equal(a.featuredRows([m],day).length,1);
+  const view = a.renderFeatured();
+  assert.match(view,/大步/);
+  assert.match(view,/0 注已結/);
+  assert.doesNotMatch(view,/undefined|NaN|3 顯示分|0 待結/);
+  for (const change of [
+    x=>x.horses[0].withdrawn=true, x=>x.horses[1].scratched=true, x=>x.horses[0].is_scratched=true,
+    x=>x.horses[1].rank=3, x=>x.horses[0].rank=true, x=>x.horses[0].horse_name='',
+    x=>x.horses.push({...x.horses[0]}), x=>x.horses.push({...x.horses[0],horse_number:7}),
+    x=>x.leader_gap.gap=-3, x=>x.leader_gap.second=5, x=>x.abandoned=true,
+  ]) {
+    const copy = leaderMatchForTest();
+    change(copy);
+    a.getRacesDataForTest(m).races_by_analyst.Kelvin[0]=copy;
+    assert.doesNotMatch(show(copy),/打和價|大步|隨風/);
+    assert.equal(a.featuredRows([m],day).length,0);
+  }
+});
+
+test("Runner chances distinguish legacy top three from place settlement", () => {
+  const {renderRunnerChances} = loadTemplateFunctions();
+  const r = leaderMatchForTest();
+  const table = renderRunnerChances(r.horses);
+  assert.match(table,/入前二/);
+  assert.match(table,/45\.0%/);
+  r.horses[0].withdrawn=true;
+  assert.doesNotMatch(renderRunnerChances(r.horses),/大步/);
+  r.horses[1].model_probability = {win:.18,top3:.5};
+  const old = renderRunnerChances(r.horses);
+  assert.match(old,/頭三/);
+  assert.match(old,/50\.0%/);
+  assert.doesNotMatch(old,/入位|undefined|NaN/);
+});
+
+test("Unverified start is distinct from post time and hides all unverified prices", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const r = fixedTicketForTest();
+  r.ticket_preview.start_at = '2026-12-19T01:05:00';
+  const html = renderTicketPreview(r,Date.parse('2026-12-19T01:00:05Z'));
+  assert.match(html,/開跑時間未核實/);
+  assert.doesNotMatch(html,/已開跑|已過開跑時間|當時固定價|已對照|平均轉現/);
+  r.horses = [{horse_number:2,withdrawn:true}];
+  assert.doesNotMatch(renderTicketPreview(r),/打和價|平均轉現/);
 });

@@ -255,7 +255,6 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                 seal = max(seal, model_time)
                 if not unchanged:
                     race.pop(key, None)
-            output = preview(dist, quotes=quotes, start=min(start, original), sealed=seal, fixed=fixed)
             if fixed:
                 meta = meta or {}
                 status = shadow.get('fixed_q_status') or {'status': 'unverified'}
@@ -277,9 +276,14 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                 if status.get('status') not in ('verified', 'stale', 'unverified'):
                     status = {'status': 'invalid'}
                     shadow['fixed_q_status'] = dict(status)
-                    # Drop the inconsistent Q prices before any bonus comparison.
-                    output = preview(dist, quotes={**quotes, "Q": []}, start=min(start, original),
-                                     sealed=seal, fixed=True)
+                # Use the same validated row for the Q price, EV and bonus.
+                # Other prices remain in the archive, not the preview.
+                allowed = []
+                if status.get("status") == "verified":
+                    from fixed_q_evidence import unique_row
+                    allowed = [unique_row(shadow, status["numbers"])]
+                output = preview(dist, quotes={**quotes, "Q": allowed},
+                                 start=min(start, original), sealed=seal, fixed=True)
                 # Never mix stale, unsupported or unbound quotes into an SNR
                 # comparison. The only independently paired quote here is Q.
                 output['fixed_q_evidence'] = {k: v for k, v in status.items()
@@ -290,8 +294,10 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                         output['bonus'] = {'pool': 'Q', 'compared': 1, 'numbers': list(status['numbers']),
                                            'at': status['captured_at'], 'price': status['price'], 'p': p,
                                            'conversion': p * (status['price'] - 1), 'market': status['market']}
-            if not fixed and not unchanged:
-                output["notice"] = "updated"
+            else:
+                output = preview(dist, quotes=quotes, start=min(start, original), sealed=seal, fixed=False)
+                if not unchanged:
+                    output["notice"] = "updated"
             return output
         except _ERRORS:
             race.pop(key, None)
@@ -304,6 +310,8 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
 def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
     """One input per meeting. Isolate malformed cards and clear cached projections."""
     region = str(meta.get("region", "")).lower()
+    if region == "australia":
+        region = "au"
     day = str(meta.get("date", ""))
     analysts = race_data.get("races_by_analyst") or {}
     folders = getattr(meeting, "folder_paths", None) or {}
@@ -358,6 +366,14 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
                     dist = _hk_dist(race, field, snap, day, start, params, fit)
                 else:
                     if fit is None:
+                        shadow = race.get("au_exotic_shadow") or {}
+                        if datetime.now(timezone.utc) >= start and shadow.get("status") == "ok":
+                            _, original, seal = _au_quotes(shadow, field)
+                            if original == start and seal < start:
+                                # The sealed archive remains readable. An old preview
+                                # has no independent proof of its field or prices.
+                                race["ticket_preview"] = {"unavailable": True, "notice": "archived"}
+                                continue
                         race.pop("au_exotic_shadow", None)
                         race["ticket_preview"] = {"unavailable": True, "notice": "awaiting_fit"}
                         continue

@@ -125,6 +125,7 @@ def add_version(ev, brief):
     raw = json.dumps(brief).encode()
     sha = hashlib.sha256(raw).hexdigest()
     ev['previous_results'][sha] = raw
+    ev.setdefault('previous_observed_at', {})[sha] = '2026-12-15T10:00:00Z'
     return sha
 
 
@@ -198,3 +199,61 @@ def test_inactive_archive_rejects_tampering_and_links(tmp_path):
     path.symlink_to(tmp_path / 'other')
     with pytest.raises(ValueError):
         archive.archived_results(tmp_path)
+
+
+def test_inactive_version_requires_timely_observation():
+    ev, old = inactive_briefs()
+    sha = add_version(ev, old)
+    ev['previous_observed_at'].pop(sha)
+    assert state(decision(), ev)['state'] == 'pending'
+    ev['previous_observed_at'][sha] = '2026-12-17T00:00:00Z'
+    assert state(decision(), ev)['state'] == 'pending'
+    ev['previous_observed_at'][sha] = '2026-12-15T10:00:00Z'
+    assert state(decision(), ev)['state'] == 'void'
+
+
+def test_writer_records_first_observation_without_dating_old_bytes(tmp_path):
+    import nba_results_brief as archive
+    path = tmp_path / 'Results_Brief_2026-12-14.json'
+    old = b'{"old": true}'
+    path.write_bytes(old)
+    archive.write_results_brief(path, {'new': True})
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    first = archive.observations(tmp_path)
+    assert sha in first
+    assert hashlib.sha256(old).hexdigest() not in first
+    archive.write_results_brief(path, {'new': True})
+    assert archive.observations(tmp_path) == first
+
+
+def test_future_conflict_cannot_veto_but_undated_conflict_does():
+    ev, old = inactive_briefs()
+    add_version(ev, old)
+    expected = settle(decision(), ev, NOW)
+    conflicting = json.loads(json.dumps(old))
+    conflicting['games'][0]['players'][0]['minutes'] = '12'
+    sha = add_version(ev, conflicting)
+    ev['previous_observed_at'][sha] = '2026-12-17T00:00:00Z'
+    assert settle(decision(), ev, NOW) == expected
+    del ev['previous_observed_at'][sha]
+    assert state(decision(), ev)['state'] == 'pending'
+    ev['previous_observed_at'][sha] = 'invalid'
+    assert state(decision(), ev)['state'] == 'pending'
+    ev['previous_observed_at'][sha] = '2026-12-15T10:00:00Z'
+    assert state(decision(), ev)['state'] == 'pending'
+
+
+def test_observations_reject_bad_or_linked_sidecars(tmp_path):
+    import pytest
+    import nba_results_brief as archive
+    path = tmp_path / 'results.json'
+    archive.write_results_brief(path, {'a': 1})
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    sidecar = tmp_path / '_results_brief_observations' / (sha + '.json')
+    sidecar.write_text(json.dumps({'sha256': '0' * 64, 'observed_at': '2026-12-15T10:00:00Z'}))
+    with pytest.raises(ValueError):
+        archive.observations(tmp_path)
+    sidecar.unlink()
+    sidecar.symlink_to(path)
+    with pytest.raises(ValueError):
+        archive.observations(tmp_path)

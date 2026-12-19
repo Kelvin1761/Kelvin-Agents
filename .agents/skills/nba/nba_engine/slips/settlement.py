@@ -26,7 +26,7 @@ def _time(value):
         return None
 
 
-def _archived_inactive(game, leg, evidence, day, expected_date):
+def _archived_inactive(game, leg, evidence, day, expected_date, as_of):
     """An ESPN refresh can lose confirmed inactive rows. Shadow reconciliation only.
 
     A missing name never proves DNP. Require the same final, a verified raw
@@ -49,10 +49,16 @@ def _archived_inactive(game, leg, evidence, day, expected_date):
     previous = evidence.get('previous_results', {})
     if not isinstance(previous, dict):
         return None
+    timestamps = evidence.get('previous_observed_at') or {}
+    if not isinstance(timestamps, dict):
+        return None
     found, team = [], None
     for sha, data in previous.items():
         if not isinstance(data, bytes) or hashlib.sha256(data).hexdigest() != sha:
             return None
+        observed = _time(timestamps.get(sha))
+        if observed and observed > as_of:
+            continue  # Later evidence cannot change an earlier decision.
         try:
             brief = json.loads(data)
         except (UnicodeError, ValueError):
@@ -95,7 +101,8 @@ def _archived_inactive(game, leg, evidence, day, expected_date):
                        for k in ('pts', 'reb', 'ast', 'fg3m', 'stl', 'blk', 'tov'))):
             return None
         team = player['team']
-        found.append(sha)
+        if observed:
+            found.append(sha)
     if found:
         return {'player': name, 'team': team, 'espn_event_id': event, 'results_sha256': sorted(found)}
     return None
@@ -149,7 +156,7 @@ def settle(decision, evidence, as_of):
                 players = [p for p in (game.get('players') or []) if isinstance(p, dict) and isinstance(p.get('name'), str)]
                 player = get_player_actual(players, leg['player']) if isinstance(leg['player'], str) else None
                 if player is None and isinstance(game.get('players'), list) and len(players) == len(game['players']):
-                    archived = _archived_inactive(game, leg, evidence, decision['day'], expected_date)
+                    archived = _archived_inactive(game, leg, evidence, decision['day'], expected_date, as_of)
                     if archived:
                         state = 'void'
                         inactive_sources.append(archived)

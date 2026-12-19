@@ -633,14 +633,14 @@ def _upgrade_open_projections(data, *, now=None):
     for key, (item, old) in jobs.items():
         day, venue, region = key
         meeting = local.get(key)
+        if meeting is None:
+            continue
         # A legacy exotic record has not been checked for replacements. Never
         # preserve its prices when the new verification cannot bind the field.
         for races in old.values():
             for race in races:
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)
-        if meeting is None:
-            continue
         fresh = copy.deepcopy(old)
         try:
             if region == "au":

@@ -156,8 +156,15 @@ def _calibrated(nums, raws, params, platform, race_date):
         pass
     if not all(0 <= p <= 1 for seq in (win, top3, place) for p in seq if p is not None):
         return {}
-    return {n: {"top3": round(float(t), 4), "win": round(float(w), 4),
-                "place": round(float(p), 4) if p is not None and p >= w else None,
+    def published(value):
+        value = float(value)
+        rounded = round(value, 4)
+        # The joint distribution needs a strictly positive mass. Do not
+        # manufacture a zero or a guaranteed winner at the rounding boundary.
+        return value if rounded in (0, 1) else rounded
+
+    return {n: {"top3": published(t), "win": published(w),
+                "place": published(p) if p is not None and p >= w else None,
                 "places_paid": paid, **meta}
             for n, t, w, p in zip(nums, top3, win, place)}
 
@@ -166,10 +173,10 @@ def attach(horses, csv_path: Path, platform: str = "au", data_root: Optional[str
     """將機率掛落 `horse.model_probability`（純顯示）。→ 掛咗幾多匹。"""
     try:
         numbers = [int(h.horse_number) for h in horses]
-        expected = None
-        if all(getattr(h, "horse_name", None) and getattr(h, "rank", None) for h in horses):
-            expected = {int(h.horse_number): {"horse_name": h.horse_name, "rank": h.rank,
-                                             "ability_score": h.ability_score} for h in horses}
+        if not all(getattr(h, "horse_name", None) and getattr(h, "rank", None) for h in horses):
+            return 0
+        expected = {int(h.horse_number): {"horse_name": h.horse_name, "rank": h.rank,
+                                         "ability_score": h.ability_score} for h in horses}
         probs = race_probabilities(csv_path, platform, data_root, race_date, expected=expected)
     except (AttributeError, TypeError, ValueError, OverflowError):
         return 0

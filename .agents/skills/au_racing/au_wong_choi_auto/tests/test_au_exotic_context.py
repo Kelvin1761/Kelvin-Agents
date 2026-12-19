@@ -111,3 +111,18 @@ def test_prune_only_for_matching_fit_and_known_epoch(state, prepared, tmp_path, 
     assert (len(full), len(calls)) == ((0, 1) if state == "good" else (1, 0))
     assert len(ctx["prior"]) == int(state == "good")
     assert not e._FITS
+
+
+def test_offline_marker_still_checked_for_older_missing_results(prepared, tmp_path, monkeypatch):
+    _, _, core = prepared
+    monkeypatch.setattr(core, 'find_existing_results_file', lambda *_: None)
+    def offline(*_):
+        raise wongchoi_paths.SnapshotArchiveOffline('test')
+    monkeypatch.setattr(wongchoi_paths, 'prediction_snapshot_dir', offline)
+    with pytest.raises(wongchoi_paths.SnapshotArchiveOffline):
+        e._history_for_existing_fit(tmp_path, DAY, '2026-12-18T01:00:00Z')
+
+
+def test_model_epoch_requires_timezone(prepared, tmp_path):
+    with pytest.raises(ValueError, match='timezone'):
+        e._history_for_existing_fit(tmp_path, DAY, '2026-12-18T12:00:00')

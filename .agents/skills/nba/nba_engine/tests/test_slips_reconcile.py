@@ -292,3 +292,27 @@ def test_missing_return_leg_comparison_field_is_difference(tmp_path, monkeypatch
     row = {'day': '2026-12-14', 'state': 'pending', 'legs': [{'player': 'A'}]}
     report = reconcile.reconcile('2026-12-14', tmp_path, {'return': [row]}, independent=True)
     assert {d.get('field') for d in report['differences'] if d.get('reason') == 'legacy comparison field missing'} == {'legs[0].state', 'legs[0].actual'}
+
+
+def test_observation_must_share_folder_with_archived_bytes(tmp_path, monkeypatch):
+    import hashlib
+    from backend.services import nba_tracking
+    monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda _: [tmp_path])
+    first = tmp_path / '2026-12-15 NBA Analysis first'
+    second = tmp_path / '2026-12-15 NBA Analysis second'
+    first.mkdir()
+    second.mkdir()
+    current = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-12-14', 'games': []}).encode()
+    old = b'{"old": true}'
+    sha = hashlib.sha256(old).hexdigest()
+    for folder in (first, second):
+        (folder / 'Results_Brief_2026-12-14.json').write_bytes(current)
+    (first / '_results_brief_versions').mkdir()
+    (first / '_results_brief_versions' / (sha + '.json')).write_bytes(old)
+    (second / '_results_brief_observations').mkdir()
+    (second / '_results_brief_observations' / (sha + '.json')).write_text(
+        json.dumps({'sha256': sha, 'observed_at': '2026-12-15T10:00:00Z'}))
+    evidence, errors = reconcile._raw_evidence('2026-12-15')
+    assert not errors
+    assert evidence['previous_results'][sha] == old
+    assert sha not in evidence['previous_observed_at']

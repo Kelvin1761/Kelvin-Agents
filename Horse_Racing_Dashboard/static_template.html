@@ -4634,16 +4634,38 @@ function renderModelProbChip(horse) {
   return `<span class="wc-model" title="${esc(tip)}"><small>模型</small> 獨贏 <b>${wcChance(p.win)}</b> <i></i> ${place}</span>`;
 }
 
+function wcActiveRunner(h) {
+  return !!h && !h.scratched && !h.withdrawn && !h.is_scratched;
+}
+
+function wcLeaderPair(race) {
+  const gap = race?.leader_gap;
+  const horses = race?.horses;
+  if (race?.abandoned || !gap || !Number.isFinite(gap.gap) || gap.gap < 0 ||
+      !Array.isArray(horses) || !horses.every(wcActiveRunner)) return null;
+  const one = (n,rank) => {
+    if (!/^[1-9]\d*$/.test(String(n))) return null;
+    const match = horses.filter(h => String(h.horse_number) === String(n) || String(h.rank) === String(rank));
+    const h = match[0];
+    return match.length === 1 && String(h.horse_number) === String(n) && String(h.rank) === String(rank)
+      && typeof h.horse_name === 'string' && h.horse_name.trim() ? h : null;
+  };
+  const first = one(gap.leader,1), second = one(gap.second,2);
+  return first && second && first !== second ? {first,second,gap} : null;
+}
+
 function renderRunnerChances(horses) {
-  const field = (horses || []).filter(h => h && !h.scratched && !h.withdrawn && !h.is_scratched);
+  const field = Array.isArray(horses) ? horses.filter(wcActiveRunner) : [];
   if (!field.length || !field.some(h => renderModelProbChip(h))) return '';
   const rows = field.slice().sort((a,b) => Number(a.rank) - Number(b.rank) ||
     Number(a.horse_number) - Number(b.horse_number));
   const places = new Set(rows.map(h => h.model_probability?.places_paid));
   const count = places.size === 1 ? [...places][0] : null;
-  const label = count === 2 ? '入前二' : count === 3 ? '入前三' : count === 0 ? '不設位置' : '入位';
-  const placeValue = p => !p || count === 0 || ![2,3].includes(p.places_paid) ? '—' : wcChance(p.place);
-  const fallback = rows.some(h => !h.model_probability || h.model_probability.place == null) && count !== 0;
+  const legacy = places.size === 1 && count == null && rows.some(h => Number.isFinite(h.model_probability?.top3));
+  const label = legacy ? '頭三機率' : count === 2 ? '入前二' : count === 3 ? '入前三' : count === 0 ? '不設位置' : '入位';
+  const placeValue = p => legacy ? wcChance(p?.top3)
+    : !p || ![2,3].includes(count) || count !== p.places_paid ? '—' : wcChance(p.place);
+  const fallback = count !== 0 && rows.some(h => placeValue(h.model_probability) === '—');
   return `<details class="wc-fold wc-probs"><summary>逐匹模型機率 <small>獨贏 · ${label}</small></summary>
     <div class="wc-small">按綜合戰力排名列出，用過往賽果校準。未計今場賠率。${fallback ? '資料不足嘅位置留空。' : ''}</div>
     <table aria-label="逐匹模型機率"><thead><tr><th scope="col">馬匹</th><th scope="col">獨贏</th><th scope="col">${label}</th></tr></thead><tbody>${rows.map(h =>
@@ -4665,11 +4687,12 @@ function wcEvidence(horse, side) {
 }
 
 function renderRaceTakeaways(analysis) {
-  const gap = analysis?.leader_gap;
-  const horses = analysis?.horses || [];
-  const find = n => horses.find(h => String(h.horse_number) === String(n));
-  const first = find(gap?.leader), second = find(gap?.second);
-  if (!first || !second || !Number.isFinite(gap.gap)) return renderHkjcRaceSummary(analysis?.race_summary);
+  if (!analysis || analysis.abandoned) return '';
+  if (!analysis.leader_gap && (!analysis.horses || (Array.isArray(analysis.horses) && analysis.horses.every(wcActiveRunner))))
+    return renderHkjcRaceSummary(analysis.race_summary);
+  const pair = wcLeaderPair(analysis);
+  if (!pair) return '<div class="wc-empty">頭兩名未能同最新出馬表核對，暫時收起全場重點。</div>';
+  const {first,second,gap} = pair;
   const label = h => `<span class="wc-number">${esc(h.horse_number)}</span>${esc(h.horse_name)}`;
   const plus = wcEvidence(first, 'good'), risk = wcEvidence(first, 'bad');
   const secondClue = wcEvidence(second, 'good');
@@ -4680,7 +4703,7 @@ function renderRaceTakeaways(analysis) {
   ].filter(Boolean).map(([name, clue]) => `<div><dt>${name}</dt><dd>${clue}</dd></div>`).join('');
   const heading = gap.gap === 0 ? '同分' : `領先 ${gap.gap.toFixed(1)} 分`;
   const win = first.model_probability?.win;
-  const margin = Number.isFinite(win) && win > 0 ? `<span class="wc-fair" title="模型勝率嘅倒數。未計扣除、臨場轉價同估算誤差。">獨贏打和價 <b>${(1 / win).toFixed(2)}</b></span>` : '';
+  const margin = Number.isFinite(win) && win > 0 && win <= 1 && Number.isFinite(1 / win) ? `<span class="wc-fair" title="模型勝率嘅倒數。未計扣除、臨場轉價同估算誤差。">獨贏打和價 <b>${(1 / win).toFixed(2)}</b></span>` : '';
   const market = first.benter_win_preview || first.hkjc_benter_stage2 || first.benter_stage2;
   const diff = (win - market?.market) * 100;
   const compare = Number.isFinite(diff) && Number.isFinite(win) && Number.isFinite(market?.market)
@@ -4733,17 +4756,22 @@ function receiptMicros(value) {
 function renderTicketPreview(analysis, now = Date.now()) {
   const ticket = analysis?.ticket_preview;
   if (!ticket || analysis?.abandoned) return '';
+  if (Array.isArray(analysis.horses) && !analysis.horses.every(wcActiveRunner))
+    return '<div class="wc-empty">出馬名單有變，等重新核對後再列組合。</div>';
+  if (ticket.unavailable && ticket.notice === 'archived')
+    return '<div class="wc-empty">本場已開跑。未能重新核對模型機率，只保留賽前封存紀錄。</div>';
   if (ticket.unavailable && ticket.notice === 'awaiting_fit')
     return '<div class="wc-empty">今日嘅連贏、位置 Q 同三重彩仲未校準好，暫時唔列組合。</div>';
   if (!ticket.pools || ticket.unavailable) return '<div class="wc-empty">組合所需嘅名單或機率未齊，暫時唔列組合。</div>';
   const start = Math.floor(receiptMicros(ticket.start_at)/1000);
-  const ended = !Number.isFinite(start) || !Number.isFinite(now) || now >= start;
+  const unknownTime = !Number.isFinite(start) || !Number.isFinite(now);
+  const ended = unknownTime || now >= start;
   const evidence = ticket.fixed ? ticket.fixed_q_evidence : null;
   const quoteTime = value => Math.floor(receiptMicros(value)/1000);
   const receiptAttr = text => `data-receipt-expires="${Math.min(start,quoteTime(evidence?.captured_at)+60001)}" data-receipt-fallback="${esc(text)}"`;
   const beforeStart = value => {
     const stamp = receiptMicros(value);
-    return Number.isFinite(stamp) && stamp <= now*1000 && stamp < start*1000;
+    return !unknownTime && Number.isFinite(stamp) && stamp <= now*1000 && stamp < start*1000;
   };
   // A v2 receipt covers one unordered Q only, never another quote or market.
   const matchesBook = (key,row) => {
@@ -4764,7 +4792,7 @@ function renderTicketPreview(analysis, now = Date.now()) {
     const rows = pool.rows.map(row => {
       const invalidQ = key === 'Q' && evidence?.status === 'invalid';
       const available = !invalidQ && Number.isFinite(row.price) && row.price > 1 && Number.isFinite(row.ev) && beforeStart(row.at);
-      const at = available ? new Date(row.at).toLocaleTimeString('zh-HK', {timeZone: ticket.fixed ? 'Australia/Sydney' : 'Asia/Hong_Kong',hour12:false,hour:'2-digit',minute:'2-digit'}) : '';
+      const at = available ? new Date(quoteTime(row.at)).toLocaleTimeString('zh-HK', {timeZone: ticket.fixed ? 'Australia/Sydney' : 'Asia/Hong_Kong',hour12:false,hour:'2-digit',minute:'2-digit'}) : '';
       const note = ticket.fixed && key === 'Q' && available
         ? (matchesBook(key,row) ? `<span ${receiptAttr(' · 只供回看')}> · 已對照當時獨贏盤</span>` : ' · 只供回看') : '';
       const line = available ? `${ticket.fixed ? '當時固定價' : '參考價'} ${row.price.toFixed(2)} · ${esc(at)}${ticket.fixed ? ' 悉尼' : ' 香港'} · ${row.ev >= 0 ? '+' : ''}${(100 * row.ev).toFixed(1)}%${note}`
@@ -4789,9 +4817,9 @@ function renderTicketPreview(analysis, now = Date.now()) {
     Number.isFinite(q) && q > 0 && q <= 1 && eq(market.snr, q * (b.price - 1)) &&
     eq(market.fair, 1/q) && eq(market.relative_gap, 1-q*b.price) && eq(market.cash, q*b.price-1) &&
     eq(market.stress5, 0.95*q*b.price-1) && eq(market.stress8, 0.92*q*b.price-1);
-  const bonusStamp = bonusOk ? new Date(b.at).toLocaleString('zh-HK', {timeZone:'Australia/Sydney',month:'numeric',day:'numeric',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '';
+  const bonusStamp = bonusOk ? new Date(quoteTime(b.at)).toLocaleString('zh-HK', {timeZone:'Australia/Sydney',month:'numeric',day:'numeric',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '';
   const signed = value => (value > 0 ? '+' : '') + (100 * value).toFixed(1) + '%';
-  const bonus = ticket.fixed ? `<details class="wc-bonus"><summary>Bonus Bet 試算 <small>${ended ? '已開跑' : '單式連贏 · 不退本金'}</small></summary>
+  const bonus = ticket.fixed ? `<details class="wc-bonus"><summary>Bonus Bet 試算 <small>${unknownTime ? '開跑時間未核實' : ended ? '已開跑' : '單式連贏 · 不退本金'}</small></summary>
     ${bonusOk && bonusStamp
       ? `<div ${receiptAttr('報價已過期，等候新嘅固定價。')}>
         <p>只核對咗一組連贏 ${wcNumbers(b.numbers,false)}，${esc(bonusStamp)} 悉尼固定價 ${b.price.toFixed(2)}。</p>
@@ -4799,11 +4827,11 @@ function renderTicketPreview(analysis, now = Date.now()) {
         <p>模型估中 ${wcChance(b.p)}，獨贏盤推算 ${wcChance(q)}，後者相當於連贏價 ${market.fair.toFixed(2)}。報價同推算價嘅折讓 ${signed(market.relative_gap)}。</p>
         <p>現金回報試算 ${signed(market.cash)}。將市場推算機率打九五折得 ${signed(market.stress5)}，打九二折得 ${signed(market.stress8)}。</p>
         </div>`
-      : `<p>${ended ? '已過開跑時間，唔再列獎金試算。' : evidence?.status === 'stale' ? '報價已過期，等候新嘅固定價。' : '未有同全場獨贏盤核對到嘅有效連贏價，暫時唔列試算。'}</p>`}
+      : `<p>${unknownTime ? '暫時唔列獎金試算。' : ended ? '已過開跑時間，唔再列獎金試算。' : evidence?.status === 'stale' ? '報價已過期，等候新嘅固定價。' : '未有同全場獨贏盤核對到嘅有效連贏價，暫時唔列試算。'}</p>`}
     <p>獨贏盤先扣除估算水位，再按相對勝算推算前兩名。獎金試算按估中機率乘淨派彩計，唔計入現金回報。分飛可以令中獎金額接近，唔保證平均收多啲。先核對合資格市場、最新價、限期、可否分拆同每張券嘅扣款方式。</p>
     <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/115004800447-Bonus-Bet-Offer-Terms-Conditions" target="_blank" rel="noopener noreferrer">Sportsbet 條款</a> · <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/18424941397389-What-Markets-Can-I-Use-My-Bonus-Bets-On" target="_blank" rel="noopener noreferrer">合資格市場</a></details>` : '';
   return `<section class="wc-tickets" aria-label="模型組合">
-    <div class="wc-head"><h3>模型組合</h3><span>${ended ? '已開跑 · 回看' : '紙上比較 · 未入分'}</span></div>
+    <div class="wc-head"><h3>模型組合</h3><span>${unknownTime ? '開跑時間未核實' : ended ? '已開跑 · 回看' : '紙上比較 · 未入分'}</span></div>
     <p class="wc-small">${notice}各玩法按模型命中率排，唔用賠率揀馬。有共同馬匹先列膽，唔包晒所有排列。</p>
     <div class="wc-pools">${Object.keys(labels).map(k => section(k,ticket.pools[k])).join('')}</div>
     <div class="wc-small">百分比係每注命中率。報價旁正負數係按當時價格估算嘅現金回報率，唔代表實收。位置 Q 可以同時中幾注，命中率唔可以直接相加。${ticket.fixed ? '' : '馬會派彩以最終結果為準。'}</div>
@@ -5180,15 +5208,17 @@ function wcDevelopmentResults() {
       <div><dt>澳馬 · 每日跟賽果修正勝率有冇用？</dt><dd>保留模型首選，用較早賽果逐日校準。1,613 場試算，頭馬預測誤差由 1.830 降到 1.816，仍高過市場嘅 1.759。連贏未見改善，暫時唔會共用呢套修正。</dd></div>
       <div><dt>澳馬 · 連贏點揀腳？</dt><dd>2,422 場固定用模型首選做膽，每場只配一腳。模型揀腳中 13.29%，加入四成市場資料後中 15.61%，單用市場揀腳中 16.43%。分前、中、後三段，混合揀腳比純模型多中 2.97、1.99、1.98 個百分點，三段都未追過市場揀腳。欠同期連贏價，未能計盈利。</dd></div>
     </dl></details>
-    <details class="wc-research-topic"><summary>澳馬往績同分段速度<span>4 項</span></summary><dl>
+    <details class="wc-research-topic"><summary>澳馬往績同分段速度<span>5 項</span></summary><dl>
+      <div><dt>澳馬 · 知道邊匹早段搶到位會唔會更準？</dt><dd>昆士蘭 14 日共 548 個馬次，試過將上仗餘 800 米、400 米嘅位置同分段速度一齊用。16 種試法有 7 種排位較好，但估計機率嘅平均誤差全部升咗，暫時唔加分。</dd></div>
       <div><dt>澳馬 · 加入往績時間有冇幫助？</dt><dd>3,690 場試算，當中 1,648 場有足夠往績作比較。加入全程時間未見預測更準。逐段速度另計，現有分段資料只覆蓋呢批樣本其中 7 日。</dd></div>
       <div><dt>澳馬 · 頭段同中段有幾多資料？</dt><dd>昆士蘭官方分段有 8,172 個馬次通過初步檢查。另一批 40,409 個預測馬次之中，僅 1,199 個搵到同名舊紀錄，仲要用馬匹編號核對，暫時唔加分。</dd></div>
       <div><dt>澳馬 · 上仗段速幫唔幫到下一仗？</dt><dd>昆士蘭同場同程 82 對往績，用上仗頭段預測下仗頭段，相對速度嘅平均絕對誤差由 1.69 降至 1.46 個百分點。中、末段未見同樣改善。未驗證能否提高命中率。</dd></div>
       <div><dt>澳馬 · 加三段速度，估入前二、前三準唔準？</dt><dd>昆士蘭 14 日、152 場、614 個馬次，用前仗名次同完成時間做基準。加齊頭、中、末段，兩項預測都只得 2 日較準，整體誤差增加。逐段加入、合併頭段同中段一齊睇，暫時都未見穩定改善。仍要同現役模型比較。</dd></div>
     </dl></details>
-    <details class="wc-research-topic"><summary>港馬首選同組合成本<span>3 項</span></summary><dl>
+    <details class="wc-research-topic"><summary>港馬首選同組合成本<span>4 項</span></summary><dl>
       <div><dt>港馬 · 領先幾多先值得留意？</dt><dd>2,633 場有齊獨贏派彩，當中 1,959 場首選領先至少 3 分。每場等額試算，呢組獨贏回報率係 −15.31%。單靠分差揀精選未有根據。</dd></div>
       <div><dt>港馬 · 每日只揀分差最大嗰場？</dt><dd>352 個賽日中，36 日可以同全日逐場比較。分差最大嗰場首選贏咗 15 次，獨贏回報率 −11.53%，平均分配全日就係 −17.19%。擴闊到 187 日只睇最大分差嗰場，回報仍然係 −6.93%。</dd></div>
+      <div><dt>港馬 · 畫面上三組都買，過去有冇賺？</dt><dd>2021 至 2024 年三個馬季，每場本金平分三注。連贏同三重彩各核實 1,939 場，回報率分別係 −18.43% 同 −32.17%。位置 Q 核實 1,918 場，回報率 −17.41%。三季都蝕，同一膽四腳、首五全包嘅差距亦未夠穩定。每月只用之前嘅賽果校準，欠派彩嘅場次唔計。</dd></div>
       <div><dt>港馬 · 一膽四腳定首五全包？</dt><dd>兩邊每場用相同本金。連贏同位置 Q 用膽分別少蝕 0.80 同 2.50 個百分點。三重彩固定首選第一就少蝕 8.05 個百分點。三種玩法兩邊都蝕，差距亦可能只係賽日波動。</dd></div>
     </dl></details>
     <details class="wc-research-topic"><summary>多寶彩池同獎金用法<span>4 項</span></summary><dl>
@@ -6383,8 +6413,9 @@ function featuredRows(meetings, day) {
       const key = `${m.date}|${m.venue}|${r.race_number}`;
       if (known.has(key) || r.abandoned || !Number.isInteger(Number(r.race_number))
           || !Number.isFinite(r.start_time) || gap?.category !== 'clear' || !Number.isFinite(gap.gap)) continue;
-      const first = r.horses?.find(h => String(h.horse_number) === String(gap.leader));
-      if (!first || first.is_scratched || first.scratched || first.withdrawn || Number(first.rank) !== 1) continue;
+      const pair = wcLeaderPair(r);
+      if (!pair) continue;
+      const {first} = pair;
       known.add(key);
       available.push({m,r,first,gap});
     }
@@ -6408,7 +6439,8 @@ function renderFeatured() {
   const ready = total && Number.isFinite(board.roi) && Number.isFinite(board.pnl);
   const roi = ready ? `${board.roi > 0 ? '+' : ''}${(board.roi * 100).toFixed(1)}%` : '—';
   const net = ready ? `${board.pnl > 0 ? '+' : ''}${board.pnl.toFixed(2)}u` : '—';
-  const score = board && !board.error ? `${esc(board.settled)} 注已結 · ${esc(board.hits || 0)} 中 · ${esc(board.pending)} 待結 · ${esc(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
+  const countText = n => Number.isSafeInteger(n) && n >= 0 ? String(n) : '—';
+  const score = board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
   const card = ({m,r,first,gap}) => {
     const i = DASHBOARD_DATA.meetings.indexOf(m);
     const started = r.start_time*1000 <= now;
@@ -6428,7 +6460,7 @@ function renderFeatured() {
   return `<div class="tl wc-featured"><header class="tl-head"><div><h2 class="tl-head__title">本日精選</h2><p class="tl-head__sub">${hk?'香港時間':'悉尼時間'} · ${esc(day)}${day > today ? ' · 下個賽日預覽' : ''} · ${all.length} 場</p></div>
     <div class="tl-days" role="group" aria-label="賽日">${switcher}</div></header>
     <section class="wc-summary"><div class="wc-head"><h3>${hk?'港馬':'澳馬'}精選 · 獨贏紙上 ROI</h3><span>累計 ${roi}　${net}</span></div>
-      <p>${score}</p><div class="wc-small">首選領先次選至少 3 顯示分${hk?'':'（澳馬探索門檻）'}。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></section>
+      <p>${score}</p><div class="wc-small">按全場綜合戰力分差列出明顯領先嘅首選${hk?'':'（澳馬仍在驗證）'}。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></section>
     <div class="wc-tiles">${upcoming.map(card).join('')}</div>
     ${!upcoming.length ? '<div class="wc-empty">呢日暫時冇符合分差條件、尚未開跑嘅場次。</div>' : ''}
     ${past.length ? `<details class="wc-fold"><summary>已開跑 · ${past.length} 場</summary><div class="wc-tiles">${past.map(card).join('')}</div></details>` : ''}
@@ -7692,7 +7724,7 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
   let notes = overview.notes;
   if (hkjcItems && notes) notes = notes.replace(/\*\*📝\s*全場重點\*\*[\s\S]*?(?=\n\s*\n|\n\s*\*\*|$)/, '').trim();
   if (analysis) html += renderRaceTakeaways(analysis) + renderTicketPreview(analysis) + renderRunnerChances(horses);
-  const background = hkjcItems && analysis?.leader_gap ? renderHkjcRaceSummary(analysis.race_summary) : '';
+  const background = hkjcItems && wcLeaderPair(analysis) ? renderHkjcRaceSummary(analysis.race_summary) : '';
   if (background || (notes && analysis?.leader_gap)) {
     html += `<details class="wc-fold"><summary>跑法、檔位同其他場地資料</summary>${background}${notes ? formatRichSection(notes) : ''}</details>`;
     notes = '';
