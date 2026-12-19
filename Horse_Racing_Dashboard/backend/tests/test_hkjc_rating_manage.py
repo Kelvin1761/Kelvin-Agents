@@ -116,3 +116,21 @@ def test_embedded_snapshot_preferred_and_aligned(tmp_path, monkeypatch):
     assert load()['first_drop'] is not None
     profile[0]['rating'] = 99
     assert load()['first_drop'] is None
+
+
+def test_trainer_extra_records_apply_only_after_race_day(tmp_path):
+    from services.hkjc_rating_manage import _history_for_day
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    sys.path.insert(0, str(root / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'))
+    path = tmp_path / 'rating_history.json'
+    pair = [{'date': '2026-11-08', 'rating': 38, 'pos': '2', 'trainer': '陳'},
+            {'date': '2026-11-01', 'rating': 40}]
+    horses = {f'HK_2020_A{i:03}': pair for i in range(19)}
+    extra = [{'date': '2026-11-15', 'rating': 37, 'pos': '1', 'trainer': '陳'}, pair[0]]
+    path.write_text(json.dumps({'version': 1, 'horses': horses, 'trainer_pairs': [extra]}))
+    for day, count, rate in [('2026-11-15', 19, None), ('2026-11-16', 20, .05)]:
+        profiles, rates = _history_for_day(path, 1, 1, 1, day)
+        assert profiles == horses
+        assert rates['陳'][:2] == (rate, count)

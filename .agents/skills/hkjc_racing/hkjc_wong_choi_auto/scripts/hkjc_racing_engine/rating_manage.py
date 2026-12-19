@@ -46,6 +46,21 @@ def _first(current, history):
     return current <= max(x[1] for x in history[:6]) - 6 and history[0][1] > max(x[1] for x in history[1:7]) - 6
 
 
+def recent_rating_rows(data):
+    """Decode the dated local starts on older cards lacking profile_runs."""
+    ratings = re.split(r"\s*→\s*", str(data.get("rating_trend") or ""))
+    ratings = [int(v) if v.isdigit() else None for v in ratings]
+    runs = []
+    for part in str(data.get("recent_6_detail") or "").split("|"):
+        m = re.search(r"第(\d+)仗\((\d{2}/\d{2}/\d{4})[^)]*\):\s*(\S+?)名\s*([^\s]*)", part)
+        if not m:
+            continue
+        i = int(m.group(1)) - 1
+        runs.append({"date": m.group(2), "rating": ratings[i] if i < len(ratings) else None,
+                     "lbw": "0" if m.group(3) == "1" else m.group(4)})
+    return runs
+
+
 def observations(current_rating, race_date, entries):
     result = dict.fromkeys(("first_drop", "second_drop", "near_class_floor", "two_large_defeats_drop", "rest_low_rating"))
     today, current = _date(race_date), _number(current_rating)
