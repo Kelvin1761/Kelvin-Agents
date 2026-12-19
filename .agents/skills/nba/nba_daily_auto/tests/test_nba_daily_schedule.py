@@ -783,6 +783,7 @@ class NbaDailyScheduleTests(unittest.TestCase):
     def test_roi_board_records_sgm_and_featured_as_separate_lines(self) -> None:
         self.assertFalse(hasattr(schedule, "sgm_retired"))
         tracking = {"status": "valid", "inception_date": "2026-10-25",
+                    "covered_dates": ["2026-11-11"],
                     "records": [{"day": "2026-11-11", "state": "lost", "profit": -1}],
                     "featured_records": [{"day": "2026-11-11", "state": "won", "profit": 0.9},
                                          {"day": "2026-11-11", "state": "void", "profit": None}]}
@@ -1207,3 +1208,61 @@ def test_archive_retry_runs_tracker_after_shadow_settlement(tmp_path, monkeypatc
     monkeypatch.setattr(schedule, '_forward_tracker', lambda *a: calls.append('tracker'))
     assert schedule.run_postgame('2026-12-15', _Log()) == 'already_archived'
     assert calls == ['settle', 'tracker']
+
+
+def test_archived_outputs_require_verified_settlement_and_bounded_retries(tmp_path, monkeypatch):
+    day = "2026-12-19"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.delenv("WC_DISABLE_POST_REVIEW", raising=False)
+    monkeypatch.setattr(schedule, "STATE_DIR", tmp_path / "state")
+    log = _Log()
+    log.payload = {"steps": [{"step": "settlement_evidence", "status": "duplicate"}]}
+    with mock.patch.object(schedule.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+        schedule._retry_archived_reports(day, log)
+        assert not run.called
+        log.payload["steps"].append({"step": "market_ledger", "action": "settle", "status": "ok",
+                                     "detail": {"verdict_status": "pending_review"}})
+        for _ in range(3):
+            schedule._retry_archived_reports(day, log)
+        assert run.call_count == 2
+        assert "--recover-nba" in run.call_args.args[0] and "--telegram" not in run.call_args.args[0]
+        assert log.steps[-1][1] == "failed" and log.steps[-1][2]["reason"] == "retry_limit"
+        assert not (schedule.STATE_DIR / f"dashboard_pending_{day}.json").exists()
+
+
+def test_archived_output_recovery_verifies_files_and_uses_existing_deploy(tmp_path, monkeypatch):
+    import wongchoi_roi as board
+    day = "2026-12-19"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.delenv("WC_DISABLE_POST_REVIEW", raising=False)
+    monkeypatch.delenv("WC_DISABLE_POST_SUCCESS_DEPLOY", raising=False)
+    monkeypatch.setattr(schedule, "STATE_DIR", tmp_path / "state")
+    log = _Log()
+    log.payload = {"steps": [{"step": "settlement_evidence", "status": "created"},
+                             {"step": "market_ledger", "action": "settle", "status": "ok",
+                              "detail": {"verdict_status": "pending_review"}}]}
+
+    def recover(*args, **kwargs):
+        out = tmp_path / "reviews" / "nba"
+        out.mkdir(parents=True)
+        for ext in ("json", "md"):
+            (out / f"{day}.{ext}").write_text("done")
+        for k in ("nba", "nba_featured"):
+            board.record_days(k, {day: board.make_row(1, 1, pnl=0.5)}, day=day)
+        return mock.Mock(returncode=0)
+
+    with mock.patch.object(schedule.subprocess, "run", side_effect=recover) as run:
+        schedule._retry_archived_reports(day, log)
+        schedule._retry_archived_reports(day, log)
+        assert run.call_count == 1
+    assert (schedule.STATE_DIR / f"dashboard_pending_{day}.json").is_file()
+    assert log.steps[-1][:2] == ("report_recovery", "ok")
+
+
+def test_main_postgame_rejects_incomplete_board_without_replacement():
+    card = {"status": "valid", "covered_dates": [], "records": [], "featured_records": []}
+    with mock.patch("services.nba_tracking.export_tracking", return_value=card), \
+            mock.patch.object(schedule.nba_combo_roi, "write_reports"), \
+            mock.patch("wongchoi_roi.record_days") as record:
+        assert not schedule._record_roi_board("2026-12-19", _Log())
+        record.assert_not_called()

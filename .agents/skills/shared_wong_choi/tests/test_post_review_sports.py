@@ -346,3 +346,80 @@ def test_nba_review_reads_featured_clv_in_percentage_points(monkeypatch):
     ])
     review = S.nba_review("2026-11-25", sgm_loader=lambda: [])
     assert [item["clv"] for item in review["featured"]] == [2.5, None]
+
+
+def test_nba_review_uses_single_card_for_featured_and_sgm(monkeypatch):
+    day = "2026-12-02"
+    calls = []
+    rows = [S._row(day, f"k{i}", 0.75, 0.70, i % 2, ["market:得分"], game="DAL_DEN", player=f"P{i}",
+                   market="得分", line=10.0, side="over", minutes=30.0, raw_close=0.70)
+            for i in range(4)]
+    record = {"id": "s1", "day": day, "event_name": "DAL @ DEN", "game_tag": "DAL_DEN",
+              "tracking_kind": "research", "odds": 2.2, "model_probability": 0.48, "state": "lost",
+              "profit": -1.0, "legs": [_mk_sgm_leg(f"P{i}", "pts", 10.0, "lost", 8, 0.75, 1.3)
+                                       for i in range(4)]}
+
+    def export(repo):
+        calls.append(repo)
+        return {"records": [record], "featured_records": [
+            {"day": d, "state": "void", "clv": {"status": "unavailable"}, "legs": [{}]}
+            for d in ("2026-12-01", day)]}
+
+    monkeypatch.setattr(S, "nba_rows", lambda *a, **k: (rows, {}))
+    result = S.build("nba", day, nba_exporter=export)
+    assert len(result["featured"]) == 1
+    assert result["sgm"]["day_summary"]["combos"] == 1
+    assert [c["today_n"] for c in result["cohorts"] if c["cohort"] == "picked:SGM 組合腿"] == [4]
+    assert calls == [S.REPO]
+
+
+def test_build_guards_tracking_and_rejects_incomplete_source(monkeypatch):
+    import pytest
+    monkeypatch.setattr(S, "nba_rows", lambda *a, **k: ([], {}))
+    assert S.build("nba", "2026-12-02")["featured"] == []
+    for bad in (None, {}, {"records": [], "featured_records": None}):
+        with pytest.raises(ValueError, match="tracking export"):
+            S.build("nba", "2026-12-02", nba_exporter=lambda root: bad)
+
+
+def test_recover_nba_reconciles_archive_without_overwriting_or_telegram(tmp_path, monkeypatch):
+    import pytest
+    import wongchoi_roi as board
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    day, old = "2026-12-18", "2026-12-17"
+    for k in ("nba", "nba_featured"):
+        board.record_days(k, {old: board.make_row(1, 0, pnl=-1)}, day=old)
+    rows = [S._row(day, "kw", 0.75, 0.70, 1, ["market:得分"], game="DAL_DEN", player="P",
+                   market="得分", line=10.0, side="over", minutes=30.0, raw_close=0.70)]
+    monkeypatch.setattr(S, "nba_rows", lambda *a, **k: (rows, {}))
+    settled = [{"day": old, "state": "lost", "profit": -1},
+               {"day": day, "state": "won", "profit": 0.7, "legs": [{}]}]
+    card = {"status": "valid", "records": list(settled), "featured_records": list(settled),
+            "covered_dates": [old, day]}
+    out = S.PR.output_dir("nba")
+    before = board.ledger_path().read_bytes()
+    for change in ({"warnings": ["settlement_unavailable"]}, {"records": [{"day": day, "state": "pending"}]},
+                   {"records": [{"day": day, "state": "unpriced", "legs": [{"state": "pending"}]}]},
+                   {"covered_dates": [old]}, {"status": "unavailable"}):
+        with pytest.raises(ValueError):
+            S.recover_nba_day(day, exporter=lambda repo: {**card, **change})
+    assert board.ledger_path().read_bytes() == before and not out.exists()
+    card["records"].append({"day": day, "state": "unpriced", "legs": [{"state": "lost"}]})
+    S.recover_nba_day(day, exporter=lambda repo: card)
+    assert sorted(p.name for p in out.iterdir()) == [f"{day}.json", f"{day}.md"]
+    report = out / f"{day}.json"
+    text = out / f"{day}.md"
+    stamp = report.stat().st_mtime_ns
+    assert json.loads(report.read_bytes())["summary"]["legs"] == 1
+    summary = json.loads(report.read_bytes())["sgm"]["day_summary"]
+    assert summary["unpriced"] == 1 and summary["pending"] == 0
+    assert board.load()["domains"]["nba"]["latest"] == board.make_row(1, 1, pnl=0.7)
+    text.unlink()
+    S.recover_nba_day(day, exporter=lambda repo: card)
+    assert report.stat().st_mtime_ns == stamp and text.is_file()
+    text.write_text("changed")
+    with pytest.raises(ValueError, match="mismatch"):
+        S.recover_nba_day(day, exporter=lambda repo: card)
+    assert text.read_text() == "changed"
+    with pytest.raises(SystemExit):
+        S.main(["--domain", "nba", "--date", day, "--recover-nba", "--telegram"])

@@ -1106,22 +1106,19 @@ def _evaluation_row(row: dict) -> dict:
     return {key: value for key, value in row.items() if key in fields}
 
 
-def evaluate(
-    *,
-    root: Path | None = None,
-    since: str | None = None,
-    until: str | None = None,
-    include_preseason: bool = False,
-    assumed_mean: float = ASSUMED_BRIER_IMPROVEMENT,
-    assumed_sd: float = ASSUMED_PAIRED_SD,
-    return_legs: bool = False,
-) -> dict:
-    """`return_legs=True`：另外交返逐腿明細（`legs`，key 係 tuple，唔好直接 json.dump）——
-    自動覆盤（shared_wong_choi/post_review_sports.py）用，令佢同評估同一套揀快照／收盤價／去水，唔另寫。"""
-    root = root or ledger_root()
-    rows = [_evaluation_row(row) for day in _iter_dates(since, until, root) for row in _iter_rows(root, day)]
-    exclusions = no_prediction_exclusions(rows)
-    kept = [r for r in rows if r.get("row_type") != "no_prediction" and not _excluded(r, exclusions)]
+def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, sgm_quotes, outcomes, as_of):
+    """Join one day's observations before reading the next. Preserve file order and ties.
+
+    All leg keys and exclusions include target_date. SGM prices use a snapshot id
+    across days, so keep those grouped until the entire window has been read.
+    """
+    import nba_prop_training
+    rows = [_evaluation_row(row) for row in _iter_rows(root, day)]
+    if any(row.get("target_date") != day for row in rows):
+        raise ValueError(f"ledger date mismatch in {day}")
+    local_exclusions = no_prediction_exclusions(rows)
+    exclusions.update(local_exclusions)
+    kept = [r for r in rows if r.get("row_type") != "no_prediction" and not _excluded(r, local_exclusions)]
     excluded_rows = len(rows) - len(kept) - sum(r.get("row_type") == "no_prediction" for r in rows)
     rows = kept
     if not include_preseason:
@@ -1130,11 +1127,8 @@ def evaluate(
     prices: dict[tuple, list[dict]] = defaultdict(list)
     models: dict[tuple, list[dict]] = defaultdict(list)
     settlements: dict[tuple, dict] = {}
-    sgms: dict[tuple, list[dict]] = defaultdict(list)
-    sgm_quotes: dict[tuple, list[dict]] = defaultdict(list)
-    counts = defaultdict(int)
-    if exclusions:
-        counts["excluded_no_prediction_rows"] = excluded_rows
+    if local_exclusions:
+        counts["excluded_no_prediction_rows"] += excluded_rows
     for row in rows:
         kind = row.get("row_type")
         counts[f"rows_{kind}"] += 1
@@ -1145,7 +1139,9 @@ def evaluate(
         elif kind == "model_obs":
             models[_leg_key(row)].append(row)
         elif kind == "settlement":
-            settlements.setdefault(_leg_key(row), row)
+            key = _leg_key(row)
+            settlements.setdefault(key, row)
+            outcomes.setdefault(key, row.get("y"))
         elif kind == "sgm_obs":
             sgms[(row.get("target_date"), row.get("game_tag"))].append(row)
         elif kind == "model_missing":
@@ -1196,6 +1192,35 @@ def evaluate(
             "devig_source": devig_close.get("price_source") if devig_close else None,
             "devig_at": devig_close.get("captured_at") if devig_close else None,
         })
+
+    return legs, nba_prop_training.summary(rows, as_of=as_of)
+
+
+def evaluate(
+    *,
+    root: Path | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    include_preseason: bool = False,
+    assumed_mean: float = ASSUMED_BRIER_IMPROVEMENT,
+    assumed_sd: float = ASSUMED_PAIRED_SD,
+    return_legs: bool = False,
+) -> dict:
+    """`return_legs=True`：另外交返逐腿明細（`legs`，key 係 tuple，唔好直接 json.dump）——
+    自動覆盤（shared_wong_choi/post_review_sports.py）用，令佢同評估同一套揀快照／收盤價／去水，唔另寫。"""
+    root = root or ledger_root()
+    import nba_prop_training
+    counts = defaultdict(int)
+    sgms, sgm_quotes = defaultdict(list), defaultdict(list)
+    settled_by_leg, exclusions, legs, training = {}, set(), [], []
+    as_of = datetime.now(timezone.utc)
+    for day in _iter_dates(since, until, root):
+        daily, evidence = _evaluation_day(
+            root, day, include_preseason=include_preseason, counts=counts, exclusions=exclusions,
+            sgms=sgms, sgm_quotes=sgm_quotes, outcomes=settled_by_leg, as_of=as_of,
+        )
+        legs.extend(daily)
+        training.append(evidence)
 
     def section(subset: list[dict]) -> dict:
         settled = [leg for leg in subset if leg["y"] is not None]
@@ -1259,8 +1284,7 @@ def evaluate(
             for leg in combo.get("legs") or []:
                 key = (combo["target_date"], combo["game_tag"], leg.get("player"), leg.get("market"),
                        _float(leg.get("line")), leg.get("side") or "over")
-                settlement = settlements.get(key)
-                outcomes.append(settlement.get("y") if settlement else None)
+                outcomes.append(settled_by_leg.get(key))
             if not outcomes or any(o is None for o in outcomes):
                 sgm_counts["unresolved"] += 1
                 continue
@@ -1313,7 +1337,6 @@ def evaluate(
         verdict = "insufficient_n"
     else:
         verdict = "n_adequate_pending_review"
-    import nba_prop_training
     extra = {"legs": legs} if return_legs else {}
     return {
         **extra,
@@ -1338,7 +1361,7 @@ def evaluate(
         "by_market": by_market,
         "by_picked": by_picked,
         "sgm": sgm,
-        "prop_training_evidence": nba_prop_training.summary(rows),
+        "prop_training_evidence": nba_prop_training.combine_daily(training),
     }
 
 

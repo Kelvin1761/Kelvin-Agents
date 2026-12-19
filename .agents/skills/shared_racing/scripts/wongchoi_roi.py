@@ -168,6 +168,43 @@ def record_days(domain: str, days: Mapping[str, Mapping[str, Any]], *, day: str,
                   days=merged, path=path)
 
 
+def recover_missing_day(day: str, verified: Mapping[str, Mapping[str, Mapping[str, Any]]], *,
+                        path: Path | None = None) -> list[str]:
+    """Fill one gap under the board lock. Never replace history or regress a later day."""
+    path = Path(path or ledger_path())
+    written = []
+    with _locked(path):
+        data = load(path)
+        for domain, raw in verified.items():
+            old = data["domains"].get(domain)
+            if domain not in DOMAIN_LABELS or not old or not old.get("day") or old["day"] > day:
+                raise ValueError(f"unavailable or newer {domain} board")
+            previous = old.get("days")
+            if not isinstance(previous, dict) or any(d > old["day"] for d in previous):
+                raise ValueError(f"unverified {domain} history")
+            source = {d: make_row(**row) for d, row in raw.items()
+                      if (old.get("since") or "") <= d <= day}
+            scoped = {d: row for d, row in previous.items() if d >= (old.get("since") or "")}
+            if (old["cumulative"] != add_rows(scoped.values())
+                    or old["latest"] != scoped.get(old["day"], make_row())
+                    or scoped != {d: row for d, row in source.items() if d <= old["day"]}):
+                raise ValueError(f"changed {domain} history")
+            if old["day"] == day:
+                continue
+            if set(source) - set(previous) - {day}:
+                raise ValueError(f"additional gaps in {domain} history")
+            data["domains"][domain] = {
+                **old, "day": day, "latest": source.get(day, make_row()), "days": {**previous, **source},
+                "since": old.get("since") or min(source, default=None),
+                "cumulative": add_rows(source.values()),
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            written.append(domain)
+        if written:
+            _write(path, data)
+    return written
+
+
 def known_days(domain: str, path: Path | None = None) -> set[str]:
     return set(((load(path)["domains"].get(domain) or {}).get("days") or {}).keys())
 

@@ -232,9 +232,9 @@ def dataset(rows, *, as_of=None):
     return output, dict(excluded)
 
 
-def summary(rows):
+def summary(rows, *, as_of=None):
     try:
-        records, excluded = dataset(rows)
+        records, excluded = dataset(rows, as_of=as_of)
     except (ValueError, TypeError, KeyError, AttributeError):
         return {'contract': CONTRACT, 'status': 'evidence_report_error', 'promotion_allowed': False}
     return {'contract': CONTRACT, 'status': 'engineering_evidence_only', 'promotion_allowed': False,
@@ -244,6 +244,22 @@ def summary(rows):
                               'eligible_80_80': sum(r['eligible_80_80'] for r in part),
                               'settled_events': len({tuple(r['key'][:2]) for r in part if r['target']['y'] is not None})}
                         for stat in STAT.values()}}
+
+
+def combine_daily(parts):
+    """Merge summaries of disjoint dates. Each settled event key includes its date."""
+    total = summary([])
+    excluded = Counter()
+    for part in parts:
+        if part.get("status") != "engineering_evidence_only":
+            return {"contract": CONTRACT, "status": "evidence_report_error", "promotion_allowed": False}
+        total["feature_rows"] += part["feature_rows"]
+        excluded.update(part["excluded"])
+        for prop, counts in part["by_prop"].items():
+            for key, value in counts.items():
+                total["by_prop"][prop][key] += value
+    total["excluded"] = dict(excluded)
+    return total
 
 
 def main():

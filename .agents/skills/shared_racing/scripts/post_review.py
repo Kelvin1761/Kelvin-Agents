@@ -518,7 +518,9 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
     today_c = defaultdict(list)
     trail_c = defaultdict(lambda: {"model": defaultdict(list), "market": defaultdict(list), "n": 0})
     for x in rows:
-        old = set(c for c in x["cohorts"] if c not in AU_NEW_ATOMS)
+        # Iterating an unordered set gave cohorts different bootstrap draws
+        # in different Python processes even for a fixed seed and sealed data.
+        old = sorted(set(x["cohorts"]).difference(AU_NEW_ATOMS))
         new = sorted(set(x["cohorts"]) & set(AU_NEW_ATOMS))
         for c in (*old, *new):
             if x["date"] == day:

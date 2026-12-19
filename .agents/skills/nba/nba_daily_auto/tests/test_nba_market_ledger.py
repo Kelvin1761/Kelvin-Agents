@@ -946,3 +946,40 @@ def test_compacted_evaluation_matches_sports_review_for_rich_rows(root, tmp_path
     assert compact_meta == reference_meta
     assert compact['no_prediction_exclusions'] == [{'target_date': DAY, 'game_tag': 'SKIP'}]
     assert compact['counts']['excluded_no_prediction_rows'] == 1
+
+
+def test_day_partitions_preserve_exclusions_first_labels_and_all_evidence(root, tmp_path):
+    import nba_prop_training
+    _full_day(root, tmp_path)
+    first = ledger.read_rows(root, DAY)
+    def remap(day):
+        records = [dict(r, target_date=day) for r in first]
+        for row in records:
+            if row.get("snapshot_id"):
+                row["snapshot_id"] = day + row["snapshot_id"]
+        return records
+    tomorrow = (datetime.fromisoformat(DAY) + timedelta(days=1)).date().isoformat()
+    later = (datetime.fromisoformat(DAY) + timedelta(days=2)).date().isoformat()
+    second = remap(tomorrow)
+    for row in list(second):
+        if row.get("row_type") == "settlement" and row.get("y") is not None:
+            second.append(dict(row, y=1-row["y"]))
+    skipped = remap(later) + [{"row_type": "no_prediction", "target_date": later, "game_tag": None}]
+    for day, rows in ((tomorrow, second), (later, skipped)):
+        ledger.ledger_path(root, day).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    merged = ledger.evaluate(root=root, return_legs=True)
+    ref = ledger.evaluate(root=root, until=DAY, return_legs=True)
+    assert merged["legs"] == ref["legs"] + [
+        dict(r, key=(tomorrow, *r["key"][1:])) for r in ref["legs"]]
+    assert merged["counts"]["excluded_no_prediction_rows"] == len(skipped)-1
+    assert merged["no_prediction_exclusions"] == [{"target_date": later, "game_tag": None}]
+    assert merged["prop_training_evidence"] == nba_prop_training.summary(first + second + skipped)
+    assert merged["sgm"]["counts"]["combos"] == 2 * ref["sgm"]["counts"]["combos"]
+
+
+def test_refuse_cross_date_ledger_row(root, tmp_path):
+    _full_day(root, tmp_path)
+    with ledger.ledger_path(root, DAY).open("a") as output:
+        output.write(json.dumps({"target_date": "2000-01-01", "row_type": "no_prediction"}) + "\n")
+    with pytest.raises(ValueError, match="ledger date mismatch"):
+        ledger.evaluate(root=root)

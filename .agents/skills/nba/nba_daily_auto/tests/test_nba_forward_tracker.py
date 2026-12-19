@@ -44,6 +44,7 @@ def test_registered_child_captures_judge_result_and_exception(monkeypatch, capsy
             raise ValueError('broken judge')
         return {'state': 'evaluated', 'evaluations': {'a': {'verdict': 'PASS'}}}
     monkeypatch.setitem(sys.modules, 'nba_registered_forward', SimpleNamespace(registered=lambda: (arms, [], None), main=main))
+    monkeypatch.setitem(sys.modules, 'hypothesis_judge', SimpleNamespace(control_root=lambda: Path('/nonexistent-fixture')))
     monkeypatch.setattr(sys, 'argv', ['child', '/tmp'])
     exec(tracker._REGISTERED_CHILD, {})
     result = json.loads(capsys.readouterr().out)
@@ -762,3 +763,43 @@ def test_background_worker_keeps_newer_scheduler_board(tmp_path, monkeypatch):
     board = json.loads((tmp_path / 'nba.json').read_text())
     assert board['updated_at'] == new.isoformat()
     assert board['tests'][0]['label'] == 'new'
+
+
+def test_residual_checkpoint_does_not_require_a_bet_count():
+    # FG3 collided with the featured F* prefix and crashed the whole job's summary.
+    report = {t.key: {"error": "unavailable"} for t in tracker.FORWARD_TESTS}
+    for key in ("ast_residual", "fg3_residual"):
+        report[key] = {"days": 18, "flagged_legs": 1004,
+                       "checkpoint": {"days": 30, "flagged_legs": 3000}, "ready": False}
+    report["featured_250"] = {"bets": 187, "checkpoint": {"bets": 250}, "ready": False}
+    line = tracker.summary_line(report)
+    assert line.count("18/30 日、1004/3000 腿") == 2
+    assert "187/250 注" in line
+
+
+def test_shared_script_status_only_read_once_per_pass(tmp_path, monkeypatch):
+    arms = tuple(t for t in tracker.FORWARD_TESTS if t.test in ("FG3", "AST"))
+    calls = []
+
+    class Evaluation:
+        @staticmethod
+        def status(ledger, analysis):
+            calls.append(ledger)
+            return {t.test: {"checkpoint": {"days": 30, "flagged_legs": 3000},
+                             "days": 18, "flagged_legs": 10, "ready": False} for t in arms}
+
+    class Board:
+        @staticmethod
+        def row(*args, **kwargs):
+            return kwargs
+
+        @staticmethod
+        def publish(*args):
+            pass
+
+    monkeypatch.setattr(tracker, "_forward_board", lambda: Board)
+    for _ in range(2):
+        report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=arms,
+                               notify=lambda *args: None, loader=lambda _: Evaluation)
+        assert all(report[t.key]["days"] == 18 for t in arms)
+    assert calls == [tmp_path, tmp_path]

@@ -140,21 +140,29 @@ def _leg_key(game, player, market, line, side) -> tuple:
     return (str(game or ""), str(player or "").strip(), str(market or ""), line, str(side or "over"))
 
 
+def _nba_tracking(exporter=None) -> dict:
+    """Keep both cards on one export. Tests must explicitly supply their source."""
+    if exporter is None:
+        if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
+            return {"records": [], "featured_records": []}
+        backend = str(REPO / "Horse_Racing_Dashboard" / "backend")
+        if backend not in sys.path:
+            sys.path.insert(0, backend)
+        from services.nba_tracking import export_tracking
+        exporter = export_tracking
+    data = exporter(REPO)
+    if not isinstance(data, dict) or any(not isinstance(data.get(key), list)
+                                         for key in ("records", "featured_records")):
+        raise ValueError("invalid NBA tracking export")
+    return data
+
+
 def nba_featured(day: str) -> list[dict]:
-    sys.path.insert(0, str(REPO / "Horse_Racing_Dashboard" / "backend"))
-    from services.nba_tracking import export_tracking
-    return [r for r in export_tracking(REPO).get("featured_records") or [] if r.get("day") == day]
+    return [r for r in _nba_tracking()["featured_records"] if r.get("day") == day]
 
 
 def nba_sgm_records() -> list[dict]:
-    """由 dashboard tracker 讀 SGM 記錄；pytest 唔經注入唔會觸及 export_tracking。"""
-    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
-        return []
-    backend = str(REPO / "Horse_Racing_Dashboard" / "backend")
-    if backend not in sys.path:
-        sys.path.insert(0, backend)
-    from services import nba_tracking
-    return list(nba_tracking.export_tracking(REPO).get("records") or [])
+    return list(_nba_tracking()["records"])
 
 
 _SGM_CODE_ALIASES = {
@@ -400,7 +408,8 @@ def _sgm_summary_block(combos: list[dict]) -> dict:
     won = sum(1 for c in combos if c["state"] == "won")
     lost = sum(1 for c in combos if c["state"] == "lost")
     void = sum(1 for c in combos if c["state"] == "void")
-    pending = sum(1 for c in combos if c["state"] not in ("won", "lost", "void"))
+    unpriced = sum(1 for c in combos if c["state"] == "unpriced")
+    pending = len(combos) - won - lost - void - unpriced
     settled = [c for c in combos if c["state"] in ("won", "lost")]
     n_set = len(settled)
     hit_rate = round(won / n_set, 4) if n_set else None
@@ -431,6 +440,7 @@ def _sgm_summary_block(combos: list[dict]) -> dict:
     corrs = [c["correlation_discount"] for c in settled if c["correlation_discount"] is not None]
     evs = [c["ev"] for c in settled if c["ev"] is not None]
     return {
+        "unpriced": unpriced,
         "combos": len(combos), "settled": n_set, "won": won, "lost": lost, "void": void, "pending": pending,
         "hit_rate": hit_rate, "mean_model_p": mean_mp, "mean_implied_p": mean_ip, "calibration_gap": cal_gap,
         "pnl_units": pnl, "roi": roi, "one_leg_away": ola, "one_leg_away_share": ola_share,
@@ -491,9 +501,17 @@ def nba_classify(minutes: float | None, p: float | None, m: float | None, raw: f
     return "模型判錯"
 
 
-def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_loader=None) -> dict:
+def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_loader=None, *,
+               tracking=None) -> dict:
     rows, meta = nba_rows(day, trail, root)
-    records = list(sgm_loader()) if sgm_loader is not None else nba_sgm_records()
+    if tracking is not None:
+        if sgm_loader is not None:
+            raise ValueError("supply a tracking snapshot or a loader, not both")
+        records = list(tracking.get("records") or [])
+        feats = [r for r in tracking.get("featured_records") or [] if r.get("day") == day]
+    else:
+        records = list(sgm_loader()) if sgm_loader is not None else nba_sgm_records()
+        feats = nba_featured(day)
     sgm_leg_keys = set()
     for rec in records:
         rday, tag = rec.get("day"), rec.get("game_tag")
@@ -510,7 +528,6 @@ def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_
             for x in rows
         ]
     today = [x for x in rows if x["date"] == day]
-    feats = nba_featured(day)
     window = sorted({x["date"] for x in rows if x["date"] < day})
     rng = np.random.default_rng(7)
     devig = [x for x in today if x["m_top3"] is not None]
@@ -821,6 +838,9 @@ def _render_sgm_md(sgm: dict) -> list[str]:
             L.append(_row_md(scope, "正式", blk["formal"]))
         if blk["research"]["combos"]:
             L.append(_row_md(scope, "紙上", blk["research"]))
+    if ds.get("unpriced") or ts.get("unpriced"):
+        L.append("")
+        L.append(f"無賽前報價嘅組合唔計入回報。今日 {ds.get('unpriced', 0)} 組，近窗口 {ts.get('unpriced', 0)} 組。")
     jn = sgm["join"]
     L += ["", f"- Ledger 分鐘配對率：{jn['joined_legs']}/{jn['total_legs']}（{_pct(jn['join_rate'])}）"]
     for scope, blk in (("今日", ds), (f"近 {sgm['trail_days']} 日", ts)):
@@ -901,8 +921,71 @@ def latest_settled(domain: str, cutoff: str) -> str | None:
     return row[0] if row else None
 
 
-def build(domain: str, day: str, trail: int = TRAIL_DAYS) -> dict:
-    return nba_review(day, trail) if domain == "nba" else tennis_review(day, trail)
+def build(domain: str, day: str, trail: int = TRAIL_DAYS, *, nba_exporter=None) -> dict:
+    if domain == "nba":
+        # One immutable view of the two cards. An export scans historical
+        # publications, CLV and the market ledger and used to run twice.
+        return nba_review(day, trail, tracking=_nba_tracking(nba_exporter))
+    return tennis_review(day, trail)
+
+
+def _write_missing(path: Path, content: str) -> None:
+    """Publish a verified file atomically. Never overwrite another run."""
+    import tempfile
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent) as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+        os.link(f.name, path)
+
+
+def recover_nba_day(day: str, *, exporter=None) -> None:
+    """Recover outputs for a settled archive. Never replay messages, AI or predictions."""
+    if Date.fromisoformat(day).isoformat() != day:
+        raise ValueError("invalid NBA recovery date")
+    import wongchoi_roi as board
+    if str(NBA_AUTO) not in sys.path:
+        sys.path.insert(0, str(NBA_AUTO))
+    import nba_combo_roi
+
+    out = PR.output_dir("nba")
+    js, md = out / f"{day}.json", out / f"{day}.md"
+    card = _nba_tracking(exporter)
+    nba_combo_roi.require_board_coverage(card, day)
+    settled = {"won", "lost", "void"}
+    today = [r for r in card["records"] if r.get("day") == day]
+    featured = [r for r in card["featured_records"] if r.get("day") == day]
+    # settle_sgm gives unpriced priority over pending. Never treat a missing
+    # quote as evidence that the underlying games have finished.
+    for combo in today:
+        if combo.get("state") == "unpriced" and combo.get("legs"):
+            if all(leg.get("state") in settled for leg in combo["legs"]):
+                continue
+        if combo.get("state") not in settled:
+            raise ValueError("NBA combination pending")
+    if not (today or featured) or any(r.get("state") not in settled for r in featured):
+        raise ValueError("NBA card empty or pending")
+    existing = js.is_file()
+    report = json.loads(js.read_text(encoding="utf-8")) if existing else nba_review(day, tracking=card)
+    check = report["reconciliation"]
+    if (report["domain"] != "nba" or report["date"] != day or check["ok"] is not True
+            or check["featured_unsettled"] or not report["summary"]["legs"]
+            or check["legs_settled"] != report["summary"]["legs"]):
+        raise ValueError("unverified NBA review")
+    text = render_md(report)
+    if md.exists() and md.read_text(encoding="utf-8") != text:
+        raise ValueError("NBA report mismatch")
+    # Use the same settlement definition as normal postgame. The board
+    # validates both historical series together before publishing either.
+    board.recover_missing_day(day, {
+        "nba": nba_combo_roi.tracking_days(card),
+        "nba_featured": nba_combo_roi.tracking_days({"records": card["featured_records"]}),
+    })
+    if not existing:
+        _write_missing(js, json.dumps(report, ensure_ascii=False, indent=1, default=str))
+    if not md.exists():
+        _write_missing(md, text)
 
 
 def main(argv=None) -> int:
@@ -912,7 +995,13 @@ def main(argv=None) -> int:
     ap.add_argument("--trail-days", type=int, default=TRAIL_DAYS)
     ap.add_argument("--output-dir")
     ap.add_argument("--telegram", action="store_true", help="發 content 摘要（每日一次）")
+    ap.add_argument("--recover-nba", action="store_true", help="只補已核實嘅 NBA 賽後輸出，唔重發")
     a = ap.parse_args(argv)
+    if a.recover_nba:
+        if a.domain != "nba" or a.telegram or a.output_dir or a.trail_days != TRAIL_DAYS:
+            ap.error("--recover-nba uses normal NBA sources without notifications")
+        recover_nba_day(a.date)
+        return 0
     rv = build(a.domain, a.date, a.trail_days)
     out = Path(a.output_dir) if a.output_dir else PR.output_dir(a.domain)
     PR._atomic(out / f"{a.date}.json", json.dumps(rv, ensure_ascii=False, indent=1, default=str))

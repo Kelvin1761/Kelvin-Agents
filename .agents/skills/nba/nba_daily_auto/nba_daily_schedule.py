@@ -1987,6 +1987,7 @@ def _record_roi_board(target_date: str, log: RunLog) -> bool:
         from services.nba_tracking import export_tracking
         tracking = export_tracking(PROJECT_ROOT)
         log.step("bet_tracking", str(tracking.get("status")), records=len(tracking.get("records") or []))
+        nba_combo_roi.require_board_coverage(tracking, target_date)
         entry = wongchoi_roi.record_days("nba", nba_combo_roi.tracking_days(tracking), day=target_date,
                                          since=tracking.get("inception_date"))
         # 大細盤精選 paper bets get their own board line; never mixed into the SGM line.
@@ -2158,6 +2159,51 @@ def _post_review(target_date: str, log: RunLog) -> None:
         log.step("post_review", "failed", error=f"{type(exc).__name__}: {exc}")
 
 
+def _retry_archived_reports(target_date: str, log: RunLog) -> None:
+    """Only the existing full postgame runs can repair a verified archive."""
+    steps = getattr(log, "payload", {}).get("steps", [])
+    evidence = next((s for s in reversed(steps) if s.get("step") == "settlement_evidence"), {})
+    ledger = next((s for s in reversed(steps) if s.get("step") == "market_ledger"
+                   and s.get("action") == "settle"), {})
+    if (evidence.get("status") not in {"created", "duplicate"} or ledger.get("status") != "ok"
+            or not (ledger.get("detail") or {}).get("verdict_status")
+            or os.environ.get("WC_DISABLE_POST_REVIEW")):
+        return
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("WONGCHOI_CONTROL_STATE_ROOT"):
+        return
+    import wongchoi_roi as board
+    reports = board.ledger_path().parent / "reviews" / "nba"
+    attempts = STATE_DIR / f"report_recovery_{target_date}.json"
+
+    def missing():
+        domains = board.load()["domains"]
+        return ([ext for ext in ("json", "md") if not (reports / f"{target_date}.{ext}").is_file()]
+                + [k for k in ("nba", "nba_featured") if ((domains.get(k) or {}).get("day") or "") < target_date])
+
+    try:
+        gaps = missing()
+        if not gaps:
+            return
+        count = int(_read_json(attempts, {"count": 0} if not attempts.exists() else {})["count"])
+        if not 0 <= count < 2:
+            log.step("report_recovery", "failed", reason="retry_limit", missing=gaps)
+            return
+        _write_json(attempts, {"count": count + 1, "missing": gaps})
+        proc = subprocess.run([sys.executable, str(POST_REVIEW_SPORTS), "--domain", "nba", "--date",
+                               target_date, "--recover-nba"], cwd=str(PROJECT_ROOT), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=900)
+        remaining = missing()
+        if proc.returncode or remaining:
+            log.step("report_recovery", "failed", attempt=count + 1, missing=remaining,
+                     detail=(proc.stderr or "").strip()[-250:])
+            return
+        if os.environ.get("WC_DISABLE_POST_SUCCESS_DEPLOY", "").strip().lower() not in {"1", "true", "yes", "on"}:
+            _write_json(STATE_DIR / f"dashboard_pending_{target_date}.json", {"target_date": target_date})
+        log.step("report_recovery", "ok", attempt=count + 1, restored=gaps)
+    except Exception as exc:  # A failed repair must not block ordinary deployment.
+        log.step("report_recovery", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
 def run_postgame(target_date: str, log: RunLog) -> str:
     folder = live_dir(target_date)
     if not is_live(folder):
@@ -2174,6 +2220,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _settle_market_ledger(archives[0], target_date, log)
                     _settle_featured_shadow(target_date, archives, log)
                     _sgm_edge_step(target_date, log)
+                    _retry_archived_reports(target_date, log)
                     _forward_tracker(log)
             else:
                 log.step("settlement_evidence", "blocked", reason="ambiguous_archive_paths")

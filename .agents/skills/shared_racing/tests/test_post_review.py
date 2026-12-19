@@ -83,6 +83,22 @@ def test_cohort_trail_excludes_today_and_reads_direction():
     assert "跨日同方向" in c["reading"] and "市場冇顯著偏差" in c["reading"]
 
 
+def test_bootstrap_assigns_stable_order_to_simultaneous_cohorts(monkeypatch):
+    # A set has process-specific ordering. Make the old iteration order
+    # adversarial without relying on the machine's PYTHONHASHSEED.
+    class ReversedSet(set):
+        def __iter__(self):
+            return iter(sorted(super().__iter__(), reverse=True))
+
+    today = "2026-11-25"
+    labels = ["tag:Z", "tag:A", "tag:A"]
+    rows = [_row(today, "t", 1, i, i + 1, 1, 5.0, cohorts=labels) for i in range(P.TODAY_MIN_N)]
+    monkeypatch.setattr(P, "set", ReversedSet, raising=False)
+    out = P._cohorts(rows, today, [], np.random.default_rng(7))
+    assert [c["cohort"] for c in out] == ["tag:A", "tag:Z"]
+    assert all(c["today_n"] == len(rows) for c in out)
+
+
 def test_small_cohorts_not_reported():
     today = "2026-11-25"
     rows = [_row(today, "t", 1, i, i + 1, 1, 5.0, cohorts=["tag:Y"]) for i in range(P.TODAY_MIN_N - 1)]

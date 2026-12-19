@@ -34,6 +34,10 @@ class ForwardTest:
     stopped: bool = False
 
 
+# Checkpoint units are fixed by the individual experiment, not by its first letter.
+_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600"))
+
+
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
@@ -568,7 +572,7 @@ def _numbers(test: ForwardTest, result: dict) -> str:
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；" + "；".join(
                     f"{side} {sides.get(side, {}).get('n', 0)} 腿 {fmt(sides.get(side, {}).get('residual'))}"
                     for side in ('over', 'under')))
-    if test.test.startswith(("F", "V2_")):
+    if test.test in _FEATURED_BET_TESTS:
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         hit = result.get("hit_rate")
         return (f"{result.get('n_bets')} 注、{result.get('days')} 日；命中 {'N/A' if hit is None else f'{hit * 100:.1f}%'}；"
@@ -657,6 +661,10 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
           loader: Callable = _load) -> dict:
     """→ {key: progress}。夠數就凍結評估一次並 notify（notify_once 保證唔會重覆推）。"""
     report: dict = {}
+    # A frozen evaluator's status() describes all its checkpoints. Avoid reading
+    # the entire ledger for each checkpoint. Never cache an evaluation or failure,
+    # and never reuse a status across runs.
+    status_for_script = {}
     grouped = None
     group_error = None
     disagree_script = "docs/experiments/patches/nba_featured_disagree/evaluate.py"
@@ -699,8 +707,14 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                     continue
                 progress = grouped[0][test.test]
             else:
-                module = loader(test.script)
-                progress = module.status(ledger, analysis)[test.test]
+                if test.script not in status_for_script:
+                    module = loader(test.script)
+                    statuses = module.status(ledger, analysis)
+                    if not isinstance(statuses, dict) or test.test not in statuses:
+                        raise ValueError("missing checkpoint status")
+                    status_for_script[test.script] = (module, statuses)
+                module, statuses = status_for_script[test.script]
+                progress = dict(statuses[test.test])
         except Exception as exc:  # noqa: BLE001 — a tracker failure must never block postgame
             report[test.key] = {"error": f"{type(exc).__name__}: {exc}"}
             continue
@@ -805,13 +819,13 @@ def summary_line(report: dict) -> str:
         item = report.get(test.key) or {}
         if test.stopped:
             parts.append(f"{test.experiment} 已停（REJECT，Kelvin 2026-12-08）")
-        elif item.get("error"):
+        elif item.get("error") or not item.get("checkpoint"):
             parts.append(f"{test.experiment} ⚠️")
         elif test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500"):
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注"
                          + (f"（{item['blocked_reason']}）" if item.get('blocked_reason') else "")
                          + (" ✅" if item.get("ready") else ""))
-        elif test.test.startswith(("F", "V2_")):
+        elif test.test in _FEATURED_BET_TESTS:
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 注"
                          + (" ✅" if item.get("ready") else ""))
         elif test.test in ("DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I"):

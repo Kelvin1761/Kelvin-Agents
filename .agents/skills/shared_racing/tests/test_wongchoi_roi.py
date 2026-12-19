@@ -108,3 +108,50 @@ def test_updated_nba_marks_both_nba_rows(tmp_path):
     text = roi.render(updated="nba", today="2026-11-05", path=tmp_path / "roi.json")
     assert "🏀 NBA 大細盤精選（紙上盤） 🆕\n" in text
     assert "🏀 NBA SGM（只追蹤，唔計入合共） 🆕\n" in text
+
+
+def test_recovery_preserves_history_and_rejects_partial_agreement(tmp_path):
+    import pytest
+    path = tmp_path / "board.json"
+    old, day = "2026-12-18", "2026-12-19"
+    domains = ("nba", "nba_featured")
+    _seed(path)
+    au = roi.load(path)["domains"]["au"]
+    rows = {old: roi.make_row(3, 1, pnl=-1), day: roi.make_row(2, 1, pnl=0.2)}
+    for k in domains:
+        roi.record_days(k, {old: rows[old]}, day=old, since=old, path=path)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="history"):
+        roi.recover_missing_day(day, {"nba": rows, "nba_featured": {day: rows[day]}}, path=path)
+    assert path.read_bytes() == before
+    assert roi.recover_missing_day(day, dict.fromkeys(domains, rows), path=path) == list(domains)
+    after = path.read_bytes()
+    board = roi.load(path)["domains"]
+    assert board["au"] == au
+    for k in domains:
+        assert board[k]["day"] == day and board[k]["days"] == rows
+        assert board[k]["cumulative"] == roi.add_rows(rows.values())
+    assert roi.recover_missing_day(day, dict.fromkeys(domains, rows), path=path) == []
+    with pytest.raises(ValueError, match="newer"):
+        roi.recover_missing_day(old, dict.fromkeys(domains, rows), path=path)
+    assert path.read_bytes() == after
+
+
+def test_recovery_preserves_pre_inception_entries_outside_cumulative(tmp_path):
+    p = tmp_path / "roi_board.json"
+    first, start, day = "2026-11-10", "2026-11-11", "2026-11-12"
+    prior = {first: roi.make_row(4, 2, pnl=3.5), start: roi.make_row(1, 0, pnl=-1)}
+    roi.record_days("nba_featured", prior, since=start, day=start, path=p)
+    source = {start: prior[start], day: roi.make_row(2, 1, pnl=-0.1)}
+    assert roi.recover_missing_day(day, {"nba_featured": source}, path=p) == ["nba_featured"]
+    card = roi.load(p)["domains"]["nba_featured"]
+    assert card["days"] == {**prior, **source}
+    assert card["cumulative"] == roi.add_rows(source.values())
+
+
+def test_recover_first_settled_day_after_empty_board(tmp_path):
+    path = tmp_path / "board.json"
+    day = "2026-11-12"
+    roi.record_days("nba", {}, day="2026-11-11", path=path)
+    roi.recover_missing_day(day, {"nba": {day: roi.make_row(1, 0, pnl=-1)}}, path=path)
+    assert roi.load(path)["domains"]["nba"]["since"] == day
