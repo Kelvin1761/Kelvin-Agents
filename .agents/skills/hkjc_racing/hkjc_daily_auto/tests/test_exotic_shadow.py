@@ -398,3 +398,170 @@ def test_legacy_seal_without_names_cannot_settle(tmp_path):
     (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}))
     assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
     assert json.loads(path.read_text())['settlement']['rows'] == []
+
+
+def _two_races(tmp_path):
+    import json
+    from copy import deepcopy
+    meeting = tmp_path / "2026-12-16_ShaTin"
+    meeting.mkdir()
+    path = meeting / "HKJC_Exotic_Shadow.json"
+    rows = lambda combo: [{"combination": combo, "model_probability": .1}]
+    make_seal(path, {"Q": rows([1, 2]), "QP": rows([1, 3]), "TRIO": rows([1, 2, 3])})
+    source = json.loads(path.read_text())
+    races = source["prediction"]["races"]
+    races["2"] = deepcopy(races["1"])
+    source["prediction_sha256"] = shadow._digest(source["prediction"])
+    path.write_text(json.dumps(source))
+    for key, race in races.items():
+        horses = {n: {"horse_name": name} for n, name in race["horse_names"].items()}
+        (meeting / f"Race_{key}_Logic.json").write_text(json.dumps({
+            "race_analysis": {"race_number": key}, "horses": horses}))
+        card = f"日期: 2026-12-16\n地點: 沙田\n場次: 第{key}場\n時間: 15:00\n"
+        card += "".join(f"馬號: {n}\n馬名: {h['horse_name']}\n" for n, h in horses.items())
+        (meeting / f"12-16 Race {key} 排位表.md").write_text(card)
+    return meeting, path, source
+
+
+@pytest.mark.parametrize("change", ["name", "missing", "duplicated", "blank", "scratch", "no_number"])
+def test_field_checks_include_runners_outside_top_choices(tmp_path, change):
+    import json
+    from types import SimpleNamespace
+    from copy import deepcopy
+    from importlib import util
+    module = ROOT / "Horse_Racing_Dashboard/backend/services/hkjc_exotic_display.py"
+    spec = util.spec_from_file_location("exotic_display_fixture", module)
+    display = util.module_from_spec(spec)
+    spec.loader.exec_module(display)
+    meeting, path, source = _two_races(tmp_path)
+    original = path.read_bytes()
+    horses = [{"horse_number": n, "horse_name": f" Horse {n} (A123) "} for n in range(1, 5)]
+    modified = deepcopy(horses)
+    if change == "name":
+        modified[-1]["horse_name"] = "Replacement"
+    if change == "blank":
+        modified[-1]["horse_name"] = "  "
+    if change == "missing":
+        modified.pop()
+    if change == "duplicated":
+        modified.append(modified[-1])
+    if change == "scratch":
+        modified[-1]["scratched"] = True
+    if change == "no_number":
+        modified[-1].pop("horse_number")
+    races = [{"race_number": i, "horses": h, "exotic_shadow": {"stale": True}}
+             for i, h in enumerate((horses, modified), 1)]
+    ctx = {"races_by_analyst": {"a": races}}
+    display.attach_exotic(SimpleNamespace(folder_paths={"a": meeting}), ctx)
+    assert set(races[0]["exotic_shadow"]) == {"Q", "QP"}
+    assert "exotic_shadow" not in races[1]
+    assert original == path.read_bytes()
+    assert json.loads(original)["prediction_sha256"] == source["prediction_sha256"]
+
+
+def test_two_race_result_error_retains_other_rows_and_reports_error(tmp_path):
+    import json
+    meeting, path, source = _two_races(tmp_path)
+    results = {n: {"results": [{"horse_no": str(i), "horse_name": f"Horse {i}", "pos": str(i)}
+                               for i in range(1,5)]} for n in ("1", "2")}
+    result = meeting / "全日賽果.json"
+    result.write_text(json.dumps(results))
+    assert shadow.run_for_meeting(meeting)["status"] == "settled"
+    assert len(json.loads(path.read_text())["settlement"]["rows"]) == 6
+    results["2"]["results"][3]["horse_name"] = "Replacement"
+    result.write_text(json.dumps(results))
+    for _ in range(2):
+        out = shadow.run_for_meeting(meeting)
+        assert out["status"] == "settle_error" and out["failed_races"] == ["2"]
+        doc = json.loads(path.read_text())
+        assert doc["prediction"] == source["prediction"]
+        assert doc["settlement"]["status"] == "settle_error"
+        assert doc["failed_races"] == ["2"]
+        assert [x["race"] for x in doc["settlement"]["rows"]] == [1, 1, 1]
+    results["2"]["results"][3]["horse_name"] = "Horse 4"
+    result.write_text(json.dumps(results))
+    assert shadow.run_for_meeting(meeting)["status"] == "settled"
+    assert "failed_races" not in json.loads(path.read_text())
+
+
+def test_live_replacement_vetoes_only_its_new_seals(tmp_path):
+    import json
+    from datetime import datetime
+    meeting, path, source = _two_races(tmp_path)
+    pool = {"status": "START_SELL", "odds": {"1,2": 7.5, "1,3": 6.0}}
+    snap = {"captured_at": "2026-12-16T14:50:00+08:00",
+            "races": {i: {"QIN": pool, "QPL": pool} for i in ("1", "2")}}
+    (meeting / "HKJC_Exotic_Odds_History.json").write_text(json.dumps({
+        "date": "2026-12-16", "venue": "ShaTin", "venue_code": "ST", "platform": "hkjc",
+        "snapshots": [snap]}))
+    for i in ("1", "2"):
+        logic = {"race_analysis": {"race_number": i}, "horses": {
+            str(n): {"horse_name": f"Horse {n}"} for n in range(1, 5)}}
+        if i == "2":
+            logic["horses"]["4"]["horse_name"] = "Replacement"
+        (meeting / f"Race_{i}_Logic.json").write_text(json.dumps(logic))
+    vetoes = shadow.quote_vetoes(meeting, source["prediction"]["races"])
+    assert vetoes == {"2": "changed_field"}
+    allowed = set(source["prediction"]["races"]) - set(vetoes)
+    assert allowed == {"1"}
+    shadow.refresh_prices(source, [snap], datetime.fromisoformat("2026-12-16T14:51:00+08:00"),
+                          "2026-12-16", quote_races=allowed)
+    assert set(source["price_seals"]["1"]) == {"Q", "QP"}
+    assert not source["price_seals"]["2"]
+    assert source["races"]["2"]["pools"]["Q"]["rows"][0]["odds"] is None
+    (meeting / "Race_1_Logic.json").write_text('{"horses": {}, "horses": {}}')
+    assert shadow.quote_vetoes(meeting, source["prediction"]["races"])["1"] == "unreadable_logic"
+    path.write_text(json.dumps(source))
+    result = shadow.run_for_meeting(meeting)
+    assert set(result["quote_vetoes"]) == {"1", "2"}
+    assert json.loads(path.read_text())["price_seals"] == source["price_seals"]
+
+
+def test_missing_live_inputs_and_new_card_are_reported(tmp_path):
+    import json
+    meeting, path, source = _two_races(tmp_path)
+    (meeting / "Race_1_Logic.json").unlink()
+    card = meeting / "12-16 Race 2 排位表.md"
+    text = card.read_text()
+    card.write_text(text.replace("Horse 4", "New horse"))
+    vetoes = shadow.run_for_meeting(meeting)["quote_vetoes"]
+    assert vetoes == {"1": "unreadable_logic", "2": "changed_card"}
+    assert json.loads(path.read_text())["quote_vetoes"] == vetoes
+    card.write_text(text.replace("15:00", "14:50"))
+    assert shadow.quote_vetoes(meeting, source["prediction"]["races"])["2"] == "retimed"
+
+
+def test_optional_verifier_failure_can_only_veto_new_quotes(tmp_path, monkeypatch):
+    import json
+    meeting, path, source = _two_races(tmp_path)
+    def faulty(*args):
+        raise ImportError("extractor unavailable")
+    monkeypatch.setattr(shadow, "quote_vetoes", faulty)
+    result = meeting / "全日賽果.json"
+    results = {n: {"results": [{"horse_no": str(i), "horse_name": f"Horse {i}", "pos": str(i)}
+                               for i in range(1, 5)]} for n in ("1", "2")}
+    result.write_text(json.dumps(results))
+    out = shadow.run_for_meeting(meeting)
+    assert out["status"] == "settled" and out["quote_vetoes"] == {"1":"veto_error", "2":"veto_error"}
+    assert len(json.loads(path.read_bytes())["settlement"]["rows"]) == 6
+    results["1"]["results"][0]["horse_name"] = "New"
+    result.write_text(json.dumps(results))
+    out = shadow.run_for_meeting(meeting)
+    assert out["status"] == "settle_error" and out["failed_races"] == ["1"]
+    result.write_text("{")
+    assert shadow.run_for_meeting(meeting)["status"] == "settle_error"
+    assert "failed_races" not in json.loads(path.read_bytes())
+
+
+def test_declared_scratch_supersedes_stale_logic_for_prices_only(tmp_path):
+    import json
+    meeting, path, source = _two_races(tmp_path)
+    from datetime import datetime
+    data = {"date": "2026-12-16", "venue": "ShaTin", "platform": "hkjc",
+            "source": "bet.hkjc.com GraphQL sp4e_racing_pmPool (WIN, PLA)",
+            "snapshots": [{"captured_at": "2026-12-16T07:00:00+08:00", "races": {
+                "1": {"pre_race": True, "scratched": ["3"]},
+                "2": {"pre_race": False, "scratched": ["2"]}}}]}
+    (meeting / "HKJC_Odds_History.json").write_text(json.dumps(data))
+    cutoff = datetime.fromisoformat("2026-12-16T14:50:00+08:00")
+    assert shadow.quote_vetoes(meeting, source["prediction"]["races"], as_of=cutoff) == {"1": "withdrawal"}

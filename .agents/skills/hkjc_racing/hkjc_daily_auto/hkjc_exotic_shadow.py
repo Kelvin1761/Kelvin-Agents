@@ -256,7 +256,112 @@ def _digest(value):
                                    separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def refresh_prices(doc, snapshots, now, day):
+def matching_field(forecast, entries):
+    """The saddlecloth is reusable. Require a full one-to-one number/name match."""
+    import re
+    try:
+        numbers = forecast["horse_numbers"]
+        names = forecast["horse_names"]
+        if (not isinstance(numbers, list) or len(numbers) < 2 or not isinstance(names, dict)
+                or any(type(n) is not int or n <= 0 for n in numbers)
+                or len(set(numbers)) != len(numbers) or set(names) != set(map(str, numbers))):
+            return False
+        expected = {k: normalize_horse_name(v) for k, v in names.items()}
+        if "" in expected.values() or len(set(expected.values())) != len(expected):
+            return False
+        actual = {}
+        for number, horse in entries:
+            key = str(number)
+            if (not re.fullmatch(r"[1-9]\d*", key) or key in actual
+                    or str(horse.get("horse_number", key)) != key
+                    or any(horse.get(k) for k in ("scratched", "is_scratched", "withdrawn"))):
+                return False
+            actual[key] = normalize_horse_name(horse["horse_name"])
+        return actual == expected
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def quote_vetoes(meeting, forecasts, *, as_of=None):
+    """A live racecard can veto new prices. It cannot rewrite a sealed forecast."""
+    import json
+    import re
+
+    def unique(items):
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("duplicate key")
+        return result
+
+    from datetime import datetime, timezone
+    from hkjc_benter_stage2 import HK, timestamp, validate_history
+    scripts = Path(__file__).resolve().parents[1] / "hkjc_race_extractor" / "scripts"
+    for module_dir in (scripts, _SHARED.parents[1]):
+        if str(module_dir) not in sys.path:
+            sys.path.insert(0, str(module_dir))
+    from extract_trackwork import parse_racecard_horse_list
+    from shared_wong_choi.immutable_snapshot import bounded_regular_read
+    from shared_wong_choi.learning_racing_time import parse_hkjc_card
+
+    vetoes = {}
+    # The official WIN and PLA feed identifies withdrawals even when the
+    # downloaded card still lists the reserve or original starter.
+    history = meeting / "HKJC_Odds_History.json"
+    if history.exists():
+        data = json.loads(bounded_regular_read(history), object_pairs_hook=unique)
+        validate_history(data, meeting.name[:10], meeting.name[11:])
+        now = as_of or datetime.now(timezone.utc)
+        for snap in data["snapshots"]:
+            observed = timestamp(snap["captured_at"])
+            age = (date.fromisoformat(meeting.name[:10]) - observed.astimezone(HK).date()).days
+            if not 0 <= age <= 2:
+                continue
+            for n, market in snap["races"].items():
+                if (n in forecasts and market.get("pre_race") is True and market.get("scratched")
+                        and observed <= now and observed < timestamp(forecasts[n]["start_at"])):
+                    vetoes[n] = "withdrawal"
+    for number, forecast in forecasts.items():
+        if not re.fullmatch(r"[1-9]\d*", number):
+            raise ValueError("invalid race number")
+        reason = "unreadable_logic"
+        try:
+            path = meeting / f"Race_{number}_Logic.json"
+            raw = bounded_regular_read(path)
+            logic = json.loads(raw, object_pairs_hook=unique)
+            race = logic["race_analysis"]
+            if (str(race["race_number"]) != number or race.get("abandoned")
+                    or not matching_field(forecast, logic["horses"].items())):
+                vetoes[number] = "changed_field"
+                continue
+            reason = "unreadable_card"
+            cards = list(meeting.glob(f"* Race {number} 排位表.md"))
+            if len(cards) != 1:
+                vetoes[number] = reason
+                continue
+            card = bounded_regular_read(cards[0])
+            start = parse_hkjc_card(card, meeting.name, int(number))
+            if start != datetime.fromisoformat(forecast["start_at"].replace("Z", "+00:00")):
+                vetoes[number] = "retimed"
+                continue
+            horses = parse_racecard_horse_list(meeting, int(number))
+            if not matching_field(forecast, ((h["horse_no"], h) for h in horses)):
+                vetoes[number] = "changed_card"
+            if card != bounded_regular_read(cards[0]) or raw != bounded_regular_read(path):
+                vetoes[number] = "changed_during_check"
+        except (KeyError, OSError, TypeError, ValueError, AttributeError, OverflowError):
+            vetoes[number] = reason
+    return vetoes
+
+
+def checked_quote_vetoes(meeting, forecasts):
+    # No failure in an optional live source may prevent official settlement.
+    try:
+        return quote_vetoes(meeting, forecasts)
+    except Exception:
+        return {n: "veto_error" for n in forecasts}
+
+
+def refresh_prices(doc, snapshots, now, day, *, quote_races=None):
     """Verify the immutable forecast and price seals, then rebuild the display."""
     from datetime import datetime, timedelta
     prediction = doc['prediction']
@@ -275,7 +380,8 @@ def refresh_prices(doc, snapshots, now, day):
             if seal is not None and (not verify_snapshot(seal) or
                     select_snapshot([seal['snapshot']], day, start, pool_of) != seal):
                 raise ValueError('price digest mismatch')
-            if seal is None and now >= start - timedelta(minutes=10):
+            if (seal is None and now >= start - timedelta(minutes=10)
+                    and (quote_races is None or number in quote_races)):
                 available = [s for s in snapshots if _captured_before(s, now)]
                 seal = select_snapshot(available, day, start, pool_of)
                 if seal:
@@ -479,12 +585,25 @@ def run_for_meeting(meeting_dir):
             odds_path = meeting / 'HKJC_Exotic_Odds_History.json'
             odds_doc = json.loads(odds_path.read_text(encoding='utf-8')) if odds_path.exists() else {}
             snapshots = odds_doc.get('snapshots', []) if odds_doc.get('date') == day else []
-            refresh_prices(doc, snapshots, datetime.now(timezone.utc), day)
+            if doc.get("meeting") != meeting.name or doc.get("schema_version") != 1:
+                return {"status": "seal_error", "path": str(output)}
+            vetoes = checked_quote_vetoes(meeting, doc["prediction"]["races"])
+            allowed = set(doc["prediction"]["races"]) - set(vetoes)
+            if vetoes:
+                doc["quote_vetoes"] = vetoes
+            else:
+                doc.pop("quote_vetoes", None)
+            refresh_prices(doc, snapshots, datetime.now(timezone.utc), day, quote_races=allowed)
         except (KeyError, TypeError, ValueError, OSError):
             return {'status': 'seal_error', 'path': str(output)}
-        write(doc)
+        info = {'path': str(output), 'quote_vetoes': vetoes}
         if not any(meeting.glob('*全日賽果.json')):
-            return {'status': 'sealed' if 'settlement' not in doc else 'settled', 'path': str(output)}
+            write(doc)
+            status = 'sealed' if 'settlement' not in doc else 'settled'
+            if (doc.get('settlement') or {}).get('status') == 'settle_error':
+                status = 'settle_error'
+            return {'status': status, **info}
+        doc.pop('failed_races', None)
         try:
             if meeting.name != f'{day}_{meeting.name[11:]}':
                 raise ValueError('invalid meeting identity')
@@ -493,9 +612,10 @@ def run_for_meeting(meeting_dir):
         except (OSError, ValueError, TypeError):
             doc['settlement'] = {'status': 'settle_error', 'rows': []}
             write(doc)
-            return {'status': 'settle_error', 'path': str(output)}
+            return {'status': 'settle_error', **info}
         dividends = _dividends(meeting, day, result_file)
         settled = []
+        invalid = []
         for number, race in doc['races'].items():
             field = race['horse_numbers']
             rows, scratches, numbers = [], [], []
@@ -524,35 +644,44 @@ def run_for_meeting(meeting_dir):
             scratched = set(scratches)
             if (len(field) != len(set(field)) or len(numbers) != len(set(numbers))
                     or set(numbers) != set(field)):
-                doc['settlement'] = {'status': 'settle_error', 'rows': []}
-                write(doc)
-                return {'status': 'settle_error', 'path': str(output)}
+                # A field mismatch invalidates every combination for this race.
+                # Keep the original error signal, never discard other verified races.
+                invalid.append(number)
+                continue
             top = [r for r in rows if 1 <= r['placing'] <= 3]
             if len(top) != 3 or {r['placing'] for r in top} != {1, 2, 3}:
                 continue
             top.sort(key=lambda r: r['placing'])
             winners = {'Q': set(r['horse_no'] for r in top[:2]), 'QP': set(r['horse_no'] for r in top),
                        'TRIO': set(r['horse_no'] for r in top)}
+            if any(len(row['combination']) != (3 if pool == 'TRIO' else 2)
+                   or len(set(row['combination'])) != len(row['combination'])
+                   or not set(row['combination']).issubset(field)
+                   for pool, data in race['pools'].items() for row in data['rows']):
+                invalid.append(number)
+                continue
             for pool, data in race['pools'].items():
                 for row in data['rows']:
                     combo = sorted(row['combination'])
-                    if len(combo) != len(set(combo)) or not set(combo).issubset(set(field)):
-                        doc['settlement'] = {'status': 'settle_error', 'rows': []}
-                        write(doc)
-                        return {'status': 'settle_error', 'path': str(output)}
                     void = bool(set(combo) & scratched)
                     hit = None if void else set(combo).issubset(winners[pool])
                     settled.append({'kind': 'result', 'date': day, 'venue': meeting.name[11:],
                                     'race': int(number), 'pool': pool, 'combo': combo,
                                     'hit': hit, 'dividend': dividends.get((int(number), pool, tuple(combo))) if hit else None,
                                     'status': 'void' if void else 'settled'})
+        if invalid:
+            doc['failed_races'] = invalid
+            doc['settlement'] = {'status': 'settle_error', 'rows': settled}
+            if settled:
+                doc['settlement'].update(source=result_file.name, dividend_unit_hkd=10)
+            write(doc)
+            return {'status': 'settle_error', 'failed_races': invalid, **info}
         if settled:
             doc['settlement'] = {'source': result_file.name, 'dividend_unit_hkd': 10, 'rows': settled}
-            write(doc)
         elif 'settlement' in doc:
             del doc['settlement']
-            write(doc)
-        return {'status': 'settled' if settled else 'sealed', 'path': str(output)}
+        write(doc)
+        return {'status': 'settled' if settled else 'sealed', **info}
 
 
 def main(argv=None):

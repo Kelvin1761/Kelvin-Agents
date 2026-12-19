@@ -21,12 +21,19 @@ def attach_exotic(meeting, races_data):
             scripts = Path(__file__).resolve().parents[3] / '.agents/skills/hkjc_racing/hkjc_daily_auto'
             if str(scripts) not in sys.path:
                 sys.path.insert(0, str(scripts))
-            from hkjc_exotic_shadow import refresh_prices
+            from hkjc_exotic_shadow import matching_field, checked_quote_vetoes, refresh_prices
             refresh_prices(doc, [], datetime.now(timezone.utc), path.name[:10])
+            vetoes = checked_quote_vetoes(path, doc['prediction']['races'])
             settlements = (doc.get('settlement') or {}).get('rows', [])
             for race in races:
                 number = str(race.get('race_number'))
-                pools = (doc.get('races') or {}).get(number, {}).get('pools', {})
+                forecast = (doc.get('races') or {}).get(number, {})
+                horses = race.get('horses')
+                if (number in vetoes or number in doc.get('failed_races', ()) or
+                        race.get('abandoned') or not isinstance(horses, list) or
+                        not matching_field(forecast, ((h.get('horse_number'), h) for h in horses))):
+                    continue
+                pools = forecast.get('pools', {})
                 output = {}
                 for pool in ('Q', 'QP'):
                     rows = []

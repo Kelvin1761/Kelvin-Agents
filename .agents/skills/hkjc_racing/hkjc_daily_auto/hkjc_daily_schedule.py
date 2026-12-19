@@ -754,6 +754,9 @@ def step_exotic_shadow(meeting_dir: Path, phase: str) -> None:
         from hkjc_exotic_shadow import run_for_meeting
         result = run_for_meeting(meeting_dir)
         status = result.get("status")
+        vetoes = result.get("quote_vetoes") or {}
+        if vetoes:
+            log(f"⚠️ HKJC 組合 {meeting_dir.name} 部分場次停封新價 {vetoes}")
         if status not in ("sealed", "settled"):
             log(f"⚠️ HKJC exotic shadow {phase} {meeting_dir.name}: {status}")
         else:
