@@ -484,10 +484,14 @@ def cached_page_race_number(cache_file):
         return None
 
 
-def parse_race(html):
-    """由賽事頁 HTML 抽出 meta + 逐匹馬 + 逐場往績。"""
+def _race_text(html):
     txt = to_text(html)
-    flat = re.sub(r"\s+", " ", txt)
+    return txt, re.sub(r"\s+", " ", txt)
+
+
+def parse_race(html, *, result_header_only=False):
+    """由賽事頁 HTML 抽出 meta + 逐匹馬 + 逐場往績。"""
+    txt, flat = _race_text(html)
     meta = {}
     # The temperature is the next sibling on SportsbetForm.  Flattening the
     # page used to turn ``Track: Good`` + ``25°C`` into the impossible going
@@ -557,6 +561,11 @@ def parse_race(html):
     if m:
         meta.setdefault("distance", int(m.group(1)))
 
+    if result_header_only:
+        # Historical CSV needs only the race number and track condition.
+        # It reads dated runner records separately, never current profiles.
+        return {"meta": meta}
+
     overview = parse_overview(html)
     # 名 → ID 對應，寫 meeting 檔嗰陣攞騎練統計用
     meta["people_by_name"] = parse_people(html)
@@ -583,6 +592,30 @@ def parse_race(html):
             r'href="/(Jockey|Trainer)/(\d+)/"\s+title="([^"]*?)\s*-\s*Career Statistics"', html)
     }
 
+    runs = _parse_flat_runs(flat)
+    # ── 配備變更（2026-08-26）─────────────────────────────────────────────
+    # 賽事頁有一段配備公告，例如
+    #   <a class="anchorlink" href="#02">Chef's Kiss</a> Blinkers OFF FIRST TIME.
+    # 由頭到尾冇人抽。實測（817 場 / 2,245 條，按馬匹數修正）三個類別都係負：
+    #   首次配戴 −2.15pp [−4.75,+0.34] ・ 再次配戴 −2.73pp [−7.21,+1.93]
+    #   **除下 OFF FIRST TIME −3.86pp [−6.94,−0.75] 顯著**
+    # 機制：會俾人搞配備嘅馬，就係馬房覺得要修嘅馬。
+    #
+    # ⚠️ 唔入排名。實測加落 ability 四個 k 全部跨 0，而且量到同 `form_score`
+    # 重複（有配備變更嘅馬 form 平均 59.83 vs 冇嘅 62.10）—— form 已經知。
+    # 抽佢係為咗出報告：一個顯著嘅負訊號，用戶睇分析嗰陣想知。
+    # 賽前公告，所以 point-in-time 安全，唔似 career overview 嗰批會賽後刷新。
+    gear = {}
+    for gm in RE_GEAR.finditer(html):
+        name = _html.unescape(gm.group(1)).strip()
+        note = re.sub(r"\s+", " ", gm.group(2)).strip().rstrip(".")
+        if name and note:
+            gear.setdefault(name, []).append(note)
+    meta["gear_changes"] = {k: "；".join(v) for k, v in gear.items()}
+    return {"meta": meta, "overview": overview, "runs": runs, "text": txt}
+
+
+def _parse_flat_runs(flat):
     # 逐場往績：由 "Finished x/y" 錨定，向後掃同一段落
     runs = []
     starts = [m.start() for m in RE_RUN.finditer(flat)]
@@ -634,26 +667,7 @@ def parse_race(html):
                          winning_time.group("time") if winning_time else None
                      ),
                      "opponents": opps})
-    # ── 配備變更（2026-08-26）─────────────────────────────────────────────
-    # 賽事頁有一段配備公告，例如
-    #   <a class="anchorlink" href="#02">Chef's Kiss</a> Blinkers OFF FIRST TIME.
-    # 由頭到尾冇人抽。實測（817 場 / 2,245 條，按馬匹數修正）三個類別都係負：
-    #   首次配戴 −2.15pp [−4.75,+0.34] ・ 再次配戴 −2.73pp [−7.21,+1.93]
-    #   **除下 OFF FIRST TIME −3.86pp [−6.94,−0.75] 顯著**
-    # 機制：會俾人搞配備嘅馬，就係馬房覺得要修嘅馬。
-    #
-    # ⚠️ 唔入排名。實測加落 ability 四個 k 全部跨 0，而且量到同 `form_score`
-    # 重複（有配備變更嘅馬 form 平均 59.83 vs 冇嘅 62.10）—— form 已經知。
-    # 抽佢係為咗出報告：一個顯著嘅負訊號，用戶睇分析嗰陣想知。
-    # 賽前公告，所以 point-in-time 安全，唔似 career overview 嗰批會賽後刷新。
-    gear = {}
-    for gm in RE_GEAR.finditer(html):
-        name = _html.unescape(gm.group(1)).strip()
-        note = re.sub(r"\s+", " ", gm.group(2)).strip().rstrip(".")
-        if name and note:
-            gear.setdefault(name, []).append(note)
-    meta["gear_changes"] = {k: "；".join(v) for k, v in gear.items()}
-    return {"meta": meta, "overview": overview, "runs": runs, "text": txt}
+    return runs
 
 
 # ── 覆蓋率量度 ──────────────────────────────────────────────────────────────
@@ -977,7 +991,9 @@ def parse_runner_blocks(html, *, include_runs=True):
             continue
         s = offsets[b.get("_start", 0)]
         e = offsets[min(b.get("_end", len(lines) - 1) + 1, len(lines) - 1)]
-        b["runs"] = parse_race(full[s:e])["runs"] if e > s else []
+        # The runner slice only needs its history. Keep the same second
+        # text normalization as parse_race, without parsing page metadata.
+        b["runs"] = _parse_flat_runs(_race_text(full[s:e])[1]) if e > s else []
     return blocks
 
 
