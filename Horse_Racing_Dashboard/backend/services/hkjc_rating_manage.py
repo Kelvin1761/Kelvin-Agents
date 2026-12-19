@@ -7,7 +7,6 @@ rating_manage 定義（EXP-20261218-04 同一份），唔讀任何權重。
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 from functools import lru_cache
@@ -20,7 +19,11 @@ def _history_for_day(path, mtime_ns, size, inode, day):
     profiles = table.get("horses") if isinstance(table, dict) and table.get("version") == 1 else {}
     if not isinstance(profiles, dict):
         profiles = {}
-    return profiles, trainer_drop_rates(profiles.values(), day)
+    extra = table.get("trainer_pairs") if profiles else None
+    histories = list(profiles.values())
+    if isinstance(extra, list):
+        histories.extend(pair for pair in extra if isinstance(pair, list) and len(pair) == 2)
+    return profiles, trainer_drop_rates(histories, day)
 
 
 def load_rating_manage(analysis_path: Path) -> dict[int, dict]:
@@ -28,7 +31,7 @@ def load_rating_manage(analysis_path: Path) -> dict[int, dict]:
     scripts = Path(__file__).resolve().parents[3] / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
     if str(scripts) not in sys.path:
         sys.path.insert(0, str(scripts))
-    from hkjc_racing_engine.rating_manage import observations, _date, _number, valid_profile_id
+    from hkjc_racing_engine.rating_manage import observations, _date, _number, valid_profile_id, recent_rating_rows
     from hkjc_racing_engine.starts import is_valid_start
     import wongchoi_paths
     path = analysis_path.with_name(analysis_path.name.replace("_Auto_Analysis.md", "_Logic.json"))
@@ -57,16 +60,7 @@ def load_rating_manage(analysis_path: Path) -> dict[int, dict]:
         data = horse.get("_data") or {}
         if not isinstance(data, dict):
             continue
-        ratings = re.split(r"\s*→\s*", str(data.get("rating_trend") or ""))
-        ratings = [int(v) if v.isdigit() else None for v in ratings]
-        runs = []
-        for part in str(data.get("recent_6_detail") or "").split("|"):
-            m = re.search(r"第(\d+)仗\((\d{2}/\d{2}/\d{4})[^)]*\):\s*(\S+?)名\s*([^\s]*)", part)
-            if not m:
-                continue
-            i = int(m.group(1)) - 1
-            runs.append({"date": m.group(2), "rating": ratings[i] if i < len(ratings) else None,
-                         "lbw": "0" if m.group(3) == "1" else m.group(4)})
+        runs = recent_rating_rows(data)
         result = observations(data.get("current_rating"), race_date, runs)
         hid = str(horse.get("hkjc_horse_id") or "").strip().upper()
         tw = horse.get("trackwork") or {}
