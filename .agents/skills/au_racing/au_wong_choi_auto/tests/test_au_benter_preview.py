@@ -671,3 +671,35 @@ def test_sb_early_preview_falls_back_when_latest_snapshot_is_other_race_per_race
     r2_sb_f = {r['name']: r['f'] for r in by_key[(2, 'sb_early')]['runners']}
     assert r1_sb_f['Horse 1'] < r1_sb_f['Horse 5']
     assert r2_sb_f['Horse 1'] > r2_sb_f['Horse 5']
+
+
+def test_preview_single_prefix_renews_each_tick(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    path = tmp_path / 'logs/2026-12-18/snapshots.jsonl'
+    original = Path.open
+    reads = []
+
+    def track(self, *args, **kwargs):
+        if self == path and args and 'r' in args[0]:
+            reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', track)
+    now = datetime.fromisoformat('2026-12-18T13:55:00+11:00')
+
+    def tick():
+        return preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')
+
+    visible = tick()
+    assert reads == [path]
+    assert {row['arm'] for row in visible['races'] if row.get('quote_at')} >= {'bf_t10', 'bf_place_t10'}
+    with path.open('a') as stream:
+        stream.write('{"market":')
+    incomplete = tick()
+    assert reads == [path, path]
+    assert incomplete['unavailable_arms'] == ['bf_t10', 'bf_place_t10']
+    assert {row['arm'] for row in incomplete['races']} == {'sb_early', 'sb_place_early'}
+    with path.open('a') as stream:
+        stream.write('"other"}\n')
+    assert tick() == visible
+    assert reads == [path] * 3

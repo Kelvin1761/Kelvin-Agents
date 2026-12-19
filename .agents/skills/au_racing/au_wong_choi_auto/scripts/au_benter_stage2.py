@@ -78,7 +78,7 @@ def select_sb_quote(evidence, *, race_start, meeting_day, now=None):
         return None
 
 
-def sb_race_start(catalogues, day, venue, race):
+def matching_win(catalogues, day, venue, race):
     """A single matching WIN catalogue is required, even for equal starts."""
     try:
         matches = [c for c in catalogues if c.get('type') == 'WIN'
@@ -87,9 +87,14 @@ def sb_race_start(catalogues, day, venue, race):
         if len(matches) != 1:
             return None
         start = _time(matches[0]['start'])
-        return start if start.astimezone(SYD).date().isoformat() == day else None
+        return matches[0] if start.astimezone(SYD).date().isoformat() == day else None
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
         return None
+
+
+def sb_race_start(catalogues, day, venue, race):
+    win = matching_win(catalogues, day, venue, race)
+    return _time(win['start']) if win else None
 
 
 def select_sb_scoring_snapshot(core, meeting, quote_at, cutoff):
@@ -580,7 +585,7 @@ def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, na
         return {'status': 'no_match'}
 
 
-def compute_stage2(arm, meeting, race, cutoff):
+def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None):
     """Select and calculate the same observable market for preview and sealing."""
     from au_racing_engine.market_reference import places_paid
     day_s = meeting['day']
@@ -590,8 +595,19 @@ def compute_stage2(arm, meeting, race, cutoff):
     names = [x['horse_name'] for x in rows]
     created = race['created']
     if arm in ('bf_t10', 'bf_place_t10'):
-        reader = betfair_files if arm == 'bf_t10' else betfair_place_files
-        source = reader(meeting['log_root'], day_s, race['venue'], race['number'], names, now=cutoff)
+        if preview_books is None:
+            # Sealing always reads and hashes the original recorder files.
+            reader = betfair_files if arm == 'bf_t10' else betfair_place_files
+            source = reader(meeting['log_root'], day_s, race['venue'], race['number'], names, now=cutoff)
+        else:
+            catalogues, snapshots = preview_books
+            win = matching_win(catalogues, day_s, race['venue'], race['number'])
+            if win is None:
+                source = {'status': 'no_match'}
+            elif arm == 'bf_t10':
+                source = betfair_quote(win, snapshots, names, now=cutoff)
+            else:
+                source = betfair_place_quote(win, catalogues, snapshots, names, now=cutoff)
         if source.get('status') != 'ok' or created.timestamp() * 1000 > source.get('ts', 0):
             return {'source': source, 'pi': None, 'p': None}
         pi, k = source['pi'], source.get('k')
