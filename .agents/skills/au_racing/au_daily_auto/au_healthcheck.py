@@ -992,12 +992,23 @@ def _board_inputs(day, *, root=None):
     payload = read_live_dashboard()
     if not isinstance(payload, dict) or not isinstance(payload.get("meetings"), list):
         return None, None, None, []
-    if (not isinstance(payload.get('races'), dict)
-            or any(not isinstance(m, dict) or any(not isinstance(m.get(k), str) or not m[k].strip()
-                                                   for k in ('date', 'region', 'venue'))
-                   for m in payload['meetings'])):
+    if not isinstance(payload.get('races'), dict):
         return None, None, None, []
-    today = [m for m in payload['meetings'] if m['date'] == day and m['region'] == 'au']
+    today = []
+    for m in payload['meetings']:
+        if not isinstance(m, dict):
+            return None, None, None, []
+        try:
+            if date.fromisoformat(m['date']).isoformat() != m['date']:
+                return None, None, None, []
+        except (KeyError, TypeError, ValueError):
+            return None, None, None, []
+        if m['date'] != day:
+            continue
+        if not isinstance(m.get('region'), str) or not m['region'].strip():
+            return None, None, None, []
+        if m['region'] == 'au':
+            today.append(m)
     if (any(not isinstance(m.get('venue'), str) or not m['venue'].strip() for m in today)
             or len({schedule._venue_key(m['venue']) for m in today}) != len(today)):
         return None, None, None, []

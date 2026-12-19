@@ -76,6 +76,9 @@ def fixture(day='2026-12-18', start='2026-12-17T14:00:00Z', duplicate=False, hav
         db.execute('INSERT INTO matches VALUES(5,2,1,1,?,?,"ACTIVE")', (day, start))
     if have_result:
         grid = {"sets": [{"player_a_games": p, "player_b_games": q} for p,q in [(7,6), (5,7), (2,6)]]}
+        if other:
+            for row in grid["sets"]:
+                row["player_a_games"], row["player_b_games"] = row["player_b_games"], row["player_a_games"]
         db.execute("INSERT INTO match_results VALUES(4,'tennisexplorer',?,?)",
                    (1 if other else 2, audit.json.dumps(grid)))
     db.commit()
@@ -117,3 +120,51 @@ def test_historical_reorientation_and_conflict_counts():
             changed = parse(HTML.replace('7-5', '7-6'))
             assert audit.historical(db, d, changed)['counts'] == {'score_conflict': 1}
         db.close()
+
+
+def test_inconsistent_winner_is_not_a_source_conflict():
+    db = fixture(have_result=True)
+    db.rollback()
+    db.execute('PRAGMA query_only=OFF')
+    db.execute("UPDATE match_results SET winner_player_id=1")
+    db.commit()
+    db.execute('PRAGMA query_only=ON')
+    db.execute('BEGIN')
+    report = audit.historical(db, [date(2026, 12, 18)], parse(), include_scope=True)
+    assert report['counts'] == {'old_score_unverified': 1} and not report['first_set_scope']
+    db.close()
+
+
+def test_scope_only_counts_verified_binary_first_set_rows_and_returns_no_ids():
+    db = fixture(have_result=True, other=True)
+    db.rollback()
+    db.execute('PRAGMA query_only=OFF')
+    db.executescript("""
+        DROP TABLE prop_tracker;
+        CREATE TABLE prop_tracker(id, match_id, match_date, prop_scope, subject_player_id,
+                                  side, line, result_status, actual_value);
+        CREATE TABLE featured_picks(match_id, prop_id);
+        CREATE TABLE featured_shadow_picks(match_id, prop_id);
+        INSERT INTO featured_picks VALUES (4,10),(5,11);
+        INSERT INTO featured_shadow_picks VALUES (4,12);
+        INSERT INTO prop_tracker VALUES
+            (10,4,'2026-12-18','player_first_set',2,'over',0.5,'WON',1),
+            (11,4,'2026-12-18','player_first_set',2,'under',0.5,'LOST',1),
+            (12,4,'2026-12-18','player_first_set',1,'over',0.5,'LOST',0),
+            (13,4,'2026-12-18','player_first_set',2,'over',0.5,'WON',0),
+            (14,4,'2026-12-18','player_first_set',2,'over',1.5,'LOST',1),
+            (15,4,'2026-12-18','player_first_set',1,'under',0.5,'PENDING',NULL),
+            (16,4,'2026-12-17','player_first_set',2,'over',0.5,'WON',1),
+            (17,4,'2026-12-18','match_winner',2,'over',0.5,'WON',1);
+    """)
+    db.execute('PRAGMA query_only=ON')
+    db.execute('BEGIN')
+    original = db.total_changes
+    result = audit.historical(db, [date(2026, 12, 18)], parse(), include_scope=True)
+    assert not result['allow_settlement'] and result['counts'] == {'winner_conflict': 1}
+    assert result['first_set_scope'] == dict(
+        conflict_matches=1, different_first_winner=1, first_set_rows=6,
+        different_if_alternate=3, currently_won=1, currently_lost=2,
+        affected_featured=1, affected_shadow=1, unverified_tracker=3)
+    assert db.total_changes == original and 'Jane' not in str(result) and 'Sam' not in str(result)
+    db.close()

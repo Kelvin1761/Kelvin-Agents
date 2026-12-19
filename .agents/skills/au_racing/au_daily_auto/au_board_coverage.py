@@ -173,9 +173,14 @@ def compare(day, timetable, payload, root, *, missing_live=()):
             continue
         k = key(venue)
         missing = k in missing_keys
-        if missing and not live[k] and not dirs[k]:
-            # No local or public meeting. Existing analysis recovery handles it.
-            continue
+        if missing and not live[k] and len(dirs[k]) < 2:
+            # A failed extraction can leave a card or an empty folder. Only
+            # a genuinely unanalysed venue can use the once-a-day recovery.
+            # Keep partial scores, stale analysis and ambiguous aliases blocked.
+            if not dirs[k] or not any(
+                    f.name.startswith('Race_') and '_Auto_' in f.name
+                    for f in dirs[k][0].iterdir()):
+                continue
         if len(dirs[k]) != 1 or len(live[k]) != int(not missing):
             issues.append(f'{venue} 未能唯一核對本機同公開場次')
             continue

@@ -6,10 +6,13 @@ import numpy as np
 
 DAYS, COMPARISONS, SEED, REPS = 14, 16, 122117, 262144
 DIGEST = 'a090fbe0554a3ce2e1a6cfff33994e96771a51e4604bb6ef4e7740dc7265f935'
+POSITION = '29237ac30f64db91091d893ca5ba2954d44305e5778624f3ccc79fb66795b84a'
 LEVELS = [.025/COMPARISONS, .025, .975, 1-.025/COMPARISONS]
 
 
-def verify(rows):
+def verify(rows, *, digest=DIGEST):
+    if digest not in (DIGEST, POSITION):
+        raise ValueError("unknown study")
     if type(rows) is not list or len(rows) != DAYS:
         raise ValueError("days")
     for day in rows:
@@ -20,15 +23,16 @@ def verify(rows):
             if (type(n) is not int or not 7 <= n <= 500
                     or not all(type(d) is float and 0 < d < n for d in day[j+1:j+3])):
                 raise ValueError("aggregate")
-    if [sum(x[j] for x in rows) for j in range(0, 48, 3)] != [614]*8+[604]*4+[502]*4:
+    expected = [614]*8+[604]*4+[502]*4 if digest == DIGEST else [548]*16
+    if [sum(x[j] for x in rows) for j in range(0, 48, 3)] != expected:
         raise ValueError("sample size")
-    if hashlib.sha256(json.dumps(rows, separators=(',', ':'), allow_nan=False).encode()).hexdigest() != DIGEST:
+    if hashlib.sha256(json.dumps(rows, separators=(',', ':'), allow_nan=False).encode()).hexdigest() != digest:
         raise ValueError("wrong release")
     return np.asarray(rows, dtype=np.float64)
 
 
-def local(rows):
-    daily = verify(rows).reshape(DAYS, COMPARISONS, 3)
+def local(rows, *, digest=DIGEST):
+    daily = verify(rows, digest=digest).reshape(DAYS, COMPARISONS, 3)
     def effect(total):
         return (total[..., 2]-total[..., 1])/total[..., 0]
     result = {"point": effect(daily.sum(0)).tolist()}
@@ -43,12 +47,12 @@ def local(rows):
     return result
 
 
-def accelerated(rows):
+def accelerated(rows, *, digest=DIGEST):
     import torch
-    x = torch.tensor(verify(rows), dtype=torch.float64, device='cuda').reshape(DAYS, COMPARISONS, 3)
+    x = torch.tensor(verify(rows, digest=digest), dtype=torch.float64, device='cuda').reshape(DAYS, COMPARISONS, 3)
     n, b, a = x.unbind(2)
     q = torch.tensor(LEVELS, dtype=torch.float64, device='cuda')
-    out = dict(study='brier-117', digest=DIGEST, gpu=torch.cuda.get_device_name(0), levels=LEVELS,
+    out = dict(study='brier-117' if digest == DIGEST else 'brier-120', digest=digest, gpu=torch.cuda.get_device_name(0), levels=LEVELS,
                reps=REPS, seed=SEED, point=((a-b).sum(0)/n.sum(0)).tolist())
     for size in (1, 3, 0):
         # size 0 enumerates all 14**5 starts of 3-day blocks, truncating day 15.

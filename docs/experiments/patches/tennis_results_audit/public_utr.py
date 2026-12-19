@@ -31,20 +31,38 @@ def _class(tag, label):
     return any(s.endswith('__' + label) for s in tag.get('class', []))
 
 
+def _side(name):
+    if name.count(',') != 1:
+        return None
+    family, first = (s.strip() for s in name.split(','))
+    given = normalise_player_name(first)
+    if not given or not normalise_player_name(family):
+        return None
+    short = normalise_player_name(given[0] + '. ' + family)
+    # The site's links omit apostrophes and hyphenate other name components.
+    slug = normalise_player_name(given[0] + ' ' + family.replace("'", "").replace("’", ""))
+    return short, slug.replace(' ', '-')
+
+
 def _extract(article, names):
     if [_text(n) for n in article.select('[class*="__statusRow"]')] != ['Completed']:
         return "unfinished_or_exception", None
     rows = [x for x in article.find_all("div") if _class(x, "competitorRow")]
     if len(rows) != 2:
         return "layout", None
+    identities = [_side(name) for name in names]
+    if (not all(identities) or len({s for s, _ in identities}) != 2
+            or len({slug for _, slug in identities}) != 2):
+        return "ambiguous_names", None
+    link = article.select_one('a[aria-label^="Match details: "]')['href']
+    if link.split('/matches/')[1][:-11] != '-vs-'.join(slug for _, slug in identities):
+        return "link_order", None
     side = []
-    for tag, name in zip(rows, names):
+    for tag, (short, _) in zip(rows, identities):
         labels = [_text(q) for q in tag.find_all("span") if _class(q, "name")]
-        given = normalise_player_name(name).split()
-        if len(labels) != 1 or not given:
+        if len(labels) != 1:
             return "layout", None
-        short = normalise_player_name(labels[0]).split()
-        if not short or short[0][0] != given[0][0] or short[-1] != given[-1]:
+        if normalise_player_name(labels[0]) != short:
             return "player_order", None
         grids = tag.select('[aria-label="Set scores"]')
         if len(grids) != 1:

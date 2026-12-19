@@ -153,3 +153,36 @@ def test_verified_no_local_events_distinct_from_missing_section(tmp_path):
     card['dates'][0].pop('sections')
     with pytest.raises(coverage.Incomplete):
         coverage.roster(card, DAY)
+
+
+@pytest.mark.parametrize("keep", ['empty', 'card', 'partial', 'complete', 'duplicate'])
+def test_missing_live_with_local_directory(board, keep):
+    _, _, live, _, folder, _ = board
+    live['meetings'].clear()
+    live['races'].clear()
+    if keep == 'duplicate':
+        (folder.parent / (DAY+' Mount Gambier')).mkdir()
+    if keep in ('empty', 'card', 'partial', 'duplicate'):
+        for f in folder.iterdir():
+            if keep == 'empty' or ('_Auto_' in f.name and not (keep == 'partial' and 'Race_1_' in f.name)):
+                f.unlink()
+    result = health.check(DAY)
+    if keep in ('empty', 'card'):
+        assert result['state'] == 'unanalysed'
+        assert result['unanalysed'] == ['Mount Gambier']
+        assert result['publishable'] == []
+    elif keep == 'complete':
+        assert result['state'] == 'unpublished'
+        assert result['publishable'] == ['Mount Gambier']
+    else:
+        assert result['state'] == 'degraded'
+        assert result['publishable'] == []
+
+
+def test_old_meeting_without_region_does_not_mask_a_current_data_gap(board):
+    _, _, live, rows, _, _ = board
+    live['meetings'].append({'date': '2026-12-19', 'venue': 'Old'})
+    rows[0]['horses'].pop()
+    assert health.check(DAY)['state'] == 'degraded'
+    live['meetings'][-1]['date'] = DAY
+    assert health.check(DAY)['state'] == 'unknown'

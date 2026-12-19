@@ -935,3 +935,29 @@ def test_fetch_stops_on_configuration_error(tmp_path, spec):
     with pytest.raises((FileNotFoundError, ValueError)):
         colab_replay.fetch(session="wc-test", job_dir=tmp_path, stop=True, runner=runner)
     assert calls == [["colab", "stop", "-s", "wc-test"]]
+
+
+@pytest.mark.parametrize("meeting,target,ok", [
+    ("2026-08-10 Test", "2026-08-10", True),
+    ("2026-08-10 Test", "", False),
+    ("2026-08-10 Test", "2026-08-11", False),
+    ("2026-08-10 Test", "2026-08-10T00:00:00", False),
+    ("Test", "2026-08-10", False),
+    ("2026-08-10 2026-07-01 Test", "2026-08-10", False),
+    ("2026-02-31 Test", "2026-02-31", False),
+    ("2026-08-12 Test", "2026-08-12", False),
+])
+def test_pf_dev_filter_uses_meeting_day_not_just_split(tmp_path, meeting, target, ok):
+    runs = [{"run_date": d} for d in (
+        "2026-08-09", "2026-08-10", "2026-08-11", "2026-02-30", "2026-07-01x", "0", None)]
+    src = tmp_path / "source.json"
+    dst = tmp_path / "result.json"
+    record = {"target_date": target, "races": {"1": {"2": {"runs": runs}}}}
+    src.write_text(json.dumps({"meetings": {meeting: record}}))
+    stats = colab_replay._filter_au_pf_backfill(src, dst, "2026-08-13", "2026-08-11")
+    result = json.loads(dst.read_text())["meetings"]
+    if ok:
+        assert result[meeting]["races"]["1"]["2"]["runs"] == runs[:1]
+        assert stats["kept_runs"] == 1 and stats["dropped_runs"] == len(runs) - 1
+    else:
+        assert result == {} and stats["dropped_meetings"] == 1

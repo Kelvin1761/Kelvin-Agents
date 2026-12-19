@@ -190,7 +190,46 @@ def coverage(conn, target_date, pages, *, tour_kind='ITF'):
             "observation_only": True, "allow_settlement": False}
 
 
-def historical(conn, dates, pages, *, tour_kind='ITF'):
+def _first_winner(a, b, winner, grid):
+    if winner not in (a, b) or a == b or not complete(" ".join(f"{x}-{y}" for x, y in grid)):
+        raise ValueError("invalid winner-oriented result")
+    if grid[0][0] > grid[0][1]:
+        return winner
+    return a if b == winner else b
+
+
+def _scope(conn, mid, day, aid, bid, old_first, alternate_first, totals):
+    """Count recorded binary first-set rows only. Never write or return a proposed settlement."""
+    if not conn.in_transaction or conn.execute('PRAGMA query_only').fetchone()[0] != 1:
+        raise ValueError("read-only snapshot required")
+    if aid == bid or old_first not in (aid, bid) or alternate_first not in (aid, bid):
+        raise ValueError("players")
+    rows = conn.execute("""
+        SELECT p.subject_player_id, p.side, p.line, p.result_status, p.actual_value,
+               EXISTS(SELECT 1 FROM featured_picks f WHERE f.match_id=p.match_id AND f.prop_id=p.id),
+               EXISTS(SELECT 1 FROM featured_shadow_picks f WHERE f.match_id=p.match_id AND f.prop_id=p.id)
+        FROM prop_tracker p WHERE p.match_id=? AND p.match_date=? AND p.prop_scope='player_first_set'
+        LIMIT 101""", (mid, day.isoformat())).fetchall()
+    if len(rows) > 100:
+        raise ValueError("row budget")
+    totals['conflict_matches'] += 1
+    totals['different_first_winner'] += old_first != alternate_first
+    for subject, side, line, status, actual, featured, shadow in rows:
+        totals['first_set_rows'] += 1
+        if (subject not in (aid, bid) or line != .5 or actual not in (0, 1) or side not in ('over', 'under')
+                or status not in ('WON', 'LOST') or actual != int(subject == old_first)
+                or (status == 'WON') != ((subject == old_first) == (side == 'over'))):
+            totals['unverified_tracker'] += 1
+        elif old_first != alternate_first:
+            totals['different_if_alternate'] += 1
+            totals['currently_'+status.lower()] += 1
+            totals['affected_featured'] += featured
+            totals['affected_shadow'] += shadow
+        else:
+            totals['same_first_winner'] += 1
+
+
+def historical(conn, dates, pages, *, tour_kind='ITF', include_scope=False):
     """Score agreement on local records only. Neither source is treated as ground truth."""
     if tour_kind not in ("ITF", "UTR"):
         raise ValueError("unsupported tournament group")
@@ -200,6 +239,7 @@ def historical(conn, dates, pages, *, tour_kind='ITF'):
         raise ValueError("expect distinct dates in a bounded window")
     counts = Counter()
     fixtures = 0
+    scope = Counter()
     for day in dates:
         refs = _references(pages, day)
         rows = conn.execute("""
@@ -245,9 +285,15 @@ def historical(conn, dates, pages, *, tour_kind='ITF'):
                     raise ValueError
                 if winner_id == bid:
                     grid = tuple((n, m) for m, n in grid)
+                a_name, b_name = normalise_player_name(a), normalise_player_name(b)
+                old = _first_winner(a_name, b_name, winner, grid)
+                other = _first_winner(a_name, b_name, match.winner, match.sets)
             except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
                 counts["old_score_unverified"] += 1
                 continue
+            if include_scope and (winner != match.winner or grid != match.sets):
+                ids = {a_name: aid, b_name: bid}
+                _scope(conn, mid, day, aid, bid, ids[old], ids[other], scope)
             if winner != match.winner:
                 counts["winner_conflict"] += 1
             elif grid != match.sets:
@@ -255,4 +301,5 @@ def historical(conn, dates, pages, *, tour_kind='ITF'):
             else:
                 counts["agree"] += 1
     return {"fixtures": fixtures, "stored_rows": sum(counts.values()), "counts": dict(counts),
+            **({"first_set_scope": dict(scope)} if include_scope else {}),
             "observation_only": True, "allow_settlement": False}

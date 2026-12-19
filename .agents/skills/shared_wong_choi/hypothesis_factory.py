@@ -167,7 +167,15 @@ def writer_proposal(raw, domain):
     condition = clean.get('condition')
     if not isinstance(condition, dict) or not 1 <= len(condition) <= 8:
         raise ValueError('invalid writer condition')
+    # Both frozen racing exports store metres as integers. Keep sanitisation
+    # idempotent: a reviewed draft passes here again on external intake.
+    clean['condition'] = dict(condition)
     for key, value in condition.items():
+        if domain in ('au', 'hkjc') and key == 'distance':
+            if type(value) not in (int, str) or not re.fullmatch(r'[1-9][0-9]{2,3}', str(value)):
+                raise ValueError('invalid racing distance in metres')
+            clean['condition'][key] = int(value)
+            continue
         if (not isinstance(key, str) or not key or len(key) > 100 or
                 not isinstance(value, str) or not value.strip() or len(value) > 200):
             raise ValueError('invalid writer condition value')

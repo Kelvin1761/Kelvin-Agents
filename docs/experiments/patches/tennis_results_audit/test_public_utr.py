@@ -95,3 +95,21 @@ def test_utr_provider_never_clears_disagreed_dates_duplicate_or_breaker():
         result = coverage(db, '2026-12-18', rows, tour_kind='UTR')
         assert result['rows'] == {code: 2} and not result["allow_settlement"]
     db.close()
+
+
+@pytest.mark.parametrize(('old', 'new', 'kind'), [
+    ('s-second-vs-j-first', 'j-first-vs-s-second', 'link_order'),
+    ('s-second-vs-j-first', 's-second-vs-j-other', 'link_order'),
+    ('S. Second', 'S. Other Second', 'player_order'),
+    ('Second, Sam', 'First, Julia', 'ambiguous_names'),
+    ('Second, Sam', 'Sam Second', 'ambiguous_names')])
+def test_same_initial_or_unverifiable_match_link_cannot_become_evidence(old, new, kind):
+    row = read(make().replace(old, new))
+    assert row.score_type == kind and row.winner == '' and not row.sets
+
+
+def test_full_multi_token_family_name_and_apostrophe_required():
+    s = make().replace("Second, Sam", "O'Neil Cruz, Sam").replace(
+        "S. Second", "S. O'Neil Cruz").replace("s-second-vs", "s-oneil-cruz-vs")
+    assert read(s).score_type == 'ordinary_sets'
+    assert read(s.replace("S. O'Neil Cruz", "S. Cruz")).score_type == 'player_order'

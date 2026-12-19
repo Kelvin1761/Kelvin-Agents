@@ -215,3 +215,19 @@ def test_cli_record_filter_rejects_linked_record_directory(tmp_path):
     moved = folder.rename(tmp_path / 'moved')
     folder.symlink_to(moved, target_is_directory=True)
     assert f._verified_records(tmp_path, 'nba', as_of=NOW) == ([], 1)
+
+
+@pytest.mark.parametrize('domain,actual', [('au', 1200), ('hkjc', 1600)])
+def test_curated_racing_distance_is_numeric_before_queue_fingerprinting(domain, actual):
+    import hypothesis_factory as f
+    questions = list(f.literature_catalogue(domain).values())
+    proposal, = [question for _, _, question in questions if 'distance' in question['condition']]
+    assert type(proposal['condition']['distance']) is int
+    assert proposal['condition']['distance'] == actual
+    assert f.writer_proposal(proposal, domain) == proposal
+    raw = dict(proposal, condition={'distance': str(actual)})
+    assert f.writer_proposal(raw, domain)['condition']['distance'] == actual
+    assert raw['condition']['distance'] == str(actual)
+    for invalid in (True, 0, '01200', '—', '1,200m', 1600., '１２３４', '1600 ', -10):
+        with pytest.raises(ValueError, match='distance'):
+            f.writer_proposal(dict(raw, condition={'distance': invalid}), domain)
