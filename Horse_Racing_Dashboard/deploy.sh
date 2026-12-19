@@ -404,6 +404,8 @@ echo "   - Commit Hash: $COMMIT_HASH"
 # Running from a tmp CWD silently drops Functions + KV → 匯入投注記錄 fails with
 # "寫入 ROI 資料庫失敗". CF_PAGES_BRANCH=main + --branch main force a production
 # deploy so wongchoi-dashboard.pages.dev updates.
+# Shadow receipt is observational: a digest failure must not block deployment.
+DASHBOARD_RECEIPT="$("$PYTHON_BIN" "$REPO_ROOT/.agents/skills/shared_wong_choi/dashboard_payload_digest.py" "$JSON_OUT" 2>/dev/null || true)"
 wrangler_output="$(mktemp "${TMPDIR:-/tmp}/wc-wrangler.XXXXXX")"
 WC_TIMING_WRANGLER_OUTPUT="$wrangler_output"
 timing_start wrangler
@@ -433,6 +435,11 @@ text = re.sub(r'(?<![A-Za-z0-9_])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_])', '[REDAC
 sys.stdout.write(text)
 PYREDACT
 if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+
+if [[ "$DASHBOARD_RECEIPT" =~ ^[0-9a-f]{64}$ ]]; then
+    # Wrangler output may end without a newline. Keep the receipt on its own line.
+    printf '\nWC_DASHBOARD_JSON_SHA256_V1: %s\n' "$DASHBOARD_RECEIPT"
+fi
 
 if [ "$KEEP_DIST" -eq 0 ]; then
     rm -rf "$DIST_DIR"

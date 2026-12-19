@@ -141,3 +141,26 @@ def test_healthcheck_reports_misfiled_snapshot_for_today(tmp_path):
         "2026-11-21T11:40:29|morning-refresh": _p(n1=21.0, n6=3.0, n7=4.0, n8=5.0)}}))
     issues = H.local_quality_issues("2026-11-21", root=tmp_path, require_morning=False)
     assert any("疑似入錯場" in i for i in issues)
+
+
+def test_refresh_history_does_not_update_odds_json(tmp_path, monkeypatch):
+    """Document the two distinct outputs: refresh alone does not append Odds.json."""
+    _pages(tmp_path, monkeypatch, order=[1])
+    folder = tmp_path / "2026-11-21 Cranbourne Race 1-1"
+    folder.mkdir()
+    original = '{"date":"2026-11-21","snapshots":[]}'
+    (folder / "Odds.json").write_text(original)
+    assert S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh") == 1
+    assert (folder / "Odds.json").read_text() == original
+    assert json.loads((folder / S.ODDS_HISTORY).read_text())["1"]
+
+
+def test_cache_reader_does_not_check_sidecar_capture_time(tmp_path):
+    """An old API sidecar survives a failed refresh and remains readable as odds."""
+    page = tmp_path / "race.html"
+    page.write_text('<title>Cranbourne Race 1</title>')
+    page.with_suffix('.odds.json').write_text(json.dumps({
+        'captured_at': '2020-01-01T00:00:00+00:00',
+        'odds': {'1': {'Sportsbet-FixedWin': 3.0}},
+    }))
+    assert C.cached_page_odds(page) == {1: {'Sportsbet-FixedWin': 3.0}}

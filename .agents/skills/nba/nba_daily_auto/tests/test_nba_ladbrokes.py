@@ -37,6 +37,44 @@ def test_match_and_write_once(tmp_path):
     assert json.loads(path.read_text()) == {'first': True}
 
 
+def test_discovered_clippers_event_matches_sportsbet_with_guards():
+    from nba_ladbrokes import discover_events
+
+    node = {'id': 'SportingEvent:123', 'name': 'Miami Heat vs LA Clippers',
+            'advertisedStart': '2026-12-19T01:00:00Z',
+            'teams': [{'locale': 'HOME', 'name': 'Miami Heat'},
+                      {'locale': 'AWAY', 'name': 'LA Clippers'}]}
+    body = {'data': {'upcomingEvents': {'events': {'nodes': [node]}}}}
+
+    class Page:
+        def on(self, event, callback):
+            self.callback = callback
+        def goto(self, *args, **kwargs):
+            self.callback(type('Response', (), {
+                'url': '?operationName=SportingCompetitionScreen',
+                'json': lambda self: body,
+            })())
+        def wait_for_timeout(self, timeout):
+            pass
+    class Instance:
+        def new_page(self, **kwargs):
+            return Page()
+        def close(self):
+            pass
+    class Browser:
+        def launch(self, **kwargs):
+            return Instance()
+
+    events = discover_events(Browser())
+    odds = {'away_team': 'LAC', 'home_team': 'MIA',
+            'event_start_time': '2026-12-19T00:10:00Z'}
+    assert events[0]['away_team'] == 'LAC'
+    assert match_event(odds, events) == events[0]
+    assert match_event({**odds, 'away_team': 'MIA', 'home_team': 'LAC'}, events) is None
+    assert match_event({**odds, 'event_start_time': '2026-12-18T21:59:59Z'}, events) is None
+    assert match_event(odds, events + events) is None
+
+
 def test_quote_batch():
     def get(url, timeout):
         assert timeout == 20 and 'event_selections=' in url

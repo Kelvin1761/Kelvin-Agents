@@ -40,6 +40,26 @@ class MonitorTests(unittest.TestCase):
             unknown = dict(row, going_family="unknown")
             self.assertEqual(monitor.cohort_report([unknown] * 100, [unknown] * 50)[0]["status"], "insufficient_data")
 
+    def test_sparse_report_keeps_missing_rates_without_reporting_stack(self):
+        row = dict.fromkeys(monitor.FEATURES, 1.0)
+        ref = [row] * monitor.MIN_REF
+        cur = [row, dict(row, form_score=None), dict(row, form_score=float("nan"))]
+        with patch.dict(sys.modules, {"pandas": None, "evidently": None}):
+            fields = monitor.compare(ref, cur)
+        self.assertEqual(set(fields), set(monitor.FEATURES))
+        self.assertTrue(all(v["status"] == "insufficient_data" for v in fields.values()))
+        self.assertEqual(fields["form_score"]["current_non_null"], 1)
+        self.assertEqual(fields["form_score"]["current_missing_rate"], 2 / 3)
+        self.assertEqual(fields["jockey_score"]["reference_missing_rate"], 0)
+
+    def test_boundary_distinguishes_constant_from_sparse(self):
+        row = dict.fromkeys(monitor.FEATURES, 1.0)
+        with patch.dict(sys.modules, {"pandas": None, "evidently": None}):
+            fields = monitor.compare([row] * monitor.MIN_REF,
+                                     [row] * (monitor.MIN_CURRENT - 1) + [dict(row, form_score=None)])
+        self.assertEqual(fields["form_score"]["status"], "insufficient_data")
+        self.assertEqual(fields["jockey_score"]["status"], "constant_reference")
+
     def test_hook_timeout_and_disabled_do_not_raise(self):
         with patch.dict("os.environ", {"WC_DISABLE_DRIFT_MONITOR": "1"}):
             self.assertEqual(hook.run_drift_advisory("au", Path("meeting"))["status"], "disabled")

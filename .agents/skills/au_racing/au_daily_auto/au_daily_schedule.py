@@ -69,6 +69,7 @@ AU_AUTO_SCRIPTS = AU_SKILL / "au_wong_choi_auto" / "scripts"
 if str(AU_AUTO_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(AU_AUTO_SCRIPTS))
 from au_venue_state import venue_state_exact  # noqa: E402
+from au_horse_meetings import _au_horse_meetings, race_page_plan  # noqa: E402
 
 SHARED_WC = PROJECT_ROOT / ".agents" / "skills"
 if str(SHARED_WC) not in sys.path:
@@ -80,6 +81,7 @@ from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
+from shared_wong_choi.dashboard_payload_digest import dashboard_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
     record_settlement_for_event,
@@ -156,11 +158,9 @@ def _shadow_input_matches(folder, item):
                for name, sha in hashes.items())
 
 
-def _shadow_live_matches_deployment():
-    """Match the actual deployed artifact to the payload read by verify_live."""
-    deployed = json.loads((DASHBOARD_DIR / ".cloudflare_dist" / "dashboard-data.json").read_text(encoding="utf-8"))
-    live = json.loads((WORK_DIR / "verify-live.json").read_text(encoding="utf-8"))
-    return bool((deployed.get("meta") or {}).get("generated_at")) and deployed == live
+def _shadow_live_matches_deployment(receipt):
+    """Compare verify-live's full payload with this deployment's receipt."""
+    return bool(receipt) and dashboard_digest(WORK_DIR / "verify-live.json") == receipt
 
 
 def _shadow_publish(runlog, meeting_dirs, payload):
@@ -812,19 +812,6 @@ def meeting_is_abandoned(meeting: dict) -> bool:
     """AllRacing meeting 入面每一場都係 'B'（取消）。冇 event 唔算。"""
     codes = [str(e.get("statusCode") or "") for e in meeting.get("events") or []]
     return bool(codes) and all(c == ABANDONED_STATUS for c in codes)
-
-
-def _au_horse_meetings(payload: dict):
-    """AllRacing payload → 澳洲純種馬 meeting dict（未剔取消）。"""
-    for day in (payload or {}).get("dates") or []:
-        for section in day.get("sections") or []:
-            if str(section.get("raceType") or "").lower() != "horse":
-                continue
-            for meeting in section.get("meetings") or []:
-                if (meeting.get("regionName") == "Australia"
-                        and not meeting.get("isInternational")
-                        and str(meeting.get("name") or "").strip()):
-                    yield meeting
 
 
 def au_abandoned_meetings(payload: dict) -> list[str]:
@@ -2691,7 +2678,8 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         progress = False
         for plan in remaining:
             try:
-                folder, complete, gained = analyse_one_meeting(runlog, target, plan)
+                folder, complete, gained = analyse_one_meeting(
+                    runlog, target, {**plan, "_race_starts": race_starts})
             except TemporaryFailure as exc:
                 runlog.meeting(f"{target} {plan['venue']}", "pending_extraction",
                                detail=str(exc), round_no=round_no)
@@ -3058,8 +3046,8 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
     else:
         folder = existing if existing is not None \
             else AU_RACING / meeting_key(day, venue, expected)
-        ready = warm_race_pages(runlog, plan["meetingId"], races,
-                                f"{day} {venue}")
+        with race_page_plan(day, plan):
+            ready = warm_race_pages(runlog, plan["meetingId"], races, f"{day} {venue}")
         if not ready:
             raise TemporaryFailure(outbound_gate_message(
                 runlog,
@@ -3097,6 +3085,16 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
         updated = _claw_updated_races(out)
         if updated is None:
             raise TemporaryFailure("抽取結果缺少已更新場次清單，停止後續寫檔")
+        # The extractor creates new meeting folders. Persist this run's official
+        # timetable only after it succeeds, and before RA checks race start times.
+        # Never let an unavailable/currently unwritable timetable fall back to
+        # stale on-disk times for this extraction.
+        # This is only input for RA. Do not queue an unscored folder via
+        # timetables_changed if extraction or scoring subsequently fails.
+        if "_race_starts" in plan and not write_race_start_times(
+                folder, venue, find_venue(plan["_race_starts"], venue, key=_venue_key),
+                warn=runlog.warn):
+            raise TemporaryFailure("當次官方開跑時間未能寫入；暫停 RA 並等待重試")
         apply_ra_ratings(runlog, folder, day, venue, allowed_races=updated)
         if _has_unupdated_races(folder, updated):
             raise TemporaryFailure("部分場次受保護；停止全場後續重建，避免改寫受保護場次")
@@ -4710,6 +4708,9 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
 
     lpos_races = lpos_races_needing_rescore(folder)
     if not changes and not going_moved and not lpos_races:
+        if odds_races:
+            # Display only. Never trigger another prediction seal or betting notification.
+            runlog.data.setdefault("display_odds", {})[str(folder)] = sorted(set(stored).intersection(live))
         confirmed = confirm_unchanged_going(folder, going) if going else []
         runlog.meeting(folder.name, "unchanged", races=len(stored),
                        going_confirmed=going or None, audited=confirmed)
@@ -5404,7 +5405,12 @@ def deploy_dashboard(runlog: RunLog, snapshot: Path, archived: list[str] | None 
         url = re.search(r"(https://[0-9a-f]+\.wongchoi-dashboard\.pages\.dev)", out or "")
         commit = re.search(r"Commit Hash:\s*(\S+)", out or "")
         if rc == 0:
+            receipt_lines = [line for line in (out or "").splitlines()
+                             if line.startswith("WC_DASHBOARD_JSON_SHA256_V1:")]
+            receipt_match = (re.fullmatch(r"WC_DASHBOARD_JSON_SHA256_V1: ([0-9a-f]{64})", receipt_lines[0])
+                             if len(receipt_lines) == 1 else None)
             return {"ok": True, "attempts": attempt,
+                    "shadow_payload_sha256": receipt_match.group(1) if receipt_match else None,
                     "active_meetings": int(active.group(1)) if active else None,
                     "deployment_url": url.group(1) if url else None,
                     "production_url": "https://wongchoi-dashboard.pages.dev",
@@ -5473,6 +5479,79 @@ def verify_live(runlog: RunLog, expect_present: list[str],
 
 
 @serialized_publication
+def _fill_published_odds(runlog, snapshot, merged):
+    """Fill gaps on existing cards without reloading scores or creating decisions."""
+    candidates = runlog.data.get("display_odds") or {}
+    if not isinstance(candidates, dict) or not candidates:
+        return snapshot, merged
+    from types import SimpleNamespace
+    from Horse_Racing_Dashboard.backend.services.au_market_odds import enrich_au_market_odds
+    from odds_quality import NO_PLACE_MAX_RUNNERS
+
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
+    touched = []
+    for raw, numbers in candidates.items():
+        folder = Path(raw)
+        if folder in merged or not folder.is_dir() or (folder / ANALYSIS_PENDING).exists():
+            continue
+        key = archive_dashboard_key(folder.name)
+        card = data.get("races", {}).get(key, {})
+        meta = card.get("meeting", {})
+        if meta.get("region") != "au" or key != f"{meta.get('date')}|{meta.get('venue')}":
+            continue
+        meeting = SimpleNamespace(region=SimpleNamespace(value="au"), date=meta["date"],
+                                  folder_paths={"Kelvin": folder})
+        for row in card.get("races_by_analyst", {}).get("Kelvin", []):
+            n = row.get("race_number")
+            start = row.get("start_time")
+            if (n not in numbers or row.get("abandoned") or type(start) not in (float, int)
+                    or not math.isfinite(start) or start <= time.time() or not _race_is_future(folder, n)):
+                continue
+            horses = row.get("horses") or []
+            need_place = len(horses) > NO_PLACE_MAX_RUNNERS
+            def missing(h):
+                return not h.get("market_win_odds") or (need_place and not h.get("market_place_odds"))
+            if not any(map(missing, horses)):
+                continue
+            try:
+                logic = json.loads((folder / f"Race_{n}_Logic.json").read_text(encoding="utf-8"))
+                names = {str(i): normalise(h["horse_name"]) for i, h in logic["horses"].items()}
+                shown = {str(h["horse_number"]): normalise(h["horse_name"]) for h in horses}
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+            if len(shown) != len(horses) or not all(shown.values()) or names != shown:
+                continue
+            race = SimpleNamespace(race_number=n, horses=[
+                SimpleNamespace(horse_number=h["horse_number"]) for h in horses])
+            enrich_au_market_odds(meeting, {"Kelvin": [race]})
+            consensus = data.get("consensus", {}).get(f"{key}|{n}", {})
+            copies = (consensus.get("consensus", {}).get("consensus_horses") or []) + (
+                consensus.get("betting_suggestions") or [])
+            for h, quote in zip(horses, race.horses):
+                if not missing(h) or not getattr(quote, "market_win_odds", None):
+                    continue
+                if h.get("market_odds_captured_at"):
+                    old = _parse_start_timestamp(h["market_odds_captured_at"])
+                    fresh = _parse_start_timestamp(quote.market_odds_captured_at)
+                    if not old or not fresh or fresh <= old:
+                        continue
+                prices = dict(market_win_odds=quote.market_win_odds,
+                              market_place_odds=quote.market_place_odds)
+                h.update(prices, market_odds_captured_at=quote.market_odds_captured_at)
+                for copy in copies:
+                    if (copy.get("horse_number") == h["horse_number"]
+                            and copy.get("horse_name") == h.get("horse_name")):
+                        copy.update(prices)
+                if folder not in touched:
+                    touched.append(folder)
+    if not touched:
+        return snapshot, merged
+    dest = WORK_DIR / "odds-fill.json"
+    dest.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    runlog.step("dashboard-odds-fill", "ok", meetings=[f.name for f in touched])
+    return dest, [*merged, *touched]
+
+
 def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
                    archived_names: list[str], *, skip_deploy: bool = False,
                    recover_unpublished: bool = True,
@@ -5491,7 +5570,11 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
         recover_unpublished=recover_unpublished, isolate_failures=isolate_failures,
         retain_intermediates=retain_intermediates)
     # 欄位級合約仍然喺任何驗證／deploy 之前 —— 建好本機暫存 snapshot 唔會改 live。
+    # A price-only display change must pass the same contract but never advance model versions.
+    analysis_dirs = merged_meeting_dirs
+    snapshot, merged_meeting_dirs = _fill_published_odds(runlog, snapshot, analysis_dirs)
     contract_problems = check_data_contract(runlog, merged_meeting_dirs)
+    merged_meeting_dirs = analysis_dirs  # Only analysis merges can advance the shadow index.
     if contract_problems:
         runlog.error("dashboard", f"數據合約有 {len(contract_problems)} 個死欄位 —— 唔發佈")
         return False
@@ -5543,7 +5626,7 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
                            min_generated_at=runlog.data["started_at"])
     if SHADOW_ONLY and verified.get("ok"):
         try:
-            if _shadow_live_matches_deployment():
+            if _shadow_live_matches_deployment(result.get("shadow_payload_sha256")):
                 _shadow_publish(runlog, merged_meeting_dirs, payload)
             else:
                 _shadow_error(runlog, "publish: live payload does not match deployment")

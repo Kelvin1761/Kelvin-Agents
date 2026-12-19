@@ -1302,7 +1302,12 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
     for horse in horses:
         horse.run_style_outlook = run_styles.get(horse.horse_number)
         horse.guest_jockey = (logic_scoring.get(horse.horse_number) or {}).get("guest_jockey")
-    rating_manage = load_rating_manage(path) if is_auto else {}
+    try:
+        rating_manage = load_rating_manage(path) if is_auto else {}
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("HKJC rating history unavailable: %s", path)
+        rating_manage = {}
     for horse in horses:
         horse.rating_manage = rating_manage.get(horse.horse_number)
     ages = _load_logic_ages(path) if is_auto else {}

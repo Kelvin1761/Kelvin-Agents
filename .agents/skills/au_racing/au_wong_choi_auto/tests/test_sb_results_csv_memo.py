@@ -153,3 +153,31 @@ def test_checkpoint_survives_interrupted_run(tmp_path):
     resumed = _run(tmp_path, ids, fetcher, calls)
     assert first not in calls and len(calls) == 1   # 已 checkpoint 嘅場次唔再 parse
     assert resumed == plain
+
+
+def test_checkpoint_only_on_new_parse_not_each_subsequent_hit(tmp_path):
+    ids, fetcher = _setup(tmp_path)
+    ids['second'] = dict(next(iter(ids.values())), meetingId='m2')
+    _run(tmp_path, ids, fetcher, [])
+    fetcher._cache_path(f"{sb_results_csv_base()}/m1/r1/").write_text('changed')
+    calls = []
+    with patch.object(sb_results_csv, 'MEMO_CHECKPOINT_EVERY', 1), \
+            patch.object(sb_results_csv, 'save_memo', wraps=sb_results_csv.save_memo) as save:
+        _run(tmp_path, ids, fetcher, calls)
+    assert calls == ['m1']
+    assert save.call_count == 2  # one checkpoint plus final save
+
+
+def test_header_only_and_runner_slices_preserve_dated_runs():
+    import claw_sportsbet_form as form
+    run = ('Finished 3/11 0.42L $11,700 (of $130,000), Jockey E Pozman, '
+           'Barrier 6, Weight 57kg 4.50')
+    page = 'Coffs Harbour Race 6\nTrack: Soft 5\nExample\n(3)\nT\n' + run + '\nEnd'
+    full = form.parse_race(page)
+    with patch.object(form, 'parse_overview', side_effect=AssertionError('unexpected overview')):
+        header = form.parse_race(page, result_header_only=True)['meta']
+        blocks = form.parse_runner_blocks(page)
+    assert header['race_number'] == full['meta']['race_number'] == 6
+    assert header['track_condition'] == full['meta']['track_condition'] == 'Soft 5'
+    assert len(blocks) == 1 and blocks[0]['runs'] == full['runs']
+    assert blocks[0]['runs'][0]['pos'] == '3'

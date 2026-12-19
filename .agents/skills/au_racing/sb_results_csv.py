@@ -177,7 +177,7 @@ def rows_for_meeting(meta, fetcher, warn=_warn_stderr):
         if not fetcher._cache_path(url).exists():
             continue
         html = fetcher.get(url)
-        pr = parse_race(html)
+        pr = parse_race(html, result_header_only=True)
         rno = pr["meta"].get("race_number")
         if rno is None:
             continue
@@ -230,7 +230,8 @@ def main():
     for name, meta in meeting_items(ids, args.from_date):
         sig = meeting_signature(meta, f) if args.memo else ""
         hit = memo.get(name)
-        if args.memo and isinstance(hit, dict) and hit.get("sig") == sig:
+        reused_entry = bool(args.memo and isinstance(hit, dict) and hit.get("sig") == sig)
+        if reused_entry:
             got, warnings = hit.get("rows") or [], hit.get("warnings") or []
             for message in warnings:
                 _warn_stderr(message)
@@ -249,7 +250,7 @@ def main():
             # 中途分批存（2026-11-24）：冇 memo 嘅第一次要 >30 分鐘，排程 1,800 秒會截停；
             # 以前 memo 只喺最尾寫，所以永遠寫唔落、每晚由零開始（11-22 起連續超時）。
             # 合併舊 memo（sig 照驗，過期嘅唔會被用）令截停之後下一晚可以接住做。
-            if parsed and parsed % MEMO_CHECKPOINT_EVERY == 0:
+            if not reused_entry and parsed % MEMO_CHECKPOINT_EVERY == 0:
                 save_memo(args.memo, fingerprint, {**memo, **new_memo})
         if got:
             meetings += 1

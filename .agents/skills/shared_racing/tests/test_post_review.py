@@ -380,3 +380,47 @@ def test_build_drops_new_atoms_when_witness_changes_at_close(monkeypatch):
     monkeypatch.setattr(obs, "observation_batch", changed_batch)
     monkeypatch.setattr(P, "_build", lambda *a, **k: {"skip": P._SKIP_NEW_ATOMS.get()})
     assert P.build("au", "2026-12-01") == {"skip": True, "atoms_witness": "pending"}
+
+
+def test_au_candidate_prefilter_definite_negatives_and_uncertainty():
+    horse = {'horse_number': 1, 'career_race_starts': 0,
+             '_data': {'career_record_line': '0: 0-0-0'},
+             'python_auto': {'score_provenance': {'jockey_score': 'official',
+                 'sectional_score': 'official', 'pace_figure_score': 'official'},
+                 'feature_evidence_state': {'jockey_score': 'observed',
+                 'sectional_score': 'observed', 'pace_figure_score': 'observed'}}}
+    race = {'speed_map': {'official_settle': {'1': 1}, 'our_settle': {'1': 2}}}
+    doc = {'horses': {'1': horse}, 'race_analysis': race}
+    assert P._au_candidates(doc, 1) == (P.AU_NEW_ATOMS[0],)
+    horse['career_race_starts'] = 1
+    horse['_data']['career_record_line'] = '1: 0-0-0'
+    horse['python_auto']['feature_evidence_state']['jockey_score'] = 'fallback'
+    horse['python_auto']['feature_evidence_state']['sectional_score'] = 'missing'
+    race['speed_map']['our_settle']['1'] = 5
+    assert P._au_candidates(doc, 1) == P.AU_NEW_ATOMS[1:]
+    horse['career_race_starts'] = 3
+    horse['_data']['career_record_line'] = '3: 0-0-0'
+    horse['python_auto']['feature_evidence_state'].update(jockey_score='observed', sectional_score='observed')
+    race['speed_map']['our_settle']['1'] = 2
+    assert P._au_candidates(doc, 1) == ()
+    horse['_data']['career_record_line'] = 'bad'
+    assert P._au_candidates(doc, 1) == P.AU_NEW_ATOMS[:2]
+    assert P._au_candidates(doc, 2) == P.AU_NEW_ATOMS
+    doc['horses']['duplicate'] = dict(horse)
+    assert P._au_candidates(doc, 1) == P.AU_NEW_ATOMS
+    del doc['horses']['duplicate']
+    horse['python_auto'] = 'bad'
+    assert P._au_candidates(doc, 1) == P.AU_NEW_ATOMS
+
+
+def test_au_prefilter_keeps_evidence_verification(monkeypatch, tmp_path):
+    import learning_sealed_extract as sealed
+    calls = []
+    def reject(snapshot, key, candidates):
+        calls.append(tuple(candidates))
+        return set()
+    monkeypatch.setattr(sealed, 'verified_au_atoms', reject)
+    candidates = (P.AU_NEW_ATOMS[0], P.AU_NEW_ATOMS[3])
+    assert P._au_sealed_atoms(tmp_path, 'meeting', 1, 1, candidates) == []
+    assert P._au_sealed_atoms(tmp_path, 'meeting', 1, 1, ()) == []
+    assert calls == [candidates]

@@ -595,3 +595,47 @@ def test_hkjc_rating_manage_survives_snapshot_serialization():
     horse = HorseAnalysis(horse_number=1, horse_name="測試", rating_manage={"rest_low_rating": True})
     payload = generate_static._serialize_race(RaceAnalysis(race_number=1, horses=[horse]))
     assert payload["horses"][0]["rating_manage"] == {"rest_low_rating": True}
+
+
+class PublishedAuTests(unittest.TestCase):
+    def test_protects_whole_race_and_consensus_in_packed_merge(self):
+        key = "2026-12-19|Test"
+        meeting = SimpleNamespace(date="2026-12-19", venue="Test", region=generate_static.Region.AU)
+        def race(n, start, name):
+            return dict(race_number=n, start_time=start, top_picks=[name],
+                        horses=[dict(horse_number=1, raw_text=name)])
+        old = [race(1, 90, "published"), race(2, 200, "early"), race(3, 80, "missing")]
+        new = [race(1, 210, "late"), race(2, 200, "fresh")]
+        base = {"meetings": [], "races": {key: {"races_by_analyst": {"Kelvin": old}}},
+                "consensus": {key+"|1": {"pick": 1}, key+"|2": {"pick": 2}}}
+        fresh = ({"date": meeting.date, "venue": meeting.venue, "region": "au"},
+                 key, {"races_by_analyst": {"Kelvin": new}},
+                 {key+"|1": {"pick": 3}, key+"|2": {"pick": 4}})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "base.json"
+            generate_static._write_json(path, base)
+            with patch.object(generate_static, "_meeting_from_directory", return_value=meeting), \
+                    patch.object(generate_static, "_collect_meeting", return_value=fresh), \
+                    patch.object(generate_static, "_attach_meeting_context"), \
+                    patch.object(generate_static, "_build_snapshot_meta", return_value={}), \
+                    patch.object(generate_static, "datetime") as clock:
+                clock.now.return_value.timestamp.return_value = 100
+                actual = generate_static.collect_incremental_au_data(path, tmp)
+            generate_static._write_json(path, actual)
+            actual = generate_static.load_snapshot(path)
+        self.assertEqual(actual["races"][key]["races_by_analyst"]["Kelvin"],
+                         [old[0], race(2, 200, "fresh"), old[2]])
+        self.assertEqual(actual["consensus"], {key+"|1": {"pick": 1}, key+"|2": {"pick": 4}})
+
+    def test_earlier_start_unknown_time_and_cancellation(self):
+        for start in [100, 99, None, float("nan"), True]:
+            old = {"race_number": 1, "start_time": 200, "watch": {"url": "prior"}}
+            data = {"races": {"M": {"races_by_analyst": {"K": [old]}}}}
+            new = {"race_number": 1, "start_time": start, "abandoned": start is None}
+            fresh = {"races_by_analyst": {"K": [new]}}
+            consensus = {"M|1": {"pick": 2}}
+            generate_static._retain_published_au_races(data, "M", fresh, consensus, 100)
+            self.assertEqual(consensus, {})
+            got = fresh["races_by_analyst"]["K"][0]
+            self.assertEqual(got, old if start is not None else
+                             {"race_number": 1, "start_time": 200, "abandoned": True})

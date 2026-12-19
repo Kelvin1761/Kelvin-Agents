@@ -161,3 +161,26 @@ def test_overlay_normalizes_top_table_and_both_riders(monkeypatch):
     assert result["top_jockey_today"]["value"] == 1
     assert "5 勝" in result["top_jockey_today"]["evidence"]
     assert result["top_jockey_upgrade"]["value"] == 0
+
+
+def test_rating_snapshot_identity_chronology_and_clearing(monkeypatch):
+    from datetime import date
+    import hkjc_auto_orchestrator as auto
+    hid = 'HK_2020_A123'
+    entries = [{'date': f'{d:02}/11/2026', 'race_date_full': f'2026/11/{d:02}', 'placing_raw': '2', 'rating': d} for d in range(1, 11)]
+    entries += [{'date': '20/12/2026', 'placing_raw': '1', 'rating': 99}] * 2
+    entries += [{'date': '19/12/2026', 'placing_raw': 'WV', 'rating': 99}]
+    profile = {'horse_id': hid, 'entries': entries}
+    monkeypatch.setattr(auto, '_get_profile_scraper', lambda: lambda _: profile)
+    horse = {'hkjc_horse_id': hid, 'trackwork': {'horseid': hid}, '_data': {}}
+    auto._enrich_profile_history({'1': horse}, as_of_date=date(2026, 12, 20))
+    snapshot = horse['_data']['rating_history']
+    assert snapshot['horse_id'] == hid
+    assert [r['rating'] for r in snapshot['entries']] == list(range(10, 2, -1))
+    entries.append(entries[0].copy())
+    auto._enrich_profile_history({'1': horse}, as_of_date=date(2026, 12, 20))
+    assert 'rating_history' not in horse['_data']
+    entries.pop()
+    profile['horse_id'] = 'HK_2021_B123'
+    auto._enrich_profile_history({'1': horse}, as_of_date=date(2026, 12, 20))
+    assert 'rating_history' not in horse['_data']
