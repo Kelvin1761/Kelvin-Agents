@@ -215,3 +215,36 @@ def test_record_rejects_quote_received_after_window(tmp_path, monkeypatch):
                        quote=quote, clock=lambda: next(ticks)) == 'recorded'
     rows = [json.loads(x) for x in (tmp_path / 'r/forward/sgm_edge_v1.jsonl').read_text().splitlines()]
     assert rows[-1]['status'] == 'late_quote'
+
+
+def test_scheduler_settles_using_real_ledger_path(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import Mock
+    import nba_daily_schedule as schedule
+    day = '2026-12-19'
+    root = tmp_path / 'market'
+    monkeypatch.setenv(schedule.market_ledger.ENV_ROOT, str(root))
+    monkeypatch.setattr(schedule, 'NBA_ANALYSIS', tmp_path)
+    legs = [dict(player=n, market='pts', line=10, side='over') for n in ('A', 'B')]
+    decision = dict(row_type='decision', status='quoted', day=day, game_tag='A_B',
+                    legs=legs, quote={'decimal_odds': 3})
+    path = tmp_path / 'forward' / 'sgm_edge_v1.jsonl'
+    path.parent.mkdir()
+    path.write_text(json.dumps(decision) + '\n')
+    ledger = schedule.market_ledger.ledger_path(root, day)
+    ledger.parent.mkdir(parents=True)
+    rows = [dict(leg, row_type='settlement', target_date=day, game_tag='A_B',
+                 outcome=outcome, results_sha256='abc') for leg, outcome in zip(legs, ['hit', 'void'])]
+    log = Mock()
+    ledger.write_text(json.dumps(rows[0]) + '\n')
+    schedule._sgm_edge_step(day, log)
+    log.step.assert_called_once_with('sgm_edge_settle', 'ok', result=0)
+    assert path.read_text() == json.dumps(decision) + '\n'
+    ledger.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    schedule._sgm_edge_step(day, log)
+    log.step.assert_called_with('sgm_edge_settle', 'ok', result=1)
+    settled = path.read_bytes()
+    assert json.loads(settled.splitlines()[1])['outcome'] == 'void'
+    schedule._sgm_edge_step(day, log)
+    log.step.assert_called_with('sgm_edge_settle', 'ok', result=0)
+    assert path.read_bytes() == settled
