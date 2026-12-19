@@ -692,10 +692,60 @@ def collect_incremental_meetings(base_snapshot_path, meeting_dirs):
     return data
 
 
+def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
+    """An AU refresh can finish hours after scoring. Keep the published race
+    and its consensus together once the old or new advertised start has passed.
+    The base has already been unpacked by load_snapshot.
+    """
+    previous = (data.get("races") or {}).get(meeting_key, {}).get("races_by_analyst") or {}
+    if not previous:
+        return
+    updated = fresh["races_by_analyst"]
+    # Both payloads use epoch seconds from _attach_meeting_context. A missing
+    # replacement timetable cannot establish that a published race is future.
+    locked = set()
+    for groups in (previous, updated):
+        for races in groups.values():
+            for race in races:
+                start = race.get("start_time")
+                if (type(start) not in (int, float) or not math.isfinite(start) or start <= now
+                        or race.get("abandoned")):
+                    locked.add(str(race["race_number"]))
+    for analyst, races in previous.items():
+        old = {str(row["race_number"]): row for row in races}
+        current = updated.setdefault(analyst, [])
+        seen = set()
+        for index, row in enumerate(current):
+            number = str(row["race_number"])
+            if number in seen:
+                raise ValueError(f"{meeting_key}: duplicate AU race {number}")
+            seen.add(number)
+            if number in locked and number in old:
+                current[index] = old[number]
+                # Cancellation is operational information, not a revised pick.
+                if row.get("abandoned"):
+                    current[index] = dict(old[number], abandoned=True)
+                    current[index].pop("watch", None)
+        for number, row in old.items():
+            if number in locked and number not in seen:
+                current.append(row)
+        if locked.intersection(old) - seen:
+            current.sort(key=lambda r: int(r["race_number"]))
+    for number in locked:
+        key = f"{meeting_key}|{number}"
+        if key in data.get("consensus", {}):
+            consensus[key] = data["consensus"][key]
+        elif any(str(r["race_number"]) == number for races in previous.values() for r in races):
+            consensus.pop(key, None)
+
+
 def _merge_incremental_meeting(data, meeting_dir):
     meeting = _meeting_from_directory(meeting_dir)
     meeting_data, meeting_key, races_data, consensus = _collect_meeting(meeting)
     _attach_meeting_context(meeting, meeting_data, races_data)
+
+    if meeting.region == Region.AU:
+        _retain_published_au_races(data, meeting_key, races_data, consensus, datetime.now().timestamp())
 
     data["meetings"] = [
         item
