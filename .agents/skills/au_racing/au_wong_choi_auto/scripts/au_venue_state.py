@@ -21,6 +21,11 @@ STATE = {
     "TAS": "launceston devonport hobart",
     "NT": "darwin alice springs",
 }
+STATE_TIMEZONES = {
+    "NSW": "Australia/Sydney", "VIC": "Australia/Melbourne",
+    "QLD": "Australia/Brisbane", "SA": "Australia/Adelaide",
+    "WA": "Australia/Perth", "TAS": "Australia/Hobart", "NT": "Australia/Darwin",
+}
 STATE_ORDER = ["NSW", "VIC", "QLD", "SA", "WA", "TAS", "NT"]
 
 

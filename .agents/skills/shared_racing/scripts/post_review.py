@@ -325,12 +325,15 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
     missing_cutoff = {name for name, meeting in meeting_paths.items()
                       if (core.first_post_time(meeting) if platform == "hkjc" else core.au_prerace_cutoff(meeting)) is None}
     races = [r for r in races if r.get("published_at") and r["meeting"] in meeting_paths and r["meeting"] not in missing_cutoff]
-    wf = M.walk_forward(races, platform)
+    # Keep the full chronological training history. This report only reads
+    # predictions for the recent window (including today when available).
+    wf = M.walk_forward(races, platform, output_days=trail_days + 1 if trail_days > 0 else None)
     live_days = sorted(d for d in wf if d <= day)
     window = live_days[-(trail_days + 1):]            # 今日 + 之前 N 日
     if day not in wf:
         window = [d for d in window if d < day][-trail_days:]
-    meetings = {r["meeting"] for r in races if r["date"] in set(window) | {day}}
+    window_dates = set(window)
+    meetings = {r["meeting"] for r in races if r["date"] == day or r["date"] in window_dates}
     detail, recon = {}, []
     for m in sorted(M.meeting_list(platform, root), key=lambda p: p.name):
         if m.name not in meetings and m.name[:10] != day:
@@ -344,7 +347,7 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
     rows = []                                           # 每匹：日期、場次、機率、組別
     join_missing = Counter()                            # 機率有、detail（排名／tags）冇 = 配唔到
     for r in races:
-        if r["date"] not in set(window) or r["date"] not in wf:
+        if r["date"] not in window_dates or r["date"] not in wf:
             continue
         for x in race_probs(r, wf[r["date"]], platform):
             d = detail.get((r["meeting"], r["race"], x["n"]))

@@ -401,3 +401,157 @@ def test_whole_meeting_seal_rejects_race_crossing_start(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, 'record_prediction_decision_if_configured', record)
     assert not schedule.step_prediction_evidence(_runlog(tmp_path), [folder])
     record.assert_not_called()
+
+
+def _early_fixture(tmp_path, monkeypatch):
+    folder = _prediction_meeting(tmp_path)
+    (folder / schedule.RACE_START_TIMES_FILE).write_text(json.dumps({"races": {"1": 2100000000}}))
+    log = _runlog(tmp_path)
+    log.data["per_race_refreshed"] = {folder.name: [1]}
+    record = mock.Mock(return_value={"status": "appended", "prediction_id": "p"})
+    monkeypatch.setattr(schedule, "record_prediction_decision_if_configured", record)
+    return folder, log, record
+
+
+def test_refresh_first_venue_is_sealed_before_second_venue(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    later = tmp_path / "2026-09-19 Later Race 1-1"
+    later.mkdir()
+    monkeypatch.setattr(schedule, "dashboard_au_meetings", lambda _: [
+        {"date": "2026-09-19", "venue": v, "key": v} for v in ("Test", "Later")])
+    monkeypatch.setattr(schedule, "find_meeting_dir", lambda _, v: folder if v == "Test" else later)
+    monkeypatch.setattr(schedule, "api_next_events", lambda _: [])
+    monkeypatch.setattr(schedule, "events_by_day", lambda _: {})
+    seen = []
+
+    def refresh(_log, path, _api):
+        if path == later:
+            seen.append(record.call_count)
+            (folder / schedule.RACE_START_TIMES_FILE).write_text(json.dumps({"races": {"1": 1000000000}}))
+            return False
+        return True
+
+    monkeypatch.setattr(schedule, "refresh_one_meeting", refresh)
+    assert schedule.step_refresh_active(log, date(2026, 9, 19)) == [folder]
+    assert seen == [1]
+    assert schedule.step_prediction_evidence(log, [folder])
+    record.assert_called_once()
+    assert not log.data["errors"]
+
+
+@pytest.mark.parametrize("mutation", ["same", "new_score", "time_change", "tamper", "missing"])
+def test_morning_rechecks_early_bound_receipt(tmp_path, monkeypatch, mutation):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    assert schedule.step_prediction_evidence(log, [folder], early=True)
+    record.assert_called_once()
+    snapshot = record.call_args.kwargs["snapshot"]
+    if mutation == "new_score":
+        scoring = folder / "Race_1_Auto_Scoring.csv"
+        scoring.write_text(scoring.read_text().replace("B+", "A+"))
+    elif mutation == "time_change":
+        (folder / schedule.RACE_START_TIMES_FILE).write_text(json.dumps({"races": {"1": 2100000050}}))
+    elif mutation in ("tamper", "missing"):
+        target = snapshot / ("manifest.json" if mutation == "tamper" else "Race_1_Logic.json")
+        if mutation == "tamper":
+            target.write_text("{}")
+        else:
+            target.unlink()
+    ok = schedule.step_prediction_evidence(log, [folder])
+    assert ok == (mutation not in ("tamper", "missing"))
+    assert record.call_count == (2 if mutation in ("new_score", "time_change") else 1)
+
+
+def test_refresh_early_failure_retried_only_while_future(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    record.side_effect = [OSError("fail"), {"status": "appended", "prediction_id": "q"}]
+    schedule.step_prediction_evidence(log, [folder], early=True)
+    assert not log._refresh_seals and log.data["warnings"]
+    assert schedule.step_prediction_evidence(log, [folder])
+    assert record.call_count == 2
+    assert record.call_args_list[0].kwargs["snapshot"] == record.call_args_list[1].kwargs["snapshot"]
+    assert schedule._check_refresh_cutoffs(log)
+
+
+def test_morning_final_receipt_reuses_original_after_unrelated_market_tick(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    assert schedule.step_prediction_evidence(log, [folder], early=True)
+    receipt = log._refresh_seals[(folder, 1)]
+    odds = folder / "odds_history.json"
+    history = json.loads(odds.read_text())
+    history["2"] = {"2026-09-19T01:00:00+10:00|morning-refresh": {"1": ["4.1", "1.5"]}}
+    odds.write_text(json.dumps(history))
+    assert schedule.step_prediction_evidence(log, [folder])
+    record.assert_called_once()
+    assert log.data["steps"][-1]["meetings"] == [{**receipt, "reused": True}]
+    assert schedule._check_refresh_cutoffs(log)
+    history["1"]["2026-09-18T22:00:00+10:00|analysis"]["7"] = ["9.5", "2.5"]
+    odds.write_text(json.dumps(history))
+    assert schedule.step_prediction_evidence(log, [folder])
+    assert record.call_count == 2
+
+
+def test_morning_original_seal_cannot_authorize_retimed_to_past_race(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    assert schedule.step_prediction_evidence(log, [folder], early=True)
+    (folder / schedule.RACE_START_TIMES_FILE).write_text(json.dumps({"races": {"1": 1000000000}}))
+    assert not schedule._check_refresh_cutoffs(log)
+    assert log.data["errors"]
+    assert record.call_count == 1
+
+
+@pytest.mark.parametrize("change", ["tamper", "drift", "missing", "failed", "ok"])
+def test_finalization_rechecks_a_race_omitted_from_future_only_list(tmp_path, monkeypatch, change):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    if change == "failed":
+        record.side_effect = OSError("no receipt")
+    assert schedule.step_prediction_evidence(log, [folder], early=True)
+    snapshot = record.call_args.kwargs["snapshot"]
+    if change == "tamper":
+        (snapshot / "manifest.json").write_text("{}")
+    elif change == "drift":
+        path = folder / "Race_1_Auto_Scoring.csv"
+        path.write_text(path.read_text().replace("B+", "A+"))
+    elif change == "missing":
+        (snapshot / "Race_1_Logic.json").unlink()
+    monkeypatch.setattr(schedule, "_race_is_future", lambda *_: False)
+    assert schedule.step_prediction_evidence(log, [])
+    assert schedule._check_refresh_cutoffs(log) is (change == "ok")
+    record.assert_called_once()
+
+
+def test_retry_refuses_modification_after_failed_registration(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    record.side_effect = [OSError("transient"), {"status": "appended", "prediction_id": "q"}]
+    assert schedule.step_prediction_evidence(log, [folder], early=True)
+    (record.call_args.kwargs["snapshot"] / "Race_1_Logic.json").write_text("{}")
+    assert not schedule.step_prediction_evidence(log, [folder])
+    record.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["morning", "evening"])
+def test_failed_prediction_blocks_mirror_and_betting_in_both_batches(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("WC_AU_SCHED_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("WC_AU_PROGRESSIVE_PUBLISH", "0")
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=mode == "morning",
+                           skip_results_ingest=True, skip_speed_shadow=True, skip_deploy=False,
+                           max_meetings=0, rounds=1, round_gap=0)
+    folder = _prediction_meeting(tmp_path)
+    log = _runlog(tmp_path)
+    log.data["races_added"] = [{"meeting": folder.name}]
+    for name in ("step_exotic_settlement", "step_exotic_shadow", "step_trainer_residual_table",
+                 "step_trainer_residual_shadow", "step_race_start_times", "push_run_summary"):
+        monkeypatch.setattr(schedule, name, mock.Mock())
+    for name in ("step_refresh_active", "step_analyse_next_day"):
+        monkeypatch.setattr(schedule, name, mock.Mock(return_value=[folder]))
+    with (
+        mock.patch.object(schedule, "step_prediction_evidence", return_value=False),
+        mock.patch.object(schedule, "step_dashboard", return_value=True) as dashboard,
+        mock.patch.object(schedule, "step_mirror_reports") as mirror,
+        mock.patch.object(schedule, "push_betting") as bets,
+        mock.patch.object(schedule, "finish_run", return_value=schedule.EXIT_TEMPORARY) as finish,
+    ):
+        run = schedule.run_morning if mode == "morning" else schedule.run_evening
+        assert run(log, args, date(2026, 9, 19)) == schedule.EXIT_TEMPORARY
+    assert finish.call_args.args[2] and dashboard.call_args.kwargs["skip_deploy"]
+    mirror.assert_not_called()
+    bets.assert_not_called()

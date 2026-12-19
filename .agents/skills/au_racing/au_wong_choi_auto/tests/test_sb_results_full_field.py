@@ -64,6 +64,16 @@ class RenderFullFieldTests(unittest.TestCase):
         self.assertIn("7th: #7 Horse7", text)
         self.assertIn("10th: #10 Horse10", text)
 
+    def test_nonpositive_source_codes_are_not_finishing_positions(self) -> None:
+        text = sb_results.render("Test", "2026-12-19", {1: [
+            (-5, 5, "Alpha", None, "8.5"), (0, 8, "Beta", None, None),
+            (1, 1, "Winner", None, "2.00")]})
+        self.assertIn("未列名次（來源代碼 -5）: #5 Alpha SP$8.5", text)
+        self.assertIn("未列名次（來源代碼 0）: #8 Beta", text)
+        self.assertNotIn("-5th", text)
+        self.assertNotIn("退出", text)
+        self.assertIn("1st: #1 Winner SP$2.00", text)
+
     def test_winner_has_no_margin_but_keeps_sp(self) -> None:
         text = sb_results.render("X", "2026-08-30", self._races(3))
         self.assertIn("1st: #1 Horse1 SP$1.00", text)

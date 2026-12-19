@@ -96,7 +96,9 @@ def render(venue, date, races):
     for rno in sorted(races):
         lines.append(f"## Race {rno}")
         for pos, num, name, mgn, sp in races[rno]:
-            label = ordinal(pos)
+            # Non-positive feed codes are not placings. Preserve the source
+            # code without assigning a finish, withdrawal or payment status.
+            label = ordinal(pos) if pos > 0 else f"未列名次（來源代碼 {pos}）"
             bits = [f"{label}:", f"#{num}" if num else "#?", name]
             if pos > 1 and mgn:
                 bits.append(f"({mgn}L)")

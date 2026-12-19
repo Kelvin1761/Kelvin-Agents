@@ -127,8 +127,10 @@ def test_first_day_threshold_freezes_and_tracker_matches(tmp_path):
     add_day('2026-12-18', 300)
     first = settle.update(tmp_path, tmp_path / 'archive', work, date(2026, 12, 18))
     assert first['races_collected'] == 300 and first['evaluation'] is None
+    assert first['eligible_days'] == 1 and first['min_days'] == 10
     progress = tracker.progress(test, work_dir=work)
     assert not progress['ready'] and not progress['done']
+    assert progress['day_note'] == '合資格賽日 1/10'
     for d in range(19, 28):
         add_day(f'2026-12-{d:02d}', 5)
     judged = settle.update(tmp_path, tmp_path / 'archive', work, date(2026, 12, 27))
@@ -138,6 +140,8 @@ def test_first_day_threshold_freezes_and_tracker_matches(tmp_path):
     add_day('2026-12-28', 300)
     again = settle.update(tmp_path, tmp_path / 'archive', work, date(2026, 12, 28))
     assert again['evaluation'] == judged['evaluation']
+    assert again['eligible_days'] == 11
+    assert tracker.progress(test, work_dir=work)['day_note'] == '判決樣本 10/10 個賽日'
     assert tracker.progress(test, work_dir=work)['count'] == 345  # frozen sample, not 645
 
 
@@ -157,3 +161,30 @@ def test_explicit_result_scratch_is_void(tmp_path):
     (folder / 'Race_Results_Reflector.md').write_text(
         '## Race 1\n1st: #1 A\n2nd: #2 B\n3rd: #3 C\n#9 Horse scratched\n')
     assert settle.settle_meeting(folder)['rows'][2]['result'] == 'void'
+
+
+def test_preview_matches_settlement_without_mutation(tmp_path):
+    folder = meeting(tmp_path)
+    expected = {p.name: p.read_bytes() for p in folder.iterdir()}
+    replay = settle.preview_meeting(folder)
+    assert expected == {p.name: p.read_bytes() for p in folder.iterdir()}
+    assert settle.settle_meeting(folder) == replay
+
+
+def test_only_days_with_priced_decisions_contribute_to_exotic_progress(tmp_path):
+    for n, (priced, result) in enumerate([(True, "loss"), (False, "win"), (True, "pending"), (True, "void")]):
+        day = f"2026-12-{18+n:02d}"
+        folder = tmp_path / f"{day} Track"
+        folder.mkdir()
+        (folder / "AU_Exotic_Shadow.json").write_text("{}")
+        doc = {"day": day, "rows": [{"type": "Q", "priced": priced, "result": result, "price": 6.5}]}
+        (folder / "AU_Exotic_Shadow_Settlement.json").write_text(json.dumps(doc))
+    work = tmp_path / "work"
+    current = settle.update(tmp_path, tmp_path / "Archive", work, date(2026, 12, 21))
+    assert current["eligible_days"] == current["races_collected"] == 1
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "exotic_shadow")
+    item = tracker.progress(test, work_dir=work)
+    assert tracker._board_note(test, item) == "合資格賽日 1/10"
+    assert "合資格賽日 1/10" in tracker.summary_line({test.key: item})
+    assert not item["ready"]
+    assert tracker._board_note(test, dict(item, error="bad data")) == "bad data"

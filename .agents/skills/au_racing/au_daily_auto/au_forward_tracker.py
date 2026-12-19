@@ -278,6 +278,17 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         evaluation = status.get("evaluation")
         if test.key == "exotic_shadow" and isinstance(evaluation, dict) and evaluation.get("bets"):
             out["count"] = int(evaluation["bets"])  # report the frozen judgment sample, not the running total
+        if test.key == "exotic_shadow":
+            target = status.get("min_days")
+            current = status.get("eligible_days")
+            chosen = evaluation.get("days") if isinstance(evaluation, dict) else None
+            if type(target) is int and target > 0:
+                if isinstance(chosen, list) and chosen:
+                    out["day_note"] = f"判決樣本 {len(chosen)}/{target} 個賽日"
+                elif not evaluation and type(current) is int and current >= 0:
+                    out["day_note"] = f"合資格賽日 {current}/{target}"
+                elif not evaluation:
+                    out["day_note"] = f"另需至少 {target} 個合資格賽日"
         if test.key.startswith("learn_"):
             # 自學 arm：壞 evaluation 唔准當已判、唔准用掉通知（Sol r3）。靜態測試格式各異（例如
             # au-speed-shadow 冇 verdict），保持舊行為。
@@ -765,6 +776,15 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
             "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error}
 
 
+def _board_note(test, item):
+    if item["error"]:
+        return item["error"]
+    if item.get("rejected_evidence"):
+        return f"拒絕來源證據 {item['rejected_evidence']} 行"
+    parts = [item.get("day_note"), test.action if item["ready"] else ""]
+    return "，".join(filter(None, parts))
+
+
 def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _default_run,
           tests: tuple[ForwardTest, ...] | None = None) -> dict:
     """更新進度；每個測試第一次 ready 就 push 一次（記喺 state，唔會重覆）。→ {key: progress}。
@@ -812,7 +832,7 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                                  minimum=report[t.key]["minimum"], unit=t.unit,
                                  status=("error" if report[t.key]["error"] else "decided" if report[t.key]["done"]
                                          else "ready" if report[t.key]["ready"] else "collecting"),
-                                 note=report[t.key]["error"] or (f"拒絕來源證據 {report[t.key]['rejected_evidence']} 行" if report[t.key].get("rejected_evidence") else (t.action if report[t.key]["ready"] else "")))
+                                 note=_board_note(t, report[t.key]))
                           for t in tests]
                          + ([fb.row("learning_registry", "自學登記 arm 來源", "SL-PR3c-2", count=None, minimum=None,
                                     unit="場", status="error", note=registry_problem)] if registry_problem else []))
@@ -831,6 +851,7 @@ def summary_line(report: dict) -> str:
             parts.append(f"{test.experiment.split(' / ')[0]} ⚠️{item['error']}")
         else:
             parts.append(f"{test.experiment.split(' / ')[0]} {item.get('count')}/{item.get('minimum')}"
+                         + (f"（{item['day_note']}）" if item.get("day_note") else "")
                          + (" ✅" if item.get("ready") else "")
                          + (f"（拒絕來源證據 {item['rejected_evidence']} 行）" if item.get("rejected_evidence") else ""))
     return "；".join(parts)

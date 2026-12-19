@@ -45,6 +45,25 @@ class ModelProbabilityTests(unittest.TestCase):
                 if d < max(wf_short):
                     self.assertEqual(p, wf_full[d])
 
+    def test_report_tail_preserves_every_fit_and_all_training_rows(self):
+        from unittest.mock import patch
+        races = fixture(days=19, races_per_day=2)
+        # Realistic gaps and a dead heat. No result from the fitted day is used.
+        del races[4:8]
+        races[12]["rows"][1]["pos"] = 1
+        for platform in ("au", "hkjc"):
+            baseline = MP.walk_forward(races, platform, warmup=5)
+            assert len(baseline) >= 7
+            with patch.object(MP, "fit_params", wraps=MP.fit_params) as fit:
+                tail = MP.walk_forward(races, platform, warmup=5, output_days=4)
+                self.assertEqual(fit.call_count, 4)
+            self.assertEqual(list(tail.items()), list(baseline.items())[-4:])
+            self.assertEqual(MP.walk_forward(races, platform, warmup=5, output_days=45), baseline)
+            self.assertEqual(MP.walk_forward(races, platform, warmup=45, output_days=4), {})
+            for count in (0, -1, True, 1.5):
+                with self.assertRaises(ValueError):
+                    MP.walk_forward(races, platform, output_days=count)
+
     def test_target_day_itself_not_used(self):
         races = fixture()
         target = "2026-09-04"

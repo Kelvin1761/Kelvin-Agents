@@ -61,7 +61,8 @@ def valid_price(item, start, sealed_at):
         return False
 
 
-def settle_meeting(meeting):
+def preview_meeting(meeting):
+    """Compute the same rows as nightly settlement without writing them."""
     meeting = Path(meeting)
     shadow = json.loads((meeting / 'AU_Exotic_Shadow.json').read_text(encoding='utf-8'))
     result_path = meeting / 'Race_Results_Reflector.md'
@@ -97,7 +98,12 @@ def settle_meeting(meeting):
                              'void_reason': reason, 'price': item.get('price'), 'priced': priced,
                              'price_captured_at': item.get('price_captured_at'), 'race_start': data.get('race_start'),
                              'ev': item.get('ev'), 'bonus_conversion': item.get('bonus_conversion')})
-    doc = {'meeting': meeting.name, 'day': meeting.name[:10], 'rows': rows}
+    return {'meeting': meeting.name, 'day': meeting.name[:10], 'rows': rows}
+
+
+def settle_meeting(meeting):
+    meeting = Path(meeting)
+    doc = preview_meeting(meeting)
     atomic_json(meeting / 'AU_Exotic_Shadow_Settlement.json', doc)
     return doc
 
@@ -144,14 +150,15 @@ def update(root, archive, work, review_day):
             rows.extend(dict(r, day=doc['day']) for r in doc['rows'])
     report = summary(rows)
     count = report['total']['all']['bets']
+    # Count the same eligible records as the pre-registered day clusters.
+    groups = defaultdict(list)
+    for r in rows:
+        if r['priced'] and r['result'] in ('win', 'loss'):
+            groups[r['day']].append(r['price'] - 1 if r['result'] == 'win' else -1)
     status_path = Path(work) / 'au-exotic-shadow-forward-status.json'
     previous = json.loads(status_path.read_text(encoding='utf-8')) if status_path.exists() else {}
     evaluation = previous.get('evaluation')
     if count >= 300 and evaluation is None and not errors:
-        groups = defaultdict(list)
-        for r in rows:
-            if r['priced'] and r['result'] in ('win', 'loss'):
-                groups[r['day']].append(r['price'] - 1 if r['result'] == 'win' else -1)
         chosen = []
         n = 0
         for day in sorted(groups):
@@ -170,7 +177,8 @@ def update(root, archive, work, review_day):
             evaluation = {'verdict': 'PASS' if lower > 0 else 'FAIL', 'lower_95': lower,
                           'days': chosen, 'bets': n, 'bootstrap': 2000, 'seed': 20261218}
     status = {'races_collected': count, 'target_races': 300, 'min_days': MIN_DAYS, 'evaluation': evaluation,
-              'report': report, 'errors': errors, 'ready': evaluation is not None and not errors}
+              'eligible_days': len(groups), 'report': report, 'errors': errors,
+              'ready': evaluation is not None and not errors}
     atomic_json(status_path, status)
     if errors:
         raise RuntimeError('; '.join(errors))

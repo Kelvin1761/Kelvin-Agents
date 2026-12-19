@@ -178,16 +178,22 @@ def params_before(races: list[dict], target_date: str, platform: str, warmup: in
     return {**base, "status": "ok", **fit_params(train, platform)}
 
 
-def walk_forward(races: list[dict], platform: str, warmup: int = WARMUP_DAYS) -> dict:
+def walk_forward(races: list[dict], platform: str, warmup: int = WARMUP_DAYS, *, output_days: int | None = None) -> dict:
     """→ {賽日: params}：每個賽日用嗰日之前全部賽日重 fit（每日重 fit）；頭 warm-up 日冇。"""
     races = eligible(races, platform)
     days = sorted({r["date"] for r in races})
     by = defaultdict(list)
     for r in races:
         by[r["date"]].append(r)
+    # output_days restricts the returned dates, never the training data.
+    # Each fit is independent, so skipping unused earlier fits cannot affect
+    # the next one. The default remains the full walk-forward series.
+    if output_days is not None and (type(output_days) is not int or output_days <= 0):
+        raise ValueError("output_days must be a positive integer")
+    first = max(warmup, len(days) - output_days) if output_days is not None else warmup
     out, train = {}, []
     for i, d in enumerate(days):
-        if i >= warmup:
+        if i >= first:
             out[d] = fit_params(train, platform)
         train.extend(by[d])
     return out

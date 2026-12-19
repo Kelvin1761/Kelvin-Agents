@@ -68,7 +68,7 @@ from wongchoi_paths import (  # noqa: E402
 AU_AUTO_SCRIPTS = AU_SKILL / "au_wong_choi_auto" / "scripts"
 if str(AU_AUTO_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(AU_AUTO_SCRIPTS))
-from au_venue_state import venue_state_exact  # noqa: E402
+from au_venue_state import STATE_TIMEZONES, venue_state_exact  # noqa: E402
 from au_horse_meetings import _au_horse_meetings, race_page_plan  # noqa: E402
 
 SHARED_WC = PROJECT_ROOT / ".agents" / "skills"
@@ -299,6 +299,10 @@ class RunLog:
         self.path = path
         self.notify_enabled = notify
         self.started = time.time()
+        # Process-local only. Never trust a receipt from another run or log.
+        self._refresh_seals: dict[tuple[Path, int], dict] = {}
+        self._refresh_attempts: set[tuple[Path, int]] = set()
+        self._pending_refresh_seals: dict[tuple[Path, int], dict] = {}
         # Circuit breaker。一個場次成個抽唔到（穩定 403）之後，餘下嘅場次唔再
         # 出網 —— 個站已經明確講唔得，逐個場次照敲落去等於每場再敲三次門，
         # 而且會令封鎖延長。2026-08-05 實測：Canterbury 7 場全 403 之後，原本
@@ -3229,12 +3233,9 @@ def _sealed_race_start_times(folder: Path, captured_at: datetime, raw: bytes | N
         if not folder_count or _venue_key(data.get("venue", "")) != _venue_key(folder_count.group(1)):
             raise ValueError("timetable venue mismatch")
         state = venue_state_exact(folder_count.group(1))
-        if state not in {"NSW", "VIC", "QLD", "SA", "WA", "TAS", "NT"}:
+        if state not in STATE_TIMEZONES:
             return (json.dumps({"status": "unavailable", "reason": "unknown_venue"}, sort_keys=True, indent=2) + "\n").encode("utf-8")
-        zone = {"NSW": "Australia/Sydney", "VIC": "Australia/Melbourne",
-                "QLD": "Australia/Brisbane", "SA": "Australia/Adelaide",
-                "WA": "Australia/Perth", "TAS": "Australia/Hobart",
-                "NT": "Australia/Darwin"}[state]
+        zone = STATE_TIMEZONES[state]
         local_tz = ZoneInfo(zone)
         tz_basis = {"timezone": zone, "state": state,
                     "source": "venue_state_exact"}
@@ -3358,6 +3359,22 @@ def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
     except SealRejected as exc:
         runlog.warn(str(exc))
         return None
+    # Pin the completion clock before registration. A side-effecting append
+    # must not need another disk read to remember this receipt.
+    raw_manifest = bounded_regular_read(snapshot / "manifest.json")
+    manifest_sha = hashlib.sha256(raw_manifest).hexdigest()
+    completed = json.loads(raw_manifest)["sealed_completed_at"]
+    receipt = {
+        "meeting": folder.name, "race": race_no, "snapshot": str(snapshot),
+        "manifest_sha256": manifest_sha, "sealed_completed_at": completed,
+    }
+    runlog._pending_refresh_seals[(folder, race_no)] = receipt
+    return _register_refresh_seal(runlog, folder, race_no, evidence_root, receipt, recommendations)
+
+
+def _register_refresh_seal(runlog, folder, race_no, evidence_root, receipt, recommendations):
+    """A retry pins the original manifest so even a partial append is idempotent."""
+    snapshot = Path(receipt["snapshot"])
     record = record_prediction_decision_if_configured(
         domain=Domain.AU,
         event_id=folder.name,
@@ -3366,20 +3383,96 @@ def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
         decision_state=DecisionState.RECOMMEND,
         recommendations=recommendations,
     )
+    registered = {**receipt, "status": record.get("status"), "prediction_id": record.get("prediction_id")}
+    runlog._pending_refresh_seals.pop((folder, race_no), None)
     try:
         _shadow_receipt(runlog, folder, snapshot, recommendations, record)
     except Exception as exc:  # noqa: BLE001
         _shadow_error(runlog, f"{folder.name} R{race_no}: {type(exc).__name__}: {exc}")
-    return {
-        "meeting": folder.name,
-        "race": race_no,
-        "snapshot": str(snapshot),
-        "status": record.get("status"),
-        "prediction_id": record.get("prediction_id"),
-    }
+    return registered
 
 
-def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
+def _checked_refresh_manifest(receipt):
+    snapshot, digest = Path(receipt["snapshot"]), receipt["manifest_sha256"]
+    raw = bounded_regular_read(snapshot / "manifest.json")
+    if snapshot.is_symlink() or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("早更封印清單有變動")
+    manifest = json.loads(raw)
+    for item in manifest["files"]:
+        name = item["name"]
+        if (Path(name).name != name or not name or
+                hashlib.sha256(bounded_regular_read(snapshot / name)).hexdigest() != item["sha256"]):
+            raise ValueError("早更封印內容有變動")
+    return manifest
+
+
+def _unchanged_refresh_seal(runlog: RunLog, folder: Path, race: int) -> bool:
+    """Reuse only an intact receipt we just registered, for exactly these live inputs."""
+    receipt = getattr(runlog, "_refresh_seals", {}).get((folder, race))
+    if not receipt:
+        return False
+    snapshot = Path(receipt["snapshot"])
+    manifest = _checked_refresh_manifest(receipt)
+    hashes = {item["name"]: item["sha256"] for item in manifest["files"]}
+    patterns = (*_au_race_evidence_patterns(race), RACE_START_TIMES_FILE)
+    files = {p.name: p for pattern in patterns for p in folder.glob(pattern)
+             if p.is_file() and p.stat().st_size > 0}
+    captured = {name for name in hashes if any(Path(name).match(pattern) for pattern in patterns)}
+    if files.keys() != captured or RACE_START_TIMES_FILE not in files:
+        return False
+    if any(hashlib.sha256(bounded_regular_read(path)).hexdigest() != hashes[name]
+           for name, path in files.items() if name not in ("odds_history.json", RACE_START_TIMES_FILE)):
+        return False
+    recommendations = [r for r in scoring_recommendations(folder)
+                       if r.get("source") == f"Race_{race}_Auto_Scoring.csv"]
+    if recommendations != manifest["recommendations"]:
+        return False
+    at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
+    table = json.loads(_sealed_race_start_times(folder, at, bounded_regular_read(files[RACE_START_TIMES_FILE])))
+    old_table = json.loads(bounded_regular_read(snapshot / "Race_Start_Times.sealed.json"))
+    if (table.get("tz_basis") != old_table.get("tz_basis") or
+            table.get("races", {}).get(str(race)) != old_table.get("races", {}).get(str(race))):
+        return False
+    # A timetable without a recognised venue can only be reused byte for byte.
+    if not table.get("races", {}).get(str(race)) and (
+            bounded_regular_read(files[RACE_START_TIMES_FILE]) != bounded_regular_read(snapshot / RACE_START_TIMES_FILE)):
+        return False
+    # Reconstruct the decision at its original cutoff. A later tick in the
+    # meeting-wide history is not a new recommendation for this runner field.
+    new_projection = json.loads(build_feature_projection(folder, captured_at=at, races={race}))
+    old_projection = json.loads(bounded_regular_read(snapshot / PROJECTION_NAME))
+    for projection in (new_projection, old_projection):
+        projection["market"].pop("sha256", None)
+    return new_projection == old_projection
+
+
+def _check_refresh_cutoffs(runlog: RunLog) -> bool:
+    """The final meeting list omits races that started while other venues ran."""
+    ok = True
+    receipts = getattr(runlog, "_refresh_seals", {})
+    for folder, number in getattr(runlog, "_refresh_attempts", set()) | receipts.keys():
+        try:
+            receipt = receipts.get((folder, number))
+            if not receipt or (folder, number) in runlog._pending_refresh_seals:
+                if _race_start_status(folder, number) == "abandoned":
+                    continue
+                raise ValueError("未完成賽前留證")
+            completed = _parse_start_timestamp(receipt["sealed_completed_at"])
+            status = _race_start_status(folder, number, now=completed) if completed else "unknown"
+            if status == "abandoned":
+                _checked_refresh_manifest(receipt)
+                continue
+            if status != "future":
+                raise ValueError("開跑時間改動，無法確認早更封印有效")
+            if not _unchanged_refresh_seal(runlog, folder, number):
+                raise ValueError("現有賽前資料同封印唔一致")
+        except Exception as exc:  # Never let a failed check enable a publication.
+            runlog.error("prediction-evidence", f"{folder.name} R{number} {type(exc).__name__}: {exc}")
+            ok = False
+    return ok
+
+
+def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early: bool = False) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
         runlog.step("prediction-evidence", "no_changes")
@@ -3399,10 +3492,28 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path]) -> bool:
                 if not _race_is_future(folder, race_no):
                     continue
                 try:
+                    key = (folder, race_no)
+                    if early:
+                        runlog._refresh_attempts.add(key)
+                    pending = runlog._pending_refresh_seals.get(key)
+                    if pending:
+                        manifest = _checked_refresh_manifest(pending)
+                        if not _race_is_future(folder, race_no):
+                            raise ValueError("已過重試登記時間")
+                        runlog._refresh_seals[key] = _register_refresh_seal(
+                            runlog, folder, race_no, evidence_root, pending, manifest["recommendations"])
+                    if (not early or pending) and _unchanged_refresh_seal(runlog, folder, race_no):
+                        written.append({**runlog._refresh_seals[(folder, race_no)], "reused": True})
+                        continue
                     record = _seal_one_race_evidence(runlog, folder, race_no, evidence_root)
                     if record is not None:
                         written.append(record)
+                        if key in runlog._refresh_attempts:
+                            runlog._refresh_seals[key] = dict(record)
                 except Exception as exc:  # noqa: BLE001
+                    if early:
+                        runlog.warn(f"{folder.name} R{race_no} 即時封印失敗，發佈前再核對（{type(exc).__name__}）")
+                        continue
                     runlog.error(
                         "prediction-evidence",
                         f"{folder.name} R{race_no}: {type(exc).__name__}: {exc}",
@@ -3545,6 +3656,13 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
                 continue
             if changed and folder not in updated:
                 updated.append(folder)
+                # Seal each completed rescore before waiting for other venues, retries
+                # or exotic prices. Publication still goes through the final check.
+                if runlog.data.get("per_race_refreshed", {}).get(folder.name):
+                    try:
+                        step_prediction_evidence(runlog, [folder], early=True)
+                    except Exception as exc:  # Final publication gate remains mandatory.
+                        runlog.warn(f"{folder.name} 即時留證未完成，發佈前再核對（{type(exc).__name__}）")
         if len(still) == len(remaining):
             dry_rounds += 1
             gap = min(int(gap * 1.6), 1800)
@@ -6214,11 +6332,13 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
             ok = step_dashboard(runlog, analysed, archived,
                                 skip_deploy=args.skip_deploy or not evidence_ok,
                                 isolate_failures=True)
-        step_mirror_reports(runlog, analysed)
+        # A failed seal cannot leak through fallback messaging or a legacy mirror.
+        verified_batch = (result.get("complete") if publisher is not None else evidence_ok)
+        publishable = verified_batch and not runlog.data.get("publication_rejected")
+        if publishable:
+            step_mirror_reports(runlog, analysed)
         push_run_summary(runlog, "evening")
-        # Never send a new betting list for quarantined or unverified meetings.
-        if (not runlog.data.get("publication_rejected")
-                and (publisher is None or result.get("complete"))):
+        if publishable:
             days = sorted({r["meeting"][:10] for r in runlog.data["races_added"]})
             for day in days:
                 push_betting(runlog, day, "list")
@@ -6314,6 +6434,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
             updated.append(folder)
     step_exotic_shadow(runlog, today)
     evidence_ok = step_prediction_evidence(runlog, evidence_meetings)
+    evidence_ok = _check_refresh_cutoffs(runlog) and evidence_ok
     if not evidence_ok:
         temporary = True
     ok = step_dashboard(
@@ -6323,9 +6444,11 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         skip_deploy=args.skip_deploy or not evidence_ok,
         isolate_failures=True,
     )
-    step_mirror_reports(runlog, updated)
+    publishable = evidence_ok and not runlog.data.get("publication_rejected")
+    if publishable:
+        step_mirror_reports(runlog, updated)
     push_run_summary(runlog, "morning")
-    if updated:
+    if updated and publishable:
         push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update")
     return finish_run(runlog, ok, temporary)
 

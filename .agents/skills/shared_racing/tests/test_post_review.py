@@ -166,7 +166,11 @@ def test_build_joins_and_window(monkeypatch, tmp_path):
     races = [race("2026-11-24", "2026-11-24 Old"), race(day, "2026-11-25 Today"), race(day, "2026-11-25 Post", snap=False)]
     params = {"a": 0.0, "alpha": 0.08, "gamma": 1.1, "beta_win": 0.08}
     monkeypatch.setattr(P.M, "collect", lambda plat, root, until: (races, {}))
-    monkeypatch.setattr(P.M, "walk_forward", lambda rs, plat: {"2026-11-24": params, day: params})
+    def walk_forward(rs, plat, *, output_days):
+        assert output_days == 6 and plat == "au"
+        assert len(rs) == 2 and all(r["published_at"] for r in rs)
+        return {"2026-11-24": params, day: params}
+    monkeypatch.setattr(P.M, "walk_forward", walk_forward)
 
     class Mt:
         def __init__(self, name):
