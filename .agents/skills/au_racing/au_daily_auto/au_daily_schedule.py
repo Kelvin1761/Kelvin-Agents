@@ -280,7 +280,10 @@ DEFAULT_FETCH_DELAY = 25.0
 EXIT_OK = 0
 EXIT_TEMPORARY = 75
 EXIT_FAILED = 1
-LOCK_WAIT_SECONDS = 2700   # 正式 run 撞鎖最多等 45 分鐘（control plane 全域 timeout 7200 秒之內）
+LOCK_WAIT_SECONDS = 2700
+# 12:00 午更同早更共用 6 小時 adapter 上限。三次各等 90 分鐘可覆蓋
+# 10:00 早更至 16:00，並縮短輪詢以免早更重試搶先。唔會強解鎖。
+MIDDAY_LOCK_WAIT_SECONDS = 5400
 
 
 class TemporaryFailure(RuntimeError):
@@ -1172,10 +1175,29 @@ def build_results_file(runlog: RunLog, folder: Path, key: str) -> dict:
                        "--meeting-dir", str(folder)], timeout=1800)
     dest = folder / "Race_Results_Reflector.md"
     if rc != 0 or not dest.exists():
-        return {"ok": False, "detail": error_excerpt(out, rc)}
+        return {"ok": False, "detail": error_excerpt(out, rc),
+                "empty_cache": rc == 1 and "cache 冇任何賽果" in out}
+    from au_betting import RE_FINISH
+    from odds_quality import starter_count
+
     text = dest.read_text(encoding="utf-8")
-    found = sorted(int(m.group(1)) for m in re.finditer(r"^## Race (\d+)", text, re.M))
-    return {"ok": True, "races_with_results": found}
+    parts = re.split(r"^## Race (\d+)\s*$", text, flags=re.M)
+    found, incomplete = set(), set()
+    for i in range(1, len(parts), 2):
+        race = int(parts[i])
+        rows = RE_FINISH.findall(parts[i + 1])
+        positions = sorted(int(pos) for pos, _ in rows)
+        # 一個標題甚至只得第五名都唔等於已齊。容許平頭，例如 1,1,3。
+        need = min(3, starter_count(folder, race) or 3)
+        if (race in found or len({int(n) for _, n in rows}) != len(rows)
+                or len(positions) < need
+                or any(pos != rank and (rank == 1 or pos != positions[rank - 2])
+                       for rank, pos in enumerate(positions[:need], 1))):
+            incomplete.add(race)
+        else:
+            found.add(race)
+    return {"ok": True, "races_with_results": sorted(found - incomplete),
+            "incomplete_races": sorted(incomplete)}
 
 
 # ── 步驟 1：覆盤 + 歸檔 ─────────────────────────────────────────────────────
@@ -1561,14 +1583,18 @@ def review_one_meeting(runlog: RunLog, folder: Path, *,
             else {"ok": False, "races_with_results": []}
         covered = built.get("races_with_results") or []
         refreshed_this_run = False
-        if len(covered) < len(expected):
-            refreshed_this_run = True
+        if (len(covered) < len(expected) or set(covered).difference(expected)
+                or built.get("incomplete_races")):
             refresh = refresh_result_pages(runlog, key)
+            if expected and refresh.get("failed") == 0 and refresh.get("refreshed") == len(expected):
+                refreshed_this_run = True
             runlog.step("results-refresh", "done", meeting=folder.name,
                         had_before=len(covered), expected=len(expected), **refresh)
             built = build_results_file(runlog, folder, key)
-        overdue = results_overdue(folder, today or date.today())
-        if not built.get("ok") and refreshed_this_run and \
+        as_of = today or local_today()
+        overdue = results_overdue(folder, as_of)
+        day_passed = date.fromisoformat(folder.name[:10]) < as_of
+        if day_passed and built.get("empty_cache") and refreshed_this_run and \
                 date_has_results_elsewhere(folder.name[:10], folder):
             # 新鮮重抽之後一場賽果都冇，而同日其他場次收到咗 —— 傳播正常，
             # 即係成個場次冇跑過。唔使等兩日上限，第二朝就有答案。
@@ -1608,8 +1634,11 @@ def review_one_meeting(runlog: RunLog, folder: Path, *,
                            reason=built.get("detail", "賽果生成失敗"),
                            expected_races=len(expected))
             return {}
-        found = built["races_with_results"]
-        if len(found) < len(expected) and refreshed_this_run and found:
+        reported = set(built["races_with_results"])
+        found = sorted(reported.intersection(expected))
+        suspect = bool(built.get("incomplete_races") or reported.difference(expected))
+        if (len(found) < len(expected) and refreshed_this_run and found
+                and day_passed and not suspect):
             # ⚠️ 同一次新鮮抽取入面，部分場次有賽果、部分冇 —— 呢個組合本身就係
             # 證據：有賽果嗰幾場證明咗賽果傳播正常，所以冇賽果嗰幾場係真係冇跑
             # （腰斷／棄賽），唔係「未出」。2026-08-09 Ballarat Synthetic 實測：
@@ -1624,7 +1653,7 @@ def review_one_meeting(runlog: RunLog, folder: Path, *,
             runlog.meeting(folder.name, "partial_meeting_abandoned",
                            races_with_results=found,
                            not_run=sorted(set(expected) - set(found)))
-        elif len(found) < len(expected):
+        elif len(found) < len(expected) or suspect:
             # 唔齊唔歸檔。可能係腰斷／改期／賽果未出，全部要人手睇。
             if overdue is not None:
                 runlog.warn(f"{folder.name}：賽日過咗 {overdue} 日，賽果仍然只有 "
@@ -6477,8 +6506,10 @@ def main(argv: list[str] | None = None) -> int:
     log_path = LOG_DIR / f"run-{args.mode}-{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
 
     # 正式排程 run（會抽價／分析）撞鎖就等；補發佈（--skip-refresh）照舊即刻讓路。
-    lock_wait = 0.0 if args.skip_refresh else float(os.environ.get("WC_AU_LOCK_WAIT_SECONDS", LOCK_WAIT_SECONDS))
-    with single_run_lock(wait_seconds=lock_wait) as acquired:
+    midday = args.mode == "morning" and args.skip_analysis and args.skip_review
+    default_wait = MIDDAY_LOCK_WAIT_SECONDS if midday else LOCK_WAIT_SECONDS
+    lock_wait = 0.0 if args.skip_refresh else float(os.environ.get("WC_AU_LOCK_WAIT_SECONDS", default_wait))
+    with single_run_lock(wait_seconds=lock_wait, poll_seconds=1 if midday else 30) as acquired:
         if acquired is None:
             if args.json:
                 print(json.dumps({"status": "failed", "mode": args.mode,
