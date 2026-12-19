@@ -194,27 +194,33 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
     post = first_post_time(meeting_dir) if platform == "hkjc" else au_prerace_cutoff(meeting_dir)
     if post is None:
         return (None, None, None)
-    best = None
+    candidates = []
+    # Resolve every directory first. An offline archive is an error even if
+    # a different tree contains an otherwise valid candidate.
     for name in names:
         for manifest in prediction_snapshot_dir(meeting_dir, name).glob("*/manifest.json"):
             try:
                 created = datetime.fromisoformat(json.loads(manifest.read_text(encoding="utf-8"))["created_at"])
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if created.tzinfo is None or created >= post:
-                continue
-            scope_path = manifest.parent / "Race_Snapshot_Scope.json"
-            if scope_path.is_file():
-                try:
-                    if json.loads(scope_path.read_text(encoding="utf-8")).get("scope") == "per_race":
-                        continue
-                except (OSError, ValueError, TypeError):
+            if created.tzinfo is not None and created < post:
+                candidates.append((created, manifest.parent))
+
+    # Stable timestamp order preserves the original first match on ties.
+    # Older scopes and score directories cannot change a newer valid choice.
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for created, directory in candidates:
+        scope_path = directory / "Race_Snapshot_Scope.json"
+        if scope_path.is_file():
+            try:
+                scope = json.loads(scope_path.read_text(encoding="utf-8"))
+                if not isinstance(scope, dict) or scope.get("scope") == "per_race":
                     continue
-            if not list(manifest.parent.glob(required_glob)):
+            except (OSError, ValueError, TypeError):
                 continue
-            if best is None or created > best[1]:
-                best = (manifest.parent, created)
-    return (best[0], best[1], post) if best else (None, None, post)
+        if next(directory.glob(required_glob), None) is not None:
+            return directory, created, post
+    return None, None, post
 
 
 def _strip_score_suffix(label: str) -> str:

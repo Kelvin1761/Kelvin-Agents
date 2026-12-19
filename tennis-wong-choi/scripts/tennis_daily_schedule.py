@@ -24,7 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -368,7 +368,8 @@ def daily(today: date) -> None:
     review.setdefault("source_errors", []).extend({"source": "tennisexplorer_history", **e}
                                    for e in (history or {}).get("errors", []))
     _CONTROL_ANALYSES.append({"date": yesterday, "stage": "review", "errors": review["source_errors"],
-                              "error_count": len(review["source_errors"])})
+                              "error_count": len(review["source_errors"]),
+                              "source_observations": (history or {}).get("source_observations", [])})
     if review["source_errors"]:
         log(f"WARNING: review source_errors: {json.dumps(review['source_errors'], ensure_ascii=False)}")
     try:
@@ -465,7 +466,12 @@ def _lowtier_corpus(match_date: str) -> dict:
         return summary
     except Exception as exc:  # noqa: BLE001
         log(f"WARNING: lower-tier corpus top-up failed: {exc}")
-        return {"errors": [{"error": f"{type(exc).__name__}: {exc}"}]}
+        return {"errors": [{"error": f"{type(exc).__name__}: {exc}"}],
+                "source_observations": [{"source": "tennisexplorer_history", "date": match_date,
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "source_identity": "unconfirmed", "parser_passed": None,
+                    "parsed_rows": None, "parse_skipped": None,
+                    "parser_state": "unknown", "ingestion_state": "failed_unknown_phase", "warning": True}]}
 
 
 def _dashboard_settlements(match_date: str) -> None:

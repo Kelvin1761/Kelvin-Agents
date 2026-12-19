@@ -349,6 +349,60 @@ def _nba_forward_receipt_state(step):
             "registered": "deferred"}
 
 
+def _review_health(root, runs, now):
+    """Check a closed postgame day independently of the numeric delivery.
+
+    Never make missing input look like a failed AI call. This diagnostic has
+    no retry side effects and cannot change settlement, SLO or selection.
+    """
+    name = "每日 AI 覆盤"
+    cutoff = datetime.fromtimestamp(now, SYDNEY)
+    first = (cutoff.date() - timedelta(days=2)).isoformat()
+    last = cutoff.date().isoformat()
+    eligible = [r["target"] for r in runs
+                if r["state"] not in ("dormant", "running")
+                and 0 <= now - r["start"] < 48 * 3600 and first <= r["target"] <= last]
+    if not eligible:
+        return None
+    rows = [_review_day(root, day, cutoff, name) for day in sorted(set(eligible), reverse=True)]
+    # A later successful day does not heal a missing earlier summary.
+    warnings = [item for item in rows if item["status"] == "warn"]
+    if warnings:
+        row = warnings[0]
+        row["runtime"]["affected_days"] = len(warnings)
+        row["error"] = "。".join(item["error"] for item in warnings)
+        return row
+    return rows[0]
+
+
+def _review_day(root, day, cutoff, name):
+    try:
+        from missing_daily_review_audit import audit
+        counts = audit(root / "reviews" / "nba", [day], now=cutoff)["counts"]
+        ((code, count),) = counts.items()
+        if count != 1:
+            raise ValueError("review count")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError, OverflowError):
+        return _metric("nba", name, "warn", f"{day}　未能查閱摘要狀態", code="review_read_error")
+    labels = {
+        "ai_missing": ("warn", "數字覆盤已核對，未見 AI 摘要"),
+        "ai_ok": ("ok", "數字覆盤同 AI 摘要都有紀錄"),
+        "ai_in_progress_or_locked": ("dormant", "有處理鎖，暫未能核實"),
+        "ai_changing": ("dormant", "摘要更新中"),
+        "ai_pending_recent": ("dormant", "等候補寫或覆核"),
+        "ai_pending_old": ("warn", "等候補寫或覆核超過一小時"),
+        "ai_older_than_numeric": ("warn", "摘要早過最近數字覆盤，需核實內容"),
+        "ai_invalid": ("warn", "摘要格式、時間或日期未能核實"),
+        "ai_unreadable": ("warn", "未能讀取摘要"),
+        "numeric_recent": ("dormant", "數字覆盤啱啱產生，等候摘要"),
+        "no_numeric_events": ("dormant", "未有可供核對嘅項目"),
+    }
+    if code.startswith("numeric_") and code != "numeric_recent":
+        return _metric("nba", name, "dormant", f"{day}　數字覆盤未核實，暫未判斷摘要", code=code)
+    level, state = labels.get(code, ("warn", "未能核實摘要狀態"))
+    return _metric("nba", name, level, f"{day}　{state}", code=code)
+
+
 def _postgame(log_dir, root, runs, now):
     """One verified day. A dormant 15-min poll or an already-archived no-op cannot heal it."""
     name = "賽後步驟同交付"
@@ -696,13 +750,16 @@ def check_slots(root, now, *, nba_logs=None, tennis_logs=None):
             if domain == "hkjc" and groups:
                 findings.append(_hk_comparison_check(groups, now))
             if domain == "nba" and groups:
+                closed = [r for (m, _), rs in groups.items() if m == "postgame" for r in rs]
                 try:
-                    post = _postgame(nba_logs or _nba_logs(), root, [r for (m, _), rs in groups.items()
-                                                      if m == "postgame" for r in rs], now)
+                    post = _postgame(nba_logs or _nba_logs(), root, closed, now)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
                     post = _metric("nba", "賽後步驟同交付", "error", "賽後步驟紀錄無法核實", code="unreadable")
                 if post:
                     findings.append(post)
+                summary = _review_health(root, closed, now)
+                if summary:
+                    findings.append(summary)
         except Exception as exc:  # Keep other domains visible if one local report is broken.
             findings = [row for row in findings if row["domain"] != domain]
             findings.append(_metric(domain, "排程紀錄", "error",

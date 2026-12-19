@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import date, datetime
 from hashlib import sha256
 import json
 import math
@@ -129,14 +129,18 @@ def audit_adjacent_quote(race, row, *, day, venue, race_number):
             'elapsed_seconds': inputs['elapsed_seconds'], 'diagnostic_only': True}
 
 
-def price_coverage(root):
-    """2026-12-19 AU quote availability only. No results. No ranking or ROI."""
-    folders = [d for base in (root, root / "Archive") for d in base.glob("2026-12-19*")
+def price_coverage(root, *, day="2026-12-19"):
+    """One explicit AU race date. Reproduce EXP-20261219-09 by default."""
+    if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+        raise ValueError("expected a single ISO race date")
+    folders = [d for base in (root, root / "Archive") for d in base.glob(day + " *")
                if d.is_dir() and (d / "AU_Exotic_Shadow.json").is_file()]
+    if any(d.is_symlink() or (d / "AU_Exotic_Shadow.json").is_symlink() for d in folders):
+        raise ValueError("ambiguous board location")
     if len({d.name for d in folders}) != len(folders):
         raise ValueError("ambiguous meeting")
     counts, failures, gaps, fingerprint = Counter(), Counter(), [], {}
-    adjacent_failures, adjacent_count = Counter(), 0
+    adjacent_failures, adjacent_count, adjacent_verified = Counter(), 0, 0
     for d in sorted(folders):
         board = (d / "AU_Exotic_Shadow.json").read_bytes()
         fingerprint[d.name] = sha256(board).hexdigest()
@@ -146,24 +150,38 @@ def price_coverage(root):
             rows = [row for row in (race.get("Q") or []) if row.get("price") is not None]
             counts["priced_races"] += bool(rows)
             counts["quoted_Q"] += len(rows)
+            evidence = race.get('fixed_q_evidence')
+            if evidence:
+                from fixed_q_evidence import bound_row, validate
+                try:
+                    venue = re.sub(r'\s+Race\s+\d+.*$', '', d.name[11:], flags=re.I)
+                    row = bound_row(race, evidence['combo'], evidence['quote_id'])
+                    inputs = validate(evidence, race, row, day=day, venue=venue,
+                                      race_number=race_number)
+                except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+                    adjacent_failures["invalid_binding_or_evidence"] += 1
+                else:
+                    adjacent_verified += 1
+                    try:
+                        quote_math(inputs["odds"], inputs["price"], inputs["pair"])
+                    except devig.UnderroundError:
+                        adjacent_failures["underround"] += 1
+                    except (ValueError, ArithmeticError, RuntimeError):
+                        adjacent_failures["invalid_math"] += 1
+                    else:
+                        adjacent_count += 1
+            # Original day-wide early comparison requires one priced row.
+            # A v2 quote above uses its own independent, pair-level binding.
             if len(rows) != 1:
                 if rows:
                     failures["ambiguous"] += 1
                 continue
-            if race.get('fixed_q_evidence'):
-                try:
-                    venue = re.sub(r'\s+Race\s+\d+.*$', '', d.name[11:], flags=re.I)
-                    audit_adjacent_quote(race, rows[0], day=d.name[:10], venue=venue,
-                                         race_number=race_number)
-                    adjacent_count += 1
-                except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as exc:
-                    adjacent_failures[str(exc)] += 1
             try:
                 gaps.append(audit_quote(race, rows[0]))
             except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as exc:
                 failures[str(exc)] += 1
     return dict(meetings=len(folders), counts=dict(counts), excluded=dict(failures),
-                adjacent_valid=adjacent_count, adjacent_excluded=dict(adjacent_failures),
+                adjacent_valid=adjacent_count, adjacent_verified=adjacent_verified, adjacent_excluded=dict(adjacent_failures),
                 valid_chronology=len(gaps), same_second=sum(x < 1 for x in gaps),
                 within_60s=sum(x <= 60 for x in gaps),
                 within_5min=sum(x <= 300 for x in gaps),
@@ -176,14 +194,21 @@ def main():
     parser.add_argument("--au-dev", type=Path)
     parser.add_argument("--hk-dev", type=Path)
     parser.add_argument("--au-root", type=Path)
+    parser.add_argument("--quote-day", help="AU race day YYYY-MM-DD. Default reproduces EXP-20261219-09.")
     args = parser.parse_args()
+    if args.quote_day is not None and not args.au_root:
+        parser.error("--quote-day requires --au-root")
     results = {}
     if args.au_dev:
         results["au"] = gap_report(args.au_dev, "au")
     if args.hk_dev:
         results["hkjc"] = gap_report(args.hk_dev, "hkjc")
     if args.au_root:
-        results["coverage"] = price_coverage(args.au_root)
+        if args.quote_day is None:
+            results["coverage"] = price_coverage(args.au_root)
+        else:
+            results["quote_day"] = args.quote_day
+            results["coverage"] = price_coverage(args.au_root, day=args.quote_day)
     if not results:
         parser.error("specify a dev input or quote folder")
     print(json.dumps(results, indent=2, allow_nan=False))

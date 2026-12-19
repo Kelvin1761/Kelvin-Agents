@@ -128,10 +128,14 @@ def _benter(root, day, expected, meetings):
     _require(sum(key[2] is None for key in outcomes) <= expected)
     place_rows = [outcomes.get(key) for key in predictions if key[2] in _PLACES]
     matched, void = place_rows.count("matched"), place_rows.count("void")
-    pending = len(place_rows) - matched - void
+    missing_place = place_rows.count(None)
+    settle_errors = place_rows.count("settle_error")
+    pending = missing_place + settle_errors
+    _require(matched + void + pending == len(place_rows))
     # Multiple arms may share a race. Count an unmatched base race only once.
     missing = len({k[:2] for k in predictions} - base)
     return dict(samples=len(place_rows), matched=matched, void=void, pending=pending,
+                missing_place=missing_place, settle_errors=settle_errors,
                 unpaired=max(expected - len(base), missing), expected=expected)
 
 
@@ -159,7 +163,8 @@ def check(root, control, now, result):
         unpaired = stats["unpaired"]
         state = "warn" if pending or unpaired or not stats["samples"] else "ok"
         note = (f"入位紀錄 {stats['samples']} 筆，已配對 {stats['matched']}，作廢 {stats['void']}，"
-                f"待查 {pending}。基準未配對 {unpaired} 場")
+                f"待查 {pending}（未有結算紀錄 {stats['missing_place']}，結算核對失敗 {stats['settle_errors']}）。"
+                f"基準未配對 {unpaired} 場")
         if not stats["samples"]:
             note += "，未有可核對入位紀錄"
         rows.append(_observation("au_benter", "Benter 賽後核對", state, day, note, **stats))

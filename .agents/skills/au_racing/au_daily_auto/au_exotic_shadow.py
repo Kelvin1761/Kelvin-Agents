@@ -314,7 +314,8 @@ def worker(root=None, now=None, interval=120):
     """Run beside the Benter preview, at most once per interval across processes."""
     worker_started = time.monotonic()
     now = now or datetime.now(ZoneInfo('Australia/Sydney'))
-    if (now.hour, now.minute) < (10, 30):
+    from fixed_q_evidence import AU_EXOTIC_START_HM
+    if (now.hour, now.minute) < AU_EXOTIC_START_HM:
         return 'skipped_before_cutoff'
     root = Path(root) if root is not None else exotic.model_probability.default_root('au')
     with (root / '.au-exotic-shadow-worker.lock').open('a+') as lock:

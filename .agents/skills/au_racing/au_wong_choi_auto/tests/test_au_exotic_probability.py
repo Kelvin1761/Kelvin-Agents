@@ -393,3 +393,33 @@ def test_sb_field_is_authoritative_even_with_racecard(market_race, monkeypatch):
     assert result['field_source'] == 'sb_status'
     assert result['status'] == 'incomplete_prices'
     assert result['missing_prices'] == ['6']
+
+
+@pytest.mark.parametrize('field,value', [
+    ('lambda2', None), ('lambda2', True), ('lambda2', '1'), ('lambda2', float('nan')),
+    ('lambda2', float('inf')), ('lambda2', -0.01), ('lambda2', 2.01),
+    ('lambda3', None), ('lambda4', None), ('fit_until', '2026-11-20'),
+    ('fit_until', 'invalid'), ('status', 'not_converged'),
+])
+def test_saved_fit_rejects_bad_lambda_and_temporal_fields(tmp_path, field, value):
+    day = '2026-11-20'; key = (day, 'synthetic-root', 'synthetic-code')
+    fit = {'key': list(key), 'status': 'ok', 'fit_until': '2026-11-19',
+           'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
+    path = tmp_path / 'fit.json'; fit[field] = value
+    path.write_text(json.dumps(fit))
+    assert exotic._stored_fit(path, key) is None
+
+
+def test_saved_fit_valid_legacy_and_malformed_json(tmp_path):
+    day = '2026-11-20'; key = (day, 'synthetic-root', 'synthetic-code')
+    fit = {'key': list(key), 'status': 'ok', 'fit_until': '2026-11-19',
+           'lambda2': 0, 'lambda3': 2, 'lambda4': .6}
+    path = tmp_path / 'fit.json'; path.write_text(json.dumps(fit))
+    assert exotic._stored_fit(path, key) == fit
+    assert exotic._valid_fit(fit, day)
+    for raw in ('{', '[]', 'null', '{"status":"ok","status":"ok"}',
+                json.dumps({**fit, 'extra': float('nan')})):
+        path.write_text(raw)
+        assert exotic._stored_fit(path, key) is None
+    path.write_bytes(b'\xff')
+    assert exotic._stored_fit(path, key) is None

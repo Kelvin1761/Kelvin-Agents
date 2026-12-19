@@ -77,7 +77,6 @@ def preview(dist, *, quotes, start, sealed, fixed):
             or (sealed is not None and (sealed.utcoffset() is None or sealed >= start))):
         raise ValueError('missing or late seal')
     pools = {}
-    bonus = []
     for pool in ('Q', 'QP', 'Trifecta'):
         ordered = pool == 'Trifecta'
         book = {}
@@ -97,11 +96,6 @@ def preview(dist, *, quotes, start, sealed, fixed):
                 continue
         from heapq import nsmallest
         ranked = nsmallest(3, dist[pool].items(), key=lambda item: (-item[1], item[0]))
-        # Fixed quotes can cover other combinations. Retain those for the
-        # conditional bonus comparison without sorting the full permutation set.
-        if fixed:
-            top = {key for key, _ in ranked}
-            ranked.extend((key, dist[pool][key]) for key in book if key not in top and book[key])
         rows = []
         for key, p in ranked:
             if p <= 0:
@@ -110,17 +104,9 @@ def preview(dist, *, quotes, start, sealed, fixed):
             quote = book.get(key)
             if quote:
                 item.update(**quote, ev=p * quote['price'] - 1)
-                if fixed:
-                    bonus.append({**item, 'pool': pool, 'conversion': p * (quote['price'] - 1)})
-            if len(rows) < 3:
-                rows.append(item)
-            if len(rows) == 3 and not fixed:
-                break
+            rows.append(item)
         if not rows:
             continue
         common = set.intersection(*(set(r['numbers'][:1] if ordered else r['numbers']) for r in rows))
         pools[pool] = {'rows': rows, 'banker': next(iter(common)) if len(common) == 1 and len(rows) > 1 else None}
-    result = {'pools': pools, 'fixed': fixed, 'start_at': start.isoformat()}
-    if bonus:
-        result['bonus'] = {**max(bonus, key=lambda x: x['conversion']), 'compared': len(bonus)}
-    return result
+    return {'pools': pools, 'fixed': fixed, 'start_at': start.isoformat()}

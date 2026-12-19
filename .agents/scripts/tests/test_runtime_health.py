@@ -650,3 +650,57 @@ def test_nba_published_error_rows_and_asynchronous_scan_are_not_full_success(tmp
     assert result['runtime']['forward_evidence'] == 'deferred'
     assert result['runtime']['forward_board'] == 'published_with_errors'
     assert result['runtime']['forward_registered'] == 'deferred'
+
+
+def _review_inputs(root, start, *, complete=False):
+    day = start.date().isoformat()
+    folder = root / "reviews" / "nba"
+    folder.mkdir(exist_ok=True, parents=True)
+    numeric = {"domain": "nba", "version": "post-review-sports-v1", "date": day,
+               "generated_at": (start + timedelta(minutes=17)).isoformat(),
+               "summary": {"legs": 1}, "reconciliation": {"ok": True, "legs_settled": 1, "featured_unsettled": 0}}
+    (folder / f"{day}.json").write_text(json.dumps(numeric))
+    if complete:
+        ai = {"version": "review-ai-v2", "domain": "nba", "date": day, "status": "ok",
+              "generated_at": (start + timedelta(minutes=22)).isoformat(), "narrative": "test-only-text"}
+        (folder / f"{day}.ai.json").write_text(json.dumps(ai))
+    return folder
+
+
+def test_review_uses_sydney_day_and_only_closed_attempts(tmp_path):
+    start = NOW.replace(hour=18, minute=30)
+    manifest(tmp_path, start, state="running")
+    folder = _review_inputs(tmp_path, start)
+    key = "每日 AI 覆盤"
+    assert key not in records(tmp_path)
+    manifest(tmp_path, start, state="failed")
+    at = NOW + timedelta(hours=4)
+    row = records(tmp_path, at)[key]
+    assert row["status"] == "warn" and row["runtime"]["code"] == "ai_missing"
+    assert not (folder / "2026-12-19.ai.json").exists()
+    (folder / ".2026-12-19.ai.lock").touch()
+    assert records(tmp_path, at)[key]["status"] == "dormant"
+    (folder / ".2026-12-19.ai.lock").unlink()
+    _review_inputs(tmp_path, start, complete=True)
+    row = records(tmp_path, at)[key]
+    assert row["status"] == "ok" and "test-only-text" not in str(row)
+    assert key not in records(tmp_path, at + timedelta(days=2))
+
+
+def test_review_one_good_day_does_not_hide_yesterday(tmp_path):
+    start = NOW.replace(hour=18, minute=30)
+    for i in (0, 1):
+        day_start = start - timedelta(days=i)
+        manifest(tmp_path, day_start)
+        _review_inputs(tmp_path, day_start, complete=not i)
+    row = records(tmp_path)["每日 AI 覆盤"]
+    assert row["status"] == "warn" and "2026-12-18" in row["error"]
+    assert row["runtime"]["affected_days"] == 1
+
+
+def test_invalid_numeric_does_not_blame_ai_or_hide_postgame(tmp_path):
+    manifest(tmp_path, NOW.replace(hour=18, minute=30))
+    mapping = records(tmp_path)
+    row = mapping["每日 AI 覆盤"]
+    assert row["status"] == "dormant" and row["runtime"]["code"] == "numeric_missing"
+    assert mapping["賽後步驟同交付"]["status"] == "error"

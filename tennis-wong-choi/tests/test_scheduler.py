@@ -138,7 +138,9 @@ def test_daily_reviews_yesterday_then_warms_tomorrow(monkeypatch):
 
     order = []
     monkeypatch.setattr(scheduler, "preflight", lambda: None)
-    monkeypatch.setattr(scheduler, "_lowtier_corpus", lambda d: order.append(("corpus", d)))
+    evidence = {"source": "tennisexplorer_history", "date": "2026-11-04", "parsed_rows": 1}
+    scheduler._CONTROL_ANALYSES.clear()
+    monkeypatch.setattr(scheduler, "_lowtier_corpus", lambda d: order.append(("corpus", d)) or {"source_observations": [evidence]})
     monkeypatch.setattr(run, "review_day", lambda d: order.append(("review", d)) or
                         {"settlement": {"graded": 1, "voided": 0}, "pending_for_date": 0, "results": {}})
     monkeypatch.setattr(telegram, "forward_milestone", lambda log_dir: None)
@@ -148,6 +150,7 @@ def test_daily_reviews_yesterday_then_warms_tomorrow(monkeypatch):
     assert scheduler.main(["--today", "2026-11-05"]) == 0  # a Thursday: no weekly
     assert order == [("corpus", "2026-11-04"), ("review", "2026-11-04"),
                      ("archive", "2026-11-04"), ("analyse", "2026-11-06")]
+    assert scheduler._CONTROL_ANALYSES[-1]["source_observations"] == [evidence]
 
 
 def test_the_dashboard_is_deployed_after_the_picks_are_recorded(monkeypatch):
@@ -232,3 +235,16 @@ def test_audit_counts_doubles_and_started_are_not_missing_predictions():
                                         "pregame_skipped": [{"reason": "Exception: fixture-private"}]})
     assert counts["skipped_error"] == counts["missing_predictions"] == 1
     assert "fixture-private" not in str(counts)
+
+
+def test_lowtier_failure_produces_redacted_unknown_observation(monkeypatch):
+    from tennis_wc.sources import ingest_tennisexplorer_history as corpus
+    def fail(*args):
+        raise RuntimeError('private synthetic error')
+    monkeypatch.setattr(corpus, 'ingest_tennisexplorer_history', fail)
+    out = scheduler._lowtier_corpus('2026-03-01')
+    observation = out['source_observations'][0]
+    assert observation['parser_passed'] is None
+    assert observation['ingestion_state'] == 'failed_unknown_phase'
+    assert observation['warning'] is True
+    assert 'private' not in repr(observation)

@@ -4683,6 +4683,24 @@ function wcNumbers(numbers, ordered) {
   return numbers.map(n => `<span class="wc-number">${n}</span>`).join(ordered ? ' → ' : ' ＋ ');
 }
 
+// A detail view can remain open after a fixed-price receipt expires.
+// Clear just the time-sensitive text, preserving the user's open sections.
+let fixedReceiptTimer;
+function refreshFixedReceipts(root = document, now = Date.now()) {
+  clearTimeout(fixedReceiptTimer);
+  let delay = Infinity;
+  for (const node of root.querySelectorAll('[data-receipt-expires]')) {
+    const until = Number(node.dataset.receiptExpires);
+    if (!Number.isFinite(until) || !Number.isFinite(now) || now >= until) {
+      node.textContent = node.dataset.receiptFallback || '報價已過期';
+      node.removeAttribute('data-receipt-expires');
+    } else {
+      delay = Math.min(delay, until - now);
+    }
+  }
+  if (Number.isFinite(delay)) fixedReceiptTimer = setTimeout(() => refreshFixedReceipts(), Math.min(delay, 60001));
+}
+
 function renderTicketPreview(analysis, now = Date.now()) {
   const ticket = analysis?.ticket_preview;
   if (!ticket || analysis?.abandoned) return '';
@@ -4692,16 +4710,30 @@ function renderTicketPreview(analysis, now = Date.now()) {
   const start = Date.parse(ticket.start_at);
   const ended = !Number.isFinite(start) || !Number.isFinite(now) || now >= start;
   const evidence = ticket.fixed ? ticket.fixed_q_evidence : null;
-  const quoteTime = value => typeof value === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? Date.parse(value) : NaN;
+  // Match the backend clock without rounding two different quotes into
+  // the same millisecond. An equivalent UTC offset is still the same instant.
+  const quoteMicros = value => {
+    if (typeof value !== 'string') return NaN;
+    const parsed = /^(\d{4}-\d\d-\d\d)[T ]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+    if (!parsed) return NaN;
+    const [,day,hh,mm,ss,fraction='',offset] = parsed;
+    const utcDay = Date.parse(day + 'T00:00:00Z');
+    if (!Number.isFinite(utcDay) || new Date(utcDay).toISOString().slice(0,10) !== day) return NaN;
+    const micros = Date.parse(day+'T'+hh+':'+mm+':'+ss+offset)*1000 + Number(fraction.padEnd(6,'0'));
+    return Number.isSafeInteger(micros) ? micros : NaN;
+  };
+  const quoteTime = value => Math.floor(quoteMicros(value)/1000);
+  const receiptAttr = text => `data-receipt-expires="${Math.min(start,quoteTime(evidence?.captured_at)+60001)}" data-receipt-fallback="${esc(text)}"`;
   const beforeStart = value => {
-    const stamp = quoteTime(value);
-    return Number.isFinite(stamp) && stamp <= now && stamp < start;
+    const stamp = quoteMicros(value);
+    return Number.isFinite(stamp) && stamp <= now*1000 && stamp < start*1000;
   };
   // A v2 receipt covers one unordered Q only, never another quote or market.
   const matchesBook = (key,row) => {
     if (key !== 'Q' || ended || evidence?.status !== 'verified' || evidence.diagnostic_only !== true ||
-        !beforeStart(evidence.captured_at) || quoteTime(row.at) !== quoteTime(evidence.captured_at) ||
-        now - quoteTime(row.at) > 60000) return false;
+        !beforeStart(evidence.captured_at) || quoteMicros(row.at) !== quoteMicros(evidence.captured_at) ||
+        !Number.isFinite(evidence.price) || evidence.price <= 1 || evidence.price !== row.price ||
+        now*1000 - quoteMicros(row.at) > 60000000) return false;
     const ids = evidence.numbers;
     return Array.isArray(ids) && ids.length === 2 && ids.every(n => Number.isInteger(n) && n > 0) &&
       ids[0] !== ids[1] && Array.isArray(row.numbers) && row.numbers.length === 2 && ids.every(n => row.numbers.includes(n));
@@ -4717,7 +4749,7 @@ function renderTicketPreview(analysis, now = Date.now()) {
       const available = !invalidQ && Number.isFinite(row.price) && row.price > 1 && Number.isFinite(row.ev) && beforeStart(row.at);
       const at = available ? new Date(row.at).toLocaleTimeString('zh-HK', {timeZone: ticket.fixed ? 'Australia/Sydney' : 'Asia/Hong_Kong',hour12:false,hour:'2-digit',minute:'2-digit'}) : '';
       const note = ticket.fixed && key === 'Q' && available
-        ? (matchesBook(key,row) ? ' · 已對照當時獨贏盤' : ' · 只供回看') : '';
+        ? (matchesBook(key,row) ? `<span ${receiptAttr(' · 只供回看')}> · 已對照當時獨贏盤</span>` : ' · 只供回看') : '';
       const line = available ? `${ticket.fixed ? '當時固定價' : '參考價'} ${row.price.toFixed(2)} · ${esc(at)}${ticket.fixed ? ' 悉尼' : ' 香港'} · ${row.ev >= 0 ? '+' : ''}${(100 * row.ev).toFixed(1)}%${note}`
         : invalidQ ? '報價同記錄唔吻合，已收起' : '未有可核對報價';
       return `<li><div class="wc-pair"><b>${wcNumbers(row.numbers,ordered)}</b><span>${wcChance(row.p)}</span></div>
@@ -4728,19 +4760,30 @@ function renderTicketPreview(analysis, now = Date.now()) {
   const notice = ticket.notice === 'changed' ? '名單或開跑資料有變，已移除舊報價。'
     : ticket.notice === 'updated' ? '已用最新賽前評分重算組合。' : '';
   const b = ticket.bonus;
-  const bonusOk = b && !ended && beforeStart(b.at) && b.pool !== 'QP' && (b.pool === 'Q' || b.pool === 'Trifecta') &&
-    evidence?.status !== 'invalid' && Number.isFinite(b.price) && b.price > 1 &&
-    Number.isFinite(b.p) && b.p > 0 && b.p <= 1 && Number.isFinite(b.conversion) &&
-    Math.abs(b.conversion - b.p*(b.price - 1)) < 1e-7 && Number.isInteger(b.compared) && b.compared > 0 &&
-    Array.isArray(b.numbers) && b.numbers.length === (b.pool === 'Q' ? 2 : 3) &&
-    new Set(b.numbers).size === b.numbers.length && b.numbers.every(n => Number.isInteger(n) && n > 0);
-  const bonusStamp = bonusOk ? new Date(b.at).toLocaleString('zh-HK', {timeZone:'Australia/Sydney',month:'numeric',day:'numeric',hour12:false,hour:'2-digit',minute:'2-digit'}) : '';
-  const bonus = ticket.fixed ? `<details class="wc-bonus"><summary>Bonus Bet 試算 <small>${bonusOk ? '按當時固定價試算' : ended ? '已開跑' : '等候報價'}</small></summary>
+  const market = b?.market;
+  const eq = (value, expectation) => Number.isFinite(value) && Math.abs(value - expectation) < 1e-7;
+  const q = market?.harville;
+  const comparedRows = Array.isArray(ticket.pools.Q?.rows) ? ticket.pools.Q.rows.filter(row =>
+    Array.isArray(row?.numbers) && row.numbers.length === 2 && Array.isArray(evidence?.numbers) &&
+    evidence.numbers.every(n => row.numbers.includes(n))) : [];
+  const bonusOk = b && b.pool === 'Q' && b.compared === 1 && matchesBook('Q', b) &&
+    comparedRows.length === 1 && matchesBook('Q', comparedRows[0]) && comparedRows[0].p === b.p &&
+    Number.isFinite(b.p) && b.p > 0 && b.p <= 1 && eq(b.conversion, b.p * (b.price - 1)) &&
+    Number.isFinite(q) && q > 0 && q <= 1 && eq(market.snr, q * (b.price - 1)) &&
+    eq(market.fair, 1/q) && eq(market.relative_gap, 1-q*b.price) && eq(market.cash, q*b.price-1) &&
+    eq(market.stress5, 0.95*q*b.price-1) && eq(market.stress8, 0.92*q*b.price-1);
+  const bonusStamp = bonusOk ? new Date(b.at).toLocaleString('zh-HK', {timeZone:'Australia/Sydney',month:'numeric',day:'numeric',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '';
+  const signed = value => (value > 0 ? '+' : '') + (100 * value).toFixed(1) + '%';
+  const bonus = ticket.fixed ? `<details class="wc-bonus"><summary>Bonus Bet 試算 <small>${ended ? '已開跑' : '單式連贏 · 不退本金'}</small></summary>
     ${bonusOk && bonusStamp
-      ? `<p>${esc(b.compared)} 個有報價組合之中，按當時價格計，估計轉現最高係 ${labels[b.pool][0]} ${wcNumbers(b.numbers,b.pool === 'Trifecta')}。</p>
-        <p>${esc(bonusStamp)} 悉尼 · 固定價 ${b.price.toFixed(2)} · 模型估中 ${wcChance(b.p)} · 落空 ${wcChance(1-b.p)}。每 $10 獎金預計平均轉現 <b>$${(10*b.conversion).toFixed(2)}</b>，單次可以一毫都冇。</p>`
-      : '<p>未有開跑前可比較嘅有效固定價，暫時唔列候選。</p>'}
-    <p>只試算單式、獎金本金不退嘅情況。按當時估中機率乘淨派彩計，唔計入現金回報。分飛可以令中獎金額接近，但唔保證平均收多啲。先核對市場、最新價、限期、可否分拆同每張券嘅扣款方式。</p>
+      ? `<div ${receiptAttr('報價已過期，等候新嘅固定價。')}>
+        <p>只核對咗一組連贏 ${wcNumbers(b.numbers,false)}，${esc(bonusStamp)} 悉尼固定價 ${b.price.toFixed(2)}。</p>
+        <p>每 $10 獎金，按獨贏盤推算平均轉現 <b>$${(10*market.snr).toFixed(2)}</b>，按模型估計就係 $${(10*b.conversion).toFixed(2)}。單次有機會一毫都冇。</p>
+        <p>模型估中 ${wcChance(b.p)}，獨贏盤推算 ${wcChance(q)}，後者相當於連贏價 ${market.fair.toFixed(2)}。報價同推算價嘅折讓 ${signed(market.relative_gap)}。</p>
+        <p>現金回報試算 ${signed(market.cash)}。將市場推算機率打九五折得 ${signed(market.stress5)}，打九二折得 ${signed(market.stress8)}。</p>
+        </div>`
+      : `<p>${ended ? '已過開跑時間，唔再列獎金試算。' : evidence?.status === 'stale' ? '報價已過期，等候新嘅固定價。' : '未有同全場獨贏盤核對到嘅有效連贏價，暫時唔列試算。'}</p>`}
+    <p>獨贏盤先扣除估算水位，再按相對勝算推算前兩名。獎金試算按估中機率乘淨派彩計，唔計入現金回報。分飛可以令中獎金額接近，唔保證平均收多啲。先核對合資格市場、最新價、限期、可否分拆同每張券嘅扣款方式。</p>
     <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/115004800447-Bonus-Bet-Offer-Terms-Conditions" target="_blank" rel="noopener noreferrer">Sportsbet 條款</a> · <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/18424941397389-What-Markets-Can-I-Use-My-Bonus-Bets-On" target="_blank" rel="noopener noreferrer">合資格市場</a></details>` : '';
   return `<section class="wc-tickets" aria-label="模型組合">
     <div class="wc-head"><h3>模型組合</h3><span>${ended ? '已開跑 · 回看' : '紙上比較 · 未入分'}</span></div>
@@ -5021,7 +5064,9 @@ function fbFmtPct(v) {
 }
 
 function fbCardHtml(t) {
-  const st = FB_STATUS_META[t.status] || { icon: '', label: t.status || '—', cls: '' };
+  const stage = t.status === 'ready' && typeof t.review_stage === 'string' ? t.review_stage : '';
+  const stageLabel = new Map([['awaiting_choice','等你決定'],['verification','等核實數據'],['monitoring','持續監察'],['retry','等系統重試']]).get(stage);
+  const st = stageLabel ? { ...FB_STATUS_META.ready, label:stageLabel } : FB_STATUS_META[t.status] || { icon: '', label: t.status || '—', cls: '' };
   const hasCount = t.count != null;
   const hasMin = t.minimum != null && Number(t.minimum) > 0;
   const countTxt = hasCount ? String(t.count) : '—';
@@ -5036,7 +5081,7 @@ function fbCardHtml(t) {
     const warnTxt = t.status === 'collecting' ? '（未到判決點，唔准提早停）' : '';
     roiHtml = `<div class="fb-card__roi">ROI <b class="${roiTone}">${esc(fbFmtPct(t.roi))}</b>${ciTxt ? `<span class="fb-card__ci">${esc(ciTxt)}</span>` : ''}${warnTxt ? `<span class="fb-card__warn">${esc(warnTxt)}</span>` : ''}</div>`;
   }
-  const verdictHtml = t.verdict ? `<div class="fb-card__verdict">判決：<b>${esc(t.verdict)}</b></div>` : '';
+  const verdictHtml = t.verdict ? `<div class="fb-card__verdict">判決：<b>${esc(t.verdict === 'tie' ? '打和，維持現狀' : t.verdict)}</b></div>` : '';
   const noteStr = t.note != null ? String(t.note).trim() : '';
   const noteHtml = noteStr ? `<p class="fb-card__note">${esc(noteStr)}</p>` : '';
   return `<article class="fb-card">
@@ -5112,11 +5157,14 @@ function wcDevelopmentResults() {
       <div><dt>首選入位率準唔準？</dt><dd>派三位嘅賽事，澳馬估 57.15%，實際 57.09%。港馬估 56.42%，實際 56.73%。派兩位另計，港馬只得 31 場，未夠作準。</dd></div>
       <div><dt>澳馬 · 連贏點揀腳？</dt><dd>2,422 場固定用模型首選做膽，每場只配一腳。模型揀腳中 13.29%，加入四成市場資料後中 15.61%，單用市場揀腳中 16.43%。欠同期連贏價，未能計盈利。</dd></div>
       <div><dt>港馬 · 領先幾多先值得留意？</dt><dd>2,633 場有齊獨贏派彩，當中 1,959 場首選領先至少 3 分。每場等額試算，呢組獨贏回報率係 −15.31%。單靠分差揀精選未有根據。</dd></div>
+      <div><dt>港馬 · 每日只揀分差最大嗰場？</dt><dd>352 個賽日中，36 日可以同全日逐場比較。分差最大嗰場首選贏咗 15 次，獨贏回報率 −11.53%，平均分配全日就係 −17.19%。擴闊到 187 日只睇最大分差嗰場，回報仍然係 −6.93%。</dd></div>
+      <div><dt>港馬 · 一膽四腳定首五全包？</dt><dd>兩邊每場用相同本金。連贏同位置 Q 用膽分別少蝕 0.80 同 2.50 個百分點。三重彩固定首選第一就少蝕 8.05 個百分點。三種玩法兩邊都蝕，差距亦可能只係賽日波動。</dd></div>
       <div><dt>港馬 · 三T 用膽定複式？</dt><dd>175 組三T，每組同樣 1,000 個組合。每關五匹複式全中 2 次，一膽五腳全中 0 次。只有兩日分出高低，亦未核實賽前多寶額。</dd></div>
       <div><dt>港馬 · 孖T 用膽有優勢？</dt><dd>782 組孖T，五匹複式中 44 組，一膽五腳中 51 組。逐個賽日比較，差距仍可能係波動，未能判斷邊種回報好。</dd></div>
       <div><dt>澳馬 · 加入往績時間有冇幫助？</dt><dd>3,690 場試算，當中 1,648 場有足夠往績作比較。加入全程時間未見預測更準。逐段速度另計，現有分段資料只覆蓋呢批樣本其中 7 日。</dd></div>
       <div><dt>澳馬 · 頭段同中段有幾多資料？</dt><dd>昆士蘭官方分段有 8,172 個馬次通過初步檢查。另一批 40,409 個預測馬次之中，僅 1,199 個搵到同名舊紀錄，仲要用馬匹編號核對，暫時唔加分。</dd></div>
       <div><dt>澳馬 · 上仗段速幫唔幫到下一仗？</dt><dd>昆士蘭同場同程 82 對往績，用上仗頭段預測下仗頭段，相對速度嘅平均絕對誤差由 1.69 降至 1.46 個百分點。中、末段未見同樣改善。未驗證能否提高命中率。</dd></div>
+      <div><dt>澳馬 · 加三段速度，估入前二、前三準唔準？</dt><dd>昆士蘭 14 日、152 場、614 個馬次，用前仗名次同完成時間做基準。加齊頭、中、末段，兩項預測都只得 2 日較準，整體誤差增加。三段逐段加亦未見平均改善，仍要同現役模型比較。</dd></div>
       <div><dt>Bonus 分飛有咩分別？</dt><dd>同場分幾張買，可以令中唔同組合嘅回款接近，唔保證賺多咗。先核對莊家係逐注定整張扣本金，同埋獎金可唔可以拆開用。</dd></div>
     </dl>
   </section>`;
@@ -5193,10 +5241,18 @@ function wcRunStatus(x) {
     locked: Number.isInteger(x.locked) && x.count ? '撞鎖跳過，近 ' + x.count + ' 次有 ' + x.locked + ' 次' : '撞鎖跳過',
     hk_field: Array.isArray(x.races) && x.races.length ? '第 ' + x.races.filter(Number.isInteger).join('、') + ' 場名單或時間待核，停用舊組合' : '出賽名單待核',
     hk_field_error:'未能核對組合封印',
+    ai_missing:'有數字覆盤，欠 AI 摘要',
+    ai_pending_old:'AI 摘要等候補寫或覆核超過一小時',
+    ai_older_than_numeric:'覆盤數字已更新，AI 摘要待核對',
+    ai_invalid:'AI 摘要資料未能核實', ai_unreadable:'AI 摘要暫時讀唔到',
+    review_read_error:'未能查閱 AI 摘要狀態',
     au_review: count===null ? '昨日覆盤未能核實' : '昨日覆盤待核對，應有 ' + count + ' 場',
     au_benter_error:'Benter 賽後紀錄未齊或數目不符',
     au_benter: [count && Number.isInteger(x.matched) ? 'Benter 入位已配對 ' + x.matched + '/' + count + ' 筆' : 'Benter 未有入位紀錄',
-      x.pending && x.pending + ' 筆待查', x.void && x.void + ' 筆作廢', x.unpaired && '基準缺 ' + x.unpaired + ' 場'].filter(Boolean).join('，'),
+      x.pending && x.pending + ' 筆待查' + (Number.isInteger(x.settle_errors) && Number.isInteger(x.missing_place) &&
+        x.settle_errors + x.missing_place === x.pending && x.settle_errors >= 0 && x.missing_place >= 0 ?
+        '（' + [x.settle_errors && x.settle_errors + ' 筆核對失敗', x.missing_place && x.missing_place + ' 筆未有紀錄'].filter(Boolean).join('，') + '）' : ''),
+      x.void && x.void + ' 筆作廢', x.unpaired && '基準缺 ' + x.unpaired + ' 場'].filter(Boolean).join('，'),
     au_results: [count && Number.isInteger(x.podiums) ? '昨日頭三名齊 ' + x.podiums + '/' + count + ' 場' : '昨日賽果待核對',
       x.pending && x.pending + ' 組待查', x.pending_priced && '當中 ' + x.pending_priced + ' 組有報價',
       x.irregular && x.irregular + ' 匹未列名次', x.finish_gaps && x.finish_gaps + ' 場名次有缺口',
@@ -5217,8 +5273,8 @@ function wcHealthItem(x) {
   const warning = ['warning','failed','unknown'].includes(x.status);
   const count = Number.isInteger(x.count) ? x.count : null;
   const label = {
-    sources: x.status==='unknown'?'來源未確認':x.issues?`${x.issues} 個來源異常`:'數據來源',
-    field_alerts: count ? `${count} 個欄位警報` : '欄位警報',
+    sources: x.status==='unknown'?'等候來源更新':x.issues?`${x.issues} 個來源異常`:'數據來源',
+    field_alerts: count ? `${count} 個欄位警報` : x.status==='unknown'?'等候欄位檢查':'欄位警報',
     field_profile: Number.isFinite(x.round_fill) && x.round_fill < 1
       ? `賽事輪次填充 ${(100*x.round_fill).toFixed(0)}%`
       : x.status==='warning' && x.gaps ? `${x.gaps} 個欄位有缺口` : x.status==='warning' ? '部分資料缺漏' : '欄位覆蓋',
@@ -5227,7 +5283,40 @@ function wcHealthItem(x) {
     midday_lock: x.timed_out?'午更等候超時':x.status==='not_due'?'未到午更時間':x.status==='ok'?'午更已完成':'午更待確認',
     domain_read:'資料格式異常'
   }[x.id] || '待確認';
-  return `<li class="${warning?'is-alert':''}"><span>${esc(label)}</span><small>${x.status==='unknown'?'未確認':esc(x.date || '—')}</small></li>`;
+  const stamp = /^\d{4}-\d{2}-\d{2}$/.test(x.date || '') ? (x.status==='unknown'?'上次 ':'') + x.date : '';
+  return `<li class="${warning?'is-alert':''}"><span>${esc(label)}</span>${stamp?'<small>'+esc(stamp)+'</small>':''}</li>`;
+}
+
+function wcSourceObservation(key, x) {
+  if (!x || typeof x !== 'object') return '';
+  let text = '';
+  if (key === 'tennis' && /^\d{4}-\d\d-\d\d$/.test(x.review_day)) {
+    const status = {
+      legacy_unverified:'舊紀錄未有逐項確認',
+      redirect_detected:'來源轉址，未能讀取',
+      parser_failed:'下載後無法讀取賽果',
+      empty_unconfirmed:'來源無資料，未能確認係咪休賽',
+      source_warning:'有部份資料未能核實',
+      history_store_completed_nonempty:Number.isInteger(x.parsed_rows) && x.parsed_rows > 0
+        ? '讀到 ' + x.parsed_rows + ' 行，未證實全部入庫' : '',
+      missing_selection:'未見當日執行紀錄',
+      ambiguous_selection:'多份紀錄待核對',
+      source_failure_before_parser:'來源未能讀取',
+      ingestion_failure_unknown_phase:'匯入未完成'
+    };
+    if (Number.isInteger(x.parse_skipped) && x.parse_skipped > 0)
+      text = '，跳過 ' + x.parse_skipped + ' 行';
+    const state = Object.hasOwn(status,x.code) && status[x.code] || '未能核實來源';
+    text = x.review_day + ' 賽果 · ' + state + text;
+  } else if (key === 'au' && x.diagnostic_only === true && Number.isInteger(x.races_expected) && x.races_expected > 0) {
+    const n = x.races_expected, s = x.race_states || {};
+    if (x.before_cutoff === true) text = '總檢時未到連贏取價時間';
+    else if (x.before_cutoff === false && [s.verified_fresh,s.verified_stale,s.evidence_invalid].every(a => Number.isInteger(a) && a >= 0 && a <= n))
+      text = '總檢嗰刻，' + n + ' 場有 ' + s.verified_fresh + ' 場核實到同期連贏價' +
+        (s.verified_stale ? '，' + s.verified_stale + ' 場過期' : '') +
+        (s.evidence_invalid ? '，' + s.evidence_invalid + ' 場報價對唔上' : '');
+  }
+  return text ? '<p class="wc-small">'+esc(text)+'</p>' : '';
 }
 
 function renderDecisionCenter() {
@@ -5240,17 +5329,22 @@ function renderDecisionCenter() {
   const stale = lb.status==='stale' || !Number.isFinite(age) || age > 36*3600000 || age < -300000;
   const n = d?.status==='ok' && Array.isArray(d.pending) && !stale ? d.pending.length : null;
   const labels = {ok:'正常',warning:'需跟進',failed:'異常',unknown:'未確認',not_due:'未到時間',no_events:'休賽'};
+  const previous = Boolean(health.source_date && health.date && health.source_date < health.date);
+  const checkedAt = health.source_date ? (previous?'上次總檢 ':'總檢日期 ') + health.source_date : '等候總檢';
   const cards = Object.entries(wcDomainLabels).map(([key,title])=>{
     const row = health.domains?.[key] || {};
     const state = stale || !Object.hasOwn(labels, row.status) ? 'unknown' : row.status;
     const checks = Array.isArray(row.checks) ? row.checks : [];
     const issues = checks.filter(c=>['warning','failed','unknown'].includes(c.status));
-    const main = issues.length ? issues : checks.filter(c=>['review','midday_lock'].includes(c.id));
-    return `<article class="wc-health-item" data-state="${state}"><div class="wc-head"><h3>${title}</h3><span>${labels[state]}</span></div><ul>${main.map(wcHealthItem).join('') || '<li>未有可核對資料</li>'}</ul></article>`;
+    const current = issues.filter(c=>c.status!=='unknown' || !previous || !['sources','field_alerts'].includes(c.id));
+    const main = current.length ? current : checks.filter(c=>['review','midday_lock'].includes(c.id));
+    const fallback = previous ? '等候今日總檢' : '未有可核對資料';
+    return `<article class="wc-health-item" data-state="${state}"><div class="wc-head"><h3>${title}</h3><span>${labels[state]}</span></div><ul>${main.map(wcHealthItem).join('') || '<li>'+fallback+'</li>'}</ul>${stale || previous ? '' : wcSourceObservation(key,row.observation)}</article>`;
   }).join('');
-  const status = {blocked:'等候補齊證據',error:'研究更新有錯誤',stale:'研究資料未刷新',running:'正在更新',empty:'未有候選',unknown:'等候首次核對',unavailable:'暫時讀唔到'}[research.status] || '待核對';
+  const status = {blocked:'等候補齊證據',error:'研究更新有錯誤',stale:'研究資料未刷新',running:'正在更新',empty:'未有候選',missing_queue:'未有研究清單',unknown:'等候首次核對',unavailable:'暫時讀唔到'}[research.status] || '待核對';
   const work = [Number.isInteger(research.leads) ? `${research.leads} 條線索` : '',research.missing_evidence ? `${Number(research.missing_evidence)} 個候選欠完整賽前證據` : '',research.missing_adapter ? `${Number(research.missing_adapter)} 個待接駁歷史資料` : ''].filter(Boolean).join(' · ');
-  const alerts = [health.late_jobs?`${Number(health.late_jobs)} 個排程有警報`:'',health.errors?`${Number(health.errors)} 項檢查失敗`:'',health.system==='unknown'||!health.system?'今日健康報告未確認':''].filter(Boolean);
+  const prefix = previous ? '上次有 ' : '';
+  const alerts = [health.late_jobs?`${prefix}${Number(health.late_jobs)} 個排程有警報`:'',health.errors?`${prefix}${Number(health.errors)} 項檢查失敗`:'',previous?'今日總檢未有結果':health.system==='unknown'||!health.system?'今日健康報告未確認':''].filter(Boolean);
   const fb = DASHBOARD_DATA.forward_board?.summary || {};
   if (fb.ready) alerts.push(`${Number(fb.ready)} 項前向測試夠樣本`);
   if (fb.stalled || fb.error) alerts.push(`${Number(fb.stalled||0)+Number(fb.error||0)} 項前向測試停滯或出錯`);
@@ -5258,7 +5352,7 @@ function renderDecisionCenter() {
     <div class="wc-head"><h2 class="pf-h2">待你決定 ${n===null?'':`<span class="wc-count">${n}</span>`}</h2><small>${stale?'資料過期 · 操作已暫停':'研究建議'}</small></div>
     ${wcStudyRows(d,stale)}
     <div class="wc-research-state"><b>自動研究 · ${status}</b>${work?`<span>${esc(work)}</span>`:''}</div>
-    <div class="wc-head"><h2 class="pf-h2">每日資料健康</h2><small>${esc(health.source_date || '日期待確認')}</small></div>
+    <div class="wc-head"><h2 class="pf-h2">每日資料健康</h2><small>${esc(checkedAt)}</small></div>
     <div class="wc-health-grid">${cards}</div>
     ${alerts.length?`<p class="wc-caution">${esc(alerts.join(' · '))}</p>`:''}
   </section>`;
@@ -11153,6 +11247,7 @@ function renderNow(main) {
   } else {
     main.innerHTML = renderDashboard();
   }
+  refreshFixedReceipts(main);
 }
 
 // ═══════════════════════════════════════════════
@@ -11529,7 +11624,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 // iOS does not re-navigate when it resumes a suspended PWA, so this is the only
 // hook that catches "app was in the background since yesterday".
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') checkForNewSnapshot();
+  if (document.visibilityState === 'visible') { refreshFixedReceipts(); checkForNewSnapshot(); }
 });
 
 // ═══════════════════════════════════════════════

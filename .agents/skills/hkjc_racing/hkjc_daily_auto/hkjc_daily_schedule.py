@@ -2693,7 +2693,7 @@ def run_weekly_forward(state_path: Path) -> int:
                 old_tracker = before.get(tracker_key, {})
                 new_tracker = state.get(tracker_key, {})
                 current_tracker = current.setdefault(tracker_key, {})
-                for field in ("judged", "paired"):
+                for field in ("judged", "paired", "comparison_issues"):
                     old = old_tracker.get(field, {})
                     new = new_tracker.get(field, {})
                     target = current_tracker.setdefault(field, {})

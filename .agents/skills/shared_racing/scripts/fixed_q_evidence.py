@@ -3,6 +3,10 @@ from datetime import datetime
 from hashlib import sha256
 import json
 import math
+import re
+
+AU_EXOTIC_START_HM = (10, 30)  # Existing Sydney capture window.
+QUOTE_WINDOW_SECONDS = 60
 
 
 def _digest(value):
@@ -15,6 +19,11 @@ def _norm(value):
 
 
 def _time(value):
+    # The 60-second interval cannot be proven by a minute-only clock.
+    if not isinstance(value, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])", value):
+        raise ValueError("second-precision timestamp with offset required")
     dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
     if dt.utcoffset() is None:
         raise ValueError('missing timezone')
@@ -29,7 +38,40 @@ def _number(value):
     raise ValueError('invalid runner number')
 
 
-def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=60):
+def unique_row(race, pair):
+    """Find one Q row and reject ID reuse, including in other pools."""
+    if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+        raise ValueError("invalid pair")
+    numbers = sorted(_number(n) for n in pair)
+    if numbers[0] == numbers[1]:
+        raise ValueError("repeated runner")
+    matches = []
+    for row in race.get("Q") or []:
+        if not isinstance(row, dict) or not isinstance(row.get("combo"), (tuple, list)) or len(row["combo"]) != 2:
+            raise ValueError("malformed Q row")
+        if sorted(map(_number, row["combo"])) == numbers:
+            matches.append(row)
+    if len(matches) != 1:
+        raise ValueError("ambiguous quote binding")
+    quote_id = matches[0].get("quotation_id")
+    if not isinstance(quote_id, str) or not quote_id.strip():
+        raise ValueError("missing quote ID")
+    if sum(row.get("quotation_id") == quote_id
+           for key in ("Q", "Duet", "QP", "Exacta", "Trifecta", "First4")
+           for row in race.get(key) or []) != 1:
+        raise ValueError("reused quote identifier")
+    return matches[0]
+
+
+def bound_row(race, pair, quote_id):
+    """Bind one unordered Q pair to an independently supplied quote ID."""
+    row = unique_row(race, pair)
+    if not isinstance(quote_id, str) or row["quotation_id"] != quote_id:
+        raise ValueError("ambiguous quote binding")
+    return row
+
+
+def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=QUOTE_WINDOW_SECONDS):
     """Return validated inputs; no pick, recommendation, stake or profit claim.
 
     The checksum detects accidental corruption; it is not proof of origin.
@@ -56,7 +98,7 @@ def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=60
             raise ValueError('changed start')
         if not seal <= captured <= quoted < off or (quoted - captured).total_seconds() > max_age_seconds:
             raise ValueError('stale or invalid chronology')
-        if not 0 <= max_age_seconds <= 60:
+        if not 0 <= max_age_seconds <= QUOTE_WINDOW_SECONDS:
             raise ValueError('invalid maximum age')
         roster = {}
         for runner in race['runners']:

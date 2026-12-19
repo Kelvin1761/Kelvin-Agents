@@ -137,3 +137,66 @@ def test_the_settlement_backlog_sweeps_the_newest_dates_first(tmp_path, monkeypa
     summary = run.settle_backlog("2026-08-11", max_dates=3)
     assert seen == ["2026-08-09", "2026-08-08", "2026-08-07"]
     assert summary["skipped_dates"] == ["2026-07-20"]
+
+
+def test_composite_date_audit_keeps_partial_fetch_out_of_settlement(monkeypatch):
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+
+    class Provider:
+        provider_name = 'synthetic'
+        def fetch_historical_matches(self, start, end):
+            if start == '2026-01-01':
+                raise RuntimeError('synthetic private details')
+            return [{'won': True}]
+
+    seen = []
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: Provider())
+    monkeypatch.setattr(results, '_store_result_rows', lambda date, rows, provider: seen.append(list(rows)) or 0)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *args: {})
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: {})
+    out = results.fetch_results_for_date('2026-01-02')
+    assert out['lookup_audit'] == [
+        {'date': '2026-01-02', 'state': 'ok', 'rows': 1},
+        {'date': '2026-01-01', 'state': 'error', 'rows': None},
+        {'date': '2026-01-03', 'state': 'not_attempted', 'rows': None}]
+    assert seen == [[]] and out['lookup_rows_seen'] == 0
+    assert 'private details' not in repr(out['lookup_audit'])
+
+
+def test_fetch_diagnostic_distinguishes_errors_empty_and_unknown():
+    from tennis_wc.run import _result_fetch_diagnostic
+    assert _result_fetch_diagnostic(None)['state'] == 'unknown'
+    assert _result_fetch_diagnostic({})['state'] == 'unknown'
+    assert _result_fetch_diagnostic({'rows_seen': 0})['state'] == 'no_rows_observed'
+    assert _result_fetch_diagnostic({'rows_seen': 1})['state'] == 'data_seen'
+    out = _result_fetch_diagnostic({'rows_seen': 1, 'error': 'secret',
+        'tennismylife': {'error': 'secret'}, 'tennisexplorer': {'errors': [{'error': 'secret'}, {'error': 'secret'}]}})
+    assert out['state'] == 'source_error' and out['source_errors'] == 4
+    assert out['errors_by_source'] == {'composite': 1, 'tennismylife': 1, 'tennisexplorer': 2}
+    assert 'secret' not in repr(out)
+
+
+def test_composite_empty_days_recorded_without_guessing_fallback(monkeypatch):
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+    class Provider:
+        provider_name = 'synthetic'
+        def fetch_historical_matches(self, start, end): return []
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: Provider())
+    monkeypatch.setattr(results, '_store_result_rows', lambda *a: 0)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *a: {})
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: {})
+    out = results.fetch_results_for_date('2026-01-02')
+    assert [x['state'] for x in out['lookup_audit']] == ['empty'] * 3
+    assert results._result_lookup_dates('2026-01-02') == [x['date'] for x in out['lookup_audit']]
+
+
+def test_fetch_diagnostic_rejects_malformed_metadata_and_keeps_fallback_signal():
+    from tennis_wc.run import _result_fetch_diagnostic
+    assert _result_fetch_diagnostic({'rows_seen': 0, 'tennisexplorer': {'imported': 1}})['state'] == 'data_seen'
+    assert _result_fetch_diagnostic({'rows_seen': 0, 'lookup_audit': None})['state'] == 'no_rows_observed'
+    out = _result_fetch_diagnostic({'rows_seen': 0, 'lookup_audit': [{'date': 'private details', 'state': 'ok', 'rows': 1}]})
+    assert out['lookup_audit'] == [] and 'private details' not in repr(out)

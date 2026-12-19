@@ -104,6 +104,9 @@ def test_places_account_for_void_pending_and_bad_base_separately(tmp_path, mode)
     stats = row["runtime"]
     assert row["status"] == ("ok" if mode in ("void", "matched") else "warn")
     assert stats["pending"] == int(mode in ("settle_error", "missing"))
+    assert stats["settle_errors"] == int(mode == "settle_error")
+    assert stats["missing_place"] == int(mode == "missing")
+    assert stats["pending"] == stats["settle_errors"] + stats["missing_place"]
     assert stats["unpaired"] == int(mode == "unmatched")
     assert stats["void"] == int(mode == "void")
     assert stats["matched"] + stats["pending"] + stats["void"] == stats["samples"] == 1

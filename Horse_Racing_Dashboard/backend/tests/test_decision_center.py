@@ -93,3 +93,59 @@ def test_review_and_place_counts_reach_au_summary_without_private_fields(tmp_pat
     assert rows["au_review"]["count"] == 8 and rows["au_review"]["status"] == "failed"
     assert "matched" not in rows["au_benter_error"]
     assert "private" not in json.dumps(out)
+
+
+def test_ai_review_status_is_specific_and_does_not_publish_private_text(tmp_path):
+    report = {"date": "2026-12-19", "generated_at": "2026-12-19T06:00:00+00:00",
+              "sources": [{"domain": "nba", "source": "schedule", "status": "ok"}],
+              "runtime_checks": [{"domain": "nba", "status": "warn", "error": "private message",
+                                  "runtime": {"code": "ai_missing", "narrative": "private text"}}]}
+    write(tmp_path / "data_health/latest.json", report)
+    out = center._health(tmp_path, health, NOW)
+    rows = [c for c in out["domains"]["nba"]["checks"] if c["id"] == "runtime"]
+    assert len(rows) == 1 and rows[0]["code"] == "ai_missing"
+    assert "private" not in str(out)
+
+
+def test_research_missing_queue_is_not_an_empty_vote(tmp_path):
+    write(tmp_path / "learning/research_loop.json", {"research_only": True, "approval_check": "ok",
+        "as_of": NOW.isoformat(), "dev_screen": {"status": "missing_queue", "evaluated": 0}})
+    item = center._research(tmp_path, NOW)
+    assert item["status"] == "missing_queue" and item["evaluated"] == 0
+
+
+def test_source_notes_exclude_unchecked_fields_and_cannot_clear_warnings(tmp_path):
+    te = dict(code="redirect_detected", run_day="2026-12-18", review_day="2026-12-17",
+              url="https://private.example/", parsed_rows=True, parse_skipped=2)
+    au = dict(day="2026-12-19", diagnostic_only=True, races_expected=10,
+              before_cutoff=False, race_states=dict(verified_fresh=4, verified_stale=1, secret=5))
+    report = dict(date="2026-12-19", generated_at="2026-12-19T06:00:00+00:00",
+                  sources=[dict(domain="tennis", status="warn", source="feed")],
+                  source_observations=dict(tennis_history=te, fixed_q=au))
+    write(tmp_path / "data_health/latest.json", report)
+    data = center._health(tmp_path, health, NOW)
+    obs = data["domains"]["tennis"]["observation"]
+    assert obs == dict(code="redirect_detected", run_day="2026-12-18", review_day="2026-12-17", parse_skipped=2)
+    assert data["domains"]["tennis"]["status"] in ("warning", "failed")
+    assert data["domains"]["au"]["observation"]["race_states"]["other"] == 5
+    assert "secret" not in json.dumps(data) and "private.example" not in json.dumps(data)
+    # Even a fresh pre-rendered health file is sanitized again.
+    raw = health.build_report(tmp_path, now=NOW)
+    raw["domains"]["tennis"]["observation"].update(code="private", token="not-for-output", parsed_rows=-1)
+    raw["domains"]["au"]["observation"]["races_expected"] = 1
+    write(tmp_path / "learning/daily_data_health.json", raw)
+    latest = center._health(tmp_path, health, NOW)
+    assert latest["source"] == "daily"
+    assert latest["domains"]["tennis"]["observation"]["code"] == "check_unavailable"
+    assert "not-for-output" not in json.dumps(latest)
+    assert "observation" not in latest["domains"]["au"]
+
+
+def test_source_notes_ignore_wrong_run_day_and_stale_health(tmp_path):
+    te = dict(code="history_store_completed_nonempty", run_day="2026-12-19", review_day="2026-12-17", parsed_rows=5)
+    doc = dict(date="2026-12-19",generated_at="2026-12-19T06:00:00+00:00",
+               source_observations=dict(tennis_history=te))
+    for day in ("2026-12-19","2026-12-18"):
+        doc["date"] = day
+        write(tmp_path / "data_health/latest.json", doc)
+        assert "observation" not in center._health(tmp_path, health, NOW)["domains"]["tennis"]

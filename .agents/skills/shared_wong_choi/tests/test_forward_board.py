@@ -124,3 +124,96 @@ class StopAndPerfTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForwardBoardHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _publish_all(self, now=None):
+        for domain in fb.DOMAINS:
+            fb.publish(domain, [fb.row('fixture', 'Fixture', 'EXP-FIXTURE')], root=self.root,
+                       now=now or datetime.now(timezone.utc))
+
+    def _health_snippet(self):
+        import subprocess
+        repo = SKILLS.parents[1]
+        text = (repo / '健康.sh').read_text(encoding='utf-8')
+        code = text.split("<<'PYFB'\n", 1)[1].split('\nPYFB', 1)[0]
+        env = {**os.environ, 'WC_FORWARD_BOARD_ROOT': str(self.root), 'PYTHONDONTWRITEBYTECODE': '1'}
+        return subprocess.run([sys.executable, '-c', code], cwd=repo, env=env,
+                              capture_output=True, text=True, check=False)
+
+    def test_missing_all_and_partial_are_not_healthy(self):
+        result = self._health_snippet()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count('未有總板快照'), 4)
+        fb.publish('au', [fb.row('a', 'A', 'EXP-A')], root=self.root)
+        result = self._health_snippet()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count('未有總板快照'), 3)
+        self.assertIn('AU（', result.stdout)
+
+    def test_healthy_stale_and_malformed_boards(self):
+        self._publish_all()
+        self.assertEqual(self._health_snippet().returncode, 0)
+        fb.publish('nba', [fb.row('a', 'A', 'EXP-A')], root=self.root,
+                   now=datetime.now(timezone.utc) - timedelta(hours=fb.STALE_HOURS['nba'] + 1))
+        result = self._health_snippet()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('tracker 好耐冇更新', result.stdout)
+        (self.root / 'nba.json').write_text('{broken', encoding='utf-8')
+        result = self._health_snippet()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('NBA：總板快照格式錯誤', result.stdout)
+        self.assertIn('AU（', result.stdout)
+
+    def test_malformed_shape_time_and_rows_are_isolated(self):
+        self._publish_all(now=NOW)
+        broken = [[], {'domain':'au','updated_at':'invalid','tests':[]},
+                  {'domain':'au','updated_at':NOW.isoformat(),'tests':[{'status':'collecting'}]},
+                  {'domain':'wrong','updated_at':NOW.isoformat(),'tests':[]}]
+        for payload in broken:
+            (self.root / 'au.json').write_text(json.dumps(payload), encoding='utf-8')
+            board = fb.board(root=self.root, now=NOW)
+            self.assertTrue(board['au']['missing'])
+            self.assertEqual(board['au']['issue'], 'invalid')
+            self.assertFalse(board['nba']['missing'])
+            self.assertTrue(any('AU：總板快照格式錯誤' in line for line in fb.render(board)))
+
+    def test_unreadable_is_distinct_and_does_not_mask_good_domains(self):
+        from unittest.mock import patch
+        self._publish_all(now=NOW)
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            if path.name == 'hkjc.json':
+                raise PermissionError('fixture')
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            board = fb.board(root=self.root, now=NOW)
+        self.assertEqual(board['hkjc']['issue'], 'unreadable')
+        self.assertTrue(board['hkjc']['stale'])
+        self.assertFalse(board['au']['missing'])
+        self.assertTrue(any('HKJC：總板快照讀唔到' in line for line in fb.render(board)))
+
+    def test_empty_board_is_not_confused_with_healthy(self):
+        for domain in fb.DOMAINS:
+            fb.publish(domain, [], root=self.root)
+        result = self._health_snippet()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count('總板沒有測試列'), 4)
+        fb.publish('au', [fb.row('a','A','EXP-A')], root=self.root)
+        result = self._health_snippet()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.count('總板沒有測試列'), 3)
+
+    def test_duplicate_json_fields_are_invalid(self):
+        self._publish_all(now=NOW)
+        (self.root / 'au.json').write_text('{"domain":"au","domain":"nba","tests":[]}', encoding='utf-8')
+        b = fb.board(root=self.root, now=NOW)
+        self.assertEqual(b['au']['issue'], 'invalid')
+        self.assertFalse(b['nba']['missing'])

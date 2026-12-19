@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import math
 import fcntl
 from contextlib import contextmanager
 import os
@@ -42,7 +43,8 @@ def board_dir(root: Path | None = None) -> Path:
 
 
 def row(key: str, label: str, experiment: str, *, count=None, minimum=None, unit: str = "",
-        status: str = "collecting", note: str = "", roi=None, ci=None, verdict=None) -> dict:
+        status: str = "collecting", note: str = "", roi=None, ci=None, verdict=None,
+        review_stage: str | None = None) -> dict:
     """roi／ci（紙上 ROI＋95% CI）同 verdict（預先登記判決）係選填；有 verdict 屬 STOP_VERDICTS → status 自動 stop。"""
     if verdict in STOP_VERDICTS:
         status = "stop"
@@ -51,6 +53,10 @@ def row(key: str, label: str, experiment: str, *, count=None, minimum=None, unit
     out = {"key": key, "label": label, "experiment": experiment,
            "count": None if count is None else int(count), "minimum": None if minimum is None else int(minimum),
            "unit": unit, "status": status, "note": note}
+    if status == "ready" and review_stage is not None:
+        if review_stage not in ("awaiting_choice", "verification", "monitoring", "retry"):
+            raise ValueError("unknown forward review stage")
+        out["review_stage"] = review_stage
     if roi is not None:
         out["roi"] = float(roi)
     if ci is not None:
@@ -133,19 +139,68 @@ def replace_rows(domain: str, prefix: str, rows: list[dict], *, root: Path | Non
 
 
 def board(*, root: Path | None = None, now: datetime | None = None) -> dict:
-    """→ {domain: {"updated_at", "age_hours", "stale", "missing", "tests"}}。"""
+    """→ per-domain board, preserving the historical fields for unavailable data."""
     now = now or datetime.now(timezone.utc)
     out = {}
+
+    def unique_keys(items):
+        values = dict(items)
+        if len(values) != len(items):
+            raise ValueError("duplicate JSON key")
+        return values
+
     for d in DOMAINS:
         path = board_dir(root) / f"{d}.json"
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            out[d] = {"missing": True, "stale": True, "tests": [], "updated_at": None, "age_hours": None}
-            continue
-        age = (now - datetime.fromisoformat(payload["updated_at"])).total_seconds() / 3600
-        out[d] = {"missing": False, "updated_at": payload["updated_at"], "age_hours": round(age, 1),
-                  "stale": age > STALE_HOURS[d], "tests": payload.get("tests") or []}
+            payload = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+        except FileNotFoundError:
+            issue = "missing"
+        except OSError:
+            issue = "unreadable"
+        except (ValueError, UnicodeError, RecursionError):
+            issue = "invalid"
+        else:
+            try:
+                if not isinstance(payload, dict) or payload.get("domain") != d:
+                    raise ValueError("invalid domain")
+                updated = datetime.fromisoformat(payload["updated_at"].replace("Z", "+00:00"))
+                if updated.utcoffset() is None:
+                    raise ValueError("timestamp has no timezone")
+                tests = payload["tests"]
+                if not isinstance(tests, list):
+                    raise ValueError("tests must be a list")
+                for row in tests:
+                    if not isinstance(row, dict) or row.get("status") not in STATUSES:
+                        raise ValueError("invalid row status")
+                    if any(not isinstance(row.get(k), str) for k in ("key", "label", "experiment", "unit", "note")):
+                        raise ValueError("invalid row text")
+                    if any(row.get(k) is not None and type(row.get(k)) is not int for k in ("count", "minimum")):
+                        raise ValueError("invalid row count")
+                    if "count" not in row or "minimum" not in row:
+                        raise ValueError("missing row count")
+                    if row.get("roi") is not None:
+                        if type(row["roi"]) not in (int, float) or not math.isfinite(row["roi"]):
+                            raise ValueError("invalid roi")
+                    ci = row.get("ci")
+                    if ci is not None:
+                        if (not isinstance(ci, (list, tuple)) or len(ci) != 2
+                                or any(type(v) not in (int, float) or not math.isfinite(v) for v in ci)):
+                            raise ValueError("invalid ci")
+                age = (now - updated).total_seconds() / 3600
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                issue = "invalid"
+            else:
+                if not tests:
+                    out[d] = {"missing": True, "stale": True, "tests": [], "updated_at": payload["updated_at"],
+                              "age_hours": round(age, 1), "issue": "empty"}
+                else:
+                    out[d] = {"missing": False, "updated_at": payload["updated_at"], "age_hours": round(age, 1),
+                              "stale": age > STALE_HOURS[d], "tests": tests}
+                continue
+        # `missing` and `stale` retain the existing compatibility contract;
+        # issue distinguishes a missing file from read and format errors.
+        out[d] = {"missing": True, "stale": True, "tests": [], "updated_at": None, "age_hours": None,
+                  "issue": issue}
     return out
 
 
@@ -156,7 +211,15 @@ def render(b: dict, *, show_decided: bool = False) -> list[str]:
     for d in DOMAINS:
         item = b[d]
         if item["missing"]:
-            lines.append(f"❔ {d.upper()}：未有總板快照（tracker 未跑過新版）")
+            issue = item.get("issue", "missing")
+            if issue == "unreadable":
+                lines.append(f"❌ {d.upper()}：總板快照讀唔到")
+            elif issue == "invalid":
+                lines.append(f"❌ {d.upper()}：總板快照格式錯誤")
+            elif issue == "empty":
+                lines.append(f"❔ {d.upper()}：總板沒有測試列，無法確認追蹤狀態")
+            else:
+                lines.append(f"❔ {d.upper()}：未有總板快照（tracker 未跑過新版）")
             continue
         head = f"{d.upper()}（{item['age_hours']} 鐘前更新）"
         if item["stale"]:

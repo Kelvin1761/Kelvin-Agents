@@ -283,7 +283,7 @@ def ingest_tennisexplorer_history(
     summary = {
         "dates": 0, "matches": 0, "rows": 0, "players_created": 0,
         "skipped": 0, "parse_skipped": 0, "held_reasons": {}, "held_sources": [],
-        "errors": [],
+        "errors": [], "source_observations": [],
     }
     with get_connection() as conn:
         player_identity.ensure_identity_schema(conn)
@@ -292,6 +292,7 @@ def ingest_tennisexplorer_history(
         conn.commit()
         for match_date in _date_range(start_date, end_date or start_date):
             raw_id = None
+            source_checked = False
             phase = 'fetch'
             try:
                 page = provider.fetch_results_page_for_date(match_date)
@@ -314,14 +315,33 @@ def ingest_tennisexplorer_history(
                         or not page.html.strip() or fetched_at.tzinfo is None
                         or fetched_at > datetime.now(timezone.utc)):
                     raise ValueError('TennisExplorer source date/URL/clock/content is invalid')
+                source_checked = True
                 phase = 'parse'
                 results, parse_skipped = validated_results_page(page.html)
+                observed_at = datetime.now(timezone.utc).isoformat()
             except Exception as exc:  # one bad day must not end the corpus build
+                summary["source_observations"].append({
+                    "source": "tennisexplorer_history", "date": match_date,
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "source_identity": "requested_url_checked" if source_checked else "unconfirmed",
+                    "parser_passed": False if phase == "parse" else None,
+                    "parsed_rows": None, "parse_skipped": None,
+                    "parser_state": "failed" if phase == "parse" else "not_reached",
+                    "ingestion_state": "failed_before_store", "warning": True,
+                })
                 summary["errors"].append({'date': match_date, 'phase': phase,
                                           'raw_response_id': raw_id, 'error': f'{type(exc).__name__}: {exc}'})
                 continue
             counts = _store_history(conn, match_date, results, raw_id)
             conn.commit()
+            summary["source_observations"].append({
+                "source": "tennisexplorer_history", "date": match_date,
+                "observed_at": observed_at,
+                "source_identity": "requested_url_checked",
+                "parser_passed": True, "parsed_rows": len(results), "parse_skipped": parse_skipped,
+                "parser_state": "nonempty" if results else "empty_unconfirmed",
+                "ingestion_state": "completed", "warning": bool(parse_skipped or counts["skipped"] or counts["held_reasons"] or not results),
+            })
             summary["dates"] += 1
             summary["parse_skipped"] += parse_skipped
             for key in ("matches", "rows", "players_created", "skipped"):

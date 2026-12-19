@@ -1056,3 +1056,30 @@ def test_au_result_audit_distinguishes_closed_day_from_missing_feed(tmp_path, mo
     for known, status in [(False, 'warn'), (True, 'dormant')]:
         monkeypatch.setattr(D, 'au_expected', lambda *a: {'known': known, 'meetings': []})
         assert D.au_result_check(now, root=tmp_path)['status'] == status
+
+
+def test_source_notes_read_only_expected_day_and_never_raise_a_new_alert(tmp_path, monkeypatch):
+    import tennis_source_health as te
+    au = tmp_path / 'au'
+    folder = au / '2026-12-20 Test Race 1-7'
+    folder.mkdir(parents=True)
+    (au / '2026-12-19 Other Race 1-6').mkdir()
+    (au / '2026-12-20 Link Race 1-6').symlink_to(folder)
+    monkeypatch.setattr(D, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(D, '_au_root', lambda: au)
+    stamp = datetime(2026,12,20,7,45,tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    assert D.daily_observations('2026-12-19', stamp) == {}
+    observed = D.daily_observations('2026-12-20', stamp)
+    assert observed['fixed_q']['races_expected'] == 7
+    assert observed['fixed_q']['before_cutoff']
+    assert observed['tennis_history']['code'] == 'missing_selection'
+    assert observed['tennis_history']['review_day'] == '2026-12-18'
+    assert not observed['tennis_history']['automatic_alert']
+    assert not any(folder.iterdir())
+    def broken(*a, **k):
+        raise OSError('/private/data')
+    monkeypatch.setattr(te, 'audit_previous_daily', broken)
+    notes = D.daily_observations('2026-12-20', stamp)
+    assert notes['tennis_history'] == {'code': 'check_unavailable'}
+    assert notes['fixed_q'] == observed['fixed_q']
+    assert '/private/' not in json.dumps(notes)

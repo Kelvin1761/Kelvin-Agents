@@ -15,7 +15,7 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from tennis_wc.store.db import get_connection
@@ -427,6 +427,64 @@ def due_featured(conn, now: datetime) -> list[dict]:
     return due
 
 
+def _result_error_count(value) -> int:
+    """Count error fields, without retaining source messages or identities."""
+    if isinstance(value, dict):
+        count = 0
+        for key, item in value.items():
+            if key == "error":
+                count += int(bool(item))
+            elif key == "errors":
+                if isinstance(item, (list, tuple)):
+                    count += len(item)
+                else:
+                    count += int(bool(item))
+            elif isinstance(item, (dict, list, tuple)):
+                count += _result_error_count(item)
+        return count
+    if isinstance(value, (list, tuple)):
+        return sum(_result_error_count(item) for item in value)
+    return 0
+
+
+def _result_fetch_diagnostic(value) -> dict:
+    """Return aggregate-only fetch evidence; empty and malformed are not success."""
+    if not isinstance(value, dict) or not value:
+        return {"state": "unknown", "source_errors": 0}
+    count = _result_error_count(value)
+    if count:
+        state = "source_error"
+    elif (any(isinstance(value.get(k), (int, float)) and value[k] > 0
+              for k in ("rows_seen", "lookup_rows_seen", "imported", "winners_seen"))
+          or any(isinstance(value.get(name), dict) and any(
+              isinstance(value[name].get(k), (int, float)) and value[name][k] > 0
+              for k in ("results_imported", "imported", "rows_parsed"))
+              for name in ("tennismylife", "tennisexplorer"))):
+        state = "data_seen"
+    elif any(type(value.get(k)) in (int, float) and value[k] == 0
+             for k in ("rows_seen", "lookup_rows_seen", "imported", "winners_seen")):
+        state = "no_rows_observed"
+    else:
+        state = "unknown"
+    sources = {name: _result_error_count(value.get(name))
+               for name in ("tennismylife", "tennisexplorer")}
+    sources["composite"] = int(bool(value.get("error")))
+    lookup = []
+    audit = value.get("lookup_audit")
+    for item in audit if isinstance(audit, list) else []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            day = date.fromisoformat(item.get("date", "")).isoformat()
+        except (ValueError, TypeError):
+            continue
+        status = item.get("state")
+        rows = item.get("rows")
+        if status in {"ok", "empty", "error", "not_attempted", "unknown"} and (rows is None or type(rows) is int and rows >= 0):
+            lookup.append({"date": day, "state": status, "rows": rows})
+    return {"state": state, "source_errors": count, "errors_by_source": sources, "lookup_audit": lookup}
+
+
 def settle_finished_featured(now: datetime | None = None, *, fetch=None) -> dict:
     """Hourly tick: fetch results and settle, only when a 精選 match should be over.
 
@@ -440,7 +498,7 @@ def settle_finished_featured(now: datetime | None = None, *, fetch=None) -> dict
     now = now or datetime.now(timezone.utc)
     with get_connection() as conn:
         due = due_featured(conn, now)
-    summary: dict = {"due": len(due), "dates": [], "settled": 0, "errors": []}
+    summary: dict = {"due": len(due), "dates": [], "settled": 0, "errors": [], "fetch_diagnostics": []}
     if not due:
         return summary
     if fetch is None:
@@ -448,9 +506,13 @@ def settle_finished_featured(now: datetime | None = None, *, fetch=None) -> dict
     summary["dates"] = sorted(set().union(*(d["dates"] for d in due)))
     for day in summary["dates"]:
         try:
-            fetch(day)
+            diagnostic = _result_fetch_diagnostic(fetch(day))
+            summary["fetch_diagnostics"].append({"date": day, **diagnostic})
+            if diagnostic["source_errors"]:
+                summary["errors"].append(f"{day}: source errors ({diagnostic['source_errors']})")
         except Exception as exc:  # noqa: BLE001 - one bad date must not stop the others
-            summary["errors"].append(f"{day}: {type(exc).__name__}: {exc}")
+            summary["errors"].append(f"{day}: {type(exc).__name__}")
+            summary["fetch_diagnostics"].append({"date": day, "state": "exception", "source_errors": 0})
     ids = [d["prop_id"] for d in due]
     with get_connection() as conn:
         settle_props(conn)

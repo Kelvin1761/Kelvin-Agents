@@ -258,7 +258,7 @@ def run_gemini(domain: str, review_path: Path, timeout: int = 600, *, task: str 
 
 def _python_fallback_review(domain: str, review: dict) -> dict:
     """Plan B-1：三邊 AI＋Colab 全部唔可用時，直接由覆盤 JSON 砌港式中文確定性摘要（100% 唔會斷）。"""
-    parts: list[str] = ["⚠️ 所有 AI 額度暫滿，以下係 Python 確定性摘要（額度恢復後會自動補跑 AI 深度解讀）："]
+    parts: list[str] = ["AI 解讀暫時未完成，以下係 Python 確定性摘要。"]
     s = review.get("summary") or {}
     fs = review.get("featured_summary") or {}
     if domain in ("au", "hkjc"):
@@ -790,6 +790,18 @@ def reviewers_unavailable() -> bool:
         return False
 
 
+def _check_retry_report(path, day, pending):
+    """Guard an NBA retry under the per-day lock; never repair the source here."""
+    from missing_daily_review_audit import _read, numeric_status
+    if (pending.get('domain') != 'nba' or pending.get('date') != day
+            or day != Date.fromisoformat(day).isoformat()):
+        raise ValueError("pending review identity mismatch")
+    status, review = _read(path)
+    if status != "ok" or numeric_status(review, day, datetime.now(timezone.utc)) != "numeric_ok":
+        raise ValueError("NBA numeric review not verified")
+    return review
+
+
 def retry_pending(days: int = 14, today: str | None = None, root: Path | None = None,
                   max_files: int = 5) -> dict:
     if os.environ.get("PYTEST_CURRENT_TEST") and root is None:
@@ -806,6 +818,8 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                 day = path.name.removesuffix(".ai.json")
                 age = (cutoff - Date.fromisoformat(day)).days
                 data = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("invalid pending document")
                 needs_writer = bool(data.get("writer_pending") or data.get("status") in ("fallback", "gemini_failed"))
                 needs_review = bool(data.get("hypotheses") and (data.get("review_pending") or data.get("status") == "partial"))
                 if not needs_writer and not needs_review:
@@ -820,6 +834,8 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                 domain = data.get("domain") or (directory.name if directory.name in DOMAIN_ZH else None)
                 if domain not in DOMAIN_ZH:
                     raise ValueError("missing domain")
+                if directory.name in DOMAIN_ZH and domain != directory.name:
+                    raise ValueError("review directory mismatch")
                 lock_path = path.parent / f".{day}.ai.lock"
                 try:
                     fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -834,25 +850,40 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                 os.close(fd)
                 try:
                     data = json.loads(path.read_text(encoding="utf-8"))
+                    if (not isinstance(data, dict) or data.get("domain", domain) != domain
+                            or data.get("date", day) != day):
+                        raise ValueError("pending review identity mismatch")
                     if data.get("writer_pending") or data.get("status") in ("fallback", "gemini_failed"):
                         rpath = review_file(directory, f"{day}.json")
                         if not rpath.is_file():
                             continue
+                        verified = _check_retry_report(rpath, day, data) if domain == 'nba' else None
                         counts["retried"] += 1
                         wdata, werr = run_gemini(domain, rpath)
+                        if verified is not None and (_check_retry_report(rpath, day, data) != verified
+                                or review_file(directory, f"{day}.json") != rpath):
+                            raise ValueError("NBA numeric review changed while writing")
                         if not wdata:
                             data.update(writer_error=werr)
                             PR._atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
                             continue
-                        review_obj = json.loads(rpath.read_text(encoding="utf-8"))
+                        review_obj = verified if verified is not None else json.loads(rpath.read_text(encoding="utf-8"))
                         writer = str(wdata.get("_writer") or "hydrogen")
-                        narrative, dropped = fact_check(str(wdata.get("narrative") or ""), review_obj)
+                        if not isinstance(wdata.get("narrative"), str):
+                            raise ValueError("missing writer narrative")
+                        narrative, dropped = fact_check(wdata["narrative"], review_obj)
+                        if not narrative.strip():
+                            raise ValueError("no verified narrative after fact check")
                         ok_h, bad_h = check_hypotheses(wdata.get("hypotheses") or [], review_obj, domain)
                         reviewed, reviewer, serr = review_hypotheses(domain, day, ok_h)
+                        if verified is not None and (_check_retry_report(rpath, day, data) != verified
+                                or review_file(directory, f"{day}.json") != rpath):
+                            raise ValueError("NBA numeric review changed while reviewing")
                         registered = register(domain, day, reviewed, reviewer=reviewer,
                                               writer="gemini" if writer == "hydrogen" else writer) if reviewed else 0
                         data.update(
                             version=VERSION, domain=domain, date=day,
+                            generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                             status="partial" if (ok_h and serr) else "ok",
                             writer=writer, writer_pending=False, writer_error=None, error=None,
                             narrative=narrative, dropped_sentences=dropped,
@@ -896,7 +927,7 @@ def retry_pending(days: int = 14, today: str | None = None, root: Path | None = 
                     PR._atomic(path, json.dumps(data, ensure_ascii=False, indent=1))
                 finally:
                     lock_path.unlink(missing_ok=True)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
                 counts["errors"].append(f"{path}: {exc}")
     return counts
 
@@ -943,6 +974,14 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
     result = {"version": VERSION, "domain": domain, "date": day,
               "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     data, err = run_gemini(domain, review_path)
+    if data:
+        raw = data.get("narrative") if isinstance(data, dict) else ""
+        narrative, dropped = fact_check(raw if isinstance(raw, str) else "", review)
+        if not narrative.strip() and (domain == "nba" or raw is not None):
+            # Legacy racing writers can return only hypotheses.
+            # A fully rejected narrative must not register a hypothesis or
+            # replace an existing valid report with an empty success.
+            data, err = None, "覆盤文字核對後無有效內容"
     if not data:
         existing = out / f"{day}.ai.json"
         if existing.exists():
@@ -969,7 +1008,6 @@ def _daily(domain: str, day: str, telegram: bool, out: Path) -> dict:
                 PR._atomic(marker, result["generated_at"])
         return result
     writer = str(data.get("_writer") or "hydrogen")
-    narrative, dropped = fact_check(str(data.get("narrative") or ""), review)
     ok_h, bad_h = check_hypotheses(data.get("hypotheses") or [], review, domain)
     result.update(status="partial", writer=writer, writer_pending=False, narrative=narrative,
                   dropped_sentences=dropped, hypotheses=ok_h,

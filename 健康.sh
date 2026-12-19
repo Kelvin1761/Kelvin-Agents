@@ -649,8 +649,7 @@ for line in fb.render(b):
     print("  " + line)
 s = fb.summary(b)
 print(f"  合共：夠數 {s['ready']}、冇累積 {s['stalled']}、讀唔到 {s['error']}、收集中 {s['collecting']}、已判 {s['decided']}")
-missing = [d for d in fb.DOMAINS if b[d]["missing"]]
-raise SystemExit(1 if [d for d in s["stale_domains"] if d not in missing] or s["error"] else 0)
+raise SystemExit(1 if s["stale_domains"] or s["error"] else 0)
 PYFB
 then ok "forward 總板正常"
 else warn "forward 總板有 tracker 過期或者讀唔到（睇上面）"; fi

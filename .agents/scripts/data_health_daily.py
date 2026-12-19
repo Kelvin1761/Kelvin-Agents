@@ -1220,6 +1220,30 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
                 "runtime": {"code": "read_error"}}
 
 
+def daily_observations(day, now):
+    """Additional source evidence, separate from alarms and repair decisions."""
+    elapsed = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
+    if elapsed.date().isoformat() != day:
+        return {}
+    out = {}
+    try:
+        from tennis_source_health import audit_previous_daily
+        out["tennis_history"] = audit_previous_daily(control_root(), elapsed)
+    except Exception:
+        out["tennis_history"] = {"code": "check_unavailable"}
+    try:
+        from fixed_quote_health import FOLDER, audit
+        # Only folders explicitly present in today's active AU root. Absence
+        # cannot distinguish no meeting from an incomplete scheduling pass.
+        folders = [folder for folder in _au_root().glob(day + " *")
+                   if FOLDER.fullmatch(folder.name) and not folder.is_symlink() and folder.is_dir()]
+        if folders:
+            out["fixed_q"] = audit(folders, day=day, now=elapsed)
+    except Exception:
+        out["fixed_q"] = {"code": "check_unavailable"}
+    return out
+
+
 def build(day: str | None = None, now: float | None = None) -> dict:
     if isinstance(now, datetime):
         if now.tzinfo is None:
@@ -1257,7 +1281,8 @@ def build(day: str | None = None, now: float | None = None) -> dict:
     job_levels: dict = {}
     rep = {"version": VERSION, "date": day, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "sources": src, "field_alerts": fa, "coverage_gaps": cg, "stale_jobs": schedule_freshness(job_levels),
-           "job_levels": job_levels, "runtime_checks": runtime, "hk_date": hk_today(now).isoformat()}
+           "job_levels": job_levels, "runtime_checks": runtime, "hk_date": hk_today(now).isoformat(),
+           "source_observations": daily_observations(day, now)}
     errors = [s for s in src if s["status"] in ("error", "warn")]
     dead = [s for s in src if s["status"] == "dead"]
     check_errors = ([fa["error"]] if isinstance(fa.get("error"), str) else []) + \

@@ -80,7 +80,8 @@ def test_read_only_daily_cache_checks_code_identity(tmp_path, monkeypatch):
     cache = tmp_path / "au_exotic_lambda" / f"{day}.json"
     cache.parent.mkdir()
     monkeypatch.setattr(engine, "_cache_key", lambda d, root: (d, str(root), "active"))
-    record = {"key":[day,str(tmp_path),"obsolete"], "status":"ok", "fit_until":"2026-12-19"}
+    record = {"key":[day,str(tmp_path),"obsolete"], "status":"ok", "fit_until":"2026-12-19",
+              "lambda2": .8, "lambda3": .7, "lambda4": .6}
     cache.write_text(json.dumps(record))
     with pytest.raises(ValueError, match="incompatible fit"):
         ticket_display.au_fit(folder, day)
@@ -88,3 +89,22 @@ def test_read_only_daily_cache_checks_code_identity(tmp_path, monkeypatch):
     record["key"][-1] = "active"
     cache.write_text(json.dumps(record))
     assert ticket_display.au_fit(folder, day) == record
+
+
+def test_dashboard_fit_reuses_validated_reader(tmp_path, monkeypatch):
+    ticket_display._au_scripts()
+    import au_exotic_probability as engine
+    day = '2026-12-20'; folder = tmp_path / 'meeting'
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(engine, '_cache_key', lambda d, root: (d, str(root), 'code'))
+    cache = tmp_path / 'au_exotic_lambda' / f'{day}.json'; cache.parent.mkdir()
+    record = {'key': [day, str(tmp_path), 'code'], 'status': 'ok', 'fit_until': '2026-12-19',
+              'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
+    cache.write_text(json.dumps(record))
+    assert ticket_display.au_fit(folder, day) == record
+    for raw in (json.dumps({**record, 'lambda4': None}), json.dumps({**record, 'lambda2': float('nan')}),
+                '{"status":"ok","status":"ok"}'):
+        cache.write_text(raw)
+        with pytest.raises(ValueError, match='incompatible fit'):
+            ticket_display.au_fit(folder, day)
+        assert cache.read_text() == raw

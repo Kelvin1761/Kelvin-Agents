@@ -127,7 +127,9 @@ def _health(root, health, now):
                 code = details.get("code")
                 if code in ("locked", "timeout", "overdue", "partial", "near_limit", "slower", "failed",
                             "missing_log", "incomplete", "ambiguous", "unreadable", "read_error", "sectional", "missed", "hk_field", "hk_field_error",
-                            "au_results", "au_benter", "au_benter_error", "au_review"):
+                            "au_results", "au_benter", "au_benter_error", "au_review",
+                            "ai_missing", "ai_pending_old", "ai_older_than_numeric", "ai_invalid",
+                            "ai_unreadable", "review_read_error"):
                     check["code"] = code
                 if code == "hk_field" and isinstance(details.get("races"), list):
                     check["races"] = sorted({n for n in details["races"] if type(n) is int and 1 <= n <= 14})
@@ -136,7 +138,8 @@ def _health(root, health, now):
                 for field in ("seconds", "limit", "locked", "baseline_seconds", "recent_seconds", "issues",
                               "sealed", "pages", "moved", "missing_venues", "mismatched", "legacy",
                               "podiums", "pending", "pending_races", "pending_priced", "irregular", "finish_gaps",
-                              "stale", "matched", "void", "unpaired", "expected", "missing_meetings"):
+                              "stale", "matched", "void", "unpaired", "missing_place", "settle_errors",
+                              "expected", "missing_meetings"):
                     if _count(details.get(field)) is not None:
                         check[field] = details[field]
             if kind == "midday_lock":
@@ -145,7 +148,12 @@ def _health(root, health, now):
         label = raw.get("status")
         if not checks or label not in _STATUS or (label == "ok" and out["system"] == "unknown"):
             label = "unknown"
-        out["domains"][key] = {"status": label, "checks": checks}
+        entry = {"status": label, "checks": checks}
+        if raw.get("observation") and out["source_date"] == day:
+            observation = health.source_observation(key, raw["observation"], now.astimezone(_SYDNEY).date())
+            if observation:
+                entry["observation"] = observation
+        out["domains"][key] = entry
     return out
 
 
@@ -173,6 +181,8 @@ def _research(root, now):
             state = "blocked"
         elif stage.get("status") == "empty":
             state = "empty"
+        elif stage.get("status") == "missing_queue":
+            state = "missing_queue"
     return {"status": state, "date": stamp.astimezone(_SYDNEY).date().isoformat() if stamp else None,
             "leads": _n(loop.get("leads")), "evaluated": _count(stage.get("evaluated")),
             "missing_evidence": _count(counts.get("blocked_full_dev_unverified")),

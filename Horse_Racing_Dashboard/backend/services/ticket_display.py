@@ -73,11 +73,11 @@ def _gap(field, region):
 
 def au_fit(folder, day):
     root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData/WongChoiControl")
-    fit = json.loads((root / "au_exotic_lambda" / (day + ".json")).read_bytes())
     _au_scripts()
-    from au_exotic_probability import _cache_key, _valid_fit
-    if (not _valid_fit(fit, day)
-            or fit["key"] != list(_cache_key(day, Path(folder).parent))):
+    from au_exotic_probability import _cache_key, _stored_fit
+    fit = _stored_fit(root / "au_exotic_lambda" / (day + ".json"),
+                      _cache_key(day, Path(folder).parent))
+    if fit is None:
         raise ValueError("incompatible fit")
     return fit
 
@@ -178,24 +178,18 @@ def _au_quotes(source, field):
 
 def _fixed_q_binding(shadow, status):
     """Detect cache drift on the one certified pair without exposing the win book."""
-    from fixed_q_evidence import _digest, _number
+    from fixed_q_evidence import _digest, _number, _time, unique_row
     a, b = status["numbers"]
-    if any(type(n) is not int or n <= 0 for n in (a, b)) or a >= b:
+    if any(type(n) is not int or n <= 0 for n in (a, b)) or a >= b or status.get("diagnostic_only") is not True:
         raise ValueError("invalid verified pair")
-    target = [r for r in shadow.get("Q") or [] if sorted(map(_number, r["combo"])) == [a, b]]
-    if len(target) != 1 or status.get("diagnostic_only") is not True:
-        raise ValueError("changed, missing or ambiguous verified pair")
-    row = target[0]
-    identity = row["quotation_id"]
-    if not identity or row["price_captured_at"] != status["captured_at"]:
-        # Timestamps can be serialised in a different offset on rehydration.
-        if not identity or _stamp(row["price_captured_at"]) != _stamp(status["captured_at"]):
-            raise ValueError("quote clock changed")
-    if sum(item.get("quotation_id") == identity for key in ("Q", "Duet", "QP", "Exacta", "Trifecta", "First4")
-           for item in shadow.get(key) or []) != 1:
-        raise ValueError("reused quote identifier")
-    return _digest({"pool": "Q", "pair": [a, b], "quote": identity, "at": status["captured_at"],
-                    "price": row["price"], "start": shadow["race_start"], "seal": shadow["sealed_at"],
+    row = unique_row(shadow, (a, b))
+    if _time(row["price_captured_at"]) != _time(status["captured_at"]):
+        raise ValueError("quote clock changed")
+    if status["price"] != row["price"]:
+        raise ValueError("quote price changed")
+    return _digest({"pool": "Q", "pair": [a, b], "quote": row["quotation_id"], "at": status["captured_at"],
+                    "price": row["price"], "market": status.get("market"),
+                    "start": shadow["race_start"], "seal": shadow["sealed_at"],
                     "runners": sorted((_number(x["no"]), _name(x["name"])) for x in shadow["runners"])})
 
 
@@ -211,21 +205,23 @@ def _fixed_q_status(shadow, *, day, venue, number, start, now):
     try:
         if str(SHARED) not in sys.path:
             sys.path.insert(0, str(SHARED))
-        from fixed_q_evidence import validate
-        rows = [row for row in shadow.get('Q') or []
-                if row.get('quotation_id') == evidence.get('quote_id')]
-        pair = sorted(int(n) for n in evidence['combo'])
-        pair_rows = [row for row in shadow.get('Q') or []
-                     if sorted(int(n) for n in row.get('combo', [])) == pair]
-        if len(rows) != 1 or len(pair_rows) != 1 or rows[0] is not pair_rows[0] or _stamp(shadow['race_start']) != start:
-            raise ValueError('ambiguous quote or changed start')
-        verified = validate(evidence, shadow, rows[0], day=day, venue=venue,
+        from fixed_q_evidence import QUOTE_WINDOW_SECONDS, bound_row, validate
+        row = bound_row(shadow, evidence['combo'], evidence.get('quote_id'))
+        if _stamp(shadow['race_start']) != start:
+            raise ValueError('changed start')
+        verified = validate(evidence, shadow, row, day=day, venue=venue,
                             race_number=number)
         quoted = _stamp(evidence['price_captured_at'])
         age = (now - quoted).total_seconds()
-        status = {'status': 'stale' if now >= start or age < 0 or age > 60 else 'verified',
+        status = {'status': 'stale' if now >= start or age < 0 or age > QUOTE_WINDOW_SECONDS else 'verified',
                   'numbers': list(verified['pair']), 'captured_at': evidence['price_captured_at'],
-                  'diagnostic_only': True}
+                  'diagnostic_only': True, 'price': verified['price']}
+        # A valid identity alone does not imply a usable full win book.
+        try:
+            from fixed_q_diagnostic import quote_math
+            status['market'] = quote_math(verified['odds'], verified['price'], verified['pair'])
+        except _ERRORS:
+            pass
         status['binding'] = _fixed_q_binding(shadow, status)
         return status
     except _ERRORS:
@@ -253,7 +249,7 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                 status = dict(status)
                 if status.get('status') in ('verified', 'stale'):
                     try:
-                        from fixed_q_evidence import _norm
+                        from fixed_q_evidence import QUOTE_WINDOW_SECONDS, _norm
                         instant = now or datetime.now(timezone.utc)
                         age = (instant - _stamp(status['captured_at'])).total_seconds()
                         if (status.get('binding') != _fixed_q_binding(shadow, status)
@@ -261,7 +257,7 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                                 or status['race_number'] != str(race.get('race_number'))
                                 or _stamp(status['race_start']) != start):
                             status = {'status': 'invalid'}
-                        elif age < 0 or age > 60 or instant >= start:
+                        elif age < 0 or age > QUOTE_WINDOW_SECONDS or instant >= start:
                             status = {'status': 'stale'}
                     except _ERRORS:
                         status = {'status': 'invalid'}
@@ -271,9 +267,16 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                     # Drop the inconsistent Q prices before any bonus comparison.
                     output = preview(dist, quotes={**quotes, "Q": []}, start=min(start, original),
                                      sealed=seal, fixed=True)
-                    output.pop("bonus", None)
+                # Never mix stale, unsupported or unbound quotes into an SNR
+                # comparison. The only independently paired quote here is Q.
                 output['fixed_q_evidence'] = {k: v for k, v in status.items()
-                                              if k in ('status', 'numbers', 'captured_at', 'diagnostic_only')}
+                                              if k in ('status', 'numbers', 'captured_at', 'diagnostic_only', 'price')}
+                if status['status'] == 'verified' and status.get('market'):
+                    p = dist['Q'].get(tuple(status['numbers']))
+                    if p is not None and math.isfinite(p) and 0 < p <= 1:
+                        output['bonus'] = {'pool': 'Q', 'compared': 1, 'numbers': list(status['numbers']),
+                                           'at': status['captured_at'], 'price': status['price'], 'p': p,
+                                           'conversion': p * (status['price'] - 1), 'market': status['market']}
             if not fixed and not unchanged:
                 output["notice"] = "updated"
             return output

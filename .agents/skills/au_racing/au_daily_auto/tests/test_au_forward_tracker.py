@@ -311,3 +311,22 @@ def test_benter_sb_sixty_warmup_days_zero_delta(tmp_path, monkeypatch):
     assert got['count'] == 60 and got['ready'] and got['verdict'] == 'FAIL' and not got['error']
     verdict = json.loads((tmp_path / 'au-benter-stage2-sb_early-v2-verdict.json').read_text())
     assert verdict['mean'] == verdict['lower_95'] == 0
+
+
+def test_qualified_collection_is_not_a_personal_decision(tmp_path, monkeypatch):
+    board = tmp_path / "board"
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(board))
+    keys = {"betfair_market_log", "trainer_residual_autorollback"}
+    tests = tuple(t for t in tracker.FORWARD_TESTS if t.key in keys)
+    assert len(tests) == 2
+    def publish(pinned):
+        for test in tests:
+            (tmp_path / test.status_file).write_text(json.dumps({
+                "races_collected": test.minimum, "state": "pending", "pinned": pinned}))
+        tracker.check(work_dir=tmp_path, push=lambda _: True, tests=tests)
+        return {t["key"]: t for t in json.loads((board / "au.json").read_text())["tests"]}
+    rows = publish(False)
+    assert all(row["status"] == "ready" for row in rows.values())
+    assert rows["betfair_market_log"]["review_stage"] == "verification"
+    assert rows["trainer_residual_autorollback"]["review_stage"] == "monitoring"
+    assert "review_stage" not in publish(True)["trainer_residual_autorollback"]

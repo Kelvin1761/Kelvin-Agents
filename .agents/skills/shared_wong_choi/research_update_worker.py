@@ -86,6 +86,26 @@ def _write_status(path, value):
             os.unlink(name)
 
 
+def _screen_progress(screen):
+    """Expose only known screen aggregates; triage is not a dev verdict."""
+    states = {'blocked_no_verified_full_dev', 'empty', 'missing_queue', 'invalid_input'}
+    count_keys = {'blocked_full_dev_unverified', 'blocked_no_dev_adapter', 'pending_review'}
+    if not isinstance(screen, dict):
+        return {'state': 'unknown', 'evaluated': None, 'triage_counts': None}
+    state = screen.get('status')
+    state = state if isinstance(state, str) and state in states else 'unknown'
+    evaluated = screen.get('evaluated')
+    if type(evaluated) is not int or evaluated < 0:
+        evaluated = None
+    counts = screen.get('counts')
+    if (not isinstance(counts, dict) or any(key not in count_keys for key in counts)
+            or any(type(value) is not int or value < 0 for value in counts.values())):
+        counts = None
+    else:
+        counts = dict(sorted(counts.items()))
+    return {'state': state, 'evaluated': evaluated, 'triage_counts': counts}
+
+
 def run(root, *, mode='all', wait_seconds=90):
     root = Path(root)
     learning = root / 'learning'
@@ -128,11 +148,15 @@ def run(root, *, mode='all', wait_seconds=90):
                 failed = (screen_status == 'invalid_input' or report.get('approval_check') != 'ok' or
                           report.get('nba_early_dev_coverage', {}).get('status') == 'invalid_or_unavailable')
                 result['tasks']['research_loop'] = {'status': 'error' if failed else 'ok',
+                                                    'execution_status': 'error' if failed else 'ok',
+                                                    'research_progress': _screen_progress(report['dev_screen']),
                                                     'screen_status': screen_status,
                                                     'approval_check': report.get('approval_check'),
                                                     'completed_at': datetime.now(timezone.utc).isoformat()}
             except Exception as exc:  # noqa: BLE001
-                result['tasks']['research_loop'] = {'status': 'error', 'error': f'{type(exc).__name__}: {exc}'[:500],
+                result['tasks']['research_loop'] = {'status': 'error', 'execution_status': 'error',
+                                                  'research_progress': _screen_progress(None),
+                                                  'error': f'{type(exc).__name__}: {exc}'[:500],
                                                   'completed_at': datetime.now(timezone.utc).isoformat()}
         result['completed_at'] = datetime.now(timezone.utc).isoformat()
         result['status'] = 'error' if any(x['status'] == 'error' for x in result['tasks'].values()) else 'ok'

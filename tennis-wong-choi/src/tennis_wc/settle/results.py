@@ -19,12 +19,25 @@ from tennis_wc.sources.providers import get_tennis_provider
 def fetch_results_for_date(match_date: str) -> dict:
     provider = get_tennis_provider()
     tennis_my_life = None
+    lookup_audit = []
+    lookup_dates = []
     try:
         lookup_dates = _result_lookup_dates(match_date)
         rows = []
         target_rows = []
         for lookup_date in lookup_dates:
-            fetched = provider.fetch_historical_matches(lookup_date, lookup_date)
+            try:
+                fetched = provider.fetch_historical_matches(lookup_date, lookup_date)
+            except Exception:
+                lookup_audit.append({"date": lookup_date, "state": "error", "rows": None})
+                raise
+            try:
+                row_count = len(fetched)
+            except (TypeError, AttributeError):
+                row_count = None
+            lookup_audit.append({"date": lookup_date,
+                                 "state": "unknown" if row_count is None else "ok" if row_count else "empty",
+                                 "rows": row_count})
             if lookup_date == match_date:
                 target_rows = fetched
             rows.extend(fetched)
@@ -34,6 +47,9 @@ def fetch_results_for_date(match_date: str) -> dict:
         provider_error = str(exc)
     else:
         provider_error = None
+    attempted = {entry["date"] for entry in lookup_audit}
+    lookup_audit.extend({"date": day, "state": "not_attempted", "rows": None}
+                        for day in lookup_dates if day not in attempted)
     provider_name = getattr(provider, "provider_name", "unknown")
     imported = _store_result_rows(match_date, rows, provider_name)
     resolver = _resolve_pending_match_results(match_date, rows, provider_name)
@@ -58,7 +74,8 @@ def fetch_results_for_date(match_date: str) -> dict:
     return {
         "provider": getattr(provider, "provider_name", "unknown"),
         "rows_seen": len(target_rows),
-        "lookup_dates": lookup_dates if "lookup_dates" in locals() else [match_date],
+        "lookup_dates": lookup_dates or [match_date],
+        "lookup_audit": lookup_audit,
         "lookup_rows_seen": len(rows),
         "winners_seen": winners_seen,
         "lookup_winners_seen": lookup_winners_seen,

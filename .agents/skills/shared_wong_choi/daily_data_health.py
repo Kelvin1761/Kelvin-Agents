@@ -45,6 +45,45 @@ def _redact(value):
     return value
 
 
+def source_observation(domain, record, day):
+    """Bounded diagnostic context only. No retries, alarm masking or names."""
+    if not isinstance(record, dict):
+        return None
+    if domain == 'tennis':
+        review = (day - timedelta(days=2)).isoformat()
+        if (record.get('run_day') != (day - timedelta(days=1)).isoformat()
+                or record.get('review_day') != review):
+            return None
+        code = record.get('code')
+        approved = ('legacy_unverified', 'redirect_detected', 'parser_failed', 'empty_unconfirmed',
+                    'source_warning', 'history_store_completed_nonempty', 'ambiguous_selection',
+                    'source_failure_before_parser', 'ingestion_failure_unknown_phase',
+                    'missing_selection', 'check_unavailable')
+        out = {'code': code if code in approved else 'check_unavailable',
+               'run_day': record['run_day'], 'review_day': review}
+        for key in ('parsed_rows', 'parse_skipped'):
+            n = record.get(key)
+            if type(n) is int and 0 <= n <= 10_000_000:
+                out[key] = n
+        if out['code'] == 'history_store_completed_nonempty' and not out.get('parsed_rows'):
+            out['code'] = 'check_unavailable'
+        return out
+    if domain == 'au' and record.get('day') == day.isoformat() and record.get('diagnostic_only') is True:
+        n = record.get('races_expected')
+        states = record.get('race_states')
+        if (type(n) is not int or not 1 <= n <= 10000 or not isinstance(states, dict)
+                or not all(type(v) is int and 0 <= v <= n for v in states.values())
+                or sum(states.values()) != n or type(record.get('before_cutoff')) is not bool):
+            return None
+        return {'day': day.isoformat(), 'diagnostic_only': True,
+                'before_cutoff': record['before_cutoff'], 'races_expected': n,
+                'race_states': {'verified_fresh': states.get('verified_fresh', 0),
+                                'verified_stale': states.get('verified_stale', 0),
+                                'evidence_invalid': states.get('evidence_invalid', 0),
+                                'other': n - sum(states.get(k, 0) for k in ('verified_fresh','verified_stale','evidence_invalid'))}}
+    return None
+
+
 def build_report(root, *, now=None):
     root = Path(root)
     now = now or datetime.now(timezone.utc)
@@ -89,6 +128,12 @@ def build_report(root, *, now=None):
                     '來源健康報告非今日' if stale else (f'{len(bad)} 個來源有警示' if bad else '來源健康報告已檢查'),
                     '檢查每日數據健康總檢' if stale or bad else '繼續監察', details))
             if health and health.get('date') == day.isoformat():
+                extra = health.get('source_observations')
+                key = {'tennis': 'tennis_history', 'au': 'fixed_q'}.get(domain)
+                if key and isinstance(extra, dict):
+                    note = source_observation(domain, extra.get(key), day)
+                    if note:
+                        result['domains'][domain]['observation'] = note
                 for entry in health.get('runtime_checks') or []:
                     if not isinstance(entry, dict) or entry.get('domain') != domain:
                         continue
@@ -101,7 +146,8 @@ def build_report(root, *, now=None):
                             'code', 'slot', 'seconds', 'limit', 'locked', 'baseline_seconds', 'recent_seconds', 'issues',
                             'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races',
                             'podiums', 'pending', 'pending_races', 'pending_priced', 'irregular', 'finish_gaps',
-                            'stale', 'matched', 'void', 'unpaired', 'expected', 'missing_meetings')}))
+                            'stale', 'matched', 'void', 'unpaired', 'missing_place', 'settle_errors',
+                            'expected', 'missing_meetings')}))
             alerts = ((health or {}).get('field_alerts') or {}).get(domain, [])
             if domain in ('nba', 'tennis'):
                 safe = [{'field': str(a.get('field', ''))[:160], 'kind': a.get('kind'),
