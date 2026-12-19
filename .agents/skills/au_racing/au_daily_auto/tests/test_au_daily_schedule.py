@@ -2730,3 +2730,59 @@ def test_benter_retry_exception_does_not_skip_today(monkeypatch):
     log = SimpleNamespace(warn=lambda *a: None, step=lambda *a, **k: None)
     S.step_benter_stage2(log, date(2026, 12, 16))
     assert calls == [date(2026, 12, 15), date(2026, 12, 16)]
+
+def test_midday_waits_for_morning(monkeypatch, tmp_path):
+    monkeypatch.setattr(S, "LOG_DIR", tmp_path)
+    monkeypatch.delenv("WC_AU_LOCK_WAIT_SECONDS", raising=False)
+    lock = unittest.mock.Mock(side_effect=lambda **kw: contextlib.nullcontext(False))
+    monkeypatch.setattr(S, "single_run_lock", lock)
+    args = ["--mode", "morning", "--skip-review", "--skip-analysis", "--no-notify"]
+    assert S.main(args) == S.EXIT_TEMPORARY
+    lock.assert_called_with(wait_seconds=5400, poll_seconds=1)
+    assert S.main(["--mode", "morning"]) == S.EXIT_TEMPORARY
+    lock.assert_called_with(wait_seconds=2700, poll_seconds=30)
+    monkeypatch.setenv("WC_AU_LOCK_WAIT_SECONDS", "7")
+    assert S.main(args) == S.EXIT_TEMPORARY
+    lock.assert_called_with(wait_seconds=7, poll_seconds=1)
+    assert S.main(args + ["--skip-refresh"]) == S.EXIT_OK
+    assert lock.call_args.kwargs["wait_seconds"] == 0
+
+
+def test_reflector_partial_positions(monkeypatch, tmp_path):
+    (tmp_path / "Race_Results_Reflector.md").write_text(
+        "## Race 1\n1st: #1\n1st: #2\n3rd: #4\n"
+        "## Race 2\n2nd: #9\n5th: #1\n"
+        "## Race 3\n1st: #1\n3rd: #2\n4th: #4\n"
+        "## Race 4\n1st: #1\n2nd: #1\n3rd: #4\n"
+        "## Race 5\n1st: #1\n2nd: #2\n")
+    (tmp_path / "X Race 5 Racecard.md").write_text("1. One\n2. Two\n3. X status:Scratched\n")
+    monkeypatch.setattr(S, "run_cmd", lambda *a, **k: (0, ""))
+    built = S.build_results_file(None, tmp_path, "x")
+    assert built["races_with_results"] == [1, 5]
+    assert built["incomplete_races"] == [2, 3, 4]
+
+
+def test_partial_results_are_retried_before_archive(monkeypatch, tmp_path):
+    folder = tmp_path / "2026-12-18 Canterbury Race 1-2"
+    folder.mkdir()
+    monkeypatch.setattr(S, "mapping_key_for", lambda f: f.name)
+    monkeypatch.setattr(S, "race_numbers", lambda f: [1, 2])
+    monkeypatch.setattr(S, "date_has_results_elsewhere", lambda *a: True)
+    monkeypatch.setattr(S, "run_cmd", lambda *a, **k: (1, "mock reflector"))
+    for day, failed, built, expected in [
+        (18, 0, dict(ok=True, races_with_results=[1]), "partial_results"),
+        (19, 1, dict(ok=True, races_with_results=[1]), "partial_results"),
+        (19, 0, dict(ok=True, races_with_results=[1], incomplete_races=[2]), "partial_results"),
+        (18, 0, dict(ok=False, empty_cache=True), "pending_results"),
+        (19, 1, dict(ok=False, empty_cache=True), "pending_results"),
+        (19, 0, dict(ok=False), "pending_results"),
+        (19, 0, dict(ok=False, empty_cache=True), "meeting_abandoned"),
+        (19, 0, dict(ok=True, races_with_results=[1]), "partial_meeting_abandoned"),
+    ]:
+        log = unittest.mock.Mock()
+        refresh = unittest.mock.Mock(return_value=dict(refreshed=2-failed, failed=failed))
+        monkeypatch.setattr(S, "refresh_result_pages", refresh)
+        monkeypatch.setattr(S, "build_results_file", lambda *a: built)
+        S.review_one_meeting(log, folder, today=date(2026, 12, day), no_archive=True)
+        refresh.assert_called_once()
+        assert log.meeting.call_args_list[0].args[1] == expected

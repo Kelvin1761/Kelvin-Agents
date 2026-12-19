@@ -194,6 +194,10 @@ def _enrich_profile_history(horses, *, as_of_date=None):
     Same-day and future entries are excluded before any summary is built.  This
     matters when an archive is rescored after results have appeared on HKJC.
     """
+    from hkjc_racing_engine.rating_manage import _date as rating_date, valid_profile_id
+    for h_obj in horses.values():
+        if isinstance(h_obj, dict) and isinstance(h_obj.get("_data"), dict):
+            h_obj["_data"].pop("rating_history", None)
     scrape_horse_profile = _get_profile_scraper()
     if scrape_horse_profile is None:
         return
@@ -217,6 +221,28 @@ def _enrich_profile_history(horses, *, as_of_date=None):
             ents = prof.get("entries") or []
         except Exception:
             continue
+        # This snapshot is display-only; identity and chronology must be unambiguous.
+        card = str(card_id or "").strip().upper()
+        track = str(tw_id or "").strip().upper()
+        profile_id = str(prof.get("horse_id") or "").strip().upper()
+        if (as_of_date is not None and valid_profile_id(card)
+                and card == track == profile_id):
+            rating_rows = []
+            for entry in ents:
+                if not isinstance(entry, dict):
+                    continue
+                day = rating_date(entry.get("race_date_full") or entry.get("date"))
+                if day is not None and day < as_of_date and past_runs.is_actual_start(entry):
+                    rating_rows.append((day, entry))
+            days = [day for day, _ in rating_rows]
+            if len(days) == len(set(days)):
+                rating_rows.sort(key=lambda item: item[0], reverse=True)
+                h_obj.setdefault("_data", {})["rating_history"] = {
+                    "horse_id": card,
+                    "entries": [{"date": day.isoformat(), "rating": entry.get("rating"),
+                                 "lbw": entry.get("margin_raw")}
+                                for day, entry in rating_rows[:8]],
+                }
         if as_of_date is not None:
             ents = [
                 entry

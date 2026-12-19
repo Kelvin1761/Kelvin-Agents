@@ -182,8 +182,11 @@ def test_normal_record_snapshot_wiring_and_c_metrics_parity(tmp_path, monkeypatc
     assert model['prop_training']['status'] == 'opportunity_captured'
     before = ledger.evaluate(root=root)
     stripped = [{k: v for k, v in r.items() if k != 'prop_training'} for r in rows]
-    monkeypatch.setattr(ledger, 'read_rows', lambda *a: stripped)
-    after = ledger.evaluate(root=root)
+    # Exercise the real streaming reader against a second independent ledger.
+    control = tmp_path / "without_training"
+    assert ledger.append_rows(control, DAY, stripped) == len(rows)
+    assert all('prop_training' not in row for row in ledger.read_rows(control, DAY))
+    after = ledger.evaluate(root=control)
     assert before['overall'] == after['overall']
     assert before['by_probability_model'] == after['by_probability_model']
     assert before['prop_training_evidence']['feature_rows'] == 1

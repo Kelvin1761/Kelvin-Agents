@@ -119,6 +119,12 @@ def _price_combinations(result, meeting, race_no, start, clock, reserve=None):
         quoter = sb.Quoter(card, clock=clock, start=start, request=requests, max_requests=remaining)
         for label, combo in selected:
             before = quoter.count
+            # Stop before the durable reservation, even when more combinations
+            # are available. A crash must never leave a fourth attempt on disk.
+            if before >= remaining:
+                combo['price_reason'] = 'request_limit'
+                combo['ev_reason'] = 'price_unavailable'
+                continue
             # Reserve the attempt on disk before the POST, so a killed worker cannot under-count.
             result['quote_attempts'] = int(result.get('quote_attempts') or 0) + 1
             if reserve is not None:
@@ -129,11 +135,16 @@ def _price_combinations(result, meeting, race_no, start, clock, reserve=None):
             if quote and not datetime.fromisoformat(quote['price_captured_at']) < start:
                 quote, reason = None, 'after_jump'  # a price is only valid if quoted before the jump
             if not quote:
+                if quoter.count > before:
+                    # Subsequent passes can report request_limit or after_jump.
+                    # Preserve the reason returned by the actual request.
+                    combo['last_quote_failure'] = reason
                 combo['price_reason'] = reason
                 combo['ev_reason'] = 'price_unavailable'
                 continue
             combo.update(quote)
             combo.pop('price_reason', None)
+            combo.pop('last_quote_failure', None)
             combo.pop('ev_reason', None)
             combo['ev'] = None
             try:

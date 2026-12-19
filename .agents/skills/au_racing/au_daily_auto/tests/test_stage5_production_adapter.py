@@ -383,3 +383,21 @@ def test_sealed_rejects_excessive_legacy_folder_count(tmp_path, monkeypatch):
     (folder / 'Race_Start_Times.json').write_text(json.dumps(
         {'venue': 'Test', 'races': {'1': '2026-10-04T12:00:00+11:00'}}))
     assert json.loads(schedule._sealed_race_start_times(folder, datetime.now(timezone.utc)))['status'] == 'unavailable'
+
+
+def test_whole_meeting_seal_rejects_race_crossing_start(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    folder = _prediction_meeting(tmp_path)
+    monkeypatch.setattr(schedule, '_sealed_race_start_times', lambda folder, captured, raw: json.dumps({
+        'races': {'1': (captured + timedelta(hours=1)).isoformat()},
+    }).encode())
+    monkeypatch.setattr(schedule, '_race_start_status', lambda *a, **kw: 'future')
+    def snapshot(*args, **kwargs):
+        kwargs['validate_seal'](kwargs['at'] + timedelta(hours=1, seconds=1))
+        raise AssertionError('crossed start was accepted')
+    monkeypatch.setattr(schedule, 'create_immutable_snapshot', snapshot)
+    record = mock.Mock()
+    monkeypatch.setattr(schedule, 'record_prediction_decision_if_configured', record)
+    assert not schedule.step_prediction_evidence(_runlog(tmp_path), [folder])
+    record.assert_not_called()

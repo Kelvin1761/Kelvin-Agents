@@ -261,6 +261,162 @@ def write_incident_history(table: dict) -> Path:
     return p
 
 
+def _trainer_pairs(root, horses):
+    """Extend trainer counts only. Don't mix partial result rows into horse histories."""
+    from hkjc_racing_engine.rating_manage import _date, _number, valid_profile_id, recent_rating_rows
+    from hkjc_racing_engine.rail_draw_context import _venue
+    from hkjc_racing_engine.starts import is_valid_start
+
+    def object_file(path):
+        try:
+            content = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(content, dict):
+                return content
+        except (OSError, ValueError):
+            pass
+        print(f"評分管理略過未能核對嘅檔案 {path.name}", file=sys.stderr)
+        return {}
+
+    cutoff = max((r["date"] for rows in horses.values() for r in rows), default=None)
+    if not cutoff:
+        return []
+    # The table is newest-first. A missing/ambiguous start must break the chain.
+    latest = {hid: (rows[0]["date"], _number(rows[0]["rating"]))
+              for hid, rows in horses.items() if rows and len({r["date"] for r in rows}) == len(rows)}
+    pairs = []
+    by_day = defaultdict(list)
+    for folder in Path(root).glob("????-??-??_*"):
+        day, venue = folder.name.split("_", 1)
+        if day > cutoff and _date(day) and venue in ("ShaTin", "HappyValley"):
+            by_day[day].append(folder)
+    for day, folders in sorted(by_day.items()):
+        candidates = defaultdict(list)
+        for folder in folders:
+            result_path = folder / f"{folder.name}_全日賽果.json"
+            if not result_path.is_file():
+                continue
+            venue = folder.name[11:]
+            results = object_file(result_path)
+            for number, race in results.items():
+                if (not number.isdigit() or not isinstance(race, dict) or race.get("racedate") != day
+                        or str(race.get("race_no")) != number or _venue(race.get("venue")) != _venue(venue)):
+                    continue
+                path = folder / f"Race_{number}_Logic.json"
+                if not path.is_file():
+                    continue
+                card = object_file(path)
+                meta = card.get("race_analysis") or {}
+                if (not isinstance(meta, dict) or meta.get("race_date") != day or str(meta.get("race_number")) != number
+                        or _venue(meta.get("venue")) != _venue(venue)):
+                    continue
+                runners, entries = race.get("results"), card.get("horses")
+                if not isinstance(runners, list) or not isinstance(entries, dict):
+                    continue
+                for runner in runners:
+                    if not isinstance(runner, dict) or not is_valid_start(runner.get("pos")):
+                        continue
+                    horse = entries.get(str(runner.get("horse_no")))
+                    if not isinstance(horse, dict):
+                        continue
+                    hid = horse.get("hkjc_horse_id") or ""
+                    if not isinstance(hid, str) or not valid_profile_id(hid):
+                        continue
+                    trainer = horse.get("trainer")
+                    name = f"{horse.get('horse_name')}({hid.split('_')[-1]})"
+                    if (name != runner.get("horse_name") or not isinstance(trainer, str)
+                            or not trainer or runner.get("trainer") != trainer
+                            or not isinstance(horse.get("trackwork"), dict)
+                            or (horse.get("trackwork") or {}).get("horseid") != hid):
+                        candidates[hid].append(None)
+                        continue
+                    data = horse.get("_data") or {}
+                    if not isinstance(data, dict):
+                        candidates[hid].append(None)
+                        continue
+                    runs = data.get("profile_runs", [])
+                    if not isinstance(runs, list) or (runs and not isinstance(runs[0], dict)):
+                        candidates[hid].append(None)
+                        continue
+                    previous = runs[0] if runs else {}
+                    previous_day = _date(previous.get("race_date_full") or previous.get("date"))
+                    prior = (previous_day.isoformat(), _number(previous.get("rating"))) if (
+                        previous_day and is_valid_start(previous.get("placing_raw") or previous.get("placing"))) else None
+                    if "profile_runs" not in data and str(data.get("recent_6_detail") or "").startswith("第1仗("):
+                        legacy = recent_rating_rows(data)
+                        if legacy and (prior_day := _date(legacy[0]["date"])):
+                            prior = (prior_day.isoformat(), _number(legacy[0]["rating"]))
+                    row = {"date": day, "horse_id": hid, "race": number, "rating": _number(data.get("current_rating")),
+                           "trainer": trainer, "pos": runner.get("pos")}
+                    candidates[hid].append((row, prior))
+        for hid, matches in candidates.items():
+            expected = latest.pop(hid, None)
+            if len(matches) != 1 or not matches[0]:
+                continue
+            row, prior = matches[0]
+            if row["rating"] is None or row["rating"] <= 0:
+                continue
+            latest[hid] = (day, row["rating"])
+            if prior and prior == expected and prior[0] < day and prior[1] and prior[1] > 0:
+                # Two rows contribute only the newer start. The shared rate
+                # calculation applies the strict as-of date and sample minimum.
+                pairs.append([row, {"date": prior[0], "rating": prior[1]}])
+    return pairs
+
+
+def rating_history_table(parsed: Path | None = None, *, results_root=None) -> dict:
+    """Display-only complete horse profiles; reject ambiguous identities/dates."""
+    from datetime import datetime
+    sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+    from hkjc_racing_engine.starts import is_valid_start
+    from hkjc_racing_engine.rating_manage import valid_profile_id
+    source = parsed or PARSED.with_name("horses.jsonl.gz")
+    horses, duplicate_ids = {}, set()
+    with gzip.open(source, "rt", encoding="utf-8") as stream:
+        for line in stream:
+            profile = json.loads(line)
+            hid = str(profile.get("horse_id") or "").strip().upper()
+            if not valid_profile_id(hid):
+                continue
+            if hid in horses or hid in duplicate_ids:
+                horses.pop(hid, None)
+                duplicate_ids.add(hid)
+                continue
+            rows = []
+            for row in profile.get("runs") or []:
+                pos = str(row.get("pos") or "").strip().upper()
+                if not is_valid_start(pos):
+                    continue
+                try:
+                    day = datetime.strptime(str(row.get("date")), "%d/%m/%Y").date().isoformat()
+                except (ValueError, TypeError):
+                    continue
+                rows.append({"date": day, "rating": row.get("rating"), "trainer": row.get("trainer"),
+                             "pos": row.get("pos"), "lbw": row.get("lbw")})
+            horses[hid] = sorted(rows, key=lambda row: row["date"], reverse=True)
+    if parsed is None and results_root is None:
+        results_root = out_path().parents[1]
+    pairs = _trainer_pairs(results_root, horses) if results_root is not None else []
+    return {"version": 1, "horses": horses, "trainer_pairs": pairs}
+
+
+def write_rating_history(table: dict) -> Path:
+    p = out_path().with_name("rating_history.json")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=p.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(table, stream, ensure_ascii=False)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return p
+
+
 def win_ratings_table() -> dict:
     """贏馬評分表（EXP-20261115-15 降班＋評分跌返贏馬分）：HKJC 馬匹頁每次贏馬嘅 [日期, 評分]。
     live 近 6 仗以外嘅贏馬靠呢個表；近 6 仗由 Logic rating_trend 補。"""
@@ -449,6 +605,10 @@ def update() -> int:
     write_debut(debut_events())
     mh = market_history_table()
     write_market_history(mh)
+    try:
+        write_rating_history(rating_history_table())
+    except Exception as exc:
+        print(f"評分歷史表更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
     write_win_ratings(win_ratings_table())
     write_run_style(run_style_table())
     write_battlefield(battlefield_table())
@@ -475,6 +635,10 @@ def main() -> int:
         print(f"末段 200 米資料 → {write_last200()}")
     except Exception as exc:
         print(f"末段 200 米資料更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
+    try:
+        print(f"評分歷史表 → {write_rating_history(rating_history_table())}")
+    except Exception as exc:
+        print(f"評分歷史表更新失敗：{type(exc).__name__}: {exc}", file=sys.stderr)
     mh = market_history_table()
     print(f"上仗賠率表 {len(mh['horses'])} 匹、到 {mh['last_date']} → {write_market_history(mh)}")
     rs = run_style_table()

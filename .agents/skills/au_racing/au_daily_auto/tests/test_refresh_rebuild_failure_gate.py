@@ -239,6 +239,7 @@ def test_unchanged_meeting_still_records_going_audit(tmp_path):
         assert S.refresh_one_meeting(log, folder, {}) is False
     commands.assert_not_called()
     audit = json.loads((folder / 'Race_1_Logic.json').read_text())['race_analysis']['going_refresh']
+    assert log.data['display_odds'] == {str(folder): [1]}
     assert audit['applied'] == 'Soft 5' and audit['changed'] is False and audit['rescored'] is False
     # 存檔場地同核實值唔一樣嘅場次唔准靜靜蓋，要留俾重評分路徑。
     assert 'going_refresh' not in json.loads((folder / 'Race_2_Logic.json').read_text())['race_analysis']

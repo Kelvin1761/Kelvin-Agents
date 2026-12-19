@@ -56,7 +56,7 @@ def snapshot_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(S, 'check_data_contract', lambda _l, fs: ['dead'] if any('Dead' in f.name for f in fs) else [])
     monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok':True})
     monkeypatch.setattr(S, 'verify_live', lambda *a, **k: {'ok':True})
-    monkeypatch.setattr(S, '_shadow_live_matches_deployment', lambda: True)
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', lambda receipt: True)
     return log, work
 
 
@@ -367,7 +367,10 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
         target.write_text(json.dumps(old))
         return target
 
-    monkeypatch.setattr(S, 'DASHBOARD_DIR', dist.parent)
+    receipt = S.dashboard_digest(dist / 'dashboard-data.json')
+    import shutil
+    shutil.rmtree(dist)
+    monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok': True, 'shadow_payload_sha256': receipt})
     monkeypatch.setattr(S, '_shadow_live_matches_deployment', SHADOW_LIVE_MATCHES)
     monkeypatch.setattr(S, 'verify_live', VERIFY_LIVE)
     original_download = S.download_live_snapshot
@@ -379,7 +382,7 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
     assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
     advance.assert_not_called()
     assert log.data['cloudflare_deployment']['verified']['ok'] is True
-    assert any('live payload does not match deployment' in w['message'] for w in log.data['warnings'])
+    assert any('missing generated_at' in w['message'] for w in log.data['warnings'])
 
 
 def test_timetable_only_update_does_not_seal_meeting(tmp_path, monkeypatch):
@@ -475,3 +478,168 @@ def test_race_start_during_snapshot_copy_rejects_evidence(tmp_path, monkeypatch)
     record.assert_not_called()
     assert not list((folder / '_prediction_snapshots').glob('*/manifest.json'))
     assert any('封印完成時' in str(item) for item in log.data.get('warnings', []))
+
+
+@pytest.mark.parametrize("live, matches", [
+    ({"meta": {"generated_at": "now"}, "data": [1, 2]}, True),
+    ({"meta": {"generated_at": "now"}, "data": [1, 3]}, False),
+])
+def test_shadow_compares_full_live_payload_after_dist_removed(tmp_path, monkeypatch, live, matches):
+    import shutil
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    deployed = dist / "dashboard-data.json"
+    deployed.write_text('{"data":[1,2],"meta":{"generated_at":"now"}}')
+    receipt = S.dashboard_digest(deployed)
+    shutil.rmtree(dist)
+    (tmp_path / "verify-live.json").write_text(json.dumps(live, indent=2))
+    monkeypatch.setattr(S, "WORK_DIR", tmp_path)
+    assert S._shadow_live_matches_deployment(receipt) is matches
+    assert not S._shadow_live_matches_deployment(None)
+
+
+def test_shadow_rejects_missing_generated_at(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "WORK_DIR", tmp_path)
+    (tmp_path / "verify-live.json").write_text('{"meta": {}}')
+    with pytest.raises(ValueError):
+        S._shadow_live_matches_deployment("a" * 64)
+
+
+@pytest.mark.parametrize("output, expected", [
+    ("WC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64, "a" * 64),
+    ("", None),
+    ("WC_DASHBOARD_JSON_SHA256_V1: broken", None),
+    ("WC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64 + "\nWC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64, None),
+])
+def test_deploy_receipt_must_be_unique_and_valid(tmp_path, monkeypatch, output, expected):
+    monkeypatch.setattr(S, "run_cmd", lambda *a, **k: (0, output))
+    result = S.deploy_dashboard(None, tmp_path / "snapshot.json")
+    assert result["ok"] and result["shadow_payload_sha256"] == expected
+
+
+def test_failed_attempt_receipt_is_not_reused(tmp_path, monkeypatch):
+    outputs = iter([(1, "WC_DASHBOARD_JSON_SHA256_V1: " + "a" * 64), (0, "success")])
+    monkeypatch.setattr(S, "run_cmd", lambda *a, **k: next(outputs))
+    monkeypatch.setattr(S.time, "sleep", lambda *_: None)
+    result = S.deploy_dashboard(Mock(), tmp_path / "snapshot.json")
+    assert result["ok"] and result["shadow_payload_sha256"] is None
+
+
+def test_verified_matching_receipt_advances_shadow(snapshot_fixture, tmp_path, monkeypatch):
+    log, work = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    payload = {'meta': {'generated_at': '2026-10-24T12:00:00+00:00'}, 'value': 42}
+    live = work / 'verify-live.json'
+    live.write_text(json.dumps(payload))
+    receipt = S.dashboard_digest(live)
+    monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok': True, 'shadow_payload_sha256': receipt})
+    monkeypatch.setattr(S, '_shadow_live_matches_deployment', SHADOW_LIVE_MATCHES)
+    advance = Mock()
+    monkeypatch.setattr(S, '_shadow_publish', advance)
+    assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
+    advance.assert_called_once()
+
+
+@pytest.mark.parametrize('case', ['ok', 'packed', 'started', 'unknown', 'abandoned', 'mismatch',
+                                  'wrong_field', 'priced', 'merged', 'pending', 'local_started'])
+def test_price_gap_only_on_unchanged_future_card(snapshot_fixture, tmp_path, case):
+    log, work = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    log.data['display_odds'] = {str(folder): [1]}
+    key = '2026-10-24|Alpha'
+    runner = {'horse_name': 'Alpha', 'horse_number': 1}
+    horses = [dict(runner, rank=1)]
+    if case == 'priced':
+        horses[0].update(market_win_odds=9, market_place_odds=3)
+    row = dict(race_number=1, horses=horses, start_time=4102444800,
+               top_picks=[runner], abandoned=case == 'abandoned')
+    if case in ('started', 'unknown'):
+        row['start_time'] = 1 if case == 'started' else None
+    if case == 'packed':
+        horses[0]['raw_text'] = 'unchanged raw text'
+        horses[0]['data_readout'] = ['original']
+    payload = {'races': {key: {'meeting': dict(region='au', date='2026-10-24', venue='Alpha'),
+                               'races_by_analyst': {'Kelvin': [row]}}},
+               'consensus': {key+'|1': {'consensus': {'consensus_horses': [runner]},
+                                        'betting_suggestions': [runner]}}}
+    if case == 'packed':
+        from Horse_Racing_Dashboard import generate_static as builder
+        payload = builder.pack_for_transport(payload)
+        assert 'horse_fields_gzip' in payload['races'][key]
+    base = work / 'base.json'
+    base.write_text(json.dumps(payload))
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({
+        'races': {'1': 1 if case == 'local_started' else 4102444800}}))
+    (folder / 'Race_1_Logic.json').write_text(json.dumps({'horses': {
+        '1': {'horse_name': 'Beta' if case == 'mismatch' else 'Alpha'}}}))
+    prices = {'1': [4, 2]}
+    if case == 'wrong_field':
+        prices.update({'8': [9, 3], '9': [11, 4]})
+    if case == 'pending':
+        (folder / S.ANALYSIS_PENDING).touch()
+    (folder / S.ODDS_HISTORY).write_text(json.dumps({
+        '1': {'2025-01-01T08:00:00|morning-refresh': prices}}))
+    initial = [folder] if case == 'merged' else []
+    dest, gated = S._fill_published_odds(log, base, initial)
+    assert json.loads(base.read_text()) == payload
+    if case == 'packed':
+        assert json.loads(dest.read_text())['races'][key]['horse_fields_gzip'] == payload['races'][key]['horse_fields_gzip']
+        restored = builder.load_snapshot(dest)['races'][key]['races_by_analyst']['Kelvin'][0]['horses'][0]
+        assert restored['raw_text'] == 'unchanged raw text' and restored['data_readout'] == ['original']
+    if case not in ('ok', 'packed'):
+        assert (dest, gated) == (base, initial)
+        return
+    assert gated == [folder]
+    output = json.loads(dest.read_text())
+    race = output['races'][key]['races_by_analyst']['Kelvin'][0]
+    assert race['top_picks'] == [runner] and race['horses'][0]['rank'] == 1
+    assert race['horses'][0]['market_odds_captured_at'].startswith('2025-01-01')
+    group = output['consensus'][key+'|1']
+    for item in (race['horses'][0], group['consensus']['consensus_horses'][0],
+                 group['betting_suggestions'][0]):
+        assert (item['market_win_odds'], item['market_place_odds']) == (4, 2)
+    assert S.snapshot_signature(output) != S.snapshot_signature(payload)
+
+
+def test_dashboard_holds_publication_lock_from_live_read_through_verify(snapshot_fixture, tmp_path, monkeypatch):
+    import os
+    log, _ = snapshot_fixture
+    seen = []
+    for name in ('download_live_snapshot', 'run_cmd', 'deploy_dashboard', 'verify_live'):
+        original = getattr(S, name)
+        def wrapped(*args, _name=name, _original=original, **kwargs):
+            seen.append((_name, os.environ.get('_WC_DASHBOARD_PUBLICATION_LOCK_HELD')))
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(S, name, wrapped)
+    assert S.step_dashboard(log, folders(tmp_path, 'Alpha'), [],
+                            isolate_failures=True, recover_unpublished=False)
+    assert {name for name, _ in seen} == {'download_live_snapshot', 'run_cmd', 'deploy_dashboard', 'verify_live'}
+    assert all(held == '1' for _, held in seen)
+    assert '_WC_DASHBOARD_PUBLICATION_LOCK_HELD' not in os.environ
+
+
+def test_price_fill_keeps_undated_win_and_handles_missing_place(snapshot_fixture, tmp_path, monkeypatch):
+    from Horse_Racing_Dashboard.backend.services import au_market_odds
+    log, work = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    log.data['display_odds'] = {str(folder): [1]}
+    key = '2026-10-24|Alpha'
+    horses = [dict(horse_number=n, horse_name=f'Alpha{n}', market_win_odds=9) for n in range(1, 6)]
+    row = dict(race_number=1, horses=horses, start_time=4102444800)
+    base = work / 'incomplete.json'
+    base.write_text(json.dumps({'races': {key: {'meeting': dict(region='au', date='2026-10-24', venue='Alpha'),
+                                   'races_by_analyst': {'Kelvin': [row]}}}}))
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': 4102444800}}))
+    (folder / 'Race_1_Logic.json').write_text(json.dumps({'horses': {str(h['horse_number']): h for h in horses}}))
+    def partial(meeting, races):
+        for i, horse in enumerate(races['Kelvin'][0].horses):
+            horse.market_win_odds = 4 if i != 2 else 9
+            horse.market_odds_captured_at = '2025-01-01T12:00:00+11:00'
+            if i:
+                horse.market_place_odds = 2
+    monkeypatch.setattr(au_market_odds, 'enrich_au_market_odds', partial)
+    dest, gated = S._fill_published_odds(log, base, [])
+    assert gated == [folder]
+    final = json.loads(dest.read_text())['races'][key]['races_by_analyst']['Kelvin'][0]['horses']
+    assert [h['market_win_odds'] for h in final] == [9] * 5
+    assert [h.get('market_place_odds') for h in final] == [None, None, 2, None, None]

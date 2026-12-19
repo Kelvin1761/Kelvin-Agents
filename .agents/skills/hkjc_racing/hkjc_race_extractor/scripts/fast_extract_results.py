@@ -3,6 +3,17 @@ import os
 import json
 import re
 import time
+import hashlib
+import math
+import gzip
+import zlib
+import tempfile
+from itertools import combinations
+from datetime import date as _date
+from pathlib import Path
+
+from hkjc_exotic_dividends import parse_html
+
 from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 
@@ -19,9 +30,103 @@ def race_conditions(page_text):
             re.sub(r'\s+', ' ', course.group(1)).strip() if course else None)
 
 
-def extract_race_data(racedate, race_no, venue):
+def _page_identity(soup, racedate, race_no, venue):
+    """Use the heading, not dates/venues in the menu or echoed URL parameters."""
+    meeting = soup.select_one('.raceMeeting_select')
+    card = soup.select_one('.race_tab')
+    if not meeting or not card:
+        return None
+    header = re.search(r"賽事日期\s*[:：]\s*(\d{2}/\d{2}/\d{4})\s*(沙田|跑馬地)",
+                       meeting.get_text(' ', strip=True))
+    number = re.search(r"第\s*(\d+)\s*場", card.get_text(' ', strip=True))
+    if not header or not number or int(number[1]) != int(race_no):
+        return None
+    expected = {'shatin': '沙田', 'st': '沙田', 'happyvalley': '跑馬地', 'hv': '跑馬地'}
+    alias = expected.get(str(venue).casefold().replace(' ', ''), venue)
+    if alias not in ('Unknown', header[2]) or header[1] != _date.fromisoformat(racedate).strftime('%d/%m/%Y'):
+        return None
+    return header[2]
+
+
+def _verified_dividends(html, results):
+    """Read only the official dividend table. Performance-table odds are not payouts."""
+    daily = Path(__file__).resolve().parents[2] / "hkjc_daily_auto"
+    if str(daily) not in sys.path:
+        sys.path.insert(0, str(daily))
+    from hkjc_result_position import result_position
+    try:
+        pools = parse_html(html)
+        winners = [int(row['horse_no']) for row in results if result_position(row['pos']) == 1]
+        rows = pools.get('WIN', [])
+        paid = [int(row['combination']) for row in rows]
+        if (not winners or min(winners) < 1 or len(set(winners)) != len(winners)
+                or sorted(paid) != sorted(winners) or any(
+                    not math.isfinite(row['dividend_hkd_per_10']) or row['dividend_hkd_per_10'] <= 0
+                    for row in rows)):
+            return {}
+        proven = {"WIN": rows}
+        # Independently check every other single-race pool. Unknown or dead
+        # heat placings must not imply a missing dividend was a loss.
+        podium = {}
+        for row in results:
+            pos = result_position(row.get("pos"))
+            if pos in (1, 2, 3):
+                if pos in podium:
+                    return proven
+                try:
+                    number = int(row["horse_no"])
+                except (ValueError, KeyError, TypeError, OverflowError):
+                    return proven
+                if number < 1:
+                    return proven
+                podium[pos] = number
+        if set(podium) == {1, 2, 3} and len(set(podium.values())) == 3:
+            trio = tuple(podium[i] for i in (1, 2, 3))
+            expected = {"QIN": [tuple(sorted(trio[:2]))],
+                        "QPL": list(combinations(sorted(trio), 2)), "TCE": [trio]}
+            for pool, combos in expected.items():
+                entries = pools.get(pool) or []
+                try:
+                    observed = [tuple(map(int, e["combination"].split(","))) for e in entries]
+                    if pool != "TCE":
+                        observed = [tuple(sorted(pair)) for pair in observed]
+                    if sorted(observed) == sorted(combos) and all(
+                            math.isfinite(e["dividend_hkd_per_10"]) and e["dividend_hkd_per_10"] > 0
+                            for e in entries):
+                        proven[pool] = entries
+                except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
+                    continue
+        return proven
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {}
+
+
+def _retain_result_page(folder, raw, digest):
+    """Keep the verified official bytes local so a paper settlement can recheck them."""
+    if len(raw) > 6 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("result page size or digest")
+    directory = Path(folder) / "_official_results"
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{digest}.html.gz"
+    if target.exists():
+        with gzip.open(target, "rb") as prior:
+            if prior.read(len(raw) + 1) != raw:
+                raise ValueError("stored result page mismatch")
+        return
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
+        tmp = Path(temp.name)
+        try:
+            temp.write(gzip.compress(raw, compresslevel=5, mtime=0))
+            temp.flush()
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def extract_race_data(racedate, race_no, venue, *, evidence_dir=None):
     # Construct URL for individual race
     # Format: https://racing.hkjc.com/racing/information/Chinese/Racing/LocalResults.aspx?RaceDate=2024/09/01&RaceNo=1
+    racedate = racedate.replace('/', '-')
     formatted_date = racedate.replace('-', '/')
     url = f"https://racing.hkjc.com/racing/information/Chinese/Racing/LocalResults.aspx?RaceDate={formatted_date}&RaceNo={race_no}"
 
@@ -30,11 +135,11 @@ def extract_race_data(racedate, race_no, venue):
         if resp.status_code != 200: return None
         soup = BeautifulSoup(resp.text, 'html.parser')
 
-        # 1. Extract Venue if not provided
+        observed = _page_identity(soup, racedate, race_no, venue)
+        if not observed:
+            return None
         if venue == "Unknown":
-            venue_match = soup.find(string=re.compile('沙田|跑馬地'))
-            if venue_match:
-                venue = "沙田" if "沙田" in venue_match else "跑馬地"
+            venue = observed
 
         # 1. Basic Race Info (Check if race exists)
         perf_table = soup.find('table', class_='f_tac')
@@ -45,7 +150,18 @@ def extract_race_data(racedate, race_no, venue):
         rows = perf_table.find_all('tr')[1:] # Skip header
         for row in rows:
             cells = row.find_all('td')
-            if len(cells) < 10: continue
+            if len(cells) < 12:
+                # Preserve a short withdrawal row for the identity check, but
+                # never make a missing placing look like a valid finisher.
+                pos = cells[0].get_text(strip=True) if cells else ""
+                if (len(cells) >= 3 and cells[1].get_text(strip=True).isdigit()
+                        and (pos.upper().startswith("W") or pos in {"退出", "VOID"})):
+                    results.append({"pos": pos, "horse_no": cells[1].get_text(strip=True),
+                                    "horse_name": cells[2].get_text(strip=True),
+                                    "jockey": "", "trainer": "", "actual_wt": "", "horse_wt": "",
+                                    "draw": "", "lbw": "", "running_positions": "",
+                                    "finish_time": "", "win_odds": ""})
+                continue
 
             # Running Positions (走位) - Use separator to preserve logic
             run_pos = cells[9].get_text(separator=" ", strip=True)
@@ -132,7 +248,20 @@ def extract_race_data(racedate, race_no, venue):
 
         going, course = race_conditions(soup.get_text(separator=' ', strip=True))
 
+        dividends = _verified_dividends(resp.text, results)
+        raw = resp.text.encode("utf-8")
+        digest = hashlib.sha256(raw).hexdigest()
+        if dividends and evidence_dir is not None:
+            try:
+                _retain_result_page(evidence_dir, raw, digest)
+            except (OSError, EOFError, ValueError, zlib.error) as exc:
+                # Collection and official results remain available. Paper settlement
+                # independently requires a matching re-readable original before paying.
+                print(f"⚠️ R{race_no} 未能保存派彩原頁，精選暫緩結算 ({type(exc).__name__})", file=sys.stderr)
         return {
+            'dividends': dividends,
+            'dividends_verified': bool(dividends),
+            'result_page_sha256': digest,
             'going': going,
             'course': course,
             'racedate': racedate,
@@ -179,7 +308,8 @@ if __name__ == '__main__':
     out = sys.argv[2]
     ven = sys.argv[3] if len(sys.argv) > 3 else "Unknown"
 
-    all_races = extract_meeting(date, ven)
+    from functools import partial
+    all_races = extract_meeting(date, ven, fetch=partial(extract_race_data, evidence_dir=Path(out).parent))
 
     if all_races:
         if os.path.dirname(out): os.makedirs(os.path.dirname(out), exist_ok=True)

@@ -126,14 +126,33 @@ def build_preview(now, *, data_root=None, log_root=None, prior=None):
     core = b.model_probability._core()
     try:
         with (logs / day / 'catalogue.jsonl').open(encoding='utf-8') as fh:
-            catalogues = [json.loads(line) for line in fh if line.strip()]
+            catalogues = [row for line in fh if line.strip()
+                          if isinstance(row := json.loads(line), dict)]
     except (OSError, ValueError):
         return {'day': day, 'generated_at': now.isoformat(), 'label': 'Betfair 資料未到',
                 'status': 'betfair_unavailable', 'unavailable_arms': ['bf_t10', 'bf_place_t10'], 'races': []}
+    # One consistent recorder prefix for this preview only. Keep only live
+    # markets in memory, never reuse records between ticks or in forward seals.
+    live_markets = set()
+    for market in catalogues:
+        try:
+            if b._time(market['start']) > now:
+                live_markets.add(market['market'])
+        except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
+            continue
+    snapshots = []
     try:
-        with (logs / day / 'snapshots.jsonl').open('rb'):
-            betfair_unavailable = False
-    except OSError:
+        with (logs / day / 'snapshots.jsonl').open('rb') as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if row.get('market') in live_markets:
+                    snapshots.append(row)
+        betfair_unavailable = False
+    except (OSError, ValueError, AttributeError, TypeError):
+        # A partial JSON line must not fall back to an older quote.
+        snapshots = []
         betfair_unavailable = True
     output = []
     for meeting in sorted(root.glob(f'{day}*')):
@@ -186,7 +205,8 @@ def build_preview(now, *, data_root=None, log_root=None, prior=None):
                 computed = b.compute_stage2(arm, context, {'rows': arm_rows, 'number': race,
                                             'venue': venue, 'created': arm_created,
                                             'sb_evidence': sb_evidence, 'race_start': start,
-                                            'now': now}, effective_cutoff)
+                                            'now': now}, effective_cutoff,
+                                            preview_books=(catalogues, snapshots))
                 quote = computed['source']
                 pi = computed.get('pi')
                 k = computed.get('k') or (places_paid(len(arm_rows)) if arm in ('bf_place_t10', 'sb_place_early') else None)

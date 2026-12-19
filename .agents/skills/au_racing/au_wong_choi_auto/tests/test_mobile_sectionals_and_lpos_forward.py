@@ -397,6 +397,15 @@ def test_prerace_cache_cap_no_overwrite_and_strict_cutoff(tmp_path, monkeypatch)
 def test_prerace_failure_and_disabled_preserve_forward_status(tmp_path, monkeypatch):
     import time
     monkeypatch.setattr(time, "time", lambda: 1_800_000_000)
+
+    # The coverage writer calls datetime.now directly for updated_at.
+    # Freeze it too so both snapshots are byte-identical across a second boundary.
+    class CoverageClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return EARLY().replace(tzinfo=tz)
+
+    monkeypatch.setattr(ams, "datetime", CoverageClock)
     payload = {"dates": []}
     args = dict(days_back=1, max_pages=10, today=date(2026, 11, 20), sleep=lambda _: None, now=EARLY)
     logs = []

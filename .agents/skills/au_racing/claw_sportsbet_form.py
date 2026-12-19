@@ -484,10 +484,14 @@ def cached_page_race_number(cache_file):
         return None
 
 
-def parse_race(html):
-    """由賽事頁 HTML 抽出 meta + 逐匹馬 + 逐場往績。"""
+def _race_text(html):
     txt = to_text(html)
-    flat = re.sub(r"\s+", " ", txt)
+    return txt, re.sub(r"\s+", " ", txt)
+
+
+def parse_race(html, *, result_header_only=False):
+    """由賽事頁 HTML 抽出 meta + 逐匹馬 + 逐場往績。"""
+    txt, flat = _race_text(html)
     meta = {}
     # The temperature is the next sibling on SportsbetForm.  Flattening the
     # page used to turn ``Track: Good`` + ``25°C`` into the impossible going
@@ -557,6 +561,11 @@ def parse_race(html):
     if m:
         meta.setdefault("distance", int(m.group(1)))
 
+    if result_header_only:
+        # Historical CSV needs only the race number and track condition.
+        # It reads dated runner records separately, never current profiles.
+        return {"meta": meta}
+
     overview = parse_overview(html)
     # 名 → ID 對應，寫 meeting 檔嗰陣攞騎練統計用
     meta["people_by_name"] = parse_people(html)
@@ -583,6 +592,30 @@ def parse_race(html):
             r'href="/(Jockey|Trainer)/(\d+)/"\s+title="([^"]*?)\s*-\s*Career Statistics"', html)
     }
 
+    runs = _parse_flat_runs(flat)
+    # ── 配備變更（2026-08-26）─────────────────────────────────────────────
+    # 賽事頁有一段配備公告，例如
+    #   <a class="anchorlink" href="#02">Chef's Kiss</a> Blinkers OFF FIRST TIME.
+    # 由頭到尾冇人抽。實測（817 場 / 2,245 條，按馬匹數修正）三個類別都係負：
+    #   首次配戴 −2.15pp [−4.75,+0.34] ・ 再次配戴 −2.73pp [−7.21,+1.93]
+    #   **除下 OFF FIRST TIME −3.86pp [−6.94,−0.75] 顯著**
+    # 機制：會俾人搞配備嘅馬，就係馬房覺得要修嘅馬。
+    #
+    # ⚠️ 唔入排名。實測加落 ability 四個 k 全部跨 0，而且量到同 `form_score`
+    # 重複（有配備變更嘅馬 form 平均 59.83 vs 冇嘅 62.10）—— form 已經知。
+    # 抽佢係為咗出報告：一個顯著嘅負訊號，用戶睇分析嗰陣想知。
+    # 賽前公告，所以 point-in-time 安全，唔似 career overview 嗰批會賽後刷新。
+    gear = {}
+    for gm in RE_GEAR.finditer(html):
+        name = _html.unescape(gm.group(1)).strip()
+        note = re.sub(r"\s+", " ", gm.group(2)).strip().rstrip(".")
+        if name and note:
+            gear.setdefault(name, []).append(note)
+    meta["gear_changes"] = {k: "；".join(v) for k, v in gear.items()}
+    return {"meta": meta, "overview": overview, "runs": runs, "text": txt}
+
+
+def _parse_flat_runs(flat):
     # 逐場往績：由 "Finished x/y" 錨定，向後掃同一段落
     runs = []
     starts = [m.start() for m in RE_RUN.finditer(flat)]
@@ -634,26 +667,7 @@ def parse_race(html):
                          winning_time.group("time") if winning_time else None
                      ),
                      "opponents": opps})
-    # ── 配備變更（2026-08-26）─────────────────────────────────────────────
-    # 賽事頁有一段配備公告，例如
-    #   <a class="anchorlink" href="#02">Chef's Kiss</a> Blinkers OFF FIRST TIME.
-    # 由頭到尾冇人抽。實測（817 場 / 2,245 條，按馬匹數修正）三個類別都係負：
-    #   首次配戴 −2.15pp [−4.75,+0.34] ・ 再次配戴 −2.73pp [−7.21,+1.93]
-    #   **除下 OFF FIRST TIME −3.86pp [−6.94,−0.75] 顯著**
-    # 機制：會俾人搞配備嘅馬，就係馬房覺得要修嘅馬。
-    #
-    # ⚠️ 唔入排名。實測加落 ability 四個 k 全部跨 0，而且量到同 `form_score`
-    # 重複（有配備變更嘅馬 form 平均 59.83 vs 冇嘅 62.10）—— form 已經知。
-    # 抽佢係為咗出報告：一個顯著嘅負訊號，用戶睇分析嗰陣想知。
-    # 賽前公告，所以 point-in-time 安全，唔似 career overview 嗰批會賽後刷新。
-    gear = {}
-    for gm in RE_GEAR.finditer(html):
-        name = _html.unescape(gm.group(1)).strip()
-        note = re.sub(r"\s+", " ", gm.group(2)).strip().rstrip(".")
-        if name and note:
-            gear.setdefault(name, []).append(note)
-    meta["gear_changes"] = {k: "；".join(v) for k, v in gear.items()}
-    return {"meta": meta, "overview": overview, "runs": runs, "text": txt}
+    return runs
 
 
 # ── 覆蓋率量度 ──────────────────────────────────────────────────────────────
@@ -977,7 +991,9 @@ def parse_runner_blocks(html, *, include_runs=True):
             continue
         s = offsets[b.get("_start", 0)]
         e = offsets[min(b.get("_end", len(lines) - 1) + 1, len(lines) - 1)]
-        b["runs"] = parse_race(full[s:e])["runs"] if e > s else []
+        # The runner slice only needs its history. Keep the same second
+        # text normalization as parse_race, without parsing page metadata.
+        b["runs"] = _parse_flat_runs(_race_text(full[s:e])[1]) if e > s else []
     return blocks
 
 
@@ -1193,7 +1209,7 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
             raise ValueError(f'{out.name}: refusing to overwrite existing pre-race files after start or without a reliable timetable')
     out.mkdir(parents=True, exist_ok=True)
     mm_dd = date_str[5:]
-    idx = [f"# AU Wong Choi Formguide Index\n", f"Meeting: {venue} {date_str}\n"]
+    idx = ["# AU Wong Choi Formguide Index\n", f"Meeting: {venue} {date_str}\n"]
     speedmaps = speedmaps or {}
     odds = odds or {}
     kept = dropped = ly_hit = ly_miss = 0
@@ -1464,10 +1480,13 @@ def _write_odds_snapshot(races, out, date_str, venue):
     field = {}
     topn = {}
     topn_at = {}
+    paper_sources = {}
     for race_no, p, _blocks in races:
         od = (p["meta"].get("odds") or {})
         if od:
             snap[str(race_no)] = {str(n): v for n, v in sorted(od.items())}
+        if p["meta"].get("paper_source") and od:
+            paper_sources[str(race_no)] = p["meta"]["paper_source"]
         if p["meta"].get("topn") and p["meta"].get("topn_captured_at"):
             topn[str(race_no)] = p["meta"]["topn"]
             topn_at[str(race_no)] = p["meta"]["topn_captured_at"]
@@ -1489,6 +1508,8 @@ def _write_odds_snapshot(races, out, date_str, venue):
     }
     if field:
         snapshot["field"] = field
+    if paper_sources:
+        snapshot["paper_sources"] = paper_sources
     if topn:
         snapshot["topn"] = topn
         snapshot["topn_captured_at"] = topn_at
@@ -1745,14 +1766,43 @@ def cached_page_data(cache_file):
         odds = {}
     if odds:
         return odds, None
+    return _api_odds_and_status(_odds_sidecar(cache_file))
+
+
+def _odds_sidecar(cache_file):
     try:
-        doc = json.loads(cache_file.with_suffix(".odds.json").read_text(encoding="utf-8"))
+        doc = json.loads(Path(cache_file).with_suffix(".odds.json").read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _api_odds_and_status(doc):
+    try:
         odds = {int(k): dict(v) for k, v in (doc.get("odds") or {}).items()}
         status = ({"scratched": doc["scratched"], "runners": doc["runners"]}
                   if isinstance(doc.get("scratched"), list) and isinstance(doc.get("runners"), list) else None)
         return odds, status
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (ValueError, AttributeError, TypeError):
         return {}, None
+
+
+def _attach_cached_markets(meta, cache_file):
+    """The quote, scratch list and capture proof must belong to the same response."""
+    sidecar = _odds_sidecar(cache_file)
+    # parse_race already filled any browser prices from this exact HTML.
+    if not meta.get("odds"):
+        odds, status = _api_odds_and_status(sidecar)
+        meta["odds"] = odds
+        if status is not None:
+            meta["sb_status"] = status
+        if (odds and sidecar.get("source") == "sportsbet_api_racecard"
+                and isinstance(sidecar.get("paper_source"), dict)
+                and {str(k): v for k, v in odds.items()} == sidecar.get("odds")):
+            meta["paper_source"] = sidecar["paper_source"]
+    if sidecar.get("topn") and sidecar.get("captured_at"):
+        meta["topn"] = sidecar["topn"]
+        meta["topn_captured_at"] = sidecar["captured_at"]
 
 
 def cached_page_odds(cache_file):
@@ -1851,20 +1901,7 @@ def main():
                 print(f"   ⚠️ R{i} 攞唔到，跳過")
                 continue
             pr = parse_race(html)
-            if not pr["meta"].get("odds"):
-                # HTTP 攞嘅頁冇 JS 賠率 → 讀攞頁嗰刻寫嘅 API sidecar（見 sb_http_fetch）
-                odds, status = cached_page_data(f._cache_path(base_url))
-                pr["meta"]["odds"] = odds
-                if status is not None:
-                    pr["meta"]["sb_status"] = status
-            try:
-                sidecar = json.loads(f._cache_path(base_url).with_suffix(".odds.json").read_text(encoding="utf-8"))
-                # Keep the API quote time with the prices; without it the prices are unsealable.
-                if sidecar.get("topn") and sidecar.get("captured_at"):
-                    pr["meta"]["topn"] = sidecar["topn"]
-                    pr["meta"]["topn_captured_at"] = sidecar["captured_at"]
-            except (OSError, ValueError, AttributeError, TypeError):
-                pass
+            _attach_cached_markets(pr["meta"], f._cache_path(base_url))
             race_no = pr["meta"].get("race_number", i)
             out.append((race_no, pr, parse_runner_blocks(html)))
             # Expert Tips 存檔（2026-10-14）：賽前頁先有，賽後重抽就冇咗，以前

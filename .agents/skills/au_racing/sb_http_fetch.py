@@ -29,11 +29,13 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -41,7 +43,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from claw_sportsbet_form import BASE  # noqa: E402
+from claw_sportsbet_form import BASE, parse_overview  # noqa: E402
+from au_horse_meetings import _au_horse_meetings, active_race_plan  # noqa: E402
 from sb_browser_fetch import MIN_BYTES, cache_path  # noqa: E402
 from wongchoi_paths import (  # noqa: E402
     sb_archive_meeting_ids_cache_path,
@@ -53,7 +56,7 @@ _DEFAULT_MEETING_IDS = Path(__file__).resolve().parent / "data" / "sb_archive_me
 MEETING_IDS = _DEFAULT_MEETING_IDS
 RACE_URL = re.compile(r"^" + re.escape(BASE) + r"/(\d{5,7})/(\d{5,9})/$")
 TITLE = re.compile(r"<title>\s*([A-Z][A-Za-z' \-]+?)\s+Race\s+(\d+)\s*</title>")
-SYDNEY = timezone(timedelta(hours=10))   # 只用嚟揀「今日／聽日」；DST 差一個鐘唔影響
+SYDNEY = ZoneInfo("Australia/Sydney")
 
 
 def odds_sidecar_path(url: str) -> Path:
@@ -220,6 +223,7 @@ class HttpFetcher:
             self._api_status = None
             self._api_topn = {}
             self._api_topn_errors = []
+            self._api_paper_source = None
             odds, event_id = self.api_odds(url, html)
         except Exception as exc:  # noqa: BLE001
             odds, event_id = None, f"{type(exc).__name__}: {exc}"
@@ -231,6 +235,8 @@ class HttpFetcher:
             "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "odds": {str(k): v for k, v in sorted(odds.items())},
         }
+        if self._api_paper_source is not None:
+            sidecar["paper_source"] = self._api_paper_source
         if self._api_status is not None:
             sidecar.update(self._api_status)
         if self._api_topn:
@@ -263,25 +269,31 @@ class HttpFetcher:
         self._explicit_mapping_path = Path(value) if value is not None else None
 
     def _candidate_days(self, meeting_id: str) -> list[str]:
-        if self._explicit_mapping_path is not None:
-            candidates = (self._explicit_mapping_path,)
-        elif MEETING_IDS != _DEFAULT_MEETING_IDS:
-            candidates = (MEETING_IDS,)
+        meta = self._race_mapping(meeting_id)
+        return [meta["date"]] if meta else []
+
+    def _race_mapping(self, meeting_id, race_id=None):
+        plan = active_race_plan.get()
+        if plan is not None:
+            entries = [plan]
         else:
-            candidates = (sb_archive_meeting_ids_read_path(MEETING_IDS),)
-        mapping = {}
-        for path in candidates:
             try:
-                if path.is_file() and path.stat().st_size > 0:
-                    mapping = json.loads(path.read_text(encoding="utf-8"))
-                    break
-            except (OSError, ValueError):
-                continue
-        for meta in mapping.values():
-            if str(meta.get("meetingId")) == meeting_id and meta.get("date"):
-                return [meta["date"]]
-        today = datetime.now(SYDNEY).date()
-        return [str(today + timedelta(days=d)) for d in (0, 1, -1)]
+                entries = json.loads(self.mapping_path.read_text(encoding="utf-8")).values()
+            except (OSError, ValueError, AttributeError):
+                return None
+        matches = [v for v in entries if isinstance(v, dict) and str(v.get("meetingId")) == meeting_id]
+        if len(matches) != 1:
+            return None
+        meta = matches[0]
+        races = meta.get("races")
+        if race_id is not None and (races is not None or plan is not None) and (
+                not isinstance(races, (list, tuple)) or race_id not in map(str, races)):
+            return None
+        try:
+            datetime.strptime(meta["date"], "%Y-%m-%d")
+        except (KeyError, TypeError, ValueError):
+            return None
+        return meta
 
     def api_odds(self, url: str, html: str) -> tuple[dict, str | None]:
         """→ ({馬號: {"Sportsbet-FixedWin", "Sportsbet-FixedPlace"}}, sportsbet event id)。
@@ -293,29 +305,105 @@ class HttpFetcher:
         if not m or not t:
             return {}, None
         venue, race_no = _norm(t.group(1)), int(t.group(2))
+        aliases = {('sandownhillside', 'sandown'), ('murraybdge', 'murraybridge')}
         found = []
-        for day in self._candidate_days(m.group(1)):
-            stack = [self._all_racing(day)]
-            while stack:
-                o = stack.pop()
-                if isinstance(o, dict):
-                    if "events" in o and _norm(o.get("name")) == venue:
-                        found += [e for e in o["events"] or [] if int(e.get("raceNumber") or 0) == race_no]
-                    stack.extend(o.values())
-                elif isinstance(o, list):
-                    stack.extend(o)
-            if found:
-                break
-        ids = {e.get("id") for e in found if e.get("id")}
-        if len(ids) != 1:
-            return {}, (f"{len(ids)} 個候選賽事" if ids else None)
-        event_id = ids.pop()
+        meta = self._race_mapping(*m.groups())
+        if not meta:
+            return {}, None
+        day = meta["date"]
+        for meeting in _au_horse_meetings(self._all_racing(day)):
+            api_venue = _norm(meeting.get('name'))
+            alias = (venue, api_venue) in aliases
+            if api_venue != venue and not alias:
+                continue
+            for candidate in meeting.get('events') or []:
+                try:
+                    start = int(candidate.get('startTime'))
+                    event_day = datetime.fromtimestamp(
+                        start / (1000 if start > 10**11 else 1),
+                        SYDNEY).date().isoformat()
+                    if int(candidate.get('raceNumber') or 0) == race_no and event_day == day:
+                        found.append((candidate, alias, api_venue))
+                except (ValueError, TypeError, OverflowError, OSError):
+                    continue
+        if len(found) != 1 or not found[0][0].get('id'):
+            return {}, (f'{len(found)} 個候選賽事' if found else None)
+        selected, alias, api_venue = found[0]
+        event_id = selected['id']
+        if (meta.get("venue") and _norm(meta["venue"]) != api_venue
+                and not (alias and _norm(meta["venue"]) == venue)):
+            return {}, None
+        if alias and (not meta.get('races') or _norm(meta.get('slug')) != venue):
+            return {}, None
         resp = self.api_session.get(API + f"Events/{event_id}/RacecardWithContext", timeout=30)
         if resp.status_code != 200:
             return {}, f"API {resp.status_code}"
         out = {}
         event = resp.json().get("racecardEvent") or {}
+        response_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        try:
+            if (str(event.get('id')) != str(event_id)
+                    or int(event.get('raceNumber') or 0) != race_no
+                    or int(event.get('startTime') or 0) != int(selected['startTime'])):
+                return {}, None
+        except (ValueError, TypeError, OverflowError):
+            return {}, None
         markets = event.get("markets") or []
+        if alias:
+            # Share the established race identity normalisation, which removes
+            # only a trailing two/three-letter origin suffix such as (NZ).
+            scripts = str(Path(__file__).resolve().parent / "au_wong_choi_auto" / "scripts")
+            if scripts not in sys.path:
+                sys.path.insert(0, scripts)
+            from au_racing_engine.source_alignment import normalize_horse_name
+            def normalise_name(value):
+                text = str(value or '')
+                # The shared normaliser removes parentheses anywhere; for source
+                # matching only permit that relaxation for an origin suffix.
+                if '(' in text and not re.fullmatch(r'[^()]*\s*\([A-Za-z]{2,3}\)\s*', text):
+                    return _norm(text)
+                return normalize_horse_name(text)
+            overview = parse_overview(html)
+            wp = [market for market in markets if _norm(market.get('name')) == 'winorplace']
+            active = [s for s in (wp[0].get('selections') or [])
+                      if not s.get('isOut') and s.get('statusCode') != 'S'] if len(wp) == 1 else []
+            try:
+                names = {int(s['runnerNumber']): normalise_name(s.get('name') or '') for s in active}
+                if (not names or len(names) != len(active) or not all(names.values())
+                        or len(set(names.values())) != len(names)
+                        or any(number not in overview or normalise_name(overview[number].get('name') or '') != name
+                               for number, name in names.items())):
+                    return {}, None
+            except (ValueError, TypeError, KeyError):
+                return {}, None
+        # Keep only identity and fixed-win evidence; never duplicate the full
+        # response into every Odds.json snapshot.  Both hashes are canonical
+        # JSON hashes, not hashes of HTTP wire bytes.
+        try:
+            def encode(v):
+                return json.dumps(v, sort_keys=True, ensure_ascii=False,
+                                  separators=(",", ":"), allow_nan=False).encode("utf-8")
+            event_hash = hashlib.sha256(encode(event)).hexdigest()
+            projection = {key: event.get(key) for key in ("id", "raceNumber", "startTime")}
+            projection["markets"] = []
+            for market in markets:
+                if _norm(market.get("name")) != "winorplace":
+                    continue
+                entries = []
+                for selection in market.get("selections") or []:
+                    item = {key: selection[key] for key in ("runnerNumber", "name", "isOut", "statusCode") if key in selection}
+                    item["prices"] = [{key: price[key] for key in ("priceCode", "winPrice") if key in price}
+                                      for price in (selection.get("prices") or []) if price.get("priceCode") == "L"]
+                    entries.append(item)
+                projection["markets"].append({"name": market.get("name"), "selections": entries})
+            self._api_paper_source = {
+                "version": 1, "captured_at": response_at, "date": day,
+                "venue": meta.get("venue") or api_venue, "event_id": str(event_id),
+                "race_number": race_no, "source_event_sha256": event_hash,
+                "event_sha256": hashlib.sha256(encode(projection)).hexdigest(), "event": projection,
+            }
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            self._api_paper_source = None
         self._api_topn, self._api_topn_errors = _parse_topn(event, markets)
         # ⚠️ 只讀「Win or Place」盤。2026-11-17 morning run：賽日 API 仲有「Head to Head」
         # 盤（同一個 runnerNumber、L 價只有獨贏），逐盤讀會覆蓋咗位置價 → PlcOdds 全部 `-`，

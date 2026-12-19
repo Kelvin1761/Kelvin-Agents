@@ -46,9 +46,13 @@ class FakeSession:
         return Resp(status, text)
 
 
-ALLRACING = {"meetings": [{"name": "Scone", "events": [{"id": 111, "raceNumber": 1}, {"id": 112, "raceNumber": 2}]},
-                          {"name": "Kyneton", "events": [{"id": 211, "raceNumber": 1}]}]}
-RACECARD = {"racecardEvent": {"markets": [{"name": "Win or Place", "selections": [
+START = 1794877200
+ALLRACING = {"dates": [{"sections": [{"raceType": "horse", "meetings": [
+    {"name": "Scone", "regionName": "Australia", "events": [
+        {"id": 111, "raceNumber": 1, "startTime": START}, {"id": 112, "raceNumber": 2, "startTime": START}]},
+    {"name": "Kyneton", "regionName": "Australia", "events": [{"id": 211, "raceNumber": 1, "startTime": START}]}
+]}]}]}
+RACECARD = {"racecardEvent": {"id": 111, "raceNumber": 1, "startTime": START, "markets": [{"name": "Win or Place", "selections": [
     {"runnerNumber": 1, "isOut": True, "prices": [{"priceCode": "L", "winPrice": 3.0}]},
     {"runnerNumber": 2, "statusCode": "A", "prices": [{"priceCode": "L", "winPrice": 1.45, "placePrice": 1.13}]},
     {"runnerNumber": 3, "statusCode": "A", "prices": [{"priceCode": "NTL"}, {"priceCode": "L", "winPrice": 9.0}]},
@@ -56,6 +60,68 @@ RACECARD = {"racecardEvent": {"markets": [{"name": "Win or Place", "selections":
     {"runnerNumber": 2, "prices": [{"priceCode": "L", "winPrice": 1.9}]},
     {"name": "no number", "prices": [{"priceCode": "L", "winPrice": 2.0}]}]}]}}
 API_OK = {"AllRacing/2026-11-17": ALLRACING, "Events/111/RacecardWithContext": RACECARD}
+
+
+def test_filters_overseas_and_other_codes(tmp_path):
+    import copy
+    payload = copy.deepcopy(ALLRACING)
+    section = payload['dates'][0]['sections'][0]
+    section['meetings'].append({'name': 'Scone', 'regionName': 'Australia',
+                                'isInternational': True, 'events': [{'id': 222, 'raceNumber': 1, 'startTime': START}]})
+    section['meetings'].append({'name': 'Scone', 'regionName': 'United Kingdom',
+                                'events': [{'id': 333, 'raceNumber': 1, 'startTime': START}]})
+    payload['dates'][0]['sections'].append({'raceType': 'greyhound', 'meetings': [
+        {'name': 'Scone', 'regionName': 'Australia', 'events': [{'id': 444, 'raceNumber': 1, 'startTime': START}]}]})
+    mapping = tmp_path / 'mapping.json'
+    mapping.write_text(json.dumps({'x': {'meetingId': '456227', 'date': '2026-11-17'}}))
+    fetcher = H.HttpFetcher(session=FakeSession(api={**API_OK, 'AllRacing/2026-11-17': payload}), mapping_path=mapping)
+    assert fetcher.api_odds(RACE, PAGE)[1] == '111'
+
+
+@pytest.mark.parametrize('title,slug,venue', [('Sandown Hillside', 'sandown_hillside', 'Sandown'),
+                                                ('Murray Bdge', 'murray_bdge', 'Murray Bridge')])
+def test_limited_alias_requires_mapping_and_runner_identity(tmp_path, title, slug, venue):
+    import copy
+    payload, card = copy.deepcopy(ALLRACING), copy.deepcopy(RACECARD)
+    payload['dates'][0]['sections'][0]['meetings'][0]['name'] = venue
+    card['racecardEvent']['markets'][0]['selections'][1]['name'] = 'First Horse'
+    card['racecardEvent']['markets'][0]['selections'][2]['name'] = 'Second Horse'
+    html = f'<title>{title} Race 1</title><table>' + ''.join(
+        f'<tr><td>{n}</td><td>{name}</td>' + '<td>x</td>' * 6 + '</tr>'
+        for n, name in [(2, 'First Horse'), (3, 'Second Horse')]) + '</table>'
+    mapping = tmp_path / 'mapping.json'
+    entry = {'meetingId': '456227', 'date': '2026-11-17', 'slug': slug, 'races': ['3475113']}
+    mapping.write_text(json.dumps({'x': entry}))
+    api = {'AllRacing/2026-11-17': payload, 'Events/111/RacecardWithContext': card}
+    fetcher = H.HttpFetcher(session=FakeSession(api=api), mapping_path=mapping)
+    assert fetcher.api_odds(RACE, html)[1] == '111'
+    assert fetcher.api_odds(RACE, html.replace('Second Horse', 'Wrong Horse')) == ({}, None)
+    entry['races'] = ['9999999']
+    mapping.write_text(json.dumps({'x': entry}))
+    assert fetcher.api_odds(RACE, html) == ({}, None)
+
+
+@pytest.mark.parametrize('field,value', [('id', 999), ('raceNumber', 2), ('startTime', START + 60)])
+def test_racecard_identity_mismatch_is_rejected(tmp_path, field, value):
+    import copy
+    card = copy.deepcopy(RACECARD)
+    card['racecardEvent'][field] = value
+    mapping = tmp_path / 'mapping.json'
+    mapping.write_text(json.dumps({'x': {'meetingId': '456227', 'date': '2026-11-17'}}))
+    fetcher = H.HttpFetcher(session=FakeSession(api={**API_OK, 'Events/111/RacecardWithContext': card}), mapping_path=mapping)
+    assert fetcher.api_odds(RACE, PAGE) == ({}, None)
+
+
+def test_wrong_day_and_missing_mapping_rejected(tmp_path):
+    import copy
+    payload = copy.deepcopy(ALLRACING)
+    payload['dates'][0]['sections'][0]['meetings'][0]['events'][0]['startTime'] = START + 86400
+    mapping = tmp_path / 'mapping.json'
+    mapping.write_text(json.dumps({'x': {'meetingId': '456227', 'date': '2026-11-17'}}))
+    fetcher = H.HttpFetcher(session=FakeSession(api={**API_OK, 'AllRacing/2026-11-17': payload}), mapping_path=mapping)
+    assert fetcher.api_odds(RACE, PAGE) == ({}, None)
+    mapping.write_text('{}')
+    assert fetcher.api_odds(RACE, PAGE) == ({}, None)
 
 
 class Base(unittest.TestCase):
@@ -357,3 +423,82 @@ def test_broken_topn_never_blocks_win_place(tmp_path, monkeypatch, exotics, expe
     assert sidecar.get('topn') == expected
     if exotics:
         assert sidecar['topn_status']['errors']
+
+
+def test_discovery_plan_supplies_first_fetch_before_mapping(tmp_path):
+    from au_horse_meetings import race_page_plan
+    path = tmp_path / 'not_yet_written.json'
+    fetcher = H.HttpFetcher(session=FakeSession(api=API_OK), mapping_path=path)
+    plan = dict(venue='Scone', slug='scone', meetingId='456227', races=['3475113'])
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, PAGE)[1] == '111'
+        with race_page_plan('2026-11-17', dict(plan, races=['0000000'])):
+            assert fetcher.api_odds(RACE, PAGE) == ({}, None)
+        assert fetcher.api_odds(RACE, PAGE)[1] == '111'
+    assert not path.exists()
+    assert fetcher.api_odds(RACE, PAGE) == ({}, None)
+
+
+def test_future_paper_source_keeps_event_identity_and_capture(tmp_path, monkeypatch):
+    import copy
+    import hashlib
+    card = copy.deepcopy(RACECARD)
+    for number, item in enumerate(card['racecardEvent']['markets'][0]['selections'], 1):
+        item['name'] = f'Horse {number}'
+    monkeypatch.setattr(sb_browser_fetch, 'CACHE_DIR', tmp_path / 'cache')
+    mapping = tmp_path / 'ids.json'
+    mapping.write_text(json.dumps({'m': {'date': '2026-11-17', 'meetingId': '456227'}}))
+    api = dict(API_OK, **{'Events/111/RacecardWithContext': card})
+    fetcher = H.HttpFetcher(session=FakeSession({RACE: (200, PAGE)}, api), mapping_path=mapping)
+    fetcher.get(RACE)
+    doc = json.loads(H.odds_sidecar_path(RACE).read_text())
+    source = doc['paper_source']
+    assert source['event_id'] == '111' and source['race_number'] == 1
+    assert source['event']['markets'][0]['selections'][1]['name'] == 'Horse 2'
+    assert len(source['event']['markets']) == 1
+    raw = json.dumps(source['event'], sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+    assert hashlib.sha256(raw).hexdigest() == source['event_sha256']
+    assert source['captured_at'].endswith('+00:00')
+    meta = {'odds': C.parse_odds_html(PAGE)}
+    cache_file = H.odds_sidecar_path(RACE).with_suffix('').with_suffix('.html')
+    C._attach_cached_markets(meta, cache_file)
+    assert meta['paper_source'] == source
+    browser = {'odds': meta['odds']}
+    C._attach_cached_markets(browser, cache_file)
+    assert 'paper_source' not in browser
+    C._write_odds_snapshot([(1, {'meta': meta}, [])], tmp_path, '2026-11-17', 'Scone')
+    snapshot = json.loads((tmp_path / 'Odds.json').read_text())['snapshots'][0]
+    assert snapshot['paper_sources']['1'] == source
+    assert snapshot['races']['1'] == doc['odds']
+
+
+@pytest.mark.parametrize('title,slug,venue', [('Sandown Hillside', 'sandown_hillside', 'Sandown'),
+                                              ('Murray Bdge', 'murray_bdge', 'Murray Bridge')])
+def test_alias_plan_venue_and_origin_suffix_require_unique_names(tmp_path, title, slug, venue):
+    import copy
+    payload, card = copy.deepcopy(ALLRACING), copy.deepcopy(RACECARD)
+    payload['dates'][0]['sections'][0]['meetings'][0]['name'] = venue
+    selections = card['racecardEvent']['markets'][0]['selections']
+    selections[1]['name'] = 'First Horse (NZ)'
+    selections[2]['name'] = 'Second Horse (IRE)'
+    html = f'<title>{title} Race 1</title><table>' + ''.join(
+        f'<tr><td>{n}</td><td>{name}</td>' + '<td>x</td>' * 6 + '</tr>'
+        for n, name in [(2, 'First Horse'), (3, 'Second Horse')]) + '</table>'
+    mapping = tmp_path / 'ids.json'
+    mapping.write_text(json.dumps({'x': {'meetingId': '456227', 'date': '2026-11-17',
+                                        'slug': slug, 'venue': title, 'races': ['3475113']}}))
+    api = {'AllRacing/2026-11-17': payload, 'Events/111/RacecardWithContext': card}
+    fetcher = H.HttpFetcher(session=FakeSession(api=api), mapping_path=mapping)
+    assert fetcher.api_odds(RACE, html)[1] == '111'
+    selections[2]['name'] = 'First Horse (NZ)'
+    assert fetcher.api_odds(RACE, html) == ({}, None)
+
+
+def test_conflicting_duplicate_mapping_days_are_never_guessed(tmp_path):
+    mapping = tmp_path / 'ids.json'
+    mapping.write_text(json.dumps({
+        'a': {'meetingId': '456227', 'date': '2026-11-17', 'races': ['3475113']},
+        'b': {'meetingId': '456227', 'date': '2026-11-18', 'races': ['3475113']},
+    }))
+    fetcher = H.HttpFetcher(session=FakeSession(api=API_OK), mapping_path=mapping)
+    assert fetcher.api_odds(RACE, PAGE) == ({}, None)

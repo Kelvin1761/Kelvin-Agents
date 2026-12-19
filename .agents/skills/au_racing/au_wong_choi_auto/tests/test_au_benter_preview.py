@@ -671,3 +671,79 @@ def test_sb_early_preview_falls_back_when_latest_snapshot_is_other_race_per_race
     r2_sb_f = {r['name']: r['f'] for r in by_key[(2, 'sb_early')]['runners']}
     assert r1_sb_f['Horse 1'] < r1_sb_f['Horse 5']
     assert r2_sb_f['Horse 1'] > r2_sb_f['Horse 5']
+
+
+def test_preview_single_prefix_renews_each_tick(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    path = tmp_path / 'logs/2026-12-18/snapshots.jsonl'
+    original = Path.open
+    reads = []
+
+    def track(self, *args, **kwargs):
+        if self == path and args and 'r' in args[0]:
+            reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', track)
+    now = datetime.fromisoformat('2026-12-18T13:55:00+11:00')
+
+    def tick():
+        return preview.build_preview(now, data_root=tmp_path, log_root=tmp_path / 'logs')
+
+    visible = tick()
+    assert reads == [path]
+    assert {row['arm'] for row in visible['races'] if row.get('quote_at')} >= {'bf_t10', 'bf_place_t10'}
+    with path.open('a') as stream:
+        stream.write('{"market":')
+    incomplete = tick()
+    assert reads == [path, path]
+    assert incomplete['unavailable_arms'] == ['bf_t10', 'bf_place_t10']
+    assert {row['arm'] for row in incomplete['races']} == {'sb_early', 'sb_place_early'}
+    with path.open('a') as stream:
+        stream.write('"other"}\n')
+    assert tick() == visible
+    assert reads == [path] * 3
+
+
+def test_invalid_catalogue_entries_do_not_hide_sportsbet(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    catalogue = tmp_path / 'logs' / '2026-12-18' / 'catalogue.jsonl'
+    with catalogue.open('a') as handle:
+        handle.write('null\n42\n[]\n')
+    out = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'),
+                                data_root=tmp_path, log_root=tmp_path / 'logs')
+    assert any(row['arm'] == 'sb_early' and row['runners'][0]['pi'] is not None for row in out['races'])
+
+
+def test_corrupt_betfair_snapshot_does_not_hide_sportsbet(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    snapshots = tmp_path / 'logs' / '2026-12-18' / 'snapshots.jsonl'
+    with snapshots.open('a') as handle:
+        handle.write('{broken\n')
+    out = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'),
+                                data_root=tmp_path, log_root=tmp_path / 'logs')
+    assert out['unavailable_arms'] == ['bf_t10', 'bf_place_t10']
+    assert all(row['arm'] not in ('bf_t10', 'bf_place_t10') for row in out['races'])
+    assert any(row['arm'] == 'sb_early' and row['runners'][0]['pi'] is not None for row in out['races'])
+
+
+@pytest.mark.parametrize('arm,helper', [('bf_t10', 'betfair_quote'), ('bf_place_t10', 'betfair_place_quote')])
+def test_betfair_matcher_exception_does_not_hide_sportsbet(tmp_path, monkeypatch, arm, helper):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    def bad_quote(*args, **kwargs):
+        raise AttributeError('malformed Betfair row')
+    monkeypatch.setattr(b, helper, bad_quote)
+    out = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'),
+                                data_root=tmp_path, log_root=tmp_path / 'logs')
+    assert any(row['arm'] == 'sb_early' and row['runners'][0]['pi'] is not None for row in out['races'])
+    failed = next(row for row in out['races'] if row['arm'] == arm)
+    assert all(r['pi'] is None for r in failed['runners'])
+
+
+def test_malformed_betfair_quote_metadata_does_not_hide_sportsbet(tmp_path, monkeypatch):
+    _sealed_fixture(b, tmp_path, monkeypatch)
+    monkeypatch.setattr(b, 'betfair_quote', lambda *args, **kwargs: {'status': 'ok', 'ts': 'bad', 'pi': {}})
+    out = preview.build_preview(datetime.fromisoformat('2026-12-18T10:29:00+11:00'),
+                                data_root=tmp_path, log_root=tmp_path / 'logs')
+    assert any(row['arm'] == 'sb_early' and row['runners'][0]['pi'] is not None for row in out['races'])
+    assert all(r['pi'] is None for r in next(row for row in out['races'] if row['arm'] == 'bf_t10')['runners'])

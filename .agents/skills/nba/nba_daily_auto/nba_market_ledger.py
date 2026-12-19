@@ -161,22 +161,26 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat() if value else None
 
 
-def read_rows(root: Path, target_date: str) -> list[dict]:
+def _iter_rows(root: Path, target_date: str):
+    """Stream valid ledger objects without loading a whole day's text into memory."""
     path = ledger_path(root, target_date)
     if not path.is_file():
-        return []
-    rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            value = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(value, dict):
-            rows.append(value)
-    return rows
+        return
+    with path.open(encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                yield value
+
+
+def read_rows(root: Path, target_date: str) -> list[dict]:
+    return list(_iter_rows(root, target_date))
 
 
 def _row_key(row: Mapping[str, Any]) -> tuple:
@@ -1080,6 +1084,28 @@ def _iter_dates(since: str | None, until: str | None, root: Path) -> list[str]:
     return [d for d in dates if (not since or d >= since) and (not until or d <= until)]
 
 
+_EVAL_COMMON = frozenset(('row_type', 'target_date', 'game_tag', 'season_phase'))
+_EVAL_LEG = frozenset(('player', 'market', 'line', 'side'))
+_EVAL_TIMING = frozenset(('post_tip', 'late_write', 'tip_unknown'))
+_EVAL_FIELDS = {
+    'price_obs': _EVAL_LEG | _EVAL_TIMING | frozenset(('price_source', 'complement_price', 'captured_at', 'price')),
+    'model_obs': _EVAL_LEG | _EVAL_TIMING | frozenset(('snapshot_id', 'snapshot_role', 'snapshot_created_at',
+        'picked', 'probability_model_id', 'engine', 'price_at_model', 'tip_source', 'tip_off', 'recorded_at',
+        'odds_captured_at', 'prop_training')) | frozenset(MODEL_VARIANTS),
+    'settlement': _EVAL_LEG | frozenset(('y', 'outcome', 'minutes', 'settled_at', 'verify_status', 'results_sha256')),
+    'sgm_obs': _EVAL_TIMING | frozenset(('snapshot_id', 'snapshot_role', 'snapshot_created_at', 'legs', 'combo_id',
+        'sportsbet_sgm_price', 'naive_joint_prob', 'adjusted_joint_prob', 'sim_joint_prob', 'sim_scaled_joint_prob',
+        'product_of_leg_prices')),
+    'sgm_price_obs': _EVAL_TIMING | frozenset(('status', 'snapshot_id', 'combo_id', 'captured_at', 'sportsbet_sgm_price')),
+}
+
+
+def _evaluation_row(row: dict) -> dict:
+    """Retain exactly the fields consumed by evaluate and prop-training summary."""
+    fields = _EVAL_COMMON | _EVAL_FIELDS.get(row.get('row_type'), frozenset())
+    return {key: value for key, value in row.items() if key in fields}
+
+
 def evaluate(
     *,
     root: Path | None = None,
@@ -1093,7 +1119,7 @@ def evaluate(
     """`return_legs=True`：另外交返逐腿明細（`legs`，key 係 tuple，唔好直接 json.dump）——
     自動覆盤（shared_wong_choi/post_review_sports.py）用，令佢同評估同一套揀快照／收盤價／去水，唔另寫。"""
     root = root or ledger_root()
-    rows = [row for day in _iter_dates(since, until, root) for row in read_rows(root, day)]
+    rows = [_evaluation_row(row) for day in _iter_dates(since, until, root) for row in _iter_rows(root, day)]
     exclusions = no_prediction_exclusions(rows)
     kept = [r for r in rows if r.get("row_type") != "no_prediction" and not _excluded(r, exclusions)]
     excluded_rows = len(rows) - len(kept) - sum(r.get("row_type") == "no_prediction" for r in rows)

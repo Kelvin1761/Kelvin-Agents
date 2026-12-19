@@ -18,15 +18,16 @@ def test_shadow_write_failure_does_not_block_formal_tables(tmp_path, monkeypatch
     def fail():
         raise OSError('disk failure')
     monkeypatch.setattr(build, 'write_last200', fail)
+    monkeypatch.setattr(build, 'rating_history_table', lambda: {'version': 1, 'horses': {}})
     for name in ('debut_events', 'win_ratings_table', 'run_style_table', 'battlefield_table', 'incident_history_table', 'incident_text_table'):
         monkeypatch.setattr(build, name, lambda: {})
     monkeypatch.setattr(build, 'market_history_table', lambda: {'last_date': 'today', 'horses': {}})
-    for name in ('write_debut', 'write_market_history', 'write_win_ratings', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text'):
+    for name in ('write_debut', 'write_market_history', 'write_rating_history', 'write_win_ratings', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text'):
         monkeypatch.setattr(build, name, lambda _, name=name: calls.append(name))
     from hkjc_racing_engine import incident_history
     monkeypatch.setattr(incident_history, 'wording_check', lambda _: [])
     assert build.update() == 0
-    assert 'write_incident_text' in calls and 'write_market_history' in calls
+    assert 'write_rating_history' in calls and 'write_incident_text' in calls and 'write_market_history' in calls
     assert any('disk failure' in item for item in warnings)
 
 
@@ -38,14 +39,15 @@ def test_manual_build_shadow_failure_does_not_block_formal_tables(monkeypatch, c
     def fail():
         raise OSError('disk failure')
     monkeypatch.setattr(build, 'write_last200', fail)
+    monkeypatch.setattr(build, 'rating_history_table', lambda: {'version': 1, 'horses': {}})
     monkeypatch.setattr(build, 'market_history_table', lambda: {'last_date': 'today', 'horses': {}})
     monkeypatch.setattr(build, 'run_style_table', lambda: {'last_date': 'today', 'horses': {}})
     monkeypatch.setattr(build, 'battlefield_table', lambda: {'last_date': 'today', 'since': 'before', 'cells': {}})
     for name in ('incident_history_table', 'incident_text_table'):
         monkeypatch.setattr(build, name, lambda: {'last_date': 'today', 'horses': {}})
     monkeypatch.setattr(build, 'debut_events', lambda: [])
-    for name in ('write', 'write_market_history', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text', 'write_debut'):
+    for name in ('write', 'write_rating_history', 'write_market_history', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text', 'write_debut'):
         monkeypatch.setattr(build, name, lambda _, name=name: calls.append(name))
     assert build.main() == 0
-    assert calls == ['write', 'write_market_history', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text', 'write_debut']
+    assert calls == ['write', 'write_rating_history', 'write_market_history', 'write_run_style', 'write_battlefield', 'write_incident_history', 'write_incident_text', 'write_debut']
     assert 'disk failure' in capsys.readouterr().err

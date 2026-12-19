@@ -974,7 +974,7 @@ def _sgm_edge_step(day: str, log: Any, *, snapshot: Path | None = None, folder: 
         if snapshot is not None:
             result = nba_sgm_edge.record(day, snapshot, NBA_ANALYSIS, reference_folder=folder)
         else:
-            result = nba_sgm_edge.settle(day, NBA_ANALYSIS, market_ledger.ledger_root() / 'ledger')
+            result = nba_sgm_edge.settle(day, NBA_ANALYSIS, market_ledger.ledger_root())
         log.step('sgm_edge_record' if snapshot is not None else 'sgm_edge_settle', 'ok', result=result)
     except Exception as exc:  # noqa: BLE001
         try:

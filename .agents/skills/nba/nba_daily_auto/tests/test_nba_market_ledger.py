@@ -892,3 +892,57 @@ def test_3pm_shadow_is_recorded_in_ledger(root, tmp_path):
     ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
     row = next(r for r in ledger.read_rows(root, DAY) if r["row_type"] == "model_obs")
     assert (row["p_final"], row["p_3pm_bb"], row["p_3pm_bb_reason"]) == (.6, .55, None)
+
+
+def test_evaluation_compaction_preserves_full_report(root, tmp_path, monkeypatch):
+    _full_day(root, tmp_path)
+    rows = ledger.read_rows(root, DAY)
+    rows.extend([
+        {'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': 'OTHER'},
+        {'row_type': 'model_missing', 'target_date': DAY, 'game_tag': 'OTHER', 'unused': 'x' * 200},
+        {'row_type': 'selection_obs', 'target_date': DAY, 'game_tag': TAG, 'unused': 'x' * 200},
+    ])
+    path = ledger.ledger_path(root, DAY)
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    compact = ledger.evaluate(root=root, return_legs=True)
+    monkeypatch.setattr(ledger, '_evaluation_row', lambda row: row)
+    reference = ledger.evaluate(root=root, return_legs=True)
+    compact.pop('generated_at')
+    reference.pop('generated_at')
+    assert compact == reference
+
+
+def test_compacted_evaluation_matches_sports_review_for_rich_rows(root, tmp_path, monkeypatch):
+    _full_day(root, tmp_path)
+    path = ledger.ledger_path(root, DAY)
+    rows = ledger.read_rows(root, DAY)
+    for row in rows:
+        row['diagnostics'] = {'source_reason': 'synthetic rich record', 'values': list(range(20))}
+        if row.get('row_type') == 'model_obs':
+            row['probability_model_id'] = 'fixture_model'
+            row['tip_source'] = 'official_schedule'
+            row['prop_training'] = {'contract': 'example', 'status': 'not_recorded'}
+    rows.extend([
+        {'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': 'SKIP', 'reason': 'no report'},
+        {'row_type': 'model_obs', 'target_date': DAY, 'game_tag': 'SKIP', 'player': 'x',
+         'market': 'pts', 'line': 5, 'snapshot_id': 's', 'snapshot_role': 'production', 'p_final': 0.6},
+        {'row_type': 'model_missing', 'target_date': DAY, 'game_tag': TAG, 'reason': 'missing'},
+        {'row_type': 'selection_obs', 'target_date': DAY, 'game_tag': TAG,
+         'diagnostics': {'selection_reason': 'synthetic'}},
+    ])
+    path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+    shared = AUTO_DIR.parents[1] / 'shared_wong_choi'
+    monkeypatch.syspath_prepend(str(shared))
+    import post_review_sports
+    compact = ledger.evaluate(root=root, return_legs=True)
+    compact_rows, compact_meta = post_review_sports.nba_rows(DAY, 1, root=root)
+    monkeypatch.setattr(ledger, '_evaluation_row', lambda row: row)
+    reference = ledger.evaluate(root=root, return_legs=True)
+    reference_rows, reference_meta = post_review_sports.nba_rows(DAY, 1, root=root)
+    compact.pop('generated_at')
+    reference.pop('generated_at')
+    assert compact == reference
+    assert compact_rows == reference_rows
+    assert compact_meta == reference_meta
+    assert compact['no_prediction_exclusions'] == [{'target_date': DAY, 'game_tag': 'SKIP'}]
+    assert compact['counts']['excluded_no_prediction_rows'] == 1

@@ -402,3 +402,33 @@ def test_quote_attempt_is_persisted_before_post(tmp_path, monkeypatch):
         shadow.supplement_prices([meeting], clock=lambda: now)
     assert seen == [1]
     assert json.loads(path.read_text())['races']['1']['quote_attempts'] == 1
+
+
+@pytest.mark.parametrize('used', [0, 1, 2, 3])
+def test_every_durable_reservation_respects_quote_cap(monkeypatch, used):
+    import sb_exotic_price as sb
+    now = datetime(2026, 12, 19, 10, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    start = now.replace(hour=12)
+    race = {'sealed_at': now.isoformat(), 'quote_captured_at': now.isoformat(),
+            'quote_attempts': used, 'Q': [{'combo': ['1', str(i)]} for i in range(2, 7)]}
+    reserved, posts = [], []
+    monkeypatch.setattr(sb, 'racecard', lambda *args, **kwargs: {})
+
+    class Unavailable:
+        def __init__(self, *args, max_requests, **kwargs):
+            self.count, self.max_requests = 0, max_requests
+
+        def quote(self, *args):
+            if self.count >= self.max_requests:
+                return None, 'request_limit'
+            self.count += 1
+            posts.append(reserved[-1])
+            return None, 'http_503'
+
+    monkeypatch.setattr(sb, 'Quoter', Unavailable)
+    for at in (now, now, start):
+        shadow._price_combinations(race, Path('2026-12-19 Venue Race 1-1'), 1, start,
+                                   lambda: at, reserve=lambda: reserved.append(race['quote_attempts']))
+    assert reserved == posts == list(range(used + 1, 4))
+    assert race['quote_attempts'] == 3
+    assert [q.get('last_quote_failure') for q in race['Q']] == ['http_503'] * (3 - used) + [None] * (2 + used)
