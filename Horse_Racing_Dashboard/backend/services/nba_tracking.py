@@ -285,7 +285,7 @@ def _featured_forward_counts():
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
-                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback')}
+                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -361,6 +361,78 @@ def _bet_return_leg_results(pick, rows, key):
         actual = (row or {}).get('actual') if state in ('won', 'lost') else None
         legs.append({**leg, 'state': state, 'actual': actual})
     return legs
+
+
+def _sgm_buffer_records(roots):
+    paths = [Path(root) / 'forward' / 'sgm_buffer_v1.jsonl' for root in roots]
+    found = [path for path in paths if path.is_file()]
+    if len(found) != 1:
+        return []
+    try:
+        import logging
+        logger = logging.getLogger(__name__)
+        rows = []
+        for line in found[0].read_text().splitlines():
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict) or not isinstance(row.get('day'), str) or not row.get('row_type'):
+                    raise ValueError('invalid shadow row')
+                if row['row_type'] in ('decision', 'settlement') and not row.get('ticket_id'):
+                    raise ValueError('missing ticket identity')
+                if row['row_type'] == 'decision' and row.get('status') == 'selected' and (
+                    not row.get('game_tag') or not isinstance(row.get('legs'), list) or not row['legs']
+                    or any(not _number(row.get(field)) for field in ('price', 'p_joint', 'p_joint_adj', 'ev_raw', 'ev_adj'))
+                    or any(not isinstance(leg, dict) or not leg.get('player') or not leg.get('market')
+                           or any(not _number(leg.get(field)) for field in ('line', 'signed_buffer', 'nb_median'))
+                           for leg in row['legs'])
+                ):
+                    raise ValueError('missing ticket legs')
+                rows.append(row)
+            except (ValueError, TypeError):
+                logger.warning('Skipping malformed SGM buffer shadow row')
+        settled = {(r['day'], r['ticket_id']): r for r in rows if r.get('row_type') == 'settlement'}
+        output = []
+        for row in rows:
+            if row.get('row_type') != 'decision' or row.get('status') != 'selected':
+                continue
+            result = settled.get((row['day'], row['ticket_id']), {})
+            output.append({**row, 'state': {'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(result.get('outcome'), 'pending'),
+                           'profit': result.get('pnl')})
+        return output
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _sgm_buffer_baseline(roots, ledger_root, records):
+    if not records:
+        return None
+    paths = [Path(root) for root in roots if (Path(root) / 'forward' / 'sgm_buffer_v1.jsonl').is_file()]
+    if len(paths) != 1:
+        return None
+    try:
+        import importlib.util
+        script = Path(__file__).resolve().parents[3] / 'docs/experiments/patches/nba_sgm_buffer/forward_eval.py'
+        spec = importlib.util.spec_from_file_location('nba_sgm_buffer_dashboard_eval', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        days, details = module._baseline(Path(ledger_root) / 'ledger', paths[0])
+        end = max([row['day'] for row in records] + [day['day'] for day in days] +
+                  details.get('pending', []) +
+                  [item.get('day', '') for item in details.get('skipped', [])])
+        used = [row for day in days if module.START <= day['day'] <= end for row in day['live']]
+        incomplete = (any(module.START <= d <= end for d in details.get('pending', [])) or
+                      any(module.START <= d.get('day', '') <= end for d in details.get('skipped', [])))
+        return {'bets': len(used), 'wins': sum(bool(row['win']) for row in used),
+                'roi': sum(row['pnl'] for row in used) / len(used) if used else None,
+                'incomplete': incomplete,
+                'days': [{'day': day['day'], 'bets': len(day['live']),
+                          'wins': sum(bool(row['win']) for row in day['live']),
+                          'profit': sum(row['pnl'] for row in day['live'])}
+                         for day in days if module.START <= day['day'] <= end],
+                'incomplete_days': [d for d in details.get('pending', []) if module.START <= d <= end] +
+                                   [d['day'] for d in details.get('skipped', []) if module.START <= d.get('day', '') <= end]}
+    except Exception:  # Optional comparison must not block the dashboard.
+        return None
 
 
 def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
@@ -679,6 +751,8 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         result['bet_return_days'] = []
         result['warnings'] = sorted(set(warnings))
     result['featured_forward_counts'] = _featured_forward_counts()
+    result['sgm_buffer_records'] = _sgm_buffer_records(roots)
+    result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
     result['featured_v2'] = _featured_v2(ledger_root, cache_dir)
     result['recal_forward'] = _recal_forward(ledger_root, cache_dir)
     return result

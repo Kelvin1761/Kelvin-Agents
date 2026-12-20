@@ -41,6 +41,9 @@ _FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250",
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
+    ForwardTest("sgm_buffer", "高緩衝 SGM 紙上", "EXP-20261221-01",
+                "docs/experiments/patches/nba_sgm_buffer/forward_eval.py", "SGM_BUFFER",
+                "100 張只報 ROI 同同期差值；由 Kelvin 決定"),
     ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
                 "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
                 "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
@@ -498,6 +501,8 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
+    if result.get("test") == "SGM_BUFFER":
+        return "只報結果，由 Kelvin 決定"
     if result.get("test") == "FEATURED_V2_ROLLBACK":
         return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
     if result.get("test") in ("BUF500", "BAL500"):
@@ -536,6 +541,12 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
+    if test.test == "SGM_BUFFER":
+        diff = result.get('difference_ci95') or [None, None]
+        return (f"{result.get('progress', {}).get('bets')} 張；ROI {fmt(result.get('roi'))} "
+                f"[{fmt(ci[0])}, {fmt(ci[1])}]；同期 {result.get('baseline_bets')} 張 "
+                f"ROI {fmt(result.get('baseline_roi'))}；差 {fmt(result.get('roi_difference'))} "
+                f"[{fmt(diff[0])}, {fmt(diff[1])}]")
     if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500", "FEATURED_V2_ROLLBACK"):
         return (f"{result.get('n_bets')} 注、同期基線 {result.get('baseline_bets')} 注、{result.get('days')} 日；"
                 f"ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]")
@@ -892,7 +903,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test == "3PM_BB":
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 腿" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("BR3", "BR4", "SGM_EDGE"):
+        elif test.test in ("BR3", "BR4", "SGM_EDGE", "SGM_BUFFER"):
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "SGM_AV":
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))

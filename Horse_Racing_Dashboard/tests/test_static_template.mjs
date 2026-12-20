@@ -119,7 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       restoreTennisView, tennisStats, tennisPnl, tennisSelectRows, tennisRenderBets, tennisLoadMore, setTennisFilter, renderTennisWorkspace, loadSportsBetLedger,
       setTennisQueryForTest: (query) => { tennisSearch = query; },
       setTennisLimitForTest: (limit) => { tennisLimit = limit; },
-      nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
+      nbaSgmBufferSection: typeof nbaSgmBufferSection === 'function' ? nbaSgmBufferSection : undefined, nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
       nbaShouldAutoRefresh, racingShouldAutoRefresh, checkForNewSnapshot, setNbaPeriod, setSportsTab,
       setPendingBetSyncForTest: (value) => { hasPendingCommittedChanges = value; }, reloadSnapshot, restoreNbaTrackingView,
       getSportsTabForTest: () => activeSportsTab,
@@ -4381,4 +4381,40 @@ test('NBA featured v2 displays engine median and hides missing historical values
   assert.match(html, /預計 12 · 中位 11 · 過線 60%/);
   const old = {...row,rule:'nba-featured-ou-v1',legs:[{...row.legs[0],mu:null,median:null,p_over_model:null}]};
   assert.doesNotMatch(api.nbaFeaturedSlips([old]), /中位 11|v2・試上線/);
+});
+
+test('NBA 高緩衝 SGM shows recorded paper tickets and hides missing history', () => {
+  const ticket = {day:'2026-12-22',game_tag:'AAA_BBB',snapshot_id:'s',state:'won',profit:1,
+    price:2,p_joint:.7,p_joint_adj:.68,ev_raw:.4,ev_adj:.36,
+    legs:[{player:'A',market:'pts',line:5,signed_buffer:3,nb_median:8}]};
+  const show=sgm_buffer_records=>loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],featured_forward_counts:{sgm_buffer:1},sgm_buffer_records}}}}}).renderSportsWorkspace('nba');
+  assert.doesNotMatch(show([]),/高緩衝 SGM/);
+  const html=show([ticket]);
+  assert.match(html,/高緩衝 SGM（紙上・未上線）/);
+  assert.match(html,/緩衝 3\.0 · 中位 8/);
+  assert.match(html,/校準 EV 36%/);
+  assert.match(html,/1<small> \/ 100 張/);
+});
+
+
+test('NBA 高緩衝 SGM respects selected history month', () => {
+  const ticket = day => ({day, game_tag:day, state:'won', profit:1, price:2, p_joint:.7, p_joint_adj:.7, ev_raw:.4, ev_adj:.4,
+    legs:[{player:'A',market:'pts',line:5,signed_buffer:3,nb_median:8}]});
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],sgm_buffer_records:[ticket('2026-11-15'),ticket('2026-12-15')]}}}}});
+  api.setNbaPeriod('history','m:2026-11');
+  const html=api.nbaSgmBufferSection(true);
+  assert.match(html,/2026-11-15/);
+  assert.doesNotMatch(html,/2026-12-15/);
+});
+
+test('NBA 高緩衝 SGM baseline follows selected period', () => {
+  const ticket = day => ({day, state:'won', profit:1, price:2, p_joint:.7, p_joint_adj:.7, ev_raw:.4, ev_adj:.4,
+    legs:[{player:'A',market:'pts',line:5,signed_buffer:3,nb_median:8}]});
+  const baseline={days:[{day:'2026-11-15',bets:2,wins:1,profit:1},{day:'2026-12-15',bets:1,wins:0,profit:-1}],incomplete_days:['2026-12-15']};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],sgm_buffer_records:[ticket('2026-11-15'),ticket('2026-12-15')],sgm_buffer_baseline:baseline}}}}});
+  api.setNbaPeriod('history','m:2026-11');
+  const html=api.nbaSgmBufferSection(true);
+  assert.match(html,/現行 SGM 同期 ROI<\/span><strong>50%/);
+  assert.match(html,/2 張已結算 · 中 1/);
+  assert.doesNotMatch(html,/同期現行 SGM 資料未齊/);
 });

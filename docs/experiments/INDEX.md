@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261221-01](EXP-20261221-01-nba-sgm-buffer-shadow.md) | 2026-12-21 | NBA | 高緩衝 SGM 紙上 shadow | **草稿、未啟動**：本地實作待覆核；校準樣本差異待核實 |
 | [EXP-20261220-01](EXP-20261220-01-nba-featured-v2.md) | 2026-12-20 | NBA | 大細盤精選 v2，不換注及撤回監察 | **實作未完成，未啟動**：發佈、shadow、tracker、dashboard 未接線 |
 | [EXP-20261218-08](EXP-20261218-08-nba-sgm-edge-legs.md) | 2026-12-18 | NBA | SGM edge 腿 dev 前後半重播 | 探索；固定抽水及無真 SGM 報價，未核實正式對照 |
 | [EXP-20261218-07](EXP-20261218-07-nba-sgm-two-leg-banker.md) | 2026-12-18 | NBA | Two-leg SGM dev replay | Exploratory; baseline not verified; ROI unavailable |

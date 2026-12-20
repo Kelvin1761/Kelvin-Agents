@@ -1020,6 +1020,42 @@ def _sgm_edge_step(day: str, log: Any, *, snapshot: Path | None = None, folder: 
             pass
 
 
+def _sgm_buffer_step(day: str, log: Any, *, snapshot: Path | None = None) -> None:
+    """Paper shadow only; failures never interrupt the existing NBA card."""
+    step = 'sgm_buffer_record' if snapshot is not None else 'sgm_buffer_settle'
+    try:
+        import nba_sgm_buffer_shadow
+        result = (nba_sgm_buffer_shadow.record(day, snapshot, NBA_ANALYSIS) if snapshot is not None
+                  else nba_sgm_buffer_shadow.settle(day, NBA_ANALYSIS, market_ledger.ledger_root()))
+        log.step(step, 'lock_timeout' if result == 'lock_timeout' else 'ok', result=result)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            log.step(step, 'failed', error=f'{type(exc).__name__}: {exc}')
+        except Exception:
+            pass
+
+
+def _sgm_buffer_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> None:
+    """Bound paper quote work independently, after all production publication."""
+    try:
+        code = (f"import sys; sys.path[:0] = {[str(PROJECT_ROOT), str(NBA_SKILL)]!r}; "
+                "import nba_sgm_buffer_shadow as s; "
+                "print(s.record(sys.argv[1], sys.argv[2], sys.argv[3]))")
+        result = subprocess.run([sys.executable, '-c', code, day, str(snapshot), str(NBA_ANALYSIS)],
+                                cwd=HERE, capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=True)
+        outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
+        log.step('sgm_buffer_record', 'ok', result=outcome)
+        if outcome == 'recorded':
+            log.step('sgm_buffer_dashboard', _deploy('NBA SGM buffer shadow update', folder))
+    except subprocess.TimeoutExpired:
+        log.step('sgm_buffer_record', 'shadow_timeout')
+    except Exception as exc:  # Shadow and its deployment cannot undo published content.
+        try:
+            log.step('sgm_buffer_record', 'failed', error=f'{type(exc).__name__}: {exc}')
+        except Exception:
+            pass
+
+
 def _forward_tracker(log: Any) -> None:
     """EXP-20261109-04: forward tests — first time a checkpoint is reached, freeze + Telegram once."""
     receipt = {}
@@ -1951,6 +1987,8 @@ def run_pregame(
     _record_featured_shadow(target_date, folder, snapshot, log)
     _sgm_edge_step(target_date, log, snapshot=snapshot, folder=folder)
     _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
+    if not is_preseason:
+        _sgm_buffer_after_publish(target_date, snapshot, folder, log)
     return "complete"
 
 
@@ -2263,6 +2301,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _settle_market_ledger(archives[0], target_date, log)
                     _settle_featured_shadow(target_date, archives, log)
                     _sgm_edge_step(target_date, log)
+                    _sgm_buffer_step(target_date, log)
                     _retry_archived_reports(target_date, log)
                     _forward_tracker(log)
             else:
@@ -2324,6 +2363,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
         _settle_market_ledger(archive if archive.is_dir() else folder, target_date, log)
         _settle_featured_shadow(target_date, [archive if archive.is_dir() else folder], log)
         _sgm_edge_step(target_date, log)
+        _sgm_buffer_step(target_date, log)
         _forward_tracker(log)
         _post_review(target_date, log)
     board_has_bets = False
