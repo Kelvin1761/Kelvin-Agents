@@ -39,6 +39,9 @@ if str(HERE) not in sys.path:
 
 import dev_inventory  # noqa: E402
 import dev_judge  # noqa: E402
+import dev_pack_census  # noqa: E402
+import dev_pack_pit  # noqa: E402
+import dev_pack_verifier  # noqa: E402
 import dev_paired  # noqa: E402
 import hypothesis_factory  # noqa: E402
 import learning_prioritiser  # noqa: E402
@@ -464,11 +467,18 @@ def _hkjc_season(day):
 
 
 def verify_pack(paths, domain):
-    """檢查 packs/<domain>.verification.json 獨立驗證證明；缺證據就 blocked_unverified_pack。"""
+    """檢查 packs/<domain>.verification.json 獨立驗證證明；缺證據或舊格式就 blocked_unverified_pack。"""
     base = {'domain': domain, 'verified': False}
+    if domain in SPORTS:
+        return dict(base, reason='pending_pack',
+                    detail='full historical dev pack builder unavailable（球類唔套賽馬三元組）')
+    if domain not in RACING:
+        return dict(base, reason='unknown_domain')
     att_path = paths.packs / (domain + '.verification.json')
     if not att_path.is_file():
         return dict(base, reason='no_verification_evidence', detail=UNVERIFIED_DETAIL)
+    if att_path.is_symlink():
+        return dict(base, reason='invalid_verification_evidence', detail='attestation symlink rejected')
     att_raw = att_path.read_bytes()
     try:
         att = json.loads(att_raw)
@@ -478,15 +488,34 @@ def verify_pack(paths, domain):
             or att.get('race_completeness') != 'verified' or att.get('pit_provenance') != 'verified'):
         return dict(base, reason='verification_incomplete',
                     detail='要 race_completeness＝verified 同 pit_provenance＝verified')
+    if att.get('attestation_version') != dev_pack_verifier.ATTESTATION_VERSION:
+        return dict(base, reason='legacy_attestation_unverified',
+                    detail='舊證明格式缺少 PR2a verifier 版本、政策 SHA、來源清單或簽署，一律當未驗證')
+    if att.get('verifier_version') != dev_pack_verifier.VERIFIER_VERSION:
+        return dict(base, reason='verifier_version_mismatch',
+                    detail=f"期望 {dev_pack_verifier.VERIFIER_VERSION}，見到 {att.get('verifier_version')!r}")
+    policy_sha = att.get('policy_sha256')
+    if not isinstance(policy_sha, str) or len(policy_sha) != 64 or any(c not in '0123456789abcdef' for c in policy_sha):
+        return dict(base, reason='attestation_metadata_invalid', detail='policy_sha256 invalid')
+    if policy_sha != dev_pack_verifier.policy_sha256():
+        return dict(base, reason='policy_sha256_mismatch')
+    sources = att.get('sources')
+    if not isinstance(sources, list) or not sources:
+        return dict(base, reason='attestation_metadata_invalid', detail='sources missing')
+    ind_ok, ind_reason = dev_pack_verifier.check_independence(att.get('producer'), att.get('verifier'))
+    if not ind_ok:
+        return dict(base, reason=ind_reason)
     evidence = att.get('evidence')
     if not isinstance(evidence, list) or not evidence:
         return dict(base, reason='verification_evidence_missing')
     for item in evidence:
-        try:
-            if _sha_file(item['path']) != item['sha256']:
-                return dict(base, reason='evidence_sha_mismatch', path=item['path'])
-        except (OSError, KeyError, TypeError):
-            return dict(base, reason='evidence_missing', path=str(item))
+        ev_ok, ev_reason, ev_detail = dev_pack_verifier.validate_evidence_entry(item)
+        if not ev_ok:
+            return dict(base, reason=ev_reason, **{k: v for k, v in ev_detail.items() if k in ('path', 'type')})
+    for path_key in ('pack_path', 'allowed_dates_path', 'census_path'):
+        path_ok, path_reason = dev_pack_verifier.validate_allowed_path(att.get(path_key))
+        if not path_ok:
+            return dict(base, reason=path_reason, path=str(att.get(path_key)))
     try:
         pack_raw = Path(att['pack_path']).read_bytes()
         dates_raw = Path(att['allowed_dates_path']).read_bytes()
@@ -549,10 +578,38 @@ def verify_pack(paths, domain):
         return dict(base, reason='duplicate_race')
     if set(ids) != set(census_ids):
         return dict(base, reason='pack_races_mismatch_census', detail='pack 場次同凍結 census 唔一致（缺場或多場）')
+    if att.get('status') != 'verified' or att.get('blockers') != []:
+        return dict(base, reason='verification_incomplete',
+                    detail='attestation 狀態唔係 verified 或仍有 blockers')
+    if not isinstance(att.get('audit_result'), dict) or not isinstance(att.get('audit_result_sha256'), str):
+        return dict(base, reason='audit_result_missing',
+                    detail='attestation 缺少 audit_result 同 audit_result_sha256')
+    ar_ok, ar_reason = dev_pack_verifier._audit_result_consistent(att, allow_signoff_blockers=False)
+    if not ar_ok:
+        return dict(base, reason=ar_reason, detail='audit_result 內容或 SHA 唔一致')
+    for field_name, ev_type in (('census_result', 'census'), ('pit_result', 'pit_lineage')):
+        res_ok, res_reason, res_detail = dev_pack_verifier.verify_result_artifact(
+            att, field_name, ev_type, domain=domain, require_file=True,
+        )
+        if not res_ok:
+            return dict(base, reason=res_reason, detail=str(res_detail))
+    if domain not in dev_pack_census.SUPPORTED_DOMAINS:
+        return dict(base, reason=f'{domain}_census_builder_unsupported',
+                    detail=f'PR2a 未實作 {domain} 正式獨立 census builder；一律阻塞')
+    if domain not in dev_pack_pit.SUPPORTED_PIT_DOMAINS:
+        return dict(base, reason=f'{domain}_pit_lineage_unsupported',
+                    detail=f'PR2a 未實作 {domain} 正式 PIT adapter；一律阻塞')
+    sig_ok, sig_reason, sig_detail = dev_pack_verifier.verify_signoff(
+        paths.control, att, allow_signoff_blockers=False,
+    )
+    if not sig_ok:
+        return dict(base, reason=sig_reason, detail=sig_detail.get('error') or sig_detail.get('limitation'))
     version = _sha(canonical([att.get('pack_sha256'), att.get('allowed_dates_sha256'), _sha(att_raw),
-                              inventory['sha256'], census_sha]).encode())
+                              inventory['sha256'], census_sha, att['audit_result_sha256'],
+                              att['census_result']['sha256'], att['pit_result']['sha256']]).encode())
     return {'domain': domain, 'verified': True, 'data_version': version, 'pack_sha256': att['pack_sha256'],
-            'attestation_sha256': _sha(att_raw), 'records': records, 'allowed': set(allowed)}
+            'attestation_sha256': _sha(att_raw), 'verifier_version': att['verifier_version'],
+            'records': records, 'allowed': set(allowed)}
 
 
 def _pack_public(pack):

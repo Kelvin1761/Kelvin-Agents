@@ -24,10 +24,10 @@ def test_legacy_brief_hash_unchanged(domain, expected):
     assert hashlib.sha256(brief.encode()).hexdigest() == expected
 
 
-def mock_runner(root, reply='VERDICT: SHIP'):
+def mock_runner(root, reply='VERDICT: SHIP', *, role='review', model='gpt-6.2-sol'):
     def run(*args):
-        row = {'ts': NOW.timestamp() - 1, 'role': 'review', 'ok': True,
-               'model': 'gpt-6.2-sol', 'thread_id': 'test-thread',
+        row = {'ts': NOW.timestamp() - 1, 'role': role, 'ok': True,
+               'model': model, 'thread_id': 'test-thread',
                'output_sha256': hashlib.sha256(reply.encode()).hexdigest(),
                'prompt_sha256': hashlib.sha256(args[0].encode()).hexdigest()}
         (root / 'codex_delegations.jsonl').write_text(json.dumps(row) + '\n')
@@ -212,3 +212,41 @@ def test_resealed_family_mismatching_screen_never_generates_brief(tmp_path):
     result = signoff.review_proposal(path, root=tmp_path, now=NOW, runner=lambda *a: called.append(a))
     assert result['status'] == 'pending' and 'screen family mismatch' in result['reason']
     assert not called
+
+
+@pytest.mark.parametrize('role,model,accepted', [
+    ('review', 'gpt-6.2-sol', True),
+    ('review_sol', 'gpt-6.2-sol', True),
+    ('review', 'gpt-6.2-astra', True),
+    ('review_sol', 'gpt-6.2-astra', True),
+    ('grunt', 'gpt-6.2-sol', False),
+    ('quick', 'gpt-6.2-astra', False),
+    ('review_sol', 'gpt-5-terra', False),
+    ('review', 'gemini-helium', False),
+])
+def test_attack_review_sol_role_and_shared_astra_sol_allowlist(tmp_path, role, model, accepted):
+    """Attack 5: find_provenance accepts review/review_sol with Astra/Sol only, shared with registry."""
+    root = tmp_path / f'{role}-{model}'
+    root.mkdir()
+    arm, package = setup(root)
+    path = root / 'learning/proposals/2026Q3/au/arm-1.json'
+    result = signoff.review_proposal(path, root=root, now=NOW,
+                                     runner=mock_runner(root, role=role, model=model))
+    if accepted:
+        assert result['status'] == 'signed'
+        package.update(signoff=result['signoff'], bundle_sha256=result['bundle_sha256'])
+        assert registry.register(arm, 'H-1', package, root=root, proposal=path, now=NOW)
+    else:
+        assert result['status'] == 'pending'
+        # Even a hand-forged provenance record must be rejected by both signoff and registry
+        review_text = 'VERDICT: SHIP'
+        review_sha = hashlib.sha256(review_text.encode()).hexdigest()
+        proposal, data, hashes = signoff.attachments(path, root)
+        prompt_sha = hashlib.sha256(signoff.make_brief(proposal, data, hashes).encode()).hexdigest()
+        ts = NOW.timestamp() - 1
+        row = {'ts': ts, 'role': role, 'ok': True, 'model': model, 'thread_id': 't-bad',
+               'output_sha256': review_sha, 'prompt_sha256': prompt_sha}
+        (root / 'codex_delegations.jsonl').write_text(json.dumps(row) + '\n')
+        with pytest.raises(ValueError, match='provenance'):
+            signoff.find_provenance(root, model, review_sha, NOW.isoformat(), prompt_sha)
+        assert signoff.is_allowed_review_model(model) is (model in ('gpt-6.2-sol', 'gpt-6.2-astra'))
