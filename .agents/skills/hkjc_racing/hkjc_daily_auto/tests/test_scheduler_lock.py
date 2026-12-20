@@ -27,6 +27,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 import hkjc_daily_schedule as sched
 
 
+@pytest.fixture(autouse=True)
+def _intraday_never_dormant_here():
+    """呢度測鎖，唔測時段：唔准因為跑測試嗰陣唔喺 intraday 窗口就提早 dormant 走人。"""
+    with mock.patch.object(sched, "_intraday_must_be_dormant", return_value=False):
+        yield
+
+
 @pytest.fixture
 def lock_path(tmp_path):
     return tmp_path / "hkjc_daily_state.lock"
