@@ -150,6 +150,15 @@ def compare(day, payload, root, fetch, now, *, clock=None):
         except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
             problems += 1
 
+    def read_clock(previous):
+        observed = clock() if clock is not None else now
+        if (not isinstance(observed, datetime) or observed.utcoffset() is None
+                or observed.timestamp() < previous.timestamp()
+                or observed.astimezone(SYDNEY).date().isoformat() != day):
+            raise ValueError('observation clock invalid')
+        return observed
+
+    last = now
     conflicts = []
     for key, targets in pending.items():
         if len(targets) != 1:
@@ -158,14 +167,17 @@ def compare(day, payload, root, fetch, now, *, clock=None):
         venue, future = targets[0]
         try:
             page = fetch(key)
-            observed = clock() if clock is not None else now
-            if (not isinstance(observed, datetime) or observed.utcoffset() is None
-                    or observed < now or observed.astimezone(SYDNEY).date().isoformat() != day):
-                raise ValueError('observation clock invalid')
+        except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
+            problems += 1
+            continue
+        # Source errors affect one venue. A clock moving backwards invalidates
+        # the entire ordering, even if it stays later than the initial sample.
+        last = read_clock(last)
+        try:
             # A slow request can finish after the jump. Do not issue a stale
             # pre-race withdrawal alert for a race which has already started.
             still_future = {n: row for n, row in future.items()
-                            if _number(row['start_time']) > observed.timestamp()}
+                            if _number(row['start_time']) > last.timestamp()}
             if not still_future:
                 continue
             stale, uncertain = _compare(key, page, still_future)
@@ -178,10 +190,7 @@ def compare(day, payload, root, fetch, now, *, clock=None):
                          for n, number in stale)
     # Another venue's request or HTML parsing may have crossed an earlier
     # race's start even after that venue was checked.
-    end = clock() if clock is not None else now
-    if (not isinstance(end, datetime) or end.utcoffset() is None
-            or end < now or end.astimezone(SYDNEY).date().isoformat() != day):
-        raise ValueError('observation clock invalid')
+    end = read_clock(last)
     conflicts = [item for item in conflicts if item[3] > end.timestamp()]
     return {'checked_meetings': checked, 'uncertain_meetings': problems,
             'stale_runners': len(conflicts),

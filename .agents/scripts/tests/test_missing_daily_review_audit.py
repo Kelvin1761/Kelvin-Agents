@@ -45,7 +45,11 @@ def test_missing_complete_stale_and_aggregate(tmp_path):
 
 
 def test_no_events_reconciliation_and_recent_are_distinct(tmp_path):
-    report = numeric(); report['summary']['legs'] = 0
+    report = numeric()
+    report['summary']['legs'] = 0
+    save(tmp_path, 'json', report)
+    assert reason(tmp_path) == {'numeric_unverified': 1}
+    report['reconciliation']['legs_settled'] = 0
     save(tmp_path, 'json', report)
     assert reason(tmp_path) == {'no_numeric_events': 1}
     report = numeric(); report['reconciliation']['featured_unsettled'] = 1

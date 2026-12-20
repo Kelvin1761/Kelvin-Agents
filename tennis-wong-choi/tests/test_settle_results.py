@@ -278,7 +278,7 @@ def test_empty_message_exception_records_discarded_and_date_error_stays_safe(mon
     monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
     monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: {})
     out = results.fetch_results_for_date('2026-01-02')
-    assert out['error'] == '' and out['source_observations'][0]['discarded_rows'] == 1
+    assert out['error'] == 'TimeoutError' and out['source_observations'][0]['discarded_rows'] == 1
     assert out['source_observations'][1]['state'] == 'failed'
     monkeypatch.setattr(results, '_result_lookup_dates', lambda day: (_ for _ in ()).throw(ValueError()))
     out = results.fetch_results_for_date('2026-01-02')
@@ -292,3 +292,75 @@ def test_fetch_diagnostic_rejects_malformed_metadata_and_keeps_fallback_signal()
     assert _result_fetch_diagnostic({'rows_seen': 0, 'lookup_audit': None})['state'] == 'no_rows_observed'
     out = _result_fetch_diagnostic({'rows_seen': 0, 'lookup_audit': [{'date': 'private details', 'state': 'ok', 'rows': 1}]})
     assert out['lookup_audit'] == [] and 'private details' not in repr(out)
+
+
+def test_invalid_provider_shapes_are_failed_attempts_and_keep_fallbacks(monkeypatch):
+    from tennis_wc.run import _result_fetch_diagnostic
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+    calls = []
+    class Provider:
+        provider_name = 'composite'
+        def fetch_historical_matches(self, start, end):
+            return [{'won': True}] if start == '2026-01-02' else self.response
+    p = Provider()
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: p)
+    monkeypatch.setattr(results, '_store_result_rows', lambda d, rows, provider: calls.append(rows) or 0)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *a: {})
+    def raises(day):
+        raise TimeoutError()
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', raises)
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results',
+                        lambda day: {'imported': 2, 'rows_parsed': 2})
+    for invalid in ({}, '', 'private', {'bad': True}, None, [None], (3,), iter([{'won': True}])):
+        p.response = invalid
+        out = results.fetch_results_for_date('2026-01-02')
+        assert calls[-1] == [] and out['error'] == 'TypeError'
+        assert out['tennismylife']['error'] == 'TimeoutError' and out['tennisexplorer']['imported'] == 2
+        assert [o['state'] for o in out['source_observations']] == [
+            'nonempty','failed','not_attempted','failed','nonempty']
+        assert out['source_observations'][0]['discarded_rows'] == 1
+        evidence = _result_fetch_diagnostic(out)
+        assert evidence['source_errors'] == 2 and evidence['state'] == 'source_error'
+        assert 'private' not in repr(evidence)
+    p.response = ()
+    out = results.fetch_results_for_date('2026-01-02')
+    assert calls[-1] == [{'won': True}] and out['error'] is None
+
+
+def test_empty_exception_and_malformed_counts_audit_stay_unverified():
+    from tennis_wc.run import _result_fetch_diagnostic as diagnostic
+    from tennis_wc.settle.results import _source_observations
+    day = '2026-01-02'
+    for error in ('', 'private'):
+        result = diagnostic({'error': error, 'tennismylife': {'error': error}, 'rows_seen': 4})
+        assert result['source_errors'] == 2 and result['errors_by_source']['composite'] == 1
+        assert result['state'] == 'source_error' and 'private' not in repr(result)
+    for bad in (True, 0.5, -1, float('nan'), float('inf'), 10_000_001, '1'):
+        assert diagnostic({'rows_seen': bad})['state'] == 'unknown'
+        assert diagnostic({'tennisexplorer': {'imported': bad}})['state'] == 'unknown'
+    def event(state,rows=None):
+        return {'date': day, 'state': state, 'rows': rows}
+    for state in ([], {}, 1, None, 'PRIVATE'):
+        obj = {'rows_seen': 2,'lookup_audit':[event(state)]}
+        result = diagnostic(obj)
+        assert result['lookup_audit'] == [] and result['state'] == 'unknown'
+        assert 'PRIVATE' not in repr(result)
+    assert diagnostic({'lookup_audit':[event('error')], 'rows_seen':1})['source_errors'] == 1
+    assert diagnostic({'error':'', 'lookup_audit':[event('error')]})['source_errors'] == 1
+    assert diagnostic({'lookup_audit':[event('not_attempted')],'rows_seen': 0})['state'] == 'unknown'
+    assert diagnostic({'tennisexplorer':{'rows_skipped': 2,'rows_parsed': 1}})['state'] == 'partial'
+    obs = _source_observations(day, {'tennisexplorer': {'rows_parsed': 0, 'error': ''},
+                                     'lookup_audit': [{'date': [], 'state': 'ok', 'rows': 1}]}, 'test')
+    assert obs[-1]['state'] == 'failed' and obs[0]['state'] == 'unknown'
+
+
+def test_composite_cannot_imply_full_coverage_without_dated_audit():
+    from tennis_wc.run import _result_fetch_diagnostic as check
+    days = ['2026-01-02', '2026-01-01','2026-01-03']
+    good = dict(provider='composite',rows_seen=1,lookup_dates=days,
+                lookup_audit=[dict(date=d,state='ok',rows=1) for d in days])
+    assert check(good)['state'] == 'data_seen'
+    assert check(dict(good,lookup_dates=days[::-1]))['state'] == 'unknown'
+    assert check(dict(good,lookup_audit=None))['state'] == 'unknown'
+    assert check(dict(good,lookup_audit=good['lookup_audit'][:2]))['state'] == 'unknown'

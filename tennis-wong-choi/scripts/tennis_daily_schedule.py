@@ -185,7 +185,18 @@ def weekly_vacuum(today: date, *, db_path: Path | None = None,
 
 
 def _quality_counts(payload: dict) -> dict:
+    """Keep optional counters from interrupting readiness or publication."""
+    try:
+        return _diagnostic_counts(payload)
+    except Exception:  # noqa: BLE001 - a failed diagnostic is visible to the audit
+        return {"state": "unknown"}
+
+
+def _diagnostic_counts(payload: dict) -> dict:
     """Compact, non-identifying counters for the daily audit, independent of readiness."""
+    for key in ("pregame_skipped", "source_warnings"):
+        if key in payload and not isinstance(payload[key], list):
+            raise ValueError("invalid diagnostic list")
     warnings = [w for w in (payload.get("source_warnings") or []) if isinstance(w, dict)]
     from tennis_wc.monitor import diagnostic_warning_counts
     warning_counts = diagnostic_warning_counts(warnings)["warning_counts"]
@@ -208,12 +219,14 @@ def _quality_counts(payload: dict) -> dict:
         counts["predicted"] = stored
         counts["missing_predictions"] = max(0, analysed - stored - pricing_skips)
     def maximum(key):
-        return max((w[key] for w in warnings if type(w.get(key)) is int and w[key] >= 0), default=0)
-    counts["conflicts"] = maximum("held_identity_conflicts")
+        return max((w[key] for w in warnings if type(w.get(key)) is int and w[key] >= 0), default=None)
+    if (conflicts := maximum("held_identity_conflicts")) is not None:
+        counts["conflicts"] = conflicts
     # Examples are a capped sample of incidents, not extra conflicted records.
     if warning_counts.get("identity_conflict_examples"):
         counts["conflict_examples"] = warning_counts["identity_conflict_examples"]
-    counts["serve_age_days"] = maximum("model_serve_age_days")
+    if (age := maximum("model_serve_age_days")) is not None:
+        counts["serve_age_days"] = age
     counts["missing_families"] = sum(w.get("source") == "prop_family_absent" for w in warnings)
     return counts
 
@@ -365,15 +378,20 @@ def daily(today: date) -> None:
     history = _lowtier_corpus(yesterday)
     log(f"Reviewing previous day: {yesterday}")
     review = run.review_day(yesterday)
-    review.setdefault("source_errors", []).extend({"source": "tennisexplorer_history", **e}
-                                   for e in (history or {}).get("errors", []))
+    history = history if isinstance(history, dict) else {}
+    history_errors = history.get("errors")
+    if isinstance(history_errors, list):
+        review.setdefault("source_errors", []).extend({"source": "tennisexplorer_history", **e}
+                                                     for e in history_errors if isinstance(e, dict))
+    review.setdefault("source_errors", [])
+    previous = history.get("source_observations")
+    previous = previous if isinstance(previous, list) else []
     result_payload = review.get("results")
     result_observations = result_payload.get("source_observations") if isinstance(result_payload, dict) else None
     result_observations = result_observations if isinstance(result_observations, list) else []
     _CONTROL_ANALYSES.append({"date": yesterday, "stage": "review", "errors": review["source_errors"],
                               "error_count": len(review["source_errors"]),
-                              "source_observations": ((history or {}).get("source_observations") or [])
-                              + result_observations})
+                              "source_observations": previous + result_observations})
     if review["source_errors"]:
         log(f"WARNING: review source_errors: {json.dumps(review['source_errors'], ensure_ascii=False)}")
     try:
@@ -469,7 +487,7 @@ def _lowtier_corpus(match_date: str) -> dict:
         log(f"Lower-tier corpus: {summary.get('matches')} matches, {summary.get('players_created')} new players")
         return summary
     except Exception as exc:  # noqa: BLE001
-        log(f"WARNING: lower-tier corpus top-up failed: {exc}")
+        log(f"WARNING: lower-tier corpus top-up failed: {type(exc).__name__}")
         try:
             from tennis_wc.sources.ingest_tennisexplorer_history import store_failure_observation
             failed = store_failure_observation(exc, match_date)
@@ -478,7 +496,7 @@ def _lowtier_corpus(match_date: str) -> dict:
         if failed is not None:
             return {"errors": [{"date": match_date, "phase": "store", "error": "history store failed"}],
                     "source_observations": [failed]}
-        return {"errors": [{"error": f"{type(exc).__name__}: {exc}"}],
+        return {"errors": [{"error": type(exc).__name__}],
                 "source_observations": [{"source": "tennisexplorer_history", "date": match_date,
                     "observed_at": datetime.now(timezone.utc).isoformat(),
                     "source_identity": "unconfirmed", "parser_passed": None,

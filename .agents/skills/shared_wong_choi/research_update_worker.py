@@ -45,12 +45,26 @@ def launch(root, *, mode):
 
 
 def _bounded(call, seconds=45):
+    """One isolated worker, one timer. Convert cancellation outside input handlers."""
+    if type(seconds) is not int or seconds <= 0:
+        raise ValueError('invalid research time budget')
+
+    class _Deadline(BaseException):
+        # TimeoutError is an OSError and is routinely caught by source readers.
+        # The signal must also survive optional stages catching Exception.
+        pass
+
     def timeout(_signum, _frame):
-        raise TimeoutError('research update task exceeded time budget')
+        raise _Deadline()
+
+    if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
+        raise RuntimeError('another timer is active')
     old = signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(seconds)
     try:
+        signal.alarm(seconds)
         return call()
+    except _Deadline:
+        raise TimeoutError('research update task exceeded time budget') from None
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old)

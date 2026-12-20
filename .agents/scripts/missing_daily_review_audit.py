@@ -96,11 +96,9 @@ def numeric_status(report, day, now):
     if (not stamp or stamp > now or stamp.astimezone(SYDNEY).date() < date.fromisoformat(day)
             or any(type(n) is not int or n < 0 for n in (legs, settled, unsettled))):
         return 'numeric_invalid'
-    if legs == 0:
-        return 'no_numeric_events'
     if rec.get('ok') is not True or legs != settled or unsettled != 0:
         return 'numeric_unverified'
-    return 'numeric_ok'
+    return 'numeric_ok' if legs else 'no_numeric_events'
 
 
 def audit(root, days, *, now=None, grace_seconds=600, pending_seconds=3600):

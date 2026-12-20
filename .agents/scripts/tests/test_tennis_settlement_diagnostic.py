@@ -261,3 +261,22 @@ def test_unverified_timing_never_reports_relisting_or_cancelled(tmp_path):
     base = {'same_day': 3, 'different_day': 1, 'unverified_day': 0, 'not_listed': 1}
     for changed in ({'same_day': 2}, {'different_day': True}, {'not_listed': 5}, {'not_listed': -1}):
         assert not diag._fixture_timing_note({**base, **changed}, 4)
+
+
+def test_distinct_fixtures_reported_only_if_all_pending_ids_resolve(tmp_path):
+    p = tmp_path/'fixtures.db'
+    build_details(p)
+    c = snapshot(p)
+    original = diag.pending_data_breakdown(c, '2026-12-18', NOW)
+    c.close()
+    assert original['fixture_records'] is None
+    assert '賽事編號' not in diag.breakdown_note(original, 12)
+    with sqlite3.connect(p) as cx:
+        cx.execute('UPDATE prop_tracker SET match_id=1 WHERE match_id=99')
+    c = snapshot(p)
+    aligned = diag.pending_data_breakdown(c, '2026-12-18', NOW)
+    c.close()
+    assert aligned['fixture_records'] == 6
+    assert '12 個待結盤涉及 6 個賽事編號' in diag.breakdown_note(aligned, 12)
+    for invalid in [None, True, 0, -1, 13, 'private']:
+        assert '賽事編號' not in diag.breakdown_note(dict(aligned, fixture_records=invalid),12)

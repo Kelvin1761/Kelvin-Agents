@@ -8,7 +8,13 @@ from datetime import date, datetime, time, timedelta
 import json
 from pathlib import Path
 import re
+import sys
 from zoneinfo import ZoneInfo
+
+_SHARED = Path(__file__).resolve().parents[1] / "skills/shared_racing/scripts"
+if str(_SHARED) not in sys.path:
+    sys.path.insert(0, str(_SHARED))
+from au_timetable_evidence import confirmed_abandoned
 
 _ZONE = ZoneInfo("Australia/Sydney")
 _PLACES = ("sb_place_early", "bf_place_t10")
@@ -31,7 +37,7 @@ def _count(value):
     return value
 
 
-def _review(control, day, expected, now):
+def _review(root, control, day, expected, now):
     stem = Path(control) / "reviews" / "au" / day
     report, page = stem.with_suffix(".json"), stem.with_suffix(".md")
     for path in (report, page):
@@ -47,15 +53,19 @@ def _review(control, day, expected, now):
     _require(recon["ok"] is True and _count(recon["missing_races"]) == 0
              and _count(recon["unjoined_horses"]) == 0 and not (record.get("pair_autopsy") or {}).get("error"))
     races = _count(record["summary"]["races"])
-    meetings = set()
+    meetings = {}
     total = 0
     for row in recon["meetings"]:
         name = row["meeting"]
         _require(re.fullmatch(re.escape(day) + r" .+ Race 1-[1-9]\d*", name) and name not in meetings)
-        meetings.add(name)
+        folders = [base / name for base in (Path(root), Path(root) / "Archive")
+                   if (base / name).exists() or (base / name).is_symlink()]
+        _require(len(folders) <= 1 and all(not f.is_symlink() and f.is_dir() for f in folders))
+        cancelled = confirmed_abandoned(folders[0], datetime.fromtimestamp(now, _ZONE)) if folders else set()
+        meetings[name] = cancelled
         n = _count(row["results_races"])
         _require(n == _count(row["detail_races"]) == _count(row["prob_races"]) and n > 0
-                 and n == int(name.rsplit("-", 1)[1]))
+                 and n + len(cancelled) == int(name.rsplit("-", 1)[1]))
         total += n
     _require(total == races == expected)
     return meetings
@@ -99,13 +109,18 @@ def _benter(root, day, expected, meetings):
             predictions[key] = k, set(names.values())
         else:
             predictions[key] = None
+    surplus = 0
     for arm in _ARMS:
         info = last["arms"][arm]
         written, skipped = _count(info["written"]), _count(info["skipped"])
         reasons = info["skip_reasons"]
+        accounted = written + _count(reasons.get("already_sealed", 0))
         _require(written + skipped == _count(info["candidates"])
                  and sum(map(_count, reasons.values())) == skipped
-                 and counts[arm] == written + _count(reasons.get("already_sealed", 0)))
+                 and counts[arm] >= accounted)
+        # A rerun can skip before deduplication. Aggregate receipts cannot
+        # authenticate earlier keys; keep a visible warning, never infer success.
+        surplus += counts[arm] - accounted
     for item in _rows(root, "_Results", day):
         arm = item.get("arm")
         key = (*benter_race_key(item, day), arm)
@@ -123,9 +138,12 @@ def _benter(root, day, expected, meetings):
                          and set(placed) <= names)
         outcomes[key] = state
     base = {(name, race) for (name, race, arm), status in outcomes.items() if arm is None and status == "matched"}
+    cancelled = set()
     if meetings is not None:
         _require(all(key[0] in meetings for block in (predictions, outcomes) for key in block))
-    _require(sum(key[2] is None for key in outcomes) <= expected)
+        cancelled = {(name, race) for name, races in meetings.items() for race in races}
+        _require(not any(key[:2] in cancelled and state == "matched" for key, state in outcomes.items()))
+    _require(sum(key[2] is None and key[:2] not in cancelled for key in outcomes) <= expected)
     place_rows = [outcomes.get(key) for key in predictions if key[2] in _PLACES]
     matched, void = place_rows.count("matched"), place_rows.count("void")
     missing_place = place_rows.count(None)
@@ -133,8 +151,9 @@ def _benter(root, day, expected, meetings):
     pending = missing_place + settle_errors
     _require(matched + void + pending == len(place_rows))
     # Multiple arms may share a race. Count an unmatched base race only once.
-    missing = len({k[:2] for k in predictions} - base)
+    missing = len({k[:2] for k in predictions} - base - cancelled)
     return dict(samples=len(place_rows), matched=matched, void=void, pending=pending,
+                surplus_unverified=surplus, cancelled=len(cancelled),
                 missing_place=missing_place, settle_errors=settle_errors,
                 unpaired=max(expected - len(base), missing), expected=expected)
 
@@ -151,7 +170,7 @@ def check(root, control, now, result):
         return []  # Night run still has time. Check at the first existing daily sweep.
     rows, meetings = [], None
     try:
-        meetings = _review(control, day, expected, now)
+        meetings = _review(root, control, day, expected, now)
         rows.append(_observation("au_review", "賽後覆盤核數", "ok", day,
                                  f"{expected} 場核數相符", samples=expected))
     except _READ_ERRORS:
@@ -161,10 +180,14 @@ def check(root, control, now, result):
         stats = _benter(root, day, expected, meetings)
         pending = stats["pending"]
         unpaired = stats["unpaired"]
-        state = "warn" if pending or unpaired or not stats["samples"] else "ok"
+        state = "warn" if pending or unpaired or stats["surplus_unverified"] or not stats["samples"] else "ok"
         note = (f"入位紀錄 {stats['samples']} 筆，已配對 {stats['matched']}，作廢 {stats['void']}，"
                 f"待查 {pending}（未有結算紀錄 {stats['missing_place']}，結算核對失敗 {stats['settle_errors']}）。"
                 f"基準未配對 {unpaired} 場")
+        if stats["surplus_unverified"]:
+            note += f"，另有 {stats['surplus_unverified']} 筆封存未能用本輪紀錄核實來源"
+        if stats["cancelled"]:
+            note += f"，取消 {stats['cancelled']} 場（保留原有待查紀錄）"
         if not stats["samples"]:
             note += "，未有可核對入位紀錄"
         rows.append(_observation("au_benter", "Benter 賽後核對", state, day, note, **stats))

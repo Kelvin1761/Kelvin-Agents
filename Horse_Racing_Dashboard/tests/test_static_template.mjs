@@ -3663,7 +3663,9 @@ test('exotic shadow shows missing prices and settlement', () => {
   assert.ok(match);
   const render = new Function('esc', `${match[0]}; return renderExoticShadow`)(s => String(s));
   const result = render({Q: [{combination: [1, 2], model_probability: .2, odds: null, hit: true, dividend: 30}]});
-  assert.match(result, /組合彩池｜Shadow・紙上・未入分/);
+  assert.match(result, /連贏、位置 Q 賽前紀錄（未入分）/);
+  assert.match(result, /開跑前至少 10 分鐘嘅留底價/);
+  assert.match(result, /預期回報只供覆盤/);
   assert.match(result, /未有賠率/);
   assert.match(result, /中 \$30\.00/);
   assert.equal(render(null), '');
@@ -4087,6 +4089,10 @@ test('Source notes distinguish parser observations from verified coverage or bet
   assert.match(draw(),/46 場有 2 場核實到同期連贏價，10 場過期，1 場報價對唔上/);
   au.observation.sealed_timetable_relation={same:15,changed:1,abandoned:2,unknown:1};
   assert.match(draw(),/19 場已封存紀錄嘅開跑時間，15 場吻合，1 場已改時，2 場已取消，1 場未能核實。開跑時間吻合唔代表報價仍然有效/);
+  au.observation.fresh_by_timetable={same:0,changed:1,abandoned:0,unknown:1};
+  assert.match(draw(), /當中 0 場報價喺總檢時同時間表吻合，1 場已改時，1 場未能核實時間。只供覆查/);
+  au.observation.fresh_by_timetable={same:1,changed:2,abandoned:0,unknown:0};
+  assert.doesNotMatch(draw(),/報價喺總檢時同時間表吻合/);
   au.observation.sealed_timetable_relation.same=46;
   assert.doesNotMatch(draw(),/已封存紀錄嘅開跑時間/);
   assert.match(draw(),/46 場有 2 場核實到同期連贏價/);
@@ -4285,7 +4291,7 @@ test("HK swaps display all six orders and hide stale or missing ranks", () => {
     assert.doesNotMatch(show({...race,...changes}), /共 6 注|兩注合計/);
   }
   const text = wcDevelopmentResults();
-  for (const t of ['雙膽互換','286 個賽日','−29.9%','1,154 匹','直路首選']) assert.ok(text.includes(t));
+  for (const t of ['雙膽互換','286 個賽日','−29.9%','暫時唔設最低賠率','209 日中有 56 日','全失 1 日','全失 44 日','1,154 匹','直路首選']) assert.ok(text.includes(t));
   const topics = Array.from(text.matchAll(/<summary>[^<]+<span>(\d+) 項<\/span><\/summary><dl>([\s\S]*?)<\/dl>/g));
   assert.equal(topics.length,6);
   for (const m of topics) assert.equal((m[2].match(/<dt>/g)||[]).length, Number(m[1]));
@@ -4311,4 +4317,16 @@ test("Featured missing paper ledger differs from zero settlements", () => {
   const view = app.renderFeatured();
   assert.match(view,/未有賽前紙上紀錄/);
   assert.doesNotMatch(view,/0 注已結|0\.0%|NaN/);
+});
+
+test('HK live coverage counts actual windows and never renders unexpected race text', () => {
+  const run = extra => loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,learning_board:{
+    generated_at:new Date().toISOString(),decision_center:{decisions:{count:0,rows:[]},
+    health:{system:'ok',domains:{hkjc:{status:'warning',checks:[{
+      id:'runtime',code:'hk_live',matched:10,count:11,races:[2,'<bad-source>'],status:'warning',...extra
+    }]}}}}}}).renderDecisionCenter();
+  assert.match(run({}), /四個彩池都收到報價 10\/11 個時段，第 2 場欠價/);
+  assert.doesNotMatch(run({}), /bad-source/);
+  assert.match(run({matched:12}), /賽前收價待核對/);
+  assert.match(run({code:'hk_live_unreadable'}), /賽前收價紀錄未能核對/);
 });

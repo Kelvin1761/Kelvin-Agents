@@ -765,8 +765,11 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
             if len(keys) != written + prior:
                 # A rerun can append one new prediction as well as retaining earlier ones.
                 # A single seal must never satisfy both counts.
-                bucket = warnings if not written and prior and len(keys) < prior else errors
-                bucket.append(f'AU Benter {day} {arm} 封印場數不符，見 {len(keys)}，已存 {prior} 加新增 {written}')
+                if len(keys) > written + prior:
+                    warnings.append(f'AU Benter {day} {arm} 另有 {len(keys)-written-prior} 筆封存未能用本輪紀錄核實來源')
+                else:
+                    bucket = warnings if not written and prior else errors
+                    bucket.append(f'AU Benter {day} {arm} 封印場數不符，見 {len(keys)}，已存 {prior} 加新增 {written}')
             if written == 0 and skipped == n and set(reasons) != {'already_sealed'}:
                 other = ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items()) if k != 'already_sealed')
                 warnings.append(f'AU Benter {day} {arm} {n} 場候選，原有封印 {len(keys)} 場，今次無新增，{other}{breakdown}')

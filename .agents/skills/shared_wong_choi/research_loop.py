@@ -91,22 +91,36 @@ def daily_refresh(root, *, now=None, config=None):
     Input timestamps must describe when all supplied snapshots became available.
     """
     from collections import Counter, defaultdict
+    from immutable_snapshot import bounded_regular_read
+    from research_worklist import MAX_QUEUE_BYTES, MAX_ROWS
     root = Path(root)
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None or now > datetime.now(timezone.utc):
         raise ValueError('invalid now')
     learning = root / 'learning'
     hypothesis_path = learning / 'hypotheses.jsonl'
-    hypotheses = ([json.loads(line) for line in hypothesis_path.read_text(encoding='utf-8').splitlines()
-                   if line.strip()] if hypothesis_path.exists() else [])
+    has_hypotheses = hypothesis_path.exists()
+    hypotheses = []
+    if has_hypotheses:
+        # An empty local journal is valid. Never treat symlinks or special files as empty.
+        if hypothesis_path.is_symlink() or not hypothesis_path.is_file():
+            raise ValueError("invalid local hypothesis journal")
+        if hypothesis_path.stat().st_size:
+            for line in bounded_regular_read(hypothesis_path, MAX_QUEUE_BYTES).splitlines():
+                if line.strip():
+                    if len(hypotheses) >= MAX_ROWS:
+                        raise ValueError("hypothesis batch exceeds inspection resource limit")
+                    hypotheses.append(json.loads(line))
     knowledge = []
     if config and config.get('knowledge'):
-        knowledge = json.loads(Path(config['knowledge']).read_text(encoding='utf-8'))
+        knowledge = json.loads(bounded_regular_read(Path(config['knowledge']), MAX_QUEUE_BYTES))
+        if not isinstance(knowledge, list) or len(knowledge) > MAX_ROWS:
+            raise ValueError("invalid knowledge batch")
     observed = now
     if config and config.get('observed_at'):
         observed = datetime.fromisoformat(config['observed_at'].replace('Z', '+00:00'))
     report = build_leads(hypotheses, knowledge, as_of=now, observed_at=observed)
-    report['inputs'] = {'hypotheses': 'available' if hypothesis_path.exists() else 'missing',
+    report['inputs'] = {'hypotheses': 'available' if has_hypotheses else 'missing',
                         'gap_report': 'missing', 'dev_preflight': 'not_configured'}
     gap_path = learning / 'gap_report.json'
     report['gaps'] = {}
@@ -114,7 +128,12 @@ def daily_refresh(root, *, now=None, config=None):
     if gap_path.exists():
         try:
             from hypothesis_factory import read_json_source
-            source = read_json_source('au', 'gap_report', gap_path, as_of=now)
+            # Verify and reuse these exact bytes, including for the staging factory.
+            gap_bytes = bounded_regular_read(gap_path, MAX_QUEUE_BYTES)
+            with tempfile.TemporaryDirectory(prefix='research-gap-') as directory:
+                snapshot = Path(directory) / 'gap_report.json'
+                snapshot.write_bytes(gap_bytes)
+                source = read_json_source('au', 'gap_report', snapshot, as_of=now)
             gap_at = datetime.fromisoformat(source['as_of'].replace('Z', '+00:00'))
             if now - gap_at > timedelta(days=8):
                 report['inputs']['gap_report'] = 'stale'
@@ -130,9 +149,9 @@ def daily_refresh(root, *, now=None, config=None):
         source = row.get('source')
         source = source.get('kind', 'unknown') if isinstance(source, dict) else (source or 'unknown')
         state = row.get('state')
-        if state in ('dev_supported', 'supported', 'dev_rejected', 'rejected'):
+        if state in ('dev_supported', 'dev_rejected'):
             counts[source]['judged'] += 1
-            if state in ('dev_supported', 'supported'):
+            if state == 'dev_supported':
                 counts[source]['supported'] += 1
     report['source_scorecard'] = {key: {'judged': value['judged'], 'supported': value['supported'],
                                        'support_rate': value['supported'] / value['judged']}
@@ -167,7 +186,7 @@ def daily_refresh(root, *, now=None, config=None):
             report['inputs']['dev_preflight'] = 'invalid_input'
     else:
         identity = json.dumps({'hypotheses': hypotheses, 'knowledge': knowledge,
-                               'gap': hashlib.sha256(gap_path.read_bytes()).hexdigest() if gap_usable else None},
+                               'gap': hashlib.sha256(gap_bytes).hexdigest() if gap_usable else None},
                               sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
         source_version = hashlib.sha256(identity).hexdigest()
         cached = research_screen.cached(root, source_version, as_of=now)
@@ -181,17 +200,20 @@ def daily_refresh(root, *, now=None, config=None):
             with tempfile.TemporaryDirectory(prefix='research-factory-') as folder:
                 staging = Path(folder) / 'learning'
                 staging.mkdir()
-                if hypothesis_path.exists():
+                if has_hypotheses:
                     (staging / 'hypotheses.jsonl').write_text(
                         ''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in hypotheses), encoding='utf-8')
                 if gap_usable:
-                    (staging / 'gap_report.json').write_bytes(gap_path.read_bytes())
+                    (staging / 'gap_report.json').write_bytes(gap_bytes)
                 factory = {}
+                staged_queue = staging / 'hypothesis_queue.jsonl'
                 for domain in DOMAINS:
                     result = hypothesis_factory.build_queue(Path(folder), domain, {'items': knowledge},
                                                             as_of=now, use_writer=False, limit=None, fitted=None)
                     factory[domain] = {'created': len(result['created']), 'rejected': len(result['rejected'])}
-                staged_queue = staging / 'hypothesis_queue.jsonl'
+                    if ((staged_queue.exists() and staged_queue.stat().st_size > MAX_QUEUE_BYTES)
+                            or sum(v['created'] for v in factory.values()) > MAX_ROWS):
+                        raise ValueError("draft batch exceeds inspection resource limit")
                 report['factory'] = factory
                 if staged_queue.exists():
                     report['dev_screen'] = research_screen.screen(root, staged_queue, as_of=now,
@@ -201,6 +223,9 @@ def daily_refresh(root, *, now=None, config=None):
                     research_screen.record_failure(root, queue_path, as_of=now, reason='missing_queue')
                     report['dev_screen'] = {'status': 'missing_queue', 'evaluated': 0,
                                             'reason': 'factory produced no concrete drafts; full dev unavailable'}
+    recorded = report['dev_screen'].get('screen_recorded_at')
+    report['screen_reused'] = (datetime.fromisoformat(recorded.replace('Z', '+00:00')) < now
+                               if recorded else None)
     report['nba_early_dev_coverage'] = {'status': 'not_configured'}
     if config and config.get('nba_early_dev_pack'):
         try:

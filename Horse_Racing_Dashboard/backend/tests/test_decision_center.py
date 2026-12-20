@@ -196,3 +196,20 @@ def test_outdated_research_counts_are_hidden_even_when_loop_has_old_numbers(tmp_
         assert "intake" not in item
         assert all(item[name] is None for name in
                    ("leads", "approved", "evaluated", "missing_adapter", "missing_evidence"))
+
+
+def test_live_windows_are_typed_counts_only(tmp_path):
+    write(tmp_path / "data_health/latest.json", {
+        "date": "2026-12-19", "generated_at": "2026-12-19T06:00:00+00:00",
+        "sources": [{"domain": "hkjc", "source": "fixture", "status": "ok"}],
+        "runtime_checks": [
+            {"domain": "hkjc", "status": "warn", "error": "private note",
+             "runtime": {"code": "hk_live", "samples": 11, "matched": 10, "races": [2, 2, None, True, 23],
+                         "ordinary_missing": ["private note"]}},
+            {"domain": "hkjc", "status": "error",
+             "runtime": {"code": "hk_live_unreadable", "races": [1]}}]})
+    out = center._health(tmp_path, health, NOW)
+    first, second = [c for c in out["domains"]["hkjc"]["checks"] if c["id"] == "runtime"]
+    assert (first["code"], first["count"], first["matched"], first["races"]) == ("hk_live", 11, 10, [2])
+    assert second["code"] == "hk_live_unreadable" and "races" not in second
+    assert "private note" not in json.dumps(out)

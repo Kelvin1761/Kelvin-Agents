@@ -341,6 +341,10 @@ def _pending_data_breakdown(conn: sqlite3.Connection, target_date: str, now: dat
         counts[family][result] += n
     return {'status': 'observed', 'scope': 'pending_tracker_rows_current_snapshot',
             'pending_rows': sum(row[3] for row in groups),
+            # Count fixture records only if every row resolves to a known
+            # integer ID. A missing join must not silently shrink the cohort.
+            'fixture_records': (len(fixtures) if all(type(r[0]) is int and r[0] in fixtures
+                                                      for r in groups) else None),
             'families': {family: dict(sorted(values.items())) for family, values in sorted(counts.items())},
             'resolver_summary_indicator': gaps,
             'fixture_timing': _fixture_timing(groups, fixture_timing, target_date) if observe_timing else None,
@@ -387,6 +391,9 @@ def breakdown_note(data, pending):
               'required_fields_missing': '賽果欠所需欄位', 'fields_observed_unverified': '已有欄位待核對',
               'history_fallback_unchecked': '未核對後備往績'}
     details = [f'{label} {counts[k]}' for k, label in labels.items() if counts[k]]
+    fixtures = data.get('fixture_records')
+    if type(fixtures) is int and 0 < fixtures <= pending:
+        details.insert(0, f'{pending} 個待結盤涉及 {fixtures} 個賽事編號')
     other = pending - sum(counts[k] for k in labels)
     if other:
         details.append(f'其他待核對 {other}')

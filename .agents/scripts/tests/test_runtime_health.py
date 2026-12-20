@@ -19,7 +19,7 @@ def manifest(root, start, *, state="succeeded", duration=1200, mode="postgame",
     label = slot or (start.strftime("postgame-%Y%m%d-%H-%M") if mode == "postgame" else start.strftime("%H:%M"))
     path = root / "runs" / domain / target / mode / quote(label, safe="") / f"attempt-{number}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"domain": domain, "mode": mode, "scheduled_slot": label, "state": state,
+    row = {"domain": domain, "mode": mode, "scheduled_slot": label, "state": state, "attempt": number,
            "target_date": target, "started_at": start.isoformat(),
            "completed_at": None if state == "running" else (start + timedelta(seconds=duration)).isoformat(),
            "operations": [{"status": "skipped_locked"}] if locked else []}
@@ -114,7 +114,8 @@ def test_dashboard_pending_and_missed_output_despite_green_attempt(tmp_path):
     day = "2026-12-19"
     out = tmp_path / "reviews" / "nba"
     out.mkdir(parents=True)
-    report = {"date": day, "domain": "nba", "summary": {"legs": 5},
+    report = {"date": day, "domain": "nba", "version": "post-review-sports-v1",
+              "generated_at": start.isoformat(), "summary": {"legs": 5},
               "reconciliation": {"ok": True, "legs_settled": 5, "featured_unsettled": 0}}
     (out / f"{day}.json").write_text(json.dumps(report))
     (out / f"{day}.md").write_text("ok")
@@ -393,7 +394,9 @@ def test_tennis_rounds_exclude_delisted_and_only_advance_after_card(tmp_path):
     second = D.tennis_round_check((NOW + timedelta(hours=1)).timestamp(), db=db)
     assert second["status"] == "warn"
     assert second["runtime"] == {"target": "2026-12-20", "samples": 2, "filled": 0,
-                                 "excluded": 1, "code": "round_coverage"}
+                                 "excluded": 1, "code": "round_coverage",
+                                 "round_performance_recognised": 0, "present_but_unrecognised": 0}
+    assert first["runtime"]["round_performance_recognised"] == 1
     assert D.tennis_round_check(NOW.timestamp(), db=tmp_path / "missing.db")["status"] == "error"
 
 
@@ -519,6 +522,7 @@ def _nba_ready_case(tmp_path, *, attempt_state='succeeded'):
     out.mkdir(parents=True)
     day = start.date().isoformat()
     (out / f'{day}.json').write_text(json.dumps({'date': day, 'domain': 'nba',
+        'version':'post-review-sports-v1', 'generated_at': start.isoformat(),
         'summary': {'legs': 5}, 'reconciliation': {'ok': True, 'legs_settled': 5, 'featured_unsettled': 0}}))
     (out / f'{day}.md').write_text('synthetic')
     (tmp_path / 'roi_board.json').write_text(json.dumps({'domains': {
@@ -647,7 +651,8 @@ def test_nba_published_error_rows_and_asynchronous_scan_are_not_full_success(tmp
     data['steps'][2].update(status='ok', tracker_receipt=_synthetic_forward_receipt(board_error_rows=1))
     path.write_text(json.dumps(data))
     result = records(tmp_path)['賽後步驟同交付']
-    assert result['runtime']['forward_evidence'] == 'deferred'
+    assert result['runtime']['forward_evidence'] == 'partial'
+    assert result['status'] == 'error'
     assert result['runtime']['forward_board'] == 'published_with_errors'
     assert result['runtime']['forward_registered'] == 'deferred'
 
@@ -744,3 +749,90 @@ def test_overnight_production_only_after_a_closed_slot(tmp_path, monkeypatch):
     assert check() == ['2026-12-19']
     groups['pregame', '21:00'] = [row]
     assert check() == ['2026-12-19', '2026-12-20']
+
+
+def test_tennis_round_check_separates_source_text_from_performance_feature(tmp_path):
+    import sqlite3
+    db = tmp_path / "rounds.sqlite"
+    conn = sqlite3.connect(db)
+    try:
+        conn.executescript("""
+            CREATE TABLE matches (match_date TEXT, round TEXT, fixture_status TEXT);
+            CREATE TABLE featured_run_log (match_date TEXT, run_label TEXT, ran_at TEXT);
+            INSERT INTO matches VALUES ('2026-12-19', 'R16', 'NOT_LISTED');
+        """)
+        conn.executemany("INSERT INTO matches VALUES ('2026-12-19',?,'ACTIVE')",
+                         [(v,) for v in ('round of 16', 'sf', 'Q1', 'R1', 'Round 1', 'Group Stage')])
+        conn.commit()
+    finally:
+        conn.close()
+    found = D.tennis_round_check(NOW.timestamp(), db=db)
+    assert found["status"] == "ok"  # the existing source-presence check
+    assert found["runtime"]["samples"] == found["runtime"]["filled"] == 6
+    assert found["runtime"]["excluded"] == 1
+    assert found["runtime"]["round_performance_recognised"] == 2
+    assert found["runtime"]["present_but_unrecognised"] == 4
+    assert "輪次表現可辨認 2 場" in found["error"]
+
+
+def test_featured_receipts_require_valid_timing_counts_and_explicit_success(tmp_path):
+    start, path = _nba_ready_case(tmp_path)
+    original = json.loads(path.read_text())
+    valid = (start + timedelta(seconds=45)).isoformat()
+    at = {'at': valid}
+    good = dict(at, step='featured_coverage', status='observed', observed=3, reason='picks_seen', coverage='unverified')
+    failed = dict(at, step='featured_postgame', status='failed', reason='tracking_read_failed', error='PRIVATE')
+    def check(*extra):
+        steps = [dict(s, status='ok') if s['step']=='forward_tracker' else s for s in original['steps']]
+        path.write_text(json.dumps({**original, 'steps': steps + list(extra)}))
+        row = records(tmp_path)['賽後步驟同交付']
+        assert 'PRIVATE' not in str(row)
+        return row['status'], row['runtime']['featured_evidence']
+    assert check() == ('ok', 'legacy_unknown')
+    assert check(failed) == ('error', 'read_failed')
+    assert check(good) == ('warn', 'observed_partial')
+    assert check(dict(good, coverage='verified')) == ('ok', 'observed')
+    assert check(dict(good, status='unknown', observed=0, reason='empty_unproven')) == ('warn', 'unknown')
+    assert check(dict(good, status='conflict')) == ('error', 'conflict')
+    assert check(dict(good, coverage='verified', status='zero_verified', reason='no_games', observed=0)) == ('ok', 'zero_verified')
+    assert check(dict(good, coverage='unverified', status='zero_verified', reason='no_games', observed=0)) == ('warn', 'unknown')
+    for faulty in (dict(good, observed=True), dict(good, observed=0), dict(good, reason='empty_unproven'),
+                   dict(good, at=''), dict(good, at=(start - timedelta(seconds=10)).isoformat())):
+        assert check(faulty) == ('warn', 'unknown')
+    assert check(good, dict(failed, reason='render_failed')) == ('error', 'render_failed')
+    assert check(failed, good) == ('error', 'read_failed')
+
+
+def test_featured_recheck_does_not_heal_failure_without_timely_proof():
+    start = NOW.timestamp()
+    at = NOW.isoformat()
+    good = dict(at=at, step='featured_coverage', status='observed', observed=1, reason='picks_seen', coverage='unverified')
+    rendered = dict(at=at, step='featured_postgame', status='ok', reason='archived_render_check')
+    def rerun(prior, *steps):
+        return R._featured_attempt(prior, {'steps': steps}, start, start+60)
+    assert rerun('read_failed') == 'read_failed'
+    assert rerun('read_failed',good,good) == 'read_failed'
+    assert rerun('read_failed',dict(good, at='invalid')) == 'read_failed'
+    assert rerun('read_failed',good) == 'observed_partial'
+    assert rerun('render_failed',good) == 'render_failed'
+    assert rerun('render_failed',good,rendered) == 'observed_partial'
+    assert rerun('conflict',dict(good, observed=-1)) == 'conflict'
+
+
+def test_delivery_requires_correct_version_time_and_consistent_reconciliation(tmp_path):
+    start, path = _nba_ready_case(tmp_path)
+    logdata = json.loads(path.read_text())
+    logdata['steps'][2]['status'] = 'ok'
+    path.write_text(json.dumps(logdata))
+    report = tmp_path / 'reviews' / 'nba' / (start.date().isoformat()+'.json')
+    data = json.loads(report.read_text())
+    assert records(tmp_path)['賽後步驟同交付']['status'] == 'ok'
+    for edits in ({'version': 'unexpected'}, {'generated_at': (NOW+timedelta(seconds=1)).isoformat()},
+                  {'generated_at': ''}, {'summary':{'legs':True}}):
+        report.write_text(json.dumps({**data, **edits}))
+        assert records(tmp_path)['賽後步驟同交付']['status'] == 'error'
+    report.write_text(json.dumps(data))
+    logdata['steps'][2]['tracker_receipt'] = {'version':1}
+    path.write_text(json.dumps(logdata))
+    bad = records(tmp_path)['賽後步驟同交付']
+    assert bad['status'] == 'error' and '回執格式' in bad['error']

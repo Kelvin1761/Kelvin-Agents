@@ -244,3 +244,34 @@ def test_short_windows_allow_jittered_retry_but_not_back_to_back(tmp_path, monke
     for remaining in [150, 120, 91, 80, 50, 21]:
         live.capture_live_odds(meeting, {1: now}, now-timedelta(seconds=remaining), queued=queued)
     assert calls == ['live_t2_R1'] * 2 + ['live_t1_R1'] * 2
+
+
+def test_live_sealer_after_capture_outside_state_lock_and_errors_do_not_retry(tmp_path, monkeypatch):
+    import fcntl
+    import json
+    import hkjc_odds_capture as odds
+    import hkjc_daily_schedule as sched
+    import hkjc_exotic_shadow as shadow
+    from types import SimpleNamespace
+    meeting = tmp_path / '2026-12-16_HappyValley'
+    meeting.mkdir()
+    state = tmp_path / 'worker.json'
+    calls = []
+    def seal(path, n):
+        assert path == meeting
+        with state.with_suffix('.lock').open('a') as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            calls.append((n, sorted(json.loads(state.read_text())["live_odds_done"])))
+        if n == '1':
+            raise ValueError('bad shadow file')
+        return 'sealed'
+    monkeypatch.setattr(shadow, 'seal_live_prices', seal)
+    monkeypatch.setattr(sched, 'capture_prerace_odds', lambda *a, **kw: {'status':'ok'})
+    for label in ['live_t30_R1', 'live_t5_R1', 'live_t5_R1', 'live_t2_R2', 'manual']:
+        args = SimpleNamespace(live_state=state, missing_race=None, venue_code='HV',
+                               date='2026-12-16', meeting_dir=meeting, label=label)
+        assert odds.live_worker(args) == 0
+    assert [n for n, labels in calls] == ['1', '2']
+    assert 'live_t5_R1' in calls[0][1] and 'live_t2_R2' in calls[1][1]
+    assert set(json.loads(state.read_text())['live_odds_done']) == {
+        'live_t30_R1', 'live_t5_R1', 'live_t2_R2', 'manual'}

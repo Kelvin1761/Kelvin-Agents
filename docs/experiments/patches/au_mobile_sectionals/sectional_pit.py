@@ -4,25 +4,10 @@ Caller must establish target roster independently of source pages. Labels refer 
 remaining distance at the END of each 200m cell, per parse_mobile.SEG.
 """
 from datetime import date, datetime
-import math
-from parse_mobile import SEG
+from parse_mobile import SEG  # loads the shared sectional definition
+from au_sectional_split_quality import segments
 
 DEV_START, DEV_END = date(2026, 8, 5), date(2026, 11, 23)
-
-
-def segments(run):
-    """Return exact cells only; no imputation or subtraction from total time."""
-    distance = run.get('distance')
-    if type(distance) is not int or not 800 <= distance <= 4000:
-        return {}
-    valid = {}
-    for label, (start, end) in SEG.items():
-        t, speed = run.get('split', {}).get(label), run.get('kmh', {}).get(label)
-        if start > distance or type(t) not in (int, float) or type(speed) not in (int, float):
-            continue
-        if math.isfinite(t) and math.isfinite(speed) and 30 <= speed <= 85 and abs(t - 720 / speed) <= .07:
-            valid[label] = (start, end)
-    return valid
 
 
 def classify(target_date, cutoff, run, fetched_at, *, independently_matched, independent_roster):

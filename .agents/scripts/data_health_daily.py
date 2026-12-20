@@ -764,7 +764,8 @@ def _valid_epoch(value) -> bool:
 
 
 def check_sources(sources: list[Source], now: float | None = None, activity: dict | None = None) -> list[dict]:
-    now = time.time() if now is None else now
+    live = now is None
+    now = time.time() if live else now
     activity = activity if activity is not None else domain_activity(now)
     rows = []
     for s in sources:
@@ -772,19 +773,22 @@ def check_sources(sources: list[Source], now: float | None = None, activity: dic
         ts = None
         failed = False
         clock_error = None
+        read_at = now
         try:
             ts = s.reader()
+            if live:
+                read_at = time.time()
             if ts is not None:
                 if not _valid_epoch(ts):
                     clock_error = "來源時間格式無效"
-                elif ts > now:
+                elif ts > read_at:
                     clock_error = "來源時間遲過檢查時間，請核對時區同系統時鐘"
                 if clock_error:
                     ts = None
         except Exception as exc:  # noqa: BLE001 —— 一個來源讀唔到唔阻其他；但係唔會當休季（SQLite 撞鎖、路徑讀唔到都係問題）
             failed = True
             err = f"{type(exc).__name__}: {exc}"
-        age = None if ts is None else (now - ts) / H
+        age = None if ts is None else (read_at - ts) / H
         try:
             since = s.since() if s.since else None
             if since is not None and not _valid_epoch(since):
@@ -914,9 +918,17 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
     for label in J.REGISTRY:
         if label not in J.STEP_LABELS and not (plist_dir / f"com.antigravity.{label}.plist").exists():
             if label == "central-wong-choi.offsite-backup":
-                from offsite_backup import CONFIG
-                paused = control_root() / "paused-launchd" / f"com.antigravity.{label}.plist"
-                if CONFIG.is_file() and not paused.exists():
+                try:
+                    from offsite_backup import CONFIG
+                    paused = control_root() / "paused-launchd" / f"com.antigravity.{label}.plist"
+                    missing = CONFIG.is_file() and not paused.exists()
+                except Exception as exc:  # noqa: BLE001 - keep all other job checks running
+                    if levels is not None:
+                        levels[label] = "bad"
+                    out.append({"label": label, "level": "bad", "read_failure": True,
+                                "message": f"未能核對異地備份排程（{type(exc).__name__}）"})
+                    continue
+                if missing:
                     if levels is not None:
                         levels[label] = "bad"
                     out.append({"label": label, "level": "bad",
@@ -1018,6 +1030,7 @@ def tennis_round_check(now: float, *, db: Path | None = None) -> dict:
         if src not in sys.path:
             sys.path.insert(0, src)
         from tennis_wc.sources.fixture_versions import active_fixture_clause
+        from tennis_wc.model.features.round_labels import normalise_round
         local = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
         today = local.date()
         conn = _ro(db)
@@ -1041,18 +1054,64 @@ def tennis_round_check(now: float, *, db: Path | None = None) -> dict:
         finally:
             conn.close()
         listed = [row for row in rows if row["listed"]]
-        complete = sum(bool(str(row["round"] or "").strip()) and
-                       str(row["round"]).strip().upper() not in MISSING_TOKENS for row in listed)
+        present = [str(row["round"]).strip() for row in listed
+                   if str(row["round"] or "").strip() and
+                   str(row["round"]).strip().upper() not in MISSING_TOKENS]
+        complete = len(present)
+        # Q1, for instance, can still be used by pricing. This measures the
+        # round-performance feature only. Do not guess a bracket from a date.
+        recognised = sum(normalise_round(value) != "UNKNOWN" for value in present)
         total, excluded = len(listed), len(rows) - len(listed)
         # A partial feed is useful but cannot clear a prior missing-field alert.
         status = "dormant" if not total else "warn" if complete < total else "ok"
-        message = f"{target} 掛牌 {total} 場，有輪次 {complete} 場，另有 {excluded} 場不在名單"
+        message = (f"{target} 掛牌 {total} 場，有輪次 {complete} 場，"
+                   f"輪次表現可辨認 {recognised} 場，另有 {excluded} 場不在名單")
         return {**title, "status": status, "error": message,
                 "runtime": {"code": "round_coverage", "target": target, "samples": total,
-                            "filled": complete, "excluded": excluded}}
-    except (OSError, ValueError, ImportError, TypeError, sqlite3.Error) as exc:
-        return {**title, "status": "error", "error": f"未能核對網球賽程（{type(exc).__name__}）",
+                            "filled": complete, "excluded": excluded,
+                            "round_performance_recognised": recognised,
+                            "present_but_unrecognised": complete - recognised}}
+    except Exception as exc:  # noqa: BLE001 - diagnostic failures cannot suppress other checks
+        return {**title, "status": "error", "read_failure": True,
+                "error": f"未能核對網球賽程（{type(exc).__name__}）",
                 "runtime": {"code": "round_unreadable"}}
+
+
+def hk_live_price_checks(now: float, *, root: Path | None = None) -> list[dict]:
+    """Cover both days: the daily check can run before Hong Kong racing begins."""
+    tag = {"domain": "hkjc", "source": "港馬臨場收價"}
+    try:
+        for path in (REPO / ".agents/skills", REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto"):
+            if str(path) not in sys.path:
+                sys.path.insert(0, str(path))
+        from hkjc_live_windows import audit_meeting
+        at = datetime.fromtimestamp(now, ZoneInfo("Asia/Hong_Kong"))
+        days = {at.date(), at.date() - timedelta(days=1)}
+        pairs = hk_meeting_dirs(root or _hk_root())
+    except Exception as exc:
+        return [{**tag, "status": "error", "error": type(exc).__name__,
+                 "runtime": {"code": "hk_live_unreadable"}}]
+    result = []
+    for day, folder in pairs:
+        if day not in days or not re.fullmatch(r"\d{4}-\d\d-\d\d_(ShaTin|HappyValley)", folder.name):
+            continue
+        source = {**tag, "source": f"港馬臨場收價 {folder.name}"}
+        try:
+            record = audit_meeting(folder, at)
+            n, matched = record["samples"], record["both"]
+            gaps = set(record["ordinary_missing"]) | set(record["exotic_missing"])
+            races = sorted({int(s.split("/")[0][1:]) for s in gaps})
+            message = f"已過 {n} 格，獨贏位置同組合盤都有收價 {matched} 格"
+            for key, kind in (("ordinary_missing", "獨贏或位置"), ("exotic_missing", "連贏或位置 Q")):
+                if record[key]:
+                    message += f"，{kind}欠 " + "、".join(record[key][:8])
+            result.append({**source, "status": ("warn" if gaps else "ok" if n else "dormant"),
+                           "error": message if n else "等臨場收價",
+                           "runtime": {**record, "code": "hk_live", "matched": matched, "races": races}})
+        except Exception as exc:
+            result.append({**source, "status": "error", "error": f"未能核對收價（{type(exc).__name__}）",
+                           "runtime": {"code": "hk_live_unreadable"}})
+    return result
 
 
 HK_FIELD_SOURCE = "港馬組合出賽名單"
@@ -1130,6 +1189,7 @@ def au_result_check(now: float, *, root: Path | None = None, runs: Path | None =
                 sys.path.insert(0, str(module))
         import au_exotic_settlement as settle
         from au_sectional_audit import venue_key, is_excluded
+        from au_postrun_health import confirmed_abandoned
         expected = au_expected(yesterday.timestamp(), runs)
         root = root or _au_root()
         venues = {venue_key(v) for d, v in expected["meetings"] if d == day}
@@ -1148,7 +1208,12 @@ def au_result_check(now: float, *, root: Path | None = None, runs: Path | None =
             if is_excluded("au", meeting.name):
                 stats["excluded"] += 1
                 continue
-            stats["samples"] += count
+            if count > 99:
+                stats["ambiguous"] += 1
+                continue
+            cancelled = confirmed_abandoned(meeting, datetime.fromtimestamp(now, zone))
+            stats["cancelled"] += len(cancelled)
+            stats["samples"] += count - len(cancelled)
             sheet = meeting / "Race_Results_Reflector.md"
             source_path = meeting / "AU_Exotic_Shadow.json"
             saved = meeting / "AU_Exotic_Shadow_Settlement.json"
@@ -1162,7 +1227,8 @@ def au_result_check(now: float, *, root: Path | None = None, runs: Path | None =
                 races = sections[1::2]
                 finishes = settle.results(sheet)
                 stats["irregular"] += len(re.findall(r"^(?:-\d+(?:st|nd|rd|th):|0th:|未列名次（來源代碼 )", text, re.M))
-                if len(set(races)) != len(races) or set(races) != {str(i) for i in range(1, count + 1)}:
+                if (len(set(races)) != len(races)
+                        or set(races) != {str(i) for i in range(1, count + 1) if i not in cancelled}):
                     stats["wrong_sections"] += 1
                 for race, body in zip(races, sections[2::2]):
                     positions = list(finishes.get(race, {}).values())
@@ -1192,7 +1258,7 @@ def au_result_check(now: float, *, root: Path | None = None, runs: Path | None =
         else:
             state = "ok" if stats["samples"] else "dormant"
         detail = [f"{day} 頭三名齊 {stats['podiums']}/{stats['samples']} 場"]
-        for key, title in (("missing_meetings", "缺馬場"), ("ambiguous", "場次重複或路徑異常"),
+        for key, title in (("cancelled", "已核實取消場數"), ("missing_meetings", "缺馬場"), ("ambiguous", "場次重複或路徑異常"),
                            ("wrong_sections", "場號有缺漏或重複"), ("unreadable", "未能核對"),
                            ("irregular", "未列名次"), ("finish_gaps", "名次有缺口"),
                            ("no_shadow", "未有組合記錄"), ("stale", "未有結算或同重算不符")):
@@ -1223,7 +1289,8 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
         import au_sectional_audit
         expected = au_expected(yesterday.timestamp(), runs)
         venues = [v for d, v in expected["meetings"] if d == day]
-        report = au_sectional_audit.audit_day(root or _au_root(), day, expected_venues=venues)
+        report = au_sectional_audit.audit_day(root or _au_root(), day, expected_venues=venues,
+                                              after_day=datetime.fromtimestamp(now, zone))
         stats = report["verified"]
         total = report.get("expected", 0)
         sealed = stats.get("races", 0)
@@ -1236,8 +1303,19 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
         changed = stats.get("missing_moved", 0)
         legacy = report["creation_only"].get("races", 0)
         summary = [f"{day} 有完成時間嘅封存 {sealed}/{total} 場"]
+        if report.get("cancelled"):
+            summary.append(f"已核實取消 {report['cancelled']} 場，分開記錄")
         if horses:
             summary.append(f"{ok}/{horses} 匹有分段數據，{history} 匹冇往績")
+        splits = report.get("segments") or {}
+        if splits.get("unavailable"):
+            summary.append("未能核對逐段往績")
+        elif splits:
+            summary.append(f"逐段對到 {splits['verified_races']}/{total} 場、{splits['verified_runners']} 匹"
+                           f"（往績有首段 200 米 {splits['runner_first']} 匹、正中 200 米 {splits['runner_middle']} 匹、"
+                           f"末段 200 米 {splits['runner_last']} 匹，同一仗三段齊 {splits['runner_all_three_same_run']} 匹）")
+            if splits['cell_invalid']:
+                summary.append(f"異常分段 {splits['cell_invalid']} 格，冇計入覆蓋")
         if legacy:
             summary.append(f"{legacy} 場舊格式只有建立時間，另列唔計")
         if missing:
@@ -1252,7 +1330,9 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
             summary.append(f"{changed} 匹冇分段數據但分數有變")
         if missing or sealed + legacy != total or identity or changed:
             state = "error"
-        elif legacy or not expected["known"] or pages or stats.get("no_prerace_page"):
+        elif (legacy or not expected["known"] or pages or stats.get("no_prerace_page")
+              or splits.get("unavailable") or splits.get("race_roster_unverified")
+              or splits.get("race_after_jump") or splits.get("race_after_seal_start")):
             state = "warn"
         else:
             state = "ok" if total else "dormant"
@@ -1260,6 +1340,7 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
                 "runtime": {"code": "sectional", "samples": total, "sealed": sealed, "pages": pages, "legacy": legacy,
                             "horses": horses, "covered": ok, "no_history": history,
                             "moved": changed, "missing_venues": missing, "mismatched": identity,
+                            "segments": splits, "cancelled": report.get("cancelled", 0),
                             "known": bool(expected["known"]), "date": day}}
     except Exception as exc:
         return {**source, "status": "error", "error": f"{day} 未完成核對（{type(exc).__name__}）",
@@ -1291,13 +1372,14 @@ def daily_observations(day, now):
 
 
 def build(day: str | None = None, now: float | None = None) -> dict:
+    live = now is None and day is None
     if isinstance(now, datetime):
         if now.tzinfo is None:
             raise ValueError("timezone required")
         now = now.timestamp()
     now = time.time() if now is None else float(now)
     day = day or datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney")).date().isoformat()
-    src = check_sources(build_sources(now), now)
+    src = check_sources(build_sources(now), None if live else now)
     try:
         src.extend(tennis_output_checks(day, now=now))
     except Exception as exc:  # noqa: BLE001
@@ -1322,6 +1404,7 @@ def build(day: str | None = None, now: float | None = None) -> dict:
                         "error": type(exc).__name__, "runtime": {"code": "read_error"}})
     runtime.append(tennis_round_check(now))
     runtime.extend(hk_exotic_field_checks(now))
+    runtime.extend(hk_live_price_checks(now))
     fa = field_alerts(day)
     cg = coverage_gaps(day)
     job_levels: dict = {}

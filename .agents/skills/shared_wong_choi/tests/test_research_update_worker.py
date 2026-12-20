@@ -114,3 +114,21 @@ def test_health_only_with_no_prior_research_does_not_fabricate_status(tmp_path, 
     result = worker.run(tmp_path, mode='health')
     assert 'research_loop' not in result['tasks']
     assert result['status'] == 'ok'
+
+
+def test_alarm_escapes_source_error_handlers_and_restores_signal():
+    import signal
+    import pytest
+    original = signal.getsignal(signal.SIGALRM)
+    def task():
+        try:
+            signal.raise_signal(signal.SIGALRM)
+        except OSError:
+            return "mistaken for missing source"
+        except Exception:
+            return "mistaken for failed optional stage"
+    with pytest.raises(TimeoutError, match="time budget"):
+        worker._bounded(task, seconds=3)
+    assert signal.getsignal(signal.SIGALRM) == original
+    assert signal.alarm(0) == 0
+    assert worker._bounded(lambda: 1) == 1

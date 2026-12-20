@@ -59,8 +59,10 @@ def _identity(stat_result):
 
 
 def _pages(path, as_of, digest, tally):
-    """One finite resource limit per row and per page. Never truncate a queue."""
+    """Use the same batch envelope as the inspector. Never seal a truncated queue."""
+    from research_worklist import MAX_QUEUE_BYTES, MAX_ROWS
     seen = set()
+    byte_total = row_total = 0
 
     def triage(rows):
         outcomes = list(_outcomes(rows, seen))
@@ -73,16 +75,22 @@ def _pages(path, as_of, digest, tally):
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode):
             raise ValueError("invalid queue file")
+        if before.st_size > MAX_QUEUE_BYTES:
+            raise ValueError('batch exceeds inspection resource limit')
         rows, size = [], 0
         while True:
             line = stream.readline(MAX_ROW_BYTES + 1)
             if not line:
                 break
-            if len(line) > MAX_ROW_BYTES:
+            byte_total += len(line)
+            if len(line) > MAX_ROW_BYTES or byte_total > MAX_QUEUE_BYTES:
                 raise ValueError('queue record exceeds resource limit')
             digest.update(line)
             if not line.strip():
                 continue
+            row_total += 1
+            if row_total > MAX_ROWS:
+                raise ValueError('batch exceeds inspection resource limit')
             if rows and (len(rows) >= PAGE_ROWS or size + len(line) > MAX_ROW_BYTES):
                 yield triage(rows)
                 rows, size = [], 0
@@ -143,7 +151,8 @@ def _receipt(root, event, as_of):
         counts[row['domain']][row['status']] += 1
     if any(dict(counts[d]) != event['worklist'][d]['statuses'] for d in summary['domains']):
         raise ValueError('screening page total mismatch')
-    return {k: v for k, v in event.items() if k not in ('seq', 'prev_hash', 'hash', 'recorded_at')}
+    report = {k: v for k, v in event.items() if k not in ('seq', 'prev_hash', 'hash', 'recorded_at')}
+    return {**report, 'screen_recorded_at': event['recorded_at']}
 
 
 def cached(root, source_version, *, as_of=None):
@@ -209,20 +218,26 @@ def screen(root, queue_path, *, as_of, source_version=None, factory=None):
                         atomic_replace(target, staged)
                 summary['pages'] = pages
             research_counts.counts_for_display(summary)
-            chain.append(events, {**summary, 'recorded_at': as_of.astimezone(timezone.utc).isoformat()})
-            return summary
+            recorded = as_of.astimezone(timezone.utc).isoformat()
+            chain.append(events, {**summary, 'recorded_at': recorded})
+            return {**summary, 'screen_recorded_at': recorded}
 
 
 def record_failure(root, queue_path, *, as_of, reason):
     """Record a blocked input version without copying untrusted queue content."""
     path = Path(queue_path)
     try:
-        stat = path.stat()
-        if stat.st_size <= MAX_ROW_BYTES:
-            version = hashlib.sha256(path.read_bytes()).hexdigest()
+        from immutable_snapshot import bounded_regular_read
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            version = 'not_regular'
+        elif info.st_size == 0:
+            version = hashlib.sha256(b'').hexdigest()
+        elif info.st_size <= MAX_ROW_BYTES:
+            version = hashlib.sha256(bounded_regular_read(path, MAX_ROW_BYTES)).hexdigest()
         else:
-            version = f'oversize:{stat.st_size}:{stat.st_mtime_ns}'
-    except OSError:
+            version = f'oversize:{info.st_size}:{info.st_mtime_ns}'
+    except (OSError, ValueError):
         version = 'missing'
     key = hashlib.sha256((version + '\0' + reason).encode()).hexdigest()
     chain = Chain(root, 'research_screen_failures')

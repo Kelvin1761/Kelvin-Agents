@@ -109,3 +109,21 @@ def test_preflight_priority_ignores_finish_labels_and_injected_rank():
     assert a == b and len(a) == 2
     assert a[0][1] > a[1][1]
     assert state == lord.initial_state()
+
+
+def test_untagged_outcomes_do_not_set_development_priority(tmp_path):
+    t = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    learning = tmp_path / "learning"
+    learning.mkdir()
+    rows = [dict(id='a', domain='au', state='watching', born='2026-11-01', cohort=['x'],
+                 direction='model_over', source={'kind':'review'})]
+    rows += [dict(id=str(i), domain='au', state=state, source={'kind':'review'})
+             for i, state in enumerate(('supported','rejected','dev_supported'))]
+    (learning / 'hypotheses.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+    first = research_loop.daily_refresh(tmp_path, now=t)
+    assert first['source_scorecard']['review']['judged'] == 1
+    assert first['leads'][0]['priority_hint'] == 2/3
+    from datetime import timedelta
+    later = research_loop.daily_refresh(tmp_path, now=t+timedelta(minutes=1))
+    assert first['dev_screen']['screen_recorded_at'] == later['dev_screen']['screen_recorded_at'] == t.isoformat()
+    assert first['screen_reused'] is False and later['screen_reused'] is True

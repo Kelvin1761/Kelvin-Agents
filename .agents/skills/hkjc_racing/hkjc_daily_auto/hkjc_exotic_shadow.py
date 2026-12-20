@@ -404,64 +404,179 @@ def refresh_prices(doc, snapshots, now, day, *, quote_races=None):
     doc['races'] = races
 
 
-def capture_exotic_prices(meeting, race_date, venue_code, getter=None):
-    """Append a separate QIN/QPL observation using the official pool query."""
-    import fcntl
-    import json
-    import re
-    import urllib.parse
-    from datetime import datetime, timezone
+def _odds_source():
     extractor = Path(__file__).resolve().parents[1] / 'hkjc_race_extractor' / 'scripts'
     if str(extractor) not in sys.path:
         sys.path.insert(0, str(extractor))
-    import hkjc_odds_capture as source
-    url = source.build_url(race_date, venue_code)
-    parts = urllib.parse.urlsplit(url)
-    args = dict(urllib.parse.parse_qsl(parts.query))
-    variables = json.loads(args['variables'])
-    variables['oddsTypes'] = ['QIN', 'QPL']
-    args['variables'] = json.dumps(variables, separators=(',', ':'))
-    url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(args), ''))
-    raw = (getter or source._http_get)(url)
-    captured_at = datetime.now(timezone.utc).isoformat()
-    import gzip
-    if raw[:2] == b'\x1f\x8b':
-        raw = gzip.decompress(raw)
-    payload = json.loads(raw)
-    if payload.get('errors'):
-        raise ValueError('exotic pool query failed')
-    races = {}
-    for meeting_data in (payload.get('data') or {}).get('raceMeetings') or []:
-        for pool in meeting_data.get('pmPools') or []:
-            kind = pool.get('oddsType')
-            legs = (pool.get('leg') or {}).get('races') or []
-            if kind not in ('QIN', 'QPL') or len(legs) != 1:
-                continue
-            odds = {}
-            for node in pool.get('oddsNodes') or []:
-                parts = re.split(r'[,/\-]', str(node.get('combString') or ''))
-                if len(parts) != 2 or not all(x.strip().isdigit() for x in parts):
-                    continue
-                pair = sorted(int(x) for x in parts)
-                try:
-                    price = float(node['oddsValue'])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                if pair[0] != pair[1] and math.isfinite(price) and price > 1:
-                    odds[','.join(map(str, pair))] = price
-            races.setdefault(str(int(legs[0])), {})[kind] = {
-                'status': pool.get('sellStatus') or pool.get('status'), 'odds': odds}
-    if not races:
-        raise ValueError('no exotic pools in response')
-    path = Path(meeting) / 'HKJC_Exotic_Odds_History.json'
-    with (Path(meeting) / '.hkjc_exotic_odds.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        doc = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'date': race_date, 'snapshots': []}
-        if doc.get('date') != race_date or not isinstance(doc.get('snapshots'), list):
-            raise ValueError('invalid exotic odds history')
-        doc['snapshots'].append({'captured_at': captured_at, 'races': races})
-        source._atomic_write(path, doc)
-    return path
+    import hkjc_odds_capture
+    return hkjc_odds_capture
+
+
+def _live_window(forecasts, number, origin, now, day):
+    from datetime import timedelta
+    from hkjc_benter_stage2 import HK, timestamp
+    start = timestamp(forecasts[number]["start_at"])
+    if (start.astimezone(HK).date().isoformat() != day
+            or origin >= min(timestamp(row["start_at"]) for row in forecasts.values())):
+        raise ValueError("late or mismatched forecast")
+    if now >= start:
+        return "closed"
+    if now < start - timedelta(minutes=10):
+        return "early"
+    return None
+
+
+def _live_field(win, forecasts, number, observed):
+    from hkjc_benter_stage2 import select_quote, timestamp
+    start = timestamp(forecasts[number]["start_at"])
+    quote = select_quote(win, int(number), start, cutoff=observed)
+    if not quote:
+        return False
+    expected = {str(n) for n in forecasts[number]["horse_numbers"]}
+    since = timestamp(quote["captured_at"])
+    # A later snapshot cannot supply a price. It can invalidate the field.
+    for item in win["snapshots"]:
+        at = timestamp(item["captured_at"])
+        if not since <= at <= observed:
+            continue
+        market = item["races"].get(number)
+        if market is not None and (market.get("pre_race") is not True
+                or market.get("scratched") != [] or set(market["runners"]) != expected
+                or market.get("win_status") != "START_SELL"
+                or market.get("place_status") != "START_SELL"):
+            return False
+    return True
+
+
+def _check_new_price(seal, snapshots, forecast, number, pool, origin):
+    from datetime import timedelta
+    from hkjc_benter_stage2 import timestamp
+    at = timestamp(seal["captured_at"])
+    start = timestamp(forecast["start_at"])
+    if (origin > at or at > start - timedelta(minutes=10) or not verify_snapshot(seal)
+            or sum(1 for s in snapshots if timestamp(s["captured_at"]) == at
+                   and pool in s["races"].get(number, {})) != 1):
+        raise ValueError("ambiguous or late price")
+    market = seal["snapshot"]["races"][number][pool]
+    for key in ("lastUpdateTime", "oddsLastUpdateTime"):
+        if market.get(key) and timestamp(market[key]) > min(
+                at + timedelta(microseconds=999999), start - timedelta(minutes=10)):
+            raise ValueError("future pool update")
+    field = set(forecast["horse_numbers"])
+    seen = set()
+    for pair, value in market["odds"].items():
+        key = frozenset(map(int, pair.split(",")))
+        if (pair.count(",") != 1 or len(key) != 2 or not key <= field or key in seen
+                or type(value) not in (int, float) or not math.isfinite(value) or value <= 1):
+            raise ValueError("unexpected pair or price")
+        seen.add(key)
+
+
+def seal_live_prices(meeting, number, *, clock=None):
+    """Attach only this race's T-10 quotes to an existing, unsettled prediction.
+
+    No model fit, result lookup, settlement, network calls or waiting for a
+    writer. Subsequent live ticks can retry on contention or a changing input.
+    """
+    import fcntl
+    import json
+    import os
+    import re
+    import tempfile
+    from datetime import datetime, timezone
+    from hkjc_benter_stage2 import timestamp, validate_history
+
+    if not isinstance(number, str) or not re.fullmatch(r"[1-9]\d*", number):
+        return "invalid"
+    clock = clock or (lambda: datetime.now(timezone.utc))
+    meeting = Path(meeting)
+    output = meeting / "HKJC_Exotic_Shadow.json"
+    if not output.is_file() or meeting.is_symlink():
+        return "unavailable"
+    source = _odds_source()
+    day, venue = meeting.name.split("_", 1)
+    code = {"ShaTin": "ST", "HappyValley": "HV"}[venue]
+    with (meeting / ".hkjc_exotic_shadow.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return "busy"
+        original, doc = source.read_observation(output)
+        if (doc.get("meeting") != meeting.name or type(doc.get("schema_version")) is not int
+                or doc["schema_version"] != 1 or "settlement" in doc or "failed_races" in doc
+                or _digest(doc["prediction"]) != doc["prediction_sha256"]):
+            return "invalid"
+        forecasts = doc["prediction"]["races"]
+        origin = timestamp(doc["sealed_at"])
+        now = clock()
+        window = _live_window(forecasts, number, origin, now, day)
+        if window:
+            return window
+        old = set(doc["price_seals"].get(number, {}))
+        if old == {"Q", "QP"}:
+            refresh_prices(doc, [], now, day, quote_races=set())
+            return "unchanged"
+        win_path, ex_path = meeting / source.ODDS_HISTORY, meeting / source.EXOTIC_HISTORY
+        win_raw, win = source.read_observation(win_path)
+        ex_raw, ex = source.read_observation(ex_path)
+        validate_history(win, day, venue)
+        source.check_exotic_history(ex, source.exotic_identity(day, venue, code))
+        if (win.get("venue_code") != code or win.get("scoring_input") is not False
+                or not _live_field(win, forecasts, number, now)
+                or number in quote_vetoes(meeting, forecasts, as_of=now)):
+            return "veto"
+        snapshots = ex["snapshots"]
+        old_races = doc.get("races", {})
+        prior_numbers = set(doc["price_seals"])
+        refresh_prices(doc, snapshots, now, day, quote_races={number})
+        old_races[number] = doc["races"][number]
+        doc["races"] = old_races
+        for key in set(doc["price_seals"]) - prior_numbers - {number}:
+            del doc["price_seals"][key]
+        seals = doc["price_seals"][number]
+        acquired = set(seals) - old
+        if not acquired:
+            return "missing"
+        for label in acquired:
+            _check_new_price(seals[label], snapshots, forecasts[number], number,
+                             {"Q": "QIN", "QP": "QPL"}[label], origin)
+        if doc.get("quote_vetoes"):
+            doc["quote_vetoes"].pop(number, None)
+        fd, tmp = tempfile.mkstemp(dir=meeting, prefix=".live-exotic-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(doc, handle, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+            from contextlib import ExitStack
+            from shared_wong_choi.immutable_snapshot import bounded_regular_read
+            # Lock only for final revalidation and exchange. Card producers
+            # have no common lock; their repeated checks remain best-effort.
+            with ExitStack() as guards:
+                for filename in (source.WIN_HISTORY_LOCK, source.EXOTIC_HISTORY_LOCK):
+                    gate = guards.enter_context((meeting / filename).open("a"))
+                    try:
+                        fcntl.flock(gate, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        return "busy"
+                if (number in quote_vetoes(meeting, forecasts, as_of=clock())
+                        or any(bounded_regular_read(p) != initial for p, initial in (
+                            (output, original), (ex_path, ex_raw), (win_path, win_raw)))):
+                    return "changed"
+                final = clock()
+                if final < now or _live_window(forecasts, number, origin, final, day):
+                    return "closed"
+                os.replace(tmp, output)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        return "sealed" if len(seals) == 2 else "partial"
+
+
+def capture_exotic_prices(meeting, race_date, venue_code, getter=None):
+    """Use one request, parser and lock, retaining the original unpadded keys."""
+    code = venue_code.upper()
+    return _odds_source().capture_exotic_meeting(
+        Path(meeting), race_date=race_date, venue={"ST": "ShaTin", "HV": "HappyValley"}[code],
+        venue_code=code, label=None, getter=getter)
 
 
 def run_for_meeting(meeting_dir):
@@ -582,9 +697,21 @@ def run_for_meeting(meeting_dir):
             except SnapshotArchiveOffline:
                 return {'status': 'snapshot_offline'}
         try:
-            odds_path = meeting / 'HKJC_Exotic_Odds_History.json'
-            odds_doc = json.loads(odds_path.read_text(encoding='utf-8')) if odds_path.exists() else {}
-            snapshots = odds_doc.get('snapshots', []) if odds_doc.get('date') == day else []
+            source = _odds_source()
+            odds_path = meeting / source.EXOTIC_HISTORY
+            snapshots, history_status = [], None
+            try:
+                _, odds_doc = source.read_observation(odds_path)
+                venue = meeting.name[11:]
+                code = {"ShaTin": "ST", "HappyValley": "HV"}[venue]
+                source.check_exotic_history(odds_doc, source.exotic_identity(day, venue, code))
+                snapshots = odds_doc['snapshots']
+            except FileNotFoundError:
+                pass
+            except (OSError, KeyError, TypeError, ValueError):
+                # A foreign or unbound file must neither generate new prices
+                # nor prevent settlement of an already verified forecast.
+                history_status = "unverified"
             if doc.get("meeting") != meeting.name or doc.get("schema_version") != 1:
                 return {"status": "seal_error", "path": str(output)}
             vetoes = checked_quote_vetoes(meeting, doc["prediction"]["races"])
@@ -597,6 +724,8 @@ def run_for_meeting(meeting_dir):
         except (KeyError, TypeError, ValueError, OSError):
             return {'status': 'seal_error', 'path': str(output)}
         info = {'path': str(output), 'quote_vetoes': vetoes}
+        if history_status:
+            info["history"] = history_status
         if not any(meeting.glob('*全日賽果.json')):
             write(doc)
             status = 'sealed' if 'settlement' not in doc else 'settled'

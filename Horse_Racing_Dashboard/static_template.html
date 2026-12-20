@@ -5275,7 +5275,7 @@ function wcDevelopmentResults() {
     <details class="wc-research-topic"><summary>港馬雙膽、過關同直路賽<span>5 項</span></summary><dl>
       <div><dt>雙膽互換有冇著數？</dt><dd>首兩匹互換頭二，第三名拖三匹，共六注。2,358 場中咗 119 場，每場等額回報 −26.70%。暫時只供睇排列同機會。</dd></div>
       <div><dt>每日三匹，分開買定過三關？</dt><dd>286 個賽日，揀分差最大三場嘅首選。同樣本金，獨贏分開 −12.1%，三關 −38.6%。位置分開 −10.6%，三關 −29.9%。四款混合過關亦蝕，暫時唔每日湊三關。</dd></div>
-      <div><dt>避開大熱門會唔會好啲？</dt><dd>要睇首關開跑前一刻已知嘅三場價格。舊資料只核到最後派彩同實際出賽馬，未能證明當時有咩價，暫時唔設最低賠率。</dd></div>
+      <div><dt>避開大熱門會唔會好啲？</dt><dd>未有齊三場同一時間嘅賽前價，暫時唔設最低賠率。另用模型信心試算，209 日中有 56 日三匹估計入位率都唔超過三分之二。呢 56 日位置分注蝕 10.0%，全失 1 日。三關蝕 30.2%，全失 44 日。</dd></div>
       <div><dt>連續減分再落班，值得追？</dt><dd>1,154 匹中 83 匹勝出。獨贏等額回報 +21.6%，剔走兩次最大派彩就變 −2.2%，位置 −15.5%。只反映往績，唔代表馬房意圖。</dd></div>
       <div><dt>沙田直路首選係咪太樂觀？</dt><dd>草地 1000 米預計勝率 29.3%，實際 25／111 場勝出（22.5%）。按過去賽日另計信心，首選預測接近咗，但全場準確度未有一致改善。以上係 2021 至 2024 年歷史重建，唔係即場紀錄。</dd></div>
     </dl></details>
@@ -5359,6 +5359,12 @@ function wcRunStatus(x) {
     locked: Number.isInteger(x.locked) && x.count ? '撞鎖跳過，近 ' + x.count + ' 次有 ' + x.locked + ' 次' : '撞鎖跳過',
     hk_field: Array.isArray(x.races) && x.races.length ? '第 ' + x.races.filter(Number.isInteger).join('、') + ' 場名單或時間待核，停用舊組合' : '出賽名單待核',
     hk_field_error:'未能核對組合封印',
+    hk_live: count > 0 && Number.isInteger(x.matched) && x.matched >= 0 && x.matched <= count
+      ? '港馬四個彩池都收到報價 ' + x.matched + '/' + count + ' 個時段' +
+        (Array.isArray(x.races) && x.races.some(n=>Number.isInteger(n) && n>0)
+          ? '，第 ' + x.races.filter(n=>Number.isInteger(n) && n>0).join('、') + ' 場欠價' : '')
+      : '港馬賽前收價待核對',
+    hk_live_unreadable:'港馬賽前收價紀錄未能核對',
     ai_missing:'有數字覆盤，欠 AI 摘要',
     ai_pending_old:'AI 摘要等候補寫或覆核超過一小時',
     ai_older_than_numeric:'覆盤數字已更新，AI 摘要待核對',
@@ -5481,7 +5487,16 @@ function wcSourceObservation(key, x) {
       const counts = [clocks.same,clocks.changed,clocks.abandoned,clocks.unknown];
       if (counts.every(v => Number.isInteger(v) && v >= 0 && v <= n)) {
         const sealed = counts.reduce((a,b)=>a+b,0);
-        if (sealed > 0 && sealed <= n && (clocks.changed || clocks.abandoned || clocks.unknown)) {
+        const fresh = x.fresh_by_timetable;
+        const values = fresh && [fresh.same,fresh.changed,fresh.abandoned,fresh.unknown];
+        if (sealed > 0 && sealed <= n && s.verified_fresh > 0 && values &&
+            values.every((v,i) => Number.isInteger(v) && v >= 0 && v <= counts[i]) &&
+            values.reduce((a,b)=>a+b,0) === s.verified_fresh) {
+          text += '。當中 ' + fresh.same + ' 場報價喺總檢時同時間表吻合' +
+            (fresh.changed ? '，' + fresh.changed + ' 場已改時' : '') +
+            (fresh.abandoned ? '，' + fresh.abandoned + ' 場已取消' : '') +
+            (fresh.unknown ? '，' + fresh.unknown + ' 場未能核實時間' : '') + '。只供覆查';
+        } else if (sealed > 0 && sealed <= n && (clocks.changed || clocks.abandoned || clocks.unknown)) {
           text += '。核對 ' + sealed + ' 場已封存紀錄嘅開跑時間，' + clocks.same + ' 場吻合' +
             (clocks.changed ? '，' + clocks.changed + ' 場已改時' : '') +
             (clocks.abandoned ? '，' + clocks.abandoned + ' 場已取消' : '') +
@@ -6760,10 +6775,10 @@ function renderExoticShadow(shadow) {
   const sections = [['Q', '連贏'], ['QP', '位置Q']].map(([key, label]) => {
     const rows = Array.isArray(shadow[key]) ? shadow[key].filter(r => r && Array.isArray(r.combination)).slice(0, 5) : [];
     if (!rows.length) return '';
-    return `<h4>${label}</h4><div style="overflow-x:auto"><table><thead><tr><th>馬號</th><th>模型%</th><th>市場%</th><th>賠率</th><th>EV</th><th>結果</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc((r.combination || []).join('－'))}</td><td>${pct(r.model_probability)}</td><td>${pct(r.market_probability)}</td><td>${r.odds == null ? '未有賠率' : num(r.odds)}</td><td>${rate(r.ev)}</td><td>${r.status === 'void' ? '作廢' : r.hit === true ? '中' + (r.dividend == null ? '（派彩未有）' : ' $' + num(r.dividend)) : r.hit === false ? '唔中' : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+    return `<h4>${label}</h4><div style="overflow-x:auto"><table><thead><tr><th>馬號</th><th>模型機率</th><th>市場機率</th><th>留底價</th><th>預期回報</th><th>結果</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc((r.combination || []).join('－'))}</td><td>${pct(r.model_probability)}</td><td>${pct(r.market_probability)}</td><td>${r.odds == null ? '未有賠率' : num(r.odds)}</td><td>${rate(r.ev)}</td><td>${r.status === 'void' ? '作廢' : r.hit === true ? '中' + (r.dividend == null ? '（派彩未有）' : ' $' + num(r.dividend)) : r.hit === false ? '唔中' : '—'}</td></tr>`).join('')}</tbody></table></div>`;
   }).join('');
   if (!sections) return '';
-  return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary title="discounted Harville＋IPF 組合機率（EXP-20261216-15）；未證明有投注價值，只係紙上記錄">組合彩池｜Shadow・紙上・未入分</summary>${sections}</details>`;
+  return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary title="discounted Harville＋IPF 組合機率（EXP-20261216-15），未證明有投注價值">連贏、位置 Q 賽前紀錄（未入分）</summary><p class="wc-small">賠率係開跑前至少 10 分鐘嘅留底價。市場機率同預期回報只供覆盤，實際派彩以馬會公佈為準。</p>${sections}</details>`;
 }
 
 function renderAuExoticShadow(race) {

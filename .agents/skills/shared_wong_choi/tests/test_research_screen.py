@@ -84,3 +84,17 @@ def test_unbounded_factory_uses_existing_validation_and_deduplication(tmp_path):
     assert len({r['id'] for r in rows}) == len(rows)
     assert all(r['state'] == 'pending_review' and r['data_status'] == 'needs_data' for r in rows)
     assert len({tuple(sorted(r['condition'])) for r in rows}) >= 6
+
+
+def test_queue_limits_apply_before_sealing_any_subset(tmp_path,monkeypatch):
+    import research_worklist as work
+    now = datetime.now(timezone.utc)
+    path = _queue(tmp_path, 3)
+    monkeypatch.setattr(work, 'MAX_ROWS', 2)
+    with pytest.raises(ValueError, match='resource'):
+        research_screen.screen(tmp_path, path, as_of=now)
+    monkeypatch.setattr(work, 'MAX_ROWS', 10)
+    monkeypatch.setattr(work, 'MAX_QUEUE_BYTES', path.stat().st_size - 1)
+    with pytest.raises(ValueError, match='resource'):
+        research_screen.screen(tmp_path, path, as_of=now)
+    assert not (tmp_path / 'learning' / 'research_screen.jsonl').exists()

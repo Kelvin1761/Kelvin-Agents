@@ -1230,3 +1230,32 @@ def test_dynamic_names_and_recovery_notice_do_not_repeat_sensitive_paths(tmp_pat
     assert len(sent) == 2 and '已恢復' in sent[-1][0]
     assert all('private' not in text and '本機每日報告' in text for text, *_ in sent)
     assert D._telegram_detail('12/20 共 3/10，平均 0.4 秒') == '12/20 共 3/10，平均 0.4 秒'
+
+
+def test_source_updated_during_live_read_does_not_override_pinned_time(monkeypatch):
+    clock = [NOW]
+    def read():
+        clock[0] = NOW + 4
+        return NOW + 3
+    monkeypatch.setattr(D.time,"time", lambda:clock[0])
+    s = D.Source('x', 'sample', 1, read)
+    live = D.check_sources([s], activity=ACT)[0]
+    assert live['status'] == 'ok' and live['age_h'] >= 0
+    assert D.check_sources([s], NOW, ACT)[0]['status'] == 'error'
+    future = D.Source('x','sample',1, lambda: NOW + 5)
+    assert D.check_sources([future],activity=ACT)[0]['status'] == 'error'
+
+
+def test_backup_config_error_does_not_abort_other_jobs(tmp_path,monkeypatch):
+    import sys
+    import job_freshness
+    key = 'central-wong-choi.offsite-backup'
+    monkeypatch.setattr(D, 'HOME', tmp_path)
+    monkeypatch.setattr(job_freshness,'REGISTRY',{key:(), 'other':()})
+    monkeypatch.setattr(job_freshness,'STEP_LABELS',{'other'})
+    monkeypatch.setattr(job_freshness,'classify',lambda *a:('ok','verified'))
+    monkeypatch.setitem(sys.modules,'offsite_backup',None)
+    levels = {}
+    rows = D.schedule_freshness(levels)
+    assert levels == {key:'bad','other':'ok'}
+    assert len(rows)==1 and rows[0]['read_failure'] is True

@@ -565,3 +565,164 @@ def test_declared_scratch_supersedes_stale_logic_for_prices_only(tmp_path):
     (meeting / "HKJC_Odds_History.json").write_text(json.dumps(data))
     cutoff = datetime.fromisoformat("2026-12-16T14:50:00+08:00")
     assert shadow.quote_vetoes(meeting, source["prediction"]["races"], as_of=cutoff) == {"1": "withdrawal"}
+
+
+def _live_books(tmp_path):
+    import json
+    from datetime import datetime
+    meeting, path, doc = _two_races(tmp_path)
+    doc["sealed_at"] = "2026-12-16T09:20:00+08:00"
+    doc["quote_vetoes"] = {"2": "changed_field"}
+    doc["races"] = {"2": {"test": "untouched"}}
+    path.write_text(json.dumps(doc))
+    oc = shadow._odds_source()
+    at = "2026-12-16T14:48:01+08:00"
+    win = {"runners": {str(n): {"win": 4.2, "place": 2.3} for n in range(1, 5)},
+           "pre_race": True, "scratched": [], "win_status": "START_SELL", "place_status": "START_SELL"}
+    oc.write_snapshot(meeting, race_date=meeting.name[:10], venue="ShaTin", venue_code="ST",
+                      races={"1": win, "2": win}, label="live_t10_R1", captured_at=datetime.fromisoformat(at))
+    ex = {k: {"status": "START_SELL", "odds": {c: 8.1 for c in ("1,2", "1,3", "2,3")}}
+          for k in ("QIN", "QPL")}
+    oc.append_exotic_snapshot(meeting, oc.exotic_identity(meeting.name[:10], "ShaTin", "ST"),
+                              {"captured_at": at, "races": {"1": ex, "2": ex}})
+    return meeting, path, doc, oc, datetime.fromisoformat("2026-12-16T14:55:00+08:00")
+
+
+def test_live_seal_is_scoped_to_one_race_and_immutable(tmp_path):
+    import json
+    from datetime import timedelta
+    meeting, path, doc, oc, now = _live_books(tmp_path)
+    before = path.read_bytes()
+    def seal(at):
+        return shadow.seal_live_prices(meeting, "1", clock=lambda: at)
+    assert seal(now - timedelta(seconds=301)) == "early"
+    assert seal(now + timedelta(minutes=5)) == "closed"
+    assert path.read_bytes() == before
+    assert seal(now - timedelta(minutes=5)) == "sealed"
+    first = path.read_bytes()
+    new = json.loads(first)
+    assert new["prediction"] == doc["prediction"]
+    assert new["prediction_sha256"] == doc["prediction_sha256"]
+    assert new["quote_vetoes"] == doc["quote_vetoes"]
+    assert new["races"]["2"] == doc["races"]["2"]
+    assert set(new["price_seals"]) == {"1"}
+    assert set(new["price_seals"]["1"]) == {"Q", "QP"}
+    assert all(shadow.verify_snapshot(s) for s in new["price_seals"]["1"].values())
+    assert seal(now) == "unchanged"
+    assert path.read_bytes() == first
+
+
+@pytest.mark.parametrize("change", [
+    "changed_field", "timetable", "withdrawal", "hidden_runner", "closed", "win_history",
+    "ex_history", "legacy", "prediction", "after_first_start", "quote_before_forecast", "settled",
+    "late_price", "duplicate", "duplicate_pair", "wrong_runner", "future_market", "float_nan",
+    "missing", "symlink", "busy", "win_busy", "ex_busy", "preexisting_bad", "after_jump",
+    "changed_while_writing"
+])
+def test_live_ineligible_or_unstable_keeps_original_bytes(tmp_path, change):
+    import fcntl
+    import json
+    from contextlib import ExitStack
+    from datetime import timedelta
+    meeting, path, doc, oc, now = _live_books(tmp_path)
+    wp, ep = meeting / oc.ODDS_HISTORY, meeting / oc.EXOTIC_HISTORY
+    win, ex = json.loads(wp.read_bytes()), json.loads(ep.read_bytes())
+    q = ex["snapshots"][0]
+    pool = q["races"]["1"]["QIN"]
+    w = win["snapshots"][0]["races"]["1"]
+    if change == "changed_field":
+        (meeting / "Race_1_Logic.json").write_text("{}")
+    if change == "timetable":
+        card = meeting / "12-16 Race 1 排位表.md"
+        card.write_text(card.read_text().replace("15:00", "15:02"))
+    if change == "withdrawal":
+        w["scratched"] = ["4"]
+    if change == "hidden_runner":
+        del w["runners"]["4"]
+    if change == "closed":
+        w["place_status"] = "STOP_SELL"
+    if change == "win_history":
+        win["venue"] = "HappyValley"
+    if change == "ex_history":
+        ex["date"] = "2026-12-15"
+    if change == "legacy":
+        ex.pop("source")
+    if change == "prediction":
+        doc["prediction_sha256"] = "0" * 64
+    if change == "after_first_start":
+        doc["sealed_at"] = "2026-12-16T15:00:00+08:00"
+    if change == "quote_before_forecast":
+        doc["sealed_at"] = "2026-12-16T14:49:00+08:00"
+    if change == "settled":
+        doc["settlement"] = {"rows": []}
+    if change == "late_price":
+        q["captured_at"] = "2026-12-16T14:50:01+08:00"
+    if change == "duplicate":
+        ex["snapshots"].append(q)
+    if change == "duplicate_pair":
+        pool["odds"]["02,01"] = 4
+    if change == "wrong_runner":
+        pool["odds"]["1,5"] = 3
+    if change == "future_market":
+        pool["lastUpdateTime"] = "2026-12-16T15:06:45+08:00"
+    if change == "float_nan":
+        pool["odds"]["1,2"] = float("nan")
+    if change == "preexisting_bad":
+        doc["price_seals"] = {"2": {"QP": {}}}
+    path.write_text(json.dumps(doc))
+    wp.write_text(json.dumps(win))
+    ep.write_text(json.dumps(ex))
+    if change == "symlink":
+        ep.rename(meeting / "foreign")
+        ep.symlink_to(meeting / "foreign")
+    if change == "missing":
+        path.unlink()
+    original = path.read_bytes() if path.exists() else None
+    calls = []
+    def clock():
+        calls.append(1)
+        if len(calls) >= 2:
+            if change == "changed_while_writing":
+                ep.write_bytes(ep.read_bytes() + b" ")
+            if change == "after_jump":
+                return now + timedelta(minutes=5)
+        return now
+    with ExitStack() as stack:
+        locks = {"busy": ".hkjc_exotic_shadow.lock", "win_busy": oc.WIN_HISTORY_LOCK,
+                 "ex_busy": oc.EXOTIC_HISTORY_LOCK}
+        if change in locks:
+            lock = stack.enter_context((meeting / locks[change]).open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            status = shadow.seal_live_prices(meeting, "1", clock=clock)
+        except (ValueError, OSError):
+            assert change in {"duplicate", "duplicate_pair", "symlink", "ex_history", "legacy",
+                              "wrong_runner", "win_history", "after_first_start", "quote_before_forecast",
+                              "preexisting_bad", "future_market", "float_nan"}
+        else:
+            assert status in {"closed", "busy", "changed", "invalid", "missing", "veto", "unavailable"}
+    assert not list(meeting.glob(".live-exotic-*"))
+    assert (path.read_bytes() if path.exists() else None) == original
+
+
+def test_live_and_lineup_collectors_keep_each_others_writes(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    oc = shadow._odds_source()
+    payload = {"data": {"raceMeetings": [{"pmPools": [
+        {"oddsType": "QIN", "leg": {"races": [1]}, "sellStatus": "START_SELL",
+         "oddsNodes": [{"combString": "01,02", "oddsValue": "8.1"}]}]}]}}
+    def getter(_):
+        return json.dumps(payload).encode()
+    def append(n):
+        if n % 2:
+            shadow.capture_exotic_prices(tmp_path, "2026-12-16", "ST", getter=getter)
+        else:
+            oc.capture_exotic_meeting(tmp_path, race_date="2026-12-16", venue="ShaTin",
+                                      venue_code="ST", label="live_t10_R1", getter=getter)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        list(pool.map(append, range(24)))
+    doc = json.loads((tmp_path / oc.EXOTIC_HISTORY).read_bytes())
+    assert doc["venue_code"] == "ST" and doc["venue"] == "ShaTin"
+    assert len(doc["snapshots"]) == 13
+    assert sum(s.get("label") == "live_t10_R1" for s in doc["snapshots"]) == 1

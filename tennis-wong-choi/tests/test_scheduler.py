@@ -275,3 +275,14 @@ def test_lowtier_corpus_store_error_keeps_only_a_bounded_failure_receipt(monkeyp
     assert result['source_observations'][0]['ingestion_state']=='failed_during_store'
     assert result['errors'][0]['phase']=='store'
     assert scheduler._lowtier_corpus('2026-12-19')['source_observations'][0]['ingestion_state']=='failed_unknown_phase'
+
+
+def test_diagnostic_failures_remain_unknown_and_nonblocking(monkeypatch):
+    from tennis_wc import monitor
+    counts = scheduler._quality_counts({})
+    assert 'serve_age_days' not in counts and 'conflicts' not in counts
+    assert scheduler._quality_counts({'pregame_skipped': 3}) == {'state':'unknown'}
+    def broken(*args):
+        raise RuntimeError('synthetic details')
+    monkeypatch.setattr(monitor,'diagnostic_warning_counts',broken)
+    assert scheduler._quality_counts({}) == {'state':'unknown'}

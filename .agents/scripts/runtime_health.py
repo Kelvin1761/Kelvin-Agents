@@ -97,6 +97,7 @@ def _hk_comparison(row):
     """The prediction can succeed even when the optional paired comparison fails."""
     if row.get("mode") != "prerace" or row.get("state") not in {"partial", "succeeded"}:
         return None
+    candidates = []
     for item in row.get("operations") or ():
         if not isinstance(item, dict) or not isinstance(item.get("detail"), dict):
             continue
@@ -106,18 +107,20 @@ def _hk_comparison(row):
         steps = payload.get("steps")
         if not isinstance(steps, list):
             continue
-        for step in reversed(steps):
-            if not isinstance(step, dict) or step.get("name") != "scratched_shadow":
-                continue
-            state = step.get("result")
-            seconds = step.get("seconds")
-            if type(seconds) not in (int, float) or not 0 <= seconds < 86400:
-                return "unverified"
-            if state in ("complete", "failed", "timeout", "mismatch", "outside_window"):
-                return state
-            # Pre-instrumentation logs show only elapsed time, never infer a pass.
-            return "budget" if state is None and seconds >= 899 else "unverified"
-    return None
+        candidates.extend(step for step in steps if isinstance(step, dict)
+                          and step.get("name") == "scratched_shadow")
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        return "conflict"
+    step = candidates[0]
+    state, seconds = step.get("result"), step.get("seconds")
+    if type(seconds) not in (int, float) or not 0 <= seconds < 86400:
+        return "unverified"
+    if state in ("complete", "failed", "timeout", "mismatch", "outside_window"):
+        return state
+    # Pre-instrumentation logs show only elapsed time, never infer a pass.
+    return "budget" if state is None and seconds >= 899 else "unverified"
 
 
 def _hk_comparison_check(groups, now):
@@ -128,11 +131,12 @@ def _hk_comparison_check(groups, now):
     if not relevant:
         return _metric("hkjc", "退出紀錄對照", "dormant", "最近未有適合對照嘅賽前分析",
                        code="comparison_wait")
-    last = relevant[-1]["comparison"]
+    latest_states = {r["comparison"] for r in relevant if r["start"] == relevant[-1]["start"]}
+    last = relevant[-1]["comparison"] if len(latest_states) == 1 else "conflict"
     meanings = {"timeout": "逾時未完成", "failed": "未能完成", "mismatch": "重播同原分析有差異",
                 "budget": "用盡 15 分鐘，舊紀錄未能確認結果", "unverified": "未能確認結果",
-                "complete": "完成並核對一致"}
-    problems = sum(x["comparison"] in {"timeout", "failed", "mismatch", "budget"} for x in relevant)
+                "complete": "完成並核對一致", "conflict": "紀錄重複或互相矛盾"}
+    problems = sum(x["comparison"] in {"timeout", "failed", "mismatch", "budget", "conflict"} for x in relevant)
     state = "ok" if last == "complete" else ("dormant" if last == "unverified" else "warn")
     return _metric("hkjc", "退出紀錄對照", state,
                    f"最近一次{meanings[last]}，48 小時內 {len(relevant)} 次有 {problems} 次需核對",
@@ -152,7 +156,13 @@ def _runs(root, domain, now):
                 if slot not in slots:
                     continue
                 try:
+                    if path.is_symlink() or path.parent.is_symlink():
+                        raise ValueError("linked run")
                     row = _read(path)
+                    attempt = re.fullmatch(r"attempt-([1-9]\d*)\.json", path.name)
+                    if (not attempt or ("attempt" in row and (
+                            type(row["attempt"]) is not int or row["attempt"] != int(attempt[1])))):
+                        raise ValueError("wrong attempt identity")
                     if (row["domain"] != domain or row["mode"] != mode or row["target_date"] != target
                             or row["scheduled_slot"] != unquote(path.parent.name)):
                         raise ValueError("wrong run identity")
@@ -167,6 +177,7 @@ def _runs(root, domain, now):
                         raise ValueError("invalid run interval")
                     duration = (end or now) - start
                     info = {"start": start, "seconds": duration, "target": target, "state": state,
+                            "attempt_verified": "attempt" in row,
                             "lock": state == "blocked" and job_freshness._is_lock_blocked(row),
                             "timeout": any(isinstance(op, dict) and op.get("status") == "adapter_timeout"
                                            for op in row.get("operations") or [])}
@@ -175,10 +186,9 @@ def _runs(root, domain, now):
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
                     bad += 1
                     continue
-                # Same-day retries replace each other, never a different slot.
-                group = groups[mode, slot]
-                if start > group.get(target, {}).get("start", -1):
-                    group[target] = info
+                # Keep the closed attempts behind a retry for proof reconstruction.
+                # Slot duration statistics below still use one observation per day.
+                groups[mode, slot][path] = info
     return {key: sorted(v.values(), key=lambda r: r["start"]) for key, v in groups.items()}, bad
 
 
@@ -202,8 +212,22 @@ def _missed_daily_slot(domain, slot, latest, now):
     return datetime.fromtimestamp(latest["start"], SYDNEY).date() < expected.date()
 
 
+def _daily_runs(runs):
+    """Use one latest attempt per target. Equal timestamps do not establish order."""
+    by_day = {}
+    for row in sorted(runs, key=lambda r: (r["start"], r["target"])):
+        previous = by_day.get(row["target"])
+        if previous and previous["start"] == row["start"]:
+            row = {"target": row["target"], "start": row["start"], "state": "ambiguous",
+                   "seconds": max(previous.get("seconds", 0), row.get("seconds", 0)),
+                   "lock": False, "timeout": bool(previous.get("timeout") or row.get("timeout"))}
+        by_day[row["target"]] = row
+    return sorted(by_day.values(), key=lambda r: (r["start"], r["target"]))
+
+
 def _slot_health(domain, mode, slot, runs, now):
     limit = adapter_spec(domain).run_timeout_seconds(mode)
+    runs = _daily_runs(runs)
     latest = runs[-1]
     duration = latest["seconds"]
     name = f"{slot} {SLOTS[domain][mode][slot]}運行時間"
@@ -215,7 +239,9 @@ def _slot_health(domain, mode, slot, runs, now):
         return _metric(domain, name, "error", "未能核對排程時限", code="read_error", **stats)
     active = [r["seconds"] for r in runs if r["state"] in ("succeeded", "partial")]
     state = latest["state"]
-    if state == "running" and duration >= limit:
+    if state == "ambiguous":
+        level, code, reason = "error", "ambiguous", "同一開始時間有多次紀錄，未能判定先後"
+    elif state == "running" and duration >= limit:
         level, code, reason = "error", "overdue", "已過時限，仍未有完成紀錄"
     elif state == "running" and duration < .8 * limit:
         level, code, reason = "dormant", "running", "進行中，未確認結果"
@@ -363,7 +389,8 @@ def _nba_seals(root, logs, groups, now, live_root):
     following = (day + timedelta(days=1)).isoformat()
     runs = [r for (mode, slot), batch in groups.items()
             if mode == "pregame" and slot == job_freshness.NBA_ROLE_SLOTS["production"] for r in batch if r["target"] == following]
-    if runs and all(r["state"] != "running" for r in runs):
+    latest = _daily_runs(runs)[-1] if len(runs) > 1 else runs[0] if runs else None
+    if latest and latest["state"] not in ("running", "ambiguous"):
         rows.append(_nba_seal(root, logs, live_root, following, at, tomorrow=True))
     return rows
 
@@ -387,8 +414,8 @@ def _nba_forward_receipt_state(step):
             or receipt.get("notifications") != "unverified"):
         return legacy
     problems = (receipt["active_failed"] or receipt["active_unknown"] or receipt["stopped_unverified"]
-                or receipt["registered_errors"] or not receipt["board_published"])
-    deferred = receipt["active_deferred"] or receipt["board_error_rows"] or receipt["registered_mode"] == "deferred"
+                or receipt["registered_errors"] or receipt["board_error_rows"] or not receipt["board_published"])
+    deferred = receipt["active_deferred"] or receipt["registered_mode"] == "deferred"
     return {"state": "partial" if problems else "deferred" if deferred else "unverified",
             "sync": "partial" if problems else "checked",
             "board": ("published_with_errors" if receipt["board_error_rows"] else "published") if receipt["board_published"] else "failed",
@@ -412,11 +439,18 @@ def _review_health(root, runs, now):
         return None
     rows = [_review_day(root, day, cutoff, name) for day in sorted(set(eligible), reverse=True)]
     # A later successful day does not heal a missing earlier summary.
-    warnings = [item for item in rows if item["status"] == "warn"]
+    warnings = [item for item in rows if item["status"] in ("warn", "error")]
     if warnings:
         row = warnings[0]
         row["runtime"]["affected_days"] = len(warnings)
         row["error"] = "。".join(item["error"] for item in warnings)
+        return row
+    unresolved = [item for item in rows if item["status"] != "ok"
+                  and item["runtime"]["code"] != "no_numeric_events"]
+    if unresolved:
+        row = unresolved[0]
+        row["runtime"]["affected_days"] = len(unresolved)
+        row["error"] = "。".join(item["error"] for item in unresolved)
         return row
     return rows[0]
 
@@ -449,6 +483,44 @@ def _review_day(root, day, cutoff, name):
     return _metric("nba", name, level, f"{day}　{state}", code=code)
 
 
+def _featured_attempt(previous, obj, start, end):
+    """Only a later, attributable receipt can repair an earlier failure."""
+    rows = [s for s in obj["steps"] if s.get("step") in ("featured_coverage", "featured_postgame")]
+    if not rows:
+        return previous
+    failure = next((s for s in rows if s.get("step") == "featured_postgame"
+                    and s.get("status") in ("failed", "error", "blocked", "unavailable")), None)
+    if failure is not None:
+        return "render_failed" if failure.get("reason") == "render_failed" else "read_failed"
+    coverage = [s for s in rows if s.get("step") == "featured_coverage"]
+    if any(s.get("status") == "conflict" for s in coverage):
+        return "conflict"
+    fallback = previous if previous in ("read_failed", "render_failed", "conflict") else "unknown"
+    if len(coverage) != 1:
+        return fallback
+    row = coverage[0]
+    try:
+        if any(not start - 1 <= _ts(s["at"]) <= end for s in rows):
+            return fallback
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return fallback
+    rendered = [s for s in rows if s.get("step") == "featured_postgame"]
+    if rendered and (len(rendered) != 1 or rendered[0].get("status") != "ok"):
+        return fallback
+    if previous == "render_failed" and not rendered:
+        return previous
+    count = row.get("observed")
+    if type(count) is not int:
+        return fallback
+    if (row.get("status") == "observed" and count > 0 and row.get("reason") == "picks_seen"
+            and row.get("coverage") in ("verified", "unverified")):
+        return "observed" if row["coverage"] == "verified" else "observed_partial"
+    if (row.get("status") == "zero_verified" and count == 0 and row.get("coverage") == "verified"
+            and row.get("reason") in ("no_selections", "no_games")):
+        return "zero_verified"
+    return fallback
+
+
 def _postgame(log_dir, root, runs, now):
     """One verified day. A dormant 15-min poll or an already-archived no-op cannot heal it."""
     name = "賽後步驟同交付"
@@ -470,15 +542,23 @@ def _postgame(log_dir, root, runs, now):
     if not stamps:
         return _metric("nba", name, "error", "未有對應賽後步驟紀錄", code="missing_log")
     steps = {}
+    featured = "legacy_unknown"
     for _, (obj, attempt_start, attempt_end) in sorted(stamps.items()):
+        featured = _featured_attempt(featured, obj, attempt_start, attempt_end)
         # Older scripts only logged failed attempts in warnings. Don't expose the
         # original command or treat a later no-op as proof the check passed.
         slips_warning = any(isinstance(w, str) and w.startswith(("slips shadow:", "slips shadow skipped:"))
                             for w in (obj.get("warnings") or []))
         if slips_warning:
             steps["slips_shadow"] = {"status": "failed"}
+        forward_seen = False
         for step in obj["steps"]:
             key = step.get("step")
+            if key == "forward_tracker":
+                if forward_seen:
+                    steps[key] = {"status": "unverified"}
+                    continue
+                forward_seen = True
             if key in STEP_NAMES and (key != "market_ledger" or step.get("action") == "settle"):
                 if key == "slips_shadow" and slips_warning and step.get("status") == "matched":
                     continue  # A contradictory warning in this attempt cannot prove success.
@@ -504,16 +584,17 @@ def _postgame(log_dir, root, runs, now):
         elif forward.get("status") == "ok" and ("⚠" in str(forward.get("summary") or "")
                                                 or _nba_forward_receipt_state(forward)["state"] == "partial"):
             issues.append("前向追蹤部分項目未完成")
+        elif (forward.get("status") == "ok" and "tracker_receipt" in forward
+              and _nba_forward_receipt_state(forward)["state"] == "legacy_unverified"):
+            issues.append("前向追蹤回執格式未能核實")
         elif forward.get("status") not in ("ok", "failed", "error", "blocked", "unavailable"):
             issues.append("前向追蹤未能核實")
         out = root / "reviews" / "nba"
         try:
             review = _read(out / f"{day}.json")
-            check = review["reconciliation"]
-            legs = review["summary"]["legs"]
-            valid = (review["date"] == day and review["domain"] == "nba" and check["ok"] is True
-                     and check["legs_settled"] == legs and not check["featured_unsettled"]
-                     and legs > 0 and (out / f"{day}.md").stat().st_size > 0)
+            from missing_daily_review_audit import numeric_status
+            state = numeric_status(review, day, datetime.fromtimestamp(now, SYDNEY))
+            valid = (state == "numeric_ok" and (out / f"{day}.md").stat().st_size > 0)
         except (OSError, ValueError, KeyError, TypeError):
             valid = False
         if not valid:
@@ -530,7 +611,15 @@ def _postgame(log_dir, root, runs, now):
             issues.append("網頁待更新")
     else:
         issues.append("結算未核實")
+    featured_error = {"conflict": "精選紀錄有衝突", "read_failed": "精選紀錄讀取失敗",
+                      "render_failed": "精選摘要未能生成"}.get(featured)
+    if featured_error:
+        issues.append(featured_error)
     primary = bool(issues)
+    if featured == "unknown":
+        issues.append("精選紀錄不足，未能確認有冇精選")
+    elif featured == "observed_partial":
+        issues.append("有精選紀錄，未能確認全日齊全")
     secondary = steps.get("slips_shadow")
     shadow_proof = "missing"
     if secondary:
@@ -563,14 +652,17 @@ def _postgame(log_dir, root, runs, now):
     note = "；獨立對帳沒有完整證據" if shadow_proof == "missing" else ""
     if market_proof == "unverified":
         note += "；結算帳沒有完成證據"
+    if featured == "legacy_unknown":
+        note += "；未有精選紀錄核對資料"
     return _metric("nba", name, "error" if primary else "warn" if issues else "ok",
                    day + ("　待處理 " + "、".join(issues) if issues else "　已核對覆盤同總板") + note,
-                   code="incomplete" if primary else "shadow_unverified" if issues else
+                   code="incomplete" if primary else "featured_unverified" if featured in ("unknown", "observed_partial") else
+                        "shadow_unverified" if issues else
                         "verified_partial",
                    issues=len(issues), day=day,
                    forward_evidence=forward_proof, forward_sync=forward_detail["sync"],
                    forward_board=forward_detail["board"], forward_registered=forward_detail["registered"],
-                   slips_evidence=shadow_proof, market_evidence=market_proof)
+                   slips_evidence=shadow_proof, market_evidence=market_proof, featured_evidence=featured)
 
 
 # Only slots already supervised by self_repair. Neither the label nor the diagnostic
@@ -601,6 +693,9 @@ def preventive_diagnostics(root, now):
         for (mode, slot), runs in groups.items():
             role = _SLOT_JOBS.get((domain, mode, slot))
             if not role or now - runs[-1]["start"] > 36 * 3600:
+                continue
+            runs = _daily_runs(runs)
+            if any(not r.get("attempt_verified") for r in runs[-max(job_freshness.LOCK_STARVATION_STREAK, 3):]):
                 continue
             row = _slot_health(domain, mode, slot, runs, now)
             data = row["runtime"]
@@ -649,7 +744,14 @@ def tennis_nights(now, *, directory=None):
                     m = re.match(r"^\[([^\]]+)\] (.*)", line)
                     if not m:
                         continue
-                    stamp = _ts(m[1])
+                    try:
+                        stamp = _ts(m[1])
+                    except (ValueError, OverflowError, OSError):
+                        # Protect an attributable attempt, never invalidate the other night.
+                        if active is not None and m[2].startswith(("Starting ", "Analysis complete.",
+                                "WARNING:", "HEALTH_JSON ", "Dashboard deploy", "NIGHT ", "精選 ")):
+                            active["bad"] = True
+                        continue
                     if not 0 <= now - stamp <= 4 * 86400:
                         continue
                     date = datetime.fromtimestamp(stamp, SYDNEY).date()
@@ -673,15 +775,23 @@ def tennis_nights(now, *, directory=None):
                             active["analysed"] = True
                         elif msg.startswith("WARNING: ") and "source(s) failed:" in msg:
                             failure_count = re.match(r"WARNING: (\d+) source\(s\) failed:", msg)
-                            active["sources"] = int(failure_count[1]) if failure_count else 1
-                            active["holds"] = sum(map(int, re.findall(
-                                r"RankingIdentityHoldError: ranking identity holds: imported=\d+ held=(\d+)", msg)))
+                            failures = failure_count[1] if failure_count else "1"
+                            held = re.findall(r"RankingIdentityHoldError: ranking identity holds: imported=\d+ held=(\d+)", msg)
+                            if len(failures) > 8 or any(len(x) > 8 for x in held):
+                                active["bad"] = True
+                                continue
+                            active["sources"] = max(active["sources"], int(failures))
+                            active["holds"] = max(active["holds"], sum(map(int, held)))
                         elif msg.startswith("HEALTH_JSON "):
                             try:
                                 report = json.loads(msg.partition(" ")[2])
                                 if report["date"] != active["target"]:
                                     raise ValueError("wrong night")
                                 quality = report.get("quality", {})
+                                if not isinstance(quality, dict):
+                                    raise ValueError("invalid night quality")
+                                if quality.get("state") == "unknown":
+                                    active["quality_missing"] = True
                                 for key in ("predicted", "doubles", "started", "skipped_error",
                                             "missing_predictions", "conflicts", "conflict_examples", "serve_age_days", "missing_families"):
                                     if key in quality:
@@ -701,8 +811,14 @@ def tennis_nights(now, *, directory=None):
                             except (ValueError, TypeError, AttributeError, KeyError):
                                 active["bad"] = True
                         elif msg.startswith("Dashboard deploy: "):
-                            deploy = json.loads(msg.partition(": ")[2])
-                            active["deployed"] = deploy.get("status") == "deployed"
+                            try:
+                                deploy = json.loads(msg.partition(": ")[2])
+                            except (ValueError, RecursionError):
+                                deploy = None
+                            if not isinstance(deploy, dict) or deploy.get("status") != "deployed":
+                                active["bad"] = True
+                            else:
+                                active["deployed"] = True
                         elif msg.startswith((f"精選 {slot} failed:", f"NIGHT {slot}: analysis failed:",
                                              "Dashboard deploy failed:", "Dashboard deploy skipped")):
                             active["bad"] = True
@@ -735,6 +851,8 @@ def tennis_nights(now, *, directory=None):
             status, code, text = "error", "night_partial", "分析、精選或網頁發佈未能核實"
         elif r.get("skipped_error") or r.get("missing_predictions"):
             status, code, text = "error", "night_missing", "已發佈，有賽前資料或預測缺漏"
+        elif r.get("quality_missing"):
+            status, code, text = "warn", "night_unverified", "已發佈，未能核實分析覆蓋"
         elif r["sources"] or r.get("source_warnings"):
             status, code, text = "warn", "night_source", "已發佈"
         else:
@@ -786,7 +904,10 @@ def check_slots(root, now, *, nba_logs=None, tennis_logs=None, nba_live_root=Non
                     f"{bad} 份紀錄無法核實" if bad else "近兩星期未有可核實紀錄", code="unreadable"))
             else:
                 findings.append(_metric(domain, "排程紀錄", "ok", "近期紀錄可讀", code="readable"))
-            if groups and not bad:
+            if not groups or bad:
+                findings.append(_metric(domain, "固定時段覆蓋", "warn",
+                    "部分排程紀錄未能核實，時段覆蓋未知", code="slot_unverified", unreadable=bad))
+            else:
                 missing = _missing_slots(domain, groups, now)
                 findings.append(_metric(domain, "固定時段覆蓋", "warn" if missing else "ok",
                     "過去 48 小時未見排程紀錄 " + "、".join(missing) if missing else "各時段都有紀錄",

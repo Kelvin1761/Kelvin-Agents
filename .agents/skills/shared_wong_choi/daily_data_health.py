@@ -175,6 +175,11 @@ def source_observation(domain, record, day):
                 and all(type(v) is int and 0 <= v <= n for v in clocks.values())
                 and 0 < sum(clocks.values()) <= n):
             out['sealed_timetable_relation'] = {k: clocks.get(k, 0) for k in keys}
+            fresh = record.get('fresh_by_timetable')
+            if (isinstance(fresh, dict) and set(fresh) <= set(keys)
+                    and all(type(v) is int and 0 <= v <= clocks.get(k, 0) for k, v in fresh.items())
+                    and sum(fresh.values()) == states.get('verified_fresh', 0)):
+                out['fresh_by_timetable'] = {k: fresh.get(k, 0) for k in keys}
         return out
     return None
 

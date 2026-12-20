@@ -18,10 +18,14 @@ import re
 import sys
 from datetime import date
 
-COLS = ["1000m", "800m", "600m", "400m", "200m", "Fnsh"]
-# 每格嘅段：離終點 (start, end) 米
-SEG = {"1000m": (1200, 1000), "800m": (1000, 800), "600m": (800, 600),
-       "400m": (600, 400), "200m": (400, 200), "Fnsh": (200, 0)}
+from pathlib import Path
+
+# The research tools can be run in-repo or alongside the standalone helper.
+_shared = Path(__file__).resolve().parents[3] / ".agents/skills/au_racing/au_wong_choi_auto/scripts" if len(Path(__file__).resolve().parents) >= 4 else None
+if _shared and (_shared / "au_sectional_split_quality.py").is_file():
+    sys.path.insert(0, str(_shared))
+from au_sectional_split_quality import SEG
+COLS = list(SEG)
 
 
 def _f(x: str):

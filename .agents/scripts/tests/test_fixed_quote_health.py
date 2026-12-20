@@ -174,6 +174,7 @@ def test_sealed_timetable_relation_is_separate_from_historical_evidence(tmp_path
     result = run(p)
     assert result['race_states'] == {'verified_fresh': 1}
     assert result['sealed_timetable_relation'] == {relation: 1}
+    assert result['fresh_by_timetable'] == {relation: 1}
     assert bool(result['fresh_verified_math']) is usable
     assert result['missing_or_unsealed_by_window'] == {}
 

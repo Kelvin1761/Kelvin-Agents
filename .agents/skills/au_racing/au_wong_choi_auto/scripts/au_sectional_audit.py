@@ -13,7 +13,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -243,7 +243,7 @@ def _rows(logic, day, venue, no):
     return [rows[n] for n in sorted(rows)]
 
 
-def meeting_races(meeting: Path):
+def meeting_races(meeting: Path, *, cancelled=()):
     match = _MEETING.fullmatch(meeting.name)
     if not match:
         raise ValueError("wrong meeting")
@@ -253,6 +253,8 @@ def meeting_races(meeting: Path):
     options, earliest = _options(meeting, day, count, issues)
     races = []
     for no in range(1, count + 1):
+        if no in cancelled:
+            continue
         pool = [(seal, scoped) for seal, scoped in options[no] if (seal.completed or seal.created) < earliest[no]]
         if not pool:
             issues["no_pre_start" if options[no] else "no_usable_seal"] += 1
@@ -277,9 +279,16 @@ def meeting_races(meeting: Path):
     return races, issues
 
 
-def collect(root: Path, day: str, *, expected_venues=()):
+def collect(root: Path, day: str, *, expected_venues=(), inventory=None, after_day=None):
     if date.fromisoformat(day).isoformat() != day:
         raise ValueError("invalid day")
+    if after_day is not None:
+        if after_day.utcoffset() is None or after_day.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() <= day:
+            raise ValueError("not a closed day")
+        shared = str(HERE.parents[2] / "shared_racing/scripts")
+        if shared not in sys.path:
+            sys.path.insert(0, shared)
+        from au_timetable_evidence import confirmed_abandoned
     found = defaultdict(list)
     for folder in (root, root / "Archive"):
         for meeting in folder.glob(f"{day} * Race 1-*"):
@@ -296,12 +305,22 @@ def collect(root: Path, day: str, *, expected_venues=()):
         if name in excluded:
             info["excluded"] += 1
             continue
-        info["expected"] += int(_MEETING.fullmatch(name).group(3))
-        if len(paths) != 1 or paths[0].is_symlink() or venues[venue_key(_MEETING.fullmatch(name).group(2))] != 1:
+        _, venue, count = _MEETING.fullmatch(name).groups()
+        if len(count) > 2:
+            raise ValueError("invalid race count")
+        ambiguous = len(paths) != 1 or paths[0].is_symlink() or venues[venue_key(venue)] != 1
+        cancelled = (confirmed_abandoned(paths[0], after_day)
+                     if not ambiguous and after_day is not None else set())
+        if cancelled:
+            info["cancelled"] += len(cancelled)
+        info["expected"] += int(count) - len(cancelled)
+        if inventory is not None:
+            inventory.extend((day, venue, n) for n in range(1, int(count) + 1) if n not in cancelled)
+        if ambiguous:
             info["duplicate_or_linked_meeting"] += 1
             continue
         try:
-            selected, gaps = meeting_races(paths[0])
+            selected, gaps = meeting_races(paths[0], cancelled=cancelled)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, OverflowError):
             info["unverified_meeting"] += 1
             continue
@@ -328,8 +347,21 @@ def coverage(races):
     return dict(counts)
 
 
-def audit_day(root: Path, day: str, *, expected_venues=()):
-    races, info = collect(root, day, expected_venues=expected_venues)
-    return {"date": day, **info,
-            "verified": coverage([r for r in races if r["seal"].completed]),
+def audit_day(root: Path, day: str, *, expected_venues=(), after_day=None):
+    inventory = []
+    races, info = collect(root, day, expected_venues=expected_venues, inventory=inventory, after_day=after_day)
+    verified = [r for r in races if r["seal"].completed]
+    segments = {}
+    if inventory:
+        try:
+            from au_lpos_timing_audit import segment_coverage
+            from au_mobile_sectionals import load_prerace
+            end = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Australia/Sydney")) + timedelta(days=1)
+            pages = load_prerace(day, before=end, root=root)
+            segments = segment_coverage(verified, pages, expected=inventory)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError):
+            # A broken diagnostic must not discard the original sealed score audit.
+            segments = {"unavailable": 1, "expected_races": len(inventory)}
+    return {"date": day, **info, "segments": segments,
+            "verified": coverage(verified),
             "creation_only": coverage([r for r in races if not r["seal"].completed])}

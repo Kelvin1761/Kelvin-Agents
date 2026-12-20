@@ -47,6 +47,14 @@ def inspect_pools(payload, *, day, venue, meeting_ref, schedule, captured_at):
         raise ValueError('invalid_day')
     date.fromisoformat(day)
     meeting_id = validate_meeting_ref(meeting_ref, day=day, venue=venue)
+    prefix, fields = _response(payload, day, schedule, captured_at)
+    if prefix != meeting_id:
+        raise ValueError('meeting_id_mismatch')
+    return {n: dict(row, meeting_id=meeting_id, venue=venue) for n, row in fields.items()}
+
+
+def _response(payload, day, schedule, captured_at):
+    """One strict parser; its unbound rows never establish venue identity."""
     at = _timestamp(captured_at,day)
     if not isinstance(schedule,dict) or not schedule or any(
             not isinstance(k,str) or not re.fullmatch(r'[1-9][0-9]*',k) for k in schedule):
@@ -120,8 +128,6 @@ def inspect_pools(payload, *, day, venue, meeting_ref, schedule, captured_at):
                 raise ValueError('invalid_price')
             book[n] = price
         seen[key] = (book,updated)
-    if prefix is not None and meeting_id != f"MTG_{day.replace('-', '')}_{prefix}":
-        raise ValueError('meeting_id_mismatch')
     if set(seen) != expected:
         raise ValueError('incomplete_pools')
     for race in schedule:
@@ -139,9 +145,57 @@ def inspect_pools(payload, *, day, venue, meeting_ref, schedule, captured_at):
                 or row.get('win_updated') != win_at or row.get('place_updated') != pla_at
                 or row.get('pre_race') is not True):
             raise ValueError('parser_disagreement')
-        result[race] = {'meeting_id': meeting_id, 'venue': venue, 'win_updated_at':win_at,'place_updated_at':pla_at,
+        result[race] = {'win_updated_at':win_at,'place_updated_at':pla_at,
                         'win_status':'START_SELL','place_status':'START_SELL',
                         'pre_race':True,'scratched':[],'runners':expected_runners}
     if set(parsed) != set(schedule):
         raise ValueError('parser_disagreement')
-    return result
+    return f"MTG_{day.replace('-', '')}_{prefix}", result
+
+
+def observation_counts(payload, *, day, schedule, captured_at, observed_before,
+                       observed_after, numbers, max_age_seconds):
+    """Number-only structural audit. Never return runners, prices or strategy eligibility.
+
+    No independent meeting ID or timestamp witness is assumed. Require the
+    complete observation and a separate, already checked number set per race.
+    Counts apply at receipt, not after the second round of runner observations.
+    """
+    import math
+    if not isinstance(day, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', day):
+        raise ValueError('invalid_day')
+    date.fromisoformat(day)
+    if (type(max_age_seconds) not in (float, int) or not 0 < max_age_seconds <= 86400
+            or not math.isfinite(max_age_seconds)):
+        raise ValueError('invalid_max_pool_age')
+    _, rows = _response(payload, day, schedule, captured_at)
+    if not all(isinstance(meta, dict) and set(meta) == set(rows)
+               for meta in (observed_before, observed_after, numbers)):
+        raise ValueError('observation_scope')
+    captured = _timestamp(captured_at, day)
+    first = min(_timestamp(t, day) for t in schedule.values())
+    ages = []
+    updated_inside = within = both = count = 0
+    for race, row in rows.items():
+        prior = _timestamp(observed_before[race], day)
+        later = _timestamp(observed_after[race], day)
+        if not prior < captured < later < first:
+            raise ValueError('observation_order')
+        keys = numbers[race]
+        if (not isinstance(keys, (list, tuple)) or any(not isinstance(k, str) for k in keys)
+                or len(keys) != len(set(keys)) or set(keys) != set(row['runners'])):
+            raise ValueError('observation_runner_mismatch')
+        count += len(keys)
+        qualifying = 0
+        for market in ('win', 'place'):
+            stamp = _timestamp(row[market + '_updated_at'], day)
+            age = (captured - stamp).total_seconds()
+            ages.append(age)
+            updated_inside += int(stamp >= prior)
+            within += int(age <= max_age_seconds)
+            qualifying += int(stamp >= prior and age <= max_age_seconds)
+        both += int(qualifying == 2)
+    return {'status': 'unbound_number_only', 'races': len(rows), 'runners': count,
+            'pools': len(ages), 'updated_since_first_card': updated_inside,
+            'within_age_at_receipt': within, 'both_pools_in_window': both,
+            'min_age_seconds': min(ages), 'max_age_seconds': max(ages)}

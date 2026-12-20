@@ -6,10 +6,8 @@ network, repair, notification or betting. Identity and arithmetic are separate.
 from collections import Counter
 from datetime import date, datetime, timezone
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 from zoneinfo import ZoneInfo
 
@@ -22,7 +20,7 @@ from devig import UnderroundError
 
 SYD = ZoneInfo('Australia/Sydney')
 FOLDER = re.compile(r'^(\d{4}-\d{2}-\d{2}) (.+) Race (\d+)-(\d+)$', re.I)
-MAX_BYTES = 16 * 1024 * 1024
+from au_timetable_evidence import read_object as _board, timetable
 
 
 def _window_states(folder, venue, races, now):
@@ -31,79 +29,21 @@ def _window_states(folder, venue, races, now):
     This is separate from quote evidence. Keep all unsealed/missing counts
     even outside the acquisition window or when the timetable is broken.
     """
-    from sportsbet_race_times import RACE_START_TIMES_FILE
     bf_dir = SHARED.parents[1] / 'au_racing' / 'au_betfair'
     if str(bf_dir) not in sys.path:
         sys.path.insert(0, str(bf_dir))
     from au_betfair_logger import AHEAD_MIN
-    state, times = _board(folder / RACE_START_TIMES_FILE)
-    if state != 'ok':
+    info = timetable(folder, venue, races, now, now.astimezone(SYD).date().isoformat())
+    if info is None:
         return None
-    starts, abandoned = times.get('races'), times.get('abandoned')
-    if (times.get('source') != 'sportsbet-allracing' or times.get('venue') != venue
-            or not isinstance(starts, dict) or not isinstance(abandoned, list)
-            or any(type(n) is not int or n not in races for n in abandoned)
-            or len(set(abandoned)) != len(abandoned)
-            or set(starts) != {str(n) for n in races if n not in abandoned}):
-        return None
-    try:
-        fetched = _time(times['fetched_at'])
-        if fetched > now:
-            return None
-        result = {n: 'abandoned' for n in abandoned}
-        for key, epoch in starts.items():
-            if type(epoch) is not int:
-                return None
-            start = datetime.fromtimestamp(epoch, SYD)
-            if start.date() != now.astimezone(SYD).date():
-                return None
-            remaining = epoch - now.timestamp()
-            result[int(key)] = ('started' if remaining <= 0 else
-                                'ahead_of_catalogue' if remaining > AHEAD_MIN * 60 else
-                                'within_catalogue_window')
-        return result, int((now - fetched).total_seconds()), starts
-    except (KeyError, TypeError, ValueError, OverflowError, OSError):
-        return None
-
-
-def _unique_keys(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError('duplicate key')
-        result[key] = value
-    return result
-
-
-def _board(path):
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
-    except FileNotFoundError:
-        return 'board_missing', None
-    except OSError:
-        return 'board_unreadable', None
-    try:
-        before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES:
-            return 'board_unreadable', None
-        with os.fdopen(fd, 'rb', closefd=False) as handle:
-            raw = handle.read(MAX_BYTES + 1)
-        after, current = os.fstat(fd), os.lstat(path)
-        if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) !=
-                (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-                or (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino)):
-            return 'board_changing', None
-        if len(raw) > MAX_BYTES:
-            return 'board_unreadable', None
-        try:
-            doc = json.loads(raw, object_pairs_hook=_unique_keys)
-        except (ValueError, UnicodeDecodeError, RecursionError):
-            return 'board_invalid', None
-        return ('ok', doc) if isinstance(doc, dict) else ('board_invalid', None)
-    except OSError:
-        return 'board_unreadable', None
-    finally:
-        os.close(fd)
+    starts, abandoned, fetched, _events = info
+    result = {n: 'abandoned' for n in abandoned}
+    for key, epoch in starts.items():
+        remaining = epoch - now.timestamp()
+        result[int(key)] = ('started' if remaining <= 0 else
+                            'ahead_of_catalogue' if remaining > AHEAD_MIN * 60 else
+                            'within_catalogue_window')
+    return result, int((now - fetched).total_seconds()), starts
 
 
 def _valid_seal(race, *, day, now):
@@ -188,7 +128,7 @@ def audit(meeting_folders, *, day, now):
     if len({str(p.resolve()) for p, _, _ in folders}) != len(folders) or len({p.name for p, _, _ in folders}) != len(folders):
         raise ValueError('duplicate or ambiguous meeting')
     states, maths, inventory, outstanding = Counter(), Counter(), Counter(), Counter()
-    no_quote, sealed_timetable = Counter(), Counter()
+    no_quote, sealed_timetable, fresh_clocks = Counter(), Counter(), Counter()
     cutoff = (local.hour, local.minute) < AU_EXOTIC_START_HM
     source_ages = []
     for folder, venue, races in folders:
@@ -237,6 +177,8 @@ def audit(meeting_folders, *, day, now):
                     relation = ('same' if _time(row['race_start']).timestamp() == starts[str(number)]
                                 else 'changed')
                 sealed_timetable[relation] += 1
+                if category == 'verified_fresh':
+                    fresh_clocks[relation] += 1
             if category in {'before_cutoff', 'race_missing', 'unsealed', 'race_invalid', 'invalid_seal'}:
                 outstanding[window[number]] += 1
             if (category == 'unsealed' and row.get('status') == 'unavailable'
@@ -247,6 +189,7 @@ def audit(meeting_folders, *, day, now):
     return {'day': day, 'before_cutoff': cutoff, 'meetings_expected': len(folders), 'races_expected': sum(len(rs) for _, _, rs in folders),
             'race_states': dict(sorted(states.items())), 'fresh_verified_math': dict(sorted(maths.items())),
             'sealed_timetable_relation': dict(sorted(sealed_timetable.items())),
+            'fresh_by_timetable': dict(sorted(fresh_clocks.items())),
             'oldest_timetable_stamp_age_seconds': max(source_ages, default=None),
             'catalogue_timing_estimate': dict(sorted(inventory.items())),
             'missing_or_unsealed_by_window': dict(sorted(outstanding.items())),

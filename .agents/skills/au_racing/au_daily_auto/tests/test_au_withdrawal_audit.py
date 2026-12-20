@@ -358,3 +358,19 @@ def test_explicit_abandoned_row_without_start_does_not_obscure_future(state):
     rows.append({'race_number': 6, 'abandoned': True, 'horses': []})
     report = scan()
     assert report['uncertain_meetings'] == 0 and report['stale_runners'] == 1
+
+
+@pytest.mark.parametrize('seconds', [(3, 2), (3, 4, 2), (-1,), (86400,)])
+def test_clock_failure_aborts_even_if_it_would_recover_by_the_end(state, seconds):
+    scan, calls, _, path, payload = state
+    folder = path.parent.parent / f'{DAY} Horsham Race 1-8'
+    folder.mkdir()
+    key = '2026Dec20,VIC,Horsham'
+    (folder / '.ra_meeting.json').write_text(json.dumps({'venue':'Horsham', 'key':key}))
+    payload['races'][DAY+'|Horsham'] = {
+        'meeting':dict(date=DAY, region='au', venue='Horsham'),
+        'races_by_analyst':next(iter(payload['races'].values()))['races_by_analyst']}
+    samples = iter(NOW + timedelta(seconds=s) for s in seconds)
+    with pytest.raises(ValueError, match='observation clock invalid'):
+        scan(clock=lambda: next(samples, NOW + timedelta(seconds=5)))
+    assert calls == [KEY, key][:len(seconds)]

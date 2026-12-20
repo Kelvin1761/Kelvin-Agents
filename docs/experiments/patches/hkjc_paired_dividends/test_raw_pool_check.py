@@ -109,3 +109,48 @@ def test_pool_requires_independent_same_day_venue_ref(field,value):
     kw['meeting_ref'][field]=value
     with pytest.raises(ValueError, match='invalid_meeting_ref'):
         c.inspect_pools(payload, **kw)
+
+
+def unbound():
+    payload, kw = data()
+    for k in ('meeting_ref', 'venue'):
+        kw.pop(k)
+    kw.update(observed_before={n:'2026-12-20T09:59:00+08:00' for n in kw['schedule']},
+              observed_after={n:'2026-12-20T10:00:01+08:00' for n in kw['schedule']},
+              numbers={n:['1','2'] for n in kw['schedule']}, max_age_seconds=60)
+    return payload, kw
+
+
+def test_number_only_counts_do_not_confer_identity_or_expose_prices():
+    payload, kw = unbound()
+    result = c.observation_counts(payload, **kw)
+    assert result == dict(status='unbound_number_only', races=3, runners=6, pools=6,
+                          updated_since_first_card=6, within_age_at_receipt=6,
+                          both_pools_in_window=3, min_age_seconds=60, max_age_seconds=60)
+    kw['observed_before']['1'] = '2026-12-20T09:59:59+08:00'
+    payload['data']['raceMeetings'][0]['pmPools'][3]['oddsLastUpdateTime'] = '2026-12-20T09:58:59+08:00'
+    result = c.observation_counts(payload, **kw)
+    assert (result['updated_since_first_card'], result['within_age_at_receipt'],
+            result['both_pools_in_window']) == (3,5,1)
+    _, strict = data()
+    strict['meeting_ref'] = None
+    with pytest.raises(ValueError, match='invalid_meeting_ref'):
+        c.inspect_pools(payload, **strict)
+
+
+@pytest.mark.parametrize('bad', ['missing','late','early','first','number','duplicate','age','prefix','price','leg'])
+def test_number_only_scope_stays_strict(bad):
+    payload, kw = unbound()
+    pools = payload['data']['raceMeetings'][0]['pmPools']
+    if bad == 'missing': kw['observed_before'].pop('1')
+    if bad == 'late': kw['observed_before']['1'] = kw['captured_at']
+    if bad == 'early': kw['observed_after']['1'] = kw['captured_at']
+    if bad == 'first': kw['observed_after']['3'] = kw['schedule']['1']
+    if bad == 'number': kw['numbers']['1'] = ['1','3']
+    if bad == 'duplicate': kw['numbers']['1'].append('1')
+    if bad == 'age': kw['max_age_seconds'] = True
+    if bad == 'prefix': pools[1]['id'] = 'MTG_20261220_0002PLA1'
+    if bad == 'price': pools[-1]['oddsNodes'][0]['oddsValue'] = 'SCR'
+    if bad == 'leg': pools[2]['leg']['races'] = [4]
+    with pytest.raises(ValueError):
+        c.observation_counts(payload, **kw)

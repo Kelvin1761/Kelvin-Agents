@@ -1,0 +1,110 @@
+"""Synthetic cases for post-run coverage with cancellation and reruns."""
+import json
+from datetime import datetime
+from pathlib import Path
+import sys
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_au_postrun_health as fixtures
+import au_postrun_health as health
+
+
+def test_rerun_no_probability_retains_previously_sealed_prediction(tmp_path):
+    _, receipt, _, _ = fixtures._setup(tmp_path)
+    receipt['arms']['sb_place_early'] = {
+        'candidates': 1, 'written': 0, 'skipped': 1,
+        'skip_reasons': {'no_probability': 1},
+    }
+    fixtures._emit(tmp_path, '_Status', [receipt])
+    result = fixtures._run(tmp_path)[1]
+    # The receipt lacks per-key provenance. Surplus is visible, never proven good.
+    assert result['status'] == 'warn'
+    assert result['runtime']['surplus_unverified'] == result['runtime']['matched'] == 1
+
+
+def test_cancelled_race_does_not_require_review_result(tmp_path):
+    review, _, _, _ = fixtures._setup(tmp_path)
+    meeting = fixtures.DAY + ' Demo Race 1-2'
+    review['reconciliation']['meetings'][0]['meeting'] = meeting
+    (tmp_path / 'reviews' / 'au' / f'{fixtures.DAY}.json').write_text(json.dumps(review))
+    folder = tmp_path / meeting
+    folder.mkdir()
+    timetable = {'source': 'sportsbet-allracing', 'venue': 'Demo',
+                 'fetched_at': datetime.fromisoformat('2026-12-31T13:00:00+11:00').isoformat(),
+                 'races': {'1': int(datetime.fromisoformat('2026-12-31T14:00:00+11:00').timestamp())},
+                 'abandoned': [2], 'events': {'1': {'id': 101}, '2': {'id': 102}}}
+    (folder / 'Race_Start_Times.json').write_text(json.dumps(timetable))
+    # Finish-sheet audit supplies one eligible, non-cancelled race.
+    outcome = health.check(tmp_path, tmp_path, fixtures.NOW, fixtures.SCOPE)
+    assert outcome[0]['status'] == 'ok'
+
+
+@pytest.mark.parametrize('change', [
+    {'source': 'unknown'}, {'venue': 'Other'}, {'abandoned': []},
+    {'abandoned': [True]}, {'abandoned': [2, 2]}, {'abandoned': [3]},
+    {'races': {'1': 1798714800, '2': 1798715000}},
+    {'fetched_at': '2027-01-01T08:00:00+11:00'},
+])
+def test_unverified_or_contradictory_cancellation_cannot_clear_review(tmp_path, change):
+    review, _, _, _ = fixtures._setup(tmp_path)
+    meeting = fixtures.DAY + ' Demo Race 1-2'
+    review['reconciliation']['meetings'][0]['meeting'] = meeting
+    (tmp_path / 'reviews' / 'au' / f'{fixtures.DAY}.json').write_text(json.dumps(review))
+    folder = tmp_path / meeting
+    folder.mkdir()
+    table = {'source': 'sportsbet-allracing', 'venue': 'Demo',
+             'fetched_at': '2026-12-31T13:00:00+11:00', 'races': {'1': 1798714800},
+             'abandoned': [2], 'events': {'1': {'id': 101}, '2': {'id': 102}}}
+    table.update(change)
+    (folder / 'Race_Start_Times.json').write_text(json.dumps(table))
+    assert health.check(tmp_path, tmp_path, fixtures.NOW, fixtures.SCOPE)[0]['status'] == 'error'
+
+
+@pytest.mark.parametrize('change', ['valid','wrong_day','duplicate_event','unknown_event',
+                                    'missing_event','conflict','active_overlap','duplicate_key'])
+def test_finish_and_review_denominators_share_identified_archived_card(tmp_path, monkeypatch, change):
+    import data_health_daily as daily
+    review, _, _, _ = fixtures._setup(tmp_path)
+    name = fixtures.DAY + ' Demo Race 1-2'
+    review['reconciliation']['meetings'][0]['meeting'] = name
+    (tmp_path / 'reviews' / 'au' / f'{fixtures.DAY}.json').write_text(json.dumps(review))
+    folder = tmp_path / 'Archive' / name
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(daily, 'au_expected', lambda *_: {'known': True, 'meetings': [(fixtures.DAY, 'Demo')]})
+    table = {'source': 'sportsbet-allracing', 'venue': 'Demo',
+             'fetched_at': '2026-12-31T13:00:00+11:00',
+             'races': {'1': int(datetime.fromisoformat('2026-12-31T14:00:00+11:00').timestamp())},
+             'abandoned': [2], 'events': {'1': {'id': 101}, '2': {'id': 102}}}
+    text = '## Race 1\n1st: #1 A\n2nd: #2 B\n3rd: #3 C\n'
+    if change == 'wrong_day':
+        table['races']['1'] -= 86400
+    elif change == 'duplicate_event':
+        table['events']['2']['id'] = 101
+    elif change == 'unknown_event':
+        table['events']['2']['id'] = True
+    elif change == 'missing_event':
+        del table['events']['2']
+    elif change == 'conflict':
+        text += '## Race 2\n1st: #2 B\n'
+    elif change == 'active_overlap':
+        table['races']['2'] = table['races']['1'] + 1200
+    raw = json.dumps(table)
+    if change == 'duplicate_key':
+        raw = '{"abandoned":[],' + raw[1:]
+    (folder / 'Race_Start_Times.json').write_text(raw)
+    (folder / 'Race_Results_Reflector.md').write_text(text)
+    outcome = daily.au_result_check(fixtures.NOW, root=tmp_path)
+    good = change == 'valid'
+    assert outcome['runtime']['samples'] == (1 if good else 2)
+    assert outcome['runtime']['cancelled'] == int(good)
+    assert outcome['status'] == ('warn' if good else 'error')  # no combo shadow
+    assert health.check(tmp_path, tmp_path, fixtures.NOW, outcome)[0]['status'] == ('ok' if good else 'error')
+
+    # The pre-race collector's denominator is never rewritten after the fact.
+    import au_sectional_audit
+    assert au_sectional_audit.collect(tmp_path, fixtures.DAY)[1]['expected'] == 2
+    closed = datetime.fromisoformat('2027-01-01T07:45:00+11:00')
+    assert au_sectional_audit.collect(tmp_path, fixtures.DAY, after_day=closed)[1]['expected'] == (1 if good else 2)
+    with pytest.raises(ValueError):
+        au_sectional_audit.collect(tmp_path, fixtures.DAY, after_day=closed.replace(year=2026))

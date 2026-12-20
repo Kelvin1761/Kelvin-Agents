@@ -98,3 +98,76 @@ def test_full_export_can_have_other_days_but_scoped_export_cannot():
     other = {**record(), 'day': '2026-12-17'}
     assert diagnose({**tracking([other]), 'target_date': None}, DAY)['status'] == 'unknown'
     assert diagnose(tracking([other]), DAY)['status'] == 'conflict'
+
+
+@pytest.mark.parametrize("sample,reason", [
+    (tracking(), "empty_unproven"),
+    (tracking(covered_dates=[]), "day_not_covered"),
+    (tracking(warnings=["publication_unavailable:"+DAY]), "tracking_source_unavailable"),
+    (tracking(status='invalid'), "tracking_unavailable"),
+    (tracking(target_date="2026-12-17"), "tracking_date_mismatch"),
+])
+def test_postgame_does_not_infer_no_picks(monkeypatch, sample, reason):
+    from unittest.mock import Mock
+    import nba_daily_schedule as schedule
+    from services import nba_tracking
+    export = Mock(return_value=sample)
+    monkeypatch.setattr(nba_tracking, "export_tracking", export)
+    log = Mock()
+    assert schedule._featured_postgame_text(DAY,log) is None
+    export.assert_called_once_with(schedule.PROJECT_ROOT, cards_only=True, target_date=DAY)
+    log.step.assert_called_once()
+    event = log.step.call_args
+    assert event.args[0] == 'featured_coverage' and event.args[1] in {'unknown','conflict'}
+    assert event.kwargs['reason'] == reason
+
+
+def test_error_is_distinct_and_contains_no_payload(monkeypatch):
+    from unittest.mock import Mock
+    import nba_daily_schedule as schedule
+    from services import nba_tracking
+    log = Mock()
+    monkeypatch.setattr(nba_tracking,"export_tracking",Mock(side_effect=OSError("private path")))
+    assert schedule._featured_postgame_text(DAY,log) is None
+    log.step.assert_called_once_with('featured_postgame','failed',reason='tracking_read_failed',error='OSError')
+
+
+@pytest.mark.parametrize("condition", ["partial","warning","error"])
+def test_coverage_does_not_suppress_a_valid_observed_pick(monkeypatch,condition):
+    from unittest.mock import Mock
+    import nba_daily_schedule as schedule
+    import nba_featured_coverage as coverage
+    from services import nba_tracking
+    observed = dict(record(), odds=1.91)
+    source = tracking([observed])
+    if condition == 'warning':
+        source['warnings'] = ["publication_unavailable:"+DAY]
+    if condition == 'error':
+        monkeypatch.setattr(coverage, 'diagnose', Mock(side_effect=ValueError('private')))
+    export = Mock(return_value=source)
+    monkeypatch.setattr(nba_tracking, "export_tracking", export)
+    log = Mock()
+    expected = schedule.featured_card.postgame_lines(DAY,[observed])
+    assert expected and schedule._featured_postgame_text(DAY,log) == expected
+    export.assert_called_once_with(schedule.PROJECT_ROOT, cards_only=True, target_date=DAY)
+    log.step.assert_called_once()
+    assert log.step.call_args.args == ('featured_coverage','observed' if condition=='partial' else 'unknown')
+    assert "private" not in str(log.step.call_args)
+
+
+def test_archived_recheck_read_only(monkeypatch):
+    from unittest.mock import Mock
+    import nba_daily_schedule as schedule
+    from services import nba_tracking
+    export = Mock(side_effect=[OSError("private"),tracking([dict(record(),odds=1.91)])])
+    monkeypatch.setattr(nba_tracking, "export_tracking", export)
+    notify = Mock(side_effect=AssertionError("never notify"))
+    monkeypatch.setattr(schedule, "notify_once", notify)
+    log = Mock()
+    schedule._recheck_featured_archived(DAY, log)
+    log.step.assert_called_once_with('featured_postgame','failed',reason='tracking_read_failed',error='OSError')
+    schedule._recheck_featured_archived(DAY, log)
+    log.step.assert_called_with('featured_postgame','ok',reason='archived_render_check')
+    assert log.step.call_args_list[-2].args == ('featured_coverage','observed')
+    assert export.call_count == 2
+    notify.assert_not_called()

@@ -189,3 +189,15 @@ def test_au_sealed_clock_comparison_is_independent_of_price_health():
         core = compare(bad)
         assert 'sealed_timetable_relation' not in core
         assert core['race_states'] == found['race_states']
+
+
+def test_quote_crosscheck_rejects_conflicting_or_unrecognised_counts():
+    day = NOW.date()
+    row = dict(day=day.isoformat(), diagnostic_only=True, before_cutoff=False, races_expected=4,
+               race_states={'verified_fresh': 2, 'verified_stale': 2},
+               sealed_timetable_relation={'same': 2, 'changed': 1, 'unknown': 1})
+    def audit(x):
+        return health.source_observation('au', dict(row, fresh_by_timetable=x), day)
+    assert audit({'same': 1, 'changed': 1})['fresh_by_timetable']['same'] == 1
+    for fault in ({'same': 1}, {'changed': 2}, {'same': True, 'unknown': 1}, {'untrusted': 2}):
+        assert 'fresh_by_timetable' not in audit(fault)

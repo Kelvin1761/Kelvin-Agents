@@ -450,7 +450,7 @@ def _result_error_count(value) -> int:
         count = 0
         for key, item in value.items():
             if key == "error":
-                count += int(bool(item))
+                count += int(item is not None)
             elif key == "errors":
                 if isinstance(item, (list, tuple)):
                     count += len(item)
@@ -465,40 +465,68 @@ def _result_error_count(value) -> int:
 
 
 def _result_fetch_diagnostic(value) -> dict:
-    """Return aggregate-only fetch evidence; empty and malformed are not success."""
+    """Aggregate counters only. Do not mistake missing or discarded rows for successful import."""
     if not isinstance(value, dict) or not value:
         return {"state": "unknown", "source_errors": 0}
-    count = _result_error_count(value)
-    if count:
-        state = "source_error"
-    elif (any(isinstance(value.get(k), (int, float)) and value[k] > 0
-              for k in ("rows_seen", "lookup_rows_seen", "imported", "winners_seen"))
-          or any(isinstance(value.get(name), dict) and any(
-              isinstance(value[name].get(k), (int, float)) and value[name][k] > 0
-              for k in ("results_imported", "imported", "rows_parsed"))
-              for name in ("tennismylife", "tennisexplorer"))):
-        state = "data_seen"
-    elif any(type(value.get(k)) in (int, float) and value[k] == 0
-             for k in ("rows_seen", "lookup_rows_seen", "imported", "winners_seen")):
-        state = "no_rows_observed"
-    else:
-        state = "unknown"
+
+    def valid_count(n):
+        return type(n) is int and 0 <= n <= 10_000_000
+
     sources = {name: _result_error_count(value.get(name))
                for name in ("tennismylife", "tennisexplorer")}
-    sources["composite"] = int(bool(value.get("error")))
     lookup = []
     audit = value.get("lookup_audit")
-    for item in audit if isinstance(audit, list) else []:
+    incomplete = (audit is not None or value.get('provider') == 'composite') and (
+        not isinstance(audit, list) or len(audit) != 3)
+    seen = set()
+    for item in audit[:3] if isinstance(audit, list) else ():
         if not isinstance(item, dict):
+            incomplete = True
             continue
         try:
             day = date.fromisoformat(item.get("date", "")).isoformat()
         except (ValueError, TypeError):
+            incomplete = True
             continue
-        status = item.get("state")
-        rows = item.get("rows")
-        if status in {"ok", "empty", "error", "not_attempted", "unknown"} and (rows is None or type(rows) is int and rows >= 0):
-            lookup.append({"date": day, "state": status, "rows": rows})
+        status, rows = item.get("state"), item.get("rows")
+        if (day in seen or day != item["date"] or not isinstance(status, str) or
+                not ((status == "ok" and valid_count(rows) and rows > 0)
+                     or (status == "empty" and valid_count(rows) and rows == 0)
+                     or (status in ("error", "not_attempted", "unknown") and rows is None))):
+            incomplete = True
+            continue
+        seen.add(day)
+        incomplete |= status in ("unknown", "not_attempted")
+        lookup.append({"date": day, "state": status, "rows": rows})
+    if value.get('provider') == 'composite' and not incomplete:
+        requested = value.get("lookup_dates")
+        incomplete = (not isinstance(requested, list) or requested != [entry["date"] for entry in lookup])
+    # A composite exception and its dated audit line describe the same failure.
+    reported = int(value.get("error") is not None)
+    sources["composite"] = max(reported, sum(item["state"] == "error" for item in lookup))
+    count = _result_error_count(value) + sources["composite"] - reported
+    counts = [value[k] for k in ("rows_seen", "lookup_rows_seen", "imported", "winners_seen") if k in value]
+    for source in ("tennismylife", "tennisexplorer"):
+        details = value.get(source)
+        if isinstance(details, dict):
+            counts.extend(details[k] for k in ("results_imported", "imported", "rows_parsed", "rows_seen")
+                          if k in details)
+        elif source in value:
+            incomplete = True
+    te = value.get("tennisexplorer")
+    skipped = te.get("rows_skipped", 0) if isinstance(te, dict) else 0
+    if count:
+        state = "source_error"
+    elif incomplete or not valid_count(skipped) or any(not valid_count(n) for n in counts):
+        state = "unknown"
+    elif skipped:
+        state = "partial"
+    elif any(counts):
+        state = "data_seen"
+    elif counts:
+        state = "no_rows_observed"
+    else:
+        state = "unknown"
     return {"state": state, "source_errors": count, "errors_by_source": sources, "lookup_audit": lookup}
 
 

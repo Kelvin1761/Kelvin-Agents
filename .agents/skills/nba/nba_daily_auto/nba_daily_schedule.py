@@ -1470,10 +1470,32 @@ def _check_featured_availability(
 def _featured_postgame_text(target_date: str, log: Any) -> str | None:
     try:
         from services.nba_tracking import export_tracking
-        return featured_card.postgame_lines(target_date, export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("featured_records") or [])
-    except Exception as exc:  # noqa: BLE001 — a reporting add-on must not fail postgame
-        log.step("featured_postgame", "failed", error=f"{type(exc).__name__}: {exc}")
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date)
+    except Exception as exc:  # noqa: BLE001 — keep tracking failures distinct from verified zero picks
+        log.step("featured_postgame", "failed", reason="tracking_read_failed", error=type(exc).__name__)
         return None
+
+    try:
+        # Diagnostics have no authority over the current publication or ROI.
+        # Folder presence alone cannot prove a zero-pick day.
+        from nba_featured_coverage import diagnose
+        check = diagnose(tracking, target_date)
+        log.step("featured_coverage", check["status"], reason=check["reason"],
+                 observed=check["observed"], coverage=check["coverage"])
+    except Exception as exc:  # noqa: BLE001 — optional diagnostic must not hide valid rows
+        log.step("featured_coverage", "unknown", reason="diagnostic_failed", error=type(exc).__name__)
+
+    try:
+        return featured_card.postgame_lines(target_date, tracking.get("featured_records") or [])
+    except Exception as exc:  # noqa: BLE001 — a reporting add-on must not fail postgame
+        log.step("featured_postgame", "failed", reason="render_failed", error=type(exc).__name__)
+        return None
+
+
+def _recheck_featured_archived(target_date: str, log: Any) -> None:
+    """One date, no dispatch. A previous failed digest needs positive evidence."""
+    if _featured_postgame_text(target_date, log):
+        log.step("featured_postgame", "ok", reason="archived_render_check")
 
 
 SIDE_SLIP_WAIT_S = 360  # 主 deploy 最多等 Ladbrokes＋Bet Return 幾耐（Ladbrokes 自己 300 秒封頂）
@@ -2265,6 +2287,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _sgm_edge_step(target_date, log)
                     _retry_archived_reports(target_date, log)
                     _forward_tracker(log)
+                    _recheck_featured_archived(target_date, log)
             else:
                 log.step("settlement_evidence", "blocked", reason="ambiguous_archive_paths")
             pending_path = STATE_DIR / f"dashboard_pending_{target_date}.json"
@@ -2387,7 +2410,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                 f"postgame-performance:{target_date}",
                 performance_message,
                 audience="content",
-            ) if performance_message else {"status": "skipped_no_featured"}
+            ) if performance_message else {"status": "skipped_unverified"}
             log.step("telegram_performance", str(performance.get("status") or "unknown"))
             board_text = _roi_board_text(log) if board_has_bets else None
             if board_text:

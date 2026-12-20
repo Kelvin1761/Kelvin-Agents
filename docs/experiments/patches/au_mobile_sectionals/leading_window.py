@@ -4,9 +4,7 @@ from itertools import combinations
 import math
 
 from mobile_official_clock import differences
-from sectional_pit import segments
-
-TAILS = (400, 600, 800, 1000)
+from au_sectional_split_quality import TAILS, cumulative_start
 
 
 def leading(run, parts, tail):
@@ -20,17 +18,10 @@ def leading(run, parts, tail):
             or any(p['start_m'] >= p['end_m'] or p['seconds'] <= 0
                    or not math.isfinite(p['seconds']) for p in parts)):
         raise ValueError("invalid prior")
-    if d <= tail:
-        return 'outside', None
-    edge = d-tail
-    valid = segments(run)
-    times = {bounds: run['split'][label] for label, bounds in valid.items()}
-    needed = [(n, n-200) for n in range(tail, 0, -200)]
-    if not all(key in times for key in needed):
-        return "missing_mobile", None
-    estimate = t - sum(times[key] for key in needed)
-    if not 0 < estimate < t:
-        return "nonpositive", None
+    status, result = cumulative_start(run, tail)
+    if result is None:
+        return status, None
+    edge, estimate = result
     if not any(p['end_m'] == edge for p in parts):
         return 'no_official_boundary', None
     measured = sum(p['seconds'] for p in parts if p['end_m'] <= edge)

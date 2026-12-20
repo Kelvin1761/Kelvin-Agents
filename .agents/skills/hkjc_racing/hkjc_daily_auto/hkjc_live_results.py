@@ -44,6 +44,7 @@ for path in (PROJECT_ROOT, PROJECT_ROOT / ".agents/skills", PROJECT_ROOT / ".age
         sys.path.insert(0, str(path))
 
 from wongchoi_paths import HK_RACING  # noqa: E402
+from hkjc_live_windows import WINDOWS, next_short_delay  # noqa: E402
 
 HK = ZoneInfo("Asia/Hong_Kong")
 FIRST_TRY = timedelta(minutes=5)
@@ -227,8 +228,7 @@ def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datet
             dispatch(missing_race=int(number.group(1)))
     for race, start in starts.items():
         remaining = (start - now).total_seconds()
-        for name, lower, upper in (("t30", 28 * 60, 32 * 60), ("t10", 8 * 60, 12 * 60),
-                                   ("t5", 240, 360), ("t2", 90, 150), ("t1", 20, 80)):
+        for name, lower, upper in WINDOWS:
             if lower <= remaining <= upper:
                 dispatch(label=f"live_{name}_R{race}")
 
@@ -241,7 +241,7 @@ def _refresh_live_odds(now, queued):
     return bool(folders)
 
 
-def _run_live_tick(now, *, clock=None, interval=30):
+def _run_live_tick(now, *, clock=None, interval=30, wait=None):
     """Keep checking odds windows while this process owns the live lock.
 
     launchd cannot start another copy during publication. Only dispatch the
@@ -265,7 +265,7 @@ def _run_live_tick(now, *, clock=None, interval=30):
     worker = threading.Thread(target=poll, name="hkjc-odds-windows")
     worker.start()
     try:
-        return tick(now, queue_odds=False)
+        result = tick(now, queue_odds=False)
     finally:
         stop.set()
         worker.join()
@@ -277,6 +277,23 @@ def _run_live_tick(now, *, clock=None, interval=30):
                 _refresh_live_odds(end, queued)
             except Exception as exc:
                 log(f"HKJC final odds window check failed: {exc}")
+    # A one-minute launch interval offers no slack in the 60 s T2/T1
+    # windows. Finish the result check first, then bridge at most 22 s.
+    # A delayed wake must re-read the card and use the actual clock.
+    if os.environ.get("WC_HKJC_ODDS_CAPTURE", "1") != "0":
+        try:
+            check = clock()
+            starts = (start for folder in meeting_dirs(check)
+                      if folder.name[:10] == check.astimezone(HK).date().isoformat()
+                      for start in race_starts(folder).values())
+            delay = next_short_delay(starts, check)
+            if delay:
+                import time
+                (wait or time.sleep)(delay)
+                _refresh_live_odds(clock(), queued)
+        except Exception as exc:
+            log(f"HKJC short window check failed: {type(exc).__name__}")
+    return result
 
 
 def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds=True) -> dict:
