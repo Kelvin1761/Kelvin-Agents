@@ -28,16 +28,19 @@ from learning_chain import canonical, fsync_dir
 
 DOMAINS = ('au', 'hkjc', 'nba', 'tennis')
 SOURCE_KINDS = frozenset(('knowledge', 'gap_report', 'field_health', 'investigator', 'miss_autopsy', 'forward_board'))
+# 自學 v2 orchestrator（learning_v2_run.py）預登記工廠草稿時用嘅來源：封存草稿全文、as-of 同 SHA；
+# 只限 preregister() 接受，唔會令 build_queue／read_json_source 收多一種來源。
+FACTORY_SOURCE_KIND = 'factory_queue'
 REQUIRED = ('title', 'cohort', 'direction', 'baseline', 'metric', 'power', 'fold', 'seed', 'stopping', 'family')
 
 
-def collect_sources(domain, sources, *, as_of):
+def collect_sources(domain, sources, *, as_of, kinds=SOURCE_KINDS):
     """Accept explicit, timestamped source envelopes; never infer unknown dates."""
     if domain not in DOMAINS or as_of.tzinfo is None:
         raise ValueError('invalid domain or as-of')
     result, seen = [], set()
     for item in sources:
-        if item.get('kind') not in SOURCE_KINDS or item.get('domain') != domain:
+        if item.get('kind') not in kinds or item.get('domain') != domain:
             raise ValueError('unknown source or domain')
         try:
             stamp = datetime.fromisoformat(item['as_of'].replace('Z', '+00:00'))
@@ -57,8 +60,12 @@ def collect_sources(domain, sources, *, as_of):
     return result
 
 
-def preregister(root, domain, proposal, sources, *, as_of, born=None):
-    """Store a fully specified draft; no L3 judgment or L4 registration occurs."""
+def preregister(root, domain, proposal, sources, *, as_of, born=None, ledger_path=None):
+    """Store a fully specified draft; no L3 judgment or L4 registration occurs.
+
+    ``ledger_path``（可選）：寫去獨立預登記檔（自學 v2 orchestrator 用），鎖檔係
+    ``<ledger_path>.lock``；唔傳就照舊寫 ``<root>/learning/hypothesis_queue.jsonl``。
+    """
     if domain not in DOMAINS or as_of.tzinfo is None:
         raise ValueError('invalid domain or as-of')
     now = datetime.now(timezone.utc)
@@ -68,7 +75,7 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
     birth = born or local_today
     if not isinstance(birth, date) or isinstance(birth, datetime) or birth != local_today:
         raise ValueError('invalid birth date')
-    sources = collect_sources(domain, sources, as_of=as_of)
+    sources = collect_sources(domain, sources, as_of=as_of, kinds=SOURCE_KINDS | {FACTORY_SOURCE_KIND})
     if not sources:
         raise ValueError('at least one source required')
     if any(key not in proposal or proposal[key] is None or proposal[key] == '' for key in REQUIRED):
@@ -96,9 +103,14 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None):
         frozen['rule'] = rule
     fingerprint = lord.fingerprint(frozen)
     identity = review_ai.mechanism_key(domain, proposal['cohort'], proposal['direction'])
-    ledger = Path(root) / 'learning' / 'hypothesis_queue.jsonl'
+    if ledger_path is None:
+        ledger = Path(root) / 'learning' / 'hypothesis_queue.jsonl'
+        lock_path = ledger.with_name('hypothesis_queue.lock')
+    else:
+        ledger = Path(ledger_path)
+        lock_path = ledger.with_name(ledger.name + '.lock')
     ledger.parent.mkdir(parents=True, exist_ok=True)
-    with ledger.with_name('hypothesis_queue.lock').open('a') as lock:
+    with lock_path.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
         for row in rows:
