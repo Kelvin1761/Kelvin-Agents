@@ -757,21 +757,44 @@ def domain_activity(now: float) -> dict:
     return out
 
 
+def _valid_epoch(value) -> bool:
+    # bool is a subclass of int. Avoid coercing arbitrary-size integers to float.
+    return type(value) in (int, float) and 0 <= value < 253402300800  # start of year 10000
+
+
 def check_sources(sources: list[Source], now: float | None = None, activity: dict | None = None) -> list[dict]:
-    now = now or time.time()
+    live = now is None
+    now = time.time() if live else now
     activity = activity if activity is not None else domain_activity(now)
     rows = []
     for s in sources:
         err = None
         ts = None
+        failed = False
+        clock_error = None
+        read_at = now
         try:
             ts = s.reader()
+            if live:
+                read_at = time.time()
+            if ts is not None:
+                if not _valid_epoch(ts):
+                    clock_error = "來源時間格式無效"
+                elif ts > read_at:
+                    clock_error = "來源時間遲過檢查時間，請核對時區同系統時鐘"
+                if clock_error:
+                    ts = None
         except Exception as exc:  # noqa: BLE001 —— 一個來源讀唔到唔阻其他；但係唔會當休季（SQLite 撞鎖、路徑讀唔到都係問題）
+            failed = True
             err = f"{type(exc).__name__}: {exc}"
-        age = None if ts is None else (now - ts) / H
+        age = None if ts is None else (read_at - ts) / H
         try:
             since = s.since() if s.since else None
+            if since is not None and not _valid_epoch(since):
+                since = None
+                clock_error = "檢查時限格式無效"
         except Exception as exc:  # noqa: BLE001
+            failed = True
             since, err = None, err or f"{type(exc).__name__}: {exc}"
         if s.since:
             fresh = ts is not None and (since is None or ts >= since)
@@ -780,12 +803,16 @@ def check_sources(sources: list[Source], now: float | None = None, activity: dic
         try:
             act, why = s.active() if s.active else activity.get(s.domain, (None, "未知 domain"))
         except Exception as exc:  # noqa: BLE001
+            failed = True
             act, why, err = None, "", err or f"{type(exc).__name__}: {exc}"
         try:
             warning = s.warning() if s.warning else None
         except Exception as exc:  # noqa: BLE001
+            failed = True
             warning = f"{type(exc).__name__}: {exc}"
-        if warning:
+        if clock_error:
+            status, err, fresh = "error", clock_error, False
+        elif warning:
             status, err = "warn", warning
         elif err:
             status = "error"
@@ -804,7 +831,7 @@ def check_sources(sources: list[Source], now: float | None = None, activity: dic
             err = why or "未能確認 domain 今日應否活躍"
         rows.append({"domain": s.domain, "source": s.name, "model_input": s.model_input, "max_age_h": s.max_age_h,
                      "age_h": None if age is None else round(age, 1), "fresh": fresh, "active": act, "active_reason": why,
-                     "error": err, "status": status, "note": s.note})
+                     "error": err, "status": status, "note": s.note, "read_failure": failed})
     return rows
 
 

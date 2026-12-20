@@ -639,22 +639,31 @@ def _strip_post_holdout_meta(obj: dict[str, Any], holdout_start: str) -> dict[st
     return cleaned
 
 
+def _pf_day(value: Any) -> dt.date | None:
+    # PF can be replayed only when the day itself is explicit and valid.
+    if not isinstance(value, str) or not _ISO_DATE_RE.fullmatch(value):
+        return None
+    return _parse_iso_day(value)
+
+
 def _filter_au_pf_backfill(
     src: Path, dest: Path, holdout_start: str, dev_end: str = ""
 ) -> dict[str, Any]:
     payload = json.loads(src.read_text(encoding="utf-8"))
+    cutoff = _pf_day(holdout_start)
+    last = _pf_day(dev_end) if dev_end else None
+    if cutoff is None or (dev_end and (last is None or last >= cutoff)):
+        raise ValueError("invalid PF dev window")
     meetings_in = payload.get("meetings") or {}
     meetings_out = {}
     dropped = 0
     runs_kept = 0
     runs_dropped = 0
     for mname, mdata in meetings_in.items():
-        if not isinstance(mdata, dict):
-            continue
-        m_match = _ISO_DATE_RE.search(str(mname))
-        mname_date = m_match.group(1) if m_match else ""
-        tdate = str(mdata.get("target_date") or mname_date)[:10]
-        if not tdate or tdate >= holdout_start or (mname_date and mname_date >= holdout_start):
+        labels = _ISO_DATE_RE.findall(str(mname))
+        target = _pf_day(mdata.get("target_date")) if isinstance(mdata, dict) else None
+        if (target is None or labels != [target.isoformat()] or target >= cutoff
+                or (last is not None and target > last)):
             dropped += 1
             continue
         races_out = {}
@@ -667,10 +676,8 @@ def _filter_au_pf_backfill(
                     continue
                 runs = []
                 for run in entry.get("runs") or []:
-                    if not isinstance(run, dict):
-                        continue
-                    rday = str(run.get("run_date") or "")[:10]
-                    if rday and rday < holdout_start:
+                    rday = _pf_day(run.get("run_date")) if isinstance(run, dict) else None
+                    if rday is not None and rday < target:
                         runs.append(_strip_post_holdout_meta(run, holdout_start))
                         runs_kept += 1
                     else:
