@@ -163,7 +163,7 @@ def parse_card(text, day, no):
     return header, records
 
 
-def cards_from_bundle(bundle, cards):
+def cards_from_bundle(bundle, cards, *, with_text=False):
     wanted = {f"./data/replay_dev/{r['meeting']}/{r['date'][5:]} Race {r['race']} 排位表.md":
               (r['date'], r['race']) for r in cards}
     if len(wanted) != len(cards):
@@ -178,8 +178,9 @@ def cards_from_bundle(bundle, cards):
             seen.add(member.name)
             key = wanted[member.name]
             with tar.extractfile(member) as f:
-                header, records = parse_card(f.read().decode('utf8'), *key)
-            yield key, header, records
+                text = f.read().decode('utf8')
+                header, records = parse_card(text, *key)
+            yield (key, header, records, text) if with_text else (key, header, records)
     if len(wanted) != len(seen):
         raise ValueError('missing archived card')
 
@@ -233,7 +234,7 @@ def join_event(key, header, card, scores, official, starts, histories, aliases, 
                 grade=g, runners=runners)
 
 
-def load_inputs(root):
+def load_inputs(root, *, inspect_card=None):
     root = Path(root)
     data = root / 'work/data'
     source = pinned(root / 'results/base.jsonl')
@@ -246,7 +247,7 @@ def load_inputs(root):
     counts = Counter(rejected)
     events = []
     seen = set()
-    for key, header, card in cards_from_bundle(bundle, cards):
+    for key, header, card, raw_text in cards_from_bundle(bundle, cards, with_text=True):
         if key not in pack:
             continue
         seen.add(key)
@@ -256,6 +257,8 @@ def load_inputs(root):
         except ValueError as exc:
             counts['excluded_' + str(exc)] += 1
             continue
+        if inspect_card is not None:
+            inspect_card(event, raw_text)
         events.append(event)
     if seen != set(pack):
         raise ValueError('incomplete card inventory')

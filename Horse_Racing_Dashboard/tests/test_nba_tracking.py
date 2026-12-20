@@ -901,3 +901,159 @@ def test_day_scoped_tracking_ignores_other_dates_and_cannot_replace_roi(tmp_path
             scoped(invalid)
     with pytest.raises(ValueError):
         nt.build_tracking([tmp_path], tmp_path, lambda *a, **k: (True, []), target_date=DAY)
+
+
+@pytest.mark.parametrize('case', ['won', 'lost', 'pending', 'void', 'withdrawn', 'no_prediction',
+                                  'bad_ledger', 'replaced', 'bad_manifest', 'bad_pick'])
+def test_forward_projection_matches_full_tracking_without_other_dates_or_sgm(tmp_path, monkeypatch, case):
+    from services import nba_tracking as nt, multisport_exporter as feed
+    from nba_daily_auto import nba_combo_roi
+
+    publication(tmp_path, day=DAY)
+    publication(tmp_path, day='2026-11-09')
+    first = _featured(tmp_path, pick={**PICK, 'ou_line': 25} if case == 'bad_pick' else PICK)
+    if case == 'replaced':
+        _featured(tmp_path, name='refresh', created='2026-11-07T12:00:00+00:00', pick={**PICK, 'side': 'over'})
+    if case != 'pending':
+        _box(tmp_path, 25 if case == 'lost' else 21, outcome='void' if case == 'void' else 'hit')
+    if case == 'no_prediction':
+        (tmp_path / 'ledger' / (FDAY + '.jsonl')).write_text(
+            json.dumps(dict(row_type='no_prediction', target_date=FDAY, game_tag=TAG)) + '\n')
+    if case == 'bad_ledger':
+        (tmp_path / 'ledger' / (FDAY + '.jsonl')).write_text('invalid')
+    if case == 'bad_manifest':
+        (first / 'manifest.json').write_text('invalid')
+    if case == 'withdrawn':
+        import nba_featured_availability as availability
+        folder = tmp_path / f'{FDAY} NBA Analysis'
+        (folder / f'Sportsbet_Odds_{TAG}.json').write_text(json.dumps(
+            {'player_props_two_way': {'points': {'Other Player': {'10.5': {'over': '1.9', 'under': '1.9'}}}}}))
+        assert availability.check(folder, [{**PICK, 'game_tag': TAG}], {TAG}, now=datetime(2026, 11, 7, 20, tzinfo=timezone.utc))
+    reference = build(tmp_path)
+    expected = [{k: v for k, v in r.items() if k != 'clv'} for r in reference['featured_records'] if r['day'] == FDAY]
+    visited = []
+    verify = nt.verified_published_reports
+
+    def checked(folder, day, *args, **kwargs):
+        visited.append(day)
+        return verify(folder, day, *args, **kwargs)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('unrelated board entered a featured-only evaluation')
+
+    monkeypatch.setattr(nt, 'verified_published_reports', checked)
+    monkeypatch.setattr(feed, 'nba_combos', forbidden)
+    for name in ('_bet_return_days', '_featured_v2', '_recal_forward', '_featured_forward_counts', 'ladbrokes_summary'):
+        monkeypatch.setattr(nt, name, forbidden)
+    out = nt.build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []),
+                            _featured_window=(FDAY, '2026-11-09'))
+    assert visited == [FDAY]
+    assert out['scope'] == 'featured_forward' and 'records' not in out and 'covered_dates' not in out
+    assert out['featured_records'] == expected
+    if case in ('won', 'lost', 'void', 'pending', 'withdrawn', 'replaced', 'bad_ledger'):
+        assert expected[0]['state'] == {'withdrawn': 'void', 'replaced': 'won', 'bad_ledger': 'pending'}.get(case, case)
+    else:
+        assert expected == []
+    if case == 'bad_ledger':
+        assert 'settlement_unavailable:' + FDAY in out['warnings']
+    with pytest.raises(ValueError, match='coverage'):
+        nba_combo_roi.require_board_coverage(out, FDAY)
+
+
+def test_forward_coverage_boundaries_and_pytest_isolation(tmp_path, monkeypatch):
+    from services import nba_tracking as nt
+    monkeypatch.delenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', raising=False)
+    _featured(tmp_path)
+    assert nt.export_featured_window(tmp_path, FDAY)['status'] == 'unavailable'
+    monkeypatch.setenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', str(tmp_path))
+    monkeypatch.setattr(nt, '_firewall', lambda: (lambda *a, **kw: (True, [])))
+    assert len(nt.export_featured_window(tmp_path, FDAY)['featured_records']) == 1
+    assert nt.export_featured_window(tmp_path, DAY, before=FDAY)['featured_records'] == []
+    assert nt.export_featured_window(tmp_path, '2026-11-09')['featured_records'] == []
+    for value in [(DAY, DAY), (FDAY, DAY), (None, None), ('2026-02-29', None),
+                  ('2026-1-1', None), (DAY, True), (DAY,), DAY]:
+        with pytest.raises(ValueError):
+            nt.build_tracking([tmp_path], tmp_path, None, _featured_window=value)
+    with pytest.raises(ValueError):
+        nt.build_tracking([tmp_path], tmp_path, None, cards_only=True, _featured_window=(DAY, None))
+
+
+def test_registered_forward_inputs_use_disjoint_dates_with_the_same_publications(tmp_path, monkeypatch):
+    """Both real read adapters, synthetic 57-day inventory. Never invoke evaluate() or notify()."""
+    from datetime import date, timedelta
+    import importlib.util
+    from services import nba_tracking as nt
+
+    def load(name):
+        path = Path(__file__).resolve().parents[2] / 'docs' / 'experiments' / 'patches' / name / 'evaluate.py'
+        spec = importlib.util.spec_from_file_location('test_reader_' + name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    first, second = load('nba_featured'), load('nba_featured_disagree')
+    days = [(date(2026, 10, 25) + timedelta(days=i)) for i in range(57)]
+    (tmp_path / 'ledger').mkdir()
+    for i, current in enumerate(days):
+        day = current.isoformat()
+        yesterday = (current - timedelta(days=1)).isoformat()
+        folder = publication(tmp_path, day=day, created=yesterday + 'T09:00:00+00:00')
+        odds = folder / f'Sportsbet_Odds_{TAG}.json'
+        odds.write_text(json.dumps({'event_start_time': day + 'T00:00:00+00:00'}))
+        manifest = folder / 'manifest.json'
+        meta = json.loads(manifest.read_bytes())
+        for ref in meta['files']:
+            if ref['name'] == odds.name:
+                ref.update(bytes=odds.stat().st_size, sha256=hashlib.sha256(odds.read_bytes()).hexdigest())
+        manifest.write_text(json.dumps(meta))
+        _patch_sidecar(folder, featured=[PICK])
+        if i % 4 != 0:
+            row = dict(row_type='settlement', target_date=day, game_tag=TAG, player=PICK['player'],
+                       market=PICK['market'], line=25, outcome='void' if i % 4 == 1 else 'hit',
+                       actual=21 if i % 4 == 2 else 26, results_sha256='a' * 64, settled_at=day + 'T03:00:00+00:00')
+            (tmp_path / 'ledger' / (day + '.jsonl')).write_text(json.dumps(row) + '\n')
+
+    monkeypatch.setenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', str(tmp_path))
+    monkeypatch.setattr(nt, '_firewall', lambda: (lambda *a, **kw: (True, [])))
+    monkeypatch.setattr(nt, 'FEATURED_START_DATE', first.START)
+    legacy = [dict(day=first.LEGACY_FROM, tracking_kind='featured', state='pending', id='legacy')]
+    monkeypatch.setattr(first, 'legacy_records', lambda *_: legacy)
+    monkeypatch.setattr(second, '_cache', lambda: {})
+    visited = []
+    verify = nt.verified_published_reports
+
+    def track(folder, day, *args, **kwargs):
+        visited.append(day)
+        return verify(folder, day, *args, **kwargs)
+
+    monkeypatch.setattr(nt, 'verified_published_reports', track)
+    full = nt.export_tracking(tmp_path)
+    assert len(visited) == len(days)
+    reference = [{k: v for k, v in r.items() if k != 'clv'} for r in full['featured_records']]
+    visited.clear()
+    a = first.records(repo=tmp_path)
+    assert visited == [d.isoformat() for d in days if first.START <= d.isoformat() < first.LEGACY_FROM]
+    assert len(visited) == 18
+    assert a == [r for r in reference if r['day'] < first.LEGACY_FROM] + legacy
+    assert len(a) == 19
+    visited.clear()
+
+    class Receiver:
+        def send(self, msg):
+            self.msg = msg
+
+        def close(self):
+            self.closed = True
+
+    def project(repo):
+        sink = Receiver()
+        second._export_worker(repo, sink)
+        assert sink.closed and sink.msg[0]
+        return sink.msg[1]
+
+    monkeypatch.setattr(second, '_export_with_timeout', project)
+    b = second.featured_records(tmp_path)
+    assert visited == [d.isoformat() for d in days if d.isoformat() >= second.START]
+    assert len(visited) == 18
+    assert b == [r for r in reference if r['day'] >= second.START]
+    assert len(b) == 18 and {r['state'] for r in b} == {'won', 'lost', 'void', 'pending'}

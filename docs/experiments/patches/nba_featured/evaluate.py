@@ -35,8 +35,8 @@ def records(repo: Path = REPO, ledger=None, analysis=None) -> list[dict]:
     backend = repo / "Horse_Racing_Dashboard" / "backend"
     if str(backend) not in sys.path:
         sys.path.insert(0, str(backend))
-    from services.nba_tracking import export_tracking
-    tracking = export_tracking(repo)
+    from services.nba_tracking import export_featured_window
+    tracking = export_featured_window(repo, START, before=LEGACY_FROM)
     if tracking.get("status") not in ("valid", "stale"):
         raise RuntimeError(f"tracking_{tracking.get('status')}")
     rows = [r for r in tracking.get("featured_records") or []

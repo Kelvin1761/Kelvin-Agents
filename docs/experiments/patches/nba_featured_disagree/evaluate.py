@@ -279,7 +279,7 @@ def _cache():
 
 def _export_worker(repo, conn):
     try:
-        conn.send((True, _backend().export_tracking(repo)))
+        conn.send((True, _backend().export_featured_window(repo, START)))
     except Exception as exc:
         conn.send((False, f'{type(exc).__name__}: {exc}'))
     finally:
