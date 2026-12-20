@@ -684,7 +684,7 @@ def _atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def health(today: str | None = None) -> tuple[bool, list[str]]:
+def health(today: str | None = None, *, now: datetime | None = None) -> tuple[bool, list[str]]:
     """健康.sh 用：最近一個已完賽賽日（尋日或之前）有冇覆盤；最新覆盤核數有冇缺。未開始過 = 提示唔當錯。"""
     today = today or Date.today().isoformat()
     cutoff = (Date.fromisoformat(today) - timedelta(days=1)).isoformat()
@@ -710,7 +710,21 @@ def health(today: str | None = None) -> tuple[bool, list[str]]:
             continue
         if want and last < want:
             ok = False
-            lines.append(f"{plat}：最近完賽 {want} 未有覆盤（最新 {last}）")
+            note = ""
+            if plat == "tennis" and want == cutoff:
+                try:
+                    from control_plane import Domain, FIXED_MODE_SLOTS, SYDNEY
+                    clock = now or datetime.now(timezone.utc)
+                    if clock.utcoffset() is None:
+                        raise ValueError("clock must be timezone-aware")
+                    local = clock.astimezone(SYDNEY)
+                    slot = FIXED_MODE_SLOTS[(Domain.TENNIS, "daily")]
+                    deadline = datetime.strptime(slot, "%H:%M").time()
+                    if local.date().isoformat() == today and local.time().replace(tzinfo=None) < deadline:
+                        note = f"；等今日 {slot} 排程"
+                except (ImportError, KeyError, ValueError, TypeError):
+                    pass  # A missing schedule cannot change existing health verdicts.
+            lines.append(f"{plat}：最近完賽 {want} 未有覆盤（最新 {last}）{note}")
             continue
         rc = json.loads(files[-1].read_text(encoding="utf-8")).get("reconciliation") or {}
         if plat in ("nba", "tennis"):

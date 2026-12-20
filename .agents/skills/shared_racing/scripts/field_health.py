@@ -110,6 +110,12 @@ def week_start(week: str) -> str:
     return dt.date.fromisocalendar(int(year), int(num), 1).isoformat()
 
 
+def default_since(today: dt.date) -> str:
+    """Always recompute whole historical buckets before replacing ledger rows."""
+    start = today - dt.timedelta(weeks=DEFAULT_RECORD_WEEKS)
+    return week_start(iso_week(start.isoformat()))
+
+
 def ledger_path(platform: str, root: Path) -> Path:
     return Path(root) / LEDGER_NAMES[platform]
 
@@ -559,7 +565,7 @@ def main(argv=None) -> int:
     parser.add_argument("--platform", required=True, choices=sorted(dc.PLATFORMS))
     parser.add_argument("--record", action="store_true", help="量度並寫入 ledger")
     parser.add_argument("--trend", action="store_true", help="同之前幾週比較")
-    parser.add_argument("--since", help="--record 由呢日開始（YYYY-MM-DD）；預設最近 8 週")
+    parser.add_argument("--since", help="--record 由呢日開始（YYYY-MM-DD，週中日期只含該週餘下日子）。預設由 8 週前嘅星期一起")
     parser.add_argument("--week", help="--trend 目標週，例如 2026-W35；預設最新一週")
     parser.add_argument("--ledger", type=Path, help="覆寫 ledger 路徑（測試用）")
     parser.add_argument("--json", action="store_true", help="--trend 輸出 JSON")
@@ -574,7 +580,7 @@ def main(argv=None) -> int:
     out = args.ledger or ledger_path(args.platform, root)
 
     if args.record:
-        since = args.since or (dt.date.today() - dt.timedelta(weeks=DEFAULT_RECORD_WEEKS)).isoformat()
+        since = args.since or default_since(dt.date.today())
         rows = record(args.platform, root, since, out)
         weeks = sorted({r["week"] for r in rows})
         span = f"{weeks[0]} → {weeks[-1]}" if weeks else "冇"

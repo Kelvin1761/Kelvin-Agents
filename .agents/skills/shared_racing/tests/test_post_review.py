@@ -156,6 +156,30 @@ def test_health_flags_missing_review(tmp_path, monkeypatch):
     assert not ok and "2 場用唔到" in lines[0]
 
 
+def test_tennis_health_describes_scheduled_review_without_changing_verdict(tmp_path, monkeypatch):
+    import json
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    import post_review_sports as SP
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(P.M, "default_root", lambda plat: tmp_path)
+    monkeypatch.setattr(P.M, "meeting_list", lambda plat, root: [])
+    monkeypatch.setattr(SP, "latest_settled", lambda plat, cutoff: "2026-12-19" if plat == "tennis" else None)
+    path = tmp_path / "reviews" / "tennis"
+    path.mkdir(parents=True)
+    (path / "2026-12-18.json").write_text(json.dumps({"reconciliation": {"ok": True}}))
+    syd = ZoneInfo("Australia/Sydney")
+    ok, lines = P.health("2026-12-20", now=datetime(2026, 12, 20, 5, tzinfo=syd))
+    assert not ok and any("2026-12-19 未有覆盤" in s and "等今日 18:00 排程" in s for s in lines), lines
+    ok, lines = P.health("2026-12-20", now=datetime(2026, 12, 20, 18, tzinfo=syd))
+    assert not ok and any("2026-12-19 未有覆盤" in s and "等今日" not in s for s in lines)
+    monkeypatch.setattr(SP, "latest_settled", lambda plat, cutoff: "2026-12-18" if plat == "tennis" else None)
+    (path / "2026-12-18.json").unlink()
+    (path / "2026-12-17.json").write_text(json.dumps({"reconciliation": {"ok": True}}))
+    ok, lines = P.health("2026-12-20", now=datetime(2026, 12, 20, 5, tzinfo=syd))
+    assert not ok and any("2026-12-18 未有覆盤" in s and "等今日" not in s for s in lines)
+
+
 def test_build_joins_and_window(monkeypatch, tmp_path):
     """build：只用有賽前快照嘅場；配唔到排名嘅馬唔入低估表、核數唔 OK；跨日唔包今日。"""
     from collections import Counter

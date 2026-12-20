@@ -286,3 +286,18 @@ def test_au_ledger_without_any_time_records_is_unjudged_not_all_clear():
     assert plain == []
     _, hk = fh.trend(rows, week="2026-W48", today=today, platform="hkjc")
     assert hk == []
+
+
+def test_rolling_record_keeps_oldest_week_complete(tmp_path):
+    # Sunday 20 Dec previously passed 25 Oct and replaced W43 with only Sunday.
+    for monday in (dt.date(2026, 12, 14), dt.date(2027, 1, 4), dt.date(2021, 2, 22)):
+        expected = monday - dt.timedelta(weeks=fh.DEFAULT_RECORD_WEEKS)
+        assert {fh.default_since(monday + dt.timedelta(days=i)) for i in range(7)} == {expected.isoformat()}
+    assert fh.default_since(dt.date(2026, 12, 20)) == "2026-10-19"
+    book = tmp_path / "weekly.jsonl"
+    sheet = tmp_path / "results.csv"
+    sheet.write_text("Date,Time\n2026-10-21,61.2\n2026-10-25,\n", encoding="utf-8")
+    for day in (19, 20):
+        fh.record("au", tmp_path, fh.default_since(dt.date(2026, 12, day)), book, sheet)
+    rows = [r for r in fh.read_ledger(book) if r["field"] == "Time"]
+    assert len(rows) == 1 and rows[0]["n"] == 2 and rows[0]["fill_rate"] == .5
