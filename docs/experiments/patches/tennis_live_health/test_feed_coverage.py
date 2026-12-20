@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import sqlite3
 
+import pytest
+
 spec=importlib.util.spec_from_file_location('feed_coverage',Path(__file__).with_name('feed_coverage.py'))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
@@ -41,3 +43,28 @@ def test_fixed_window_readonly_and_raw_projection_redacts_players(tmp_path):
     assert not out['exact_event_match_verified']
     assert 'private name' not in json.dumps(out) and '2026-12-20' not in json.dumps(out)
     assert db.read_bytes()==before
+
+
+def test_archived_feed_receipt_roundtrip_and_corruption(tmp_path):
+    from shared_wong_choi.sqlite_payload_archive import compact_payloads
+    db = tmp_path / 'feed.db'
+    c = sqlite3.connect(db)
+    c.executescript("""CREATE TABLE prop_tracker(match_date TEXT,match_id INTEGER,result_status TEXT);
+        CREATE TABLE match_results(match_id INTEGER,winner_player_id INTEGER);
+        CREATE TABLE matches(id INTEGER,tour TEXT,fixture_status TEXT,source_provider TEXT,tournament_id INTEGER,market_event_id TEXT,player_a_id INTEGER,player_b_id INTEGER);
+        CREATE TABLE tournaments(id INTEGER,name TEXT,source_provider TEXT,external_id TEXT);
+        CREATE TABLE provider_entities(provider_name TEXT,entity_type TEXT,provider_entity_id TEXT,internal_entity_id INTEGER);
+        CREATE TABLE player_match_history(match_date TEXT,tour TEXT,tournament_external_id TEXT,player_id INTEGER,opponent_id INTEGER,source_provider TEXT,history_status TEXT);
+        CREATE TABLE raw_api_responses(id INTEGER,provider_name TEXT,entity_type TEXT,fetched_at TEXT,created_at TEXT,status_code INTEGER,response_json TEXT,endpoint TEXT);""")
+    c.execute('INSERT INTO raw_api_responses VALUES(?,?,?,?,?,?,?,?)',
+              (1, 'composite', 'match_history', '2026-12-18T10:00:00Z',
+               '2026-12-18T10:00:00Z', 200, '[{"match_date":"2026-12-18"}]', '/history'))
+    c.commit(); c.close()
+    expected = m.inspect(db)
+    with sqlite3.connect(db) as conn:
+        compact_payloads(conn, 'raw_response', 'id=1')
+    assert m.inspect(db) == expected
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE raw_api_responses SET response_json='{}' WHERE id=1")
+    with pytest.raises(ValueError):
+        m.inspect(db)

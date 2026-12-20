@@ -704,3 +704,43 @@ def test_invalid_numeric_does_not_blame_ai_or_hide_postgame(tmp_path):
     row = mapping["每日 AI 覆盤"]
     assert row["status"] == "dormant" and row["runtime"]["code"] == "numeric_missing"
     assert mapping["賽後步驟同交付"]["status"] == "error"
+
+
+def test_production_manifest_coverage_and_redaction(tmp_path, monkeypatch):
+    from nba.nba_daily_auto import nba_production_context as C, nba_production_health as H
+    day = NOW.date().isoformat()
+    def check():
+        return R._nba_seal(tmp_path, tmp_path, tmp_path, day, NOW)
+    assert check()['runtime']['code'] == 'seal_context_missing'
+    monkeypatch.setattr(C, 'collect', lambda *a: {
+        'status': 'context_available', 'run_context': [{'secret': 'identifier'}]})
+    for payload, state, code in [
+            ({'status': 'zero_games'}, 'dormant', 'seal_no_games'),
+            ({'status': 'covered', 'sealed_games': 7}, 'ok', 'seal_covered'),
+            ({'status': 'unverified', 'reason': 'untrusted_starts',
+              'sealed_games': 7, 'missing_starts': 2}, 'warn', 'seal_start_unverified'),
+            ({'status': 'partial'}, 'warn', 'seal_partial'),
+            ({'status': 'missing'}, 'error', 'seal_missing'),
+            ({'status': 'unverified', 'reason': 'secret'}, 'warn', 'seal_unverified')]:
+        monkeypatch.setattr(H, 'inspect', lambda *a, **kw: payload)
+        result = check()
+        assert result['status'] == state and result['runtime']['code'] == code
+        assert 'secret' not in str(result) and 'identifier' not in str(result)
+    def fail(*args, **kw):
+        raise RuntimeError('secret')
+    monkeypatch.setattr(H, 'inspect', fail)
+    result = check()
+    assert result['runtime']['code'] == 'seal_unreadable' and 'secret' not in str(result)
+
+
+def test_overnight_production_only_after_a_closed_slot(tmp_path, monkeypatch):
+    def check():
+        return R._nba_seals(tmp_path, tmp_path, groups, NOW.timestamp(), tmp_path)
+    monkeypatch.setattr(R, '_nba_seal', lambda root, logs, live, day, at, **kw: day)
+    row = {'target': '2026-12-20', 'state': 'succeeded'}
+    groups = {('pregame', '19:00'): [row], ('pregame', '06:30'): [row]}
+    assert check() == ['2026-12-19']
+    groups['pregame', '21:00'] = [dict(row, state='running')]
+    assert check() == ['2026-12-19']
+    groups['pregame', '21:00'] = [row]
+    assert check() == ['2026-12-19', '2026-12-20']

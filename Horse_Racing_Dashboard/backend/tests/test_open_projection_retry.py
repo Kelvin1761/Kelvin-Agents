@@ -108,3 +108,29 @@ def test_dashboard_fit_reuses_validated_reader(tmp_path, monkeypatch):
         with pytest.raises(ValueError, match='incompatible fit'):
             ticket_display.au_fit(folder, day)
         assert cache.read_text() == raw
+
+
+def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
+    data, race, t = board
+    meta = data['meetings'][0]
+    meta['venue'], meta['region'] = 'ShaTin', 'hkjc'
+    entry = data["races"].pop("2026-12-20|Bunbury")
+    data["races"]["2026-12-20|ShaTin"] = entry
+    meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
+    monkeypatch.setattr(generator, 'discover_meetings', lambda: [meeting])
+    hits = []
+    def simulate(m, info, payload):
+        r = payload["races_by_analyst"]["Kelvin"][0]
+        hits.append(r["race_number"])
+        r["ticket_preview"] = {"hk_field": [[h["horse_number"],h["horse_name"]] for h in r["horses"]],
+                               "pools": {"Trifecta": {"method": "swap_two"}}}
+    monkeypatch.setattr(generator, '_attach_meeting_context', simulate)
+    race["ticket_preview"] = {"pools": {"Trifecta": {"banker": 1}}}
+    original = deepcopy(race)
+    generator._upgrade_open_projections(data, now=t)
+    assert not hits and race == original
+    generator._upgrade_open_projections(data, now=t-1)
+    assert hits == [1] and race["horses"] == original["horses"]
+    assert race["ticket_preview"]["pools"]["Trifecta"]["method"] == "swap_two"
+    generator._upgrade_open_projections(data, now=t-.5)
+    assert hits == [1]

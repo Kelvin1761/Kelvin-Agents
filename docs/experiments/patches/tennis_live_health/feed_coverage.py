@@ -13,6 +13,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / '.agents/skills'))
+sys.path.insert(0, str(ROOT / 'docs/experiments/patches/tennis_retained_source'))
+from retained_source import raw_json
 from shared_wong_choi.learning_split import _tennis_db
 START, END = '2026-12-17','2026-12-19'
 UTC_START, UTC_END = '2026-12-16T13:00:00Z','2026-12-19T13:00:00Z'
@@ -61,36 +63,36 @@ def inspect(db=None):
             identity[(day,kind,'sportsbet_tournament_provider')] += row['n'] if row['tournament_provider']=='sportsbet' else 0
             title=public_title(row['title'])
             if title: titles[(day,title)] += row['n']
-        raw=c.execute('''SELECT id,fetched_at,length(CAST(response_json AS BLOB)) bytes,
-                CASE WHEN length(CAST(response_json AS BLOB))<=1000000 THEN json_valid(response_json) ELSE 0 END valid
+        raw=c.execute('''SELECT id,fetched_at,CASE WHEN length(CAST(response_json AS BLOB))<=1000000 THEN response_json ELSE NULL END body
             FROM raw_api_responses WHERE provider_name='composite' AND entity_type='match_history'
               AND julianday(fetched_at)>=julianday(?) AND julianday(fetched_at)<julianday(?)
               AND julianday(created_at)>=julianday(?) AND julianday(created_at)<julianday(?) AND status_code=200
             ORDER BY fetched_at DESC,id DESC LIMIT 1''',(UTC_START,UTC_END,UTC_START,UTC_END)).fetchone()
         cache={'status':'missing'}
         if raw:
-            cache={'status':'unavailable_or_oversize','fetched_at':raw['fetched_at'],'bytes':raw['bytes']}
-            if raw['valid'] and 0<raw['bytes']<=1_000_000:
-                kind,nrows=c.execute('SELECT json_type(response_json),json_array_length(response_json) FROM raw_api_responses WHERE id=?',(raw['id'],)).fetchone()
+            body, nbytes, valid = raw_json(c, raw['id'], raw['body'], 1_000_000)
+            cache={'status':'unavailable_or_oversize','fetched_at':raw['fetched_at'],'bytes':nbytes}
+            if valid and nbytes:
+                kind,nrows=c.execute('SELECT json_type(?),json_array_length(?)',(body,body)).fetchone()
                 if kind != 'array' or nrows is None or nrows>5000: raise ValueError('raw row budget')
                 # Extract only provider IDs/tour/date, never names, scores or body.
                 sql='''WITH x AS (SELECT json_extract(j.value,'$.match_date') day,json_extract(j.value,'$.tour') tour,
                     json_extract(j.value,'$.player_id') pid,json_extract(j.value,'$.opponent_id') oid,
-                    json_extract(j.value,'$.tournament_id') tid FROM raw_api_responses r,json_each(r.response_json) j
-                    WHERE r.id=? AND json_extract(j.value,'$.match_date') BETWEEN ? AND ?)
+                    json_extract(j.value,'$.tournament_id') tid FROM json_each(?) j
+                    WHERE json_extract(j.value,'$.match_date') BETWEEN ? AND ?)
                     SELECT x.day,x.tour,COUNT(*) n,SUM(p1.internal_entity_id IS NOT NULL) player_map,
                     SUM(p2.internal_entity_id IS NOT NULL) opponent_map,SUM(t.internal_entity_id IS NOT NULL) tournament_map
                     FROM x LEFT JOIN provider_entities p1 ON p1.provider_name='composite' AND p1.entity_type='player' AND p1.provider_entity_id=CAST(x.pid AS TEXT)
                     LEFT JOIN provider_entities p2 ON p2.provider_name='composite' AND p2.entity_type='player' AND p2.provider_entity_id=CAST(x.oid AS TEXT)
                     LEFT JOIN provider_entities t ON t.provider_name='composite' AND t.entity_type='tournament' AND t.provider_entity_id=CAST(x.tid AS TEXT)
                     GROUP BY 1,2 ORDER BY 1,2 LIMIT 101'''
-                mapped=c.execute(sql,(raw['id'],START,END)).fetchall()
+                mapped=c.execute(sql,(body,START,END)).fetchall()
                 if len(mapped)>100: raise ValueError('raw group budget')
-                cache={'status':'inspected','fetched_at':raw['fetched_at'],'bytes':raw['bytes'],
+                cache={'status':'inspected','fetched_at':raw['fetched_at'],'bytes':nbytes,
                        'projected_rows':[dict(r) for r in mapped]}
                 near='''WITH x AS (SELECT json_extract(j.value,'$.match_date') day,json_extract(j.value,'$.tour') tour,
                     json_extract(j.value,'$.player_id') pid,json_extract(j.value,'$.opponent_id') oid,json_extract(j.value,'$.tournament_id') tid
-                    FROM raw_api_responses r,json_each(r.response_json) j WHERE r.id=? AND json_extract(j.value,'$.match_date') BETWEEN ? AND ?),
+                    FROM json_each(?) j WHERE json_extract(j.value,'$.match_date') BETWEEN ? AND ?),
                     p AS (SELECT match_date,match_id FROM prop_tracker p WHERE match_date BETWEEN ? AND ? AND result_status='PENDING'
                         AND NOT EXISTS(SELECT 1 FROM match_results r WHERE r.match_id=p.match_id AND r.winner_player_id IS NOT NULL) GROUP BY 1,2)
                     SELECT x.day,COUNT(DISTINCT p.match_id) n FROM x
@@ -100,17 +102,17 @@ def inspect(db=None):
                     JOIN p ON p.match_date=x.day JOIN matches m ON m.id=p.match_id AND m.tour=x.tour AND m.tournament_id=t.internal_entity_id
                     AND ((m.player_a_id=p1.internal_entity_id AND m.player_b_id=p2.internal_entity_id)
                       OR (m.player_a_id=p2.internal_entity_id AND m.player_b_id=p1.internal_entity_id)) GROUP BY x.day'''
-                cache['same_day_pair_and_tournament_near_candidates']=[dict(r) for r in c.execute(near,(raw['id'],START,END,START,END))]
+                cache['same_day_pair_and_tournament_near_candidates']=[dict(r) for r in c.execute(near,(body,START,END,START,END))]
                 # Bounded join keys only, never names, scores or a per-player output.
                 projected=c.execute('''WITH x AS (SELECT json_extract(j.value,'$.match_date') day,
                     json_extract(j.value,'$.tour') tour,json_extract(j.value,'$.player_id') pid,
                     json_extract(j.value,'$.opponent_id') oid,json_extract(j.value,'$.tournament_id') tid
-                    FROM raw_api_responses r,json_each(r.response_json) j
-                    WHERE r.id=? AND json_extract(j.value,'$.match_date') BETWEEN ? AND ?)
+                    FROM json_each(?) j
+                    WHERE json_extract(j.value,'$.match_date') BETWEEN ? AND ?)
                     SELECT x.day,x.tour,x.tid,p1.internal_entity_id p1,p2.internal_entity_id p2 FROM x
                     LEFT JOIN provider_entities p1 ON p1.provider_name='composite' AND p1.entity_type='player' AND p1.provider_entity_id=CAST(x.pid AS TEXT)
                     LEFT JOIN provider_entities p2 ON p2.provider_name='composite' AND p2.entity_type='player' AND p2.provider_entity_id=CAST(x.oid AS TEXT)
-                    LIMIT 5001''',(raw['id'],START,END)).fetchall()
+                    LIMIT 5001''',(body,START,END)).fetchall()
                 hist=c.execute('''SELECT match_date,tour,tournament_external_id,player_id,opponent_id
                     FROM player_match_history WHERE match_date BETWEEN ? AND ?
                     AND source_provider='composite' AND history_status='ACTIVE' LIMIT 5001''',(START,END)).fetchall()

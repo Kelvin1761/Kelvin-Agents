@@ -602,12 +602,16 @@ def _upgrade_open_projections(data, *, now=None):
     from services.model_prob_display import race_probabilities
     instant = datetime.now().timestamp() if now is None else now
 
-    def needs(race):
+    def needs(race, region):
         start = race.get("start_time")
         ticket = race.get("ticket_preview")
+        legacy = False
+        if region == "hkjc" and isinstance(ticket, dict) and isinstance(ticket.get("pools"), dict):
+            tri = ticket["pools"].get("Trifecta")
+            legacy = isinstance(tri, dict) and (tri.get("method") != "swap_two" or not ticket.get("hk_field"))
         return (type(start) in (float, int) and math.isfinite(start) and start > instant
                 and not race.get("abandoned") and race.get("horses")
-                and (ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
+                and (legacy or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
 
     jobs = {}
     for item in data.get("meetings") or []:
@@ -619,7 +623,7 @@ def _upgrade_open_projections(data, *, now=None):
         if (region not in {"au", "hkjc"} or meta.get("date") != day or meta.get("venue") != venue
                 or str(meta.get("region", "")).lower() != region):
             continue
-        unfinished = {a: [r for r in races if needs(r)]
+        unfinished = {a: [r for r in races if needs(r, region)]
                       for a, races in (published.get("races_by_analyst") or {}).items()}
         if any(unfinished.values()):
             jobs[key] = (item, unfinished)
@@ -667,7 +671,7 @@ def _upgrade_open_projections(data, *, now=None):
             for analyst, races in old.items():
                 for original, new in zip(races, fresh[analyst]):
                     if (new.get("race_number") != original.get("race_number") or new.get("abandoned")
-                            or new.get("start_time") != original.get("start_time") or not needs(original)):
+                            or new.get("start_time") != original.get("start_time") or not needs(original, region)):
                         continue
                     # A missing daily fit blocks tickets, not the independently
                     # validated rank gap. Retry unavailable tickets before the off.

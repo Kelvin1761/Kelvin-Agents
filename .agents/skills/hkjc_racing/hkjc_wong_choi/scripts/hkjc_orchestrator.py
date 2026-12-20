@@ -87,6 +87,8 @@ def _timed_step(name: str):
         record = {"name": name, "started_at": started_at,
                   "finished_at": datetime.now(timezone.utc).isoformat(),
                   "seconds": max(0.0, time.monotonic() - start)}
+        if name == "freeze_stats":
+            record["result"] = "complete" if ok else "unavailable"
         print("HKJC_STEP_TIMING=" + json.dumps(record), flush=True)
 
 
@@ -373,6 +375,7 @@ def _default_race_workers() -> int:
         return 3
 
 
+@_timed_step("freeze_stats")
 def _freeze_stats(source: Path, destination: Path) -> None:
     if not source.is_dir():
         raise RuntimeError("missing HKJC statistics")

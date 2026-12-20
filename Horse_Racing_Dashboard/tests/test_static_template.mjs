@@ -112,7 +112,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       getRacesDataForTest: getRacesData,
       renderFeatured: typeof renderFeatured === 'function' ? renderFeatured : null,
       showFeatured: typeof showFeatured === 'function' ? showFeatured : null,
-      renderModelProbChip: typeof renderModelProbChip === "function" ? renderModelProbChip : null, renderRaceTakeaways: typeof renderRaceTakeaways === "function" ? renderRaceTakeaways : null, renderTicketPreview: typeof renderTicketPreview === "function" ? renderTicketPreview : null, refreshFixedReceipts: typeof refreshFixedReceipts === "function" ? refreshFixedReceipts : null, renderRatingManage: typeof renderRatingManage === 'function' ? renderRatingManage : null, renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
+      renderModelProbChip: typeof renderModelProbChip === "function" ? renderModelProbChip : null, renderRaceTakeaways: typeof renderRaceTakeaways === "function" ? renderRaceTakeaways : null, wcDevelopmentResults: typeof wcDevelopmentResults === "function" ? wcDevelopmentResults : null, renderTicketPreview: typeof renderTicketPreview === "function" ? renderTicketPreview : null, refreshFixedReceipts: typeof refreshFixedReceipts === "function" ? refreshFixedReceipts : null, renderRatingManage: typeof renderRatingManage === 'function' ? renderRatingManage : null, renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -1151,7 +1151,8 @@ test("retrospective results stay in research history and separate costs from hit
   assert.match(body, /8,172 個馬次.*1,199 個.*核對/);
   assert.match(body, /Bonus 分飛.*逐注定整張扣本金/);
   assert.match(body, /模型六成、市場四成.*621 場換首選.*並列第一.*仍然落後純市場/);
-  assert.equal((body.match(/<details class="wc-research-topic"/g) || []).length, 5);
+  assert.equal((body.match(/<details class="wc-research-topic"/g) || []).length, 6);
+  assert.doesNotMatch(closed, /雙膽互換|286 個賽日|沙田直路首選/);
   assert.equal((body.match(/<details class="wc-research-topic" open>/g) || []).length, 1);
   assert.doesNotMatch(closed, /621 場換首選/);
   assert.match(body, /175 組三T.*1,000.*2 次.*0 次/);
@@ -4230,4 +4231,57 @@ test("Unverified start is distinct from post time and hides all unverified price
   assert.doesNotMatch(html,/已開跑|已過開跑時間|當時固定價|已對照|平均轉現/);
   r.horses = [{horse_number:2,withdrawn:true}];
   assert.doesNotMatch(renderTicketPreview(r),/打和價|平均轉現/);
+});
+
+test("Model ticket probabilities keep the QP overlap and tolerate older boards", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const race = fixedTicketForTest();
+  const pools = race.ticket_preview.pools;
+  const display = () => renderTicketPreview(race, Date.parse('2026-12-19T01:00:05Z'));
+  assert.doesNotMatch(display(), />至少中一注</);
+  pools.QP = {rows:pools.Q.rows, p_any:.24};
+  pools.Q.p_any = .3;
+  assert.match(display(), /至少中一注<\/span><b>24\.0%/);
+  assert.match(display(), /至少中一注<\/span><b>30\.0%/);
+  pools.Q.p_any = .24;
+  for (const invalid of [NaN, null, '0.1', .09, .31, 1.01]) {
+    pools.QP.p_any = invalid;
+    assert.doesNotMatch(display(), />至少中一注</);
+  }
+});
+
+test("HK swaps display all six orders and hide stale or missing ranks", () => {
+  const {renderTicketPreview, wcDevelopmentResults} = loadTemplateFunctions();
+  const pool = {method:'swap_two', bankers:[9,3], thirds:[2,6,1], p_any:.06,
+    rows:[2,6,1].flatMap(n => [[9,3,n],[3,9,n]].map(numbers => ({numbers,p:.01})))};
+  const race = {horses: [9,3,2,6,1,8].map((n,i) => ({horse_number:n, rank:String(i+1), horse_name:'馬'+n})),
+    race_number:3, start_time:Date.parse('2026-12-20T08:00:00Z')/1000,
+    ticket_preview:{start_at:'2026-12-20T08:00:00Z',fixed:false,pools:{Trifecta:pool},hk_race:'3',
+      hk_field:[9,3,2,6,1,8].map(n=>[n,'馬'+n])}};
+  const show = r => renderTicketPreview(r,Date.parse('2026-12-20T07:00:00Z'));
+  const html = show(race);
+  assert.match(html,/雙膽互換/);
+  assert.match(html,/共 6 注/);
+  assert.match(html,/至少中一注<\/span><b>6\.0%/);
+  assert.equal((html.match(/兩注合計 2\.0%/g) || []).length,3);
+  assert.doesNotMatch(html,/做頭膽|未有可核對報價|undefined|NaN/);
+  for (const edit of [p => p.rows.pop(), p => p.rows[1] = p.rows[0], p => p.bankers[0] = 4,
+        p => p.p_any=.9, p=>p.rows[0].p='0.01', p=>p.thirds[1]=1]) {
+    const r = structuredClone(race);
+    edit(r.ticket_preview.pools.Trifecta);
+    assert.doesNotMatch(show(r),/共 6 注|兩注合計/);
+  }
+  for (const edit of [h=>h[0].withdrawn=true,h=>h[2].rank=4,h=>h[1].horse_number=6,h=>h[1].horse_name='',h=>h[5].horse_name='後補']) {
+    const r = structuredClone(race);
+    edit(r.horses);
+    assert.doesNotMatch(show(r),/共 6 注|兩注合計/);
+  }
+  for (const changes of [{start_time:race.start_time-1},{race_number:4}]) {
+    assert.doesNotMatch(show({...race,...changes}), /共 6 注|兩注合計/);
+  }
+  const text = wcDevelopmentResults();
+  for (const t of ['雙膽互換','286 個賽日','−29.9%','1,154 匹','直路首選']) assert.ok(text.includes(t));
+  const topics = Array.from(text.matchAll(/<summary>[^<]+<span>(\d+) 項<\/span><\/summary><dl>([\s\S]*?)<\/dl>/g));
+  assert.equal(topics.length,6);
+  for (const m of topics) assert.equal((m[2].match(/<dt>/g)||[]).length, Number(m[1]));
 });

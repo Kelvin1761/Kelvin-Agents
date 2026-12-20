@@ -1036,8 +1036,19 @@ def _board_inputs(day, *, root=None):
 
 def check(day: str, *, review_withdrawals=False) -> dict:
     if run_in_progress():
-        return {"state": "in-progress",
-                "detail": "而家有排程 run 跑緊 —— 發佈係最後一步，仲未到"}
+        note = {"state": "in-progress", "detail": "賽事資料更新緊，未核實整批發佈"}
+        if review_withdrawals:
+            try:
+                import au_withdrawal_audit as withdrawals
+                report = withdrawals.during_refresh(day, read_live_dashboard)
+                if report:
+                    note["withdrawals"] = report
+                    message = withdrawals.message(report)
+                    if message:
+                        note["withdrawal_notice"] = message
+            except Exception:
+                note["withdrawal_notice"] = "更新期間未能核對官方退出表，請留意最新出馬名單。"
+        return note
     import au_daily_schedule as schedule
     live_today, expect, payload, mismatches = _board_inputs(day)
     scored = local_scored(day)
@@ -1131,7 +1142,9 @@ def main() -> int:
                    + advisory_text())
         return 0
     if res["state"] == "in-progress":
-        # 唔出聲。跑緊唔係問題，而為咗「有嘢報」而報就係製造雜訊。
+        # Active work alone isn't a problem. Independent roster evidence matters.
+        if res.get("withdrawal_notice"):
+            notify(f"⚠️ AU 更新期間嘅出馬名單 {day}" + advisory_text())
         return 0
     if res["state"] == "degraded":
         missing_note = ("公開頁待核對：" + "、".join(res["missing"]) + "\n") if res.get("missing") else ""

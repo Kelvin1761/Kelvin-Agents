@@ -25,6 +25,56 @@ FOLDER = re.compile(r'^(\d{4}-\d{2}-\d{2}) (.+) Race (\d+)-(\d+)$', re.I)
 MAX_BYTES = 16 * 1024 * 1024
 
 
+def _window_states(folder, venue, races, now):
+    """Sportsbet start times estimate eligibility, never certify a Betfair start.
+
+    This is separate from quote evidence. Keep all unsealed/missing counts
+    even outside the acquisition window or when the timetable is broken.
+    """
+    from sportsbet_race_times import RACE_START_TIMES_FILE
+    bf_dir = SHARED.parents[1] / 'au_racing' / 'au_betfair'
+    if str(bf_dir) not in sys.path:
+        sys.path.insert(0, str(bf_dir))
+    from au_betfair_logger import AHEAD_MIN
+    state, times = _board(folder / RACE_START_TIMES_FILE)
+    if state != 'ok':
+        return None
+    starts, abandoned = times.get('races'), times.get('abandoned')
+    if (times.get('source') != 'sportsbet-allracing' or times.get('venue') != venue
+            or not isinstance(starts, dict) or not isinstance(abandoned, list)
+            or any(type(n) is not int or n not in races for n in abandoned)
+            or len(set(abandoned)) != len(abandoned)
+            or set(starts) != {str(n) for n in races if n not in abandoned}):
+        return None
+    try:
+        fetched = _time(times['fetched_at'])
+        if fetched > now:
+            return None
+        result = {n: 'abandoned' for n in abandoned}
+        for key, epoch in starts.items():
+            if type(epoch) is not int:
+                return None
+            start = datetime.fromtimestamp(epoch, SYD)
+            if start.date() != now.astimezone(SYD).date():
+                return None
+            remaining = epoch - now.timestamp()
+            result[int(key)] = ('started' if remaining <= 0 else
+                                'ahead_of_catalogue' if remaining > AHEAD_MIN * 60 else
+                                'within_catalogue_window')
+        return result, int((now - fetched).total_seconds())
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _unique_keys(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError('duplicate key')
+        result[key] = value
+    return result
+
+
 def _board(path):
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
@@ -46,8 +96,8 @@ def _board(path):
         if len(raw) > MAX_BYTES:
             return 'board_unreadable', None
         try:
-            doc = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
+            doc = json.loads(raw, object_pairs_hook=_unique_keys)
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return 'board_invalid', None
         return ('ok', doc) if isinstance(doc, dict) else ('board_invalid', None)
     except OSError:
@@ -63,6 +113,16 @@ def _race(race, *, day, venue, number, now, before_cutoff):
         return 'race_invalid', None
     if not race.get('sealed_at'):
         return 'before_cutoff' if before_cutoff else 'unsealed', None
+    try:
+        sealed = _time(race['sealed_at'])
+        off = _time(race['race_start'])
+        local_seal = sealed.astimezone(SYD)
+        if (race.get('status') != 'ok' or sealed > now or sealed >= off
+                or local_seal.date().isoformat() != day or off.astimezone(SYD).date().isoformat() != day
+                or (local_seal.hour, local_seal.minute) < AU_EXOTIC_START_HM):
+            return 'invalid_seal', None
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return 'invalid_seal', None
     q = race.get('Q')
     if q is not None and (not isinstance(q, list) or any(not isinstance(r, dict) for r in q)):
         return 'race_invalid', None
@@ -119,9 +179,22 @@ def audit(meeting_folders, *, day, now):
         folders.append((path, match.group(2), range(first, last + 1)))
     if len({str(p.resolve()) for p, _, _ in folders}) != len(folders) or len({p.name for p, _, _ in folders}) != len(folders):
         raise ValueError('duplicate or ambiguous meeting')
-    states, maths = Counter(), Counter()
+    states, maths, inventory, outstanding = Counter(), Counter(), Counter(), Counter()
     cutoff = (local.hour, local.minute) < AU_EXOTIC_START_HM
+    source_ages = []
     for folder, venue, races in folders:
+        # A failed timing diagnostic must not suppress independent board errors.
+        try:
+            estimate = _window_states(folder, venue, races, now)
+        except Exception:  # timing is supplemental, retain board alarms if it fails
+            estimate = None
+        if estimate is None:
+            window = {n: 'unknown_timetable' for n in races}
+        else:
+            window, age = estimate
+            # Writer retains the old stamp on an unchanged timetable.
+            source_ages.append(age)
+        inventory.update(window.values())
         state, doc = _board(folder / 'AU_Exotic_Shadow.json')
         if state == 'ok':
             if not isinstance(doc.get('races'), dict):
@@ -137,15 +210,21 @@ def audit(meeting_folders, *, day, now):
                     state = 'board_clock_unknown'
         if state != 'ok':
             states[state] += len(races)
+            outstanding.update(window.values())
             continue
         for number in races:
             category, math = _race(doc['races'].get(str(number)), day=day, venue=venue,
                                    number=number, now=now, before_cutoff=cutoff)
             states[category] += 1
+            if category in {'before_cutoff', 'race_missing', 'unsealed', 'race_invalid', 'invalid_seal'}:
+                outstanding[window[number]] += 1
             if math:
                 maths[math] += 1
     return {'day': day, 'before_cutoff': cutoff, 'meetings_expected': len(folders), 'races_expected': sum(len(rs) for _, _, rs in folders),
             'race_states': dict(sorted(states.items())), 'fresh_verified_math': dict(sorted(maths.items())),
+            'oldest_timetable_stamp_age_seconds': max(source_ages, default=None),
+            'catalogue_timing_estimate': dict(sorted(inventory.items())),
+            'missing_or_unsealed_by_window': dict(sorted(outstanding.items())),
             'diagnostic_only': True}
 
 

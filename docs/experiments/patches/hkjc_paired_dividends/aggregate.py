@@ -62,7 +62,7 @@ def rank_days(cards):
     return by_day, selected
 
 
-def payout_tables(race, raw, supplemental, counts):
+def payout_tables(race, raw, supplemental, counts, *, roster=None):
     name = f"{race['date']}_{race['race']}.html.gz"
     path = raw / name
     if not path.is_file():
@@ -74,7 +74,8 @@ def payout_tables(race, raw, supplemental, counts):
             html = f.read(8_000_001)
         if len(html) > 8_000_000:
             raise ValueError("oversize")
-        pools = historic.html_result(html, race)
+        pools = (historic.html_result(html, race) if roster is None else
+                 historic.html_result(html, race, withdrawal_audit=counts, roster=roster))
     except (OSError, EOFError, UnicodeError, ValueError, TypeError, KeyError):
         counts["unmatched"] += 1
         return {}

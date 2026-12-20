@@ -64,12 +64,21 @@ def _start(race, day, region, venue=None):
     return start
 
 
+def _rank_order(field, sealed=None):
+    from fixed_q_evidence import _number
+    ranks = {n: _number(h["rank"]) for n, h in field.items()}
+    if sorted(ranks.values()) != list(range(1, len(field) + 1)):
+        raise ValueError("ranking not unique")
+    if sealed is not None and any(
+        ranks[n] != _number(sealed[str(n)]["python_auto"]["rank"]) for n in field
+    ):
+        raise ValueError("sealed ranking differs")
+    return sorted(ranks, key=ranks.get)
+
+
 def _gap(field, region):
     from leader_gap import classify_gap
-    ordered = sorted(field, key=lambda n: int(field[n]["rank"]))
-    if [int(field[n]["rank"]) for n in ordered] != list(range(1, len(field) + 1)):
-        raise ValueError("ranking not unique")
-    first, second = ordered[:2]
+    first, second = _rank_order(field)[:2]
     return {**classify_gap(field[first]["ability_score"], field[second]["ability_score"], region),
             "leader": first, "second": second}
 
@@ -135,8 +144,12 @@ def _hk_dist(race, field, snap, day, start, params, fit):
         field[i]["model_probability"] = probs[i]
     if not fit or fit["model_id"] != params["model_id"]:
         raise ValueError("no joint calibration")
+    try:
+        order = _rank_order(field, horses)
+    except _ERRORS:
+        order = []  # Preserve valid Q/QP probabilities when the triplet ranks cannot be bound.
     return distribution(ids, mp.win_probs(scores, params["beta_win"]),
-                        mp.top3_probs(scores, params, "hkjc"), fit, day)
+                        mp.top3_probs(scores, params, "hkjc"), fit, day), order
 
 
 def _hk_quotes(doc, number, dist, field):
@@ -239,7 +252,7 @@ def _fixed_q_status(shadow, *, day, venue, number, start, now):
         return {'status': 'invalid'}
 
 
-def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, meta=None, now=None):
+def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, meta=None, now=None, hk_ranked=()):
     from ticket_preview import preview
     fixed = region == "au"
     key = "au_exotic_shadow" if fixed else "exotic_shadow"
@@ -295,7 +308,8 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                                            'at': status['captured_at'], 'price': status['price'], 'p': p,
                                            'conversion': p * (status['price'] - 1), 'market': status['market']}
             else:
-                output = preview(dist, quotes=quotes, start=min(start, original), sealed=seal, fixed=False)
+                output = preview(dist, quotes=quotes, start=min(start, original), sealed=seal, fixed=False,
+                                 hk_ranked=hk_ranked)
                 if not unchanged:
                     output["notice"] = "updated"
             return output
@@ -303,8 +317,8 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
             race.pop(key, None)
             # Keep the verified current field, without inheriting stale prices,
             # projected outcomes, or identities, even when a number was reused.
-            return {**preview(dist, quotes={}, start=start, sealed=None, fixed=fixed), "notice": "changed"}
-    return preview(dist, quotes={}, start=start, sealed=None, fixed=fixed)
+            return {**preview(dist, quotes={}, start=start, sealed=None, fixed=fixed, hk_ranked=hk_ranked), "notice": "changed"}
+    return preview(dist, quotes={}, start=start, sealed=None, fixed=fixed, hk_ranked=hk_ranked)
 
 
 def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
@@ -357,13 +371,13 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
                     race["leader_gap"] = _gap(field, region)
                 except _ERRORS:
                     pass  # A missing rank need not invalidate calibrated probabilities.
-                model_time = None
+                model_time, hk_ranked = None, ()
                 if region == "hkjc":
                     snap = (hk_snapshots or {})[analyst]
                     if Path(folders[analyst]).name[:10] != day:
                         raise ValueError("wrong meeting")
                     model_time = _stamp(snap[1]["created_at"])
-                    dist = _hk_dist(race, field, snap, day, start, params, fit)
+                    dist, hk_ranked = _hk_dist(race, field, snap, day, start, params, fit)
                 else:
                     if fit is None:
                         shadow = race.get("au_exotic_shadow") or {}
@@ -378,7 +392,15 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
                         race["ticket_preview"] = {"unavailable": True, "notice": "awaiting_fit"}
                         continue
                     dist = _au_dist(field, fit, day, mid)
-                race["ticket_preview"] = _attach_prices(race, field, dist, start, region, hk_doc, model_time, meta=meta)
+                race["ticket_preview"] = _attach_prices(
+                    race, field, dist, start, region, hk_doc, model_time, meta=meta, hk_ranked=hk_ranked)
+                if region == "hkjc" and hk_ranked:
+                    # A number can be reused for a reserve. Bind the client-side
+                    # six-line comparison to the entire verified field in order.
+                    race["ticket_preview"]["hk_field"] = [
+                        [n, field[n]["horse_name"]] for n in hk_ranked
+                    ]
+                    race["ticket_preview"]["hk_race"] = str(race["race_number"])
             except _ERRORS:
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)

@@ -68,10 +68,75 @@ def _quote(row, start, sealed, fixed):
     return {'price': price, 'at': text}
 
 
-def preview(dist, *, quotes, start, sealed, fixed):
-    """Three highest model-probability combinations per pool, grouped only if exact.
+def _attach_any_hit(pools, ordered):
+    """Annotate displayed groups using each possible podium at most once."""
+    ids = {n for podium in ordered for n in podium}
+    n = len(ids)
+    if (not 4 <= n <= 32 or len(ordered) != n*(n-1)*(n-2)
+            or any(type(h) is not int or h <= 0 for h in ids)
+            or any(len(k) != 3 or len(set(k)) != 3 or not math.isfinite(p) or p < 0
+                   for k, p in ordered.items())
+            or not math.isclose(math.fsum(ordered.values()), 1., abs_tol=1e-8)):
+        return
+    for label, pool in pools.items():
+        rows = pool['rows']
+        if len(rows) < 2:
+            continue
+        chosen = {tuple(r['numbers']): 0. for r in rows}
+        union = 0.
+        for podium, probability in ordered.items():
+            if label == 'Trifecta':
+                winning = (podium,)
+            elif label == 'Q':
+                winning = (tuple(sorted(podium[:2])),)
+            else:
+                winning = combinations(sorted(podium), 2)
+            found = False
+            for ticket in winning:
+                if ticket in chosen:
+                    chosen[ticket] += probability
+                    found = True
+            if found:
+                union += probability
+        if len(chosen) == len(rows) and all(
+                math.isclose(chosen[tuple(r['numbers'])], r['p'], abs_tol=1e-8) for r in rows):
+            pool['p_any'] = min(union, 1.)
 
-    No union probabilities are displayed. In particular QP legs overlap.
+
+def swap_two_orders(picks):
+    """Two specified leaders in either order, then exactly one of ranks 3–5."""
+    if (not isinstance(picks, (tuple, list)) or len(picks) != 5
+            or any(type(n) is not int or n < 1 for n in picks) or len(set(picks)) != 5):
+        raise ValueError('invalid five-rank field')
+    a, b = picks[:2]
+    return [(x, y, third) for third in picks[2:] for x, y in ((a, b), (b, a))]
+
+
+def _swapped_trifecta(ordered, ranked):
+    """Return a complete six-line paper comparison or no ticket at all."""
+    if not ranked or len(ranked) < 5:
+        return None
+    ids = {n for order in ordered for n in order}
+    if (not isinstance(ranked, (list, tuple)) or len(ranked) != len(ids)
+            or any(type(x) is not int or x < 1 for x in ranked) or set(ranked) != ids):
+        return None
+    rows = []
+    for entry in swap_two_orders(ranked[:5]):
+        p = ordered.get(entry)
+        if type(p) not in (int, float) or not math.isfinite(p) or not 0 < p <= 1 or not math.isfinite(1 / p):
+            return None
+        rows.append({'numbers': list(entry), 'p': p, 'fair': 1 / p})
+    return {'method': 'swap_two', 'bankers': list(ranked[:2]), 'thirds': list(ranked[2:5]),
+            'banker': None, 'rows': rows}
+
+
+def preview(dist, *, quotes, start, sealed, fixed, hk_ranked=None):
+    """Three highest model-probability combinations, except the explicit HK reverse.
+
+    hk_ranked=None preserves prior research replay. An empty verified order
+    suppresses just this pool. No single-order substitution is permitted.
+
+    QP legs may overlap. Count each possible top-three finish once for p_any.
     """
     if (start.utcoffset() is None or (sealed is None and quotes)
             or (sealed is not None and (sealed.utcoffset() is None or sealed >= start))):
@@ -79,6 +144,11 @@ def preview(dist, *, quotes, start, sealed, fixed):
     pools = {}
     for pool in ('Q', 'QP', 'Trifecta'):
         ordered = pool == 'Trifecta'
+        if ordered and not fixed and hk_ranked is not None:
+            reverse = _swapped_trifecta(dist[pool], hk_ranked)
+            if reverse:
+                pools[pool] = reverse
+            continue
         book = {}
         for quote in quotes.get(pool, []):
             try:
@@ -109,4 +179,7 @@ def preview(dist, *, quotes, start, sealed, fixed):
             continue
         common = set.intersection(*(set(r['numbers'][:1] if ordered else r['numbers']) for r in rows))
         pools[pool] = {'rows': rows, 'banker': next(iter(common)) if len(common) == 1 and len(rows) > 1 else None}
+    _attach_any_hit(pools, dist['Trifecta'])
+    if not fixed and hk_ranked is not None and 'p_any' not in pools.get('Trifecta', {}):
+        pools.pop('Trifecta', None)
     return {'pools': pools, 'fixed': fixed, 'start_at': start.isoformat()}

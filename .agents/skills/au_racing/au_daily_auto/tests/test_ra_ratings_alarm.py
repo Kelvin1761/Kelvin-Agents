@@ -40,3 +40,20 @@ def test_nothing_rated_at_all_still_alarms(monkeypatch):
     log = _run(monkeypatch, {"ok": True, "ra_venue": "Doomben", "ra_key": "k",
                              "filled": 0, "no_official_rating": 22, "already_had": 0})
     assert log.warnings and log.steps[-1][1] == "zero-filled"
+
+def test_verified_official_blank_preserves_the_zero_alarm(monkeypatch):
+    result = dict(ok=True, ra_venue='Moruya', filled=0, no_official_rating=14, already_had=0,
+                  rating_diagnosis={5:dict(status='official_no_rating_observed',
+                                            source_blank_verified=True,active=14,reason='matched_maiden_set_weights')})
+    log = _run(monkeypatch, result)
+    assert log.warnings and '未勝馬定磅' in log.warnings[0]
+    assert log.steps[-1][1] == 'zero-filled' and log.steps[-1][2]['source_blank_verified']
+    result['rating_diagnosis'][5]['reason'] = 'matched_maiden_handicap'
+    log = _run(monkeypatch, result)
+    assert '未勝馬讓磅賽' in log.warnings[0] and log.steps[-1][1] == 'zero-filled'
+    result['rating_diagnosis'][5]['reason'] = 'unknown'
+    assert '未能核實' in _run(monkeypatch, result).warnings[0]
+    result['rating_diagnosis'][5]['reason'] = 'matched_maiden_set_weights'
+    result['no_official_rating'] = 15
+    log = _run(monkeypatch, result)
+    assert '未能核實' in log.warnings[0] and not log.steps[-1][2]['source_blank_verified']

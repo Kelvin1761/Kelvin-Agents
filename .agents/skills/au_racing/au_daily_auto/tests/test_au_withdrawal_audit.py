@@ -167,3 +167,76 @@ def test_live_timeout_is_per_request_and_budget_is_shared(monkeypatch, state):
         assert report['uncertain_meetings'] == 1 and report['checked_meetings'] == 0
     assert 1 < len(calls) < 10 and max(calls) <= 13
     assert clock[0] <= 1120
+
+@pytest.mark.parametrize('variant', ['same', 'replaced', 'crossed_start', 'new_day', 'lost_board', 'delay'])
+def test_recheck_during_refresh_cannot_alert_for_a_superseded_card(state, variant):
+    import copy
+    _, calls, row, marker, payload = state
+    latest = copy.deepcopy(payload)
+    start = NOW
+    stamps = [NOW, NOW + timedelta(seconds=1)]
+    if variant == 'replaced':
+        latest['races'][DAY+'|Mt Gambier']['races_by_analyst']['Kelvin'][0]['horses'].pop(0)
+    elif variant == 'crossed_start':
+        stamps = [NOW + timedelta(seconds=2999), NOW + timedelta(seconds=3000)]
+    elif variant == 'new_day':
+        stamps = [NOW.replace(hour=23,minute=59), NOW.replace(hour=23,minute=59) + timedelta(minutes=1)]
+        row['start_time'] = int(stamps[0].timestamp())+30
+    elif variant == 'lost_board':
+        latest = None
+    elif variant == 'delay':
+        stamps[1] = start+timedelta(seconds=301)
+    boards = [payload, latest]
+    def get(key):
+        calls.append(key)
+        return source(key)
+    def check():
+        return audit.during_refresh(DAY, lambda: boards.pop(0), root=marker.parent.parent,
+                                    fetch=get, clock=lambda: stamps.pop(0))
+    if variant in ('lost_board','delay'):
+        with pytest.raises(ValueError):
+            check()
+    else:
+        got = check()
+        if variant == 'same':
+            assert got['stale_runners'] == 1 and 'Mt Gambier R5' in audit.message(got)
+        else:
+            assert not audit.message(got)
+    assert calls == [KEY] and not boards
+
+
+def test_readonly_during_refresh_preconditions_and_fallback(monkeypatch):
+    monkeypatch.setattr(health, 'run_in_progress', lambda: True)
+    monkeypatch.setattr(health, 'local_scored', lambda day: pytest.fail('must not consume a partial rebuild'))
+    def unexpected():
+        pytest.fail('network was not requested')
+    for dt in (NOW-timedelta(hours=1), NOW+timedelta(days=1)):
+        assert audit.during_refresh(DAY, unexpected, clock=lambda: dt) is None
+    monkeypatch.setattr(health, 'read_live_dashboard', unexpected)
+    assert health.check(DAY)['state']=='in-progress'
+    def unavailable(*args):
+        raise RuntimeError('private failure details')
+    monkeypatch.setattr(audit,'during_refresh',unavailable)
+    got=health.check(DAY,review_withdrawals=True)
+    assert got['state']=='in-progress' and '未能' in got['withdrawal_notice']
+    assert 'private' not in str(got) and not got.get('publishable')
+
+
+@pytest.mark.parametrize('notice', ['', 'Mt Gambier R5'])
+def test_active_maintenance_never_relaunches_or_posts_clean_summary(monkeypatch, notice):
+    import au_notify
+    sent = []
+    monkeypatch.setattr(sys, 'argv', ['healthcheck', DAY])
+    monkeypatch.setattr(health,'weekly_field_health_digest',lambda:None)
+    monkeypatch.setattr(health,'check',lambda day,review_withdrawals:
+                        {'state':'in-progress', 'withdrawal_notice':notice})
+    def unexpected(*a):
+        pytest.fail('no repair, retry or publish during an active writer')
+    for f in ('heal','autofix_last_failure','start_analysis_recovery'):
+        monkeypatch.setattr(health,f,unexpected)
+    monkeypatch.setattr(au_notify,'push',lambda text,**kwargs:sent.append((text,kwargs)))
+    assert health.main()==0
+    assert len(sent)==int(bool(notice))
+    if notice:
+        text, opts = sent[0]
+        assert notice in text and opts.get('audience','primary')=='primary' and '品質過關' not in text

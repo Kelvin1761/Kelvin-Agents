@@ -83,3 +83,29 @@ def test_impossible_score_never_diagnosed_as_valid_and_no_relaxed_fix():
     assert out['counts']['conflict_service_game_count'] == 1
     assert out['conflict_detail']['service_game_excess_equals_tiebreaks'] == 1
     assert out['original_hold_usability_by_diagnosis']['both']['conflict_service_game_count'] == 1
+
+
+def test_archived_serve_source_roundtrip_and_corruption(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    import pytest
+    from shared_wong_choi.sqlite_payload_archive import compact_payloads
+    db = tmp_path / 'synthetic.db'
+    with sqlite3.connect(db) as conn:
+        conn.execute('''CREATE TABLE raw_api_responses (id INTEGER, provider_name TEXT,
+            entity_type TEXT, entity_external_id TEXT, fetched_at TEXT, created_at TEXT,
+            status_code INTEGER, response_json TEXT)''')
+        conn.execute('INSERT INTO raw_api_responses VALUES (?,?,?,?,?,?,?,?)',
+                     (1, 'jeff_sackmann', 'match_history', 'WTA-2026',
+                      '2026-06-02T00:00:00Z', '2026-06-02T00:00:00Z', 200,
+                      json.dumps([dict(row(), tourney_date='20260518')])))
+    monkeypatch.setattr(a, 'read_split', lambda *_: {'keys_sha256': a.PIN,
+                        'keys': ['x'] * 216, 'source_summary': {'settlement_cutoff': a.CUTOFF}})
+    expected = a.audit(tmp_path, db)
+    with sqlite3.connect(db) as conn:
+        compact_payloads(conn, 'raw_response', 'id=1')
+    assert a.audit(tmp_path, db) == expected
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE raw_api_responses SET response_json='{}' WHERE id=1")
+    with pytest.raises(ValueError):
+        a.audit(tmp_path, db)

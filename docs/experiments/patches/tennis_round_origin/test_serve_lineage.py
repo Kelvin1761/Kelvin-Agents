@@ -68,3 +68,18 @@ def test_payload_budget_fails_closed(tmp_path, monkeypatch):
                         'source_summary': {'settlement_cutoff': m.CUTOFF}})
     with pytest.raises(ValueError, match='byte budget'):
         m.audit(tmp_path, path)
+
+
+def test_archive_roundtrip_and_corruption(tmp_path, monkeypatch):
+    from shared_wong_choi.sqlite_payload_archive import compact_payloads
+    path = make_db(tmp_path)
+    monkeypatch.setattr(m, 'read_split', lambda *_: {'keys_sha256': m.PIN, 'keys': ['x'] * 216,
+                        'source_summary': {'settlement_cutoff': m.CUTOFF}})
+    expected = m.audit(tmp_path, path)
+    with sqlite3.connect(path) as conn:
+        compact_payloads(conn, 'raw_response', 'id=1')
+    assert m.audit(tmp_path, path) == expected
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE raw_api_responses SET response_json='{}' WHERE id=1")
+    with pytest.raises(ValueError):
+        m.audit(tmp_path, path)

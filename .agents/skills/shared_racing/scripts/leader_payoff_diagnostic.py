@@ -83,7 +83,75 @@ def freeze(path, *, pick_count=5):
     return frozen, rejected
 
 
-def html_result(html, race):
+def _performance_rows(table, *, check_withdrawals=False, roster=None):
+    """Verify all starters. A blank withdrawal number needs a second full identity source."""
+    from urllib.parse import parse_qs, urlparse
+    rows, entries, removed = {}, [], []
+    if roster is not None and (not check_withdrawals or type(roster) is not dict or not roster
+                               or any(type(n) is not int or n <= 0 for n in roster)):
+        raise ValueError("invalid identity requirement")
+    for tr in table.select("tr"):
+        nodes = tr.find_all("td", recursive=False)
+        cells = [c.get_text(" ", strip=True) for c in nodes]
+        if not cells or cells[:2] == ["名次", "馬號"]:
+            continue
+        if len(cells) < 3:
+            raise ValueError("invalid performance row")
+        if cells[0].isdigit() and cells[1].isdigit():
+            pos, no = map(int, cells[:2])
+            if no in rows:
+                raise ValueError("duplicate horse")
+            rows[no] = pos
+            entries.append((no, nodes[2]))
+            continue
+        if not check_withdrawals:
+            raise ValueError("invalid performance row")
+        daily = str(Path(__file__).resolve().parents[2] / "hkjc_racing/hkjc_daily_auto")
+        if daily not in sys.path:
+            sys.path.insert(0, daily)
+        from hkjc_benter_stage2 import result_status
+        status = cells[0].upper()
+        if status not in {"WV", "WX", "WV-A", "WX-A"} or result_status(status) != "scratched":
+            raise ValueError("withdrawal_unsupported_status")
+        if re.fullmatch(r"[1-9][0-9]*", cells[1]):
+            removed.append(int(cells[1]))
+        elif cells[1] == "" and roster is not None:
+            removed.append(None)
+        else:
+            raise ValueError("withdrawal_missing_number")
+        entries.append((None, nodes[2]))
+    if roster is not None and set(roster) != set(rows):
+        raise ValueError("starter_roster_mismatch")
+    if removed or roster is not None:
+        numbers = [n for n in removed if n is not None]
+        if len(set(numbers)) != len(numbers) or set(numbers) & set(rows):
+            raise ValueError("withdrawal_number_collision")
+        identifiers = set()
+        for number, cell in entries:
+            links = cell.find_all("a", href=True)
+            if len(links) != 1:
+                raise ValueError("withdrawal_identity_missing")
+            parsed = urlparse(links[0]["href"])
+            if (parsed.scheme not in ("", "https") or parsed.netloc not in ("", "racing.hkjc.com")
+                    or parsed.path not in ("/zh-hk/local/information/horse", "/horse")
+                    or parsed.fragment):
+                raise ValueError("withdrawal_identity_invalid")
+            ids = parse_qs(parsed.query, keep_blank_values=True).get("horseid", [])
+            if len(ids) != 1 or not re.fullmatch(r"HK_[0-9]{4}_[A-Z][0-9]{3}", ids[0]):
+                raise ValueError("withdrawal_identity_invalid")
+            visible = cell.get_text(" ", strip=True)
+            code = ids[0].rsplit("_", 1)[1]
+            if not re.search(r"\(" + re.escape(code) + r"\)\s*$", visible):
+                raise ValueError("withdrawal_identity_mismatch")
+            if code in identifiers:
+                raise ValueError("withdrawal_identity_collision")
+            identifiers.add(code)
+            if roster is not None and number is not None and roster[number] != ids[0]:
+                raise ValueError("starter_identity_mismatch")
+    return rows, removed
+
+
+def html_result(html, race, *, withdrawal_audit=None, roster=None):
     match = re.search(r"""<div\b[^>]*class=["'][^"']*\bperformance\b[^"']*["'][^>]*>""", html)
     if not match:
         raise ValueError("missing performance container")
@@ -94,17 +162,8 @@ def html_result(html, race):
     tables = soup.select(".performance table")
     if len(tables) != 1:
         raise ValueError("missing performance table")
-    rows = {}
-    for tr in tables[0].select("tr"):
-        cells = [c.get_text(" ", strip=True) for c in tr.find_all("td", recursive=False)]
-        if not cells or cells[:2] == ["名次", "馬號"]:
-            continue
-        if len(cells) < 3 or not cells[0].isdigit() or not cells[1].isdigit():
-            raise ValueError("invalid performance row")
-        pos, no = map(int, cells[:2])
-        if no in rows:
-            raise ValueError("duplicate horse")
-        rows[no] = pos
+    rows, withdrawal_rows = _performance_rows(
+        tables[0], check_withdrawals=withdrawal_audit is not None, roster=roster)
     if rows != race["positions"]:
         raise ValueError("runner and finish mismatch")
     # Navigation links also contain dates and race numbers. Restrict the
@@ -121,7 +180,12 @@ def html_result(html, race):
         venue = "沙田"
     if not _page_identity(heading, race["date"], race["race"], venue):
         raise ValueError("race/date/venue mismatch")
-    return parse_html(html)
+    pools = parse_html(html)
+    if withdrawal_rows and withdrawal_audit is not None:
+        withdrawal_audit["verified_withdrawal_races"] += 1
+        if None in withdrawal_rows:
+            withdrawal_audit["verified_blank_number_races"] += 1
+    return pools
 
 
 def payouts(pools, market, finish):

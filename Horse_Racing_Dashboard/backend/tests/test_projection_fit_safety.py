@@ -43,3 +43,68 @@ def test_unverified_q_never_contributes_ev():
     dist = {'Q': {(1, 2): .5}, 'QP': {(1, 2): .6}, 'Trifecta': {}}
     output = d._attach_prices(race, field, dist, start, 'au', None, now=now)
     assert 'ev' not in output['pools']['Q']['rows'][0]
+
+
+def test_any_hit_is_bound_to_the_same_podium_and_never_adds_qp_overlap(monkeypatch):
+    from itertools import permutations
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
+    from ticket_preview import _attach_any_hit
+
+    table = {podium: 1/24 for podium in permutations(range(1, 5), 3)}
+    for pairs, expected in [([[1, 2], [1, 3], [2, 3]], 1.), ([[1, 2], [1, 3], [1, 4]], .75)]:
+        pools = {'QP': {'rows': [{'numbers': pair, 'p': .5} for pair in pairs]},
+                 'Q': {'rows': [{'numbers': pair, 'p': 1/6} for pair in pairs]},
+                 'Trifecta': {'rows': [{'numbers': xyz, 'p': 1/24} for xyz in list(table)[:3]]}}
+        _attach_any_hit(pools, table)
+        for pool, target in [('QP', expected), ('Q', .5), ('Trifecta', .125)]:
+            assert abs(pools[pool]['p_any'] - target) < 1e-10
+        for bad_table in ({}, {k: 1/25 for k in table}):
+            group = {'QP': {'rows': pools['QP']['rows']}}
+            _attach_any_hit(group, bad_table)
+            assert 'p_any' not in group['QP']
+        group = {'QP': {'rows': [dict(row, p=.51) for row in pools['QP']['rows']]}}
+        _attach_any_hit(group, table)
+        assert 'p_any' not in group['QP']
+
+
+def test_hk_reverse_six_are_mutually_exclusive_and_never_import_trio_prices(monkeypatch):
+    from itertools import permutations
+    import math
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
+    import ticket_preview as t
+    order = [9, 3, 2, 6, 1, 8]
+    field = {n: {'rank': str(i)} for i, n in enumerate(order, 1)}
+    sealed = {str(n): {'python_auto': {'rank': i}} for i, n in enumerate(order, 1)}
+    ranks = d._rank_order(field, sealed)
+    assert ranks == order
+    start = datetime(2026, 12, 20, 8, tzinfo=timezone.utc)
+    combos = list(permutations(sorted(field), 3))
+    dist = {'Q': {}, 'QP': {}, 'Trifecta': {k: (j+1)/7260 for j,k in enumerate(combos)}}
+    def view(ranking, fixed=False):
+        return t.preview(dist, quotes={'Trifecta': [{'combination': [9, 3, 2], 'odds': 99}]},
+                         start=start, sealed=start-timedelta(minutes=2), fixed=fixed, hk_ranked=ranking)['pools']
+    pool = view(order)['Trifecta']
+    expected = [(9,3,2), (3,9,2), (9,3,6), (3,9,6), (9,3,1), (3,9,1)]
+    assert [tuple(x['numbers']) for x in pool['rows']] == expected
+    assert pool['method'] == 'swap_two' and pool['bankers'] == [9,3] and pool['thirds'] == [2,6,1]
+    assert math.isclose(pool['p_any'], sum(dist['Trifecta'][t] for t in expected))
+    assert all('price' not in x and 'ev' not in x for x in pool['rows'])
+    for bad in [[], order[:5], [True,3,2,6,1,8], [3,3,2,6,1,8], [9,3,2,6,1,4]]:
+        assert 'Trifecta' not in view(bad)
+    assert len(view(order, fixed=True)['Trifecta']['rows']) == 3
+    assert len(view(None)['Trifecta']['rows']) == 3
+    dist['Trifecta'].pop((1,2,3))
+    assert 'Trifecta' not in view(order)
+
+
+def test_hk_crossed_ranks_and_noncanonical_numbers_are_rejected(monkeypatch):
+    import pytest
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
+    field = {n: {'rank': n} for n in range(1,6)}
+    sealed = {str(n): {'python_auto': {'rank': n}} for n in range(1,6)}
+    for bad in (True, 1.0, '01', 4, 7, None):
+        with pytest.raises(ValueError):
+            d._rank_order({**field, 1: {'rank': bad}}, sealed)
+    swapped = {**field, 1: {'rank': 2}, 2: {'rank': 1}}
+    with pytest.raises(ValueError):
+        d._rank_order(swapped, sealed)

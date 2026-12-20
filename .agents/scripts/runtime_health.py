@@ -322,6 +322,52 @@ def _nba_logs():
     return job_freshness.SCHED / ".agents/skills/nba/nba_daily_auto/logs"
 
 
+def _nba_seal(root, logs, live_root, day, at, *, tomorrow=False):
+    """Audit one Sydney slate. A team can have no picks and still be covered."""
+    name = "翌日賽前封存" if tomorrow else "今日賽前封存"
+
+    def report(state, code, text, **facts):
+        return _metric("nba", name, state, f"{day}　{text}", code=code, target=day, **facts)
+
+    try:
+        from nba.nba_daily_auto import nba_production_context, nba_production_health
+        folder = Path(live_root) / (day + " NBA Analysis")
+        evidence = nba_production_context.collect(day, root, logs, folder, at)
+        if evidence["status"] != "context_available":
+            return report("warn", "seal_context_missing", "未能將正式賽程、執行紀錄同封存逐份對上")
+        info = nba_production_health.inspect(folder, day, at, run_context=evidence["run_context"])
+        status = info["status"]
+        if status == "zero_games":
+            return report("dormant", "seal_no_games", "已確認當日冇賽事")
+        if status == "covered":
+            n = info["sealed_games"]
+            return report("ok", "seal_covered", f"{n} 場賽前分析、名單同開賽時間都核實到", sealed=n)
+        if info.get("reason") == "untrusted_starts":
+            n, missing = info["sealed_games"], info["missing_starts"]
+            return report("warn", "seal_start_unverified",
+                          f"{n} 場已封存，有 {missing} 場開賽時間未能核實",
+                          sealed=n, unverified=missing)
+        if status == "missing":
+            return report("error", "seal_missing", "有賽事但未見正式賽前封存")
+        if status == "partial":
+            return report("warn", "seal_partial", "只有部分賽事完成封存")
+        return report("warn", "seal_unverified", "未能核實封存齊全，需核對名單、時間同檔案")
+    except Exception:  # Keep unrelated postgame diagnostics, omit paths and payloads.
+        return report("error", "seal_unreadable", "賽前封存檢查未能完成")
+
+
+def _nba_seals(root, logs, groups, now, live_root):
+    at = datetime.fromtimestamp(now, SYDNEY)
+    day = at.date()
+    rows = [_nba_seal(root, logs, live_root, day.isoformat(), at)]
+    following = (day + timedelta(days=1)).isoformat()
+    runs = [r for (mode, slot), batch in groups.items()
+            if mode == "pregame" and slot == job_freshness.NBA_ROLE_SLOTS["production"] for r in batch if r["target"] == following]
+    if runs and all(r["state"] != "running" for r in runs):
+        rows.append(_nba_seal(root, logs, live_root, following, at, tomorrow=True))
+    return rows
+
+
 def _nba_forward_receipt_state(step):
     """Interpret bounded tracker metadata, never arm content or decisions."""
     legacy = {"state": "legacy_unverified", "sync": "unverified", "board": "unverified", "registered": "unverified"}
@@ -729,7 +775,7 @@ def _missing_slots(domain, groups, now):
     return sorted(set(lost))
 
 
-def check_slots(root, now, *, nba_logs=None, tennis_logs=None):
+def check_slots(root, now, *, nba_logs=None, tennis_logs=None, nba_live_root=None):
     root = Path(root)
     findings = []
     for domain in SLOTS:
@@ -750,6 +796,8 @@ def check_slots(root, now, *, nba_logs=None, tennis_logs=None):
             if domain == "hkjc" and groups:
                 findings.append(_hk_comparison_check(groups, now))
             if domain == "nba" and groups:
+                findings.extend(_nba_seals(root, nba_logs or _nba_logs(), groups, now,
+                                           nba_live_root or job_freshness.SCHED))
                 closed = [r for (m, _), rs in groups.items() if m == "postgame" for r in rs]
                 try:
                     post = _postgame(nba_logs or _nba_logs(), root, closed, now)

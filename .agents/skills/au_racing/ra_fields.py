@@ -185,6 +185,11 @@ def _page_url(page: str, key: str) -> str:
     return f"{BASE}/FreeFields/{page}.aspx?Key={quote(key)}"
 
 
+def horse_key(value):
+    """Canonical RA / racecard spelling, shared by lookup and its diagnostics."""
+    return "".join(ch for ch in str(value).lower() if ch.isalnum())
+
+
 def acceptances(key: str, fetcher: Fetcher | None = None,
                 force: bool = False) -> dict:
     """→ {race_no: {"name":…, "runners":[{no, horse, trainer, jockey, barrier,
@@ -218,6 +223,13 @@ def acceptances(key: str, fetcher: Fetcher | None = None,
                 pm = re.search(r"\bOf\s+\$\s*([\d,]+)", joined)
                 if pm:
                     out[race_no]["prize"] = int(pm.group(1).replace(",", ""))
+                    # Use the official conditions, not sponsor text in the title.
+                    conditions = re.findall(
+                        r"(?:\.\s*|\bdistribution\s+|\$[\d,]+\s+)Maiden,\s*(Set Weights|Handicap)(?=,|\.|$)",
+                        joined, re.I)
+                    kind = conditions[0].casefold() if len(conditions) == 1 else ""
+                    out[race_no]["is_maiden_set_weights"] = kind == "set weights"
+                    out[race_no]["is_maiden_handicap"] = kind == "handicap"
                     gm = re.search(r"\b(Group\s*[123]|Listed)\b", joined, re.I)
                     out[race_no]["grade"] = gm.group(1).title().replace("  ", " ") if gm else ""
                     continue
@@ -229,6 +241,8 @@ def acceptances(key: str, fetcher: Fetcher | None = None,
             if len(cells) < len(header) - 3:
                 continue
             rec = dict(zip(header, cells))
+            valid_columns = (len(cells) == len(header)
+                             and all(header.count(c) == 1 for c in ("No", "Horse", "Hcp Rating")))
 
             def val(*names):
                 for n in names:
@@ -252,6 +266,8 @@ def acceptances(key: str, fetcher: Fetcher | None = None,
                 "probable_weight": val("Probable Weight"),
                 "penalty": val("Penalty"),
                 "hcp_rating": float(rating) if re.fullmatch(r"\d+(?:\.\d+)?", rating) else None,
+                "hcp_rating_column_valid": valid_columns,
+                "hcp_rating_blank": valid_columns and rec.get("Hcp Rating") in ("", "-"),
                 "last10": val("Last 10"),
             })
     result = {k: v for k, v in out.items() if v["runners"]}
@@ -368,8 +384,7 @@ def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
         saved.write_text(json.dumps({"venue": match["venue"], "key": match["key"]},
                                     ensure_ascii=False), encoding="utf-8")
 
-    def norm(s):
-        return "".join(ch for ch in str(s).lower() if ch.isalnum())
+    norm = horse_key
 
     rating_by_horse = {}
     for info in races.values():
@@ -380,11 +395,19 @@ def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
     filled = blank = already = 0
     prize_stamped = prize_unmatched = 0
     touched = []
+    audit_cards = {}
+    duplicate_numbers = set()
     for card in sorted(folder.glob("* Racecard.md")):
         number = re.search(r"\bRace (\d+) Racecard\.md$", card.name)
         if allowed_races is not None and (not number or int(number.group(1)) not in allowed_races):
             continue
-        lines = card.read_text(encoding="utf-8").splitlines()
+        card_text = card.read_text(encoding="utf-8")
+        if number:
+            audit_no = int(number.group(1))
+            if audit_no in audit_cards:
+                duplicate_numbers.add(audit_no)
+            audit_cards[audit_no] = card_text
+        lines = card_text.splitlines()
         changed = False
         stamped = stamp_race_prize(lines, races, norm)
         if stamped is True:
@@ -437,7 +460,18 @@ def apply_to_meeting(folder: Path, day: str, ra_venue_hint: str,
         if changed and not dry_run:
             card.write_text("\n".join(lines) + "\n", encoding="utf-8")
             touched.append(card.name)
+    diagnosis = {}
+    if blank and not filled and not already and not duplicate_numbers:
+        try:
+            from au_daily_auto.ra_rating_diagnostic import diagnose
+            scope = set(audit_cards) if allowed_races is None else set(allowed_races)
+            if scope == set(audit_cards):
+                diagnosis = diagnose(races, audit_cards, scope)
+        except (ImportError, ValueError, KeyError, TypeError):
+            # A diagnostic failure must keep the original zero-filled warning.
+            diagnosis = {}
     return {"ok": True, "ra_venue": match["venue"], "ra_key": match["key"],
+            "rating_diagnosis": diagnosis,
             "filled": filled, "no_official_rating": blank, "already_had": already,
             "prize_stamped": prize_stamped, "prize_unmatched": prize_unmatched,
             "racecards_touched": len(touched)}

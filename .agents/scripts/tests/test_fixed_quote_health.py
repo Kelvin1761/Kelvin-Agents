@@ -112,3 +112,89 @@ def test_date_folders_and_unknown_numbers_fail_closed(tmp_path):
     with pytest.raises(ValueError): health.audit([p], day='2026-12-18', now=NOW)
     save(p, valid_race(), generated=NOW + timedelta(seconds=1))
     assert run(p)['race_states'] == {'board_clock_invalid': 1}
+
+def _schedule(p, **changes):
+    data = dict(source='sportsbet-allracing', venue='Test', fetched_at=NOW.isoformat(),
+                races={'2': int(OFF.timestamp())}, abandoned=[])
+    data.update(changes)
+    (p / 'Race_Start_Times.json').write_text(json.dumps(data))
+
+
+def test_estimated_catalogue_windows_keep_unsealed_denominator(tmp_path):
+    p = tmp_path / f'{DAY} Test Race 1-5'
+    p.mkdir()
+    now = int(NOW.timestamp())
+    _schedule(p, races={'1': now-1, '2': now, '3': now+4500, '4': now+4501}, abandoned=[5])
+    report = run(p)
+    expected = {'started': 2, 'within_catalogue_window': 1, 'ahead_of_catalogue': 1, 'abandoned': 1}
+    assert report['race_states'] == {'board_missing': 5}
+    assert report['catalogue_timing_estimate'] == report['missing_or_unsealed_by_window'] == expected
+    save(p, {'status': 'unavailable'})
+    report = run(p)
+    assert report['race_states'] == {'race_missing': 4, 'unsealed': 1}
+    assert report['missing_or_unsealed_by_window'] == expected
+
+
+@pytest.mark.parametrize('change', [
+    {'source': 'other'}, {'venue': 'Elsewhere'}, {'races': {}}, {'abandoned': [2]},
+    {'races': {'2': False}}, {'abandoned': [True]}, {'fetched_at': OFF.isoformat()},
+    {'races': {'2': int(OFF.timestamp()) + 86400}}, {'races': {'2': float('nan')}},
+    {'races': {'2': 10**30}}, {'races': {'02': int(OFF.timestamp())}},
+])
+def test_invalid_timetable_is_unknown_and_cannot_clear_alarm(tmp_path, change):
+    p = folder(tmp_path)
+    save(p, {'status': 'unavailable'})
+    _schedule(p, **change)
+    result = run(p)
+    assert result['missing_or_unsealed_by_window'] == {'unknown_timetable': 1}
+    assert result['race_states'] == {'unsealed': 1}
+
+
+def test_checked_quote_does_not_require_a_schedule_guess(tmp_path):
+    p = folder(tmp_path)
+    save(p, valid_race())
+    result = run(p)
+    assert result['catalogue_timing_estimate'] == {'unknown_timetable': 1}
+    assert not result['missing_or_unsealed_by_window']
+    assert result['race_states'] == {'verified_fresh': 1}
+
+
+def test_duplicate_json_keys_must_not_hide_missing_data(tmp_path):
+    p = folder(tmp_path)
+    _schedule(p)
+    (p / 'AU_Exotic_Shadow.json').write_text('{"races": {}, "races": {}}')
+    report = run(p)
+    assert report['race_states'] == {'board_invalid': 1}
+    assert report['missing_or_unsealed_by_window'] == {'within_catalogue_window': 1}
+
+@pytest.mark.parametrize('flag', [
+    {'status': 'unavailable'}, {'sealed_at': 'not-a-timestamp'},
+    {'sealed_at': (NOW + timedelta(seconds=1)).isoformat()},
+    {'sealed_at': (NOW - timedelta(days=1)).isoformat()},
+    {'sealed_at': (NOW - timedelta(hours=2)).isoformat()},
+    {'race_start': NOW.isoformat()}, {'race_start': (NOW + timedelta(days=1)).isoformat()},
+])
+def test_seal_must_be_possible_even_if_there_is_no_quote(tmp_path, flag):
+    p = folder(tmp_path)
+    _schedule(p)
+    race = valid_race()
+    race.pop('fixed_q_evidence')
+    race.update(flag)
+    save(p, race)
+    out = run(p)
+    assert out['race_states'] == {'invalid_seal': 1}
+    assert out['missing_or_unsealed_by_window'] == {'within_catalogue_window': 1}
+
+
+def test_timetable_stamp_is_descriptive_and_window_errors_are_isolated(tmp_path, monkeypatch):
+    p = folder(tmp_path)
+    _schedule(p, fetched_at=(NOW - timedelta(days=30)).isoformat())
+    assert run(p)['oldest_timetable_stamp_age_seconds'] == 30 * 86400
+
+    def fail(*args):
+        raise RuntimeError('synthetic read failure')
+    monkeypatch.setattr(health, '_window_states', fail)
+    report = run(p)
+    assert report['race_states'] == {'board_missing': 1}
+    assert report['missing_or_unsealed_by_window'] == {'unknown_timetable': 1}
+    assert report['oldest_timetable_stamp_age_seconds'] is None

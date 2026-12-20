@@ -80,7 +80,7 @@ def monthly_fit(pack, cutoff):
     return params, fit
 
 
-def picks_before(scores, day, params, fit):
+def picks_before(scores, day, params, fit, *, with_order=False):
     if max(fit["fit_until"], params["fit_until"]) >= day[:7] + "-01":
         raise ValueError("not an earlier month")
     ids = sorted(scores)
@@ -101,6 +101,8 @@ def picks_before(scores, day, params, fit):
                        for leg in legs)):
             raise ValueError("ambiguous ticket")
         out[market] = legs
+    if with_order:
+        return out, distribution['Trifecta']
     return out
 
 

@@ -169,12 +169,57 @@ def compare(day, payload, root, fetch, now):
             'races': sorted({f'{v} R{n}' for v, n, _ in conflicts})}
 
 
+def during_refresh(day, read_board, *, root=None, fetch=None, clock=None):
+    """Reconfirm an in-flight roster alert, with one RA request per venue.
+
+    Never unblock or restart a run. Read no score files while the writer is
+    active. Do not infer a successful refresh just because a conflict vanished.
+    """
+    clock = clock or (lambda: datetime.now(SYDNEY))
+    at = clock()
+    if not _in_window(day, at):
+        return None
+    first = read_board()
+    if not isinstance(first, dict) or not isinstance(first.get('races'), dict):
+        raise ValueError('live board unavailable')
+    pages = {}
+    read = fetch or _read_live()
+
+    def capture(key):
+        if key not in pages:
+            pages[key] = read(key)
+        return pages[key]
+
+    report = assess(day, first, now=at, root=root, fetch=capture)
+    if not report or not report['stale_runners']:
+        return report
+    # The writer may have replaced the board while the official check ran.
+    # Do not issue a stale warning for a superseded card or a race now off.
+    current = read_board()
+    if not isinstance(current, dict) or not isinstance(current.get('races'), dict):
+        raise ValueError('cannot recheck current card')
+
+    def recorded(key):
+        if key not in pages:
+            raise ValueError('new field, no official observation')
+        return pages[key]
+
+    end = clock()
+    if end < at or (end - at).total_seconds() > 300:
+        raise ValueError('observation interval invalid')
+    return assess(day, current, now=end, root=root, fetch=recorded)
+
+
+def _in_window(day, now):
+    if now.utcoffset() is None:
+        raise ValueError('missing time zone')
+    current = now.astimezone(SYDNEY)
+    return day == current.date().isoformat() and current.hour >= 9
+
+
 def assess(day, payload, *, now=None, root=None, fetch=None):
     now = now or datetime.now(SYDNEY)
-    if now.utcoffset() is None:
-        raise ValueError("missing time zone")
-    current = now.astimezone(SYDNEY)
-    if day != current.date().isoformat() or current.hour < 9:
+    if not _in_window(day, now):
         return None
     return compare(day, payload, root or schedule.AU_RACING, fetch or _read_live(), now)
 
@@ -184,8 +229,12 @@ def message(report):
         return ''
     notices = []
     if report['stale_runners']:
+        labels = [v for v in report.get('races', []) if isinstance(v, str)
+                  and re.fullmatch(r"[\w .’'&()\-]{2,90} R[1-9]\d?", v)]
+        summary = '、'.join(labels[:6])
+        where = f"（{summary}{'等' if len(labels) > 6 else ''}）" if summary else ''
         notices.append(f"官方退出表有 {report['stale_runners']} 匹仍列喺公開名單，"
-                       f"影響 {report['affected_races']} 場。請等名單更新。")
+                       f"影響 {report['affected_races']} 場{where}。請等名單更新。")
     if report['uncertain_meetings']:
         notices.append(f"{report['uncertain_meetings']} 個場地未能完整核對官方退出表。")
     return ' '.join(notices)

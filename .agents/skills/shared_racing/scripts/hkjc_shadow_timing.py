@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timezone
 
 ENV = 'WC_HKJC_SHADOW_TIMER_FD'
-_STEPS = {'copy', 'extract', 'facts', 'logic', 'auto_scoring', 'data_health', 'compliance', 'drift_review'}
+_STEPS = {'copy', 'extract', 'facts', 'freeze_stats', 'logic', 'auto_scoring', 'data_health', 'compliance', 'drift_review'}
 _ARMS = {'new', 'legacy'}
 _MAX_LINE = 512
 _MAX_BYTES = 64 * 1024

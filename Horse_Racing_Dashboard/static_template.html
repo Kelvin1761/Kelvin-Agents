@@ -4787,6 +4787,50 @@ function renderTicketPreview(analysis, now = Date.now()) {
   const section = (key, pool) => {
     if (!labels[key] || !Array.isArray(pool?.rows) || !pool.rows.length) return '';
     const ordered = key === 'Trifecta';
+    if (ordered && !ticket.fixed && pool.method !== 'swap_two' && !ended) return '';
+    if (ordered && !ticket.fixed && pool.method === 'swap_two') {
+      const unavailable = '<article><h4>三重彩</h4><p class="wc-small">名單或排列未核實，暫時唔列雙膽。</p></article>';
+      const validIds = (ids,n) => Array.isArray(ids) && ids.length === n &&
+        ids.every(id => Number.isSafeInteger(id) && id > 0);
+      if (!validIds(pool.bankers,2) || !validIds(pool.thirds,3) || pool.rows.length !== 6 ||
+          !Array.isArray(analysis.horses) || !Number.isFinite(pool.p_any) || pool.p_any <= 0 || pool.p_any > 1)
+        return unavailable;
+      const five = pool.bankers.concat(pool.thirds);
+      const horses = analysis.horses;
+      if (unknownTime || !Number.isFinite(analysis.start_time) || Math.floor(analysis.start_time*1000) !== start ||
+          !/^[1-9]\d*$/.test(ticket.hk_race) || String(analysis.race_number) !== ticket.hk_race ||
+          !Array.isArray(ticket.hk_field) || ticket.hk_field.length !== horses.length ||
+          new Set(five).size !== 5 || horses.length < 5 || horses.length > 32 ||
+          horses.some(h => {
+            const x = ticket.hk_field[Number(h.rank)-1];
+            return !Array.isArray(x) || x.length !== 2 || !Number.isSafeInteger(x[0]) ||
+              String(x[0]) !== String(h.horse_number) || x[1] !== h.horse_name;
+          }) ||
+          new Set(horses.map(h => String(h.horse_number))).size !== horses.length ||
+          new Set(horses.map(h => String(h.rank))).size !== horses.length ||
+          horses.some(h => !/^[1-9]\d*$/.test(String(h.rank)) || Number(h.rank) > horses.length ||
+            !/^[1-9]\d*$/.test(String(h.horse_number)) || typeof h.horse_name !== 'string' || !h.horse_name.trim()) ||
+          five.some((id,i) => !horses.some(h => String(h.horse_number) === String(id) && String(h.rank) === String(i+1))))
+        return unavailable;
+      const [a,b] = pool.bankers;
+      const expected = new Set(pool.thirds.flatMap(c => [[a,b,c].join(),[b,a,c].join()]));
+      let total = 0;
+      for (const row of pool.rows) {
+        if (!validIds(row?.numbers,3) || !expected.delete(row.numbers.join()) ||
+            !Number.isFinite(row.p) || row.p <= 0 || row.p > 1) return unavailable;
+        total += row.p;
+      }
+      if (expected.size || Math.abs(pool.p_any - total) > 1e-8) return unavailable;
+      const legs = pool.thirds.map(c => {
+        const paths = pool.rows.filter(r => r.numbers[2] === c);
+        return `<li><div class="wc-pair"><b>第三名 ${wcNumbers([c],true)}</b><span>兩注合計 ${wcChance(paths[0].p+paths[1].p)}</span></div>
+          <div class="wc-small">${paths.map(r => r.numbers.slice(0,2).join(' → ') + '　' + wcChance(r.p)).join('　／　')}</div></li>`;
+      }).join('');
+      return `<article><h4>三重彩</h4><small>雙膽互換 · 每個第三名各兩注</small>
+        <div class="wc-method">頭兩名 ${wcNumbers([a],true)} ⇄ ${wcNumbers([b],true)} · 共 6 注</div>
+        <div class="wc-pair"><span>至少中一注</span><b>${wcChance(pool.p_any)}</b></div>
+        <ol>${legs}</ol><div class="wc-small">未計派彩同成本，命中唔代表有盈利。</div></article>`;
+    }
     const [title, subtitle] = labels[key];
     const method = pool.banker ? (ordered ? `${esc(pool.banker)} 號做頭膽` : `${esc(pool.banker)} 號做膽`) : '逐組列出';
     const rows = pool.rows.map(row => {
@@ -4800,7 +4844,13 @@ function renderTicketPreview(analysis, now = Date.now()) {
       return `<li><div class="wc-pair"><b>${wcNumbers(row.numbers,ordered)}</b><span>${wcChance(row.p)}</span></div>
         <div class="wc-small">打和價 ${Number.isFinite(row.fair) ? row.fair.toFixed(2) : '—'} · ${line}</div></li>`;
     }).join('');
-    return `<article><h4>${title}</h4><small>${subtitle}</small><div class="wc-method">${method} · ${pool.rows.length} 注</div><ol>${rows}</ol></article>`;
+    const p = pool.p_any;
+    const sums = pool.rows.reduce((a,r) => a + r.p,0);
+    const verified = pool.rows.length > 1 && Number.isFinite(p) && p > 0 && p <= 1 &&
+      pool.rows.every(r => Number.isFinite(r.p) && r.p > 0 && r.p <= p + 1e-8) &&
+      p <= sums + 1e-8 && (key === 'QP' || Math.abs(p - sums) <= 1e-8);
+    const anyHit = verified ? `<div class="wc-pair"><span>至少中一注</span><b>${wcChance(p)}</b></div>` : '';
+    return `<article><h4>${title}</h4><small>${subtitle}</small><div class="wc-method">${method} · ${pool.rows.length} 注</div>${anyHit}<ol>${rows}</ol></article>`;
   };
   const notice = ticket.notice === 'changed' ? '名單或開跑資料有變，已移除舊報價。'
     : ticket.notice === 'updated' ? '已用最新賽前評分重算組合。' : '';
@@ -4832,9 +4882,9 @@ function renderTicketPreview(analysis, now = Date.now()) {
     <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/115004800447-Bonus-Bet-Offer-Terms-Conditions" target="_blank" rel="noopener noreferrer">Sportsbet 條款</a> · <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/18424941397389-What-Markets-Can-I-Use-My-Bonus-Bets-On" target="_blank" rel="noopener noreferrer">合資格市場</a></details>` : '';
   return `<section class="wc-tickets" aria-label="模型組合">
     <div class="wc-head"><h3>模型組合</h3><span>${unknownTime ? '開跑時間未核實' : ended ? '已開跑 · 回看' : '紙上比較 · 未入分'}</span></div>
-    <p class="wc-small">${notice}各玩法按模型命中率排，唔用賠率揀馬。有共同馬匹先列膽，唔包晒所有排列。</p>
+    <p class="wc-small">${notice}${ticket.pools.Trifecta?.method === 'swap_two' && !ticket.fixed ? '連贏同位置 Q 按模型命中率排。三重彩由首兩匹互換頭二，第三名用排名第三至第五。' : '各玩法按模型命中率排，有共同馬匹先列膽。'}唔用賠率揀馬。</p>
     <div class="wc-pools">${Object.keys(labels).map(k => section(k,ticket.pools[k])).join('')}</div>
-    <div class="wc-small">百分比係每注命中率。報價旁正負數係按當時價格估算嘅現金回報率，唔代表實收。位置 Q 可以同時中幾注，命中率唔可以直接相加。${ticket.fixed ? '' : '馬會派彩以最終結果為準。'}</div>
+    <div class="wc-small">百分比係模型估計。「至少中一注」只計上面列出嘅組合，中咗都可能未回本。報價旁正負數係按當時價格估算嘅現金回報率，唔代表實收。位置 Q 可以同時中幾注，命中率唔可以直接相加。${ticket.fixed ? '' : '馬會派彩以最終結果為準。'}</div>
     ${bonus}</section>`;
 }
 
@@ -5215,11 +5265,19 @@ function wcDevelopmentResults() {
       <div><dt>澳馬 · 上仗段速幫唔幫到下一仗？</dt><dd>昆士蘭同場同程 82 對往績，用上仗頭段預測下仗頭段，相對速度嘅平均絕對誤差由 1.69 降至 1.46 個百分點。中、末段未見同樣改善。未驗證能否提高命中率。</dd></div>
       <div><dt>澳馬 · 加三段速度，估入前二、前三準唔準？</dt><dd>昆士蘭 14 日、152 場、614 個馬次，用前仗名次同完成時間做基準。加齊頭、中、末段，兩項預測都只得 2 日較準，整體誤差增加。逐段加入、合併頭段同中段一齊睇，暫時都未見穩定改善。仍要同現役模型比較。</dd></div>
     </dl></details>
-    <details class="wc-research-topic"><summary>港馬首選同組合成本<span>4 項</span></summary><dl>
+    <details class="wc-research-topic"><summary>港馬首選同組合成本<span>5 項</span></summary><dl>
       <div><dt>港馬 · 領先幾多先值得留意？</dt><dd>2,633 場有齊獨贏派彩，當中 1,959 場首選領先至少 3 分。每場等額試算，呢組獨贏回報率係 −15.31%。單靠分差揀精選未有根據。</dd></div>
       <div><dt>港馬 · 每日只揀分差最大嗰場？</dt><dd>352 個賽日中，36 日可以同全日逐場比較。分差最大嗰場首選贏咗 15 次，獨贏回報率 −11.53%，平均分配全日就係 −17.19%。擴闊到 187 日只睇最大分差嗰場，回報仍然係 −6.93%。</dd></div>
-      <div><dt>港馬 · 畫面上三組都買，過去有冇賺？</dt><dd>2021 至 2024 年三個馬季，每場本金平分三注。連贏同三重彩各核實 1,939 場，回報率分別係 −18.43% 同 −32.17%。位置 Q 核實 1,918 場，回報率 −17.41%。三季都蝕，同一膽四腳、首五全包嘅差距亦未夠穩定。每月只用之前嘅賽果校準，欠派彩嘅場次唔計。</dd></div>
+      <div><dt>港馬 · 點解位置 Q 唔可以直接加？</dt><dd>2021 至 2024 年試算 2,358 場，每場列三注。1,048 場中至少一注，當中 201 場同時中多注。合併機會只計每場一次，模型平均估 44.47%，實際 44.44%。有齊名次就計命中，計回報仲要有派彩。呢批係歷史測試。</dd></div>
+      <div><dt>港馬 · 按命中率買頭三組，過去有冇賺？</dt><dd>2021 至 2024 年三個馬季，每場本金平分三注。連贏同三重彩各核實 1,939 場，回報率分別係 −18.43% 同 −32.17%。位置 Q 核實 1,918 場，回報率 −17.41%。三季都蝕，同一膽四腳、首五全包嘅差距亦未夠穩定。每月只用之前嘅賽果校準，欠派彩嘅場次唔計。</dd></div>
       <div><dt>港馬 · 一膽四腳定首五全包？</dt><dd>兩邊每場用相同本金。連贏同位置 Q 用膽分別少蝕 0.80 同 2.50 個百分點。三重彩固定首選第一就少蝕 8.05 個百分點。三種玩法兩邊都蝕，差距亦可能只係賽日波動。</dd></div>
+    </dl></details>
+    <details class="wc-research-topic"><summary>港馬雙膽、過關同直路賽<span>5 項</span></summary><dl>
+      <div><dt>雙膽互換有冇著數？</dt><dd>首兩匹互換頭二，第三名拖三匹，共六注。2,358 場中咗 119 場，每場等額回報 −26.70%。暫時只供睇排列同機會。</dd></div>
+      <div><dt>每日三匹，分開買定過三關？</dt><dd>286 個賽日，揀分差最大三場嘅首選。同樣本金，獨贏分開 −12.1%，三關 −38.6%。位置分開 −10.6%，三關 −29.9%。四款混合過關亦蝕，暫時唔每日湊三關。</dd></div>
+      <div><dt>避開大熱門會唔會好啲？</dt><dd>要睇首關開跑前一刻已知嘅三場價格。舊資料只核到最後派彩同實際出賽馬，未能證明當時有咩價，暫時唔設最低賠率。</dd></div>
+      <div><dt>連續減分再落班，值得追？</dt><dd>1,154 匹中 83 匹勝出。獨贏等額回報 +21.6%，剔走兩次最大派彩就變 −2.2%，位置 −15.5%。只反映往績，唔代表馬房意圖。</dd></div>
+      <div><dt>沙田直路首選係咪太樂觀？</dt><dd>草地 1000 米預計勝率 29.3%，實際 25／111 場勝出（22.5%）。按過去賽日另計信心，首選預測接近咗，但全場準確度未有一致改善。以上係 2021 至 2024 年歷史重建，唔係即場紀錄。</dd></div>
     </dl></details>
     <details class="wc-research-topic"><summary>多寶彩池同獎金用法<span>4 項</span></summary><dl>
       <div><dt>港馬 · 三T 用膽定複式？</dt><dd>175 組三T，每組同樣 1,000 個組合。每關五匹複式全中 2 次，一膽五腳全中 0 次。每條 HK$2 已要 HK$2,000。只有兩日分出高低，歷史賽前多寶額未齊，唔用嚟估回報。</dd></div>

@@ -130,3 +130,31 @@ def test_shadow_branches_use_completed_frozen_inputs(tmp_path, monkeypatch, case
         assert record['result'] == expected and len(calls) == shadow_calls
     finally:
         schedule._PRERACE_STEPS.clear()
+
+
+@pytest.mark.parametrize('kind,expected', [('empty','unavailable'), ('missing','unavailable'), ('ok','complete')])
+def test_immutable_stats_copy_has_own_timing(tmp_path, monkeypatch, capsys, kind, expected):
+    scripts = Path(__file__).resolve().parents[2] / "hkjc_wong_choi" / "scripts"
+    monkeypatch.syspath_prepend(str(scripts))
+    import hkjc_orchestrator as pipeline
+
+    src, dst = tmp_path/'stats', tmp_path/'frozen'
+    if kind != 'missing':
+        src.mkdir()
+    if kind == 'ok':
+        (src/'one.csv').write_text('test')
+        (src/'Full').mkdir()
+        (src/'Full/two.csv').write_text('excluded')
+        pipeline._freeze_stats(src, dst)
+        assert (dst/'one.csv').read_text() == 'test'
+        assert (dst/'.complete').is_file() and not (dst/'Full').exists()
+    else:
+        with pytest.raises(RuntimeError):
+            pipeline._freeze_stats(src, dst)
+        assert not (dst/'.complete').exists()
+    monkeypatch.setattr(schedule, '_PRERACE_STEPS', [])
+    schedule.collect_pipeline_timings(capsys.readouterr().out)
+    record, = schedule._PRERACE_STEPS
+    assert record['name'] == 'freeze_stats'
+    assert record['result'] == expected and record['seconds'] >= 0
+    assert str(tmp_path) not in str(record)

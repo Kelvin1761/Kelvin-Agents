@@ -179,6 +179,13 @@ def _price_combinations(result, meeting, race_no, start, clock, reserve=None):
                 combo['ev_reason'] = 'price_unavailable'
 
 
+def _count_outcome(outcome, result):
+    if outcome is not None:
+        outcome['sealed'] += bool(result.get('sealed_at'))
+        outcome['failed'] |= (result.get('status') in {'error', 'unavailable'}
+                              and result.get('reason') not in {'already_sealed', 'after_jump'})
+
+
 def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=None):
     meeting = Path(meeting_dir)
     if now.tzinfo is None or now.utcoffset() is None:
@@ -213,10 +220,10 @@ def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=No
             for snap in evidence['document']['snapshots']:
                 race_numbers.update(int(n) for n in (snap.get('races') or {}) if str(n).isdigit())
         code_sha = hashlib.sha256(Path(exotic.__file__).read_bytes() + Path(__file__).read_bytes()).hexdigest()
-        for no in sorted(race_numbers):
+        pending = [n for n in sorted(race_numbers)
+                   if not doc['races'].get(str(n), {}).get('sealed_at')]
+        for no in pending:
             key = str(no)
-            if doc['races'].get(key, {}).get('sealed_at'):
-                continue
             try:
                 now = clock()
                 result = exotic.race_exotics(meeting, no, now)
@@ -247,6 +254,16 @@ def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=No
                 json.dumps(result, allow_nan=False)
             except Exception as exc:  # noqa: BLE001 - isolate each race
                 result = {'status': 'error', 'detail': f'{type(exc).__name__}: {exc}'}
+            # Retry every unsealed race, including newly opened markets. Avoid
+            # re-syncing identical waiting rows. Always commit the last attempt
+            # as a heartbeat and every change, seal or error immediately.
+            if (no != pending[-1] and not result.get('sealed_at')
+                    and result.get('status') in ('unavailable', 'incomplete_prices')
+                    and doc.get('code_sha256') == code_sha
+                    and json.dumps(doc['races'].get(key), sort_keys=True) ==
+                    json.dumps(result, sort_keys=True)):
+                _count_outcome(outcome, result)
+                continue
             doc['races'][key] = result
             doc['generated_at'] = now.isoformat()
             doc['code_sha256'] = code_sha
@@ -264,10 +281,7 @@ def run_for_meeting(meeting_dir, now, lock_timeout=30, *, clock=None, outcome=No
                         out.flush()
                         os.fsync(out.fileno())
                 os.replace(name, path)
-                if outcome is not None:
-                    outcome['sealed'] += bool(result.get('sealed_at'))
-                    outcome['failed'] |= (result.get('status') in {'error', 'unavailable'}
-                                          and result.get('reason') not in {'already_sealed', 'after_jump'})
+                _count_outcome(outcome, result)
             finally:
                 if os.path.exists(name):
                     os.unlink(name)

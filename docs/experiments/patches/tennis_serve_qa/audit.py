@@ -15,6 +15,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / '.agents/skills'), str(ROOT / 'tennis-wong-choi/src')]
+sys.path.insert(0, str(ROOT / 'docs/experiments/patches/tennis_retained_source'))
+from retained_source import raw_json
 from shared_wong_choi.learning_split import read_split
 from shared_wong_choi.research_tennis_source import _time
 from tennis_wc.sources.ingest_sackmann import _metrics
@@ -167,20 +169,24 @@ def audit(control=CONTROL, db=DB):
         calendar_counts, calendar_detail = defaultdict(Counter), defaultdict(Counter)
         for year in range(2020, 2027):
             raw = conn.execute("""SELECT id, fetched_at, created_at, status_code,
-                       length(CAST(response_json AS BLOB)) nbytes, json_valid(response_json) valid
+                       CASE WHEN length(CAST(response_json AS BLOB)) <= 4000000 THEN response_json ELSE NULL END body
                   FROM raw_api_responses WHERE provider_name=? AND entity_type=? AND entity_external_id=?
                   AND julianday(fetched_at)<julianday(?) AND julianday(created_at)<julianday(?)
                   ORDER BY fetched_at DESC,id DESC LIMIT 1""",
                   ('jeff_sackmann', 'match_history', f'WTA-{year}', CUTOFF, CUTOFF)).fetchone()
-            if (not raw or raw['status_code'] != 200 or not raw['valid'] or not 0 < raw['nbytes'] <= 4_000_000
+            if (not raw or raw['status_code'] != 200
                     or _time(raw['fetched_at']) >= _time(CUTOFF) or _time(raw['created_at']) >= _time(CUTOFF)):
                 reports[str(year)] = {'status': 'raw_missing_invalid_or_oversize'}
                 continue
-            total_bytes += raw['nbytes']
+            body, nbytes, valid = raw_json(conn, raw['id'], raw['body'], 4_000_000)
+            if not valid or not nbytes:
+                reports[str(year)] = {'status': 'raw_missing_invalid_or_oversize'}
+                continue
+            total_bytes += nbytes
             if total_bytes > 20_000_000:
                 raise ValueError('total byte limit')
-            excluded = conn.execute("SELECT COUNT(*) FROM raw_api_responses r,json_each(r.response_json) j WHERE r.id=? AND (json_extract(j.value,'$.tourney_date') IS NULL OR json_extract(j.value,'$.tourney_date') < ? OR json_extract(j.value,'$.tourney_date') >= ?)", (raw['id'], '20200101', '20261201')).fetchone()[0]
-            rows = conn.execute('SELECT ' + projection + " FROM raw_api_responses r,json_each(r.response_json) j WHERE r.id=? AND json_extract(j.value,'$.tourney_date') >= ? AND json_extract(j.value,'$.tourney_date') < ? LIMIT 10001", (raw['id'], '20200101', '20261201')).fetchall()
+            excluded = conn.execute("SELECT COUNT(*) FROM json_each(?) j WHERE (json_extract(j.value,'$.tourney_date') IS NULL OR json_extract(j.value,'$.tourney_date') < ? OR json_extract(j.value,'$.tourney_date') >= ?)", (body, '20200101', '20261201')).fetchone()[0]
+            rows = conn.execute('SELECT ' + projection + " FROM json_each(?) j WHERE json_extract(j.value,'$.tourney_date') >= ? AND json_extract(j.value,'$.tourney_date') < ? LIMIT 10001", (body, '20200101', '20261201')).fetchall()
             if len(rows) > 10000:
                 raise ValueError('row limit')
             records = [dict(row) for row in rows]
@@ -195,7 +201,7 @@ def audit(control=CONTROL, db=DB):
                     calendar_counts[str(calendar)].update(part['counts'])
                     calendar_detail[str(calendar)].update({k:v for k,v in part['conflict_detail'].items() if not k.startswith('duplicate_event_key')})
             reports[str(year)] = {'status': 'inspected', 'raw_fetched_at': raw['fetched_at'],
-                                  'raw_bytes': raw['nbytes'], 'rows': len(rows), 'excluded_date_key': excluded,
+                                  'raw_bytes': nbytes, 'rows': len(rows), 'excluded_date_key': excluded,
                                   **breakdown}
         return {'cutoff': CUTOFF, 'scope': 'latest pre-cutoff WTA 2020-2026 cached season responses; dev only',
                 'raw_bytes': total_bytes, 'years': reports, 'counts': dict(sorted(total_counts.items())),

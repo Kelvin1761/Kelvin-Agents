@@ -14,6 +14,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT / '.agents/skills'), str(ROOT / 'tennis-wong-choi/src')]
+sys.path.insert(0, str(ROOT / 'docs/experiments/patches/tennis_retained_source'))
+from retained_source import raw_json
 from shared_wong_choi.learning_split import read_split
 from shared_wong_choi.research_tennis_source import _time
 from tennis_wc.sources.ingest_sackmann import _metrics
@@ -72,22 +74,25 @@ def audit(control=CONTROL, db=DB):
               AND julianday(fetched_at) < julianday(?) AND julianday(created_at) < julianday(?)
             GROUP BY provider_name ORDER BY provider_name''', (CUTOFF, CUTOFF)).fetchall()
         raw = c.execute('''SELECT id, fetched_at, created_at, status_code,
-              length(CAST(response_json AS BLOB)) nbytes, json_valid(response_json) valid
+              CASE WHEN length(CAST(response_json AS BLOB)) <= 2000000 THEN response_json ELSE NULL END body
             FROM raw_api_responses WHERE provider_name=? AND entity_type=? AND entity_external_id=?
               AND julianday(fetched_at) < julianday(?) AND julianday(created_at) < julianday(?)
             ORDER BY fetched_at DESC,id DESC LIMIT 1''',
             ('jeff_sackmann', 'match_history', 'WTA-2026', CUTOFF, CUTOFF)).fetchone()
-        if raw is None or raw['status_code'] != 200 or not raw['valid'] or not 0 < raw['nbytes'] <= MAX_BYTES:
+        if raw is None or raw['status_code'] != 200:
             raise ValueError('raw response missing, invalid, or exceeds byte budget')
         if not (_time(raw['fetched_at']) < _time(CUTOFF) and _time(raw['created_at']) < _time(CUTOFF)):
             raise ValueError('unverifiable capture time')
+        body, nbytes, valid = raw_json(c, raw['id'], raw['body'], MAX_BYTES)
+        if not valid or not nbytes:
+            raise ValueError('raw response missing, invalid, or exceeds byte budget')
         # SQL returns only date and serve inputs, never raw JSON, identities or outcomes.
         fields = ('w_SvGms','w_bpSaved','w_bpFaced','l_SvGms','l_bpSaved','l_bpFaced')
         projection = ','.join("json_extract(j.value, '$." + field + "') AS " + field for field in fields)
         rows = c.execute("SELECT json_extract(j.value, '$.tourney_date') AS tourney_date," + projection +
-            " FROM raw_api_responses r,json_each(r.response_json) j WHERE r.id=? "
-            "AND json_extract(j.value, '$.tourney_date') < ? LIMIT ?",
-            (raw['id'], '20261201', MAX_ROWS + 1)).fetchall()
+            " FROM json_each(?) j WHERE "
+            "json_extract(j.value, '$.tourney_date') < ? LIMIT ?",
+            (body, '20261201', MAX_ROWS + 1)).fetchall()
         if len(rows) > MAX_ROWS:
             raise ValueError('raw row budget exceeded')
         parsed = serve_counts([dict(row) for row in rows])
@@ -113,7 +118,7 @@ def audit(control=CONTROL, db=DB):
               AND typeof(hold_rate) IN ('integer','real') AND hold_rate BETWEEN 0 AND 1''',
             ('2026-12-01', CUTOFF)).fetchone()[0]
         return {'cutoff': CUTOFF, 'raw_2026': {'fetched_at': raw['fetched_at'],
-                    'bytes': raw['nbytes'], **parsed},
+                    'bytes': nbytes, **parsed},
                 'source_fetches': [dict(x) for x in sources],
                 'wta_history_after_may18': [dict(x) for x in history],
                 'history_referencing_cached_response': [dict(x) for x in linked],

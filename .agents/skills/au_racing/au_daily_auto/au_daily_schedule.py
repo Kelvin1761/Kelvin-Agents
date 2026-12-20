@@ -3021,12 +3021,29 @@ def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed
     # it fired on every morning re-run, 10-20 false alarms a day).
     if (not result.get("filled") and not result.get("already_had")
             and result.get("no_official_rating")):
-        runlog.warn(f"{folder.name}: RA 配到場次但**一個讓磅分都補唔到**"
-                    f"（{result['no_official_rating']} 匹全部冇）—— 通常係查冊壞咗，"
-                    f"唔係全場真係未評分，請查 RA 州曆同馬名比對")
+        diagnostic = result.get('rating_diagnosis') or {}
+        blank = result['no_official_rating']
+        verified = (type(blank) is int and blank > 0 and isinstance(diagnostic, dict) and bool(diagnostic)
+                    and all(isinstance(v, dict)
+                            and v.get('status') == 'official_no_rating_observed'
+                            and v.get('source_blank_verified') is True
+                            and v.get('reason') in ('matched_maiden_set_weights', 'matched_maiden_handicap')
+                            and type(v.get('active')) is int and v['active'] > 0
+                            for v in diagnostic.values())
+                    and sum(v['active'] for v in diagnostic.values()) == blank)
+        if verified:
+            reasons = {v['reason'] for v in diagnostic.values()}
+            conditions = ({'matched_maiden_set_weights': '未勝馬定磅賽',
+                           'matched_maiden_handicap': '未勝馬讓磅賽'}[next(iter(reasons))]
+                          if len(reasons) == 1 else '未勝馬賽')
+            runlog.warn(f"{folder.name}: {conditions} {blank} 匹無官方讓磅分，"
+                        "已核對馬號、馬名及官方空白欄，沿用原有後備評分。")
+        else:
+            runlog.warn(f"{folder.name}: RA 配到場次但 {blank} 匹都無官方讓磅分，"
+                        "未能核實原因，請查 RA 賽事條件、欄位同馬名比對。")
         runlog.step("ra-ratings", "zero-filled", meeting=folder.name,
-                    no_official=result["no_official_rating"],
-                    ra_venue=result["ra_venue"])
+                    no_official=blank, ra_venue=result["ra_venue"],
+                    source_blank_verified=verified)
         return result
     runlog.step("ra-ratings", "ok", meeting=folder.name,
                 filled=result["filled"],
@@ -6299,6 +6316,42 @@ def step_exotic_settlement(runlog: RunLog, review_day: date) -> None:
         runlog.step("exotic-settlement", "failed", detail=f"{type(exc).__name__}: {exc}")
 
 
+def _can_share_refreshed_card(runlog, *, dashboard_ok, evidence_ok, skip_deploy) -> bool:
+    """Do not distribute unverified pre-race picks. Settlement is independent.
+
+    The generator uses Sydney wall time without an offset on this deployment.
+    A missing or ambiguous timestamp is insufficient for messaging even if
+    the deployment returned zero. Never consult research shadow records.
+    """
+    if (dashboard_ok is not True or evidence_ok is not True or skip_deploy
+            or runlog.data.get('publication_rejected')):
+        return False
+    deployment = runlog.data.get('cloudflare_deployment')
+    if not isinstance(deployment, dict) or deployment.get('ok') is not True or deployment.get('skipped'):
+        return False
+    verified = deployment.get('verified')
+    if (not isinstance(verified, dict) or verified.get('ok') is not True
+            or verified.get('missing') or verified.get('still_present') or verified.get('stale')):
+        return False
+    try:
+        started = datetime.fromisoformat(runlog.data['started_at'])
+        finished = datetime.fromisoformat(deployment['completed_at'])
+        timestamp = verified['generated_at']
+        if (started.utcoffset() is None or finished.utcoffset() is None
+                or not isinstance(timestamp, str)
+                or not re.fullmatch(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)?', timestamp)):
+            return False
+        seen = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+        if seen.utcoffset() is None:
+            local = seen.replace(tzinfo=ZoneInfo(TIMEZONE))
+            if local.utcoffset() != local.replace(fold=1).utcoffset():
+                return False
+            seen = local
+        return started.timestamp() <= seen.timestamp() <= finished.timestamp()
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        return False
+
+
 def run_evening(runlog: RunLog, args, review_day: date) -> int:
     archived: list[str] = []
     analysed: list[Path] = []
@@ -6381,11 +6434,13 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                                 isolate_failures=True)
         # A failed seal cannot leak through fallback messaging or a legacy mirror.
         verified_batch = (result.get("complete") if publisher is not None else evidence_ok)
-        publishable = verified_batch and not runlog.data.get("publication_rejected")
+        publishable = _can_share_refreshed_card(
+            runlog, dashboard_ok=ok, evidence_ok=verified_batch, skip_deploy=args.skip_deploy)
+        if analysed and not publishable:
+            runlog.step("card-content", "held", detail="no verified current publication")
         if publishable:
             step_mirror_reports(runlog, analysed)
-        push_run_summary(runlog, "evening")
-        if publishable:
+            push_run_summary(runlog, "evening")
             days = sorted({r["meeting"][:10] for r in runlog.data["races_added"]})
             for day in days:
                 push_betting(runlog, day, "list")
@@ -6491,10 +6546,13 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         skip_deploy=args.skip_deploy or not evidence_ok,
         isolate_failures=True,
     )
-    publishable = evidence_ok and not runlog.data.get("publication_rejected")
+    publishable = _can_share_refreshed_card(
+        runlog, dashboard_ok=ok, evidence_ok=evidence_ok, skip_deploy=args.skip_deploy)
+    if updated and not publishable:
+        runlog.step("card-content", "held", detail="no verified current publication")
     if publishable:
         step_mirror_reports(runlog, updated)
-    push_run_summary(runlog, "morning")
+        push_run_summary(runlog, "morning")
     if updated and publishable:
         push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update")
     return finish_run(runlog, ok, temporary)
