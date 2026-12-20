@@ -147,3 +147,137 @@ def test_queued_candidate_rejects_changed_baseline_and_missing_start(tmp_path, m
     with pytest.raises(ValueError, match='missing or inconsistent'):
         idx.publish('meeting', 1, 'v2', expected_id='v0', start_at=base + timedelta(hours=1))
     assert idx.get_published('meeting', 1)['prediction_id'] == 'v0'
+
+
+def _sealed_projection_fixture(tmp_path):
+    from au_research_evidence import PROJECTION_NAME
+    meeting = tmp_path / '2026-12-08 Test Venue Race 1-2'
+    meeting.mkdir()
+    captured = datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+    start_ts = int(start.timestamp())
+    snap = meeting / '_prediction_snapshots' / 'v1'
+    snap.mkdir(parents=True)
+
+    logic = {'horses': {'1': {'horse_name': 'Alpha Runner', 'python_auto': {'rank': 1, 'ability_score': 82.34}}}}
+    csv_text = 'race_number,horse_number,horse_name,rank,grade\n1,1,Alpha Runner,1,A\n'
+    md_text = '# Analysis\n'
+    logic_bytes = json.dumps(logic).encode('utf-8')
+    csv_bytes = csv_text.encode('utf-8')
+    md_bytes = md_text.encode('utf-8')
+    times_bytes = json.dumps({'decision_at': captured.isoformat(), 'missing': [],
+                              'races': {'1': start.isoformat()}}).encode('utf-8')
+    source_bytes = b'source'
+    source_name = '2026-12-08 Test Venue Race 1 Racecard.md'
+    proj_bytes = json.dumps({
+        'logic_files': [{
+            'name': 'Race_1_Logic.json',
+            'sha256': hashlib.sha256(logic_bytes).hexdigest(),
+            'horses': {'1': {'form_score': {'derivation': 'auto', 'sources': [
+                {'artifact': source_name, 'sha256': hashlib.sha256(source_bytes).hexdigest()}]}}},
+        }],
+        'market': {'status': 'missing_history', 'artifact': None, 'sha256': None, 'earliest_analysis': {}},
+    }).encode('utf-8')
+
+    artifacts = {
+        'Race_1_Logic.json': logic_bytes,
+        'Race_1_Auto_Scoring.csv': csv_bytes,
+        'Race_1_Auto_Analysis.md': md_bytes,
+        'Race_Start_Times.sealed.json': times_bytes,
+        source_name: source_bytes,
+        PROJECTION_NAME: proj_bytes,
+    }
+    for name, data in artifacts.items():
+        (snap / name).write_bytes(data)
+    for name in ('Race_1_Logic.json', 'Race_1_Auto_Scoring.csv', 'Race_1_Auto_Analysis.md'):
+        (meeting / name).write_bytes(artifacts[name])
+    (meeting / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': start_ts}}), encoding='utf-8')
+
+    recs = [{'race': '1', 'rank': 1, 'selection_id': '1', 'selection': 'Alpha Runner',
+             'grade': 'A', 'source': 'Race_1_Auto_Scoring.csv'}]
+    manifest = {
+        'domain': 'au',
+        'event_id': meeting.name,
+        'append_only': True,
+        'created_at': captured.isoformat(),
+        'files': [{'name': name, 'sha256': hashlib.sha256(data).hexdigest()}
+                  for name, data in artifacts.items()],
+        'recommendations': recs,
+    }
+    manifest_bytes = json.dumps(manifest).encode('utf-8')
+    (snap / 'manifest.json').write_bytes(manifest_bytes)
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+
+    entry = {
+        'meeting': {'region': 'au', 'venue': 'Test Venue', 'date': '2026-12-08', 'analysts': ['auto']},
+        'races_by_analyst': {'auto': [{
+            'race_number': 1,
+            'start_time': start_ts,
+            'horses_count': 1,
+            'horses': [{'horse_number': 1, 'horse_name': 'Alpha Runner', 'rank': 1, 'ability_score': 82.3}],
+        }]},
+    }
+    return meeting, captured, start, manifest_sha, entry
+
+
+def test_get_candidate_and_projection_checks(tmp_path, monkeypatch):
+    import au_race_versions as mod
+    meeting, captured, start, manifest_sha, entry = _sealed_projection_fixture(tmp_path)
+    idx = RaceVersions(tmp_path / 'index.sqlite')
+    assert idx.get_candidate(meeting.name, 1, 'v1') is None
+    idx.write_candidate(meeting, 1, 'v1', 'v1', manifest_sha, captured, start_at=start)
+    row = idx.get_candidate(meeting.name, 1, 'v1')
+    assert row['manifest_sha'] == manifest_sha
+    assert idx.get_candidate(meeting.name, 1, 'missing') is None
+
+    item = {'race': 1, 'prediction_id': 'v1', 'manifest_sha256': manifest_sha, 'start_at': start.isoformat()}
+    mod.check_candidate_race(idx, meeting, item, entry)
+
+    bad_item = {**item, 'manifest_sha256': '0' * 64}
+    with pytest.raises(ValueError, match='candidate receipt mismatch'):
+        mod.check_candidate_race(idx, meeting, bad_item, entry)
+
+    bad_start = {**item, 'start_at': (start + timedelta(minutes=5)).isoformat()}
+    with pytest.raises(ValueError, match='candidate receipt start changed'):
+        mod.check_candidate_race(idx, meeting, bad_start, entry)
+
+    monkeypatch.setattr(mod, '_now_utc', lambda: captured)
+    idx.publish(meeting.name, 1, 'v1', expected_id=None, start_at=start)
+    mod.check_carried_race(idx, meeting, 1, entry)
+
+    bad_entry = json.loads(json.dumps(entry))
+    bad_entry['races_by_analyst']['auto'][0]['horses'][0]['ability_score'] = 90.0
+    with pytest.raises(ValueError, match='ranking changed'):
+        mod.check_carried_race(idx, meeting, 1, bad_entry)
+
+    with pytest.raises(ValueError, match='prior published race missing'):
+        mod.check_carried_race(idx, meeting, 2, entry)
+
+
+def test_separate_evidence_and_publication_dirs(tmp_path, monkeypatch):
+    import au_race_versions as mod
+    meeting, captured, start, manifest_sha, entry = _sealed_projection_fixture(tmp_path)
+    frozen = tmp_path / 'spool' / 'inputs' / '0001' / meeting.name
+    frozen.mkdir(parents=True)
+    for name in ('Race_1_Logic.json', 'Race_1_Auto_Scoring.csv',
+                 'Race_1_Auto_Analysis.md', 'Race_Start_Times.json'):
+        (frozen / name).write_bytes((meeting / name).read_bytes())
+    assert not (frozen / '_prediction_snapshots').exists()
+
+    idx = RaceVersions(tmp_path / 'index.sqlite')
+    idx.write_candidate(meeting, 1, 'v1', 'v1', manifest_sha, captured, start_at=start)
+    item = {'race': 1, 'prediction_id': 'v1', 'manifest_sha256': manifest_sha, 'start_at': start.isoformat()}
+
+    with pytest.raises(FileNotFoundError):
+        mod.check_candidate_race(idx, frozen, item, entry)
+    mod.check_candidate_race(idx, frozen, item, entry, evidence_dir=meeting)
+
+    other = tmp_path / '2026-12-08 Other Venue Race 1-2'
+    with pytest.raises(ValueError, match='evidence meeting mismatch'):
+        mod.check_candidate_race(idx, frozen, item, entry, evidence_dir=other)
+
+    monkeypatch.setattr(mod, '_now_utc', lambda: captured)
+    idx.publish(meeting.name, 1, 'v1', expected_id=None, start_at=start)
+    with pytest.raises(FileNotFoundError):
+        mod.check_carried_race(idx, frozen, 1, entry)
+    mod.check_carried_race(idx, frozen, 1, entry, evidence_dir=meeting)

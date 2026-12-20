@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -42,6 +43,110 @@ def resolve_snapshot(meeting_dir: Path, snapshot_name: str, manifest_sha: str) -
     if actual != manifest_sha:
         raise ValueError("manifest SHA mismatch")
     return snapshot
+
+
+def check_carried_race(index, folder, race, entry, *, evidence_dir=None):
+    """Reconcile an unchanged race against its prior published pointer, read only.
+
+    No fallback to candidate/latest snapshots, no resealing and no publish calls.
+    The caller has already checked the digest of the uploaded dashboard.
+    """
+    folder = Path(folder)
+    current = index.get_published(folder.name, race)
+    _check_projection(current, folder, race, entry, evidence_dir=evidence_dir)
+    if index.get_published(folder.name, race) != current:
+        raise ValueError('published pointer changed during comparison')
+
+
+def check_candidate_race(index, folder, item, entry, *, evidence_dir=None):
+    """Bind the pending pointer to the deployed row, not just local file names."""
+    folder = Path(folder)
+    race = item['race']
+    current = index.get_candidate(folder.name, race, item['prediction_id'])
+    if (not current or current['manifest_sha'] != item['manifest_sha256']
+            or current['prediction_id'] != item['prediction_id']):
+        raise ValueError('candidate receipt mismatch')
+    start = _check_projection(current, folder, race, entry, evidence_dir=evidence_dir)
+    if _utc(datetime.fromisoformat(item['start_at'])) != start:
+        raise ValueError('candidate receipt start changed')
+
+
+def _check_projection(current, folder, race, entry, *, evidence_dir=None):
+    from au_daily_schedule import archive_dashboard_key
+    from au_board_coverage import _number, _one_per, _runner_name
+    from au_research_evidence import validate_snapshot_projection
+    from shared_wong_choi.learning_racing_time import sealed_race_times
+
+    meta = entry['meeting']
+    if (meta.get('region') != 'au' or not isinstance(meta.get('venue'), str)
+            or not isinstance(meta.get('date'), str)
+            or archive_dashboard_key(folder.name) != meta['date'] + '|' + meta['venue']):
+        raise ValueError('incorrect dashboard meeting')
+    if (type(race) is not int or race < 1 or not current or type(current.get('race')) is not int
+            or current.get('meeting') != folder.name or current.get('race') != race
+            or not current.get('prediction_id') or current['snapshot_name'] in ('.', '..')):
+        raise ValueError('prior published race missing')
+    evidence = Path(evidence_dir) if evidence_dir is not None else folder
+    if evidence.name != folder.name:
+        raise ValueError('evidence meeting mismatch')
+    snapshot = resolve_snapshot(evidence, current['snapshot_name'], current['manifest_sha'])
+    path = snapshot / 'manifest.json'
+    if snapshot.is_symlink() or path.is_symlink():
+        raise ValueError('unexpected snapshot link')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != current['manifest_sha']:
+        raise ValueError('published manifest changed')
+    doc = json.loads(raw)
+    captured = _utc(datetime.fromisoformat(doc['created_at']))
+    if (doc.get('append_only') is not True or doc.get('event_id') != folder.name or doc.get('domain') != 'au'
+            or captured != _utc(datetime.fromisoformat(current['captured_at']))):
+        raise ValueError('prior race identity changed')
+    files = {}
+    for item in doc['files']:
+        name = item['name']
+        if (name in files or Path(name).name != name or name in ('', '.', '..')
+                or (snapshot / name).is_symlink() or not (snapshot / name).is_file()):
+            raise ValueError('invalid published manifest entry')
+        files[name] = item['sha256']
+    if validate_snapshot_projection(snapshot, doc['recommendations']).count(race) != 1:
+        raise ValueError('missing published race')
+    for suffix in ('Logic.json', 'Auto_Analysis.md', 'Auto_Scoring.csv'):
+        name = f'Race_{race}_{suffix}'
+        if (folder / name).is_symlink() or hashlib.sha256((folder / name).read_bytes()).hexdigest() != files[name]:
+            raise ValueError('current race differs from prior published snapshot')
+    times = 'Race_Start_Times.sealed.json'
+    clock = (snapshot / times).read_bytes()
+    pair = sealed_race_times(clock, captured, race)
+    if hashlib.sha256(clock).hexdigest() != files[times] or not pair or captured >= pair[0]:
+        raise ValueError('invalid published cutoff')
+    local = json.loads((folder / 'Race_Start_Times.json').read_bytes())['races'][str(race)]
+    logic_name = f'Race_{race}_Logic.json'
+    logic = (snapshot / logic_name).read_bytes()
+    if hashlib.sha256(logic).hexdigest() != files[logic_name] or _number(local) != pair[0].timestamp():
+        raise ValueError('changed local start or logic')
+    roster = json.loads(logic)['horses']
+    analysts = entry['races_by_analyst']
+    if (not roster or len(analysts) != 1 or next(iter(analysts)) not in ('auto', 'Kelvin')
+            or meta.get('analysts') != list(analysts)):
+        raise ValueError('ambiguous published entry')
+    row = _one_per(next(iter(analysts.values())), 'race_number')[race]
+    shown = _one_per(row['horses'], 'horse_number')
+    if (_number(row['start_time']) != local or set(map(str, shown)) != set(roster)
+            or _number(row['horses_count']) != len(shown)):
+        raise ValueError('published start or runners changed')
+    for number, runner in shown.items():
+        horse = roster[str(number)]
+        auto = horse['python_auto']
+        score = auto['ability_score']
+        if (_runner_name(horse['horse_name']) != _runner_name(runner['horse_name'])
+                or _number(auto['rank']) != _number(runner['rank'])
+                or type(score) not in (float, int) or not math.isfinite(score)
+                or type(runner['ability_score']) not in (float, int)
+                or round(score, 1) != runner['ability_score']):
+            raise ValueError('prior published ranking changed')
+    if path.read_bytes() != raw:
+        raise ValueError('snapshot changed during comparison')
+    return pair[0]
 
 
 class RaceVersions:
@@ -98,6 +203,12 @@ class RaceVersions:
                 if existing[0] != start:
                     raise ValueError("prediction ID already identifies different start time")
         return dict(row)
+
+    def get_candidate(self, meeting: str, race: int, prediction_id: str):
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM candidates WHERE meeting=? AND race=? AND prediction_id=?",
+                             (meeting, race, prediction_id)).fetchone()
+            return dict(row) if row else None
 
     def get_published(self, meeting: str, race: int):
         with self._connect() as db:

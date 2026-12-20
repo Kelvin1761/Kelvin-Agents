@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import re
 import os
 import sys
 import time
@@ -118,8 +119,19 @@ def send_message(
     audience: str = "primary",
     dry_run: bool = False,
     timeout: float = 10.0,
+    study_digest: str | None = None,
 ) -> dict:
     parts = _chunks(message)
+    markup = None
+    if study_digest is not None:
+        # No content channels, arbitrary button links or unbound actions.
+        if (audience != "primary" or len(parts) != 1 or not isinstance(study_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", study_digest)):
+            raise ValueError("invalid study notification")
+        markup = {"inline_keyboard": [[
+            {"text": text, "callback_data": f"study:{action}:{study_digest[:40]}"}
+            for text, action in (("接受研究", "yes"), ("拒絕", "no"))
+        ]]}
     if not parts:
         return {"ok": False, "status": "empty_message", "sent_parts": 0}
     if dry_run:
@@ -139,7 +151,10 @@ def send_message(
     for chat_id in targets:
         target_ok = True
         for part in parts:
-            payload = json.dumps({"chat_id": chat_id, "text": part}, ensure_ascii=False).encode("utf-8")
+            fields = {"chat_id": chat_id, "text": part}
+            if markup is not None:
+                fields["reply_markup"] = markup
+            payload = json.dumps(fields, ensure_ascii=False).encode("utf-8")
             request = urllib.request.Request(
                 url,
                 data=payload,

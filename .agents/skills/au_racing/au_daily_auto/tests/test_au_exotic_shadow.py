@@ -432,3 +432,49 @@ def test_every_durable_reservation_respects_quote_cap(monkeypatch, used):
     assert reserved == posts == list(range(used + 1, 4))
     assert race['quote_attempts'] == 3
     assert [q.get('last_quote_failure') for q in race['Q']] == ['http_503'] * (3 - used) + [None] * (2 + used)
+
+
+def test_scheduler_failure_attaches_coverage_estimate_and_isolates_errors(monkeypatch, tmp_path):
+    import au_daily_schedule as schedule
+    scripts = str(schedule.PROJECT_ROOT / '.agents' / 'scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import fixed_quote_health
+    from datetime import date
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 19, 10, 31, tzinfo=tz)
+
+    class RunLog:
+        def __init__(self):
+            self.steps = []
+        def step(self, *args, **kwargs):
+            self.steps.append((args, kwargs))
+
+    (tmp_path / '2026-12-19 Venue Race 1-2').mkdir()
+    monkeypatch.setattr(schedule, 'datetime', Clock)
+    monkeypatch.setattr(schedule, 'AU_RACING', tmp_path)
+    messages = []
+    monkeypatch.setattr(schedule, 'log', messages.append)
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *args, **kwargs: (124, 'TIMEOUT after 120s'))
+
+    estimate = {'expected': 2, 'unconfirmed': 1, 'no_quote_ahead': 1,
+                'no_quote_in_window': 0, 'missing_after_start': 0, 'unknown_time': 0}
+    monkeypatch.setattr(fixed_quote_health, 'failure_context', lambda meetings, *, day, now: estimate)
+    log = RunLog()
+    schedule.step_exotic_shadow(log, date(2026, 12, 19))
+    assert log.steps[0][0] == ('exotic-shadow', 'failed')
+    assert log.steps[0][1]['coverage_estimate'] == estimate
+    assert '2 場中 1 場未確認封存' in messages[-1]
+
+    def boom(*args, **kwargs):
+        raise RuntimeError('unreadable timetable')
+
+    monkeypatch.setattr(fixed_quote_health, 'failure_context', boom)
+    log2 = RunLog()
+    schedule.step_exotic_shadow(log2, date(2026, 12, 19))
+    assert log2.steps[0][0] == ('exotic-shadow', 'failed')
+    assert log2.steps[0][1]['coverage_estimate'] is None
+    assert '未能核對各場收價時段' in messages[-1]

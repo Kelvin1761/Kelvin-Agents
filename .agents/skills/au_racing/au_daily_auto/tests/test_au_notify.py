@@ -341,3 +341,89 @@ def test_disabled_bot_still_polls_and_handles_commands(monkeypatch, tmp_path):
     monkeypatch.setattr(bot.urllib.request, 'urlopen', open_request)
     assert bot.main() == 0
     assert called == [True] and bot.load_offset() == 11
+
+
+def test_study_command_and_callback_record_only(monkeypatch, tmp_path):
+    import au_telegram_bot as bot
+    repo_root = Path(__file__).resolve().parents[5]
+    skills = str(repo_root / '.agents' / 'skills')
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+    from shared_wong_choi import learning_decisions
+
+    monkeypatch.setattr(bot, '_central_repo_root', lambda: repo_root)
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_TOKEN', 'fake')
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_CHAT', '123')
+    monkeypatch.setenv('WC_TELEGRAM_OFFSET_FILE', str(tmp_path / 'offset.json'))
+
+    calls = []
+    monkeypatch.setattr(learning_decisions, 'decide',
+                        lambda root, sel, act, *, actor: calls.append(('decide', sel, act, actor)) or {'action': act, 'title': 'Test H1'})
+    monkeypatch.setattr(learning_decisions, 'decide_button',
+                        lambda root, cb, *, actor: calls.append(('button', cb, actor)) or {'action': 'yes', 'title': 'Test H2'})
+    api_calls = []
+    monkeypatch.setattr(bot, 'api', lambda method, **kw: api_calls.append((method, kw)) or {'ok': True})
+
+    digest = 'a' * 40
+    private_chat = {'id': 123, 'type': 'private'}
+    owner = {'id': 123, 'is_bot': False}
+    reply = bot._study(private_chat, owner, '123', selector='H1-' + 'b' * 16, action='no')
+    assert '已拒絕研究' in reply and '冇改模型' in reply
+    assert calls[-1] == ('decide', 'H1-' + 'b' * 16, 'no', bot.AUTHORISED_TELEGRAM_ACTOR)
+
+    assert bot._study({'id': 123, 'type': 'group'}, owner, '123', selector='x', action='yes') is None
+    assert bot._study(private_chat, {'id': 999, 'is_bot': False}, '123', selector='x', action='yes') is None
+    assert bot._study(private_chat, {'id': 123, 'is_bot': True}, '123', selector='x', action='yes') is None
+
+    valid_query = {'id': 'cb1', 'data': f'study:yes:{digest}', 'from': owner,
+                   'message': {'chat': private_chat, 'from': {'is_bot': True}}}
+    assert bot._study_callback(valid_query, '123') is True
+    assert calls[-1] == ('button', f'study:yes:{digest}', bot.AUTHORISED_TELEGRAM_ACTOR)
+    assert [m for m, _ in api_calls] == ['answerCallbackQuery', 'sendMessage']
+    assert '已接受研究' in api_calls[-1][1]['text']
+
+    assert bot._study_callback({**valid_query, 'data': 'study:yes:short'}, '123') is False
+    assert bot._study_callback({**valid_query, 'message': {'chat': private_chat, 'from': {'is_bot': False}}}, '123') is False
+    assert bot._study_callback({**valid_query, 'from': {'id': 999, 'is_bot': False}}, '123') is False
+
+
+def test_study_main_dispatch_and_usage(monkeypatch, tmp_path):
+    import au_telegram_bot as bot
+    repo_root = Path(__file__).resolve().parents[5]
+    skills = str(repo_root / '.agents' / 'skills')
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+    from shared_wong_choi import learning_decisions
+
+    monkeypatch.setattr(bot, '_central_repo_root', lambda: repo_root)
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_TOKEN', 'fake')
+    monkeypatch.setenv('WC_NOTIFY_TELEGRAM_CHAT', '123')
+    monkeypatch.setenv('WC_TELEGRAM_OFFSET_FILE', str(tmp_path / 'offset.json'))
+
+    digest = 'c' * 40
+    sent = []
+    monkeypatch.setattr(learning_decisions, 'decide_button',
+                        lambda root, cb, *, actor: {'action': 'no', 'title': 'Btn'})
+    monkeypatch.setattr(learning_decisions, 'decide',
+                        lambda root, sel, act, *, actor: {'action': act, 'title': 'Cmd'})
+
+    def fake_api(method, **kw):
+        if method == 'getUpdates':
+            return {'ok': True, 'result': [
+                {'update_id': 1, 'message': {'chat': {'id': 123, 'type': 'private'}, 'from': {'id': 123, 'is_bot': False}, 'text': '/study yes'}},
+                {'update_id': 2, 'message': {'chat': {'id': 123, 'type': 'private'}, 'from': {'id': 123, 'is_bot': False}, 'text': '/study yes H1-' + 'd' * 16}},
+                {'update_id': 3, 'callback_query': {'id': 'q3', 'data': f'study:no:{digest}', 'from': {'id': 123, 'is_bot': False},
+                                                     'message': {'chat': {'id': 123, 'type': 'private'}, 'from': {'is_bot': True}}}},
+            ]}
+        sent.append((method, kw))
+        return {'ok': True}
+
+    monkeypatch.setattr(bot, 'api', fake_api)
+    assert bot.main() == 0
+    assert bot.load_offset() == 4
+    texts = [kw['text'] for method, kw in sent if method == 'sendMessage']
+    assert any('用法：/study yes|no ID' in t for t in texts)
+    assert any('已接受研究｜Cmd' in t for t in texts)
+    assert any('已拒絕研究｜Btn' in t for t in texts)
