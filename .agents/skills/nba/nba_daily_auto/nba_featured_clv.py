@@ -104,14 +104,45 @@ def clv_for(pick, day_q, now_utc):
     return {'status': 'unavailable'}
 
 
+def _day_index(day_q):
+    """Index only canonical JSON keys; otherwise preserve the original full scan."""
+    if type(day_q) is not dict:
+        return None
+    index = {}
+    try:
+        for key, value in day_q.items():
+            if type(key) is not str:
+                return None
+            decoded = json.loads(key)
+            if (type(decoded) is not list or len(decoded) != 4
+                    or any(type(part) is not str for part in decoded[:3])):
+                return None
+            index.setdefault(tuple(decoded[:3]), {})[key] = value
+    except Exception:
+        # A malformed key must still fail in clv_for at its original position.
+        return None
+    return index
+
+
 def annotate(records, ledger_root, cache_dir, now_utc=None):
     try:
         by_day = quotes(ledger_root, [r['day'] for r in records if r.get('day')], cache_dir)
         now = now_utc or datetime.now(timezone.utc)
+        indexes = {}  # Only this invocation's already-read quotes; never across exports.
         for record in records:
             try:
                 pick = {**record, **record['legs'][0]}
-                record['clv'] = clv_for(pick, by_day.get(record['day'], {}), now)
+                day = record['day']
+                day_q = by_day.get(day, {})
+                group = tuple(pick.get(k) for k in ('game_tag', 'player', 'market'))
+                if all(type(part) is str for part in group):
+                    cached = indexes.get(day)
+                    if cached is None or cached[0] is not day_q:
+                        cached = (day_q, _day_index(day_q))
+                        indexes[day] = cached
+                    if cached[1] is not None:
+                        day_q = cached[1].get(group, {})
+                record['clv'] = clv_for(pick, day_q, now)
             except Exception:
                 continue
     except Exception:
