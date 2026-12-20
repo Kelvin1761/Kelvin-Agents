@@ -252,3 +252,28 @@ def test_au_offline_collection_leaves_judgment_unlocked(tmp_path, monkeypatch):
     row = json.loads(ledger.read_text())
     assert not result['judged'] and row['state'] == 'watching'
     assert 'offline' in row['last_error'].lower() and 'judged_at' not in row
+
+
+def test_supported_judgment_seals_snapshot_and_writes_draft_not_telegram(tmp_path, monkeypatch):
+    import hashlib
+    import learning_decisions
+    import racing_telegram as T
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    led = tmp_path / "learning" / "hypotheses.jsonl"
+    led.parent.mkdir(parents=True)
+    hyp = dict(H, id="H-snap-1", title="測試封印快照", born="2026-09-30")
+    led.write_text(json.dumps(hyp, ensure_ascii=False) + "\n", encoding="utf-8")
+    sent_calls = []
+    monkeypatch.setattr(T, "send_message", lambda msg, **kw: sent_calls.append((msg, kw)) or {"ok": True})
+    rows = [r for r in _rows(40, 70, 0.45, start="2026-10-01") if "2026-09-30" < r["date"] <= "2026-11-15"]
+    out = J.run("2026-11-15", telegram=True, rows_fn=lambda *a: rows)
+    assert [h["id"] for h in out["judged"]] == ["H-snap-1"]
+    saved = json.loads(led.read_text(encoding="utf-8"))
+    snap = saved["evidence_snapshot"]
+    snap_raw = (tmp_path / snap["path"]).read_bytes()
+    assert hashlib.sha256(snap_raw).hexdigest() == snap["sha256"]
+    pending = learning_decisions.dashboard_summary(tmp_path)["pending"]
+    assert [c["id"] for c in pending] == ["H-snap-1"]
+    assert len(sent_calls) == 1 and "study_digest" not in sent_calls[0][1]
+    drafts = [json.loads(line) for line in (tmp_path / "learning" / "study_notification_drafts.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(drafts) == 1 and drafts[0]["id"] == "H-snap-1" and drafts[0]["status"] == "draft_not_sent"

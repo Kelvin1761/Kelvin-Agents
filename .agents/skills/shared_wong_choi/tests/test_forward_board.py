@@ -122,5 +122,69 @@ class StopAndPerfTests(unittest.TestCase):
         self.assertIsNone(t._board_verdict(None))
 
 
+class ForwardBoardHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _publish_all(self, now=None):
+        for domain in fb.DOMAINS:
+            fb.publish(domain, [fb.row('fixture', 'Fixture', 'EXP-FIXTURE')], root=self.root,
+                       now=now or datetime.now(timezone.utc))
+
+    def test_review_stage_validation(self):
+        r = fb.row('a', 'A', 'EXP-A', status='ready', review_stage='verification')
+        self.assertEqual(r['review_stage'], 'verification')
+        with self.assertRaises(ValueError):
+            fb.row('a', 'A', 'EXP-A', status='ready', review_stage='unknown')
+
+    def test_malformed_shape_time_and_rows_are_isolated(self):
+        self._publish_all(now=NOW)
+        broken = [[], {'domain': 'au', 'updated_at': 'invalid', 'tests': []},
+                  {'domain': 'au', 'updated_at': NOW.isoformat(), 'tests': [{'status': 'collecting'}]},
+                  {'domain': 'wrong', 'updated_at': NOW.isoformat(), 'tests': []}]
+        for payload in broken:
+            (self.root / 'au.json').write_text(json.dumps(payload), encoding='utf-8')
+            board = fb.board(root=self.root, now=NOW)
+            self.assertTrue(board['au']['missing'])
+            self.assertEqual(board['au']['issue'], 'invalid')
+            self.assertFalse(board['nba']['missing'])
+            self.assertTrue(any('AU：總板快照格式錯誤' in line for line in fb.render(board)))
+
+    def test_unreadable_is_distinct_and_does_not_mask_good_domains(self):
+        from unittest.mock import patch
+        self._publish_all(now=NOW)
+        original = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path.name == 'hkjc.json':
+                raise PermissionError('fixture')
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, 'read_text', read):
+            board = fb.board(root=self.root, now=NOW)
+        self.assertEqual(board['hkjc']['issue'], 'unreadable')
+        self.assertTrue(board['hkjc']['stale'])
+        self.assertFalse(board['au']['missing'])
+        self.assertTrue(any('HKJC：總板快照讀唔到' in line for line in fb.render(board)))
+
+    def test_empty_board_is_not_confused_with_healthy(self):
+        for domain in fb.DOMAINS:
+            fb.publish(domain, [], root=self.root, now=NOW)
+        board = fb.board(root=self.root, now=NOW)
+        self.assertEqual(sum(board[d].get('issue') == 'empty' for d in fb.DOMAINS), 4)
+        self.assertEqual(sum('總板沒有測試列' in line for line in fb.render(board)), 4)
+
+    def test_duplicate_json_fields_are_invalid(self):
+        self._publish_all(now=NOW)
+        (self.root / 'au.json').write_text('{"domain":"au","domain":"nba","tests":[]}', encoding='utf-8')
+        b = fb.board(root=self.root, now=NOW)
+        self.assertEqual(b['au']['issue'], 'invalid')
+        self.assertFalse(b['nba']['missing'])
+
+
 if __name__ == "__main__":
     unittest.main()

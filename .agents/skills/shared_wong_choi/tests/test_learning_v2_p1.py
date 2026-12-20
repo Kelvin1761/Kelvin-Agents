@@ -292,3 +292,30 @@ def test_preregistration_freezes_rule_and_creates_distinct_hypothesis(tmp_path):
     assert new['frozen_rule'] == 'racing_dev_score_v1'
     assert old['frozen_fingerprint'] != new['frozen_fingerprint']
     assert lord.fingerprint(new['frozen_proposal']) == new['frozen_fingerprint']
+
+
+def test_racing_distance_sanitised_and_literature_catalogue():
+    raw = {'hypothesis': 'test', 'domain': 'au', 'field': 'timing_same_dist_600m_speed',
+           'condition': {'distance': '1200'}, 'direction': 'model_under', 'mechanism': 'test'}
+    assert factory.writer_proposal(raw, 'au')['condition']['distance'] == 1200
+    with pytest.raises(ValueError, match='distance'):
+        factory.writer_proposal(dict(raw, condition={'distance': '12'}), 'au')
+    counts = {d: len(factory.literature_catalogue(d)) for d in factory.DOMAINS}
+    assert counts == {'au': 1, 'hkjc': 1, 'nba': 1, 'tennis': 2}
+
+
+def test_knowledge_timestamp_and_verified_content(tmp_path):
+    raw = b'<item><title>Study</title><description>Abstract text.</description></item>'
+    with pytest.raises(ValueError):
+        knowledge.save_item(tmp_path, 'nba', 'https://example.org/s', '', 'CC BY', raw)
+    now = datetime.now(timezone.utc)
+    item = knowledge.save_item(tmp_path, 'nba', 'https://example.org/s', None, 'CC BY', raw, observed_at=now)
+    assert knowledge.verified_content(tmp_path, 'nba', item, as_of=now) == raw
+    (tmp_path / 'content' / item['content_sha256']).write_bytes(b'tampered')
+    with pytest.raises(ValueError, match='hash'):
+        knowledge.verified_content(tmp_path, 'nba', item, as_of=now)
+
+
+def test_build_queue_rejects_unbounded_with_fitted(tmp_path):
+    with pytest.raises(ValueError, match='unbounded'):
+        factory.build_queue(tmp_path, 'nba', {'items': []}, as_of=datetime.now(timezone.utc), limit=None, fitted=fitted_nba())

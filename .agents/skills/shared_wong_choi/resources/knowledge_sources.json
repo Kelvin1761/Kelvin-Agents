@@ -9,6 +9,22 @@
       "kind": "document",
       "url": "https://raw.githubusercontent.com/eprochasson/horserace_data/master/README.md",
       "license": "unknown; see repository"
+    },
+    {
+      "kind": "europepmc",
+      "doi": "10.1371/journal.pone.0235024",
+      "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI%3A10.1371%2Fjournal.pone.0235024&format=json&resultType=core&pageSize=2",
+      "license": "CC BY (PLOS ONE, author and DOI in article metadata)",
+      "study_draft": {
+        "content_sha256": "9b7bcc6249bf63bfdb5c7e6b88b1430fc957e573542d039cefbe9ee7af03d4f0",
+        "field": "timing_same_dist_600m_speed",
+        "condition": {
+          "distance": "1200"
+        },
+        "direction": "model_under",
+        "hypothesis": "澳洲 1200 米同程末段速度較快嘅馬，模型會唔會低估佢哋入位機會？",
+        "mechanism": "同程往績可以減少跨程配速差異，但彎位同場地差異要另外核對。"
+      }
     }
   ],
   "hkjc": [
@@ -19,13 +35,30 @@
     },
     {
       "kind": "document",
-      "url": "https://raw.githubusercontent.com/awesomedata/awesome-public-datasets/master/README.md",
+      "url": "https://raw.githubusercontent.com/awesomedata/awesome-public-datasets/master/README.rst",
       "license": "see individual dataset"
     },
     {
       "kind": "document",
       "url": "https://raw.githubusercontent.com/eprochasson/horserace_data/master/README.md",
       "license": "unknown; see repository"
+    },
+    {
+      "kind": "europepmc",
+      "doi": "10.1371/journal.pone.0235024",
+      "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI%3A10.1371%2Fjournal.pone.0235024&format=json&resultType=core&pageSize=2",
+      "license": "CC BY (PLOS ONE, author and DOI in article metadata)",
+      "study_draft": {
+        "content_sha256": "9b7bcc6249bf63bfdb5c7e6b88b1430fc957e573542d039cefbe9ee7af03d4f0",
+        "field": "sectional",
+        "condition": {
+          "venue": "沙田",
+          "distance": "1600"
+        },
+        "direction": "model_under",
+        "hypothesis": "沙田一哩賽事中，過往分段評分較高嘅馬，模型有冇低估佢哋嘅勝率？",
+        "mechanism": "同場地同程可以減少跑道形狀差異，仍要分清早段步速同末段體力分配。"
+      }
     }
   ],
   "nba": [
@@ -38,6 +71,23 @@
       "kind": "document",
       "url": "https://raw.githubusercontent.com/swar/nba_api/master/README.md",
       "license": "see repository"
+    },
+    {
+      "kind": "europepmc",
+      "doi": "10.3389/fpsyg.2021.630769",
+      "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI%3A10.3389%2Ffpsyg.2021.630769&format=json&resultType=core&pageSize=2",
+      "license": "CC BY (Frontiers in Psychology, author and DOI in article metadata)",
+      "study_draft": {
+        "content_sha256": "f8b675eff4f3bcc85e94626f453a945bbe342e3a5cbd9312020e3d527b98c7f8",
+        "field": "efficiency_prior",
+        "condition": {
+          "b2b": "yes",
+          "market": "points"
+        },
+        "direction": "model_over",
+        "hypothesis": "連續兩日比賽時，高於球員慣常水平嘅得分效率預測會唔會太樂觀？",
+        "mechanism": "休息時間較短可能影響出手效率。球隊層面嘅研究未能直接證明個人盤效果。"
+      }
     }
   ],
   "tennis": [
@@ -47,9 +97,37 @@
       "license": "unknown; see individual article"
     },
     {
-      "kind": "document",
-      "url": "https://raw.githubusercontent.com/JeffSackmann/tennis_atp/master/README.md",
-      "license": "see repository"
+      "kind": "europepmc",
+      "doi": "10.1371/journal.pone.0200591",
+      "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI%3A10.1371%2Fjournal.pone.0200591&format=json&resultType=core&pageSize=2",
+      "license": "CC BY (PLOS ONE, author and DOI in article metadata)",
+      "study_draft": {
+        "content_sha256": "219d226b2217e15cdf3f47934d05703ab291ae1f2156cd837d14150bb1da1098",
+        "field": "return_points_won_pct",
+        "condition": {
+          "tour": "WTA"
+        },
+        "direction": "model_under",
+        "hypothesis": "WTA 接發得分率高過對手時，模型會唔會低估接發一方嘅勝率？",
+        "mechanism": "接發優勢可能受過往對手強弱影響，要核對雙方可用場數同賽前資料日期。"
+      }
+    },
+    {
+      "kind": "europepmc",
+      "doi": "10.1371/journal.pone.0286076",
+      "url": "https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI%3A10.1371%2Fjournal.pone.0286076&format=json&resultType=core&pageSize=2",
+      "license": "CC BY (PLOS ONE, author and DOI in article metadata)",
+      "study_draft": {
+        "content_sha256": "e5ee56672212b9687a31ab196ae6c8ba05384288a121efb7544b1336ee7ffc69",
+        "field": "first_serve_points_won_pct",
+        "condition": {
+          "tour": "ATP",
+          "surface": "Hard"
+        },
+        "direction": "model_under",
+        "hypothesis": "男子硬地賽一發得分率高過對手時，模型有冇低估發球一方嘅勝率？",
+        "mechanism": "一發之後取得嘅優勢可能同場地有關，要同一賽前窗口比較雙方。"
+      }
     }
   ]
 }
