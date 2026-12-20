@@ -1,0 +1,153 @@
+{
+  "bootstrap_trials": 20000,
+  "coverage": {
+    "2026": {
+      "counts": {
+        "both_selected_before_outcome": 75,
+        "eligible_seal": 124,
+        "games_with_lines": 88,
+        "line_closed": 1734,
+        "line_missing": 4,
+        "line_stat_conflict": 1,
+        "line_void": 47,
+        "lines_before_outcome": 1798,
+        "local_clock_only": 124,
+        "no_seal": 12,
+        "pair_excluded_missing_input": 4,
+        "pair_excluded_missing_s_or_s2": 8,
+        "regular": 136,
+        "same_selection_before_outcome": 17,
+        "schedule_id_exact_teams_and_time_only": 124,
+        "selected_before_outcome_ms2_none": 4,
+        "selected_before_outcome_ms2_over": 5,
+        "selected_before_outcome_ms2_under": 70,
+        "selected_before_outcome_ms_under": 79,
+        "selection_complete_games": 79,
+        "selection_incomplete_games": 9,
+        "unpaired_lines": 12,
+        "without_two_way_model": 36
+      },
+      "index": {
+        "ambiguous_fixtures": 0,
+        "regular_indexed": 136,
+        "us_indexes": 19
+      },
+      "inventory": "148721028c4a241975f27c1ad6201d3a0f23e3e0e9bfa1da94b0590d33351c9e"
+    }
+  },
+  "eligible_for_promotion": false,
+  "groups": {
+    "all": {
+      "actual_under": 888,
+      "brier": {
+        "cal": 0.24405789209508352,
+        "market": 0.24368315558688713,
+        "model": 0.24516847023534022
+      },
+      "days": 17,
+      "games": 88,
+      "lines": 1734,
+      "mean": {
+        "cal": 0.5312938170995524,
+        "market": 0.5102521337991436,
+        "model": 0.5372597264039493,
+        "y": 0.506151976256366
+      }
+    },
+    "selected_ms": {
+      "actual_under": 42,
+      "brier": {
+        "cal": 0.23540470513157893,
+        "market": 0.23719691592105266,
+        "model": 0.2389864492105263
+      },
+      "days": 17,
+      "games": 76,
+      "hits": 42,
+      "lines": 76,
+      "mean": {
+        "cal": 0.592317105263158,
+        "market": 0.5288697368421053,
+        "model": 0.6142421052631579,
+        "y": 0.5526315789473685
+      },
+      "over": 0,
+      "under": 76
+    },
+    "selected_ms2": {
+      "actual_under": 37,
+      "brier": {
+        "cal": 0.24121794638888888,
+        "market": 0.24105438444444444,
+        "model": 0.23517961555555555
+      },
+      "days": 17,
+      "games": 72,
+      "hits": 40,
+      "lines": 72,
+      "mean": {
+        "cal": 0.5990444444444445,
+        "market": 0.5194611111111112,
+        "model": 0.5739833333333333,
+        "y": 0.5138888888888888
+      },
+      "over": 5,
+      "under": 67
+    }
+  },
+  "intervals_order": [
+    "ms_minus_market",
+    "ms2_minus_ms",
+    "ms2_minus_market"
+  ],
+  "selection_both_settled_games": 70,
+  "simultaneous_95_bonferroni": {
+    "all": [
+      [
+        -0.000348076504417279,
+        0.0033762617136264025
+      ],
+      [
+        -0.002335819533920119,
+        0.00013340891542122678
+      ],
+      [
+        -0.0016777534542312055,
+        0.0020282216652783226
+      ]
+    ],
+    "selected_ms": [
+      [
+        -0.027236871009536662,
+        0.03226131396531027
+      ],
+      [
+        -0.014453122916061678,
+        0.0037715861901893295
+      ],
+      [
+        -0.025727428108051544,
+        0.018549609626273666
+      ]
+    ],
+    "selected_ms2": [
+      [
+        -0.013917900849774295,
+        0.0011556521923413716
+      ],
+      [
+        -0.005378103773569801,
+        0.023763646964814783
+      ],
+      [
+        -0.01596584481879857,
+        0.018652747328138347
+      ]
+    ]
+  },
+  "verified_execution_prices": false,
+  "window_sydney": [
+    "2026-11-12",
+    "2026-11-30"
+  ]
+}
