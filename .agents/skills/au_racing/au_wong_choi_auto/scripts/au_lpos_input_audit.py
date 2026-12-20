@@ -10,19 +10,10 @@ from datetime import date
 import math
 
 from au_lpos_common import _norm, formguide_runs, lpos_avg4
+from au_sectional_sentinel import tail_placeholder
 
-TAIL = ("400m", "200m", "Fnsh")
 FIELDS = ("placeholder_runs", "placeholder_horses", "placeholder_impact",
           "placeholder_unchanged", "placeholder_unverified", "placeholder_unused")
-
-
-def tail_placeholder(run):
-    """Known paired missing-value encoding only. Do not censor merely slow splits."""
-    if not isinstance(run, dict):
-        return False
-    split, speed = run.get("split"), run.get("kmh")
-    return (isinstance(split, dict) and isinstance(speed, dict)
-            and any(split.get(c) == 999 and speed.get(c) == .7 for c in TAIL))
 
 
 def _same(a, b):
@@ -59,7 +50,13 @@ def audit_inputs(race, mobile):
     """At most one outcome per exposed active runner. Only aggregates leave this function."""
     counts = Counter()
     guide = None
-    by_number = {r["n"]: r for r in race["rows"]}
+    try:
+        rows = race["rows"]
+        by_number = {r["n"]: r for r in rows if type(r["n"]) is int and r["n"] > 0}
+        if len(by_number) != len(rows):
+            by_number.clear()
+    except (KeyError, TypeError, ValueError):
+        by_number = {}
     for runner in mobile:
         runs = runner.get("runs")
         if not isinstance(runs, list):
@@ -71,6 +68,8 @@ def audit_inputs(race, mobile):
         counts["placeholder_runs"] += matches
         try:
             number = runner["number"]
+            if type(number) is not int or number < 1:
+                raise ValueError("ambiguous runner number")
             row = by_number[number]
             name = _norm(runner["name"])
             if not name or _norm(row["name"]) != name:

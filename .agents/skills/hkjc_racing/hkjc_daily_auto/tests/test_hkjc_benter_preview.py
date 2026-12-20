@@ -444,3 +444,58 @@ def test_conflict_or_closure_does_not_hide_unrelated_race(tmp_path, monkeypatch,
     hidden = preview._unavailable(tmp_path, {}, candidates, rows, at)
     assert hidden == (set() if mode == "order" else {(1, place_arm)} if mode == "place_closed"
                       else {(1, place_arm), (1, win_arm)})
+
+
+@pytest.mark.parametrize("invalid", ["", "  ", None, 1, [], {}])
+def test_preview_bad_name_is_local_to_that_race(tmp_path, monkeypatch, invalid):
+    import hkjc_benter_preview as preview
+    import hkjc_exotic_shadow as shadow
+    at = datetime.fromisoformat("2026-12-16T11:00:00+08:00")
+    seen = []
+    def checked(meeting, fields, as_of):
+        seen.append(sorted(fields))
+        return {}
+    monkeypatch.setattr(shadow, "quote_vetoes", checked)
+    monkeypatch.setattr(shadow, "_live_field", lambda *a, **kw: True)
+    rows = [{"race": n, "arm": "hkjc_win_t10", "runners": [
+        {"no": 1, "name": invalid if n == 1 else "甲"}, {"no": 2, "name": "乙"}]} for n in (1, 2)]
+    hidden = preview._unavailable(tmp_path, {}, {n: [(None, at)] for n in (1, 2)}, rows, at)
+    assert hidden == {(1, "hkjc_win_t10")} and seen == [["2"]]
+
+
+@pytest.mark.parametrize("mode", ["card", "history", "cutoff", "backwards", "new_price", "normal"])
+def test_change_at_last_read_cannot_revive_stale_preview(tmp_path, monkeypatch, mode):
+    import json
+    from copy import deepcopy
+    preview, meeting, target, calls, start = _publication(tmp_path, monkeypatch)
+    path = meeting / "HKJC_Odds_History.json"
+    doc = json.loads(path.read_bytes())
+    snap = doc["snapshots"][0]
+    early = start - timedelta(minutes=12)
+    snap["captured_at"] = (early - timedelta(minutes=2)).isoformat()
+    if mode == "new_price":
+        doc["snapshots"].append({**deepcopy(snap), "captured_at": (early + timedelta(seconds=1)).isoformat()})
+    path.write_text(json.dumps(doc))
+    seen = []
+    def clock():
+        seen.append(1)
+        if len(seen) < 4:
+            return early
+        if len(seen) == 4:
+            if mode == "card":
+                card = meeting / "12-16 Race 1 排位表.md"
+                card.write_text(card.read_text().replace("乙", "丙"))
+            if mode == "history":
+                path.write_bytes(path.read_bytes() + b" ")
+            return early + timedelta(microseconds=1)
+        if mode == "cutoff":
+            return start - timedelta(minutes=10)
+        if mode == "backwards":
+            return early
+        return early + timedelta(seconds=1)
+    assert preview.write_preview(tmp_path, clock=clock) is (mode == "normal")
+    if mode == "normal":
+        assert json.loads(target.read_bytes())["races"] and len(calls) == 1
+    else:
+        assert target.read_bytes() == b"prior" and not calls
+    assert not list(meeting.glob(".benter-preview-*"))

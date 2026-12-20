@@ -94,3 +94,20 @@ def test_no_inference_from_rounding_slow_pace_or_early_cell():
         assert not inputs.tail_placeholder({"split": {label: seconds}, "kmh": {label: speed}})
     assert not inputs.tail_placeholder(None)
     assert not inputs.input_summary({})
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "boolean_card", "boolean_mobile", "broken", "missing"])
+def test_untrusted_roster_cannot_claim_an_impact(fault):
+    race, mob = setup_case()
+    if fault == "duplicate":
+        race["rows"] *= 2
+    elif fault == "boolean_card":
+        race["rows"][0]["n"] = True
+    elif fault == "boolean_mobile":
+        mob[0]["number"] = True
+    elif fault == "broken":
+        race["rows"][0]["n"] = []
+    else:
+        race.pop("rows")
+    assert inputs.audit_inputs(race, mob) == dict(
+        placeholder_horses=1, placeholder_runs=1, placeholder_unverified=1)

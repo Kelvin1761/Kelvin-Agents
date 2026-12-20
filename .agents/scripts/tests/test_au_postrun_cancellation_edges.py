@@ -148,7 +148,7 @@ def test_cancellation_cannot_silence_conflicting_evidence(tmp_path, monkeypatch,
     if fault == "changed":
         original = times._read_regular
         old = iter((("ok", b"## Race 1"), ("ok", b"## Race 2")))
-        monkeypatch.setattr(times, "_read_regular", lambda path: next(old) if path == page else original(path))
+        monkeypatch.setattr(times, "_read_regular", lambda path, **kw: next(old) if path == page else original(path, **kw))
     assert times.confirmed_abandoned(folder, at) == set()
 
 
@@ -184,3 +184,59 @@ def test_invalid_directories_cannot_count_as_meetings(tmp_path, bad):
     assert fixtures._run(tmp_path)[0]["status"] == "error"
     with pytest.raises(ValueError):
         health.benter_race_key({"meeting": meeting, "race": 1}, fixtures.DAY)
+
+
+@pytest.mark.parametrize("venue", [" ", "Wait ", " Van", "Foo\x00Bar", "A\x1b", "A\tB", "A\u200bB"])
+def test_untrusted_venue_cannot_reduce_inventory(venue):
+    from au_timetable_evidence import meeting_id
+    name = f"{fixtures.DAY} {venue} Race 1-1"
+    assert meeting_id(name) is None
+    with pytest.raises(ValueError):
+        health.benter_race_key({"meeting": name, "race": 1}, fixtures.DAY)
+
+
+@pytest.mark.parametrize("item", [None, {}, [], {"meeting": True, "race": 1}, {"meeting": {}, "race": 1}])
+def test_invalid_meeting_identifier_is_an_invalid_record(item):
+    with pytest.raises(ValueError):
+        health.benter_race_key(item, fixtures.DAY)
+
+
+@pytest.mark.parametrize("fault", ["sky_type", "sky_null", "sky_blank", "sky_control",
+                                   "changed_type", "cr", "meeting_symlink", "parent_symlink", "folder_swap"])
+def test_pinned_timetable_and_sheet_consistency(tmp_path, monkeypatch, fault):
+    import au_timetable_evidence as times
+    root = tmp_path / "archive"
+    root.mkdir()
+    folder = _closed_card(root)
+    now = datetime.fromisoformat("2027-01-01T07:45:00+11:00")
+    table = folder / "Race_Start_Times.json"
+    if fault.startswith("sky_"):
+        raw = json.loads(table.read_bytes())
+        raw["events"]["2"]["sky"] = {"sky_type": 1, "sky_null": None,
+                                      "sky_blank": " ", "sky_control": "x\x00"}[fault]
+        table.write_text(json.dumps(raw))
+    if fault == "cr":
+        (folder / "Race_Results_Reflector.md").write_bytes(b"## Race 1\r## Race 2\r")
+    swapped = []
+    old = times._read_regular
+
+    def read(path, **kwargs):
+        value = old(path, **kwargs)
+        if path == table and not swapped:
+            swapped.append(1)
+            if fault == "changed_type":
+                raw = json.loads(table.read_bytes())
+                raw["events"]["2"]["id"] = float(raw["events"]["2"]["id"])
+                table.write_text(json.dumps(raw))
+            if fault in ("meeting_symlink", "parent_symlink", "folder_swap"):
+                target = root if fault == "parent_symlink" else folder
+                replacement = target.rename(target.with_name("prior"))
+                if fault == "folder_swap":
+                    _closed_card(root)
+                else:
+                    target.symlink_to(replacement, target_is_directory=True)
+        return value
+
+    monkeypatch.setattr(times, "_read_regular", read)
+    assert times.confirmed_abandoned(folder, now) == ({2} if fault == "sky_null" else set())
+    assert swapped

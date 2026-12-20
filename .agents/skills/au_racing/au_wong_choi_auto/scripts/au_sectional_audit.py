@@ -408,12 +408,14 @@ def current_sources(root, day, now):
     if now.utcoffset() is None or now.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() != day:
         raise ValueError("not current Sydney date")
     races, info = collect(root, day)
+    unverified = any(info.get(k) for k in ("unverified_meeting", "duplicate_or_linked_meeting",
+                                           "unverified_cancellation"))
     selected = [r for r in races if r["seal"].completed is not None and r["seal"].completed < now]
     if not selected:
         return {"sealed": 0, "expected": info.get("expected", 0), "problems": {}, "unused": 0, "mismatch": 0,
                 "partial_races": 0, "partial_missing_horses": 0, "invalid_cells": 0,
                 **dict.fromkeys(FIELDS, 0),
-                "unverified": bool(info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting"))}
+                "unverified": unverified}
     expected = [(r["date"], r["venue"], r["race"]) for r in selected]
     pages = load_prerace(day, before=now, root=root)
     segments = segment_coverage(selected, pages, expected=expected)
@@ -424,7 +426,7 @@ def current_sources(root, day, now):
             "invalid_cells": segments.get("cell_invalid", 0),
             **{key: segments.get(key, 0) for key in FIELDS},
             "unused": used.get("unavailable_races", 0), "mismatch": used.get("identity_mismatch", 0),
-            "unverified": bool(info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting")),
+            "unverified": unverified,
             "problems": source_problems(segments, len(selected))}
 
 

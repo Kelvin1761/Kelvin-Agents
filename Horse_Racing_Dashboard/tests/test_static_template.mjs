@@ -4370,6 +4370,15 @@ test("HKJC 速報分開列示，正式賽果先計入進度同場地統計",()=>
   assert.match(stale.renderHkjcInsights(),/上次嘅紀錄/);
   assert.doesNotMatch(stale.renderHkjcInsights(),/即場更新/);
   assert.deepEqual(Object.keys(stale.hkjcInraceBias({date:m.day,scenario:{}},'draw')),[]);
+  const partial=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_insights:{...data,incomplete:true,
+    meetings:[{...m,scheduled:1,races:[{...m.races[0],race:7,rail:'<script>'}]}]}});
+  const gap=partial.renderHkjcInsights();
+  assert.match(gap,/部分場次資料暫缺/);
+  assert.match(gap,/第 7 場/);
+  assert.doesNotMatch(gap,/即場更新|<script>/);
+  assert.deepEqual(Object.keys(partial.hkjcInraceBias({date:m.day,scenario:{}},'draw')),[]);
+  partial.setInsights('tab','results');
+  assert.doesNotMatch(partial.renderHkjcInsights(),/<script>/);
 });
 
 
@@ -4407,4 +4416,10 @@ test('AU 分段異常只列有證據嘅受影響匹數，分開顯示未能核�
   assert.match(text,/2 場有部分馬匹欠分段頁，共 3 匹/);
   assert.match(text,/異常分段 29 格，冇計入覆蓋/);
   for (const invalid of [0,101,-1,"2","<script>"]) assert.doesNotMatch(run(invalid),/匹末段計算受|<script>/);
+});
+
+test("NBA 預期回報同配對實績分開，欠混合報價唔報組合回報",()=>{
+  const template=fs.readFileSync(new URL("../static_template.html",import.meta.url),"utf8");
+  const text=template.split("NBA 球員大細適合做穩膽嗎？</summary><p>")[1].split("</p>")[0];
+  assert.match(text,/45 場.*估計回報 \+7\.62%.*21 場.*−17\.04%.*40 場揀細.*17 場.*15 場同中.*未有混合報價/);
 });

@@ -49,6 +49,10 @@ def _unavailable(meeting, history, candidates, rows, now):
         number = str(row["race"])
         try:
             runners = row["runners"]
+            if not isinstance(runners, list) or not all(
+                    isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
+                    for item in runners):
+                raise ValueError("invalid runner identity")
             numbers = [int(str(item["no"])) for item in runners]
             if len(numbers) < 2 or min(numbers) < 1 or len(set(numbers)) != len(numbers):
                 raise ValueError("invalid runner numbers")
@@ -136,16 +140,28 @@ def build_preview(meeting, now, *, data_root, clock=None, verify=None):
     output = [row for row in output if (row["race"], row["arm"]) not in hidden]
     if verify is not None:
         selected = tuple(output)
-        def recheck(read_clock):
-            at = read_clock()
+        def confirm(at):
             if (at < now or current_snapshots(at) != candidates
                     or _ledger_revision(ledger) != ledger_revision
                     or model.model_id('hkjc') != version
                     or _unavailable(meeting, history, candidates, selected, at)
                     or _read_history(path) != raw):
                 raise ValueError('inputs changed during preview')
+        def recheck(read_clock):
+            at = read_clock()
+            confirm(at)
+            checked = read_clock()
+            if checked < at:
+                raise ValueError('clock moved backward')
+            if checked > at:
+                confirm(checked)
             final = read_clock()
-            if final < at or final.astimezone(win.HK).date().isoformat() != day:
+            # A later entry already in the feed may have become effective during either read.
+            active = {str(row["race"]) for row in selected}
+            if any(now < win.timestamp(snap["captured_at"]) <= final and active.intersection(snap["races"])
+                   for snap in history["snapshots"]):
+                raise ValueError('new quote effective during preview')
+            if final < checked or final.astimezone(win.HK).date().isoformat() != day:
                 raise ValueError('publication time changed')
             for row in selected:
                 post = candidates[row["race"]][0][1]

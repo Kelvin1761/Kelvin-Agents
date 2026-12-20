@@ -280,33 +280,102 @@ def build_insights(results_root: Path, *, card_root: Path | None = None, today: 
     }
 
 
-def select_insights(fresh, cached):
-    """An incomplete refresh must not silently demote a confirmed race or revive legacy live counts."""
-    def usable(doc):
-        if (not isinstance(doc, dict) or doc.get("status") != "valid" or doc.get("results_version") != 2
-                or not isinstance(doc.get("meetings"), list) or not doc["meetings"]):
-            return False
-        for meeting in doc["meetings"]:
-            if (not isinstance(meeting, dict) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(meeting.get("day")))
-                    or meeting.get("venue") not in ("ST", "HV") or not isinstance(meeting.get("races"), list)):
-                return False
-            for row in meeting["races"]:
-                if (not isinstance(row, dict) or type(row.get("race")) is not int
-                        or row["race"] < 1 or not isinstance(row.get("provisional"), bool)):
-                    return False
-        return True
+def _count(n):
+    return type(n) is int and n >= 0
 
-    def official(meeting):
-        return {row["race"] for row in meeting["races"] if row.get("provisional") is False}
+
+def _valid_tally(row):
+    if not isinstance(row, dict) or not _count(row.get("starts")):
+        return False
+    w = row.get("w")
+    return (isinstance(w, list) and len(w) == 4 and all(map(_count, w))
+            and sum(w) <= row["starts"] and _count(row.get("top3")) and _count(row.get("top4"))
+            and row["top3"] == sum(w[:3]) and row["top4"] == sum(w))
+
+
+def _valid_bias(bias):
+    return (isinstance(bias, dict)
+            and all(isinstance(bias.get(group), dict) and all(_valid_tally(bias[group].get(k)) for k in keys)
+                    for group, keys in (("draw", [b for b, _, _ in DRAW_BUCKETS]), ("style", STYLES))))
+
+
+def _valid_result(row):
+    if (not isinstance(row, dict) or not _count(row.get("race")) or not 1 <= row["race"] <= 99
+            or not isinstance(row.get("provisional"), bool) or not isinstance(row.get("placed"), list)
+            or row.get("distance") is not None and not _count(row["distance"])
+            or row.get("rail") is not None and not isinstance(row["rail"], str)):
+        return False
+    for place in row["placed"]:
+        if (not isinstance(place, dict) or not _count(place.get("pos")) or not 1 <= place["pos"] <= 4
+                or not all(isinstance(place.get(k), str) for k in ("horse", "jockey", "trainer"))
+                or place.get("draw") is not None and not _count(place["draw"])
+                or place.get("bucket") not in (None, *(b for b, _, _ in DRAW_BUCKETS))
+                or place.get("style") not in (None, *STYLES)):
+            return False
+    return any(p["pos"] == 1 for p in row["placed"])
+
+
+def _valid_meeting(meeting):
+    if not isinstance(meeting, dict):
+        return False
+    try:
+        if date.fromisoformat(meeting.get("day")).isoformat() != meeting["day"]:
+            return False
+    except (TypeError, ValueError):
+        return False
+    races, split = meeting.get("races"), meeting.get("bias_by_surface")
+    if (meeting.get("venue") not in ("ST", "HV")
+            or not _count(meeting.get("scheduled")) or not 1 <= meeting["scheduled"] <= 99
+            or not isinstance(races, list) or not all(map(_valid_result, races))
+            or len({r["race"] for r in races}) != len(races) or len(races) > meeting["scheduled"]
+            or not _valid_bias(meeting.get("bias")) or not isinstance(split, dict)):
+        return False
+    for key, table in split.items():
+        if key not in ("turf", "awt") or not _valid_bias(table) or not _count(table.get("races")):
+            return False
+    for kind in ("jockeys", "trainers", "combos"):
+        if not isinstance(meeting.get(kind), list):
+            return False
+        for row in meeting[kind]:
+            if not _valid_tally(row) or not _count(row.get("rides")) or row["rides"] < row["starts"]:
+                return False
+            name = row.get("name")
+            if kind == "combos":
+                if not isinstance(name, list) or len(name) != 2 or not all(isinstance(n, str) for n in name):
+                    return False
+            elif not isinstance(name, str):
+                return False
+    return True
+
+
+def select_insights(fresh, cached):
+    """A partial refresh cannot silently drop a confirmed race, provisional race or card."""
+    def usable(doc):
+        return (isinstance(doc, dict) and doc.get("status") == "valid" and doc.get("results_version") == 2
+                and isinstance(doc.get("meetings"), list) and doc["meetings"]
+                and all(map(_valid_meeting, doc["meetings"]))
+                and isinstance(doc.get("missing_races", []), list)
+                and all(_count(n) and 1 <= n <= 99 for n in doc.get("missing_races", [])))
+
+    def numbers(meeting, official=False):
+        return {row["race"] for row in meeting["races"] if not official or not row["provisional"]}
 
     if not usable(cached):
         return fresh if usable(fresh) else {"status": "unavailable"}
     if usable(fresh):
         current, previous = fresh["meetings"][0], cached["meetings"][0]
-        if (current["day"] > previous["day"]
-                or (current["day"] == previous["day"] and current["venue"] == previous["venue"]
-                    and official(previous) <= official(current))):
+        if current["day"] > previous["day"]:
             return fresh
+        if (current["day"] == previous["day"] and current["venue"] == previous["venue"]
+                and numbers(previous, True) <= numbers(current, True)):
+            missing = (numbers(previous) | set(cached.get("missing_races", []))) - numbers(current)
+            if not missing and previous["scheduled"] <= current["scheduled"]:
+                return fresh
+            # Keep later official results even during a partial card refresh.
+            if numbers(previous, True) < numbers(current, True) or cached.get("incomplete"):
+                first = {**current, "scheduled": max(previous["scheduled"], current["scheduled"])}
+                return {**fresh, "incomplete": True, "latest_is_today": False, "missing_races": sorted(missing),
+                        "meetings": [first, *fresh["meetings"][1:]]}
     return {**cached, "stale": True, "latest_is_today": False}
 
 

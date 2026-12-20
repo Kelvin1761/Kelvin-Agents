@@ -7,14 +7,13 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta
 import json
 from pathlib import Path
-import re
 import sys
 from zoneinfo import ZoneInfo
 
 _SHARED = Path(__file__).resolve().parents[1] / "skills/shared_racing/scripts"
 if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
-from au_timetable_evidence import confirmed_abandoned
+from au_timetable_evidence import confirmed_abandoned, meeting_id
 
 _ZONE = ZoneInfo("Australia/Sydney")
 _PLACES = ("sb_place_early", "bf_place_t10")
@@ -57,7 +56,8 @@ def _review(root, control, day, expected, now):
     total = 0
     for row in recon["meetings"]:
         name = row["meeting"]
-        _require(re.fullmatch(re.escape(day) + r" [^/\\\r\n]+ Race 1-[1-9]\d?", name) and name not in meetings)
+        identity = meeting_id(name)
+        _require(identity and identity[0] == day and name not in meetings)
         folders = [base / name for base in (Path(root), Path(root) / "Archive")
                    if (base / name).exists() or (base / name).is_symlink()]
         _require(len(folders) <= 1 and all(not f.is_symlink() and f.is_dir() for f in folders))
@@ -65,7 +65,7 @@ def _review(root, control, day, expected, now):
         meetings[name] = cancelled
         n = _count(row["results_races"])
         _require(n == _count(row["detail_races"]) == _count(row["prob_races"]) and n > 0
-                 and n + len(cancelled) == int(name.rsplit("-", 1)[1]))
+                 and n + len(cancelled) == identity[2])
         total += n
     _require(total == races == expected)
     return meetings
@@ -83,9 +83,10 @@ def _rows(root, suffix, day):
 
 
 def benter_race_key(item, day):
-    name = item["meeting"]
-    match = re.fullmatch(re.escape(day) + r" [^/\\\r\n]+ Race 1-([1-9]\d?)", name)
-    _require(match and 1 <= _count(item["race"]) <= int(match[1]))
+    _require(isinstance(item, dict))
+    name = item.get("meeting")
+    identity = meeting_id(name)
+    _require(identity and identity[0] == day and 1 <= _count(item.get("race")) <= identity[2])
     return name, item["race"]
 
 

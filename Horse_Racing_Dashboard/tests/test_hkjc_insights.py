@@ -234,3 +234,52 @@ def test_do_not_treat_unconfirmed_scratched_or_unplaced_card_as_confirmed_starts
     assert day["races"][0]["field"] == 4
     assert [row["pos"] for row in day["races"][0]["placed"]] == [1, 2, 2]
     assert sum(row["starts"] for row in day["jockeys"]) == 4
+
+
+def test_temporarily_missing_provisional_or_split_card_cannot_look_current(tmp_path):
+    from copy import deepcopy
+    from services.hkjc_insights import select_insights
+    _mixed_results(tmp_path)
+    cached = build_insights(tmp_path)
+    old = deepcopy(cached)
+    shorter = deepcopy(cached)
+    shorter["meetings"][0]["races"].pop()
+    assert select_insights(shorter, cached)["stale"]
+    assert cached == old
+    additional = deepcopy(cached)
+    additional["meetings"][0]["scheduled"] = 3
+    assert select_insights(cached, additional)["stale"]
+    official = deepcopy(shorter)
+    first = official["meetings"][0]
+    first["races"].append({**first["races"][0], "race": 3})
+    partial = select_insights(official, additional)
+    assert partial["incomplete"] and not partial["latest_is_today"]
+    assert partial["missing_races"] == [2]
+    assert partial["meetings"][0]["scheduled"] == 3 and first["scheduled"] == 2
+    assert select_insights(official, partial) == partial
+    first["scheduled"] = 3
+    assert select_insights(official, partial)["incomplete"]
+    first["races"].insert(1, old["meetings"][0]["races"][1])
+    assert select_insights(official, partial) == official
+    assert select_insights(cached, official)["stale"]
+
+
+def test_malformed_cached_table_cannot_break_rendering(tmp_path):
+    from copy import deepcopy
+    from services.hkjc_insights import select_insights
+    _mixed_results(tmp_path)
+    fresh = build_insights(tmp_path)
+    for keys, invalid in [
+            (("day",), "2026-02-30"), (("scheduled",), True), (("trainers",), {}),
+            (("jockeys", 0, "w"), [True, 0, 0, 0]), (("combos", 0, "name"), "xx"),
+            (("races", 0, "placed"), None), (("races", 0, "placed", 0, "horse"), 42),
+            (("races", 0, "placed", 0, "style"), "<script>"), (("races", 1, "race"), 1),
+            (("bias", "style"), {}), (("bias_by_surface", "turf", "draw", "inner"), None)]:
+        broken = deepcopy(fresh)
+        row = broken["meetings"][0]
+        for k in keys[:-1]:
+            row = row[k]
+        row[keys[-1]] = invalid
+        assert select_insights(broken, None) == {"status": "unavailable"}, keys
+        assert select_insights(None, broken) == {"status": "unavailable"}, keys
+        assert select_insights(broken, fresh)["stale"], keys
