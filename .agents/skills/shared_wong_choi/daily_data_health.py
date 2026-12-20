@@ -154,6 +154,8 @@ def source_observation(domain, record, day):
         if pricing:
             out['pricing'] = pricing
         return out
+    if domain == 'au' and record.get('code') == 'check_unavailable':
+        return {'code': 'check_unavailable'}
     if domain == 'au' and record.get('day') == day.isoformat() and record.get('diagnostic_only') is True:
         n = record.get('races_expected')
         states = record.get('race_states')
@@ -161,12 +163,26 @@ def source_observation(domain, record, day):
                 or not all(type(v) is int and 0 <= v <= n for v in states.values())
                 or sum(states.values()) != n or type(record.get('before_cutoff')) is not bool):
             return None
-        return {'day': day.isoformat(), 'diagnostic_only': True,
+        out = {'day': day.isoformat(), 'diagnostic_only': True,
                 'before_cutoff': record['before_cutoff'], 'races_expected': n,
                 'race_states': {'verified_fresh': states.get('verified_fresh', 0),
                                 'verified_stale': states.get('verified_stale', 0),
                                 'evidence_invalid': states.get('evidence_invalid', 0),
                                 'other': n - sum(states.get(k, 0) for k in ('verified_fresh','verified_stale','evidence_invalid'))}}
+        # This is a separate denominator: clocks among valid seals. It is
+        # neither a quoted-price count nor a signal to act on a selection.
+        clocks = record.get('sealed_timetable_relation')
+        keys = ('same', 'changed', 'abandoned', 'unknown')
+        if (isinstance(clocks, dict) and set(clocks) <= set(keys)
+                and all(type(v) is int and 0 <= v <= n for v in clocks.values())
+                and 0 < sum(clocks.values()) <= n):
+            out['sealed_timetable_relation'] = {k: clocks.get(k, 0) for k in keys}
+            fresh = record.get('fresh_by_timetable')
+            if (isinstance(fresh, dict) and set(fresh) <= set(keys)
+                    and all(type(v) is int and 0 <= v <= clocks.get(k, 0) for k, v in fresh.items())
+                    and sum(fresh.values()) == states.get('verified_fresh', 0)):
+                out['fresh_by_timetable'] = {k: fresh.get(k, 0) for k in keys}
+        return out
     return None
 
 
@@ -231,17 +247,19 @@ def build_report(root, *, now=None):
                 for entry in health.get('runtime_checks') or []:
                     if not isinstance(entry, dict) or entry.get('domain') != domain:
                         continue
-                    if entry.get('status') not in ('warn', 'error'):
+                    if entry.get('status') not in ('warn', 'error') and not (entry.get('runtime') or {}).get('unverified_reason'):
                         continue
                     meta = entry.get('runtime') or {}
-                    checks.append(_check('runtime', 'failed' if entry['status'] == 'error' else 'warning',
-                        health['date'], meta.get('samples'), '例行工作需跟進',
+                    checks.append(_check('runtime', 'failed' if entry['status'] == 'error' else 'warning' if entry['status'] == 'warn' else 'ok',
+                        meta.get('date') or health['date'], meta.get('samples'), '例行工作需跟進',
                         '核對賽日輸出及排程耗時', {k: meta.get(k) for k in (
                             'code', 'slot', 'seconds', 'limit', 'locked', 'baseline_seconds', 'recent_seconds', 'issues',
-                            'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races',
+                            'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races', 'unverified_segments',
+                            'partial_races', 'partial_missing_horses', 'invalid_cells', 'placeholder_impact',
+                            'placeholder_unverified', 'horses',
                             'podiums', 'pending', 'pending_races', 'pending_priced', 'irregular', 'finish_gaps',
                             'stale', 'matched', 'void', 'unpaired', 'missing_place', 'settle_errors',
-                            'expected', 'missing_meetings')}))
+                            'expected', 'missing_meetings', 'unverified_reason')}))
             field_alerts = (health or {}).get('field_alerts')
             if domain in ('nba', 'tennis'):
                 alerts = field_alerts.get(domain) if isinstance(field_alerts, dict) else None

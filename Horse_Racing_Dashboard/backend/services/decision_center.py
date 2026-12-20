@@ -127,16 +127,21 @@ def _health(root, health, now):
                 code = details.get("code")
                 if code in ("locked", "timeout", "overdue", "partial", "near_limit", "slower", "failed",
                             "missing_log", "incomplete", "ambiguous", "unreadable", "read_error", "sectional", "missed", "hk_field", "hk_field_error",
+                            "hk_live", "hk_live_unreadable",
                             "au_results", "au_benter", "au_benter_error", "au_review",
                             "ai_missing", "ai_pending_old", "ai_older_than_numeric", "ai_invalid",
                             "ai_unreadable", "review_read_error"):
                     check["code"] = code
-                if code == "hk_field" and isinstance(details.get("races"), list):
+                if code == "hk_live" and details.get("unverified_reason") in ("missing_readiness", "invalid_readiness"):
+                    check["unverified_reason"] = details["unverified_reason"]
+                if code in ("hk_field", "hk_live") and isinstance(details.get("races"), list):
                     check["races"] = sorted({n for n in details["races"] if type(n) is int and 1 <= n <= 14})
                 if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(details.get("slot") or "")):
                     check["slot"] = details["slot"]
                 for field in ("seconds", "limit", "locked", "baseline_seconds", "recent_seconds", "issues",
-                              "sealed", "pages", "moved", "missing_venues", "mismatched", "legacy",
+                              "sealed", "pages", "moved", "missing_venues", "mismatched", "legacy", "unverified_segments",
+                              "partial_races", "partial_missing_horses", "invalid_cells", "placeholder_impact",
+                              "placeholder_unverified", "horses",
                               "podiums", "pending", "pending_races", "pending_priced", "irregular", "finish_gaps",
                               "stale", "matched", "void", "unpaired", "missing_place", "settle_errors",
                               "expected", "missing_meetings"):

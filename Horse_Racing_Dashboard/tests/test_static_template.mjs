@@ -119,7 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       restoreTennisView, tennisStats, tennisPnl, tennisSelectRows, tennisRenderBets, tennisLoadMore, setTennisFilter, renderTennisWorkspace, loadSportsBetLedger,
       setTennisQueryForTest: (query) => { tennisSearch = query; },
       setTennisLimitForTest: (limit) => { tennisLimit = limit; },
-      renderHkjcInsights, setInsights, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
+      nbaFeaturedCard, renderHkjcInsights, setInsights, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
       nbaShouldAutoRefresh, racingShouldAutoRefresh, checkForNewSnapshot, setNbaPeriod, setSportsTab,
       setPendingBetSyncForTest: (value) => { hasPendingCommittedChanges = value; }, reloadSnapshot, restoreNbaTrackingView,
       getSportsTabForTest: () => activeSportsTab,
@@ -4085,6 +4085,15 @@ test('Source notes distinguish parser observations from verified coverage or bet
   te.observation.pricing.priced_serve_freshness.fresh=3;
   assert.doesNotMatch(draw(),/WTA 已定價/);
   assert.match(draw(),/46 場有 2 場核實到同期連贏價，10 場過期，1 場報價對唔上/);
+  au.observation.sealed_timetable_relation={same:15,changed:1,abandoned:2,unknown:1};
+  assert.match(draw(),/19 場已封存紀錄嘅開跑時間，15 場吻合，1 場已改時，2 場已取消，1 場未能核實。開跑時間吻合唔代表報價仍然有效/);
+  au.observation.fresh_by_timetable={same:0,changed:1,abandoned:0,unknown:1};
+  assert.match(draw(), /當中 0 場報價喺總檢時同時間表吻合，1 場已改時，1 場未能核實時間。只供覆查/);
+  au.observation.fresh_by_timetable={same:1,changed:2,abandoned:0,unknown:0};
+  assert.doesNotMatch(draw(),/報價喺總檢時同時間表吻合/);
+  au.observation.sealed_timetable_relation.same=46;
+  assert.doesNotMatch(draw(),/已封存紀錄嘅開跑時間/);
+  assert.match(draw(),/46 場有 2 場核實到同期連贏價/);
   health.source_date='2025-01-01';
   assert.doesNotMatch(draw(),/讀到 500 行|同期連贏價/);
 });
@@ -4306,4 +4315,57 @@ test("Featured missing paper ledger differs from zero settlements", () => {
   const view = app.renderFeatured();
   assert.match(view,/未有賽前紙上紀錄/);
   assert.doesNotMatch(view,/0 注已結|0\.0%|NaN/);
+});
+
+test('HK live coverage counts actual windows and never renders unexpected race text', () => {
+  const run = extra => loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,learning_board:{
+    generated_at:new Date().toISOString(),decision_center:{decisions:{count:0,rows:[]},
+    health:{system:'ok',domains:{hkjc:{status:'warning',checks:[{
+      id:'runtime',code:'hk_live',matched:10,count:11,races:[2,'<bad-source>'],status:'warning',...extra
+    }]}}}}}}).renderDecisionCenter();
+  assert.match(run({}), /四個彩池都收到報價 10\/11 個時段，第 2 場欠價/);
+  assert.match(run({date:'2026-12-18'}), /<small>2026-12-18<\/small>/);
+  assert.doesNotMatch(run({}), /bad-source/);
+  assert.match(run({status:'ok', unverified_reason:'missing_readiness'}), /場數未核實（欠抽取記錄）/);
+  assert.match(run({unverified_reason:'invalid_readiness'}), /場數未核實（抽取記錄異常）/);
+  assert.match(run({matched:12}), /賽前收價待核對/);
+  assert.match(run({code:'hk_live_unreadable'}), /賽前收價紀錄未能核對/);
+});
+
+test('AU sectionals separate unused score input from identity or clock uncertainty', () => {
+  const run = value => loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,learning_board:{
+    generated_at:new Date().toISOString(),decision_center:{decisions:{count:0,rows:[]},
+    health:{system:'ok',domains:{au:{status:'warning',checks:[{
+      id:'runtime',code:'sectional',count:10,sealed:9,pages:1,status:'warning',unverified_segments:value
+    }]}}}}}}).renderDecisionCenter();
+  assert.match(run(3), /1 場評分時未用到分段頁，3 場分段來源或時間待核對/);
+  assert.doesNotMatch(run(11), /11 場分段來源/);
+  assert.doesNotMatch(run('<script>'), /<script>/);
+});
+
+test('AU 分段異常只列有證據嘅受影響匹數，分開顯示未能核實同缺頁', () => {
+  const run = val => loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,learning_board:{
+    generated_at:new Date().toISOString(),decision_center:{decisions:{count:0,rows:[]},
+    health:{system:'ok',domains:{au:{status:'failed',checks:[{
+      id:'runtime',code:'sectional',count:10,sealed:9,status:'failed',horses:100,
+      partial_races:2,partial_missing_horses:3,placeholder_impact:val,invalid_cells:29,placeholder_unverified:1
+    }]}}}}}}).renderDecisionCenter();
+  const text=run(2);
+  assert.match(text,/2 匹末段計算受 999 秒異常值影響/);
+  assert.match(text,/1 匹有 999 秒異常值，未能核實有冇影響/);
+  assert.match(text,/2 場有部分馬匹欠分段頁，共 3 匹/);
+  assert.match(text,/異常分段 29 格，冇計入覆蓋/);
+  for (const invalid of [0,101,-1,"2","<script>"]) assert.doesNotMatch(run(invalid),/匹末段計算受|<script>/);
+});
+
+test("NBA 無比較數據時隱藏研究比較",()=>{
+  const ui=loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
+  const text=ui.nbaFeaturedCard('today','day');
+  assert.doesNotMatch(text,/NBA 球員大細適合做穩膽嗎|45 場|7\.62%|17\.04%|19\.43%/);
+});
+
+test('AU 連贏報價檢查失敗有提示', () => {
+  const now=new Date().toISOString();
+  const dashboard={...EMPTY_DASHBOARD_DATA,learning_board:{generated_at:now,decision_center:{health:{system:'ok',source_date:now.slice(0,10),domains:{au:{status:'ok',observation:{code:'check_unavailable'}}}}}}};
+  assert.match(loadTemplateFunctions(dashboard).renderDecisionCenter(),/連贏報價未能檢查/);
 });

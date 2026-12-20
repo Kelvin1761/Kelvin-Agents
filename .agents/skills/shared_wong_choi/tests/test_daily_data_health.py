@@ -3,6 +3,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import daily_data_health as health
@@ -53,6 +54,16 @@ def test_hkjc_uses_confirmed_last_race_not_calendar_yesterday(tmp_path):
     assert (review['status'], review['date'], review['count']) == ('ok', '2026-12-16', 9)
     assert result['system']['status'] == 'warning'
     assert result['system']['check_errors'] == ['failure']
+
+
+def test_runtime_issue_uses_meeting_date(tmp_path):
+    put(tmp_path / 'data_health/latest.json', {'date': '2026-12-19',
+        'generated_at': '2026-12-19T00:00:00+00:00',
+        'sources': [{'domain': 'hkjc', 'source': 'schedule', 'status': 'ok'}],
+        'runtime_checks': [{'domain': 'hkjc', 'source': 'live', 'status': 'warn',
+                            'runtime': {'code': 'hk_live', 'date': '2026-12-18', 'samples': 3, 'races': [1]}}]})
+    runtime = check(health.build_report(tmp_path, now=NOW), 'hkjc', 'runtime')
+    assert runtime['date'] == '2026-12-18'
 
 
 def test_old_gap_report_is_not_reported_healthy(tmp_path):
@@ -173,3 +184,40 @@ def test_midday_salvages_lock_timeout_from_partially_malformed_operations(tmp_pa
     row['state'] = 'failed'
     put(path, row)
     assert check(health.build_report(tmp_path, now=NOW), 'au', 'midday_lock')['status'] == 'failed'
+
+
+def test_au_sealed_clock_comparison_is_independent_of_price_health():
+    day = NOW.date()
+    row = dict(day=day.isoformat(), races_expected=53, before_cutoff=False,
+               diagnostic_only=True, race_states={'unsealed':37,'legacy_price_unverified':16})
+    compare = lambda clocks: health.source_observation(
+        'au', dict(row, sealed_timetable_relation=clocks), day)
+    found = compare({'same':15, 'changed':1})
+    assert found['sealed_timetable_relation'] == dict(same=15, changed=1, abandoned=0, unknown=0)
+    assert found['race_states']['verified_fresh'] == 0 and found['race_states']['other'] == 53
+    for bad in (None, [], {}, {'same':54}, {'same':53,'changed':1}, {'same':-1},
+                {'same':True}, {'unknown':1.0}, {'same':1,'private':1}):
+        core = compare(bad)
+        assert 'sealed_timetable_relation' not in core
+        assert core['race_states'] == found['race_states']
+
+
+def test_quote_crosscheck_rejects_conflicting_or_unrecognised_counts():
+    day = NOW.date()
+    row = dict(day=day.isoformat(), diagnostic_only=True, before_cutoff=False, races_expected=4,
+               race_states={'verified_fresh': 2, 'verified_stale': 2},
+               sealed_timetable_relation={'same': 2, 'changed': 1, 'unknown': 1})
+    def audit(x):
+        return health.source_observation('au', dict(row, fresh_by_timetable=x), day)
+    assert audit({'same': 1, 'changed': 1})['fresh_by_timetable']['same'] == 1
+    for fault in ({'same': 1}, {'changed': 2}, {'same': True, 'unknown': 1}, {'untrusted': 2}):
+        assert 'fresh_by_timetable' not in audit(fault)
+
+
+def test_fixed_quote_check_unavailable_is_preserved(tmp_path):
+    day = NOW.astimezone(ZoneInfo('Australia/Sydney')).date()
+    assert health.source_observation('au', {'code': 'check_unavailable'}, day) == {'code': 'check_unavailable'}
+    put(tmp_path / 'data_health/latest.json', {'date': day.isoformat(), 'generated_at': NOW.isoformat(),
+        'sources': [{'domain': 'au', 'status': 'ok'}], 'summary': {'check_errors': []},
+        'stale_jobs': [], 'source_observations': {'fixed_q': {'code': 'check_unavailable'}}})
+    assert health.build_report(tmp_path, now=NOW)['domains']['au']['observation']['code'] == 'check_unavailable'

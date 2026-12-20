@@ -5359,6 +5359,12 @@ function wcRunStatus(x) {
     locked: Number.isInteger(x.locked) && x.count ? '撞鎖跳過，近 ' + x.count + ' 次有 ' + x.locked + ' 次' : '撞鎖跳過',
     hk_field: Array.isArray(x.races) && x.races.length ? '第 ' + x.races.filter(Number.isInteger).join('、') + ' 場名單或時間待核，停用舊組合' : '出賽名單待核',
     hk_field_error:'未能核對組合封印',
+    hk_live: count > 0 && Number.isInteger(x.matched) && x.matched >= 0 && x.matched <= count
+      ? '港馬四個彩池都收到報價 ' + x.matched + '/' + count + ' 個時段' +
+        (Array.isArray(x.races) && x.races.some(n=>Number.isInteger(n) && n>0)
+          ? '，第 ' + x.races.filter(n=>Number.isInteger(n) && n>0).join('、') + ' 場欠價' : '')
+      : '港馬賽前收價待核對',
+    hk_live_unreadable:'港馬賽前收價紀錄未能核對',
     ai_missing:'有數字覆盤，欠 AI 摘要',
     ai_pending_old:'AI 摘要等候補寫或覆核超過一小時',
     ai_older_than_numeric:'覆盤數字已更新，AI 摘要待核對',
@@ -5376,7 +5382,17 @@ function wcRunStatus(x) {
       x.irregular && x.irregular + ' 匹未列名次', x.finish_gaps && x.finish_gaps + ' 場名次有缺口',
       x.stale && x.stale + ' 個馬場結算未齊或有出入', x.missing_meetings && '缺 ' + x.missing_meetings + ' 個馬場'].filter(Boolean).join('，'),
     sectional: ['昨日分段封存 ' + (Number.isInteger(x.sealed) && x.count ? x.sealed + '/' + x.count + ' 場' : '待核對'),
-      x.legacy && x.legacy + ' 場舊格式缺完成時間', x.missing_venues && x.missing_venues + ' 個馬場欠資料',x.pages && x.pages + ' 場欠賽前分段頁',
+      x.legacy && x.legacy + ' 場舊格式缺完成時間', x.missing_venues && x.missing_venues + ' 個馬場欠資料',x.pages && x.pages + ' 場評分時未用到分段頁',
+      Number.isInteger(x.unverified_segments) && x.unverified_segments > 0 && x.unverified_segments <= x.sealed
+        && x.unverified_segments + ' 場分段來源或時間待核對',
+      Number.isSafeInteger(x.placeholder_impact) && x.placeholder_impact>0 && x.placeholder_impact<=x.horses
+        && x.placeholder_impact+' 匹末段計算受 999 秒異常值影響',
+      Number.isSafeInteger(x.placeholder_unverified) && x.placeholder_unverified>0 && x.placeholder_unverified<=x.horses
+        && x.placeholder_unverified+' 匹有 999 秒異常值，未能核實有冇影響',
+      Number.isSafeInteger(x.partial_races) && x.partial_races>0 && x.partial_races<=x.sealed
+        && Number.isSafeInteger(x.partial_missing_horses) && x.partial_missing_horses>=x.partial_races
+        && x.partial_missing_horses<=x.horses && x.partial_races+' 場有部分馬匹欠分段頁，共 '+x.partial_missing_horses+' 匹',
+      Number.isSafeInteger(x.invalid_cells) && x.invalid_cells>0 && '異常分段 '+x.invalid_cells+' 格，冇計入覆蓋',
       x.moved && x.moved + ' 匹無數據但分數有變',x.mismatched && x.mismatched + ' 匹身份待核'].filter(Boolean).join('，'),
     missed:'未見今次紀錄', timeout: '工作超時', overdue:'過咗時限仍未完成', partial:'部分步驟未完成',
     near_limit: x.limit && x.seconds ? '已用時限 ' + Math.round(100*x.seconds/x.limit) + '%' : '接近時限',
@@ -5384,7 +5400,7 @@ function wcRunStatus(x) {
     missing_log:'欠賽後紀錄', failed:'執行失敗', incomplete:x.issues?'賽後有 ' + x.issues + ' 項待核對':'賽後未核對',
     ambiguous:'賽後紀錄重疊', unreadable:'欠排程紀錄', read_error:'巡查未完成'
   };
-  return time + (Object.hasOwn(why,x.code) ? why[x.code] : '排程待核對');
+  return time + (Object.hasOwn(why,x.code) ? why[x.code] : '排程待核對') + (x.code === 'hk_live' && x.unverified_reason === 'missing_readiness' ? '；場數未核實（欠抽取記錄）' : x.code === 'hk_live' && x.unverified_reason === 'invalid_readiness' ? '；場數未核實（抽取記錄異常）' : '');
 }
 
 function wcHealthItem(x) {
@@ -5469,6 +5485,8 @@ function wcSourceObservation(key, x) {
       }
       if (snippets.length) text += '。' + p.match_date + ' 賽前初次分析 · ' + snippets.join('。');
     }
+  } else if (key === 'au' && x.code === 'check_unavailable') {
+    text = '連贏報價未能檢查';
   } else if (key === 'au' && x.diagnostic_only === true && Number.isInteger(x.races_expected) && x.races_expected > 0) {
     const n = x.races_expected, s = x.race_states || {};
     if (x.before_cutoff === true) text = '總檢時未到連贏取價時間';
@@ -5476,6 +5494,29 @@ function wcSourceObservation(key, x) {
       text = '總檢嗰刻，' + n + ' 場有 ' + s.verified_fresh + ' 場核實到同期連贏價' +
         (s.verified_stale ? '，' + s.verified_stale + ' 場過期' : '') +
         (s.evidence_invalid ? '，' + s.evidence_invalid + ' 場報價對唔上' : '');
+    const clocks = x.sealed_timetable_relation;
+    if (text && !x.before_cutoff && clocks) {
+      const counts = [clocks.same,clocks.changed,clocks.abandoned,clocks.unknown];
+      if (counts.every(v => Number.isInteger(v) && v >= 0 && v <= n)) {
+        const sealed = counts.reduce((a,b)=>a+b,0);
+        const fresh = x.fresh_by_timetable;
+        const values = fresh && [fresh.same,fresh.changed,fresh.abandoned,fresh.unknown];
+        if (sealed > 0 && sealed <= n && s.verified_fresh > 0 && values &&
+            values.every((v,i) => Number.isInteger(v) && v >= 0 && v <= counts[i]) &&
+            values.reduce((a,b)=>a+b,0) === s.verified_fresh) {
+          text += '。當中 ' + fresh.same + ' 場報價喺總檢時同時間表吻合' +
+            (fresh.changed ? '，' + fresh.changed + ' 場已改時' : '') +
+            (fresh.abandoned ? '，' + fresh.abandoned + ' 場已取消' : '') +
+            (fresh.unknown ? '，' + fresh.unknown + ' 場未能核實時間' : '') + '。只供覆查';
+        } else if (sealed > 0 && sealed <= n && (clocks.changed || clocks.abandoned || clocks.unknown)) {
+          text += '。核對 ' + sealed + ' 場已封存紀錄嘅開跑時間，' + clocks.same + ' 場吻合' +
+            (clocks.changed ? '，' + clocks.changed + ' 場已改時' : '') +
+            (clocks.abandoned ? '，' + clocks.abandoned + ' 場已取消' : '') +
+            (clocks.unknown ? '，' + clocks.unknown + ' 場未能核實' : '') +
+            '。開跑時間吻合唔代表報價仍然有效';
+        }
+      }
+    }
   }
   return text ? '<p class="wc-small">'+esc(text)+'</p>' : '';
 }
@@ -5498,7 +5539,8 @@ function renderDecisionCenter() {
     const checks = Array.isArray(row.checks) ? row.checks : [];
     const issues = checks.filter(c=>['warning','failed','unknown'].includes(c.status));
     const current = issues.filter(c=>c.status!=='unknown' || !previous || !['sources','field_alerts'].includes(c.id));
-    const main = current.length ? current : checks.filter(c=>['review','midday_lock'].includes(c.id));
+    const info = checks.filter(c=>c.id==='runtime' && c.code==='hk_live' && c.status==='ok' && ['missing_readiness','invalid_readiness'].includes(c.unverified_reason));
+    const main = [...(current.length ? current : checks.filter(c=>['review','midday_lock'].includes(c.id))), ...info];
     const fallback = previous ? '等候今日總檢' : '未有可核對資料';
     return `<article class="wc-health-item" data-state="${state}"><div class="wc-head"><h3>${title}</h3><span>${labels[state]}</span></div><ul>${main.map(wcHealthItem).join('') || '<li>'+fallback+'</li>'}</ul>${stale || previous ? '' : wcSourceObservation(key,row.observation)}</article>`;
   }).join('');

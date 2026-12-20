@@ -952,6 +952,156 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
             for name, status, detail in checks]
 
 
+def hk_live_price_checks(now: float, *, root: Path | None = None) -> list[dict]:
+    """Cover both days: the daily check can run before Hong Kong racing begins."""
+    tag = {"domain": "hkjc", "source": "港馬臨場收價"}
+    try:
+        for path in (REPO / ".agents/skills", REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto"):
+            if str(path) not in sys.path:
+                sys.path.insert(0, str(path))
+        from hkjc_live_windows import audit_meeting
+        at = datetime.fromtimestamp(now, ZoneInfo("Asia/Hong_Kong"))
+        days = {at.date(), at.date() - timedelta(days=1)}
+        pairs = hk_meeting_dirs(root or _hk_root())
+    except Exception as exc:
+        return [{**tag, "status": "error", "error": type(exc).__name__,
+                 "runtime": {"code": "hk_live_unreadable"}}]
+    result = []
+    for day, folder in pairs:
+        if day not in days or not re.fullmatch(r"\d{4}-\d\d-\d\d_(ShaTin|HappyValley)", folder.name):
+            continue
+        source = {**tag, "source": f"港馬臨場收價 {folder.name}"}
+        try:
+            record = audit_meeting(folder, at)
+            n, matched = record["samples"], record["both"]
+            gaps = set(record["ordinary_missing"]) | set(record["exotic_missing"])
+            races = sorted({int(s.split("/")[0][1:]) for s in gaps})
+            message = f"已過 {n} 格，獨贏位置同組合盤都有收價 {matched} 格"
+            for key, kind in (("ordinary_missing", "獨贏或位置"), ("exotic_missing", "連贏或位置 Q")):
+                if record[key]:
+                    message += f"，{kind}欠 " + "、".join(record[key][:8])
+            if not record["timetable_verified"]:
+                message += "，未能核實全日場數"
+            result.append({**source, "status": ("warn" if gaps else "ok" if n or not record["timetable_verified"] else "dormant"),
+                           "error": message if n or not record["timetable_verified"] else "等臨場收價",
+                           "runtime": {**record, "code": "hk_live", "date": day.isoformat(), "matched": matched, "races": races}})
+        except Exception as exc:
+            result.append({**source, "status": "error", "error": f"未能核對收價（{type(exc).__name__}）",
+                           "runtime": {"code": "hk_live_unreadable", "date": day.isoformat()}})
+    return result
+
+
+HK_FIELD_SOURCE = "港馬組合出賽名單"
+
+
+
+def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | None = None) -> dict:
+    """昨日逐場賽前封印，不共用前向測試嘅分母，唔會追寫開跑後嘅數據。"""
+    zone = ZoneInfo("Australia/Sydney")
+    end = datetime.fromtimestamp(now, zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday = end - timedelta(seconds=1)
+    day = yesterday.date().isoformat()
+    source = {"domain": "au", "source": "賽前分段留證"}
+    try:
+        scripts = str(REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import au_sectional_audit
+        expected = au_expected(yesterday.timestamp(), runs)
+        venues = [v for d, v in expected["meetings"] if d == day]
+        report = au_sectional_audit.audit_day(root or _au_root(), day, expected_venues=venues,
+                                              after_day=datetime.fromtimestamp(now, zone))
+        stats = report["verified"]
+        total = report.get("expected", 0)
+        sealed = stats.get("races", 0)
+        missing = report.get("missing_meetings", 0)
+        pages = stats.get("unavailable_races", 0)
+        horses = stats.get("horses", 0)
+        ok = stats.get("ok", 0)
+        history = stats.get("no_history", 0)
+        identity = stats.get("identity_mismatch", 0)
+        changed = stats.get("missing_moved", 0)
+        legacy = report["creation_only"].get("races", 0)
+        summary = [f"{day} 有完成時間嘅封存 {sealed}/{total} 場"]
+        if report.get("cancelled"):
+            summary.append(f"已核實取消 {report['cancelled']} 場，分開記錄")
+        if horses:
+            summary.append(f"{ok}/{horses} 匹有分段數據，{history} 匹冇往績")
+        splits = report.get("segments") or {}
+        source_problems = au_sectional_audit.source_problems(splits, sealed)
+        if exposure := au_sectional_audit.input_summary(splits):
+            summary.append(exposure)
+        if source_problems:
+            summary.append(au_sectional_audit.source_summary(source_problems))
+        if splits.get("unavailable"):
+            summary.append("未能核對逐段往績")
+        elif splits:
+            summary.append(f"逐段對到 {splits['verified_races']}/{total} 場、{splits['verified_runners']} 匹"
+                           f"（往績有首段 200 米 {splits['runner_first']} 匹、正中 200 米 {splits['runner_middle']} 匹、"
+                           f"末段 200 米 {splits['runner_last']} 匹，同一仗三段齊 {splits['runner_all_three_same_run']} 匹）")
+            if splits['cell_invalid']:
+                summary.append(f"異常分段 {splits['cell_invalid']} 格，冇計入覆蓋")
+        if legacy:
+            summary.append(f"{legacy} 場舊格式只有建立時間，另列唔計")
+        if missing:
+            summary.append(f"{missing} 個馬場搵唔到資料夾")
+        if not expected["known"]:
+            summary.append("未核實完整馬場名單")
+        if pages:
+            summary.append(f"{pages} 場評分時全場未用到分段頁")
+        if partial := au_sectional_audit.partial_summary(stats):
+            summary.append(partial)
+        if identity:
+            summary.append(f"{identity} 匹身份對唔上")
+        if changed:
+            summary.append(f"{changed} 匹冇分段數據但分數有變")
+        if report.get("unverified_cancellation"):
+            summary.append("取消場次未能核實，保留原場數")
+        if missing or sealed + legacy != total or identity or changed or splits.get("placeholder_impact"):
+            state = "error"
+        elif (legacy or not expected["known"] or pages or stats.get("no_prerace_page")
+              or splits.get("unavailable") or splits.get("cell_invalid") or exposure or source_problems
+              or report.get("unverified_cancellation")):
+            state = "warn"
+        else:
+            state = "ok" if total else "dormant"
+        return {**source, "status": state, "error": "，".join(summary),
+                "runtime": {"code": "sectional", "samples": total, "sealed": sealed, "pages": pages, "legacy": legacy,
+                            "horses": horses, "covered": ok, "no_history": history,
+                            "moved": changed, "missing_venues": missing, "mismatched": identity,
+                            "invalid_cells": splits.get("cell_invalid", 0),
+                            "placeholder_impact": splits.get("placeholder_impact", 0),
+                            "placeholder_unverified": splits.get("placeholder_unverified", 0),
+                            "partial_races": stats.get("partial_races", 0),
+                            "partial_missing_horses": stats.get("partial_missing_horses", 0),
+                            "segments": splits, "unverified_segments": sum(source_problems.values()),
+                            "cancelled": report.get("cancelled", 0),
+                            "known": bool(expected["known"]), "date": day}}
+    except Exception as exc:
+        return {**source, "status": "error", "error": f"{day} 未完成核對（{type(exc).__name__}）",
+                "runtime": {"code": "read_error"}}
+
+
+def daily_observations(day, now):
+    """Additional source evidence, separate from alarms and repair decisions."""
+    elapsed = datetime.fromtimestamp(now, ZoneInfo("Australia/Sydney"))
+    if elapsed.date().isoformat() != day:
+        return {}
+    out = {}
+    try:
+        from fixed_quote_health import FOLDER, audit
+        # Only folders explicitly present in today's active AU root. Absence
+        # cannot distinguish no meeting from an incomplete scheduling pass.
+        folders = [folder for folder in _au_root().glob(day + " *")
+                   if FOLDER.fullmatch(folder.name) and not folder.is_symlink() and folder.is_dir()]
+        if folders:
+            out["fixed_q"] = audit(folders, day=day, now=elapsed)
+    except Exception:
+        out["fixed_q"] = {"code": "check_unavailable"}
+    return out
+
+
+
 def build(day: str | None = None, now: float | None = None) -> dict:
     day = day or Date.today().isoformat()
     now = now or time.time()
@@ -968,7 +1118,9 @@ def build(day: str | None = None, now: float | None = None) -> dict:
     job_levels: dict = {}
     rep = {"version": VERSION, "date": day, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "sources": src, "field_alerts": fa, "coverage_gaps": cg, "stale_jobs": schedule_freshness(job_levels),
-           "job_levels": job_levels}
+           "job_levels": job_levels,
+           "runtime_checks": [au_sectional_check(now), *hk_live_price_checks(now)],
+           "source_observations": daily_observations(day, now)}
     errors = [s for s in src if s["status"] in ("error", "warn")]
     dead = [s for s in src if s["status"] == "dead"]
     check_errors = ([fa["error"]] if isinstance(fa.get("error"), str) else []) + \
@@ -980,11 +1132,12 @@ def build(day: str | None = None, now: float | None = None) -> dict:
     for d, v in cg.items():
         if isinstance(v, dict) and v.get("error"):
             check_errors.append(f"coverage[{d}]: {v['error']}")
+    runtime_bad = [r for r in rep["runtime_checks"] if r.get("status") in ("error", "warn", "dead", "failed")]
     nfa = sum(len(v) for v in fa.values() if isinstance(v, list))
     rep["summary"] = {"dead_sources": len(dead), "error_sources": len(errors), "check_errors": check_errors,
                       "dormant_domains": sorted({s["domain"] for s in src if s["status"] == "dormant"}),
-                      "field_alerts": nfa, "stale_jobs": len(rep["stale_jobs"]),
-                      "ok": not dead and not errors and not check_errors and nfa == 0 and not rep["stale_jobs"]}
+                      "field_alerts": nfa, "stale_jobs": len(rep["stale_jobs"]), "runtime_issues": len(runtime_bad),
+                      "ok": not dead and not errors and not check_errors and not runtime_bad and nfa == 0 and not rep["stale_jobs"]}
     return rep
 
 
@@ -1008,6 +1161,9 @@ def render(rep: dict) -> str:
         L.append(f"  {icon} [{r['domain']}] {r['source']}：{display}"
                  + ("" if r["model_input"] else "〔唔入模型〕") + extra
                  + (f" — {r['note']}" if r["note"] and r["status"] != "ok" else ""))
+    for r in rep.get("runtime_checks") or []:
+        if r.get("status") in ("warn", "error", "dead", "failed"):
+            L.append(f"  ⚠️ [{r.get('domain')}] {r.get('source')}：{r.get('error')}")
     for d, al in rep["field_alerts"].items():
         if isinstance(al, list):
             for a in al:
@@ -1032,6 +1188,14 @@ def _alarm_state(rep: dict) -> dict[str, str]:
             m[k] = "bad"
         elif r["status"] == "ok":
             m[k] = "ok"
+    for r in rep.get("runtime_checks") or []:
+        if not isinstance(r, dict) or not r.get("source"):
+            continue
+        k = f"runtime:{r.get('domain')}:{r['source']}"
+        if r.get("status") in ("warn", "error", "dead", "failed"):
+            m[k] = "bad"
+        elif r.get("status") == "ok":
+            m[k] = "ok"
     for label, level in (rep.get("job_levels") or {}).items():
         k = f"job:{label}"
         if level == "ok":
@@ -1054,6 +1218,18 @@ def _write_state(state_p: Path, state: dict) -> None:
     os.replace(tmp, state_p)
 
 
+def _runtime_fingerprint(entry: dict) -> str:
+    runtime = entry.get("runtime") or {}
+    if runtime.get("code") in ("hk_live", "hk_live_unreadable"):
+        problem = {"code": runtime.get("code"), "races": sorted(runtime.get("races") or []),
+                   "ordinary_missing": sorted(runtime.get("ordinary_missing") or []),
+                   "exotic_missing": sorted(runtime.get("exotic_missing") or []),
+                   "unverified_reason": runtime.get("unverified_reason")}
+    else:
+        problem = runtime
+    return json.dumps({"status": entry.get("status"), "runtime": problem}, sort_keys=True, ensure_ascii=False)
+
+
 def write_and_notify(rep: dict, telegram: bool) -> dict:
     out_dir = control_root() / "data_health"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1070,7 +1246,13 @@ def write_and_notify(rep: dict, telegram: bool) -> dict:
                 state = {}
             cur = _alarm_state(rep)
             opened = state.get("open", {})
-            new = [k for k, v in cur.items() if v == "bad" and k not in opened]
+            runtime = {f"runtime:{r.get('domain')}:{r['source']}":
+                       _runtime_fingerprint(r)
+                       for r in rep.get("runtime_checks") or []
+                       if isinstance(r, dict) and r.get("source") and r.get("status") in ("warn", "error", "dead", "failed")}
+            old_runtime = state.get("runtime", {})
+            new = [k for k, v in cur.items() if v == "bad" and
+                   (k not in opened or (k in runtime and old_runtime.get(k) != runtime[k]))]
             healed = [k for k in opened if cur.get(k) == "ok"]       # 只有確實觀察到健康先算恢復（dead→dormant／error 唔算）
             gone = [k for k in opened if cur.get(k) == "gone"]       # 刻意暫停嘅 job：靜靜清走
             if gone and not (new or healed):
@@ -1087,6 +1269,7 @@ def write_and_notify(rep: dict, telegram: bool) -> dict:
                     keep = {k: v for k, v in opened.items() if cur.get(k) not in ("ok", "gone")}
                     keep.update({k: rep["date"] for k in new})
                     state["open"] = keep
+                    state["runtime"] = runtime
                     _write_state(state_p, state)
     return {"written": str(out_dir / f"{rep['date']}.json"), "telegram_sent": sent}
 

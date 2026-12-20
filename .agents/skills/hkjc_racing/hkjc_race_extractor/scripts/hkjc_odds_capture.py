@@ -43,6 +43,7 @@ from typing import Callable
 
 GRAPHQL_GET_URL = "https://info.cld.hkjc.com/graphql/base-get/"
 ODDS_HISTORY = "HKJC_Odds_History.json"
+EXOTIC_SOURCE = "bet.hkjc.com GraphQL sp4e_racing_pmPool (QIN, QPL)"
 EXOTIC_HISTORY = "HKJC_Exotic_Odds_History.json"
 SOURCE = "bet.hkjc.com GraphQL sp4e_racing_pmPool (WIN, PLA)"
 SELLING = "START_SELL"
@@ -373,6 +374,43 @@ def parse_exotic_pools(payload: dict) -> dict[str, dict]:
                 "odds": prices,
             }
     return dict(sorted(races.items(), key=lambda item: int(item[0])))
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return result
+
+
+def _bad_number(value):
+    raise ValueError("non-finite JSON number")
+
+
+def read_observation(path: Path):
+    """Retain the exact bytes for a last check before replacing a derived view."""
+    skills = str(Path(__file__).resolve().parents[3])
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+    from shared_wong_choi.immutable_snapshot import bounded_regular_read
+    raw = bounded_regular_read(path)
+    return raw, json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_bad_number)
+
+
+def exotic_identity(day, venue, code):
+    if ({"ST": "ShaTin", "HV": "HappyValley"}.get(code) != venue
+            or not venue or datetime.fromisoformat(day).date().isoformat() != day):
+        raise ValueError("invalid exotic meeting")
+    return {"schema_version": 1, "platform": "hkjc", "date": day,
+            "venue": venue, "venue_code": code, "source": EXOTIC_SOURCE,
+            "scoring_input": False}
+
+
+def check_exotic_history(doc, identity):
+    if (not isinstance(doc, dict) or not isinstance(doc.get("snapshots"), list)
+            or any(type(doc.get(k)) is not type(v) or doc.get(k) != v
+                   for k, v in identity.items())):
+        raise ValueError("unverified exotic odds history")
 
 
 def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,

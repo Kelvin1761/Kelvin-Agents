@@ -986,3 +986,42 @@ def test_tennis_output_checks_sydney_settlement_boundary_and_warning(tmp_path):
     output = D.render(rep)
     assert '2026-12-17 有效行 0' in output
     assert '從未（按賽程）' not in output
+
+
+@pytest.mark.parametrize("status", ["error", "warn", "failed"])
+def test_summary_counts_runtime_problems(monkeypatch, status):
+    monkeypatch.setattr(D, "build_sources", lambda now: [])
+    monkeypatch.setattr(D, "check_sources", lambda *args: [])
+    monkeypatch.setattr(D, "tennis_output_checks", lambda *args, **kwargs: [])
+    monkeypatch.setattr(D, "field_alerts", lambda day: {})
+    monkeypatch.setattr(D, "coverage_gaps", lambda day: {})
+    monkeypatch.setattr(D, "schedule_freshness", lambda levels: [])
+    monkeypatch.setattr(D, "daily_observations", lambda *args: {})
+    monkeypatch.setattr(D, "au_sectional_check", lambda now: {"status": status})
+    monkeypatch.setattr(D, "hk_live_price_checks", lambda now: [{"status": "warn"}])
+    result = D.build("2026-12-20", NOW)
+    assert result["summary"]["ok"] is False
+    assert result["summary"]["runtime_issues"] == 2
+
+
+def test_runtime_alert_deduplicates_changes_and_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    sent = _tg(monkeypatch, OK_SENT)
+    report = _rep([])
+    entry = {"domain": "hkjc", "source": "live", "status": "warn", "error": "欠價",
+             "runtime": {"code": "hk_live", "races": [1], "ordinary_missing": ["R1/10"], "samples": 1, "matched": 0}}
+    report["runtime_checks"] = [entry]
+    D.write_and_notify(report, telegram=True)
+    D.write_and_notify(report, telegram=True)
+    assert len(sent) == 1 and "欠價" in sent[0][0]
+    entry["runtime"].update(samples=2, matched=1)
+    D.write_and_notify(report, telegram=True)
+    assert len(sent) == 1
+    entry["runtime"]["races"] = [2]
+    entry["runtime"]["ordinary_missing"] = ["R2/10"]
+    D.write_and_notify(report, telegram=True)
+    assert len(sent) == 2
+    entry["status"] = "ok"
+    D.write_and_notify(report, telegram=True)
+    D.write_and_notify(report, telegram=True)
+    assert len(sent) == 3 and "已恢復" in sent[-1][0]
