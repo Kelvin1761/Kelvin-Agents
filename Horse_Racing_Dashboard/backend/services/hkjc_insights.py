@@ -18,11 +18,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 VENUES = {"沙田": "ST", "ShaTin": "ST", "跑馬地": "HV", "HappyValley": "HV"}
-NOT_STARTED = re.compile(r"^(WV|WX|WXNR)", re.I)
 DRAW_BUCKETS = (("inner", 1, 4), ("middle", 5, 9), ("outer", 10, 99))  # 同檔位×跑法、戰場全景一個標準（Kelvin 2026-11-16／17）
 STYLES = ("front", "middle", "back")
 MEETINGS_KEPT = 1  # only the newest meeting (Kelvin 2026-11-04: no need to show previous race days)
-TABLE_LIMIT = 80
 HK = timezone(timedelta(hours=8))
 
 
@@ -56,36 +54,68 @@ def _result_files(results_root: Path):
 
 
 def load_runners(results_root: Path) -> list[dict]:
-    """One row per starter across every saved meeting."""
-    runners, seen = [], set()
+    """Actual starters for full results, known places only for a provisional race."""
+    import sys
+    root = Path(__file__).resolve().parents[3] / ".agents/skills/hkjc_racing"
+    for scripts in (root / "hkjc_daily_auto", root / "hkjc_wong_choi_auto/scripts"):
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+    from hkjc_result_position import result_position
+    from hkjc_racing_engine.career import classify_finish_status
+    from hkjc_racing_engine.starts import is_valid_start
+    chosen, conflicts = {}, set()
     for day, path in _result_files(results_root):
         try:
+            date.fromisoformat(day)
             meeting = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        for race in meeting.values() if isinstance(meeting, dict) else []:
-            if not isinstance(race, dict):
+        canonical = path.name == "full_day_results.json"
+        for raw_key, race in meeting.items() if isinstance(meeting, dict) else []:
+            if not isinstance(race, dict) or str(race.get("racedate") or day)[:10] != day:
                 continue
-            key = (str(race.get("racedate") or day)[:10], _int(race.get("race_no")))
-            if key in seen:
-                continue
-            seen.add(key)
+            number = _int(race.get("race_no"))
             venue = VENUES.get(str(race.get("venue") or ""))
-            starters = [r for r in race.get("results") or [] if not NOT_STARTED.match(str(r.get("pos") or ""))]
-            if not venue or not starters:
+            provisional = race.get("provisional", False)
+            if not number or not venue or not isinstance(provisional, bool):
                 continue
+            if str(raw_key).isdecimal() and int(raw_key) != number:
+                continue
+            results = race.get("results")
+            if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+                continue
+            starters = [r for r in results if is_valid_start(r.get("pos"))
+                        and classify_finish_status(result_position(r.get("pos")), r.get("pos"))
+                        in ("finished", "started_no_finish")]
+            if provisional:
+                # Old captures padded the places with every unconfirmed card entry.
+                starters = [r for r in starters if result_position(r.get("pos")) in (1, 2, 3, 4)]
+            if not any(result_position(r.get("pos")) == 1 for r in starters):
+                continue
+            key = (day, number)
+            priority = (not provisional, canonical)
+            if key in chosen and priority < chosen[key][0]:
+                continue
+            rows = []
             conditions = _race_conditions(race)
-            field = len(starters)
             for row in starters:
-                early = _int(str(row.get("running_positions") or "").split()[0] if row.get("running_positions") else None)
-                runners.append({
-                    "day": str(race.get("racedate") or day)[:10], "venue": venue, "race": _int(race.get("race_no")),
+                pos = result_position(row.get("pos"))
+                positions = str(row.get("running_positions") or "").split()
+                rows.append({
+                    "day": day, "venue": venue, "race": number,
+                    "provisional": provisional, "field": len(starters) if not provisional else None,
                     **conditions, "jockey": str(row.get("jockey") or "").strip(),
                     "trainer": str(row.get("trainer") or "").strip(), "draw": _int(row.get("draw")),
-                    "pos": _int(row.get("pos")), "early": early, "field": field,
+                    "pos": pos, "early": _int(positions[0]) if not provisional and positions else None,
                     "horse": str(row.get("horse_name") or "").strip(),
                 })
-    return runners
+            if key in chosen and priority == chosen[key][0]:
+                if chosen[key][1] != rows:
+                    conflicts.add(key)
+                continue
+            conflicts.discard(key)
+            chosen[key] = priority, rows
+    return [row for key, (_, rows) in chosen.items() if key not in conflicts for row in rows]
 
 
 def load_card(racing_root: Path, *, keep: int = MEETINGS_KEPT) -> list[dict]:
@@ -163,7 +193,8 @@ def _standings(rows, key, card=()):
                       "rides": len(groups.get(name, [])) + rides.get(name, 0)})
     # 馬會排法：冠、亞、季、殿次數，再按出賽少者先；未有賽果嘅按今晚坐騎多者先。
     table.sort(key=lambda t: (*(-n for n in t["w"]), t["starts"], -t["rides"]))
-    return table[:TABLE_LIMIT]
+    # The UI folds long lists. Its “顯示全部” must cover the same starts as the other two tables.
+    return table
 
 
 def _bias(rows):
@@ -201,9 +232,9 @@ def _meeting_races(rows):
         first = field[0]
         out.append({
             "race": number, "distance": first["distance"], "rail": first["rail"], "going": first["going"],
-            "class": first["class"], "field": first["field"],
+            "class": first["class"], "field": first["field"], "provisional": first["provisional"],
             "placed": [{"pos": r["pos"], "horse": r["horse"], "jockey": r["jockey"], "trainer": r["trainer"],
-                        "draw": r["draw"], "bucket": draw_bucket(r["draw"]), "style": run_style(r["early"], r["field"])}
+                        "draw": r["draw"], "bucket": draw_bucket(r["draw"]), "style": None if r["provisional"] else run_style(r["early"], r["field"])}
                        for r in placed],
         })
     return out
@@ -221,25 +252,62 @@ def build_insights(results_root: Path, *, card_root: Path | None = None, today: 
     for day in days:
         rows = [r for r in runners if r["day"] == day]
         declared = [r for r in card if r["day"] == day]
-        # Only races still to run come from the card; a finished race's names are its starters.
+        # One HK venue per day. Disagreeing or provisional results cannot enter statistics.
+        venues = {r["venue"] for r in (declared or rows)}
+        if len(venues) != 1:
+            continue
+        rows = [r for r in rows if r["venue"] in venues]
         done = {r["race"] for r in rows}
+        confirmed = [r for r in rows if not r["provisional"]]
         upcoming = [r for r in declared if r["race"] not in done]
         meetings.append({
             "day": day, "venue": (rows or declared)[0]["venue"],
             "scheduled": len({r["race"] for r in rows + declared}),
             "races": _meeting_races(rows),
-            "jockeys": _standings(rows, lambda r: r["jockey"], upcoming),
-            "trainers": _standings(rows, lambda r: r["trainer"], upcoming),
-            "combos": _standings(rows, lambda r: (r["jockey"], r["trainer"]), upcoming),
-            "bias": _bias(rows),  # 全日（舊介面保留）；分場地睇 bias_by_surface
-            "bias_by_surface": _bias_by_surface(rows),
+            "jockeys": _standings(confirmed, lambda r: r["jockey"], upcoming),
+            "trainers": _standings(confirmed, lambda r: r["trainer"], upcoming),
+            "combos": _standings(confirmed, lambda r: (r["jockey"], r["trainer"]), upcoming),
+            "bias": _bias(confirmed),  # 全日（舊介面保留）；分場地睇 bias_by_surface
+            "bias_by_surface": _bias_by_surface(confirmed),
         })
+    if not meetings:
+        return {"status": "unavailable", "generated_at": datetime.now(timezone.utc).isoformat()}
     return {
-        "status": "valid",
+        "status": "valid", "results_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "latest_is_today": days[0] == today.isoformat(),
+        "latest_is_today": meetings[0]["day"] == today.isoformat(),
         "meetings": meetings,
     }
+
+
+def select_insights(fresh, cached):
+    """An incomplete refresh must not silently demote a confirmed race or revive legacy live counts."""
+    def usable(doc):
+        if (not isinstance(doc, dict) or doc.get("status") != "valid" or doc.get("results_version") != 2
+                or not isinstance(doc.get("meetings"), list) or not doc["meetings"]):
+            return False
+        for meeting in doc["meetings"]:
+            if (not isinstance(meeting, dict) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(meeting.get("day")))
+                    or meeting.get("venue") not in ("ST", "HV") or not isinstance(meeting.get("races"), list)):
+                return False
+            for row in meeting["races"]:
+                if (not isinstance(row, dict) or type(row.get("race")) is not int
+                        or row["race"] < 1 or not isinstance(row.get("provisional"), bool)):
+                    return False
+        return True
+
+    def official(meeting):
+        return {row["race"] for row in meeting["races"] if row.get("provisional") is False}
+
+    if not usable(cached):
+        return fresh if usable(fresh) else {"status": "unavailable"}
+    if usable(fresh):
+        current, previous = fresh["meetings"][0], cached["meetings"][0]
+        if (current["day"] > previous["day"]
+                or (current["day"] == previous["day"] and current["venue"] == previous["venue"]
+                    and official(previous) <= official(current))):
+            return fresh
+    return {**cached, "stale": True, "latest_is_today": False}
 
 
 def export_insights(repo_root: Path) -> dict:

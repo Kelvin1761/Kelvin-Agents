@@ -853,7 +853,7 @@ def tennis_nights(now, *, directory=None):
             status, code, text = "error", "night_missing", "已發佈，有賽前資料或預測缺漏"
         elif r.get("quality_missing"):
             status, code, text = "warn", "night_unverified", "已發佈，未能核實分析覆蓋"
-        elif r["sources"] or r.get("source_warnings"):
+        elif r["sources"] or r.get("source_warnings") or r.get("conflicts"):
             status, code, text = "warn", "night_source", "已發佈"
         else:
             status, code, text = "ok", "normal", "分析同網頁發佈有紀錄"

@@ -249,7 +249,7 @@ def _write_snapshot_unlocked(meeting_dir: Path, *, race_date: str, venue: str, v
         return path
     at = captured_at or datetime.now().astimezone()
     doc["snapshots"].append({
-        "captured_at": at.isoformat(timespec="seconds"),
+        "captured_at": at.isoformat(),
         "label": label,
         "races": races,
     })
@@ -387,7 +387,7 @@ def parse_exotic_pools(payload: dict, *, unpadded=False) -> dict[str, dict]:
                     raise ValueError("duplicate exotic combination")
                 seen.add(comb)
                 price = _price(node.get("oddsValue"))
-                if price is not None and (not unpadded or price > 1):
+                if price is not None and price > 1:
                     prices[comb] = price
             races.setdefault(race_no, {})[kind] = {
                 "status": pool.get("sellStatus") or pool.get("status"),
@@ -473,7 +473,7 @@ def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,
         if label is None:
             raise ValueError("no exotic pools in response")
         return
-    snapshot = {"captured_at": at.isoformat() if label is None else at.isoformat(timespec="seconds"),
+    snapshot = {"captured_at": at.isoformat(),
                 "races": races}
     if label is not None:
         snapshot["label"] = label

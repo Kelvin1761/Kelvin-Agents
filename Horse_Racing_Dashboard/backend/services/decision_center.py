@@ -137,7 +137,7 @@ def _health(root, health, now):
                 if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(details.get("slot") or "")):
                     check["slot"] = details["slot"]
                 for field in ("seconds", "limit", "locked", "baseline_seconds", "recent_seconds", "issues",
-                              "sealed", "pages", "moved", "missing_venues", "mismatched", "legacy",
+                              "sealed", "pages", "moved", "missing_venues", "mismatched", "legacy", "unverified_segments",
                               "podiums", "pending", "pending_races", "pending_priced", "irregular", "finish_gaps",
                               "stale", "matched", "void", "unpaired", "missing_place", "settle_errors",
                               "expected", "missing_meetings"):

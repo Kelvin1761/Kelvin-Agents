@@ -119,7 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       restoreTennisView, tennisStats, tennisPnl, tennisSelectRows, tennisRenderBets, tennisLoadMore, setTennisFilter, renderTennisWorkspace, loadSportsBetLedger,
       setTennisQueryForTest: (query) => { tennisSearch = query; },
       setTennisLimitForTest: (limit) => { tennisLimit = limit; },
-      renderHkjcInsights, setInsights, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
+      renderHkjcInsights, setInsights, showInsights, saveRacingView, restoreRacingView, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
       nbaShouldAutoRefresh, racingShouldAutoRefresh, checkForNewSnapshot, setNbaPeriod, setSportsTab,
       setPendingBetSyncForTest: (value) => { hasPendingCommittedChanges = value; }, reloadSnapshot, restoreNbaTrackingView,
       getSportsTabForTest: () => activeSportsTab,
@@ -1152,7 +1152,7 @@ test("retrospective results stay in research history and separate costs from hit
   assert.match(body, /Bonus 分飛.*逐注定整張扣本金/);
   assert.match(body, /模型六成、市場四成.*621 場換首選.*並列第一.*仍然落後純市場/);
   assert.equal((body.match(/<details class="wc-research-topic"/g) || []).length, 6);
-  assert.doesNotMatch(closed, /雙膽互換|286 個賽日|沙田直路首選/);
+  assert.doesNotMatch(closed, /雙膽互換|342 個賽日|沙田直路首選|351 日之中|原定 5%/);
   assert.equal((body.match(/<details class="wc-research-topic" open>/g) || []).length, 1);
   assert.doesNotMatch(closed, /621 場換首選/);
   assert.match(body, /175 組三T.*1,000.*2 次.*0 次/);
@@ -2752,11 +2752,11 @@ test("HKJC 即場形勢 is a one-page race-day overview with results on a second
   const data={status:'valid',latest_is_today:true,meetings:[day('2026-11-04','HV'),{...day('2026-11-01','ST'),jockeys:[{name:'舊騎師',...tally(1,[1,0,0,0])}]}]};
   const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_insights:data});
   let html=api.renderHkjcInsights();
-  for(const text of ['即場形勢','今晚','騎師','練馬師','騎練合作','最旺騎師','最旺練馬師','場地偏差 · 頭馬','場地偏差 · 上名','潘頓','伍鵬志','內檔 1–4','放頭'])assert.ok(html.includes(text),text);
+  for(const text of ['即場形勢','今日','騎師','練馬師','騎練合作','最旺騎師','最旺練馬師','場地偏差 · 頭馬','場地偏差 · 上名','潘頓','伍鵬志','內檔 1–4','放頭'])assert.ok(html.includes(text),text);
   assert.doesNotMatch(html,/頭馬放頭|頭馬內檔/);
   assert.match(html,/潘頓<span class="ins-x">×<\/span>伍鵬志/);assert.doesNotMatch(html,/<b>x<\/b>/);
   assert.doesNotMatch(html,/ROI|win_odds|\$\d|本季|近 30 日/);assert.doesNotMatch(html,/舊騎師/);
-  api.setInsights('day','2026-11-01');html=api.renderHkjcInsights();assert.match(html,/舊騎師/);assert.doesNotMatch(html,/今晚即場更新/);
+  api.setInsights('day','2026-11-01');html=api.renderHkjcInsights();assert.match(html,/舊騎師/);assert.doesNotMatch(html,/今日即場更新/);
   api.setInsights('tab','results');html=api.renderHkjcInsights();assert.match(html,/第 1 場/);assert.match(html,/靖哥哥/);assert.doesNotMatch(html,/最旺騎師/);
   assert.match(loadTemplateFunctions(EMPTY_DASHBOARD_DATA).renderHkjcInsights(),/暫未能讀取/);
 });
@@ -2778,7 +2778,7 @@ test("HKJC 即場形勢 splits 場地偏差 into a 頭馬 card and a 上名 card
   const tonight={day:'2026-11-04',venue:'HV',scheduled:9,jockeys:[{name:'布文',...zero,rides:7}],trainers:[{name:'方嘉柏',...zero,rides:5}],combos:[{name:['布文','方嘉柏'],...zero,rides:2}],bias:bias(zero),races:[]};
   api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_insights:{status:'valid',latest_is_today:true,meetings:[tonight,raced]}});
   html=api.renderHkjcInsights();
-  assert.match(html,/今晚即場更新/);assert.match(html,/布文/);assert.match(html,/<b>0<\/b><small>\/ 9 場<\/small>/);
+  assert.match(html,/今日即場更新/);assert.match(html,/布文/);assert.match(html,/<b>0<\/b><small>\/ 9 場<\/small>/);
   assert.equal((html.match(/class="ins-chip"/g)||[]).length,9);
   // Nobody has a place yet, so no leader is named.
   assert.match(html,/ins-leader--empty"><span>最旺騎師<\/span><strong>—/);
@@ -4291,7 +4291,7 @@ test("HK swaps display all six orders and hide stale or missing ranks", () => {
     assert.doesNotMatch(show({...race,...changes}), /共 6 注|兩注合計/);
   }
   const text = wcDevelopmentResults();
-  for (const t of ['雙膽互換','286 個賽日','−29.9%','暫時唔設最低賠率','209 日中有 56 日','全失 1 日','全失 44 日','1,154 匹','直路首選']) assert.ok(text.includes(t));
+  for (const t of ['雙膽互換','342 個賽日','−41.82%','−32.77%','351 日之中','最多 13 日','最多 88 日','分注亦蝕','497 匹有可用走位','最高去到 18.3%','暫時唔設最低賠率','209 日中有 56 日','全失 1 日','全失 44 日','1,154 匹','直路首選']) assert.ok(text.includes(t));
   const topics = Array.from(text.matchAll(/<summary>[^<]+<span>(\d+) 項<\/span><\/summary><dl>([\s\S]*?)<\/dl>/g));
   assert.equal(topics.length,6);
   for (const m of topics) assert.equal((m[2].match(/<dt>/g)||[]).length, Number(m[1]));
@@ -4329,4 +4329,67 @@ test('HK live coverage counts actual windows and never renders unexpected race t
   assert.doesNotMatch(run({}), /bad-source/);
   assert.match(run({matched:12}), /賽前收價待核對/);
   assert.match(run({code:'hk_live_unreadable'}), /賽前收價紀錄未能核對/);
+});
+
+test('AU sectionals separate unused score input from identity or clock uncertainty', () => {
+  const run = value => loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,learning_board:{
+    generated_at:new Date().toISOString(),decision_center:{decisions:{count:0,rows:[]},
+    health:{system:'ok',domains:{au:{status:'warning',checks:[{
+      id:'runtime',code:'sectional',count:10,sealed:9,pages:1,status:'warning',unverified_segments:value
+    }]}}}}}}).renderDecisionCenter();
+  assert.match(run(3), /1 場評分時未用到分段頁，3 場分段來源或時間待核對/);
+  assert.doesNotMatch(run(11), /11 場分段來源/);
+  assert.doesNotMatch(run('<script>'), /<script>/);
+});
+
+
+test("HKJC 速報分開列示，正式賽果先計入進度同場地統計",()=>{
+  const t={starts:1,w:[1,0,0,0],top3:1,top4:1};
+  const bias={draw:{inner:t,middle:t,outer:t},style:{front:t,middle:t,back:t}};
+  const m={day:'2026-12-20',venue:'ST',scheduled:11,jockeys:[],trainers:[],combos:[],bias,
+    races:[{race:1,provisional:false,placed:[]},{race:2,provisional:true,placed:[{pos:1,horse:'快馬',jockey:'甲',trainer:'乙'}]}]};
+  const data={status:'valid',latest_is_today:true,meetings:[m]};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_insights:data});
+  const html=api.renderHkjcInsights();
+  assert.match(html,/正式賽果<\/span><b>1<\/b><small>\/ 11 場/);
+  assert.match(html,/第 2 場係速報/);
+  assert.match(html,/1 場冠亞季（共 3 個位）/);
+  assert.equal((html.match(/ins-chip--done/g)||[]).length,1);
+  assert.equal((html.match(/ins-chip--pending/g)||[]).length,1);
+  api.setInsights('tab','results');
+  const results=api.renderHkjcInsights();
+  assert.match(results,/第 1 場 · 正式/);
+  assert.match(results,/第 2 場 · 速報/);
+  assert.match(results,/快馬/);
+  api.showInsights();
+  api.saveRacingView("v-next");
+  api.setInsights("tab","overview");
+  api.restoreRacingView();
+  assert.match(api.renderHkjcInsights(),/第 2 場 · 速報/);
+  const stale=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_insights:{...data,stale:true}});
+  assert.match(stale.renderHkjcInsights(),/上次嘅紀錄/);
+  assert.doesNotMatch(stale.renderHkjcInsights(),/即場更新/);
+  assert.deepEqual(Object.keys(stale.hkjcInraceBias({date:m.day,scenario:{}},'draw')),[]);
+});
+
+
+test("HKJC 過關研究按逐日核實總回款重算，分注同三關不可撈亂",()=>{
+  const template=fs.readFileSync(new URL("../static_template.html",import.meta.url),"utf8");
+  const text=template.split("每日三匹，分開買定過三關？</dt><dd>")[1].split("</dd>")[0];
+  // Aggregate returns on the same jointly verified dates from EXP-192, cross-checked by EXP-195.
+  const days=342;
+  const pct=gross=>((gross/days-1)*100).toFixed(2).replace("-","−")+"%";
+  assert.ok(text.includes(days+" 個賽日"));
+  for (const [market,single,treble] of [["獨贏",890.75/3,198.983],["位置",910.35/3,229.91949]]) {
+    assert.ok(text.includes(market+"分注 "+pct(single)+"，三關 "+pct(treble)+"。"),market);
+  }
+});
+
+test("每日分差最大一場嘅命中、位置回報同兩關比較用返同一批賽日",()=>{
+  const template=fs.readFileSync(new URL("../static_template.html",import.meta.url),"utf8");
+  const text=template.split("淨揀每日分差最大嗰場，會唔會有賺？</dt><dd>")[1].split("</dd>")[0];
+  const pct=gross=>((gross/342-1)*100).toFixed(2).replace("-","−")+"%";
+  assert.ok(text.includes("342 日，首選贏 130 次，獨贏回報 "+pct(318.1)));
+  assert.ok(text.includes("入位 242 次（"+(24200/342).toFixed(2)+"%），位置回報 "+pct(318.57)));
+  assert.ok(text.includes("位置平分兩注 "+pct((318.57+299.33)/2)+"，過兩關 "+pct(274.336)));
 });

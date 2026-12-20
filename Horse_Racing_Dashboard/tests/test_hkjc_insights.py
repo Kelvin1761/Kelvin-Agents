@@ -134,3 +134,103 @@ def test_turf_only_day_has_one_surface(tmp_path):
     meeting(tmp_path, '2026-11-26', '跑馬地', [[runner('1', '甲', 'T1', 1, '1 1 1')]])
     day = build_insights(tmp_path, today=date(2026, 11, 26))['meetings'][0]
     assert list(day['bias_by_surface']) == ['turf']
+
+
+def _mixed_results(root, *, day="2026-11-04", venue="跑馬地"):
+    live = root / "_live"
+    live.mkdir(exist_ok=True, parents=True)
+    first = [runner(str(i), name, "T1", i, "1 2 3") for i, name in enumerate("甲乙丙", 1)]
+    second = [runner(str(i), name, "T2", i, "") for i, name in enumerate("戊己庚", 1)]
+    second.append(runner("", "未確認", "T9", 4, ""))
+    payload = {"1": dict(racedate=day, venue=venue, race_no=1, results=first),
+               "2": dict(racedate=day, venue=venue, race_no=2, provisional=True, results=second)}
+    path = live / f"{day}.json"
+    path.write_text(json.dumps(payload))
+    return path, payload
+
+
+def test_provisional_places_but_no_invented_starts_or_bias(tmp_path):
+    path, payload = _mixed_results(tmp_path)
+    data = build_insights(tmp_path)
+    day = data["meetings"][0]
+    assert day["scheduled"] == 2
+    r1, r2 = day["races"]
+    assert r2["provisional"] and not r1["provisional"]
+    assert len(r2["placed"]) == 3 and r2["field"] is None and r1["field"] == 3
+    assert all(p["style"] is None for p in r2["placed"])
+    assert {r["name"] for r in day["jockeys"]} == set("甲乙丙")
+    assert [r["name"] for r in day["trainers"]] == ["T1"]
+    assert len(day["combos"]) == 3
+    assert day["bias"]["draw"]["inner"]["starts"] == 3
+    assert day["bias_by_surface"]["turf"]["races"] == 1
+    payload["2"].update(provisional=False, results=[runner(str(i), name, "T2", i, "1 2 3")
+                                                    for i, name in enumerate("己庚戊", 1)])
+    path.write_text(json.dumps(payload))
+    fresh = build_insights(tmp_path)
+    from services.hkjc_insights import select_insights
+    assert select_insights(fresh, data) == fresh
+    day = fresh["meetings"][0]
+    assert not day["races"][1]["provisional"] and day["bias_by_surface"]["turf"]["races"] == 2
+    assert day["races"][1]["placed"][0]["jockey"] == "己"
+    assert day["bias"]["draw"]["inner"]["starts"] == 6
+    for older in (None, {"status": "unavailable"}, data):
+        fallback = select_insights(older, fresh)
+        assert fallback["stale"] and not fallback["latest_is_today"] and fallback["meetings"] == [day]
+    assert "stale" not in fresh
+    assert select_insights(None, {"status": "valid", "meetings": [day]})["status"] == "unavailable"
+
+
+def test_invalid_canonical_does_not_hide_newer_full_result(tmp_path):
+    _mixed_results(tmp_path)
+    meeting(tmp_path, "2026-11-04", "跑馬地", [[]])
+    live = build_insights(tmp_path)
+    assert len(live["meetings"][0]["races"]) == 2
+    path = next(tmp_path.rglob("full_day_results.json"))
+    cache = json.loads(path.read_text())
+    cache["1"].update(provisional=True, results=[runner("1", "過期", "T3", 1, "")])
+    path.write_text(json.dumps(cache))
+    assert build_insights(tmp_path)["meetings"] == live["meetings"]
+
+
+def test_bad_live_identity_or_status_cannot_create_starts(tmp_path):
+    path, payload = _mixed_results(tmp_path)
+    for bad in (dict(race_no=2), dict(racedate="2026-11-05"), dict(provisional="False"),
+                dict(provisional=None), dict(venue=""), dict(results=[None])):
+        path.write_text(json.dumps({"1": {**payload["1"], **bad}}))
+        assert build_insights(tmp_path)["status"] == "unavailable"
+    path.write_text(json.dumps({"1": payload["1"], "2": {**payload["2"], "venue": "沙田"}}))
+    assert build_insights(tmp_path)["status"] == "unavailable"
+    card(tmp_path, "2026-11-04_HappyValley", [(1, "甲", "T1"), (2, "丁", "T2")])
+    assert len(build_insights(tmp_path, card_root=tmp_path)["meetings"][0]["races"]) == 1
+
+
+def test_fallback_never_uses_incomplete_or_older_schema_documents(tmp_path):
+    from services.hkjc_insights import select_insights
+    _mixed_results(tmp_path)
+    actual = build_insights(tmp_path)
+    for meetings in (None, [], ["bad"], [{"day": "not a date"}],
+                     [{**actual["meetings"][0], "races": [{"race": "1", "provisional": "False"}]}]):
+        assert select_insights(None, {**actual, "meetings": meetings}) == {"status": "unavailable"}
+    next_day = {**actual, "meetings": [{**actual["meetings"][0], "day": "2026-11-05", "races": []}]}
+    assert select_insights(next_day, actual) == next_day
+    assert select_insights(actual, next_day)["stale"]
+
+
+def test_over_eighty_partnerships_reconcile_with_all_starts(tmp_path):
+    meeting(tmp_path, "2026-11-04", "跑馬地",
+            [[runner(str(n), f"J{n}", f"T{race}", n, "1 2 3") for n in range(1, 13)] for race in range(9)])
+    day = build_insights(tmp_path)["meetings"][0]
+    assert len(day["combos"]) == 108
+    for key in ("jockeys", "trainers", "combos"):
+        assert sum(r["starts"] for r in day[key]) == 108
+        assert sum(r["top3"] for r in day[key]) == 27
+
+
+def test_do_not_treat_unconfirmed_scratched_or_unplaced_card_as_confirmed_starts(tmp_path):
+    codes = ["1", "2 平頭馬", "2 平頭馬", "PU", "TNP", "SCR", "WXNR", "WV-A", "VOID", "退出", "", "1??"]
+    meeting(tmp_path, "2026-11-04", "跑馬地", [
+        [runner(code, f"J{i}", "T1", i, "") for i, code in enumerate(codes, 1)]])
+    day = build_insights(tmp_path)["meetings"][0]
+    assert day["races"][0]["field"] == 4
+    assert [row["pos"] for row in day["races"][0]["placed"]] == [1, 2, 2]
+    assert sum(row["starts"] for row in day["jockeys"]) == 4

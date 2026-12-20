@@ -44,16 +44,24 @@ def _unavailable(meeting, history, candidates, rows, now):
 
     if not rows:
         return set()
-    fields = {}
+    fields, invalid = {}, set()
     for row in rows:
         number = str(row["race"])
-        runners = row["runners"]
-        field = {"horse_numbers": [int(item["no"]) for item in runners],
-                 "horse_names": {str(item["no"]): item["name"] for item in runners},
-                 "start_at": candidates[row["race"]][0][1].isoformat()}
-        if fields.setdefault(number, field) != field:
-            raise ValueError("inconsistent preview identities")
-    vetoed = shadow.quote_vetoes(meeting, fields, as_of=now)
+        try:
+            runners = row["runners"]
+            numbers = [int(str(item["no"])) for item in runners]
+            if len(numbers) < 2 or min(numbers) < 1 or len(set(numbers)) != len(numbers):
+                raise ValueError("invalid runner numbers")
+            field = {"horse_numbers": sorted(numbers),
+                     "horse_names": {str(n): item["name"] for n, item in zip(numbers, runners)},
+                     "start_at": candidates[row["race"]][0][1].isoformat()}
+            if fields.setdefault(number, field) != field:
+                invalid.add(number)
+        except (ValueError, KeyError, IndexError, TypeError, OverflowError):
+            invalid.add(number)
+    for number in invalid:
+        fields.pop(number, None)
+    vetoed = invalid.union(shadow.quote_vetoes(meeting, fields, as_of=now) if fields else ())
     hidden = set()
     for row in rows:
         number = str(row["race"])
@@ -95,23 +103,6 @@ def build_preview(meeting, now, *, data_root, clock=None, verify=None):
         location = prediction_snapshot_dir(meeting, 'Prediction_Snapshots')
         return win.scoring_candidates(location, as_of=at)
     candidates = current_snapshots(now)
-    if verify is not None:
-        def recheck(read_clock):
-            at = read_clock()
-            if (at < now or current_snapshots(at) != candidates
-                    or _ledger_revision(ledger) != ledger_revision
-                    or model.model_id('hkjc') != version
-                    or _unavailable(meeting, history, candidates, output, at)
-                    or _read_history(path) != raw):
-                raise ValueError('inputs changed during preview')
-            final = read_clock()
-            if final < at or final.astimezone(win.HK).date().isoformat() != day:
-                raise ValueError('publication time changed')
-            for row in output:
-                post = candidates[row["race"]][0][1]
-                if final >= post or row["locked"] != (final >= post - timedelta(minutes=10)):
-                    raise ValueError('race crossed cutoff during preview')
-        verify.append(recheck)
     output = []
     for number, snapshots in sorted(candidates.items()):
         post = snapshots[0][1]
@@ -143,6 +134,24 @@ def build_preview(meeting, now, *, data_root, clock=None, verify=None):
             continue
     hidden = _unavailable(meeting, history, candidates, output, now)
     output = [row for row in output if (row["race"], row["arm"]) not in hidden]
+    if verify is not None:
+        selected = tuple(output)
+        def recheck(read_clock):
+            at = read_clock()
+            if (at < now or current_snapshots(at) != candidates
+                    or _ledger_revision(ledger) != ledger_revision
+                    or model.model_id('hkjc') != version
+                    or _unavailable(meeting, history, candidates, selected, at)
+                    or _read_history(path) != raw):
+                raise ValueError('inputs changed during preview')
+            final = read_clock()
+            if final < at or final.astimezone(win.HK).date().isoformat() != day:
+                raise ValueError('publication time changed')
+            for row in selected:
+                post = candidates[row["race"]][0][1]
+                if final >= post or row["locked"] != (final >= post - timedelta(minutes=10)):
+                    raise ValueError('race crossed cutoff during preview')
+        verify.append(recheck)
     return {'day': day, 'generated_at': now.isoformat(), 'label': 'Shadow・未驗證・未入分・賽前預覽', 'races': output}
 
 
@@ -200,12 +209,15 @@ def throttled_worker(root, timeout=PREVIEW_TIMEOUT, interval=120):
         except BlockingIOError:
             return 'busy'
         lock.seek(0)
+        saved = lock.read().strip()
+        repeated = saved.startswith('failed:')
         try:
-            last = float(lock.read())
+            last = float(saved.removeprefix('failed:'))
         except ValueError:
             last = 0
         now = time.time()
-        cooldown = min(30, interval) if last < 0 else interval
+        # One prompt retry after a failure. Further failures use the normal interval.
+        cooldown = min(30, interval) if last < 0 and not repeated else interval
         if 0 <= now - abs(last) < cooldown:
             return 'throttled'
         lock.seek(0)
@@ -220,8 +232,16 @@ def throttled_worker(root, timeout=PREVIEW_TIMEOUT, interval=120):
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
             lock.seek(0)
             lock.truncate()
-            lock.write(str(-time.time()))
+            end = time.time()
+            lock.write(f'failed:{end}' if repeated or last < 0 else str(-end))
             lock.flush()
+            # Forward only the child’s standard day/error notices. Never expose paths or tracebacks.
+            import re
+            details = getattr(exc, 'stderr', None)
+            if isinstance(details, bytes):
+                for line in details[-1500:].decode('utf-8', errors='replace').splitlines()[-4:]:
+                    if re.fullmatch(r'Benter preview warning: [0-9]{4}-[0-9]{2}-[0-9]{2}: [A-Za-z]{1,48}', line):
+                        print(line, file=sys.stderr)
             print(f'Benter preview warning: {type(exc).__name__} elapsed={max(0, time.time()-now):.1f}s', file=sys.stderr)
             return 'failed'
     return 'ok'

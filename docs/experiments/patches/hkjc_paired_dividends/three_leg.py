@@ -51,6 +51,14 @@ def select_days(cards, *, calendar=None):
     return chosen, excluded
 
 
+def receipt_place_count(receipt):
+    """Paid count from a separately verified historical source, never a forecast input."""
+    places = receipt.get("verified_paid_count", paid_places(receipt['declared']))
+    if type(places) is not int or places not in (2, 3):
+        raise ValueError("historical place count mismatch")
+    return places
+
+
 def _verified_place_count(race, active, html, roster, found, receipts):
     """Historical payout only. Caller supplies a separately checked official receipt."""
     default = paid_places(active)
@@ -67,7 +75,12 @@ def _verified_place_count(race, active, html, roster, found, receipts):
             or len(receipt['withdrawn']) != len(set(receipt['withdrawn']))
             or receipt['declared'] != active + len(receipt['withdrawn'])):
         raise ValueError('historical place receipt mismatch')
-    return paid_places(receipt['declared'])
+    # Exact historical settlement only. Withdrawal timing can change how many
+    # are paid, even with the same number of declared and actual starters.
+    places = receipt_place_count(receipt)
+    if len(found) != places:
+        raise ValueError("historical place count mismatch")
+    return places
 
 
 def dividend_tables(race, raw, supplement, *, withdrawal_audit=None, roster=None, receipts=None):
@@ -81,8 +94,13 @@ def dividend_tables(race, raw, supplement, *, withdrawal_audit=None, roster=None
         html = f.read(8_000_001)
     if len(html) > 8_000_000:
         raise ValueError('oversize')
+    # Count withdrawals on this page only. Never infer a withdrawal from another race.
+    per_page = Counter()
     pools = (base.historic.html_result(html, race) if withdrawal_audit is None else
-             base.historic.html_result(html, race, withdrawal_audit=withdrawal_audit, roster=roster))
+             base.historic.html_result(html, race, withdrawal_audit=per_page, roster=roster))
+    if withdrawal_audit is not None:
+        for key, count in per_page.items():
+            withdrawal_audit[key] += count
     out = {}
     try:
         win = base.historic.payouts(pools, 'WIN', race['finish'])
@@ -110,6 +128,11 @@ def dividend_tables(race, raw, supplement, *, withdrawal_audit=None, roster=None
             if n in found:
                 raise ValueError('duplicate PLA')
             found[n] = value / 10
+        if active == 6 and per_page['verified_withdrawal_races'] and (
+                roster is None or not receipts
+                or not receipts.get((race['date'], race['race'], race['venue']))):
+            withdrawal_audit["six_withdrawal_without_receipt"] += 1
+            raise ValueError("declared field not verified")
         places = _verified_place_count(race, active, html, roster, found, receipts)
         expected = {n for n, p in race['positions'].items() if p <= places}
         if len(expected) != places or set(found) != expected:

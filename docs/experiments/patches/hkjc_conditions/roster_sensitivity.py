@@ -98,7 +98,7 @@ def summarize(chosen, reference, evidence, returns):
         season: aggregate(events) for season, events in seasons.items()}
 
 
-def run(root, raw, supplement):
+def verified_panel(root, raw, supplement):
     _, pack, cards, reference, _, rosters = replay.read(root)
     calendar = replay.dataset.fixture_inventory(root / 'work/data/pit_rows_dev.csv.gz')
     projected, chosen, excluded, digest = project(cards, rosters, calendar)
@@ -141,7 +141,11 @@ def run(root, raw, supplement):
     report.update(returns=cohorts, returns_by_season=seasons, checked_legs=dict(counts),
                   selection_digest=digest, calendar_days=len(chosen),
                   schedule_exclusions=dict(excluded), tie_checks=tie_audit)
-    return report
+    return report, chosen, evidence, returns
+
+
+def run(root, raw, supplement):
+    return verified_panel(root, raw, supplement)[0]
 
 
 if __name__ == "__main__":

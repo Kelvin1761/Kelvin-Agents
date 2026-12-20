@@ -252,7 +252,7 @@ def build_report(root, *, now=None):
                         health['date'], meta.get('samples'), '例行工作需跟進',
                         '核對賽日輸出及排程耗時', {k: meta.get(k) for k in (
                             'code', 'slot', 'seconds', 'limit', 'locked', 'baseline_seconds', 'recent_seconds', 'issues',
-                            'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races',
+                            'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races', 'unverified_segments',
                             'podiums', 'pending', 'pending_races', 'pending_priced', 'irregular', 'finish_gaps',
                             'stale', 'matched', 'void', 'unpaired', 'missing_place', 'settle_errors',
                             'expected', 'missing_meetings')}))

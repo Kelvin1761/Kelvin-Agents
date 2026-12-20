@@ -141,7 +141,7 @@ def different_place_basis(cards, chosen, receipts):
                 or len(set(receipt['withdrawn'])) != len(receipt['withdrawn'])
                 or set(receipt['withdrawn']) & {r['n'] for r in row['horses']}):
             raise ValueError('inconsistent starter receipt')
-        if three_leg.paid_places(size) != three_leg.paid_places(receipt['declared']):
+        if three_leg.paid_places(size) != three_leg.receipt_place_count(receipt):
             mismatch.add(day)
     return mismatch
 

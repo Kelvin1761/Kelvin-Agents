@@ -1308,6 +1308,9 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
         if horses:
             summary.append(f"{ok}/{horses} 匹有分段數據，{history} 匹冇往績")
         splits = report.get("segments") or {}
+        source_problems = au_sectional_audit.source_problems(splits, sealed)
+        if source_problems:
+            summary.append(au_sectional_audit.source_summary(source_problems))
         if splits.get("unavailable"):
             summary.append("未能核對逐段往績")
         elif splits:
@@ -1323,7 +1326,9 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
         if not expected["known"]:
             summary.append("未核實完整馬場名單")
         if pages:
-            summary.append(f"{pages} 場全場缺賽前分段頁")
+            summary.append(f"{pages} 場評分時全場未用到分段頁")
+        if partial := au_sectional_audit.partial_summary(stats):
+            summary.append(partial)
         if identity:
             summary.append(f"{identity} 匹身份對唔上")
         if changed:
@@ -1331,8 +1336,7 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
         if missing or sealed + legacy != total or identity or changed:
             state = "error"
         elif (legacy or not expected["known"] or pages or stats.get("no_prerace_page")
-              or splits.get("unavailable") or splits.get("race_roster_unverified")
-              or splits.get("race_after_jump") or splits.get("race_after_seal_start")):
+              or splits.get("unavailable") or splits.get("cell_invalid") or source_problems):
             state = "warn"
         else:
             state = "ok" if total else "dormant"
@@ -1340,7 +1344,10 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
                 "runtime": {"code": "sectional", "samples": total, "sealed": sealed, "pages": pages, "legacy": legacy,
                             "horses": horses, "covered": ok, "no_history": history,
                             "moved": changed, "missing_venues": missing, "mismatched": identity,
-                            "segments": splits, "cancelled": report.get("cancelled", 0),
+                            "partial_races": stats.get("partial_races", 0),
+                            "partial_missing_horses": stats.get("partial_missing_horses", 0),
+                            "segments": splits, "unverified_segments": sum(source_problems.values()),
+                            "cancelled": report.get("cancelled", 0),
                             "known": bool(expected["known"]), "date": day}}
     except Exception as exc:
         return {**source, "status": "error", "error": f"{day} 未完成核對（{type(exc).__name__}）",

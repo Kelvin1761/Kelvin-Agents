@@ -336,7 +336,11 @@ def coverage(races):
         counts["races"] += 1
         counts["scoped"] += int(race["scoped"])
         counts["races_with_signal"] += any(r["status"] == "ok" for r in rows)
-        counts["unavailable_races"] += all(r["status"] == "no_prerace_page" for r in rows)
+        missing = sum(r["status"] == "no_prerace_page" for r in rows)
+        counts["unavailable_races"] += missing == len(rows)
+        if 0 < missing < len(rows):
+            counts["partial_races"] += 1
+            counts["partial_missing_horses"] += missing
         counts["horses"] += len(rows)
         counts.update(r["status"] for r in rows)
         counts["missing_moved"] += sum(r["status"] != "ok" and r["base"] != r["cand"] for r in rows)
@@ -345,6 +349,70 @@ def coverage(races):
         counts["rank_changed"] += before != after
         counts["leader_changed"] += before[0] != after[0]
     return dict(counts)
+
+
+def source_problems(segments, sealed_count):
+    """One primary reason per sealed race, excluding legacy/unstarted inventory gaps."""
+    if type(sealed_count) is not int or sealed_count < 0:
+        raise ValueError("invalid sealed count")
+    if not sealed_count:
+        return {}
+    if not isinstance(segments, dict) or segments.get("unavailable"):
+        return {"unchecked": sealed_count}
+    reasons = ("race_missing_page", "race_unknown", "race_after_jump",
+               "race_after_seal_start", "race_roster_unverified")
+    verified = segments.get("verified_races")
+    if type(verified) is not int or not 0 <= verified <= sealed_count:
+        return {"unchecked": sealed_count}
+    values = {key: segments.get(key, 0) for key in reasons}
+    if any(type(value) is not int or value < 0 for value in values.values()):
+        return {"unchecked": sealed_count}
+    left = sealed_count - verified - sum(values.values())
+    if left < 0:
+        return {"unchecked": sealed_count}
+    if left:
+        values["unchecked"] = left
+    return {key: value for key, value in values.items() if value}
+
+
+def source_summary(problems):
+    parts = {"race_missing_page": "欠可核實分段頁", "race_unknown": "場次或時間未能核實",
+             "race_after_jump": "開跑後先收到", "race_after_seal_start": "評分封存時未收到",
+             "race_roster_unverified": "馬匹名單待核對", "unchecked": "未完成分段來源核對"}
+    return "，".join(f"{n} 場{parts[key]}" for key,n in problems.items())
+
+
+def partial_summary(stats):
+    horses = stats.get("partial_missing_horses", 0)
+    if not horses:
+        return ""
+    return f"{stats['partial_races']} 場有部分馬匹欠分段頁，共 {horses} 匹"
+
+
+def current_sources(root, day, now):
+    """Read only registered, completed race seals and pre-existing mobile pages."""
+    from au_lpos_timing_audit import segment_coverage
+    from au_mobile_sectionals import load_prerace
+
+    if now.utcoffset() is None or now.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() != day:
+        raise ValueError("not current Sydney date")
+    races, info = collect(root, day)
+    selected = [r for r in races if r["seal"].completed is not None and r["seal"].completed < now]
+    if not selected:
+        return {"sealed": 0, "expected": info.get("expected", 0), "problems": {}, "unused": 0, "mismatch": 0,
+                "partial_races": 0, "partial_missing_horses": 0, "invalid_cells": 0,
+                "unverified": bool(info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting"))}
+    expected = [(r["date"], r["venue"], r["race"]) for r in selected]
+    pages = load_prerace(day, before=now, root=root)
+    segments = segment_coverage(selected, pages, expected=expected)
+    used = coverage(selected)
+    return {"sealed": len(selected), "expected": info.get("expected", 0),
+            "partial_races": used.get("partial_races", 0),
+            "partial_missing_horses": used.get("partial_missing_horses", 0),
+            "invalid_cells": segments.get("cell_invalid", 0),
+            "unused": used.get("unavailable_races", 0), "mismatch": used.get("identity_mismatch", 0),
+            "unverified": bool(info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting")),
+            "problems": source_problems(segments, len(selected))}
 
 
 def audit_day(root: Path, day: str, *, expected_venues=(), after_day=None):

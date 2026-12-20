@@ -576,11 +576,51 @@ def mobile_coverage_advisories(day: str, *, root: Path | None = None) -> list[st
     return out
 
 
+def current_sectional_advisories(day, *, root=None, now=None):
+    """Today's already completed seals only. No changes to scores or recovery decisions."""
+    from zoneinfo import ZoneInfo
+    try:
+        zone = ZoneInfo("Australia/Sydney")
+        now = now or datetime.now(zone)
+        if now.utcoffset() is None or now.astimezone(zone).date().isoformat() != day:
+            return []
+        scripts = str(HERE.parent / "au_wong_choi_auto" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import au_sectional_audit as audit
+        if root is None:
+            from wongchoi_paths import AU_RACING
+            root = AU_RACING
+        report = audit.current_sources(Path(root), day, now)
+        lines = []
+        if report["unverified"]:
+            lines.append("今日有馬場嘅分段封存未能核實，未計入已核對場數。")
+        parts = []
+        if report["problems"]:
+            parts.append(audit.source_summary(report["problems"]))
+        if report["unused"]:
+            parts.append(f"{report['unused']} 場評分時全場未用到分段頁")
+        if partial := audit.partial_summary(report):
+            parts.append(partial)
+        if report.get("invalid_cells"):
+            parts.append(f"異常分段 {report['invalid_cells']} 格，冇計入覆蓋")
+        if report["mismatch"]:
+            parts.append(f"{report['mismatch']} 匹評分時身份對唔上")
+        if parts:
+            lines.append(f"今日已封存 {report['sealed']} 場，" + "，".join(parts) + "。")
+        return lines
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError):
+        return ["今日分段來源核對未完成，請查封存同場次時間。"]
+
+
 def _current_lpos_context(root, day, at):
     """Latest completed per-race inputs. No forward denominator or results."""
     from zoneinfo import ZoneInfo
     if at.tzinfo is None or at.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() != day:
         return ""
+    scripts = str(HERE.parent / "au_wong_choi_auto" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
     import au_sectional_audit as audit
     picked, info = audit.collect(root, day)
     sealed = [r for r in picked if r["seal"].completed is not None
@@ -590,8 +630,14 @@ def _current_lpos_context(root, day, at):
     if not total:
         return "今日未有可核實嘅逐場封存。"
     covered = stats.get("ok", 0)
-    lines = [f"今日已記錄場次中，核實 {len(sealed)}/{info['expected']} 場嘅最新賽前封存",
+    expected = info.get("expected")
+    scope = str(len(sealed))
+    if type(expected) is int and expected >= len(sealed):
+        scope += f"/{expected}"
+    lines = [f"今日已記錄場次中，核實 {scope} 場嘅最新賽前封存",
              f"{covered}/{total} 匹（{covered / total:.1%}）有可用數據"]
+    if info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting"):
+        lines.append("另有馬場未能核實")
     for key, label in (("no_history", "欠合用往績"), ("no_prerace_page", "欠分段頁"),
                        ("identity_mismatch", "身份未對上")):
         if stats.get(key):
@@ -652,6 +698,7 @@ def quality_issues(day: str, *, payload=None) -> tuple[list[str], list[str]]:
     advisories.extend(mobile_sectionals_advisories(day))
     advisories.extend(mobile_coverage_advisories(day))
     advisories.extend(lpos_coverage_advisories(day))
+    advisories.extend(current_sectional_advisories(day))
     return blocking, advisories
 
 

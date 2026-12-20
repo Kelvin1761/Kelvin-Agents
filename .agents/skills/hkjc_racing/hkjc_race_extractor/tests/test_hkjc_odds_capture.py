@@ -406,3 +406,47 @@ def test_dont_overwrite_ambiguous_exotic_payload(tmp_path, bad):
                                       venue_code="HV", label=label,
                                       getter=lambda url: json.dumps(data).encode())
     assert not (tmp_path / oc.EXOTIC_HISTORY).exists()
+
+
+@pytest.mark.parametrize("unpadded", [False, True])
+@pytest.mark.parametrize("price", ["NaN", "Inf", "1", "0.8", True])
+def test_exotic_price_always_finite_above_one(unpadded, price):
+    pools = [{"oddsType": "QIN", "leg": {"races": [1]}, "sellStatus": "START_SELL",
+              "oddsNodes": [{"combString": "1,2", "oddsValue": price}]}]
+    payload = {"data": {"raceMeetings": [{"pmPools": pools}]}}
+    assert oc.parse_exotic_pools(payload, unpadded=unpadded)["1"]["QIN"]["odds"] == {}
+
+
+def test_captures_keep_subsecond_cutoff_for_live_quotes(tmp_path):
+    exotic = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    def getter(url):
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        is_combo = json.loads(query["variables"][0])["oddsTypes"] == ["QIN", "QPL"]
+        return json.dumps(exotic if is_combo else _payload()).encode()
+    for us, label in [(1, "live_t10_R1"), (2, "manual")]:
+        at = AT.replace(microsecond=us)
+        assert oc.capture_meeting(tmp_path, race_date="2026-10-14", venue="HappyValley",
+                                  venue_code="HV", label=label, getter=getter, captured_at=at)["status"] == "ok"
+    for name in (oc.ODDS_HISTORY, oc.EXOTIC_HISTORY):
+        rows = json.loads((tmp_path / name).read_bytes())["snapshots"]
+        assert [datetime.fromisoformat(s["captured_at"]) for s in rows] == [
+            AT.replace(microsecond=i) for i in (1, 2)]
+
+
+def test_live_worker_can_import_optional_hook_from_a_cold_path(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    import sys
+    folder = str(SCRIPT.resolve().parents[2] / "hkjc_daily_auto")
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != folder])
+    # Leave the real hook unimported and provide only an offline WIN / PLA capture.
+    monkeypatch.delitem(sys.modules, "hkjc_exotic_shadow", raising=False)
+    monkeypatch.setitem(sys.modules, "hkjc_daily_schedule", SimpleNamespace(
+        capture_prerace_odds=lambda *a, **kw: {"status": "ok"}, notify=None, log=None))
+    meeting = tmp_path / "2026-12-16_ShaTin"
+    meeting.mkdir()
+    (meeting / "HKJC_Exotic_Shadow.json").write_text('{"schema_version": 0}')
+    args = SimpleNamespace(live_state=tmp_path / "state.json", meeting_dir=meeting,
+                           missing_race=None, date="2026-12-16", venue_code="ST", label="live_t5_R1")
+    assert oc.live_worker(args) == 0
+    assert "live_t5_R1 invalid" in capsys.readouterr().err
+    assert "live_t5_R1" in json.loads(args.live_state.read_bytes())["live_odds_done"]

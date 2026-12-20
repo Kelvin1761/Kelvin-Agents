@@ -726,3 +726,50 @@ def test_live_and_lineup_collectors_keep_each_others_writes(tmp_path):
     assert doc["venue_code"] == "ST" and doc["venue"] == "ShaTin"
     assert len(doc["snapshots"]) == 13
     assert sum(s.get("label") == "live_t10_R1" for s in doc["snapshots"]) == 1
+
+
+@pytest.mark.parametrize("missing", ["ODDS_HISTORY", "EXOTIC_HISTORY"])
+def test_missing_source_is_retryable_and_does_not_modify_seal(tmp_path, missing):
+    meeting, path, _, oc, now = _live_books(tmp_path)
+    before = path.read_bytes()
+    (meeting / getattr(oc, missing)).unlink()
+    assert shadow.seal_live_prices(meeting, "1", clock=lambda: now) == "missing"
+    assert path.read_bytes() == before
+
+
+def test_padded_live_pairs_survive_full_settlement_and_replay(tmp_path):
+    import json
+    from datetime import timedelta
+    meeting, path, _, oc, now = _live_books(tmp_path)
+    history = meeting / oc.EXOTIC_HISTORY
+    src = json.loads(history.read_bytes())
+    snapshot = src["snapshots"][0]
+    for market in snapshot["races"]["1"].values():
+        market["odds"] = {"01,02": 7.8, "01,03": 5.2, "02,03": 6.1}
+    snapshot["captured_at"] = (now - timedelta(minutes=5) + timedelta(microseconds=1)).isoformat()
+    before = path.read_bytes()
+    history.write_text(json.dumps(src))
+    assert shadow.seal_live_prices(meeting, "1", clock=lambda: now) == "missing"
+    assert path.read_bytes() == before
+    snapshot["captured_at"] = (now - timedelta(minutes=5, microseconds=1)).isoformat()
+    history.write_text(json.dumps(src))
+    assert shadow.seal_live_prices(meeting, "1", clock=lambda: now) == "sealed"
+    locked = json.loads(path.read_bytes())
+    assert locked["races"]["1"]["pools"]["Q"]["rows"][0]["odds"] == 7.8
+    assert locked["races"]["1"]["pools"]["QP"]["rows"][0]["odds"] == 5.2
+    result = {n: {"results": [{"horse_no": str(i), "horse_name": f"Horse {i}", "pos": str(i)}
+                              for i in range(1, 5)]} for n in ("1", "2")}
+    output = meeting / "全日賽果.json"
+    result["1"]["provisional"] = True
+    output.write_text(json.dumps(result))
+    assert shadow.run_for_meeting(meeting)["status"] == "settle_error"
+    assert {r["race"] for r in json.loads(path.read_bytes())["settlement"]["rows"]} == {2}
+    result["1"]["provisional"] = False
+    output.write_text(json.dumps(result))
+    assert shadow.run_for_meeting(meeting)["status"] == "settled"
+    data = path.read_bytes()
+    final = json.loads(data)
+    assert final["price_seals"]["1"] == locked["price_seals"]["1"]
+    assert len(final["settlement"]["rows"]) == 6
+    assert shadow.run_for_meeting(meeting)["status"] == "settled"
+    assert path.read_bytes() == data

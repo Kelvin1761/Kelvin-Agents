@@ -93,16 +93,17 @@ def audit_meeting(folder, now):
     code = {"ShaTin": "ST", "HappyValley": "HV"}[venue]
     starts = {}
     for card in folder.glob("* Race * 排位表.md"):
-        n = int(re.search(r" Race ([1-9]\d*) 排位表\.md$", card.name)[1])
+        match = re.search(r" Race ([1-9]\d*) 排位表\.md$", card.name)
+        if not match:
+            raise ValueError("invalid race card name")
+        n = int(match[1])
         if n in starts:
             raise ValueError("ambiguous race card")
         starts[n] = parse_hkjc_card(bounded_regular_read(card), folder.name, n)
     if not starts or sorted(starts) != list(range(1, len(starts) + 1)):
         raise ValueError("incomplete race cards")
     blank = {"snapshots": []}
-    pending = coverage(starts, blank, blank, now)
-    if not pending["samples"]:
-        return pending
+    # Missing prices before the first window are normal. A broken history is not.
     try:
         _, ordinary = source.read_observation(folder / source.ODDS_HISTORY)
     except FileNotFoundError:

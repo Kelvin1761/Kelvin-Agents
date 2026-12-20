@@ -95,3 +95,62 @@ def test_joint_scope_and_no_imputed_return():
     del evidence[DAY,1]["PLA"]
     result, seasons = subject.summarize(chosen, chosen, evidence, returns)
     assert result["combined"]["WIN"]["triple"]["days"] == 0 and not seasons
+
+
+@pytest.mark.parametrize("withdrawal,receipt,n,expected", [
+    (True, False, 6, False), (False, False, 6, True), (True, True, 6, True), (True, False, 7, True)])
+def test_receipt_required_for_six_actual_plus_withdrawal(tmp_path, monkeypatch, withdrawal, receipt, n, expected):
+    from collections import Counter
+    import hashlib
+    npaid = 3 if receipt or n >= 7 else 2
+    race = {"date":DAY,"race":1,"venue":"沙田","positions":{i:i for i in range(1,n+1)},"finish":[1,2,3]}
+    with gzip.open(tmp_path / (DAY + "_1.html.gz"), "wt") as f:
+        f.write("example")
+    def observed(*args, withdrawal_audit, **kwargs):
+        if withdrawal:
+            withdrawal_audit["verified_withdrawal_races"] += 1
+        return {"PLA":[{"combination":str(j),"dividend_hkd_per_10":25} for j in range(1,npaid+1)]}
+    monkeypatch.setattr(subject.triple.base.historic, "html_result", observed)
+    monkeypatch.setattr(subject.triple.base.historic, "payouts", lambda *args:{(1,):15})
+    receipts = {(DAY,1,"沙田"): {"page_digest":hashlib.sha256(b"example").hexdigest(),
+                 "declared":7,"starters":6,"withdrawn":[7],"paid":{1:2.5,2:2.5,3:2.5}}} if receipt else {}
+    counter = Counter(verified_withdrawal_races=3)
+    result = subject.triple.dividend_tables(race,tmp_path,tmp_path,withdrawal_audit=counter,
+                                            roster=race["positions"],receipts=receipts)
+    assert counter["verified_withdrawal_races"] == 3 + int(withdrawal)
+    assert counter["six_withdrawal_without_receipt"] == int(not expected)
+    assert result["WIN"] == {1:1.5} and ("PLA" in result) == expected
+
+
+@pytest.mark.parametrize('positions,valid', [({1:1,2:2},False), ({1:1,2:2,3:3,4:3},True)])
+def test_short_paid_set_unknown_but_boundary_tie_allowed(monkeypatch, positions, valid):
+    details = {"uncertain_starters":False, "starters":7, "withdrawn":0,"positions":positions}
+    monkeypatch.setattr(subject.dead_heat_place.audit.historic, 'parse_html', lambda _: {
+        "WIN":[{"combination":"1","dividend_hkd_per_10":20}],
+        "PLA":[{"combination":str(i),"dividend_hkd_per_10":14} for i in positions]})
+    result, error = subject.dead_heat_place._validated_tables("", details)
+    assert "WIN" in result and ("PLA" in result) == valid
+    if not valid:
+        assert error == {"PLA":"missing_winners"}
+
+
+def test_receipt_for_prior_day_scratch_paying_two_not_three():
+    import hashlib
+    import confidence_days
+    key = ("2023-09-20",3,"跑馬地")
+    receipt = subject.replay.RECEIPTS[key]
+    assert subject.triple.receipt_place_count(receipt) == 2
+    assert subject.triple.receipt_place_count(subject.replay.RECEIPTS[key[0],1,key[2]]) == 3
+    numbers = [1,2,3,5,6,7]
+    race = dict(date=key[0],race=3,venue=key[2],positions={n:i for i,n in enumerate([5,3,7,1,2,6],1)},
+                horses=[{"n":n} for n in numbers])
+    selection = {key[0]: [(0,3,5)]}
+    assert not confidence_days.different_place_basis([race],selection,{key:receipt})
+    sample = dict(receipt,page_digest=hashlib.sha256(b"page").hexdigest())
+    resolve = subject.triple._verified_place_count
+    assert resolve(race,6,"page",numbers,receipt['paid'],{key:sample}) == 2
+    for bad in [3,1,True,2.0]:
+        with pytest.raises(ValueError):
+            resolve(race,6,"page",numbers,receipt['paid'],{key:dict(sample,verified_paid_count=bad)})
+    with pytest.raises(ValueError):
+        resolve(race,6,"other",numbers,receipt['paid'],{key:sample})

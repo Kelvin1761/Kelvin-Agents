@@ -116,6 +116,12 @@ def test_distinguish_healthy_no_history_unavailable_and_missing_score_in_sydney(
         return daily.au_sectional_check(now, root=tmp_path)
     assert check()["status"] == "error"
     _write(tmp_path, status="no_history")
+    # A score status cannot by itself authenticate the source or capture time.
+    report = check()
+    assert report["status"] == "warn" and report["runtime"]["unverified_segments"] == 1
+    import au_lpos_timing_audit as timing
+    from collections import Counter
+    monkeypatch.setattr(timing, "segment_coverage", lambda *a, **kw: Counter(verified_races=1, verified_runners=2))
     assert check()["status"] == "ok" and check()["runtime"]["no_history"] == 2
     _write(tmp_path, status="no_prerace_page", decision=-200)
     assert check()["status"] == "warn" and check()["runtime"]["pages"] == 1
@@ -233,3 +239,84 @@ def test_missing_per_race_receipt_quarantines_only_its_own_race(tmp_path, monkey
         raise FileNotFoundError("/unmounted/record.json")
     monkeypatch.setattr(audit.EvidenceStore, "load", broken)
     assert audit.audit_day(tmp_path, DAY)["unverified_meeting"] == 1
+
+
+@pytest.mark.parametrize("cause", ["race_missing_page", "race_unknown", "race_after_jump",
+                                    "race_after_seal_start", "race_roster_unverified"])
+def test_one_reason_each_for_sealed_source_checks(cause):
+    data = {"verified_races": 2, cause: 1, "missing_sealed_race": 3, "runner_first": 0}
+    assert audit.source_problems(data, 3) == {cause: 1}
+    assert "1 場" in audit.source_summary({cause: 1})
+    assert audit.source_problems({"verified_races": 2, "missing_sealed_race": 3,
+                                  "first_candidate": 0, "runner_first": 0}, 2) == {}
+
+
+@pytest.mark.parametrize("summary", [{}, None, {"verified_races": True}, {"verified_races": 3},
+                                     {"verified_races": 2, "race_unknown": 1},
+                                     {"verified_races": 1, "race_unknown": -2}, {"unavailable": 1}])
+def test_gaps_never_reported_as_verified(summary):
+    assert audit.source_problems(summary, 2) == {"unchecked": 2}
+
+
+def test_current_source_does_not_demand_later_races_or_lookahead(monkeypatch, tmp_path):
+    import au_mobile_sectionals as mobile
+    import au_lpos_timing_audit as timing
+    from types import SimpleNamespace
+    seen = []
+    def row(t,n):
+        return dict(date=DAY,venue="Test",race=n,seal=SimpleNamespace(completed=t),scoped=True,
+                    rows=[{"n": 1, "status":"no_prerace_page", "base": 9, "cand":9}])
+    inputs = [row(None,1),row(START,2),row(START+timedelta(seconds=10),3)]
+    monkeypatch.setattr(audit,"collect",lambda root,day:(inputs,{"expected":4}))
+    monkeypatch.setattr(mobile,"load_prerace",
+                        lambda day,*,before,root: seen.append((day,before,root)) or [])
+    def count(races,pages,*,expected):
+        assert not pages and [r["race"] for r in races]==[2] and expected==[(DAY,"Test",2)]
+        return {"race_missing_page":1,"verified_races":0}
+    monkeypatch.setattr(timing,"segment_coverage",count)
+    assert audit.current_sources(tmp_path,DAY,START)["sealed"] == 0 and not seen
+    now = START+timedelta(seconds=5)
+    result = audit.current_sources(tmp_path,DAY,now)
+    assert seen == [(DAY,now,tmp_path)]
+    assert result["problems"] == {"race_missing_page":1} and result["expected"] == 4
+    assert result["unused"] == 1 and not result["mismatch"]
+    with pytest.raises(ValueError):
+        audit.current_sources(tmp_path,DAY,START+timedelta(days=1))
+
+
+def test_partial_missing_is_separate_from_entirely_unused_pages():
+    def race(*statuses):
+        return {"scoped": True, "rows": [dict(status=s, n=i, base=1, cand=1)
+                                        for i, s in enumerate(statuses, 1)]}
+    result = audit.coverage([
+        race("no_prerace_page", "no_prerace_page"),
+        race("ok", "no_prerace_page", "no_prerace_page"),
+        race("identity_mismatch", "no_prerace_page"),
+        race("no_history", "ok")])
+    assert result["partial_races"] == 2 and result["partial_missing_horses"] == 3
+    assert result["unavailable_races"] == 1 and result["no_prerace_page"] == 5
+    assert audit.partial_summary(result) == "2 場有部分馬匹欠分段頁，共 3 匹"
+    assert audit.partial_summary(audit.coverage([race("no_prerace_page")])) == ""
+
+
+def test_sealed_daily_partial_page_or_invalid_split_warns(tmp_path, monkeypatch):
+    from collections import Counter
+    import data_health_daily as daily
+    monkeypatch.setattr(daily, "au_expected", lambda *a: {"meetings": [(DAY, "Test")], "known": True})
+    now = datetime(2026, 12, 19, 13, 10, tzinfo=timezone.utc).timestamp()
+    verified = Counter(races=1, horses=3, ok=3)
+    segments = Counter(verified_races=1, verified_runners=3)
+    monkeypatch.setattr(audit, "audit_day", lambda *a, **kw: dict(
+        expected=1, verified=verified, segments=segments, creation_only={}))
+    def check():
+        return daily.au_sectional_check(now, root=tmp_path)
+    assert check()["status"] == "ok"
+    segments["cell_invalid"] = 2
+    assert check()["status"] == "warn" and "異常分段 2 格" in check()["error"]
+    segments["cell_invalid"] = 0
+    verified.update(partial_races=1, no_prerace_page=1, partial_missing_horses=1)
+    verified["ok"] = 2
+    report = check()
+    assert report["status"] == "warn" and "1 場有部分馬匹欠分段頁，共 1 匹" in report["error"]
+    assert report["runtime"]["pages"] == 0 and report["runtime"]["partial_missing_horses"] == 1
+    assert "全場未用" not in report["error"]

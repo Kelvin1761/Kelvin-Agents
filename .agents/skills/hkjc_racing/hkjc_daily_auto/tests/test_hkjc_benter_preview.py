@@ -389,3 +389,58 @@ def test_live_card_rechecked_before_publication(tmp_path, monkeypatch):
     assert not preview.write_preview(tmp_path, clock=clock)
     assert target.read_bytes() == b"prior" and calls == []
     assert not list(meeting.glob(".benter-preview-*"))
+
+
+def test_multiple_preview_failures_back_off_and_keep_only_safe_child_summary(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import time
+    import hkjc_benter_preview as preview
+    at = [4_000_000.]
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, "synthetic", stderr=b"private debug\nBenter preview warning: 2026-12-16: ValueError\n")
+    monkeypatch.setattr(time, "time", lambda: at[0])
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert preview.throttled_worker(tmp_path) == "failed"
+    at[0] += 30
+    assert preview.throttled_worker(tmp_path) == "failed"
+    for _ in range(2):
+        at[0] += 119
+        assert preview.throttled_worker(tmp_path) == "throttled"
+        at[0] += 1
+        assert preview.throttled_worker(tmp_path) == "failed"
+    text = capsys.readouterr().err
+    assert "private debug" not in text and text.count("2026-12-16: ValueError") == 4
+
+
+@pytest.mark.parametrize("mode", ["order", "difference", "duplicate", "bad", "place_closed"])
+def test_conflict_or_closure_does_not_hide_unrelated_race(tmp_path, monkeypatch, mode):
+    import hkjc_benter_preview as preview
+    import hkjc_exotic_shadow as shadow
+    at = datetime.fromisoformat("2026-12-16T14:00:00+08:00")
+    def row(race, arm):
+        return {"race": race, "arm": arm,
+                "runners": [{"no": i, "name": f"H{i}"} for i in (1, 2, 3)]}
+    win_arm, place_arm = "hkjc_win_t10", "hkjc_place_t10"
+    rows = [row(r, a) for r in (1, 2) for a in (win_arm, place_arm)]
+    pending = rows[1]["runners"]
+    pending.reverse()
+    pending[0]["no"] = "03"
+    if mode == "difference":
+        pending[0]["name"] = "new"
+    if mode == "duplicate":
+        pending[0]["no"] = 1
+    if mode == "bad":
+        pending[0]["no"] = None
+    def vetoes(meeting, fields, **kw):
+        for field in fields.values():
+            assert field["horse_numbers"] == [1, 2, 3]
+            assert field["horse_names"] == {"1": "H1", "2": "H2", "3": "H3"}
+        return {}
+    monkeypatch.setattr(shadow, "quote_vetoes", vetoes)
+    monkeypatch.setattr(shadow, "_live_field", lambda hist,fields,num,now,need_place:
+                        not (mode == "place_closed" and num == "1" and need_place))
+    candidates = {n: [(None, at + timedelta(minutes=25))] for n in (1, 2)}
+    hidden = preview._unavailable(tmp_path, {}, candidates, rows, at)
+    assert hidden == (set() if mode == "order" else {(1, place_arm)} if mode == "place_closed"
+                      else {(1, place_arm), (1, win_arm)})

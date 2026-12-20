@@ -58,7 +58,7 @@ def _validated_tables(html, details):
                 from hkjc_benter_place import places
                 cutoff = places(details['starters'])
             expected = {n for n, position in positions.items() if position <= cutoff}
-            if not expected:
+            if len(expected) < cutoff:
                 raise ValueError('missing_winners')
             entries = pools.get(market)
             if not isinstance(entries, list) or not entries:

@@ -484,6 +484,28 @@ def test_night_checks_predictions_and_separates_expected_exclusions(tmp_path):
     assert show(started=-1)["status"] == "error"
 
 
+def test_conflicts_alone_warn_without_triggering_preventive_repair(tmp_path, monkeypatch):
+    log = tmp_path / 'tennis_daily_schedule.log'
+    def check(conflicts):
+        sample = {'date': '2026-12-19', 'source_errors': 0, 'source_warnings': 0,
+                  'quality': {'predicted': 8, 'conflicts': conflicts}}
+        log.write_text(_night(errors=['HEALTH_JSON ' + json.dumps(sample)]))
+        return R.tennis_nights(NOW.replace(hour=7).timestamp(), directory=tmp_path)[1]
+    assert check(0)['status'] == 'ok'
+    row = check(6)
+    assert row['status'] == 'warn' and row['runtime']['code'] == 'night_source'
+    assert row['runtime']['conflicts'] == 6 and '6 項低級別賽事身份衝突' in row['error']
+    report = {'date': NOW.date().isoformat(), 'generated_at': NOW.isoformat(),
+              'scheduled_check': True, 'runtime_checks': [row]}
+    folder = tmp_path / 'data_health'
+    folder.mkdir()
+    (folder / 'latest.json').write_text(json.dumps(report))
+    def unexpected_scan(*args):
+        raise AssertionError('conflict warning must not enter preventive repair')
+    monkeypatch.setattr(R, '_runs', unexpected_scan)
+    assert R.preventive_diagnostics(tmp_path, NOW.timestamp()) == []
+
+
 def test_night_warning_category_change_retries_and_rearms_without_count_spam(tmp_path, monkeypatch):
     import types
     sent = []

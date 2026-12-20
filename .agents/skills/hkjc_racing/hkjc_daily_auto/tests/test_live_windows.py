@@ -98,6 +98,7 @@ def test_bad_evidence_is_never_green(tmp_path, bad):
     if bad == "missing_card":
         (folder / "12-20 Race 2 排位表.md").unlink()
     assert check(folder, POST + timedelta(seconds=130))["status"] == "error"
+    assert check(folder, POST - timedelta(hours=1))["status"] == "error"
 
 
 def test_late_prices_after_start_and_closed_markets_do_not_fill_gaps():
@@ -145,3 +146,25 @@ def test_clock_jump_or_disabled_cannot_create_a_late_observation(tmp_path, monke
     monkeypatch.setenv("WC_HKJC_ODDS_CAPTURE", "0")
     live._run_live_tick(now[0], clock=lambda: now[0], wait=lambda _: pytest.fail("disabled"))
     assert labels == []
+
+
+def test_bad_filename_before_window_has_a_clear_error(tmp_path):
+    folder = meeting(tmp_path, False)
+    (folder / "12-20 Race abc 排位表.md").write_text("")
+    with pytest.raises(ValueError, match="invalid race card name"):
+        windows.audit_meeting(folder, POST - timedelta(hours=1))
+
+
+@pytest.mark.parametrize("upper, slot", [(80, "t1"), (150, "t2")])
+@pytest.mark.parametrize("elapsed", [0.05, 1.1])
+def test_last_check_straddles_short_window_after_tick(tmp_path, monkeypatch, upper, slot, elapsed):
+    meeting(tmp_path, False)
+    monkeypatch.setattr(live, "HK_RACING", tmp_path)
+    monkeypatch.delenv("WC_HKJC_ODDS_CAPTURE", raising=False)
+    launched = []
+    start = POST - timedelta(seconds=upper + elapsed + .05)
+    clock = iter((start + timedelta(seconds=elapsed), POST - timedelta(seconds=upper)))
+    monkeypatch.setattr(live, "_launch_odds", lambda *a, label: launched.append(label))
+    monkeypatch.setattr(live, "tick", lambda *a, **kw: "ok")
+    assert live._run_live_tick(start, clock=lambda: next(clock), wait=lambda _: pytest.fail("no wait")) == "ok"
+    assert launched == [f"live_{slot}_R1"]

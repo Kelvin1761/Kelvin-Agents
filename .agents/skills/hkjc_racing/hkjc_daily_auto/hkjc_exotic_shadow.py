@@ -16,7 +16,6 @@ import numpy as np
 _SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
 if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
-from hkjc_exotic_probability import ipf, joint, project_top3  # noqa: E402
 from hkjc_scratch_status import classify
 from hkjc_result_position import result_position  # noqa: E402
 from hkjc_benter_stage2 import normalize_horse_name, official_result_file
@@ -28,6 +27,8 @@ def probabilities(horse_numbers, win, top3, fit, meeting_date):
     fit_until is the latest Hong Kong racing date included in the fit. Reject
     missing provenance rather than silently use a default or a same-day fit.
     """
+    # Live quote verification imports this module without fitting or running SciPy.
+    from hkjc_exotic_probability import ipf, joint, project_top3
     day = date.fromisoformat(meeting_date)
     if date.fromisoformat(fit['fit_until']) >= day:
         raise ValueError('lambda fit must be strictly before meeting date')
@@ -459,9 +460,10 @@ def _check_new_price(seal, snapshots, forecast, number, pool, origin):
                    and pool in s["races"].get(number, {})) != 1):
         raise ValueError("ambiguous or late price")
     market = seal["snapshot"]["races"][number][pool]
+    # Earlier collectors truncated sub-seconds. Never add that tolerance to a precise timestamp.
+    resolution = timedelta(0) if at.microsecond else timedelta(microseconds=999999)
     for key in ("lastUpdateTime", "oddsLastUpdateTime"):
-        if market.get(key) and timestamp(market[key]) > min(
-                at + timedelta(microseconds=999999), start - timedelta(minutes=10)):
+        if market.get(key) and timestamp(market[key]) > min(at + resolution, start - timedelta(minutes=10)):
             raise ValueError("future pool update")
     field = set(forecast["horse_numbers"])
     seen = set()
@@ -518,8 +520,11 @@ def seal_live_prices(meeting, number, *, clock=None):
             refresh_prices(doc, [], now, day, quote_races=set())
             return "unchanged"
         win_path, ex_path = meeting / source.ODDS_HISTORY, meeting / source.EXOTIC_HISTORY
-        win_raw, win = source.read_observation(win_path)
-        ex_raw, ex = source.read_observation(ex_path)
+        try:
+            win_raw, win = source.read_observation(win_path)
+            ex_raw, ex = source.read_observation(ex_path)
+        except FileNotFoundError:
+            return "missing"
         validate_history(win, day, venue)
         source.check_exotic_history(ex, source.exotic_identity(day, venue, code))
         if (win.get("venue_code") != code or win.get("scoring_input") is not False
@@ -754,7 +759,10 @@ def run_for_meeting(meeting_dir):
                 if set(names) != {str(n) for n in field} or any(
                         not isinstance(name, str) or not normalize_horse_name(name) for name in names.values()):
                     raise ValueError('invalid sealed runner identities')
-                for raw in results[str(number)]['results']:
+                record = results[str(number)]
+                if not isinstance(record, dict) or record.get("provisional", False) is not False:
+                    raise ValueError('not a confirmed result')
+                for raw in record['results']:
                     placing = result_position(raw.get('pos'))
                     status = 'ran' if placing is not None else ('scratched' if classify(raw.get('pos')) == 'scratched' else 'unknown')
                     horse_no = int(raw['horse_no'])

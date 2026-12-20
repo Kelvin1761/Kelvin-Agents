@@ -275,3 +275,16 @@ def test_live_sealer_after_capture_outside_state_lock_and_errors_do_not_retry(tm
     assert 'live_t5_R1' in calls[0][1] and 'live_t2_R2' in calls[1][1]
     assert set(json.loads(state.read_text())['live_odds_done']) == {
         'live_t30_R1', 'live_t5_R1', 'live_t2_R2', 'manual'}
+
+
+def test_partial_time_map_alerts_only_for_verified_missing_cards(tmp_path, monkeypatch):
+    monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    for n, time in ((5, '14:35'), (10, '17:15'), (11, 'missing')):
+        (meeting / f'12-20 Race {n} 排位表.md').write_text(f'時間: {time}')
+    calls = []
+    monkeypatch.setattr(live, '_launch_odds', lambda *a, **kw: calls.append(kw))
+    post = datetime(2026, 12, 20, 14, 35, tzinfo=live.HK)
+    live.capture_live_odds(meeting, {5: post}, post - timedelta(seconds=36))
+    assert calls == [{'missing_race': 11}, {'label': 'live_t1_R5'}]

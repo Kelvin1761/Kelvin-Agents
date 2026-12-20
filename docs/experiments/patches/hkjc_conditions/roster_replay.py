@@ -12,11 +12,18 @@ import trifecta_bankers
 
 
 # HKJC original meeting report and withdrawal checked separately. The entire
-# archived HTML (including E409's WV row) must match, not just the payout count.
+# archived HTML (including the WV row) must match, not just the payout count.
 RECEIPTS = {('2023-09-20', 1, '跑馬地'): {
     'url': 'https://racing.hkjc.com/zh-hk/local/information/archive/localresults?RaceNo=1&Racecourse=HV&racedate=2023%2F09%2F20',
     'page_digest': '07a913158d66a2579ddd01b02b7ec8aa1cef83ee476a64e5859054b870484a38',
-    'declared': 7, 'starters': 6, 'withdrawn': [6], 'paid': {3: 1.25, 4: 1.55, 2: 1.35}
+    'declared': 7, 'starters': 6, 'withdrawn': [6], 'paid': {3: 1.25, 4: 1.55, 2: 1.35},
+    'verified_paid_count': 3
+}, ('2023-09-20', 3, '跑馬地'): {
+    # H073 was withdrawn the previous day. Official PLA paid exactly two.
+    'url': 'https://racing.hkjc.com/zh-hk/local/information/localresults?RaceNo=3&Racecourse=HV&racedate=2023%2F09%2F20',
+    'page_digest': '28109f52acd4139619790ca5bcb3f8e305d70ee3aa31e298fefc76ffbe85107d',
+    'declared': 7, 'starters': 6, 'withdrawn': [4], 'paid': {5: 1.9, 3: 3.4},
+    'verified_paid_count': 2
 }}
 
 

@@ -6,6 +6,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
+import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -109,6 +110,8 @@ PROVISIONAL_HTML = """<table><tr><td>第 1 場 (158)</td></tr><tr><td>第五班 
 <tr><td>3</td><td>10</td><td>飈誌 (J504)</td><td>奧爾民</td></tr><tr><td>4</td><td>1</td><td>天下寵兒 (J359)</td><td>袁幸堯</td></tr></table>"""
 CARD = {"1": {"horse_name": "天下寵兒", "jockey": "袁幸堯", "trainer": "廖康銘", "barrier": 7},
         "2": {"horse_name": "燊輝之星", "jockey": "鍾易禮", "trainer": "告東尼", "barrier": 3},
+        "7": {"horse_name": "喆喆友福", "jockey": "周俊樂"},
+        "10": {"horse_name": "飈誌", "jockey": "奧爾民"},
         "5": {"horse_name": "第五", "jockey": "潘頓", "trainer": "呂健威", "barrier": 1}}
 
 
@@ -117,10 +120,42 @@ def test_provisional_top_four_takes_trainer_and_draw_from_the_card():
     assert [(r["pos"], r["horse_no"], r["jockey"]) for r in rows[:4]] == [
         ("1", "2", "鍾易禮"), ("2", "7", "周俊樂"), ("3", "10", "奧爾民"), ("4", "1", "袁幸堯")]
     assert rows[0]["trainer"] == "告東尼" and rows[0]["draw"] == "3" and rows[1]["trainer"] == ""
-    # The rest of the card ran unplaced; no running positions until the full result.
-    assert rows[4] == {"pos": "", "horse_no": "5", "horse_name": "第五", "jockey": "潘頓", "trainer": "呂健威",
-                       "draw": "1", "running_positions": ""}
+    # An unmentioned card runner is not evidence that the horse started.
+    assert len(rows) == 4 and all(r["running_positions"] == "" for r in rows)
     assert live.parse_provisional("<table><tr><td>派彩</td></tr></table>", CARD) is None
+
+
+@pytest.mark.parametrize("html,card", [
+    (PROVISIONAL_HTML.replace('<td>7</td><td>喆喆友福 (J345)</td>', '<td>2</td><td>燊輝之星 (L067)</td>'), CARD),
+    (PROVISIONAL_HTML.replace('<td>2</td><td>7</td>', '<td>3</td><td>7</td>'), CARD),
+    (PROVISIONAL_HTML.replace('<td>3</td><td>10</td>', '<td>4</td><td>10</td>'), CARD),
+    (PROVISIONAL_HTML.replace('燊輝之星 (L067)', '其他馬 (L067)'), CARD),
+    (PROVISIONAL_HTML, {k: v for k, v in CARD.items() if k != '7'}),
+    (PROVISIONAL_HTML, {**CARD, '2': {**CARD['2'], 'scratched': True}}),
+    (PROVISIONAL_HTML, {**CARD, '2': {**CARD['2'], 'horse_name': '燊輝之星（退出）'}}),
+    (PROVISIONAL_HTML, {**CARD, '2': {**CARD['2'], 'horse_name': '燊輝之星 (L068)'}}),
+])
+def test_bad_provisional_identity_or_placing_fails_closed(html, card):
+    assert live.parse_provisional(html, card) is None
+
+
+def test_explicit_dead_heat_uses_competition_places_and_both_labels():
+    html = PROVISIONAL_HTML.replace('<td>1</td><td>2</td>', '<td>1 平頭馬</td><td>2</td>')
+    html = html.replace('<td>2</td><td>7</td>', '<td>1 平頭馬</td><td>7</td>')
+    rows = live.parse_provisional(html, CARD)
+    assert [r['pos'] for r in rows] == ['1 平頭馬', '1 平頭馬', '3', '4']
+    assert live.parse_provisional(html.replace('<td>1 平頭馬</td><td>7</td>', '<td>1</td><td>7</td>'), CARD) is None
+
+
+def test_provisional_flag_never_becomes_official_even_with_running_positions():
+    row = _official(1)
+    for flag in (True, 'true', None, 0):
+        row['provisional'] = flag
+        assert not live.is_official(row)
+    row['provisional'] = False
+    assert live.is_official(row)
+    del row['provisional']
+    assert live.is_official(row)
 
 
 def test_provisional_is_shown_at_once_then_replaced_by_the_full_result(tmp_path):

@@ -213,3 +213,16 @@ def test_live_windows_are_typed_counts_only(tmp_path):
     assert (first["code"], first["count"], first["matched"], first["races"]) == ("hk_live", 11, 10, [2])
     assert second["code"] == "hk_live_unreadable" and "races" not in second
     assert "private note" not in json.dumps(out)
+
+
+def test_sectional_aggregate_excludes_raw_segments(tmp_path):
+    write(tmp_path / "data_health/latest.json", {
+        "date":"2026-12-19", "generated_at":"2026-12-19T06:00:00+00:00",
+        "sources":[{"domain":"au","source":"fixture","status":"ok"}],
+        "runtime_checks":[{"domain":"au","status":"warn","error":"private note",
+                           "runtime":{"code":"sectional","samples":9,"sealed":8,"pages":1,
+                                      "unverified_segments":3,"segments":{"name":"private note"}}}]})
+    out = center._health(tmp_path,health,NOW)
+    row, = [r for r in out["domains"]["au"]["checks"] if r["id"] == "runtime"]
+    assert row["unverified_segments"] == 3 and row["pages"] == 1
+    assert "private note" not in json.dumps(out)
