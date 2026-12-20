@@ -577,7 +577,29 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     expected_quarter = quarterly_due_quarter(label, now) if quarterly else None
     if quarterly:
         patterns = [p.replace("/*/manifest.json", f"/{expected_quarter}/manifest.json") for p in patterns]
-    hit = newest(patterns)
+    backup = None
+    if label == "central-wong-choi.offsite-backup":
+        # Journal updates and restore drills also rewrite the state file.
+        # They are never evidence of a successful scheduled backup.
+        from offsite_receipt import latest
+        backup = latest(control_root(), now)
+        if backup and backup["state"] == "invalid":
+            return {"label": label, "registered": True, "slot_error": "最近一次備份紀錄無法核實"}
+        hit = (backup["timestamp"], backup["path"]) if backup else None
+        if hit is None:
+            # Installations predating per-attempt receipts only have last_success.
+            old = newest([p for p in patterns if p.endswith("/offsite_backup_state.json")])
+            index = _read_json(old[1]) if old else None
+            if old:
+                try:
+                    ts = datetime.fromisoformat(index["last_success"])
+                    if ts.tzinfo is None or ts.timestamp() > now:
+                        raise ValueError("invalid backup time")
+                    hit = (ts.timestamp(), old[1])
+                except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                    return {"label": label, "registered": True, "slot_error": "舊版備份最後成功時間無法核實"}
+    else:
+        hit = newest(patterns)
     if hit and label == "central-wong-choi.problem-board":
         heartbeat = _read_json(hit[1])
         timestamp = _parse_iso_ts(heartbeat.get("completed_at")) if heartbeat else None
@@ -598,6 +620,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if hit and not hit[1].endswith(".json"):
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
     data = _read_json(mhit[1]) if mhit else None
+    if backup and (not isinstance(data, dict) or data.get("state") != backup["state"]):
+        return {"label": label, "registered": True, "slot_error": "備份狀態更新中或無法核實"}
     invalid_quarterly = quarterly and mhit and (not isinstance(data, dict) or data.get("quarter") != expected_quarter
         or not isinstance(data.get("domains"), dict) or set(data["domains"]) != {"au", "hkjc", "nba", "tennis"}
         or any(not isinstance(v, dict) or v.get("status") not in ("ok", "insufficient") for v in data["domains"].values())
@@ -638,7 +662,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "sleep_hours": round(deducted, 2),
             "sleep_data_available": sleep_data_available if age is not None and age > max_age else None,
             "pending_first_run": pending,
-            "state": "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None),
+            "state": (backup["state"] if backup else
+                      "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None)),
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,
@@ -664,7 +689,9 @@ def _au_switch_day():
 
 def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tuple[str, str] | None:
     """Check completed meetings against the latest status for each day."""
-    days = set()
+    from au_postrun_health import benter_race_key
+
+    completed_meetings: dict[str, set[str]] = {}
     switch_day = _au_switch_day()
     for base in (root, root / 'Archive'):
         for meeting in base.glob('????-??-??*'):
@@ -675,10 +702,10 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
             except ValueError:
                 continue
             if (switch_day <= day < today and (any(meeting.glob('Race_Results_*.json')) or (meeting / 'Race_Results_Reflector.md').is_file())):
-                days.add(day.isoformat())
+                completed_meetings.setdefault(day.isoformat(), set()).add(meeting.name)
     latest = {row.get('day'): row for row in lines if isinstance(row, dict)}
     summaries, warnings, errors = [], [], []
-    recent_days = sorted(days)[-7:]
+    recent_days = sorted(completed_meetings)[-7:]
     for day, row in latest.items():
         try:
             parsed = date.fromisoformat(day)
@@ -715,15 +742,44 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
                     or sum(reasons.values()) != skipped):
                 errors.append(f'AU Benter {day} {arm} 候選或跳場紀錄不完整')
                 continue
-            seal_count = sum(isinstance(seal, dict) and seal.get('day') == day and seal.get('arm') == arm for seal in seals)
-            if written and seal_count < written:
-                errors.append(f'AU Benter {day} {arm} 封印不足：{seal_count}/{written}')
-            if reasons.get('already_sealed') and seal_count < reasons['already_sealed']:
-                warnings.append(f'AU Benter {day} {arm} already_sealed 但封印不足')
+            breakdown = ''
+            if 'no_probability_details' in counts:
+                detail = counts['no_probability_details']
+                labels = {'no_match': '來源或名單未能配對', 'no_quote': '無合資格報價',
+                          'unknown_status': '出賽狀態未明', 'scoring_after_quote': '評分遲過報價',
+                          'calibration_unavailable': '未能校準', 'unknown': '原因待查'}
+                if (arm not in ('bf_t10', 'bf_place_t10') or not isinstance(detail, dict) or not detail
+                        or any(k not in labels or type(v) is not int or v <= 0 for k, v in detail.items())
+                        or sum(detail.values()) != reasons.get('no_probability')):
+                    errors.append(f'AU Benter {day} {arm} 原因分類同缺少機率嘅場數不符')
+                else:
+                    breakdown = '（' + '、'.join(f'{labels[k]} {detail[k]}' for k in labels if k in detail) + '）'
+            relevant = [s for s in seals if isinstance(s, dict) and s.get('day') == day and s.get('arm') == arm]
+            prior = reasons.get('already_sealed', 0)
+            try:
+                keys = {benter_race_key(s, day) for s in relevant}
+            except (KeyError, TypeError, ValueError):
+                errors.append(f'AU Benter {day} {arm} 封印缺少有效場地或場次')
+                continue
+            if len(keys) != len(relevant):
+                errors.append(f'AU Benter {day} {arm} 同一場重複封印')
+            wrong_meetings = sorted({name for name, _ in keys if name not in completed_meetings[day]})
+            if wrong_meetings:
+                errors.append(f'AU Benter {day} {arm} 封印場地同已完成場次不符：' + ', '.join(wrong_meetings))
+                continue
+            if len(keys) != written + prior:
+                # A rerun can append one new prediction as well as retaining earlier ones.
+                # A single seal must never satisfy both counts.
+                if len(keys) > written + prior:
+                    warnings.append(f'AU Benter {day} {arm} 另有 {len(keys)-written-prior} 筆封存未能用本輪紀錄核實來源')
+                else:
+                    bucket = warnings if not written and prior else errors
+                    bucket.append(f'AU Benter {day} {arm} 封印場數不符，見 {len(keys)}，已存 {prior} 加新增 {written}')
             if written == 0 and skipped == n and set(reasons) != {'already_sealed'}:
-                warnings.append(f"AU Benter {day} {arm} 全部跳過：{reasons}")
+                other = ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items()) if k != 'already_sealed')
+                warnings.append(f'AU Benter {day} {arm} {n} 場候選，原有封印 {len(keys)} 場，今次無新增，{other}{breakdown}')
             if skipped:
-                summaries.append(f"{day} {arm} " + ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items())))
+                summaries.append(f"{day} {arm} " + ', '.join(f'{k} {v} 場' for k, v in sorted(reasons.items())) + breakdown)
     if errors:
         return 'bad', '；'.join(errors + warnings)
     if warnings:
@@ -987,6 +1043,10 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
     if (label == "nba-wong-choi.warmup" and (c.get("state") or "").lower() == "blocked"
             and c.get("skipped_locked") and Path(c.get("manifest_path") or "").name == "attempt-2.json"):
         return "bad", f"{label} 第二次撞鎖跳過（{age}；補跑失敗）"
+    if label == "central-wong-choi.offsite-backup" and c.get("state") == "running":
+        # A process may die after claiming a run. Exit 0 is not a completion receipt.
+        reason = "暫時未能確認成功" if exit_code in (None, 0) else "冇 run 狀態可以證明已自癒"
+        return "warn", f"{label} 未有完成紀錄（{age}，退出碼 {exit_code}），{reason}"
     if c.get("benign") and (exit_code in (None, 0) or c.get("current_run_evidence")):
         return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):

@@ -863,14 +863,14 @@ def test_step_labels_are_registered_and_checked_daily():
 
 def test_au_benter_old_offline_and_already_sealed(tmp_path):
     day = '2026-12-19'
-    meeting = tmp_path / (day + '_Test')
+    meeting = tmp_path / (day + ' Test Race 1-2')
     meeting.mkdir()
     (meeting / 'Race_Results_Test.json').write_text('{}')
     assert jf._au_benter_output_health(tmp_path, date(2026, 12, 23), [{'day': day, 'status': 'offline'}])[0] == 'warn'
     arms = {arm: {'candidates': 1, 'written': 0, 'skipped': 1, 'skip_reasons': {'already_sealed': 1}} for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
     rows = [{'day': day, 'status': 'ok', 'arms': arms}]
     assert jf._au_benter_output_health(tmp_path, date(2026, 12, 23), rows)[0] == 'warn'
-    (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps({'day': day, 'arm': arm}) + '\n' for arm in arms))
+    (tmp_path / 'AU_Benter_Stage2.jsonl').write_text(''.join(json.dumps({'day': day, 'arm': arm, 'meeting': day + ' Test Race 1-2', 'race': 1}) + '\n' for arm in arms))
     assert jf._au_benter_output_health(tmp_path, date(2026, 12, 23), rows)[0] == 'ok'
 
 
@@ -889,15 +889,18 @@ def test_au_benter_collects_bad_after_warning_and_old_offline(tmp_path):
 
 def test_au_benter_written_count_requires_matching_seals(tmp_path):
     day = '2026-12-19'
-    meeting = tmp_path / (day + '_Test')
+    meeting = tmp_path / (day + ' Test Race 1-2')
     meeting.mkdir()
     (meeting / 'Race_Results_Test.json').write_text('{}')
     arms = {arm: {'candidates': 2, 'written': 2, 'skipped': 0, 'skip_reasons': {}} for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
     rows = [{'day': day, 'status': 'ok', 'arms': arms}]
     path = tmp_path / 'AU_Benter_Stage2.jsonl'
-    path.write_text(''.join(json.dumps({'day': day, 'arm': arm}) + '\n' for arm in arms))
+    path.write_text(''.join(json.dumps({'day': day, 'arm': arm, 'meeting': day + ' Test Race 1-2', 'race': 1}) + '\n' for arm in arms))
     assert jf._au_benter_output_health(tmp_path, date(2026, 12, 20), rows)[0] == 'bad'
-    path.write_text(path.read_text() * 2)
+    first = path.read_text()
+    path.write_text(first * 2)
+    assert jf._au_benter_output_health(tmp_path, date(2026, 12, 20), rows)[0] == 'bad'
+    path.write_text(first + first.replace('"race": 1', '"race": 2'))
     assert jf._au_benter_output_health(tmp_path, date(2026, 12, 20), rows) is None
 
 
@@ -926,3 +929,68 @@ def test_au_exotic_archive_and_non_race_grace(tmp_path, monkeypatch):
     path.write_text('{}')
     os.utime(path, (now.timestamp(), now.timestamp()))
     assert jf.classify(label, 0, now.timestamp())[0] == 'ok'
+
+
+def test_mixed_benter_reruns_require_distinct_new_and_existing_races(tmp_path):
+    day, today = '2026-12-19', date(2026, 12, 20)
+    meeting = tmp_path / (day + ' Test Race 1-3')
+    meeting.mkdir()
+    (meeting / 'Race_Results_Test.json').write_text('{}')
+    arms = {arm: {'candidates': 3, 'written': 0, 'skipped': 3,
+                  'skip_reasons': {'already_sealed': 2, 'no_probability': 1}}
+            for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
+    rows = [{'day': day, 'status': 'ok', 'arms': arms}]
+    seals = [{'day': day, 'arm': arm, 'meeting': meeting.name, 'race': race}
+             for arm in arms for race in (1, 2)]
+    path = tmp_path / 'AU_Benter_Stage2.jsonl'
+    def check():
+        path.write_text(''.join(json.dumps(s) + '\n' for s in seals))
+        return jf._au_benter_output_health(tmp_path, today, rows)
+    level, detail = check()
+    assert level == 'warn' and '原有封印 2 場' in detail and 'no_probability 1 場' in detail
+    assert '全部跳過' not in detail
+    arms['bf_t10']['no_probability_details'] = {'scoring_after_quote': 1}
+    assert '評分遲過報價 1' in check()[1]
+    for invalid in ({'no_quote': True}, {'private': 1}, {'no_match': 2}, {}, None):
+        arms['bf_t10']['no_probability_details'] = invalid
+        level, detail = check()
+        assert level == 'bad' and 'private' not in detail
+    arms['bf_t10'] = {'candidates': 3, 'written': 1, 'skipped': 2, 'skip_reasons': {'already_sealed': 2}}
+    assert check()[0] == 'bad'
+    seals.append({**seals[0], 'race': 3})
+    assert check()[0] == 'warn'
+    for invalid in (True, 0, '3', 4):
+        seals[-1]['race'] = invalid
+        assert check()[0] == 'bad'
+
+
+def test_au_benter_wrong_meeting_venue_fails_even_when_count_matches(tmp_path):
+    day, today = '2026-12-19', date(2026, 12, 20)
+    meeting = tmp_path / (day + ' Randwick Race 1-2')
+    meeting.mkdir()
+    (meeting / 'Race_Results_Randwick.json').write_text('{}')
+    arms = {arm: {'candidates': 2, 'written': 2, 'skipped': 0, 'skip_reasons': {}}
+            for arm in ('bf_t10', 'sb_early', 'bf_place_t10', 'sb_place_early')}
+    rows = [{'day': day, 'status': 'ok', 'arms': arms}]
+    path = tmp_path / 'AU_Benter_Stage2.jsonl'
+
+    def write(meetings):
+        path.write_text(''.join(
+            json.dumps({'day': day, 'arm': arm, 'meeting': name, 'race': race}) + '\n'
+            for arm in arms for race, name in enumerate(meetings, 1)
+        ))
+        return jf._au_benter_output_health(tmp_path, today, rows)
+
+    wrong = day + ' Elsewhere Race 1-2'
+    level, detail = write([wrong, wrong])
+    assert level == 'bad' and '場地同已完成場次不符' in detail and 'Elsewhere' in detail
+    level, detail = write([meeting.name, wrong])
+    assert level == 'bad' and 'Elsewhere' in detail
+    wrong_range = day + ' Randwick Race 1-3'
+    level, detail = write([wrong_range, wrong_range])
+    assert level == 'bad' and wrong_range in detail
+    assert write([meeting.name, meeting.name]) is None
+    archived = tmp_path / 'Archive' / meeting.name
+    archived.parent.mkdir()
+    meeting.rename(archived)
+    assert write([meeting.name, meeting.name]) is None

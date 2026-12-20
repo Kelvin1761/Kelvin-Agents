@@ -639,8 +639,8 @@ done <<< "$LOG_SCAN"
 # ── Forward 測試總板（系統升級第 5 項，2026-11-25）──────────────────────────
 # 四個 domain 各自判同推 Telegram；呢度一個地方睇晒，仲捉「tracker 自己停咗」（總板快照過期）。
 hdr "Forward 測試總板（AU／HKJC／NBA／Tennis）"
-if "$PY" - <<'PYFB'
-import importlib.util, sys
+"$PY" - <<'PYFB'
+import importlib.util
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("fb", Path(".agents/skills/shared_wong_choi/forward_board.py"))
 fb = importlib.util.module_from_spec(spec); spec.loader.exec_module(fb)
@@ -648,12 +648,25 @@ b = fb.board()
 for line in fb.render(b):
     print("  " + line)
 s = fb.summary(b)
-print(f"  合共：夠數 {s['ready']}、冇累積 {s['stalled']}、讀唔到 {s['error']}、收集中 {s['collecting']}、已判 {s['decided']}")
+print(f"  合共：建議停 {s['stop']}、夠數 {s['ready']}、冇累積 {s['stalled']}、讀唔到 {s['error']}、收集中 {s['collecting']}、已判 {s['decided']}")
 missing = [d for d in fb.DOMAINS if b[d]["missing"]]
-raise SystemExit(1 if [d for d in s["stale_domains"] if d not in missing] or s["error"] else 0)
+stale = [d for d in s["stale_domains"] if d not in missing]
+if missing:
+    print("  缺快照：" + "、".join(d.upper() for d in missing))
+if stale:
+    print("  過期 tracker：" + "、".join(d.upper() for d in stale))
+if s["error"]:
+    raise SystemExit(20)
+if stale or missing or s["stalled"]:
+    raise SystemExit(10)
 PYFB
-then ok "forward 總板正常"
-else warn "forward 總板有 tracker 過期或者讀唔到（睇上面）"; fi
+FB_RC=$?
+case "$FB_RC" in
+  0) ok "forward 總板正常" ;;
+  10) warn "forward 總板有 tracker 過期／缺快照／冇累積（睇上面）" ;;
+  20) note_bad "forward 總板有 error 項目（睇上面）" ;;
+  *) note_bad "forward 總板檢查失敗／崩潰（rc=${FB_RC}）" ;;
+esac
 
 # ── 每日數據健康總檢（2026-11-30）────────────────────────────────────────────
 # 來源層新鮮度：WTA 官方發球數據 11-06 重建誤剷，25 日冇人知（field_health 只睇欄位由有變冇）。脈搏新鮮而來源過期 = ❌。
@@ -697,14 +710,46 @@ hdr "異地加密備份"
 if OFF=$("$PY" .agents/scripts/offsite_backup.py status 2>/dev/null); then
   "$PY" - "$OFF" <<'PYOFF'
 import json, sys
-s = json.loads(sys.argv[1])
-if not s["configured"]:
-    print("  ⚠️  未設定（offsite_backup.py init）—— 而家 code 喺 GitHub，但資料冇屋企以外嘅副本"); raise SystemExit
-mark = "✅" if s["fresh"] else "❌"
-print(f"  {mark} {s['backend']}：上次成功 {s['last_success']}（{s.get('age_hours')} 鐘前），保留 {s['generations']} 代")
+try:
+    s = json.loads(sys.argv[1])
+    if not isinstance(s, dict):
+        raise ValueError("expected dict")
+except (IndexError, ValueError):
+    print("  ❌ 異地備份狀態無法解析"); raise SystemExit(20)
+if not s.get("configured"):
+    print("  ⚠️  未設定（offsite_backup.py init）—— 而家 code 喺 GitHub，但資料冇屋企以外嘅副本"); raise SystemExit(0)
+bad = False
+warn = False
+if s.get("state_valid") is False:
+    print("  ❌ 狀態檔無法核實（state_valid=false）"); bad = True
+if s.get("publication_pending"):
+    print("  ❌ 上一次備份發布未完成（publication_pending）"); bad = True
+attempt_state = s.get("last_attempt_state")
+if attempt_state in ("failed", "invalid"):
+    print(f"  ❌ 最近一次執行狀態：{attempt_state}"); bad = True
+elif attempt_state == "running":
+    print("  ⚠️  最近一次執行未完成（running）"); warn = True
+fresh = bool(s.get("fresh"))
+mark = "✅" if fresh else "❌"
+if not fresh:
+    bad = True
+print(f"  {mark} {s.get('backend')}：上次成功 {s.get('last_success')}（{s.get('age_hours')} 鐘前），保留 {s.get('generations')} 代")
 d = s.get("last_drill_ok")
 print(f"  {'✅' if d else '⚠️ '} 還原演練：{'通過' if d else '未做過／失敗'}（{s.get('last_drill_at')}）")
+if bad:
+    raise SystemExit(20)
+if warn:
+    raise SystemExit(10)
 PYOFF
+  OFF_RC=$?
+  case "$OFF_RC" in
+    0) ;;
+    10) warn "異地備份未有完成紀錄（睇上面）" ;;
+    20) note_bad "異地加密備份狀態異常（睇上面）" ;;
+    *) note_bad "異地加密備份狀態檢查失敗／崩潰（rc=${OFF_RC}）" ;;
+  esac
+else
+  note_bad "異地加密備份 status 命令執行失敗"
 fi
 
 # ── 預先登記嘅重測條件 ────────────────────────────────────────────────────
