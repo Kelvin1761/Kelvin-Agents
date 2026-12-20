@@ -4388,12 +4388,13 @@ test('NBA 高緩衝 SGM shows recorded paper tickets and hides missing history',
     price:2,p_joint:.7,p_joint_adj:.68,ev_raw:.4,ev_adj:.36,
     legs:[{player:'A',market:'pts',line:5,signed_buffer:3,nb_median:8}]};
   const show=sgm_buffer_records=>loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],featured_forward_counts:{sgm_buffer:1},sgm_buffer_records}}}}}).renderSportsWorkspace('nba');
-  assert.doesNotMatch(show([]),/高緩衝 SGM/);
+  assert.match(show([]),/未有紙上單：2026-12-21 起每晚 21:00/);
   const html=show([ticket]);
-  assert.match(html,/高緩衝 SGM（紙上・未上線）/);
+  assert.match(html,/高緩衝 SGM（紙上追蹤）/);
+  assert.match(html,/class="bet-record bet-record--won"/);
   assert.match(html,/緩衝 3\.0 · 中位 8/);
   assert.match(html,/校準 EV 36%/);
-  assert.match(html,/1<small> \/ 100 張/);
+  assert.match(html,/forward 1 \/ 100 張/);
 });
 
 
@@ -4414,7 +4415,6 @@ test('NBA 高緩衝 SGM baseline follows selected period', () => {
   const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],sgm_buffer_records:[ticket('2026-11-15'),ticket('2026-12-15')],sgm_buffer_baseline:baseline}}}}});
   api.setNbaPeriod('history','m:2026-11');
   const html=api.nbaSgmBufferSection(true);
-  assert.match(html,/現行 SGM 同期 ROI<\/span><strong>50%/);
-  assert.match(html,/2 張已結算 · 中 1/);
+  assert.match(html,/現行 SGM 同期：2 注 · 中 1 · ROI \+50%/);
   assert.doesNotMatch(html,/同期現行 SGM 資料未齊/);
 });
