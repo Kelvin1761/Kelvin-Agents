@@ -115,7 +115,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
     weeks = sorted({r["week"] for r in rows})
     if not weeks:
         return {"week": None, "gaps": [], "gaps_total": 0, "known_retired_hidden": [], "known_retired_total": 0}
-    latest, first = weeks[-1], weeks[0]
+    latest = weeks[-1]
     lag_cut = _iso_week(_week_start(latest) - timedelta(weeks=LAG_WEEKS))
     by = defaultdict(dict)
     for r in rows:
@@ -151,7 +151,8 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
         if _is_known(field, known):
             hidden.append(field)
             continue
-        fills = [w.get("fill_rate") for w in wk.values() if w.get("fill_rate") is not None]
+        fills = [w.get("fill_rate") for w in wk.values()
+                 if w.get("fill_rate") is not None and w.get("scope") == now.get("scope")]
         if str(field).startswith("source_lag."):          # 來源新鮮度（網球歷史源）：落後 ≥7 日 = 缺口
             lag = now.get("mean")
             if lag is not None and lag >= 7:
@@ -160,14 +161,22 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
             continue
         reasons = []
         fill, weak = now.get("fill_rate"), now.get("weak_rate")
+        # After a denominator change, compare from the earliest observed week
+        # using the same denominator. An absent scoped value isn't a baseline.
+        first = next((week for week in earlier if wk.get(week, {}).get("fill_rate") is not None
+                      and wk[week].get("scope") == now.get("scope")), None)
         old = wk.get(first) or {}
-        if fills and max(fills) == 0:
+        if now.get("scope") == "fg3m" and now.get("scope_missing_dates"):
+            missing = "、".join(d[5:] for d in now["scope_missing_dates"])
+            reasons.append(f"{missing} 有其他預測但冇三分球專用統計，請核對當日開盤及資料")
+        if fill is not None and fills and max(fills) == 0:
             reasons.append("一直都係 0%（從來冇填過）")
         elif fill is not None and fill < LOW_FILL:
             reasons.append(f"填充率 {fill:.0%}")
         if weak is not None and weak > HIGH_WEAK:
             reasons.append(f"證據弱率 {weak:.0%}")
-        if fill is not None and old.get("fill_rate") is not None and old["fill_rate"] - fill >= DROP:
+        if (fill is not None and old.get("fill_rate") is not None and old.get("scope") == now.get("scope")
+                and old["fill_rate"] - fill >= DROP):
             reasons.append(f"由 {first} {old['fill_rate']:.0%} 跌到 {fill:.0%}")
         if reasons and re.match(r"evidence\.profiles\.serve_return\.<id2>\.", field):
             reasons.append("TML 只有 ATP（含 Challenger），冇 WTA／ITF")

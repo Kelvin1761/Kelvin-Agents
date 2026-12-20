@@ -58,9 +58,17 @@ def test_attach_is_display_only(tmp_path):
             self.horse_number, self.ability_score, self.final_grade, self.model_probability = n, score, "A", None
     horses = [H(1, 70.0), H(2, 65.0), H(9, 50.0)]       # 9 號唔喺 CSV → 唔掛
     before = [(h.horse_number, h.ability_score, h.final_grade) for h in horses]
-    assert D.attach(horses, csv, "au", str(tmp_path), race_date="2026-11-26") == 2
+    assert D.attach(horses, csv, "au", str(tmp_path), race_date="2026-11-26") == 0
     assert [(h.horse_number, h.ability_score, h.final_grade) for h in horses] == before
-    assert horses[2].model_probability is None and horses[0].model_probability["top3"] > 0
+    assert all(h.model_probability is None for h in horses)
+    complete = [H(n, a) for n, a in enumerate([62, 58.5, 60, 50], 1)]
+    assert D.attach(complete, csv, "au", str(tmp_path), race_date="2026-11-26") == 0
+    for h, name, rank in zip(complete, "ABCD", [1, 3, 2, 4]):
+        h.horse_name, h.rank = name, rank
+    assert D.attach(complete, csv, "au", str(tmp_path), race_date="2026-11-26") == 4
+    assert complete[0].model_probability["top3"] > 0
+    assert complete[0].model_probability["places_paid"] == 0
+    assert complete[0].model_probability["place"] is None
 
 
 def test_calibration_board_export(tmp_path):
@@ -91,3 +99,11 @@ def test_calibration_must_precede_meeting_date(tmp_path):
     assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-24") == {}
     assert D.race_probabilities(csv, "au", str(tmp_path), race_date="2026-11-26")
     assert D.race_probabilities(csv, "au", str(tmp_path), race_date=None) == {}
+
+
+def test_tiny_legitimate_win_probability_is_not_a_structural_zero(tmp_path):
+    _, params, _ = _setup(tmp_path, alpha=.20, beta_win=.14)
+    x = D.calibrated([1, 2, 3, 4], [96., 93., 91., 2.], params, 'au', '2026-11-26')
+    assert 0 < x[4]['win'] < .00005
+    assert 0 < x[4]['top3'] < .00005
+    assert all(isinstance(i['win'], float) for i in x.values())

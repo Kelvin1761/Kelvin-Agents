@@ -252,3 +252,141 @@ def test_placeholder_tokens_count_as_missing():
             {"evidence.fixture.round": ""}, {"evidence.fixture.round": "n/a"}]
     (row,) = [r for r in F.profile(rows) if r["field"] == "evidence.fixture.round"]
     assert row["fill_rate"] == 0.25
+
+
+def test_nba_three_point_health_preserves_all_market_rates_and_tracks_missing(tmp_path, monkeypatch):
+    import json
+    day = "2026-12-17"
+    monkeypatch.setenv("WONGCHOI_NBA_MARKET_LEDGER_ROOT", str(tmp_path))
+    path = tmp_path / "ledger" / (day + ".jsonl")
+    path.parent.mkdir()
+    def leg(market, line, **kwargs):
+        return dict({"market": market, "row_type": "model_obs", "snapshot_role": "production",
+                     "snapshot_created_at": "2026-12-16T21:00:00+11:00", "line": line,
+                     "p_3pm_bb": None, "p_3pm_bb_reason": None, "p_3pm_bb_formula": None}, **kwargs)
+    games = [leg("pts", 20), leg("ast", 8), leg("reb", 7), leg("fg3m", 3),
+             leg("fg3m", 3, p_3pm_bb=.65, p_3pm_bb_reason="ok", p_3pm_bb_formula="m2",
+                 snapshot_created_at="2026-12-17T07:00:00+11:00"),
+             leg("fg3m", 3, p_3pm_bb=.99, snapshot_created_at="2026-12-17T11:00:00+11:00", post_tip=True),
+             leg("fg3m", 2, snapshot_role="warmup")]
+    path.write_text("".join(json.dumps(row) + "\n" for row in games))
+    stats = {x["field"]: x for x in F.profile(F.nba_rows(day))}
+    for f in F.THREE_FIELDS:
+        assert stats[f]["n"] == 4 and stats[f]["fill_rate"] == .25
+        assert stats[F.THREE_SCOPE + f]["n"] == 1
+        assert stats[F.THREE_SCOPE + f]["fill_rate"] == 1
+    assert stats["fg3m.p_3pm_bb"]["mean"] == .65
+    missing = leg("threes_made", 4)
+    for key in F.THREE_FIELDS:
+        missing.pop(key)
+    games.extend([missing, leg("3pm", 5, p_3pm_bb=1.8), leg("PLAYER THREES", 2, p_3pm_bb=True)])
+    path.write_text("".join(json.dumps(row) + "\n" for row in games))
+    stats = {x["field"]: x for x in F.profile(F.nba_rows(day))}
+    assert stats["fg3m.p_3pm_bb"]["n"] == 4
+    assert stats["fg3m.p_3pm_bb"]["fill_rate"] == .25
+    assert stats["fg3m.p_3pm_bb_reason"]["fill_rate"] == .25
+
+
+def test_scoped_alert_uses_its_own_history_and_keeps_count_alarm():
+    day = "2026-11-15"
+    hist = (_hist("p_3pm_bb", 14, n=400, fill_rate=.25)
+            + _hist("fg3m.p_3pm_bb", 14, n=100, fill_rate=1))
+    hist += [dict(field="p_3pm_bb", date=day, n=100, fill_rate=0, distinct=0),
+             dict(field="fg3m.p_3pm_bb", date=day, n=100, fill_rate=0, distinct=0)]
+    found = {(a["field"], a["kind"]) for a in F.alerts("nba", day, hist)}
+    assert ("p_3pm_bb", "shrunk") in found
+    assert ("fg3m.p_3pm_bb", "dead") in found
+
+
+def test_nba_weekly_does_not_mix_old_denominator_or_hide_failure(monkeypatch):
+    rows = [{"field": "p_3pm_bb", "date": d, "n": 400, "fill_rate": .25, "distinct": 36}
+            for d in ("2026-12-06", "2026-12-08", "2026-12-09")]
+    rows.append({"field": "fg3m.p_3pm_bb", "date": "2026-12-09",
+                 "n": 100, "fill_rate": 1.0, "distinct": 36})
+    monkeypatch.setattr(F, "load", lambda dom: rows)
+    older, newer = F.weekly_table("nba", today="2026-12-14")
+    assert older["fill_rate"] == .25 and "scope" not in older
+    assert newer["field"] == "p_3pm_bb" and newer["fill_rate"] == 1.0
+    assert newer["n"] == newer["scope_n"] == 100 and newer["raw_n"] == 800
+    assert newer["scope"] == "fg3m" and newer["scope_days"] == 1 and newer["raw_days"] == 2
+    rows[-1]["fill_rate"] = 0
+    assert F.weekly_table("nba", today="2026-12-14")[-1]["fill_rate"] == 0
+
+
+def test_weekly_missing_applicable_days_do_not_become_full_or_raw_rate(monkeypatch):
+    def metric(field, date, fill=.25):
+        return {"field": field, "date": date, "n": 70, "fill_rate": fill, "distinct": 14}
+    raw = "p_3pm_bb"
+    rows = [metric(raw, "2026-12-08"), metric(raw, "2026-12-09"),
+            metric("fg3m." + raw, "2026-12-09", 1.0), metric(raw, "2026-12-11"),
+            metric("market", "2026-12-14"), metric(raw, "2026-12-15")]
+    monkeypatch.setattr(F, "load", lambda dom: rows)
+    older, newer = [r for r in F.weekly_table("nba", today="2026-12-21") if r["field"] == raw]
+    assert older["scope_missing_dates"] == ["2026-12-11"]
+    assert older["scope_days"] == 1 and older["scope_n"] == 70 and older["raw_n"] == 210
+    assert newer["scope_missing_dates"] == ["2026-12-14", "2026-12-15"]
+    assert newer["fill_rate"] is None and newer["scope_n"] == newer["n"] == 0
+    assert newer["raw_n"] == 70 and newer["raw_days"] == 1
+
+
+def test_nba_broken_input_cannot_hide_behind_same_day_success(tmp_path, monkeypatch, capsys):
+    import json
+    monkeypatch.syspath_prepend(str(F.NBA_AUTO.parent))
+    import nba_schedule
+    day = "2026-12-16"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setenv("WONGCHOI_NBA_MARKET_LEDGER_ROOT", str(tmp_path))
+    monkeypatch.setattr(nba_schedule, "load_espn_schedule", lambda day: ([{}], True))
+    path = tmp_path / "ledger" / (day + ".jsonl")
+    path.parent.mkdir()
+    F.write_day("nba", day, [{"field": "game_tag", "n": 9, "fill_rate": 1, "distinct": 1}])
+    before = F.ledger_file("nba").read_bytes()
+    partial = json.dumps({"row_type": "availability_obs", "team": "A"}) + "\n"
+    for tail, reason in (("{", "JSONDecodeError"), ("", "missing_pre_tip_models")):
+        path.write_text(partial + tail)
+        result = F.run_day("nba", day)
+        assert result["read_error"] == reason and result["alerts"][0]["kind"] == "unreadable"
+        assert "今次讀取唔完整" in F.telegram_text("nba", day, result["alerts"])
+        assert F.main(["--domain", "nba", "--date", day]) == 1
+        assert reason in capsys.readouterr().out
+        assert F.ledger_file("nba").read_bytes() == before
+    monkeypatch.setattr(nba_schedule, "load_espn_schedule", lambda day: ([], True))
+    path.unlink()
+    assert F.main(["--domain", "nba", "--date", day]) == 0
+    assert F.ledger_file("nba").read_bytes() == before
+
+
+def test_unconfirmed_empty_schedule_never_makes_missing_models_look_healthy(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(F.NBA_AUTO.parent))
+    import nba_schedule
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    day = "2026-12-16"
+    F.write_day("nba", day, [{"field":"keep", "n":1, "fill_rate":1, "distinct":1}])
+    before = F.ledger_file("nba").read_bytes()
+    def fail(_):
+        raise TimeoutError("unavailable")
+    for source in (fail, lambda _: (set(), False), lambda _: ({"partial"}, False), lambda _: (None,True)):
+        monkeypatch.setattr(nba_schedule, "load_espn_schedule", source)
+        for rows in ([], [{"availability.team":"A"}], [{"market":" "}]):
+            monkeypatch.setattr(F, "nba_rows", lambda _, rows=rows: rows)
+            res = F.run_day("nba", day)
+            assert res["read_error"] == "unconfirmed_schedule_no_models"
+            assert res["alerts"][0]["reason"] == res["read_error"]
+            assert F.ledger_file("nba").read_bytes() == before
+    monkeypatch.setattr(nba_schedule, "load_espn_schedule", lambda _: (set(), False))
+    monkeypatch.setattr(F, "nba_rows", lambda _: [{"market":"fg3m"}])
+    assert "read_error" not in F.run_day("nba", day)
+
+
+def test_scan_delivery_deduplicates_by_cause_and_day_but_preserves_weekly_trends(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    day = "2026-12-16"
+    scan = {"field":"ledger", "kind":"unreadable", "reason":"missing_pre_tip_models"}
+    changed = dict(scan, reason="OSError")
+    trend = {"field":"P", "kind":"dead"}
+    F.mark_sent("nba", day, [scan, trend])
+    assert F.due_alerts("nba", "2026-12-15", [scan, trend]) == []
+    F.mark_sent("nba", "2026-12-15", [scan, trend])
+    assert F.due_alerts("nba", day, [scan, changed, trend]) == [changed]
+    assert F.due_alerts("nba", "2026-12-17", [scan, trend]) == [scan]
+    assert F.due_alerts("nba", "2026-12-23", [scan, trend]) == [scan, trend]

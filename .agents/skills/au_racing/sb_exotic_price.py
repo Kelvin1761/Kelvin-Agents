@@ -6,7 +6,7 @@ import math
 import time
 from urllib.error import HTTPError
 
-from sb_http_fetch import _norm
+from sb_http_fetch import _norm, fixed_win_source
 
 API = 'https://www.sportsbet.com.au/apigw/sportsbook-racing/Sportsbook/Racing/'
 PRICE_URL = 'https://www.sportsbet.com.au/apigw/multi-pricer-racing/combinations/price/racing'
@@ -62,7 +62,72 @@ def racecard(day, venue, race, *, clock, start, request=_request):
         raise ValueError('event_unmatched_or_ambiguous')
     if clock() >= start:
         raise ValueError('after_jump')
-    return request(API + 'Events/' + ids.pop() + '/RacecardWithContext')
+    event_id = ids.pop()
+    captured = clock()
+    if captured >= start:
+        raise ValueError('after_jump')
+    card = request(API + 'Events/' + event_id + '/RacecardWithContext')
+    if clock() >= start:
+        raise ValueError('after_jump')
+    event = card.get('racecardEvent') or {}
+    if (str(event.get('id')) != event_id or str(event.get('raceNumber')) != str(race)):
+        raise ValueError('event_identity_mismatch')
+    # This is the existing discovery response, prior to the first quote.
+    # A changed scheduled off voids *this comparison*, not a saved early view.
+    card.pop('_fixed_win_source', None)
+    try:
+        epoch = event['startTime']
+        if (type(epoch) in (int, float) and math.isfinite(epoch)
+                and epoch / (1000 if epoch > 10**11 else 1) == start.timestamp()):
+            card['_fixed_win_source'] = fixed_win_source(
+                event, day, venue, event_id, int(race), captured.isoformat())
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+        pass
+    return card
+
+
+def fixed_q_evidence(card, numbers, quote, *, sealed, start, request_body=None):
+    """Keep an ungraded input pair. Binds the Q quote to its own win source.
+
+    Validation of the full active field, scratches and staleness is left to
+    the read-only analysis. Missing evidence never substitutes an early quote.
+    """
+    import hashlib
+    from datetime import datetime
+    source = card.get('_fixed_win_source') or {}
+    if not source:
+        return None
+    try:
+        received = datetime.fromisoformat(source['captured_at'])
+        at = datetime.fromisoformat(quote['price_captured_at'])
+        if (not sealed <= received <= at < start or len(numbers) != 2
+                or not quote['quotation_id'] or type(quote['price']) not in (int, float)
+                or not math.isfinite(quote['price']) or quote['price'] <= 1):
+            return None
+        pair = sorted(int(n) for n in numbers)
+        if pair[0] <= 0 or pair[0] == pair[1]:
+            return None
+        evidence = dict(source=source, combo=pair, quote_id=quote['quotation_id'],
+                        price=quote['price'], price_captured_at=quote['price_captured_at'])
+        if request_body is not None:
+            if request_body != build_body(card, 'Q', numbers):
+                return None
+            event = card['racecardEvent']
+            matches = []
+            for number, leg in zip(numbers, request_body['outcomesExternalIds']):
+                candidates = [selection for market in event.get('srmExoticsMarketList', [])
+                              if market.get('externalId') == leg['marketExternalId'] and _norm(market.get('name')) == 'top2'
+                              for selection in market.get('selections', [])
+                              if selection.get('externalId') == leg['outcomeExternalId']]
+                if len(candidates) != 1:
+                    return None
+                matches.append({'number': int(number), 'name': _norm(candidates[0]['name']), **leg})
+            evidence.update(version=2, request=request_body, bindings=matches,
+                            event_external_id=event['externalId'])
+        body = json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+        return {**evidence, 'sha256': hashlib.sha256(body.encode('utf-8')).hexdigest()}
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+        return None
 
 
 def build_body(card, label, numbers):
@@ -110,6 +175,7 @@ class Quoter:
         self.card, self.clock, self.start, self.request = card, clock, start, request
         self.sleep, self.monotonic = sleep, monotonic
         self.count, self.last, self.max_requests = 0, None, min(3, max_requests)
+        self.last_request = None
 
     def quote(self, label, numbers):
         try:
@@ -122,7 +188,9 @@ class Quoter:
                 return None, 'after_jump'
             self.count += 1
             self.last = self.monotonic()
+            self.last_request = None
             payload = self.request(PRICE_URL, body)
+            self.last_request = body
             at = self.clock()
             if at >= self.start:
                 return None, 'after_jump'

@@ -81,7 +81,7 @@ from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
-from shared_wong_choi.dashboard_payload_digest import dashboard_digest  # noqa: E402
+from shared_wong_choi.dashboard_payload_digest import dashboard_digest, payload_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
     record_settlement_for_event,
@@ -940,11 +940,15 @@ def step_race_start_times(runlog: RunLog, day: date) -> list[Path]:
 
 def api_day_meetings(runlog: RunLog, day: str,
                      starts: dict[str, int] | None = None,
-                     race_starts: dict[str, dict] | None = None) -> list[str]:
+                     race_starts: dict[str, dict] | None = None, *,
+                     observation: dict | None = None) -> list[str]:
     """AU thoroughbred meetings for one date from AllRacing. [] on failure (logged).
 
     `starts`, when given, is filled with {venue: first race start epoch};
-    `race_starts` with every race's start (see au_race_start_times)."""
+    `race_starts` with every race's start (see au_race_start_times).
+    Optional observation is cleared even on failure, so a stale day cannot be reused."""
+    if observation is not None:
+        observation.clear()
     from claw_sportsbet_form import SportsbetFormFetcher
     fetcher = SportsbetFormFetcher(delay=fetch_delay(), use_cache=False,
                                    verbose=False, cache_only=False)
@@ -964,7 +968,10 @@ def api_day_meetings(runlog: RunLog, day: str,
         starts.update(au_meeting_first_starts(payload))
     if race_starts is not None:
         race_starts.update(au_race_start_times(payload))
-    return au_thoroughbred_meetings(payload)
+    venues = au_thoroughbred_meetings(payload)
+    if observation is not None:
+        observation.update(payload)
+    return venues
 
 
 def events_by_day(events: list[dict]) -> dict[str, dict[str, dict]]:
@@ -4435,8 +4442,35 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
     """
     from claw_sportsbet_form import BASE, SportsbetFormFetcher, cached_page_odds, cached_page_race_number
 
+    # Advisory only: never alter capture, status, retry or scoring if telemetry fails.
+    coverage = None
+    try:
+        from au_price_coverage import create
+        coverage = create()
+    except Exception:
+        pass
+
+    def diagnostic(method, *args):
+        if coverage is not None:
+            try:
+                getattr(coverage, method)(*args)
+            except Exception:
+                pass
+
+    def diagnostic_page(race, live, field):
+        if coverage is None:
+            return
+        try:
+            from odds_quality import starter_count
+            active_count = starter_count(folder, race)
+            coverage.page(race, live, field, active_count)
+        except Exception:
+            pass
+
     meta = (load_mapping().get(key) or {})
     if not meta.get("races"):
+        diagnostic('event', 'mapping_missing')
+        diagnostic('emit', runlog, label)
         return 0
     fetch = SportsbetFormFetcher(delay=0.0, verbose=False)
     path = folder / ODDS_HISTORY
@@ -4449,15 +4483,18 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
     for rid in meta["races"]:
         cache = fetch._cache_path(f"{BASE}/{meta['meetingId']}/{rid}/")
         if not cache.exists():
+            diagnostic('event', 'cache_missing')
             continue
         # ⚠️ 場次由頁面讀，唔好用 raceId 嘅位置（見 market_drift）。讀唔到場次就唔影 ——
         # 寧願少一個時間點，都唔好將一場嘅賠率寫落另一場。
         i = cached_page_race_number(cache)
         if not i:
+            diagnostic('event', 'race_number_missing')
             continue
         try:
             live = cached_page_odds(cache)
         except Exception:  # noqa: BLE001
+            diagnostic('event', 'parse_error')
             continue
         prices = {}
         for num, mk in live.items():
@@ -4467,18 +4504,28 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                 prices[str(num)] = [str(w), str(pl) if pl else "-"]
         if prices:
             from odds_quality import field_numbers, outside_field  # noqa: PLC0415
-            wrong = outside_field(prices, field_numbers(folder, i))
+            field = field_numbers(folder, i)
+            diagnostic_page(i, live, field)
+            wrong = outside_field(prices, field)
             if wrong:
                 # 唔寫：入錯場嘅價會直接去到落注單（2026-11-21 Cranbourne）。
                 runlog.warn(f"{folder.name} R{i}：早更賠率{wrong}，疑似入錯場，冇寫入")
                 continue
             hist.setdefault(str(i), {})[stamp_label] = prices
             added += 1
+        elif coverage is not None:
+            # Racecard lookup here is diagnostics-only; any failure is ignored.
+            try:
+                from odds_quality import field_numbers
+                diagnostic_page(i, live, field_numbers(folder, i))
+            except Exception:
+                pass
     if added:
         path.write_text(json.dumps(hist, ensure_ascii=False, indent=1),
                         encoding="utf-8")
         runlog.step("odds-snapshot", "ok", meeting=folder.name, races=added,
                     label=label)
+    diagnostic('emit', runlog, label)
     return added
 
 
@@ -5119,7 +5166,8 @@ def race_content_fingerprint(entry: object) -> list:
             out.append([analyst, str(race.get("race_number")),
                         str(race.get("going") or ""),
                         str(race.get("confidence") or ""),
-                        race.get("horses_count"), picks, sb_priced, bf_priced, lpos_tags])
+                        race.get("horses_count"), picks, sb_priced, bf_priced, lpos_tags,
+                        race.get("start_time"), bool(race.get("abandoned"))])
     return out
 
 
@@ -5129,6 +5177,14 @@ def snapshot_signature(payload: dict) -> dict:
     return {
         "meetings": sorted(f"{m['date']}|{m['venue']}"
                            for m in payload.get("meetings") or []),
+        # A revised off time must not be discarded merely because the
+        # analysed field stayed the same. The two public clocks are distinct.
+        "first_starts": {f"{m['date']}|{m['venue']}": m.get("first_start")
+                         for m in payload.get("meetings") or []},
+        "card_starts": {key: value["meeting"].get("first_start")
+                        for key, value in races.items()
+                        if isinstance(value, dict) and isinstance(value.get("meeting"), dict)
+                        and value["meeting"].get("first_start") is not None},
         "races": {key: race_numbers_in_snapshot(value)
                   for key, value in sorted(races.items())},
         "content": {key: race_content_fingerprint(value)
@@ -5606,43 +5662,50 @@ def verify_live(runlog: RunLog, expect_present: list[str],
          舊 snapshot 一樣可以含住我哋期望嘅場次。所以仲要求 `generated_at`
          **新過今次 run 開始時間**。
     """
-    floor = None
-    if min_generated_at:
-        try:
-            floor = datetime.fromisoformat(min_generated_at)
-        except ValueError:
-            floor = None
+    deployment = runlog.data.get("cloudflare_deployment") or {}
+    receipt = deployment.get("shadow_payload_sha256") if isinstance(deployment, dict) else None
+    finished = deployment.get("completed_at") if isinstance(deployment, dict) else None
+    floor = min_generated_at if min_generated_at is not None else runlog.data.get("started_at")
 
     last: dict = {}
     for attempt in range(1, tries + 1):
         dest = WORK_DIR / "verify-live.json"
         if download_live_snapshot(runlog, dest) is None:
-            time.sleep(15)
+            last = {"ok": False, "attempt": attempt, "detail": "public snapshot unavailable"}
+            if attempt < tries:
+                time.sleep(15)
             continue
         payload = json.loads(dest.read_text(encoding="utf-8"))
         keys = [f"{m.get('date')}|{m.get('venue')}" for m in payload.get("meetings") or []]
         generated = (payload.get("meta") or {}).get("generated_at")
         missing = sorted(set(expect_present) - set(keys))
         lingering = sorted(set(expect_absent) & set(keys))
-        stale = False
-        if floor is not None and generated:
-            try:
-                seen = datetime.fromisoformat(str(generated))
-                if seen.tzinfo is None:
-                    seen = seen.astimezone()
-                stale = seen < floor
-            except ValueError:
-                stale = False
+        stale = not _generation_in_run(floor, finished, generated)
         last = {"attempt": attempt, "generated_at": generated,
                 "meetings": keys, "missing": missing, "still_present": lingering,
                 "stale": stale, "ok": not missing and not lingering and not stale}
         if last["ok"]:
+            try:
+                digest = payload_digest(payload)
+            except (TypeError, ValueError, OverflowError):
+                digest = None
+            last["live_payload_sha256"] = digest
+            # Require the same payload on the last attempt too. A matching
+            # set of venue names alone is not evidence of convergence.
+            if not (isinstance(receipt, str) and re.fullmatch(r"[0-9a-f]{64}", receipt)
+                    and digest == receipt):
+                last.update(ok=False, payload_mismatch=True)
+                runlog.retry("verify-live", attempt, "public file does not match the uploaded receipt")
+                if attempt < tries:
+                    time.sleep(20)
+                continue
             runlog.step("verify-live", "ok", **{k: last[k] for k in
                                                 ("generated_at", "meetings")})
             return last
         runlog.retry("verify-live", attempt,
                      f"missing={missing} still_present={lingering} stale={stale}")
-        time.sleep(20)
+        if attempt < tries:
+            time.sleep(20)
     runlog.step("verify-live", "failed", **last)
     return last or {"ok": False, "detail": "冇讀到 live snapshot"}
 
@@ -6252,6 +6315,70 @@ def step_exotic_settlement(runlog: RunLog, review_day: date) -> None:
         runlog.step("exotic-settlement", "failed", detail=f"{type(exc).__name__}: {exc}")
 
 
+def _can_share_refreshed_card(runlog, *, dashboard_ok, evidence_ok, skip_deploy) -> bool:
+    """Do not distribute unverified pre-race picks. Settlement is independent.
+
+    The generator uses Sydney wall time without an offset on this deployment.
+    A missing or ambiguous timestamp is insufficient for messaging even if
+    the deployment returned zero. Never consult research shadow records.
+    """
+    if (dashboard_ok is not True or evidence_ok is not True or skip_deploy
+            or runlog.data.get('publication_rejected')):
+        return False
+    deployment = runlog.data.get('cloudflare_deployment')
+    if not isinstance(deployment, dict) or deployment.get('ok') is not True or deployment.get('skipped'):
+        return False
+    verified = deployment.get('verified')
+    if (not isinstance(verified, dict) or verified.get('ok') is not True
+            or verified.get('missing') or verified.get('still_present') or verified.get('stale')):
+        return False
+    # This is the canonical full JSON hash emitted by deploy.sh, not a research
+    # verdict. Equal timestamps or an overlapping deployment are insufficient.
+    receipt = deployment.get('shadow_payload_sha256')
+    if (not isinstance(receipt, str) or not re.fullmatch(r'[0-9a-f]{64}', receipt)
+            or verified.get('live_payload_sha256') != receipt):
+        return False
+    return _generation_in_run(runlog.data.get('started_at'), deployment.get('completed_at'),
+                              verified.get('generated_at'))
+
+
+def _generation_in_run(started_at, completed_at, timestamp):
+    """Require the same Sydney time evidence for delivery and content."""
+    try:
+        started = datetime.fromisoformat(started_at)
+        finished = datetime.fromisoformat(completed_at)
+        if (started.utcoffset() is None or finished.utcoffset() is None
+                or not isinstance(timestamp, str)
+                or not re.fullmatch(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)?', timestamp)):
+            return False
+        seen = datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+        if seen.utcoffset() is None:
+            local = seen.replace(tzinfo=ZoneInfo(TIMEZONE))
+            if local.utcoffset() != local.replace(fold=1).utcoffset():
+                return False
+            seen = local
+        return started.timestamp() <= seen.timestamp() <= finished.timestamp()
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        return False
+
+
+def _card_delivery(runlog, folders, *, dashboard_ok, evidence_ok, skip_deploy):
+    """Return (can notify, run delivery ok). A skipped card is not a verified card."""
+    share = _can_share_refreshed_card(
+        runlog, dashboard_ok=dashboard_ok, evidence_ok=evidence_ok, skip_deploy=skip_deploy)
+    if share or skip_deploy or not folders:
+        return share, dashboard_ok
+    deployment = runlog.data.get('cloudflare_deployment')
+    if (dashboard_ok is True and evidence_ok is True and not runlog.data.get('publication_rejected')
+            and isinstance(deployment, dict) and deployment.get('ok') is True
+            and deployment.get('skipped') == 'no-change'):
+        runlog.step("card-content", "unchanged")
+        return False, True
+    runlog.step("card-content", "held", detail="no verified current publication")
+    runlog.error("card-content", "未核實今次賽卡發佈同網頁版本一致，已暫停發送賽卡。")
+    return False, False
+
+
 def run_evening(runlog: RunLog, args, review_day: date) -> int:
     archived: list[str] = []
     analysed: list[Path] = []
@@ -6334,11 +6461,11 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                                 isolate_failures=True)
         # A failed seal cannot leak through fallback messaging or a legacy mirror.
         verified_batch = (result.get("complete") if publisher is not None else evidence_ok)
-        publishable = verified_batch and not runlog.data.get("publication_rejected")
+        publishable, ok = _card_delivery(
+            runlog, analysed, dashboard_ok=ok, evidence_ok=verified_batch, skip_deploy=args.skip_deploy)
         if publishable:
             step_mirror_reports(runlog, analysed)
-        push_run_summary(runlog, "evening")
-        if publishable:
+            push_run_summary(runlog, "evening")
             days = sorted({r["meeting"][:10] for r in runlog.data["races_added"]})
             for day in days:
                 push_betting(runlog, day, "list")
@@ -6444,10 +6571,11 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         skip_deploy=args.skip_deploy or not evidence_ok,
         isolate_failures=True,
     )
-    publishable = evidence_ok and not runlog.data.get("publication_rejected")
+    publishable, ok = _card_delivery(
+        runlog, updated, dashboard_ok=ok, evidence_ok=evidence_ok, skip_deploy=args.skip_deploy)
     if publishable:
         step_mirror_reports(runlog, updated)
-    push_run_summary(runlog, "morning")
+        push_run_summary(runlog, "morning")
     if updated and publishable:
         push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update")
     return finish_run(runlog, ok, temporary)

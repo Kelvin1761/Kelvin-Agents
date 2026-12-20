@@ -43,9 +43,11 @@ def tearDownModule():
 
 def patched(live, expect, scored):
     return unittest.mock.patch.multiple(
-        H, live_meetings=lambda: live, au_venues_today=lambda day: expect,
+        H, _board_inputs=lambda day: (
+            None if live is None else {k.split("|", 1)[1] for k in live if k.startswith(day + "|")},
+            expect, {}, []),
         local_scored=lambda day: scored, run_in_progress=lambda: False,
-        quality_issues=lambda day: ([], []))
+        quality_issues=lambda day, **kwargs: ([], []))
 
 
 class InProgressTests(unittest.TestCase):
@@ -64,7 +66,7 @@ class InProgressTests(unittest.TestCase):
         called = []
         with unittest.mock.patch.multiple(
                 H, run_in_progress=lambda: True,
-                live_meetings=lambda: called.append("live")):
+                read_live_dashboard=lambda: called.append("live")):
             H.check(DAY)
         self.assertEqual(called, [])
 
@@ -97,12 +99,14 @@ class HealthcheckTests(unittest.TestCase):
         self.assertEqual(r["publishable"], ["Kilcoy"])
         self.assertIn("Nowra", r["missing"])
 
-    def test_api_failure_falls_back_to_what_we_scored_locally(self):
+    def test_api_failure_retains_local_discrepancy_without_automatic_republication(self):
         # API 唔通嗰陣仍然要捉到「本機有分析但 live 冇」。
         with patched({"2026-08-09|Wagga"}, None, {"Dubbo": 7}):
             r = H.check(DAY)
-        self.assertEqual(r["state"], "unpublished")
-        self.assertEqual(r["publishable"], ["Dubbo"])
+        self.assertEqual(r["state"], "degraded")
+        self.assertEqual(r["missing"], ["Dubbo"])
+        self.assertEqual(r["publishable"], [])
+        self.assertTrue(r["issues"])
 
     def test_a_meeting_live_from_another_day_does_not_count(self):
         # 尋日嘅場次仲喺 dashboard 唔代表今日出咗。
@@ -111,11 +115,10 @@ class HealthcheckTests(unittest.TestCase):
 
     def test_live_but_incomplete_data_is_degraded_not_green(self):
         with unittest.mock.patch.multiple(
-                H, live_meetings=lambda: {f"{DAY}|{v}" for v in VENUES},
-                au_venues_today=lambda day: VENUES,
+                H, _board_inputs=lambda day: (VENUES, VENUES, {}, []),
                 local_scored=lambda day: {v: 7 for v in VENUES},
                 run_in_progress=lambda: False,
-                quality_issues=lambda day: (["ingest-results partial"], [])):
+                quality_issues=lambda day, **kwargs: (["ingest-results partial"], [])):
             result = H.check(DAY)
         self.assertEqual(result["state"], "degraded")
         self.assertIn("ingest-results", result["issues"][0])
@@ -126,11 +129,10 @@ class HealthcheckTests(unittest.TestCase):
         混做同一句就係報得比實際嚴重，而報錯輕重同報錯事實一樣會令人唔信通知。
         """
         with unittest.mock.patch.multiple(
-                H, live_meetings=lambda: {f"{DAY}|{v}" for v in VENUES},
-                au_venues_today=lambda day: VENUES,
+                H, _board_inputs=lambda day: (VENUES, VENUES, {}, []),
                 local_scored=lambda day: {v: 7 for v in VENUES},
                 run_in_progress=lambda: False,
-                quality_issues=lambda day: ([], ["Drive 鏡像落後 2 個檔"])):
+                quality_issues=lambda day, **kwargs: ([], ["Drive 鏡像落後 2 個檔"])):
             result = H.check(DAY)
         self.assertEqual(result["state"], "ok-with-advisories")
         self.assertEqual(result["advisories"], ["Drive 鏡像落後 2 個檔"])

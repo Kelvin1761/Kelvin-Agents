@@ -161,12 +161,18 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat() if value else None
 
 
-def _iter_rows(root: Path, target_date: str):
-    """Stream valid ledger objects without loading a whole day's text into memory."""
+def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
+    """Stream ledger rows. Only health audits opt into rejecting incomplete reads."""
     path = ledger_path(root, target_date)
+    if strict and path.is_symlink():
+        raise OSError("unexpected ledger symlink")
     if not path.is_file():
+        if strict and path.exists():
+            raise OSError("ledger is not a regular file")
         return
     with path.open(encoding="utf-8") as handle:
+        if strict:
+            before = os.fstat(handle.fileno())
         for line in handle:
             line = line.strip()
             if not line:
@@ -174,9 +180,20 @@ def _iter_rows(root: Path, target_date: str):
             try:
                 value = json.loads(line)
             except json.JSONDecodeError:
+                if strict:
+                    raise
                 continue
             if isinstance(value, dict):
+                if strict and (not isinstance(value.get("row_type"), str) or not value["row_type"].strip()):
+                    raise ValueError("missing ledger row type")
                 yield value
+            elif strict:
+                raise ValueError("invalid ledger row")
+        if strict:
+            after = path.lstat()
+            if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+                raise OSError("ledger changed during health scan")
 
 
 def read_rows(root: Path, target_date: str) -> list[dict]:

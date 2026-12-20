@@ -156,6 +156,10 @@ def test_evening_uses_background_callbacks_or_explicit_batch_rollback(tmp_path, 
     monkeypatch.setenv('WC_AU_SCHED_LOG_DIR', str(tmp_path/'logs'))
     log = S.RunLog('evening', S.date(2026,10,23), tmp_path/'run.json', notify=False)
     candidates = folders(tmp_path, 'Alpha', 'Beta')
+    now = S.stamp()
+    log.data.update(started_at=now, cloudflare_deployment={
+        'ok': True, 'completed_at': now, 'shadow_payload_sha256': '1'*64,
+        'verified': {'ok': True, 'generated_at': now, 'live_payload_sha256': '1'*64}})
     publisher = Mock()
     publisher.finish.return_value = {'published':{'Alpha':'1'},'complete':True}
     factory = Mock(return_value=publisher)
@@ -353,12 +357,14 @@ def test_shadow_surrogate_exception_does_not_break_runlog_flush(tmp_path, monkey
     assert r'\udcff' in log.data['warnings'][0]['message']
 
 
-def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixture, tmp_path, monkeypatch):
+def test_missing_generation_is_not_verified_or_advanced(snapshot_fixture, tmp_path, monkeypatch):
+    monkeypatch.setattr(S.time, 'sleep', lambda _: None)
     log, work = snapshot_fixture
     folder = folders(tmp_path, 'Alpha')[0]
     deployed = {'meta': {'generated_at': '2026-10-24T12:00:00+00:00'},
                 'meetings': [{'date': '2026-10-24', 'venue': 'Alpha'},
                              {'date': '2026-10-25', 'venue': 'ShaTin'}]}
+    log.data['started_at'] = '2026-10-24T11:59:00+00:00'
     old = {'meetings': deployed['meetings']}
     dist = tmp_path / 'dashboard' / '.cloudflare_dist'
     dist.mkdir(parents=True)
@@ -370,7 +376,8 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
     receipt = S.dashboard_digest(dist / 'dashboard-data.json')
     import shutil
     shutil.rmtree(dist)
-    monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {'ok': True, 'shadow_payload_sha256': receipt})
+    monkeypatch.setattr(S, 'deploy_dashboard', lambda *a: {
+        'ok': True, 'shadow_payload_sha256': receipt, 'completed_at':'2026-10-24T12:00:30+00:00'})
     monkeypatch.setattr(S, '_shadow_live_matches_deployment', SHADOW_LIVE_MATCHES)
     monkeypatch.setattr(S, 'verify_live', VERIFY_LIVE)
     original_download = S.download_live_snapshot
@@ -379,10 +386,11 @@ def test_old_live_payload_does_not_advance_shadow_or_change_result(snapshot_fixt
                         else original_download(log, target))
     advance = Mock()
     monkeypatch.setattr(S, '_shadow_publish', advance)
-    assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
+    assert not S.step_dashboard(log, [folder], [], recover_unpublished=False)
     advance.assert_not_called()
-    assert log.data['cloudflare_deployment']['verified']['ok'] is True
-    assert any('missing generated_at' in w['message'] for w in log.data['warnings'])
+    verified = log.data['cloudflare_deployment']['verified']
+    assert verified['ok'] is False and verified['stale'] is True
+    assert verified['attempt'] == 6 and verified['generated_at'] is None
 
 
 def test_timetable_only_update_does_not_seal_meeting(tmp_path, monkeypatch):
@@ -643,3 +651,50 @@ def test_price_fill_keeps_undated_win_and_handles_missing_place(snapshot_fixture
     final = json.loads(dest.read_text())['races'][key]['races_by_analyst']['Kelvin'][0]['horses']
     assert [h['market_win_odds'] for h in final] == [9] * 5
     assert [h.get('market_place_odds') for h in final] == [None, None, 2, None, None]
+
+
+@pytest.mark.parametrize('change', [
+    'later', 'earlier', 'cancelled', 'first_only', 'card_only', 'clock_added', 'unchanged',
+])
+def test_time_only_change_is_visible_before_no_change_shortcut(snapshot_fixture, tmp_path, monkeypatch, change):
+    # Model identities, picks, grades, going and prices stay identical.
+    log, _ = snapshot_fixture
+    folder = folders(tmp_path, 'Alpha')[0]
+    off = 1797735000
+    key = '2026-10-24|Alpha'
+    log.data['timetables_changed'] = [str(folder)]
+
+    def board(live):
+        meta = {'date': '2026-10-24', 'venue': 'Alpha', 'region': 'AU', 'first_start': off}
+        nested = dict(meta)
+        race = {'race_number': 1, 'start_time': off, 'horses': [{'rank':1, 'horse_number':1}]}
+        if live and change == 'clock_added':
+            race.pop('start_time')
+        if not live:
+            if change in ('later', 'earlier'):
+                race['start_time'] += 2100 if change == 'later' else -2100
+            elif change == 'cancelled':
+                race['abandoned'] = True
+            elif change == 'first_only':
+                meta['first_start'] += 2100
+            elif change == 'card_only':
+                nested['first_start'] += 2100
+        return {'meta': {'generated_at': 'old' if live else 'new'},
+                'meetings': [meta], 'races': {key: {'meeting': nested, 'races_by_analyst': {'Kelvin': [race]}}}}
+
+    def download(log, dest):
+        dest.write_text(json.dumps(board(True)))
+        return dest
+
+    def merge(command, **kwargs):
+        Path(command[command.index('--output-json')+1]).write_text(json.dumps(board(False)))
+        Path(command[command.index('--output-html')+1]).write_text('html')
+        return 0, 'ok'
+
+    monkeypatch.setattr(S, 'download_live_snapshot', download)
+    monkeypatch.setattr(S, 'run_cmd', merge)
+    publish = Mock(return_value={'ok':True})
+    monkeypatch.setattr(S, 'deploy_dashboard', publish)
+    assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
+    assert publish.call_count == (0 if change == 'unchanged' else 1)
+    assert not log.data['races_updated'] and not log.data['races_added']

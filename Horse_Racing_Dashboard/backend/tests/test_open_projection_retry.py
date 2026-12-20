@@ -1,0 +1,213 @@
+"""Legacy snapshot upgrades must not couple the rank gap to daily fit readiness."""
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+for directory in (Path(__file__).resolve().parents[2], Path(__file__).resolve().parents[1]):
+    if str(directory) not in sys.path:
+        sys.path.insert(0, str(directory))
+
+import generate_static as generator
+from services import ticket_display, model_prob_display
+
+
+@pytest.fixture
+def board(monkeypatch, tmp_path):
+    day = "2026-12-20"
+    t = datetime(2026, 12, 20, 6, tzinfo=timezone.utc).timestamp()
+    meta = {"date": day, "venue": "Bunbury", "region": "au"}
+    meeting = SimpleNamespace(folder_paths={"Kelvin": str(tmp_path)}, venue="Bunbury",
+                              date=day, region=SimpleNamespace(value="au"))
+    horses = [{"horse_number": i, "horse_name": f"Horse {i}", "rank": i, "ability_score": 100 - 7*i}
+              for i in range(1, 5)]
+    race = {"race_number": 1, "start_time": t, "horses": horses, "au_exotic_shadow": {"Q": [{"price": 99}]}}
+    data = {"meetings": [meta], "races": {f"{day}|Bunbury": {
+        "meeting": meta, "races_by_analyst": {"Kelvin": [race]}}}}
+    monkeypatch.setattr(generator, "discover_meetings", lambda: [meeting])
+    monkeypatch.setattr(generator, "_read_race_start_times", lambda m: ({"1": t}, set()))
+    monkeypatch.setattr(generator, "_read_race_watch", lambda m: {})
+    monkeypatch.setattr(ticket_display, "_mp", lambda: SimpleNamespace(model_id=lambda _: "m"))
+    monkeypatch.setattr(model_prob_display, "race_probabilities", lambda *a, **k: {
+        i: {"win": .25, "top3": .75, "place": .5, "field_n": 4, "model_id": "m",
+            "fit_until": "2026-12-19"} for i in range(1, 5)})
+    def absent(*args):
+        raise FileNotFoundError("not ready")
+    monkeypatch.setattr(ticket_display, "au_fit", absent)
+    return data, race, t
+
+
+def test_rank_gap_survives_pending_fit_then_only_open_ticket_is_retried(board, monkeypatch):
+    data, race, start = board
+    generator._upgrade_open_projections(data, now=start - 90)
+    assert race["ticket_preview"] == {"unavailable": True, "notice": "awaiting_fit"}
+    assert race["leader_gap"]["gap"] == 7
+    assert race["horses"][0]["model_probability"]["place"] == .5
+    assert "au_exotic_shadow" not in race
+    snapshot = deepcopy(data)
+    fit = {"lambda2": .8, "lambda3": .7, "fit_until":"2026-12-19"}
+    monkeypatch.setattr(ticket_display, "au_fit", lambda *a: fit)
+    generator._upgrade_open_projections(data, now=start)
+    assert data == snapshot
+    generator._upgrade_open_projections(data, now=start - 45)
+    assert set(race["ticket_preview"]["pools"]) == {"Q", "QP", "Trifecta"}
+    assert race["leader_gap"]["gap"] == 7
+    assert "au_exotic_shadow" not in race
+    frozen = deepcopy(data)
+    monkeypatch.setattr(generator, "discover_meetings", lambda: pytest.fail("must not refresh complete projections"))
+    generator._upgrade_open_projections(data, now=start - 22)
+    assert data == frozen
+
+
+def test_start_drift_does_not_copy_the_gap(board, monkeypatch):
+    data, race, start = board
+    monkeypatch.setattr(generator, "_read_race_start_times", lambda m: ({"1": start + 60}, set()))
+    generator._upgrade_open_projections(data, now=start - 1)
+    assert "ticket_preview" not in race and "leader_gap" not in race
+    assert "au_exotic_shadow" not in race
+
+
+def test_read_only_daily_cache_checks_code_identity(tmp_path, monkeypatch):
+    ticket_display._au_scripts()
+    import au_exotic_probability as engine
+    day = "2026-12-20"
+    folder = tmp_path / "meeting"
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    cache = tmp_path / "au_exotic_lambda" / f"{day}.json"
+    cache.parent.mkdir()
+    monkeypatch.setattr(engine, "_cache_key", lambda d, root: (d, str(root), "active"))
+    record = {"key":[day,str(tmp_path),"obsolete"], "status":"ok", "fit_until":"2026-12-19",
+              "lambda2": .8, "lambda3": .7, "lambda4": .6}
+    cache.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="incompatible fit"):
+        ticket_display.au_fit(folder, day)
+    assert json.loads(cache.read_text()) == record
+    record["key"][-1] = "active"
+    cache.write_text(json.dumps(record))
+    assert ticket_display.au_fit(folder, day) == record
+
+
+def test_dashboard_fit_reuses_validated_reader(tmp_path, monkeypatch):
+    ticket_display._au_scripts()
+    import au_exotic_probability as engine
+    day = '2026-12-20'; folder = tmp_path / 'meeting'
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(engine, '_cache_key', lambda d, root: (d, str(root), 'code'))
+    cache = tmp_path / 'au_exotic_lambda' / f'{day}.json'; cache.parent.mkdir()
+    record = {'key': [day, str(tmp_path), 'code'], 'status': 'ok', 'fit_until': '2026-12-19',
+              'lambda2': .8, 'lambda3': .7, 'lambda4': .6}
+    cache.write_text(json.dumps(record))
+    assert ticket_display.au_fit(folder, day) == record
+    for raw in (json.dumps({**record, 'lambda4': None}), json.dumps({**record, 'lambda2': float('nan')}),
+                '{"status":"ok","status":"ok"}'):
+        cache.write_text(raw)
+        with pytest.raises(ValueError, match='incompatible fit'):
+            ticket_display.au_fit(folder, day)
+        assert cache.read_text() == raw
+
+
+def hk_preview(race):
+    """A complete preview isolates legacy method and race-binding failures."""
+    return {"fixed": False,
+            "start_at": datetime.fromtimestamp(race["start_time"], timezone.utc).isoformat(),
+            "hk_field": [[h["horse_number"], h["horse_name"]] for h in race["horses"]],
+            "hk_race": str(race["race_number"]),
+            "pools": {"Q": {"rows": [{"numbers": [1, 2]}]},
+                      "QP": {"rows": [{"numbers": [1, 3]}]},
+                      "Trifecta": {"method": "swap_two"}}}
+
+
+def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
+    data, race, t = board
+    meta = data['meetings'][0]
+    meta['venue'], meta['region'] = 'ShaTin', 'hkjc'
+    entry = data["races"].pop("2026-12-20|Bunbury")
+    data["races"]["2026-12-20|ShaTin"] = entry
+    meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
+    monkeypatch.setattr(generator, 'discover_meetings', lambda: [meeting])
+    hits = []
+    def simulate(m, info, payload):
+        r = payload["races_by_analyst"]["Kelvin"][0]
+        hits.append(r["race_number"])
+        assert "ticket_preview" not in r
+        r["ticket_preview"] = hk_preview(r)
+    monkeypatch.setattr(generator, '_attach_meeting_context', simulate)
+    race["ticket_preview"] = hk_preview(race)
+    race["ticket_preview"]["pools"]["Trifecta"] = {"banker": 1}
+    original = deepcopy(race)
+    generator._upgrade_open_projections(data, now=t)
+    assert not hits and race == original
+    generator._upgrade_open_projections(data, now=t-1)
+    assert hits == [1] and race["horses"] == original["horses"]
+    assert race["ticket_preview"]["pools"]["Trifecta"]["method"] == "swap_two"
+    generator._upgrade_open_projections(data, now=t-.5)
+    assert hits == [1]
+
+
+@pytest.mark.parametrize('old_binding', [None, '2'])
+def test_open_hk_swap_without_race_binding_retries(board, monkeypatch, old_binding):
+    data, race, t = board
+    meta = data['meetings'][0]
+    meta['venue'], meta['region'] = 'ShaTin', 'hkjc'
+    entry = data['races'].pop('2026-12-20|Bunbury')
+    data['races']['2026-12-20|ShaTin'] = entry
+    meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
+    monkeypatch.setattr(generator, 'discover_meetings', lambda: [meeting])
+    calls = []
+    def refresh(_meeting, _meta, payload):
+        r = payload['races_by_analyst']['Kelvin'][0]
+        calls.append(True)
+        assert 'ticket_preview' not in r
+        r['ticket_preview'] = hk_preview(r)
+    monkeypatch.setattr(generator, '_attach_meeting_context', refresh)
+    race['ticket_preview'] = hk_preview(race)
+    del race['ticket_preview']['hk_race']
+    if old_binding is not None:
+        race['ticket_preview']['hk_race'] = old_binding
+    generator._upgrade_open_projections(data, now=t-1)
+    assert calls == [True] and race['ticket_preview']['hk_race'] == '1'
+    generator._upgrade_open_projections(data, now=t-.5)
+    assert calls == [True]
+
+
+def test_australia_alias_gets_same_legacy_retry(board, monkeypatch):
+    data, race, start = board
+    data['meetings'][0]['region'] = 'australia'
+    calls = []
+    def refresh(_meeting, _meta, payload):
+        calls.append(True)
+        payload['races_by_analyst']['Kelvin'][0]['ticket_preview'] = {'pools': {'Q': {}}}
+    monkeypatch.setattr(generator, '_attach_meeting_context', refresh)
+    generator._upgrade_open_projections(data, now=start-1)
+    assert calls == [True] and 'pools' in race['ticket_preview']
+
+
+@pytest.mark.parametrize("change", ["name", "number", "rank", "score", "withdrawn", "removed", "reordered"])
+def test_changed_field_cannot_carry_any_open_card_data(board, monkeypatch, change):
+    data, race, start = board
+    before = deepcopy(race["horses"])
+
+    def refresh(_meeting, _meta, payload):
+        r = payload["races_by_analyst"]["Kelvin"][0]
+        horses = r["horses"]
+        if change == "removed":
+            horses.pop()
+        elif change == "reordered":
+            horses.reverse()
+        else:
+            key, value = {"name": ("horse_name","Replacement"), "number": ("horse_number",9),
+                          "rank": ("rank",7), "score": ("ability_score", 70),
+                          "withdrawn": ("withdrawn",True)}[change]
+            horses[-1][key] = value
+        r["ticket_preview"] = {"pools":{"Q":{"rows":[{}]}}}
+        r["leader_gap"] = {"leader":1}
+        r["au_exotic_shadow"] = {"Q":[{"price":9}]}
+
+    monkeypatch.setattr(generator, "_attach_meeting_context", refresh)
+    generator._upgrade_open_projections(data, now=start-1)
+    assert race["horses"] == before
+    assert not {"ticket_preview","leader_gap","au_exotic_shadow"} & race.keys()

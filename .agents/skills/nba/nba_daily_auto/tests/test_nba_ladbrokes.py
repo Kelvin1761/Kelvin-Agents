@@ -557,6 +557,19 @@ def test_discover_events_merges_responses_dedupes_and_raises_when_none_valid():
     bad = dict(ev(0), teams=None)
     assert [e['event_id'] for e in run([wrap([bad]), wrap([ev(1), ev(2)])])] == ['1', '2']
     assert [e['event_id'] for e in run([wrap([ev(1)]), wrap([ev(1), ev(2)])])] == ['1', '2']
+    assert [e['event_id'] for e in run([wrap([bad]), wrap([ev(0)])])] == ['0']
+    assert [e['event_id'] for e in run([wrap([dict(ev(1), id=[])]), wrap([ev(1)])])] == ['1']
+    # A bad response body or an unusable partial ID cannot hide valid later data.
+    partial = dict(ev(1), teams=[{'locale': 'HOME', 'name': 'BOS'}])
+    assert [e['event_id'] for e in run([None, [], 'bad', {'data': ['upcomingEvents']},
+                                         {'data': {'upcomingEvents': [1]}},
+                                         wrap([partial]), wrap([ev(1)])])] == ['1']
+    # Prefix normalisation cannot turn the same event into two separate matches.
+    assert [e['event_id'] for e in run([wrap([ev(1), dict(ev(1), id='1')])])] == ['1']
+    swapped = dict(ev(2), teams=list(reversed([
+        {'locale': 'AWAY', 'name': 'BOS'}, {'locale': 'HOME', 'name': 'MIA'}])))
+    for conflict in (dict(ev(2), advertisedStart='later'), swapped):
+        assert [e['event_id'] for e in run([wrap([ev(2), ev(1)]), wrap([conflict, ev(2)])])] == ['1']
     with pytest.raises(mod.LadbrokesUnavailable):
         run([wrap([bad]), wrap(None)])
 

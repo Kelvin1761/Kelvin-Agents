@@ -307,9 +307,7 @@ def _bet_return_days(ledger_root, reports=None):
     days = nba_bonus_sgm.records()
     result = []
     for day in days:
-        rows = nba_market_ledger.read_rows(Path(ledger_root), day['target_date'])
-        # Match the dashboard's verified-settlement policy.
-        rows = [r for r in rows if nba_bonus_sgm.verified_settlement(r)]
+        rows = nba_bonus_sgm.verified_rows(Path(ledger_root), day['target_date'])
         result.append({**day, 'picks': [{**p, 'state': nba_bonus_sgm.settle_pick(p, rows),
                                          'legs': _bet_return_leg_why(p, _bet_return_leg_results(p, rows, nba_market_ledger._leg_key),
                                                                      (reports or {}).get((day['target_date'], p.get('game_tag')), []))}
@@ -363,7 +361,17 @@ def _bet_return_leg_results(pick, rows, key):
     return legs
 
 
-def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None):
+def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
+                   cards_only=False, target_date=None):
+    """Reuse publication and settlement checks for date-local operational readers.
+
+    Date-scoped exports are explicitly marked, never a replacement for the full
+    dashboard or cumulative ROI. Keep the same closing quotes and Ladbrokes data.
+    """
+    if target_date is not None:
+        if (not cards_only or not isinstance(target_date, str) or
+                datetime.strptime(target_date, '%Y-%m-%d').date().isoformat() != target_date):
+            raise ValueError('a canonical target date requires cards_only')
     from .multisport_exporter import nba_combos, nba_report_sidecar
     ledger_root = Path(ledger_root)
     folders = {}
@@ -376,7 +384,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 datetime.strptime(day, '%Y-%m-%d')
             except ValueError:
                 continue
-            if day >= TRACKING_START_DATE:
+            if day >= TRACKING_START_DATE and (target_date is None or day == target_date):
                 folders.setdefault(day, []).append(folder)
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
     ladbrokes_seen, ladbrokes_scanned_days, ladbrokes_failed_days = set(), set(), set()
@@ -411,8 +419,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         publications = []
         for folder in sources:
             publications.extend(verified_published_reports(folder, day, firewall, all_publications=True))
-        for tag, report, _o, _p in publications:
-            bet_return_reports.setdefault((day, tag), []).append(report)
+        if not cards_only:
+            for tag, report, _o, _p in publications:
+                bet_return_reports.setdefault((day, tag), []).append(report)
         if day >= '2026-12-04':
             ladbrokes_scanned_days.add(day)
             # 「點解揀」用返 Sportsbet production sidecar（同一個模型、同一條腿）—— 同 SGM 卡共用 _why
@@ -634,20 +643,14 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         featured_clv = nba_featured_clv.summary(featured_records)
     except Exception:
         pass
-    try:
-        bet_return_days = _bet_return_days(ledger_root, bet_return_reports)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        warnings.append(f'bet_return_unavailable:{type(exc).__name__}')
-        bet_return_days = []
-    return {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
+    result = {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
             'status':'valid' if folders else 'unavailable', 'generated_at':datetime.now(timezone.utc).isoformat(),
             'covered_dates':sorted(folders), 'records':records,
             # EXP-20261110-01 大細盤精選 paper bets: kept apart so the ROI board, the steady
             # stop-loss and the SGM views (which all read `records`) never see them.
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
             'model_tooltip':'EXP-20261127-41：發佈機率改用 MS2；盈利 forward 比較 MS2 同舊 MS，28 日＋600 注判一次',
-            'featured_records':featured_records, 'featured_forward_counts':_featured_forward_counts(), 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
-            'bet_return_days': bet_return_days,
+            'featured_records':featured_records, 'featured_clv':featured_clv, 'featured_inception_date':FEATURED_START_DATE,
             'ladbrokes_records': ladbrokes_records, 'ladbrokes_activity': list(ladbrokes_activity.values()),
             'ladbrokes_scanned_days': sorted(ladbrokes_scanned_days),
             'ladbrokes_failed_days': sorted(ladbrokes_failed_days),
@@ -657,9 +660,19 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             'ladbrokes_cleared_days': sorted(ladbrokes_cleared_days),
             'ladbrokes_summary': ladbrokes_summary(ladbrokes_records),
             'ladbrokes_inception_date': '2026-12-04',
-            'featured_v2':_featured_v2(ledger_root, cache_dir),
-            'recal_forward':_recal_forward(ledger_root, cache_dir),
             'warnings':sorted(set(warnings))}
+    if cards_only:
+        return {**result, 'cards_only': True, 'target_date': target_date}
+    try:
+        result['bet_return_days'] = _bet_return_days(ledger_root, bet_return_reports)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        warnings.append(f'bet_return_unavailable:{type(exc).__name__}')
+        result['bet_return_days'] = []
+        result['warnings'] = sorted(set(warnings))
+    result['featured_forward_counts'] = _featured_forward_counts()
+    result['featured_v2'] = _featured_v2(ledger_root, cache_dir)
+    result['recal_forward'] = _recal_forward(ledger_root, cache_dir)
+    return result
 
 
 def _tracking_roots(repo_root):
@@ -678,13 +691,15 @@ def _tracking_roots(repo_root):
         sys.path.remove(added)
 
 
-def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None):
+def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only=False, target_date=None):
     """Locate installed runtime and archives, never production data during tests."""
     ledger = os.environ.get('WONGCHOI_NBA_MARKET_LEDGER_ROOT')
-    if 'pytest' in sys.modules:
-        return build_tracking([Path(repo_root)], ledger, _firewall(), clv_cache_dir, cache_dir) if ledger else {
-            'schema_version':1,'status':'unavailable','records':[], 'warnings':['test_isolation']}
-    return build_tracking(_tracking_roots(repo_root), ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval', _firewall(), clv_cache_dir, cache_dir)
+    if 'pytest' in sys.modules and not ledger:
+        return {'schema_version':1,'status':'unavailable','records':[], 'warnings':['test_isolation']}
+    roots = [Path(repo_root)] if 'pytest' in sys.modules else _tracking_roots(repo_root)
+    return build_tracking(roots, ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval',
+                          _firewall(), clv_cache_dir, cache_dir,
+                          cards_only=cards_only, target_date=target_date)
 
 
 def _firewall():

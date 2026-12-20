@@ -638,4 +638,22 @@ class PublishedAuTests(unittest.TestCase):
             self.assertEqual(consensus, {})
             got = fresh["races_by_analyst"]["K"][0]
             self.assertEqual(got, old if start is not None else
-                             {"race_number": 1, "start_time": 200, "abandoned": True})
+                             {"race_number": 1, "abandoned": True})
+
+    def test_cancellation_closes_all_previews_without_updating_published_picks(self):
+        old = {"race_number": 1, "start_time": 200, "watch": {"url": "prior"},
+               "ticket_preview": {"pools": {"Q": {}}}, "au_exotic_shadow": {"status": "ok"},
+               "leader_gap": {"gap": 7}, "horses": [{"horse_number": 4, "rank": 1}]}
+        previous = {"K": [old], "other": [dict(old, race_number="1")]}
+        data = {"races": {"M": {"races_by_analyst": previous}}, "consensus": {"M|1": {"pick": 4}}}
+        fresh = {"races_by_analyst": {"K": [{"race_number": 1, "abandoned": True,
+                                           "horses": [{"horse_number": 3, "rank": 1}]}]}}
+        consensus = {"M|1": {"pick": 3}}
+        generate_static._retain_published_au_races(data, "M", fresh, consensus, 100)
+        self.assertEqual(consensus, {"M|1": {"pick": 4}})
+        for who, number in (("K", 1), ("other", "1")):
+            self.assertEqual(fresh["races_by_analyst"][who], [
+                {"race_number": number, "abandoned": True, "horses": old["horses"]}])
+            self.assertEqual(previous[who][0]["start_time"], 200)
+            self.assertNotIn("abandoned", previous[who][0])
+            self.assertIn("ticket_preview", previous[who][0])

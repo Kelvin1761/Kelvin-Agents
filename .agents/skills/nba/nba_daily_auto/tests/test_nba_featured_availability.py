@@ -58,7 +58,7 @@ def test_scheduler_featured_check_skips_started_or_post_tip_capture(tmp_path, mo
 
     odds_file = tmp_path / "Sportsbet_Odds_GSW_NOP.json"
     record = {"day": "2026-11-17", "game_tag": "GSW_NOP", "state": "pending", "legs": [PICK]}
-    monkeypatch.setattr(tracking, "export_tracking", lambda _root: {"featured_records": [record]})
+    monkeypatch.setattr(tracking, "export_tracking", lambda _root, *, cards_only, target_date: {"featured_records": [record]})
     deploys = []
     monkeypatch.setattr(sched, "_deploy", lambda *a: deploys.append(a) or "ok")
     monkeypatch.setattr(sched, "notify_once", lambda *a, **kw: {"ok": True, "status": "sent"})

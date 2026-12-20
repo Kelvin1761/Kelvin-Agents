@@ -265,35 +265,66 @@ def acceptances(key: str, fetcher: Fetcher | None = None,
 
 def scratchings(key: str, fetcher: Fetcher | None = None,
                 force: bool = True) -> dict:
-    """→ {race_no: [馬名, …]}。⚠️ 預設 `force=True` —— 退出馬會變到開跑前一刻。"""
+    """→ {race_no: [{no, horse}, …]}。⚠️ 預設 `force=True` —— 退出馬會變到開跑前一刻。"""
     f = fetcher or Fetcher()
     html = f.get(_page_url("Scratchings", key), force=force)
     if not html:
         return {}
+    return parse_scratchings(html)
+
+
+def parse_scratchings(html: str) -> dict:
+    """Read only the two withdrawal tables; never interpret rider changes as scratches.
+
+    An unreadable board is not evidence that every runner starts. The first horse in a
+    race shares its row with the race heading. Only blank headings inherit a race.
+    """
     soup = _tables(html)
+    sections = {"scratchings", "late scratchings"}
+    seen = set()
+    runners = {}
     out: dict[int, list] = {}
-    race_no = 0
-    for tr in soup.find_all("tr"):
-        cells = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
-        if not cells:
+    for header in soup.find_all("h3"):
+        title = " ".join(header.stripped_strings).strip().casefold()
+        if title not in sections:
             continue
-        joined = " ".join(cells)
-        m = re.search(r"Race\s+(\d+)\b", joined)
-        if m and len(cells) <= 3:
-            race_no = int(m.group(1))
-            continue
-        if race_no and len(cells) >= 2:
-            # 一格通常係「6 BLENHEIM GIRL (5/8 0728)」—— 拆出號碼同名，
-            # 時間戳唔要（下游只需要「邊隻退出」）。
-            raw = cells[1] if len(cells) > 1 else cells[0]
-            m2 = re.match(r"\s*(?P<no>\d+)(?P<em>e?)\s+(?P<horse>.+)", raw)
-            no = m2.group("no") if m2 else ""
-            horse = (m2.group("horse") if m2 else raw)
-            horse = re.sub(r"\s*\([^)]*\)\s*$", "", horse).strip()
-            horse = re.sub(r"\s*\((?:NZ|GB|IRE|USA|JPN|FR|GER|SAF|ARG|BRZ)\)\s*$",
-                           "", horse).strip()
-            if horse and horse.lower() not in ("horse", "scratched"):
-                out.setdefault(race_no, []).append({"no": no, "horse": horse})
+        table = header.find_next_sibling()
+        if title in seen or not table or table.name != "table":
+            raise ValueError("RA: missing or duplicate scratchings table")
+        seen.add(title)
+        rows = table.find_all("tr")
+        if not rows:
+            raise ValueError("RA: empty scratchings table")
+        race_no = None
+        for tr in rows:
+            cells = [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"], recursive=False)]
+            if (len(rows) == 1 and len(cells) == 1
+                    and cells[0].casefold().rstrip(".") == "there are no " + title):
+                continue
+            if len(cells) != 2:
+                raise ValueError("RA: unexpected scratchings row")
+            if cells[0]:
+                race = re.fullmatch(r"Race\s+([1-9]\d?)\s*:?", cells[0], re.I)
+                if not race:
+                    raise ValueError("RA: unknown race heading")
+                race_no = int(race[1])
+            row = re.fullmatch(r"([1-9]\d?)e?\s+(.+)", " ".join(cells[1].split()), re.I)
+            if not row or race_no is None:
+                raise ValueError("RA: missing runner or race")
+            no = row[1]
+            horse = re.sub(r"\s*\([^)]*\)\s*$", "", row[2]).strip()
+            horse = re.sub(r"\s*\((?:NZ|GB|IRE|USA|JPN|FR|GER|SAF|ARG|BRZ)\)$", "", horse).strip()
+            if not horse or not any(c.isalpha() for c in horse):
+                raise ValueError("RA: missing runner name")
+            key = race_no, no
+            if key in runners:
+                if runners[key] != horse:
+                    raise ValueError("RA: conflicting scratched runner names")
+                continue
+            runners[key] = horse
+            out.setdefault(race_no, []).append({"no": no, "horse": horse})
+    if seen != sections:
+        raise ValueError("RA: incomplete scratchings board")
     return out
 
 

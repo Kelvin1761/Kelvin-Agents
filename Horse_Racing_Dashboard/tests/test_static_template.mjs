@@ -99,9 +99,20 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
+      renderMeetingJackpots: typeof renderMeetingJackpots === "function" ? renderMeetingJackpots : null,
       applyBenterProjection: typeof applyBenterProjection === 'function' ? applyBenterProjection : null,
       refreshBenter: typeof refreshBenter === 'function' ? refreshBenter : null, renderBenterRates,
-      renderRatingManage: typeof renderRatingManage === 'function' ? renderRatingManage : null, renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
+      fbCardHtml: typeof fbCardHtml === 'function' ? fbCardHtml : null,
+      renderDecisionCenter: typeof renderDecisionCenter === 'function' ? renderDecisionCenter : null,
+      wcFoldContent: typeof wcFoldContent === 'function' ? wcFoldContent : null,
+      wcReports: typeof wcReports === 'function' ? wcReports : null,
+      wcCopyStudy: typeof wcCopyStudy === 'function' ? wcCopyStudy : null,
+      featuredRows: typeof featuredRows === 'function' ? featuredRows : null,
+      renderRunnerChances: typeof renderRunnerChances === 'function' ? renderRunnerChances : null,
+      getRacesDataForTest: getRacesData,
+      renderFeatured: typeof renderFeatured === 'function' ? renderFeatured : null,
+      showFeatured: typeof showFeatured === 'function' ? showFeatured : null,
+      renderModelProbChip: typeof renderModelProbChip === "function" ? renderModelProbChip : null, renderRaceTakeaways: typeof renderRaceTakeaways === "function" ? renderRaceTakeaways : null, wcDevelopmentResults: typeof wcDevelopmentResults === "function" ? wcDevelopmentResults : null, renderTicketPreview: typeof renderTicketPreview === "function" ? renderTicketPreview : null, refreshFixedReceipts: typeof refreshFixedReceipts === "function" ? refreshFixedReceipts : null, renderRatingManage: typeof renderRatingManage === 'function' ? renderRatingManage : null, renderL200c: typeof renderL200c === 'function' ? renderL200c : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
       renderAuMeetingList, renderTimeline, auDefaultMeeting, renderRaceCard, raceBoardColumns, raceBoardColumnsPhone, renderDashboard: typeof renderDashboard === 'function' ? renderDashboard : null,
       setNowForTest: (ms) => { dashboardNow = () => ms; },
       setTimelineFilter, toggleTimelinePast, toggleAuPin,
@@ -1115,6 +1126,45 @@ test("HKJC and AU racing tabs each list only their own meetings", () => {
   assert.doesNotMatch(html, /ShaTin|HappyValley/);
   // selectMeeting(i) indexes the full meetings array, so the AU card must keep index 1.
   assert.match(html, /selectMeeting\(1(, true)?\)/);
+});
+
+test("retrospective results stay in research history and separate costs from hit rates", () => {
+  const { wcReports, wcFoldContent } = loadTemplateFunctions();
+  const closed = wcReports();
+  assert.match(closed, /歷史試算、假設同判決/);
+  assert.doesNotMatch(closed, /13\.29%|−15\.31%/);
+  const body = wcFoldContent("history");
+  assert.match(body, /2026 年 12 月 20 日整理.*未入分.*唔計入實際回報/);
+  assert.match(body, /1,613 場試算.*1\.830 降到 1\.816.*1\.759.*連贏未見改善/);
+  assert.doesNotMatch(closed, /1,613 場試算/);
+  assert.match(body, /347 場贏咗 142 場.*40\.4% 對 37\.2%.*未能證明有盈利/);
+  assert.match(body, /2,422 場.*13\.29%.*15\.61%.*16\.43%.*未能計盈利/);
+  assert.match(body, /前、中、後三段.*2\.97、1\.99、1\.98 個百分點.*未追過市場揀腳/);
+  assert.match(body, /1,959 場.*−15\.31%/);
+  assert.match(body, /352 個賽日.*36 日.*15 次.*−11\.53%.*−17\.19%.*187 日.*−6\.93%/);
+  assert.match(body, /一膽四腳.*0\.80.*2\.50.*三重彩.*8\.05.*兩邊都蝕.*波動/);
+  assert.match(body, /平分三注.*1,939 場.*−18\.43%.*−32\.17%.*1,918 場.*−17\.41%.*三季都蝕/);
+  assert.match(body, /548 個馬次.*800 米、400 米.*16 種.*7 種.*誤差全部升咗/);
+  assert.doesNotMatch(closed, /一膽四腳定首五全包|分差最大嗰場首選|畫面上三組都買|548 個馬次/);
+  assert.match(body, /3,425 場估 28\.00%.*26\.83%.*2,980 場估 27\.15%.*26\.31%/);
+  assert.match(body, /派三位.*57\.09%.*56\.73%.*派兩位.*31 場/);
+  assert.match(body, /8,172 個馬次.*1,199 個.*核對/);
+  assert.match(body, /Bonus 分飛.*逐注定整張扣本金/);
+  assert.match(body, /模型六成、市場四成.*621 場換首選.*並列第一.*仍然落後純市場/);
+  assert.equal((body.match(/<details class="wc-research-topic"/g) || []).length, 6);
+  assert.doesNotMatch(closed, /雙膽互換|286 個賽日|沙田直路首選/);
+  assert.equal((body.match(/<details class="wc-research-topic" open>/g) || []).length, 1);
+  assert.doesNotMatch(closed, /621 場換首選/);
+  assert.match(body, /175 組三T.*1,000.*2 次.*0 次/);
+  assert.match(body, /782 組孖T.*44 組.*51 組.*波動/);
+  assert.match(body, /同場同程 82 對.*1\.69.*1\.46.*未驗證.*命中率/);
+  assert.doesNotMatch(closed, /同場同程 82 對|782 組孖T/);
+  assert.match(body, /全程時間.*逐段速度.*7 日/);
+  assert.match(body, /14 日、152 場、614 個馬次.*2 日較準.*誤差增加.*現役模型/);
+  assert.doesNotMatch(body, /<button|\/study |data-command/);
+  for (const key of ["gaps", "review", "forward", "calibration"]) {
+    assert.doesNotMatch(wcFoldContent(key), /wc-findings/);
+  }
 });
 
 test("portfolio workspace is backed by the D1 portfolio endpoint", () => {
@@ -3577,8 +3627,8 @@ test("foreign trial tag displays monitoring and its explanation", () => {
 
 test('L200C shadow chip requires a measured value', () => {
   const { renderL200c } = loadTemplateFunctions();
-  assert.match(renderL200c({l200c_d: 0.3, l200c_delta: 0}), /d=0.30秒；未入分，forward 監察中/);
-  assert.match(renderL200c({l200c_d: 0.3, l200c_delta: 0}), /上仗末段 200 米（未入分・shadow）/);
+  assert.match(renderL200c({l200c_d: 0.3, l200c_delta: 0}), /比前一段快 0.30 秒/);
+  assert.match(renderL200c({l200c_d: 0.3, l200c_delta: 0}), /只比較同一匹馬，未入分/);
   assert.equal(renderL200c({l200c_delta: 0}), '');
 });
 
@@ -3589,11 +3639,11 @@ test('Benter rates show both lines and handle missing values', () => {
   const win = {model: 0.12, market: 0.15, combined: 0.14, calibration: 'warmup'};
   const place = {model: 0.38, market: 0.41, combined: 0.4, k: 3, arm: 'bf_place_t10'};
   const output = render({benter_stage2: win, benter_place_stage2: place});
-  assert.match(output, /勝 模型12%｜市場15%｜合併14%/);
+  assert.match(output, /勝 模型12%｜市場15%｜校準中，市場只供參考/);
   assert.match(output, /位 模型38%｜市場41%｜合併40%/);
-  assert.match(output, /K=3/);
-  assert.match(output, /Shadow・未驗證・未入分/);
-  assert.match(render({hkjc_benter_stage2: win}), /位 模型—｜市場—｜合併—/);
+  assert.match(output, /派 3 位/);
+  assert.match(output, /未驗證，未入分/);
+  assert.doesNotMatch(render({hkjc_benter_stage2: win}), /位 模型|合併14%/);
   assert.match(render({hkjc_benter_stage2: win, hkjc_benter_place_stage2: place}), /位 模型38%｜市場41%｜合併40%/);
   assert.match(render({benter_stage2: {...win, market: null}}), /市場—/);
   assert.equal(render({}), '');
@@ -3601,8 +3651,8 @@ test('Benter rates show both lines and handle missing values', () => {
   assert.match(render({benter_preview_status: 'calibration_failed'}), /校準失敗/);
   assert.match(render({benter_preview_status: 'betfair_unavailable'}), /Betfair 資料未到/);
   const preview = render({benter_win_preview: win, benter_place_preview: place});
-  assert.match(preview, /勝 模型12%｜市場15%｜合併14%/);
-  assert.match(preview, /Shadow・未驗證・未入分・賽前預覽/);
+  assert.match(preview, /勝 模型12%｜市場15%｜校準中，市場只供參考/);
+  assert.match(preview, /市場比較 · 賽前預覽/);
 });
 
 
@@ -3645,11 +3695,11 @@ test('Benter progress is grouped once and details stay in tooltips', () => {
   assert.doesNotMatch(rates, /arm_status|armLine/);
 });
 
-test('au exotic shadow ok renders runners table and five pool tables with EV and bonus conversion', () => {
+test('au exotic shadow ok renders runners table and five archived pool tables without actionable prices', () => {
   const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
   const match = html.match(/function renderAuExoticShadow\(race\) \{[\s\S]*?\n\}/);
   assert.ok(match);
-  assert.match(html, /if \(m\.region === 'au'\) html \+= renderAuExoticShadow\(analysis\);/);
+  assert.match(html, /m\.region === 'au' \? renderAuExoticShadow\(analysis\)/);
   const render = new Function('esc', `${match[0]}; return renderAuExoticShadow`)(s => String(s));
   const out = render({
     au_exotic_shadow: {
@@ -3670,7 +3720,7 @@ test('au exotic shadow ok renders runners table and five pool tables with EV and
       First4: [{ combo: [3, 1, 2, 4], p: 0.015, fair_odds: 66.67, bonus80_price: 54.33, price: null }],
     },
   });
-  assert.match(out, /組合｜Shadow・紙上・未入分/);
+  assert.match(out, /賽前組合估算（未入分）/);
   assert.match(out, /overflow-x:auto/);
   assert.ok(out.indexOf('Beta') < out.indexOf('Alpha'));
   assert.match(out, /35\.0%/);
@@ -3680,10 +3730,11 @@ test('au exotic shadow ok renders runners table and five pool tables with EV and
   assert.match(out, /Exacta（二重彩）/);
   assert.match(out, /Trifecta（三重彩）/);
   assert.match(out, /First4（四重彩）/);
-  assert.match(out, /<td>3－11<\/td><td>23\.7%<\/td><td>4\.22<\/td><td>4\.38<\/td><td>—<\/td><td>—<\/td><td>—<\/td>/);
-  assert.match(out, /<td>1－3<\/td><td>23\.7%<\/td><td>4\.22<\/td><td>4\.38<\/td><td>5\.00<\/td><td>\+18\.5%<\/td><td>94\.8%<\/td>/);
-  assert.match(out, /<td>1－3<\/td><td>40\.0%<\/td><td>2\.50<\/td><td>3\.00<\/td><td>2\.40<\/td><td>-4\.0%<\/td><td>56\.0%<\/td>/);
-  assert.match(out, /合併勝率≈市場勝率，現金預期接近負水錢；Bonus bet 揀 Bonus 轉現最高嘅組合。來源：stage2/);
+  assert.match(out, /<td>3－11<\/td><td>23\.7%<\/td><td>4\.22<\/td><\/tr>/);
+  assert.match(out, /<td>1－3<\/td><td>23\.7%<\/td><td>4\.22<\/td><\/tr>/);
+  assert.match(out, /<td>1－3<\/td><td>40\.0%<\/td><td>2\.50<\/td><\/tr>/);
+  assert.doesNotMatch(out, /\+18\.5%|94\.8%|-4\.0%|56\.0%|轉現|現金 EV|>5\.00<|>2\.40</);
+  assert.match(out, /只列賽前估算機率同合理賠率.*資料來源 stage2/);
   assert.equal(render({}), '');
   assert.equal(render(null), '');
 });
@@ -3702,7 +3753,7 @@ test('au exotic shadow non-ok status renders gray reason only without tables', (
         Q: [{ combo: [1, 2], p: 0.1, fair_odds: 10, bonus80_price: 9, price: 8 }],
       },
     });
-    assert.match(out, /組合｜Shadow・紙上・未入分/);
+    assert.match(out, /賽前組合估算（未入分）/);
     assert.match(out, new RegExp(status));
     assert.match(out, /color:var\(--color-text-soft\)/);
     assert.doesNotMatch(out, /<table/);
@@ -3820,4 +3871,439 @@ test('rating management renders trainer rate in the same unscored chip', () => {
   assert.match(html, /練馬師減分馬勝率/);
   assert.doesNotMatch(html, /📉/);
   assert.match(html, /未入分/);
+});
+
+test('portfolio separates prior-day checks and numeric vs AI reviews', () => {
+  const dashboard = { ...EMPTY_DASHBOARD_DATA, learning_board: {
+    generated_at: new Date().toISOString(), decision_center: {
+      research:{status:'missing_queue'}, health:{system:'unknown',date:'2026-12-20',source_date:'2026-12-19',late_jobs:4,
+        domains: {nba:{status:'unknown',checks:[
+          {id:'sources',status:'unknown',date:'2026-12-19'},
+          {id:'runtime',code:'ai_missing',status:'warning',error:'private text'}
+        ]},au:{status:'unknown',checks:[{id:'sources',status:'unknown'}]}}}
+    }
+  }};
+  const html=loadTemplateFunctions(dashboard).renderDecisionCenter();
+  assert.match(html,/上次總檢 2026-12-19/);
+  assert.match(html,/等候今日總檢/);
+  assert.match(html,/上次有 4 個排程有警報/);
+  assert.match(html,/未有研究清單/);
+  assert.match(html,/有數字覆盤，欠 AI 摘要/);
+  assert.doesNotMatch(html,/private text|來源未確認|>未確認<\/small>/);
+});
+
+test('AU post-run issues report counts separately without mislabelling entries as losses', () => {
+  const dashboard = { ...EMPTY_DASHBOARD_DATA, learning_board: {
+    generated_at: new Date().toISOString(), decision_center: {
+      health: {system:'ok', domains: {au: {status:'warning', checks: [
+        {id:'runtime',code:'au_results',count:8,podiums:7,pending:4,pending_priced:2,irregular:1,status:'warning'},
+        {id:'runtime',code:'au_benter',matched:6,count:10,pending:3,void:1,unpaired:2,status:'warning'},
+        {id:'runtime',code:'au_review',count:8,status:'failed'}
+      ]}}}
+    }
+  }};
+  const {renderDecisionCenter} = loadTemplateFunctions(dashboard);
+  const html = renderDecisionCenter();
+  assert.match(html, /頭三名齊 7\/8 場，4 組待查，當中 2 組有報價，1 匹未列名次/);
+  assert.match(html, /入位已配對 6\/10 筆，3 筆待查，1 筆作廢，基準缺 2 場/);
+  assert.match(html, /昨日覆盤待核對，應有 8 場/);
+  assert.doesNotMatch(html, /待查.*輸|undefined|NaN/);
+});
+
+test('daily issues give actionable timing and no internal text or path', () => {
+  const dashboard = { ...EMPTY_DASHBOARD_DATA, learning_board: {
+    generated_at: new Date().toISOString(), decision_center: {
+      decisions: {count: 0, rows: []},
+      health: {system:'ok', domains: {nba: {status:'warning', checks: [
+        {id:'runtime',slot:'19:00',code:'locked',count:14,locked:13,status:'warning'},
+        {id:'runtime',slot:'21:30',code:'slower',baseline_seconds:957,recent_seconds:4020,status:'warning'},
+        {id:'runtime',slot:'/Users/private/123',code:'not-approved',status:'warning',error:'secret'},
+        {id:'review',status:'ok',count:500}
+      ]}}}
+    }
+  }};
+  const {renderDecisionCenter} = loadTemplateFunctions(dashboard);
+  const html = renderDecisionCenter();
+  assert.match(html, /19:00 撞鎖跳過，近 14 次有 13 次/);
+  assert.match(html, /21:30 由 16 增至 67 分鐘/);
+  assert.doesNotMatch(html, /Users|secret|not-approved|undefined|NaN/);
+});
+
+
+function fixedTicketForTest() {
+  const at = "2026-12-19T01:00:00Z";
+  const row = {numbers:[4, 2], p:.15, fair:1/.15, at, price:7, ev:.05};
+  return {ticket_preview:{fixed:true,start_at:"2026-12-19T01:05:00Z",
+    pools:{Q:{rows:[row,{...row,numbers:[2,6]}]},Trifecta:{rows:[{...row,numbers:[4,2,6]}]}},
+    fixed_q_evidence:{status:"verified",numbers:[2,4],captured_at:at,diagnostic_only:true,price:7},
+    bonus:{...row,pool:"Q",compared:1,conversion:.9,
+      market:{harville:.1,snr:.6,relative_gap:.3,fair:10,cash:-.3,stress5:-.335,stress8:-.356}}}};
+}
+
+test("Fixed Q evidence labels only the exact pair at its original valid time", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const race = fixedTicketForTest(), ticket = race.ticket_preview;
+  const t = Date.parse(ticket.fixed_q_evidence.captured_at);
+  const html = renderTicketPreview(race, t + 60000);
+  assert.equal((html.match(/已對照當時獨贏盤/g) || []).length, 1);
+  assert.equal((html.replace(/data-receipt-fallback="[^"]*"/g,'').match(/只供回看/g) || []).length, 1);
+  assert.match(html,/試算/);
+  assert.match(html,/\$9\.00/);
+  assert.match(html,/獨贏盤推算平均轉現.*\$6\.00/);
+  assert.match(html,/九五折得 -33\.5%.*九二折得 -35\.6%/);
+  assert.doesNotMatch(html,/轉現最高/);
+  for (const ms of [t+60001, t-1, Date.parse(ticket.start_at)]) {
+    assert.doesNotMatch(renderTicketPreview(race, ms), /已對照當時獨贏盤|平均轉現|\$9\.00/);
+  }
+  assert.doesNotMatch(renderTicketPreview(race, t-1), /當時固定價 7|估計轉現最高/);
+  assert.doesNotMatch(renderTicketPreview(race, Date.parse(ticket.start_at)), /估計轉現最高/);
+  ticket.fixed_q_evidence.captured_at = "2026-12-19T01:00:01Z";
+  assert.doesNotMatch(renderTicketPreview(race, t+2000), /已對照當時獨贏盤/);
+});
+
+test("Fixed Q missing or bad provenance never becomes a live comparison", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const race = fixedTicketForTest(), ticket = race.ticket_preview;
+  const t = Date.parse(ticket.fixed_q_evidence.captured_at);
+  const v = ticket.fixed_q_evidence;
+  for (const m of [undefined,{status:"stale"},{status:"unverified"},{...v,diagnostic_only:false},
+                     {...v,numbers:[2,2]},{...v,numbers:[2,"<svg>"]},{...v,captured_at:"not a time"}]) {
+    ticket.fixed_q_evidence = m;
+    const view = renderTicketPreview(race,t);
+    assert.doesNotMatch(view, /已對照當時獨贏盤|平均轉現|Invalid Date|<svg>/);
+    assert.match(view,/只供回看/);
+  }
+  ticket.fixed_q_evidence = {status:"invalid"};
+  const invalid = renderTicketPreview(race,t);
+  assert.match(invalid,/已收起/);
+  assert.doesNotMatch(invalid,/估計轉現最高/);
+  ticket.fixed = false;
+  assert.doesNotMatch(renderTicketPreview(race,t),/當時獨贏盤|已收起|Bonus Bet/);
+});
+
+test("Bonus estimates require a valid dated SNR single and a consistent conversion", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  for (const patch of [{pool:"QP"},{price:1},{price:5,conversion:.6},{conversion:1},{at:"2026-12-19T01:00:00"},
+                       {at:"2026-12-19T01:00Z"},{pool:"Trifecta",numbers:[4,2,1]},{compared:2},
+                       {numbers:[2,6]},{at:"2026-12-19T01:00:01Z"},{market:{}},{market:undefined},
+                       {numbers:[4,4]},{numbers:[2,"</span>"]},{compared:0}]) {
+    const race = fixedTicketForTest();
+    Object.assign(race.ticket_preview.bonus,patch);
+    assert.doesNotMatch(renderTicketPreview(race,Date.parse("2026-12-19T01:00:01Z")),/平均轉現|九二折|估計轉現最高/);
+  }
+});
+
+test('invalid fixed Q never leaks the mismatched price through the market archive', () => {
+  const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  const match = html.match(/function renderAuExoticShadow\(race\) \{[\s\S]*?\n\}/);
+  const render = new Function('esc', `${match[0]}; return renderAuExoticShadow`)(String);
+  const shadow = {status: 'ok', runners: [null], Q: [null, {combo:[1,3], price:8.5, p:0.2}],
+    Trifecta:[{combo:[1,3,2], price:18.25, p:0.05}]};
+  const invalid = {status: 'invalid'};
+  for (const race of [{au_exotic_shadow: {...shadow, fixed_q_status:invalid}},
+    {au_exotic_shadow:shadow, ticket_preview:{fixed_q_evidence:invalid}}]) {
+    const out = render(race);
+    assert.match(out, /連贏報價未能核對/);
+    assert.doesNotMatch(out, />8\.50<|70\.0%|150\.0%/);
+    assert.doesNotMatch(out, />18\.25</);
+    assert.match(out, />5\.0%</);
+  }
+});
+
+test("Fixed quote text expires in an open detail view without a reload", () => {
+  const { refreshFixedReceipts,renderTicketPreview } = loadTemplateFunctions();
+  const race = fixedTicketForTest();
+  const t = Date.parse(race.ticket_preview.bonus.at);
+  const html = renderTicketPreview(race, t);
+  const expires = [...html.matchAll(/data-receipt-expires="(\d+)" data-receipt-fallback="([^"]*)"/g)];
+  assert.equal(expires.length,2);
+  const nodes = expires.map(m=>({dataset:{receiptExpires:m[1],receiptFallback:m[2]},
+    textContent:"fixture",removeAttribute(name){assert.equal(name,"data-receipt-expires");delete this.dataset.receiptExpires;}}));
+  const root = {querySelectorAll:()=>nodes};
+  refreshFixedReceipts(root,t+60000);
+  assert.equal(nodes[1].textContent,'fixture');
+  refreshFixedReceipts(root,t+60001);
+  assert.match(nodes[0].textContent,/只供回看/);
+  assert.match(nodes[1].textContent,/已過期/);
+  race.ticket_preview.start_at = new Date(t+1000).toISOString();
+  assert.ok(renderTicketPreview(race,t).includes('data-receipt-expires="'+(t+1000)+'"'));
+});
+
+test('Bonus quote requires a unique agreeing model pair, exact timestamp and calendar day', () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const t=Date.parse('2026-12-19T01:00:00Z');
+  for (const change of [
+    ticket=>ticket.pools.Q.rows.push({...ticket.pools.Q.rows[0]}),
+    ticket=>ticket.pools.Q.rows.shift(),
+    ticket=>ticket.pools.Q.rows[0].p=.17,
+    ticket=>ticket.fixed_q_evidence.price=6,
+    ticket=>ticket.bonus.market.stress5=.4,
+    ticket=>ticket.pools.Q.rows[0].at='2026-12-19T01:00:00.000091Z',
+    ticket=>ticket.bonus.at='2026-12-19T01:00:00.000001Z',
+  ]) {
+    const race=fixedTicketForTest();
+    change(race.ticket_preview);
+    assert.doesNotMatch(renderTicketPreview(race,t+1000), /平均轉現/);
+  }
+  const race=fixedTicketForTest(), ticket=race.ticket_preview;
+  ticket.fixed_q_evidence.captured_at=ticket.pools.Q.rows[0].at=ticket.bonus.at='2026-12-19T01:00:00.000001Z';
+  assert.doesNotMatch(renderTicketPreview(race,t), /平均轉現/);
+  assert.match(renderTicketPreview(race,t+1), /平均轉現/);
+  ticket.fixed_q_evidence.captured_at=ticket.pools.Q.rows[0].at=ticket.bonus.at='2026-11-31T01:00:00Z';
+  assert.doesNotMatch(renderTicketPreview(race, Date.parse('2026-12-01T01:00:00Z')), /平均轉現/);
+});
+
+test('Source notes distinguish parser observations from verified coverage or betting opportunities', () => {
+  const now = new Date().toISOString();
+  const te = {status:'warning',observation:{code:'legacy_unverified',review_day:'2026-12-18',secret:'private'}};
+  const au = {status:'ok',observation:{diagnostic_only:true,races_expected:46,before_cutoff:true}};
+  const health = {domains:{tennis:te,au:au},system:'ok',source_date:now.slice(0,10),date:now.slice(0,10)};
+  const dashboard = {...EMPTY_DASHBOARD_DATA, learning_board:{generated_at:now,decision_center:{health}}};
+  const draw = () => loadTemplateFunctions(dashboard).renderDecisionCenter();
+  assert.match(draw(),/2026-12-18 賽果 · 舊紀錄未有逐項確認/);
+  assert.match(draw(),/未到連贏取價時間/);
+  assert.doesNotMatch(draw(),/private|46 場有/);
+  te.observation={code:'history_store_completed_nonempty',review_day:'2026-12-18',parsed_rows:500,parse_skipped:5};
+  au.observation.before_cutoff=false;
+  au.observation.race_states={verified_fresh:2,verified_stale:10,evidence_invalid:1};
+  assert.match(draw(),/讀到 500 行，未證實全部入庫，跳過 5 行/);
+  te.observation.pricing={match_date:'2026-12-20',market_coverage:{expected_events:9,verified_events:8,unknown_events:1,unbound_attempts:1},
+    priced_serve_freshness:{scope:'emitted_priced_wta_match_sides',wta_matches:3,match_sides:6,fresh:2,stale:1,no_history:2,unknown:1,secret:'private'}};
+  assert.match(draw(),/報價來源配對 8／9 場.*1 次抓取未能辨認.*WTA 已定價 3 場.*6 個球員人次.*2 個有近 30 日.*1 個只得舊資料.*2 個冇可用往績.*1 個未核實/);
+  assert.doesNotMatch(draw(),/private/);
+  te.observation.lookup={provider:'composite_results',target_date:'2026-12-18',discarded_rows:7,
+    target:{state:'nonempty',rows:7},previous:{state:'failed'},next:{state:'not_attempted'},
+    tennisexplorer_results:'failed',tennismylife_results:'private'};
+  assert.match(draw(),/前一日賽果擷取失敗，同批 7 行暫不採用 · 未完整讀取 TennisExplorer/);
+  assert.doesNotMatch(draw(),/private/);
+  te.observation.lookup.result_rows_skipped=12;
+  assert.match(draw(), /賽果跳過 12 行/);
+  te.observation.code='history_store_failed';
+  assert.match(draw(), /寫入紀錄失敗/);
+  te.observation.lookup.target_date='2026-12-19';
+  assert.doesNotMatch(draw(),/同批|未完整讀取/);
+  te.observation.pricing.priced_serve_freshness.fresh=3;
+  assert.doesNotMatch(draw(),/WTA 已定價/);
+  assert.match(draw(),/46 場有 2 場核實到同期連贏價，10 場過期，1 場報價對唔上/);
+  health.source_date='2025-01-01';
+  assert.doesNotMatch(draw(),/讀到 500 行|同期連贏價/);
+});
+
+test("forward cards separate verified personal decisions from collection, retry and monitoring", () => {
+  const {fbCardHtml} = loadTemplateFunctions();
+  const row = {label:'段速', status:'ready', count:79, minimum:60, unit:'場'};
+  assert.match(fbCardHtml(row),/夠數待判/);
+  for (const [key, text] of [['awaiting_choice','等你決定'],['retry','等系統重試'],
+    ['verification','等核實數據'],['monitoring','持續監察']]) {
+    const markup = fbCardHtml({...row, review_stage:key});
+    assert.ok(markup.includes(text));
+    if (key!=='awaiting_choice') assert.doesNotMatch(markup, /等你決定/);
+  }
+  const closed = fbCardHtml({...row, status:'decided', review_stage:'awaiting_choice', verdict:'tie'});
+  assert.match(closed,/打和，維持現狀/);
+  assert.doesNotMatch(closed,/等你決定/);
+  assert.match(fbCardHtml({...row, review_stage:'toString'}),/夠數待判/);
+});
+
+test('AU settlement audit separates failed versus missing, preserving old totals without inference', () => {
+  const run = extra => loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,learning_board:{
+    generated_at:new Date().toISOString(),decision_center:{decisions:{count:0,rows:[]},
+    health:{system:'ok',domains:{au:{status:'warning',checks:[{
+      id:'runtime',code:'au_benter',matched:6,count:10,pending:3,void:1,status:'warning',...extra
+    }]}}}}}}).renderDecisionCenter();
+  assert.match(run({settle_errors:2,missing_place:1}),/3 筆待查（2 筆核對失敗，1 筆未有紀錄）/);
+  assert.match(run({settle_errors:3,missing_place:0}),/3 筆待查（3 筆核對失敗）/);
+  for(const extra of [{},{settle_errors:2,missing_place:3}]) assert.doesNotMatch(run(extra), /筆核對失敗/);
+});
+
+test('HK jackpot announcement is meeting-bound and distinguishes a bonus from a dividend', () => {
+  const {renderMeetingJackpots} = loadTemplateFunctions();
+  const first = Date.parse('2026-12-20T12:30:00+08:00');
+  const row = (legs, amt, extra={}) => ({ordinal:1,legs,jackpot_hkd:amt,estimated_dividend_hkd:9354207,...extra});
+  const pools = {'孖T':[row([2,3],0),row([4,5],100000,{ordinal:2})],
+    '三T':[row([3,4,5],3000000)],'六環彩':[row([1,2,3,4,5,6],400000,{dividend_kind:'six_up_all_winners'})]};
+  const item = {region:'hkjc',venue:'ShaTin',date:'2026-12-20',first_start:first/1000,
+    jackpot_summary:{venue:'沙田',races:6,date:'2026-12-20',first_race_at:'2026-12-20T12:30:00+08:00',
+    observed_at:'2026-12-19T18:20:00Z',estimated_not_guaranteed:true,pools}};
+  const draw = () => renderMeetingJackpots(item,first-1);
+  const text = draw();
+  assert.match(text,/今日多寶.*三T.*3–5 場.*HK\$300 萬/);
+  assert.match(text,/第一口六寶獎.*六關全勝.*HK\$40 萬/);
+  assert.match(text,/第二口孖T.*香港時間 02:20/);
+  assert.doesNotMatch(text,/第一口孖T|9354207|9,354,207/);
+  assert.ok(text.includes('data-receipt-expires="'+first+'"'));
+  assert.equal(renderMeetingJackpots(item,first),'');
+  assert.equal(renderMeetingJackpots(item,Date.parse('2026-12-19T18:19:00Z')),'');
+  for (const delta of [{date:'2026-12-21'},{region:'au'},{venue:'HappyValley'},{first_start:first/1000+10}])
+    assert.equal(renderMeetingJackpots({...item,...delta},first-1),'');
+  pools['三T'][0].jackpot_hkd=-1;
+  assert.equal(draw(),'');
+  pools['三T'][0].jackpot_hkd=1;
+  pools['孖T'][1].legs=[4,6];
+  assert.equal(draw(),'');
+});
+
+test('daily research counts are triage only and hide on bad or stale inputs',()=>{
+  const render=(intake,ago=0,status='blocked')=>loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,
+    learning_board:{generated_at:new Date(Date.now()-ago).toISOString(),decision_center:{
+      research:{intake,status,leads:99,missing_evidence:76,privateTitle:'not-public'}
+    }}}).renderDecisionCenter();
+  const row={drafts:0,evidence:0,history:0,review:0,duplicate:0,uncomparable:0};
+  const sample={drafts:2251,evaluated:0,domains:{
+    au:{...row,drafts:175,evidence:175},hkjc:{...row,drafts:153,evidence:153},
+    nba:{...row,drafts:841,history:841},tennis:{...row,drafts:1082,history:1082}
+  }};
+  const html=render(sample);
+  assert.match(html,/2,251 個構思 · 已完成歷史驗證 0 個/);
+  assert.match(html,/175 個待核對賽前資料/);
+  assert.match(html,/1,082 個待接駁歷史資料/);
+  assert.doesNotMatch(html,/not-public|99 條線索/);
+  for(const bad of [{...sample,drafts:2000},{...sample,evaluated:false},{...sample,domains:{}}]){
+    assert.match(render(bad),/進度待核對/);
+    assert.doesNotMatch(render(bad),/2,251 個構思|99 條線索/);
+  }
+  assert.doesNotMatch(render(sample,48*3600000),/2,251 個構思/);
+  assert.doesNotMatch(render(sample,0,'error'),/2,251 個構思/);
+  assert.match(render(null),/99 條線索/);
+});
+
+function leaderMatchForTest() {
+  return {race_number:1,start_time:Date.parse('2099-01-01T03:00:00Z')/1000,
+    leader_gap:{leader:5,second:2,gap:4.5,category:'clear'},
+    horses:[{horse_number:5,horse_name:'大步',rank:1,
+             model_probability:{win:.25,places_paid:2,place:.45,field_n:6,fit_until:'2026-01-01',n_days:20,n_races:198}},
+            {horse_number:2,horse_name:'隨風',rank:'2',
+             model_probability:{win:.18,places_paid:2,place:.33,field_n:6,fit_until:'2026-01-01',n_days:20,n_races:198}}]};
+}
+
+test("Race takeaways and featured use the same identified and active pair", () => {
+  const r = leaderMatchForTest();
+  const day = "2099-01-01", m = {date:day,region:"au",venue:"Test"};
+  const a = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],
+    races:{[day+'|Test']:{meeting:m,races_by_analyst:{Kelvin:[r]}}},
+    leader_paper:{au:{cumulative:{settled:0,hits:0}}}});
+  a.setActiveRegionForTest("au");
+  const show = a.renderRaceTakeaways;
+  assert.match(show(r),/大步.*隨風/s);
+  assert.match(show(r),/領先 4\.5 分/);
+  assert.match(show(r),/獨贏打和價 <b>4\.00/);
+  assert.equal(show({}),"");
+  assert.equal(a.featuredRows([m],day).length,1);
+  const view = a.renderFeatured();
+  assert.match(view,/大步/);
+  assert.match(view,/0 注已結/);
+  assert.doesNotMatch(view,/undefined|NaN|3 顯示分|0 待結/);
+  for (const change of [
+    x=>x.horses[0].withdrawn=true, x=>x.horses[1].scratched=true, x=>x.horses[0].is_scratched=true,
+    x=>x.horses[1].rank=3, x=>x.horses[0].rank=true, x=>x.horses[0].horse_name='',
+    x=>x.horses.push({...x.horses[0]}), x=>x.horses.push({...x.horses[0],horse_number:7}),
+    x=>x.leader_gap.gap=-3, x=>x.leader_gap.second=5, x=>x.abandoned=true,
+  ]) {
+    const copy = leaderMatchForTest();
+    change(copy);
+    a.getRacesDataForTest(m).races_by_analyst.Kelvin[0]=copy;
+    assert.doesNotMatch(show(copy),/打和價|大步|隨風/);
+    assert.equal(a.featuredRows([m],day).length,0);
+  }
+});
+
+test("Runner chances distinguish legacy top three from place settlement", () => {
+  const {renderRunnerChances} = loadTemplateFunctions();
+  const r = leaderMatchForTest();
+  const table = renderRunnerChances(r.horses);
+  assert.match(table,/入前二/);
+  assert.match(table,/45\.0%/);
+  r.horses[0].withdrawn=true;
+  assert.doesNotMatch(renderRunnerChances(r.horses),/大步/);
+  r.horses[1].model_probability = {win:.18,top3:.5};
+  const old = renderRunnerChances(r.horses);
+  assert.match(old,/頭三/);
+  assert.match(old,/50\.0%/);
+  assert.doesNotMatch(old,/入位|undefined|NaN/);
+});
+
+test("Unverified start is distinct from post time and hides all unverified prices", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const r = fixedTicketForTest();
+  r.ticket_preview.start_at = '2026-12-19T01:05:00';
+  const html = renderTicketPreview(r,Date.parse('2026-12-19T01:00:05Z'));
+  assert.match(html,/開跑時間未核實/);
+  assert.doesNotMatch(html,/已開跑|已過開跑時間|當時固定價|已對照|平均轉現/);
+  r.horses = [{horse_number:2,withdrawn:true}];
+  assert.doesNotMatch(renderTicketPreview(r),/打和價|平均轉現/);
+});
+
+test("Model ticket probabilities keep the QP overlap and tolerate older boards", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const race = fixedTicketForTest();
+  const pools = race.ticket_preview.pools;
+  const display = () => renderTicketPreview(race, Date.parse('2026-12-19T01:00:05Z'));
+  assert.doesNotMatch(display(), />至少中一注</);
+  pools.QP = {rows:pools.Q.rows, p_any:.24};
+  pools.Q.p_any = .3;
+  assert.match(display(), /至少中一注<\/span><b>24\.0%/);
+  assert.match(display(), /至少中一注<\/span><b>30\.0%/);
+  pools.Q.p_any = .24;
+  for (const invalid of [NaN, null, '0.1', .09, .31, 1.01]) {
+    pools.QP.p_any = invalid;
+    assert.doesNotMatch(display(), />至少中一注</);
+  }
+});
+
+test("HK swaps display all six orders and hide stale or missing ranks", () => {
+  const {renderTicketPreview, wcDevelopmentResults} = loadTemplateFunctions();
+  const pool = {method:'swap_two', bankers:[9,3], thirds:[2,6,1], p_any:.06,
+    rows:[2,6,1].flatMap(n => [[9,3,n],[3,9,n]].map(numbers => ({numbers,p:.01})))};
+  const race = {horses: [9,3,2,6,1,8].map((n,i) => ({horse_number:n, rank:String(i+1), horse_name:'馬'+n})),
+    race_number:3, start_time:Date.parse('2026-12-20T08:00:00Z')/1000,
+    ticket_preview:{start_at:'2026-12-20T08:00:00Z',fixed:false,pools:{Trifecta:pool},hk_race:'3',
+      hk_field:[9,3,2,6,1,8].map(n=>[n,'馬'+n])}};
+  const show = r => renderTicketPreview(r,Date.parse('2026-12-20T07:00:00Z'));
+  const html = show(race);
+  assert.match(html,/雙膽互換/);
+  assert.match(html,/共 6 注/);
+  assert.match(html,/至少中一注<\/span><b>6\.0%/);
+  assert.equal((html.match(/兩注合計 2\.0%/g) || []).length,3);
+  assert.doesNotMatch(html,/做頭膽|未有可核對報價|undefined|NaN/);
+  for (const edit of [p => p.rows.pop(), p => p.rows[1] = p.rows[0], p => p.bankers[0] = 4,
+        p => p.p_any=.9, p=>p.rows[0].p='0.01', p=>p.thirds[1]=1]) {
+    const r = structuredClone(race);
+    edit(r.ticket_preview.pools.Trifecta);
+    assert.doesNotMatch(show(r),/共 6 注|兩注合計/);
+  }
+  for (const edit of [h=>h[0].withdrawn=true,h=>h[2].rank=4,h=>h[1].horse_number=6,h=>h[1].horse_name='',h=>h[5].horse_name='後補']) {
+    const r = structuredClone(race);
+    edit(r.horses);
+    assert.doesNotMatch(show(r),/共 6 注|兩注合計/);
+  }
+  for (const changes of [{start_time:race.start_time-1},{race_number:4}]) {
+    assert.doesNotMatch(show({...race,...changes}), /共 6 注|兩注合計/);
+  }
+  const text = wcDevelopmentResults();
+  for (const t of ['雙膽互換','286 個賽日','−29.9%','暫時唔設最低賠率','209 日中有 56 日','全失 1 日','全失 44 日','1,154 匹','直路首選']) assert.ok(text.includes(t));
+  const topics = Array.from(text.matchAll(/<summary>[^<]+<span>(\d+) 項<\/span><\/summary><dl>([\s\S]*?)<\/dl>/g));
+  assert.equal(topics.length,6);
+  for (const m of topics) assert.equal((m[2].match(/<dt>/g)||[]).length, Number(m[1]));
+});
+
+test('Legacy HK trifecta is not presented on an unverified clock', () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const race = fixedTicketForTest();
+  race.ticket_preview.fixed = false;
+  race.ticket_preview.start_at = '2026-12-19T01:05:00';
+  race.ticket_preview.pools = {Trifecta: {banker: 1, rows: [{numbers:[1,2,3], p:.1, price:99, ev:9, at:'2026-12-19T01:00:00Z'}]}};
+  const html = renderTicketPreview(race, Date.parse('2026-12-19T01:00:05Z'));
+  assert.match(html, /開跑時間未核實/);
+  assert.doesNotMatch(html, /<h4>三重彩|做頭膽|99\.0|平均轉現/);
+});
+
+test("Featured missing paper ledger differs from zero settlements", () => {
+  const m = {date:"2099-01-01",region:"au",venue:"Test"};
+  const app = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],
+    races:{[m.date+'|Test']:{meeting:m,races_by_analyst:{Kelvin:[leaderMatchForTest()]}}},
+    leader_paper:{au:{status:"not_started",cumulative:{settled:0,hits:0,roi:0,pnl:0}}}});
+  app.setActiveRegionForTest("au");
+  const view = app.renderFeatured();
+  assert.match(view,/未有賽前紙上紀錄/);
+  assert.doesNotMatch(view,/0 注已結|0\.0%|NaN/);
 });

@@ -149,8 +149,9 @@ def _nba_tracking(exporter=None) -> dict:
         if backend not in sys.path:
             sys.path.insert(0, backend)
         from services.nba_tracking import export_tracking
-        exporter = export_tracking
-    data = exporter(REPO)
+        data = export_tracking(REPO, cards_only=True)
+    else:
+        data = exporter(REPO)
     if not isinstance(data, dict) or any(not isinstance(data.get(key), list)
                                          for key in ("records", "featured_records")):
         raise ValueError("invalid NBA tracking export")

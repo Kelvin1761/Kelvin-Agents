@@ -133,6 +133,7 @@ class _HistoryCore:
 
 
 _HISTORY = {}
+_HISTORY_START = '2026-08-05'
 
 
 def historical_races(root, day, coverage=None):
@@ -147,7 +148,7 @@ def historical_races(root, day, coverage=None):
     from au_bsp import LOG_ROOT
     catalogues = {}
     for meeting in model_probability.meeting_list('au', root):
-        if not ('2026-08-05' <= meeting.name[:10] < day):
+        if not (_HISTORY_START <= meeting.name[:10] < day):
             continue
         got, source = model_probability.collect_meeting('au', meeting, core)
         if source == 'offline':
@@ -181,17 +182,40 @@ def historical_races(root, day, coverage=None):
     return races
 
 
-def cached_fit(day, root, control_root=None):
+def _fit_path(day, control_root=None):
     date.fromisoformat(day)
     control = Path(control_root or os.environ.get('WONGCHOI_CONTROL_STATE_ROOT') or Path.home() / 'WongChoiData' / 'WongChoiControl')
-    path = control / 'au_exotic_lambda' / (day + '.json')
-    key = list(_cache_key(day, root))
+    return control / 'au_exotic_lambda' / (day + '.json')
+
+
+def _stored_fit(path, key):
+    def unique_object(pairs):
+        result = {}
+        for name, value in pairs:
+            if name in result:
+                raise ValueError('duplicate JSON key')
+            result[name] = value
+        return result
+
+    def invalid_constant(_value):
+        raise ValueError('non-finite JSON constant')
+
     try:
-        cached = json.loads(path.read_text())
-        if cached.get('key') == key and _valid_fit(cached, day):
+        cached = json.loads(path.read_text(), object_pairs_hook=unique_object,
+                            parse_constant=invalid_constant)
+        if cached.get('key') == list(key) and _valid_fit(cached, key[0]):
             return cached
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, IndexError, RecursionError):
         pass
+    return None
+
+
+def cached_fit(day, root, control_root=None):
+    path = _fit_path(day, control_root)
+    key = list(_cache_key(day, root))
+    cached = _stored_fit(path, key)
+    if cached is not None:
+        return cached
     source_coverage = {}
     races = historical_races(root, day, source_coverage)
     result = {**fit_before(races, day, early.odds_index(root)), 'key': key}
@@ -238,6 +262,7 @@ def probabilities(numbers, win, place, fit, meeting_date, *, place_k=None):
             weights = ipf(order, weights, p, target, tol=1e-11)
     result = {'exacta': {}, 'trifecta': {}, 'first4': {}, 'quinella': {}, 'duet': {}}
     w4 = p ** gs[2]
+    w4_total = w4.sum()
     for row, value in zip(order, weights):
         a, b, c = map(int, row)
         triple = tuple(numbers[i] for i in row)
@@ -246,7 +271,7 @@ def probabilities(numbers, win, place, fit, meeting_date, *, place_k=None):
         result['exacta'][pair] = result['exacta'].get(pair, 0.) + float(value)
         for d in range(n):
             if d not in (a, b, c):
-                result['first4'][triple + (numbers[d],)] = float(value * w4[d] / (w4.sum() - w4[a] - w4[b] - w4[c]))
+                result['first4'][triple + (numbers[d],)] = float(value * w4[d] / (w4_total - w4[a] - w4[b] - w4[c]))
         for indexes in itertools.combinations(sorted((a, b, c)), 2):
             key = tuple(numbers[i] for i in indexes)
             result['duet'][key] = result['duet'].get(key, 0.) + float(value)
@@ -294,19 +319,68 @@ def _cache_key(day, root):
 
 def _valid_fit(fit, day):
     try:
-        return fit.get('status') == 'ok' and date.fromisoformat(fit['fit_until']) < date.fromisoformat(day)
-    except (ValueError, TypeError, KeyError):
+        if fit.get('status') != 'ok' or date.fromisoformat(fit['fit_until']) >= date.fromisoformat(day):
+            return False
+        # fit_lambdas uses the inclusive [0, 2] search bounds. JSON numbers
+        # must be finite, never bool or text, for all three trained places.
+        return all(type(fit[k]) in (int, float) and math.isfinite(fit[k])
+                   and 0 <= fit[k] <= 2 for k in ('lambda2', 'lambda3', 'lambda4'))
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return False
 
+
+
+def _model_cutoff(epoch):
+    cut = datetime.fromisoformat(epoch.replace('Z', '+00:00'))
+    if cut.utcoffset() is None:
+        raise ValueError('AU model epoch requires a timezone')
+    return cut
+
+
+def _history_for_existing_fit(root, day, epoch):
+    """Collect only possible current-model rows when lambdas need no refit.
+
+    AU requires created < race cutoff; the current model requires created >
+    epoch. Even if the interval is empty, still check snapshot availability.
+    No cached prediction rows, altered selection rules or new data source.
+    """
+    from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
+
+    cut = _model_cutoff(epoch)
+    core = model_probability._core()
+    history = []
+    for meeting in model_probability.meeting_list('au', root):
+        if not (_HISTORY_START <= meeting.name[:10] < day):
+            continue
+        post = core.au_prerace_cutoff(meeting)
+        if post is not None and post <= cut:
+            # Probe the offload marker even if the results file is missing.
+            # Otherwise a disconnected archive can look like a harmless gap.
+            for name in core.SNAPSHOT_DIRS:
+                prediction_snapshot_dir(meeting, name)
+            continue
+        got, source = model_probability.collect_meeting('au', meeting, core)
+        if source == 'offline':
+            raise SnapshotArchiveOffline(f'snapshot offline: {meeting.name}')
+        history.extend(got)
+    return history
 
 
 def _daily_context(day, root, log_root):
     key = _cache_key(day, root)
     if key not in _DAILY:
-        historical_races(root, day)
-        history = _HISTORY[key][1] if key in _HISTORY else model_probability.collect('au', root, until=day, fail_offline=True)[0]
+        epoch = model_probability.au_model_epoch()
+        if epoch:
+            epoch = _model_cutoff(epoch).isoformat()
+        if key in _HISTORY:
+            history = _HISTORY[key][1]
+        elif epoch and _stored_fit(_fit_path(day), key) is not None:
+            history = _history_for_existing_fit(root, day, epoch)
+        else:
+            historical_races(root, day)
+            history = _HISTORY[key][1] if key in _HISTORY else model_probability.collect('au', root, until=day, fail_offline=True)[0]
         model = model_probability.model_id('au')
-        prior = model_probability.current_model_races(history, 'au', model, model_probability.au_model_epoch())
+        prior = model_probability.current_model_races(history, 'au', model, epoch)
         _DAILY[key] = {'day': day, 'prior': prior,
                        'params': model_probability.params_before(prior, day, 'au', warmup=20),
                        'predictions': stage2._read_rows(root / 'AU_Benter_Stage2.jsonl'),
@@ -363,7 +437,7 @@ def race_exotics(meeting_dir, race_no, now):
     if now.tzinfo is None or now.utcoffset() is None or now.astimezone(early.SYD).date().isoformat() != day:
         raise ValueError('now must be timezone-aware and on the meeting day')
     root = model_probability.default_root('au')
-    path = early.odds_index(root).get(meeting_dir.name)
+    path = early.odds_index(root, meeting_dir.name).get(meeting_dir.name)
     if not path:
         result['reason'] = 'no_early_odds'
         return result

@@ -231,7 +231,8 @@ def bet_tracking_lines(tracking: Mapping[str, Any], target_date: str) -> list[st
 
 def require_board_coverage(tracking: Mapping[str, Any], day: str) -> None:
     """Do not turn a missing publication or settlement into a day of zero bets."""
-    if (tracking.get("status") != "valid" or not isinstance(tracking.get("records"), list)
+    if (tracking.get("target_date") is not None or tracking.get("status") != "valid"
+            or not isinstance(tracking.get("records"), list)
             or not isinstance(tracking.get("featured_records"), list)
             or day not in (tracking.get("covered_dates") or [])
             or any(str(w).split(":", 1)[0] in {"settlement_unavailable", "publication_unavailable"}

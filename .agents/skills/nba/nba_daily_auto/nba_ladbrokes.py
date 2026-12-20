@@ -137,7 +137,8 @@ def discover_events(browser=None):
             return
         try:
             body = response.json()
-            if 'upcomingEvents' in (body.get('data') or {}):
+            if (isinstance(body, dict) and isinstance(body.get('data'), dict)
+                    and 'upcomingEvents' in body['data']):
                 captured.append(body)
         except Exception:
             pass
@@ -157,34 +158,43 @@ def discover_events(browser=None):
                 run(playwright.chromium)
         else:
             run(browser)
-        # Hydrogen／Sol 12-14：可能收到幾個回應（有啲 nodes=None、有啲只得部分場次）——
-        # 合併所有回應嘅節點、按 id 去重；一場有效都冇先 raise（唔好靜靜當今日冇場）。
-        nodes, seen_ids = [], set()
-        for body in captured:
-            batch = (((body.get('data') or {}).get('upcomingEvents') or {}).get('events') or {}).get('nodes')
-            for node in batch if isinstance(batch, list) else []:
-                key = node.get('id') if isinstance(node, dict) else None
-                if key is not None and key in seen_ids:
-                    continue
-                if key is not None:
-                    seen_ids.add(key)
-                nodes.append(node)
-        events = []
+        # First validate, then deduplicate. An early partial response with
+        # teams=None must not reserve an ID and hide the later complete card.
+        # Keep publication order. Two incompatible complete cards are unsafe.
+        by_id, conflicts = {}, set()
         skipped = 0
-        for node in nodes:
-            if (not isinstance(node, dict) or not isinstance(node.get('teams'), list)
-                    or not all(node.get(key) for key in ('id', 'name', 'advertisedStart'))
-                    or not isinstance(node['id'], str)):
-                skipped += 1
-                continue
-            teams = {t['locale']: _team_abbr(t['name']) for t in node['teams']
-                     if isinstance(t, dict) and t.get('locale') in ('HOME', 'AWAY') and t.get('name')}
-            if not teams.get('HOME') or not teams.get('AWAY'):
-                skipped += 1
-                continue
-            events.append({'event_id': node['id'].removeprefix('SportingEvent:'),
-                           'name': node['name'], 'advertised_start': node['advertisedStart'],
-                           'home_team': teams['HOME'], 'away_team': teams['AWAY']})
+        for body in captured:
+            data = body.get('data')
+            upcoming = data.get('upcomingEvents') if isinstance(data, dict) else None
+            event_data = upcoming.get('events') if isinstance(upcoming, dict) else None
+            batch = event_data.get('nodes') if isinstance(event_data, dict) else None
+            for node in batch if isinstance(batch, list) else []:
+                if (not isinstance(node, dict) or not isinstance(node.get('teams'), list)
+                        or not all(isinstance(node.get(k), str) and node[k].strip()
+                                   for k in ('id', 'name', 'advertisedStart'))):
+                    skipped += 1
+                    continue
+                key = node['id'].removeprefix('SportingEvent:')
+                sides = {'HOME': set(), 'AWAY': set()}
+                for team in node['teams']:
+                    if (isinstance(team, dict) and team.get('locale') in ('HOME', 'AWAY')
+                            and isinstance(team.get('name'), str) and team['name'].strip()):
+                        sides[team['locale']].add(_team_abbr(team['name']))
+                if not key.strip() or any(len(values) != 1 for values in sides.values()):
+                    skipped += 1
+                    continue
+                home, away = next(iter(sides['HOME'])), next(iter(sides['AWAY']))
+                if not home or not away or home == away:
+                    skipped += 1
+                    continue
+                item = {'event_id': key, 'name': node['name'], 'advertised_start': node['advertisedStart'],
+                        'home_team': home, 'away_team': away}
+                prior = by_id.setdefault(key, item)
+                if any(item[k] != prior[k] for k in ('home_team', 'away_team', 'advertised_start')):
+                    conflicts.add(key)
+        if conflicts:
+            print(f'Ladbrokes event discovery excluded {len(conflicts)} conflicting ID(s)', file=sys.stderr)
+        events = [item for key, item in by_id.items() if key not in conflicts]
         if skipped:
             print(f'Ladbrokes event discovery skipped {skipped} invalid node(s)', file=sys.stderr)
         if not events:

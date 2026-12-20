@@ -689,7 +689,33 @@ def latest_snapshot(
     return snapshots[-1] if snapshots else None
 
 
-def _seal_tip_offs(folder, temp, target_date, tags, event_starts, decision_at, copied):
+def _local_source_receipt(odds_raw, copied, observed, tag, target_date, event_id, live, start, cutoff):
+    """Research only. A local freeze time is never independent provider time."""
+    def unverified(reason):
+        return {"status": "unverified", "reason": reason, "independent_time_proven": False}
+
+    try:
+        from nba_source_receipt import inspect as inspect_source
+        name = f"Sportsbet_Odds_{tag}.json"
+        if not observed or name not in observed:
+            return unverified("missing_observation")
+        # The sealed source is read again for game identity. Only reuse the
+        # earlier read-completion time if the bytes are still exactly the same.
+        if copied[name]["sha256"] != hashlib.sha256(odds_raw).hexdigest():
+            return unverified("changed_after_read")
+        if live is None or live != start:
+            return unverified("schedule_not_confirmed")
+        return inspect_source(
+            odds_raw, expected_day=target_date, expected_tag=tag,
+            expected_event_id=event_id, observed_at=observed[name],
+            official_tip=start, cutoff_at=cutoff,
+        )
+    except Exception:  # noqa: BLE001 - optional diagnostics cannot block freezing
+        return unverified("receipt_error")
+
+
+def _seal_tip_offs(folder, temp, target_date, tags, event_starts, decision_at, copied,
+                   *, odds_observed=None):
     """Freeze only starts independently supplied by the official schedule."""
     name = "NBA_Tip_Offs.json"
     seal = {"status": "unavailable", "decision_at": decision_at.isoformat(),
@@ -745,6 +771,11 @@ def _seal_tip_offs(folder, temp, target_date, tags, event_starts, decision_at, c
             seal['sources'][tag] = {n: hashlib.sha256(raw).hexdigest() for n, raw in
                                      ((espn_name, espn_raw), (odds_name, odds_raw))}
             seal['no_trusted_start'].remove(tag)
+            if odds_observed is not None:
+                candidate["source_receipt"] = _local_source_receipt(
+                    odds_raw, copied, odds_observed, tag, target_date,
+                    side["sportsbet_event_id"], live, start, decision_at,
+                )
         except (KeyError, TypeError, ValueError, OSError, AttributeError, OverflowError, UnicodeError, RecursionError):
             continue
     if not seal['games']:
@@ -789,6 +820,7 @@ def create_prediction_snapshot(
             ]
         )
     copied: dict[str, dict[str, Any]] = {}
+    odds_observed = {}
     for name in names:
         source = folder / name
         if not source.is_file():
@@ -796,9 +828,13 @@ def create_prediction_snapshot(
         destination = temp / name
         shutil.copy2(source, destination)
         copied[name] = {"sha256": _sha256(destination), "bytes": destination.stat().st_size}
+        if name.startswith("Sportsbet_Odds_"):
+            # After reading the entire copied payload for the manifest.
+            odds_observed[name] = datetime.now(timezone.utc)
 
     cutoff = datetime.now(SYDNEY)
-    _seal_tip_offs(folder, temp, target_date, tags, event_starts, cutoff, copied)
+    _seal_tip_offs(folder, temp, target_date, tags, event_starts, cutoff, copied,
+                   odds_observed=odds_observed)
     research_status: dict[str, str] = {"status": "blocked"}
     try:
         if event_starts is None:
@@ -986,15 +1022,17 @@ def _sgm_edge_step(day: str, log: Any, *, snapshot: Path | None = None, folder: 
 
 def _forward_tracker(log: Any) -> None:
     """EXP-20261109-04: forward tests — first time a checkpoint is reached, freeze + Telegram once."""
+    receipt = {}
     try:
         root = market_ledger.ledger_root()
         report = forward_tracker.check(
             ledger=root / "ledger", analysis=NBA_ANALYSIS, reports=root / "reports",
             notify=lambda key, message: notify_once(key, message, audience="primary"),
+            receipt=receipt,
         )
-        log.step("forward_tracker", "ok", summary=forward_tracker.summary_line(report))
+        log.step("forward_tracker", "ok", summary=forward_tracker.summary_line(report), tracker_receipt=receipt)
     except Exception as exc:  # noqa: BLE001 — a monitoring add-on must not fail postgame
-        log.step("forward_tracker", "failed", error=f"{type(exc).__name__}: {exc}")
+        log.step("forward_tracker", "failed", error=f"{type(exc).__name__}: {exc}", tracker_receipt=receipt)
 
 
 def _settle_market_ledger(archive: Path, target_date: str, log: Any) -> None:
@@ -1025,8 +1063,9 @@ def _slips_shadow(target_date: str, root: Path, log: Any) -> None:
     try:
         if _time.monotonic() - getattr(log, '_postgame_started', _time.monotonic()) > 5400:
             log.payload['warnings'].append('slips shadow skipped: budget')
-            log.write()
+            log.step("slips_shadow", "skipped", reason="budget")
             return
+        started = _time.monotonic()
         result = subprocess.run(
             [sys.executable, "-m", "nba_engine.slips.reconcile", "--day", target_date,
              "--root", str(root / "slips" / "v1"), "--write", "--independent"],
@@ -1035,10 +1074,14 @@ def _slips_shadow(target_date: str, root: Path, log: Any) -> None:
         report = _last_json_line(result.stdout) or {}
         if result.returncode not in (0, 1) or report.get("status") not in ("matched", "different", "incomplete"):
             raise RuntimeError(f"reconcile exit {result.returncode}: {result.stderr[-500:]}")
+        log.step("slips_shadow", report["status"],
+                 duration_s=round(_time.monotonic()-started, 2),
+                 differences=report.get("difference_count", 0),
+                 incomplete_reasons=len(report.get("incomplete", [])))
     except Exception as exc:  # noqa: BLE001 — shadow failures and logging must never affect postgame
         try:
             log.payload["warnings"].append(f"slips shadow: {type(exc).__name__}: {exc}")
-            log.write()
+            log.step("slips_shadow", "failed", reason=type(exc).__name__)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1338,7 +1381,7 @@ def morning_update_message(target_date: str, records: list[dict]) -> str | None:
 def _morning_update_text(target_date: str, log: Any) -> str | None:
     try:
         from services.nba_tracking import export_tracking
-        return morning_update_message(target_date, export_tracking(PROJECT_ROOT).get("records") or [])
+        return morning_update_message(target_date, export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("records") or [])
     except Exception as exc:  # noqa: BLE001 — a notice must not fail the refresh
         log.step("morning_update", "failed", error=f"{type(exc).__name__}: {exc}")
         return None
@@ -1388,7 +1431,7 @@ def _check_featured_availability(
             log.step("featured_shadow_availability", "ok", checked=checked)
         except Exception as exc:  # noqa: BLE001 — shadow must not block the live check
             log.step("featured_shadow_availability", "failed", error=f"{type(exc).__name__}: {exc}")
-        rows = [r for r in export_tracking(PROJECT_ROOT).get("featured_records") or []
+        rows = [r for r in export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("featured_records") or []
                 if r.get("day") == target_date and r.get("state") == "pending" and r.get("legs")]
         picks = [{**r["legs"][0], "game_tag": r.get("game_tag")} for r in rows]
         newly = featured_availability.check(folder, picks, eligible_tags, now=check_now)
@@ -1427,7 +1470,7 @@ def _check_featured_availability(
 def _featured_postgame_text(target_date: str, log: Any) -> str | None:
     try:
         from services.nba_tracking import export_tracking
-        return featured_card.postgame_lines(target_date, export_tracking(PROJECT_ROOT).get("featured_records") or [])
+        return featured_card.postgame_lines(target_date, export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("featured_records") or [])
     except Exception as exc:  # noqa: BLE001 — a reporting add-on must not fail postgame
         log.step("featured_postgame", "failed", error=f"{type(exc).__name__}: {exc}")
         return None
@@ -1985,7 +2028,7 @@ def _record_roi_board(target_date: str, log: RunLog) -> bool:
     try:
         import wongchoi_roi
         from services.nba_tracking import export_tracking
-        tracking = export_tracking(PROJECT_ROOT)
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True)
         log.step("bet_tracking", str(tracking.get("status")), records=len(tracking.get("records") or []))
         nba_combo_roi.require_board_coverage(tracking, target_date)
         entry = wongchoi_roi.record_days("nba", nba_combo_roi.tracking_days(tracking), day=target_date,
@@ -2008,7 +2051,7 @@ def _steady_stop_text(target_date: str, log: RunLog) -> str:
     """
     try:
         from services.nba_tracking import export_tracking
-        tracking = export_tracking(PROJECT_ROOT)
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True)
         if tracking.get("status") != "valid":
             log.step("steady_stop", "skipped", reason=f"tracking_{tracking.get('status')}")
             return "🛡️ 穩膽停損：追蹤記錄未齊，今次冇檢查；狀態不變。"

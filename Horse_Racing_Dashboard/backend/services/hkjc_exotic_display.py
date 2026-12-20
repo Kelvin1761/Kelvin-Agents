@@ -7,25 +7,27 @@ from pathlib import Path
 
 def attach_exotic(meeting, races_data):
     folders = getattr(meeting, 'folder_paths', None) or {}
-    for analyst, folder in folders.items():
-        races = (races_data.get('races_by_analyst') or {}).get(analyst, [])
+    by_analyst = races_data.get('races_by_analyst') or {}
+    for races in by_analyst.values():
         for race in races:
             race.pop('exotic_shadow', None)
-        path = Path(folder)
-        canonical = next((Path(f) for f in folders.values() if (Path(f) / 'HKJC_Exotic_Shadow.json').is_file()), path)
-        path = canonical
-        try:
-            doc = json.loads((path / 'HKJC_Exotic_Shadow.json').read_text(encoding='utf-8'))
-            if doc.get('meeting') != path.name or doc.get('schema_version') != 1:
-                continue
-            scripts = Path(__file__).resolve().parents[3] / '.agents/skills/hkjc_racing/hkjc_daily_auto'
-            if str(scripts) not in sys.path:
-                sys.path.insert(0, str(scripts))
-            from hkjc_exotic_shadow import matching_field, checked_quote_vetoes, refresh_prices
-            refresh_prices(doc, [], datetime.now(timezone.utc), path.name[:10])
-            vetoes = checked_quote_vetoes(path, doc['prediction']['races'])
-            settlements = (doc.get('settlement') or {}).get('rows', [])
-            for race in races:
+    path = next((Path(f) for f in folders.values() if (Path(f) / 'HKJC_Exotic_Shadow.json').is_file()), None)
+    if path is None:
+        return None
+    try:
+        doc = json.loads((path / 'HKJC_Exotic_Shadow.json').read_bytes())
+        if doc.get('meeting') != path.name or doc.get('schema_version') != 1:
+            return None
+        scripts = Path(__file__).resolve().parents[3] / '.agents/skills/hkjc_racing/hkjc_daily_auto'
+        if str(scripts) not in sys.path:
+            sys.path.insert(0, str(scripts))
+        from hkjc_exotic_shadow import matching_field, checked_quote_vetoes, refresh_prices
+        refresh_prices(doc, [], datetime.now(timezone.utc), path.name[:10])
+        vetoes = checked_quote_vetoes(path, doc['prediction']['races'])
+        doc['quote_vetoes'] = vetoes
+        settlements = (doc.get('settlement') or {}).get('rows', [])
+        for analyst in folders:
+            for race in by_analyst.get(analyst, []):
                 number = str(race.get('race_number'))
                 forecast = (doc.get('races') or {}).get(number, {})
                 horses = race.get('horses')
@@ -51,5 +53,9 @@ def attach_exotic(meeting, races_data):
                         output[pool] = rows
                 if output:
                     race['exotic_shadow'] = output
-        except (OSError, ValueError, TypeError, AttributeError, KeyError):
-            continue
+        return doc
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, ImportError, OverflowError):
+        for races in by_analyst.values():
+            for race in races:
+                race.pop('exotic_shadow', None)
+        return None

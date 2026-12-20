@@ -1552,6 +1552,9 @@ body { background: var(--color-bg); font-feature-settings: "cv11", "ss01"; }
      where a phone GPU drops frames; 22px over 260ms reads as the same gesture. */
   @media (max-width: 768px), (pointer: coarse) {
     #app-main[data-wc-enter] { animation: wc-lite-rise 240ms var(--ease-out) both; }
+    /* A translated page should not enlarge the scrollable viewport. Only clip
+       the entrance transition and keep normal horizontal table scrolling. */
+    .app-layout:has(#app-main[data-wc-enter]) { overflow-x: clip; }
     #app-main[data-wc-enter="left"], #app-main[data-wc-enter="forward"] { animation-name: wc-lite-left; animation-duration: 260ms; }
     #app-main[data-wc-enter="right"], #app-main[data-wc-enter="back"] { animation-name: wc-lite-right; animation-duration: 260ms; }
   }
@@ -2139,6 +2142,138 @@ details.verdict--fold > .verdict__items { margin: 4px 0 0 64px; }
   details.verdict--fold > .verdict__items { margin-left: 0; }
 }
 </style>
+<style>
+.wc-jackpots{margin:14px 0 20px;padding:13px 16px;border:1px solid var(--color-border,#d7e2ed);border-radius:12px;color:var(--color-text);font-variant-numeric:tabular-nums}
+.wc-jackpots>div,.wc-jackpots li{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.wc-jackpots ul{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:8px 20px;margin:10px 0;padding:0}
+.wc-jackpots li{font-size:.85rem;flex-wrap:wrap;border-top:1px solid var(--color-border,#d7e2ed);padding:9px 0 1px}
+.wc-jackpots h3{font-size:.97rem;margin:0}
+.wc-jackpots strong{font-size:1.03rem;white-space:nowrap}
+.wc-jackpots a{font-size:.81rem;color:inherit}
+.wc-jackpots small,.wc-jackpots p{color:var(--color-text-soft);display:block;line-height:1.55;margin:3px 0 0;font-size:.76rem}
+.wc-pick h3{margin:8px 0}
+.wc-pick button{margin-top:10px}
+.wc-tiles>.wc-pick{margin:0}
+.wc-probs table{width:100%;font-size:.83rem;font-variant-numeric:tabular-nums;border-collapse:collapse;margin-top:6px}
+.wc-probs th,.wc-probs td{padding:9px 4px;border-bottom:1px solid var(--color-border,#dde4ee);text-align:right;font-weight:500}
+.wc-probs th:first-child{text-align:left;overflow-wrap:anywhere}
+.wc-probs thead th{color:var(--color-text-secondary,#607189);font-size:.78rem}
+.wc-probs th:first-child span{color:var(--color-text-secondary,#607189);font-size:.77rem;margin-right:.2em}
+.wc-probs td,.wc-probs th:not(:first-child){white-space:nowrap}
+.wc-probs tr:last-child>*{border-bottom:0}
+
+.wc-featured .wc-model{margin:8px 0}
+.wc-featured>.wc-summary p{margin:10px 0;font-size:.88rem}
+/* Race decision view uses the existing foreground, surface and border tokens. */
+@media(max-width:768px){
+  #horse-nav{width:100%;min-width:0;max-width:100%;justify-content:space-evenly;box-sizing:border-box}
+  #horse-nav .nav-pill{padding:8px 10px;gap:4px}
+  #backToTop{width:40px;height:40px;padding:4px;right:9px;bottom:calc(var(--tabbar-total) + 12px)}
+  #backToTop .btt-label{display:none}
+}
+@media(max-width:420px){
+  #horse-nav .nav-pill__icon{display:none}
+  #horse-nav .nav-pill{padding:9px 8px;font-size:.8rem}
+}
+@media(max-width:350px){#horse-nav .nav-pill{padding:9px 5px;font-size:.74rem}}
+.wc-center .pf-h2,.wc-reports .pf-h2{margin:0;line-height:1.5}
+.wc-center,.wc-reports{font-size:.86rem;line-height:1.6;color:var(--pf-ink);min-width:0;overflow-wrap:anywhere}
+.wc-center small,.wc-reports small,.wc-research-state span,.wc-past-decisions li span{color:var(--pf-muted);font-size:.76rem}
+.wc-center .wc-head h3,.wc-center .wc-head h2{font-size:.94rem;font-weight:760}
+.wc-center .wc-health-item h3{font-size:.84rem}
+.wc-count{display:inline-block;padding:1px 9px;margin-left:6px;min-width:1.5em;text-align:center;color:var(--pf-ink);font-size:.82rem;font-weight:780;background:var(--color-surface-alt);border-radius:9px}
+.wc-no-action{margin:.5rem 0 .85rem;color:var(--pf-muted)}
+.wc-research-split{flex-basis:100%;max-width:600px}
+.wc-research-split summary{cursor:pointer;font-weight:600;padding:5px 0;color:var(--pf-muted)}
+.wc-research-split>div{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:10px;padding:7px 0;border-top:1px solid var(--pf-line)}
+.wc-research-state{display:flex;align-items:baseline;gap:7px 18px;flex-wrap:wrap;font-size:.8rem;padding:10px 0;margin:10px 0 15px;border-block:1px solid var(--pf-line)}
+.wc-health-grid{display:grid;gap:10px;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px}
+.wc-health-item{padding:12px;border:1px solid var(--pf-line);border-radius:10px;min-width:0}
+.wc-health-item .wc-head>span{display:inline-flex;align-items:center;gap:5px;font-size:.72rem;font-weight:650;color:var(--pf-muted)}
+.wc-health-item .wc-head>span:before{content:'';display:inline-block;border-radius:50%;height:7px;width:7px;background:#8491a0}
+.wc-health-item[data-state="ok"] .wc-head>span:before{background:#118568}
+.wc-health-item[data-state="warning"] .wc-head>span:before{background:#d78d16}
+.wc-health-item[data-state="failed"] .wc-head>span:before{background:#cb4d49}
+.wc-health-item ul,.wc-past-decisions ul{list-style:none;padding:0;margin:7px 0 0}
+.wc-health-item li{display:flex;flex-wrap:wrap;gap:0 6px;font-size:.78rem;align-items:baseline;justify-content:space-between;padding-top:3px}
+.wc-health-item li small{font-size:.7rem;font-variant-numeric:tabular-nums}
+.wc-caution{font-size:.79rem;margin:10px 0 0;padding-left:9px;border-left:3px solid #d78d16}
+.wc-decision{border:1px solid var(--pf-line);border-radius:12px;margin-top:10px;padding:14px}
+.wc-decision p{margin:6px 0}
+.wc-decision-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 5px}
+.wc-decision-actions button{border:1px solid var(--pf-line);min-height:42px;font-size:.82rem}
+.wc-decision-actions button:first-child{color:white;background:#126a57;border-color:#126a57}
+.wc-reports{background:var(--pf-paper);border:1px solid var(--pf-line);border-radius:14px;padding:16px 18px 5px;margin:0 0 16px}
+.wc-reports>.wc-head{margin-bottom:10px}
+.wc-report{border-top:1px solid var(--pf-line);min-width:0}
+.wc-report>summary,.wc-past-decisions>summary{cursor:pointer;padding:12px 0;font-weight:700}
+.wc-report>summary small{font-weight:490;margin-left:14px}
+.wc-findings{margin:3px 0 18px;padding-bottom:14px;border-bottom:1px solid var(--pf-line)}
+.wc-findings h3{font-size:.95rem;margin:0}
+.wc-findings .wc-research-topic{border-top:1px solid var(--pf-line);margin:0}
+.wc-research-topic>summary{font-weight:650;font-size:.86rem;cursor:pointer;padding:12px 0;min-height:44px;line-height:1.5}
+.wc-research-topic>summary span{float:right;color:var(--pf-muted);font-size:.76rem;font-weight:500}
+.wc-research-topic>summary:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+.wc-findings .wc-research-topic dl{margin:0 0 16px}
+.wc-findings dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr));margin:12px 0 0;gap:15px 24px}
+.wc-findings dt{font-weight:680}
+.wc-findings dd{margin:4px 0 0;font-size:.81rem;line-height:1.65;color:var(--pf-muted);font-variant-numeric:tabular-nums}
+.wc-report-body .pf-panel{padding:6px 0;border:0;box-shadow:none;margin-bottom:14px}
+.wc-report-body .pf-h2{margin:0 0 10px}
+.wc-report-body .calib-card{overflow-wrap:anywhere;min-width:0}
+.wc-center :is(button,summary):focus-visible,.wc-report>summary:focus-visible{outline:2px solid #348e80;outline-offset:2px}
+@media(max-width:980px){.wc-health-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.wc-health-grid{gap:8px}.wc-health-item{padding:10px}.wc-health-item .wc-head{gap:2px 6px}.wc-health-item li{display:block}.wc-health-item li small{display:block}.wc-report>summary small{display:block;margin:2px 0 0 15px}.wc-reports{padding:14px 12px 4px}.wc-center .wc-decision{padding:10px}}
+@media(max-width:350px){.wc-health-grid{grid-template-columns:1fr}}
+
+.wc-focus,.wc-tickets,.wc-empty,.wc-fold,.wc-summary{border:1px solid var(--color-border,#e0e6e8);background:var(--color-surface,#fff);color:var(--color-text,#162737);border-radius:14px;padding:16px;margin:12px 0;min-width:0;overflow-wrap:anywhere}
+.wc-focus{border-top:3px solid #16846e}
+.wc-head,.wc-pair,.wc-readout,.wc-model{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.wc-head,.wc-pair{justify-content:space-between}
+.wc-head h3,.wc-pools h4{font-size:1rem;font-weight:800;margin:0}
+.wc-head>span,.wc-method,.wc-fair{font-size:.8rem;font-weight:650;color:var(--color-text-soft,#485c71)}
+.wc-number{display:inline-grid;place-items:center;font-size:.85rem;min-width:1.65em;height:1.65em;background:var(--color-surface-alt,#f1f4f8);border:1px solid var(--color-border,#dee6ed);border-radius:6px;font-weight:700;color:var(--color-text,#17283b);font-variant-numeric:tabular-nums}
+.wc-duel,.wc-pools,.wc-facts,.wc-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.wc-duel{margin:12px 0}
+.wc-duel>div{display:flex;flex-direction:column;gap:4px;justify-content:flex-start}
+.wc-duel strong{display:flex;align-items:center;gap:6px;line-height:1.4}
+.wc-small,.wc-duel small,.wc-tickets small,.wc-facts small,.wc-model small,.wc-fold small{font-size:.77rem;line-height:1.55;color:var(--color-text-soft,#455a73);font-weight:450}
+.wc-model{font-variant-numeric:tabular-nums;font-size:.8rem;line-height:1.45;font-weight:500;gap:2px 5px;white-space:normal;color:var(--color-text,#17283b);margin:4px 0}
+.wc-model i{height:10px;border-left:1px solid var(--color-border,#c8d4dc)}
+.wc-facts,.wc-pools{grid-template-columns:repeat(3,minmax(0,1fr));margin:12px 0}
+.wc-facts{padding:10px 0;border-block:1px solid var(--color-border,#dde4ec)}
+.wc-facts dt{font-size:.76rem;font-weight:750;margin-bottom:4px;color:var(--color-text-soft,#486070)}
+.wc-facts dd{margin:0;line-height:1.55;font-size:.84rem}
+.wc-facts dd small,.wc-pick [title] small{white-space:nowrap;display:inline-block}
+.wc-pools article{border:1px solid var(--color-border,#e0e6e8);border-radius:10px;padding:12px}
+.wc-pools ol{list-style:none;padding:0;margin:0}
+.wc-pools li{border-top:1px solid var(--color-border,#e0e6e8);padding:10px 0;line-height:1.65}
+.wc-pools li:last-child{padding-bottom:0}
+.wc-pair{font-size:.9rem;font-variant-numeric:tabular-nums;margin-bottom:4px}
+.wc-method{padding:5px 0 10px}
+.wc-bonus{margin-top:12px;border-top:1px solid var(--color-border,#e0e6e8);padding:10px 0 0;font-size:.85rem;line-height:1.6}
+.wc-bonus summary,.wc-fold>summary{cursor:pointer;font-weight:650;line-height:1.6}
+.wc-fold>summary{font-size:.88rem}
+.wc-fold[open]>summary{margin-bottom:10px}
+.wc-bonus a{text-decoration:underline;text-underline-offset:2px;color:inherit}
+@media(max-width:920px){
+.wc-pools{grid-template-columns:1fr}
+.wc-pools ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+}
+@media(max-width:660px){
+.wc-focus,.wc-tickets,.wc-empty,.wc-fold,.wc-summary{padding:12px;border-radius:11px}
+.wc-facts,.wc-pools ol,.wc-tiles{grid-template-columns:1fr;gap:6px}
+.wc-facts>div{display:grid;grid-template-columns:4.3rem 1fr}
+.wc-duel{grid-template-columns:1fr;gap:8px}
+.wc-duel>div{display:grid;grid-template-columns:4.3rem 1fr;gap:0;align-items:center}
+.wc-duel .wc-model{grid-column:2}
+.wc-pools li{display:grid;grid-template-columns:minmax(0,1fr);padding:7px 0}
+.wc-pools li .wc-small{font-size:.74rem}
+.wc-pools article{padding:10px}
+.wc-model{font-size:.78rem}
+}
+
+</style>
 </head>
 <body>
 <!-- __NBA_LOGO_SPRITE__ -->
@@ -2163,6 +2298,7 @@ details.verdict--fold > .verdict__items { margin: 4px 0 0 64px; }
       </nav>
       <nav class="app-header__nav-capsule" id="horse-nav">
         <a href="#" id="nav-races" class="nav-pill nav-pill--active" onclick="showDashboard(); return false;"><svg class="nav-pill__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg><span>賽事</span></a>
+        <a href="#" id="nav-featured" class="nav-pill" onclick="showFeatured(); return false;"><svg class="nav-pill__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 3 6.5 7 1-5 5 1 7L12 18l-6 3.5 1-7-5-5 7-1z"/></svg><span>本日精選</span></a>
         <a href="#" id="nav-timeline" class="nav-pill" style="display:none" onclick="showTimeline(); return false;"><svg class="nav-pill__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/></svg><span>即將開跑</span></a>
         <a href="#" id="nav-insights" class="nav-pill" onclick="showInsights(); return false;"><svg class="nav-pill__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg><span>即場形勢</span></a>
         <a href="#" id="nav-roi" class="nav-pill" onclick="showROI(); return false;"><svg class="nav-pill__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>ROI</span></a>
@@ -2377,7 +2513,7 @@ function ratingBadge(grade, size) {
 }
 
 function esc(s) {
-  if (!s) return '';
+  if (!s && s !== 0) return '';
   // The source is markdown, so a bolded run arrives as "**中性**". Escaped
   // verbatim the asterisks show up on the page as asterisks.
   return String(s).replace(/\*\*(.+?)\*\*/g, '$1')
@@ -4426,7 +4562,7 @@ function pfCumulativeChart(period) {
   lo -= pad; hi += pad;
   // Narrow screens get a narrower viewBox so 11px labels stay 11px instead of shrinking.
   const narrow = typeof window !== 'undefined' && Number(window.innerWidth) > 0 && window.innerWidth < 600;
-  const W = narrow ? 360 : 720, H = narrow ? 240 : 260, L = 40, R = narrow ? 100 : 118, T = 14, B = 26;
+  const W = narrow ? 360 : 720, H = narrow ? 240 : 260, L = 40, R = narrow ? 112 : 152, T = 14, B = 26;
   const x = (i) => L + (days.length === 1 ? 0 : i * (W - L - R) / (days.length - 1));
   const y = (v) => T + (hi - v) * (H - T - B) / (hi - lo);
   const step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 4)));
@@ -4444,12 +4580,13 @@ function pfCumulativeChart(period) {
     return { s, last, yy: y(last) };
   }).sort((a, b) => a.yy - b.yy);
   for (let i = 1; i < ends.length; i++) ends[i].yy = Math.max(ends[i].yy, ends[i - 1].yy + 14);
+  for (let i=ends.length-1; i>=0; i--) ends[i].yy = Math.min(ends[i].yy, i===ends.length-1 ? H-B-2 : ends[i+1].yy-14);
   const lines = series.map(s => {
     let d = '';
     s.points.forEach((v, i) => { if (v !== null) d += `${d ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`; });
     return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
-  const endMarks = ends.map(({ s, last, yy }) => `<circle cx="${x(days.length - 1).toFixed(1)}" cy="${y(last).toFixed(1)}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/><text x="${(W - R + 8).toFixed(1)}" y="${(yy + 4).toFixed(1)}" class="pf-endlabel">${esc(s.label)} ${pfMoney(last)}</text>`).join('');
+  const endMarks = ends.map(({ s, last, yy }) => `<circle cx="${x(days.length - 1).toFixed(1)}" cy="${y(last).toFixed(1)}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/><text x="${(W - R + 8).toFixed(1)}" y="${(yy + 4).toFixed(1)}" class="pf-endlabel">${esc(narrow ? s.label.replace("NBA 大細盤精選","NBA").replace("AU 賽馬","澳馬").replace("香港賽馬","港馬") : s.label)} ${pfMoney(last)}</text>`).join('');
   const payload = esc(JSON.stringify({ days, series: series.map(s => ({ label: s.label, color: s.color, points: s.points })) }));
   return `<div class="pf-chart" data-pf="${payload}" data-l="${L}" data-r="${R}" data-w="${W}" onmousemove="pfHover(event, this)" onmouseleave="pfHover(null, this)">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="各旺財累計盈虧走勢（單位 u）">${grid.join('')}${labels}${lines}${endMarks}<line class="pf-cross" x1="0" x2="0" y1="${T}" y2="${H - B}" style="display:none"/></svg>
@@ -4479,16 +4616,278 @@ function pfHover(event, el) {
   tip.style.left = `${Math.min(Math.max(px + 12, 0), box.width - 190)}px`;
 }
 
-// 校準機率（shadow · 未入分，EXP-20261125-07）：只由 model_probability 計，後端掛落 horse.model_probability。
-// 冇就唔顯示（參數未夠數／模型改咗未重 fit／HKJC 未接）。
-function renderModelProbChip(horse) {
-  const p = horse && horse.model_probability;
-  if (!p || p.top3 == null || p.win == null) return '';
-  const pc = (v) => `${Math.round(100 * Number(v))}%`;
-  const tip = `校準機率（shadow · 未入分）：同判決尺同一條公式，由綜合分換算；用 ${p.n_days} 個賽日（${p.n_races} 場）fit 到 ${p.fit_until}；`
-    + `以發佈時 ${p.field_n} 匹計（臨場退出唔會重算）。唔郁排名。準唔準睇 Portfolio 頁「校準板」。`;
-  return `<span class="horse-card__prob" title="${esc(tip)}">入位 <b>${pc(p.top3)}</b> · 獨贏 <b>${pc(p.win)}</b> <small>shadow</small></span>`;
+function wcChance(value) {
+  if (!Number.isFinite(value) || value < 0 || value > 1) return '—';
+  if (value > 0 && value < .0005) return '&lt;0.05%';
+  return `${(100 * value).toFixed(1)}%`;
 }
+
+function renderModelProbChip(horse) {
+  const p = horse?.model_probability;
+  if (!p || !Number.isFinite(p.win) || p.win < 0 || p.win > 1) return '';
+  const count = p.places_paid;
+  const place = count === 0 ? '不設位置' : [2,3].includes(count)
+    ? `入位 <b>${wcChance(p.place)}</b> <small>頭${count === 2 ? '二' : '三'}</small>`
+    : `頭三 <b>${wcChance(p.top3)}</b>`;
+  const why = count === 2 && p.place == null ? '頭二未有可靠校準。' : '';
+  const tip = `${why}按評分時全場 ${p.field_n} 匹馬估算。用截至 ${p.fit_until} 嘅 ${p.n_days} 個賽日、${p.n_races} 場賽果校準。未計今場賠率，唔會改排名。臨場退出要再核對派位數。`;
+  return `<span class="wc-model" title="${esc(tip)}"><small>模型</small> 獨贏 <b>${wcChance(p.win)}</b> <i></i> ${place}</span>`;
+}
+
+function wcActiveRunner(h) {
+  return !!h && !h.scratched && !h.withdrawn && !h.is_scratched;
+}
+
+function wcLeaderPair(race) {
+  const gap = race?.leader_gap;
+  const horses = race?.horses;
+  if (race?.abandoned || !gap || !Number.isFinite(gap.gap) || gap.gap < 0 ||
+      !Array.isArray(horses) || !horses.every(wcActiveRunner)) return null;
+  const one = (n,rank) => {
+    if (!/^[1-9]\d*$/.test(String(n))) return null;
+    const match = horses.filter(h => String(h.horse_number) === String(n) || String(h.rank) === String(rank));
+    const h = match[0];
+    return match.length === 1 && String(h.horse_number) === String(n) && String(h.rank) === String(rank)
+      && typeof h.horse_name === 'string' && h.horse_name.trim() ? h : null;
+  };
+  const first = one(gap.leader,1), second = one(gap.second,2);
+  return first && second && first !== second ? {first,second,gap} : null;
+}
+
+function renderRunnerChances(horses) {
+  const field = Array.isArray(horses) ? horses.filter(wcActiveRunner) : [];
+  if (!field.length || !field.some(h => renderModelProbChip(h))) return '';
+  const rows = field.slice().sort((a,b) => Number(a.rank) - Number(b.rank) ||
+    Number(a.horse_number) - Number(b.horse_number));
+  const places = new Set(rows.map(h => h.model_probability?.places_paid));
+  const count = places.size === 1 ? [...places][0] : null;
+  const legacy = places.size === 1 && count == null && rows.some(h => Number.isFinite(h.model_probability?.top3));
+  const label = legacy ? '頭三機率' : count === 2 ? '入前二' : count === 3 ? '入前三' : count === 0 ? '不設位置' : '入位';
+  const placeValue = p => legacy ? wcChance(p?.top3)
+    : !p || ![2,3].includes(count) || count !== p.places_paid ? '—' : wcChance(p.place);
+  const fallback = count !== 0 && rows.some(h => placeValue(h.model_probability) === '—');
+  return `<details class="wc-fold wc-probs"><summary>逐匹模型機率 <small>獨贏 · ${label}</small></summary>
+    <div class="wc-small">按綜合戰力排名列出，用過往賽果校準。未計今場賠率。${fallback ? '資料不足嘅位置留空。' : ''}</div>
+    <table aria-label="逐匹模型機率"><thead><tr><th scope="col">馬匹</th><th scope="col">獨贏</th><th scope="col">${label}</th></tr></thead><tbody>${rows.map(h =>
+      `<tr><th scope="row"><span>${esc(h.horse_number)}</span> ${esc(h.horse_name)}</th><td>${wcChance(h.model_probability?.win)}</td><td>${placeValue(h.model_probability)}</td></tr>`
+    ).join('')}</tbody></table></details>`;
+}
+
+function wcEvidence(horse, side) {
+  const summary = horse?.analysis_summary || {};
+  const choices = summary.tags?.[side] || summary[side === 'good' ? 'plus' : 'minus'] || [];
+  const ranked = (Array.isArray(choices) ? choices : []).filter(t => t && t.label && t.scored !== false)
+    .sort((a,b) => Math.abs(b.impact || 0) - Math.abs(a.impact || 0));
+  const clue = ranked.find(t => !/EXP-|forward|Lpos|shadow/i.test(t.label));
+  if (!clue) return '';
+  const sentence = String(clue.why || '').split(/[；。]/)[0];
+  const detail = sentence && sentence.length <= 72 && !/EXP-|forward|shadow/i.test(sentence) ? sentence : '';
+  const impact = Number.isFinite(clue.impact) ? ` ${clue.impact > 0 ? '+' : ''}${clue.impact.toFixed(1)} 分` : '';
+  return `<span title="${esc(detail)}">${esc(clue.label)}<small>${esc(impact)}</small></span>`;
+}
+
+function renderRaceTakeaways(analysis) {
+  if (!analysis || analysis.abandoned) return '';
+  if (!analysis.leader_gap && (!analysis.horses || (Array.isArray(analysis.horses) && analysis.horses.every(wcActiveRunner))))
+    return renderHkjcRaceSummary(analysis.race_summary);
+  const pair = wcLeaderPair(analysis);
+  if (!pair) return '<div class="wc-empty">頭兩名未能同最新出馬表核對，暫時收起全場重點。</div>';
+  const {first,second,gap} = pair;
+  const label = h => `<span class="wc-number">${esc(h.horse_number)}</span>${esc(h.horse_name)}`;
+  const plus = wcEvidence(first, 'good'), risk = wcEvidence(first, 'bad');
+  const secondClue = wcEvidence(second, 'good');
+  const facts = [
+    plus ? ['首選優勢', plus] : null,
+    risk ? ['要留意', risk] : null,
+    secondClue ? ['對手強項', secondClue] : null
+  ].filter(Boolean).map(([name, clue]) => `<div><dt>${name}</dt><dd>${clue}</dd></div>`).join('');
+  const heading = gap.gap === 0 ? '同分' : `領先 ${gap.gap.toFixed(1)} 分`;
+  const win = first.model_probability?.win;
+  const margin = Number.isFinite(win) && win > 0 && win <= 1 && Number.isFinite(1 / win) ? `<span class="wc-fair" title="模型勝率嘅倒數。未計扣除、臨場轉價同估算誤差。">獨贏打和價 <b>${(1 / win).toFixed(2)}</b></span>` : '';
+  const market = first.benter_win_preview || first.hkjc_benter_stage2 || first.benter_stage2;
+  const diff = (win - market?.market) * 100;
+  const compare = Number.isFinite(diff) && Number.isFinite(win) && Number.isFinite(market?.market)
+    ? `<div class="wc-small">市場估首選勝率 ${wcChance(market.market)}，模型${Math.abs(diff) < .05 ? '同市場相若' : `${diff > 0 ? '高' : '低'} ${Math.abs(diff).toFixed(1)} 個百分點`}。分歧只供覆核。</div>` : '';
+  return `<section class="wc-focus" aria-label="全場重點">
+    <div class="wc-head"><h3>全場重點</h3><span>${gap.category === 'clear' ? '分差較大' : '接近'} · ${heading}</span></div>
+    <div class="wc-duel"><div><small>首選</small><strong>${label(first)}</strong>${renderModelProbChip(first)}</div>
+    <div><small>主要對手</small><strong>${label(second)}</strong>${renderModelProbChip(second)}</div></div>
+    ${facts ? `<dl class="wc-facts">${facts}</dl>` : ''}
+    <div class="wc-readout">${margin}${compare}</div>
+  </section>`;
+}
+
+function wcNumbers(numbers, ordered) {
+  if (!Array.isArray(numbers) || !numbers.every(n => Number.isInteger(n) && n > 0)) return '—';
+  return numbers.map(n => `<span class="wc-number">${n}</span>`).join(ordered ? ' → ' : ' ＋ ');
+}
+
+// A detail view can remain open after a fixed-price receipt expires.
+// Clear just the time-sensitive text, preserving the user's open sections.
+let fixedReceiptTimer;
+function refreshFixedReceipts(root = document, now = Date.now()) {
+  clearTimeout(fixedReceiptTimer);
+  let delay = Infinity;
+  for (const node of root.querySelectorAll('[data-receipt-expires]')) {
+    const until = Number(node.dataset.receiptExpires);
+    if (!Number.isFinite(until) || !Number.isFinite(now) || now >= until) {
+      node.textContent = node.dataset.receiptFallback || '報價已過期';
+      node.removeAttribute('data-receipt-expires');
+    } else {
+      delay = Math.min(delay, until - now);
+    }
+  }
+  if (Number.isFinite(delay)) fixedReceiptTimer = setTimeout(() => refreshFixedReceipts(), Math.min(delay, 60001));
+}
+
+// Match the backend clock without rounding two different quotes into
+// the same millisecond. An equivalent UTC offset is still the same instant.
+function receiptMicros(value) {
+  if (typeof value !== 'string') return NaN;
+  const parsed = /^(\d{4}-\d\d-\d\d)[T ]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!parsed) return NaN;
+  const [,day,hh,mm,ss,fraction='',offset] = parsed;
+  const utcDay = Date.parse(day + 'T00:00:00Z');
+  if (!Number.isFinite(utcDay) || new Date(utcDay).toISOString().slice(0,10) !== day) return NaN;
+  const micros = Date.parse(day+'T'+hh+':'+mm+':'+ss+offset)*1000 + Number(fraction.padEnd(6,'0'));
+  return Number.isSafeInteger(micros) ? micros : NaN;
+}
+
+function renderTicketPreview(analysis, now = Date.now()) {
+  const ticket = analysis?.ticket_preview;
+  if (!ticket || analysis?.abandoned) return '';
+  if (Array.isArray(analysis.horses) && !analysis.horses.every(wcActiveRunner))
+    return '<div class="wc-empty">出馬名單有變，等重新核對後再列組合。</div>';
+  if (ticket.unavailable && ticket.notice === 'archived')
+    return '<div class="wc-empty">本場已開跑。未能重新核對模型機率，只保留賽前封存紀錄。</div>';
+  if (ticket.unavailable && ticket.notice === 'awaiting_fit')
+    return '<div class="wc-empty">今日嘅連贏、位置 Q 同三重彩仲未校準好，暫時唔列組合。</div>';
+  if (!ticket.pools || ticket.unavailable) return '<div class="wc-empty">組合所需嘅名單或機率未齊，暫時唔列組合。</div>';
+  const start = Math.floor(receiptMicros(ticket.start_at)/1000);
+  const unknownTime = !Number.isFinite(start) || !Number.isFinite(now);
+  const ended = unknownTime || now >= start;
+  const evidence = ticket.fixed ? ticket.fixed_q_evidence : null;
+  const quoteTime = value => Math.floor(receiptMicros(value)/1000);
+  const receiptAttr = text => `data-receipt-expires="${Math.min(start,quoteTime(evidence?.captured_at)+60001)}" data-receipt-fallback="${esc(text)}"`;
+  const beforeStart = value => {
+    const stamp = receiptMicros(value);
+    return !unknownTime && Number.isFinite(stamp) && stamp <= now*1000 && stamp < start*1000;
+  };
+  // A v2 receipt covers one unordered Q only, never another quote or market.
+  const matchesBook = (key,row) => {
+    if (key !== 'Q' || ended || evidence?.status !== 'verified' || evidence.diagnostic_only !== true ||
+        !beforeStart(evidence.captured_at) || receiptMicros(row.at) !== receiptMicros(evidence.captured_at) ||
+        !Number.isFinite(evidence.price) || evidence.price <= 1 || evidence.price !== row.price ||
+        now*1000 - receiptMicros(row.at) > 60000000) return false;
+    const ids = evidence.numbers;
+    return Array.isArray(ids) && ids.length === 2 && ids.every(n => Number.isInteger(n) && n > 0) &&
+      ids[0] !== ids[1] && Array.isArray(row.numbers) && row.numbers.length === 2 && ids.every(n => row.numbers.includes(n));
+  };
+  const labels = {Q: ['連贏 Q', '頭兩名，次序不限'], QP: [ticket.fixed ? '位置 Q · Duet' : '位置 Q', '兩匹同入頭三'], Trifecta: ['三重彩', '順序中頭三名']};
+  const section = (key, pool) => {
+    if (!labels[key] || !Array.isArray(pool?.rows) || !pool.rows.length) return '';
+    const ordered = key === 'Trifecta';
+    if (ordered && !ticket.fixed && pool.method !== 'swap_two' && (unknownTime || !ended)) return '';
+    if (ordered && !ticket.fixed && pool.method === 'swap_two') {
+      const unavailable = '<article><h4>三重彩</h4><p class="wc-small">名單或排列未核實，暫時唔列雙膽。</p></article>';
+      const validIds = (ids,n) => Array.isArray(ids) && ids.length === n &&
+        ids.every(id => Number.isSafeInteger(id) && id > 0);
+      if (!validIds(pool.bankers,2) || !validIds(pool.thirds,3) || pool.rows.length !== 6 ||
+          !Array.isArray(analysis.horses) || !Number.isFinite(pool.p_any) || pool.p_any <= 0 || pool.p_any > 1)
+        return unavailable;
+      const five = pool.bankers.concat(pool.thirds);
+      const horses = analysis.horses;
+      if (unknownTime || !Number.isFinite(analysis.start_time) || Math.floor(analysis.start_time*1000) !== start ||
+          !/^[1-9]\d*$/.test(ticket.hk_race) || String(analysis.race_number) !== ticket.hk_race ||
+          !Array.isArray(ticket.hk_field) || ticket.hk_field.length !== horses.length ||
+          new Set(five).size !== 5 || horses.length < 5 || horses.length > 32 ||
+          horses.some(h => {
+            const x = ticket.hk_field[Number(h.rank)-1];
+            return !Array.isArray(x) || x.length !== 2 || !Number.isSafeInteger(x[0]) ||
+              String(x[0]) !== String(h.horse_number) || x[1] !== h.horse_name;
+          }) ||
+          new Set(horses.map(h => String(h.horse_number))).size !== horses.length ||
+          new Set(horses.map(h => String(h.rank))).size !== horses.length ||
+          horses.some(h => !/^[1-9]\d*$/.test(String(h.rank)) || Number(h.rank) > horses.length ||
+            !/^[1-9]\d*$/.test(String(h.horse_number)) || typeof h.horse_name !== 'string' || !h.horse_name.trim()) ||
+          five.some((id,i) => !horses.some(h => String(h.horse_number) === String(id) && String(h.rank) === String(i+1))))
+        return unavailable;
+      const [a,b] = pool.bankers;
+      const expected = new Set(pool.thirds.flatMap(c => [[a,b,c].join(),[b,a,c].join()]));
+      let total = 0;
+      for (const row of pool.rows) {
+        if (!validIds(row?.numbers,3) || !expected.delete(row.numbers.join()) ||
+            !Number.isFinite(row.p) || row.p <= 0 || row.p > 1) return unavailable;
+        total += row.p;
+      }
+      if (expected.size || Math.abs(pool.p_any - total) > 1e-8) return unavailable;
+      const legs = pool.thirds.map(c => {
+        const paths = pool.rows.filter(r => r.numbers[2] === c);
+        return `<li><div class="wc-pair"><b>第三名 ${wcNumbers([c],true)}</b><span>兩注合計 ${wcChance(paths[0].p+paths[1].p)}</span></div>
+          <div class="wc-small">${paths.map(r => r.numbers.slice(0,2).join(' → ') + '　' + wcChance(r.p)).join('　／　')}</div></li>`;
+      }).join('');
+      return `<article><h4>三重彩</h4><small>雙膽互換 · 每個第三名各兩注</small>
+        <div class="wc-method">頭兩名 ${wcNumbers([a],true)} ⇄ ${wcNumbers([b],true)} · 共 6 注</div>
+        <div class="wc-pair"><span>至少中一注</span><b>${wcChance(pool.p_any)}</b></div>
+        <ol>${legs}</ol><div class="wc-small">未計派彩同成本，命中唔代表有盈利。</div></article>`;
+    }
+    const [title, subtitle] = labels[key];
+    const method = pool.banker ? (ordered ? `${esc(pool.banker)} 號做頭膽` : `${esc(pool.banker)} 號做膽`) : '逐組列出';
+    const rows = pool.rows.map(row => {
+      const invalidQ = key === 'Q' && evidence?.status === 'invalid';
+      const available = !invalidQ && Number.isFinite(row.price) && row.price > 1 && Number.isFinite(row.ev) && beforeStart(row.at);
+      const at = available ? new Date(quoteTime(row.at)).toLocaleTimeString('zh-HK', {timeZone: ticket.fixed ? 'Australia/Sydney' : 'Asia/Hong_Kong',hour12:false,hour:'2-digit',minute:'2-digit'}) : '';
+      const note = ticket.fixed && key === 'Q' && available
+        ? (matchesBook(key,row) ? `<span ${receiptAttr(' · 只供回看')}> · 已對照當時獨贏盤</span>` : ' · 只供回看') : '';
+      const line = available ? `${ticket.fixed ? '當時固定價' : '參考價'} ${row.price.toFixed(2)} · ${esc(at)}${ticket.fixed ? ' 悉尼' : ' 香港'} · ${row.ev >= 0 ? '+' : ''}${(100 * row.ev).toFixed(1)}%${note}`
+        : invalidQ ? '報價同記錄唔吻合，已收起' : '未有可核對報價';
+      return `<li><div class="wc-pair"><b>${wcNumbers(row.numbers,ordered)}</b><span>${wcChance(row.p)}</span></div>
+        <div class="wc-small">打和價 ${Number.isFinite(row.fair) ? row.fair.toFixed(2) : '—'} · ${line}</div></li>`;
+    }).join('');
+    const p = pool.p_any;
+    const sums = pool.rows.reduce((a,r) => a + r.p,0);
+    const verified = pool.rows.length > 1 && Number.isFinite(p) && p > 0 && p <= 1 &&
+      pool.rows.every(r => Number.isFinite(r.p) && r.p > 0 && r.p <= p + 1e-8) &&
+      p <= sums + 1e-8 && (key === 'QP' || Math.abs(p - sums) <= 1e-8);
+    const anyHit = verified ? `<div class="wc-pair"><span>至少中一注</span><b>${wcChance(p)}</b></div>` : '';
+    return `<article><h4>${title}</h4><small>${subtitle}</small><div class="wc-method">${method} · ${pool.rows.length} 注</div>${anyHit}<ol>${rows}</ol></article>`;
+  };
+  const notice = ticket.notice === 'changed' ? '名單或開跑資料有變，已移除舊報價。'
+    : ticket.notice === 'updated' ? '已用最新賽前評分重算組合。' : '';
+  const b = ticket.bonus;
+  const market = b?.market;
+  const eq = (value, expectation) => Number.isFinite(value) && Math.abs(value - expectation) < 1e-7;
+  const q = market?.harville;
+  const comparedRows = Array.isArray(ticket.pools.Q?.rows) ? ticket.pools.Q.rows.filter(row =>
+    Array.isArray(row?.numbers) && row.numbers.length === 2 && Array.isArray(evidence?.numbers) &&
+    evidence.numbers.every(n => row.numbers.includes(n))) : [];
+  const bonusOk = b && b.pool === 'Q' && b.compared === 1 && matchesBook('Q', b) &&
+    comparedRows.length === 1 && matchesBook('Q', comparedRows[0]) && comparedRows[0].p === b.p &&
+    Number.isFinite(b.p) && b.p > 0 && b.p <= 1 && eq(b.conversion, b.p * (b.price - 1)) &&
+    Number.isFinite(q) && q > 0 && q <= 1 && eq(market.snr, q * (b.price - 1)) &&
+    eq(market.fair, 1/q) && eq(market.relative_gap, 1-q*b.price) && eq(market.cash, q*b.price-1) &&
+    eq(market.stress5, 0.95*q*b.price-1) && eq(market.stress8, 0.92*q*b.price-1);
+  const bonusStamp = bonusOk ? new Date(quoteTime(b.at)).toLocaleString('zh-HK', {timeZone:'Australia/Sydney',month:'numeric',day:'numeric',hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'}) : '';
+  const signed = value => (value > 0 ? '+' : '') + (100 * value).toFixed(1) + '%';
+  const bonus = ticket.fixed ? `<details class="wc-bonus"><summary>Bonus Bet 試算 <small>${unknownTime ? '開跑時間未核實' : ended ? '已開跑' : '單式連贏 · 不退本金'}</small></summary>
+    ${bonusOk && bonusStamp
+      ? `<div ${receiptAttr('報價已過期，等候新嘅固定價。')}>
+        <p>只核對咗一組連贏 ${wcNumbers(b.numbers,false)}，${esc(bonusStamp)} 悉尼固定價 ${b.price.toFixed(2)}。</p>
+        <p>每 $10 獎金，按獨贏盤推算平均轉現 <b>$${(10*market.snr).toFixed(2)}</b>，按模型估計就係 $${(10*b.conversion).toFixed(2)}。單次有機會一毫都冇。</p>
+        <p>模型估中 ${wcChance(b.p)}，獨贏盤推算 ${wcChance(q)}，後者相當於連贏價 ${market.fair.toFixed(2)}。報價同推算價嘅折讓 ${signed(market.relative_gap)}。</p>
+        <p>現金回報試算 ${signed(market.cash)}。將市場推算機率打九五折得 ${signed(market.stress5)}，打九二折得 ${signed(market.stress8)}。</p>
+        </div>`
+      : `<p>${unknownTime ? '暫時唔列獎金試算。' : ended ? '已過開跑時間，唔再列獎金試算。' : evidence?.status === 'stale' ? '報價已過期，等候新嘅固定價。' : '未有同全場獨贏盤核對到嘅有效連贏價，暫時唔列試算。'}</p>`}
+    <p>獨贏盤先扣除估算水位，再按相對勝算推算前兩名。獎金試算按估中機率乘淨派彩計，唔計入現金回報。分飛可以令中獎金額接近，唔保證平均收多啲。先核對合資格市場、最新價、限期、可否分拆同每張券嘅扣款方式。</p>
+    <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/115004800447-Bonus-Bet-Offer-Terms-Conditions" target="_blank" rel="noopener noreferrer">Sportsbet 條款</a> · <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/18424941397389-What-Markets-Can-I-Use-My-Bonus-Bets-On" target="_blank" rel="noopener noreferrer">合資格市場</a></details>` : '';
+  return `<section class="wc-tickets" aria-label="模型組合">
+    <div class="wc-head"><h3>模型組合</h3><span>${unknownTime ? '開跑時間未核實' : ended ? '已開跑 · 回看' : '紙上比較 · 未入分'}</span></div>
+    <p class="wc-small">${notice}${ticket.pools.Trifecta?.method === 'swap_two' && !ticket.fixed ? '連贏同位置 Q 按模型命中率排。三重彩由首兩匹互換頭二，第三名用排名第三至第五。' : '各玩法按模型命中率排，有共同馬匹先列膽。'}唔用賠率揀馬。</p>
+    <div class="wc-pools">${Object.keys(labels).map(k => section(k,ticket.pools[k])).join('')}</div>
+    <div class="wc-small">百分比係模型估計。「至少中一注」只計上面列出嘅組合，中咗都可能未回本。報價旁正負數係按當時價格估算嘅現金回報率，唔代表實收。位置 Q 可以同時中幾注，命中率唔可以直接相加。${ticket.fixed ? '' : '馬會派彩以最終結果為準。'}</div>
+    ${bonus}</section>`;
+}
+
 
 function calibSvg(buckets) {
   const W = 240, H = 150, P = 32;
@@ -4523,7 +4922,7 @@ function renderCalibrationBoard() {
   }).join('');
   const stale = board.status === 'stale' ? ' · ⚠️ 讀取失敗，顯示上次數字' : '';
   return `<section class="pf-panel">
-      <h2 class="pf-h2">🎯 校準板 <small>我哋講「X% 機會」，實際係咪 X%？（shadow · 未入分）${stale}</small></h2>
+      <h2 class="pf-h2">機率準確度 <small>估計命中率同實際結果${stale}</small></h2>
       <div class="calib-grid">${cards}</div>
       <p class="calib-card__meta" style="margin-top:8px">點喺虛線上 = 準；高過虛線 = 低估，低過 = 高估。直線 = 95% 區間；淡色 = 樣本 &lt; ${esc(String(board.low_n || 50))}。
       AU／HKJC 係 walk-forward（每日只用之前賽日 fit），跨咗模型版本；NBA 同一場嘅腿互相相關。網球精選係「揀咗模型最高估嗰批」，所以偏差特別大。</p>
@@ -4630,7 +5029,7 @@ function lbDayHtml(key, d, open) {
     + ((iv.cases || []).length ?
       `<ul class="lb-cohs">${iv.cases.map(c => `<li class="lb-coh"><div class="lb-coh__top"><b class="lb-coh__name">${ivRef(c.ref || {})}</b></div>`
         + (c.findings || []).map(f => `<div class="lb-coh__read"><span class="lb-tag lb-tag--wide ${f.type === '抽取錯誤' || f.type === '數據缺口' ? 'lb-tag--warn' : ''}">${esc(f.type)}</span> ${esc(f.claim)} <small>${esc((f.evidence || []).join('、'))}</small></div>`).join('') + `</li>`).join('')}</ul>`
-    : ivStatus.complete ? '<p class="calib-card__meta">AI 調查員今日冇搵到有出處嘅線索</p>' : '') : '';
+    : ivStatus.complete ? '<p class="calib-card__meta">今日冇搵到有出處嘅線索</p>' : '') : '';
   // NBA SGM 組合覆盤（2026-11-27，Kelvin「same level of details and harshness」）：正式停損中＝紙上。只係描述，唔改模型、唔郁停損。
   const sg = d.sgm;
   const sgPct = v => v == null ? '—' : `${(100 * Number(v)).toFixed(1)}%`;
@@ -4653,10 +5052,10 @@ function lbDayHtml(key, d, open) {
     <div class="lb-kpis">${kpis}</div>${ai}
     ${misses ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">失手場（每場一匹高估／低估）</h4><ul class="lb-list">${misses}</ul>` : ''}
     ${favSecond ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🔬 大熱贏、我哋排第二：點解冇揀佢（逐項拆分差；只係解釋，唔改模型）</h4>${favSecond}` : ''}
-    ${ivHtml ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🔎 AI 調查員（Hydrogen 讀賽前原文、Python 核引文；只係線索）</h4>${ivHtml}` : ''}
+    ${ivHtml ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">賽前有咩線索</h4>${ivHtml}` : ''}
     ${dbB ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🥉 ≥9 匹頭兩揀上名：第三匹上名馬點解唔喺我哋頭四</h4>${dbB}` : ''}
     ${dbC ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🎯 冷門上名（SP ≥10）：有冇線索</h4>${dbC}` : ''}
-    ${dbL ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">⚖️ 部件排啱／排錯（分母）</h4>${dbL}` : ''}
+    ${dbL ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">各項因素排啱幾多次</h4>${dbL}` : ''}
     ${sgmHtml ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">🎰 SGM 組合覆盤（正式停損中＝紙上；只係描述，唔改模型）</h4>${sgmHtml}` : ''}
     ${cohorts ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">今日組別 vs 之前 live 日（描述，唔係判決）</h4><p class="calib-card__meta lb-coh-help">「今日」= 入前三數同模型預期嘅差（+ 即模型低估）；「之前 live 日」= 同一組別跨日偏差同 95% 區間。</p>${cohorts}` : ''}
     ${hyps ? `<h4 class="pf-h2" style="font-size:.8rem;margin:10px 0 2px">AI 提出嘅假設（${esc(d.ai.reviewer ? (d.ai.reviewer === 'sol' ? 'Sol 審' : d.ai.reviewer === 'sonnet' ? 'Sonnet 審' : d.ai.reviewer) : '未審')}）</h4>${hyps}` : ''}
@@ -4685,13 +5084,14 @@ function renderDailyProblemBoard() {
   const lb = DASHBOARD_DATA.learning_board || {};
   const generated = Date.parse(lb.generated_at || "");
   const stale = lb.status === "stale" || !Number.isFinite(generated) || Date.now() - generated > 36 * 60 * 60 * 1000;
-  return `<section class="pf-panel">${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}<h2 class="pf-h2">🧭 每日問題板 <small>最近 7 日・只診斷，唔入分；每類最多顯示 5 項</small></h2><div class="calib-grid">${cards}</div></section>`;
+  return `<section class="pf-panel">${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}<h2 class="pf-h2">每日問題板 <small>最近 7 日 · 每類最多顯示 5 項</small></h2><div class="calib-grid">${cards}</div></section>`;
 }
 
-function renderLearningBoard() {
+function renderLearningBoard(section = null) {
   const lb = DASHBOARD_DATA.learning_board;
   if (!lb || !lb.domains) return '';
-  const keys = Object.keys(lb.domains);
+  const keys = Object.keys(lb.domains).filter(k=>['au','hkjc','nba','tennis'].includes(k));
+  if (!keys.length) return '';
   if (!lbDomain || !lb.domains[lbDomain]) lbDomain = keys.find(k => (lb.domains[k].days || []).length) || keys[0];
   const tabs = keys.map(k => `<button type="button" class="pf-seg${k === lbDomain ? ' is-active' : ''}" aria-pressed="${k === lbDomain}" onclick="lbSetDomain('${k}')">${esc(lb.domains[k].label)} <small>${Number((lb.domains[k].days || []).length)}</small></button>`).join('');
   const days = lb.domains[lbDomain].days || [];
@@ -4718,22 +5118,25 @@ function renderLearningBoard() {
   }).join('') : '';
   const repair = gr?.self_repair_weekly;
   const repairHtml = `<article class="calib-card"><h3 title="悉尼時間星期一至日；成功率＝已驗證修復除以嘗試維修。現有紀錄未能連接動作同驗證，故不計成功率。">每週自動維修成功率 ⓘ</h3><p class="calib-card__meta">未有數據${repair?.week_start ? `（${esc(repair.week_start)} 至 ${esc(repair.week_end)}）` : ''}</p>${repair?.recorded_actions != null ? `<p class="calib-card__meta">記錄動作 ${lbN(repair.recorded_actions)} 次・驗證標籤 ${lbN(repair.recorded_verified)} 個・升級標籤 ${lbN(repair.recorded_escalated_labels)} 個；未能對應個別事故。</p>` : ''}</article>`;
-  const gapPanel = gapHtml ? `<section class="pf-panel"><h2 class="pf-h2">🔍 改善空間 <small>${esc(gr.date || '')}・填唔滿嘅輸入欄＋可以重評嘅舊 REJECT；唔准假設已經做晒</small></h2><div class="calib-grid">${repairHtml}${gapHtml}</div></section>` : '';
+  const gapPanel = gapHtml ? `<section class="pf-panel"><h2 class="pf-h2">改善空間 <small>${esc(gr.date || '')} · 缺資料嘅欄位同值得重測嘅方法</small></h2><div class="calib-grid">${repairHtml}${gapHtml}</div></section>` : '';
   const generated = Date.parse(lb.generated_at || "");
   const stale = lb.status === "stale" || !Number.isFinite(generated) || Date.now() - generated > 36 * 60 * 60 * 1000;
-  return `<section class="pf-panel">
+  const review = `<section class="pf-panel">
       ${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}
-      <h2 class="pf-h2">🧠 自學：每日覆盤 <small>Python 出數、Gemini 解讀、Python 核數字、AI 審假設（Sol／Sonnet）；只描述，唔改模型</small></h2>
+      <h2 class="pf-h2">每日覆盤 <small>賽果、預測偏差同已核實嘅賽前線索</small></h2>
       ${weekly}
       <div class="lb-tabs" role="group" aria-label="範疇">${tabs}</div>
       ${dayHtml}
-    </section>
-    <section class="pf-panel">
-      <h2 class="pf-h2">📒 假設帳 <small>只用出世之後嘅新數據驗證；上唔上線係 Kelvin 決定</small></h2>
+    </section>`;
+  const history = `<section class="pf-panel">
+      <h2 class="pf-h2">研究紀錄 <small>新賽事會自動累積，樣本足夠先判斷</small></h2>
       ${hypTable}
       ${sweep}
-    </section>
-    ${gapPanel}`;
+    </section>`;
+  if (section === 'review') return review;
+  if (section === 'history') return history;
+  if (section === 'gaps') return gapPanel;
+  return review + history + gapPanel;
 }
 
 // ── 🧪 Forward 測試總板（AU / HKJC / NBA / 網球）：只顯示，唔改判決或推送 ──
@@ -4756,7 +5159,9 @@ function fbFmtPct(v) {
 }
 
 function fbCardHtml(t) {
-  const st = FB_STATUS_META[t.status] || { icon: '', label: t.status || '—', cls: '' };
+  const stage = t.status === 'ready' && typeof t.review_stage === 'string' ? t.review_stage : '';
+  const stageLabel = new Map([['awaiting_choice','等你決定'],['verification','等核實數據'],['monitoring','持續監察'],['retry','等系統重試']]).get(stage);
+  const st = stageLabel ? { ...FB_STATUS_META.ready, label:stageLabel } : FB_STATUS_META[t.status] || { icon: '', label: t.status || '—', cls: '' };
   const hasCount = t.count != null;
   const hasMin = t.minimum != null && Number(t.minimum) > 0;
   const countTxt = hasCount ? String(t.count) : '—';
@@ -4771,7 +5176,7 @@ function fbCardHtml(t) {
     const warnTxt = t.status === 'collecting' ? '（未到判決點，唔准提早停）' : '';
     roiHtml = `<div class="fb-card__roi">ROI <b class="${roiTone}">${esc(fbFmtPct(t.roi))}</b>${ciTxt ? `<span class="fb-card__ci">${esc(ciTxt)}</span>` : ''}${warnTxt ? `<span class="fb-card__warn">${esc(warnTxt)}</span>` : ''}</div>`;
   }
-  const verdictHtml = t.verdict ? `<div class="fb-card__verdict">判決：<b>${esc(t.verdict)}</b></div>` : '';
+  const verdictHtml = t.verdict ? `<div class="fb-card__verdict">判決：<b>${esc(t.verdict === 'tie' ? '打和，維持現狀' : t.verdict)}</b></div>` : '';
   const noteStr = t.note != null ? String(t.note).trim() : '';
   const noteHtml = noteStr ? `<p class="fb-card__note">${esc(noteStr)}</p>` : '';
   return `<article class="fb-card">
@@ -4826,13 +5231,315 @@ function renderForwardBoard() {
   }
   const staleNote = fb.status === 'stale' ? ' · ⚠️ 讀取失敗，顯示上次數字' : '';
   return `<section class="pf-panel">
-      <h2 class="pf-h2">🧪 Forward 測試 <small>夠數會 Telegram；判決預先登記，唔准提早停；上唔上線係 Kelvin 決定${staleNote}</small></h2>
+      <h2 class="pf-h2">前向測試 <small>按預定樣本量收集新賽事，夠數會經 Telegram 通知${staleNote}</small></h2>
       <div class="fb-summary">${sumHtml}</div>
       <div class="lb-tabs" role="group" aria-label="Forward 範疇">${tabs}</div>
       ${domHead}
       ${bodyHtml}
     </section>`;
 }
+
+const wcOpenReports = Object.create(null);
+const wcDomainLabels = {au:'澳洲賽馬',hkjc:'香港賽馬',nba:'NBA',tennis:'網球'};
+
+// Dated summaries including EXP-20261220-04/45/71/78/89/96/100 and EXP-20261219-04/11/13.
+// Keep these retrospective figures out of the live ROI ledger and action queue.
+function wcDevelopmentResults() {
+  return `<section class="wc-findings" aria-label="歷史試算">
+    <div class="wc-head"><h3>歷史試算</h3><small>2026 年 12 月 20 日整理 · 未入分，唔計入實際回報</small></div>
+    <details class="wc-research-topic" open><summary>勝率同入位率<span>2 項</span></summary><dl>
+      <div><dt>首選勝率準唔準？</dt><dd>按賽日逐次用之前嘅資料預測。澳馬 3,425 場估 28.00%，實際 26.83%。港馬 2,980 場估 27.15%，實際 26.31%。兩地首選都略為高估，暫時分唔出係偏差定波動。</dd></div>
+      <div><dt>首選入位率準唔準？</dt><dd>派三位嘅賽事，澳馬估 57.15%，實際 57.09%。港馬估 56.42%，實際 56.73%。派兩位另計，港馬只得 31 場，未夠作準。</dd></div>
+    </dl></details>
+    <details class="wc-research-topic"><summary>澳馬分差同市場賠率<span>5 項</span></summary><dl>
+      <div><dt>澳馬 · 首選領先 10 分值得追？</dt><dd>347 場贏咗 142 場。比較市場熱度相近、出馬數相若嘅賽事後，勝率係 40.4% 對 37.2%。差距仍有機會係波動，4 分同 15 分亦未見穩定優勢，未能證明有盈利。</dd></div>
+      <div><dt>澳馬 · 模型同市場揀同一匹會穩啲？</dt><dd>首選入前二原本係 60.1% 對 32.1%。按兩邊勝率同出馬數配對後，1,379 場重算係 45.4% 對 47.3%。好多組樣本少，未證明揀同一匹有額外優勢。</dd></div>
+      <div><dt>澳馬 · 用賠率會換咗幾多匹首選？</dt><dd>2,422 場用模型六成、市場四成，直接混合會有 621 場換首選。只保住模型第一名，呢 621 場會變成並列第一。估頭馬同連贏比固定全排序準，仍然落後純市場。戰力排名維持原樣。</dd></div>
+      <div><dt>澳馬 · 每日跟賽果修正勝率有冇用？</dt><dd>保留模型首選，用較早賽果逐日校準。1,613 場試算，頭馬預測誤差由 1.830 降到 1.816，仍高過市場嘅 1.759。連贏未見改善，暫時唔會共用呢套修正。</dd></div>
+      <div><dt>澳馬 · 連贏點揀腳？</dt><dd>2,422 場固定用模型首選做膽，每場只配一腳。模型揀腳中 13.29%，加入四成市場資料後中 15.61%，單用市場揀腳中 16.43%。分前、中、後三段，混合揀腳比純模型多中 2.97、1.99、1.98 個百分點，三段都未追過市場揀腳。欠同期連贏價，未能計盈利。</dd></div>
+    </dl></details>
+    <details class="wc-research-topic"><summary>澳馬往績同分段速度<span>5 項</span></summary><dl>
+      <div><dt>澳馬 · 知道邊匹早段搶到位會唔會更準？</dt><dd>昆士蘭 14 日共 548 個馬次，試過將上仗餘 800 米、400 米嘅位置同分段速度一齊用。16 種試法有 7 種排位較好，但估計機率嘅平均誤差全部升咗，暫時唔加分。</dd></div>
+      <div><dt>澳馬 · 加入往績時間有冇幫助？</dt><dd>3,690 場試算，當中 1,648 場有足夠往績作比較。加入全程時間未見預測更準。逐段速度另計，現有分段資料只覆蓋呢批樣本其中 7 日。</dd></div>
+      <div><dt>澳馬 · 頭段同中段有幾多資料？</dt><dd>昆士蘭官方分段有 8,172 個馬次通過初步檢查。另一批 40,409 個預測馬次之中，僅 1,199 個搵到同名舊紀錄，仲要用馬匹編號核對，暫時唔加分。</dd></div>
+      <div><dt>澳馬 · 上仗段速幫唔幫到下一仗？</dt><dd>昆士蘭同場同程 82 對往績，用上仗頭段預測下仗頭段，相對速度嘅平均絕對誤差由 1.69 降至 1.46 個百分點。中、末段未見同樣改善。未驗證能否提高命中率。</dd></div>
+      <div><dt>澳馬 · 加三段速度，估入前二、前三準唔準？</dt><dd>昆士蘭 14 日、152 場、614 個馬次，用前仗名次同完成時間做基準。加齊頭、中、末段，兩項預測都只得 2 日較準，整體誤差增加。逐段加入、合併頭段同中段一齊睇，暫時都未見穩定改善。仍要同現役模型比較。</dd></div>
+    </dl></details>
+    <details class="wc-research-topic"><summary>港馬首選同組合成本<span>5 項</span></summary><dl>
+      <div><dt>港馬 · 領先幾多先值得留意？</dt><dd>2,633 場有齊獨贏派彩，當中 1,959 場首選領先至少 3 分。每場等額試算，呢組獨贏回報率係 −15.31%。單靠分差揀精選未有根據。</dd></div>
+      <div><dt>港馬 · 每日只揀分差最大嗰場？</dt><dd>352 個賽日中，36 日可以同全日逐場比較。分差最大嗰場首選贏咗 15 次，獨贏回報率 −11.53%，平均分配全日就係 −17.19%。擴闊到 187 日只睇最大分差嗰場，回報仍然係 −6.93%。</dd></div>
+      <div><dt>港馬 · 點解位置 Q 唔可以直接加？</dt><dd>2021 至 2024 年試算 2,358 場，每場列三注。1,048 場中至少一注，當中 201 場同時中多注。合併機會只計每場一次，模型平均估 44.47%，實際 44.44%。有齊名次就計命中，計回報仲要有派彩。呢批係歷史測試。</dd></div>
+      <div><dt>港馬 · 按命中率買頭三組，過去有冇賺？</dt><dd>2021 至 2024 年三個馬季，每場本金平分三注。連贏同三重彩各核實 1,939 場，回報率分別係 −18.43% 同 −32.17%。位置 Q 核實 1,918 場，回報率 −17.41%。三季都蝕，同一膽四腳、首五全包嘅差距亦未夠穩定。每月只用之前嘅賽果校準，欠派彩嘅場次唔計。</dd></div>
+      <div><dt>港馬 · 一膽四腳定首五全包？</dt><dd>兩邊每場用相同本金。連贏同位置 Q 用膽分別少蝕 0.80 同 2.50 個百分點。三重彩固定首選第一就少蝕 8.05 個百分點。三種玩法兩邊都蝕，差距亦可能只係賽日波動。</dd></div>
+    </dl></details>
+    <details class="wc-research-topic"><summary>港馬雙膽、過關同直路賽<span>5 項</span></summary><dl>
+      <div><dt>雙膽互換有冇著數？</dt><dd>首兩匹互換頭二，第三名拖三匹，共六注。2,358 場中咗 119 場，每場等額回報 −26.70%。暫時只供睇排列同機會。</dd></div>
+      <div><dt>每日三匹，分開買定過三關？</dt><dd>286 個賽日，揀分差最大三場嘅首選。同樣本金，獨贏分開 −12.1%，三關 −38.6%。位置分開 −10.6%，三關 −29.9%。四款混合過關亦蝕，暫時唔每日湊三關。</dd></div>
+      <div><dt>避開大熱門會唔會好啲？</dt><dd>未有齊三場同一時間嘅賽前價，暫時唔設最低賠率。另用模型信心試算，209 日中有 56 日三匹估計入位率都唔超過三分之二。呢 56 日位置分注蝕 10.0%，全失 1 日。三關蝕 30.2%，全失 44 日。</dd></div>
+      <div><dt>連續減分再落班，值得追？</dt><dd>1,154 匹中 83 匹勝出。獨贏等額回報 +21.6%，剔走兩次最大派彩就變 −2.2%，位置 −15.5%。只反映往績，唔代表馬房意圖。</dd></div>
+      <div><dt>沙田直路首選係咪太樂觀？</dt><dd>草地 1000 米預計勝率 29.3%，實際 25／111 場勝出（22.5%）。按過去賽日另計信心，首選預測接近咗，但全場準確度未有一致改善。以上係 2021 至 2024 年歷史重建，唔係即場紀錄。</dd></div>
+    </dl></details>
+    <details class="wc-research-topic"><summary>多寶彩池同獎金用法<span>4 項</span></summary><dl>
+      <div><dt>港馬 · 三T 用膽定複式？</dt><dd>175 組三T，每組同樣 1,000 個組合。每關五匹複式全中 2 次，一膽五腳全中 0 次。每條 HK$2 已要 HK$2,000。只有兩日分出高低，歷史賽前多寶額未齊，唔用嚟估回報。</dd></div>
+      <div><dt>港馬 · 孖T 用膽有優勢？</dt><dd>782 組孖T，五匹複式中 44 組，一膽五腳中 51 組。逐個賽日比較，差距仍可能係波動，未能判斷邊種回報好。</dd></div>
+      <div><dt>港馬 · 六環彩一張有幾多條？</dt><dd>每關三匹共有 729 條，按每條 HK$2 計，成本 HK$1,458。85 組有 18 組過齊六關，合共 105 條每關都入頭二，當中 2 條六關全勝。未計派彩。</dd></div>
+      <div><dt>Bonus 分飛有咩分別？</dt><dd>同場分幾張買，可以令中唔同組合嘅回款接近，唔保證賺多咗。先核對莊家係逐注定整張扣本金，同埋獎金可唔可以拆開用。</dd></div>
+    </dl></details>
+  </section>`;
+}
+
+function wcFoldContent(name) {
+  if (name==='problems') return renderDailyProblemBoard();
+  if (name==='history') return wcDevelopmentResults() + renderLearningBoard(name);
+  if (name==='review' || name==='gaps') return renderLearningBoard(name);
+  if (name==='forward') return renderForwardBoard();
+  if (name==='calibration') return renderCalibrationBoard();
+  return '';
+}
+function wcToggleReport(el) {
+  if (!el.isConnected) return;
+  const key = el.dataset.report;
+  const body = el.querySelector('.wc-report-body');
+  if (!body) return;
+  wcOpenReports[key] = el.open;
+  if (!el.open) body.replaceChildren();
+  else if (!body.childElementCount) body.innerHTML = wcFoldContent(key) || '<p class="wc-small">未有可核對紀錄。</p>';
+}
+function wcReports() {
+  const fb = DASHBOARD_DATA.forward_board?.summary;
+  const live = fb && Number.isInteger(fb.collecting) ? `${fb.collecting} 項收集數據中` : '新賽事驗證進度';
+  const reports = [
+    ['review','每日覆盤','模型估錯咩，有咩賽前線索'],
+    ['problems','每日問題板','最近七日嘅錯漏同來源'],
+    ['history','研究紀錄','歷史試算、假設同判決'],
+    ['gaps','改善空間','缺失欄位、舊測試同維修紀錄'],
+    ['forward','前向測試',live],
+    ['calibration','機率準確度','預計命中率同實際結果']
+  ];
+  return `<section class="wc-reports" aria-label="覆盤及研究詳情"><div class="wc-head"><h2 class="pf-h2">覆盤及研究詳情</h2><small>展開查看</small></div>
+    ${reports.map(([id,title,note])=>`<details class="wc-report" data-report="${id}" ontoggle="wcToggleReport(this)"${wcOpenReports[id]?' open':''}><summary>${title}<small>${esc(note)}</small></summary><div class="wc-report-body">${wcOpenReports[id]?wcFoldContent(id):''}</div></details>`).join('')}</section>`;
+}
+
+async function wcCopyStudy(button) {
+  const command = button.dataset.command || '';
+  const parent = button.closest('.wc-decision');
+  if (!parent || !/^\/study (yes|no) [A-Za-z0-9_-]{1,100}-[a-f0-9]{16}$/.test(command)) return;
+  const result = parent.querySelector('[role=status]');
+  try {
+    await navigator.clipboard.writeText(command);
+    result.textContent = '已複製。到旺財 Telegram 私訊貼上並發送先會生效。';
+  } catch {
+    result.textContent = '請複製到旺財 Telegram 私訊送出　' + command;
+  }
+}
+
+function wcStudyRows(decisions, stale) {
+  if (!decisions || decisions.status !== 'ok' || !Array.isArray(decisions.pending)) {
+    return '<div class="wc-caution">暫時讀唔到研究建議，未能確定有冇項目待決定。</div>';
+  }
+  const pending = decisions.pending;
+  const history = (decisions.resolved || []).map(x=>`<li><span>${esc(x.decided_at)} · ${esc(wcDomainLabels[x.domain]||'')} · ${x.action==='yes'?'已接受研究':'已拒絕'}</span>　${esc(x.title)}</li>`).join('');
+  const content = pending.length ? pending.map(item=>{
+    const selector = String(item?.selector || '');
+    if (!/^[A-Za-z0-9_-]{1,100}-[a-f0-9]{16}$/.test(selector) || !Array.isArray(item.ci_pp) || item.ci_pp.length !== 2 || !item.ci_pp.every(Number.isFinite)) return '<p class="wc-caution">建議資料不完整，暫停處理。</p>';
+    return `<article class="wc-decision"><div class="wc-head"><h3>${esc(wcDomainLabels[item.domain]||'')} · ${esc(item.title)}</h3><small>${esc(item.judged_at)}</small></div>
+        <p>${esc(item.days)} 日共 ${esc(item.n)} 個觀察，估計差距區間為 ${item.ci_pp.map(x=>x.toFixed(1)).join(' 至 ')} 個百分點。呢個數字唔係回報率。</p>
+        ${stale ? '' : `<div class="wc-decision-actions"><button type="button" class="pf-seg" data-command="/study yes ${selector}" onclick="wcCopyStudy(this)">複製接受指令</button><button type="button" class="pf-seg" data-command="/study no ${selector}" onclick="wcCopyStudy(this)">複製拒絕指令</button></div>
+        <div role="status" aria-live="polite" class="wc-small">可直接撳 Telegram 通知入面嘅按鈕。接受只會安排驗證，唔會改正式模型。</div>`}</article>`;
+  }).join('') : `<p class="wc-no-action">${stale?'資料未刷新，暫時唔提供操作。':'暫時冇建議要你決定。每次覆盤會自動核數，有合資格建議會經 Telegram 通知。'}</p>`;
+  return content + (history ? `<details class="wc-past-decisions"><summary>近期決定 · ${decisions.resolved.length}</summary><ul>${history}</ul></details>` : '');
+}
+
+function wcRunStatus(x) {
+  const count = Number.isInteger(x.count) ? x.count : null;
+  const minutes = n => Number.isInteger(n) ? Math.round(n/60) : null;
+  const from = minutes(x.baseline_seconds), to = minutes(x.recent_seconds);
+  const time = /^([01]\d|2[0-3]):[0-5]\d$/.test(x.slot || '') ? x.slot + ' ' : '';
+  const why = {
+    locked: Number.isInteger(x.locked) && x.count ? '撞鎖跳過，近 ' + x.count + ' 次有 ' + x.locked + ' 次' : '撞鎖跳過',
+    hk_field: Array.isArray(x.races) && x.races.length ? '第 ' + x.races.filter(Number.isInteger).join('、') + ' 場名單或時間待核，停用舊組合' : '出賽名單待核',
+    hk_field_error:'未能核對組合封印',
+    ai_missing:'有數字覆盤，欠 AI 摘要',
+    ai_pending_old:'AI 摘要等候補寫或覆核超過一小時',
+    ai_older_than_numeric:'覆盤數字已更新，AI 摘要待核對',
+    ai_invalid:'AI 摘要資料未能核實', ai_unreadable:'AI 摘要暫時讀唔到',
+    review_read_error:'未能查閱 AI 摘要狀態',
+    au_review: count===null ? '昨日覆盤未能核實' : '昨日覆盤待核對，應有 ' + count + ' 場',
+    au_benter_error:'Benter 賽後紀錄未齊或數目不符',
+    au_benter: [count && Number.isInteger(x.matched) ? 'Benter 入位已配對 ' + x.matched + '/' + count + ' 筆' : 'Benter 未有入位紀錄',
+      x.pending && x.pending + ' 筆待查' + (Number.isInteger(x.settle_errors) && Number.isInteger(x.missing_place) &&
+        x.settle_errors + x.missing_place === x.pending && x.settle_errors >= 0 && x.missing_place >= 0 ?
+        '（' + [x.settle_errors && x.settle_errors + ' 筆核對失敗', x.missing_place && x.missing_place + ' 筆未有紀錄'].filter(Boolean).join('，') + '）' : ''),
+      x.void && x.void + ' 筆作廢', x.unpaired && '基準缺 ' + x.unpaired + ' 場'].filter(Boolean).join('，'),
+    au_results: [count && Number.isInteger(x.podiums) ? '昨日頭三名齊 ' + x.podiums + '/' + count + ' 場' : '昨日賽果待核對',
+      x.pending && x.pending + ' 組待查', x.pending_priced && '當中 ' + x.pending_priced + ' 組有報價',
+      x.irregular && x.irregular + ' 匹未列名次', x.finish_gaps && x.finish_gaps + ' 場名次有缺口',
+      x.stale && x.stale + ' 個馬場結算未齊或有出入', x.missing_meetings && '缺 ' + x.missing_meetings + ' 個馬場'].filter(Boolean).join('，'),
+    sectional: ['昨日分段封存 ' + (Number.isInteger(x.sealed) && x.count ? x.sealed + '/' + x.count + ' 場' : '待核對'),
+      x.legacy && x.legacy + ' 場舊格式缺完成時間', x.missing_venues && x.missing_venues + ' 個馬場欠資料',x.pages && x.pages + ' 場欠賽前分段頁',
+      x.moved && x.moved + ' 匹無數據但分數有變',x.mismatched && x.mismatched + ' 匹身份待核'].filter(Boolean).join('，'),
+    missed:'未見今次紀錄', timeout: '工作超時', overdue:'過咗時限仍未完成', partial:'部分步驟未完成',
+    near_limit: x.limit && x.seconds ? '已用時限 ' + Math.round(100*x.seconds/x.limit) + '%' : '接近時限',
+    slower: from !== null && to !== null ? '由 ' + from + ' 增至 ' + to + ' 分鐘' : '連續幾日變慢',
+    missing_log:'欠賽後紀錄', failed:'執行失敗', incomplete:x.issues?'賽後有 ' + x.issues + ' 項待核對':'賽後未核對',
+    ambiguous:'賽後紀錄重疊', unreadable:'欠排程紀錄', read_error:'巡查未完成'
+  };
+  return time + (Object.hasOwn(why,x.code) ? why[x.code] : '排程待核對');
+}
+
+function wcHealthItem(x) {
+  const warning = ['warning','failed','unknown'].includes(x.status);
+  const count = Number.isInteger(x.count) ? x.count : null;
+  const label = {
+    sources: x.status==='unknown'?'等候來源更新':x.issues?`${x.issues} 個來源異常`:'數據來源',
+    field_alerts: count ? `${count} 個欄位警報` : x.status==='unknown'?'等候欄位檢查':'欄位警報',
+    field_profile: Number.isFinite(x.round_fill) && x.round_fill < 1
+      ? `賽事輪次填充 ${(100*x.round_fill).toFixed(0)}%`
+      : x.status==='warning' && x.gaps ? `${x.gaps} 個欄位有缺口` : x.status==='warning' ? '部分資料缺漏' : '欄位覆蓋',
+    runtime: wcRunStatus(x),
+    review: x.status==='ok'?'已覆盤':x.status==='no_events'?'休賽':'覆盤待核對',
+    midday_lock: x.timed_out?'午更等候超時':x.status==='not_due'?'未到午更時間':x.status==='ok'?'午更已完成':'午更待確認',
+    domain_read:'資料格式異常'
+  }[x.id] || '待確認';
+  const stamp = /^\d{4}-\d{2}-\d{2}$/.test(x.date || '') ? (x.status==='unknown'?'上次 ':'') + x.date : '';
+  return `<li class="${warning?'is-alert':''}"><span>${esc(label)}</span>${stamp?'<small>'+esc(stamp)+'</small>':''}</li>`;
+}
+
+function wcSourceObservation(key, x) {
+  if (!x || typeof x !== 'object') return '';
+  let text = '';
+  if (key === 'tennis' && /^\d{4}-\d\d-\d\d$/.test(x.review_day)) {
+    const status = {
+      legacy_unverified:'舊紀錄未有逐項確認',
+      redirect_detected:'來源轉址，未能讀取',
+      parser_failed:'下載後無法讀取賽果',
+      no_parsed_rows:'有賽果列但全部未能讀取',
+      history_store_failed:'已讀取資料，寫入紀錄失敗',
+      connection_failed:'連線失敗，未收到賽果',
+      http_failed:'來源回應異常，未收到賽果',
+      empty_unconfirmed:'來源無資料，未能確認係咪休賽',
+      source_warning:'有部份資料未能核實',
+      history_store_completed_nonempty:Number.isInteger(x.parsed_rows) && x.parsed_rows > 0
+        ? '讀到 ' + x.parsed_rows + ' 行，未證實全部入庫' : '',
+      missing_selection:'未見當日執行紀錄',
+      ambiguous_selection:'多份紀錄待核對',
+      source_failure_before_parser:'來源未能讀取',
+      ingestion_failure_unknown_phase:'匯入未完成'
+    };
+    if (Number.isInteger(x.parse_skipped) && x.parse_skipped > 0)
+      text = '，跳過 ' + x.parse_skipped + ' 行';
+    const state = Object.hasOwn(status,x.code) && status[x.code] || '未能核實來源';
+    text = x.review_day + ' 賽果 · ' + state + text;
+    const lookup = x.lookup;
+    if (lookup && lookup.target_date === x.review_day
+        && ['composite_results','other_provider_results'].includes(lookup.provider)) {
+      const labels = {target:'當日', previous:'前一日', next:'後一日'};
+      const steps = Object.keys(labels);
+      const missed = steps.filter(k => lookup[k]?.state === 'failed');
+      const lost = lookup.discarded_rows;
+      if (missed.length === 1 && Number.isInteger(lost) && lost >= 0 && lost <= 20000000) {
+        text += ' · ' + labels[missed[0]] + '賽果擷取失敗';
+        if (lost) text += '，同批 ' + lost + ' 行暫不採用';
+      } else if (!missed.length && lookup.target?.state === 'empty' && lookup.target.rows === 0) {
+        text += ' · 當日查詢未取得賽果';
+      }
+      const failures = [['tennismylife_results','TennisMyLife'],['tennisexplorer_results','TennisExplorer']]
+        .filter(([k])=>['failed','partial'].includes(lookup[k])).map(([,label])=>label);
+      if (failures.length) text += ' · 未完整讀取 ' + failures.join('、');
+      if (['partial','failed'].includes(lookup.tennisexplorer_results) &&
+          Number.isInteger(lookup.result_rows_skipped) && lookup.result_rows_skipped>0 && lookup.result_rows_skipped<=10000000)
+        text += '，賽果跳過 ' + lookup.result_rows_skipped + ' 行';
+    }
+    const p = x.pricing;
+    if (p && /^\d{4}-\d\d-\d\d$/.test(p.match_date)) {
+      const market = p.market_coverage, sides = p.priced_serve_freshness, snippets = [];
+      const valid = n => Number.isInteger(n) && n >= 0 && n <= 10000;
+      if (market && [market.verified_events, market.expected_events, market.unknown_events, market.unbound_attempts].every(valid)
+          && market.expected_events === market.verified_events + market.unknown_events) {
+        if (market.expected_events) snippets.push('報價來源配對 ' + market.verified_events + '／' + market.expected_events + ' 場');
+        if (market.unbound_attempts) snippets.push(market.unbound_attempts + ' 次抓取未能辨認賽事');
+      }
+      if (sides && sides.scope === 'emitted_priced_wta_match_sides'
+          && [sides.match_sides, sides.fresh, sides.stale, sides.no_history, sides.unknown, sides.wta_matches].every(valid)
+          && sides.match_sides === sides.fresh + sides.stale + sides.no_history + sides.unknown
+          && sides.match_sides === 2 * sides.wta_matches && sides.match_sides) {
+        snippets.push('WTA 已定價 ' + sides.wta_matches + ' 場，' + sides.match_sides + ' 個球員人次中，'
+          + sides.fresh + ' 個有近 30 日發球數據' + (sides.stale ? '，' + sides.stale + ' 個只得舊資料' : '')
+          + (sides.no_history ? '，' + sides.no_history + ' 個冇可用往績' : '') + (sides.unknown ? '，' + sides.unknown + ' 個未核實' : ''));
+      }
+      if (snippets.length) text += '。' + p.match_date + ' 賽前初次分析 · ' + snippets.join('。');
+    }
+  } else if (key === 'au' && x.diagnostic_only === true && Number.isInteger(x.races_expected) && x.races_expected > 0) {
+    const n = x.races_expected, s = x.race_states || {};
+    if (x.before_cutoff === true) text = '總檢時未到連贏取價時間';
+    else if (x.before_cutoff === false && [s.verified_fresh,s.verified_stale,s.evidence_invalid].every(a => Number.isInteger(a) && a >= 0 && a <= n))
+      text = '總檢嗰刻，' + n + ' 場有 ' + s.verified_fresh + ' 場核實到同期連贏價' +
+        (s.verified_stale ? '，' + s.verified_stale + ' 場過期' : '') +
+        (s.evidence_invalid ? '，' + s.evidence_invalid + ' 場報價對唔上' : '');
+  }
+  return text ? '<p class="wc-small">'+esc(text)+'</p>' : '';
+}
+
+function renderDecisionCenter() {
+  const lb = DASHBOARD_DATA.learning_board || {};
+  const center = lb.decision_center || {};
+  const d = center.decisions;
+  const health = center.health || {};
+  const research = center.research || {};
+  const age = dashboardNow() - Date.parse(lb.generated_at);
+  const stale = lb.status==='stale' || !Number.isFinite(age) || age > 36*3600000 || age < -300000;
+  const n = d?.status==='ok' && Array.isArray(d.pending) && !stale ? d.pending.length : null;
+  const labels = {ok:'正常',warning:'需跟進',failed:'異常',unknown:'未確認',not_due:'未到時間',no_events:'休賽'};
+  const previous = Boolean(health.source_date && health.date && health.source_date < health.date);
+  const checkedAt = health.source_date ? (previous?'上次總檢 ':'總檢日期 ') + health.source_date : '等候總檢';
+  const cards = Object.entries(wcDomainLabels).map(([key,title])=>{
+    const row = health.domains?.[key] || {};
+    const state = stale || !Object.hasOwn(labels, row.status) ? 'unknown' : row.status;
+    const checks = Array.isArray(row.checks) ? row.checks : [];
+    const issues = checks.filter(c=>['warning','failed','unknown'].includes(c.status));
+    const current = issues.filter(c=>c.status!=='unknown' || !previous || !['sources','field_alerts'].includes(c.id));
+    const main = current.length ? current : checks.filter(c=>['review','midday_lock'].includes(c.id));
+    const fallback = previous ? '等候今日總檢' : '未有可核對資料';
+    return `<article class="wc-health-item" data-state="${state}"><div class="wc-head"><h3>${title}</h3><span>${labels[state]}</span></div><ul>${main.map(wcHealthItem).join('') || '<li>'+fallback+'</li>'}</ul>${stale || previous ? '' : wcSourceObservation(key,row.observation)}</article>`;
+  }).join('');
+  const showIntake = !stale && ['blocked','empty'].includes(research.status);
+  const intake = showIntake ? research.intake : null;
+  const safeCount = n => Number.isSafeInteger(n) && n>=0 && n<=1e10;
+  const countText = n => n.toLocaleString('en-US');
+  const domainRows = Object.entries(wcDomainLabels).map(([key,label])=>[label,intake?.domains?.[key]]);
+  const validIntake = safeCount(intake?.drafts) && intake.evaluated===0 &&
+    (research.status==='empty')===(intake.drafts===0) &&
+    domainRows.every(([,r]) => r && [r.drafts,r.duplicate,r.uncomparable,r.review,r.history,r.evidence].every(safeCount) &&
+      r.history+r.review+r.evidence===r.drafts && r.duplicate<=Math.max(0,r.drafts-r.uncomparable-1) && r.uncomparable<=r.drafts) &&
+    domainRows.reduce((n,[,r])=>n+r.drafts,0)===intake.drafts;
+  const status = stale ? '研究資料未刷新' : intake && !validIntake ? '進度待核對' :
+    ({blocked:'等候補齊證據',error:'研究更新有錯誤',stale:'研究資料未刷新',running:'正在更新',empty:'未有候選',missing_queue:'未有研究清單',unknown:'等候首次核對',unavailable:'暫時讀唔到'}[research.status] || '待核對');
+  const work = validIntake ? countText(intake.drafts)+' 個構思 · 已完成歷史驗證 0 個' :
+    !showIntake || intake ? '' : [safeCount(research.leads) ? research.leads+' 條線索' : '',
+      safeCount(research.missing_evidence) && research.missing_evidence ? research.missing_evidence+' 個候選欠完整賽前證據' : '',
+      safeCount(research.missing_adapter) && research.missing_adapter ? research.missing_adapter+' 個待接駁歷史資料' : ''].filter(Boolean).join(' · ');
+  const breakdown = validIntake && intake.drafts>0 ? '<details class="wc-research-split"><summary>各項進度</summary>'+
+    domainRows.filter(([,r])=>r.drafts).map(([label,r])=>{
+      const reasons = [[r.evidence,'待核對賽前資料'],[r.history,'待接駁歷史資料'],[r.review,'待覆核研究方法'],
+        [r.duplicate,'當中有重複'],[r.uncomparable,'暫時未能核對重複']].filter(([n])=>n)
+        .map(([n,why])=>countText(n)+' 個'+why).join(' · ');
+      return '<div><b>'+label+'</b><span>'+reasons+'</span></div>';
+    }).join('')+'</details>' : '';
+  const prefix = previous ? '上次有 ' : '';
+  const alerts = [health.late_jobs?`${prefix}${Number(health.late_jobs)} 個排程有警報`:'',health.errors?`${prefix}${Number(health.errors)} 項檢查失敗`:'',previous?'今日總檢未有結果':health.system==='unknown'||!health.system?'今日健康報告未確認':''].filter(Boolean);
+  const fb = DASHBOARD_DATA.forward_board?.summary || {};
+  if (fb.ready) alerts.push(`${Number(fb.ready)} 項前向測試夠樣本`);
+  if (fb.stalled || fb.error) alerts.push(`${Number(fb.stalled||0)+Number(fb.error||0)} 項前向測試停滯或出錯`);
+  return `<section class="pf-panel wc-center" aria-label="研究決定同資料健康">
+    <div class="wc-head"><h2 class="pf-h2">待你決定 ${n===null?'':`<span class="wc-count">${n}</span>`}</h2><small>${stale?'資料過期 · 操作已暫停':'研究建議'}</small></div>
+    ${wcStudyRows(d,stale)}
+    <div class="wc-research-state"><b>自動研究 · ${esc(status)}</b>${work?`<span>${esc(work)}</span>`:''}${breakdown}</div>
+    <div class="wc-head"><h2 class="pf-h2">每日資料健康</h2><small>${esc(checkedAt)}</small></div>
+    <div class="wc-health-grid">${cards}</div>
+    ${alerts.length?`<p class="wc-caution">${esc(alerts.join(' · '))}</p>`:''}
+  </section>`;
+}
+
 
 function renderPortfolioWorkspace() {
   const anchor = pfAnchor();
@@ -4877,8 +5584,8 @@ function renderPortfolioWorkspace() {
     <div class="pf-hero">
       <div>
         <div class="pf-eyebrow">WONG CHOI PORTFOLIO</div>
-        <h1 class="pf-title">📈 全運動 ROI</h1>
-        <p class="pf-intro">香港賽馬、AU 賽馬、NBA 大細盤精選、網球嘅已結算 ROI（NBA SGM 只喺 NBA 頁追蹤，唔計入）。週 = 星期一至日，月 = 公曆月。</p>
+        <h1 class="pf-title">各項目回報</h1>
+        <p class="pf-intro">只計已結算注單。NBA 只計大細盤精選，每週由星期一開始。</p>
       </div>
       <div class="pf-controls">
         <div class="pf-segs" role="group" aria-label="時間範圍">${tabs}</div>
@@ -4893,6 +5600,7 @@ function renderPortfolioWorkspace() {
       <div class="pf-kpi"><span>本金</span><strong>${total.stake.toFixed(2)}u</strong></div>
     </div>
     <div class="pf-cards">${cards}</div>
+    ${renderDecisionCenter()}
     <section class="pf-panel">
       <h2 class="pf-h2">累計盈虧走勢 <small>${pfGranularity === 'all' ? '全部日子' : pfGranularity === 'day' ? `截至 ${esc(period.end)} 最近 14 日` : esc(pfPeriodLabel(pfGranularity, period))}</small></h2>
       ${pfCumulativeChart(pfGranularity === 'day' ? { start: pfAddDays(period.end, -13), end: period.end } : period)}
@@ -4901,10 +5609,7 @@ function renderPortfolioWorkspace() {
       <h2 class="pf-h2">${tableTitle} <small>ROI% · 盈虧 · 注數</small></h2>
       <div class="pf-table-wrap"><table class="pf-table"><thead><tr><th scope="col">時段</th>${PF_SPORTS.map(s => `<th scope="col"><span class="pf-dot" style="background:${s.color}"></span>${esc(s.label)}</th>`).join('')}<th scope="col">合計</th></tr></thead><tbody>${tableRows}</tbody></table></div>
     </section>
-    ${renderDailyProblemBoard()}
-    ${renderLearningBoard()}
-    ${renderForwardBoard()}
-    ${renderCalibrationBoard()}
+    ${wcReports()}
     <div class="scope-note">
       <span>📋</span>
       <span><strong>數字點嚟：</strong>AU、NBA 大細盤精選、網球直接讀統一 ROI 板（同 Telegram 個板同一份數），每次部署更新；
@@ -5435,11 +6140,51 @@ function renderDashboard() {
       html += `<div class="rboard" style="--rb-cols:${raceBoardColumns(merged.length)};--rb-cols-sm:${raceBoardColumnsPhone(merged.length)}">${merged.map(race =>
         renderRaceCard(selectedMeeting, race, isDualAnalyst, race === nextRace)).join('')}</div>`;
 
+      html += renderMeetingJackpots(selectedMeeting);
       // Betting panel — consolidated list below all race tiles
       html += renderDashboardBettingPanel(selectedMeeting, merged, isDualAnalyst);
     }
   }
   return html;
+}
+
+// The club announces a carryover for a pool, separate from its estimated dividend.
+function renderMeetingJackpots(meeting, now = dashboardNow()) {
+  const summary = meeting?.jackpot_summary;
+  if (meeting?.region !== 'hkjc' || !summary || summary.date !== meeting.date ||
+      !Number.isSafeInteger(summary.races) || summary.races < 6 || summary.races > 14 ||
+      summary.estimated_not_guaranteed !== true || !Number.isFinite(now)) return '';
+  const venue = ({'Sha Tin':'沙田','Happy Valley':'跑馬地','沙田':'沙田','跑馬地':'跑馬地'})[formatVenueDisplay(meeting.venue)];
+  if (!venue || summary.venue !== venue) return '';
+  // Never guess the browser's timezone for a missing receipt offset.
+  const first = receiptMicros(summary.first_race_at)/1000, observed = receiptMicros(summary.observed_at)/1000;
+  const hkDay = ms => new Date(ms + 28800000).toISOString().slice(0,10);
+  if (!Number.isFinite(first) || !Number.isFinite(observed) || now < observed || first <= now
+      || !Number.isFinite(meeting.first_start) || first !== meeting.first_start * 1000 || hkDay(observed) !== meeting.date || hkDay(first) !== meeting.date) return '';
+  const lines = [];
+  for (const [key, width] of [['三T',3],['六環彩',6],['孖T',2]]) {
+    const pools = summary.pools?.[key];
+    if (!Array.isArray(pools) || !pools.length || pools.length > 10 || (key==='三T' && pools.length !== 1)) return '';
+    let previous = 0;
+    for (const [index,p] of pools.entries()) {
+      if (p?.ordinal !== index + 1 || !Number.isSafeInteger(p.jackpot_hkd) || p.jackpot_hkd < 0
+          || !Number.isSafeInteger(p.estimated_dividend_hkd) || p.estimated_dividend_hkd < 0
+          || !Array.isArray(p.legs) || p.legs.length !== width || p.legs[0] <= previous
+          || !p.legs.every((leg,i) => Number.isSafeInteger(leg) && leg === p.legs[0]+i && leg <= summary.races)
+          || (key==='六環彩' && p.dividend_kind !== 'six_up_all_winners')) return '';
+      previous = p.legs[0];
+      if (!p.jackpot_hkd) continue;
+      const label = key==='六環彩' ? '六寶獎' : key;
+      const heading = key==='三T' ? key : '第' + '一二三四五六七八九十'[index] + '口' + label;
+      const amount = p.jackpot_hkd % 10000 === 0 ? (p.jackpot_hkd/10000).toLocaleString('en-HK') + ' 萬' : p.jackpot_hkd.toLocaleString('en-HK');
+      const span = '第 ' + previous + '–' + p.legs[width-1] + ' 場' + (key==='六環彩' ? ' · 六關全勝' : '');
+      lines.push('<li><div><b>'+heading+'</b><small>'+span+'</small></div><strong>HK$'+amount+'</strong></li>');
+    }
+  }
+  if (!lines.length) return '';
+  return '<section class="wc-jackpots" data-receipt-expires="'+first+'" data-receipt-fallback="首場已開跑，賽前多寶資料已收起。">'
+    + '<div><h3>今日多寶</h3><a href="https://racing.hkjc.com/zh-hk/local/info/summary" target="_blank" rel="noopener noreferrer">馬會公告 ↗</a></div>'
+    + '<ul>'+lines.join('')+'</ul><p>香港時間 '+raceClock(meeting,observed/1000)+' 讀取 · 只列有多寶嘅彩池，實際派彩視乎彩池同中獎注數。</p></section>';
 }
 
 // Bet progress for one race, from the same candidates the betting panel shows.
@@ -5690,6 +6435,98 @@ function renderAuMeetingList(meetings) {
 }
 
 // ── 即將開跑 timeline ──
+// Paper selections. Never record a selection or settle a race in the browser.
+let featuredDay = null;
+function showFeatured(day = null) {
+  activeSport = 'horses';
+  featuredDay = typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
+  currentView = 'featured';
+  raceReturnView = 'featured';
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('sport',activeRegion);
+    url.searchParams.set('view','featured');
+    window.history.replaceState({},'',url.pathname + url.search + url.hash);
+  } catch (_) {}
+  render();
+  window.scrollTo(0,0);
+}
+function openFeaturedRace(index, raceNumber) {
+  const m = DASHBOARD_DATA.meetings[index];
+  if (!m || m.region !== activeRegion) return;
+  selectedMeeting = m;
+  loadBettingState();
+  collapsedBetRaces.clear();
+  raceReturnView = 'featured';
+  showRace(raceNumber);
+}
+function featuredRows(meetings, day) {
+  const available = [];
+  const known = new Set();
+  for (const m of meetings) {
+    if (m.date !== day) continue;
+    const races = getRacesData(m)?.races_by_analyst?.Kelvin || [];
+    for (const r of races) {
+      const gap = r.leader_gap;
+      const key = `${m.date}|${m.venue}|${r.race_number}`;
+      if (known.has(key) || r.abandoned || !Number.isInteger(Number(r.race_number))
+          || !Number.isFinite(r.start_time) || gap?.category !== 'clear' || !Number.isFinite(gap.gap)) continue;
+      const pair = wcLeaderPair(r);
+      if (!pair) continue;
+      const {first} = pair;
+      known.add(key);
+      available.push({m,r,first,gap});
+    }
+  }
+  return available.sort((a,b) => a.r.start_time - b.r.start_time || b.gap.gap - a.gap.gap);
+}
+function renderFeatured() {
+  const meetings = regionMeetings();
+  const paper = DASHBOARD_DATA.leader_paper?.[activeRegion];
+  const notStarted = paper?.status === 'not_started';
+  const board = notStarted || paper?.status === 'unavailable' ? null : (paper?.cumulative || paper);
+  const now = dashboardNow();
+  const hk = activeRegion === 'hkjc';
+  const today = hk ? new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now)) : sydneyDayOf(now);
+  const days = [...new Set(meetings.map(m=>m.date).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+  const day = days.includes(featuredDay) ? featuredDay : days.find(d => d >= today) || today;
+  const all = featuredRows(meetings,day);
+  const upcoming = all.filter(x => x.r.start_time*1000 > now);
+  const past = all.filter(x => x.r.start_time*1000 <= now);
+  const switcher = days.map(d=>`<button type="button" class="tl-chip${d===day?' tl-chip--on':''}" aria-pressed="${d===day}" onclick="showFeatured('${d}')">${d===today?'今日 · ':''}${esc(d)}</button>`).join('');
+  const total = board && !board.error && Number.isFinite(board.settled) && board.settled > 0;
+  const ready = total && Number.isFinite(board.roi) && Number.isFinite(board.pnl);
+  const roi = ready ? `${board.roi > 0 ? '+' : ''}${(board.roi * 100).toFixed(1)}%` : '—';
+  const net = ready ? `${board.pnl > 0 ? '+' : ''}${board.pnl.toFixed(2)}u` : '—';
+  const countText = n => Number.isSafeInteger(n) && n >= 0 ? String(n) : '—';
+  const score = notStarted ? '未有賽前紙上紀錄，暫時未能計回報' : board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
+  const card = ({m,r,first,gap}) => {
+    const i = DASHBOARD_DATA.meetings.indexOf(m);
+    const started = r.start_time*1000 <= now;
+    const reason = wcEvidence(first,'good'), risk = wcEvidence(first,'bad');
+    const status = started ? '已開跑' : timelineCountdown(r.start_time, Math.floor(now/1000));
+    const lock = paper?.records?.find(x=>x.day===m.date && x.venue===m.venue && String(x.race)===String(r.race_number));
+    const matched = lock && String(lock.leader) === String(first.horse_number) && lock.name === first.horse_name;
+    const badge = !lock ? '未入紙上帳' : !matched ? '已記錄另一版名單' : ({pending:'已記錄 · 待結算',won:'已結 · 中',lost:'已結 · 未中',void:'作廢'}[lock.status] || '已記錄');
+    return `<article class="wc-summary wc-pick">
+      <div class="wc-head"><span>${raceClock(m,r.start_time)} · ${esc(formatVenueDisplay(m.venue))} R${Number(r.race_number)}</span><small>${esc(status)}</small></div>
+      <h3><span class="wc-number">${esc(first.horse_number)}</span> ${esc(first.horse_name)}</h3>
+      <div class="wc-small">首選領先 ${gap.gap.toFixed(1)} 分 · ${badge}</div>
+      ${renderModelProbChip(first) || '<div class="wc-small">模型機率待核對</div>'}
+      ${reason ? `<div class="wc-small">優勢　${reason}</div>` : ''}${risk ? `<div class="wc-small">留意　${risk}</div>` : ''}
+      <button type="button" class="btn btn--ghost btn--sm" onclick="openFeaturedRace(${i},${Number(r.race_number)})">睇全場分析及組合 →</button></article>`;
+  };
+  return `<div class="tl wc-featured"><header class="tl-head"><div><h2 class="tl-head__title">本日精選</h2><p class="tl-head__sub">${hk?'香港時間':'悉尼時間'} · ${esc(day)}${day > today ? ' · 下個賽日預覽' : ''} · ${all.length} 場</p></div>
+    <div class="tl-days" role="group" aria-label="賽日">${switcher}</div></header>
+    <section class="wc-summary"><div class="wc-head"><h3>${hk?'港馬':'澳馬'}精選 · 獨贏紙上 ROI</h3><span>累計 ${roi}　${net}</span></div>
+      <p>${score}</p><div class="wc-small">按全場綜合戰力分差列出明顯領先嘅首選${hk?'':'（澳馬仍在驗證）'}。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></section>
+    <div class="wc-tiles">${upcoming.map(card).join('')}</div>
+    ${!upcoming.length ? '<div class="wc-empty">呢日暫時冇符合分差條件、尚未開跑嘅場次。</div>' : ''}
+    ${past.length ? `<details class="wc-fold"><summary>已開跑 · ${past.length} 場</summary><div class="wc-tiles">${past.map(card).join('')}</div></details>` : ''}
+    </div>`;
+}
+
+
 function showTimeline() {
   activeSport = 'horses';
   setActiveRegion('au');
@@ -5873,7 +6710,7 @@ setInterval(() => {
   if (document.visibilityState === 'hidden' || isOddsInputActive()) return;
   const boardHasTimes = currentView === 'dashboard' && selectedMeeting
     && getMergedRaces(getRacesData(selectedMeeting)).some(r => Number.isFinite(r.start_time));
-  if (currentView === 'timeline' || boardHasTimes) render();
+  if (currentView === 'timeline' || currentView === 'featured' || boardHasTimes) render();
 }, 30000);
 
 // ═══════════════════════════════════════════════
@@ -5903,12 +6740,13 @@ function renderAuFullTimeStatus(analysis) {
 
 function renderExoticShadow(shadow) {
   if (!shadow || typeof shadow !== 'object') return '';
-  const pct = v => typeof v === 'number' && Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—';
+  const rate = v => typeof v === 'number' && Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—';
+  const pct = v => v >= 0 && v <= 1 ? rate(v) : '—';
   const num = v => typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—';
   const sections = [['Q', '連贏'], ['QP', '位置Q']].map(([key, label]) => {
-    const rows = Array.isArray(shadow[key]) ? shadow[key].slice(0, 5) : [];
+    const rows = Array.isArray(shadow[key]) ? shadow[key].filter(r => r && Array.isArray(r.combination)).slice(0, 5) : [];
     if (!rows.length) return '';
-    return `<h4>${label}</h4><div style="overflow-x:auto"><table><thead><tr><th>馬號</th><th>模型%</th><th>市場%</th><th>賠率</th><th>EV</th><th>結果</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc((r.combination || []).join('－'))}</td><td>${pct(r.model_probability)}</td><td>${pct(r.market_probability)}</td><td>${r.odds == null ? '未有賠率' : num(r.odds)}</td><td>${pct(r.ev)}</td><td>${r.status === 'void' ? '作廢' : r.hit === true ? '中' + (r.dividend == null ? '（派彩未有）' : ' $' + num(r.dividend)) : r.hit === false ? '唔中' : '—'}</td></tr>`).join('')}</tbody></table></div>`;
+    return `<h4>${label}</h4><div style="overflow-x:auto"><table><thead><tr><th>馬號</th><th>模型%</th><th>市場%</th><th>賠率</th><th>EV</th><th>結果</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc((r.combination || []).join('－'))}</td><td>${pct(r.model_probability)}</td><td>${pct(r.market_probability)}</td><td>${r.odds == null ? '未有賠率' : num(r.odds)}</td><td>${rate(r.ev)}</td><td>${r.status === 'void' ? '作廢' : r.hit === true ? '中' + (r.dividend == null ? '（派彩未有）' : ' $' + num(r.dividend)) : r.hit === false ? '唔中' : '—'}</td></tr>`).join('')}</tbody></table></div>`;
   }).join('');
   if (!sections) return '';
   return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary title="discounted Harville＋IPF 組合機率（EXP-20261216-15）；未證明有投注價值，只係紙上記錄">組合彩池｜Shadow・紙上・未入分</summary>${sections}</details>`;
@@ -5918,8 +6756,11 @@ function renderAuExoticShadow(race) {
   const shadow = race && typeof race === 'object' ? race.au_exotic_shadow : null;
   if (!shadow || typeof shadow !== 'object') return '';
   const sourceLabel = shadow.source ? String(shadow.source) : '—';
-  const note = `合併勝率≈市場勝率，現金預期接近負水錢；Bonus bet 揀 Bonus 轉現最高嘅組合。來源：${sourceLabel}`;
+  const invalidQ = [shadow.fixed_q_status, race.ticket_preview?.fixed_q_evidence]
+    .some(receipt => receipt?.status === 'invalid');
+  const note = `只列賽前估算機率同合理賠率。更新名單後請以最新分析為準。資料來源 ${sourceLabel}`;
   const reasonMap = {
+    field_changed: '原有組合與現時出賽名單或開跑時間唔一致，已收起估算。',
     not_converged: '組合機率未收斂（not_converged）',
     ipf_not_converged: 'IPF 邊際校準未收斂（ipf_not_converged）',
     no_price: '未有足夠市場賠率（no_price）',
@@ -5937,19 +6778,14 @@ function renderAuExoticShadow(race) {
   if (shadow.status !== 'ok') {
     const code = shadow.reason ? String(shadow.reason) : String(shadow.status || '');
     const reason = reasonMap[code] || reasonMap[shadow.status] || `暫無可用資料（${code || 'N/A'}）`;
-    return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary style="cursor:pointer;font-weight:700" title="${esc(note)}">組合｜Shadow・紙上・未入分</summary><div style="margin-top:8px;font-size:.82rem;color:var(--color-text-soft)">${esc(reason)}</div></details>`;
+    return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary style="cursor:pointer;font-weight:700" title="${esc(note)}">賽前組合估算（未入分）</summary><div style="margin-top:8px;font-size:.82rem;color:var(--color-text-soft)">${esc(reason)}</div></details>`;
   }
-  const pct = v => (typeof v === 'number' && Number.isFinite(v) ? (v * 100).toFixed(1) + '%' : '—');
-  const signedPct = v => {
-    if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
-    const val = v * 100;
-    const fixed = (Math.abs(val) < 0.05 ? 0 : val).toFixed(1);
-    return (val >= 0.05 ? '+' : '') + fixed + '%';
-  };
-  const num = v => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : '—');
-  const winVal = v => (typeof v === 'number' && Number.isFinite(v) ? v : -1);
+  const probability = v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+  const pct = v => probability(v) ? (v * 100).toFixed(1) + '%' : '—';
+  const num = v => Number.isFinite(v) && v >= 1 ? v.toFixed(2) : '—';
+  const winVal = v => probability(v) ? v : -1;
   const runners = Array.isArray(shadow.runners)
-    ? [...shadow.runners].sort((a, b) => winVal(b && b.p_win) - winVal(a && a.p_win) || (Number(a && a.no) || 0) - (Number(b && b.no) || 0))
+    ? shadow.runners.filter(r => r && typeof r === 'object').sort((a, b) => winVal(b && b.p_win) - winVal(a && a.p_win) || (Number(a && a.no) || 0) - (Number(b && b.no) || 0))
     : [];
   const runnersSection = runners.length
     ? `<h4 style="margin:10px 0 6px;font-size:.84rem">每馬勝率／入位率</h4><div class="au-exotic-scroll" style="overflow-x:auto"><table class="au-exotic-table"><thead><tr><th>馬號</th><th>馬名</th><th>勝率%</th><th>入位率%</th></tr></thead><tbody>${runners.map(r => `<tr><td>${esc(r.no == null ? '—' : String(r.no))}</td><td>${esc(r.name || '—')}</td><td>${pct(r.p_win)}</td><td>${pct(r.p_place)}</td></tr>`).join('')}</tbody></table></div>`
@@ -5962,18 +6798,15 @@ function renderAuExoticShadow(race) {
     ['First4', 'First4（四重彩）', '→'],
   ];
   const poolSections = poolDefs.map(([key, label, sep]) => {
-    const rows = Array.isArray(shadow[key]) ? shadow[key] : [];
+    const rows = Array.isArray(shadow[key]) ? shadow[key].filter(r => r && typeof r === 'object') : [];
     if (!rows.length) return '';
     const body = rows.map(r => {
-      const hasP = typeof r.p === 'number' && Number.isFinite(r.p);
-      const hasPrice = typeof r.price === 'number' && Number.isFinite(r.price) && r.price > 0;
-      const cashEv = hasP && hasPrice ? signedPct(r.p * r.price - 1) : '—';
-      const bonusConv = hasP && hasPrice ? pct(r.p * (r.price - 1)) : '—';
-      return `<tr><td>${esc((Array.isArray(r.combo) ? r.combo : []).join(sep))}</td><td>${pct(r.p)}</td><td>${num(r.fair_odds)}</td><td>${num(r.bonus80_price)}</td><td>${hasPrice ? num(r.price) : '—'}</td><td>${cashEv}</td><td>${bonusConv}</td></tr>`;
+      const fair = probability(r.p) && r.p > 0 ? num(r.fair_odds) : '—';
+      return `<tr><td>${esc((Array.isArray(r.combo) ? r.combo : []).join(sep))}</td><td>${pct(r.p)}</td><td>${fair}</td></tr>`;
     }).join('');
-    return `<h4 style="margin:12px 0 6px;font-size:.84rem">${label}</h4><div class="au-exotic-scroll" style="overflow-x:auto"><table class="au-exotic-table"><thead><tr><th>組合</th><th>機率%</th><th>合理賠率</th><th>80% 轉現所需價</th><th>實價</th><th>現金 EV</th><th>Bonus 轉現</th></tr></thead><tbody>${body}</tbody></table></div>`;
+    return `<h4 style="margin:12px 0 6px;font-size:.84rem">${label}</h4><div class="au-exotic-scroll" style="overflow-x:auto"><table class="au-exotic-table"><thead><tr><th>組合</th><th>機率%</th><th>合理賠率</th></tr></thead><tbody>${body}</tbody></table></div>`;
   }).join('');
-  return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary style="cursor:pointer;font-weight:700" title="${esc(note)}">組合｜Shadow・紙上・未入分</summary>${runnersSection}${poolSections}<div style="margin-top:10px;font-size:.76rem;color:var(--color-text-soft);line-height:1.5" title="${esc(note)}">${esc(note)}</div></details>`;
+  return `<details class="card" style="margin-bottom:16px;padding:12px 16px"><summary style="cursor:pointer;font-weight:700" title="${esc(note)}">賽前組合估算（未入分）</summary>${runnersSection}${invalidQ ? '<p>連贏報價未能核對，呢度只供回看。</p>' : ''}${poolSections}<div style="margin-top:10px;font-size:.76rem;color:var(--color-text-soft);line-height:1.5" title="${esc(note)}">${esc(note)}</div></details>`;
 }
 
 function renderRaceDetail() {
@@ -6003,7 +6836,9 @@ function renderRaceDetail() {
   // Only get consensus if both analysts have data for this race
   const consensus = raceAnalysts.length > 1 ? getConsensus(m, raceNum) : null;
 
-  const backLink = raceReturnView === 'timeline'
+  const backLink = raceReturnView === 'featured'
+    ? '<a href="#" onclick="showFeatured(featuredDay);return false">本日精選</a>'
+    : raceReturnView === 'timeline'
     ? '<a href="#" onclick="showTimeline();return false">⏱ 即將開跑</a>'
     : '<a href="#" onclick="showDashboard();return false">🏠 Dashboard</a>';
   let html = `<div style="font-size:0.8rem;color:var(--color-text-soft);margin-bottom:12px">${backLink} → ${esc(m.venue)} ${esc(m.date)} → Race ${raceNum}</div>`;
@@ -6050,17 +6885,21 @@ function renderRaceDetail() {
     console.error('BettingPanel error:', e);
   }
 
-  if (m.region === 'hkjc') html += renderExoticShadow(analysis.exotic_shadow);
-  if (m.region === 'au') html += renderAuExoticShadow(analysis);
   if (m.region === 'au') html += renderAuFullTimeStatus(analysis);
 
   // 🗺️ 戰場全景 — simple inline card before consensus
   if (analysis.battlefield_overview) {
     html += renderBattlefieldOverview(analysis.battlefield_overview, analysis.horses || [],
-      (selectedMeeting && selectedMeeting.track_geometry) || null, analysis);
+      (selectedMeeting && selectedMeeting.track_geometry) || null, analysis, m.region);
+  } else if (analysis.leader_gap || analysis.ticket_preview) {
+    html += renderRaceTakeaways(analysis) + renderTicketPreview(analysis);
   } else if (analysis.pace_prediction) {
     html += `<div class="card" style="margin-bottom:16px;padding:12px 16px"><span style="font-size:0.75rem;font-weight:700;color:var(--color-text-soft)">🏃 步速預測</span><div style="font-size:0.85rem;margin-top:4px;white-space:pre-wrap">${esc(analysis.pace_prediction)}</div></div>`;
   }
+
+  const archive = m.region === 'hkjc' ? renderExoticShadow(analysis.exotic_shadow)
+    : m.region === 'au' ? renderAuExoticShadow(analysis) : '';
+  if (archive) html += `<details class="wc-fold"><summary>賽前封存紀錄與市場比較</summary>${archive}</details>`;
 
   // Consensus panel
   if (consensus) {
@@ -6817,15 +7656,27 @@ function hkjcScenarioRows(horses, analysis) {
 function renderHkjcRanking(raceKey) {
   const cached = HKJC_RANKING_CACHE[raceKey];
   if (!cached) return '';
-  const { horses, analysis } = cached;
-  const { rows, scenario } = hkjcScenarioRows(horses, analysis);
+  const { horses, analysis, region } = cached;
+  const isAu = String(region || '').toLowerCase() === 'au';
+  // Same race card layout, different evidence. Never apply a Hong Kong
+  // scenario, barrier classification or market label to an Australian race.
+  const { rows, scenario } = isAu ? {
+    rows: horses.filter(h => h.ability_score != null && h.ability_score !== '' && Number.isFinite(Number(h.ability_score)))
+      .map(h => ({h, base:Number(h.ability_score)}))
+      .sort((a,b) => Number(a.h.rank) - Number(b.h.rank) || b.base - a.base),
+    scenario: false
+  } : hkjcScenarioRows(horses, analysis);
   const bf = analysis && analysis.race_summary && analysis.race_summary.battlefield;
   const oddsAt = (horses.find(h => h.market_odds_captured_at) || {}).market_odds_captured_at;
+  const auClocks = isAu ? [...new Set(horses.filter(h => h.market_win_odds || h.market_place_odds)
+    .map(h => h.market_odds_captured_at || ''))] : [];
+  const auStamp = auClocks.length === 1 && auClocks[0] ? `，${esc(String(auClocks[0]).slice(11,16))}${/[+\-]\d\d:\d\d$/.test(auClocks[0]) ? ' UTC'+esc(String(auClocks[0]).slice(-6)) : ''}` : '';
   const sel = (id, opts, cur) => `<select aria-label="${id === 'style' ? '利咩跑法' : '利咩欄'}" onchange="hkjcSetScenario('${esc(raceKey)}','${id}',this.value)">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   let html = `<div class="hkr" id="hkjc-ranking-${esc(raceKey)}"><div class="hkr__head"><div><div class="hkr__title">📊 全場綜合戰力排名</div>`
-    + `<div class="hkr__sub">${rows.length} 匹${oddsAt ? ` · 賠率：HKJC 官方投注網，截至 ${esc(String(oddsAt).slice(11, 16))}（停售前最後一個快照，純參考、唔入分）` : ''}</div></div>`
+    + (isAu ? `<div class="hkr__sub">${rows.length} 匹${auClocks.length ? ` · 賠率快照${auStamp}（只供參考，唔入分）` : ''}</div></div></div>`
+    : `<div class="hkr__sub">${rows.length} 匹${oddsAt ? ` · 賠率：HKJC 官方投注網，截至 ${esc(String(oddsAt).slice(11, 16))}（停售前最後一個快照，純參考、唔入分）` : ''}</div></div>`
     + `<div class="hkr__controls"><label class="hkr__control">情境 · 跑法 ${sel('style', HKJC_STYLE_OPTIONS.filter(([v]) => v === 'default' || v === 'inrace' || !(bf && bf.scenario) || (bf.scenario.style || {})[v] || v === HKJC_SCENARIO.style), HKJC_SCENARIO.style)}</label>`
-    + `<label class="hkr__control">檔位 ${sel('draw', HKJC_DRAW_OPTIONS, HKJC_SCENARIO.draw)}</label></div></div>`;
+    + `<label class="hkr__control">檔位 ${sel('draw', HKJC_DRAW_OPTIONS, HKJC_SCENARIO.draw)}</label></div></div>`);
   if (scenario) {
     const live = HKJC_SCENARIO.style === 'inrace' || HKJC_SCENARIO.draw === 'inrace';
     const name = (opts, v) => (opts.find(o => o[0] === v) || [v, v])[1];
@@ -6852,8 +7703,8 @@ function renderHkjcRanking(raceKey) {
     const rs = h.run_style_outlook;
     const meta = [h.jockey, h.trainer,
       h.barrier ? `${h.barrier}檔${r.band ? '（' + r.band.replace('檔', '') + '）' : ''}` : '',
-      rs ? `${rs.label}（${rs.consistency || ''}）` : '跑法未明',
-      h.age ? `${h.age}歲` : '', h.weight ? `${h.weight}磅` : ''].filter(Boolean).map(esc).join(' · ');
+      rs?.label ? `${rs.label}${rs.consistency ? `（${rs.consistency}）` : ''}` : (isAu ? '' : '跑法未明'),
+      h.age ? `${h.age}歲` : '', h.weight ? (isAu ? (/kg$/i.test(h.weight) ? h.weight : `${h.weight}kg`) : `${h.weight}磅`) : ''].filter(Boolean).map(esc).join(' · ');
     const score = scenario
       ? `<b>${r.score.toFixed(1)}</b><small style="color:${r.adj > 0 ? 'var(--color-up)' : r.adj < 0 ? 'var(--color-down)' : 'var(--color-text-soft)'}">${r.adj > 0 ? '+' : ''}${r.adj.toFixed(1)}（原 ${r.base.toFixed(1)}）</small>`
       : `<b>${r.base.toFixed(1)}</b>`;
@@ -6869,7 +7720,7 @@ function renderHkjcRanking(raceKey) {
       + `<div class="hkm-tags">${renderRatingManage(h)}${renderL200c(h)}${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
       + `</article>`;
   });
-  html += `</div><div class="hkr__legend">撳馬名睇詳細分析。✅ 加分位、⚠️ 扣分位、📌 留意；實線 = 入分、虛線 = 未入分（停喺標籤睇原因）。淺藍底 = ROI 頭兩選。</div></div>`;
+  html += `</div><div class="hkr__legend">撳馬名睇詳細分析。✅ 加分位、⚠️ 扣分位、📌 留意；實線 = 入分、虛線 = 未入分（停喺標籤睇原因）。淺藍底 = ${isAu ? "模型" : "ROI"} 頭兩選。</div></div>`;
   return html;
 }
 
@@ -6916,7 +7767,7 @@ function renderHkjcRaceSummary(summary) {
     + `<div style="font-weight:800;margin-bottom:2px">📝 全場重點</div>${rows}</section>`;
 }
 
-function renderBattlefieldOverview(text, horses = [], geometry = null, analysis = null) {
+function renderBattlefieldOverview(text, horses = [], geometry = null, analysis = null, region = null) {
   const overview = parseBattlefieldOverview(text);
   const racePattern = splitBattlefieldRacePattern(overview.facts.find(fact => cleanBattlefieldCell(fact.label) === '賽事格局')?.value || '');
   const horseLookup = new Map(horses.map(horse => [String(horse.horse_number), horse]));
@@ -6931,12 +7782,17 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
   const hkjcItems = analysis && analysis.race_summary && (analysis.race_summary.items || []).length;
   let notes = overview.notes;
   if (hkjcItems && notes) notes = notes.replace(/\*\*📝\s*全場重點\*\*[\s\S]*?(?=\n\s*\n|\n\s*\*\*|$)/, '').trim();
-  if (hkjcItems) html += renderHkjcRaceSummary(analysis.race_summary);
+  if (analysis) html += renderRaceTakeaways(analysis) + renderTicketPreview(analysis) + renderRunnerChances(horses);
+  const background = hkjcItems && wcLeaderPair(analysis) ? renderHkjcRaceSummary(analysis.race_summary) : '';
+  if (background || (notes && analysis?.leader_gap)) {
+    html += `<details class="wc-fold"><summary>跑法、檔位同其他場地資料</summary>${background}${notes ? formatRichSection(notes) : ''}</details>`;
+    notes = '';
+  }
   if (notes) html += `<div class="battlefield__notes battlefield__notes--refined">${formatRichSection(notes)}</div>`;
-  const hkjc = analysis && horses.some(h => h && h.analysis_summary);
-  if (hkjc) {
+  const richRanking = analysis && horses.some(h => h?.analysis_summary);
+  if (richRanking) {
     const raceKey = String(analysis.race_number || '') + '-' + String((analysis.race_summary && analysis.race_summary.battlefield && analysis.race_summary.battlefield.date) || '');
-    HKJC_RANKING_CACHE[raceKey] = { horses, analysis };
+    HKJC_RANKING_CACHE[raceKey] = { horses, analysis, region };
     html += `<div class="battlefield-ranking" style="padding:14px 14px 12px">${renderHkjcRanking(raceKey)}</div>`;
   } else if (overview.ranking?.rows?.length) {
     html += `<div class="battlefield-ranking"><div class="battlefield-ranking__header"><div><span>📊</span><strong>全場綜合戰力排名</strong></div><span>${overview.ranking.rows.length} 匹馬</span></div>`;
@@ -7548,8 +8404,9 @@ function renderRatingManage(horse) {
 
 function renderL200c(horse) {
   if (!Number.isFinite(horse.l200c_d) || !Number.isFinite(horse.l200c_delta)) return '';
-  const tip = `d=${horse.l200c_d.toFixed(2)}秒；未入分，forward 監察中`;
-  return `<span class="verdict__chip verdict__chip--info" title="${esc(tip)}">上仗末段 200 米（未入分・shadow）</span>`;
+  const d = horse.l200c_d;
+  const shift = Math.abs(d) < .005 ? '同前一段一樣快' : `比前一段${d > 0 ? '快' : '慢'} ${Math.abs(d).toFixed(2)} 秒`;
+  return `<span class="verdict__chip verdict__chip--info" title="上仗最後 200 米對比再之前 200 米。只比較同一匹馬，未入分。">上仗末 200 米${shift}</span>`;
 }
 
 function renderGuestJockey(g, summary = null) {
@@ -8011,7 +8868,7 @@ function renderBenterProgress(arms) {
     const states = items.map(a => `${esc(a.display_market)}：${esc(a.label)}`).join('；');
     return `<div tabindex="0" title="${esc(details)}">獨贏／位置・${esc(group)}｜${states}</div>`;
   }).join('');
-  return `<div class="benter-arm-status card" style="font-size:12px;line-height:1.6"><strong>Benter 測試進度｜Shadow・未入分</strong>${rows}</div>`;
+  return `<details class="benter-arm-status wc-fold"><summary>模型與市場比較 <small>驗證進度 · 未入分</small></summary>${rows}</details>`;
 }
 
 // Apply only matching, pre-race projections; the baked settlement always wins.
@@ -8111,14 +8968,16 @@ function renderBenterRates(row) {
   }
   if (!win && !place) return missingBetfair;
   const pct = v => Number.isFinite(v) && v >= 0 && v <= 1 ? `${Math.round(v * 100)}%` : '—';
-  const line = (label, b) => `${label} 模型${pct(b?.model)}｜市場${pct(b?.market)}｜合併${pct(b?.combined)}`;
+  const warm = b => !!b && (/warmup|insufficient|market.only/i.test(String(b.calibration || '')) || !Number.isFinite(b.model));
+  const line = (label, b) => !b ? '' : `${label} 模型${pct(b?.model)}｜市場${pct(b?.market)}｜${warm(b) ? "校準中，市場只供參考" : "合併" + pct(b?.combined)}`;
   const detail = (label, b, fallback) => {
     if (!b) return `${label}：未有封印資料`;
-    return `${label}：${b.arm || fallback}${b.k != null ? `，K=${b.k}` : ''}${b.quote_ts ? `，報價時間 ${b.quote_ts}` : ''}${b.calibration === 'warmup' ? '，暖身期（合併使用市場）' : ''}`;
+    return `${label}：${b.arm || fallback}${b.k != null ? `，派 ${b.k} 位` : ''}${b.quote_ts ? `，報價時間 ${b.quote_ts}` : ''}${b.calibration === 'warmup' ? '，暖身期（合併使用市場）' : ''}`;
   };
-  const tip = `${detail('勝', win, row.hkjc_benter_stage2 ? 'HKJC 獨贏，開跑前至少 10 分鐘' : 'bf_t10，開跑前至少 10 分鐘')}；${detail('位', place, '入位')}。${preview ? "賽前預覽" : "只顯示已結算日"}；Shadow、未驗證、未入分。`;
-  return `<div class="benter-rates" tabindex="0" title="${esc(tip)}" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400">${missingBetfair}<div>${line('勝', win)}</div><div>${line('位', place)}</div><div>Shadow・未驗證・未入分${preview ? "・賽前預覽" : ""}${row.benter_pushed_at ? `・${Date.now() - Date.parse(row.benter_pushed_at) > 600000 ? "更新延遲・" : ""}更新 ${esc(row.benter_pushed_at)}` : ""}</div></div>`;
+  const tip = `${detail('勝', win, row.hkjc_benter_stage2 ? 'HKJC 獨贏，開跑前至少 10 分鐘' : 'bf_t10，開跑前至少 10 分鐘')}；${detail('位', place, '入位')}。${preview ? "賽前預覽" : "只顯示已結算日"}；未驗證，未入分。`;
+  return `<div class="benter-rates" tabindex="0" title="${esc(tip)}" style="font-size:12px;color:#6b7280;line-height:1.5;font-weight:400">${missingBetfair}<div>${line('勝', win)}</div><div>${line('位', place)}</div><div>市場比較${preview ? " · 賽前預覽" : ""}・未入分${row.benter_pushed_at ? `・${Date.now() - Date.parse(row.benter_pushed_at) > 600000 ? "更新延遲・" : ""}更新 ${esc(row.benter_pushed_at)}` : ""}</div></div>`;
 }
+
 
 // ═══════════════════════════════════════════════
 // 完整分析 — lazy loaded per meeting
@@ -8206,7 +9065,6 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
     const rawTip = horse.score_raw_total != null ? `；排名用原始總分 ${Number(horse.score_raw_total).toFixed(2)}` : '';
     html += `<span class="horse-card__total" title="綜合戰力分（顯示尺）${rawTip}">總分 <b>${Number(horse.ability_score).toFixed(1)}</b></span>`;
   }
-  html += renderModelProbChip(horse);
   if (horse.underhorse_triggered) html += '<span class="badge badge--consensus" title="冷門馬訊號">🐴⚡</span>';
   html += '</div>';
   if (horse.horse_name_en) html += `<div class="horse-card__name-en">${esc(horse.horse_name_en)}</div>`;
@@ -8238,6 +9096,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   quick += renderRunStyleOutlook(horse.run_style_outlook);
   if (quick) html += `<div class="horse-card__quick">${quick}</div>`;
   html += renderMarketLine(horse, marketRanks);
+  html += renderModelProbChip(horse);
   html += renderBenterRates(horse);
   html += renderDimensionStrip(horse, cardId);
   const timeEvidence = horse.full_time_speed;
@@ -10560,10 +11419,13 @@ function syncNavState() {
   // Update nav active state
   const racesNav = document.getElementById('nav-races');
   const roiNav = document.getElementById('nav-roi');
+  const featuredNav = document.getElementById('nav-featured');
+  const onFeatured = currentView === 'featured' || (currentView === 'race' && raceReturnView === 'featured');
+  if (featuredNav) featuredNav.className = onFeatured ? 'nav-pill nav-pill--active' : 'nav-pill';
   const timelineNav = document.getElementById('nav-timeline');
   const onTimeline = currentView === 'timeline' || (currentView === 'race' && raceReturnView === 'timeline');
   const insightsNav = document.getElementById('nav-insights');
-  if (racesNav) racesNav.className = !['roi', 'insights'].includes(currentView) && !onTimeline ? 'nav-pill nav-pill--active' : 'nav-pill';
+  if (racesNav) racesNav.className = !['roi', 'insights'].includes(currentView) && !onTimeline && !onFeatured ? 'nav-pill nav-pill--active' : 'nav-pill';
   if (insightsNav) {
     insightsNav.style.display = activeRegion === 'hkjc' ? '' : 'none';
     insightsNav.className = currentView === 'insights' ? 'nav-pill nav-pill--active' : 'nav-pill';
@@ -10589,6 +11451,8 @@ function renderNow(main) {
     // off-screen to the right. Bring it into view without scrolling the page itself.
     const activePill = main.querySelector('.race-pill--active');
     if (activePill?.scrollIntoView) activePill.scrollIntoView({ inline: 'center', block: 'nearest' });
+  } else if (currentView === 'featured') {
+    main.innerHTML = renderFeatured();
   } else if (currentView === 'timeline') {
     main.innerHTML = renderTimeline();
   } else if (currentView === 'roi') {
@@ -10602,6 +11466,7 @@ function renderNow(main) {
   } else {
     main.innerHTML = renderDashboard();
   }
+  refreshFixedReceipts(main);
 }
 
 // ═══════════════════════════════════════════════
@@ -10861,7 +11726,7 @@ function saveRacingView(version) {
   try {
     sessionStorage.setItem('wc_racing_auto_version', version);
     sessionStorage.setItem('wc_racing_restore', JSON.stringify({
-      region: activeRegion, view: currentView, race: currentRace, returnView: raceReturnView,
+      region: activeRegion, view: currentView, race: currentRace, returnView: raceReturnView, featuredDay,
       meeting: selectedMeeting ? getMeetingKey(selectedMeeting) : null, y: window.scrollY || 0,
     }));
   } catch (_) { /* storage blocked: reload still lands on the board */ }
@@ -10882,9 +11747,11 @@ function restoreRacingView() {
     loadBettingState();
     collapsedBetRaces.clear();
   }
-  if (saved.view === 'timeline' && saved.region === 'au') showTimeline();
+  if (saved.view === 'featured') showFeatured(saved.featuredDay);
+  else if (saved.view === 'timeline' && saved.region === 'au') showTimeline();
   else if (saved.view === 'race' && meeting && saved.race) {
-    raceReturnView = saved.returnView === 'timeline' ? 'timeline' : 'dashboard';
+    raceReturnView = ['timeline','featured'].includes(saved.returnView) ? saved.returnView : 'dashboard';
+    featuredDay = saved.featuredDay || null;
     showRace(saved.race);
   } else if (saved.view === 'roi') showROI();
   else render();
@@ -10958,8 +11825,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   const initialSport = getInitialSportFromUrl();
   // Read before showSport(), which clears `view` from the URL.
   const initialTimeline = initialSport === 'au' && /[?&]view=timeline\b/.test(String(window.location?.search || ''));
+  const initialFeatured = ['au','hkjc'].includes(initialSport) && /[?&]view=featured\b/.test(String(window.location?.search || ''));
   showSport(initialSport);
-  if (initialTimeline) showTimeline();
+  if (initialFeatured) showFeatured();
+  else if (initialTimeline) showTimeline();
   if (initialSport === 'hkjc' || initialSport === 'au' || initialSport === 'horses') restoreRacingView();
   if (initialSport === 'nba') restoreNbaTrackingView();
   renderSnapshotStamp();
@@ -10974,7 +11843,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 // iOS does not re-navigate when it resumes a suspended PWA, so this is the only
 // hook that catches "app was in the background since yesterday".
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') checkForNewSnapshot();
+  if (document.visibilityState === 'visible') { refreshFixedReceipts(); checkForNewSnapshot(); }
 });
 
 // ═══════════════════════════════════════════════

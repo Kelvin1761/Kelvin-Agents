@@ -114,7 +114,8 @@ def test_dry_run_export_cache_and_missing_market_source(tmp_path, monkeypatch, c
     cards.write_text(json.dumps({'target_date': '2026-12-14', 'picks': []}) + '\n')
     monkeypatch.setattr(nba_bonus_sgm, 'RECORDS', cards)
     monkeypatch.setattr(nba_market_ledger, 'read_root', lambda: source)
-    def export(repo, cache_dir=None):
+    def export(repo, cache_dir=None, *, cards_only, target_date):
+        assert cards_only and target_date == '2026-12-14'
         cache_dir.mkdir(parents=True, exist_ok=True)
         (cache_dir / 'cache').write_text('cached')
         return {'status': 'valid', 'covered_dates': ['2026-12-14']}
@@ -291,3 +292,55 @@ def test_missing_return_leg_comparison_field_is_difference(tmp_path, monkeypatch
     row = {'day': '2026-12-14', 'state': 'pending', 'legs': [{'player': 'A'}]}
     report = reconcile.reconcile('2026-12-14', tmp_path, {'return': [row]}, independent=True)
     assert {d.get('field') for d in report['differences'] if d.get('reason') == 'legacy comparison field missing'} == {'legs[0].state', 'legs[0].actual'}
+
+
+def test_observation_must_share_folder_with_archived_bytes(tmp_path, monkeypatch):
+    import hashlib
+    from backend.services import nba_tracking
+    monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda _: [tmp_path])
+    first = tmp_path / '2026-12-15 NBA Analysis first'
+    second = tmp_path / '2026-12-15 NBA Analysis second'
+    first.mkdir()
+    second.mkdir()
+    current = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-12-14', 'games': []}).encode()
+    old = b'{"old": true}'
+    sha = hashlib.sha256(old).hexdigest()
+    for folder in (first, second):
+        (folder / 'Results_Brief_2026-12-14.json').write_bytes(current)
+    (first / '_results_brief_versions').mkdir()
+    (first / '_results_brief_versions' / (sha + '.json')).write_bytes(old)
+    (second / '_results_brief_observations').mkdir()
+    (second / '_results_brief_observations' / (sha + '.json')).write_text(
+        json.dumps({'sha256': sha, 'observed_at': '2026-12-15T10:00:00Z'}))
+    evidence, errors = reconcile._raw_evidence('2026-12-15')
+    assert not errors
+    assert evidence['previous_results'][sha] == old
+    assert sha not in evidence['previous_observed_at']
+
+
+def test_archive_failure_discards_all_unpaired_observation_times(tmp_path, monkeypatch):
+    import hashlib
+    from backend.services import nba_tracking
+    import nba_results_brief as archive
+
+    monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda _: [tmp_path])
+    raw = json.dumps({'_version':'RESULTS_BRIEF_V1', 'date':'2026-12-14', 'games':[]}).encode()
+    for label in ('one', 'two'):
+        folder = tmp_path / ('2026-12-15 NBA Analysis ' + label)
+        folder.mkdir()
+        (folder / 'Results_Brief_2026-12-14.json').write_bytes(raw)
+    old = b'{"old":true}'
+    sha = hashlib.sha256(old).hexdigest()
+    calls = []
+
+    def snapshots(folder):
+        calls.append(folder)
+        if len(calls) == 2:
+            raise ValueError('bad second archive')
+        return {sha: old}
+
+    monkeypatch.setattr(archive, 'archived_results', snapshots)
+    monkeypatch.setattr(archive, 'observations', lambda _: {sha:'2026-12-15T10:00:00Z'})
+    result, errors = reconcile._raw_evidence('2026-12-15')
+    assert len(calls) == 2 and errors
+    assert result['previous_results'] == result['previous_observed_at'] == {}

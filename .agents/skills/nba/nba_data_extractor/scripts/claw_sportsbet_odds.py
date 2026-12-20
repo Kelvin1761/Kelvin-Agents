@@ -18,6 +18,8 @@ Architecture:
 Runs automatically. No manual user steps.
 """
 import json
+import hashlib
+import math
 import re
 import tempfile
 import urllib.request
@@ -294,6 +296,15 @@ class SportsbetNBAExtractor:
                         formatted = self._format_as_sportsbet(game_name, away_abbr, home_abbr, cleaned, match)
                         formatted["research_markets"] = self._research_markets(
                             sportsbook, match.get("event_id"), captured_at)
+                        # Research-only: never change existing odds or clocks if
+                        # a source identity cannot be captured safely.
+                        try:
+                            receipt = self._research_source_capture(
+                                sportsbook, match.get("event_id"), captured_at, extracted, formatted)
+                            if receipt is not None:
+                                formatted["research_source_capture"] = receipt
+                        except Exception:  # noqa: BLE001 - optional evidence must not block extraction
+                            pass
                         all_odds_data[f"{away_abbr}_{home_abbr}"] = formatted
                         print(f"   ✅ 成功提取 {len(cleaned)} 種類別，已格式化為 {away_abbr} @ {home_abbr}")
                     else:
@@ -345,6 +356,97 @@ class SportsbetNBAExtractor:
             if sides:
                 result[category].append({"market": name, "selections": sides})
         return result
+
+    def _research_source_capture(self, sportsbook, event_id, captured_at, extracted, formatted):
+        """Minimised same-response mapping; local clock claim, not independent proof.
+
+        Map only uniquely identified active sources that survived the existing
+        normalized parser and market classifier. Ambiguous fields remain absent.
+        Do not preserve HTML, response headers, cookies, or unrelated entities.
+        """
+        at = datetime.fromisoformat(captured_at.replace('Z', '+00:00'))
+        if at.utcoffset() is None or not isinstance(event_id, (int, str)) or isinstance(event_id, bool) or not str(event_id).strip():
+            return None
+        markets, outcomes = sportsbook.get('markets') or {}, sportsbook.get('outcomes') or {}
+        if not isinstance(markets, dict) or not isinstance(outcomes, dict):
+            return None
+        # The source response can reuse an outcome under a different event
+        # or a suspended/unclassified market. Count before filtering it.
+        from collections import Counter
+        refs = Counter()
+        for other in markets.values():
+            if not isinstance(other, dict):
+                return None
+            ids = other.get('outcomeIds', [])
+            if not isinstance(ids, list) or any(type(key) not in (str, int) or not str(key).strip() for key in ids):
+                return None
+            refs.update(str(key) for key in ids)
+        ambiguous = {k for k, n in refs.items() if n > 1}
+        candidates = {}
+        observed = Counter()
+        for market_id, market in markets.items():
+            if not isinstance(market, dict) or self._unavailable(market):
+                continue
+            name = market.get('name')
+            if (not isinstance(name, str) or self._classify_market(name) is None
+                    or (market.get('eventId') is not None and str(market['eventId']) != str(event_id))
+                    or name not in extracted):
+                continue
+            for outcome_id in market.get('outcomeIds') or []:
+                outcome = outcomes.get(str(outcome_id))
+                if not isinstance(outcome, dict) or self._unavailable(outcome):
+                    continue
+                selection = outcome.get('name')
+                if not isinstance(selection, str) or not selection:
+                    continue
+                handicap = outcome.get('handicap')
+                if handicap and isinstance(handicap, dict):
+                    selection = f"{selection} {handicap.get('display') or handicap.get('value')}"
+                selection = selection.strip()
+                # Count before any provenance/price rejection. Otherwise two
+                # same-price source legs can accidentally appear unique.
+                identity = (name, selection)
+                observed[identity] += 1
+                if str(outcome_id) in ambiguous:
+                    continue
+                if any(key in outcome and (type(outcome[key]) not in (str, int)
+                                           or str(outcome[key]) != str(expected))
+                       for key, expected in (('eventId', event_id), ('marketId', market_id), ('id', outcome_id))):
+                    continue
+                if ('id' in market and (type(market['id']) not in (str, int)
+                                         or str(market['id']) != str(market_id))):
+                    continue
+                price = outcome.get('winPrice')
+                if isinstance(price, dict):
+                    num, den = price.get('num'), price.get('den')
+                    if (type(num) not in (int, float) or type(den) not in (int, float)
+                            or not math.isfinite(num) or not math.isfinite(den) or den <= 0):
+                        continue
+                    raw_price = {'num': num, 'den': den}
+                    normal_price = str(round(1 + num / den, 2))
+                elif type(price) in (int, float) and math.isfinite(price):
+                    raw_price, normal_price = price, str(price)
+                else:
+                    continue
+                candidates.setdefault(identity, []).append({
+                    'market_id': str(market_id), 'outcome_id': str(outcome_id),
+                    '_event_bound': market.get('eventId') is not None, 'market': name, 'selection': selection,
+                    'source_price': raw_price, 'normalized_price': normal_price,
+                })
+        rows = [{k: v for k, v in values[0].items() if k != '_event_bound'}
+                for (name, selection), values in sorted(candidates.items())
+                if observed[name, selection] == 1 and len(values) == 1 and values[0]['_event_bound']
+                and extracted.get(name, {}).get(selection) == values[0]['normalized_price']
+                and float(values[0]['normalized_price']) > 1]
+        if not rows:
+            return None
+        normalized = {key: formatted.get(key) for key in ('game_lines', 'player_props', 'player_props_two_way')}
+        raw = json.dumps(normalized, sort_keys=True, ensure_ascii=False,
+                         separators=(',', ':'), allow_nan=False).encode('utf-8')
+        return {'version': 1, 'source': 'sportsbet_response_projection',
+                'mapping_scope': 'partial_unverified', 'event_id': str(event_id), 'response_completed_at_utc': at.astimezone(timezone.utc).isoformat(),
+                'normalized_odds_sha256': hashlib.sha256(raw).hexdigest(),
+                'source_rows': rows, 'ambiguous_rows_omitted': len(ambiguous) + sum(n > 1 for n in observed.values())}
 
     @staticmethod
     def _sgm_pricing_context(sportsbook, event_id):

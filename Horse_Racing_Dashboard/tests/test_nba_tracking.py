@@ -850,3 +850,54 @@ def test_featured_buffer_uses_same_direction_and_unknowns(tmp_path):
     assert nt._featured_buffer(report, {**pick, 'side': 'over'}) == -0.5
     assert nt._featured_buffer(report, {**pick, 'player': 'missing'}) is None
     assert nt._featured_buffer(tmp_path / 'missing', pick) is None
+
+
+def test_operational_view_same_records_and_no_extra_work(tmp_path, monkeypatch):
+    from services import nba_tracking as nt
+    from nba_daily_auto import nba_combo_roi
+    publication(tmp_path)
+    results(tmp_path)
+    full = build(tmp_path)
+    def forbidden(*args, **kwargs):
+        raise AssertionError('unrelated dashboard calculation')
+    for name in ('_bet_return_days', '_featured_v2', '_recal_forward', '_featured_forward_counts'):
+        monkeypatch.setattr(nt, name, forbidden)
+    cards = nt.build_tracking([tmp_path], tmp_path, lambda *a, **k: (True, []), cards_only=True)
+    assert cards['target_date'] is None and cards['cards_only'] is True
+    nba_combo_roi.require_board_coverage(cards, DAY)
+    for key in ('records', 'featured_records', 'covered_dates', 'warnings', 'ladbrokes_records',
+                'ladbrokes_scanned_days', 'ladbrokes_activity', 'status', 'featured_clv'):
+        assert full[key] == cards[key]
+    assert full['records'][0]['state'] == 'won'
+
+
+def test_day_scoped_tracking_ignores_other_dates_and_cannot_replace_roi(tmp_path, monkeypatch):
+    from services import nba_tracking as nt
+    from nba_daily_auto import nba_combo_roi
+    publication(tmp_path)
+    results(tmp_path, ('miss', 'hit'))
+    other = '2026-11-25'
+    publication(tmp_path, day=other)
+    (tmp_path / 'ledger' / (other + '.jsonl')).write_text('corrupt')
+    actual = nt.verified_published_reports
+    verified_days = []
+    def verify(folder, day, *args, **kwargs):
+        verified_days.append(day)
+        return actual(folder, day, *args, **kwargs)
+    monkeypatch.setattr(nt, 'verified_published_reports', verify)
+    def scoped(day):
+        return nt.build_tracking([tmp_path], tmp_path, lambda *a, **k: (True, []),
+                                 cards_only=True, target_date=day)
+    card = scoped(DAY)
+    assert verified_days == [DAY]
+    assert card['target_date'] == DAY and card['covered_dates'] == [DAY]
+    assert card['warnings'] == [] and card['records'][0]['state'] == 'lost'
+    with pytest.raises(ValueError, match='coverage'):
+        nba_combo_roi.require_board_coverage(card, DAY)
+    assert 'settlement_unavailable:' + other in scoped(other)['warnings']
+    assert scoped('2030-01-01')['status'] == 'unavailable'
+    for invalid in ('2026-1-1', '2026-02-30', 1, True):
+        with pytest.raises(ValueError):
+            scoped(invalid)
+    with pytest.raises(ValueError):
+        nt.build_tracking([tmp_path], tmp_path, lambda *a, **k: (True, []), target_date=DAY)

@@ -355,6 +355,17 @@ def default_target(platform: str) -> str:
     return datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
 
 
+def _optional_top2(cur, target, platform):
+    """The additional display calibration may fail independently of WIN and top three."""
+    try:
+        fit = top2_params_before(cur, target, platform)
+        if fit["status"] == "ok" and not all(math.isfinite(fit[k]) for k in ("a", "alpha", "gamma")):
+            raise ValueError("non-finite parameters")
+        return fit
+    except (np.linalg.LinAlgError, ValueError, KeyError, TypeError, ArithmeticError):
+        return {"status": "fit_failed", "reason": "top2_calibration_unavailable"}
+
+
 def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str | None, previous: dict | None = None,
           sources: dict | None = None) -> dict:
     cur = current_model_races(races, platform, mid, epoch)
@@ -370,6 +381,9 @@ def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str
                     "field_logit": "log(3/max(N-3,1e-9)) (AU ruler v2)" if platform == "au"
                     else "log(3/(max(N,4)-3)) (HKJC replay ruler v5)"},
         **p,
+        # Same pre-meeting top-two calibration used by both second-stage
+        # place models. Cache it once here, even when there are no odds.
+        "top2": _optional_top2(cur, target, platform),
         "reference_all_models": {k: ref[k] for k in ("status", "fit_until", "n_races", "n_days", "a", "alpha",
                                                      "gamma", "beta_win")},
         "sources": sources or {},
