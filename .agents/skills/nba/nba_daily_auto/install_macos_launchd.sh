@@ -65,7 +65,7 @@ done
 
 echo
 echo "NBA Wong Choi automation installed:"
-echo "  warmup   19:00 (tomorrow; no publish/content card)"
+echo "  warmup   19:00 (tomorrow; no publish/content card); 20:10 lock retry if needed"
 echo "  pregame  21:00 production (+21:45 retry if any game was partial) + 06:30 unstarted-only final refresh"
 echo "  results  source tip +150m, retry every 15m until verified Final (local timer; no early fetch)"
 echo "  postgame 18:30 + 21:30 (archive)"

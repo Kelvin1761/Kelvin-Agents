@@ -11,7 +11,7 @@ import json
 import os
 import sys
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Sequence
 from zoneinfo import ZoneInfo
@@ -294,6 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--attempt", type=int, default=1)
     parser.add_argument("--max-attempts", type=int, default=3)
+    parser.add_argument("--warmup-lock-retry", action="store_true",
+                        help="Only retry a skipped-locked NBA warmup attempt 1.")
     parser.add_argument("--meeting-url")
     parser.add_argument(
         "--force", action="store_true",
@@ -343,16 +345,50 @@ def main(
         parser.error(str(exc))
 
     identity = RunIdentity(domain, mode, target, slot, args.attempt)
+    if args.warmup_lock_retry:
+        if (domain, mode, slot, args.attempt, args.max_attempts, args.freshness_role) != (
+            Domain.NBA, "pregame", "19:00", 2, 2, "warmup"
+        ) or args.force:
+            parser.error("--warmup-lock-retry requires NBA warmup attempt 2, max attempts 2")
+        slot_dir = manifest_path(args.state_root.expanduser().resolve() / "runs", identity).parent
+        reason = "attempt_1_not_skipped_locked"
+        try:
+            manifests = list(slot_dir.glob("attempt-*.json"))
+            if (slot_dir / "attempt-2.json").exists():
+                reason = "attempt_2_exists"
+            else:
+                records = [RunManifest.load(path) for path in manifests]
+                if any(record.state is RunState.SUCCEEDED for record in records):
+                    reason = "already_succeeded"
+                else:
+                    first_path = slot_dir / "attempt-1.json"
+                    first = next((record for path, record in zip(manifests, records) if path == first_path), None)
+                    if first and first.state is RunState.BLOCKED and any(
+                        op.get("status") == "skipped_locked"
+                        for op in first.payload.get("operations", [])
+                        if isinstance(op, dict)
+                    ):
+                        reason = ""
+        except (OSError, ValueError, KeyError, TypeError):
+            reason = "invalid_manifest"
+        if not reason and clock.astimezone(SYDNEY) > datetime.combine(target - timedelta(days=1), time(20, 40), tzinfo=SYDNEY):
+            print(json.dumps({"status": "warmup_retry_noop", "reason": "過咗截止",
+                              "severity": "critical", "target_date": target.isoformat(), "scheduled_slot": slot}, ensure_ascii=False))
+            return 75
+        if reason:
+            print(json.dumps({"status": "warmup_retry_noop", "reason": reason,
+                              "target_date": target.isoformat(), "scheduled_slot": slot}))
+            return 0
     metadata = {
         "freshness_role": args.freshness_role,
         "meeting_url": args.meeting_url,
         "force": args.force,
-        "scheduler_args": tuple(scheduler_args),
+        "scheduler_args": tuple(scheduler_args) + (("--warmup-retry-deadline",) if args.warmup_lock_retry else ()),
     }
     request = RunRequest(identity, operation, dry_run=args.dry_run, metadata=metadata)
     state_root = args.state_root.expanduser().resolve()
     retry = RetryPolicy(max_attempts=args.max_attempts)
-    if not args.dry_run:
+    if not args.dry_run and not args.warmup_lock_retry:
         request = _next_request(
             request, state_root, retry,
             force=args.force,
@@ -372,6 +408,7 @@ def main(
         "state": result.state.value,
         "status": result.status,
         "severity": event.severity.value,
+        "message": event.message,
         "notification_dedup_key": event.dedup_key,
         "artifacts": list(result.artifacts),
         "detail": dict(result.detail),
