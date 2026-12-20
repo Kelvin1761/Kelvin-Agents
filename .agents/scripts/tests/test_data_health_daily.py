@@ -1025,3 +1025,37 @@ def test_runtime_alert_deduplicates_changes_and_recovery(tmp_path, monkeypatch):
     D.write_and_notify(report, telegram=True)
     D.write_and_notify(report, telegram=True)
     assert len(sent) == 3 and "已恢復" in sent[-1][0]
+
+
+@pytest.mark.parametrize("value", [NOW + 1, NOW + 86400, float('nan'), float('inf'), 'tomorrow', True, 10**500])
+@pytest.mark.parametrize("by_schedule", [True, False])
+def test_clock_failure_does_not_clear_or_stop_other_checks(value, by_schedule):
+    broken = D.Source("x", "clock", None if by_schedule else 30, lambda: value,
+                      since=(lambda: NOW-H) if by_schedule else None)
+    a, b = D.check_sources([broken, src('next', 1, 30)], NOW, ACT)
+    assert a['status'] == 'error' and not a['fresh'] and a['age_h'] is None
+    assert b['status'] == 'ok'
+    assert D._alarm_state(_rep([("clock", a['status'])]))["src:tennis:clock"] == "bad"
+
+
+def test_timestamp_exactly_now_is_valid_and_warning_cannot_hide_a_future_value():
+    regular, other = D.check_sources([
+        src('match', 0, 30), src('conflict', -5, 30, warning=lambda: 'otherwise warn')], NOW, ACT)
+    assert regular['status'] == 'ok'
+    assert other['status'] == 'error' and '時鐘' in other['error']
+
+
+
+
+def test_source_updated_during_live_read_does_not_override_pinned_time(monkeypatch):
+    clock = [NOW]
+    def read():
+        clock[0] = NOW + 4
+        return NOW + 3
+    monkeypatch.setattr(D.time,"time", lambda:clock[0])
+    s = D.Source('x', 'sample', 1, read)
+    live = D.check_sources([s], activity=ACT)[0]
+    assert live['status'] == 'ok' and live['age_h'] >= 0
+    assert D.check_sources([s], NOW, ACT)[0]['status'] == 'error'
+    future = D.Source('x','sample',1, lambda: NOW + 5)
+    assert D.check_sources([future],activity=ACT)[0]['status'] == 'error'
