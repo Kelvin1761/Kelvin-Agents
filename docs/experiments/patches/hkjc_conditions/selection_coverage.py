@@ -55,7 +55,7 @@ def from_verified_race(race, horse, tables, *, results_verified, place_count=Non
             or any(type(n) is not int or n < 1 or type(p) is not int or p < 1
                    for n, p in positions.items())):
         raise ValueError('invalid verified positions')
-    if place_count is not None and (type(place_count) is not int or place_count < 1):
+    if place_count is not None and (type(place_count) is not int or place_count not in (2, 3)):
         raise ValueError('invalid place basis')
     item = {'horse': horse}
     for market, limit in (('WIN', 1), ('PLA', place_count)):
@@ -83,7 +83,7 @@ def _leg(evidence, key, horse, market):
     item = evidence.get(key)
     if item is None:
         return None, False, 'missing', 'missing'
-    if not isinstance(item, dict) or item.get('horse') != horse:
+    if not isinstance(item, dict) or type(item.get('horse')) is not int or item.get('horse') != horse:
         raise ValueError('evidence identity mismatch')
     row = item.get(market)
     if row is None:
@@ -95,6 +95,8 @@ def _leg(evidence, key, horse, market):
         raise ValueError('unverified outcome')
     if type(priced) is not bool or (priced and hit is None):
         raise ValueError('invalid payout verification')
+    if hit is None and row.get('result_verified') is not False:
+        raise ValueError('unverified outcome')
     outcome_reason = row.get('outcome_reason') if hit is None else None
     price_reason = row.get('price_reason') if not priced else None
     if (hit is None and outcome_reason not in REASONS) or (not priced and price_reason not in REASONS):
@@ -134,7 +136,7 @@ def _finish(group):
     return group
 
 
-def evaluate(cards, chosen, evidence):
+def evaluate(cards, chosen, evidence, *, calendar=None):
     """Audit pre-frozen `three_leg.select_days` choices on the full calendar.
 
     evidence[(day, race)] = {'horse': selected_number, 'WIN': market, 'PLA': market}.
@@ -146,7 +148,7 @@ def evaluate(cards, chosen, evidence):
     """
     if not isinstance(cards, list) or not isinstance(chosen, dict) or not isinstance(evidence, dict):
         raise ValueError('invalid inputs')
-    reference, _ = three_leg.select_days(cards)
+    reference, _ = three_leg.select_days(cards, calendar=calendar)
     if set(reference) != set(chosen):
         raise ValueError('calendar mismatch')
     lookup = {(r['date'], r['race']): r for r in cards}
@@ -157,6 +159,8 @@ def evaluate(cards, chosen, evidence):
     for day in sorted(chosen):
         selection = chosen[day]
         if selection is None:
+            if reference[day] is not None:
+                raise ValueError('eligible opportunity removed')
             excluded['invalid_or_incomplete_card'] += 1
             continue
         if selection != reference[day] or len(selection) != 3:

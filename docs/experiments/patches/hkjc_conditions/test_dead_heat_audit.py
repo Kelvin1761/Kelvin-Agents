@@ -80,3 +80,54 @@ def test_matching_but_nonstandard_rank_gap_fails():
     rows[3] = row('3',4,'A004')
     with pytest.raises(ValueError,match='inconsistent_finish_gaps'):
         m.inspect(page(rows),race,card)
+
+
+@pytest.mark.parametrize("status,active,uncertain", [
+    ("PU", 5, False), ("UR", 5, False), ("WV", 4, False), ("TNP", 4, True),
+    ("WXNR", 4, True), ("FE", 5, False), ("DISQ", 5, False), ("DNF", 5, False)])
+def test_audit_unplaced_requires_exact_null_dates_and_surface(status, active, uncertain, monkeypatch):
+    race, card, rows = inputs()
+    card[5] = {"烙號": "A005", "HKJC馬匹ID": "HK_2020_A005"}
+    race["field"] = 4
+    race["horses"].append({"n": 5, "pos": None})
+    html = page(rows + [row(status, 5, "A005")]).replace(
+        '<div class="raceMeeting_select">', '<div class="raceMeeting_select"><div class="race_tab">tab</div>')
+    monkeypatch.setattr(m.historic, "race_conditions", lambda *_: ("", "草地 - A 賽道"))
+    out = m.inspect(html, race, card, audit_unplaced=True)
+    assert out["starters"] == active and out["uncertain"] is uncertain
+    assert out["unplaced"] == {5: status}
+    expected_error = "runner_or_position" if status in {"WV", "PU", "TNP", "UR", "DNF"} else "unknown_nonfinish_status"
+    with pytest.raises(ValueError, match=expected_error):
+        m.inspect(html, race, card)
+    with pytest.raises(ValueError, match="finish_count"):
+        m.inspect(html, {**race, "field":5}, card, audit_unplaced=True)
+    with pytest.raises(ValueError, match="surface"):
+        m.inspect(html, {**race, "awt":True}, card, audit_unplaced=True)
+    race["horses"][-1]["pos"] = 5
+    with pytest.raises(ValueError, match="unverified_nonfinish_roster"):
+        m.inspect(html, race, card, audit_unplaced=True)
+
+
+@pytest.mark.parametrize('number', ['', 7])
+def test_only_verified_extra_withdrawals_outside_card(number, monkeypatch):
+    race, card, rows = inputs()
+    card[5] = {"烙號": "A005", "HKJC馬匹ID": "HK_2020_A005"}
+    race.update(field=4)
+    race["horses"].append({"n":5,"pos":None})
+    rows.append(row("FE",5,"A005"))
+    monkeypatch.setattr(m.historic, "race_conditions", lambda *_: ("", "草地 - A 賽道"))
+
+    def parse(extras):
+        raw = page(rows + extras).replace(
+            '<div class="raceMeeting_select">','<div class="raceMeeting_select"><div class="race_tab">tab</div>')
+        return m.inspect(raw,race,card,audit_unplaced=True)
+
+    extra = row("WV", number, "A006")
+    result = parse([extra])
+    assert result["extra"] == 1 and result["starters"] == 5
+    assert result["unplaced"] == {5: "FE"} and not result["uncertain"]
+    for bad in [[extra,extra],[row("PU",number,"A006")],[row("WV",number,"A005")],
+                [row("WV",number,"A005").replace("2020","2021")],
+                [row("WV",1,"A006")],[extra.replace("/horse?", "https://example.org/horse?")]]:
+        with pytest.raises(ValueError):
+            parse(bad)

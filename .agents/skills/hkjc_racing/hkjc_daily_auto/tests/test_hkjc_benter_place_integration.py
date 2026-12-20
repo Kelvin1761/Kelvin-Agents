@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from test_hkjc_benter_stage2 import _integration_meeting, m
+from test_hkjc_benter_stage2 import _integration_meeting, _preview_card, m
 import hkjc_benter_place as place
 import hkjc_benter_forward as forward
 
@@ -20,6 +20,7 @@ def test_invalid_one_arm_other_arm_seals_and_previews(tmp_path, monkeypatch, arm
 
     meeting = _integration_meeting(tmp_path, monkeypatch)
     names = {'1': '甲', '2': '乙', '3': '丙', '4': '丁'}
+    _preview_card(meeting, names)
     snap = meeting / 'Prediction_Snapshots/one'
     logic = snap / 'Race_1_Logic.json'
     logic.write_text(json.dumps({'horses': {n: {'horse_name': name, 'python_auto': {

@@ -592,12 +592,27 @@ def test_v2_fit_warmup_boundary(tmp_path, monkeypatch, days, expected):
     assert m.fit_alpha_beta(rows, '2027-03-01', 'v1', tmp_path)['calibration'] == expected
 
 
+def _preview_card(meeting, names):
+    path = meeting / "HKJC_Odds_History.json"
+    doc = json.loads(path.read_bytes())
+    for snap in doc["snapshots"]:
+        snap["races"]["1"]["scratched"] = []
+    path.write_text(json.dumps(doc))
+    (meeting / "Race_1_Logic.json").write_text(json.dumps({
+        "race_analysis": {"race_number": 1},
+        "horses": {n: {"horse_name": name} for n, name in names.items()}}))
+    (meeting / "12-16 Race 1 排位表.md").write_text(
+        "日期: 2026-12-16\n地點: 跑馬地\n場次: 第1場\n時間: 11:00\n" +
+        "".join(f"馬號: {n}\n馬名: {name}\n" for n, name in names.items()))
+
+
 def test_later_snapshot_does_not_hide_eligible_snapshot(tmp_path, monkeypatch):
     import hashlib
     import shutil
     import hkjc_benter_preview as preview
     import model_probability as model
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    _preview_card(meeting, {'1': '甲', '2': '乙'})
     history_path = meeting / 'HKJC_Odds_History.json'
     history = json.loads(history_path.read_text())
     history['snapshots'][0]['captured_at'] = '2026-12-16T10:45:00+08:00'

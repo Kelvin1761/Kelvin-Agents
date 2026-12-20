@@ -426,7 +426,8 @@ def _live_window(forecasts, number, origin, now, day):
     return None
 
 
-def _live_field(win, forecasts, number, observed):
+def _live_field(win, forecasts, number, observed, *, need_place=True):
+    """Require WIN throughout. Only the WIN-only preview can omit PLA."""
     from hkjc_benter_stage2 import select_quote, timestamp
     start = timestamp(forecasts[number]["start_at"])
     quote = select_quote(win, int(number), start, cutoff=observed)
@@ -443,7 +444,7 @@ def _live_field(win, forecasts, number, observed):
         if market is not None and (market.get("pre_race") is not True
                 or market.get("scratched") != [] or set(market["runners"]) != expected
                 or market.get("win_status") != "START_SELL"
-                or market.get("place_status") != "START_SELL"):
+                or (need_place and market.get("place_status") != "START_SELL")):
             return False
     return True
 

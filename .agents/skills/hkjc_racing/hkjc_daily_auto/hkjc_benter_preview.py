@@ -13,14 +13,57 @@ import hkjc_benter_stage2 as win
 import hkjc_benter_place as place
 
 ROOT = Path(__file__).resolve().parents[4]
-for directory in (ROOT, ROOT / '.agents/skills/shared_racing/scripts',
+for directory in (ROOT, ROOT / '.agents/skills', ROOT / '.agents/skills/shared_racing/scripts',
                   ROOT / '.agents/skills/shared_wong_choi',
                   ROOT / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 
 
-def build_preview(meeting, now, *, data_root):
+# 56 meetings took 20.5 s on first read. Give one isolated read + a final
+# source check headroom, with no extension to any scoring or release deadline.
+PREVIEW_TIMEOUT = 45
+
+
+def _read_history(path):
+    from shared_wong_choi.immutable_snapshot import bounded_regular_read
+    return bounded_regular_read(path)
+
+
+def _ledger_revision(path):
+    try:
+        state = path.stat()
+    except FileNotFoundError:
+        return None
+    return state.st_dev, state.st_ino, state.st_size, state.st_mtime_ns, state.st_ctime_ns
+
+
+def _unavailable(meeting, history, candidates, rows, now):
+    """Veto stale identity, time and pool status without changing frozen prices."""
+    import hkjc_exotic_shadow as shadow
+
+    if not rows:
+        return set()
+    fields = {}
+    for row in rows:
+        number = str(row["race"])
+        runners = row["runners"]
+        field = {"horse_numbers": [int(item["no"]) for item in runners],
+                 "horse_names": {str(item["no"]): item["name"] for item in runners},
+                 "start_at": candidates[row["race"]][0][1].isoformat()}
+        if fields.setdefault(number, field) != field:
+            raise ValueError("inconsistent preview identities")
+    vetoed = shadow.quote_vetoes(meeting, fields, as_of=now)
+    hidden = set()
+    for row in rows:
+        number = str(row["race"])
+        if number in vetoed or not shadow._live_field(
+                history, fields, number, now, need_place=row["arm"] != "hkjc_win_t10"):
+            hidden.add((row["race"], row["arm"]))
+    return hidden
+
+
+def build_preview(meeting, now, *, data_root, clock=None, verify=None):
     import model_probability as model
     from wongchoi_paths import prediction_snapshot_dir
 
@@ -30,15 +73,45 @@ def build_preview(meeting, now, *, data_root):
     day, venue = meeting.name[:10], meeting.name[11:]
     if day != now.astimezone(win.HK).date().isoformat():
         raise ValueError('not today in Hong Kong')
-    history = json.loads((meeting / 'HKJC_Odds_History.json').read_text(encoding='utf-8'))
-    win.validate_history(history, day, venue)
-    records = win._read_records(Path(data_root) / 'HKJC_Benter_Stage2.jsonl')
+    ledger = Path(data_root) / 'HKJC_Benter_Stage2.jsonl'
+    ledger_revision = _ledger_revision(ledger)
+    records = win._read_records(ledger)
     version = model.model_id('hkjc')
     prior, _ = model.collect('hkjc', Path(data_root), until=day, fail_offline=True)
     prior = [r for r in prior if r['date'] < day]
     coefficients = {'hkjc_win_t10': win.fit_alpha_beta(records, day, version, Path(data_root)),
                     'hkjc_pla_t10': place.fit_records(records, day, version, Path(data_root))}
-    candidates = win.scoring_candidates(prediction_snapshot_dir(meeting, 'Prediction_Snapshots'), as_of=now)
+    # Gather current observations after cold historical I/O, not before it.
+    if clock:
+        ready = clock()
+        if ready.utcoffset() is None or ready < now or ready.astimezone(win.HK).date().isoformat() != day:
+            raise ValueError('clock changed while reading history')
+        now = ready
+    path = meeting / 'HKJC_Odds_History.json'
+    raw = _read_history(path)
+    history = json.loads(raw)
+    win.validate_history(history, day, venue)
+    def current_snapshots(at):
+        location = prediction_snapshot_dir(meeting, 'Prediction_Snapshots')
+        return win.scoring_candidates(location, as_of=at)
+    candidates = current_snapshots(now)
+    if verify is not None:
+        def recheck(read_clock):
+            at = read_clock()
+            if (at < now or current_snapshots(at) != candidates
+                    or _ledger_revision(ledger) != ledger_revision
+                    or model.model_id('hkjc') != version
+                    or _unavailable(meeting, history, candidates, output, at)
+                    or _read_history(path) != raw):
+                raise ValueError('inputs changed during preview')
+            final = read_clock()
+            if final < at or final.astimezone(win.HK).date().isoformat() != day:
+                raise ValueError('publication time changed')
+            for row in output:
+                post = candidates[row["race"]][0][1]
+                if final >= post or row["locked"] != (final >= post - timedelta(minutes=10)):
+                    raise ValueError('race crossed cutoff during preview')
+        verify.append(recheck)
     output = []
     for number, snapshots in sorted(candidates.items()):
         post = snapshots[0][1]
@@ -68,6 +141,8 @@ def build_preview(meeting, now, *, data_root):
                     continue
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             continue
+    hidden = _unavailable(meeting, history, candidates, output, now)
+    output = [row for row in output if (row["race"], row["arm"]) not in hidden]
     return {'day': day, 'generated_at': now.isoformat(), 'label': 'Shadow・未驗證・未入分・賽前預覽', 'races': output}
 
 
@@ -79,31 +154,42 @@ def trigger_kv_flush():
         pass  # Preview generation must remain independent of publication.
 
 
-def write_preview(root, now=None):
+def write_preview(root, now=None, *, clock=None):
+    """Return False when an eligible meeting failed; the worker can retry."""
     from hkjc_racing_engine.live_priors import hk_today
-    now = now or datetime.now(win.HK)
+    clock = clock or ((lambda: now) if now is not None else (lambda: datetime.now(win.HK)))
     root = Path(root)
     day = hk_today().isoformat()
+    success = True
     for meeting in root.glob(day + '_*'):
         if not meeting.is_dir():
             continue
         try:
-            payload = build_preview(meeting, now, data_root=root)
+            if meeting.is_symlink():
+                raise ValueError('linked meeting')
+            checks = []
+            payload = build_preview(meeting, clock(), data_root=root, clock=clock, verify=checks)
             fd, name = tempfile.mkstemp(prefix='.benter-preview-', dir=meeting)
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8') as f:
                     json.dump(payload, f, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
                     f.write('\n')
+                if payload.get("races") and len(checks) != 1:
+                    raise ValueError('unverified preview inputs')
+                for check in checks:
+                    check(clock)
                 os.replace(name, meeting / 'HKJC_Benter_Preview.json')
                 trigger_kv_flush()
             finally:
                 if os.path.exists(name):
                     os.unlink(name)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f'Benter preview warning: {meeting.name}: {exc}', file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+            success = False
+            print(f'Benter preview warning: {day}: {type(exc).__name__}', file=sys.stderr)
+    return success
 
 
-def throttled_worker(root, timeout=20, interval=120):
+def throttled_worker(root, timeout=PREVIEW_TIMEOUT, interval=120):
     import fcntl
     import subprocess
     import time
@@ -119,7 +205,8 @@ def throttled_worker(root, timeout=20, interval=120):
         except ValueError:
             last = 0
         now = time.time()
-        if 0 <= now - last < interval:
+        cooldown = min(30, interval) if last < 0 else interval
+        if 0 <= now - abs(last) < cooldown:
             return 'throttled'
         lock.seek(0)
         lock.truncate()
@@ -131,13 +218,17 @@ def throttled_worker(root, timeout=20, interval=120):
             if result.stderr:
                 print(result.stderr.decode('utf-8', errors='replace'), file=sys.stderr, end='')
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
-            print(f'Benter preview warning: {exc}', file=sys.stderr)
+            lock.seek(0)
+            lock.truncate()
+            lock.write(str(-time.time()))
+            lock.flush()
+            print(f'Benter preview warning: {type(exc).__name__} elapsed={max(0, time.time()-now):.1f}s', file=sys.stderr)
             return 'failed'
     return 'ok'
 
 
 if __name__ == '__main__':
     if sys.argv[1] == '--compute':
-        write_preview(Path(sys.argv[2]))
+        sys.exit(0 if write_preview(Path(sys.argv[2])) else 1)
     elif sys.argv[1] == '--worker':
         throttled_worker(Path(sys.argv[2]))

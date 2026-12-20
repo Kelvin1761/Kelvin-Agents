@@ -74,8 +74,8 @@ def test_seals_match_pre_refactor_bytes(tmp_path, monkeypatch, scenario):
     import json
     import subprocess
     import types
-    from test_hkjc_benter_stage2 import _integration_meeting
 
+    from test_hkjc_benter_stage2 import _integration_meeting
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
     names = {'1': '甲', '2': '乙', '3': '丙', '4': '丁'}
     snap = meeting / 'Prediction_Snapshots/one'
@@ -133,11 +133,18 @@ def test_seals_match_pre_refactor_bytes(tmp_path, monkeypatch, scenario):
     assert new_rows == old_rows
 
 
+def _live_meeting(tmp_path, monkeypatch):
+    from test_hkjc_benter_stage2 import _integration_meeting, _preview_card
+
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    _preview_card(meeting, {"1": "甲", "2": "乙"})
+    return meeting
+
+
 def test_preview_uses_only_quotes_available_now_and_does_not_write(tmp_path, monkeypatch):
     import json
     import hkjc_benter_preview as preview
-    from test_hkjc_benter_stage2 import _integration_meeting
-    meeting = _integration_meeting(tmp_path, monkeypatch)
+    meeting = _live_meeting(tmp_path, monkeypatch)
     path = meeting / 'HKJC_Odds_History.json'
     history = json.loads(path.read_text())
     earlier = json.loads(json.dumps(history['snapshots'][0]))
@@ -169,7 +176,7 @@ def test_worker_throttle_and_timeout_warn(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(subprocess, 'run', timeout)
     assert preview.throttled_worker(tmp_path) == 'failed'
     assert preview.throttled_worker(tmp_path) == 'throttled'
-    assert calls == [20]
+    assert calls == [45]  # hard cap on cold historical I/O and pre-publish recheck
     assert 'warning' in capsys.readouterr().err
 
 
@@ -178,9 +185,8 @@ def test_preview_parses_verified_bytes_after_file_changes(tmp_path, monkeypatch)
     import json
     import hkjc_benter_preview as preview
     import model_probability as model
-    from test_hkjc_benter_stage2 import _integration_meeting
 
-    meeting = _integration_meeting(tmp_path, monkeypatch)
+    meeting = _live_meeting(tmp_path, monkeypatch)
     logic = meeting / 'Prediction_Snapshots/one/Race_1_Logic.json'
     original = logic.read_bytes()
     real_sha256 = hashlib.sha256
@@ -242,3 +248,144 @@ def test_write_preview_triggers_detached_kv(tmp_path, monkeypatch):
     assert calls[0][0][0][-1] == '--flush' and calls[0][1]['start_new_session']
     monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: (_ for _ in ()).throw(OSError()))
     preview.write_preview(tmp_path)
+
+
+def _publication(tmp_path, monkeypatch):
+    import hkjc_benter_preview as preview
+    from hkjc_racing_engine import live_priors
+    meeting = _live_meeting(tmp_path, monkeypatch)
+    start = datetime.fromisoformat("2026-12-16T11:00:00+08:00")
+    target = meeting / "HKJC_Benter_Preview.json"
+    target.write_bytes(b"prior")
+    monkeypatch.setattr(live_priors, "hk_today", lambda: start.date())
+    calls = []
+    monkeypatch.setattr(preview, "trigger_kv_flush", lambda: calls.append(1))
+    return preview, meeting, target, calls, start
+
+
+@pytest.mark.parametrize("mode", ["cutoff", "jump", "price", "snapshot", "ledger", "rollover", "backward"])
+def test_publisher_rechecks_cutoffs_and_reads(tmp_path, monkeypatch, mode):
+    import json
+    preview, meeting, target, calls, start = _publication(tmp_path, monkeypatch)
+    path = meeting / "HKJC_Odds_History.json"
+    doc = json.loads(path.read_bytes())
+    doc["snapshots"][0]["captured_at"] = (start - timedelta(minutes=14)).isoformat()
+    path.write_text(json.dumps(doc))
+    early = start - timedelta(minutes=11 if mode == "cutoff" else 8)
+    ticks = []
+    def clock():
+        ticks.append(1)
+        if len(ticks) < 3:
+            return early
+        if mode == "price":
+            path.write_bytes(path.read_bytes() + b" ")
+        elif mode == "snapshot":
+            (meeting / "Prediction_Snapshots/one/Race_1_Logic.json").write_bytes(b"{}")
+        elif mode == "ledger":
+            (tmp_path / "HKJC_Benter_Stage2.jsonl").write_bytes(b"{}")
+        elif mode == "rollover":
+            return early + timedelta(days=1)
+        elif mode == "backward":
+            return early - timedelta(minutes=1)
+        elif mode == "jump":
+            return start
+        elif mode == "cutoff":
+            return start - timedelta(minutes=10)
+        return early
+    assert not preview.write_preview(tmp_path, clock=clock)
+    assert target.read_bytes() == b"prior" and calls == []
+    assert not list(meeting.glob(".benter-preview-*"))
+
+
+def test_slow_collect_uses_current_day_and_current_clock_before_live_quote(tmp_path, monkeypatch):
+    import json
+    import model_probability as model
+    preview, meeting, target, calls, start = _publication(tmp_path, monkeypatch)
+    clock = [start - timedelta(minutes=11)]
+    def slow(*args, **kwargs):
+        assert kwargs == {"until": "2026-12-16", "fail_offline": True}
+        clock[0] += timedelta(minutes=2)
+        return [], {}
+    monkeypatch.setattr(model, "collect", slow)
+    assert preview.write_preview(tmp_path, clock=lambda: clock[0])
+    doc = json.loads(target.read_bytes())
+    assert datetime.fromisoformat(doc["generated_at"]) == clock[0]
+    assert doc["races"][0]["locked"] is True and calls == [1]
+    assert not (tmp_path / "HKJC_Benter_Stage2.jsonl").exists()
+
+
+def test_failed_child_has_shorter_bounded_retry_and_success_throttles(tmp_path, monkeypatch):
+    import subprocess
+    import time
+    from types import SimpleNamespace
+    import hkjc_benter_preview as preview
+    clock = [3_000_000.]
+    calls = []
+    def run(*a, **kw):
+        calls.append(kw["timeout"])
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, "synthetic")
+        return SimpleNamespace(stderr=b"")
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(subprocess, "run", run)
+    assert preview.throttled_worker(tmp_path, timeout=7) == "failed"
+    clock[0] += 29
+    assert preview.throttled_worker(tmp_path) == "throttled"
+    clock[0] += 1
+    assert preview.throttled_worker(tmp_path) == "ok"
+    clock[0] += 119
+    assert preview.throttled_worker(tmp_path) == "throttled"
+    assert calls == [7, 45]
+
+
+@pytest.mark.parametrize("mode", ["name", "reserve", "missing", "time", "scratch", "closed", "pre", "field"])
+def test_live_veto_suppresses_only_unsafe_preview(tmp_path, monkeypatch, mode):
+    import copy
+    import json
+    preview, meeting, target, calls, start = _publication(tmp_path, monkeypatch)
+    check = start - timedelta(minutes=4)
+    assert preview.build_preview(meeting, check, data_root=tmp_path)["races"]
+    path = meeting / "HKJC_Odds_History.json"
+    card = meeting / "12-16 Race 1 排位表.md"
+    if mode == "name":
+        card.write_text(card.read_text().replace("甲", "丙"))
+    elif mode == "reserve":
+        logic = meeting / "Race_1_Logic.json"
+        doc = json.loads(logic.read_bytes())
+        doc["horses"]["1"]["horse_name"] = "丙"
+        logic.write_text(json.dumps(doc))
+    elif mode == "missing":
+        card.unlink()
+    elif mode == "time":
+        card.write_text(card.read_text().replace("11:00", "11:05"))
+    else:
+        doc = json.loads(path.read_bytes())
+        snap = copy.deepcopy(doc["snapshots"][0])
+        snap["captured_at"] = (check - timedelta(seconds=30)).isoformat()
+        pool = snap["races"]["1"]
+        if mode == "field":
+            del pool["runners"]["1"]
+        else:
+            pool.update({"pre": {"pre_race": False}, "closed": {"win_status": "CLOSED"},
+                         "scratch": {"scratched": ["1"]}}[mode])
+        doc["snapshots"].append(snap)
+        path.write_text(json.dumps(doc))
+    before = path.read_bytes()
+    assert preview.write_preview(tmp_path, now=check)
+    assert json.loads(target.read_bytes())["races"] == [] and calls == [1]
+    assert path.read_bytes() == before
+
+
+def test_live_card_rechecked_before_publication(tmp_path, monkeypatch):
+    preview, meeting, target, calls, start = _publication(tmp_path, monkeypatch)
+    clock_ticks = []
+    def clock():
+        clock_ticks.append(1)
+        if len(clock_ticks) == 3:
+            card = meeting / "12-16 Race 1 排位表.md"
+            card.write_text(card.read_text().replace("乙", "丙"))
+        return start - timedelta(minutes=5)
+
+    assert not preview.write_preview(tmp_path, clock=clock)
+    assert target.read_bytes() == b"prior" and calls == []
+    assert not list(meeting.glob(".benter-preview-*"))

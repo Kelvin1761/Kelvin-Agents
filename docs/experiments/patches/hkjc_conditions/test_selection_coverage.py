@@ -122,3 +122,18 @@ def test_existing_verified_result_adapter_keeps_unpriced_known_hit():
         tool.from_verified_race(race, 1, {'WIN': {2: 2.}}, results_verified=True, place_count=2)
     with pytest.raises(ValueError, match='unverified'):
         tool.from_verified_race(race, 1, {'WIN': {1: 2.}}, results_verified=False)
+
+
+def test_cannot_drop_day_or_confuse_horse_with_boolean(cards):
+    chosen, _ = tool.three_leg.select_days(cards)
+    first = min(chosen)
+    with pytest.raises(ValueError, match="removed"):
+        tool.evaluate(cards, {**chosen, first: None}, {})
+    evidence = ev(cards, {})
+    evidence[first, 1]["horse"] = True
+    with pytest.raises(ValueError, match="identity"):
+        tool.evaluate(cards, chosen, evidence)
+    calendar = {k: {1, 2, 3} for k in chosen}
+    calendar[first].add(4)
+    checked = tool.evaluate(cards, {**chosen, first: None}, {}, calendar=calendar)
+    assert checked["overall"]["opportunities"] == 2

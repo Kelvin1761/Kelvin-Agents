@@ -21,6 +21,23 @@ def tables(html, race, card):
     from an absent market. Identity and entire roster are verified first.
     """
     details = audit.inspect(html, race, card, include_details=True)
+    return _validated_tables(html, details)
+
+
+def unplaced_tables(html, race, card):
+    """Strict opt-in for verified non-numeric finishes; no guessed starters."""
+    checked = audit.inspect(html, race, card, audit_unplaced=True)
+    if (checked["uncertain"] or checked["withdrawn"] or checked["starters"] != len(card)
+            or any(audit._career.classify_finish_status(None, code) != "started_no_finish"
+                   for code in checked["unplaced"].values())):
+        raise ValueError("ambiguous_starters")
+    details = {"positions": {h["n"]: h["pos"] for h in race["horses"] if h["pos"] is not None},
+               "uncertain_starters": False, "starters": checked["starters"],
+               "withdrawn": checked["extra"]}
+    return _validated_tables(html, details)
+
+
+def _validated_tables(html, details):
     positions = details['positions']
     errors, result = {}, {}
     try:
