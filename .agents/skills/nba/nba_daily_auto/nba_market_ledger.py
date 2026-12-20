@@ -196,6 +196,9 @@ def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
                 raise OSError("ledger changed during health scan")
 
 
+_DEFAULT_ITER_ROWS = _iter_rows
+
+
 def read_rows(root: Path, target_date: str) -> list[dict]:
     return list(_iter_rows(root, target_date))
 
@@ -1117,40 +1120,48 @@ _EVAL_FIELDS = {
 }
 
 
+EVAL_CACHE_VERSION = "1"
+
+
 def _evaluation_row(row: dict) -> dict:
     """Retain exactly the fields consumed by evaluate and prop-training summary."""
     fields = _EVAL_COMMON | _EVAL_FIELDS.get(row.get('row_type'), frozenset())
     return {key: value for key, value in row.items() if key in fields}
 
 
-def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, sgm_quotes, outcomes, as_of):
-    """Join one day's observations before reading the next. Preserve file order and ties.
+_DEFAULT_EVALUATION_ROW = _evaluation_row
 
-    All leg keys and exclusions include target_date. SGM prices use a snapshot id
-    across days, so keep those grouped until the entire window has been read.
-    """
+
+def _compute_evaluation_day(root, day, *, include_preseason, as_of):
+    """Compute one day's evaluation partition without mutating caller accumulators."""
+    import nba_ledger_cache
     import nba_prop_training
+
     rows = [_evaluation_row(row) for row in _iter_rows(root, day)]
     if any(row.get("target_date") != day for row in rows):
         raise ValueError(f"ledger date mismatch in {day}")
     local_exclusions = no_prediction_exclusions(rows)
-    exclusions.update(local_exclusions)
     kept = [r for r in rows if r.get("row_type") != "no_prediction" and not _excluded(r, local_exclusions)]
     excluded_rows = len(rows) - len(kept) - sum(r.get("row_type") == "no_prediction" for r in rows)
     rows = kept
     if not include_preseason:
         rows = [r for r in rows if r.get("season_phase") != "PRESEASON"]
 
+    day_counts: dict[str, int] = defaultdict(int)
+    day_sgms: dict[tuple, list[dict]] = defaultdict(list)
+    day_sgm_quotes: dict[tuple, list[dict]] = defaultdict(list)
+    day_outcomes: dict[tuple, Any] = {}
     prices: dict[tuple, list[dict]] = defaultdict(list)
     models: dict[tuple, list[dict]] = defaultdict(list)
     settlements: dict[tuple, dict] = {}
+    settled_ts: list[float] = []
     if local_exclusions:
-        counts["excluded_no_prediction_rows"] += excluded_rows
+        day_counts["excluded_no_prediction_rows"] += excluded_rows
     for row in rows:
         kind = row.get("row_type")
-        counts[f"rows_{kind}"] += 1
+        day_counts[f"rows_{kind}"] += 1
         if kind in {"price_obs", "model_obs", "sgm_obs"} and not _pre_tip(row):
-            counts[f"excluded_{kind}_post_tip_or_late"] += 1
+            day_counts[f"excluded_{kind}_post_tip_or_late"] += 1
         if kind == "price_obs":
             prices[_leg_key(row)].append(row)
         elif kind == "model_obs":
@@ -1158,19 +1169,22 @@ def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, s
         elif kind == "settlement":
             key = _leg_key(row)
             settlements.setdefault(key, row)
-            outcomes.setdefault(key, row.get("y"))
+            day_outcomes.setdefault(key, row.get("y"))
+            ts = nba_ledger_cache.parse_utc_ts(row.get("settled_at"))
+            if ts is not None:
+                settled_ts.append(ts)
         elif kind == "sgm_obs":
-            sgms[(row.get("target_date"), row.get("game_tag"))].append(row)
+            day_sgms[(row.get("target_date"), row.get("game_tag"))].append(row)
         elif kind == "model_missing":
-            counts["model_missing_snapshots"] += 1
+            day_counts["model_missing_snapshots"] += 1
         elif kind == "sgm_price_obs" and row.get("status") == "ok" and _pre_tip(row):
-            sgm_quotes[(row.get("snapshot_id"), row.get("game_tag"), row.get("combo_id"))].append(row)
+            day_sgm_quotes[(row.get("snapshot_id"), row.get("game_tag"), row.get("combo_id"))].append(row)
 
     legs = []
     for key, model_rows in models.items():
         snapshot_id = _choose_snapshot(model_rows)
         if snapshot_id is None:
-            counts["legs_without_pretip_model"] += 1
+            day_counts["legs_without_pretip_model"] += 1
             continue
         model = next(r for r in model_rows if r.get("snapshot_id") == snapshot_id)
         pre_tip_prices = [r for r in prices.get(key, []) if _pre_tip(r)]
@@ -1180,14 +1194,14 @@ def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, s
                           if r.get("price_source") == "ou_two_way" and r.get("complement_price")),
                          key=lambda r: r["captured_at"])
         if not observed:
-            counts["legs_missed_pretip_price"] += 1
+            day_counts["legs_missed_pretip_price"] += 1
         earliest, close = (observed[0], observed[-1]) if observed else (None, None)
         settlement = settlements.get(key)
         y = settlement.get("y") if settlement else None
         if settlement is None:
-            counts["legs_unsettled"] += 1
+            day_counts["legs_unsettled"] += 1
         elif y is None:
-            counts[f"legs_{settlement.get('outcome')}"] += 1
+            day_counts[f"legs_{settlement.get('outcome')}"] += 1
         devig_close = two_way[-1] if two_way else (close if close and close.get("complement_price") else None)
         legs.append({
             "key": key, "market": key[3], "picked": bool(model.get("picked")), "y": y,
@@ -1210,7 +1224,73 @@ def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, s
             "devig_at": devig_close.get("captured_at") if devig_close else None,
         })
 
-    return legs, nba_prop_training.summary(rows, as_of=as_of)
+    evidence = nba_prop_training.summary(rows, as_of=as_of)
+    return {
+        "counts": dict(day_counts),
+        "exclusions": sorted(local_exclusions, key=lambda item: (str(item[0]), str(item[1] or ""))),
+        "sgms": [[list(k), v] for k, v in day_sgms.items()],
+        "sgm_quotes": [[list(k), v] for k, v in day_sgm_quotes.items()],
+        "outcomes": [[list(k), v] for k, v in day_outcomes.items()],
+        "legs": [{**leg, "key": list(leg["key"])} for leg in legs],
+        "evidence": evidence,
+    }, nba_ledger_cache.settlement_time_meta(settled_ts, as_of)
+
+
+def _merge_evaluation_day(payload, *, counts, exclusions, sgms, sgm_quotes, outcomes):
+    for key, value in payload["counts"].items():
+        counts[key] += value
+    for item in payload["exclusions"]:
+        exclusions.add((item[0], item[1]))
+    for key, rows in payload["sgms"]:
+        sgms[(key[0], key[1])].extend(dict(r) for r in rows)
+    for key, rows in payload["sgm_quotes"]:
+        sgm_quotes[(key[0], key[1], key[2])].extend(dict(r) for r in rows)
+    for key, y in payload["outcomes"]:
+        outcomes.setdefault(tuple(key), y)
+    legs = [{**leg, "key": tuple(leg["key"])} for leg in payload["legs"]]
+    evidence = payload["evidence"]
+    if isinstance(evidence, dict) and evidence.get("status") == "engineering_evidence_only":
+        evidence = {
+            **evidence,
+            "excluded": dict(evidence.get("excluded") or {}),
+            "by_prop": {k: dict(v) for k, v in (evidence.get("by_prop") or {}).items()},
+        }
+    elif isinstance(evidence, dict):
+        evidence = dict(evidence)
+    return legs, evidence
+
+
+def _evaluation_day(
+    root, day, *, include_preseason, counts, exclusions, sgms, sgm_quotes, outcomes, as_of,
+    day_cache=None, code_version: str = "",
+):
+    """Join one day's observations before reading the next. Preserve file order and ties.
+
+    All leg keys and exclusions include target_date. SGM prices use a snapshot id
+    across days, so keep those grouped until the entire window has been read.
+    """
+    import nba_ledger_cache
+
+    cache_key = f"{day}.{'pre' if include_preseason else 'reg'}"
+    inputs = {"ledger": ledger_path(root, day)}
+    if day_cache is not None and code_version:
+        hit = day_cache.get(cache_key, inputs, code_version)
+        if hit is not None:
+            meta, payload = hit
+            if nba_ledger_cache.settlement_time_meta_valid(meta, as_of):
+                return _merge_evaluation_day(
+                    payload, counts=counts, exclusions=exclusions,
+                    sgms=sgms, sgm_quotes=sgm_quotes, outcomes=outcomes,
+                )
+    payload, meta = _compute_evaluation_day(
+        root, day, include_preseason=include_preseason, as_of=as_of,
+    )
+    if day_cache is not None and code_version and not meta.get("has_future_settlement"):
+        day_cache.put(cache_key, inputs, code_version, payload, meta=meta)
+    return _merge_evaluation_day(
+        payload, counts=counts, exclusions=exclusions,
+        sgms=sgms, sgm_quotes=sgm_quotes, outcomes=outcomes,
+    )
 
 
 def evaluate(
@@ -1226,15 +1306,33 @@ def evaluate(
     """`return_legs=True`：另外交返逐腿明細（`legs`，key 係 tuple，唔好直接 json.dump）——
     自動覆盤（shared_wong_choi/post_review_sports.py）用，令佢同評估同一套揀快照／收盤價／去水，唔另寫。"""
     root = root or ledger_root()
+    import nba_ledger_cache
     import nba_prop_training
     counts = defaultdict(int)
     sgms, sgm_quotes = defaultdict(list), defaultdict(list)
     settled_by_leg, exclusions, legs, training = {}, set(), [], []
     as_of = datetime.now(timezone.utc)
+    use_cache = (
+        _evaluation_row is _DEFAULT_EVALUATION_ROW
+        and _iter_rows is _DEFAULT_ITER_ROWS
+        and getattr(nba_prop_training.summary, "__module__", "") == "nba_prop_training"
+        and getattr(nba_prop_training.dataset, "__module__", "") == "nba_prop_training"
+    )
+    day_cache = nba_ledger_cache.DayCache(root / "cache", "ledger_eval_v1") if use_cache else None
+    code_version = (
+        nba_ledger_cache.code_fingerprint(
+            "ledger_eval_v1",
+            Path(__file__),
+            HERE / "nba_prop_training.py",
+            version=str(EVAL_CACHE_VERSION),
+        )
+        if use_cache else ""
+    )
     for day in _iter_dates(since, until, root):
         daily, evidence = _evaluation_day(
             root, day, include_preseason=include_preseason, counts=counts, exclusions=exclusions,
             sgms=sgms, sgm_quotes=sgm_quotes, outcomes=settled_by_leg, as_of=as_of,
+            day_cache=day_cache, code_version=code_version,
         )
         legs.extend(daily)
         training.append(evidence)

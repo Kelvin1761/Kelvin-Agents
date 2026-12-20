@@ -17,6 +17,19 @@ from .nba_published_analysis import verified_published_reports
 
 TRACKING_START_DATE = "2026-10-25"
 STEADY_POLICIES = {"banker-steady-b2-v1", "banker-steady-c-ms2-v1"}
+TRACKING_CACHE_VERSION = "1"
+
+
+def _ledger_cache():
+    auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
+    if str(auto) not in sys.path:
+        sys.path.insert(0, str(auto))
+    import nba_ledger_cache
+    return nba_ledger_cache
+
+
+def _read_json(path):
+    return _ledger_cache().read_json_cached(Path(path))
 
 
 def _number(value):
@@ -31,6 +44,9 @@ def _verified_settlement(row):
     return (settled.tzinfo is not None and settled <= datetime.now(timezone.utc)
             and re.fullmatch(r'[0-9a-f]{64}', str(row.get('results_sha256') or '')) is not None
             and (row.get('outcome') == 'void' or _number(row.get('actual'))))
+
+
+_DEFAULT_VERIFIED_SETTLEMENT = _verified_settlement
 
 
 def _key(tag, leg):
@@ -188,7 +204,7 @@ def _featured_buffer(report, pick):
         sys.path.insert(0, str(nba))
     from nba_engine.featured_strategy_shadow import signed_buffer
     try:
-        sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+        sidecar = _read_json(Path(str(report) + '.market_legs.json'))
         return signed_buffer(pick, sidecar.get('legs') or [])
     except (OSError, ValueError, TypeError, AttributeError):
         return None
@@ -198,7 +214,7 @@ def _featured_why(report, pick):
     """Kelvin 2026-12-02：精選都要有「點解揀」。O/U 線借同一球員同一 stat 嘅 milestone 腿（featured.py：
     over X.5 == ceil(X.5)+），所以分析數據就係嗰條腿嘅 explain／機率。只顯示，唔影響揀注或結算。"""
     try:
-        sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+        sidecar = _read_json(Path(str(report) + '.market_legs.json'))
     except (OSError, ValueError, TypeError):
         return None
     row = next((l for l in sidecar.get('legs') or [] if isinstance(l, dict)
@@ -322,7 +338,7 @@ def _bet_return_leg_why(pick, legs, reports):
     sidecars = []
     for report in reports:
         try:
-            sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+            sidecar = _read_json(Path(str(report) + '.market_legs.json'))
         except (OSError, ValueError, TypeError):
             continue
         if isinstance(sidecar, dict):
@@ -361,6 +377,52 @@ def _bet_return_leg_results(pick, rows, key):
     return legs
 
 
+def _load_day_settlements(ledger_root, day, *, day_cache=None, code_version="", now_utc=None):
+    """Read one day's verified settlements and no_prediction exclusions, with per-day cache."""
+    cache = _ledger_cache()
+    now_utc = now_utc or datetime.now(timezone.utc)
+    path = ledger_root / 'ledger' / f'{day}.jsonl'
+    if not path.exists():
+        return {}, {}, set()
+    inputs = {'ledger': path}
+    if day_cache is not None and code_version:
+        hit = day_cache.get(day, inputs, code_version)
+        if hit is not None:
+            meta, payload = hit
+            if cache.settlement_time_meta_valid(meta, now_utc):
+                settlements = {tuple(k): dict(v) for k, v in payload['settlements']}
+                actuals = {tuple(k): dict(v) for k, v in payload['actuals']}
+                excluded = set(payload['excluded'])
+                return settlements, actuals, excluded
+    settlements, actuals, excluded = {}, {}, set()
+    settled_ts = []
+    # Stream large all-market ledgers; only small settlement rows survive.
+    with path.open(encoding='utf-8') as stream:
+        for line in stream:
+            row = json.loads(line)
+            if row.get('target_date') != day:
+                continue
+            if row.get('row_type') == 'no_prediction':
+                excluded.add(row.get('game_tag'))
+            elif row.get('row_type') == 'settlement':
+                ts = cache.parse_utc_ts(row.get('settled_at'))
+                if ts is not None:
+                    settled_ts.append(ts)
+                if row.get('outcome') in {'hit', 'miss', 'void'} and _verified_settlement(row):
+                    settlements.setdefault(_key(row.get('game_tag'), row), row)
+                    actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
+    if day_cache is not None and code_version:
+        meta = cache.settlement_time_meta(settled_ts, now_utc)
+        if not meta.get('has_future_settlement'):
+            payload = {
+                'settlements': [[list(k), v] for k, v in settlements.items()],
+                'actuals': [[list(k), v] for k, v in actuals.items()],
+                'excluded': sorted(excluded, key=lambda x: (x is not None, str(x or ''))),
+            }
+            day_cache.put(day, inputs, code_version, payload, meta=meta)
+    return settlements, actuals, excluded
+
+
 def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
                    cards_only=False, target_date=None):
     """Reuse publication and settlement checks for date-local operational readers.
@@ -372,8 +434,30 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         if (not cards_only or not isinstance(target_date, str) or
                 datetime.strptime(target_date, '%Y-%m-%d').date().isoformat() != target_date):
             raise ValueError('a canonical target date requires cards_only')
+    cache = _ledger_cache()
+    with cache.in_run_cache():
+        return _build_tracking_impl(
+            roots, ledger_root, firewall, clv_cache_dir=clv_cache_dir, cache_dir=cache_dir,
+            cards_only=cards_only, target_date=target_date,
+        )
+
+
+def _build_tracking_impl(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
+                         cards_only=False, target_date=None):
     from .multisport_exporter import nba_combos, nba_report_sidecar
+    cache = _ledger_cache()
     ledger_root = Path(ledger_root)
+    use_settlement_cache = _verified_settlement is _DEFAULT_VERIFIED_SETTLEMENT
+    settlement_cache_root = Path(cache_dir) if cache_dir is not None else (ledger_root / 'cache')
+    settlement_cache = (
+        cache.DayCache(settlement_cache_root, 'tracking_settlements_v1')
+        if use_settlement_cache else None
+    )
+    settlement_code_ver = (
+        cache.code_fingerprint('tracking_settlements_v1', Path(__file__), version=str(TRACKING_CACHE_VERSION))
+        if use_settlement_cache else ''
+    )
+    now_utc = datetime.now(timezone.utc)
     folders = {}
     warnings = []
     bet_return_reports = {}
@@ -391,20 +475,11 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     ladbrokes_read_ids, ladbrokes_failed_ids, ladbrokes_excluded_ids, ladbrokes_cleared_days = set(), set(), set(), set()
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
-        path = ledger_root / 'ledger' / f'{day}.jsonl'
         try:
-            # Stream large all-market ledgers; only small settlement rows survive.
-            with path.open(encoding='utf-8') as stream:
-                for line in stream:
-                    row = json.loads(line)
-                    if row.get('target_date') != day:
-                        continue
-                    if row.get('row_type') == 'no_prediction':
-                        excluded.add(row.get('game_tag'))
-                    elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit','miss','void'}
-                          and _verified_settlement(row)):
-                        settlements.setdefault(_key(row.get('game_tag'), row), row)
-                        actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
+            settlements, actuals, excluded = _load_day_settlements(
+                ledger_root, day,
+                day_cache=settlement_cache, code_version=settlement_code_ver, now_utc=now_utc,
+            )
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, AttributeError):
@@ -434,7 +509,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     read_ok = False
                     file_id = f'nba:{day}:{file.stem.removeprefix("Ladbrokes_SGM_")}:ladbrokes_sgm'
                     try:
-                        data = json.loads(file.read_text())
+                        data = _read_json(file)
                         if not isinstance(data, dict):
                             raise ValueError('invalid Ladbrokes payload')
                         read_ok = True
@@ -472,7 +547,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         report = reports.get((data.get('snapshot_id'), tag))
                         if report is not None:
                             try:
-                                sidecar = json.loads(Path(str(report) + '.market_legs.json').read_text())
+                                sidecar = _read_json(Path(str(report) + '.market_legs.json'))
                                 priced = {_key(tag, l): l for l in sidecar.get('legs', []) if isinstance(l, dict)}
                             except (OSError, ValueError):
                                 sidecar, priced = {}, {}
@@ -492,7 +567,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         state, profit = settle_sgm(odds, [leg['state'] for leg in legs])
                         event_name = tag.replace('_', ' @ ')   # 標題同其他 NBA 卡一致；Ladbrokes 名只用嚟砌連結
                         try:
-                            lb_name = json.loads((folder / f'Ladbrokes_Odds_{tag}.json').read_text()).get('event_name')
+                            lb_name = _read_json(folder / f'Ladbrokes_Odds_{tag}.json').get('event_name')
                         except (OSError, ValueError, AttributeError):
                             lb_name = None
                         combo = data.get('sb_combo') or {}
@@ -516,7 +591,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
         def publication_order(row):
             try:
-                role = json.loads((row[1].parent / 'manifest.json').read_text()).get('snapshot_role')
+                role = _read_json(row[1].parent / 'manifest.json').get('snapshot_role')
                 captured = datetime.fromisoformat(row[3].replace('Z', '+00:00'))
                 return (0 if role == 'production' else 1, captured, str(row[1]))
             except (OSError, ValueError, TypeError, AttributeError):
@@ -528,8 +603,8 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             if tag in excluded or tag in featured_seen:
                 continue
             try:
-                sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
-                odds = json.loads(odds_path.read_text())
+                sidecar = _read_json(Path(str(report)+'.market_legs.json'))
+                odds = _read_json(odds_path)
                 if nba_report_sidecar(report):
                     featured_seen.add(tag)
                     for pick in sidecar.get('featured') or []:
@@ -544,9 +619,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             if tag in excluded:
                 continue
             try:
-                sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
-                odds = json.loads(odds_path.read_text())
-                role = json.loads((report.parent / 'manifest.json').read_text()).get('snapshot_role')
+                sidecar = _read_json(Path(str(report)+'.market_legs.json'))
+                odds = _read_json(odds_path)
+                role = _read_json(report.parent / 'manifest.json').get('snapshot_role')
                 if day >= NO_MORNING_CHANGE_FROM and role != 'production':
                     continue  # Featured picks above remain independent of SGM policy.
                 rule = sidecar.get('sgm_rule') or 'banker-b2-v1'

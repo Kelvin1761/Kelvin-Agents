@@ -196,10 +196,41 @@ def verified_settlement(row):
                  and not isinstance(actual, bool) and math.isfinite(actual))))
 
 
+_DEFAULT_VERIFIED_SETTLEMENT = verified_settlement
+
+
 def verified_rows(ledger_root, day):
     """Filter before materialising. Preserve ledger order for first-settlement wins."""
-    return [row for row in nba_market_ledger._iter_rows(ledger_root, day)
-            if row.get('row_type') == 'settlement' and verified_settlement(row)]
+    if nba_market_ledger._iter_rows is not nba_market_ledger._DEFAULT_ITER_ROWS:
+        return [row for row in nba_market_ledger._iter_rows(ledger_root, day)
+                if row.get('row_type') == 'settlement' and verified_settlement(row)]
+    from nba_daily_auto import nba_ledger_cache
+    path = nba_market_ledger.ledger_path(Path(ledger_root), day)
+    if not path.is_file():
+        return []
+    use_mem = verified_settlement is _DEFAULT_VERIFIED_SETTLEMENT
+    run = nba_ledger_cache.active_run_cache() if use_mem else None
+    key = ('bonus_sgm_verified_rows', nba_ledger_cache.stat_key(path), day) if run is not None else None
+    if run is not None and key is not None and key in run.values:
+        return [dict(r) for r in run.values[key]]
+    out = []
+    with path.open(encoding='utf-8') as handle:
+        for line in handle:
+            if '"settlement"' not in line:
+                continue
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and row.get('row_type') == 'settlement' and verified_settlement(row):
+                out.append(row)
+    if run is not None and key is not None:
+        run.values[key] = out
+        return [dict(r) for r in out]
+    return out
 
 
 def settled_records(path=RECORDS, ledger_root=None, *, target_date=None):

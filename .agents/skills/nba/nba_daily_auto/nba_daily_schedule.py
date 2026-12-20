@@ -57,6 +57,7 @@ import nba_forward_tracker as forward_tracker  # noqa: E402
 import nba_featured_card as featured_card  # noqa: E402
 import nba_featured_availability as featured_availability  # noqa: E402
 import nba_featured_shadow_record as featured_shadow_record  # noqa: E402
+import nba_ledger_cache  # noqa: E402
 
 HOOK_DIR = (
     PROJECT_ROOT
@@ -2248,6 +2249,11 @@ def _retry_archived_reports(target_date: str, log: RunLog) -> None:
 
 
 def run_postgame(target_date: str, log: RunLog) -> str:
+    with nba_ledger_cache.in_run_cache():
+        return _run_postgame_impl(target_date, log)
+
+
+def _run_postgame_impl(target_date: str, log: RunLog) -> str:
     folder = live_dir(target_date)
     if not is_live(folder):
         archives = archived_dirs(target_date)

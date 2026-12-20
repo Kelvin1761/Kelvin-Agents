@@ -705,6 +705,21 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
           tests: tuple[ForwardTest, ...] = FORWARD_TESTS,
           loader: Callable = _load, receipt: dict | None = None) -> dict:
     """→ {key: progress}。夠數就凍結評估一次並 notify（notify_once 保證唔會重覆推）。"""
+    auto = str(Path(__file__).resolve().parent)
+    if auto not in sys.path:
+        sys.path.insert(0, auto)
+    import nba_ledger_cache
+    with nba_ledger_cache.in_run_cache():
+        return _check_impl(
+            ledger=ledger, analysis=analysis, reports=reports,
+            notify=notify, tests=tests, loader=loader, receipt=receipt,
+        )
+
+
+def _check_impl(*, ledger: Path, analysis: Path, reports: Path,
+                notify: Callable[[str, str], object],
+                tests: tuple[ForwardTest, ...] = FORWARD_TESTS,
+                loader: Callable = _load, receipt: dict | None = None) -> dict:
     report: dict = {}
     # A frozen evaluator's status() describes all its checkpoints. Avoid reading
     # the entire ledger for each checkpoint. Never cache an evaluation or failure,

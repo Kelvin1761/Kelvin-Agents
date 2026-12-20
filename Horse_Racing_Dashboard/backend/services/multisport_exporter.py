@@ -369,6 +369,23 @@ def _build_nba_bankers(combos: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 _NBA_SKILLS_DIR = REPO_ROOT / ".agents" / "skills" / "nba"
 _NBA_VALIDATOR = _NBA_SKILLS_DIR / "nba_wong_choi" / "scripts" / "validate_nba_output.py"
+_NBA_VALIDATOR_CACHE: Dict[Any, Any] = {}
+
+
+def _load_nba_validator():
+    st = _NBA_VALIDATOR.stat()
+    key = (str(_NBA_VALIDATOR.resolve()), st.st_size, st.st_mtime_ns)
+    module = _NBA_VALIDATOR_CACHE.get(key)
+    if module is not None:
+        return module
+    spec = importlib.util.spec_from_file_location(
+        "_wc_validate_nba_output", _NBA_VALIDATOR
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    _NBA_VALIDATOR_CACHE.clear()
+    _NBA_VALIDATOR_CACHE[key] = module
+    return module
 
 
 def nba_publication_firewall(
@@ -391,11 +408,7 @@ def nba_publication_firewall(
     for entry in added:
         sys.path.insert(0, entry)
     try:
-        spec = importlib.util.spec_from_file_location(
-            "_wc_validate_nba_output", _NBA_VALIDATOR
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)  # type: ignore[union-attr]
+        module = _load_nba_validator()
         result = module.validate_file(
             str(report_path), str(sportsbet_path) if sportsbet_path else None,
             **({"now": validation_time} if validation_time is not None else {})
