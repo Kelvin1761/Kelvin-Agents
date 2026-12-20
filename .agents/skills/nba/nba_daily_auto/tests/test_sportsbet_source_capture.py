@@ -77,3 +77,54 @@ def test_traversal_actual_get_clock_and_optional_failure_do_not_change_odds():
         for k in ('research_source_capture', 'research_markets', 'captured_at_utc', 'extraction_time'):
             obj.pop(k, None)
     assert out == without
+
+
+def test_reuse_in_even_an_ignored_market_cannot_confirm_outcome():
+    ex = claw.SportsbetNBAExtractor()
+    for extra in ({"name": "Other", "eventId": 123},
+                  {"name": "Match Betting", "eventId": 999},
+                  {"name": "Match Betting", "eventId": 123, "active": False}):
+        payload = book()
+        payload["markets"]["bad"] = dict(extra, outcomeIds=["11"])
+        _, receipt = capture(ex, payload)
+        assert receipt["ambiguous_rows_omitted"] >= 1
+        assert {r["outcome_id"] for r in receipt["source_rows"]} == {"12", "13"}
+
+
+def test_direct_outcome_and_market_references_must_agree():
+    ex = claw.SportsbetNBAExtractor()
+    for entity, key, value in [
+            ("outcome","eventId",999),("outcome","eventId",None),
+            ("outcome","marketId","m2"),("outcome","marketId",None),
+            ("outcome","id",12),("market","id","other")]:
+        payload = book()
+        target = payload["outcomes"]["11"] if entity == "outcome" else payload["markets"]["m1"]
+        target[key] = value
+        _, receipt = capture(ex, payload)
+        assert not any(r["outcome_id"] == "11" for r in receipt["source_rows"])
+    payload = book()
+    payload["outcomes"]["11"].update(eventId="123", marketId="m1", id=11)
+    _, receipt = capture(ex, payload)
+    assert any(r["outcome_id"] == "11" for r in receipt["source_rows"])
+
+
+def test_detect_duplicate_leg_even_if_one_source_fails_the_proof():
+    ex = claw.SportsbetNBAExtractor()
+    for error in ("reused", "wrong_event", "market_id", "outcome_id", "wrong_price"):
+        payload = book()
+        payload["markets"]["other"] = {"name":"Match Betting", "eventId":123, "outcomeIds":[15]}
+        item = payload["outcomes"]["15"] = dict(payload["outcomes"]["13"])
+        if error == "reused":
+            payload["markets"]["ignored"] = {"name":"Other","eventId":999,"outcomeIds":[15]}
+        elif error == "wrong_event":
+            item["eventId"] = 999
+        elif error == "market_id":
+            payload["markets"]["other"]["id"] = "m2"
+        elif error == "outcome_id":
+            item["id"] = 13
+        elif error == "wrong_price":
+            item["winPrice"] = {"num":"7", "den":"10"}
+        formatted, receipt = capture(ex, payload)
+        assert receipt["ambiguous_rows_omitted"] >= 1
+        assert {r["outcome_id"] for r in receipt["source_rows"]} == {"11","12"}
+        assert formatted["player_props"]["points"]["Synthetic Player"]["lines"]["22.5"] == "1.9"

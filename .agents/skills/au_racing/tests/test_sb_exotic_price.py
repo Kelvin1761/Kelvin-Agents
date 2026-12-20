@@ -178,6 +178,7 @@ def test_adjacent_evidence_rejects_stale_crossed_and_tampered_fields(card, tmp_p
     event = card['racecardEvent']
     event.update(id=1234, raceNumber=2, startTime=int(start.timestamp()))
     event['markets'][0]['name'] = 'Win or Place'
+    event['markets'][0]['statusCode'] = 'A'
     for i, item in enumerate(event['markets'][0]['selections']):
         item.update(statusCode='A', prices=[{'priceCode': 'L', 'winPrice': 2.0 + i * 0.5}])
     card['_fixed_win_source'] = fixed_win_source(event, '2026-12-19', 'Test', 1234, 2, now.isoformat())
@@ -185,7 +186,7 @@ def test_adjacent_evidence_rejects_stale_crossed_and_tampered_fields(card, tmp_p
         'price': {'quotationId': 'qid', 'minimumPrice': {'numerator': 4, 'denominator': 1}}})
     quote, _ = q.quote('Q', [2, 1])
     evidence = sb.fixed_q_evidence(card, [2, 1], quote, sealed=now, start=start, request_body=q.last_request)
-    race = {'sealed_at': now.isoformat(), 'race_start': start.isoformat(),
+    race = {'status': 'ok', 'sealed_at': now.isoformat(), 'race_start': start.isoformat(),
             'runners': [{'no': x['runnerNumber'], 'name': x['name']} for x in event['markets'][0]['selections']]}
     row = {**quote, 'combo': [2, 1]}
     def check(ev=evidence, r=race, ro=row):
@@ -281,3 +282,19 @@ def test_ticket_preview_ignores_unknown_order_and_duplicate_quote_without_losing
     assert 'price' not in out['pools']['Q']['rows'][0]
     assert 'price' not in out['pools']['Trifecta']['rows'][0]
     assert 'price' not in out['pools']['QP']['rows'][0]
+
+
+def test_win_book_clock_is_conservative_request_start(card):
+    now = datetime(2026,12,19,3,tzinfo=timezone.utc)
+    start = now + timedelta(minutes=10)
+    event=card['racecardEvent']
+    event.update(id=1234, raceNumber=2, startTime=int(start.timestamp()))
+    event['markets'][0]['name']='Win or Place'
+    moments=[now]
+    def request(url):
+        if 'AllRacing' in url:
+            return {'dates':[{'sections':[{'raceType':'horse','meetings':[{'regionName':'Australia','name':'Test','events':[{'id':1234,'raceNumber':2}]}]}]}]}
+        moments[0]+=timedelta(seconds=5)
+        return card
+    result=sb.racecard('2026-12-19','Test',2,clock=lambda:moments[0],start=start,request=request)
+    assert result['_fixed_win_source']['captured_at']==now.isoformat()

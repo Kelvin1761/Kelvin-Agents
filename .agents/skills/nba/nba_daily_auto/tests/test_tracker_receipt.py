@@ -107,3 +107,24 @@ def test_registered_judgment_error_is_counted_while_pending_is_deferred():
     receipt = tracker._tracking_receipt((), {}, entries, [], True, asynchronous=True)
     assert receipt['registered_total'] == 2 and receipt['registered_errors'] == 1
     assert receipt['registered_mode'] == 'deferred' and 'private' not in json.dumps(receipt)
+
+
+def test_scheduler_invokes_real_check_and_delivers_receipt(tmp_path, monkeypatch):
+    """Catch scoped changes that deploy the caller without the matching check API."""
+    from functools import partial
+    import pytest
+
+    seen, steps = [], []
+    board = SimpleNamespace(publish=lambda domain, rows, **kw: seen.append((domain, rows)))
+    monkeypatch.setattr(schedule.market_ledger, 'ledger_root', lambda: tmp_path)
+    monkeypatch.setattr(schedule, 'NBA_ANALYSIS', tmp_path / 'empty')
+    monkeypatch.setattr(tracker, '_forward_board', lambda: board)
+    monkeypatch.setattr(tracker, '_registered_cached_and_start', lambda: pytest.fail('unexpected job'))
+    monkeypatch.setattr(schedule, 'notify_once', lambda *a, **k: pytest.fail('unexpected notify'))
+    monkeypatch.setattr(schedule.forward_tracker, 'check', partial(tracker.check, tests=()))
+    schedule._forward_tracker(SimpleNamespace(step=lambda *a, **kw: steps.append((a, kw))))
+    assert seen == [('nba', [])]
+    assert len(steps) == 1 and steps[0][0] == ('forward_tracker', 'ok')
+    receipt = steps[0][1]['tracker_receipt']
+    assert receipt['version'] == 1 and receipt['board_published'] is True
+    assert receipt['active_total'] == 0

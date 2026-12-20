@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from test_learning_decisions import decisions, sample
+from test_learning_decisions import decisions, fake_observations, sample
 
 
 def test_judge_creates_bound_snapshot(tmp_path, monkeypatch):
@@ -18,7 +18,7 @@ def test_judge_creates_bound_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(judge, 'judge', lambda h, rows: {'state': 'supported',
                         'progress': {'n': 500, 'need_n': 300, 'days': 40, 'need_days': 30},
                         'result': {'ci_pp': [4, 8], 'effect_pp': 3}})
-    judge.run('2026-02-01', ledger=ledger, rows_fn=lambda *args: [{'p': 0.2}])
+    judge.run('2026-02-12', ledger=ledger, rows_fn=lambda *args: fake_observations())
     assert len(decisions.dashboard_summary(tmp_path)['pending']) == 1
 
 

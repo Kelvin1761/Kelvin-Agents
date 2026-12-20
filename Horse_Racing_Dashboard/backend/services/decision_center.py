@@ -159,7 +159,8 @@ def _health(root, health, now):
 
 def _research(root, now):
     base = root / "learning"
-    work = _object(base / "research_update_status.json")
+    work_path = base / "research_update_status.json"
+    work = _object(work_path)
     loop = _object(base / "research_loop.json")
     failed = _time(_object(base / "research_update_failure.json").get("at"))
     done = _time(work.get("completed_at"))
@@ -172,6 +173,8 @@ def _research(root, now):
         state = "error"
     elif work.get("status") == "running":
         state = "running" if started and timedelta(0) <= now - started < timedelta(minutes=5) else "stale"
+    elif work_path.exists() and (work.get("status") != "ok" or not done or done > now):
+        state = "unknown"
     elif stamp and loop.get("research_only") is True:
         if not timedelta(0) <= now - stamp <= timedelta(hours=36):
             state = "stale"
@@ -191,6 +194,10 @@ def _research(root, now):
         except ValueError:
             state = "error"
             counts = {}
+    # A past report can still be on disk while an update is in progress or failed.
+    if state not in ("blocked", "empty"):
+        stage = {"evaluated": 0} if state == "missing_queue" and _count(stage.get("evaluated")) == 0 else {}
+        loop = counts = {}
     return {"status": state, **totals, "date": stamp.astimezone(_SYDNEY).date().isoformat() if stamp else None,
             "leads": _n(loop.get("leads")), "evaluated": _count(stage.get("evaluated")),
             "missing_evidence": _count(counts.get("blocked_full_dev_unverified")),

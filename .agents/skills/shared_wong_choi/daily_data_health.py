@@ -161,12 +161,21 @@ def source_observation(domain, record, day):
                 or not all(type(v) is int and 0 <= v <= n for v in states.values())
                 or sum(states.values()) != n or type(record.get('before_cutoff')) is not bool):
             return None
-        return {'day': day.isoformat(), 'diagnostic_only': True,
+        out = {'day': day.isoformat(), 'diagnostic_only': True,
                 'before_cutoff': record['before_cutoff'], 'races_expected': n,
                 'race_states': {'verified_fresh': states.get('verified_fresh', 0),
                                 'verified_stale': states.get('verified_stale', 0),
                                 'evidence_invalid': states.get('evidence_invalid', 0),
                                 'other': n - sum(states.get(k, 0) for k in ('verified_fresh','verified_stale','evidence_invalid'))}}
+        # This is a separate denominator: clocks among valid seals. It is
+        # neither a quoted-price count nor a signal to act on a selection.
+        clocks = record.get('sealed_timetable_relation')
+        keys = ('same', 'changed', 'abandoned', 'unknown')
+        if (isinstance(clocks, dict) and set(clocks) <= set(keys)
+                and all(type(v) is int and 0 <= v <= n for v in clocks.values())
+                and 0 < sum(clocks.values()) <= n):
+            out['sealed_timetable_relation'] = {k: clocks.get(k, 0) for k in keys}
+        return out
     return None
 
 
@@ -184,13 +193,18 @@ def build_report(root, *, now=None):
                    str(health.get('date', '')) > day.isoformat()):
         health = None
     if health:
-        summary = health.get('summary') or {}
-        jobs = health.get('stale_jobs') or []
-        errors = summary.get('check_errors') or []
+        summary = health.get('summary') if isinstance(health.get('summary'), dict) else {}
+        jobs = health.get('stale_jobs') if isinstance(health.get('stale_jobs'), list) else []
+        errors = summary.get('check_errors') if isinstance(summary.get('check_errors'), list) else []
         if any(r.get('domain') == 'system' and r.get('status') == 'error'
                for r in health.get('runtime_checks') or [] if isinstance(r, dict)):
             errors = [*errors, '未能完成運行時間巡查']
-        result['system'] = {'status': 'warning' if jobs or errors else 'ok',
+        system_shape_ok = (isinstance(health.get('summary'), dict)
+                           and isinstance(summary.get('check_errors'), list)
+                           and isinstance(health.get('stale_jobs'), list)
+                           and isinstance(health.get('sources'), list) and bool(health['sources'])
+                           and all(isinstance(item, dict) for item in health['sources']))
+        result['system'] = {'status': 'warning' if jobs or errors else 'ok' if system_shape_ok else 'unknown',
                             'stale_jobs': _redact(jobs), 'check_errors': _redact(errors),
                             'source_date': health.get('date')}
         if health.get('date') != day.isoformat():
@@ -200,19 +214,22 @@ def build_report(root, *, now=None):
     for domain in DOMAINS:
         checks = result['domains'][domain]['checks']
         try:
-            sources = [s for s in (health or {}).get('sources', []) if s.get('domain') == domain]
+            all_sources = (health or {}).get('sources')
+            sources = [s for s in all_sources if isinstance(s, dict) and s.get('domain') == domain] if isinstance(all_sources, list) else []
+            invalid_sources = not isinstance(all_sources, list) or any(not isinstance(s, dict) for s in all_sources)
             if not health or not sources:
                 checks.append(_check('sources', 'unknown', None, 0, '未有可用來源健康報告', '檢查每日數據健康總檢'))
             else:
                 stale = health.get('date') != day.isoformat()
                 bad = [s for s in sources if s.get('status') in ('dead', 'error', 'warn')]
                 dormant = all(s.get('status') == 'dormant' for s in sources)
-                status = 'unknown' if stale else ('warning' if bad else ('no_events' if dormant else 'ok'))
+                valid = not invalid_sources and all(s.get('status') in ('ok', 'dormant', 'warn', 'error', 'dead') for s in sources)
+                status = 'unknown' if stale else ('warning' if bad else 'unknown' if not valid else ('no_events' if dormant else 'ok'))
                 details = {'issues': [{'source': str(s.get('source', ''))[:120],
                                         'status': s.get('status')} for s in bad]}
                 checks.append(_check('sources', status, health.get('date'), len(sources),
-                    '來源健康報告非今日' if stale else (f'{len(bad)} 個來源有警示' if bad else '來源健康報告已檢查'),
-                    '檢查每日數據健康總檢' if stale or bad else '繼續監察', details))
+                    '來源健康報告非今日' if stale else (f'{len(bad)} 個來源有警示' if bad else '來源狀態未確認' if not valid else '來源健康報告已檢查'),
+                    '檢查每日數據健康總檢' if stale or bad or not valid else '繼續監察', details))
             if health and health.get('date') == day.isoformat():
                 extra = health.get('source_observations')
                 key = {'tennis': 'tennis_history', 'au': 'fixed_q'}.get(domain)
@@ -234,21 +251,23 @@ def build_report(root, *, now=None):
                             'podiums', 'pending', 'pending_races', 'pending_priced', 'irregular', 'finish_gaps',
                             'stale', 'matched', 'void', 'unpaired', 'missing_place', 'settle_errors',
                             'expected', 'missing_meetings')}))
-            alerts = ((health or {}).get('field_alerts') or {}).get(domain, [])
+            field_alerts = (health or {}).get('field_alerts')
             if domain in ('nba', 'tennis'):
+                alerts = field_alerts.get(domain) if isinstance(field_alerts, dict) else None
                 safe = [{'field': str(a.get('field', ''))[:160], 'kind': a.get('kind'),
-                         'detail': str(a.get('detail', ''))[:200]} for a in alerts if isinstance(a, dict)]
-                field_error = ((health or {}).get('field_alerts') or {}).get('error')
-                invalid = not isinstance(alerts, list) or bool(field_error)
-                status = 'unknown' if not health or health.get('date') != day.isoformat() or invalid else ('warning' if safe else 'ok')
+                         'detail': str(a.get('detail', ''))[:200]} for a in alerts if isinstance(a, dict)] if isinstance(alerts, list) else []
+                field_error = field_alerts.get('error') if isinstance(field_alerts, dict) else None
+                invalid = not isinstance(alerts, list) or any(not isinstance(a, dict) for a in alerts) or bool(field_error)
+                status = 'unknown' if not health or health.get('date') != day.isoformat() else ('warning' if safe else 'unknown' if invalid else 'ok')
                 checks.append(_check('field_alerts', status, (health or {}).get('date'), len(safe),
                     f'{len(safe)} 個現有欄位警示' if status != 'unknown' else '今日欄位警示未確認',
                     '檢查欄位健康及來源' if safe or status == 'unknown' else '繼續監察', {'alerts': safe}))
             review_day = yesterday.isoformat()
-            if domain == 'hkjc':
-                latest_run = next((re.search(r'應已覆蓋賽日 (\d{4}-\d{2}-\d{2})', str(s.get('active_reason') or ''))
-                                   for s in sources if '逐駒分段' in str(s.get('source') or '')
-                                   and s.get('status') == 'ok'), None)
+            if domain == 'hkjc' and health and health.get('date') == day.isoformat():
+                latest_run = next((m for s in sources if '逐駒分段' in str(s.get('source') or '')
+                                   and s.get('status') == 'ok'
+                                   for m in [re.search(r'應已覆蓋賽日 (\d{4}-\d{2}-\d{2})', str(s.get('active_reason') or ''))
+                                   ] if m), None)
                 if latest_run:
                     review_day = latest_run.group(1)
             review = _read(root / 'reviews' / domain / (review_day + '.json'))
@@ -258,14 +277,17 @@ def build_report(root, *, now=None):
                 review = None
             summary = (review or {}).get('summary') or {}
             count = next((summary[k] for k in ('props', 'races', 'games', 'legs') if isinstance(summary.get(k), int)), None)
-            no_events = bool(sources) and health.get('date') == day.isoformat() and all(s.get('status') == 'dormant' for s in sources)
+            no_events = bool(sources) and not invalid_sources and health.get('date') == day.isoformat() and all(s.get('status') == 'dormant' for s in sources)
             review_status = 'ok' if review else ('no_events' if no_events else 'unknown')
             recon = (review or {}).get('reconciliation') or {}
             if review and (recon.get('ok') is False or recon.get('featured_unsettled') or count is None):
                 review_status = 'warning'
+            elif domain == 'hkjc' and (not health or health.get('date') != day.isoformat()):
+                review_status = 'unknown'
             checks.append(_check('review', review_status, review_day, count,
+                'HKJC 來源健康非今日，未確認最新賽日' if domain == 'hkjc' and review_status == 'unknown' else
                 '已找到相關賽日覆盤' if review else ('來源活動顯示休季或無賽事' if no_events else '覆盤未找到或無法確認；未推斷有否賽事或是否到期'),
-                '核對賽程、覆盤時段及排程紀錄' if not review else '繼續監察'))
+                '核對賽程、覆盤時段及排程紀錄' if not review or review_status == 'unknown' else '繼續監察'))
         except Exception:
             checks.append(_check('domain_read', 'unknown', day.isoformat(), None, '資料格式異常', '檢查該域健康資料格式'))
     # Weekly racing gap report already applies retired-field and lag rules.
@@ -276,12 +298,14 @@ def build_report(root, *, now=None):
     for domain in ('au', 'hkjc'):
         checks = result['domains'][domain]['checks']
         data = ((gaps or {}).get('domains') or {}).get(domain)
-        if not isinstance(data, dict):
+        if (not isinstance(data, dict) or type(data.get('gaps_total')) is not int
+                or data['gaps_total'] < 0 or (not isinstance(data.get('gaps'), list) and not data['gaps_total'])):
             checks.append(_check('field_profile', 'unknown', None, 0, '未有可用賽馬欄位健康摘要', '檢查每週改善空間及欄位健康'))
             continue
         items = [{'field': str(x.get('field', ''))[:120], 'n': x.get('n'),
-                  'fill_rate': x.get('fill_rate')} for x in data.get('gaps', []) if isinstance(x, dict)]
-        checks.append(_check('field_profile', 'warning' if data.get('gaps_total') else 'ok',
+                  'fill_rate': x.get('fill_rate')} for x in (data.get('gaps') if isinstance(data.get('gaps'), list) else []) if isinstance(x, dict)]
+        checks.append(_check('field_profile', 'warning' if data['gaps_total'] or items else
+            'unknown' if any(not isinstance(x, dict) for x in data['gaps']) else 'ok',
             (gaps or {}).get('date'), data.get('gaps_total'),
             '按現有每週欄位健康規則整理；未代表今日即時狀態',
             '檢查欄位來源及最近欄位健康' if items else '繼續監察',
@@ -331,24 +355,60 @@ def build_report(root, *, now=None):
             checks.append(_check('field_profile', 'unknown', None, 0, '欄位健康資料無法讀取或分析', '檢查欄位健康紀錄'))
     # Inspect only today's midday slot, preserving the control-plane slot identity.
     checks = result['domains']['au']['checks']
-    attempts = []
-    for path in (root / 'runs' / 'au' / day.isoformat() / 'morning' / '12%3A00').glob('attempt-*.json'):
-        row = _read(path)
-        stamp = _time((row or {}).get('completed_at'))
-        if row and stamp and stamp <= now:
-            attempts.append((stamp, row))
-    if attempts:
-        _, row = max(attempts, key=lambda x: x[0])
-        payloads = [((op.get('detail') or {}).get('source_payload') or {}) for op in row.get('operations', []) if isinstance(op, dict)]
-        blocked = any(p.get('reason') == 'another_run_active_timeout' for p in payloads if isinstance(p, dict))
-        state = row.get('state')
-        status = {'failed': 'failed', 'blocked': 'failed', 'partial': 'warning',
-                  'dormant': 'no_events', 'succeeded': 'ok', 'completed': 'ok', 'ok': 'ok'}.get(state, 'unknown')
-        checks.append(_check('midday_lock', 'warning' if blocked else status,
-            day.isoformat(), len(attempts), '午更等鎖超時' if blocked else f'午更最新狀態：{state}',
-            '檢查共用鎖及午更重試' if blocked else '核對午更執行結果'))
-    else:
-        checks.append(_check('midday_lock', 'not_due' if now.astimezone(ZoneInfo('Australia/Sydney')).hour < 12 else 'unknown', day.isoformat(), 0, '午更尚未到時' if now.astimezone(ZoneInfo('Australia/Sydney')).hour < 12 else '未找到可確認的今日午更完成紀錄', '核對午更時段及執行紀錄'))
+    try:
+        attempts = []
+        invalid_attempt = False
+        for path in (root / 'runs' / 'au' / day.isoformat() / 'morning' / '12%3A00').glob('attempt-*.json'):
+            row = _read(path)
+            stamp = _time((row or {}).get('completed_at'))
+            if row and stamp and stamp <= now:
+                attempts.append((stamp, row))
+            elif not row or not stamp:
+                invalid_attempt = True
+        if attempts:
+            selected_stamp = max(stamp for stamp, _ in attempts)
+            latest = [row for stamp, row in attempts if stamp == selected_stamp]
+            statuses, blocked = [], False
+            states = []
+            for row in latest:
+                operations = row.get('operations')
+                valid_operations = isinstance(operations, list)
+                payloads = []
+                if valid_operations:
+                    for operation in operations:
+                        if not isinstance(operation, dict) or not isinstance(operation.get('detail', {}), dict):
+                            valid_operations = False
+                            continue
+                        payload = operation.get('detail', {}).get('source_payload', {})
+                        if not isinstance(payload, dict):
+                            valid_operations = False
+                            continue
+                        payloads.append(payload)
+                row_blocked = any(p.get('reason') == 'another_run_active_timeout' for p in payloads)
+                blocked |= row_blocked
+                state = row.get('state')
+                state = state if isinstance(state, str) else 'unknown'
+                states.append(state)
+                status = {'failed': 'failed', 'blocked': 'failed', 'partial': 'warning',
+                          'dormant': 'no_events', 'succeeded': 'ok', 'completed': 'ok', 'ok': 'ok'}.get(state, 'unknown')
+                if status == 'failed':
+                    statuses.append('failed')
+                elif row_blocked or status == 'warning':
+                    statuses.append('warning')
+                elif invalid_attempt or not valid_operations or len(latest) > 1:
+                    statuses.append('unknown')
+                else:
+                    statuses.append(status)
+            status = next((value for value in ('failed', 'warning', 'unknown', 'no_events', 'ok')
+                           if value in statuses), 'unknown')
+            state = states[0] if len(states) == 1 else '同時段多份紀錄'
+            checks.append(_check('midday_lock', status,
+                day.isoformat(), len(attempts), '午更等鎖超時' if blocked else f'午更最新狀態：{state}',
+                '檢查共用鎖及午更重試' if blocked else '核對午更執行結果'))
+        else:
+            checks.append(_check('midday_lock', 'not_due' if now.astimezone(ZoneInfo('Australia/Sydney')).hour < 12 else 'unknown', day.isoformat(), 0, '午更尚未到時' if now.astimezone(ZoneInfo('Australia/Sydney')).hour < 12 else '未找到可確認的今日午更完成紀錄', '核對午更時段及執行紀錄'))
+    except Exception:
+        checks.append(_check('midday_lock', 'unknown', day.isoformat(), None, '午更執行紀錄無法核實', '核對午更時段及執行紀錄'))
     for d in DOMAINS:
         statuses = {c['status'] for c in result['domains'][d]['checks']}
         result['domains'][d]['status'] = next((s for s in ('failed', 'warning', 'unknown', 'not_due', 'no_events', 'ok') if s in statuses), 'unknown')

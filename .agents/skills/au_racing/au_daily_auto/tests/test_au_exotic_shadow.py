@@ -432,3 +432,37 @@ def test_every_durable_reservation_respects_quote_cap(monkeypatch, used):
     assert reserved == posts == list(range(used + 1, 4))
     assert race['quote_attempts'] == 3
     assert [q.get('last_quote_failure') for q in race['Q']] == ['http_503'] * (3 - used) + [None] * (2 + used)
+
+
+@pytest.mark.parametrize('mode', ['window', 'bad_cache', 'missing_code'])
+def test_scheduler_failure_keeps_worker_error_and_reports_timing(tmp_path, monkeypatch, mode):
+    from types import SimpleNamespace
+    import au_daily_schedule as schedule
+
+    now = datetime(2026, 12, 19, 12, tzinfo=ZoneInfo('Australia/Sydney'))
+    folder = tmp_path / '2026-12-19 Test Race 1-3'
+    folder.mkdir()
+    times = dict(source='sportsbet-allracing', venue='Test', abandoned=[], fetched_at=now.isoformat(),
+                 races={str(i): int(now.timestamp()) + delta for i, delta in enumerate((-10, 900, 6000), 1)})
+    rows = {str(i): {'status': 'unavailable', 'reason': 'no_eligible_early_quote'} for i in range(1, 4)}
+    (folder / 'Race_Start_Times.json').write_text('{' if mode == 'bad_cache' else json.dumps(times))
+    (folder / 'AU_Exotic_Shadow.json').write_text(json.dumps({'generated_at':now.isoformat(), 'races':rows}))
+    monkeypatch.setattr(schedule, 'AU_RACING', tmp_path)
+    monkeypatch.setattr(schedule, 'datetime', SimpleNamespace(now=lambda tz: now.astimezone(tz)))
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **kw: (1, 'worker failed abc123'))
+    if mode == 'missing_code':
+        monkeypatch.setitem(sys.modules, 'fixed_quote_health', None)
+    steps, messages = [], []
+    monkeypatch.setattr(schedule, 'log', messages.append)
+    log = SimpleNamespace(step=lambda *a, **kw: steps.append((a,kw)))
+    schedule.step_exotic_shadow(log, now.date())
+    assert len(steps) == 1 and steps[0][0] == ('exotic-shadow', 'failed')
+    assert 'abc123' in steps[0][1]['detail'] and 'abc123' in messages[0]
+    context = steps[0][1]['coverage_estimate']
+    if mode == 'missing_code':
+        assert context is None
+    elif mode == 'bad_cache':
+        assert context['unknown_time'] == context['unconfirmed'] == 3
+    else:
+        assert context == {'expected': 3, 'unconfirmed': 3, 'no_quote_ahead': 1,
+                           'no_quote_in_window': 1, 'missing_after_start': 1, 'unknown_time': 0}

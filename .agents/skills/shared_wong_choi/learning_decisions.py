@@ -8,15 +8,25 @@ from pathlib import Path
 import re
 import tempfile
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 
 def _rows(path):
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+    rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+    if any(not isinstance(row, dict) or not isinstance(row.get('id'), str) for row in rows):
+        raise ValueError('invalid research ledger row')
+    return rows
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
 def _candidate(root, row):
+    if not isinstance(row, dict):
+        return None
     ident = row.get('id')
     result = row.get('result')
     progress = row.get('progress')
@@ -27,18 +37,29 @@ def _candidate(root, row):
             not isinstance(result, dict) or not isinstance(progress, dict) or not isinstance(snap, dict)):
         return None
     try:
+        if __package__:
+            from . import hypothesis_judge as judge
+        else:
+            import hypothesis_judge as judge
+        today = (judge.hk_today() if row['domain'] == 'hkjc'
+                 else datetime.now(ZoneInfo('Australia/Sydney')).date())
         judged = date.fromisoformat(row['judged_at'])
         born = date.fromisoformat(row['born'])
-        if judged <= born or judged > date.today():
+        if judged <= born or judged > today:
             return None
-        if row.get('expires_at') and date.fromisoformat(row['expires_at']) < date.today():
+        if row.get('expires_at') is not None and date.fromisoformat(row['expires_at']) < today:
             return None
         ci = result['ci_pp']
         effect = result['effect_pp']
         if (not isinstance(ci, list) or len(ci) != 2 or
                 any(type(x) not in (int, float) or not math.isfinite(x) for x in [*ci, effect]) or
-                ci[0] <= effect or ci[0] > ci[1] or
-                any(type(progress[k]) is not int or progress[k] < progress['need_' + k] for k in ('n', 'days'))):
+                # The evidence stores the pre-registered threshold, not the estimate.
+                effect != round(judge.EFFECT * 100, 1) or ci[0] <= effect or ci[0] > ci[1] or
+                any(type(progress[k]) is not int or progress[k] <= 0
+                    for k in ('n', 'days', 'need_n', 'need_days')) or
+                not progress['n'] >= progress['need_n'] >= judge.MIN_N[row['domain']] or
+                not progress['days'] >= progress['need_days'] >= judge.MIN_DAYS or
+                progress['days'] > min(progress['n'], (judged - born).days)):
             return None
         path = (root / snap['path']).resolve()
         path.relative_to(root.resolve())
@@ -47,13 +68,21 @@ def _candidate(root, row):
         if not re.fullmatch(r'[0-9a-f]{64}', expected) or hashlib.sha256(raw).hexdigest() != expected:
             return None
         sealed = json.loads(raw)
-        if any(sealed.get(k) != row.get(k) for k in ('id', 'domain', 'born', 'cohort', 'direction', 'judged_at', 'result', 'progress')):
+        if (not isinstance(sealed, dict) or type(sealed.get('version')) is not int
+                or sealed['version'] != 1 or not isinstance(sealed.get('rows'), list)
+                or len(sealed['rows']) < progress['n']):
             return None
-        if sealed.get('version') != 1 or not isinstance(sealed.get('rows'), list) or not sealed['rows']:
+        for key in ('id', 'domain', 'born', 'cohort', 'direction', 'judged_at', 'result', 'progress'):
+            if _canonical(sealed[key]) != _canonical(row[key]):
+                return None
+        # Snapshots contain the whole domain, not just the matching cohort.
+        # Counts must be possible within the signed day range even before research.
+        dates = {date.fromisoformat(item['date']) for item in sealed['rows']}  # no pre-birth rows
+        if len(dates) < progress['days'] or min(dates) <= born or max(dates) > judged:
             return None
-    except (KeyError, ValueError, TypeError, OSError):
+        canonical = _canonical(row)
+    except (KeyError, ValueError, TypeError, OSError, OverflowError, RuntimeError, ImportError):
         return None
-    canonical = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     digest = hashlib.sha256(canonical.encode()).hexdigest()
     selector = ident + '-' + digest[:16]
     return {'id': ident, 'selector': selector, 'digest': digest, 'title': row.get('title') or ident,
@@ -68,8 +97,9 @@ def dashboard_summary(root):
     learning = root / 'learning'
     rows = _rows(learning / 'hypotheses.jsonl')
     decisions = _rows(learning / 'research_decisions.jsonl')
-    ids = [r.get('id') for r in rows]
-    duplicates = {x for x in ids if ids.count(x) > 1}
+    from collections import Counter
+    ids = Counter(r['id'] for r in rows)
+    duplicates = {key for key, n in ids.items() if n > 1}
     resolved_keys = {(r['id'], r['digest']) for r in decisions}
     pending = []
     for row in rows:

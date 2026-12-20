@@ -1016,3 +1016,16 @@ def test_strict_health_scan_is_invalid_if_ledger_changes(root, mutation):
         path.unlink()
     with pytest.raises(OSError):
         list(scan)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_strict_health_scan_never_treats_symlink_as_empty_or_verified(root, missing):
+    p = ledger.ledger_path(root, DAY)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    other = p.with_suffix(".other")
+    if not missing:
+        other.write_text('{"row_type":"model_obs"}\n')
+    p.symlink_to(other)
+    with pytest.raises(OSError, match="symlink"):
+        list(ledger._iter_rows(root, DAY, strict=True))
+    assert len(ledger.read_rows(root, DAY)) == int(not missing)

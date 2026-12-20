@@ -60,11 +60,11 @@ def _map_prop(row, odds):
         player, stat = a.group(1).strip(), STATS[a.group(2)]
         if re.search(r'\+|\b(?:points?|rebounds?|assists?|pts|reb|ast|steals?|blocks?|double|triple|threes?)\b', player, re.I):
             return None
-        match = re.search(r'([+-]?\d+\.5)', selection)
-        side = 'under' if 'Under' in selection else 'over' if 'Over' in selection else None
-        if not match or not side:
+        match = re.fullmatch(r'(Over|Under)\s+\+?([0-9]+\.5)', selection)
+        if not match:
             return None
-        line = match.group(1).replace('+', '')
+        side = match.group(1).lower()
+        line = match.group(2)
         key = (stat, player, line, side)
         if side == 'over':
             actual = odds['player_props'][stat][player]['lines'][line]
@@ -79,7 +79,14 @@ def _map_prop(row, odds):
     if b:
         line = b.group(1) or b.group(3) or b.group(5)
         stat = STATS[b.group(2) or b.group(4) or b.group(6)]
-        player = re.sub(r'\s*[+-]?\d+\.5\s*$', '', selection).strip().replace(' Over', '').replace(' Under', '')
+        # Only an unqualified player name or a matching over leg proves N+.
+        # Proof cannot turn an Under or an unrelated alternate line into Over.
+        match = re.fullmatch(r'(.+?)(?: Over(?: \+?([0-9]+)\.5)?)?', selection)
+        if not match or (match.group(2) is not None and int(match.group(2)) + 1 != int(line)):
+            return None
+        player = match.group(1).strip()
+        if re.search(r'\b(?:under|over)\b|[0-9+/]|(?:^| )-|-(?: |$)', player, re.I):
+            return None
         if not player or odds['player_props'][stat][player]['lines'][line] != price:
             raise ValueError('normalized prop differs')
         return (stat, player, line, 'over')

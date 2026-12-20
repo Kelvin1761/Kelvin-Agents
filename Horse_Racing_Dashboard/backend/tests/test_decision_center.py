@@ -169,3 +169,30 @@ def test_research_board_counts_drafts_without_calling_them_evaluations(tmp_path)
     rows["au"]["total"] = 3
     write(target, report)
     assert center._research(tmp_path, NOW)["status"] == "error"
+
+
+def test_outdated_research_counts_are_hidden_even_when_loop_has_old_numbers(tmp_path):
+    from datetime import timedelta
+    base = tmp_path / "learning"
+    report = {"research_only": True, "approval_check": "ok", "as_of": NOW.isoformat(),
+              "leads": [1], "approved_research": [1], "dev_screen": {
+                  "status": "blocked_no_verified_full_dev", "evaluated": 0,
+                  "counts": {"blocked_no_dev_adapter": 1, "blocked_full_dev_unverified": 1}}}
+    write(base / "research_loop.json", report)
+    assert center._research(tmp_path, NOW)["leads"] == 1
+    for change, work, status in [
+            ({"as_of": (NOW - timedelta(hours=37)).isoformat()}, None, "stale"),
+            ({"as_of": (NOW + timedelta(hours=1)).isoformat()}, None, "stale"),
+            ({"approval_check": "bad"}, None, "error"), ({}, {"status": "error"}, "error"),
+            ({}, {"status": "invalid"}, "unknown"),
+            ({}, {"status": "running", "started_at": NOW.isoformat()}, "running"),
+            ({}, {"status": "ok", "completed_at": (NOW + timedelta(minutes=1)).isoformat()}, "unknown"),
+            ({}, {}, "unknown")]:
+        write(base / "research_loop.json", {**report, **change})
+        if work is not None:
+            write(base / "research_update_status.json", work)
+        item = center._research(tmp_path, NOW)
+        assert item["status"] == status
+        assert "intake" not in item
+        assert all(item[name] is None for name in
+                   ("leads", "approved", "evaluated", "missing_adapter", "missing_evidence"))

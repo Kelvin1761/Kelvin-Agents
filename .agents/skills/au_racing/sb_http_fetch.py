@@ -79,6 +79,9 @@ def fixed_win_source(event, day, venue, event_id, race_no, response_at):
                           separators=(",", ":"), allow_nan=False).encode("utf-8")
     event_hash = hashlib.sha256(encode(event)).hexdigest()
     projection = {key: event.get(key) for key in ("id", "raceNumber", "startTime")}
+    for key in ("statusCode", "status", "isOut", "isSuspended"):
+        if key in event:
+            projection[key] = event[key]
     projection["markets"] = []
     for market in markets:
         if _norm(market.get("name")) != "winorplace":
@@ -89,7 +92,11 @@ def fixed_win_source(event, day, venue, event_id, race_no, response_at):
             item["prices"] = [{key: price[key] for key in ("priceCode", "winPrice") if key in price}
                               for price in (selection.get("prices") or []) if price.get("priceCode") == "L"]
             entries.append(item)
-        projection["markets"].append({"name": market.get("name"), "selections": entries})
+        market_projection = {"name": market.get("name"), "selections": entries}
+        for key in ("statusCode", "status", "isOpen", "isSuspended", "isClosed"):
+            if key in market:
+                market_projection[key] = market[key]
+        projection["markets"].append(market_projection)
     return {
         "version": 1, "captured_at": response_at, "date": day,
         "venue": venue, "event_id": str(event_id),

@@ -113,7 +113,7 @@ def _validate_impl(data, folder, now):
     server = _when(parsedate_to_datetime(server_text))
     if format_datetime(server, usegmt=True) != server_text:
         raise ValueError('invalid server date')
-    if (not before <= observed <= now or observed >= starts[0] or observed - before > timedelta(seconds=75)
+    if (not before <= observed <= now < starts[0] or observed - before > timedelta(seconds=75)
             or not before - timedelta(seconds=5) <= server <= observed + timedelta(seconds=5)
             or before.astimezone(HK).date() != day or now.astimezone(HK).date() != day):
         raise ValueError('not a race-day pre-start observation')

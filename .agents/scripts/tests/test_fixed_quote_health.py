@@ -22,7 +22,7 @@ NAMES = ['Alpha', 'Beta', 'Gamma', 'Delta']
 
 def valid_race(*, underround=False):
     event = {'id': 123, 'raceNumber': 2, 'startTime': int(OFF.timestamp()), 'externalId': 'event',
-             'markets': [{'name': 'Win or Place', 'selections': [
+             'markets': [{'name': 'Win or Place', 'statusCode': 'A', 'selections': [
                  {'name': n, 'runnerNumber': i, 'statusCode': 'A',
                   'prices': [{'priceCode': 'L', 'winPrice': 10.0 if underround else 2.5 + .3*i}]}
                  for i, n in enumerate(NAMES, 1)]}],
@@ -157,6 +157,47 @@ def test_checked_quote_does_not_require_a_schedule_guess(tmp_path):
     assert result['catalogue_timing_estimate'] == {'unknown_timetable': 1}
     assert not result['missing_or_unsealed_by_window']
     assert result['race_states'] == {'verified_fresh': 1}
+    assert result['sealed_timetable_relation'] == {'unknown': 1}
+    assert result['fresh_verified_math'] == {'math_usable': 1}
+
+
+@pytest.mark.parametrize('schedule,relation,usable', [
+    ({}, 'same', True),
+    ({'races': {'2': int(OFF.timestamp()) + 35 * 60}}, 'changed', False),
+    ({'races': {}, 'abandoned': [2]}, 'abandoned', False),
+    ({'venue': 'Other'}, 'unknown', True),
+])
+def test_sealed_timetable_relation_is_separate_from_historical_evidence(tmp_path, schedule, relation, usable):
+    p = folder(tmp_path)
+    save(p, valid_race())
+    _schedule(p, **schedule)
+    result = run(p)
+    assert result['race_states'] == {'verified_fresh': 1}
+    assert result['sealed_timetable_relation'] == {relation: 1}
+    assert bool(result['fresh_verified_math']) is usable
+    assert result['missing_or_unsealed_by_window'] == {}
+
+
+def test_unsealed_and_invalid_seal_are_not_counted_as_sealed_timetable(tmp_path):
+    p = folder(tmp_path)
+    _schedule(p)
+    for race in ({'status': 'unavailable'}, {**valid_race(), 'sealed_at': 'invalid'}):
+        save(p, race)
+        result = run(p)
+        assert result['sealed_timetable_relation'] == {}
+        assert sum(result['missing_or_unsealed_by_window'].values()) == 1
+
+
+def test_sealed_relation_includes_invalid_quote_rows(tmp_path):
+    p = folder(tmp_path)
+    _schedule(p, races={'2': int(OFF.timestamp()) + 60})
+    race = valid_race()
+    race['Q'] = 'malformed'
+    save(p, race)
+    result = run(p)
+    assert result['race_states'] == {'race_invalid': 1}
+    assert result['sealed_timetable_relation'] == {'changed': 1}
+    assert result['missing_or_unsealed_by_window'] == {'within_catalogue_window': 1}
 
 
 def test_duplicate_json_keys_must_not_hide_missing_data(tmp_path):
@@ -198,3 +239,27 @@ def test_timetable_stamp_is_descriptive_and_window_errors_are_isolated(tmp_path,
     assert report['race_states'] == {'board_missing': 1}
     assert report['missing_or_unsealed_by_window'] == {'unknown_timetable': 1}
     assert report['oldest_timetable_stamp_age_seconds'] is None
+
+
+@pytest.mark.parametrize("offset,key", [
+    (4501, 'no_quote_ahead'), (4500, 'no_quote_in_window'), (0, 'missing_after_start')])
+def test_worker_failure_context_keeps_failure_denominator_even_when_early(tmp_path, offset, key):
+    p = folder(tmp_path)
+    _schedule(p, races={'2': int(NOW.timestamp()) + offset})
+    save(p, {'status':'unavailable','reason':'no_eligible_early_quote'})
+    ctx = health.failure_context([p], day=DAY, now=NOW)
+    assert ctx[key] == ctx['expected'] == ctx['unconfirmed'] == 1
+    assert sum(v for k, v in ctx.items() if k not in ('expected','unconfirmed')) == 1
+    assert run(p)['race_states'] == {'unsealed': 1}
+
+
+def test_error_is_not_explained_away_by_future_schedule(tmp_path):
+    p = folder(tmp_path)
+    _schedule(p, races={'2':int(NOW.timestamp()) + 7200})
+    save(p, {'status':'error', 'reason':'no_eligible_early_quote'})
+    ctx = health.failure_context([p], day=DAY, now=NOW)
+    assert ctx['no_quote_ahead'] == 0 and ctx['unconfirmed'] == 1
+    (p / 'Race_Start_Times.json').write_text('{')
+    save(p, {'status':'unavailable', 'reason':'no_eligible_early_quote'})
+    ctx = health.failure_context([p], day=DAY, now=NOW)
+    assert ctx['unknown_time'] == 1 and ctx['no_quote_ahead'] == 0

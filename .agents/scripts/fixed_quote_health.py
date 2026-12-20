@@ -61,7 +61,7 @@ def _window_states(folder, venue, races, now):
             result[int(key)] = ('started' if remaining <= 0 else
                                 'ahead_of_catalogue' if remaining > AHEAD_MIN * 60 else
                                 'within_catalogue_window')
-        return result, int((now - fetched).total_seconds())
+        return result, int((now - fetched).total_seconds()), starts
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return None
 
@@ -106,13 +106,9 @@ def _board(path):
         os.close(fd)
 
 
-def _race(race, *, day, venue, number, now, before_cutoff):
-    if race is None:
-        return 'before_cutoff' if before_cutoff else 'race_missing', None
-    if not isinstance(race, dict):
-        return 'race_invalid', None
-    if not race.get('sealed_at'):
-        return 'before_cutoff' if before_cutoff else 'unsealed', None
+def _valid_seal(race, *, day, now):
+    if not isinstance(race, dict) or not race.get('sealed_at'):
+        return False
     try:
         sealed = _time(race['sealed_at'])
         off = _time(race['race_start'])
@@ -120,8 +116,20 @@ def _race(race, *, day, venue, number, now, before_cutoff):
         if (race.get('status') != 'ok' or sealed > now or sealed >= off
                 or local_seal.date().isoformat() != day or off.astimezone(SYD).date().isoformat() != day
                 or (local_seal.hour, local_seal.minute) < AU_EXOTIC_START_HM):
-            return 'invalid_seal', None
+            return False
     except (ValueError, TypeError, KeyError, OverflowError):
+        return False
+    return True
+
+
+def _race(race, *, day, venue, number, now, before_cutoff):
+    if race is None:
+        return 'before_cutoff' if before_cutoff else 'race_missing', None
+    if not isinstance(race, dict):
+        return 'race_invalid', None
+    if not race.get('sealed_at'):
+        return 'before_cutoff' if before_cutoff else 'unsealed', None
+    if not _valid_seal(race, day=day, now=now):
         return 'invalid_seal', None
     q = race.get('Q')
     if q is not None and (not isinstance(q, list) or any(not isinstance(r, dict) for r in q)):
@@ -180,6 +188,7 @@ def audit(meeting_folders, *, day, now):
     if len({str(p.resolve()) for p, _, _ in folders}) != len(folders) or len({p.name for p, _, _ in folders}) != len(folders):
         raise ValueError('duplicate or ambiguous meeting')
     states, maths, inventory, outstanding = Counter(), Counter(), Counter(), Counter()
+    no_quote, sealed_timetable = Counter(), Counter()
     cutoff = (local.hour, local.minute) < AU_EXOTIC_START_HM
     source_ages = []
     for folder, venue, races in folders:
@@ -190,8 +199,9 @@ def audit(meeting_folders, *, day, now):
             estimate = None
         if estimate is None:
             window = {n: 'unknown_timetable' for n in races}
+            starts = None
         else:
-            window, age = estimate
+            window, age, starts = estimate
             # Writer retains the old stamp on an unchanged timetable.
             source_ages.append(age)
         inventory.update(window.values())
@@ -213,19 +223,47 @@ def audit(meeting_folders, *, day, now):
             outstanding.update(window.values())
             continue
         for number in races:
-            category, math = _race(doc['races'].get(str(number)), day=day, venue=venue,
+            row = doc['races'].get(str(number))
+            category, math = _race(row, day=day, venue=venue,
                                    number=number, now=now, before_cutoff=cutoff)
             states[category] += 1
+            relation = None
+            if _valid_seal(row, day=day, now=now):
+                if starts is None:
+                    relation = 'unknown'
+                elif window[number] == 'abandoned':
+                    relation = 'abandoned'
+                else:
+                    relation = ('same' if _time(row['race_start']).timestamp() == starts[str(number)]
+                                else 'changed')
+                sealed_timetable[relation] += 1
             if category in {'before_cutoff', 'race_missing', 'unsealed', 'race_invalid', 'invalid_seal'}:
                 outstanding[window[number]] += 1
-            if math:
+            if (category == 'unsealed' and row.get('status') == 'unavailable'
+                    and row.get('reason') == 'no_eligible_early_quote'):
+                no_quote[window[number]] += 1
+            if math and relation not in {'changed', 'abandoned'}:
                 maths[math] += 1
     return {'day': day, 'before_cutoff': cutoff, 'meetings_expected': len(folders), 'races_expected': sum(len(rs) for _, _, rs in folders),
             'race_states': dict(sorted(states.items())), 'fresh_verified_math': dict(sorted(maths.items())),
+            'sealed_timetable_relation': dict(sorted(sealed_timetable.items())),
             'oldest_timetable_stamp_age_seconds': max(source_ages, default=None),
             'catalogue_timing_estimate': dict(sorted(inventory.items())),
             'missing_or_unsealed_by_window': dict(sorted(outstanding.items())),
+            'no_eligible_quote_by_window': dict(sorted(no_quote.items())),
             'diagnostic_only': True}
+
+
+def failure_context(meetings, *, day, now):
+    """Describe a failed worker's current on-disk coverage; never change its status."""
+    result = audit(meetings, day=day, now=now)
+    waiting = result['no_eligible_quote_by_window']
+    outstanding = result['missing_or_unsealed_by_window']
+    return {'expected': result['races_expected'], 'unconfirmed': sum(outstanding.values()),
+            'no_quote_ahead': waiting.get('ahead_of_catalogue', 0),
+            'no_quote_in_window': waiting.get('within_catalogue_window', 0),
+            'missing_after_start': outstanding.get('started', 0),
+            'unknown_time': outstanding.get('unknown_timetable', 0)}
 
 
 def main(argv=None):

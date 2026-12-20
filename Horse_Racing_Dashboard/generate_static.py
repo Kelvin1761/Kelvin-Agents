@@ -602,26 +602,69 @@ def _upgrade_open_projections(data, *, now=None):
     from services.model_prob_display import race_probabilities
     instant = datetime.now().timestamp() if now is None else now
 
+    def upcoming(race):
+        start = race.get("start_time")
+        return type(start) in (float, int) and math.isfinite(start) and start > instant
+
+    def unchanged_field(original, new):
+        # The preview, gap and runner probabilities are one field-level
+        # projection. Validate the complete lineup before copying any part.
+        before, after = original.get("horses"), new.get("horses")
+        if (not isinstance(before, list) or not before or not isinstance(after, list)
+                or len(before) != len(after)):
+            return False
+        keys = ("horse_number", "horse_name", "rank", "ability_score",
+                "scratched", "is_scratched", "withdrawn")
+        return all(isinstance(a, dict) and isinstance(b, dict)
+                   and all(type(a.get(k)) is type(b.get(k)) and a.get(k) == b.get(k) for k in keys)
+                   for a, b in zip(before, after))
+
     def needs(race, region):
         start = race.get("start_time")
         ticket = race.get("ticket_preview")
-        legacy = False
+        legacy = (not isinstance(ticket, dict) or not isinstance(ticket.get("pools"), dict)
+                  or ticket.get("fixed") is not (region == "au")
+                  or not all(isinstance(ticket["pools"].get(pool), dict)
+                             and isinstance(ticket["pools"][pool].get("rows"), list)
+                             and ticket["pools"][pool]["rows"] for pool in ("Q", "QP")))
+        if isinstance(ticket, dict) and not legacy:
+            try:
+                stamp = datetime.fromisoformat(str(ticket.get("start_at", "")).replace("Z", "+00:00"))
+                legacy = stamp.utcoffset() is None or stamp.timestamp() != start
+            except (ValueError, TypeError, OverflowError, OSError):
+                legacy = True
         if region == "hkjc" and isinstance(ticket, dict) and isinstance(ticket.get("pools"), dict):
             tri = ticket["pools"].get("Trifecta")
-            legacy = isinstance(tri, dict) and (tri.get("method") != "swap_two" or not ticket.get("hk_field"))
-        return (type(start) in (float, int) and math.isfinite(start) and start > instant
-                and not race.get("abandoned") and race.get("horses")
+            legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "swap_two" or not ticket.get("hk_field")
+                                                or str(ticket.get("hk_race", "")) != str(race.get("race_number", ""))))
+        return (upcoming(race) and not race.get("abandoned") and race.get("horses")
                 and (legacy or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
+
+    def region_key(value):
+        region = str(value or "").lower()
+        return "au" if region == "australia" else region
 
     jobs = {}
     for item in data.get("meetings") or []:
         day, venue = item.get("date"), item.get("venue")
-        region = str(item.get("region", "")).lower()
+        region = region_key(item.get("region"))
         key = (day, venue, region)
         published = (data.get("races") or {}).get(f"{day}|{venue}") or {}
         meta = published.get("meeting") or {}
-        if (region not in {"au", "hkjc"} or meta.get("date") != day or meta.get("venue") != venue
-                or str(meta.get("region", "")).lower() != region):
+        if region not in {"au", "hkjc"}:
+            continue
+        meta_bad = (not isinstance(meta, dict) or meta.get("date") != day
+                    or meta.get("venue") != venue or region_key(meta.get("region")) != region)
+        # Clear unverified open projections even when meeting identity or the
+        # source folder cannot be matched. Historical started races stay intact.
+        for races in (published.get("races_by_analyst") or {}).values():
+            for race in races:
+                if upcoming(race) and (meta_bad or race.get("abandoned")
+                                       or not race.get("horses") or needs(race, region)):
+                    race.pop("exotic_shadow", None)
+                    race.pop("au_exotic_shadow", None)
+                    race.pop("ticket_preview", None)
+        if meta_bad:
             continue
         unfinished = {a: [r for r in races if needs(r, region)]
                       for a, races in (published.get("races_by_analyst") or {}).items()}
@@ -631,7 +674,7 @@ def _upgrade_open_projections(data, *, now=None):
         return
     local = {}
     for candidate in discover_meetings():
-        key = candidate.date, candidate.venue, str(candidate.region.value).lower()
+        key = candidate.date, candidate.venue, region_key(candidate.region.value)
         if key in jobs:
             local[key] = None if key in local else candidate
     for key, (item, old) in jobs.items():
@@ -639,12 +682,6 @@ def _upgrade_open_projections(data, *, now=None):
         meeting = local.get(key)
         if meeting is None:
             continue
-        # A legacy exotic record has not been checked for replacements. Never
-        # preserve its prices when the new verification cannot bind the field.
-        for races in old.values():
-            for race in races:
-                race.pop("exotic_shadow", None)
-                race.pop("au_exotic_shadow", None)
         fresh = copy.deepcopy(old)
         try:
             if region == "au":
@@ -671,7 +708,8 @@ def _upgrade_open_projections(data, *, now=None):
             for analyst, races in old.items():
                 for original, new in zip(races, fresh[analyst]):
                     if (new.get("race_number") != original.get("race_number") or new.get("abandoned")
-                            or new.get("start_time") != original.get("start_time") or not needs(original, region)):
+                            or new.get("start_time") != original.get("start_time") or not needs(original, region)
+                            or not unchanged_field(original, new)):
                         continue
                     # A missing daily fit blocks tickets, not the independently
                     # validated rank gap. Retry unavailable tickets before the off.
@@ -685,9 +723,6 @@ def _upgrade_open_projections(data, *, now=None):
                             if k in new:
                                 original[k] = new[k]
                     for before, after in zip(original["horses"], new["horses"]):
-                        if (before.get("horse_number"), before.get("horse_name")) != (
-                                after.get("horse_number"), after.get("horse_name")):
-                            continue
                         if after.get("model_probability"):
                             before["model_probability"] = after["model_probability"]
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, AttributeError) as exc:
@@ -814,11 +849,13 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
     updated = fresh["races_by_analyst"]
     # Both payloads use epoch seconds from _attach_meeting_context. A missing
     # replacement timetable cannot establish that a published race is future.
-    locked = set()
+    locked, cancelled = set(), set()
     for groups in (previous, updated):
         for races in groups.values():
             for race in races:
                 start = race.get("start_time")
+                if race.get("abandoned") is True:
+                    cancelled.add(str(race["race_number"]))
                 if (type(start) not in (int, float) or not math.isfinite(start) or start <= now
                         or race.get("abandoned")):
                     locked.add(str(race["race_number"]))
@@ -833,15 +870,22 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
             seen.add(number)
             if number in locked and number in old:
                 current[index] = old[number]
-                # Cancellation is operational information, not a revised pick.
-                if row.get("abandoned"):
-                    current[index] = dict(old[number], abandoned=True)
-                    current[index].pop("watch", None)
         for number, row in old.items():
             if number in locked and number not in seen:
                 current.append(row)
         if locked.intersection(old) - seen:
             current.sort(key=lambda r: int(r["race_number"]))
+    # Cancellation applies to the whole race, including analysts retained
+    # from a previous version. Do not mutate the original prediction record.
+    if cancelled:
+        for current in updated.values():
+            for index, row in enumerate(current):
+                if str(row["race_number"]) in cancelled:
+                    fixed = dict(row, abandoned=True)
+                    for field in ("watch", "start_time", "ticket_preview", "exotic_shadow",
+                                  "au_exotic_shadow", "leader_gap"):
+                        fixed.pop(field, None)
+                    current[index] = fixed
     for number in locked:
         key = f"{meeting_key}|{number}"
         if key in data.get("consensus", {}):

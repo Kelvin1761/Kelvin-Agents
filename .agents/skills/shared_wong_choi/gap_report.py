@@ -115,7 +115,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
     weeks = sorted({r["week"] for r in rows})
     if not weeks:
         return {"week": None, "gaps": [], "gaps_total": 0, "known_retired_hidden": [], "known_retired_total": 0}
-    latest, first = weeks[-1], weeks[0]
+    latest = weeks[-1]
     lag_cut = _iso_week(_week_start(latest) - timedelta(weeks=LAG_WEEKS))
     by = defaultdict(dict)
     for r in rows:
@@ -161,6 +161,10 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
             continue
         reasons = []
         fill, weak = now.get("fill_rate"), now.get("weak_rate")
+        # After a denominator change, compare from the earliest observed week
+        # using the same denominator. An absent scoped value isn't a baseline.
+        first = next((week for week in earlier if wk.get(week, {}).get("fill_rate") is not None
+                      and wk[week].get("scope") == now.get("scope")), None)
         old = wk.get(first) or {}
         if now.get("scope") == "fg3m" and now.get("scope_missing_dates"):
             missing = "、".join(d[5:] for d in now["scope_missing_dates"])

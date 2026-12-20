@@ -138,7 +138,7 @@ def _write_official_page(result_path, race):
             '<div class="race_tab">第 1 場</div>'
             '<table class="f_tac"><tr><th>名次</th></tr>' + rows + '</table>'
             '<div class="dividend_tab"><table><thead><tr><th>勝出組合</th></tr></thead>'
-            '<tbody><tr><td>獨贏</td><td>1</td><td>49.00</td></tr></tbody></table></div>')
+            '<tbody><tr><td>獨贏</td><td>' + str(race['dividends']['WIN'][0]['combination']) + '</td><td>49.00</td></tr></tbody></table></div>')
     raw = html.encode('utf-8')
     digest = hashlib.sha256(raw).hexdigest()
     directory = result_path.parent / '_official_results'
@@ -244,3 +244,84 @@ def test_corrupt_compressed_official_page_stays_pending(tmp_path):
     with pytest.raises(ValueError, match='unreadable'):
         m.settle_hkjc(ledger, c['key'], result_path)
     assert m.report(ledger)['pending'] == 1
+
+
+@pytest.mark.parametrize('status, expected', [('PU', 'final'), ('DISQ', 'final'),
+                                               ('DQ', 'final'), ('WV', 'void'),
+                                               ('TNP', None), ('mystery', None), ('', None)])
+def test_verified_official_nonfinish_and_unknown_are_distinct(tmp_path, status, expected):
+    import json
+    ledger = tmp_path / 'ledger'
+    c = {**example('hkjc'), 'key': 'hkjc:2026-12-19_ShaTin:1',
+         'meeting': '2026-12-19_ShaTin', 'race': 1}
+    m._prototype_seal(ledger, c, '2026-12-19T09:30:00+11:00')
+    result_path = tmp_path / 'official.json'
+    race = {'racedate': '2026-12-19', 'venue': 'Sha Tin', 'race_no': '1',
+            'dividends_verified': True,
+            'results': [{'horse_no': '1', 'horse_name': 'A', 'pos': status},
+                        {'horse_no': '2', 'horse_name': 'B', 'pos': '1'}],
+            'dividends': {'WIN': [{'combination': '2', 'dividend_hkd_per_10': 49.0}]}}
+    _write_official_page(result_path, race)
+    result_path.write_text(json.dumps({'1': race}))
+    if expected is None:
+        with pytest.raises(ValueError):
+            m.settle_hkjc(ledger, c['key'], result_path)
+        assert m.report(ledger)['pending'] == 1
+    else:
+        assert m.settle_hkjc(ledger, c['key'], result_path)
+        out = m.report(ledger)
+        assert out['pending'] == 0
+        assert out['void'] == (expected == 'void')
+        assert out['pnl'] == (0 if expected == 'void' else -1)
+
+
+@pytest.mark.parametrize('bad_score', [True, float('nan'), float('inf'), 90])
+def test_live_seal_checks_every_rank_score(tmp_path, monkeypatch, bad_score):
+    import hashlib
+    import json
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    import hkjc_benter_stage2 as stage
+    import wongchoi_paths
+
+    now = datetime.now(timezone.utc)
+    start = (now + timedelta(hours=1)).astimezone(ZoneInfo('Asia/Hong_Kong'))
+    meeting = tmp_path / f'{start.date()}_ShaTin'
+    meeting.mkdir()
+    manifest = meeting / 'manifest.json'
+    manifest.write_bytes(b'synthetic')
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    horses = {str(i): {'horse_name': f'Horse{i}', 'python_auto': {'rank': i, 'ability_score': score}}
+              for i, score in enumerate((100, 80, bad_score), 1)}
+    logic = json.dumps({'horses': horses}).encode()
+    monkeypatch.setattr(wongchoi_paths, 'hkjc_prediction_snapshot_dir', lambda *_: meeting)
+    monkeypatch.setattr(stage, 'scoring_candidates', lambda *_, **__: {1: [(now-timedelta(minutes=1), start, None, manifest, logic)]})
+    with pytest.raises(ValueError):
+        m.seal_hkjc(tmp_path / 'ledger', meeting, 1, digest, '1')
+    assert not (tmp_path / 'ledger').exists()
+
+
+@pytest.mark.parametrize('other_status, allowed', [('PU', True), ('DQ', True), ('TNP', False)])
+def test_other_runner_nonfinish_does_not_obscure_verified_winner(tmp_path, other_status, allowed):
+    import json
+    ledger = tmp_path / 'ledger'
+    runners = [{'no': '1', 'name': 'A'}, {'no': '2', 'name': 'B'}, {'no': '3', 'name': 'C'}]
+    c = {**example('hkjc'), 'key': 'hkjc:2026-12-19 沙田 (Kelvin):1',
+         'meeting': '2026-12-19 沙田 (Kelvin)', 'race': 1, 'runners': runners}
+    m._prototype_seal(ledger, c, '2026-12-19T09:30:00+11:00')
+    result_path = tmp_path / 'official.json'
+    race = {'racedate': '2026-12-19', 'venue': '沙田', 'race_no': 1,
+            'dividends_verified': True,
+            'results': [{'horse_no': '1', 'horse_name': 'A', 'pos': '1'},
+                        {'horse_no': '2', 'horse_name': 'B', 'pos': '2'},
+                        {'horse_no': '3', 'horse_name': 'C', 'pos': other_status}],
+            'dividends': {'WIN': [{'combination': '1', 'dividend_hkd_per_10': 49.0}]}}
+    _write_official_page(result_path, race)
+    result_path.write_text(json.dumps({'1': race}))
+    if allowed:
+        assert m.settle_hkjc(ledger, c['key'], result_path)
+        assert m.report(ledger)['hits'] == 1
+    else:
+        with pytest.raises(ValueError):
+            m.settle_hkjc(ledger, c['key'], result_path)
+        assert m.report(ledger)['pending'] == 1

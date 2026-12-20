@@ -7,6 +7,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import stat
 from zoneinfo import ZoneInfo
 
 
@@ -104,6 +105,16 @@ def _names_in_scores(folder, number):
     return expected
 
 
+def _cancelled_issues(venue, slot, available):
+    """Displayed cancelled races must carry the dashboard's explicit marker."""
+    issues = []
+    for number in sorted(set(available) & set(slot['abandoned'])):
+        row = available[number]
+        if row.get('abandoned') is not True or row.get('start_time') is not None:
+            issues.append(f'{venue} R{number} 已取消但公開頁未正確標示')
+    return issues
+
+
 def _meeting_issues(venue, slot, folder, entry):
     import au_daily_schedule as schedule
     starts = json.loads((folder / schedule.RACE_START_TIMES_FILE).read_bytes())
@@ -117,7 +128,7 @@ def _meeting_issues(venue, slot, folder, entry):
         available = _one_per(rows, 'race_number')
     active = {int(n) for n in slot['races']}
     unknown = set(available) - active - set(slot['abandoned'])
-    issues = []
+    issues = _cancelled_issues(venue, slot, available)
     if unknown:
         issues.append(f'{venue} 公開頁出現賽程以外場號 {sorted(unknown)}')
     for n in sorted(active):
@@ -151,16 +162,51 @@ def _meeting_issues(venue, slot, folder, entry):
     return issues
 
 
+_SCORE_ARTIFACT = re.compile(r'Race_[1-9][0-9]*_Auto_(?:Analysis\.md|Scoring\.csv)\Z')
+
+
+def _has_score_artifacts(folder):
+    """Partial genuine scoring blocks recovery; temp names do not count."""
+    try:
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            raise Incomplete('本機場次目錄無效')
+        found = False
+        for path in folder.iterdir():
+            if path.name != 'Meeting_Auto_Scoring.csv' and not _SCORE_ARTIFACT.fullmatch(path.name):
+                continue
+            # A vanished, linked, or non-regular canonical artifact is ambiguous,
+            # not evidence that this is an unanalysed meeting.
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise Incomplete('本機評分檔型不明')
+            found = True
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            raise Incomplete('本機場次目錄已變更')
+        return found
+    except OSError as exc:
+        raise Incomplete('本機場次無法讀取') from exc
+
+
 def compare(day, timetable, payload, root, *, missing_live=()):
     """A check only. Missing data must never trigger scoring, writes or repairs here."""
     import au_daily_schedule as schedule
     key = schedule._venue_key
     missing_keys = {key(name) for name in missing_live}
     dirs, live = defaultdict(list), defaultdict(list)
-    for folder in Path(root).glob(f'{day} *'):
-        if folder.is_dir():
+    try:
+        source = Path(root)
+        if not stat.S_ISDIR(source.stat().st_mode):
+            raise Incomplete('本機資料根目錄無法讀取')
+        for folder in source.iterdir():
+            if not folder.name.startswith(day + ' '):
+                continue
+            if not stat.S_ISDIR(folder.lstat().st_mode):
+                raise Incomplete('本機場次目錄檔型不明')
             name = re.sub(r'\s+Race\s+[\d\-]+$', '', folder.name[11:]).strip()
             dirs[key(name)].append(folder)
+        if not stat.S_ISDIR(source.stat().st_mode):
+            raise Incomplete('本機資料根目錄已變更')
+    except OSError as exc:
+        raise Incomplete('本機資料根目錄無法讀取') from exc
     for name, entry in payload['races'].items():
         m = entry['meeting']
         if m.get('date') == day and m.get('region') == 'au':
@@ -169,17 +215,28 @@ def compare(day, timetable, payload, root, *, missing_live=()):
             live[key(m['venue'])].append(entry)
     issues = []
     for venue, slot in timetable.items():
-        if not slot['races']:
-            continue
         k = key(venue)
+        if not slot['races']:
+            # An entirely abandoned meeting may still be displayed, but never
+            # as a normal live card. No local analysis is required to check it.
+            if len(live[k]) > 1:
+                issues.append(f'{venue} 公開場次不唯一')
+            elif live[k]:
+                try:
+                    listing = live[k][0]['races_by_analyst']
+                    rows = _one_per(listing.get('auto', listing.get('Kelvin')), 'race_number')
+                    issues.extend(_cancelled_issues(venue, slot, rows))
+                    if set(rows) - set(slot['abandoned']):
+                        issues.append(f'{venue} 公開頁出現賽程以外場號')
+                except (Incomplete, KeyError, TypeError, AttributeError):
+                    issues.append(f'{venue} 公開取消名單未能核對')
+            continue
         missing = k in missing_keys
-        if missing and not live[k] and len(dirs[k]) < 2:
+        if missing and not live[k]:
             # A failed extraction can leave a card or an empty folder. Only
             # a genuinely unanalysed venue can use the once-a-day recovery.
             # Keep partial scores, stale analysis and ambiguous aliases blocked.
-            if not dirs[k] or not any(
-                    f.name.startswith('Race_') and '_Auto_' in f.name
-                    for f in dirs[k][0].iterdir()):
+            if not dirs[k] or (len(dirs[k]) == 1 and not _has_score_artifacts(dirs[k][0])):
                 continue
         if len(dirs[k]) != 1 or len(live[k]) != int(not missing):
             issues.append(f'{venue} 未能唯一核對本機同公開場次')

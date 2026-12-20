@@ -177,6 +177,7 @@ def test_missing_live_with_local_directory(board, keep):
     else:
         assert result['state'] == 'degraded'
         assert result['publishable'] == []
+        assert result.get('unanalysed', []) == []
 
 
 def test_old_meeting_without_region_does_not_mask_a_current_data_gap(board):
@@ -186,3 +187,126 @@ def test_old_meeting_without_region_does_not_mask_a_current_data_gap(board):
     assert health.check(DAY)['state'] == 'degraded'
     live['meetings'][-1]['date'] = DAY
     assert health.check(DAY)['state'] == 'unknown'
+
+
+@pytest.mark.parametrize('artifact', ['Race_1_Auto_Scoring.csv.tmp', 'Race_1_Auto_Analysis.md.bak', 'Race_1_Auto_other.txt'])
+def test_temporary_names_do_not_block_unanalysed(board, artifact):
+    _, _, live, _, folder, _ = board
+    live['meetings'].clear()
+    live['races'].clear()
+    for path in folder.iterdir():
+        if '_Auto_' in path.name:
+            path.unlink()
+    (folder / artifact).write_text('incomplete')
+    result = health.check(DAY)
+    assert result['state'] == 'unanalysed' and result['unanalysed'] == ['Mount Gambier']
+    assert result['publishable'] == []
+
+
+@pytest.mark.parametrize('artifact', ['Race_1_Auto_Scoring.csv', 'Race_1_Auto_Analysis.md', 'Meeting_Auto_Scoring.csv'])
+def test_canonical_partial_artifact_blocks_unanalysed(board, artifact):
+    _, _, live, _, folder, _ = board
+    live['meetings'].clear()
+    live['races'].clear()
+    for path in folder.iterdir():
+        if '_Auto_' in path.name:
+            path.unlink()
+    (folder / artifact).write_text('partial')
+    result = health.check(DAY)
+    assert result['state'] == 'degraded' and result['publishable'] == []
+    assert result.get('unanalysed', []) == []
+
+
+@pytest.mark.parametrize('kind', ['directory', 'symlink', 'disappearing', 'unreadable'])
+def test_unreliable_artifact_or_folder_cannot_allow_recovery(board, monkeypatch, kind):
+    _, _, live, _, folder, _ = board
+    live['meetings'].clear()
+    live['races'].clear()
+    for path in folder.iterdir():
+        if '_Auto_' in path.name:
+            path.unlink()
+    target = folder / 'Race_1_Auto_Scoring.csv'
+    if kind == 'directory': target.mkdir()
+    elif kind == 'symlink': target.symlink_to(folder / 'absent')
+    elif kind == 'disappearing':
+        real = Path.iterdir
+        def gone(path):
+            if path == folder:
+                raise FileNotFoundError('synthetic concurrent removal')
+            return real(path)
+        monkeypatch.setattr(Path, 'iterdir', gone)
+    else:
+        real = Path.iterdir
+        def denied(path):
+            if path == folder:
+                raise PermissionError('synthetic denial')
+            return real(path)
+        monkeypatch.setattr(Path, 'iterdir', denied)
+    result = health.check(DAY)
+    assert result['state'] == 'degraded' and result['publishable'] == []
+    assert result.get('unanalysed', []) == []
+
+
+def test_other_regions_and_dates_do_not_mask_current_gap(board):
+    _, _, live, rows, _, _ = board
+    live['meetings'].extend([{'date': DAY, 'region': 'hkjc', 'venue': 'Other'},
+                             {'date': '2026-12-19', 'venue': 'Old'}])
+    rows[0]['horses'].pop()
+    assert health.check(DAY)['state'] == 'degraded'
+
+
+def test_concurrent_artifact_unlink_is_not_evidence_of_no_scores(board, monkeypatch):
+    _, _, live, _, folder, _ = board
+    live['meetings'].clear()
+    live['races'].clear()
+    target = folder / 'Race_1_Auto_Analysis.md'
+    real = Path.lstat
+    def disappearing(path, *args, **kwargs):
+        if path == target:
+            raise FileNotFoundError('synthetic race')
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'lstat', disappearing)
+    result = health.check(DAY)
+    assert result['state'] == 'degraded' and result['publishable'] == []
+    assert result.get('unanalysed', []) == []
+
+
+@pytest.mark.parametrize('empty_first', [True, False])
+def test_two_local_directories_never_trigger_new_analysis_in_either_order(board, monkeypatch, empty_first):
+    _, _, live, _, scored, _ = board
+    live['meetings'].clear()
+    live['races'].clear()
+    empty = scored.parent / (DAY + ' Mount Gambier')
+    empty.mkdir()
+    normal = Path.iterdir
+    def listing(path):
+        if path == scored.parent:
+            return iter([empty, scored] if empty_first else [scored, empty])
+        return normal(path)
+    monkeypatch.setattr(Path, 'iterdir', listing)
+    result = health.check(DAY)
+    assert result['state'] == 'degraded'
+    assert not result['publishable'] and not result.get('unanalysed')
+
+
+def test_abandoned_row_must_be_marked_or_absent(board):
+    _, venue, _, rows, _, _ = board
+    venue['events'][1]['statusCode'] = schedule.ABANDONED_STATUS
+    assert health.check(DAY)['state'] == 'degraded'
+    rows[1]['abandoned'] = True
+    assert health.check(DAY)['state'] == 'degraded'  # contradictory start
+    rows[1].pop('start_time')
+    assert health.check(DAY)['state'] == 'ok'
+    rows[1]['abandoned'] = 1
+    assert health.check(DAY)['state'] == 'degraded'
+
+
+def test_whole_abandoned_meeting_checks_any_rows_still_published(board):
+    _, venue, _, rows, _, _ = board
+    for e in venue['events']:
+        e['statusCode'] = schedule.ABANDONED_STATUS
+    assert health.check(DAY)['state'] == 'degraded'
+    for row in rows:
+        row['abandoned'] = True
+        row.pop('start_time')
+    assert health.check(DAY)['state'] == 'ok'

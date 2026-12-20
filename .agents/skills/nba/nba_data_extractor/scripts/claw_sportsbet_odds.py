@@ -370,7 +370,20 @@ class SportsbetNBAExtractor:
         markets, outcomes = sportsbook.get('markets') or {}, sportsbook.get('outcomes') or {}
         if not isinstance(markets, dict) or not isinstance(outcomes, dict):
             return None
+        # The source response can reuse an outcome under a different event
+        # or a suspended/unclassified market. Count before filtering it.
+        from collections import Counter
+        refs = Counter()
+        for other in markets.values():
+            if not isinstance(other, dict):
+                return None
+            ids = other.get('outcomeIds', [])
+            if not isinstance(ids, list) or any(type(key) not in (str, int) or not str(key).strip() for key in ids):
+                return None
+            refs.update(str(key) for key in ids)
+        ambiguous = {k for k, n in refs.items() if n > 1}
         candidates = {}
+        observed = Counter()
         for market_id, market in markets.items():
             if not isinstance(market, dict) or self._unavailable(market):
                 continue
@@ -390,6 +403,19 @@ class SportsbetNBAExtractor:
                 if handicap and isinstance(handicap, dict):
                     selection = f"{selection} {handicap.get('display') or handicap.get('value')}"
                 selection = selection.strip()
+                # Count before any provenance/price rejection. Otherwise two
+                # same-price source legs can accidentally appear unique.
+                identity = (name, selection)
+                observed[identity] += 1
+                if str(outcome_id) in ambiguous:
+                    continue
+                if any(key in outcome and (type(outcome[key]) not in (str, int)
+                                           or str(outcome[key]) != str(expected))
+                       for key, expected in (('eventId', event_id), ('marketId', market_id), ('id', outcome_id))):
+                    continue
+                if ('id' in market and (type(market['id']) not in (str, int)
+                                         or str(market['id']) != str(market_id))):
+                    continue
                 price = outcome.get('winPrice')
                 if isinstance(price, dict):
                     num, den = price.get('num'), price.get('den')
@@ -402,7 +428,6 @@ class SportsbetNBAExtractor:
                     raw_price, normal_price = price, str(price)
                 else:
                     continue
-                identity = (name, selection)
                 candidates.setdefault(identity, []).append({
                     'market_id': str(market_id), 'outcome_id': str(outcome_id),
                     '_event_bound': market.get('eventId') is not None, 'market': name, 'selection': selection,
@@ -410,7 +435,7 @@ class SportsbetNBAExtractor:
                 })
         rows = [{k: v for k, v in values[0].items() if k != '_event_bound'}
                 for (name, selection), values in sorted(candidates.items())
-                if len(values) == 1 and values[0]['_event_bound']
+                if observed[name, selection] == 1 and len(values) == 1 and values[0]['_event_bound']
                 and extracted.get(name, {}).get(selection) == values[0]['normalized_price']
                 and float(values[0]['normalized_price']) > 1]
         if not rows:
@@ -421,7 +446,7 @@ class SportsbetNBAExtractor:
         return {'version': 1, 'source': 'sportsbet_response_projection',
                 'mapping_scope': 'partial_unverified', 'event_id': str(event_id), 'response_completed_at_utc': at.astimezone(timezone.utc).isoformat(),
                 'normalized_odds_sha256': hashlib.sha256(raw).hexdigest(),
-                'source_rows': rows, 'ambiguous_rows_omitted': sum(len(v) > 1 for v in candidates.values())}
+                'source_rows': rows, 'ambiguous_rows_omitted': len(ambiguous) + sum(n > 1 for n in observed.values())}
 
     @staticmethod
     def _sgm_pricing_context(sportsbook, event_id):

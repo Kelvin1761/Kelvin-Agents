@@ -4085,6 +4085,11 @@ test('Source notes distinguish parser observations from verified coverage or bet
   te.observation.pricing.priced_serve_freshness.fresh=3;
   assert.doesNotMatch(draw(),/WTA 已定價/);
   assert.match(draw(),/46 場有 2 場核實到同期連贏價，10 場過期，1 場報價對唔上/);
+  au.observation.sealed_timetable_relation={same:15,changed:1,abandoned:2,unknown:1};
+  assert.match(draw(),/19 場已封存紀錄嘅開跑時間，15 場吻合，1 場已改時，2 場已取消，1 場未能核實。開跑時間吻合唔代表報價仍然有效/);
+  au.observation.sealed_timetable_relation.same=46;
+  assert.doesNotMatch(draw(),/已封存紀錄嘅開跑時間/);
+  assert.match(draw(),/46 場有 2 場核實到同期連贏價/);
   health.source_date='2025-01-01';
   assert.doesNotMatch(draw(),/讀到 500 行|同期連贏價/);
 });
@@ -4284,4 +4289,26 @@ test("HK swaps display all six orders and hide stale or missing ranks", () => {
   const topics = Array.from(text.matchAll(/<summary>[^<]+<span>(\d+) 項<\/span><\/summary><dl>([\s\S]*?)<\/dl>/g));
   assert.equal(topics.length,6);
   for (const m of topics) assert.equal((m[2].match(/<dt>/g)||[]).length, Number(m[1]));
+});
+
+test('Legacy HK trifecta is not presented on an unverified clock', () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const race = fixedTicketForTest();
+  race.ticket_preview.fixed = false;
+  race.ticket_preview.start_at = '2026-12-19T01:05:00';
+  race.ticket_preview.pools = {Trifecta: {banker: 1, rows: [{numbers:[1,2,3], p:.1, price:99, ev:9, at:'2026-12-19T01:00:00Z'}]}};
+  const html = renderTicketPreview(race, Date.parse('2026-12-19T01:00:05Z'));
+  assert.match(html, /開跑時間未核實/);
+  assert.doesNotMatch(html, /<h4>三重彩|做頭膽|99\.0|平均轉現/);
+});
+
+test("Featured missing paper ledger differs from zero settlements", () => {
+  const m = {date:"2099-01-01",region:"au",venue:"Test"};
+  const app = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],
+    races:{[m.date+'|Test']:{meeting:m,races_by_analyst:{Kelvin:[leaderMatchForTest()]}}},
+    leader_paper:{au:{status:"not_started",cumulative:{settled:0,hits:0,roi:0,pnl:0}}}});
+  app.setActiveRegionForTest("au");
+  const view = app.renderFeatured();
+  assert.match(view,/未有賽前紙上紀錄/);
+  assert.doesNotMatch(view,/0 注已結|0\.0%|NaN/);
 });

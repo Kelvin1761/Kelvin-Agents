@@ -265,6 +265,8 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
                     raise ValueError("rescheduled race")
             else:
                 quotes, original, seal, unchanged = _hk_quotes(doc, str(race["race_number"]), dist, field)
+                if original != start:
+                    raise ValueError("rescheduled race")
                 seal = max(seal, model_time)
                 if not unchanged:
                     race.pop(key, None)

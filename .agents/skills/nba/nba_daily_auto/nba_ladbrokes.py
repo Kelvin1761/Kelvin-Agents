@@ -137,7 +137,8 @@ def discover_events(browser=None):
             return
         try:
             body = response.json()
-            if 'upcomingEvents' in (body.get('data') or {}):
+            if (isinstance(body, dict) and isinstance(body.get('data'), dict)
+                    and 'upcomingEvents' in body['data']):
                 captured.append(body)
         except Exception:
             pass

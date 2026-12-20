@@ -561,7 +561,8 @@ def test_discover_events_merges_responses_dedupes_and_raises_when_none_valid():
     assert [e['event_id'] for e in run([wrap([dict(ev(1), id=[])]), wrap([ev(1)])])] == ['1']
     # A bad response body or an unusable partial ID cannot hide valid later data.
     partial = dict(ev(1), teams=[{'locale': 'HOME', 'name': 'BOS'}])
-    assert [e['event_id'] for e in run([{'data': {'upcomingEvents': [1]}},
+    assert [e['event_id'] for e in run([None, [], 'bad', {'data': ['upcomingEvents']},
+                                         {'data': {'upcomingEvents': [1]}},
                                          wrap([partial]), wrap([ev(1)])])] == ['1']
     # Prefix normalisation cannot turn the same event into two separate matches.
     assert [e['event_id'] for e in run([wrap([ev(1), dict(ev(1), id='1')])])] == ['1']

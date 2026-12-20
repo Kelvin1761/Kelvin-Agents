@@ -354,3 +354,39 @@ def test_nba_broken_input_cannot_hide_behind_same_day_success(tmp_path, monkeypa
     path.unlink()
     assert F.main(["--domain", "nba", "--date", day]) == 0
     assert F.ledger_file("nba").read_bytes() == before
+
+
+def test_unconfirmed_empty_schedule_never_makes_missing_models_look_healthy(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(F.NBA_AUTO.parent))
+    import nba_schedule
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    day = "2026-12-16"
+    F.write_day("nba", day, [{"field":"keep", "n":1, "fill_rate":1, "distinct":1}])
+    before = F.ledger_file("nba").read_bytes()
+    def fail(_):
+        raise TimeoutError("unavailable")
+    for source in (fail, lambda _: (set(), False), lambda _: ({"partial"}, False), lambda _: (None,True)):
+        monkeypatch.setattr(nba_schedule, "load_espn_schedule", source)
+        for rows in ([], [{"availability.team":"A"}], [{"market":" "}]):
+            monkeypatch.setattr(F, "nba_rows", lambda _, rows=rows: rows)
+            res = F.run_day("nba", day)
+            assert res["read_error"] == "unconfirmed_schedule_no_models"
+            assert res["alerts"][0]["reason"] == res["read_error"]
+            assert F.ledger_file("nba").read_bytes() == before
+    monkeypatch.setattr(nba_schedule, "load_espn_schedule", lambda _: (set(), False))
+    monkeypatch.setattr(F, "nba_rows", lambda _: [{"market":"fg3m"}])
+    assert "read_error" not in F.run_day("nba", day)
+
+
+def test_scan_delivery_deduplicates_by_cause_and_day_but_preserves_weekly_trends(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    day = "2026-12-16"
+    scan = {"field":"ledger", "kind":"unreadable", "reason":"missing_pre_tip_models"}
+    changed = dict(scan, reason="OSError")
+    trend = {"field":"P", "kind":"dead"}
+    F.mark_sent("nba", day, [scan, trend])
+    assert F.due_alerts("nba", "2026-12-15", [scan, trend]) == []
+    F.mark_sent("nba", "2026-12-15", [scan, trend])
+    assert F.due_alerts("nba", day, [scan, changed, trend]) == [changed]
+    assert F.due_alerts("nba", "2026-12-17", [scan, trend]) == [scan]
+    assert F.due_alerts("nba", "2026-12-23", [scan, trend]) == [scan, trend]

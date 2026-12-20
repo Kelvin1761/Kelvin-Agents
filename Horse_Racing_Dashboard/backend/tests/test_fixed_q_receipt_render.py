@@ -23,7 +23,7 @@ def sample(tmp_path, monkeypatch):
     start = now + timedelta(minutes=30)
     names = ['Alpha', 'Beta', 'Gamma', 'Delta']
     event = {'id': 123, 'raceNumber': 2, 'startTime': int(start.timestamp()), 'externalId': 'event-1',
-             'markets': [{'name': 'Win or Place', 'selections': [
+             'markets': [{'name': 'Win or Place', 'statusCode': 'A', 'selections': [
                  {'runnerNumber': i, 'name': name, 'statusCode': 'A',
                   'prices': [{'priceCode': 'L', 'winPrice': 2. + i}]} for i, name in enumerate(names, 1)]}],
              'srmExoticsMarketList': [{'name': 'Top 2', 'externalId': 'market-1', 'selections': [

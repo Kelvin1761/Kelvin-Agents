@@ -81,7 +81,7 @@ from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
-from shared_wong_choi.dashboard_payload_digest import dashboard_digest  # noqa: E402
+from shared_wong_choi.dashboard_payload_digest import dashboard_digest, payload_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
     record_settlement_for_event,
@@ -150,11 +150,17 @@ def _shadow_candidates(runlog, folder, receipt, *, start_folder=None):
         _shadow_error(runlog, f"{folder.name}: {type(exc).__name__}: {exc}")
 
 
-def _shadow_input_matches(folder, item):
+def _shadow_input_matches(folder, item, index=None, entry=None):
     hashes = item.get("input_hashes", {})
     if len(hashes) != 3 or not all(hashes.values()):
         return False
-    return all(hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest() == sha
+    if index is not None or entry is not None:
+        from au_race_versions import check_candidate_race
+        names = {f"Race_{item['race']}_{s}" for s in ("Logic.json", "Auto_Analysis.md", "Auto_Scoring.csv")}
+        if set(hashes) != names:
+            return False
+        check_candidate_race(index, folder, item, entry)
+    return all(Path(name).name == name and hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest() == sha
                for name, sha in hashes.items())
 
 
@@ -180,11 +186,25 @@ def _shadow_publish(runlog, meeting_dirs, payload):
             items = receipts_by_meeting.get(Path(folder).name, {})
             for race in races:
                 item = items.get(str(race))
+                updated = (runlog.data.get("per_race_refreshed") or {}).get(Path(folder).name)
+                if (item is None and isinstance(updated, list) and updated
+                        and all(type(n) is int and n > 0 and str(n) in items for n in updated)
+                        and str(race).isdigit() and int(race) not in updated):
+                    # The other races in a partial refresh deliberately have no new
+                    # receipt. Only a full match to the previous version is sufficient.
+                    try:
+                        from au_race_versions import check_carried_race
+                        check_carried_race(index, folder, int(race), payload["races"][key])
+                        counts = runlog.data.setdefault("au_race_versions_shadow", {"errors": 0})
+                        counts["prior_verified"] = counts.get("prior_verified", 0) + 1
+                    except Exception as exc:  # optional audit must not break publication
+                        _shadow_error(runlog, f"{Path(folder).name} R{race}: matching evidence missing ({type(exc).__name__})")
+                    continue
                 if not item or "start_at" not in item or "expected_id" not in item:
                     _shadow_error(runlog, f"{Path(folder).name} R{race}: matching evidence missing")
                     continue
                 try:
-                    if not _shadow_input_matches(folder, item):
+                    if not _shadow_input_matches(folder, item, index, payload["races"][key]):
                         _shadow_error(runlog, f"{Path(folder).name} R{race}: matching evidence missing or inputs changed")
                         continue
                     starts = json.loads((Path(folder) / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))["races"]
@@ -2210,8 +2230,25 @@ def step_exotic_shadow(runlog: RunLog, today: date) -> None:
         rc, out = run_cmd([sys.executable, str(Path(__file__).with_name('au_exotic_shadow.py'))], timeout=120)
         if rc:
             detail = error_excerpt(out, rc)
-            log(f'⚠️ AU exotic shadow 失敗（唔影響主流程）：{detail}')
-            runlog.step('exotic-shadow', 'failed', detail=detail)
+            # Keep the failure and retry semantics. A projected acquisition window
+            # is diagnostic only, never proof the exchange has or lacks a price.
+            context = None
+            try:
+                scripts = str(PROJECT_ROOT / '.agents' / 'scripts')
+                if scripts not in sys.path:
+                    sys.path.insert(0, scripts)
+                from fixed_quote_health import failure_context
+                meetings = sorted(AU_RACING.glob(f'{today.isoformat()} * Race *-*'))
+                context = failure_context(meetings, day=today.isoformat(), now=datetime.now(ZoneInfo(TIMEZONE)))
+            except Exception:  # an unreadable timetable cannot obscure the original error
+                pass
+            message = (f"。按現時時間表估算，{context['expected']} 場中 {context['unconfirmed']} 場未確認封存，"
+                       f"冇合資格早價而未到收價時段 {context['no_quote_ahead']} 場，"
+                       f"時段內仍冇價 {context['no_quote_in_window']} 場，"
+                       f"開賽後仍欠封存 {context['missing_after_start']} 場，時間未明 {context['unknown_time']} 場。"
+                       if context else "。未能核對各場收價時段。")
+            log(f'⚠️ AU exotic shadow 失敗（唔影響主流程）：{detail}{message}')
+            runlog.step('exotic-shadow', 'failed', detail=detail, coverage_estimate=context)
         else:
             try:
                 # Worker prints its JSON status as the final line.
@@ -5183,7 +5220,8 @@ def race_content_fingerprint(entry: object) -> list:
             out.append([analyst, str(race.get("race_number")),
                         str(race.get("going") or ""),
                         str(race.get("confidence") or ""),
-                        race.get("horses_count"), picks, sb_priced, bf_priced, lpos_tags])
+                        race.get("horses_count"), picks, sb_priced, bf_priced, lpos_tags,
+                        race.get("start_time"), bool(race.get("abandoned"))])
     return out
 
 
@@ -5193,6 +5231,14 @@ def snapshot_signature(payload: dict) -> dict:
     return {
         "meetings": sorted(f"{m['date']}|{m['venue']}"
                            for m in payload.get("meetings") or []),
+        # A revised off time must not be discarded merely because the
+        # analysed field stayed the same. The two public clocks are distinct.
+        "first_starts": {f"{m['date']}|{m['venue']}": m.get("first_start")
+                         for m in payload.get("meetings") or []},
+        "card_starts": {key: value["meeting"].get("first_start")
+                        for key, value in races.items()
+                        if isinstance(value, dict) and isinstance(value.get("meeting"), dict)
+                        and value["meeting"].get("first_start") is not None},
         "races": {key: race_numbers_in_snapshot(value)
                   for key, value in sorted(races.items())},
         "content": {key: race_content_fingerprint(value)
@@ -5670,43 +5716,50 @@ def verify_live(runlog: RunLog, expect_present: list[str],
          舊 snapshot 一樣可以含住我哋期望嘅場次。所以仲要求 `generated_at`
          **新過今次 run 開始時間**。
     """
-    floor = None
-    if min_generated_at:
-        try:
-            floor = datetime.fromisoformat(min_generated_at)
-        except ValueError:
-            floor = None
+    deployment = runlog.data.get("cloudflare_deployment") or {}
+    receipt = deployment.get("shadow_payload_sha256") if isinstance(deployment, dict) else None
+    finished = deployment.get("completed_at") if isinstance(deployment, dict) else None
+    floor = min_generated_at if min_generated_at is not None else runlog.data.get("started_at")
 
     last: dict = {}
     for attempt in range(1, tries + 1):
         dest = WORK_DIR / "verify-live.json"
         if download_live_snapshot(runlog, dest) is None:
-            time.sleep(15)
+            last = {"ok": False, "attempt": attempt, "detail": "public snapshot unavailable"}
+            if attempt < tries:
+                time.sleep(15)
             continue
         payload = json.loads(dest.read_text(encoding="utf-8"))
         keys = [f"{m.get('date')}|{m.get('venue')}" for m in payload.get("meetings") or []]
         generated = (payload.get("meta") or {}).get("generated_at")
         missing = sorted(set(expect_present) - set(keys))
         lingering = sorted(set(expect_absent) & set(keys))
-        stale = False
-        if floor is not None and generated:
-            try:
-                seen = datetime.fromisoformat(str(generated))
-                if seen.tzinfo is None:
-                    seen = seen.astimezone()
-                stale = seen < floor
-            except ValueError:
-                stale = False
+        stale = not _generation_in_run(floor, finished, generated)
         last = {"attempt": attempt, "generated_at": generated,
                 "meetings": keys, "missing": missing, "still_present": lingering,
                 "stale": stale, "ok": not missing and not lingering and not stale}
         if last["ok"]:
+            try:
+                digest = payload_digest(payload)
+            except (TypeError, ValueError, OverflowError):
+                digest = None
+            last["live_payload_sha256"] = digest
+            # Require the same payload on the last attempt too. A matching
+            # set of venue names alone is not evidence of convergence.
+            if not (isinstance(receipt, str) and re.fullmatch(r"[0-9a-f]{64}", receipt)
+                    and digest == receipt):
+                last.update(ok=False, payload_mismatch=True)
+                runlog.retry("verify-live", attempt, "public file does not match the uploaded receipt")
+                if attempt < tries:
+                    time.sleep(20)
+                continue
             runlog.step("verify-live", "ok", **{k: last[k] for k in
                                                 ("generated_at", "meetings")})
             return last
         runlog.retry("verify-live", attempt,
                      f"missing={missing} still_present={lingering} stale={stale}")
-        time.sleep(20)
+        if attempt < tries:
+            time.sleep(20)
     runlog.step("verify-live", "failed", **last)
     return last or {"ok": False, "detail": "冇讀到 live snapshot"}
 
@@ -6333,10 +6386,21 @@ def _can_share_refreshed_card(runlog, *, dashboard_ok, evidence_ok, skip_deploy)
     if (not isinstance(verified, dict) or verified.get('ok') is not True
             or verified.get('missing') or verified.get('still_present') or verified.get('stale')):
         return False
+    # This is the canonical full JSON hash emitted by deploy.sh, not a research
+    # verdict. Equal timestamps or an overlapping deployment are insufficient.
+    receipt = deployment.get('shadow_payload_sha256')
+    if (not isinstance(receipt, str) or not re.fullmatch(r'[0-9a-f]{64}', receipt)
+            or verified.get('live_payload_sha256') != receipt):
+        return False
+    return _generation_in_run(runlog.data.get('started_at'), deployment.get('completed_at'),
+                              verified.get('generated_at'))
+
+
+def _generation_in_run(started_at, completed_at, timestamp):
+    """Require the same Sydney time evidence for delivery and content."""
     try:
-        started = datetime.fromisoformat(runlog.data['started_at'])
-        finished = datetime.fromisoformat(deployment['completed_at'])
-        timestamp = verified['generated_at']
+        started = datetime.fromisoformat(started_at)
+        finished = datetime.fromisoformat(completed_at)
         if (started.utcoffset() is None or finished.utcoffset() is None
                 or not isinstance(timestamp, str)
                 or not re.fullmatch(r'\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)?', timestamp)):
@@ -6350,6 +6414,23 @@ def _can_share_refreshed_card(runlog, *, dashboard_ok, evidence_ok, skip_deploy)
         return started.timestamp() <= seen.timestamp() <= finished.timestamp()
     except (KeyError, TypeError, ValueError, OSError, OverflowError):
         return False
+
+
+def _card_delivery(runlog, folders, *, dashboard_ok, evidence_ok, skip_deploy):
+    """Return (can notify, run delivery ok). A skipped card is not a verified card."""
+    share = _can_share_refreshed_card(
+        runlog, dashboard_ok=dashboard_ok, evidence_ok=evidence_ok, skip_deploy=skip_deploy)
+    if share or skip_deploy or not folders:
+        return share, dashboard_ok
+    deployment = runlog.data.get('cloudflare_deployment')
+    if (dashboard_ok is True and evidence_ok is True and not runlog.data.get('publication_rejected')
+            and isinstance(deployment, dict) and deployment.get('ok') is True
+            and deployment.get('skipped') == 'no-change'):
+        runlog.step("card-content", "unchanged")
+        return False, True
+    runlog.step("card-content", "held", detail="no verified current publication")
+    runlog.error("card-content", "未核實今次賽卡發佈同網頁版本一致，已暫停發送賽卡。")
+    return False, False
 
 
 def run_evening(runlog: RunLog, args, review_day: date) -> int:
@@ -6434,10 +6515,8 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                                 isolate_failures=True)
         # A failed seal cannot leak through fallback messaging or a legacy mirror.
         verified_batch = (result.get("complete") if publisher is not None else evidence_ok)
-        publishable = _can_share_refreshed_card(
-            runlog, dashboard_ok=ok, evidence_ok=verified_batch, skip_deploy=args.skip_deploy)
-        if analysed and not publishable:
-            runlog.step("card-content", "held", detail="no verified current publication")
+        publishable, ok = _card_delivery(
+            runlog, analysed, dashboard_ok=ok, evidence_ok=verified_batch, skip_deploy=args.skip_deploy)
         if publishable:
             step_mirror_reports(runlog, analysed)
             push_run_summary(runlog, "evening")
@@ -6546,10 +6625,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         skip_deploy=args.skip_deploy or not evidence_ok,
         isolate_failures=True,
     )
-    publishable = _can_share_refreshed_card(
-        runlog, dashboard_ok=ok, evidence_ok=evidence_ok, skip_deploy=args.skip_deploy)
-    if updated and not publishable:
-        runlog.step("card-content", "held", detail="no verified current publication")
+    publishable, ok = _card_delivery(
+        runlog, updated, dashboard_ok=ok, evidence_ok=evidence_ok, skip_deploy=args.skip_deploy)
     if publishable:
         step_mirror_reports(runlog, updated)
         push_run_summary(runlog, "morning")

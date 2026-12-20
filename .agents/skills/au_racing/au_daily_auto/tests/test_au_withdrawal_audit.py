@@ -240,3 +240,121 @@ def test_active_maintenance_never_relaunches_or_posts_clean_summary(monkeypatch,
     if notice:
         text, opts = sent[0]
         assert notice in text and opts.get('audience','primary')=='primary' and '品質過關' not in text
+
+
+def test_refresh_ignores_new_meeting_and_new_race_when_old_conflict_clears(state):
+    import copy
+    _, calls, _, marker, first = state
+    latest = copy.deepcopy(first)
+    entry = latest['races'][DAY+'|Mt Gambier']
+    entry['races_by_analyst']['Kelvin'][0]['horses'].pop(0)
+    entry['races_by_analyst']['Kelvin'].append(dict(race_number=8,
+        start_time=int(NOW.timestamp())+4000, horses=[dict(horse_number=5, horse_name='Alpha Test')]))
+    latest['races'][DAY+'|New Venue'] = dict(meeting=dict(date=DAY, region='au', venue='New Venue'),
+        races_by_analyst={'Kelvin': [dict(race_number=5, start_time=int(NOW.timestamp())+4000,
+                                          horses=[dict(horse_number=5, horse_name='Alpha Test')])]})
+    boards = iter([first, latest])
+    times = iter([NOW, NOW + timedelta(seconds=1)])
+    report = audit.during_refresh(DAY, lambda: next(boards), root=marker.parent.parent,
+                                  fetch=lambda k: calls.append(k) or source(k), clock=lambda: next(times))
+    assert report['stale_runners'] == 0 and report['uncertain_meetings'] == 0
+    assert calls == [KEY]
+
+
+def test_initial_error_is_cached_and_rechecked_without_second_request(state):
+    import copy
+    _, calls, _, marker, first = state
+    boards = iter([first, copy.deepcopy(first)])
+    times = iter([NOW, NOW + timedelta(seconds=1)])
+    def fail(key):
+        calls.append(key)
+        raise TimeoutError('private')
+    report = audit.during_refresh(DAY, lambda: next(boards), root=marker.parent.parent,
+                                  fetch=fail, clock=lambda: next(times))
+    assert calls == [KEY] and report['uncertain_meetings'] == 1
+    assert '未能' in audit.message(report) and 'private' not in str(report)
+
+
+def test_uncertain_old_name_is_rechecked_after_rescore(state):
+    import copy
+    _, calls, _, marker, first = state
+    entry = first['races'][DAY+'|Mt Gambier']
+    entry['races_by_analyst']['Kelvin'][0]['horses'][0]['horse_name'] = 'Other'
+    latest = copy.deepcopy(first)
+    latest['races'][DAY+'|Mt Gambier']['races_by_analyst']['Kelvin'][0]['horses'][0]['horse_name'] = 'Alpha Test'
+    boards = iter([first, latest])
+    times = iter([NOW, NOW + timedelta(seconds=1)])
+    report = audit.during_refresh(DAY, lambda: next(boards), root=marker.parent.parent,
+                                  fetch=lambda k: calls.append(k) or source(k), clock=lambda: next(times))
+    assert calls == [KEY] and report['stale_runners'] == 1
+    assert 'Mt Gambier R5' in audit.message(report)
+
+
+def test_initial_uncertainty_not_silently_cleared_when_old_board_disappears(state):
+    _, calls, _, marker, first = state
+    boards = iter([first, {'races': {}}])
+    times = iter([NOW, NOW + timedelta(seconds=1)])
+    def fail(key):
+        calls.append(key)
+        raise TimeoutError('private')
+    report = audit.during_refresh(DAY, lambda: next(boards), root=marker.parent.parent,
+                                  fetch=fail, clock=lambda: next(times))
+    assert report['uncertain_meetings'] == 1 and calls == [KEY]
+
+
+@pytest.mark.parametrize('loss', ['whole_meeting', 'race_only', 'empty_meeting'])
+def test_one_readable_card_cannot_clear_a_disappearing_unknown(state, loss):
+    import copy
+    _, calls, _, marker, first = state
+    key = DAY+'|Mt Gambier'
+    entries = first['races'][key]['races_by_analyst']['Kelvin']
+    entries[0]['horses'][0]['horse_name'] = 'Name mismatch'
+    other = copy.deepcopy(entries[0])
+    other.update(race_number=6)
+    entries.append(other)
+    # This other, already completed card remains present and is not evidence
+    # that the first card with an identity conflict was successfully fixed.
+    done = dict(other, start_time=int(NOW.timestamp())-5)
+    first['races'][DAY+'|Other'] = dict(meeting=dict(date=DAY, region='au', venue='Other'),
+                                         races_by_analyst={'Kelvin':[done]})
+    latest = copy.deepcopy(first)
+    if loss == 'whole_meeting':
+        latest['races'].pop(key)
+    else:
+        latest['races'][key]['races_by_analyst']['Kelvin'] = [other] if loss == 'race_only' else []
+    boards = iter([first, latest])
+    times = iter([NOW, NOW + timedelta(seconds=1)])
+    report = audit.during_refresh(DAY, lambda: next(boards), root=marker.parent.parent,
+                                  fetch=lambda k: calls.append(k) or source(k), clock=lambda: next(times))
+    assert report['uncertain_meetings'] == 1 and report['stale_runners'] == 0
+    assert calls == [KEY]
+
+
+def test_slow_fetch_crosses_start_does_not_alert(state):
+    scan, _, row, _, _ = state
+    row['start_time'] = int(NOW.timestamp()) + 1
+    report = scan(fetch=lambda _: source(), clock=lambda: NOW + timedelta(seconds=2))
+    assert report['stale_runners'] == 0 and report['affected_races'] == 0
+
+
+def test_clock_backwards_or_wrong_day_is_not_silent_clear(state):
+    scan, _, _, _, _ = state
+    for instant in (NOW - timedelta(seconds=1), NOW + timedelta(days=1)):
+        with pytest.raises(ValueError, match='observation clock invalid'):
+            scan(clock=lambda: instant)
+
+
+def test_parse_or_other_venue_delay_crosses_start_before_return(state):
+    scan, _, row, _, _ = state
+    row['start_time'] = int(NOW.timestamp()) + 2
+    ticks = iter([NOW, NOW + timedelta(seconds=3)])
+    report = scan(clock=lambda: next(ticks))
+    assert report['stale_runners'] == 0 and report['affected_races'] == 0
+
+
+def test_explicit_abandoned_row_without_start_does_not_obscure_future(state):
+    scan, _, _, _, payload = state
+    rows = next(iter(payload['races'].values()))['races_by_analyst']['Kelvin']
+    rows.append({'race_number': 6, 'abandoned': True, 'horses': []})
+    report = scan()
+    assert report['uncertain_meetings'] == 0 and report['stale_runners'] == 1

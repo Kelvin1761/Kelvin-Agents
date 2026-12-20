@@ -164,6 +164,8 @@ def _iso(value: datetime | None) -> str | None:
 def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
     """Stream ledger rows. Only health audits opt into rejecting incomplete reads."""
     path = ledger_path(root, target_date)
+    if strict and path.is_symlink():
+        raise OSError("unexpected ledger symlink")
     if not path.is_file():
         if strict and path.exists():
             raise OSError("ledger is not a regular file")
@@ -188,7 +190,7 @@ def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
             elif strict:
                 raise ValueError("invalid ledger row")
         if strict:
-            after = path.stat()
+            after = path.lstat()
             if (not os.path.samestat(before, after) or before.st_size != after.st_size
                     or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
                 raise OSError("ledger changed during health scan")

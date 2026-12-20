@@ -4787,7 +4787,7 @@ function renderTicketPreview(analysis, now = Date.now()) {
   const section = (key, pool) => {
     if (!labels[key] || !Array.isArray(pool?.rows) || !pool.rows.length) return '';
     const ordered = key === 'Trifecta';
-    if (ordered && !ticket.fixed && pool.method !== 'swap_two' && !ended) return '';
+    if (ordered && !ticket.fixed && pool.method !== 'swap_two' && (unknownTime || !ended)) return '';
     if (ordered && !ticket.fixed && pool.method === 'swap_two') {
       const unavailable = '<article><h4>三重彩</h4><p class="wc-small">名單或排列未核實，暫時唔列雙膽。</p></article>';
       const validIds = (ids,n) => Array.isArray(ids) && ids.length === n &&
@@ -5476,6 +5476,20 @@ function wcSourceObservation(key, x) {
       text = '總檢嗰刻，' + n + ' 場有 ' + s.verified_fresh + ' 場核實到同期連贏價' +
         (s.verified_stale ? '，' + s.verified_stale + ' 場過期' : '') +
         (s.evidence_invalid ? '，' + s.evidence_invalid + ' 場報價對唔上' : '');
+    const clocks = x.sealed_timetable_relation;
+    if (text && !x.before_cutoff && clocks) {
+      const counts = [clocks.same,clocks.changed,clocks.abandoned,clocks.unknown];
+      if (counts.every(v => Number.isInteger(v) && v >= 0 && v <= n)) {
+        const sealed = counts.reduce((a,b)=>a+b,0);
+        if (sealed > 0 && sealed <= n && (clocks.changed || clocks.abandoned || clocks.unknown)) {
+          text += '。核對 ' + sealed + ' 場已封存紀錄嘅開跑時間，' + clocks.same + ' 場吻合' +
+            (clocks.changed ? '，' + clocks.changed + ' 場已改時' : '') +
+            (clocks.abandoned ? '，' + clocks.abandoned + ' 場已取消' : '') +
+            (clocks.unknown ? '，' + clocks.unknown + ' 場未能核實' : '') +
+            '。開跑時間吻合唔代表報價仍然有效';
+        }
+      }
+    }
   }
   return text ? '<p class="wc-small">'+esc(text)+'</p>' : '';
 }
@@ -6483,7 +6497,8 @@ function featuredRows(meetings, day) {
 function renderFeatured() {
   const meetings = regionMeetings();
   const paper = DASHBOARD_DATA.leader_paper?.[activeRegion];
-  const board = paper?.status === 'unavailable' ? null : (paper?.cumulative || paper);
+  const notStarted = paper?.status === 'not_started';
+  const board = notStarted || paper?.status === 'unavailable' ? null : (paper?.cumulative || paper);
   const now = dashboardNow();
   const hk = activeRegion === 'hkjc';
   const today = hk ? new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Hong_Kong',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now)) : sydneyDayOf(now);
@@ -6498,7 +6513,7 @@ function renderFeatured() {
   const roi = ready ? `${board.roi > 0 ? '+' : ''}${(board.roi * 100).toFixed(1)}%` : '—';
   const net = ready ? `${board.pnl > 0 ? '+' : ''}${board.pnl.toFixed(2)}u` : '—';
   const countText = n => Number.isSafeInteger(n) && n >= 0 ? String(n) : '—';
-  const score = board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
+  const score = notStarted ? '未有賽前紙上紀錄，暫時未能計回報' : board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
   const card = ({m,r,first,gap}) => {
     const i = DASHBOARD_DATA.meetings.indexOf(m);
     const started = r.start_time*1000 <= now;

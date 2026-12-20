@@ -576,6 +576,29 @@ def mobile_coverage_advisories(day: str, *, root: Path | None = None) -> list[st
     return out
 
 
+def _current_lpos_context(root, day, at):
+    """Latest completed per-race inputs. No forward denominator or results."""
+    from zoneinfo import ZoneInfo
+    if at.tzinfo is None or at.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() != day:
+        return ""
+    import au_sectional_audit as audit
+    picked, info = audit.collect(root, day)
+    sealed = [r for r in picked if r["seal"].completed is not None
+              and r["seal"].completed <= at]
+    stats = audit.coverage(sealed)
+    total = stats.get("horses", 0)
+    if not total:
+        return "今日未有可核實嘅逐場封存。"
+    covered = stats.get("ok", 0)
+    lines = [f"今日已記錄場次中，核實 {len(sealed)}/{info['expected']} 場嘅最新賽前封存",
+             f"{covered}/{total} 匹（{covered / total:.1%}）有可用數據"]
+    for key, label in (("no_history", "欠合用往績"), ("no_prerace_page", "欠分段頁"),
+                       ("identity_mismatch", "身份未對上")):
+        if stats.get(key):
+            lines.append(f"{stats[key]} 匹{label}")
+    return "，".join(lines) + "。"
+
+
 def lpos_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]:
     """七個悉尼日子嘅賽前凍結母體；無數據唔當零覆蓋。"""
     try:
@@ -589,12 +612,18 @@ def lpos_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]
         races = [r for r in live.collect(Path(root or AU_RACING), start=max(start, live.START_DATE)) if r['date'] <= day]
         stats = live.coverage(races)
         if stats['lpos_share'] is None:
-            return ['ℹ️ Lpos 7 日覆蓋：賽前凍結數據不足']
+            return ['ℹ️ 過去 7 日整個馬場嘅賽前封存不足，未能核對末段 600 米同餘 800 米位置。']
         if stats['lpos_share'] < 0.5:
-            return [f"⚠️ Lpos 7 日覆蓋 {stats['lpos_share']:.1%}（{stats['horses_with_lpos']}/{stats['horses']} 匹）低於 50%"]
+            warning = (f"⚠️ 末段 600 米配合餘 800 米位置，過去 7 日按整個馬場封存計，"
+                       f"可用率 {stats['lpos_share']:.1%}（{stats['horses_with_lpos']}/{stats['horses']} 匹）低於 50%。")
+            try:
+                context = _current_lpos_context(Path(root or AU_RACING), day, datetime.now().astimezone())
+            except Exception:  # Optional context cannot suppress or downgrade the original alert.
+                context = "今日逐場資料暫時未能核實。"
+            return [warning + context]
         return []
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-        return [f'⚠️ Lpos 7 日覆蓋讀取失敗：{type(exc).__name__}']
+        return [f'⚠️ 末段及位置 7 日覆蓋讀取失敗：{type(exc).__name__}']
 
 
 def quality_issues(day: str, *, payload=None) -> tuple[list[str], list[str]]:

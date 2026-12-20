@@ -240,3 +240,12 @@ def test_gap_marks_missing_applicable_days_and_does_not_compare_denominators():
     rows[-1].update(fill_rate=None, n=0)
     gap, = G.field_gaps(rows, today="2026-12-20")["gaps"]
     assert gap["fill_rate"] is None and "三分球" in gap["why"]
+
+
+def test_first_same_scope_week_can_report_drops_before_eight_weeks():
+    rows = _rows("p_3pm_bb", [.15, None, .99, .94, .6], src="daily")
+    for r in rows[1:]:
+        r["scope"] = "fg3m"
+    gap, = G.field_gaps(rows[::-1], today="2026-12-20")["gaps"]
+    assert "由 2026-W42 99% 跌到 60%" in gap["why"]
+    assert "2026-W40" not in gap["why"]

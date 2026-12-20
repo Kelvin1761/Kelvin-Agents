@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import signal
 import stat
 import time
 from datetime import datetime, timezone
@@ -11,6 +12,18 @@ _STEPS = {'copy', 'extract', 'facts', 'freeze_stats', 'logic', 'auto_scoring', '
 _ARMS = {'new', 'legacy'}
 _MAX_LINE = 512
 _MAX_BYTES = 64 * 1024
+
+
+def stop_owned_group(process):
+    """Only for a child launched via start_new_session=True, never an inherited group."""
+    pid = process.pid
+    if type(pid) is not int or pid <= 1 or pid == os.getpgrp():
+        raise ValueError('invalid isolated shadow group')
+    try:
+        # A worker can exit without waiting for its own descendants.
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def _timer_ns():
@@ -100,6 +113,8 @@ def collect(file, *, timed_out=False):
                     or type(row['monotonic_ns']) is not int or row['monotonic_ns'] < 0 or row['monotonic_ns'] < last_ns
                     or (row['event'] == 'end' and type(row['ok']) is not bool)):
                 raise ValueError('invalid timing fields')
+            if not isinstance(row['at'], str):
+                raise ValueError('invalid timing timestamp')
             stamp = datetime.fromisoformat(row['at'].replace('Z', '+00:00'))
             if stamp.utcoffset() is None or stamp.utcoffset().total_seconds() != 0:
                 raise ValueError('invalid timing timestamp')

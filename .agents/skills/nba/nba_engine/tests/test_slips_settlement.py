@@ -257,3 +257,32 @@ def test_observations_reject_bad_or_linked_sidecars(tmp_path):
     sidecar.symlink_to(path)
     with pytest.raises(ValueError):
         archive.observations(tmp_path)
+
+
+def test_partial_final_can_veto_but_never_support_archived_inactive():
+    for reversed_order in (False, True):
+        ev, old = inactive_briefs()
+        conflict = json.loads(json.dumps(old))
+        conflict['index_partial'] = True
+        player = conflict['games'][0]['players'][0]
+        player.update(minutes='13', pts=8, comment='')
+        for value in ((conflict, old) if reversed_order else (old, conflict)):
+            add_version(ev, value)
+        assert state(decision(), ev)['state'] == 'pending'
+        assert state(decision('return'), ev)['state'] == 'pending'
+    ev, old = inactive_briefs()
+    add_version(ev, dict(old, index_partial=True))
+    assert state(decision(), ev)['state'] == 'pending'
+    sha = add_version(ev, old)
+    event = settle(decision(), ev, NOW)
+    assert event['provenance']['confirmed_inactive'][0]['results_sha256'] == [sha]
+
+
+def test_broken_team_identity_does_not_raise_or_void():
+    from nba_engine.slips import settlement
+    ev, old = inactive_briefs()
+    add_version(ev, old)
+    for malformed in ({}, [], None, {'team': ''}):
+        game = dict(old['games'][0], home=malformed)
+        assert settlement._archived_inactive(
+            game, {'player':'A One'}, ev, '2026-12-15', '2026-12-14', NOW) is None

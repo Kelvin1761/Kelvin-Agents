@@ -28,6 +28,11 @@ def _visible(meetings):
         if (isinstance(day, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', day)
                 and isinstance(venue, str) and 0 < len(venue) <= 80
                 and isinstance(region, str) and region.lower() in ('au', 'hkjc')):
+            if region.lower() == 'hkjc':
+                try:
+                    _, venue = paper._hkjc_meeting(f'{day}_{venue}')
+                except ValueError:
+                    continue
             visible.add((region.lower(), day, venue))
     return visible
 
@@ -44,8 +49,8 @@ def build(meetings, *, root=None):
     for domain in out:
         try:
             ledger = base / 'leader_paper' / (domain + '.jsonl')
-            cumulative = paper.report(ledger, observed_only=True)
             events = paper.read_events(ledger)
+            cumulative = paper.summarize_events(events, observed_only=True)
             observed = {e['key'] for e in events if e.get('kind') == 'public_observation'
                         and e.get('source') == 'guard_live_v1'}
             seals = {e['key']: e for e in events if e.get('kind') == 'seal' and e['key'] in observed}
@@ -57,12 +62,18 @@ def build(meetings, *, root=None):
                 name = candidate.get('meeting')
                 if not isinstance(name, str) or candidate.get('platform') != domain:
                     continue
-                pattern = (r'(\d{4}-\d{2}-\d{2})_(ShaTin|HappyValley)' if domain == 'hkjc'
-                           else r"(\d{4}-\d{2}-\d{2}) ([A-Za-z0-9 .&'()\-]+) Race 1-[1-9]\d*")
-                match = re.fullmatch(pattern, name)
-                if not match or (domain, *match.groups()) not in visible:
+                if domain == 'hkjc':
+                    try:
+                        day, venue = paper._hkjc_meeting(name)
+                    except ValueError:
+                        continue
+                else:
+                    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}) ([A-Za-z0-9 .&'()\-]+) Race 1-[1-9]\d*", name)
+                    if not match:
+                        continue
+                    day, venue = match.groups()
+                if (domain, day, venue) not in visible:
                     continue
-                day, venue = match.groups()
                 race, leader = candidate.get('race'), str(candidate.get('leader', ''))
                 if (isinstance(race, bool) or not isinstance(race, int) or race < 1
                         or not leader.isdigit() or key != f'{domain}:{name}:{race}'):
@@ -96,6 +107,8 @@ def build(meetings, *, root=None):
             if summary['settled']:
                 summary['roi'] = summary['pnl'] / summary['settled']
         except FileNotFoundError:
+            # No observed log yet is not evidence of a successful zero-bet day.
+            out[domain]['status'] = 'not_started'
             continue
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             # Corrupt domain cannot masquerade as partially verified data.

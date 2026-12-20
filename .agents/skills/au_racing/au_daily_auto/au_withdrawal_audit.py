@@ -124,7 +124,7 @@ def _compare(key, html, future):
     return stale, uncertain
 
 
-def compare(day, payload, root, fetch, now):
+def compare(day, payload, root, fetch, now, *, clock=None):
     """Only flag verified race / number / name intersections. No odds, stakes or user data."""
     if now.utcoffset() is None or now.astimezone(SYDNEY).date() != date.fromisoformat(day):
         raise ValueError("wrong observation day")
@@ -141,7 +141,8 @@ def compare(day, payload, root, fetch, now):
             races = _one_per(listing.get('auto', listing.get('Kelvin')), 'race_number')
             if not races:
                 raise ValueError("empty card")
-            future = {n: row for n, row in races.items() if _number(row['start_time']) > now.timestamp()}
+            future = {n: row for n, row in races.items()
+                      if row.get('abandoned') is not True and _number(row['start_time']) > now.timestamp()}
             if not future:
                 continue
             key = _identity(Path(root), day, venue)
@@ -156,17 +157,36 @@ def compare(day, payload, root, fetch, now):
             continue
         venue, future = targets[0]
         try:
-            stale, uncertain = _compare(key, fetch(key), future)
+            page = fetch(key)
+            observed = clock() if clock is not None else now
+            if (not isinstance(observed, datetime) or observed.utcoffset() is None
+                    or observed < now or observed.astimezone(SYDNEY).date().isoformat() != day):
+                raise ValueError('observation clock invalid')
+            # A slow request can finish after the jump. Do not issue a stale
+            # pre-race withdrawal alert for a race which has already started.
+            still_future = {n: row for n, row in future.items()
+                            if _number(row['start_time']) > observed.timestamp()}
+            if not still_future:
+                continue
+            stale, uncertain = _compare(key, page, still_future)
         except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError):
             problems += 1
             continue
         checked += 1
         problems += int(bool(uncertain))
-        conflicts.extend((venue, n, number) for n, number in stale)
+        conflicts.extend((venue, n, number, _number(still_future[n]['start_time']))
+                         for n, number in stale)
+    # Another venue's request or HTML parsing may have crossed an earlier
+    # race's start even after that venue was checked.
+    end = clock() if clock is not None else now
+    if (not isinstance(end, datetime) or end.utcoffset() is None
+            or end < now or end.astimezone(SYDNEY).date().isoformat() != day):
+        raise ValueError('observation clock invalid')
+    conflicts = [item for item in conflicts if item[3] > end.timestamp()]
     return {'checked_meetings': checked, 'uncertain_meetings': problems,
             'stale_runners': len(conflicts),
-            'affected_races': len({(v, n) for v, n, _ in conflicts}),
-            'races': sorted({f'{v} R{n}' for v, n, _ in conflicts})}
+            'affected_races': len({(v, n) for v, n, _, _ in conflicts}),
+            'races': sorted({f'{v} R{n}' for v, n, _, _ in conflicts})}
 
 
 def during_refresh(day, read_board, *, root=None, fetch=None, clock=None):
@@ -187,11 +207,37 @@ def during_refresh(day, read_board, *, root=None, fetch=None, clock=None):
 
     def capture(key):
         if key not in pages:
-            pages[key] = read(key)
-        return pages[key]
+            try:
+                pages[key] = (True, read(key))
+            except (OSError, TypeError, ValueError, KeyError, AttributeError, OverflowError) as exc:
+                pages[key] = (False, exc)
+        ok, value = pages[key]
+        if not ok:
+            raise value
+        return value
+
+    # Freeze the first public card's meeting/race scope. New races appearing
+    # during the refresh have no corresponding first-pass observation.
+    scope, scope_uncertain = {}, False
+    for entry in first['races'].values():
+        try:
+            meeting = entry['meeting']
+            if meeting.get('region') != 'au' or meeting.get('date') != day:
+                continue
+            venue = meeting['venue']
+            if not isinstance(venue, str) or not schedule._venue_key(venue):
+                raise ValueError('invalid venue')
+            key = schedule._venue_key(venue)
+            rows = entry['races_by_analyst']
+            races = _one_per(rows.get('auto', rows.get('Kelvin')), 'race_number')
+            if key in scope or not races:
+                raise ValueError('ambiguous card')
+            scope[key] = set(races)
+        except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+            scope_uncertain = True
 
     report = assess(day, first, now=at, root=root, fetch=capture)
-    if not report or not report['stale_runners']:
+    if not report or not (report['stale_runners'] or report['uncertain_meetings'] or scope_uncertain):
         return report
     # The writer may have replaced the board while the official check ran.
     # Do not issue a stale warning for a superseded card or a race now off.
@@ -202,12 +248,44 @@ def during_refresh(day, read_board, *, root=None, fetch=None, clock=None):
     def recorded(key):
         if key not in pages:
             raise ValueError('new field, no official observation')
-        return pages[key]
+        return capture(key)
 
     end = clock()
     if end < at or (end - at).total_seconds() > 300:
         raise ValueError('observation interval invalid')
-    return assess(day, current, now=end, root=root, fetch=recorded)
+    narrowed = {'races': {}}
+    retained = {}
+    for label, entry in current['races'].items():
+        try:
+            meeting = entry['meeting']
+            if meeting.get('region') != 'au' or meeting.get('date') != day:
+                continue
+            venue = meeting['venue']
+            if not isinstance(venue, str) or not schedule._venue_key(venue):
+                raise ValueError('invalid venue')
+            key = schedule._venue_key(venue)
+            if key not in scope:
+                continue
+            listing = entry['races_by_analyst']
+            rows = listing.get('auto', listing.get('Kelvin'))
+            if not isinstance(rows, list):
+                raise ValueError('invalid card')
+            old_rows = [row for row in rows if not isinstance(row, dict)
+                        or _number(row.get('race_number')) in scope[key]]
+            if old_rows:
+                if key in retained:
+                    scope_uncertain = True
+                retained[key] = set(_one_per(old_rows, 'race_number'))
+                narrowed['races'][label] = {**entry, 'races_by_analyst': {'auto': old_rows}}
+        except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+            # Do not let an unreadable replacement turn prior uncertainty into a pass.
+            scope_uncertain = True
+    result = assess(day, narrowed, now=end, root=root, fetch=recorded)
+    # A different meeting or another race at this venue cannot resolve an
+    # unknown result for the one that disappeared between observations.
+    if result and (scope_uncertain or (report['uncertain_meetings'] and retained != scope)):
+        result['uncertain_meetings'] = max(1, result['uncertain_meetings'])
+    return result
 
 
 def _in_window(day, now):
@@ -217,11 +295,15 @@ def _in_window(day, now):
     return day == current.date().isoformat() and current.hour >= 9
 
 
-def assess(day, payload, *, now=None, root=None, fetch=None):
-    now = now or datetime.now(SYDNEY)
+def assess(day, payload, *, now=None, root=None, fetch=None, clock=None):
+    # Explicit `now` remains a fixed-time injection for read-only callers such
+    # as during_refresh; production uses a fresh observation after each fetch.
+    if now is None:
+        clock = clock or (lambda: datetime.now(SYDNEY))
+        now = clock()
     if not _in_window(day, now):
         return None
-    return compare(day, payload, root or schedule.AU_RACING, fetch or _read_live(), now)
+    return compare(day, payload, root or schedule.AU_RACING, fetch or _read_live(), now, clock=clock)
 
 
 def message(report):

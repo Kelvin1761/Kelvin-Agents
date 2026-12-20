@@ -148,3 +148,33 @@ def test_injector_capture_then_shadow_reuses_exact_inputs(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, 'argv', ['inject', str(args[0]), '--race-num', '2', '--no-form-lines', '--output', str(shadow)])
     injector.main()
     assert first.read_bytes() == shadow.read_bytes()
+
+
+def test_oversized_retry_marks_conflict_without_overwriting_original(tmp_path, monkeypatch):
+    args, profiles, lines = inputs(tmp_path)
+    frozen.capture(tmp_path, args, profiles, lines)
+    (tmp_path / '.complete').touch()
+    original = (tmp_path / 'enrichment-2.json').read_bytes()
+    assert frozen.replay(tmp_path, args, filtered)[0] == profiles
+    monkeypatch.setattr(frozen, '_MAX_BYTES', len(original) + 100)
+    oversized = {1: {**profiles[1], 'extra': 'x' * (len(original) + 100)}}
+    with pytest.raises(ValueError, match='frozen input too large'):
+        frozen.capture(tmp_path, args, oversized, lines)
+    assert (tmp_path / 'enrichment-2.json').read_bytes() == original
+    assert (tmp_path / 'enrichment-2.conflict').is_file()
+    with pytest.raises(ValueError, match='missing or invalid'):
+        frozen.replay(tmp_path, args, filtered)
+    with pytest.raises(ValueError, match='conflicting'):
+        frozen.capture(tmp_path, args, profiles, lines)
+
+
+def test_oversized_first_capture_cannot_be_followed_by_replayable_retry(tmp_path, monkeypatch):
+    args, profiles, lines = inputs(tmp_path)
+    monkeypatch.setattr(frozen, '_MAX_BYTES', 512)
+    oversized = {1: {**profiles[1], 'extra': 'x' * 2048}}
+    with pytest.raises(ValueError, match='too large'):
+        frozen.capture(tmp_path, args, oversized, lines)
+    assert (tmp_path / 'enrichment-2.conflict').is_file()
+    assert not (tmp_path / 'enrichment-2.json').exists()
+    with pytest.raises(ValueError, match='conflicting'):
+        frozen.capture(tmp_path, args, {}, {})

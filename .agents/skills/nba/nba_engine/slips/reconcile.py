@@ -212,9 +212,11 @@ def _raw_evidence(day):
                     at = folder_observations[sha]
                     if sha not in observed_versions or at < observed_versions[sha]:
                         observed_versions[sha] = at
-            versions.pop(hashlib.sha256(raw).hexdigest(), None)
+            current = hashlib.sha256(raw).hexdigest()
+            versions.pop(current, None)
+            observed_versions.pop(current, None)
         except (OSError, ValueError) as exc:
-            versions = {}
+            versions, observed_versions = {}, {}
             errors.append(f'invalid results archive: {type(exc).__name__}')
     return {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest() if raw else None,
             'previous_results': versions, 'previous_observed_at': observed_versions,

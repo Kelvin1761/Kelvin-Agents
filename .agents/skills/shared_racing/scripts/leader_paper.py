@@ -22,6 +22,21 @@ for _directory in (_ROOT, _ROOT / ".agents/skills/shared_wong_choi"):
         sys.path.insert(0, str(_directory))
 
 from leader_gap import classify_gap
+from hkjc_jackpot_capture import VENUE as HKJC_VENUES
+from hkjc_racing_engine.career import classify_finish_status
+
+
+def _hkjc_meeting(value):
+    """Use the shared HKJC venue aliases; reject unknown meeting names."""
+    if not isinstance(value, str):
+        raise ValueError("invalid meeting")
+    names = "|".join(re.escape(name) for name in sorted(HKJC_VENUES, key=len, reverse=True))
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})[_ ](" + names + r")(?: \((?:Kelvin|Heison)\))?", value)
+    if not match:
+        raise ValueError("invalid meeting")
+    datetime.fromisoformat(match[1])
+    venue = {"沙田": "ShaTin", "跑馬地": "HappyValley"}[HKJC_VENUES[match[2]]]
+    return match[1], venue
 
 
 def _time(value):
@@ -183,8 +198,7 @@ def seal_hkjc(path, meeting, race, expected_manifest_sha256, expected_leader):
     from wongchoi_paths import hkjc_prediction_snapshot_dir
 
     meeting = Path(meeting)
-    day = meeting.name[:10]
-    datetime.fromisoformat(day)
+    day, _ = _hkjc_meeting(meeting.name)
     race = int(race)
     if race < 1:
         raise ValueError("invalid race")
@@ -217,7 +231,8 @@ def seal_hkjc(path, meeting, race, expected_manifest_sha256, expected_leader):
         name = horse.get("horse_name")
         rank = auto.get("rank")
         score = auto.get("ability_score")
-        if not name or isinstance(rank, bool) or not isinstance(rank, int) or score is None:
+        if (not name or isinstance(rank, bool) or not isinstance(rank, int)
+                or type(score) not in (int, float) or not math.isfinite(score)):
             raise ValueError("missing ranked scoring runner")
         runners.append({"no": str(no), "name": name})
         ranked.append((rank, str(no), float(score)))
@@ -227,7 +242,7 @@ def seal_hkjc(path, meeting, race, expected_manifest_sha256, expected_leader):
         raise ValueError("ambiguous published rankings")
     if ranked[0][1] != str(expected_leader):
         raise ValueError("published leader mismatch")
-    if ranked[0][2] < ranked[1][2]:
+    if any(a[2] < b[2] for a, b in zip(ranked, ranked[1:])):
         raise ValueError("rank and displayed score disagree")
     now = datetime.now(timezone.utc)
     candidate = {
@@ -308,13 +323,12 @@ def settle_hkjc(path, key, result_path):
     if not isinstance(race, dict) or race.get("dividends_verified") is not True:
         raise ValueError("official result/dividend unavailable")
     meeting = candidate["meeting"]
-    day = meeting[:10]
-    venue = "HappyValley" if "HappyValley" in meeting else "ShaTin" if "ShaTin" in meeting else None
+    day, venue = _hkjc_meeting(meeting)
+    _, actual_venue = _hkjc_meeting(f"{day}_{race.get('venue', '')}")
     if (
         race.get("racedate") != day
-        or race.get("venue") != venue
-        or venue is None
-        or race.get("race_no") != candidate["race"]
+        or actual_venue != venue
+        or str(race.get("race_no")) != str(candidate["race"])
     ):
         raise ValueError("result race identity mismatch")
     digest = _verified_hkjc_page(result_path, race, day, venue, candidate["race"])
@@ -342,12 +356,13 @@ def settle_hkjc(path, key, result_path):
     leader_status = stage2.result_status(actual[leader].get("pos"))
     if leader_status == "scratched":
         status = "void"
-    elif leader_status == "finished":
+    elif leader_status == "finished" or classify_finish_status(None, actual[leader].get("pos")) == "started_no_finish":
         status = "final"
     else:
         raise ValueError("unknown leader status")
     if any(
         position is None and stage2.result_status(actual[no].get("pos")) != "scratched"
+        and classify_finish_status(None, actual[no].get("pos")) != "started_no_finish"
         for no, position in positions.items()
     ):
         raise ValueError("unknown runner result status")
@@ -381,10 +396,8 @@ def mark_public_observation(path, key):
     return _append(path, {"kind": "public_observation", "key": key, "source": "guard_live_v1"})
 
 
-def report(path, *, observed_only=False):
-    if not Path(path).exists():
-        return {"pending": 0, "settled": 0, "void": 0, "pnl": 0, "roi": None, "hits": 0}
-    events = read_events(path)
+def summarize_events(events, *, observed_only=False):
+    """Summarize a single consistent chain snapshot."""
     observed = {e["key"] for e in events if e.get("kind") == "public_observation"
                 and e.get("source") == "guard_live_v1"}
     seals = {e["key"]: e for e in events if e["kind"] == "seal"
@@ -395,8 +408,16 @@ def report(path, *, observed_only=False):
     return {
         "pending": len(set(seals) - set(settled)),
         "settled": len(valid),
-        "hits": sum(e["result"].get("winner") == seals[e["key"]]["candidate"]["leader"] for e in valid),
+        "hits": sum(str(e["result"].get("winner")) == str(seals[e["key"]]["candidate"]["leader"]) for e in valid),
         "void": len(settled) - len(valid),
         "pnl": pnl,
         "roi": pnl / len(valid) if valid else None,
     }
+
+
+def report(path, *, observed_only=False):
+    try:
+        events = read_events(path)
+    except FileNotFoundError:
+        events = []
+    return summarize_events(events, observed_only=observed_only)

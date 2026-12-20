@@ -91,10 +91,8 @@ def quote_math(odds, price, pair):
 
 
 def _at(value):
-    t = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if t.utcoffset() is None:
-        raise ValueError("missing timezone")
-    return t
+    from fixed_q_evidence import _time
+    return _time(value)
 
 
 def audit_quote(race, row):
@@ -182,6 +180,8 @@ def price_coverage(root, *, day="2026-12-19"):
                 continue
             try:
                 gaps.append(audit_quote(race, rows[0]))
+            except devig.UnderroundError:
+                failures["underround"] += 1
             except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as exc:
                 failures[str(exc)] += 1
     return dict(meetings=len(folders), counts=dict(counts), excluded=dict(failures),

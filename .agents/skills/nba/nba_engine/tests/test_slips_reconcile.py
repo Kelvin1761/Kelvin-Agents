@@ -316,3 +316,31 @@ def test_observation_must_share_folder_with_archived_bytes(tmp_path, monkeypatch
     assert not errors
     assert evidence['previous_results'][sha] == old
     assert sha not in evidence['previous_observed_at']
+
+
+def test_archive_failure_discards_all_unpaired_observation_times(tmp_path, monkeypatch):
+    import hashlib
+    from backend.services import nba_tracking
+    import nba_results_brief as archive
+
+    monkeypatch.setattr(nba_tracking, '_tracking_roots', lambda _: [tmp_path])
+    raw = json.dumps({'_version':'RESULTS_BRIEF_V1', 'date':'2026-12-14', 'games':[]}).encode()
+    for label in ('one', 'two'):
+        folder = tmp_path / ('2026-12-15 NBA Analysis ' + label)
+        folder.mkdir()
+        (folder / 'Results_Brief_2026-12-14.json').write_bytes(raw)
+    old = b'{"old":true}'
+    sha = hashlib.sha256(old).hexdigest()
+    calls = []
+
+    def snapshots(folder):
+        calls.append(folder)
+        if len(calls) == 2:
+            raise ValueError('bad second archive')
+        return {sha: old}
+
+    monkeypatch.setattr(archive, 'archived_results', snapshots)
+    monkeypatch.setattr(archive, 'observations', lambda _: {sha:'2026-12-15T10:00:00Z'})
+    result, errors = reconcile._raw_evidence('2026-12-15')
+    assert len(calls) == 2 and errors
+    assert result['previous_results'] == result['previous_observed_at'] == {}

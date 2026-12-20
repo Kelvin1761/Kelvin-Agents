@@ -7,6 +7,7 @@ import re
 
 AU_EXOTIC_START_HM = (10, 30)  # Existing Sydney capture window.
 QUOTE_WINDOW_SECONDS = 60
+QUOTE_POOLS = ("Q", "Duet", "QP", "Exacta", "Trifecta", "First4")
 
 
 def _digest(value):
@@ -45,8 +46,17 @@ def unique_row(race, pair):
     numbers = sorted(_number(n) for n in pair)
     if numbers[0] == numbers[1]:
         raise ValueError("repeated runner")
+    for key in QUOTE_POOLS:
+        if key not in race:
+            continue
+        value = race[key]
+        # Small fields legitimately have no Duet distribution (None).
+        if value is None and key != "Q":
+            continue
+        if not isinstance(value, list) or any(not isinstance(row, dict) for row in value):
+            raise ValueError("malformed pool")
     matches = []
-    for row in race.get("Q") or []:
+    for row in race.get("Q", []):
         if not isinstance(row, dict) or not isinstance(row.get("combo"), (tuple, list)) or len(row["combo"]) != 2:
             raise ValueError("malformed Q row")
         if sorted(map(_number, row["combo"])) == numbers:
@@ -57,8 +67,8 @@ def unique_row(race, pair):
     if not isinstance(quote_id, str) or not quote_id.strip():
         raise ValueError("missing quote ID")
     if sum(row.get("quotation_id") == quote_id
-           for key in ("Q", "Duet", "QP", "Exacta", "Trifecta", "First4")
-           for row in race.get(key) or []) != 1:
+           for key in QUOTE_POOLS
+           for row in (race.get(key) or [])) != 1:
         raise ValueError("reused quote identifier")
     return matches[0]
 
@@ -78,8 +88,13 @@ def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=QU
     Meeting identity and the independently captured race roster are required.
     """
     try:
-        if evidence.get('version') != 2 or evidence.get('sha256') != _digest({k: v for k, v in evidence.items() if k != 'sha256'}):
+        if type(evidence.get('version')) is not int or evidence['version'] != 2 or evidence.get('sha256') != _digest({k: v for k, v in evidence.items() if k != 'sha256'}):
             raise ValueError('missing or invalid evidence')
+        if race.get('status') != 'ok':
+            raise ValueError('race is not sealed ok')
+        if any(key in race for key in QUOTE_POOLS):
+            if _digest(bound_row(race, evidence['combo'], evidence['quote_id'])) != _digest(row):
+                raise ValueError('quote binding mismatch')
         source = evidence['source']
         event = source['event']
         if source.get('event_sha256') != _digest(event):
@@ -98,7 +113,7 @@ def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=QU
             raise ValueError('changed start')
         if not seal <= captured <= quoted < off or (quoted - captured).total_seconds() > max_age_seconds:
             raise ValueError('stale or invalid chronology')
-        if not 0 <= max_age_seconds <= QUOTE_WINDOW_SECONDS:
+        if type(max_age_seconds) not in (int, float) or not math.isfinite(max_age_seconds) or not 0 <= max_age_seconds <= QUOTE_WINDOW_SECONDS:
             raise ValueError('invalid maximum age')
         roster = {}
         for runner in race['runners']:
@@ -108,9 +123,29 @@ def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=QU
             roster[number] = name
         if len(roster) < 3:
             raise ValueError('incomplete roster')
+        scratched = race.get('scratched', [])
+        if not isinstance(scratched, list) or set(map(_number, scratched)) & set(roster):
+            raise ValueError('scratched runner in roster')
         markets = event['markets']
         if len(markets) != 1 or _norm(markets[0]['name']) != 'winorplace':
             raise ValueError('ambiguous win book')
+        market = markets[0]
+        # Explicit evidence of an open market is required; an absent state
+        # cannot certify the fixed win book, even if individual prices exist.
+        if not any(k in market for k in ('statusCode', 'status', 'isOpen')):
+            raise ValueError('win market status unknown')
+        for key in ('statusCode', 'status'):
+            if key in market and market[key] not in ('A', 'OPEN', 'ACTIVE'):
+                raise ValueError('win market not open')
+        for key, good in (('isOpen', True), ('isSuspended', False), ('isClosed', False)):
+            if key in market and market[key] is not good:
+                raise ValueError('win market not open')
+        for key in ('statusCode', 'status'):
+            if key in event and event[key] not in ('A', 'OPEN', 'ACTIVE'):
+                raise ValueError('event not open')
+        for key in ('isOut', 'isSuspended'):
+            if key in event and event[key] is not False:
+                raise ValueError('event not open')
         book, seen, seen_names = {}, set(), set()
         for selection in markets[0]['selections']:
             number, name = _number(selection['runnerNumber']), _norm(selection['name'])
@@ -147,7 +182,7 @@ def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=QU
             raise ValueError('quote mismatch')
         request, bindings = evidence['request'], evidence['bindings']
         if (set(request) != {'classId', 'legSort', 'priceType', 'eventExternalId', 'outcomesExternalIds'}
-                or request['classId'] != 1 or request['legSort'] != 'QN' or request['priceType'] != 'FixedOdds'
+                or type(request['classId']) is not int or request['classId'] != 1 or request['legSort'] != 'QN' or request['priceType'] != 'FixedOdds'
                 or not isinstance(request['eventExternalId'], str) or not request['eventExternalId'].strip()
                 or request['eventExternalId'] != evidence['event_external_id']
                 or len(request['outcomesExternalIds']) != 2 or len(bindings) != 2):

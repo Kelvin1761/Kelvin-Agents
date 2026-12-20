@@ -63,9 +63,11 @@ def racecard(day, venue, race, *, clock, start, request=_request):
     if clock() >= start:
         raise ValueError('after_jump')
     event_id = ids.pop()
-    card = request(API + 'Events/' + event_id + '/RacecardWithContext')
     captured = clock()
     if captured >= start:
+        raise ValueError('after_jump')
+    card = request(API + 'Events/' + event_id + '/RacecardWithContext')
+    if clock() >= start:
         raise ValueError('after_jump')
     event = card.get('racecardEvent') or {}
     if (str(event.get('id')) != event_id or str(event.get('raceNumber')) != str(race)):

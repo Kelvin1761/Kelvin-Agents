@@ -110,6 +110,17 @@ def test_dashboard_fit_reuses_validated_reader(tmp_path, monkeypatch):
         assert cache.read_text() == raw
 
 
+def hk_preview(race):
+    """A complete preview isolates legacy method and race-binding failures."""
+    return {"fixed": False,
+            "start_at": datetime.fromtimestamp(race["start_time"], timezone.utc).isoformat(),
+            "hk_field": [[h["horse_number"], h["horse_name"]] for h in race["horses"]],
+            "hk_race": str(race["race_number"]),
+            "pools": {"Q": {"rows": [{"numbers": [1, 2]}]},
+                      "QP": {"rows": [{"numbers": [1, 3]}]},
+                      "Trifecta": {"method": "swap_two"}}}
+
+
 def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
     data, race, t = board
     meta = data['meetings'][0]
@@ -122,10 +133,11 @@ def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
     def simulate(m, info, payload):
         r = payload["races_by_analyst"]["Kelvin"][0]
         hits.append(r["race_number"])
-        r["ticket_preview"] = {"hk_field": [[h["horse_number"],h["horse_name"]] for h in r["horses"]],
-                               "pools": {"Trifecta": {"method": "swap_two"}}}
+        assert "ticket_preview" not in r
+        r["ticket_preview"] = hk_preview(r)
     monkeypatch.setattr(generator, '_attach_meeting_context', simulate)
-    race["ticket_preview"] = {"pools": {"Trifecta": {"banker": 1}}}
+    race["ticket_preview"] = hk_preview(race)
+    race["ticket_preview"]["pools"]["Trifecta"] = {"banker": 1}
     original = deepcopy(race)
     generator._upgrade_open_projections(data, now=t)
     assert not hits and race == original
@@ -134,3 +146,68 @@ def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
     assert race["ticket_preview"]["pools"]["Trifecta"]["method"] == "swap_two"
     generator._upgrade_open_projections(data, now=t-.5)
     assert hits == [1]
+
+
+@pytest.mark.parametrize('old_binding', [None, '2'])
+def test_open_hk_swap_without_race_binding_retries(board, monkeypatch, old_binding):
+    data, race, t = board
+    meta = data['meetings'][0]
+    meta['venue'], meta['region'] = 'ShaTin', 'hkjc'
+    entry = data['races'].pop('2026-12-20|Bunbury')
+    data['races']['2026-12-20|ShaTin'] = entry
+    meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
+    monkeypatch.setattr(generator, 'discover_meetings', lambda: [meeting])
+    calls = []
+    def refresh(_meeting, _meta, payload):
+        r = payload['races_by_analyst']['Kelvin'][0]
+        calls.append(True)
+        assert 'ticket_preview' not in r
+        r['ticket_preview'] = hk_preview(r)
+    monkeypatch.setattr(generator, '_attach_meeting_context', refresh)
+    race['ticket_preview'] = hk_preview(race)
+    del race['ticket_preview']['hk_race']
+    if old_binding is not None:
+        race['ticket_preview']['hk_race'] = old_binding
+    generator._upgrade_open_projections(data, now=t-1)
+    assert calls == [True] and race['ticket_preview']['hk_race'] == '1'
+    generator._upgrade_open_projections(data, now=t-.5)
+    assert calls == [True]
+
+
+def test_australia_alias_gets_same_legacy_retry(board, monkeypatch):
+    data, race, start = board
+    data['meetings'][0]['region'] = 'australia'
+    calls = []
+    def refresh(_meeting, _meta, payload):
+        calls.append(True)
+        payload['races_by_analyst']['Kelvin'][0]['ticket_preview'] = {'pools': {'Q': {}}}
+    monkeypatch.setattr(generator, '_attach_meeting_context', refresh)
+    generator._upgrade_open_projections(data, now=start-1)
+    assert calls == [True] and 'pools' in race['ticket_preview']
+
+
+@pytest.mark.parametrize("change", ["name", "number", "rank", "score", "withdrawn", "removed", "reordered"])
+def test_changed_field_cannot_carry_any_open_card_data(board, monkeypatch, change):
+    data, race, start = board
+    before = deepcopy(race["horses"])
+
+    def refresh(_meeting, _meta, payload):
+        r = payload["races_by_analyst"]["Kelvin"][0]
+        horses = r["horses"]
+        if change == "removed":
+            horses.pop()
+        elif change == "reordered":
+            horses.reverse()
+        else:
+            key, value = {"name": ("horse_name","Replacement"), "number": ("horse_number",9),
+                          "rank": ("rank",7), "score": ("ability_score", 70),
+                          "withdrawn": ("withdrawn",True)}[change]
+            horses[-1][key] = value
+        r["ticket_preview"] = {"pools":{"Q":{"rows":[{}]}}}
+        r["leader_gap"] = {"leader":1}
+        r["au_exotic_shadow"] = {"Q":[{"price":9}]}
+
+    monkeypatch.setattr(generator, "_attach_meeting_context", refresh)
+    generator._upgrade_open_projections(data, now=start-1)
+    assert race["horses"] == before
+    assert not {"ticket_preview","leader_gap","au_exotic_shadow"} & race.keys()

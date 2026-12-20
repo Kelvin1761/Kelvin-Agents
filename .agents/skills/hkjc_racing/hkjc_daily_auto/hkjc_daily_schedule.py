@@ -29,7 +29,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -367,6 +366,7 @@ def _run_shadow(cmd, timeout, env_overlay):
     env = os.environ.copy()
     env.update(env_overlay)
     env["WC_HKJC_OUTER_SHADOW"] = "1"
+    env.pop("WC_HKJC_FREEZE_STATS_TO", None)
     env.pop(shadow_timer.ENV, None)
     try:
         timer = tempfile.TemporaryFile()
@@ -382,14 +382,19 @@ def _run_shadow(cmd, timeout, env_overlay):
                                    stderr=subprocess.STDOUT, start_new_session=True, pass_fds=fds,
                                    encoding="utf-8", errors="replace")
         try:
-            output, _ = process.communicate(timeout=timeout)
+            try:
+                output, _ = process.communicate(timeout=timeout)
+            finally:
+                # Even a normal exit can leave descendants holding a timer or a copy.
+                shadow_timer.stop_owned_group(process)
         except subprocess.TimeoutExpired:
             timed_out = True
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.communicate()
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                # A detached pipe holder must not block the next pre-race step.
+                process.stdout.close()
+                process.wait(timeout=1)
             return 124, "shadow_timeout"
         return process.returncode, output
     finally:
@@ -1787,8 +1792,11 @@ def intraday_window(meeting_dir: Path, *, at: datetime | None = None) -> bool:
     meeting_date = meeting_date_from_dir(meeting_dir)
     if meeting_date is None:
         return False
+    return _inside_intraday_window(venue_from_meeting_dir(meeting_dir), meeting_date, at)
+
+
+def _inside_intraday_window(venue: str, meeting_date: date, at: datetime) -> bool:
     minutes = at.hour * 60 + at.minute
-    venue = venue_from_meeting_dir(meeting_dir)
     if meeting_date == at.date():
         if venue == "ShaTin":
             return 12 * 60 <= minutes <= 22 * 60
@@ -1797,6 +1805,29 @@ def intraday_window(meeting_dir: Path, *, at: datetime | None = None) -> bool:
         venue == "HappyValley"
         and meeting_date == at.date() - timedelta(days=1)
         and minutes <= 2 * 60
+    )
+
+
+def _intraday_must_be_dormant(at: datetime, wait_seconds: float) -> bool:
+    """Skip lock contention only if no supported venue could open during the wait.
+
+    Use the same Sydney venue windows as run_intraday. Inspect no changing
+    files before the lock. Explicit requests always take the regular path.
+    """
+    if (ZoneInfo is None or at.tzinfo is None
+            or not isinstance(wait_seconds, (int, float)) or not 0 <= wait_seconds <= 3600):
+        return False
+    local = at.astimezone(ZoneInfo(TIMEZONE))
+    end = (local.astimezone(timezone.utc) + timedelta(seconds=wait_seconds)).astimezone(ZoneInfo(TIMEZONE))
+    if local.date() != end.date() or local.utcoffset() != end.utcoffset():
+        return False
+    # Every existing venue window lasts over an hour. With the bounded
+    # wait above, at least one endpoint will intersect any active window.
+    return not any(
+        _inside_intraday_window(venue, race_day, instant)
+        for instant in (local, end)
+        for race_day in (local.date(), local.date() - timedelta(days=1))
+        for venue in ("ShaTin", "HappyValley")
     )
 
 
@@ -3000,6 +3031,10 @@ def main(argv: list[str] | None = None) -> int:
     _PRERACE_STEPS.clear()
     args = parse_args(argv)
     _CONTROL_OUTCOME.clear()
+    if (args.mode == "intraday" and not args.meeting_url and not args.force
+            and _intraday_must_be_dormant(now_local(), LOCK_WAIT_SECONDS)):
+        set_control_outcome("dormant", reason="no_intraday_meeting")
+        return emit_control_outcome(args, EXIT_OK)
     args.state_file.parent.mkdir(parents=True, exist_ok=True)
     lock_path = args.state_file.with_suffix(".lock")
     with lock_path.open("a", encoding="utf-8") as lock:

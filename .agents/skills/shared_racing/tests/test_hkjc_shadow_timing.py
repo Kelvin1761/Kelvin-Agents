@@ -72,3 +72,11 @@ def test_incomplete_duplicate_fields_and_size_fail_closed():
     for data in (b'{', b'{"arm":"new","arm":"new"}\n', b'X' * (64 * 1024 + 1)):
         with pytest.raises(ValueError):
             t.collect(io.BytesIO(data))
+
+
+@pytest.mark.parametrize('value', [None, 0, True, [], {}, 12.5])
+@pytest.mark.parametrize('phase', ['begin', 'end'])
+def test_non_string_timing_timestamp_raises_value_error(value, phase):
+    rows = [event(at=value)] if phase == 'begin' else [event(), event('end', at=value)]
+    with pytest.raises(ValueError, match='invalid timing timestamp'):
+        t.collect(encoded(*rows))

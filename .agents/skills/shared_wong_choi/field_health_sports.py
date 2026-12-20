@@ -331,12 +331,22 @@ def _load_state(domain: str) -> dict:
         return {}
 
 
+def _alert_key(row: dict) -> str:
+    key = f"{row['field']}|{row['kind']}"
+    # Separate an unreadable ledger from a missing model or timetable.
+    return f"{key}|{row.get('reason', 'unknown')}" if row['kind'] == 'unreadable' else key
+
+
 def due_alerts(domain: str, day: str, found: list[dict]) -> list[dict]:
-    """同一個 (欄位, 類型) 7 日內只推一次。呢度只揀，**發送成功先** `mark_sent`。"""
+    """讀取失敗每個原因每日一次，欄位趨勢同一類維持 7 日。成功先 mark_sent。"""
     state = _load_state(domain)
     due = []
     for a in found:
-        last = state.get(f"{a['field']}|{a['kind']}")
+        last = state.get(_alert_key(a))
+        if a['kind'] == 'unreadable':
+            if not last or day > last:
+                due.append(a)
+            continue
         if last and (Date.fromisoformat(day) - Date.fromisoformat(last)).days < ALERT_COOLDOWN_DAYS:
             continue
         due.append(a)
@@ -345,7 +355,10 @@ def due_alerts(domain: str, day: str, found: list[dict]) -> list[dict]:
 
 def mark_sent(domain: str, day: str, sent: list[dict]) -> None:
     state = _load_state(domain)
-    state.update({f"{a['field']}|{a['kind']}": day for a in sent})
+    for alert in sent:
+        key = _alert_key(alert)
+        if not state.get(key) or state[key] < day:
+            state[key] = day
     p = _state_path(domain)
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
@@ -428,17 +441,22 @@ def run_day(domain: str, day: str, telegram: bool = False) -> dict:
         rows = []
     prof = profile(rows)
     if domain == "nba":
+        confirmed_rest = False
         try:
             sys.path.insert(0, str(NBA_AUTO.parent))
             from nba_schedule import load_espn_schedule
             games, reachable = load_espn_schedule(day)
-            if reachable:
-                if games and not read_error and not any("market" in r for r in rows):
-                    read_error = "missing_pre_tip_models"
+            if reachable is True and isinstance(games, (set, list, tuple)):
+                confirmed_rest = len(games) == 0
                 prof.append({"field": "scheduled_games", "n": 1, "fill_rate": 1.0,
                              "distinct": 1, "mean": len(games), "sd": None})
+            else:
+                games = None
         except Exception:  # 賽程讀唔到唔當零場
-            pass
+            games = None
+        if (not read_error and not confirmed_rest
+                and not any(isinstance(r.get("market"), str) and r["market"].strip() for r in rows)):
+            read_error = "missing_pre_tip_models" if games else "unconfirmed_schedule_no_models"
     if prof:
         try:
             prof += source_lags(domain, day)
@@ -450,8 +468,10 @@ def run_day(domain: str, day: str, telegram: bool = False) -> dict:
             # Compare the current scan instead of reporting a previous good
             # rerun as today's result. Retain the last complete day on disk.
             current = [r for r in load(domain) if r["date"] != day] + [dict(r, date=day) for r in prof]
-            detail = "有賽程但冇賽前模型預測" if read_error == "missing_pre_tip_models" else f"讀取失敗（{read_error}）"
-            found = [{"field": "NBA 預測帳本", "kind": "unreadable",
+            detail = {"missing_pre_tip_models": "有賽程但冇賽前模型預測",
+                      "unconfirmed_schedule_no_models": "賽程未能確認，亦未見賽前模型預測"}.get(
+                          read_error, f"讀取失敗（{read_error}）")
+            found = [{"field": "NBA 預測帳本", "kind": "unreadable", "reason": read_error,
                       "detail": detail + "，今次冇覆寫健康紀錄"}] + alerts(domain, day, current)
         else:
             if prof and (domain != "nba" or rows):

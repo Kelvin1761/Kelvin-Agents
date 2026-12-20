@@ -72,11 +72,12 @@ def capture(root, args, profiles, form_lines):
 
 def _store(dest, payload):
     encoded = _encoded({"payload": payload, "sha256": hashlib.sha256(_encoded(payload)).hexdigest()})
-    if len(encoded) > _MAX_BYTES:
-        raise ValueError("frozen input too large")
     # Unique per run and race. Concurrent duplicate injectors cannot overwrite
     # a file that has already been used for a different race.
     with _race_lock(dest):
+        if len(encoded) > _MAX_BYTES:
+            _conflict(dest).touch(exist_ok=True)
+            raise ValueError("frozen input too large")
         if _conflict(dest).exists():
             raise ValueError("conflicting frozen capture")
         with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=".enrichment-") as f:

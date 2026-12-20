@@ -106,3 +106,22 @@ def test_invalid_output_never_includes_exception_or_input_data():
     outcome = call(b'{bad')
     assert outcome == {'version': receipt.SCHEMA, 'status': 'unverified', 'reason': 'invalid_or_mismatch',
                        'independent_time_proven': False}
+
+
+@pytest.mark.parametrize("selection", [
+    "Over Under +22.5", "Under Over +22.5", "Over 22.5 23.5", "Over 22.50", "Over -22.5",
+    "Not Over 22.5", "Under 22.5 pts", "Over 22.5 / Under 23.5"])
+def test_player_ou_requires_one_direction_and_one_half_line(selection):
+    row = dict(market="Synthetic Player - Points", selection=selection, normalized_price="1.9")
+    assert receipt._map_prop(row, payload()) is None
+
+
+@pytest.mark.parametrize("selection,accepted", [
+    ("Jean-Paul Test", True), ("Jean-Paul Test Over", True), ("Jean-Paul Test Over +4.5", True),
+    ("Jean-Paul Test Under", False), ("Jean-Paul Test Under 4.5", False),
+    ("Jean-Paul Test Over +5.5", False), ("Jean-Paul Test 4.5", False),
+    ("Jean-Paul Test Over 4.5 5.5", False), ("Jean-Paul Test Under Over +4.5", False)])
+def test_milestones_cannot_turn_an_under_or_wrong_line_into_an_over(selection, accepted):
+    row = dict(market="To Score 5+ Points", selection=selection, normalized_price="1.9")
+    odds = {"player_props":{"points":{"Jean-Paul Test":{"lines":{"5":"1.9"}}}}}
+    assert receipt._map_prop(row, odds) == (("points","Jean-Paul Test","5","over") if accepted else None)

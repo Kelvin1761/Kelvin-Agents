@@ -40,7 +40,8 @@ def _archived_inactive(game, leg, evidence, day, expected_date, as_of):
             or not re.search(r'\d+\s*-\s*\d+', score)
             or not isinstance(name, str) or len(name.split()) < 2):
         return None
-    teams = tuple(game[side]['team'] for side in ('away', 'home'))
+    teams = tuple(game[side].get('team') if isinstance(game.get(side), dict) else None
+                  for side in ('away', 'home'))
     if not all(isinstance(t, str) and t for t in teams) or teams[0] == teams[1]:
         return None
     expected_team = leg.get('team')
@@ -64,8 +65,11 @@ def _archived_inactive(game, leg, evidence, day, expected_date, as_of):
         except (UnicodeError, ValueError):
             return None
         if (not isinstance(brief, dict) or brief.get('_version') != 'RESULTS_BRIEF_V1'
-                or brief.get('index_partial') or brief.get('date') != expected_date):
+                or brief.get('date') != expected_date):
             continue
+        # A partial daily index can still contain a matching final with proof
+        # of participation. It may veto an inactive ruling but never support it.
+        partial = brief.get('index_partial', False) is not False
         games = brief.get('games')
         if not isinstance(games, list) or any(not isinstance(g, dict) for g in games):
             return None
@@ -101,7 +105,7 @@ def _archived_inactive(game, leg, evidence, day, expected_date, as_of):
                        for k in ('pts', 'reb', 'ast', 'fg3m', 'stl', 'blk', 'tov'))):
             return None
         team = player['team']
-        if observed:
+        if observed and not partial:
             found.append(sha)
     if found:
         return {'player': name, 'team': team, 'espn_event_id': event, 'results_sha256': sorted(found)}

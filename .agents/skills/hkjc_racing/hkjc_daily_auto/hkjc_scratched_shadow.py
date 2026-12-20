@@ -6,7 +6,6 @@ import math
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -51,8 +50,36 @@ def _read_races(folder):
     return races
 
 
+def _require_quiet_group():
+    """Never consume an arm while a child can still be writing this copy.
+
+    The caller owns an isolated session. The outer scheduler always cleans
+    up that group on exit. We only inspect membership, never signal PIDs.
+    """
+    owner = os.getpid()
+    if owner != os.getpgrp() or owner != os.getsid(0):
+        raise RuntimeError('shadow session ownership not established')
+    try:
+        # A separate session keeps this short-lived observer out of our group.
+        result = subprocess.run(['/bin/ps', '-A', '-o', 'pid=,pgid='],
+                                capture_output=True, text=True, check=True,
+                                start_new_session=True, timeout=2)
+        members = []
+        for line in result.stdout.splitlines():
+            pid, pgid = line.split()
+            if not (pid.isdecimal() and pgid.isdecimal()):
+                raise ValueError('invalid process listing')
+            if int(pgid) == owner:
+                members.append(int(pid))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError('shadow process group not verified') from exc
+    if members != [owner]:
+        raise RuntimeError('shadow process group is not idle')
+
+
 def _run_copy(copy_dir, timeout, legacy):
     env = os.environ.copy()
+    env.pop('WC_HKJC_FREEZE_STATS_TO', None)
     env.update(WC_HKJC_LEGACY_SCRATCH_COUNT=str(int(legacy)), WC_HKJC_LIVE_CARD='1',
                WC_DISABLE_POST_SUCCESS_DEPLOY='1', WC_HKJC_SHADOW='1')
     env['WC_HKJC_PROFILE_CACHE_DIR'] = str(copy_dir / '.hkjc_cache')
@@ -65,19 +92,25 @@ def _run_copy(copy_dir, timeout, legacy):
                                stderr=subprocess.DEVNULL, pass_fds=shadow_timer.pass_fds(),
                                start_new_session=standalone)
     try:
-        code = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
         try:
+            code = process.wait(timeout=timeout)
+        finally:
             if standalone:
-                os.killpg(process.pid, signal.SIGKILL)
-            else:
+                shadow_timer.stop_owned_group(process)
+    except subprocess.TimeoutExpired:
+        if not standalone:
+            # The outer scheduler owns this process group and clears all survivors
+            # when the comparison worker exits, even after a nested timeout.
+            try:
                 process.kill()
-        except ProcessLookupError:
-            pass
-        process.wait()
+            except ProcessLookupError:
+                pass
+        process.wait(timeout=5)
         raise TimeoutError('shadow scoring timed out')
     if code:
         raise RuntimeError(f'shadow scoring exited {code}')
+    if not standalone:
+        _require_quiet_group()
 
 
 def run(meeting_dir, calibration_path, timeout=900):

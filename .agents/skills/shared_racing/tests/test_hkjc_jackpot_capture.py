@@ -168,3 +168,16 @@ def test_analyst_folder_aliases_share_receipt_but_validate_each_cards(tmp_path, 
 def test_unrecognized_meeting_aliases_rejected(tmp_path, name):
     with pytest.raises(ValueError):
         c.read_summary(tmp_path.resolve() / name, root=tmp_path.resolve() / 'control', now=NOW)
+
+
+def test_valid_receipt_cannot_be_reused_once_first_race_starts(tmp_path):
+    folder, doc = sample(tmp_path)
+    root = tmp_path / 'control'
+    first = datetime(2026, 12, 13, 4, 30, tzinfo=timezone.utc)
+    c.save_observation(folder, doc, root=root, now=NOW)
+    assert c.read_summary(folder, root=root, now=first - timedelta(seconds=1))
+    for now in (first, first + timedelta(minutes=1)):
+        with pytest.raises(ValueError, match='pre-start'):
+            c.read_summary(folder, root=root, now=now)
+        with pytest.raises(ValueError, match='pre-start'):
+            c.save_observation(folder, doc, root=root, now=now)
