@@ -1,0 +1,8 @@
+--- a/.agents/skills/au_racing/au_wong_choi_auto/scripts/au_mobile_sectionals.py
++++ b/.agents/skills/au_racing/au_wong_choi_auto/scripts/au_mobile_sectionals.py
+@@ -107,2 +107,5 @@
+     """本駒最後 600m 秒數，由 km/h 反推（避開 0.1 秒捨入）；三格唔齊 = None。"""
++    from au_sectional_sentinel import tail_placeholder
++    if tail_placeholder(run):
++        return None
+     k = run.get("kmh") or {}
