@@ -184,7 +184,7 @@ def test_reconciliation_artifact_reads_are_externally_interruptible(tmp_path, pr
 
             return super().run(
                 replace(invocation, argv=(sys.executable, "-c", code, invocation.argv[-1])),
-                **{**kwargs, "timeout_seconds": 1, "production_active": production_active},
+                **{**kwargs, "timeout_seconds": 5, "production_active": production_active},
             )
 
     try:

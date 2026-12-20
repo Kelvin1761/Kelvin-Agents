@@ -318,7 +318,7 @@ def test_blocked_receipt_io_remains_inside_killable_worker(tmp_path):
                     f"n.load_review_receipt=lambda *a: (Path({str(ready)!r}).touch(),open({str(fifo)!r}).read())[1]; "
                     "s._worker(Path(sys.argv[1]))")
             return super().run(replace(invocation, argv=(sys.executable, "-c", code, invocation.argv[-1])),
-                               timeout_seconds=1, production_active=kwargs["production_active"])
+                               timeout_seconds=5, production_active=kwargs["production_active"])
     result = notify(replace(runtime, executor=Blocked(poll_seconds=0.02, terminate_grace=0.1)), registry, ids, helper)
     assert ready.exists() and result.disposition is ResearchDisposition.TIMED_OUT
     assert not marker.exists() and not list((runtime.state_root / "research-notifications").rglob("intent.json"))

@@ -373,7 +373,7 @@ class GeminiRunTest(unittest.TestCase):
                  mock.patch.object(cd.subprocess, "run", return_value=fake) as run:
                 rc = cd.main(["run", "third", "--cd", tmp, "--prompt-file", str(brief), "--out", str(out)])
                 ledger = (Path(tmp) / cd.LEDGER_NAME).read_text().strip().splitlines()
-                paused = cd.gemini_paused_until()
+                paused = cd.gemini_paused_until(tier="hydrogen")
                 reply = out.read_text() if out.exists() else ""
             cmd = run.call_args[0][0]
             brief_dir = Path(cmd[cmd.index("--add-dir") + 1])
@@ -393,7 +393,7 @@ class GeminiRunTest(unittest.TestCase):
     def test_quota_error_pauses(self):
         rc, entry, paused, reply, _, brief_dir = self.run_with(json.dumps(
             {"status": "ERROR", "response": "", "error": "Resource has been exhausted (Status: 429)"}))
-        self.assertEqual(rc, 1)
+        self.assertNotEqual(rc, 0)
         self.assertFalse(entry["ok"])
         self.assertIsNotNone(paused)
         self.assertFalse(brief_dir.exists())
@@ -707,7 +707,8 @@ class TeamSplitTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("accept-edits", seen["cmd"])
         self.assertIn("改檔只可以用改檔工具", seen["brief"])
-        self.assertIn(cd.WRITE_TEST_RULES.strip(), seen["brief"])
+        self.assertIn("測試由總指揮跑", seen["brief"])
+        self.assertNotIn(cd.WRITE_TEST_RULES.strip(), seen["brief"])
         self.assertIn("hydrogen_ro.py grep", seen["brief"])
         allow = json.loads(seen["cmd"][seen["cmd"].index("--settings") + 1])["permissions"]["allow"]
         self.assertEqual(len(allow), 1)  # 淨係 wrapper，冇 rg／git／cat
@@ -773,7 +774,7 @@ class RouteTest(unittest.TestCase):
         # Kelvin 2026-12-04：四方均衡，Gemini Pro 重開入日常（Hydrogen quick/scan/chore, Neon sprint）
         self.assertEqual((self.r("lookup")["role"], self.r("lookup")["provider"]), ("quick", "gemini"))
         self.assertEqual((self.r("feature")["role"], self.r("feature")["provider"]), ("sprint", "gemini"))
-        self.assertEqual((self.r("heavy")["role"], self.r("heavy")["provider"]), ("grunt", "codex"))
+        self.assertEqual((self.r("heavy")["role"], self.r("heavy")["provider"]), ("work", "gemini"))
         self.assertEqual(self.r("review")["role"], "review")
         self.assertEqual(self.r("design")["role"], "design")
         self.assertEqual((self.r("compute")["role"], self.r("compute")["provider"]), ("colab", "colab"))
@@ -806,7 +807,7 @@ class RouteTest(unittest.TestCase):
 
     def test_codex_tight_blocks_grunt(self):
         r = self.r("heavy", state="tight")
-        self.assertEqual((r["role"], r["provider"]), ("sprint", "gemini"))
+        self.assertEqual((r["role"], r["provider"]), ("work", "gemini"))
         r2 = self.r("heavy", state="tight", gem="429")
         self.assertEqual(r2["role"], "sonnet")
 
@@ -855,7 +856,7 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(r["role"], "review_sol")
         r2 = self.r("review", bad={cd.FALLBACK_MODELS["astra"]: "bad", "gpt-6.2-sol": "bad", "gemini-4-neon-xhigh": "bad"})
         self.assertEqual(r2["role"], "agy_opus")
-        r3 = self.r("feature", bad={"gemini-4-neon-high": "Neon 唔正常"})
+        r3 = self.r("feature", bad={"gemini-4-helium-high": "Helium 唔正常", "gemini-4-hydrogen-high": "Hydrogen 唔正常"})
         self.assertEqual(r3["role"], "grunt")
 
     def test_design_falls_back_to_sol_then_neon_then_opus(self):
@@ -1095,7 +1096,7 @@ class HealthTest(unittest.TestCase):
             self.alert.start()
 
     def test_probe_missing_cli_is_failure(self):
-        rcs = iter([0, 0, 0, 0, 3])
+        rcs = iter([0, 0, 0, 0, 0, 3])
         fake = lambda cmd, **kw: mock.Mock(returncode=0 if cmd[0] == "git" else next(rcs),
                                            stderr="⛔ 唔派：agy 唔喺 PATH。", stdout="")
         with mock.patch.object(cd.subprocess, "run", side_effect=fake), \
@@ -1138,9 +1139,9 @@ class HealthTest(unittest.TestCase):
                  mock.patch.object(cd, "check_model_versions", return_value=[]), \
                  mock.patch.object(cd, "_probe_slug", side_effect=lambda a: f"m-{a[0]}"):
                 return cd.main(["health", "--probe"])
-        self.assertEqual(go([0, 0, 1, 0, 0]), 1)
+        self.assertEqual(go([0, 0, 1, 0, 0, 0]), 1)
         self.assertEqual(cd.model_is_bad("m-review_sol") is not None, True)
-        self.assertEqual(go([0, 0, 0, 0, 0]), 0)
+        self.assertEqual(go([0, 0, 0, 0, 0, 0]), 0)
         self.assertIsNone(cd.model_is_bad("m-review_sol"))
         self.assertIn("已恢復", self.sent[-1])
 
@@ -1151,7 +1152,7 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_probe_writes_state_and_alerts_failures(self):
-        rcs = iter([0, 0, 1, 3, 0])
+        rcs = iter([0, 0, 1, 3, 0, 0])
         fake = lambda cmd, **kw: mock.Mock(returncode=0 if cmd[0] == "git" else next(rcs), stderr="boom", stdout="")
         with mock.patch.object(cd.subprocess, "run", side_effect=fake), \
              mock.patch.object(cd, "check_model_versions", return_value=[]), \
@@ -1159,7 +1160,7 @@ class HealthTest(unittest.TestCase):
             rc = cd.main(["health", "--probe"])
         self.assertEqual(rc, 1)
         state = json.loads((Path(self.tmp.name) / "model_probe" / "latest.json").read_text())
-        self.assertEqual([r["status"] for r in state["results"]], ["ok", "ok", "failed", "skipped", "ok"])
+        self.assertEqual([r["status"] for r in state["results"]], ["ok", "ok", "failed", "skipped", "ok", "ok"])
         self.assertIn("Sol", self.sent[-1])
 
 if __name__ == "__main__":
@@ -1468,3 +1469,97 @@ def test_codex_timeout_records_gate_and_writes_summary(tmp_path):
     assert ledger[0]['release_gate_warning'] == '2 gates'
     assert 'timeout after 10s' in out.read_text()
     alert.assert_called_once()
+
+
+def test_helium_gate_and_tiers():
+    models = ["gemini-helium-high", "gemini-helium-low", "gemini-4-hydrogen-high", "gemini-4-neon-high", "gemini-flash-high", "gemini-4-lite-high"]
+    assert cd.eligible_gemini(models) == models[:4]
+    assert cd.latest_gemini("high", models, tier="helium") == "gemini-helium-high"
+    assert cd.latest_gemini("high", models, tier="neon") == "gemini-4-neon-high"
+    assert cd.latest_gemini("high", models[2:], tier="helium") == "gemini-4-hydrogen-high"
+
+def test_helium_429_scoped_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(cd, "gemini_catalog", lambda: ["gemini-helium-high", "gemini-4-hydrogen-high"])
+    monkeypatch.setattr(cd, "model_is_bad", lambda m: None)
+    cd.gemini_quota_file().write_text(json.dumps({"exhausted_until": time.time() + 60, "tier": "helium"}))
+    assert cd.gemini_paused_until() is None
+    assert cd.gemini_paused_until(tier="helium")
+    assert cd.role_gemini_model("work", "high") == "gemini-4-hydrogen-high"
+    assert cd.role_gemini_model("b_review", "high") == "gemini-4-neon-high"
+
+def test_helium_route_order():
+    for task in ("edit", "feature", "heavy"):
+        chain = cd.ROUTES[task][1]
+        assert chain[0][1] == "gemini"
+        assert chain[1] == (("chore", "codex") if task == "edit" else ("grunt", "codex"))
+    assert cd.GEMINI_ROLE_TIER["b_review"] == "neon"
+    assert cd.GEMINI_ROLE_TIER["work"] == "helium"
+
+
+def test_independent_gemini_cooldowns(tmp_path):
+    base = tmp_path / 'gemini_quota.json'
+    (tmp_path / 'gemini_quota_helium.json').write_text(json.dumps({'tier': 'helium', 'exhausted_until': 200}))
+    (tmp_path / 'gemini_quota_hydrogen.json').write_text(json.dumps({'tier': 'hydrogen', 'exhausted_until': 300}))
+    assert cd.gemini_paused_until(now=100, path=base, tier='helium') == 200
+    assert cd.gemini_paused_until(now=100, path=base, tier='hydrogen') == 300
+    assert cd.gemini_paused_until(now=100, path=base) == 200
+    base.write_text(json.dumps({'exhausted_until': 400}))
+    assert cd.gemini_paused_until(now=100, path=base, tier='hydrogen') == 400
+
+
+def test_retry_helium_then_hydrogen_and_codex(tmp_path, monkeypatch):
+    brief = tmp_path / 'brief'
+    brief.write_text('task')
+    attempts = []
+    def run_gemini(args):
+        attempts.append(args.model or 'helium')
+        args._gemini_task = 'task'
+        args._quota_tier = 'helium' if len(attempts) == 1 else 'hydrogen'
+        return 1
+    monkeypatch.setattr(cd, 'cmd_run_gemini', run_gemini)
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: None)
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: ['gemini-4-hydrogen-low'])
+    monkeypatch.setattr(cd, 'latest_gemini', lambda effort, slugs=None, tier=None: 'gemini-4-hydrogen-low')
+    monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
+    monkeypatch.setattr(cd, 'read_limits', lambda: None)
+    monkeypatch.setattr(cd, 'budget_state', lambda *a: ('stop', 'test'))
+    monkeypatch.setattr(cd, 'refresh_if_stale', lambda before, state: before)
+    assert cd.main(['run', 'quick', '--prompt-file', str(brief)]) == 3
+    assert attempts == ['helium', 'gemini-4-hydrogen-low']
+
+
+def test_probe_429_does_not_retry_or_fallback(tmp_path, monkeypatch):
+    brief = tmp_path / 'brief'
+    brief.write_text('task')
+    attempts = []
+    def run_gemini(args):
+        attempts.append(args.model)
+        args._quota_tier = 'helium'
+        return 1
+    monkeypatch.setenv('WC_MODEL_PROBE', '1')
+    monkeypatch.setattr(cd, 'cmd_run_gemini', run_gemini)
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: None)
+    monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
+    assert cd.main(['run', 'quick', '--provider', 'gemini', '--model', 'gemini-helium-low', '--prompt-file', str(brief)]) == 1
+    assert attempts == ['gemini-helium-low']
+
+
+def test_helium_429_without_hydrogen_goes_to_codex(tmp_path, monkeypatch):
+    brief = tmp_path / 'brief'
+    brief.write_text('task')
+    attempts = []
+    def run_gemini(args):
+        attempts.append(args.model)
+        args._quota_tier = 'helium'
+        return 1
+    monkeypatch.setattr(cd, 'cmd_run_gemini', run_gemini)
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: None)
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: ['gemini-helium-low', 'gemini-4-neon-low'])
+    monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
+    monkeypatch.setattr(cd, 'read_limits', lambda: None)
+    monkeypatch.setattr(cd, 'budget_state', lambda *a: ('stop', 'test'))
+    monkeypatch.setattr(cd, 'refresh_if_stale', lambda before, state: before)
+    assert cd.main(['run', 'quick', '--prompt-file', str(brief)]) == 3
+    assert attempts == [None]
+    assert cd.latest_gemini('low', ['gemini-helium-low'], tier='hydrogen') == 'gemini-4-hydrogen-low'

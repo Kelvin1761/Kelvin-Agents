@@ -7,6 +7,8 @@ description: 'Four-way balance-mode & dual-orchestrator delegation across Claude
 
 Kelvin 2026-12-04 升級：**Claude Opus 繼續做預設總指揮**；訂咗 **Google AI Pro** 同裝咗 **Colab CLI** 後，重開 Gemini Pro（Neon／Hydrogen 分級）入日常，並支援喺 Claude 額度爆滿時改由 **Gemini Orchestrator / Neon** 接手做總指揮（`--orchestrator gemini`）。
 
+**Kelvin 2026-12-20 更新**：Helium 係主力，quick／scan／third／chore 用 Helium，sprint／b_write 同新增 work 用 Helium high；日常後備 Hydrogen，sprint／b_write 型號缺席時後備 Neon，再退 Codex。Helium 429 即時重試 Hydrogen；兩者各自記冷卻時間，Hydrogen 亦 429 才退 Codex；兩者是否共用額度未知。Gemini 寫入唔准行 shell，測試由總指揮跑或直接揀 Terra。盲測 medium／high 兩題已知答案全對，質素不低於 Hydrogen、速度相若，證據 `/private/tmp/claude-501/s/685317910620/scratchpad/helium/`。B 級獨立覆核維持 Astra → Sol → Neon → Opus，Helium 未另經盲測前唔准做 B 級覆核。以下舊分工如有衝突，以此更新為準。
+
 ## 1. 開工先睇四邊額度（Claude ＋ Codex ＋ Gemini Pro ＋ Colab CU）
 
 先用 `mcp__ccd_session_mgmt__get_usage` 攞 Claude「Weekly · all models」同「5-hour limit」各自嘅 `percentUsed` 同 `resetsAt`，再跑：
@@ -56,10 +58,10 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 
 | 角色 | Provider / 模型 | 派咩 | 唔派咩 |
 |---|---|---|---|
-| **quick / scan** | Gemini Hydrogen（唯讀） | 搵 code／pattern、讀大批 log／語料／實驗記錄（429 自動退返 Codex `quick` Luna） | B 級覆核、寫檔 |
-| **chore** | Gemini Hydrogen（寫入，僅改檔） | 改名、格式、docstring、照樣板加測試（行唔到 shell；退返 Luna） | 改模型邏輯 |
-| **sprint** | Gemini Neon high（寫入，僅改檔） | A 級快手 feature／批量改／測試（退返 Terra） | B 級且需執行 shell 測試嘅改動（派 Terra） |
-| **b_write** | Gemini Neon high（寫入，僅改檔） | Gemini 主導下寫 B 級改動（完成後**強制經 Astra／Sol／Opus 獨立覆核**） | 未經覆核就當過關 |
+| **quick / scan** | Gemini Helium（唯讀） | 搵 code／pattern、讀大批 log／語料／實驗記錄（429 先試 Hydrogen，再退 Codex `quick` Luna） | B 級覆核、寫檔 |
+| **chore** | Gemini Helium（寫入，僅改檔） | 改名、格式、docstring、照樣板加測試（行唔到 shell；後備依次 Hydrogen、Luna chore、Terra、Sonnet、Opus） | 改模型邏輯 |
+| **sprint / work** | Gemini Helium high（寫入，僅改檔） | A 級快手 feature／批量改／測試（退返 Terra） | B 級且需執行 shell 測試嘅改動（派 Terra） |
+| **b_write** | Gemini Helium high（寫入，僅改檔） | Gemini 主導下寫 B 級改動（完成後**強制經 Astra／Sol／Opus 獨立覆核**） | 未經覆核就當過關 |
 | **b_review** | Gemini Neon xhigh（唯讀） | B 級獨立覆核後備（當 Astra 同 Sol 不可用或 Claude 寫嘢要跨家族覆核時用） | 唔准用嚟審 Gemini 自己寫嘅 code |
 | **grunt** | Codex Terra 最新（寫入） | 要跑 shell／pytest、大型實作、重構、3D／Blender `bpy`（預算 45pp/週） | 自己拍板 KEEP／REJECT |
 | **analyze** | Codex Terra 最新（唯讀） | 安全分析不可信數據（自學覆盤、調查、維修診斷，預算 45pp/週） | 改任何檔案 |
