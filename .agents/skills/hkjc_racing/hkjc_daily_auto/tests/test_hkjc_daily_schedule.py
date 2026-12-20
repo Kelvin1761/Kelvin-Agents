@@ -1068,3 +1068,81 @@ def test_notify_complete_requires_all_parts():
     for result, expected in cases:
         with mock.patch.object(schedule, "send_message", return_value=result):
             assert schedule.notify("週報", require_complete=True) is expected
+
+
+def test_jackpot_disabled_by_default_in_offline_tests(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule.subprocess, 'Popen', lambda *a, **k: pytest.fail('network disabled'))
+    assert schedule.observe_jackpots_after_lineup(tmp_path)['detail'] == 'disabled'
+
+
+def test_jackpot_unavailable_never_changes_lineup_result_or_leaks_detail(tmp_path, monkeypatch):
+    import hkjc_jackpot_observation as obs
+    import wongchoi_paths
+    monkeypatch.setenv('WC_HKJC_ODDS_CAPTURE', '1')
+    monkeypatch.setattr(wongchoi_paths, 'control_state_root', lambda: tmp_path / 'ctrl')
+    meeting = {'date': '2026-10-25', 'venue':'ShaTin', 'course':'ST','url':'fixture'}
+    history = []
+    logs = []
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 10, 25))
+    monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
+    monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: history.append('odds') or {})
+    monkeypatch.setattr(schedule, 'collect_speedpro_best_effort', lambda *a: None)
+    monkeypatch.setattr(schedule, 'log', logs.append)
+    def fail(folder, root, now):
+        history.append((folder, root, now.utcoffset().total_seconds()))
+        raise RuntimeError('private-data')
+    monkeypatch.setattr(obs, 'observe', fail)
+    assert schedule.run_lineup({}, tmp_path / 'state.json', meeting=meeting) == schedule.EXIT_OK
+    assert schedule._CONTROL_OUTCOME['reason'] == 'not_analysed_yet'
+    assert history == ['odds', (tmp_path, tmp_path / 'ctrl', 0)]
+    assert any('jackpot observation failed unavailable' in msg for msg in logs)
+    assert 'private-data' not in repr(logs)
+
+
+def test_intraday_dormant_fast_path_never_skips_active_or_upcoming_windows():
+    syd = ZoneInfo(schedule.TIMEZONE)
+    # Clearly dormant gap (02:01–11:59 Sydney) with wait staying inside gap
+    assert schedule._intraday_must_be_dormant(datetime(2026, 12, 20, 6, 0, tzinfo=syd), 900) is True
+    # Wait crosses into ShaTin 12:00 window -> must NOT skip
+    assert schedule._intraday_must_be_dormant(datetime(2026, 12, 20, 11, 50, tzinfo=syd), 900) is False
+    # Active ShaTin afternoon/evening, HappyValley evening, HappyValley post-midnight
+    for hour, minute in ((0, 30), (2, 0), (12, 0), (18, 15), (21, 0), (23, 30)):
+        at = datetime(2026, 12, 20, hour, minute, tzinfo=syd)
+        assert schedule._intraday_must_be_dormant(at, 900) is False
+    # Naive datetime, date crossing, DST crossing, or invalid wait -> must NOT skip
+    assert schedule._intraday_must_be_dormant(datetime(2026, 12, 20, 6, 0), 900) is False
+    assert schedule._intraday_must_be_dormant(datetime(2026, 12, 20, 23, 55, tzinfo=syd), 900) is False
+    assert schedule._intraday_must_be_dormant(datetime(2026, 4, 5, 2, 30, tzinfo=syd, fold=0), 3600) is False
+    for bad_wait in (True, -1, 3601, float('nan'), '900'):
+        assert schedule._intraday_must_be_dormant(datetime(2026, 12, 20, 6, 0, tzinfo=syd), bad_wait) is False
+
+
+def test_main_intraday_dormant_fast_path_respects_window_and_explicit_flags(tmp_path, monkeypatch, capsys):
+    syd = ZoneInfo(schedule.TIMEZONE)
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(schedule, "LOCK_WAIT_SECONDS", 900)
+    monkeypatch.setattr(schedule, "now_local", lambda: datetime(2026, 12, 20, 6, 0, tzinfo=syd))
+    monkeypatch.setattr(schedule, "_acquire_lock", lambda *a, **k: pytest.fail("must not touch lock"))
+    code = schedule.main(["--mode", "intraday", "--state-file", str(state_path), "--control-json"])
+    assert code == schedule.EXIT_OK
+    payload = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert payload == {"exit_code": 0, "mode": "intraday", "reason": "no_intraday_meeting", "status": "dormant"}
+    assert not state_path.with_suffix(".lock").exists()
+
+    # Active race window must proceed to the lock path (never skip)
+    called = []
+    monkeypatch.setattr(schedule, "now_local", lambda: datetime(2026, 12, 20, 15, 0, tzinfo=syd))
+    monkeypatch.setattr(schedule, "_acquire_lock", lambda *a, **k: called.append("lock") or 0.0)
+    monkeypatch.setattr(schedule, "run_intraday", lambda *a, **k: schedule.EXIT_OK)
+    assert schedule.main(["--mode", "intraday", "--state-file", str(state_path)]) == schedule.EXIT_OK
+    assert called == ["lock"]
+
+    # Explicit --force or --meeting-url must bypass dormant fast-path even at 06:00
+    monkeypatch.setattr(schedule, "now_local", lambda: datetime(2026, 12, 20, 6, 0, tzinfo=syd))
+    called.clear()
+    assert schedule.main(["--mode", "intraday", "--force", "--state-file", str(state_path)]) == schedule.EXIT_OK
+    assert called == ["lock"]
+    called.clear()
+    monkeypatch.setattr(schedule, "_meeting_from_url", lambda url: {"date": "2026-12-20", "venue": "ShaTin", "course": "ST", "url": url})
+    assert schedule.main(["--mode", "intraday", "--meeting-url", "https://example.invalid", "--state-file", str(state_path)]) == schedule.EXIT_OK
+    assert called == ["lock"]

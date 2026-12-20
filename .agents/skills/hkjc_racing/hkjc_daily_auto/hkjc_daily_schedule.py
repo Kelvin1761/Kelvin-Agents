@@ -1251,6 +1251,23 @@ def collect_speedpro_best_effort(state: dict, state_path: Path, meeting: dict) -
         return "failed"
 
 
+def observe_jackpots_after_lineup(folder: Path):
+    """Public reference data only, after urgent runner checks and odds collection."""
+    if os.environ.get("WC_HKJC_ODDS_CAPTURE", "1") == "0":
+        return {"status": "skipped", "detail": "disabled"}
+    try:
+        from wongchoi_paths import control_state_root
+        from hkjc_jackpot_observation import observe
+        result = observe(folder, control_state_root(), datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001 - an optional observation cannot fail the lineup
+        result = {"status": "failed", "detail": "unavailable"}
+    try:
+        log(f"HKJC jackpot observation {result.get('status')} {result.get('detail')}")
+    except Exception:  # noqa: BLE001 - diagnostic logging cannot fail the lineup either
+        pass
+    return result
+
+
 def run_lineup(
     state: dict,
     state_path: Path,
@@ -1308,6 +1325,8 @@ def run_lineup(
             return EXIT_OK
     logic_files = sorted(meeting_dir.glob("Race_*_Logic.json"))
     if not logic_files:
+        if meeting_dir.is_dir():
+            observe_jackpots_after_lineup(meeting_dir)
         log(f"HKJC lineup skipped: {meeting_dir.name} 未分析過")
         set_control_outcome("dormant", reason="not_analysed_yet", meeting=meeting["date"])
         return EXIT_OK
@@ -1339,6 +1358,7 @@ def run_lineup(
         record["last_lineup_scan_changes"] = 0
         save_state(state_path, state)
         log(f"HKJC lineup: {meeting_dir.name} 名單冇變（{len(logic_files)} 場）")
+        observe_jackpots_after_lineup(meeting_dir)
         set_control_outcome("ok", reason="lineup_unchanged", meeting=meeting["date"])
         return EXIT_OK
 
@@ -1346,6 +1366,7 @@ def run_lineup(
     # 同一批變動唔好重複通知同重複重跑 —— 重跑要 7 分鐘，賽日唔可以打圈。
     if record.get("last_lineup_signature") == summary:
         log(f"HKJC lineup: 同一批變動已經處理過，唔重複重跑\n{summary}")
+        observe_jackpots_after_lineup(meeting_dir)
         set_control_outcome("ok", reason="lineup_already_applied", meeting=meeting["date"])
         return EXIT_OK
 
@@ -1774,8 +1795,11 @@ def intraday_window(meeting_dir: Path, *, at: datetime | None = None) -> bool:
     meeting_date = meeting_date_from_dir(meeting_dir)
     if meeting_date is None:
         return False
+    return _inside_intraday_window(venue_from_meeting_dir(meeting_dir), meeting_date, at)
+
+
+def _inside_intraday_window(venue: str, meeting_date: date, at: datetime) -> bool:
     minutes = at.hour * 60 + at.minute
-    venue = venue_from_meeting_dir(meeting_dir)
     if meeting_date == at.date():
         if venue == "ShaTin":
             return 12 * 60 <= minutes <= 22 * 60
@@ -1784,6 +1808,30 @@ def intraday_window(meeting_dir: Path, *, at: datetime | None = None) -> bool:
         venue == "HappyValley"
         and meeting_date == at.date() - timedelta(days=1)
         and minutes <= 2 * 60
+    )
+
+
+def _intraday_must_be_dormant(at: datetime, wait_seconds: float) -> bool:
+    """Skip lock contention only if no supported venue could open during the wait.
+
+    Use the same Sydney venue windows as run_intraday. Inspect no changing
+    files before the lock. Explicit requests always take the regular path.
+    """
+    if (ZoneInfo is None or at.tzinfo is None
+            or not isinstance(wait_seconds, (int, float)) or isinstance(wait_seconds, bool)
+            or not 0 <= wait_seconds <= 3600):
+        return False
+    local = at.astimezone(ZoneInfo(TIMEZONE))
+    end = (local.astimezone(timezone.utc) + timedelta(seconds=wait_seconds)).astimezone(ZoneInfo(TIMEZONE))
+    if local.date() != end.date() or local.utcoffset() != end.utcoffset():
+        return False
+    # Every existing venue window lasts over an hour. With the bounded
+    # wait above, at least one endpoint will intersect any active window.
+    return not any(
+        _inside_intraday_window(venue, race_day, instant)
+        for instant in (local, end)
+        for race_day in (local.date(), local.date() - timedelta(days=1))
+        for venue in ("ShaTin", "HappyValley")
     )
 
 
@@ -2724,7 +2772,7 @@ def run_weekly_forward(state_path: Path) -> int:
                 old_tracker = before.get(tracker_key, {})
                 new_tracker = state.get(tracker_key, {})
                 current_tracker = current.setdefault(tracker_key, {})
-                for field in ("judged", "paired"):
+                for field in ("judged", "paired", "comparison_issues"):
                     old = old_tracker.get(field, {})
                     new = new_tracker.get(field, {})
                     target = current_tracker.setdefault(field, {})
@@ -2988,6 +3036,10 @@ def main(argv: list[str] | None = None) -> int:
     _PRERACE_STEPS.clear()
     args = parse_args(argv)
     _CONTROL_OUTCOME.clear()
+    if (args.mode == "intraday" and not args.meeting_url and not args.force
+            and _intraday_must_be_dormant(now_local(), LOCK_WAIT_SECONDS)):
+        set_control_outcome("dormant", reason="no_intraday_meeting")
+        return emit_control_outcome(args, EXIT_OK)
     args.state_file.parent.mkdir(parents=True, exist_ok=True)
     lock_path = args.state_file.with_suffix(".lock")
     with lock_path.open("a", encoding="utf-8") as lock:
