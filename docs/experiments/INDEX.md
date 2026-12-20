@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261220-302](EXP-20261220-302-au-l600-s2-margin.md) | 2026-12-20 | AU | L600 與 S2 同仗輸距重疊 | **NEEDS MORE**：重疊 71.20%，改分 88.91%；功效 0／5、1／5、2／5，PIT 未證，停消融 |
 | [EXP-20261218-08](EXP-20261218-08-nba-sgm-edge-legs.md) | 2026-12-18 | NBA | SGM edge 腿 dev 前後半重播 | 探索；固定抽水及無真 SGM 報價，未核實正式對照 |
 | [EXP-20261218-07](EXP-20261218-07-nba-sgm-two-leg-banker.md) | 2026-12-18 | NBA | Two-leg SGM dev replay | Exploratory; baseline not verified; ROI unavailable |
 | [EXP-20261218-09](EXP-20261218-09-nba-sgm-edge-forward.md) | 2026-12-18 | NBA | SGM edge 揀腿紙上 forward | **未完成、未啟動**：排程、tracker 同獨立覆核待辦 |
