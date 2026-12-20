@@ -289,6 +289,10 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
                     out["day_note"] = f"合資格賽日 {current}/{target}"
                 elif not evaluation:
                     out["day_note"] = f"另需至少 {target} 個合資格賽日"
+        if test.key == "betfair_market_log":
+            out["day_note"] = "只計收集場數，未確認收市價完整度同研究條件"
+        elif test.key == "trainer_residual_autorollback" and status.get("state") == "pending" and status.get("pinned") is False:
+            out["day_note"] = "仍在監察，未觸發回退"
         if test.key.startswith("learn_"):
             # 自學 arm：壞 evaluation 唔准當已判、唔准用掉通知（Sol r3）。靜態測試格式各異（例如
             # au-speed-shadow 冇 verdict），保持舊行為。
