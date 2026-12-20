@@ -192,6 +192,9 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "review_candidates": [research] if research else [],
         "selection_diagnostics": diagnostics,
         "featured": [diagnostics["featured"]] if diagnostics.get("featured") else [],
+        **({"featured_v1_shadow": [diagnostics["featured_v1_shadow"]] if diagnostics.get("featured_v1_shadow") else [],
+            "featured_v2_exclusions": diagnostics.get("featured_v2_exclusions", [])}
+           if "featured_v1_shadow" in diagnostics else {}),
         "featured_legacy": [diagnostics["featured_legacy"]] if diagnostics.get("featured_legacy") else [],
         "availability": {"meta": dict(meta), "injuries": package.get("injuries") or {}},
     }

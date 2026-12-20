@@ -155,6 +155,32 @@ def nb_tail(line: float, mu: float, k: float) -> float:
     return _clip(1.0 - cdf, 0.0, 1.0)
 
 
+def nb_dispersion(mu: float, stat: str, cfg: dict | None = None) -> float:
+    """Dispersion used by the season-rate model for a given mean."""
+    s = (cfg or config())["season_rate"]
+    scale, power = s["dispersion"][stat]
+    return s["dispersion_k"][stat] * scale * (max(mu, 0.3) / s["dispersion_ref"][stat]) ** power
+
+
+def nb_median(mu: float, stat: str, cfg: dict | None = None) -> int:
+    """Smallest integer m for which the season-rate NB CDF is at least 0.5."""
+    if not math.isfinite(mu) or mu < 0:
+        raise ValueError("mu must be finite and nonnegative")
+    k = nb_dispersion(mu, stat, cfg)
+    if not math.isfinite(k) or k <= 0:
+        raise ValueError("dispersion must be finite and positive")
+    lo, hi = 0, max(1, math.ceil(mu))
+    while nb_tail(hi + 1, mu, k) > 0.5:
+        hi *= 2
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if nb_tail(mid + 1, mu, k) <= 0.5:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
 def _games(season_log: dict) -> list[dict] | None:
     """Usable games, newest first: not preseason, MIN > 0, every field finite and >= 0."""
     try:
@@ -244,8 +270,7 @@ def season_fit(season_log: dict, stat: str, opponent: dict, season: str, team: s
     per_minute = mu / minutes if minutes > 0 else None
     opponent_factor = ((sum(allowed) + shrink * league) / (len(allowed) + shrink)) / league
     mu *= opponent_factor
-    base_k, (scale, power), ref = s["dispersion_k"][stat], s["dispersion"][stat], s["dispersion_ref"][stat]
-    k = base_k * scale * (max(mu, 0.3) / ref) ** power
+    k = nb_dispersion(mu, stat, cfg)
     return {"mu": max(mu, 0.05), "k": k, "minutes": minutes, "per_minute": per_minute,
             "opponent_factor": opponent_factor, "games": len(games)}
 
@@ -264,10 +289,8 @@ def s2_prob(season_log, stat, line, opponent, season, team, ratio, cfg=None) -> 
     fit = season_mu(season_log, stat, opponent, season, team, cfg)
     if fit is None:
         return None
-    s = (cfg or config())["season_rate"]
     mu = max(fit[0] * ratio, 0.05)
-    (scale, power), ref = s["dispersion"][stat], s["dispersion_ref"][stat]
-    return nb_tail(line, mu, s["dispersion_k"][stat] * scale * (max(mu, 0.3) / ref) ** power)
+    return nb_tail(line, mu, nb_dispersion(mu, stat, cfg))
 
 
 def s_prob(season_log, stat, line, opponent, season, team, cfg=None) -> float | None:

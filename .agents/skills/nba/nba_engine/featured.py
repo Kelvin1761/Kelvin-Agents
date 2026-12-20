@@ -15,6 +15,7 @@ from .legs import CATEGORY, LABEL, MARKET
 from .slips.probability import milestone, side_probability
 
 RULE = "nba-featured-ou-v1"
+V2_RULE = "nba-featured-ou-v2"
 MIN_EDGE = 0.05
 MAX_PRICE = 3.0
 DAILY_LIMIT = 10
@@ -65,6 +66,47 @@ def game_pick(odds: dict, legs: list, prob: str = "p_final") -> dict | None:
 def daily_top(picks: list[dict], limit: int = DAILY_LIMIT) -> list[dict]:
     from .slips.selection import featured_day
     return featured_day(picks, limit)
+
+
+def v2_day(picks: list[dict], sidecars: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """Filter the frozen v1 daily card without replacement; return picks, shadow, exclusions.
+
+    This pure helper is not wired to publication. The caller must provide the
+    contemporaneous sidecars keyed by game_tag and persist the complete result.
+    """
+    from .featured_strategy_shadow import signed_buffer
+    from .model import nb_median
+
+    shadow = daily_top(picks)
+    retained, excluded = [], []
+    stat_by_market = {market: stat for stat, market in MARKET.items()}
+    for pick in shadow:
+        buffer = signed_buffer(pick, (sidecars.get(pick.get("game_tag")) or {}).get("legs") or [])
+        line, side = pick.get("ou_line"), pick.get("side")
+        stat = stat_by_market.get(pick.get("market"))
+        reason = None
+        mu = median = None
+        if buffer is None or stat is None:
+            reason = "unknown"
+        else:
+            mu = line + buffer if side == "over" else line - buffer
+            try:
+                median = nb_median(mu, stat)
+            except (ValueError, TypeError, KeyError, OverflowError, ZeroDivisionError):
+                reason = "unknown"
+            if reason is None:
+                if buffer < 0.5:
+                    reason = "signed_buffer_below_0.5"
+                elif not (median > line if side == "over" else median < line):
+                    reason = "median_direction_mismatch"
+        if reason:
+            excluded.append({"pick": pick, "reason": reason})
+            continue
+        p = pick.get("p_model")
+        p_over = p if side == "over" else 1 - p if isinstance(p, (int, float)) else None
+        retained.append({**pick, "rule": V2_RULE, "mu": mu, "median": median,
+                         "signed_buffer": buffer, "p_over_model": p_over})
+    return retained, shadow, excluded
 
 
 
