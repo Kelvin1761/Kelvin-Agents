@@ -121,7 +121,7 @@ def test_snapshots_append_with_timestamp_and_label(tmp_path):
     assert first["races"] == 2 and first["runners"] == 6
     doc = json.loads((tmp_path / oc.ODDS_HISTORY).read_text(encoding="utf-8"))
     assert [s["label"] for s in doc["snapshots"]] == ["prerace", "lineup"]
-    assert doc["snapshots"][0]["captured_at"] == "2026-10-14T01:00:00+00:00"
+    assert doc["snapshots"][0]["captured_at"] == "2026-10-14T01:00:00.000000+00:00"
     assert doc["scoring_input"] is False
     assert doc["venue_code"] == "HV"
 
@@ -363,3 +363,116 @@ def test_live_exotic_snapshot_not_duplicated_on_retry(tmp_path):
     labels = [s["label"] for s in doc["snapshots"]]
     assert labels.count("live_t10_R1") == 1
     assert labels.count("manual") == 2
+
+
+@pytest.mark.parametrize("patch", [
+    {"venue": "ShaTin"}, {"date": "2026-10-15"}, {"venue_code": "ST"},
+    {"scoring_input": 0}, {"platform": "other"}, {"schema_version": True},
+    {"source": None}, {"snapshots": {}}, "duplicate", "unbound"
+])
+def test_append_rejects_foreign_or_legacy_history_without_mutation(tmp_path, patch):
+    identity = oc.exotic_identity("2026-10-14", "HappyValley", "HV")
+    raw = json.dumps({**identity, "snapshots": []})
+    if patch == "duplicate":
+        raw = '{"date":"2025-01-01",' + raw[1:]
+    elif patch == "unbound":
+        raw = json.dumps({"date": identity["date"], "snapshots": []})
+    else:
+        raw = json.dumps({**json.loads(raw), **patch})
+    path = tmp_path / oc.EXOTIC_HISTORY
+    path.write_text(raw)
+    with pytest.raises(ValueError):
+        oc.append_exotic_snapshot(tmp_path, identity, {"label": "manual"})
+    assert raw == path.read_text()
+
+
+@pytest.mark.parametrize("bad", ["meeting", "pool", "pair", "leg"])
+def test_dont_overwrite_ambiguous_exotic_payload(tmp_path, bad):
+    data = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    meetings = data["data"]["raceMeetings"]
+    pools = meetings[0]["pmPools"]
+    if bad == "meeting":
+        meetings.append(copy.deepcopy(meetings[0]))
+    elif bad == "pool":
+        pools.append(copy.deepcopy(pools[0]))
+    elif bad == "pair":
+        pools[0]["oddsNodes"] = [{"combString": "01,02", "oddsValue": "7.1"},
+                                 {"combString": "2,1", "oddsValue": "8.2"}]
+    elif bad == "leg":
+        pools[0]["leg"]["races"] = [True]
+    for label in ("live_t10_R1", None):
+        with pytest.raises(ValueError):
+            oc.capture_exotic_meeting(tmp_path, race_date="2026-10-14", venue="HappyValley",
+                                      venue_code="HV", label=label,
+                                      getter=lambda url: json.dumps(data).encode())
+    assert not (tmp_path / oc.EXOTIC_HISTORY).exists()
+
+
+@pytest.mark.parametrize("unpadded", [False, True])
+@pytest.mark.parametrize("price", ["NaN", "Inf", "1", "0.8", True])
+def test_exotic_price_always_finite_above_one(unpadded, price):
+    pools = [{"oddsType": "QIN", "leg": {"races": [1]}, "sellStatus": "START_SELL",
+              "oddsNodes": [{"combString": "1,2", "oddsValue": price}]}]
+    payload = {"data": {"raceMeetings": [{"pmPools": pools}]}}
+    assert oc.parse_exotic_pools(payload, unpadded=unpadded)["1"]["QIN"]["odds"] == {}
+
+
+def test_captures_keep_subsecond_cutoff_for_live_quotes(tmp_path):
+    exotic = json.loads((HERE / "fixtures" / "hkjc_pmpools_qin_qpl.json").read_text())
+    def getter(url):
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        is_combo = json.loads(query["variables"][0])["oddsTypes"] == ["QIN", "QPL"]
+        return json.dumps(exotic if is_combo else _payload()).encode()
+    for us, label in [(0, "live_t10_R1"), (1, "live_t5_R1"), (2, "manual")]:
+        at = AT.replace(microsecond=us)
+        assert oc.capture_meeting(tmp_path, race_date="2026-10-14", venue="HappyValley",
+                                  venue_code="HV", label=label, getter=getter, captured_at=at)["status"] == "ok"
+    for name in (oc.ODDS_HISTORY, oc.EXOTIC_HISTORY):
+        rows = json.loads((tmp_path / name).read_bytes())["snapshots"]
+        assert [s["captured_at"] for s in rows] == [
+            AT.replace(microsecond=i).isoformat(timespec="microseconds") for i in (0, 1, 2)]
+
+
+def test_live_worker_can_import_optional_hook_from_a_cold_path(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    import sys
+    folder = str(SCRIPT.resolve().parents[2] / "hkjc_daily_auto")
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != folder])
+    # Leave the real hook unimported and provide only an offline WIN / PLA capture.
+    monkeypatch.delitem(sys.modules, "hkjc_exotic_shadow", raising=False)
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    monkeypatch.setitem(sys.modules, "scipy.optimize", None)
+    monkeypatch.setitem(sys.modules, "hkjc_daily_schedule", SimpleNamespace(
+        capture_prerace_odds=lambda *a, **kw: {"status": "ok"}, notify=None, log=None))
+    meeting = tmp_path / "2026-12-16_ShaTin"
+    meeting.mkdir()
+    (meeting / "HKJC_Exotic_Shadow.json").write_text('{"schema_version": 0}')
+    args = SimpleNamespace(live_state=tmp_path / "state.json", meeting_dir=meeting,
+                           missing_race=None, date="2026-12-16", venue_code="ST", label="live_t5_R1")
+    assert oc.live_worker(args) == 0
+    assert "live_t5_R1 invalid" in capsys.readouterr().err
+    assert "live_t5_R1" in json.loads(args.live_state.read_bytes())["live_odds_done"]
+
+
+def test_exotic_retry_keeps_target_and_changed_prices(tmp_path):
+    identity = oc.exotic_identity("2026-12-16", "HappyValley", "HV")
+    def append(races):
+        oc.append_exotic_snapshot(tmp_path, identity, {"label": "live_t10_R1", "races": races})
+    append({"2": {"QIN": {"odds": {"1,2": 4}}}})
+    append({"1": {"QIN": {"odds": {"1,2": 5}}}})
+    append({"1": {"QIN": {"odds": {"1,2": 5}}}})
+    append({"1": {"QIN": {"odds": {"1,2": 6}}}})
+    doc = json.loads((tmp_path / oc.EXOTIC_HISTORY).read_text())
+    assert len(doc["snapshots"]) == 3
+    assert [s["races"]["1"]["QIN"]["odds"]["1,2"] for s in doc["snapshots"][1:]] == [5, 6]
+
+
+def test_exotic_live_dedupe_keeps_a_b_a(tmp_path):
+    # 同標籤同場：A→B→A 時最後嗰張 A 要記低（只同最近一張比較），連續兩張 A 先去重
+    identity = oc.exotic_identity("2026-10-14", "HappyValley", "HV")
+    def snap(odds):
+        return {"label": "live_t10_R1", "races": {"1": {"QIN": {"odds": {"01,02": odds}}}}}
+    for odds in (5.0, 6.0, 5.0, 5.0):
+        oc.append_exotic_snapshot(tmp_path, identity, snap(odds))
+    doc = json.loads((tmp_path / oc.EXOTIC_HISTORY).read_text())
+    assert [s["races"]["1"]["QIN"]["odds"]["01,02"] for s in doc["snapshots"]] == [5.0, 6.0, 5.0]

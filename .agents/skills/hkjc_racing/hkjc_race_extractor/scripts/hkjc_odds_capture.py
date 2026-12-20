@@ -44,7 +44,9 @@ from typing import Callable
 GRAPHQL_GET_URL = "https://info.cld.hkjc.com/graphql/base-get/"
 ODDS_HISTORY = "HKJC_Odds_History.json"
 EXOTIC_SOURCE = "bet.hkjc.com GraphQL sp4e_racing_pmPool (QIN, QPL)"
+WIN_HISTORY_LOCK = ".hkjc-odds-history.lock"
 EXOTIC_HISTORY = "HKJC_Exotic_Odds_History.json"
+EXOTIC_HISTORY_LOCK = EXOTIC_HISTORY + ".lock"
 SOURCE = "bet.hkjc.com GraphQL sp4e_racing_pmPool (WIN, PLA)"
 SELLING = "START_SELL"
 
@@ -247,7 +249,7 @@ def _write_snapshot_unlocked(meeting_dir: Path, *, race_date: str, venue: str, v
         return path
     at = captured_at or datetime.now().astimezone()
     doc["snapshots"].append({
-        "captured_at": at.isoformat(timespec="seconds"),
+        "captured_at": at.isoformat(timespec="microseconds"),
         "label": label,
         "races": races,
     })
@@ -261,7 +263,7 @@ def write_snapshot(meeting_dir: Path, *, race_date: str, venue: str, venue_code:
                    captured_at: datetime | None = None) -> Path:
     """Serialize history read/append/write across lineup and live processes."""
     meeting_dir.mkdir(parents=True, exist_ok=True)
-    with (meeting_dir / ".hkjc-odds-history.lock").open("a") as lock:
+    with (meeting_dir / WIN_HISTORY_LOCK).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return _write_snapshot_unlocked(meeting_dir, race_date=race_date, venue=venue,
                                         venue_code=venue_code, races=races, label=label,
@@ -337,35 +339,55 @@ def live_worker(args) -> int:
         if result.get("status") == "ok":
             done[args.label] = datetime.now().astimezone().isoformat()
             _atomic_write(args.live_state, state)
-            return 0
-        return 1
+        else:
+            return 1
+    # WIN/PLA capture is complete and its worker lock has been released.
+    # A slow or broken optional feed must never make live collection retry.
+    current = re.fullmatch(r"live_t(?:1|2|5|10)_R([1-9]\d*)", args.label)
+    if current and args.meeting_dir.name == f"{args.date}_{venue}":
+        try:
+            from hkjc_exotic_shadow import seal_live_prices
+            status = seal_live_prices(args.meeting_dir, current.group(1))
+        except Exception as exc:
+            status = f"error:{type(exc).__name__}"
+        if status not in {"early", "unchanged", "unavailable"}:
+            print(f"HKJC Q/QP {args.date} {venue} {args.label} {status}", file=sys.stderr)
+    return 0
 
 
-
-def parse_exotic_pools(payload: dict) -> dict[str, dict]:
+def parse_exotic_pools(payload: dict, *, unpadded=False) -> dict[str, dict]:
     """保留原始組合及兩個池更新時間；無效價格不寫入。"""
     races: dict[str, dict] = {}
-    for meeting in ((payload.get("data") or {}).get("raceMeetings") or []):
+    meetings = (payload.get("data") or {}).get("raceMeetings") or []
+    if not isinstance(meetings, list) or len(meetings) > 1:
+        raise ValueError("ambiguous exotic meeting")
+    for meeting in meetings:
         for pool in (meeting or {}).get("pmPools") or []:
             kind = pool.get("oddsType")
             legs = (pool.get("leg") or {}).get("races") or []
             if kind not in ("QIN", "QPL") or len(legs) != 1:
                 continue
-            try:
-                race_no = str(int(legs[0]))
-            except (ValueError, TypeError):
-                continue
-            prices = {}
+            if not isinstance(legs, list) or not re.fullmatch(r"[1-9][0-9]*", str(legs[0])):
+                raise ValueError("invalid race leg")
+            race_no = str(legs[0])
+            if kind in races.get(race_no, {}):
+                raise ValueError("duplicate exotic pool")
+            prices, seen = {}, set()
             for node in pool.get("oddsNodes") or []:
                 comb = str(node.get("combString") or "").strip()
-                if not re.fullmatch(r"\d+,\d+", comb):
+                if unpadded:
+                    comb = re.sub(r"\s*[,/-]\s*", ",", comb)
+                if not re.fullmatch(r"[0-9]+,[0-9]+", comb):
                     continue
                 horses = sorted(map(int, comb.split(",")))
                 if horses[0] < 1 or horses[0] == horses[1]:
                     continue
-                comb = ",".join(f"{horse:02d}" for horse in horses)
+                comb = ",".join(str(h) if unpadded else f"{h:02d}" for h in horses)
+                if comb in seen:
+                    raise ValueError("duplicate exotic combination")
+                seen.add(comb)
                 price = _price(node.get("oddsValue"))
-                if price is not None and math.isfinite(price):
+                if price is not None and price > 1:
                     prices[comb] = price
             races.setdefault(race_no, {})[kind] = {
                 "status": pool.get("sellStatus") or pool.get("status"),
@@ -413,10 +435,36 @@ def check_exotic_history(doc, identity):
         raise ValueError("unverified exotic odds history")
 
 
+def append_exotic_snapshot(meeting_dir: Path, identity, snapshot):
+    """Both collectors serialize on the same lock. Never relabel an older file."""
+    path = meeting_dir / EXOTIC_HISTORY
+    meeting_dir.mkdir(parents=True, exist_ok=True)
+    with (meeting_dir / EXOTIC_HISTORY_LOCK).open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            _, doc = read_observation(path)
+            check_exotic_history(doc, identity)
+        except FileNotFoundError:
+            doc = {**identity, "snapshots": []}
+        label = snapshot.get("label", "")
+        target = re.fullmatch(r"live_t(?:1|2|5|10|30)_R([1-9]\d*)", label)
+        race = (snapshot.get("races") or {}).get(target.group(1)) if target else None
+        if race:
+            # 只同「同標籤、有呢場」嘅最近一張比較：A→B→A 時最後嗰張 A 仍要記低。
+            previous = [s for s in doc["snapshots"]
+                        if isinstance(s, dict) and s.get("label") == label
+                        and (s.get("races") or {}).get(target.group(1)) is not None]
+            if previous and (previous[-1].get("races") or {}).get(target.group(1)) == race:
+                return path
+        doc["snapshots"].append(snapshot)
+        _atomic_write(path, doc)
+        return path
+
+
 def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,
-                           venue_code: str, label: str,
+                           venue_code: str, label: str | None,
                            getter: Callable[[str], bytes] | None = None,
-                           captured_at: datetime | None = None) -> None:
+                           captured_at: datetime | None = None) -> Path | None:
     variables = {"date": race_date, "venueCode": venue_code.upper(),
                  "raceNo": 0, "oddsTypes": ["QIN", "QPL"]}
     url = GRAPHQL_GET_URL + "?" + urllib.parse.urlencode({
@@ -425,30 +473,17 @@ def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,
     })
     payload = fetch_pools(race_date, venue_code,
                           getter=lambda _url: getter(url) if getter else _http_get(url, timeout=10.0))
-    races = parse_exotic_pools(payload)
+    at = captured_at or datetime.now().astimezone()
+    races = parse_exotic_pools(payload, unpadded=label is None)
     if not races:
+        if label is None:
+            raise ValueError("no exotic pools in response")
         return
-    path = meeting_dir / EXOTIC_HISTORY
-    meeting_dir.mkdir(parents=True, exist_ok=True)
-    with (meeting_dir / (EXOTIC_HISTORY + ".lock")).open("a") as lock:
-        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(doc, dict) or not isinstance(doc.get("snapshots"), list):
-                raise ValueError("bad shape")
-        except FileNotFoundError:
-            doc = {"schema_version": 1, "platform": "hkjc", "date": race_date,
-                   "venue": venue, "venue_code": venue_code,
-                   "source": "bet.hkjc.com GraphQL sp4e_racing_pmPool (QIN, QPL)",
-                   "scoring_input": False, "snapshots": []}
-        # 壞檔不覆蓋，留待人手處理。
-        if re.fullmatch(r"live_t(?:1|2|5|10|30)_R([1-9]\d*)", label) and any(
-                isinstance(s, dict) and s.get("label") == label for s in doc["snapshots"]):
-            return  # 臨場標籤已寫過：WIN 重試唔再重複追加組合價（Astra r3）
-        at = captured_at or datetime.now().astimezone()
-        doc["snapshots"].append({"captured_at": at.isoformat(timespec="seconds"),
-                                 "label": label, "races": races})
-        _atomic_write(path, doc)
+    snapshot = {"captured_at": at.isoformat(timespec="microseconds"),
+                "races": races}
+    if label is not None:
+        snapshot["label"] = label
+    return append_exotic_snapshot(meeting_dir, exotic_identity(race_date, venue, venue_code.upper()), snapshot)
 
 
 def capture_meeting(meeting_dir: Path, *, race_date: str, venue: str, venue_code: str,

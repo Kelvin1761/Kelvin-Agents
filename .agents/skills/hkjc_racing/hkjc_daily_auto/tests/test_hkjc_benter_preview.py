@@ -242,3 +242,50 @@ def test_write_preview_triggers_detached_kv(tmp_path, monkeypatch):
     assert calls[0][0][0][-1] == '--flush' and calls[0][1]['start_new_session']
     monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: (_ for _ in ()).throw(OSError()))
     preview.write_preview(tmp_path)
+
+
+def test_failed_child_has_shorter_bounded_retry_and_success_throttles(tmp_path, monkeypatch):
+    import subprocess
+    import time
+    from types import SimpleNamespace
+    import hkjc_benter_preview as preview
+    clock = [3_000_000.]
+    calls = []
+    def run(*a, **kw):
+        calls.append(kw["timeout"])
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(1, "synthetic")
+        return SimpleNamespace(stderr=b"")
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(subprocess, "run", run)
+    assert preview.throttled_worker(tmp_path, timeout=7) == "failed"
+    clock[0] += 29
+    assert preview.throttled_worker(tmp_path) == "throttled"
+    clock[0] += 1
+    assert preview.throttled_worker(tmp_path) == "ok"
+    clock[0] += 119
+    assert preview.throttled_worker(tmp_path) == "throttled"
+    assert calls == [7, 20]
+
+
+
+def test_multiple_preview_failures_back_off_and_keep_only_safe_child_summary(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import time
+    import hkjc_benter_preview as preview
+    at = [4_000_000.]
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, "synthetic", stderr=b"private debug\nBenter preview warning: 2026-12-16: ValueError\n")
+    monkeypatch.setattr(time, "time", lambda: at[0])
+    monkeypatch.setattr(subprocess, "run", fail)
+    assert preview.throttled_worker(tmp_path) == "failed"
+    at[0] += 30
+    assert preview.throttled_worker(tmp_path) == "failed"
+    for _ in range(2):
+        at[0] += 119
+        assert preview.throttled_worker(tmp_path) == "throttled"
+        at[0] += 1
+        assert preview.throttled_worker(tmp_path) == "failed"
+    text = capsys.readouterr().err
+    assert "private debug" not in text and text.count("2026-12-16: ValueError") == 4

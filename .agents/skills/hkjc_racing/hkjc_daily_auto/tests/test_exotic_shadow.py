@@ -253,7 +253,8 @@ def test_cutoff_price_is_frozen_and_tampering_is_rejected():
     prediction = {'races': {'1': {'start_at': '2026-12-16T15:00:00+08:00',
         'horse_numbers': [1, 2, 3, 4], 'pools': {'Q': [{'combination': [1, 2], 'model_probability': .2}],
         'QP': [{'combination': [1, 2], 'model_probability': .3}], 'TRIO': []}}}}
-    doc = {'prediction': prediction, 'prediction_sha256': shadow._digest(prediction)}
+    doc = {'prediction': prediction, 'prediction_sha256': shadow._digest(prediction),
+           'sealed_at': '2026-12-16T14:30:00+08:00'}
     def snap(minute, price):
         pool = {'status': 'START_SELL', 'odds': {'1,2': price}}
         return {'captured_at': f'2026-12-16T14:{minute}:00+08:00', 'races': {'1': {'QIN': pool, 'QPL': pool}}}
@@ -409,6 +410,7 @@ def _two_races(tmp_path):
     rows = lambda combo: [{"combination": combo, "model_probability": .1}]
     make_seal(path, {"Q": rows([1, 2]), "QP": rows([1, 3]), "TRIO": rows([1, 2, 3])})
     source = json.loads(path.read_text())
+    source["sealed_at"] = "2026-12-16T14:30:00+08:00"
     races = source["prediction"]["races"]
     races["2"] = deepcopy(races["1"])
     source["prediction_sha256"] = shadow._digest(source["prediction"])
@@ -565,3 +567,22 @@ def test_declared_scratch_supersedes_stale_logic_for_prices_only(tmp_path):
     (meeting / "HKJC_Odds_History.json").write_text(json.dumps(data))
     cutoff = datetime.fromisoformat("2026-12-16T14:50:00+08:00")
     assert shadow.quote_vetoes(meeting, source["prediction"]["races"], as_of=cutoff) == {"1": "withdrawal"}
+
+
+@pytest.mark.parametrize("problem", ["future", "ambiguous"])
+def test_backfill_rejects_invalid_new_price(problem):
+    from datetime import datetime
+    prediction = {"races": {"1": {"start_at": "2026-12-16T15:00:00+08:00",
+        "horse_numbers": [1, 2], "pools": {"Q": [], "QP": [], "TRIO": []}}}}
+    doc = {"prediction": prediction, "prediction_sha256": shadow._digest(prediction),
+           "sealed_at": "2026-12-16T14:30:00+08:00"}
+    pool = {"status": "START_SELL", "odds": {"1,2": 5}}
+    if problem == "future":
+        pool["lastUpdateTime"] = "2026-12-16T15:01:00+08:00"
+    snap = {"captured_at": "2026-12-16T14:50:00+08:00",
+            "races": {"1": {"QIN": pool}}}
+    snapshots = [snap, snap] if problem == "ambiguous" else [snap]
+    # 單場新價唔合格：唔封呢場、記原因，但唔拋錯（唔可以拖死全日已封價嘅結算）
+    shadow.refresh_prices(doc, snapshots, datetime.fromisoformat("2026-12-16T16:00:00+08:00"), "2026-12-16")
+    assert not doc["price_seals"]["1"]
+    assert set(doc["rejected_new_prices"].values()) == {"invalid_new_price"}

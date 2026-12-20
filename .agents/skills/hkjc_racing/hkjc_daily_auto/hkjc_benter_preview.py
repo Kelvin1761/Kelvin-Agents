@@ -84,6 +84,7 @@ def write_preview(root, now=None):
     now = now or datetime.now(win.HK)
     root = Path(root)
     day = hk_today().isoformat()
+    success = True
     for meeting in root.glob(day + '_*'):
         if not meeting.is_dir():
             continue
@@ -100,7 +101,9 @@ def write_preview(root, now=None):
                 if os.path.exists(name):
                     os.unlink(name)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f'Benter preview warning: {meeting.name}: {exc}', file=sys.stderr)
+            success = False
+            print(f'Benter preview warning: {day}: {type(exc).__name__}', file=sys.stderr)
+    return success
 
 
 def throttled_worker(root, timeout=20, interval=120):
@@ -114,12 +117,16 @@ def throttled_worker(root, timeout=20, interval=120):
         except BlockingIOError:
             return 'busy'
         lock.seek(0)
+        saved = lock.read().strip()
+        repeated = saved.startswith('failed:')
         try:
-            last = float(lock.read())
+            last = float(saved.removeprefix('failed:'))
         except ValueError:
             last = 0
         now = time.time()
-        if 0 <= now - last < interval:
+        # One prompt retry after a failure. Further failures use the normal interval.
+        cooldown = min(30, interval) if last < 0 and not repeated else interval
+        if 0 <= now - abs(last) < cooldown:
             return 'throttled'
         lock.seek(0)
         lock.truncate()
@@ -131,13 +138,25 @@ def throttled_worker(root, timeout=20, interval=120):
             if result.stderr:
                 print(result.stderr.decode('utf-8', errors='replace'), file=sys.stderr, end='')
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
-            print(f'Benter preview warning: {exc}', file=sys.stderr)
+            lock.seek(0)
+            lock.truncate()
+            end = time.time()
+            lock.write(f'failed:{end}' if repeated or last < 0 else str(-end))
+            lock.flush()
+            # Forward only the child’s standard day/error notices. Never expose paths or tracebacks.
+            import re
+            details = getattr(exc, 'stderr', None)
+            if isinstance(details, bytes):
+                for line in details[-1500:].decode('utf-8', errors='replace').splitlines()[-4:]:
+                    if re.fullmatch(r'Benter preview warning: [0-9]{4}-[0-9]{2}-[0-9]{2}: [A-Za-z]{1,48}', line):
+                        print(line, file=sys.stderr)
+            print(f'Benter preview warning: {type(exc).__name__} elapsed={max(0, time.time()-now):.1f}s', file=sys.stderr)
             return 'failed'
     return 'ok'
 
 
 if __name__ == '__main__':
     if sys.argv[1] == '--compute':
-        write_preview(Path(sys.argv[2]))
+        sys.exit(0 if write_preview(Path(sys.argv[2])) else 1)
     elif sys.argv[1] == '--worker':
         throttled_worker(Path(sys.argv[2]))
