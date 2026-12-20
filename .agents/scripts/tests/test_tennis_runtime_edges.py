@@ -55,3 +55,18 @@ def test_later_smaller_warning_does_not_reduce_earlier_source_failure(tmp_path):
     now = datetime(2026, 12, 20, 8, tzinfo=SYD).timestamp()
     late = health.tennis_nights(now, directory=tmp_path)[1]
     assert late['status'] == 'warn' and late['runtime']['source_issues'] >= 2
+
+
+def test_malformed_quality_does_not_mask_the_other_night(tmp_path):
+    import json
+    history = tmp_path / "tennis_daily_schedule.log"
+    now = datetime(2026, 12, 20, 8, tzinfo=SYD).timestamp()
+    base = {"date": "2026-12-20"}
+    for values in ({}, {"quality": {}}, {"quality": {"state": "bogus", "predicted": 4}}):
+        record = "HEALTH_JSON " + json.dumps({**base, **values})
+        history.write_text(_night("21:00", extra=[record]) + _night("23:00"))
+        early, late = health.tennis_nights(now, directory=tmp_path)
+        assert early["runtime"]["code"] == "night_unverified" and late["status"] == "ok"
+    history.write_text(_night("21:00", extra=["HEALTH_JSON " + "["*2000]) + _night("23:00"))
+    early, late = health.tennis_nights(now, directory=tmp_path)
+    assert early["runtime"]["code"] == "night_partial" and late["status"] == "ok"

@@ -2,6 +2,7 @@
 from collections import Counter
 import math
 
+MAX_KMH = 85
 SEG = {"1000m": (1200, 1000), "800m": (1000, 800), "600m": (800, 600),
        "400m": (600, 400), "200m": (400, 200), "Fnsh": (200, 0)}
 
@@ -33,7 +34,7 @@ def examine(run):
         if type(k) not in (float, int) or not math.isfinite(k) or k <= 0:
             c['invalid_speed_' + label] += 1
             continue
-        if not 30 <= k <= 85 or abs(t - 720 / k) > .07:
+        if not 30 <= k <= MAX_KMH or abs(t - 720 / k) > .07:
             c['time_speed_mismatch_' + label] += 1
             continue
         valid[label] = t
@@ -85,6 +86,7 @@ def cumulative_start(run, tail, *, quality=None):
         return 'invalid_total', None
     if d <= tail:
         return 'outside', None
+    quality = examine(run) if quality is None else quality
     observed = segments(run, quality=quality)
     times = {bounds: run['split'][label] for label, bounds in observed.items()}
     needed = [(n, n-200) for n in range(tail, 0, -200)]
@@ -93,4 +95,9 @@ def cumulative_start(run, tail, *, quality=None):
     estimate = t - sum(times[key] for key in needed)
     if not 0 < estimate < t:
         return 'nonpositive', None
+    # Subtraction can be positive yet demand an impossible leading speed.
+    # Reuse the ceiling applied to direct observations; slow starts stay possible.
+    if (quality.get("partial_sum_exceeds_total") or d * 3.6 > MAX_KMH * t
+            or (d - tail) * 3.6 > MAX_KMH * estimate):
+        return 'invalid_total', None
     return 'estimated', (d - tail, estimate)

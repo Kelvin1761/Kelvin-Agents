@@ -57,7 +57,7 @@ def _review(root, control, day, expected, now):
     total = 0
     for row in recon["meetings"]:
         name = row["meeting"]
-        _require(re.fullmatch(re.escape(day) + r" .+ Race 1-[1-9]\d*", name) and name not in meetings)
+        _require(re.fullmatch(re.escape(day) + r" [^/\\\r\n]+ Race 1-[1-9]\d?", name) and name not in meetings)
         folders = [base / name for base in (Path(root), Path(root) / "Archive")
                    if (base / name).exists() or (base / name).is_symlink()]
         _require(len(folders) <= 1 and all(not f.is_symlink() and f.is_dir() for f in folders))
@@ -84,7 +84,7 @@ def _rows(root, suffix, day):
 
 def benter_race_key(item, day):
     name = item["meeting"]
-    match = re.fullmatch(re.escape(day) + r" .+ Race 1-([1-9]\d*)", name)
+    match = re.fullmatch(re.escape(day) + r" [^/\\\r\n]+ Race 1-([1-9]\d?)", name)
     _require(match and 1 <= _count(item["race"]) <= int(match[1]))
     return name, item["race"]
 
@@ -142,7 +142,11 @@ def _benter(root, day, expected, meetings):
     if meetings is not None:
         _require(all(key[0] in meetings for block in (predictions, outcomes) for key in block))
         cancelled = {(name, race) for name, races in meetings.items() for race in races}
-        _require(not any(key[:2] in cancelled and state == "matched" for key, state in outcomes.items()))
+        for key, state in outcomes.items():
+            if key[:2] in cancelled:
+                # The base feed has no void schema. Only an unmatched row
+                # or an explicit place void can coexist with a cancellation.
+                _require(state == ("unmatched" if key[2] is None else "void"))
     _require(sum(key[2] is None and key[:2] not in cancelled for key in outcomes) <= expected)
     place_rows = [outcomes.get(key) for key in predictions if key[2] in _PLACES]
     matched, void = place_rows.count("matched"), place_rows.count("void")

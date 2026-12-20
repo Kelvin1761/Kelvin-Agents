@@ -24,6 +24,7 @@ for _folder in (HERE.parents[4], HERE.parents[2], HERE.parents[2] / "shared_raci
 
 from live_record_exclusions import is_excluded  # noqa: E402
 from au_lpos_common import _norm, venue_key  # noqa: E402
+from au_lpos_input_audit import FIELDS, input_summary  # noqa: E402,F401
 from shared_wong_choi.immutable_snapshot import bounded_regular_read  # noqa: E402
 from shared_wong_choi.evidence import EvidenceStore  # noqa: E402
 from wongchoi_paths import DATA_ROOT, prediction_snapshot_dir  # noqa: E402
@@ -309,12 +310,22 @@ def collect(root: Path, day: str, *, expected_venues=(), inventory=None, after_d
         if len(count) > 2:
             raise ValueError("invalid race count")
         ambiguous = len(paths) != 1 or paths[0].is_symlink() or venues[venue_key(venue)] != 1
-        cancelled = (confirmed_abandoned(paths[0], after_day)
-                     if not ambiguous and after_day is not None else set())
+        cancelled = set()
+        if not ambiguous and after_day is not None:
+            try:
+                confirmed = confirmed_abandoned(paths[0], after_day)
+                if not isinstance(confirmed, set) or any(
+                        type(i) is not int or not 1 <= i <= int(count) for i in confirmed):
+                    raise ValueError("invalid cancellation list")
+                cancelled = confirmed
+            except (OSError, ValueError, TypeError, AttributeError, KeyError, OverflowError):
+                info["unverified_cancellation"] += 1
         if cancelled:
             info["cancelled"] += len(cancelled)
         info["expected"] += int(count) - len(cancelled)
-        if inventory is not None:
+        # Ambiguous venue identities stay in expected and are reported separately.
+        # Do not let a duplicate identity invalidate all other venue evidence.
+        if inventory is not None and not ambiguous:
             inventory.extend((day, venue, n) for n in range(1, int(count) + 1) if n not in cancelled)
         if ambiguous:
             info["duplicate_or_linked_meeting"] += 1
@@ -401,6 +412,7 @@ def current_sources(root, day, now):
     if not selected:
         return {"sealed": 0, "expected": info.get("expected", 0), "problems": {}, "unused": 0, "mismatch": 0,
                 "partial_races": 0, "partial_missing_horses": 0, "invalid_cells": 0,
+                **dict.fromkeys(FIELDS, 0),
                 "unverified": bool(info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting"))}
     expected = [(r["date"], r["venue"], r["race"]) for r in selected]
     pages = load_prerace(day, before=now, root=root)
@@ -410,6 +422,7 @@ def current_sources(root, day, now):
             "partial_races": used.get("partial_races", 0),
             "partial_missing_horses": used.get("partial_missing_horses", 0),
             "invalid_cells": segments.get("cell_invalid", 0),
+            **{key: segments.get(key, 0) for key in FIELDS},
             "unused": used.get("unavailable_races", 0), "mismatch": used.get("identity_mismatch", 0),
             "unverified": bool(info.get("unverified_meeting") or info.get("duplicate_or_linked_meeting")),
             "problems": source_problems(segments, len(selected))}
@@ -424,7 +437,11 @@ def audit_day(root: Path, day: str, *, expected_venues=(), after_day=None):
         try:
             from au_lpos_timing_audit import segment_coverage
             from au_mobile_sectionals import load_prerace
-            end = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Australia/Sydney")) + timedelta(days=1)
+            # The AU day can include a WA race after midnight Sydney time.
+            # Use the latest local midnight, capped by the actual inspection.
+            end = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Australia/Perth")) + timedelta(days=1)
+            if after_day is not None:
+                end = min(end, after_day)
             pages = load_prerace(day, before=end, root=root)
             segments = segment_coverage(verified, pages, expected=inventory)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, OverflowError):

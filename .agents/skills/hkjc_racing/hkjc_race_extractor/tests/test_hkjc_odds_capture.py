@@ -121,7 +121,7 @@ def test_snapshots_append_with_timestamp_and_label(tmp_path):
     assert first["races"] == 2 and first["runners"] == 6
     doc = json.loads((tmp_path / oc.ODDS_HISTORY).read_text(encoding="utf-8"))
     assert [s["label"] for s in doc["snapshots"]] == ["prerace", "lineup"]
-    assert doc["snapshots"][0]["captured_at"] == "2026-10-14T01:00:00+00:00"
+    assert doc["snapshots"][0]["captured_at"] == "2026-10-14T01:00:00.000000+00:00"
     assert doc["scoring_input"] is False
     assert doc["venue_code"] == "HV"
 
@@ -423,14 +423,14 @@ def test_captures_keep_subsecond_cutoff_for_live_quotes(tmp_path):
         query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
         is_combo = json.loads(query["variables"][0])["oddsTypes"] == ["QIN", "QPL"]
         return json.dumps(exotic if is_combo else _payload()).encode()
-    for us, label in [(1, "live_t10_R1"), (2, "manual")]:
+    for us, label in [(0, "live_t10_R1"), (1, "live_t5_R1"), (2, "manual")]:
         at = AT.replace(microsecond=us)
         assert oc.capture_meeting(tmp_path, race_date="2026-10-14", venue="HappyValley",
                                   venue_code="HV", label=label, getter=getter, captured_at=at)["status"] == "ok"
     for name in (oc.ODDS_HISTORY, oc.EXOTIC_HISTORY):
         rows = json.loads((tmp_path / name).read_bytes())["snapshots"]
-        assert [datetime.fromisoformat(s["captured_at"]) for s in rows] == [
-            AT.replace(microsecond=i) for i in (1, 2)]
+        assert [s["captured_at"] for s in rows] == [
+            AT.replace(microsecond=i).isoformat(timespec="microseconds") for i in (0, 1, 2)]
 
 
 def test_live_worker_can_import_optional_hook_from_a_cold_path(tmp_path, monkeypatch, capsys):
@@ -440,6 +440,8 @@ def test_live_worker_can_import_optional_hook_from_a_cold_path(tmp_path, monkeyp
     monkeypatch.setattr(sys, "path", [p for p in sys.path if p != folder])
     # Leave the real hook unimported and provide only an offline WIN / PLA capture.
     monkeypatch.delitem(sys.modules, "hkjc_exotic_shadow", raising=False)
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    monkeypatch.setitem(sys.modules, "scipy.optimize", None)
     monkeypatch.setitem(sys.modules, "hkjc_daily_schedule", SimpleNamespace(
         capture_prerace_odds=lambda *a, **kw: {"status": "ok"}, notify=None, log=None))
     meeting = tmp_path / "2026-12-16_ShaTin"

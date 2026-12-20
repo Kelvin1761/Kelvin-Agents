@@ -4393,3 +4393,18 @@ test("每日分差最大一場嘅命中、位置回報同兩關比較用返同�
   assert.ok(text.includes("入位 242 次（"+(24200/342).toFixed(2)+"%），位置回報 "+pct(318.57)));
   assert.ok(text.includes("位置平分兩注 "+pct((318.57+299.33)/2)+"，過兩關 "+pct(274.336)));
 });
+
+test('AU 分段異常只列有證據嘅受影響匹數，分開顯示未能核實同缺頁', () => {
+  const run = val => loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,learning_board:{
+    generated_at:new Date().toISOString(),decision_center:{decisions:{count:0,rows:[]},
+    health:{system:'ok',domains:{au:{status:'failed',checks:[{
+      id:'runtime',code:'sectional',count:10,sealed:9,status:'failed',horses:100,
+      partial_races:2,partial_missing_horses:3,placeholder_impact:val,invalid_cells:29,placeholder_unverified:1
+    }]}}}}}}).renderDecisionCenter();
+  const text=run(2);
+  assert.match(text,/2 匹末段計算受 999 秒異常值影響/);
+  assert.match(text,/1 匹有 999 秒異常值，未能核實有冇影響/);
+  assert.match(text,/2 場有部分馬匹欠分段頁，共 3 匹/);
+  assert.match(text,/異常分段 29 格，冇計入覆蓋/);
+  for (const invalid of [0,101,-1,"2","<script>"]) assert.doesNotMatch(run(invalid),/匹末段計算受|<script>/);
+});

@@ -138,6 +138,8 @@ def _health(root, health, now):
                     check["slot"] = details["slot"]
                 for field in ("seconds", "limit", "locked", "baseline_seconds", "recent_seconds", "issues",
                               "sealed", "pages", "moved", "missing_venues", "mismatched", "legacy", "unverified_segments",
+                              "partial_races", "partial_missing_horses", "invalid_cells", "placeholder_impact",
+                              "placeholder_unverified", "horses",
                               "podiums", "pending", "pending_races", "pending_priced", "irregular", "finish_gaps",
                               "stale", "matched", "void", "unpaired", "missing_place", "settle_errors",
                               "expected", "missing_meetings"):

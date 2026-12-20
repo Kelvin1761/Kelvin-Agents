@@ -108,3 +108,79 @@ def test_finish_and_review_denominators_share_identified_archived_card(tmp_path,
     assert au_sectional_audit.collect(tmp_path, fixtures.DAY, after_day=closed)[1]['expected'] == (1 if good else 2)
     with pytest.raises(ValueError):
         au_sectional_audit.collect(tmp_path, fixtures.DAY, after_day=closed.replace(year=2026))
+
+
+def _closed_card(root):
+    meeting = fixtures.DAY + " Demo Race 1-2"
+    folder = root / meeting
+    folder.mkdir()
+    table = {"source": "sportsbet-allracing", "venue": "Demo",
+             "fetched_at": "2026-12-31T13:00:00+11:00", "races": {"1": 1798714800},
+             "abandoned": [2], "events": {"1": {"id": 101, "sky": "1"}, "2": {"id": 102}}}
+    (folder / "Race_Start_Times.json").write_text(json.dumps(table))
+    return folder
+
+
+@pytest.mark.parametrize("fault", ["same_day", "naive", "scratched", "status", "alias",
+                                   "sheet", "empty_link", "invalid_encoding", "changed"])
+def test_cancellation_cannot_silence_conflicting_evidence(tmp_path, monkeypatch, fault):
+    import au_timetable_evidence as times
+    folder = _closed_card(tmp_path)
+    at = datetime.fromisoformat("2027-01-01T07:45:00+11:00")
+    assert times.confirmed_abandoned(folder, at) == {2}
+    table = folder / "Race_Start_Times.json"
+    page = folder / "Race_Results_Reflector.md"
+    if fault == "same_day":
+        at = datetime.fromisoformat("2026-12-31T18:00:00+11:00")
+    if fault == "naive":
+        at = at.replace(tzinfo=None)
+    if fault in ("scratched", "status", "alias"):
+        record = json.loads(table.read_bytes())
+        record["events"]["2"].update({"scratched": {"scratched": True}, "status": {"statusCode": "R"},
+                                      "alias": {"raceNumber": 1}}[fault])
+        table.write_text(json.dumps(record))
+    if fault == "sheet":
+        page.write_text("## Race 2 (result)\n", encoding="utf-8")
+    if fault == "empty_link":
+        page.symlink_to(folder / "missing.md")
+    if fault == "invalid_encoding":
+        page.write_bytes(b"\xff\xfe")
+    if fault == "changed":
+        original = times._read_regular
+        old = iter((("ok", b"## Race 1"), ("ok", b"## Race 2")))
+        monkeypatch.setattr(times, "_read_regular", lambda path: next(old) if path == page else original(path))
+    assert times.confirmed_abandoned(folder, at) == set()
+
+
+@pytest.mark.parametrize("state", ["void", "matched", "settle_error", "missing"])
+def test_cancelled_base_can_be_unmatched_but_place_must_be_void(tmp_path, state):
+    _, _, ticket, rows = fixtures._setup(tmp_path)
+    meeting = fixtures.DAY + " Demo Race 1-2"
+    for item in [ticket, *rows]:
+        item["meeting"] = meeting
+        item["race"] = 2
+    rows[0]["status"] = "unmatched"
+    rows[1]["status"] = state
+    rows.append(dict(day=fixtures.DAY, meeting=meeting, race=1, status="matched"))
+    if state == "missing":
+        rows.pop(1)
+    fixtures._emit(tmp_path, "", [ticket])
+    fixtures._emit(tmp_path, "_Results", rows)
+    if state in ("matched", "settle_error"):
+        with pytest.raises(ValueError):
+            health._benter(tmp_path, fixtures.DAY, 1, {meeting: {2}})
+        return
+    result = health._benter(tmp_path, fixtures.DAY, 1, {meeting: {2}})
+    assert result["pending"] == int(state == "missing")
+    assert result["void"] == int(state == "void") and result["unpaired"] == 0
+
+
+@pytest.mark.parametrize("bad", ["Foo/Bar", "Foo\\Bar", "Foo\nBar"])
+def test_invalid_directories_cannot_count_as_meetings(tmp_path, bad):
+    review, *_ = fixtures._setup(tmp_path)
+    meeting = f"{fixtures.DAY} {bad} Race 1-1"
+    review["reconciliation"]["meetings"][0]["meeting"] = meeting
+    (tmp_path / "reviews" / "au" / f"{fixtures.DAY}.json").write_text(json.dumps(review))
+    assert fixtures._run(tmp_path)[0]["status"] == "error"
+    with pytest.raises(ValueError):
+        health.benter_race_key({"meeting": meeting, "race": 1}, fixtures.DAY)

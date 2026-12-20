@@ -23,7 +23,7 @@ def _unique_keys(items):
     return result
 
 
-def read_object(path):
+def _read_regular(path):
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
     except FileNotFoundError:
@@ -43,19 +43,28 @@ def read_object(path):
             return 'board_changing', None
         if len(raw) > MAX_BYTES:
             return 'board_unreadable', None
-        try:
-            doc = json.loads(raw, object_pairs_hook=_unique_keys)
-        except (ValueError, UnicodeDecodeError, RecursionError):
-            return 'board_invalid', None
-        return ('ok', doc) if isinstance(doc, dict) else ('board_invalid', None)
+        return "ok", raw
     except OSError:
         return 'board_unreadable', None
     finally:
         os.close(fd)
 
 
+def read_object(path):
+    state, raw = _read_regular(path)
+    if state != "ok":
+        return state, None
+    try:
+        doc = json.loads(raw, object_pairs_hook=_unique_keys)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return "board_invalid", None
+    return ("ok", doc) if isinstance(doc, dict) else ("board_invalid", None)
+
+
 def timetable(folder, venue, races, now, day):
     """Require the entire stated race inventory, even for an estimated time window."""
+    if not isinstance(now, datetime) or now.utcoffset() is None:
+        return None
     state, times = read_object(folder / RACE_START_TIMES_FILE)
     if state != 'ok':
         return None
@@ -89,6 +98,9 @@ def confirmed_abandoned(folder, now):
     if not match or folder.is_symlink() or folder.parent.is_symlink() or not folder.is_dir():
         return set()
     day, venue, count = match.groups()
+    if (not isinstance(now, datetime) or now.utcoffset() is None
+            or now.astimezone(SYD).date().isoformat() <= day):
+        return set()
     races = range(1, int(count) + 1)
     info = timetable(folder, venue, races, now, day)
     if not info:
@@ -96,19 +108,25 @@ def confirmed_abandoned(folder, now):
     starts, cancelled, fetched, events = info
     if (not starts or not cancelled or fetched.astimezone(SYD).date().isoformat() != day
             or not isinstance(events, dict) or set(events) != {str(n) for n in races}
-            or any(not isinstance(row, dict) or type(row.get('id')) is not int or row['id'] <= 0
+            # The producer stores only an event ID and optional Sky channel.
+            # Contradictory status or scratch metadata is not evidence of cancellation.
+            or any(not isinstance(row, dict) or set(row) - {"id", "sky"}
+                   or type(row.get('id')) is not int or row['id'] <= 0
                    for row in events.values()) or len({x['id'] for x in events.values()}) != len(events)):
         return set()
     sheet = folder / 'Race_Results_Reflector.md'
-    if sheet.is_symlink():
+    status, raw = _read_regular(sheet)
+    if status not in ("ok", "board_missing"):
         return set()
-    try:
-        if sheet.exists():
-            if not sheet.is_file() or sheet.stat().st_size > MAX_BYTES:
-                return set()
-            sections = re.findall(r'^## Race (\d+)\s*$', sheet.read_text(encoding='utf-8'), re.M)
+    if status == "ok":
+        try:
+            sections = re.findall(r"^##[ \t]+Race[ \t]+(\d+)\b", raw.decode("utf-8-sig"), re.M | re.I)
             if any(int(n) in cancelled for n in sections):
                 return set()
-    except (OSError, ValueError):
+        except (UnicodeError, ValueError):
+            return set()
+    # Don't grant an exemption if either file changed across the inventory check.
+    if (timetable(folder, venue, races, now, day) != info
+            or _read_regular(sheet) != (status, raw)):
         return set()
     return cancelled

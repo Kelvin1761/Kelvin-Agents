@@ -180,3 +180,31 @@ def test_provisional_is_shown_at_once_then_replaced_by_the_full_result(tmp_path)
     assert "provisional" not in json.loads(path.read_text())["1"]
     state = json.loads((tmp_path / "HKJC_Race_Results_Database/_live/2026-11-04.state.json").read_text())
     assert state["1"]["captured_at"] and state["1"]["provisional_at"]
+
+
+@pytest.mark.parametrize("notice", ["正在研訊", "抗議中", "本場賽事宣佈無效", "本場賽事取消"])
+def test_active_inquiry_is_not_a_publishable_quick_result(notice):
+    assert live.parse_provisional(f"<p>{notice}</p>" + PROVISIONAL_HTML, CARD) is None
+
+
+def test_quick_finish_must_be_in_order_and_names_must_match_both_codes():
+    html = PROVISIONAL_HTML.replace(" (L067)", "（L067）")
+    card = {**CARD, "2": {**CARD["2"], "horse_name": "燊輝之星 (L067)"}}
+    assert live.parse_provisional("<nav>研訊程序</nav>" + html, card)
+    assert not live.parse_provisional(html.replace("（L067）", "（L068）"), card)
+    assert not live.parse_provisional(html.replace("（L067）", "退出（L067）"), card)
+    for value in (1, "False", None):
+        assert not live.parse_provisional(html, {**card, "2": {**card["2"], "withdrawn": value}})
+    shuffled = html.replace("<td>1</td><td>2", "<td>2</td><td>2").replace(
+        "<td>2</td><td>7", "<td>1</td><td>7")
+    assert live.parse_provisional(shuffled, card) is None
+    assert live.parse_provisional(html.replace("<td>1</td><td>2", "<td>1 平頭馬？</td><td>2"), card) is None
+
+
+def test_zero_race_is_not_a_missing_schedule(tmp_path, monkeypatch):
+    folder = tmp_path / "2026-12-20_ShaTin"
+    folder.mkdir()
+    (folder / "Test Race 0 排位表.md").write_text("時間: 15:30", encoding="utf8")
+    assert not live.race_starts(folder)
+    monkeypatch.setattr(live, "_launch_odds", lambda *a, **k: pytest.fail("invalid race queued"))
+    live.capture_live_odds(folder, {}, datetime.fromisoformat("2026-12-20T15:20:00+08:00"))

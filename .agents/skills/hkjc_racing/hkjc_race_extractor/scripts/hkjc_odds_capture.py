@@ -249,7 +249,7 @@ def _write_snapshot_unlocked(meeting_dir: Path, *, race_date: str, venue: str, v
         return path
     at = captured_at or datetime.now().astimezone()
     doc["snapshots"].append({
-        "captured_at": at.isoformat(),
+        "captured_at": at.isoformat(timespec="microseconds"),
         "label": label,
         "races": races,
     })
@@ -473,7 +473,7 @@ def capture_exotic_meeting(meeting_dir: Path, *, race_date: str, venue: str,
         if label is None:
             raise ValueError("no exotic pools in response")
         return
-    snapshot = {"captured_at": at.isoformat(),
+    snapshot = {"captured_at": at.isoformat(timespec="microseconds"),
                 "races": races}
     if label is not None:
         snapshot["label"] = label

@@ -311,6 +311,12 @@ def test_sealed_daily_partial_page_or_invalid_split_warns(tmp_path, monkeypatch)
     def check():
         return daily.au_sectional_check(now, root=tmp_path)
     assert check()["status"] == "ok"
+    segments["placeholder_unverified"] = 1
+    assert check()["status"] == "warn" and "未能核實有冇影響" in check()["error"]
+    segments["placeholder_unverified"] = 0
+    segments["placeholder_impact"] = 1
+    assert check()["status"] == "error" and check()["runtime"]["placeholder_impact"] == 1
+    segments["placeholder_impact"] = 0
     segments["cell_invalid"] = 2
     assert check()["status"] == "warn" and "異常分段 2 格" in check()["error"]
     segments["cell_invalid"] = 0
@@ -320,3 +326,27 @@ def test_sealed_daily_partial_page_or_invalid_split_warns(tmp_path, monkeypatch)
     assert report["status"] == "warn" and "1 場有部分馬匹欠分段頁，共 1 匹" in report["error"]
     assert report["runtime"]["pages"] == 0 and report["runtime"]["partial_missing_horses"] == 1
     assert "全場未用" not in report["error"]
+
+
+def test_ambiguous_alias_is_counted_without_poisoning_an_unrelated_inventory(tmp_path):
+    _write(tmp_path)
+    for label in ("Other", "O-THER"):
+        (tmp_path / f"{DAY} {label} Race 1-2").mkdir()
+    inventory = []
+    races, info = audit.collect(tmp_path, DAY, inventory=inventory)
+    assert info["duplicate_or_linked_meeting"] == 2 and info["expected"] == 5
+    assert len(races) == 1 and inventory == [(DAY, "Test", 1)]
+
+
+@pytest.mark.parametrize("bad", [None, {True}, {0}, {2}, "broken"])
+def test_invalid_cancellation_never_reduces_inventory(tmp_path, monkeypatch, bad):
+    _write(tmp_path)
+    monkeypatch.syspath_prepend(str(HERE.parents[2] / "shared_racing/scripts"))
+    import au_timetable_evidence as times
+    def invalid(*_):
+        if bad == "broken":
+            raise OSError
+        return bad
+    monkeypatch.setattr(times, "confirmed_abandoned", invalid)
+    races, info = audit.collect(tmp_path, DAY, after_day=START + timedelta(days=1))
+    assert info["expected"] == 1 and info["unverified_cancellation"] == 1 and len(races) == 1

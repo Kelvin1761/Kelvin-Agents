@@ -5392,6 +5392,14 @@ function wcRunStatus(x) {
       x.legacy && x.legacy + ' 場舊格式缺完成時間', x.missing_venues && x.missing_venues + ' 個馬場欠資料',x.pages && x.pages + ' 場評分時未用到分段頁',
       Number.isInteger(x.unverified_segments) && x.unverified_segments > 0 && x.unverified_segments <= x.sealed
         && x.unverified_segments + ' 場分段來源或時間待核對',
+      Number.isSafeInteger(x.placeholder_impact) && x.placeholder_impact>0 && x.placeholder_impact<=x.horses
+        && x.placeholder_impact+' 匹末段計算受 999 秒異常值影響',
+      Number.isSafeInteger(x.placeholder_unverified) && x.placeholder_unverified>0 && x.placeholder_unverified<=x.horses
+        && x.placeholder_unverified+' 匹有 999 秒異常值，未能核實有冇影響',
+      Number.isSafeInteger(x.partial_races) && x.partial_races>0 && x.partial_races<=x.sealed
+        && Number.isSafeInteger(x.partial_missing_horses) && x.partial_missing_horses>=x.partial_races
+        && x.partial_missing_horses<=x.horses && x.partial_races+' 場有部分馬匹欠分段頁，共 '+x.partial_missing_horses+' 匹',
+      Number.isSafeInteger(x.invalid_cells) && x.invalid_cells>0 && '異常分段 '+x.invalid_cells+' 格，冇計入覆蓋',
       x.moved && x.moved + ' 匹無數據但分數有變',x.mismatched && x.mismatched + ' 匹身份待核'].filter(Boolean).join('，'),
     missed:'未見今次紀錄', timeout: '工作超時', overdue:'過咗時限仍未完成', partial:'部分步驟未完成',
     near_limit: x.limit && x.seconds ? '已用時限 ' + Math.round(100*x.seconds/x.limit) + '%' : '接近時限',

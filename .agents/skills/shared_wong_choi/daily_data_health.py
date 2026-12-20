@@ -253,6 +253,8 @@ def build_report(root, *, now=None):
                         '核對賽日輸出及排程耗時', {k: meta.get(k) for k in (
                             'code', 'slot', 'seconds', 'limit', 'locked', 'baseline_seconds', 'recent_seconds', 'issues',
                             'sealed', 'pages', 'moved', 'missing_venues', 'mismatched', 'legacy', 'races', 'unverified_segments',
+                            'partial_races', 'partial_missing_horses', 'invalid_cells', 'placeholder_impact',
+                            'placeholder_unverified', 'horses',
                             'podiums', 'pending', 'pending_races', 'pending_priced', 'irregular', 'finish_gaps',
                             'stale', 'matched', 'void', 'unpaired', 'missing_place', 'settle_errors',
                             'expected', 'missing_meetings')}))

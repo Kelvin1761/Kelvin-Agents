@@ -221,8 +221,14 @@ def test_sectional_aggregate_excludes_raw_segments(tmp_path):
         "sources":[{"domain":"au","source":"fixture","status":"ok"}],
         "runtime_checks":[{"domain":"au","status":"warn","error":"private note",
                            "runtime":{"code":"sectional","samples":9,"sealed":8,"pages":1,
-                                      "unverified_segments":3,"segments":{"name":"private note"}}}]})
+                                      "unverified_segments":3,"invalid_cells":29,"horses":80,
+                                      "placeholder_impact":1,"placeholder_unverified":False,
+                                      "partial_races":2,"partial_missing_horses":3,
+                                      "segments":{"name":"private note"}}}]})
     out = center._health(tmp_path,health,NOW)
     row, = [r for r in out["domains"]["au"]["checks"] if r["id"] == "runtime"]
     assert row["unverified_segments"] == 3 and row["pages"] == 1
+    assert row["horses"] == 80 and row["placeholder_impact"] == 1 and row["invalid_cells"] == 29
+    assert row["partial_races"] == 2 and row["partial_missing_horses"] == 3
+    assert "placeholder_unverified" not in row
     assert "private note" not in json.dumps(out)

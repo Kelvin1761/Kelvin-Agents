@@ -81,12 +81,15 @@ def meeting_dirs(now: datetime) -> list[Path]:
                   if p.is_dir() and p.name[:10] in days and any(v in p.name for v in VENUE_ZH))
 
 
+_CARD_RACE = re.compile(r"Race ([1-9][0-9]?) 排位表\.md$")
+
+
 def race_starts(meeting_dir: Path) -> dict[int, datetime]:
     """Race number -> start time (HK) from each race's 排位表."""
     day = date.fromisoformat(meeting_dir.name[:10])
     starts = {}
     for card in meeting_dir.glob("* Race * 排位表.md"):
-        number = re.search(r"Race (\d+) 排位表", card.name)
+        number = _CARD_RACE.search(card.name)
         clock = re.search(r"^時間:\s*(\d{1,2}):(\d{2})", card.read_text(encoding="utf-8", errors="ignore"), re.M)
         if number and clock:
             starts[int(number.group(1))] = datetime(day.year, day.month, day.day,
@@ -119,6 +122,11 @@ def parse_provisional(html: str, card: dict) -> list[dict] | None:
     if not isinstance(card, dict) or not card:
         return None
     soup = BeautifulSoup(html, "html.parser")
+    # A generic rules link may mention an objection. Only invalidate a result
+    # with a visible current status, not a navigation heading.
+    if re.search(r"(?:正在研訊|研訊中|抗議中|正在審議抗議|本場賽事(?:宣佈|宣布)?(?:無效|取消)|本場(?:有|提出)抗議)",
+                 re.sub(r"\s+", "", soup.get_text(" ", strip=True))):
+        return None
     for table in soup.find_all("table"):
         rows = [[c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])] for tr in table.find_all("tr")]
         if not rows or rows[0][:4] != ["名次", "馬號", "馬名", "騎師"]:
@@ -127,24 +135,28 @@ def parse_provisional(html: str, card: dict) -> list[dict] | None:
         if len(placed) < 3 or any(len(r) < 4 for r in placed):
             return None
         results, seen, positions = [], set(), {}
+        previous_rank = 0
+        withdrawal = re.compile(r"退出|退賽|\b(?:SCRATCHED|WITHDRAWN)\b", re.I)
         for pos, number, name, jockey, *_ in placed:
             rank = result_position(pos)
             if (not re.fullmatch(r"[1-9]\d*", number) or number in seen
-                    or rank is None or not name.strip() or not jockey.strip()):
+                    or rank is None or rank < previous_rank or not name.strip() or not jockey.strip()):
                 return None
             horse = card.get(number)
             if not isinstance(horse, dict) or not isinstance(horse.get("horse_name"), str):
                 return None
-            original = horse["horse_name"]
-            source_codes = re.findall(r"\(([A-Za-z]\d{3})\)", name)
+            previous_rank = rank
+            original = horse["horse_name"].replace("（", "(").replace("）", ")")
+            shown = name.replace("（", "(").replace("）", ")")
+            source_codes = re.findall(r"\(([A-Za-z]\d{3})\)", shown)
             card_codes = re.findall(r"\(([A-Za-z]\d{3})\)", original)
-            if (horse.get("scratched") is True or horse.get("withdrawn") is True
+            if (any(flag in horse and horse[flag] is not False for flag in ("scratched", "withdrawn"))
                     or classify(horse.get("status")) == "scratched"
-                    or re.search(r"(?:[（(]\s*(?:退出|退賽|已退出|SCRATCHED|WITHDRAWN)\s*[)）]|\s+(?:退出|退賽|已退出|SCRATCHED|WITHDRAWN))\s*$", original, re.I)
+                    or withdrawal.search(original) or withdrawal.search(shown)
                     or len(source_codes) > 1 or len(card_codes) > 1
                     or (source_codes and card_codes and source_codes[0].upper() != card_codes[0].upper())
                     or not normalize_horse_name(original)
-                    or normalize_horse_name(original) != normalize_horse_name(name)):
+                    or normalize_horse_name(original) != normalize_horse_name(shown)):
                 return None
             seen.add(number)
             positions.setdefault(rank, []).append(pos)
@@ -252,7 +264,7 @@ def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datet
 
     absent = set()
     for card in meeting_dir.glob("* Race * 排位表.md"):
-        number = re.search(r"Race (\d+) 排位表", card.name)
+        number = _CARD_RACE.search(card.name)
         if number and int(number.group(1)) not in starts:
             absent.add(int(number.group(1)))
     if absent:
@@ -324,7 +336,7 @@ def _run_live_tick(now, *, clock=None, interval=30, wait=None):
             # straddle the opening of a short window by a few milliseconds.
             checked_at = end if (end - now).total_seconds() >= 1 else now
             if any(lower <= (start - check).total_seconds() <= upper < (start - checked_at).total_seconds()
-                   for start in starts for name, lower, upper in WINDOWS if name in ("t1", "t2")):
+                   for start in starts for _, lower, upper in WINDOWS):
                 _refresh_live_odds(check, queued)
             delay = next_short_delay(starts, check)
             if delay:

@@ -1309,6 +1309,8 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
             summary.append(f"{ok}/{horses} 匹有分段數據，{history} 匹冇往績")
         splits = report.get("segments") or {}
         source_problems = au_sectional_audit.source_problems(splits, sealed)
+        if exposure := au_sectional_audit.input_summary(splits):
+            summary.append(exposure)
         if source_problems:
             summary.append(au_sectional_audit.source_summary(source_problems))
         if splits.get("unavailable"):
@@ -1333,10 +1335,13 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
             summary.append(f"{identity} 匹身份對唔上")
         if changed:
             summary.append(f"{changed} 匹冇分段數據但分數有變")
-        if missing or sealed + legacy != total or identity or changed:
+        if report.get("unverified_cancellation"):
+            summary.append("取消場次未能核實，保留原場數")
+        if missing or sealed + legacy != total or identity or changed or splits.get("placeholder_impact"):
             state = "error"
         elif (legacy or not expected["known"] or pages or stats.get("no_prerace_page")
-              or splits.get("unavailable") or splits.get("cell_invalid") or source_problems):
+              or splits.get("unavailable") or splits.get("cell_invalid") or exposure or source_problems
+              or report.get("unverified_cancellation")):
             state = "warn"
         else:
             state = "ok" if total else "dormant"
@@ -1344,6 +1349,9 @@ def au_sectional_check(now: float, *, root: Path | None = None, runs: Path | Non
                 "runtime": {"code": "sectional", "samples": total, "sealed": sealed, "pages": pages, "legacy": legacy,
                             "horses": horses, "covered": ok, "no_history": history,
                             "moved": changed, "missing_venues": missing, "mismatched": identity,
+                            "invalid_cells": splits.get("cell_invalid", 0),
+                            "placeholder_impact": splits.get("placeholder_impact", 0),
+                            "placeholder_unverified": splits.get("placeholder_unverified", 0),
                             "partial_races": stats.get("partial_races", 0),
                             "partial_missing_horses": stats.get("partial_missing_horses", 0),
                             "segments": splits, "unverified_segments": sum(source_problems.values()),

@@ -124,10 +124,25 @@ def _hk_comparison(row):
 
 
 def _hk_comparison_check(groups, now):
-    recent = sorted((r for (m, _), rows in groups.items() if m == "prerace"
-                     for r in rows if now - r["start"] <= 48 * 3600 and r.get("comparison")),
-                    key=lambda r: r["start"])
-    relevant = [r for r in recent if r["comparison"] != "outside_window"]
+    # A retry supersedes the same target and slot, never a separate slate.
+    # Missing detail on a failed retry cannot borrow an older success.
+    relevant = []
+    for (mode, _), rows in groups.items():
+        if mode != "prerace":
+            continue
+        recent = [r for r in rows if 0 <= now - r["start"] <= 48 * 3600]
+        comparable = {r["target"] for r in recent
+                      if r.get("comparison") not in (None, "outside_window")}
+        for row in _daily_runs(recent):
+            if row["target"] not in comparable or row.get("comparison") == "outside_window":
+                continue
+            value = row.get("comparison")
+            if row["state"] == "ambiguous":
+                value = "conflict"
+            elif value is None:
+                value = "failed" if row["state"] in ("failed", "error", "blocked") else "unverified"
+            relevant.append({**row, "comparison": value})
+    relevant.sort(key=lambda row: row["start"])
     if not relevant:
         return _metric("hkjc", "退出紀錄對照", "dormant", "最近未有適合對照嘅賽前分析",
                        code="comparison_wait")
@@ -441,7 +456,7 @@ def _review_health(root, runs, now):
     # A later successful day does not heal a missing earlier summary.
     warnings = [item for item in rows if item["status"] in ("warn", "error")]
     if warnings:
-        row = warnings[0]
+        row = next((item for item in warnings if item["status"] == "error"), warnings[0])
         row["runtime"]["affected_days"] = len(warnings)
         row["error"] = "。".join(item["error"] for item in warnings)
         return row
@@ -551,15 +566,14 @@ def _postgame(log_dir, root, runs, now):
                             for w in (obj.get("warnings") or []))
         if slips_warning:
             steps["slips_shadow"] = {"status": "failed"}
-        forward_seen = False
+        attempt_steps = set()
         for step in obj["steps"]:
             key = step.get("step")
-            if key == "forward_tracker":
-                if forward_seen:
-                    steps[key] = {"status": "unverified"}
-                    continue
-                forward_seen = True
             if key in STEP_NAMES and (key != "market_ledger" or step.get("action") == "settle"):
+                if key in attempt_steps:
+                    steps[key] = {"status": "duplicate_receipt"}
+                    continue
+                attempt_steps.add(key)
                 if key == "slips_shadow" and slips_warning and step.get("status") == "matched":
                     continue  # A contradictory warning in this attempt cannot prove success.
                 # Failures remain visible even if timing metadata is damaged.
@@ -573,10 +587,12 @@ def _postgame(log_dir, root, runs, now):
                         step = {**step, "status": "unverified"}
                 steps[key] = step
     evidence = steps.get("settlement_evidence", {})
-    if evidence.get("reason") == "no_prediction" and evidence.get("status") == "skipped":
+    duplicates = [STEP_NAMES[key] for key, row in steps.items() if row.get("status") == "duplicate_receipt"]
+    if not duplicates and evidence.get("reason") == "no_prediction" and evidence.get("status") == "skipped":
         return _metric("nba", name, "dormant", "當日無預測，毋須結算", code="no_prediction")
     issues = [STEP_NAMES[k] for k, s in steps.items() if s.get("status") in
               ("failed", "error", "blocked", "unavailable") and k not in ("post_review", "bet_tracking", "slips_shadow")]
+    issues.extend(label + "紀錄重複" for label in duplicates)
     if evidence.get("status") in ("created", "duplicate"):
         forward = steps.get("forward_tracker", {})
         if not forward:
@@ -790,7 +806,9 @@ def tennis_nights(now, *, directory=None):
                                 quality = report.get("quality", {})
                                 if not isinstance(quality, dict):
                                     raise ValueError("invalid night quality")
-                                if quality.get("state") == "unknown":
+                                if "state" in quality or "predicted" not in quality:
+                                    # Valid diagnostics contain counts, without any state tag.
+                                    # Missing legacy fields are not evidence of full coverage.
                                     active["quality_missing"] = True
                                 for key in ("predicted", "doubles", "started", "skipped_error",
                                             "missing_predictions", "conflicts", "conflict_examples", "serve_age_days", "missing_families"):
@@ -808,7 +826,7 @@ def tennis_nights(now, *, directory=None):
                                 if active.get("conflict_examples", 0) > active.get("source_warnings", 0):
                                     raise ValueError("identity examples exceed warnings")
                                 active["sources"] = max(active["sources"], active.get("source_errors", 0))
-                            except (ValueError, TypeError, AttributeError, KeyError):
+                            except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
                                 active["bad"] = True
                         elif msg.startswith("Dashboard deploy: "):
                             try:
@@ -851,10 +869,12 @@ def tennis_nights(now, *, directory=None):
             status, code, text = "error", "night_partial", "分析、精選或網頁發佈未能核實"
         elif r.get("skipped_error") or r.get("missing_predictions"):
             status, code, text = "error", "night_missing", "已發佈，有賽前資料或預測缺漏"
-        elif r.get("quality_missing"):
-            status, code, text = "warn", "night_unverified", "已發佈，未能核實分析覆蓋"
         elif r["sources"] or r.get("source_warnings") or r.get("conflicts"):
             status, code, text = "warn", "night_source", "已發佈"
+            if r.get("quality_missing"):
+                text += "，未能核實分析覆蓋"
+        elif r.get("quality_missing"):
+            status, code, text = "warn", "night_unverified", "已發佈，未能核實分析覆蓋"
         else:
             status, code, text = "ok", "normal", "分析同網頁發佈有紀錄"
         if r and r.get("done"):

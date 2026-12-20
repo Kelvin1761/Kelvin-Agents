@@ -5,11 +5,13 @@ independent clock evidence. Missing seals are outside the supplied population.
 """
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 import hashlib
 import json
 import re
 
 from au_lpos_common import _norm, valid_prerace_snapshot, venue_key
+from au_lpos_input_audit import FIELDS, audit_inputs
 from au_sectional_split_quality import SEG, TAILS, cumulative_start, examine
 
 
@@ -31,7 +33,17 @@ def _event_id(race):
     if (table.get('source') != 'sportsbet-allracing'
             or venue_key(table.get('venue')) != venue_key(race['venue'])):
         raise ValueError('unverified timetable identity')
-    event = table['events'][str(race['race'])]['id']
+    # The earliest known jump can differ after a delay. Compare the day, not
+    # exact seconds. The timetable itself must predate this seal.
+    number = str(race['race'])
+    epoch = table['races'][number]
+    zone = sealed["tz_basis"]["timezone"]
+    if (not isinstance(zone, str) or not zone.startswith("Australia/")
+            or type(epoch) is not int or
+            datetime.fromtimestamp(epoch, ZoneInfo(zone)).date().isoformat() != race["date"]
+            or _time(table["fetched_at"]) > seal.created):
+        raise ValueError("timetable day or time mismatch")
+    event = table['events'][number]['id']
     if type(event) is not int or event <= 0:
         raise ValueError('missing event id')
     return event
@@ -41,7 +53,10 @@ def audit(races, pages):
     """Return aggregate, mutually exclusive race classes; no raw rows emitted."""
     grouped = defaultdict(list)
     unassigned = 0
+    events = Counter()
     for page in pages:
+        if isinstance(page, dict) and type(page.get("event_id")) is int:
+            events[page["event_id"]] += 1
         try:
             day, venue, number = page['day'], venue_key(page['venue']), page['race']
             if not isinstance(day, str) or not venue or type(number) is not int or number < 1:
@@ -71,7 +86,7 @@ def audit(races, pages):
                 raise ValueError('ambiguous page')
             page = candidates[0]
             fetched = _time(page['fetched_at'])
-            if (type(page.get('event_id')) is not int or page['event_id'] != event
+            if (events[event] != 1 or type(page.get('event_id')) is not int or page['event_id'] != event
                     or page.get('day') != race['date'] or not isinstance(page.get('runners'), list)):
                 raise ValueError('identity mismatch')
             if fetched >= jump:
@@ -186,6 +201,7 @@ def segment_coverage(races, pages, *, expected):
             continue
         counts['verified_races'] += 1
         counts['verified_runners'] += len(left)
+        counts.update(audit_inputs(race, mobile))
         target = date.fromisoformat(key[0])
         for horse in mobile:
             runs = horse.get('runs')
@@ -268,6 +284,8 @@ def segment_coverage(races, pages, *, expected):
                  'runner_middle', 'runner_last', 'runner_all_three_same_run',
                  'runner_six_same_run', 'runs_all_three_same_run', 'runs_six_same_run'):
         counts.setdefault(name, 0)
+    for field in FIELDS:
+        counts.setdefault(field, 0)
     for tail in TAILS:
         for kind in ('estimated', 'missing_mobile', 'nonpositive', 'outside', 'invalid_total', 'residual_200'):
             counts.setdefault(f'lead_to_{tail}_{kind}', 0)

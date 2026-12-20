@@ -461,7 +461,13 @@ def _check_new_price(seal, snapshots, forecast, number, pool, origin):
         raise ValueError("ambiguous or late price")
     market = seal["snapshot"]["races"][number][pool]
     # Earlier collectors truncated sub-seconds. Never add that tolerance to a precise timestamp.
-    resolution = timedelta(0) if at.microsecond else timedelta(microseconds=999999)
+    raw_clock = seal["snapshot"]["captured_at"]
+    if timestamp(raw_clock) != at:
+        raise ValueError("capture timestamp differs from sealed source")
+    # isoformat() on the outer seal drops .000000, but the hashed original
+    # retains it on the new collector. Only legacy whole-second input is coarse.
+    precise = "." in raw_clock or "," in raw_clock
+    resolution = timedelta(0) if precise else timedelta(microseconds=999999)
     for key in ("lastUpdateTime", "oddsLastUpdateTime"):
         if market.get(key) and timestamp(market[key]) > min(at + resolution, start - timedelta(minutes=10)):
             raise ValueError("future pool update")
@@ -760,7 +766,8 @@ def run_for_meeting(meeting_dir):
                         not isinstance(name, str) or not normalize_horse_name(name) for name in names.values()):
                     raise ValueError('invalid sealed runner identities')
                 record = results[str(number)]
-                if not isinstance(record, dict) or record.get("provisional", False) is not False:
+                if (not isinstance(record, dict) or not isinstance(record.get("results"), list)
+                        or record.get("provisional", False) is not False):
                     raise ValueError('not a confirmed result')
                 for raw in record['results']:
                     placing = result_position(raw.get('pos'))

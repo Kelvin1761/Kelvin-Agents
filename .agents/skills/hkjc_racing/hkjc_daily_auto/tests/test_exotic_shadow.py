@@ -773,3 +773,24 @@ def test_padded_live_pairs_survive_full_settlement_and_replay(tmp_path):
     assert len(final["settlement"]["rows"]) == 6
     assert shadow.run_for_meeting(meeting)["status"] == "settled"
     assert path.read_bytes() == data
+
+
+@pytest.mark.parametrize("field", ["lastUpdateTime", "oddsLastUpdateTime"])
+@pytest.mark.parametrize("precise", [False, True])
+def test_zero_fraction_preserves_capture_precision(tmp_path, field, precise):
+    import json
+    meeting, path, _, oc, now = _live_books(tmp_path)
+    history = meeting / oc.EXOTIC_HISTORY
+    doc = json.loads(history.read_bytes())
+    snapshot = doc["snapshots"][0]
+    if precise:
+        snapshot["captured_at"] = "2026-12-16T14:48:01.000000+08:00"
+    snapshot["races"]["1"]["QIN"][field] = "2026-12-16T14:48:01.000001+08:00"
+    history.write_text(json.dumps(doc))
+    before = path.read_bytes()
+    if precise:
+        with pytest.raises(ValueError, match="future pool update"):
+            shadow.seal_live_prices(meeting, "1", clock=lambda: now)
+        assert path.read_bytes() == before
+    else:
+        assert shadow.seal_live_prices(meeting, "1", clock=lambda: now) == "sealed"

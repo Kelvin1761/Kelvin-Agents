@@ -69,3 +69,31 @@ def test_no_three_day_streak_from_retries_on_one_day():
     batch = [{'target': '2026-12-19', 'start': i, 'state': 'succeeded'}
              for i in (3, 1, 2)]
     assert health._daily_runs(batch) == [batch[0]]
+
+
+@pytest.mark.parametrize("lag, status, comparison, expected", [
+    (0, "succeeded", "complete", "comparison_conflict"),
+    (1, "failed", None, "comparison_failed"),
+    (1, "succeeded", None, "comparison_unverified"),
+    (1, "succeeded", "complete", "comparison_complete"),
+])
+def test_hk_comparison_one_retry_per_day_and_slot(lag, status, comparison, expected):
+    base = {"target": "2026-12-19", "start": NOW.timestamp()-30, "state": "succeeded",
+            "comparison": "complete"}
+    new = {**base, "start": base["start"]+lag, "state": status, "comparison": comparison}
+    for ordered in ([base, new], [new, base]):
+        result = health._hk_comparison_check({("prerace", "08:00"): ordered}, NOW.timestamp())
+        assert result["runtime"]["samples"] == 1 and result["runtime"]["code"] == expected
+        assert (result["status"] == "ok") == (expected == "comparison_complete")
+
+
+def test_severe_review_reason_survives_a_later_warning(tmp_path, monkeypatch):
+    def report(_root, day, _cutoff, name):
+        state = "warn" if day == "2026-12-19" else "error"
+        return health._metric("nba", name, state, day, code="review_"+state)
+    monkeypatch.setattr(health, "_review_day", report)
+    attempts = [{"state": "succeeded", "start": NOW.timestamp()-1, "target": day}
+                for day in ("2026-12-18", "2026-12-19")]
+    result = health._review_health(tmp_path, attempts, NOW.timestamp())
+    assert result["status"] == "error" and result["runtime"]["affected_days"] == 2
+    assert "2026-12-19" in result["error"] and "2026-12-18" in result["error"]

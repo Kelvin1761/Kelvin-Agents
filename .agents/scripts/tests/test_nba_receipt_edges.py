@@ -57,3 +57,18 @@ def test_contradictory_forward_steps_in_one_attempt_do_not_clear_failure(tmp_pat
     result = records(tmp_path)['賽後步驟同交付']
     assert result['status'] != 'ok'
     assert result['runtime']['forward_evidence'] != 'deferred'
+
+
+@pytest.mark.parametrize("key", sorted(health.STEP_NAMES))
+def test_contradictory_steps_do_not_disappear_on_second_receipt(tmp_path, key):
+    start, path = _nba_ready_case(tmp_path)
+    data = json.loads(path.read_text())
+    base = {"step": key, "at": (start+timedelta(seconds=5)).isoformat()}
+    if key == "market_ledger":
+        base["action"] = "settle"
+    data["steps"] = [s for s in data["steps"] if s["step"] != key]
+    data["steps"] += [dict(base, status="failed"), dict(base, status="ok")]
+    path.write_text(json.dumps(data))
+    result = records(tmp_path)["賽後步驟同交付"]
+    assert result["status"] == "error"
+    assert health.STEP_NAMES[key] + "紀錄重複" in result["error"]

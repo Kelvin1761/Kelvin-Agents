@@ -15,12 +15,15 @@ class Seal:
     completed = NOW + timedelta(minutes=1)
     def __init__(self, has_id=True):
         source = {'source': 'sportsbet-allracing', 'venue': 'Venue',
+                  'races': {'1': int(NOW.timestamp()) + 3600},
+                  'fetched_at': (NOW - timedelta(minutes=5)).isoformat(),
                   'events': {'1': {'id': 123}} if has_id else {}}
         self.raw = json.dumps(source).encode()
     def verified(self, name):
         if name == 'Race_Start_Times.json': return self.raw
         if name == 'Race_Start_Times.sealed.json':
-            return json.dumps({'source': {'name':'Race_Start_Times.json',
+            return json.dumps({'tz_basis': {'timezone': 'Australia/Sydney'},
+                               'source': {'name':'Race_Start_Times.json',
                               'sha256':hashlib.sha256(self.raw).hexdigest()}}).encode()
         raise KeyError(name)
 
@@ -184,3 +187,30 @@ def test_lead_in_rejects_nonpositive_and_invalid_totals():
     result = audit.segment_coverage([r], [p], expected=expected)
     assert result['lead_to_600_invalid_total'] == result['lead_to_600_nonpositive'] == 1
     assert result['runner_lead_to_600'] == 0 and result['runner_first'] == 2
+
+
+def test_positive_lead_in_can_still_be_physically_inconsistent():
+    r, p, expected = _coverage_case()
+    run = p["runners"][0]["runs"][0]
+    run["time"] = 36.
+    assert audit.cumulative_start(run, 400) == ("invalid_total", None)
+    assert audit.cumulative_start(run, 600) == ("nonpositive", None)
+    run["time"] = 70.
+    assert audit.cumulative_start(run, 400) == ("invalid_total", None)  # six observed cells sum to 72
+    run["time"] = 72.
+    assert audit.cumulative_start(run, 400) == ("estimated", (800, 48.))
+    run["time"] = 68.
+    run["split"]["1000m"] = None
+    # Plausible full race, but a 200m start in 8s exceeds the common 85 km/h limit.
+    assert audit.cumulative_start(run, 1000) == ("invalid_total", None)
+
+
+def test_reject_event_alias_and_wrong_day_or_postseal_timetable():
+    p = page()
+    for other in (dict(p, race=2), dict(p, venue="Unrelated"), {"event_id": 123}):
+        assert audit.audit([race()], [p, other])["unknown"] == 1
+    for change in ({"races": {"1": int(NOW.timestamp()) - 86400}},
+                   {"fetched_at": (NOW + timedelta(seconds=1)).isoformat()}):
+        r = race()
+        r["seal"].raw = json.dumps({**json.loads(r["seal"].raw), **change}).encode()
+        assert audit.audit([r], [p])["unknown"] == 1

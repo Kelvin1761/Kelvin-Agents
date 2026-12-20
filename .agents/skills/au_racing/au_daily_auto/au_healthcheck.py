@@ -602,6 +602,8 @@ def current_sectional_advisories(day, *, root=None, now=None):
             parts.append(f"{report['unused']} 場評分時全場未用到分段頁")
         if partial := audit.partial_summary(report):
             parts.append(partial)
+        if exposure := audit.input_summary(report):
+            parts.append(exposure)
         if report.get("invalid_cells"):
             parts.append(f"異常分段 {report['invalid_cells']} 格，冇計入覆蓋")
         if report["mismatch"]:
