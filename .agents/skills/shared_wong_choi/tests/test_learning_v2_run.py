@@ -13,8 +13,12 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import dev_inventory  # noqa: E402
 import dev_judge  # noqa: E402
+import dev_pack_census  # noqa: E402
+import dev_pack_pit  # noqa: E402
+import dev_pack_verifier  # noqa: E402
 import learning_v2_run as v2  # noqa: E402
 import lord  # noqa: E402
+import wongchoi_paths  # noqa: E402
 
 COMP = {'op': 'gt', 'value': '同場賽前中位數'}
 FIELD = {'au': 'form_quality_score', 'hkjc': 'jockey_score'}
@@ -60,17 +64,55 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def attest(ctl, domain, days=None, records=None, freeze=True, census_records=None):
-    """合成驗證證明：census → 凍結 dev_inventory（write-once）→ pack／dates → attestation。"""
+def _signoff_for_att(ctl, att):
+    """建立可被 learning_signoff.find_provenance() 驗證嘅合成 Sol 簽署記錄。"""
+    review = 'Synthetic review ok.\nVERDICT: SHIP\n'
+    review_sha = hashlib.sha256(review.encode('utf-8')).hexdigest()
+    prompt_sha = hashlib.sha256(dev_pack_verifier.make_signoff_prompt(att).encode('utf-8')).hexdigest()
+    log = ctl / 'codex_delegations.jsonl'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    existing = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines() if line.strip()] if log.exists() else []
+    for row in existing:
+        if row.get('prompt_sha256') == prompt_sha and row.get('output_sha256') == review_sha:
+            signed_dt = datetime.fromtimestamp(row['ts'] + 1.0, tz=timezone.utc)
+            return {'provenance': {'ts': row['ts'], 'thread_id': row['thread_id'], 'output_sha256': review_sha},
+                    'reviewer_model': row['model'], 'review_sha256': review_sha, 'review': review,
+                    'verdict': 'SHIP', 'signed_at': signed_dt.isoformat()}
+    signed_dt = datetime.now(timezone.utc)
+    ts = signed_dt.timestamp() - 5.0
+    used_ts = {r.get('ts') for r in existing}
+    while ts in used_ts:
+        ts -= 0.01
+    row = {'ts': ts, 'role': 'review', 'ok': True, 'model': 'gpt-6.2-sol',
+           'thread_id': f'thread-sol-{len(existing) + 1}',
+           'output_sha256': review_sha, 'prompt_sha256': prompt_sha}
+    with log.open('a', encoding='utf-8') as fh:
+        fh.write(json.dumps(row) + '\n')
+    return {'provenance': {'ts': ts, 'thread_id': row['thread_id'], 'output_sha256': review_sha},
+            'reviewer_model': row['model'], 'review_sha256': review_sha, 'review': review,
+            'verdict': 'SHIP', 'signed_at': signed_dt.isoformat()}
+
+
+def attest(ctl, domain, days=None, records=None, freeze=True, census_records=None, *, legacy=False,
+           evidence_override=None, producer=None, verifier=None,
+           census_result_doc=None, pit_result_doc=None):
+    """合成驗證證明：census → 凍結 dev_inventory（write-once）→ pack／dates → PR2a attestation。"""
     records = records if records is not None else races(domain, days)
     base = ctl.parent / ('packs-' + domain)
     base.mkdir(parents=True, exist_ok=True)
     pack, dates, census = base / 'pack.json', base / 'dates.json', base / 'census.json'
+    census_result_file, pit_result_file = base / 'census_result.json', base / 'pit_result.json'
     pack.write_text(json.dumps({'domain': domain, 'records': records}))
     allowed = sorted({r['date'] for r in records})
     dates.write_text(json.dumps(allowed))
     census.write_text(json.dumps({'domain': domain, 'races': [[r['date'], r['meeting'], str(r['race'])]
                                                              for r in (census_records or records)]}))
+    c_doc = census_result_doc if census_result_doc is not None else {
+        'domain': domain, 'status': 'verified', 'verified': True}
+    p_doc = pit_result_doc if pit_result_doc is not None else {
+        'domain': domain, 'status': 'verified', 'verified': True}
+    census_result_file.write_text(json.dumps(c_doc))
+    pit_result_file.write_text(json.dumps(p_doc))
     inventory = None
     if freeze:
         ids = allowed if domain == 'au' else dev_inventory.hkjc_seasons()
@@ -78,12 +120,39 @@ def attest(ctl, domain, days=None, records=None, freeze=True, census_records=Non
                                         as_of=datetime.now(timezone.utc).date(), source_sha256=sha(census),
                                         au_date_index=allowed if domain == 'au' else None)
         dev_inventory.freeze(ctl, inventory)
-    att = {'schema': v2.PACK_SCHEMA, 'domain': domain, 'pack_path': str(pack), 'pack_sha256': sha(pack),
-           'allowed_dates_path': str(dates), 'allowed_dates_sha256': sha(dates),
-           'census_path': str(census), 'census_sha256': sha(census),
-           'inventory_sha256': inventory['sha256'] if inventory else 'f' * 64,
-           'race_completeness': 'verified', 'pit_provenance': 'verified',
-           'evidence': [{'path': str(census), 'sha256': sha(census)}]}
+    if legacy:
+        att = {'schema': v2.PACK_SCHEMA, 'domain': domain, 'pack_path': str(pack), 'pack_sha256': sha(pack),
+               'allowed_dates_path': str(dates), 'allowed_dates_sha256': sha(dates),
+               'census_path': str(census), 'census_sha256': sha(census),
+               'inventory_sha256': inventory['sha256'] if inventory else 'f' * 64,
+               'race_completeness': 'verified', 'pit_provenance': 'verified',
+               'evidence': [{'path': str(census), 'sha256': sha(census)}]}
+    else:
+        ev = evidence_override if evidence_override is not None else [
+            {'type': 'census', 'path': str(census), 'sha256': sha(census)},
+            {'type': 'census', 'path': str(census_result_file), 'sha256': sha(census_result_file)},
+            {'type': 'pit_lineage', 'path': str(pit_result_file), 'sha256': sha(pit_result_file)},
+        ]
+        att = {'schema': v2.PACK_SCHEMA, 'attestation_version': dev_pack_verifier.ATTESTATION_VERSION,
+               'verifier_version': dev_pack_verifier.VERIFIER_VERSION,
+               'policy_sha256': dev_pack_verifier.policy_sha256(),
+               'domain': domain, 'status': 'verified', 'blockers': [], 'diffs': {},
+               'pack_path': str(pack), 'pack_sha256': sha(pack),
+               'allowed_dates_path': str(dates), 'allowed_dates_sha256': sha(dates),
+               'census_path': str(census), 'census_sha256': sha(census),
+               'inventory_sha256': inventory['sha256'] if inventory else 'f' * 64,
+               'race_completeness': 'verified', 'pit_provenance': 'verified',
+               'census_result': {'domain': domain, 'status': 'verified', 'verified': True,
+                                 'path': str(census_result_file), 'sha256': sha(census_result_file)},
+               'pit_result': {'domain': domain, 'status': 'verified', 'verified': True,
+                              'path': str(pit_result_file), 'sha256': sha(pit_result_file)},
+               'sources': [{'kind': 'synthetic_test', 'sha256': sha(census)}],
+               'producer': producer or {'id': 'prod-1', 'model': 'terra', 'thread_id': 't-prod'},
+               'verifier': verifier or {'id': 'ver-1', 'model': 'astra', 'thread_id': 't-ver'},
+               'evidence': ev}
+        att['audit_result'] = dev_pack_verifier.audit_result_body(att)
+        att['audit_result_sha256'] = dev_pack_verifier.audit_result_sha256(att['audit_result'])
+        att['signoff'] = _signoff_for_att(ctl, att)
     target = ctl / 'learning' / 'v2' / 'packs' / (domain + '.verification.json')
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(att))
@@ -100,6 +169,8 @@ def powerful(monkeypatch):
         return candidates, result
     monkeypatch.setattr(dev_judge, 'score_preflight', wrapped)
     monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    monkeypatch.setattr(dev_pack_census, 'SUPPORTED_DOMAINS', ('au', 'hkjc'))
+    monkeypatch.setattr(dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au', 'hkjc'))
 
 
 @pytest.fixture(autouse=True)
@@ -109,6 +180,7 @@ def isolated_exploratory(tmp_path, monkeypatch):
     expl.mkdir()
     (expl / 'seed.jsonl').write_text(json.dumps({'id': 'HQ-seed', 'domain': 'au', 'field': 'f', 'condition': {}, 'direction': 'model_over'}) + '\n')
     monkeypatch.setattr(v2, 'DEFAULT_EXPLORATORY_SOURCES', (expl,))
+    monkeypatch.setattr(wongchoi_paths, 'DATA_ROOT', tmp_path)
     return expl
 
 
@@ -210,6 +282,8 @@ def test_rotation_starts_after_last_domain(ctl, powerful):
 
 def test_power_and_sample_boundaries(ctl, monkeypatch):
     monkeypatch.setattr(dev_judge, 'walk_forward_probabilities', lambda records, **kw: records)
+    monkeypatch.setattr(dev_pack_census, 'SUPPORTED_DOMAINS', ('au', 'hkjc'))
+    monkeypatch.setattr(dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au', 'hkjc'))
     write_queue(ctl, [draft('HQ-a', 'au', condition={'distance': 1200})])
     attest(ctl, 'au', records=races('au', distance=lambda d: 1200 if d < 19 else 1600))
     record, code = run(ctl, 'run', '--init-ledger')
@@ -391,13 +465,17 @@ def wrapped(*args):
     return candidates, result
 dev_judge.score_preflight = wrapped
 dev_judge.walk_forward_probabilities = lambda records, **kw: records
+import dev_pack_census
+import dev_pack_pit
+dev_pack_census.SUPPORTED_DOMAINS = ('au', 'hkjc')
+dev_pack_pit.SUPPORTED_PIT_DOMAINS = ('au', 'hkjc')
 import learning_v2_run
 from pathlib import Path
 learning_v2_run.DEFAULT_EXPLORATORY_SOURCES = (Path({str(isolated)!r}),)
 sys.exit(learning_v2_run.main(sys.argv[1:]))
 ''')
     argv = [sys.executable, str(driver), '--control-root', str(ctl), '--lock-timeout', '120', 'run', '--init-ledger', '--max-decisions', '4']
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', WONGCHOI_DATA_ROOT=str(ctl.parent))
     procs = [subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) for _ in range(2)]
     outputs = [p.communicate(timeout=300) for p in procs]
     assert [p.returncode for p in procs] == [0, 0], outputs
@@ -557,3 +635,107 @@ def test_hkjc_single_season_census_is_rejected(ctl):
     one_season = [dict(r, date=(date(2020, 9, 1) + timedelta(days=i)).isoformat()) for i, r in enumerate(races('hkjc'))]
     attest(ctl, 'hkjc', records=one_season)
     assert v2.verify_pack(v2.Paths(ctl), 'hkjc')['reason'] == 'hkjc_seasons_incomplete'
+
+
+# ---------------------------------------------------------------- PR2a 消費端加固測試
+
+def test_legacy_attestation_rejected_and_lord_unchanged(ctl, powerful):
+    write_queue(ctl, [draft('HQ-a', 'au')])
+    run(ctl, 'run', '--init-ledger')
+    before = ledger(ctl)
+    attest(ctl, 'au', legacy=True)
+    record, code = run(ctl, 'run')
+    assert code == 0 and record['status'] == 'blocked'
+    assert {b.get('cause') for b in record['blocked']} >= {'legacy_attestation_unverified'}
+    assert ledger(ctl) == before
+    assert db(ctl).execute('SELECT COUNT(*) FROM judgements').fetchone()[0] == 0
+
+
+def test_evidence_whitelist_bad_type_and_self_cert_keep_lord_unchanged(ctl, tmp_path_factory, powerful):
+    write_queue(ctl, [draft('HQ-a', 'au')])
+    run(ctl, 'run', '--init-ledger')
+    before = ledger(ctl)
+    outside = tmp_path_factory.mktemp('outside') / 'evil.json'
+    outside.write_text('{}')
+    attest(ctl, 'au', evidence_override=[{'type': 'census', 'path': str(outside), 'sha256': sha(outside)}])
+    assert v2.verify_pack(v2.Paths(ctl), 'au')['reason'] == 'evidence_path_not_allowed'
+    census = ctl.parent / 'packs-au' / 'census.json'
+    attest(ctl, 'au', evidence_override=[{'type': 'arbitrary', 'path': str(census), 'sha256': sha(census)}])
+    assert v2.verify_pack(v2.Paths(ctl), 'au')['reason'] == 'evidence_type_invalid'
+    same = {'id': 'same-agent', 'model': 'terra', 'thread_id': 't-1'}
+    attest(ctl, 'au', producer=same, verifier=same)
+    assert v2.verify_pack(v2.Paths(ctl), 'au')['reason'] == 'non_independent_verifier'
+    record, code = run(ctl, 'run')
+    assert code == 0 and record['status'] == 'blocked'
+    assert ledger(ctl) == before
+    assert db(ctl).execute('SELECT COUNT(*) FROM judgements').fetchone()[0] == 0
+
+
+def test_verify_pack_sports_returns_pending_pack(ctl):
+    paths = v2.Paths(ctl)
+    for sport in ('nba', 'tennis'):
+        res = v2.verify_pack(paths, sport)
+        assert not res['verified'] and res['reason'] == 'pending_pack'
+
+
+def test_verify_pack_rejects_stale_policy(ctl):
+    attest(ctl, 'au')
+    path = ctl / 'learning/v2/packs/au.verification.json'
+    att = json.loads(path.read_text())
+    att['policy_sha256'] = '0' * 64
+    path.write_text(json.dumps(att))
+    result = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not result['verified'] and result['reason'] == 'policy_sha256_mismatch'
+
+
+def test_attack_verify_pack_blocks_unimplemented_and_tampered_results(ctl, monkeypatch):
+    """Attack 2: verify_pack blocks all domains without formal builders and re-verifies census/PIT files."""
+    write_queue(ctl, [draft('HQ-a', 'au')])
+    attest(ctl, 'au')
+    # 1. With real unpatched SUPPORTED_DOMAINS == () and SUPPORTED_PIT_DOMAINS == (), even valid synth is blocked
+    res = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res['verified'] and res['reason'] == 'au_census_builder_unsupported'
+    record, code = run(ctl, 'run', '--init-ledger')
+    assert code == 0 and record['status'] == 'blocked'
+    assert ledger(ctl)['tested'] == 0
+    assert db(ctl).execute('SELECT COUNT(*) FROM judgements').fetchone()[0] == 0
+
+    # 2. Even if formal builders were declared supported, unverified/tampered result files must block
+    monkeypatch.setattr(dev_pack_census, 'SUPPORTED_DOMAINS', ('au', 'hkjc'))
+    monkeypatch.setattr(dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au', 'hkjc'))
+
+    # 2a. Census result file says unsupported (even with valid SHA & signoff)
+    attest(ctl, 'au', census_result_doc={'domain': 'au', 'status': 'unsupported', 'verified': False})
+    res = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res['verified'] and res['reason'] == 'census_result_not_verified'
+
+    # 2b. PIT result file tampered on disk after attestation
+    attest(ctl, 'au')
+    pit_file = ctl.parent / 'packs-au' / 'pit_result.json'
+    pit_file.write_text(json.dumps({'domain': 'au', 'status': 'unsupported', 'verified': False}))
+    res = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res['verified'] and res['reason'] == 'evidence_sha_mismatch'
+
+    # 2c. PIT result missing from evidence list
+    attest(ctl, 'au')
+    att_path = ctl / 'learning/v2/packs/au.verification.json'
+    att = json.loads(att_path.read_text())
+    att['evidence'] = [e for e in att['evidence'] if e['type'] != 'pit_lineage']
+    att['audit_result'] = dev_pack_verifier.audit_result_body(att)
+    att['audit_result_sha256'] = dev_pack_verifier.audit_result_sha256(att['audit_result'])
+    att['signoff'] = _signoff_for_att(ctl, att)
+    att_path.write_text(json.dumps(att))
+    res = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res['verified'] and res['reason'] == 'pit_result_not_in_evidence'
+
+    # 2d. Mismatched audit_result_sha256 blocked
+    attest(ctl, 'au')
+    att = json.loads(att_path.read_text())
+    att['audit_result_sha256'] = '0' * 64
+    att_path.write_text(json.dumps(att))
+    res = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res['verified'] and res['reason'] == 'audit_result_sha256_mismatch'
+
+    # LORD ledger untouched throughout all attacks
+    assert ledger(ctl)['tested'] == 0
+    assert db(ctl).execute('SELECT COUNT(*) FROM judgements').fetchone()[0] == 0

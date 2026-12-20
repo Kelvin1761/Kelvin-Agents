@@ -18,7 +18,13 @@ SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'codex_delegate.py'
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$')
 FAMILY_FIELDS = frozenset({'family_id', 'domain', 'quarter', 'alpha', 'correction', 'members', 'sealed_at', 'sealed_late', 'sha256'})
 MAX_JSON_BYTES = 2 * 1024 * 1024
-SOL = re.compile(r'(?i)(?:^|[-_ ])sol(?:$|[-_ ])')
+REVIEW_ROLES = frozenset({'review', 'review_sol'})
+REVIEW_MODEL = re.compile(r'(?i)(?:^|[-_ ])(?:sol|astra)(?:$|[-_ ])')
+
+
+def is_allowed_review_model(model) -> bool:
+    """Return True iff ``model`` is an approved independent reviewer (Astra or Sol)."""
+    return isinstance(model, str) and bool(REVIEW_MODEL.search(model))
 
 
 def digest(raw):
@@ -107,7 +113,7 @@ def _delegate(brief, timeout):
                                '--title', 'Learning registration review', '--timeout', str(timeout)],
                               capture_output=True, text=True, timeout=timeout + 30)
         match = re.search(r'Codex review（([^）]+)）完成', proc.stdout)
-        if proc.returncode or not match or not SOL.search(match.group(1)) or not output.is_file():
+        if proc.returncode or not match or not is_allowed_review_model(match.group(1)) or not output.is_file():
             return None
         return match.group(1), output.read_text(encoding='utf-8')
 
@@ -205,8 +211,8 @@ def find_provenance(root, model, review_sha, signed, prompt_sha, *, earliest=Non
             raise ValueError('invalid delegation row')
         ts = row.get('ts')
         if (type(ts) in (int, float) and ts < signed_ts and (earliest is None or ts >= earliest)
-                and row.get('role') == 'review' and row.get('ok') is True
-                and row.get('model') == model and SOL.search(model)
+                and row.get('role') in REVIEW_ROLES and row.get('ok') is True
+                and row.get('model') == model and is_allowed_review_model(model)
                 and isinstance(row.get('thread_id'), str) and row['thread_id']
                 and row.get('output_sha256') == review_sha and row.get('prompt_sha256') == prompt_sha):
             matches.append({'ts': ts, 'thread_id': row['thread_id'], 'output_sha256': review_sha})
@@ -238,7 +244,7 @@ def review_proposal(proposal_path, *, root=None, runner=None, now=None, timeout=
         if not result: return {'status': 'pending'}
         model, text = result
         decision = verdict(text)
-        if not isinstance(model, str) or not SOL.search(model) or not decision:
+        if not is_allowed_review_model(model) or not decision:
             return {'status': 'pending'}
         # Detect changes while Sol was reviewing.
         if attachments(proposal_path, root)[2] != hashes: return {'status': 'pending'}
