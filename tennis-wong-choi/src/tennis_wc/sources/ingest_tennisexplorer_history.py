@@ -283,7 +283,7 @@ def ingest_tennisexplorer_history(
     summary = {
         "dates": 0, "matches": 0, "rows": 0, "players_created": 0,
         "skipped": 0, "parse_skipped": 0, "held_reasons": {}, "held_sources": [],
-        "errors": [],
+        "errors": [], "source_observations": [],
     }
     with get_connection() as conn:
         player_identity.ensure_identity_schema(conn)
@@ -292,6 +292,7 @@ def ingest_tennisexplorer_history(
         conn.commit()
         for match_date in _date_range(start_date, end_date or start_date):
             raw_id = None
+            source_checked = False
             phase = 'fetch'
             try:
                 page = provider.fetch_results_page_for_date(match_date)
@@ -314,14 +315,54 @@ def ingest_tennisexplorer_history(
                         or not page.html.strip() or fetched_at.tzinfo is None
                         or fetched_at > datetime.now(timezone.utc)):
                     raise ValueError('TennisExplorer source date/URL/clock/content is invalid')
+                source_checked = True
                 phase = 'parse'
                 results, parse_skipped = validated_results_page(page.html)
+                observed_at = datetime.now(timezone.utc).isoformat()
             except Exception as exc:  # one bad day must not end the corpus build
+                observation = {
+                    "source": "tennisexplorer_history", "date": match_date,
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "source_identity": "requested_url_checked" if source_checked else "unconfirmed",
+                    "parser_passed": False if phase == "parse" else None,
+                    "parsed_rows": None, "parse_skipped": None,
+                    "parser_state": "failed" if phase == "parse" else "not_reached",
+                    "ingestion_state": "failed_before_store", "warning": True,
+                }
+                reason = getattr(exc, 'tennis_source_error_code', None)
+                if reason in ('cross_host_redirect', 'layout_missing', 'http_status', 'transport_error'):
+                    observation['source_error_code'] = reason
+                summary["source_observations"].append(observation)
                 summary["errors"].append({'date': match_date, 'phase': phase,
                                           'raw_response_id': raw_id, 'error': f'{type(exc).__name__}: {exc}'})
                 continue
-            counts = _store_history(conn, match_date, results, raw_id)
-            conn.commit()
+            try:
+                counts = _store_history(conn, match_date, results, raw_id)
+                conn.commit()
+            except Exception as exc:
+                # Preserve the original exception and rollback behaviour; the
+                # caller may consume this anonymous failure receipt explicitly.
+                try:
+                    exc.tennis_source_observation = {
+                        'source': 'tennisexplorer_history', 'date': match_date,
+                        'observed_at': datetime.now(timezone.utc).isoformat(),
+                        'source_identity': 'requested_url_checked', 'parser_passed': True,
+                        'parsed_rows': len(results), 'parse_skipped': parse_skipped,
+                        'parser_state': 'nonempty' if results else 'empty_unconfirmed',
+                        'ingestion_state': 'failed_during_store', 'warning': True,
+                        'source_error_code': 'ingestion_error',
+                    }
+                except Exception:  # noqa: BLE001 - diagnostic cannot mask store failure
+                    pass
+                raise
+            summary["source_observations"].append({
+                "source": "tennisexplorer_history", "date": match_date,
+                "observed_at": observed_at,
+                "source_identity": "requested_url_checked",
+                "parser_passed": True, "parsed_rows": len(results), "parse_skipped": parse_skipped,
+                "parser_state": "nonempty" if results else "empty_unconfirmed",
+                "ingestion_state": "completed", "warning": bool(parse_skipped or counts["skipped"] or counts["held_reasons"] or not results),
+            })
             summary["dates"] += 1
             summary["parse_skipped"] += parse_skipped
             for key in ("matches", "rows", "players_created", "skipped"):
@@ -336,3 +377,28 @@ def ingest_tennisexplorer_history(
                     f"{counts['players_created']} new players, "
                     f"{counts['skipped']} held {counts['held_reasons']}")
     return summary
+
+
+def store_failure_observation(exc: Exception, day: str) -> dict | None:
+    """Only forward a complete receipt for this date; do not serialize exception data."""
+    item = getattr(exc, 'tennis_source_observation', None)
+    if type(item) is not dict:
+        return None
+    parsed, skipped = item.get('parsed_rows'), item.get('parse_skipped')
+    if any(type(n) is not int or not 0 <= n <= 10_000_000 for n in (parsed, skipped)):
+        return None
+    expected = {'source': 'tennisexplorer_history', 'date': day,
+                'source_identity': 'requested_url_checked',
+                'parser_state': 'nonempty' if parsed else 'empty_unconfirmed',
+                'ingestion_state': 'failed_during_store', 'source_error_code': 'ingestion_error'}
+    if (item.get('parser_passed') is not True or item.get('warning') is not True
+            or any(item.get(k) != v for k, v in expected.items())):
+        return None
+    try:
+        at = datetime.fromisoformat(item['observed_at'])
+        if at.utcoffset() != timezone.utc.utcoffset(None):
+            return None
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return None
+    return dict(expected, parsed_rows=parsed, parse_skipped=skipped, observed_at=at.isoformat(),
+                warning=True, parser_passed=True)

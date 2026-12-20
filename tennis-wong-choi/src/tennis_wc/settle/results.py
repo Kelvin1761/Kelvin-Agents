@@ -11,6 +11,7 @@ from tennis_wc.model.history import active_clause
 import json
 from datetime import date, timedelta
 from tennis_wc.store.db import get_connection
+from tennis_wc.store.results import score_json_sql
 from tennis_wc.model.features.common import utc_now
 from tennis_wc.sources.name_matching import match_pair_score, same_player_name
 from tennis_wc.sources.providers import get_tennis_provider
@@ -19,21 +20,39 @@ from tennis_wc.sources.providers import get_tennis_provider
 def fetch_results_for_date(match_date: str) -> dict:
     provider = get_tennis_provider()
     tennis_my_life = None
+    lookup_audit = []
+    lookup_dates = []
+    lookup_failed = False
     try:
         lookup_dates = _result_lookup_dates(match_date)
         rows = []
         target_rows = []
         for lookup_date in lookup_dates:
-            fetched = provider.fetch_historical_matches(lookup_date, lookup_date)
+            try:
+                fetched = provider.fetch_historical_matches(lookup_date, lookup_date)
+                # A mapping, string or iterator is not the provider's list of result rows.
+                if not isinstance(fetched, (list, tuple)) or any(not isinstance(row, dict) for row in fetched):
+                    raise TypeError("malformed provider rows")
+            except Exception:
+                lookup_audit.append({"date": lookup_date, "state": "error", "rows": None})
+                raise
+            row_count = len(fetched)
+            lookup_audit.append({"date": lookup_date,
+                                 "state": "ok" if row_count else "empty",
+                                 "rows": row_count})
             if lookup_date == match_date:
                 target_rows = fetched
             rows.extend(fetched)
     except Exception as exc:
+        lookup_failed = True
         rows = []
         target_rows = []
-        provider_error = str(exc)
+        provider_error = type(exc).__name__
     else:
         provider_error = None
+    attempted = {entry["date"] for entry in lookup_audit}
+    lookup_audit.extend({"date": day, "state": "not_attempted", "rows": None}
+                        for day in lookup_dates if day not in attempted)
     provider_name = getattr(provider, "provider_name", "unknown")
     imported = _store_result_rows(match_date, rows, provider_name)
     resolver = _resolve_pending_match_results(match_date, rows, provider_name)
@@ -44,7 +63,7 @@ def fetch_results_for_date(match_date: str) -> dict:
 
         tennis_my_life = ingest_tennismylife_results(match_date)
     except Exception as exc:
-        tennis_my_life = {"error": str(exc), "results_imported": 0}
+        tennis_my_life = {"error": type(exc).__name__, "results_imported": 0}
     # ITF / UTR / Challenger: no other wired source publishes them, so without
     # this every prop on those tiers stays PENDING and never becomes evidence.
     try:
@@ -54,11 +73,12 @@ def fetch_results_for_date(match_date: str) -> dict:
 
         tennis_explorer = ingest_tennisexplorer_results(match_date)
     except Exception as exc:
-        tennis_explorer = {"error": str(exc), "imported": 0}
-    return {
+        tennis_explorer = {"error": type(exc).__name__, "imported": 0}
+    output = {
         "provider": getattr(provider, "provider_name", "unknown"),
         "rows_seen": len(target_rows),
-        "lookup_dates": lookup_dates if "lookup_dates" in locals() else [match_date],
+        "lookup_dates": lookup_dates or [match_date],
+        "lookup_audit": lookup_audit,
         "lookup_rows_seen": len(rows),
         "winners_seen": winners_seen,
         "lookup_winners_seen": lookup_winners_seen,
@@ -69,6 +89,75 @@ def fetch_results_for_date(match_date: str) -> dict:
         "tennismylife": tennis_my_life,
         "tennisexplorer": tennis_explorer,
     }
+    try:
+        output['source_observations'] = _source_observations(match_date, output, utc_now(), lookup_failed=lookup_failed)
+    except Exception:  # noqa: BLE001 - observability must not alter settlement
+        output['source_observations'] = []
+    return output
+
+
+def _source_observations(target_date: str, result: dict, observed_at: str, *, lookup_failed=None) -> list[dict]:
+    """Bounded, per-attempt fetch counters; neither settlement nor source proof.
+
+    The enclosing manifest identifies the attempt. Never sum observations from
+    retries as if they were distinct events.
+    """
+    observations = []
+
+    def count(value):
+        return value if type(value) is int and 0 <= value <= 10_000_000 else None
+
+    def append(source, day, role, state, rows=None, discarded=None, imported=None):
+        observations.append({'source': source, 'date': day, 'target_date': target_date,
+                             'date_role': role, 'observed_at': observed_at,
+                             'state': state, 'rows': rows, 'discarded_rows': discarded,
+                             'imported_rows': imported})
+
+    audit = result.get('lookup_audit')
+    days = _result_lookup_dates(target_date)
+    by_day = {}
+    for entry in audit if isinstance(audit, list) else ():
+        if isinstance(entry, dict) and isinstance(entry.get('date'), str) and entry['date'] in days:
+            key = entry['date']
+            by_day[key] = entry if key not in by_day else {}
+    composite_failed = (lookup_failed is True or result.get('error') is not None
+                        or any(not item or item.get('state') == 'error' for item in by_day.values()))
+    source = 'composite_results' if result.get('provider') == 'composite' else 'other_provider_results'
+    for day, role in zip(days, ('target', 'previous', 'next')):
+        item = by_day.get(day, {})
+        n = count(item.get('rows'))
+        status = item.get('state')
+        state = ('nonempty' if status == 'ok' and n is not None and n > 0 else
+                 'empty' if status == 'empty' and n == 0 else
+                 'failed' if status == 'error' else
+                 'not_attempted' if status == 'not_attempted' else 'unknown')
+        discarded = n if composite_failed and state in ('nonempty', 'empty') else (
+            0 if not composite_failed and state in ('nonempty', 'empty') else None)
+        append(source, day, role, state, n if state in ('nonempty', 'empty') else None, discarded)
+
+    for source, key, row_key, imported_key in (
+        ('tennismylife_results', 'tennismylife', 'rows_seen', 'results_imported'),
+        ('tennisexplorer_results', 'tennisexplorer', 'rows_parsed', 'imported'),
+    ):
+        value = result.get(key)
+        if not isinstance(value, dict):
+            append(source, target_date, 'target', 'unknown')
+            continue
+        n, imported = count(value.get(row_key)), count(value.get(imported_key))
+        failed = value.get('error') is not None or bool(value.get('errors'))
+        # TML with no downloaded files cannot establish an empty feed.
+        attempted = key != 'tennismylife' or (count(value.get('files')) or 0) > 0
+        state = ('partial' if failed and n is not None and n > 0 else 'failed' if failed else
+                 'nonempty' if attempted and n is not None and n > 0 else
+                 'empty' if attempted and n == 0 else 'unknown')
+        # A parsed page with skipped rows is incomplete even when no row survived.
+        skipped = count(value.get('rows_skipped')) if key == 'tennisexplorer' else None
+        if skipped and state in ('empty', 'nonempty'):
+            state = 'partial'
+        append(source, target_date, 'target', state, n, None, imported)
+        if skipped is not None:
+            observations[-1]['parse_skipped'] = skipped
+    return observations
 
 
 def _result_lookup_dates(match_date: str) -> list[str]:
@@ -272,9 +361,10 @@ def _resolve_pending_from_player_history(match_date: str) -> int:
 
 
 def _pending_result_matches(match_date: str) -> list[dict]:
+    score = score_json_sql("r")
     with get_connection() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT DISTINCT m.id, m.market_event_id, m.player_a_id, m.player_b_id,
                    pa.name AS player_a_name, pb.name AS player_b_name
             FROM matches m
@@ -288,8 +378,8 @@ def _pending_result_matches(match_date: str) -> list[dict]:
                   SELECT 1 FROM match_results r
                   WHERE r.match_id = m.id
                     AND (
-                        json_extract(r.score_json, '$.player_a_games') IS NOT NULL
-                        OR json_extract(r.score_json, '$.player_a_sets') IS NOT NULL
+                        json_extract({score}, '$.player_a_games') IS NOT NULL
+                        OR json_extract({score}, '$.player_a_sets') IS NOT NULL
                     )
               )
               AND EXISTS (SELECT 1 FROM prop_tracker p

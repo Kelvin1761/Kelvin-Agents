@@ -163,3 +163,48 @@ def test_same_source_preserves_numeric_history_and_elo(tmp_path,monkeypatch):
                                 players=[tuple(r) for r in conn.execute('SELECT id,name,tour,overall_elo,surface_elo_json FROM players ORDER BY id')],
                                 elo_v2=[tuple(r) for r in conn.execute('SELECT * FROM player_elo_history_v2 ORDER BY player_id,as_of_date,surface')]))
     assert outputs[0]==outputs[1]
+
+
+def test_count_only_observations_record_success_failure_and_utc(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    _setup(tmp_path, monkeypatch)
+    stub = _stub()
+    real = corpus.validated_results_page
+    def parse(html):
+        if 'Ivan One' in html:
+            raise ValueError('PRIVATE synthetic parser detail')
+        return real(html)
+    monkeypatch.setattr(corpus, 'validated_results_page', parse)
+    summary = corpus.ingest_tennisexplorer_history('2026-03-01', '2026-03-02', provider=stub)
+    failed, passed = summary['source_observations']
+    assert failed['parser_passed'] is False and failed['parser_state'] == 'failed'
+    assert failed['ingestion_state'] == 'failed_before_store' and failed['warning'] is True
+    assert passed['parser_passed'] is True and passed['parser_state'] == 'nonempty'
+    assert passed['parsed_rows'] == 1 and passed['ingestion_state'] == 'completed'
+    for event in (failed, passed):
+        assert datetime.fromisoformat(event['observed_at']).utcoffset() == timezone.utc.utcoffset(None)
+        assert 'PRIVATE' not in repr(event) and 'Ivan' not in repr(event)
+        assert event['source'] == 'tennisexplorer_history'
+        assert event['source_identity'] == 'requested_url_checked'
+
+
+def test_empty_marker_is_not_confirmed_no_events(tmp_path, monkeypatch):
+    from dataclasses import replace
+    _setup(tmp_path, monkeypatch)
+    stub = _stub()
+    page = stub.fetch_results_page_for_date('2026-03-01')
+    monkeypatch.setattr(stub, 'fetch_results_page_for_date', lambda d: replace(page, html='<table class="result"></table>'))
+    event = corpus.ingest_tennisexplorer_history('2026-03-01', provider=stub)['source_observations'][0]
+    assert event['parser_passed'] is True and event['parsed_rows'] == 0
+    assert event['parser_state'] == 'empty_unconfirmed' and event['warning'] is True
+
+
+def test_fetch_failure_is_not_parser_failure(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    class Broken:
+        def fetch_results_page_for_date(self, day):
+            raise RuntimeError('private synthetic failure')
+    event = corpus.ingest_tennisexplorer_history('2026-03-01', provider=Broken())['source_observations'][0]
+    assert event['parser_passed'] is None and event['parser_state'] == 'not_reached'
+    assert event['source_identity'] == 'unconfirmed' and event['warning'] is True
+    assert 'private' not in repr(event)

@@ -426,13 +426,22 @@ class SourceLayoutChanged(RuntimeError):
     """The scoreboard no longer contains recognisable results."""
 
 
+def _tag_source_error(exc: Exception, code: str) -> Exception:
+    """Attach a bounded anonymous code while preserving exception type/message."""
+    try:
+        exc.tennis_source_error_code = code
+    except Exception:  # noqa: BLE001 - metadata must never replace the error
+        pass
+    return exc
+
+
 def validated_results_page(html: str) -> tuple[list[ParsedResult], int]:
     parser = _ResultsTableParser()
     parser.feed(html)
     has_marker = parser.has_results_table or any({"head", "flags"}.issubset(classes.split())
                      for _, classes, _ in parser.rows)
     if "<table" not in html.lower() or not has_marker:
-        raise SourceLayoutChanged("TennisExplorer scoreboard structure missing")
+        raise _tag_source_error(SourceLayoutChanged("TennisExplorer scoreboard structure missing"), 'layout_missing')
     results, skipped = parse_results_page(html)
     return results, skipped
 
@@ -459,14 +468,18 @@ class TennisExplorerResultsProvider:
     def _fetch_html(self, url: str) -> str:
         # Same impersonation the Sportsbet scrape needs; plain urlopen gets
         # served a bot-check page often enough to look like "no results today".
-        from curl_cffi import requests
-
-        response = requests.get(url, impersonate="chrome", timeout=30)
+        try:
+            from curl_cffi import requests
+            response = requests.get(url, impersonate="chrome", timeout=30)
+        except Exception as exc:  # noqa: BLE001 - preserve original transport exception
+            _tag_source_error(exc, 'transport_error')
+            raise
         host = (urlsplit(str(response.url)).hostname or "").lower()
         if host != "tennisexplorer.com" and not host.endswith(".tennisexplorer.com"):
-            raise SourceLayoutChanged(f"TennisExplorer redirected to {host or 'unknown host'}")
+            raise _tag_source_error(SourceLayoutChanged(f"TennisExplorer redirected to {host or 'unknown host'}"),
+                                    'cross_host_redirect')
         if response.status_code != 200:
-            raise RuntimeError(
+            raise _tag_source_error(RuntimeError(
                 f"tennisexplorer results returned HTTP {response.status_code} for {url}"
-            )
+            ), 'http_status')
         return response.text
