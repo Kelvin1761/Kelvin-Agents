@@ -645,3 +645,41 @@ def test_hkjc_health_reports_missing_latest_formguide_run(tmp_path):
                  if i['code'] == 'FORMGUIDE_STALE_MISSING_RUN')
     assert issue['severity'] == 'warning'
     assert 'R2：3、7' in issue['message']
+
+
+def test_send_message_study_digest_attaches_primary_inline_buttons(monkeypatch) -> None:
+    monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
+    monkeypatch.setenv("WC_NOTIFY_TELEGRAM_TOKEN", "test-token")
+    monkeypatch.setenv("WC_NOTIFY_TELEGRAM_CHAT", "111")
+    monkeypatch.setenv("WC_NOTIFY_TELEGRAM_EXTRA", "222")
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    digest = "a" * 64
+    response = mock.MagicMock()
+    response.__enter__.return_value.read.return_value = b'{"ok": true}'
+    with mock.patch.object(
+        racing_telegram.urllib.request, "urlopen", return_value=response
+    ) as request:
+        result = send_message("study proposal", audience="primary", study_digest=digest)
+    assert result["ok"] is True and result["sent_targets"] == 1
+    body = json.loads(request.call_args.args[0].data.decode("utf-8"))
+    buttons = body["reply_markup"]["inline_keyboard"][0]
+    assert buttons == [
+        {"text": "接受研究", "callback_data": f"study:yes:{digest[:40]}"},
+        {"text": "拒絕", "callback_data": f"study:no:{digest[:40]}"},
+    ]
+    assert all(len(b["callback_data"].encode("utf-8")) <= 64 for b in buttons)
+
+    with pytest.raises(ValueError, match="invalid study notification"):
+        send_message("study proposal", audience="content", study_digest=digest)
+    with pytest.raises(ValueError, match="invalid study notification"):
+        send_message("study proposal", audience="primary", study_digest="bad")
+    with pytest.raises(ValueError, match="invalid study notification"):
+        send_message("x" * 5000, audience="primary", study_digest=digest)
+
+    with mock.patch.object(
+        racing_telegram.urllib.request, "urlopen", return_value=response
+    ) as request:
+        send_message("plain message", audience="primary")
+    plain_body = json.loads(request.call_args.args[0].data.decode("utf-8"))
+    assert "reply_markup" not in plain_body

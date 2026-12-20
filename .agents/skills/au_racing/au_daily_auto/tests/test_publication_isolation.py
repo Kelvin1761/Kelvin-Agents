@@ -698,3 +698,193 @@ def test_time_only_change_is_visible_before_no_change_shortcut(snapshot_fixture,
     assert S.step_dashboard(log, [folder], [], recover_unpublished=False)
     assert publish.call_count == (0 if change == 'unchanged' else 1)
     assert not log.data['races_updated'] and not log.data['races_added']
+
+
+def test_shadow_input_matches_checks_candidate_race_and_names(tmp_path, monkeypatch):
+    import hashlib
+    folder = folders(tmp_path, 'Alpha')[0]
+    hashes = {}
+    for suffix in ('Logic.json', 'Auto_Analysis.md', 'Auto_Scoring.csv'):
+        name = f'Race_1_{suffix}'
+        content = suffix.encode()
+        (folder / name).write_bytes(content)
+        hashes[name] = hashlib.sha256(content).hexdigest()
+    seen = []
+    monkeypatch.setattr(au_race_versions, 'check_candidate_race',
+                        lambda idx, f, item, entry: seen.append((idx, f, item, entry)))
+    item = {'race': 1, 'input_hashes': hashes}
+    assert S._shadow_input_matches(folder, item, object(), {'meeting': {}})
+    assert len(seen) == 1
+    bad_names = {'race': 1, 'input_hashes': {**{'Race_2_Logic.json': hashes['Race_1_Logic.json']},
+                                             **{k: v for k, v in hashes.items() if k != 'Race_1_Logic.json'}}}
+    assert not S._shadow_input_matches(folder, bad_names, object(), {'meeting': {}})
+
+
+def test_shadow_publish_verifies_carried_race_and_isolates_failure(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    folder = folders(tmp_path, 'Alpha')[0]
+    key = S.archive_dashboard_key(folder.name)
+    now = datetime(2026, 10, 24, 1, 0, tzinfo=timezone.utc)
+    start = now + timedelta(hours=1)
+    (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': start.timestamp(), '2': start.timestamp()}}))
+    log = S.RunLog('test', now.date(), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [2]}
+    log.data['au_shadow_receipts'] = [{'meeting': folder.name, 'races': [
+        {'race': 2, 'prediction_id': 'p2', 'start_at': start.isoformat(), 'expected_id': None, 'input_hashes': {}}]}]
+    payload = {'races': {key: {'races_by_analyst': {'auto': [{'race_number': 1}, {'race_number': 2}]}}}}
+    monkeypatch.setattr(S, 'SHADOW_ONLY', True)
+    monkeypatch.setattr(au_race_versions, 'INDEX_PATH', tmp_path / 'versions.sqlite')
+    monkeypatch.setattr(S, '_shadow_input_matches', lambda *a: True)
+    monkeypatch.setattr(au_race_versions.RaceVersions, 'publish', lambda *a, **k: {})
+
+    carried = []
+    monkeypatch.setattr(au_race_versions, 'check_carried_race',
+                        lambda idx, f, race, entry: carried.append((Path(f), race, entry)))
+    S._shadow_publish(log, [folder], payload)
+    assert len(carried) == 1 and carried[0][1] == 1
+    assert log.data['au_race_versions_shadow']['prior_verified'] == 1
+
+    monkeypatch.setattr(au_race_versions, 'check_carried_race', Mock(side_effect=ValueError('mismatch')))
+    log2 = S.RunLog('test', now.date(), tmp_path / 'run2.json', notify=False)
+    log2.data['per_race_refreshed'] = {folder.name: [2]}
+    log2.data['au_shadow_receipts'] = log.data['au_shadow_receipts']
+    S._shadow_publish(log2, [folder], payload)
+    assert log2.data['au_race_versions_shadow']['errors'] == 1
+    assert any('matching evidence missing (ValueError)' in str(w) for w in log2.data['warnings'])
+
+
+def test_progressive_shadow_publish_uses_separate_evidence_dir_and_isolates_missing_snapshot(
+    snapshot_fixture, tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+    import hashlib
+    from au_research_evidence import PROJECTION_NAME
+
+    log, _ = snapshot_fixture
+    meeting = tmp_path / '2026-12-08 Test Venue Race 1-2'
+    meeting.mkdir()
+    captured = datetime(2026, 12, 8, 1, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 12, 8, 2, 0, tzinfo=timezone.utc)
+    start_ts = int(start.timestamp())
+    snap = meeting / '_prediction_snapshots' / 'v1'
+    snap.mkdir(parents=True)
+
+    logic = {'horses': {'1': {'horse_name': 'Alpha Runner', 'python_auto': {'rank': 1, 'ability_score': 82.34}}}}
+    csv_text = 'race_number,horse_number,horse_name,rank,grade\n1,1,Alpha Runner,1,A\n'
+    md_text = '# Analysis\n'
+    logic_bytes = json.dumps(logic).encode('utf-8')
+    csv_bytes = csv_text.encode('utf-8')
+    md_bytes = md_text.encode('utf-8')
+    times_bytes = json.dumps({'decision_at': captured.isoformat(), 'missing': [],
+                              'races': {'1': start.isoformat()}}).encode('utf-8')
+    source_bytes = b'source'
+    source_name = '2026-12-08 Test Venue Race 1 Racecard.md'
+    proj_bytes = json.dumps({
+        'logic_files': [{
+            'name': 'Race_1_Logic.json',
+            'sha256': hashlib.sha256(logic_bytes).hexdigest(),
+            'horses': {'1': {'form_score': {'derivation': 'auto', 'sources': [
+                {'artifact': source_name, 'sha256': hashlib.sha256(source_bytes).hexdigest()}]}}},
+        }],
+        'market': {'status': 'missing_history', 'artifact': None, 'sha256': None, 'earliest_analysis': {}},
+    }).encode('utf-8')
+    artifacts = {
+        'Race_1_Logic.json': logic_bytes,
+        'Race_1_Auto_Scoring.csv': csv_bytes,
+        'Race_1_Auto_Analysis.md': md_bytes,
+        'Race_Start_Times.sealed.json': times_bytes,
+        source_name: source_bytes,
+        PROJECTION_NAME: proj_bytes,
+    }
+    for name, data in artifacts.items():
+        (snap / name).write_bytes(data)
+    for name in ('Race_1_Logic.json', 'Race_1_Auto_Scoring.csv', 'Race_1_Auto_Analysis.md'):
+        (meeting / name).write_bytes(artifacts[name])
+    (meeting / S.RACE_START_TIMES_FILE).write_text(
+        json.dumps({'races': {'1': start_ts}}), encoding='utf-8')
+
+    recs = [{'race': '1', 'rank': 1, 'selection_id': '1', 'selection': 'Alpha Runner',
+             'grade': 'A', 'source': 'Race_1_Auto_Scoring.csv'}]
+    manifest_bytes = json.dumps({
+        'domain': 'au',
+        'event_id': meeting.name,
+        'append_only': True,
+        'created_at': captured.isoformat(),
+        'files': [{'name': name, 'sha256': hashlib.sha256(data).hexdigest()}
+                  for name, data in artifacts.items()],
+        'recommendations': recs,
+    }).encode('utf-8')
+    (snap / 'manifest.json').write_bytes(manifest_bytes)
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+
+    frozen = tmp_path / 'spool' / 'inputs' / '0001' / meeting.name
+    frozen.mkdir(parents=True)
+    for name in ('Race_1_Logic.json', 'Race_1_Auto_Scoring.csv',
+                 'Race_1_Auto_Analysis.md', S.RACE_START_TIMES_FILE):
+        (frozen / name).write_bytes((meeting / name).read_bytes())
+    assert not (frozen / '_prediction_snapshots').exists()
+
+    key = S.archive_dashboard_key(meeting.name)
+    entry = {
+        'meeting': {'region': 'au', 'venue': 'Test Venue', 'date': '2026-12-08', 'analysts': ['auto']},
+        'races_by_analyst': {'auto': [{
+            'race_number': 1,
+            'start_time': start_ts,
+            'horses_count': 1,
+            'horses': [{'horse_number': 1, 'horse_name': 'Alpha Runner', 'rank': 1, 'ability_score': 82.3}],
+        }]},
+    }
+    payload = {'races': {key: entry}}
+    monkeypatch.setattr(S, 'SHADOW_ONLY', True)
+    monkeypatch.setattr(au_race_versions, '_now_utc', lambda: captured)
+
+    # 1. Explicit evidence_dir (current receipt shape) advances pointer.
+    receipt = {'meeting': meeting.name, 'snapshot': str(snap), 'evidence_dir': str(meeting),
+               'races': [{'race': 1, 'prediction_id': 'v1', 'manifest_sha256': manifest_sha}]}
+    S._shadow_candidates(log, meeting, receipt, start_folder=frozen)
+    log.data['au_shadow_receipts'] = [receipt]
+    S._shadow_publish(log, [frozen], payload)
+    assert log.data.get('au_race_versions_shadow', {}).get('errors', 0) == 0
+    assert au_race_versions.RaceVersions(au_race_versions.INDEX_PATH).get_published(
+        meeting.name, 1)['prediction_id'] == 'v1'
+
+    # 2. Legacy receipt without evidence_dir derives it from snapshot path.
+    legacy_db = tmp_path / 'versions_legacy.sqlite'
+    monkeypatch.setattr(au_race_versions, 'INDEX_PATH', legacy_db)
+    legacy_log = S.RunLog('test', captured.date(), tmp_path / 'legacy.json', notify=False)
+    legacy_receipt = {'meeting': meeting.name, 'snapshot': str(snap),
+                      'races': [{'race': 1, 'prediction_id': 'v1', 'manifest_sha256': manifest_sha}]}
+    S._shadow_candidates(legacy_log, meeting, legacy_receipt, start_folder=frozen)
+    legacy_log.data['au_shadow_receipts'] = [legacy_receipt]
+    S._shadow_publish(legacy_log, [frozen], payload)
+    assert legacy_log.data.get('au_race_versions_shadow', {}).get('errors', 0) == 0
+    assert au_race_versions.RaceVersions(legacy_db).get_published(
+        meeting.name, 1)['prediction_id'] == 'v1'
+
+    # 3. Missing snapshot records shadow error, leaves pointer unset, and does not block deploy.
+    missing_db = tmp_path / 'versions_missing.sqlite'
+    monkeypatch.setattr(au_race_versions, 'INDEX_PATH', missing_db)
+    missing_log = S.RunLog('test', captured.date(), tmp_path / 'missing.json', notify=False)
+    missing_receipt = {'meeting': meeting.name, 'snapshot': str(snap), 'evidence_dir': str(meeting),
+                       'races': [{'race': 1, 'prediction_id': 'v1', 'manifest_sha256': manifest_sha}]}
+    S._shadow_candidates(missing_log, meeting, missing_receipt, start_folder=frozen)
+    (snap / 'manifest.json').unlink()
+    missing_log.data['au_shadow_receipts'] = [missing_receipt]
+
+    def merge_entry(command, **kwargs):
+        merged = json.loads(Path(command[command.index('--base-snapshot') + 1]).read_text())
+        merged['meetings'] = [m for m in merged['meetings'] if m['venue'] != 'Test Venue']
+        merged['meetings'].append(entry['meeting'])
+        merged['races'][key] = entry
+        Path(command[command.index('--output-json') + 1]).write_text(json.dumps(merged))
+        Path(command[command.index('--output-html') + 1]).write_text('html')
+        return 0, 'ok'
+
+    deploy = Mock(return_value={'ok': True})
+    monkeypatch.setattr(S, 'run_cmd', merge_entry)
+    monkeypatch.setattr(S, 'deploy_dashboard', deploy)
+    assert S.step_dashboard(missing_log, [frozen], [], recover_unpublished=False, isolate_failures=True)
+    deploy.assert_called_once()
+    assert missing_log.data['cloudflare_deployment']['verified']['ok'] is True
+    assert missing_log.data['au_race_versions_shadow']['errors'] == 1
+    assert au_race_versions.RaceVersions(missing_db).get_published(meeting.name, 1) is None

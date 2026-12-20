@@ -59,6 +59,7 @@ HELP = ("我識嘅嘢：\n"
         "/recover au|hkjc|tennis  由已安裝排程執行有保護嘅復原\n"
         "/hkjc            強制分析最新 HKJC racecard\n"
         "/hkjc_reflect    抽賽果、覆盤並更新 HKJC dashboard\n"
+        "/study yes|no ID  處理研究建議（只批准進一步驗證）\n"
         "/help            呢個")
 
 
@@ -983,6 +984,54 @@ def save_offset(v: int) -> None:
     path.write_text(json.dumps({"offset": v}), encoding="utf-8")
 
 
+def _study(chat, sender, allowed, *, selector=None, action=None, callback=None):
+    chat_id = str(chat.get("id") or "")
+    if (not allowed or chat.get("type") != "private" or chat_id != str(allowed)
+            or str(sender.get("id") or "") != str(allowed) or sender.get("is_bot") is True):
+        return None
+    skills = _central_repo_root() / ".agents" / "skills"
+    if str(skills) not in sys.path:
+        sys.path.insert(0, str(skills))
+    from shared_wong_choi import learning_decisions
+    root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", Path.home() / "WongChoiData" / "WongChoiControl"))
+    actor = _authenticated_actor(chat_id, allowed)
+    try:
+        if callback is not None:
+            result = learning_decisions.decide_button(root, callback, actor=actor)
+        else:
+            result = learning_decisions.decide(root, selector, action, actor=actor)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return "未能記錄。建議可能已處理、已過期或證據有變，請以 Portfolio 最新版本為準。"
+    label = "已接受研究" if result["action"] == "yes" else "已拒絕研究"
+    title = " ".join(str(result.get("title") or "").split())[:160]
+    try:
+        from shared_wong_choi import research_update_worker
+        research_update_worker.launch(root, mode="all")
+    except (ImportError, OSError, ValueError):
+        return f"{label}｜{title}。更新暫未啟動，等下次覆盤核對。冇改模型。"
+    return f"{label}｜{title}。只記錄研究決定，冇改模型或落注。"
+
+
+def _study_callback(query, allowed):
+    if not isinstance(query, dict) or not isinstance(query.get("data"), str):
+        return False
+    msg = query.get("message")
+    data = query["data"]
+    if (not isinstance(msg, dict) or not isinstance(msg.get("chat"), dict)
+            or not isinstance(query.get("from"), dict) or not isinstance(msg.get("from"), dict)
+            or msg["from"].get("is_bot") is not True or not isinstance(query.get("id"), str)
+            or not re.fullmatch(r"study:(yes|no):[0-9a-f]{40}", data)):
+        return False
+    reply = _study(msg["chat"], query["from"], allowed, callback=data)
+    if reply is None:
+        return False
+    # answerCallbackQuery may already have expired by the next polling tick.
+    # Always send the authenticated private chat the durable result too.
+    api("answerCallbackQuery", callback_query_id=query["id"], text=reply[:150])
+    api("sendMessage", chat_id=str(allowed), text=reply, disable_web_page_preview=True)
+    return True
+
+
 def main() -> int:
     allowed = os.environ.get("WC_NOTIFY_TELEGRAM_CHAT", "")
     if not allowed or not os.environ.get("WC_NOTIFY_TELEGRAM_TOKEN"):
@@ -994,6 +1043,9 @@ def main() -> int:
     handled = 0
     for u in d.get("result") or []:
         save_offset(u["update_id"] + 1)
+        if "callback_query" in u:
+            handled += int(_study_callback(u["callback_query"], allowed))
+            continue
         msg = u.get("message") or {}
         chat_id = str((msg.get("chat") or {}).get("id") or "")
         if chat_id != str(allowed):
@@ -1010,7 +1062,18 @@ def main() -> int:
         fn_arg = COMMANDS_WITH_ARG.get(head)
         mutating_fn = MUTATING_COMMANDS_WITH_ARG.get(head)
         try:
-            if fn:
+            if head == "/study":
+                chat = msg.get("chat") or {}
+                sender = msg.get("from") or {}
+                if chat.get("type") != "private" or str(sender.get("id") or "") != str(allowed) or sender.get("is_bot") is True:
+                    continue
+                if len(parts) != 3:
+                    reply = "用法：/study yes|no ID"
+                else:
+                    reply = _study(chat, sender, allowed, selector=parts[2], action=parts[1].lower())
+                    if reply is None:
+                        continue
+            elif fn:
                 reply = fn()
             elif fn_arg:
                 reply = fn_arg(" ".join(parts[1:])[:64])

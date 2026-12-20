@@ -150,11 +150,34 @@ def _shadow_candidates(runlog, folder, receipt, *, start_folder=None):
         _shadow_error(runlog, f"{folder.name}: {type(exc).__name__}: {exc}")
 
 
-def _shadow_input_matches(folder, item):
+def _shadow_evidence_dir(meeting_name: str, receipt: dict | None) -> Path | None:
+    """Return the meeting directory owning snapshots for a shadow receipt."""
+    if not isinstance(receipt, dict):
+        return None
+    raw = receipt.get("evidence_dir")
+    if raw:
+        return Path(raw)
+    snapshot = receipt.get("snapshot")
+    if snapshot:
+        candidate = Path(snapshot).parent.parent
+        if candidate.name == meeting_name:
+            return candidate
+    return None
+
+
+def _shadow_input_matches(folder, item, index=None, entry=None, *, evidence_dir=None):
     hashes = item.get("input_hashes", {})
     if len(hashes) != 3 or not all(hashes.values()):
         return False
-    return all(hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest() == sha
+    if index is not None or entry is not None:
+        from au_race_versions import check_candidate_race
+        names = {f"Race_{item['race']}_{s}" for s in ("Logic.json", "Auto_Analysis.md", "Auto_Scoring.csv")}
+        if set(hashes) != names:
+            return False
+        kwargs = ({"evidence_dir": evidence_dir}
+                  if evidence_dir is not None and Path(evidence_dir) != Path(folder) else {})
+        check_candidate_race(index, folder, item, entry, **kwargs)
+    return all(Path(name).name == name and hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest() == sha
                for name, sha in hashes.items())
 
 
@@ -169,30 +192,61 @@ def _shadow_publish(runlog, meeting_dirs, payload):
     try:
         from au_race_versions import INDEX_PATH, RaceVersions
         receipts_by_meeting: dict[str, dict[str, dict]] = {}
+        evidence_by_meeting: dict[str, Path] = {}
+        evidence_by_item: dict[tuple[str, str], Path] = {}
         for receipt in runlog.data.get("au_shadow_receipts", []):
-            bucket = receipts_by_meeting.setdefault(receipt["meeting"], {})
+            meeting_name = receipt["meeting"]
+            bucket = receipts_by_meeting.setdefault(meeting_name, {})
+            ev_dir = _shadow_evidence_dir(meeting_name, receipt)
+            if ev_dir is not None:
+                evidence_by_meeting[meeting_name] = ev_dir
             for item in receipt.get("races", []):
-                bucket[str(item["race"])] = item
+                race_key = str(item["race"])
+                bucket[race_key] = item
+                if ev_dir is not None:
+                    evidence_by_item[(meeting_name, race_key)] = ev_dir
         index = RaceVersions(INDEX_PATH, timeout=0)
         for folder in meeting_dirs:
-            key = archive_dashboard_key(Path(folder).name)
+            folder_path = Path(folder)
+            key = archive_dashboard_key(folder_path.name)
             races = race_numbers_in_snapshot((payload.get("races") or {}).get(key))
-            items = receipts_by_meeting.get(Path(folder).name, {})
+            items = receipts_by_meeting.get(folder_path.name, {})
             for race in races:
                 item = items.get(str(race))
+                updated = (runlog.data.get("per_race_refreshed") or {}).get(folder_path.name)
+                if (item is None and isinstance(updated, list) and updated
+                        and all(type(n) is int and n > 0 and str(n) in items for n in updated)
+                        and str(race).isdigit() and int(race) not in updated):
+                    # The other races in a partial refresh deliberately have no new
+                    # receipt. Only a full match to the previous version is sufficient.
+                    try:
+                        from au_race_versions import check_carried_race
+                        ev_dir = evidence_by_meeting.get(folder_path.name)
+                        kwargs = ({"evidence_dir": ev_dir}
+                                  if ev_dir is not None and ev_dir != folder_path else {})
+                        check_carried_race(index, folder, int(race), payload["races"][key], **kwargs)
+                        counts = runlog.data.setdefault("au_race_versions_shadow", {"errors": 0})
+                        counts["prior_verified"] = counts.get("prior_verified", 0) + 1
+                    except Exception as exc:  # optional audit must not break publication
+                        _shadow_error(runlog, f"{folder_path.name} R{race}: matching evidence missing ({type(exc).__name__})")
+                    continue
                 if not item or "start_at" not in item or "expected_id" not in item:
-                    _shadow_error(runlog, f"{Path(folder).name} R{race}: matching evidence missing")
+                    _shadow_error(runlog, f"{folder_path.name} R{race}: matching evidence missing")
                     continue
                 try:
-                    if not _shadow_input_matches(folder, item):
-                        _shadow_error(runlog, f"{Path(folder).name} R{race}: matching evidence missing or inputs changed")
+                    ev_dir = (evidence_by_item.get((folder_path.name, str(race)))
+                              or evidence_by_meeting.get(folder_path.name))
+                    kwargs = ({"evidence_dir": ev_dir}
+                              if ev_dir is not None and ev_dir != folder_path else {})
+                    if not _shadow_input_matches(folder, item, index, payload["races"][key], **kwargs):
+                        _shadow_error(runlog, f"{folder_path.name} R{race}: matching evidence missing or inputs changed")
                         continue
-                    starts = json.loads((Path(folder) / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))["races"]
+                    starts = json.loads((folder_path / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))["races"]
                     start = datetime.fromtimestamp(float(starts[str(race)]), tz=timezone.utc)
-                    index.publish(Path(folder).name, item["race"], item["prediction_id"],
+                    index.publish(folder_path.name, item["race"], item["prediction_id"],
                                   expected_id=item["expected_id"], start_at=start)
                 except Exception as exc:  # noqa: BLE001
-                    _shadow_error(runlog, f"{Path(folder).name} R{race}: {type(exc).__name__}: {exc}")
+                    _shadow_error(runlog, f"{folder_path.name} R{race}: {type(exc).__name__}: {exc}")
     except Exception as exc:  # noqa: BLE001
         _shadow_error(runlog, f"publish: {type(exc).__name__}: {exc}")
 
@@ -205,6 +259,7 @@ def _shadow_receipt(runlog, folder, snapshot, recommendations, record):
         races = validate_snapshot_projection(snapshot, recommendations)
         sha = hashlib.sha256((snapshot / "manifest.json").read_bytes()).hexdigest()
         receipt = {"meeting": folder.name, "snapshot": str(snapshot),
+                   "evidence_dir": str(folder),
                    "races": [{"race": race, "prediction_id": record.get("prediction_id"),
                               "manifest_sha256": sha} for race in races]}
         json.dumps(receipt)  # optional data must never break a later runlog flush
@@ -2210,8 +2265,25 @@ def step_exotic_shadow(runlog: RunLog, today: date) -> None:
         rc, out = run_cmd([sys.executable, str(Path(__file__).with_name('au_exotic_shadow.py'))], timeout=120)
         if rc:
             detail = error_excerpt(out, rc)
-            log(f'⚠️ AU exotic shadow 失敗（唔影響主流程）：{detail}')
-            runlog.step('exotic-shadow', 'failed', detail=detail)
+            # Keep the failure and retry semantics. A projected acquisition window
+            # is diagnostic only, never proof the exchange has or lacks a price.
+            context = None
+            try:
+                scripts = str(PROJECT_ROOT / '.agents' / 'scripts')
+                if scripts not in sys.path:
+                    sys.path.insert(0, scripts)
+                from fixed_quote_health import failure_context
+                meetings = sorted(AU_RACING.glob(f'{today.isoformat()} * Race *-*'))
+                context = failure_context(meetings, day=today.isoformat(), now=datetime.now(ZoneInfo(TIMEZONE)))
+            except Exception:  # an unreadable timetable cannot obscure the original error
+                pass
+            message = (f"。按現時時間表估算，{context['expected']} 場中 {context['unconfirmed']} 場未確認封存，"
+                       f"冇合資格早價而未到收價時段 {context['no_quote_ahead']} 場，"
+                       f"時段內仍冇價 {context['no_quote_in_window']} 場，"
+                       f"開賽後仍欠封存 {context['missing_after_start']} 場，時間未明 {context['unknown_time']} 場。"
+                       if context else "。未能核對各場收價時段。")
+            log(f'⚠️ AU exotic shadow 失敗（唔影響主流程）：{detail}{message}')
+            runlog.step('exotic-shadow', 'failed', detail=detail, coverage_estimate=context)
         else:
             try:
                 # Worker prints its JSON status as the final line.
