@@ -761,3 +761,5 @@
 - [EXP-20261218-03](EXP-20261218-03-hkjc-sub200-pace-market-residual.md) — HKJC 上仗 sub200／近三仗／上仗步速交互對市場殘差：三臂 dev FAIL；覆蓋約 42%，c 相對市場變差。
 
 - [EXP-20261218-10 NBA 分鐘風險 MVP](EXP-20261218-10-nba-minutes-risk.md) — dev 預登記及資料可用性檢查。
+
+- [EXP-20261221-02](EXP-20261221-02-nba-pfinal-recalibration.md) — NBA p_final 樣本外再校準（11 月擬合、12 月驗證）：C1 logit 線性、C2 加緩衝兩個候選 log-loss 差 CI 均跨零，未證明改善；模型唔改。但再校準會令精選 42 注刪 22–40 注，精選 edge 對高 p 過度自信好敏感

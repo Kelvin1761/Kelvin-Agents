@@ -1,0 +1,18 @@
+{
+  "scope": "pre-tip available matching snapshot legs, excludes missing buffer for every version, no independent publication firewall; actual historical v2 cards not reconciled",
+  "summary": {
+    "reference_picks": 42,
+    "C1_picks": 11,
+    "C2_picks": 40,
+    "replayed_days": 19,
+    "unknown_buffer_milestones_excluded_all_versions": 23
+  },
+  "changes": {
+    "C1_removed": 40,
+    "C1_added": 9,
+    "C1_changed_days": 18,
+    "C2_removed": 22,
+    "C2_added": 20,
+    "C2_changed_days": 14
+  }
+}
