@@ -40,6 +40,19 @@ class JobFreshnessTests(unittest.TestCase):
         jf.PLIST_DIR = self._plist_dir
         self.tmp.cleanup()
 
+    def test_nba_warmup_retry_lock_and_exit_75_are_bad(self):
+        label = "nba-wong-choi.warmup"
+        manifest = self.t / "attempt-2.json"
+        jf.REGISTRY[label] = ([str(manifest)], 28)
+        manifest.write_text(json.dumps({"state": "blocked", "operations": [{"status": "skipped_locked"}]}))
+        self.assertEqual(jf.classify(label, 0)[0], "bad")
+        retry = "nba-wong-choi.warmup-retry"
+        log = self.t / "retry.log"
+        log.write_text('{"status":"warmup_retry_noop","reason":"過咗截止"}\n')
+        jf.REGISTRY[retry] = ([str(log)], 28)
+        self.assertEqual(jf.classify(retry, 75)[0], "bad")
+        self.assertEqual(jf.classify(retry, 0)[0], "ok")
+
     def test_problem_board_uses_heartbeat_timestamp_and_status(self):
         label = 'central-wong-choi.problem-board'
         self.assertTrue(self._reg[label][0][0].endswith('/bugs/last_run.json'))

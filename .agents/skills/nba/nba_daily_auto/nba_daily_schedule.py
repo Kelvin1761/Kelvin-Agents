@@ -2625,7 +2625,10 @@ def main() -> int:
         default="auto",
         help="Pregame snapshot role; auto derives it from the Sydney run time.",
     )
+    parser.add_argument("--warmup-retry-deadline", action="store_true")
     args = parser.parse_args()
+    if args.warmup_retry_deadline and (args.mode != "pregame" or args.freshness_role != "warmup" or not args.date):
+        parser.error("warmup retry deadline requires dated pregame warmup")
     if args.mode == "mark-no-prediction" and not (args.date and args.reason and args.marked_by):
         parser.error("--mode mark-no-prediction requires --date, --reason and --by")
 
@@ -2647,6 +2650,12 @@ def main() -> int:
             return 0 if args.mode != "mark-no-prediction" else TEMPORARY_FAILURE
         if wait:
             now = now_sydney()  # 可能等咗幾分鐘；新鮮度用真正開工嗰刻
+
+        if args.warmup_retry_deadline and now_sydney() > datetime.combine(
+            date.fromisoformat(target_date) - timedelta(days=1), time(20, 40), tzinfo=SYDNEY
+        ):
+            print(json.dumps({"status": "warmup_retry_cutoff", "reason": "過咗截止", "target_date": target_date}, ensure_ascii=False))
+            return 0
 
         if args.mode == "mark-no-prediction":
             # A manual audit action: no RunLog/Telegram, the marker is the record.

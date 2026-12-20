@@ -67,3 +67,14 @@ class WarmupLockWaitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_retry_cutoff_after_acquiring_lock(monkeypatch, tmp_path, capsys):
+    from datetime import datetime
+    import sys
+    monkeypatch.setattr(schedule, 'STATE_DIR', tmp_path)
+    monkeypatch.setattr(schedule, 'now_sydney', lambda: datetime(2026, 12, 20, 20, 40, 1, tzinfo=schedule.SYDNEY))
+    monkeypatch.setattr(schedule, 'acquire_lock', lambda *args: True)
+    monkeypatch.setattr(sys, 'argv', ['nba_daily_schedule.py', '--mode', 'pregame', '--date', '2026-12-21', '--freshness-role', 'warmup', '--warmup-retry-deadline'])
+    assert schedule.main() == 0
+    assert 'warmup_retry_cutoff' in capsys.readouterr().out

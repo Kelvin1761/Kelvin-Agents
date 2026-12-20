@@ -96,6 +96,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "hkjc-wong-choi.weekly": ([f"{HKD}/logs/launchd-weekly.log"], 172),
     "nba-wong-choi.final-refresh": ([_slot_glob("nba", "pregame", slot) for slot in NBA_FINAL_REFRESH_SLOTS], 20),
     "nba-wong-choi.warmup": ([_slot_glob("nba", "pregame", NBA_ROLE_SLOTS["warmup"])], 28),
+    "nba-wong-choi.warmup-retry": ([f"{NBD}/logs/launchd-warmup-retry.log"], 28),
     "nba-wong-choi.production": ([_slot_glob("nba", "pregame", NBA_ROLE_SLOTS["production"]), f"{NBD}/logs/launchd-production.log"], 28),
     "nba-wong-choi.bet-return": ([f"{NBD}/logs/run-*-bet-return.json"], 28),
     "nba-wong-choi.health": ([f"{CP}/nba/*/health/*/attempt-*.json"], 28),
@@ -981,6 +982,11 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         detail = (f"過期 {c['effective_age_hours']:.1f} 小時（{sleep_note}）"
                   if c['age_hours'] is not None else "從未寫過")
         return "bad", f"{label} 輸出過期：{detail}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
+    if label == "nba-wong-choi.warmup-retry" and exit_code == 75:
+        return "bad", f"{label} 補跑失敗或過咗截止（退出碼 75）"
+    if (label == "nba-wong-choi.warmup" and (c.get("state") or "").lower() == "blocked"
+            and c.get("skipped_locked") and Path(c.get("manifest_path") or "").name == "attempt-2.json"):
+        return "bad", f"{label} 第二次撞鎖跳過（{age}；補跑失敗）"
     if c.get("benign") and (exit_code in (None, 0) or c.get("current_run_evidence")):
         return "ok", f"{label}（benign：{c['benign']}，{age}）"
     if (c.get("state") or "").lower() == "blocked" and c.get("skipped_locked"):

@@ -90,6 +90,7 @@ _STATUS_ALIASES = {
     "running": RunState.RUNNING,
     "shadow_complete": RunState.SUCCEEDED,
     "skipped_locked": RunState.BLOCKED,
+    "warmup_retry_cutoff": RunState.BLOCKED,
     "succeeded": RunState.SUCCEEDED,
     "success": RunState.SUCCEEDED,
     "temporary_failure": RunState.PARTIAL,

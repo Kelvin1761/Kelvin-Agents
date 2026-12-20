@@ -59,6 +59,7 @@ DOMAIN_LABELS: dict[str, dict[str, tuple[str, ...]]] = {
             "com.antigravity.nba-wong-choi.production",
             "com.antigravity.nba-wong-choi.startup",
             "com.antigravity.nba-wong-choi.warmup",
+            "com.antigravity.nba-wong-choi.warmup-retry",
         )},
     },
     "tennis": {

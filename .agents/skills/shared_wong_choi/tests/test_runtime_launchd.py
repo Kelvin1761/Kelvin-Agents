@@ -195,3 +195,13 @@ def test_missing_unpaused_label_still_needs_attention(tmp_path: Path) -> None:
         paused_labels=frozenset(),
     )
     assert result["central"]["status"] == "attention"
+
+
+def test_warmup_retry_is_registered_for_runtime_and_rollback():
+    from shared_wong_choi.runtime_launchd import DOMAIN_LABELS
+    label = 'com.antigravity.nba-wong-choi.warmup-retry'
+    assert label in DOMAIN_LABELS['nba']
+    installer = Path(__file__).resolve().parents[2] / 'central_wong_choi/install_production_runtime.sh'
+    source = installer.read_text()
+    assert label in source.split('LABELS=(', 1)[1].split(')', 1)[0]
+    assert 'for label in $LABELS; do' in source.split('restore_runtime()', 1)[1]

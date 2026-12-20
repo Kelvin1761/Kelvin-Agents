@@ -90,3 +90,44 @@ def test_hard_failure_is_critical_and_never_release_eligible() -> None:
     event = operational_event(request, OperationResult(RunState.FAILED, "failed"))
     assert event.severity is Severity.CRITICAL
     assert event.release_eligible is False
+
+
+def test_warmup_lock_severity_requires_installed_retry(monkeypatch, tmp_path):
+    import shared_wong_choi.operational as op
+    from dataclasses import replace
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(op, '_loaded', lambda label: True)
+    class BeforeCutoff(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 20, 20, 39, tzinfo=tz)
+    monkeypatch.setattr(op, 'datetime', BeforeCutoff)
+    request = _request(Domain.NBA, 'pregame', '19:00')
+    locked = OperationResult(RunState.BLOCKED, 'skipped_locked')
+    assert operational_event(request, locked).severity is Severity.CRITICAL
+    plist = tmp_path / 'Library/LaunchAgents/com.antigravity.nba-wong-choi.warmup-retry.plist'
+    plist.parent.mkdir(parents=True)
+    plist.touch()
+    event = operational_event(request, locked)
+    assert event.severity is Severity.WARNING
+    assert '20:10 會自動補跑' in event.message
+    for result in (locked, OperationResult(RunState.BLOCKED, 'warmup_retry_cutoff'), OperationResult(RunState.PARTIAL, 'temporary_failure')):
+        assert operational_event(replace(request, identity=replace(request.identity, attempt=2)), result).severity is Severity.CRITICAL
+    assert operational_event(_request(Domain.NBA, 'pregame', '21:00'), locked).severity is Severity.CRITICAL
+
+
+def test_warmup_first_lock_after_cutoff_is_critical(monkeypatch, tmp_path):
+    import shared_wong_choi.operational as op
+    class AfterCutoff(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 10, 20, 20, 40, 1, tzinfo=tz)
+    monkeypatch.setattr(op, 'datetime', AfterCutoff)
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(op, '_loaded', lambda label: True)
+    plist = tmp_path / 'Library/LaunchAgents/com.antigravity.nba-wong-choi.warmup-retry.plist'
+    plist.parent.mkdir(parents=True)
+    plist.touch()
+    event = operational_event(_request(Domain.NBA, 'pregame', '19:00'), OperationResult(RunState.BLOCKED, 'skipped_locked'))
+    assert event.severity is Severity.CRITICAL
+    assert '補跑' not in event.message

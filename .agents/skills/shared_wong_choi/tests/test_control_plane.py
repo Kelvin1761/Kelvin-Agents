@@ -146,6 +146,43 @@ def _write_manifest(state_root: Path, identity: RunIdentity, state: RunState,
     return path
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("locked", "executed"), ("success", "already_succeeded"),
+    ("second", "attempt_2_exists"), ("missing", "attempt_1_not_skipped_locked"),
+    ("other_success", "already_succeeded"), ("failed", "attempt_1_not_skipped_locked"),
+])
+def test_scheduled_warmup_lock_retry(tmp_path, capsys, monkeypatch, case, expected):
+    from shared_wong_choi.control import RunManifest, manifest_path
+
+    first = RunIdentity(Domain.NBA, "pregame", date(2026, 12, 21), "19:00", 1)
+    if case != "missing":
+        if case in ("success", "failed"):
+            _write_manifest(tmp_path, first, RunState.SUCCEEDED if case == "success" else RunState.FAILED)
+        else:
+            manifest = RunManifest.create(manifest_path(tmp_path / "runs", first), first)
+            manifest.transition(RunState.RUNNING)
+            manifest.record_operation(Operation.PREDICT, "skipped_locked", detail={"exit_code": 0})
+            manifest.transition(RunState.BLOCKED)
+    if case in ("second", "other_success"):
+        _write_manifest(tmp_path, replace(first, attempt=2 if case == "second" else 3), RunState.SUCCEEDED)
+
+    calls = []
+    class Adapter:
+        def execute(self, request):
+            calls.append(request.identity)
+            return OperationResult(RunState.SUCCEEDED, "executed", detail={"exit_code": 0})
+
+    monkeypatch.setattr(M, "create_adapter", lambda *args: Adapter())
+    code = M.main(["--domain", "nba", "--mode", "pregame", "--freshness-role", "warmup",
+                   "--attempt", "2", "--max-attempts", "2", "--warmup-lock-retry",
+                   "--state-root", str(tmp_path)],
+                  now=datetime(2026, 12, 20, 20, 10, tzinfo=SYDNEY), repo_root=REPO_ROOT)
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload.get("reason", payload["status"]) == expected
+    assert calls == ([replace(first, attempt=2)] if case == "locked" else [])
+
+
 def test_a_failed_manifest_blocks_the_next_run_unless_forced(tmp_path: Path) -> None:
     """復原 job 存在嘅唯一目的就係重試一個失敗咗嘅 run。
 
@@ -308,3 +345,21 @@ def test_hkjc_recovery_third_identity_keeps_immediate_retry(tmp_path):
                                    'test', detail={'exit_code': 75 if len(calls) == 1 else 0})
     assert M.execute_with_retry(Adapter(), request, RetryPolicy(max_attempts=3)).state is RunState.SUCCEEDED
     assert calls == [3, 4]
+
+
+def test_warmup_retry_target_after_midnight():
+    assert M.infer_target_date(Domain.NBA, 'pregame', '19:00', now=datetime(2026, 12, 21, 0, 5, tzinfo=SYDNEY)) == date(2026, 12, 21)
+
+
+def test_warmup_retry_after_cutoff_noop(tmp_path, capsys, monkeypatch):
+    from shared_wong_choi.control import RunManifest, manifest_path
+    first = RunIdentity(Domain.NBA, 'pregame', date(2026, 12, 21), '19:00', 1)
+    manifest = RunManifest.create(manifest_path(tmp_path / 'runs', first), first)
+    manifest.transition(RunState.RUNNING)
+    manifest.record_operation(Operation.PREDICT, 'skipped_locked')
+    manifest.transition(RunState.BLOCKED)
+    monkeypatch.setattr(M, 'create_adapter', lambda *args: pytest.fail('must not start'))
+    code = M.main(['--domain', 'nba', '--mode', 'pregame', '--freshness-role', 'warmup', '--attempt', '2', '--max-attempts', '2', '--warmup-lock-retry', '--state-root', str(tmp_path)], now=datetime(2026, 12, 21, 0, 1, tzinfo=SYDNEY), repo_root=REPO_ROOT)
+    output = json.loads(capsys.readouterr().out)
+    assert code == 75 and output['reason'] == '過咗截止' and output['severity'] == 'critical'
+    assert output['target_date'] == '2026-12-21'

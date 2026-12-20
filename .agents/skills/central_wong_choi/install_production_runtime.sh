@@ -41,6 +41,7 @@ LABELS=(
   com.antigravity.nba-wong-choi.production
   com.antigravity.nba-wong-choi.startup
   com.antigravity.nba-wong-choi.warmup
+  com.antigravity.nba-wong-choi.warmup-retry
   com.antigravity.tennis-wong-choi.card
   com.antigravity.tennis-wong-choi.daily
   com.antigravity.tennis-wong-choi.recovery
