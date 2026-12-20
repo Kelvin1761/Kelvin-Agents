@@ -77,8 +77,9 @@ FALLBACK_MODELS = {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol",
 
 # Gemini（Antigravity CLI）：role -> (effort, write?)。
 # Kelvin 2026-12-04：訂咗 Gemini Pro 後按分級用 Neon（旗艦／B級覆核／sprint）同 Hydrogen（日常／自動化）；唔用 Flash/Lite。
-GEMINI_TIER_ORDER = ("neon", "hydrogen", "carbon")
+GEMINI_TIER_ORDER = ("helium", "neon", "hydrogen", "carbon")
 GEMINI_ROLES: dict[str, tuple[str, bool]] = {
+    "work": ("high", True),
     "scan": ("medium", False),
     "third": ("high", False),
     "quick": ("low", False),
@@ -88,16 +89,18 @@ GEMINI_ROLES: dict[str, tuple[str, bool]] = {
     "b_write": ("high", True),     # Neon B 級實作（寫完必經獨立 Sol／Opus 覆核）
 }
 GEMINI_ROLE_TIER: dict[str, str] = {
-    "scan": "hydrogen",
-    "third": "hydrogen",
-    "quick": "hydrogen",
-    "chore": "hydrogen",
-    "sprint": "neon",
+    "work": "helium",
+    "scan": "helium",
+    "third": "helium",
+    "quick": "helium",
+    "chore": "helium",
+    "sprint": "helium",
     "b_review": "neon",
-    "b_write": "neon",
+    "b_write": "helium",
 }
 # Gemini 用唔到嗰陣退返邊個 Codex 角色
 GEMINI_FALLBACK_ROLE = {
+    "work": "grunt",
     "scan": "quick",
     "quick": "quick",
     "chore": "chore",
@@ -150,7 +153,7 @@ def gemini_reset_seconds(text: str) -> float | None:
         return None
     d, h, mi, se = (int(x or 0) for x in m.groups())
     return float(d * 86400 + h * 3600 + mi * 60 + se)
-_GEMINI_SLUG = re.compile(r"^gemini-(\d+(?:\.\d+)*)-([a-z]+)-(low|medium|high|xhigh)$")
+_GEMINI_SLUG = re.compile(r"^gemini-(?:(\d+(?:\.\d+)*)-)?([a-z]+)-(low|medium|high|xhigh)$")
 _GEMINI_CATALOG: list[str] | None = None
 
 # 節流門檻（Kelvin 唔再自己用 Codex，所以唔使留額度畀佢）
@@ -250,7 +253,7 @@ def eligible_gemini(slugs: list[str]) -> list[str]:
     out = []
     for slug in slugs:
         m = _GEMINI_SLUG.match(slug)
-        if m and m.group(2) not in GEMINI_EXCLUDED:
+        if m and (m.group(1) or m.group(2) == "helium") and m.group(2) not in GEMINI_EXCLUDED:
             out.append(slug)
     return out
 
@@ -271,17 +274,21 @@ def latest_gemini(effort: str, slugs: list[str] | None = None, tier: str | None 
     by_base: dict[tuple, dict[str, str]] = {}
     for slug in slugs:
         m = _GEMINI_SLUG.match(slug)
-        if not m:
+        if not m or (not m.group(1) and m.group(2) != "helium"):
             continue
         name = m.group(2)
         if name in GEMINI_EXCLUDED:
             continue
-        by_base.setdefault((_version(m.group(1)), _gemini_tier_rank(name), name), {})[m.group(3)] = slug
+        by_base.setdefault((_version(m.group(1)) if m.group(1) else (0,), _gemini_tier_rank(name), name), {})[m.group(3)] = slug
     if not by_base:
-        base = f"gemini-4-{tier}" if tier else GEMINI_FALLBACK
+        base = ("gemini-helium" if tier == "helium" else f"gemini-4-{tier}") if tier else GEMINI_FALLBACK
         return f"{base}-{effort}"
     if tier:
         tier_keys = [k for k in by_base if k[2] == tier]
+        if not tier_keys and tier == "helium":
+            tier_keys = [k for k in by_base if k[2] == "hydrogen"]
+        if not tier_keys and tier in ("neon", "hydrogen"):
+            return f"gemini-4-{tier}-{effort}"  # 指定系列時唔好冒充另一系列
         efforts = by_base[max(tier_keys)] if tier_keys else by_base[max(by_base)]
     else:
         efforts = by_base[max(by_base)]
@@ -291,17 +298,46 @@ def latest_gemini(effort: str, slugs: list[str] | None = None, tier: str | None 
     return min(efforts.items(), key=lambda kv: abs(GEMINI_EFFORTS.index(kv[0]) - want))[1]
 
 
+
+def role_gemini_model(role: str, effort: str) -> str:
+    tier = GEMINI_ROLE_TIER.get(role)
+    if tier == "helium":
+        # Helium 同 Hydrogen 配額是否共用未知；同一 quota 檔暫記 Helium 冷卻，容許試 Hydrogen。
+        helium = latest_gemini(effort, tier="helium")
+        if gemini_paused_until(tier="helium") or model_is_bad(helium):
+            catalog = gemini_catalog()
+            hydrogen = [slug for slug in eligible_gemini(catalog) if _GEMINI_SLUG.match(slug).group(2) == "hydrogen"]
+            return latest_gemini(effort, slugs=hydrogen, tier="hydrogen")
+        catalog = gemini_catalog()
+        if role in ("sprint", "b_write") and catalog and not any(_GEMINI_SLUG.match(x).group(2) == "helium" for x in eligible_gemini(catalog)):
+            return latest_gemini(effort, tier="neon")
+    return latest_gemini(effort, tier=tier)
+
 def gemini_quota_file(pool: str = "gemini") -> Path:
     return control_root() / ("gemini_quota.json" if pool == "gemini" else "agy3p_quota.json")
 
 
-def gemini_paused_until(now: float | None = None, path: Path | None = None, pool: str = "gemini") -> float | None:
+def gemini_paused_until(now: float | None = None, path: Path | None = None, pool: str = "gemini", tier: str | None = None) -> float | None:
     now = time.time() if now is None else now
-    try:
-        until = float(json.loads((path or gemini_quota_file(pool)).read_text())["exhausted_until"])
-    except (OSError, ValueError, KeyError, TypeError):
+    base = path or gemini_quota_file(pool)
+    def read(target, requested):
+        try:
+            data = json.loads(target.read_text())
+            if data.get("tier") and data["tier"] != requested:
+                return None
+            until = float(data["exhausted_until"])
+            return until if until > now else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    legacy = read(base, tier)
+    if legacy:
+        return legacy
+    if pool != "gemini":
         return None
-    return until if until > now else None
+    if tier:
+        return read(base.with_name(f"{base.stem}_{tier}{base.suffix}"), tier)
+    pauses = [read(base.with_name(f"{base.stem}_{t}{base.suffix}"), t) for t in ("helium", "hydrogen")]
+    return min(pauses) if all(pauses) else None
 
 
 def _gemini_quota_error(text: str) -> bool:
@@ -1014,6 +1050,7 @@ def cmd_status(args) -> int:
                 elapsed = f"{w.elapsed_pct(time.time()):.1f}%" if w.resets_at > 0 else "未知"
                 print(f"  {name}：用咗 {w.effective_used(time.time()):.1f}%，時間過咗 {elapsed}，{_fmt_reset(w.resets_at)} 重置")
     print("agy3p 細池：只做少於 50k token 嘅任務")
+    print("Helium／Hydrogen 是否共用額度：未知；暫用 Gemini 共用 quota 記錄，Helium 429 先試 Hydrogen。")
     print("角色 → 模型：")
     for role, (family, effort, sandbox) in ROLES.items():
         mark = "✓" if role_allowed(role, state) else "✗"
@@ -1022,10 +1059,9 @@ def cmd_status(args) -> int:
     print("Gemini（agy）：" + (f"⛔ 額度用完，{_fmt_reset(paused)} 之後再試" if paused else "✓ 可派（撞 429 先按重置時間停派）"))
     for role, (effort, write) in GEMINI_ROLES.items():
         mark = "✗" if paused else "✓"
-        tier = GEMINI_ROLE_TIER.get(role)
         fb_role = GEMINI_FALLBACK_ROLE.get(role)
         fb = f"（停派時退返 Codex {fb_role}＝{ROLES[fb_role][0].title()}）" if fb_role else ""
-        print(f"  {mark} {role:<8} {latest_gemini(effort, tier=tier):<26} {'寫入' if write else '唯讀'}{fb}")
+        print(f"  {mark} {role:<8} {role_gemini_model(role, effort):<26} {'寫入' if write else '唯讀'}{fb}")
     colab = read_colab_usage()
     if colab is not None:
         print(f"Colab CLI：✓ Colab 優先（剩 {colab['balance']:.1f} CU）（rate {colab['rate_per_hr']:.2f}/hr，active={colab['active']}）")
@@ -1217,6 +1253,7 @@ PROBES = [  # (標籤, run 參數)：每日一次，最平設定
     ("Sol", ["review_sol", "--effort", "low"]),
     ("Astra", ["design", "--effort", "low"]),
     ("Hydrogen", ["quick", "--provider", "gemini", "--effort", "low"]),
+    ("Helium", ["quick", "--provider", "gemini", "--effort", "low"]),
 ]
 
 
@@ -1309,14 +1346,14 @@ PROBE_RETRY_WAIT = 600
 def _probe_slug(argv: list[str]) -> str | None:
     role = argv[0]
     if "gemini" in argv:
-        return latest_gemini(GEMINI_ROLES[role][0])
+        return argv[argv.index("--model") + 1] if "--model" in argv else role_gemini_model(role, GEMINI_ROLES[role][0])
     return latest_model(ROLES[role][0]) if role in ROLES else None
 
 
 def _probe_once() -> list[dict]:
     import tempfile
     results = []
-    child_env = {**os.environ, "WC_SKIP_VERSION_CHECK": "1", "WC_SKIP_RUN_HEALTH": "1"}
+    child_env = {**os.environ, "WC_SKIP_VERSION_CHECK": "1", "WC_SKIP_RUN_HEALTH": "1", "WC_MODEL_PROBE": "1"}
     with tempfile.TemporaryDirectory(prefix="model_probe_") as tmp:
         brief = Path(tmp) / "brief.md"
         brief.write_text("健康探測：唔使讀任何檔、唔使改任何嘢，只覆「OK」。\n", encoding="utf-8")
@@ -1324,6 +1361,10 @@ def _probe_once() -> list[dict]:
         repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=repo, capture_output=True)
         for label, argv in PROBES:
+            if label in ("Hydrogen", "Helium"):
+                tier = label.lower()
+                slugs = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == tier]
+                argv = [*argv, "--model", latest_gemini("low", slugs=slugs, tier=tier)]
             cmd = [sys.executable, str(Path(__file__).resolve()), "run", *argv, "--cd", str(repo),
                    "--prompt-file", str(brief), "--reply-limit", "20", "--timeout", "300",
                    "--title", f"健康探測 {label}", "--out", str(Path(tmp) / f"{label}.md")]
@@ -1349,9 +1390,9 @@ def _probe_once() -> list[dict]:
 ROUTES: dict[str, tuple[str, list[tuple[str, str]], str]] = {
     "lookup": ("A", [("quick", "gemini"), ("haiku", "claude"), ("quick", "codex"), ("opus", "")], "查詢、搵 code、讀 log"),
     "big-read": ("A", [("scan", "gemini"), ("sonnet", "claude"), ("quick", "codex"), ("opus", "")], "一次過讀大批資料／語料／實驗記錄"),
-    "edit": ("A", [("chore", "gemini"), ("chore", "codex"), ("sonnet", "claude"), ("opus", "")], "簡單機械式改動"),
-    "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改（Neon sprint 優先）"),
-    "heavy": ("A", [("grunt", "codex"), ("sprint", "gemini"), ("sonnet", "claude"), ("opus", "")], "大型實作、要跑 shell 測試、重構"),
+    "edit": ("A", [("chore", "gemini"), ("chore", "codex"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "簡單機械式改動"),
+    "feature": ("A", [("sprint", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "A 級細 feature、測試、批量改（Helium sprint 優先）"),
+    "heavy": ("A", [("work", "gemini"), ("grunt", "codex"), ("sonnet", "claude"), ("opus", "")], "大型實作、重構；Gemini 寫入唔准行 shell，測試由總指揮跑或直接揀 Terra"),
     "3d": ("C", [("grunt", "codex"), ("sprint", "gemini"), ("opus", "")], "3D／Blender（bpy）、Three.js（重算圖 offload 去 Colab）"),
     "review": ("B", [("review", "codex"), ("review_sol", "codex"), ("b_review", "gemini"), ("opus", "")], "B 級獨立覆核：Astra 優先、Sol 次選，其次 Gemini 4 Neon，唔落 Hydrogen／Sonnet"),
     "design": ("C", [("design", "codex"), ("review_sol", "codex"), ("b_review", "gemini"), ("opus", "")], "架構／實驗設計／難題"),
@@ -1410,8 +1451,7 @@ def candidate_problem(role: str, provider: str, codex: Limits | None, codex_stat
             return f"Claude 本週 {claude_used:.0f}% ≥ {CLAUDE_EXHAUSTED:.0f}%"
         return None
     if provider == "gemini":
-        tier = GEMINI_ROLE_TIER.get(role)
-        return gemini_problem or model_is_bad(latest_gemini(GEMINI_ROLES[role][0], tier=tier))
+        return gemini_problem or model_is_bad(role_gemini_model(role, GEMINI_ROLES[role][0]))
     if codex_state == "stop":
         return "Codex 停派"
     if not role_allowed(role, codex_state):
@@ -1579,8 +1619,7 @@ def _route_who(r: dict) -> str:
     if r["role"] in CLAUDE_SUBAGENTS:
         return f"Claude {CLAUDE_SUBAGENTS[r['role']]}"
     if r["provider"] == "gemini":
-        tier = GEMINI_ROLE_TIER.get(r["role"])
-        return f"Gemini {r['role']}（{latest_gemini(GEMINI_ROLES[r['role']][0], tier=tier)}）"
+        return f"Gemini {r['role']}（{role_gemini_model(r['role'], GEMINI_ROLES[r['role']][0])}）"
     return f"Codex {r['role']}（{latest_model(ROLES[r['role']][0])}）"
 
 
@@ -1762,16 +1801,20 @@ def cmd_run_gemini(args) -> int:
     pool = "agy3p" if role in AGY_ROLES else "gemini"
     paused = gemini_paused_until(pool=pool)
     if paused:
+        if pool == "gemini" and gemini_paused_until(tier="helium") and gemini_paused_until(tier="hydrogen"):
+            args._quota_tier = "hydrogen"
         print(f"⛔ 唔派：Gemini 額度用完，{_fmt_reset(paused)} 之後先再試。", file=sys.stderr)
         return 3
     try:
-        task = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else sys.stdin.read()
+        task = getattr(args, "_gemini_task", None) or (Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else sys.stdin.read())
     except OSError as exc:
         print(f"⛔ 讀唔到 brief：{exc}", file=sys.stderr)
         return 2
     if not task.strip():
         print("⛔ 冇任務內容。", file=sys.stderr)
         return 2
+    args._gemini_task = task
+    args._quota_tier = None
     cwd = _resolved(Path(args.cd or os.getcwd()))
     if not cwd.is_dir():
         print(f"⛔ --cd 唔存在：{cwd}", file=sys.stderr)
@@ -1787,10 +1830,19 @@ def cmd_run_gemini(args) -> int:
             print(f"⛔ {problem}", file=sys.stderr)
             return 2
     effort = "xhigh" if args.effort == "max" else (args.effort if args.effort in GEMINI_EFFORTS else default_effort)
-    model = args.model or (latest_agy_claude(role) if role in AGY_ROLES else latest_gemini(effort, tier=GEMINI_ROLE_TIER.get(role)))
+    model = args.model or (latest_agy_claude(role) if role in AGY_ROLES else role_gemini_model(role, effort))
     if not (re.fullmatch(r"claude-(opus|sonnet)-\d+(?:-\d+)*-(low|medium|high)", model) and model.startswith("claude-" + AGY_ROLES[role][0] + "-") if role in AGY_ROLES else eligible_gemini([model])):
         print(f"⛔ 唔准用 {model}（Kelvin 2026-11-25：唔用 Gemini Flash／Lite；型號要似 gemini-4-hydrogen-high）",
               file=sys.stderr)
+        return 2
+    model_match = _GEMINI_SLUG.match(model)
+    model_tier = model_match.group(2) if model_match else None
+    if model_tier and gemini_paused_until(pool=pool, tier=model_tier):
+        args._quota_tier = model_tier
+        print(f"⛔ {model_tier} 額度暫停。", file=sys.stderr)
+        return 3
+    if role == "b_review" and _GEMINI_SLUG.match(model).group(2) != "neon":
+        print("⛔ B 級 Gemini 覆核只准 Neon。", file=sys.stderr)
         return 2
     out_file = Path(args.out) if args.out else Path(
         os.environ.get("TMPDIR", "/tmp")) / f"gemini_{role}_{int(time.time())}.md"
@@ -1834,7 +1886,7 @@ def cmd_run_gemini(args) -> int:
         preamble = preamble.replace("任務：\n", rules + "\n任務：\n")
         if write:
             task = stage_agy_refs(task, cwd)
-        brief.write_text(preamble + task.strip() + (WRITE_TEST_RULES if write else "\n"), encoding="utf-8")
+        brief.write_text(preamble + task.strip() + ("\n\n測試由總指揮跑，唔好執行測試。\n" if write else "\n"), encoding="utf-8")
         gate_warning = warn_release_gates()
         proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=args.timeout + 60)
@@ -1878,10 +1930,14 @@ def cmd_run_gemini(args) -> int:
         until = time.time() + max(GEMINI_COOLDOWN, gemini_reset_seconds(raw_error or error) or 0.0)
         try:
             gemini_quota_file(pool).parent.mkdir(parents=True, exist_ok=True)
-            gemini_quota_file(pool).write_text(json.dumps({"exhausted_until": until, "error": error}, ensure_ascii=False))
+            quota_path = gemini_quota_file(pool)
+            if pool == "gemini" and model_tier:
+                quota_path = quota_path.with_name(f"{quota_path.stem}_{model_tier}{quota_path.suffix}")
+            quota_path.write_text(json.dumps({"exhausted_until": until, "error": error, "tier": model_tier} if pool == "gemini" else {"exhausted_until": until, "error": error}, ensure_ascii=False))
+            args._quota_tier = model_tier
             error += f"（已停派 Gemini 到 {_fmt_reset(until)}）"
             if pool == "gemini":
-                alert(f"⚠️ Gemini（Hydrogen）撞到額度上限，停派到 {_fmt_reset(until)}；期間 scan／quick／chore 退返 Luna、sprint 退返 Terra（Codex 都用唔到就 Sonnet／Haiku subagent）。")
+                alert(f"⚠️ Gemini {model} 撞到額度上限，到 {_fmt_reset(until)}；Helium 先試 Hydrogen，兩者是否共用額度未知。")
         except OSError:
             error += "（⚠️ 停派狀態寫唔到）"
     usage = data.get("usage") or {}
@@ -1955,9 +2011,23 @@ def _cmd_run(args) -> int:
     if role in GEMINI_ROLES and args.provider != "codex":
         why_not = gemini_unavailable()
         if why_not is None:
-            return cmd_run_gemini(args)
+            result = cmd_run_gemini(args)
+            if os.environ.get("WC_MODEL_PROBE") == "1":
+                return result
+            if getattr(args, "_quota_tier", None) == "helium" and role != "b_review":
+                hydrogen = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == "hydrogen"]
+                if hydrogen:
+                    args.model = latest_gemini(GEMINI_ROLES[role][0] if args.effort not in GEMINI_EFFORTS else args.effort, slugs=hydrogen, tier="hydrogen")
+                    result = cmd_run_gemini(args)
+                else:
+                    args._quota_tier = "hydrogen"
+            if getattr(args, "_quota_tier", None) != "hydrogen":
+                return result
+            why_not = "Hydrogen 額度暫停"
         fallback = GEMINI_FALLBACK_ROLE.get(role)
-        if fallback is None or args.provider == "gemini":
+        if fallback is None and getattr(args, "_quota_tier", None):
+            return result
+        if fallback is None or (args.provider == "gemini" and not getattr(args, "_quota_tier", None)):
             print(f"⛔ 唔派：{why_not}。", file=sys.stderr)
             return 3
         print(f"↪ {why_not}，{role} 改派 Codex {fallback}", file=sys.stderr)
@@ -1999,7 +2069,7 @@ def _cmd_run(args) -> int:
             return 2
 
     try:
-        task = Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else sys.stdin.read()
+        task = getattr(args, "_gemini_task", None) or (Path(args.prompt_file).read_text(encoding="utf-8") if args.prompt_file else sys.stdin.read())
     except OSError as exc:
         print(f"⛔ 讀唔到 brief：{exc}", file=sys.stderr)
         return 2

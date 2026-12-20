@@ -151,6 +151,8 @@ HKJC 跑法而家只有 `hkjc_racing_engine/run_style.py`。配備代碼／名�
 
 ### Claude 主導、Codex 分擔（Kelvin 2026-11-24）
 
+**2026-12-20 更新（Kelvin）**：Gemini Helium 取代 Hydrogen 同 Terra 做主力工作模型：quick／scan／third／chore 用 Helium，sprint／b_write 同寫入重活 work 用 Helium high；Helium 不可用時日常先試 Hydrogen，sprint／b_write 型號缺席時先試 Neon，之後退 Codex。Helium 429 暫記入 Gemini 共用 quota 檔並先試 Hydrogen；兩者額度是否共用未知。Gemini 寫入角色唔准行 shell，測試由總指揮跑，或直接揀 Terra。盲測兩題已知答案，Helium medium／high 全對，質素至少相當 Hydrogen、速度相若（證據：`/private/tmp/claude-501/s/685317910620/scratchpad/helium/`）。B 級獨立覆核仍係 Astra → Sol → Neon → Opus；Helium 未經另行盲測，唔准做 B 級覆核。以下舊分工描述如有衝突，以此更新為準。
+
 Kelvin 唔再自己開 Codex；**Claude Code 做主導**（計劃、判斷、拍板），自己決定幾時將子任務派畀 Codex CLI，
 唔使 Kelvin 開口。入口係 `.agents/scripts/codex_delegate.py`（`status` 報 Codex／Gemini 狀態、系列預算同收貨率；`route` 揀人；`run <角色>` 派工；Claude 額度用 `mcp__ccd_session_mgmt__get_usage` 睇），
 做法同 brief 範本喺 `.claude/skills/codex-delegate/`。角色一律揀該系列最新模型（`codex debug models`／`agy models` 即時讀，出新版即刻跟）。
