@@ -1,0 +1,152 @@
+{
+  "counts": {
+    "baseline": 40036,
+    "name_match": 40036,
+    "finish_mismatch": 13
+  },
+  "exceptions": [
+    {
+      "date": "2020-10-21",
+      "race": 2,
+      "number": 9,
+      "sectional_name": "百寶袋",
+      "sectional_code": "D008",
+      "replay_name": "百寶袋",
+      "sectional_finish": "2",
+      "replay_finish": 3,
+      "name_matches": true
+    },
+    {
+      "date": "2020-10-21",
+      "race": 2,
+      "number": 11,
+      "sectional_name": "好友祥勝",
+      "sectional_code": "C220",
+      "replay_name": "好友祥勝",
+      "sectional_finish": "3",
+      "replay_finish": 2,
+      "name_matches": true
+    },
+    {
+      "date": "2021-07-01",
+      "race": 2,
+      "number": 6,
+      "sectional_name": "威風凜凜",
+      "sectional_code": "D114",
+      "replay_name": "威風凜凜",
+      "sectional_finish": "12",
+      "replay_finish": 11,
+      "name_matches": true
+    },
+    {
+      "date": "2021-07-01",
+      "race": 2,
+      "number": 12,
+      "sectional_name": "好運多寶",
+      "sectional_code": "D400",
+      "replay_name": "好運多寶",
+      "sectional_finish": "11",
+      "replay_finish": 10,
+      "name_matches": true
+    },
+    {
+      "date": "2022-01-09",
+      "race": 2,
+      "number": 2,
+      "sectional_name": "精彩勇士",
+      "sectional_code": "D387",
+      "replay_name": "精彩勇士",
+      "sectional_finish": "2",
+      "replay_finish": 1,
+      "name_matches": true
+    },
+    {
+      "date": "2022-01-09",
+      "race": 2,
+      "number": 5,
+      "sectional_name": "魅影揚飛",
+      "sectional_code": "A354",
+      "replay_name": "魅影揚飛",
+      "sectional_finish": "1",
+      "replay_finish": 2,
+      "name_matches": true
+    },
+    {
+      "date": "2022-12-28",
+      "race": 8,
+      "number": 3,
+      "sectional_name": "加州一寶",
+      "sectional_code": "E431",
+      "replay_name": "加州一寶",
+      "sectional_finish": "1",
+      "replay_finish": 2,
+      "name_matches": true
+    },
+    {
+      "date": "2022-12-28",
+      "race": 8,
+      "number": 11,
+      "sectional_name": "財才",
+      "sectional_code": "H125",
+      "replay_name": "財才",
+      "sectional_finish": "2",
+      "replay_finish": 1,
+      "name_matches": true
+    },
+    {
+      "date": "2023-07-16",
+      "race": 8,
+      "number": 2,
+      "sectional_name": "自勝者強",
+      "sectional_code": "G345",
+      "replay_name": "自勝者強",
+      "sectional_finish": "4",
+      "replay_finish": 3,
+      "name_matches": true
+    },
+    {
+      "date": "2023-07-16",
+      "race": 8,
+      "number": 8,
+      "sectional_name": "九五赤兔",
+      "sectional_code": "H257",
+      "replay_name": "九五赤兔",
+      "sectional_finish": "3",
+      "replay_finish": 4,
+      "name_matches": true
+    },
+    {
+      "date": "2023-10-22",
+      "race": 3,
+      "number": 12,
+      "sectional_name": "快狠準",
+      "sectional_code": "H012",
+      "replay_name": "快狠準",
+      "sectional_finish": "2",
+      "replay_finish": 3,
+      "name_matches": true
+    },
+    {
+      "date": "2023-12-23",
+      "race": 7,
+      "number": 2,
+      "sectional_name": "錶之五知",
+      "sectional_code": "G286",
+      "replay_name": "錶之五知",
+      "sectional_finish": "3",
+      "replay_finish": 2,
+      "name_matches": true
+    },
+    {
+      "date": "2023-12-23",
+      "race": 7,
+      "number": 9,
+      "sectional_name": "木火兄弟",
+      "sectional_code": "G115",
+      "replay_name": "木火兄弟",
+      "sectional_finish": "2",
+      "replay_finish": 3,
+      "name_matches": true
+    }
+  ]
+}

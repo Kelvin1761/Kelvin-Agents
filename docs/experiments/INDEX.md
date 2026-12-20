@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261220-301](EXP-20261220-301-hkjc-front-residual.md) | 2026-12-20 | HKJC | 表現數字以外前段殘差 | **NEEDS MORE**：估算覆蓋 22.69%；2／4／6pp 功效 60%／80%／100%；待重建及核對現役回放，未做 A/B |
 | [EXP-20261218-08](EXP-20261218-08-nba-sgm-edge-legs.md) | 2026-12-18 | NBA | SGM edge 腿 dev 前後半重播 | 探索；固定抽水及無真 SGM 報價，未核實正式對照 |
 | [EXP-20261218-07](EXP-20261218-07-nba-sgm-two-leg-banker.md) | 2026-12-18 | NBA | Two-leg SGM dev replay | Exploratory; baseline not verified; ROI unavailable |
 | [EXP-20261218-09](EXP-20261218-09-nba-sgm-edge-forward.md) | 2026-12-18 | NBA | SGM edge 揀腿紙上 forward | **未完成、未啟動**：排程、tracker 同獨立覆核待辦 |

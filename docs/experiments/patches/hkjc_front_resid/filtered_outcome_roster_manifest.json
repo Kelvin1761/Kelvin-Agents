@@ -1,0 +1,43 @@
+{
+  "input_races": 3323,
+  "input_horses": 40036,
+  "excluded_races": 7,
+  "excluded_horses": 80,
+  "retained_races": 3316,
+  "retained_horses": 39956,
+  "verified_pre_race_weight": 0,
+  "weight_coverage": 0.0,
+  "weight_scope": "conservative roster: no verified source joined",
+  "output": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-front-residual-301/filtered_outcome_roster.jsonl",
+  "sha256": "57f99cd7b4c718dc58d5f72a5cbb3c24eae390893ae3fae3df92abe21f9acb67",
+  "excluded_keys": [
+    [
+      "2020-10-21",
+      2
+    ],
+    [
+      "2021-07-01",
+      2
+    ],
+    [
+      "2022-01-09",
+      2
+    ],
+    [
+      "2022-12-28",
+      8
+    ],
+    [
+      "2023-07-16",
+      8
+    ],
+    [
+      "2023-10-22",
+      3
+    ],
+    [
+      "2023-12-23",
+      7
+    ]
+  ]
+}

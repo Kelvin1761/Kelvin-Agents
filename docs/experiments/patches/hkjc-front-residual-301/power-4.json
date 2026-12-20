@@ -1,0 +1,63 @@
+{
+ "rate_top3": 0.24970597802967745,
+ "alpha_per_point": 0.13810526922369692,
+ "delta_points": 1.505306334219032,
+ "runs": [
+  {
+   "seed": 0,
+   "verdict": "PASS",
+   "dlogloss": [
+    -0.00081,
+    -0.00127,
+    -0.00035
+   ],
+   "error": null
+  },
+  {
+   "seed": 1,
+   "verdict": "PASS",
+   "dlogloss": [
+    -0.00084,
+    -0.00123,
+    -0.00045
+   ],
+   "error": null
+  },
+  {
+   "seed": 2,
+   "verdict": "PASS",
+   "dlogloss": [
+    -0.0007,
+    -0.00111,
+    -0.00031
+   ],
+   "error": null
+  },
+  {
+   "seed": 3,
+   "verdict": "PASS",
+   "dlogloss": [
+    -0.00092,
+    -0.0013,
+    -0.00054
+   ],
+   "error": null
+  },
+  {
+   "seed": 4,
+   "verdict": "REJECT",
+   "dlogloss": [
+    -0.00053,
+    -0.00095,
+    -0.00016
+   ],
+   "error": null
+  }
+ ],
+ "platform": "hkjc",
+ "gap_pp": 4.0,
+ "coverage": 0.2269395044459986,
+ "pass_rate": 0.8,
+ "advice": "值得做（理想訊號大多量到）",
+ "note": "合成訊號同模型無關、組別差精確 = 近似上限；真訊號同現有維度重疊，功效通常更低"
+}

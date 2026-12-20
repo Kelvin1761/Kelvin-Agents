@@ -1,0 +1,11 @@
+{
+  "raw_files": 4151,
+  "baseline_races": 3323,
+  "baseline_horses": 40036,
+  "matched": 40036,
+  "finish_mismatches": 13,
+  "first_v_available": 36343,
+  "first_v_share_all_baseline": 0.9077580177839945,
+  "top_quartile_coverage": 0.2269395044459986,
+  "invalid_historical_sections": 480
+}
