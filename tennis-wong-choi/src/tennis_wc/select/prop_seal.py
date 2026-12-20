@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tennis_wc.sources.name_matching import same_player_name
 from tennis_wc.pricing.families import family_for_market
 from tennis_wc.pricing.props import PRICED_FAMILIES
 from tennis_wc.select.featured import _utc
@@ -73,13 +75,53 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
         match_id = int(row["match_id"])
         if match_id not in names:
             meta = conn.execute(
-                "SELECT m.player_a_id, m.player_b_id, pa.name, pb.name, m.market_event_id "
-                "FROM matches m LEFT JOIN players pa ON pa.id = m.player_a_id "
-                "LEFT JOIN players pb ON pb.id = m.player_b_id WHERE m.id = ?", (match_id,)).fetchone()
-            names[match_id] = tuple(meta) if meta else (None,) * 5
+                "SELECT m.player_a_id, m.player_b_id, m.market_event_id "
+                "FROM matches m WHERE m.id = ?", (match_id,)).fetchone()
+            names[match_id] = tuple(meta) if meta else (None,) * 3
             event_ids.append(match_id)
-        a_id, b_id, a_name, b_name, market_event_id = names[match_id]
-        fixture = evidence.get("fixture") or {}
+        live_a, live_b, live_event = names[match_id]
+        fixture = evidence.get("fixture")
+        fixture = fixture if isinstance(fixture, dict) else {}
+        a_id, b_id = fixture.get("player_a_id"), fixture.get("player_b_id")
+        frozen_event = fixture.get("market_event_id")
+        if not isinstance(frozen_event, str) or not frozen_event.strip():
+            frozen_event = None
+        frozen_ok = (type(fixture.get("id")) is int and fixture.get("id") == match_id and type(a_id) is int and type(b_id) is int
+                     and a_id > 0 and b_id > 0 and a_id != b_id
+                     and isinstance(frozen_event, str) and bool(frozen_event.strip())
+                     and fixture.get("match_date") == match_date
+                     and fixture.get("fixture_status") == "ACTIVE")
+        live_matches = (frozen_ok and (live_a, live_b) == (a_id, b_id)
+                        and live_event == frozen_event)
+        replay_inputs = evidence.get("replay_inputs")
+        priced_meta = replay_inputs.get("meta") if isinstance(replay_inputs, dict) else None
+        names_match = (isinstance(priced_meta, dict) and type(priced_meta.get("id")) is int
+                       and priced_meta.get("id") == match_id
+                       and all(type(priced_meta.get(k)) is int for k in ("player_a_id", "player_b_id"))
+                       and (priced_meta.get("player_a_id"), priced_meta.get("player_b_id")) == (a_id, b_id)
+                       and all(isinstance(priced_meta.get(k), str) and priced_meta[k].strip()
+                               for k in ("a_name", "b_name")))
+        a_name, b_name = ((priced_meta["a_name"], priced_meta["b_name"])
+                          if live_matches and names_match else (None, None))
+        identity_status = "unverified"
+        if frozen_ok and not live_matches:
+            identity_status = "conflict"
+        elif frozen_ok and names_match:
+            # Quote rows do not carry event_id in the pricing SELECT; recover it
+            # only from the exact append-only row, after matching captured fields.
+            fields = ("match_id", "market_key", "market_name", "selection_name", "line", "odds",
+                      "source_provider", "bookmaker", "raw_response_id", "fetched_at", "created_at")
+            try:
+                stored = conn.execute(
+                    "SELECT event_id, " + ", ".join(fields) + " FROM market_odds_snapshots WHERE id=?",
+                    (quote.get("id"),)).fetchone()
+                if (type(quote.get("id")) is int and quote["id"] > 0 and stored
+                        and all(key in quote and quote[key] == stored[i + 1] for i, key in enumerate(fields))):
+                    identity_status = ("consistent" if stored[0] is not None and str(stored[0]).strip()
+                                       and stored[1] == match_id and stored[6] == row.get("decimal_odds")
+                                       and str(stored[7]).lower() == "sportsbet" else "conflict")
+            except (sqlite3.Error, TypeError, ValueError):
+                pass
         subject = row.get("subject_player_id")
         subject_position = "A" if subject is not None and subject == a_id else (
             "B" if subject is not None and subject == b_id else None)
@@ -87,16 +129,25 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
             position = {"over": "A", "under": "B"}.get(row.get("side"))
         else:
             position = subject_position
+        quote_name = quote.get("selection_name")
+        quote_matches = [pos for pos, name in (("A", a_name), ("B", b_name))
+                         if quote_name and name and same_player_name(quote_name, name)]
+        quote_position = quote_matches[0] if len(quote_matches) == 1 else None
+        quote_name_ambiguous = len(quote_matches) > 1
+        if identity_status == "consistent" and (subject_position is None or position is None
+                                                or (quote_position and quote_position != position)):
+            identity_status = "conflict"
         prediction_id = prediction_ids.get(match_id)
         prediction = conn.execute(
             "SELECT feature_set_version, created_at, pricing_json FROM predictions WHERE id=?",
             (prediction_id,)).fetchone() if prediction_id is not None else None
         sealed_rows.append({
             "event_id": match_id,
-            "sportsbet_event_id": fixture.get("market_event_id") or market_event_id,
+            "fixture_event_id": frozen_event,
+            "sportsbet_event_id": str(stored[0]) if identity_status == "consistent" else None, "identity_status": identity_status,
             "market_key": row.get("market_key"), "prop_scope": row.get("prop_scope"),
             "subject_player_id": subject, "subject_position": subject_position,
-            "player_position": position,
+            "player_position": position, "quote_name_ambiguous": quote_name_ambiguous,
             "player_id": a_id if position == "A" else b_id if position == "B" else None,
             "player_name": a_name if position == "A" else b_name if position == "B" else None,
             "player_a_id": a_id, "player_b_id": b_id, "player_a_name": a_name, "player_b_name": b_name,
@@ -115,12 +166,23 @@ def seal_priced_rows(conn, match_date, rows, prediction_ids, now, run_id, root=N
         })
     if not sealed_rows:
         return None
+    # One pricing run must not present contradictory identities for one event.
+    for event_id in event_ids:
+        same_event = [r for r in sealed_rows if r["event_id"] == event_id]
+        identities = {(r["player_a_id"], r["player_b_id"], r["sportsbet_event_id"],
+                       r["player_a_name"], r["player_b_name"]) for r in same_event}
+        if len(identities) > 1:
+            for item in same_event:
+                item["identity_status"] = "conflict"
     events = []
     for event_id in event_ids:
         event = resolve_event_start(conn, event_id, moment)
         earliest = earliest_known_start(conn, event_id, moment)
         event["earliest_start_utc"] = _iso(earliest) if earliest else None
-        event["players"] = (names[event_id][2], names[event_id][3])
+        event_rows = [r for r in sealed_rows if r["event_id"] == event_id]
+        identities = {(r["player_a_id"], r["player_b_id"], r["player_a_name"], r["player_b_name"])
+                      for r in event_rows}
+        event["players"] = (event_rows[0]["player_a_name"], event_rows[0]["player_b_name"]) if len(identities) == 1 else (None, None)
         events.append(event)
     payload = {"schema_version": SCHEMA_VERSION, "run_id": run_id, "match_date": match_date,
                "priced_at": _iso(priced), "sealed_at": _iso(moment), "events": events, "rows": sealed_rows,
@@ -183,11 +245,53 @@ def _published_at(directory: Path, seal: dict) -> tuple[datetime, dict] | None:
     return min(found, key=lambda f: f[0]) if found else None
 
 
+def _legacy_identity_conflict(row: dict) -> bool:
+    """Compare only identities already present in a legacy seal; never fill gaps."""
+    players = (row.get("player_a_id"), row.get("player_b_id"))
+    if all(p is not None for p in players):
+        if any(row.get(k) is not None and row[k] not in players for k in ("subject_player_id", "player_id")):
+            return True
+    evidence = row.get("pricing_evidence")
+    if evidence is None:
+        return False
+    if not isinstance(evidence, dict):
+        return True
+    fixture = evidence.get("fixture")
+    quote = evidence.get("quote")
+    replay = evidence.get("replay_inputs")
+    if fixture is not None and not isinstance(fixture, dict):
+        return True
+    if quote is not None and not isinstance(quote, dict):
+        return True
+    if replay is not None and not isinstance(replay, dict):
+        return True
+    fixture = fixture or {}
+    quote = quote or {}
+    meta = (replay or {}).get("meta")
+    if meta is not None and not isinstance(meta, dict):
+        return True
+    meta = meta or {}
+    pairs = ((fixture.get("id"), row.get("event_id")),
+             (fixture.get("player_a_id"), row.get("player_a_id")),
+             (fixture.get("player_b_id"), row.get("player_b_id")),
+             (fixture.get("market_event_id"), row.get("fixture_event_id")),
+             (quote.get("id"), row.get("quote_id")),
+             (quote.get("match_id"), row.get("event_id")),
+             (quote.get("event_id"), row.get("sportsbet_event_id")),
+             (quote.get("odds"), row.get("decimal_odds")),
+             (meta.get("id"), row.get("event_id")),
+             (meta.get("player_a_id"), row.get("player_a_id")),
+             (meta.get("player_b_id"), row.get("player_b_id")))
+    return any(a is not None and b is not None and a != b for a, b in pairs)
+
+
 def first_sealed_rows(root, since, until) -> list[dict]:
     """Earliest pre-start sealed row per (event, market, scope, subject, line, side).
 
     Only published seals are read: a non-hidden directory whose manifest.json lists the file with a
-    matching sha256. A row counts only if it has a quote id, its event status is ok, and
+    matching sha256. New rows require consistent frozen fixture and quote identities;
+    legacy rows remain visible with an explicit unverified tag. Each row must have a quote id,
+    event status ok, and
     the verified publish time is strictly before the EARLIEST kick-off any observation (seen by then) ever gave.
     First-seen is decided over ALL history; only afterwards is the since/until window applied.
     """
@@ -229,5 +333,11 @@ def first_sealed_rows(root, since, until) -> list[dict]:
     for row in first.values():
         row.pop("sealed_at_dt")
         if since <= str(row["match_date"]) <= until:
-            out.append(row)
+            if "identity_status" not in row and not _legacy_identity_conflict(row):
+                # Preserve historical first-seen output, but never upgrade its
+                # missing identity evidence into a positive status.
+                row["identity_status"] = "legacy_unverified"
+                out.append(row)
+            elif row.get("identity_status") == "consistent":
+                out.append(row)
     return sorted(out, key=lambda r: (r["sealed_at"], r["event_id"], str(r["market_key"]), str(r["side"])))

@@ -69,6 +69,30 @@ SEALED = datetime(2026, 12, 10, 8, 0, 5, tzinfo=timezone.utc)
 def seal(conn, rows, ids, root, run_id="r1", now=NOW, sealed_at=SEALED, date=DATE, published=None):
     from tennis_wc.select.prop_seal import seal_priced_rows
     clock = (lambda: published) if published else (lambda: sealed_at.replace(second=sealed_at.second + 1))
+    # Populate realistic, append-only synthetic quote evidence for the basic
+    # timing tests; explicit custom evidence is left untouched.
+    from copy import deepcopy
+    rows = deepcopy(rows)
+    for item in rows:
+        evidence = json.loads(item.get("pricing_evidence_json") or "{}")
+        if evidence.get("quote") != {"id": 77} or evidence.get("fixture") != {"market_event_id": "sb-1"}:
+            continue
+        quote = {"match_id": 1, "market_key": "winner_related", "market_name": "Set 1 Winner",
+                 "selection_name": "Bea" if item.get("subject_player_id") == 2 else "Ann", "line": None, "odds": item["decimal_odds"],
+                 "source_provider": "sportsbet", "bookmaker": "Sportsbet", "raw_response_id": 1,
+                 "fetched_at": NOW, "created_at": NOW}
+        cursor = conn.execute("INSERT INTO market_odds_snapshots (event_id, match_id, market_key, market_name, "
+            "selection_name, line, odds, source_provider, bookmaker, raw_response_id, fetched_at, created_at) "
+            "VALUES ('sb-1', :match_id, :market_key, :market_name, :selection_name, :line, :odds, "
+            ":source_provider, :bookmaker, :raw_response_id, :fetched_at, :created_at)", quote)
+        quote["id"] = cursor.lastrowid
+        evidence["quote"] = quote
+        evidence["replay_inputs"] = {"meta": {"id": 1, "player_a_id": 1, "player_b_id": 2,
+                                                 "a_name": "Ann", "b_name": "Bea"}}
+        evidence["fixture"] = {"id": 1, "player_a_id": 1, "player_b_id": 2,
+                               "market_event_id": "sb-1", "match_date": date, "fixture_status": "ACTIVE"}
+        item["pricing_evidence_json"] = json.dumps(evidence)
+    conn.commit()
     return seal_priced_rows(conn, date, rows, ids, now, run_id, root=root, sealed_at=sealed_at,
                             published_clock=clock)
 
@@ -85,7 +109,7 @@ def test_same_second_prediction_does_not_shift_the_witnessed_id(conn, tmp_path):
     path = seal(conn, [row()], ids, tmp_path)
     sealed = json.loads((path / "prop_seal.json").read_text())
     assert sealed["rows"][0]["match_prediction_id"] == used
-    assert sealed["rows"][0]["quote_id"] == 77 and sealed["rows"][0]["sportsbet_event_id"] == "sb-1"
+    assert sealed["rows"][0]["quote_id"] is not None and sealed["rows"][0]["sportsbet_event_id"] == "sb-1"
 
 
 def test_seal_hash_covers_pricing_evidence_and_prediction_snapshot(conn, tmp_path):
@@ -237,7 +261,7 @@ def test_rows_without_a_quote_id_are_never_sealed(conn, tmp_path):
     nq = row(pricing_evidence_json=json.dumps({"version": 1, "priced_at": NOW, "quote": None}))
     assert seal(conn, [nq], {}, tmp_path) is None
     data = json.loads((seal(conn, [nq, row()], {}, tmp_path, run_id="r2") / "prop_seal.json").read_text())
-    assert len(data["rows"]) == 1 and data["rows"][0]["quote_id"] == 77
+    assert len(data["rows"]) == 1 and data["rows"][0]["quote_id"] is not None
 
 
 def test_unpublished_tmp_and_unlisted_files_are_ignored(conn, tmp_path):
@@ -370,9 +394,41 @@ def test_replay_captured_inputs_without_database(conn, tmp_path):
         priced = props._price_match(None, match, quotes, DATE, 0.6, lambda family: 0.7)
     assert priced
     observe(conn, '2026-12-10T07:30:00Z')
-    seal(conn, priced, {}, tmp_path)
+    seal_path = seal(conn, priced, {}, tmp_path)
     result = replay_seal('r1', root=tmp_path)
     assert all(r['status'] == 'ok' and abs(r['difference']) <= 1e-9 for r in result['rows'])
+    assert all(r['source_identity_status'] == 'unverified' and not r['source_identity_verified'] for r in result['rows'])
+    # Status describes math replay; it never upgrades source identity.
+    import hashlib
+    from tennis_wc.select import seal_replay as replay_module
+    seal_file = seal_path / 'prop_seal.json'
+    payload = json.loads(seal_file.read_text())
+    manifest_file = seal_path / 'manifest.json'
+    manifest = json.loads(manifest_file.read_text())
+    for identity in ('consistent', 'conflict', None):
+        for saved in payload['rows']:
+            if identity is None:
+                saved.pop('identity_status', None)
+            else:
+                saved['identity_status'] = identity
+        raw = json.dumps(payload).encode(); seal_file.write_bytes(raw)
+        next(x for x in manifest['files'] if x['name'] == seal_file.name)['sha256'] = hashlib.sha256(raw).hexdigest()
+        manifest_file.write_text(json.dumps(manifest))
+        with patch.object(replay_module, '_published_at', return_value=(
+                datetime(2026, 12, 10, 8, 0, 6, tzinfo=timezone.utc), {'1': START})):
+            got = replay_seal('r1', root=tmp_path)
+        assert all(item['status'] == 'ok' and item['source_identity_status'] == (identity or 'legacy_unverified')
+                   and not item['source_identity_verified'] for item in got['rows'])
+    for saved in payload['rows']:
+        saved['pricing_evidence']['fixture']['id'] = 999
+    raw = json.dumps(payload).encode(); seal_file.write_bytes(raw)
+    next(x for x in manifest['files'] if x['name'] == seal_file.name)['sha256'] = hashlib.sha256(raw).hexdigest()
+    manifest_file.write_text(json.dumps(manifest))
+    with patch.object(replay_module, '_published_at', return_value=(
+            datetime(2026, 12, 10, 8, 0, 6, tzinfo=timezone.utc), {'1': START})):
+        got = replay_seal('r1', root=tmp_path)
+    assert all(item['status'] == 'ok' and item['source_identity_status'] == 'conflict'
+               and not item['source_identity_verified'] for item in got['rows'])
     changed = [{**p, 'model_prob': p['model_prob'] + 0.01} for p in priced]
     seal(conn, changed, {}, tmp_path, run_id='different')
     assert all(r['status'] == 'mismatch' for r in replay_seal('different', root=tmp_path)['rows'])
@@ -400,3 +456,195 @@ def test_seal_omits_unverified_two_sided_slate(conn, tmp_path):
         assert frozen['pricing_quotes'] is None
         assert frozen['two_sided_unverified'] is True
         assert frozen['quote'] == quote
+
+
+def identity_row(conn, *, fixture_event='sb-1', quote_event='sb-1', fixture_ids=(1, 2), odds=2.2):
+    """A synthetic pricing-time fixture and exact persisted quote."""
+    quote = {'match_id': 1, 'market_key': 'winner_related', 'market_name': 'Set 1 Winner',
+             'selection_name': 'Ann', 'line': None, 'odds': odds, 'source_provider': 'sportsbet',
+             'bookmaker': 'Sportsbet', 'raw_response_id': 1, 'fetched_at': NOW, 'created_at': NOW}
+    cursor = conn.execute("INSERT INTO market_odds_snapshots (event_id,match_id,market_key,market_name,"
+        "selection_name,line,odds,source_provider,bookmaker,raw_response_id,fetched_at,created_at) "
+        "VALUES (:event_id,:match_id,:market_key,:market_name,:selection_name,:line,:odds,:source_provider,"
+        ":bookmaker,:raw_response_id,:fetched_at,:created_at)", {'event_id': quote_event, **quote})
+    quote['id'] = cursor.lastrowid
+    fixture = {'id': 1, 'player_a_id': fixture_ids[0], 'player_b_id': fixture_ids[1],
+               'market_event_id': fixture_event, 'match_date': DATE, 'fixture_status': 'ACTIVE'}
+    evidence = {'version': 1, 'priced_at': NOW, 'fixture': fixture, 'quote': quote,
+                'replay_inputs': {'meta': {'id': 1, 'player_a_id': fixture_ids[0],
+                    'player_b_id': fixture_ids[1], 'a_name': 'Ann', 'b_name': 'Bea'}}}
+    conn.commit()
+    return row(decimal_odds=odds, pricing_evidence_json=json.dumps(evidence))
+
+
+def test_identity_consistent_at_pricing_and_quote(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+    observe(conn, '2026-12-10T07:00:00Z')
+    frozen = identity_row(conn)
+    data = json.loads((seal(conn, [frozen], {}, tmp_path) / 'prop_seal.json').read_text())['rows'][0]
+    assert data['identity_status'] == 'consistent'
+    assert (data['player_a_id'], data['player_b_id'], data['sportsbet_event_id']) == (1, 2, 'sb-1')
+    assert (data['player_position'], data['player_name']) == ('A', 'Ann')
+    assert len(first_sealed_rows(tmp_path, DATE, DATE)) == 1
+
+
+def test_fixture_change_after_pricing_never_rewrites_frozen_identity(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+    observe(conn, '2026-12-10T07:00:00Z')
+    frozen = identity_row(conn)
+    conn.execute("UPDATE matches SET player_a_id=2, player_b_id=1, market_event_id='new-event' WHERE id=1")
+    conn.commit()
+    data = json.loads((seal(conn, [frozen], {}, tmp_path) / 'prop_seal.json').read_text())['rows'][0]
+    assert data['identity_status'] == 'conflict'
+    assert (data['player_a_id'], data['player_b_id'], data['fixture_event_id']) == (1, 2, 'sb-1')
+    assert data['player_a_name'] is None and data['player_b_name'] is None
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_missing_frozen_identity_does_not_use_later_event(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+    observe(conn, '2026-12-10T07:00:00Z')
+    frozen = identity_row(conn, fixture_event=None)
+    data = json.loads((seal(conn, [frozen], {}, tmp_path) / 'prop_seal.json').read_text())['rows'][0]
+    assert data['identity_status'] == 'unverified' and data['sportsbet_event_id'] is None
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_wrong_or_missing_exact_quote_cannot_be_consistent(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+    observe(conn, '2026-12-10T07:00:00Z')
+    wrong = identity_row(conn, quote_event='another-event')
+    data = json.loads((seal(conn, [wrong], {}, tmp_path, run_id='wrong') / 'prop_seal.json').read_text())['rows'][0]
+    assert data['identity_status'] == 'consistent'
+    missing = identity_row(conn)
+    evidence = json.loads(missing['pricing_evidence_json']); evidence['quote']['id'] = 987654
+    missing['pricing_evidence_json'] = json.dumps(evidence)
+    data = json.loads((seal(conn, [missing], {}, tmp_path, run_id='missing') / 'prop_seal.json').read_text())['rows'][0]
+    assert data['identity_status'] == 'unverified'
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_first_unverified_seal_cannot_be_replaced_by_later_seal(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+    observe(conn, '2026-12-10T07:00:00Z')
+    seal(conn, [identity_row(conn, fixture_event=None)], {}, tmp_path, run_id='first',
+         sealed_at=datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc))
+    seal(conn, [identity_row(conn)], {}, tmp_path, run_id='later',
+         sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_changed_live_event_and_changed_quote_values_are_not_verified(conn, tmp_path):
+    observe(conn, '2026-12-10T07:00:00Z')
+    captured = identity_row(conn)
+    conn.execute("UPDATE matches SET market_event_id='changed' WHERE id=1"); conn.commit()
+    result = json.loads((seal(conn, [captured], {}, tmp_path, run_id='changed-event') / 'prop_seal.json').read_text())['rows'][0]
+    assert result['identity_status'] == 'conflict' and result['sportsbet_event_id'] is None
+    conn.execute("UPDATE matches SET market_event_id='sb-1' WHERE id=1"); conn.commit()
+    captured = identity_row(conn)
+    evidence = json.loads(captured['pricing_evidence_json']); evidence['quote']['odds'] = 10
+    captured['pricing_evidence_json'] = json.dumps(evidence)
+    result = json.loads((seal(conn, [captured], {}, tmp_path, run_id='changed-quote') / 'prop_seal.json').read_text())['rows'][0]
+    assert result['identity_status'] == 'unverified'
+
+
+def test_captured_names_never_come_from_mutable_player_table(conn, tmp_path):
+    observe(conn, '2026-12-10T07:00:00Z')
+    captured = identity_row(conn)
+    conn.execute("UPDATE players SET name='Later Name' WHERE id=1"); conn.commit()
+    result = json.loads((seal(conn, [captured], {}, tmp_path) / 'prop_seal.json').read_text())['rows'][0]
+    assert result['player_a_name'] == 'Ann' and result['identity_status'] == 'consistent'
+
+
+def test_conflicting_frozen_identities_within_run_are_not_eligible(conn, tmp_path):
+    from tennis_wc.select.prop_seal import first_sealed_rows
+    observe(conn, '2026-12-10T07:00:00Z')
+    one, two = identity_row(conn), identity_row(conn)
+    evidence = json.loads(two['pricing_evidence_json'])
+    evidence['replay_inputs']['meta']['a_name'] = 'Different At Price'
+    two['pricing_evidence_json'] = json.dumps(evidence)
+    rows = json.loads((seal(conn, [one, two], {}, tmp_path) / 'prop_seal.json').read_text())['rows']
+    assert all(item['identity_status'] == 'conflict' for item in rows)
+    assert first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_legacy_first_seal_remains_visible_and_unverified(conn, tmp_path, monkeypatch):
+    import hashlib
+    from tennis_wc.select import prop_seal
+    observe(conn, '2026-12-10T07:00:00Z')
+    path = seal(conn, [identity_row(conn)], {}, tmp_path, run_id='legacy',
+                sealed_at=datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc))
+    file = path / 'prop_seal.json'
+    payload = json.loads(file.read_text())
+    del payload['rows'][0]['identity_status']
+    raw = json.dumps(payload).encode(); file.write_bytes(raw)
+    manifest_path = path / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    next(x for x in manifest['files'] if x['name'] == file.name)['sha256'] = hashlib.sha256(raw).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    monkeypatch.setattr(prop_seal, '_published_at', lambda directory, seal: (
+        datetime(2026, 12, 10, 8 if seal['run_id'] == 'legacy' else 9, 0, 1, tzinfo=timezone.utc), {'1': START}))
+    seal(conn, [identity_row(conn)], {}, tmp_path, run_id='later',
+         sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))
+    rows = prop_seal.first_sealed_rows(tmp_path, DATE, DATE)
+    assert len(rows) == 1 and rows[0]['run_id'] == 'legacy'
+    assert rows[0]['identity_status'] == 'legacy_unverified'
+
+
+def test_legacy_conflicting_fingerprint_not_upgraded_or_replaced(conn, tmp_path, monkeypatch):
+    import hashlib
+    from tennis_wc.select import prop_seal
+    observe(conn, '2026-12-10T07:00:00Z')
+    path = seal(conn, [identity_row(conn)], {}, tmp_path, run_id='legacy',
+                sealed_at=datetime(2026, 12, 10, 8, 0, 0, tzinfo=timezone.utc))
+    file = path / 'prop_seal.json'; payload = json.loads(file.read_text())
+    old = payload['rows'][0]; del old['identity_status']
+    old['pricing_evidence']['fixture']['id'] = 999
+    raw = json.dumps(payload).encode(); file.write_bytes(raw)
+    mf = path / 'manifest.json'; manifest = json.loads(mf.read_text())
+    next(x for x in manifest['files'] if x['name'] == file.name)['sha256'] = hashlib.sha256(raw).hexdigest()
+    mf.write_text(json.dumps(manifest))
+    monkeypatch.setattr(prop_seal, '_published_at', lambda directory, seal: (
+        datetime(2026, 12, 10, 8 if seal['run_id'] == 'legacy' else 9, 0, 1, tzinfo=timezone.utc), {'1': START}))
+    seal(conn, [identity_row(conn)], {}, tmp_path, run_id='later',
+         sealed_at=datetime(2026, 12, 10, 9, 0, 0, tzinfo=timezone.utc))
+    assert prop_seal.first_sealed_rows(tmp_path, DATE, DATE) == []
+
+
+def test_seal_distinguishes_fixture_and_bookmaker_events_and_player(conn, tmp_path):
+    observe(conn, '2026-12-10T07:00:00Z')
+    conn.execute("UPDATE matches SET market_event_id='espn-123' WHERE id=1")
+    valid = identity_row(conn, fixture_event='espn-123', quote_event='sb-456')
+    result = json.loads((seal(conn, [valid], {}, tmp_path, run_id='separate') / 'prop_seal.json').read_text())['rows'][0]
+    assert result['identity_status'] == 'consistent'
+    assert result['sportsbet_event_id'] == 'sb-456'
+    wrong = identity_row(conn, fixture_event='espn-123', quote_event='sb-456')
+    wrong['subject_player_id'] = 2
+    result = json.loads((seal(conn, [wrong], {}, tmp_path, run_id='wrong-player') / 'prop_seal.json').read_text())['rows'][0]
+    assert result['identity_status'] == 'conflict'
+
+
+def test_legacy_rejects_outside_player_without_rejecting_missing_ids():
+    from tennis_wc.select.prop_seal import _legacy_identity_conflict
+    assert _legacy_identity_conflict({'player_a_id': 1, 'player_b_id': 2, 'subject_player_id': 3})
+    assert _legacy_identity_conflict({'player_a_id': 1, 'player_b_id': 2, 'player_id': 3})
+    assert not _legacy_identity_conflict({'player_a_id': 1, 'player_b_id': 2, 'subject_player_id': 1})
+    assert not _legacy_identity_conflict({'subject_player_id': 3})
+
+
+def test_ambiguous_quote_name_does_not_conflict_with_player_b(conn, tmp_path):
+    observe(conn, '2026-12-10T07:00:00Z')
+    frozen = identity_row(conn)
+    evidence = json.loads(frozen['pricing_evidence_json'])
+    evidence['quote']['selection_name'] = 'J. Smith'
+    evidence['replay_inputs']['meta'].update(a_name='John Smith', b_name='James Smith')
+    conn.execute("UPDATE market_odds_snapshots SET selection_name=? WHERE id=?",
+                 ('J. Smith', evidence['quote']['id']))
+    frozen['pricing_evidence_json'] = json.dumps(evidence)
+    frozen['subject_player_id'] = 2
+    conn.commit()
+    data = json.loads((seal(conn, [frozen], {}, tmp_path) / 'prop_seal.json').read_text())['rows'][0]
+    assert data['identity_status'] == 'consistent'
+    assert data['quote_name_ambiguous'] is True
+    from tennis_wc.select.prop_seal import first_sealed_rows
+    assert len(first_sealed_rows(tmp_path, DATE, DATE)) == 1

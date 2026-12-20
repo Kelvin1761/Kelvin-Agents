@@ -55,7 +55,7 @@ class EspnTennisProvider(TennisProvider):
     _HISTORICAL_TIMEOUT_SECONDS = 8
     _HISTORICAL_MAX_CONSECUTIVE_FAILURES = 6
 
-    def fetch_historical_matches(self, start_date: str, end_date: str) -> list[dict]:
+    def fetch_historical_matches(self, start_date: str, end_date: str, *, strict: bool = False) -> list[dict]:
         start = date.fromisoformat(start_date)
         end = date.fromisoformat(end_date)
         current = start
@@ -71,6 +71,8 @@ class EspnTennisProvider(TennisProvider):
                     body = get_json(url, params=params, timeout=self._HISTORICAL_TIMEOUT_SECONDS)
                     consecutive_failures = 0
                 except Exception as e:
+                    if strict:
+                        raise
                     consecutive_failures += 1
                     logger.error(f'Failed to fetch ESPN historical {tour} scoreboard: {e}')
                     if consecutive_failures >= self._HISTORICAL_MAX_CONSECUTIVE_FAILURES:

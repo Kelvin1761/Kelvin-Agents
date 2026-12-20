@@ -11,7 +11,7 @@ from tennis_wc.model.serve import ServeReturnProfile
 from tennis_wc.pricing import props
 from tennis_wc.select.learning_seal import default_output_root
 from tennis_wc.select.featured import _utc
-from tennis_wc.select.prop_seal import _published_at
+from tennis_wc.select.prop_seal import _legacy_identity_conflict, _published_at
 
 
 def replay_seal(seal_id: str, root=None) -> dict:
@@ -69,4 +69,13 @@ def replay_seal(seal_id: str, root=None) -> dict:
                             'difference': difference})
         except (KeyError, TypeError, ValueError) as exc:
             results.append({'market_key': row.get('market_key'), 'status': 'error', 'error': str(exc)})
+    # `status=ok` means mathematical replay matched, not identity/PIT proof.
+    # Old seals have no such attestation and must remain explicitly unverified.
+    for source, result in zip(seal['rows'], results):
+        identity = source.get('identity_status', 'legacy_unverified')
+        if 'identity_status' not in source and _legacy_identity_conflict(source):
+            identity = 'conflict'
+        result['source_identity_status'] = (identity if identity in
+            ('consistent', 'conflict', 'unverified', 'legacy_unverified') else 'unverified')
+        result['source_identity_verified'] = False
     return {'seal_id': seal_id, 'rows': results}

@@ -35,6 +35,9 @@ class CompositeTennisProvider(TennisProvider):
     def fetch_historical_matches(self, start_date: str, end_date: str) -> list[dict]:
         return self.espn.fetch_historical_matches(start_date, end_date)
 
+    def fetch_historical_matches_strict(self, start_date: str, end_date: str) -> list[dict]:
+        return self.espn.fetch_historical_matches(start_date, end_date, strict=True)
+
     def fetch_match_stats(self, match_id: str) -> dict:
         return self.espn.fetch_match_stats(match_id)
 

@@ -15,7 +15,7 @@ import logging
 import os
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from tennis_wc.store.db import get_connection
@@ -97,7 +97,7 @@ def _ingest_odds_reporting(ingest_odds, match_date: str) -> dict:
     return {"rows": rows, "errors": rejected}
 
 
-def refresh_sources(match_date: str, stages: Stages) -> None:
+def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
     from tennis_wc.sources.confirmed_metadata import backfill_confirmed_metadata_for_date
     from tennis_wc.sources.ingest_matches import ingest_default_history, ingest_upcoming_matches
     from tennis_wc.sources.ingest_odds import enrich_sportsbet_event_markets, ingest_odds
@@ -107,6 +107,7 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
     from tennis_wc.model.elo_builder import build_sackmann_elo
 
     year = int(match_date[:4])
+    event_receipts = None
     for label, step in (
         ("tournaments", lambda: ingest_tournaments(match_date, match_date)),
         ("rankings_atp", lambda: ingest_rankings("ATP", match_date)),
@@ -119,7 +120,9 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
         ("event_markets", lambda: enrich_sportsbet_event_markets(match_date)),
         ("metadata_backfill", lambda: backfill_confirmed_metadata_for_date(match_date)),
     ):
-        stages.run(label, step)
+        result = stages.run(label, step)
+        if label == "event_markets" and isinstance(result, dict):
+            event_receipts = result.get("receipt_attempts")
     # A day with only match-winner odds means the per-event pages failed.
     with get_connection() as conn:
         rows, markets = conn.execute("""
@@ -129,6 +132,7 @@ def refresh_sources(match_date: str, stages: Stages) -> None:
     if rows and markets <= 1:
         stages.errors.append({"source": "event_markets",
                               "error": "only_match_winner_odds_captured__multi_market_enrichment_incomplete"})
+    return event_receipts
 
 
 def merge_identities() -> dict:
@@ -239,7 +243,7 @@ def price_day(match_date: str, *, today: str) -> dict:
 
     stages = Stages()
     stages.run("settlement_backlog", lambda: settle_backlog(match_date))
-    refresh_sources(match_date, stages)
+    event_receipts = refresh_sources(match_date, stages)
     stages.run("identity_merge", merge_identities)
     with get_connection() as conn:
         slate = audit_current_slate(conn, match_date, apply=True)
@@ -248,12 +252,15 @@ def price_day(match_date: str, *, today: str) -> dict:
                                 "warning": f"held fixtures (excluded from card): {slate['held']}"})
     model = predict_matches(match_date, stages)
     props = stages.run("prop_pricing", lambda: price_props(match_date))
+    market_coverage_diagnostic = {}
     with get_connection() as conn:
         from tennis_wc import monitor
 
         stages.warnings += (monitor.silent_prop_families(conn, match_date)
-                            + monitor.market_group_coverage(conn, match_date)
+                            + monitor.market_group_coverage(conn, match_date, monitor.MIN_MARKET_COVERAGE,
+                                                            event_receipts, market_coverage_diagnostic)
                             + monitor.stale_serve_history(conn, match_date))
+    stages.imports["market_coverage"] = market_coverage_diagnostic
     report = stages.run("daily_report", lambda: write_report(match_date), source=False)
     payload = {
         "date": match_date, **model,
@@ -262,6 +269,7 @@ def price_day(match_date: str, *, today: str) -> dict:
         "report_path": str(report),
         "source_errors": stages.errors, "source_warnings": stages.warnings, "source_imports": stages.imports,
         "slate_integrity": slate, "stage_timings": stages.timings,
+        "market_coverage_diagnostic": market_coverage_diagnostic,
     }
     payload["readiness"] = readiness(payload, horizon=horizon(match_date, today))
     _record_run(match_date, payload)
@@ -427,6 +435,92 @@ def due_featured(conn, now: datetime) -> list[dict]:
     return due
 
 
+def _result_error_count(value) -> int:
+    """Count error fields, without retaining source messages or identities."""
+    if isinstance(value, dict):
+        count = 0
+        for key, item in value.items():
+            if key == "error":
+                count += int(item is not None)
+            elif key == "errors":
+                if isinstance(item, (list, tuple)):
+                    count += len(item)
+                else:
+                    count += int(bool(item))
+            elif isinstance(item, (dict, list, tuple)):
+                count += _result_error_count(item)
+        return count
+    if isinstance(value, (list, tuple)):
+        return sum(_result_error_count(item) for item in value)
+    return 0
+
+
+def _result_fetch_diagnostic(value) -> dict:
+    """Aggregate counters only. Do not mistake missing or discarded rows for successful import."""
+    if not isinstance(value, dict) or not value:
+        return {"state": "unknown", "source_errors": 0}
+
+    def valid_count(n):
+        return type(n) is int and 0 <= n <= 10_000_000
+
+    sources = {name: _result_error_count(value.get(name))
+               for name in ("tennismylife", "tennisexplorer")}
+    lookup = []
+    audit = value.get("lookup_audit")
+    incomplete = (audit is not None or value.get('provider') == 'composite') and (
+        not isinstance(audit, list) or len(audit) != 3)
+    seen = set()
+    for item in audit[:3] if isinstance(audit, list) else ():
+        if not isinstance(item, dict):
+            incomplete = True
+            continue
+        try:
+            day = date.fromisoformat(item.get("date", "")).isoformat()
+        except (ValueError, TypeError):
+            incomplete = True
+            continue
+        status, rows = item.get("state"), item.get("rows")
+        if (day in seen or day != item["date"] or not isinstance(status, str) or
+                not ((status == "ok" and valid_count(rows) and rows > 0)
+                     or (status == "empty" and valid_count(rows) and rows == 0)
+                     or (status in ("error", "not_attempted", "unknown") and rows is None))):
+            incomplete = True
+            continue
+        seen.add(day)
+        incomplete |= status in ("unknown", "not_attempted")
+        lookup.append({"date": day, "state": status, "rows": rows})
+    if value.get('provider') == 'composite' and not incomplete:
+        requested = value.get("lookup_dates")
+        incomplete = (not isinstance(requested, list) or requested != [entry["date"] for entry in lookup])
+    # A composite exception and its dated audit line describe the same failure.
+    reported = int(value.get("error") is not None)
+    sources["composite"] = max(reported, sum(item["state"] == "error" for item in lookup))
+    count = _result_error_count(value) + sources["composite"] - reported
+    counts = [value[k] for k in ("rows_seen", "lookup_rows_seen", "imported", "winners_seen") if k in value]
+    for source in ("tennismylife", "tennisexplorer"):
+        details = value.get(source)
+        if isinstance(details, dict):
+            counts.extend(details[k] for k in ("results_imported", "imported", "rows_parsed", "rows_seen")
+                          if k in details)
+        elif source in value:
+            incomplete = True
+    te = value.get("tennisexplorer")
+    skipped = te.get("rows_skipped", 0) if isinstance(te, dict) else 0
+    if count:
+        state = "source_error"
+    elif incomplete or not valid_count(skipped) or any(not valid_count(n) for n in counts):
+        state = "unknown"
+    elif skipped:
+        state = "partial"
+    elif any(counts):
+        state = "data_seen"
+    elif counts:
+        state = "no_rows_observed"
+    else:
+        state = "unknown"
+    return {"state": state, "source_errors": count, "errors_by_source": sources, "lookup_audit": lookup}
+
+
 def settle_finished_featured(now: datetime | None = None, *, fetch=None) -> dict:
     """Hourly tick: fetch results and settle, only when a 精選 match should be over.
 
@@ -440,7 +534,7 @@ def settle_finished_featured(now: datetime | None = None, *, fetch=None) -> dict
     now = now or datetime.now(timezone.utc)
     with get_connection() as conn:
         due = due_featured(conn, now)
-    summary: dict = {"due": len(due), "dates": [], "settled": 0, "errors": []}
+    summary: dict = {"due": len(due), "dates": [], "settled": 0, "errors": [], "fetch_diagnostics": []}
     if not due:
         return summary
     if fetch is None:
@@ -448,9 +542,13 @@ def settle_finished_featured(now: datetime | None = None, *, fetch=None) -> dict
     summary["dates"] = sorted(set().union(*(d["dates"] for d in due)))
     for day in summary["dates"]:
         try:
-            fetch(day)
+            diagnostic = _result_fetch_diagnostic(fetch(day))
+            summary["fetch_diagnostics"].append({"date": day, **diagnostic})
+            if diagnostic["source_errors"]:
+                summary["errors"].append(f"{day}: source errors ({diagnostic['source_errors']})")
         except Exception as exc:  # noqa: BLE001 - one bad date must not stop the others
-            summary["errors"].append(f"{day}: {type(exc).__name__}: {exc}")
+            summary["errors"].append(f"{day}: {type(exc).__name__}")
+            summary["fetch_diagnostics"].append({"date": day, "state": "exception", "source_errors": 0})
     ids = [d["prop_id"] for d in due]
     with get_connection() as conn:
         settle_props(conn)
