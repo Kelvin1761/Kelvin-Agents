@@ -139,6 +139,7 @@ def test_control_mismatch_warns_even_without_changed_counts(tmp_path, monkeypatc
 
 def test_both_runs_use_same_live_environment(tmp_path, monkeypatch):
     calls = []
+    monkeypatch.setattr(shadow.shadow_timer, 'stop_owned_group', lambda process: None)
     class Process:
         def __init__(self, cmd, **kwargs):
             calls.append((cmd, kwargs['env']))

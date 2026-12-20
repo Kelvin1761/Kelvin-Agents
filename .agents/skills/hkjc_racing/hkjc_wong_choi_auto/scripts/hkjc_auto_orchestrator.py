@@ -61,7 +61,7 @@ from wongchoi_paths import is_materialized_file
 from hkjc_formline_dedupe import before_cutoff, dedupe_opponents, strength_rating
 
 # Optional: horse-profile scraper for multi-season (近三季) readout enrichment.
-# DISPLAY-ONLY — failures degrade gracefully and never affect scoring.
+# Profile history supplies both runner descriptions and scoring inputs.
 _PROFILE_SCRAPER = None
 
 
@@ -175,7 +175,7 @@ def _attach_upcoming_entries(horses, meeting_date):
         import wongchoi_paths
         from hkjc_racing_engine import upcoming_entries
         root = Path(wongchoi_paths.HK_RACING)
-        if os.environ.get("WC_HKJC_LIVE_CARD") == "1":
+        if os.environ.get("WC_HKJC_LIVE_CARD") == "1" and os.environ.get("WC_HKJC_SHADOW") != "1":
             upcoming_entries.fetch_and_store(root)
         soon = upcoming_entries.entered_soon(root, meeting_date.isoformat())
     except Exception:
@@ -188,8 +188,28 @@ def _attach_upcoming_entries(horses, meeting_date):
             h_obj.setdefault("_data", {})["next_entry"] = soon[hid]
 
 
-def _enrich_profile_history(horses, *, as_of_date=None):
-    """Inject point-in-time, display-only multi-season profile fields.
+def _card_profile_history(race_file, horses, meeting_date):
+    if os.environ.get("WC_HKJC_SHADOW") == "1":
+        # Validate the entire race outside the optional per-horse catch. A
+        # broken observation must invalidate this comparison, never the card.
+        from hkjc_frozen_enrichment import replay_auto
+        reader = replay_auto(os.environ["WC_HKJC_STATS_ROOT"], race_file, horses, meeting_date)
+        return _enrich_profile_history(horses, as_of_date=meeting_date, reader=reader)
+
+    root = os.environ.get("WC_HKJC_FREEZE_STATS_TO")
+    if not root:
+        return _enrich_profile_history(horses, as_of_date=meeting_date)
+    observed = {}
+    _enrich_profile_history(horses, as_of_date=meeting_date, observed=observed)
+    try:
+        from hkjc_frozen_enrichment import capture_auto
+        capture_auto(root, race_file, horses, meeting_date, observed)
+    except Exception as exc:
+        logging.warning("未能保留 %s 評分用往績供退出對照 (%s)", Path(race_file).name, type(exc).__name__)
+
+
+def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=None):
+    """Inject point-in-time multi-season profile fields, some used for scoring.
 
     Same-day and future entries are excluded before any summary is built.  This
     matters when an archive is rescored after results have appeared on HKJC.
@@ -198,7 +218,7 @@ def _enrich_profile_history(horses, *, as_of_date=None):
     for h_obj in horses.values():
         if isinstance(h_obj, dict) and isinstance(h_obj.get("_data"), dict):
             h_obj["_data"].pop("rating_history", None)
-    scrape_horse_profile = _get_profile_scraper()
+    scrape_horse_profile = reader if reader is not None else _get_profile_scraper()
     if scrape_horse_profile is None:
         return
     for h_obj in horses.values():
@@ -220,7 +240,11 @@ def _enrich_profile_history(horses, *, as_of_date=None):
             prof = scrape_horse_profile(hid) or {}
             ents = prof.get("entries") or []
         except Exception:
+            if observed is not None:
+                observed[str(hid)] = None
             continue
+        if observed is not None:
+            observed[str(hid)] = prof
         # This snapshot is display-only; identity and chronology must be unambiguous.
         card = str(card_id or "").strip().upper()
         track = str(tw_id or "").strip().upper()
@@ -1224,7 +1248,7 @@ class HKJCAutoOrchestrator:
                 venue = _meeting_venue_for_logic(race_file)
                 if venue:
                     race_context["venue"] = venue
-            _enrich_profile_history(horses, as_of_date=meeting_date)
+            _card_profile_history(race_file, horses, meeting_date)
             _attach_upcoming_entries(horses, meeting_date)
             # 段速維度：L400 按負磅換算（入分）＋ 對馬會標準（只顯示）—— EXP-20261112-13
             _attach_past_runs(race_file, race_context, horses, meeting_date)

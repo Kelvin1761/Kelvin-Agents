@@ -250,6 +250,23 @@ def derive_urls(base_url, race_no):
     return racecard_url, formguide_url
 
 
+def _formguide_failure(stderr):
+    """Keep the exception, not a traceback header. Retry only known page navigation failures."""
+    tail = (stderr or "")[-8192:].splitlines()
+    errors = [line.strip() for line in tail
+              if re.match(r"^(?:[\w.]+\.)?[\w]*(?:Error|Exception):", line)]
+    line = errors[-1] if errors else next((s.strip() for s in reversed(tail) if s.strip()), "no stderr")
+    transient = bool(errors and re.match(
+        r"^playwright\._impl\._errors\.(?:TimeoutError: Page\.goto: Timeout [0-9]+ms exceeded"
+        r"|Error: Page\.goto: net::ERR_(?:TIMED_OUT|CONNECTION_(?:RESET|CLOSED|TIMED_OUT)|NETWORK_CHANGED))\b",
+        line,
+    ))
+    # No URLs, file paths, auth headers or terminal escapes in a diagnostic.
+    line = re.sub(r"(?i)(?:https?://|/|[a-z]:[\\/])\S+", "[path]", line)
+    line = re.sub(r"(?i)\b(authorization|cookie|password|token|secret|api.?key)\b.*", "[redacted]", line)
+    return "".join(c for c in line if c.isprintable())[:200], transient
+
+
 def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadline=None):
     """Extract racecard + formguide for a single race."""
     racecard_url, formguide_url = derive_urls(base_url, race_no)
@@ -285,9 +302,9 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
     # Formguide
     fg_file = os.path.join(output_dir, f"{date_prefix} Race {race_no} 賽績.md")
     try:
-        # Retry only the two transient source states. Short intervals and a
+        # Retry only an unavailable page or a known, temporary navigation failure. A
         # shorter retry timeout bound lock occupancy even if HKJC stalls later.
-        deadline = retry_deadline
+        deadline = retry_deadline if retry_deadline is not None else time.monotonic() + 90
         for attempt in range(3):
             remaining = deadline - time.monotonic() if deadline is not None else 90
             # 內層 Playwright 最壞 60s 導航＋3s 等＋解析：唔夠 70s 就唔開新一輪，免得截斷變硬失敗。
@@ -308,9 +325,13 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
             lines = (fg_result.stdout or '').splitlines(keepends=True)
             content = ''.join(l for l in lines if "Extracting form guide using Playwright" not in l)
             error = _content_error(content, 'Formguide', race_no)
-            transient = fg_result.returncode == 0 and (not content.strip() or (error and 'source not published/ready' in error))
-            if attempt == 0 and deadline is None:
-                deadline = time.monotonic() + 90
+            detail, navigation_failed = _formguide_failure(getattr(fg_result, 'stderr', ''))
+            transient = ((fg_result.returncode == 0 and
+                          (not content.strip() or (error and 'source not published/ready' in error)))
+                         or (fg_result.returncode == 1 and navigation_failed))
+            results['formguide_attempts'] = attempt + 1
+            if fg_result.returncode != 0 and navigation_failed:
+                results['formguide_last_navigation_failure'] = detail
             if (not transient or attempt == 2 or
                     time.monotonic() + 33 > deadline):
                 break
@@ -323,7 +344,7 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
         results['formguide_extract_failed'] = fg_result.returncode != 0
         if not ok:
             if fg_result.returncode != 0:
-                error = f"Formguide R{race_no}: extractor exit={fg_result.returncode}: {(fg_result.stderr or '')[:200]}"
+                error = f"Formguide R{race_no}: extractor exit={fg_result.returncode}: {detail}"
             results['errors'].append(error)
     except Exception as e:
         results['formguide_state'] = _artifact_state(fg_file, 'Formguide', race_no)

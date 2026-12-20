@@ -574,6 +574,7 @@ def test_lineup_does_not_scan_or_force_rerun_after_all_pools_closed(tmp_path, mo
     monkeypatch.setattr(schedule, 'meeting_dir_for', lambda *a, **k: tmp_path)
     monkeypatch.setattr(schedule, 'capture_prerace_odds', lambda *a: {'status': 'closed'})
     monkeypatch.setattr(schedule, 'collect_speedpro_best_effort', lambda *a: None)
+    monkeypatch.syspath_prepend(str(schedule.EXTRACTOR_SCRIPTS))
     import scan_lineup
     with mock.patch.object(scan_lineup, 'scan_race') as scan:
         assert schedule.run_lineup({}, tmp_path / 'state.json', meeting=meeting) == schedule.EXIT_OK

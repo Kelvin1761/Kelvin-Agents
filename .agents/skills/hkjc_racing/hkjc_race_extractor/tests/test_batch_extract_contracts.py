@@ -376,7 +376,7 @@ def test_formguide_nonzero_preserves_error_without_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(batch.subprocess, "run", run)
     result = batch.extract_single_race(1, "https://x/?racedate=2026/12/07&Racecourse=ST", str(tmp_path), "12-07")
     assert len(calls) == 2
-    assert calls[1] == 90
+    assert calls[1] == pytest.approx(90, abs=0.1)
     assert "exit=7" in result["errors"][-1] and "network broke" in result["errors"][-1]
 
 
@@ -403,3 +403,80 @@ def test_later_formguide_timeout_keeps_previous_result(tmp_path, monkeypatch):
     monkeypatch.setattr(batch.subprocess, 'run', fake_run)
     batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07', retry_deadline=1000)
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize('reason', [
+    'TimeoutError: Page.goto: Timeout 60000ms exceeded.',
+    'Error: Page.goto: net::ERR_CONNECTION_RESET at https://invalid.example/?token=no',
+])
+def test_formguide_navigation_retries_within_original_budget(tmp_path, monkeypatch, reason):
+    valid = '馬號: 1\n馬名: 測試\n' + '內容' * 60
+    failure = _completed('partial')
+    failure.returncode = 1
+    failure.stderr = ('Traceback (most recent call last):\n' + '  File "/private/test"\n' * 20
+                      + 'playwright._impl._errors.' + reason + '\nCall log:\n  - navigating to https://invalid.example/\n')
+    answers = iter([_completed(valid), failure, _completed(valid)])
+    monkeypatch.setattr(batch.subprocess, 'run', lambda *a, **kw: next(answers))
+    monkeypatch.setattr(batch.time, 'sleep', lambda s: None)
+    row = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07')
+    assert row['formguide_ok'] and row['formguide_attempts'] == 2 and row['formguide_state'] == 'fresh'
+    assert 'Page.goto' in row['formguide_last_navigation_failure']
+    assert 'invalid.example' not in row['formguide_last_navigation_failure']
+    assert (tmp_path / '12-07 Race 1 賽績.md').read_text() == valid
+
+
+def test_formguide_parser_error_preserves_file_and_reports_exception(tmp_path, monkeypatch):
+    original = '馬號: 1\n馬名: 測試\n' + '原來內容' * 60
+    path = tmp_path / '12-07 Race 1 賽績.md'
+    path.write_text(original)
+    failure = _completed('broken')
+    failure.returncode = 1
+    failure.stderr = ('Traceback (most recent call last):\n' + '  File "/private/test"\n' * 20
+                      + 'ValueError: bad table token=private-value\n')
+    answers = iter([_completed(original), failure])
+    monkeypatch.setattr(batch.subprocess, 'run', lambda *a, **kw: next(answers))
+    row = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07')
+    assert not row['formguide_ok'] and row['formguide_state'] == 'kept' and row['formguide_attempts'] == 1
+    assert 'ValueError: bad table' in row['errors'][-1] and 'private-value' not in row['errors'][-1]
+    assert path.read_text() == original
+
+
+def test_navigation_deadline_and_non_navigation_exceptions(tmp_path, monkeypatch):
+    error = 'playwright._impl._errors.TimeoutError: Page.goto: Timeout 60000ms exceeded.'
+    assert not batch._formguide_failure(error.replace('Page.goto', 'Locator.wait_for'))[1]
+    assert not batch._formguide_failure(error.replace('TimeoutError', 'ValueError'))[1]
+    clock = [100.]
+    monkeypatch.setattr(batch.time, 'monotonic', lambda: clock[0])
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs['timeout'])
+        if len(calls) == 1:
+            return _completed('')
+        clock[0] += 61.
+        reply = _completed('')
+        reply.stderr = error
+        reply.returncode = 1
+        return reply
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    row = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path),
+                                    '12-07', retry_deadline=190.)
+    assert len(calls) == 2 and row['formguide_attempts'] == 1 and 'Page.goto' in row['errors'][-1]
+
+
+def test_first_navigation_timeout_consumes_default_retry_budget(tmp_path, monkeypatch):
+    clock = [0.0]
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs['timeout'])
+        if len(calls) == 1:
+            return _completed('')
+        clock[0] += 60
+        result = _completed('', returncode=1)
+        result.stderr = 'playwright._impl._errors.TimeoutError: Page.goto: Timeout 60000ms exceeded'
+        return result
+    monkeypatch.setattr(batch.subprocess, 'run', run)
+    monkeypatch.setattr(batch.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(batch.time, 'sleep', lambda _: pytest.fail('retry after timeout'))
+    result = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07')
+    assert len(calls) == 2 and result['formguide_attempts'] == 1
+    assert 'Page.goto' in result['errors'][-1]
