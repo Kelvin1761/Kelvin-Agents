@@ -824,7 +824,11 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                             paired = value
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # A broken version must never fall back to a stale state cache.
-        if not isinstance(paired, int):
+        issue = (tracker.get("comparison_issues") or {}).get(test.key)
+        if issue and type(paired) is not int:
+            return {"count": None, "minimum": test.minimum, "status": "error",
+                    "note": f"上次評估未完成，會重試。{issue}"}
+        if type(paired) is not int:
             rough = (_group_race_count(root, test.since) if test.extra.get("count_filter") == "group"
                      else _race_count(root, test.since))
             return {"count": None, "rough_count": rough, "minimum": test.minimum,
@@ -832,6 +836,9 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                     "note": (f"夠場數（粗數 {rough}）但未評估；未核實配對" if rough >= test.minimum
                              else f"約 {rough} 場已完賽（未核實配對）")}
         count = paired
+        if issue:
+            return {"count": paired, "minimum": test.minimum, "status": "ready" if paired >= test.minimum else "error",
+                    "review_stage": "retry", "note": f"已有配對，未有判決。{issue}"}
         note = "已核實兩臂配對（上次評估）"
         if test.extra.get("count_filter") == "group":
             note += "；夠數後需要 Claude 手動評估分級賽"
@@ -872,6 +879,8 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         return {"count": None, "minimum": test.minimum, "status": "unknown", "note": f"未知 kind {test.kind}"}
     status = "ready" if count >= test.minimum else "collecting"
     out = {"count": count, "minimum": test.minimum, "status": status, "note": note}
+    if status == "ready" and test.kind == "harness_ab":
+        out["review_stage"] = "verification"
     return out
 
 
@@ -894,7 +903,7 @@ def _line(test: ForwardTest, item: dict) -> str:
     text = f"{ICON[item['status']]} {test.label}（{test.experiment}）：{display}"
     if item["status"] == "ready":
         text += f" —— 夠數：{test.action}"
-        if test.kind == "registered_arm" and item["note"]:
+        if (test.kind == "registered_arm" or item.get("review_stage") == "retry") and item["note"]:
             text += f"｜{item['note']}"
     elif item["note"] and item["status"] in {"stalled", "decided", "unknown", "error"}:
         text += f" —— {item['note']}"
@@ -988,8 +997,17 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         marker = "decided" if first_decided else item["status"]
         paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"} and (first_decided or marker == "ready")
         already = {marker, "ready"} if first_decided else {marker}
+        # Earlier releases used a single receipt for paired and frozen notices.
+        # Opt in on new decisions only. A legacy success must not be broadcast again.
+        version = None
+        if (first_decided and test.kind == "harness_ab"
+                and (tracker.get("judged", {}).get(test.key) or {}).get("notice_version") == 2):
+            version = _verdict_version(test, item, state)
         if paired_notification:
-            if paired_sent.get(test.key) or (test.kind == "foreign_hk_standard" and sent.get(test.key) == "ready"):
+            if version is not None:
+                if tracker.get("verdict_notified", {}).get(test.key) == version:
+                    continue
+            elif paired_sent.get(test.key) or (test.kind == "foreign_hk_standard" and sent.get(test.key) == "ready"):
                 continue
         elif sent.get(test.key) in already:
             continue
@@ -1005,7 +1023,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         elif item["status"] == "ready":
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"要做：{test.action}")
-            if test.kind == "registered_arm":
+            if test.kind == "registered_arm" or item.get("review_stage") == "retry":
                 message += f"；{item['note']}"
             else:
                 message += (f"{'；需要 Claude 手動評估分級賽' if test.extra.get('count_filter') == 'group' else ''}\n"
@@ -1013,13 +1031,15 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         else:
             message = (f"⚠️ Forward 測試冇累積：{test.label}（{test.experiment}）\n{item['note']}")
         # Legacy pending records are consumed once using their original message.
-        if paired_notification:
+        if paired_notification and version is None:
             message = pending.get(test.key, {}).get("message", message)
         try:
             if notify(message):
                 if paired_notification:
                     pending.pop(test.key, None)
                     paired_sent[test.key] = True
+                    if version is not None:
+                        tracker.setdefault("verdict_notified", {})[test.key] = version
                 else:
                     sent[test.key] = marker
                 if persist:
@@ -1260,6 +1280,18 @@ def _judge_foreign(test, judged, root, stamp):
     return line
 
 
+def _report_stamp(path: Path):
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+
+
+def _metric(value):
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
 def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, python: str,
                 out_dir: Path, stamp: Callable[[], str]) -> list[str]:
     """Run each ready ``harness_ab`` test once (pre-registered commands), freeze the verdict."""
@@ -1336,6 +1368,8 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         env = {"PYTHONDONTWRITEBYTECODE": "1"}
         (folder / ".complete").unlink(missing_ok=True)
         tracker.setdefault("paired", {}).pop(test.key, None)
+        issues = tracker.setdefault("comparison_issues", {})
+        issues.pop(test.key, None)
         base_cmd = [python, str(harness), "run", "--since", test.since, "--out", str(base)]
         if test.extra.get("base_arm"):
             base_cmd += ["--arm", test.extra["base_arm"]]
@@ -1366,22 +1400,35 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                     (folder / ".complete").write_text("complete\n", encoding="utf-8")
                     lines.append(f"ℹ️ {test.label} {paired} 場分級賽已配對，需 Claude 手動評估")
                     continue
+                previous_report = _report_stamp(cmp_path)
                 code, output = run_cmd(steps[2], timeout=3600, env_overlay=env)
                 if code != 0:
                     failed = f"exit={code}｜{output[-200:]}"
+                elif _report_stamp(cmp_path) == previous_report:
+                    failed = "評估器無寫新比較結果"
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 failed = f"配對證據無效：{exc}"
         if failed:
+            # The weekly report and public board only get a fixed reason, never subprocess output.
+            issues[test.key] = ("比較程序未能完成，下次週檢重試" if test.key in tracker["paired"]
+                                else "兩個版本未能配對，下次週檢重試")
             lines.append(f"⚠️ {test.label} 自動判失敗（下星期再試）：{failed}")
             continue
-        report = json.loads(cmp_path.read_text(encoding="utf-8"))
-        deltas = _compare_deltas(report)
-        if deltas["races"] != paired:
+        try:
+            report = json.loads(cmp_path.read_text(encoding="utf-8"))
+            deltas = _compare_deltas(report)
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            issues[test.key] = "比較結果格式有誤，下次週檢重試"
+            lines.append(f"⚠️ {test.label} 比較結果無效，唔判")
+            continue
+        if type(deltas["races"]) is not int or deltas["races"] != paired:
+            issues[test.key] = "比較結果同配對場數唔一致"
             lines.append(f"⚠️ {test.label} 配對數同評估器不一致，唔判")
             continue
         if test.extra.get("decision_rule") == "joint_lock2_rollback":
             gold, upper = deltas["gold"], deltas["capture_ci_high"]
-            if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (gold, upper)):
+            if not all(_metric(v) for v in (gold, upper)):
+                issues[test.key] = "比較結果欠有效 Gold 或 capture@5 信賴區間"
                 lines.append(f"⚠️ {test.label} 判定輸出缺 Gold 或 capture@5 CI，要人手睇 {cmp_path}")
                 continue
             # Comparator is OFF−ON. Its CI upper, negated, is the ON−OFF CI lower.
@@ -1393,19 +1440,21 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                     f"Gold Δ {100 * on_gold:+.2f}pp → {verdict}")
             (folder / ".complete").write_text("complete\n", encoding="utf-8")
             judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(), "passed": passed,
-                                "first_enough_notify": True,
+                                "first_enough_notify": True, "notice_version": 2,
                                 "missing_baseline": _key_list(cand_keys - base_keys),
                                 "missing_candidate": _key_list(base_keys - cand_keys),
                                 "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
                                              for p in (base, cand, cmp_path)}}
             lines.append("🧪 " + line)
             continue
-        if None in (deltas["gold"], deltas["good"], deltas["ndcg"]):
+        if not all(_metric(deltas[k]) for k in ("gold", "good", "ndcg")):
+            issues[test.key] = "比較結果欠有效指標"
             lines.append(f"⚠️ {test.label} 判定輸出缺欄位，要人手睇 {cmp_path}")
             continue
         if all(abs(deltas[k]) < 1e-12 for k in ("gold", "good", "ndcg")):
             changed = report.get("races_with_ranking_change")
             if type(changed) is not int or not 0 <= changed <= paired:
+                issues[test.key] = "欠有效排名變動場數"
                 lines.append(f"⚠️ {test.label} 缺少有效排名變動場數，唔判：{cmp_path}")
                 continue
             line = (f"{test.label}（{test.experiment}）forward {paired} 場："
@@ -1414,7 +1463,7 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                 line += "；⚠️ 兩臂排名完全一樣，可能 arm 冇生效"
             (folder / ".complete").write_text("complete\n", encoding="utf-8")
             judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(),
-                "verdict": "tie", "ranking_changed": changed, "first_enough_notify": True,
+                "verdict": "tie", "ranking_changed": changed, "first_enough_notify": True, "notice_version": 2,
                 "missing_baseline": _key_list(cand_keys - base_keys),
                 "missing_candidate": _key_list(base_keys - cand_keys),
                 "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (base, cand, cmp_path)}}
@@ -1426,7 +1475,7 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
         line = (f"{test.label}（{test.experiment}）forward {deltas['races']} 場：Gold Δ {100 * deltas['gold']:+.2f}pp、"
                 f"Good Δ {100 * deltas['good']:+.2f}pp、NDCG Δ {deltas['ndcg']:+.4f} → {verdict}")
         judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(), "passed": passed,
-                            "first_enough_notify": True,
+                            "first_enough_notify": True, "notice_version": 2,
                             "missing_baseline": _key_list(cand_keys - base_keys),
                             "missing_candidate": _key_list(base_keys - cand_keys),
                             "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest()

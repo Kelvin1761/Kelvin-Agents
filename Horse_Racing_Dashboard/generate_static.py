@@ -50,7 +50,10 @@ from services.au_benter_display import attach_benter
 from services.hkjc_benter_display import attach_hkjc_benter
 from config import AU_ANALYSIS_ROOT, HKJC_ANALYSIS_ROOT
 from services.nba_tracking import TRACKING_START_DATE, ladbrokes_summary
-from services.hkjc_insights import export_insights as export_hkjc_insights
+from services.hkjc_insights import (
+    export_insights as export_hkjc_insights,
+    select_insights as select_hkjc_insights,
+)
 from services.hkjc_roi_meta import export_race_meta as export_hkjc_race_meta
 from services.roi_board_export import export_roi_board
 from services.calibration_board_export import export_calibration_board
@@ -1286,13 +1289,10 @@ def generate_html(data):
     # the snapshot keeps the previous tables marked stale rather than dropping the page.
     try:
         insights = export_hkjc_insights(Path(__file__).resolve().parent.parent)
-        if insights.get("status") == "valid" or not data.get("hkjc_insights"):
-            data["hkjc_insights"] = insights
     except Exception as exc:
         print(f"   ⚠️ HKJC insights not available: {exc}")
-        if data.get("hkjc_insights"):
-            data["hkjc_insights"]["status"] = "valid"
-            data["hkjc_insights"]["stale"] = True
+        insights = {"status": "unavailable"}
+    data["hkjc_insights"] = select_hkjc_insights(insights, data.get("hkjc_insights"))
     # Paper selections have a separate denominator and are never added to ROI.
     try:
         from services.leader_board_export import build as export_leaders
