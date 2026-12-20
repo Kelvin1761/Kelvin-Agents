@@ -741,3 +741,23 @@ def test_3pm_shadow_uses_live_m3_mean(monkeypatch):
     assert leg.p_3pm_bb_formula == 'm3'
     side = report.sidecar('', odds, package, legs, [], None, {})
     assert next(row for row in side['legs'] if row['market'] == 'fg3m')['p_3pm_bb_formula'] == 'm3'
+
+
+def test_featured_v2_activation_uses_sidecar_game_date(monkeypatch):
+    from nba_engine import featured
+    odds, package = game()
+    v1 = {'rule': featured.RULE, 'player': 'P', 'market': 'pts', 'ou_line': 9.5,
+          'side': 'over', 'edge': .1, 'p_model': .6}
+    v2 = {**v1, 'rule': featured.V2_RULE}
+    monkeypatch.setattr(featured, 'game_pick', lambda *args, **kwargs: v1)
+    calls = []
+    def filter_v2(picks, sidecars):
+        calls.append((picks, sidecars))
+        return [v2], picks, []
+    monkeypatch.setattr(featured, 'v2_day', filter_v2)
+    package['meta']['date'] = '2026-12-21'
+    _, _, _, old = analyse(odds, package, paused='test')
+    assert old['featured'] == v1 and 'featured_v1_shadow' not in old and not calls
+    package['meta']['date'] = '2026-12-22'
+    _, _, _, new = analyse(odds, package, paused='test')
+    assert new['featured'] == v2 and new['featured_v1_shadow'] == v1 and len(calls) == 1

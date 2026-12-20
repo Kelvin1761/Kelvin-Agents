@@ -15,7 +15,7 @@ from nba_engine.featured import daily_top
 from nba_engine.featured_strategy_shadow import select_balanced, select_buffer
 
 START = '2026-12-15'
-ARMS = ('buffer_ge_0_5', 'ou_balanced')
+ARMS = ('buffer_ge_0_5', 'ou_balanced', 'v1_shadow')
 
 
 def availability_file(arm):
@@ -31,9 +31,9 @@ def check_availability(day, root, folder, tags, now):
     if not path.exists():
         return 0
     payload = json.loads(path.read_text())
-    for arm in ARMS:
+    for arm in payload['arms']:
         availability.check(folder, payload['arms'][arm], tags, now=now, filename=availability_file(arm))
-    return sum(len(payload['arms'][arm]) for arm in ARMS)
+    return sum(len(picks) for picks in payload['arms'].values())
 
 
 def record(day, folder, snapshot, root, firewall, *, now=None):
@@ -81,7 +81,8 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
     if not seal_entry or seal_entry.get('sha256') != hashlib.sha256(seal_raw).hexdigest() or seal_entry.get('bytes') != len(seal_raw):
         raise ValueError('unverified sealed tip times')
     seal = json.loads(seal_raw)
-    sidecars, picks, cutoffs, late = {}, [], [], []
+    sidecars, picks, baseline, cutoffs, late = {}, [], [], [], []
+    has_v1_shadow = True
     for tag, report, odds, captured in verified:
         tip = datetime.fromisoformat(json.loads(odds.read_text())['event_start_time'].replace('Z', '+00:00'))
         official = datetime.fromisoformat(seal['games'][tag]['start_utc'].replace('Z', '+00:00'))
@@ -92,6 +93,8 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         if not isinstance(data.get('two_way_legs'), list) or not isinstance(data.get('legs'), list):
             raise ValueError('missing sidecar fields')
         picks.extend({**p, 'game_tag': tag} for p in data.get('featured', []) if _valid_pick(p))
+        has_v1_shadow &= 'featured_v1_shadow' in data
+        baseline.extend({**p, 'game_tag': tag} for p in data.get('featured_v1_shadow', data.get('featured', [])) if _valid_pick(p))
         if now >= tip:
             late.append(tag)
         else:
@@ -101,7 +104,9 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         return 'already_recorded'
     if not sidecars:
         return 'after_tip'
-    picks = [p for p in daily_top(picks) if p['game_tag'] in sidecars]
+    baseline = [p for p in daily_top(baseline) if p['game_tag'] in sidecars]
+    allowed = {p['game_tag'] for p in baseline}
+    picks = [p for p in daily_top(picks) if p['game_tag'] in allowed]
     tracking = export_tracking(Path(__file__).resolve().parents[4], cards_only=True, target_date=day)
     if tracking.get('status') not in ('valid', 'stale'):
         raise ValueError('featured tracking unavailable')
@@ -122,11 +127,13 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         raise ValueError('partial snapshot lacks missing game details')
     if previous and not set(item['game_tag'] for item in previous['missing']).issubset(tags):
         raise ValueError('replacement does not include all missing games')
-    retained, unknown = select_buffer(picks, sidecars)
+    retained, unknown = select_buffer(baseline, sidecars)
     payload = {'missing': missing, 'cutoff_at': min(cutoffs).isoformat(), 'date': day, 'created_at': now.isoformat(), 'snapshot': str(snapshot),
                'manifest_sha256': hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest(),
                'baseline': picks, 'unknown_buffer': unknown,
-               'arms': {'buffer_ge_0_5': retained, 'ou_balanced': select_balanced(sidecars, len(picks))}}
+               'v1_no_pick_games': sorted(set(sidecars) - {p['game_tag'] for p in baseline}) if has_v1_shadow else [],
+               'arms': {'buffer_ge_0_5': retained, 'ou_balanced': select_balanced(sidecars, len(baseline)),
+                        **({'v1_shadow': baseline} if has_v1_shadow else {})}}
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f'.{day}.', suffix='.tmp', dir=path.parent)
     try:

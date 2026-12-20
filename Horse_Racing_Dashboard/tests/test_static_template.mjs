@@ -119,7 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       restoreTennisView, tennisStats, tennisPnl, tennisSelectRows, tennisRenderBets, tennisLoadMore, setTennisFilter, renderTennisWorkspace, loadSportsBetLedger,
       setTennisQueryForTest: (query) => { tennisSearch = query; },
       setTennisLimitForTest: (limit) => { tennisLimit = limit; },
-      nbaFeaturedCard, renderHkjcInsights, setInsights, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
+      nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
       nbaShouldAutoRefresh, racingShouldAutoRefresh, checkForNewSnapshot, setNbaPeriod, setSportsTab,
       setPendingBetSyncForTest: (value) => { hasPendingCommittedChanges = value; }, reloadSnapshot, restoreNbaTrackingView,
       getSportsTabForTest: () => activeSportsTab,
@@ -2935,7 +2935,7 @@ test('NBA 大細盤精選 has its own tab and names bets the way Sportsbet lists
   for(const text of ['累計精選表現','Mikal Bridges - Points','Under 9.5','Mikal Bridges - Made Threes','Over 9.5','前向測試進度','喺 Sportsbet 點搵','過往精選','https://www.sportsbet.com.au/betting/basketball-us/nba/okc-at-por-11148389'])assert.ok(html.includes(text),text);
   assert.doesNotMatch(html,/複製 market 名|data-copy=/);
   assert.doesNotMatch(html,/得分|細 9\.5/);
-  assert.match(html,/2<small>\/ 250 注<\/small>/);      // two settled, one pending
+  assert.match(html,/—<small>\/ 150 注<\/small>/);      // missing v2 tracker is unknown
   assert.match(html,/−\$0\.20|-\$0\.20/);                // +0.80 − 1.00
 });
 
@@ -2944,7 +2944,7 @@ test('NBA 精選 whose Sportsbet market was pulled shows as withdrawn and is not
   const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_inception_date:'2026-11-11',featured_records:[rec('a','void',{void_reason:'market_withdrawn',withdrawn_at:'2026-11-17T06:30:00+11:00'}),rec('b','lost')]}}}}});
   api.setSportsTabForTest('featured');const html=api.renderSportsWorkspace('nba');
   assert.ok(html.includes('已收盤 · 不計'));assert.ok(html.includes('Sportsbet 開波前收咗呢個盤'));
-  assert.match(html,/1<small>\/ 250 注<\/small>/);   // only the lost bet counts
+  assert.match(html,/—<small>\/ 150 注<\/small>/);   // old settlements are not v2 progress
 });
 
 test('NBA SGM leg expands into a plain-language reason built from the saved pricing inputs',()=>{
@@ -4368,4 +4368,17 @@ test('AU 連贏報價檢查失敗有提示', () => {
   const now=new Date().toISOString();
   const dashboard={...EMPTY_DASHBOARD_DATA,learning_board:{generated_at:now,decision_center:{health:{system:'ok',source_date:now.slice(0,10),domains:{au:{status:'ok',observation:{code:'check_unavailable'}}}}}}};
   assert.match(loadTemplateFunctions(dashboard).renderDecisionCenter(),/連贏報價未能檢查/);
+});
+
+
+test('NBA featured v2 displays engine median and hides missing historical values', () => {
+  const api = loadTemplateFunctions();
+  const row = {day:'2026-12-22', game_tag:'AAA_BBB', event_name:'AAA @ BBB',
+    state:'pending', rule:'nba-featured-ou-v2', odds:1.9, edge:.1, p_model:.6, p_fair:.5,
+    legs:[{player:'P',market:'pts',stat:'PTS',side:'over',ou_line:9.5,mu:12,median:11,p_over_model:.6}]};
+  const html = api.nbaFeaturedSlips([row]);
+  assert.match(html, /v2・試上線・forward 監察中/);
+  assert.match(html, /預計 12 · 中位 11 · 過線 60%/);
+  const old = {...row,rule:'nba-featured-ou-v1',legs:[{...row.legs[0],mu:null,median:null,p_over_model:null}]};
+  assert.doesNotMatch(api.nbaFeaturedSlips([old]), /中位 11|v2・試上線/);
 });

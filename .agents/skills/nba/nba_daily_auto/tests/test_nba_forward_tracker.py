@@ -139,7 +139,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"BUF500", "BUF2500", "BAL500", "BAL2500", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"BUF500", "BUF2500", "BAL500", "BAL2500", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE", "FEATURED_V2_ROLLBACK"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
@@ -803,3 +803,8 @@ def test_shared_script_status_only_read_once_per_pass(tmp_path, monkeypatch):
                                notify=lambda *args: None, loader=lambda _: Evaluation)
         assert all(report[t.key]["days"] == 18 for t in arms)
     assert calls == [tmp_path, tmp_path]
+
+
+def test_v2_rollback_summary_uses_bet_checkpoint():
+    line = tracker.summary_line({'featured_v2_rollback': {'bets': 12, 'checkpoint': {'bets': 150}, 'ready': False}})
+    assert '12/150 注' in line

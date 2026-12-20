@@ -35,12 +35,15 @@ class ForwardTest:
 
 
 # Checkpoint units are fixed by the individual experiment, not by its first letter.
-_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600"))
+_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK"))
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ast_residual", "助攻大細盤校準殘差", "EXP-20261201-02", "docs/experiments/patches/nba_market_residual/evaluate.py", "AST", "紙上訊號，由 Kelvin 決定下一步"),
     ForwardTest("fg3_residual", "三分大細盤校準殘差", "EXP-20261201-03", "docs/experiments/patches/nba_market_residual/evaluate.py", "FG3", "紙上訊號，由 Kelvin 決定下一步"),
+    ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
+                "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
+                "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
     ForwardTest("sgm_edge", "SGM edge 紙上 ROI", "EXP-20261218-09",
                 "docs/experiments/patches/nba_sgm_edge_forward/evaluate.py", "SGM_EDGE",
                 "600 張未必足夠功效；結果交 Kelvin 決定"),
@@ -495,6 +498,8 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
+    if result.get("test") == "FEATURED_V2_ROLLBACK":
+        return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
     if result.get("test") in ("BUF500", "BAL500"):
         return "⛔ STOP 建議（Kelvin 決定）" if result.get("stop") else "➡️ 中期只報（唔判 PASS）"
     if result.get("test") == "3PM_BB":
@@ -531,7 +536,7 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
-    if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500"):
+    if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500", "FEATURED_V2_ROLLBACK"):
         return (f"{result.get('n_bets')} 注、同期基線 {result.get('baseline_bets')} 注、{result.get('days')} 日；"
                 f"ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]")
     if test.test == "SGM_AV":

@@ -8,7 +8,7 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def signed_buffer(pick, legs):
+def signed_buffer(pick, legs, *, require_ratio=False):
     """Signed model projection minus line, positive in the selected direction.
 
     A missing or ambiguous matching milestone, projection or side is unknown, not zero.
@@ -27,10 +27,12 @@ def signed_buffer(pick, legs):
     if not _number(mu):
         return None
     identity = str(leg.get("probability_model_id") or "")
-    keys = (("minutes_ratio_m3", "minutes_ratio_m2", "minutes_ratio") if identity.startswith("nba_engine:ms2m3:")
-            else ("minutes_ratio_m2", "minutes_ratio") if identity.startswith("nba_engine:ms2m2:")
+    keys = (("minutes_ratio_m3",) if identity.startswith("nba_engine:ms2m3:")
+            else ("minutes_ratio_m2",) if identity.startswith("nba_engine:ms2m2:")
             else ("minutes_ratio",) if identity.startswith("nba_engine:ms2:") else ())
     ratio = next((leg[k] for k in keys if _number(leg.get(k)) and leg[k] > 0), 1.0)
+    if (require_ratio or keys) and (not keys or not any(_number(leg.get(k)) and leg[k] > 0 for k in keys)):
+        return None
     gap = mu * ratio - line
     return gap if side == "over" else -gap
 

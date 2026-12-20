@@ -20,7 +20,7 @@ PRICE_NOTE = "報價係 21:00 發佈快照，唔係即時可投注確認；盤�
 
 def snapshot_picks(snapshot: Path) -> list[dict]:
     """Every game's featured pick in this snapshot, then the same-day cap."""
-    picks = []
+    picks, baseline = [], []
     for sidecar in sorted(Path(snapshot).glob("Game_*_Full_Analysis.md.market_legs.json")):
         tag = sidecar.name[len("Game_"):-len("_Full_Analysis.md.market_legs.json")]
         try:
@@ -30,7 +30,11 @@ def snapshot_picks(snapshot: Path) -> list[dict]:
         for pick in payload.get("featured") or []:
             if isinstance(pick, dict) and isinstance(pick.get("edge"), (int, float)):
                 picks.append({**pick, "game_tag": tag})
-    return daily_top(picks)
+        for pick in payload.get("featured_v1_shadow", payload.get("featured")) or []:
+            if isinstance(pick, dict) and isinstance(pick.get("edge"), (int, float)):
+                baseline.append({**pick, "game_tag": tag})
+    allowed = {p["game_tag"] for p in daily_top(baseline)}
+    return daily_top([p for p in picks if p["game_tag"] in allowed])
 
 
 def _line(i: int, pick: dict) -> str:
@@ -41,7 +45,7 @@ def _line(i: int, pick: dict) -> str:
 def card(target_date: str, picks: list[dict]) -> str:
     lines = [f"⭐ NBA 大細盤精選（紙上盤）｜{target_date}", HEADER_NOTE, ""]
     if not picks:
-        lines.append("今晚冇大細盤 edge ≥ 5pp（或者 Sportsbet 未開大細盤）。")
+        lines.append("今晚冇大細盤精選符合條件（亦可能係 Sportsbet 未開盤）。")
     else:
         lines += [_line(i, p) for i, p in enumerate(picks, 1)]
         lines += ["", PRICE_NOTE, HOW_TO_FIND, "Dashboard：NBA →「⭐ 大細盤精選」分頁（有直達 Sportsbet 連結、紀錄同累計表現）。"]

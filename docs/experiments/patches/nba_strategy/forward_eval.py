@@ -51,7 +51,7 @@ def _cohort(days, arm, need):
         if result is None:
             return selected, baseline, missing, 'awaiting_settlement'
         groups = result['arms']
-        a, b = groups[arm], groups['baseline']
+        a, b = groups[arm], groups.get('v1_shadow', groups['baseline'])
         if any(r.get('state') not in ('won', 'lost', 'void') for r in a + b):
             return selected, baseline, missing, 'awaiting_settlement'
         selected.extend(r for r in a if r['state'] in ('won', 'lost'))

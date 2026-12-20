@@ -176,6 +176,8 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual, 'signed_buffer': buffer,
+                              'mu': pick.get('mu'), 'median': pick.get('median'),
+                              'p_over_model': pick.get('p_over_model'),
                               'settled_at': row.get('settled_at'), 'why': why}],
                     'settled_at': row.get('settled_at')})
     return out
@@ -283,7 +285,7 @@ def _featured_forward_counts():
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
-                if row.get('key') in ('featured_250', 'featured_1000')}
+                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -514,6 +516,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         if read_ok:
                             ladbrokes_read_ids.add(file_id)
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
+        featured_baseline = []
         def publication_order(row):
             try:
                 role = json.loads((row[1].parent / 'manifest.json').read_text()).get('snapshot_role')
@@ -535,8 +538,14 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     for pick in sidecar.get('featured') or []:
                         if _valid_pick(pick):
                             day_picks.append((pick, tag, report, odds, published))
+                    for pick in sidecar.get('featured_v1_shadow', sidecar.get('featured')) or []:
+                        if _valid_pick(pick):
+                            featured_baseline.append({**pick, 'game_tag': tag})
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
+
+        allowed_featured_tags = {p['game_tag'] for p in _daily_top(featured_baseline)}
+        day_picks = [row for row in day_picks if row[1] in allowed_featured_tags]
 
         # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
         sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))

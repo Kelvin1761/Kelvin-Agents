@@ -162,7 +162,7 @@ def test_immutable_record_and_shared_settlement(tmp_path, monkeypatch):
     assert shadow.settle(day, tmp_path, ledger, [folder]) == 'settled'
     assert path.read_bytes() == before
     result = json.loads(path.with_name(f'{day}.results.json').read_text())
-    assert [result['arms'][arm][0]['state'] for arm in ('baseline', *shadow.ARMS)] == ['won'] * 3
+    assert [result['arms'][arm][0]['state'] for arm in ('baseline', 'buffer_ge_0_5', 'ou_balanced')] == ['won'] * 3
     (folder / shadow.availability_file('ou_balanced')).write_text(json.dumps({
         'A_B': {'pick': ['P', 'pts', 9.5, 'over'], 'withdrawn_at': '2026-12-15T03:00:00+00:00'}}))
     shadow.settle(day, tmp_path, ledger, [folder])
@@ -195,3 +195,29 @@ def test_started_game_is_missing_but_later_game_can_be_recorded(tmp_path, monkey
                          now=datetime(2026, 12, 16, 1, 5, tzinfo=timezone.utc)) == 'recorded'
     decision = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.json').read_text())
     assert decision['missing'] == [{'game_tag': 'A_B', 'reason': 'after_tip'}]
+
+
+def test_v2_and_v1_shadow_are_recorded_and_settled_separately(tmp_path, monkeypatch):
+    folder, snapshot, report, odds = prepare_day(tmp_path, monkeypatch)
+    v1 = {'rule': 'nba-featured-ou-v1', 'player': 'P', 'market': 'pts', 'ou_line': 9.5,
+          'side': 'over', 'price': 2.0, 'edge': .1}
+    (snapshot / (report.name + '.market_legs.json')).write_text(json.dumps({
+        'featured': [], 'featured_v1_shadow': [v1], 'legs': [], 'two_way_legs': []}))
+    monkeypatch.setattr(nba_published_analysis, 'verified_published_reports', lambda *a, **k: [
+        ('A_B', report, odds, '2026-12-15T01:00:00+00:00')])
+    assert shadow.record('2026-12-15', folder, snapshot, tmp_path, None,
+                         now=datetime(2026, 12, 15, tzinfo=timezone.utc)) == 'recorded'
+    decision = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.json').read_text())
+    assert decision['baseline'] == []
+    assert decision['arms']['v1_shadow'][0]['player'] == 'P'
+    assert decision['unknown_buffer'][0]['player'] == 'P'
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    (ledger / '2026-12-15.jsonl').write_text(json.dumps({
+        'target_date': '2026-12-15', 'row_type': 'settlement', 'game_tag': 'A_B',
+        'player': 'P', 'market': 'pts', 'outcome': 'hit', 'actual': 12}) + '\n')
+    monkeypatch.setattr('services.nba_tracking._verified_settlement', lambda row: True)
+    assert shadow.settle('2026-12-15', tmp_path, ledger, [folder]) == 'settled'
+    result = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.results.json').read_text())
+    assert result['arms']['baseline'] == []
+    assert result['arms']['v1_shadow'][0]['state'] == 'won'

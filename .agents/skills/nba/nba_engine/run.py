@@ -48,6 +48,17 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
                    "flags": dict(Counter(f for l in legs for f in l.flags))}
     # EXP-20261110-01 大細盤精選（紙上盤）: independent of B2 / SGM, never a bet.
     diagnostics["featured"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs)
+    if str((package.get("meta") or {}).get("date") or "")[:10] >= "2026-12-22":
+        original = diagnostics["featured"]
+        diagnostics["featured_v1_shadow"] = original
+        rows = [{"player": l.player, "market": MARKET[l.stat], "line": l.line,
+                 "probability_model_id": l.probability_model_id,
+                 "minutes_ratio": l.minutes_ratio, "minutes_ratio_m2": l.minutes_ratio_m2,
+                 "minutes_ratio_m3": l.minutes_ratio_m3,
+                 "explain": {"expect": l.expect}} for l in legs]
+        picked, _, excluded = featured.v2_day([original] if original else [], {None: {"legs": rows}})
+        diagnostics["featured"] = picked[0] if picked else None
+        diagnostics["featured_v2_exclusions"] = excluded
     diagnostics["featured_legacy"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs, prob="p_legacy")
     if phase == "PRESEASON":
         diagnostics["no_bet_reason"] = "preseason_shadow_only"

@@ -87,7 +87,12 @@ def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
         out += [f"**{_featured_desc(pick)} @{pick['price']:g}** — 模型 {_pct(pick['p_model'])}｜"
                 f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp"]
     else:
-        out += ["今場冇大細盤 edge ≥ 5pp。"]
+        exclusions = diagnostics.get("featured_v2_exclusions") or []
+        reasons = {"signed_buffer_below_0.5": "緩衝不足", "median_direction_mismatch": "方向唔一致", "mean_direction_mismatch": "方向唔一致", "unknown": "輸入 unknown"}
+        if exclusions:
+            out += ["v2 剔除：" + "、".join(reasons.get(e.get("reason"), "輸入 unknown") for e in exclusions)]
+        else:
+            out += ["今場冇大細盤 edge ≥ 5pp。"]
     out += ["", "## 📊 全部盤口（按模型機率）", "",
             "| 選項 | 賠率 | 市場 | 模型 | 季度模型 S | L10 | L5 | 平均 | 分鐘 | 備註 |",
             "|---|---|---|---|---|---|---|---|---|---|"]
@@ -192,6 +197,9 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "review_candidates": [research] if research else [],
         "selection_diagnostics": diagnostics,
         "featured": [diagnostics["featured"]] if diagnostics.get("featured") else [],
+        **({"featured_v1_shadow": [diagnostics["featured_v1_shadow"]] if diagnostics.get("featured_v1_shadow") else [],
+            "featured_v2_exclusions": diagnostics.get("featured_v2_exclusions", [])}
+           if "featured_v1_shadow" in diagnostics else {}),
         "featured_legacy": [diagnostics["featured_legacy"]] if diagnostics.get("featured_legacy") else [],
         "availability": {"meta": dict(meta), "injuries": package.get("injuries") or {}},
     }
