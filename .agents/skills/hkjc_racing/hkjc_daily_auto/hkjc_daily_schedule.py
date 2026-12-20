@@ -1798,6 +1798,7 @@ def live_results_prefix(meeting_date: date) -> dict:
         progress = json.loads(path.with_name(f"{meeting_date.isoformat()}.state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         progress = {}
+    from hkjc_live_results import is_official
     prefix = {}
     race = 1
     # A provisional top four (no running positions) is for the dashboard only.
@@ -1805,7 +1806,7 @@ def live_results_prefix(meeting_date: date) -> dict:
     # before, one cancelled race froze the intraday shadow for every race after it (EXP-20261120-01).
     while isinstance(captured, dict) and race <= 14:
         row = captured.get(str(race))
-        if row and not row.get("provisional"):
+        if is_official(row):
             prefix[str(race)] = row
         elif not (row is None and (progress.get(str(race)) or {}).get("gave_up")):
             break

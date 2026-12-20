@@ -44,6 +44,7 @@ for path in (PROJECT_ROOT, PROJECT_ROOT / ".agents/skills", PROJECT_ROOT / ".age
         sys.path.insert(0, str(path))
 
 from wongchoi_paths import HK_RACING  # noqa: E402
+from hkjc_live_windows import WINDOWS, next_short_delay  # noqa: E402
 
 HK = ZoneInfo("Asia/Hong_Kong")
 FIRST_TRY = timedelta(minutes=5)
@@ -80,12 +81,15 @@ def meeting_dirs(now: datetime) -> list[Path]:
                   if p.is_dir() and p.name[:10] in days and any(v in p.name for v in VENUE_ZH))
 
 
+_CARD_RACE = re.compile(r"Race ([1-9][0-9]?) 排位表\.md$")
+
+
 def race_starts(meeting_dir: Path) -> dict[int, datetime]:
     """Race number -> start time (HK) from each race's 排位表."""
     day = date.fromisoformat(meeting_dir.name[:10])
     starts = {}
     for card in meeting_dir.glob("* Race * 排位表.md"):
-        number = re.search(r"Race (\d+) 排位表", card.name)
+        number = _CARD_RACE.search(card.name)
         clock = re.search(r"^時間:\s*(\d{1,2}):(\d{2})", card.read_text(encoding="utf-8", errors="ignore"), re.M)
         if number and clock:
             starts[int(number.group(1))] = datetime(day.year, day.month, day.day,
@@ -95,6 +99,8 @@ def race_starts(meeting_dir: Path) -> dict[int, datetime]:
 
 def is_official(race: dict | None) -> bool:
     """A real result: at least three placed runners and running positions recorded."""
+    if not isinstance(race, dict) or ("provisional" in race and race["provisional"] is not False):
+        return False
     rows = (race or {}).get("results") or []
     placed = [r for r in rows if re.match(r"^\d+", str(r.get("pos") or ""))]
     return len(placed) >= 3 and any(str(r.get("running_positions") or "").strip() for r in rows)
@@ -109,27 +115,62 @@ def _card(meeting_dir: Path, race: int) -> dict:
 def parse_provisional(html: str, card: dict) -> list[dict] | None:
     """The 名次・馬號・馬名・騎師 table HKJC shows before the full result, or None."""
     from bs4 import BeautifulSoup
+    from hkjc_benter_stage2 import normalize_horse_name
+    from hkjc_result_position import result_position
+    from hkjc_scratch_status import classify
+
+    if not isinstance(card, dict) or not card:
+        return None
     soup = BeautifulSoup(html, "html.parser")
+    # A generic rules link may mention an objection. Only invalidate a result
+    # with a visible current status, not a navigation heading.
+    if re.search(r"(?:正在研訊|研訊中|抗議中|正在審議抗議|本場賽事(?:宣佈|宣布)?(?:無效|取消)|本場(?:有|提出)抗議)",
+                 re.sub(r"\s+", "", soup.get_text(" ", strip=True))):
+        return None
     for table in soup.find_all("table"):
         rows = [[c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])] for tr in table.find_all("tr")]
         if not rows or rows[0][:4] != ["名次", "馬號", "馬名", "騎師"]:
             continue
-        placed = [r for r in rows[1:] if len(r) >= 4 and re.match(r"^\d+", r[0])]
-        if len(placed) < 3:
+        placed = [r for r in rows[1:] if any(r)]
+        if len(placed) < 3 or any(len(r) < 4 for r in placed):
             return None
-        results, seen = [], set()
+        results, seen, positions = [], set(), {}
+        previous_rank = 0
+        withdrawal = re.compile(r"退出|退賽|\b(?:SCRATCHED|WITHDRAWN)\b", re.I)
         for pos, number, name, jockey, *_ in placed:
-            horse = card.get(number) or {}
+            rank = result_position(pos)
+            if (not re.fullmatch(r"[1-9]\d*", number) or number in seen
+                    or rank is None or rank < previous_rank or not name.strip() or not jockey.strip()):
+                return None
+            horse = card.get(number)
+            if not isinstance(horse, dict) or not isinstance(horse.get("horse_name"), str):
+                return None
+            previous_rank = rank
+            original = horse["horse_name"].replace("（", "(").replace("）", ")")
+            shown = name.replace("（", "(").replace("）", ")")
+            source_codes = re.findall(r"\(([A-Za-z]\d{3})\)", shown)
+            card_codes = re.findall(r"\(([A-Za-z]\d{3})\)", original)
+            if (any(flag in horse and horse[flag] is not False for flag in ("scratched", "withdrawn"))
+                    or classify(horse.get("status")) == "scratched"
+                    or withdrawal.search(original) or withdrawal.search(shown)
+                    or len(source_codes) > 1 or len(card_codes) > 1
+                    or (source_codes and card_codes and source_codes[0].upper() != card_codes[0].upper())
+                    or not normalize_horse_name(original)
+                    or normalize_horse_name(original) != normalize_horse_name(shown)):
+                return None
             seen.add(number)
+            positions.setdefault(rank, []).append(pos)
             results.append({"pos": pos, "horse_no": number, "horse_name": name, "jockey": jockey,
                             "trainer": str(horse.get("trainer") or ""), "draw": str(horse.get("barrier") or ""),
                             "running_positions": ""})
-        # Everyone else on the card ran unplaced as far as tonight's counts go.
-        for number, horse in card.items():
-            if number not in seen and isinstance(horse, dict):
-                results.append({"pos": "", "horse_no": number, "horse_name": str(horse.get("horse_name") or ""),
-                                "jockey": str(horse.get("jockey") or ""), "trainer": str(horse.get("trainer") or ""),
-                                "draw": str(horse.get("barrier") or ""), "running_positions": ""})
+        next_rank = 1
+        for rank, labels in sorted(positions.items()):
+            if rank != next_rank or any(bool(re.search(r"平頭馬", label)) != (len(labels) > 1) for label in labels):
+                return None
+            next_rank += len(labels)
+        if next_rank <= 3:
+            return None
+        # The page has not established which remaining card runners started.
         return results
     return None
 
@@ -221,14 +262,19 @@ def capture_live_odds(meeting_dir: Path, starts: dict[int, datetime], now: datet
             queued[key] = now
         _launch_odds(meeting_dir, day, venue, **target)
 
+    absent = set()
     for card in meeting_dir.glob("* Race * 排位表.md"):
-        number = re.search(r"Race (\d+) 排位表", card.name)
+        number = _CARD_RACE.search(card.name)
         if number and int(number.group(1)) not in starts:
-            dispatch(missing_race=int(number.group(1)))
+            absent.add(int(number.group(1)))
+    if absent:
+        # A targeted call or a card added since the original read can supply
+        # a partial map. Confirm a real gap before touching the alert state.
+        for number in sorted(absent.difference(race_starts(meeting_dir))):
+            dispatch(missing_race=number)
     for race, start in starts.items():
         remaining = (start - now).total_seconds()
-        for name, lower, upper in (("t30", 28 * 60, 32 * 60), ("t10", 8 * 60, 12 * 60),
-                                   ("t5", 240, 360), ("t2", 90, 150), ("t1", 20, 80)):
+        for name, lower, upper in WINDOWS:
             if lower <= remaining <= upper:
                 dispatch(label=f"live_{name}_R{race}")
 
@@ -241,7 +287,7 @@ def _refresh_live_odds(now, queued):
     return bool(folders)
 
 
-def _run_live_tick(now, *, clock=None, interval=30):
+def _run_live_tick(now, *, clock=None, interval=30, wait=None):
     """Keep checking odds windows while this process owns the live lock.
 
     launchd cannot start another copy during publication. Only dispatch the
@@ -265,7 +311,7 @@ def _run_live_tick(now, *, clock=None, interval=30):
     worker = threading.Thread(target=poll, name="hkjc-odds-windows")
     worker.start()
     try:
-        return tick(now, queue_odds=False)
+        result = tick(now, queue_odds=False)
     finally:
         stop.set()
         worker.join()
@@ -277,6 +323,29 @@ def _run_live_tick(now, *, clock=None, interval=30):
                 _refresh_live_odds(end, queued)
             except Exception as exc:
                 log(f"HKJC final odds window check failed: {exc}")
+    # A one-minute launch interval offers no slack in the 60 s T2/T1
+    # windows. Finish the result check first, then bridge at most 22 s.
+    # A delayed wake must re-read the card and use the actual clock.
+    if os.environ.get("WC_HKJC_ODDS_CAPTURE", "1") != "0":
+        try:
+            check = clock()
+            starts = [start for folder in meeting_dirs(check)
+                      if folder.name[:10] == check.astimezone(HK).date().isoformat()
+                      for start in race_starts(folder).values()]
+            # A very fast tick skips the final refresh. Its last check can
+            # straddle the opening of a short window by a few milliseconds.
+            checked_at = end if (end - now).total_seconds() >= 1 else now
+            if any(lower <= (start - check).total_seconds() <= upper < (start - checked_at).total_seconds()
+                   for start in starts for _, lower, upper in WINDOWS):
+                _refresh_live_odds(check, queued)
+            delay = next_short_delay(starts, check)
+            if delay:
+                import time
+                (wait or time.sleep)(delay)
+                _refresh_live_odds(clock(), queued)
+        except Exception as exc:
+            log(f"HKJC short window check failed: {type(exc).__name__}")
+    return result
 
 
 def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds=True) -> dict:
@@ -297,7 +366,7 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds
         changed = False
         for race, start in starts.items():
             record = progress.setdefault(str(race), {})
-            if str(race) in results and not results[str(race)].get("provisional") and not record.get("captured_at"):
+            if str(race) in results and is_official(results[str(race)]) and not record.get("captured_at"):
                 record["captured_at"] = now.isoformat()
             if now > start + GIVE_UP and not record.get("captured_at") and not record.get("gave_up"):
                 record["gave_up"] = now.isoformat()
