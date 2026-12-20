@@ -123,6 +123,22 @@ def picks_for_meeting(folder: Path, day: str) -> list[dict]:
     return rows
 
 
+def _meeting_dirs(root: Path, until: str | None = None):
+    """Follow dated meetings across New Year, preserving live/archive order."""
+    if until is not None:
+        until = datetime.strptime(until, "%Y-%m-%d").date().isoformat()
+    for base in (root, root / "Archive"):
+        for folder in sorted(base.glob("20??-??-??[ _]*")):
+            day = folder.name[:10]
+            if day < START or (until is not None and day > until) or not folder.is_dir():
+                continue
+            try:
+                datetime.strptime(day, "%Y-%m-%d")
+            except ValueError:
+                continue
+            yield folder
+
+
 def freeze(picks_path: Path, *, until: str) -> int:
     """將未凍結嘅（賽日 ≤ until）頭兩選寫入 jsonl；已有嘅唔郁。"""
     seen = set()
@@ -133,16 +149,12 @@ def freeze(picks_path: Path, *, until: str) -> int:
     from wongchoi_paths import AU_RACING  # noqa: PLC0415
     root = Path(AU_RACING)
     added = []
-    for base in (root, root / "Archive"):
-        for folder in sorted(base.glob("2026-*")):
-            day = folder.name[:10]
-            if not folder.is_dir() or day < START or day > until:
-                continue
-            for r in picks_for_meeting(folder, day):
-                k = (r["meeting"], r["race"], r["num"])
-                if k not in seen:
-                    seen.add(k)
-                    added.append(r)
+    for folder in _meeting_dirs(root, until):
+        for r in picks_for_meeting(folder, folder.name[:10]):
+            k = (r["meeting"], r["race"], r["num"])
+            if k not in seen:
+                seen.add(k)
+                added.append(r)
     if added:
         picks_path.parent.mkdir(parents=True, exist_ok=True)
         with picks_path.open("a", encoding="utf-8") as fh:
@@ -164,12 +176,17 @@ def _results(folder: Path) -> dict:
     return out
 
 
-def _next_sb_place(folder: Path, r: dict) -> float | None:
-    """凍結點之後同日下一張早更 Sportsbet 快照嘅位賠（賽前資料）。"""
+def _sb_history(folder: Path) -> dict:
     try:
         sb = json.loads((folder / "odds_history.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
+        return {}
+    return sb if isinstance(sb, dict) else {}
+
+
+def _next_sb_place(folder: Path, r: dict, *, history=None) -> float | None:
+    """凍結點之後同日下一張早更 Sportsbet 快照嘅位賠（賽前資料）。"""
+    sb = _sb_history(folder) if history is None else history
     snaps = sb.get(str(r["race"])) or {}
     frozen, _ = _ts(r["sb_key"])
     after = sorted(k for k in snaps if k > r["sb_key"])
@@ -188,24 +205,27 @@ def _next_sb_place(folder: Path, r: dict) -> float | None:
 _PLACE_TERMS = None
 
 
-def _place_terms() -> dict:
-    global _PLACE_TERMS
-    if _PLACE_TERMS is None:
-        try:
-            sys.path.insert(0, str(HERE.parent / "au_wong_choi_auto" / "scripts"))
-            import au_bsp  # noqa: PLC0415
-            _PLACE_TERMS = au_bsp.place_terms()
-        except Exception:  # noqa: BLE001 — 外置碟冇插 = 冇呢項資料，唔影響主判決
-            _PLACE_TERMS = {}
-    return _PLACE_TERMS
+def _place_terms(days=None) -> dict:
+    if _PLACE_TERMS is not None:
+        return _PLACE_TERMS
+    try:
+        scripts = str(HERE.parent / "au_wong_choi_auto" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        import au_bsp  # noqa: PLC0415
+        return au_bsp.place_terms(days=days)
+    except Exception:  # noqa: BLE001 — 外置碟冇插 = 冇呢項資料，唔影響主判決
+        return {}
 
 
-def execution_fields(folder: Path, r: dict, pays: int) -> dict:
+def execution_fields(folder: Path, r: dict, pays: int, *, history=None, terms=None) -> dict:
     """附加「落唔落到注」欄位（全部用賽前資料）。"""
-    nxt = _next_sb_place(folder, r)
+    nxt = _next_sb_place(folder, r, history=history)
+    if terms is None:
+        terms = _place_terms({r["day"]})
     venue = re.sub(r"[^a-z0-9]", "", re.sub(r"^\d{4}-\d{2}-\d{2}[ _]", "", r["meeting"]).split(" Race")[0]
                    .split("_Race")[0].lower())
-    winners = _place_terms().get((r["day"], venue, r["race"]))
+    winners = terms.get((r["day"], venue, r["race"]))
     return {"sb_place_next": nxt,
             "persisted": None if nxt is None or not r.get("bf_place") else nxt / r["bf_place"] >= OVERLAY_RATIO,
             "sb_places_paid": pays, "bf_place_winners": winners,
@@ -216,6 +236,10 @@ def settle(rows: list[dict], folders: dict) -> list[dict]:
     """→ 已結算：加 overlay、placed、won、place_return、win_return。遲退出（退注）同未有賽果唔計。"""
     import au_reflect_notify as R  # noqa: PLC0415
     cache, out = {}, []
+    # Local to one call. Keep only the current meeting's odds in memory,
+    # retain row order for the frozen bootstrap, and reread on the next run.
+    last_folder = terms = None
+    history, pays_by_race = {}, {}
     for r in rows:
         if not (r.get("sb_place") and r.get("bf_place")):
             continue
@@ -228,9 +252,15 @@ def settle(rows: list[dict], folders: dict) -> list[dict]:
         if not placings or r["num"] not in placings:
             continue
         fin = placings[r["num"]]
-        pays = R.places_paid(R.field_size(folder, r["race"]))
+        if terms is None:
+            terms = _place_terms({x["day"] for x in rows if x.get("sb_place") and x.get("bf_place")})
+        if folder != last_folder:
+            last_folder, history, pays_by_race = folder, _sb_history(folder), {}
+        if r["race"] not in pays_by_race:
+            pays_by_race[r["race"]] = R.places_paid(R.field_size(folder, r["race"]))
+        pays = pays_by_race[r["race"]]
         s = dict(r, overlay=r["sb_place"] / r["bf_place"] >= OVERLAY_RATIO, placed=1 <= fin <= pays, won=fin == 1)
-        s.update(execution_fields(folder, r, pays))
+        s.update(execution_fields(folder, r, pays, history=history, terms=terms))
         s["place_return"] = s["sb_place"] if s["placed"] else 0.0
         s["win_return"] = (s["sb_win"] or 0.0) if s["won"] else 0.0
         out.append(s)
@@ -287,7 +317,7 @@ def evaluate(settled: list[dict]) -> dict:
 def status(picks_path: Path, status_path: Path) -> dict:
     from wongchoi_paths import AU_RACING  # noqa: PLC0415
     root = Path(AU_RACING)
-    folders = {d.name: d for base in (root, root / "Archive") for d in base.glob("2026-*") if d.is_dir()}
+    folders = {d.name: d for d in _meeting_dirs(root)}
     rows = [json.loads(x) for x in picks_path.read_text(encoding="utf-8").splitlines()] \
         if picks_path.exists() else []
     prev = {}
