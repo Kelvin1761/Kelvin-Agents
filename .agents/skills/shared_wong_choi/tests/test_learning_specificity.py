@@ -113,3 +113,11 @@ def test_power_at_dev_rejects_errors_and_other_windows():
     assert S.power_at_dev(result)['pass_rate'] == .5
     assert S.power_at_dev(dict(result, window='holdout')) is None
     assert S.power_at_dev(dict(result, runs=[{'verdict': 'ERROR'}])) is None
+
+
+def test_generate_unbounded_and_validate_helper():
+    limited = S.generate('au', limit=50)
+    unbounded = S.generate('au', limit=None)
+    assert len(unbounded) >= len(limited) and unbounded
+    cat = S.catalogue('au')
+    assert all(S._validate(row, 'au', cat) is None for row in unbounded)

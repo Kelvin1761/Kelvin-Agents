@@ -294,6 +294,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
     cache: dict[tuple, list] = {}
     updates: dict[str, dict] = {}
     basis: dict[str, tuple] = {}
+    snapshot_rows: dict[str, list] = {}
     for h in todo:
         today = hk_date if h.get("domain") == "hkjc" else default_today
         if h.get("domain") == "hkjc":
@@ -317,6 +318,7 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
         out = judge(h, cache[key])
         upd = {"progress": out["progress"], "checked_at": today, "last_ok": today}
         if out["state"] != "watching":
+            snapshot_rows[h["id"]] = cache[key]
             upd.update(state=out["state"], result=out["result"], judged_at=today)
         updates[h["id"]] = upd
     lock = open(path.with_suffix(".lock"), "w")
@@ -332,6 +334,32 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
                 continue                          # 條件（domain／cohort／direction／born）改咗 → 唔寫，下次重算
             if "last_ok" in upd:
                 h.pop("last_error", None)
+            if upd.get("judged_at"):
+                import hashlib
+                snapshot = {"version": 1, "id": h["id"], "domain": h["domain"],
+                            "born": h["born"], "cohort": h["cohort"], "direction": h["direction"],
+                            "judged_at": upd["judged_at"], "result": upd["result"],
+                            "progress": upd["progress"], "rows": snapshot_rows[h["id"]]}
+                raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, allow_nan=False, default=str).encode()
+                digest = hashlib.sha256(raw).hexdigest()
+                folder = path.parent / "judge_snapshots"
+                folder.mkdir(parents=True, exist_ok=True)
+                snapshot_path = folder / (digest + ".json")
+                if snapshot_path.exists():
+                    if hashlib.sha256(snapshot_path.read_bytes()).hexdigest() != digest:
+                        raise RuntimeError(f"判決快照內容同檔名 SHA 唔符：{snapshot_path}")
+                else:
+                    fd, tmp_snapshot = tempfile.mkstemp(dir=folder, prefix=".judge-")
+                    try:
+                        with os.fdopen(fd, "wb") as out:
+                            out.write(raw)
+                            out.flush()
+                            os.fsync(out.fileno())
+                        os.replace(tmp_snapshot, snapshot_path)
+                    finally:
+                        if os.path.exists(tmp_snapshot):
+                            os.unlink(tmp_snapshot)
+                upd["evidence_snapshot"] = {"path": str(snapshot_path.relative_to(path.parent.parent)), "sha256": digest}
             h.update(upd)
             if upd.get("judged_at"):
                 judged.append(h)
@@ -346,19 +374,48 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
         sys.path.insert(0, str(RACING))
         import racing_telegram as T
         T.send_message(telegram_text(judged), audience="primary")
+        supported = {h["id"] for h in judged if h.get("state") == "supported"}
+        if supported:
+            try:
+                if str(HERE) not in sys.path:
+                    sys.path.insert(0, str(HERE))
+                import learning_decisions
+                drafts = []
+                for candidate in learning_decisions.dashboard_summary(path.parent.parent)["pending"]:
+                    if candidate["id"] not in supported:
+                        continue
+                    message = learning_decisions.proposal_text(candidate)
+                    drafts.append({
+                        "id": candidate["id"],
+                        "selector": candidate["selector"],
+                        "digest": candidate["digest"],
+                        "domain": candidate["domain"],
+                        "message": message,
+                        "status": "draft_not_sent",
+                    })
+                if drafts:
+                    # 唔准真發新嘅研究建議 Telegram，只寫通知草稿／記錄俾總指揮或 UI 處理。
+                    draft_path = path.parent / "study_notification_drafts.jsonl"
+                    with draft_path.open("a", encoding="utf-8") as dfh:
+                        for entry in drafts:
+                            dfh.write(json.dumps(entry, ensure_ascii=False, allow_nan=False) + "\n")
+                        dfh.flush()
+                        os.fsync(dfh.fileno())
+            except (OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
+                print(f"研究建議通知草稿未完成 ({type(exc).__name__})", file=sys.stderr)
     return {"judged": judged, "watching": sum(1 for h in hyps if _effective_state(h) == "watching")}
 
 
 def telegram_text(judged: list[dict]) -> str:
     zh = {"supported": "✅ 支持", "rejected": "❌ 否決", "undecided": "➖ 未定"}
-    lines = ["📒 假設驗證（只用出世之後嘅新數據，判一次就鎖；唔會自動改模型）"]
+    lines = ["研究結果｜只計提出假設後嘅新賽事，唔會自動改模型"]
     for h in judged:
         r = h.get("result") or {}
-        lines.append(f"{zh.get(h['state'], h['state'])}｜{h.get('domain')}｜{h.get('title')}："
+        lines.append(f"{zh.get(h['state'], h['state'])}｜{h.get('domain')}｜{h.get('title') or h.get('id')}　"
                      f"{r.get('directional_resid_pp')}pp [{(r.get('ci_pp') or [None, None])[0]}, {(r.get('ci_pp') or [None, None])[1]}]"
                      f"（{h['progress']['days']} 日、{h['progress']['n']}）")
     if any(h["state"] == "supported" for h in judged):
-        lines.append("支持 = 值得開預先登記 forward 測試（AU：au_hypothesis_forward.ARMS 加一行）；上唔上線由你決定。")
+        lines.append("有支持嘅項目會另列研究建議。接受後會繼續驗證。")
     return "\n".join(lines)
 
 

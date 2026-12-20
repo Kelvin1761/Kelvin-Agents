@@ -18,9 +18,12 @@ def catalogue(domain):
 
 def validate(proposal, domain):
     """Return rejection reason, or None. Name matching never establishes PIT provenance."""
+    return _validate(proposal, domain, catalogue(domain))
+
+
+def _validate(proposal, domain, cat):
     if not isinstance(proposal, dict) or proposal.get('domain') != domain:
         return 'domain 唔相符'
-    cat = catalogue(domain)
     fields = {x['name']: x for x in cat['fields']}
     known = {x['name']: x for x in cat['fields'] + cat['conditions']}
     field = proposal.get('field')
@@ -201,7 +204,7 @@ def generate(domain, *, gaps=(), misses=(), limit=50, early_limit=False):
              for surface, level, rnd, tour, odds in product(['Hard', 'Clay', 'Grass'], ['ATP_250', 'ATP_500', 'ATP_1000', 'WTA_250', 'WTA_500', 'WTA_1000'], ['R32', 'QF', 'SF'], ['ATP', 'WTA'], [1.5, 2.5])
              if surface in tennis_values and level in tennis_values and rnd in tennis_rounds and level.startswith(tour + '_')]),
     }
-    if domain not in templates or type(limit) is not int or limit < 0:
+    if domain not in templates or (limit is not None and (type(limit) is not int or limit < 0)):
         raise ValueError('invalid domain or limit')
     cat = catalogue(domain)
     by_name = {x['name']: x for x in cat['fields']}
@@ -232,9 +235,9 @@ def generate(domain, *, gaps=(), misses=(), limit=50, early_limit=False):
                   'established_prep': '備戰期', 'home': '主場', 'away': '客場'}
         context = '、'.join(f"{labels[key]}={values.get(value, value)}" for key, value in condition.items())
         draft['hypothesis'] = f"{context}：{labels[field]}高於{reference}時模型可能{'低估' if direction == 'model_under' else '高估'}"
-        if validate(draft, domain) is None:
+        if _validate(draft, domain, cat) is None:
             drafts.append(draft)
-            if early_limit and len(drafts) >= limit:
+            if early_limit and limit is not None and len(drafts) >= limit:
                 break
     drafts.sort(key=lambda draft: -miss_counts[draft['field']])
     return drafts[:limit]
