@@ -246,3 +246,122 @@ def test_shared_selector_uses_latest_snapshot_containing_race():
     assert preview._select_race_snapshot is b._select_race_snapshot
     assert b._select_race_snapshot(pool, 1, t + timedelta(minutes=2)) == (t, ['r1'])
     assert b._select_race_snapshot(pool, 2, t + timedelta(minutes=2)) == (t + timedelta(minutes=1), ['new'])
+
+
+@pytest.mark.parametrize('arm', ['bf_t10', 'bf_place_t10'])
+@pytest.mark.parametrize('reason', ['no_match', 'no_quote', 'unknown_status'])
+def test_bf_diagnostic_source_reason_does_not_change_result(monkeypatch, arm, reason):
+    monkeypatch.setattr(b, 'betfair_files' if arm == 'bf_t10' else 'betfair_place_files',
+                        lambda *a, **k: {'status': reason})
+    meeting = {'day': '2026-12-18', 'log_root': Path('/synthetic')}
+    race = {'rows': [{'horse_name': 'A'}, {'horse_name': 'B'}], 'venue': 'V',
+            'number': 1, 'created': datetime(2026, 12, 18, tzinfo=timezone.utc)}
+    old = b.compute_stage2(arm, meeting, race, None)
+    diagnostic = {}
+    new = b.compute_stage2(arm, meeting, race, None, diagnostic=diagnostic)
+    assert new == old == {'source': {'status': reason}, 'pi': None, 'p': None}
+    assert diagnostic == {'reason': reason}
+
+
+@pytest.mark.parametrize('arm', ['bf_t10', 'bf_place_t10'])
+@pytest.mark.parametrize('late', [False, True])
+def test_bf_diagnostic_time_and_calibration_preserve_result(monkeypatch, arm, late):
+    created = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    source = {'status': 'ok', 'ts': (created.timestamp() + (-1 if late else 1))*1000,
+              'pi': {'A': .5, 'B': .5}, 'k': 2}
+    monkeypatch.setattr(b, 'betfair_files' if arm == 'bf_t10' else 'betfair_place_files',
+                        lambda *a, **k: source.copy())
+    meeting = {'day': '2026-12-18', 'log_root': Path('/synthetic'), 'prior': [],
+               'predictions': [], 'results': [], 'params': {'status': 'insufficient'},
+               '_place_params': {2: {'status': 'insufficient'}}}
+    race = {'rows': [{'horse_name': 'A', 'ability_score': 1}, {'horse_name': 'B', 'ability_score': 2}],
+            'venue': 'V', 'number': 1, 'created': created}
+    old = b.compute_stage2(arm, meeting, race, None)
+    diagnostic = {}
+    assert b.compute_stage2(arm, meeting, race, None, diagnostic=diagnostic) == old
+    assert diagnostic['reason'] == ('scoring_after_quote' if late else 'calibration_unavailable')
+
+
+def test_no_probability_details_are_anonymous_and_leave_existing_counts():
+    counts = b._arm_counts()
+    for reason in ('no_match', 'no_quote', 'unknown_status', 'scoring_after_quote',
+                   'calibration_unavailable', 'unrecognised'):
+        b._skipped(counts, 'bf_t10', 'no_probability', reason)
+    b._skipped(counts, 'bf_t10', 'already_sealed')
+    info = counts['bf_t10']
+    assert info['skipped'] == 7
+    assert info['skip_reasons'] == {'no_probability': 6, 'already_sealed': 1}
+    assert info['no_probability_details'] == {k: 1 for k in
+        ('no_match', 'no_quote', 'unknown_status', 'scoring_after_quote', 'calibration_unavailable', 'unknown')}
+    b._skipped(counts, 'sb_early', 'no_probability', 'no_match')
+    assert 'no_probability_details' not in counts['sb_early']
+
+
+@pytest.mark.parametrize('arm', ['bf_t10', 'bf_place_t10'])
+def test_bf_diagnostic_success_keeps_probability_and_source(monkeypatch, arm):
+    created = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    source = {'status': 'ok', 'ts': (created.timestamp() + 1)*1000,
+              'pi': {'A': .6, 'B': .4}, 'k': 2}
+    monkeypatch.setattr(b, 'betfair_files' if arm == 'bf_t10' else 'betfair_place_files',
+                        lambda *a, **k: source.copy())
+    monkeypatch.setattr(b, 'fundamental_probs', lambda *a: {'A': .55, 'B': .45})
+    monkeypatch.setattr(b, 'coefficients', lambda *a: {'alpha': 1., 'beta': 1.})
+    monkeypatch.setattr(b.model_probability, 'top2_probs', lambda *a: [.55, .45])
+    monkeypatch.setattr(b, 'place_coefficients', lambda *a: {'alpha': 1., 'beta': 1., 'version': 'test'})
+    monkeypatch.setattr(b, 'place_combine', lambda *a: {'A': .55, 'B': .45})
+    meeting = {'day': '2026-12-18', 'log_root': Path('/synthetic'), 'prior': [],
+               'predictions': [], 'results': [], 'params': {'status': 'ok'},
+               '_place_params': {2: {'status': 'ok', 'fit_until': '2026-12-17'}}}
+    race = {'rows': [{'horse_name': 'A', 'ability_score': 1}, {'horse_name': 'B', 'ability_score': 2}],
+            'venue': 'V', 'number': 1, 'created': created}
+    before = b.compute_stage2(arm, meeting, race, None)
+    diagnostic = {}
+    after = b.compute_stage2(arm, meeting, race, None, diagnostic=diagnostic)
+    assert before == after and after['p'] and after['source'] == source
+    assert diagnostic == {}
+
+
+def test_recorder_append_during_read_retries_and_reports_exhaustion(tmp_path, monkeypatch):
+    import au_recorder_book as books
+    path = tmp_path / 'snapshots.jsonl'
+    path.write_text('{"market":"1"}\n')
+    original = books._stamp
+    calls = []
+
+    def append_during_read(st):
+        calls.append(1)
+        if len(calls) == 2:
+            with path.open('a') as fh:
+                fh.write('{"market":"1"}\n')
+        return original(st)
+
+    monkeypatch.setattr(books, '_stamp', append_during_read)
+    monkeypatch.setattr(b.time, 'sleep', lambda _: None)
+    rows, _, _ = b._read_recorder(books.RecorderBook(), path, ['1'])
+    assert len(rows) == 2
+
+    class AlwaysChanging:
+        def read(self, *args, **kwargs):
+            raise OSError('recorder changed during read')
+
+    with pytest.raises(b.RecorderChangedDuringRead):
+        b._read_recorder(AlwaysChanging(), path, ['1'])
+    counts = b._arm_counts()
+    b._skipped(counts, 'bf_t10', 'no_probability', 'recorder_changed_during_read')
+    assert counts['bf_t10']['no_probability_details'] == {'recorder_changed_during_read': 1}
+
+
+@pytest.mark.parametrize('reader', [b.betfair_files, b.betfair_place_files])
+def test_recorder_retry_exhaustion_is_exposed_by_both_readers(tmp_path, monkeypatch, reader):
+    day = '2026-12-18'
+    folder = tmp_path / day
+    folder.mkdir()
+    catalogue = {'type': 'WIN', 'venue': 'Test', 'name': 'R1 Test',
+                 'start': '2026-12-18T03:00:00+00:00', 'market': '1', 'event_id': 'e'}
+    (folder / 'catalogue.jsonl').write_text(json.dumps(catalogue) + '\n')
+    class AlwaysChanging:
+        def read(self, *args, **kwargs):
+            raise OSError('recorder changed during read')
+    monkeypatch.setattr(b.time, 'sleep', lambda _: None)
+    assert reader(tmp_path, day, 'Test', 1, [], recorder=AlwaysChanging()) == {
+        'status': 'recorder_changed_during_read'}

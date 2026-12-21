@@ -1,0 +1,125 @@
+{
+  "calibration": {
+    "days_new": [
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-12",
+      "2026-12-13",
+      "2026-12-14",
+      "2026-12-15",
+      "2026-12-16",
+      "2026-12-17"
+    ],
+    "days_old": [
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-12",
+      "2026-12-13",
+      "2026-12-14",
+      "2026-12-15",
+      "2026-12-16",
+      "2026-12-17"
+    ],
+    "differences": {},
+    "different_rows_paired": 0,
+    "metadata_differences": [],
+    "new_rows": 2599,
+    "old_rows": 2599,
+    "unpaired_rows": 0
+  },
+  "days_requested": [
+    "2026-12-16",
+    "2026-12-17",
+    "2026-12-18",
+    "2026-12-19",
+    "2026-12-20"
+  ],
+  "source_counts": {
+    "AU_Benter_Stage2.jsonl": {
+      "2026-12-18": 43,
+      "2026-12-19": 198
+    },
+    "AU_Benter_Stage2_Results.jsonl": {
+      "2026-12-16": 37,
+      "2026-12-17": 43,
+      "2026-12-18": 71,
+      "2026-12-19": 179
+    }
+  },
+  "stage": {
+    "2026-12-16": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 0,
+        "old_rows": 0
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 37,
+        "old_rows": 37
+      }
+    },
+    "2026-12-17": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 0,
+        "old_rows": 0
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 43,
+        "old_rows": 43
+      }
+    },
+    "2026-12-18": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 43,
+        "old_rows": 43
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 71,
+        "old_rows": 71
+      }
+    },
+    "2026-12-19": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 198,
+        "old_rows": 198
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 179,
+        "old_rows": 179
+      }
+    },
+    "2026-12-20": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 27,
+        "old_rows": 27
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 54,
+        "old_rows": 54
+      }
+    }
+  },
+  "status_differences": [],
+  "tolerance_absolute": 1e-09
+}
