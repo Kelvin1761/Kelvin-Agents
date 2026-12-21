@@ -1,0 +1,13 @@
+2026-10-01 week=40 combo=138/146 history=81/146 snapshots=0 categories={'n': 146, 'combo': 138, 'history': 81}
+2026-10-04 week=40 combo=133/141 history=82/141 snapshots=0 categories={'n': 141, 'combo': 133, 'history': 82}
+2026-10-07 week=41 combo=0/108 history=64/108 snapshots=3 categories={'n': 108, 'combo': 0, 'history': 64, 'U:當時騎練來源未保存或未找到': 108, 'history:A:近六仗零次': 31, 'history:E:近六仗截斷': 12, 'history:有輸出': 64, 'history:U:沒有可核對人馬來源': 1}
+2026-10-11 week=41 combo=121/136 history=80/136 snapshots=14 categories={'n': 136, 'combo': 121, 'history': 80, '有輸出': 121, 'history:有輸出': 80, 'history:A:近六仗零次': 41, 'U:當時騎練來源未保存或未找到': 15, 'history:E:近六仗截斷': 8, 'history:U:沒有可核對人馬來源': 7}
+2026-10-14 week=42 combo=93/100 history=69/100 snapshots=13 categories={'n': 100, 'combo': 93, 'history': 69}
+2026-11-25 week=48 combo=86/108 history=57/108 snapshots=14 categories={'n': 108, 'combo': 86, 'history': 57}
+2026-11-29 week=48 combo=123/141 history=65/141 snapshots=15 categories={'n': 141, 'combo': 123, 'history': 65}
+2026-12-02 week=49 combo=89/107 history=59/107 snapshots=13 categories={'n': 107, 'combo': 89, 'history': 59}
+2026-12-06 week=49 combo=117/145 history=67/145 snapshots=13 categories={'n': 145, 'combo': 117, 'history': 67}
+2026-12-09 week=50 combo=57/108 history=37/108 snapshots=12 categories={'n': 108, 'combo': 57, 'history': 37, '有輸出': 57, 'history:有輸出': 37, 'history:E:近六仗截斷': 3, 'U:當時騎練來源未保存或未找到': 51, 'history:A:近六仗零次': 68}
+2026-12-13 week=50 combo=73/131 history=53/131 snapshots=14 categories={'n': 131, 'combo': 73, 'history': 53}
+2026-12-16 week=51 combo=74/108 history=56/108 snapshots=14 categories={'n': 108, 'combo': 74, 'history': 56}
+2026-12-20 week=51 combo=111/148 history=68/148 snapshots=12 categories={'n': 148, 'combo': 111, 'history': 68}
