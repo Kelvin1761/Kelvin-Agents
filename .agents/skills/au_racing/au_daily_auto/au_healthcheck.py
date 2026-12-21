@@ -481,6 +481,16 @@ MOBILE_STALE_HOURS = 36
 MOBILE_MIN_SHARE = 0.8
 
 
+def _yesterday_fetch_pending(day: str, status_path: Path | None = None) -> bool:
+    """尋日嘅手機分段要今朝 04:30 job 先抓；今日嗰次未開始就唔應該報尋日抓唔齊（12-22 02:00 誤報）。"""
+    path = status_path or (HERE / "work" / "au-mobile-sectionals-fetch.json")
+    try:
+        started = json.loads(path.read_text(encoding="utf-8")).get("started_at") or ""
+        return started[:10] < day
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def mobile_sectionals_advisories(day: str, *, root: Path | None = None,
                                  status_path: Path | None = None,
                                  now: datetime | None = None) -> list[str]:
@@ -523,6 +533,8 @@ def mobile_sectionals_advisories(day: str, *, root: Path | None = None,
         d = (today - timedelta(days=back)).isoformat()
         if d < ams.FORWARD_START:
             break
+        if back == 1 and _yesterday_fetch_pending(day, status_path):
+            continue
         wanted = len(ams.analysed_races(d, root))
         if not wanted:
             continue
@@ -534,7 +546,8 @@ def mobile_sectionals_advisories(day: str, *, root: Path | None = None,
     return out
 
 
-def mobile_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]:
+def mobile_coverage_advisories(day: str, *, root: Path | None = None,
+                               status_path: Path | None = None) -> list[str]:
     """Recent seven completed race days; missing legacy records are informational."""
     try:
         today = date.fromisoformat(day)
@@ -548,6 +561,8 @@ def mobile_coverage_advisories(day: str, *, root: Path | None = None) -> list[st
     for back in range(1, 8):
         d = (today - timedelta(days=back)).isoformat()
         path = folder / f"{d}.json"
+        if back == 1 and _yesterday_fetch_pending(day, status_path):
+            continue
         if d < "2026-12-16":
             old.append(d)
             continue

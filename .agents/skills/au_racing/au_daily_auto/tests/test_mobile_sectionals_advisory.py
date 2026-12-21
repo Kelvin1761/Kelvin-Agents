@@ -75,3 +75,18 @@ def test_coverage_old_missing_and_corrupt_are_never_warnings(tmp_path):
     out = H.mobile_coverage_advisories("2026-12-17", root=tmp_path)
     assert not any("⚠️" in x for x in out)
     assert any("ℹ️" in x and "2026-12-16" in x and "未明" in x for x in out)
+
+
+def test_yesterday_not_reported_before_todays_fetch_starts(tmp_path):
+    """12-22 02:00 健康檢查報「12-21 0／9」：尋日嘅頁要今朝 04:30 先抓，未開始就唔報尋日。"""
+    st = _setup(tmp_path, day="2026-11-23", captured=0, finished="2026-11-23T04:39:10")
+    data = json.loads(st.read_text()); data["started_at"] = "2026-11-23T04:30:00"; st.write_text(json.dumps(data))
+    out = H.mobile_sectionals_advisories("2026-11-24", root=tmp_path, status_path=st, now=datetime(2026, 11, 24, 2))
+    assert not any("2026-11-23" in x for x in out)
+
+
+def test_yesterday_reported_after_todays_fetch_ran(tmp_path):
+    st = _setup(tmp_path, day="2026-11-23", captured=0, finished="2026-11-24T04:39:10")
+    data = json.loads(st.read_text()); data["started_at"] = "2026-11-24T04:30:00"; st.write_text(json.dumps(data))
+    out = H.mobile_sectionals_advisories("2026-11-24", root=tmp_path, status_path=st, now=datetime(2026, 11, 24, 10))
+    assert any("2026-11-23 抓咗 0／4" in x for x in out)
