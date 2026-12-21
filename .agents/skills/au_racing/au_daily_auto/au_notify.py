@@ -63,7 +63,8 @@ def speed_stage4_summary(run: dict) -> str | None:
 def summarise(run: dict) -> tuple[str, str]:
     """run JSON → (標題, 內文)。內文要喺手機通知一眼睇晒。"""
     status = run.get("status") or "?"
-    mode = "晚更" if run.get("mode") == "evening" else "早更"
+    mode_key = run.get("mode")
+    mode = "晚更" if mode_key == "evening" else "晚更分析" if mode_key == "evening-analyse" else "早更"
     icon = ICON.get(status, "•")
     day = run.get("review_day") or ""
     mins = round((run.get("duration_seconds") or 0) / 60)
@@ -88,6 +89,8 @@ def summarise(run: dict) -> tuple[str, str]:
         lines.append("發佈：成功" + ("、已核實上線" if v else "、但核實唔到"))
     elif dep:
         lines.append(f"發佈：失敗 —— {str(dep.get('detail'))[:80]}")
+    elif mode_key == "evening-analyse":
+        lines.append("發佈：留待 22:30 晚更發佈")
     else:
         lines.append("發佈：冇行到")
 

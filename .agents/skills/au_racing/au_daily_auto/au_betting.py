@@ -150,6 +150,23 @@ def _venue(name: str) -> str:
     return re.sub(r"\s+Race\s+[\d\-]+$", "", name[11:]).strip()
 
 
+def _is_incomplete_meeting(folder: Path) -> bool:
+    """失敗／未完成嘅場次（有 `.analysis_pending` 或少於 `Race 1-N` 評分檔）唔准出單。"""
+    if (folder / ".analysis_pending").exists():
+        return True
+    match = re.search(r" Race 1-(\d+)$", folder.name)
+    if match:
+        expected = int(match.group(1))
+        scored = {
+            int(m.group(1))
+            for f in folder.glob("Race_*_Auto_Analysis.md")
+            if (m := re.search(r"Race_(\d+)_", f.name))
+        }
+        if len(scored) < expected:
+            return True
+    return False
+
+
 def _folders(day: str):
     from wongchoi_paths import AU_RACING  # noqa: PLC0415
 
@@ -157,15 +174,26 @@ def _folders(day: str):
     seen = {}
     for base in (root, root / "Archive"):
         for d in base.glob(f"{day} *"):
-            if d.is_dir():
+            if d.is_dir() and not (d / ".analysis_pending").exists():
                 seen.setdefault(d.name, d)
     return [seen[k] for k in sorted(seen)]
 
 
-def bet_list(day: str, which: str = "first") -> str | None:
+def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | None = None) -> str | None:
     """落注單。`which='last'` = 早更更新版。"""
+    excluded = {str(x).strip() for x in (exclude_meetings or ()) if x}
+    excluded_venues = {
+        re.sub(r"[^a-z0-9]", "", _venue(name).lower())
+        for name in excluded
+        if name.startswith(day)
+    }
     blocks, n_bets, n_watch, when_all, tag_all = [], 0, 0, set(), set()
     for folder in _folders(day):
+        if _is_incomplete_meeting(folder):
+            continue
+        venue_key = re.sub(r"[^a-z0-9]", "", _venue(folder.name).lower())
+        if folder.name in excluded or venue_key in excluded_venues:
+            continue
         rows, whens, tags = meeting_bets(folder, which)
         when_all.update(whens)
         tag_all.update(tags)

@@ -1769,9 +1769,18 @@ def cached_page_data(cache_file):
     return _api_odds_and_status(_odds_sidecar(cache_file))
 
 
+# sidecar 喺 HTTP 抓頁「寫完 HTML 之後」先寫，所以正常一定唔早過 HTML。早過 = 舊回應嘅價
+# （例如 19:00 HTTP 留低、22:30 改用 Chrome 抓新頁冇寫 sidecar），唔准配新頁。
+# 容差只防同秒 mtime 精度（Astra 2026-12-21 第六輪 FIX）。
+SIDECAR_STALE_SLACK_SECONDS = 2.0
+
+
 def _odds_sidecar(cache_file):
+    path = Path(cache_file).with_suffix(".odds.json")
     try:
-        doc = json.loads(Path(cache_file).with_suffix(".odds.json").read_text(encoding="utf-8"))
+        if path.stat().st_mtime + SIDECAR_STALE_SLACK_SECONDS < Path(cache_file).stat().st_mtime:
+            return {}
+        doc = json.loads(path.read_text(encoding="utf-8"))
         return doc if isinstance(doc, dict) else {}
     except (OSError, ValueError):
         return {}

@@ -32,12 +32,13 @@ NOTIFY_ENV="$HOME/.wongchoi_notify.env"
 
 cd "$PROJECT_ROOT" || exit 1
 # Separate launchd invocations in both streams; traceback lines inherit this time.
-if [[ "$TASK" == healthcheck || "$TASK" == betfair-snapshot ]]; then
+if [[ "$TASK" == healthcheck || "$TASK" == boot-recovery || "$TASK" == betfair-snapshot ]]; then
   print -r -- "[$(date '+%Y-%m-%dT%H:%M:%S')] $TASK start"
   print -r -- "[$(date '+%Y-%m-%dT%H:%M:%S')] $TASK start" >&2
 fi
 case "$TASK" in
-  healthcheck) exec /usr/bin/python3 "$SCRIPT_DIR/au_healthcheck.py" ;;
+  healthcheck)   exec /usr/bin/python3 "$SCRIPT_DIR/au_healthcheck.py" ;;
+  boot-recovery) exec /usr/bin/python3 "$SCRIPT_DIR/au_healthcheck.py" --recover-killed-evening-only ;;
   # EXP-20261106-02 Betfair 市場走勢記錄（只讀，唔落注）。credentials 喺 repo 外 ~/.wongchoi_betfair.env。
   betfair-snapshot|betfair-settle)
     BF_ENV="$HOME/.wongchoi_betfair.env"
@@ -59,7 +60,7 @@ case "$TASK" in
     MS="$SCRIPT_DIR/../au_wong_choi_auto/scripts"
     exec /usr/bin/caffeinate -ims /usr/bin/python3 "$MS/au_mobile_sectionals.py" fetch --status "$SCRIPT_DIR/work/au-mobile-sectionals-fetch.json" ;;
   *)
-    print -r -- "用法：$0 healthcheck|bot|betfair-snapshot|betfair-settle|mobile-sectionals" >&2
+    print -r -- "用法：$0 healthcheck|boot-recovery|bot|betfair-snapshot|betfair-settle|mobile-sectionals" >&2
     exit 2
     ;;
 esac
