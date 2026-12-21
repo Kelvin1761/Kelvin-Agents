@@ -437,6 +437,7 @@ def test_forward_evaluate_waits_for_baseline_and_locks_cutoff(tmp_path, monkeypa
     result_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-result.json'
     cutoff_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-cutoff.json'
     assert first['cutoff'] == '2026-12-23'
+    assert first['status'] == 'baseline_incomplete'
     assert first['baseline_missing'] is True
     assert first['baseline_bets'] == 0
     assert first['roi_difference'] is None
@@ -444,22 +445,85 @@ def test_forward_evaluate_waits_for_baseline_and_locks_cutoff(tmp_path, monkeypa
     assert not result_file.exists()
     assert cutoff_file.exists()
 
-    # Second run: extra day arrives AND baseline completes -> still locked to 2026-12-23 and freezes.
+    # Second run: baseline empty with NO pending/skipped -> still NOT frozen (baseline_bets == 0).
+    monkeypatch.setattr(mod, '_baseline', lambda *a: ([], {'pending': [], 'skipped': [], 'missing_sidecars': []}))
+    empty = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert empty['cutoff'] == '2026-12-23'
+    assert empty['status'] == 'baseline_incomplete'
+    assert empty['baseline_missing'] is True
+    assert empty['baseline_bets'] == 0
+    assert empty['roi_difference'] is None
+    assert empty['frozen'] is False
+    assert not result_file.exists()
+    assert cutoff_file.exists()
+
+    # Third run: extra day arrives AND baseline completes -> still locked to 2026-12-23 and freezes.
     rows.append({'row_type': 'snapshot', 'day': '2026-12-24'})
     rows.append({'row_type': 'decision', 'day': '2026-12-24', 'ticket_id': 'x', 'status': 'selected'})
     rows.append({'row_type': 'settlement', 'day': '2026-12-24', 'ticket_id': 'x', 'outcome': 'miss', 'pnl': -1.0})
     monkeypatch.setattr(
         mod, '_baseline',
         lambda *a: ([{'day': '2026-12-22', 'live': [{'pnl': 0.5}]}, {'day': '2026-12-24', 'live': [{'pnl': -1.0}]}],
-                    {'pending': [], 'skipped': []}),
+                    {'pending': [], 'skipped': [], 'missing_sidecars': []}),
     )
-    second = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
-    assert second['cutoff'] == '2026-12-23'
-    assert second['progress']['bets'] == 101
-    assert second['baseline_missing'] is False
-    assert second['baseline_bets'] == 1
-    assert second['baseline_roi'] == 0.5
-    assert second['roi_difference'] == 0.5
-    assert second['frozen'] is True
+    third = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert third['cutoff'] == '2026-12-23'
+    assert third['progress']['bets'] == 101
+    assert third['baseline_missing'] is False
+    assert third['baseline_bets'] == 1
+    assert third['baseline_roi'] == 0.5
+    assert third['roi_difference'] == 0.5
+    assert third['frozen'] is True
     assert result_file.exists()
+    assert not cutoff_file.exists()
+
+
+def test_forward_evaluate_recomputes_legacy_empty_result_and_blocks_missing_sidecar(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_eval_recompute_empty', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rows = []
+    for day, n in [('2026-12-22', 99), ('2026-12-23', 2), ('2026-12-24', 1)]:
+        rows.append({'row_type': 'snapshot', 'day': day})
+        for i in range(n):
+            rows.append({'row_type': 'decision', 'day': day, 'ticket_id': str(i), 'status': 'selected'})
+            rows.append({'row_type': 'settlement', 'day': day, 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1.0})
+
+    result_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-result.json'
+    cutoff_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-cutoff.json'
+    result_file.write_text(json.dumps({
+        'experiment': 'EXP-20261221-08',
+        'test': 'OU_SGM_BUFFER',
+        'cutoff': '2026-12-23',
+        'baseline_bets': 0,
+        'baseline_missing': True,
+        'frozen': True,
+    }), encoding='utf-8')
+
+    # Missing sidecar in [START, cutoff] blocks freezing even when baseline has bets.
+    monkeypatch.setattr(
+        mod, '_baseline',
+        lambda *a: ([{'day': '2026-12-22', 'live': [{'pnl': 0.5}]}],
+                    {'pending': [], 'skipped': [], 'missing_sidecars': [{'day': '2026-12-23', 'reason': 'missing_sidecar: X_Y'}]}),
+    )
+    blocked = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert blocked['cutoff'] == '2026-12-23'
+    assert blocked['status'] == 'baseline_incomplete'
+    assert blocked['baseline_bets'] == 0
+    assert blocked['frozen'] is False
+    assert cutoff_file.exists()
+
+    # Once sidecar is complete, recompute overwrites legacy empty result locked to 2026-12-23.
+    monkeypatch.setattr(
+        mod, '_baseline',
+        lambda *a: ([{'day': '2026-12-22', 'live': [{'pnl': 0.5}]}, {'day': '2026-12-24', 'live': [{'pnl': -1.0}]}],
+                    {'pending': [], 'skipped': [], 'missing_sidecars': []}),
+    )
+    fixed = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert fixed['cutoff'] == '2026-12-23'
+    assert fixed['baseline_bets'] == 1
+    assert fixed['baseline_roi'] == 0.5
+    assert fixed['frozen'] is True
     assert not cutoff_file.exists()

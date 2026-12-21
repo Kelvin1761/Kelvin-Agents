@@ -118,6 +118,23 @@ def _baseline(ledger, analysis):
     spec.loader.exec_module(module)
     details = {}
     days = module._days(ledger, analysis, details)
+    missing = []
+    helpers = module.base.helpers
+    ledger_path = Path(ledger or module.base.LEDGER)
+    for day, dirs in sorted(helpers.day_folders(analysis).items()):
+        if day < START:
+            continue
+        for tag, report, _odds_path, published in helpers.production_games(dirs, day, ledger_path):
+            sidecar_path = Path(str(report) + '.market_legs.json')
+            try:
+                sc = json.loads(sidecar_path.read_text(encoding='utf-8'))
+                if not isinstance(sc, dict):
+                    raise ValueError('sidecar not object')
+                if sc.get('sgm_rule') == module.base.RULE:
+                    datetime.fromisoformat(published.replace('Z', '+00:00'))
+            except (OSError, ValueError, TypeError, AttributeError):
+                missing.append({'day': day, 'reason': f'missing_sidecar: {tag}'})
+    details['missing_sidecars'] = missing
     return days, details
 
 
@@ -133,8 +150,13 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
     out_dir = Path(out_dir)
     path = out_dir / f'{experiment}-{test}-result.json'
     cutoff_path = out_dir / f'{experiment}-{test}-cutoff.json'
+    locked_cutoff = None
+    marker = None
     if path.exists():
-        return json.loads(path.read_text(encoding='utf-8'))
+        existing = json.loads(path.read_text(encoding='utf-8'))
+        if (existing.get('baseline_bets') or 0) > 0:
+            return existing
+        locked_cutoff = existing.get('cutoff')
     if rows is None:
         if analysis is None:
             from wongchoi_paths import NBA_ANALYSIS
@@ -142,8 +164,6 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
         rows = load(analysis, test)
     details = {}
     days = completed_days(rows, analysis, details=details)
-    locked_cutoff = None
-    marker = None
     if cutoff_path.exists():
         marker = json.loads(cutoff_path.read_text(encoding='utf-8'))
         locked_cutoff = marker.get('cutoff')
@@ -154,8 +174,8 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
         state = progress(days)
         state.update(details)
         if not days or days[-1]['day'] < locked_cutoff:
-            return marker.get('provisional') or {
-                'status': 'not_ready',
+            return (marker or {}).get('provisional') or {
+                'status': 'baseline_incomplete',
                 'cutoff': locked_cutoff,
                 'progress': state,
                 'baseline_missing': True,
@@ -176,6 +196,10 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
             baseline_missing = (
                 any(START <= d <= cutoff for d in b_details.get('pending', []))
                 or any(START <= item.get('day', '') <= cutoff for item in b_details.get('skipped', []))
+                or any(
+                    START <= (item.get('day', '') if isinstance(item, dict) else str(item)) <= cutoff
+                    for item in b_details.get('missing_sidecars', [])
+                )
             )
         except Exception:
             baseline, baseline_missing = [], True
@@ -208,6 +232,8 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
         xs.sort()
         return [xs[int(len(xs) * .025)], xs[int(len(xs) * .975) - 1]] if xs else [None, None]
 
+    baseline_bets = sum(len(d['live']) for d in days)
+    baseline_incomplete = baseline_missing or baseline_bets == 0
     result = {
         'experiment': experiment,
         'test': test,
@@ -216,14 +242,15 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
         'cutoff': cutoff,
         'roi': shadow,
         'ci95': ci(values),
-        'baseline_missing': baseline_missing or not any(d['live'] for d in days),
-        'baseline_bets': sum(len(d['live']) for d in days),
+        'baseline_missing': baseline_incomplete,
+        'baseline_bets': baseline_bets,
         'baseline_roi': live,
         'roi_difference': shadow - live if live is not None else None,
         'difference_ci95': ci(differences),
-        'frozen': not baseline_missing,
+        'frozen': not baseline_incomplete,
     }
-    if baseline_missing:
+    if baseline_incomplete:
+        result['status'] = 'baseline_incomplete'
         if not cutoff_path.exists():
             _write_json(cutoff_path, {
                 'cutoff': cutoff,

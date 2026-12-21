@@ -4508,6 +4508,31 @@ test('NBA 大細 SGM follows SGM latest target day and lists older pending separ
   const html2 = api2.nbaOuSgmSection(false);
   assert.match(html2, /2026-12-21 · 21:00 真報價/);
   assert.doesNotMatch(html2, /之前未結算/);
+
+  // Regression: when SGM is still on 2026-12-21, buffer has 2026-12-21 pending, and value already has 2026-12-22 pending,
+  // targetDay must be 2026-12-22 so value 22nd shows in main area and buffer 21st pending moves under 之前未結算.
+  const api3 = loadTemplateFunctions({
+    ...EMPTY_DASHBOARD_DATA,
+    sports_feed: {sports: {nba: {tracking: {
+      status: 'valid', records: [makeSgm('2026-12-21')], featured_records: [],
+      featured_forward_counts: {ou_sgm_buffer: 1, ou_sgm_value: 1, sgm_buffer: 0},
+      ou_sgm_buffer_records: [makeTicket('2026-12-21', 'pending')],
+      ou_sgm_value_records: [makeTicket('2026-12-22', 'pending')],
+      sgm_buffer_records: [],
+    }}}},
+  });
+  api3.setNowForTest(Date.parse('2026-12-21T11:30:00Z'));
+  const html3 = api3.nbaOuSgmSection(false);
+  const valStart = html3.indexOf('高價值大細 SGM');
+  const bufPart = html3.slice(0, valStart);
+  const valPart = html3.slice(valStart);
+  assert.match(valPart, /2026-12-22 · 21:00 真報價/);
+  assert.doesNotMatch(valPart, /今晚未有紙上單/);
+  assert.doesNotMatch(valPart, /之前未結算/);
+  assert.match(bufPart, /今晚未有紙上單/);
+  assert.match(bufPart, /之前未結算/);
+  assert.ok(bufPart.indexOf('今晚未有紙上單') < bufPart.indexOf('之前未結算'));
+  assert.ok(bufPart.indexOf('之前未結算') < bufPart.indexOf('2026-12-21 · 21:00 真報價'));
 });
 
 
