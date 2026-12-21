@@ -1,28 +1,39 @@
-"""Independent dev-pack census interface, AU offline builder, and comparison (PR2a/PR2b).
+"""Independent dev-pack census interface, AU & HKJC offline builders, and comparison (PR2a/PR2b/PR2c).
 
-PR2b implements the offline, diagnostic-only AU expected-census builder using archived
-Racing Australia state calendars, Acceptances, official results, historical results
-CSV, and sealed prediction records (never reading ``pack`` and never fetching the
-network). ``SUPPORTED_DOMAINS`` remains empty so attestation/verify_pack stay blocked;
-``DIAGNOSTIC_DOMAINS = frozenset({'au'})`` enables diagnostic census reports only.
-HKJC, NBA, and tennis remain ``status='unsupported'`` pending PR2c-e.
+Implements offline, diagnostic-only expected-census builders for:
+- AU: archived Racing Australia state calendars (with independent pre-day witness),
+  Acceptances, official results, historical results CSV (byte-level header-located
+  Date filter), and sealed prediction records (cross-checked against manifest/path).
+- HKJC: official calendar + ``hkjc-history/raw/results/*.html.gz`` cross-checked against
+  ``hkjc-history/raw/sectional/<YYYY>/*.html.gz`` across dev seasons 2020-21..2023-24
+  (forbids ``ds_SD.jsonl`` / replay dirs as sole denominator; never opens holdout).
 
-PR2c TODO (deferred while attestation issuance is closed):
-- Line 84 ``_read_regular_bytes()`` uses single-shot ``os.open(..., O_NOFOLLOW)`` rather
-  than step-by-step ``dir_fd`` + ``O_NOFOLLOW`` traversal; harden against parent-dir
-  TOCTOU before enabling formal attestation/signing in PR2c.
+``SUPPORTED_DOMAINS`` remains empty so attestation/verify_pack stay blocked;
+``DIAGNOSTIC_DOMAINS = frozenset({'au', 'hkjc'})`` enables diagnostic census reports only.
+NBA and tennis remain ``status='unsupported'`` pending PR2d-e.
+
+PR2c hardening applied:
+- ``_open_regular_fd()`` delegates to ``dev_pack_verifier._open_regular_nofollow()``
+  for step-by-step ``dir_fd`` + ``O_NOFOLLOW`` traversal.
+- Circular-pack detection (``_find_pack_keys`` / ``_reject_pack_input``) uses iterative
+  traversal with cycle protection and no depth limit.
+- CSV filtering extracts only the header-located ``Date`` column at byte level before
+  decoding any other columns.
+- Sealed predictions cross-check dates against snapshot manifest / path.
+- RA calendar witness requires independent ``source_path``/``source_sha256`` and
+  ``observed_at`` strictly earlier than the racing day.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
 import csv
 from datetime import date
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 from urllib.parse import unquote
 
@@ -38,12 +49,14 @@ RACING_DOMAINS = ('au', 'hkjc')
 SPORTS_DOMAINS = ('nba', 'tennis')
 ALL_DOMAINS = RACING_DOMAINS + SPORTS_DOMAINS
 HKJC_DEV_SEASONS = ('2020-21', '2021-22', '2022-23', '2023-24')
+HKJC_DEV_START = '2020-09-01'
+HKJC_DEV_END = '2024-07-31'
 AU_DEV_START = '2026-08-05'
 AU_DEV_END = dev_inventory.AU_REPLAY_END.isoformat()
 EXTERNAL_VOLUME = Path('/Volumes/Kelvin Hardisk 1')
-# Formal attestation/verify_pack support stays EMPTY in PR2b (diagnostic-only).
+# Formal attestation/verify_pack support stays EMPTY in PR2c (diagnostic-only).
 SUPPORTED_DOMAINS: tuple[str, ...] = ()
-DIAGNOSTIC_DOMAINS: frozenset[str] = frozenset({'au'})
+DIAGNOSTIC_DOMAINS: frozenset[str] = frozenset({'au', 'hkjc'})
 
 AU_REQUIRED_SOURCES = (
     'ra_calendars',
@@ -53,9 +66,19 @@ AU_REQUIRED_SOURCES = (
     'sealed_predictions',
 )
 
+HKJC_REQUIRED_SOURCES = (
+    'official_calendar',
+    'raw_results_dir',
+    'raw_sectionals_dir',
+)
+
 _ISO_DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _ISO_DATE_IN_NAME = re.compile(r'(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)')
+_HEX64 = re.compile(r'^[0-9a-f]{64}$')
 _FORBIDDEN_SOURCE_KEYS = frozenset({'pack', 'pack_path', 'pack_records', 'records'})
+_HKJC_RESULT_FILE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})_(\d+)\.html\.gz$')
+_HKJC_SECT_FILE_RE = re.compile(r'^(\d{4}-\d{2}-\d{2})_R(\d+)\.html\.gz$')
+_HKJC_FORBIDDEN_REPLAY_MARKERS = ('ds_sd.jsonl', 'replay_all', '/replay/')
 
 
 def hkjc_season(day: str) -> str | None:
@@ -70,21 +93,29 @@ def hkjc_season(day: str) -> str | None:
     return None
 
 
-def _find_pack_keys(value, *, _depth: int = 0) -> list[str]:
-    if _depth > 8:
-        return []
-    found: list[str] = []
-    if isinstance(value, Mapping):
-        bad = sorted(_FORBIDDEN_SOURCE_KEYS & set(value.keys()))
-        found.extend(bad)
-        for v in value.values():
-            if isinstance(v, (Mapping, list)):
-                found.extend(_find_pack_keys(v, _depth=_depth + 1))
-    elif isinstance(value, list):
-        for item in value:
-            if isinstance(item, (Mapping, list)):
-                found.extend(_find_pack_keys(item, _depth=_depth + 1))
-    return sorted(set(found))
+def _find_pack_keys(value) -> list[str]:
+    """Iteratively detect forbidden pack keys at arbitrary depth (cycle-safe)."""
+    found: set[str] = set()
+    visited: set[int] = set()
+    stack: list = [value]
+    while stack:
+        cur = stack.pop()
+        if not isinstance(cur, (Mapping, list, tuple)):
+            continue
+        oid = id(cur)
+        if oid in visited:
+            continue
+        visited.add(oid)
+        if isinstance(cur, Mapping):
+            found.update(_FORBIDDEN_SOURCE_KEYS & set(cur.keys()))
+            for v in cur.values():
+                if isinstance(v, (Mapping, list, tuple)):
+                    stack.append(v)
+        else:
+            for item in cur:
+                if isinstance(item, (Mapping, list, tuple)):
+                    stack.append(item)
+    return sorted(found)
 
 
 def _extract_single_iso_date(name: str) -> str | None:
@@ -94,39 +125,101 @@ def _extract_single_iso_date(name: str) -> str | None:
     return None
 
 
-def _reject_pack_input(value, label: str, *, _depth: int = 0) -> None:
-    if _depth > 4:
-        return
-    if isinstance(value, Mapping):
-        bad = sorted(_FORBIDDEN_SOURCE_KEYS & set(value.keys()))
-        if bad:
-            raise ValueError(f'{label} must not pass pack data to build_expected_census: {bad}')
-        for k, v in value.items():
-            if isinstance(v, (Mapping, list)):
-                _reject_pack_input(v, f'{label}.{k}', _depth=_depth + 1)
-    elif isinstance(value, list):
-        for idx, item in enumerate(value):
-            if isinstance(item, (Mapping, list)):
-                _reject_pack_input(item, f'{label}[{idx}]', _depth=_depth + 1)
+def _extract_all_iso_dates(text: str) -> list[str]:
+    return sorted(set(_ISO_DATE_IN_NAME.findall(str(text or ''))))
 
 
-def _open_regular_fd(raw_path: str | Path) -> int:
+def _reject_pack_input(value, label: str) -> None:
+    """Iteratively reject forbidden pack keys at arbitrary depth (cycle-safe)."""
+    visited: set[int] = set()
+    stack: list[tuple[object, str]] = [(value, label)]
+    while stack:
+        cur, cur_label = stack.pop()
+        if not isinstance(cur, (Mapping, list, tuple)):
+            continue
+        oid = id(cur)
+        if oid in visited:
+            continue
+        visited.add(oid)
+        if isinstance(cur, Mapping):
+            bad = sorted(_FORBIDDEN_SOURCE_KEYS & set(cur.keys()))
+            if bad:
+                raise ValueError(f'{cur_label} must not pass pack data to build_expected_census: {bad}')
+            for k, v in cur.items():
+                if isinstance(v, (Mapping, list, tuple)):
+                    stack.append((v, f'{cur_label}.{k}'))
+        else:
+            for idx, item in enumerate(cur):
+                if isinstance(item, (Mapping, list, tuple)):
+                    stack.append((item, f'{cur_label}[{idx}]'))
+
+
+def _extract_csv_bytes_field(raw_line: bytes, col_idx: int) -> bytes | None:
+    """Extract raw bytes of CSV column ``col_idx`` without decoding other columns."""
+    field_idx = 0
+    i = 0
+    n = len(raw_line)
+    while n > 0 and raw_line[n - 1] in (10, 13):
+        n -= 1
+    while field_idx <= col_idx:
+        if i > n:
+            return None
+        if i == n:
+            return b'' if field_idx == col_idx else None
+        if raw_line[i] == 34:  # '"'
+            i += 1
+            buf = bytearray()
+            closed = False
+            while i < n:
+                ch = raw_line[i]
+                if ch == 34:
+                    if i + 1 < n and raw_line[i + 1] == 34:
+                        if field_idx == col_idx:
+                            buf.append(34)
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                if field_idx == col_idx:
+                    buf.append(ch)
+                i += 1
+            if not closed:
+                return None
+            while i < n and raw_line[i] in (32, 9):
+                i += 1
+            if field_idx == col_idx:
+                if i == n or raw_line[i] == 44:
+                    return bytes(buf)
+                return None
+            if i < n and raw_line[i] == 44:
+                i += 1
+                field_idx += 1
+                continue
+            return None
+        start = i
+        while i < n and raw_line[i] != 44:
+            i += 1
+        if field_idx == col_idx:
+            return raw_line[start:i]
+        if i < n and raw_line[i] == 44:
+            i += 1
+            field_idx += 1
+            continue
+        return None
+    return None
+
+
+def _open_regular_fd(raw_path: str | Path, *, root: Path | None = None) -> int:
     p = Path(raw_path)
     if str(p).startswith(str(EXTERNAL_VOLUME) + '/') and not os.path.ismount(EXTERNAL_VOLUME):
         raise OSError('external_volume_not_mounted')
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f'not a regular file: {p}')
-        return fd
-    except Exception:
-        os.close(fd)
-        raise
+    import dev_pack_verifier
+    return dev_pack_verifier._open_regular_nofollow(p, root=root)
 
 
-def _read_regular_bytes(raw_path: str | Path) -> tuple[bytes, str]:
-    fd = _open_regular_fd(raw_path)
+def _read_regular_bytes(raw_path: str | Path, *, root: Path | None = None) -> tuple[bytes, str]:
+    fd = _open_regular_fd(raw_path, root=root)
     with os.fdopen(fd, 'rb') as fh:
         data = fh.read()
     return data, hashlib.sha256(data).hexdigest()
@@ -380,6 +473,29 @@ def _build_au_expected_census(dev_index, sources) -> dict:
             source_errors.extend(fetcher.errors)
             if callable(cal_witness):
                 import dev_pack_pit
+                prod_paths: set[str] = set()
+                prod_shas: set[str] = set()
+                prod_ids: set[str] = set()
+                prod_threads: set[str] = set()
+                raw_prod = sources.get('producer')
+                if isinstance(raw_prod, Mapping):
+                    if raw_prod.get('id'):
+                        prod_ids.add(str(raw_prod['id']).strip())
+                    if raw_prod.get('thread_id'):
+                        prod_threads.add(str(raw_prod['thread_id']).strip())
+                    for p_key in ('source_path', 'path'):
+                        if raw_prod.get(p_key):
+                            prod_paths.add(os.path.normpath(str(raw_prod[p_key])))
+                    for s_key in ('source_sha256', 'sha256'):
+                        if raw_prod.get(s_key):
+                            prod_shas.add(str(raw_prod[s_key]).strip().lower())
+                for pp in (sources.get('producer_source_paths') or ()):
+                    if pp:
+                        prod_paths.add(os.path.normpath(str(pp)))
+                for ps in (sources.get('producer_source_shas') or ()):
+                    if ps:
+                        prod_shas.add(str(ps).strip().lower())
+
                 for dig in fetcher.digests:
                     st_name = path_to_state.get(dig['path'], 'UNKNOWN')
                     try:
@@ -404,8 +520,72 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                             'error': 'ra_calendar_witness_missing',
                         })
                         continue
+                    if not isinstance(observed, Mapping):
+                        cal_witness_ok = False
+                        ra_calendar_provenance = 'blocked'
+                        source_errors.append({
+                            'source': 'ra_calendars',
+                            'date': d,
+                            'state': st_name,
+                            'error': 'ra_calendar_witness_independence_unproven',
+                        })
+                        continue
+                    obs_ts = observed.get('observed_at')
+                    w_path = observed.get('source_path')
+                    w_sha = observed.get('source_sha256')
+                    if (
+                        not obs_ts
+                        or not isinstance(w_path, str)
+                        or not w_path.strip()
+                        or not os.path.isabs(w_path.strip())
+                        or not isinstance(w_sha, str)
+                        or not _HEX64.fullmatch(w_sha.strip().lower())
+                    ):
+                        cal_witness_ok = False
+                        ra_calendar_provenance = 'blocked'
+                        source_errors.append({
+                            'source': 'ra_calendars',
+                            'date': d,
+                            'state': st_name,
+                            'error': 'ra_calendar_witness_independence_unproven',
+                        })
+                        continue
+                    norm_w_path = os.path.normpath(w_path.strip())
+                    norm_w_sha = w_sha.strip().lower()
+                    norm_cal_path = os.path.normpath(dig['path'])
+                    norm_cal_sha = str(dig['sha256']).strip().lower()
                     try:
-                        obs_utc, _ = dev_pack_pit.parse_timestamp_utc(observed)
+                        real_w_path = os.path.realpath(norm_w_path)
+                        real_cal_path = os.path.realpath(norm_cal_path)
+                        real_prod_paths = {os.path.realpath(p) for p in prod_paths}
+                    except OSError:
+                        real_w_path = norm_w_path
+                        real_cal_path = norm_cal_path
+                        real_prod_paths = prod_paths
+                    w_id = str(observed.get('witness_id') or '').strip()
+                    w_thread = str(observed.get('thread_id') or '').strip()
+                    if (
+                        norm_w_path == norm_cal_path
+                        or real_w_path == real_cal_path
+                        or norm_w_sha == norm_cal_sha
+                        or norm_w_path in prod_paths
+                        or real_w_path in real_prod_paths
+                        or norm_w_sha in prod_shas
+                        or (w_id and w_id in prod_ids)
+                        or (w_thread and w_thread in prod_threads)
+                    ):
+                        cal_witness_ok = False
+                        ra_calendar_provenance = 'blocked'
+                        conflicts.append({
+                            'kind': 'ra_calendar_witness_not_independent',
+                            'date': d,
+                            'state': st_name,
+                            'witness_path': norm_w_path,
+                            'witness_sha256': norm_w_sha,
+                        })
+                        continue
+                    try:
+                        obs_utc, _ = dev_pack_pit.parse_timestamp_utc(obs_ts)
                     except (ValueError, TypeError) as exc:
                         cal_witness_ok = False
                         ra_calendar_provenance = 'blocked'
@@ -416,11 +596,11 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                             'error': f'ra_calendar_witness_invalid: {exc}',
                         })
                         continue
-                    if obs_utc.date().isoformat() > d:
+                    if obs_utc.date().isoformat() >= d:
                         cal_witness_ok = False
                         ra_calendar_provenance = 'blocked'
                         conflicts.append({
-                            'kind': 'ra_calendar_observed_after_day',
+                            'kind': 'ra_calendar_observed_not_before_day',
                             'date': d,
                             'state': st_name,
                             'observed_at_utc': obs_utc.isoformat(),
@@ -560,6 +740,9 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                     required_cols = {'Date', 'Track', 'Race', 'Horse'}
                     if not header_fields or not required_cols.issubset(set(header_fields)):
                         raise ValueError(f'missing required CSV columns: {sorted(required_cols - set(header_fields or ()))}')
+                    dup_cols = sorted(col for col in required_cols if header_fields.count(col) > 1)
+                    if dup_cols:
+                        raise ValueError(f'duplicate required CSV columns: {dup_cols}')
                     idx_date = header_fields.index('Date')
                     idx_track = header_fields.index('Track')
                     idx_race = header_fields.index('Race')
@@ -568,31 +751,21 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                     for row_idx, raw_line in enumerate(fh, start=2):
                         if not raw_line.strip():
                             continue
-                        if idx_date == 0:
-                            raw_date = raw_line.split(b',', 1)[0].strip().strip(b'"')
-                            d = raw_date.decode('ascii', errors='replace')
-                            if not d or not _ISO_DATE.fullmatch(d):
-                                source_errors.append({'source': 'historical_results_csv', 'row': row_idx, 'error': f'bad date {d!r}'})
-                                continue
-                            if not (AU_DEV_START <= d <= AU_DEV_END):
-                                skipped_outside_dev += 1
-                                continue
-                            if d not in cal_venues_by_day:
-                                skipped_unrequested += 1
-                                continue
-                            row = next(csv.reader([raw_line.decode('utf-8')]), [])
-                        else:
-                            row = next(csv.reader([raw_line.decode('utf-8')]), [])
-                            d = str(row[idx_date] if idx_date < len(row) else '').strip()
-                            if not d or not _ISO_DATE.fullmatch(d):
-                                source_errors.append({'source': 'historical_results_csv', 'row': row_idx, 'error': f'bad date {d!r}'})
-                                continue
-                            if not (AU_DEV_START <= d <= AU_DEV_END):
-                                skipped_outside_dev += 1
-                                continue
-                            if d not in cal_venues_by_day:
-                                skipped_unrequested += 1
-                                continue
+                        raw_date = _extract_csv_bytes_field(raw_line, idx_date)
+                        if raw_date is None:
+                            source_errors.append({'source': 'historical_results_csv', 'row': row_idx, 'error': 'bad date missing_column'})
+                            continue
+                        d = raw_date.strip().decode('ascii', errors='replace')
+                        if not d or not _ISO_DATE.fullmatch(d):
+                            source_errors.append({'source': 'historical_results_csv', 'row': row_idx, 'error': f'bad date {d!r}'})
+                            continue
+                        if not (AU_DEV_START <= d <= AU_DEV_END):
+                            skipped_outside_dev += 1
+                            continue
+                        if d not in cal_venues_by_day:
+                            skipped_unrequested += 1
+                            continue
+                        row = next(csv.reader([raw_line.decode('utf-8')]), [])
                         digest.update(raw_line)
                         venue = str(row[idx_track] if idx_track < len(row) else '').strip()
                         race_no = str(row[idx_race] if idx_race < len(row) else '').strip()
@@ -634,16 +807,20 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                 continue
             entries: list[dict] = []
             if item.get('path'):
-                declared_date = (
-                    str(item.get('date')).strip()
-                    if item.get('date') not in (None, '')
-                    else _extract_single_iso_date(Path(item['path']).name)
-                )
-                if not declared_date:
-                    source_errors.append({'source': 'sealed_predictions', 'path': str(item['path']), 'error': 'date_required_before_read'})
-                    continue
+                pred_path_str = str(item['path'])
+                path_dates = _extract_all_iso_dates(pred_path_str)
+                declared_raw = str(item.get('date')).strip() if item.get('date') not in (None, '') else None
+                manifest_path_str = str(item['manifest_path']).strip() if item.get('manifest_path') not in (None, '') else None
+                if declared_raw is None:
+                    if len(path_dates) == 1:
+                        declared_date = path_dates[0]
+                    else:
+                        source_errors.append({'source': 'sealed_predictions', 'path': pred_path_str, 'error': 'date_required_before_read'})
+                        continue
+                else:
+                    declared_date = declared_raw
                 if not _ISO_DATE.fullmatch(declared_date):
-                    source_errors.append({'source': 'sealed_predictions', 'path': str(item['path']), 'error': f'bad date {declared_date!r}'})
+                    source_errors.append({'source': 'sealed_predictions', 'path': pred_path_str, 'error': f'bad date {declared_date!r}'})
                     continue
                 if not (AU_DEV_START <= declared_date <= AU_DEV_END):
                     conflicts.append({'kind': 'date_outside_au_dev', 'source': 'sealed_predictions', 'date': declared_date, 'venue': item.get('venue')})
@@ -651,19 +828,118 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                 if declared_date not in cal_venues_by_day:
                     conflicts.append({'kind': 'extra_date_in_source', 'source': 'sealed_predictions', 'date': declared_date, 'venue': item.get('venue')})
                     continue
+                # Never trust self-declared date alone: require corroboration by dated path and/or snapshot manifest.
+                if path_dates and (len(path_dates) != 1 or path_dates[0] != declared_date):
+                    conflicts.append({
+                        'kind': 'prediction_path_date_mismatch',
+                        'source': 'sealed_predictions',
+                        'declared_date': declared_date,
+                        'path_dates': path_dates,
+                        'path': pred_path_str,
+                    })
+                    continue
+                if not path_dates and not manifest_path_str:
+                    conflicts.append({
+                        'kind': 'prediction_date_uncorroborated',
+                        'source': 'sealed_predictions',
+                        'declared_date': declared_date,
+                        'path': pred_path_str,
+                    })
+                    continue
                 try:
-                    raw_p, p_sha = _read_regular_bytes(item['path'])
+                    raw_p, p_sha = _read_regular_bytes(pred_path_str)
                     parsed_p = json.loads(raw_p.decode('utf-8'))
                 except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                     err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
-                    source_errors.append({'source': 'sealed_predictions', 'path': str(item['path']), 'error': err_code})
+                    source_errors.append({'source': 'sealed_predictions', 'path': pred_path_str, 'error': err_code})
                     continue
+                if manifest_path_str:
+                    m_path_dates = _extract_all_iso_dates(manifest_path_str)
+                    if m_path_dates and (len(m_path_dates) != 1 or m_path_dates[0] != declared_date):
+                        conflicts.append({
+                            'kind': 'prediction_manifest_date_mismatch',
+                            'source': 'sealed_predictions',
+                            'declared_date': declared_date,
+                            'manifest_dates': m_path_dates,
+                            'manifest_path': manifest_path_str,
+                        })
+                        continue
+                    try:
+                        raw_m, m_sha = _read_regular_bytes(manifest_path_str)
+                        parsed_m = json.loads(raw_m.decode('utf-8'))
+                    except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
+                        source_errors.append({'source': 'sealed_predictions', 'path': manifest_path_str, 'error': f'manifest_unreadable: {err_code}'})
+                        continue
+                    if not isinstance(parsed_m, Mapping):
+                        source_errors.append({'source': 'sealed_predictions', 'path': manifest_path_str, 'error': 'manifest_invalid'})
+                        continue
+                    m_dates: set[str] = set()
+                    for dk in ('date', 'meeting_date'):
+                        mv = parsed_m.get(dk)
+                        if isinstance(mv, str) and _ISO_DATE.fullmatch(mv.strip()):
+                            m_dates.add(mv.strip())
+                    ev_start = parsed_m.get('event_start')
+                    if isinstance(ev_start, str) and len(ev_start) >= 10 and _ISO_DATE.fullmatch(ev_start[:10]):
+                        m_dates.add(ev_start[:10])
+                    if not m_dates or m_dates != {declared_date}:
+                        conflicts.append({
+                            'kind': 'prediction_manifest_date_mismatch',
+                            'source': 'sealed_predictions',
+                            'declared_date': declared_date,
+                            'manifest_dates': sorted(m_dates),
+                            'manifest_path': manifest_path_str,
+                        })
+                        continue
+                    m_files = parsed_m.get('files')
+                    pred_name = Path(pred_path_str).name
+                    sha_matched = False
+                    if isinstance(m_files, list):
+                        for mf in m_files:
+                            if isinstance(mf, Mapping) and Path(str(mf.get('path') or '')).name == pred_name:
+                                if str(mf.get('sha256') or '').lower() == p_sha:
+                                    sha_matched = True
+                                    break
+                                conflicts.append({
+                                    'kind': 'prediction_manifest_sha_mismatch',
+                                    'source': 'sealed_predictions',
+                                    'path': pred_path_str,
+                                    'manifest_path': manifest_path_str,
+                                })
+                                sha_matched = None
+                                break
+                    elif isinstance(m_files, Mapping):
+                        for rel_k, val in m_files.items():
+                            if Path(str(rel_k)).name == pred_name:
+                                fsha = val.get('sha256') if isinstance(val, Mapping) else val
+                                if str(fsha or '').lower() == p_sha:
+                                    sha_matched = True
+                                    break
+                                conflicts.append({
+                                    'kind': 'prediction_manifest_sha_mismatch',
+                                    'source': 'sealed_predictions',
+                                    'path': pred_path_str,
+                                    'manifest_path': manifest_path_str,
+                                })
+                                sha_matched = None
+                                break
+                    if sha_matched is None:
+                        continue
+                    if not sha_matched:
+                        conflicts.append({
+                            'kind': 'prediction_not_in_manifest',
+                            'source': 'sealed_predictions',
+                            'path': pred_path_str,
+                            'manifest_path': manifest_path_str,
+                        })
+                        continue
+                    source_digests.append({'kind': 'sealed_prediction_manifest', 'path': manifest_path_str, 'sha256': m_sha})
                 bad_pack_keys = _find_pack_keys(parsed_p)
                 if bad_pack_keys:
                     circular_pack_rejected = True
                     source_errors.append({
                         'source': 'sealed_predictions',
-                        'path': str(item['path']),
+                        'path': pred_path_str,
                         'error': 'circular_pack_input_rejected',
                         'forbidden_keys': bad_pack_keys,
                     })
@@ -678,18 +954,27 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                             'file_date': file_date,
                         })
                         continue
-                source_digests.append({'kind': 'sealed_predictions', 'path': str(item['path']), 'sha256': p_sha})
+                source_digests.append({'kind': 'sealed_predictions', 'path': pred_path_str, 'sha256': p_sha})
                 if isinstance(parsed_p, Mapping) and isinstance(parsed_p.get('races'), list):
                     for rr in parsed_p['races']:
                         if isinstance(rr, Mapping):
+                            rr_date = rr.get('date')
+                            if rr_date not in (None, '') and str(rr_date).strip() != declared_date:
+                                conflicts.append({
+                                    'kind': 'prediction_date_mismatch',
+                                    'source': 'sealed_predictions',
+                                    'declared_date': declared_date,
+                                    'file_date': str(rr_date).strip(),
+                                })
+                                continue
                             entries.append({
-                                'date': rr.get('date') or parsed_p.get('date') or declared_date,
+                                'date': rr_date or parsed_p.get('date') or declared_date,
                                 'venue': rr.get('venue') or parsed_p.get('venue') or item.get('venue'),
                                 'race': rr.get('race'),
                                 'horses': rr.get('horses') or [],
                             })
                 else:
-                    source_errors.append({'source': 'sealed_predictions', 'path': str(item['path']), 'error': 'invalid prediction JSON'})
+                    source_errors.append({'source': 'sealed_predictions', 'path': pred_path_str, 'error': 'invalid prediction JSON'})
                     continue
             else:
                 bad_item_keys = _find_pack_keys(item)
@@ -697,7 +982,12 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                     circular_pack_rejected = True
                     source_errors.append({'source': 'sealed_predictions', 'error': 'circular_pack_input_rejected', 'forbidden_keys': bad_item_keys})
                     continue
-                entries.append(dict(item))
+                conflicts.append({
+                    'kind': 'prediction_date_uncorroborated',
+                    'source': 'sealed_predictions',
+                    'declared_date': item.get('date'),
+                })
+                continue
             for ent in entries:
                 d = str(ent.get('date') or '').strip()
                 venue = str(ent.get('venue') or '').strip()
@@ -843,12 +1133,528 @@ def _build_au_expected_census(dev_index, sources) -> dict:
     }
 
 
+def _hkjc_canon_venue(raw_venue) -> str | None:
+    text = str(raw_venue or '').strip()
+    low = text.casefold().replace(' ', '').replace('_', '')
+    if text in ('沙田', 'ST') or low in ('shatin', 'st'):
+        return 'ShaTin'
+    if text in ('跑馬地', 'HV') or low in ('happyvalley', 'hv'):
+        return 'HappyValley'
+    return None
+
+
+def _hkjc_path_has_forbidden_replay(raw_val) -> bool:
+    if raw_val is None:
+        return False
+    text = str(raw_val).replace('\\', '/').casefold()
+    return any(marker in text for marker in _HKJC_FORBIDDEN_REPLAY_MARKERS)
+
+
+def _hkjc_parse_result_html(html: str, expected_day: str, expected_race: int) -> dict:
+    """Parse HKJC official result HTML page (stdlib/bs4 only, no pandas/network)."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, 'html.parser')
+    meeting = soup.select_one('.raceMeeting_select')
+    card = soup.select_one('.race_tab')
+    venue = None
+    page_day = None
+    page_race = None
+    if meeting is not None:
+        m = re.search(r'賽事日期\s*[:：]\s*(\d{2})/(\d{2})/(\d{4})\s*(沙田|跑馬地)', meeting.get_text(' ', strip=True))
+        if m:
+            page_day = f'{m.group(3)}-{m.group(2)}-{m.group(1)}'
+            venue = _hkjc_canon_venue(m.group(4))
+    if card is not None:
+        nm = re.search(r'第\s*(\d+)\s*場', card.get_text(' ', strip=True))
+        if nm:
+            page_race = int(nm.group(1))
+    if venue is None or page_day is None or page_race is None:
+        return {'ok': False, 'error': 'result_page_identity_missing'}
+    if page_day != expected_day or page_race != expected_race:
+        return {
+            'ok': False,
+            'error': 'result_page_identity_mismatch',
+            'page_day': page_day,
+            'page_race': page_race,
+        }
+    perf_table = None
+    for tbl in soup.find_all('table'):
+        header_txt = ' '.join(c.get_text(' ', strip=True) for c in tbl.find_all(['th', 'td'], limit=20))
+        if '馬號' in header_txt and ('名次' in header_txt or '檔位' in header_txt):
+            perf_table = tbl
+            break
+    if perf_table is None:
+        return {'ok': False, 'error': 'result_table_missing'}
+    runners: set[str] = set()
+    dup_runners: list[str] = []
+    headers = [c.get_text(' ', strip=True) for c in perf_table.find('tr').find_all(['th', 'td'])] if perf_table.find('tr') else []
+    idx_no = headers.index('馬號') if '馬號' in headers else 1
+    for tr in perf_table.find_all('tr')[1:]:
+        tds = tr.find_all('td')
+        if len(tds) <= idx_no:
+            continue
+        horse_no = tds[idx_no].get_text(strip=True)
+        if not horse_no.isdigit():
+            continue
+        if horse_no in runners:
+            dup_runners.append(horse_no)
+        runners.add(horse_no)
+    if not runners:
+        return {'ok': False, 'error': 'result_table_empty'}
+    return {
+        'ok': True,
+        'date': page_day,
+        'venue': venue,
+        'race': str(page_race),
+        'runners': runners,
+        'dup_runners': sorted(set(dup_runners)),
+    }
+
+
+def _hkjc_parse_sectional_html(html: str, expected_race: int) -> dict:
+    """Parse HKJC sectional HTML page for cross-checking race number, venue, and runners."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, 'html.parser')
+    table = soup.find('table', class_='race_table')
+    if table is None:
+        return {'ok': False, 'error': 'sectional_table_missing'}
+    page_text = soup.get_text(' ', strip=True).replace('\xa0', ' ')
+    head = re.search(r'第\s*(\d+)\s*場', page_text)
+    if head and int(head.group(1)) != expected_race:
+        return {'ok': False, 'error': 'sectional_race_mismatch', 'page_race': int(head.group(1))}
+    venue = None
+    if '沙田' in page_text and '跑馬地' not in page_text:
+        venue = 'ShaTin'
+    elif '跑馬地' in page_text and '沙田' not in page_text:
+        venue = 'HappyValley'
+    runners: set[str] = set()
+    dup_runners: list[str] = []
+    for tr in table.find_all('tr'):
+        tds = tr.find_all('td')
+        if len(tds) < 3:
+            continue
+        horse_no = tds[1].get_text(strip=True)
+        if not horse_no.isdigit():
+            continue
+        if horse_no in runners:
+            dup_runners.append(horse_no)
+        runners.add(horse_no)
+    if not runners:
+        return {'ok': False, 'error': 'sectional_table_empty'}
+    return {'ok': True, 'venue': venue, 'runners': runners, 'dup_runners': sorted(set(dup_runners))}
+
+
+def _hkjc_normalize_calendar(raw_calendar) -> tuple[dict[tuple[str, str], str] | None, list[str], list[dict], list[dict]]:
+    """Normalize HKJC official calendar into ``{(date, race): venue}`` without reading replay/holdout."""
+    errors: list[dict] = []
+    conflicts: list[dict] = []
+    entries: list = []
+    if isinstance(raw_calendar, (str, Path)):
+        cal_path = str(raw_calendar)
+        if _hkjc_path_has_forbidden_replay(cal_path):
+            return None, [], [{'source': 'official_calendar', 'path': cal_path, 'error': 'hkjc_forbidden_replay_denominator'}], conflicts
+        try:
+            raw_bytes, _sha = _read_regular_bytes(cal_path)
+            parsed = json.loads(raw_bytes.decode('utf-8'))
+        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return None, [], [{'source': 'official_calendar', 'path': cal_path, 'error': str(exc)}], conflicts
+        entries = parsed.get('races') if isinstance(parsed, Mapping) and isinstance(parsed.get('races'), list) else parsed
+    elif isinstance(raw_calendar, Mapping):
+        if _hkjc_path_has_forbidden_replay(raw_calendar.get('source_path') or raw_calendar.get('path')):
+            return None, [], [{'source': 'official_calendar', 'error': 'hkjc_forbidden_replay_denominator'}], conflicts
+        if isinstance(raw_calendar.get('races'), list):
+            entries = raw_calendar['races']
+        else:
+            # Support {date: {'venue': ..., 'races': [1, 2, ...]}}
+            for day, info in sorted(raw_calendar.items()):
+                if not isinstance(day, str) or not _ISO_DATE.fullmatch(day):
+                    errors.append({'source': 'official_calendar', 'error': f'bad_date:{day!r}'})
+                    continue
+                if not isinstance(info, Mapping):
+                    errors.append({'source': 'official_calendar', 'date': day, 'error': 'invalid_day_entry'})
+                    continue
+                venue = info.get('venue')
+                race_nos = info.get('races')
+                if not isinstance(race_nos, list) or not race_nos:
+                    errors.append({'source': 'official_calendar', 'date': day, 'error': 'empty_races'})
+                    continue
+                for rno in race_nos:
+                    entries.append({'date': day, 'venue': venue, 'race': rno})
+    elif isinstance(raw_calendar, list):
+        entries = raw_calendar
+    else:
+        return None, [], [{'source': 'official_calendar', 'error': 'must_be_mapping_list_or_path'}], conflicts
+
+    if not isinstance(entries, list) or not entries:
+        return None, [], [{'source': 'official_calendar', 'error': 'official_calendar_empty'}], conflicts
+
+    cal_map: dict[tuple[str, str], str] = {}
+    dates_seen: set[str] = set()
+    for item in entries:
+        if isinstance(item, (list, tuple)) and len(item) == 3:
+            day_raw, venue_raw, race_raw = item[0], item[1], item[2]
+        elif isinstance(item, Mapping):
+            day_raw = item.get('date')
+            venue_raw = item.get('venue') or item.get('meeting')
+            race_raw = item.get('race') or item.get('race_no')
+        else:
+            errors.append({'source': 'official_calendar', 'error': f'invalid_entry:{item!r}'})
+            continue
+        day = str(day_raw or '').strip()
+        if not _ISO_DATE.fullmatch(day):
+            errors.append({'source': 'official_calendar', 'error': f'bad_date:{day!r}'})
+            continue
+        try:
+            if date.fromisoformat(day).isoformat() != day:
+                raise ValueError('bad calendar date')
+        except ValueError:
+            errors.append({'source': 'official_calendar', 'error': f'bad_date:{day!r}'})
+            continue
+        if not (HKJC_DEV_START <= day <= HKJC_DEV_END) or hkjc_season(day) not in HKJC_DEV_SEASONS:
+            conflicts.append({'kind': 'dev_dates_outside_hkjc_dev', 'source': 'official_calendar', 'date': day})
+            continue
+        venue = _hkjc_canon_venue(venue_raw)
+        if venue is None:
+            errors.append({'source': 'official_calendar', 'date': day, 'error': f'unknown_venue:{venue_raw!r}'})
+            continue
+        try:
+            race_int = int(str(race_raw).strip())
+            if race_int < 1:
+                raise ValueError('race < 1')
+        except (ValueError, TypeError):
+            errors.append({'source': 'official_calendar', 'date': day, 'error': f'bad_race:{race_raw!r}'})
+            continue
+        rkey = (day, str(race_int))
+        if rkey in cal_map:
+            conflicts.append({'kind': 'duplicate_race', 'source': 'official_calendar', 'date': day, 'race': str(race_int)})
+            continue
+        cal_map[rkey] = venue
+        dates_seen.add(day)
+    return cal_map, sorted(dates_seen), errors, conflicts
+
+
+def _build_hkjc_expected_census(dev_index, sources) -> dict:
+    """Independently build HKJC 4-season dev expected census from local official originals.
+
+    Cross-checks official calendar, ``hkjc-history/raw/results/*.html.gz``, and
+    ``hkjc-history/raw/sectional/<YYYY>/<YYYY-MM-DD>_R<NN>.html.gz``. Forbids using
+    ``ds_SD.jsonl`` or replay directories as the sole denominator and never opens any
+    file outside dev bounds (2020-09-01..2024-07-31; holdout starts 2024-09).
+    """
+    base = {
+        'domain': 'hkjc',
+        'result_type': 'census_result',
+        'status': 'blocked',
+        'verified': False,
+        'races': None,
+        'ids': None,
+        'participants': None,
+        'allowed_dates': None,
+        'missing_days': [],
+        'sources': [],
+        'exclusions': [],
+        'duplicates': [],
+        'conflicts': [],
+        'missing_sources': [],
+        'source_errors': [],
+        'per_season': {},
+        'per_day': {},
+    }
+    if not isinstance(sources, Mapping):
+        return dict(
+            base,
+            reason='hkjc_sources_incomplete',
+            detail='sources 必須提供獨立封存來源 dict（official_calendar、raw_results_dir、raw_sectionals_dir）',
+            missing_sources=list(HKJC_REQUIRED_SOURCES),
+        )
+    # Reject ds_SD.jsonl / replay directories as sole denominator or source.
+    if (
+        sources.get('sole_denominator') in ('ds_SD.jsonl', 'replay', 'replay_all')
+        or any(_hkjc_path_has_forbidden_replay(sources.get(k)) for k in ('official_calendar', 'raw_results_dir', 'raw_sectionals_dir', 'calendar_path', 'results_path'))
+    ):
+        return dict(
+            base,
+            reason='hkjc_forbidden_replay_denominator',
+            detail='禁止用 ds_SD.jsonl 或 replay 資料夾做唯一分母；須用官方賽程＋raw/results＋raw/sectional 原件',
+        )
+    missing_sources = [k for k in HKJC_REQUIRED_SOURCES if not sources.get(k)]
+    if missing_sources:
+        return dict(
+            base,
+            reason='hkjc_sources_incomplete',
+            detail=f'欠缺獨立 HKJC 官方原件：{missing_sources}',
+            missing_sources=missing_sources,
+        )
+
+    # Validate dev_index before touching any files.
+    idx_dates: list[str] | None = None
+    if isinstance(dev_index, Mapping) and 'dates' in dev_index:
+        raw_dates = dev_index.get('dates')
+        if not isinstance(raw_dates, list) or not raw_dates:
+            return dict(base, reason='dev_index_missing', detail='dev_index.dates 不可為空')
+        bad_dates = [
+            d for d in raw_dates
+            if not isinstance(d, str) or not _ISO_DATE.fullmatch(d)
+            or not (HKJC_DEV_START <= d <= HKJC_DEV_END)
+            or hkjc_season(d) not in HKJC_DEV_SEASONS
+        ]
+        if bad_dates:
+            return dict(
+                base,
+                reason='dev_dates_outside_hkjc_dev',
+                detail=f'日期超出 HKJC dev 季範圍（{HKJC_DEV_START}–{HKJC_DEV_END}，唔含 8 月及 2024-09 起 holdout）：{bad_dates[:5]}',
+            )
+        if len(set(raw_dates)) != len(raw_dates):
+            return dict(base, reason='dev_index_duplicate_dates', detail='dev_index.dates 有重複日期')
+        idx_dates = sorted(raw_dates)
+    elif isinstance(dev_index, Mapping) and 'seasons' in dev_index:
+        raw_seasons = dev_index.get('seasons')
+        if not isinstance(raw_seasons, list) or sorted(raw_seasons) != sorted(HKJC_DEV_SEASONS):
+            return dict(
+                base,
+                reason='hkjc_seasons_incomplete',
+                detail=f'dev_index.seasons 必須齊晒四季：{list(HKJC_DEV_SEASONS)}',
+            )
+
+    cal_map, cal_dates, cal_errors, cal_conflicts = _hkjc_normalize_calendar(sources['official_calendar'])
+    source_errors = list(cal_errors)
+    conflicts = list(cal_conflicts)
+    duplicates: list[dict] = []
+    source_digests: list[dict] = []
+    if cal_map is None:
+        reason = 'hkjc_forbidden_replay_denominator' if any(
+            e.get('error') == 'hkjc_forbidden_replay_denominator' for e in source_errors
+        ) else 'hkjc_source_unreadable'
+        return dict(base, reason=reason, source_errors=source_errors, conflicts=conflicts)
+
+    expected_dates = sorted(set(idx_dates) | set(cal_dates)) if idx_dates is not None else cal_dates
+    if idx_dates is not None:
+        for d in sorted(set(cal_dates) - set(idx_dates)):
+            conflicts.append({'kind': 'extra_day_not_in_dev_index', 'date': d})
+
+    results_dir = Path(sources['raw_results_dir'])
+    sectionals_dir = Path(sources['raw_sectionals_dir'])
+    dir_ok = {}
+    for label, dpath in (('raw_results_dir', results_dir), ('raw_sectionals_dir', sectionals_dir)):
+        if str(dpath).startswith(str(EXTERNAL_VOLUME) + '/') and not os.path.ismount(EXTERNAL_VOLUME):
+            return dict(
+                base,
+                reason='external_volume_not_mounted',
+                detail=f'外置碟未掛載：{dpath}',
+                source_errors=[{'source': label, 'path': str(dpath), 'error': 'external_volume_not_mounted'}],
+            )
+        import dev_pack_verifier
+        try:
+            dfd = dev_pack_verifier._open_dir_nofollow(dpath)
+            os.close(dfd)
+            dir_ok[label] = True
+        except FileNotFoundError:
+            dir_ok[label] = False
+            source_errors.append({'source': label, 'path': str(dpath), 'error': 'directory_missing'})
+        except (OSError, ValueError) as exc:
+            dir_ok[label] = False
+            source_errors.append({'source': label, 'path': str(dpath), 'error': f'directory_invalid:{exc}'})
+
+    # Scan ONLY filenames whose date is strictly inside dev bounds (never open holdout!).
+    results_parsed: dict[tuple[str, str], dict] = {}
+    sectionals_parsed: dict[tuple[str, str], dict] = {}
+    expected_date_set = set(expected_dates)
+
+    if dir_ok.get('raw_results_dir'):
+        with os.scandir(results_dir) as it:
+            entries = sorted((Path(e.path) for e in it), key=lambda p: p.name)
+        for entry in entries:
+            m = _HKJC_RESULT_FILE_RE.fullmatch(entry.name)
+            if not m:
+                continue
+            day, race_str = m.group(1), str(int(m.group(2)))
+            if not (HKJC_DEV_START <= day <= HKJC_DEV_END) or hkjc_season(day) not in HKJC_DEV_SEASONS:
+                continue
+            if day not in expected_date_set:
+                continue
+            try:
+                raw_gz, digest = _read_regular_bytes(entry)
+                html = gzip.decompress(raw_gz).decode('utf-8', errors='replace')
+            except (OSError, ValueError, EOFError) as exc:
+                err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
+                source_errors.append({'source': 'raw_results_dir', 'date': day, 'race': race_str, 'path': str(entry), 'error': err_code})
+                continue
+            parsed = _hkjc_parse_result_html(html, day, int(race_str))
+            if not parsed['ok']:
+                source_errors.append({'source': 'raw_results_dir', 'date': day, 'race': race_str, 'path': str(entry), 'error': parsed['error']})
+                continue
+            source_digests.append({'kind': 'hkjc_raw_result', 'path': str(entry), 'sha256': digest})
+            rkey = (day, race_str)
+            if rkey in results_parsed:
+                duplicates.append({'source': 'raw_results_dir', 'date': day, 'race': race_str})
+                continue
+            if parsed['dup_runners']:
+                duplicates.append({'source': 'raw_results_dir', 'date': day, 'race': race_str, 'horses': parsed['dup_runners']})
+            results_parsed[rkey] = parsed
+
+    if dir_ok.get('raw_sectionals_dir'):
+        cand_files: list[Path] = []
+        with os.scandir(sectionals_dir) as it:
+            top_entries = sorted(list(it), key=lambda e: e.name)
+        for de in top_entries:
+            if de.is_symlink():
+                if re.fullmatch(r'\d{4}', de.name) and '2020' <= de.name <= '2024':
+                    source_errors.append({'source': 'raw_sectionals_dir', 'path': de.path, 'error': 'symlink_dir_rejected'})
+                continue
+            if de.is_dir(follow_symlinks=False) and re.fullmatch(r'\d{4}', de.name) and '2020' <= de.name <= '2024':
+                with os.scandir(de.path) as sub_it:
+                    cand_files.extend(sorted((Path(se.path) for se in sub_it), key=lambda p: p.name))
+            elif de.is_file(follow_symlinks=False):
+                cand_files.append(Path(de.path))
+        for entry in cand_files:
+            m = _HKJC_SECT_FILE_RE.fullmatch(entry.name)
+            if not m:
+                continue
+            day, race_str = m.group(1), str(int(m.group(2)))
+            if not (HKJC_DEV_START <= day <= HKJC_DEV_END) or hkjc_season(day) not in HKJC_DEV_SEASONS:
+                continue
+            if day not in expected_date_set:
+                continue
+            try:
+                raw_gz, digest = _read_regular_bytes(entry)
+                html = gzip.decompress(raw_gz).decode('utf-8', errors='replace')
+            except (OSError, ValueError, EOFError) as exc:
+                err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
+                source_errors.append({'source': 'raw_sectionals_dir', 'date': day, 'race': race_str, 'path': str(entry), 'error': err_code})
+                continue
+            parsed = _hkjc_parse_sectional_html(html, int(race_str))
+            if not parsed['ok']:
+                source_errors.append({'source': 'raw_sectionals_dir', 'date': day, 'race': race_str, 'path': str(entry), 'error': parsed['error']})
+                continue
+            source_digests.append({'kind': 'hkjc_raw_sectional', 'path': str(entry), 'sha256': digest})
+            rkey = (day, race_str)
+            if rkey in sectionals_parsed:
+                duplicates.append({'source': 'raw_sectionals_dir', 'date': day, 'race': race_str})
+                continue
+            if parsed['dup_runners']:
+                duplicates.append({'source': 'raw_sectionals_dir', 'date': day, 'race': race_str, 'horses': parsed['dup_runners']})
+            sectionals_parsed[rkey] = parsed
+
+    # Cross-source reconciliation.
+    all_keys = sorted(set(cal_map.keys()) | set(results_parsed.keys()) | set(sectionals_parsed.keys()))
+    missing_days: list[str] = []
+    per_day: dict[str, dict] = {}
+    per_season: dict[str, dict] = {
+        s: {'expected_days': 0, 'present_days': 0, 'missing_days': [], 'races': 0}
+        for s in HKJC_DEV_SEASONS
+    }
+    final_races: list[list[str]] = []
+    final_participants: dict[str, list[str]] = {}
+
+    for d in expected_dates:
+        season = hkjc_season(d)
+        if season in per_season:
+            per_season[season]['expected_days'] += 1
+        day_cal = {k for k in cal_map if k[0] == d}
+        day_res = {k for k in results_parsed if k[0] == d}
+        day_sec = {k for k in sectionals_parsed if k[0] == d}
+        day_union = sorted(day_cal | day_res | day_sec)
+        is_missing_day = not day_cal or not day_res or not day_sec
+        if not day_res or not day_sec:
+            missing_days.append(d)
+            conflicts.append({'kind': 'missing_day', 'date': d})
+            if season in per_season:
+                per_season[season]['missing_days'].append(d)
+        elif season in per_season:
+            per_season[season]['present_days'] += 1
+            per_season[season]['races'] += len(day_cal)
+        for rkey in day_union:
+            if rkey not in day_cal:
+                conflicts.append({'kind': 'extra_race_in_source', 'source': 'raw_results_or_sectionals', 'race': [rkey[0], rkey[1]]})
+            if rkey not in day_res:
+                conflicts.append({'kind': 'missing_race_in_source', 'source': 'raw_results_dir', 'race': [rkey[0], rkey[1]]})
+            if rkey not in day_sec:
+                conflicts.append({'kind': 'missing_race_in_source', 'source': 'raw_sectionals_dir', 'race': [rkey[0], rkey[1]]})
+            if rkey in day_cal and rkey in day_res:
+                if cal_map[rkey] != results_parsed[rkey]['venue']:
+                    conflicts.append({
+                        'kind': 'venue_mismatch',
+                        'race': [rkey[0], rkey[1]],
+                        'calendar_venue': cal_map[rkey],
+                        'result_venue': results_parsed[rkey]['venue'],
+                    })
+            if rkey in day_res and rkey in day_sec:
+                if sectionals_parsed[rkey]['venue'] and sectionals_parsed[rkey]['venue'] != results_parsed[rkey]['venue']:
+                    conflicts.append({
+                        'kind': 'venue_mismatch',
+                        'race': [rkey[0], rkey[1]],
+                        'result_venue': results_parsed[rkey]['venue'],
+                        'sectional_venue': sectionals_parsed[rkey]['venue'],
+                    })
+                if results_parsed[rkey]['runners'] != sectionals_parsed[rkey]['runners']:
+                    conflicts.append({
+                        'kind': 'participant_mismatch',
+                        'race': [rkey[0], results_parsed[rkey]['venue'], rkey[1]],
+                        'results_runners': sorted(results_parsed[rkey]['runners']),
+                        'sectional_runners': sorted(sectionals_parsed[rkey]['runners']),
+                    })
+            if rkey in day_res:
+                final_races.append([rkey[0], results_parsed[rkey]['venue'], rkey[1]])
+                final_participants[f"{rkey[0]}|{results_parsed[rkey]['venue']}|{rkey[1]}"] = sorted(results_parsed[rkey]['runners'])
+        per_day[d] = {
+            'season': season,
+            'missing_day': is_missing_day,
+            'counts': {'official_calendar': len(day_cal), 'raw_results_dir': len(day_res), 'raw_sectionals_dir': len(day_sec)},
+        }
+
+    present_seasons = {hkjc_season(d) for d in expected_dates if d not in missing_days}
+    missing_seasons = sorted(set(HKJC_DEV_SEASONS) - {s for s in present_seasons if s})
+
+    blockers: list[str] = []
+    if any(e.get('error') == 'external_volume_not_mounted' for e in source_errors):
+        blockers.append('external_volume_not_mounted')
+    if source_errors:
+        blockers.append('hkjc_source_unreadable')
+    if duplicates:
+        blockers.append('duplicate_race')
+    if not all_keys:
+        blockers.append('expected_census_empty')
+    if missing_days:
+        blockers.append('missing_day')
+    if missing_seasons:
+        blockers.append('hkjc_seasons_incomplete')
+    if conflicts:
+        blockers.append('source_conflict')
+
+    verified = not blockers
+    return {
+        'domain': 'hkjc',
+        'result_type': 'census_result',
+        'status': 'verified' if verified else 'blocked',
+        'verified': verified,
+        'reason': None if verified else blockers[0],
+        'blockers': blockers,
+        'detail': None if verified else f'HKJC 獨立四季 census 阻塞：{blockers}',
+        'races': sorted(final_races) if verified else None,
+        'ids': None,
+        'participants': final_participants if verified else None,
+        'allowed_dates': sorted(d for d in expected_dates if d not in missing_days) if verified else None,
+        'missing_days': missing_days,
+        'missing_seasons': missing_seasons,
+        'sources': source_digests,
+        'missing_sources': [],
+        'source_errors': source_errors,
+        'duplicates': duplicates,
+        'conflicts': conflicts,
+        'exclusions': [],
+        'per_season': per_season,
+        'per_day': per_day,
+    }
+
+
 def build_expected_census(domain, dev_index, sources):
     """Independently build the expected dev census for ``domain`` (never reads pack).
 
-    PR2b implements the offline AU diagnostic census builder via ``DIAGNOSTIC_DOMAINS``.
-    ``SUPPORTED_DOMAINS`` stays empty; HKJC, NBA, and tennis still return
-    ``status='unsupported'`` and ``verified=False`` (fail-closed).
+    PR2c implements offline diagnostic census builders for AU and HKJC via
+    ``DIAGNOSTIC_DOMAINS``. ``SUPPORTED_DOMAINS`` stays empty; NBA and tennis still
+    return ``status='unsupported'`` and ``verified=False`` (fail-closed).
     """
     _reject_pack_input(dev_index, 'dev_index')
     _reject_pack_input(sources, 'sources')
@@ -882,6 +1688,8 @@ def build_expected_census(domain, dev_index, sources):
         }
     if domain == 'au':
         return _build_au_expected_census(dev_index, sources)
+    if domain == 'hkjc':
+        return _build_hkjc_expected_census(dev_index, sources)
     raise NotImplementedError(f'census builder declared supported without implementation: {domain}')
 
 

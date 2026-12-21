@@ -475,29 +475,34 @@ def test_check_au_future_invariance_all_four_and_positive_controls():
             'future_inputs': future,
             'control_inputs': control,
         }
-    ok_res = pit.check_au_future_invariance(safe_cases)
+    ok_res = pit.check_au_future_invariance(safe_cases, allow_synthetic=True)
     assert ok_res['status'] == 'verified' and ok_res['verified'] is True
+    assert ok_res['synthetic'] is True
     assert set(ok_res['checks'].keys()) == set(pit.KNOWN_LEAK_CHECKS['au'])
     assert all(c['positive_control_ok'] is True for c in ok_res['checks'].values())
     assert all(c['leak_probe']['caught'] is True for c in ok_res['checks'].values())
 
+    # PR2c: default allow_synthetic=False MUST reject synthetic builders
+    res_syn_rej = pit.check_au_future_invariance(safe_cases)
+    assert not res_syn_rej['verified'] and res_syn_rej['reason'] == 'synthetic_builder_rejected'
+
     # Missing one required check blocks
     missing_one = dict(safe_cases)
     del missing_one['au_ly_latest_cache']
-    res_miss = pit.check_au_future_invariance(missing_one)
+    res_miss = pit.check_au_future_invariance(missing_one, allow_synthetic=True)
     assert not res_miss['verified'] and res_miss['reason'] == 'missing_au_leak_check'
     assert res_miss['missing_checks'] == ['au_ly_latest_cache']
 
     # Missing positive control blocks
     no_ctrl = dict(safe_cases)
     no_ctrl['au_whole_page_cumulative'] = dict(safe_cases['au_whole_page_cumulative'], control_inputs=None)
-    res_no_ctrl = pit.check_au_future_invariance(no_ctrl)
+    res_no_ctrl = pit.check_au_future_invariance(no_ctrl, allow_synthetic=True)
     assert not res_no_ctrl['verified'] and res_no_ctrl['reason'] == 'positive_control_missing'
 
     # Missing leak probe builder blocks
     no_probe = dict(safe_cases)
     no_probe['au_whole_page_cumulative'] = dict(safe_cases['au_whole_page_cumulative'], leak_probe_builder=None)
-    res_no_probe = pit.check_au_future_invariance(no_probe)
+    res_no_probe = pit.check_au_future_invariance(no_probe, allow_synthetic=True)
     assert not res_no_probe['verified'] and res_no_probe['reason'] == 'leak_probe_missing'
 
     # Leak probe that only adds an unrelated extra key does NOT prove leak detection
@@ -509,7 +514,7 @@ def test_check_au_future_invariance_all_four_and_positive_controls():
             {'H1': {'cum_wins': 2}} if rows == base0 else {'H1': {'cum_wins': 2}, 'UNRELATED': {'x': 1}}
         ),
     )
-    res_fake_probe = pit.check_au_future_invariance(fake_probe_cases)
+    res_fake_probe = pit.check_au_future_invariance(fake_probe_cases, allow_synthetic=True)
     assert not res_fake_probe['verified'] and res_fake_probe['reason'] == 'positive_control_leak_not_detected'
 
     # future_inputs == base_inputs (no post-decision row actually injected) MUST fail leak probe
@@ -518,7 +523,7 @@ def test_check_au_future_invariance_all_four_and_positive_controls():
         safe_cases['au_whole_page_cumulative'],
         future_inputs=base0,
     )
-    res_no_future = pit.check_au_future_invariance(no_future_cases)
+    res_no_future = pit.check_au_future_invariance(no_future_cases, allow_synthetic=True)
     assert not res_no_future['verified'] and res_no_future['reason'] == 'positive_control_leak_not_detected'
 
     # Each leaky builder is caught individually
@@ -532,7 +537,7 @@ def test_check_au_future_invariance_all_four_and_positive_controls():
             'future_inputs': future,
             'control_inputs': control,
         }
-        res_bad = pit.check_au_future_invariance(bad_cases)
+        res_bad = pit.check_au_future_invariance(bad_cases, allow_synthetic=True)
         assert not res_bad['verified'] and res_bad['reason'] == 'future_leak_detected'
         assert name in res_bad['failed_checks']
 
@@ -542,5 +547,54 @@ def test_check_au_future_invariance_all_four_and_positive_controls():
         safe_cases['au_full_history_draw_matrix'],
         builder=lambda _rows: {'draw1': {'rate': 0.5}},
     )
-    res_const = pit.check_au_future_invariance(const_cases)
+    res_const = pit.check_au_future_invariance(const_cases, allow_synthetic=True)
     assert not res_const['verified'] and res_const['reason'] == 'positive_control_failed'
+
+
+def test_pr2c_au_production_future_invariance_and_symlink_parent(tmp_path):
+    """PR2c: real AU production builders pass invariance (default allow_synthetic=False); symlink parent rejected."""
+    prod_cases = pit.build_au_production_invariance_cases(tmp_path / 'prod_inv')
+    res = pit.check_au_future_invariance(prod_cases)
+    assert res['status'] == 'verified' and res['verified'] is True
+    assert res['synthetic'] is False
+    for name, c in res['checks'].items():
+        assert c['verified'] is True, name
+        assert c['positive_control_ok'] is True, name
+        assert c['leak_probe']['caught'] is True, name
+        assert c.get('production_builder'), name
+
+    # Symlink parent directory rejected by verify_snapshot_bundle & _sha256_file
+    real_snap_parent = tmp_path / 'real_meeting'
+    snap = real_snap_parent / '_prediction_snapshots'
+    snap.mkdir(parents=True)
+    payload = b'{"horse":"H1"}'
+    (snap / 'race1.json').write_bytes(payload)
+    (snap / 'manifest.json').write_text(json.dumps({
+        'event_start': '2026-08-05T03:00:00+00:00',
+        'decision_at': '2026-08-05T02:00:00+00:00',
+        'files': [{'path': 'race1.json', 'sha256': hashlib.sha256(payload).hexdigest()}],
+    }))
+    link_meeting = tmp_path / 'link_meeting'
+    link_meeting.symlink_to(real_snap_parent)
+    sym_res = pit.verify_snapshot_bundle(
+        link_meeting, domain='au', observer=lambda *a, **k: '2026-08-05T01:55:00+00:00',
+    )
+    assert not sym_res['verified'] and sym_res['reason'] == 'snapshot_dir_invalid'
+
+    # Symlink subdirectory inside snapshot dir rejected (no TOCTOU follow)
+    real_sub = tmp_path / 'real_sub'
+    real_sub.mkdir()
+    (real_sub / 'sub.json').write_bytes(payload)
+    (snap / 'sub').symlink_to(real_sub)
+    (snap / 'manifest.json').write_text(json.dumps({
+        'event_start': '2026-08-05T03:00:00+00:00',
+        'decision_at': '2026-08-05T02:00:00+00:00',
+        'files': [{'path': 'sub/sub.json', 'sha256': hashlib.sha256(payload).hexdigest()}],
+    }))
+    sub_sym_res = pit.verify_snapshot_bundle(
+        real_snap_parent, domain='au', observer=lambda *a, **k: '2026-08-05T01:55:00+00:00',
+    )
+    assert not sub_sym_res['verified'] and sub_sym_res['reason'] == 'snapshot_file_invalid'
+
+    with pytest.raises(OSError):
+        pit._sha256_file(link_meeting / '_prediction_snapshots' / 'race1.json')

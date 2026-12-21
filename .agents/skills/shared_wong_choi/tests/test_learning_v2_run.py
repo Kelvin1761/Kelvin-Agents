@@ -698,7 +698,7 @@ def test_attack_verify_pack_blocks_unimplemented_and_tampered_results(ctl, monke
     # 1. With real unpatched PR2b SUPPORTED_* == (), BOTH AU and HKJC remain blocked as unsupported
     assert dev_pack_census.SUPPORTED_DOMAINS == ()
     assert dev_pack_pit.SUPPORTED_PIT_DOMAINS == ()
-    assert dev_pack_census.DIAGNOSTIC_DOMAINS == frozenset({'au'})
+    assert dev_pack_census.DIAGNOSTIC_DOMAINS == frozenset({'au', 'hkjc'})
     assert dev_pack_pit.DIAGNOSTIC_PIT_DOMAINS == frozenset({'au'})
     attest(ctl, 'au')
     res_au = v2.verify_pack(v2.Paths(ctl), 'au')
@@ -756,3 +756,30 @@ def test_attack_verify_pack_blocks_unimplemented_and_tampered_results(ctl, monke
     # LORD ledger untouched throughout all attacks
     assert ledger(ctl)['tested'] == 0
     assert db(ctl).execute('SELECT COUNT(*) FROM judgements').fetchone()[0] == 0
+
+
+def test_pr2c_verify_pack_rejects_symlink_parent_on_pack_and_attestation(ctl, tmp_path_factory):
+    """PR2c TOCTOU: symlinked parent dir on pack/census or attestation must be rejected."""
+    real_dir = tmp_path_factory.mktemp('real_pack')
+    real_pack = real_dir / 'pack.json'
+    real_pack.write_text('{}')
+    sym_parent = ctl.parent / 'sym_pack_parent'
+    sym_parent.symlink_to(real_dir)
+
+    attest(ctl, 'au')
+    att_path = ctl / 'learning/v2/packs/au.verification.json'
+    att = json.loads(att_path.read_text())
+    att['pack_path'] = str(sym_parent / 'pack.json')
+    att_path.write_text(json.dumps(att))
+    res = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res['verified'] and res['reason'] == 'evidence_symlink_rejected'
+
+    # Symlinked parent directory on attestation file itself
+    real_packs_dir = tmp_path_factory.mktemp('real_packs_dir')
+    real_att = real_packs_dir / 'au.verification.json'
+    real_att.write_text('{}')
+    sym_packs_ctl = tmp_path_factory.mktemp('sym_ctl')
+    (sym_packs_ctl / 'learning' / 'v2').mkdir(parents=True)
+    (sym_packs_ctl / 'learning' / 'v2' / 'packs').symlink_to(real_packs_dir)
+    res_att = v2.verify_pack(v2.Paths(sym_packs_ctl), 'au')
+    assert not res_att['verified'] and res_att['reason'] == 'invalid_verification_evidence'

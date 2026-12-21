@@ -18,15 +18,15 @@ PR1 刻意唔做：Telegram／通知、排程／launchd、dashboard、改入分�
 - P2／P2.5／p25c 探索性試判（包括 ``HQ-0b38133c847f52e22a82``）以原 ID 同跨 rule 語義
   指紋封鎖，永遠唔入正式帳、候選或通知。
 
-PR2c TODO（開放簽署前必修）：
-- ``verify_pack()`` lines 515–522 嘅 ``read_bytes()`` 未改用 ``dir_fd``＋``O_NOFOLLOW``
-  逐層防 TOCTOU，開放正式簽署前必須同 ``dev_pack_census.py``（line 84）、
-  ``dev_pack_pit.py``（lines 109, 559）一併加固。
+PR2c 加固：
+- ``verify_pack()`` 已改用 ``dir_fd``＋``O_NOFOLLOW`` 逐層讀取 attestation、
+  ``pack_path``、``allowed_dates_path`` 同 ``census_path``，杜絕驗證同讀取之間嘅 TOCTOU。
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -480,11 +480,13 @@ def verify_pack(paths, domain):
     if domain not in RACING:
         return dict(base, reason='unknown_domain')
     att_path = paths.packs / (domain + '.verification.json')
-    if not att_path.is_file():
+    try:
+        att_fd = dev_pack_verifier._open_regular_nofollow(att_path)
+    except FileNotFoundError:
         return dict(base, reason='no_verification_evidence', detail=UNVERIFIED_DETAIL)
-    if att_path.is_symlink():
-        return dict(base, reason='invalid_verification_evidence', detail='attestation symlink rejected')
-    att_raw = att_path.read_bytes()
+    except (OSError, ValueError) as exc:
+        return dict(base, reason='invalid_verification_evidence', detail=f'attestation rejected: {exc}')
+    att_raw = dev_pack_verifier._read_fd_bytes(att_fd)
     try:
         att = json.loads(att_raw)
     except json.JSONDecodeError:
@@ -517,15 +519,29 @@ def verify_pack(paths, domain):
         ev_ok, ev_reason, ev_detail = dev_pack_verifier.validate_evidence_entry(item)
         if not ev_ok:
             return dict(base, reason=ev_reason, **{k: v for k, v in ev_detail.items() if k in ('path', 'type')})
+    matched_roots = {}
     for path_key in ('pack_path', 'allowed_dates_path', 'census_path'):
-        path_ok, path_reason = dev_pack_verifier.validate_allowed_path(att.get(path_key))
-        if not path_ok:
-            return dict(base, reason=path_reason, path=str(att.get(path_key)))
-    try:
-        pack_raw = Path(att['pack_path']).read_bytes()
-        dates_raw = Path(att['allowed_dates_path']).read_bytes()
-    except (OSError, KeyError, TypeError):
-        return dict(base, reason='pack_missing')
+        path_ok, path_reason, matched_root = dev_pack_verifier._match_allowed_root(att.get(path_key))
+        if not path_ok or matched_root is None:
+            return dict(base, reason=path_reason or 'evidence_path_not_allowed', path=str(att.get(path_key)))
+        matched_roots[path_key] = matched_root
+    raw_by_key = {}
+    for path_key, missing_reason in (
+        ('pack_path', 'pack_missing'),
+        ('allowed_dates_path', 'pack_missing'),
+        ('census_path', 'census_missing'),
+    ):
+        try:
+            fd = dev_pack_verifier._open_regular_nofollow(Path(att[path_key]), root=matched_roots[path_key])
+            raw_by_key[path_key] = dev_pack_verifier._read_fd_bytes(fd)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                return dict(base, reason='evidence_symlink_rejected', path=str(att.get(path_key)))
+            return dict(base, reason=missing_reason)
+        except (ValueError, KeyError, TypeError):
+            return dict(base, reason='evidence_not_regular_file', path=str(att.get(path_key)))
+    pack_raw = raw_by_key['pack_path']
+    dates_raw = raw_by_key['allowed_dates_path']
     if _sha(pack_raw) != att.get('pack_sha256'):
         return dict(base, reason='pack_sha_mismatch')
     if _sha(dates_raw) != att.get('allowed_dates_sha256'):
@@ -548,10 +564,7 @@ def verify_pack(paths, domain):
     inventory = frozen[0]
     if inventory.get('sha256') != att.get('inventory_sha256'):
         return dict(base, reason='inventory_sha_mismatch')
-    try:
-        census_raw = Path(att['census_path']).read_bytes()
-    except (OSError, KeyError, TypeError):
-        return dict(base, reason='census_missing')
+    census_raw = raw_by_key['census_path']
     census_sha = _sha(census_raw)
     if census_sha != att.get('census_sha256') or census_sha != inventory.get('source_sha256'):
         return dict(base, reason='census_not_bound_to_inventory')

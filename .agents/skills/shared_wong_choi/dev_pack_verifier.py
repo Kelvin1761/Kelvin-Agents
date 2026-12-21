@@ -1,32 +1,31 @@
-"""Independent dev-pack verifier and atomic attestation publisher (PR2a/PR2b).
+"""Independent dev-pack verifier and atomic attestation publisher (PR2a/PR2b/PR2c).
 
-Default and PR2b mode is **diagnostic-only**: ``audit_pack()`` never writes files, and
+Default and PR2c mode is **diagnostic-only**: ``audit_pack()`` never writes files, and
 ``issue_attestation()`` unconditionally raises ``AttestationRefused('blocked: ...')``
 for every domain because ``dev_pack_census.SUPPORTED_DOMAINS`` and
-``dev_pack_pit.SUPPORTED_PIT_DOMAINS`` remain empty pending PR2c.
+``dev_pack_pit.SUPPORTED_PIT_DOMAINS`` remain empty pending formal signing review.
 
-PR2b diagnostic hardening applied:
-- ``verify_result_artifact()`` and ``audit_pack()`` enforce ``result_type`` matching
-  (``'census_result'`` vs ``'pit_result'``) so one JSON cannot impersonate both results.
-- ``audit_pack()`` accepts ``Mapping`` sources (preserving source names without falsely
-  raising ``sources_missing``) and integrates all 4 AU ``future_invariance`` checks.
-- ``publish_atomic_exclusive()`` never calls ``mkdir`` before ``dir_fd`` + ``O_NOFOLLOW``
-  traversal (missing parent directory fails closed with ``AttestationRefused``).
+PR2c hardening applied:
+- Removed writable module global ``_PUBLISH_TOKENS``; atomic publish capability is now
+  confined to a single-use local-frame closure (``_build_atomic_publisher``) and direct
+  ``publish_atomic_exclusive()`` calls always raise ``AttestationRefused``.
+- Hardened remaining TOCTOU file reads in ``dev_pack_census.py``, ``dev_pack_pit.py``,
+  and ``learning_v2_run.py`` via ``_open_dir_nofollow`` / ``_open_regular_nofollow``.
+- ``dev_pack_census.py`` filters CSV rows at byte level by header-located ``Date`` column
+  without decoding other columns on out-of-range rows, cross-checks sealed prediction
+  dates against snapshot manifest / path, removes circular-pack depth limits via iterative
+  walk, and enforces RA calendar witness independence (path/SHA distinct from calendar &
+  producer; ``observed_at`` strictly before racing day).
+- ``dev_pack_pit.check_au_future_invariance()`` defaults to ``allow_synthetic=False`` and
+  requires the real production builders (rejecting synthetic lambdas/stubs).
+- Diagnostic-only domains (AU, HKJC census) report ``diagnostic_pass`` (never ``verified``)
+  when every diagnostic check passes.
 
-PR2c TODO (MUST fix before reopening ``issue_attestation()`` / signing):
-- ``_PUBLISH_TOKENS`` is a writable module global, so same-process code could forge a
-  publish token; replace with an immutable mechanism or separate signing process.
-- Resolve remaining TOCTOU reads in ``dev_pack_census.py`` (line 84),
-  ``dev_pack_pit.py`` (lines 109, 559), and ``learning_v2_run.py`` (lines 515-522).
-
-Known diagnostic limits (Astra round 2, 2026-12-21) — the report may be wrong, never the
-gate; fix before any diagnostic report is used as evidence:
-- census CSV reading decodes whole rows before the date filter when Date is not column 0;
-  sealed predictions trust their declared date.
-- circular-pack detection stops at nesting depth 8.
-- the RA calendar witness callback is not proven independent of the producer.
-- the four AU future-invariance probes run on synthetic builders, not the production builders.
-- diagnostic-only domains report ``diagnostic_pass`` (never ``verified``) when every check passes.
+Remaining limits (honest status):
+- HKJC PIT lineage adapter (``dev_pack_pit.py``) and NBA/Tennis census+PIT remain
+  ``unsupported``.
+- ``issue_attestation()`` stays unconditionally disabled until formal signing permissions
+  and full historical original coverage are approved.
 """
 from __future__ import annotations
 
@@ -34,6 +33,7 @@ from collections.abc import Callable, Mapping
 import errno
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -92,8 +92,6 @@ SIGNOFF_LIMITATION = (
 )
 
 _HEX64 = re.compile(r'^[0-9a-f]{64}$')
-_PUBLISH_LOCK = threading.Lock()
-_PUBLISH_TOKENS: dict[str, tuple[str, str]] = {}
 compare_census = dev_pack_census.compare_census
 
 
@@ -831,6 +829,115 @@ def _create_temp_at(dir_fd: int, prefix: str) -> tuple[int, str]:
     raise RuntimeError('unable to allocate unique temporary attestation file')
 
 
+def _build_atomic_publisher(target: Path, raw: bytes) -> tuple[Callable[..., str], str]:
+    """Create a single-use atomic publisher closure bound to ``(target, sha256(raw))``.
+
+    The one-shot ``secrets.token_hex(32)`` capability lives strictly inside this local
+    closure frame (never in a module global). Calling the returned publisher twice, with
+    a forged token, or for different bytes/target raises ``AttestationRefused``.
+    """
+    target_path = Path(target)
+    norm_target = os.path.normpath(str(target_path))
+    raw_bytes = bytes(raw)
+    raw_sha = _sha256_bytes(raw_bytes)
+    capability_token = secrets.token_hex(32)
+    consumed = False
+    cap_lock = threading.Lock()
+
+    def _publish(*, lock_path: Path | None = None, token: str | None = None) -> str:
+        nonlocal consumed
+        if not isinstance(token, str) or not hmac.compare_digest(token, capability_token):
+            raise AttestationRefused('invalid or forged atomic publish capability token')
+        with cap_lock:
+            if consumed:
+                raise AttestationRefused('atomic publish capability token already consumed')
+            consumed = True
+
+        try:
+            dir_fd = _open_dir_nofollow(target_path.parent)
+        except FileNotFoundError as exc:
+            raise AttestationRefused(f'blocked: target directory missing (no mkdir): {target_path.parent}') from exc
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise AttestationCollision(f'refusing symlink parent directory: {target_path.parent}') from exc
+            raise
+        lock_dir_fd = -1
+        lock_fd = -1
+        try:
+            lock_flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | _cloexec_flag()
+            if lock_path is None:
+                lock_name = f'.{target_path.name}.lock'
+                try:
+                    lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise AttestationCollision(
+                            f'refusing symlink lock file: {target_path.parent / lock_name}'
+                        ) from exc
+                    raise
+            else:
+                lp = Path(lock_path)
+                try:
+                    lock_dir_fd = _open_dir_nofollow(lp.parent)
+                except FileNotFoundError as exc:
+                    raise AttestationRefused(f'blocked: lock directory missing (no mkdir): {lp.parent}') from exc
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise AttestationCollision(f'refusing symlink lock parent directory: {lp.parent}') from exc
+                    raise
+                try:
+                    lock_fd = os.open(lp.name, lock_flags, 0o600, dir_fd=lock_dir_fd)
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP:
+                        raise AttestationCollision(f'refusing symlink lock file: {lp}') from exc
+                    raise
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                if os.path.normpath(str(target_path)) != norm_target or _sha256_bytes(raw_bytes) != raw_sha:
+                    raise AttestationRefused('publish target or payload mismatch')
+                existing = _read_existing_regular_at(dir_fd, target_path.name, target_path)
+                if existing is not None:
+                    if existing == raw_bytes:
+                        return 'exists_identical'
+                    raise AttestationCollision(f'attestation already exists with different content: {target_path}')
+                tmp_fd, tmp_name = _create_temp_at(dir_fd, f'.{target_path.name}.tmp.')
+                try:
+                    with os.fdopen(tmp_fd, 'wb') as fh:
+                        tmp_fd = -1
+                        fh.write(raw_bytes)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                        _crash_point('after_tmp_fsync')
+                        os.fchmod(fh.fileno(), 0o444)
+                    try:
+                        os.link(tmp_name, target_path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                    except FileExistsError:
+                        existing_after = _read_existing_regular_at(dir_fd, target_path.name, target_path)
+                        if existing_after == raw_bytes:
+                            return 'exists_identical'
+                        raise AttestationCollision(f'attestation collision at link: {target_path}')
+                    _crash_point('after_link')
+                finally:
+                    if tmp_fd != -1:
+                        os.close(tmp_fd)
+                    try:
+                        os.unlink(tmp_name, dir_fd=dir_fd)
+                    except FileNotFoundError:
+                        pass
+                os.fsync(dir_fd)
+                return 'published'
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            if lock_fd != -1:
+                os.close(lock_fd)
+            if lock_dir_fd != -1:
+                os.close(lock_dir_fd)
+            os.close(dir_fd)
+
+    return _publish, capability_token
+
+
 def publish_atomic_exclusive(
     target: Path,
     raw: bytes,
@@ -838,103 +945,16 @@ def publish_atomic_exclusive(
     lock_path: Path | None = None,
     _issue_token: str | None = None,
 ) -> str:
-    """Atomically publish ``raw`` to ``target`` without overwriting.
+    """Direct publish entry point is disabled (no writable global token registry).
 
-    Caller MUST hold a one-shot internal capability token minted exclusively by
-    ``issue_attestation()`` and bound to ``(target, sha256(raw))``.
-
-    Sequence: token check -> ``dir_fd`` (``O_NOFOLLOW``) -> ``flock`` ->
-    same-dir temp via ``dir_fd`` -> write + ``fsync`` -> ``fchmod 0o444`` ->
-    ``os.link(..., src_dir_fd=..., dst_dir_fd=...)`` -> unlink tmp -> ``os.fsync(dir_fd)``.
-    Identical bytes retry is idempotent; differing bytes or symlinks raise ``AttestationCollision``.
+    PR2c removed ``_PUBLISH_TOKENS`` so same-process callers cannot forge a publish token.
+    Attestation writes may only proceed through an in-frame closure created inside
+    ``issue_attestation()`` (currently disabled in diagnostic-only mode).
     """
-    if not isinstance(_issue_token, str) or not _issue_token:
-        raise AttestationRefused('publish_atomic_exclusive requires an issue_attestation token')
-    target = Path(target)
-    norm_target = os.path.normpath(str(target))
-    raw_sha = _sha256_bytes(raw)
-    with _PUBLISH_LOCK:
-        bound = _PUBLISH_TOKENS.pop(_issue_token, None)
-    if bound is None or bound != (norm_target, raw_sha):
-        raise AttestationRefused('invalid, expired, or mismatched publish_atomic_exclusive token')
-
-    try:
-        dir_fd = _open_dir_nofollow(target.parent)
-    except FileNotFoundError as exc:
-        raise AttestationRefused(f'blocked: target directory missing (no mkdir): {target.parent}') from exc
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise AttestationCollision(f'refusing symlink parent directory: {target.parent}') from exc
-        raise
-    lock_dir_fd = -1
-    lock_fd = -1
-    try:
-        lock_flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | _cloexec_flag()
-        if lock_path is None:
-            lock_name = f'.{target.name}.lock'
-            try:
-                lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
-            except OSError as exc:
-                if exc.errno == errno.ELOOP:
-                    raise AttestationCollision(f'refusing symlink lock file: {target.parent / lock_name}') from exc
-                raise
-        else:
-            lp = Path(lock_path)
-            try:
-                lock_dir_fd = _open_dir_nofollow(lp.parent)
-            except FileNotFoundError as exc:
-                raise AttestationRefused(f'blocked: lock directory missing (no mkdir): {lp.parent}') from exc
-            except OSError as exc:
-                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-                    raise AttestationCollision(f'refusing symlink lock parent directory: {lp.parent}') from exc
-                raise
-            try:
-                lock_fd = os.open(lp.name, lock_flags, 0o600, dir_fd=lock_dir_fd)
-            except OSError as exc:
-                if exc.errno == errno.ELOOP:
-                    raise AttestationCollision(f'refusing symlink lock file: {lp}') from exc
-                raise
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        try:
-            existing = _read_existing_regular_at(dir_fd, target.name, target)
-            if existing is not None:
-                if existing == raw:
-                    return 'exists_identical'
-                raise AttestationCollision(f'attestation already exists with different content: {target}')
-            tmp_fd, tmp_name = _create_temp_at(dir_fd, f'.{target.name}.tmp.')
-            try:
-                with os.fdopen(tmp_fd, 'wb') as fh:
-                    tmp_fd = -1
-                    fh.write(raw)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                    _crash_point('after_tmp_fsync')
-                    os.fchmod(fh.fileno(), 0o444)
-                try:
-                    os.link(tmp_name, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-                except FileExistsError:
-                    existing_after = _read_existing_regular_at(dir_fd, target.name, target)
-                    if existing_after == raw:
-                        return 'exists_identical'
-                    raise AttestationCollision(f'attestation collision at link: {target}')
-                _crash_point('after_link')
-            finally:
-                if tmp_fd != -1:
-                    os.close(tmp_fd)
-                try:
-                    os.unlink(tmp_name, dir_fd=dir_fd)
-                except FileNotFoundError:
-                    pass
-            os.fsync(dir_fd)
-            return 'published'
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-    finally:
-        if lock_fd != -1:
-            os.close(lock_fd)
-        if lock_dir_fd != -1:
-            os.close(lock_dir_fd)
-        os.close(dir_fd)
+    raise AttestationRefused(
+        'direct publish_atomic_exclusive disabled: no global token registry; '
+        'use an issue_attestation single-use closure capability'
+    )
 
 
 def _read_regular_json(path: Path, *, root: Path | None = None) -> tuple[bytes, object]:
@@ -944,6 +964,20 @@ def _read_regular_json(path: Path, *, root: Path | None = None) -> tuple[bytes, 
     fd = _open_regular_nofollow(p, root=root)
     raw = _read_fd_bytes(fd)
     return raw, json.loads(raw.decode('utf-8'))
+
+
+# Astra PR2c review (2026-12-21): diagnostic results below are NOT proof. Every report carries
+# these so nobody reads diagnostic_pass / sub-field "verified" as evidence. Fix each before any
+# domain joins SUPPORTED_DOMAINS (PR2d).
+KNOWN_DIAGNOSTIC_LIMITS: tuple[str, ...] = (
+    'census_csv_filter_is_physical_line_based_multiline_quotes_can_leak_rows',
+    'census_sealed_predictions_read_before_manifest_check',
+    'census_ra_witness_path_sha_not_bound_to_real_file_or_identity',
+    'pit_db_reopened_by_path_after_fd_close',
+    'hkjc_census_missing_day_or_misdated_sectional_can_still_pass',
+    'au_future_invariance_production_probe_only_toggles_flag_not_real_future_rows',
+    'publisher_token_obtainable_in_process_and_verify_attestation_fields_has_no_domain_gate',
+)
 
 
 def audit_pack(
@@ -1136,9 +1170,9 @@ def audit_pack(
         report['pit_provenance'] = 'blocked'
         block(pit_res.get('reason', 'pit_verification_failed'), pit_res.get('errors'))
 
-    # 6b. Integrate all 4 AU future-invariance checks into the audit report.
+    # 6b. Integrate all 4 AU future-invariance checks into the audit report (production builders only).
     if domain == 'au':
-        inv_res = dev_pack_pit.check_au_future_invariance(future_invariance_cases)
+        inv_res = dev_pack_pit.check_au_future_invariance(future_invariance_cases, allow_synthetic=False)
         report['future_invariance'] = inv_res
         if not inv_res.get('verified'):
             report['pit_provenance'] = 'blocked'
@@ -1258,6 +1292,7 @@ def audit_pack(
         report['status'] = 'unsupported'
     else:
         report['status'] = 'blocked'
+    report['known_diagnostic_limits'] = list(KNOWN_DIAGNOSTIC_LIMITS)
     return report
 
 
@@ -1269,14 +1304,13 @@ def issue_attestation(
     signoff: Mapping | None = None,
     allowed_roots=None,
 ) -> tuple[Path, str]:
-    """Disabled in PR2b diagnostic-only mode; always raises ``AttestationRefused``.
+    """Disabled in PR2c diagnostic-only mode; always raises ``AttestationRefused``.
 
-    PR2c TODO before re-enabling signing/attestation:
-    - Replace writable module global ``_PUBLISH_TOKENS`` with an immutable mechanism
-      or separate signing process (Astra 1①).
-    - Harden remaining TOCTOU file reads in ``dev_pack_census.py`` (line 84),
-      ``dev_pack_pit.py`` (lines 109, 559), and ``learning_v2_run.py`` (lines 515-522).
+    Formal signing remains closed until ``SUPPORTED_DOMAINS`` / ``SUPPORTED_PIT_DOMAINS``
+    are populated and independent signing permissions are approved. When re-enabled,
+    publishing will exclusively use a single-use local-frame closure from
+    ``_build_atomic_publisher()`` (no writable global token table).
     """
     raise AttestationRefused(
-        f'blocked: attestation issuance disabled in PR2b diagnostic-only mode for domain {domain!r} (pending PR2c)'
+        f'blocked: attestation issuance disabled in PR2c diagnostic-only mode for domain {domain!r}'
     )

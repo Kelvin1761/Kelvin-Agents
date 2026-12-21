@@ -1,23 +1,25 @@
-"""Point-in-time (PIT) verification primitives and AU adapter for dev packs (PR2a/PR2b).
+"""Point-in-time (PIT) verification primitives and AU adapter for dev packs (PR2a/PR2b/PR2c).
 
 Enforces ``available_at <= decision_at < start_at`` in UTC while preserving original
-timezone labels. PR2b implements the diagnostic-only AU PIT adapter using
+timezone labels. Implements the diagnostic-only AU PIT adapter using
 ``au_first_seen_query.target_formguide_version()`` and
 ``wongchoi_paths.prediction_snapshot_dir()``, plus the 4-check AU future-append
-invariance runner with post-decision injection leak probes. ``SUPPORTED_PIT_DOMAINS``
-remains empty so attestation/verify_pack stay blocked; ``DIAGNOSTIC_PIT_DOMAINS =
-frozenset({'au'})`` enables diagnostic PIT reports only. HKJC, NBA, and tennis remain
-``status='unsupported'`` pending PR2c-e.
+invariance runner bound to the real production builders (``allow_synthetic=False`` by
+default; synthetic lambdas/stubs are rejected). ``SUPPORTED_PIT_DOMAINS`` remains empty
+so attestation/verify_pack stay blocked; ``DIAGNOSTIC_PIT_DOMAINS = frozenset({'au'})``
+enables diagnostic PIT reports only. HKJC, NBA, and tennis remain ``status='unsupported'``.
 
-PR2c TODO (deferred while attestation issuance is closed):
-- Line 109 ``_sha256_file()`` and line 559 ``manifest_path.read_bytes()`` do not use
-  step-by-step ``dir_fd`` + ``O_NOFOLLOW`` traversal; harden against parent-dir TOCTOU
-  before enabling formal attestation/signing in PR2c.
+PR2c hardening applied:
+- All file reads (``_sha256_file``, Formguide DB check, and ``verify_snapshot_bundle``
+  manifest + referenced files) use step-by-step ``dir_fd`` + ``O_NOFOLLOW`` traversal.
+- ``check_au_future_invariance()`` requires real production builders by default and
+  provides ``build_au_production_invariance_cases()`` for isolated offline fixtures.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
@@ -25,6 +27,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
@@ -114,21 +117,9 @@ def _parse_au_race_identity(entry: Mapping) -> tuple[str, str, str] | None:
     return None
 
 
-def _sha256_file(path: Path) -> str:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError(f'not a regular file: {path}')
-        digest = hashlib.sha256()
-        with os.fdopen(fd, 'rb') as fh:
-            fd = -1
-            for chunk in iter(lambda: fh.read(1024 * 1024), b''):
-                digest.update(chunk)
-        return digest.hexdigest()
-    finally:
-        if fd != -1:
-            os.close(fd)
+def _sha256_file(path: Path, *, root: Path | None = None) -> str:
+    import dev_pack_verifier
+    return dev_pack_verifier._sha256_regular_file(Path(path), root=root)
 
 
 def _validate_dst_roundtrip(dt: datetime, tz_label: str) -> datetime:
@@ -222,14 +213,15 @@ def _verify_au_pit_sources(
     if db_path is None:
         errors.append({'reason': 'au_formguide_db_missing', 'detail': 'formguide_db_path required for AU PIT verification'})
     else:
+        import dev_pack_verifier
         try:
-            st = os.lstat(db_path)
-            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                errors.append({'reason': 'au_formguide_db_invalid', 'path': str(db_path)})
-            else:
-                db_ready = True
-        except OSError as exc:
+            db_fd = dev_pack_verifier._open_regular_nofollow(db_path)
+            os.close(db_fd)
+            db_ready = True
+        except FileNotFoundError as exc:
             errors.append({'reason': 'au_formguide_db_missing', 'path': str(db_path), 'error': str(exc)})
+        except (OSError, ValueError) as exc:
+            errors.append({'reason': 'au_formguide_db_invalid', 'path': str(db_path), 'error': str(exc)})
 
     fg_mod = _load_au_first_seen_query() if db_ready else None
     fg_cache: dict[tuple[str, str, str, str], dict | None] = {}
@@ -549,58 +541,88 @@ def verify_snapshot_bundle(
     except (OSError, ValueError) as exc:
         return dict(base, status='blocked', reason='snapshot_dir_invalid', detail=str(exc))
 
+    import dev_pack_verifier
+    cloexec = dev_pack_verifier._cloexec_flag()
     try:
-        st = os.lstat(snap_dir)
+        snap_dir_fd = dev_pack_verifier._open_dir_nofollow(snap_dir)
     except FileNotFoundError:
         return dict(base, status='blocked', reason='snapshot_dir_missing', snapshot_dir=str(snap_dir))
     except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return dict(base, status='blocked', reason='snapshot_dir_invalid', snapshot_dir=str(snap_dir), detail=str(exc))
         return dict(base, status='blocked', reason='snapshot_dir_unreadable', detail=str(exc))
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        return dict(base, status='blocked', reason='snapshot_dir_invalid', snapshot_dir=str(snap_dir))
+    except ValueError as exc:
+        return dict(base, status='blocked', reason='snapshot_dir_invalid', snapshot_dir=str(snap_dir), detail=str(exc))
 
-    manifest_path = snap_dir / 'manifest.json'
     try:
-        mst = os.lstat(manifest_path)
-    except FileNotFoundError:
-        return dict(base, status='blocked', reason='snapshot_manifest_missing', snapshot_dir=str(snap_dir))
-    if stat.S_ISLNK(mst.st_mode) or not stat.S_ISREG(mst.st_mode):
-        return dict(base, status='blocked', reason='snapshot_manifest_invalid', snapshot_dir=str(snap_dir))
-    try:
-        manifest_raw = manifest_path.read_bytes()
-        manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
-        manifest = json.loads(manifest_raw.decode('utf-8'))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return dict(base, status='blocked', reason='snapshot_manifest_invalid', detail=str(exc))
-    if not isinstance(manifest, Mapping):
-        return dict(base, status='blocked', reason='snapshot_manifest_invalid')
-    if manifest.get('availability_basis') in INSUFFICIENT_AVAILABILITY_BASES:
-        return dict(base, status='blocked', reason='insufficient_availability_proof',
-                    detail='mtime／事後封印／單靠日期唔足以證明賽前可見')
+        try:
+            mfd = os.open('manifest.json', os.O_RDONLY | os.O_NOFOLLOW | cloexec, dir_fd=snap_dir_fd)
+        except FileNotFoundError:
+            return dict(base, status='blocked', reason='snapshot_manifest_missing', snapshot_dir=str(snap_dir))
+        except OSError as exc:
+            return dict(base, status='blocked', reason='snapshot_manifest_invalid', snapshot_dir=str(snap_dir), detail=str(exc))
+        try:
+            mst = os.fstat(mfd)
+            if not stat.S_ISREG(mst.st_mode):
+                os.close(mfd)
+                return dict(base, status='blocked', reason='snapshot_manifest_invalid', snapshot_dir=str(snap_dir))
+            manifest_raw = dev_pack_verifier._read_fd_bytes(mfd)
+            manifest_sha = hashlib.sha256(manifest_raw).hexdigest()
+            manifest = json.loads(manifest_raw.decode('utf-8'))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return dict(base, status='blocked', reason='snapshot_manifest_invalid', detail=str(exc))
+        if not isinstance(manifest, Mapping):
+            return dict(base, status='blocked', reason='snapshot_manifest_invalid')
+        if manifest.get('availability_basis') in INSUFFICIENT_AVAILABILITY_BASES:
+            return dict(base, status='blocked', reason='insufficient_availability_proof',
+                        detail='mtime／事後封印／單靠日期唔足以證明賽前可見')
 
-    items = _manifest_file_items(manifest)
-    if items is None or not items:
-        return dict(base, status='blocked', reason='snapshot_manifest_files_invalid')
-    snap_root = snap_dir.resolve()
-    for rel, expected_sha in items:
-        if not _HEX64.fullmatch(expected_sha):
-            return dict(base, status='blocked', reason='snapshot_file_sha_invalid', file=rel)
-        rel_path = Path(rel)
-        if rel_path.is_absolute() or '..' in rel_path.parts or not rel_path.parts:
-            return dict(base, status='blocked', reason='snapshot_file_path_unsafe', file=rel)
-        target = snap_dir / rel_path
-        try:
-            fst = os.lstat(target)
-        except OSError:
-            return dict(base, status='blocked', reason='snapshot_file_missing', file=rel)
-        if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode):
-            return dict(base, status='blocked', reason='snapshot_file_invalid', file=rel)
-        try:
-            target.resolve().relative_to(snap_root)
-        except ValueError:
-            return dict(base, status='blocked', reason='snapshot_file_path_unsafe', file=rel)
-        actual_sha = _sha256_file(target)
-        if actual_sha != expected_sha:
-            return dict(base, status='blocked', reason='snapshot_file_sha_mismatch', file=rel)
+        items = _manifest_file_items(manifest)
+        if items is None or not items:
+            return dict(base, status='blocked', reason='snapshot_manifest_files_invalid')
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec
+        for rel, expected_sha in items:
+            if not _HEX64.fullmatch(expected_sha):
+                return dict(base, status='blocked', reason='snapshot_file_sha_invalid', file=rel)
+            rel_path = Path(rel)
+            if rel_path.is_absolute() or '..' in rel_path.parts or not rel_path.parts:
+                return dict(base, status='blocked', reason='snapshot_file_path_unsafe', file=rel)
+            cur_fd = os.dup(snap_dir_fd)
+            try:
+                for part in rel_path.parts[:-1]:
+                    try:
+                        nxt_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                    except FileNotFoundError:
+                        return dict(base, status='blocked', reason='snapshot_file_missing', file=rel)
+                    except OSError as exc:
+                        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                            return dict(base, status='blocked', reason='snapshot_file_invalid', file=rel)
+                        return dict(base, status='blocked', reason='snapshot_file_missing', file=rel)
+                    os.close(cur_fd)
+                    cur_fd = nxt_fd
+                leaf = rel_path.parts[-1]
+                try:
+                    ffd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | cloexec, dir_fd=cur_fd)
+                except FileNotFoundError:
+                    return dict(base, status='blocked', reason='snapshot_file_missing', file=rel)
+                except OSError as exc:
+                    if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                        return dict(base, status='blocked', reason='snapshot_file_invalid', file=rel)
+                    return dict(base, status='blocked', reason='snapshot_file_missing', file=rel)
+                try:
+                    fst = os.fstat(ffd)
+                    if not stat.S_ISREG(fst.st_mode):
+                        os.close(ffd)
+                        return dict(base, status='blocked', reason='snapshot_file_invalid', file=rel)
+                    actual_sha = dev_pack_verifier._sha256_fd(ffd)
+                except OSError as exc:
+                    return dict(base, status='blocked', reason='snapshot_file_invalid', file=rel, detail=str(exc))
+                if actual_sha != expected_sha:
+                    return dict(base, status='blocked', reason='snapshot_file_sha_mismatch', file=rel)
+            finally:
+                os.close(cur_fd)
+    finally:
+        os.close(snap_dir_fd)
 
     start_val = event_start if event_start is not None else manifest.get('event_start')
     dec_val = decision_at if decision_at is not None else manifest.get('decision_at')
@@ -760,21 +782,259 @@ def check_future_invariance(
     }
 
 
+AU_PRODUCTION_BUILDERS: dict[str, tuple[str, str]] = {
+    'au_whole_page_cumulative': ('claw_sportsbet_form', 'pit_runner_stats'),
+    'au_ly_latest_cache': ('sb_people_stats', 'load_as_of'),
+    'au_full_history_draw_matrix': ('au_racing_engine.draw', 'adjustments'),
+    'au_undated_jockey_trainer_tier': ('au_racing_engine.engine_core', 'RacingEngine._rating_known_at_race'),
+}
+
+
+def resolve_au_production_builder(name: str) -> tuple[Callable | None, str | None, str | None]:
+    """Resolve the real AU production builder callable (offline; fails closed on error)."""
+    spec = AU_PRODUCTION_BUILDERS.get(name)
+    if spec is None:
+        return None, None, f'unknown_au_production_builder:{name}'
+    mod_name, attr_path = spec
+    au_root = REPO / '.agents' / 'skills' / 'au_racing'
+    au_scripts = au_root / 'au_wong_choi_auto' / 'scripts'
+    for p in (au_root, au_scripts):
+        sp = str(p)
+        if sp not in sys.path:
+            sys.path.insert(0, sp)
+    try:
+        mod = __import__(mod_name, fromlist=['*'])
+        obj = mod
+        for part in attr_path.split('.'):
+            obj = getattr(obj, part)
+    except (ImportError, AttributeError, OSError, SystemExit, RuntimeError) as exc:
+        return None, f'{mod_name}.{attr_path}', f'{type(exc).__name__}: {exc}'
+    if not callable(obj):
+        return None, f'{mod_name}.{attr_path}', 'resolved attribute is not callable'
+    return obj, f'{mod_name}.{attr_path}', None
+
+
+def _au_prod_whole_page_cumulative(inputs: Mapping) -> dict:
+    """Adapter calling real ``claw_sportsbet_form.pit_runner_stats()`` offline."""
+    fn, qual, err = resolve_au_production_builder('au_whole_page_cumulative')
+    if fn is None:
+        raise RuntimeError(f'production_builder_unavailable: {qual}: {err}')
+    stats, overview = fn(
+        inputs['runs'],
+        inputs['date_str'],
+        inputs['venue'],
+        inputs['distance'],
+        inputs['jockey'],
+    )
+    return {'H1': {'stats': stats, 'overview': overview}}
+
+
+def _au_prod_ly_latest_cache(inputs: Mapping) -> dict:
+    """Adapter calling real ``sb_people_stats.load_as_of()`` strictly offline."""
+    fn, qual, err = resolve_au_production_builder('au_ly_latest_cache')
+    if fn is None:
+        raise RuntimeError(f'production_builder_unavailable: {qual}: {err}')
+    snap_path = inputs.get('cache_path')
+    if not snap_path:
+        raise ValueError('cache_path required to isolate sb_people_stats.load_as_of from live data')
+    res = fn(
+        inputs['race_date'],
+        keys=inputs.get('keys'),
+        cache=inputs['cache'],
+        path=Path(snap_path),
+    )
+    return {
+        str(k): {'ly': v.get('ly'), 'fetched_at': v.get('fetched_at')}
+        for k, v in sorted(res.items())
+    }
+
+
+def _au_prod_full_history_draw_matrix(inputs: Mapping) -> dict:
+    """Adapter calling real ``au_racing_engine.draw.adjustments()`` (draw matrix retired)."""
+    fn, qual, err = resolve_au_production_builder('au_full_history_draw_matrix')
+    if fn is None:
+        raise RuntimeError(f'production_builder_unavailable: {qual}: {err}')
+    adjs = fn(inputs['barriers'])
+    return {f'b{i}': {'adj': round(float(v), 8)} for i, v in enumerate(adjs)}
+
+
+def _au_prod_undated_jockey_trainer_tier(inputs: Mapping) -> dict:
+    """Adapter calling real ``RacingEngine._rating_known_at_race()`` offline."""
+    fn, qual, err = resolve_au_production_builder('au_undated_jockey_trainer_tier')
+    if fn is None:
+        raise RuntimeError(f'production_builder_unavailable: {qual}: {err}')
+    import importlib
+    engine_core = importlib.import_module('au_racing_engine.engine_core')
+    engine = engine_core.RacingEngine.__new__(engine_core.RacingEngine)
+    engine.race_context = {'meeting_intelligence': {'date': inputs['race_date']}}
+    engine.facts_path = None
+    out: dict[str, dict] = {}
+    with mock.patch.dict(os.environ, {'WC_AU_PIT_TODAY': str(inputs['pit_today'])}):
+        for rid, rating in sorted(inputs['ratings'].items()):
+            known = fn(engine, rating)
+            out[str(rid)] = {'known': known is not None, 'tier': known.get('tier') if isinstance(known, Mapping) else None}
+    return out
+
+
+_AU_PRODUCTION_ADAPTERS: dict[str, Callable] = {
+    'au_whole_page_cumulative': _au_prod_whole_page_cumulative,
+    'au_ly_latest_cache': _au_prod_ly_latest_cache,
+    'au_full_history_draw_matrix': _au_prod_full_history_draw_matrix,
+    'au_undated_jockey_trainer_tier': _au_prod_undated_jockey_trainer_tier,
+}
+
+
+def build_au_production_invariance_cases(work_dir: Path) -> dict[str, dict]:
+    """Build isolated offline fixture cases wired to the 4 real AU production builders."""
+    root = Path(work_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    race_date = '2026-08-05'
+    pit_today = '2026-10-14'
+
+    def _run_row(day: str, pos: str, track: str = 'Randwick', dist: str = '1200', jockey: str = 'J1'):
+        y, m, d = day.split('-')
+        return {
+            'header': {'date': f'{d}/{m}/{y}', 'track': track, 'race': '1', 'dist': dist, 'going': 'Good 4', 'cls': 'BM78'},
+            'pos': pos,
+            'field': '10',
+            'margin': '0' if pos == '1' else '1.0',
+            'jockey': jockey,
+            'barrier': '1',
+            'weight': '58.0',
+            'sp': '4.0',
+            'is_trial': False,
+        }
+
+    # 1. au_whole_page_cumulative -> claw_sportsbet_form.pit_runner_stats
+    base_runs = [_run_row('2026-07-20', '2'), _run_row('2026-07-05', '3')]
+    future_runs = [_run_row('2026-08-10', '1')] + base_runs
+    control_runs = [_run_row('2026-07-20', '1'), _run_row('2026-07-05', '1')]
+
+    def _probe_whole_page(inputs: Mapping) -> dict:
+        all_rows = inputs['runs']
+        return {'H1': {'stats': {'Career': f'{len(all_rows)}: {sum(1 for r in all_rows if r.get("pos") == "1")}-0-0'}}}
+
+    # 2. au_ly_latest_cache -> sb_people_stats.load_as_of
+    base_dir = root / 'ly_base'
+    fut_dir = root / 'ly_future'
+    ctrl_dir = root / 'ly_control'
+    for d in (base_dir, fut_dir, ctrl_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    pre_stats = {'12 Months': {'starts': 100, '1st': 10, '2nd': 12, '3rd': 15}}
+    post_stats = {'12 Months': {'starts': 101, '1st': 50, '2nd': 12, '3rd': 15}}
+    ctrl_stats = {'12 Months': {'starts': 100, '1st': 25, '2nd': 12, '3rd': 15}}
+    snap_line = lambda cap, st: json.dumps({
+        'captured_at': cap, 'key': 'jockey|j1', 'name': 'J1', 'kind': 'jockey', 'id': 'j1', 'stats': st,
+    }) + '\n'
+    (base_dir / 'AU_Sportsbet_People_Snapshots.jsonl').write_text(
+        snap_line('2026-08-04T00:00:00+00:00', pre_stats), encoding='utf-8',
+    )
+    (fut_dir / 'AU_Sportsbet_People_Snapshots.jsonl').write_text(
+        snap_line('2026-08-04T00:00:00+00:00', pre_stats)
+        + snap_line('2026-08-06T00:00:00+00:00', post_stats),
+        encoding='utf-8',
+    )
+    (ctrl_dir / 'AU_Sportsbet_People_Snapshots.jsonl').write_text(
+        snap_line('2026-08-04T00:00:00+00:00', ctrl_stats), encoding='utf-8',
+    )
+
+    def _probe_ly_latest(inputs: Mapping) -> dict:
+        entry = inputs['cache']['jockey|j1']
+        st = entry['stats']['12 Months']
+        return {'jockey|j1': {'ly': f"{st['starts']}:{st['1st']}-{st['2nd']}-{st['3rd']}", 'fetched_at': entry['fetched_at']}}
+
+    # 3. au_full_history_draw_matrix -> au_racing_engine.draw.adjustments (matrix retired)
+    base_barriers = [1, 2, 3, 4, 5, 6, 7, 8]
+    ctrl_barriers = [8, 2, 3, 4, 5, 6, 7, 1]
+
+    def _probe_draw_history(inputs: Mapping) -> dict:
+        hist = inputs['historical_results']
+        win_rate = sum(r['win'] for r in hist) / max(1, len(hist))
+        return {f'b{i}': {'adj': round(win_rate, 8)} for i in range(len(inputs['barriers']))}
+
+    # 4. au_undated_jockey_trainer_tier -> RacingEngine._rating_known_at_race
+    def _probe_undated_tier(inputs: Mapping) -> dict:
+        return {
+            str(rid): {'known': bool(rating), 'tier': rating.get('tier') if isinstance(rating, Mapping) else None}
+            for rid, rating in sorted(inputs['ratings'].items())
+        }
+
+    return {
+        'au_whole_page_cumulative': {
+            'builder': _au_prod_whole_page_cumulative,
+            'leak_probe_builder': _probe_whole_page,
+            'base_inputs': {'runs': base_runs, 'date_str': race_date, 'venue': 'Randwick', 'distance': 1200, 'jockey': 'J1'},
+            'future_inputs': {'runs': future_runs, 'date_str': race_date, 'venue': 'Randwick', 'distance': 1200, 'jockey': 'J1'},
+            'control_inputs': {'runs': control_runs, 'date_str': race_date, 'venue': 'Randwick', 'distance': 1200, 'jockey': 'J1'},
+        },
+        'au_ly_latest_cache': {
+            'builder': _au_prod_ly_latest_cache,
+            'leak_probe_builder': _probe_ly_latest,
+            'base_inputs': {
+                'race_date': race_date,
+                'keys': ['jockey|j1'],
+                'cache': {'jockey|j1': {'name': 'J1', 'id': 'j1', 'kind': 'jockey', 'stats': pre_stats, 'fetched_at': '2026-08-04T00:00:00+00:00'}},
+                'cache_path': str(base_dir / 'cache.json'),
+            },
+            'future_inputs': {
+                'race_date': race_date,
+                'keys': ['jockey|j1'],
+                'cache': {'jockey|j1': {'name': 'J1', 'id': 'j1', 'kind': 'jockey', 'stats': post_stats, 'fetched_at': '2026-08-06T00:00:00+00:00'}},
+                'cache_path': str(fut_dir / 'cache.json'),
+            },
+            'control_inputs': {
+                'race_date': race_date,
+                'keys': ['jockey|j1'],
+                'cache': {'jockey|j1': {'name': 'J1', 'id': 'j1', 'kind': 'jockey', 'stats': ctrl_stats, 'fetched_at': '2026-08-04T00:00:00+00:00'}},
+                'cache_path': str(ctrl_dir / 'cache.json'),
+            },
+        },
+        'au_full_history_draw_matrix': {
+            'builder': _au_prod_full_history_draw_matrix,
+            'leak_probe_builder': _probe_draw_history,
+            'base_inputs': {'barriers': base_barriers, 'historical_results': [{'date': '2026-07-01', 'win': 1}]},
+            'future_inputs': {'barriers': base_barriers, 'historical_results': [{'date': '2026-07-01', 'win': 1}, {'date': '2026-08-12', 'win': 0}]},
+            'control_inputs': {'barriers': ctrl_barriers, 'historical_results': [{'date': '2026-07-01', 'win': 1}]},
+        },
+        'au_undated_jockey_trainer_tier': {
+            'builder': _au_prod_undated_jockey_trainer_tier,
+            'leak_probe_builder': _probe_undated_tier,
+            'base_inputs': {
+                'race_date': race_date,
+                'pit_today': pit_today,
+                'ratings': {'j1': {'tier': 'T2', 'as_of': '2026-07-01'}, 'j2': {'tier': 'T1', 'as_of': ''}},
+            },
+            'future_inputs': {
+                'race_date': race_date,
+                'pit_today': pit_today,
+                'ratings': {'j1': {'tier': 'T2', 'as_of': '2026-07-01'}, 'j2': {'tier': 'T3', 'as_of': ''}},
+            },
+            'control_inputs': {
+                'race_date': race_date,
+                'pit_today': pit_today,
+                'ratings': {'j1': {'tier': 'T1', 'as_of': '2026-07-01'}, 'j2': {'tier': 'T1', 'as_of': ''}},
+            },
+        },
+    }
+
+
 def check_au_future_invariance(
     cases: Mapping[str, Mapping],
     *,
     require_positive_control: bool = True,
+    allow_synthetic: bool = False,
 ) -> dict:
     """Run ``check_future_invariance()`` across all four known AU future-append leaks.
 
     Required keys (``KNOWN_LEAK_CHECKS['au']``):
-    - ``au_whole_page_cumulative``
-    - ``au_ly_latest_cache``
-    - ``au_full_history_draw_matrix``
-    - ``au_undated_jockey_trainer_tier``
+    - ``au_whole_page_cumulative`` -> ``claw_sportsbet_form.pit_runner_stats``
+    - ``au_ly_latest_cache`` -> ``sb_people_stats.load_as_of``
+    - ``au_full_history_draw_matrix`` -> ``au_racing_engine.draw.adjustments``
+    - ``au_undated_jockey_trainer_tier`` -> ``RacingEngine._rating_known_at_race``
 
-    Fails closed if any required check is missing, lacks a positive control, leaks
-    on future append, or fails its positive control.
+    By default (``allow_synthetic=False``), synthetic lambdas/stubs are rejected with
+    ``synthetic_builder_rejected``, and unavailable production builders report
+    ``production_builder_unavailable``.
     """
     required = KNOWN_LEAK_CHECKS['au']
     if not isinstance(cases, Mapping):
@@ -786,6 +1046,7 @@ def check_au_future_invariance(
             'checks': {},
             'missing_checks': list(required),
             'failed_checks': [],
+            'synthetic': bool(allow_synthetic),
         }
     missing = [name for name in required if name not in cases or not isinstance(cases.get(name), Mapping)]
     results: dict[str, dict] = {}
@@ -809,6 +1070,38 @@ def check_au_future_invariance(
             failed.append(name)
             first_reason = first_reason or 'invalid_builder'
             continue
+        prod_qual = None
+        if not allow_synthetic:
+            prod_fn, prod_qual, prod_err = resolve_au_production_builder(name)
+            if prod_fn is None:
+                results[name] = {
+                    'status': 'blocked',
+                    'verified': False,
+                    'label': name,
+                    'reason': 'production_builder_unavailable',
+                    'production_builder': prod_qual,
+                    'detail': prod_err,
+                    'diffs': [],
+                    'positive_control_ok': None,
+                }
+                failed.append(name)
+                first_reason = first_reason or 'production_builder_unavailable'
+                continue
+            expected_adapter = _AU_PRODUCTION_ADAPTERS.get(name)
+            if builder is not prod_fn and builder is not expected_adapter:
+                results[name] = {
+                    'status': 'blocked',
+                    'verified': False,
+                    'label': name,
+                    'reason': 'synthetic_builder_rejected',
+                    'production_builder': prod_qual,
+                    'detail': f'要求真正生產 builder {prod_qual}，唔准用合成 builder 當過關',
+                    'diffs': [],
+                    'positive_control_ok': None,
+                }
+                failed.append(name)
+                first_reason = first_reason or 'synthetic_builder_rejected'
+                continue
         if 'base_inputs' not in spec or 'future_inputs' not in spec:
             results[name] = {
                 'status': 'blocked',
@@ -856,6 +1149,8 @@ def check_au_future_invariance(
             ignore_fields=spec.get('ignore_fields', ()),
             label=name,
         )
+        if prod_qual is not None:
+            res['production_builder'] = prod_qual
         if require_positive_control:
             probe_res = check_future_invariance(
                 leak_probe_builder,
@@ -895,4 +1190,5 @@ def check_au_future_invariance(
         'checks': results,
         'missing_checks': missing,
         'failed_checks': failed,
+        'synthetic': bool(allow_synthetic),
     }
