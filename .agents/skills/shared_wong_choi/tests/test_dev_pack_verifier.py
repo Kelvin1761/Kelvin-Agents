@@ -1403,3 +1403,382 @@ def test_pr2c_hkjc_four_season_diagnostic_census(tmp_path):
         'hkjc', {'dates': ['2024-10-01']}, sources,
     )
     assert not bad_holdout['verified'] and bad_holdout['reason'] == 'dev_dates_outside_hkjc_dev'
+
+
+def test_pr2d_csv_multiline_quotes_no_leak_and_malformed_fails_closed(tmp_path):
+    """PR2d #1: logical CSV parsing prevents multiline-quote row leakage and fails closed on bad syntax."""
+    wit_log = tmp_path / 'wit.jsonl'
+    wit_log.write_text('w\n', encoding='utf-8')
+    wit_sha = _sha_file(wit_log)
+    cal_witness = lambda _st, _d, _sha: {
+        'observed_at': '2026-08-04T20:00:00+00:00',
+        'source_path': str(wit_log),
+        'source_sha256': wit_sha,
+    }
+    sources = _build_au_offline_sources(tmp_path / 'src')
+    sources['ra_calendar_witness'] = cal_witness
+
+    # 1. Out-of-dev row with quoted newline containing a fake dev-date row MUST be skipped whole.
+    multiline_holdout = tmp_path / 'multiline_holdout.csv'
+    multiline_holdout.write_bytes(
+        b'Date,Track,Race,Horse,Note\n'
+        b'2026-08-05,Randwick,1,Alpha Star,"ok\n2026-08-05,Randwick,2,Ghost Horse"\n'
+        b'2026-08-05,Randwick,1,Beta Moon,ok\n'
+        b'2026-12-01,Randwick,1,"\xff\xfeHOLDOUT\n2026-08-05,Randwick,2,Leaked Horse"\n'
+    )
+    res_ok = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']}, dict(sources, historical_results_csv=str(multiline_holdout)),
+    )
+    assert res_ok['verified'] is True
+    assert res_ok['races'] == [['2026-08-05', 'Royal Randwick', '1']]
+    assert res_ok['participants'] == {'2026-08-05|Royal Randwick|1': ['alphastar', 'betamoon']}
+    csv_dig = next(s for s in res_ok['sources'] if s['kind'] == 'historical_results_csv_dev_slice')
+    assert csv_dig['skipped_outside_dev_rows'] == 1
+
+    # 2. Unclosed quote at EOF MUST fail closed (never skip silently).
+    unclosed_csv = tmp_path / 'unclosed.csv'
+    unclosed_csv.write_bytes(
+        b'Date,Track,Race,Horse,Note\n'
+        b'2026-08-05,Randwick,1,Alpha Star,ok\n'
+        b'2026-12-01,Randwick,1,"unclosed\n'
+        b'2026-08-05,Randwick,1,Beta Moon,ok\n'
+    )
+    res_unclosed = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']}, dict(sources, historical_results_csv=str(unclosed_csv)),
+    )
+    assert not res_unclosed['verified']
+    assert 'au_source_unreadable' in res_unclosed['blockers']
+    assert any(e.get('source') == 'historical_results_csv' for e in res_unclosed['source_errors'])
+
+    # 3. Malformed unescaped quote inside unquoted field MUST fail closed.
+    bad_quote_csv = tmp_path / 'bad_quote.csv'
+    bad_quote_csv.write_bytes(
+        b'Date,Track,Race,Horse\n'
+        b'2026-08-05,Rand"wick,1,Alpha Star\n'
+        b'2026-08-05,Randwick,1,Beta Moon\n'
+    )
+    res_badq = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']}, dict(sources, historical_results_csv=str(bad_quote_csv)),
+    )
+    assert not res_badq['verified']
+    assert 'au_source_unreadable' in res_badq['blockers']
+    assert any(e.get('source') == 'historical_results_csv' for e in res_badq['source_errors'])
+
+
+def test_pr2d_sealed_predictions_manifest_checked_before_read(tmp_path, monkeypatch):
+    """PR2d #2: sealed prediction file is never read before manifest checks pass (and parsed only after SHA match)."""
+    wit_log = tmp_path / 'wit.jsonl'
+    wit_log.write_text('w\n', encoding='utf-8')
+    wit_sha = _sha_file(wit_log)
+    cal_witness = lambda _st, _d, _sha: {
+        'observed_at': '2026-08-04T20:00:00+00:00',
+        'source_path': str(wit_log),
+        'source_sha256': wit_sha,
+    }
+    sources = _build_au_offline_sources(tmp_path / 'src')
+    sources['ra_calendar_witness'] = cal_witness
+
+    pred_path = Path(sources['sealed_predictions'][0]['path'])
+    manifest_path = Path(sources['sealed_predictions'][0]['manifest_path'])
+    real_read = dev_pack_census._read_regular_bytes
+    real_loads = json.loads
+
+    def _run_with_spy(src_override):
+        read_paths: list[str] = []
+        loaded_texts: list[str] = []
+
+        def _spy_read(raw_path, *, root=None):
+            read_paths.append(str(raw_path))
+            return real_read(raw_path, root=root)
+
+        def _spy_loads(text, *args, **kwargs):
+            loaded_texts.append(text)
+            return real_loads(text, *args, **kwargs)
+
+        monkeypatch.setattr(dev_pack_census, '_read_regular_bytes', _spy_read)
+        monkeypatch.setattr(dev_pack_census.json, 'loads', _spy_loads)
+        res = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_override)
+        return res, read_paths, loaded_texts
+
+    # 1. Manifest date mismatch -> pred file MUST NOT be read.
+    bad_date_m = tmp_path / 'src' / '2026-08-05_bad_date_manifest.json'
+    bad_date_m.write_text(json.dumps({
+        'meeting_date': '2026-08-06',
+        'files': [{'path': pred_path.name, 'sha256': _sha_file(pred_path)}],
+    }), encoding='utf-8')
+    res, reads, _ = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(bad_date_m),
+        }],
+    ))
+    assert not res['verified']
+    assert str(pred_path) not in reads
+    assert any(c.get('kind') == 'prediction_manifest_date_mismatch' for c in res['conflicts'])
+
+    # 2. Missing manifest -> pred file MUST NOT be read.
+    missing_m = tmp_path / 'src' / '2026-08-05_missing_manifest.json'
+    res, reads, _ = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(missing_m),
+        }],
+    ))
+    assert not res['verified']
+    assert str(pred_path) not in reads
+
+    # 3. Manifest missing prediction entry -> pred file MUST NOT be read.
+    empty_m = tmp_path / '2026-08-05_empty_manifest.json'
+    empty_m.write_text(json.dumps({'meeting_date': '2026-08-05', 'files': []}), encoding='utf-8')
+    res, reads, _ = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(empty_m),
+        }],
+    ))
+    assert not res['verified']
+    assert str(pred_path) not in reads
+    assert any(c.get('kind') == 'prediction_not_in_manifest' for c in res['conflicts'])
+
+    # 4. Manifest with unsafe '..' path or prediction outside manifest dir -> pred file MUST NOT be read.
+    other_dir = tmp_path / 'other_dir'
+    other_dir.mkdir()
+    outside_m = other_dir / '2026-08-05_outside_manifest.json'
+    outside_m.write_text(json.dumps({
+        'meeting_date': '2026-08-05',
+        'files': [{'path': pred_path.name, 'sha256': _sha_file(pred_path)}],
+    }), encoding='utf-8')
+    res, reads, _ = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(outside_m),
+        }],
+    ))
+    assert not res['verified']
+    assert str(pred_path) not in reads
+    assert any(c.get('kind') == 'prediction_manifest_path_unsafe' for c in res['conflicts'])
+
+    # 5. Manifest invalid SHA -> pred file MUST NOT be read.
+    bad_sha_m = tmp_path / 'src' / '2026-08-05_bad_sha_manifest.json'
+    bad_sha_m.write_text(json.dumps({
+        'meeting_date': '2026-08-05',
+        'files': [{'path': pred_path.name, 'sha256': 'not-a-sha'}],
+    }), encoding='utf-8')
+    res, reads, _ = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(bad_sha_m),
+        }],
+    ))
+    assert not res['verified']
+    assert str(pred_path) not in reads
+    assert any(c.get('kind') == 'prediction_manifest_sha_invalid' for c in res['conflicts'])
+
+    # 6. Manifest SHA valid format but pred content tampered -> pred bytes MUST NOT be JSON-parsed.
+    tampered_pred = tmp_path / 'src' / '2026-08-05_tampered_pred.json'
+    tampered_text = '{"date":"2026-08-05","SENTINEL_UNTRUSTED":true}'
+    tampered_pred.write_text(tampered_text, encoding='utf-8')
+    mismatch_m = tmp_path / 'src' / '2026-08-05_mismatch_manifest.json'
+    mismatch_m.write_text(json.dumps({
+        'meeting_date': '2026-08-05',
+        'files': [{'path': tampered_pred.name, 'sha256': '0' * 64}],
+    }), encoding='utf-8')
+    res, reads, loads = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(tampered_pred), 'manifest_path': str(mismatch_m),
+        }],
+    ))
+    assert not res['verified']
+    assert any(c.get('kind') == 'prediction_manifest_sha_mismatch' for c in res['conflicts'])
+    assert not any('SENTINEL_UNTRUSTED' in txt for txt in loads)
+
+    # 7. Valid manifest + pred still passes; verify KNOWN_DIAGNOSTIC_LIMITS pruned properly & signing closed.
+    res_ok, reads_ok, _ = _run_with_spy(sources)
+    assert res_ok['verified'] is True
+    assert reads_ok.index(str(manifest_path)) < reads_ok.index(str(pred_path))
+    assert dpv.KNOWN_DIAGNOSTIC_LIMITS == (
+        'census_ra_witness_path_sha_not_bound_to_real_file_or_identity',
+        'hkjc_census_missing_day_or_misdated_sectional_can_still_pass',
+        'au_future_invariance_production_probe_only_toggles_flag_not_real_future_rows',
+        'publisher_token_obtainable_in_process_and_verify_attestation_fields_has_no_domain_gate',
+    )
+    assert dev_pack_census.SUPPORTED_DOMAINS == ()
+
+
+def test_pr2d_csv_unquoted_quotes_and_trailing_chars_fail_closed(tmp_path):
+    """PR2d fix #1: unquoted quotes (e.g. a\"b\"c) and chars after closing quote fail closed."""
+    wit_log = tmp_path / 'wit.jsonl'
+    wit_log.write_text('w\n', encoding='utf-8')
+    wit_sha = _sha_file(wit_log)
+    cal_witness = lambda _st, _d, _sha: {
+        'observed_at': '2026-08-04T20:00:00+00:00',
+        'source_path': str(wit_log),
+        'source_sha256': wit_sha,
+    }
+    sources = _build_au_offline_sources(tmp_path / 'src')
+    sources['ra_calendar_witness'] = cal_witness
+
+    cases = [
+        ('abc_quote.csv', b'Date,Track,Race,Horse\n2026-08-05,a"b"c,1,Alpha Star\n'),
+        ('abc_quote_out_of_dev.csv', b'Date,Track,Race,Horse\n2026-12-01,a"b"c,1,Alpha Star\n'),
+        ('trailing_after_quote.csv', b'Date,Track,Race,Horse\n2026-08-05,"Randwick"x,1,Alpha Star\n'),
+        ('trailing_space_after_quote.csv', b'Date,Track,Race,Horse\n2026-08-05,"Randwick" ,1,Alpha Star\n'),
+        ('escaped_quote_trailing.csv', b'Date,Track,Race,Horse\n2026-08-05,"a"""b,1,Alpha Star\n'),
+        ('header_abc_quote.csv', b'Date,Track,Race,a"b"c\n2026-08-05,Randwick,1,Alpha Star\n'),
+    ]
+    for name, payload in cases:
+        bad_csv = tmp_path / name
+        bad_csv.write_bytes(payload)
+        res = dev_pack_census.build_expected_census(
+            'au', {'dates': ['2026-08-05']}, dict(sources, historical_results_csv=str(bad_csv)),
+        )
+        assert not res['verified'], name
+        assert 'au_source_unreadable' in res['blockers'], name
+        assert any(e.get('source') == 'historical_results_csv' for e in res['source_errors']), name
+
+    # Valid escaped quote inside a properly quoted field MUST still pass.
+    ok_csv = tmp_path / 'valid_escaped_quote.csv'
+    ok_csv.write_bytes(
+        b'Date,Track,Race,Horse,Note\n'
+        b'2026-08-05,Randwick,1,Alpha Star,"said ""ok"""\n'
+        b'2026-08-05,Randwick,1,Beta Moon,"ok"\n'
+    )
+    res_ok = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']}, dict(sources, historical_results_csv=str(ok_csv)),
+    )
+    assert res_ok['verified'] is True
+
+
+def test_pr2d_sealed_predictions_manifest_alias_rejected_before_read(tmp_path, monkeypatch):
+    """PR2d fix #2: manifest aliasing any prediction file (same path, symlink, hardlink, cross-entry) fails closed before read."""
+    import os
+
+    wit_log = tmp_path / 'wit.jsonl'
+    wit_log.write_text('w\n', encoding='utf-8')
+    wit_sha = _sha_file(wit_log)
+    cal_witness = lambda _st, _d, _sha: {
+        'observed_at': '2026-08-04T20:00:00+00:00',
+        'source_path': str(wit_log),
+        'source_sha256': wit_sha,
+    }
+    sources = _build_au_offline_sources(tmp_path / 'src')
+    sources['ra_calendar_witness'] = cal_witness
+
+    pred_path = Path(sources['sealed_predictions'][0]['path'])
+    manifest_path = Path(sources['sealed_predictions'][0]['manifest_path'])
+    real_read = dev_pack_census._read_regular_bytes
+
+    def _run_with_spy(src_override):
+        read_paths: list[str] = []
+
+        def _spy_read(raw_path, *, root=None):
+            read_paths.append(str(raw_path))
+            return real_read(raw_path, root=root)
+
+        monkeypatch.setattr(dev_pack_census, '_read_regular_bytes', _spy_read)
+        res = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_override)
+        return res, read_paths
+
+    # 1. Exact same path for manifest_path and pred_path.
+    res, reads = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(pred_path),
+        }],
+    ))
+    assert not res['verified']
+    assert any(c.get('kind') == 'prediction_manifest_aliases_prediction' for c in res['conflicts'])
+    assert str(pred_path) not in reads
+
+    # 2. Normalized alias path (../) resolving to pred_path.
+    dotdot_alias = pred_path.parent / '..' / pred_path.parent.name / pred_path.name
+    res, reads = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(dotdot_alias),
+        }],
+    ))
+    assert not res['verified']
+    assert any(c.get('kind') == 'prediction_manifest_aliases_prediction' for c in res['conflicts'])
+    assert str(dotdot_alias) not in reads
+    assert str(pred_path) not in reads
+
+    # 3. Symlink manifest pointing to pred_path.
+    sym_m = tmp_path / 'src' / '2026-08-05_sym_manifest.json'
+    sym_m.symlink_to(pred_path)
+    res, reads = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(sym_m),
+        }],
+    ))
+    assert not res['verified']
+    assert any(c.get('kind') == 'prediction_manifest_aliases_prediction' for c in res['conflicts'])
+    assert str(sym_m) not in reads
+    assert str(pred_path) not in reads
+
+    # 4. Hardlink manifest sharing the same inode as pred_path.
+    hard_m = tmp_path / 'src' / '2026-08-05_hard_manifest.json'
+    os.link(pred_path, hard_m)
+    res, reads = _run_with_spy(dict(
+        sources, sealed_predictions=[{
+            'date': '2026-08-05', 'venue': 'Randwick',
+            'path': str(pred_path), 'manifest_path': str(hard_m),
+        }],
+    ))
+    assert not res['verified']
+    assert any(c.get('kind') == 'prediction_manifest_aliases_prediction' for c in res['conflicts'])
+    assert str(hard_m) not in reads
+    assert str(pred_path) not in reads
+
+    # 5. Cross-entry alias: entry 0's manifest_path is entry 1's pred_path.
+    other_pred = tmp_path / 'src' / '2026-08-05_other_pred.json'
+    other_pred.write_text('{"date":"2026-08-05","races":[]}', encoding='utf-8')
+    res, reads = _run_with_spy(dict(
+        sources, sealed_predictions=[
+            {
+                'date': '2026-08-05', 'venue': 'Randwick',
+                'path': str(pred_path), 'manifest_path': str(other_pred),
+            },
+            {
+                'date': '2026-08-05', 'venue': 'Randwick',
+                'path': str(other_pred), 'manifest_path': str(manifest_path),
+            },
+        ],
+    ))
+    assert not res['verified']
+    assert any(c.get('kind') == 'prediction_manifest_aliases_prediction' for c in res['conflicts'])
+    assert str(other_pred) not in reads
+    assert str(pred_path) not in reads
+
+
+def test_pr2d_sealed_predictions_nul_path_fails_closed_without_crash(tmp_path, monkeypatch):
+    """Astra PR2d round 2: a NUL in a prediction or manifest path must be a source error, not a crash."""
+    wit_log = tmp_path / 'wit.jsonl'
+    wit_log.write_text('w\n', encoding='utf-8')
+    wit_sha = _sha_file(wit_log)
+    sources = _build_au_offline_sources(tmp_path / 'src')
+    sources['ra_calendar_witness'] = lambda _st, _d, _sha: {
+        'observed_at': '2026-08-04T20:00:00+00:00',
+        'source_path': str(wit_log),
+        'source_sha256': wit_sha,
+    }
+    good = sources['sealed_predictions'][0]
+    reads: list[str] = []
+    real_read = dev_pack_census._read_regular_bytes
+
+    def _spy_read(raw_path, *, root=None):
+        reads.append(str(raw_path))
+        return real_read(raw_path, root=root)
+
+    monkeypatch.setattr(dev_pack_census, '_read_regular_bytes', _spy_read)
+    for bad in (dict(good, path=str(good['path']) + '\x00x'),
+                dict(good, manifest_path=str(good['manifest_path']) + '\x00x')):
+        reads.clear()
+        res = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']},
+                                                    dict(sources, sealed_predictions=[bad]))
+        assert not res['verified']
+        assert any(e.get('source') == 'sealed_predictions' and 'invalid' in e.get('error', '')
+                   for e in res.get('source_errors', []))
+        assert str(good['path']) not in reads

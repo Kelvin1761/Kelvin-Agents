@@ -598,3 +598,234 @@ def test_pr2c_au_production_future_invariance_and_symlink_parent(tmp_path):
 
     with pytest.raises(OSError):
         pit._sha256_file(link_meeting / '_prediction_snapshots' / 'race1.json')
+
+
+def test_pr2d_pit_formguide_db_swap_after_open_prevented(tmp_path, monkeypatch):
+    """PR2d #3: Formguide DB is read strictly from the verified fd/bytes; post-open path swap cannot inject evil DB."""
+    import os
+    import sqlite3
+    import dev_pack_verifier
+
+    good_sha = '1' * 64
+    good_hist = '2' * 64
+    evil_sha = 'e' * 64
+    evil_hist = 'f' * 64
+
+    evil_db = tmp_path / 'evil.sqlite'
+    _create_au_formguide_db(
+        evil_db,
+        observed_at_utc='2026-08-05T01:30:00+00:00',
+        sha256=evil_sha,
+        history_sha256=evil_hist,
+    )
+
+    meeting = tmp_path / '2026-08-05 Randwick'
+    snap = meeting / '_prediction_snapshots'
+    snap.mkdir(parents=True)
+    payload = b'{"horse":"H1"}'
+    (snap / 'race1.json').write_bytes(payload)
+    (snap / 'manifest.json').write_text(json.dumps({
+        'event_start': '2026-08-05T03:00:00+00:00',
+        'decision_at': '2026-08-05T02:00:00+00:00',
+        'files': [{'path': 'race1.json', 'sha256': hashlib.sha256(payload).hexdigest()}],
+    }))
+    ok_obs = lambda *a, **k: '2026-08-05T01:55:00+00:00'
+
+    real_open = dev_pack_verifier._open_regular_nofollow
+    real_connect = sqlite3.connect
+
+    def _run_with_post_open_action(target_db: Path, action, entry: dict):
+        connect_args: list[str] = []
+
+        def _spy_open(path, *, root=None):
+            fd = real_open(path, root=root)
+            if Path(path) == target_db:
+                action(target_db)
+            return fd
+
+        def _spy_connect(database, *args, **kwargs):
+            connect_args.append(str(database))
+            return real_connect(database, *args, **kwargs)
+
+        monkeypatch.setattr(dev_pack_verifier, '_open_regular_nofollow', _spy_open)
+        monkeypatch.setattr(sqlite3, 'connect', _spy_connect)
+        res = pit.verify_feature_lineage(
+            [entry],
+            domain='au',
+            formguide_db_path=target_db,
+            snapshot_meeting_dirs={'2026-08-05|Randwick': meeting},
+            observer=ok_obs,
+        )
+        return res, connect_args
+
+    # 1. Attacker swaps db_path to evil.sqlite right after fd open and claims evil SHAs -> MUST fail closed.
+    db_path = tmp_path / 'swap_attack.sqlite'
+    _create_au_formguide_db(
+        db_path,
+        observed_at_utc='2026-08-05T01:30:00+00:00',
+        sha256=good_sha,
+        history_sha256=good_hist,
+    )
+    good_bytes = db_path.read_bytes()
+    good_db_sha = hashlib.sha256(good_bytes).hexdigest()
+    evil_copy = tmp_path / 'evil_copy_1.sqlite'
+    evil_copy.write_bytes(evil_db.read_bytes())
+
+    evil_entry = _lineage_entry(
+        source_sha256=evil_sha,
+        history_sha256=evil_hist,
+        available_at='2026-08-05T01:30:00+00:00',
+        decision_at='2026-08-05T02:00:00+00:00',
+        start_at='2026-08-05T03:00:00+00:00',
+    )
+    res_evil, conn_args_evil = _run_with_post_open_action(
+        db_path, lambda p: os.replace(evil_copy, p), evil_entry,
+    )
+    assert not res_evil['verified']
+    assert 'au_formguide_source_sha_mismatch' in {e['reason'] for e in res_evil['errors']}
+    assert res_evil['au_diagnostics']['formguide_first_seen']['db_sha256'] == good_db_sha
+    assert all(db_path.name not in arg for arg in conn_args_evil)
+
+    # 2. Unlinking db_path right after open still reads the already-opened good fd bytes (never reopens by path).
+    unlink_db = tmp_path / 'unlinked_after_open.sqlite'
+    unlink_db.write_bytes(good_bytes)
+    good_entry = _lineage_entry(
+        source_sha256=good_sha,
+        history_sha256=good_hist,
+        available_at='2026-08-05T01:30:00+00:00',
+        decision_at='2026-08-05T02:00:00+00:00',
+        start_at='2026-08-05T03:00:00+00:00',
+    )
+    res_unlink, conn_args_unlink = _run_with_post_open_action(
+        unlink_db, lambda p: p.unlink(), good_entry,
+    )
+    assert res_unlink['verified'] is True
+    assert res_unlink['au_diagnostics']['formguide_first_seen']['db_sha256'] == good_db_sha
+    assert all(unlink_db.name not in arg for arg in conn_args_unlink)
+
+    # 3. Corrupt non-SQLite file fails closed with au_formguide_db_invalid.
+    bad_db = tmp_path / 'corrupt.sqlite'
+    bad_db.write_bytes(b'NOT_A_VALID_SQLITE_DB')
+    res_bad = pit.verify_feature_lineage(
+        [good_entry],
+        domain='au',
+        formguide_db_path=bad_db,
+        snapshot_meeting_dirs={'2026-08-05|Randwick': meeting},
+        observer=ok_obs,
+    )
+    assert not res_bad['verified']
+    assert 'au_formguide_db_invalid' in {e['reason'] for e in res_bad['errors']}
+    assert pit.SUPPORTED_PIT_DOMAINS == ()
+
+
+def test_pr2d_pit_formguide_wal_and_sidecars_fail_closed(tmp_path, monkeypatch):
+    """PR2d fix #3: WAL-mode DBs (header bytes 18/19 == 2) and non-empty -wal/-journal sidecars fail closed."""
+    import sqlite3
+
+    src_sha = '1' * 64
+    hist_sha = '2' * 64
+    meeting = tmp_path / '2026-08-05 Randwick'
+    snap = meeting / '_prediction_snapshots'
+    snap.mkdir(parents=True)
+    payload = b'{"horse":"H1"}'
+    (snap / 'race1.json').write_bytes(payload)
+    (snap / 'manifest.json').write_text(json.dumps({
+        'event_start': '2026-08-05T03:00:00+00:00',
+        'decision_at': '2026-08-05T02:00:00+00:00',
+        'files': [{'path': 'race1.json', 'sha256': hashlib.sha256(payload).hexdigest()}],
+    }))
+    ok_obs = lambda *a, **k: '2026-08-05T01:55:00+00:00'
+    entry = _lineage_entry(
+        source_sha256=src_sha,
+        history_sha256=hist_sha,
+        available_at='2026-08-05T01:30:00+00:00',
+        decision_at='2026-08-05T02:00:00+00:00',
+        start_at='2026-08-05T03:00:00+00:00',
+    )
+
+    # 1. Real WAL-mode DB with an uncheckpointed write held open by a reader connection.
+    wal_db = tmp_path / 'wal_uncheckpointed.sqlite'
+    _create_au_formguide_db(
+        wal_db,
+        observed_at_utc='2026-08-05T01:30:00+00:00',
+        sha256=src_sha,
+        history_sha256=hist_sha,
+    )
+    writer = sqlite3.connect(wal_db)
+    reader = sqlite3.connect(wal_db)
+    try:
+        writer.execute('PRAGMA journal_mode=WAL')
+        writer.execute('PRAGMA wal_autocheckpoint=0')
+        reader.execute('BEGIN')
+        reader.execute('SELECT COUNT(*) FROM formguide_versions').fetchone()
+        writer.execute(
+            "INSERT INTO formguide_versions "
+            "(meeting_date, venue, race_number, source_file, sha256, history_sha256, observed_at_utc, content) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ('2026-08-05', 'Randwick', '1', '/tmp/fg2.md', 'a' * 64, 'b' * 64, '2026-08-05T01:45:00+00:00', b'fg2'),
+        )
+        writer.commit()
+        wal_sidecar = Path(str(wal_db) + '-wal')
+        assert wal_sidecar.exists() and wal_sidecar.stat().st_size > 0
+
+        # Default (deserialize) mode rejects WAL DB with wal_present.
+        res_des = pit.verify_feature_lineage(
+            [entry],
+            domain='au',
+            formguide_db_path=wal_db,
+            snapshot_meeting_dirs={'2026-08-05|Randwick': meeting},
+            observer=ok_obs,
+        )
+        assert not res_des['verified']
+        assert 'wal_present' in {e['reason'] for e in res_des['errors']}
+
+        # Header-only WAL DB (main file copied without -wal sidecar) still fails closed on header bytes 18/19 == 2.
+        wal_no_sidecar = tmp_path / 'wal_header_only.sqlite'
+        wal_no_sidecar.write_bytes(wal_db.read_bytes())
+        header = wal_no_sidecar.read_bytes()[:20]
+        assert header[18] == 2 and header[19] == 2
+        res_hdr = pit.verify_feature_lineage(
+            [entry],
+            domain='au',
+            formguide_db_path=wal_no_sidecar,
+            snapshot_meeting_dirs={'2026-08-05|Randwick': meeting},
+            observer=ok_obs,
+        )
+        assert not res_hdr['verified']
+        assert 'wal_present' in {e['reason'] for e in res_hdr['errors']}
+
+        # Forced /dev/fd immutable fallback also rejects WAL DB with wal_present.
+        monkeypatch.setattr(pit, '_MAX_INMEMORY_SQLITE_BYTES', 0)
+        res_fd = pit.verify_feature_lineage(
+            [entry],
+            domain='au',
+            formguide_db_path=wal_db,
+            snapshot_meeting_dirs={'2026-08-05|Randwick': meeting},
+            observer=ok_obs,
+        )
+        assert not res_fd['verified']
+        assert 'wal_present' in {e['reason'] for e in res_fd['errors']}
+    finally:
+        reader.close()
+        writer.close()
+
+    # 2. Rollback-mode DB with non-empty -journal or -wal sidecar fails closed with wal_present.
+    monkeypatch.setattr(pit, '_MAX_INMEMORY_SQLITE_BYTES', 256 * 1024 * 1024)
+    for suffix in ('-wal', '-journal'):
+        sidecar_db = tmp_path / f'sidecar_{suffix.strip("-")}.sqlite'
+        _create_au_formguide_db(
+            sidecar_db,
+            observed_at_utc='2026-08-05T01:30:00+00:00',
+            sha256=src_sha,
+            history_sha256=hist_sha,
+        )
+        Path(str(sidecar_db) + suffix).write_bytes(b'dirty-sidecar')
+        res_sc = pit.verify_feature_lineage(
+            [entry],
+            domain='au',
+            formguide_db_path=sidecar_db,
+            snapshot_meeting_dirs={'2026-08-05|Randwick': meeting},
+            observer=ok_obs,
+        )
+        assert not res_sc['verified'], suffix
+        assert 'wal_present' in {e['reason'] for e in res_sc['errors']}, suffix

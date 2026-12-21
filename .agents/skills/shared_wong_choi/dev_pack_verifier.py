@@ -970,10 +970,7 @@ def _read_regular_json(path: Path, *, root: Path | None = None) -> tuple[bytes, 
 # these so nobody reads diagnostic_pass / sub-field "verified" as evidence. Fix each before any
 # domain joins SUPPORTED_DOMAINS (PR2d).
 KNOWN_DIAGNOSTIC_LIMITS: tuple[str, ...] = (
-    'census_csv_filter_is_physical_line_based_multiline_quotes_can_leak_rows',
-    'census_sealed_predictions_read_before_manifest_check',
     'census_ra_witness_path_sha_not_bound_to_real_file_or_identity',
-    'pit_db_reopened_by_path_after_fd_close',
     'hkjc_census_missing_day_or_misdated_sectional_can_still_pass',
     'au_future_invariance_production_probe_only_toggles_flag_not_real_future_rows',
     'publisher_token_obtainable_in_process_and_verify_attestation_fields_has_no_domain_gate',

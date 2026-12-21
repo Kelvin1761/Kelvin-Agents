@@ -18,13 +18,14 @@ PR2c hardening applied:
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import sys
 from unittest import mock
@@ -193,6 +194,149 @@ def check_pit_order(available_at, decision_at, start_at) -> tuple[bool, str | No
     return True, None, info
 
 
+_MAX_INMEMORY_SQLITE_BYTES = 256 * 1024 * 1024
+_SQLITE_HEADER = b'SQLite format 3\x00'
+
+
+def _check_sqlite_sidecars(db_path: Path) -> None:
+    """Reject non-empty or non-regular/symlink SQLite ``-wal`` / ``-journal`` sidecars."""
+    import dev_pack_verifier
+    norm = Path(os.path.normpath(str(db_path)))
+    if not norm.is_absolute() or '..' in norm.parts:
+        raise ValueError(f'file path must be absolute without ..: {db_path}')
+    dir_fd = dev_pack_verifier._open_dir_nofollow(norm.parent)
+    try:
+        for suffix in ('-wal', '-journal'):
+            sidecar_name = norm.name + suffix
+            try:
+                st = os.lstat(sidecar_name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError(f'wal_present: non-regular sqlite sidecar {sidecar_name}')
+            if st.st_size > 0:
+                raise ValueError(f'wal_present: non-empty sqlite sidecar {sidecar_name} ({st.st_size} bytes)')
+    finally:
+        os.close(dir_fd)
+
+
+def _open_verified_sqlite_from_fd(db_fd: int, db_label: str) -> tuple[sqlite3.Connection, dict]:
+    """Open a read-only SQLite connection bound exclusively to an already-opened regular fd.
+
+    Reads and hashes bytes directly from ``db_fd`` without reopening by path. Rejects
+    WAL-mode databases (SQLite header bytes 18/19 == 2) so sidecar changes are never
+    silently ignored. Uses ``sqlite3.Connection.deserialize`` for DBs <= 256 MiB
+    (eliminating any sidecar or path-swap exposure), falling back to
+    ``file:/dev/fd/<fd>?mode=ro&immutable=1`` for larger DBs or older Python builds
+    while keeping ``db_fd`` open for the caller.
+    """
+    st_before = os.fstat(db_fd)
+    if not stat.S_ISREG(st_before.st_mode):
+        raise ValueError(f'not a regular file: {db_label}')
+    if st_before.st_size < 20:
+        raise ValueError(f'invalid sqlite header: {db_label}')
+    use_deserialize = (
+        st_before.st_size <= _MAX_INMEMORY_SQLITE_BYTES
+        and hasattr(sqlite3.Connection, 'deserialize')
+    )
+    os.lseek(db_fd, 0, os.SEEK_SET)
+    digest = hashlib.sha256()
+    chunks: list[bytes] = []
+    header_buf = bytearray()
+    header_checked = False
+    while True:
+        chunk = os.read(db_fd, 1024 * 1024)
+        if not chunk:
+            break
+        if not header_checked:
+            header_buf.extend(chunk[:20 - len(header_buf)])
+            if len(header_buf) >= 20:
+                if not header_buf.startswith(_SQLITE_HEADER):
+                    raise ValueError(f'invalid sqlite header: {db_label}')
+                if header_buf[18] == 2 or header_buf[19] == 2:
+                    raise ValueError(
+                        f'wal_present: sqlite WAL mode header (write={header_buf[18]}, read={header_buf[19]}): {db_label}'
+                    )
+                header_checked = True
+        digest.update(chunk)
+        if use_deserialize:
+            chunks.append(chunk)
+    if not header_checked:
+        raise ValueError(f'invalid sqlite header: {db_label}')
+    st_after = os.fstat(db_fd)
+    if st_after.st_size != st_before.st_size or st_after.st_mtime_ns != st_before.st_mtime_ns:
+        raise ValueError(f'formguide db modified while reading: {db_label}')
+    db_meta = {
+        'db_sha256': digest.hexdigest(),
+        'db_dev': st_before.st_dev,
+        'db_ino': st_before.st_ino,
+        'db_size': st_before.st_size,
+        'mode': 'deserialize' if use_deserialize else 'dev_fd_immutable',
+    }
+    if use_deserialize:
+        conn = sqlite3.connect(':memory:')
+        try:
+            conn.deserialize(b''.join(chunks))
+            conn.execute('PRAGMA query_only = ON')
+            return conn, db_meta
+        except Exception:
+            conn.close()
+            raise
+    os.lseek(db_fd, 0, os.SEEK_SET)
+    conn = sqlite3.connect(f'file:/dev/fd/{db_fd}?mode=ro&immutable=1', uri=True)
+    try:
+        conn.execute('PRAGMA query_only = ON')
+        return conn, db_meta
+    except Exception:
+        conn.close()
+        raise
+
+
+def _query_formguide_version_conn(
+    db_conn: sqlite3.Connection,
+    db_label: str,
+    meeting_date: str,
+    venue: str,
+    race_number: str,
+    cutoff_utc: datetime,
+) -> dict | None:
+    """Query latest committed version visible at cutoff on an already-verified connection.
+
+    Mirrors ``au_first_seen_query.target_formguide_version()`` without reopening by path.
+    """
+    date.fromisoformat(meeting_date)
+    if cutoff_utc.tzinfo is None or cutoff_utc.utcoffset() is None:
+        raise ValueError('cutoff must be timezone-aware')
+    cutoff = cutoff_utc.astimezone(timezone.utc)
+    db_conn.row_factory = sqlite3.Row
+    rows = db_conn.execute(
+        'SELECT * FROM formguide_versions WHERE meeting_date = ? AND venue = ? AND race_number = ?',
+        (meeting_date, venue, str(race_number)),
+    )
+    visible = []
+    for row in rows:
+        observed = datetime.fromisoformat(row['observed_at_utc'])
+        if observed.tzinfo is None or observed.utcoffset() is None:
+            raise ValueError('stored timestamp must be timezone-aware')
+        observed = observed.astimezone(timezone.utc)
+        if observed <= cutoff:
+            visible.append((observed, row['id'], dict(row)))
+    if not visible:
+        return None
+    _, _, result = max(visible, key=lambda item: (item[0], item[1]))
+    result['cache_key'] = (
+        db_label,
+        meeting_date,
+        venue,
+        str(race_number),
+        cutoff.isoformat(timespec='microseconds'),
+        result['id'],
+        result['sha256'],
+        result.get('history_sha256'),
+    )
+    return result
+
+
 def _verify_au_pit_sources(
     entries_with_raw: list[tuple[int, Mapping, dict]],
     *,
@@ -204,138 +348,159 @@ def _verify_au_pit_sources(
 ) -> tuple[list[dict], dict]:
     """Verify AU Formguide First-Seen SHA/history SHA and prediction snapshots."""
     errors: list[dict] = []
-    fg_stats = {'checked': 0, 'matched': 0, 'missing': 0, 'mismatches': 0}
+    fg_stats: dict = {'checked': 0, 'matched': 0, 'missing': 0, 'mismatches': 0}
     snap_stats = {'checked': 0, 'verified': 0, 'blocked': 0, 'details': {}}
 
-    # 1. Verify Formguide versions via au_first_seen_query.target_formguide_version().
+    # 1. Open & verify Formguide DB once via dir_fd + O_NOFOLLOW; never reopen by path.
     db_path = Path(formguide_db_path) if formguide_db_path is not None else None
+    db_fd = -1
+    db_conn: sqlite3.Connection | None = None
+    db_label = ''
     db_ready = False
-    if db_path is None:
-        errors.append({'reason': 'au_formguide_db_missing', 'detail': 'formguide_db_path required for AU PIT verification'})
-    else:
-        import dev_pack_verifier
-        try:
-            db_fd = dev_pack_verifier._open_regular_nofollow(db_path)
-            os.close(db_fd)
-            db_ready = True
-        except FileNotFoundError as exc:
-            errors.append({'reason': 'au_formguide_db_missing', 'path': str(db_path), 'error': str(exc)})
-        except (OSError, ValueError) as exc:
-            errors.append({'reason': 'au_formguide_db_invalid', 'path': str(db_path), 'error': str(exc)})
-
-    fg_mod = _load_au_first_seen_query() if db_ready else None
-    fg_cache: dict[tuple[str, str, str, str], dict | None] = {}
-    meeting_windows: dict[tuple[str, str], dict] = {}
-
-    for idx, raw_entry, norm in entries_with_raw:
-        ident = _parse_au_race_identity(raw_entry)
-        if ident is None:
-            errors.append({'index': idx, 'race_id': norm['race_id'], 'reason': 'au_race_identity_invalid'})
-            continue
-        m_date, venue, race_no = ident
-        dec_utc, _ = parse_timestamp_utc(norm['decision_at_utc'])
-        start_utc, _ = parse_timestamp_utc(norm['start_at_utc'])
-        m_key = (m_date, venue)
-        win = meeting_windows.setdefault(m_key, {'start_utc': start_utc, 'decision_utc': dec_utc})
-        if start_utc < win['start_utc']:
-            win['start_utc'] = start_utc
-        if dec_utc > win['decision_utc']:
-            win['decision_utc'] = dec_utc
-
-        if not db_ready or fg_mod is None:
-            continue
-        cache_key = (m_date, venue, race_no, norm['decision_at_utc'])
-        if cache_key not in fg_cache:
+    try:
+        if db_path is None:
+            errors.append({'reason': 'au_formguide_db_missing', 'detail': 'formguide_db_path required for AU PIT verification'})
+        else:
+            import dev_pack_verifier
+            db_label = str(db_path)
             try:
-                fg_cache[cache_key] = fg_mod.target_formguide_version(db_path, m_date, venue, race_no, dec_utc)
-            except Exception as exc:
-                fg_cache[cache_key] = None
+                db_fd = dev_pack_verifier._open_regular_nofollow(db_path)
+                _check_sqlite_sidecars(db_path)
+                db_conn, db_meta = _open_verified_sqlite_from_fd(db_fd, db_label)
+                fg_stats.update(db_meta)
+                db_ready = True
+            except FileNotFoundError as exc:
+                errors.append({'reason': 'au_formguide_db_missing', 'path': str(db_path), 'error': str(exc)})
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                err_msg = str(exc)
+                reason = 'wal_present' if 'wal_present' in err_msg else 'au_formguide_db_invalid'
+                errors.append({'reason': reason, 'path': str(db_path), 'error': err_msg})
+
+        fg_cache: dict[tuple[str, str, str, str], dict | None] = {}
+        meeting_windows: dict[tuple[str, str], dict] = {}
+
+        for idx, raw_entry, norm in entries_with_raw:
+            ident = _parse_au_race_identity(raw_entry)
+            if ident is None:
+                errors.append({'index': idx, 'race_id': norm['race_id'], 'reason': 'au_race_identity_invalid'})
+                continue
+            m_date, venue, race_no = ident
+            dec_utc, _ = parse_timestamp_utc(norm['decision_at_utc'])
+            start_utc, _ = parse_timestamp_utc(norm['start_at_utc'])
+            m_key = (m_date, venue)
+            win = meeting_windows.setdefault(m_key, {'start_utc': start_utc, 'decision_utc': dec_utc})
+            if start_utc < win['start_utc']:
+                win['start_utc'] = start_utc
+            if dec_utc > win['decision_utc']:
+                win['decision_utc'] = dec_utc
+
+            if not db_ready or db_conn is None:
+                continue
+            cache_key = (m_date, venue, race_no, norm['decision_at_utc'])
+            if cache_key not in fg_cache:
+                try:
+                    fg_cache[cache_key] = _query_formguide_version_conn(
+                        db_conn, db_label, m_date, venue, race_no, dec_utc,
+                    )
+                except Exception as exc:
+                    fg_cache[cache_key] = None
+                    errors.append({
+                        'index': idx,
+                        'race_id': norm['race_id'],
+                        'reason': 'au_formguide_query_failed',
+                        'error': f'{type(exc).__name__}: {exc}',
+                    })
+                    fg_stats['checked'] += 1
+                    fg_stats['mismatches'] += 1
+                    continue
+            ver = fg_cache[cache_key]
+            fg_stats['checked'] += 1
+            if ver is None:
+                fg_stats['missing'] += 1
                 errors.append({
                     'index': idx,
                     'race_id': norm['race_id'],
-                    'reason': 'au_formguide_query_failed',
-                    'error': f'{type(exc).__name__}: {exc}',
+                    'participant_id': norm['participant_id'],
+                    'field': norm['field'],
+                    'reason': 'au_formguide_version_not_visible_at_cutoff',
                 })
-                fg_stats['checked'] += 1
-                fg_stats['mismatches'] += 1
                 continue
-        ver = fg_cache[cache_key]
-        fg_stats['checked'] += 1
-        if ver is None:
-            fg_stats['missing'] += 1
-            errors.append({
-                'index': idx,
-                'race_id': norm['race_id'],
-                'participant_id': norm['participant_id'],
-                'field': norm['field'],
-                'reason': 'au_formguide_version_not_visible_at_cutoff',
-            })
-            continue
-        entry_ok = True
-        try:
-            obs_utc, _ = parse_timestamp_utc(ver['observed_at_utc'])
-        except (KeyError, ValueError, TypeError) as exc:
-            entry_ok = False
-            errors.append({
-                'index': idx,
-                'race_id': norm['race_id'],
-                'reason': 'au_formguide_observed_at_invalid',
-                'error': str(exc),
-            })
-            obs_utc = None
-        if obs_utc is not None and obs_utc > dec_utc:
-            entry_ok = False
-            errors.append({
-                'index': idx,
-                'race_id': norm['race_id'],
-                'reason': 'au_formguide_observed_after_decision',
-                'observed_at_utc': obs_utc.isoformat(),
-                'decision_at_utc': dec_utc.isoformat(),
-            })
-        if obs_utc is not None and dec_utc >= start_utc:
-            entry_ok = False
-            errors.append({
-                'index': idx,
-                'race_id': norm['race_id'],
-                'reason': 'decision_not_before_start',
-            })
-        if norm['source_sha256'] != ver.get('sha256'):
-            entry_ok = False
-            errors.append({
-                'index': idx,
-                'race_id': norm['race_id'],
-                'participant_id': norm['participant_id'],
-                'field': norm['field'],
-                'reason': 'au_formguide_source_sha_mismatch',
-                'expected': ver.get('sha256'),
-                'actual': norm['source_sha256'],
-            })
-        claimed_hist = raw_entry.get('history_sha256')
-        expected_hist = ver.get('history_sha256')
-        if not isinstance(claimed_hist, str) or not _HEX64.fullmatch(claimed_hist):
-            entry_ok = False
-            errors.append({
-                'index': idx,
-                'race_id': norm['race_id'],
-                'participant_id': norm['participant_id'],
-                'field': norm['field'],
-                'reason': 'au_formguide_history_sha_missing',
-            })
-        elif claimed_hist != expected_hist:
-            entry_ok = False
-            errors.append({
-                'index': idx,
-                'race_id': norm['race_id'],
-                'participant_id': norm['participant_id'],
-                'field': norm['field'],
-                'reason': 'au_formguide_history_sha_mismatch',
-                'expected': expected_hist,
-                'actual': claimed_hist,
-            })
-        if entry_ok:
-            fg_stats['matched'] += 1
-        else:
-            fg_stats['mismatches'] += 1
+            entry_ok = True
+            try:
+                obs_utc, _ = parse_timestamp_utc(ver['observed_at_utc'])
+            except (KeyError, ValueError, TypeError) as exc:
+                entry_ok = False
+                errors.append({
+                    'index': idx,
+                    'race_id': norm['race_id'],
+                    'reason': 'au_formguide_observed_at_invalid',
+                    'error': str(exc),
+                })
+                obs_utc = None
+            if obs_utc is not None and obs_utc > dec_utc:
+                entry_ok = False
+                errors.append({
+                    'index': idx,
+                    'race_id': norm['race_id'],
+                    'reason': 'au_formguide_observed_after_decision',
+                    'observed_at_utc': obs_utc.isoformat(),
+                    'decision_at_utc': dec_utc.isoformat(),
+                })
+            if obs_utc is not None and dec_utc >= start_utc:
+                entry_ok = False
+                errors.append({
+                    'index': idx,
+                    'race_id': norm['race_id'],
+                    'reason': 'decision_not_before_start',
+                })
+            if norm['source_sha256'] != ver.get('sha256'):
+                entry_ok = False
+                errors.append({
+                    'index': idx,
+                    'race_id': norm['race_id'],
+                    'participant_id': norm['participant_id'],
+                    'field': norm['field'],
+                    'reason': 'au_formguide_source_sha_mismatch',
+                    'expected': ver.get('sha256'),
+                    'actual': norm['source_sha256'],
+                })
+            claimed_hist = raw_entry.get('history_sha256')
+            expected_hist = ver.get('history_sha256')
+            if not isinstance(claimed_hist, str) or not _HEX64.fullmatch(claimed_hist):
+                entry_ok = False
+                errors.append({
+                    'index': idx,
+                    'race_id': norm['race_id'],
+                    'participant_id': norm['participant_id'],
+                    'field': norm['field'],
+                    'reason': 'au_formguide_history_sha_missing',
+                })
+            elif claimed_hist != expected_hist:
+                entry_ok = False
+                errors.append({
+                    'index': idx,
+                    'race_id': norm['race_id'],
+                    'participant_id': norm['participant_id'],
+                    'field': norm['field'],
+                    'reason': 'au_formguide_history_sha_mismatch',
+                    'expected': expected_hist,
+                    'actual': claimed_hist,
+                })
+            if entry_ok:
+                fg_stats['matched'] += 1
+            else:
+                fg_stats['mismatches'] += 1
+    finally:
+        if db_conn is not None:
+            try:
+                db_conn.close()
+            except sqlite3.Error:
+                pass
+        if db_fd != -1:
+            try:
+                os.close(db_fd)
+            except OSError:
+                pass
 
     # 2. Verify prediction snapshot bundles via wongchoi_paths.prediction_snapshot_dir().
     for (m_date, venue), win in sorted(meeting_windows.items()):

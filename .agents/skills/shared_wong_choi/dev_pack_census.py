@@ -30,6 +30,7 @@ import csv
 from datetime import date
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -154,62 +155,6 @@ def _reject_pack_input(value, label: str) -> None:
                     stack.append((item, f'{cur_label}[{idx}]'))
 
 
-def _extract_csv_bytes_field(raw_line: bytes, col_idx: int) -> bytes | None:
-    """Extract raw bytes of CSV column ``col_idx`` without decoding other columns."""
-    field_idx = 0
-    i = 0
-    n = len(raw_line)
-    while n > 0 and raw_line[n - 1] in (10, 13):
-        n -= 1
-    while field_idx <= col_idx:
-        if i > n:
-            return None
-        if i == n:
-            return b'' if field_idx == col_idx else None
-        if raw_line[i] == 34:  # '"'
-            i += 1
-            buf = bytearray()
-            closed = False
-            while i < n:
-                ch = raw_line[i]
-                if ch == 34:
-                    if i + 1 < n and raw_line[i + 1] == 34:
-                        if field_idx == col_idx:
-                            buf.append(34)
-                        i += 2
-                        continue
-                    i += 1
-                    closed = True
-                    break
-                if field_idx == col_idx:
-                    buf.append(ch)
-                i += 1
-            if not closed:
-                return None
-            while i < n and raw_line[i] in (32, 9):
-                i += 1
-            if field_idx == col_idx:
-                if i == n or raw_line[i] == 44:
-                    return bytes(buf)
-                return None
-            if i < n and raw_line[i] == 44:
-                i += 1
-                field_idx += 1
-                continue
-            return None
-        start = i
-        while i < n and raw_line[i] != 44:
-            i += 1
-        if field_idx == col_idx:
-            return raw_line[start:i]
-        if i < n and raw_line[i] == 44:
-            i += 1
-            field_idx += 1
-            continue
-        return None
-    return None
-
-
 def _open_regular_fd(raw_path: str | Path, *, root: Path | None = None) -> int:
     p = Path(raw_path)
     if str(p).startswith(str(EXTERNAL_VOLUME) + '/') and not os.path.ismount(EXTERNAL_VOLUME):
@@ -223,6 +168,87 @@ def _read_regular_bytes(raw_path: str | Path, *, root: Path | None = None) -> tu
     with os.fdopen(fd, 'rb') as fh:
         data = fh.read()
     return data, hashlib.sha256(data).hexdigest()
+
+
+def _validate_csv_record_bytes(raw_rec: bytes, row_line: int, *, is_header: bool = False) -> None:
+    """Strictly validate RFC-4180 CSV quoting at byte level (fail closed on malformed quotes)."""
+    if b'"' not in raw_rec:
+        return
+    # States: 0 = FIELD_START, 1 = IN_UNQUOTED, 2 = IN_QUOTED, 3 = AFTER_QUOTE
+    state = 0
+    i = 0
+    n = len(raw_rec)
+    label = 'CSV header' if is_header else f'CSV field at line {row_line}'
+    while i < n:
+        ch = raw_rec[i]
+        if state == 0:  # FIELD_START
+            if ch == 0x22:  # '"'
+                state = 2
+            elif ch == 0x2C:  # ','
+                state = 0
+            elif ch in (0x0A, 0x0D):  # '\n' or '\r'
+                if ch == 0x0D and i + 1 < n and raw_rec[i + 1] == 0x0A:
+                    i += 2
+                else:
+                    i += 1
+                if i != n:
+                    raise csv.Error(f'unexpected trailing bytes in {label}')
+                return
+            else:
+                state = 1
+        elif state == 1:  # IN_UNQUOTED
+            if ch == 0x22:  # '"'
+                raise csv.Error(f'unexpected quote in unquoted {label}')
+            elif ch == 0x2C:  # ','
+                state = 0
+            elif ch in (0x0A, 0x0D):
+                if ch == 0x0D and i + 1 < n and raw_rec[i + 1] == 0x0A:
+                    i += 2
+                else:
+                    i += 1
+                if i != n:
+                    raise csv.Error(f'unexpected trailing bytes in {label}')
+                return
+        elif state == 2:  # IN_QUOTED
+            if ch == 0x22:  # '"'
+                state = 3
+        else:  # state == 3, AFTER_QUOTE
+            if ch == 0x22:  # escaped '""'
+                state = 2
+            elif ch == 0x2C:  # ','
+                state = 0
+            elif ch in (0x0A, 0x0D):
+                if ch == 0x0D and i + 1 < n and raw_rec[i + 1] == 0x0A:
+                    i += 2
+                else:
+                    i += 1
+                if i != n:
+                    raise csv.Error(f'unexpected trailing bytes in {label}')
+                return
+            else:
+                raise csv.Error(f'unexpected character after closing quote in {label}')
+        i += 1
+    if state == 2:
+        raise csv.Error(f'unclosed quoted {label}')
+
+
+def _path_and_inode_identity(raw_path: str | Path) -> tuple[str, str, tuple[int, int] | None]:
+    """Return ``(norm_path, real_path, (st_dev, st_ino) | None)`` without opening or reading bytes."""
+    import dev_pack_verifier
+    raw_s = str(raw_path)
+    norm_p = str(dev_pack_verifier._norm_with_macos_root(Path(raw_s)))
+    if raw_s.startswith(str(EXTERNAL_VOLUME) + '/') and not os.path.ismount(EXTERNAL_VOLUME):
+        return norm_p, norm_p, None
+    try:
+        real_p = os.path.realpath(raw_s)
+    except OSError:
+        return norm_p, norm_p, None
+    try:
+        st = os.stat(real_p)
+        inode_id: tuple[int, int] | None = (st.st_dev, st.st_ino)
+    except OSError:
+        inode_id = None
+    return norm_p, real_p, inode_id
 
 
 def _load_au_parsers():
@@ -734,9 +760,26 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                 skipped_outside_dev = 0
                 skipped_unrequested = 0
                 seen_csv_rows: set[tuple[str, str, str, str]] = set()
-                with os.fdopen(fd, 'rb') as fh:
-                    raw_header = fh.readline()
-                    header_fields = next(csv.reader([raw_header.decode('utf-8')]), [])
+                with os.fdopen(fd, 'rb') as fh, io.TextIOWrapper(fh, encoding='latin-1', newline='') as text_fh:
+                    raw_buf: list[bytes] = []
+                    phys_line = 1
+
+                    def _iter_csv_lines():
+                        for line in text_fh:
+                            raw_buf.append(line.encode('latin-1'))
+                            yield line
+
+                    reader = csv.reader(_iter_csv_lines(), strict=True)
+                    raw_header_fields = next(reader, None)
+                    raw_header_bytes = b''.join(raw_buf)
+                    phys_line += len(raw_buf)
+                    raw_buf.clear()
+                    _validate_csv_record_bytes(raw_header_bytes, 1, is_header=True)
+                    if raw_header_fields is None:
+                        header_fields: list[str] = []
+                    else:
+                        raw_header_bytes.decode('utf-8')
+                        header_fields = [col.encode('latin-1').decode('utf-8') for col in raw_header_fields]
                     required_cols = {'Date', 'Track', 'Race', 'Horse'}
                     if not header_fields or not required_cols.issubset(set(header_fields)):
                         raise ValueError(f'missing required CSV columns: {sorted(required_cols - set(header_fields or ()))}')
@@ -747,17 +790,21 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                     idx_track = header_fields.index('Track')
                     idx_race = header_fields.index('Race')
                     idx_horse = header_fields.index('Horse')
-                    digest.update(raw_header)
-                    for row_idx, raw_line in enumerate(fh, start=2):
-                        if not raw_line.strip():
+                    digest.update(raw_header_bytes)
+                    for raw_row in reader:
+                        row_line = phys_line
+                        raw_rec_bytes = b''.join(raw_buf)
+                        phys_line += len(raw_buf)
+                        raw_buf.clear()
+                        _validate_csv_record_bytes(raw_rec_bytes, row_line)
+                        if not raw_rec_bytes.strip():
                             continue
-                        raw_date = _extract_csv_bytes_field(raw_line, idx_date)
-                        if raw_date is None:
-                            source_errors.append({'source': 'historical_results_csv', 'row': row_idx, 'error': 'bad date missing_column'})
+                        if idx_date >= len(raw_row):
+                            source_errors.append({'source': 'historical_results_csv', 'row': row_line, 'error': 'bad date missing_column'})
                             continue
-                        d = raw_date.strip().decode('ascii', errors='replace')
+                        d = raw_row[idx_date].encode('latin-1').strip().decode('ascii', errors='replace')
                         if not d or not _ISO_DATE.fullmatch(d):
-                            source_errors.append({'source': 'historical_results_csv', 'row': row_idx, 'error': f'bad date {d!r}'})
+                            source_errors.append({'source': 'historical_results_csv', 'row': row_line, 'error': f'bad date {d!r}'})
                             continue
                         if not (AU_DEV_START <= d <= AU_DEV_END):
                             skipped_outside_dev += 1
@@ -765,13 +812,14 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                         if d not in cal_venues_by_day:
                             skipped_unrequested += 1
                             continue
-                        row = next(csv.reader([raw_line.decode('utf-8')]), [])
-                        digest.update(raw_line)
+                        raw_rec_bytes.decode('utf-8')
+                        row = [cell.encode('latin-1').decode('utf-8') for cell in raw_row]
+                        digest.update(raw_rec_bytes)
                         venue = str(row[idx_track] if idx_track < len(row) else '').strip()
                         race_no = str(row[idx_race] if idx_race < len(row) else '').strip()
                         horse = normalise_name(row[idx_horse] if idx_horse < len(row) else '')
                         if not venue or not race_no or not horse:
-                            source_errors.append({'source': 'historical_results_csv', 'row': row_idx, 'error': 'empty track/race/horse'})
+                            source_errors.append({'source': 'historical_results_csv', 'row': row_line, 'error': 'empty track/race/horse'})
                             continue
                         canon_venue = _resolve_venue_label(d, venue, cal_venues_by_day[d], ra_fields, normalize_venue_name, conflicts, 'historical_results_csv')
                         rkey = (d, canon_venue, race_no)
@@ -791,7 +839,7 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                     'skipped_outside_dev_rows': skipped_outside_dev,
                     'skipped_unrequested_rows': skipped_unrequested,
                 })
-            except (OSError, ValueError, UnicodeDecodeError) as exc:
+            except (OSError, ValueError, UnicodeDecodeError, csv.Error) as exc:
                 err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
                 source_errors.append({'source': 'historical_results_csv', 'path': str(csv_path), 'error': err_code})
 
@@ -801,7 +849,24 @@ def _build_au_expected_census(dev_index, sources) -> dict:
     if not isinstance(raw_preds, list):
         source_errors.append({'source': 'sealed_predictions', 'error': 'must be a list'})
     else:
-        for item in raw_preds:
+        all_pred_norm_paths: set[str] = set()
+        all_pred_real_paths: set[str] = set()
+        all_pred_inodes: set[tuple[int, int]] = set()
+        identity_failed = False
+        for pre_item in raw_preds:
+            if isinstance(pre_item, Mapping) and pre_item.get('path'):
+                try:
+                    p_norm, p_real, p_ino = _path_and_inode_identity(str(pre_item['path']))
+                except ValueError as exc:  # e.g. embedded NUL: fail closed, read nothing
+                    source_errors.append({'source': 'sealed_predictions',
+                                          'error': f'invalid prediction path: {exc}'})
+                    identity_failed = True
+                    continue
+                all_pred_norm_paths.add(p_norm)
+                all_pred_real_paths.add(p_real)
+                if p_ino is not None:
+                    all_pred_inodes.add(p_ino)
+        for item in ([] if identity_failed else raw_preds):
             if not isinstance(item, Mapping):
                 source_errors.append({'source': 'sealed_predictions', 'error': f'invalid entry: {item!r}'})
                 continue
@@ -846,14 +911,27 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                         'path': pred_path_str,
                     })
                     continue
-                try:
-                    raw_p, p_sha = _read_regular_bytes(pred_path_str)
-                    parsed_p = json.loads(raw_p.decode('utf-8'))
-                except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
-                    source_errors.append({'source': 'sealed_predictions', 'path': pred_path_str, 'error': err_code})
-                    continue
+                expected_pred_sha: str | None = None
+                verified_manifest_digest: dict | None = None
                 if manifest_path_str:
+                    try:
+                        m_norm, m_real, m_ino = _path_and_inode_identity(manifest_path_str)
+                    except ValueError as exc:
+                        source_errors.append({'source': 'sealed_predictions',
+                                              'error': f'invalid manifest path: {exc}'})
+                        continue
+                    if (
+                        m_norm in all_pred_norm_paths
+                        or m_real in all_pred_real_paths
+                        or (m_ino is not None and m_ino in all_pred_inodes)
+                    ):
+                        conflicts.append({
+                            'kind': 'prediction_manifest_aliases_prediction',
+                            'source': 'sealed_predictions',
+                            'path': pred_path_str,
+                            'manifest_path': manifest_path_str,
+                        })
+                        continue
                     m_path_dates = _extract_all_iso_dates(manifest_path_str)
                     if m_path_dates and (len(m_path_dates) != 1 or m_path_dates[0] != declared_date):
                         conflicts.append({
@@ -891,49 +969,102 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                             'manifest_path': manifest_path_str,
                         })
                         continue
-                    m_files = parsed_m.get('files')
-                    pred_name = Path(pred_path_str).name
-                    sha_matched = False
-                    if isinstance(m_files, list):
-                        for mf in m_files:
-                            if isinstance(mf, Mapping) and Path(str(mf.get('path') or '')).name == pred_name:
-                                if str(mf.get('sha256') or '').lower() == p_sha:
-                                    sha_matched = True
-                                    break
-                                conflicts.append({
-                                    'kind': 'prediction_manifest_sha_mismatch',
-                                    'source': 'sealed_predictions',
-                                    'path': pred_path_str,
-                                    'manifest_path': manifest_path_str,
-                                })
-                                sha_matched = None
-                                break
-                    elif isinstance(m_files, Mapping):
-                        for rel_k, val in m_files.items():
-                            if Path(str(rel_k)).name == pred_name:
-                                fsha = val.get('sha256') if isinstance(val, Mapping) else val
-                                if str(fsha or '').lower() == p_sha:
-                                    sha_matched = True
-                                    break
-                                conflicts.append({
-                                    'kind': 'prediction_manifest_sha_mismatch',
-                                    'source': 'sealed_predictions',
-                                    'path': pred_path_str,
-                                    'manifest_path': manifest_path_str,
-                                })
-                                sha_matched = None
-                                break
-                    if sha_matched is None:
-                        continue
-                    if not sha_matched:
+                    import dev_pack_verifier
+                    norm_manifest_dir = str(dev_pack_verifier._norm_with_macos_root(Path(manifest_path_str).parent))
+                    norm_pred_path = str(dev_pack_verifier._norm_with_macos_root(Path(pred_path_str)))
+                    try:
+                        cand_rel = os.path.relpath(norm_pred_path, norm_manifest_dir)
+                    except ValueError:
+                        cand_rel = '..'
+                    if not cand_rel or cand_rel == '.' or os.path.isabs(cand_rel) or '..' in Path(cand_rel).parts:
                         conflicts.append({
-                            'kind': 'prediction_not_in_manifest',
+                            'kind': 'prediction_manifest_path_unsafe',
                             'source': 'sealed_predictions',
                             'path': pred_path_str,
                             'manifest_path': manifest_path_str,
                         })
                         continue
-                    source_digests.append({'kind': 'sealed_prediction_manifest', 'path': manifest_path_str, 'sha256': m_sha})
+                    pred_rel = os.path.normpath(cand_rel)
+                    m_files = parsed_m.get('files')
+                    matched_shas: list[str] = []
+                    unsafe_entry = False
+                    if isinstance(m_files, list):
+                        for mf in m_files:
+                            if not isinstance(mf, Mapping):
+                                continue
+                            raw_ep = str(mf.get('path') or '').strip()
+                            if not raw_ep:
+                                continue
+                            ep_clean = raw_ep.replace('\\', '/')
+                            ep = Path(ep_clean)
+                            if ep.is_absolute() or '..' in ep.parts or '\\' in raw_ep:
+                                unsafe_entry = True
+                                continue
+                            if os.path.normpath(ep_clean) == pred_rel:
+                                matched_shas.append(str(mf.get('sha256') or '').strip().lower())
+                    elif isinstance(m_files, Mapping):
+                        for rel_k, val in m_files.items():
+                            raw_ep = str(rel_k or '').strip()
+                            if not raw_ep:
+                                continue
+                            ep_clean = raw_ep.replace('\\', '/')
+                            ep = Path(ep_clean)
+                            if ep.is_absolute() or '..' in ep.parts or '\\' in raw_ep:
+                                unsafe_entry = True
+                                continue
+                            if os.path.normpath(ep_clean) == pred_rel:
+                                fsha = val.get('sha256') if isinstance(val, Mapping) else val
+                                matched_shas.append(str(fsha or '').strip().lower())
+                    else:
+                        source_errors.append({'source': 'sealed_predictions', 'path': manifest_path_str, 'error': 'manifest_files_invalid'})
+                        continue
+                    if not matched_shas:
+                        conflicts.append({
+                            'kind': 'prediction_manifest_path_unsafe' if unsafe_entry else 'prediction_not_in_manifest',
+                            'source': 'sealed_predictions',
+                            'path': pred_path_str,
+                            'manifest_path': manifest_path_str,
+                        })
+                        continue
+                    if len(matched_shas) > 1:
+                        conflicts.append({
+                            'kind': 'prediction_manifest_ambiguous',
+                            'source': 'sealed_predictions',
+                            'path': pred_path_str,
+                            'manifest_path': manifest_path_str,
+                        })
+                        continue
+                    expected_pred_sha = matched_shas[0]
+                    if not _HEX64.fullmatch(expected_pred_sha):
+                        conflicts.append({
+                            'kind': 'prediction_manifest_sha_invalid',
+                            'source': 'sealed_predictions',
+                            'path': pred_path_str,
+                            'manifest_path': manifest_path_str,
+                        })
+                        continue
+                    verified_manifest_digest = {'kind': 'sealed_prediction_manifest', 'path': manifest_path_str, 'sha256': m_sha}
+                try:
+                    raw_p, p_sha = _read_regular_bytes(pred_path_str)
+                except (OSError, ValueError) as exc:
+                    err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
+                    source_errors.append({'source': 'sealed_predictions', 'path': pred_path_str, 'error': err_code})
+                    continue
+                if expected_pred_sha is not None and p_sha != expected_pred_sha:
+                    conflicts.append({
+                        'kind': 'prediction_manifest_sha_mismatch',
+                        'source': 'sealed_predictions',
+                        'path': pred_path_str,
+                        'manifest_path': manifest_path_str,
+                    })
+                    continue
+                try:
+                    parsed_p = json.loads(raw_p.decode('utf-8'))
+                except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    source_errors.append({'source': 'sealed_predictions', 'path': pred_path_str, 'error': str(exc)})
+                    continue
+                if verified_manifest_digest is not None:
+                    source_digests.append(verified_manifest_digest)
                 bad_pack_keys = _find_pack_keys(parsed_p)
                 if bad_pack_keys:
                     circular_pack_rejected = True
