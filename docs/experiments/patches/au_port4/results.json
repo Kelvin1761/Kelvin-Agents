@@ -1,0 +1,1898 @@
+{
+  "archive_comparison": {
+    "2026-12-16": {
+      "AU_Benter_Stage2.jsonl": {
+        "archive_rows": 0,
+        "categories": {},
+        "differences": {},
+        "different_rows": 0,
+        "replay_rows": 0
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "archive_rows": 37,
+        "categories": {},
+        "differences": {},
+        "different_rows": 0,
+        "replay_rows": 37
+      }
+    },
+    "2026-12-17": {
+      "AU_Benter_Stage2.jsonl": {
+        "archive_rows": 0,
+        "categories": {},
+        "differences": {},
+        "different_rows": 0,
+        "replay_rows": 0
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "archive_rows": 43,
+        "categories": {},
+        "differences": {},
+        "different_rows": 0,
+        "replay_rows": 43
+      }
+    },
+    "2026-12-18": {
+      "AU_Benter_Stage2.jsonl": {
+        "archive_rows": 43,
+        "categories": {
+          "same_status_field_differences": 41
+        },
+        "differences": {
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|1|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|2|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Lions Eyes",
+              "/f/High Alert",
+              "/f/Immigration",
+              "/f/Vatican",
+              "/f/Written Doll",
+              "/f/Gangster",
+              "/snapshot_created_at",
+              "/abilities/Lions Eyes",
+              "/abilities/High Alert",
+              "/abilities/Immigration",
+              "/abilities/Vatican",
+              "/abilities/Written Doll",
+              "/abilities/Gangster"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|4|bf_place_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/field/6",
+              "/field/5",
+              "/field/12",
+              "/field/13",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/She's My Ex",
+              "/f/Secret Emperor",
+              "/f/Glissando",
+              "/f/Spring Blossom",
+              "/f/Kiss Goodnight",
+              "/f/Events",
+              "/f/Rocket Girl",
+              "/f/Konsa",
+              "/snapshot_created_at",
+              "/abilities/She's My Ex",
+              "/abilities/Secret Emperor",
+              "/abilities/Glissando",
+              "/abilities/Spring Blossom",
+              "/abilities/Kiss Goodnight",
+              "/abilities/Events",
+              "/abilities/Rocket Girl",
+              "/abilities/Konsa"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|4|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/She's My Ex",
+              "/f/Secret Emperor",
+              "/f/Glissando",
+              "/f/Spring Blossom",
+              "/f/Kiss Goodnight",
+              "/f/Events",
+              "/f/Rocket Girl",
+              "/f/Konsa",
+              "/snapshot_created_at",
+              "/abilities/She's My Ex",
+              "/abilities/Secret Emperor",
+              "/abilities/Glissando",
+              "/abilities/Spring Blossom",
+              "/abilities/Kiss Goodnight",
+              "/abilities/Events",
+              "/abilities/Rocket Girl",
+              "/abilities/Konsa"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|5|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Stunning Future",
+              "/f/Miss Hades",
+              "/f/Erin Jo",
+              "/f/Sheeza Diva",
+              "/f/Cool Summer Nights",
+              "/f/Aura",
+              "/f/Glamour Magic",
+              "/f/Lipstick",
+              "/snapshot_created_at",
+              "/abilities/Stunning Future",
+              "/abilities/Miss Hades",
+              "/abilities/Erin Jo",
+              "/abilities/Sheeza Diva",
+              "/abilities/Cool Summer Nights",
+              "/abilities/Aura",
+              "/abilities/Glamour Magic",
+              "/abilities/Lipstick"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|6|bf_place_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/field/2",
+              "/field/3",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Who But Roo",
+              "/f/Maz Kanata",
+              "/f/Mountain Chatter",
+              "/f/Damascus Calling",
+              "/f/Share The Joy",
+              "/f/Nymphadora",
+              "/f/Bold And Blazen",
+              "/f/Monte Veebee",
+              "/snapshot_created_at",
+              "/abilities/Who But Roo",
+              "/abilities/Maz Kanata",
+              "/abilities/Mountain Chatter",
+              "/abilities/Damascus Calling",
+              "/abilities/Share The Joy",
+              "/abilities/Nymphadora",
+              "/abilities/Bold And Blazen",
+              "/abilities/Monte Veebee"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|6|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Who But Roo",
+              "/f/Maz Kanata",
+              "/f/Mountain Chatter",
+              "/f/Damascus Calling",
+              "/f/Share The Joy",
+              "/f/Nymphadora",
+              "/f/Bold And Blazen",
+              "/f/Monte Veebee",
+              "/snapshot_created_at",
+              "/abilities/Who But Roo",
+              "/abilities/Maz Kanata",
+              "/abilities/Mountain Chatter",
+              "/abilities/Damascus Calling",
+              "/abilities/Share The Joy",
+              "/abilities/Nymphadora",
+              "/abilities/Bold And Blazen",
+              "/abilities/Monte Veebee"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|7|bf_place_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/field/14",
+              "/field/11",
+              "/field/12",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Unusual Prospect",
+              "/f/Luskaire",
+              "/f/Caltsar",
+              "/f/Mediaro",
+              "/f/Placid Pearl",
+              "/f/Botanical Boy",
+              "/f/Shangri La Impact",
+              "/f/Centenario",
+              "/f/Pleasure Artist",
+              "/snapshot_created_at",
+              "/abilities/Unusual Prospect",
+              "/abilities/Luskaire",
+              "/abilities/Caltsar",
+              "/abilities/Mediaro",
+              "/abilities/Placid Pearl",
+              "/abilities/Botanical Boy",
+              "/abilities/Shangri La Impact",
+              "/abilities/Centenario",
+              "/abilities/Pleasure Artist"
+            ]
+          },
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|7|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Unusual Prospect",
+              "/f/Luskaire",
+              "/f/Caltsar",
+              "/f/Mediaro",
+              "/f/Placid Pearl",
+              "/f/Botanical Boy",
+              "/f/Shangri La Impact",
+              "/f/Centenario",
+              "/f/Pleasure Artist",
+              "/snapshot_created_at",
+              "/abilities/Unusual Prospect",
+              "/abilities/Luskaire",
+              "/abilities/Caltsar",
+              "/abilities/Mediaro",
+              "/abilities/Placid Pearl",
+              "/abilities/Botanical Boy",
+              "/abilities/Shangri La Impact",
+              "/abilities/Centenario",
+              "/abilities/Pleasure Artist"
+            ]
+          },
+          "2026-12-18|2026-12-18 Cranbourne Race 1-9|1|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Causeway Kid",
+              "/f/Somnio",
+              "/f/Volume",
+              "/f/Chifley Road",
+              "/snapshot_created_at",
+              "/abilities/Causeway Kid",
+              "/abilities/Somnio",
+              "/abilities/Volume",
+              "/abilities/Chifley Road"
+            ]
+          },
+          "2026-12-18|2026-12-18 Cranbourne Race 1-9|4|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Fort Rock",
+              "/f/Pari Moi",
+              "/f/Shipping Steel",
+              "/f/Alodie",
+              "/f/Chauhan",
+              "/f/Gallantry",
+              "/f/Just Say Thanks",
+              "/f/Thinkyahot",
+              "/f/He's Our Boy",
+              "/f/All Chips In",
+              "/snapshot_created_at",
+              "/abilities/Fort Rock",
+              "/abilities/Pari Moi",
+              "/abilities/Shipping Steel",
+              "/abilities/Alodie",
+              "/abilities/Chauhan",
+              "/abilities/Gallantry",
+              "/abilities/Just Say Thanks",
+              "/abilities/Thinkyahot",
+              "/abilities/He's Our Boy",
+              "/abilities/All Chips In"
+            ]
+          },
+          "2026-12-18|2026-12-18 Cranbourne Race 1-9|5|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Magnoliah",
+              "/f/Lord Elrond",
+              "/f/Jenni The Scribe",
+              "/f/Iron Tycoon",
+              "/f/Stormblessed",
+              "/f/Optimus",
+              "/f/What About Junior",
+              "/f/Excelamidas",
+              "/snapshot_created_at",
+              "/abilities/Magnoliah",
+              "/abilities/Lord Elrond",
+              "/abilities/Jenni The Scribe",
+              "/abilities/Iron Tycoon",
+              "/abilities/Stormblessed",
+              "/abilities/Optimus",
+              "/abilities/What About Junior",
+              "/abilities/Excelamidas"
+            ]
+          },
+          "2026-12-18|2026-12-18 Cranbourne Race 1-9|6|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Luna Vega",
+              "/f/Magnolia Jewel",
+              "/f/Gattino Veloce",
+              "/f/Vanlee",
+              "/f/Angelic Rise",
+              "/f/Stahnado",
+              "/f/Laura's Gold",
+              "/f/Neotropical",
+              "/snapshot_created_at",
+              "/abilities/Luna Vega",
+              "/abilities/Magnolia Jewel",
+              "/abilities/Gattino Veloce",
+              "/abilities/Vanlee",
+              "/abilities/Laura's Gold"
+            ]
+          },
+          "2026-12-18|2026-12-18 Cranbourne Race 1-9|7|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Avenues",
+              "/f/Helioson",
+              "/f/Churchill Lane",
+              "/f/High Heeled",
+              "/f/Maputo",
+              "/f/Navy Heart",
+              "/f/Kurakka",
+              "/f/Pee Bee Noir",
+              "/f/So Brave",
+              "/f/Iron Legacy",
+              "/f/Slane",
+              "/snapshot_created_at",
+              "/abilities/Avenues",
+              "/abilities/Helioson",
+              "/abilities/Churchill Lane",
+              "/abilities/High Heeled",
+              "/abilities/Maputo",
+              "/abilities/Navy Heart",
+              "/abilities/Kurakka",
+              "/abilities/Pee Bee Noir",
+              "/abilities/So Brave",
+              "/abilities/Iron Legacy",
+              "/abilities/Slane"
+            ]
+          },
+          "2026-12-18|2026-12-18 Cranbourne Race 1-9|8|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/All Wong Road",
+              "/f/Gabor",
+              "/f/Deadly Force",
+              "/f/Alpine Fox",
+              "/f/Lightwatch",
+              "/f/Very Torquee",
+              "/f/Can't Be Reel",
+              "/snapshot_created_at",
+              "/abilities/All Wong Road",
+              "/abilities/Gabor",
+              "/abilities/Deadly Force",
+              "/abilities/Alpine Fox",
+              "/abilities/Lightwatch",
+              "/abilities/Very Torquee",
+              "/abilities/Can't Be Reel"
+            ]
+          },
+          "2026-12-18|2026-12-18 Cranbourne Race 1-9|9|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Astiquer",
+              "/f/Brickendon",
+              "/f/Glisk",
+              "/f/Incoherent",
+              "/f/Lathlain",
+              "/f/Shubael",
+              "/f/Emanating",
+              "/f/Queensbury",
+              "/f/Claymore Mine",
+              "/snapshot_created_at",
+              "/abilities/Astiquer",
+              "/abilities/Brickendon",
+              "/abilities/Glisk",
+              "/abilities/Incoherent",
+              "/abilities/Lathlain",
+              "/abilities/Shubael",
+              "/abilities/Emanating",
+              "/abilities/Queensbury",
+              "/abilities/Claymore Mine"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|10|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|1|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|2|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|3|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|5|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|6|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Scarlet Bullet",
+              "/f/Lyrebird Lady",
+              "/f/Alpine Whiskey",
+              "/f/Famous Rosy",
+              "/f/Arianna's Gold",
+              "/f/Champagne Rocket",
+              "/f/Bohemian Boy",
+              "/f/Harrata",
+              "/snapshot_created_at",
+              "/abilities/Scarlet Bullet",
+              "/abilities/Lyrebird Lady",
+              "/abilities/Alpine Whiskey",
+              "/abilities/Famous Rosy",
+              "/abilities/Arianna's Gold",
+              "/abilities/Champagne Rocket",
+              "/abilities/Bohemian Boy",
+              "/abilities/Harrata"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|7|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Devonport Race 1-10|8|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Stollaway Ned",
+              "/f/Talk Like That",
+              "/f/Alla Rustica",
+              "/f/Khaleesi's Dream",
+              "/f/Sounds Of Peace",
+              "/f/Opensea",
+              "/f/Ramiro",
+              "/f/Time For Snow",
+              "/f/Jedd's Jet",
+              "/f/Rousing Levi",
+              "/snapshot_created_at",
+              "/abilities/Stollaway Ned",
+              "/abilities/Talk Like That",
+              "/abilities/Alla Rustica",
+              "/abilities/Khaleesi's Dream",
+              "/abilities/Sounds Of Peace",
+              "/abilities/Opensea",
+              "/abilities/Ramiro",
+              "/abilities/Time For Snow",
+              "/abilities/Jedd's Jet",
+              "/abilities/Rousing Levi"
+            ]
+          },
+          "2026-12-18|2026-12-18 Gold Coast Race 1-8|2|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Kujenga",
+              "/f/Boomshanka",
+              "/f/Artistic Venture",
+              "/f/Perfect Beth",
+              "/f/Woot Woot",
+              "/f/Duke Of Albemarle",
+              "/f/Reconciliate",
+              "/f/Satomi",
+              "/f/Blacksmith",
+              "/f/Airborne Affair",
+              "/snapshot_created_at",
+              "/abilities/Kujenga",
+              "/abilities/Boomshanka",
+              "/abilities/Artistic Venture",
+              "/abilities/Perfect Beth",
+              "/abilities/Woot Woot",
+              "/abilities/Duke Of Albemarle",
+              "/abilities/Reconciliate",
+              "/abilities/Satomi",
+              "/abilities/Blacksmith",
+              "/abilities/Airborne Affair"
+            ]
+          },
+          "2026-12-18|2026-12-18 Gold Coast Race 1-8|3|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Jonny Da Wolf",
+              "/f/Badgers Nuts",
+              "/f/Blazing Harry",
+              "/f/Golden Decade",
+              "/f/Sha Of Gomer",
+              "/f/Shako",
+              "/f/Pocket Full",
+              "/f/Blitzburg",
+              "/snapshot_created_at",
+              "/abilities/Jonny Da Wolf",
+              "/abilities/Badgers Nuts",
+              "/abilities/Blazing Harry",
+              "/abilities/Golden Decade",
+              "/abilities/Sha Of Gomer",
+              "/abilities/Shako",
+              "/abilities/Pocket Full",
+              "/abilities/Blitzburg"
+            ]
+          },
+          "2026-12-18|2026-12-18 Gold Coast Race 1-8|5|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/La Rebelle",
+              "/f/Fan Army",
+              "/f/Inzaire",
+              "/f/Once Smitten",
+              "/f/Above All Else",
+              "/f/Cool Doodie",
+              "/f/Queen Of Dance",
+              "/f/Chosen Daughter",
+              "/f/Better Than Barty",
+              "/f/Singing Sammy",
+              "/snapshot_created_at",
+              "/abilities/Cool Doodie"
+            ]
+          },
+          "2026-12-18|2026-12-18 Gold Coast Race 1-8|6|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Half Pipe",
+              "/f/Home Siren",
+              "/f/Queen Olympias",
+              "/f/Revolina",
+              "/f/Lady Catalina",
+              "/f/Vincley",
+              "/f/My Girl Marley",
+              "/f/Novelty",
+              "/f/Priory Park",
+              "/snapshot_created_at",
+              "/abilities/Half Pipe",
+              "/abilities/Home Siren",
+              "/abilities/Queen Olympias",
+              "/abilities/Revolina",
+              "/abilities/Lady Catalina",
+              "/abilities/Vincley",
+              "/abilities/My Girl Marley",
+              "/abilities/Novelty",
+              "/abilities/Priory Park"
+            ]
+          },
+          "2026-12-18|2026-12-18 Gold Coast Race 1-8|7|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Global Eclipse",
+              "/f/Liberty Steps",
+              "/f/Chicago King",
+              "/f/Freight Train",
+              "/f/Heavenly Impact",
+              "/f/Minto's Prince",
+              "/f/Yoshino",
+              "/f/Worthy Enuff",
+              "/f/Metaphorically",
+              "/f/Kokatahi",
+              "/f/Battleton",
+              "/f/Astern Effort",
+              "/f/Matawai",
+              "/snapshot_created_at",
+              "/abilities/Global Eclipse",
+              "/abilities/Liberty Steps",
+              "/abilities/Chicago King",
+              "/abilities/Freight Train",
+              "/abilities/Heavenly Impact",
+              "/abilities/Minto's Prince",
+              "/abilities/Yoshino",
+              "/abilities/Worthy Enuff",
+              "/abilities/Metaphorically",
+              "/abilities/Kokatahi",
+              "/abilities/Battleton",
+              "/abilities/Astern Effort",
+              "/abilities/Matawai"
+            ]
+          },
+          "2026-12-18|2026-12-18 Gold Coast Race 1-8|8|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Goulburn Race 1-7|1|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Instant Power",
+              "/f/Lavender Rose",
+              "/f/November Story",
+              "/f/Moncel",
+              "/f/Martial Law",
+              "/f/King Commander",
+              "/f/Sky Kirk",
+              "/snapshot_created_at",
+              "/abilities/Instant Power",
+              "/abilities/Lavender Rose",
+              "/abilities/November Story",
+              "/abilities/Moncel",
+              "/abilities/Martial Law",
+              "/abilities/King Commander",
+              "/abilities/Sky Kirk"
+            ]
+          },
+          "2026-12-18|2026-12-18 Goulburn Race 1-7|3|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Alabama Hussy",
+              "/f/Don't Tell Polly",
+              "/f/Big Time Charlie",
+              "/f/Wormington",
+              "/f/Noir Vitesse",
+              "/f/Aureo",
+              "/f/To Dubai We Go",
+              "/snapshot_created_at",
+              "/abilities/Alabama Hussy",
+              "/abilities/Don't Tell Polly",
+              "/abilities/Big Time Charlie",
+              "/abilities/Wormington",
+              "/abilities/Noir Vitesse",
+              "/abilities/Aureo",
+              "/abilities/To Dubai We Go"
+            ]
+          },
+          "2026-12-18|2026-12-18 Goulburn Race 1-7|4|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/f/Easiest Choice",
+              "/f/Yes Siree",
+              "/f/Olington Lane",
+              "/f/Tennessee Dolly",
+              "/f/Sabi Storm",
+              "/f/Don't What Me",
+              "/f/Feared",
+              "/snapshot_created_at",
+              "/abilities/Easiest Choice",
+              "/abilities/Yes Siree",
+              "/abilities/Olington Lane",
+              "/abilities/Tennessee Dolly",
+              "/abilities/Sabi Storm",
+              "/abilities/Don't What Me",
+              "/abilities/Feared"
+            ]
+          },
+          "2026-12-18|2026-12-18 Lismore Race 1-8|1|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Flying Poppi",
+              "/f/Limbazi",
+              "/f/Be Thy Name",
+              "/f/Handsome Triumph",
+              "/f/Rushki",
+              "/snapshot_created_at",
+              "/abilities/Flying Poppi",
+              "/abilities/Limbazi",
+              "/abilities/Be Thy Name",
+              "/abilities/Handsome Triumph",
+              "/abilities/Rushki"
+            ]
+          },
+          "2026-12-18|2026-12-18 Lismore Race 1-8|3|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Em Pee",
+              "/f/Too Hard To Find",
+              "/f/Little Bunji",
+              "/f/Uncle Darby'sdream",
+              "/f/Washik",
+              "/f/Deep Affection",
+              "/f/Dellucy",
+              "/f/Tilba Magic",
+              "/f/The Devil's Elbow",
+              "/f/Avido",
+              "/snapshot_created_at",
+              "/abilities/Em Pee",
+              "/abilities/Too Hard To Find",
+              "/abilities/Little Bunji",
+              "/abilities/Uncle Darby'sdream",
+              "/abilities/Washik",
+              "/abilities/Deep Affection",
+              "/abilities/Dellucy",
+              "/abilities/Tilba Magic",
+              "/abilities/The Devil's Elbow",
+              "/abilities/Avido"
+            ]
+          },
+          "2026-12-18|2026-12-18 Lismore Race 1-8|4|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/snapshot_created_at"
+            ]
+          },
+          "2026-12-18|2026-12-18 Lismore Race 1-8|6|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Miss D'mez",
+              "/f/Poppy Day",
+              "/f/Comanche Chief",
+              "/f/Heston",
+              "/f/Cosmic Fun",
+              "/f/Swiss Edition",
+              "/f/Macau Prince",
+              "/f/Zee Fire",
+              "/f/Turkey Town",
+              "/f/Machecoul",
+              "/f/Lucky Crimson",
+              "/f/Andrille",
+              "/snapshot_created_at",
+              "/abilities/Miss D'mez",
+              "/abilities/Poppy Day",
+              "/abilities/Comanche Chief",
+              "/abilities/Heston",
+              "/abilities/Cosmic Fun",
+              "/abilities/Swiss Edition",
+              "/abilities/Macau Prince",
+              "/abilities/Zee Fire",
+              "/abilities/Turkey Town",
+              "/abilities/Machecoul",
+              "/abilities/Lucky Crimson",
+              "/abilities/Andrille"
+            ]
+          },
+          "2026-12-18|2026-12-18 Yarra Valley Race 1-9|2|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Ravens Glow",
+              "/f/Prestige Maddy",
+              "/f/Divine Bellini",
+              "/f/Rhineglow",
+              "/f/Typhoon Chilli",
+              "/f/Just Dusty",
+              "/f/Thunder Dragon",
+              "/f/Moore Hart",
+              "/f/Marbles",
+              "/f/Ruska Belle",
+              "/snapshot_created_at",
+              "/abilities/Ravens Glow",
+              "/abilities/Prestige Maddy",
+              "/abilities/Divine Bellini",
+              "/abilities/Rhineglow",
+              "/abilities/Typhoon Chilli",
+              "/abilities/Just Dusty",
+              "/abilities/Thunder Dragon",
+              "/abilities/Moore Hart",
+              "/abilities/Marbles",
+              "/abilities/Ruska Belle"
+            ]
+          },
+          "2026-12-18|2026-12-18 Yarra Valley Race 1-9|7|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Clinger",
+              "/f/Lotta City",
+              "/f/Mystic Rapture",
+              "/f/Mutsuhito",
+              "/f/Captain Cat",
+              "/f/Sweater Girl",
+              "/f/Weasel Sea",
+              "/f/Forest Jim",
+              "/f/I'm Dynamite",
+              "/f/Count Of Toulouse",
+              "/snapshot_created_at",
+              "/abilities/Clinger",
+              "/abilities/Lotta City",
+              "/abilities/Mystic Rapture",
+              "/abilities/Mutsuhito",
+              "/abilities/Captain Cat",
+              "/abilities/Sweater Girl",
+              "/abilities/Weasel Sea",
+              "/abilities/Forest Jim",
+              "/abilities/I'm Dynamite",
+              "/abilities/Count Of Toulouse"
+            ]
+          },
+          "2026-12-18|2026-12-18 Yarra Valley Race 1-9|8|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Illuminance",
+              "/f/Marlion's Dream",
+              "/f/Empressive Enuff",
+              "/f/Big Big Knight",
+              "/f/Mordialloc Beach",
+              "/f/Amore Lunare",
+              "/f/Eternal Darkness",
+              "/f/Tango Jewel",
+              "/f/Angelos",
+              "/f/Written Royalty",
+              "/f/Bridgeitall",
+              "/f/Sunset Beauty",
+              "/snapshot_created_at",
+              "/abilities/Illuminance",
+              "/abilities/Marlion's Dream",
+              "/abilities/Empressive Enuff",
+              "/abilities/Big Big Knight",
+              "/abilities/Mordialloc Beach",
+              "/abilities/Amore Lunare",
+              "/abilities/Eternal Darkness",
+              "/abilities/Tango Jewel",
+              "/abilities/Angelos",
+              "/abilities/Written Royalty",
+              "/abilities/Bridgeitall",
+              "/abilities/Sunset Beauty"
+            ]
+          },
+          "2026-12-18|2026-12-18 Yarra Valley Race 1-9|9|bf_t10": {
+            "category": "same_status_field_differences",
+            "paths": [
+              "/snapshot",
+              "/snapshot_sha256/Meeting_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_9_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_2_Auto_Scoring.csv",
+              "/snapshot_sha256/manifest.json",
+              "/snapshot_sha256/Race_6_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_1_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_5_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_4_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_7_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_3_Auto_Scoring.csv",
+              "/snapshot_sha256/Race_8_Auto_Scoring.csv",
+              "/f/Miss Toronado",
+              "/f/Pacific Chill",
+              "/f/Free To Play",
+              "/f/Regal Vanguard",
+              "/f/Jumpin' Jewellette",
+              "/f/Simply Luscious",
+              "/f/Three Point Turn",
+              "/f/Ravenclaw",
+              "/f/Barnage",
+              "/snapshot_created_at",
+              "/abilities/Miss Toronado",
+              "/abilities/Pacific Chill",
+              "/abilities/Free To Play",
+              "/abilities/Regal Vanguard",
+              "/abilities/Jumpin' Jewellette",
+              "/abilities/Simply Luscious",
+              "/abilities/Three Point Turn",
+              "/abilities/Ravenclaw",
+              "/abilities/Barnage"
+            ]
+          }
+        },
+        "different_rows": 41,
+        "replay_rows": 43
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "archive_rows": 71,
+        "categories": {
+          "settle_error_to_matched_possible_environment_or_later_data": 1
+        },
+        "differences": {
+          "2026-12-18|2026-12-18 Canterbury Race 1-7|4|bf_place_t10": {
+            "category": "settle_error_to_matched_possible_environment_or_later_data",
+            "paths": [
+              "/placed",
+              "/status"
+            ]
+          }
+        },
+        "different_rows": 1,
+        "replay_rows": 71
+      }
+    },
+    "2026-12-19": {
+      "AU_Benter_Stage2.jsonl": {
+        "archive_rows": 198,
+        "categories": {},
+        "differences": {},
+        "different_rows": 0,
+        "replay_rows": 198
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "archive_rows": 179,
+        "categories": {},
+        "differences": {},
+        "different_rows": 0,
+        "replay_rows": 179
+      }
+    },
+    "2026-12-20": {
+      "AU_Benter_Stage2.jsonl": {
+        "archive_rows": 0,
+        "categories": {
+          "missing_archive_row": 27
+        },
+        "differences": {
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|1|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|4|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|5|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|6|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|7|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|8|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|3|bf_place_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|3|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|4|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|5|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|1|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|2|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|2|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|3|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|4|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|6|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|7|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|8|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|2|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|4|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|5|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|8|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|4|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|5|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|7|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|5|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|7|bf_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          }
+        },
+        "different_rows": 27,
+        "replay_rows": 27
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "archive_rows": 0,
+        "categories": {
+          "missing_archive_row": 54
+        },
+        "differences": {
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|1|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|2|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|3|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|4|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|5|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|6|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|7|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Bunbury Race 1-8|8|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|1|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|2|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|3|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|3|bf_place_t10": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|4|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|5|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|6|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Cairns Race 1-7|7|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|1|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|2|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|3|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|4|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|5|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|6|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Horsham Race 1-7|7|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|1|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|2|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|3|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|4|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|5|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|6|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|7|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moe Race 1-8|8|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|1|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|2|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|3|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|4|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|5|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|6|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|7|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Moruya Race 1-8|8|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|1|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|2|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|3|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|4|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|5|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|6|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|7|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Mount Gambier Race 1-8|8|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|1|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|2|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|3|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|4|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|5|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|6|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          },
+          "2026-12-20|2026-12-20 Taree Race 1-7|7|": {
+            "category": "missing_archive_row",
+            "paths": [
+              "missing archive row"
+            ]
+          }
+        },
+        "different_rows": 54,
+        "replay_rows": 54
+      }
+    }
+  },
+  "calibration": {
+    "days_new": [
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-12",
+      "2026-12-13",
+      "2026-12-14",
+      "2026-12-15",
+      "2026-12-16",
+      "2026-12-17"
+    ],
+    "days_old": [
+      "2026-12-09",
+      "2026-12-10",
+      "2026-12-11",
+      "2026-12-12",
+      "2026-12-13",
+      "2026-12-14",
+      "2026-12-15",
+      "2026-12-16",
+      "2026-12-17"
+    ],
+    "differences": {},
+    "different_rows_paired": 0,
+    "metadata_differences": [],
+    "new_rows": 2599,
+    "old_rows": 2599,
+    "unpaired_rows": 0
+  },
+  "days_requested": [
+    "2026-12-16",
+    "2026-12-17",
+    "2026-12-18",
+    "2026-12-19",
+    "2026-12-20"
+  ],
+  "source_counts": {
+    "AU_Benter_Stage2.jsonl": {
+      "2026-12-18": 43,
+      "2026-12-19": 198
+    },
+    "AU_Benter_Stage2_Results.jsonl": {
+      "2026-12-16": 37,
+      "2026-12-17": 43,
+      "2026-12-18": 71,
+      "2026-12-19": 179
+    }
+  },
+  "stage": {
+    "2026-12-16": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 0,
+        "old_rows": 0
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 37,
+        "old_rows": 37
+      }
+    },
+    "2026-12-17": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 0,
+        "old_rows": 0
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 43,
+        "old_rows": 43
+      }
+    },
+    "2026-12-18": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 43,
+        "old_rows": 43
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 71,
+        "old_rows": 71
+      }
+    },
+    "2026-12-19": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 198,
+        "old_rows": 198
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 179,
+        "old_rows": 179
+      }
+    },
+    "2026-12-20": {
+      "AU_Benter_Stage2.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 27,
+        "old_rows": 27
+      },
+      "AU_Benter_Stage2_Results.jsonl": {
+        "differences": {},
+        "different_rows": 0,
+        "new_rows": 54,
+        "old_rows": 54
+      }
+    }
+  },
+  "status_differences": [],
+  "tolerance_absolute": 1e-09
+}

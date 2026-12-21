@@ -190,7 +190,7 @@ def test_complete_field_and_race_start_apply_to_training_and_forward(tmp_path, m
 def test_extreme_scores_have_bounded_top3(tmp_path, monkeypatch):
     import json
     import model_probability as M
-    monkeypatch.setattr(M, 'walk_forward', lambda races, platform: {f.START: {'beta_win': 1}})
+    monkeypatch.setattr(M, 'walk_forward', lambda races, platform, **kwargs: {f.START: {'beta_win': 1}})
     tags = {'good': [], 'bad': [], 'note': []}
     (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {
         str(n): {'horse_number': n, 'python_auto': {'tags': tags}} for n in range(1, 6)}}))
@@ -383,3 +383,47 @@ def test_newly_stale_meeting_does_not_train_the_fit(tmp_path, monkeypatch):
     rows, counts, blocked = f.collect(tmp_path, today='2026-12-20', frozen=frozen)
     assert frozen == {'2026-12-10_A'} and calls[-1] == ['2026-12-10_B']
     assert [r['meeting'] for r in rows] == ['2026-12-10_B'] and not blocked
+
+
+def test_skip_prestart_fits_preserves_training_and_output(tmp_path, monkeypatch):
+    import json
+    from datetime import date, timedelta
+    import model_probability as M
+
+    races, snapshots = [], {}
+    tags = {'good': [], 'bad': [], 'note': []}
+    horses = {str(n): {'horse_number': n, 'python_auto': {'tags': tags}} for n in range(1, 6)}
+    for i in range(50):
+        day = (date(2026, 10, 25) + timedelta(days=i)).isoformat()
+        meeting = day + '_synthetic'
+        folder = tmp_path / meeting
+        folder.mkdir()
+        (folder / 'Race_1_Logic.json').write_text(json.dumps({'horses': horses}))
+        snapshots[meeting] = folder
+        races.append({'date': day, 'meeting': meeting, 'race': 1,
+                      'rows': [{'n': n, 'ability': 40+n, 'pos': n} for n in range(1, 6)]})
+    calls = []
+    def fit(train, platform):
+        calls.append(tuple(r['date'] for r in train))
+        return {'beta_win': len(train) / 1000}
+    monkeypatch.setattr(M, 'fit_params', fit)
+    walk = M.walk_forward
+    optimized = f.probability_rows(races, snapshots)
+    optimized_calls = calls[:]
+    calls.clear()
+    monkeypatch.setattr(M, 'walk_forward', lambda data, platform, **kwargs: walk(data, platform))
+    baseline = f.probability_rows(races, snapshots)
+    assert optimized == baseline
+    assert len(optimized_calls) == 5
+    assert len(calls) == 30
+    assert optimized_calls[0] == calls[-5]
+    assert optimized_calls[0][0] == '2026-10-25'
+    assert optimized_calls[0][-1] == '2026-12-08'
+
+
+def test_no_eligible_output_days_keeps_default_walk(monkeypatch):
+    import model_probability as M
+    observed = []
+    monkeypatch.setattr(M, 'walk_forward', lambda *args, **kwargs: observed.append(kwargs) or {})
+    assert f.probability_rows([], {}) == ([], {}, set())
+    assert observed == [{}]
