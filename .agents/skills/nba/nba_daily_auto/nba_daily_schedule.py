@@ -1060,7 +1060,7 @@ def _ou_sgm_step(day: str, log: Any) -> None:
     """Settle paper O/U SGM arms independently; failures never interrupt production or v1."""
     try:
         from nba_daily_auto import nba_ou_sgm
-        arms = ((nba_ou_sgm.BUFFER, 'ou_sgm_buffer_settle'), (nba_ou_sgm.VALUE, 'ou_sgm_value_settle'))
+        arms = ((nba_ou_sgm.BUFFER, 'ou_sgm_buffer_settle'),)
     except Exception as exc:  # noqa: BLE001
         try:
             log.step('ou_sgm_settle', 'failed', error=f'{type(exc).__name__}: {exc}')
@@ -1078,9 +1078,43 @@ def _ou_sgm_step(day: str, log: Any) -> None:
                 pass
 
 
+def _ou_coverage_notice(day: str, folder: Path, tags: list[str], log: Any) -> None:
+    """21:00 逐場核對大細盤；有場次欠盤即刻通知 Kelvin（2026-12-22：12-21 晚靜靜漏咗先知）。"""
+    try:
+        problems = []
+        for tag in sorted(tags):
+            odds = _read_json(Path(folder) / f"Sportsbet_Odds_{tag}.json", None)
+            if not isinstance(odds, dict):
+                problems.append((tag, "冇盤口檔"))
+                continue
+            pairs = any((odds.get("player_props_two_way") or {}).values())
+            status = (odds.get("two_way_capture") or {}).get("group_api")
+            if status == "partial":
+                problems.append((tag, "只抓到部分" if pairs else "抓盤失敗"))
+            elif status == "failed" and not pairs:
+                problems.append((tag, "抓盤失敗"))
+            elif status == "failed":
+                problems.append((tag, "只抓到部分"))
+            elif not pairs:
+                problems.append((tag, "Sportsbet 未開大細盤"))
+        log.step("ou_coverage", "incomplete" if problems else "ok", games=len(tags), problems=problems)
+        if problems:
+            lines = "\n".join(f"• {tag.replace('_', ' @ ')}：{why}" for tag, why in problems)
+            digest = hashlib.sha256(lines.encode()).hexdigest()[:12]
+            notify_once(f"ou-coverage:{day}:{digest}",
+                        f"⚠️ NBA {day} 大細盤未齊（{len(tags) - len(problems)}／{len(tags)} 場齊）\n{lines}\n"
+                        "呢啲場次今晚未必有大細盤精選或者高緩衝 SGM。", audience="primary")
+    except Exception as exc:  # noqa: BLE001 - 核對失敗唔可以影響出單
+        try:
+            log.step("ou_coverage", "failed", error=f"{type(exc).__name__}: {exc}")
+        except Exception:
+            pass
+
+
 def _ou_sgm_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> None:
-    """Record both O/U SGM paper arms in bounded subprocesses after publication."""
-    arms = (('nba-ou-sgm-buffer-v1', 'ou_sgm_buffer_record'), ('nba-ou-sgm-value-v1', 'ou_sgm_value_record'))
+    """Record the O/U SGM paper arm in a bounded subprocess after publication."""
+    # high value arm 已停（Kelvin 2026-12-22，出第一張單之前；EXP-20261222-07）。
+    arms = (('nba-ou-sgm-buffer-v2', 'ou_sgm_buffer_record'),)
     any_recorded = False
     for arm, step in arms:
         try:
@@ -2057,6 +2091,7 @@ def run_pregame(
             recommendations=len(exported.get("recommendations") or []),
         )
     _send_featured_card(target_date, snapshot, log)
+    _ou_coverage_notice(target_date, snapshot, sorted(snapshot_manifest(snapshot).get("game_tags") or []), log)
     _record_featured_shadow(target_date, folder, snapshot, log)
     _sgm_edge_step(target_date, log, snapshot=snapshot, folder=folder)
     _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)

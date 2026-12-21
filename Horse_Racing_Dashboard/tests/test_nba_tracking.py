@@ -938,3 +938,12 @@ def test_day_scoped_tracking_ignores_other_dates_and_cannot_replace_roi(tmp_path
             scoped(invalid)
     with pytest.raises(ValueError):
         nt.build_tracking([tmp_path], tmp_path, lambda *a, **k: (True, []), target_date=DAY)
+
+
+def test_bet_return_pick_is_one_per_day_and_ignores_results():
+    from services import nba_tracking
+    row = lambda day, tag, ev, state='pending': {'day': day, 'game_tag': tag, 'ticket_id': tag + 't', 'ev_return': ev, 'state': state}
+    rows = [row('2026-12-23', 'B_A', .2, 'won'), row('2026-12-23', 'C_D', .4, 'lost'), row('2026-12-24', 'E_F', .1), row('2026-12-24', 'A_F', .1)]
+    out = nba_tracking._mark_bet_return_pick(rows)
+    assert [r['game_tag'] for r in out if r['bet_return_pick']] == ['C_D', 'A_F']
+    assert nba_tracking._mark_bet_return_pick([]) == []

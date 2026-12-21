@@ -1,4 +1,8 @@
-"""Paper O/U SGM arms (EXP-20261221-08 / EXP-20261221-09); independent joint probability approximation."""
+"""Paper O/U SGM arms; independent joint probability approximation.
+
+BUFFER = v2（EXP-20261222-07，Kelvin 2026-12-22）：一定三腳、普通 EV > 0 就出、唔限張數、同場腳唔重複、
+損益唔計 Bet Return 退款。v1（EXP-20261221-08）冇出過單就被取代。VALUE（EXP-20261221-09）已停，排程唔再叫。
+"""
 from __future__ import annotations
 
 import fcntl
@@ -23,16 +27,18 @@ from nba_engine.model import nb_median
 from nba_engine.slips.joint import outcomes
 from nba_identity import player_name_key
 
-BUFFER = 'nba-ou-sgm-buffer-v1'
+BUFFER = 'nba-ou-sgm-buffer-v2'
 VALUE = 'nba-ou-sgm-value-v1'
 ARMS = (BUFFER, VALUE)
-START = '2026-12-22'
+START = '2026-12-23'
+# 估算 EV（單腳乘積）低過呢條線先唔使問價；入選永遠只睇真報價。大細 SGM 真報價中位只有乘積 0.905 倍（12-22 實測 12 組）。
+MIN_ESTIMATE = -0.10
 FILES = {
-    BUFFER: 'ou_sgm_buffer_v1.jsonl',
+    BUFFER: 'ou_sgm_buffer_v2.jsonl',
     VALUE: 'ou_sgm_value_v1.jsonl',
 }
 LOCKS = {
-    BUFFER: '.ou_sgm_buffer_v1.lock',
+    BUFFER: '.ou_sgm_buffer_v2.lock',
     VALUE: '.ou_sgm_value_v1.lock',
 }
 QUOTE_BUDGET_SECONDS = 60
@@ -83,8 +89,12 @@ def legs_for_arm(odds, sidecar, arm):
     return selected
 
 
+def _leg_ids(legs):
+    return {(player_name_key(x['player']), x['market'], x['ou_line'], x['side']) for x in legs}
+
+
 def ranked_groups(legs, arm):
-    """Top four estimates; independence and multiplied single prices are approximations."""
+    """Buffer: every leg-disjoint group by plain EV; value: top four. Prices here are estimates only."""
     if arm not in (BUFFER, VALUE):
         raise ValueError('unknown arm')
     def groups():
@@ -92,12 +102,21 @@ def ranked_groups(legs, arm):
             names = [player_name_key(x['player']) for x in group]
             if not all(names) or len(set(names)) != 3:
                 continue
-            win, one, _ = outcomes([x['p_model'] for x in group])
+            win, _, _ = outcomes([x['p_model'] for x in group])
             estimate = win * math.prod(x['price'] for x in group) - 1
-            if arm == BUFFER:
-                estimate += one * REFUND
+            if arm == BUFFER and estimate <= MIN_ESTIMATE:
+                continue
             key = tuple(sorted((x['player'], x['market'], x['ou_line'], x['side']) for x in group))
             yield (-estimate, key, list(group))
+    if arm == BUFFER:
+        chosen, used = [], set()
+        for _, _, group in sorted(groups(), key=lambda x: (x[0], x[1])):
+            ids = _leg_ids(group)
+            if ids & used:
+                continue
+            used |= ids
+            chosen.append(group)
+        return chosen
     return [item[2] for item in heapq.nsmallest(4, groups(), key=lambda x: (x[0], x[1]))]
 
 
@@ -117,29 +136,25 @@ def select_quoted(items, arm):
         win, one, _ = outcomes(ps)
         ev = win * price - 1
         ev_return = ev + one * REFUND
-        score = ev_return if arm == BUFFER else ev
-        if score > 0:
+        if ev > 0:
             pool.append({**item, 'p_win': win, 'p_one_miss': one, 'ev': ev, 'ev_return': ev_return})
-    def _leg_ids(legs):
-        return tuple(sorted((player_name_key(x['player']), x['market'], x['ou_line'], x['side']) for x in legs))
-
-    pool.sort(key=lambda x: (-(x['ev_return'] if arm == BUFFER else x['ev']), x['game_tag'], _leg_ids(x['legs'])))
+    pool.sort(key=lambda x: (-x['ev'], x['game_tag'], sorted(_leg_ids(x['legs']))))
     chosen, used, counts = [], {}, {}
     for item in pool:
         game = item['game_tag']
-        ids = {(player_name_key(x['player']), x['market'], x['ou_line'], x['side']) for x in item['legs']}
-        if counts.get(game, 0) >= 2 or ids & used.get(game, set()):
+        ids = _leg_ids(item['legs'])
+        if (arm != BUFFER and counts.get(game, 0) >= 2) or ids & used.get(game, set()):
             continue
         chosen.append(item)
         used.setdefault(game, set()).update(ids)
         counts[game] = counts.get(game, 0) + 1
-        if len(chosen) == 10:
+        if arm != BUFFER and len(chosen) == 10:
             break
     return chosen
 
 
 def quote_ranked(odds, legs, arm, *, quote=None, clock=time.monotonic, window_end=None):
-    """Quote the top four groups within a shared 60-second budget; retain failures."""
+    """Quote the ranked groups within a shared 60-second budget; retain failures."""
     if arm not in ARMS:
         raise ValueError('unknown arm')
     from nba_sgm_quote import quote_combo, quote_valid
@@ -412,5 +427,5 @@ def settle_verified(price, legs, verified):
         return 'void', 0.0
     if 'pending' in states or not isinstance(price, (float, int)) or isinstance(price, bool) or not math.isfinite(price) or price <= 1:
         return 'pending', None
-    misses = states.count('lost')
-    return ('won', price - 1) if misses == 0 else ('lost', REFUND - 1 if misses == 1 else -1.0)
+    # 普通損益：失一腳都係輸一注，Bet Return 退款唔計（Kelvin 2026-12-22）。
+    return ('won', price - 1) if 'lost' not in states else ('lost', -1.0)

@@ -499,6 +499,17 @@ def _ou_sgm_records(roots, filename):
         return []
 
 
+def _mark_bet_return_pick(records):
+    """每個賽日揀一張 Bet Return 精選：含退款 EV 最高（EXP-20261222-07；唯一定義，只睇賽前欄位）。"""
+    best = {}
+    for row in records:
+        key = (-row['ev_return'], row['game_tag'], row['ticket_id'])
+        if row['day'] not in best or key < best[row['day']]:
+            best[row['day']] = key
+    return [{**row, 'bet_return_pick': (-row['ev_return'], row['game_tag'], row['ticket_id']) == best[row['day']]}
+            for row in records]
+
+
 def _ou_sgm_baseline(roots, ledger_root, records, filename):
     if not records:
         return None
@@ -849,9 +860,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result['featured_forward_counts'] = _featured_forward_counts()
     result['sgm_buffer_records'] = _sgm_buffer_records(roots)
     result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
-    result['ou_sgm_buffer_records'] = _ou_sgm_records(roots, 'ou_sgm_buffer_v1.jsonl')
+    result['ou_sgm_buffer_records'] = _mark_bet_return_pick(_ou_sgm_records(roots, 'ou_sgm_buffer_v2.jsonl'))
     result['ou_sgm_value_records'] = _ou_sgm_records(roots, 'ou_sgm_value_v1.jsonl')
-    result['ou_sgm_buffer_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_buffer_records'], 'ou_sgm_buffer_v1.jsonl')
+    result['ou_sgm_buffer_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_buffer_records'], 'ou_sgm_buffer_v2.jsonl')
     result['ou_sgm_value_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_value_records'], 'ou_sgm_value_v1.jsonl')
     result['featured_v2'] = _featured_v2(ledger_root, cache_dir)
     result['recal_forward'] = _recal_forward(ledger_root, cache_dir)

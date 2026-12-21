@@ -1357,6 +1357,7 @@ def generate_html(data):
     template = html_template_path.read_text(encoding="utf-8")
     
     # Replace placeholders
+    template = template.replace("/* __NBA_DASHBOARD_TEXT__ */", (html_template_path.parent / "nba_dashboard_text.js").read_text(encoding="utf-8"))
     html = template.replace("/* __CSS_PLACEHOLDER__ */", css_content)
     html = html.replace('"__DATA_PLACEHOLDER__"', data_json)
     html = html.replace("__GENERATED_TIME__", generated_time)

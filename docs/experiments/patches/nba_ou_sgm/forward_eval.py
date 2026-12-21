@@ -6,13 +6,13 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-START = '2026-12-22'
+START = '2026-12-23'  # v2 首個賽日；12-22 冇單，留低會令 completed_days 永遠停喺缺日
 CHECKPOINT_BETS = 100
 BOOTSTRAP_DRAWS = 2000
 REFERENCE_LABEL = '參考・唔凍結'
 
 TESTS = {
-    'OU_SGM_BUFFER': ('EXP-20261221-08', 'ou_sgm_buffer_v1.jsonl'),
+    'OU_SGM_BUFFER': ('EXP-20261222-07', 'ou_sgm_buffer_v2.jsonl'),
     'OU_SGM_VALUE': ('EXP-20261221-09', 'ou_sgm_value_v1.jsonl'),
 }
 

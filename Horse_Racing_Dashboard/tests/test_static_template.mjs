@@ -49,6 +49,7 @@ test('historical class_edge_unproven labels are normalized only for display', ()
 
 function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = null) {
   let html = template ?? fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
+  html = html.replace("/* __NBA_DASHBOARD_TEXT__ */", fs.readFileSync(new URL("../nba_dashboard_text.js", import.meta.url), "utf8"));
   html = html.replace('"__DATA_PLACEHOLDER__"', JSON.stringify(dashboardData).replaceAll("<", "\\u003c"));
   const scriptMatch = html.match(/<script>\s*([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, "static template script should exist");
@@ -4466,8 +4467,9 @@ test('NBA 大細 SGM renders both arms before 今日 SGM 明細 and never shows 
   assert.match(html, /edge \+10pp/);
   assert.match(html, /緩衝 \+1\.8/);
   assert.match(html, /預計全中 22%/);
-  assert.match(html, /錯一腳退款機率 44%/);
-  assert.match(html, /含退款 EV \+73\.8%/);
+  assert.match(html, /啱啱錯一腳 44%/);
+  assert.match(html, /EV \+43%/);
+  assert.doesNotMatch(html, /含退款 EV \+73\.8%/);
   assert.match(html, /bos-at-lal-555666/);
   assert.match(html, /forward 3 \/ 100 張/);
   assert.match(html, /forward 2 \/ 100 張/);
@@ -4668,4 +4670,34 @@ test('NBA 高緩衝 SGM：排喺今日 SGM 明細前，每腿有隊徽、中文�
   assert.match(html,/近 10 場 10\/10 過線/);
   assert.match(html,/sportsbet\.com\.au\/betting\/basketball-us\/nba\/phx-at-min-123456/);
   assert.ok((html.match(/nba-jersey|jersey/g)||[]).length>=4);
+});
+
+test('NBA 12-23 三條線按賽日顯示，舊 SGM 收起及歷史保留', () => {
+  const leg = {player:'Tester',team:'BOS',market:'pts',ou_line:25.5,side:'over',price:2,p_model:.6,p_fair:.5,edge:.1};
+  const ticket = (day,state,profit) => ({day,game_tag:'BOS_LAL',state,profit,price:5,p_win:.2,p_one_miss:.4,ev:0,ev_return:.2,legs:[leg,leg,leg]});
+  const data = {...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],sgm_buffer_records:[],ou_sgm_buffer_records:[{...ticket('2026-12-22','one_miss',-1),bet_return_pick:true},{...ticket('2026-12-23','pending',null),game_tag:'PHX_MIN',bet_return_pick:false},{...ticket('2026-12-23','pending',null),bet_return_pick:true}],ou_sgm_value_records:[]}}}}};
+  const api=loadTemplateFunctions(data);
+  api.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
+  const html=api.renderSportsWorkspace('nba');
+  const f=html.indexOf('大細盤精選（紙上）'),b=html.indexOf('大細高緩衝 SGM（紙上）'),v=html.indexOf('舊 SGM（只追蹤）'),old=html.indexOf('舊 SGM（只追蹤）');
+  assert.ok(f>=0&&f<b&&b<old);
+  assert.doesNotMatch(html,/高價值大細 SGM/);
+  assert.equal((html.match(/bet-return-tab/g)||[]).length,1);
+  assert.ok(html.indexOf('BOS @ LAL',b)<html.indexOf('PHX @ MIN',b));
+  assert.match(html.slice(f,b),/今日冇合資格注單/);
+  assert.doesNotMatch(html.slice(0,old),/2026-12-22 · 21:00 真報價/);
+  assert.match(html.slice(b,v),/ROI -100%/);
+  assert.doesNotMatch(html.slice(0,old),/計退款/);
+  assert.match(html,/<details class="panel"><summary>舊 SGM（只追蹤）/);
+  api.setSportsTab('archive');
+  const history=api.renderSportsWorkspace('nba');
+  assert.match(history,/2026-12-22 · 21:00 真報價/);
+});
+
+test('NBA 12-22 賽日仍保留舊版面', () => {
+ const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[]}}}}});
+ api.setNowForTest(Date.parse('2026-12-22T01:00:00Z'));
+ const html=api.renderSportsWorkspace('nba');
+ assert.match(html,/今日 SGM 明細/);
+ assert.doesNotMatch(html,/舊 SGM（只追蹤）/);
 });
