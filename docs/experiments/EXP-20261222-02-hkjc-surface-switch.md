@@ -56,3 +56,21 @@ A/B/C 固定且分開比較，不按診斷結果揀參數；不含 C 和 A 合�
 執行 `PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 TMPDIR=<worktree> python3 .agents/skills/shared_racing/scripts/power_precheck.py --platform hkjc <base.jsonl> --gap-pp 3 --coverage 0.1 --seeds 3 --null 1 --window dev`：假設 10% 馬次受影響、入位差 3pp，獨立合成訊號 2/3 PASS；斜率 0.1381、平均入位率 0.2497。兩個假設均非實測，三個種子和 null=1 極不穩定，訊號獨立是樂觀上限，不能據此聲稱真功效或挑候選。
 
 **未完成**：softmax 勝率／入位率校準及按賽日 bootstrap、好／差及直路分層、同期市場殘差、各候選真正改分覆蓋與全引擎配對評估，均未計；故未能證實「高估」、定根因、或推薦任何候選直接全量回放。先以現行引擎同一 dev 包重建 base、逐馬核對，再完成上述診斷與候選專屬功效，獲總指揮選擇後才安排 Colab CPU：以 `.agents/scripts/colab_job.py`／`colab_replay.py` 打包經審核的 dev-only 輸入與固定 arm、單臂配對同 baseline、儲存版本與摘要，先 smoke 再按賽日分塊。不可上傳 holdout／生產資料、不可將市場 SP 變為特徵；此次沒有提交或執行 Colab 任務。
+
+## 2026-12-22 第二步：固定候選（實作及回放前登記）
+
+總指揮指定取代上方原構想：A 同時改 form、consistency，另一跑道往績權重固定乘 0.5，按失去的有效仗數向 60 收縮；未知跑道當同跑道。B 同程統計及 distance_score 只計相同跑道類別，無同類紀錄中性。C = A+B；base/A/B/C 均用同一現行引擎及同一 dev 輸入，禁止掃參數或讀 2024-08 之後賽果。此四臂會影響入分；預設關閉。評估按合約尺、同市場差距、逐季、受影響場數及賽日配對 bootstrap，另報 residual.py 重量組別係數。全部效果及判決未量度；不自行 KEEP／REJECT。
+
+### 第二步施工狀態（未完成）
+
+未接入候選，亦未建立四臂回放包或執行效果評估。已新增 `patches/hkjc_surface_switch/pair_check.py`，用於預先確認 dev 回放場次、馬號及名次配對，逐季報 raw 分改變的場數／馬次；並非合約評估器，亦不能證明兩臂使用相同引擎。輸入必須先由 dev-only 打包程序篩好，不能指向含 holdout 的檔案。合成測試見 `test_pair_check.py`。
+
+實作須先解決：歷史逐仗跑道資料與 `last_6_finishes` 及 `recent_6_detail` 對齊、同程聚合的 PIT 跑道分項供應；`_apply_mainline_context` 的逐仗穩定性會覆蓋初始 leaf。舊 1213 runner 對舊 Logic 直接評分，不重建 Facts，且包內 engine 版本不同，不能直接當今次現行版本四臂。`residual.py` 內 `G` 是泥草轉換組別，並非負磅組別；負磅分析另見 `patches/hkjc_weight_residual/analyze.py`。需要釐清本次「重量組別係數」的具體定義及輸出，才可保證交付正確指標。
+
+## 候選 D（2026-12-22 登記；登記時只睇過 residual_dev.txt，未睇過任何候選效果）
+
+A／B／C 未接入引擎，先測較簡單嘅加減項：
+- 規則：近 6 仗（≥2 仗）至少 2/3 喺另一種跑道 → raw 減 k 分。D1 兩個方向都減，但「草轉泥＋草地近績差」唔減（診斷冇偏差）；D2 只減泥轉草。
+- k 逐季 walk-forward：只用之前季度嘅 Plackett–Luce 係數／斜率 ×10，×0.5 收縮，封頂 0 至 5 分。21/22、22/23、23/24 三季做測試，20/21 只做暖機。
+- 主判：三季合併勝出 Δnll／場同頭三 PL Δnll，賽日配對 bootstrap 95% CI；另報 Gold／Good／頭名／頭三 AUC、受影響場同市場差距。
+- 限制：分組方法係睇過同一批 dev 先定，所以 dev 改善會偏樂觀；要 holdout 單次確認先可以建議 Kelvin。
