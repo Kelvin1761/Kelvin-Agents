@@ -20,8 +20,11 @@ TENNIS_DB_POINTER="${WC_TENNIS_DB_POINTER:-$HOME/.wongchoi_tennis_db}"
 # it must not leak into installers' own control-root handling.
 CONTROL_STATE_ROOT="${WC_PAUSED_LAUNCHD_ROOT:-${WONGCHOI_CONTROL_STATE_ROOT:-$HOME/WongChoiData/WongChoiControl}}"
 RESEARCH_LABEL=com.antigravity.central-wong-choi.research-review
+label_paused() {
+  [ -f "$CONTROL_STATE_ROOT/paused-launchd/$1.plist" ]
+}
 research_paused() {
-  [ -f "$CONTROL_STATE_ROOT/paused-launchd/$RESEARCH_LABEL.plist" ]
+  label_paused "$RESEARCH_LABEL"
 }
 
 LABELS=(
@@ -54,10 +57,21 @@ LABELS=(
 )
 AU_LABELS=(
   com.antigravity.au-wong-choi.bot
+  com.antigravity.au-wong-choi.boot-recovery
+  com.antigravity.au-wong-choi.evening-analyse
   com.antigravity.au-wong-choi.evening
   com.antigravity.au-wong-choi.healthcheck
   com.antigravity.au-wong-choi.morning
 )
+AU_NEW_LABELS=(
+  com.antigravity.au-wong-choi.evening-analyse
+  com.antigravity.au-wong-choi.boot-recovery
+)
+AU_EVENING_LABEL=com.antigravity.au-wong-choi.evening
+AU_SCRIPT_DIR="$PROJECT_ROOT/.agents/skills/au_racing/au_daily_auto"
+AU_MISSING_NEW_LABELS=()
+AU_INSTALLED_NEW_LABELS=()
+AU_UPDATED_EVENING_PLIST=0
 
 snapshot_pointer() {
   local destination="$1"
@@ -284,10 +298,26 @@ fi
 
 # AU must already be on this checkout. This proves we can leave its bot loaded
 # while the approval command completes.
+# Newly introduced AU plists (evening-analyse, boot-recovery) may be absent when
+# upgrading an older checkout: queue them for auto-install unless paused.
 print -r -- "runtime cutover stage: AU preflight"
 for label in $AU_LABELS; do
   plist="$AGENTS_DIR/$label.plist"
-  [ -f "$plist" ] || { print -u2 -- "missing AU runtime plist: $label"; exit 1; }
+  if (( ${AU_NEW_LABELS[(Ie)$label]} )) && label_paused "$label"; then
+    print -r -- "AU new plist paused (paused-launchd marker); skipping preflight and install: $label"
+    continue
+  fi
+  if [ ! -f "$plist" ]; then
+    if (( ${AU_NEW_LABELS[(Ie)$label]} )); then
+      template="$AU_SCRIPT_DIR/launchd/$label.plist.template"
+      [ -f "$template" ] || { print -u2 -- "missing AU plist template: $label"; exit 1; }
+      AU_MISSING_NEW_LABELS+=("$label")
+      print -r -- "AU new plist missing; will auto-install after snapshot: $label"
+      continue
+    fi
+    print -u2 -- "missing AU runtime plist: $label"
+    exit 1
+  fi
   /usr/bin/plutil -convert json -o - "$plist" \
     | /usr/bin/python3 -c '
 import json, sys
@@ -298,7 +328,7 @@ working = payload.get("WorkingDirectory")
 if working:
     values.append(str(working))
 raise SystemExit(0 if any(value.startswith(expected) for value in values) else 1)
-' "$PROJECT_ROOT/.agents/skills/au_racing/au_daily_auto/" || {
+' "$AU_SCRIPT_DIR/" || {
         print -u2 -- "AU runtime is not on the activation checkout: $label"
         exit 1
       }
@@ -314,6 +344,17 @@ cleanup() {
   trap - EXIT HUP INT TERM
   if [ "$COMPLETED" -ne 1 ]; then
     print -u2 -- "runtime cutover failed; restoring previous launchd plists"
+    for label in $AU_INSTALLED_NEW_LABELS; do
+      "$LAUNCHCTL" bootout "$DOMAIN/$label" >/dev/null 2>&1 || true
+      rm -f -- "$AGENTS_DIR/$label.plist"
+    done
+    if [ "$AU_UPDATED_EVENING_PLIST" -eq 1 ] && [ -f "$SNAPSHOT/$AU_EVENING_LABEL.plist" ]; then
+      evening_dest="$AGENTS_DIR/$AU_EVENING_LABEL.plist"
+      cp -p "$SNAPSHOT/$AU_EVENING_LABEL.plist" "$evening_dest" || print -u2 -- "CRITICAL: AU evening plist restore failed"
+      "$LAUNCHCTL" bootout "$DOMAIN/$AU_EVENING_LABEL" >/dev/null 2>&1 || true
+      bootstrap_label "$AU_EVENING_LABEL" "$evening_dest" || print -u2 -- "CRITICAL: AU evening plist restore bootstrap failed"
+      "$LAUNCHCTL" enable "$DOMAIN/$AU_EVENING_LABEL" >/dev/null 2>&1 || true
+    fi
     restore_runtime "$SNAPSHOT" || print -u2 -- "CRITICAL: launchd plist restore failed"
   fi
   [ -z "$POINTER_TMP" ] || rm -f -- "$POINTER_TMP"
@@ -335,6 +376,63 @@ POINTER_TMP="$(mktemp "${TENNIS_DB_POINTER}.publish.XXXXXX")"
 cp "$SNAPSHOT/.tennis-db-pointer-candidate" "$POINTER_TMP"
 chmod 644 "$POINTER_TMP"
 mv -f -- "$POINTER_TMP" "$TENNIS_DB_POINTER"
+
+for label in $AU_MISSING_NEW_LABELS; do
+  if label_paused "$label"; then
+    print -r -- "AU new plist paused (paused-launchd marker); keeping it uninstalled: $label"
+    continue
+  fi
+  template="$AU_SCRIPT_DIR/launchd/$label.plist.template"
+  dest="$AGENTS_DIR/$label.plist"
+  mkdir -p "$AGENTS_DIR" "$AU_SCRIPT_DIR/logs"
+  sed -e "s#__SCRIPT_DIR__#$AU_SCRIPT_DIR#g" -e "s#__PROJECT_ROOT__#$PROJECT_ROOT#g" \
+    "$template" > "$dest"
+  chmod 644 "$dest"
+  AU_INSTALLED_NEW_LABELS+=("$label")
+  "$LAUNCHCTL" bootout "$DOMAIN" "$dest" >/dev/null 2>&1 || true
+  bootstrap_label "$label" "$dest" || { print -u2 -- "AU new plist bootstrap failed: $label"; exit 1; }
+  "$LAUNCHCTL" enable "$DOMAIN/$label" >/dev/null 2>&1 || { print -u2 -- "AU new plist enable failed: $label"; exit 1; }
+  print -r -- "installed missing AU plist: $label"
+done
+
+# Upgrade legacy AU evening plist schedule (e.g. 22:00 -> 22:30) from template.
+evening_template="$AU_SCRIPT_DIR/launchd/$AU_EVENING_LABEL.plist.template"
+evening_dest="$AGENTS_DIR/$AU_EVENING_LABEL.plist"
+if [ -f "$evening_dest" ] && [ -f "$evening_template" ] && ! label_paused "$AU_EVENING_LABEL"; then
+  evening_tmp="$(mktemp "${evening_dest}.upgrade.XXXXXX")"
+  evening_status="$(/usr/bin/python3 - "$evening_dest" "$evening_template" "$evening_tmp" <<'PY'
+import plistlib, sys
+from pathlib import Path
+
+dest_path, template_path, tmp_path = map(Path, sys.argv[1:4])
+with dest_path.open("rb") as fh:
+    existing = plistlib.load(fh)
+with template_path.open("rb") as fh:
+    template = plistlib.load(fh)
+expected = template.get("StartCalendarInterval")
+current = existing.get("StartCalendarInterval")
+if current == expected:
+    print("unchanged")
+    raise SystemExit(0)
+existing["StartCalendarInterval"] = expected
+with tmp_path.open("wb") as fh:
+    plistlib.dump(existing, fh)
+print(f"updated:{current}->{expected}")
+PY
+)"
+  if [[ "$evening_status" == updated:* ]]; then
+    cp -p "$evening_dest" "$SNAPSHOT/$AU_EVENING_LABEL.plist"
+    chmod 644 "$evening_tmp"
+    mv -f -- "$evening_tmp" "$evening_dest"
+    AU_UPDATED_EVENING_PLIST=1
+    "$LAUNCHCTL" bootout "$DOMAIN/$AU_EVENING_LABEL" >/dev/null 2>&1 || true
+    bootstrap_label "$AU_EVENING_LABEL" "$evening_dest" || { print -u2 -- "AU evening plist bootstrap failed: $AU_EVENING_LABEL"; exit 1; }
+    "$LAUNCHCTL" enable "$DOMAIN/$AU_EVENING_LABEL" >/dev/null 2>&1 || { print -u2 -- "AU evening plist enable failed: $AU_EVENING_LABEL"; exit 1; }
+    print -r -- "updated AU evening plist schedule: $AU_EVENING_LABEL (${evening_status#updated:})"
+  else
+    rm -f -- "$evening_tmp"
+  fi
+fi
 
 print -r -- "runtime cutover stage: HKJC installer"
 /bin/bash "$PROJECT_ROOT/.agents/skills/hkjc_racing/hkjc_daily_auto/install_macos_launchd.sh"

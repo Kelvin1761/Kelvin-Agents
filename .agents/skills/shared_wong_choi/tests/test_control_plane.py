@@ -60,7 +60,8 @@ def test_fixed_domain_slot_is_stable_when_launchd_wakes_late() -> None:
     now = datetime(2026, 8, 26, 22, 47, tzinfo=SYDNEY)
     assert M.infer_slot(Domain.NBA, "health", now=now) == "10:30"
     assert M.infer_slot(Domain.HKJC, "postrace", now=now) == "08:30"
-    assert M.infer_slot(Domain.AU, "evening", now=now) == "22:00"
+    assert M.infer_slot(Domain.AU, "evening-analyse", now=now) == "19:00"
+    assert M.infer_slot(Domain.AU, "evening", now=now) == "22:30"
     assert M.infer_slot(Domain.TENNIS, "daily", now=now) == "18:00"
 
 

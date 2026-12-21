@@ -50,6 +50,7 @@ SYDNEY = ZoneInfo("Australia/Sydney")
 DEFAULT_STATE_ROOT = Path.home() / "WongChoiData" / "WongChoiControl"
 
 PRIMARY_OPERATIONS: dict[tuple[Domain, str], Operation] = {
+    (Domain.AU, "evening-analyse"): Operation.PREDICT,
     (Domain.AU, "evening"): Operation.PREDICT,
     (Domain.AU, "morning"): Operation.PREDICT,
     (Domain.AU, "healthcheck"): Operation.HEALTH,
@@ -96,7 +97,8 @@ NBA_REREAD_MARKET_SLOTS = frozenset({"19:00", "21:00", "21:45"})
 FIXED_MODE_SLOTS: dict[tuple[Domain, str], str] = {
     (Domain.NBA, "health"): "10:30",
     (Domain.HKJC, "postrace"): "08:30",
-    (Domain.AU, "evening"): "22:00",
+    (Domain.AU, "evening-analyse"): "19:00",
+    (Domain.AU, "evening"): "22:30",
     (Domain.AU, "morning"): "10:00",
     (Domain.TENNIS, "card"): "09:00",
     (Domain.TENNIS, "daily"): "18:00",

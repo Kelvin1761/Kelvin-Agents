@@ -15,15 +15,27 @@ class LaunchdInstallationTests(unittest.TestCase):
 
     def test_every_runtime_job_has_a_reinstallable_template(self):
         labels = (
+            "com.antigravity.au-wong-choi.evening-analyse",
             "com.antigravity.au-wong-choi.evening",
             "com.antigravity.au-wong-choi.morning",
             "com.antigravity.au-wong-choi.healthcheck",
+            "com.antigravity.au-wong-choi.boot-recovery",
             "com.antigravity.au-wong-choi.bot",
         )
         installer = (HERE / "install_macos_launchd.sh").read_text(encoding="utf-8")
         for label in labels:
             self.assertEqual(self._plist(label)["Label"], label)
             self.assertIn(label, installer)
+
+    def test_evening_split_schedule_times_and_modes(self):
+        analyse = self._plist("com.antigravity.au-wong-choi.evening-analyse")
+        self.assertEqual(analyse["StartCalendarInterval"], {"Hour": 19, "Minute": 0})
+        self.assertEqual(analyse["ProgramArguments"][2], "evening-analyse")
+        self.assertTrue(analyse["ProgramArguments"][1].endswith("/run_au_daily_schedule.sh"))
+        evening = self._plist("com.antigravity.au-wong-choi.evening")
+        self.assertEqual(evening["StartCalendarInterval"], {"Hour": 22, "Minute": 30})
+        self.assertEqual(evening["ProgramArguments"][2], "evening")
+        self.assertTrue(evening["ProgramArguments"][1].endswith("/run_au_daily_schedule.sh"))
 
     def test_midday_refresh_only_refreshes_and_owns_its_slot(self):
         # 用獨立 slot：唔傳 --slot 會食咗 10:00 morning 嗰格（control plane 按 mode 推 slot）。
@@ -54,10 +66,23 @@ class LaunchdInstallationTests(unittest.TestCase):
 
     def test_auxiliary_jobs_use_the_environment_wrapper(self):
         for label, task in (("com.antigravity.au-wong-choi.healthcheck", "healthcheck"),
+                            ("com.antigravity.au-wong-choi.boot-recovery", "boot-recovery"),
                             ("com.antigravity.au-wong-choi.bot", "bot")):
             args = self._plist(label)["ProgramArguments"]
             self.assertTrue(args[1].endswith("/run_au_auxiliary.sh"))
             self.assertEqual(args[2], task)
+
+    def test_boot_recovery_runs_only_at_load_without_interval(self):
+        plist = self._plist("com.antigravity.au-wong-choi.boot-recovery")
+        self.assertIs(plist.get("RunAtLoad"), True)
+        self.assertNotIn("StartInterval", plist)
+        self.assertNotIn("StartCalendarInterval", plist)
+        args = plist["ProgramArguments"]
+        self.assertTrue(args[1].endswith("/run_au_auxiliary.sh"))
+        self.assertEqual(args[2], "boot-recovery")
+        wrapper = (HERE / "run_au_auxiliary.sh").read_text(encoding="utf-8")
+        self.assertIn("boot-recovery)", wrapper)
+        self.assertIn("--recover-killed-evening-only", wrapper)
 
     def test_scheduled_runner_waits_for_remote_dns_before_self_update(self):
         runner = (HERE / "run_au_daily_schedule.sh").read_text(encoding="utf-8")

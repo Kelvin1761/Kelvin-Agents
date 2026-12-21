@@ -98,6 +98,7 @@ class BettingMessageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "2026-08-13 Dubbo Race 1-1"
             folder.mkdir()
+            (folder / "Race_1_Auto_Analysis.md").write_text("scored")
             rows = [{"race": 1,
                      "picks": [(7, "Lucky Horse", 3.5),
                                (12, "Watch Horse", 1.9)],
@@ -111,6 +112,31 @@ class BettingMessageTests(unittest.TestCase):
 
         self.assertIn("R1 ①#7 Lucky Horse @3.5", text)
         self.assertIn("R1 👀②#12 Watch Horse @1.9", text)
+
+    def test_bet_list_excludes_pending_incomplete_and_explicitly_failed_meetings(self):
+        import wongchoi_paths
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ok_dir = root / "2026-12-22 Randwick Race 1-2"
+            pending_dir = root / "2026-12-22 Flemington Race 1-2"
+            incomplete_dir = root / "2026-12-22 Caulfield Race 1-2"
+            excluded_dir = root / "2026-12-22 Doomben Race 1-2"
+            for d in (ok_dir, pending_dir, incomplete_dir, excluded_dir):
+                d.mkdir()
+                (d / "Race_1_Auto_Analysis.md").write_text("# r1\n", encoding="utf-8")
+                if d is not incomplete_dir:
+                    (d / "Race_2_Auto_Analysis.md").write_text("# r2\n", encoding="utf-8")
+            (pending_dir / ".analysis_pending").write_text("pending\n", encoding="utf-8")
+            rows = [{"race": 1, "picks": [(1, "Runner", 3.0)], "bets": [(1, "Runner", 3.0)], "watch": []}]
+            with unittest.mock.patch.object(wongchoi_paths, "AU_RACING", root), \
+                 unittest.mock.patch.object(B, "meeting_bets", lambda _f, _w: (rows, [], ["analysis"])):
+                self.assertNotIn(pending_dir, B._folders("2026-12-22"))
+                text = B.bet_list("2026-12-22", "first", exclude_meetings={"2026-12-22 Doomben"})
+        self.assertIn("Randwick", text)
+        self.assertNotIn("Flemington", text)
+        self.assertNotIn("Caulfield", text)
+        self.assertNotIn("Doomben", text)
 
 
 RESULTS = """# Warrnambool Race Results — 2026-09-03
@@ -215,6 +241,7 @@ class SnapshotTagTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp) / "2026-08-27 Seymour Race 1-1"
             folder.mkdir()
+            (folder / "Race_1_Auto_Analysis.md").write_text("scored")
             with unittest.mock.patch.object(B, "_folders", lambda day: [folder]), \
                  unittest.mock.patch.object(
                      B, "meeting_bets",

@@ -1,7 +1,7 @@
 #!/bin/zsh
-# 安裝／重裝 AU Wong Choi 四個 launchd job。
+# 安裝／重裝 AU Wong Choi 六個 launchd job。
 #
-#   ./install_macos_launchd.sh            # 裝兩個
+#   ./install_macos_launchd.sh            # 裝齊
 #   ./install_macos_launchd.sh --status   # 只睇狀態
 #   ./install_macos_launchd.sh --uninstall
 set -eu
@@ -11,9 +11,11 @@ PROJECT_ROOT="${SCRIPT_DIR:h:h:h:h}"
 DEST_DIR="$HOME/Library/LaunchAgents"
 UID_NUM="$(id -u)"
 LABELS=(
+  com.antigravity.au-wong-choi.evening-analyse
   com.antigravity.au-wong-choi.evening
   com.antigravity.au-wong-choi.morning
   com.antigravity.au-wong-choi.healthcheck
+  com.antigravity.au-wong-choi.boot-recovery
   com.antigravity.au-wong-choi.bot
 )
 
@@ -67,9 +69,11 @@ done
 
 echo
 echo "排程（本機 = Australia/Sydney）："
-echo "  com.antigravity.au-wong-choi.evening   每日 22:00  覆盤 → 歸檔 → 分析下一賽日 → 發佈"
-echo "  com.antigravity.au-wong-choi.morning   每日 10:00  場地／退出馬覆核 → 需要時重評分 → 發佈"
+echo "  com.antigravity.au-wong-choi.evening-analyse 每日 19:00  純分析下一賽日＋封存證據（唔發佈）"
+echo "  com.antigravity.au-wong-choi.evening         每日 22:30  覆盤 → 歸檔 → 完整分析下一賽日 → 發佈"
+echo "  com.antigravity.au-wong-choi.morning         每日 10:00  場地／退出馬覆核 → 需要時重評分 → 發佈"
 echo "  com.antigravity.au-wong-choi.healthcheck 02:30／09:15／11:00  獨立核實＋已知故障補救"
+echo "  com.antigravity.au-wong-choi.boot-recovery 登入／開機即跑      被殺 evening／evening-analyse 補跑或報警"
 echo "  com.antigravity.au-wong-choi.bot       每 2 分鐘  Telegram 指令 poller"
 echo
 echo "Log：$SCRIPT_DIR/logs/"
