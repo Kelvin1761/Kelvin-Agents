@@ -49,3 +49,13 @@
 `au_speed_forward.py`、scheduler `step_speed_forward`、tracker `speed_live`：baseline = live − 儲存嘅 `winning_time_speed_feature`；
 11-25 起、新 code 評分場次先計分，1,000 場用 v2 判一次並凍結。`rollback_recommended` 條件：Δlog-loss CI 下界 > 0、AUC 護欄唔過、
 **或者 Gold 同 Good 點估計都 < 0**（因為上線前首選冇改善）。上唔上線／回退由 Kelvin 決定。
+
+## EXP-20261124-42 上線退回監察：1,000 場判決同延長（2026-12-22）
+
+- 1,034／1,000 場（log-loss 尺 v2，凍結）：**REJECT**（未證實改善）。Δlog-loss CI [−0.00049, +0.00017] 跨零；
+  Gold +0.29pp、Good −0.10pp、capture5 −0.23pp、頭二有中 −0.29pp；`rollback_recommended=false`（未觸發撤回準則）。
+- **Kelvin 2026-12-22 決定：繼續上住，延到 2,000 場再判。** 實作：`au_speed_forward.py --target-races 2000`
+  寫 `au-speed-forward-2000-status.json`，同一把尺、同一條撤回準則；tracker 新 key `speed_live_2000`，夠數推 Telegram 一次。
+  1,000 場判決唔郁、保持凍結。
+- **限制（照實寫）**：延長係睇完 1,000 場結果之後先決定（optional continuation），2,000 場樣本包含頭 1,000 場，
+  唔係獨立重測；2,000 場 PASS 都要當弱證據，唔准用嚟加權重。模型說明標「試上線・forward 監察中」。

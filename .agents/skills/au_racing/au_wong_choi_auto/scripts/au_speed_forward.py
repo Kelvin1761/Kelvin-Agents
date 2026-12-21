@@ -124,7 +124,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--output", required=True)
+    ap.add_argument("--target-races", type=int, default=TARGET_RACES,
+                    help="判決點場數；1000 = 原登記（已凍結），2000 = Kelvin 2026-12-22 延長判決點（同一把尺、同一條撤回準則）")
     args = ap.parse_args()
+    target = args.target_races
+    if target < TARGET_RACES:
+        raise SystemExit("target-races 唔准細過原登記 1000 場")
     from au_archive_calibrator import ARCHIVE_ROOT
 
     out_path = Path(args.output)
@@ -136,15 +141,15 @@ def main():
     forward = [r for r in races if r["date"] >= START_DATE]
     moved = sum(1 for r in forward for x in r["rows"] if abs(x["ability"] - x["ability_no_speed"]) >= 0.005)
     status = {"experiment": EXPERIMENT_ID, "source": SOURCE_EXPERIMENT, "start_date": START_DATE,
-              "target_races": TARGET_RACES, "races_collected": len(forward),
+              "target_races": target, "races_collected": len(forward),
               "race_days": len({r["date"] for r in forward}),
               "arms": {"SPEED": {"mode": "rollback", "switch": "WC_AU_SPEED_LIVE", "k": 0.5}},
               "interim": {"horses_moved": moved, "note": "盲測：未夠數只報數量"},
-              "outcomes_visible": len(forward) >= TARGET_RACES,
-              "state": "evaluated" if len(forward) >= TARGET_RACES else "collecting",
+              "outcomes_visible": len(forward) >= target,
+              "state": "evaluated" if len(forward) >= target else "collecting",
               "generated_at": datetime.now(timezone.utc).isoformat()}
     if status["outcomes_visible"]:
-        cutoff = sorted(r["date"] for r in forward)[TARGET_RACES - 1]
+        cutoff = sorted(r["date"] for r in forward)[target - 1]
         status["evaluation"] = evaluate([r for r in races if r["date"] <= cutoff])
     out_path.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: v for k, v in status.items() if k != "evaluation"}, ensure_ascii=False))

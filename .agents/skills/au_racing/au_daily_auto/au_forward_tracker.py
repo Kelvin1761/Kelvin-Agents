@@ -114,7 +114,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "scheduler 夠數會判一次並凍結：Good 同頭二選有中 CI 下界都 > 0 = PASS（Kelvin：咁先考慮犧牲 Gold）；"
                 "睇 au-pr1-shadow-forward-status.json，上唔上線由你決定",
                 status_file="au-pr1-shadow-forward-status.json"),
-    ForwardTest("fq_floor", "近績質素分場內 SD 下限 0.3065（F1）上線退回監察：上線版 vs 冇下限",
+    ForwardTest("fq_floor", "近績質素分場內 SD 下限 0.3065（F1）退回監察（1,000 場 PASS，Kelvin 2026-12-22 確認保留）",
                 "EXP-20261124-20", "status_file", 1000, "場",
                 "scheduler 夠數會用 log-loss 尺 v2 判一次並凍結；睇 au-fq-floor-forward-status.json："
                 "F1 rollback_recommended=true 就建議 WC_AU_FQ_SD_FLOOR_LIVE=0（要你決定）",
@@ -124,6 +124,11 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "scheduler 夠數會用 log-loss 尺 v2 判一次並凍結；睇 au-speed-forward-status.json："
                 "SPEED rollback_recommended=true（機率變差、AUC 護欄唔過、或者 Gold／Good 都跌）就建議 WC_AU_SPEED_LIVE=0（要你決定）",
                 status_file="au-speed-forward-status.json"),
+    ForwardTest("speed_live_2000", "WinningTime 速度分延長判決（2,000 場）：上線版 vs 冇速度分",
+                "EXP-20261124-42", "status_file", 2000, "場",
+                "Kelvin 2026-12-22：1,000 場 REJECT 未觸發撤回，繼續上住延到 2,000 場；同一把尺同撤回準則判一次並凍結；"
+                "睇 au-speed-forward-2000-status.json，rollback_recommended=true 就建議 WC_AU_SPEED_LIVE=0（要你決定）",
+                status_file="au-speed-forward-2000-status.json"),
     ForwardTest("s2_live", "S2（pace_figure 混 Sportsbet 全程速度＋pace_perf 權重 ×1.64）上線退回監察：上線版 vs 冇 S2",
                 "EXP-20261127-03", "status_file", 1000, "場",
                 "scheduler 夠數會用 log-loss 尺 v2 判一次並凍結；睇 au-s2-forward-status.json："
