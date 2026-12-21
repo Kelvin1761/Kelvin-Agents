@@ -52,16 +52,6 @@ def test_tracker_executes_and_publishes_registration(tmp_path, monkeypatch):
     assert 'au_lpos_live_forward.py' in calls[0][1] and calls[1][0] == 'au'
 
 
-def test_health_coverage_threshold_and_no_data(monkeypatch, tmp_path):
-    monkeypatch.setattr(live, 'collect', lambda root, **kw: [race()])
-    assert health.lpos_coverage_advisories('2026-12-16', root=tmp_path) == []
-    r = race()
-    r['rows'][0]['status'] = 'no_history'
-    monkeypatch.setattr(live, 'collect', lambda root, **kw: [r])
-    assert '⚠️' in health.lpos_coverage_advisories('2026-12-16', root=tmp_path)[0]
-    monkeypatch.setattr(live, 'collect', lambda root, **kw: [])
-    assert '不足' in health.lpos_coverage_advisories('2026-12-16', root=tmp_path)[0]
-
 
 def test_results_exclude_incomplete_cancelled_and_wrong_name(tmp_path, monkeypatch):
     import unified_reflector_core as core

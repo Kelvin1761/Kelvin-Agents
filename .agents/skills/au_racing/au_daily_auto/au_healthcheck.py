@@ -631,11 +631,8 @@ def current_sectional_advisories(day, *, root=None, now=None):
         return ["今日分段來源核對未完成，請查封存同場次時間。"]
 
 
-def _current_lpos_context(root, day, at):
-    """Latest completed per-race inputs. No forward denominator or results."""
-    from zoneinfo import ZoneInfo
-    if at.tzinfo is None or at.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() != day:
-        return ""
+def _lpos_daily_coverage(root, day, at):
+    """Verified, completed pre-race seals, using the same measure for every day."""
     scripts = str(HERE.parent / "au_wong_choi_auto" / "scripts")
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
@@ -643,14 +640,22 @@ def _current_lpos_context(root, day, at):
     picked, info = audit.collect(root, day)
     sealed = [r for r in picked if r["seal"].completed is not None
               and r["seal"].completed <= at]
-    stats = audit.coverage(sealed)
+    return audit.coverage(sealed), info, len(sealed)
+
+
+def _current_lpos_context(root, day, at, *, daily=None):
+    """Latest completed per-race inputs. No forward denominator or results."""
+    from zoneinfo import ZoneInfo
+    if at.tzinfo is None or at.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() != day:
+        return ""
+    stats, info, sealed_count = daily or _lpos_daily_coverage(root, day, at)
     total = stats.get("horses", 0)
     if not total:
         return "今日未有可核實嘅逐場封存。"
     covered = stats.get("ok", 0)
     expected = info.get("expected")
-    scope = str(len(sealed))
-    if type(expected) is int and expected >= len(sealed):
+    scope = str(sealed_count)
+    if type(expected) is int and expected >= sealed_count:
         scope += f"/{expected}"
     lines = [f"今日已記錄場次中，核實 {scope} 場嘅最新賽前封存",
              f"{covered}/{total} 匹（{covered / total:.1%}）有可用數據"]
@@ -664,30 +669,48 @@ def _current_lpos_context(root, day, at):
 
 
 def lpos_coverage_advisories(day: str, *, root: Path | None = None) -> list[str]:
-    """七個悉尼日子嘅賽前凍結母體；無數據唔當零覆蓋。"""
+    """Completed seven Sydney days; missing verified seals are not zero coverage."""
+    from zoneinfo import ZoneInfo
     try:
         from wongchoi_paths import AU_RACING
-        scripts = HERE.parent / "au_wong_choi_auto" / "scripts"
-        if str(scripts) not in sys.path:
-            sys.path.insert(0, str(scripts))
-        import au_lpos_live_forward as live
+        root = Path(root or AU_RACING)
         end = date.fromisoformat(day)
-        start = (end - timedelta(days=6)).isoformat()
-        races = [r for r in live.collect(Path(root or AU_RACING), start=max(start, live.START_DATE)) if r['date'] <= day]
-        stats = live.coverage(races)
-        if stats['lpos_share'] is None:
-            return ['ℹ️ 過去 7 日整個馬場嘅賽前封存不足，未能核對末段 600 米同餘 800 米位置。']
-        if stats['lpos_share'] < 0.5:
-            warning = (f"⚠️ 末段 600 米配合餘 800 米位置，過去 7 日按整個馬場封存計，"
-                       f"可用率 {stats['lpos_share']:.1%}（{stats['horses_with_lpos']}/{stats['horses']} 匹）低於 50%。")
+        at = datetime.now(ZoneInfo("Australia/Sydney"))
+        total = covered = 0
+        missing = []
+        for offset in range(7, 0, -1):
+            d = (end - timedelta(days=offset)).isoformat()
+            stats, _, _ = _lpos_daily_coverage(root, d, at)
+            if not stats.get("horses", 0):
+                missing.append(d)
+                continue
+            total += stats["horses"]
+            covered += stats.get("ok", 0)
+        missing_text = ("無可核實封存日子：" + "、".join(missing) + "；唔當零。") if missing else ""
+        lines = []
+        if not total:
+            lines.append("ℹ️ 過去 7 個已完成日逐場最新賽前封存不足，未能核對末段及位置。" + missing_text)
+        elif covered / total < 0.5:
+            lines.append(f"⚠️ 末段 600 米配合餘 800 米位置，過去 7 個已完成日逐場最新賽前封存計，"
+                         f"可用率 {covered / total:.1%}（{covered}/{total} 匹）低於 50%。" + missing_text)
+        elif missing:
+            lines.append("ℹ️ 過去 7 個已完成日逐場最新賽前封存計，" + missing_text)
+        if at.date().isoformat() == day:
             try:
-                context = _current_lpos_context(Path(root or AU_RACING), day, datetime.now().astimezone())
-            except Exception:  # Optional context cannot suppress or downgrade the original alert.
-                context = "今日逐場資料暫時未能核實。"
-            return [warning + context]
-        return []
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-        return [f'⚠️ 末段及位置 7 日覆蓋讀取失敗：{type(exc).__name__}']
+                daily = _lpos_daily_coverage(root, day, at)
+                stats = daily[0]
+                all_missing_page = (stats.get("horses", 0) > 0 and
+                                    stats.get("no_prerace_page", 0) == stats["horses"])
+                if lines or all_missing_page:
+                    context = _current_lpos_context(root, day, at, daily=daily)
+                    if context:
+                        lines.append("ℹ️ " + context)
+            except Exception:
+                if lines:
+                    lines.append("ℹ️ 今日逐場資料暫時未能核實。")
+        return lines
+    except (ImportError, OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        return [f"⚠️ 末段及位置 7 日覆蓋讀取失敗：{type(exc).__name__}"]
 
 
 def quality_issues(day: str, *, payload=None) -> tuple[list[str], list[str]]:

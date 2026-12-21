@@ -818,3 +818,39 @@ class SnapshotHeadroomTests(unittest.TestCase):
     def test_unknown_size_is_quiet(self):
         with unittest.mock.patch.object(H, "_live_snapshot_bytes", None):
             self.assertEqual(H.snapshot_headroom_advisories(), [])
+
+
+def test_lpos_advisory_uses_race_seals_not_research_cohort(monkeypatch, tmp_path):
+    import au_lpos_live_forward as live
+    monkeypatch.setattr(live, "collect", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("research cohort read")))
+    monkeypatch.setattr(H, "_lpos_daily_coverage", lambda root, day, at: ({"horses": 10, "ok": 9}, {}, 1))
+    assert H.lpos_coverage_advisories("2026-12-16", root=tmp_path) == []
+
+
+def test_lpos_advisory_low_and_missing_days(monkeypatch, tmp_path):
+    def daily(root, day, at):
+        return ({"horses": 10, "ok": 2}, {}, 1) if day == "2026-12-15" else ({}, {}, 0)
+    monkeypatch.setattr(H, "_lpos_daily_coverage", daily)
+    result = H.lpos_coverage_advisories("2026-12-16", root=tmp_path)
+    assert "⚠️" in result[0] and "2/10" in result[0] and "2026-12-09" in result[0]
+    assert "逐場最新賽前封存計" in result[0]
+
+
+def test_lpos_advisory_no_seals_not_zero(monkeypatch, tmp_path):
+    monkeypatch.setattr(H, "_lpos_daily_coverage", lambda *a: ({}, {}, 0))
+    result = H.lpos_coverage_advisories("2026-12-16", root=tmp_path)
+    assert "不足" in result[0] and "唔當零" in result[0] and "⚠️" not in result[0]
+
+
+def test_lpos_today_missing_pages_is_only_information(monkeypatch, tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    today = datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
+    def daily(root, day, at):
+        if day == today:
+            return {"horses": 10, "no_prerace_page": 10}, {"expected": 1}, 1
+        return {"horses": 10, "ok": 9}, {}, 1
+    monkeypatch.setattr(H, "_lpos_daily_coverage", daily)
+    result = H.lpos_coverage_advisories(today, root=tmp_path)
+    assert len(result) == 1 and "ℹ️" in result[0] and "欠分段頁" in result[0]
+    assert "⚠️" not in result[0]
