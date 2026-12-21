@@ -38,3 +38,10 @@
 
 - EXP-20261123-06 嘅 dump 用 live `fcedd248`；之後如有改動令同一份語料嘅 baseline 唔同，forward 先係準。
 - 落注策略（位賠 ≥2）嘅選注會跟住頭兩選郁；呢個改動唔係為咗落注 ROI，亦冇證據會改善 ROI。
+
+## Forward 判決同決定（2026-12-22）
+
+- 1,052／1,000 場 forward 退回監察（log-loss 尺 v2，凍結）：**PASS**。每場 Δlog-loss −0.00132，95% CI [−0.00242, −0.00020]；
+  Gold +0.67pp、Good −0.29pp；`rollback_recommended=false`。狀態檔：`au-fq-floor-forward-status.json`。
+- **Kelvin 2026-12-22 確認保留**：模型說明改寫為正式上線（`explain_model.py`），tracker 標籤註明已判 PASS。
+  呢個改動冇 dashboard「試上線」chip（11-24 上線，早過 12-12 標籤規則），所以冇 chip 要拆。`WC_AU_FQ_SD_FLOOR_LIVE=0` 回退開關保留。

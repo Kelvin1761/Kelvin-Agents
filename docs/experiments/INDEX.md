@@ -915,14 +915,14 @@
 - [EXP-20261124-60](EXP-20261124-60-au-betfair-back-current-model.md) — 現行 AU 模型喺 Betfair BSP 落注：Q1 模型對 BSP 冇額外資訊（獨贏／位 CI 全跨零）；第 1 選獨贏／位、頭兩選位 dev −5%～−7%、new −4%～+1.5%（CI 跨零）→ 冇得贏；交易所只係少蝕（Sportsbet −22%）
 - [EXP-20261124-50](EXP-20261124-50-au-debut-trainer-rate.md) — AU 初出馬練馬師初出上名率（由 HKJC 搬）：REJECT（全語料 Δ ≈ 0、初出馬之間 AUC 0.646→0.627）；723 個練馬師每人中位 1 匹初出馬，數據太薄；要完整全國初出歷史先值得重試
 - [EXP-20261124-41](EXP-20261124-41-au-ruler-null-asymmetry.md) — AU log-loss 尺 null 唔計冇郁場次（Sol 搵到）：v2.1 修正後 14 對判決 0 改變、噪音 10/10 照 REJECT → 唔換預設尺，v2.1 留做研究選項
-- [EXP-20261124-40](EXP-20261124-40-au-winningtime-speed-v2.md) — AU WinningTime 速度分（EXP-20260927-02）現行 live 新尺重做：S1 固定 0.5 **PASS**（Δ −0.00028、Holm 0.005、覆蓋 73.8%）但 Gold／Good 點估計輕微負；S2 walk-forward CI 啱啱跨零；live code 重現 PASS；Kelvin 批**實驗性上線**＋1,000 場退回監察（EXP-20261124-42，首選兩項都跌就建議回退）
+- [EXP-20261124-40](EXP-20261124-40-au-winningtime-speed-v2.md) — **上線監察（-42）12-22 1,000 場 REJECT 未觸發撤回，Kelvin 延到 2,000 場**；AU WinningTime 速度分（EXP-20260927-02）現行 live 新尺重做：S1 固定 0.5 **PASS**（Δ −0.00028、Holm 0.005、覆蓋 73.8%）但 Gold／Good 點估計輕微負；S2 walk-forward CI 啱啱跨零；live code 重現 PASS；Kelvin 批**實驗性上線**＋1,000 場退回監察（EXP-20261124-42，首選兩項都跌就建議回退）
 - [EXP-20261124-31](EXP-20261124-31-miss-autopsy-market-wrong-bucket.md) — 失手體檢加「市場都估唔中」（SP 頭三熱門最多中 1 隻）：舊「模型判錯」47% 係呢種（頭馬平均 $8.2）；AU 近期模型判錯 75%→40%、市場都唔中 34%；冇數據缺口；只做賽後診斷
 - [EXP-20261124-30](EXP-20261124-30-au-transfer-and-same-distance-elsewhere.md) — AU 版轉場／同程上名只喺其他場地（由 HKJC 搬）：V2 β +1.10 方向同 HKJC 相反、T1 人造地 103 匹冇功效、T2 方向轉換冇改善 → 三個 REJECT
 - [EXP-20261124-32](EXP-20261124-32-au-sectionals-status-and-capture-guard.md) — AU 段速用得未：逐駒手機分段覆蓋 11-24 得 6%（Sportsbet 只留 11 日、11-17 先開始抓），推算 12-08 66%、12-15 76% → 12 月中重做逐駒段速測試；加抓取健康警報（斷咗 11 日永遠補唔返）
 - [EXP-20261124-23](EXP-20261124-23-au-place-bets-paper-only.md) — AU 位注策略轉紙上盤（Kelvin 2026-11-24）：2,379 注 ROI −22.3%，每個賠率段／月／metro 實際入位低過隱含 7–10pp；冇用結果揀新門檻；順手修冇 SP 完成馬當退注（2 注，累計 −0.3u）
 - [EXP-20261124-21](EXP-20261124-21-au-lpos-backfill-impossible.md) — AU Lpos 歷史回填（EXP-20261120-87）停：Sportsbet AllRacing 只回溯約 11 日，08-05 起每晚第一個請求 HTTP 400、0/3,974；放棄冇判決，Lpos 只靠 forward
 - [EXP-20261124-22](EXP-20261124-22-au-rejudge-on-true-live.md) — AU 真 live dump 重判：**R2 PASS 更強**（Δ −0.00211、Gold +0.99 CI 全正）；練馬師剩餘表現 CI 跨零（點估計正，交 forward 判）；-05 PR2／PR3 v2 PASS 但 Gold／Good 負，唔建議上；-07 四個 arm 照 REJECT
-- [EXP-20261124-20](EXP-20261124-20-au-fq-sd-floor-live.md) — AU 近績質素分場內 SD 下限 0.3065（F1）上線（Kelvin 2026-11-24）：v2 證據 Δ −0.00171、AUC CI 全正；58% 馬喺細 SD 場受影響；`WC_AU_FQ_SD_FLOOR_LIVE=0` 回退；1,000 場退回監察 forward
+- [EXP-20261124-20](EXP-20261124-20-au-fq-sd-floor-live.md) — **12-22 forward PASS，Kelvin 確認保留**；AU 近績質素分場內 SD 下限 0.3065（F1）上線（Kelvin 2026-11-24）：v2 證據 Δ −0.00171、AUC CI 全正；58% 馬喺細 SD 場受影響；`WC_AU_FQ_SD_FLOOR_LIVE=0` 回退；1,000 場退回監察 forward
 - [EXP-20261124-08](EXP-20261124-08-hkjc-distance-home-exempt.md) — 大幅增程返首本（±100 米上過名或者近仗跑過）唔扣：兩窗打和、頭二 +2／+1 → 上線（正確性修正）
 - [EXP-20261124-04](EXP-20261124-04-hkjc-straight-figure-experimental-live.md) — 直路表現數字實驗性上線（Kelvin 決定；六季直路 206 場 Gold +1.94、Good +2.91、頭二 +5 但 CI 跨零，v5.2 REJECT）；forward 退回監察 1,000 場；Sol 覆核
 - [EXP-20261123-13](EXP-20261123-13-hkjc-debut-trainer-on-figure-base.md) — 初出馬練馬師初出上名率入分（β 1.88，表現數字 base）：v5.2 dev −0.00020、holdout −0.00026、六季初出馬場 −0.00066／AUC +0.0021 全 PASS；11-22 唔差 → 上線＋forward 退回監察

@@ -2028,6 +2028,19 @@ def step_speed_forward(runlog: RunLog) -> bool:
         status = json.loads(status_path.read_text(encoding="utf-8"))
         runlog.step("speed-forward", status.get("state", "unknown"), races=status.get("races_collected", 0),
                     target=status.get("target_races"))
+        # Kelvin 2026-12-22：1,000 場判 REJECT（CI 跨零）但未觸發撤回，決定繼續上住、延到 2,000 場再判。
+        # 1,000 場判決保持凍結；2,000 場用同一把尺同撤回準則另寫一個狀態檔。
+        ext_path = WORK_DIR / "au-speed-forward-2000-status.json"
+        rc, out = run_cmd([sys.executable, str(SPEED_FORWARD), "--data-root", str(AU_RACING),
+                           "--output", str(ext_path), "--target-races", "2000"], timeout=1800)
+        if rc != 0 or not ext_path.exists():
+            detail = error_excerpt(out, rc)
+            runlog.warn(f"速度分 2,000 場 forward 更新失敗（唔影響 live）：{detail}")
+            runlog.step("speed-forward-2000", "failed", detail=detail)
+            return False
+        ext = json.loads(ext_path.read_text(encoding="utf-8"))
+        runlog.step("speed-forward-2000", ext.get("state", "unknown"), races=ext.get("races_collected", 0),
+                    target=ext.get("target_races"))
         return True
     except Exception as exc:  # noqa: BLE001 — forward 監察點都唔可以截停晚更
         runlog.step("speed-forward", "failed", detail=f"{type(exc).__name__}: {exc}")
