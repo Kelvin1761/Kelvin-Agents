@@ -96,3 +96,19 @@ def _call_any(fake):
         if isinstance(obj, type) and hasattr(obj, "_write_odds_sidecar"):
             return obj._write_odds_sidecar(fake, "https://example/race", "<html/>")
     raise AssertionError("no fetcher class with _write_odds_sidecar")
+
+
+def test_sidecar_older_than_page_is_ignored(tmp_path):
+    """Chrome 後備抓新頁唔寫 sidecar：舊 sidecar 早過新頁 → 唔准配（Astra 第六輪）。"""
+    import os
+    import claw_sportsbet_form as C
+
+    page = tmp_path / "race.html"
+    sidecar = tmp_path / "race.odds.json"
+    sidecar.write_text(json.dumps({"odds": {"1": {"win": 5.0}}}), encoding="utf-8")
+    page.write_text("<html/>", encoding="utf-8")
+    os.utime(sidecar, (1_000_000, 1_000_000))          # 19:00
+    os.utime(page, (1_000_000 + 12_600, 1_000_000 + 12_600))   # 22:30
+    assert C._odds_sidecar(page) == {}
+    os.utime(sidecar, (1_000_000 + 12_601, 1_000_000 + 12_601))  # HTTP：HTML 之後先寫 sidecar
+    assert C._odds_sidecar(page)["odds"]["1"]["win"] == 5.0
