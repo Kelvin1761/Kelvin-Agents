@@ -17,6 +17,11 @@ PR1 刻意唔做：Telegram／通知、排程／launchd、dashboard、改入分�
   唔開正式判決，run 照樣正常結束並寫低阻塞原因。PR1 冇任何程式會產生呢份證明。
 - P2／P2.5／p25c 探索性試判（包括 ``HQ-0b38133c847f52e22a82``）以原 ID 同跨 rule 語義
   指紋封鎖，永遠唔入正式帳、候選或通知。
+
+PR2c TODO（開放簽署前必修）：
+- ``verify_pack()`` lines 515–522 嘅 ``read_bytes()`` 未改用 ``dir_fd``＋``O_NOFOLLOW``
+  逐層防 TOCTOU，開放正式簽署前必須同 ``dev_pack_census.py``（line 84）、
+  ``dev_pack_pit.py``（lines 109, 559）一併加固。
 """
 from __future__ import annotations
 
@@ -500,7 +505,7 @@ def verify_pack(paths, domain):
     if policy_sha != dev_pack_verifier.policy_sha256():
         return dict(base, reason='policy_sha256_mismatch')
     sources = att.get('sources')
-    if not isinstance(sources, list) or not sources:
+    if not dev_pack_verifier._has_usable_sources(sources):
         return dict(base, reason='attestation_metadata_invalid', detail='sources missing')
     ind_ok, ind_reason = dev_pack_verifier.check_independence(att.get('producer'), att.get('verifier'))
     if not ind_ok:

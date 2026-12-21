@@ -1,4 +1,4 @@
-"""Synthetic tests for dev_pack_census.py and dev_pack_verifier.py (PR2a)."""
+"""Synthetic tests for dev_pack_census.py and dev_pack_verifier.py (PR2a/PR2b)."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -99,10 +99,19 @@ def _setup_au_pack(tmp_path: Path, *, producer=PRODUCER, races=None):
     pack_path = data_root / 'pack.json'
     dates_path = data_root / 'dates.json'
     census_path = data_root / 'census.json'
+    census_result_path = data_root / 'census_result.json'
+    pit_result_path = data_root / 'pit_result.json'
     pack_records = [{'date': d, 'meeting': m, 'race': int(r), 'rows': []} for d, m, r in races]
     pack_path.write_text(json.dumps({'domain': 'au', 'producer': producer, 'records': pack_records, 'participants': participants}))
+    pack_sha = _sha_file(pack_path)
     dates_path.write_text(json.dumps(allowed))
     census_path.write_text(json.dumps({'domain': 'au', 'races': races, 'participants': participants}))
+    census_result_path.write_text(json.dumps({
+        'domain': 'au', 'result_type': 'census_result', 'status': 'verified', 'verified': True, 'pack_sha256': pack_sha,
+    }))
+    pit_result_path.write_text(json.dumps({
+        'domain': 'au', 'result_type': 'pit_result', 'status': 'verified', 'verified': True, 'pack_sha256': pack_sha,
+    }))
     inv = dev_inventory.build(
         'au', [{'id': d} for d in allowed], allowed,
         as_of=datetime.now(timezone.utc).date(),
@@ -110,14 +119,21 @@ def _setup_au_pack(tmp_path: Path, *, producer=PRODUCER, races=None):
         au_date_index=allowed,
     )
     dev_inventory.freeze(ctl, inv)
-    evidence = [{'type': 'census', 'path': str(census_path), 'sha256': _sha_file(census_path)}]
+    evidence = [
+        {'type': 'census', 'path': str(census_path), 'sha256': _sha_file(census_path)},
+        {'type': 'census', 'path': str(census_result_path), 'sha256': _sha_file(census_result_path)},
+        {'type': 'pit_lineage', 'path': str(pit_result_path), 'sha256': _sha_file(pit_result_path)},
+    ]
     expected_census = {'domain': 'au', 'status': 'verified', 'verified': True, 'races': races, 'participants': participants}
     return {
         'data_root': data_root,
         'ctl': ctl,
         'pack_path': pack_path,
+        'pack_sha': pack_sha,
         'dates_path': dates_path,
         'census_path': census_path,
+        'census_result_path': census_result_path,
+        'pit_result_path': pit_result_path,
         'inv': inv,
         'evidence': evidence,
         'expected_census': expected_census,
@@ -125,14 +141,93 @@ def _setup_au_pack(tmp_path: Path, *, producer=PRODUCER, races=None):
     }
 
 
-def test_build_expected_census_always_unsupported_and_rejects_pack():
-    for domain in ('au', 'hkjc', 'nba', 'tennis'):
+def _au_future_invariance_cases() -> dict:
+    cutoff = '2026-08-05'
+    return {
+        'au_whole_page_cumulative': {
+            'builder': lambda rows: {'H1': {'cum_wins': sum(r['wins'] for r in rows if r['date'] < cutoff)}},
+            'leak_probe_builder': lambda rows: {'H1': {'cum_wins': sum(r['wins'] for r in rows)}},
+            'base_inputs': [{'date': '2026-08-01', 'wins': 1}],
+            'future_inputs': [{'date': '2026-08-01', 'wins': 1}, {'date': '2026-08-06', 'wins': 1}],
+            'control_inputs': [{'date': '2026-08-01', 'wins': 2}],
+        },
+        'au_ly_latest_cache': {
+            'builder': lambda d: {'H1': {'ly': d.get('snapshot_ly', d['ly_cache'])['H1']}},
+            'leak_probe_builder': lambda d: {'H1': {'ly': d['ly_cache']['H1']}},
+            'base_inputs': {'as_of': '2026-08-04', 'ly_cache': {'H1': 80}},
+            'future_inputs': {'as_of': '2026-08-04', 'ly_cache': {'H1': 92}, 'snapshot_ly': {'H1': 80}},
+            'control_inputs': {'as_of': '2026-08-04', 'ly_cache': {'H1': 75}, 'snapshot_ly': {'H1': 75}},
+        },
+        'au_full_history_draw_matrix': {
+            'builder': lambda rows: {'draw1': {'rate': sum(r['win'] for r in rows if r['date'] < cutoff)
+                                                       / len([r for r in rows if r['date'] < cutoff])}},
+            'leak_probe_builder': lambda rows: {'draw1': {'rate': sum(r['win'] for r in rows) / len(rows)}},
+            'base_inputs': [{'date': '2026-07-10', 'win': 1}],
+            'future_inputs': [{'date': '2026-07-10', 'win': 1}, {'date': '2026-08-10', 'win': 0}],
+            'control_inputs': [{'date': '2026-07-10', 'win': 0}],
+        },
+        'au_undated_jockey_trainer_tier': {
+            'builder': lambda rows: {'J1': {'tier': [r for r in rows if r['date'] and r['date'] < cutoff][-1]['tier']}},
+            'leak_probe_builder': lambda rows: {'J1': {'tier': rows[-1]['tier']}},
+            'base_inputs': [{'date': '2026-07-01', 'tier': 'B'}, {'date': None, 'tier': 'A'}],
+            'future_inputs': [{'date': '2026-07-01', 'tier': 'B'}, {'date': None, 'tier': 'A'}, {'date': '2026-08-09', 'tier': 'S'}],
+            'control_inputs': [{'date': '2026-07-01', 'tier': 'C'}, {'date': None, 'tier': 'A'}],
+        },
+    }
+
+
+def _build_verified_au_report(ctx: dict) -> dict:
+    inv_cases = _au_future_invariance_cases()
+    pre = dpv.audit_pack(
+        'au',
+        pack_path=ctx['pack_path'],
+        allowed_dates_path=ctx['dates_path'],
+        census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
+        control_root=ctx['ctl'],
+        verifier=VERIFIER,
+        sources=ctx['sources'],
+        evidence=ctx['evidence'],
+        census_builder=lambda domain, idx, src: ctx['expected_census'],
+        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
+        allowed_roots=(ctx['data_root'],),
+    )
+    signoff = _make_signoff(ctx['ctl'], pre)
+    return dpv.audit_pack(
+        'au',
+        pack_path=ctx['pack_path'],
+        allowed_dates_path=ctx['dates_path'],
+        census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
+        control_root=ctx['ctl'],
+        verifier=VERIFIER,
+        signoff=signoff,
+        sources=ctx['sources'],
+        evidence=ctx['evidence'],
+        census_builder=lambda domain, idx, src: ctx['expected_census'],
+        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
+        allowed_roots=(ctx['data_root'],),
+    )
+
+
+def test_build_expected_census_non_au_unsupported_and_rejects_pack():
+    for domain in ('hkjc', 'nba', 'tennis'):
         res = dev_pack_census.build_expected_census(domain, {'dates': ['2026-08-05']}, {'kind': 'official'})
         assert res['status'] == 'unsupported' and res['verified'] is False
+    # AU runs diagnostic offline builder and blocks when sources are incomplete (never guesses).
+    au_res = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, {'kind': 'official'})
+    assert au_res['status'] == 'blocked' and au_res['verified'] is False
+    assert au_res['reason'] == 'au_sources_incomplete'
     with pytest.raises(ValueError, match='pack'):
         dev_pack_census.build_expected_census('au', {}, {'pack': []})
     with pytest.raises(ValueError, match='pack'):
         dev_pack_census.build_expected_census('au', {}, {'pack_path': '/tmp/p.json'})
+    with pytest.raises(ValueError, match='pack'):
+        dev_pack_census.build_expected_census('au', {}, {'nested': [{'pack_records': []}]})
 
 
 def test_compare_census_catches_missing_day_season_race_participant_and_duplicates():
@@ -184,58 +279,69 @@ def test_compare_census_catches_missing_day_season_race_participant_and_duplicat
     assert dpv.compare_census(s_exp, {'domain': 'nba', 'ids': ['401']})['reason'] == 'missing_ids'
 
 
-def test_audit_pack_defaults_diagnostic_and_unsupported_in_pr2a(tmp_path):
+def test_audit_pack_defaults_diagnostic_and_never_auto_verifies(tmp_path):
     ctx = _setup_au_pack(tmp_path)
     report = dpv.audit_pack(
         'au',
         pack_path=ctx['pack_path'],
         allowed_dates_path=ctx['dates_path'],
         census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
         control_root=ctx['ctl'],
         verifier=VERIFIER,
         sources=ctx['sources'],
         evidence=ctx['evidence'],
         allowed_roots=(ctx['data_root'],),
     )
-    assert report['status'] == 'unsupported'
-    assert report['race_completeness'] == 'unsupported'
-    assert report['pit_provenance'] == 'unsupported'
+    assert report['status'] == 'blocked'
+    assert report['race_completeness'] == 'blocked'
+    assert report['pit_provenance'] == 'blocked'
     assert not (ctx['ctl'] / 'learning/v2/packs/au.verification.json').exists()
     with pytest.raises(dpv.AttestationRefused):
         dpv.issue_attestation(ctx['ctl'], 'au', report, allowed_roots=(ctx['data_root'],))
 
-    # Sports remain pending_pack
+    # HKJC remains unsupported; sports remain pending_pack
+    hk_rep = dpv.audit_pack('hkjc')
+    assert hk_rep['status'] == 'unsupported'
     sports_rep = dpv.audit_pack('nba')
     assert sports_rep['status'] == 'pending_pack'
     assert not (ctx['ctl'] / 'learning/v2/packs/nba.verification.json').exists()
 
 
-def test_issue_attestation_and_self_certification_blocked(tmp_path, monkeypatch):
+def test_issue_attestation_and_self_certification_blocked(tmp_path):
+    """PR2b diagnostic-only: audit_pack diagnoses cleanly, issue_attestation is ALWAYS blocked."""
     ctx = _setup_au_pack(tmp_path)
-    # PR2a leaves SUPPORTED_*_DOMAINS empty; opt in locally for synthetic publisher tests only.
-    monkeypatch.setattr(dpv.dev_pack_census, 'SUPPORTED_DOMAINS', ('au',))
-    monkeypatch.setattr(dpv.dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au',))
-    # Valid synthetic run
+    inv_cases = _au_future_invariance_cases()
     pre_report = dpv.audit_pack(
         'au',
         pack_path=ctx['pack_path'],
         allowed_dates_path=ctx['dates_path'],
         census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
         control_root=ctx['ctl'],
         verifier=VERIFIER,
         sources=ctx['sources'],
         evidence=ctx['evidence'],
         census_builder=lambda domain, idx, src: ctx['expected_census'],
         pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
         allowed_roots=(ctx['data_root'],),
     )
     assert pre_report['status'] == 'blocked'  # signoff still missing
+    with pytest.raises(dpv.AttestationRefused, match='blocked'):
+        dpv.issue_attestation(ctx['ctl'], 'au', pre_report, allowed_roots=(ctx['data_root'],))
+    assert not (ctx['ctl'] / 'learning/v2/packs/au.verification.json').exists()
+
     signoff = _make_signoff(ctx['ctl'], pre_report)
     verified_report = dpv.audit_pack(
         'au',
         pack_path=ctx['pack_path'],
         allowed_dates_path=ctx['dates_path'],
         census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
         control_root=ctx['ctl'],
         verifier=VERIFIER,
         signoff=signoff,
@@ -243,24 +349,15 @@ def test_issue_attestation_and_self_certification_blocked(tmp_path, monkeypatch)
         evidence=ctx['evidence'],
         census_builder=lambda domain, idx, src: ctx['expected_census'],
         pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
         allowed_roots=(ctx['data_root'],),
     )
-    assert verified_report['status'] == 'verified'
-    target, state = dpv.issue_attestation(ctx['ctl'], 'au', verified_report, allowed_roots=(ctx['data_root'],))
-    assert state == 'published' and target.is_file() and not os.access(target, os.W_OK)
-
-    # Idempotent retry with identical content
-    target2, state2 = dpv.issue_attestation(ctx['ctl'], 'au', verified_report, allowed_roots=(ctx['data_root'],))
-    assert target2 == target and state2 == 'exists_identical'
-
-    # Different content refused (never overwrites)
-    alt = dict(verified_report, sources=[{'kind': 'other', 'sha256': 'b' * 64}])
-    alt['audit_result'] = dpv.audit_result_body(alt)
-    alt['audit_result_sha256'] = dpv.audit_result_sha256(alt['audit_result'])
-    alt_signoff = _make_signoff(ctx['ctl'], alt, thread_id='thread-sign-2', ts_offset=5.0)
-    alt['signoff'] = alt_signoff
-    with pytest.raises(dpv.AttestationCollision):
-        dpv.issue_attestation(ctx['ctl'], 'au', alt, allowed_roots=(ctx['data_root'],))
+    assert verified_report['status'] == 'diagnostic_pass'  # 只診斷：未開放簽署唔准報 verified
+    assert verified_report['future_invariance']['verified'] is True
+    # PR2b diagnostic-only: even a fully verified diagnostic report MUST NOT issue an attestation
+    with pytest.raises(dpv.AttestationRefused, match='blocked'):
+        dpv.issue_attestation(ctx['ctl'], 'au', verified_report, allowed_roots=(ctx['data_root'],))
+    assert not (ctx['ctl'] / 'learning/v2/packs/au.verification.json').exists()
 
     # Same producer & verifier identity blocked
     self_rep = dpv.audit_pack(
@@ -268,6 +365,8 @@ def test_issue_attestation_and_self_certification_blocked(tmp_path, monkeypatch)
         pack_path=ctx['pack_path'],
         allowed_dates_path=ctx['dates_path'],
         census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
         control_root=ctx['ctl'],
         verifier=PRODUCER,
         signoff=signoff,
@@ -275,6 +374,7 @@ def test_issue_attestation_and_self_certification_blocked(tmp_path, monkeypatch)
         evidence=ctx['evidence'],
         census_builder=lambda domain, idx, src: ctx['expected_census'],
         pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
         allowed_roots=(ctx['data_root'],),
     )
     assert self_rep['status'] == 'blocked'
@@ -344,33 +444,76 @@ def test_evidence_allowlist_symlink_and_external_offline(tmp_path, monkeypatch):
 
 
 def test_publish_atomic_concurrent_and_crash(tmp_path, monkeypatch):
-    target = tmp_path / 'packs' / 'au.verification.json'
+    # Direct publish_atomic_exclusive calls MUST be refused without issue_attestation token
+    direct_target = tmp_path / 'packs' / 'au.verification.json'
     raw = (canonical({'ok': True, 'n': 1}) + '\n').encode('utf-8')
+    with pytest.raises(dpv.AttestationRefused):
+        dpv.publish_atomic_exclusive(direct_target, raw)
+    with pytest.raises(dpv.AttestationRefused):
+        dpv.publish_atomic_exclusive(direct_target, raw, _issue_token='forged-token')
+    assert not direct_target.exists()
+    assert not direct_target.parent.exists()
 
-    # Concurrent identical writers: exactly one publishes, rest see exists_identical
+    # Even with a valid token, missing parent directory MUST fail closed without mkdir (no symlink follow)
+    tok = 't' * 64
+    norm_t = os.path.normpath(str(direct_target))
+    dpv._PUBLISH_TOKENS[tok] = (norm_t, hashlib.sha256(raw).hexdigest())
+    try:
+        with pytest.raises(dpv.AttestationRefused, match='missing'):
+            dpv.publish_atomic_exclusive(direct_target, raw, _issue_token=tok)
+    finally:
+        dpv._PUBLISH_TOKENS.pop(tok, None)
+    assert not direct_target.parent.exists()
+
+    # Missing lock directory MUST fail closed without mkdir
+    direct_target.parent.mkdir()
+    missing_lock = tmp_path / 'missing_lock_dir' / 'x.lock'
+    tok2 = 'u' * 64
+    dpv._PUBLISH_TOKENS[tok2] = (norm_t, hashlib.sha256(raw).hexdigest())
+    try:
+        with pytest.raises(dpv.AttestationRefused, match='lock directory missing'):
+            dpv.publish_atomic_exclusive(direct_target, raw, lock_path=missing_lock, _issue_token=tok2)
+    finally:
+        dpv._PUBLISH_TOKENS.pop(tok2, None)
+    assert not missing_lock.parent.exists()
+    assert not direct_target.exists()
+
+    # Concurrent identical writers with pre-existing dir: exactly one publishes, rest see exists_identical
+    def _publish_with_tok(_):
+        t = os.urandom(16).hex()
+        with dpv._PUBLISH_LOCK:
+            dpv._PUBLISH_TOKENS[t] = (norm_t, hashlib.sha256(raw).hexdigest())
+        return dpv.publish_atomic_exclusive(direct_target, raw, _issue_token=t)
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(lambda _: dpv.publish_atomic_exclusive(target, raw), range(6)))
-    assert results.count('published') == 1
-    assert results.count('exists_identical') == 5
-    assert target.read_bytes() == raw
+        states = list(pool.map(_publish_with_tok, range(6)))
+    assert states.count('published') == 1
+    assert states.count('exists_identical') == 5
+    assert direct_target.is_file() and not os.access(direct_target, os.W_OK)
 
     # Mid-write crash leaves no target and cleans up tmp
-    target2 = tmp_path / 'packs' / 'hkjc.verification.json'
+    target2 = tmp_path / 'packs2' / 'au.verification.json'
+    target2.parent.mkdir()
+    norm_t2 = os.path.normpath(str(target2))
 
     def boom(label):
         if label == 'after_tmp_fsync':
             raise RuntimeError('simulated crash')
 
     monkeypatch.setattr(dpv, '_crash_point', boom)
+    tok3 = 'v' * 64
+    dpv._PUBLISH_TOKENS[tok3] = (norm_t2, hashlib.sha256(raw).hexdigest())
     with pytest.raises(RuntimeError, match='simulated crash'):
-        dpv.publish_atomic_exclusive(target2, raw)
+        dpv.publish_atomic_exclusive(target2, raw, _issue_token=tok3)
     assert not target2.exists()
     assert not list(target2.parent.glob('.*.tmp.*'))
 
     # Recovery retry succeeds cleanly
     monkeypatch.setattr(dpv, '_crash_point', lambda label: None)
-    assert dpv.publish_atomic_exclusive(target2, raw) == 'published'
-    assert target2.read_bytes() == raw
+    tok4 = 'w' * 64
+    dpv._PUBLISH_TOKENS[tok4] = (norm_t2, hashlib.sha256(raw).hexdigest())
+    state = dpv.publish_atomic_exclusive(target2, raw, _issue_token=tok4)
+    assert state == 'published' and target2.is_file()
 
 @pytest.mark.parametrize('model,accepted', [
     ('gpt-6.2-sol', True), ('gpt-6.2-astra', True),
@@ -394,20 +537,22 @@ def test_attestation_rejects_stale_policy():
 
 
 def test_attack_signoff_reused_after_unsupported_to_verified(tmp_path):
-    """Attack 1: signoff over an unsupported audit must become invalid if flipped to verified."""
+    """Attack 1: signoff over a blocked/unsupported audit must become invalid if flipped to verified."""
     ctx = _setup_au_pack(tmp_path)
     unsup_report = dpv.audit_pack(
         'au',
         pack_path=ctx['pack_path'],
         allowed_dates_path=ctx['dates_path'],
         census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
         control_root=ctx['ctl'],
         verifier=VERIFIER,
         sources=ctx['sources'],
         evidence=ctx['evidence'],
         allowed_roots=(ctx['data_root'],),
     )
-    assert unsup_report['status'] == 'unsupported'
+    assert unsup_report['status'] == 'blocked'
     unsup_sig = _make_signoff(ctx['ctl'], unsup_report, thread_id='thread-unsup-1', ts_offset=10.0)
 
     # Flip top-level fields only without updating sealed audit_result
@@ -417,8 +562,8 @@ def test_attack_signoff_reused_after_unsupported_to_verified(tmp_path):
         race_completeness='verified',
         pit_provenance='verified',
         blockers=[],
-        census_result={'domain': 'au', 'status': 'verified', 'verified': True, 'reason': None},
-        pit_result={'domain': 'au', 'status': 'verified', 'verified': True, 'reason': None},
+        census_result={'domain': 'au', 'result_type': 'census_result', 'status': 'verified', 'verified': True, 'reason': None, 'pack_sha256': ctx['pack_sha']},
+        pit_result={'domain': 'au', 'result_type': 'pit_result', 'status': 'verified', 'verified': True, 'reason': None, 'pack_sha256': ctx['pack_sha']},
         signoff=unsup_sig,
     )
     ok, reason, _ = dpv.verify_signoff(ctx['ctl'], forged_top, allow_signoff_blockers=False)
@@ -435,12 +580,14 @@ def test_attack_signoff_reused_after_unsupported_to_verified(tmp_path):
     with pytest.raises(dpv.AttestationRefused):
         dpv.issue_attestation(ctx['ctl'], 'au', forged_both, allowed_roots=(ctx['data_root'],))
 
-    # Reusing the unsupported signoff on a genuinely verified audit_pack run must still fail
+    # Reusing the blocked signoff on a genuinely verified audit_pack run must still fail
     reused = dpv.audit_pack(
         'au',
         pack_path=ctx['pack_path'],
         allowed_dates_path=ctx['dates_path'],
         census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
         control_root=ctx['ctl'],
         verifier=VERIFIER,
         signoff=unsup_sig,
@@ -501,61 +648,31 @@ def test_attack_symlink_root_and_alias_rejected(tmp_path):
     assert ok and reason is None
 
 
-def test_issue_attestation_blocked_for_all_domains_without_creating_path(tmp_path, monkeypatch):
-    """PR2a: no domain can issue an attestation or occupy learning/v2/packs/ while SUPPORTED_* are empty."""
+def test_issue_attestation_blocked_for_unimplemented_and_unsigned_domains(tmp_path, monkeypatch):
+    """PR2b diagnostic-only: SUPPORTED_* are empty; DIAGNOSTIC_* only contain 'au'; signing ALWAYS blocked."""
     assert dpv.dev_pack_census.SUPPORTED_DOMAINS == ()
     assert dpv.dev_pack_pit.SUPPORTED_PIT_DOMAINS == ()
+    assert dpv.dev_pack_census.DIAGNOSTIC_DOMAINS == frozenset({'au'})
+    assert dpv.dev_pack_pit.DIAGNOSTIC_PIT_DOMAINS == frozenset({'au'})
 
     ctx = _setup_au_pack(tmp_path)
-    pre_report = dpv.audit_pack(
-        'au',
-        pack_path=ctx['pack_path'],
-        allowed_dates_path=ctx['dates_path'],
-        census_path=ctx['census_path'],
-        control_root=ctx['ctl'],
-        verifier=VERIFIER,
-        sources=ctx['sources'],
-        evidence=ctx['evidence'],
-        census_builder=lambda domain, idx, src: ctx['expected_census'],
-        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
-        allowed_roots=(ctx['data_root'],),
-    )
-    signoff = _make_signoff(ctx['ctl'], pre_report)
-    verified_report = dpv.audit_pack(
-        'au',
-        pack_path=ctx['pack_path'],
-        allowed_dates_path=ctx['dates_path'],
-        census_path=ctx['census_path'],
-        control_root=ctx['ctl'],
-        verifier=VERIFIER,
-        signoff=signoff,
-        sources=ctx['sources'],
-        evidence=ctx['evidence'],
-        census_builder=lambda domain, idx, src: ctx['expected_census'],
-        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
-        allowed_roots=(ctx['data_root'],),
-    )
-    assert verified_report['status'] == 'verified'
+    verified_report = _build_verified_au_report(ctx)
+    assert verified_report['status'] == 'diagnostic_pass'  # 只診斷：未開放簽署唔准報 verified
 
-    # Even with a verified synthetic report + valid signoff, every domain is refused immediately
+    # ALL domains (including 'au') MUST be refused unconditionally
     for domain in ('au', 'hkjc', 'nba', 'tennis', 'unknown'):
-        rep = verified_report if domain == 'au' else dict(verified_report, domain=domain)
+        rep = dict(verified_report, domain=domain)
         with pytest.raises(dpv.AttestationRefused, match='blocked'):
             dpv.issue_attestation(ctx['ctl'], domain, rep, allowed_roots=(ctx['data_root'],))
         assert not (ctx['ctl'] / 'learning' / 'v2' / 'packs' / f'{domain}.verification.json').exists()
-    assert not (ctx['ctl'] / 'learning' / 'v2' / 'packs').exists()  # 簽署 fixture 可能已建 learning/
+    assert not (ctx['ctl'] / 'learning' / 'v2' / 'packs').exists()
 
-    # Partial opt-in (only census OR only PIT) must still block and leave no path behind
+    # Even if SUPPORTED_* were monkeypatched open, PR2b diagnostic-only issue_attestation still refuses
     monkeypatch.setattr(dpv.dev_pack_census, 'SUPPORTED_DOMAINS', ('au',))
-    with pytest.raises(dpv.AttestationRefused, match='blocked'):
-        dpv.issue_attestation(ctx['ctl'], 'au', verified_report, allowed_roots=(ctx['data_root'],))
-    assert not (ctx['ctl'] / 'learning' / 'v2' / 'packs').exists()  # 簽署 fixture 可能已建 learning/
-
-    monkeypatch.setattr(dpv.dev_pack_census, 'SUPPORTED_DOMAINS', ())
     monkeypatch.setattr(dpv.dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au',))
     with pytest.raises(dpv.AttestationRefused, match='blocked'):
         dpv.issue_attestation(ctx['ctl'], 'au', verified_report, allowed_roots=(ctx['data_root'],))
-    assert not (ctx['ctl'] / 'learning' / 'v2' / 'packs').exists()  # 簽署 fixture 可能已建 learning/
+    assert not (ctx['ctl'] / 'learning' / 'v2' / 'packs').exists()
 
 
 def test_attack_symlink_root_and_subdir_listed_together(tmp_path):
@@ -623,3 +740,412 @@ def test_attack_symlink_root_and_subdir_listed_together(tmp_path):
         allowed_roots=(good_dir, good_sub),
     )
     assert ok and reason is None
+
+
+def test_result_artifact_pack_sha_binding_and_missing_file_refused(tmp_path):
+    """PR2b fixes: result files must exist, match result_type, and bind to pack_sha256."""
+    ctx = _setup_au_pack(tmp_path)
+    inv_cases = _au_future_invariance_cases()
+
+    # 1. Missing real result files: verify_result_artifact(require_file=True) rejects; issue_attestation refused
+    no_file_pre = dpv.audit_pack(
+        'au',
+        pack_path=ctx['pack_path'],
+        allowed_dates_path=ctx['dates_path'],
+        census_path=ctx['census_path'],
+        control_root=ctx['ctl'],
+        verifier=VERIFIER,
+        sources=ctx['sources'],
+        evidence=ctx['evidence'],
+        census_builder=lambda domain, idx, src: ctx['expected_census'],
+        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
+        allowed_roots=(ctx['data_root'],),
+    )
+    ok_nf, reason_nf, _ = dpv.verify_result_artifact(
+        no_file_pre, 'census_result', 'census', domain='au', allowed_roots=(ctx['data_root'],), require_file=True,
+    )
+    assert not ok_nf and reason_nf == 'census_result_path_missing'
+    with pytest.raises(dpv.AttestationRefused, match='blocked'):
+        dpv.issue_attestation(ctx['ctl'], 'au', no_file_pre, allowed_roots=(ctx['data_root'],))
+    assert not (ctx['ctl'] / 'learning' / 'v2' / 'packs' / 'au.verification.json').exists()
+
+    # 2. Cross-pack reuse: census_result.json bound to another pack_sha256 MUST fail
+    other_census_res = ctx['data_root'] / 'other_census_result.json'
+    other_census_res.write_text(json.dumps({
+        'domain': 'au', 'result_type': 'census_result', 'status': 'verified', 'verified': True, 'pack_sha256': '9' * 64,
+    }))
+    ev_other = [
+        ctx['evidence'][0],
+        {'type': 'census', 'path': str(other_census_res), 'sha256': _sha_file(other_census_res)},
+        ctx['evidence'][2],
+    ]
+    cross_rep = dpv.audit_pack(
+        'au',
+        pack_path=ctx['pack_path'],
+        allowed_dates_path=ctx['dates_path'],
+        census_path=ctx['census_path'],
+        census_result_path=other_census_res,
+        pit_result_path=ctx['pit_result_path'],
+        control_root=ctx['ctl'],
+        verifier=VERIFIER,
+        sources=ctx['sources'],
+        evidence=ev_other,
+        census_builder=lambda domain, idx, src: ctx['expected_census'],
+        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
+        allowed_roots=(ctx['data_root'],),
+    )
+    assert cross_rep['status'] == 'blocked'
+    assert 'census_result_pack_sha_mismatch' in {b['reason'] for b in cross_rep['blockers']}
+
+    # 3. Same JSON CANNOT impersonate both census_result and pit_result (result_type check)
+    impersonate_att = {
+        'pack_sha256': ctx['pack_sha'],
+        'pit_result': {
+            'domain': 'au', 'result_type': 'pit_result', 'status': 'verified', 'verified': True,
+            'pack_sha256': ctx['pack_sha'],
+            'path': str(ctx['census_result_path']),
+            'sha256': _sha_file(ctx['census_result_path']),
+        },
+        'evidence': [{'type': 'pit_lineage', 'path': str(ctx['census_result_path']), 'sha256': _sha_file(ctx['census_result_path'])}],
+    }
+    ok_imp, reason_imp, _ = dpv.verify_result_artifact(
+        impersonate_att, 'pit_result', 'pit_lineage', domain='au', allowed_roots=(ctx['data_root'],), require_file=True,
+    )
+    assert not ok_imp and reason_imp == 'pit_result_type_mismatch'
+
+    imp_rep = dpv.audit_pack(
+        'au',
+        pack_path=ctx['pack_path'],
+        allowed_dates_path=ctx['dates_path'],
+        census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['census_result_path'],
+        control_root=ctx['ctl'],
+        verifier=VERIFIER,
+        sources=ctx['sources'],
+        evidence=[
+            ctx['evidence'][0],
+            ctx['evidence'][1],
+            {'type': 'pit_lineage', 'path': str(ctx['census_result_path']), 'sha256': _sha_file(ctx['census_result_path'])},
+        ],
+        census_builder=lambda domain, idx, src: ctx['expected_census'],
+        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=inv_cases,
+        allowed_roots=(ctx['data_root'],),
+    )
+    assert imp_rep['status'] == 'blocked'
+    assert 'pit_result_type_mismatch' in {b['reason'] for b in imp_rep['blockers']}
+
+    # 4. Direct verify_result_artifact() rejects missing result_type and missing pack_sha256
+    no_type_res = ctx['data_root'] / 'no_type_result.json'
+    no_type_res.write_text(json.dumps({'domain': 'au', 'status': 'verified', 'verified': True, 'pack_sha256': ctx['pack_sha']}))
+    no_type_att = {
+        'pack_sha256': ctx['pack_sha'],
+        'census_result': {
+            'domain': 'au', 'result_type': 'census_result', 'status': 'verified', 'verified': True,
+            'pack_sha256': ctx['pack_sha'], 'path': str(no_type_res), 'sha256': _sha_file(no_type_res),
+        },
+        'evidence': [{'type': 'census', 'path': str(no_type_res), 'sha256': _sha_file(no_type_res)}],
+    }
+    ok_nt, reason_nt, _ = dpv.verify_result_artifact(
+        no_type_att, 'census_result', 'census', domain='au', allowed_roots=(ctx['data_root'],), require_file=True,
+    )
+    assert not ok_nt and reason_nt == 'census_result_type_mismatch'
+
+    no_sha_res = ctx['data_root'] / 'no_sha_result.json'
+    no_sha_res.write_text(json.dumps({'domain': 'au', 'result_type': 'census_result', 'status': 'verified', 'verified': True}))
+    fake_att = {
+        'pack_sha256': ctx['pack_sha'],
+        'census_result': {
+            'domain': 'au', 'result_type': 'census_result', 'status': 'verified', 'verified': True,
+            'pack_sha256': ctx['pack_sha'], 'path': str(no_sha_res), 'sha256': _sha_file(no_sha_res),
+        },
+        'evidence': [{'type': 'census', 'path': str(no_sha_res), 'sha256': _sha_file(no_sha_res)}],
+    }
+    ok, reason, _ = dpv.verify_result_artifact(
+        fake_att, 'census_result', 'census', domain='au', allowed_roots=(ctx['data_root'],), require_file=True,
+    )
+    assert not ok and reason == 'census_result_pack_sha_mismatch'
+
+
+def test_open_regular_nofollow_rejects_symlink_parent(tmp_path):
+    """PR2b TOCTOU fix: dir_fd + O_NOFOLLOW traversal rejects symlinked parent directories."""
+    import errno
+
+    real_dir = tmp_path / 'real'
+    real_dir.mkdir()
+    secret = real_dir / 'file.json'
+    secret.write_text('{}')
+    allowed_root = tmp_path / 'root'
+    allowed_root.mkdir()
+    link_parent = allowed_root / 'sub'
+    link_parent.symlink_to(real_dir)
+
+    with pytest.raises(OSError) as exc_info:
+        dpv._open_regular_nofollow(link_parent / 'file.json', root=allowed_root)
+    assert exc_info.value.errno in (errno.ELOOP, errno.ENOTDIR)  # macOS O_DIRECTORY|O_NOFOLLOW 報 ENOTDIR
+
+
+def _build_au_offline_sources(tmp_path: Path, *, csv_rows: str | None = None,
+                              pred_horses: list[str] | None = None,
+                              excluded_races: list[dict] | None = None,
+                              extra_result_html: str = ''):
+    cal_dir = tmp_path / 'ra_cal'
+    cal_dir.mkdir(parents=True, exist_ok=True)
+    states = ('NSW', 'VIC', 'QLD', 'WA', 'SA', 'TAS', 'ACT', 'NT')
+    ra_calendars = {}
+    for st in states:
+        p = cal_dir / f'{st}.html'
+        if st == 'NSW':
+            p.write_text(
+                '<html><body>'
+                '<a href="/FreeFields/Acceptances.aspx?Key=2026Aug05,NSW,Royal%20Randwick">Royal Randwick</a>'
+                '</body></html>',
+                encoding='utf-8',
+            )
+        else:
+            p.write_text('<html><body>no meetings</body></html>', encoding='utf-8')
+        ra_calendars[st] = str(p)
+
+    acc_path = tmp_path / 'acceptances.html'
+    acc_path.write_text(
+        '<html><body><table>'
+        '<tr><td colspan="4">Race 1 - 12:30PM Maiden Plate</td></tr>'
+        '<tr><th>No</th><th>Horse</th><th>Barrier</th><th>Hcp Rating</th></tr>'
+        '<tr><td>1</td><td>Alpha Star</td><td>1</td><td>65</td></tr>'
+        '<tr><td>2</td><td>Beta Moon</td><td>2</td><td>62</td></tr>'
+        '</table></body></html>',
+        encoding='utf-8',
+    )
+
+    res_path = tmp_path / 'results.html'
+    res_path.write_text(
+        '<html><head><title>Racing Australia - Results</title></head><body>'
+        '<h1>Royal Randwick 05 August 2026</h1>'
+        '<table>'
+        '<tr><td colspan="4">Race 1 - 12:30PM Maiden Plate</td></tr>'
+        '<tr><td><span class="Finish">1</span></td><td>0.5L</td><td>1</td><td class="horse">Alpha Star</td></tr>'
+        '<tr><td><span class="Finish">2</span></td><td>1.0L</td><td>2</td><td class="horse">Beta Moon</td></tr>'
+        f'{extra_result_html}'
+        '</table></body></html>',
+        encoding='utf-8',
+    )
+
+    csv_path = tmp_path / 'AU_Historical_Raw_Race_Results.csv'
+    default_csv = (
+        'Date,Track,Race,Distance,Condition,Pos,Horse,Barrier,Weight,Jockey,Trainer,Margin,SP,Time,Time_Source\n'
+        '2026-08-05,Randwick,1,1200,Good 4,1,Alpha Star,1,58,J1,T1,0,3.0,70.0,official\n'
+        '2026-08-05,Randwick,1,1200,Good 4,2,Beta Moon,2,57,J2,T2,0.5,4.0,70.1,official\n'
+    )
+    csv_path.write_text(csv_rows if csv_rows is not None else default_csv, encoding='utf-8')
+
+    pred_path = tmp_path / 'sealed_pred.json'
+    pred_path.write_text(json.dumps({
+        'date': '2026-08-05',
+        'venue': 'Randwick',
+        'races': [{'race': 1, 'horses': pred_horses if pred_horses is not None else ['Alpha Star', 'Beta Moon']}],
+    }), encoding='utf-8')
+
+    sources = {
+        'ra_calendars': ra_calendars,
+        'ra_acceptances': [{'date': '2026-08-05', 'venue': 'Randwick', 'path': str(acc_path)}],
+        'ra_results': [{'date': '2026-08-05', 'venue': 'Randwick', 'path': str(res_path)}],
+        'historical_results_csv': str(csv_path),
+        'sealed_predictions': [{'date': '2026-08-05', 'venue': 'Randwick', 'path': str(pred_path)}],
+    }
+    if excluded_races is not None:
+        sources['excluded_races'] = excluded_races
+    return sources
+
+
+def test_au_expected_census_offline_sources_and_diagnostics(tmp_path, monkeypatch):
+    """PR2b AU census: requires independent calendar witness; catches missing days, out-of-dev & pack JSON."""
+    cal_witness = lambda _st, _d, _sha: '2026-08-05T01:00:00+00:00'
+
+    # Complete matching offline fixture WITH independent calendar witness
+    sources = _build_au_offline_sources(tmp_path / 'ok')
+    sources_witnessed = dict(sources, ra_calendar_witness=cal_witness)
+    res = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, sources_witnessed)
+    assert res['status'] == 'verified' and res['verified'] is True
+    assert res['result_type'] == 'census_result'
+    assert res['ra_calendar_provenance'] == 'witnessed'
+    assert res['races'] == [['2026-08-05', 'Royal Randwick', '1']]
+    assert res['allowed_dates'] == ['2026-08-05']
+    assert res['missing_days'] == []
+    assert res['participants'] == {'2026-08-05|Royal Randwick|1': ['alphastar', 'betamoon']}
+    assert res['per_day']['2026-08-05']['counts']['ra_results'] == 1
+
+    # Without witness (even with self-declared ra_calendar_is_live=False), MUST stay blocked
+    unwitnessed = dict(sources, ra_calendar_is_live=False)
+    res_unw = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, unwitnessed)
+    assert not res_unw['verified'] and 'ra_calendar_provenance_unverified' in res_unw['blockers']
+    assert res_unw['ra_calendar_provenance'] == 'unverified_no_independent_witness'
+    # Diagnostics are still populated
+    assert res_unw['per_day']['2026-08-05']['counts']['ra_results'] == 1
+
+    # Post-day calendar witness blocked
+    late_cal_src = dict(sources, ra_calendar_witness=lambda _st, _d, _sha: '2026-08-06T00:00:00+00:00')
+    res_late_cal = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, late_cal_src)
+    assert not res_late_cal['verified'] and 'ra_calendar_provenance_unverified' in res_late_cal['blockers']
+
+    # Missing source blocks
+    incomplete = dict(sources_witnessed)
+    del incomplete['historical_results_csv']
+    res_inc = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, incomplete)
+    assert not res_inc['verified'] and res_inc['reason'] == 'au_sources_incomplete'
+    assert 'historical_results_csv' in res_inc['missing_sources']
+
+    # Rolling live calendar rejected
+    live_src = dict(sources_witnessed, ra_calendar_is_live=True)
+    res_live = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, live_src)
+    assert not res_live['verified'] and res_live['reason'] == 'ra_live_calendar_insufficient'
+
+    # Date outside AU dev bounds rejected (never reads holdout dates)
+    res_oos = dev_pack_census.build_expected_census('au', {'dates': ['2026-12-01']}, sources_witnessed)
+    assert not res_oos['verified'] and res_oos['reason'] == 'dev_dates_outside_au_dev'
+
+    # Astra C582-590 counterexample: omitting an entire day (0 meetings + 0 races) MUST block with missing_day
+    res_miss_day = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05', '2026-08-06']}, sources_witnessed,
+    )
+    assert not res_miss_day['verified'] and res_miss_day['status'] == 'blocked'
+    assert res_miss_day['missing_days'] == ['2026-08-06']
+    assert 'missing_day' in res_miss_day['blockers']
+    assert res_miss_day['per_day']['2026-08-06']['missing_day'] is True
+
+    # Missing race in CSV triggers source_conflict with per-day diagnostic
+    header_only_csv = (
+        'Date,Track,Race,Distance,Condition,Pos,Horse,Barrier,Weight,Jockey,Trainer,Margin,SP,Time,Time_Source\n'
+    )
+    src_miss = _build_au_offline_sources(tmp_path / 'miss_csv', csv_rows=header_only_csv)
+    src_miss['ra_calendar_witness'] = cal_witness
+    res_miss = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_miss)
+    assert not res_miss['verified'] and res_miss['reason'] == 'source_conflict'
+    assert res_miss['per_day']['2026-08-05']['missing_in_source']['historical_results_csv'] == [
+        ['2026-08-05', 'Royal Randwick', '1'],
+    ]
+
+    # Astra C424-437: out-of-dev CSV row (2026-12-01) is skipped before parsing trailing columns
+    csv_with_holdout = (
+        'Date,Track,Race,Distance,Condition,Pos,Horse,Barrier,Weight,Jockey,Trainer,Margin,SP,Time,Time_Source\n'
+        '2026-08-05,Randwick,1,1200,Good 4,1,Alpha Star,1,58,J1,T1,0,3.0,70.0,official\n'
+        '2026-08-05,Randwick,1,1200,Good 4,2,Beta Moon,2,57,J2,T2,0.5,4.0,70.1,official\n'
+        '2026-12-01,\xff\xfeCORRUPT_HOLDOUT_BYTES\n'
+    )
+    csv_holdout_path = tmp_path / 'ok' / 'holdout_mixed.csv'
+    csv_holdout_path.write_bytes(csv_with_holdout.encode('latin-1'))
+    src_csv_h = dict(sources_witnessed, historical_results_csv=str(csv_holdout_path))
+    res_csv_h = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_csv_h)
+    assert res_csv_h['verified'] is True
+    csv_dig = next(s for s in res_csv_h['sources'] if s['kind'] == 'historical_results_csv_dev_slice')
+    assert csv_dig['skipped_outside_dev_rows'] == 1
+
+    # Astra C471-500: out-of-dev sealed_predictions file is NEVER opened
+    missing_holdout_pred = tmp_path / 'never_read_2026-12-01.json'
+    src_pred_h = dict(
+        sources_witnessed,
+        sealed_predictions=list(sources_witnessed['sealed_predictions']) + [
+            {'date': '2026-12-01', 'venue': 'Randwick', 'path': str(missing_holdout_pred)},
+        ],
+    )
+    res_pred_h = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_pred_h)
+    assert not res_pred_h['verified']
+    assert any(c.get('kind') == 'date_outside_au_dev' and c.get('date') == '2026-12-01' for c in res_pred_h['conflicts'])
+    assert not any(e.get('path') == str(missing_holdout_pred) for e in res_pred_h['source_errors'])
+
+    # Astra C471-500: sealed_predictions JSON containing pack 'records' is rejected (circular self-cert)
+    fake_pack_pred = tmp_path / 'fake_pack_pred.json'
+    fake_pack_pred.write_text(json.dumps({
+        'domain': 'au',
+        'date': '2026-08-05',
+        'records': [{'date': '2026-08-05', 'meeting': 'Randwick', 'race': 1, 'rows': []}],
+    }), encoding='utf-8')
+    src_circ = dict(
+        sources_witnessed,
+        sealed_predictions=[{'date': '2026-08-05', 'venue': 'Randwick', 'path': str(fake_pack_pred)}],
+    )
+    res_circ = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_circ)
+    assert not res_circ['verified'] and 'circular_pack_input_rejected' in res_circ['blockers']
+
+    # Duplicate CSV row triggers duplicate_race
+    dup_csv = (
+        'Date,Track,Race,Distance,Condition,Pos,Horse,Barrier,Weight,Jockey,Trainer,Margin,SP,Time,Time_Source\n'
+        '2026-08-05,Randwick,1,1200,Good 4,1,Alpha Star,1,58,J1,T1,0,3.0,70.0,official\n'
+        '2026-08-05,Randwick,1,1200,Good 4,1,Alpha Star,1,58,J1,T1,0,3.0,70.0,official\n'
+        '2026-08-05,Randwick,1,1200,Good 4,2,Beta Moon,2,57,J2,T2,0.5,4.0,70.1,official\n'
+    )
+    src_dup = _build_au_offline_sources(tmp_path / 'dup_csv', csv_rows=dup_csv)
+    src_dup['ra_calendar_witness'] = cal_witness
+    res_dup = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_dup)
+    assert not res_dup['verified'] and 'duplicate_race' in res_dup['blockers']
+
+    # Invalid official race recorded as exclusion
+    bad_race_html = (
+        '<tr><td colspan="4">Race 2 - 1:05PM Abandoned</td></tr>'
+        '<tr><td><span class="Finish">FF</span></td><td>-</td><td>1</td><td class="horse">Gamma</td></tr>'
+    )
+    src_excl = _build_au_offline_sources(tmp_path / 'excl', extra_result_html=bad_race_html)
+    src_excl['ra_calendar_witness'] = cal_witness
+    res_excl = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, src_excl)
+    assert res_excl['verified'] is True
+    assert any(e['reason'] == 'ra_result_invalid' and e['race'] == '2' for e in res_excl['exclusions'])
+
+    # External archive volume offline blocks cleanly
+    fake_vol = tmp_path / 'offline_vol'
+    monkeypatch.setattr(dev_pack_census, 'EXTERNAL_VOLUME', fake_vol)
+    off_src = dict(sources_witnessed, historical_results_csv=str(fake_vol / 'WongChoi-Archive/AU_Historical_Raw_Race_Results.csv'))
+    res_off = dev_pack_census.build_expected_census('au', {'dates': ['2026-08-05']}, off_src)
+    assert not res_off['verified'] and 'external_volume_not_mounted' in res_off['blockers']
+
+
+def test_audit_pack_accepts_mapping_sources_and_integrates_future_invariance(tmp_path):
+    """Astra 3 & 5: audit_pack accepts Mapping sources without false sources_missing and runs 4 AU leak checks."""
+    ctx = _setup_au_pack(tmp_path)
+    src_map = _build_au_offline_sources(tmp_path / 'src')
+    src_map['excluded_races'] = []  # optional empty list must not cause sources_missing
+
+    # Without future_invariance_cases -> blocked with missing_au_leak_check, NOT sources_missing
+    rep_no_inv = dpv.audit_pack(
+        'au',
+        pack_path=ctx['pack_path'],
+        allowed_dates_path=ctx['dates_path'],
+        census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
+        control_root=ctx['ctl'],
+        verifier=VERIFIER,
+        sources=src_map,
+        evidence=ctx['evidence'],
+        census_builder=lambda domain, idx, src: ctx['expected_census'],
+        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        allowed_roots=(ctx['data_root'],),
+    )
+    blocker_reasons = {b['reason'] for b in rep_no_inv['blockers']}
+    assert 'sources_missing' not in blocker_reasons
+    assert 'missing_au_leak_check' in blocker_reasons
+    assert rep_no_inv['future_invariance']['status'] == 'blocked'
+    source_names = {s['name'] for s in rep_no_inv['sources']}
+    assert set(dev_pack_census.AU_REQUIRED_SOURCES).issubset(source_names)
+
+    # With all 4 future_invariance_cases + leak probes -> future_invariance verified inside audit report
+    rep_with_inv = dpv.audit_pack(
+        'au',
+        pack_path=ctx['pack_path'],
+        allowed_dates_path=ctx['dates_path'],
+        census_path=ctx['census_path'],
+        census_result_path=ctx['census_result_path'],
+        pit_result_path=ctx['pit_result_path'],
+        control_root=ctx['ctl'],
+        verifier=VERIFIER,
+        sources=src_map,
+        evidence=ctx['evidence'],
+        census_builder=lambda domain, idx, src: ctx['expected_census'],
+        pit_checker=lambda domain, pack: {'status': 'verified', 'verified': True},
+        future_invariance_cases=_au_future_invariance_cases(),
+        allowed_roots=(ctx['data_root'],),
+    )
+    assert rep_with_inv['future_invariance']['verified'] is True
+    assert 'sources_missing' not in {b['reason'] for b in rep_with_inv['blockers']}
+    assert 'missing_au_leak_check' not in {b['reason'] for b in rep_with_inv['blockers']}

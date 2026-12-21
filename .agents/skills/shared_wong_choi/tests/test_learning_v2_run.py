@@ -107,10 +107,11 @@ def attest(ctl, domain, days=None, records=None, freeze=True, census_records=Non
     dates.write_text(json.dumps(allowed))
     census.write_text(json.dumps({'domain': domain, 'races': [[r['date'], r['meeting'], str(r['race'])]
                                                              for r in (census_records or records)]}))
+    pack_sha = sha(pack)
     c_doc = census_result_doc if census_result_doc is not None else {
-        'domain': domain, 'status': 'verified', 'verified': True}
+        'domain': domain, 'result_type': 'census_result', 'status': 'verified', 'verified': True, 'pack_sha256': pack_sha}
     p_doc = pit_result_doc if pit_result_doc is not None else {
-        'domain': domain, 'status': 'verified', 'verified': True}
+        'domain': domain, 'result_type': 'pit_result', 'status': 'verified', 'verified': True, 'pack_sha256': pack_sha}
     census_result_file.write_text(json.dumps(c_doc))
     pit_result_file.write_text(json.dumps(p_doc))
     inventory = None
@@ -142,9 +143,11 @@ def attest(ctl, domain, days=None, records=None, freeze=True, census_records=Non
                'census_path': str(census), 'census_sha256': sha(census),
                'inventory_sha256': inventory['sha256'] if inventory else 'f' * 64,
                'race_completeness': 'verified', 'pit_provenance': 'verified',
-               'census_result': {'domain': domain, 'status': 'verified', 'verified': True,
+               'census_result': {'domain': domain, 'result_type': 'census_result', 'status': 'verified', 'verified': True,
+                                 'pack_sha256': pack_sha,
                                  'path': str(census_result_file), 'sha256': sha(census_result_file)},
-               'pit_result': {'domain': domain, 'status': 'verified', 'verified': True,
+               'pit_result': {'domain': domain, 'result_type': 'pit_result', 'status': 'verified', 'verified': True,
+                              'pack_sha256': pack_sha,
                               'path': str(pit_result_file), 'sha256': sha(pit_result_file)},
                'sources': [{'kind': 'synthetic_test', 'sha256': sha(census)}],
                'producer': producer or {'id': 'prod-1', 'model': 'terra', 'thread_id': 't-prod'},
@@ -689,30 +692,37 @@ def test_verify_pack_rejects_stale_policy(ctl):
 
 
 def test_attack_verify_pack_blocks_unimplemented_and_tampered_results(ctl, monkeypatch):
-    """Attack 2: verify_pack blocks all domains without formal builders and re-verifies census/PIT files."""
-    write_queue(ctl, [draft('HQ-a', 'au')])
+    """Attack 2: verify_pack blocks unimplemented domains, tampered results, and cross-pack reuse."""
+    write_queue(ctl, [draft('HQ-a', 'hkjc')])
+    attest(ctl, 'hkjc')
+    # 1. With real unpatched PR2b SUPPORTED_* == (), BOTH AU and HKJC remain blocked as unsupported
+    assert dev_pack_census.SUPPORTED_DOMAINS == ()
+    assert dev_pack_pit.SUPPORTED_PIT_DOMAINS == ()
+    assert dev_pack_census.DIAGNOSTIC_DOMAINS == frozenset({'au'})
+    assert dev_pack_pit.DIAGNOSTIC_PIT_DOMAINS == frozenset({'au'})
     attest(ctl, 'au')
-    # 1. With real unpatched SUPPORTED_DOMAINS == () and SUPPORTED_PIT_DOMAINS == (), even valid synth is blocked
-    res = v2.verify_pack(v2.Paths(ctl), 'au')
-    assert not res['verified'] and res['reason'] == 'au_census_builder_unsupported'
+    res_au = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res_au['verified'] and res_au['reason'] == 'au_census_builder_unsupported'
+    res = v2.verify_pack(v2.Paths(ctl), 'hkjc')
+    assert not res['verified'] and res['reason'] == 'hkjc_census_builder_unsupported'
     record, code = run(ctl, 'run', '--init-ledger')
     assert code == 0 and record['status'] == 'blocked'
     assert ledger(ctl)['tested'] == 0
     assert db(ctl).execute('SELECT COUNT(*) FROM judgements').fetchone()[0] == 0
 
-    # 2. Even if formal builders were declared supported, unverified/tampered result files must block
+    # 2. Even if formal builders were declared supported, unverified/tampered/cross-pack result files must block
     monkeypatch.setattr(dev_pack_census, 'SUPPORTED_DOMAINS', ('au', 'hkjc'))
     monkeypatch.setattr(dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au', 'hkjc'))
 
     # 2a. Census result file says unsupported (even with valid SHA & signoff)
-    attest(ctl, 'au', census_result_doc={'domain': 'au', 'status': 'unsupported', 'verified': False})
+    attest(ctl, 'au', census_result_doc={'domain': 'au', 'result_type': 'census_result', 'status': 'unsupported', 'verified': False})
     res = v2.verify_pack(v2.Paths(ctl), 'au')
     assert not res['verified'] and res['reason'] == 'census_result_not_verified'
 
     # 2b. PIT result file tampered on disk after attestation
     attest(ctl, 'au')
     pit_file = ctl.parent / 'packs-au' / 'pit_result.json'
-    pit_file.write_text(json.dumps({'domain': 'au', 'status': 'unsupported', 'verified': False}))
+    pit_file.write_text(json.dumps({'domain': 'au', 'result_type': 'pit_result', 'status': 'unsupported', 'verified': False}))
     res = v2.verify_pack(v2.Paths(ctl), 'au')
     assert not res['verified'] and res['reason'] == 'evidence_sha_mismatch'
 
@@ -735,6 +745,13 @@ def test_attack_verify_pack_blocks_unimplemented_and_tampered_results(ctl, monke
     att_path.write_text(json.dumps(att))
     res = v2.verify_pack(v2.Paths(ctl), 'au')
     assert not res['verified'] and res['reason'] == 'audit_result_sha256_mismatch'
+
+    # 2e. Cross-pack reuse: census_result.json bound to a different pack_sha256 blocked
+    attest(ctl, 'au', census_result_doc={
+        'domain': 'au', 'result_type': 'census_result', 'status': 'verified', 'verified': True, 'pack_sha256': '9' * 64,
+    })
+    res = v2.verify_pack(v2.Paths(ctl), 'au')
+    assert not res['verified'] and res['reason'] == 'census_result_pack_sha_mismatch'
 
     # LORD ledger untouched throughout all attacks
     assert ledger(ctl)['tested'] == 0

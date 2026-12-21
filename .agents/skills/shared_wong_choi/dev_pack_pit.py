@@ -1,10 +1,18 @@
-"""Generic point-in-time (PIT) verification primitives for dev packs (PR2a).
+"""Point-in-time (PIT) verification primitives and AU adapter for dev packs (PR2a/PR2b).
 
 Enforces ``available_at <= decision_at < start_at`` in UTC while preserving original
-timezone labels. Domain-specific PIT adapters (AU / HKJC / NBA / tennis) are NOT
-implemented yet in PR2a: ``verify_feature_lineage()`` fails closed with
-``status='unsupported'`` unless ``allow_generic=True`` is explicitly passed (for
-synthetic unit tests or future PR2b-e domain adapters).
+timezone labels. PR2b implements the diagnostic-only AU PIT adapter using
+``au_first_seen_query.target_formguide_version()`` and
+``wongchoi_paths.prediction_snapshot_dir()``, plus the 4-check AU future-append
+invariance runner with post-decision injection leak probes. ``SUPPORTED_PIT_DOMAINS``
+remains empty so attestation/verify_pack stay blocked; ``DIAGNOSTIC_PIT_DOMAINS =
+frozenset({'au'})`` enables diagnostic PIT reports only. HKJC, NBA, and tennis remain
+``status='unsupported'`` pending PR2c-e.
+
+PR2c TODO (deferred while attestation issuance is closed):
+- Line 109 ``_sha256_file()`` and line 559 ``manifest_path.read_bytes()`` do not use
+  step-by-step ``dir_fd`` + ``O_NOFOLLOW`` traversal; harden against parent-dir TOCTOU
+  before enabling formal attestation/signing in PR2c.
 """
 from __future__ import annotations
 
@@ -75,7 +83,35 @@ KNOWN_LEAK_CHECKS = {
     ),
 }
 
+# Formal attestation/verify_pack support stays EMPTY in PR2b (diagnostic-only).
 SUPPORTED_PIT_DOMAINS: tuple[str, ...] = ()
+DIAGNOSTIC_PIT_DOMAINS: frozenset[str] = frozenset({'au'})
+_ISO_DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def _load_au_first_seen_query():
+    au_root = str(REPO / '.agents' / 'skills' / 'au_racing')
+    if au_root not in sys.path:
+        sys.path.insert(0, au_root)
+    import au_first_seen_query  # noqa: E402
+    return au_first_seen_query
+
+
+def _parse_au_race_identity(entry: Mapping) -> tuple[str, str, str] | None:
+    """Extract ``(meeting_date, venue, race_number)`` from entry fields or ``race_id``."""
+    m_date = entry.get('meeting_date')
+    venue = entry.get('venue')
+    race_no = entry.get('race_number')
+    if m_date and venue and race_no not in (None, ''):
+        ds, vs, rs = str(m_date).strip(), str(venue).strip(), str(race_no).strip()
+        if _ISO_DATE.fullmatch(ds) and vs and rs:
+            return ds, vs, rs
+    parts = str(entry.get('race_id') or '').split('|')
+    if len(parts) == 3:
+        ds, vs, rs = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if _ISO_DATE.fullmatch(ds) and vs and rs:
+            return ds, vs, rs
+    return None
 
 
 def _sha256_file(path: Path) -> str:
@@ -166,6 +202,187 @@ def check_pit_order(available_at, decision_at, start_at) -> tuple[bool, str | No
     return True, None, info
 
 
+def _verify_au_pit_sources(
+    entries_with_raw: list[tuple[int, Mapping, dict]],
+    *,
+    formguide_db_path: Path | str | None,
+    snapshot_meeting_dirs: Mapping[str, Path | str] | None,
+    archive_root: Path | None,
+    witness_root: Path | None,
+    observer: Callable | None,
+) -> tuple[list[dict], dict]:
+    """Verify AU Formguide First-Seen SHA/history SHA and prediction snapshots."""
+    errors: list[dict] = []
+    fg_stats = {'checked': 0, 'matched': 0, 'missing': 0, 'mismatches': 0}
+    snap_stats = {'checked': 0, 'verified': 0, 'blocked': 0, 'details': {}}
+
+    # 1. Verify Formguide versions via au_first_seen_query.target_formguide_version().
+    db_path = Path(formguide_db_path) if formguide_db_path is not None else None
+    db_ready = False
+    if db_path is None:
+        errors.append({'reason': 'au_formguide_db_missing', 'detail': 'formguide_db_path required for AU PIT verification'})
+    else:
+        try:
+            st = os.lstat(db_path)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                errors.append({'reason': 'au_formguide_db_invalid', 'path': str(db_path)})
+            else:
+                db_ready = True
+        except OSError as exc:
+            errors.append({'reason': 'au_formguide_db_missing', 'path': str(db_path), 'error': str(exc)})
+
+    fg_mod = _load_au_first_seen_query() if db_ready else None
+    fg_cache: dict[tuple[str, str, str, str], dict | None] = {}
+    meeting_windows: dict[tuple[str, str], dict] = {}
+
+    for idx, raw_entry, norm in entries_with_raw:
+        ident = _parse_au_race_identity(raw_entry)
+        if ident is None:
+            errors.append({'index': idx, 'race_id': norm['race_id'], 'reason': 'au_race_identity_invalid'})
+            continue
+        m_date, venue, race_no = ident
+        dec_utc, _ = parse_timestamp_utc(norm['decision_at_utc'])
+        start_utc, _ = parse_timestamp_utc(norm['start_at_utc'])
+        m_key = (m_date, venue)
+        win = meeting_windows.setdefault(m_key, {'start_utc': start_utc, 'decision_utc': dec_utc})
+        if start_utc < win['start_utc']:
+            win['start_utc'] = start_utc
+        if dec_utc > win['decision_utc']:
+            win['decision_utc'] = dec_utc
+
+        if not db_ready or fg_mod is None:
+            continue
+        cache_key = (m_date, venue, race_no, norm['decision_at_utc'])
+        if cache_key not in fg_cache:
+            try:
+                fg_cache[cache_key] = fg_mod.target_formguide_version(db_path, m_date, venue, race_no, dec_utc)
+            except Exception as exc:
+                fg_cache[cache_key] = None
+                errors.append({
+                    'index': idx,
+                    'race_id': norm['race_id'],
+                    'reason': 'au_formguide_query_failed',
+                    'error': f'{type(exc).__name__}: {exc}',
+                })
+                fg_stats['checked'] += 1
+                fg_stats['mismatches'] += 1
+                continue
+        ver = fg_cache[cache_key]
+        fg_stats['checked'] += 1
+        if ver is None:
+            fg_stats['missing'] += 1
+            errors.append({
+                'index': idx,
+                'race_id': norm['race_id'],
+                'participant_id': norm['participant_id'],
+                'field': norm['field'],
+                'reason': 'au_formguide_version_not_visible_at_cutoff',
+            })
+            continue
+        entry_ok = True
+        try:
+            obs_utc, _ = parse_timestamp_utc(ver['observed_at_utc'])
+        except (KeyError, ValueError, TypeError) as exc:
+            entry_ok = False
+            errors.append({
+                'index': idx,
+                'race_id': norm['race_id'],
+                'reason': 'au_formguide_observed_at_invalid',
+                'error': str(exc),
+            })
+            obs_utc = None
+        if obs_utc is not None and obs_utc > dec_utc:
+            entry_ok = False
+            errors.append({
+                'index': idx,
+                'race_id': norm['race_id'],
+                'reason': 'au_formguide_observed_after_decision',
+                'observed_at_utc': obs_utc.isoformat(),
+                'decision_at_utc': dec_utc.isoformat(),
+            })
+        if obs_utc is not None and dec_utc >= start_utc:
+            entry_ok = False
+            errors.append({
+                'index': idx,
+                'race_id': norm['race_id'],
+                'reason': 'decision_not_before_start',
+            })
+        if norm['source_sha256'] != ver.get('sha256'):
+            entry_ok = False
+            errors.append({
+                'index': idx,
+                'race_id': norm['race_id'],
+                'participant_id': norm['participant_id'],
+                'field': norm['field'],
+                'reason': 'au_formguide_source_sha_mismatch',
+                'expected': ver.get('sha256'),
+                'actual': norm['source_sha256'],
+            })
+        claimed_hist = raw_entry.get('history_sha256')
+        expected_hist = ver.get('history_sha256')
+        if not isinstance(claimed_hist, str) or not _HEX64.fullmatch(claimed_hist):
+            entry_ok = False
+            errors.append({
+                'index': idx,
+                'race_id': norm['race_id'],
+                'participant_id': norm['participant_id'],
+                'field': norm['field'],
+                'reason': 'au_formguide_history_sha_missing',
+            })
+        elif claimed_hist != expected_hist:
+            entry_ok = False
+            errors.append({
+                'index': idx,
+                'race_id': norm['race_id'],
+                'participant_id': norm['participant_id'],
+                'field': norm['field'],
+                'reason': 'au_formguide_history_sha_mismatch',
+                'expected': expected_hist,
+                'actual': claimed_hist,
+            })
+        if entry_ok:
+            fg_stats['matched'] += 1
+        else:
+            fg_stats['mismatches'] += 1
+
+    # 2. Verify prediction snapshot bundles via wongchoi_paths.prediction_snapshot_dir().
+    for (m_date, venue), win in sorted(meeting_windows.items()):
+        snap_label = f'{m_date}|{venue}'
+        snap_stats['checked'] += 1
+        meeting_dir = None
+        if isinstance(snapshot_meeting_dirs, Mapping):
+            for candidate_key in (f'{m_date}|{venue}', f'{m_date} {venue}', venue):
+                if candidate_key in snapshot_meeting_dirs:
+                    meeting_dir = snapshot_meeting_dirs[candidate_key]
+                    break
+        if meeting_dir is None:
+            snap_stats['blocked'] += 1
+            snap_stats['details'][snap_label] = {'status': 'blocked', 'reason': 'au_snapshot_dir_missing'}
+            errors.append({'meeting': snap_label, 'reason': 'au_snapshot_dir_missing'})
+            continue
+        snap_res = verify_snapshot_bundle(
+            Path(meeting_dir),
+            domain='au',
+            event_start=win['start_utc'],
+            decision_at=win['decision_utc'],
+            archive_root=archive_root,
+            witness_root=witness_root,
+            observer=observer,
+        )
+        snap_stats['details'][snap_label] = snap_res
+        if snap_res.get('verified'):
+            snap_stats['verified'] += 1
+        else:
+            snap_stats['blocked'] += 1
+            errors.append({
+                'meeting': snap_label,
+                'reason': snap_res.get('reason') or 'au_snapshot_unverified',
+                'detail': snap_res.get('detail'),
+            })
+
+    return errors, {'formguide_first_seen': fg_stats, 'snapshots': snap_stats}
+
+
 def verify_feature_lineage(
     lineage,
     *,
@@ -173,19 +390,26 @@ def verify_feature_lineage(
     allow_generic: bool = False,
     forbidden_fields: frozenset[str] = DEFAULT_FORBIDDEN_FIELDS,
     required_fields: set[str] | frozenset[str] | None = None,
+    formguide_db_path: Path | str | None = None,
+    snapshot_meeting_dirs: Mapping[str, Path | str] | None = None,
+    archive_root: Path | None = None,
+    witness_root: Path | None = None,
+    observer: Callable | None = None,
 ) -> dict:
     """Validate per-race, per-participant, per-field PIT lineage records.
 
-    By default in PR2a (``allow_generic=False``), unimplemented domains return
-    ``status='unsupported'`` so no pack can pass without its domain adapter.
+    PR2b implements the AU adapter (when ``domain='au'`` and ``allow_generic=False``),
+    verifying ``au_first_seen_query.target_formguide_version()`` source/history SHA
+    and prediction snapshot bundles via ``wongchoi_paths.prediction_snapshot_dir()``.
+    Other domains remain ``status='unsupported'`` unless ``allow_generic=True``.
     """
-    base = {'domain': domain, 'verified': False, 'errors': [], 'checked': 0}
-    if not allow_generic and domain not in SUPPORTED_PIT_DOMAINS:
+    base = {'domain': domain, 'result_type': 'pit_result', 'verified': False, 'errors': [], 'checked': 0}
+    if not allow_generic and domain not in SUPPORTED_PIT_DOMAINS and domain not in DIAGNOSTIC_PIT_DOMAINS:
         return dict(
             base,
             status='unsupported',
             reason=f'{domain}_pit_lineage_unsupported',
-            detail=f'PR2a 未實作 {domain} 賽前來源 adapter；未核實前一律阻塞',
+            detail=f'未實作 {domain} 賽前來源 adapter；未核實前一律阻塞',
         )
     if not isinstance(lineage, list) or not lineage:
         return dict(base, status='blocked', reason='lineage_empty', errors=[{'reason': 'lineage_empty'}])
@@ -193,6 +417,7 @@ def verify_feature_lineage(
     seen_keys: set[tuple[str, str, str]] = set()
     seen_fields: set[str] = set()
     normalized: list[dict] = []
+    entries_with_raw: list[tuple[int, Mapping, dict]] = []
     for idx, entry in enumerate(lineage):
         if not isinstance(entry, Mapping):
             errors.append({'index': idx, 'reason': 'invalid_lineage_entry'})
@@ -231,7 +456,7 @@ def verify_feature_lineage(
             errors.append({'index': idx, 'race_id': race_id, 'participant_id': participant_id,
                            'field': field, 'reason': pit_reason, 'detail': pit_info})
             continue
-        normalized.append({
+        norm = {
             'race_id': race_id,
             'participant_id': participant_id,
             'field': field,
@@ -241,14 +466,28 @@ def verify_feature_lineage(
             'value_digest': entry['value_digest'],
             'original_timezone': entry.get('original_timezone') or pit_info['available_tz'],
             **pit_info,
-        })
+        }
+        normalized.append(norm)
+        entries_with_raw.append((idx, entry, norm))
     if required_fields:
         missing_required = sorted(set(required_fields) - seen_fields)
         if missing_required:
             errors.append({'reason': 'missing_required_fields', 'fields': missing_required})
+    au_diagnostics = None
+    if domain == 'au' and not allow_generic:
+        au_errors, au_diagnostics = _verify_au_pit_sources(
+            entries_with_raw,
+            formguide_db_path=formguide_db_path,
+            snapshot_meeting_dirs=snapshot_meeting_dirs,
+            archive_root=archive_root,
+            witness_root=witness_root,
+            observer=observer,
+        )
+        errors.extend(au_errors)
     verified = not errors
-    return {
+    out = {
         'domain': domain,
+        'result_type': 'pit_result',
         'status': 'verified' if verified else 'blocked',
         'verified': verified,
         'reason': None if verified else errors[0]['reason'],
@@ -256,6 +495,9 @@ def verify_feature_lineage(
         'valid_entries': len(normalized),
         'errors': errors,
     }
+    if au_diagnostics is not None:
+        out['au_diagnostics'] = au_diagnostics
+    return out
 
 
 def _manifest_file_items(manifest: Mapping) -> list[tuple[str, str]] | None:
@@ -385,6 +627,8 @@ def verify_snapshot_bundle(
         obs_utc, _ = parse_timestamp_utc(observed)
     except (ValueError, TypeError) as exc:
         return dict(base, status='blocked', reason='invalid_witness_timestamp', detail=str(exc))
+    if dec_utc is not None and obs_utc > dec_utc:
+        return dict(base, status='blocked', reason='witness_after_decision', manifest_sha256=manifest_sha)
     if obs_utc >= start_utc:
         return dict(base, status='blocked', reason='witness_not_before_start', manifest_sha256=manifest_sha)
 
@@ -486,10 +730,11 @@ def check_future_invariance(
     positive_control_ok = None
     if control_inputs is not None:
         control_map = _to_keyed_map(builder(control_inputs), key_fn, ignored)
-        control_subset = {k: control_map[k] for k in base_map if k in control_map}
-        positive_control_ok = (
-            set(base_map.keys()) != set(control_map.keys())
-            or canonical(base_map) != canonical(control_subset)
+        # Positive control MUST mutate or drop an existing base_map entry;
+        # merely adding an unrelated extra key does NOT prove sensitivity.
+        positive_control_ok = any(
+            (k not in control_map) or canonical(base_map[k]) != canonical(control_map[k])
+            for k in base_map
         )
 
     if diffs:
@@ -512,4 +757,142 @@ def check_future_invariance(
         'base_digest': base_digest,
         'future_subset_digest': future_subset_digest,
         'positive_control_ok': positive_control_ok,
+    }
+
+
+def check_au_future_invariance(
+    cases: Mapping[str, Mapping],
+    *,
+    require_positive_control: bool = True,
+) -> dict:
+    """Run ``check_future_invariance()`` across all four known AU future-append leaks.
+
+    Required keys (``KNOWN_LEAK_CHECKS['au']``):
+    - ``au_whole_page_cumulative``
+    - ``au_ly_latest_cache``
+    - ``au_full_history_draw_matrix``
+    - ``au_undated_jockey_trainer_tier``
+
+    Fails closed if any required check is missing, lacks a positive control, leaks
+    on future append, or fails its positive control.
+    """
+    required = KNOWN_LEAK_CHECKS['au']
+    if not isinstance(cases, Mapping):
+        return {
+            'domain': 'au',
+            'status': 'blocked',
+            'verified': False,
+            'reason': 'missing_au_leak_check',
+            'checks': {},
+            'missing_checks': list(required),
+            'failed_checks': [],
+        }
+    missing = [name for name in required if name not in cases or not isinstance(cases.get(name), Mapping)]
+    results: dict[str, dict] = {}
+    failed: list[str] = []
+    first_reason: str | None = 'missing_au_leak_check' if missing else None
+
+    for name in required:
+        if name in missing:
+            continue
+        spec = cases[name]
+        builder = spec.get('builder')
+        if not callable(builder):
+            results[name] = {
+                'status': 'blocked',
+                'verified': False,
+                'label': name,
+                'reason': 'invalid_builder',
+                'diffs': [],
+                'positive_control_ok': None,
+            }
+            failed.append(name)
+            first_reason = first_reason or 'invalid_builder'
+            continue
+        if 'base_inputs' not in spec or 'future_inputs' not in spec:
+            results[name] = {
+                'status': 'blocked',
+                'verified': False,
+                'label': name,
+                'reason': 'missing_case_inputs',
+                'diffs': [],
+                'positive_control_ok': None,
+            }
+            failed.append(name)
+            first_reason = first_reason or 'missing_case_inputs'
+            continue
+        control = spec.get('control_inputs')
+        if require_positive_control and control is None:
+            results[name] = {
+                'status': 'blocked',
+                'verified': False,
+                'label': name,
+                'reason': 'positive_control_missing',
+                'diffs': [],
+                'positive_control_ok': False,
+            }
+            failed.append(name)
+            first_reason = first_reason or 'positive_control_missing'
+            continue
+        leak_probe_builder = spec.get('leak_probe_builder')
+        if require_positive_control and not callable(leak_probe_builder):
+            results[name] = {
+                'status': 'blocked',
+                'verified': False,
+                'label': name,
+                'reason': 'leak_probe_missing',
+                'diffs': [],
+                'positive_control_ok': False,
+            }
+            failed.append(name)
+            first_reason = first_reason or 'leak_probe_missing'
+            continue
+        res = check_future_invariance(
+            builder,
+            spec['base_inputs'],
+            spec['future_inputs'],
+            control_inputs=control,
+            key_fn=spec.get('key_fn'),
+            ignore_fields=spec.get('ignore_fields', ()),
+            label=name,
+        )
+        if require_positive_control:
+            probe_res = check_future_invariance(
+                leak_probe_builder,
+                spec['base_inputs'],
+                spec['future_inputs'],
+                key_fn=spec.get('key_fn'),
+                ignore_fields=spec.get('ignore_fields', ()),
+                label=f'{name}:leak_probe',
+            )
+            probe_caught = (
+                probe_res.get('verified') is False
+                and probe_res.get('reason') == 'future_leak_detected'
+                and bool(probe_res.get('diffs'))
+            )
+            res['leak_probe'] = {
+                'caught': probe_caught,
+                'reason': probe_res.get('reason'),
+                'diff_count': len(probe_res.get('diffs') or ()),
+            }
+            if not probe_caught:
+                res['verified'] = False
+                res['status'] = 'blocked'
+                res['positive_control_ok'] = False
+                if res.get('reason') is None:
+                    res['reason'] = 'positive_control_leak_not_detected'
+        results[name] = res
+        if not res['verified']:
+            failed.append(name)
+            first_reason = first_reason or res['reason']
+
+    verified = not missing and not failed
+    return {
+        'domain': 'au',
+        'status': 'verified' if verified else 'blocked',
+        'verified': verified,
+        'reason': None if verified else first_reason,
+        'checks': results,
+        'missing_checks': missing,
+        'failed_checks': failed,
     }

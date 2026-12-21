@@ -1,43 +1,47 @@
-"""Independent dev-pack verifier and atomic attestation publisher (PR2a).
+"""Independent dev-pack verifier and atomic attestation publisher (PR2a/PR2b).
 
-Default mode is diagnostic-only (``audit_pack()`` never writes files).
-``issue_attestation()`` writes ``learning/v2/packs/<domain>.verification.json`` ONLY when
-every check passes, producer and verifier identities are independent, and a verified
-signoff provenance record exists.
+Default and PR2b mode is **diagnostic-only**: ``audit_pack()`` never writes files, and
+``issue_attestation()`` unconditionally raises ``AttestationRefused('blocked: ...')``
+for every domain because ``dev_pack_census.SUPPORTED_DOMAINS`` and
+``dev_pack_pit.SUPPORTED_PIT_DOMAINS`` remain empty pending PR2c.
 
-Signoff provenance requires an Astra or Sol review delegation with matching hashes.
+PR2b diagnostic hardening applied:
+- ``verify_result_artifact()`` and ``audit_pack()`` enforce ``result_type`` matching
+  (``'census_result'`` vs ``'pit_result'``) so one JSON cannot impersonate both results.
+- ``audit_pack()`` accepts ``Mapping`` sources (preserving source names without falsely
+  raising ``sources_missing``) and integrates all 4 AU ``future_invariance`` checks.
+- ``publish_atomic_exclusive()`` never calls ``mkdir`` before ``dir_fd`` + ``O_NOFOLLOW``
+  traversal (missing parent directory fails closed with ``AttestationRefused``).
 
-PR2a safety gate & PR2b prerequisites (DO NOT open any domain before fixing):
-``issue_attestation()`` refuses every domain not listed in both
-``dev_pack_census.SUPPORTED_DOMAINS`` and ``dev_pack_pit.SUPPORTED_PIT_DOMAINS``
-(both empty in PR2a). Before enabling any domain in PR2b, both Astra findings below
-MUST be fixed (original Astra review line numbers):
-- 結果檔綁 pack SHA（Astra 覆核 dev_pack_verifier.py:395）：
-  ``verify_result_artifact()`` currently checks only domain/status/verified and does
-  not bind result artifacts to ``pack_sha256``, allowing reuse across packs.
-- 缺結果實檔唔准簽（Astra 覆核 dev_pack_verifier.py:532、930）：
-  ``verify_attestation_fields()`` calls ``verify_result_artifact(..., require_file=False)``,
-  and ``issue_attestation()`` delegates to it, allowing issuance without real
-  census/PIT result files and occupying the non-overwritable attestation path.
-- 內部寫檔函數可被直接呼叫（Astra 第三輪 dev_pack_verifier.py:610–640）：
-  ``publish_atomic_exclusive()`` 本身唔檢查 domain；開放前要令佢只可以經
-  ``issue_attestation()`` 用（例如要求帶 issue_attestation 內部產生嘅一次性 token）。
-  PR2a 期間安全，因為 ``learning_v2_run.verify_pack()`` 對所有 domain 一律阻塞。
-- 檢查後至開檔前嘅父目錄替換競態（Astra 第三輪 :293–304）：開放前改用
-  ``os.open(dir_fd=...)`` 逐層 O_NOFOLLOW 開目錄再開檔，消除 TOCTOU。
+PR2c TODO (MUST fix before reopening ``issue_attestation()`` / signing):
+- ``_PUBLISH_TOKENS`` is a writable module global, so same-process code could forge a
+  publish token; replace with an immutable mechanism or separate signing process.
+- Resolve remaining TOCTOU reads in ``dev_pack_census.py`` (line 84),
+  ``dev_pack_pit.py`` (lines 109, 559), and ``learning_v2_run.py`` (lines 515-522).
+
+Known diagnostic limits (Astra round 2, 2026-12-21) — the report may be wrong, never the
+gate; fix before any diagnostic report is used as evidence:
+- census CSV reading decodes whole rows before the date filter when Date is not column 0;
+  sealed predictions trust their declared date.
+- circular-pack detection stops at nesting depth 8.
+- the RA calendar witness callback is not proven independent of the producer.
+- the four AU future-invariance probes run on synthetic builders, not the production builders.
+- diagnostic-only domains report ``diagnostic_pass`` (never ``verified``) when every check passes.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+import errno
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import sys
-import tempfile
+import threading
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -50,7 +54,7 @@ import dev_pack_census  # noqa: E402
 import dev_pack_pit  # noqa: E402
 import learning_signoff  # noqa: E402
 import wongchoi_paths  # noqa: E402
-from learning_chain import canonical, fsync_dir, verify_chain  # noqa: E402
+from learning_chain import canonical, verify_chain  # noqa: E402
 
 PACK_SCHEMA = 'learning-v2-pack-verification/v1'
 ATTESTATION_VERSION = 2
@@ -77,12 +81,19 @@ ALLOWED_EVIDENCE_TYPES = frozenset({
     'racecard_snapshot',
 })
 
+EXPECTED_RESULT_TYPES = {
+    'census_result': 'census_result',
+    'pit_result': 'pit_result',
+}
+
 SIGNOFF_LIMITATION = (
     'learning_signoff.find_provenance() 淨係接受 codex_delegations.jsonl 入面 '
     'role=review／review_sol、ok=True 同 Astra／Sol 模型；其他模型及人手簽署不接受'
 )
 
 _HEX64 = re.compile(r'^[0-9a-f]{64}$')
+_PUBLISH_LOCK = threading.Lock()
+_PUBLISH_TOKENS: dict[str, tuple[str, str]] = {}
 compare_census = dev_pack_census.compare_census
 
 
@@ -102,21 +113,95 @@ def _sha256_bytes(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _sha256_regular_file(path: Path) -> str:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+def _cloexec_flag() -> int:
+    return getattr(os, 'O_CLOEXEC', 0)
+
+
+def _open_dir_nofollow(path: Path) -> int:
+    """Open an absolute directory step-by-step using ``O_DIRECTORY | O_NOFOLLOW``.
+
+    Only stock macOS top-level system symlinks (``/var``, ``/tmp``, ``/etc -> private/*``)
+    are traversed via ``private/<name>``; every other symlink raises ``OSError(ELOOP)``.
+    """
+    norm = Path(os.path.normpath(str(path)))
+    if not norm.is_absolute() or '..' in norm.parts:
+        raise ValueError(f'directory path must be absolute without ..: {path}')
+    parts = norm.parts[1:]
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _cloexec_flag()
+    cur_fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | _cloexec_flag())
+    try:
+        for i, part in enumerate(parts):
+            if i == 0 and _is_macos_system_symlink(Path('/') / part):
+                priv_fd = os.open('private', dir_flags, dir_fd=cur_fd)
+                os.close(cur_fd)
+                cur_fd = priv_fd
+                nxt_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            else:
+                nxt_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = nxt_fd
+        return cur_fd
+    except Exception:
+        os.close(cur_fd)
+        raise
+
+
+def _open_regular_nofollow(path: Path, *, root: Path | None = None) -> int:
+    """Open a regular file without following symlinks in any directory component."""
+    norm = Path(os.path.normpath(str(path)))
+    if not norm.is_absolute() or '..' in norm.parts:
+        raise ValueError(f'file path must be absolute without ..: {path}')
+    if root is not None:
+        norm = _norm_with_macos_root(norm)
+        norm_root = _norm_with_macos_root(Path(root))
+        if not norm_root.is_absolute() or '..' in norm_root.parts:
+            raise ValueError(f'root path must be absolute without ..: {root}')
+        rel_parts = norm.relative_to(norm_root).parts
+        if not rel_parts:
+            raise ValueError(f'not a regular file: {path}')
+        dir_fd = _open_dir_nofollow(norm_root)
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _cloexec_flag()
+        try:
+            for part in rel_parts[:-1]:
+                nxt_fd = os.open(part, dir_flags, dir_fd=dir_fd)
+                os.close(dir_fd)
+                dir_fd = nxt_fd
+            leaf = rel_parts[-1]
+            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | _cloexec_flag(), dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+    else:
+        dir_fd = _open_dir_nofollow(norm.parent)
+        try:
+            fd = os.open(norm.name, os.O_RDONLY | os.O_NOFOLLOW | _cloexec_flag(), dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f'not a regular file: {path}')
-        digest = hashlib.sha256()
-        with os.fdopen(fd, 'rb') as fh:
-            fd = -1
-            for chunk in iter(lambda: fh.read(1024 * 1024), b''):
-                digest.update(chunk)
-        return digest.hexdigest()
-    finally:
-        if fd != -1:
-            os.close(fd)
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _sha256_fd(fd: int) -> str:
+    digest = hashlib.sha256()
+    with os.fdopen(fd, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_fd_bytes(fd: int) -> bytes:
+    with os.fdopen(fd, 'rb') as fh:
+        return fh.read()
+
+
+def _sha256_regular_file(path: Path, *, root: Path | None = None) -> str:
+    fd = _open_regular_nofollow(Path(path), root=root)
+    return _sha256_fd(fd)
 
 
 def policy_sha256() -> str:
@@ -250,43 +335,64 @@ def _validate_allowed_roots(roots: tuple[Path, ...]) -> tuple[list[tuple[Path, P
     return resolved_roots, None
 
 
-def validate_allowed_path(raw_path, *, allowed_roots=None) -> tuple[bool, str | None]:
-    """Validate that a file path is absolute, inside allowed roots, regular, and non-symlink."""
+def _norm_with_macos_root(path: Path) -> Path:
+    """Resolve only stock macOS ``/var``, ``/tmp``, ``/etc -> /private/*`` root aliases."""
+    norm = Path(os.path.normpath(str(path)))
+    if len(norm.parts) >= 2 and _is_macos_system_symlink(Path('/') / norm.parts[1]):
+        return Path('/private', *norm.parts[1:])
+    return norm
+
+
+def _match_allowed_root(raw_path, *, allowed_roots=None) -> tuple[bool, str | None, Path | None]:
+    """Validate allowed path and return ``(ok, reason, matched_norm_root)``."""
     if not isinstance(raw_path, str) or not raw_path.strip():
-        return False, 'evidence_path_invalid'
+        return False, 'evidence_path_invalid', None
     path = Path(raw_path)
     if not path.is_absolute() or '..' in path.parts:
-        return False, 'evidence_path_not_allowed'
+        return False, 'evidence_path_not_allowed', None
     if str(path).startswith(str(EXTERNAL_VOLUME) + '/') and not os.path.ismount(EXTERNAL_VOLUME):
-        return False, 'external_volume_not_mounted'
+        return False, 'external_volume_not_mounted', None
     roots = tuple(Path(r) for r in (allowed_roots if allowed_roots is not None else allowed_evidence_roots()))
     try:
         resolved = Path(os.path.realpath(path))
     except OSError:
-        return False, 'evidence_path_not_allowed'
+        return False, 'evidence_path_not_allowed', None
     if str(resolved).startswith(str(EXTERNAL_VOLUME) + '/') and not os.path.ismount(EXTERNAL_VOLUME):
-        return False, 'external_volume_not_mounted'
+        return False, 'external_volume_not_mounted', None
     validated_roots, roots_err = _validate_allowed_roots(roots)
     if roots_err is not None or validated_roots is None:
-        return False, roots_err or 'evidence_path_not_allowed'
+        return False, roots_err or 'evidence_path_not_allowed', None
     norm_path = Path(os.path.normpath(str(path)))
     if _has_symlink_component(norm_path):
-        return False, 'evidence_symlink_rejected'
-    matched_root_real = None
-    for _norm_root, root_real in validated_roots:
+        return False, 'evidence_symlink_rejected', None
+    sys_norm_path = _norm_with_macos_root(norm_path)
+    matched_norm_root = None
+    for norm_root, root_real in validated_roots:
+        sys_norm_root = _norm_with_macos_root(norm_root)
         try:
             resolved.relative_to(root_real)
+            sys_norm_path.relative_to(sys_norm_root)
         except ValueError:
             continue
-        matched_root_real = root_real
+        matched_norm_root = sys_norm_root
         break
-    if matched_root_real is None:
-        return False, 'evidence_path_not_allowed'
-    return True, None
+    if matched_norm_root is None:
+        return False, 'evidence_path_not_allowed', None
+    return True, None, matched_norm_root
+
+
+def validate_allowed_path(raw_path, *, allowed_roots=None) -> tuple[bool, str | None]:
+    """Validate that a file path is absolute, inside allowed roots, regular, and non-symlink."""
+    ok, reason, _ = _match_allowed_root(raw_path, allowed_roots=allowed_roots)
+    return ok, reason
 
 
 def validate_evidence_entry(entry, *, allowed_roots=None) -> tuple[bool, str | None, dict]:
-    """Validate one ``evidence`` entry: allowed type, whitelisted non-symlink path, SHA256."""
+    """Validate one ``evidence`` entry: allowed type, whitelisted non-symlink path, SHA256.
+
+    Opens the file once via step-by-step ``dir_fd`` + ``O_NOFOLLOW`` from its matched
+    allowed root so parent-directory symlink swaps cannot race past validation.
+    """
     if not isinstance(entry, Mapping):
         return False, 'evidence_entry_invalid', {'entry': str(entry)}
     ev_type = entry.get('type')
@@ -296,20 +402,20 @@ def validate_evidence_entry(entry, *, allowed_roots=None) -> tuple[bool, str | N
     expected_sha = entry.get('sha256')
     if not isinstance(expected_sha, str) or not _HEX64.fullmatch(expected_sha):
         return False, 'evidence_sha_invalid', {'path': raw_path}
-    path_ok, path_reason = validate_allowed_path(raw_path, allowed_roots=allowed_roots)
-    if not path_ok:
-        return False, path_reason, {'path': raw_path}
-    path = Path(raw_path)
+    path_ok, path_reason, matched_root = _match_allowed_root(raw_path, allowed_roots=allowed_roots)
+    if not path_ok or matched_root is None:
+        return False, path_reason or 'evidence_path_not_allowed', {'path': raw_path}
     try:
-        st = os.lstat(path)
-    except OSError:
+        fd = _open_regular_nofollow(Path(raw_path), root=matched_root)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return False, 'evidence_symlink_rejected', {'path': raw_path}
+        if exc.errno == errno.ENOTDIR:
+            return False, 'evidence_not_regular_file', {'path': raw_path}
         return False, 'evidence_missing', {'path': raw_path}
-    if not stat.S_ISREG(st.st_mode):
+    except ValueError:
         return False, 'evidence_not_regular_file', {'path': raw_path}
-    try:
-        actual_sha = _sha256_regular_file(path)
-    except (OSError, ValueError):
-        return False, 'evidence_missing', {'path': raw_path}
+    actual_sha = _sha256_fd(fd)
     if actual_sha != expected_sha:
         return False, 'evidence_sha_mismatch', {'path': raw_path}
     return True, None, {'type': ev_type, 'path': raw_path, 'sha256': expected_sha}
@@ -338,6 +444,37 @@ def check_independence(producer, verifier) -> tuple[bool, str | None]:
     return True, None
 
 
+def _normalize_sources(sources) -> list:
+    """Normalize ``list`` or ``Mapping`` sources into a JSON-safe list preserving source names."""
+    if isinstance(sources, list):
+        return list(sources)
+    if isinstance(sources, Mapping):
+        out = []
+        for k, v in sorted(sources.items()):
+            if isinstance(v, (Mapping, list)):
+                out.append({'name': str(k), 'present': bool(v), 'count': len(v)})
+            elif callable(v):
+                out.append({'name': str(k), 'present': True, 'kind': 'callable'})
+            else:
+                out.append({'name': str(k), 'present': v not in (None, '', False)})
+        return out
+    return []
+
+
+def _has_usable_sources(sources) -> bool:
+    if isinstance(sources, list):
+        return bool(sources)
+    if isinstance(sources, Mapping):
+        if not sources:
+            return False
+        return any(
+            v.get('present') is True
+            for v in _normalize_sources(sources)
+            if isinstance(v, Mapping)
+        )
+    return False
+
+
 def audit_result_body(doc: Mapping) -> dict:
     """Canonical audit result body hashed into ``audit_result_sha256`` and bound by signoff."""
     evidence = doc.get('evidence') if isinstance(doc.get('evidence'), list) else []
@@ -359,6 +496,7 @@ def audit_result_body(doc: Mapping) -> dict:
         'diffs': dict(doc.get('diffs')) if isinstance(doc.get('diffs'), Mapping) else {},
         'census_result': doc.get('census_result'),
         'pit_result': doc.get('pit_result'),
+        'future_invariance': doc.get('future_invariance'),
         'pack_path': doc.get('pack_path'),
         'pack_sha256': doc.get('pack_sha256'),
         'allowed_dates_path': doc.get('allowed_dates_path'),
@@ -406,9 +544,9 @@ def _audit_result_consistent(att: Mapping, *, allow_signoff_blockers: bool = Fal
             if not all(isinstance(b, Mapping) and str(b.get('reason', '')).startswith('signoff_') for b in extra):
                 return False, 'audit_result_mismatch'
             if extra:
-                if expected_body['status'] == 'verified' and actual_body['status'] != 'blocked':
+                if expected_body['status'] in ('verified', 'diagnostic_pass') and actual_body['status'] != 'blocked':
                     return False, 'audit_result_mismatch'
-                if expected_body['status'] != 'verified' and actual_body['status'] != expected_body['status']:
+                if expected_body['status'] not in ('verified', 'diagnostic_pass') and actual_body['status'] != expected_body['status']:
                     return False, 'audit_result_mismatch'
             elif actual_body['status'] != expected_body['status']:
                 return False, 'audit_result_mismatch'
@@ -426,19 +564,39 @@ def verify_result_artifact(
     domain: str,
     allowed_roots=None,
     require_file: bool = False,
+    expected_pack_sha256: str | None = None,
 ) -> tuple[bool, str | None, dict]:
-    """Verify ``census_result`` or ``pit_result`` status and (when present/required) file SHA."""
+    """Verify ``census_result`` or ``pit_result`` type, status, ``pack_sha256`` binding, and file SHA."""
+    expected_result_type = EXPECTED_RESULT_TYPES.get(field_name)
+    if expected_result_type is None:
+        return False, f'{field_name}_type_invalid', {'field': field_name}
     res = att.get(field_name)
     if not isinstance(res, Mapping):
         return False, f'{field_name}_missing', {'field': field_name}
+    if res.get('result_type') != expected_result_type:
+        return False, f'{field_name}_type_mismatch', {
+            'field': field_name,
+            'expected': expected_result_type,
+            'actual': res.get('result_type'),
+        }
     if res.get('domain') != domain:
         return False, f'{field_name}_domain_mismatch', {'field': field_name, 'actual': res.get('domain')}
     if res.get('status') != 'verified' or res.get('verified') is not True:
         return False, f'{field_name}_not_verified', {'field': field_name, 'status': res.get('status')}
+    expected_pack_sha = expected_pack_sha256 if expected_pack_sha256 is not None else att.get('pack_sha256')
+    if not isinstance(expected_pack_sha, str) or not _HEX64.fullmatch(expected_pack_sha):
+        return False, f'{field_name}_pack_sha_invalid', {'field': field_name}
+    meta_pack_sha = res.get('pack_sha256')
+    if meta_pack_sha != expected_pack_sha:
+        return False, f'{field_name}_pack_sha_mismatch', {
+            'field': field_name,
+            'expected': expected_pack_sha,
+            'actual': meta_pack_sha,
+        }
     raw_path = res.get('path')
     expected_sha = res.get('sha256')
     if not require_file and raw_path is None and expected_sha is None:
-        return True, None, {'field': field_name, 'status': 'verified'}
+        return True, None, {'field': field_name, 'status': 'verified', 'pack_sha256': expected_pack_sha}
     if not isinstance(raw_path, str) or not raw_path.strip():
         return False, f'{field_name}_path_missing', {'field': field_name}
     if not isinstance(expected_sha, str) or not _HEX64.fullmatch(expected_sha):
@@ -452,21 +610,35 @@ def verify_result_artifact(
         for e in evidence
     ):
         return False, f'{field_name}_not_in_evidence', {'field': field_name, 'path': raw_path, 'type': ev_type}
-    ev_ok, ev_reason, ev_detail = validate_evidence_entry(
-        {'type': ev_type, 'path': raw_path, 'sha256': expected_sha},
-        allowed_roots=allowed_roots,
-    )
-    if not ev_ok:
-        return False, ev_reason, ev_detail
+    path_ok, path_reason, matched_root = _match_allowed_root(raw_path, allowed_roots=allowed_roots)
+    if not path_ok or matched_root is None:
+        return False, path_reason or 'evidence_path_not_allowed', {'path': raw_path}
     try:
-        raw, parsed = _read_regular_json(Path(raw_path))
+        fd = _open_regular_nofollow(Path(raw_path), root=matched_root)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return False, 'evidence_symlink_rejected', {'path': raw_path}
+        if exc.errno == errno.ENOTDIR:
+            return False, 'evidence_not_regular_file', {'path': raw_path}
+        return False, f'{field_name}_file_invalid', {'field': field_name, 'path': raw_path, 'error': str(exc)}
+    except ValueError as exc:
+        return False, 'evidence_not_regular_file', {'field': field_name, 'path': raw_path, 'error': str(exc)}
+    try:
+        raw = _read_fd_bytes(fd)
+        parsed = json.loads(raw.decode('utf-8'))
     except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return False, f'{field_name}_file_invalid', {'field': field_name, 'path': raw_path, 'error': str(exc)}
     if _sha256_bytes(raw) != expected_sha:
         return False, f'{field_name}_sha_mismatch', {'field': field_name, 'path': raw_path}
+    if not isinstance(parsed, Mapping) or parsed.get('result_type') != expected_result_type:
+        return False, f'{field_name}_type_mismatch', {
+            'field': field_name,
+            'path': raw_path,
+            'expected': expected_result_type,
+            'actual': parsed.get('result_type') if isinstance(parsed, Mapping) else None,
+        }
     if (
-        not isinstance(parsed, Mapping)
-        or parsed.get('domain') != domain
+        parsed.get('domain') != domain
         or parsed.get('status') != 'verified'
         or parsed.get('verified') is not True
     ):
@@ -476,7 +648,14 @@ def verify_result_artifact(
             'file_status': parsed.get('status') if isinstance(parsed, Mapping) else None,
             'file_verified': parsed.get('verified') if isinstance(parsed, Mapping) else None,
         }
-    return True, None, {'field': field_name, 'path': raw_path, 'sha256': expected_sha}
+    if parsed.get('pack_sha256') != expected_pack_sha:
+        return False, f'{field_name}_pack_sha_mismatch', {
+            'field': field_name,
+            'path': raw_path,
+            'expected': expected_pack_sha,
+            'actual': parsed.get('pack_sha256'),
+        }
+    return True, None, {'field': field_name, 'path': raw_path, 'sha256': expected_sha, 'pack_sha256': expected_pack_sha}
 
 
 def signoff_payload(att: Mapping) -> dict:
@@ -572,7 +751,7 @@ def verify_attestation_fields(
     if p_sha != policy_sha256():
         return False, 'policy_sha256_mismatch', {'field': 'policy_sha256'}
     sources = att.get('sources')
-    if not isinstance(sources, list) or not sources:
+    if not _has_usable_sources(sources):
         return False, 'attestation_metadata_invalid', {'field': 'sources'}
     ind_ok, ind_reason = check_independence(att.get('producer'), att.get('verifier'))
     if not ind_ok:
@@ -601,7 +780,13 @@ def verify_attestation_fields(
             return False, ev_reason, ev_detail
     for field_name, ev_type in (('census_result', 'census'), ('pit_result', 'pit_lineage')):
         res_ok, res_reason, res_detail = verify_result_artifact(
-            att, field_name, ev_type, domain=domain, allowed_roots=allowed_roots, require_file=False,
+            att,
+            field_name,
+            ev_type,
+            domain=domain,
+            allowed_roots=allowed_roots,
+            require_file=True,
+            expected_pack_sha256=att.get('pack_sha256'),
         )
         if not res_ok:
             return False, res_reason, res_detail
@@ -613,67 +798,151 @@ def verify_attestation_fields(
     return True, None, {'signoff': sig_detail}
 
 
-def publish_atomic_exclusive(target: Path, raw: bytes, *, lock_path: Path | None = None) -> str:
+def _read_existing_regular_at(dir_fd: int, name: str, target: Path) -> bytes | None:
+    """Read existing regular file relative to ``dir_fd`` without following symlinks."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | _cloexec_flag(), dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AttestationCollision(f'refusing symlink target: {target}') from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise AttestationCollision(f'refusing non-regular target: {target}')
+    except Exception:
+        os.close(fd)
+        raise
+    return _read_fd_bytes(fd)
+
+
+def _create_temp_at(dir_fd: int, prefix: str) -> tuple[int, str]:
+    """Create a unique temp file exclusively inside ``dir_fd`` without following symlinks."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | _cloexec_flag()
+    for _ in range(64):
+        name = f'{prefix}{secrets.token_hex(8)}'
+        try:
+            fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+            return fd, name
+        except FileExistsError:
+            continue
+    raise RuntimeError('unable to allocate unique temporary attestation file')
+
+
+def publish_atomic_exclusive(
+    target: Path,
+    raw: bytes,
+    *,
+    lock_path: Path | None = None,
+    _issue_token: str | None = None,
+) -> str:
     """Atomically publish ``raw`` to ``target`` without overwriting.
 
-    Sequence: ``flock`` -> same-dir temp -> write + ``fsync`` -> ``chmod 0o444`` ->
-    ``os.link(tmp, target)`` (exclusive) -> unlink tmp -> ``fsync_dir()``.
+    Caller MUST hold a one-shot internal capability token minted exclusively by
+    ``issue_attestation()`` and bound to ``(target, sha256(raw))``.
+
+    Sequence: token check -> ``dir_fd`` (``O_NOFOLLOW``) -> ``flock`` ->
+    same-dir temp via ``dir_fd`` -> write + ``fsync`` -> ``fchmod 0o444`` ->
+    ``os.link(..., src_dir_fd=..., dst_dir_fd=...)`` -> unlink tmp -> ``os.fsync(dir_fd)``.
     Identical bytes retry is idempotent; differing bytes or symlinks raise ``AttestationCollision``.
     """
+    if not isinstance(_issue_token, str) or not _issue_token:
+        raise AttestationRefused('publish_atomic_exclusive requires an issue_attestation token')
     target = Path(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    lock_file = Path(lock_path) if lock_path is not None else target.parent / f'.{target.name}.lock'
-    with lock_file.open('a') as lock_fh:
-        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+    norm_target = os.path.normpath(str(target))
+    raw_sha = _sha256_bytes(raw)
+    with _PUBLISH_LOCK:
+        bound = _PUBLISH_TOKENS.pop(_issue_token, None)
+    if bound is None or bound != (norm_target, raw_sha):
+        raise AttestationRefused('invalid, expired, or mismatched publish_atomic_exclusive token')
+
+    try:
+        dir_fd = _open_dir_nofollow(target.parent)
+    except FileNotFoundError as exc:
+        raise AttestationRefused(f'blocked: target directory missing (no mkdir): {target.parent}') from exc
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise AttestationCollision(f'refusing symlink parent directory: {target.parent}') from exc
+        raise
+    lock_dir_fd = -1
+    lock_fd = -1
+    try:
+        lock_flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | _cloexec_flag()
+        if lock_path is None:
+            lock_name = f'.{target.name}.lock'
+            try:
+                lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise AttestationCollision(f'refusing symlink lock file: {target.parent / lock_name}') from exc
+                raise
+        else:
+            lp = Path(lock_path)
+            try:
+                lock_dir_fd = _open_dir_nofollow(lp.parent)
+            except FileNotFoundError as exc:
+                raise AttestationRefused(f'blocked: lock directory missing (no mkdir): {lp.parent}') from exc
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise AttestationCollision(f'refusing symlink lock parent directory: {lp.parent}') from exc
+                raise
+            try:
+                lock_fd = os.open(lp.name, lock_flags, 0o600, dir_fd=lock_dir_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise AttestationCollision(f'refusing symlink lock file: {lp}') from exc
+                raise
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:
-            if target.exists() or target.is_symlink():
-                if target.is_symlink():
-                    raise AttestationCollision(f'refusing symlink target: {target}')
-                existing = target.read_bytes()
+            existing = _read_existing_regular_at(dir_fd, target.name, target)
+            if existing is not None:
                 if existing == raw:
                     return 'exists_identical'
                 raise AttestationCollision(f'attestation already exists with different content: {target}')
-            fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f'.{target.name}.tmp.')
-            tmp = Path(tmp_name)
+            tmp_fd, tmp_name = _create_temp_at(dir_fd, f'.{target.name}.tmp.')
             try:
-                with os.fdopen(fd, 'wb') as fh:
+                with os.fdopen(tmp_fd, 'wb') as fh:
+                    tmp_fd = -1
                     fh.write(raw)
                     fh.flush()
                     os.fsync(fh.fileno())
-                _crash_point('after_tmp_fsync')
-                os.chmod(tmp, 0o444)
+                    _crash_point('after_tmp_fsync')
+                    os.fchmod(fh.fileno(), 0o444)
                 try:
-                    os.link(tmp, target)
+                    os.link(tmp_name, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
                 except FileExistsError:
-                    if target.is_symlink():
-                        raise AttestationCollision(f'refusing symlink target: {target}')
-                    if target.read_bytes() == raw:
+                    existing_after = _read_existing_regular_at(dir_fd, target.name, target)
+                    if existing_after == raw:
                         return 'exists_identical'
                     raise AttestationCollision(f'attestation collision at link: {target}')
                 _crash_point('after_link')
             finally:
-                tmp.unlink(missing_ok=True)
-            fsync_dir(target.parent)
+                if tmp_fd != -1:
+                    os.close(tmp_fd)
+                try:
+                    os.unlink(tmp_name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+            os.fsync(dir_fd)
             return 'published'
         finally:
-            fcntl.flock(lock_fh, fcntl.LOCK_UN)
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        if lock_fd != -1:
+            os.close(lock_fd)
+        if lock_dir_fd != -1:
+            os.close(lock_dir_fd)
+        os.close(dir_fd)
 
 
-def _read_regular_json(path: Path) -> tuple[bytes, object]:
+def _read_regular_json(path: Path, *, root: Path | None = None) -> tuple[bytes, object]:
     p = Path(path)
     if str(p).startswith(str(EXTERNAL_VOLUME) + '/') and not os.path.ismount(EXTERNAL_VOLUME):
         raise OSError('external_volume_not_mounted')
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError('not_regular_file')
-        with os.fdopen(fd, 'rb') as fh:
-            fd = -1
-            raw = fh.read()
-    finally:
-        if fd != -1:
-            os.close(fd)
+    fd = _open_regular_nofollow(p, root=root)
+    raw = _read_fd_bytes(fd)
     return raw, json.loads(raw.decode('utf-8'))
 
 
@@ -693,6 +962,13 @@ def audit_pack(
     evidence: list[dict] | None = None,
     census_builder: Callable | None = None,
     pit_checker: Callable | None = None,
+    pit_lineage=None,
+    formguide_db_path: Path | str | None = None,
+    snapshot_meeting_dirs: Mapping[str, Path | str] | None = None,
+    archive_root: Path | None = None,
+    witness_root: Path | None = None,
+    observer: Callable | None = None,
+    future_invariance_cases: Mapping[str, Mapping] | None = None,
     allowed_roots=None,
 ) -> dict:
     """Diagnostic-only audit of a dev pack. Never writes verification.json."""
@@ -708,7 +984,7 @@ def audit_pack(
         'blockers': [],
         'diffs': {},
         'evidence': [],
-        'sources': list(sources) if isinstance(sources, list) else [],
+        'sources': _normalize_sources(sources),
         'producer': None,
         'verifier': dict(verifier) if isinstance(verifier, Mapping) else None,
         'signoff': dict(signoff) if isinstance(signoff, Mapping) else None,
@@ -837,11 +1113,20 @@ def audit_pack(
                 validated_ev.append(ev_detail)
         report['evidence'] = validated_ev
 
-    # 6. PIT verification (default PR2a returns unsupported).
+    # 6. PIT verification (PR2b enables AU diagnostic adapter; other domains stay unsupported).
     if pit_checker is not None:
         pit_res = pit_checker(domain, pack)
     else:
-        pit_res = dev_pack_pit.verify_feature_lineage(None, domain=domain, allow_generic=False)
+        pit_res = dev_pack_pit.verify_feature_lineage(
+            pit_lineage,
+            domain=domain,
+            allow_generic=False,
+            formguide_db_path=formguide_db_path,
+            snapshot_meeting_dirs=snapshot_meeting_dirs,
+            archive_root=archive_root,
+            witness_root=witness_root,
+            observer=observer,
+        )
     if pit_res.get('status') == 'unsupported':
         report['pit_provenance'] = 'unsupported'
         block(pit_res.get('reason', f'{domain}_pit_lineage_unsupported'), pit_res.get('detail'))
@@ -851,20 +1136,38 @@ def audit_pack(
         report['pit_provenance'] = 'blocked'
         block(pit_res.get('reason', 'pit_verification_failed'), pit_res.get('errors'))
 
-    # 7. Bind full audit result (including census/PIT status, diffs, blockers) before signoff.
-    if not report['sources']:
+    # 6b. Integrate all 4 AU future-invariance checks into the audit report.
+    if domain == 'au':
+        inv_res = dev_pack_pit.check_au_future_invariance(future_invariance_cases)
+        report['future_invariance'] = inv_res
+        if not inv_res.get('verified'):
+            report['pit_provenance'] = 'blocked'
+            block(
+                inv_res.get('reason') or 'future_invariance_failed',
+                {
+                    'missing_checks': inv_res.get('missing_checks'),
+                    'failed_checks': inv_res.get('failed_checks'),
+                },
+            )
+
+    # 7. Bind full audit result (including census/PIT status, pack SHA, diffs, blockers) before signoff.
+    if not _has_usable_sources(sources):
         block('sources_missing')
     report['census_result'] = {
         'domain': domain,
+        'result_type': EXPECTED_RESULT_TYPES['census_result'],
         'status': report['race_completeness'],
         'verified': report['race_completeness'] == 'verified',
         'reason': expected_census.get('reason') if report['race_completeness'] != 'verified' else None,
+        'pack_sha256': pack_sha,
     }
     report['pit_result'] = {
         'domain': domain,
+        'result_type': EXPECTED_RESULT_TYPES['pit_result'],
         'status': report['pit_provenance'],
         'verified': report['pit_provenance'] == 'verified',
         'reason': pit_res.get('reason') if report['pit_provenance'] != 'verified' else None,
+        'pack_sha256': pack_sha,
     }
     for field_name, res_path, ev_type in (
         ('census_result', census_result_path, 'census'),
@@ -872,25 +1175,46 @@ def audit_pack(
     ):
         if res_path is None:
             continue
-        path_ok, path_reason = validate_allowed_path(str(res_path), allowed_roots=allowed_roots)
-        if not path_ok:
-            block(path_reason, {'field': field_name, 'path': str(res_path)})
+        expected_result_type = EXPECTED_RESULT_TYPES[field_name]
+        path_ok, path_reason, matched_root = _match_allowed_root(str(res_path), allowed_roots=allowed_roots)
+        if not path_ok or matched_root is None:
+            block(path_reason or 'evidence_path_not_allowed', {'field': field_name, 'path': str(res_path)})
             continue
         try:
-            res_raw, res_parsed = _read_regular_json(Path(res_path))
-        except (OSError, ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            res_raw, res_parsed = _read_regular_json(Path(res_path), root=matched_root)
+        except OSError as exc:
+            reason = 'evidence_symlink_rejected' if exc.errno == errno.ELOOP else f'{field_name}_file_invalid'
+            block(reason, {'path': str(res_path), 'error': str(exc)})
+            continue
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             block(f'{field_name}_file_invalid', {'path': str(res_path), 'error': str(exc)})
             continue
         res_sha = _sha256_bytes(res_raw)
         report[field_name]['path'] = str(res_path)
         report[field_name]['sha256'] = res_sha
+        if not isinstance(res_parsed, Mapping) or res_parsed.get('result_type') != expected_result_type:
+            block(f'{field_name}_type_mismatch', {
+                'path': str(res_path),
+                'expected': expected_result_type,
+                'actual': res_parsed.get('result_type') if isinstance(res_parsed, Mapping) else None,
+            })
+            continue
         if (
-            not isinstance(res_parsed, Mapping)
-            or res_parsed.get('domain') != domain
+            res_parsed.get('domain') != domain
             or res_parsed.get('status') != 'verified'
             or res_parsed.get('verified') is not True
         ):
             block(f'{field_name}_not_verified', {'path': str(res_path)})
+            continue
+        if not isinstance(pack_sha, str) or not _HEX64.fullmatch(pack_sha):
+            block(f'{field_name}_pack_sha_invalid', {'path': str(res_path)})
+            continue
+        if res_parsed.get('pack_sha256') != pack_sha:
+            block(f'{field_name}_pack_sha_mismatch', {
+                'path': str(res_path),
+                'expected': pack_sha,
+                'actual': res_parsed.get('pack_sha256'),
+            })
             continue
         if not any(
             e.get('type') == ev_type and e.get('path') == str(res_path) and e.get('sha256') == res_sha
@@ -903,7 +1227,8 @@ def audit_pack(
         and report['race_completeness'] == 'verified'
         and report['pit_provenance'] == 'verified'
     ):
-        report['status'] = 'verified'
+        # 只診斷模式（PR2b）：未開放簽署嘅 domain 唔准喺報告寫 verified，避免誤讀成已驗證（Astra 12-21）。
+        report['status'] = 'verified' if domain in dev_pack_census.SUPPORTED_DOMAINS else 'diagnostic_pass'
     elif report['race_completeness'] == 'unsupported' or report['pit_provenance'] == 'unsupported':
         report['status'] = 'unsupported'
     else:
@@ -927,7 +1252,8 @@ def audit_pack(
         and report['race_completeness'] == 'verified'
         and report['pit_provenance'] == 'verified'
     ):
-        report['status'] = 'verified'
+        # 只診斷模式（PR2b）：未開放簽署嘅 domain 唔准喺報告寫 verified，避免誤讀成已驗證（Astra 12-21）。
+        report['status'] = 'verified' if domain in dev_pack_census.SUPPORTED_DOMAINS else 'diagnostic_pass'
     elif report['race_completeness'] == 'unsupported' or report['pit_provenance'] == 'unsupported':
         report['status'] = 'unsupported'
     else:
@@ -943,81 +1269,14 @@ def issue_attestation(
     signoff: Mapping | None = None,
     allowed_roots=None,
 ) -> tuple[Path, str]:
-    """Publish ``learning/v2/packs/<domain>.verification.json`` atomically iff fully verified."""
-    if domain not in dev_pack_census.SUPPORTED_DOMAINS:
-        raise AttestationRefused(
-            f'blocked: domain {domain!r} not in dev_pack_census.SUPPORTED_DOMAINS'
-        )
-    if domain not in dev_pack_pit.SUPPORTED_PIT_DOMAINS:
-        raise AttestationRefused(
-            f'blocked: domain {domain!r} not in dev_pack_pit.SUPPORTED_PIT_DOMAINS'
-        )
-    if domain not in RACING_DOMAINS:
-        raise AttestationRefused(f'domain {domain!r} not eligible for racing pack attestation')
-    if not isinstance(audit_report, Mapping) or audit_report.get('domain') != domain:
-        raise AttestationRefused('audit_report domain mismatch')
-    if (
-        audit_report.get('status') != 'verified'
-        or audit_report.get('race_completeness') != 'verified'
-        or audit_report.get('pit_provenance') != 'verified'
-        or audit_report.get('blockers')
-    ):
-        raise AttestationRefused(f"audit_report not verified: {audit_report.get('blockers')}")
-    if not isinstance(audit_report.get('audit_result'), Mapping) or not isinstance(audit_report.get('audit_result_sha256'), str):
-        raise AttestationRefused('audit_report missing sealed audit_result or audit_result_sha256')
-    ar_ok, ar_reason = _audit_result_consistent(audit_report, allow_signoff_blockers=False)
-    if not ar_ok:
-        raise AttestationRefused(f'audit_report tampered: {ar_reason}')
+    """Disabled in PR2b diagnostic-only mode; always raises ``AttestationRefused``.
 
-    required_keys = (
-        'pack_path', 'pack_sha256', 'allowed_dates_path', 'allowed_dates_sha256',
-        'census_path', 'census_sha256', 'inventory_sha256', 'policy_sha256',
-        'verifier_version', 'sources', 'producer', 'verifier', 'evidence',
-        'census_result', 'pit_result', 'audit_result', 'audit_result_sha256',
+    PR2c TODO before re-enabling signing/attestation:
+    - Replace writable module global ``_PUBLISH_TOKENS`` with an immutable mechanism
+      or separate signing process (Astra 1①).
+    - Harden remaining TOCTOU file reads in ``dev_pack_census.py`` (line 84),
+      ``dev_pack_pit.py`` (lines 109, 559), and ``learning_v2_run.py`` (lines 515-522).
+    """
+    raise AttestationRefused(
+        f'blocked: attestation issuance disabled in PR2b diagnostic-only mode for domain {domain!r} (pending PR2c)'
     )
-    missing = [k for k in required_keys if not audit_report.get(k)]
-    if missing:
-        raise AttestationRefused(f'audit_report missing required fields: {missing}')
-
-    att = {
-        'schema': PACK_SCHEMA,
-        'attestation_version': ATTESTATION_VERSION,
-        'verifier_version': audit_report['verifier_version'],
-        'policy_sha256': audit_report['policy_sha256'],
-        'domain': domain,
-        'status': 'verified',
-        'blockers': [],
-        'diffs': dict(audit_report.get('diffs')) if isinstance(audit_report.get('diffs'), Mapping) else {},
-        'pack_path': audit_report['pack_path'],
-        'pack_sha256': audit_report['pack_sha256'],
-        'allowed_dates_path': audit_report['allowed_dates_path'],
-        'allowed_dates_sha256': audit_report['allowed_dates_sha256'],
-        'census_path': audit_report['census_path'],
-        'census_sha256': audit_report['census_sha256'],
-        'inventory_sha256': audit_report['inventory_sha256'],
-        'race_completeness': 'verified',
-        'pit_provenance': 'verified',
-        'census_result': audit_report['census_result'],
-        'pit_result': audit_report['pit_result'],
-        'audit_result': audit_report['audit_result'],
-        'audit_result_sha256': audit_report['audit_result_sha256'],
-        'sources': audit_report['sources'],
-        'producer': audit_report['producer'],
-        'verifier': audit_report['verifier'],
-        'evidence': audit_report['evidence'],
-        'signoff': dict(signoff) if signoff is not None else audit_report.get('signoff'),
-    }
-    ok, reason, detail = verify_attestation_fields(
-        att,
-        domain=domain,
-        control_root=Path(control_root),
-        allowed_roots=allowed_roots,
-        expected_verifier_version=VERIFIER_VERSION,
-    )
-    if not ok:
-        raise AttestationRefused(f'{reason}: {detail}')
-
-    raw = (canonical(att) + '\n').encode('utf-8')
-    target = Path(control_root) / 'learning' / 'v2' / 'packs' / f'{domain}.verification.json'
-    state = publish_atomic_exclusive(target, raw)
-    return target, state
