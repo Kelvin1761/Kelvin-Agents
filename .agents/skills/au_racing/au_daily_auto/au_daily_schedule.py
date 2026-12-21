@@ -3320,9 +3320,19 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     # `analysis` 快照都冇，run 照報 status=ok / errors=[]。要到第二朝 09:46
     # 先有第一個價 —— 即係嗰兩個場次淨係得當朝價，而當朝價實測貴 8.7pp。
     # 攞唔到賠率唔算致命（評分本身唔讀賠率），但一定要嘈，唔可以靜。
-    odds_races = record_odds_snapshot(folder, "analysis")
-    record_betfair_prices(runlog, folder, "analysis")
-    if odds_races == 0:
+    # ⚠️ 19:00 evening-analyse 只係預熱：**唔准**寫賠率快照（Sportsbet 或 Betfair）。
+    # 出單／ROI／Benter 一律取「最早快照」= 分析時價；19:00 一寫，22:30 出單就會用 3 個半鐘
+    # 前嘅舊價（Astra 2026-12-21 第四、五輪 FIX）。22:30 evening 完整重做先寫 `analysis`。
+    if runlog.data.get("mode") == "evening-analyse":
+        runlog.step("odds-snapshot", "skipped_prewarm", meeting=folder.name,
+                    label="analysis", scored=len(scored))
+        odds_races = None
+    else:
+        odds_races = record_odds_snapshot(folder, "analysis")
+        record_betfair_prices(runlog, folder, "analysis")
+    if odds_races is None:
+        pass
+    elif odds_races == 0:
         runlog.step("odds-snapshot", "missing", meeting=folder.name,
                     label="analysis", races=0, scored=len(scored))
         runlog.warn(f"{folder.name}: 分析時一場賠率都影唔到（Sportsbet 頁冇賠率）"
