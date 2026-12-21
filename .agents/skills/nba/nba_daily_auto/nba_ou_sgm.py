@@ -299,7 +299,10 @@ def _verified_actuals_by_stat(results, day, is_verified):
     """Aggregate verified ESPN settlement rows by (day, game_tag, player, market)."""
     grouped = {}
     for row in results:
-        if row.get('row_type') != 'settlement' or not is_verified(row):
+        if (row.get('row_type') != 'settlement'
+                or row.get('target_date') != day
+                or row.get('outcome') not in ('hit', 'miss', 'void')
+                or not is_verified(row)):
             continue
         key = (day, row.get('game_tag'), row.get('player'), row.get('market'))
         grouped.setdefault(key, []).append(row)
@@ -356,12 +359,9 @@ def settle(day, root, ledger, arm):
                 continue
             leg_outcomes = []
             for leg, v in zip(legs, verified):
-                if v.get('outcome') == 'void':
-                    leg_outcomes.append({'outcome': 'void', 'actual': None})
-                else:
-                    actual, line, side = v.get('actual'), leg.get('ou_line'), leg.get('side')
-                    won = actual > line if side == 'over' else actual < line
-                    leg_outcomes.append({'outcome': 'won' if won else 'lost', 'actual': actual})
+                leg_state = _leg_state(leg, v)
+                actual = v.get('actual') if leg_state in ('won', 'lost') else None
+                leg_outcomes.append({'outcome': leg_state, 'actual': actual})
             if state == 'void':
                 outcome, ticket_state, out_pnl = 'void', 'void', None
             elif state == 'won':
@@ -391,22 +391,23 @@ def settle(day, root, ledger, arm):
         return len(new)
 
 
+def _leg_state(leg, row):
+    """Classify one verified leg as void, pending, won, or lost."""
+    if row.get('outcome') == 'void':
+        return 'void'
+    actual, line, side = row.get('actual'), leg.get('ou_line'), leg.get('side')
+    if (not isinstance(actual, (int, float)) or isinstance(actual, bool) or not math.isfinite(actual)
+            or not isinstance(line, (int, float)) or isinstance(line, bool) or not math.isfinite(line)
+            or not math.isclose(line % 1, .5, abs_tol=1e-9) or side not in ('over', 'under')):
+        return 'pending'
+    return 'won' if (actual > line if side == 'over' else actual < line) else 'lost'
+
+
 def settle_verified(price, legs, verified):
     """Settle verified ESPN actuals; unknown values remain pending and any void voids the ticket."""
     if len(legs) != 3 or len(verified) != 3:
         raise ValueError('expected three legs')
-    states = []
-    for leg, row in zip(legs, verified):
-        if row.get('outcome') == 'void':
-            states.append('void')
-            continue
-        actual, line, side = row.get('actual'), leg.get('ou_line'), leg.get('side')
-        if (not isinstance(actual, (int, float)) or isinstance(actual, bool) or not math.isfinite(actual)
-                or not isinstance(line, (int, float)) or isinstance(line, bool) or not math.isfinite(line)
-                or not math.isclose(line % 1, .5, abs_tol=1e-9) or side not in ('over', 'under')):
-            states.append('pending')
-        else:
-            states.append('won' if (actual > line if side == 'over' else actual < line) else 'lost')
+    states = [_leg_state(leg, row) for leg, row in zip(legs, verified)]
     if 'void' in states:
         return 'void', 0.0
     if 'pending' in states or not isinstance(price, (float, int)) or isinstance(price, bool) or not math.isfinite(price) or price <= 1:

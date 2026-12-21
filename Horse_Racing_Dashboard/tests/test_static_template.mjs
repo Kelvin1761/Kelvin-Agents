@@ -4462,6 +4462,54 @@ test('NBA 大細 SGM renders both arms before 今日 SGM 明細 and never shows 
   assert.doesNotMatch(html, /2026-12-20 · 21:00 真報價/);
 });
 
+test('NBA 大細 SGM follows SGM latest target day and lists older pending separately under 之前未結算', () => {
+  const makeTicket = (day, state) => ({
+    day, game_tag: 'BOS_LAL', sportsbet_event_id: '555666', state, profit: null,
+    price: 6.5, p_win: 0.22, p_one_miss: 0.44, ev: 0.43, ev_return: 0.738,
+    legs: [
+      {player: 'Jayson Tatum', team: 'BOS', market: 'pts', ou_line: 25.5, side: 'over', price: 1.9, p_model: 0.62, p_fair: 0.52, edge: 0.10, signed_buffer: 1.8},
+      {player: 'LeBron James', team: 'LAL', market: 'reb', ou_line: 7.5, side: 'under', price: 1.85, p_model: 0.60, p_fair: 0.53, edge: 0.07, signed_buffer: 0.9},
+      {player: 'Jaylen Brown', team: 'BOS', market: 'ast', ou_line: 4.5, side: 'over', price: 2.1, p_model: 0.58, p_fair: 0.48, edge: 0.10, signed_buffer: null},
+    ],
+  });
+  const makeSgm = day => ({
+    day, game_tag: 'BOS_LAL', event_name: 'BOS @ LAL', stake: 1, odds: 2.2, state: 'pending', legs: [],
+  });
+  // SGM records has 2026-12-22 -> targetDay is 2026-12-22; 2026-12-21 pending must appear under 之前未結算
+  const api = loadTemplateFunctions({
+    ...EMPTY_DASHBOARD_DATA,
+    sports_feed: {sports: {nba: {tracking: {
+      status: 'valid', records: [makeSgm('2026-12-22')], featured_records: [],
+      featured_forward_counts: {ou_sgm_buffer: 1, ou_sgm_value: 0, sgm_buffer: 0},
+      ou_sgm_buffer_records: [makeTicket('2026-12-21', 'pending')],
+      ou_sgm_value_records: [],
+      sgm_buffer_records: [],
+    }}}},
+  });
+  api.setNowForTest(Date.parse('2026-12-21T11:30:00Z'));
+  const html = api.nbaOuSgmSection(false);
+  assert.match(html, /今晚未有紙上單/);
+  assert.match(html, /之前未結算/);
+  assert.ok(html.indexOf('今晚未有紙上單') < html.indexOf('之前未結算'));
+  assert.ok(html.indexOf('之前未結算') < html.indexOf('2026-12-21 · 21:00 真報價'));
+
+  // When SGM records latest day is still 2026-12-21, it is the target day (not duplicated in 之前未結算)
+  const api2 = loadTemplateFunctions({
+    ...EMPTY_DASHBOARD_DATA,
+    sports_feed: {sports: {nba: {tracking: {
+      status: 'valid', records: [makeSgm('2026-12-21')], featured_records: [],
+      featured_forward_counts: {ou_sgm_buffer: 1, ou_sgm_value: 0, sgm_buffer: 0},
+      ou_sgm_buffer_records: [makeTicket('2026-12-21', 'pending')],
+      ou_sgm_value_records: [],
+      sgm_buffer_records: [],
+    }}}},
+  });
+  api2.setNowForTest(Date.parse('2026-12-21T11:30:00Z'));
+  const html2 = api2.nbaOuSgmSection(false);
+  assert.match(html2, /2026-12-21 · 21:00 真報價/);
+  assert.doesNotMatch(html2, /之前未結算/);
+});
+
 
 test("HKJC 速報分開列示，正式賽果先計入進度同場地統計",()=>{
   const t={starts:1,w:[1,0,0,0],top3:1,top4:1};

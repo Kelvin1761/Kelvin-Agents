@@ -1094,7 +1094,10 @@ def _ou_sgm_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> N
             if outcome == 'recorded':
                 any_recorded = True
         except subprocess.TimeoutExpired:
-            log.step(step, 'shadow_timeout')
+            try:
+                log.step(step, 'shadow_timeout')
+            except Exception:
+                pass
         except Exception as exc:  # Shadow and its deployment cannot undo published content.
             try:
                 log.step(step, 'failed', error=f'{type(exc).__name__}: {exc}')

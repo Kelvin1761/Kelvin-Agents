@@ -308,4 +308,158 @@ def test_forward_evaluator_checkpoint_and_bootstrap(tmp_path):
     assert result['progress']['bets'] == 101
     assert result['cutoff'] == '2026-12-23'
     assert result['baseline_bets'] == 1
+    assert result['frozen'] is True
     assert len(result['ci95']) == 2
+
+
+def test_settle_void_with_missing_leg_and_wrong_day_or_outcome(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_market_ledger
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5] / 'Horse_Racing_Dashboard/backend'))
+    from services import nba_tracking
+
+    folder = tmp_path / 'forward'
+    folder.mkdir()
+    path = folder / 'ou_sgm_buffer_v1.jsonl'
+    legs_void_missing = [_ou_leg('A', 'over', 10.5), _ou_leg('B', 'under', 3.5), _ou_leg('C', 'over', 2.5)]
+    legs_ok = [_ou_leg('D', 'over', 10.5), _ou_leg('E', 'under', 3.5), _ou_leg('F', 'over', 2.5)]
+    decisions = [
+        {'row_type': 'decision', 'status': 'selected', 'arm': ou.BUFFER, 'day': '2026-12-22',
+         'game_tag': 'X_Y', 'ticket_id': 't_void', 'legs': legs_void_missing, 'price': 6.0},
+        {'row_type': 'decision', 'status': 'selected', 'arm': ou.BUFFER, 'day': '2026-12-22',
+         'game_tag': 'X_Y', 'ticket_id': 't_ok', 'legs': legs_ok, 'price': 6.0},
+    ]
+    path.write_text(''.join(json.dumps(r) + '\n' for r in decisions))
+    monkeypatch.setattr(nba_tracking, '_verified_settlement', lambda row: True)
+    # A is void, B is missing completely, C has actual; D/E/F are valid wins.
+    rows = [
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'A', 'market': 'pts', 'actual': None, 'outcome': 'void', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'C', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'D', 'market': 'pts', 'actual': 11, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'E', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'F', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+    ]
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *a: rows)
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 2
+    settled = {r['ticket_id']: r for r in map(json.loads, path.read_text().splitlines()) if r['row_type'] == 'settlement'}
+    assert settled['t_void']['outcome'] == 'void' and settled['t_void']['pnl'] is None
+    assert settled['t_void']['leg_outcomes'] == [
+        {'outcome': 'void', 'actual': None},
+        {'outcome': 'pending', 'actual': None},
+        {'outcome': 'won', 'actual': 3.0},
+    ]
+    assert settled['t_ok']['outcome'] == 'hit' and settled['t_ok']['pnl'] == 5.0
+
+    # Wrong target_date or illegal outcome must be ignored.
+    path.write_text(''.join(json.dumps(r) + '\n' for r in decisions[1:]))
+    bad_rows = [
+        {'row_type': 'settlement', 'target_date': '2026-12-21', 'game_tag': 'X_Y',
+         'player': 'D', 'market': 'pts', 'actual': 11, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'E', 'market': 'pts', 'actual': 3, 'outcome': 'unresolved', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'F', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+    ]
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *a: bad_rows)
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 0
+
+
+def test_schedule_timeout_log_failure_still_runs_next_arm(monkeypatch, tmp_path):
+    import nba_daily_schedule as schedule
+
+    calls = []
+
+    class BrokenLog:
+        def step(self, step, status, **kwargs):
+            calls.append((step, status))
+            if status == 'shadow_timeout':
+                raise OSError('disk full')
+
+    deployed = []
+    monkeypatch.setattr(schedule, '_deploy', lambda *a: deployed.append(a) or 'ok')
+    responses = [subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
+
+    def fake_run(*a, **k):
+        item = responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
+    schedule._ou_sgm_after_publish('2026-12-22', tmp_path, tmp_path, BrokenLog())
+    assert calls == [('ou_sgm_buffer_record', 'shadow_timeout'), ('ou_sgm_value_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+    assert len(deployed) == 1
+
+
+def test_forward_status_isolates_corrupt_jsonl(tmp_path):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_eval_isolate', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    forward = tmp_path / 'forward'
+    forward.mkdir()
+    (forward / 'ou_sgm_buffer_v1.jsonl').write_text('{bad json\n', encoding='utf-8')
+    good_rows = [
+        {'row_type': 'snapshot', 'day': '2026-12-22'},
+        {'row_type': 'decision', 'day': '2026-12-22', 'ticket_id': 't1', 'status': 'selected'},
+        {'row_type': 'settlement', 'day': '2026-12-22', 'ticket_id': 't1', 'outcome': 'hit', 'pnl': 2.0},
+    ]
+    (forward / 'ou_sgm_value_v1.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in good_rows), encoding='utf-8')
+
+    states = mod.status(analysis=tmp_path)
+    assert states['OU_SGM_BUFFER']['ready'] is False
+    assert 'JSONDecodeError' in states['OU_SGM_BUFFER']['error']
+    assert states['OU_SGM_VALUE']['bets'] == 1
+    assert 'error' not in states['OU_SGM_VALUE']
+
+
+def test_forward_evaluate_waits_for_baseline_and_locks_cutoff(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_eval_baseline_wait', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rows = []
+    for day, n in [('2026-12-22', 99), ('2026-12-23', 2)]:
+        rows.append({'row_type': 'snapshot', 'day': day})
+        for i in range(n):
+            rows.append({'row_type': 'decision', 'day': day, 'ticket_id': str(i), 'status': 'selected'})
+            rows.append({'row_type': 'settlement', 'day': day, 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1.0})
+
+    # First run: baseline pending on milestone day -> provisional, NOT frozen, cutoff saved.
+    monkeypatch.setattr(mod, '_baseline', lambda *a: ([], {'pending': ['2026-12-23'], 'skipped': []}))
+    first = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    result_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-result.json'
+    cutoff_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-cutoff.json'
+    assert first['cutoff'] == '2026-12-23'
+    assert first['baseline_missing'] is True
+    assert first['baseline_bets'] == 0
+    assert first['roi_difference'] is None
+    assert first['frozen'] is False
+    assert not result_file.exists()
+    assert cutoff_file.exists()
+
+    # Second run: extra day arrives AND baseline completes -> still locked to 2026-12-23 and freezes.
+    rows.append({'row_type': 'snapshot', 'day': '2026-12-24'})
+    rows.append({'row_type': 'decision', 'day': '2026-12-24', 'ticket_id': 'x', 'status': 'selected'})
+    rows.append({'row_type': 'settlement', 'day': '2026-12-24', 'ticket_id': 'x', 'outcome': 'miss', 'pnl': -1.0})
+    monkeypatch.setattr(
+        mod, '_baseline',
+        lambda *a: ([{'day': '2026-12-22', 'live': [{'pnl': 0.5}]}, {'day': '2026-12-24', 'live': [{'pnl': -1.0}]}],
+                    {'pending': [], 'skipped': []}),
+    )
+    second = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert second['cutoff'] == '2026-12-23'
+    assert second['progress']['bets'] == 101
+    assert second['baseline_missing'] is False
+    assert second['baseline_bets'] == 1
+    assert second['baseline_roi'] == 0.5
+    assert second['roi_difference'] == 0.5
+    assert second['frozen'] is True
+    assert result_file.exists()
+    assert not cutoff_file.exists()

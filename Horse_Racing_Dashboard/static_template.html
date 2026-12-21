@@ -4274,23 +4274,32 @@ function nbaOuSgmCard(r,title){
  const sbLink=r.state==='pending'?`<span class="ou-slip-actions">${sbCta(nbaSportsbetUrl(r))}</span>`:'';
  return `<article class="bet-record bet-record--${st[1]}"><div class="bet-record-head"><div class="bet-match"><span class="bet-teams">${nbaJersey(away)}${nbaJersey(home)}</span><div><h3>${esc(String(r.game_tag||'NBA').replace(/_/g,' @ '))}</h3><p>${esc(r.day)} · 21:00 真報價 · ${esc(title)} ${r.legs.length} 腿 SGM</p></div></div><div class="bet-result"><span class="status-pill status-pill--${st[1]}">${st[0]}</span><strong class="${pnl>0?'pos':pnl<0?'neg':''}">${pnl==null?'—':nbaSigned(pnl)}</strong></div></div><div class="bet-record-meta"><span class="kind-tag kind-tag--research">紙上盤</span><span>真報價 <b>${Number.isFinite(r.price)?Number(r.price).toFixed(2)+' 倍':'—'}</b></span><span>模擬注碼 <b>$1</b></span><span title="聯合機率按獨立假設計算；同場相關性可能令估算偏差">預計全中 ${nbaPercent(r.p_win*100)} · 錯一腳退款機率 ${nbaPercent(r.p_one_miss*100)}</span><span title="EV 唔計退款；含退款 EV 當 Bet Return 7 成現金">EV ${signedPct(r.ev)} · 含退款 EV ${signedPct(r.ev_return)}</span>${sbLink}</div><div class="expanded-legs"><ul class="settled-legs">${legRows}</ul></div></article>`;
 }
+function nbaOuSgmTargetDay(){const slate=nbaSlateEnd();return nbaLatestDay(nbaRecords().filter(r=>r.day<=slate))||slate;}
 function nbaOuSgmArmBlock(title,records,baseline,forward,exp,tip,history,range,stop,period){
  const scoped=(records||[]).filter(r=>r&&r.day>=range[0]&&r.day<=stop&&Array.isArray(r.legs));
  const done=scoped.filter(r=>r.state==='won'||r.state==='one_miss'||r.state==='lost'),wins=done.filter(r=>r.state==='won').length;
  const profit=done.reduce((n,r)=>n+(Number.isFinite(r.profit)?r.profit:0),0),roi=done.length?profit/done.length*100:null;
- const today=sydneyToday(),slate=nbaSlateEnd();
- const shown=(!history&&period==='day')
-  ? (records||[]).filter(r=>r&&Array.isArray(r.legs)&&(r.day===slate||(r.day===today&&r.state==='pending'))).sort((a,b)=>b.day.localeCompare(a.day))
+ const isDay=!history&&period==='day';
+ const targetDay=isDay?nbaOuSgmTargetDay():null;
+ const allValid=(records||[]).filter(r=>r&&typeof r.day==='string'&&Array.isArray(r.legs));
+ const shown=isDay
+  ? allValid.filter(r=>r.day===targetDay).sort((a,b)=>b.day.localeCompare(a.day))
   : [...scoped].sort((a,b)=>b.day.localeCompare(a.day));
+ const olderPending=isDay
+  ? allValid.filter(r=>r.state==='pending'&&r.day<targetDay).sort((a,b)=>b.day.localeCompare(a.day))
+  : [];
  const baseDays=(baseline?.days||[]).filter(d=>d.day>=range[0]&&d.day<=stop);
  const bets=baseDays.reduce((n,d)=>n+d.bets,0),baseRoi=bets?baseDays.reduce((n,d)=>n+d.profit,0)/bets*100:null,baseWins=baseDays.reduce((n,d)=>n+d.wins,0);
  const incomplete=(baseline?.incomplete_days||[]).some(d=>d>=range[0]&&d<=stop);
  const summary=`累計 ${done.length} 注 · 中 ${wins} · ${nbaSigned(profit)} · ROI ${roi==null?'—':(roi>0?'+':'')+nbaPercent(roi)}`;
  const notice=`<div class="nba-notice">${baseline?.days?`現行 SGM 同期：${bets} 注 · 中 ${baseWins} · ROI ${baseRoi==null?'—':(baseRoi>0?'+':'')+nbaPercent(baseRoi)}${incomplete?'（同期現行 SGM 資料未齊）':''}；`:''}forward ${forward} / 100 張，100 張後按賽日評估（${esc(exp)}；獨立假設近似，唔提早停）。</div>`;
- const emptyText=(!history&&period==='day')
+ const emptyText=isDay
   ? '今晚未有紙上單：每晚 21:00 後用開波前真 SGM 報價記錄；冇合資格組合唔會出單，亦唔會顯示上一日做今日。'
   : '呢個時段未有紙上單。';
- return `<div class="ou-sgm-arm"><div class="section-label"><h3>${esc(title)}</h3><span title="${esc(tip)}">${esc(exp)}</span><span>${summary}</span></div>${notice}${shown.length?'<div class="bet-list">'+shown.map(r=>nbaOuSgmCard(r,title)).join('')+'</div>':'<div class="nba-missing">'+emptyText+'</div>'}</div>`;
+ const olderBlock=olderPending.length
+  ? `<div class="ou-sgm-older-pending"><div class="section-label"><h4>之前未結算</h4><span>${olderPending.length} 張</span></div><div class="bet-list">${olderPending.map(r=>nbaOuSgmCard(r,title)).join('')}</div></div>`
+  : '';
+ return `<div class="ou-sgm-arm"><div class="section-label"><h3>${esc(title)}</h3><span title="${esc(tip)}">${esc(exp)}</span><span>${summary}</span></div>${notice}${shown.length?'<div class="bet-list">'+shown.map(r=>nbaOuSgmCard(r,title)).join('')+'</div>':'<div class="nba-missing">'+emptyText+'</div>'}${olderBlock}</div>`;
 }
 function nbaOuSgmSection(history=false){
  const period=history?nbaPeriod.history:nbaPeriod.today,range=nbaPeriodRange(period)||nbaPeriodsNow().week,stop=period==='day'||range[2]>nbaSlateEnd()?nbaSlateEnd():range[2];

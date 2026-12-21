@@ -90,21 +90,24 @@ def progress(days):
 def status(ledger=None, analysis=None, *, rows=None):
     out = {}
     for test in TESTS:
-        if rows is None:
-            if analysis is None:
-                from wongchoi_paths import NBA_ANALYSIS
-                analysis = NBA_ANALYSIS
-            test_rows = load(analysis, test)
-        elif isinstance(rows, dict):
-            if test not in rows:
-                continue
-            test_rows = rows[test]
-        else:
-            test_rows = rows
-        details = {}
-        result = progress(completed_days(test_rows, analysis, details=details))
-        result.update(details)
-        out[test] = result
+        try:
+            if rows is None:
+                if analysis is None:
+                    from wongchoi_paths import NBA_ANALYSIS
+                    analysis = NBA_ANALYSIS
+                test_rows = load(analysis, test)
+            elif isinstance(rows, dict):
+                if test not in rows:
+                    continue
+                test_rows = rows[test]
+            else:
+                test_rows = rows
+            details = {}
+            result = progress(completed_days(test_rows, analysis, details=details))
+            result.update(details)
+            out[test] = result
+        except Exception as exc:  # isolate one arm's corrupt JSONL or duplicate row error
+            out[test] = {'ready': False, 'error': f'{type(exc).__name__}: {exc}'}
     return out
 
 
@@ -118,9 +121,18 @@ def _baseline(ledger, analysis):
     return days, details
 
 
+def _write_json(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(path)
+
+
 def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
     experiment, _ = TESTS[test]
-    path = Path(out_dir) / f'{experiment}-{test}-result.json'
+    out_dir = Path(out_dir)
+    path = out_dir / f'{experiment}-{test}-result.json'
+    cutoff_path = out_dir / f'{experiment}-{test}-cutoff.json'
     if path.exists():
         return json.loads(path.read_text(encoding='utf-8'))
     if rows is None:
@@ -130,25 +142,46 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
         rows = load(analysis, test)
     details = {}
     days = completed_days(rows, analysis, details=details)
-    state = progress(days)
-    state.update(details)
-    if not state['ready']:
-        return {'status': 'not_ready', 'progress': state}
-    days = days[:state['days']]
+    locked_cutoff = None
+    marker = None
+    if cutoff_path.exists():
+        marker = json.loads(cutoff_path.read_text(encoding='utf-8'))
+        locked_cutoff = marker.get('cutoff')
+    if locked_cutoff is not None:
+        days = [d for d in days if d['day'] <= locked_cutoff]
+        if details.get('blocked_day') and details['blocked_day'] > locked_cutoff:
+            details = {}
+        state = progress(days)
+        state.update(details)
+        if not days or days[-1]['day'] < locked_cutoff:
+            return marker.get('provisional') or {
+                'status': 'not_ready',
+                'cutoff': locked_cutoff,
+                'progress': state,
+                'baseline_missing': True,
+                'frozen': False,
+            }
+        cutoff = locked_cutoff
+    else:
+        state = progress(days)
+        state.update(details)
+        if not state['ready']:
+            return {'status': 'not_ready', 'progress': state}
+        days = days[:state['days']]
+        cutoff = days[-1]['day']
     baseline_missing = False
     if baseline is None:
         try:
             baseline, b_details = _baseline(ledger, analysis)
             baseline_missing = (
-                any(START <= d <= days[-1]['day'] for d in b_details.get('pending', []))
-                or any(START <= item.get('day', '') <= days[-1]['day'] for item in b_details.get('skipped', []))
+                any(START <= d <= cutoff for d in b_details.get('pending', []))
+                or any(START <= item.get('day', '') <= cutoff for item in b_details.get('skipped', []))
             )
         except Exception:
             baseline, baseline_missing = [], True
     if baseline_missing:
         baseline = []
     byday = {d['day']: d.get('live', []) for d in baseline}
-    cutoff = days[-1]['day']
     for day in days:
         day['live'] = byday.get(day['day'], [])
     shadow_days = {d['day'] for d in days}
@@ -188,11 +221,18 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None):
         'baseline_roi': live,
         'roi_difference': shadow - live if live is not None else None,
         'difference_ci95': ci(differences),
+        'frozen': not baseline_missing,
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
-    tmp.replace(path)
+    if baseline_missing:
+        if not cutoff_path.exists():
+            _write_json(cutoff_path, {
+                'cutoff': cutoff,
+                'recorded_at': result['evaluated_at'],
+                'provisional': result,
+            })
+        return result
+    _write_json(path, result)
+    cutoff_path.unlink(missing_ok=True)
     return result
 
 
