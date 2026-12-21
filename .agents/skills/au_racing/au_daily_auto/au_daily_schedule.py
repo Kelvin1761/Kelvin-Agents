@@ -289,9 +289,12 @@ AU_ORCH = AU_SKILL / "au_wong_choi" / "scripts" / "au_orchestrator.py"
 AU_AUTO_ORCH = AU_SKILL / "au_wong_choi_auto" / "scripts" / "au_auto_orchestrator.py"
 # Reports can be written before validation fails; only a successful retry clears this.
 ANALYSIS_PENDING = ".analysis_pending"
-# 19:00 evening-analyse 預熱完成嘅標記：分析用 19:00 頁／價，**唔准**出單、補發或者上板。
-# 之後任何非預熱分析（22:30 evening、早更）見到就當未完成、強制重新抓頁再評分，成功先剷
-# （Astra 2026-12-21 第七輪：`--skip-analysis` 補發會將預熱報告連舊價上板）。
+# 19:00 evening-analyse 預熱完成：照寫 `.analysis_pending`（內容以 PREWARM_PENDING 開頭）。
+# 咁現有**所有**出單、補發、上板、合併閘（全部已經擋 `.analysis_pending`）自動擋住預熱報告，
+# 唔使逐個入口補（Astra 2026-12-21 第七、八輪：`--skip-analysis`、開跑時間改動、合併入口）。
+# 另寫獨立 `.prewarm_only`（`.analysis_pending` 可能俾其他失敗原因覆寫）：之後任何非預熱分析
+# 見到就當未完成、強制重新抓頁（唔准用 19:00 頁快取）再評分，成功先剷。
+PREWARM_PENDING = "Prewarm 19:00 analysis only"
 PREWARM_ONLY = ".prewarm_only"
 
 
@@ -3211,7 +3214,8 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     prewarm = runlog.data.get("mode") == "evening-analyse"
     stale_prewarm = existing is not None and not prewarm and is_prewarm_only(existing)
     complete = (existing is not None
-                and not (existing / ANALYSIS_PENDING).exists()
+                and (not (existing / ANALYSIS_PENDING).exists()
+                     or (prewarm and is_prewarm_only(existing)))
                 and not stale_prewarm
                 and meeting_is_complete(have, scored, expected))
 
@@ -3337,8 +3341,10 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     # 出單／ROI／Benter 一律取「最早快照」= 分析時價；19:00 一寫，22:30 出單就會用 3 個半鐘
     # 前嘅舊價（Astra 2026-12-21 第四、五輪 FIX）。22:30 evening 完整重做先寫 `analysis`。
     if prewarm:
-        (folder / PREWARM_ONLY).write_text(
-            "19:00 預熱分析：唔准出單／補發／上板，等非預熱 run 重新抓頁評分。\n", encoding="utf-8")
+        (folder / PREWARM_ONLY).write_text(f"{PREWARM_PENDING}\n", encoding="utf-8")
+        (folder / ANALYSIS_PENDING).write_text(
+            f"{PREWARM_PENDING}: 唔准出單／補發／上板，等 22:30 或之後非預熱 run 重新抓頁評分。\n",
+            encoding="utf-8")
         runlog.step("odds-snapshot", "skipped_prewarm", meeting=folder.name,
                     label="analysis", scored=len(scored))
         odds_races = None
@@ -5372,8 +5378,6 @@ def unpublished_local_meetings(payload: dict, already: list[Path],
             continue
         if (folder / ANALYSIS_PENDING).exists():
             continue  # Failed/interrupted validation is not unpublished success.
-        if is_prewarm_only(folder):
-            continue  # 19:00 預熱，未經 22:30／早更重新分析，唔准補發。
         try:
             day = datetime.strptime(folder.name[:10], "%Y-%m-%d").date()
         except ValueError:

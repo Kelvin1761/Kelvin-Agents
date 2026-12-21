@@ -154,8 +154,12 @@ def test_prewarm_marker_blocks_publish_and_is_cleared_by_next_analysis(tmp_path)
     assert B._is_incomplete_meeting(folder)
     with patch.object(S, "live_meeting_dirs", return_value=[folder]):
         assert S.unpublished_local_meetings({"meetings": []}, [], S.date(2026, 12, 21)) == []
-    with pytest.raises(ValueError, match="prewarm"):
+    assert (folder / S.ANALYSIS_PENDING).exists()          # 現有所有發佈閘都擋呢個
+    with pytest.raises(ValueError, match="pending"):
         P.freeze_meeting(folder, tmp_path / "out", meeting_name=folder.name)
+    # 其他失敗原因覆寫 pending 都唔可以令預熱頁快取被當正式重用。
+    (folder / S.ANALYSIS_PENDING).write_text("Full rerun failed\n", encoding="utf-8")
+    assert S.is_prewarm_only(folder)
 
     # 下一次非預熱分析：唔可以當「已完成」跳過，要強制重新抓頁（site_refusing 都唔准用快取捷徑）。
     log = MagicMock()
@@ -171,5 +175,6 @@ def test_prewarm_marker_blocks_publish_and_is_cleared_by_next_analysis(tmp_path)
     forced = _full_analyse(folder, "noon", "1.8")
     assert forced == [True]
     assert not S.is_prewarm_only(folder)
+    assert not (folder / S.ANALYSIS_PENDING).exists()
     assert not B._is_incomplete_meeting(folder)
 
