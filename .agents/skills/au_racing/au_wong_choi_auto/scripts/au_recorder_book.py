@@ -50,7 +50,14 @@ class RecorderBook:
                     if not line.strip():
                         blank = True
                         continue
-                    market = json.loads(line).get("market")
+                    try:
+                        market = json.loads(line).get("market")
+                    except json.JSONDecodeError as exc:
+                        # 記錄器追加緊：最後一行未寫完（冇換行）或者檔案已經變咗 → 交返重試
+                        # （Astra 2026-12-21 port4 第二輪）。完整行壞咗先係真錯，照拋。
+                        if not line.endswith(b"\n") or _stamp(path.lstat()) != stamp:
+                            raise OSError("recorder changed during read") from exc
+                        raise
                     if keep or market in markets:
                         index.setdefault(market, []).append(line)
                 if size != stamp[2]:

@@ -70,7 +70,8 @@ def test_no_stale_cache_after_replace_delete_malformed_or_disconnected(tmp_path)
     assert b.betfair_files(*args, recorder=cache)["status"] == "no_quote"
     with path.open("ab") as fh:
         fh.write(b'{"market":')
-    assert b.betfair_place_files(*args, recorder=cache)["status"] == "no_match"
+    # 最後一行未寫完 = 追加中：重試 3 次仍未完先報（唔再當 no_match）。
+    assert b.betfair_place_files(*args, recorder=cache)["status"] == "recorder_changed_during_read"
     path.unlink()
     assert b.betfair_files(*args, recorder=cache)["status"] == "no_quote"
     assert b.betfair_place_files(*args, recorder=cache)["status"] == "no_match"
@@ -116,3 +117,28 @@ def test_blank_line_rules_and_returned_rows_are_not_shared(tmp_path):
     assert cache.read(path, ["w"], skip_blank=True)[0][0]["market"] == "w"
     assert b.betfair_files(*args, recorder=cache)["status"] == "no_match"
     assert b.betfair_place_files(*args, recorder=cache)["status"] == "ok"
+
+
+def test_partial_appended_line_is_retried_then_read(tmp_path, monkeypatch):
+    """記錄器追加緊半行：當「讀取中改變」交返重試，寫完之後照讀（Astra port4 第二輪）。"""
+    folder, _, _, _ = _fixture(tmp_path)
+    path = folder / "snapshots.jsonl"
+    full = path.read_bytes()
+    path.write_bytes(full + b'{"market":')
+    calls = []
+
+    def finish_write(_seconds):
+        calls.append(1)
+        path.write_bytes(full)
+
+    monkeypatch.setattr(b.time, "sleep", finish_write)
+    rows, _, _ = b._read_recorder(books.RecorderBook(), path, ["w"])
+    assert calls and rows and all(r["market"] == "w" for r in rows)
+
+
+def test_corrupt_complete_line_still_raises(tmp_path):
+    folder, _, _, _ = _fixture(tmp_path)
+    path = folder / "snapshots.jsonl"
+    path.write_bytes(path.read_bytes() + b'{"market":\n')
+    with pytest.raises(json.JSONDecodeError):
+        books.RecorderBook().read(path, ["w"])
