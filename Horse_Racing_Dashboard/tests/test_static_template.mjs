@@ -4406,7 +4406,7 @@ test('NBA 高緩衝 SGM shows recorded paper tickets and hides missing history',
   const html=show([ticket]);
   assert.match(html,/高緩衝 SGM（紙上追蹤）/);
   assert.match(html,/class="bet-record bet-record--won"/);
-  assert.match(html,/緩衝 3\.0 · 中位 8/);
+  assert.match(html,/緩衝 \+3\.0 · 中位 8/);
   assert.match(html,/校準 EV 36%/);
   assert.match(html,/forward 1 \/ 100 張/);
 });
@@ -4539,4 +4539,17 @@ test('NBA 無可信時間、重覆場次、欠機率或未結算不進命中比�
  const none=reviewPanel(rows.slice(0,-1)).renderSportsWorkspace('nba');
  assert.match(none,/暫時比較唔到/);
  assert.doesNotMatch(none,/命中率同預計差幾遠/);
+});
+
+test('NBA 高緩衝 SGM：排喺今日 SGM 明細前，每腿有隊徽、中文項目、預計命中、近 10 場分析，卡有 edge 同 Sportsbet 連結',()=>{
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney'}).format(new Date());
+  const r={...{"row_type": "decision", "legs": [{"explain": {"avg": 8.3, "expect": {"games": 28, "minutes": 23.3, "mu": 7.48, "opponent_factor": 0.977, "per_minute": 0.3286}, "l10": [6.0, 12.0, 7.0, 10.0, 5.0, 9.0, 7.0, 11.0, 9.0, 7.0], "median": 8.0, "minutes_l10": 23.0, "opponent": "MIN"}, "line": 4.0, "market": "reb", "p_final": 0.9252, "player": "Khaman Maluach", "price": 1.06, "side": "over", "team": "PHX", "signed_buffer": 4.0881240000000005, "nb_median": 8}, {"explain": {"avg": 4.0, "expect": {"games": 28, "minutes": 24.0, "mu": 3.61, "opponent_factor": 1.006, "per_minute": 0.1496}, "l10": [1.0, 4.0, 7.0, 6.0, 3.0, 8.0, 3.0, 3.0, 4.0, 1.0], "median": 3.5, "minutes_l10": 24.7, "opponent": "PHX"}, "line": 2.0, "market": "fg3m", "p_final": 0.707, "player": "Bones Hyland", "price": 1.49, "side": "over", "team": "MIN", "signed_buffer": 1.438164, "nb_median": 3}], "status": "selected", "price": 1.6666666666666665, "day": "2026-12-22", "game_tag": "PHX_MIN", "snapshot_id": "20261221-210052-282704", "ticket_id": "c85ecfab49cd5585845e8ce61817fb550ea4c30a852668e749b0ea6bc7adaa94", "p_joint": 0.6541163999999999, "p_joint_adj": 0.6383942659573514, "ev_raw": 0.09019399999999989, "ev_adj": 0.06399044326225223, "state": "pending", "profit": null},day};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[{id:'x',day,game_tag:'PHX_MIN',sportsbet_event_id:'123456',stake:1,odds:2.1,state:'pending',legs:[]}],featured_records:[],sgm_buffer_records:[r]}}}}});
+  api.showSport('nba');const html=api.renderSportsWorkspace('nba');
+  assert.ok(html.indexOf('高緩衝 SGM')<html.indexOf('今日 SGM 明細'),'buffer section before 今日 SGM 明細');
+  assert.match(html,/籃板 4\+/);assert.doesNotMatch(html,/>reb 4/);
+  assert.match(html,/預計命中 <b>92\.5%/);assert.match(html,/預計全中/);assert.match(html,/edge <b/);
+  assert.match(html,/近 10 場 10\/10 過線/);
+  assert.match(html,/sportsbet\.com\.au\/betting\/basketball-us\/nba\/phx-at-min-123456/);
+  assert.ok((html.match(/nba-jersey|jersey/g)||[]).length>=4);
 });
