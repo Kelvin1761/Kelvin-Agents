@@ -844,3 +844,44 @@ def test_pr2d_pit_formguide_wal_and_sidecars_fail_closed(tmp_path, monkeypatch):
         )
         assert not res_sc['verified'], suffix
         assert 'wal_present' in {e['reason'] for e in res_sc['errors']}, suffix
+
+
+def test_au_ly_probe_filters_unrelated_cache_and_snapshot(tmp_path):
+    cases = pit.build_au_production_invariance_cases(tmp_path / 'cases')
+    case = cases['au_ly_latest_cache']
+    base = case['base_inputs']
+    future_dir = tmp_path / 'unrelated'
+    future_dir.mkdir()
+    original = Path(base['cache_path']).parent / 'AU_Sportsbet_People_Snapshots.jsonl'
+    unrelated = {'key': 'jockey|j2', 'captured_at': '2026-08-06T00:00:00+00:00',
+                 'stats': {'12 Months': {'starts': 5, '1st': 3, '2nd': 0, '3rd': 0}}}
+    (future_dir / original.name).write_text(original.read_text() + json.dumps(unrelated) + '\n')
+    future = dict(base, cache_path=str(future_dir / 'cache.json'),
+                  cache={**base['cache'], 'jockey|j2': {'stats': unrelated['stats'],
+                         'fetched_at': unrelated['captured_at']}})
+    assert pit._au_probe_ly_latest(base) == pit._au_probe_ly_latest(future)
+    cases['au_ly_latest_cache'] = dict(case, future_inputs=future)
+    result = pit.check_au_future_invariance(cases)
+    assert not result['verified']
+    assert result['reason'] == 'positive_control_leak_not_detected'
+
+
+def test_au_ly_probe_missing_twelve_months(tmp_path):
+    inputs = {'keys': ['j1'], 'cache': {'j1': {'stats': {'Career': {'starts': 10}},
+              'fetched_at': '2026-08-04T00:00:00+00:00'}},
+              'race_date': '2026-08-05', 'cache_path': str(tmp_path / 'cache.json')}
+    assert pit._au_probe_ly_latest(inputs)['j1']['ly'] == '-'
+    assert pit._au_prod_ly_latest_cache(inputs)['j1']['ly'] == '-'
+
+
+def test_au_ly_rejects_symlink_snapshot_parent(tmp_path):
+    real = tmp_path / 'real'
+    real.mkdir()
+    (real / 'AU_Sportsbet_People_Snapshots.jsonl').write_text('')
+    link = tmp_path / 'link'
+    link.symlink_to(real, target_is_directory=True)
+    inputs = {'keys': [], 'cache': {}, 'race_date': '2026-08-05',
+              'cache_path': str(link / 'cache.json')}
+    for builder in (pit._au_probe_ly_latest, pit._au_prod_ly_latest_cache):
+        with pytest.raises(OSError):
+            builder(inputs)

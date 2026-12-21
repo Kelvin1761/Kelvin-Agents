@@ -1002,12 +1002,26 @@ def _au_prod_ly_latest_cache(inputs: Mapping) -> dict:
     snap_path = inputs.get('cache_path')
     if not snap_path:
         raise ValueError('cache_path required to isolate sb_people_stats.load_as_of from live data')
-    res = fn(
-        inputs['race_date'],
-        keys=inputs.get('keys'),
-        cache=inputs['cache'],
-        path=Path(snap_path),
-    )
+    import dev_pack_verifier
+    snapshot = Path(snap_path).parent / 'AU_Sportsbet_People_Snapshots.jsonl'
+    try:
+        fd = dev_pack_verifier._open_regular_nofollow(snapshot)
+    except FileNotFoundError:
+        fd = None
+    # load_as_of must read the very same securely opened file, not reopen its path.
+    source = mock.Mock()
+    source.exists.return_value = fd is not None
+    if fd is not None:
+        source.open.side_effect = lambda *args, **kwargs: os.fdopen(os.dup(fd), *args, **kwargs)
+    try:
+        with mock.patch.dict(fn.__globals__, {'snapshot_path': lambda _path: source}):
+            res = fn(
+                inputs['race_date'], keys=inputs.get('keys'),
+                cache=inputs['cache'], path=Path(snap_path),
+            )
+    finally:
+        if fd is not None:
+            os.close(fd)
     return {
         str(k): {'ly': v.get('ly'), 'fetched_at': v.get('fetched_at')}
         for k, v in sorted(res.items())
@@ -1057,9 +1071,15 @@ def _au_probe_whole_page(inputs: Mapping) -> dict:
 
 def _au_probe_ly_latest(inputs: Mapping) -> dict:
     """Reference leak probe: reads latest cache or snapshot JSONL row ignoring race_date cutoff."""
+    import dev_pack_verifier
+    fn, qual, err = resolve_au_production_builder('au_ly_latest_cache')
+    if fn is None:
+        raise RuntimeError(f'production_builder_unavailable: {qual}: {err}')
+    ly_token = fn.__globals__['ly_token']
+    wanted = set(inputs['keys']) if inputs.get('keys') is not None else None
     latest: dict[str, tuple[str, Mapping, str]] = {}
     for key, entry in (inputs.get('cache') or {}).items():
-        if isinstance(entry, Mapping) and isinstance(entry.get('stats'), Mapping):
+        if (wanted is None or key in wanted) and isinstance(entry, Mapping) and isinstance(entry.get('stats'), Mapping):
             ts = str(entry.get('fetched_at') or '')
             cur = latest.get(key)
             if cur is None or ts >= cur[0]:
@@ -1068,7 +1088,7 @@ def _au_probe_ly_latest(inputs: Mapping) -> dict:
     if cache_path:
         snap_path = Path(cache_path).parent / 'AU_Sportsbet_People_Snapshots.jsonl'
         try:
-            snap_fd = os.open(snap_path, os.O_RDONLY | os.O_NOFOLLOW)
+            snap_fd = dev_pack_verifier._open_regular_nofollow(snap_path)
         except FileNotFoundError:
             snap_fd = -1
         if snap_fd != -1:
@@ -1083,7 +1103,7 @@ def _au_probe_ly_latest(inputs: Mapping) -> dict:
                         rec = json.loads(line)
                         key = rec.get('key')
                         stats = rec.get('stats')
-                        if key and isinstance(stats, Mapping):
+                        if key and (wanted is None or key in wanted) and isinstance(stats, Mapping):
                             ts = str(rec.get('captured_at') or '')
                             cur = latest.get(key)
                             if cur is None or ts >= cur[0]:
@@ -1093,9 +1113,8 @@ def _au_probe_ly_latest(inputs: Mapping) -> dict:
                     os.close(snap_fd)
     out: dict[str, dict] = {}
     for key, (_ts, stats, fetched_at) in sorted(latest.items()):
-        st = stats.get('12 Months') or {}
         out[str(key)] = {
-            'ly': f"{st['starts']}:{st['1st']}-{st['2nd']}-{st['3rd']}",
+            'ly': ly_token(stats),
             'fetched_at': fetched_at,
         }
     return out
