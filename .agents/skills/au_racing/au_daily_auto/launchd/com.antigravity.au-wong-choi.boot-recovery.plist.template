@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- 打機時段（Kelvin 2026-11-21）：Background = M1 只用效能核，性能核留俾前景 app；結果一樣，只係慢啲 -->
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>LowPriorityBackgroundIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>Label</key>
+  <string>com.antigravity.au-wong-choi.boot-recovery</string>
+
+  <!-- 登入／開機即跑一次：只檢查最近有冇被殺嘅 evening／evening-analyse run。
+       窗口內自動補跑一次，過窗口推 primary Telegram，_mark 去重；唔做其他 healthcheck。 -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>__SCRIPT_DIR__/run_au_auxiliary.sh</string>
+    <string>boot-recovery</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__PROJECT_ROOT__</string>
+
+  <key>StandardOutPath</key>
+  <string>__SCRIPT_DIR__/logs/boot-recovery.out</string>
+
+  <key>StandardErrorPath</key>
+  <string>__SCRIPT_DIR__/logs/boot-recovery.err</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>

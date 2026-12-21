@@ -36,9 +36,9 @@ ADAPTER_SPECS: dict[Domain, AdapterSpec] = {
         owner="au_daily_auto",
         orchestrator=".agents/skills/au_racing/au_wong_choi/scripts/au_orchestrator.py",
         bindings=(
-            _binding(Operation.DISCOVER, AU_SCHEDULER, "evening", "morning"),
-            _binding(Operation.PREDICT, AU_SCHEDULER, "evening", "morning"),
-            _binding(Operation.VALIDATE, AU_SCHEDULER, "evening", "morning"),
+            _binding(Operation.DISCOVER, AU_SCHEDULER, "evening-analyse", "evening", "morning"),
+            _binding(Operation.PREDICT, AU_SCHEDULER, "evening-analyse", "evening", "morning"),
+            _binding(Operation.VALIDATE, AU_SCHEDULER, "evening-analyse", "evening", "morning"),
             _binding(Operation.PUBLISH, AU_SCHEDULER, "evening", "morning"),
             _binding(Operation.SETTLE, AU_SCHEDULER, "evening"),
             _binding(Operation.HEALTH, AU_HEALTH, "healthcheck"),
@@ -59,6 +59,8 @@ ADAPTER_SPECS: dict[Domain, AdapterSpec] = {
         # 11 個鐘 = 22:00 → 09:00，喺 10:00 早更之前留返一個鐘 headroom。歷史最長
         # 一個成功晚更係 18,061 秒（08-21，10 個場次），所以 39,600 有足夠餘裕。
         run_timeouts=(
+            # 19:00 純分析段（只分析下一賽日＋封存證據，唔發佈），留 5 小時覆蓋大賽日。
+            ("evening-analyse", 5 * 3600),
             ("evening", 11 * 3600),
             # 早更平時得三十幾秒（淨係覆核＋合併），但佢同時係**晚更執唔晒之後
             # 唯一會再出網補抽嘅地方**，而 `au_healthcheck` 嘅自動補跑亦都係借

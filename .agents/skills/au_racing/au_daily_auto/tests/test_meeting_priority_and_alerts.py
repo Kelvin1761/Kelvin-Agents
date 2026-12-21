@@ -48,7 +48,7 @@ def _run(monkeypatch, tmp_path, outcomes, *, rounds=2):
         DAY: {v: {"going": "", "status_codes": [], "races_seen": []} for v in venues}})
     monkeypatch.setattr(S, "api_day_meetings",
                         lambda runlog, day, starts=None, race_starts=None: venues)
-    monkeypatch.setattr(S, "fetch_date_index", lambda runlog, day: {
+    monkeypatch.setattr(S, "fetch_date_index", lambda runlog, day, *, force=False: {
         v.lower().replace(" ", "_"): {"meetingId": v, "races": ["1", "2"]} for v in venues})
     monkeypatch.setattr(S, "find_meeting_dir", lambda day, venue: None)
     monkeypatch.setattr(S, "record_race_start_times", lambda *a, **k: False)
@@ -57,7 +57,7 @@ def _run(monkeypatch, tmp_path, outcomes, *, rounds=2):
     calls, alerts = [], []
     monkeypatch.setattr(S, "alert_now", lambda runlog, text: alerts.append(text))
 
-    def analyse(runlog, day, plan):
+    def analyse(runlog, day, plan, *, force_reanalyse=False):
         venue = plan["venue"]
         calls.append(venue)
         result = outcomes[venue].pop(0) if len(outcomes[venue]) > 1 else outcomes[venue][0]

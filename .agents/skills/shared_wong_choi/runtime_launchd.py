@@ -18,6 +18,12 @@ DOMAIN_LABELS: dict[str, dict[str, tuple[str, ...]]] = {
         "com.antigravity.au-wong-choi.bot": (
             ".agents/skills/au_racing/au_daily_auto/run_au_auxiliary.sh",
         ),
+        "com.antigravity.au-wong-choi.boot-recovery": (
+            ".agents/skills/au_racing/au_daily_auto/run_au_auxiliary.sh",
+        ),
+        "com.antigravity.au-wong-choi.evening-analyse": (
+            ".agents/skills/au_racing/au_daily_auto/run_au_daily_schedule.sh",
+        ),
         "com.antigravity.au-wong-choi.evening": (
             ".agents/skills/au_racing/au_daily_auto/run_au_daily_schedule.sh",
         ),

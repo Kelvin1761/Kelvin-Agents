@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""AU Wong Choi 每日自動排程 runner —— 兩個 mode，一個入口。
+"""AU Wong Choi 每日自動排程 runner —— 三個 mode，一個入口。
 
-    --mode evening   22:00 Australia/Sydney
+    --mode evening-analyse  19:00 Australia/Sydney
+                     1. 分析下一個可用賽日
+                     2. 封存預測證據（寫本機；唔 deploy dashboard、唔發 content Telegram）
+    --mode evening   22:30 Australia/Sydney
                      1. 覆盤 + 歸檔今日已完成嘅場次
-                     2. 分析下一個可用賽日
-                     3. 驗證 + 發佈 dashboard
+                     2. 即時抓索引、完整分析下一個可用賽日全部場次（唔重用 19:00 輸出）
+                     3. 驗證 + 發佈 dashboard + 原有 Telegram
     --mode morning   10:00 Australia/Sydney
                      1. 重新確認場地狀況 / 退出馬 / 換騎師 / 檔位 / 馬匹數
                      2. 有實質變動先重新評分
@@ -37,6 +40,7 @@ import os
 import re
 import errno
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -339,6 +343,17 @@ LOCK_WAIT_SECONDS = 2700
 # 12:00 午更同早更共用 6 小時 adapter 上限。三次各等 90 分鐘可覆蓋
 # 10:00 早更至 16:00，並縮短輪詢以免早更重試搶先。唔會強解鎖。
 MIDDAY_LOCK_WAIT_SECONDS = 5400
+# 22:30 晚更撞到 19:00 evening-analyse 仲跑緊：有界等 90 分鐘，唔即刻放棄。
+EVENING_LOCK_WAIT_SECONDS = 5400
+EVENING_MODES = ("evening", "evening-analyse")
+
+
+class _TerminatedBySignal(BaseException):
+    """SIGTERM（例如重開機／launchd stop）中斷時，確保 runlog 記低 interrupted。"""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"terminated by signal {signum}")
+        self.signum = signum
 
 
 class TemporaryFailure(RuntimeError):
@@ -1057,10 +1072,10 @@ def events_by_day(events: list[dict]) -> dict[str, dict[str, dict]]:
     return out
 
 
-def fetch_date_index(runlog: RunLog, day: str) -> dict:
+def fetch_date_index(runlog: RunLog, day: str, *, force: bool = False) -> dict:
     """`/{YYYY-MM-DD}/` → {slug: {date, meetingId, races}}。缺頁 = 暫時性失敗。"""
     from claw_sportsbet_form import BASE, parse_date_index
-    html = fetch_page(runlog, f"{BASE}/{day}/", where=f"{day} 索引頁")
+    html = fetch_page(runlog, f"{BASE}/{day}/", force=force, where=f"{day} 索引頁")
     if not html:
         raise TemporaryFailure(outbound_gate_message(
             runlog,
@@ -2647,19 +2662,14 @@ def alert_now(runlog: RunLog, text: str) -> bool:
         return False
 
 
-def step_analyse_next_day(runlog: RunLog, review_day: date, *,
-                          max_meetings: int = 0, rounds: int = 1,
-                          round_gap: int = 900,
-                          target_day: str | None = None,
-                          on_complete=None) -> list[Path]:
-    """發現 → 抽取 → 分析一個賽日嘅所有場次。回新分析好嘅目錄。
-
-    `target_day` 唔畀就揀下一個可用賽日（晚更）。畀嘅話就做嗰日 —— 早更用嚟
-    **補完當日賽日**。⚠️ 冇呢條路嘅話，一晚俾個站拒絕就等於嗰個賽日永久流失：
-    晚更聽日嘅目標係再下一日，早更又淨係覆核已發佈嘅場次。2026-08-08 實測：
-    六個 08-09 場次抽到一個，其餘五個 pending，冇任何後續步驟會再碰佢哋。
-    """
-    runlog.step("analyse-next-day", "start")
+def _discover_target_day_plan(
+    runlog: RunLog,
+    review_day: date,
+    *,
+    target_day: str | None = None,
+    force_index: bool = False,
+) -> dict:
+    """發現下一個賽日（或指定賽日）嘅所有澳洲場次，並同索引頁配對。"""
     events = api_next_events(runlog)
     by_day = events_by_day(events)
     if target_day:
@@ -2686,7 +2696,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     if added:
         runlog.step("discover", "allracing-added", race_day=target, meetings=added,
                     reason="NextEvents 只有最近約 30 場；AllRacing 補返當日其餘澳洲場次")
-    index = fetch_date_index(runlog, target)
+    index = fetch_date_index(runlog, target, force=force_index)
     if not index:
         raise TemporaryFailure(f"{target} 索引頁冇任何場次")
 
@@ -2748,6 +2758,46 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                           + "\n之後每個排程會再試；場次開跑咗就唔會再有賽前分析")
     if not planned:
         raise TemporaryFailure(f"{target} 索引頁一個澳洲場次都配唔到")
+    return {
+        "target": target,
+        "by_day": by_day,
+        "planned": planned,
+        "first_starts": first_starts,
+        "race_starts": race_starts,
+    }
+
+
+def step_analyse_next_day(runlog: RunLog, review_day: date, *,
+                          max_meetings: int = 0, rounds: int = 1,
+                          round_gap: int = 900,
+                          target_day: str | None = None,
+                          on_complete=None,
+                          force_reanalyse: bool = False,
+                          only_venues: set[str] | None = None,
+                          discovered: dict | None = None,
+                          force_index: bool = False) -> list[Path]:
+    """發現 → 抽取 → 分析一個賽日嘅所有場次。回新分析好嘅目錄。
+
+    `target_day` 唔畀就揀下一個可用賽日（晚更）。畀嘅話就做嗰日 —— 早更用嚟
+    **補完當日賽日**。⚠️ 冇呢條路嘅話，一晚俾個站拒絕就等於嗰個賽日永久流失：
+    晚更聽日嘅目標係再下一日，早更又淨係覆核已發佈嘅場次。2026-08-08 實測：
+    六個 08-09 場次抽到一個，其餘五個 pending，冇任何後續步驟會再碰佢哋。
+    """
+    runlog.step("analyse-next-day", "start")
+    if discovered is None:
+        discovered = _discover_target_day_plan(
+            runlog, review_day, target_day=target_day, force_index=force_index
+        )
+    target = discovered["target"]
+    full_planned = list(discovered["planned"])
+    if force_reanalyse and only_venues is None:
+        _quarantine_unplanned_meetings(runlog, target, full_planned)
+    planned = list(full_planned)
+    first_starts = discovered["first_starts"]
+    race_starts = discovered["race_starts"]
+    if only_venues is not None:
+        allowed = {_venue_key(v) for v in only_venues}
+        planned = [p for p in planned if _venue_key(p["venue"]) in allowed]
     planned = priority_order(planned, first_starts)
     runlog.step("analyse-next-day", "order", race_day=target,
                 meetings=[f"{p['venue']}（{tier_label(p['venue'])}）" for p in planned])
@@ -2791,10 +2841,16 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         for plan in remaining:
             try:
                 folder, complete, gained = analyse_one_meeting(
-                    runlog, target, {**plan, "_race_starts": race_starts})
+                    runlog, target, {**plan, "_race_starts": race_starts},
+                    force_reanalyse=force_reanalyse)
             except TemporaryFailure as exc:
                 runlog.meeting(f"{target} {plan['venue']}", "pending_extraction",
                                detail=str(exc), round_no=round_no)
+                if force_reanalyse:
+                    _mark_existing_pending_on_failure(
+                        target, plan["venue"],
+                        f"Force re-analysis failed (TemporaryFailure): {str(exc)[:200]}",
+                    )
                 still.append(plan)
                 if plan["venue"] not in delayed:
                     delayed[plan["venue"]] = str(exc)
@@ -2803,6 +2859,11 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
             except Exception as exc:  # noqa: BLE001
                 runlog.meeting(f"{target} {plan['venue']}", "failed",
                                detail=f"{type(exc).__name__}: {exc}")
+                if force_reanalyse:
+                    _mark_existing_pending_on_failure(
+                        target, plan["venue"],
+                        f"Force re-analysis failed ({type(exc).__name__}): {str(exc)[:200]}",
+                    )
                 runlog.error("analyse-next-day", f"{plan['venue']}: {exc}")
                 delayed.pop(plan["venue"], None)
                 alert_now(runlog, f"❌ {target} {plan['venue']}（{tier_label(plan['venue'])}）"
@@ -2895,14 +2956,15 @@ def warm_race_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
     from claw_sportsbet_form import BASE
     from sb_browser_fetch import cache_path
     ready: list[str] = []
+    force = runlog.data.get("mode") == "evening"
     for index, race_id in enumerate(race_ids, 1):
         url = f"{BASE}/{meeting_id}/{race_id}/"
-        if cache_path(url).exists():
+        if not force and cache_path(url).exists():
             ready.append(race_id)
             continue
         if runlog.site_refusing:
             break
-        if fetch_page(runlog, url, where=f"{label} 第 {index} 場（raceId={race_id}）"):
+        if fetch_page(runlog, url, force=force, where=f"{label} 第 {index} 場（raceId={race_id}）"):
             ready.append(race_id)
             continue
         if runlog.site_refusing:
@@ -3118,7 +3180,7 @@ def meeting_is_complete(have: list, scored: list, expected: int) -> bool:
     return expected > 0 and len(have) >= expected and len(scored) >= expected
 
 
-def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
+def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse: bool = False) -> tuple:
     """抽取 + 評分一個場次。**可以續**：半份抽取下一次會補齊。
 
     ⚠️ 「已經做完」唔可以只睇 `Meeting_Summary.md` 存在。2026-08-05 實測：Hobart
@@ -3142,7 +3204,7 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
                 and not (existing / ANALYSIS_PENDING).exists()
                 and meeting_is_complete(have, scored, expected))
 
-    if complete:
+    if complete and not force_reanalyse:
         runlog.meeting(existing.name, "skipped_already_analysed", races=len(scored))
         return existing, True, False
 
@@ -3151,7 +3213,7 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
         # A retry with a complete set of cached cards must not jump over the
         # current timetable/RA checks if extraction previously stopped here.
         raise TemporaryFailure("上輪抽取未完成時間表及 RA 核對，等候完整重試")
-    if runlog.site_refusing and len(have) >= expected:
+    if runlog.site_refusing and len(have) >= expected and runlog.data.get("mode") != "evening":
         # 頁都齊，只係未評分 —— 評分係純本機，唔使出網，照做。
         folder = existing
     elif runlog.site_refusing:
@@ -3279,7 +3341,7 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict) -> tuple:
                                        "expected_races": expected,
                                        "complete": complete,
                                        "going": plan["going"] or None})
-    return folder, complete, len(got) > len(have)
+    return folder, complete, (len(got) > len(have) or (force_reanalyse and complete))
 
 
 AU_REPLAY_SOURCE_PATTERNS = (
@@ -6316,8 +6378,15 @@ def push_betting(runlog: RunLog, day: str, mode: str) -> None:
         if mode == "settle":
             push_roi_board(runlog, day)
             return
-        text = ({"list": lambda d: au_betting.bet_list(d, "first"),
-                 "update": lambda d: au_betting.bet_list(d, "last")}[mode])(day)
+        excluded = (
+            _failed_meeting_names(runlog) | set(runlog.data.get("unplanned_excluded_meetings") or ())
+            if mode == "list" else set()
+        )
+        if mode == "list" and excluded:
+            text = au_betting.bet_list(day, "first", exclude_meetings=excluded)
+        else:
+            text = ({"list": lambda d: au_betting.bet_list(d, "first"),
+                     "update": lambda d: au_betting.bet_list(d, "last")}[mode])(day)
         if not text:
             return
         # 落注單同觀察名單係內容 —— heison 一齊收。
@@ -6451,6 +6520,341 @@ def _card_delivery(runlog, folders, *, dashboard_ok, evidence_ok, skip_deploy):
     return False, False
 
 
+def _parse_iso_aware(value: str | None) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo(TIMEZONE) if ZoneInfo is not None else datetime.now().astimezone().tzinfo)
+    return dt
+
+
+def is_killed_run(run: dict) -> bool:
+    """判斷一個 evening／evening-analyse run log 係咪中途被殺（有 start 冇 finish 或 SIGTERM）。"""
+    if not isinstance(run, dict) or run.get("mode") not in EVENING_MODES:
+        return False
+    if run.get("interrupted_signal") == "SIGTERM":
+        return True
+    if run.get("status") == "interrupted":
+        return True
+    return bool(run.get("status") == "running" and run.get("started_at") and not run.get("completed_at"))
+
+
+def _au_morning_schedule_time() -> tuple[int, int]:
+    """讀 AU morning 排程時間（單一標準：`control_plane.FIXED_MODE_SLOTS`；後備 10:00）。"""
+    try:
+        from control_plane import Domain, FIXED_MODE_SLOTS  # noqa: PLC0415
+        raw = FIXED_MODE_SLOTS[(Domain.AU, "morning")]
+        hour, minute = raw.split(":", 1)
+        return int(hour), int(minute)
+    except Exception:  # noqa: BLE001
+        return 10, 0
+
+
+def in_evening_recovery_window(
+    mode: str,
+    started_at: str | None,
+    now: datetime,
+    *,
+    review_day: str | None = None,
+) -> bool:
+    """被殺嘅 run 而家係咪仍喺當晚可補窗口內（Australia/Sydney）。
+
+    - `evening-analyse`：當日 22:15 前（之後 22:30 `evening` 會完整重新分析）。
+    - `evening`：當晚到翌日 02:00 前，**而且**唔可以喺 AU `morning` 排程前 60 分鐘內開。
+      （若跨過午夜先開跑，例如 00:10 被殺，02:00 上限鎖喺同一個朝早，唔可以推遲到再下一日。）
+    """
+    start = _parse_iso_aware(started_at)
+    if start is None or mode not in EVENING_MODES:
+        return False
+    tz = ZoneInfo(TIMEZONE) if ZoneInfo is not None else now.astimezone().tzinfo
+    syd_now = now.astimezone(tz)
+    syd_start = start.astimezone(tz)
+    if syd_now < syd_start:
+        return False
+    rev_date: date | None = None
+    if review_day and isinstance(review_day, str):
+        try:
+            rev_date = date.fromisoformat(review_day)
+        except ValueError:
+            rev_date = None
+    if mode == "evening-analyse":
+        base_day = min(syd_start.date(), rev_date) if rev_date is not None else syd_start.date()
+        cutoff = datetime(base_day.year, base_day.month, base_day.day, 22, 15, tzinfo=tz)
+        return syd_now < cutoff
+    # `evening`: if started after midnight (hour < 12), the 02:00 cutoff is that same morning.
+    cutoff_day = syd_start.date() if syd_start.hour < 12 else (syd_start.date() + timedelta(days=1))
+    if rev_date is not None:
+        cutoff_day = min(cutoff_day, rev_date + timedelta(days=1))
+    cutoff = datetime(cutoff_day.year, cutoff_day.month, cutoff_day.day, 2, 0, tzinfo=tz)
+    if syd_now >= cutoff:
+        return False
+    m_hour, m_min = _au_morning_schedule_time()
+    for offset in (0, 1):
+        m_day = syd_now.date() + timedelta(days=offset)
+        morning_at = datetime(m_day.year, m_day.month, m_day.day, m_hour, m_min, tzinfo=tz)
+        if morning_at - timedelta(minutes=60) <= syd_now < morning_at:
+            return False
+    return True
+
+
+_RUNLOG_TS_RE = re.compile(r"^run-[a-z-]+-(\d{8}T\d{6})\.json$")
+
+
+def _runlog_filename_dt(path: Path) -> datetime | None:
+    match = _RUNLOG_TS_RE.match(path.name)
+    if not match:
+        return None
+    tz = ZoneInfo(TIMEZONE) if ZoneInfo is not None else datetime.now().astimezone().tzinfo
+    try:
+        return datetime.strptime(match.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=tz)
+    except ValueError:
+        return None
+
+
+def _runlog_started_after(path: Path, data: dict, cutoff: datetime) -> bool:
+    """若 runlog 開始時間或檔名時間晚於判斷時間 `cutoff`，唔可以當死。"""
+    started = _parse_iso_aware(data.get("started_at")) if isinstance(data, dict) else None
+    if started is not None and started > cutoff.astimezone(started.tzinfo):
+        return True
+    fname_dt = _runlog_filename_dt(path)
+    if fname_dt is not None and fname_dt > cutoff.astimezone(fname_dt.tzinfo):
+        return True
+    return False
+
+
+def find_killed_evening_run(
+    now: datetime,
+    *,
+    log_dir: Path | None = None,
+    attempted: set[str] | None = None,
+) -> tuple[Path, dict] | None:
+    """搵最近一個未被後續成功 run 取代、而且未處理過嘅被殺 evening／evening-analyse run。"""
+    base = Path(log_dir) if log_dir is not None else LOG_DIR
+    if not base.is_dir():
+        return None
+    seen = attempted or set()
+    entries: list[tuple[float, str, Path, dict]] = []
+    # `run-evening-*.json` 同時會 match 到 `run-evening-analyse-*.json`，用 seen_paths 去重。
+    seen_paths: set[Path] = set()
+    for path in base.glob("run-evening-*.json"):
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            mtime = path.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("mode") not in EVENING_MODES:
+            continue
+        started = _parse_iso_aware(data.get("started_at"))
+        sort_ts = started.timestamp() if started is not None else mtime
+        entries.append((sort_ts, path.name, path, data))
+    entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    ok_evening_days: set[str] = set()
+    ok_analyse_days: set[str] = set()
+    for _ts, name, path, data in entries:
+        mode = str(data.get("mode") or "")
+        day = str(data.get("review_day") or "")
+        status = str(data.get("status") or "")
+        if status == "ok":
+            if mode == "evening":
+                ok_evening_days.add(day)
+            elif mode == "evening-analyse":
+                ok_analyse_days.add(day)
+            continue
+        if not is_killed_run(data):
+            continue
+        # 放鎖後先開跑嘅新 run 唔可以當成被殺。
+        if _runlog_started_after(path, data, now):
+            continue
+        if day and (day in ok_evening_days or (mode == "evening-analyse" and day in ok_analyse_days)):
+            continue
+        if name in seen:
+            continue
+        return path, data
+    return None
+
+
+def classify_killed_evening_recovery(
+    now: datetime,
+    *,
+    log_dir: Path | None = None,
+    attempted: set[str] | None = None,
+) -> dict | None:
+    """回傳補跑判斷：window 內 `action='rerun'`，過窗口 `action='alert'`。"""
+    found = find_killed_evening_run(now, log_dir=log_dir, attempted=attempted)
+    if found is None:
+        return None
+    path, data = found
+    mode = str(data["mode"])
+    started_at = data.get("started_at")
+    reason = (
+        "sigterm"
+        if data.get("interrupted_signal") == "SIGTERM" or data.get("status") == "interrupted"
+        else "no_finish"
+    )
+    action = (
+        "rerun"
+        if in_evening_recovery_window(mode, started_at, now, review_day=data.get("review_day"))
+        else "alert"
+    )
+    return {
+        "path": path,
+        "run": data,
+        "mode": mode,
+        "review_day": data.get("review_day"),
+        "started_at": started_at,
+        "reason": reason,
+        "action": action,
+    }
+
+
+def _mark_existing_pending_on_failure(target: str, venue: str, reason: str) -> None:
+    """完整重跑失敗時，替已存在嘅非歸檔場次寫入 `.analysis_pending`，唔准舊卡出單或上板。"""
+    existing = find_meeting_dir(target, venue)
+    if existing is None or not existing.is_dir():
+        return
+    try:
+        if ARCHIVE_ROOT.resolve() in existing.resolve().parents:
+            return
+    except OSError:
+        return
+    try:
+        (existing / ANALYSIS_PENDING).write_text(f"{reason}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _quarantine_unplanned_meetings(runlog: RunLog, target: str, planned: list[dict]) -> list[str]:
+    """22:30 完整分析時，19:00 留低但今次 plan 冇嘅同日場次（例如取消咗）標 `.analysis_pending`，唔准上板或出單。"""
+    planned_keys = {(target, _venue_key(p["venue"])) for p in planned if p.get("venue")}
+    try:
+        arch_resolved = ARCHIVE_ROOT.resolve()
+    except OSError:
+        arch_resolved = None
+    quarantined: list[str] = []
+    for folder in live_meeting_dirs():
+        ident = _meeting_identity(folder.name)
+        if ident is None or ident[0] != target or ident in planned_keys:
+            continue
+        if arch_resolved is not None:
+            try:
+                if arch_resolved in folder.resolve().parents:
+                    continue
+            except OSError:
+                continue
+        try:
+            (folder / ANALYSIS_PENDING).write_text(
+                f"Not in {target} live plan (stale/cancelled before run); excluded from dashboard and betting.\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            runlog.warn(f"{folder.name}: 無法標記 {ANALYSIS_PENDING}（{type(exc).__name__}: {exc}）")
+        quarantined.append(folder.name)
+    if quarantined:
+        existing = runlog.data.setdefault("unplanned_excluded_meetings", [])
+        for name in quarantined:
+            if name not in existing:
+                existing.append(name)
+        runlog.step("unplanned-quarantine", "ok", race_day=target, meetings=quarantined)
+    return quarantined
+
+
+def _meeting_identity(name: str) -> tuple[str, str] | None:
+    """正規化場次名稱（支援 `YYYY-MM-DD Venue` 同 `YYYY-MM-DD Venue Race 1-N`）。"""
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}) (.+?)(?: Race 1-\d+)?", str(name or "").strip())
+    if not match:
+        return None
+    return match.group(1), _venue_key(match.group(2))
+
+
+_BAD_MEETING_STATUSES = frozenset({
+    "failed",
+    "pending_extraction",
+    "analysed_partial",
+    "awaiting_source",
+    "refresh_deferred",
+})
+
+
+def _failed_meeting_keys(runlog: RunLog) -> set[tuple[str, str]]:
+    """按場次最新狀態找出今次 run 失敗／未完成嘅場次 identity。"""
+    latest: dict[tuple[str, str], str] = {}
+    for entry in (runlog.data.get("meetings_processed") or []):
+        if not isinstance(entry, dict) or not entry.get("meeting"):
+            continue
+        ident = _meeting_identity(str(entry["meeting"]))
+        if ident is None:
+            continue
+        latest[ident] = str(entry.get("status") or "")
+    return {ident for ident, status in latest.items() if status in _BAD_MEETING_STATUSES}
+
+
+def _failed_meeting_names(runlog: RunLog) -> set[str]:
+    """回傳今次 run 失敗／未完成場次嘅原始名稱。"""
+    bad_keys = _failed_meeting_keys(runlog)
+    names: set[str] = set()
+    for entry in (runlog.data.get("meetings_processed") or []):
+        if not isinstance(entry, dict) or not entry.get("meeting"):
+            continue
+        raw = str(entry["meeting"])
+        if _meeting_identity(raw) in bad_keys:
+            names.add(raw)
+    for entry in (runlog.data.get("races_added") or []):
+        if not isinstance(entry, dict) or not entry.get("meeting"):
+            continue
+        raw = str(entry["meeting"])
+        if entry.get("complete") is False or _meeting_identity(raw) in bad_keys:
+            names.add(raw)
+    return names
+
+
+def run_evening_analyse(runlog: RunLog, args, review_day: date) -> int:
+    """19:00 純分析段：只做下一日分析＋封存預測證據，結果寫本機。
+
+    唔做覆盤／結算、唔 deploy dashboard、唔發 content Telegram、唔出單。
+    """
+    analysed: list[Path] = []
+    temporary = False
+    try:
+        try:
+            analysed = step_analyse_next_day(
+                runlog,
+                review_day,
+                max_meetings=args.max_meetings,
+                rounds=args.rounds,
+                round_gap=args.round_gap,
+            )
+        except TemporaryFailure as exc:
+            runlog.error("analyse-next-day", f"暫時性：{exc}")
+            alert_now(
+                runlog,
+                f"❌ 晚更分析（19:00）暫時做唔到：{str(exc)[:300]}\n"
+                f"22:30 晚更會完整重新分析",
+            )
+            temporary = True
+        evidence_ok = step_prediction_evidence(runlog, analysed)
+        if not evidence_ok:
+            temporary = True
+        runlog.data["evening_analyse_meetings"] = [f.name for f in analysed]
+        runlog.step(
+            "evening-analyse",
+            "ok" if not temporary else "partial",
+            meetings=len(analysed),
+            evidence_ok=evidence_ok,
+            deploy_skipped=True,
+            content_telegram_skipped=True,
+        )
+        return finish_run(runlog, True, temporary)
+    finally:
+        close_browser(runlog)
+
+
 def run_evening(runlog: RunLog, args, review_day: date) -> int:
     archived: list[str] = []
     analysed: list[Path] = []
@@ -6498,6 +6902,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
         step_post_review(runlog, review_day)
         step_benter_stage2(runlog, review_day)
         step_forward_tracker(runlog)
+
     publisher = None
     progressive = (not args.skip_deploy and not args.skip_analysis
                    and os.environ.get("WC_AU_PROGRESSIVE_PUBLISH", "1") != "0")
@@ -6507,8 +6912,13 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
     try:
         if not args.skip_analysis:
             try:
-                kwargs = {"max_meetings": args.max_meetings, "rounds": args.rounds,
-                          "round_gap": args.round_gap}
+                kwargs = {
+                    "max_meetings": args.max_meetings,
+                    "rounds": args.rounds,
+                    "round_gap": args.round_gap,
+                    "force_reanalyse": True,
+                    "force_index": True,
+                }
                 if publisher is not None:
                     kwargs["on_complete"] = publisher.submit
                 analysed = step_analyse_next_day(runlog, review_day, **kwargs)
@@ -6518,11 +6928,12 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                                   f"早更 10:00 會再試")
                 temporary = True
 
+        failed_keys = _failed_meeting_keys(runlog)
+        if failed_keys:
+            temporary = True
         if publisher is not None:
             result = publisher.finish()
             temporary = temporary or not result.get("complete", False)
-            temporary = temporary or any(
-                m.get("status") == "failed" for m in runlog.data["meetings_processed"])
             ok = bool(result.get("published") or result.get("complete"))
         else:
             evidence_ok = step_prediction_evidence(runlog, analysed)
@@ -6530,6 +6941,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                 temporary = True
             ok = step_dashboard(runlog, analysed, archived,
                                 skip_deploy=args.skip_deploy or not evidence_ok,
+                                recover_unpublished=bool(args.skip_analysis),
                                 isolate_failures=True)
         # A failed seal cannot leak through fallback messaging or a legacy mirror.
         verified_batch = (result.get("complete") if publisher is not None else evidence_ok)
@@ -6538,7 +6950,13 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
         if publishable:
             step_mirror_reports(runlog, analysed)
             push_run_summary(runlog, "evening")
-            days = sorted({r["meeting"][:10] for r in runlog.data["races_added"]})
+            days = sorted({
+                r["meeting"][:10]
+                for r in runlog.data["races_added"]
+                if isinstance(r, dict) and r.get("meeting")
+                and r.get("complete") is not False
+                and _meeting_identity(str(r["meeting"])) not in failed_keys
+            })
             for day in days:
                 push_betting(runlog, day, "list")
         return finish_run(runlog, ok, temporary)
@@ -6818,13 +7236,13 @@ def check_timezone(runlog: RunLog) -> None:
     syd = datetime.now(ZoneInfo(TIMEZONE))
     if syd.utcoffset() != datetime.now().astimezone().utcoffset():
         runlog.warn(f"⚠️ 本機時區（{local}）唔等於 {TIMEZONE} —— launchd 嘅"
-                    f" 22:00/10:00 已經唔係悉尼時間，要重新裝 plist 或者改機時區")
+                    f" 19:00/22:30/10:00 已經唔係悉尼時間，要重新裝 plist 或者改機時區")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="AU Wong Choi 每日自動排程 runner")
-    parser.add_argument("--mode", choices=("evening", "morning"), required=True)
+    parser.add_argument("--mode", choices=("evening-analyse", "evening", "morning"), required=True)
     parser.add_argument("--today", help="覆寫今日日期（YYYY-MM-DD），測試用")
     parser.add_argument("--skip-review", action="store_true",
                         help="evening：唔做覆盤／歸檔")
@@ -6863,7 +7281,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # 正式排程 run（會抽價／分析）撞鎖就等；補發佈（--skip-refresh）照舊即刻讓路。
     midday = args.mode == "morning" and args.skip_analysis and args.skip_review
-    default_wait = MIDDAY_LOCK_WAIT_SECONDS if midday else LOCK_WAIT_SECONDS
+    if midday:
+        default_wait = MIDDAY_LOCK_WAIT_SECONDS
+    elif args.mode == "evening":
+        default_wait = EVENING_LOCK_WAIT_SECONDS
+    else:
+        default_wait = LOCK_WAIT_SECONDS
     lock_wait = 0.0 if args.skip_refresh else float(os.environ.get("WC_AU_LOCK_WAIT_SECONDS", default_wait))
     with single_run_lock(wait_seconds=lock_wait, poll_seconds=1 if midday else 30) as acquired:
         if acquired is None:
@@ -6901,11 +7324,26 @@ def main(argv: list[str] | None = None) -> int:
         if not check_data_root(runlog):
             runlog.finish("failed")
             return EXIT_FAILED
+        def _on_sigterm(signum, _frame):
+            raise _TerminatedBySignal(signum)
+
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
         try:
-            if args.mode == "evening":
+            signal.signal(signal.SIGTERM, _on_sigterm)
+        except ValueError:
+            prev_sigterm = None
+        try:
+            if args.mode == "evening-analyse":
+                code = run_evening_analyse(runlog, args, today)
+            elif args.mode == "evening":
                 code = run_evening(runlog, args, today)
             else:
                 code = run_morning(runlog, args, today)
+        except _TerminatedBySignal as exc:
+            close_browser(runlog)
+            runlog.data["interrupted_signal"] = "SIGTERM" if exc.signum == signal.SIGTERM else str(exc.signum)
+            runlog.finish("interrupted")
+            return 128 + exc.signum
         except KeyboardInterrupt:
             close_browser(runlog)
             runlog.finish("interrupted")
@@ -6917,6 +7355,9 @@ def main(argv: list[str] | None = None) -> int:
             runlog.error(args.mode, f"{type(exc).__name__}: {exc}")
             runlog.finish("failed")
             return EXIT_FAILED
+        finally:
+            if prev_sigterm is not None:
+                signal.signal(signal.SIGTERM, prev_sigterm)
         if args.json:
             print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
         return code

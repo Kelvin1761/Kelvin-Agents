@@ -305,6 +305,8 @@ raise SystemExit(99)
     )
     au_labels = {
         "com.antigravity.au-wong-choi.bot": au_auxiliary,
+        "com.antigravity.au-wong-choi.boot-recovery": au_auxiliary,
+        "com.antigravity.au-wong-choi.evening-analyse": au_runner,
         "com.antigravity.au-wong-choi.evening": au_runner,
         "com.antigravity.au-wong-choi.healthcheck": au_auxiliary,
         "com.antigravity.au-wong-choi.morning": au_runner,
@@ -608,3 +610,202 @@ def test_restore_reports_paused_research_review_that_never_unloads(tmp_path):
 
     assert result.returncode == 1
     assert f"restore: {research} still loaded after bootout" in result.stderr
+
+
+@pytest.mark.parametrize("pause_evening_analyse", [False, True])
+def test_runtime_installer_auto_installs_missing_new_au_plists_unless_paused(
+    tmp_path: Path, pause_evening_analyse: bool
+) -> None:
+    home = tmp_path / "home"
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    control = tmp_path / "control"
+    evening_analyse = "com.antigravity.au-wong-choi.evening-analyse"
+    boot_recovery = "com.antigravity.au-wong-choi.boot-recovery"
+    if pause_evening_analyse:
+        parked = control / "paused-launchd"
+        parked.mkdir(parents=True)
+        (parked / f"{evening_analyse}.plist").write_bytes(b"parked")
+    pointer = home / ".wongchoi_tennis_db"
+    pointer.write_bytes(b"original-live-db-path\n")
+    runtime = tmp_path / "tennis-runtime"
+    runtime.mkdir()
+    with sqlite3.connect(runtime / "tennis_wc.db") as conn:
+        conn.execute("CREATE TABLE t (id INTEGER)")
+    (runtime / ".env").write_text(
+        "TENNIS_PROVIDER=composite\nODDS_PROVIDER=sportsbet\n", encoding="utf-8"
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_launchctl = fake_bin / "launchctl"
+    fake_launchctl.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_launchctl.chmod(0o755)
+    fake_pgrep = fake_bin / "pgrep"
+    fake_pgrep.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_pgrep.chmod(0o755)
+    fake_python = fake_bin / "tennis-python"
+    fake_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_python.chmod(0o755)
+    warm = tmp_path / "warm"
+    warm.mkdir()
+    research_python = fake_bin / "research-python"
+    research_python.write_text('''#!/usr/bin/python3
+import sys
+from pathlib import Path
+script = Path(sys.argv.pop(1))
+sys.path.insert(0, str(script.parent))
+import central_research_review as review
+if "--initialize" in sys.argv or "--status" in sys.argv:
+    raise SystemExit(review.main())
+raise SystemExit(99)
+''', encoding="utf-8")
+    research_python.chmod(0o755)
+    au_runner = str(REPO_ROOT / ".agents/skills/au_racing/au_daily_auto/run_au_daily_schedule.sh")
+    au_auxiliary = str(REPO_ROOT / ".agents/skills/au_racing/au_daily_auto/run_au_auxiliary.sh")
+    # Simulate an older checkout that only has the 4 original AU plists.
+    legacy_au_labels = {
+        "com.antigravity.au-wong-choi.bot": au_auxiliary,
+        "com.antigravity.au-wong-choi.evening": au_runner,
+        "com.antigravity.au-wong-choi.healthcheck": au_auxiliary,
+        "com.antigravity.au-wong-choi.morning": au_runner,
+    }
+    for label, runner in legacy_au_labels.items():
+        with (agents / f"{label}.plist").open("wb") as handle:
+            plistlib.dump(
+                {
+                    "Label": label,
+                    "ProgramArguments": ["/bin/zsh", runner],
+                    "WorkingDirectory": str(REPO_ROOT),
+                },
+                handle,
+            )
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(home),
+            "PATH": f"{fake_bin}:{env.get('PATH', '')}",
+            "WC_LAUNCH_AGENTS_DIR": str(agents),
+            "WC_LAUNCHCTL_BIN": str(fake_launchctl),
+            "WC_RUNTIME_NO_PROBE": "1",
+            "WC_TENNIS_RUNTIME_ROOT": str(runtime),
+            "TENNIS_PYTHON_BIN": str(fake_python),
+            "TENNIS_ANALYSIS_OUTPUT_ROOT": str(tmp_path / "mirror"),
+            "WC_RESEARCH_PYTHON_BIN": str(research_python),
+            "WONGCHOI_CONTROL_STATE_ROOT": str(control),
+            "WC_WARM_ARCHIVE_ROOT": str(warm),
+            "WONGCHOI_AU_DATA_ROOT": str(tmp_path / "au"),
+        }
+    )
+    result = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (agents / f"{boot_recovery}.plist").is_file()
+    assert f"installed missing AU plist: {boot_recovery}" in result.stdout
+    if pause_evening_analyse:
+        assert not (agents / f"{evening_analyse}.plist").exists()
+        assert f"AU new plist paused" in result.stdout
+    else:
+        assert (agents / f"{evening_analyse}.plist").is_file()
+        assert f"installed missing AU plist: {evening_analyse}" in result.stdout
+
+    # Removing a core legacy AU plist (morning) must still fail preflight.
+    (agents / "com.antigravity.au-wong-choi.morning.plist").unlink()
+    missing_core = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, text=True, capture_output=True, check=False)
+    assert missing_core.returncode != 0
+    assert "missing AU runtime plist: com.antigravity.au-wong-choi.morning" in missing_core.stderr
+
+
+def test_runtime_installer_upgrades_legacy_au_evening_plist_from_2200_to_2230(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    control = tmp_path / "control"
+    pointer = home / ".wongchoi_tennis_db"
+    pointer.write_bytes(b"original-live-db-path\n")
+    runtime = tmp_path / "tennis-runtime"
+    runtime.mkdir()
+    with sqlite3.connect(runtime / "tennis_wc.db") as conn:
+        conn.execute("CREATE TABLE t (id INTEGER)")
+    (runtime / ".env").write_text(
+        "TENNIS_PROVIDER=composite\nODDS_PROVIDER=sportsbet\n", encoding="utf-8"
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    launchctl_log = tmp_path / "launchctl.log"
+    fake_launchctl = fake_bin / "launchctl"
+    fake_launchctl.write_text(
+        f"#!/bin/sh\necho \"$@\" >> \"{launchctl_log}\"\nexit 0\n", encoding="utf-8"
+    )
+    fake_launchctl.chmod(0o755)
+    fake_pgrep = fake_bin / "pgrep"
+    fake_pgrep.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_pgrep.chmod(0o755)
+    fake_python = fake_bin / "tennis-python"
+    fake_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_python.chmod(0o755)
+    warm = tmp_path / "warm"
+    warm.mkdir()
+    research_python = fake_bin / "research-python"
+    research_python.write_text('''#!/usr/bin/python3
+import sys
+from pathlib import Path
+script = Path(sys.argv.pop(1))
+sys.path.insert(0, str(script.parent))
+import central_research_review as review
+if "--initialize" in sys.argv or "--status" in sys.argv:
+    raise SystemExit(review.main())
+raise SystemExit(99)
+''', encoding="utf-8")
+    research_python.chmod(0o755)
+    au_runner = str(REPO_ROOT / ".agents/skills/au_racing/au_daily_auto/run_au_daily_schedule.sh")
+    au_auxiliary = str(REPO_ROOT / ".agents/skills/au_racing/au_daily_auto/run_au_auxiliary.sh")
+    evening_label = "com.antigravity.au-wong-choi.evening"
+    au_labels = {
+        "com.antigravity.au-wong-choi.bot": (au_auxiliary, None),
+        "com.antigravity.au-wong-choi.boot-recovery": (au_auxiliary, None),
+        "com.antigravity.au-wong-choi.evening-analyse": (au_runner, {"Hour": 19, "Minute": 0}),
+        evening_label: (au_runner, {"Hour": 22, "Minute": 0}),
+        "com.antigravity.au-wong-choi.healthcheck": (au_auxiliary, None),
+        "com.antigravity.au-wong-choi.morning": (au_runner, {"Hour": 10, "Minute": 0}),
+    }
+    for label, (runner, interval) in au_labels.items():
+        data = {
+            "Label": label,
+            "ProgramArguments": ["/bin/zsh", runner],
+            "WorkingDirectory": str(REPO_ROOT),
+        }
+        if interval is not None:
+            data["StartCalendarInterval"] = interval
+        with (agents / f"{label}.plist").open("wb") as handle:
+            plistlib.dump(data, handle)
+    env = os.environ.copy()
+    env.update(
+        {
+            "HOME": str(home),
+            "PATH": f"{fake_bin}:{env.get('PATH', '')}",
+            "WC_LAUNCH_AGENTS_DIR": str(agents),
+            "WC_LAUNCHCTL_BIN": str(fake_launchctl),
+            "WC_RUNTIME_NO_PROBE": "1",
+            "WC_TENNIS_RUNTIME_ROOT": str(runtime),
+            "TENNIS_PYTHON_BIN": str(fake_python),
+            "TENNIS_ANALYSIS_OUTPUT_ROOT": str(tmp_path / "mirror"),
+            "WC_RESEARCH_PYTHON_BIN": str(research_python),
+            "WONGCHOI_CONTROL_STATE_ROOT": str(control),
+            "WC_WARM_ARCHIVE_ROOT": str(warm),
+            "WONGCHOI_AU_DATA_ROOT": str(tmp_path / "au"),
+        }
+    )
+    first = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, text=True, capture_output=True, check=False)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert f"updated AU evening plist schedule: {evening_label}" in first.stdout
+    upgraded = plistlib.loads((agents / f"{evening_label}.plist").read_bytes())
+    assert upgraded["StartCalendarInterval"] == {"Hour": 22, "Minute": 30}
+    first_calls = launchctl_log.read_text(encoding="utf-8")
+    assert f"bootstrap" in first_calls and f"{evening_label}.plist" in first_calls
+
+    # Second run when already 22:30 must not reload the evening plist.
+    launchctl_log.write_text("", encoding="utf-8")
+    second = subprocess.run(["/bin/zsh", str(INSTALLER)], env=env, text=True, capture_output=True, check=False)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert f"updated AU evening plist schedule: {evening_label}" not in second.stdout
+    second_calls = launchctl_log.read_text(encoding="utf-8")
+    assert f"{evening_label}" not in second_calls

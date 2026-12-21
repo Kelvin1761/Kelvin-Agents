@@ -862,7 +862,7 @@ class TestFillTodayTarget(unittest.TestCase):
     def _target(self, review_day, by_day, target_day=None):
         seen = {}
 
-        def fake_index(runlog, day):
+        def fake_index(runlog, day, *, force=False):
             seen["target"] = day
             raise S.TemporaryFailure("停喺呢度就夠 —— 我哋只驗揀咗邊日")
 
