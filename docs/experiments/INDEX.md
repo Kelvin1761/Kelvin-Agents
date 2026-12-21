@@ -1009,3 +1009,5 @@
 - [EXP-20261221-05](EXP-20261221-05-au-betfair-narrow-spread.md) — AU Betfair 窄價差協議（Kelvin 12-21）：預先登記只用全場 T−5 買賣差 ≤2 格場次；普查 2,140 場只得 8 場 → 功效 ≈0，按條件唔開；冇睇賽果。馬匹層面版本係新假設，等 Kelvin。
 - [EXP-20261221-04](EXP-20261221-04-au-betfair-q1q2.md) — AU Betfair 市場走勢 Q1／Q2（EXP-20261106-02）：2,140 場合資格，但 T−5 買賣差 ≤2 格只 15.7%（要 80%）、中間價對 BSP 偏差 0.182（要 ≤0.15）→ 按協議停，冇研究結論；delayed key 報價質素唔夠，等 Kelvin 決定停 logger 定另開協議。
 - [EXP-20261221-03](EXP-20261221-03-hkjc-early90-dev4.md) — HKJC 季初練馬師 90 日（EXP-20261005-01 early90）dev 四季回放：538 場 active 合併 Gold 0.0、Good −0.37pp，CI 跨零；v5.2 REJECT。forward 86 場嘅 +3.49pp 冇重現，判 REJECT、建議唔上線
+- [EXP-20261222-02](EXP-20261222-02-hkjc-surface-switch.md) — HKJC 泥草轉換：泥地馬轉沙田草地入位 14.2% 對同名次預期 23.3%（dev 296 匹次）；扣分候選未達合約主指標，唔入分；補返 12-17 起消失嘅提示標籤。
+- [EXP-20261222-05](EXP-20261222-05-hkjc-incident-text-signal.md) — HKJC 上仗事件報告原文：文字模型 log-loss −0.00002 [−0.00010,+0.00005]，冇額外訊號，唔開細模型大訓練。

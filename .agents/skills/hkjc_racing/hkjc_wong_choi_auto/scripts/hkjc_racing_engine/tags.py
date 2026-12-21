@@ -1097,9 +1097,12 @@ def race_tags(logic_data: dict, meeting_dir: Path | None = None) -> dict:
                   if isinstance(h, dict) and isinstance(h.get("python_auto"), dict)}
         profiles = load_profiles(meeting_dir)
         runs_by_no = {}
+        from .surface_notice import notice as surface_notice
+        surface_notices = {}
         for no, h in horses.items():
             pid = h.get("hkjc_horse_id") or ""
             runs_by_no[no] = past_runs(profiles.get(pid) or {}, meta["date"]) if pid in profiles else []
+            surface_notices[no] = surface_notice(profiles.get(pid) or {}, meta["race_context"])
         priorities = load_priorities(meeting_dir, meta.get("race_no"))
         gear = load_gear(meeting_dir, meta.get("race_no"))
         extra: dict[str, list] = {}
@@ -1110,6 +1113,9 @@ def race_tags(logic_data: dict, meeting_dir: Path | None = None) -> dict:
         dims = [x for x in dims if x is not None]
         field_dim_mean = sum(dims) / len(dims) if len(dims) >= 2 else 0.0   # 得一匹（測試）= 冇對手可比
         for no, h in horses.items():
+            if surface_notices.get(no):
+                info = surface_notices[no]
+                extra.setdefault(no, []).append(_tag("surface_notice", info["label"], info["tone"], why=info["why"]))
             extra.setdefault(no, []).extend(_debut_trainer_tag(h, meta) + _trial_time_tag(h, meta) + _foreign_tag(h, (logic_data.get('foreign_scored') or {}).get('horses', {}).get(no)) + _form_pattern_tags(h, meta)
                                             + _draw_tags(h, h["python_auto"], field_dim_mean) + _incident_tag(h["python_auto"])
                                             + _trainer_pattern_tags(h, meta, gear.get(no, [])))
