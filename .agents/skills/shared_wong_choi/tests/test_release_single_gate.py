@@ -264,3 +264,14 @@ def test_previously_pushed_work_branch_is_renamed_before_gate(repo):
     assert git(repo.parent / "remote.git", "rev-parse", "main") == result["commit"]
     # 遠端舊分支冇被改寫
     assert git(repo.parent / "remote.git", "log", "-1", "--format=%s", "claude-work") == "wip"
+
+
+def test_whitespace_check_failure_reports_the_offending_file(repo):
+    """`git diff --check` 寫 stdout：錯誤訊息唔可以係空白（2026-12-21 EOF 空行事故）。"""
+    from shared_wong_choi.release_candidate import scoped_tree
+
+    path = repo / "blank_eof.py"
+    path.write_text("x = 1\n\n", encoding="utf-8")
+    head = git(repo, "rev-parse", "HEAD")
+    with pytest.raises(ReleaseError, match=r"candidate snapshot failed: .*blank_eof\.py"):
+        scoped_tree(repo, head, ("blank_eof.py",))

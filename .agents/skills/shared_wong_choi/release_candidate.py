@@ -36,7 +36,10 @@ def scoped_tree(repo: Path, head: str, selected: tuple[str, ...]) -> str:
             result = subprocess.run(["git", *args], cwd=repo, env=env, text=True,
                                     capture_output=True, timeout=120)
             if result.returncode:
-                raise ReleaseError(f"candidate snapshot failed: {result.stderr.strip()}")
+                # `git diff --check` 將行尾空白／EOF 空行印喺 stdout，唔係 stderr；
+                # 淨印 stderr 會變「candidate snapshot failed: 」冇原因（2026-12-21）。
+                detail = (result.stderr.strip() or result.stdout.strip())[:2000]
+                raise ReleaseError(f"candidate snapshot failed: {detail or f'git {args[0]} rc={result.returncode}'}")
             return result.stdout.strip()
         git("read-tree", head)
         git("add", "--", *selected)
