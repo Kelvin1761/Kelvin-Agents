@@ -2282,6 +2282,7 @@ details.verdict--fold > .verdict__items { margin: 4px 0 0 64px; }
 }
 
 </style>
+<style>.sports-shell--nba .ou-sgm-arm{margin:14px 0 22px;padding:14px 16px;background:#fff;border:1px solid var(--line);border-radius:14px}.sports-shell--nba .ou-sgm-arm-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px 16px;flex-wrap:wrap}.sports-shell--nba .ou-sgm-arm-head h3{margin:0;font-size:17px;white-space:nowrap}.sports-shell--nba .ou-sgm-arm-head span{color:var(--muted);font-size:13px;white-space:nowrap}.sports-shell--nba .ou-sgm-arm-note{margin:4px 0 10px;color:var(--muted);font-size:12.5px}.sports-shell--nba .ou-sgm-arm-empty{margin:6px 0 0;padding:10px 12px;border-radius:10px;background:var(--bg);color:var(--muted);font-size:13.5px}.sports-shell--nba .ou-sgm-arm .bet-list{margin-top:6px}.sports-shell--nba .ou-sgm-older-pending{margin-top:12px}.sports-shell--nba .ou-legacy-buffer{margin:8px 0 22px}.sports-shell--nba .ou-legacy-buffer>summary{font-size:14px;color:var(--muted);cursor:pointer}</style>
 </head>
 <body>
 <!-- __NBA_LOGO_SPRITE__ -->
@@ -4301,19 +4302,19 @@ function nbaOuSgmArmBlock(title,records,baseline,forward,exp,tip,history,range,s
  const bets=baseDays.reduce((n,d)=>n+d.bets,0),baseRoi=bets?baseDays.reduce((n,d)=>n+d.profit,0)/bets*100:null,baseWins=baseDays.reduce((n,d)=>n+d.wins,0);
  const incomplete=(baseline?.incomplete_days||[]).some(d=>d>=range[0]&&d<=stop);
  const summary=`累計 ${done.length} 注 · 中 ${wins} · ${nbaSigned(profit)} · ROI ${roi==null?'—':(roi>0?'+':'')+nbaPercent(roi)}`;
- const notice=`<div class="nba-notice">${baseline?.days?`現行 SGM 同期：${bets} 注 · 中 ${baseWins} · ROI ${baseRoi==null?'—':(baseRoi>0?'+':'')+nbaPercent(baseRoi)}${incomplete?'（同期現行 SGM 資料未齊）':''}；`:''}forward ${forward} / 100 張，100 張後按賽日評估（${esc(exp)}；獨立假設近似，唔提早停）。</div>`;
+ const note=`<p class="ou-sgm-arm-note" title="${esc(tip)}">${baseline?.days?`現行 SGM 同期 ${bets} 注 · 中 ${baseWins} · ROI ${baseRoi==null?'—':(baseRoi>0?'+':'')+nbaPercent(baseRoi)}${incomplete?'（資料未齊）':''} · `:''}forward ${forward} / 100 張 · ${esc(exp)}</p>`;
  const emptyText=isDay
-  ? '今晚未有紙上單：每晚 21:00 後用開波前真 SGM 報價記錄；冇合資格組合唔會出單，亦唔會顯示上一日做今日。'
+  ? '今晚未有紙上單 · 每晚 21:00 用真 SGM 報價記錄，冇合資格組合就唔出單'
   : '呢個時段未有紙上單。';
  const olderBlock=olderPending.length
-  ? `<div class="ou-sgm-older-pending"><div class="section-label"><h4>之前未結算</h4><span>${olderPending.length} 張</span></div><div class="bet-list">${olderPending.map(r=>nbaOuSgmCard(r,title)).join('')}</div></div>`
+  ? `<div class="ou-sgm-older-pending"><p class="ou-sgm-arm-note">之前未結算 · ${olderPending.length} 張</p><div class="bet-list">${olderPending.map(r=>nbaOuSgmCard(r,title)).join('')}</div></div>`
   : '';
- return `<div class="ou-sgm-arm"><div class="section-label"><h3>${esc(title)}</h3><span title="${esc(tip)}">${esc(exp)}</span><span>${summary}</span></div>${notice}${shown.length?'<div class="bet-list">'+shown.map(r=>nbaOuSgmCard(r,title)).join('')+'</div>':'<div class="nba-missing">'+emptyText+'</div>'}${olderBlock}</div>`;
+ return `<div class="ou-sgm-arm"><div class="ou-sgm-arm-head"><h3>${esc(title)}</h3><span>${summary}</span></div>${note}${shown.length?'<div class="bet-list">'+shown.map(r=>nbaOuSgmCard(r,title)).join('')+'</div>':'<p class="ou-sgm-arm-empty">'+emptyText+'</p>'}${olderBlock}</div>`;
 }
 function nbaOuSgmSection(history=false){
  const period=history?nbaPeriod.history:nbaPeriod.today,range=nbaPeriodRange(period)||nbaPeriodsNow().week,stop=period==='day'||range[2]>nbaSlateEnd()?nbaSlateEnd():range[2];
  const feed=nbaTrackingFeed(),counts=feed.featured_forward_counts||{};
- const head=`<div class="section-label nba-sgm-head"><h2>🧾 大細 SGM（紙上）</h2><span title="球員大細盤 O/U .5 線、同場 3 個唔同球員、21:00 快照＋開波前 Sportsbet 真 SGM 報價；獨立假設近似，只追蹤唔入 ROI 板">O/U .5 線 · 3 球員 · 真 SGM 報價</span><span>紙上追蹤 · 唔入 ROI 板</span></div>`;
+ const head=`<div class="section-label nba-sgm-head"><h2>🧾 大細 SGM（紙上）</h2><span title="球員大細盤 O/U .5 線、同場 3 個唔同球員、21:00 快照＋開波前 Sportsbet 真 SGM 報價；獨立假設近似，只追蹤唔入 ROI 板">3 球員大細 · 真報價 · 唔入 ROI 板</span></div>`;
  const buf=nbaOuSgmArmBlock('大細高緩衝 SGM',feed.ou_sgm_buffer_records,feed.ou_sgm_buffer_baseline,counts.ou_sgm_buffer??0,'EXP-20261221-08','每腳緩衝 ≥ 0.5 且中位數方向啱；按含退款 EV 排前四攞真報價，EV_return > 0 入選',history,range,stop,period);
  const val=nbaOuSgmArmBlock('高價值大細 SGM',feed.ou_sgm_value_records,feed.ou_sgm_value_baseline,counts.ou_sgm_value??0,'EXP-20261221-09','每腳 edge ≥ 5pp、單腳價 ≤ 3.0；按真報價 EV（唔計退款）排序同入選（EV > 0）',history,range,stop,period);
  const legacy=`<details class="panel ou-legacy-buffer"><summary>舊版對照：高緩衝 SGM（milestone 2–3 腳，EXP-20261221-01，照記照判）</summary>${nbaSgmBufferSection(history)}</details>`;
