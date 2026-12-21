@@ -25,7 +25,7 @@ def quote_legs(legs):
     result = []
     for leg in legs:
         try:
-            line = float(leg.get("line", leg.get("line_val")))
+            line = float(leg.get("line", leg.get("line_val", leg.get("ou_line"))))
         except (ValueError, TypeError):
             line = None
         result.append({"player": leg.get("player"), "market": leg.get("market", markets.get(leg.get("category"))),
@@ -47,7 +47,7 @@ def request_identity(body):
 def quote_valid(quote, odds, legs, *, now=None):
     from nba_daily_auto.nba_market_ledger import sgm_price_request
     normalized = quote_legs(legs)
-    if (len(normalized) < 2 or any(leg['side'] != 'over' or leg['line'] is None
+    if (len(normalized) < 2 or any(leg['side'] not in ('over', 'under') or leg['line'] is None
             or not math.isfinite(leg['line']) or leg['line'] <= 0 for leg in normalized)
             or len({json.dumps(leg, sort_keys=True) for leg in normalized}) != len(normalized)):
         return False
@@ -114,7 +114,7 @@ def quote_combo(odds, legs, *, post=None, now=None):
     quote = {"status": status, "source": "sportsbet_sgm_pricer", "captured_at": captured.isoformat(),
              "expires_at": (captured + timedelta(seconds=QUOTE_MAX_AGE_SECONDS)).isoformat(),
              "decimal_odds": None, "quote_id": None, "legs_sha256": legs_identity(legs)}
-    if len({json.dumps(leg, sort_keys=True) for leg in normalized}) != len(legs) or any(leg["side"] != "over" for leg in normalized):
+    if len({json.dumps(leg, sort_keys=True) for leg in normalized}) != len(legs) or any(leg["side"] not in ("over", "under") for leg in normalized):
         quote["status"] = "invalid_or_duplicate_legs"
         return QuotedCombo(legs, quote)
     tip = aware_time(odds.get("event_start_time"))

@@ -50,6 +50,27 @@ def test_quote_binds_exact_event_and_legs_with_bounded_lifetime():
     assert not q.quote_valid(quoted.quote, odds, changed_legs, now=NOW)
 
 
+def test_under_quote_uses_under_ids_and_preserves_milestone_request():
+    from nba_daily_auto.nba_market_ledger import sgm_price_request
+    odds, legs = inputs()
+    expected = {'classExternalId': 16, 'competitionExternalId': 1, 'eventExternalId': 2,
+                'outcomesExternalIds': [{'marketExternalId': 10, 'outcomeExternalId': 20},
+                                        {'marketExternalId': 11, 'outcomeExternalId': 21}]}
+    assert sgm_price_request(odds, legs) == (expected, 'ok')
+    odds['sgm_pricing']['outcomes_under'] = {'rebounds': {legs[0]['player']: {'5.5': {
+        'market_external_id': 30, 'outcome_external_id': 40}}}}
+    mixed = [dict(legs[0], side='under', line=5.5), legs[1]]
+    requests = []
+    quoted = q.quote_combo(odds, mixed, now=NOW, post=lambda body: (requests.append(body) or post_price(2)(body)))
+    assert requests[0]['outcomesExternalIds'] == [{'marketExternalId': 30, 'outcomeExternalId': 40},
+                                                  {'marketExternalId': 11, 'outcomeExternalId': 21}]
+    assert q.quote_valid(quoted.quote, odds, mixed, now=NOW)
+    assert not q.quote_valid(quoted.quote, odds, [dict(mixed[0], side='over'), mixed[1]], now=NOW)
+    assert not q.quote_valid(quoted.quote, odds, mixed, now=NOW + timedelta(seconds=301))
+    del odds['sgm_pricing']['outcomes_under']
+    assert not q.quote_valid(quoted.quote, odds, mixed, now=NOW)
+
+
 @pytest.mark.parametrize('reply', [(503, {}), (200, {'price': {'numerator': float('nan'), 'denominator': 1, 'quoteId': 'q'}}),
     (200, {'price': {'numerator': 1, 'denominator': 0, 'quoteId': 'q'}}),
     (200, {'price': {'numerator': -1, 'denominator': -1, 'quoteId': 'q'}}),

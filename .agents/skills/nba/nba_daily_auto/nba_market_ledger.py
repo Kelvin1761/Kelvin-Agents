@@ -597,9 +597,13 @@ def sgm_price_request(odds: Mapping[str, Any], legs: list[dict]) -> tuple[dict |
         return None, "single_leg"
     outcomes = []
     for leg in legs:
+        side = leg.get("side", "over")
+        if side not in ("over", "under"):
+            return None, "invalid_side"
         category = _MARKET_TO_CATEGORY.get(leg.get("market"))
         line = _float(leg.get("line"))
-        ids = (((pricing.get("outcomes") or {}).get(category) or {}).get(leg.get("player")) or {}).get(
+        ids_key = "outcomes_under" if side == "under" else "outcomes"
+        ids = (((pricing.get(ids_key) or {}).get(category) or {}).get(leg.get("player")) or {}).get(
             _line_key(line) if line is not None else "")
         if not ids:
             return None, "leg_ids_missing"
