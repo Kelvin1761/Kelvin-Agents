@@ -2974,6 +2974,20 @@ test("AU overlay is shown beside the dimension it belongs to (EXP-20261113-21)",
   assert.doesNotMatch(html.split("騎練訊號")[1].split("dim-row")[0], /連濕地/);
 });
 
+test('NBA 精選：今晚 21:00 已出 SGM 但精選 0 注，顯示冇好注，唔照出上一晚已結算嘅注',()=>{
+  const sgm=(id,d)=>({id,day:d,event_name:'BOS @ NYK',game_tag:'BOS_NYK',stake:1,odds:2.5,state:'pending',legs:[{player:'A',stat:'PTS',line:20,state:'pending'}]});
+  const ou=(id,d,state)=>({id,day:d,event_name:'OKC @ POR',game_tag:'OKC_POR',start_time_utc:'2000-01-01T00:00:00Z',odds:1.8,stake:1,tracking_kind:'featured',edge:0.05,p_model:0.6,p_fair:0.55,state,legs:[{player:'Old Pick Guy',team:'NYK',market:'pts',stat:'PTS',ou_line:9.5,side:'under',price:1.8,state,actual:state==='pending'?null:8}]});
+  const load=extra=>loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[sgm('now','2099-01-02')],featured_records:[ou('o','2099-01-01','won'),...extra]}}}}});
+  let api=load([]);api.showSport('nba');let html=api.renderSportsWorkspace('nba');
+  assert.match(html,/2099-01-02：今晚冇好注/);assert.doesNotMatch(html,/Old Pick Guy/);assert.doesNotMatch(html,/暫未有精選/);
+  api.setSportsTabForTest('featured');html=api.renderSportsWorkspace('nba');
+  assert.match(html,/今晚冇好注/);assert.match(html,/過往精選/);              // the settled pick moves to history
+  api=load([ou('p','2099-01-01','pending')]);api.showSport('nba');html=api.renderSportsWorkspace('nba');
+  assert.match(html,/之前日子仲未結算/);                                     // unsettled older picks stay, labelled
+  api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[sgm('now','2099-01-02')],featured_records:[ou('n','2099-01-02','pending')]}}}}});
+  api.showSport('nba');assert.doesNotMatch(api.renderSportsWorkspace('nba'),/今晚冇好注/);
+});
+
 test('NBA main page is today only for SGM and 大細盤精選, the 精選 tab switches periods, and the pregame analysis is on the main page',()=>{
   const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney'}).format(new Date());
   const old='2026-10-26';   // after the tracking start, before any current week
