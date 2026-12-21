@@ -808,3 +808,15 @@ def test_shared_script_status_only_read_once_per_pass(tmp_path, monkeypatch):
 def test_v2_rollback_summary_uses_bet_checkpoint():
     line = tracker.summary_line({'featured_v2_rollback': {'bets': 12, 'checkpoint': {'bets': 150}, 'ready': False}})
     assert '12/150 注' in line
+
+
+def test_ou_sgm_numbers_read_baseline_reference():
+    """EXP-20261221-08/09：大細 SGM 對照只係參考，訊息要讀 baseline_reference。"""
+    t = next(x for x in tracker.FORWARD_TESTS if x.test == "OU_SGM_BUFFER")
+    base = {"progress": {"bets": 100}, "roi": 0.1, "ci95": [-0.1, 0.3]}
+    with_ref = tracker._numbers(t, {**base, "baseline_reference": {
+        "label": "參考・唔凍結", "baseline_bets": 1, "baseline_roi": 0.5,
+        "roi_difference": -0.4, "difference_ci95": [-0.6, -0.2]}})
+    assert "參考・唔凍結：同期 1 張" in with_ref and "+50.0pp" in with_ref and "None" not in with_ref
+    without = tracker._numbers(t, {**base, "baseline_reference": None})
+    assert without.endswith("同期參考暫缺") and "None" not in without

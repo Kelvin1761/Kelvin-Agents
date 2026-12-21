@@ -547,7 +547,17 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
-    if test.test in ("SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"):
+    if test.test in ("OU_SGM_BUFFER", "OU_SGM_VALUE"):   # EXP-20261221-08/09：對照只係參考，唔凍結
+        head = (f"{result.get('progress', {}).get('bets')} 張；ROI {fmt(result.get('roi'))} "
+                f"[{fmt(ci[0])}, {fmt(ci[1])}]")
+        ref = result.get('baseline_reference')
+        if not isinstance(ref, dict):
+            return head + "；同期參考暫缺"
+        diff = ref.get('difference_ci95') or [None, None]
+        return (head + f"；{ref.get('label') or '參考・唔凍結'}：同期 {ref.get('baseline_bets')} 張 "
+                f"ROI {fmt(ref.get('baseline_roi'))}；差 {fmt(ref.get('roi_difference'))} "
+                f"[{fmt(diff[0])}, {fmt(diff[1])}]")
+    if test.test == "SGM_BUFFER":
         diff = result.get('difference_ci95') or [None, None]
         return (f"{result.get('progress', {}).get('bets')} 張；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；同期 {result.get('baseline_bets')} 張 "
