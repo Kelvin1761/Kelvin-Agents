@@ -2366,7 +2366,7 @@ def step_post_review(runlog: RunLog, review_day: date) -> bool:
     （對市場、失手分類、逐場低估／高估、跨日核實、核數），並發 content 摘要。只描述、唔改模型。
     失敗只 log＋runlog.step，唔 runlog.warn（warning 會令 evening 變 partial）。"""
     rc, out = run_cmd([sys.executable, str(POST_REVIEW), "--platform", "au", "--date", review_day.isoformat(),
-                       "--telegram"], timeout=900)
+                       "--telegram"], timeout=2400)   # 12-22：晚更負載下 900 秒連續 4 晚逾時（單獨跑 240 秒）
     if rc != 0:
         detail = error_excerpt(out, rc)
         log(f"⚠️  自動覆盤失敗（唔影響 live）：{detail}")
