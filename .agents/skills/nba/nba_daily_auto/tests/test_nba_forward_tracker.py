@@ -139,7 +139,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"BUF500", "BUF2500", "BAL500", "BAL2500", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE", "FEATURED_V2_ROLLBACK", "SGM_BUFFER"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"BUF500", "BUF2500", "BAL500", "BAL2500", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE", "FEATURED_V2_ROLLBACK", "SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
@@ -808,3 +808,15 @@ def test_shared_script_status_only_read_once_per_pass(tmp_path, monkeypatch):
 def test_v2_rollback_summary_uses_bet_checkpoint():
     line = tracker.summary_line({'featured_v2_rollback': {'bets': 12, 'checkpoint': {'bets': 150}, 'ready': False}})
     assert '12/150 注' in line
+
+
+def test_ou_sgm_numbers_read_baseline_reference():
+    """EXP-20261221-08/09：大細 SGM 對照只係參考，訊息要讀 baseline_reference。"""
+    t = next(x for x in tracker.FORWARD_TESTS if x.test == "OU_SGM_BUFFER")
+    base = {"progress": {"bets": 100}, "roi": 0.1, "ci95": [-0.1, 0.3]}
+    with_ref = tracker._numbers(t, {**base, "baseline_reference": {
+        "label": "參考・唔凍結", "baseline_bets": 1, "baseline_roi": 0.5,
+        "roi_difference": -0.4, "difference_ci95": [-0.6, -0.2]}})
+    assert "參考・唔凍結：同期 1 張" in with_ref and "+50.0pp" in with_ref and "None" not in with_ref
+    without = tracker._numbers(t, {**base, "baseline_reference": None})
+    assert without.endswith("同期參考暫缺") and "None" not in without

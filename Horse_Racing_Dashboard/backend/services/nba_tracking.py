@@ -285,7 +285,8 @@ def _featured_forward_counts():
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
-                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer')}
+                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer',
+                                      'ou_sgm_buffer', 'ou_sgm_value')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -413,6 +414,101 @@ def _sgm_buffer_baseline(roots, ledger_root, records):
         import importlib.util
         script = Path(__file__).resolve().parents[3] / 'docs/experiments/patches/nba_sgm_buffer/forward_eval.py'
         spec = importlib.util.spec_from_file_location('nba_sgm_buffer_dashboard_eval', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        days, details = module._baseline(Path(ledger_root) / 'ledger', paths[0])
+        end = max([row['day'] for row in records] + [day['day'] for day in days] +
+                  details.get('pending', []) +
+                  [item.get('day', '') for item in details.get('skipped', [])])
+        used = [row for day in days if module.START <= day['day'] <= end for row in day['live']]
+        incomplete = (any(module.START <= d <= end for d in details.get('pending', [])) or
+                      any(module.START <= d.get('day', '') <= end for d in details.get('skipped', [])))
+        return {'bets': len(used), 'wins': sum(bool(row['win']) for row in used),
+                'roi': sum(row['pnl'] for row in used) / len(used) if used else None,
+                'incomplete': incomplete,
+                'days': [{'day': day['day'], 'bets': len(day['live']),
+                          'wins': sum(bool(row['win']) for row in day['live']),
+                          'profit': sum(row['pnl'] for row in day['live'])}
+                         for day in days if module.START <= day['day'] <= end],
+                'incomplete_days': [d for d in details.get('pending', []) if module.START <= d <= end] +
+                                   [d['day'] for d in details.get('skipped', []) if module.START <= d.get('day', '') <= end]}
+    except Exception:  # Optional comparison must not block the dashboard.
+        return None
+
+
+def _ou_sgm_records(roots, filename):
+    paths = [Path(root) / 'forward' / filename for root in roots]
+    found = [path for path in paths if path.is_file()]
+    if len(found) != 1:
+        return []
+    try:
+        import logging
+        logger = logging.getLogger(__name__)
+        rows = []
+        for line in found[0].read_text(encoding='utf-8').splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict) or not isinstance(row.get('day'), str) or not row.get('row_type'):
+                    raise ValueError('invalid ou sgm row')
+                if row['row_type'] in ('decision', 'settlement') and not row.get('ticket_id'):
+                    raise ValueError('missing ticket identity')
+                if row['row_type'] == 'decision' and row.get('status') == 'selected' and (
+                    not row.get('game_tag') or not isinstance(row.get('legs'), list) or len(row['legs']) != 3
+                    or any(not _number(row.get(field)) for field in ('price', 'p_win', 'p_one_miss', 'ev', 'ev_return'))
+                    or any(not isinstance(leg, dict) or not leg.get('player') or not leg.get('market')
+                           or leg.get('side') not in ('over', 'under')
+                           or any(not _number(leg.get(field)) for field in ('ou_line', 'p_model', 'p_fair', 'edge', 'price'))
+                           or (leg.get('signed_buffer') is not None and not _number(leg.get('signed_buffer')))
+                           for leg in row['legs'])
+                ):
+                    raise ValueError('missing ou sgm decision fields')
+                rows.append(row)
+            except (ValueError, TypeError):
+                logger.warning('Skipping malformed O/U SGM paper row')
+        settled = {(r['day'], r['ticket_id']): r for r in rows if r.get('row_type') == 'settlement'}
+        output = []
+        for row in rows:
+            if row.get('row_type') != 'decision' or row.get('status') != 'selected':
+                continue
+            result = settled.get((row['day'], row['ticket_id']), {})
+            ticket_state = result.get('ticket_state')
+            if ticket_state in ('won', 'one_miss', 'lost', 'void'):
+                state = ticket_state
+            else:
+                outcome = result.get('outcome')
+                pnl = result.get('pnl')
+                if outcome == 'hit':
+                    state = 'won'
+                elif outcome == 'void':
+                    state = 'void'
+                elif outcome == 'miss':
+                    state = 'one_miss' if (_number(pnl) and abs(pnl + 0.3) < 1e-6) else 'lost'
+                else:
+                    state = 'pending'
+            output.append({
+                **row,
+                'state': state,
+                'profit': result.get('pnl'),
+                'leg_outcomes': result.get('leg_outcomes'),
+                'settled_at': result.get('settled_at'),
+            })
+        return output
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _ou_sgm_baseline(roots, ledger_root, records, filename):
+    if not records:
+        return None
+    paths = [Path(root) for root in roots if (Path(root) / 'forward' / filename).is_file()]
+    if len(paths) != 1:
+        return None
+    try:
+        import importlib.util
+        script = Path(__file__).resolve().parents[3] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+        spec = importlib.util.spec_from_file_location('nba_ou_sgm_dashboard_eval', script)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         days, details = module._baseline(Path(ledger_root) / 'ledger', paths[0])
@@ -753,6 +849,10 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result['featured_forward_counts'] = _featured_forward_counts()
     result['sgm_buffer_records'] = _sgm_buffer_records(roots)
     result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
+    result['ou_sgm_buffer_records'] = _ou_sgm_records(roots, 'ou_sgm_buffer_v1.jsonl')
+    result['ou_sgm_value_records'] = _ou_sgm_records(roots, 'ou_sgm_value_v1.jsonl')
+    result['ou_sgm_buffer_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_buffer_records'], 'ou_sgm_buffer_v1.jsonl')
+    result['ou_sgm_value_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_value_records'], 'ou_sgm_value_v1.jsonl')
     result['featured_v2'] = _featured_v2(ledger_root, cache_dir)
     result['recal_forward'] = _recal_forward(ledger_root, cache_dir)
     return result

@@ -1,0 +1,536 @@
+import hashlib
+import importlib.util
+import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from nba_daily_auto import nba_ou_sgm as ou
+
+
+def _sidecar_leg(player, market='pts', line=11, p_final=.65, mu=13, ratio=1):
+    return {
+        'player': player,
+        'team': 'X',
+        'market': market,
+        'line': line,
+        'p_final': p_final,
+        'availability': 'ok',
+        'probability_model_id': 'nba_engine:ms2m3:x',
+        'minutes_ratio_m3': ratio,
+        'explain': {'expect': {'mu': mu}},
+    }
+
+
+def _ou_leg(player, side='over', line=10.5, p_model=.5, price=2.0, market='pts', edge=.1, buffer=2.0):
+    return {
+        'player': player,
+        'team': 'X',
+        'market': market,
+        'stat': 'PTS',
+        'ou_line': line,
+        'side': side,
+        'price': price,
+        'p_model': p_model,
+        'p_fair': round(p_model - edge, 4),
+        'edge': edge,
+        'signed_buffer': buffer,
+        'nb_median': 13 if side == 'over' else 8,
+    }
+
+
+def test_candidates_and_buffers():
+    odds = {'player_props_two_way': {'points': {'A': {'10.5': {'over': 2, 'under': 2}}}}}
+    leg = _sidecar_leg('A')
+    buffer = ou.legs_for_arm(odds, {'legs': [leg]}, ou.BUFFER)
+    value = ou.legs_for_arm(odds, {'legs': [leg]}, ou.VALUE)
+    assert len(buffer) == len(value) == 1
+    assert buffer[0]['side'] == value[0]['side'] == 'over'
+    assert buffer[0]['signed_buffer'] == 2.5
+    assert value[0]['p_fair'] == .5 and value[0]['edge'] == .15
+    assert not ou.legs_for_arm(odds, {'legs': [leg, leg]}, ou.VALUE)
+
+
+def test_under_candidates_and_value_filters():
+    odds = {
+        'player_props_two_way': {
+            'points': {
+                'U': {'10.5': {'over': 2.0, 'under': 2.0}},
+                'High': {'10.5': {'over': 2.0, 'under': 3.5}},
+                'EdgeLow': {'10.5': {'over': 2.0, 'under': 2.0}},
+            }
+        }
+    }
+    legs = [
+        _sidecar_leg('U', line=11, p_final=.35, mu=8.0),
+        _sidecar_leg('High', line=11, p_final=.30, mu=8.0),
+        _sidecar_leg('EdgeLow', line=11, p_final=.48, mu=8.0),
+    ]
+    buf = {x['player']: x for x in ou.legs_for_arm(odds, {'legs': legs}, ou.BUFFER)}
+    val = {x['player']: x for x in ou.legs_for_arm(odds, {'legs': legs}, ou.VALUE)}
+    assert buf['U']['side'] == 'under' and buf['U']['signed_buffer'] == 2.5
+    assert 'U' in val
+    assert 'High' not in val  # price 3.5 > featured.MAX_PRICE (3.0)
+    assert 'EdgeLow' not in val  # under edge 0.02 < featured.MIN_EDGE (0.05)
+
+
+def test_quoted_value_and_return_are_distinct():
+    legs = [_ou_leg(n) for n in 'ABC']
+    item = {'legs': legs, 'game_tag': 'X_Y', 'price': 7}
+    result = ou.select_quoted([item], ou.BUFFER)
+    assert len(result) == 1
+    assert result[0]['p_win'] == .125
+    assert result[0]['p_one_miss'] == .375
+    assert result[0]['ev'] == -.125
+    assert abs(result[0]['ev_return'] - .1375) < 1e-9
+    assert not ou.select_quoted([item], ou.VALUE)
+    assert len(ou.ranked_groups(legs, ou.BUFFER)) == 1
+
+
+def test_caps_two_per_game_no_overlap_max_ten():
+    items = []
+    for i in range(6):
+        legs = [_ou_leg(f'G{i}_{c}', p_model=.65, price=2.0) for c in 'ABC']
+        items.append({'game_tag': 'GAME1', 'legs': legs, 'price': 8.0})
+    for g in range(2, 15):
+        legs = [_ou_leg(f'P{g}_{c}', p_model=.65, price=2.0) for c in 'ABC']
+        items.append({'game_tag': f'GAME{g}', 'legs': legs, 'price': 8.0})
+    g1_only = ou.select_quoted(items[:6], ou.VALUE)
+    assert len(g1_only) == 2
+    assert not ({l['player'] for l in g1_only[0]['legs']} & {l['player'] for l in g1_only[1]['legs']})
+    assert len(ou.select_quoted(items, ou.VALUE)) == 10
+
+
+def test_verified_settlement():
+    legs = [{'ou_line': 10.5, 'side': 'over'}, {'ou_line': 3.5, 'side': 'under'}, {'ou_line': 2.5, 'side': 'over'}]
+    rows = [{'actual': 11}, {'actual': 3}, {'actual': 3}]
+    assert ou.settle_verified(6, legs, rows) == ('won', 5)
+    rows[1]['actual'] = 4
+    state, pnl = ou.settle_verified(6, legs, rows)
+    assert state == 'lost' and abs(pnl + .3) < 1e-9
+    rows[0]['actual'] = 10
+    assert ou.settle_verified(6, legs, rows) == ('lost', -1)
+    rows[0] = {'outcome': 'void'}
+    assert ou.settle_verified(6, legs, rows) == ('void', 0)
+    rows[0] = {'actual': None}
+    assert ou.settle_verified(6, legs, rows) == ('pending', None)
+
+
+def test_quote_ranked_limits_four_and_handles_timeout_and_validity(monkeypatch):
+    import nba_sgm_quote
+    legs = [_ou_leg(n, p_model=.6, price=2.0) for n in 'ABCDE']
+    seen = []
+    monkeypatch.setattr(nba_sgm_quote, 'quote_valid', lambda q, odds, grp, **kw: q.get('status') == 'ok')
+
+    def fake_quote(odds, group, **kw):
+        seen.append(group)
+        return SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 5.0})
+
+    rows = ou.quote_ranked({}, legs, ou.BUFFER, quote=fake_quote)
+    assert len(seen) == 4 and len(rows) == 4
+    assert all(r['status'] == 'quoted' and r['price'] == 5.0 for r in rows)
+
+    ticks = iter([0, 61, 61, 61, 61])
+    timed = ou.quote_ranked({}, legs, ou.VALUE, clock=lambda: next(ticks))
+    assert [r['status'] for r in timed] == ['quote_timeout'] * 4
+
+
+def test_record_separate_files_idempotent_and_event_id(tmp_path, monkeypatch):
+    snap = tmp_path / 'snapshot'
+    snap.mkdir()
+    odds = {
+        'sportsbet_event_id': 998877,
+        'event_start_time': '2026-12-22T06:00:00+00:00',
+        'player_props_two_way': {
+            'points': {
+                'A': {'10.5': {'over': 2.0, 'under': 2.0}},
+                'B': {'10.5': {'over': 2.0, 'under': 2.0}},
+                'C': {'10.5': {'over': 2.0, 'under': 2.0}},
+            }
+        },
+    }
+    sidecar = {'legs': [_sidecar_leg('A'), _sidecar_leg('B'), _sidecar_leg('C', p_final=.35, mu=8.0)]}
+    files = {
+        'Game_X_Y_Full_Analysis.md.market_legs.json': sidecar,
+        'Sportsbet_Odds_X_Y.json': odds,
+    }
+    entries = []
+    for name, value in files.items():
+        data = json.dumps(value).encode()
+        (snap / name).write_bytes(data)
+        entries.append({'name': name, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
+    manifest = {
+        'created_at': '2026-12-21T10:00:00+00:00',
+        'snapshot_role': 'production',
+        'target_date': '2026-12-22',
+        'game_tags': ['X_Y'],
+        'files': entries,
+    }
+    (snap / 'manifest.json').write_text(json.dumps(manifest))
+    monkeypatch.setattr(
+        ou,
+        'quote_ranked',
+        lambda _odds, legs, _arm, **kw: [{'legs': legs, 'status': 'quoted', 'price': 6.0, 'quote': {'decimal_odds': 6.0}}],
+    )
+    now = datetime(2026, 12, 21, 10, 5, tzinfo=timezone.utc)
+    for arm in (ou.BUFFER, ou.VALUE):
+        assert ou.record('2026-12-22', snap, tmp_path, arm, now=now) == 'recorded'
+        assert ou.record('2026-12-22', snap, tmp_path, arm, now=now) == 'already_recorded'
+    buf_rows = [json.loads(line) for line in (tmp_path / 'forward/ou_sgm_buffer_v1.jsonl').read_text().splitlines()]
+    val_rows = [json.loads(line) for line in (tmp_path / 'forward/ou_sgm_value_v1.jsonl').read_text().splitlines()]
+    assert buf_rows[-1]['sportsbet_event_id'] == '998877'
+    assert val_rows[-1]['sportsbet_event_id'] == '998877'
+    assert [l['side'] for l in buf_rows[-1]['legs']] == ['over', 'over', 'under']
+    assert buf_rows[-1]['arm'] == ou.BUFFER and val_rows[-1]['arm'] == ou.VALUE
+
+
+def test_settle_three_outcomes_void_and_idempotency(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_market_ledger
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5] / 'Horse_Racing_Dashboard/backend'))
+    from services import nba_tracking
+
+    folder = tmp_path / 'forward'
+    folder.mkdir()
+    path = folder / 'ou_sgm_buffer_v1.jsonl'
+    legs = [_ou_leg('A', 'over', 10.5), _ou_leg('B', 'under', 3.5), _ou_leg('C', 'over', 2.5)]
+    decisions = [
+        {'row_type': 'decision', 'status': 'selected', 'arm': ou.BUFFER, 'day': '2026-12-22',
+         'game_tag': 'X_Y', 'ticket_id': 't1', 'legs': legs, 'price': 6.0},
+    ]
+    path.write_text(''.join(json.dumps(r) + '\n' for r in decisions))
+
+    def ledger_for(actuals, outcomes=None):
+        outcomes = outcomes or {}
+        return [
+            {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+             'player': name, 'market': 'pts', 'line': 11, 'side': 'over',
+             'actual': val, 'outcome': outcomes.get(name, 'hit'), 'results_sha256': 'a' * 64}
+            for name, val in actuals.items()
+        ]
+
+    monkeypatch.setattr(nba_tracking, '_verified_settlement', lambda row: True)
+    # One miss -> -0.3
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *a: ledger_for({'A': 11, 'B': 4, 'C': 3}))
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 1
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 0
+    row = json.loads(path.read_text().splitlines()[-1])
+    assert row['outcome'] == 'miss' and row['ticket_state'] == 'one_miss' and abs(row['pnl'] + 0.3) < 1e-9
+
+    # Void -> outcome void, pnl None
+    path.write_text(''.join(json.dumps(r) + '\n' for r in decisions))
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *a: ledger_for({'A': None, 'B': 3, 'C': 3}, {'A': 'void'}))
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 1
+    row = json.loads(path.read_text().splitlines()[-1])
+    assert row['outcome'] == 'void' and row['ticket_state'] == 'void' and row['pnl'] is None
+
+    # Conflicting actuals stay pending
+    path.write_text(''.join(json.dumps(r) + '\n' for r in decisions))
+    conflicting = ledger_for({'A': 11, 'B': 3, 'C': 3}) + [
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'A', 'market': 'pts', 'line': 12, 'side': 'over',
+         'actual': 10, 'outcome': 'miss', 'results_sha256': 'b' * 64}
+    ]
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *a: conflicting)
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 0
+
+
+def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
+    import inspect
+    import nba_daily_schedule as schedule
+
+    src = inspect.getsource(schedule.run_pregame)
+    assert src.index('_ou_sgm_after_publish(') > src.index('_sgm_buffer_after_publish(')
+
+    class Log:
+        def __init__(self):
+            self.calls = []
+
+        def step(self, *args, **kwargs):
+            self.calls.append((args, kwargs))
+
+    log = Log()
+    deployed = []
+    monkeypatch.setattr(schedule, '_deploy', lambda *a: deployed.append(a) or 'ok')
+    responses = [subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
+    def fake_run(*a, **k):
+        item = responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+    monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
+    schedule._ou_sgm_after_publish('2026-12-22', tmp_path, tmp_path, log)
+    assert log.calls[0][0] == ('ou_sgm_buffer_record', 'shadow_timeout')
+    assert log.calls[1][0] == ('ou_sgm_value_record', 'ok')
+    assert len(deployed) == 1
+
+    # _ou_sgm_step isolates failure in one arm
+    log2 = Log()
+    seen = []
+
+    def fake_settle(_day, _analysis, _ledger, arm):
+        seen.append(arm)
+        if arm == ou.BUFFER:
+            raise RuntimeError('boom')
+        return 2
+
+    monkeypatch.setattr(ou, 'settle', fake_settle)
+    monkeypatch.setattr(schedule.market_ledger, 'ledger_root', lambda: tmp_path)
+    schedule._ou_sgm_step('2026-12-22', log2)
+    assert seen == [ou.BUFFER, ou.VALUE]
+    assert log2.calls[0][0] == ('ou_sgm_buffer_settle', 'failed')
+    assert log2.calls[1][0] == ('ou_sgm_value_settle', 'ok')
+
+
+def test_forward_evaluator_checkpoint_and_bootstrap(tmp_path):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_eval_test', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = []
+    for day, n in [('2026-12-22', 99), ('2026-12-23', 2), ('2026-12-24', 1)]:
+        rows.append({'row_type': 'snapshot', 'day': day})
+        for i in range(n):
+            rows.append({'row_type': 'decision', 'day': day, 'ticket_id': str(i), 'status': 'selected'})
+            if day != '2026-12-23' or i != 0:
+                rows.append({'row_type': 'settlement', 'day': day, 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1.0})
+    state = mod.status(rows={'OU_SGM_BUFFER': rows})['OU_SGM_BUFFER']
+    assert state['bets'] == 99
+    assert state['baseline_reference'] is None
+    rows.append({'row_type': 'settlement', 'day': '2026-12-23', 'ticket_id': '0', 'outcome': 'miss', 'pnl': -0.3})
+    result = mod.evaluate(
+        rows={'OU_SGM_BUFFER': rows},
+        only='OU_SGM_BUFFER',
+        out_dir=tmp_path,
+        baseline=[{'day': '2026-12-22', 'live': [{'pnl': 0.0}]}],
+    )['OU_SGM_BUFFER']
+    assert result['progress']['bets'] == 101
+    assert result['cutoff'] == '2026-12-23'
+    assert result['frozen'] is True
+    assert len(result['ci95']) == 2
+    ref = result['baseline_reference']
+    assert ref['label'] == '參考・唔凍結'
+    assert ref['cutoff'] == '2026-12-23'
+    assert ref['baseline_bets'] == 1
+    assert ref['baseline_roi'] == 0.0
+    assert ref['roi_difference'] == result['roi']
+    assert len(ref['difference_ci95']) == 2
+    saved = json.loads((tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-result.json').read_text(encoding='utf-8'))
+    assert saved['frozen'] is True
+    assert saved['cutoff'] == '2026-12-23'
+    assert saved['roi'] == result['roi']
+    assert saved['ci95'] == result['ci95']
+    for key in ('baseline_bets', 'baseline_roi', 'baseline_missing', 'baseline_reference', 'roi_difference', 'difference_ci95'):
+        assert key not in saved
+
+
+def test_settle_void_with_missing_leg_and_wrong_day_or_outcome(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_market_ledger
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5] / 'Horse_Racing_Dashboard/backend'))
+    from services import nba_tracking
+
+    folder = tmp_path / 'forward'
+    folder.mkdir()
+    path = folder / 'ou_sgm_buffer_v1.jsonl'
+    legs_void_missing = [_ou_leg('A', 'over', 10.5), _ou_leg('B', 'under', 3.5), _ou_leg('C', 'over', 2.5)]
+    legs_ok = [_ou_leg('D', 'over', 10.5), _ou_leg('E', 'under', 3.5), _ou_leg('F', 'over', 2.5)]
+    decisions = [
+        {'row_type': 'decision', 'status': 'selected', 'arm': ou.BUFFER, 'day': '2026-12-22',
+         'game_tag': 'X_Y', 'ticket_id': 't_void', 'legs': legs_void_missing, 'price': 6.0},
+        {'row_type': 'decision', 'status': 'selected', 'arm': ou.BUFFER, 'day': '2026-12-22',
+         'game_tag': 'X_Y', 'ticket_id': 't_ok', 'legs': legs_ok, 'price': 6.0},
+    ]
+    path.write_text(''.join(json.dumps(r) + '\n' for r in decisions))
+    monkeypatch.setattr(nba_tracking, '_verified_settlement', lambda row: True)
+    # A is void, B is missing completely, C has actual; D/E/F are valid wins.
+    rows = [
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'A', 'market': 'pts', 'actual': None, 'outcome': 'void', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'C', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'D', 'market': 'pts', 'actual': 11, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'E', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'F', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+    ]
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *a: rows)
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 2
+    settled = {r['ticket_id']: r for r in map(json.loads, path.read_text().splitlines()) if r['row_type'] == 'settlement'}
+    assert settled['t_void']['outcome'] == 'void' and settled['t_void']['pnl'] is None
+    assert settled['t_void']['leg_outcomes'] == [
+        {'outcome': 'void', 'actual': None},
+        {'outcome': 'pending', 'actual': None},
+        {'outcome': 'won', 'actual': 3.0},
+    ]
+    assert settled['t_ok']['outcome'] == 'hit' and settled['t_ok']['pnl'] == 5.0
+
+    # Wrong target_date or illegal outcome must be ignored.
+    path.write_text(''.join(json.dumps(r) + '\n' for r in decisions[1:]))
+    bad_rows = [
+        {'row_type': 'settlement', 'target_date': '2026-12-21', 'game_tag': 'X_Y',
+         'player': 'D', 'market': 'pts', 'actual': 11, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'E', 'market': 'pts', 'actual': 3, 'outcome': 'unresolved', 'results_sha256': 'a' * 64},
+        {'row_type': 'settlement', 'target_date': '2026-12-22', 'game_tag': 'X_Y',
+         'player': 'F', 'market': 'pts', 'actual': 3, 'outcome': 'hit', 'results_sha256': 'a' * 64},
+    ]
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *a: bad_rows)
+    assert ou.settle('2026-12-22', tmp_path, tmp_path, ou.BUFFER) == 0
+
+
+def test_schedule_timeout_log_failure_still_runs_next_arm(monkeypatch, tmp_path):
+    import nba_daily_schedule as schedule
+
+    calls = []
+
+    class BrokenLog:
+        def step(self, step, status, **kwargs):
+            calls.append((step, status))
+            if status == 'shadow_timeout':
+                raise OSError('disk full')
+
+    deployed = []
+    monkeypatch.setattr(schedule, '_deploy', lambda *a: deployed.append(a) or 'ok')
+    responses = [subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
+
+    def fake_run(*a, **k):
+        item = responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
+    schedule._ou_sgm_after_publish('2026-12-22', tmp_path, tmp_path, BrokenLog())
+    assert calls == [('ou_sgm_buffer_record', 'shadow_timeout'), ('ou_sgm_value_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+    assert len(deployed) == 1
+
+
+def test_forward_status_isolates_corrupt_jsonl(tmp_path):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_eval_isolate', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    forward = tmp_path / 'forward'
+    forward.mkdir()
+    (forward / 'ou_sgm_buffer_v1.jsonl').write_text('{bad json\n', encoding='utf-8')
+    good_rows = [
+        {'row_type': 'snapshot', 'day': '2026-12-22'},
+        {'row_type': 'decision', 'day': '2026-12-22', 'ticket_id': 't1', 'status': 'selected'},
+        {'row_type': 'settlement', 'day': '2026-12-22', 'ticket_id': 't1', 'outcome': 'hit', 'pnl': 2.0},
+    ]
+    (forward / 'ou_sgm_value_v1.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in good_rows), encoding='utf-8')
+
+    states = mod.status(analysis=tmp_path)
+    assert states['OU_SGM_BUFFER']['ready'] is False
+    assert 'JSONDecodeError' in states['OU_SGM_BUFFER']['error']
+    assert states['OU_SGM_VALUE']['bets'] == 1
+    assert 'error' not in states['OU_SGM_VALUE']
+
+
+def test_forward_evaluate_freezes_without_baseline_and_recomputes_reference(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_eval_freeze_independent', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rows = []
+    for day, n in [('2026-12-22', 99), ('2026-12-23', 2)]:
+        rows.append({'row_type': 'snapshot', 'day': day})
+        for i in range(n):
+            rows.append({'row_type': 'decision', 'day': day, 'ticket_id': str(i), 'status': 'selected'})
+            rows.append({'row_type': 'settlement', 'day': day, 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1.0})
+
+    result_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-result.json'
+    cutoff_file = tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-cutoff.json'
+
+    # First run: baseline raises -> arm still freezes immediately, baseline_reference is None.
+    def boom(*a):
+        raise RuntimeError('baseline unavailable')
+
+    monkeypatch.setattr(mod, '_baseline', boom)
+    first = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert first['cutoff'] == '2026-12-23'
+    assert first['progress']['bets'] == 101
+    assert first['roi'] == 1.0
+    assert first['frozen'] is True
+    assert first['baseline_reference'] is None
+    assert result_file.exists()
+    assert not cutoff_file.exists()
+    frozen_bytes = result_file.read_text(encoding='utf-8')
+    frozen_saved = json.loads(frozen_bytes)
+    assert 'baseline_bets' not in frozen_saved
+    assert 'baseline_roi' not in frozen_saved
+    assert 'baseline_reference' not in frozen_saved
+    assert 'roi_difference' not in frozen_saved
+
+    # Second run: baseline empty -> frozen file untouched, baseline_reference still None.
+    monkeypatch.setattr(mod, '_baseline', lambda *a: ([], {'pending': [], 'skipped': []}))
+    second = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert second['frozen'] is True
+    assert second['baseline_reference'] is None
+    assert result_file.read_text(encoding='utf-8') == frozen_bytes
+
+    # Third run: extra day arrives AND baseline completes -> frozen file unchanged,
+    # baseline_reference recomputed up to frozen cutoff (2026-12-23).
+    rows.append({'row_type': 'snapshot', 'day': '2026-12-24'})
+    rows.append({'row_type': 'decision', 'day': '2026-12-24', 'ticket_id': 'x', 'status': 'selected'})
+    rows.append({'row_type': 'settlement', 'day': '2026-12-24', 'ticket_id': 'x', 'outcome': 'miss', 'pnl': -1.0})
+    monkeypatch.setattr(
+        mod, '_baseline',
+        lambda *a: ([{'day': '2026-12-22', 'live': [{'pnl': 0.5}]}, {'day': '2026-12-24', 'live': [{'pnl': -1.0}]}],
+                    {'pending': [], 'skipped': []}),
+    )
+    third = mod.evaluate(rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path)['OU_SGM_BUFFER']
+    assert third['cutoff'] == '2026-12-23'
+    assert third['progress']['bets'] == 101
+    assert third['roi'] == 1.0
+    assert third['frozen'] is True
+    ref = third['baseline_reference']
+    assert ref['label'] == '參考・唔凍結'
+    assert ref['cutoff'] == '2026-12-23'
+    assert ref['baseline_bets'] == 1
+    assert ref['baseline_roi'] == 0.5
+    assert ref['roi_difference'] == 0.5
+    assert len(ref['difference_ci95']) == 2
+    assert result_file.read_text(encoding='utf-8') == frozen_bytes
+
+    # Status also recomputes baseline_reference on the fly using arm cutoff.
+    live_status = mod.status(rows={'OU_SGM_BUFFER': rows})['OU_SGM_BUFFER']
+    assert live_status['bets'] == 101
+    assert live_status['baseline_reference'] == ref
+    monkeypatch.setattr(mod, '_baseline', boom)
+    broken_status = mod.status(rows={'OU_SGM_BUFFER': rows})['OU_SGM_BUFFER']
+    assert broken_status['bets'] == 101
+    assert broken_status['baseline_reference'] is None
+
+
+def test_forward_evaluate_explicit_empty_baseline_does_not_block_freeze(tmp_path, monkeypatch):
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_eval_empty_baseline', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    rows = []
+    for day, n in [('2026-12-22', 99), ('2026-12-23', 2)]:
+        rows.append({'row_type': 'snapshot', 'day': day})
+        for i in range(n):
+            rows.append({'row_type': 'decision', 'day': day, 'ticket_id': str(i), 'status': 'selected'})
+            rows.append({'row_type': 'settlement', 'day': day, 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1.0})
+
+    called = []
+    monkeypatch.setattr(mod, '_baseline', lambda *a: called.append(a) or ([], {}))
+    result = mod.evaluate(
+        rows={'OU_SGM_BUFFER': rows}, only='OU_SGM_BUFFER', out_dir=tmp_path, baseline=[],
+    )['OU_SGM_BUFFER']
+    assert called == []
+    assert result['frozen'] is True
+    assert result['cutoff'] == '2026-12-23'
+    assert result['baseline_reference'] is None
+    assert (tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-result.json').exists()
+    assert not (tmp_path / 'EXP-20261221-08-OU_SGM_BUFFER-cutoff.json').exists()

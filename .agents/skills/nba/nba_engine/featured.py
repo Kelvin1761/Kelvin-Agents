@@ -18,6 +18,7 @@ RULE = "nba-featured-ou-v1"
 V2_RULE = "nba-featured-ou-v2"
 MIN_EDGE = 0.05
 MAX_PRICE = 3.0
+MIN_SIGNED_BUFFER = 0.5
 DAILY_LIMIT = 10
 
 
@@ -96,7 +97,7 @@ def v2_day(picks: list[dict], sidecars: dict) -> tuple[list[dict], list[dict], l
             if reason is None:
                 if buffer <= 0:
                     reason = "mean_direction_mismatch"
-                elif buffer < 0.5:
+                elif buffer < MIN_SIGNED_BUFFER:
                     reason = "signed_buffer_below_0.5"
                 elif not (median > line if side == "over" else median < line):
                     reason = "median_direction_mismatch"

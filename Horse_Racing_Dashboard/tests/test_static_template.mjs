@@ -119,7 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       restoreTennisView, tennisStats, tennisPnl, tennisSelectRows, tennisRenderBets, tennisLoadMore, setTennisFilter, renderTennisWorkspace, loadSportsBetLedger,
       setTennisQueryForTest: (query) => { tennisSearch = query; },
       setTennisLimitForTest: (limit) => { tennisLimit = limit; },
-      nbaSgmBufferSection: typeof nbaSgmBufferSection === 'function' ? nbaSgmBufferSection : undefined, nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, showInsights, saveRacingView, restoreRacingView, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
+      nbaOuSgmSection: typeof nbaOuSgmSection === 'function' ? nbaOuSgmSection : undefined, nbaSgmBufferSection: typeof nbaSgmBufferSection === 'function' ? nbaSgmBufferSection : undefined, nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, showInsights, saveRacingView, restoreRacingView, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
       nbaShouldAutoRefresh, racingShouldAutoRefresh, checkForNewSnapshot, setNbaPeriod, setSportsTab,
       setPendingBetSyncForTest: (value) => { hasPendingCommittedChanges = value; }, reloadSnapshot, restoreNbaTrackingView,
       getSportsTabForTest: () => activeSportsTab,
@@ -4431,6 +4431,122 @@ test('NBA 高緩衝 SGM baseline follows selected period', () => {
   const html=api.nbaSgmBufferSection(true);
   assert.match(html,/現行 SGM 同期：2 注 · 中 1 · ROI \+50%/);
   assert.doesNotMatch(html,/同期現行 SGM 資料未齊/);
+});
+
+test('NBA 大細 SGM renders both arms before 今日 SGM 明細 and never shows yesterday as today', () => {
+  const makeTicket = (day, state, extra = {}) => ({
+    day, game_tag: 'BOS_LAL', sportsbet_event_id: '555666', state, profit: state === 'one_miss' ? -0.3 : null,
+    price: 6.5, p_win: 0.22, p_one_miss: 0.44, ev: 0.43, ev_return: 0.738,
+    legs: [
+      {player: 'Jayson Tatum', team: 'BOS', market: 'pts', ou_line: 25.5, side: 'over', price: 1.9, p_model: 0.62, p_fair: 0.52, edge: 0.10, signed_buffer: 1.8},
+      {player: 'LeBron James', team: 'LAL', market: 'reb', ou_line: 7.5, side: 'under', price: 1.85, p_model: 0.60, p_fair: 0.53, edge: 0.07, signed_buffer: 0.9},
+      {player: 'Jaylen Brown', team: 'BOS', market: 'ast', ou_line: 4.5, side: 'over', price: 2.1, p_model: 0.58, p_fair: 0.48, edge: 0.10, signed_buffer: null},
+    ],
+    ...extra,
+  });
+  const api = loadTemplateFunctions({
+    ...EMPTY_DASHBOARD_DATA,
+    sports_feed: {sports: {nba: {tracking: {
+      status: 'valid', records: [], featured_records: [],
+      featured_forward_counts: {ou_sgm_buffer: 3, ou_sgm_value: 2, sgm_buffer: 1},
+      ou_sgm_buffer_records: [makeTicket('2026-12-22', 'pending')],
+      ou_sgm_value_records: [makeTicket('2026-12-20', 'one_miss')],
+      sgm_buffer_records: [],
+    }}}},
+  });
+  api.setNowForTest(Date.parse('2026-12-21T11:30:00Z'));
+  const html = api.renderSportsWorkspace('nba');
+  assert.ok(html.indexOf('大細 SGM（紙上）') < html.indexOf('今日 SGM 明細'));
+  assert.match(html, /大細高緩衝 SGM/);
+  assert.match(html, /高價值大細 SGM/);
+  assert.match(html, /舊版對照：高緩衝 SGM（milestone 2–3 腳，EXP-20261221-01，照記照判）/);
+  assert.match(html, /得分 大 25\.5/);
+  assert.match(html, /籃板 細 7\.5/);
+  assert.match(html, /預計命中 62%/);
+  assert.match(html, /edge \+10pp/);
+  assert.match(html, /緩衝 \+1\.8/);
+  assert.match(html, /預計全中 22%/);
+  assert.match(html, /錯一腳退款機率 44%/);
+  assert.match(html, /含退款 EV \+73\.8%/);
+  assert.match(html, /bos-at-lal-555666/);
+  assert.match(html, /forward 3 \/ 100 張/);
+  assert.match(html, /forward 2 \/ 100 張/);
+  // Yesterday's settled value ticket must NOT appear as tonight's card
+  assert.match(html, /今晚未有紙上單/);
+  assert.doesNotMatch(html, /2026-12-20 · 21:00 真報價/);
+});
+
+test('NBA 大細 SGM follows SGM latest target day and lists older pending separately under 之前未結算', () => {
+  const makeTicket = (day, state) => ({
+    day, game_tag: 'BOS_LAL', sportsbet_event_id: '555666', state, profit: null,
+    price: 6.5, p_win: 0.22, p_one_miss: 0.44, ev: 0.43, ev_return: 0.738,
+    legs: [
+      {player: 'Jayson Tatum', team: 'BOS', market: 'pts', ou_line: 25.5, side: 'over', price: 1.9, p_model: 0.62, p_fair: 0.52, edge: 0.10, signed_buffer: 1.8},
+      {player: 'LeBron James', team: 'LAL', market: 'reb', ou_line: 7.5, side: 'under', price: 1.85, p_model: 0.60, p_fair: 0.53, edge: 0.07, signed_buffer: 0.9},
+      {player: 'Jaylen Brown', team: 'BOS', market: 'ast', ou_line: 4.5, side: 'over', price: 2.1, p_model: 0.58, p_fair: 0.48, edge: 0.10, signed_buffer: null},
+    ],
+  });
+  const makeSgm = day => ({
+    day, game_tag: 'BOS_LAL', event_name: 'BOS @ LAL', stake: 1, odds: 2.2, state: 'pending', legs: [],
+  });
+  // SGM records has 2026-12-22 -> targetDay is 2026-12-22; 2026-12-21 pending must appear under 之前未結算
+  const api = loadTemplateFunctions({
+    ...EMPTY_DASHBOARD_DATA,
+    sports_feed: {sports: {nba: {tracking: {
+      status: 'valid', records: [makeSgm('2026-12-22')], featured_records: [],
+      featured_forward_counts: {ou_sgm_buffer: 1, ou_sgm_value: 0, sgm_buffer: 0},
+      ou_sgm_buffer_records: [makeTicket('2026-12-21', 'pending')],
+      ou_sgm_value_records: [],
+      sgm_buffer_records: [],
+    }}}},
+  });
+  api.setNowForTest(Date.parse('2026-12-21T11:30:00Z'));
+  const html = api.nbaOuSgmSection(false);
+  assert.match(html, /今晚未有紙上單/);
+  assert.match(html, /之前未結算/);
+  assert.ok(html.indexOf('今晚未有紙上單') < html.indexOf('之前未結算'));
+  assert.ok(html.indexOf('之前未結算') < html.indexOf('2026-12-21 · 21:00 真報價'));
+
+  // When SGM records latest day is still 2026-12-21, it is the target day (not duplicated in 之前未結算)
+  const api2 = loadTemplateFunctions({
+    ...EMPTY_DASHBOARD_DATA,
+    sports_feed: {sports: {nba: {tracking: {
+      status: 'valid', records: [makeSgm('2026-12-21')], featured_records: [],
+      featured_forward_counts: {ou_sgm_buffer: 1, ou_sgm_value: 0, sgm_buffer: 0},
+      ou_sgm_buffer_records: [makeTicket('2026-12-21', 'pending')],
+      ou_sgm_value_records: [],
+      sgm_buffer_records: [],
+    }}}},
+  });
+  api2.setNowForTest(Date.parse('2026-12-21T11:30:00Z'));
+  const html2 = api2.nbaOuSgmSection(false);
+  assert.match(html2, /2026-12-21 · 21:00 真報價/);
+  assert.doesNotMatch(html2, /之前未結算/);
+
+  // Regression: when SGM is still on 2026-12-21, buffer has 2026-12-21 pending, and value already has 2026-12-22 pending,
+  // targetDay must be 2026-12-22 so value 22nd shows in main area and buffer 21st pending moves under 之前未結算.
+  const api3 = loadTemplateFunctions({
+    ...EMPTY_DASHBOARD_DATA,
+    sports_feed: {sports: {nba: {tracking: {
+      status: 'valid', records: [makeSgm('2026-12-21')], featured_records: [],
+      featured_forward_counts: {ou_sgm_buffer: 1, ou_sgm_value: 1, sgm_buffer: 0},
+      ou_sgm_buffer_records: [makeTicket('2026-12-21', 'pending')],
+      ou_sgm_value_records: [makeTicket('2026-12-22', 'pending')],
+      sgm_buffer_records: [],
+    }}}},
+  });
+  api3.setNowForTest(Date.parse('2026-12-21T11:30:00Z'));
+  const html3 = api3.nbaOuSgmSection(false);
+  const valStart = html3.indexOf('高價值大細 SGM');
+  const bufPart = html3.slice(0, valStart);
+  const valPart = html3.slice(valStart);
+  assert.match(valPart, /2026-12-22 · 21:00 真報價/);
+  assert.doesNotMatch(valPart, /今晚未有紙上單/);
+  assert.doesNotMatch(valPart, /之前未結算/);
+  assert.match(bufPart, /今晚未有紙上單/);
+  assert.match(bufPart, /之前未結算/);
+  assert.ok(bufPart.indexOf('今晚未有紙上單') < bufPart.indexOf('之前未結算'));
+  assert.ok(bufPart.indexOf('之前未結算') < bufPart.indexOf('2026-12-21 · 21:00 真報價'));
 });
 
 

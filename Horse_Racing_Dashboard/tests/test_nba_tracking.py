@@ -432,10 +432,47 @@ def test_featured_forward_board_counts(tmp_path, monkeypatch):
     import json
     monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
     assert nba_tracking._featured_forward_counts() is None
-    (tmp_path / 'nba.json').write_text(json.dumps({'tests': [{'key': 'featured_250', 'count': 240}, {'key': 'featured_1000', 'count': 240}]}))
-    assert nba_tracking._featured_forward_counts() == {'featured_250': 240, 'featured_1000': 240}
+    (tmp_path / 'nba.json').write_text(json.dumps({'tests': [
+        {'key': 'featured_250', 'count': 240},
+        {'key': 'featured_1000', 'count': 240},
+        {'key': 'ou_sgm_buffer', 'count': 12},
+        {'key': 'ou_sgm_value', 'count': 7},
+    ]}))
+    assert nba_tracking._featured_forward_counts() == {
+        'featured_250': 240,
+        'featured_1000': 240,
+        'ou_sgm_buffer': 12,
+        'ou_sgm_value': 7,
+    }
     (tmp_path / 'nba.json').write_text('{')
     assert nba_tracking._featured_forward_counts() == {}
+
+
+def test_ou_sgm_records_reads_one_miss_and_skips_malformed(tmp_path, caplog):
+    from services import nba_tracking
+    folder = tmp_path / 'forward'
+    folder.mkdir()
+    legs = [
+        {'player': 'A', 'team': 'BOS', 'market': 'pts', 'ou_line': 20.5, 'side': 'over', 'p_model': .6, 'p_fair': .5, 'edge': .1, 'price': 2.0, 'signed_buffer': 1.5},
+        {'player': 'B', 'team': 'LAL', 'market': 'reb', 'ou_line': 6.5, 'side': 'under', 'p_model': .62, 'p_fair': .52, 'edge': .1, 'price': 1.9, 'signed_buffer': 1.2},
+        {'player': 'C', 'team': 'BOS', 'market': 'ast', 'ou_line': 4.5, 'side': 'over', 'p_model': .58, 'p_fair': .5, 'edge': .08, 'price': 2.0, 'signed_buffer': None},
+    ]
+    rows = [
+        'null',
+        json.dumps({'row_type': 'decision', 'status': 'selected', 'day': '2026-12-22', 'ticket_id': 't1',
+                    'game_tag': 'BOS_LAL', 'price': 6.0, 'p_win': .21, 'p_one_miss': .42,
+                    'ev': .26, 'ev_return': .554, 'legs': legs, 'sportsbet_event_id': '12345'}),
+        json.dumps({'row_type': 'settlement', 'day': '2026-12-22', 'ticket_id': 't1',
+                    'outcome': 'miss', 'ticket_state': 'one_miss', 'pnl': -0.3,
+                    'leg_outcomes': [{'outcome': 'won', 'actual': 22}, {'outcome': 'lost', 'actual': 8}, {'outcome': 'won', 'actual': 5}]}),
+    ]
+    (folder / 'ou_sgm_buffer_v1.jsonl').write_text('\n'.join(rows) + '\n')
+    out = nba_tracking._ou_sgm_records([tmp_path], 'ou_sgm_buffer_v1.jsonl')
+    assert len(out) == 1
+    assert out[0]['state'] == 'one_miss' and out[0]['profit'] == -0.3
+    assert out[0]['sportsbet_event_id'] == '12345'
+    assert 'malformed' in caplog.text
+    assert nba_tracking._ou_sgm_records([tmp_path, tmp_path], 'ou_sgm_buffer_v1.jsonl') == []
 
 
 def test_c_tracking_uses_published_combo_not_b2_shadow(tmp_path):
