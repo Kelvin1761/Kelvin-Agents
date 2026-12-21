@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -39,8 +40,10 @@ def scoped_tree(repo: Path, head: str, selected: tuple[str, ...]) -> str:
                 # `git diff --check` 將行尾空白／EOF 空行印喺 stdout，唔係 stderr；
                 # 淨印 stderr 會變「candidate snapshot failed: 」冇原因（2026-12-21）。
                 # 只留「檔:行: 錯誤類型」，剷走 diff 原文行（`+`/`-` 開頭），免得將密鑰印入訊息。
-                stdout = "\n".join(line for line in result.stdout.splitlines()
-                                    if line and line[0] not in "+- ")
+                # 白名單：只留 `path:line: message` 行（用 "\n" 拆，唔用 splitlines，免 U+2028 等拆出原文）。
+                stdout = "\n".join(
+                    line for line in result.stdout.split("\n")
+                    if re.fullmatch(r"[^\s:+\-][^:\n]*:\d+: [A-Za-z ,.()'-]+", line))
                 detail = (result.stderr.strip() or stdout.strip())[:2000]
                 raise ReleaseError(f"candidate snapshot failed: {detail or f'git {args[0]} rc={result.returncode}'}")
             return result.stdout.strip()
