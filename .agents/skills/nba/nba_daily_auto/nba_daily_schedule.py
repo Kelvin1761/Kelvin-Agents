@@ -1419,7 +1419,7 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
     if target_date < FEATURED_START_DATE:
         return
     try:
-        picks = featured_card.snapshot_picks(snapshot)
+        picks = featured_card.snapshot_picks(snapshot, firewall=nba_publication_firewall)
         result = notify_once(f"featured-card:{target_date}:{snapshot.name}",
                              featured_card.card(target_date, picks), audience="content")
         log.step("telegram_featured_card", str(result.get("status") or "unknown"), picks=len(picks))
@@ -1454,7 +1454,7 @@ def _featured_morning_plan(
             snap_name = str(frozen.get("supplement_snapshot") or snapshot.name)
             return snap_name, picks, True, True
         snap_name, pending_picks, need_deploy, need_notify = featured_morning.pending_delivery(
-            folder, target_date, nba_publication_firewall,
+            folder, target_date, nba_publication_firewall, event_starts=event_starts,
         )
         if pending_picks and snap_name:
             log.step(
@@ -1977,7 +1977,6 @@ def run_pregame(
                 m_snap, m_picks, m_deploy, m_notify = _featured_morning_plan(
                     target_date, folder, partial, log,
                     event_starts=event_starts if schedule_events is not None else None,
-                    now=now_sydney(),
                 )
                 if m_picks and m_snap:
                     _deliver_featured_morning_isolated(
@@ -2134,15 +2133,14 @@ def run_pregame(
                                alert, audience="content")
             log.step("telegram_availability_alert", str(sent.get("status") or "unknown"))
         # Kelvin 2026-12-21: 大細盤精選朝早補揀（EXP-20261221-07）只補 21:00 未開盤場次；
-        # 21:00 已出注單一律凍結不變。每個賽日最多補一次，0 注唔發 Telegram。
-        # 以實際決策時間（now_sydney()）而非 run_pregame 開始時間驗證距離開波 ≥30 分鐘。
+        # 21:00 已出注單一律凍結不變。每個賽日最多補一次，0 注亦凍結且唔發 Telegram。
+        # 唔傳 now，喺鎖內驗證完快照後先讀實際決策時間驗證距離開波 ≥30 分鐘。
         if season_context["automation_mode"] == "shadow":
             m_snap, m_picks, m_deploy, m_notify = None, [], False, False
         else:
             m_snap, m_picks, m_deploy, m_notify = _featured_morning_plan(
                 target_date, folder, recorded_snapshot, log,
                 event_starts=event_starts if schedule_events is not None else None,
-                now=now_sydney(),
             )
         # Kelvin 2026-11-11: a morning refresh that changes an SGM slip replaces it on the
         # dashboard, and Kelvin + Heison are told which slips changed. 大細盤精選 stay frozen

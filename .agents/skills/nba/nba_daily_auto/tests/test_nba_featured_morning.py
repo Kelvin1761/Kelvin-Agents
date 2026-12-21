@@ -27,7 +27,7 @@ SYDNEY = ZoneInfo("Australia/Sydney")
 DAY = "2026-12-22"
 PROD_AT = "2026-12-21T10:00:00+00:00"       # 21:00 AEDT
 MORNING_AT = datetime(2026, 12, 22, 8, 30, tzinfo=SYDNEY)  # 2026-12-21T21:30:00+00:00
-SUP_AT = "2026-12-21T21:25:00+00:00"        # 08:25 AEDT
+SUP_AT = "2026-12-21T21:30:00+00:00"        # 08:30 AEDT (target-day morning window start)
 TIP_LATER = "2026-12-21T23:00:00+00:00"     # 10:00 AEDT (+90m)
 TIP_SOON = "2026-12-21T21:50:00+00:00"      # 08:50 AEDT (+20m)
 TIP_STARTED = "2026-12-21T21:00:00+00:00"   # 08:00 AEDT (started)
@@ -202,8 +202,9 @@ def test_a_game_with_ou_at_production_excluded_by_v2_is_never_supplemented(tmp_p
         },
     })
     status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=MORNING_AT)
-    assert status == "no_newly_opened_games" and picks == []
-    assert not (folder / fm.MORNING_FILE).exists()
+    assert status == "supplemented_empty" and picks == []
+    saved = json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))
+    assert saved["picks"] == [] and saved["decision_snapshot"] == "02-sup"
 
 
 def test_b_game_unopened_at_production_opened_in_morning_is_supplemented_and_frozen(tmp_path):
@@ -376,8 +377,9 @@ def test_e_started_or_under_30min_games_are_skipped(tmp_path):
         "CCC_DDD": {"odds": _odds_with_ou(TIP_SOON, "P2"), "sidecar": {"featured": [p2], "featured_v1_shadow": [p2], "legs": [_leg_row("P2")]}},
     })
     status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=MORNING_AT)
-    assert status == "no_newly_opened_games" and picks == []
-    assert not (folder / fm.MORNING_FILE).exists()
+    assert status == "supplemented_empty" and picks == []
+    saved = json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))
+    assert saved["picks"] == [] and saved["decision_snapshot"] == "02-sup"
 
 
 def test_f_daily_limit_counts_2100_emitted_picks(tmp_path):
@@ -523,8 +525,9 @@ def test_partial_production_with_ou_excluded_by_v2_blocks_supplement_even_if_lat
         },
     )
     status, picks = fm.run_supplement(DAY, folder, prod_full, sup, _ok_firewall, now=MORNING_AT)
-    assert status == "no_newly_opened_games" and picks == []
-    assert not (folder / fm.MORNING_FILE).exists()
+    assert status == "supplemented_empty" and picks == []
+    saved = json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))
+    assert saved["picks"] == [] and saved["decision_snapshot"] == "03-sup"
 
 
 def test_partial_production_emitted_pick_stays_frozen_across_card_supplement_and_tracking(tmp_path, monkeypatch):
@@ -591,7 +594,7 @@ def test_partial_production_emitted_pick_stays_frozen_across_card_supplement_and
             },
         },
     )
-    card_picks = fc.snapshot_picks(prod_full)
+    card_picks = fc.snapshot_picks(prod_full, firewall=_ok_firewall)
     assert len(card_picks) == 1 and card_picks[0]["game_tag"] == "AAA_BBB" and card_picks[0]["price"] == 1.9
 
     status, picks = fm.run_supplement(DAY, folder, prod_full, sup, _ok_firewall, now=MORNING_AT)
@@ -627,7 +630,8 @@ def test_missing_zero_ou_evidence_fails_closed(tmp_path, bad_odds, bad_sidecar):
         },
     })
     status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=MORNING_AT)
-    assert status == "no_newly_opened_games" and picks == []
+    assert status == "supplemented_empty" and picks == []
+    assert json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))["picks"] == []
 
 
 def test_actual_decision_time_under_30min_rejected_and_tampered_load_rejected(tmp_path, monkeypatch):
@@ -648,7 +652,8 @@ def test_actual_decision_time_under_30min_rejected_and_tampered_load_rejected(tm
         },
     })
     status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=now_0832)
-    assert status == "no_newly_opened_games" and picks == []
+    assert status == "supplemented_empty" and picks == []
+    assert json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))["picks"] == []
 
     # Even if a forged file claimed created_at=08:30 (< sup 08:31), load_verified_supplement rejects it.
     _fake_clock(monkeypatch, datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc))
@@ -687,7 +692,8 @@ def test_sportsbet_raw_price_mismatch_rejected_on_select_and_load(tmp_path, monk
         },
     })
     status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=MORNING_AT)
-    assert status == "no_newly_opened_games" and picks == []
+    assert status == "supplemented_empty" and picks == []
+    assert json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))["picks"] == []
 
     _fake_clock(monkeypatch, datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc))
     prod_sha = hashlib.sha256((prod / "manifest.json").read_bytes()).hexdigest()
@@ -730,7 +736,8 @@ def test_time_inversion_missing_captured_at_and_event_id_mismatch_rejected(tmp_p
             "CCC_DDD": {"odds": s_odds_full, "sidecar": {"featured": [v2], "featured_v1_shadow": [v1], "legs": [_leg_row("P2", mu=20.0)]}},
         }, fill_odds_defaults=fill_defaults)
         status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=MORNING_AT)
-        assert (status, picks) == ("no_newly_opened_games", []), label
+        assert (status, picks) == ("supplemented_empty", []), label
+        assert json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))["picks"] == []
 
 
 def test_partial_final_refresh_first_eligible_quote_preserved_across_retry(tmp_path, monkeypatch):
@@ -883,3 +890,333 @@ def test_supplement_deploy_failure_isolated_and_retry_uses_frozen_picks(tmp_path
                 DAY, _Log(), freshness_role=schedule.FreshnessRole.FINAL_REFRESH,
                 at=MORNING_AT, schedule_events=({"CCC_DDD": datetime.fromisoformat(TIP_LATER)}, True),
             )
+
+
+def test_r2_1_decision_clock_read_inside_lock_after_verify(tmp_path, monkeypatch):
+    """Astra R2 #1 / Rule D: 正式路徑唔傳 now；10:00 開波、鎖內驗證後 09:30:01 必拒。"""
+    import ast
+    source = (HERE.parent / "nba_daily_schedule.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    plan_calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_featured_morning_plan"
+    ]
+    assert len(plan_calls) >= 2
+    for call in plan_calls:
+        for kw in call.keywords:
+            if kw.arg == "now":
+                assert isinstance(kw.value, ast.Name) and kw.value.id == "now"
+
+    folder = tmp_path / f"{DAY} NBA Analysis"
+    tip_1000 = "2026-12-21T23:00:00+00:00"     # 10:00 AEDT
+    sup_0831 = "2026-12-21T21:31:00+00:00"     # 08:31 AEDT
+    prod = _write_snapshot(folder, "01-prod", "production", PROD_AT, {
+        "CCC_DDD": {"odds": _odds_empty(tip_1000), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+    })
+    v1 = _pick("P2", edge=0.09, team="CCC")
+    v2 = _pick("P2", edge=0.09, team="CCC", rule="nba-featured-ou-v2")
+    sup = _write_snapshot(folder, "02-sup", "final_refresh", sup_0831, {
+        "CCC_DDD": {"odds": _odds_with_ou(tip_1000, "P2"), "sidecar": {"featured": [v2], "featured_v1_shadow": [v1], "legs": [_leg_row("P2")]}},
+    })
+    # Clock returns 09:30:01 AEDT (29m59s before 10:00 tip) when read inside the lock.
+    _fake_clock(monkeypatch, datetime(2026, 12, 22, 9, 30, 1, tzinfo=SYDNEY))
+    status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall)
+    assert status == "supplemented_empty" and picks == []
+    saved = json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))
+    assert saved["created_at"] == datetime(2026, 12, 22, 9, 30, 1, tzinfo=SYDNEY).isoformat()
+    assert saved["skipped_started_games"] == ["CCC_DDD"]
+
+
+def test_r2_2_pre_0830_and_prior_day_snapshots_rejected_no_exemption(tmp_path):
+    """Astra R2 #2 / Rule C: 06:30 / 08:25 / 前一日 09:00 快照冇豁免，一律拒絕。"""
+    assert fm._is_in_morning_slot(datetime(2026, 12, 21, 9, 0, tzinfo=SYDNEY), target_date=DAY) is False
+    assert fm._is_in_morning_slot(datetime(2026, 12, 22, 8, 25, tzinfo=SYDNEY), target_date=DAY) is False
+    assert fm._is_in_morning_slot(datetime(2026, 12, 22, 8, 30, tzinfo=SYDNEY), target_date=DAY) is True
+
+    for label, sup_at in [("0630", "2026-12-21T19:30:00+00:00"), ("0825", "2026-12-21T21:25:00+00:00")]:
+        folder = tmp_path / label / f"{DAY} NBA Analysis"
+        v1 = _pick("P2", edge=0.09, team="CCC")
+        v2 = _pick("P2", edge=0.09, team="CCC", rule="nba-featured-ou-v2")
+        prod = _write_snapshot(folder, "01-prod", "production", PROD_AT, {
+            "CCC_DDD": {"odds": _odds_empty(TIP_LATER), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+        })
+        sup = _write_snapshot(folder, "02-sup-early", "final_refresh", sup_at, {
+            "CCC_DDD": {"odds": _odds_with_ou(TIP_LATER, "P2"), "sidecar": {"featured": [v2], "featured_v1_shadow": [v1], "legs": [_leg_row("P2")]}},
+        })
+        status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=datetime(2026, 12, 22, 8, 35, tzinfo=SYDNEY))
+        assert status == "before_morning_slot" and picks == [], label
+        assert not (folder / fm.MORNING_FILE).exists(), label
+
+
+def test_r2_3_single_decision_snapshot_never_merges_later_batch(tmp_path):
+    """Astra R2 #3 / Rule C: 08:31 partial 只有 A，08:40 有更高 edge 嘅 B → 只用 08:31，絕唔合併。"""
+    folder = tmp_path / f"{DAY} NBA Analysis"
+    pa_v1 = _pick("PlayerA", edge=0.07, team="AAA")
+    pa_v2 = _pick("PlayerA", edge=0.07, team="AAA", rule="nba-featured-ou-v2")
+    pb_v1 = _pick("PlayerB", edge=0.18, team="BBB")
+    pb_v2 = _pick("PlayerB", edge=0.18, team="BBB", rule="nba-featured-ou-v2")
+    prod = _write_snapshot(folder, "01-prod", "production", PROD_AT, {
+        "AAA_H": {"odds": _odds_empty(TIP_LATER, event_id=1), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+        "BBB_H": {"odds": _odds_empty(TIP_LATER, event_id=2), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+    })
+    _write_snapshot(
+        folder, "02-sup-0831-partial", "final_refresh", "2026-12-21T21:31:00+00:00",
+        {
+            "AAA_H": {"odds": _odds_with_ou(TIP_LATER, "PlayerA", event_id=1), "sidecar": {"featured": [pa_v2], "featured_v1_shadow": [pa_v1], "legs": [_leg_row("PlayerA")]}},
+        },
+        completeness="partial",
+        blocked_game_tags=["BBB_H"],
+    )
+    sup2 = _write_snapshot(
+        folder, "03-sup-0840-full", "final_refresh", "2026-12-21T21:40:00+00:00",
+        {
+            "AAA_H": {"odds": _odds_with_ou(TIP_LATER, "PlayerA", event_id=1), "sidecar": {"featured": [pa_v2], "featured_v1_shadow": [pa_v1], "legs": [_leg_row("PlayerA")]}},
+            "BBB_H": {"odds": _odds_with_ou(TIP_LATER, "PlayerB", event_id=2), "sidecar": {"featured": [pb_v2], "featured_v1_shadow": [pb_v1], "legs": [_leg_row("PlayerB")]}},
+        },
+    )
+    # Even when caller passes 08:40 explicitly, first completed >= 08:30 snapshot (08:31) wins alone.
+    status, picks = fm.run_supplement(DAY, folder, prod, sup2, _ok_firewall, now=datetime(2026, 12, 22, 8, 41, tzinfo=SYDNEY))
+    assert status == "supplemented"
+    assert [p["game_tag"] for p in picks] == ["AAA_H"]
+    saved = json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))
+    assert saved["decision_snapshot"] == "02-sup-0831-partial"
+    assert saved["candidate_game_tags"] == ["AAA_H"]
+    assert fm.run_supplement(DAY, folder, prod, sup2, _ok_firewall, now=datetime(2026, 12, 22, 8, 42, tzinfo=SYDNEY))[0] == "already_supplemented"
+
+
+def test_r2_3_empty_first_snapshot_locks_day_and_blocks_later_snapshot(tmp_path):
+    """Rule C: 第一個 >=08:30 快照揀出 0 注亦即刻凍結，唔重試後續有新開盤快照。"""
+    folder = tmp_path / f"{DAY} NBA Analysis"
+    prod = _write_snapshot(folder, "01-prod", "production", PROD_AT, {
+        "AAA_H": {"odds": _odds_empty(TIP_LATER, event_id=1), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+        "BBB_H": {"odds": _odds_empty(TIP_LATER, event_id=2), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+    })
+    sup1 = _write_snapshot(folder, "02-sup-0830", "final_refresh", SUP_AT, {
+        "AAA_H": {"odds": _odds_empty(TIP_LATER, event_id=1), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+    }, completeness="partial", blocked_game_tags=["BBB_H"])
+    pb_v1 = _pick("PlayerB", edge=0.12, team="BBB")
+    pb_v2 = _pick("PlayerB", edge=0.12, team="BBB", rule="nba-featured-ou-v2")
+    sup2 = _write_snapshot(folder, "03-sup-0840", "final_refresh", "2026-12-21T21:40:00+00:00", {
+        "BBB_H": {"odds": _odds_with_ou(TIP_LATER, "PlayerB", event_id=2), "sidecar": {"featured": [pb_v2], "featured_v1_shadow": [pb_v1], "legs": [_leg_row("PlayerB")]}},
+    })
+    status, picks = fm.run_supplement(DAY, folder, prod, sup1, _ok_firewall, now=MORNING_AT)
+    assert status == "supplemented_empty" and picks == []
+    status2, picks2 = fm.run_supplement(DAY, folder, prod, sup2, _ok_firewall, now=datetime(2026, 12, 22, 8, 41, tzinfo=SYDNEY))
+    assert status2 == "already_supplemented" and picks2 == []
+
+
+def test_r2_4_partial_production_10_picks_never_bumped_by_full_production(tmp_path, monkeypatch):
+    """Astra R2 #4 / Rule A: partial 已發 10 注（含 T0_BBB），full 有更高 edge 嘅 NEW_BBB 亦唔准擠走或取代。"""
+    folder = tmp_path / f"{DAY} NBA Analysis"
+    partial_games = {}
+    for i in range(9):
+        tag = f"T{i:02d}_AAA"
+        p = _pick(f"P{i}", edge=0.07 + i * 0.002, team=f"T{i:02d}", rule="nba-featured-ou-v2")
+        v1 = _pick(f"P{i}", edge=0.07 + i * 0.002, team=f"T{i:02d}")
+        partial_games[tag] = {
+            "odds": _odds_with_ou(TIP_LATER, f"P{i}", event_id=100 + i),
+            "sidecar": {"featured": [p], "featured_v1_shadow": [v1], "two_way_legs": [{"player": f"P{i}", "market": "pts", "line": 24.5, "side": "under"}], "legs": [_leg_row(f"P{i}")]},
+        }
+    partial_games["T0_BBB"] = {
+        "odds": _odds_with_ou(TIP_LATER, "Tenth", event_id=200),
+        "sidecar": {
+            "featured": [_pick("Tenth", edge=0.06, team="T0", rule="nba-featured-ou-v2")],
+            "featured_v1_shadow": [_pick("Tenth", edge=0.06, team="T0")],
+            "two_way_legs": [{"player": "Tenth", "market": "pts", "line": 24.5, "side": "under"}],
+            "legs": [_leg_row("Tenth")],
+        },
+    }
+    _write_snapshot(folder, "01-prod-partial", "production", PROD_AT, partial_games, completeness="partial", blocked_game_tags=["NEW_BBB"])
+    full_games = {
+        **partial_games,
+        "NEW_BBB": {
+            "odds": _odds_with_ou(TIP_LATER, "Higher", event_id=300),
+            "sidecar": {
+                "featured": [_pick("Higher", edge=0.25, team="NEW", rule="nba-featured-ou-v2")],
+                "featured_v1_shadow": [_pick("Higher", edge=0.25, team="NEW")],
+                "two_way_legs": [{"player": "Higher", "market": "pts", "line": 24.5, "side": "under"}],
+                "legs": [_leg_row("Higher")],
+            },
+        },
+    }
+    prod_full = _write_snapshot(folder, "02-prod-full", "production", "2026-12-21T10:10:00+00:00", full_games)
+
+    card_picks = fc.snapshot_picks(prod_full, firewall=_ok_firewall)
+    card_tags = {p["game_tag"] for p in card_picks}
+    assert len(card_picks) == 10
+    assert "T0_BBB" in card_tags and "NEW_BBB" not in card_tags
+
+    # Firewall failure must cause Telegram card read to fail closed.
+    assert fc.snapshot_picks(prod_full, firewall=lambda *_a, **_kw: (False, ["fw_fail"])) == []
+
+    _fake_clock(monkeypatch, datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc))
+    out = nba_tracking.build_tracking([tmp_path], tmp_path, _ok_firewall, target_date=DAY, cards_only=True)
+    track_tags = {r["game_tag"] for r in out["featured_records"]}
+    assert track_tags == card_tags
+
+
+def test_r2_5_readback_detects_deleted_pick_and_espn_tip_constraint(tmp_path, monkeypatch):
+    """Astra R2 #5 / Rules D & E: 刪走一注必須標記 invalid 並報 warning；ESPN 25m/Sportsbet 35m 選注與讀回俱拒。"""
+    folder = tmp_path / f"{DAY} NBA Analysis"
+    pa_v1 = _pick("PlayerA", edge=0.09, team="AAA")
+    pa_v2 = _pick("PlayerA", edge=0.09, team="AAA", rule="nba-featured-ou-v2")
+    pb_v1 = _pick("PlayerB", edge=0.08, team="BBB")
+    pb_v2 = _pick("PlayerB", edge=0.08, team="BBB", rule="nba-featured-ou-v2")
+    prod = _write_snapshot(folder, "01-prod", "production", PROD_AT, {
+        "AAA_H": {"odds": _odds_empty(TIP_LATER, event_id=1), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+        "BBB_H": {"odds": _odds_empty(TIP_LATER, event_id=2), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+    })
+    sup = _write_snapshot(folder, "02-sup", "final_refresh", SUP_AT, {
+        "AAA_H": {"odds": _odds_with_ou(TIP_LATER, "PlayerA", event_id=1), "sidecar": {"featured": [pa_v2], "featured_v1_shadow": [pa_v1], "legs": [_leg_row("PlayerA")]}},
+        "BBB_H": {"odds": _odds_with_ou(TIP_LATER, "PlayerB", event_id=2), "sidecar": {"featured": [pb_v2], "featured_v1_shadow": [pb_v1], "legs": [_leg_row("PlayerB")]}},
+    })
+    status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=MORNING_AT)
+    assert status == "supplemented" and len(picks) == 2
+
+    _fake_clock(monkeypatch, datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc))
+    ok_status, ok_rows, ok_err = fm.verify_supplement_status(folder, DAY, _ok_firewall)
+    assert ok_status == "valid" and len(ok_rows) == 2 and ok_err is None
+
+    # Delete one pick (and even recompute picks_sha256!) → whole-card set check MUST mark invalid.
+    saved = json.loads((folder / fm.MORNING_FILE).read_text(encoding="utf-8"))
+    saved["picks"] = saved["picks"][:1]
+    saved["picks_sha256"] = fm._picks_sha256(saved["picks"])
+    (folder / fm.MORNING_FILE).write_text(json.dumps(saved), encoding="utf-8")
+    bad_status, bad_rows, bad_err = fm.verify_supplement_status(folder, DAY, _ok_firewall)
+    assert bad_status == "invalid" and bad_rows == [] and bad_err == "picks_count_mismatch"
+
+    out = nba_tracking.build_tracking([tmp_path], tmp_path, _ok_firewall, target_date=DAY, cards_only=True)
+    assert out["featured_records"] == []
+    assert any(w.startswith(f"morning_supplement_invalid:{DAY}:") for w in out["warnings"])
+
+    # ESPN tip 25m away while Sportsbet tip is 35m away → rejected on selection AND readback.
+    folder2 = tmp_path / "espn" / f"{DAY} NBA Analysis"
+    sb_tip_35 = MORNING_AT + timedelta(minutes=35)
+    espn_tip_25 = MORNING_AT + timedelta(minutes=25)
+    prod2 = _write_snapshot(folder2, "01-prod", "production", PROD_AT, {
+        "CCC_DDD": {"odds": _odds_empty(sb_tip_35.isoformat()), "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+    })
+    sup2 = _write_snapshot(folder2, "02-sup", "final_refresh", SUP_AT, {
+        "CCC_DDD": {"odds": _odds_with_ou(sb_tip_35.isoformat(), "P2"), "sidecar": {"featured": [_pick("P2", edge=0.09, team="CCC", rule="nba-featured-ou-v2")], "featured_v1_shadow": [_pick("P2", edge=0.09, team="CCC")], "legs": [_leg_row("P2")]}},
+    })
+    st, pk = fm.run_supplement(DAY, folder2, prod2, sup2, _ok_firewall, now=MORNING_AT, event_starts={"CCC_DDD": espn_tip_25})
+    assert st == "supplemented_empty" and pk == []
+    assert fm.verify_supplement_status(folder2, DAY, _ok_firewall)[0] == "valid_empty"
+    # Even if a forged file tried to include CCC_DDD claiming Sportsbet 35m tip, ESPN 25m tip rejects it on readback.
+    saved2 = json.loads((folder2 / fm.MORNING_FILE).read_text(encoding="utf-8"))
+    forged_pick = {
+        **_pick("P2", edge=0.09, team="CCC", rule=fm.MORNING_RULE),
+        "slot": fm.MORNING_SLOT,
+        "game_tag": "CCC_DDD",
+        "supplement_snapshot": "02-sup",
+        "supplement_manifest_sha256": saved2["decision_snapshot_manifest_sha256"],
+    }
+    saved2["eligible_game_tags"] = ["CCC_DDD"]
+    saved2["sealed_event_starts"]["CCC_DDD"] = sb_tip_35.isoformat()
+    saved2["picks"] = [forged_pick]
+    saved2["picks_sha256"] = fm._picks_sha256(saved2["picks"])
+    (folder2 / fm.MORNING_FILE).write_text(json.dumps(saved2), encoding="utf-8")
+    assert fm.verify_supplement_status(folder2, DAY, _ok_firewall, event_starts={"CCC_DDD": espn_tip_25})[0] == "invalid"
+
+
+def test_r2_6_forward_eval_waits_for_full_settlement_baseline_and_reports_invalid(tmp_path):
+    """Astra R2 #6 / Rule F: pending、缺 baseline、或 invalid day 一律 not_ready，唔准提早凍結反轉判決。"""
+    script = REPO / "docs/experiments/patches/nba_featured_morning/forward_eval.py"
+    spec = importlib.util.spec_from_file_location("featured_morning_eval_r2", script)
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+
+    # Morning: 100 settled bets at -5% avg profit (50 wins +0.9, 50 losses -1.0).
+    morning = [
+        {"day": f"2026-12-{22 + (i // 10):02d}", "tracking_kind": "featured",
+         "slot": "morning_supplement", "rule": "nba-featured-ou-v2-morning",
+         "state": "won" if i % 2 == 0 else "lost",
+         "profit": 0.9 if i % 2 == 0 else -1.0}
+        for i in range(100)
+    ]
+    # Evening: 6 settled (0% ROI) + 1 pending bet.
+    evening_pending = [
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "won", "profit": 1.0},
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "won", "profit": 1.0},
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "won", "profit": 1.0},
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "lost", "profit": -1.0},
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "lost", "profit": -1.0},
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "lost", "profit": -1.0},
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "pending", "profit": None},
+    ]
+    assert ev.status(records=morning + evening_pending)[ev.TEST]["ready"] is False
+    res_pending = ev.evaluate(out_dir=tmp_path, only=ev.TEST, records=morning + evening_pending)[ev.TEST]
+    assert res_pending["status"] == "not_ready"
+    assert not (tmp_path / f"{ev.EXPERIMENT}-{ev.TEST}-result.json").exists()
+
+    # No baseline at all → not_ready (never silently continue).
+    assert ev.status(records=morning)[ev.TEST]["ready"] is False
+    assert ev.evaluate(out_dir=tmp_path, only=ev.TEST, records=morning)[ev.TEST]["reason"] == "missing_baseline"
+
+    # Invalid day warning → not_ready and surfaced in invalid_days.
+    inv_status = ev.status(records=morning + evening_pending[:6], warnings=["morning_supplement_invalid:2026-12-22:picks_count_mismatch"])[ev.TEST]
+    assert inv_status["ready"] is False and inv_status["invalid_days"][0]["day"] == "2026-12-22"
+
+    # Once pending evening bet settles as loss (-14.29% < -5%) → continue and freeze now.
+    evening_done = evening_pending[:-1] + [
+        {"day": "2026-12-22", "tracking_kind": "featured", "rule": "nba-featured-ou-v2", "state": "lost", "profit": -1.0},
+    ]
+    assert ev.status(records=morning + evening_done)[ev.TEST]["ready"] is True
+    final = ev.evaluate(out_dir=tmp_path, only=ev.TEST, records=morning + evening_done)[ev.TEST]
+    assert final["verdict"] == "continue"
+    assert (tmp_path / f"{ev.EXPERIMENT}-{ev.TEST}-result.json").exists()
+
+
+def test_r2_7_disagree_evaluator_excludes_morning_supplement(monkeypatch):
+    """Astra R2 #7: EXP-20261202-03 disagree/avoid evaluator 排除朝早補揀。"""
+    script = REPO / "docs/experiments/patches/nba_featured_disagree/evaluate.py"
+    spec = importlib.util.spec_from_file_location("nba_featured_disagree_eval_r2", script)
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+
+    evening_rec = {
+        "id": "e1", "day": "2026-12-22", "tracking_kind": "featured",
+        "rule": "nba-featured-ou-v2", "state": "won", "odds": 1.9,
+        "legs": [{"market": "pts", "player": "A", "team": "AAA", "ou_line": 24.5, "side": "under"}],
+    }
+    morning_rec = {
+        "id": "m1", "day": "2026-12-22", "tracking_kind": "featured",
+        "slot": "morning_supplement", "rule": "nba-featured-ou-v2-morning",
+        "state": "lost", "odds": 2.0,
+        "legs": [{"market": "pts", "player": "B", "team": "BBB", "ou_line": 20.5, "side": "over"}],
+    }
+    monkeypatch.setattr(ev, "_export_with_timeout", lambda _repo: {"status": "valid", "featured_records": [evening_rec, morning_rec]})
+    ev._cache().clear()
+    got = ev.featured_records()
+    assert [r["id"] for r in got] == ["e1"]
+    ev._cache().clear()
+
+    monkeypatch.setattr(ev, "tag_pick", lambda _data, _rec: {a: True for a in ev.ARMS})
+    rows = ev.build_rows({}, [evening_rec, morning_rec])
+    assert [r["id"] for r in rows] == ["e1"]
+
+
+def test_real_snapshot_odds_captured_before_seal_is_accepted(tmp_path):
+    """12-22 真實數據：賠率 08:30:10 抓、快照 08:31:00 封，唔可以當時間倒序；08:30 前抓嘅舊價照拒絕。"""
+    v1 = _pick("P2", edge=0.09, team="CCC")
+    v2 = _pick("P2", edge=0.09, team="CCC", rule="nba-featured-ou-v2")
+    sealed = "2026-12-21T21:31:00+00:00"
+    decide = datetime(2026, 12, 22, 8, 32, tzinfo=SYDNEY)
+    for label, cap, expect in (("real", "2026-12-21T21:30:10+00:00", "supplemented"),
+                               ("stale", "2026-12-21T21:29:00+00:00", "supplemented_empty")):
+        folder = tmp_path / label / f"{DAY} NBA Analysis"
+        p_odds = {"target_analysis_date": DAY, "away_team": "CCC", "home_team": "DDD",
+                  **_odds_empty(TIP_LATER, captured_at_utc=PROD_AT)}
+        s_odds = {"target_analysis_date": DAY, "away_team": "CCC", "home_team": "DDD",
+                  **_odds_with_ou(TIP_LATER, "P2", captured_at_utc=cap)}
+        prod = _write_snapshot(folder, "01-prod", "production", PROD_AT, {
+            "CCC_DDD": {"odds": p_odds, "sidecar": {"featured": [], "featured_v1_shadow": [], "two_way_legs": []}},
+        }, fill_odds_defaults=True)
+        sup = _write_snapshot(folder, "02-sup", "final_refresh", sealed, {
+            "CCC_DDD": {"odds": s_odds, "sidecar": {"featured": [v2], "featured_v1_shadow": [v1], "legs": [_leg_row("P2", mu=20.0)]}},
+        }, fill_odds_defaults=True)
+        status, picks = fm.run_supplement(DAY, folder, prod, sup, _ok_firewall, now=decide)
+        assert status == expect, (label, status)
+        assert (len(picks) == 1) == (expect == "supplemented"), label

@@ -329,6 +329,10 @@ def _export_with_timeout(repo, timeout=900):
         parent.close()
 
 
+def _is_morning_supplement(rec: dict) -> bool:
+    return rec.get('slot') == 'morning_supplement' or rec.get('rule') == 'nba-featured-ou-v2-morning'
+
+
 def featured_records(repo: Path = REPO):
     cache = _cache()
     if 'records' not in cache:
@@ -336,7 +340,8 @@ def featured_records(repo: Path = REPO):
         if tracking.get('status') not in ('valid', 'stale'):
             raise RuntimeError(f"tracking_{tracking.get('status')}")
         cache['records'] = [r for r in tracking.get('featured_records') or []
-                            if r.get('day', '') >= START and r.get('tracking_kind') == 'featured']
+                            if r.get('day', '') >= START and r.get('tracking_kind') == 'featured'
+                            and not _is_morning_supplement(r)]
     return cache['records']
 
 
@@ -345,9 +350,11 @@ def pnl(rec):
 
 
 def build_rows(data, records):
-    """One row per featured pick (settled or pending; void is dropped)."""
+    """One row per featured pick (settled or pending; void and morning supplement are dropped)."""
     rows = []
     for rec in sorted(records, key=lambda r: (r['day'], r['id'])):
+        if _is_morning_supplement(rec):
+            continue
         if rec.get('state') not in ('won', 'lost', 'pending') or not isinstance(rec.get('odds'), (int, float)):
             continue
         row = {'id': rec['id'], 'day': rec['day'], 'state': rec['state'], 'tags': tag_pick(data, rec), 'stat': STAT.get(str(rec['legs'][0].get('market')).lower(), 'unknown')}

@@ -1,17 +1,19 @@
 """EXP-20261221-07：大細盤精選「朝早補揀」（紙上盤，試上線・forward 監察中）。
 
-Kelvin 2026-12-21 拍板：
-- 按每場首次有效 production（包括 partial）凍結資格及已出注數，21:00 已出精選唔換、唔作廢、唔重揀。
-- 朝早補揀只處理 **首次有效 production 快照時明確冇任何球員大細盤（ou_pairs==0、player_props_two_way 空且 two_way_legs 空）** 嘅場次。
-- 缺零盤證據、21:00 有盤但係 v2 剔走（例如 signed_buffer_below_0.5）嘅場次 **唔准補揀**。
-- 每個賽日最多補一次（澳洲悉尼時間 08:30 起第一個有新開盤合資格場次嘅 final_refresh，含 partial），
-  以實際決策時間、快照時間同 Sportsbet captured_at_utc 驗證 ≥30 分鐘且無時間倒序；
-  補揀後無論出幾多注（包括 0 注）即刻鎖定當日紀錄，唔再重揀。
+Kelvin 2026-12-21 拍板（2026-12-22 收窄設計）：
+- 21:00 production 已發精選永遠唔郁：唔重新 daily_top、唔換、唔擠走；Telegram、tracking
+  同補揀預算共用同一份累積式 production 結果。補揀只係「另外加」。
+- 朝早補揀只處理 **首次有效 production 快照時明確冇任何球員大細盤（ou_pairs==0、
+  player_props_two_way 空且 two_way_legs 空）** 嘅場次（缺欄位 fail closed）。
+- 每個賽日只用 **一個** 決策快照：目標賽日悉尼 08:30 起第一個完成嘅 final_refresh 快照
+  （partial 都算，manifest created_at >= 目標賽日 08:30 悉尼時間；冇 explicit snapshot 豁免）。
+  驗證完即刻揀注並連同 0 注凍結，之後唔再加任何批次、唔重試其他快照。
+- 決策時間：正式路徑唔傳 ``now``，鎖內驗證完快照後先讀實際時間；每場距開波 ≥30 分鐘
+  （Sportsbet 同 ESPN 開波時間取較早者）。
+- 凍結檔寫決策快照 id＋sha、候選場次集合、封印開波時間、揀出注單完整列表同 sha256；
+  讀回核整張注單 sha 同集合，缺注／換注／驗證失敗標記 invalid 並報錯（唔准靜默略過）。
 - 「已凍結」同「已通知／已部署」狀態分開記錄，重試只讀返原有凍結注單補發。
-- 選注邏輯直接重用未改動嘅 ``nba_engine.featured.daily_top`` 同 ``nba_engine.featured.v2_day``，
-  每日總上限沿用 ``DAILY_LIMIT``（計埋首次有效 production 已出注數）。
-- 補揀注標示 ``rule = "nba-featured-ou-v2-morning"``、``slot = "morning_supplement"``，
-  價錢核對並凍結喺首次見到嗰張 ``final_refresh`` 快照。
+- 補揀注標示 ``rule = "nba-featured-ou-v2-morning"``、``slot = "morning_supplement"``。
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import os
 import sys
 import tempfile
 from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime as datetime_type
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -35,7 +38,7 @@ MORNING_START_DATE = "2026-12-22"
 MORNING_SLOT_FROM = time(8, 30)
 MIN_MINUTES_BEFORE_TIP = 30
 SYDNEY = ZoneInfo("Australia/Sydney")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _NBA_ROOT = Path(__file__).resolve().parents[1]
 if str(_NBA_ROOT) not in sys.path:
@@ -95,6 +98,19 @@ def _pick_identity(pick: dict[str, Any]) -> tuple[Any, ...]:
     ou = _finite_number(pick.get("ou_line"))
     price = _finite_number(pick.get("price"))
     return (pick.get("player"), pick.get("market"), ou, pick.get("side"), price)
+
+
+def _pick_key(pick: dict[str, Any]) -> tuple[Any, ...]:
+    return (pick.get("game_tag"), *_pick_identity(pick))
+
+
+def _canonical_json_sha256(obj: Any) -> str:
+    raw = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _picks_sha256(picks: list[dict[str, Any]]) -> str:
+    return _canonical_json_sha256(picks)
 
 
 def _nested_ou_pair_count(two_way: object) -> int | None:
@@ -235,7 +251,10 @@ def _morning_window_start(target_date: str) -> datetime | None:
     return datetime.combine(day, MORNING_SLOT_FROM, tzinfo=SYDNEY)
 
 
-def _is_in_morning_slot(ts: datetime) -> bool:
+def _is_in_morning_slot(ts: datetime, target_date: str | None = None) -> bool:
+    if target_date is not None:
+        start = _morning_window_start(target_date)
+        return start is not None and ts >= start
     return ts.astimezone(SYDNEY).time().replace(tzinfo=None) >= MORNING_SLOT_FROM
 
 
@@ -393,15 +412,68 @@ def _verified_game_files(
     }
 
 
-def collect_first_production_games(
+def _batch_production_picks(
+    games: dict[str, dict[str, Any]],
+    *,
+    limit: int = DAILY_LIMIT,
+) -> list[dict[str, Any]]:
+    if limit <= 0 or not games:
+        return []
+    picks: list[dict[str, Any]] = []
+    baseline: list[dict[str, Any]] = []
+    for tag, game in sorted(games.items()):
+        sidecar = game["sidecar"]
+        for pick in sidecar.get("featured") or []:
+            if _valid_pick(pick):
+                picks.append({**pick, "game_tag": tag})
+        for pick in sidecar.get("featured_v1_shadow", sidecar.get("featured")) or []:
+            if _valid_pick(pick):
+                baseline.append({**pick, "game_tag": tag})
+    allowed = {p["game_tag"] for p in daily_top(baseline, limit=limit)}
+    return daily_top([p for p in picks if p["game_tag"] in allowed], limit=limit)
+
+
+def accumulate_production_picks(
+    batches: Iterable[dict[str, dict[str, Any]]],
+    *,
+    daily_limit: int = DAILY_LIMIT,
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Accumulate production picks across chronological snapshots without re-ranking.
+
+    Earlier snapshots lock both game membership and emitted picks permanently;
+    later snapshots can only add picks from newly seen games into remaining budget.
+    """
+    first_games: dict[str, dict[str, Any]] = {}
+    emitted_picks: list[dict[str, Any]] = []
+    for batch in batches:
+        new_games: dict[str, dict[str, Any]] = {}
+        for tag, game in sorted(batch.items()):
+            if tag in first_games:
+                continue
+            first_games[tag] = game
+            new_games[tag] = game
+        remaining = max(0, daily_limit - len(emitted_picks))
+        if remaining > 0 and new_games:
+            emitted_picks.extend(_batch_production_picks(new_games, limit=remaining))
+    return first_games, emitted_picks
+
+
+def collect_production_publication(
     folder: Path,
     target_date: str,
     firewall: Callable[..., tuple[bool, Any]],
     *,
     extra_snapshots: Iterable[Path] = (),
     max_time: datetime | None = None,
-) -> dict[str, dict[str, Any]]:
-    """Per game, return the first valid production snapshot entry (including partial)."""
+    daily_limit: int = DAILY_LIMIT,
+    excluded_tags: Iterable[str] = (),
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Single source of truth for verified 21:00 production featured picks.
+
+    Walks append-only ``production`` snapshots chronologically, verifying manifest
+    hashes, file hashes, firewall and odds identity. Emitted picks from earlier
+    snapshots (including partial) are never re-ranked, replaced or bumped.
+    """
     prod_snaps = _list_role_snapshots(
         folder,
         target_date=target_date,
@@ -409,58 +481,14 @@ def collect_first_production_games(
         extra_snapshots=extra_snapshots,
         max_time=max_time,
     )
-    games: dict[str, dict[str, Any]] = {}
+    excluded = set(excluded_tags)
+    seen: set[str] = set()
+    batches: list[dict[str, dict[str, Any]]] = []
     for snap_path, manifest, sha, files, captured in prod_snaps:
         blocked = set(manifest.get("blocked_game_tags") or [])
+        batch: dict[str, dict[str, Any]] = {}
         for tag in manifest.get("game_tags") or []:
-            if tag in games or tag in blocked:
-                continue
-            verified = _verified_game_files(
-                snap_path,
-                files,
-                tag,
-                captured,
-                firewall,
-                manifest_sha256=sha,
-                target_date=target_date,
-            )
-            if verified is None:
-                continue
-            if verified["odds_captured_at"] is not None and verified["odds_captured_at"] > captured:
-                # Reject inverted odds capture vs production manifest timestamp.
-                continue
-            games[tag] = verified
-    return games
-
-
-def _collect_first_morning_games(
-    folder: Path,
-    target_date: str,
-    supplement_snapshot: Path,
-    firewall: Callable[..., tuple[bool, Any]],
-    *,
-    max_time: datetime,
-) -> dict[str, dict[str, Any]]:
-    """Collect the earliest eligible final_refresh snapshot per game (covers partial retries)."""
-    morning_start = _morning_window_start(target_date)
-    sup_resolved = Path(supplement_snapshot).resolve()
-    snaps = _list_role_snapshots(
-        folder,
-        target_date=target_date,
-        expected_role="final_refresh",
-        extra_snapshots=(supplement_snapshot,),
-        max_time=max_time,
-    )
-    games: dict[str, dict[str, Any]] = {}
-    for snap_path, manifest, sha, files, captured in snaps:
-        is_explicit = snap_path.resolve() == sup_resolved
-        # Only scan earlier snapshots inside the target morning slot (08:30+ Sydney),
-        # while always allowing the explicitly passed supplement snapshot.
-        if not is_explicit and (morning_start is None or captured < morning_start):
-            continue
-        blocked = set(manifest.get("blocked_game_tags") or [])
-        for tag in manifest.get("game_tags") or []:
-            if tag in games or tag in blocked:
+            if tag in seen or tag in blocked or tag in excluded:
                 continue
             verified = _verified_game_files(
                 snap_path,
@@ -474,33 +502,106 @@ def _collect_first_morning_games(
             if verified is None:
                 continue
             if verified["odds_captured_at"] is None or verified["odds_captured_at"] > captured:
+                # Reject missing or inverted odds capture vs production manifest timestamp.
                 continue
-            # Only lock onto a snapshot as "first seen" once this game actually has O/U lines.
-            if _ou_pair_count(verified["odds"]) == 0:
-                continue
-            games[tag] = verified
-    return games
+            seen.add(tag)
+            batch[tag] = verified
+        if batch:
+            batches.append(batch)
+    return accumulate_production_picks(batches, daily_limit=daily_limit)
+
+
+def collect_first_production_games(
+    folder: Path,
+    target_date: str,
+    firewall: Callable[..., tuple[bool, Any]],
+    *,
+    extra_snapshots: Iterable[Path] = (),
+    max_time: datetime | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Per game, return the first valid production snapshot entry (including partial)."""
+    first_games, _emitted = collect_production_publication(
+        folder,
+        target_date,
+        firewall,
+        extra_snapshots=extra_snapshots,
+        max_time=max_time,
+    )
+    return first_games
+
+
+def _first_morning_snapshot(
+    folder: Path,
+    target_date: str,
+    *,
+    max_time: datetime | None = None,
+    extra_snapshots: Iterable[Path] = (),
+) -> tuple[Path, dict[str, Any], str, dict[str, dict[str, Any]], datetime] | None:
+    """Return the single earliest append-only final_refresh snapshot >= target day 08:30 Sydney.
+
+    No explicit snapshot exemption: snapshots created before target day 08:30 Sydney
+    are never eligible.
+    """
+    morning_start = _morning_window_start(target_date)
+    if morning_start is None:
+        return None
+    snaps = _list_role_snapshots(
+        folder,
+        target_date=target_date,
+        expected_role="final_refresh",
+        extra_snapshots=extra_snapshots,
+        max_time=max_time,
+    )
+    for row in snaps:
+        if row[4] >= morning_start:
+            return row
+    return None
+
+
+def _verify_snapshot_games(
+    snap_path: Path,
+    manifest: dict[str, Any],
+    sha: str,
+    files: dict[str, dict[str, Any]],
+    captured: datetime,
+    firewall: Callable[..., tuple[bool, Any]],
+    *,
+    target_date: str,
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, str]]]:
+    """Verify all non-blocked games in a single final_refresh decision snapshot."""
+    blocked = set(manifest.get("blocked_game_tags") or [])
+    verified_games: dict[str, dict[str, Any]] = {}
+    invalid: list[dict[str, str]] = []
+    for tag in manifest.get("game_tags") or []:
+        if tag in blocked:
+            continue
+        verified = _verified_game_files(
+            snap_path,
+            files,
+            tag,
+            captured,
+            firewall,
+            manifest_sha256=sha,
+            target_date=target_date,
+        )
+        if verified is None:
+            invalid.append({"game_tag": str(tag), "reason": "verification_failed"})
+            continue
+        if verified["odds_captured_at"] is None or verified["odds_captured_at"] > captured:
+            invalid.append({"game_tag": str(tag), "reason": "time_inversion"})
+            continue
+        verified_games[tag] = verified
+    return verified_games, invalid
 
 
 def _production_picks_from_games(games: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    picks: list[dict[str, Any]] = []
-    baseline: list[dict[str, Any]] = []
-    for tag, game in sorted(games.items()):
-        sidecar = game["sidecar"]
-        for pick in sidecar.get("featured") or []:
-            if _valid_pick(pick):
-                picks.append({**pick, "game_tag": tag})
-        for pick in sidecar.get("featured_v1_shadow", sidecar.get("featured")) or []:
-            if _valid_pick(pick):
-                baseline.append({**pick, "game_tag": tag})
-    allowed = {p["game_tag"] for p in daily_top(baseline)}
-    return daily_top([p for p in picks if p["game_tag"] in allowed])
+    return _batch_production_picks(games, limit=DAILY_LIMIT)
 
 
 def _effective_tip(sup: dict[str, Any], tag: str, event_starts: dict[str, datetime] | None) -> datetime | None:
     tip = sup.get("tip") or _parse_dt((sup.get("odds") or {}).get("event_start_time"))
     sched_tip = (event_starts or {}).get(tag)
-    if isinstance(sched_tip, datetime) and sched_tip.tzinfo is not None:
+    if isinstance(sched_tip, datetime_type) and sched_tip.tzinfo is not None:
         tip = min(tip, sched_tip) if tip is not None else sched_tip
     return tip
 
@@ -514,19 +615,23 @@ def _timestamps_valid_for_supplement(
     event_starts: dict[str, datetime] | None,
 ) -> tuple[bool, str | None]:
     """Validate identity consistency, monotonic timestamps, and >=30 min pre-tip."""
-    if prod.get("event_id") and sup.get("event_id") and prod["event_id"] != sup["event_id"]:
+    if not prod.get("event_id") or not sup.get("event_id") or prod["event_id"] != sup["event_id"]:
         return False, "identity_mismatch"
     prod_captured = prod.get("manifest_created_at")
     sup_captured = sup.get("manifest_created_at")
     prod_odds_cap = prod.get("odds_captured_at")
     sup_odds_cap = sup.get("odds_captured_at")
-    if not all(isinstance(t, datetime) and t.tzinfo is not None for t in (prod_captured, sup_captured, sup_odds_cap)):
+    if not all(isinstance(t, datetime_type) and t.tzinfo is not None for t in (prod_captured, sup_captured, prod_odds_cap, sup_odds_cap)):
         return False, "missing_timestamp"
     if prod_odds_cap is not None and (prod_odds_cap > prod_captured or sup_odds_cap < prod_odds_cap):
         return False, "time_inversion"
     if sup_captured < prod_captured or sup_odds_cap < prod_captured:
         return False, "time_inversion"
-    if sup_odds_cap > sup_captured or sup_captured > decision_at:
+    # 真實快照：賠率先抓（例如 08:30:10），快照後封（08:31:00），兩者唔會相等。
+    # 要求賠率喺快照當日悉尼 08:30 之後、封存之前擷取（即係嚟自朝早嗰次 refresh）。
+    window_start = _morning_window_start(sup_captured.astimezone(SYDNEY).date().isoformat())
+    if (window_start is None or sup_odds_cap < window_start or sup_odds_cap > sup_captured
+            or sup_captured > decision_at):
         return False, "time_inversion"
     tip = _effective_tip(sup, tag, event_starts)
     min_delta = timedelta(minutes=MIN_MINUTES_BEFORE_TIP)
@@ -544,12 +649,16 @@ def select_supplement(
     now: datetime,
     event_starts: dict[str, datetime] | None = None,
     daily_limit: int = DAILY_LIMIT,
+    production_picks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Select morning supplement picks from games with explicit zero O/U lines at first production.
 
     Reuses unchanged ``nba_engine.featured.daily_top`` and ``nba_engine.featured.v2_day``.
+    ``production_picks`` must come from ``collect_production_publication`` so 21:00 picks
+    are never re-ranked or bumped.
     """
-    production_picks = _production_picks_from_games(prod_games)
+    if production_picks is None:
+        production_picks = _batch_production_picks(prod_games, limit=daily_limit)
     production_pick_tags = {p["game_tag"] for p in production_picks}
     remaining = max(0, daily_limit - len(production_picks))
 
@@ -584,24 +693,15 @@ def select_supplement(
             "odds_captured_at": sup.get("odds_captured_at") or _parse_dt((sup.get("odds") or {}).get("captured_at_utc")),
             "tip": sup.get("tip") or _parse_dt((sup.get("odds") or {}).get("event_start_time")),
         }
-        if prod_ts["manifest_created_at"] is not None and sup_ts["manifest_created_at"] is not None:
-            ok, reason = _timestamps_valid_for_supplement(
-                prod_ts, sup_ts, tag=tag, decision_at=now, event_starts=event_starts,
-            )
-            if not ok:
-                if reason in ("under_30min", "missing_tip"):
-                    skipped_started.append(tag)
-                else:
-                    skipped_invalid.append({"game_tag": tag, "reason": str(reason)})
-                continue
-        else:
-            tip = _effective_tip(sup_ts, tag, event_starts)
-            if tip is None or tip - now < timedelta(minutes=MIN_MINUTES_BEFORE_TIP):
+        ok, reason = _timestamps_valid_for_supplement(
+            prod_ts, sup_ts, tag=tag, decision_at=now, event_starts=event_starts,
+        )
+        if not ok:
+            if reason in ("under_30min", "missing_tip"):
                 skipped_started.append(tag)
-                continue
-            if sup_ts["odds_captured_at"] is not None and sup_ts["odds_captured_at"] > now:
-                skipped_invalid.append({"game_tag": tag, "reason": "time_inversion"})
-                continue
+            else:
+                skipped_invalid.append({"game_tag": tag, "reason": str(reason)})
+            continue
 
         raw_v1 = sup["sidecar"].get("featured_v1_shadow", sup["sidecar"].get("featured")) or []
         valid_game_v1 = [
@@ -742,29 +842,24 @@ def run_supplement(
 ) -> tuple[str, list[dict[str, Any]]]:
     """Run the once-per-day morning supplement and freeze its picks on disk.
 
-    Returns ``(status, picks)``. Never modifies production snapshots or existing picks.
-    When ``now`` is omitted, uses the actual wall-clock decision time inside the lock.
+    Uses a single decision snapshot: the earliest completed append-only
+    ``final_refresh`` snapshot (including partial) with manifest ``created_at``
+    at or after target date 08:30 Sydney. Freezes immediately (including 0 picks).
+    When ``now`` is omitted, reads actual wall-clock time inside the lock AFTER
+    snapshot verification completes.
     """
     if target_date < MORNING_START_DATE:
         return "before_start", []
+    morning_start = _morning_window_start(target_date)
+    if morning_start is None:
+        return "invalid_target_date", []
     folder = Path(folder)
     out_path = folder / MORNING_FILE
     if out_path.exists():
         return "already_supplemented", []
     explicit_now = now
-    check_now = explicit_now if explicit_now is not None else datetime.now(SYDNEY)
-    if check_now.tzinfo is None:
+    if explicit_now is not None and explicit_now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
-    if not _is_in_morning_slot(check_now):
-        return "before_morning_slot", []
-
-    sup_info = _manifest_info(supplement_snapshot, target_date=target_date, expected_role="final_refresh")
-    if sup_info is None:
-        return "invalid_supplement_snapshot", []
-    if production_snapshot is not None:
-        prod_check = _manifest_info(production_snapshot, target_date=target_date, expected_role="production")
-        if prod_check is None:
-            return "invalid_production_snapshot", []
 
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".featured_morning.lock").open("a") as lock:
@@ -772,39 +867,78 @@ def run_supplement(
         if out_path.exists():
             return "already_supplemented", []
 
-        # Re-read the actual freeze/decision clock right inside the lock when not pinned by caller.
-        decision_now = explicit_now if explicit_now is not None else datetime.now(SYDNEY)
-        if not _is_in_morning_slot(decision_now):
-            return "before_morning_slot", []
+        sup_info = _manifest_info(supplement_snapshot, target_date=target_date, expected_role="final_refresh")
+        if sup_info is None:
+            return "invalid_supplement_snapshot", []
+        if production_snapshot is not None:
+            prod_check = _manifest_info(production_snapshot, target_date=target_date, expected_role="production")
+            if prod_check is None:
+                return "invalid_production_snapshot", []
 
-        sup_manifest, sup_sha, _sup_files, sup_captured = sup_info
-        if sup_captured > decision_now:
-            return "invalid_supplement_time", []
+        # Single decision snapshot: earliest final_refresh >= target date 08:30 Sydney.
+        # No explicit snapshot exemption; pre-08:30 snapshots are never eligible.
+        first_snap = _first_morning_snapshot(
+            folder,
+            target_date,
+            max_time=explicit_now,
+            extra_snapshots=(supplement_snapshot,),
+        )
+        if first_snap is None:
+            return "before_morning_slot", []
+        decision_snap, decision_manifest, decision_sha, decision_files, decision_captured = first_snap
 
         prod_extra = (production_snapshot,) if production_snapshot is not None else ()
-        prod_games = collect_first_production_games(
+        prod_games, prod_emitted = collect_production_publication(
             folder,
             target_date,
             firewall,
             extra_snapshots=prod_extra,
-            max_time=decision_now,
+            max_time=explicit_now,
         )
         if not prod_games:
             return "invalid_production_snapshot", []
 
-        sup_games = _collect_first_morning_games(
-            folder,
-            target_date,
-            supplement_snapshot,
+        sup_games, invalid_snap_games = _verify_snapshot_games(
+            decision_snap,
+            decision_manifest,
+            decision_sha,
+            decision_files,
+            decision_captured,
             firewall,
-            max_time=decision_now,
+            target_date=target_date,
         )
 
-        selected = select_supplement(prod_games, sup_games, now=decision_now, event_starts=event_starts)
-        if not selected["eligible_tags"]:
-            return "no_newly_opened_games", []
+        # Read the actual decision clock inside the lock AFTER verifying snapshots.
+        decision_now = explicit_now if explicit_now is not None else datetime.now(SYDNEY)
+        if not _is_in_morning_slot(decision_now, target_date=target_date):
+            return "before_morning_slot", []
+        if decision_captured > decision_now:
+            return "invalid_supplement_time", []
+        if any(g["manifest_created_at"] > decision_now for g in prod_games.values()):
+            return "invalid_production_snapshot", []
 
-        # Record per-game provenance (covers partial production and partial final_refresh retries).
+        selected = select_supplement(
+            prod_games,
+            sup_games,
+            now=decision_now,
+            event_starts=event_starts,
+            production_picks=prod_emitted,
+        )
+
+        blocked_tags = set(decision_manifest.get("blocked_game_tags") or [])
+        candidate_game_tags = sorted(
+            tag for tag in (decision_manifest.get("game_tags") or []) if tag not in blocked_tags
+        )
+        sealed_event_starts: dict[str, str] = {}
+        for tag in candidate_game_tags:
+            game = sup_games.get(tag)
+            if game is not None:
+                eff_tip = _effective_tip(game, tag, event_starts)
+                if eff_tip is not None:
+                    sealed_event_starts[tag] = eff_tip.isoformat()
+            elif event_starts and isinstance(event_starts.get(tag), datetime_type) and event_starts[tag].tzinfo is not None:
+                sealed_event_starts[tag] = event_starts[tag].isoformat()
+
         prod_sources = {
             tag: {
                 "snapshot": g["snapshot_name"],
@@ -815,12 +949,11 @@ def run_supplement(
         }
         sup_sources = {
             tag: {
-                "snapshot": sup_games[tag]["snapshot_name"],
-                "manifest_sha256": sup_games[tag]["manifest_sha256"],
-                "created_at": sup_games[tag]["manifest_created_at"].isoformat(),
+                "snapshot": decision_snap.name,
+                "manifest_sha256": decision_sha,
+                "created_at": decision_captured.isoformat(),
             }
             for tag in sorted(selected["eligible_tags"])
-            if tag in sup_games
         }
         primary_prod_name = (
             Path(production_snapshot).name
@@ -837,14 +970,7 @@ def run_supplement(
             if primary_prod_info is not None
             else next(iter(prod_sources.values()))["manifest_sha256"]
         )
-        primary_sup_name = Path(supplement_snapshot).name
-        primary_sup_sha = sup_sha
-        # If every pick came from one earlier partial final_refresh snapshot, point top-level metadata there.
-        pick_snaps = {(p.get("supplement_snapshot"), p.get("supplement_manifest_sha256")) for p in selected["picks"]}
-        if len(pick_snaps) == 1:
-            only_name, only_sha = next(iter(pick_snaps))
-            if only_name and only_sha:
-                primary_sup_name, primary_sup_sha = only_name, only_sha
+        skipped_invalid = [*invalid_snap_games, *selected["skipped_invalid"]]
 
         payload = {
             "schema_version": SCHEMA_VERSION,
@@ -855,26 +981,33 @@ def run_supplement(
             "production_snapshot": primary_prod_name,
             "production_manifest_sha256": primary_prod_sha,
             "production_sources": prod_sources,
-            "supplement_snapshot": primary_sup_name,
-            "supplement_manifest_sha256": primary_sup_sha,
+            "production_pick_count": len(prod_emitted),
+            "production_pick_tags": sorted(p["game_tag"] for p in prod_emitted),
+            "production_picks_sha256": _picks_sha256(prod_emitted),
+            "decision_snapshot": decision_snap.name,
+            "decision_snapshot_manifest_sha256": decision_sha,
+            "decision_snapshot_created_at": decision_captured.isoformat(),
+            "supplement_snapshot": decision_snap.name,
+            "supplement_manifest_sha256": decision_sha,
             "supplement_sources": sup_sources,
+            "candidate_game_tags": candidate_game_tags,
+            "eligible_game_tags": sorted(selected["eligible_tags"]),
+            "sealed_event_starts": sealed_event_starts,
             "daily_limit": DAILY_LIMIT,
-            "production_pick_count": len(selected["production_picks"]),
-            "production_pick_tags": selected["production_pick_tags"],
-            "eligible_game_tags": selected["eligible_tags"],
             "skipped_had_ou_at_production": selected["skipped_had_ou"],
             "skipped_started_games": selected["skipped_started"],
-            "skipped_invalid_games": selected["skipped_invalid"],
+            "skipped_invalid_games": skipped_invalid,
             "excluded_v2_games": [
                 {"game_tag": (e.get("pick") or {}).get("game_tag"), "reason": e.get("reason")}
                 for e in selected["excluded_v2"]
             ],
             "picks": selected["picks"],
+            "picks_sha256": _picks_sha256(selected["picks"]),
         }
         if not _write_once(out_path, payload):
             return "already_supplemented", []
         _write_atomic(folder / NOTIFY_FILE, {
-            "supplement_snapshot": primary_sup_name,
+            "supplement_snapshot": decision_snap.name,
             "notify_status": "skipped_empty" if not selected["picks"] else "pending",
             "deploy_status": "skipped_empty" if not selected["picks"] else "pending",
             "picks_count": len(selected["picks"]),
@@ -895,6 +1028,220 @@ def _resolve_snapshot_dir(folder: Path, snap_root: Path, name: object) -> Path |
     return snap if snap.is_dir() else None
 
 
+def verify_supplement_status(
+    folder: Path,
+    target_date: str,
+    firewall: Callable[..., tuple[bool, Any]],
+    *,
+    event_starts: dict[str, datetime] | None = None,
+    daily_limit: int = DAILY_LIMIT,
+) -> tuple[str, list[tuple[dict[str, Any], str, Path, dict[str, Any], str]], str | None]:
+    """Verify the frozen morning supplement file as a complete immutable card.
+
+    Returns ``(status, rows, error_reason)`` where status is one of:
+    - ``"absent"``: no frozen supplement file for this date (or before start date)
+    - ``"valid_empty"``: valid frozen 0-pick decision
+    - ``"valid"``: valid frozen decision with all verified rows
+    - ``"invalid"``: file exists but failed integrity/sha/snapshot/time/set checks
+    """
+    if target_date < MORNING_START_DATE:
+        return "absent", [], None
+    folder = Path(folder)
+    path = folder / MORNING_FILE
+    if not path.is_file():
+        return "absent", [], None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "invalid", [], "corrupt_json"
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema_version") != SCHEMA_VERSION
+        or payload.get("rule") != MORNING_RULE
+        or payload.get("slot") != MORNING_SLOT
+        or payload.get("target_date") != target_date
+    ):
+        return "invalid", [], "schema_mismatch"
+
+    created = _parse_dt(payload.get("created_at"))
+    morning_start = _morning_window_start(target_date)
+    if (
+        created is None
+        or morning_start is None
+        or created > datetime.now(timezone.utc)
+        or created < morning_start
+    ):
+        return "invalid", [], "invalid_created_at"
+
+    raw_picks = payload.get("picks")
+    recorded_picks_sha = payload.get("picks_sha256")
+    if not isinstance(raw_picks, list) or not isinstance(recorded_picks_sha, str):
+        return "invalid", [], "missing_picks_sha256"
+    try:
+        if _picks_sha256(raw_picks) != recorded_picks_sha:
+            return "invalid", [], "picks_sha256_mismatch"
+    except (TypeError, ValueError):
+        return "invalid", [], "picks_sha256_error"
+
+    decision_name = payload.get("decision_snapshot")
+    decision_sha_expected = payload.get("decision_snapshot_manifest_sha256")
+    if (
+        not isinstance(decision_name, str)
+        or not isinstance(decision_sha_expected, str)
+        or payload.get("supplement_snapshot") != decision_name
+        or payload.get("supplement_manifest_sha256") != decision_sha_expected
+    ):
+        return "invalid", [], "decision_snapshot_metadata_mismatch"
+
+    snap_root = (folder / "_prediction_snapshots").resolve()
+    sup_snap = _resolve_snapshot_dir(folder, snap_root, decision_name)
+    if sup_snap is None:
+        return "invalid", [], "decision_snapshot_missing"
+    sup_info = _manifest_info(sup_snap, target_date=target_date, expected_role="final_refresh")
+    if sup_info is None:
+        return "invalid", [], "decision_snapshot_invalid"
+    sup_manifest, sup_sha, sup_files, sup_captured = sup_info
+    if sup_sha != decision_sha_expected:
+        return "invalid", [], "decision_snapshot_sha_mismatch"
+    if sup_captured < morning_start or sup_captured > created:
+        return "invalid", [], "decision_snapshot_time_invalid"
+
+    # Must be the single earliest completed final_refresh snapshot >= target day 08:30 Sydney.
+    first_snap = _first_morning_snapshot(folder, target_date, max_time=created)
+    if first_snap is None or first_snap[0].name != sup_snap.name or first_snap[2] != sup_sha:
+        return "invalid", [], "not_first_morning_snapshot"
+
+    # Recompute exact production publication up to created_at.
+    first_prod_games, prod_emitted = collect_production_publication(
+        folder, target_date, firewall, max_time=created, daily_limit=daily_limit,
+    )
+    if not first_prod_games:
+        return "invalid", [], "production_missing"
+    expected_prod_sources = {
+        tag: (g["snapshot_name"], g["manifest_sha256"])
+        for tag, g in sorted(first_prod_games.items())
+    }
+    recorded_prod_sources = payload.get("production_sources")
+    if not isinstance(recorded_prod_sources, dict) or set(recorded_prod_sources) != set(expected_prod_sources):
+        return "invalid", [], "production_sources_mismatch"
+    for tag, (exp_name, exp_sha) in expected_prod_sources.items():
+        rec = recorded_prod_sources.get(tag)
+        if not isinstance(rec, dict) or rec.get("snapshot") != exp_name or rec.get("manifest_sha256") != exp_sha:
+            return "invalid", [], "production_sources_mismatch"
+    if (
+        payload.get("production_pick_count") != len(prod_emitted)
+        or payload.get("production_pick_tags") != sorted(p["game_tag"] for p in prod_emitted)
+        or payload.get("production_picks_sha256") != _picks_sha256(prod_emitted)
+    ):
+        return "invalid", [], "production_picks_mismatch"
+
+    # Verify candidate_game_tags, eligible_game_tags and sealed_event_starts.
+    blocked_tags = set(sup_manifest.get("blocked_game_tags") or [])
+    expected_candidates = sorted(
+        tag for tag in (sup_manifest.get("game_tags") or []) if tag not in blocked_tags
+    )
+    recorded_candidates = payload.get("candidate_game_tags")
+    if not isinstance(recorded_candidates, list) or recorded_candidates != expected_candidates:
+        return "invalid", [], "candidate_game_tags_mismatch"
+
+    recorded_eligible = payload.get("eligible_game_tags")
+    if (
+        not isinstance(recorded_eligible, list)
+        or not all(_is_valid_tag(t) for t in recorded_eligible)
+        or recorded_eligible != sorted(set(recorded_eligible))
+        or not set(recorded_eligible).issubset(expected_candidates)
+    ):
+        return "invalid", [], "eligible_game_tags_invalid"
+
+    sealed_raw = payload.get("sealed_event_starts")
+    if not isinstance(sealed_raw, dict):
+        return "invalid", [], "sealed_event_starts_missing"
+    sup_games, _invalid_snap = _verify_snapshot_games(
+        sup_snap, sup_manifest, sup_sha, sup_files, sup_captured, firewall, target_date=target_date,
+    )
+
+    merged_tips: dict[str, datetime] = {}
+    for tag in expected_candidates:
+        if tag in sup_games and sup_games[tag]["tip"] is not None:
+            sb_tip = sup_games[tag]["tip"]
+            if tag not in sealed_raw:
+                return "invalid", [], "sealed_event_start_missing"
+            sealed_tip = _parse_dt(sealed_raw.get(tag))
+            if sealed_tip is None or sealed_tip > sb_tip:
+                return "invalid", [], "sealed_event_start_invalid"
+            merged_tips[tag] = sealed_tip
+        elif tag in sealed_raw:
+            sealed_tip = _parse_dt(sealed_raw.get(tag))
+            if sealed_tip is None:
+                return "invalid", [], "sealed_event_start_invalid"
+            merged_tips[tag] = sealed_tip
+        if event_starts and tag in event_starts:
+            live_tip = event_starts[tag]
+            if isinstance(live_tip, datetime_type) and live_tip.tzinfo is not None:
+                merged_tips[tag] = min(merged_tips[tag], live_tip) if tag in merged_tips else live_tip
+
+    for tag in recorded_eligible:
+        if tag not in sup_games:
+            return "invalid", [], "eligible_game_unverified"
+        if tag not in merged_tips:
+            return "invalid", [], "eligible_game_missing_tip"
+
+    # Recompute the entire decision on the single frozen snapshot and compare exact pick set.
+    recomputed = select_supplement(
+        first_prod_games,
+        sup_games,
+        now=created,
+        event_starts=merged_tips,
+        daily_limit=daily_limit,
+        production_picks=prod_emitted,
+    )
+    if sorted(recomputed["eligible_tags"]) != recorded_eligible:
+        return "invalid", [], "eligible_game_tags_mismatch"
+
+    expected_picks = recomputed["picks"]
+    if len(raw_picks) != len(expected_picks):
+        return "invalid", [], "picks_count_mismatch"
+    expected_by_tag: dict[str, dict[str, Any]] = {}
+    for ep in expected_picks:
+        expected_by_tag[ep["game_tag"]] = ep
+
+    out: list[tuple[dict[str, Any], str, Path, dict[str, Any], str]] = []
+    seen_tags: set[str] = set()
+    published_iso = created.isoformat()
+    for raw in raw_picks:
+        if not _valid_pick(raw):
+            return "invalid", [], "invalid_pick_entry"
+        tag = raw.get("game_tag")
+        if not _is_valid_tag(tag) or tag in seen_tags or tag not in expected_by_tag:
+            return "invalid", [], "picks_set_mismatch"
+        exp = expected_by_tag[tag]
+        if _pick_key(raw) != _pick_key(exp):
+            return "invalid", [], "picks_content_mismatch"
+        if (
+            raw.get("rule") != MORNING_RULE
+            or raw.get("slot") != MORNING_SLOT
+            or raw.get("odds_sha256") != exp["odds_sha256"]
+            or raw.get("sidecar_sha256") != exp["sidecar_sha256"]
+            or raw.get("supplement_snapshot") != decision_name
+            or raw.get("supplement_manifest_sha256") != decision_sha_expected
+            or raw.get("odds_captured_at_utc") != exp.get("odds_captured_at_utc")
+        ):
+            return "invalid", [], "picks_provenance_mismatch"
+        sup_game = sup_games[tag]
+        if not _pick_matches_sportsbet_odds(raw, sup_game["odds"]):
+            return "invalid", [], "odds_price_mismatch"
+        sidecar_featured = sup_game["sidecar"].get("featured") or []
+        if not any(_valid_pick(p) and _pick_identity(p) == _pick_identity(raw) for p in sidecar_featured):
+            return "invalid", [], "sidecar_mismatch"
+        clean = {**raw, "rule": MORNING_RULE, "slot": MORNING_SLOT, "game_tag": tag}
+        seen_tags.add(tag)
+        out.append((clean, tag, sup_game["report"], sup_game["odds"], published_iso))
+
+    if not out:
+        return "valid_empty", [], None
+    return "valid", out, None
+
+
 def load_verified_supplement(
     folder: Path,
     target_date: str,
@@ -903,176 +1250,25 @@ def load_verified_supplement(
     production_pick_tags: Iterable[str] = (),
     excluded_tags: Iterable[str] = (),
     daily_limit: int = DAILY_LIMIT,
+    event_starts: dict[str, datetime] | None = None,
 ) -> list[tuple[dict[str, Any], str, Path, dict[str, Any], str]]:
-    """Verify and load frozen morning supplement picks for dashboard tracking / delivery retry.
-
-    Returns rows shaped like ``day_picks`` in ``services.nba_tracking``:
-    ``(pick, game_tag, report_path, odds_dict, published_at_iso)``.
-    """
-    if target_date < MORNING_START_DATE:
-        return []
-    folder = Path(folder)
-    path = folder / MORNING_FILE
-    if not path.is_file():
-        return []
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if (
-        not isinstance(payload, dict)
-        or payload.get("schema_version") not in (1, SCHEMA_VERSION)
-        or payload.get("rule") != MORNING_RULE
-        or payload.get("slot") != MORNING_SLOT
-        or payload.get("target_date") != target_date
-    ):
-        return []
-    created = _parse_dt(payload.get("created_at"))
-    if created is None or created > datetime.now(timezone.utc) or not _is_in_morning_slot(created):
-        return []
-    raw_picks = payload.get("picks")
-    if not isinstance(raw_picks, list) or not raw_picks:
-        return []
-
-    snap_root = (folder / "_prediction_snapshots").resolve()
-    prod_sources = payload.get("production_sources") if isinstance(payload.get("production_sources"), dict) else {}
-    sup_sources = payload.get("supplement_sources") if isinstance(payload.get("supplement_sources"), dict) else {}
-    default_prod_name = payload.get("production_snapshot")
-    default_prod_sha = payload.get("production_manifest_sha256")
-    default_sup_name = payload.get("supplement_snapshot")
-    default_sup_sha = payload.get("supplement_manifest_sha256")
-
-    # Recompute the true first valid production snapshot per game (including partial).
-    first_prod_games = collect_first_production_games(folder, target_date, firewall, max_time=created)
-    if not first_prod_games:
-        return []
-    true_prod_picks = _production_picks_from_games(first_prod_games)
-    prod_tags_set = set(production_pick_tags) | {p["game_tag"] for p in true_prod_picks}
-    excluded_set = set(excluded_tags)
-    remaining = max(0, daily_limit - len(prod_tags_set))
-    if remaining == 0:
-        return []
-
-    # Also detect earlier morning-window final_refresh snapshots so a later retry cannot bypass first-seen price.
-    morning_start = _morning_window_start(target_date)
-    all_morning_snaps = _list_role_snapshots(
-        folder, target_date=target_date, expected_role="final_refresh", max_time=created,
+    """Verify and load frozen morning supplement picks; returns [] when absent/empty/invalid."""
+    status, rows, _err = verify_supplement_status(
+        folder, target_date, firewall, event_starts=event_starts, daily_limit=daily_limit,
     )
-
-    out: list[tuple[dict[str, Any], str, Path, dict[str, Any], str]] = []
-    seen: set[str] = set()
-    published_iso = created.isoformat()
-
-    for raw in raw_picks:
-        if len(out) >= remaining:
-            break
-        if not _valid_pick(raw):
-            continue
-        tag = raw.get("game_tag")
-        if (
-            not _is_valid_tag(tag)
-            or tag in seen
-            or tag in prod_tags_set
-            or tag in excluded_set
-        ):
-            continue
-
-        # 1. Verify against the TRUE first valid production snapshot for this game.
-        prod_game = first_prod_games.get(tag)
-        if prod_game is None or not had_no_ou_at_production(prod_game["odds"], prod_game["sidecar"]):
-            continue
-        recorded_prod = prod_sources.get(tag) if tag in prod_sources else None
-        if isinstance(recorded_prod, dict):
-            if (
-                recorded_prod.get("snapshot") != prod_game["snapshot_name"]
-                or recorded_prod.get("manifest_sha256") != prod_game["manifest_sha256"]
-            ):
-                continue
-        elif payload.get("schema_version") == 1:
-            if (
-                default_prod_name != prod_game["snapshot_name"]
-                or default_prod_sha != prod_game["manifest_sha256"]
-            ):
-                continue
-        else:
-            continue
-
-        # 2. Verify against the frozen supplement snapshot for this game.
-        recorded_sup = sup_sources.get(tag) if tag in sup_sources else None
-        sup_name = (
-            raw.get("supplement_snapshot")
-            or (recorded_sup.get("snapshot") if isinstance(recorded_sup, dict) else None)
-            or default_sup_name
-        )
-        sup_sha_expected = (
-            raw.get("supplement_manifest_sha256")
-            or (recorded_sup.get("manifest_sha256") if isinstance(recorded_sup, dict) else None)
-            or default_sup_sha
-        )
-        sup_snap = _resolve_snapshot_dir(folder, snap_root, sup_name)
-        if sup_snap is None:
-            continue
-        sup_info = _manifest_info(sup_snap, target_date=target_date, expected_role="final_refresh")
-        if sup_info is None:
-            continue
-        sup_manifest, sup_sha, sup_files, sup_captured = sup_info
-        if sup_sha != sup_sha_expected or tag in set(sup_manifest.get("blocked_game_tags") or []):
-            continue
-        sup_game = _verified_game_files(
-            sup_snap, sup_files, tag, sup_captured, firewall,
-            manifest_sha256=sup_sha, target_date=target_date,
-        )
-        if sup_game is None or _ou_pair_count(sup_game["odds"]) == 0:
-            continue
-
-        # Reject if an earlier morning-window final_refresh snapshot already had eligible O/U lines for this game.
-        earlier_exists = False
-        if morning_start is not None:
-            for m_path, m_manifest, m_sha, m_files, m_captured in all_morning_snaps:
-                if m_captured < morning_start:
-                    continue
-                if (m_captured, m_path.name) >= (sup_captured, sup_snap.name):
-                    break
-                if tag in set(m_manifest.get("blocked_game_tags") or []):
-                    continue
-                m_game = _verified_game_files(
-                    m_path, m_files, tag, m_captured, firewall,
-                    manifest_sha256=m_sha, target_date=target_date,
-                )
-                if m_game is not None and _ou_pair_count(m_game["odds"]) > 0 and m_game["odds_captured_at"] <= m_captured:
-                    earlier_exists = True
-                    break
-        if earlier_exists:
-            continue
-
-        # 3. Verify odds_captured_at_utc, identity consistency, monotonic timestamps, and >=30 min pre-tip.
-        if raw.get("odds_captured_at_utc") is not None:
-            rec_cap = _parse_dt(raw.get("odds_captured_at_utc"))
-            if rec_cap is None or rec_cap != sup_game["odds_captured_at"]:
-                continue
-        ok, _ = _timestamps_valid_for_supplement(
-            prod_game, sup_game, tag=tag, decision_at=created, event_starts=None,
-        )
-        if not ok:
-            continue
-
-        # 4. Verify pick matches raw Sportsbet player_props_two_way and immutable sidecar.
-        if not _pick_matches_sportsbet_odds(raw, sup_game["odds"]):
-            continue
-        sidecar_featured = sup_game["sidecar"].get("featured") or []
-        if not any(_valid_pick(p) and _pick_identity(p) == _pick_identity(raw) for p in sidecar_featured):
-            continue
-        clean = {**raw, "rule": MORNING_RULE, "slot": MORNING_SLOT, "game_tag": tag}
-        seen.add(tag)
-        out.append((clean, tag, sup_game["report"], sup_game["odds"], published_iso))
-
-    return out
+    if status != "valid":
+        return []
+    prod_set = set(production_pick_tags)
+    excl_set = set(excluded_tags)
+    return [row for row in rows if row[1] not in prod_set and row[1] not in excl_set]
 
 
 def pending_delivery(
     folder: Path,
     target_date: str,
     firewall: Callable[..., tuple[bool, Any]],
+    *,
+    event_starts: dict[str, datetime] | None = None,
 ) -> tuple[str | None, list[dict[str, Any]], bool, bool]:
     """Return ``(frozen_snapshot_name, picks, need_deploy, need_notify)`` for retry.
 
@@ -1082,20 +1278,17 @@ def pending_delivery(
     out_path = folder / MORNING_FILE
     if target_date < MORNING_START_DATE or not out_path.is_file():
         return None, [], False, False
-    try:
-        payload = json.loads(out_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, [], False, False
-    if not isinstance(payload, dict) or not (payload.get("picks") or []):
-        return None, [], False, False
     state = read_notify_state(folder)
     need_deploy = state.get("deploy_status") not in ("ok", "disabled", "skipped_empty")
     need_notify = state.get("notify_status") not in ("sent", "duplicate_skipped", "skipped_empty")
     if not need_deploy and not need_notify:
         return None, [], False, False
-    rows = load_verified_supplement(folder, target_date, firewall)
-    if not rows:
+    status, rows, _err = verify_supplement_status(folder, target_date, firewall, event_starts=event_starts)
+    if status != "valid" or not rows:
         return None, [], False, False
-    picks = [row[0] for row in rows]
-    snap_name = str(payload.get("supplement_snapshot") or state.get("supplement_snapshot") or "frozen")
-    return snap_name, picks, need_deploy, need_notify
+    try:
+        payload = json.loads(out_path.read_text(encoding="utf-8"))
+        snap_name = str(payload.get("decision_snapshot") or payload.get("supplement_snapshot") or "frozen")
+    except (OSError, ValueError):
+        return None, [], False, False
+    return snap_name, [row[0] for row in rows], need_deploy, need_notify

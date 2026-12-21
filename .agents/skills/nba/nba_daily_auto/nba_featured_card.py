@@ -37,10 +37,14 @@ def _sidecar_picks(sidecars: list[tuple[str, Path]]) -> list[dict]:
     return daily_top([p for p in picks if p["game_tag"] in allowed])
 
 
-def snapshot_picks(snapshot: Path) -> list[dict]:
-    """Per game, use the first valid production snapshot (including partial), then apply the day cap.
+def snapshot_picks(snapshot: Path, *, firewall=None) -> list[dict]:
+    """Return verified production featured picks without re-ranking earlier snapshots.
 
-    Falls back to reading ``snapshot`` directly when it has no production manifest (e.g. unit fixtures).
+    For append-only production snapshots inside ``_prediction_snapshots``, delegates
+    to ``nba_featured_morning.collect_production_publication`` (manifest hash, file
+    hashes, firewall and odds identity verified; earlier emitted picks never bumped).
+    Falls back to reading ``snapshot`` directly only when it has no production
+    manifest (e.g. bare unit fixtures).
     """
     snapshot = Path(snapshot)
     manifest_path = snapshot / "manifest.json"
@@ -48,42 +52,30 @@ def snapshot_picks(snapshot: Path) -> list[dict]:
         try:
             current = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            current = None
+            return []
         if isinstance(current, dict) and current.get("snapshot_role") == "production" and current.get("target_date"):
+            if current.get("append_only") is not True:
+                return []
             target_date = current["target_date"]
-            current_created = str(current.get("created_at") or "")
-            candidates = []
-            for path in sorted(snapshot.parent.glob("*")):
-                mpath = path / "manifest.json"
-                if not mpath.is_file():
-                    continue
-                try:
-                    meta = json.loads(mpath.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if (
-                    not isinstance(meta, dict)
-                    or meta.get("snapshot_role") != "production"
-                    or meta.get("target_date") != target_date
-                    or meta.get("append_only") is not True
-                ):
-                    continue
-                created = str(meta.get("created_at") or "")
-                if current_created and created > current_created:
-                    continue
-                candidates.append((created, path.name, path, meta))
-            candidates.sort(key=lambda row: (row[0], row[1]))
-            first_sidecars: dict[str, Path] = {}
-            for _created, _name, path, meta in candidates:
-                blocked = set(meta.get("blocked_game_tags") or [])
-                for tag in meta.get("game_tags") or []:
-                    if tag in first_sidecars or tag in blocked:
-                        continue
-                    sc = path / f"Game_{tag}_Full_Analysis.md.market_legs.json"
-                    if sc.is_file():
-                        first_sidecars[tag] = sc
-            if first_sidecars:
-                return _sidecar_picks(sorted(first_sidecars.items()))
+            import nba_featured_morning as featured_morning
+            max_time = featured_morning._parse_dt(current.get("created_at"))
+            if max_time is None:
+                return []
+            if firewall is None:
+                import sys
+                backend = str(Path(__file__).resolve().parents[4] / "Horse_Racing_Dashboard" / "backend")
+                if backend not in sys.path:
+                    sys.path.insert(0, backend)
+                from services.multisport_exporter import nba_publication_firewall
+                firewall = nba_publication_firewall
+            _first_games, emitted = featured_morning.collect_production_publication(
+                snapshot.parent.parent,
+                target_date,
+                firewall,
+                extra_snapshots=(snapshot,),
+                max_time=max_time,
+            )
+            return emitted
     sidecars = [
         (p.name[len("Game_"):-len("_Full_Analysis.md.market_legs.json")], p)
         for p in sorted(snapshot.glob("Game_*_Full_Analysis.md.market_legs.json"))

@@ -280,7 +280,9 @@ def _recal_forward(ledger_root, cache_dir=None):
         return {'status': 'unavailable', 'error': f'{type(exc).__name__}: {exc}'}
 
 
-def _morning_featured_picks(sources, day, firewall, *, production_pick_tags, excluded_tags):
+def _morning_featured_picks(
+    sources, day, firewall, *, production_pick_tags, excluded_tags, warnings_out=None,
+):
     """EXP-20261221-07: verified morning supplement picks for games unopened at 21:00."""
     auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
     if str(auto) not in sys.path:
@@ -289,16 +291,31 @@ def _morning_featured_picks(sources, day, firewall, *, production_pick_tags, exc
     if day < morning.MORNING_START_DATE:
         return []
     seen = set(production_pick_tags)
+    excl = set(excluded_tags)
     out = []
     for folder in sources:
-        rows = morning.load_verified_supplement(
-            folder, day, firewall,
-            production_pick_tags=seen, excluded_tags=excluded_tags,
-        )
+        status, rows, err = morning.verify_supplement_status(folder, day, firewall)
+        if status == 'invalid':
+            if warnings_out is not None:
+                warnings_out.append(f'morning_supplement_invalid:{day}:{err or "unknown"}')
+            continue
+        if status != 'valid':
+            continue
         for row in rows:
-            seen.add(row[1])
+            tag = row[1]
+            if tag in seen or tag in excl:
+                continue
+            seen.add(tag)
             out.append(row)
     return out
+
+
+def _morning_module():
+    auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
+    if str(auto) not in sys.path:
+        sys.path.insert(0, str(auto))
+    import nba_featured_morning as morning
+    return morning
 
 
 def _featured_forward_counts():
@@ -718,31 +735,53 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                 return (2, datetime.max.replace(tzinfo=timezone.utc), str(row[1]))
 
         # Ordinary featured tracking freezes strictly to each game's first valid production
-        # snapshot (including partial). Morning final_refresh picks may only enter via
-        # _morning_featured_picks (EXP-20261221-07).
-        for tag, report, odds_path, published in sorted(
-                publications, key=lambda r: (datetime.fromisoformat(r[3].replace('Z', '+00:00')), str(r[1]))):
-            if tag in excluded or tag in featured_seen:
-                continue
-            try:
-                role = json.loads((report.parent / 'manifest.json').read_text()).get('snapshot_role')
-                if role != 'production':
+        # snapshot (including partial) without re-ranking earlier emitted picks.
+        # Morning final_refresh picks may only enter via _morning_featured_picks (EXP-20261221-07).
+        morning_mod = _morning_module()
+        if day >= morning_mod.MORNING_START_DATE:
+            emitted_prod = []
+            seen_prod_games = set()
+            for folder in sources:
+                first_games, folder_emitted = morning_mod.collect_production_publication(
+                    folder, day, firewall, excluded_tags=excluded,
+                )
+                remaining = max(0, morning_mod.DAILY_LIMIT - len(emitted_prod))
+                for pick in folder_emitted:
+                    tag = pick['game_tag']
+                    if tag in seen_prod_games or remaining <= 0:
+                        continue
+                    game = first_games[tag]
+                    seen_prod_games.add(tag)
+                    emitted_prod.append(pick)
+                    day_picks.append((pick, tag, game['report'], game['odds'], game['manifest_created_at'].isoformat()))
+                    remaining -= 1
+        else:
+            batches = {}
+            for tag, report, odds_path, published in sorted(
+                    publications, key=lambda r: (datetime.fromisoformat(r[3].replace('Z', '+00:00')), str(r[1]))):
+                if tag in excluded or tag in featured_seen:
                     continue
-                sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
-                odds = json.loads(odds_path.read_text())
-                if nba_report_sidecar(report):
-                    featured_seen.add(tag)
-                    for pick in sidecar.get('featured') or []:
-                        if _valid_pick(pick):
-                            day_picks.append((pick, tag, report, odds, published))
-                    for pick in sidecar.get('featured_v1_shadow', sidecar.get('featured')) or []:
-                        if _valid_pick(pick):
-                            featured_baseline.append({**pick, 'game_tag': tag})
-            except (OSError, ValueError, TypeError, KeyError, AttributeError):
-                continue
-
-        allowed_featured_tags = {p['game_tag'] for p in _daily_top(featured_baseline)}
-        day_picks = [row for row in day_picks if row[1] in allowed_featured_tags]
+                try:
+                    role = json.loads((report.parent / 'manifest.json').read_text()).get('snapshot_role')
+                    if role != 'production':
+                        continue
+                    sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
+                    odds = json.loads(odds_path.read_text())
+                    if nba_report_sidecar(report):
+                        featured_seen.add(tag)
+                        key = (datetime.fromisoformat(published.replace('Z', '+00:00')), report.parent.name)
+                        batches.setdefault(key, {})[tag] = {
+                            'sidecar': sidecar, 'report': report, 'odds': odds, 'published': published,
+                        }
+                except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                    continue
+            first_hist, hist_emitted = morning_mod.accumulate_production_picks(
+                [batches[k] for k in sorted(batches)],
+            )
+            for pick in hist_emitted:
+                tag = pick['game_tag']
+                game = first_hist[tag]
+                day_picks.append((pick, tag, game['report'], game['odds'], game['published']))
 
         # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
         sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))
@@ -838,12 +877,13 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     records[prior] = {**records.pop(), 'morning_update':{'at':published, 'from':first}}
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 warnings.append(f'publication_unavailable:{day}:{tag}')
-        prod_featured = _featured_records(day, day_picks, actuals, sources)
+        prod_featured = _featured_records(day, day_picks, actuals, sources, apply_daily_top=False)
         featured_records.extend(prod_featured)
         morning_picks = _morning_featured_picks(
             sources, day, firewall,
             production_pick_tags={r['game_tag'] for r in prod_featured},
             excluded_tags=excluded,
+            warnings_out=warnings,
         )
         if morning_picks:
             featured_records.extend(_featured_records(day, morning_picks, actuals, sources, apply_daily_top=False))
