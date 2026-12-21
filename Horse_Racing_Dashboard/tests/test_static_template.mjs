@@ -4393,8 +4393,11 @@ test('NBA featured v2 displays engine median and hides missing historical values
   const html = api.nbaFeaturedSlips([row]);
   assert.match(html, /v2・試上線・forward 監察中/);
   assert.match(html, /預計 12 · 中位 11 · 過線 60%/);
+  const morning = {...row, rule:'nba-featured-ou-v2-morning', slot:'morning_supplement'};
+  const morningHtml = api.nbaFeaturedSlips([morning]);
+  assert.match(morningHtml, /title="21:00 未開盤場次，朝早首次見盤補揀；試上線・forward 監察中">朝早補揀</);
   const old = {...row,rule:'nba-featured-ou-v1',legs:[{...row.legs[0],mu:null,median:null,p_over_model:null}]};
-  assert.doesNotMatch(api.nbaFeaturedSlips([old]), /中位 11|v2・試上線/);
+  assert.doesNotMatch(api.nbaFeaturedSlips([old]), /中位 11|v2・試上線|朝早補揀/);
 });
 
 test('NBA 高緩衝 SGM shows recorded paper tickets and hides missing history', () => {

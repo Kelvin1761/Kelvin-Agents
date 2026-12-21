@@ -35,7 +35,7 @@ class ForwardTest:
 
 
 # Checkpoint units are fixed by the individual experiment, not by its first letter.
-_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK"))
+_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK", "FEATURED_MORNING_SUPPLEMENT"))
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -50,6 +50,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ou_sgm_value", "高價值大細 SGM 紙上", "EXP-20261221-09",
                 "docs/experiments/patches/nba_ou_sgm/forward_eval.py", "OU_SGM_VALUE",
                 "100 張只報 ROI 同同期差值；唔提早停；由 Kelvin 決定"),
+    ForwardTest("featured_morning_supplement", "精選朝早補揀監察", "EXP-20261221-07",
+                "docs/experiments/patches/nba_featured_morning/forward_eval.py", "FEATURED_MORNING_SUPPLEMENT",
+                "100 注後 ROI 下界 <0 且比 21:00 v2 注差就建議撤回；由 Kelvin 決定"),
     ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
                 "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
                 "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
@@ -509,7 +512,7 @@ def _load(script: str):
 def _verdict(result: dict) -> str:
     if result.get("test") in ("SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"):
         return "只報結果，由 Kelvin 決定"
-    if result.get("test") == "FEATURED_V2_ROLLBACK":
+    if result.get("test") in ("FEATURED_V2_ROLLBACK", "FEATURED_MORNING_SUPPLEMENT"):
         return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
     if result.get("test") in ("BUF500", "BAL500"):
         return "⛔ STOP 建議（Kelvin 決定）" if result.get("stop") else "➡️ 中期只報（唔判 PASS）"
@@ -607,8 +610,10 @@ def _numbers(test: ForwardTest, result: dict) -> str:
     if test.test in _FEATURED_BET_TESTS:
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         hit = result.get("hit_rate")
+        extra = (f"；同期 21:00 v2（{result.get('baseline_bets')} 注）ROI {pct(result.get('baseline_roi'))}"
+                 if test.test == "FEATURED_MORNING_SUPPLEMENT" else "")
         return (f"{result.get('n_bets')} 注、{result.get('days')} 日；命中 {'N/A' if hit is None else f'{hit * 100:.1f}%'}；"
-                f"平注 ROI {pct(result.get('roi'))} [{pct(ci[0])}, {pct(ci[1])}]")
+                f"平注 ROI {pct(result.get('roi'))} [{pct(ci[0])}, {pct(ci[1])}]{extra}")
     if test.test in ("MP", "SC"):
         return f"{result.get('days')} 日、{result.get('n_bets')} 注；ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]"
     if test.test == "RC":

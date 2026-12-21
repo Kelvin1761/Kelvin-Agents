@@ -56,6 +56,7 @@ import nba_no_prediction as no_prediction  # noqa: E402
 import nba_forward_tracker as forward_tracker  # noqa: E402
 import nba_featured_card as featured_card  # noqa: E402
 import nba_featured_availability as featured_availability  # noqa: E402
+import nba_featured_morning as featured_morning  # noqa: E402
 import nba_featured_shadow_record as featured_shadow_record  # noqa: E402
 
 HOOK_DIR = (
@@ -1426,6 +1427,147 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         log.step("telegram_featured_card", "failed", error=f"{type(exc).__name__}: {exc}")
 
 
+def _featured_morning_plan(
+    target_date: str,
+    folder: Path,
+    snapshot: Path,
+    log: Any,
+    *,
+    event_starts: dict[str, datetime] | None = None,
+    now: datetime | None = None,
+) -> tuple[str | None, list[dict[str, Any]], bool, bool]:
+    """EXP-20261221-07: run once-per-day supplement or return pending frozen delivery."""
+    if target_date < featured_morning.MORNING_START_DATE:
+        return None, [], False, False
+    try:
+        production = latest_snapshot(folder, role=FreshnessRole.PRODUCTION, include_partial=True)
+        if production is None:
+            log.step("featured_morning_supplement", "skipped", reason="no_production_snapshot")
+            return None, [], False, False
+        status, picks = featured_morning.run_supplement(
+            target_date, folder, production, snapshot, nba_publication_firewall,
+            now=now, event_starts=event_starts,
+        )
+        log.step("featured_morning_supplement", status, picks=len(picks))
+        if status == "supplemented" and picks:
+            frozen = _read_json(folder / featured_morning.MORNING_FILE, {})
+            snap_name = str(frozen.get("supplement_snapshot") or snapshot.name)
+            return snap_name, picks, True, True
+        snap_name, pending_picks, need_deploy, need_notify = featured_morning.pending_delivery(
+            folder, target_date, nba_publication_firewall,
+        )
+        if pending_picks and snap_name:
+            log.step(
+                "featured_morning_pending_delivery",
+                "retry",
+                picks=len(pending_picks),
+                need_deploy=need_deploy,
+                need_notify=need_notify,
+            )
+            return snap_name, pending_picks, need_deploy, need_notify
+        return None, [], False, False
+    except Exception as exc:  # noqa: BLE001 — supplement must never block final refresh
+        log.step("featured_morning_supplement", "failed", error=f"{type(exc).__name__}: {exc}")
+        return None, [], False, False
+
+
+def _run_featured_morning_supplement(
+    target_date: str,
+    folder: Path,
+    snapshot: Path,
+    log: Any,
+    *,
+    event_starts: dict[str, datetime] | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """EXP-20261221-07: compatibility wrapper returning supplement picks to emit."""
+    _snap_name, picks, _need_deploy, _need_notify = _featured_morning_plan(
+        target_date, folder, snapshot, log, event_starts=event_starts, now=now,
+    )
+    return picks
+
+
+def _deliver_featured_morning_isolated(
+    target_date: str,
+    folder: Path,
+    frozen_snap_name: str,
+    picks: list[dict[str, Any]],
+    need_deploy: bool,
+    need_notify: bool,
+    log: Any,
+) -> None:
+    """Isolated supplement-only deploy + Telegram delivery; never raises into caller."""
+    if not picks:
+        return
+    if need_deploy:
+        try:
+            deploy_status = _deploy("NBA Wong Choi featured morning supplement", folder)
+            log.step("dashboard", deploy_status)
+            featured_morning.mark_notify_state(
+                folder, deploy_status=deploy_status, supplement_snapshot=frozen_snap_name,
+            )
+        except Exception as exc:  # noqa: BLE001 — supplement deploy must not block main refresh
+            log.step("dashboard", "featured_morning_deploy_failed", error=f"{type(exc).__name__}: {exc}")
+            try:
+                featured_morning.mark_notify_state(
+                    folder,
+                    deploy_status="failed",
+                    supplement_snapshot=frozen_snap_name,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+    if need_notify:
+        _send_featured_morning_card(
+            target_date,
+            folder / "_prediction_snapshots" / frozen_snap_name,
+            picks,
+            log,
+            folder=folder,
+        )
+
+
+def _send_featured_morning_card(
+    target_date: str,
+    snapshot: Path,
+    picks: list[dict[str, Any]],
+    log: Any,
+    *,
+    folder: Path | None = None,
+) -> None:
+    """Send morning supplement content card once; never send for 0 picks."""
+    if not picks:
+        return
+    try:
+        result = notify_once(
+            f"featured-morning-card:{target_date}:{snapshot.name}",
+            featured_card.morning_card(target_date, picks),
+            audience="content",
+        )
+        status = str(result.get("status") or "unknown")
+        log.step("telegram_featured_morning_card", status, picks=len(picks))
+        if folder is not None:
+            ok_sent = isinstance(result, dict) and result.get("ok") is True and status in ("sent", "duplicate_skipped")
+            featured_morning.mark_notify_state(
+                folder,
+                notify_status=status if ok_sent else "failed",
+                supplement_snapshot=snapshot.name,
+                error=None if ok_sent else status,
+            )
+    except Exception as exc:  # noqa: BLE001
+        log.step("telegram_featured_morning_card", "failed", error=f"{type(exc).__name__}: {exc}")
+        if folder is not None:
+            try:
+                featured_morning.mark_notify_state(
+                    folder,
+                    notify_status="failed",
+                    supplement_snapshot=snapshot.name,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _record_featured_shadow(target_date: str, folder: Path, snapshot: Path, log: Any) -> None:
     try:
         status = featured_shadow_record.record(target_date, folder, snapshot, NBA_ANALYSIS, nba_publication_firewall)
@@ -1829,6 +1971,18 @@ def run_pregame(
                 _ladbrokes_step(target_date, folder, partial, log)
                 send_partial_betting_card(target_date, partial, blocked.blocked, log)
                 _record_featured_shadow(target_date, folder, partial, log)
+            elif (partial is not None and freshness_role is FreshnessRole.FINAL_REFRESH
+                    and season_context["automation_mode"] != "shadow"):
+                # Freeze the first eligible morning quote immediately even if other games are blocked.
+                m_snap, m_picks, m_deploy, m_notify = _featured_morning_plan(
+                    target_date, folder, partial, log,
+                    event_starts=event_starts if schedule_events is not None else None,
+                    now=now_sydney(),
+                )
+                if m_picks and m_snap:
+                    _deliver_featured_morning_isolated(
+                        target_date, folder, m_snap, m_picks, m_deploy, m_notify, log,
+                    )
             # Still a failure: no dashboard, and the next run retries the
             # blocked games.  The message is stable so Telegram dedupes it.
             raise TemporaryFailure(
@@ -1955,6 +2109,18 @@ def run_pregame(
 
     if no_material_change:
         log.step("dashboard", "refresh_skipped_no_material_change")
+        if (freshness_role is FreshnessRole.FINAL_REFRESH
+                and season_context["automation_mode"] != "shadow"):
+            try:
+                m_snap, m_picks, m_deploy, m_notify = featured_morning.pending_delivery(
+                    folder, target_date, nba_publication_firewall,
+                )
+                if m_picks and m_snap:
+                    _deliver_featured_morning_isolated(
+                        target_date, folder, m_snap, m_picks, m_deploy, m_notify, log,
+                    )
+            except Exception as exc:  # noqa: BLE001 — pending retry must not block main refresh
+                log.step("featured_morning_pending_delivery", "failed", error=f"{type(exc).__name__}: {exc}")
         _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
         return "complete"
 
@@ -1967,17 +2133,48 @@ def run_pregame(
             sent = notify_once(f"pregame-availability:{target_date}:{hashlib.sha256(alert.encode()).hexdigest()[:16]}",
                                alert, audience="content")
             log.step("telegram_availability_alert", str(sent.get("status") or "unknown"))
+        # Kelvin 2026-12-21: 大細盤精選朝早補揀（EXP-20261221-07）只補 21:00 未開盤場次；
+        # 21:00 已出注單一律凍結不變。每個賽日最多補一次，0 注唔發 Telegram。
+        # 以實際決策時間（now_sydney()）而非 run_pregame 開始時間驗證距離開波 ≥30 分鐘。
+        if season_context["automation_mode"] == "shadow":
+            m_snap, m_picks, m_deploy, m_notify = None, [], False, False
+        else:
+            m_snap, m_picks, m_deploy, m_notify = _featured_morning_plan(
+                target_date, folder, recorded_snapshot, log,
+                event_starts=event_starts if schedule_events is not None else None,
+                now=now_sydney(),
+            )
         # Kelvin 2026-11-11: a morning refresh that changes an SGM slip replaces it on the
         # dashboard, and Kelvin + Heison are told which slips changed. 大細盤精選 stay frozen
         # at their 21:00 price (EXP-20261110-01).
         update = _morning_update_text(target_date, log)
         if update:
-            log.step("dashboard", _deploy("NBA Wong Choi morning slip update", folder))
+            # Preserve original SGM morning update deploy failure semantics.
+            sgm_deploy = _deploy("NBA Wong Choi morning slip update", folder)
+            log.step("dashboard", sgm_deploy)
+            if m_picks and m_snap and m_deploy:
+                try:
+                    featured_morning.mark_notify_state(
+                        folder, deploy_status=sgm_deploy, supplement_snapshot=m_snap,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                m_deploy = False
+        elif m_picks and m_snap and m_deploy:
+            _deliver_featured_morning_isolated(
+                target_date, folder, m_snap, m_picks, True, False, log,
+            )
+            m_deploy = False
+        else:
+            log.step("dashboard", "final_refresh_no_slip_change")
+        if update:
             sent = notify_once(f"pregame-morning-update:{target_date}:{hashlib.sha256(update.encode()).hexdigest()[:16]}",
                                update, audience="content") if SGM_TELEGRAM else {"status": "track_only"}
             log.step("telegram_morning_update", str(sent.get("status") or "unknown"))
-        else:
-            log.step("dashboard", "final_refresh_no_slip_change")
+        if m_picks and m_snap and m_notify:
+            _send_featured_morning_card(
+                target_date, folder / "_prediction_snapshots" / m_snap, m_picks, log, folder=folder,
+            )
         _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
         return "complete"
 

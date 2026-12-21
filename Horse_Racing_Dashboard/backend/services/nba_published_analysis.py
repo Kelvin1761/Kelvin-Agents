@@ -17,15 +17,16 @@ def verified_published_reports(folder, target_date, firewall, *, include_warmup=
     roles = {"production", "final_refresh"} | ({"warmup"} if include_warmup else set())
     root = Path(folder) / "_prediction_snapshots"
     seen = set()
-    result = []
+    candidates = []
     for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):
         try:
             manifest = json.loads(manifest_path.read_text())
+            role = manifest.get("snapshot_role")
             captured = _time(manifest.get("created_at"))
             if (manifest.get("sport") != "nba"
                     or manifest.get("target_date") != target_date
                     or manifest.get("append_only") is not True
-                    or manifest.get("snapshot_role") not in roles
+                    or role not in roles
                     or not captured or captured > datetime.now(timezone.utc)):
                 continue
             files = {row["name"]: row for row in manifest["files"]}
@@ -34,7 +35,7 @@ def verified_published_reports(folder, target_date, firewall, *, include_warmup=
             for tag in manifest.get("game_tags", []):
                 if tag in manifest.get("blocked_game_tags", []):
                     continue
-                if ((tag in seen and not all_publications) or not isinstance(tag, str)
+                if (not isinstance(tag, str)
                         or not all(c.isalnum() or c == "_" for c in tag)):
                     continue
                 names = [f"Game_{tag}_Full_Analysis.md", f"Sportsbet_Odds_{tag}.json",
@@ -51,8 +52,17 @@ def verified_published_reports(folder, target_date, firewall, *, include_warmup=
                 passed, _ = firewall(paths[0], paths[1], validation_time=captured)
                 if passed is not True:
                     continue
-                seen.add(tag)
-                result.append((tag, paths[0], paths[1], captured.isoformat()))
+                candidates.append((role, tag, paths[0], paths[1], captured.isoformat()))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
+    # A final_refresh snapshot may never publish a game that has no verified production snapshot.
+    production_tags = {tag for role, tag, *_ in candidates if role == "production"}
+    result = []
+    for role, tag, report, odds_path, captured_iso in candidates:
+        if role == "final_refresh" and tag not in production_tags:
+            continue
+        if tag in seen and not all_publications:
+            continue
+        seen.add(tag)
+        result.append((tag, report, odds_path, captured_iso))
     return result

@@ -136,7 +136,7 @@ def _withdrawn(sources, *, legacy=False, filename=None):
     return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE))
 
 
-def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None):
+def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, apply_daily_top=True):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
     Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
@@ -147,8 +147,10 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
     availability, pulled = (_withdrawn(sources, filename=availability_filename)
                             if availability_filename else _withdrawn(sources))
     meta = {id(p): (tag, report, odds, published) for p, tag, report, odds, published in day_picks}
+    raw_picks = [{**p, 'game_tag': tag} for p, tag, *_ in day_picks]
+    chosen = _daily_top(raw_picks) if apply_daily_top else raw_picks
     out = []
-    for pick in _daily_top([{**p, 'game_tag': tag} for p, tag, *_ in day_picks]):
+    for pick in chosen:
         tag = pick['game_tag']
         _, report, odds, published = next(v for k, v in meta.items() if v[0] == tag)
         row = actuals.get((tag, pick['player'], pick['market']), {})
@@ -169,6 +171,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
                     'sportsbet_event_id': odds.get('sportsbet_event_id'),
                     'snapshot_id': report.parent.name, 'odds': pick['price'], 'stake': 1,
                     'tracking_kind': 'featured', 'rule': pick.get('rule'),
+                    **({'slot': pick['slot']} if pick.get('slot') else {}),
                     'edge': pick['edge'], 'p_model': pick.get('p_model'), 'p_fair': pick.get('p_fair'),
                     'state': state, 'profit': profit,
                     **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else
@@ -277,6 +280,27 @@ def _recal_forward(ledger_root, cache_dir=None):
         return {'status': 'unavailable', 'error': f'{type(exc).__name__}: {exc}'}
 
 
+def _morning_featured_picks(sources, day, firewall, *, production_pick_tags, excluded_tags):
+    """EXP-20261221-07: verified morning supplement picks for games unopened at 21:00."""
+    auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
+    if str(auto) not in sys.path:
+        sys.path.insert(0, str(auto))
+    import nba_featured_morning as morning
+    if day < morning.MORNING_START_DATE:
+        return []
+    seen = set(production_pick_tags)
+    out = []
+    for folder in sources:
+        rows = morning.load_verified_supplement(
+            folder, day, firewall,
+            production_pick_tags=seen, excluded_tags=excluded_tags,
+        )
+        for row in rows:
+            seen.add(row[1])
+            out.append(row)
+    return out
+
+
 def _featured_forward_counts():
     base = Path(os.environ.get('WONGCHOI_CONTROL_STATE_ROOT') or Path.home() / 'WongChoiData' / 'WongChoiControl')
     path = Path(os.environ.get('WC_FORWARD_BOARD_ROOT') or base / 'forward_tests') / 'nba.json'
@@ -286,7 +310,7 @@ def _featured_forward_counts():
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
                 if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer',
-                                      'ou_sgm_buffer', 'ou_sgm_value')}
+                                      'ou_sgm_buffer', 'ou_sgm_value', 'featured_morning_supplement')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -693,12 +717,17 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             except (OSError, ValueError, TypeError, AttributeError):
                 return (2, datetime.max.replace(tzinfo=timezone.utc), str(row[1]))
 
-        # Featured tracking keeps its chronological selection independently of SGM.
+        # Ordinary featured tracking freezes strictly to each game's first valid production
+        # snapshot (including partial). Morning final_refresh picks may only enter via
+        # _morning_featured_picks (EXP-20261221-07).
         for tag, report, odds_path, published in sorted(
                 publications, key=lambda r: (datetime.fromisoformat(r[3].replace('Z', '+00:00')), str(r[1]))):
             if tag in excluded or tag in featured_seen:
                 continue
             try:
+                role = json.loads((report.parent / 'manifest.json').read_text()).get('snapshot_role')
+                if role != 'production':
+                    continue
                 sidecar = json.loads(Path(str(report)+'.market_legs.json').read_text())
                 odds = json.loads(odds_path.read_text())
                 if nba_report_sidecar(report):
@@ -809,7 +838,15 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     records[prior] = {**records.pop(), 'morning_update':{'at':published, 'from':first}}
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 warnings.append(f'publication_unavailable:{day}:{tag}')
-        featured_records.extend(_featured_records(day, day_picks, actuals, sources))
+        prod_featured = _featured_records(day, day_picks, actuals, sources)
+        featured_records.extend(prod_featured)
+        morning_picks = _morning_featured_picks(
+            sources, day, firewall,
+            production_pick_tags={r['game_tag'] for r in prod_featured},
+            excluded_tags=excluded,
+        )
+        if morning_picks:
+            featured_records.extend(_featured_records(day, morning_picks, actuals, sources, apply_daily_top=False))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
