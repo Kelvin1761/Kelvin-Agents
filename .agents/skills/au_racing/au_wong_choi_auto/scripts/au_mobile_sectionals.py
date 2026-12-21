@@ -105,6 +105,9 @@ def parse(page: str) -> list[dict]:
 
 def own_l600(run: dict) -> float | None:
     """本駒最後 600m 秒數，由 km/h 反推（避開 0.1 秒捨入）；三格唔齊 = None。"""
+    from au_sectional_sentinel import tail_placeholder
+    if tail_placeholder(run):
+        return None
     k = run.get("kmh") or {}
     if not all(k.get(c) for c in ("400m", "200m", "Fnsh")):
         return None

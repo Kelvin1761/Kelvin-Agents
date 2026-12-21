@@ -25,7 +25,7 @@ def fixture(tmp_path, monkeypatch):
             'fetched_at': '2026-12-16T00:00:00+00:00', 'runners': [
                 {'number': 1, 'name': 'Alpha', 'runs': [{'value': 1.0}]},
                 {'number': 2, 'name': 'Beta', 'runs': [{'value': -1.0}]}]}
-    monkeypatch.setattr(common, 'lpos_avg4', lambda runs, fg, day: runs[0]['value'])
+    monkeypatch.setattr(common, 'lpos_avg4', lambda runs, fg, day, **kwargs: runs[0]['value'])
     monkeypatch.setattr(mobile, 'store_dir', lambda root=None: tmp_path / 'cache')
     cache = tmp_path / 'cache' / '_prerace' / '2026-12-16'
     cache.mkdir(parents=True)
@@ -109,3 +109,12 @@ def test_legacy_tags_without_matrix_are_unchanged():
                                      'lpos_avg4': None, 'lpos_adj': 0}):
         assert _data_readout_lines(auto_data) == []
         assert _display_tags(auto_data) == tags
+
+
+def test_sentinel_note_in_existing_tag_metadata():
+    tags = _display_tags({'lpos_sentinel_excluded': True, 'lpos_avg4': None, 'lpos_adj': 0})
+    assert tags['note'][0]['label'] == '分段異常已剔・冇有效往績（中性）'
+    assert tags['note'][0]['scored'] is False
+    valid = _display_tags({'lpos_sentinel_excluded': True, 'lpos_avg4': 0.0, 'lpos_adj': 0})
+    assert valid['note'][0]['scored'] is True
+    assert not _display_tags({'lpos_sentinel_excluded': False}).get('note')

@@ -571,6 +571,7 @@ def render_markdown(platform: str, model: dict, stats: dict | None, engine_dir: 
         A("")
         A(f"每仗 Lpos = −（馬匹 L600 時間 − 全場 L600 時間）−（{lpos.LPOS_A} + {lpos.LPOS_B} × P800）；")
         A("P800 =（800 米位置 − 1）÷（出賽馬數 − 1）。")
+        A("末 600 米任一格同時為 999 秒及 0.7 km/h 時視為缺資料，跳過該仗並尋找較早有效配對；其他慢段照計。")
         A(f"取最近 {lpos.LAST_N} 仗有資料嘅平均值，再按同場有資料嘅馬標準化成 z；")
         A(f"加分 = {lpos.WEIGHT:.2f} × 場內原分 pstdev × z。缺資料、同場不足兩個有效值或冇差距時 z = 0。")
         A("")

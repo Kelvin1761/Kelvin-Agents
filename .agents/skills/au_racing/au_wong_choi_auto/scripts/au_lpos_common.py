@@ -76,10 +76,18 @@ def run_lpos(mob_run: dict, fg_run: dict | None) -> float | None:
     return -(own - fg_run["race_l600"]) - (LPOS_A + LPOS_B * p800)
 
 
-def lpos_avg4(mob_runs: list[dict], fg: dict, race_day: str) -> float | None:
+def lpos_avg4(mob_runs: list[dict], fg: dict, race_day: str, *, excluded: list | None = None) -> float | None:
     vals = []
     for run in sorted((r for r in mob_runs if r.get("date") and r["date"] < race_day),
                       key=lambda r: r["date"], reverse=True):
+        guide = fg.get(run["date"])
+        speeds = run.get("kmh") or {}
+        if (excluded is not None and guide and guide.get("race_l600") is not None
+                and guide.get("pos800") and guide.get("starters") and guide["starters"] >= 2
+                and all(speeds.get(c) for c in ("400m", "200m", "Fnsh"))):
+            from au_sectional_sentinel import tail_placeholder
+            if tail_placeholder(run):
+                excluded.append(run["date"])
         v = run_lpos(run, fg.get(run["date"]))
         if v is not None:
             vals.append(v)

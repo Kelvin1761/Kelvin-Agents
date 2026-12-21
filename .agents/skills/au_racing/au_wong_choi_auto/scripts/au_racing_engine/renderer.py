@@ -290,9 +290,14 @@ def _pace_figure_coverage(horses: dict) -> dict:
 def _display_tags(auto: dict) -> dict:
     """Merge the live Lpos signal into the existing AU tag metadata."""
     original = auto.get("tags")
-    if auto.get("lpos_avg4") is None or not auto.get("lpos_adj"):
+    if not auto.get("lpos_sentinel_excluded") and (auto.get("lpos_avg4") is None or not auto.get("lpos_adj")):
         return original if isinstance(original, dict) else {}
     tags = {k: list(v) for k, v in original.items() if isinstance(v, list)} if isinstance(original, dict) else {}
+    if auto.get("lpos_sentinel_excluded"):
+        has_history = auto.get("lpos_avg4") is not None
+        label = ("分段異常（999 秒）已剔・試上線・forward 監察中" if has_history
+                 else "分段異常已剔・冇有效往績（中性）")
+        tags.setdefault("note", []).insert(0, {"label": label, "why": "末 600 米配對缺資料，已跳過該仗", "scored": has_history})
     try:
         adj = float(auto.get("lpos_adj") or 0)
         avg = float(auto["lpos_avg4"])
@@ -331,6 +336,7 @@ def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> s
         for n, h in horses.items()
         if isinstance((h.get("python_auto") or {}).get("tags"), dict)
         and "_error" not in (h.get("python_auto") or {}).get("tags")
+        or (h.get("python_auto") or {}).get("lpos_sentinel_excluded")
         or ((h.get("python_auto") or {}).get("lpos_avg4") is not None
             and (h.get("python_auto") or {}).get("lpos_adj"))}}
     encoded_tags = base64.b64encode(json.dumps(tag_metadata, sort_keys=True,

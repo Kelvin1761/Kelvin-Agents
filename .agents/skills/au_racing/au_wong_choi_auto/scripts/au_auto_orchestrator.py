@@ -55,7 +55,7 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
     for horse in horses:
         auto = horse["python_auto"]
         auto.update(score_pre_lpos=auto["ability_score"], lpos_avg4=None, lpos_adj=0,
-                    lpos_status="no_prerace_page")
+                    lpos_status="no_prerace_page", lpos_sentinel_excluded=False)
     import au_mobile_sectionals as mobile
     from au_lpos_common import (_norm, venue_key, formguide_runs, lpos_avg4,
                                 candidate_scores, valid_prerace_snapshot)
@@ -108,12 +108,14 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
     if not horses:
         return
     bases = [float(h["python_auto"]["ability_score"]) for h in horses]
-    feats = [lpos_avg4(by_name[n][0].get("runs") or [], fg.get(n, {}), day)
+    excluded = [[] for _ in horses]
+    feats = [lpos_avg4(by_name[n][0].get("runs") or [], fg.get(n, {}), day, excluded=trace)
              if n and names.count(n) == 1 and len(by_name.get(n, [])) == 1
              and str(by_name[n][0].get("number")) == str(h.get("horse_number")) else None
-             for n, h in zip(names, horses)]
-    for horse, name, base, feat, candidate in zip(horses, names, bases, feats, candidate_scores(bases, feats)):
+             for n, h, trace in zip(names, horses, excluded)]
+    for horse, name, base, feat, candidate, trace in zip(horses, names, bases, feats, candidate_scores(bases, feats), excluded):
         auto = horse["python_auto"]
+        auto["lpos_sentinel_excluded"] = bool(trace)
         final = round(candidate, 4)
         grade = compute_grade(final)
         auto.update(score_pre_lpos=base, lpos_avg4=feat, lpos_adj=round(final - base, 4),
