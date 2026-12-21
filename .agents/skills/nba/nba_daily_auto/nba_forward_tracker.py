@@ -44,6 +44,12 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sgm_buffer", "高緩衝 SGM 紙上", "EXP-20261221-01",
                 "docs/experiments/patches/nba_sgm_buffer/forward_eval.py", "SGM_BUFFER",
                 "100 張只報 ROI 同同期差值；由 Kelvin 決定"),
+    ForwardTest("ou_sgm_buffer", "大細高緩衝 SGM 紙上", "EXP-20261221-08",
+                "docs/experiments/patches/nba_ou_sgm/forward_eval.py", "OU_SGM_BUFFER",
+                "100 張只報 ROI 同同期差值；唔提早停；由 Kelvin 決定"),
+    ForwardTest("ou_sgm_value", "高價值大細 SGM 紙上", "EXP-20261221-09",
+                "docs/experiments/patches/nba_ou_sgm/forward_eval.py", "OU_SGM_VALUE",
+                "100 張只報 ROI 同同期差值；唔提早停；由 Kelvin 決定"),
     ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
                 "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
                 "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
@@ -501,7 +507,7 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
-    if result.get("test") == "SGM_BUFFER":
+    if result.get("test") in ("SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"):
         return "只報結果，由 Kelvin 決定"
     if result.get("test") == "FEATURED_V2_ROLLBACK":
         return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
@@ -541,7 +547,7 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
-    if test.test == "SGM_BUFFER":
+    if test.test in ("SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"):
         diff = result.get('difference_ci95') or [None, None]
         return (f"{result.get('progress', {}).get('bets')} 張；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；同期 {result.get('baseline_bets')} 張 "
@@ -903,7 +909,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test == "3PM_BB":
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 腿" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("BR3", "BR4", "SGM_EDGE", "SGM_BUFFER"):
+        elif test.test in ("BR3", "BR4", "SGM_EDGE", "SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"):
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "SGM_AV":
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))

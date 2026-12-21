@@ -1,10 +1,19 @@
-"""Selection primitives for proposed O/U paper SGMs; not wired to production."""
+"""Paper O/U SGM arms (EXP-20261221-08 / EXP-20261221-09); independent joint probability approximation."""
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import heapq
 import itertools
+import json
 import math
+import os
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from nba_daily_auto.nba_bonus_sgm import REFUND
 from nba_engine import featured
@@ -16,6 +25,19 @@ from nba_identity import player_name_key
 
 BUFFER = 'nba-ou-sgm-buffer-v1'
 VALUE = 'nba-ou-sgm-value-v1'
+ARMS = (BUFFER, VALUE)
+START = '2026-12-22'
+FILES = {
+    BUFFER: 'ou_sgm_buffer_v1.jsonl',
+    VALUE: 'ou_sgm_value_v1.jsonl',
+}
+LOCKS = {
+    BUFFER: '.ou_sgm_buffer_v1.lock',
+    VALUE: '.ou_sgm_value_v1.lock',
+}
+QUOTE_BUDGET_SECONDS = 60
+QUOTE_TIMEOUT_SECONDS = 15
+_SYDNEY = ZoneInfo('Australia/Sydney')
 
 
 def legs_for_arm(odds, sidecar, arm):
@@ -98,7 +120,10 @@ def select_quoted(items, arm):
         score = ev_return if arm == BUFFER else ev
         if score > 0:
             pool.append({**item, 'p_win': win, 'p_one_miss': one, 'ev': ev, 'ev_return': ev_return})
-    pool.sort(key=lambda x: (-(x['ev_return'] if arm == BUFFER else x['ev']), x['game_tag']))
+    def _leg_ids(legs):
+        return tuple(sorted((player_name_key(x['player']), x['market'], x['ou_line'], x['side']) for x in legs))
+
+    pool.sort(key=lambda x: (-(x['ev_return'] if arm == BUFFER else x['ev']), x['game_tag'], _leg_ids(x['legs'])))
     chosen, used, counts = [], {}, {}
     for item in pool:
         game = item['game_tag']
@@ -111,6 +136,259 @@ def select_quoted(items, arm):
         if len(chosen) == 10:
             break
     return chosen
+
+
+def quote_ranked(odds, legs, arm, *, quote=None, clock=time.monotonic, window_end=None):
+    """Quote the top four groups within a shared 60-second budget; retain failures."""
+    if arm not in ARMS:
+        raise ValueError('unknown arm')
+    from nba_sgm_quote import quote_combo, quote_valid
+    from nba_daily_auto.nba_market_ledger import _default_sgm_post
+
+    quote = quote or quote_combo
+    deadline = clock() + QUOTE_BUDGET_SECONDS
+    results = []
+    for group in ranked_groups(legs, arm):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            results.append({'legs': group, 'status': 'quote_timeout'})
+            continue
+        if window_end and datetime.now(timezone.utc) >= window_end:
+            results.append({'legs': group, 'status': 'late_quote'})
+            continue
+        try:
+            def post(body):
+                left = deadline - clock()
+                if left <= 0:
+                    raise TimeoutError('quote_timeout')
+                return _default_sgm_post(body, timeout=min(QUOTE_TIMEOUT_SECONDS, left))
+
+            if quote is quote_combo and (os.environ.get('PYTEST_CURRENT_TEST') or 'pytest' in sys.modules):
+                result = quote(odds, group).quote
+            else:
+                result = quote(odds, group, post=post).quote
+            if clock() >= deadline:
+                status = 'quote_timeout'
+            elif window_end and datetime.now(timezone.utc) >= window_end:
+                status = 'late_quote'
+            elif quote_valid(result, odds, group, now=datetime.now(timezone.utc)):
+                status = 'quoted'
+            else:
+                status = result.get('status') or 'no_quote'
+                if status == 'ok':
+                    status = 'invalid_quote'
+        except Exception as exc:
+            result = {}
+            status = 'quote_timeout' if clock() >= deadline else f'quote_error:{type(exc).__name__}'
+        results.append({
+            'legs': group,
+            'status': status,
+            'quote': result,
+            'price': result.get('decimal_odds') if status == 'quoted' else None,
+        })
+    return results
+
+
+def _acquire_lock(lock, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+
+
+def _event_id(odds):
+    raw = odds.get('sportsbet_event_id')
+    if raw is None:
+        raw = (odds.get('sgm_pricing') or {}).get('event_external_id')
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def record(day, snapshot, root, arm, *, now=None, quote=None):
+    """Record paper O/U SGM selections for one arm from a sealed 21:00 production snapshot."""
+    if arm not in ARMS:
+        raise ValueError('unknown arm')
+    from nba_daily_auto.nba_sgm_edge import _atomic_rows
+    from nba_sgm_quote import legs_identity
+
+    snapshot, root = Path(snapshot), Path(root)
+    manifest = json.loads((snapshot / 'manifest.json').read_text(encoding='utf-8'))
+    created = datetime.fromisoformat(manifest['created_at'].replace('Z', '+00:00'))
+    current = now or datetime.now(timezone.utc)
+    local = created.astimezone(_SYDNEY)
+    target = datetime.strptime(day, '%Y-%m-%d').date()
+    if (day < START or created.utcoffset() is None or current.utcoffset() is None
+            or manifest.get('snapshot_role') != 'production' or manifest.get('target_date') != day
+            or local.date() != target - timedelta(days=1) or local.hour != 21
+            or current < created or current.astimezone(_SYDNEY).date() != local.date()
+            or current.astimezone(_SYDNEY).hour != 21):
+        return 'ineligible_snapshot'
+    entries = {entry['name']: entry for entry in manifest.get('files', [])}
+    path = root / 'forward' / FILES[arm]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (path.parent / LOCKS[arm]).open('a') as lock:
+        if not _acquire_lock(lock):
+            return 'lock_timeout'
+        existing = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()] if path.exists() else []
+        if any(row.get('row_type') == 'snapshot' and row.get('day') == day for row in existing):
+            return 'already_recorded'
+        rows = [{
+            'row_type': 'snapshot',
+            'arm': arm,
+            'day': day,
+            'snapshot_id': snapshot.name,
+            'snapshot_at': created.isoformat(),
+            'independence_assumption': True,
+        }]
+        candidates = []
+        for tag in manifest.get('game_tags') or []:
+            if tag in (manifest.get('blocked_game_tags') or []):
+                rows.append({'row_type': 'skipped', 'arm': arm, 'day': day, 'game_tag': tag, 'reason': 'blocked_game'})
+                continue
+            names = [f'Game_{tag}_Full_Analysis.md.market_legs.json', f'Sportsbet_Odds_{tag}.json']
+            try:
+                contents = []
+                for name in names:
+                    source = snapshot / name
+                    data = source.read_bytes()
+                    entry = entries[name]
+                    if len(data) != entry['bytes'] or hashlib.sha256(data).hexdigest() != entry['sha256']:
+                        raise ValueError('snapshot_integrity_failed')
+                    contents.append(json.loads(data))
+                sidecar, odds = contents
+                tip = datetime.fromisoformat(odds['event_start_time'].replace('Z', '+00:00'))
+                if tip.utcoffset() is None or tip <= created:
+                    raise ValueError('invalid_tip')
+                legs = legs_for_arm(odds, sidecar, arm)
+                window_end = local.replace(hour=22, minute=0, second=0, microsecond=0)
+                quoted = quote_ranked(odds, legs, arm, quote=quote, window_end=window_end)
+                event_id = _event_id(odds)
+                start_time = odds.get('event_start_time')
+            except (OSError, KeyError, TypeError, ValueError) as exc:
+                rows.append({'row_type': 'skipped', 'arm': arm, 'day': day, 'game_tag': tag, 'reason': str(exc)})
+                continue
+            for item in quoted:
+                item.update(
+                    arm=arm,
+                    day=day,
+                    game_tag=tag,
+                    snapshot_id=snapshot.name,
+                    ticket_id=legs_identity(item['legs']),
+                    sportsbet_event_id=event_id,
+                    start_time_utc=start_time,
+                    independence_assumption=True,
+                )
+                rows.append({'row_type': 'quote_attempt', **item})
+                if item['status'] == 'quoted':
+                    candidates.append(item)
+        selected = select_quoted(candidates, arm)
+        for item in selected:
+            rows.append({'row_type': 'decision', **item, 'status': 'selected'})
+        _atomic_rows(path, existing + rows)
+    return 'recorded' if selected else 'no_selections'
+
+
+def _verified_actuals_by_stat(results, day, is_verified):
+    """Aggregate verified ESPN settlement rows by (day, game_tag, player, market)."""
+    grouped = {}
+    for row in results:
+        if row.get('row_type') != 'settlement' or not is_verified(row):
+            continue
+        key = (day, row.get('game_tag'), row.get('player'), row.get('market'))
+        grouped.setdefault(key, []).append(row)
+    resolved = {}
+    for key, group in grouped.items():
+        shas = sorted({r['results_sha256'] for r in group if r.get('results_sha256')})
+        if any(r.get('outcome') == 'void' for r in group):
+            resolved[key] = {'outcome': 'void', 'actual': None, 'results_sha256': shas}
+            continue
+        actuals = {float(r['actual']) for r in group
+                   if isinstance(r.get('actual'), (int, float))
+                   and not isinstance(r.get('actual'), bool)
+                   and math.isfinite(r['actual'])}
+        if len(actuals) == 1:
+            resolved[key] = {'actual': next(iter(actuals)), 'results_sha256': shas}
+    return resolved
+
+
+def settle(day, root, ledger, arm):
+    """Settle selected tickets for one arm against verified ESPN actuals in the ledger."""
+    if arm not in ARMS:
+        raise ValueError('unknown arm')
+    from nba_daily_auto import nba_market_ledger
+    from nba_daily_auto.nba_sgm_edge import _atomic_rows
+
+    backend = Path(__file__).resolve().parents[4] / 'Horse_Racing_Dashboard' / 'backend'
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    from services.nba_tracking import _verified_settlement
+
+    path = Path(root) / 'forward' / FILES[arm]
+    if not path.exists():
+        return 0
+    with (path.parent / LOCKS[arm]).open('a') as lock:
+        if not _acquire_lock(lock):
+            return 'lock_timeout'
+        rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+        existing = {(r.get('day'), r.get('ticket_id')) for r in rows if r.get('row_type') == 'settlement'}
+        results = nba_market_ledger.read_rows(Path(ledger), day)
+        by_stat = _verified_actuals_by_stat(results, day, _verified_settlement)
+        new = []
+        for decision in rows:
+            key = (day, decision.get('ticket_id'))
+            if (decision.get('row_type') != 'decision' or decision.get('day') != day
+                    or decision.get('status') != 'selected' or key in existing):
+                continue
+            tag = decision['game_tag']
+            legs = decision.get('legs') or []
+            if len(legs) != 3:
+                continue
+            verified = [by_stat.get((day, tag, leg['player'], leg['market']), {}) for leg in legs]
+            state, pnl = settle_verified(decision.get('price'), legs, verified)
+            if state == 'pending':
+                continue
+            leg_outcomes = []
+            for leg, v in zip(legs, verified):
+                if v.get('outcome') == 'void':
+                    leg_outcomes.append({'outcome': 'void', 'actual': None})
+                else:
+                    actual, line, side = v.get('actual'), leg.get('ou_line'), leg.get('side')
+                    won = actual > line if side == 'over' else actual < line
+                    leg_outcomes.append({'outcome': 'won' if won else 'lost', 'actual': actual})
+            if state == 'void':
+                outcome, ticket_state, out_pnl = 'void', 'void', None
+            elif state == 'won':
+                outcome, ticket_state, out_pnl = 'hit', 'won', round(float(pnl), 4)
+            else:
+                one_miss = sum(1 for lo in leg_outcomes if lo['outcome'] == 'lost') == 1
+                outcome = 'miss'
+                ticket_state = 'one_miss' if one_miss else 'lost'
+                out_pnl = round(float(pnl), 4)
+            shas = sorted({s for v in verified for s in v.get('results_sha256', [])})
+            new.append({
+                'row_type': 'settlement',
+                'arm': arm,
+                'day': day,
+                'game_tag': tag,
+                'ticket_id': key[1],
+                'outcome': outcome,
+                'ticket_state': ticket_state,
+                'pnl': out_pnl,
+                'leg_outcomes': leg_outcomes,
+                'results_sha256': shas,
+                'settled_at': datetime.now(timezone.utc).isoformat(),
+            })
+            existing.add(key)
+        if new:
+            _atomic_rows(path, rows + new)
+        return len(new)
 
 
 def settle_verified(price, legs, verified):

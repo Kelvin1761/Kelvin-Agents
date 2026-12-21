@@ -1056,6 +1056,60 @@ def _sgm_buffer_after_publish(day: str, snapshot: Path, folder: Path, log: Any) 
             pass
 
 
+def _ou_sgm_step(day: str, log: Any) -> None:
+    """Settle paper O/U SGM arms independently; failures never interrupt production or v1."""
+    try:
+        from nba_daily_auto import nba_ou_sgm
+        arms = ((nba_ou_sgm.BUFFER, 'ou_sgm_buffer_settle'), (nba_ou_sgm.VALUE, 'ou_sgm_value_settle'))
+    except Exception as exc:  # noqa: BLE001
+        try:
+            log.step('ou_sgm_settle', 'failed', error=f'{type(exc).__name__}: {exc}')
+        except Exception:
+            pass
+        return
+    for arm, step in arms:
+        try:
+            result = nba_ou_sgm.settle(day, NBA_ANALYSIS, market_ledger.ledger_root(), arm)
+            log.step(step, 'lock_timeout' if result == 'lock_timeout' else 'ok', result=result)
+        except Exception as exc:  # noqa: BLE001
+            try:
+                log.step(step, 'failed', error=f'{type(exc).__name__}: {exc}')
+            except Exception:
+                pass
+
+
+def _ou_sgm_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> None:
+    """Record both O/U SGM paper arms in bounded subprocesses after publication."""
+    arms = (('nba-ou-sgm-buffer-v1', 'ou_sgm_buffer_record'), ('nba-ou-sgm-value-v1', 'ou_sgm_value_record'))
+    any_recorded = False
+    for arm, step in arms:
+        try:
+            code = (f"import sys; sys.path[:0] = {[str(PROJECT_ROOT), str(NBA_SKILL)]!r}; "
+                    "from nba_daily_auto import nba_ou_sgm as s; "
+                    "print(s.record(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]))")
+            result = subprocess.run([sys.executable, '-c', code, day, str(snapshot), str(NBA_ANALYSIS), arm],
+                                    cwd=HERE, capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=True)
+            outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
+            log.step(step, 'ok', result=outcome)
+            if outcome == 'recorded':
+                any_recorded = True
+        except subprocess.TimeoutExpired:
+            log.step(step, 'shadow_timeout')
+        except Exception as exc:  # Shadow and its deployment cannot undo published content.
+            try:
+                log.step(step, 'failed', error=f'{type(exc).__name__}: {exc}')
+            except Exception:
+                pass
+    if any_recorded:
+        try:
+            log.step('ou_sgm_dashboard', _deploy('NBA O/U SGM paper update', folder))
+        except Exception as exc:  # noqa: BLE001
+            try:
+                log.step('ou_sgm_dashboard', 'failed', error=f'{type(exc).__name__}: {exc}')
+            except Exception:
+                pass
+
+
 def _forward_tracker(log: Any) -> None:
     """EXP-20261109-04: forward tests — first time a checkpoint is reached, freeze + Telegram once."""
     receipt = {}
@@ -2005,6 +2059,7 @@ def run_pregame(
     _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
     if not is_preseason:
         _sgm_buffer_after_publish(target_date, snapshot, folder, log)
+        _ou_sgm_after_publish(target_date, snapshot, folder, log)
     return "complete"
 
 
@@ -2318,6 +2373,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                     _settle_featured_shadow(target_date, archives, log)
                     _sgm_edge_step(target_date, log)
                     _sgm_buffer_step(target_date, log)
+                    _ou_sgm_step(target_date, log)
                     _retry_archived_reports(target_date, log)
                     _forward_tracker(log)
             else:
@@ -2380,6 +2436,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
         _settle_featured_shadow(target_date, [archive if archive.is_dir() else folder], log)
         _sgm_edge_step(target_date, log)
         _sgm_buffer_step(target_date, log)
+        _ou_sgm_step(target_date, log)
         _forward_tracker(log)
         _post_review(target_date, log)
     board_has_bets = False
