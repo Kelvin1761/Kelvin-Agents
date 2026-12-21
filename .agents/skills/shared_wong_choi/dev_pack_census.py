@@ -521,6 +521,29 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                 for ps in (sources.get('producer_source_shas') or ()):
                     if ps:
                         prod_shas.add(str(ps).strip().lower())
+                prod_real_paths: set[str] = set()
+                prod_inodes: set[tuple[int, int]] = set()
+                for pp in list(prod_paths):
+                    if '\x00' in pp:
+                        continue
+                    pn, pr, pi = _path_and_inode_identity(pp)
+                    prod_paths.add(pn)
+                    prod_real_paths.add(pr)
+                    if pi is not None:
+                        prod_inodes.add(pi)
+                cal_norm_paths: set[str] = set()
+                cal_real_paths: set[str] = set()
+                cal_inodes: set[tuple[int, int]] = set()
+                cal_shas: set[str] = set()
+                for c_dig in fetcher.digests:
+                    c_norm = os.path.normpath(c_dig['path'])
+                    cal_norm_paths.add(c_norm)
+                    cal_shas.add(str(c_dig['sha256']).strip().lower())
+                    cn, cr, ci = _path_and_inode_identity(c_norm)
+                    cal_norm_paths.add(cn)
+                    cal_real_paths.add(cr)
+                    if ci is not None:
+                        cal_inodes.add(ci)
 
                 for dig in fetcher.digests:
                     st_name = path_to_state.get(dig['path'], 'UNKNOWN')
@@ -559,11 +582,14 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                     obs_ts = observed.get('observed_at')
                     w_path = observed.get('source_path')
                     w_sha = observed.get('source_sha256')
+                    raw_w_path = w_path.strip() if isinstance(w_path, str) else ''
                     if (
                         not obs_ts
                         or not isinstance(w_path, str)
-                        or not w_path.strip()
-                        or not os.path.isabs(w_path.strip())
+                        or not raw_w_path
+                        or '\x00' in raw_w_path
+                        or not os.path.isabs(raw_w_path)
+                        or '..' in Path(raw_w_path).parts
                         or not isinstance(w_sha, str)
                         or not _HEX64.fullmatch(w_sha.strip().lower())
                     ):
@@ -576,26 +602,19 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                             'error': 'ra_calendar_witness_independence_unproven',
                         })
                         continue
-                    norm_w_path = os.path.normpath(w_path.strip())
+                    norm_w_path = os.path.normpath(raw_w_path)
                     norm_w_sha = w_sha.strip().lower()
-                    norm_cal_path = os.path.normpath(dig['path'])
-                    norm_cal_sha = str(dig['sha256']).strip().lower()
-                    try:
-                        real_w_path = os.path.realpath(norm_w_path)
-                        real_cal_path = os.path.realpath(norm_cal_path)
-                        real_prod_paths = {os.path.realpath(p) for p in prod_paths}
-                    except OSError:
-                        real_w_path = norm_w_path
-                        real_cal_path = norm_cal_path
-                        real_prod_paths = prod_paths
+                    w_norm_sys, real_w_path, _w_pre_inode = _path_and_inode_identity(norm_w_path)
                     w_id = str(observed.get('witness_id') or '').strip()
                     w_thread = str(observed.get('thread_id') or '').strip()
                     if (
-                        norm_w_path == norm_cal_path
-                        or real_w_path == real_cal_path
-                        or norm_w_sha == norm_cal_sha
+                        norm_w_path in cal_norm_paths
+                        or w_norm_sys in cal_norm_paths
+                        or real_w_path in cal_real_paths
+                        or norm_w_sha in cal_shas
                         or norm_w_path in prod_paths
-                        or real_w_path in real_prod_paths
+                        or w_norm_sys in prod_paths
+                        or real_w_path in prod_real_paths
                         or norm_w_sha in prod_shas
                         or (w_id and w_id in prod_ids)
                         or (w_thread and w_thread in prod_threads)
@@ -608,6 +627,59 @@ def _build_au_expected_census(dev_index, sources) -> dict:
                             'state': st_name,
                             'witness_path': norm_w_path,
                             'witness_sha256': norm_w_sha,
+                        })
+                        continue
+                    try:
+                        w_fd = _open_regular_fd(norm_w_path)
+                        with os.fdopen(w_fd, 'rb') as w_fh:
+                            w_stat = os.fstat(w_fh.fileno())
+                            w_inode = (w_stat.st_dev, w_stat.st_ino)
+                            w_digest = hashlib.sha256()
+                            for chunk in iter(lambda: w_fh.read(1024 * 1024), b''):
+                                w_digest.update(chunk)
+                            actual_w_sha = w_digest.hexdigest()
+                    except (OSError, ValueError) as exc:
+                        cal_witness_ok = False
+                        ra_calendar_provenance = 'blocked'
+                        err_code = (
+                            'external_volume_not_mounted'
+                            if 'external_volume_not_mounted' in str(exc)
+                            else f'ra_calendar_witness_file_invalid: {type(exc).__name__}: {exc}'
+                        )
+                        source_errors.append({
+                            'source': 'ra_calendars',
+                            'date': d,
+                            'state': st_name,
+                            'error': err_code,
+                        })
+                        continue
+                    if (
+                        w_inode in cal_inodes
+                        or w_inode in prod_inodes
+                        or actual_w_sha in cal_shas
+                        or actual_w_sha in prod_shas
+                    ):
+                        cal_witness_ok = False
+                        ra_calendar_provenance = 'blocked'
+                        conflicts.append({
+                            'kind': 'ra_calendar_witness_not_independent',
+                            'date': d,
+                            'state': st_name,
+                            'witness_path': norm_w_path,
+                            'witness_sha256': actual_w_sha,
+                        })
+                        continue
+                    if actual_w_sha != norm_w_sha:
+                        cal_witness_ok = False
+                        ra_calendar_provenance = 'blocked'
+                        source_errors.append({
+                            'source': 'ra_calendars',
+                            'date': d,
+                            'state': st_name,
+                            'error': 'ra_calendar_witness_sha_mismatch',
+                            'witness_path': norm_w_path,
+                            'expected_sha256': norm_w_sha,
+                            'actual_sha256': actual_w_sha,
                         })
                         continue
                     try:

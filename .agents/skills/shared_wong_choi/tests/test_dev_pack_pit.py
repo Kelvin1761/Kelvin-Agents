@@ -563,6 +563,21 @@ def test_pr2c_au_production_future_invariance_and_symlink_parent(tmp_path):
         assert c['leak_probe']['caught'] is True, name
         assert c.get('production_builder'), name
 
+    # PR2d3: synthetic/flag-toggling leak_probe_builder MUST be rejected when allow_synthetic=False
+    bad_probe_cases = dict(prod_cases)
+    bad_probe_cases['au_whole_page_cumulative'] = dict(
+        prod_cases['au_whole_page_cumulative'],
+        leak_probe_builder=lambda inputs: {'H1': {'flag': len(inputs['runs'])}},
+    )
+    res_bad_probe = pit.check_au_future_invariance(bad_probe_cases)
+    assert not res_bad_probe['verified'] and res_bad_probe['reason'] == 'synthetic_leak_probe_rejected'
+    assert 'au_whole_page_cumulative' in res_bad_probe['failed_checks']
+
+    # PR2d3: _au_probe_ly_latest catches a future snapshot JSONL row even when cache dict is unchanged
+    ly_case = prod_cases['au_ly_latest_cache']
+    ly_snap_only_future = dict(ly_case['future_inputs'], cache=ly_case['base_inputs']['cache'])
+    assert pit._au_probe_ly_latest(ly_snap_only_future) != pit._au_probe_ly_latest(ly_case['base_inputs'])
+
     # Symlink parent directory rejected by verify_snapshot_bundle & _sha256_file
     real_snap_parent = tmp_path / 'real_meeting'
     snap = real_snap_parent / '_prediction_snapshots'

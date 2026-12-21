@@ -1049,6 +1049,81 @@ _AU_PRODUCTION_ADAPTERS: dict[str, Callable] = {
 }
 
 
+def _au_probe_whole_page(inputs: Mapping) -> dict:
+    """Reference leak probe: ignores run date cutoff and aggregates all rows (including future)."""
+    all_rows = inputs['runs']
+    return {'H1': {'stats': {'Career': f'{len(all_rows)}: {sum(1 for r in all_rows if r.get("pos") == "1")}-0-0'}}}
+
+
+def _au_probe_ly_latest(inputs: Mapping) -> dict:
+    """Reference leak probe: reads latest cache or snapshot JSONL row ignoring race_date cutoff."""
+    latest: dict[str, tuple[str, Mapping, str]] = {}
+    for key, entry in (inputs.get('cache') or {}).items():
+        if isinstance(entry, Mapping) and isinstance(entry.get('stats'), Mapping):
+            ts = str(entry.get('fetched_at') or '')
+            cur = latest.get(key)
+            if cur is None or ts >= cur[0]:
+                latest[key] = (ts, entry['stats'], ts)
+    cache_path = inputs.get('cache_path')
+    if cache_path:
+        snap_path = Path(cache_path).parent / 'AU_Sportsbet_People_Snapshots.jsonl'
+        try:
+            snap_fd = os.open(snap_path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            snap_fd = -1
+        if snap_fd != -1:
+            try:
+                if not stat.S_ISREG(os.fstat(snap_fd).st_mode):
+                    raise ValueError(f'snapshot path is not a regular file: {snap_path}')
+                with os.fdopen(snap_fd, 'r', encoding='utf-8') as fh:
+                    snap_fd = -1
+                    for line in fh:
+                        if not line.strip():
+                            continue
+                        rec = json.loads(line)
+                        key = rec.get('key')
+                        stats = rec.get('stats')
+                        if key and isinstance(stats, Mapping):
+                            ts = str(rec.get('captured_at') or '')
+                            cur = latest.get(key)
+                            if cur is None or ts >= cur[0]:
+                                latest[key] = (ts, stats, ts)
+            finally:
+                if snap_fd != -1:
+                    os.close(snap_fd)
+    out: dict[str, dict] = {}
+    for key, (_ts, stats, fetched_at) in sorted(latest.items()):
+        st = stats.get('12 Months') or {}
+        out[str(key)] = {
+            'ly': f"{st['starts']}:{st['1st']}-{st['2nd']}-{st['3rd']}",
+            'fetched_at': fetched_at,
+        }
+    return out
+
+
+def _au_probe_draw_history(inputs: Mapping) -> dict:
+    """Reference leak probe: computes win rate across all historical_results (including future)."""
+    hist = inputs['historical_results']
+    win_rate = sum(r['win'] for r in hist) / max(1, len(hist))
+    return {f'b{i}': {'adj': round(win_rate, 8)} for i in range(len(inputs['barriers']))}
+
+
+def _au_probe_undated_tier(inputs: Mapping) -> dict:
+    """Reference leak probe: returns all ratings ignoring as_of < race_date cutoff."""
+    return {
+        str(rid): {'known': bool(rating), 'tier': rating.get('tier') if isinstance(rating, Mapping) else None}
+        for rid, rating in sorted(inputs['ratings'].items())
+    }
+
+
+_AU_PRODUCTION_LEAK_PROBES: dict[str, Callable] = {
+    'au_whole_page_cumulative': _au_probe_whole_page,
+    'au_ly_latest_cache': _au_probe_ly_latest,
+    'au_full_history_draw_matrix': _au_probe_draw_history,
+    'au_undated_jockey_trainer_tier': _au_probe_undated_tier,
+}
+
+
 def build_au_production_invariance_cases(work_dir: Path) -> dict[str, dict]:
     """Build isolated offline fixture cases wired to the 4 real AU production builders."""
     root = Path(work_dir)
@@ -1075,10 +1150,6 @@ def build_au_production_invariance_cases(work_dir: Path) -> dict[str, dict]:
     future_runs = [_run_row('2026-08-10', '1')] + base_runs
     control_runs = [_run_row('2026-07-20', '1'), _run_row('2026-07-05', '1')]
 
-    def _probe_whole_page(inputs: Mapping) -> dict:
-        all_rows = inputs['runs']
-        return {'H1': {'stats': {'Career': f'{len(all_rows)}: {sum(1 for r in all_rows if r.get("pos") == "1")}-0-0'}}}
-
     # 2. au_ly_latest_cache -> sb_people_stats.load_as_of
     base_dir = root / 'ly_base'
     fut_dir = root / 'ly_future'
@@ -1103,38 +1174,21 @@ def build_au_production_invariance_cases(work_dir: Path) -> dict[str, dict]:
         snap_line('2026-08-04T00:00:00+00:00', ctrl_stats), encoding='utf-8',
     )
 
-    def _probe_ly_latest(inputs: Mapping) -> dict:
-        entry = inputs['cache']['jockey|j1']
-        st = entry['stats']['12 Months']
-        return {'jockey|j1': {'ly': f"{st['starts']}:{st['1st']}-{st['2nd']}-{st['3rd']}", 'fetched_at': entry['fetched_at']}}
-
     # 3. au_full_history_draw_matrix -> au_racing_engine.draw.adjustments (matrix retired)
     base_barriers = [1, 2, 3, 4, 5, 6, 7, 8]
     ctrl_barriers = [8, 2, 3, 4, 5, 6, 7, 1]
 
-    def _probe_draw_history(inputs: Mapping) -> dict:
-        hist = inputs['historical_results']
-        win_rate = sum(r['win'] for r in hist) / max(1, len(hist))
-        return {f'b{i}': {'adj': round(win_rate, 8)} for i in range(len(inputs['barriers']))}
-
-    # 4. au_undated_jockey_trainer_tier -> RacingEngine._rating_known_at_race
-    def _probe_undated_tier(inputs: Mapping) -> dict:
-        return {
-            str(rid): {'known': bool(rating), 'tier': rating.get('tier') if isinstance(rating, Mapping) else None}
-            for rid, rating in sorted(inputs['ratings'].items())
-        }
-
     return {
         'au_whole_page_cumulative': {
             'builder': _au_prod_whole_page_cumulative,
-            'leak_probe_builder': _probe_whole_page,
+            'leak_probe_builder': _au_probe_whole_page,
             'base_inputs': {'runs': base_runs, 'date_str': race_date, 'venue': 'Randwick', 'distance': 1200, 'jockey': 'J1'},
             'future_inputs': {'runs': future_runs, 'date_str': race_date, 'venue': 'Randwick', 'distance': 1200, 'jockey': 'J1'},
             'control_inputs': {'runs': control_runs, 'date_str': race_date, 'venue': 'Randwick', 'distance': 1200, 'jockey': 'J1'},
         },
         'au_ly_latest_cache': {
             'builder': _au_prod_ly_latest_cache,
-            'leak_probe_builder': _probe_ly_latest,
+            'leak_probe_builder': _au_probe_ly_latest,
             'base_inputs': {
                 'race_date': race_date,
                 'keys': ['jockey|j1'],
@@ -1156,28 +1210,40 @@ def build_au_production_invariance_cases(work_dir: Path) -> dict[str, dict]:
         },
         'au_full_history_draw_matrix': {
             'builder': _au_prod_full_history_draw_matrix,
-            'leak_probe_builder': _probe_draw_history,
+            'leak_probe_builder': _au_probe_draw_history,
             'base_inputs': {'barriers': base_barriers, 'historical_results': [{'date': '2026-07-01', 'win': 1}]},
             'future_inputs': {'barriers': base_barriers, 'historical_results': [{'date': '2026-07-01', 'win': 1}, {'date': '2026-08-12', 'win': 0}]},
             'control_inputs': {'barriers': ctrl_barriers, 'historical_results': [{'date': '2026-07-01', 'win': 1}]},
         },
         'au_undated_jockey_trainer_tier': {
             'builder': _au_prod_undated_jockey_trainer_tier,
-            'leak_probe_builder': _probe_undated_tier,
+            'leak_probe_builder': _au_probe_undated_tier,
             'base_inputs': {
                 'race_date': race_date,
                 'pit_today': pit_today,
-                'ratings': {'j1': {'tier': 'T2', 'as_of': '2026-07-01'}, 'j2': {'tier': 'T1', 'as_of': ''}},
+                'ratings': {
+                    'j1': {'tier': 'T2', 'as_of': '2026-07-01'},
+                    'j2': {'tier': 'T1', 'as_of': ''},
+                    'j3': {'tier': 'T1', 'as_of': '2026-08-12'},
+                },
             },
             'future_inputs': {
                 'race_date': race_date,
                 'pit_today': pit_today,
-                'ratings': {'j1': {'tier': 'T2', 'as_of': '2026-07-01'}, 'j2': {'tier': 'T3', 'as_of': ''}},
+                'ratings': {
+                    'j1': {'tier': 'T2', 'as_of': '2026-07-01'},
+                    'j2': {'tier': 'T3', 'as_of': ''},
+                    'j3': {'tier': 'T3', 'as_of': '2026-08-12'},
+                },
             },
             'control_inputs': {
                 'race_date': race_date,
                 'pit_today': pit_today,
-                'ratings': {'j1': {'tier': 'T1', 'as_of': '2026-07-01'}, 'j2': {'tier': 'T1', 'as_of': ''}},
+                'ratings': {
+                    'j1': {'tier': 'T1', 'as_of': '2026-07-01'},
+                    'j2': {'tier': 'T1', 'as_of': ''},
+                    'j3': {'tier': 'T1', 'as_of': '2026-08-12'},
+                },
             },
         },
     }
@@ -1305,6 +1371,22 @@ def check_au_future_invariance(
             failed.append(name)
             first_reason = first_reason or 'leak_probe_missing'
             continue
+        if not allow_synthetic and require_positive_control:
+            expected_probe = _AU_PRODUCTION_LEAK_PROBES.get(name)
+            if leak_probe_builder is not expected_probe:
+                results[name] = {
+                    'status': 'blocked',
+                    'verified': False,
+                    'label': name,
+                    'reason': 'synthetic_leak_probe_rejected',
+                    'production_builder': prod_qual,
+                    'detail': '要求真正參考 leak probe，唔准用合成／切 flag 探針當過關',
+                    'diffs': [],
+                    'positive_control_ok': False,
+                }
+                failed.append(name)
+                first_reason = first_reason or 'synthetic_leak_probe_rejected'
+                continue
         res = check_future_invariance(
             builder,
             spec['base_inputs'],
