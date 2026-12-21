@@ -289,6 +289,14 @@ AU_ORCH = AU_SKILL / "au_wong_choi" / "scripts" / "au_orchestrator.py"
 AU_AUTO_ORCH = AU_SKILL / "au_wong_choi_auto" / "scripts" / "au_auto_orchestrator.py"
 # Reports can be written before validation fails; only a successful retry clears this.
 ANALYSIS_PENDING = ".analysis_pending"
+# 19:00 evening-analyse 預熱完成嘅標記：分析用 19:00 頁／價，**唔准**出單、補發或者上板。
+# 之後任何非預熱分析（22:30 evening、早更）見到就當未完成、強制重新抓頁再評分，成功先剷
+# （Astra 2026-12-21 第七輪：`--skip-analysis` 補發會將預熱報告連舊價上板）。
+PREWARM_ONLY = ".prewarm_only"
+
+
+def is_prewarm_only(folder: Path) -> bool:
+    return (Path(folder) / PREWARM_ONLY).exists()
 REFLECTOR = AU_SKILL / "au_reflector" / "scripts" / "au_reflector_orchestrator.py"
 SB_RESULTS_CSV = AU_SKILL / "sb_results_csv.py"
 RESULTS_INGEST = (AU_SKILL / "au_wong_choi_auto" / "scripts"
@@ -2944,7 +2952,7 @@ def rotate_for_fairness(pending: list) -> list:
 
 
 def warm_race_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
-                    label: str) -> list[str]:
+                    label: str, *, force: bool = False) -> list[str]:
     """**逐場**攞賽事頁落 cache。撞到拒絕即刻停，回已經有 cache 嘅 raceId。
 
     ⚠️ 點解唔直接交 `claw_sportsbet_form.py` 成個馬場：佢內部個 loop 撞到一場
@@ -2956,7 +2964,7 @@ def warm_race_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
     from claw_sportsbet_form import BASE
     from sb_browser_fetch import cache_path
     ready: list[str] = []
-    force = runlog.data.get("mode") == "evening"
+    force = force or runlog.data.get("mode") == "evening"
     for index, race_id in enumerate(race_ids, 1):
         url = f"{BASE}/{meeting_id}/{race_id}/"
         if not force and cache_path(url).exists():
@@ -3200,8 +3208,11 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     scored = sorted(int(re.search(r"Race_(\d+)_", p.name).group(1))
                     for p in existing.glob("Race_*_Auto_Analysis.md")) \
         if existing is not None else []
+    prewarm = runlog.data.get("mode") == "evening-analyse"
+    stale_prewarm = existing is not None and not prewarm and is_prewarm_only(existing)
     complete = (existing is not None
                 and not (existing / ANALYSIS_PENDING).exists()
+                and not stale_prewarm
                 and meeting_is_complete(have, scored, expected))
 
     if complete and not force_reanalyse:
@@ -3213,7 +3224,8 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
         # A retry with a complete set of cached cards must not jump over the
         # current timetable/RA checks if extraction previously stopped here.
         raise TemporaryFailure("上輪抽取未完成時間表及 RA 核對，等候完整重試")
-    if runlog.site_refusing and len(have) >= expected and runlog.data.get("mode") != "evening":
+    if (runlog.site_refusing and len(have) >= expected and runlog.data.get("mode") != "evening"
+            and not stale_prewarm):
         # 頁都齊，只係未評分 —— 評分係純本機，唔使出網，照做。
         folder = existing
     elif runlog.site_refusing:
@@ -3226,7 +3238,8 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
         folder = existing if existing is not None \
             else AU_RACING / meeting_key(day, venue, expected)
         with race_page_plan(day, plan):
-            ready = warm_race_pages(runlog, plan["meetingId"], races, f"{day} {venue}")
+            ready = warm_race_pages(runlog, plan["meetingId"], races, f"{day} {venue}",
+                                    **({"force": True} if stale_prewarm else {}))
         if not ready:
             raise TemporaryFailure(outbound_gate_message(
                 runlog,
@@ -3323,11 +3336,14 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     # ⚠️ 19:00 evening-analyse 只係預熱：**唔准**寫賠率快照（Sportsbet 或 Betfair）。
     # 出單／ROI／Benter 一律取「最早快照」= 分析時價；19:00 一寫，22:30 出單就會用 3 個半鐘
     # 前嘅舊價（Astra 2026-12-21 第四、五輪 FIX）。22:30 evening 完整重做先寫 `analysis`。
-    if runlog.data.get("mode") == "evening-analyse":
+    if prewarm:
+        (folder / PREWARM_ONLY).write_text(
+            "19:00 預熱分析：唔准出單／補發／上板，等非預熱 run 重新抓頁評分。\n", encoding="utf-8")
         runlog.step("odds-snapshot", "skipped_prewarm", meeting=folder.name,
                     label="analysis", scored=len(scored))
         odds_races = None
     else:
+        (folder / PREWARM_ONLY).unlink(missing_ok=True)
         odds_races = record_odds_snapshot(folder, "analysis")
         record_betfair_prices(runlog, folder, "analysis")
     if odds_races is None:
@@ -5356,6 +5372,8 @@ def unpublished_local_meetings(payload: dict, already: list[Path],
             continue
         if (folder / ANALYSIS_PENDING).exists():
             continue  # Failed/interrupted validation is not unpublished success.
+        if is_prewarm_only(folder):
+            continue  # 19:00 預熱，未經 22:30／早更重新分析，唔准補發。
         try:
             day = datetime.strptime(folder.name[:10], "%Y-%m-%d").date()
         except ValueError:

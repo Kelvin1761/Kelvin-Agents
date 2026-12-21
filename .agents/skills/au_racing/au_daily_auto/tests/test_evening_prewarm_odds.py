@@ -46,6 +46,35 @@ def _analyse(folder: Path, mode: str, place: str):
     return log, betfair
 
 
+def _full_analyse(folder: Path, mode: str, place: str) -> list:
+    """網絡通嘅非預熱分析：經 warm_race_pages 重新抓頁，回每次 force 值。"""
+    _formguide(folder, place)
+    log = MagicMock()
+    log.site_refusing = False
+    log.data = {"races_added": [], "mode": mode}
+    forced = []
+
+    def run(cmd, **_k):
+        if any("claw" in str(c) for c in cmd):
+            (folder / "Meeting_Summary.md").write_text("ok")
+            return 0, "updated races: 1,2"
+        for race in (1, 2):
+            (folder / f"Race_{race}_Auto_Analysis.md").write_text("report")
+        return 0, "ok"
+
+    with patch.object(S, "find_meeting_dir", return_value=folder), \
+         patch.object(S, "race_numbers", return_value=[1, 2]), \
+         patch.object(S, "ensure_mapping"), \
+         patch.object(S, "warm_race_pages", side_effect=lambda *a, force=False: forced.append(force) or ["123", "124"]), \
+         patch.object(S, "warm_people_pages"), patch.object(S, "warm_speedmap_pages"), \
+         patch.object(S, "_claw_updated_races", return_value={1, 2}), \
+         patch.object(S, "apply_ra_ratings"), patch.object(S, "_has_unupdated_races", return_value=False), \
+         patch.object(S, "run_cmd", side_effect=run), patch.object(S, "record_betfair_prices") as betfair:
+        S.analyse_one_meeting(log, "2026-12-22", PLAN)
+    betfair.assert_called_once()
+    return forced
+
+
 def test_prewarm_writes_no_odds_snapshot_and_2230_price_is_first(tmp_path):
     folder = tmp_path / "2026-12-22 Fixture Race 1-2"
     folder.mkdir()
@@ -55,9 +84,8 @@ def test_prewarm_writes_no_odds_snapshot_and_2230_price_is_first(tmp_path):
     steps = [c.args[:2] for c in log.step.call_args_list]
     assert ("odds-snapshot", "skipped_prewarm") in steps
 
-    # 22:30 evening 完整路徑要出網（另有測試）；呢度用唔出網嘅非預熱 mode 代表「下一次正式分析」。
-    _log, betfair = _analyse(folder, "noon", "1.8")
-    betfair.assert_called_once()
+    # 下一次正式分析（22:30 evening 同樣經完整抓頁路徑）。
+    assert _full_analyse(folder, "noon", "1.8") == [True]
     hist = json.loads((folder / S.ODDS_HISTORY).read_text(encoding="utf-8"))
     for race in ("1", "2"):
         keys = sorted(hist[race])
@@ -112,3 +140,36 @@ def test_sidecar_older_than_page_is_ignored(tmp_path):
     assert C._odds_sidecar(page) == {}
     os.utime(sidecar, (1_000_000 + 12_601, 1_000_000 + 12_601))  # HTTP：HTML 之後先寫 sidecar
     assert C._odds_sidecar(page)["odds"]["1"]["win"] == 5.0
+
+
+def test_prewarm_marker_blocks_publish_and_is_cleared_by_next_analysis(tmp_path):
+    """Astra 第七輪：`--skip-analysis` 補發唔准將預熱報告上板；之後正式分析要重新抓頁再剷標記。"""
+    import au_betting as B
+    import au_progressive_publish as P
+
+    folder = tmp_path / "2026-12-22 Fixture Race 1-2"
+    folder.mkdir()
+    _analyse(folder, "evening-analyse", "2.2")
+    assert S.is_prewarm_only(folder)
+    assert B._is_incomplete_meeting(folder)
+    with patch.object(S, "live_meeting_dirs", return_value=[folder]):
+        assert S.unpublished_local_meetings({"meetings": []}, [], S.date(2026, 12, 21)) == []
+    with pytest.raises(ValueError, match="prewarm"):
+        P.freeze_meeting(folder, tmp_path / "out", meeting_name=folder.name)
+
+    # 下一次非預熱分析：唔可以當「已完成」跳過，要強制重新抓頁（site_refusing 都唔准用快取捷徑）。
+    log = MagicMock()
+    log.site_refusing = True
+    log.data = {"races_added": [], "mode": "morning"}
+    with patch.object(S, "find_meeting_dir", return_value=folder), \
+         patch.object(S, "race_numbers", return_value=[1, 2]), \
+         patch.object(S, "ensure_mapping"):
+        with pytest.raises(S.TemporaryFailure):
+            S.analyse_one_meeting(log, "2026-12-22", PLAN)
+    assert S.is_prewarm_only(folder)
+
+    forced = _full_analyse(folder, "noon", "1.8")
+    assert forced == [True]
+    assert not S.is_prewarm_only(folder)
+    assert not B._is_incomplete_meeting(folder)
+

@@ -152,7 +152,7 @@ def _venue(name: str) -> str:
 
 def _is_incomplete_meeting(folder: Path) -> bool:
     """失敗／未完成嘅場次（有 `.analysis_pending` 或少於 `Race 1-N` 評分檔）唔准出單。"""
-    if (folder / ".analysis_pending").exists():
+    if (folder / ".analysis_pending").exists() or (folder / ".prewarm_only").exists():
         return True
     match = re.search(r" Race 1-(\d+)$", folder.name)
     if match:
