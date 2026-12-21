@@ -1,0 +1,18 @@
+{
+  "protocol": "EXP-20261221-05",
+  "outcomes_read": false,
+  "totals": {
+    "settled_or_not_eligible_races": 0,
+    "eligible_three_windows": 2140,
+    "strict_narrow": 8
+  },
+  "narrow_days": 4,
+  "narrow_by_day": {
+    "2026-11-07": 4,
+    "2026-11-14": 2,
+    "2026-11-18": 1,
+    "2026-11-28": 1
+  },
+  "field_size_median": 8.5,
+  "seed": 7
+}
