@@ -1987,6 +1987,129 @@ def test_pr2d2_hkjc_missing_day_and_misdated_sectional(tmp_path):
     assert not cmp_res['verified'] and cmp_res['reason'] == 'missing_day'
 
 
+def test_pr2d2_r2_hkjc_both_omit_day_and_no_independent_source(tmp_path):
+    """PR2d2 r2 (1): HKJC blocks when dev_index.dates and calendar both omit 2020-09-09, or raw dirs lack independence."""
+    days = [
+        ('2020-09-06', '沙田', 1),
+        ('2021-09-05', '沙田', 1),
+        ('2022-09-11', '跑馬地', 1),
+        ('2023-09-10', '沙田', 1),
+    ]
+    seasons = list(dev_pack_census.HKJC_DEV_SEASONS)
+
+    # Both dev_index.dates and official_calendar omit 2020-09-09 while raw dirs still hold it
+    src_both_omit = _build_hkjc_fixture(tmp_path / 'both_omit', days + [('2020-09-09', '跑馬地', 1)])
+    src_both_omit['official_calendar'] = [
+        e for e in src_both_omit['official_calendar'] if e['date'] != '2020-09-09'
+    ]
+    res_both = dev_pack_census.build_expected_census(
+        'hkjc', {'dates': [d[0] for d in days]}, src_both_omit,
+    )
+    assert res_both['status'] == 'blocked' and res_both['verified'] is False
+    assert '2020-09-09' in res_both['missing_days']
+    assert 'missing_day' in res_both['blockers']
+    assert any(c.get('kind') == 'missing_day_in_calendar' and c.get('date') == '2020-09-09' for c in res_both['conflicts'])
+    assert any(c.get('kind') == 'missing_day_in_dev_index' and c.get('date') == '2020-09-09' for c in res_both['conflicts'])
+
+    # Same directory passed for both raw sources -> unverifiable
+    src_same_dir = _build_hkjc_fixture(tmp_path / 'same_dir', days)
+    src_same_dir['raw_sectionals_dir'] = src_same_dir['raw_results_dir']
+    res_same = dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src_same_dir)
+    assert res_same['status'] == 'blocked' and res_same['verified'] is False
+    assert res_same['reason'] == 'unverifiable'
+
+    # Empty raw results directory (no independent raw race dates) -> unverifiable
+    src_empty_raw = _build_hkjc_fixture(tmp_path / 'empty_raw', days)
+    empty_res = tmp_path / 'empty_results'
+    empty_res.mkdir()
+    src_empty_raw['raw_results_dir'] = str(empty_res)
+    res_empty = dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src_empty_raw)
+    assert res_empty['status'] == 'blocked' and res_empty['verified'] is False
+    assert res_empty['reason'] == 'unverifiable'
+
+
+def test_pr2d2_r2_hkjc_sectional_form_header_and_footer_only(tmp_path):
+    """PR2d2 r2 (2): form right + header wrong, footer update-date-only, and form-only all fail closed."""
+    import gzip
+
+    days = [
+        ('2020-09-06', '沙田', 1),
+        ('2021-09-05', '沙田', 1),
+        ('2022-09-11', '跑馬地', 1),
+        ('2023-09-10', '沙田', 1),
+    ]
+    seasons = list(dev_pack_census.HKJC_DEV_SEASONS)
+    table_html = (
+        '<table class="race_table">'
+        '<tr><td>1</td><td>1</td><td><a href="?horseid=HK_2020_A001">A</a></td></tr>'
+        '<tr><td>2</td><td>2</td><td><a href="?horseid=HK_2020_A002">B</a></td></tr>'
+        '</table>'
+    )
+
+    def _run_with_sec(tag: str, sec_body: str) -> dict:
+        src = _build_hkjc_fixture(tmp_path / tag, days)
+        sec_path = Path(src['raw_sectionals_dir']) / '2020' / '2020-09-06_R01.html.gz'
+        sec_path.write_bytes(gzip.compress(f'<html><body>{sec_body}{table_html}</body></html>'.encode('utf-8')))
+        return dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src)
+
+    # Form date right (06/09/2020) but header date wrong (07/09/2020)
+    res_hdr_wrong = _run_with_sec(
+        'hdr_wrong',
+        '<form action="/sectional?RaceDate=06/09/2020"></form>'
+        '<div class="race_head">07/09/2020 第 1 場 沙田</div>',
+    )
+    assert res_hdr_wrong['status'] == 'blocked' and res_hdr_wrong['verified'] is False
+    assert any(e.get('error') == 'sectional_date_mismatch' for e in res_hdr_wrong['source_errors'])
+
+    # Footer 更新日期 only (no race-date header)
+    res_footer_only = _run_with_sec(
+        'footer_only',
+        '第 1 場 沙田<footer>更新日期: 06/09/2020</footer>',
+    )
+    assert res_footer_only['status'] == 'blocked' and res_footer_only['verified'] is False
+    assert any(e.get('error') == 'sectional_date_missing' for e in res_footer_only['source_errors'])
+
+    # Plain <p>更新日期 only (no <footer> tag)
+    res_p_update_only = _run_with_sec(
+        'p_update_only',
+        '第 1 場 沙田<p>更新日期: 06/09/2020</p>',
+    )
+    assert res_p_update_only['status'] == 'blocked' and res_p_update_only['verified'] is False
+    assert any(e.get('error') == 'sectional_date_missing' for e in res_p_update_only['source_errors'])
+
+    # Form date right + footer 更新日期 only (missing header race date)
+    res_form_footer = _run_with_sec(
+        'form_footer',
+        '<form action="/sectional?RaceDate=06/09/2020"></form>第 1 場 沙田<footer>更新日期: 06/09/2020</footer>',
+    )
+    assert res_form_footer['status'] == 'blocked' and res_form_footer['verified'] is False
+    assert any(e.get('error') == 'sectional_date_missing' for e in res_form_footer['source_errors'])
+
+    # Positive: header race date + form date + year dir all agree (ignoring footer 更新日期)
+    res_agree = _run_with_sec(
+        'agree_all',
+        '<form action="/sectional?RaceDate=06/09/2020"></form>'
+        '<div class="raceMeeting_select">賽事日期: 06/09/2020 沙田 09/09/2020</div>'
+        '第 1 場 沙田<footer>更新日期: 08/09/2020</footer>',
+    )
+    assert res_agree['status'] == 'verified' and res_agree['verified'] is True
+
+
+def test_pr2d2_r2_compare_census_missing_days_hkjc_only():
+    """PR2d2 r2 (3): missing_days gate in compare_census applies only to HKJC, leaving NBA unchanged."""
+    nba_res = dpv.compare_census(
+        {'domain': 'nba', 'status': 'verified', 'verified': True, 'missing_days': ['2026-10-25'], 'ids': ['401']},
+        {'domain': 'nba', 'ids': ['401']},
+    )
+    assert nba_res['verified'] is True and nba_res['status'] == 'verified'
+
+    hkjc_res = dpv.compare_census(
+        {'domain': 'hkjc', 'status': 'verified', 'verified': True, 'missing_days': ['2020-09-09'], 'races': []},
+        {'domain': 'hkjc', 'races': []},
+    )
+    assert hkjc_res['verified'] is False and hkjc_res['reason'] == 'missing_day'
+
+
 def test_pr2d2_domain_gate_and_no_obtainable_publisher_token(tmp_path, monkeypatch):
     """PR2d2 (B): verify_attestation_fields enforces domain gates and no publisher token is obtainable."""
     assert not hasattr(dpv, '_PUBLISH_TOKENS')
