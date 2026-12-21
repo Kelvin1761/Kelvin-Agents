@@ -343,11 +343,11 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 profile="race_shape_v2_legacy_hv", action="夠數之後睇 legacy 有冇好過 live V3（rollback 對照）",
                 decided="2026-10-27 review：27 場舊版冇一項贏（Good −1、頭五捕捉／NDCG CI 全負）→ 維持 V3"),
     ForwardTest("race_shape_st_draw70", "沙田 draw70", "EXP-20260929-02", "shadow_profile", 80,
-                profile="race_shape_st_draw70"),
+                profile="race_shape_st_draw70", decided="Kelvin 12-21 停：dev 四季 REJECT"),
     ForwardTest("race_shape_legacy_unbounded", "形勢 winsor10 rollback 對照", "EXP-20261008-03", "shadow_profile", 80,
                 profile="race_shape_legacy_unbounded", action="ledger 已有 rollback gate；夠數睇 gate 狀態"),
     ForwardTest("trainer_recency_st_early90", "沙田季初練馬師 90 日", "EXP-20261005-01", "shadow_profile", 80,
-                profile="trainer_recency_st_early90"),
+                profile="trainer_recency_st_early90", decided="Kelvin 12-21 停：dev 四季 REJECT"),
     # pre_race_draw_context_v2 已經上線（EXP-20261007-01），由 v1_generic 做 rollback 對照。
     ForwardTest("pre_race_draw_context_v1_generic", "賽前檔位 v1 rollback 對照", "EXP-20261007-01", "shadow_profile", 20,
                 profile="pre_race_draw_context_v1_generic", action="夠數之後睇 v1 有冇好過 live（rollback 對照）",

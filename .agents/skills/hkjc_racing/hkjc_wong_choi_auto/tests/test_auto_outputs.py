@@ -131,9 +131,7 @@ class AutoOutputTests(unittest.TestCase):
                 {
                     "incident_reliability",
                     "weight_refit_t02",
-                    "race_shape_st_draw70",
                     "race_shape_legacy_unbounded",
-                    "trainer_recency_st_early90",
                 },
                 set(horse["python_auto"]["shadow_profiles"]),
             )
@@ -141,9 +139,7 @@ class AutoOutputTests(unittest.TestCase):
                 {
                     "incident_reliability",
                     "weight_refit_t02",
-                    "race_shape_st_draw70",
                     "race_shape_legacy_unbounded",
-                    "trainer_recency_st_early90",
                 },
                 set(updated["python_auto_shadow_verdicts"]),
             )
@@ -236,29 +232,6 @@ class AutoOutputTests(unittest.TestCase):
 
 
 
-
-    def test_sha_tin_draw70_shadow_is_turf_only_and_keeps_live_unchanged(self) -> None:
-        logic = _logic()
-        horse = logic["horses"]["1"]
-        turf_engine = RacingEngine(horse, {"venue": "沙田", "track": "草地", "distance": "1650"})
-        baseline = turf_engine.analyze_horse()
-        shadow = turf_engine.build_shadow_profile("race_shape_st_draw70", base_auto=baseline)
-        components = shadow["race_shape_components"]
-        expected = (
-            0.70 * components["draw"]
-            + 0.15 * components["historical_lane_fit"]
-            + 0.15 * components["historical_trip_consumption"]
-        )
-
-        self.assertTrue(shadow["applied"])
-        self.assertAlmostEqual(shadow["matrix_scores"]["race_shape"], expected, places=2)
-        self.assertEqual(baseline["matrix_scores"], turf_engine.analyze_horse()["matrix_scores"])
-
-        awt_engine = RacingEngine(horse, {"venue": "沙田", "track": "全天候跑道", "distance": "1650"})
-        awt_baseline = awt_engine.analyze_horse()
-        awt_shadow = awt_engine.build_shadow_profile("race_shape_st_draw70", base_auto=awt_baseline)
-        self.assertFalse(awt_shadow["applied"])
-        self.assertEqual(awt_shadow["matrix_scores"], awt_baseline["matrix_scores"])
 
     def test_whole_field_shape_robustness_is_symmetric_and_keeps_rollback(self) -> None:
         horses = {}

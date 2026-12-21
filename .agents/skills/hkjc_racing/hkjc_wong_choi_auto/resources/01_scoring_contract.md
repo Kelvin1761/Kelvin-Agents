@@ -129,11 +129,11 @@ Frozen 2026-09-28 profiles:
 - `race_shape_v2_legacy_hv`: current Happy Valley rollback comparator. It uses
   the pre-V3 formula in shadow while V3 is live, and never restores the removed
   predicted-running-style signal.
-- `race_shape_st_draw70`: Sha Tin turf standard runners only;
+- `race_shape_st_draw70` (**STOPPED 2026-12-21**, Kelvin; dev four-season replay REJECT — no longer computed, record kept): Sha Tin turf standard runners only;
   `70% draw + 15% historical fit + 15% trip`. Sha Tin AWT, Happy Valley and
   debut runners are exact no-ops. This is forward evidence only and cannot
   promote itself.
-- `trainer_recency_st_early90`: September-December Sha Tin turf standard
+- `trainer_recency_st_early90` (**STOPPED 2026-12-21**, Kelvin; EXP-20261221-03 dev four-season REJECT — no longer computed, record kept): September-December Sha Tin turf standard
   runners only. It swaps only the trainer master-rating base for a strict-PIT
   90-day half-life aggregate; jockey, combo, distance, change, outer 7D weights
   and every other dimension remain unchanged. Historical regular-season

@@ -73,13 +73,24 @@ def test_shadow_profile_ready_collecting_and_stalled(tmp_path):
     }, [{"profile": "race_shape_st_draw70"}] * 25))
     get = lambda key: tracker.progress(_test(key), root=tmp_path, ledger=ledger, state={})
     assert get("race_shape_legacy_unbounded")["status"] == "ready"
-    assert get("race_shape_st_draw70")["status"] == "collecting"
-    assert get("trainer_recency_st_early90")["status"] == "stalled"  # 有記錄但 0 active
+    assert get("race_shape_st_draw70")["status"] == "decided"
+    assert get("trainer_recency_st_early90")["status"] == "decided"
     # t02 2026-11-23 Stage 4 review 判咗（REJECT）→ 只顯示結論
     assert get("weight_refit_t02")["status"] == "decided"
     # 人手判咗嘅 rollback 對照只顯示結論，唔再提醒
     assert get("race_shape_v2_legacy_hv")["status"] == "decided"
     assert get("pre_race_draw_context_v1_generic")["status"] == "decided"
+
+
+def test_stopped_shadows_do_not_remind_when_ready(tmp_path, monkeypatch):
+    names = ("race_shape_st_draw70", "trainer_recency_st_early90")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", tuple(_test(name) for name in names))
+    ledger_path = _ledger(tmp_path / "l.json", {name: {"active_races": 100} for name in names}, [])
+    sent = []
+    state = {}
+    tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda message: sent.append(message) or True)
+    assert not sent
+    assert all(tracker.progress(_test(name), root=tmp_path, ledger=tracker._ledger_summary(ledger_path), state=state)["status"] == "decided" for name in names)
 
 
 def test_race_awt_and_trackwork_counts_respect_since(tmp_path):
@@ -109,20 +120,20 @@ def test_rail_ledger_needs_both_venues(tmp_path):
 
 
 def test_remind_sends_once_per_status(tmp_path):
-    ledger_path = _ledger(tmp_path / "l.json", {"race_shape_st_draw70": {"active_races": 81}}, [])
+    ledger_path = _ledger(tmp_path / "l.json", {"race_shape_legacy_unbounded": {"active_races": 81}}, [])
     sent: list[str] = []
     state: dict = {}
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
-    assert len(sent) == 1 and "夠數" in sent[0] and "EXP-20260929-02" in sent[0]
+    assert len(sent) == 1 and "夠數" in sent[0] and "EXP-20261008-03" in sent[0]
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
     assert len(sent) == 1
 
 
 def test_failed_telegram_is_not_marked(tmp_path):
-    ledger_path = _ledger(tmp_path / "l.json", {"race_shape_st_draw70": {"active_races": 81}}, [])
+    ledger_path = _ledger(tmp_path / "l.json", {"race_shape_legacy_unbounded": {"active_races": 81}}, [])
     state: dict = {}
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: False)
-    assert "race_shape_st_draw70" not in state[tracker.STATE_KEY]["notified"]
+    assert "race_shape_legacy_unbounded" not in state[tracker.STATE_KEY]["notified"]
 
 
 def _fake_run(deltas):
@@ -902,17 +913,17 @@ def test_joint_lock2_cancelled_trial_is_decided(tmp_path, monkeypatch):
 
 def test_notification_marker_is_persisted_only_after_delivery(tmp_path, capsys):
     import copy
-    ledger_path = _ledger(tmp_path / 'l.json', {'race_shape_st_draw70': {'active_races': 81}}, [])
+    ledger_path = _ledger(tmp_path / 'l.json', {'race_shape_legacy_unbounded': {'active_races': 81}}, [])
     state, disk = {}, {}
     def persist():
         disk.update(copy.deepcopy(state))
     def fail(_):
-        assert 'race_shape_st_draw70' not in state[tracker.STATE_KEY]['notified']
+        assert 'race_shape_legacy_unbounded' not in state[tracker.STATE_KEY]['notified']
         return False
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=fail, persist=persist)
     assert '失敗' in capsys.readouterr().out
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda _: True, persist=persist)
-    assert disk[tracker.STATE_KEY]['notified']['race_shape_st_draw70'] == 'ready'
+    assert disk[tracker.STATE_KEY]['notified']['race_shape_legacy_unbounded'] == 'ready'
 
 def test_joint_lock2_activation_marker_imported_once(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, '__file__', str(tmp_path / 'hkjc_forward_tracker.py'))

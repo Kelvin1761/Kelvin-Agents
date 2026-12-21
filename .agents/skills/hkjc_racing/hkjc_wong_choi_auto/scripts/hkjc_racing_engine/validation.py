@@ -235,7 +235,7 @@ def _validate_auto_namespace(horse_num: str, auto: dict) -> list[str]:
         errors.append(f"SCHEMA-004 horse {horse_num} missing score_provenance")
     if not auto.get("scoring_contract_id"):
         errors.append(f"SCHEMA-012 horse {horse_num} missing scoring_contract_id")
-    for profile_name in ("weight_refit_t02", "race_shape_st_draw70", "race_shape_legacy_unbounded"):
+    for profile_name in ("weight_refit_t02", "race_shape_legacy_unbounded"):
         candidate = ((auto.get("shadow_profiles") or {}).get(profile_name) or {})
         if candidate:
             errors.extend(_validate_weight_race_shape_shadow(horse_num, auto, candidate))

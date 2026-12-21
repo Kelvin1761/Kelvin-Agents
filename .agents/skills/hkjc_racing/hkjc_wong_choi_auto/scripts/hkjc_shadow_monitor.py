@@ -35,9 +35,7 @@ PROFILE_MINIMUMS = {
     "race_shape_v3_hv": 80,
     "race_shape_v3_hv_t02": 80,
     "race_shape_v2_legacy_hv": 20,
-    "race_shape_st_draw70": 80,
     "race_shape_legacy_unbounded": 80,
-    "trainer_recency_st_early90": 80,
     "pre_race_draw_context_v2": 80,
     "pre_race_draw_context_v1_generic": 20,
 }
@@ -263,8 +261,6 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         active_rows = [row for row in profile_rows if row.get("profile_applied")]
         if profile in {"race_shape_v3_hv", "race_shape_v3_hv_t02", "race_shape_v2_legacy_hv"}:
             active_rows = [row for row in active_rows if _is_happy_valley(row)]
-        elif profile in {"race_shape_st_draw70", "trainer_recency_st_early90"}:
-            active_rows = [row for row in active_rows if _is_sha_tin_turf(row)]
         metrics = {}
         for metric in METRICS:
             baseline = _mean(active_rows, "baseline", metric)
@@ -307,11 +303,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "decision_role": (
                 "rollback_comparator"
                 if profile == "race_shape_v2_legacy_hv"
-                else "sha_tin_forward_candidate" if profile == "race_shape_st_draw70"
                 else "whole_field_robustness_rollback_comparator"
                 if profile == "race_shape_legacy_unbounded"
-                else "sha_tin_early_season_trainer_candidate"
-                if profile == "trainer_recency_st_early90"
                 else "all_turf_pre_race_draw_candidate"
                 if profile == "pre_race_draw_context_v2"
                 else "rail_draw_v1_rollback_comparator"
