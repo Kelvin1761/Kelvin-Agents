@@ -470,7 +470,9 @@ class AutofixTests(unittest.TestCase):
     def test_a_crashed_running_log_generates_a_phone_warning(self):
         marked = []
         run = {"status": "running", "started_at": "2026-08-13T10:00:00+10:00"}
-        with unittest.mock.patch.object(
+        with unittest.mock.patch.object(H, "hold_scheduler_lock",
+                                        lambda: __import__("contextlib").nullcontext(True)), \
+             unittest.mock.patch.object(
                 H, "last_failed_run", lambda: (Path("run-crashed.json"), run)), \
              unittest.mock.patch.object(H, "_mark", lambda name: marked.append(name)):
             text = H.autofix_last_failure()

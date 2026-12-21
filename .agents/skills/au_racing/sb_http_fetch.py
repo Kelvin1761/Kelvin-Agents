@@ -267,6 +267,15 @@ class HttpFetcher:
             odds, event_id = None, f"{type(exc).__name__}: {exc}"
         if not odds:
             self.odds_missed.append(f"{url}（{event_id or '搵唔到對應賽事'}）")
+            # ⚠️ 頁面已經係新嘅，舊 sidecar 嘅價就唔屬於呢個回應（claw `_attach_cached_markets`
+            # 要求價同頁同一個回應）。唔剷就會將上一次（例如 19:00 預熱）嘅舊價當今次價讀入
+            # Formguide（Astra 2026-12-21 第五輪）。剷咗 = 今次冇價，照現有「影唔到賠率」路徑嘈。
+            try:
+                odds_sidecar_path(url).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                self.log(f"⚠️ 剷唔到舊賠率 sidecar：{exc}")
             return
         sidecar = {
             "source": "sportsbet_api_racecard", "event_id": event_id,
