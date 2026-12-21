@@ -961,7 +961,8 @@ def test_withdrawn_featured_market_redeploys_and_tells_content_once() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "Sportsbet_Odds_GSW_NOP.json").write_text(json.dumps(
-            {"player_props_two_way": {"assists": {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}}}}))
+            {"two_way_capture": {"group_api": "ok"},
+             "player_props_two_way": {"assists": {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}}}}))
         import services.nba_tracking as tracking
         with mock.patch.object(tracking, "export_tracking", return_value={"featured_records": [record]}), \
                 mock.patch.object(schedule, "_deploy", return_value="ok") as deploy, \
@@ -1266,3 +1267,22 @@ def test_main_postgame_rejects_incomplete_board_without_replacement():
             mock.patch("wongchoi_roi.record_days") as record:
         assert not schedule._record_roi_board("2026-12-19", _Log())
         record.assert_not_called()
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_health_warns_about_incomplete_sportsbet_groups_without_retry(tmp_path, monkeypatch, archived):
+    folder = tmp_path / ("archive" if archived else "live")
+    folder.mkdir()
+    for tag, status in {"BOS_LAL": "failed", "GSW_NOP": "partial", "DEN_LAC": "no_tabs",
+                        "POR_BKN": "ok", "MEM_ORL": "skipped_live"}.items():
+        (folder / f"Sportsbet_Odds_{tag}.json").write_text(json.dumps({"two_way_capture": {"group_api": status}}))
+    monkeypatch.setattr(schedule, "load_espn_schedule", lambda day: ({"BOS_LAL"}, True))
+    monkeypatch.setattr(schedule, "live_dir", lambda day: tmp_path / "live")
+    monkeypatch.setattr(schedule, "archived_dirs", lambda day: [folder] if archived else [])
+    monkeypatch.setattr(schedule, "latest_snapshot", lambda path: folder)
+    monkeypatch.setattr(schedule, "snapshot_is_partial", lambda path: False)
+    monkeypatch.setattr(schedule.market_ledger, "missing_results_evidence", lambda *args: ["existing"])
+    payload, code = schedule.health_payload("2026-12-22")
+    assert code == 0 and payload["status"] == ("archived" if archived else "ok")
+    assert payload["warnings"] == ["existing", "sportsbet_group_api:BOS_LAL:failed",
+                                   "sportsbet_group_api:DEN_LAC:no_tabs", "sportsbet_group_api:GSW_NOP:partial"]

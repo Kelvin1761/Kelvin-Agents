@@ -2520,10 +2520,18 @@ def health_payload(target_date: str) -> tuple[dict[str, Any], int]:
         "archive_root": str(NBA_ANALYSIS),
     }
     archives = archived_dirs(target_date)
-    if len(archives) == 1:
-        payload["warnings"] = market_ledger.missing_results_evidence(archives[0], target_date)
-    elif not archives:
-        payload["warnings"] = market_ledger.missing_results_evidence(live_dir(target_date), target_date)
+    if len(archives) <= 1:
+        evidence = archives[0] if archives else live_dir(target_date)
+        warnings = market_ledger.missing_results_evidence(evidence, target_date)
+        # Optional Sportsbet tabs degrade coverage but must not trigger retries.
+        for path in sorted(evidence.glob("Sportsbet_Odds_*.json")):
+            odds = _read_json(path, {})
+            capture = odds.get("two_way_capture") if isinstance(odds, dict) else None
+            status = capture.get("group_api") if isinstance(capture, dict) else None
+            if status in ("failed", "partial", "no_tabs"):
+                tag = path.stem.removeprefix("Sportsbet_Odds_")
+                warnings.append(f"sportsbet_group_api:{tag}:{status}")
+        payload["warnings"] = warnings
     if not reachable:
         payload["status"] = "degraded"
         payload["reason"] = "schedule_unavailable"
