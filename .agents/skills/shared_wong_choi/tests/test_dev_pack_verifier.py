@@ -2186,3 +2186,98 @@ def test_pr2d2_domain_gate_and_no_obtainable_publisher_token(tmp_path, monkeypat
     )
     assert state == 'published'
     assert target.read_bytes() == raw
+
+
+def test_pr2d3_ra_witness_real_file_sha_inode_and_limits(tmp_path):
+    """PR2d3: RA calendar witness binds source_path/sha256 to a real non-symlink distinct file; limits stay honest."""
+    import os
+
+    sources = _build_au_offline_sources(tmp_path / 'src')
+    wit_log = tmp_path / 'wit.jsonl'
+    wit_log.write_text('observed\n', encoding='utf-8')
+    wit_sha = _sha_file(wit_log)
+
+    # 1. Missing witness file MUST fail closed.
+    missing_wit = tmp_path / 'does_not_exist.jsonl'
+    res_miss = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']},
+        dict(sources, ra_calendar_witness=lambda _st, _d, _sha: {
+            'observed_at': '2026-08-04T20:00:00+00:00',
+            'source_path': str(missing_wit),
+            'source_sha256': 'a' * 64,
+        }),
+    )
+    assert not res_miss['verified']
+    assert any('ra_calendar_witness_file_invalid' in str(e.get('error', '')) for e in res_miss['source_errors'])
+
+    # 2. Real file with mismatched SHA MUST fail closed.
+    res_bad_sha = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']},
+        dict(sources, ra_calendar_witness=lambda _st, _d, _sha: {
+            'observed_at': '2026-08-04T20:00:00+00:00',
+            'source_path': str(wit_log),
+            'source_sha256': 'b' * 64,
+        }),
+    )
+    assert not res_bad_sha['verified']
+    assert any(e.get('error') == 'ra_calendar_witness_sha_mismatch' for e in res_bad_sha['source_errors'])
+
+    # 3. Symlink witness file MUST fail closed.
+    sym_wit = tmp_path / 'sym_wit.jsonl'
+    sym_wit.symlink_to(wit_log)
+    res_sym = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']},
+        dict(sources, ra_calendar_witness=lambda _st, _d, _sha: {
+            'observed_at': '2026-08-04T20:00:00+00:00',
+            'source_path': str(sym_wit),
+            'source_sha256': wit_sha,
+        }),
+    )
+    assert not res_sym['verified']
+    assert any('ra_calendar_witness_file_invalid' in str(e.get('error', '')) for e in res_sym['source_errors'])
+
+    # 4. Hardlink to RA calendar file (even with forged SHA) MUST fail independence check via inode.
+    nsw_cal_path = Path(sources['ra_calendars']['NSW'])
+    hard_wit = tmp_path / 'hard_cal_wit.jsonl'
+    os.link(nsw_cal_path, hard_wit)
+    res_hard = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']},
+        dict(sources, ra_calendar_witness=lambda _st, _d, _sha: {
+            'observed_at': '2026-08-04T20:00:00+00:00',
+            'source_path': str(hard_wit),
+            'source_sha256': 'c' * 64,
+        }),
+    )
+    assert not res_hard['verified']
+    assert any(c.get('kind') == 'ra_calendar_witness_not_independent' for c in res_hard['conflicts'])
+
+    # 5. Path containing NUL or '..' MUST fail closed without crashing.
+    for bad_path in (str(wit_log) + '\x00x', str(tmp_path / 'a' / '..' / 'wit.jsonl')):
+        res_bad_p = dev_pack_census.build_expected_census(
+            'au', {'dates': ['2026-08-05']},
+            dict(sources, ra_calendar_witness=lambda _st, _d, _sha, p=bad_path: {
+                'observed_at': '2026-08-04T20:00:00+00:00',
+                'source_path': p,
+                'source_sha256': wit_sha,
+            }),
+        )
+        assert not res_bad_p['verified']
+        assert any(e.get('error') == 'ra_calendar_witness_independence_unproven' for e in res_bad_p['source_errors'])
+
+    # 6. Valid real witness file passes; signing stays closed and unresolved limits remain listed.
+    res_ok = dev_pack_census.build_expected_census(
+        'au', {'dates': ['2026-08-05']},
+        dict(sources, ra_calendar_witness=lambda _st, _d, _sha: {
+            'observed_at': '2026-08-04T20:00:00+00:00',
+            'source_path': str(wit_log),
+            'source_sha256': wit_sha,
+            'witness_id': 'snapshot-observer',
+        }),
+    )
+    assert res_ok['verified'] is True
+    assert dpv.KNOWN_DIAGNOSTIC_LIMITS == (
+        'census_ra_witness_path_sha_not_bound_to_real_file_or_identity',
+        'au_future_invariance_production_probe_only_toggles_flag_not_real_future_rows',
+    )
+    assert dev_pack_census.SUPPORTED_DOMAINS == ()
+    assert dpv.dev_pack_pit.SUPPORTED_PIT_DOMAINS == ()
