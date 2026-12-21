@@ -399,7 +399,7 @@ def test_featured_market_withdrawn_before_tip_is_void_whatever_the_box_score(tmp
     _featured(tmp_path);_box(tmp_path,actual=22)
     day=tmp_path/f'{FDAY} NBA Analysis'
     pick={**PICK,'game_tag':TAG}
-    (day/f'Sportsbet_Odds_{TAG}.json').write_text(json.dumps({'player_props_two_way':{'points':{'Other Player':{'10.5':{'over':'1.9','under':'1.9'}}}}}))
+    (day/f'Sportsbet_Odds_{TAG}.json').write_text(json.dumps({'two_way_capture':{'group_api':'ok'},'player_props_two_way':{'points':{'Other Player':{'10.5':{'over':'1.9','under':'1.9'}}}}}))
     assert [p['player'] for p in availability.check(day,[pick],{TAG},now=datetime(2026,11,7,20,tzinfo=timezone.utc))]==['First Player']
     (rec,)=build(tmp_path)['featured_records']
     assert (rec['state'],rec['profit'],rec['void_reason'],rec['legs'][0]['actual'])==('void',None,'market_withdrawn','void')

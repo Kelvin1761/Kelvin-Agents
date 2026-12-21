@@ -16,7 +16,8 @@ T2 = datetime(2026, 11, 17, 8, 30, tzinfo=timezone.utc)
 
 
 def _odds(folder, assists):
-    (folder / "Sportsbet_Odds_GSW_NOP.json").write_text(json.dumps({"player_props_two_way": {"assists": assists}}))
+    (folder / "Sportsbet_Odds_GSW_NOP.json").write_text(json.dumps({
+        "two_way_capture": {"group_api": "ok"}, "player_props_two_way": {"assists": assists}}))
 
 
 def test_classify_open_line_moved_withdrawn_unknown():
@@ -24,7 +25,11 @@ def test_classify_open_line_moved_withdrawn_unknown():
     assert fa.classify({"player_props_two_way": {"assists": {**other, "Herbert Jones": {"1.5": {"over": "1.8", "under": "1.96"}}}}}, PICK) == "open"
     assert fa.classify({"player_props_two_way": {"assists": {**other, "Herbert Jones": {"1.5": {"over": "1.8"}}}}}, PICK) == "line_moved"
     assert fa.classify({"player_props_two_way": {"assists": {**other, "Herbert Jones": {"2.5": {"over": "1.8", "under": "2"}}}}}, PICK) == "line_moved"
-    assert fa.classify({"player_props_two_way": {"assists": other}}, PICK) == fa.WITHDRAWN
+    missing = {"player_props_two_way": {"assists": other}}
+    assert fa.classify(missing, PICK) == "unknown"
+    for status in (None, "failed", "partial", "no_tabs", "skipped_live"):
+        assert fa.classify(dict(missing, two_way_capture={"group_api": status}), PICK) == "unknown"
+    assert fa.classify(dict(missing, two_way_capture={"group_api": "ok"}), PICK) == fa.WITHDRAWN
     # Nobody has an assists O/U: an extraction gap, not evidence the market was pulled.
     assert fa.classify({"player_props_two_way": {"points": other}}, PICK) == "unknown"
 
@@ -65,6 +70,7 @@ def test_scheduler_featured_check_skips_started_or_post_tip_capture(tmp_path, mo
 
     # 1) Market captured after tipoff -> skipped, never voided.
     odds_file.write_text(json.dumps({
+        "two_way_capture": {"group_api": "ok"},
         "captured_at_utc": T2.isoformat(),
         "player_props_two_way": {"assists": {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}}},
     }))
@@ -76,6 +82,7 @@ def test_scheduler_featured_check_skips_started_or_post_tip_capture(tmp_path, mo
 
     # 2) Check clock already at/past tipoff -> skipped, never voided.
     odds_file.write_text(json.dumps({
+        "two_way_capture": {"group_api": "ok"},
         "captured_at_utc": T1.isoformat(),
         "player_props_two_way": {"assists": {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}}},
     }))

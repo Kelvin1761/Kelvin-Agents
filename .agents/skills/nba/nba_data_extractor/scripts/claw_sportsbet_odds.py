@@ -48,19 +48,25 @@ sys.path.insert(0, str(NBA_SKILL_DIR))
 from nba_schedule import load_espn_schedule
 
 AU_TZ = ZoneInfo("Australia/Sydney")
+SPORTSBET_API = "https://www.sportsbet.com.au/apigw/sportsbook-sports/Sportsbook/Sports"
 SPORTSBET_COMPETITIONS = (
     {"id": 6927, "slug": "nba"},
     {"id": 3079, "slug": "nba-preseason-matches"},
 )
 
 class SportsbetNBAExtractor:
+    _INDIVIDUAL = re.compile(r"(.+?)\s*-\s*(Points|Rebounds|Assists|Made Threes)")
+
     @staticmethod
     def _unavailable(entity):
         """Redux may retain prices after a market/selection is hidden or suspended."""
-        return entity.get("active") is False or entity.get("displayed") is False
+        return (entity.get("active") is False or entity.get("displayed") is False
+                or entity.get("statusCode") not in (None, "A") or entity.get("isOpen") is False
+                or any(entity.get(flag) is True for flag in (
+                    "isSuspended", "isClosed", "hasBIRStarted", "isLive", "inPlay", "isInPlay")))
 
     def __init__(self, outdir=".", target_date=None, required_tags=None):
-        self.competition_api = "https://www.sportsbet.com.au/apigw/sportsbook-sports/Sportsbook/Sports/Competitions"
+        self.competition_api = f"{SPORTSBET_API}/Competitions"
         self.base_event_url = "https://www.sportsbet.com.au/betting/basketball-us"
         self.competitions = SPORTSBET_COMPETITIONS
         self.outdir = outdir
@@ -218,38 +224,238 @@ class SportsbetNBAExtractor:
             return set()
         return load_espn_schedule(self.target_date)[0]
 
-    def _parse_markets(self, raw_data):
-        structured = {}
-        def find_markets(obj):
-            markets = []
-            if isinstance(obj, dict):
-                if obj.get('name') and 'selections' in obj and isinstance(obj['selections'], list):
-                    markets.append(obj)
-                for k, v in obj.items():
-                    markets.extend(find_markets(v))
-            elif isinstance(obj, list):
-                for item in obj:
-                    markets.extend(find_markets(item))
-            return markets
+    def _group_json(self, url):
+        response = self.session.get(url, timeout=5)
+        response.raise_for_status()
+        return response.json()
 
-        found = find_markets(raw_data)
-        for m in found:
-            name = m.get('name', '')
-            if any(x in name for x in ['Points', 'Rebounds', 'Assists', 'Match Betting', 'Line', 'Threes Made']):
-                selections = {}
-                for sel in m.get('selections', []):
-                    # In Redux state, selections might be dicts or strings. We rely on the initial state being hydrated.
-                    if isinstance(sel, dict):
-                        price_obj = sel.get('price', {})
-                        price = price_obj.get('winPrice') or price_obj.get('handicap')
-                        # Sometimes price is directly in selection
-                        if not price:
-                            price = sel.get('winPrice') or sel.get('handicap')
-                        if price:
-                            selections[sel.get('name', '')] = price
-                if selections:
-                    structured[name] = selections
-        return structured
+    @staticmethod
+    def _group_outcome(selection, individual):
+        """Project an active REST selection onto the Redux outcome contract."""
+        name = selection["name"].strip()
+        price = selection.get("price") or {}
+        win = price.get("winPrice", selection.get("winPrice"))
+        if price.get("winPriceNum") is not None and price.get("winPriceDen") is not None:
+            win = {"num": price["winPriceNum"], "den": price["winPriceDen"]}
+        if isinstance(win, dict):
+            num, den = win["num"], win["den"]
+            if not all(type(x) in (float, int) and math.isfinite(x) and x > 0 for x in (num, den)):
+                raise ValueError("invalid fractional price")
+        elif type(win) not in (int, float) or not math.isfinite(win) or win <= 1:
+            raise ValueError("invalid price")
+
+        outcome = {"id": selection["id"], "name": name, "winPrice": win,
+                   "externalId": selection.get("externalId") or selection["id"]}
+        if not name:
+            raise ValueError("missing selection name")
+        if individual:
+            # REST may put the player before Over/Under and the line in price.
+            side = re.search(r"\b(Over|Under)(?:\s+\+?(\d+\.5)0*)?$", name)
+            if not side:
+                raise ValueError("missing side")
+            if side.group(2) is None:
+                lines = set()
+                for obj in (selection, price):
+                    for key in ("handicap", "handicapValue", "displayHandicap", "line"):
+                        line = obj.get(key)
+                        if isinstance(line, dict):
+                            line = line.get("display") or line.get("value")
+                        match = re.fullmatch(r"\+?(\d+\.5)0*", str(line).strip())
+                        if match:
+                            lines.add(match.group(1))
+                if len(lines) != 1:
+                    raise ValueError("missing or conflicting half-point line")
+                outcome["handicap"] = {"display": "+" + lines.pop()}
+        return outcome
+
+    @staticmethod
+    def _milestone_player(label):
+        label = re.sub(r'\s*[+-]?\d+\.50*\s*$', '', label).strip()
+        return label.replace(" Over", "").replace(" Under", "")
+
+    @classmethod
+    def _leg_key(cls, outcome, individual):
+        """Deduplicate reissued ids even when only one feed prefixes the player."""
+        label = (outcome.get("name") or "").strip()
+        if not individual:
+            return cls._milestone_player(label)
+        side = re.search(r"\b(Over|Under)\b", label)
+        hc = outcome.get("handicap") or {}
+        line = hc.get("display") or hc.get("value") if isinstance(hc, dict) else hc
+        match = re.search(r"(\d+\.5)0*\b", f"{label} {line}")
+        if side and match:
+            return side.group(1), match.group(1)
+        raise ValueError("invalid O/U label")
+
+    @staticmethod
+    def _group_id(entity):
+        value = entity["id"]
+        if type(value) not in (int, str) or not str(value).strip():
+            raise ValueError("invalid id")
+        return str(value)
+
+    def _group_selections(self, row, event_id, individual, outcomes, existing):
+        """Stage one response row, skipping bad selections without losing later players."""
+        legs = {}
+        ids = set()
+        incomplete = False
+        for selection in row["selections"]:
+            try:
+                if (self._unavailable(selection)
+                        or str(selection.get("eventId", event_id)) != str(event_id)
+                        or str(selection.get("marketId", row["id"])) != str(row["id"])):
+                    continue
+                oid = self._group_id(selection)
+                if oid in outcomes and oid not in existing:
+                    raise ValueError("outcome belongs to another market")
+                outcome = self._group_outcome(selection, individual)
+                key = self._leg_key(outcome, individual)
+                if key and oid not in ids:
+                    legs.setdefault(key, outcome)
+                    ids.add(oid)
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                incomplete = True
+        return legs, incomplete
+
+    @classmethod
+    def _market_key(cls, name):
+        # Use the same player/stat identity as the formatter, even if the id changes.
+        match = cls._INDIVIDUAL.fullmatch(name.strip())
+        return match.groups() if match else name.strip()
+
+    def _merge_group_row(self, row, event_id, markets, outcomes, names):
+        """Keep one snapshot per O/U market. Only milestones merge player by player."""
+        name = row["name"].strip()
+        if not name:
+            raise ValueError("missing market name")
+        if (self._classify_market(name) not in {"points", "rebounds", "assists", "threes_made"}
+                or self._unavailable(row) or str(row.get("eventId", event_id)) != str(event_id)):
+            return False
+        mid = self._group_id(row)
+        if not isinstance(row["selections"], list):
+            raise ValueError("missing selections")
+        key = self._market_key(name)
+        individual = "+" not in name
+        old_id = names.get(key, mid)
+        old = markets.get(old_id, {})
+        if (self._unavailable(old) or self._market_key(old.get("name", name)) != key
+                or (old.get("eventId") is not None and str(old["eventId"]) != str(event_id))
+                or (old_id != mid and (mid in markets or not individual))):
+            return False
+
+        existing = {str(i) for i in old.get("outcomeIds", [])}
+        legs, incomplete = self._group_selections(row, event_id, individual, outcomes, existing)
+        if not legs:
+            return incomplete
+        previous = {self._leg_key(outcomes[i], individual): i for i in existing if i in outcomes}
+        if individual:
+            # Even reissued ids must not revive suspended HTML selections.
+            if any(self._unavailable(outcomes[i]) for i in existing if i in outcomes):
+                return incomplete
+            lines = {line for _, line in legs}
+            if len(lines) != 1:
+                raise ValueError("conflicting O/U lines")
+            moved = lines != {line for _, line in previous}
+            if moved or (len(previous) < 2 and len(legs) == 2):
+                # Replace the entire O/U market, never join sides across responses.
+                previous = {}
+                existing.clear()
+                old = {}
+            elif old_id != mid:
+                return incomplete
+
+        market = old or {"id": row["id"], "eventId": event_id, "name": name,
+                         "sameGameMultiEnabled": row.get("sameGameMultiEnabled", False)}
+        market.setdefault("externalId", row.get("externalId") or row["id"])
+        market.setdefault("outcomeIds", [])
+        for leg, outcome in legs.items():
+            oid = str(outcome["id"])
+            if previous.get(leg) == oid:
+                outcomes[oid].setdefault("externalId", outcome["externalId"])
+                continue
+            if leg in previous or (individual and previous) or (oid in existing and oid in outcomes):
+                continue
+            outcomes[oid] = outcome
+            if oid not in existing:
+                market["outcomeIds"].append(outcome["id"])
+        if old_id != mid:
+            del markets[old_id]
+        markets[mid] = market
+        names[key] = mid
+        return incomplete
+
+    def _merge_group_markets(self, sportsbook, event_id, rows):
+        markets = sportsbook.setdefault("markets", {})
+        outcomes = sportsbook.setdefault("outcomes", {})
+        names = {self._market_key(m.get("name", "")): key for key, m in markets.items()
+                 if m.get("eventId") is None or str(m["eventId"]) == str(event_id)}
+        incomplete = False
+        for row in rows:
+            try:
+                incomplete |= self._merge_group_row(row, event_id, markets, outcomes, names)
+            except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+                incomplete = True
+        return incomplete
+
+    def _add_player_groups(self, sportsbook, event_id, captured_at, event_start_time=None):
+        """The HTML may hydrate only Top Markets. Discover the other tabs per event."""
+        start = self._parse_event_datetime(event_start_time)
+        if start and datetime.now(timezone.utc) >= start:
+            return "skipped_live", captured_at
+        base = f"{SPORTSBET_API}/Events/{event_id}"
+        incomplete = False
+        try:
+            card = self._group_json(
+                f"{base}/SportCard?displayWinnersPriceMkt=true&includeLiveMarketGroupings=false&includeCollection=true")
+            event = card.get("event") if isinstance(card.get("event"), dict) else card
+            if str(event.get("id", event_id)) != str(event_id):
+                raise ValueError("wrong event")
+            if (self._unavailable(card) or self._unavailable(event)
+                    or card.get("bettingStatus", "PRICED") != "PRICED"
+                    or event.get("bettingStatus", card.get("bettingStatus")) != "PRICED"
+                    or event.get("statusCode", card.get("statusCode")) != "A"):
+                return "skipped_live", captured_at
+            groups = card.get("marketGrouping", event.get("marketGrouping"))
+            if not isinstance(groups, list):
+                raise ValueError("missing marketGrouping")
+            ids = set()
+            for group in groups:
+                if not isinstance(group, dict) or not isinstance(group.get("name"), str):
+                    continue
+                if re.fullmatch(r"Player (?:Points|Rebounds|Assists|Three(?: Point(?:ers|s)?)?)(?: Markets)?",
+                                group["name"].strip(), re.I):
+                    group_id = str(group.get("id") or group.get("marketGroupingId"))
+                    if self._unavailable(group) or not group_id.isdigit():
+                        incomplete = True
+                        continue
+                    ids.add(group_id)
+            if not ids:
+                return "no_tabs", captured_at
+        except Exception as exc:  # Optional tab discovery must never block HTML.
+            print(f"   ⚠️ SportCard {event_id}: {exc}")
+            return "failed", captured_at
+
+        failed = 0
+        for group_id in sorted(ids):
+            try:
+                if start and datetime.now(timezone.utc) >= start:
+                    return "skipped_live", captured_at
+                body = self._group_json(f"{base}/MarketGroupings/{group_id}/Markets")
+                completed = datetime.now(timezone.utc)
+                if start and completed >= start:
+                    return "skipped_live", captured_at
+                rows = body.get("markets") if isinstance(body, dict) else body
+                if not isinstance(rows, list):
+                    raise ValueError("missing markets")
+                captured_at = completed.isoformat()
+                if self._merge_group_markets(sportsbook, event_id, rows):
+                    incomplete = True
+            except Exception as exc:  # Keep successful tabs and the original HTML.
+                failed += 1
+                print(f"   ⚠️ MarketGroupings {event_id}/{group_id}: {exc}")
+        if failed and failed == len(ids):
+            return "failed", captured_at
+        return ("partial" if failed or incomplete else "ok"), captured_at
 
     def traverse_and_extract(self, matches):
         all_odds_data = {}
@@ -275,6 +481,8 @@ class SportsbetNBAExtractor:
                 state = json.loads(state_str)
                 sportsbook = state.get("entities", {}).get("sportsbook", {})
                 
+                group_status, source_at = self._add_player_groups(
+                    sportsbook, match.get("event_id"), captured_at, match.get("event_start_time"))
                 extracted = self._parse_normalized_markets(sportsbook, event_id=match.get("event_id"))
                 # Ledger-only: Sportsbet external ids, so a published SGM can be
                 # re-priced with Sportsbet's public multi-pricer (no login).
@@ -294,13 +502,14 @@ class SportsbetNBAExtractor:
                         home_abbr = TEAM_NAMES[home_name]
                         
                         formatted = self._format_as_sportsbet(game_name, away_abbr, home_abbr, cleaned, match)
+                        formatted["two_way_capture"]["group_api"] = group_status
                         formatted["research_markets"] = self._research_markets(
                             sportsbook, match.get("event_id"), captured_at)
                         # Research-only: never change existing odds or clocks if
                         # a source identity cannot be captured safely.
                         try:
                             receipt = self._research_source_capture(
-                                sportsbook, match.get("event_id"), captured_at, extracted, formatted)
+                                sportsbook, match.get("event_id"), source_at, extracted, formatted)
                             if receipt is not None:
                                 formatted["research_source_capture"] = receipt
                         except Exception:  # noqa: BLE001 - optional evidence must not block extraction
@@ -358,7 +567,8 @@ class SportsbetNBAExtractor:
         return result
 
     def _research_source_capture(self, sportsbook, event_id, captured_at, extracted, formatted):
-        """Minimised same-response mapping; local clock claim, not independent proof.
+        """Minimised projection timed at the last response used (HTML or group).
+        Local clock only, not independent proof.
 
         Map only uniquely identified active sources that survived the existing
         normalized parser and market classifier. Ambiguous fields remain absent.
@@ -611,7 +821,7 @@ class SportsbetNBAExtractor:
 
         # Accept only the two documented full-game contract shapes. The plus
         # in a milestone is part of its threshold, not a combined-stat market.
-        individual = re.fullmatch(r"(.+?)\s*-\s*(Points|Rebounds|Assists|Made Threes)", m_name)
+        individual = self._INDIVIDUAL.fullmatch(m_name)
         if individual:
             player, stat = individual.groups()
             if re.search(r"\+|\b(?:points?|rebounds?|assists?|pts|reb|ast|steals?|blocks?|double|triple|threes?)\b", player, re.I):
@@ -711,12 +921,14 @@ class SportsbetNBAExtractor:
         pp = {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}}
         two_way = {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}}
         sgm_ctx = getattr(self, "_sgm_context", None) or {"event": {}, "outcomes": {}}
-        sgm_ids = {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}}
+        sgm_ids = {}
+        under_ids = {}
 
-        def _remember_ids(category, player, line, market_name, selection_name):
+        def _remember_ids(category, player, line, market_name, selection_name, *, under=False):
             ids = (sgm_ctx.get("outcomes") or {}).get(market_name, {}).get(selection_name)
             if ids:
-                sgm_ids[category].setdefault(player, {})[str(line)] = ids
+                target = under_ids if under else sgm_ids
+                target.setdefault(category, {}).setdefault(player, {})[str(line)] = ids
         cat_map = {
             "Points": "points", "Rebounds": "rebounds",
             "Assists": "assists", "Threes Made": "threes_made",
@@ -730,7 +942,7 @@ class SportsbetNBAExtractor:
                 # TYPE A: "{Player Name} - {Category}"
                 #   e.g. "LaMelo Ball - Points", "Bam Adebayo - Rebounds"
                 #   Selections: "Over +22.5" @1.85, "Under +22.5" @1.95
-                type_a_match = re.fullmatch(r'(.+?)\s*-\s*(Points|Rebounds|Assists|Made Threes)', market_name)
+                type_a_match = self._INDIVIDUAL.fullmatch(market_name)
 
                 # TYPE B: "To Score N+ Points", "To Record N+ Rebounds",
                 #          "N+ Made Threes"
@@ -755,8 +967,11 @@ class SportsbetNBAExtractor:
                             if side:
                                 sides.setdefault(line_match.group(1).replace("+", ""), {})[side] = str(odds)
                         # player_props keeps only "Over" lines (picks are unchanged);
-                        # the Under is kept separately for market de-vig only.
+                        # Under odds and pricing ids are kept separately.
                         if "Under" in sel_name:
+                            if line_match:
+                                _remember_ids(mapped_cat, player_name, line_match.group(1).replace("+", ""),
+                                              market_name, sel_name, under=True)
                             continue
                         if line_match:
                             line_val = line_match.group(1).replace("+", "")
@@ -773,8 +988,7 @@ class SportsbetNBAExtractor:
                     line_val = type_b_match.group(1)
                     for player_name, odds in selections.items():
                         # Clean player name (remove any trailing handicap artifacts)
-                        clean_player = re.sub(r'\s*[+-]?\d+\.5\s*$', '', player_name).strip()
-                        clean_player = clean_player.replace(" Over", "").replace(" Under", "")
+                        clean_player = self._milestone_player(player_name)
                         if not clean_player:
                             continue
                         if clean_player not in pp[mapped_cat]:
@@ -795,7 +1009,10 @@ class SportsbetNBAExtractor:
         # Ledger-only: ids to quote Sportsbet's own SGM price for a combo.
         formatted["sgm_pricing"] = {
             **(sgm_ctx.get("event") or {}),
-            "outcomes": {category: players for category, players in sgm_ids.items() if players},
+            # Both keyed by category -> player -> line. Keep Over / X+ in
+            # outcomes and never overwrite those ids with the Under leg.
+            "outcomes": sgm_ids,
+            "outcomes_under": under_ids,
         }
         formatted["two_way_capture"] = {
             "version": 1,
