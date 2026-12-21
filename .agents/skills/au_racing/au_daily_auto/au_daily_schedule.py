@@ -6677,6 +6677,11 @@ def _runlog_started_after(path: Path, data: dict, cutoff: datetime) -> bool:
     return False
 
 
+# 被殺 run 只報最近兩日：冇上限嘅話，log 入面幾個月前嘅舊紀錄會每次體檢／開機逐單報
+# （2026-12-22 安裝 boot-recovery 即刻報咗 10-22 嗰單）。補跑窗口遠短過呢個數，唔受影響。
+KILLED_RUN_MAX_AGE_HOURS = 48
+
+
 def find_killed_evening_run(
     now: datetime,
     *,
@@ -6706,6 +6711,7 @@ def find_killed_evening_run(
         sort_ts = started.timestamp() if started is not None else mtime
         entries.append((sort_ts, path.name, path, data))
     entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    oldest = now.timestamp() - KILLED_RUN_MAX_AGE_HOURS * 3600
     ok_evening_days: set[str] = set()
     ok_analyse_days: set[str] = set()
     for _ts, name, path, data in entries:
@@ -6720,6 +6726,9 @@ def find_killed_evening_run(
             continue
         if not is_killed_run(data):
             continue
+        # 太舊嘅被殺紀錄唔再處理；entries 由新到舊排，之後嘅只會更舊。
+        if _ts < oldest:
+            break
         # 放鎖後先開跑嘅新 run 唔可以當成被殺。
         if _runlog_started_after(path, data, now):
             continue

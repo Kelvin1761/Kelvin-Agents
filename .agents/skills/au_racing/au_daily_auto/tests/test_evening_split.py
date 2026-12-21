@@ -624,6 +624,20 @@ def test_killed_run_classification_and_windows(tmp_path: Path, monkeypatch: pyte
     assert S.classify_killed_evening_recovery(datetime(2026, 12, 21, 20, 0, tzinfo=SYDNEY), log_dir=tmp_path) is None
 
 
+def test_killed_run_older_than_two_days_is_ignored(tmp_path: Path) -> None:
+    """2026-12-22：boot-recovery 一裝好就報咗兩個月前嘅被殺紀錄；舊帳唔准逐單報。"""
+    for day in ("20261022", "20261220"):
+        iso = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+        (tmp_path / f"run-evening-{day}T220000.json").write_text(json.dumps({
+            "mode": "evening", "review_day": iso, "status": "running",
+            "started_at": f"{iso}T22:00:00+11:00", "completed_at": None,
+        }), encoding="utf-8")
+    now = datetime(2026, 12, 22, 9, 15, tzinfo=SYDNEY)
+    recent = S.classify_killed_evening_recovery(now, log_dir=tmp_path)
+    assert recent["path"].name == "run-evening-20261220T220000.json" and recent["action"] == "alert"
+    assert S.classify_killed_evening_recovery(now, log_dir=tmp_path, attempted={recent["path"].name}) is None
+
+
 def test_healthcheck_recover_killed_evening_rerun_and_alert_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
