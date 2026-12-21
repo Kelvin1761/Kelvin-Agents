@@ -3316,6 +3316,9 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     else:
         runlog.warn(f"{folder.name}: 冇官方場地狀況，用 Logic 內嘅值評分")
     pending = folder / ANALYSIS_PENDING
+    if prewarm:
+        # 一開始評分就落標記，任何中斷都唔會留低「冇標記嘅預熱報告」。
+        (folder / PREWARM_ONLY).write_text(f"{PREWARM_PENDING}\n", encoding="utf-8")
     pending.write_text("AU analysis has not completed validation. Retry before publishing.\n",
                        encoding="utf-8")
     rc, out = run_cmd(cmd, timeout=10800)
@@ -3326,7 +3329,14 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
             f"分析失敗（rc={rc}）：{error_excerpt(out, rc)}")
     if not set(got).issubset(scored):
         raise TemporaryFailure(f"分析輸出未齊：已抽取 {got}，已評分 {scored}")
-    pending.unlink()
+    if prewarm:
+        # 預熱：唔剷 pending，直接覆寫做預熱內容 —— 冇任何一刻場次「冇 pending 又有報告」
+        # （Astra 2026-12-21 第十輪：剷咗再寫之間中斷可以出單）。
+        pending.write_text(
+            f"{PREWARM_PENDING}: 唔准出單／補發／上板，等 22:30 或之後非預熱 run 重新抓頁評分。\n",
+            encoding="utf-8")
+    else:
+        pending.unlink()
     complete = len(scored) >= expected and not partial
     # ⚠️ 呢個先係真正「分析時」嘅賠率 —— 一定要喺呢刻影，因為之後任何重建都會
     # 覆寫 Formguide。
@@ -3341,10 +3351,6 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     # 出單／ROI／Benter 一律取「最早快照」= 分析時價；19:00 一寫，22:30 出單就會用 3 個半鐘
     # 前嘅舊價（Astra 2026-12-21 第四、五輪 FIX）。22:30 evening 完整重做先寫 `analysis`。
     if prewarm:
-        (folder / PREWARM_ONLY).write_text(f"{PREWARM_PENDING}\n", encoding="utf-8")
-        (folder / ANALYSIS_PENDING).write_text(
-            f"{PREWARM_PENDING}: 唔准出單／補發／上板，等 22:30 或之後非預熱 run 重新抓頁評分。\n",
-            encoding="utf-8")
         runlog.step("odds-snapshot", "skipped_prewarm", meeting=folder.name,
                     label="analysis", scored=len(scored))
         odds_races = None
