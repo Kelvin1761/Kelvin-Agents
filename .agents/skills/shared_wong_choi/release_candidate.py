@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -37,14 +36,12 @@ def scoped_tree(repo: Path, head: str, selected: tuple[str, ...]) -> str:
             result = subprocess.run(["git", *args], cwd=repo, env=env, text=True,
                                     capture_output=True, timeout=120)
             if result.returncode:
-                # `git diff --check` 將行尾空白／EOF 空行印喺 stdout，唔係 stderr；
-                # 淨印 stderr 會變「candidate snapshot failed: 」冇原因（2026-12-21）。
-                # 只留「檔:行: 錯誤類型」，剷走 diff 原文行（`+`/`-` 開頭），免得將密鑰印入訊息。
-                # 白名單：只留 `path:line: message` 行（用 "\n" 拆，唔用 splitlines，免 U+2028 等拆出原文）。
-                stdout = "\n".join(
-                    line for line in result.stdout.split("\n")
-                    if re.fullmatch(r"[^\s:+\-][^:\n]*:\d+: [A-Za-z ,.()'-]+", line))
-                detail = (result.stderr.strip() or stdout.strip())[:2000]
+                # `git diff --check` 將行尾空白／EOF 空行印喺 stdout 而唔係 stderr，以前會變
+                # 「candidate snapshot failed: 」冇原因（2026-12-21）。stdout 含檔案原文，
+                # 唔印（防洩漏密鑰；Astra 三輪），只講點樣自己睇。
+                detail = result.stderr.strip()[:2000]
+                if not detail and args[:1] == ("diff",):
+                    detail = "whitespace errors (trailing whitespace / blank line at EOF); run `git diff --check` in the worktree"
                 raise ReleaseError(f"candidate snapshot failed: {detail or f'git {args[0]} rc={result.returncode}'}")
             return result.stdout.strip()
         git("read-tree", head)

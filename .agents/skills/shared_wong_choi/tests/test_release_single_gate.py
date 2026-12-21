@@ -273,6 +273,6 @@ def test_whitespace_check_failure_reports_the_offending_file(repo):
     path = repo / "blank_eof.py"
     path.write_text("SECRET_TOKEN = 'abc\u2028xyz123'   \n\n", encoding="utf-8")
     head = git(repo, "rev-parse", "HEAD")
-    with pytest.raises(ReleaseError, match=r"candidate snapshot failed: .*blank_eof\.py") as exc:
+    with pytest.raises(ReleaseError, match=r"candidate snapshot failed: whitespace errors.*git diff --check") as exc:
         scoped_tree(repo, head, ("blank_eof.py",))
     assert "xyz123" not in str(exc.value) and "abc" not in str(exc.value)   # 唔准將違規行原文印出嚟
