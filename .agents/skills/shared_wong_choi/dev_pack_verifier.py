@@ -5,9 +5,12 @@ Default and PR2c mode is **diagnostic-only**: ``audit_pack()`` never writes file
 for every domain because ``dev_pack_census.SUPPORTED_DOMAINS`` and
 ``dev_pack_pit.SUPPORTED_PIT_DOMAINS`` remain empty pending formal signing review.
 
-PR2c hardening applied:
-- Removed writable module global ``_PUBLISH_TOKENS``; atomic publish capability is now
-  confined to a single-use local-frame closure (``_build_atomic_publisher``) and direct
+PR2c/PR2d2 hardening applied:
+- Removed writable module global ``_PUBLISH_TOKENS`` and module-level token-returning
+  ``_build_atomic_publisher()``; atomic publish capability is now created and consumed
+  strictly inside ``_publish_verified_attestation()`` (gated on domain allowlist,
+  ``SUPPORTED_DOMAINS`` / ``SUPPORTED_PIT_DOMAINS``, full ``verify_attestation_fields()``,
+  target filename, and exact canonical payload match), and direct
   ``publish_atomic_exclusive()`` calls always raise ``AttestationRefused``.
 - Hardened remaining TOCTOU file reads in ``dev_pack_census.py``, ``dev_pack_pit.py``,
   and ``learning_v2_run.py`` via ``_open_dir_nofollow`` / ``_open_regular_nofollow``.
@@ -730,10 +733,13 @@ def verify_attestation_fields(
     control_root: Path | None = None,
     allowed_roots=None,
     expected_verifier_version: str = VERIFIER_VERSION,
+    pack_domain: str | None = None,
 ) -> tuple[bool, str | None, dict]:
-    """Validate PR2a attestation metadata, audit result SHA, evidence allowlist, independence, and signoff."""
+    """Validate PR2a attestation metadata, domain gate, audit result SHA, evidence allowlist, independence, and signoff."""
     if not isinstance(att, Mapping):
         return False, 'invalid_verification_evidence', {}
+    if not isinstance(domain, str) or domain not in dev_pack_census.ALL_DOMAINS:
+        return False, 'unknown_domain', {'domain': domain}
     if att.get('attestation_version') != ATTESTATION_VERSION:
         return False, 'legacy_attestation_unverified', {
             'detail': '舊證明格式缺少 PR2a verifier 版本、政策 SHA、來源清單或簽署，一律當未驗證'
@@ -748,6 +754,16 @@ def verify_attestation_fields(
         return False, 'attestation_metadata_invalid', {'field': 'policy_sha256'}
     if p_sha != policy_sha256():
         return False, 'policy_sha256_mismatch', {'field': 'policy_sha256'}
+    if att.get('domain') != domain:
+        return False, 'attestation_domain_mismatch', {'expected': domain, 'actual': att.get('domain')}
+    if pack_domain is not None and pack_domain != domain:
+        return False, 'pack_domain_mismatch', {'expected': domain, 'actual': pack_domain}
+    if 'pack_domain' in att and att.get('pack_domain') != domain:
+        return False, 'pack_domain_mismatch', {'expected': domain, 'actual': att.get('pack_domain')}
+    if domain not in dev_pack_census.SUPPORTED_DOMAINS:
+        return False, f'{domain}_census_builder_unsupported', {'domain': domain}
+    if domain not in dev_pack_pit.SUPPORTED_PIT_DOMAINS:
+        return False, f'{domain}_pit_lineage_unsupported', {'domain': domain}
     sources = att.get('sources')
     if not _has_usable_sources(sources):
         return False, 'attestation_metadata_invalid', {'field': 'sources'}
@@ -763,6 +779,12 @@ def verify_attestation_fields(
         return False, 'verification_incomplete', {}
     if not isinstance(att.get('audit_result'), Mapping):
         return False, 'audit_result_missing', {}
+    if att['audit_result'].get('domain') != domain:
+        return False, 'attestation_domain_mismatch', {
+            'field': 'audit_result.domain',
+            'expected': domain,
+            'actual': att['audit_result'].get('domain'),
+        }
     ar_sha = att.get('audit_result_sha256')
     if not isinstance(ar_sha, str) or not _HEX64.fullmatch(ar_sha):
         return False, 'audit_result_sha256_invalid', {}
@@ -829,22 +851,58 @@ def _create_temp_at(dir_fd: int, prefix: str) -> tuple[int, str]:
     raise RuntimeError('unable to allocate unique temporary attestation file')
 
 
-def _build_atomic_publisher(target: Path, raw: bytes) -> tuple[Callable[..., str], str]:
-    """Create a single-use atomic publisher closure bound to ``(target, sha256(raw))``.
+def _publish_verified_attestation(
+    target: Path,
+    raw: bytes,
+    *,
+    domain: str,
+    attestation: Mapping,
+    control_root: Path,
+    allowed_roots=None,
+    lock_path: Path | None = None,
+    pack_domain: str | None = None,
+) -> str:
+    """Verify domain/attestation gates and publish atomically with an ephemeral in-frame capability.
 
-    The one-shot ``secrets.token_hex(32)`` capability lives strictly inside this local
-    closure frame (never in a module global). Calling the returned publisher twice, with
-    a forged token, or for different bytes/target raises ``AttestationRefused``.
+    No module-level token factory or reusable token exists: the single-use
+    ``secrets.token_hex(32)`` capability is created, verified, consumed, and discarded
+    strictly inside this frame, only after ``SUPPORTED_DOMAINS``,
+    ``SUPPORTED_PIT_DOMAINS``, ``verify_attestation_fields()``, target filename, and
+    canonical payload match all pass.
     """
+    if not isinstance(domain, str) or domain not in dev_pack_census.ALL_DOMAINS:
+        raise AttestationRefused(f'blocked: unknown domain {domain!r}')
+    if domain not in dev_pack_census.SUPPORTED_DOMAINS:
+        raise AttestationRefused(f'blocked: domain {domain!r} not in SUPPORTED_DOMAINS')
+    if domain not in dev_pack_pit.SUPPORTED_PIT_DOMAINS:
+        raise AttestationRefused(f'blocked: domain {domain!r} not in SUPPORTED_PIT_DOMAINS')
     target_path = Path(target)
-    norm_target = os.path.normpath(str(target_path))
+    if target_path.name != f'{domain}.verification.json':
+        raise AttestationRefused(
+            f'blocked: target filename {target_path.name!r} does not match domain {domain!r}'
+        )
+    ok, reason, _ = verify_attestation_fields(
+        attestation,
+        domain=domain,
+        control_root=control_root,
+        allowed_roots=allowed_roots,
+        pack_domain=pack_domain,
+    )
+    if not ok:
+        raise AttestationRefused(f'blocked: {reason}')
     raw_bytes = bytes(raw)
+    expected_raw = (canonical(attestation) + '\n').encode('utf-8')
+    if not hmac.compare_digest(raw_bytes, expected_raw):
+        raise AttestationRefused('blocked: publish payload does not match verified attestation')
+
+    norm_target = os.path.normpath(str(target_path))
     raw_sha = _sha256_bytes(raw_bytes)
     capability_token = secrets.token_hex(32)
+    bound_domain = domain
     consumed = False
     cap_lock = threading.Lock()
 
-    def _publish(*, lock_path: Path | None = None, token: str | None = None) -> str:
+    def _publish_once(token: str) -> str:
         nonlocal consumed
         if not isinstance(token, str) or not hmac.compare_digest(token, capability_token):
             raise AttestationRefused('invalid or forged atomic publish capability token')
@@ -893,8 +951,12 @@ def _build_atomic_publisher(target: Path, raw: bytes) -> tuple[Callable[..., str
                     raise
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             try:
-                if os.path.normpath(str(target_path)) != norm_target or _sha256_bytes(raw_bytes) != raw_sha:
-                    raise AttestationRefused('publish target or payload mismatch')
+                if (
+                    bound_domain != domain
+                    or os.path.normpath(str(target_path)) != norm_target
+                    or _sha256_bytes(raw_bytes) != raw_sha
+                ):
+                    raise AttestationRefused('publish target, domain, or payload mismatch')
                 existing = _read_existing_regular_at(dir_fd, target_path.name, target_path)
                 if existing is not None:
                     if existing == raw_bytes:
@@ -935,7 +997,7 @@ def _build_atomic_publisher(target: Path, raw: bytes) -> tuple[Callable[..., str
                 os.close(lock_dir_fd)
             os.close(dir_fd)
 
-    return _publish, capability_token
+    return _publish_once(capability_token)
 
 
 def publish_atomic_exclusive(
@@ -945,15 +1007,17 @@ def publish_atomic_exclusive(
     lock_path: Path | None = None,
     _issue_token: str | None = None,
 ) -> str:
-    """Direct publish entry point is disabled (no writable global token registry).
+    """Direct publish entry point is disabled (no global or obtainable token).
 
-    PR2c removed ``_PUBLISH_TOKENS`` so same-process callers cannot forge a publish token.
-    Attestation writes may only proceed through an in-frame closure created inside
-    ``issue_attestation()`` (currently disabled in diagnostic-only mode).
+    PR2c/PR2d2 removed ``_PUBLISH_TOKENS`` and module-level token-returning
+    ``_build_atomic_publisher()`` so same-process callers cannot obtain or forge a
+    publish token. Attestation writes may only proceed through verified gating inside
+    ``_publish_verified_attestation()`` (called from ``issue_attestation()``, which
+    remains disabled in diagnostic-only mode).
     """
     raise AttestationRefused(
-        'direct publish_atomic_exclusive disabled: no global token registry; '
-        'use an issue_attestation single-use closure capability'
+        'direct publish_atomic_exclusive disabled: no global or obtainable token; '
+        'use verified publisher entry only'
     )
 
 
@@ -971,9 +1035,7 @@ def _read_regular_json(path: Path, *, root: Path | None = None) -> tuple[bytes, 
 # domain joins SUPPORTED_DOMAINS (PR2d).
 KNOWN_DIAGNOSTIC_LIMITS: tuple[str, ...] = (
     'census_ra_witness_path_sha_not_bound_to_real_file_or_identity',
-    'hkjc_census_missing_day_or_misdated_sectional_can_still_pass',
     'au_future_invariance_production_probe_only_toggles_flag_not_real_future_rows',
-    'publisher_token_obtainable_in_process_and_verify_attestation_fields_has_no_domain_gate',
 )
 
 
@@ -1305,8 +1367,9 @@ def issue_attestation(
 
     Formal signing remains closed until ``SUPPORTED_DOMAINS`` / ``SUPPORTED_PIT_DOMAINS``
     are populated and independent signing permissions are approved. When re-enabled,
-    publishing will exclusively use a single-use local-frame closure from
-    ``_build_atomic_publisher()`` (no writable global token table).
+    publishing will exclusively proceed through ``_publish_verified_attestation()``,
+    which creates and consumes an ephemeral in-frame capability only after domain and
+    attestation verification pass.
     """
     raise AttestationRefused(
         f'blocked: attestation issuance disabled in PR2c diagnostic-only mode for domain {domain!r}'

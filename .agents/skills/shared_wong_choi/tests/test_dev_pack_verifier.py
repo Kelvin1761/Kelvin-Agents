@@ -421,40 +421,101 @@ def test_evidence_allowlist_symlink_and_external_offline(tmp_path, monkeypatch):
     assert not ok and reason == 'external_volume_not_mounted'
 
 
+def _make_signed_verified_au_attestation(tmp_path: Path) -> tuple[dict, dict, bytes]:
+    ctx = _setup_au_pack(tmp_path)
+    census_res = {
+        'domain': 'au',
+        'result_type': 'census_result',
+        'status': 'verified',
+        'verified': True,
+        'reason': None,
+        'pack_sha256': ctx['pack_sha'],
+        'path': str(ctx['census_result_path']),
+        'sha256': _sha_file(ctx['census_result_path']),
+    }
+    pit_res = {
+        'domain': 'au',
+        'result_type': 'pit_result',
+        'status': 'verified',
+        'verified': True,
+        'reason': None,
+        'pack_sha256': ctx['pack_sha'],
+        'path': str(ctx['pit_result_path']),
+        'sha256': _sha_file(ctx['pit_result_path']),
+    }
+    att = {
+        'schema': dpv.PACK_SCHEMA,
+        'attestation_version': dpv.ATTESTATION_VERSION,
+        'verifier_version': dpv.VERIFIER_VERSION,
+        'policy_sha256': dpv.policy_sha256(),
+        'domain': 'au',
+        'status': 'verified',
+        'race_completeness': 'verified',
+        'pit_provenance': 'verified',
+        'blockers': [],
+        'diffs': {},
+        'census_result': census_res,
+        'pit_result': pit_res,
+        'future_invariance': None,
+        'pack_path': str(ctx['pack_path']),
+        'pack_sha256': ctx['pack_sha'],
+        'allowed_dates_path': str(ctx['dates_path']),
+        'allowed_dates_sha256': _sha_file(ctx['dates_path']),
+        'census_path': str(ctx['census_path']),
+        'census_sha256': _sha_file(ctx['census_path']),
+        'inventory_sha256': ctx['inv']['sha256'],
+        'producer': PRODUCER,
+        'verifier': VERIFIER,
+        'evidence': ctx['evidence'],
+        'sources': ctx['sources'],
+    }
+    sealed = dpv.audit_result_body(att)
+    att['audit_result'] = sealed
+    att['audit_result_sha256'] = dpv.audit_result_sha256(sealed)
+    att['signoff'] = _make_signoff(ctx['ctl'], att)
+    raw = (canonical(att) + '\n').encode('utf-8')
+    return ctx, att, raw
+
+
 def test_publish_atomic_concurrent_and_crash(tmp_path, monkeypatch):
-    # PR2c: writable module global _PUBLISH_TOKENS MUST NOT exist
+    # PR2c/PR2d2: no global token table and no module-level token-returning publisher builder
     assert not hasattr(dpv, '_PUBLISH_TOKENS')
-    # Direct publish_atomic_exclusive calls MUST ALWAYS be refused (no global token registry)
+    assert not hasattr(dpv, '_build_atomic_publisher')
+    # Direct publish_atomic_exclusive calls MUST ALWAYS be refused
     direct_target = tmp_path / 'packs' / 'au.verification.json'
-    raw = (canonical({'ok': True, 'n': 1}) + '\n').encode('utf-8')
+    ctx, att, raw = _make_signed_verified_au_attestation(tmp_path / 'att_ctx')
     with pytest.raises(dpv.AttestationRefused):
         dpv.publish_atomic_exclusive(direct_target, raw)
     with pytest.raises(dpv.AttestationRefused):
         dpv.publish_atomic_exclusive(direct_target, raw, _issue_token='forged-token')
+    # Default closed SUPPORTED_DOMAINS refuses verified publisher entry
+    with pytest.raises(dpv.AttestationRefused, match='SUPPORTED_DOMAINS'):
+        dpv._publish_verified_attestation(
+            direct_target, raw, domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
     assert not direct_target.exists()
     assert not direct_target.parent.exists()
 
-    # Single-use local-frame closure rejects forged tokens and replay
-    pub_forged, valid_tok = dpv._build_atomic_publisher(direct_target, raw)
-    with pytest.raises(dpv.AttestationRefused, match='forged'):
-        pub_forged(token='wrong-' + valid_tok)
-    assert not direct_target.exists()
+    monkeypatch.setattr(dpv.dev_pack_census, 'SUPPORTED_DOMAINS', ('au',))
+    monkeypatch.setattr(dpv.dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au',))
 
     # Missing parent directory MUST fail closed without mkdir (no symlink follow)
-    pub_missing_dir, tok = dpv._build_atomic_publisher(direct_target, raw)
     with pytest.raises(dpv.AttestationRefused, match='missing'):
-        pub_missing_dir(token=tok)
+        dpv._publish_verified_attestation(
+            direct_target, raw, domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
     assert not direct_target.parent.exists()
-    # Consumed capability cannot be replayed
-    with pytest.raises(dpv.AttestationRefused, match='consumed'):
-        pub_missing_dir(token=tok)
 
     # Missing lock directory MUST fail closed without mkdir
     direct_target.parent.mkdir()
     missing_lock = tmp_path / 'missing_lock_dir' / 'x.lock'
-    pub_missing_lock, tok2 = dpv._build_atomic_publisher(direct_target, raw)
     with pytest.raises(dpv.AttestationRefused, match='lock directory missing'):
-        pub_missing_lock(lock_path=missing_lock, token=tok2)
+        dpv._publish_verified_attestation(
+            direct_target, raw, domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],), lock_path=missing_lock,
+        )
     assert not missing_lock.parent.exists()
     assert not direct_target.exists()
 
@@ -463,17 +524,21 @@ def test_publish_atomic_concurrent_and_crash(tmp_path, monkeypatch):
     real_parent.mkdir()
     sym_parent = tmp_path / 'sym_pub'
     sym_parent.symlink_to(real_parent)
-    pub_sym, tok_sym = dpv._build_atomic_publisher(sym_parent / 'au.verification.json', raw)
     with pytest.raises(dpv.AttestationCollision, match='symlink'):
-        pub_sym(token=tok_sym)
+        dpv._publish_verified_attestation(
+            sym_parent / 'au.verification.json', raw, domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
 
     # Concurrent identical writers with pre-existing dir: exactly one publishes, rest see exists_identical
-    def _publish_with_closure(_):
-        pub_fn, t = dpv._build_atomic_publisher(direct_target, raw)
-        return pub_fn(token=t)
+    def _publish_verified(_):
+        return dpv._publish_verified_attestation(
+            direct_target, raw, domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        states = list(pool.map(_publish_with_closure, range(6)))
+        states = list(pool.map(_publish_verified, range(6)))
     assert states.count('published') == 1
     assert states.count('exists_identical') == 5
     assert direct_target.is_file() and not os.access(direct_target, os.W_OK)
@@ -487,16 +552,20 @@ def test_publish_atomic_concurrent_and_crash(tmp_path, monkeypatch):
             raise RuntimeError('simulated crash')
 
     monkeypatch.setattr(dpv, '_crash_point', boom)
-    pub_crash, tok3 = dpv._build_atomic_publisher(target2, raw)
     with pytest.raises(RuntimeError, match='simulated crash'):
-        pub_crash(token=tok3)
+        dpv._publish_verified_attestation(
+            target2, raw, domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
     assert not target2.exists()
     assert not list(target2.parent.glob('.*.tmp.*'))
 
     # Recovery retry succeeds cleanly
     monkeypatch.setattr(dpv, '_crash_point', lambda label: None)
-    pub_ok, tok4 = dpv._build_atomic_publisher(target2, raw)
-    state = pub_ok(token=tok4)
+    state = dpv._publish_verified_attestation(
+        target2, raw, domain='au', attestation=att,
+        control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+    )
     assert state == 'published' and target2.is_file()
 
 @pytest.mark.parametrize('model,accepted', [
@@ -1359,7 +1428,7 @@ def test_pr2c_hkjc_four_season_diagnostic_census(tmp_path):
             f'<tr><td>2</td><td>2</td><td>5</td></tr></table></body></html>'
         )
         sec_html = (
-            f'<html><body>第 {race_no} 場 {venue_cn}'
+            f'<html><body>賽事日期: {dmy} 第 {race_no} 場 {venue_cn}'
             f'<table class="race_table">'
             f'<tr><td>1</td><td>1</td><td><a href="?horseid=HK_2020_A001">A</a></td></tr>'
             f'<tr><td>2</td><td>2</td><td><a href="?horseid=HK_2020_A002">B</a></td></tr>'
@@ -1599,9 +1668,7 @@ def test_pr2d_sealed_predictions_manifest_checked_before_read(tmp_path, monkeypa
     assert reads_ok.index(str(manifest_path)) < reads_ok.index(str(pred_path))
     assert dpv.KNOWN_DIAGNOSTIC_LIMITS == (
         'census_ra_witness_path_sha_not_bound_to_real_file_or_identity',
-        'hkjc_census_missing_day_or_misdated_sectional_can_still_pass',
         'au_future_invariance_production_probe_only_toggles_flag_not_real_future_rows',
-        'publisher_token_obtainable_in_process_and_verify_attestation_fields_has_no_domain_gate',
     )
     assert dev_pack_census.SUPPORTED_DOMAINS == ()
 
@@ -1782,3 +1849,208 @@ def test_pr2d_sealed_predictions_nul_path_fails_closed_without_crash(tmp_path, m
         assert any(e.get('source') == 'sealed_predictions' and 'invalid' in e.get('error', '')
                    for e in res.get('source_errors', []))
         assert str(good['path']) not in reads
+
+
+def _build_hkjc_fixture(root: Path, days: list[tuple[str, str, int]], *, sec_header_fn=None) -> dict:
+    import gzip
+
+    res_dir = root / 'raw' / 'results'
+    sec_dir = root / 'raw' / 'sectional'
+    res_dir.mkdir(parents=True, exist_ok=True)
+    sec_dir.mkdir(parents=True, exist_ok=True)
+    calendar = []
+    for day, venue_cn, race_no in days:
+        dmy = f'{day[8:10]}/{day[5:7]}/{day[0:4]}'
+        calendar.append({'date': day, 'venue': venue_cn, 'race': race_no})
+        res_html = (
+            f'<html><body>'
+            f'<div class="raceMeeting_select">賽事日期: {dmy} {venue_cn}</div>'
+            f'<div class="race_tab">第 {race_no} 場</div>'
+            f'<table><tr><th>名次</th><th>馬號</th><th>檔位</th></tr>'
+            f'<tr><td>1</td><td>1</td><td>3</td></tr>'
+            f'<tr><td>2</td><td>2</td><td>5</td></tr></table></body></html>'
+        )
+        hdr = sec_header_fn(day, dmy, venue_cn, race_no) if sec_header_fn else f'賽事日期: {dmy} 第 {race_no} 場 {venue_cn}'
+        sec_html = (
+            f'<html><body>{hdr}'
+            f'<table class="race_table">'
+            f'<tr><td>1</td><td>1</td><td><a href="?horseid=HK_2020_A001">A</a></td></tr>'
+            f'<tr><td>2</td><td>2</td><td><a href="?horseid=HK_2020_A002">B</a></td></tr>'
+            f'</table></body></html>'
+        )
+        (res_dir / f'{day}_{race_no}.html.gz').write_bytes(gzip.compress(res_html.encode('utf-8')))
+        yr_dir = sec_dir / day[:4]
+        yr_dir.mkdir(parents=True, exist_ok=True)
+        (yr_dir / f'{day}_R{race_no:02d}.html.gz').write_bytes(gzip.compress(sec_html.encode('utf-8')))
+    return {
+        'official_calendar': calendar,
+        'raw_results_dir': str(res_dir),
+        'raw_sectionals_dir': str(sec_dir),
+    }
+
+
+def test_pr2d2_hkjc_missing_day_and_misdated_sectional(tmp_path):
+    """PR2d2 (A): HKJC census blocks missing race days and misdated/undated/misplaced sectionals."""
+    import gzip
+
+    days = [
+        ('2020-09-06', '沙田', 1),
+        ('2021-09-05', '沙田', 1),
+        ('2022-09-11', '跑馬地', 1),
+        ('2023-09-10', '沙田', 1),
+    ]
+    seasons = list(dev_pack_census.HKJC_DEV_SEASONS)
+
+    # Positive: matching dates across all 4 seasons (including next-meeting date in .raceMeeting_select)
+    src_ok = _build_hkjc_fixture(
+        tmp_path / 'ok',
+        days,
+        sec_header_fn=lambda day, dmy, venue_cn, race_no: (
+            f'<div class="raceMeeting_select">賽事日期: {dmy} {venue_cn} 09/09/2020</div>第 {race_no} 場 {venue_cn}'
+        ),
+    )
+    ok_res = dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src_ok)
+    assert ok_res['status'] == 'verified' and ok_res['verified'] is True
+    assert ok_res['missing_days'] == []
+
+    # Counterexample 1: official_calendar omits a dev racing day present in raw_results/raw_sectionals
+    src_drop_cal = _build_hkjc_fixture(tmp_path / 'drop_cal', days + [('2020-09-09', '跑馬地', 1)])
+    src_drop_cal['official_calendar'] = [
+        e for e in src_drop_cal['official_calendar'] if e['date'] != '2020-09-09'
+    ]
+    drop_res = dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src_drop_cal)
+    assert drop_res['status'] == 'blocked' and drop_res['verified'] is False
+    assert '2020-09-09' in drop_res['missing_days']
+    assert 'missing_day' in drop_res['blockers']
+    assert any(c.get('kind') == 'missing_day_in_calendar' and c.get('date') == '2020-09-09' for c in drop_res['conflicts'])
+
+    # Counterexample 2: dev_index.dates includes a day missing from official_calendar
+    src_miss_cal = _build_hkjc_fixture(tmp_path / 'miss_cal', days)
+    src_miss_cal['official_calendar'] = [
+        e for e in src_miss_cal['official_calendar'] if e['date'] != '2022-09-11'
+    ]
+    miss_cal_res = dev_pack_census.build_expected_census(
+        'hkjc', {'dates': [d[0] for d in days]}, src_miss_cal,
+    )
+    assert miss_cal_res['status'] == 'blocked' and miss_cal_res['verified'] is False
+    assert '2022-09-11' in miss_cal_res['missing_days']
+    assert 'missing_day' in miss_cal_res['blockers']
+    assert '2022-23' in miss_cal_res['missing_seasons']
+
+    # Counterexample 3: sectional HTML date mismatches filename date
+    src_misdated = _build_hkjc_fixture(tmp_path / 'misdated', days)
+    bad_sec = Path(src_misdated['raw_sectionals_dir']) / '2020' / '2020-09-06_R01.html.gz'
+    bad_sec.write_bytes(gzip.compress(
+        (
+            '<html><body>賽事日期: 07/09/2020 第 1 場 沙田'
+            '<table class="race_table">'
+            '<tr><td>1</td><td>1</td><td><a href="?horseid=HK_2020_A001">A</a></td></tr>'
+            '<tr><td>2</td><td>2</td><td><a href="?horseid=HK_2020_A002">B</a></td></tr>'
+            '</table></body></html>'
+        ).encode('utf-8')
+    ))
+    misdated_res = dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src_misdated)
+    assert misdated_res['status'] == 'blocked' and misdated_res['verified'] is False
+    assert any(e.get('error') == 'sectional_date_mismatch' for e in misdated_res['source_errors'])
+
+    # Counterexample 4: sectional HTML omits race date (fail closed)
+    src_nodate = _build_hkjc_fixture(tmp_path / 'nodate', days)
+    nodate_sec = Path(src_nodate['raw_sectionals_dir']) / '2020' / '2020-09-06_R01.html.gz'
+    nodate_sec.write_bytes(gzip.compress(
+        (
+            '<html><body>第 1 場 沙田'
+            '<table class="race_table">'
+            '<tr><td>1</td><td>1</td><td><a href="?horseid=HK_2020_A001">A</a></td></tr>'
+            '<tr><td>2</td><td>2</td><td><a href="?horseid=HK_2020_A002">B</a></td></tr>'
+            '</table></body></html>'
+        ).encode('utf-8')
+    ))
+    nodate_res = dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src_nodate)
+    assert nodate_res['status'] == 'blocked' and nodate_res['verified'] is False
+    assert any(e.get('error') == 'sectional_date_missing' for e in nodate_res['source_errors'])
+
+    # Counterexample 5: sectional file placed inside wrong year subdirectory
+    src_wrong_yr = _build_hkjc_fixture(tmp_path / 'wrong_yr', days)
+    orig_sec = Path(src_wrong_yr['raw_sectionals_dir']) / '2020' / '2020-09-06_R01.html.gz'
+    wrong_yr_sec = Path(src_wrong_yr['raw_sectionals_dir']) / '2021' / '2020-09-06_R01.html.gz'
+    wrong_yr_sec.write_bytes(orig_sec.read_bytes())
+    orig_sec.unlink()
+    wrong_yr_res = dev_pack_census.build_expected_census('hkjc', {'seasons': seasons}, src_wrong_yr)
+    assert wrong_yr_res['status'] == 'blocked' and wrong_yr_res['verified'] is False
+    assert any(e.get('error') == 'sectional_year_dir_mismatch' for e in wrong_yr_res['source_errors'])
+
+    # Counterexample 6: compare_census blocks expected census reporting missing_days
+    cmp_res = dpv.compare_census(
+        {'domain': 'hkjc', 'status': 'verified', 'verified': True, 'missing_days': ['2022-09-11'], 'races': []},
+        {'domain': 'hkjc', 'races': []},
+    )
+    assert not cmp_res['verified'] and cmp_res['reason'] == 'missing_day'
+
+
+def test_pr2d2_domain_gate_and_no_obtainable_publisher_token(tmp_path, monkeypatch):
+    """PR2d2 (B): verify_attestation_fields enforces domain gates and no publisher token is obtainable."""
+    assert not hasattr(dpv, '_PUBLISH_TOKENS')
+    assert not hasattr(dpv, '_build_atomic_publisher')
+    assert dpv.dev_pack_census.SUPPORTED_DOMAINS == ()
+    assert dpv.dev_pack_pit.SUPPORTED_PIT_DOMAINS == ()
+
+    ctx, att, raw = _make_signed_verified_au_attestation(tmp_path / 'ctx')
+
+    # Counterexample 1: unknown domain and closed SUPPORTED_DOMAINS both fail
+    ok, reason, _ = dpv.verify_attestation_fields(att, domain='unknown', control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],))
+    assert not ok and reason == 'unknown_domain'
+
+    ok, reason, _ = dpv.verify_attestation_fields(att, domain='au', control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],))
+    assert not ok and reason == 'au_census_builder_unsupported'
+
+    # Counterexample 2: domain mismatch between caller, attestation, pack_domain, and audit_result
+    monkeypatch.setattr(dpv.dev_pack_census, 'SUPPORTED_DOMAINS', ('au', 'hkjc'))
+    monkeypatch.setattr(dpv.dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au', 'hkjc'))
+
+    ok, reason, _ = dpv.verify_attestation_fields(att, domain='hkjc', control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],))
+    assert not ok and reason == 'attestation_domain_mismatch'
+
+    ok, reason, _ = dpv.verify_attestation_fields(att, domain='au', pack_domain='hkjc', control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],))
+    assert not ok and reason == 'pack_domain_mismatch'
+
+    ok, reason, _ = dpv.verify_attestation_fields(dict(att, pack_domain='hkjc'), domain='au', control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],))
+    assert not ok and reason == 'pack_domain_mismatch'
+
+    bad_ar = dict(att, audit_result=dict(att['audit_result'], domain='hkjc'))
+    bad_ar['audit_result_sha256'] = dpv.audit_result_sha256(bad_ar['audit_result'])
+    ok, reason, _ = dpv.verify_attestation_fields(bad_ar, domain='au', control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],))
+    assert not ok and reason == 'attestation_domain_mismatch'
+
+    # Counterexample 3: verified publisher entry rejects domain/filename/payload mismatch & issue_attestation stays blocked
+    pub_dir = tmp_path / 'pub'
+    pub_dir.mkdir()
+    with pytest.raises(dpv.AttestationRefused):
+        dpv._publish_verified_attestation(
+            pub_dir / 'hkjc.verification.json', raw, domain='hkjc', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
+    with pytest.raises(dpv.AttestationRefused):
+        dpv._publish_verified_attestation(
+            pub_dir / 'hkjc.verification.json', raw, domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
+    with pytest.raises(dpv.AttestationRefused):
+        dpv._publish_verified_attestation(
+            pub_dir / 'au.verification.json', raw + b' ', domain='au', attestation=att,
+            control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+        )
+    with pytest.raises(dpv.AttestationRefused, match='blocked'):
+        dpv.issue_attestation(ctx['ctl'], 'au', att, allowed_roots=(ctx['data_root'],))
+
+    # Positive: matching domain & signed verified attestation passes and publishes without exposing any token
+    ok, reason, _ = dpv.verify_attestation_fields(
+        att, domain='au', pack_domain='au', control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+    )
+    assert ok is True and reason is None
+    target = pub_dir / 'au.verification.json'
+    state = dpv._publish_verified_attestation(
+        target, raw, domain='au', pack_domain='au', attestation=att,
+        control_root=ctx['ctl'], allowed_roots=(ctx['data_root'],),
+    )
+    assert state == 'published'
+    assert target.read_bytes() == raw

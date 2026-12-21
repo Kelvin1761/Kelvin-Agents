@@ -1343,14 +1343,135 @@ def _hkjc_parse_result_html(html: str, expected_day: str, expected_race: int) ->
     }
 
 
-def _hkjc_parse_sectional_html(html: str, expected_race: int) -> dict:
-    """Parse HKJC sectional HTML page for cross-checking race number, venue, and runners."""
+_HKJC_DATE_TOKEN_RE = re.compile(
+    r'(?<!\d)(\d{4}-\d{2}-\d{2}|\d{4}/\d{2}/\d{2}|\d{2}/\d{2}/\d{4}|\d{4}年\d{1,2}月\d{1,2}日)(?!\d)'
+)
+_HKJC_DATE_LABEL_RE = re.compile(
+    r'(?:賽事日期|日期|Race\s*Date)\s*[:：]\s*'
+    r'(\d{4}-\d{2}-\d{2}|\d{4}/\d{2}/\d{2}|\d{2}/\d{2}/\d{4}|\d{4}年\d{1,2}月\d{1,2}日)',
+    re.IGNORECASE,
+)
+_HKJC_RACEDATE_PARAM_RE = re.compile(r'[?&]RaceDate=([^&#\s]+)', re.IGNORECASE)
+
+
+def _hkjc_normalize_date_token(raw_tok: str) -> str | None:
+    tok = str(raw_tok or '').strip()
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', tok):
+        iso = tok
+    elif re.fullmatch(r'\d{4}/\d{2}/\d{2}', tok):
+        iso = tok.replace('/', '-')
+    elif re.fullmatch(r'\d{2}/\d{2}/\d{4}', tok):
+        iso = f'{tok[6:10]}-{tok[3:5]}-{tok[0:2]}'
+    else:
+        ym = re.fullmatch(r'(\d{4})年(\d{1,2})月(\d{1,2})日', tok)
+        if not ym:
+            return None
+        iso = f'{ym.group(1)}-{int(ym.group(2)):02d}-{int(ym.group(3)):02d}'
+    try:
+        if date.fromisoformat(iso).isoformat() != iso:
+            return None
+    except ValueError:
+        return None
+    return iso
+
+
+def _hkjc_extract_sectional_date(soup) -> tuple[str | None, str | None]:
+    """Extract a single verified ISO race date from HKJC sectional HTML."""
+    def _collect_tokens(tokens: list[str]) -> tuple[set[str], bool]:
+        valid: set[str] = set()
+        saw_invalid = False
+        for tok in tokens:
+            iso = _hkjc_normalize_date_token(tok)
+            if iso is None:
+                saw_invalid = True
+            else:
+                valid.add(iso)
+        return valid, saw_invalid
+
+    non_select_parts = []
+    for node in soup.find_all(string=True):
+        if node.find_parent(['select', 'option', 'script', 'style']) is not None:
+            continue
+        txt = str(node).replace('\xa0', ' ').strip()
+        if txt:
+            non_select_parts.append(txt)
+    non_select_text = ' '.join(non_select_parts)
+
+    # Authoritative tiers (none include "next meeting" links inside .raceMeeting_select).
+    auth_tokens: list[str] = _HKJC_DATE_LABEL_RE.findall(non_select_text)
+    for tag in soup.select('form[action], link[rel="canonical"]'):
+        attr = tag.get('action') if tag.name == 'form' else tag.get('href')
+        if not attr:
+            continue
+        for raw_param in _HKJC_RACEDATE_PARAM_RE.findall(str(attr)):
+            decoded = unquote(raw_param).strip()
+            if decoded:
+                auth_tokens.append(decoded)
+    for opt in soup.select('select option[selected]'):
+        opt_tokens = _HKJC_DATE_TOKEN_RE.findall(str(opt.get('value') or ''))
+        if not opt_tokens:
+            opt_tokens = _HKJC_DATE_TOKEN_RE.findall(opt.get_text(' ', strip=True))
+        auth_tokens.extend(opt_tokens)
+
+    if auth_tokens:
+        dates, saw_invalid = _collect_tokens(auth_tokens)
+        if saw_invalid:
+            return None, 'sectional_date_invalid'
+        if len(dates) > 1:
+            return None, 'sectional_date_ambiguous'
+        return next(iter(dates)), None
+
+    # Secondary header containers (excluding dropdown <select>/<option> menus).
+    hdr_tokens: list[str] = []
+    for el in soup.select('.raceMeeting_select, .race_tab, .race_head'):
+        for node in el.find_all(string=True):
+            if node.find_parent(['select', 'option', 'script', 'style']) is not None:
+                continue
+            hdr_tokens.extend(_HKJC_DATE_TOKEN_RE.findall(str(node).replace('\xa0', ' ')))
+    if hdr_tokens:
+        dates, saw_invalid = _collect_tokens(hdr_tokens)
+        if saw_invalid:
+            return None, 'sectional_date_invalid'
+        if len(dates) > 1:
+            return None, 'sectional_date_ambiguous'
+        return next(iter(dates)), None
+
+    # Fallback: text outside dropdowns and the runner table itself.
+    body_tokens: list[str] = []
+    for node in soup.find_all(string=True):
+        if node.find_parent(['select', 'option', 'script', 'style']) is not None:
+            continue
+        if node.find_parent('table', class_='race_table') is not None:
+            continue
+        body_tokens.extend(_HKJC_DATE_TOKEN_RE.findall(str(node).replace('\xa0', ' ')))
+    if not body_tokens:
+        return None, 'sectional_date_missing'
+    dates, saw_invalid = _collect_tokens(body_tokens)
+    if saw_invalid:
+        return None, 'sectional_date_invalid'
+    if len(dates) > 1:
+        return None, 'sectional_date_ambiguous'
+    return next(iter(dates)), None
+
+
+def _hkjc_parse_sectional_html(html: str, expected_race: int, *, expected_day: str) -> dict:
+    """Parse HKJC sectional HTML page for cross-checking race date, number, venue, and runners."""
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(html, 'html.parser')
     table = soup.find('table', class_='race_table')
     if table is None:
         return {'ok': False, 'error': 'sectional_table_missing'}
+    page_day, date_err = _hkjc_extract_sectional_date(soup)
+    if date_err is not None or page_day is None:
+        return {'ok': False, 'error': date_err or 'sectional_date_missing'}
+    if page_day != expected_day:
+        return {
+            'ok': False,
+            'error': 'sectional_date_mismatch',
+            'page_day': page_day,
+            'expected_day': expected_day,
+        }
     page_text = soup.get_text(' ', strip=True).replace('\xa0', ' ')
     head = re.search(r'第\s*(\d+)\s*場', page_text)
     if head and int(head.group(1)) != expected_race:
@@ -1374,7 +1495,7 @@ def _hkjc_parse_sectional_html(html: str, expected_race: int) -> dict:
         runners.add(horse_no)
     if not runners:
         return {'ok': False, 'error': 'sectional_table_empty'}
-    return {'ok': True, 'venue': venue, 'runners': runners, 'dup_runners': sorted(set(dup_runners))}
+    return {'ok': True, 'date': page_day, 'venue': venue, 'runners': runners, 'dup_runners': sorted(set(dup_runners))}
 
 
 def _hkjc_normalize_calendar(raw_calendar) -> tuple[dict[tuple[str, str], str] | None, list[str], list[dict], list[dict]]:
@@ -1592,6 +1713,7 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
     results_parsed: dict[tuple[str, str], dict] = {}
     sectionals_parsed: dict[tuple[str, str], dict] = {}
     expected_date_set = set(expected_dates)
+    extra_unlisted_days: set[str] = set()
 
     if dir_ok.get('raw_results_dir'):
         with os.scandir(results_dir) as it:
@@ -1604,6 +1726,14 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
             if not (HKJC_DEV_START <= day <= HKJC_DEV_END) or hkjc_season(day) not in HKJC_DEV_SEASONS:
                 continue
             if day not in expected_date_set:
+                if idx_dates is None:
+                    extra_unlisted_days.add(day)
+                    conflicts.append({
+                        'kind': 'missing_day_in_calendar',
+                        'source': 'raw_results_dir',
+                        'date': day,
+                        'race': race_str,
+                    })
                 continue
             try:
                 raw_gz, digest = _read_regular_bytes(entry)
@@ -1646,7 +1776,25 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
             day, race_str = m.group(1), str(int(m.group(2)))
             if not (HKJC_DEV_START <= day <= HKJC_DEV_END) or hkjc_season(day) not in HKJC_DEV_SEASONS:
                 continue
+            if entry.parent != sectionals_dir and entry.parent.name != day[:4]:
+                source_errors.append({
+                    'source': 'raw_sectionals_dir',
+                    'date': day,
+                    'race': race_str,
+                    'path': str(entry),
+                    'error': 'sectional_year_dir_mismatch',
+                    'dir_year': entry.parent.name,
+                })
+                continue
             if day not in expected_date_set:
+                if idx_dates is None:
+                    extra_unlisted_days.add(day)
+                    conflicts.append({
+                        'kind': 'missing_day_in_calendar',
+                        'source': 'raw_sectionals_dir',
+                        'date': day,
+                        'race': race_str,
+                    })
                 continue
             try:
                 raw_gz, digest = _read_regular_bytes(entry)
@@ -1655,7 +1803,7 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
                 err_code = 'external_volume_not_mounted' if 'external_volume_not_mounted' in str(exc) else str(exc)
                 source_errors.append({'source': 'raw_sectionals_dir', 'date': day, 'race': race_str, 'path': str(entry), 'error': err_code})
                 continue
-            parsed = _hkjc_parse_sectional_html(html, int(race_str))
+            parsed = _hkjc_parse_sectional_html(html, int(race_str), expected_day=day)
             if not parsed['ok']:
                 source_errors.append({'source': 'raw_sectionals_dir', 'date': day, 'race': race_str, 'path': str(entry), 'error': parsed['error']})
                 continue
@@ -1670,6 +1818,7 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
 
     # Cross-source reconciliation.
     all_keys = sorted(set(cal_map.keys()) | set(results_parsed.keys()) | set(sectionals_parsed.keys()))
+    reconcile_dates = sorted(set(expected_dates) | extra_unlisted_days)
     missing_days: list[str] = []
     per_day: dict[str, dict] = {}
     per_season: dict[str, dict] = {
@@ -1679,7 +1828,7 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
     final_races: list[list[str]] = []
     final_participants: dict[str, list[str]] = {}
 
-    for d in expected_dates:
+    for d in reconcile_dates:
         season = hkjc_season(d)
         if season in per_season:
             per_season[season]['expected_days'] += 1
@@ -1688,7 +1837,7 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
         day_sec = {k for k in sectionals_parsed if k[0] == d}
         day_union = sorted(day_cal | day_res | day_sec)
         is_missing_day = not day_cal or not day_res or not day_sec
-        if not day_res or not day_sec:
+        if is_missing_day:
             missing_days.append(d)
             conflicts.append({'kind': 'missing_day', 'date': d})
             if season in per_season:
@@ -1735,7 +1884,7 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
             'counts': {'official_calendar': len(day_cal), 'raw_results_dir': len(day_res), 'raw_sectionals_dir': len(day_sec)},
         }
 
-    present_seasons = {hkjc_season(d) for d in expected_dates if d not in missing_days}
+    present_seasons = {hkjc_season(d) for d in reconcile_dates if d not in missing_days}
     missing_seasons = sorted(set(HKJC_DEV_SEASONS) - {s for s in present_seasons if s})
 
     blockers: list[str] = []
@@ -1766,7 +1915,7 @@ def _build_hkjc_expected_census(dev_index, sources) -> dict:
         'races': sorted(final_races) if verified else None,
         'ids': None,
         'participants': final_participants if verified else None,
-        'allowed_dates': sorted(d for d in expected_dates if d not in missing_days) if verified else None,
+        'allowed_dates': sorted(d for d in reconcile_dates if d not in missing_days) if verified else None,
         'missing_days': missing_days,
         'missing_seasons': missing_seasons,
         'sources': source_digests,
@@ -2067,6 +2216,9 @@ def compare_census(expected, actual, *, domain=None, allowed_dates=None, check_p
     if expected.get('verified') is False or expected.get('status') not in (None, 'verified', 'ok'):
         reason = expected.get('reason') or 'expected_census_not_verified'
         return dict(base, status='blocked', reason=reason, blockers=[reason])
+    if expected.get('missing_days'):
+        return dict(base, status='blocked', reason='missing_day', blockers=['missing_day'],
+                    diffs={'missing_days': list(expected['missing_days'])})
     if expected.get('conflicts'):
         return dict(base, status='blocked', reason='source_conflict', blockers=['source_conflict'],
                     diffs={'conflicts': expected['conflicts']})
