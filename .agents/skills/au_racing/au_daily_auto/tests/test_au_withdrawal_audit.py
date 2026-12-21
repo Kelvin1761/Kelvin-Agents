@@ -129,7 +129,7 @@ def test_main_does_not_announce_clean_quality_for_withdrawals(monkeypatch):
     monkeypatch.setattr(health, 'check', lambda day, review_withdrawals: {
         "state": "ok-with-advisories", "withdrawal_notice": "仍有退出馬", "advisories": ["另有提示"]})
     monkeypatch.setattr(health, 'weekly_field_health_digest', lambda: None)
-    monkeypatch.setattr(health, 'autofix_last_failure', lambda: None)
+    monkeypatch.setattr(health, 'autofix_last_failure', lambda *a, **k: None)
     monkeypatch.setattr(au_notify, 'push', lambda message: sent.append(message))
     assert health.main() == 0
     assert len(sent) == 1 and '仍有退出馬' in sent[0] and '另有提示' in sent[0]

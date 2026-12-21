@@ -93,6 +93,9 @@ def discover_meetings(root_dir: Optional[str] = None) -> list[Meeting]:
             # Verify it's actually an AU venue (not HKJC) by checking
             # that the folder name uses space-separated date format (not underscore)
             # and doesn't match HKJC underscore pattern
+            # 19:00 預熱分析（AU 晚上拆段）未經 22:30 正式重做，唔准由任何全量／API 掃描上板。
+            if (item / ".prewarm_only").exists():
+                continue
             if '_' not in item.name.split(' ')[0]:  # AU uses "2026-03-28 Venue"
                 # Verify the folder actually contains analysis files
                 search_dir = item / "Race Analysis" if (item / "Race Analysis").exists() else item

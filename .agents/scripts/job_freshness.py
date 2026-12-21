@@ -79,6 +79,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "hkjc-wong-choi.benter-stage2": ([str(HK_RACING / "HKJC_Benter_Stage2.jsonl")], 336),
     "au-wong-choi.morning": ([_slot_glob("au", "morning", FIXED_MODE_SLOTS[(Domain.AU, "morning")])], 28),
     "au-wong-choi.midday": ([_slot_glob("au", "morning", _midday_slot() or "__unknown_midday_slot__")], 28),
+    "au-wong-choi.evening-analyse": ([_slot_glob("au", "evening-analyse", FIXED_MODE_SLOTS[(Domain.AU, "evening-analyse")])], 30),
     "au-wong-choi.evening": ([_slot_glob("au", "evening", FIXED_MODE_SLOTS[(Domain.AU, "evening")])], 30),
     "au-wong-choi.benter-stage2": ([f"{AU_RACING}/AU_Benter_Stage2_Status.jsonl"], 72),
     "au-wong-choi.exotic-shadow": ([f"{AU_RACING}/* Race *-*/AU_Exotic_Shadow.json", f"{AU_RACING}/Archive/* Race *-*/AU_Exotic_Shadow.json"], 72),
@@ -139,6 +140,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
 STEP_LABELS = frozenset({"hkjc-wong-choi.benter-stage2", "au-wong-choi.benter-stage2", "au-wong-choi.exotic-shadow"})
 # 冇可靠每次都寫嘅檔：只喺賽馬夜有輸出／淨係開機跑 → 照舊睇退出碼
 UNREGISTERED_REASON = {
+    "au-wong-choi.boot-recovery": "淨係開機／登入跑（只查被殺 evening run，無固定排程輸出）",
     "hkjc-wong-choi.live": "淨係 HK 賽馬夜先有輸出",
     "hkjc-wong-choi.startup": "淨係開機跑",
     "nba-wong-choi.startup": "淨係開機跑",

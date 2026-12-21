@@ -50,6 +50,8 @@ def freeze_meeting(source: Path, destination: Path, *, meeting_name: str | None 
     """
     if (source / ".analysis_pending").exists():
         raise ValueError(f"{source.name}: analysis validation is pending")
+    if (source / ".prewarm_only").exists():
+        raise ValueError(f"{source.name}: 19:00 prewarm analysis is not publishable")
     match = re.search(r" Race 1-(\d+)$", meeting_name or source.name)
     if not match:
         raise ValueError(f"unrecognised meeting folder: {source.name}")
@@ -85,7 +87,7 @@ def freeze_meeting(source: Path, destination: Path, *, meeting_name: str | None 
             raise ValueError(f"{source.name}: publication inputs grew beyond 64 MiB")
         digest.update(path.name.encode() + b"\0" + content)
         (destination / path.name).write_bytes(content)
-    if (source / ".analysis_pending").exists():
+    if (source / ".analysis_pending").exists() or (source / ".prewarm_only").exists():
         raise ValueError(f"{source.name}: analysis changed while freezing")
     return digest.hexdigest(), actual_size
 

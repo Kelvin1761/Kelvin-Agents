@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- 打機時段（Kelvin 2026-11-21）：Background = M1 只用效能核，性能核留俾前景 app；結果一樣，只係慢啲 -->
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>LowPriorityBackgroundIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>Label</key>
+  <string>com.antigravity.au-wong-choi.evening-analyse</string>
+
+  <!-- 19:00 本機 wall clock（Australia/Sydney）：晚更分析段（Kelvin 2026-12-21）。
+       只做下一日分析＋封存預測證據寫本機；唔 deploy dashboard、唔發 content Telegram。
+       22:30 evening 會驗證並重用，失敗／被殺／冇輸出會 fail-safe 完整分析一次。 -->
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>19</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>__SCRIPT_DIR__/run_au_daily_schedule.sh</string>
+    <string>evening-analyse</string>
+  </array>
+
+  <!-- 同 evening 一樣重抽騎練統計（TTL 0 = 唔跳過已有 entry）。 -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>WC_SB_PEOPLE_TTL_DAYS</key>
+    <string>0</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>__PROJECT_ROOT__</string>
+
+  <key>StandardOutPath</key>
+  <string>__SCRIPT_DIR__/logs/launchd.evening-analyse.stdout.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__SCRIPT_DIR__/logs/launchd.evening-analyse.stderr.log</string>
+
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>

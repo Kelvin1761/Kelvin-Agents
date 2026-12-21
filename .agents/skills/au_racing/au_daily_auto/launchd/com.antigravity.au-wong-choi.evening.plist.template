@@ -10,17 +10,17 @@
   <key>Label</key>
   <string>com.antigravity.au-wong-choi.evening</string>
 
-  <!-- 22:00 本機 wall clock。本機時區係 Australia/Sydney，所以等於悉尼 22:00，
+  <!-- 22:30 本機 wall clock。本機時區係 Australia/Sydney，所以等於悉尼 22:30，
        而且 launchd 跟 wall clock，DST 轉換自動跟。runner 開工會核對時區，唔對
        就喺 run log 大聲警告。
-       Mac 喺 22:00 睡著嘅話，launchd 會喺睡醒之後補跑一次（呢個係
+       Mac 喺 22:30 睡著嘅話，launchd 會喺睡醒之後補跑一次（呢個係
        StartCalendarInterval 嘅預設行為，唔使額外 key）。 -->
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key>
     <integer>22</integer>
     <key>Minute</key>
-    <integer>0</integer>
+    <integer>30</integer>
   </dict>
 
   <key>ProgramArguments</key>

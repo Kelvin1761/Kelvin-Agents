@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -831,13 +832,113 @@ def _mark(name: str) -> None:
     ATTEMPTED.write_text(json.dumps(sorted(seen)[-40:]), encoding="utf-8")
 
 
-def last_failed_run() -> tuple[Path, dict] | None:
+@contextlib.contextmanager
+def hold_scheduler_lock():
+    """非阻塞揸住 AU scheduler 共用鎖；yield True 代表揸鎖成功，False 代表有嘢跑緊或鎖開唔到。"""
+    import fcntl
+
+    from wongchoi_paths import AU_RACING
+
+    lock = Path(AU_RACING) / ".au_daily_schedule.lock"
+    try:
+        handle = lock.open("a+")
+    except OSError:
+        yield False
+        return
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        finally:
+            handle.close()
+
+
+def recover_killed_evening(
+    now: datetime | None = None,
+    *,
+    log_dir: Path | None = None,
+    runner: Path | None = None,
+    popen=None,
+) -> tuple[str, str] | None:
+    """檢查最近一次 evening／evening-analyse 有冇被中途殺（冇 finish 或 SIGTERM）。
+
+    - 喺揸住 scheduler 共用鎖（非阻塞）期間一次過完成掃描、標記同 spawn 補跑，
+      避免放鎖同 spawn 之間被另一個 run 插隊。
+    - 補跑 run 自己帶住有界 `WC_AU_LOCK_WAIT_SECONDS`，等父程序放鎖後順利接手。
+    - 已過窗口：唔自動補跑，回傳 `("alert", msg)` 交 caller 發 primary Telegram。
+    """
+    import au_daily_schedule as sched  # noqa: PLC0415
+
+    current = now or datetime.now().astimezone()
+    base = Path(log_dir) if log_dir is not None else HERE / "logs"
+    with hold_scheduler_lock() as acquired:
+        if not acquired:
+            return None
+        info = sched.classify_killed_evening_recovery(current, log_dir=base, attempted=_attempted())
+        if info is None:
+            return None
+        path = info["path"]
+        mode = info["mode"]
+        review_day = info.get("review_day") or current.date().isoformat()
+        reason_label = "SIGTERM" if info["reason"] == "sigterm" else "有 start 冇 finish"
+        started = info.get("started_at") or "時間不明"
+        _mark(path.name)
+        if info["action"] == "rerun":
+            exe = Path(runner) if runner is not None else RUNNER
+            if not exe.exists():
+                return (
+                    "alert",
+                    f"❌ AU {mode} 被中途殺（{path.name}，{reason_label}），搵唔到 runner 補跑：{exe}",
+                )
+            wait_seconds = (
+                sched.EVENING_LOCK_WAIT_SECONDS
+                if mode == "evening"
+                else sched.LOCK_WAIT_SECONDS
+            )
+            child_env = {**os.environ, "WC_AU_LOCK_WAIT_SECONDS": str(wait_seconds)}
+            out = base / f"killed-recovery-{mode}-{review_day}.out"
+            try:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                spawn = popen or subprocess.Popen
+                with out.open("w") as fh:
+                    spawn(
+                        [str(exe), mode, "--slot", f"killed-recovery-{review_day}",
+                         "--today", review_day],
+                        stdout=fh, stderr=fh, start_new_session=True,
+                        env=child_env,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                return (
+                    "alert",
+                    f"❌ AU {mode} 被中途殺（{path.name}，{reason_label}），自動補跑啟動失敗：{type(exc).__name__}: {exc}",
+                )
+            return (
+                "rerun",
+                f"🔄 AU {mode} 被中途殺（{path.name}，{reason_label}，開始：{started}）\n"
+                f"仍喺當晚可補窗口內，已自動補跑一次；log：{out.name}",
+            )
+    return (
+        "alert",
+        f"❌ AU {mode} 被中途殺（{path.name}，{reason_label}，開始：{started}）\n"
+        "已過當晚可補窗口，唔自動補跑，請用 /diag 或 /retry 跟進",
+    )
+
+
+def last_failed_run(*, not_after: datetime | None = None) -> tuple[Path, dict] | None:
     """最近一個未正常收尾而且未處理過嘅 run。
 
     `running` 但共用 flock 已經冇人持有 = process crash／被 kill，唔係仲做緊。
-    `main()` 開頭已經用 `run_in_progress()` 擋住真正在跑嗰個，所以行到呢度可以
-    安全地將最新一個 running log 當成異常。
+    放鎖後先開跑（`started_at` 或檔名時間 > `not_after`）嘅新 run 唔會被當死。
     """
+    import au_daily_schedule as sched  # noqa: PLC0415
+
     files = sorted((HERE / "logs").glob("run-*.json"),
                    key=lambda p: p.stat().st_mtime, reverse=True)[:6]
     done = _attempted()
@@ -845,6 +946,15 @@ def last_failed_run() -> tuple[Path, dict] | None:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            continue
+        is_newer = (
+            not_after is not None
+            and sched._runlog_started_after(f, d, not_after)
+        )
+        if is_newer:
+            if d.get("status") == "running":
+                # 判斷時間後先開跑嘅新 run 正在執行，唔好當死亦唔好插手補救。
+                return None
             continue
         if d.get("status") in ("failed", "partial", "running") and f.name not in done:
             return f, d
@@ -854,7 +964,7 @@ def last_failed_run() -> tuple[Path, dict] | None:
     return None
 
 
-def autofix_last_failure() -> str | None:
+def autofix_last_failure(*, not_after: datetime | None = None) -> str | None:
     """對得上已知模式先修，而且一個 run 只試一次。
 
     ⚠️ 兩道限制都係刻意：
@@ -865,21 +975,24 @@ def autofix_last_failure() -> str | None:
     """
     import au_diagnose  # noqa: PLC0415
 
-    got = last_failed_run()
-    if not got:
-        return None
-    path, run = got
-    if run.get("status") == "running":
+    with hold_scheduler_lock() as acquired:
+        if not acquired:
+            return None
+        got = last_failed_run() if not_after is None else last_failed_run(not_after=not_after)
+        if not got:
+            return None
+        path, run = got
+        if run.get("status") == "running":
+            _mark(path.name)
+            started = run.get("started_at") or "時間不明"
+            return (f"❌ AU 排程冇正常收尾（{path.name}）\n"
+                    f"開始：{started}\n"
+                    "run log 仲係 running，但共用鎖已經釋放 —— process 應該中途死亡，"
+                    "請用 /diag 或 /retry 跟進")
+        remedy = au_diagnose.remedy_for(run)
+        if not remedy:
+            return None
         _mark(path.name)
-        started = run.get("started_at") or "時間不明"
-        return (f"❌ AU 排程冇正常收尾（{path.name}）\n"
-                f"開始：{started}\n"
-                "run log 仲係 running，但共用鎖已經釋放 —— process 應該中途死亡，"
-                "請用 /diag 或 /retry 跟進")
-    remedy = au_diagnose.remedy_for(run)
-    if not remedy:
-        return None
-    _mark(path.name)
     if remedy != "republish":
         return f"⚠️ 認得個模式但唔識執行補救「{remedy}」 —— 要人睇"
     ok, detail = heal()
@@ -1182,8 +1295,28 @@ def check(day: str, *, review_withdrawals=False) -> dict:
             "scored": scored}
 
 
-def main() -> int:
-    day = sys.argv[1] if len(sys.argv) > 1 else date.today().isoformat()
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+
+    def notify(text: str):
+        try:
+            import au_notify
+            print("通知:", au_notify.push(text) or "冇出口")  # push 預設 primary
+        except Exception as exc:  # noqa: BLE001
+            print("通知送唔出:", exc)
+
+    if args == ["--recover-killed-evening-only"]:
+        killed = recover_killed_evening()
+        if killed:
+            kind, kmsg = killed
+            print(kmsg)
+            notify(kmsg)
+            return 0 if kind == "rerun" else 1
+        print("冇需要處理嘅被殺 evening run")
+        return 0
+
+    day = args[0] if args else date.today().isoformat()
+    decision_at = datetime.now().astimezone()
     res = check(day, review_withdrawals=True)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     try:
@@ -1193,13 +1326,6 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         print("欄位健康週報失敗（唔影響體檢）:", exc)
 
-    def notify(text: str):
-        try:
-            import au_notify
-            print("通知:", au_notify.push(text) or "冇出口")
-        except Exception as exc:  # noqa: BLE001
-            print("通知送唔出:", exc)
-
     def advisory_text() -> str:
         notice = res.get("withdrawal_notice")
         extra = "\n⚠️ " + notice if notice else ""
@@ -1207,9 +1333,18 @@ def main() -> int:
             extra += "\n其他資料提示\n- " + "\n- ".join(res["advisories"])
         return extra
 
+    if res["state"] != "in-progress":
+        killed = recover_killed_evening(now=decision_at)
+        if killed:
+            kind, kmsg = killed
+            print(kmsg)
+            notify(kmsg)
+            if kind == "rerun":
+                return 0
+
     if res["state"] in ("ok", "ok-with-advisories"):
         # 今日場次上晒線唔代表上一個 run 冇死喺第二度（例如剪走失敗、合併空殼）。
-        fixed = autofix_last_failure()
+        fixed = autofix_last_failure(not_after=decision_at)
         if fixed:
             print(fixed)
             notify(fixed + advisory_text())

@@ -690,7 +690,7 @@ def _upgrade_open_projections(data, *, now=None):
             if region == "au":
                 for analyst, races in fresh.items():
                     folder = (meeting.folder_paths or {}).get(analyst)
-                    if not folder:
+                    if not folder or (Path(folder) / ".prewarm_only").exists():
                         continue
                     for race in races:
                         horses = race["horses"]
@@ -898,6 +898,10 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
 
 
 def _merge_incremental_meeting(data, meeting_dir):
+    if (Path(meeting_dir) / ".prewarm_only").exists():
+        # AU 19:00 預熱：未經 22:30 正式重做，唔准增量合併上板（Astra 2026-12-21 第九輪）。
+        print(f"   ⏭️ 預熱場次唔上板：{Path(meeting_dir).name}")
+        return data
     meeting = _meeting_from_directory(meeting_dir)
     meeting_data, meeting_key, races_data, consensus = _collect_meeting(meeting)
     _attach_meeting_context(meeting, meeting_data, races_data)

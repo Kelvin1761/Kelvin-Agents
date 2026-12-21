@@ -117,7 +117,7 @@ def test_success_is_returned_for_publication_even_with_unchanged_times(tmp_path,
         race_starts[venue] = times
         return [venue]
     monkeypatch.setattr(S, "api_day_meetings", discover)
-    monkeypatch.setattr(S, "fetch_date_index", lambda *_: {"randwick": {"races": ["123"], "meetingId": "456"}})
+    monkeypatch.setattr(S, "fetch_date_index", lambda *_, **kwargs: {"randwick": {"races": ["123"], "meetingId": "456"}})
     monkeypatch.setattr(S, "warm_race_pages", lambda *_: ["123"])
     for name in ("warm_people_pages", "warm_speedmap_pages", "ensure_mapping", "record_betfair_prices"):
         monkeypatch.setattr(S, name, MagicMock())
