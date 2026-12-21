@@ -1,0 +1,97 @@
+{
+  "protocol": "EXP-20261106-02",
+  "window_reference": "catalogue marketStartTime; OPEN and inplay exactly false",
+  "denominator_notes": "Spread denominator: all T-5 ACTIVE runners, missing/invalid quotes count as not within two ticks. Book uses markets with midpoint for every T-5 ACTIVE runner. BSP comparison uses available midpoint/BSP pairs; missing BSP is reported.",
+  "counts": {
+    "eligible_days": 45,
+    "t5_active_runners": 20560,
+    "t5_two_quotes": 20390,
+    "t5_missing_quotes": 170,
+    "price_sources_all_three_windows": {
+      "midpoint": 60174,
+      "ltp": 775,
+      "missing": 775
+    },
+    "eligible_by_day": {
+      "2026-11-06": 8,
+      "2026-11-07": 90,
+      "2026-11-08": 36,
+      "2026-11-09": 22,
+      "2026-11-10": 16,
+      "2026-11-11": 49,
+      "2026-11-12": 42,
+      "2026-11-13": 71,
+      "2026-11-14": 102,
+      "2026-11-15": 55,
+      "2026-11-16": 16,
+      "2026-11-17": 15,
+      "2026-11-18": 35,
+      "2026-11-19": 41,
+      "2026-11-20": 67,
+      "2026-11-21": 102,
+      "2026-11-22": 47,
+      "2026-11-23": 14,
+      "2026-11-24": 16,
+      "2026-11-25": 44,
+      "2026-11-26": 29,
+      "2026-11-27": 61,
+      "2026-11-28": 98,
+      "2026-11-29": 49,
+      "2026-11-30": 24,
+      "2026-12-01": 30,
+      "2026-12-02": 45,
+      "2026-12-03": 36,
+      "2026-12-04": 65,
+      "2026-12-05": 105,
+      "2026-12-06": 9,
+      "2026-12-07": 1,
+      "2026-12-08": 29,
+      "2026-12-09": 51,
+      "2026-12-10": 23,
+      "2026-12-11": 69,
+      "2026-12-12": 114,
+      "2026-12-13": 60,
+      "2026-12-14": 7,
+      "2026-12-15": 29,
+      "2026-12-16": 39,
+      "2026-12-17": 44,
+      "2026-12-18": 73,
+      "2026-12-19": 109,
+      "2026-12-20": 53,
+      "2026-12-21": 0
+    }
+  },
+  "checks": {
+    "1_eligible_settled": {
+      "numerator": 2140,
+      "denominator": 2209,
+      "value": 0.9687641466727026,
+      "pass": true
+    },
+    "2_spread_at_most_two_ticks": {
+      "numerator": 3231,
+      "denominator": 20560,
+      "value": 0.15714980544747081,
+      "pass": false
+    },
+    "3_used_inplay": {
+      "numerator": 0,
+      "denominator": 6420,
+      "pass": true
+    },
+    "4_midpoint_book_median": {
+      "value": 0.9949292794502889,
+      "complete_markets": 2006,
+      "pass": true
+    },
+    "5_midpoint_bsp_abs_log_median": {
+      "value": 0.18234832365511291,
+      "paired_runners": 20218,
+      "missing_bsp_on_midpoint_runners": 172,
+      "pass": false
+    }
+  },
+  "minimum_2000_eligible": true,
+  "q1_q2": "not run: data checks failed",
+  "seed": 7
+}

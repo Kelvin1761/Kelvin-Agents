@@ -1004,3 +1004,4 @@
 - [EXP-20261218-10 NBA 分鐘風險 MVP](EXP-20261218-10-nba-minutes-risk.md) — dev 預登記及資料可用性檢查。
 
 - [EXP-20261221-02](EXP-20261221-02-nba-pfinal-recalibration.md) — NBA p_final 樣本外再校準（11 月擬合、12 月驗證）：C1 logit 線性、C2 加緩衝兩個候選 log-loss 差 CI 均跨零，未證明改善；模型唔改。但再校準會令精選 42 注刪 22–40 注，精選 edge 對高 p 過度自信好敏感
+- [EXP-20261221-04](EXP-20261221-04-au-betfair-q1q2.md) — AU Betfair 市場走勢 Q1／Q2（EXP-20261106-02）：2,140 場合資格，但 T−5 買賣差 ≤2 格只 15.7%（要 80%）、中間價對 BSP 偏差 0.182（要 ≤0.15）→ 按協議停，冇研究結論；delayed key 報價質素唔夠，等 Kelvin 決定停 logger 定另開協議。
