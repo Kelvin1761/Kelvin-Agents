@@ -1352,7 +1352,7 @@ _HKJC_DATE_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _HKJC_NON_RACE_DATE_CLAUSE_RE = re.compile(
-    r'(?:最後)?(?:更新|修改|上載|上傳|發布|發佈|列印|建立|產生|下載|資料更新|記錄|核對)\s*(?:日期|時間)?\s*[:：]?\s*'
+    r'(?:最後)?(?:更新|修改|上載|上傳|發布|發佈|列印|建立|產生|下載|資料更新|記錄|核對)\s*(?:日期|時間)?\s*(?:於|于)?\s*[:：]?\s*'
     r'(?:\d{4}-\d{2}-\d{2}|\d{4}/\d{2}/\d{2}|\d{2}/\d{2}/\d{4}|\d{4}年\d{1,2}月\d{1,2}日)'
     r'|(?:last\s+updated|updated(?:\s+on|\s+date)?|modified(?:\s+date)?|printed(?:\s+date)?|published(?:\s+date)?)\s*[:：]?\s*'
     r'(?:\d{4}-\d{2}-\d{2}|\d{4}/\d{2}/\d{2}|\d{2}/\d{2}/\d{4}|\d{4}年\d{1,2}月\d{1,2}日)',

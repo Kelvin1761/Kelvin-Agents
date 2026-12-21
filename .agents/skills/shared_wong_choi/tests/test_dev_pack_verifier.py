@@ -2069,6 +2069,15 @@ def test_pr2d2_r2_hkjc_sectional_form_header_and_footer_only(tmp_path):
     assert res_footer_only['status'] == 'blocked' and res_footer_only['verified'] is False
     assert any(e.get('error') == 'sectional_date_missing' for e in res_footer_only['source_errors'])
 
+    # Astra r2：頁首只有「最後更新於」＋表單同日 —— 冇賽日標記，唔准過。
+    res_hdr_update_only = _run_with_sec(
+        'hdr_update_only',
+        '<form action="/sectional?RaceDate=06/09/2020"></form>'
+        '<div class="race_head">最後更新於 06/09/2020 第 1 場 沙田</div>',
+    )
+    assert res_hdr_update_only['status'] == 'blocked' and res_hdr_update_only['verified'] is False
+    assert any(e.get('error') == 'sectional_date_missing' for e in res_hdr_update_only['source_errors'])
+
     # Plain <p>更新日期 only (no <footer> tag)
     res_p_update_only = _run_with_sec(
         'p_update_only',
