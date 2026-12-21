@@ -13,7 +13,7 @@
 ## 預定評估（預先登記）
 
 - 累積 **100 張**已結算非作廢紙上單（含首次達標整日，缺日／未結算日停計；休息日由 cache 銜接）。
-- 按賽日 cluster bootstrap **2,000 次**（seed `20261221`），報 paper ROI 及 95% CI，與同期現行 SGM ROI 並排並報差值 95% CI。
+- 按賽日 cluster bootstrap **2,000 次**（seed `20261221`），**只依本 arm 凍結** `*-result.json`（paper ROI、95% CI、注數、截止日）。同期現行 SGM 對照（`baseline_reference`，標 `參考・唔凍結`）**唔入凍結檔**，由 `status()`／`evaluate()` 每次即場重算，只供參考；計唔到則為 `None`，唔阻塞凍結。
 - **不提早停**。首次達標經 `nba_forward_tracker.py`、`forward_board` 與 Telegram `primary` 通知一次。
 - **只報結果，永遠唔自動改模型或上線**；是否上線由 Kelvin 決定。
 
