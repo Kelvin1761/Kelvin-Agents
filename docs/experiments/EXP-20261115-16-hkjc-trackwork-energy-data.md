@@ -7,3 +7,8 @@
 - 補抓：`backfill_history.py run --kinds trackwork`（2024-09 後出賽 2,060 匹；4–8 秒／頁、賽馬時段暫停、連續失敗停）→ `raw/trackwork/`。
   **倖存者偏差**：有紀錄 = 仲現役，唔准用「有冇紀錄」做特徵；只可以喺有紀錄嘅馬之間比較；要另外預先登記切法（2024/25＋2025/26 揀，2026/27＋forward 確認）。
 - 能量：forward `energy_off`（拎走段速分「能量趨勢」±1.5–4）60 場判。
+
+
+## Forward 結果核對（2026-12-21，Claude Opus）
+
+- energy_off 79 場：兩臂 Gold 11.39%、Good 20.25%、NDCG@5 0.5174 完全相同，三項 Δ 0（CI [0, 0]），只 1 場排名有變。既有 Stage 4：REJECT（排序證據不足）。即係拎唔拎走能量趨勢對結果冇可量度分別；維持現狀，交 Kelvin 知會（12-21 已 Telegram）。

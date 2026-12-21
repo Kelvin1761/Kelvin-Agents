@@ -66,3 +66,10 @@ PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 \
   --dataset /tmp/hkjc_ranking_dataset_20260928_v2.csv \
   --output /tmp/hkjc_sha_tin_shape_shrink_20260929.json
 ```
+
+
+## Forward Stage 4 人手覆核（2026-12-21，Claude Opus）
+
+- 數據：10 個沙田賽日、86 場 active（2026-10-11_ShaTin → 2026-12-20_ShaTin），72 場頭五揀馬有變。按賽日配對 bootstrap 2,000 次（seed 20261221），只計 profile_applied 場次；來源 wongchoi-scheduler `hkjc_daily_auto/state/HKJC_Weight_RaceShape_V3_Prospective.json`。呢個係預先登記嘅 forward 窗，今次係唯一一次開（合約「Forward holdout 一個候選家族只開一次」）。同市場差距：shadow 冇記市場尺數據，未評估。
+- Gold Δ +0.00pp（95% CI −3.16, +4.11）；Good Δ −1.16pp（CI −3.41, +0.00）；NDCG@5 +1.00pp（CI −0.57, +2.72）；頭三捕捉@5 +0.78pp（CI −0.73, +2.35）；冠軍 +2.33pp（CI 0.00, +5.95）。
+- **判決：REJECT**。主指標 Gold／Good 冇改善，Good 點估計輕微變差；排名類改善全部 CI 跨零。建議停 shadow（Kelvin 知會，12-21 已 Telegram）。

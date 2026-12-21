@@ -122,3 +122,10 @@ half-life，將active cohort改為跑馬地草地非初出馬；沙田、AWT、�
    絕不自動promotion。
 5. 呢個 forward candidate 係由已見新季數據形成，故未來證據只可由本實驗完成之後嘅
    immutable pre-race snapshot開始計。
+
+
+## Forward Stage 4 人手覆核（2026-12-21，Claude Opus）
+
+- 數據：10 個沙田賽日、86 場 active（2026-10-11 → 2026-12-20），67 場頭五揀馬有變。按賽日配對 bootstrap 2,000 次（seed 20261221），只計 profile_applied 場次；來源 wongchoi-scheduler `hkjc_daily_auto/state/HKJC_Weight_RaceShape_V3_Prospective.json`。呢個係預先登記嘅 forward 窗，今次係唯一一次開（合約「Forward holdout 一個候選家族只開一次」）。同市場差距：shadow 冇記市場尺數據，未評估。
+- Gold Δ +3.49pp（95% CI 0.00, +8.00）；Good Δ +1.16pp（CI 0.00, +3.53）；NDCG@5 +0.18pp（CI −1.97, +1.83）；頭三捕捉@5 −0.78pp（CI −2.62, +0.88）；冠軍 0。
+- **判決：NEEDS MORE TESTING**。方向正面，但 CI 下限貼 0，10 個賽日功效不足；唔可以上線。下一步建議：HKJC 回放 dev 四季全 dev 驗證（Kelvin 12-12 規矩），過咗先交 Kelvin。

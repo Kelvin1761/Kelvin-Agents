@@ -65,3 +65,8 @@ for a in S1 S2 S3; do PYTHONDONTWRITEBYTECODE=1 python3 .agents/skills/hkjc_raci
 70 場只有 2 場（2026-11-22 沙田 R4、R5）排名郁過，而且頭 5 選完全一樣，所以 Gold／Good／NDCG@5 Δ 全部 0（fixed_rule REJECT：ranking_evidence_too_weak）。
 字面規則「全部 ≥ 0 → 建議退回」觸發，但 0 係「冇影響」唔係「退回較好」；呢類薄證據長休馬每季 ~20 匹次，forward 本身判唔到。
 **Kelvin 2026-12-15 決定保留收窄**（原意「寧願保守啲」，保留冇成本）。唔再開新 forward；如將來要重判，要用 dev 全量重播專門睇郁過嘅匹次。
+
+
+## Forward 結果核對（2026-12-21，Claude Opus）
+
+- thin_shrink_post_live 70 場：兩臂 Gold 12.86%、Good 18.57%、NDCG@5 0.5102 完全相同，Δ 0（CI [0, 0]），只 2 場排名有變。Kelvin 2026-12-15 已決定保留收窄；總板仍顯示 ready 係狀態未改，非新判決。
