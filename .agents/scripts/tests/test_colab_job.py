@@ -1,5 +1,6 @@
 import argparse
 import json
+import pytest
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -206,6 +207,34 @@ def test_chunk_upload_reassembles_and_rejects_corruption(tmp_path, monkeypatch):
     assert job.run_job(args(script, upload_chunk_bytes=0), fake) == 2
 
 
+def test_default_upload_is_small_pieces_and_retries_a_dropped_write(tmp_path, monkeypatch):
+    # 2026-12-23：6 MB 檔一次過傳撞正 CLI 30 秒寫入死線，跑馬地混合評分兩晚冇套用
+    script = tmp_path / 'run.py'
+    script.write_text('print(1)\n')
+    source = tmp_path / 'data.csv'
+    source.write_text('date,value\n' + '2024-01-01,1\n' * 400000)
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    monkeypatch.delenv('WC_COLAB_UPLOAD_CHUNK_BYTES', raising=False)
+    sent, failures = [], 0
+
+    def fake(cmd, **kwargs):
+        if cmd[1] == 'upload':
+            sent.append((cmd[-1], Path(cmd[-2]).stat().st_size))
+            if len(sent) <= failures:
+                return SimpleNamespace(returncode=1, stdout='', stderr='The write operation timed out')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    failures = 2
+    assert job.run_job(args(script, input=[str(source)]), fake) == 0
+    assert max(size for _, size in sent) <= 2 * 1024 ** 2
+    assert len({name for name, _ in sent}) >= 4 and sent[0][0] == sent[1][0] == sent[2][0]
+    sent.clear()
+    failures = 99
+    assert job.run_job(args(script, input=[str(source)]), fake) == 1
+    assert len(sent) == 3
+
+
 def test_split_large_directory_keeps_paths_and_validates_every_part(tmp_path, monkeypatch):
     import tarfile
     monkeypatch.setattr(job, 'MAX_BYTES', 2048)
@@ -360,7 +389,7 @@ def test_allowed_text_formats_warn_unscanned_in_dry_run_unknown_rejected(tmp_pat
     files = []
     for name in ('notes.txt', 'cfg.yaml', 'cfg2.yml', 'pyproject.toml'):
         f = tmp_path / name
-        f.write_text('key: value\n')
+        f.write_text('label: value\n')
         files.append(str(f))
     assert job.run_job(args(script, input=files, dry_run=True)) == 0
     out = capsys.readouterr().out
@@ -555,3 +584,214 @@ def test_forbidden_dates_apply_even_with_cutoff_and_post_override(tmp_path):
     path.write_text(json.dumps({'target_date': '2026-11-02'}) + '\n')
     with pytest.raises(ValueError, match='禁止日期'):
         job.check_dates(path, date(2026, 12, 7), allow_post_holdout=True, forbidden_dates=forbidden)
+
+
+def test_timeout_does_not_claim_or_stop_existing_session(tmp_path, monkeypatch):
+    import subprocess
+    script = tmp_path / 'run.py'; script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    calls = []
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == 'new':
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return SimpleNamespace(returncode=0, stdout='[same] endpoint | Hardware: CPU', stderr='')
+    a = args(script, session_name='same')
+    assert job.run_job(a, fake) == 1
+    assert not a.result_record['owned'] and a.result_record['unverified']
+    assert not any(c[1] == 'stop' for c in calls)
+
+
+def test_script_upload_scanned_and_python_only(tmp_path):
+    script = tmp_path / 'run.py'; script.write_text('API_KEY="synthetic"')
+    assert job.run_job(args(script), lambda *a, **k: pytest.fail('unexpected upload')) == 2
+    data = tmp_path / 'run.json'; data.write_text('{"date":"2025-01-01"}')
+    assert job.run_job(args(data), lambda *a, **k: pytest.fail('unexpected upload')) == 2
+
+
+def test_ownership_callback_before_upload(tmp_path, monkeypatch):
+    script = tmp_path / 'run.py'; script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    events = []
+    def fake(cmd, **kwargs):
+        events.append(cmd[1])
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    a = args(script, ownership_callback=lambda name, ts: events.append(('owned', name, ts)))
+    assert job.run_job(a, fake) == 0
+    assert events[0] == 'new' and events[1][0] == 'owned' and events[2] == 'upload'
+
+
+def test_review_archive_python_sensitive(tmp_path):
+    import io
+    import tarfile
+    archive_path = tmp_path / 'bundle.tar.gz'
+    with tarfile.open(archive_path, 'w:gz') as archive:
+        payload = b'API_KEY="synthetic"'
+        member = tarfile.TarInfo('code/run.py')
+        member.size = len(payload)
+        archive.addfile(member, io.BytesIO(payload))
+    with pytest.raises(ValueError):
+        job.check_tar(archive_path, job.BUNDLE_MAX)
+
+
+@pytest.mark.parametrize('name,content', [
+    ('x.csv', 'date,date\n2025-01-01,2024-01-01\n'),
+    ('x.json', '{"nested":{"date":"2025-01-01","date":"2024-01-01"}}'),
+    ('x.jsonl', '{"date":"2025-01-01","date":"2024-01-01"}\n'),
+])
+def test_review_duplicate_fields_rejected(tmp_path, name, content):
+    from datetime import date
+    p = tmp_path / name
+    p.write_text(content)
+    with pytest.raises(ValueError):
+        job.check_dates(p, date(2024, 7, 31))
+
+
+def test_review_duplicate_output_destination(tmp_path):
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    out = str(tmp_path / 'out')
+    assert job.run_job(args(script, output=['/content/a:' + out, '/content/b:' + str(tmp_path) + '/./out']),
+                       lambda *a, **k: pytest.fail('dispatched')) == 2
+
+
+@pytest.mark.parametrize('name,content', [('settings.json', '{"API_KEY":"synthetic"}'), ('config.yaml', 'PASSWORD: synthetic'), ('data.txt', 'TOKEN=synthetic')])
+def test_r6_sensitive_direct_and_tar(tmp_path, name, content):
+    import io
+    import tarfile
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    source = tmp_path / name
+    source.write_text(content)
+    assert job.run_job(args(script, input=[str(source)], dry_run=True)) == 2
+    archive = tmp_path / 'input.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        info = tarfile.TarInfo(name)
+        data = content.encode()
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    with pytest.raises(ValueError, match='敏感'):
+        job.check_tar(archive, job.MAX_BYTES)
+
+
+def test_r6_compact_date_key_forbidden(tmp_path):
+    from datetime import date
+    source = tmp_path / 'data.json'
+    source.write_text('{"20250101":{"value":1}}')
+    with pytest.raises(ValueError, match='禁止日期'):
+        job.check_dates(source, date(2099, 1, 1), scan_all_values=True, forbidden_dates=frozenset({date(2025, 1, 1)}))
+
+
+def test_r6_gzip_sensitive_and_dates(tmp_path):
+    import gzip
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    source = tmp_path / 'data.json.gz'
+    with gzip.open(source, 'wt') as stream:
+        stream.write('{"API_KEY":"synthetic"}')
+    assert job.run_job(args(script, input=[str(source)], dry_run=True)) == 2
+    with gzip.open(source, 'wt') as stream:
+        stream.write('{"date":"2025-01-01"}')
+    assert job.run_job(args(script, input=[str(source)], dry_run=True)) == 2
+
+
+def test_r6_forbidden_static_metadata(tmp_path):
+    from datetime import date
+    source = tmp_path / 'data.json'
+    source.write_text('{"meta":{"update_date":"2025-01-01"}}')
+    with pytest.raises(ValueError, match='禁止日期'):
+        job.check_dates(source, date(2024, 7, 31), metadata_fields={('meta', 'update_date')}, scan_all_values=True, forbidden_dates={date(2025, 1, 1)})
+
+
+def test_r6_result_refuses_symlink(tmp_path):
+    source = tmp_path / 'actual'
+    source.write_text('abc')
+    result = tmp_path / 'result'
+    result.symlink_to(source)
+    with pytest.raises(OSError):
+        job.inspect_result(result, tmp_path.resolve())
+
+
+def test_r6_strict_tar_rejects_unknown_and_scans_gzip(tmp_path):
+    import gzip
+    import io
+    import tarfile
+    path = tmp_path / 'data.tar.gz'
+    for name, data in [('data.bin', b'data'), ('config.yaml.gz', gzip.compress(b'PASSWORD: synthetic'))]:
+        with tarfile.open(path, 'w:gz') as tar:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        with pytest.raises(ValueError):
+            job.check_tar(path, job.MAX_BYTES, strict_formats=True)
+
+
+@pytest.mark.parametrize('column', ['password', 'API_KEY', 'access_token', 'client_secret'])
+def test_csv_credential_columns_are_refused(tmp_path, column):
+    import gzip
+    import tarfile
+
+    from datetime import date
+
+    plain = tmp_path / 'data.csv'
+    plain.write_text(f'date,username,{column}\n2024-01-01,user,synthetic\n')
+    zipped = tmp_path / 'data.csv.gz'
+    zipped.write_bytes(gzip.compress(plain.read_bytes()))
+    for path in (plain, zipped):
+        with pytest.raises(ValueError, match='帳密欄名'):
+            job.check_dates(path, date(2024, 7, 31))
+    bundle = tmp_path / 'pack.tar.gz'
+    with tarfile.open(bundle, 'w:gz') as archive:
+        archive.add(zipped, arcname='data.csv.gz')
+    with pytest.raises(ValueError, match='帳密欄名'):
+        job.check_tar(bundle, job.MAX_BYTES, date(2024, 7, 31))
+
+
+def test_csv_similar_but_harmless_columns_are_allowed(tmp_path):
+    from datetime import date
+
+    path = tmp_path / 'ok.csv'
+    path.write_text('date,tokens_per_s,key,race_key\n2024-01-01,1,2,3\n')
+    job.check_dates(path, date(2024, 7, 31))
+
+
+@pytest.mark.parametrize('name,text,blocked', [
+    ('a.py', "rows.sort(key=lambda r: r['x'])\nprice_key='sp'\ntoken = parse(text)", False),
+    ('a.json', '{"key": "jockey_score"}', False),
+    ('a.py', "API_KEY = 'abcd1234efgh'", True),
+    ('a.json', '{"betfair_app_key": "abcd1234efgh"}', True),
+    ('a.yaml', 'client_secret: abcd1234efgh', True),
+    ('a.txt', 'export SESSION_TOKEN=abcd1234efgh', True),
+    ('a.py', 'PASSWORD="two words here"', True),
+    ('a.py', 'PASSWORD="abc123"', True),
+    ('a.json', '{"accessToken":"synthetic123456"}', True),
+    ('a.yaml', '- password: synthetic12345', True),
+    ('a.sh', 'API_TOKEN=synthetic12345', True),
+    ('a.yaml', '- password: ab cd', True),
+    ('a.yaml', 'password: test phrase\r\n', True),
+    ('a.yaml', "password: test phrase's", True),
+    ('a.yaml', 'token:\n  other: value', False),
+    ('a.md', 'Authorization: Bearer abcdefghijklmnopqrstu', True),
+])
+def test_bundle_scan_blocks_credentials_without_blocking_ordinary_code(name, text, blocked):
+    if blocked:
+        with pytest.raises(ValueError, match='敏感'):
+            job.scan_sensitive_text(text, name=name)
+    else:
+        job.scan_sensitive_text(text, name=name)
+
+
+@pytest.mark.parametrize('name', ['a.sh', 'a.js', 'a.html', 'a.sh.gz'])
+def test_script_like_text_is_credential_scanned(name):
+    assert job.input_kind(name) == 'text'
+    assert job._CREDENTIAL_COLUMN.search('refreshToken') and not job._CREDENTIAL_COLUMN.search('race_key')
+
+
+@pytest.mark.parametrize('name', ['a.sh.gz', 'a.txt.gz', 'a.ini'])
+def test_unscannable_formats_still_need_override(name, tmp_path):
+    path = tmp_path / name
+    path.write_bytes(b'x')
+    with pytest.raises(ValueError, match='allow-unscanned'):
+        job.check_dates(path, job.DEFAULT_HOLDOUT_AFTER)
