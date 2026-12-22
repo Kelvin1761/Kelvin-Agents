@@ -1,0 +1,37 @@
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from services.au_refund_export import build  # noqa: E402
+
+NOW = datetime.fromisoformat("2026-12-22T11:00:00+11:00")
+
+
+FUTURE = NOW.timestamp() + 3600
+
+
+def test_sealed_wins_over_preview_and_scratch_updates_field(tmp_path):
+    folder = tmp_path / "2026-12-22 Example Race 1-3"
+    folder.mkdir()
+    (tmp_path / "2026-12-21 Old Race 1-3").mkdir()
+    item = {"horse_number": "1", "horse_name": "甲", "price": 2.5, "active_numbers": [str(n) for n in range(1, 9)]}
+    write = lambda name, doc: (folder / name).write_text(json.dumps(doc))
+    write("Race_Start_Times.json", {"races": {"1": 1, "2": FUTURE, "3": FUTURE, "4": 1}, "abandoned": ["3"]})
+    write("AU_Refund_Pick_Preview.json", {"races": {"1": dict(item, price=9), "2": item, "4": item}})
+    write("AU_Refund_Pick.json", {"races": {"1": item}})
+    write("Odds.json", {"snapshots": [{"captured_at": "2026-12-22T10:50:00", "field": {"1": {"scratched": [8]}, "2": {"scratched": [1]}}}]})
+    out = build(tmp_path, tmp_path / "none.json", tier=lambda v: "metro", now=NOW)
+    assert [m["venue"] for m in out["meetings"]] == ["Example"] and out["board"] is None
+    one, two, three, four = out["meetings"][0]["races"]
+    assert one["final"] and one["price"] == 2.5 and one["runners"] == 7 and not one["scratched"]
+    assert not two["final"] and two["scratched"]
+    assert three["reason"] == "abandoned"
+    assert four["reason"] == "not_sealed"
+    write("AU_Refund_Pick_Settlement.json", {"rows": [{"race": "1", "result": "third", "actual_runners": 6}]})
+    assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][0]["runners"] == 6
+    (folder / "AU_Refund_Pick.json").write_text("{")
+    assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][0]["reason"] == "unreadable"
+    (folder / ".analysis_pending").touch()
+    assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"] == []

@@ -1316,6 +1316,15 @@ def generate_html(data):
     except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
         print(f"   ⚠️ 未能核對精選帳本 ({type(exc).__name__})")
         data["leader_paper"] = {domain: {"status": "unavailable"} for domain in ("au", "hkjc")}
+    # 退款優惠精選：直接由場次資料夾重建，唔經逐場 merge；失敗就標讀唔到，唔用舊日資料。
+    try:
+        from services.au_refund_export import build as export_refund
+        from wongchoi_paths import AU_RACING, control_state_root
+        data["au_refund"] = export_refund(AU_RACING, control_state_root() / "au_refund_pick_status.json",
+                                          tier=lambda venue: au_venue_profile(venue)["tier"])
+    except Exception as exc:  # noqa: BLE001 - 紙上顯示唔可以攔發佈
+        print(f"   ⚠️ 未能讀取退款優惠精選 ({type(exc).__name__}: {exc})")
+        data["au_refund"] = {"status": "unavailable"}
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
@@ -1855,7 +1864,7 @@ def main():
     html = generate_html(html_payload)
     # generate_html rebuilds the live sports feed on the copy it is handed;
     # carry that back so the snapshot JSON does not ship yesterday's feed.
-    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper"):
+    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund"):
         if key in html_payload:
             data[key] = html_payload[key]
     

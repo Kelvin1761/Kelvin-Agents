@@ -37,6 +37,9 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("refund_fav_v1", "退款優惠：市場第 1 熱門 <4 倍（紙上）", "EXP-20261222-23",
+                "status_file", 1000, "注", "至少 30 個賽日；按連實際退款 ROI 的信賴區間凍結判決",
+                status_file="au-refund-pick-status.json", ready_from_status=True),
     ForwardTest("exotic_shadow", "AU 組合定額紙上盤", "EXP-20261218-11",
                 "status_file", 300, "注", "合計 ROI 按賽日 bootstrap 95% 下界 > 0 為 PASS；上線由 Kelvin 決定",
                 status_file="au-exotic-shadow-forward-status.json", ready_from_status=True),
@@ -281,9 +284,17 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         out["minimum"] = int((status.get("config") or {}).get("target_races")
                              or status.get("target_races") or test.minimum)
         evaluation = status.get("evaluation")
-        if test.key == "exotic_shadow" and isinstance(evaluation, dict) and evaluation.get("bets"):
+        if test.key == "refund_fav_v1":
+            if status.get("errors"):
+                out["error"] = f"{path.name}: 結算有錯，暫停顯示判決"
+                return out
+            if evaluation is not None and (not isinstance(evaluation, dict) or
+                    evaluation.get("verdict") not in ("PASS", "STOP", "未分到")):
+                out["error"] = f"{path.name}: evaluation 格式唔啱"
+                return out
+        if test.key in {"exotic_shadow", "refund_fav_v1"} and isinstance(evaluation, dict) and evaluation.get("bets"):
             out["count"] = int(evaluation["bets"])  # report the frozen judgment sample, not the running total
-        if test.key == "exotic_shadow":
+        if test.key in {"exotic_shadow", "refund_fav_v1"}:
             target = status.get("min_days")
             current = status.get("eligible_days")
             chosen = evaluation.get("days") if isinstance(evaluation, dict) else None
@@ -790,7 +801,8 @@ def _board_note(test, item):
         return item["error"]
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
-    parts = [item.get("day_note"), test.action if item["ready"] else ""]
+    verdict = f"判決：{item['verdict']}" if test.key == "refund_fav_v1" and item.get("verdict") else ""
+    parts = [item.get("day_note"), verdict, test.action if item["ready"] else ""]
     return "，".join(filter(None, parts))
 
 

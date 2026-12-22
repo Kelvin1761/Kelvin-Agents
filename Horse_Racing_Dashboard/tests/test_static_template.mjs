@@ -4761,10 +4761,36 @@ test('Kelvin decisions render escaped text, actions, and navigation badge', () =
   const html = loadTemplateFunctions(data).renderDecisionCenter('kelvin');
   assert.doesNotMatch(loadTemplateFunctions(data).renderDecisionCenter(),/D12/);
   data.learning_board.decision_center.kelvin_decisions.pending = [];
-  assert.equal(loadTemplateFunctions(data).renderDecisionCenter('kelvin'),'');
+  assert.match(loadTemplateFunctions(data).renderDecisionCenter('kelvin'),/id="kelvin-decisions"[\s\S]*暫時冇嘢要你決定/);
+  assert.doesNotMatch(loadTemplateFunctions(data).renderDecisionCenter(),/id="kelvin-decisions"/);
   assert.match(html,/D12/); assert.match(html,/&lt;img/); assert.doesNotMatch(html,/<script>x/);
   assert.match(html,/>批准<\/button>/); assert.match(html,/>唔要<\/button>/); assert.match(html,/>遲啲先<\/button>/); assert.match(html,/我建議批准/);
   assert.match(html,/onclick="wcDecide\(this,'yes'\)"/);
   const template = fs.readFileSync(new URL('../static_template.html',import.meta.url),'utf8');
   assert.match(template,/等你決定 /); assert.match(template,/6 位確認 PIN/); assert.match(template,/type="password" inputmode="numeric"/); assert.doesNotMatch(template,/localStorage\.setItem\([^)]*pin/i);
+});
+
+test('Refund picks sit above the featured picks, AU only, metro first', () => {
+  const day = '2099-01-03', start = Date.parse('2099-01-03T01:00:00Z')/1000;   // 星期六
+  const m = {date:day,region:'au',venue:'Test'};
+  const race = extra => ({race:1,start_time:start,final:false,number:'4',name:'<b>x',price:2.5,price_at:'2099-01-02T23:00:00Z',runners:8,result:'pending',...extra});
+  const feed = {status:'ok',board:null,meetings:[
+    {date:day,venue:'Bush',tier:'country',races:[race({start_time:start-600,runners:6})]},
+    {date:day,venue:'Test',tier:'metro',races:[race(),race({race:7,final:true}),{race:2,start_time:start,reason:'joint_favourite'}]}]};
+  const load = (refund, region='au') => { const a = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[{...m,region}],au_refund:refund,
+    leader_paper:{[region]:{status:'not_started'}}}); a.setActiveRegionForTest(region); a.setNowForTest((start-7200)*1000); return a.renderFeatured(); };
+  const html = load(feed);
+  assert.ok(html.indexOf('退款優惠精選') < html.indexOf('獨贏紙上 ROI'));
+  assert.ok(html.indexOf('大馬場') < html.indexOf('Bush'));
+  assert.match(html, /暫定，10:30 定/); assert.match(html, />已定</);
+  assert.match(html, /再有一匹退出就只退第 2/); assert.match(html, /只跑第 2 退 · 舊數據未證實/);
+  assert.equal(html.match(/頭六場 · 可能有優惠/g).length, 2);
+  assert.match(html, /今日得一張就先睇：<\/b>Test R1 4/);
+  assert.match(html, /2 場可以落、1 場跳過/); assert.match(html, /嗰場有優惠先落/);
+  assert.match(html, /R2 兩匹同價熱門/); assert.match(html, /未有結算/);
+  assert.doesNotMatch(html, /<b>x|undefined|NaN/);
+  assert.match(load({...feed,board:{bets:12,metrics:{actual_refund:{roi:.1},ordinary:{roi:-.05}}}}), /12 注已結 · 連退款 \+10\.0% · 普通 -5\.0%/);
+  assert.match(load({status:'unavailable'}), /暫時讀唔到退款優惠精選/);
+  assert.doesNotMatch(load(undefined), /退款優惠精選/);
+  assert.doesNotMatch(load(feed,'hkjc'), /退款優惠精選/);
 });

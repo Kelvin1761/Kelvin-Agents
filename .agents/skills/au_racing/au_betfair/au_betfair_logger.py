@@ -306,6 +306,12 @@ def main() -> int:
                                      stdout=subprocess.DEVNULL, start_new_session=True)
                 except Exception as exc:  # Shadow must never interrupt price logging.
                     print(f"AU exotic shadow warning: {type(exc).__name__}: {exc}", file=sys.stderr)
+                try:
+                    refund = HERE.parent / 'au_daily_auto' / 'au_refund_pick.py'
+                    subprocess.Popen([sys.executable, str(refund)], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, start_new_session=True)
+                except Exception as exc:  # 紙上記錄唔可以阻住記價
+                    print(f"AU refund pick warning: {type(exc).__name__}: {exc}", file=sys.stderr)
         elif args.cmd == "settle":
             today = datetime.now(SYDNEY).date()
             days = [str(today - timedelta(days=k)) for k in range(SETTLE_LOOKBACK_DAYS, -1, -1)]

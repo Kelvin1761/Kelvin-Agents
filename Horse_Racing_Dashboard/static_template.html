@@ -5872,8 +5872,8 @@ function renderDecisionCenter(part) {
     <div class="wc-head"><h2 class="pf-h2">等你決定 ${n===null?'':`<span class="wc-count">${n}</span>`}</h2><small>${stale?'資料過期 · 操作已暫停':''}</small></div>
     ${wcKelvinRows(kd,stale)}
   </section>`;
-  if (part === 'kelvin') return n ? kelvin : '';
-  return `${n ? '' : kelvin}<section class="pf-panel wc-center" aria-label="研究建議同資料健康">
+  if (part === 'kelvin') return kelvin;
+  return `<section class="pf-panel wc-center" aria-label="研究建議同資料健康">
     <div class="wc-head"><h2 class="pf-h2">研究建議</h2><small>${stale?'資料過期 · 操作已暫停':''}</small></div>
     ${wcStudyRows(d,stale)}
     <div class="wc-research-state"><b>自動研究 · ${esc(status)}</b>${work?`<span>${esc(work)}</span>`:''}${breakdown}</div>
@@ -6824,6 +6824,48 @@ function featuredRows(meetings, day) {
   }
   return available.sort((a,b) => a.r.start_time - b.r.start_time || b.gap.gap - a.gap.gap);
 }
+const REFUND_WHY = {no_prices:'未有 Sportsbet 獨贏價',missing_price:'有馬未開價',fewer_than_five_runners:'少過 5 匹',joint_favourite:'兩匹同價熱門',price_not_below_four:'熱門 4 倍或以上',abandoned:'取消',not_sealed:'開跑前未封存，不計',unreadable:'記錄讀唔到'};
+/* 退款優惠精選（EXP-20261222-23）：紙上、未入分。揀法同封存喺 au_refund_pick.py，呢度只顯示。 */
+function renderRefundPicks(day, now) {
+  const feed = DASHBOARD_DATA.au_refund;
+  if (!feed) return '';
+  const pct = v => Number.isFinite(v) ? `${v > 0 ? '+' : ''}${(v*100).toFixed(1)}%` : '—';
+  const b = feed.board, m = b?.metrics || {};
+  const roi = !b ? '未有結算' : b.error ? '結算有錯，核對緊' : !b.bets ? '未有結算'
+    : `${Number(b.bets)} 注已結 · 連退款 ${pct(m.actual_refund?.roi)} · 普通 ${pct(m.ordinary?.roi)}`;
+  const saturday = new Date(day + 'T12:00:00Z').getUTCDay() === 6;
+  const over = r => r.start_time*1000 <= now;
+  const list = (feed.meetings || []).filter(x => x.date === day && Array.isArray(x.races)).map(x => ({...x, open:x.races.some(r => !over(r))}))
+    .sort((a,c) => (c.open - a.open) || ((c.tier === 'metro') - (a.tier === 'metro')) || a.races[0].start_time - c.races[0].start_time);
+  const clock = t => new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Sydney',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t));
+  const stamp = t => `${sydneyDayOf(t) === day ? '' : '前晚 '}${clock(t)}`;
+  // 得一張優惠：未開跑、8 匹或以上、價最低嗰匹（純顯示，唔改紙上規則）。
+  const one = list.flatMap(x => x.races.filter(r => r.number && !r.scratched && r.runners >= 8 && !over(r)).map(r => ({x,r}))).sort((a,c) => a.r.price - c.r.price)[0];
+  const card = (x,r) => {
+    const i = DASHBOARD_DATA.meetings.findIndex(q => q.region === 'au' && q.date === x.date && q.venue === x.venue);
+    const big = r.runners >= 8;
+    const state = r.scratched ? '已退出 · 作廢' : ({win:'已結 · 中',second:'已結 · 跑第 2',third:'已結 · 跑第 3',loss:'已結 · 未中',void:'作廢',excluded:'不計'}[r.result]
+      || (over(r) ? (r.final ? '已開跑 · 待結' : '已開跑 · 未確認封存') : r.final ? '已定' : '暫定，10:30 定'));
+    return `<article class="wc-summary wc-pick"><div class="wc-head"><span>${esc(clock(r.start_time*1000))} · ${esc(formatVenueDisplay(x.venue))} R${Number(r.race)}</span><small>${state}</small></div>
+      <h3><span class="wc-number">${esc(r.number)}</span> ${esc(r.name)}</h3>
+      <div class="wc-small"><b>獨贏 ${Number(r.price).toFixed(2)}</b>${r.price_at ? ` · Sportsbet ${esc(stamp(Date.parse(r.price_at)))} 記錄` : ''} · ${Number(r.runners)} 匹</div>
+      <div class="wc-small"><b>嗰場有優惠先落</b></div>
+      <div class="wc-small">${big ? '跑第 2／3 退' : '只跑第 2 退 · 舊數據未證實有著數，可以跳過'}${Number(r.runners) === 8 ? ' · 再有一匹退出就只退第 2' : ''}</div>
+      ${saturday && r.race <= 6 ? '<div class="wc-small">頭六場 · 可能有優惠</div>' : ''}
+      ${i >= 0 ? `<button type="button" class="btn btn--ghost btn--sm" onclick="openFeaturedRace(${i},${Number(r.race)})">睇全場分析 →</button>` : ''}</article>`;
+  };
+  const venue = (x,k) => {
+    const picks = x.races.filter(r => r.number), none = x.races.filter(r => !r.number);
+    return `<details class="wc-fold"${k === 0 && x.open ? ' open' : ''}><summary>${esc(formatVenueDisplay(x.venue))}${x.tier === 'metro' ? ' · 大馬場' : ''} · ${picks.length} 場可以落、${none.length} 場跳過${x.open ? '' : ' · 已跑完'}</summary>
+      ${picks.length ? `<div class="wc-tiles">${picks.map(r => card(x,r)).join('')}</div>` : ''}
+      ${none.length ? `<div class="wc-small">就算有優惠都跳過：${none.map(r => `R${Number(r.race)} ${esc(REFUND_WHY[r.reason] || '未能核對')}`).join('；')}</div>` : ''}</details>`;
+  };
+  return `<section class="wc-refund" aria-label="退款優惠精選"><div class="wc-summary"><div class="wc-head"><h3>退款優惠精選</h3><span>${roi}</span></div>
+      <p>有「輸咗退 Bonus Bet」優惠先好用：市場第 1 熱門，而且朝早價低過 4 倍。唔係場場有優惠，落注前喺 Sportsbet 睇清楚條款，同埋佢仲係咪熱門。</p>
+      <div class="wc-small">舊數據連退款：8 匹或以上 +11.5%（+5% 至 +18%）；5–7 匹 +6%（−4% 至 +16%，未證實）。冇優惠照買係 −10%。Bonus Bet 當七成價值，每場 1u 紙上計，冇扣退出馬減價（實際會低少少），未證明有賺，未入分。</div></div>
+    ${one ? `<div class="wc-summary"><b>今日得一張就先睇：</b>${esc(formatVenueDisplay(one.x.venue))} R${Number(one.r.race)} ${esc(one.r.number)} ${esc(one.r.name)} · ${Number(one.r.price).toFixed(2)}<div class="wc-small">未開跑、8 匹或以上入面賠率最低嗰匹。優惠要適用於呢場；落注前睇返佢仲係咪熱門、仲有冇 8 匹。</div></div>` : ''}
+    ${feed.status !== 'ok' ? '<div class="wc-empty">暫時讀唔到退款優惠精選。</div>' : list.length ? list.map(venue).join('') : '<div class="wc-empty">呢日未有場次資料。</div>'}</section>`;
+}
 function renderFeatured() {
   const meetings = regionMeetings();
   const paper = DASHBOARD_DATA.leader_paper?.[activeRegion];
@@ -6862,6 +6904,7 @@ function renderFeatured() {
   };
   return `<div class="tl wc-featured"><header class="tl-head"><div><h2 class="tl-head__title">本日精選</h2><p class="tl-head__sub">${hk?'香港時間':'悉尼時間'} · ${esc(day)}${day > today ? ' · 下個賽日預覽' : ''} · ${all.length} 場</p></div>
     <div class="tl-days" role="group" aria-label="賽日">${switcher}</div></header>
+    ${hk ? '' : renderRefundPicks(day, now)}
     <section class="wc-summary"><div class="wc-head"><h3>${hk?'港馬':'澳馬'}精選 · 獨贏紙上 ROI</h3><span>累計 ${roi}　${net}</span></div>
       <p>${score}</p><div class="wc-small">按全場綜合戰力分差列出明顯領先嘅首選${hk?'':'（澳馬仍在驗證）'}。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></section>
     <div class="wc-tiles">${upcoming.map(card).join('')}</div>

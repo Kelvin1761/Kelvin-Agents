@@ -2340,6 +2340,43 @@ def step_exotic_shadow(runlog: RunLog, today: date) -> None:
         runlog.step('exotic-shadow', 'failed', detail=str(exc))
 
 
+def step_refund_pick(runlog: RunLog) -> None:
+    """退款優惠精選（EXP-20261222-23）預覽／封存；紙上，失敗唔影響主流程。"""
+    try:
+        import au_refund_pick
+        report = au_refund_pick.run_all(AU_RACING)
+        runlog.step("refund-pick", "failed" if report["errors"] else "ok", detail=report)
+    except Exception as exc:  # noqa: BLE001
+        runlog.step("refund-pick", "failed", detail=f"{type(exc).__name__}: {exc}")
+
+
+def _refund_changed(live: Path) -> bool:
+    """10:30 封存／結算後，排名冇變都要發：live 嗰份同場次資料夾而家嘅內容比。"""
+    try:
+        published = json.loads(live.read_text(encoding="utf-8")).get("au_refund")
+        if not published:
+            return False      # 未上線或者讀唔到：等下一次正常出版
+        from Horse_Racing_Dashboard.backend.services.au_refund_export import build
+        from wongchoi_paths import control_state_root
+        plain = lambda doc: (doc.get("board"), [{k: v for k, v in m.items() if k != "tier"} for m in doc.get("meetings") or []])
+        fresh = json.loads(json.dumps(build(AU_RACING, control_state_root() / "au_refund_pick_status.json")))
+        return plain(published) != plain(fresh)
+    except Exception as exc:  # noqa: BLE001 - 紙上顯示唔可以令出版失敗
+        log(f"⚠️ 退款優惠精選比較失敗：{type(exc).__name__}: {exc}")
+        return False
+
+
+def step_refund_pick_settlement(runlog: RunLog, review_day: date) -> None:
+    try:
+        import au_refund_pick
+        from wongchoi_paths import control_state_root
+        status = au_refund_pick.update(AU_RACING, ARCHIVE_ROOT, WORK_DIR, review_day,
+                                       public=control_state_root() / "au_refund_pick_status.json")
+        runlog.step("refund-pick-settlement", "ok", bets=status["bets"])
+    except Exception as exc:  # noqa: BLE001
+        runlog.step("refund-pick-settlement", "failed", detail=f"{type(exc).__name__}: {exc}")
+
+
 def step_benter_stage2(runlog: RunLog, review_day: date) -> None:
     """Optional shadow reconstruction; failure cannot fail the daily run."""
     try:
@@ -5998,6 +6035,7 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
     runlog.step("dashboard", "start", merge=len(meeting_dirs),
                 archived=len(archived_names))
     expect_absent = [archive_dashboard_key(name) for name in archived_names]
+    step_refund_pick(runlog)   # 每條出版路徑都經呢度；輸出由 au_refund_export 直接讀場次資料夾
 
     # `build_snapshot` 會主動補入本機已分析但未發佈嘅場次，所以 gate 一定要食佢
     # 最終實際合併嘅名單。以前 skip-refresh 傳入 []，gate 就檢查 0 個場次並通過，
@@ -6038,7 +6076,7 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
                             or archived_names or expect_absent)
     # Idempotency：build 出嚟同 live 一模一樣就唔發佈，免得每晚都出一個新版本。
     live = WORK_DIR / "live-dashboard-data.json"
-    if live.exists() and not changed_this_run:
+    if live.exists() and not changed_this_run and not _refund_changed(live):
         try:
             same = snapshot_signature(json.loads(snapshot.read_text(encoding="utf-8"))) \
                 == snapshot_signature(json.loads(live.read_text(encoding="utf-8")))
@@ -6947,6 +6985,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
             # launchd, /diag and the independent healthcheck all see it.
             temporary = True
     step_exotic_settlement(runlog, review_day)
+    step_refund_pick_settlement(runlog, review_day)
     # 練馬師剩餘表現 overlay 要最新賽果（EXP-20261122-02）；分析下一日之前一定要重建。
     step_trainer_residual_table(runlog)
     step_trainer_residual_shadow(runlog)   # 判到明顯差就自動回退指針（EXP-20261125-08），一定要喺分析之前

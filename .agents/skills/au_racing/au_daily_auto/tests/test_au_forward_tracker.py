@@ -15,6 +15,23 @@ FILE_TEST = tracker.ForwardTest("t_file", "檔案測試", "EXP-X", "status_file"
 S2_TEST = tracker.ForwardTest("t_s2", "S2", "EXP-Y", "s2_status", 41, "賽日", "evaluate")
 
 
+def test_refund_frozen_verdicts_are_shown_on_board(tmp_path):
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == 'refund_fav_v1')
+    path = tmp_path / test.status_file
+    for verdict in ('PASS', 'STOP', '未分到'):
+        path.write_text(json.dumps({'races_collected': 1100, 'eligible_days': 32,
+                                   'min_days': 30, 'ready': True,
+                                   'evaluation': {'verdict': verdict, 'bets': 1000,
+                                                  'days': list(range(30))}}))
+        item = tracker.progress(test, work_dir=tmp_path)
+        assert item['ready'] and item['done'] and item['count'] == 1000
+        assert f'判決：{verdict}' in tracker._board_note(test, item)
+    path.write_text(json.dumps({'ready': False, 'errors': ['bad settlement'],
+                                'evaluation': {'verdict': 'PASS'}}))
+    item = tracker.progress(test, work_dir=tmp_path)
+    assert item['error'] and not item['ready'] and not item['done']
+
+
 def _write(work: Path, races: int, **extra) -> None:
     work.mkdir(parents=True, exist_ok=True)
     (work / "x.json").write_text(json.dumps({"races_collected": races, "config": {"target_races": 10}, **extra}))
