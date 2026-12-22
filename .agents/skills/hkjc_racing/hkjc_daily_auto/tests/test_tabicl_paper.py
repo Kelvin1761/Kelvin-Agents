@@ -29,7 +29,7 @@ HKJC馬匹ID: HK_1
 ''', encoding='utf-8')
     frozen = json.loads(paper.FROZEN.read_text())
     matrix = {k[2:]: 60 for k in frozen['input_columns'] if k.startswith('m_')}
-    logic = {'horses': {'1': {'hkjc_horse_id': 'HK_1', 'python_auto': {
+    logic = {'horses': {'1': {'hkjc_horse_id': 'HK_1', 'weight': 125, 'python_auto': {
         'ability_score_raw': 60.0, 'matrix_scores': matrix, 'feature_scores': {'form_score': 40},
         'derived_feature_scores': {}, 'reason_codes': []}}}}
     (meeting / 'Race_1_Logic.json').write_text(json.dumps(logic), encoding='utf-8')
@@ -41,6 +41,9 @@ HKJC馬匹ID: HK_1
     today = {**old, 'race_date_full': '2026/12/23', 'placing_raw': '01'}
     future = {**old, 'race_date_full': '2027/01/01'}
     cache.write_text(json.dumps({'HK_1': {'data': {'entries': [future, today, old]}}}))
+    entries = tmp_path / 'HKJC_Entries/2026-12-23_snapshot.json'
+    entries.parent.mkdir(exist_ok=True)
+    entries.write_text(json.dumps({'date': '2026-12-23', 'races': [{'no': 1}]}))
     return meeting, card, cache
 
 
@@ -149,7 +152,12 @@ def test_end_to_end_and_rejections(tmp_path, monkeypatch):
     job = q.jobs[ident][1]
     job.update(attempt_serial=1, attempt_outputs=[f'/content/{p.name}:{p}' for p in (prediction, meta_path)])
     q.jobs[ident] = ('done', job)
+    original_lock = q.lock
+    def busy_lock():
+        raise BlockingIOError('another queue job is running')
+    q.lock = busy_lock
     assert paper.collect(root, q, clock)[0][2] == 'sealed'
+    q.lock = original_lock
     seal_path = root / 'seals/2026-12-23/1.json'
     before = seal_path.read_bytes()
     seal = json.loads(before)
@@ -186,3 +194,87 @@ def test_end_to_end_and_rejections(tmp_path, monkeypatch):
     shutil.rmtree(train)
     with pytest.raises(FileNotFoundError, match='offline'):
         paper.submit(meeting, root, train, q, clock)
+
+
+def test_missing_first_or_last_published_race_rejected(tmp_path):
+    meeting, card, _ = meeting_fixture(tmp_path)
+    snapshot = tmp_path / 'HKJC_Entries/2026-12-23_snapshot.json'
+    snapshot.write_text(json.dumps({'date': '2026-12-23', 'races': [{'no': 1}, {'no': 2}]}))
+    with pytest.raises(ValueError, match='published'):
+        paper.prepare(meeting, tmp_path / 'out')
+    card.rename(meeting / '12-23 Race 2 排位表.md')
+    (meeting / 'Race_1_Logic.json').rename(meeting / 'Race_2_Logic.json')
+    with pytest.raises(ValueError, match='published'):
+        paper.prepare(meeting, tmp_path / 'out')
+
+
+def test_claim_and_sentinel_missing(tmp_path):
+    meeting, card, cache = meeting_fixture(tmp_path)
+    card.write_text(card.read_text().replace('負磅: 125', '騎師: 騎師甲 (-7)\n負磅: 125'))
+    logic_path = meeting / 'Race_1_Logic.json'
+    logic = json.loads(logic_path.read_text())
+    logic['horses']['1']['weight'] = 118
+    logic_path.write_text(json.dumps(logic))
+    data = json.loads(cache.read_text())
+    data['HK_1']['data']['entries'][-1].update(barrier=0, rating=0, weight_carried=0, placing_raw='WV')
+    cache.write_text(json.dumps(data))
+    paper.prepare(meeting, tmp_path / 'out')
+    _, rows = read_csv(tmp_path / 'out/prerace.csv')
+    assert rows[0]['x_wt'] == '118.0'
+    assert [rows[0][f'x_l1_{field}'] for field in ('draw', 'rating', 'wt', 'pos')] == ['', '', '', '']
+    assert rows[0]['x_n_past'] == '1'
+
+
+def test_collect_does_not_take_queue_lock(tmp_path):
+    import contextlib
+    class Queue:
+        def lock(self):
+            raise AssertionError('queue lock must not be acquired')
+        def items(self, state):
+            return []
+    assert paper.collect(tmp_path / 'paper', Queue()) == []
+
+
+def test_real_card_real_queue_and_retry(tmp_path, monkeypatch):
+    import datetime as dt
+    from types import SimpleNamespace
+    import colab_job
+    import colab_queue
+
+    import os
+    fixture = Path(os.environ.get('HKJC_TABICL_TESTDATA', '/nonexistent'))
+    meeting = fixture / '2026-12-23_HappyValley'
+    train = fixture / 'train'
+    if not meeting.is_dir() or not (train / 'features_0.csv').is_file():
+        pytest.skip('real card test copy unavailable')
+    monkeypatch.setattr(colab_job.wongchoi_paths, 'HK_RACING', fixture)
+    now = dt.datetime(2026, 12, 22, 6, tzinfo=dt.timezone.utc)
+    q = colab_queue.Queue(tmp_path / 'queue', clock=lambda: now)
+    root = tmp_path / 'control'
+    upload = tmp_path / 'uploads'
+    ident = paper.submit(meeting, root, train, q, lambda: now, upload_dir=upload)
+    item = q.items('pending')[0][1]
+    assert str(upload) in item['args']['input'][-1]
+    assert item['args']['prepare_manifest'] not in item['args']['input']
+    csv_path = Path(item['args']['input'][-1])
+    _, rows = read_csv(csv_path)
+    assert len(rows) == 108
+    for row in rows:
+        race, number = int(row['race']), str(int(row['n']))
+        logic = json.loads((meeting / f'Race_{race}_Logic.json').read_text())
+        assert float(row['x_wt']) == logic['horses'][number]['weight']
+    assert next(float(r['x_wt']) for r in rows if r['race'] == '3' and r['n'] == '8') == 112
+    assert next(float(r['x_wt']) for r in rows if r['race'] == '6' and r['n'] == '1') == 128
+    options = SimpleNamespace(**{**item['args'], 'dry_run': True, 'output': [],
+                                 'clock': lambda: now, 'expected_hashes': item['hashes']})
+    assert colab_job.run_job(options) == 0
+    with q.lock():
+        q.move(q.root / 'pending' / (ident + '.json'), 'failed', item)
+    second = paper.submit(meeting, root, train, q, lambda: now, upload_dir=upload)
+    assert second != ident
+    assert (q.root / 'failed' / (ident + '.json')).is_file()
+    assert (q.root / 'pending' / (second + '.json')).is_file()
+    assert paper.submit(meeting, root, train, q, lambda: now, upload_dir=upload) == second
+    with q.lock():
+        result = paper.collect(root, q, lambda: now)
+    assert result

@@ -12,8 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import colab_job as job
 import colab_queue as queue
 
-NOW = datetime(2026, 12, 22, 10, tzinfo=ZoneInfo('Asia/Hong_Kong'))
-START = '2026-12-22T12:00:00+08:00'
+NOW = datetime(2026, 12, 23, 9, tzinfo=ZoneInfo('Asia/Hong_Kong'))
+START = '2026-12-23T18:40:00+08:00'
 
 
 def digest(path):
@@ -29,26 +29,39 @@ def data(tmp_path, monkeypatch):
         p = tmp_path / f'features_{i}.csv'
         p.write_text('date,pos\n2024-01-01,1\n')
         training.append(p)
-    current = tmp_path / 'prerace.csv'
-    current.write_text('date,n,race,x_l1_pos,x_l1_odds\n2026-12-22,1,1,2,3\n')
-    frozen = {'cloud_sha256': digest(script), 'training_sha256': {p.name: digest(p) for p in training},
-              'input_columns': ['date', 'n', 'race', 'x_l1_pos', 'x_l1_odds']}
+    import importlib.util
+    testfile = Path(__file__).resolve().parents[2] / 'skills/hkjc_racing/hkjc_daily_auto/tests/test_tabicl_paper.py'
+    spec = importlib.util.spec_from_file_location('paper_fixtures', testfile)
+    fixtures = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixtures)
+    paper = fixtures.paper
+    meeting, _, _ = fixtures.meeting_fixture(tmp_path)
+    monkeypatch.setattr(job.wongchoi_paths, 'HK_RACING', tmp_path)
+    frozen = json.loads(paper.FROZEN.read_text())
+    frozen['cloud_sha256'] = digest(script)
+    frozen['training_sha256'] = {p.name: digest(p) for p in training}
     resource = tmp_path / 'frozen.json'
     resource.write_text(json.dumps(frozen))
+    monkeypatch.setattr(paper, 'FROZEN', resource)
     monkeypatch.setattr(job, 'TABICL_RESOURCE', resource)
     monkeypatch.setattr(job, 'TABICL_RESOURCE_SHA256', digest(resource))
+    out = tmp_path / 'prepared'
+    paper.prepare(meeting, out)
+    current = out / 'prerace.csv'
     return script, training, current
+
 
 
 def validate(data, start=START, clock=lambda: NOW):
     script, training, current = data
-    return job.validate_tabicl(script, [*training, current], start, clock=clock)
+    return job.validate_tabicl(script, [*training, current], start, manifest_path=current.parent / 'manifest.json', clock=clock)
 
 
 def args(data):
     script, training, current = data
     return {'script': str(script), 'input': [str(p) for p in [*training, current]],
-            'job_category': job.TABICL_CATEGORY, 'first_race_start': START}
+            'job_category': job.TABICL_CATEGORY, 'first_race_start': START,
+            'prepare_manifest': str(current.parent / 'manifest.json')}
 
 
 def test_valid_queue_and_staged_upload_validation(data, tmp_path):
@@ -79,7 +92,7 @@ def test_invalid_dates(data, rows):
         validate(data, start=rows[:10] + 'T12:00:00+08:00')
 
 
-@pytest.mark.parametrize('start,clock', [('', lambda: NOW), (START, lambda: NOW.replace(hour=12)),
+@pytest.mark.parametrize('start,clock', [('', lambda: NOW), (START, lambda: NOW.replace(hour=19)),
                                         ('2026-12-22T12:00:00', lambda: NOW)])
 def test_invalid_start(data, start, clock):
     with pytest.raises(ValueError):
@@ -121,3 +134,35 @@ def test_other_category_still_rejects_prerace(data, tmp_path):
     q = queue.Queue(tmp_path / 'queue', clock=lambda: NOW)
     with pytest.raises(ValueError):
         q.add({'script': str(data[0]), 'input': [str(data[2])]}, 'test', 0, 1, 1)
+
+
+def test_manifest_required_and_tampering_rejected(data, tmp_path):
+    with pytest.raises(ValueError, match='manifest required'):
+        job.validate_tabicl(data[0], [*data[1], data[2]], START, clock=lambda: NOW)
+    manifest_path = data[2].parent / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    with pytest.raises(ValueError, match='first race'):
+        validate(data, '2026-12-23T19:10:00+08:00')
+    manifest['races']['1']['start_utc'] = '2026-12-23T11:10:00+00:00'
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='manifest'):
+        validate(data)
+
+
+def test_tampered_csv_even_with_updated_manifest_rejected(data):
+    current = data[2]
+    text = current.read_text().replace(',5.0,', ',999.0,', 1)
+    assert text != current.read_text()
+    current.write_text(text)
+    manifest_path = current.parent / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    manifest['prerace_sha256'] = digest(current)
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='manifest'):
+        validate(data)
+
+
+def test_untrusted_meeting_root_rejected(data, monkeypatch, tmp_path):
+    monkeypatch.setattr(job.wongchoi_paths, 'HK_RACING', tmp_path / 'trusted')
+    with pytest.raises(ValueError, match='trusted HKJC'):
+        validate(data)

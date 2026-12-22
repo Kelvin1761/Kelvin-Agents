@@ -7,6 +7,8 @@ import json
 import math
 import os
 import tempfile
+import fcntl
+from contextlib import contextmanager
 import shutil
 import uuid
 import re
@@ -21,6 +23,7 @@ sys.path.insert(0, str(SKILLS / 'hkjc_racing/hkjc_wong_choi_auto/scripts'))
 from shared_wong_choi.learning_racing_time import parse_hkjc_card
 from hkjc_racing_engine.tags import load_profiles, _entry_date
 from hkjc_tabicl_features import feature_values, lbw, num, surface
+from hkjc_auto_orchestrator import _parse_racecard_meta
 
 FROZEN = HERE / 'resources/hkjc_tabicl_frozen.json'
 RESULT_NAMES = {'pos', 'position', 'placing', 'place', 'finish', 'result', 'results', 'win_odds', 'odds', '賽果', '名次', '獨贏賠率'}
@@ -84,6 +87,11 @@ def card_data(path, meeting, race):
     return info, horses, start.isoformat(), sm, float(dm[1]), cls
 
 
+def positive(value):
+    v = num(value)
+    return v if v > 0 else float('nan')
+
+
 def profile_runs(profile):
     out = []
     for r in profile.get('entries') or []:
@@ -95,8 +103,8 @@ def profile_runs(profile):
         pos = num(''.join(c for c in str(r.get('placing_raw') or '') if c.isdigit()))
         out.append(dict(d=d, s=surface(r.get('venue_track')), dist=num(r.get('distance')),
                         pos=pos, lbw=lbw(r.get('margin_raw'), pos), odds=num(r.get('_win_odds')),
-                        rating=num(r.get('rating')), wt=num(r.get('weight_carried')),
-                        draw=num(r.get('barrier')), cls=num(''.join(c for c in str(r.get('class_grade') or '') if c.isdigit()))))
+                        rating=positive(r.get('rating')), wt=positive(r.get('weight_carried')),
+                        draw=positive(r.get('barrier')), cls=positive(''.join(c for c in str(r.get('class_grade') or '') if c.isdigit()))))
     return sorted(out, key=lambda x: x['d'])
 
 
@@ -124,6 +132,14 @@ def prepare(meeting, out, *, allow_paper_root=False):
         cards[n] = p
     if not cards or set(cards) != set(logic_paths):
         raise ValueError('missing race card or logic')
+    snapshots = sorted((meeting.parent / 'HKJC_Entries').glob(meeting.name[:10] + '_*.json'))
+    if not snapshots:
+        raise ValueError('missing published entries snapshot')
+    entries_path = snapshots[-1]
+    entries = json.loads(entries_path.read_text(), object_pairs_hook=no_duplicates)
+    published = [r['no'] for r in entries['races']]
+    if entries['date'] != meeting.name[:10] or published != list(range(1, len(published) + 1)) or set(cards) != set(published):
+        raise ValueError('cards do not match published race list')
     profile_path = meeting / '.hkjc_cache/profile_cache.json'
     if not profile_path.is_file(): raise ValueError('missing profile cache')
     profiles = load_profiles(meeting)
@@ -131,6 +147,7 @@ def prepare(meeting, out, *, allow_paper_root=False):
     rows, races = [], {}
     for race in sorted(cards):
         info, card, start, surf, distance, cls = card_data(cards[race], meeting, race)
+        _, card_meta = _parse_racecard_meta(cards[race].read_text(encoding='utf-8'))
         logic = json.loads(logic_paths[race].read_text(encoding='utf-8'), object_pairs_hook=no_duplicates)
         hs = logic.get('horses')
         if not isinstance(hs, dict) or set(hs) != {str(n) for n in card}:
@@ -154,7 +171,11 @@ def prepare(meeting, out, *, allow_paper_root=False):
             horse = {'raw': raw, 'debut': any('debut' in str(c).lower() for c in a['reason_codes']),
                      'm': {k: num(matrix[k]) for k in mkeys},
                      'f': {**a['feature_scores'], **a['derived_feature_scores']}}
-            current = {'rating': num(h['評分']), 'wt': num(h['負磅']), 'draw': num(h['檔位']), 'cls': cls}
+            actual = num(entry.get('weight'))
+            parsed = num(card_meta.get(str(n), {}).get('weight'))
+            if not math.isfinite(actual) or actual != parsed:
+                raise ValueError(f'R{race} #{n}: actual weight mismatch')
+            current = {'rating': num(h['評分']), 'wt': actual, 'draw': num(h['檔位']), 'cls': cls}
             vals = feature_values(horse, current, profile_runs(profiles[ident]), info['日期'], surf, distance, info['地點'], len(card))
             row = {'date': info['日期'], 'n': n, 'race': race, **vals}
             # Individual leaf scores can be absent in the historical schema; emit empty cells.
@@ -166,6 +187,8 @@ def prepare(meeting, out, *, allow_paper_root=False):
             raw_scores[str(n)] = raw
         races[str(race)] = {'start_utc': start, 'engine_raw': raw_scores}
     if len({r['date'] for r in rows}) != 1: raise ValueError('multiple meeting dates')
+    if any(start_time(r['start_utc']) < start_time(races['1']['start_utc']) for r in races.values()):
+        raise ValueError('race starts before R1')
     out.mkdir(parents=True, exist_ok=True)
     csvpath, manifest = out / 'prerace.csv', out / 'manifest.json'
     if csvpath.exists() or manifest.exists(): raise FileExistsError('output already exists')
@@ -174,8 +197,8 @@ def prepare(meeting, out, *, allow_paper_root=False):
         writer.writeheader()
         for row in rows:
             writer.writerow({k: '' if isinstance(v, float) and math.isnan(v) else v for k, v in row.items()})
-    sources = [profile_path, FROZEN, *cards.values(), *logic_paths.values()]
-    data = {'date': rows[0]['date'], 'races': races, 'prerace_sha256': digest(csvpath),
+    sources = [profile_path, FROZEN, entries_path, *cards.values(), *logic_paths.values()]
+    data = {'date': rows[0]['date'], 'meeting': str(meeting), 'races': races, 'prerace_sha256': digest(csvpath),
             'source_sha256': {str(p): digest(p) for p in sources}}
     with manifest.open('x', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
@@ -251,10 +274,14 @@ def remove_withdrawals(seal, withdrawn):
     return remaining
 
 
-def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc):
+def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, upload_dir=None):
     import colab_queue
     root = Path(root).resolve()
     train_dir = Path(train_dir)
+    upload_dir = Path(upload_dir) if upload_dir is not None else train_dir / 'uploads'
+    archive_volume = Path('/Volumes/Kelvin Hardisk 1')
+    if (archive_volume in upload_dir.parents and not os.path.ismount(archive_volume)) or not train_dir.is_dir() or not upload_dir.parent.is_dir():
+        raise FileNotFoundError(f'upload archive offline or unavailable: {upload_dir}')
     paths = [train_dir / f'features_{i}.csv' for i in range(3)]
     frozen = json.loads(FROZEN.read_text())
     for path in paths:
@@ -276,11 +303,12 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc):
             for state in colab_queue.STATES:
                 for _, job in q.items(state):
                     if job.get('args', {}).get('job_category') == 'hkjc_tabicl_prerace':
-                        if job.get('id') == 'hkt-' + key:
+                        if job.get('args', {}).get('input_sha256') == key or job.get('id') == 'hkt-' + key:
                             record_path = root / 'submissions' / (job['id'] + '.json')
                             if not record_path.is_file():
                                 raise ValueError('identical job already exists in another paper root')
-                            return job['id']
+                            if state != 'failed':
+                                return job['id']
             dest = root / 'inputs' / key
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
@@ -288,12 +316,22 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc):
                     raise ValueError('existing input or manifest differs')
             else:
                 os.rename(temp, dest)
-            first = min((r['start_utc'] for r in manifest['races'].values()), key=start_time)
-            args = {'script': str(CLOUD), 'input': [*(str(p.resolve()) for p in paths), str(dest / 'prerace.csv')],
+            upload = upload_dir / key
+            upload.mkdir(parents=True, exist_ok=True)
+            upload_csv = upload / 'prerace.csv'
+            if upload_csv.exists():
+                if digest(upload_csv) != key: raise ValueError('existing upload differs')
+            else:
+                shutil.copyfile(dest / 'prerace.csv', upload_csv)
+            first = manifest['races']['1']['start_utc']
+            args = {'script': str(CLOUD), 'input': [*(str(p.resolve()) for p in paths), str(upload_csv)],
                     'job_category': 'hkjc_tabicl_prerace', 'first_race_start': first,
+                    'prepare_manifest': str(dest / 'manifest.json'), 'input_sha256': key,
                     'gpu': 'T4', 'timeout': 1800, 'pip': ['tabicl'],
                     'output': ['/content/pred.csv', '/content/pred_meta.json']}
             ident = 'hkt-' + key
+            if any((p / (ident + '.json')).exists() for p in [q.root / 'failed']):
+                ident = 'hkt-' + key[:48] + '-' + uuid.uuid4().hex[:12]
             record = {'id': ident, 'input_sha256': key, 'manifest_sha256': digest(dest / 'manifest.json'),
                       'frozen_sha256': digest(FROZEN), 'date': manifest['date']}
             record_path = root / 'submissions' / (ident + '.json')
@@ -325,13 +363,30 @@ def read_predictions(path):
     return predictions
 
 
+@contextmanager
+def collect_lock(root):
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / '.collect.lock').open('a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try: yield
+        finally: fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def collect(root, queue=None, clock=now_utc):
     import colab_queue
     root = Path(root).resolve()
     q = queue or colab_queue.Queue()
     results = []
-    with q.lock():
-        jobs = {j['id']: (state, j) for state in colab_queue.STATES for _, j in q.items(state)}
+    with collect_lock(root):
+        jobs = {}
+        for state in colab_queue.STATES:
+            try:
+                items = q.items(state)
+            except FileNotFoundError:
+                # A running job can move atomically between directories.
+                items = []
+            for _, job in items:
+                jobs[job['id']] = (state, job)
         for record_path in sorted((root / 'submissions').glob('*.json')):
             record = json.loads(record_path.read_text())
             ident = record['id']
@@ -443,11 +498,12 @@ def main():
         if name == 'submit':
             p.add_argument('--meeting', type=Path, required=True)
             p.add_argument('--train-dir', type=Path, default=DEFAULT_TRAIN)
+            p.add_argument('--upload-dir', type=Path)
     a = parser.parse_args()
     if a.command == 'prepare':
         result = prepare(a.meeting, a.out)
     elif a.command == 'submit':
-        result = submit(a.meeting, a.root, a.train_dir)
+        result = submit(a.meeting, a.root, a.train_dir, upload_dir=a.upload_dir)
     elif a.command == 'collect':
         result = collect(a.root)
     else:
