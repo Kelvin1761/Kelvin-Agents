@@ -137,6 +137,11 @@ Kelvin 要總指揮自動推進，合理嘅嘢自己拍板，唔使逐項問；�
 （`shared_wong_choi/forward_board.py`），`健康.sh` 一個地方睇晒，仲捉「tracker 自己停咗」。判決同推送照舊喺各 domain；
 新開一種 tracker 就要喺同一個改動加 `forward_board.publish(...)`。
 
+**細樣本唔准推翻大樣本（Kelvin 2026-12-22，EXP-20261222-32）**：HKJC 歷史回放（dev 四季）做得到嘅問題，由歷史主判，默認上 Colab 跑；
+forward 只做安全監察同歷史答唔到嘅問題（賽前賠率、即場、冇儲低嘅快照）。forward 要 CI 支持先可以建議退回／入分；跨零＝「未分到，維持現狀」，
+打和唔算退回理由。向 Kelvin 提建議一定要並列歷史判決、forward 場數同 CI。係數用過該段資料擬合嘅，直接開／關回放屬樣本內，要逐季重擬合先可以支持入分。
+原因：60 場判法有 21% 機會錯手退回有用組件，2026-12-17 退回咗兩個歷史 PASS 組件。
+
 HKJC 每個 forward／shadow 測試（「夠 N 場先判」）都要加入
 `.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py` 嘅 `FORWARD_TESTS`。
 賽後第一次夠數（或者冇累積）會即刻 Telegram 一次；每週 review 列晒進度；規則完全預先登記嘅

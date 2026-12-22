@@ -59,8 +59,8 @@ def test_debut_trainer_extension_preserves_old_verdict_and_judges_at_200(tmp_pat
             out.write_text("".join(json.dumps({"meeting": "m", "race": i}) + "\n" for i in range(200)))
         else:
             out.write_text(json.dumps({"races": 200, "races_with_ranking_change": 0, "verdict": {"detail": {
-                "primary": {"gold": {"delta": 0}, "good_positional": {"delta": 0}},
-                "ranking": {"ndcg_at5": {"delta": 0}}}}}))
+                "primary": {"gold": {"delta": 0, "ci_low": 0, "ci_high": 0}, "good_positional": {"delta": 0, "ci_low": 0, "ci_high": 0}},
+                "ranking": {"ndcg_at5": {"delta": 0, "ci_low": 0, "ci_high": 0}}}}}))
         return 0, "ok"
 
     kwargs = dict(root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
@@ -168,7 +168,8 @@ def test_failed_telegram_is_not_marked(tmp_path):
     assert "race_shape_legacy_unbounded" not in state[tracker.STATE_KEY]["notified"]
 
 
-def _fake_run(deltas):
+def _fake_run(deltas, bounds=None):
+    bounds = bounds or [(v, v) for v in deltas]
     calls = []
 
     def run(cmd, *, timeout=0, env_overlay=None):
@@ -178,9 +179,9 @@ def _fake_run(deltas):
             out.write_text("".join(json.dumps({"meeting": "m", "race": i}) + "\n" for i in range(61)), encoding="utf-8")
         if "compare" in cmd:
             out = Path(cmd[cmd.index("--out") + 1])
-            out.write_text(json.dumps({"races": 61, "races_with_ranking_change": 0, "verdict": {"detail": {
-                "primary": {"gold": {"delta": deltas[0]}, "good_positional": {"delta": deltas[1]}},
-                "ranking": {"ndcg_at5": {"delta": deltas[2]}}}}}), encoding="utf-8")
+            out.write_text(json.dumps({"races": 61, "races_with_ranking_change": int(any(deltas)), "verdict": {"detail": {
+                "primary": {"gold": {"delta": deltas[0], "ci_low": bounds[0][0], "ci_high": bounds[0][1]}, "good_positional": {"delta": deltas[1], "ci_low": bounds[1][0], "ci_high": bounds[1][1]}},
+                "ranking": {"ndcg_at5": {"delta": deltas[2], "ci_low": bounds[2][0], "ci_high": bounds[2][1]}}}}}), encoding="utf-8")
         return 0, "ok"
     return run, calls
 
@@ -235,7 +236,7 @@ def test_post_live_revert_says_old_version_did_not_lose(tmp_path):
     """EXP-20261111-10：Δ = 舊版 − live，全部 ≥ 0 要講「舊版唔輸」，唔係「建議上線」或「建議剷走」。"""
     for i in range(6):
         _meeting(tmp_path, f"2026-11-{12 + i:02d}_ShaTin", 11)
-    run, calls = _fake_run((0.001, 0.0, 0.0))
+    run, calls = _fake_run((0.001, 0.001, 0.0))
     state: dict = {}
     lines = tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
                                 out_dir=tmp_path / "fc", stamp=lambda: "now")
@@ -252,8 +253,8 @@ def test_identical_arms_are_judged_as_tie(tmp_path):
     state: dict = {}
     lines = tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
                                 out_dir=tmp_path / "fc", stamp=lambda: "now")
-    assert lines and all("三項打和" in line for line in lines)
-    assert all(v["verdict"] == "tie" and len(v["evidence"]) == 3 for v in state[tracker.STATE_KEY]["judged"].values())
+    assert lines and all("未分到" in line for line in lines)
+    assert all(v["passed"] is False and len(v["evidence"]) == 3 for v in state[tracker.STATE_KEY]["judged"].values())
 
 
 def test_not_enough_races_runs_nothing(tmp_path):
@@ -1335,3 +1336,132 @@ def test_reported_verdict_reappears_when_identity_changes(tmp_path, monkeypatch,
     assert "相同判決" not in tracker.section(state, root=tmp_path, ledger_path=None)
     frozen[field] = value
     assert "相同判決" in tracker.section(state, root=tmp_path, ledger_path=None)
+
+
+@pytest.mark.parametrize("values,expected", [
+    ([(0, 0, 0)] * 3, "未分到"),
+    ([(.01, -.01, .02)] * 3, "未分到"),
+    ([(0, -.01, .01), (.01, .001, .02), (0, -.01, .01)], "建議上線"),
+    ([(-.02, -.03, -.01), (0, 0, 0), (0, 0, 0)], "候選較差"),
+])
+def test_small_sample_verdict(values, expected):
+    metric = lambda v: dict(zip(("delta", "ci_low", "ci_high"), v))
+    report = {"verdict": {"detail": {"primary": {"gold": metric(values[0]),
+              "good_positional": metric(values[1])}, "ranking": {"ndcg_at5": metric(values[2])}}}}
+    passed, verdict, text = tracker._small_sample_verdict(_test("l400_standardised"), report)
+    assert expected in verdict and passed == (expected == "建議上線")
+    assert text.count("CI [") == 3
+
+
+@pytest.mark.parametrize("invalid", [None, float("nan"), float("inf"), True])
+def test_invalid_ci_does_not_freeze(tmp_path, monkeypatch, invalid):
+    t = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (t,))
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 61)
+    run, _ = _fake_run((.01, .01, .01), [(invalid, .02), (0, .02), (0, .02)])
+    state = {}
+    lines = tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h"), python="py",
+                                out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert "失敗" in lines[0] and t.key not in state[tracker.STATE_KEY]["judged"]
+    assert t.key in state[tracker.STATE_KEY]["comparison_issues"]
+    assert not (tmp_path / "out" / t.experiment / t.key / ".complete").exists()
+
+
+def test_history_appears_in_new_verdict(tmp_path, monkeypatch):
+    t = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (t,))
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 61)
+    run, _ = _fake_run((0, 0, 0))
+    line = tracker.judge_ready({}, root=tmp_path, run_cmd=run, harness=Path("h"), python="py",
+                               out_dir=tmp_path / "out", stamp=lambda: "now")[0]
+    assert t.history in line and "配對 61 場" in line and line.count("CI [") == 3
+
+
+def test_missing_ci_does_not_freeze(tmp_path, monkeypatch):
+    t = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (t,))
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 61)
+    run, _ = _fake_run((0, 0, 0))
+    def missing(cmd, **kwargs):
+        result = run(cmd, **kwargs)
+        if "compare" in cmd:
+            path = Path(cmd[cmd.index("--out") + 1])
+            data = json.loads(path.read_text())
+            del data["verdict"]["detail"]["primary"]["gold"]["ci_low"]
+            path.write_text(json.dumps(data))
+        return result
+    state = {}
+    lines = tracker.judge_ready(state, root=tmp_path, run_cmd=missing, harness=Path("h"), python="py",
+                                out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert "失敗" in lines[0] and t.key not in state[tracker.STATE_KEY]["judged"]
+    assert not (tmp_path / "out" / t.experiment / t.key / ".complete").exists()
+
+
+def test_board_displays_pending_history_without_changing_frozen(tmp_path, monkeypatch):
+    from dataclasses import replace
+    t = _test("l400_standardised")
+    empty = replace(t, key="empty_history", history="")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (t, empty))
+    monkeypatch.setattr(tracker, "_registered_tests", lambda *a, **kw: ())
+    rows = []
+    class Board:
+        @staticmethod
+        def row(key, label, experiment, **kw): return {"key": key, **kw}
+        @staticmethod
+        def publish(domain, data): rows[:] = data
+    monkeypatch.setattr(tracker, "_forward_board", lambda: Board)
+    tracker.remind({}, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert t.history in rows[0]["note"] and "歷史回放：未登記" in rows[1]["note"]
+    frozen = {"line": "原有凍結判決", "count": 60}
+    state = {tracker.STATE_KEY: {"judged": {t.key: frozen.copy()}}}
+    tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda _: True)
+    assert rows[0]["note"] == "原有凍結判決"
+    assert state[tracker.STATE_KEY]["judged"][t.key] == frozen
+
+
+@pytest.mark.parametrize("changed", [0, None, 62, True])
+def test_ranking_change_count_is_required_and_zero_stays_in_weekly(tmp_path, monkeypatch, changed):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 61)
+    fake, _ = _fake_run((0, 0, 0))
+
+    def run(cmd, **kwargs):
+        result = fake(cmd, **kwargs)
+        if "compare" in cmd:
+            out = Path(cmd[cmd.index("--out") + 1])
+            report = json.loads(out.read_text())
+            report["races_with_ranking_change"] = changed
+            out.write_text(json.dumps(report))
+        return result
+
+    state = {}
+    tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
+                        out_dir=tmp_path / "fc", stamp=lambda: "now")
+    judged = state[tracker.STATE_KEY].get("judged") or {}
+    if changed != 0 or changed is True:
+        assert test.key not in judged and not list((tmp_path / "fc").rglob(".complete"))
+        return
+    assert judged[test.key]["ranking_changed"] == 0 and "未分到" in judged[test.key]["line"]
+    tracker.mark_weekly_reported(state, root=tmp_path, ledger_path=None)
+    assert "要查" in tracker.section(state, root=tmp_path, ledger_path=None)
+
+
+def test_zero_ranking_change_with_metric_change_is_rejected(tmp_path, monkeypatch):
+    test = _test("l400_standardised")
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (test,))
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: 61)
+    fake, _ = _fake_run((0, .01, .002), [(0, 0), (.005, .015), (.001, .003)])
+
+    def run(cmd, **kwargs):
+        result = fake(cmd, **kwargs)
+        if "compare" in cmd:
+            out = Path(cmd[cmd.index("--out") + 1])
+            out.write_text(out.read_text().replace('"races_with_ranking_change": 1', '"races_with_ranking_change": 0'))
+        return result
+
+    state = {}
+    lines = tracker.judge_ready(state, root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
+                                out_dir=tmp_path / "fc", stamp=lambda: "now")
+    assert "自相矛盾" in lines[0] and not state[tracker.STATE_KEY].get("judged")
+    assert not list((tmp_path / "fc").rglob(".complete"))

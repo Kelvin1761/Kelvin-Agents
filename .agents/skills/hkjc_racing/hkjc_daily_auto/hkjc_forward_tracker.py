@@ -55,6 +55,7 @@ class ForwardTest:
     extra: dict = field(default_factory=dict)
     cohort: tuple[str, ...] = ()
     direction: str = ""
+    history: str = ""
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -76,15 +77,15 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_samedist_figure_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議上線（等你決定）；否則唔上",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     ForwardTest("group_rating_shadow", "分級賽評分負磅（shadow）", "EXP-20261124-10", "harness_ab", 1000,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_group_rating_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議上線（等你決定）；否則唔上",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     ForwardTest("awt_figure_shadow", "泥地表現數字（shadow）", "EXP-20261123-18", "harness_ab", 1000,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_awt_figure_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議上線（等你決定）；否則唔上",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     ForwardTest("gear_removed", "配備「除去」−3 剷走", "EXP-20261010-05", "harness_ab", 60,
                 since="2026-10-11", arm="docs/experiments/patches/hkjc_arm_no_gear_removed.py",
@@ -102,13 +103,15 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 同一批場次用 arm 退返舊版（宣佈負磅）重評，Δ = 舊版 − live。全部 ≥ 0 = 舊版唔輸 → 問 Kelvin 退唔退。
     ForwardTest("rating_gap_post_live", "評分差距上線後 vs 舊版負磅", "EXP-20261111-10", "harness_ab", 60,
                 since="2026-11-12", arm="docs/experiments/patches/hkjc_arm_revert_rating_gap.py",
-                action="自動判：同一批 live 場次，舊版 − live 嘅 Gold／Good／NDCG@5 全部 ≥ 0 → 問你退唔退；否則保留評分差距",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="380 場 fixed_rule REJECT：Gold +1.05pp、Good −0.53pp",
                 extra={"pass_verdict": "舊版唔輸（等你決定退唔退）"}),
     # EXP-20261105-03 B1 回放（≤ 2026-10-10，286 場）Gold +1.40 [+0.34,+2.78]、Good −0.35 → REJECT；
     # 協議已將 2026-10-11 起留做 forward holdout。Kelvin 2026-11-11 要求登記（EXP-20261111-11），arm 原封唔改。
     ForwardTest("l400_standardised", "L400 按上仗場地路程標準化", "EXP-20261111-11", "harness_ab", 60,
                 since="2026-10-11", arm="docs/experiments/patches/hkjc_arm_l400_standardised.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議上線；否則維持絕對值",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="286 場 fixed_rule REJECT：Gold +1.40pp、Good −0.35pp",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     # EXP-20261112-13（Kelvin 2026-11-12 決定上線，§7）：段速分 L400 按今仗負磅換算（按上仗路程 0.007／0.016／0.021 秒／磅）。
     # 回放 389 場 Gold 0、Good +0.51pp、冇分層為負，未證實改善。同一批 live 場次用 arm 退返舊版，Δ = 舊版 − live。
@@ -122,7 +125,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 同一批 live 新場次用 arm 退返舊權重，Δ = 舊版 − live。
     ForwardTest("s_weights_post_live", "外層權重 S 版上線後 vs 舊權重", "EXP-20261114-03", "harness_ab", 60,
                 since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_revert_s_weights.py",
-                action="自動判：同一批 live 場次，舊版 − live 嘅 Gold／Good／NDCG@5 全部 ≥ 0 → 問你退唔退；否則保留 S 版",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="S 版回放 dev／holdout PASS；live 389 場 fixed_rule REJECT",
                 extra={"pass_verdict": "舊權重唔輸（等你決定退唔退）"}),
     # EXP-20261114-04（Kelvin 2026-11-14 決定上線）：段速 FT 組件（前段＋全程對 as-of 標準、扣當日快慢，b = 0.5）。
     # 回放 holdout 1,710 場 Gold +0.18、Good +0.18、capture@5 +0.23、頭二 +0.23（方向全正、CI 跨零）。
@@ -144,13 +148,15 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 豁免馬佔大約 1.6% 匹次 → 400 場（≈ 有豁免馬嘅場 ~80 場）。
     ForwardTest("distance_home_post_live", "大幅增程返首本唔扣上線後 vs 照扣", "EXP-20261124-08", "harness_ab", 400,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_distance_home_revert.py",
-                action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="E5 回放 dev／holdout 未見顯著變差；holdout Gold 0、Good +0.06pp",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261123-18（Kelvin 2026-11-24「實驗性上線」）：直路表現數字入分；回放 206 場方向正但 CI 跨零 → 退回式 forward。
     # tracker 數嘅係全部賽事；直路只佔 ~4%（六季 206／5,219）→ 1,000 場 ≈ 40 場直路賽（Sol 覆核 2026-11-24：40 場會太早判）。
     ForwardTest("straight_figure_post_live", "直路表現數字實驗性上線後 vs 冇", "EXP-20261123-18", "harness_ab", 1000,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_straight_figure_revert.py",
-                action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="SF 六季直路 206 場 v5.2 REJECT：Gold +1.94pp、Good +2.91pp",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261123-13（Kelvin 2026-11-23「可以上線」）：初出馬練馬師初出上名率入分 → 退回式 forward 監察。
     ForwardTest("debut_trainer_post_live", "初出馬練馬師初出紀錄入分上線後 vs 冇", "EXP-20261123-13", "harness_ab", 60,
@@ -161,12 +167,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 用新 key：舊 key 已凍結，直接改 minimum 會被 judged 擋住，永遠唔會再判。
     ForwardTest("debut_trainer_post_live_200", "初出馬練馬師初出紀錄退回監察（延長）", "EXP-20261123-13", "harness_ab", 200,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_debut_trainer_revert.py",
-                action="70 場判過一次（Gold／Good 0、NDCG 退回 +0.0038），Kelvin 2026-12-22 睇過後延長到 200；夠數自動再判，等 Kelvin 決定",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="DT 回放 dev／holdout PASS；六季初出馬場 1,408 場 PASS",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # 試閘時間數字（EXP-20261124-17；Kelvin 2026-11-24「唔上，forward monitor 住」）。只喺有初出馬嘅場有分別（約三成場），所以 600 場。
     ForwardTest("trial_time_shadow", "初出馬試閘時間數字（shadow）", "EXP-20261124-17", "harness_ab", 600,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_trial_time_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議上線（等你決定）；否則唔上",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     # EXP-20261114-08（Kelvin 2026-11-15）：「換上頂級騎師」做 forward 收集數據，唔入分。
     # 回放：模型之上 dev／holdout 都真，但固定加分 holdout Gold −0.88。shadow arm = jockey_up 嘅非初出馬 raw + 1.0。
@@ -179,30 +186,35 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 回放：dev PASS；holdout Δlog-loss −0.00069 同 dev 一致，但家族 5 個設定 Holm 99% 唔過。β 凍結喺 arm 入面。
     ForwardTest("interaction_shadow", "維度 × 情境互動入分（shadow）", "EXP-20261115-04", "harness_ab", 60,
                 since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_interaction_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="維度×情境 dev PASS；holdout Holm REJECT",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261115-07（Kelvin 2026-11-15 批准上線）：上仗賠率組件。退回 arm = 關掉組件；退回版贏晒 → 建議退回。
     ForwardTest("market_history_post_live", "上仗賠率上線後 vs 冇組件", "EXP-20261115-07", "harness_ab", 60,
                 since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_market_history_revert.py",
-                action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="上仗賠率 holdout PASS：Gold +0.47pp、Good +1.11pp",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261115-15（Kelvin 2026-11-15「forward shadow 同顯示標籤兩樣都做」）：老馬贏後 −4.62、降班＋評分跌返贏馬分 +2.56。
     # 回放殘差兩段都持續（−11.2／−9.7pp、+5.2／+5.2pp）但罕見，排名 A/B 冇功效。罕見 → 用 150 場。
     ForwardTest("form_patterns_shadow", "老馬贏後／降班評分回落入分（shadow）", "EXP-20261115-15", "harness_ab", 150,
                 since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_form_patterns_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持只顯示",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="老馬贏後及評分跌返相關候選回放 REJECT",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261116-07 HR（Kelvin「負磅 dig deep」）：一二班評分項＋分級賽負磅／評分項，回放 dev CI 跨零，唔入分。
     # 只郁一二班同分級賽（約一成場次）→ 用 150 場。
     ForwardTest("weight_rating_shadow", "一二班評分／分級賽負磅入分（shadow）", "EXP-20261116-07", "harness_ab", 150,
                 since="2026-11-17", arm="docs/experiments/patches/hkjc_arm_weight_rating_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="HR 回放 dev REJECT：Gold +0.04pp、Good +0.16pp",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261116-13 G2a（Kelvin 2026-11-16「開分級賽 G2a forward shadow」）：分級賽專用模型，回放 dev PASS、
     # holdout CI 上界 +0.00001 擦邊 REJECT。只郁分級賽（一季約 40 場）→ 淨數分級賽，30 場判。
     ForwardTest("group_model_shadow", "分級賽專用模型 G2a（shadow）", "EXP-20261116-13", "harness_ab", 30,
                 since="2026-11-17", arm="docs/experiments/patches/hkjc_arm_group_model_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
+                action="夠數後由 Claude 人手評估分級賽",
+                history="G2a dev PASS；holdout CI 跨零 REJECT",
                 extra={"pass_verdict": "建議入分（等你決定）", "count_filter": "group"}),
     # Kelvin 2026-11-15「forward test 能量／段速細節」：回放 energy_trend 全部 N/A，能量（段速分 ±1.5–4）從來冇驗證。
     # 退回式：候選 = 拎走能量趨勢；候選贏晒 → 建議拎走。
@@ -222,23 +234,25 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # EXP-20261117-03：大幅增程（≥400 米）入分；回放 dev／holdout Holm 2 PASS。退回式 forward 監察。
     ForwardTest("distance_move_post_live", "大幅增程上線後 vs 冇組件", "EXP-20261117-03", "harness_ab", 60,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_distance_move_revert.py",
-                action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="D1 大幅增程 dev／holdout Holm PASS",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261117-04（Kelvin 2026-11-17）：「賽前已報 7 日內另一場」= 熱身？事後近似 −2.5～−2.8pp；乾淨版本要報名表快照 forward。
     ForwardTest("warmup_entry_shadow", "賽前已報 7 日內另一場（熱身）扣分（shadow）", "EXP-20261117-04", "harness_ab", 150,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_warmup_entry_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持只顯示",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261117-02／04：上仗入位＋評分跌返贏馬分（唔降班）dev +4.3、holdout +1.8pp（未確認）。
     ForwardTest("rating_back_placed_shadow", "上仗入位＋評分跌返贏馬分入分（shadow）", "EXP-20261117-04", "harness_ab", 150,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_rating_back_placed_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持只顯示",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261117-05 J1（Kelvin「refit，factor in all components that has signals」）：13 個特徵線性一齊加；
     # 回放 dev／holdout log-loss 都顯著改善，但 holdout Good 下界 −1.28 穿護欄 → REJECT，forward 判。
     ForwardTest("joint_signals_shadow", "13 個未入分訊號一齊 refit（shadow）", "EXP-20261117-05", "harness_ab", 150,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_joint_signals_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="J1 dev PASS；holdout Good 下界 −1.28pp，REJECT",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # Kelvin 12-12 決定唔開；唔會有啟用賽日（EXP-20261212-05）。
     ForwardTest("joint_lock2_post_live", "J1 lock2 試行後 vs 關閉", "EXP-20261212-04", "harness_ab", 156,
@@ -257,12 +271,14 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # EXP-20261119-01（Kelvin「兩個都上線」）：同程上名要同場地（V2）＋馬齡（A2）入分；回放 dev／holdout Holm 2 PASS。退回式 forward 監察。
     ForwardTest("venue_age_post_live", "同程場地＋馬齡上線後 vs 冇組件", "EXP-20261119-01", "harness_ab", 60,
                 since="2026-11-20", arm="docs/experiments/patches/hkjc_arm_venue_age_revert.py",
-                action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="V2＋A2 合併回放 PASS；holdout Δlog-loss −0.00063",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261119-06（Kelvin「實驗性上線 X1」）：連續兩仗有藉口；dev／holdout 名義 PASS、Holm holdout 差少少 → 退回式 forward。
     ForwardTest("excuse_streak_post_live", "連續兩仗有藉口上線後 vs 冇組件", "EXP-20261119-06", "harness_ab", 60,
                 since="2026-11-22", arm="docs/experiments/patches/hkjc_arm_excuse_streak_revert.py",
-                action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="X1 名義 PASS，但 holdout Holm 唔過，NEEDS MORE TESTING",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261119-05（Kelvin「實驗性上線收窄，呢類情況寧願保守啲」）：薄證據長休馬收窄；回放 dev REJECT（冇功效）→ 退回式 forward。
     # 呢類馬每季只有 ~20 匹次，60 場 forward 大部分場次兩邊一樣 —— 判唔到唔代表冇效，判決要人手睇郁過嘅場次。
@@ -280,23 +296,26 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # EXP-20261117-07：J1 精簡版（9 個特徵，逐個拎走揀；揀用咗 dev → 只由 forward 判）。
     ForwardTest("joint_signals_lean_shadow", "未入分訊號 refit 精簡版（9 個，shadow）", "EXP-20261117-07", "harness_ab", 150,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_joint_signals_lean_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分（等你決定）；否則維持唔入分",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="九特徵版用 dev 揀特徵，冇回放判決，只由 forward 判",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261117-07 R1（Kelvin 2026-11-17「可以開 forward 觀察」）：9 個維度權重修正（穩定性、檔位走位減；評分與經驗變負）。
     ForwardTest("weight_refit_shadow", "現行權重 refit（shadow）", "EXP-20261117-07", "harness_ab", 150,
                 since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_weight_refit_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議改權重（等你決定）；否則維持",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="權重 refit dev REJECT；AUC +0.0031、Gold +0.40pp、Good +0.76pp",
                 extra={"pass_verdict": "建議改權重（等你決定）"}),
     ForwardTest("incident_history_post_live", "上仗事件報告上線後 vs 冇組件", "EXP-20261116-06", "harness_ab", 60,
                 since="2026-11-17", arm="docs/experiments/patches/hkjc_arm_incident_history_revert.py",
-                action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
+                history="I1 dev／holdout Holm PASS；holdout Gold +0.18pp、Good +0.64pp",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261112-13：「對馬會標準」新數值（逐段對標準、扣步速、換算今仗負磅）只顯示唔入分；
     # 夠數用 arm 將佢代替「輸頭馬差距」入分，Δ = 新數值 − live。回放（EXP-09 P2）Gold −0.77／Good −0.51，
     # 同一批 389 場已經跑咗 30 幾個 arm，所以要新場次判；細樣本 Gold 好嘈，最少 150 場。
     ForwardTest("std_pace_shadow", "對馬會標準段速（新數值）入分", "EXP-20261112-13", "harness_ab", 150,
                 since="2026-11-13", arm="docs/experiments/patches/hkjc_arm_std_pace_shadow.py",
-                action="自動判：forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議入分；否則維持只顯示",
+                action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     ForwardTest("first_section", "頭段速度（已退回）", "EXP-20261016-53", "state_judge", 150,
                 since="2026-10-17", state_key="first_section_forward_final", action="每週自動判，見前速 forward 一段"),
@@ -942,7 +961,7 @@ def section(state: dict, *, root: Path, ledger_path: Path | None, shown_versions
             lines.append(_line(test, item))
             if shown_versions is not None and item["status"] == "decided":
                 shown_versions[test.key] = _verdict_version(test, item, state)
-        if item.get("verdict") == "tie" and "兩臂排名完全一樣" in item.get("note", ""):
+        if "兩臂排名完全一樣" in item.get("note", ""):
             investigate.append(f"⚠️ {test.label}：兩臂排名完全一樣，可能 arm 冇生效")
     if pending:
         lines.extend(["📌 等你拍板", *pending])
@@ -1064,7 +1083,9 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         fb = _forward_board()
         fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2_v2", "benter_place"} else "場",
                                    status="ready" if i.get("needs_decision") else {"unknown": "error"}.get(i["status"], i["status"]),
-                                   note=i["note"] or (t.action if i["status"] == "ready" else ""),
+                                   note=((i["note"] or (t.action if i["status"] == "ready" else ""))
+                                         + ("；" + _history(t) if t.kind == "harness_ab" and not t.decided
+                                            and t.key not in (state.get(STATE_KEY, {}).get("judged") or {}) else "")),
                                    verdict=i.get("verdict"))
                             for t, i in rows])
     except Exception as exc:  # noqa: BLE001
@@ -1303,6 +1324,37 @@ def _metric(value):
     return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
+
+def _history(test: ForwardTest) -> str:
+    return "歷史回放：" + (test.history or "未登記")
+
+
+def _small_sample_verdict(test: ForwardTest, report: dict) -> tuple[bool, str, str]:
+    """Judge candidate minus live using the three paired confidence intervals."""
+    try:
+        detail = report["verdict"]["detail"]
+        metrics = (detail["primary"]["gold"], detail["primary"]["good_positional"],
+                   detail["ranking"]["ndcg_at5"])
+        values = [tuple(metric[k] for k in ("delta", "ci_low", "ci_high")) for metric in metrics]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("缺少指標或信賴區間") from exc
+    if not all(_metric(v) for row in values for v in row):
+        raise ValueError("指標或信賴區間無效")
+    if any(low > high for _, low, high in values):
+        raise ValueError("信賴區間上下界倒轉")
+    worse = any(high < 0 for _, _, high in values)
+    passed = (not worse and all(delta >= 0 for delta, _, _ in values)
+              and (values[1][1] > 0 or values[2][1] > 0))
+    verdict = ("維持現狀（候選較差）" if worse else
+               test.extra.get("pass_verdict", "建議剷走（等你決定）") if passed else
+               "未分到：唔可以推翻歷史回放判決，維持現狀")
+    gold, good, ndcg = values
+    detail_text = (f"Gold Δ {100*gold[0]:+.2f}pp CI [{100*gold[1]:+.2f}, {100*gold[2]:+.2f}]pp、"
+                   f"Good Δ {100*good[0]:+.2f}pp CI [{100*good[1]:+.2f}, {100*good[2]:+.2f}]pp、"
+                   f"NDCG Δ {ndcg[0]:+.4f} CI [{ndcg[1]:+.4f}, {ndcg[2]:+.4f}]")
+    return passed, verdict, detail_text
+
+
 def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, python: str,
                 out_dir: Path, stamp: Callable[[], str]) -> list[str]:
     """Run each ready ``harness_ab`` test once (pre-registered commands), freeze the verdict."""
@@ -1458,39 +1510,28 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                                              for p in (base, cand, cmp_path)}}
             lines.append("🧪 " + line)
             continue
-        if not all(_metric(deltas[k]) for k in ("gold", "good", "ndcg")):
-            issues[test.key] = "比較結果欠有效指標"
-            lines.append(f"⚠️ {test.label} 判定輸出缺欄位，要人手睇 {cmp_path}")
-            continue
-        if all(abs(deltas[k]) < 1e-12 for k in ("gold", "good", "ndcg")):
+        try:
+            passed, verdict, detail_text = _small_sample_verdict(test, report)
             changed = report.get("races_with_ranking_change")
             if type(changed) is not int or not 0 <= changed <= paired:
-                issues[test.key] = "欠有效排名變動場數"
-                lines.append(f"⚠️ {test.label} 缺少有效排名變動場數，唔判：{cmp_path}")
-                continue
-            line = (f"{test.label}（{test.experiment}）forward {paired} 場："
-                    f"三項打和（排名改變 {changed} 場）→ 維持現狀")
-            if changed == 0:
-                line += "；⚠️ 兩臂排名完全一樣，可能 arm 冇生效"
-            (folder / ".complete").write_text("complete\n", encoding="utf-8")
-            judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(),
-                "verdict": "tie", "ranking_changed": changed, "first_enough_notify": True, "notice_version": 2,
-                "missing_baseline": _key_list(cand_keys - base_keys),
-                "missing_candidate": _key_list(base_keys - cand_keys),
-                "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (base, cand, cmp_path)}}
-            lines.append("🧪 " + line)
+                raise ValueError("欠有效排名變動場數")
+            if changed == 0 and any(deltas[k] != 0 for k in ("gold", "good", "ndcg")):
+                raise ValueError("排名零變動但指標有變，證據自相矛盾")
+        except ValueError as exc:
+            issues[test.key] = "比較結果欠有效指標或信賴區間"
+            lines.append(f"⚠️ {test.label} 自動判失敗：{exc}，唔判")
             continue
-        (folder / ".complete").write_text("complete\n", encoding="utf-8")
-        passed = deltas["gold"] >= 0 and deltas["good"] >= 0 and deltas["ndcg"] >= 0
-        verdict = test.extra.get("pass_verdict", "建議剷走（等你決定）") if passed else "維持現狀"
-        line = (f"{test.label}（{test.experiment}）forward {deltas['races']} 場：Gold Δ {100 * deltas['gold']:+.2f}pp、"
-                f"Good Δ {100 * deltas['good']:+.2f}pp、NDCG Δ {deltas['ndcg']:+.4f} → {verdict}")
+        line = (f"{test.label}（{test.experiment}）forward 配對 {paired} 場："
+                f"{detail_text} → {verdict}；{_history(test)}")
+        if changed == 0:
+            line += "；⚠️ 兩臂排名完全一樣，可能 arm 冇生效"
+        evidence = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (base, cand, cmp_path)}
+        (folder / ".complete").write_text("complete\n", encoding="utf-8")   # 證據雜湊計得到先標完成
         judged[test.key] = {"line": line, "count": paired, "decided_at": stamp(), "passed": passed,
-                            "first_enough_notify": True, "notice_version": 2,
+                            "first_enough_notify": True, "notice_version": 2, "ranking_changed": changed,
                             "missing_baseline": _key_list(cand_keys - base_keys),
                             "missing_candidate": _key_list(base_keys - cand_keys),
-                            "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
-                                         for p in (base, cand, cmp_path)}}
+                            "evidence": evidence}
         lines.append("🧪 " + line)
     return lines
 
