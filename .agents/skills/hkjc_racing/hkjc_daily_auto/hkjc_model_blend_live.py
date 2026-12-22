@@ -99,6 +99,9 @@ def refresh(meeting: Path, root: Path, *, queue=None, clock=paper.now_utc, train
     meta = json.loads(result.with_name('pred_meta.json').read_text(encoding='utf-8'))
     if meta['input_sha256'] != job['args']['input_sha256'] or meta['input_sha256'] != manifest['prerace_sha256'] or meta['output_sha256'] != paper.digest(result):
         raise ValueError('prediction does not belong to this card')
+    with tempfile.TemporaryDirectory(prefix='.blend-', dir=root) as temp:   # 雲端計緊嗰陣排位有變（換騎師等）= 呢份預測作廢
+        if paper.prepare(meeting, Path(temp) / 'x', allow_paper_root=True)['prerace_sha256'] != manifest['prerace_sha256']:
+            raise ValueError('card changed while the cloud job was running')
     write_atomic(target, build(manifest, paper.read_predictions(result), read_logic(meeting, manifest), clock()))
     return 'updated'
 

@@ -257,7 +257,7 @@ def test_same_csv_changed_source_creates_new_submission(tmp_path, monkeypatch):
         def add(self, args, title, priority, est_cu, max_attempts, ident):
             self.jobs[ident] = {'id': ident, 'args': args}
     q = Queue()
-    root = tmp_path / 'paper'
+    root = tmp_path / 'WongChoiData/WongChoiControl/hkjc_model_blend'   # 正式路徑形狀（12-22 晚就係喺呢度撞上傳閘）
     clock = lambda: dt.datetime(2026, 12, 23, 8, tzinfo=dt.timezone.utc)
     first = paper.submit(meeting, root, train, q, clock)
     first_path = Path(q.jobs[first]['args']['prepare_manifest'])
@@ -272,6 +272,17 @@ def test_same_csv_changed_source_creates_new_submission(tmp_path, monkeypatch):
     assert first_path.read_bytes() == first_bytes
     assert Path(q.jobs[second]['args']['prepare_manifest']).is_file()
     assert paper.submit(meeting, root, train, q, clock) == second
+    upload_csv = Path(q.jobs[second]['args']['input'][-1])
+    upload_csv.write_text('half')   # 上次抄到一半斷咗
+    q.jobs.clear()
+    third = paper.submit(meeting, root, train, q, clock)
+    assert paper.digest(upload_csv) == q.jobs[third]['args']['input_sha256']
+    import colab_job
+    for job in q.jobs.values():   # 隊列會逐個過上傳閘，清單都一樣（雖然清單唔會上傳）
+        args = job['args']
+        assert args['prepare_manifest'] not in args['input']
+        assert colab_job.inspect_file(Path(args['prepare_manifest']))['sha256'] == args['manifest_sha256']
+        assert colab_job.inspect_file(Path(args['input'][-1]))['sha256'] == args['input_sha256']
 
 
 def test_real_card_real_queue_and_retry(tmp_path, monkeypatch):

@@ -278,6 +278,20 @@ def remove_withdrawals(seal, withdrawn):
     return remaining
 
 
+def copy_verified(source, dest, sha):
+    """暫存→核對→原子替換；上次中斷留低嘅壞檔會重抄，唔會永久卡住。"""
+    if dest.is_file() and digest(dest) == sha:
+        return
+    temp = dest.with_name(f'.{dest.name}.{os.getpid()}.tmp')
+    try:
+        shutil.copyfile(source, temp)
+        if digest(temp) != sha:
+            raise ValueError(f'upload copy differs: {dest.name}')
+        os.replace(temp, dest)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, upload_dir=None, timeout=1800):
     import colab_queue
     root = Path(root).resolve()
@@ -326,14 +340,15 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, up
             upload = upload_dir / key
             upload.mkdir(parents=True, exist_ok=True)
             upload_csv = upload / 'prerace.csv'
-            if upload_csv.exists():
-                if digest(upload_csv) != key: raise ValueError('existing upload differs')
-            else:
-                shutil.copyfile(dest / 'prerace.csv', upload_csv)
+            copy_verified(dest / 'prerace.csv', upload_csv, key)
+            # 清單唔會上傳，只供隊列核對雜湊；但上傳閘唔接受資料根（WongChoiData）入面嘅路徑，所以放喺上傳資料夾一份副本。
+            check_manifest = upload / manifest_key / 'manifest.json'
+            check_manifest.parent.mkdir(exist_ok=True)
+            copy_verified(dest / 'manifest.json', check_manifest, manifest_key)
             first = manifest['races']['1']['start_utc']
             args = {'script': str(CLOUD), 'input': [*(str(p.resolve()) for p in paths), str(upload_csv)],
                     'job_category': 'hkjc_tabicl_prerace', 'first_race_start': first,
-                    'prepare_manifest': str(dest / 'manifest.json'), 'input_sha256': key, 'manifest_sha256': manifest_key,
+                    'prepare_manifest': str(check_manifest), 'input_sha256': key, 'manifest_sha256': manifest_key,
                     'gpu': 'T4', 'timeout': timeout, 'pip': ['tabicl'],
                     'output': ['/content/pred.csv', '/content/pred_meta.json']}
             ident = 'hkt-' + identity
