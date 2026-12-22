@@ -3214,6 +3214,10 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
             limit = int(os.environ.get("WC_AU_PEOPLE_PER_MEETING", "40"))
         except ValueError:
             limit = 40
+    try:
+        fresh_hours = float(os.environ.get("WC_AU_PEOPLE_FRESH_HOURS", "12"))
+    except ValueError:
+        fresh_hours = 12.0
 
     # One jockey/trainer can appear at several venues.  `force=True` used to
     # refetch the same page once PER MEETING in the same run, wasting 25 seconds
@@ -3221,7 +3225,8 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
     refreshed_this_run = getattr(runlog, "_people_refreshed", set())
     runlog._people_refreshed = refreshed_this_run
     missing_cache: list[str] = []
-    refresh_due: list[str] = []
+    refresh_due: list[tuple[float, str]] = []
+    reused = 0
     seen_here: set[str] = set()
     for race_id in race_ids:
         page = cache_path(f"{BASE}/{meeting_id}/{race_id}/")
@@ -3235,10 +3240,23 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
             if url in seen_here or url in refreshed_this_run:
                 continue
             seen_here.add(url)
-            if not cache_path(url).exists():
+            person_page = cache_path(url)
+            if not person_page.exists():
                 missing_cache.append(url)
             elif force:
-                refresh_due.append(url)
+                fetched_at = person_page.stat().st_mtime
+                if 0 <= time.time() - fetched_at < fresh_hours * 3600:
+                    reused += 1
+                else:
+                    refresh_due.append((fetched_at, url))
+
+    # 19:00 預熱同 22:30 出單行同一批場次（fec45029）。12 個鐘內抓過嘅頁唔再抓；呢個場次
+    # 已經預熱過（新鮮頁夠一晚名額一半）嘅話，出單嗰轉只補欠缺頁 —— 2026-12-22 兩轉各抓 142 分鐘，
+    # 令 22:30 嗰轉行咗 5 個 9 發佈都趕唔切。名額先畀最耐冇更新嘅人，唔再次次都係頁頭嗰 40 個。
+    quota = min(limit, reused + len(refresh_due))
+    prewarmed = (len(refresh_due) if runlog.data.get("mode") == "evening"
+                 and reused and reused * 2 >= quota else 0)
+    due = [] if prewarmed else [url for _, url in sorted(refresh_due)]
 
     # Correctness beats freshness: on the overnight path, never-seen pages are
     # allowed through even when they exceed the refresh cap.  Previously Roma
@@ -3247,15 +3265,18 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
     # the meeting was archived.  Morning (`force=False`) keeps its tight cap.
     if force:
         refresh_slots = max(0, limit - len(missing_cache))
-        todo = missing_cache + refresh_due[:refresh_slots]
-        dropped = refresh_due[refresh_slots:]
+        todo = missing_cache + due[:refresh_slots]
+        dropped = due[refresh_slots:]
     else:
-        wanted = missing_cache + refresh_due
+        wanted = missing_cache + due
         todo = wanted[:limit]
         dropped = wanted[limit:]
 
-    wanted_count = len(missing_cache) + len(refresh_due)
+    wanted_count = len(missing_cache) + len(due)
     if not wanted_count:
+        if reused:
+            runlog.step("warm-people", "ok", meeting=label, needed=0, fetched=0,
+                        reused=reused, prewarmed_skipped=prewarmed)
         return {"needed": 0, "fetched": 0}
     if dropped:
         runlog.warn(f"{label}: 個人頁今次只補 {len(todo)}/{wanted_count}，"
@@ -3272,7 +3293,7 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
             break
     runlog.step("warm-people", "ok" if fetched == len(todo) else "partial",
                 meeting=label, needed=wanted_count, fetched=fetched,
-                missing_cache=len(missing_cache), refresh_due=len(refresh_due),
+                missing_cache=len(missing_cache), refresh_due=len(due), reused=reused, prewarmed_skipped=prewarmed,
                 deferred=len(dropped))
     return {"needed": wanted_count, "fetched": fetched,
             "missing_cache": len(missing_cache), "deferred": len(dropped)}

@@ -1791,6 +1791,8 @@ class TestPeopleWarmup(unittest.TestCase):
             for meeting in ("m1", "m2"):
                 cache_path(f"{base}/{meeting}/race/").write_text('href="/Jockey/1/"')
             cache_path(f"{base}/Jockey/1/").write_text("cached")
+            day_old = time.time() - 24 * 3600
+            os.utime(cache_path(f"{base}/Jockey/1/"), (day_old, day_old))
             fetched = []
 
             def fetch(_runlog, url, **_kwargs):
@@ -1808,6 +1810,45 @@ class TestPeopleWarmup(unittest.TestCase):
                 S.warm_people_pages(runlog, ["race"], "m2", "m2", force=True)
 
         self.assertEqual(fetched, [f"{base}/Jockey/1/"])
+
+    def _warm(self, mode, hours_by_id, limit=40, missing=()):
+        """hours_by_id：騎師編號 → 個人頁幾多個鐘前抓；回傳今次抓咗邊啲編號。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _paths, cache_path = self._paths(root)
+            base = "https://example.test"
+            ids = list(hours_by_id) + list(missing)
+            cache_path(f"{base}/m/race/").write_text(" ".join(f'href="/Jockey/{i}/"' for i in ids))
+            for i, hours in hours_by_id.items():
+                page = cache_path(f"{base}/Jockey/{i}/")
+                page.write_text("cached")
+                at = time.time() - hours * 3600
+                os.utime(page, (at, at))
+            fetched = []
+
+            def fetch(_runlog, url, **_kwargs):
+                fetched.append(int(url.rstrip("/").rsplit("/", 1)[-1]))
+                return True
+
+            runlog = S.RunLog(mode, date(2026, 12, 22), root / "run.json")
+            modules = {
+                "claw_sportsbet_form": types.SimpleNamespace(BASE=base),
+                "sb_browser_fetch": types.SimpleNamespace(cache_path=cache_path),
+            }
+            with unittest.mock.patch.dict(sys.modules, modules), \
+                    unittest.mock.patch.object(S, "fetch_page", fetch):
+                S.warm_people_pages(runlog, ["race"], "m", "m", limit=limit, force=True)
+            return fetched
+
+    def test_issue_run_reuses_the_prewarm_and_only_fills_gaps(self):
+        # 2026-12-22：19:00 抓咗 142 分鐘，22:30 又由頭抓多 142 分鐘，發佈趕唔切。
+        self.assertEqual(self._warm("evening", {1: 3, 2: 3, 3: 30, 4: 30}, limit=4, missing=(5,)), [5])
+
+    def test_one_shared_jockey_does_not_count_as_a_prewarmed_meeting(self):
+        self.assertEqual(self._warm("evening", {1: 3, 2: 30, 3: 30, 4: 30}, limit=4), [2, 3, 4])
+
+    def test_prewarm_spends_its_slots_on_the_stalest_people(self):
+        self.assertEqual(self._warm("evening-analyse", {1: 20, 2: 90, 3: 50, 4: 2}, limit=2), [2, 3])
 
 
 class TestAtomicMirrorCopy(unittest.TestCase):

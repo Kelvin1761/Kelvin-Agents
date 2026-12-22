@@ -129,6 +129,25 @@ def _fresh(entry, ttl_days=TTL_DAYS):
     return (datetime.now(timezone.utc) - t).days < ttl_days
 
 
+def _page_time(fetcher, url):
+    """已 cache 個人頁真正抓取時間（檔案 mtime）；冇檔 = None。"""
+    try:
+        stamp = fetcher._cache_path(url).stat().st_mtime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(stamp, timezone.utc)
+
+
+def _parsed_since(entry, page_time):
+    try:
+        t = datetime.fromisoformat(entry.get("fetched_at", ""))
+    except ValueError:
+        return False
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return t >= page_time.replace(microsecond=0)
+
+
 def parse_person(html):
     """個人頁 → {section: {starts, 1st, 2nd, 3rd, win_pct, place_pct}}。
 
@@ -243,7 +262,7 @@ def ly_token(stats):
     return f"{s['starts']}:{s['1st']}-{s['2nd']}-{s['3rd']}"
 
 
-def refresh(people, fetcher=None, ttl_days=TTL_DAYS, max_people=40, path=None,
+def refresh(people, fetcher=None, ttl_days=TTL_DAYS, max_people=None, path=None,
             verbose=True, cache_only=False):
     """`people` = [(kind, person_id, name)]，kind 係 'Jockey' / 'Trainer'。
 
@@ -255,6 +274,8 @@ def refresh(people, fetcher=None, ttl_days=TTL_DAYS, max_people=40, path=None,
     實測 2026-08-04 Warwick（鄉郊場）：cache 由大城市場次砌，只填到 107/214。
     正路係**抽取階段行瀏覽器把個人頁落 cache，呢度 cache-only 讀返** ——
     同賽事頁一樣嘅分工。冇咗呢個 flag，唯一選擇係出網然後失敗。
+    呢個模式唔睇 TTL，預設亦冇人數上限（冇網絡成本；出網模式預設 40）：邊頁抓取時間新過上次解析就讀邊頁，
+    `fetched_at` 記真正抓取時間。以前只讀頁頭 40 人兼將舊頁當啱啱抓。
     """
     path = Path(path) if path else cache_path()
     cache = load_cache(path)
@@ -265,43 +286,56 @@ def refresh(people, fetcher=None, ttl_days=TTL_DAYS, max_people=40, path=None,
         if not pid or key in seen:
             continue
         seen.add(key)
-        if key in cache and _fresh(cache[key], ttl_days):
+        if cache_only:
+            page_time = _page_time(f, f"{BASE}/{kind}/{pid}/")
+            if page_time is None or (key in cache and _parsed_since(cache[key], page_time)):
+                continue
+        elif key in cache and _fresh(cache[key], ttl_days):
             continue
         todo.append((kind, pid, name, key))
+    if max_people is None:
+        max_people = len(todo) if cache_only else 40
     if verbose:
         print(f"   騎練統計：{len(seen)} 個人物，需要補 {len(todo)}，"
               f"今次抓 {min(len(todo), max_people)}")
     ok = 0
-    for kind, pid, name, key in todo[:max_people]:
-        url = f"{BASE}/{kind}/{pid}/"
-        if cache_only and not f._cache_path(url).exists():
-            continue
-        html = f.get(url)
-        if not html:
-            continue
-        contextual_stats = parse_person_tables(html)
-        # The old two parses produced independent dictionaries.
-        stats = deepcopy(_stats_from_tables(contextual_stats))
-        if not stats:
-            continue
-        fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        # 冇新名就保留舊名 —— 唔可以用空字串覆寫已知嘅名。
-        name = (name or "").strip() or (cache.get(key) or {}).get("name") or ""
-        cache[key] = {"name": name, "id": str(pid), "kind": kind.lower(),
-                      "stats": stats, "contextual_stats": contextual_stats,
-                      "ly": ly_token(stats), "fetched_at": fetched_at}
-        path.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-        append_snapshot(
-            path,
-            key=key,
-            name=name,
-            kind=kind.lower(),
-            person_id=pid,
-            fetched_at=fetched_at,
-            stats=stats,
-            contextual_stats=contextual_stats,
-        )
-        ok += 1
+    try:
+        for kind, pid, name, key in todo[:max_people]:
+            url = f"{BASE}/{kind}/{pid}/"
+            page_time = _page_time(f, url) if cache_only else None
+            if cache_only and page_time is None:
+                continue
+            html = f.get(url)
+            if not html:
+                continue
+            contextual_stats = parse_person_tables(html)
+            # The old two parses produced independent dictionaries.
+            stats = deepcopy(_stats_from_tables(contextual_stats))
+            if not stats:
+                continue
+            fetched_at = (page_time or datetime.now(timezone.utc)).isoformat(timespec="seconds")
+            # 冇新名就保留舊名 —— 唔可以用空字串覆寫已知嘅名。
+            name = (name or "").strip() or (cache.get(key) or {}).get("name") or ""
+            append_snapshot(
+                path,
+                key=key,
+                name=name,
+                kind=kind.lower(),
+                person_id=pid,
+                fetched_at=fetched_at,
+                stats=stats,
+                contextual_stats=contextual_stats,
+            )
+            # 快照寫成功先更新 cache：倒轉嘅話 append 失敗會令呢個人下次俾當已讀，快照永久漏咗
+            cache[key] = {"name": name, "id": str(pid), "kind": kind.lower(),
+                          "stats": stats, "contextual_stats": contextual_stats,
+                          "ly": ly_token(stats), "fetched_at": fetched_at}
+            ok += 1
+    finally:
+        if ok:   # 個檔 35 MB，逐人重寫好慢；中途出錯都要留低已解析嗰批
+            partial = path.with_name(path.name + f".{os.getpid()}.tmp")
+            partial.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+            os.replace(partial, path)
     if verbose:
         print(f"   騎練統計：成功 {ok}，cache 共 {len(cache)}")
     return cache

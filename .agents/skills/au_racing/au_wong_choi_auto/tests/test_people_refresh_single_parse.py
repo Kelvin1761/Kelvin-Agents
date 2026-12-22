@@ -100,3 +100,57 @@ def test_duplicate_limit_empty_page_and_cache_miss_preserve_skip_behavior(tmp_pa
     ) == cache
     assert not missing_fetcher.calls
     assert path.read_bytes() == original
+
+
+def test_cache_only_reads_every_newer_page_and_records_the_real_fetch_time(tmp_path):
+    # 預熱最舊優先之後，新抓嘅頁可以排第 40 以後；下游一定要全部讀入，亦唔可以將舊頁當啱啱抓。
+    import os
+    from datetime import datetime, timezone
+
+    class PerPerson(CachedFetcher):
+        def _cache_path(self, url):
+            return tmp_path / (url.rstrip("/").rsplit("/", 1)[-1] + ".html")
+
+        def get(self, url):
+            self.calls.append(url)
+            return self._cache_path(url).read_text()
+
+    day = 24 * 3600
+    base = 1_790_000_000
+    people = [("Jockey", str(i), f"P{i}") for i in range(60)]
+    for i in range(60):
+        page = tmp_path / f"{i}.html"
+        page.write_text(HTML)
+        os.utime(page, (base, base))
+    path = tmp_path / "people.json"
+    first = PerPerson(None)
+    cache = people_stats.refresh(people, fetcher=first, ttl_days=0, path=path, verbose=False, cache_only=True)
+    assert len(cache) == len(first.calls) == 60
+    assert datetime.fromisoformat(cache["jockey|5"]["fetched_at"]) == datetime.fromtimestamp(base, timezone.utc)
+
+    for i in (50, 55):
+        os.utime(tmp_path / f"{i}.html", (base + day, base + day))
+    second = PerPerson(None)
+    people_stats.refresh(people, fetcher=second, path=path, verbose=False, cache_only=True)
+    assert [u.rstrip("/").rsplit("/", 1)[-1] for u in second.calls] == ["50", "55"]
+
+
+def test_failed_snapshot_append_leaves_the_person_due_for_next_time(tmp_path):
+    html = tmp_path / "person.html"
+    html.write_text(HTML)
+    path = tmp_path / "people.json"
+    people = [("Jockey", "1", "First"), ("Trainer", "2", "Second")]
+    real = people_stats.append_snapshot
+
+    def flaky(target, **fields):
+        if fields["person_id"] == "2":
+            raise OSError("disk full")
+        return real(target, **fields)
+
+    with patch.object(people_stats, "append_snapshot", side_effect=flaky):
+        with pytest.raises(OSError, match="disk full"):
+            people_stats.refresh(people, fetcher=CachedFetcher(html), path=path, verbose=False, cache_only=True)
+    assert list(json.loads(path.read_text())) == ["jockey|1"]
+    people_stats.refresh(people, fetcher=CachedFetcher(html), path=path, verbose=False, cache_only=True)
+    assert set(json.loads(path.read_text())) == {"jockey|1", "trainer|2"}
+    assert len(people_stats.snapshot_path(path).read_text().splitlines()) == 2

@@ -252,12 +252,12 @@ def test_default_upload_is_small_pieces_and_retries_a_dropped_write(tmp_path, mo
 
     failures = 2
     assert job.run_job(args(script, input=[str(source)]), fake) == 0
-    assert max(size for _, size in sent) <= 2 * 1024 ** 2
+    assert max(size for _, size in sent) <= 1024 ** 2
     assert len({name for name, _ in sent}) >= 4 and sent[0][0] == sent[1][0] == sent[2][0]
     sent.clear()
     failures = 99
     assert job.run_job(args(script, input=[str(source)]), fake) == 1
-    assert len(sent) == 3
+    assert len(sent) == 6
 
 
 def test_split_large_directory_keeps_paths_and_validates_every_part(tmp_path, monkeypatch):
