@@ -352,7 +352,7 @@ class HttpFetcher:
         if not m or not t:
             return {}, None
         venue, race_no = _norm(t.group(1)), int(t.group(2))
-        aliases = {('sandownhillside', 'sandown'), ('murraybdge', 'murraybridge')}
+        aliases = {('sandownhillside', 'sandown'), ('sandownlakeside', 'sandown'), ('murraybdge', 'murraybridge')}
         found = []
         meta = self._race_mapping(*m.groups())
         if not meta:

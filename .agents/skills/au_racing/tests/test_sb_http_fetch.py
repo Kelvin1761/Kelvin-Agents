@@ -79,6 +79,7 @@ def test_filters_overseas_and_other_codes(tmp_path):
 
 
 @pytest.mark.parametrize('title,slug,venue', [('Sandown Hillside', 'sandown_hillside', 'Sandown'),
+                                                ('Sandown Lakeside', 'sandown_lakeside', 'Sandown'),
                                                 ('Murray Bdge', 'murray_bdge', 'Murray Bridge')])
 def test_limited_alias_requires_mapping_and_runner_identity(tmp_path, title, slug, venue):
     import copy
@@ -473,6 +474,7 @@ def test_future_paper_source_keeps_event_identity_and_capture(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize('title,slug,venue', [('Sandown Hillside', 'sandown_hillside', 'Sandown'),
+                                              ('Sandown Lakeside', 'sandown_lakeside', 'Sandown'),
                                               ('Murray Bdge', 'murray_bdge', 'Murray Bridge')])
 def test_alias_plan_venue_and_origin_suffix_require_unique_names(tmp_path, title, slug, venue):
     import copy
