@@ -322,9 +322,39 @@ def test_drain_timeout_cannot_leave_an_upload_running(tmp_path, monkeypatch):
     publisher = P.ProgressivePublisher(S, log, [])
     try:
         publisher.submit(meeting(tmp_path))
+        # worker 已寫低嘅拒收（完成咗嘅批次＋做緊嗰批）唔可以跟住超時一齊唔見
+        P.atomic_json(publisher.root/'result.json', {'rejected': {'Beta': 'digest'}})
+        (publisher.root/'batches').mkdir(exist_ok=True)
+        P.atomic_json(publisher.root/'batches'/'0002.json', {'publication_rejected': {'Gamma': 'dead field'}})
         with pytest.raises(TimeoutError, match='deadline'):
             publisher.finish()
+        assert log.data['publication_rejected'] == {'Beta': 'digest', 'Gamma': 'dead field'}
         assert publisher.process.poll() is not None
+    finally:
+        publisher.abort()
+
+
+@pytest.mark.parametrize('died_before_finish', [True, False])
+def test_dead_worker_still_hands_back_its_rejections(tmp_path, monkeypatch, died_before_finish):
+    stub = tmp_path/'worker.py'
+    stub.write_text("import time; time.sleep(%s); raise SystemExit(3)" % (0 if died_before_finish else 1.5))
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(P.subprocess, 'Popen',
+                        lambda command, **kw: real_popen([sys.executable,str(stub)], **kw))
+    monkeypatch.setattr(S, 'step_prediction_evidence', record_test_evidence)
+    log = S.RunLog('evening', S.date(2026,10,23), tmp_path/'run.json', notify=False)
+    publisher = P.ProgressivePublisher(S, log, [])
+    try:
+        publisher.submit(meeting(tmp_path))
+        (publisher.root/'batches').mkdir(exist_ok=True)
+        P.atomic_json(publisher.root/'batches'/'0001.json', {'publication_rejected': {'Gamma': 'dead field'}})
+        if died_before_finish:
+            publisher.process.wait(timeout=20)
+            with pytest.raises(RuntimeError, match='exited before'):
+                publisher.finish()
+        else:
+            assert publisher.finish()['complete'] is False
+        assert log.data['publication_rejected'] == {'Gamma': 'dead field'}
     finally:
         publisher.abort()
 

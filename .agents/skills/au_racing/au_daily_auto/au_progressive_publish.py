@@ -240,12 +240,26 @@ class ProgressivePublisher:
             os.killpg(self.process.pid, signal.SIGKILL)
             self.process.wait(timeout=10)
 
+    def _keep_worker_rejections(self):
+        """中途停低都要留低 worker 已拒收嘅場次（完成咗嘅批次同做緊嗰批），後面嘅紙上封存靠佢排除。"""
+        rejected = {}
+        for path in [*sorted((self.root / "batches").glob("*.json")), self.root / "result.json"]:
+            try:
+                data = read_json(path, {})
+            except (OSError, ValueError):
+                continue
+            rejected.update(data.get("publication_rejected") or data.get("rejected") or {})
+        if rejected:
+            known = self.runlog.data.setdefault("publication_rejected", {})
+            for name, reason in rejected.items():
+                known.setdefault(name, reason)
+
     def finish(self) -> dict:
-        self._start()
-        (self.root / "done").touch()
         started = time.monotonic()
         timeout = float(os.environ.get("WC_AU_PUBLICATION_DRAIN_SECONDS", "3600"))
         try:
+            self._start()
+            (self.root / "done").touch()
             while True:
                 remaining = timeout - (time.monotonic() - started)
                 if remaining <= 0:
@@ -260,6 +274,7 @@ class ProgressivePublisher:
                                      queued=len(self.queue["jobs"]))
         except BaseException:
             self.abort()
+            self._keep_worker_rejections()
             raise
         result = read_json(self.root / "result.json", {})
         if self.process.returncode != 0 or not result.get("finished"):
@@ -282,6 +297,7 @@ class ProgressivePublisher:
                 self.runlog.data[key] = result[key]
         for name, reason in result.get("rejected", {}).items():
             self.schedule.reject_publication(self.runlog, Path(name), reason)
+        self._keep_worker_rejections()   # worker 死咗嘅話，做緊嗰批嘅拒收未入 result.json
         if result.get("worker_error"):
             self.runlog.error("progressive-publication", result["worker_error"])
         self.runlog.step("progressive-publication", "complete" if result.get("complete") else "partial",

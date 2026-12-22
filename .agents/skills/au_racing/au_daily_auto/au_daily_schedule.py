@@ -7107,10 +7107,26 @@ def run_evening_analyse(runlog: RunLog, args, review_day: date) -> int:
         close_browser(runlog)
 
 
+def _seal_evening_paper(runlog: RunLog, args, analysed: list[Path]) -> None:
+    """紙上封存跟分析同預測證據，唔跟網站發佈成敗（2026-12-22：發佈排隊超時，55 場封存一齊冇咗）。
+    預設唔封：只封今轉有成功證據收據、又冇被拒發佈嘅場次。"""
+    if (not analysed or args.skip_deploy or args.skip_analysis
+            or getattr(args, "skip_speed_shadow", False)):
+        return
+    verified = {m.get("meeting") for step in runlog.data.get("steps", [])
+                if step.get("step") == "prediction-evidence" and step.get("status") == "ok"
+                for m in step.get("meetings", []) if m.get("prediction_id")}
+    verified -= set(runlog.data.get("publication_rejected") or {})
+    sealable = [folder for folder in analysed if Path(folder).name in verified]
+    if sealable:
+        step_au_tabicl_paper(runlog, sealable)
+
+
 def run_evening(runlog: RunLog, args, review_day: date) -> int:
     archived: list[str] = []
     analysed: list[Path] = []
     temporary = False
+    sealed = False
 
     step_au_tabicl_paper_health(runlog)
 
@@ -7214,10 +7230,14 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
             })
             for day in days:
                 push_betting(runlog, day, "list")
-        if (publishable and analysed and not args.skip_deploy and not args.skip_analysis
-                and not getattr(args, "skip_speed_shadow", False)):
-            step_au_tabicl_paper(runlog, analysed)
+        sealed = True
+        _seal_evening_paper(runlog, args, analysed)
         return finish_run(runlog, ok, temporary)
+    except Exception:
+        if not sealed:
+            with contextlib.suppress(Exception):   # 補封存出錯唔可以遮住原本嗰個錯
+                _seal_evening_paper(runlog, args, analysed)
+        raise
     finally:
         if publisher is not None:
             publisher.abort()

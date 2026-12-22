@@ -1,6 +1,8 @@
 """AU evening split (19:00 evening-analyse + 22:30 evening) & reboot protection tests."""
 from __future__ import annotations
 
+import re
+import inspect
 import contextlib
 import fcntl
 import hashlib
@@ -913,3 +915,56 @@ def test_pre_reboot_script_smoke(tmp_path: Path) -> None:
     assert "暫時唔好重開機" in busy.stdout
     assert "AU 晚更分析" in busy.stdout
     assert "保存 / release" in busy.stdout
+
+
+@pytest.mark.parametrize("case, expected", [
+    ("drain-timeout", ["2026-12-22 Alpha"]), ("published", ["2026-12-22 Alpha"]),
+    ("evidence-failed", None), ("evidence-raised", None), ("seal-raised", ["2026-12-22 Alpha"])])
+def test_paper_seal_follows_the_evidence_not_the_website(tmp_path, monkeypatch, case, expected):
+    # 2026-12-22：分析齊晒，發佈排隊超時，當晚封存一齊冇咗。
+    import au_progressive_publish as P
+    batch = case.startswith("evidence")
+    monkeypatch.setattr(S, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setenv("WC_AU_PROGRESSIVE_PUBLISH", "0" if batch else "1")
+    _patch_evening_pre_steps(monkeypatch)
+    # 真夜間步驟會讀語料、Betfair 記錄同發訊息：全部換走。
+    for name in set(re.findall(r"\b(step_\w+)\(", inspect.getsource(S.run_evening))) - {"step_review_archive"}:
+        monkeypatch.setattr(S, name, mock.Mock(return_value=True))
+    good, rejected, unverified = (tmp_path / f"2026-12-22 {n}" for n in ("Alpha", "Beta", "Gamma"))
+    runlog = S.RunLog("evening", date(2026, 12, 21), tmp_path / "evening.json", notify=False)
+    publisher = mock.Mock()
+
+    def finish():
+        runlog.step("prediction-evidence", "ok", meetings=[
+            {"meeting": good.name, "prediction_id": "p1"}, {"meeting": rejected.name, "prediction_id": "p2"},
+            {"meeting": unverified.name, "status": "migration_pending", "prediction_id": None}])
+        runlog.data["publication_rejected"] = {rejected.name: "evidence"}
+        if case in ("drain-timeout", "seal-raised"):
+            raise TimeoutError("progressive publication drain exceeded deadline")
+        return {"published": {good.name: "1"}, "complete": True}
+
+    publisher.finish.side_effect = finish
+    monkeypatch.setattr(P, "ProgressivePublisher", mock.Mock(return_value=publisher))
+    monkeypatch.setattr(S, "step_analyse_next_day", mock.Mock(return_value=[good, rejected, unverified]))
+    evidence = mock.Mock(return_value=False)
+    if case == "evidence-raised":
+        evidence.side_effect = OSError("disk full")
+    monkeypatch.setattr(S, "step_prediction_evidence", evidence)
+    monkeypatch.setattr(S, "_card_delivery", mock.Mock(return_value=(False, True)))
+    monkeypatch.setattr(S, "finish_run", mock.Mock(return_value=S.EXIT_OK))
+    seal = mock.Mock(return_value=True)
+    if case == "seal-raised":
+        seal.side_effect = OSError("disk full")
+    monkeypatch.setattr(S, "step_au_tabicl_paper", seal)
+    args = _args(skip_speed_shadow=False)
+    error = {"drain-timeout": TimeoutError, "seal-raised": TimeoutError, "evidence-raised": OSError}.get(case)
+    if error:
+        with pytest.raises(error):
+            S.run_evening(runlog, args, date(2026, 12, 21))
+    else:
+        assert S.run_evening(runlog, args, date(2026, 12, 21)) == S.EXIT_OK
+    if expected is None:
+        seal.assert_not_called()
+    else:
+        seal.assert_called_once()
+        assert [f.name for f in seal.call_args.args[1]] == expected
