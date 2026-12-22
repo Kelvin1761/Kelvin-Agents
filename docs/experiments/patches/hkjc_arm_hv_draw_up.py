@@ -3,9 +3,7 @@
 現行 leaf = 檔位 ＋ 0.45 ×（谷草表現 − 60）；arm：leaf = 60 ＋ k ×（檔位 − 60）＋ 0.45 ×（谷草表現 − 60）。
 沙田、泥地、初出馬唔郁。k 由 EXP-20261223-01 同一批 dev 揀出，唔係樣本外。
 """
-from pathlib import Path
-
-K = 1.4 if Path(__file__).stem.endswith('_140') else 1.8
+K = 1.8  # 寫死：Colab 會將檔案改名做 arm.py，唔可以靠檔名認
 ARM_NAME = f"hv_draw_up_k{K}"
 
 
