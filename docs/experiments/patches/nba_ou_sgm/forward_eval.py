@@ -26,7 +26,11 @@ def load(analysis, test):
 
 
 def completed_days(rows, analysis=None, *, details=None):
-    """Stop at the first recorded day containing an unsettled selected ticket or gap."""
+    """Stop only at a day with an unsettled selected ticket.
+
+    缺場／缺日係開波前嘅抓取問題，同賽果無關：照計其餘單，另外報數，唔可以令 forward 永遠停低
+    （EXP-20261222-07，首張單之前登記；同 nba_strategy_forward_eval 一樣做法）。
+    """
     snapshots = {r['day'] for r in rows if r.get('row_type') == 'snapshot' and r.get('day', '') >= START}
     decisions, settlements = defaultdict(dict), defaultdict(dict)
     for row in rows:
@@ -57,13 +61,12 @@ def completed_days(rows, analysis=None, *, details=None):
                 if module._rest_day(Path(analysis) / 'research' / 'featured_shadow', day):
                     continue
             if details is not None:
-                details.update(blocked_day=day, reason='missing_day')
-            break
+                details.setdefault('missing_days', []).append(day)
+            continue
         failures = [r for r in rows if r.get('day') == day and r.get('row_type') == 'skipped']
-        if failures:
-            if details is not None:
-                details.update(blocked_day=day, reason='snapshot_incomplete', failures=failures)
-            break
+        if failures and details is not None:
+            details.setdefault('skipped_games', []).extend(
+                {'day': day, 'game_tag': r.get('game_tag'), 'reason': r.get('reason')} for r in failures)
         selected = decisions[day]
         results = settlements[day]
         if any(key not in results or results[key].get('outcome') not in ('hit', 'miss', 'void') for key in selected):

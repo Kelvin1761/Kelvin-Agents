@@ -47,6 +47,13 @@ test('historical class_edge_unproven labels are normalized only for display', ()
   }
 });
 
+// NBA 12-23 賽日起轉新版面；舊版面測試一律釘死喺 12-22，唔跟真實時鐘（唔係過咗日就自動變紅堵住 release）。
+const NBA_OLD_LAYOUT_NOW = Date.parse('2026-12-21T14:00:00Z');
+function nbaBeforeThreeLines(data) {
+  const api = loadTemplateFunctions(data);
+  api.setNowForTest(NBA_OLD_LAYOUT_NOW);
+  return api;
+}
 function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = null) {
   let html = template ?? fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
   html = html.replace("/* __NBA_DASHBOARD_TEXT__ */", fs.readFileSync(new URL("../nba_dashboard_text.js", import.meta.url), "utf8"));
@@ -2928,7 +2935,7 @@ test("compact timeline controls keep a 44px tap area", () => {
 
 test('NBA 大細盤精選 has its own tab and names bets the way Sportsbet lists them',()=>{
   const rec=(id,day,state,side,stat,actual)=>({id,day,event_name:'OKC @ POR',game_tag:'OKC_POR',start_time_utc:'2099-01-01T00:00:00Z',sportsbet_event_id:'11148389',odds:1.8,stake:1,tracking_kind:'featured',edge:0.0967,p_model:0.6179,p_fair:0.5213,state,legs:[{player:'Mikal Bridges',team:'NYK',market:'pts',stat,ou_line:9.5,side,price:1.8,state,actual}]});
-  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_inception_date:'2026-11-11',featured_records:[rec('a','2026-11-11','won','under','PTS',8),rec('b','2026-11-11','lost','over','3PM',1),rec('c','2026-11-12','pending','under','PTS',null)]}}}}});
+  const api=nbaBeforeThreeLines({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_inception_date:'2026-11-11',featured_records:[rec('a','2026-11-11','won','under','PTS',8),rec('b','2026-11-11','lost','over','3PM',1),rec('c','2026-11-12','pending','under','PTS',null)]}}}}});
   api.setSportsTabForTest('history');let html=api.renderSportsWorkspace('nba');
   assert.match(html,/⭐ 大細盤精選<\/button>/);assert.match(html,/今日精選表現/);assert.match(html,/完整紀錄 →/);
   assert.doesNotMatch(html,/賽前分析<\/button>|實際投注<\/button>/);
@@ -2978,23 +2985,23 @@ test("AU overlay is shown beside the dimension it belongs to (EXP-20261113-21)",
 test('NBA 精選：今晚 21:00 已出 SGM 但精選 0 注，顯示冇好注，唔照出上一晚已結算嘅注',()=>{
   const sgm=(id,d)=>({id,day:d,event_name:'BOS @ NYK',game_tag:'BOS_NYK',stake:1,odds:2.5,state:'pending',legs:[{player:'A',stat:'PTS',line:20,state:'pending'}]});
   const ou=(id,d,state)=>({id,day:d,event_name:'OKC @ POR',game_tag:'OKC_POR',start_time_utc:'2000-01-01T00:00:00Z',odds:1.8,stake:1,tracking_kind:'featured',edge:0.05,p_model:0.6,p_fair:0.55,state,legs:[{player:'Old Pick Guy',team:'NYK',market:'pts',stat:'PTS',ou_line:9.5,side:'under',price:1.8,state,actual:state==='pending'?null:8}]});
-  const load=extra=>loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[sgm('now','2099-01-02')],featured_records:[ou('o','2099-01-01','won'),...extra]}}}}});
+  const load=extra=>nbaBeforeThreeLines({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[sgm('now','2099-01-02')],featured_records:[ou('o','2099-01-01','won'),...extra]}}}}});
   let api=load([]);api.showSport('nba');let html=api.renderSportsWorkspace('nba');
   assert.match(html,/2099-01-02：今晚冇好注/);assert.doesNotMatch(html,/Old Pick Guy/);assert.doesNotMatch(html,/暫未有精選/);
   api.setSportsTabForTest('featured');html=api.renderSportsWorkspace('nba');
   assert.match(html,/今晚冇好注/);assert.match(html,/過往精選/);              // the settled pick moves to history
   api=load([ou('p','2099-01-01','pending')]);api.showSport('nba');html=api.renderSportsWorkspace('nba');
   assert.match(html,/之前日子仲未結算/);                                     // unsettled older picks stay, labelled
-  api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[sgm('now','2099-01-02')],featured_records:[ou('n','2099-01-02','pending')]}}}}});
+  api=nbaBeforeThreeLines({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[sgm('now','2099-01-02')],featured_records:[ou('n','2099-01-02','pending')]}}}}});
   api.showSport('nba');assert.doesNotMatch(api.renderSportsWorkspace('nba'),/今晚冇好注/);
 });
 
 test('NBA main page is today only for SGM and 大細盤精選, the 精選 tab switches periods, and the pregame analysis is on the main page',()=>{
-  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney'}).format(new Date());
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney'}).format(new Date(NBA_OLD_LAYOUT_NOW));
   const old='2026-10-26';   // after the tracking start, before any current week
   const sgm=(id,d)=>({id,day:d,event_name:'BOS @ NYK',game_tag:'BOS_NYK',stake:1,odds:2.5,state:'won',legs:[{player:'A',stat:'PTS',line:20,state:'won',actual:25}]});
   const ou=(id,d)=>({id,day:d,event_name:'OKC @ POR',game_tag:'OKC_POR',start_time_utc:'2000-01-01T00:00:00Z',odds:1.8,stake:1,tracking_kind:'featured',edge:0.05,p_model:0.6,p_fair:0.55,state:'won',legs:[{player:'Mikal Bridges',team:'NYK',market:'pts',stat:'PTS',ou_line:9.5,side:'under',price:1.8,state:'won',actual:8}]});
-  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{latest_analysis:{event_date:day,coverage:{analysed_games:1,review_candidates:2},games:[{event_name:'BKN @ CLE',status:'analysed'}]},tracking:{status:'valid',records:[sgm('now',day),sgm('old',old)],featured_records:[ou('n',day),ou('o',old)]}}}}});
+  const api=nbaBeforeThreeLines({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{latest_analysis:{event_date:day,coverage:{analysed_games:1,review_candidates:2},games:[{event_name:'BKN @ CLE',status:'analysed'}]},tracking:{status:'valid',records:[sgm('now',day),sgm('old',old)],featured_records:[ou('n',day),ou('o',old)]}}}}});
   api.showSport('nba');
   let html=api.renderSportsWorkspace('nba');
   assert.match(html,/今日投注表現/);assert.match(html,/今日精選表現/);
@@ -4402,7 +4409,7 @@ test('NBA 高緩衝 SGM shows recorded paper tickets and hides missing history',
   const ticket = {day:'2026-12-22',game_tag:'AAA_BBB',snapshot_id:'s',state:'won',profit:1,
     price:2,p_joint:.7,p_joint_adj:.68,ev_raw:.4,ev_adj:.36,
     legs:[{player:'A',market:'pts',line:5,signed_buffer:3,nb_median:8}]};
-  const show=sgm_buffer_records=>loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],featured_forward_counts:{sgm_buffer:1},sgm_buffer_records}}}}}).renderSportsWorkspace('nba');
+  const show=sgm_buffer_records=>nbaBeforeThreeLines({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],featured_forward_counts:{sgm_buffer:1},sgm_buffer_records}}}}}).renderSportsWorkspace('nba');
   assert.match(show([]),/未有紙上單：2026-12-21 起每晚 21:00/);
   const html=show([ticket]);
   assert.match(html,/高緩衝 SGM（紙上追蹤）/);
@@ -4660,9 +4667,9 @@ test('NBA 無可信時間、重覆場次、欠機率或未結算不進命中比�
 });
 
 test('NBA 高緩衝 SGM：排喺今日 SGM 明細前，每腿有隊徽、中文項目、預計命中、近 10 場分析，卡有 edge 同 Sportsbet 連結',()=>{
-  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney'}).format(new Date());
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney'}).format(new Date(NBA_OLD_LAYOUT_NOW));
   const r={...{"row_type": "decision", "legs": [{"explain": {"avg": 8.3, "expect": {"games": 28, "minutes": 23.3, "mu": 7.48, "opponent_factor": 0.977, "per_minute": 0.3286}, "l10": [6.0, 12.0, 7.0, 10.0, 5.0, 9.0, 7.0, 11.0, 9.0, 7.0], "median": 8.0, "minutes_l10": 23.0, "opponent": "MIN"}, "line": 4.0, "market": "reb", "p_final": 0.9252, "player": "Khaman Maluach", "price": 1.06, "side": "over", "team": "PHX", "signed_buffer": 4.0881240000000005, "nb_median": 8}, {"explain": {"avg": 4.0, "expect": {"games": 28, "minutes": 24.0, "mu": 3.61, "opponent_factor": 1.006, "per_minute": 0.1496}, "l10": [1.0, 4.0, 7.0, 6.0, 3.0, 8.0, 3.0, 3.0, 4.0, 1.0], "median": 3.5, "minutes_l10": 24.7, "opponent": "PHX"}, "line": 2.0, "market": "fg3m", "p_final": 0.707, "player": "Bones Hyland", "price": 1.49, "side": "over", "team": "MIN", "signed_buffer": 1.438164, "nb_median": 3}], "status": "selected", "price": 1.6666666666666665, "day": "2026-12-22", "game_tag": "PHX_MIN", "snapshot_id": "20261221-210052-282704", "ticket_id": "c85ecfab49cd5585845e8ce61817fb550ea4c30a852668e749b0ea6bc7adaa94", "p_joint": 0.6541163999999999, "p_joint_adj": 0.6383942659573514, "ev_raw": 0.09019399999999989, "ev_adj": 0.06399044326225223, "state": "pending", "profit": null},day};
-  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[{id:'x',day,game_tag:'PHX_MIN',sportsbet_event_id:'123456',stake:1,odds:2.1,state:'pending',legs:[]}],featured_records:[],sgm_buffer_records:[r]}}}}});
+  const api=nbaBeforeThreeLines({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[{id:'x',day,game_tag:'PHX_MIN',sportsbet_event_id:'123456',stake:1,odds:2.1,state:'pending',legs:[]}],featured_records:[],sgm_buffer_records:[r]}}}}});
   api.showSport('nba');const html=api.renderSportsWorkspace('nba');
   assert.ok(html.indexOf('高緩衝 SGM')<html.indexOf('今日 SGM 明細'),'buffer section before 今日 SGM 明細');
   assert.match(html,/籃板 4\+/);assert.doesNotMatch(html,/>reb 4/);
@@ -4689,6 +4696,10 @@ test('NBA 12-23 三條線按賽日顯示，舊 SGM 收起及歷史保留', () =>
   assert.match(html.slice(b,v),/ROI -100%/);
   assert.doesNotMatch(html.slice(0,old),/計退款/);
   assert.match(html,/<details class="panel"><summary>舊 SGM（只追蹤）/);
+  assert.doesNotMatch(html,/顯示上次已保存紀錄/);
+  const staleApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,status:'stale'}}}}});
+  staleApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
+  assert.match(staleApi.renderSportsWorkspace('nba'),/顯示上次已保存紀錄/);
   api.setSportsTab('archive');
   const history=api.renderSportsWorkspace('nba');
   assert.match(history,/2026-12-22 · 21:00 真報價/);

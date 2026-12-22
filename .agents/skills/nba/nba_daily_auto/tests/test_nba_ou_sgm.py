@@ -565,6 +565,8 @@ def test_forward_evaluate_explicit_empty_baseline_does_not_block_freeze(tmp_path
     ({}, 'no_tabs', {'points': {'A': {}}}, 'Sportsbet 未開大細盤'),
     ({}, 'ok', {}, 'Sportsbet 未開大細盤'),
     ({}, 'failed', {'points': {'A': {}}}, '抓盤失敗'),
+    ({'points': {'A': {}}}, 'skipped_live', {'points': {'A': {}}}, '暫停報價'),
+    ({}, 'skipped_live', {}, '暫停報價'),
     ({'points': {'A': {}}}, 'partial', {'points': {'A': {}}}, '只抓到部分'),
 ])
 def test_ou_coverage_notice_lists_every_missing_game(tmp_path, monkeypatch, two_way, status, milestone, expected):
@@ -578,3 +580,21 @@ def test_ou_coverage_notice_lists_every_missing_game(tmp_path, monkeypatch, two_
     assert (len(sent) == 1 and expected in sent[0][1] and sent[0][2] == {'audience': 'primary'}) if expected else sent == []
     schedule._ou_coverage_notice('2026-12-23', tmp_path, ['X_Y', 'NO_FILE'], log)
     assert 'NO @ FILE' in sent[-1][1] and '冇盤口檔' in sent[-1][1]
+
+
+def test_forward_counts_past_skipped_game_and_missing_day():
+    import importlib.util
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_sgm_gap_eval', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    rows = [{'row_type': 'snapshot', 'day': d} for d in ('2026-12-23', '2026-12-25')]
+    rows.append({'row_type': 'skipped', 'day': '2026-12-23', 'game_tag': 'A_B', 'reason': 'missing'})
+    for i in range(100):
+        rows += [{'row_type': 'decision', 'day': '2026-12-25', 'ticket_id': str(i), 'status': 'selected'},
+                 {'row_type': 'settlement', 'day': '2026-12-25', 'ticket_id': str(i), 'outcome': 'miss', 'pnl': -1}]
+    state = module.status(rows={'OU_SGM_BUFFER': rows}, baseline=[])['OU_SGM_BUFFER']
+    assert state['ready'] and state['bets'] == 100
+    assert state['missing_days'] == ['2026-12-24']
+    assert state['skipped_games'] == [{'day': '2026-12-23', 'game_tag': 'A_B', 'reason': 'missing'}]
+    unsettled = [r for r in rows if not (r['row_type'] == 'settlement' and r['ticket_id'] == '5')]
+    assert not module.status(rows={'OU_SGM_BUFFER': unsettled}, baseline=[])['OU_SGM_BUFFER']['ready']

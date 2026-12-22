@@ -3476,7 +3476,7 @@ function hasCurrentSportsFeed(sport) {
 // "確認落注" button.  Judge it again in the browser, every render.
 function sydneyToday() {
   try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date());
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(new Date(dashboardNow()));
   } catch (_) {
     return new Date().toISOString().slice(0, 10);
   }
@@ -4347,7 +4347,7 @@ function nbaThreeLineSection(day){
   const cards=isFeatured?nbaFeaturedSlips(today):[...today].sort((a,b)=>Number(!!b.bet_return_pick)-Number(!!a.bet_return_pick)).map(r=>nbaBetReturnFrame(r,nbaOuSgmCard(r,title))).join('');
   return `<section class="ou-sgm-arm"><div class="ou-sgm-arm-head"><h3>${esc(title)}（紙上）</h3><span>${unavailable?'資料未能讀取':nbaThreeLineStats(records,isFeatured)}</span></div>${text?`<p class="ou-sgm-arm-note">${esc(text)}</p>`:''}${isFeatured||unavailable?'':nbaBetReturnStats(records)}${cards?`<div class="${isFeatured?'ou-slips':'bet-list'}">${cards}</div>`:`<p class="ou-sgm-arm-empty">${esc(unavailable?'資料未能讀取，未能確認今日注單。':isFeatured?NBA_TODAY_TEXT.featuredEmpty:NBA_TODAY_TEXT.empty)}</p>`}</section>`;
  };
- return `<div class="section-label"><h2>今日投注 · ${esc(day)}</h2></div>${section('大細盤精選',featured,'',true)}${section('大細高緩衝 SGM',buffer,NBA_TODAY_TEXT.buffer)}`;
+ return `<div class="section-label"><h2>今日投注 · ${esc(day)}</h2></div>${feed.status==='stale'?'<div class="nba-notice">顯示上次已保存紀錄；目前資料來源未能更新，唔係即時結算。</div>':''}${section('大細盤精選',featured,'',true)}${section('大細高緩衝 SGM',buffer,NBA_TODAY_TEXT.buffer)}`;
 }
 function renderNbaWorkspace(){
   const tab=['featured','archive'].includes(activeSportsTab)?activeSportsTab:'history',scope=tab==='archive'?'history':'today',feed=nbaTrackingFeed(),rows=nbaSelectRows(nbaPeriod[scope]),latest=sportsFeedSnapshot('nba')?.latest_analysis;

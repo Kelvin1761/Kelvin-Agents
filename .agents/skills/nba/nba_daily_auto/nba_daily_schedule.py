@@ -1095,6 +1095,8 @@ def _ou_coverage_notice(day: str, folder: Path, tags: list[str], log: Any) -> No
                 problems.append((tag, "抓盤失敗"))
             elif status == "failed":
                 problems.append((tag, "只抓到部分"))
+            elif status == "skipped_live":
+                problems.append((tag, "Sportsbet 暫停報價，抓取被跳過"))
             elif not pairs:
                 problems.append((tag, "Sportsbet 未開大細盤"))
         log.step("ou_coverage", "incomplete" if problems else "ok", games=len(tags), problems=problems)
