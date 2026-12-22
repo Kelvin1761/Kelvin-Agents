@@ -226,10 +226,18 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
 ### 換帳戶／換模型接手（Kelvin 2026-12-22）
 
 無論用邊個 Claude／Codex／Gemini 帳戶，開工先讀呢四樣（全部喺本機，唔靠對話記憶）：
-1. `~/WongChoiData/WongChoiControl/handover/KELVIN-REQUESTS.md` —— Kelvin 每個要求同狀態。佢有新要求即刻加行，做完即刻更新。
+1. `~/WongChoiData/WongChoiControl/handover/KELVIN-REQUESTS.md` —— Kelvin 每個要求（K 表）同 agent 自己諗法（I 表）嘅狀態。更新規矩見下面。
 2. `python3 .agents/scripts/tell_kelvin.py --recent 15` —— 最近 Telegram 講過咩，免得重覆或者講法相反。
 3. `handover/` 最新 `*-handover.md` 同 `*-todo.md`。
 4. `python3 .agents/scripts/colab_queue.py list`、`./wongchoi-colab usage` —— 雲端有咩跑緊、剩幾多額度。
+
+**清單點更新（Kelvin 2026-12-23）**：`KELVIN-REQUESTS.md` 係要求同諗法嘅唯一真源。以下任何一樣出現，**同一個回覆就要落清單，先寫低再做**：
+- Kelvin 有新要求、改決定或者問「有冇做／有冇記低」→ K 表加行或更新，盡量保留原話。
+- 你自己有新諗法、建議、線索（回覆入面寫到「值得試／下一步／之後」都算）→ I 表加行。
+- 研究有結論 → 更新嗰行狀態，衍生嘅下一步另開新行；覆核或途中發現而今次唔做嘅問題都一樣。
+
+寫法：一件事一行，寫齊來源（K 號或 EXP 號）、狀態、下一步、幾時或者乜條件先做。唔准將幾件事塞入一行備註，亦唔准淨係寫喺對話、Telegram、實驗記錄或者自己記憶。
+收工同交接之前，對返今次對話一次，漏咗就補。原因：12-22 晚講過嘅統計理論、逐維度自學同比重線索，有啲塞埋一行、有啲完全冇記。
 
 **Telegram 點發**：人手／agent 講嘢一律 `printf '%s' "內容" | python3 .agents/scripts/tell_kelvin.py --by <claude|codex|gemini>`（只去 primary，自動留底）。
 唔好喺臨時資料夾自己寫發送腳本。用港式中文人話講：做咗咩、點解、對分數有冇影響、仲有咩未做；幾件細事合併一條，唔好洗版。
