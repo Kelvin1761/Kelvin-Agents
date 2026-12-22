@@ -528,3 +528,118 @@ def test_r6_recover_in_default_result_path(tmp_path, monkeypatch):
     (root / 'colab_jobs.jsonl').write_text(json.dumps(record) + '\n')
     assert q.recover() == 0
     assert len(q.items('done')) == 1
+
+
+def _tick(q):
+    sent = []
+    rc = cq.tick(q, lambda text: sent.append(text) or True)
+    return rc, sent, json.loads((q.root / 'latest.json').read_text())
+
+
+def test_tick_idle_does_not_touch_colab(env):
+    q, fake, _, _ = env
+    rc, sent, doc = _tick(q)
+    assert (rc, sent, doc['state'], fake.calls) == (0, [], 'ok', [])
+
+
+def test_tick_runs_pending_and_reports_once(env):
+    q, _, _, add = env
+    _tick(q)                                                    # 裝好之後第一轉
+    add('good'); add('bad')
+    def job(args):
+        args.result_record = {'error': 'boom'}
+        return int('bad' in args.session_name)
+    q.job_runner = job
+    rc, sent, doc = _tick(q)
+    assert doc['reported'] == ['good'] and doc['pending'] == 1       # bad 仲有一次機會
+    assert len(sent) == 1 and '✅ good' in sent[0]
+    rc, sent, doc = _tick(q)
+    assert doc['state'] == 'failed' and len(sent) == 1 and '❌ bad：boom' in sent[0]
+    assert _tick(q)[1] == []
+
+
+def test_tick_unreadable_or_low_balance_warns_once_a_day(env):
+    q, fake, _, add = env
+    add('wait')
+    fake.balance = 10
+    rc, sent, doc = _tick(q)
+    assert doc['state'] == 'dormant' and '只剩 10 點' in sent[0]
+    fake.balance = 9                                            # 數字變咗都唔好再推
+    assert _tick(q)[1] == []
+    fake.balance = 100
+    q.job_runner = lambda args: setattr(args, 'result_record', {}) or 0
+    assert '✅ wait' in _tick(q)[1][0]
+
+
+def test_tick_unblocks_only_after_verified_stop(env):
+    q, fake, _, add = env
+    add('next')
+    q.job_runner = lambda args: setattr(args, 'result_record', {}) or 0
+    q.block('unverified', 'wcq-old', False)
+    fake.names.add('wcq-old')
+    rc, sent, doc = _tick(q)
+    assert rc == 3 and doc['state'] == 'blocked' and doc['pending'] == 1 and '隊列停咗' in sent[0]
+    assert not any(c[1] == 'stop' for c in fake.calls)          # 唔係自己開嘅機唔准停
+    fake.names.clear()
+    assert '✅ next' in _tick(q)[1][0]
+
+
+def test_tick_leaves_a_manual_run_alone(env):
+    q, _, _, add = env
+    add('x')
+    with q.lock():
+        rc, sent, doc = _tick(q)
+    assert (rc, sent, doc['state'], doc.get('done')) == (0, [], 'dormant', None)
+
+
+def test_tick_resends_after_telegram_failure(env):
+    q, _, _, add = env
+    _tick(q)
+    add('x')
+    q.job_runner = lambda args: setattr(args, 'result_record', {}) or 0
+    cq.tick(q, lambda text: False)
+    assert '✅ x' in _tick(q)[1][0]
+    assert _tick(q)[1] == []
+
+
+def test_tick_reports_corrupt_queue_file(env):
+    q, _, _, _ = env
+    (q.root / 'pending' / 'bad.json').write_text('{')
+    rc, sent, doc = _tick(q)
+    assert rc == 1 and doc['state'] == 'failed' and '隊列出錯' in sent[0]
+
+
+def test_tick_unreadable_usage_is_failed(env, monkeypatch):
+    q, _, _, add = env
+    add('x')
+    monkeypatch.setattr(q, 'usage', lambda: None)
+    rc, sent, doc = _tick(q)
+    assert (rc, doc['state']) == (1, 'failed') and '重新登入' in sent[0]
+
+
+def test_tick_heartbeat_while_running(env, monkeypatch):
+    q, _, _, add = env
+    monkeypatch.setattr(cq, 'HEARTBEAT', .02)
+    add('x')
+    seen = []
+    def job(args):
+        time.sleep(.15)
+        seen.append(json.loads((q.root / 'latest.json').read_text()))
+        args.result_record = {}
+        return 0
+    q.job_runner = job
+    _tick(q)
+    assert seen[0]['state'] == 'running' and seen[0]['heartbeat'] >= seen[0]['started']
+
+
+@pytest.mark.parametrize('body', ['null', '[]', '{"warned": 1}'])
+def test_tick_survives_odd_status_file(env, body):
+    q, _, _, _ = env
+    (q.root / 'latest.json').write_text(body)
+    assert _tick(q)[2]['state'] == 'ok'
+
+
+def test_notify_disabled_is_not_sent(monkeypatch):
+    fake = SimpleNamespace(send_message=lambda text, audience: {'ok': True, 'status': 'disabled'})
+    monkeypatch.setitem(sys.modules, 'racing_telegram', fake)
+    assert cq.notify('x') is False

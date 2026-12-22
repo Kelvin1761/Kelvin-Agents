@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import threading
 import time
 from types import SimpleNamespace
 import uuid
@@ -425,6 +427,94 @@ class Queue:
             return 3 if blocked.exists() else 0
 
 
+def notify(text):
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills' / 'shared_racing' / 'scripts'))
+        import racing_telegram
+        result = racing_telegram.send_message(text, audience='primary')
+        return bool(result.get('ok')) and result.get('status') == 'sent'      # 停用通知都會回 ok=True
+    except Exception as exc:  # noqa: BLE001 - 通知失敗唔可以整停隊列
+        print(f'notify failed: {type(exc).__name__}: {exc}')
+        return False
+
+
+HEARTBEAT = 600
+
+
+def tick(q, send=notify):
+    """排程入口：有工就自動跑，冇工即走。
+
+    latest.json 嘅 state 用健康檢查識嘅字：ok／running／dormant（等緊）／blocked／failed。
+    `reported` = 已經成功通知過嘅完成／失敗單，所以斷線或者中途死咗，下一轉會補發。
+    """
+    latest = q.root / 'latest.json'
+    try:
+        old = json.loads(latest.read_text())
+    except (OSError, ValueError):
+        old = {}
+    old = old if isinstance(old, dict) else {}
+    warned = old.get('warned')
+    doc = {'started': time.time(), 'day': today(), 'state': 'running', 'warned': warned if isinstance(warned, dict) else {}}
+    if isinstance(old.get('reported'), list):
+        doc['reported'] = old['reported']
+
+    def finish(state, rc, problem=None):
+        if problem:
+            code, text = problem
+            if doc['warned'].get(code) != today() and send('⚠️ Colab 自動隊列\n' + text):
+                doc['warned'][code] = today()
+            doc['problem'] = text
+        doc.update(state=state, rc=rc, finished=time.time())
+        atomic(latest, doc)
+        return rc
+
+    def snapshot():
+        with q.lock():
+            return {**{s: {j['id']: j for _, j in q.items(s)} for s in STATES}, 'cu': q.total()}
+
+    stop = threading.Event()
+
+    def beat():                                    # 長工都要有心跳，唔好等健康檢查當過期
+        while not stop.wait(HEARTBEAT):
+            atomic(latest, {**doc, 'heartbeat': time.time()})
+
+    try:
+        before = snapshot()
+        doc.setdefault('reported', [*before['done'], *before['failed']])     # 第一次：舊單唔補發
+        rc, after = 0, before
+        if before['pending'] or before['running'] or (q.root / 'blocked.json').exists():
+            atomic(latest, doc)
+            thread = threading.Thread(target=beat, daemon=True)
+            thread.start()
+            try:                                   # unblock 會先核實機已停；核實唔到就照舊封住
+                rc = q.recover(unblock=True) or q.run_once()
+            finally:
+                stop.set()
+                thread.join()
+            after = snapshot()
+        lines = [f"✅ {j['title']}" for i, j in after['done'].items() if i not in doc['reported']]
+        failed = [j for i, j in after['failed'].items() if i not in doc['reported']]
+        lines += [f"❌ {j['title']}：{str(j.get('error') or '輸出未齊')[:160]}" for j in failed]
+        if lines and send('🖥️ Colab 自動隊列\n' + '\n'.join(lines) + f"\n今日用咗約 {after['cu']:.1f} 點；仲有 {len(after['pending'])} 單排隊。"):
+            doc['reported'] = [*after['done'], *after['failed']]
+        doc['pending'] = len(after['pending'])
+        if (q.root / 'blocked.json').exists():
+            return finish('blocked', 3, ('blocked', '隊列停咗：核實唔到上一部 Colab 機已經停。下次會自動再核實；未核實之前唔會開新工。'))
+        if set(after['failed']) - set(before['failed']):
+            return finish('failed', rc or 1)
+        if after['pending']:
+            usage = q.usage()
+            if usage is None:
+                return finish('failed', 1, ('usage', '有工排隊，但讀唔到 Colab 額度，可能要重新登入。'))
+            if usage['balance'] < 20:
+                return finish('dormant', 0, ('balance', f"有工排隊，但 Colab 只剩 {usage['balance']:.0f} 點（少過 20 唔開工）。"))
+        return finish('ok' if not rc else 'failed', rc)
+    except BlockingIOError:                        # 有人手 run 揸住鎖
+        return finish('dormant', 0)
+    except Exception as exc:  # noqa: BLE001 - 要寫低同通知，唔可以靜靜死
+        return finish('failed', 1, ('exception', f'隊列出錯：{type(exc).__name__}: {str(exc)[:200]}'))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='command', required=True)
@@ -439,6 +529,7 @@ def main(argv=None):
     run.add_argument('--limit', type=int, default=2)
     recover = sub.add_parser('recover')
     recover.add_argument('--unblock', action='store_true')
+    sub.add_parser('tick')
     sub.add_parser('list')
     sub.add_parser('stats')
     a = p.parse_args(argv)
@@ -447,6 +538,8 @@ def main(argv=None):
         if a.command == 'add':
             with q.lock():
                 print(q.add(json.loads(Path(a.job_json).read_text()), a.title, a.priority, a.est_cu, a.max_attempts, a.id))
+        elif a.command == 'tick':
+            return tick(q)
         elif a.command == 'run-once':
             return q.run_once(a.limit)
         elif a.command == 'recover':

@@ -117,6 +117,8 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     # 每週一次；latest.json 每次都寫（succeeded／no_changes／skipped_quota／failed）
     # 每日一次；latest.json 每次探測都寫（全部正常都寫）
     "central-wong-choi.model-probe": ([f"{HOME}/WongChoiData/WongChoiControl/model_probe/latest.json"], 28),
+    # 每 30 分鐘；冇工即走；跑緊長工每 10 分鐘寫心跳
+    "central-wong-choi.colab-queue": ([f"{control_root()}/colab_queue/latest.json"], 2),
     "central-wong-choi.astra-audit": ([f"{HOME}/WongChoiData/WongChoiControl/astra_audit/latest.json"], 172),
     # 每週 AI 覆盤總結（2026-11-26）：review_ai.py weekly 寫 reviews/weekly/<日>.json
     "central-wong-choi.snapshot-observer": ([f"{control_root()}/learning/snapshot_observer_status.json"], 2),

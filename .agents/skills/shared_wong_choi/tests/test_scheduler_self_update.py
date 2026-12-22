@@ -35,6 +35,7 @@ SCHEDULER_WRAPPERS = (
     ".agents/skills/central_wong_choi/scripts/run_review_weekly.sh",
     ".agents/skills/central_wong_choi/scripts/run_health_sweep.sh",
     ".agents/skills/central_wong_choi/scripts/run_model_probe.sh",
+    ".agents/skills/central_wong_choi/scripts/run_colab_queue.sh",
     "tennis-wong-choi/scripts/run_tennis_daily_schedule.sh",
 )
 
