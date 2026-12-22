@@ -48,7 +48,7 @@ ev=[]
 for r in same:
     pf=(f(r['so'],r['su'])+f(r['lo'],r['lu']))/2
     ev.append(max(pf*max(r['so'],r['lo']),(1-pf)*max(r['su'],r['lu']))-1)
-    a=1/max(r['so'],r['lo'])+1/max(r['su'],r['lu']); 
+    a=1/max(r['so'],r['lo'])+1/max(r['su'],r['lu']);
     if a<1: arb.append((round(1/a-1,4),r))
 for t in(0,.02,.04,.06): print('同線共識 EV >',t,sum(e>t for e in ev))
 print('同線套利',len(arb),sorted([a for a,_ in arb],reverse=True)[:8])

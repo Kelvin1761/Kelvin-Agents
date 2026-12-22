@@ -1,3 +1,4 @@
+# ruff: noqa: F821
 """EXP-20261222-13：大細同里程碑一齊揀 Bet Return；只讀，至 2026-12-07。"""
 import re
 from pathlib import Path
