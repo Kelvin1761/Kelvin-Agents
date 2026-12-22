@@ -1,0 +1,281 @@
+{
+  "scope": "歷史接通檢查，非成效評估",
+  "baseline_races": 92,
+  "arms": [
+    {
+      "arm": "market_history_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1082,
+      "raw_changed_races": 92,
+      "ranking_changed_races": 81,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2023/24",
+      "build": "hkjc_market_history/build.py"
+    },
+    {
+      "arm": "incident_history_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 163,
+      "raw_changed_races": 14,
+      "ranking_changed_races": 10,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_incidents/build_cand.py"
+    },
+    {
+      "arm": "venue_age_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 472,
+      "raw_changed_races": 40,
+      "ranking_changed_races": 24,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_samedist_venue/build_venue.py；hkjc_samedist_venue/build_age.py"
+    },
+    {
+      "arm": "excuse_streak_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 87,
+      "raw_changed_races": 7,
+      "ranking_changed_races": 6,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_excuse_streak/build_excuse_streak.py"
+    },
+    {
+      "arm": "distance_move_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 209,
+      "raw_changed_races": 18,
+      "ranking_changed_races": 6,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/build_distance.py"
+    },
+    {
+      "arm": "distance_home_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 92,
+      "raw_changed_races": 8,
+      "ranking_changed_races": 5,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/build_distance.py；hkjc_distance/build_distance_e5.py"
+    },
+    {
+      "arm": "straight_figure_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 63,
+      "raw_changed_races": 5,
+      "ranking_changed_races": 5,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "註解指 hkjc_distance/build_awt_figure.py，但檔案不存在"
+    },
+    {
+      "arm": "performance_figure_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1081,
+      "raw_changed_races": 92,
+      "ranking_changed_races": 78,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26；磅數 β 另用 2019/20",
+      "build": "hkjc_distance/build_figure_replay.py"
+    },
+    {
+      "arm": "debut_trainer_revert",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 240,
+      "raw_changed_races": 20,
+      "ranking_changed_races": 10,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/build_debut.py"
+    },
+    {
+      "arm": "samedist_figure_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1015,
+      "raw_changed_races": 86,
+      "ranking_changed_races": 55,
+      "missing_inputs": "未確認",
+      "beta_fit": "註解只稱實驗 walk-forward，實際擬合年份待查",
+      "build": "未確認"
+    },
+    {
+      "arm": "group_rating_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 11,
+      "raw_changed_races": 1,
+      "ranking_changed_races": 1,
+      "missing_inputs": "未確認",
+      "beta_fit": "註解只稱實驗 walk-forward，實際擬合年份待查",
+      "build": "未確認"
+    },
+    {
+      "arm": "awt_figure_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 120,
+      "raw_changed_races": 10,
+      "ranking_changed_races": 10,
+      "missing_inputs": "未確認",
+      "beta_fit": "註解只稱實驗 walk-forward，實際擬合年份待查",
+      "build": "未確認"
+    },
+    {
+      "arm": "trial_time_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 240,
+      "raw_changed_races": 20,
+      "ranking_changed_races": 17,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "未確認"
+    },
+    {
+      "arm": "form_patterns_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 13,
+      "raw_changed_races": 13,
+      "ranking_changed_races": 12,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2023/24",
+      "build": "未確認"
+    },
+    {
+      "arm": "weight_rating_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 11,
+      "raw_changed_races": 1,
+      "ranking_changed_races": 1,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_weight_resid/build_hr.py"
+    },
+    {
+      "arm": "rating_back_placed_shadow",
+      "status": "零改動；未接通，原因待查",
+      "completed_races": 92,
+      "raw_changed_horses": 0,
+      "raw_changed_races": 0,
+      "ranking_changed_races": 0,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/fit_forward_betas.py"
+    },
+    {
+      "arm": "joint_signals_lean_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1025,
+      "raw_changed_races": 87,
+      "ranking_changed_races": 41,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/build_refit_lean.py"
+    },
+    {
+      "arm": "joint_signals_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1078,
+      "raw_changed_races": 92,
+      "ranking_changed_races": 52,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/build_joint.py"
+    },
+    {
+      "arm": "weight_refit_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1082,
+      "raw_changed_races": 92,
+      "ranking_changed_races": 87,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "未確認"
+    },
+    {
+      "arm": "std_pace_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1062,
+      "raw_changed_races": 91,
+      "ranking_changed_races": 1,
+      "missing_inputs": "未確認",
+      "beta_fit": "加減分固定；門檻採 2026-09-06 前 live 數值分位數",
+      "build": "未確認"
+    },
+    {
+      "arm": "warmup_entry_shadow",
+      "status": "未完成",
+      "completed_races": 0,
+      "raw_changed_horses": null,
+      "raw_changed_races": null,
+      "ranking_changed_races": null,
+      "missing_inputs": "缺 HKJC_Entries 賽前報名快照；來源目錄不存在",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/fit_forward_betas.py"
+    },
+    {
+      "arm": "interaction_shadow",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 912,
+      "raw_changed_races": 79,
+      "ranking_changed_races": 67,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2023/24",
+      "build": "hkjc_interactions/build.py"
+    },
+    {
+      "arm": "jockey_up_shadow",
+      "status": "零改動；未接通，原因待查",
+      "completed_races": 92,
+      "raw_changed_horses": 0,
+      "raw_changed_races": 0,
+      "ranking_changed_races": 0,
+      "missing_inputs": "未確認",
+      "beta_fit": "全 dev walk-forward 揀固定值；年份待核",
+      "build": "未確認"
+    },
+    {
+      "arm": "surface_move_on",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1038,
+      "raw_changed_races": 88,
+      "ranking_changed_races": 63,
+      "missing_inputs": "未確認",
+      "beta_fit": "2019/20–2025/26",
+      "build": "hkjc_distance/build_kelvin7.py"
+    },
+    {
+      "arm": "draw_style_on",
+      "status": "完成；需查輸入",
+      "completed_races": 92,
+      "raw_changed_horses": 1082,
+      "raw_changed_races": 92,
+      "ranking_changed_races": 82,
+      "missing_inputs": "未確認",
+      "beta_fit": "回放 v3 至 2026-11-11",
+      "build": "hkjc_draw_style/freeze.py；逐季 build 待確認"
+    }
+  ]
+}

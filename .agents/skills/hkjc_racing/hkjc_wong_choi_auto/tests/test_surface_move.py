@@ -15,6 +15,12 @@ def horse(*surfaces, raw=60.0):
 
 
 class SurfaceMoveTest(unittest.TestCase):
+    def test_defaults_and_unscored_flags(self):
+        self.assertFalse(sm.ENABLED)   # 2026-12-22 重測過唔到 Holm
+        adds, flags = sm.adjustments({"1": horse("谷草"), "2": horse("田草")}, "泥地")
+        self.assertTrue(flags["1"]["first_awt"])
+        self.assertEqual(adds, {"1": 0.0, "2": 0.0})
+
     def test_surface_parsing(self):
         self.assertEqual(sm.surface_of('跑馬地草地"B"'), "谷草")
         self.assertEqual(sm.surface_of('沙田草地"A+3"'), "田草")
@@ -40,7 +46,7 @@ class SurfaceMoveTest(unittest.TestCase):
         a1, a2 = hs["1"]["python_auto"], hs["2"]["python_auto"]
         self.assertAlmostEqual(a1["surface_move_delta"] + a2["surface_move_delta"], 0.0, places=6)
         # 1 號：跑馬地轉沙田草地＋初次沙田草地；2 號：冇旗
-        self.assertAlmostEqual(a1["surface_move_delta"] - a2["surface_move_delta"], sm.BETA["hv_to_st"] + sm.BETA["first_st"], places=4)
+        self.assertAlmostEqual(a1["surface_move_delta"] - a2["surface_move_delta"], sm.BETA["hv_to_st"], places=4)
         self.assertAlmostEqual(a1["shadow_profiles"]["x"]["ability_score_raw"], a1["ability_score_raw"], places=4)
         sm.ENABLED = False
         try:

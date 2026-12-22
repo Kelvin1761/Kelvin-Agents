@@ -59,6 +59,10 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("draw_style_reopen_v2", "檔位×跑法重開撤回監察", "EXP-20261222-32", "harness_ab", 300,
+                since="2026-12-23", arm="docs/experiments/patches/hkjc_arm_draw_style_revert.py", direction="OFF − ON",
+                history="四季 dev PASS：Δlog-loss −0.00076 [−0.00127,−0.00026]；首季無修正",
+                action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）"}),
     ForwardTest("benter_place", "Benter HKJC 入位 shadow", "EXP-20261217-01", "benter_place", 60, since="2026-12-17", action="賽日 bootstrap 2,000 次，95% 下界 > 1e-9；上線由 Kelvin 決定"),
     ForwardTest("benter_stage2_v2", "Benter 第二階段 HKJC WIN v2 shadow", "EXP-20261216-17", "benter_stage2", 60, since="2026-12-20", action="賽日 bootstrap 2,000 次，95% 下界 > 0；上線由 Kelvin 決定"),
     ForwardTest("scratched_starts_fix", "出賽數退出修正撤回監察", "EXP-20261216-18", "scratched_starts", 30,

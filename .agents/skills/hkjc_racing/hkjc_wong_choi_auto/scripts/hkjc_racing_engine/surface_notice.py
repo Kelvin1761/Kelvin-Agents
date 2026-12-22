@@ -30,7 +30,14 @@ def _place(value):
     return int(digits) if digits else None
 
 
-def notice(profile, race_context):
+def _int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def notice(profile, race_context, hk_starts=None):
     today, current = _date(race_context.get("race_date")), today_surface(race_context)
     if today is None or current is None:
         return None
@@ -43,6 +50,7 @@ def notice(profile, race_context):
         if day is not None and day < today and where:   # 未知／海外場地唔計
             runs.append((day, where, _place(raw)))
     runs.sort(key=lambda r: r[0], reverse=True)
+    complete = hk_starts is None or 0 < _int(hk_starts) <= len(runs)   # 往績唔齊唔准講「首跑」
     recent, on_dirt = runs[:6], current == "泥地"
     other = [r for r in recent if (r[1] == "泥地") != on_dirt]
     if len(recent) < 2 or len(other) * 3 < len(recent) * 2:
@@ -53,7 +61,7 @@ def notice(profile, race_context):
         return None
     record = [r[2] for r in runs if (r[1] == "泥地") == on_dirt]
     kind = "泥地" if on_dirt else "草地"
-    label = f"首跑{kind}" if not record else f"{'草地' if on_dirt else '泥地'}轉{SURFACE_NAME[current]}"
+    label = f"首跑{kind}" if not record and complete else f"{'草地' if on_dirt else '泥地'}轉{SURFACE_NAME[current]}"
     dirt = sum(r[1] == "泥地" for r in recent)
     return {
         "label": label, "tone": shown[0],

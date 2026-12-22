@@ -118,7 +118,7 @@ RANKING_ADJUSTMENTS = (
     {
         "key": "draw_style",
         "label": "檔位×跑法修正（EXP-20261116-01）",
-        "formula": "β_style·(跑法格值 − 場均) + β_curve·(逐檔格值 − 場均)；跑法格 = 組別 × 慣性跑法（之前最多 6 仗早段位置）× 檔位段，逐檔格 = 組別 × 檔號 × 大場（hkjc_racing_engine/draw_style.py，格值凍結喺 resources/hkjc_draw_style.json）",
+        "formula": "試上線・forward 監察中；β_style·(跑法格值 − 場均) + β_curve·(逐檔格值 − 場均)；跑法格 = 組別 × 慣性跑法（之前最多 6 仗早段位置）× 檔位段，逐檔格 = 組別 × 檔號 × 大場（hkjc_racing_engine/draw_style.py，格值凍結喺 resources/hkjc_draw_style.json）",
         "missing": "冇檔號 = 格值 0；之前少過 2 仗 = 跑法「未知」；冇賽日 = 不套用",
     },
     {
@@ -136,7 +136,7 @@ RANKING_ADJUSTMENTS = (
     {
         "key": "surface_move",
         "label": "轉場（EXP-20261117-06）",
-        "formula": "Σ β·(旗 − 場均)：跑馬地轉沙田草地 −2.65、沙田草地轉跑馬地 +1.12、初次沙田草地 −1.70、初次泥地 −2.03（原始分）；往績 = HKJC 馬匹頁香港賽事、日期嚴格早過今仗（hkjc_racing_engine/surface_move.py）",
+        "formula": "Σ β·(旗 − 場均)：跑馬地轉沙田草地 −2.65、沙田草地轉跑馬地 +1.12（原始分）；初次沙田草地及初次泥地只顯示、未入分；往績 = HKJC 馬匹頁香港賽事、日期嚴格早過今仗（hkjc_racing_engine/surface_move.py）",
         "missing": "冇香港往績（初出／外隊）= 冇旗；其他轉場方向只顯示、唔入分",
     },
     {

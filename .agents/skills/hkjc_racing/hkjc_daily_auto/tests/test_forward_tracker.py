@@ -1465,3 +1465,27 @@ def test_zero_ranking_change_with_metric_change_is_rejected(tmp_path, monkeypatc
                                 out_dir=tmp_path / "fc", stamp=lambda: "now")
     assert "自相矛盾" in lines[0] and not state[tracker.STATE_KEY].get("judged")
     assert not list((tmp_path / "fc").rglob(".complete"))
+
+
+def test_reopened_draw_style_has_new_ci_monitor():
+    import importlib.util
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[5]
+    sys.path.insert(0, str(root / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
+    from hkjc_racing_engine import draw_style
+    tests = {t.key: t for t in tracker.FORWARD_TESTS}
+    for key, module in (("draw_style_reopen_v2", draw_style),):
+        t = tests[key]
+        assert t.minimum == 300 and t.since == "2026-12-23" and t.history
+        assert t.kind == "harness_ab" and t.direction == "OFF − ON"
+        spec = importlib.util.spec_from_file_location("test_revert_arm", root / t.arm)
+        arm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(arm)
+        original = module.ENABLED
+        try:
+            module.ENABLED = True
+            arm.apply()
+            assert module.ENABLED is False
+        finally:
+            module.ENABLED = original

@@ -55,7 +55,9 @@ def test_withdrawal_unknown_and_future_are_ignored():
 
 
 def test_summary_tag_does_not_change_scores_or_ranking(tmp_path):
-    horse = _horse('甲', '巴度', hid='H1')
+    from test_tags import _hh
+    horse = _horse('甲', '巴度', hid='H1', hk_starts=5)
+    horse['_data'].update(_hh(*[('泥地', '4', 1200, 5, 'A')] * 5))
     horse['python_auto'].update(ability_score=72.34, ability_score_raw=73.4567, grade='A', rank=2)
     rows = entries([('沙田全天候', 4)] * 5)
     logic, meeting = _meeting(tmp_path, {'1': horse}, {'H1': rows}, venue='沙田', track='Turf')
@@ -64,8 +66,8 @@ def test_summary_tag_does_not_change_scores_or_ranking(tmp_path):
     auto = horse['python_auto']
     assert {k: auto[k] for k in before} == before
     t = [t for t in auto['summary']['tags']['bad'] if t['key'] == 'surface_notice']
-    assert len(t) == 1 and t[0]['label'] == '首跑草地' and not t[0]['scored']
-    assert '首跑草地（未入分）' in '\n'.join(renderer._horse_summary_lines(auto['summary']))
+    assert len(t) == 1 and t[0]['label'] == '首跑草地、初次沙田草地' and not t[0]['scored']
+    assert '首跑草地、初次沙田草地（未入分）' in '\n'.join(renderer._horse_summary_lines(auto['summary']))
 
 
 def test_venue_transitions_first_and_score_invariance(tmp_path):
@@ -98,7 +100,7 @@ def test_venue_notice_merges_dirt_and_avoids_incomplete_first(tmp_path):
     logic, meeting = _meeting(tmp_path, {'1': horse}, {'H1': entries([('沙田全天候', 4)] * 2)}, venue='沙田')
     out = tags.race_tags(logic, meeting)
     surface = [t for tone in out['1'].values() for t in tone if t['key'] in ('surface_notice', 'venue_notice')]
-    assert len(surface) == 1 and '初次沙田草地' not in surface[0]['label']
+    assert len(surface) == 1 and '初次沙田草地' not in surface[0]['label'] and '首跑' not in surface[0]['label']   # 往績唔齊
     horse['_data']['hk_starts'] = 2
     out = tags.race_tags(logic, meeting)
     surface = [t for tone in out['1'].values() for t in tone if t['key'] in ('surface_notice', 'venue_notice')]
