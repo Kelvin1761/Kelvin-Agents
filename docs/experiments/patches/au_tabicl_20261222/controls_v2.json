@@ -1,0 +1,587 @@
+{
+  "schema": "au-tabicl-controls/v2",
+  "ridge": 0.002,
+  "bootstrap": 10000,
+  "seed": 20261222,
+  "warmup_days": 60,
+  "step_days": 14,
+  "scored_races": 1601,
+  "scored_days": 36,
+  "scored_date_range": [
+    "2026-10-19",
+    "2026-11-23"
+  ],
+  "dropped_missing_ability_races": 0,
+  "dropped_missing_winner_races_total": 203,
+  "dropped_missing_winner_races_warmup": 7,
+  "dropped_missing_winner_races_scored": 125,
+  "missing_label_runners_in_eval": 391,
+  "comparisons": {
+    "linear_all_fields_vs_engine": {
+      "delta_ll": {
+        "mean": 0.013315,
+        "ci_low": 0.000893,
+        "ci_high": 0.025545,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.001874,
+        "ci_low": -0.011372,
+        "ci_high": 0.015552,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.00812,
+        "ci_low": -0.009204,
+        "ci_high": 0.026297,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.004372,
+        "ci_low": -0.009365,
+        "ci_high": 0.018365,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.003123,
+        "ci_low": -0.013806,
+        "ci_high": 0.020453,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "linear_plus_tabicl_vs_engine": {
+      "delta_ll": {
+        "mean": 0.017584,
+        "ci_low": 0.005128,
+        "ci_high": 0.029606,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.000625,
+        "ci_low": -0.011515,
+        "ci_high": 0.012806,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.010618,
+        "ci_low": -0.00423,
+        "ci_high": 0.027267,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.007495,
+        "ci_low": -0.007134,
+        "ci_high": 0.022327,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.009369,
+        "ci_low": -0.008811,
+        "ci_high": 0.027523,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "mix_vs_engine": {
+      "delta_ll": {
+        "mean": 0.01943,
+        "ci_low": 0.008667,
+        "ci_high": 0.029733,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.003748,
+        "ci_low": -0.007688,
+        "ci_high": 0.015003,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.009369,
+        "ci_low": -0.00348,
+        "ci_high": 0.024545,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.013741,
+        "ci_low": 0.001656,
+        "ci_high": 0.025489,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.021237,
+        "ci_low": 0.003936,
+        "ci_high": 0.038343,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "tabicl_vs_engine": {
+      "delta_ll": {
+        "mean": 0.018059,
+        "ci_low": 0.005197,
+        "ci_high": 0.030367,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.003748,
+        "ci_low": -0.007853,
+        "ci_high": 0.015196,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.011243,
+        "ci_low": -0.004232,
+        "ci_high": 0.029474,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.019363,
+        "ci_low": 0.007065,
+        "ci_high": 0.032051,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.017489,
+        "ci_low": 0.000605,
+        "ci_high": 0.034439,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "null_shuffled_tabicl_vs_engine": {
+      "delta_ll": {
+        "mean": 0.00041,
+        "ci_low": -0.000928,
+        "ci_high": 0.001895,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": -0.003748,
+        "ci_low": -0.010982,
+        "ci_high": 0.003094,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": -0.002498,
+        "ci_low": -0.009029,
+        "ci_high": 0.004065,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": -0.003748,
+        "ci_low": -0.008463,
+        "ci_high": 0.000588,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": -0.004997,
+        "ci_low": -0.01005,
+        "ci_high": 0.0,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "tabicl_on_top_of_linear": {
+      "mean": 0.004268,
+      "ci_low": 0.001905,
+      "ci_high": 0.006765,
+      "races": 1601,
+      "days": 36
+    },
+    "mix_minus_linear": {
+      "mean": 0.006115,
+      "ci_low": 0.00063,
+      "ci_high": 0.012011,
+      "races": 1601,
+      "days": 36
+    }
+  },
+  "market_sp": {
+    "sp_races": 1386,
+    "sp_days": 36,
+    "sp_coverage_rate": 0.8657,
+    "mean_nll_sp": 1.743471,
+    "gap_vs_sp": {
+      "engine": {
+        "mean": 0.184178,
+        "ci_low": 0.153545,
+        "ci_high": 0.214075,
+        "races": 1386,
+        "days": 36
+      },
+      "linear_all_fields": {
+        "mean": 0.176228,
+        "ci_low": 0.144123,
+        "ci_high": 0.205673,
+        "races": 1386,
+        "days": 36
+      },
+      "linear_plus_tabicl": {
+        "mean": 0.171723,
+        "ci_low": 0.139937,
+        "ci_high": 0.201248,
+        "races": 1386,
+        "days": 36
+      },
+      "mix": {
+        "mean": 0.168686,
+        "ci_low": 0.138186,
+        "ci_high": 0.197707,
+        "races": 1386,
+        "days": 36
+      },
+      "tabicl": {
+        "mean": 0.170759,
+        "ci_low": 0.139357,
+        "ci_high": 0.20014,
+        "races": 1386,
+        "days": 36
+      }
+    }
+  },
+  "full_dev_interpretation_only": true,
+  "full_dev_races": 4546,
+  "feature_weights_full_dev": [
+    {
+      "column": "ability",
+      "weight_std": 0.455451,
+      "abs_weight_std": 0.455451,
+      "full_dev_sd": 9.541794,
+      "engine_role": "composite_score",
+      "engine_effective_weight": 1.0,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_performance_quality_score",
+      "weight_std": 0.127792,
+      "abs_weight_std": 0.127792,
+      "full_dev_sd": 18.536926,
+      "engine_role": "unweighted_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_form_score",
+      "weight_std": 0.105471,
+      "abs_weight_std": 0.105471,
+      "full_dev_sd": 8.539907,
+      "engine_role": "unweighted_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_jockey_score",
+      "weight_std": 0.084662,
+      "abs_weight_std": 0.084662,
+      "full_dev_sd": 6.896899,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.280572,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "m_jockey_trainer",
+      "weight_std": 0.08005,
+      "abs_weight_std": 0.08005,
+      "full_dev_sd": 3.762086,
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.841718,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_trial_score",
+      "weight_std": 0.078966,
+      "abs_weight_std": 0.078966,
+      "full_dev_sd": 5.877174,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_preparation_score",
+      "weight_std": 0.078501,
+      "abs_weight_std": 0.078501,
+      "full_dev_sd": 1.370896,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.09326,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "barrier",
+      "weight_std": 0.061518,
+      "abs_weight_std": 0.061518,
+      "full_dev_sd": 3.213301,
+      "engine_role": "overlay_input (draw_feature, field>=8 inner +)",
+      "engine_effective_weight": null,
+      "engine_direction": "-",
+      "direction_match": "opposite"
+    },
+    {
+      "column": "f_consistency_score",
+      "weight_std": -0.057664,
+      "abs_weight_std": 0.057664,
+      "full_dev_sd": 9.489408,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_trainer_score",
+      "weight_std": 0.051167,
+      "abs_weight_std": 0.051167,
+      "full_dev_sd": 7.284724,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.240491,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "weight_kg",
+      "weight_std": -0.048559,
+      "abs_weight_std": 0.048559,
+      "full_dev_sd": 1.793474,
+      "engine_role": "proxy_input (unrated handicap proxy)",
+      "engine_effective_weight": null,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_pace_figure_score",
+      "weight_std": 0.047797,
+      "abs_weight_std": 0.047797,
+      "full_dev_sd": 12.14242,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.1441,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "m_pace_perf",
+      "weight_std": 0.047783,
+      "abs_weight_std": 0.047783,
+      "full_dev_sd": 12.142423,
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.1441,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_distance_score",
+      "weight_std": 0.045791,
+      "abs_weight_std": 0.045791,
+      "full_dev_sd": 4.248845,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_health_score",
+      "weight_std": 0.040009,
+      "abs_weight_std": 0.040009,
+      "full_dev_sd": 0.644532,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "m_form_line",
+      "weight_std": 0.039486,
+      "abs_weight_std": 0.039486,
+      "full_dev_sd": 11.653875,
+      "engine_role": "report_only_dimension",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_formline_score",
+      "weight_std": 0.039486,
+      "abs_weight_std": 0.039486,
+      "full_dev_sd": 11.653875,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_confidence_score",
+      "weight_std": -0.03383,
+      "abs_weight_std": 0.03383,
+      "full_dev_sd": 3.841284,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "m_track",
+      "weight_std": 0.03035,
+      "abs_weight_std": 0.03035,
+      "full_dev_sd": 4.98221,
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.095992,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_track_score",
+      "weight_std": 0.03035,
+      "abs_weight_std": 0.03035,
+      "full_dev_sd": 4.98221,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.095992,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_pace_map_score",
+      "weight_std": 0.029535,
+      "abs_weight_std": 0.029535,
+      "full_dev_sd": 1.343782,
+      "engine_role": "unweighted_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "m_race_shape",
+      "weight_std": 0.028658,
+      "abs_weight_std": 0.028658,
+      "full_dev_sd": 1.343993,
+      "engine_role": "report_only_dimension",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "m_preparation",
+      "weight_std": 0.027467,
+      "abs_weight_std": 0.027467,
+      "full_dev_sd": 3.424461,
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.18652,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_form_quality_score",
+      "weight_std": -0.024336,
+      "abs_weight_std": 0.024336,
+      "full_dev_sd": 16.048417,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.33568,
+      "engine_direction": "+",
+      "direction_match": "opposite"
+    },
+    {
+      "column": "m_stability",
+      "weight_std": -0.023914,
+      "abs_weight_std": 0.023914,
+      "full_dev_sd": 16.048402,
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.33568,
+      "engine_direction": "+",
+      "direction_match": "opposite"
+    },
+    {
+      "column": "f_sectional_score",
+      "weight_std": -0.022252,
+      "abs_weight_std": 0.022252,
+      "full_dev_sd": 6.835185,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_class_score",
+      "weight_std": 0.018632,
+      "abs_weight_std": 0.018632,
+      "full_dev_sd": 0.854077,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.056388,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_rating_score",
+      "weight_std": 0.013476,
+      "abs_weight_std": 0.013476,
+      "full_dev_sd": 4.887675,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.263143,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "m_class_weight",
+      "weight_std": 0.011955,
+      "abs_weight_std": 0.011955,
+      "full_dev_sd": 3.443642,
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.375919,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_trial_speed_score",
+      "weight_std": 0.011813,
+      "abs_weight_std": 0.011813,
+      "full_dev_sd": 6.607366,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.09326,
+      "engine_direction": "+",
+      "direction_match": "same"
+    },
+    {
+      "column": "f_weight_score",
+      "weight_std": 0.003638,
+      "abs_weight_std": 0.003638,
+      "full_dev_sd": 0.435354,
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0",
+      "direction_match": "new_nonzero"
+    },
+    {
+      "column": "f_jockey_horse_fit_score",
+      "weight_std": -0.00064,
+      "abs_weight_std": 0.00064,
+      "full_dev_sd": 2.662596,
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.320654,
+      "engine_direction": "+",
+      "direction_match": "near_zero"
+    }
+  ]
+}

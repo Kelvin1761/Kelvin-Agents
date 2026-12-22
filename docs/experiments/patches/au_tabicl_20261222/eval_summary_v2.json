@@ -1,0 +1,1190 @@
+{
+  "schema": "au-tabicl-eval/v2",
+  "bootstrap": 10000,
+  "seed": 20261222,
+  "dropped_missing_ability_races": 0,
+  "dropped_missing_winner_races_total": 132,
+  "dropped_missing_winner_races_warmup": 7,
+  "dropped_missing_winner_races_scored": 125,
+  "missing_label_runners_in_kept_races": 391,
+  "scored_races": 1601,
+  "scored_days": 36,
+  "scored_date_range": [
+    "2026-10-19",
+    "2026-11-23"
+  ],
+  "complete_races_scored": 1395,
+  "partial_races_scored": 206,
+  "calibration_warmup_fold": 0,
+  "folds": [
+    {
+      "fold": 0,
+      "role": "calibration_warmup",
+      "dates": [
+        "2026-10-05",
+        "2026-10-18"
+      ],
+      "races": 603,
+      "days": 14
+    },
+    {
+      "fold": 1,
+      "role": "scored",
+      "dates": [
+        "2026-10-19",
+        "2026-11-01"
+      ],
+      "races": 600,
+      "days": 14,
+      "weights": {
+        "engine": [
+          0.8654
+        ],
+        "tabicl": [
+          1.0082
+        ],
+        "mix": [
+          0.1435,
+          0.8571
+        ],
+        "tabicl_top3": [
+          1.0254
+        ],
+        "mix_win_top3": [
+          0.0,
+          0.4493,
+          0.5796
+        ]
+      },
+      "mean_nll": {
+        "engine": 1.99719,
+        "tabicl": 1.97728,
+        "mix": 1.97662,
+        "tabicl_top3": 1.97422,
+        "mix_win_top3": 1.97243
+      },
+      "mean_nll_sp": 1.77519,
+      "sp_races": 494
+    },
+    {
+      "fold": 2,
+      "role": "scored",
+      "dates": [
+        "2026-11-02",
+        "2026-11-15"
+      ],
+      "races": 670,
+      "days": 14,
+      "weights": {
+        "engine": [
+          0.8288
+        ],
+        "tabicl": [
+          0.9226
+        ],
+        "mix": [
+          0.1105,
+          0.8116
+        ],
+        "tabicl_top3": [
+          0.9656
+        ],
+        "mix_win_top3": [
+          0.0,
+          0.422,
+          0.5347
+        ]
+      },
+      "mean_nll": {
+        "engine": 1.90556,
+        "tabicl": 1.89855,
+        "mix": 1.89481,
+        "tabicl_top3": 1.89399,
+        "mix_win_top3": 1.89173
+      },
+      "mean_nll_sp": 1.71944,
+      "sp_races": 601
+    },
+    {
+      "fold": 3,
+      "role": "scored",
+      "dates": [
+        "2026-11-16",
+        "2026-11-23"
+      ],
+      "races": 331,
+      "days": 8,
+      "weights": {
+        "engine": [
+          0.8431
+        ],
+        "tabicl": [
+          0.9086
+        ],
+        "mix": [
+          0.2219,
+          0.6919
+        ],
+        "tabicl_top3": [
+          0.964
+        ],
+        "mix_win_top3": [
+          0.0968,
+          0.3569,
+          0.4952
+        ]
+      },
+      "mean_nll": {
+        "engine": 1.93518,
+        "tabicl": 1.89812,
+        "mix": 1.90025,
+        "tabicl_top3": 1.9106,
+        "mix_win_top3": 1.9021
+      },
+      "mean_nll_sp": 1.73925,
+      "sp_races": 291
+    }
+  ],
+  "arms": {
+    "engine": {
+      "mean_nll": 1.946027,
+      "gold": 0.219863,
+      "good_positional": 0.2792,
+      "top2_any_hit": 0.833854,
+      "champion": 0.282948,
+      "top5_pairwise_auc": 0.689109,
+      "all_pairwise_auc": 0.699478
+    },
+    "tabicl": {
+      "mean_nll": 1.927968,
+      "gold": 0.22361,
+      "good_positional": 0.290443,
+      "top2_any_hit": 0.853217,
+      "champion": 0.300437,
+      "top5_pairwise_auc": 0.696436,
+      "all_pairwise_auc": 0.70546
+    },
+    "mix": {
+      "mean_nll": 1.926597,
+      "gold": 0.22361,
+      "good_positional": 0.28857,
+      "top2_any_hit": 0.847595,
+      "champion": 0.304185,
+      "top5_pairwise_auc": 0.695201,
+      "all_pairwise_auc": 0.704576
+    },
+    "tabicl_top3": {
+      "mean_nll": 1.927489,
+      "gold": 0.224859,
+      "good_positional": 0.287945,
+      "top2_any_hit": 0.833229,
+      "champion": 0.29669,
+      "top5_pairwise_auc": 0.694898,
+      "all_pairwise_auc": 0.704825
+    },
+    "mix_win_top3": {
+      "mean_nll": 1.924119,
+      "gold": 0.21549,
+      "good_positional": 0.29544,
+      "top2_any_hit": 0.847595,
+      "champion": 0.301062,
+      "top5_pairwise_auc": 0.69536,
+      "all_pairwise_auc": 0.705376
+    }
+  },
+  "comparisons": {
+    "mix_vs_engine": {
+      "delta_ll": {
+        "mean": 0.01943,
+        "ci_low": 0.008667,
+        "ci_high": 0.029733,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.003748,
+        "ci_low": -0.007688,
+        "ci_high": 0.015003,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.009369,
+        "ci_low": -0.00348,
+        "ci_high": 0.024545,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.013741,
+        "ci_low": 0.001656,
+        "ci_high": 0.025489,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.021237,
+        "ci_low": 0.003936,
+        "ci_high": 0.038343,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "tabicl_vs_engine": {
+      "delta_ll": {
+        "mean": 0.018059,
+        "ci_low": 0.005197,
+        "ci_high": 0.030367,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.003748,
+        "ci_low": -0.007853,
+        "ci_high": 0.015196,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.011243,
+        "ci_low": -0.004232,
+        "ci_high": 0.029474,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.019363,
+        "ci_low": 0.007065,
+        "ci_high": 0.032051,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.017489,
+        "ci_low": 0.000605,
+        "ci_high": 0.034439,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "mix_win_top3_vs_engine": {
+      "delta_ll": {
+        "mean": 0.021908,
+        "ci_low": 0.011132,
+        "ci_high": 0.032679,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": -0.004372,
+        "ci_low": -0.017088,
+        "ci_high": 0.00842,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.01624,
+        "ci_low": 0.0,
+        "ci_high": 0.03383,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.013741,
+        "ci_low": 0.00066,
+        "ci_high": 0.026439,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.018114,
+        "ci_low": 0.0,
+        "ci_high": 0.036306,
+        "races": 1601,
+        "days": 36
+      }
+    },
+    "tabicl_top3_vs_engine": {
+      "delta_ll": {
+        "mean": 0.018538,
+        "ci_low": 0.006729,
+        "ci_high": 0.030119,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.004997,
+        "ci_low": -0.008862,
+        "ci_high": 0.018947,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.008745,
+        "ci_low": -0.009844,
+        "ci_high": 0.028924,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": -0.000625,
+        "ci_low": -0.014599,
+        "ci_high": 0.012692,
+        "races": 1601,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.013741,
+        "ci_low": -0.003924,
+        "ci_high": 0.030816,
+        "races": 1601,
+        "days": 36
+      }
+    }
+  },
+  "market_sp": {
+    "sp_races": 1386,
+    "sp_days": 36,
+    "sp_coverage_rate": 0.8657,
+    "mean_nll_sp": 1.743471,
+    "gap_vs_sp": {
+      "engine": {
+        "mean": 0.184178,
+        "ci_low": 0.153545,
+        "ci_high": 0.214075,
+        "races": 1386,
+        "days": 36
+      },
+      "tabicl": {
+        "mean": 0.170759,
+        "ci_low": 0.139357,
+        "ci_high": 0.20014,
+        "races": 1386,
+        "days": 36
+      },
+      "mix": {
+        "mean": 0.168686,
+        "ci_low": 0.138186,
+        "ci_high": 0.197707,
+        "races": 1386,
+        "days": 36
+      },
+      "mix_win_top3": {
+        "mean": 0.165728,
+        "ci_low": 0.13505,
+        "ci_high": 0.195023,
+        "races": 1386,
+        "days": 36
+      }
+    }
+  },
+  "contract_verdict_leakage_gated": {
+    "verdict": "REJECT",
+    "reason": "leakage_audit_failed",
+    "detail": {}
+  },
+  "contract_ranking_guardrails": {
+    "mix_vs_engine": {
+      "verdict": "RANKING_WIN",
+      "reason": "primary_neutral_ranking_supported_gain",
+      "detail": {
+        "mode": "walk_forward_oos",
+        "races": 1601,
+        "meeting_days": 36,
+        "blocks_required_nonnegative": 4,
+        "primary": {
+          "gold": {
+            "delta": 0.0037476577139287947,
+            "ci_low": -0.007633587786259542,
+            "ci_high": 0.014334862385321102,
+            "p_value": 0.516,
+            "block_deltas": [
+              0.03347280334728033,
+              0.0,
+              -0.0029940119760479044,
+              -0.02459016393442623,
+              0.013986013986013986,
+              0.0033444816053511705
+            ],
+            "higher_is_better": true
+          },
+          "good_positional": {
+            "delta": 0.009369144284821987,
+            "ci_low": -0.004004576659038902,
+            "ci_high": 0.024072869225764477,
+            "p_value": 0.167,
+            "block_deltas": [
+              0.016736401673640166,
+              0.020100502512562814,
+              0.0029940119760479044,
+              0.012295081967213115,
+              -0.013986013986013986,
+              0.023411371237458192
+            ],
+            "higher_is_better": true
+          }
+        },
+        "ranking": {
+          "top3_capture_at5": {
+            "delta": 0.006818655007287113,
+            "ci_low": -0.0007423904974016323,
+            "ci_high": 0.014712890159637834,
+            "p_value": 0.075,
+            "block_deltas": [
+              0.012552301255230129,
+              0.0033500837520938015,
+              0.0049900199600798395,
+              0.012295081967213113,
+              0.0023310023310023297,
+              0.006410256410256411
+            ],
+            "higher_is_better": true
+          },
+          "ndcg_at5": {
+            "delta": 0.010394596850957043,
+            "ci_low": 0.0038888236255459,
+            "ci_high": 0.01775914743832188,
+            "p_value": 0.004,
+            "block_deltas": [
+              0.01659085980521555,
+              0.009854123682567202,
+              0.005703548200306754,
+              0.02299847516486815,
+              0.0027995288753454137,
+              0.008021020584032654
+            ],
+            "higher_is_better": true
+          },
+          "top5_pairwise_auc": {
+            "delta": 0.006092552094983658,
+            "ci_low": 0.0010951198002232085,
+            "ci_high": 0.011746412118869476,
+            "p_value": 0.016,
+            "block_deltas": [
+              0.0069447179304843775,
+              0.009118742486878769,
+              0.001022258494558004,
+              0.009154355552308084,
+              0.005661009142949363,
+              0.006975293836003813
+            ],
+            "higher_is_better": true
+          },
+          "top2_any_hit": {
+            "delta": 0.013741411617738912,
+            "ci_low": 0.002621231979030144,
+            "ci_high": 0.025139664804469275,
+            "p_value": 0.027,
+            "block_deltas": [
+              0.016736401673640166,
+              0.035175879396984924,
+              -0.008982035928143712,
+              0.02459016393442623,
+              0.02097902097902098,
+              0.006688963210702341
+            ],
+            "higher_is_better": true
+          },
+          "top2_place_rate": {
+            "delta": 0.01155527795128045,
+            "ci_low": 0.003422526446795271,
+            "ci_high": 0.02053872053872054,
+            "p_value": 0.005,
+            "block_deltas": [
+              0.016736401673640166,
+              0.02763819095477387,
+              -0.0029940119760479044,
+              0.018442622950819672,
+              0.0034965034965034965,
+              0.015050167224080268
+            ],
+            "higher_is_better": true
+          },
+          "top3_place_rate": {
+            "delta": 0.0037476577139287934,
+            "ci_low": -0.0035956006768189507,
+            "ci_high": 0.011898016997167134,
+            "p_value": 0.326,
+            "block_deltas": [
+              -0.0027894002789400282,
+              0.005025125628140704,
+              0.0009980039920159697,
+              0.01092896174863388,
+              -0.005827505827505829,
+              0.014492753623188408
+            ],
+            "higher_is_better": true
+          }
+        },
+        "positive_metrics": [
+          "top3_capture_at5",
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate",
+          "top3_place_rate"
+        ],
+        "ci_supported_metrics": [
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate"
+        ]
+      }
+    },
+    "tabicl_vs_engine": {
+      "verdict": "RANKING_WIN",
+      "reason": "primary_neutral_ranking_supported_gain",
+      "detail": {
+        "mode": "walk_forward_oos",
+        "races": 1601,
+        "meeting_days": 36,
+        "blocks_required_nonnegative": 4,
+        "primary": {
+          "gold": {
+            "delta": 0.0037476577139287947,
+            "ci_low": -0.008333333333333333,
+            "ci_high": 0.014577259475218658,
+            "p_value": 0.555,
+            "block_deltas": [
+              0.03347280334728033,
+              0.0,
+              0.0029940119760479044,
+              -0.028688524590163935,
+              0.017482517482517484,
+              -0.0033444816053511705
+            ],
+            "higher_is_better": true
+          },
+          "good_positional": {
+            "delta": 0.011242973141786383,
+            "ci_low": -0.004519774011299435,
+            "ci_high": 0.029612756264236904,
+            "p_value": 0.186,
+            "block_deltas": [
+              0.012552301255230125,
+              0.035175879396984924,
+              -0.008982035928143712,
+              0.02459016393442623,
+              -0.02097902097902098,
+              0.03678929765886288
+            ],
+            "higher_is_better": true
+          }
+        },
+        "ranking": {
+          "top3_capture_at5": {
+            "delta": 0.008380179054757447,
+            "ci_low": 0.00022281639928698838,
+            "ci_high": 0.016978516978516964,
+            "p_value": 0.046,
+            "block_deltas": [
+              0.017782426778242683,
+              -1.1158020347991523e-18,
+              0.005988023952095809,
+              0.015027322404371588,
+              1.1645696062501643e-18,
+              0.011705685618729096
+            ],
+            "higher_is_better": true
+          },
+          "ndcg_at5": {
+            "delta": 0.010328363888274423,
+            "ci_low": 0.004309338953457893,
+            "ci_high": 0.01729957665189635,
+            "p_value": 0.001,
+            "block_deltas": [
+              0.018880974207402628,
+              0.011708466187541861,
+              0.002078395162689013,
+              0.02413785699446548,
+              -0.002666359782653601,
+              0.01294960128792143
+            ],
+            "higher_is_better": true
+          },
+          "top5_pairwise_auc": {
+            "delta": 0.007327332845623004,
+            "ci_low": 0.0018256853252071787,
+            "ci_high": 0.0136544799770293,
+            "p_value": 0.004,
+            "block_deltas": [
+              0.011292427567041399,
+              0.01075897978022681,
+              -0.00016862611920396713,
+              0.009906082325706677,
+              0.0038488049177847314,
+              0.011470272745517237
+            ],
+            "higher_is_better": true
+          },
+          "top2_any_hit": {
+            "delta": 0.019362898188632106,
+            "ci_low": 0.0071174377224199285,
+            "ci_high": 0.03175554224086279,
+            "p_value": 0.003,
+            "block_deltas": [
+              0.02092050209205021,
+              0.03015075376884422,
+              -0.017964071856287425,
+              0.03278688524590164,
+              0.03496503496503497,
+              0.026755852842809364
+            ],
+            "higher_is_better": true
+          },
+          "top2_place_rate": {
+            "delta": 0.015302935665209244,
+            "ci_low": 0.004570383912248629,
+            "ci_high": 0.027052238805970148,
+            "p_value": 0.002,
+            "block_deltas": [
+              0.016736401673640166,
+              0.032663316582914576,
+              -0.01347305389221557,
+              0.028688524590163935,
+              0.006993006993006993,
+              0.03177257525083612
+            ],
+            "higher_is_better": true
+          },
+          "top3_place_rate": {
+            "delta": 0.0029148448886112855,
+            "ci_low": -0.004338394793926246,
+            "ci_high": 0.010936757013789829,
+            "p_value": 0.424,
+            "block_deltas": [
+              -6.967926932793869e-19,
+              0.008375209380234503,
+              -0.003992015968063869,
+              0.006830601092896175,
+              -0.0034965034965034987,
+              0.012263099219620962
+            ],
+            "higher_is_better": true
+          }
+        },
+        "positive_metrics": [
+          "top3_capture_at5",
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate"
+        ],
+        "ci_supported_metrics": [
+          "top3_capture_at5",
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate"
+        ]
+      }
+    },
+    "diagnostic_only_assuming_leakage_audit_passed": true,
+    "note": "Computed via shared_racing.model_evaluation_decision.evaluate_full_record (mode=walk_forward_oos, 6 blocks, 2000 day-cluster bootstrap, seed=7). Does NOT certify leakage_audit_passed; see contract_verdict_leakage_gated."
+  },
+  "au_v2_guardrail_check": {
+    "all_pairwise_auc_delta": {
+      "mean": 0.005098,
+      "ci_low": 0.002095,
+      "ci_high": 0.00868,
+      "races": 1601,
+      "days": 36
+    },
+    "gold_pp": 0.3748,
+    "good_positional_pp": 0.9369,
+    "auc_ci_low_gt_threshold": true,
+    "gold_pp_gt_threshold": true,
+    "good_pp_gt_threshold": true,
+    "auc_guardrail_passed": true,
+    "thresholds": {
+      "auc_ci_low": -0.0015,
+      "gold_good_pp": -1.0
+    }
+  },
+  "proposal_check": {
+    "primary_delta_ll_ci_low_gt_0": true,
+    "top2_any_hit_not_sig_negative": true,
+    "proposal_pass": true,
+    "note": "Research draft gate only (EXP-20261222-40). Does not replace AU contract m3/ranking guardrails/null/leakage audit or Kelvin's approval."
+  },
+  "complete_races_sensitivity": {
+    "skipped": false,
+    "scored_races": 1395,
+    "scored_days": 36,
+    "scored_date_range": [
+      "2026-10-19",
+      "2026-11-23"
+    ],
+    "arms": {
+      "engine": {
+        "mean_nll": 1.927128,
+        "gold": 0.227957,
+        "good_positional": 0.291756,
+        "top2_any_hit": 0.836559,
+        "champion": 0.289606,
+        "top5_pairwise_auc": 0.689767,
+        "all_pairwise_auc": 0.699711
+      },
+      "tabicl": {
+        "mean_nll": 1.913655,
+        "gold": 0.232975,
+        "good_positional": 0.297491,
+        "top2_any_hit": 0.855197,
+        "champion": 0.303226,
+        "top5_pairwise_auc": 0.695472,
+        "all_pairwise_auc": 0.704149
+      },
+      "mix": {
+        "mean_nll": 1.911088,
+        "gold": 0.232975,
+        "good_positional": 0.296774,
+        "top2_any_hit": 0.846595,
+        "champion": 0.307527,
+        "top5_pairwise_auc": 0.693904,
+        "all_pairwise_auc": 0.703311
+      },
+      "tabicl_top3": {
+        "mean_nll": 1.911691,
+        "gold": 0.231541,
+        "good_positional": 0.298208,
+        "top2_any_hit": 0.833692,
+        "champion": 0.301075,
+        "top5_pairwise_auc": 0.693732,
+        "all_pairwise_auc": 0.70392
+      },
+      "mix_win_top3": {
+        "mean_nll": 1.908505,
+        "gold": 0.222222,
+        "good_positional": 0.303226,
+        "top2_any_hit": 0.850179,
+        "champion": 0.305376,
+        "top5_pairwise_auc": 0.694642,
+        "all_pairwise_auc": 0.704763
+      }
+    },
+    "comparisons": {
+      "mix_vs_engine": {
+        "delta_ll": {
+          "mean": 0.01604,
+          "ci_low": 0.005022,
+          "ci_high": 0.027164,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_gold": {
+          "mean": 0.005018,
+          "ci_low": -0.006569,
+          "ci_high": 0.016725,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_good_positional": {
+          "mean": 0.005018,
+          "ci_low": -0.007629,
+          "ci_high": 0.019442,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_top2_any_hit": {
+          "mean": 0.010036,
+          "ci_low": -0.002786,
+          "ci_high": 0.022254,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_champion": {
+          "mean": 0.017921,
+          "ci_low": 0.001368,
+          "ci_high": 0.035286,
+          "races": 1395,
+          "days": 36
+        }
+      },
+      "tabicl_vs_engine": {
+        "delta_ll": {
+          "mean": 0.013473,
+          "ci_low": -0.000507,
+          "ci_high": 0.027677,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_gold": {
+          "mean": 0.005018,
+          "ci_low": -0.006281,
+          "ci_high": 0.016795,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_good_positional": {
+          "mean": 0.005735,
+          "ci_low": -0.009908,
+          "ci_high": 0.024097,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_top2_any_hit": {
+          "mean": 0.018638,
+          "ci_low": 0.005032,
+          "ci_high": 0.031675,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_champion": {
+          "mean": 0.01362,
+          "ci_low": -0.003595,
+          "ci_high": 0.031662,
+          "races": 1395,
+          "days": 36
+        }
+      }
+    },
+    "market_sp": {
+      "sp_races": 1386,
+      "sp_days": 36,
+      "sp_coverage_rate": 0.9935,
+      "mean_nll_sp": 1.743471,
+      "gap_vs_sp": {
+        "engine": {
+          "mean": 0.184379,
+          "ci_low": 0.153502,
+          "ci_high": 0.214365,
+          "races": 1386,
+          "days": 36
+        },
+        "tabicl": {
+          "mean": 0.172061,
+          "ci_low": 0.140483,
+          "ci_high": 0.201691,
+          "races": 1386,
+          "days": 36
+        },
+        "mix": {
+          "mean": 0.169306,
+          "ci_low": 0.138801,
+          "ci_high": 0.198545,
+          "races": 1386,
+          "days": 36
+        },
+        "mix_win_top3": {
+          "mean": 0.16629,
+          "ci_low": 0.135472,
+          "ci_high": 0.195846,
+          "races": 1386,
+          "days": 36
+        }
+      }
+    },
+    "contract_ranking_guardrails": {
+      "mix_vs_engine": {
+        "verdict": "RANKING_WIN",
+        "reason": "primary_neutral_ranking_supported_gain",
+        "detail": {
+          "mode": "walk_forward_oos",
+          "races": 1395,
+          "meeting_days": 36,
+          "blocks_required_nonnegative": 4,
+          "primary": {
+            "gold": {
+              "delta": 0.005017921146953405,
+              "ci_low": -0.006632277081798084,
+              "ci_high": 0.0164257555847569,
+              "p_value": 0.404,
+              "block_deltas": [
+                0.0297029702970297,
+                0.0,
+                -0.01486988847583643,
+                -0.013824884792626729,
+                0.022900763358778626,
+                0.007662835249042145
+              ],
+              "higher_is_better": true
+            },
+            "good_positional": {
+              "delta": 0.005017921146953405,
+              "ci_low": -0.007782101167315175,
+              "ci_high": 0.019157088122605363,
+              "p_value": 0.478,
+              "block_deltas": [
+                0.0,
+                0.016304347826086956,
+                0.007434944237918215,
+                0.013824884792626729,
+                -0.011450381679389313,
+                0.007662835249042145
+              ],
+              "higher_is_better": true
+            }
+          },
+          "ranking": {
+            "top3_capture_at5": {
+              "delta": 0.004719235364396655,
+              "ci_low": -0.0017915309446254078,
+              "ci_high": 0.01238053866203302,
+              "p_value": 0.184,
+              "block_deltas": [
+                0.011551155115511554,
+                0.0,
+                0.0024783147459727394,
+                0.010752688172043012,
+                -0.0012722646310432573,
+                0.006066411238825031
+              ],
+              "higher_is_better": true
+            },
+            "ndcg_at5": {
+              "delta": 0.008573861083739255,
+              "ci_low": 0.0026071948500104025,
+              "ci_high": 0.015542283917884515,
+              "p_value": 0.004,
+              "block_deltas": [
+                0.017383241044482585,
+                0.010204979598572651,
+                0.000148140468634886,
+                0.01880251762639089,
+                0.0013068810668353723,
+                0.008080484000739158
+              ],
+              "higher_is_better": true
+            },
+            "top5_pairwise_auc": {
+              "delta": 0.004136786402845327,
+              "ci_low": -0.0007375652584164149,
+              "ci_high": 0.00965481655547881,
+              "p_value": 0.106,
+              "block_deltas": [
+                0.005212402287406306,
+                0.009390459550157954,
+                -0.006514215678081115,
+                0.009529403703696074,
+                0.0045398501508492894,
+                0.00568992293817375
+              ],
+              "higher_is_better": true
+            },
+            "top2_any_hit": {
+              "delta": 0.01003584229390681,
+              "ci_low": -0.0022354694485842027,
+              "ci_high": 0.02201974183750949,
+              "p_value": 0.127,
+              "block_deltas": [
+                0.01485148514851485,
+                0.02717391304347826,
+                -0.011152416356877323,
+                0.02304147465437788,
+                0.011450381679389313,
+                0.0038314176245210726
+              ],
+              "higher_is_better": true
+            },
+            "top2_place_rate": {
+              "delta": 0.007526881720430108,
+              "ci_low": 0.0002777777777777778,
+              "ci_high": 0.015547703180212015,
+              "p_value": 0.05,
+              "block_deltas": [
+                0.007425742574257425,
+                0.021739130434782608,
+                -0.0018587360594795538,
+                0.018433179723502304,
+                0.0,
+                0.005747126436781609
+              ],
+              "higher_is_better": true
+            },
+            "top3_place_rate": {
+              "delta": 0.004062126642771805,
+              "ci_low": -0.0031298904538341154,
+              "ci_high": 0.01240834743372815,
+              "p_value": 0.262,
+              "block_deltas": [
+                -0.006600660066006599,
+                0.016304347826086956,
+                -0.004956629491945476,
+                0.015360983102918587,
+                -0.0012722646310432567,
+                0.008939974457215838
+              ],
+              "higher_is_better": true
+            }
+          },
+          "positive_metrics": [
+            "top3_capture_at5",
+            "ndcg_at5",
+            "top5_pairwise_auc",
+            "top2_any_hit",
+            "top2_place_rate"
+          ],
+          "ci_supported_metrics": [
+            "ndcg_at5",
+            "top2_place_rate"
+          ]
+        }
+      },
+      "tabicl_vs_engine": {
+        "verdict": "REJECT",
+        "reason": "primary_regression",
+        "detail": {
+          "mode": "walk_forward_oos",
+          "races": 1395,
+          "meeting_days": 36,
+          "blocks_required_nonnegative": 4,
+          "primary": {
+            "gold": {
+              "delta": 0.005017921146953405,
+              "ci_low": -0.006379585326953748,
+              "ci_high": 0.01649175412293853,
+              "p_value": 0.418,
+              "block_deltas": [
+                0.034653465346534656,
+                0.005434782608695652,
+                -0.007434944237918215,
+                -0.02304147465437788,
+                0.022900763358778626,
+                0.0
+              ],
+              "higher_is_better": true
+            },
+            "good_positional": {
+              "delta": 0.005734767025089606,
+              "ci_low": -0.010067114093959731,
+              "ci_high": 0.024115755627009645,
+              "p_value": 0.523,
+              "block_deltas": [
+                -0.0049504950495049506,
+                0.03260869565217391,
+                -0.01486988847583643,
+                0.03686635944700461,
+                -0.022900763358778626,
+                0.019157088122605363
+              ],
+              "higher_is_better": true
+            }
+          },
+          "ranking": {
+            "top3_capture_at5": {
+              "delta": 0.006033452807646356,
+              "ci_low": -0.002187079407806191,
+              "ci_high": 0.014821536600120998,
+              "p_value": 0.155,
+              "block_deltas": [
+                0.017739273927392742,
+                -0.0018115942028985503,
+                0.0037174721189591076,
+                0.013824884792626729,
+                -0.0063613231552162855,
+                0.010855683269476375
+              ],
+              "higher_is_better": true
+            },
+            "ndcg_at5": {
+              "delta": 0.008067894555617539,
+              "ci_low": 0.0016921137990269577,
+              "ci_high": 0.015517782793722137,
+              "p_value": 0.008,
+              "block_deltas": [
+                0.01909157815724828,
+                0.012929523268500215,
+                -0.005878643522619211,
+                0.0216535284085296,
+                -0.0057805174143347885,
+                0.013088953415354876
+              ],
+              "higher_is_better": true
+            },
+            "top5_pairwise_auc": {
+              "delta": 0.005704993405068785,
+              "ci_low": 0.00045192703885227965,
+              "ci_high": 0.011795788192691595,
+              "p_value": 0.037,
+              "block_deltas": [
+                0.010446647979046356,
+                0.011352332372636163,
+                -0.0074079835790825475,
+                0.0102865390976964,
+                0.0034954363134185565,
+                0.009977693625271856
+              ],
+              "higher_is_better": true
+            },
+            "top2_any_hit": {
+              "delta": 0.01863799283154122,
+              "ci_low": 0.004470938897168405,
+              "ci_high": 0.031746031746031744,
+              "p_value": 0.011,
+              "block_deltas": [
+                0.024752475247524754,
+                0.02717391304347826,
+                -0.01858736059479554,
+                0.027649769585253458,
+                0.030534351145038167,
+                0.02681992337164751
+              ],
+              "higher_is_better": true
+            },
+            "top2_place_rate": {
+              "delta": 0.012186379928315413,
+              "ci_low": 0.0022338049143708115,
+              "ci_high": 0.02290909090909091,
+              "p_value": 0.019,
+              "block_deltas": [
+                0.009900990099009901,
+                0.029891304347826088,
+                -0.016728624535315983,
+                0.03225806451612903,
+                0.003816793893129771,
+                0.022988505747126436
+              ],
+              "higher_is_better": true
+            },
+            "top3_place_rate": {
+              "delta": 0.003823178016726404,
+              "ci_low": -0.0037771482530689323,
+              "ci_high": 0.011965811965811968,
+              "p_value": 0.293,
+              "block_deltas": [
+                -0.0033003300330032986,
+                0.010869565217391302,
+                -0.0074349442379182135,
+                0.00921658986175115,
+                0.0025445292620865103,
+                0.012771392081736912
+              ],
+              "higher_is_better": true
+            }
+          },
+          "metrics": [
+            "good_positional"
+          ]
+        }
+      },
+      "diagnostic_only_assuming_leakage_audit_passed": true,
+      "note": "Computed via shared_racing.model_evaluation_decision.evaluate_full_record (mode=walk_forward_oos, 6 blocks, 2000 day-cluster bootstrap, seed=7). Does NOT certify leakage_audit_passed; see contract_verdict_leakage_gated."
+    },
+    "au_v2_guardrail_check": {
+      "all_pairwise_auc_delta": {
+        "mean": 0.0036,
+        "ci_low": 0.000612,
+        "ci_high": 0.007297,
+        "races": 1395,
+        "days": 36
+      },
+      "gold_pp": 0.5018,
+      "good_positional_pp": 0.5018,
+      "auc_ci_low_gt_threshold": true,
+      "gold_pp_gt_threshold": true,
+      "good_pp_gt_threshold": true,
+      "auc_guardrail_passed": true,
+      "thresholds": {
+        "auc_ci_low": -0.0015,
+        "gold_good_pp": -1.0
+      }
+    },
+    "proposal_check": {
+      "primary_delta_ll_ci_low_gt_0": true,
+      "top2_any_hit_not_sig_negative": true,
+      "proposal_pass": true,
+      "note": "Research draft gate only (EXP-20261222-40). Does not replace AU contract m3/ranking guardrails/null/leakage audit or Kelvin's approval."
+    }
+  }
+}
