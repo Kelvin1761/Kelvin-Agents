@@ -1009,3 +1009,4 @@
 - [EXP-20261221-05](EXP-20261221-05-au-betfair-narrow-spread.md) — AU Betfair 窄價差協議（Kelvin 12-21）：預先登記只用全場 T−5 買賣差 ≤2 格場次；普查 2,140 場只得 8 場 → 功效 ≈0，按條件唔開；冇睇賽果。馬匹層面版本係新假設，等 Kelvin。
 - [EXP-20261221-04](EXP-20261221-04-au-betfair-q1q2.md) — AU Betfair 市場走勢 Q1／Q2（EXP-20261106-02）：2,140 場合資格，但 T−5 買賣差 ≤2 格只 15.7%（要 80%）、中間價對 BSP 偏差 0.182（要 ≤0.15）→ 按協議停，冇研究結論；delayed key 報價質素唔夠，等 Kelvin 決定停 logger 定另開協議。
 - [EXP-20261221-03](EXP-20261221-03-hkjc-early90-dev4.md) — HKJC 季初練馬師 90 日（EXP-20261005-01 early90）dev 四季回放：538 場 active 合併 Gold 0.0、Good −0.37pp，CI 跨零；v5.2 REJECT。forward 86 場嘅 +3.49pp 冇重現，判 REJECT、建議唔上線
+- [EXP-20261222-37](EXP-20261222-37-hkjc-tabicl-exotics.md) — HKJC 新模型揀組合：位置 Q 命中 +1.82pp 過 Holm，連贏／三重彩／三T 唔過；全部彩池歷史回報仍然負
