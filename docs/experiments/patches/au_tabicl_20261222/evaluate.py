@@ -44,7 +44,21 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 SHARED_RACING = REPO_ROOT / ".agents/skills/shared_racing"
 if str(SHARED_RACING) not in sys.path:
     sys.path.insert(0, str(SHARED_RACING))
-from eval_metrics import race_metrics  # noqa: E402
+from eval_metrics import race_metrics, top3_pairwise_counts  # noqa: E402
+from model_evaluation_decision import RANKING_KEYS, evaluate_full_record  # noqa: E402
+
+AU_RANKING_METRICS = (
+    "top3_capture_at5",
+    "ndcg_at5",
+    "top5_pairwise_auc",
+    "top2_any_hit",
+    "top2_place_rate",
+    "top3_place_rate",
+)
+AU_V2_AUC_GUARD = -0.0015
+AU_V2_GUARDRAIL_PP = -1.0
+if not all(k in RANKING_KEYS for k in AU_RANKING_METRICS):
+    raise RuntimeError("AU_RANKING_METRICS out of sync with shared_racing.model_evaluation_decision.RANKING_KEYS")
 
 
 def _folds(days, warmup: int = DEFAULT_WARMUP, step: int = DEFAULT_STEP):
@@ -157,57 +171,46 @@ def paired_day_bootstrap_ci(
     }
 
 
-def evaluate_predictions(
-    features_df: pd.DataFrame,
-    labels_df: pd.DataFrame,
-    pred_df: pd.DataFrame,
+def _parse_finish_pos(series: pd.Series) -> pd.Series:
+    """Parse finish_pos allowing missing values (NaN/blank); reject non-numeric strings."""
+    parsed = pd.to_numeric(series, errors="coerce")
+    bad = series.notna() & (series.astype(str).str.strip() != "") & parsed.isna()
+    if bad.any():
+        samples = series[bad].astype(str).unique()[:5].tolist()
+        raise ValueError(f"Non-numeric finish_pos values in labels: {samples}")
+    return parsed
+
+
+def _contract_rows_from_records(df: pd.DataFrame, arm_name: str) -> list[dict[str, Any]]:
+    def _val(v: Any) -> float | None:
+        return None if pd.isna(v) else float(v)
+
+    return [
+        {
+            "gold": bool(row[f"gold_{arm_name}"]),
+            "good_positional": bool(row[f"good_positional_{arm_name}"]),
+            "top3_capture_at5": _val(row[f"top3_capture_at5_{arm_name}"]),
+            "ndcg_at5": _val(row[f"ndcg_at5_{arm_name}"]),
+            "top5_pairwise_auc": _val(row[f"top5_pairwise_auc_{arm_name}"]),
+            "top2_any_hit": bool(row[f"top2_any_hit_{arm_name}"]),
+            "top2_place_rate": _val(row[f"top2_place_rate_{arm_name}"]),
+            "top3_place_rate": _val(row[f"top3_place_rate_{arm_name}"]),
+        }
+        for _, row in df.iterrows()
+    ]
+
+
+def _evaluate_subset(
+    df: pd.DataFrame,
+    arms: dict[str, list[str]],
+    kpi_keys: tuple[str, ...],
     *,
-    n_boot: int = DEFAULT_BOOTSTRAP,
-    seed: int = DEFAULT_SEED,
+    n_boot: int,
+    seed: int,
+    leakage_audit_passed: bool = False,
 ) -> dict[str, Any]:
-    """Run leak-free prior-fold-calibrated evaluation comparing Engine, TabICL, Mix, and SP."""
-    _check_dev_dates(features_df["date"], "features")
-    _check_dev_dates(pred_df["date"], "pred")
-
-    feat_sub = features_df[["race_id", "horse_no", "date", "ability"]].copy()
-    feat_sub["ability"] = pd.to_numeric(feat_sub["ability"], errors="coerce")
-    lbl_sub = labels_df[["race_id", "horse_no", "finish_pos", "sp"]].copy()
-    lbl_sub["finish_pos"] = pd.to_numeric(lbl_sub["finish_pos"], errors="raise")
-    lbl_sub["sp"] = pd.to_numeric(lbl_sub["sp"], errors="coerce")
-
-    pred_sub = pred_df[["race_id", "horse_no", "date", "fold", "p_win", "p_top3"]].copy()
-    pred_sub["p_win"] = pd.to_numeric(pred_sub["p_win"], errors="raise")
-    pred_sub["p_top3"] = pd.to_numeric(pred_sub["p_top3"], errors="raise")
-
-    merged = (
-        pred_sub.merge(feat_sub, on=["race_id", "horse_no", "date"], how="inner", validate="one_to_one")
-        .merge(lbl_sub, on=["race_id", "horse_no"], how="inner", validate="one_to_one")
-    )
-    if merged.empty:
-        raise ValueError("No overlapping rows across features, labels, and pred")
-    if merged["ability"].isna().any():
-        bad_races = int(merged.loc[merged["ability"].isna(), "race_id"].nunique())
-        bad_race_ids = set(merged.loc[merged["ability"].isna(), "race_id"])
-        merged = merged[~merged["race_id"].isin(bad_race_ids)].copy()
-        dropped_missing_ability_races = bad_races
-    else:
-        dropped_missing_ability_races = 0
-
-    merged["z"] = merged["ability"] / 10.0
-    merged["lt_win"] = _logit(merged["p_win"])
-    merged["lt_top3"] = _logit(merged["p_top3"])
-    merged["mk"] = np.where((merged["sp"] > 1.0) & np.isfinite(merged["sp"]), -np.log(merged["sp"]), np.nan)
-
-    arms = {
-        "engine": ["z"],
-        "tabicl": ["lt_win"],
-        "mix": ["z", "lt_win"],
-        "tabicl_top3": ["lt_top3"],
-        "mix_win_top3": ["z", "lt_win", "lt_top3"],
-    }
-    kpi_keys = ("gold", "good_positional", "top2_any_hit", "champion")
-
-    fold_ids = sorted(int(f) for f in merged["fold"].unique())
+    """Run prior-fold-calibrated evaluation on a winner-complete dataframe."""
+    fold_ids = sorted(int(f) for f in df["fold"].unique())
     if len(fold_ids) < 2:
         raise ValueError("Need at least 2 folds (first fold calibrates, remaining folds are scored)")
 
@@ -217,7 +220,7 @@ def evaluate_predictions(
 
     for fold_id in fold_ids:
         if fold_id == warmup_fold:
-            wf = merged[merged["fold"] == fold_id]
+            wf = df[df["fold"] == fold_id]
             fold_reports.append({
                 "fold": fold_id,
                 "role": "calibration_warmup",
@@ -226,8 +229,8 @@ def evaluate_predictions(
                 "days": int(wf["date"].nunique()),
             })
             continue
-        hist = merged[merged["fold"] < fold_id]
-        test = merged[merged["fold"] == fold_id].copy()
+        hist = df[df["fold"] < fold_id]
+        test = df[df["fold"] == fold_id].copy()
         if str(hist["date"].max()) >= str(test["date"].min()):
             raise RuntimeError(f"Calibration fold leakage detected at fold {fold_id}")
 
@@ -247,21 +250,53 @@ def evaluate_predictions(
             sp_nll = pd.Series(dtype=float)
 
         for rid, g in test.groupby("race_id", sort=True):
-            pos_map = {int(n): int(q) for n, q in zip(g["horse_no"], g["finish_pos"])}
+            # Missing-label runners stay in softmax denominator and ranked picks,
+            # but are omitted from pos_map / actual_top3 / pairwise pos counts.
+            pos_map = {
+                int(n): int(q)
+                for n, q in zip(g["horse_no"], g["finish_pos"])
+                if pd.notna(q)
+            }
+            if 1 not in pos_map.values():
+                continue
             actual_top3 = [n for n, q in pos_map.items() if q <= 3]
             rec: dict[str, Any] = {
                 "race_id": rid,
                 "date": str(g["date"].iloc[0]),
                 "fold": fold_id,
                 "field_size": int(len(g)),
+                "complete_race": bool(g["finish_pos"].notna().all()),
                 "nll_sp": float(sp_nll[rid]) if np.isfinite(sp_nll.get(rid, np.nan)) else np.nan,
             }
             for arm_name in arms:
                 rec[f"nll_{arm_name}"] = float(nll_map[arm_name][rid])
                 ranked = g.sort_values([f"score_{arm_name}", "horse_no"], ascending=[False, True])
-                em = race_metrics(list(ranked["horse_no"].astype(int)), actual_top3, actual_pos=pos_map)
+                em = race_metrics(
+                    list(ranked["horse_no"].astype(int)),
+                    actual_top3,
+                    actual_pos=pos_map,
+                    field_size=int(len(g)),
+                )
                 for k in kpi_keys:
                     rec[f"{k}_{arm_name}"] = float(em[k])
+                picks_len = len(em["picks"])
+                rec[f"top3_capture_at5_{arm_name}"] = (
+                    float(em["top3_capture_at5"]) if em["top3_capture_at5"] is not None else np.nan
+                )
+                rec[f"ndcg_at5_{arm_name}"] = (
+                    float(em["ndcg_at5"]) if em["ndcg_at5"] is not None else np.nan
+                )
+                rec[f"top2_place_rate_{arm_name}"] = (em["top2_hits"] / 2.0) if picks_len >= 2 else np.nan
+                rec[f"top3_place_rate_{arm_name}"] = (em["hits"] / 3.0) if picks_len >= 3 else np.nan
+                scored_pos = [
+                    (float(s), int(q))
+                    for s, q in zip(ranked[f"score_{arm_name}"], ranked["finish_pos"])
+                    if pd.notna(q)
+                ]
+                c5, n5 = top3_pairwise_counts(scored_pos, top_k=5)
+                ca, na = top3_pairwise_counts(scored_pos, top_k=None)
+                rec[f"top5_pairwise_auc_{arm_name}"] = (c5 / n5) if n5 else np.nan
+                rec[f"all_pairwise_auc_{arm_name}"] = (ca / na) if na else np.nan
             race_records.append(rec)
 
         fold_df = pd.DataFrame([r for r in race_records if r["fold"] == fold_id])
@@ -270,14 +305,16 @@ def evaluate_predictions(
             "role": "scored",
             "dates": [str(test["date"].min()), str(test["date"].max())],
             "races": int(len(fold_df)),
-            "days": int(fold_df["date"].nunique()),
+            "days": int(fold_df["date"].nunique()) if not fold_df.empty else 0,
             "weights": weights_map,
-            "mean_nll": {a: round(float(fold_df[f"nll_{a}"].mean()), 5) for a in arms},
-            "mean_nll_sp": round(float(fold_df["nll_sp"].mean()), 5) if fold_df["nll_sp"].notna().any() else None,
-            "sp_races": int(fold_df["nll_sp"].notna().sum()),
+            "mean_nll": {a: round(float(fold_df[f"nll_{a}"].mean()), 5) for a in arms} if not fold_df.empty else {},
+            "mean_nll_sp": round(float(fold_df["nll_sp"].mean()), 5) if (not fold_df.empty and fold_df["nll_sp"].notna().any()) else None,
+            "sp_races": int(fold_df["nll_sp"].notna().sum()) if not fold_df.empty else 0,
         })
 
     D = pd.DataFrame(race_records)
+    if D.empty:
+        raise ValueError("No scored races with a matched winner")
     days = sorted(D["date"].unique())
     rng = np.random.default_rng(seed)
     boot_idx = rng.integers(0, len(days), size=(n_boot, len(days))) if len(days) > 1 else None
@@ -290,6 +327,8 @@ def evaluate_predictions(
         arm_summary[a] = {
             "mean_nll": round(float(D[f"nll_{a}"].mean()), 6),
             **{k: round(float(D[f"{k}_{a}"].mean()), 6) for k in kpi_keys},
+            "top5_pairwise_auc": round(float(D[f"top5_pairwise_auc_{a}"].mean()), 6) if D[f"top5_pairwise_auc_{a}"].notna().any() else None,
+            "all_pairwise_auc": round(float(D[f"all_pairwise_auc_{a}"].mean()), 6) if D[f"all_pairwise_auc_{a}"].notna().any() else None,
         }
 
     # Primary & secondary comparisons (positive delta_ll = candidate beats engine)
@@ -341,24 +380,104 @@ def evaluate_predictions(
             "gap_vs_sp": {},
         }
 
+    # Formal AU contract ranking guardrails reusing shared_racing.model_evaluation_decision.
+    base_contract_rows = _contract_rows_from_records(D, "engine")
+    mix_contract_rows = _contract_rows_from_records(D, "mix")
+    tabicl_contract_rows = _contract_rows_from_records(D, "tabicl")
+    date_list = list(D["date"])
+    contract_verdict_gated = evaluate_full_record(
+        domain="au",
+        mode="walk_forward_oos",
+        dates=date_list,
+        baseline_rows=base_contract_rows,
+        candidate_rows=mix_contract_rows,
+        leakage_audit_passed=leakage_audit_passed,
+        ranking_metrics=AU_RANKING_METRICS,
+        blocks=6,
+        min_blocks_fraction=2 / 3,
+        bootstrap=2000,
+        seed=7,
+    )
+    contract_guardrail_diag = {
+        "mix_vs_engine": evaluate_full_record(
+            domain="au",
+            mode="walk_forward_oos",
+            dates=date_list,
+            baseline_rows=base_contract_rows,
+            candidate_rows=mix_contract_rows,
+            leakage_audit_passed=True,
+            ranking_metrics=AU_RANKING_METRICS,
+            blocks=6,
+            min_blocks_fraction=2 / 3,
+            bootstrap=2000,
+            seed=7,
+        ),
+        "tabicl_vs_engine": evaluate_full_record(
+            domain="au",
+            mode="walk_forward_oos",
+            dates=date_list,
+            baseline_rows=base_contract_rows,
+            candidate_rows=tabicl_contract_rows,
+            leakage_audit_passed=True,
+            ranking_metrics=AU_RANKING_METRICS,
+            blocks=6,
+            min_blocks_fraction=2 / 3,
+            bootstrap=2000,
+            seed=7,
+        ),
+        "diagnostic_only_assuming_leakage_audit_passed": True,
+        "note": (
+            "Computed via shared_racing.model_evaluation_decision.evaluate_full_record "
+            "(mode=walk_forward_oos, 6 blocks, 2000 day-cluster bootstrap, seed=7). "
+            "Does NOT certify leakage_audit_passed; see contract_verdict_leakage_gated."
+        ),
+    }
+
+    # AU log-loss ruler v2 AUC guardrail check (within-race all_pairwise_auc delta CI low > -0.0015
+    # and Gold/Good point estimates > -1.0pp; mirrors au_logloss_ruler.py:42-43,194).
+    all_auc_ci = paired_day_bootstrap_ci(
+        D["all_pairwise_auc_mix"] - D["all_pairwise_auc_engine"],
+        D["date"],
+        n_boot=2000,
+        seed=7,
+    )
+    gold_pp = float((D["gold_mix"] - D["gold_engine"]).mean() * 100.0)
+    good_pp = float((D["good_positional_mix"] - D["good_positional_engine"]).mean() * 100.0)
+    au_v2_guardrail = {
+        "all_pairwise_auc_delta": all_auc_ci,
+        "gold_pp": round(gold_pp, 4),
+        "good_positional_pp": round(good_pp, 4),
+        "auc_ci_low_gt_threshold": bool(all_auc_ci["ci_low"] is not None and all_auc_ci["ci_low"] > AU_V2_AUC_GUARD),
+        "gold_pp_gt_threshold": bool(gold_pp > AU_V2_GUARDRAIL_PP),
+        "good_pp_gt_threshold": bool(good_pp > AU_V2_GUARDRAIL_PP),
+        "auc_guardrail_passed": bool(
+            all_auc_ci["ci_low"] is not None
+            and all_auc_ci["ci_low"] > AU_V2_AUC_GUARD
+            and gold_pp > AU_V2_GUARDRAIL_PP
+            and good_pp > AU_V2_GUARDRAIL_PP
+        ),
+        "thresholds": {"auc_ci_low": AU_V2_AUC_GUARD, "gold_good_pp": AU_V2_GUARDRAIL_PP},
+    }
+
     primary_ci = comparisons["mix_vs_engine"]["delta_ll"]
     top2_ci = comparisons["mix_vs_engine"]["delta_top2_any_hit"]
     primary_pass = bool(primary_ci["ci_low"] is not None and primary_ci["ci_low"] > 0.0)
     top2_not_sig_neg = bool(top2_ci["ci_high"] is not None and top2_ci["ci_high"] >= 0.0)
 
     return {
-        "schema": "au-tabicl-eval/v1",
-        "bootstrap": n_boot,
-        "seed": seed,
         "scored_races": int(len(D)),
         "scored_days": int(len(days)),
         "scored_date_range": [days[0], days[-1]] if days else None,
-        "dropped_missing_ability_races": dropped_missing_ability_races,
+        "complete_races_scored": int(D["complete_race"].sum()),
+        "partial_races_scored": int((~D["complete_race"]).sum()),
         "calibration_warmup_fold": warmup_fold,
         "folds": fold_reports,
         "arms": arm_summary,
         "comparisons": comparisons,
         "market_sp": sp_summary,
+        "contract_verdict_leakage_gated": contract_verdict_gated,
+        "contract_ranking_guardrails": contract_guardrail_diag,
+        "au_v2_guardrail_check": au_v2_guardrail,
         "proposal_check": {
             "primary_delta_ll_ci_low_gt_0": primary_pass,
             "top2_any_hit_not_sig_negative": top2_not_sig_neg,
@@ -368,6 +487,128 @@ def evaluate_predictions(
                 "m3/ranking guardrails/null/leakage audit or Kelvin's approval."
             ),
         },
+    }
+
+
+def evaluate_predictions(
+    features_df: pd.DataFrame,
+    labels_df: pd.DataFrame,
+    pred_df: pd.DataFrame,
+    *,
+    n_boot: int = DEFAULT_BOOTSTRAP,
+    seed: int = DEFAULT_SEED,
+    leakage_audit_passed: bool = False,
+) -> dict[str, Any]:
+    """Run leak-free prior-fold-calibrated evaluation comparing Engine, TabICL, Mix, and SP."""
+    _check_dev_dates(features_df["date"], "features")
+    _check_dev_dates(pred_df["date"], "pred")
+
+    feat_sub = features_df[["race_id", "horse_no", "date", "ability"]].copy()
+    feat_sub["ability"] = pd.to_numeric(feat_sub["ability"], errors="coerce")
+    lbl_sub = labels_df[["race_id", "horse_no", "finish_pos", "sp"]].copy()
+    lbl_sub["finish_pos"] = _parse_finish_pos(lbl_sub["finish_pos"])
+    lbl_sub["sp"] = pd.to_numeric(lbl_sub["sp"], errors="coerce")
+
+    pred_sub = pred_df[["race_id", "horse_no", "date", "fold", "p_win", "p_top3"]].copy()
+    pred_sub["p_win"] = pd.to_numeric(pred_sub["p_win"], errors="raise")
+    pred_sub["p_top3"] = pd.to_numeric(pred_sub["p_top3"], errors="raise")
+
+    merged = (
+        pred_sub.merge(feat_sub, on=["race_id", "horse_no", "date"], how="inner", validate="one_to_one")
+        .merge(lbl_sub, on=["race_id", "horse_no"], how="left", validate="one_to_one")
+    )
+    if merged.empty:
+        raise ValueError("No overlapping rows across features, labels, and pred")
+    if merged["ability"].isna().any():
+        bad_race_ids = set(merged.loc[merged["ability"].isna(), "race_id"])
+        dropped_missing_ability_races = len(bad_race_ids)
+        merged = merged[~merged["race_id"].isin(bad_race_ids)].copy()
+    else:
+        dropped_missing_ability_races = 0
+
+    fold_ids = sorted(int(f) for f in merged["fold"].unique())
+    if len(fold_ids) < 2:
+        raise ValueError("Need at least 2 folds (first fold calibrates, remaining folds are scored)")
+    warmup_fold = fold_ids[0]
+
+    # Exclude races whose winner is missing from the locked roster; keep non-winner
+    # missing-label runners inside the softmax denominator and ranked picks.
+    has_winner_by_race = merged.groupby("race_id")["finish_pos"].apply(lambda s: bool((s == 1).any()))
+    missing_winner_ids = set(has_winner_by_race[~has_winner_by_race].index)
+    race_fold_map = merged.groupby("race_id")["fold"].first().astype(int)
+    dropped_mw_warmup = sum(1 for rid in missing_winner_ids if race_fold_map[rid] == warmup_fold)
+    dropped_mw_scored = sum(1 for rid in missing_winner_ids if race_fold_map[rid] != warmup_fold)
+    if missing_winner_ids:
+        merged = merged[~merged["race_id"].isin(missing_winner_ids)].copy()
+    if merged.empty:
+        raise ValueError("No races with a matched winner remain after filtering")
+
+    missing_label_runners_kept = int(merged["finish_pos"].isna().sum())
+
+    merged["z"] = merged["ability"] / 10.0
+    merged["lt_win"] = _logit(merged["p_win"])
+    merged["lt_top3"] = _logit(merged["p_top3"])
+    merged["mk"] = np.where((merged["sp"] > 1.0) & np.isfinite(merged["sp"]), -np.log(merged["sp"]), np.nan)
+
+    arms = {
+        "engine": ["z"],
+        "tabicl": ["lt_win"],
+        "mix": ["z", "lt_win"],
+        "tabicl_top3": ["lt_top3"],
+        "mix_win_top3": ["z", "lt_win", "lt_top3"],
+    }
+    kpi_keys = ("gold", "good_positional", "top2_any_hit", "champion")
+
+    main_res = _evaluate_subset(
+        merged, arms, kpi_keys, n_boot=n_boot, seed=seed, leakage_audit_passed=leakage_audit_passed,
+    )
+
+    # Sensitivity: strictly complete-match races (every locked-roster runner has finish_pos),
+    # recalibrated on prior complete-match folds only.
+    complete_by_race = merged.groupby("race_id")["finish_pos"].apply(lambda s: bool(s.notna().all()))
+    complete_ids = set(complete_by_race[complete_by_race].index)
+    complete_df = merged[merged["race_id"].isin(complete_ids)].copy()
+    if not complete_df.empty and complete_df["fold"].nunique() >= 2:
+        try:
+            comp_res = _evaluate_subset(
+                complete_df, arms, kpi_keys, n_boot=n_boot, seed=seed,
+                leakage_audit_passed=leakage_audit_passed,
+            )
+            complete_sensitivity: dict[str, Any] = {
+                "skipped": False,
+                "scored_races": comp_res["scored_races"],
+                "scored_days": comp_res["scored_days"],
+                "scored_date_range": comp_res["scored_date_range"],
+                "arms": comp_res["arms"],
+                "comparisons": {
+                    k: comp_res["comparisons"][k]
+                    for k in ("mix_vs_engine", "tabicl_vs_engine")
+                },
+                "market_sp": comp_res["market_sp"],
+                "contract_ranking_guardrails": comp_res["contract_ranking_guardrails"],
+                "au_v2_guardrail_check": comp_res["au_v2_guardrail_check"],
+                "proposal_check": comp_res["proposal_check"],
+            }
+        except ValueError as exc:
+            complete_sensitivity = {"skipped": True, "reason": str(exc), "scored_races": 0}
+    else:
+        complete_sensitivity = {
+            "skipped": True,
+            "reason": "insufficient_complete_races_or_folds",
+            "scored_races": 0,
+        }
+
+    return {
+        "schema": "au-tabicl-eval/v2",
+        "bootstrap": n_boot,
+        "seed": seed,
+        "dropped_missing_ability_races": dropped_missing_ability_races,
+        "dropped_missing_winner_races_total": len(missing_winner_ids),
+        "dropped_missing_winner_races_warmup": dropped_mw_warmup,
+        "dropped_missing_winner_races_scored": dropped_mw_scored,
+        "missing_label_runners_in_kept_races": missing_label_runners_kept,
+        **main_res,
+        "complete_races_sensitivity": complete_sensitivity,
     }
 
 
@@ -442,10 +683,14 @@ def run_power(
         validate="one_to_one",
     )
     df["ability"] = pd.to_numeric(df["ability"], errors="coerce")
-    df["finish_pos"] = pd.to_numeric(df["finish_pos"], errors="raise")
+    df["finish_pos"] = _parse_finish_pos(df["finish_pos"])
     bad_ids = set(df.loc[df["ability"].isna(), "race_id"])
     if bad_ids:
         df = df[~df["race_id"].isin(bad_ids)].copy()
+    has_winner = df.groupby("race_id")["finish_pos"].apply(lambda s: bool((s == 1).any()))
+    missing_winner_ids = set(has_winner[~has_winner].index)
+    if missing_winner_ids:
+        df = df[~df["race_id"].isin(missing_winner_ids)].copy()
     df["z"] = df["ability"] / 10.0
     df = df.sort_values(["date", "race_id", "horse_no"]).reset_index(drop=True)
 
@@ -584,6 +829,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--power", action="store_true", help="Run prediction-blind power simulation")
     ap.add_argument("--effects", default="0.005,0.010,0.015", help="Comma-separated simulated effects for --power")
     ap.add_argument("--sims", type=int, default=400, help="Monte Carlo trials per effect for --power")
+    ap.add_argument("--leakage-audit-passed", action="store_true", help="Mark Stage 4 leakage audit passed")
     args = ap.parse_args(argv)
 
     if args.power:
@@ -613,7 +859,10 @@ def main(argv: list[str] | None = None) -> int:
     labels_df = pd.read_csv(args.labels)
     pred_df = pd.read_csv(args.pred)
     n_boot = args.bootstrap if args.bootstrap is not None else DEFAULT_BOOTSTRAP
-    payload = evaluate_predictions(features_df, labels_df, pred_df, n_boot=n_boot, seed=args.seed)
+    payload = evaluate_predictions(
+        features_df, labels_df, pred_df,
+        n_boot=n_boot, seed=args.seed, leakage_audit_passed=args.leakage_audit_passed,
+    )
     _write_output(args.out, payload, "eval_summary.json")
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0

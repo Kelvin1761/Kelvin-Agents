@@ -110,3 +110,50 @@ def test_power_mode_refuses_pred_and_is_monotone(tmp_path):
     assert len(probs) == 3
     assert probs[0] <= probs[1] + 0.15
     assert probs[1] <= probs[2] + 0.15
+
+
+def test_evaluate_missing_labels_denominator_missing_winner_and_guardrails():
+    feats, lbls, preds = _synthetic_dataset(n_days=102, races_per_day=4, field_size=6, seed=11)
+    # 1. Remove winner in one scored race (fold >= 1) and one warmup race (fold == 0).
+    scored_rids = sorted(preds.loc[preds["fold"] >= 1, "race_id"].unique())
+    warmup_rids = sorted(preds.loc[preds["fold"] == 0, "race_id"].unique())
+    drop_winner_scored = scored_rids[0]
+    drop_winner_warmup = warmup_rids[0]
+    partial_keep = scored_rids[1]
+
+    lbls_mod = lbls.copy()
+    lbls_mod.loc[(lbls_mod["race_id"] == drop_winner_scored) & (lbls_mod["finish_pos"] == 1), "finish_pos"] = np.nan
+    lbls_mod.loc[(lbls_mod["race_id"] == drop_winner_warmup) & (lbls_mod["finish_pos"] == 1), "finish_pos"] = np.nan
+    # 2. Remove a non-winner in `partial_keep`: race stays in main sample with full softmax denominator.
+    lbls_mod.loc[(lbls_mod["race_id"] == partial_keep) & (lbls_mod["finish_pos"] == 6), "finish_pos"] = np.nan
+
+    total_scored_orig = int(preds.loc[preds["fold"] >= 1, "race_id"].nunique())
+    res = ev.evaluate_predictions(feats, lbls_mod, preds, n_boot=200, seed=20261222)
+
+    assert res["schema"] == "au-tabicl-eval/v2"
+    assert res["dropped_missing_winner_races_scored"] == 1
+    assert res["dropped_missing_winner_races_warmup"] == 1
+    assert res["dropped_missing_winner_races_total"] == 2
+    assert res["scored_races"] == total_scored_orig - 1
+    assert res["partial_races_scored"] == 1
+    assert res["complete_races_scored"] == total_scored_orig - 2
+    assert res["missing_label_runners_in_kept_races"] == 1
+
+    # Complete-race sensitivity excludes the partial race too.
+    sens = res["complete_races_sensitivity"]
+    assert sens["skipped"] is False
+    assert sens["scored_races"] == total_scored_orig - 2
+
+    # Contract verdict stays honestly leakage-gated when leakage_audit_passed=False.
+    assert res["contract_verdict_leakage_gated"]["reason"] == "leakage_audit_failed"
+    # Diagnostic ranking guardrails reuse shared_racing.model_evaluation_decision.
+    diag = res["contract_ranking_guardrails"]
+    assert diag["diagnostic_only_assuming_leakage_audit_passed"] is True
+    assert "verdict" in diag["mix_vs_engine"]
+    assert "primary" in diag["mix_vs_engine"]["detail"]
+    assert "ranking" in diag["mix_vs_engine"]["detail"]
+    assert "auc_guardrail_passed" in res["au_v2_guardrail_check"]
+
+    # Power mode also tolerates missing-label / missing-winner races.
+    pwr = ev.run_power(feats, lbls_mod, effects=(0.010,), sims=10, n_boot=100, seed=7)
+    assert pwr["scored_races"] == total_scored_orig - 1

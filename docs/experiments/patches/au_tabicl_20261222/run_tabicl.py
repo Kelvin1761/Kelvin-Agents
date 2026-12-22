@@ -125,7 +125,7 @@ def load_real_data(features_path: str | Path, labels_path: str | Path, dev_end: 
     if lbl_df.duplicated(subset=["race_id", "horse_no"]).any():
         raise ValueError("Duplicate (race_id, horse_no) keys in labels")
 
-    df = feat_df.merge(lbl_df, on=["race_id", "horse_no"], how="inner", validate="one_to_one")
+    df = feat_df.merge(lbl_df, on=["race_id", "horse_no"], how="left", validate="one_to_one")
     if df.empty:
         raise ValueError("No overlapping rows between features and labels")
     df["finish_pos"] = pd.to_numeric(df["finish_pos"], errors="raise")
@@ -160,7 +160,7 @@ def run_walk_forward(
     for fold_idx, (tr_days, te_days) in enumerate(folds(df["date"], warmup=warmup, step=step)):
         if max(tr_days) >= min(te_days):
             raise RuntimeError(f"Fold leakage detected at fold {fold_idx}")
-        tr_mask = np.isin(dates_arr, tr_days)
+        tr_mask = np.isin(dates_arr, tr_days) & np.isfinite(pos)
         te_mask = np.isin(dates_arr, te_days)
         tr_idx = np.flatnonzero(tr_mask)
         if max_train_rows is not None and len(tr_idx) > max_train_rows:

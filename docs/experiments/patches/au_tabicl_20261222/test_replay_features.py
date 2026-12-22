@@ -207,6 +207,15 @@ def test_replay_meeting_and_merge_with_fake_engine(tmp_path):
         "sp": 3.0,
     }
 
+    # A missing result must not remove a runner from the locked field.
+    partial = {("2026-08-05", 1): results[("2026-08-05", 1)][:-1]}
+    partial_f, partial_l, partial_stats = mod.replay_meeting(
+        meeting, dev_dates={"2026-08-05"}, exclusions={}, results=partial,
+        feat_cols=feat_cols, matrix_keys=matrix_keys, feature_keys=feature_keys, deps=deps)
+    assert len(partial_f) == 5 and all(row["field_size"] == 5 for row in partial_f)
+    assert partial_l[-1]["finish_pos"] == ""
+    assert partial_stats["unmatched_horses"] == 1
+
     # Test shard merge & missing_rate reporting
     out_dir = tmp_path / "out"
     shard_dir = out_dir / "_shards"
@@ -227,3 +236,191 @@ def test_replay_meeting_and_merge_with_fake_engine(tmp_path):
     with gzip.open(out_dir / "features.csv.gz", "rt", encoding="utf-8") as fh:
         header = next(csv.reader(fh))
     assert header == feat_cols
+
+
+def test_s2_first_seen_filter_excludes_unknown_and_future():
+    from types import SimpleNamespace
+    events = [
+        {'first_seen': '2026-10-01', 'id': 1},
+        {'first_seen': '2026-10-03', 'id': 2},
+        {'first_seen': None, 'id': 3},
+        {'first_seen': 'bad', 'id': 4},
+    ]
+    captured = []
+    calls = 0
+
+    def fake_lookup(rows, day):
+        nonlocal calls
+        calls += 1
+        captured.extend(rows)
+        return ('ok',)
+
+    fts = SimpleNamespace(ContextStandard=object(), context_lookup=fake_lookup)
+    s2 = SimpleNamespace(_read_events=lambda path, mtime: events, SparseContextStandard=object())
+    daily = mod.install_s2_asof_filter(s2, fts)
+    assert s2._lookup('unused', 0, '2026-10-02') == 'ok'
+    # Second call on same date hits cache (no duplicate sparse solve).
+    assert s2._lookup('unused', 0, '2026-10-02') == 'ok'
+    assert calls == 1
+    assert [e['id'] for e in captured] == [1]
+    assert daily['2026-10-02'] == {'missing_first_seen': 2, 'future_first_seen': 1, 'retained': 1}
+    with pytest.raises(ValueError):
+        s2._lookup('unused', 0, '2026-11-24')
+
+
+def test_match_race_result_rows_alias_rules():
+    horses = {str(i): {"horse_name": f"Horse{i}"} for i in range(1, 11)}
+    get_name = lambda h: h["horse_name"]
+    norm_horse = lambda s: s.lower()
+    choose_exact = lambda rows, track: [r for r in rows if r["track"].lower() == track.lower()]
+
+    def make_rows(track, slug, horse_indices):
+        return [
+            {"track": track, "track_slug": slug, "horse": f"Horse{i}", "horse_slug": f"horse{i}", "pos": i}
+            for i in horse_indices
+        ]
+
+    # Exact match takes precedence over any alias.
+    exact_pool = make_rows("Rosehill", "rosehill", range(1, 11)) + make_rows("Rosehill Gardens", "rosehillgardens", range(1, 11))
+    rows, status, info = mod.match_race_result_rows(
+        exact_pool, "Rosehill", horses,
+        choose_track_rows=choose_exact, get_true_horse_name=get_name, normalize_horse_name=norm_horse,
+    )
+    assert status == "exact" and info is None and len(rows) == 10
+
+    # Exactly 70% overlap (7/10) with unique candidate succeeds.
+    alias_pool = make_rows("Rosehill Gardens", "rosehillgardens", range(1, 8))
+    rows, status, info = mod.match_race_result_rows(
+        alias_pool, "Rosehill", horses,
+        choose_track_rows=choose_exact, get_true_horse_name=get_name, normalize_horse_name=norm_horse,
+    )
+    assert status == "alias" and len(rows) == 7
+    assert info["logic_track"] == "Rosehill" and info["result_track"] == "Rosehill Gardens"
+    assert info["overlap"] == pytest.approx(0.7)
+
+    # 60% overlap (6/10) is rejected.
+    low_pool = make_rows("Rosehill Gardens", "rosehillgardens", range(1, 7))
+    rows, status, info = mod.match_race_result_rows(
+        low_pool, "Rosehill", horses,
+        choose_track_rows=choose_exact, get_true_horse_name=get_name, normalize_horse_name=norm_horse,
+    )
+    assert status == "unmatched" and rows == [] and info is None
+
+    # Two candidates both >= 70% overlap is ambiguous and rejected.
+    ambig_pool = (
+        make_rows("Rosehill Gardens", "rosehillgardens", range(1, 9))
+        + make_rows("Rosehill Inner", "rosehillinner", range(1, 9))
+    )
+    rows, status, info = mod.match_race_result_rows(
+        ambig_pool, "Rosehill", horses,
+        choose_track_rows=choose_exact, get_true_horse_name=get_name, normalize_horse_name=norm_horse,
+    )
+    assert status == "ambiguous_alias" and rows == [] and len(info["candidates"]) == 2
+
+
+def test_replay_meeting_alias_aggregation_and_missing_results_race(tmp_path):
+    meeting = tmp_path / "2026-08-05 Rosehill Race 1-8"
+    meeting.mkdir()
+    horses = {
+        str(i): {
+            "horse_name": f"Horse{i}",
+            "barrier": i,
+            "weight": 55.0 + i,
+            "_data": {"facts_section": ""},
+        }
+        for i in range(1, 6)
+    }
+    (meeting / "Race_1_Logic.json").write_text(json.dumps({
+        "race_analysis": {"race_number": 1, "distance": "1200m", "venue": "Rosehill", "date": "2026-08-05"},
+        "horses": horses,
+    }), encoding="utf-8")
+    (meeting / "Race_2_Logic.json").write_text(json.dumps({
+        "race_analysis": {"race_number": 2, "distance": "1400m", "venue": "Rosehill", "date": "2026-08-05"},
+        "horses": horses,
+    }), encoding="utf-8")
+    # Race 3 has only 3 horses -> dropped as race_roster_lt_4
+    (meeting / "Race_3_Logic.json").write_text(json.dumps({
+        "race_analysis": {"race_number": 3, "distance": "1000m", "venue": "Rosehill", "date": "2026-08-05"},
+        "horses": {str(i): horses[str(i)] for i in range(1, 4)},
+    }), encoding="utf-8")
+
+    class FakeEngine:
+        def __init__(self, hd, ctx, facts_section="", facts_path=""):
+            self.hd = hd
+
+        def analyze_horse(self):
+            n = int(self.hd["horse_number"])
+            return {
+                "ability_score": 70.0 - n,
+                "matrix_scores": {"stability": 60.0 + n},
+                "feature_scores": {"form_score": 60.0 + n},
+                "pace_perf_detail": {"pace": {"state": "ok"}},
+            }
+
+    deps = {
+        "parse_int": lambda v, d=None: int(v) if str(v).isdigit() else d,
+        "parse_float": lambda v, d=None: float(v) if v not in (None, "") else d,
+        "detect_meeting_date": lambda p: p.name[:10],
+        "detect_meeting_track": lambda p, s: "Rosehill",
+        "choose_track_rows": lambda rows, track: [r for r in rows if r["track"] == track],
+        "get_true_horse_name": lambda h: h["horse_name"],
+        "normalize_horse_name": lambda n: n.lower(),
+        "canonicalize_matrix_scores": lambda m: dict(m),
+        "build_field_summary": lambda h: {},
+        "RacingEngine": FakeEngine,
+        "backfill_pf_metrics": None,
+        "refresh_pf_own_l600": None,
+        "backfill_prize_column": lambda *a: 0,
+        "refresh_career_starts": lambda *a: 0,
+        "refresh_form_quality": lambda *a: 0,
+        "refresh_trial_runs": lambda *a: 0,
+        "fts_prepare_field": lambda *a: None,
+        "wts_prepare_field": lambda *a: None,
+        "s2_prepare_field": lambda *a: None,
+    }
+    results = {
+        # Race 1 matches via alias Rosehill -> Rosehill Gardens (5/5 = 100%)
+        ("2026-08-05", 1): [
+            {"track": "Rosehill Gardens", "track_slug": "rosehillgardens", "horse_slug": f"horse{i}", "pos": i, "sp": 2.0 + i}
+            for i in range(1, 6)
+        ],
+        # Race 2 has no result rows at all -> kept with empty finish_pos
+    }
+    feat_cols = mod.feature_columns(("stability",), ("form_score",))
+    frows, lrows, stats = mod.replay_meeting(
+        meeting, dev_dates={"2026-08-05"}, exclusions={}, results=results,
+        feat_cols=feat_cols, matrix_keys=("stability",), feature_keys=("form_score",), deps=deps,
+    )
+    assert stats["races_kept"] == 2
+    assert stats["races_dropped"] == 1
+    assert stats["dropped_reasons"]["race_roster_lt_4"] == 1
+    assert stats["races_alias_matched"] == 1
+    assert stats["races_no_valid_results"] == 1
+    assert stats["races_with_missing_labels"] == 1
+    assert stats["matched_horses"] == 5
+    assert stats["unmatched_horses"] == 5
+    assert len(frows) == 10 and all(r["field_size"] == 5 for r in frows)
+    assert sum(1 for r in lrows if r["finish_pos"] == "") == 5
+
+    out_dir = tmp_path / "out"
+    shard_dir = out_dir / "_shards"
+    shard_dir.mkdir(parents=True)
+    mod._atomic_write_gzip_csv(shard_dir / f"{meeting.name}.features.csv.gz", feat_cols, frows)
+    mod._atomic_write_gzip_csv(shard_dir / f"{meeting.name}.labels.csv.gz", mod.LABEL_COLUMNS, lrows)
+    mod._atomic_write_text(shard_dir / f"{meeting.name}.done.json", json.dumps(stats))
+    summary = mod._merge_shards(
+        [meeting], shard_dir, out_dir, feat_cols, ("stability",),
+        dev_dates={"2026-08-05"}, meetings_total=1, limit_meetings=None,
+        results_csv_name="AU_Historical_Raw_Race_Results.csv", resumed_count=0,
+    )
+    assert summary["schema"] == "au-tabicl-replay-summary/v2"
+    assert summary["track_aliases_races_recovered"] == 1
+    assert summary["track_aliases"] == [{
+        "logic_track": "Rosehill",
+        "result_track": "Rosehill Gardens",
+        "races_recovered": 1,
+        "min_overlap": 1.0,
+        "mean_overlap": 1.0,
+    }]
+    assert summary["matched_horses"] == 5
+    assert summary["unmatched_horses"] == 5

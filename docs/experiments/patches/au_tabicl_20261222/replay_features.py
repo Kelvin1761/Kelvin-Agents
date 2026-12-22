@@ -31,6 +31,7 @@ from typing import Any
 HOLDOUT_START = "2026-11-24"
 MIN_LOADED_RUNNERS = 4
 MANIFEST_EXPECTED_RACES = 4213
+ALIAS_MIN_OVERLAP = 0.70
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 AU_SCRIPTS = REPO_ROOT / ".agents/skills/au_racing/au_wong_choi_auto/scripts"
@@ -282,6 +283,84 @@ def _update_matrix_consistency(
             s["max_abs_diff"] = diff
 
 
+def _default_track_slug(name: str) -> str:
+    text = str(name or "").strip().casefold()
+    text = re.sub(r"^\d{4}-\d{2}-\d{2}[ _]+", "", text)
+    text = re.sub(r"[ _]+race[ _]+\d+(?:-\d+)?$", "", text)
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def match_race_result_rows(
+    day_race_rows: list[dict[str, Any]],
+    track: str,
+    horses: dict[str, Any],
+    *,
+    choose_track_rows,
+    get_true_horse_name,
+    normalize_horse_name,
+    normalize_track_name=None,
+    min_overlap: float = ALIAS_MIN_OVERLAP,
+) -> tuple[list[dict[str, Any]], str, dict[str, Any] | None]:
+    """Match results rows by exact venue first, then unique runner-overlap alias.
+
+    An alias pair is accepted only when exact venue matching returns no rows,
+    the candidate venue shares the same date and race_no (guaranteed by
+    `day_race_rows`), matches at least `min_overlap` (70%) of the pre-race
+    roster horse names, and is the SOLE candidate meeting that threshold.
+    """
+    exact = choose_track_rows(day_race_rows, track)
+    if exact:
+        return exact, "exact", None
+    if not day_race_rows or not isinstance(horses, dict) or not horses:
+        return [], "unmatched", None
+
+    roster_slugs = {
+        normalize_horse_name(get_true_horse_name(h))
+        for h in horses.values()
+        if isinstance(h, dict)
+    }
+    roster_slugs.discard("")
+    if not roster_slugs:
+        return [], "unmatched", None
+
+    norm_track = normalize_track_name or _default_track_slug
+    by_slug: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in day_race_rows:
+        ts = row.get("track_slug") or norm_track(row.get("track") or "")
+        if ts:
+            by_slug[str(ts)].append(row)
+
+    candidates: list[tuple[str, str, list[dict[str, Any]], int, float]] = []
+    n_roster = len(roster_slugs)
+    for cand_slug, cand_rows in sorted(by_slug.items()):
+        cand_horse_slugs = {
+            normalize_horse_name(r.get("horse_slug") or r.get("horse") or "")
+            for r in cand_rows
+        }
+        cand_horse_slugs.discard("")
+        matched = len(roster_slugs & cand_horse_slugs)
+        if matched + 1e-12 >= min_overlap * n_roster:
+            display_names = Counter(str(r.get("track") or cand_slug).strip() for r in cand_rows)
+            result_track = display_names.most_common(1)[0][0]
+            candidates.append((cand_slug, result_track, cand_rows, matched, matched / n_roster))
+
+    if len(candidates) == 1:
+        _cand_slug, result_track, cand_rows, matched, overlap = candidates[0]
+        return cand_rows, "alias", {
+            "logic_track": str(track).strip(),
+            "result_track": result_track,
+            "matched": int(matched),
+            "roster": int(n_roster),
+            "overlap": round(float(overlap), 6),
+        }
+    if len(candidates) > 1:
+        return [], "ambiguous_alias", {
+            "logic_track": str(track).strip(),
+            "candidates": [c[1] for c in candidates],
+        }
+    return [], "unmatched", None
+
+
 def replay_meeting(
     meeting_dir: Path,
     *,
@@ -296,6 +375,7 @@ def replay_meeting(
     """Replay one meeting directory into feature rows, label rows, and shard stats."""
     dropped: Counter[str] = Counter()
     matrix_stats: dict[str, dict[str, float]] = {}
+    alias_agg: dict[str, dict[str, Any]] = {}
     stats: dict[str, Any] = {
         "meeting": meeting_dir.name,
         "date": meeting_dir.name[:10],
@@ -303,8 +383,14 @@ def replay_meeting(
         "races_logic_seen": 0,
         "races_kept": 0,
         "races_dropped": 0,
+        "races_no_valid_results": 0,
+        "races_with_missing_labels": 0,
+        "races_alias_matched": 0,
+        "races_ambiguous_alias": 0,
         "runners_kept": 0,
+        "matched_horses": 0,
         "unmatched_horses": 0,
+        "track_aliases": [],
         "dropped_reasons": {},
         "matrix_stats": matrix_stats,
         "own_l600_refreshed": 0,
@@ -384,18 +470,48 @@ def replay_meeting(
             stats["races_dropped"] += 1
             continue
 
-        rows = choose_track_rows(results.get((date, race_no), []), track)
-        if not rows:
-            dropped["race_no_valid_results"] += 1
-            stats["races_dropped"] += 1
-            continue
-
-        lookup = {normalize_horse_name(r["horse_slug"]): r for r in rows}
         horses = logic.get("horses") or {}
         if not isinstance(horses, dict) or not horses:
             dropped["race_no_horses"] += 1
             stats["races_dropped"] += 1
             continue
+
+        # Lock one roster before any field calculation; reject malformed identifiers
+        # rather than silently calculating on a different set of horses.
+        numbers = [parse_int(n) for n in horses]
+        if (any(not isinstance(h, dict) for h in horses.values())
+                or any(n is None for n in numbers) or len(set(numbers)) != len(numbers)):
+            dropped["race_invalid_roster"] += 1
+            stats["races_dropped"] += 1
+            continue
+
+        rows, match_status, alias_info = match_race_result_rows(
+            results.get((date, race_no), []),
+            track,
+            horses,
+            choose_track_rows=choose_track_rows,
+            get_true_horse_name=get_true_horse_name,
+            normalize_horse_name=normalize_horse_name,
+            normalize_track_name=deps.get("normalize_track_name"),
+        )
+        if match_status == "alias" and alias_info is not None:
+            stats["races_alias_matched"] += 1
+            pair_key = f"{alias_info['logic_track']}||{alias_info['result_track']}"
+            entry = alias_agg.setdefault(pair_key, {
+                "logic_track": alias_info["logic_track"],
+                "result_track": alias_info["result_track"],
+                "races_recovered": 0,
+                "min_overlap": 1.0,
+                "overlap_sum": 0.0,
+            })
+            entry["races_recovered"] += 1
+            entry["min_overlap"] = min(entry["min_overlap"], alias_info["overlap"])
+            entry["overlap_sum"] += alias_info["overlap"]
+        elif match_status == "ambiguous_alias":
+            stats["races_ambiguous_alias"] += 1
+            dropped["race_ambiguous_track_alias"] += 1
+
+        lookup = {normalize_horse_name(r["horse_slug"]): r for r in rows}
 
         facts_path = meeting_dir / f"{date[5:]} Race {race_no} Facts.md"
         if backfill_pf_metrics is not None:
@@ -450,12 +566,8 @@ def replay_meeting(
                 continue
             horse_name = get_true_horse_name(horse)
             res_row = lookup.get(normalize_horse_name(horse_name))
-            if not res_row:
-                stats["unmatched_horses"] += 1
-                continue
             parsed_hnum = parse_int(hnum)
             if parsed_hnum is None or parsed_hnum in seen_hnums:
-                stats["unmatched_horses"] += 1
                 continue
             seen_hnums.add(parsed_hnum)
 
@@ -491,8 +603,8 @@ def replay_meeting(
                 # Preserve legitimate 0.0 scores; keep missing values blank (never `or`).
                 frow[f"f_{k}"] = _num_or_blank(fs.get(k), 6)
 
-            pos = int(res_row["pos"])
-            sp_val = res_row.get("sp")
+            pos = int(res_row["pos"]) if res_row and res_row.get("pos") is not None else ""
+            sp_val = res_row.get("sp") if res_row else None
             sp_clean: float | str = ""
             if sp_val is not None:
                 try:
@@ -514,22 +626,29 @@ def replay_meeting(
                 race_matrix_pairs.append((ms, orig_ms))
 
         if len(race_feats) < MIN_LOADED_RUNNERS:
-            dropped["race_matched_runners_lt_4"] += 1
+            dropped["race_roster_lt_4"] += 1
             stats["races_dropped"] += 1
             continue
-
-        positions = [int(r["finish_pos"]) for r in race_labels]
-        if 1 not in positions or sum(p <= 3 for p in positions) < 3:
-            dropped["race_missing_winner_or_top3_after_match"] += 1
-            stats["races_dropped"] += 1
-            continue
+        # 只計留低嘅場次；細場已經喺上面剔走，唔好再當「冇賽果」計一次
+        if not rows:
+            stats["races_no_valid_results"] += 1
+            if match_status != "ambiguous_alias":
+                dropped["race_no_valid_results"] += 1
 
         order = sorted(range(len(race_feats)), key=lambda i: int(race_feats[i]["horse_no"]))
+        race_missing_labels = 0
         for i in order:
             feat_rows.append(race_feats[i])
             label_rows.append(race_labels[i])
+            if race_labels[i]["finish_pos"] == "":
+                race_missing_labels += 1
+                stats["unmatched_horses"] += 1
+            else:
+                stats["matched_horses"] += 1
             if race_labels[i]["sp"] != "":
                 stats["sp_present"] += 1
+        if race_missing_labels > 0:
+            stats["races_with_missing_labels"] += 1
         for ms, orig_ms in race_matrix_pairs:
             _update_matrix_consistency(matrix_stats, matrix_keys, ms, orig_ms, canonicalize_matrix_scores)
 
@@ -537,8 +656,59 @@ def replay_meeting(
         stats["runners_kept"] += len(race_feats)
         stats["pf_ok"] += race_pf_ok
 
+    stats["track_aliases"] = sorted(
+        alias_agg.values(),
+        key=lambda e: (-e["races_recovered"], e["logic_track"], e["result_track"]),
+    )
     stats["dropped_reasons"] = dict(dropped)
     return feat_rows, label_rows, stats
+
+
+def install_s2_asof_filter(s2, fts):
+    """Use only events with an explicit ISO first-seen date visible by race day.
+
+    Caches the built lookup per `(path, mtime, date)` so sparse IRLS solves run
+    at most once per race day while still recording `daily[date]` counts.
+    """
+    daily: dict[str, dict[str, int]] = {}
+    cache: dict[tuple[str, float, str], Any] = {}
+
+    def lookup(path, mtime, date):
+        if not ISO_DATE_RE.fullmatch(date) or date >= HOLDOUT_START:
+            raise ValueError("S2 lookup requires a dev date")
+        cache_key = (path, mtime, date)
+        if cache_key in cache:
+            return cache[cache_key]
+        events = s2._read_events(path, mtime)
+        kept = []
+        counts: Counter[str] = Counter()
+        for event in events:
+            seen = str(event.get("first_seen") or "")[:10]
+            if not ISO_DATE_RE.fullmatch(seen):
+                counts["missing_first_seen"] += 1
+            elif seen > date:
+                counts["future_first_seen"] += 1
+            else:
+                kept.append(event)
+        daily[date] = {
+            "missing_first_seen": counts["missing_first_seen"],
+            "future_first_seen": counts["future_first_seen"],
+            "retained": len(kept),
+        }
+        if not kept:
+            cache[cache_key] = None
+            return None
+        original = fts.ContextStandard
+        fts.ContextStandard = s2.SparseContextStandard
+        try:
+            res = fts.context_lookup(kept, date)[0]
+        finally:
+            fts.ContextStandard = original
+        cache[cache_key] = res
+        return res
+
+    s2._lookup = lookup
+    return daily
 
 
 def _import_engine_deps():
@@ -562,13 +732,16 @@ def _import_engine_deps():
     from au_racing_engine.matrix_mapper import MATRIX_KEYS, canonicalize_matrix_scores
     from au_racing_engine.scoring import FEATURE_KEYS
 
+    s2_daily = install_s2_asof_filter(_s2, _fts)
     return {
+        "s2_daily": s2_daily,
         "cal": cal,
         "parse_int": cal.parse_int,
         "parse_float": cal.parse_float,
         "detect_meeting_date": cal.detect_meeting_date,
         "detect_meeting_track": cal.detect_meeting_track,
         "choose_track_rows": cal.choose_track_rows,
+        "normalize_track_name": cal.normalize_track_name,
         "get_true_horse_name": cal.get_true_horse_name,
         "normalize_horse_name": cal.normalize_horse_name,
         "canonicalize_matrix_scores": canonicalize_matrix_scores,
@@ -610,12 +783,16 @@ def _merge_shards(
     dropped: Counter[str] = Counter()
     missing: Counter[str] = Counter()
     daily_races: Counter[str] = Counter()
+    s2_daily: dict[str, dict[str, int]] = {}
+    alias_agg: dict[str, dict[str, Any]] = {}
     matrix_agg: dict[str, dict[str, float]] = defaultdict(
         lambda: {"compared": 0, "exact_001": 0, "within_1": 0, "abs_diff_sum": 0.0, "max_abs_diff": 0.0}
     )
 
     races_logic_seen = races_kept = races_dropped = runners_kept = 0
-    meetings_excluded = unmatched_horses = pf_ok = sp_present = 0
+    races_no_valid_results = races_with_missing_labels = 0
+    races_alias_matched = races_ambiguous_alias = 0
+    meetings_excluded = matched_horses = unmatched_horses = pf_ok = sp_present = 0
     own_l600_refreshed = prize_backfilled = 0
 
     with gzip.open(feat_tmp, "wt", encoding="utf-8", newline="") as ff, \
@@ -631,17 +808,39 @@ def _merge_shards(
             shard_label = shard_dir / f"{meeting.name}.labels.csv.gz"
             st = json.loads(done_path.read_text(encoding="utf-8"))
 
+            if st.get("s2_asof") is not None:
+                day = st["date"]
+                if day in s2_daily and s2_daily[day] != st["s2_asof"]:
+                    raise ValueError(f"Inconsistent S2 counts for {day}")
+                s2_daily[day] = st["s2_asof"]
             if st.get("excluded"):
                 meetings_excluded += 1
             races_logic_seen += int(st.get("races_logic_seen", 0))
             races_kept += int(st.get("races_kept", 0))
             races_dropped += int(st.get("races_dropped", 0))
+            races_no_valid_results += int(st.get("races_no_valid_results", 0))
+            races_with_missing_labels += int(st.get("races_with_missing_labels", 0))
+            races_alias_matched += int(st.get("races_alias_matched", 0))
+            races_ambiguous_alias += int(st.get("races_ambiguous_alias", 0))
             runners_kept += int(st.get("runners_kept", 0))
+            matched_horses += int(st.get("matched_horses", 0))
             unmatched_horses += int(st.get("unmatched_horses", 0))
             pf_ok += int(st.get("pf_ok", 0))
             sp_present += int(st.get("sp_present", 0))
             own_l600_refreshed += int(st.get("own_l600_refreshed", 0))
             prize_backfilled += int(st.get("prize_backfilled", 0))
+            for entry in st.get("track_aliases") or []:
+                pair_key = f"{entry['logic_track']}||{entry['result_track']}"
+                agg = alias_agg.setdefault(pair_key, {
+                    "logic_track": entry["logic_track"],
+                    "result_track": entry["result_track"],
+                    "races_recovered": 0,
+                    "min_overlap": 1.0,
+                    "overlap_sum": 0.0,
+                })
+                agg["races_recovered"] += int(entry.get("races_recovered", 0))
+                agg["min_overlap"] = min(agg["min_overlap"], float(entry.get("min_overlap", 1.0)))
+                agg["overlap_sum"] += float(entry.get("overlap_sum", 0.0))
             for k, v in (st.get("dropped_reasons") or {}).items():
                 dropped[k] += int(v)
             for k, s in (st.get("matrix_stats") or {}).items():
@@ -693,9 +892,23 @@ def _merge_shards(
                 "max_abs_diff": round(a["max_abs_diff"], 4),
             }
 
+    track_aliases_summary = [
+        {
+            "logic_track": e["logic_track"],
+            "result_track": e["result_track"],
+            "races_recovered": e["races_recovered"],
+            "min_overlap": round(e["min_overlap"], 4),
+            "mean_overlap": round(e["overlap_sum"] / max(1, e["races_recovered"]), 4),
+        }
+        for e in sorted(
+            alias_agg.values(),
+            key=lambda x: (-x["races_recovered"], x["logic_track"], x["result_track"]),
+        )
+    ]
+
     denom = max(1, runners_kept)
     summary = {
-        "schema": "au-tabicl-replay-summary/v1",
+        "schema": "au-tabicl-replay-summary/v2",
         "holdout_start": HOLDOUT_START,
         "dev_dates_count": len(dev_dates),
         "days_present": len(daily_races),
@@ -709,8 +922,15 @@ def _merge_shards(
         "races_logic_seen": races_logic_seen,
         "races_kept": races_kept,
         "races_dropped": races_dropped,
+        "races_no_valid_results": races_no_valid_results,
+        "races_with_missing_labels": races_with_missing_labels,
         "runners_kept": runners_kept,
+        "matched_horses": matched_horses,
         "unmatched_horses": unmatched_horses,
+        "track_aliases": track_aliases_summary,
+        "track_aliases_min_overlap": ALIAS_MIN_OVERLAP,
+        "track_aliases_races_recovered": races_alias_matched,
+        "track_aliases_ambiguous_races": races_ambiguous_alias,
         "sp_coverage_runners": round(sp_present / denom, 4) if runners_kept else 0.0,
         "pace_figure_ok_rate": round(pf_ok / denom, 4) if runners_kept else 0.0,
         "own_l600_refreshed_runners": own_l600_refreshed,
@@ -719,7 +939,8 @@ def _merge_shards(
             "manifest_expected_races": MANIFEST_EXPECTED_RACES,
             "diff_vs_manifest": races_kept - MANIFEST_EXPECTED_RACES if limit_meetings is None else None,
             "note": (
-                "Full replay diff = races_kept - 4213."
+                "Full replay diff = races_kept - 4213 (v2 keeps locked pre-race roster "
+                "including races with missing results, plus verified track aliases)."
                 if limit_meetings is None
                 else "Partial replay (--limit-meetings set); compare to 4213 only on full run."
             ),
@@ -732,10 +953,13 @@ def _merge_shards(
         "forbidden_check_passed": True,
         "results_csv_name": results_csv_name,
         "daily_races": dict(sorted(daily_races.items())),
+        "s2_daily_asof": dict(sorted((s2_daily or {}).items())),
         "pit_caveat": (
             "In-memory stripping removes current market/odds/SP/result keys from Logic.json "
-            "before engine replay, and au_corpus_exclusions.json meetings are excluded. "
-            "This does NOT independently prove the pre-race capture timestamp of historical files."
+            "before engine replay, au_corpus_exclusions.json meetings are excluded, and S2 "
+            "events are filtered to explicit first_seen <= race_day. "
+            "This does NOT independently prove the pre-race capture timestamp of historical "
+            "Logic/Formguide/Facts files, nor pre-race scratching timestamps."
         ),
     }
     _atomic_write_text(out_dir / "summary.json", json.dumps(summary, ensure_ascii=False, indent=2))
@@ -768,6 +992,10 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(f"No dev meetings found in {au_root}")
     selected_meetings = all_meetings[:args.limit_meetings] if args.limit_meetings else all_meetings
 
+    # Never fall back implicitly to the live S2 event table, which may contain
+    # post-dev data. A separately verified dev-only source is required.
+    if not (au_root / "AU_SB_FullTime_Events.json.gz").is_file():
+        raise FileNotFoundError("S2 dev event table missing; refusing live-table fallback")
     configure_isolated_env(corpus_root, au_root, control_root)
     deps = _import_engine_deps()
     cal = deps["cal"]
@@ -800,6 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
             feature_keys=feature_keys,
             deps=deps,
         )
+        stats["s2_asof"] = deps["s2_daily"].get(stats["date"])
         _atomic_write_gzip_csv(shard_feat, feat_cols, frows)
         _atomic_write_gzip_csv(shard_label, LABEL_COLUMNS, lrows)
         _atomic_write_text(done_path, json.dumps(stats, ensure_ascii=False))

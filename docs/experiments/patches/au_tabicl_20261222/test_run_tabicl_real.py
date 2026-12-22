@@ -87,3 +87,32 @@ def test_refuses_holdout_dates_and_forbidden_columns(tmp_path):
 
 def test_smoke_mode_runs():
     assert m.main(["--smoke"]) == 0
+
+
+def test_missing_label_keeps_runner_for_field_mean_and_prediction(tmp_path, monkeypatch):
+    fp, lp = _write_synthetic(tmp_path, n_days=75)
+    labels = pd.read_csv(lp)
+    labels = labels[~((labels.race_id.str.startswith('2026-08-05') | labels.race_id.str.startswith('2026-10-04')) & (labels.horse_no == 5))]
+    labels.to_csv(lp, index=False, compression='gzip')
+    df, cols = m.load_real_data(fp, lp, '2026-11-23')
+    assert len(df) == 75 * 5
+    assert df.finish_pos.isna().sum() == 2
+    X = m.build_feature_matrix(df, cols)
+    rel_col = len(cols) + [c for c in cols if c not in m.RACE_CTX_COLS].index('ability')
+    assert X[0, rel_col] == pytest.approx(4.0)
+    fit_sizes = []
+    original = m._make_model
+
+    def make(*args):
+        model = original(*args)
+        fit = model.fit
+        def checked_fit(X_train, y):
+            fit_sizes.append(len(y))
+            return fit(X_train, y)
+        model.fit = checked_fit
+        return model
+
+    monkeypatch.setattr(m, '_make_model', make)
+    pred = m.run_walk_forward(df, cols, kind='dummy', warmup=60)
+    assert fit_sizes[0] == 60 * 5 - 1
+    assert len(pred[pred.date == '2026-10-04']) == 5
