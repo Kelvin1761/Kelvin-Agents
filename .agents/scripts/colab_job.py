@@ -675,15 +675,23 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
             kind = input_kind(name)
             if member.isfile() and strict_formats and kind in ('unknown', 'tar'):
                 raise ValueError('隊列不接受此封包成員格式')
+            # r:gz 唔可以倒帶：同一個成員讀第二次會由封包頭重新解壓（一萬四千個檔 = 幾個鐘），所以讀一次、兩項檢查共用
+            data = None
+            if member.isfile() and kind == 'text' and member.size <= 10 * 1024 ** 2:
+                once = archive.extractfile(member)
+                try:
+                    data = once.read(member.size + 1)
+                finally:
+                    once.close()
             if member.isfile() and kind == 'text':
-                source = archive.extractfile(member)
+                source = archive.extractfile(member) if data is None else io.BytesIO(data)
                 try:
                     scan_sensitive_content(name, source)
                 finally:
                     source.close()
             if cutoff is not None and member.isfile():
                 if (Path(member.name).suffix.lower() in STRUCTURED_SUFFIXES or (str(name).lower().endswith('.gz') and Path(name.stem).suffix.lower() in STRUCTURED_SUFFIXES)):
-                    extracted = archive.extractfile(member)
+                    extracted = archive.extractfile(member) if data is None else io.BytesIO(data)
                     try:
                         res = check_dates(member.name, cutoff, allow_unscanned, extracted, allow_post_holdout=allow_post_holdout,
                                           metadata_fields=HKJC_STATIC_METADATA.get(member.name, frozenset()) if hkjc_static_metadata else frozenset(), scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)

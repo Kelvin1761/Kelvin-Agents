@@ -207,6 +207,31 @@ def test_chunk_upload_reassembles_and_rejects_corruption(tmp_path, monkeypatch):
     assert job.run_job(args(script, upload_chunk_bytes=0), fake) == 2
 
 
+def test_check_tar_reads_each_member_once_and_still_runs_both_checks(tmp_path, monkeypatch):
+    import tarfile
+    from datetime import date
+
+    def pack(name, files):
+        dest = tmp_path / name
+        with tarfile.open(dest, 'w:gz') as archive:
+            for member, text in files.items():
+                source = tmp_path / 'member'
+                source.write_text(text)
+                archive.add(source, arcname=member)
+        return dest
+
+    reads = []
+    original = tarfile.TarFile.extractfile
+    monkeypatch.setattr(tarfile.TarFile, 'extractfile', lambda self, member: reads.append(member.name) or original(self, member))
+    clean = {f'corpus/{i}.csv': 'date,value\n2024-01-01,1\n' for i in range(5)}
+    assert job.check_tar(pack('clean.tar.gz', clean), job.MAX_BYTES, date(2024, 7, 31), scan_all_values=True) == []
+    assert sorted(reads) == sorted(clean)
+    with pytest.raises(ValueError, match='超出日期限制'):
+        job.check_tar(pack('late.tar.gz', {**clean, 'corpus/z.csv': 'date,value\n2024-08-01,1\n'}), job.MAX_BYTES, date(2024, 7, 31))
+    with pytest.raises(ValueError, match='敏感'):
+        job.check_tar(pack('secret.tar.gz', {**clean, 'corpus/z.csv': 'date,value\n2024-01-01,-----BEGIN PRIVATE KEY-----\n'}), job.MAX_BYTES, date(2024, 7, 31))
+
+
 def test_default_upload_is_small_pieces_and_retries_a_dropped_write(tmp_path, monkeypatch):
     # 2026-12-23：6 MB 檔一次過傳撞正 CLI 30 秒寫入死線，跑馬地混合評分兩晚冇套用
     script = tmp_path / 'run.py'
