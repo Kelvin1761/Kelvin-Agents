@@ -1013,3 +1013,5 @@
 - [EXP-20261222-11](EXP-20261222-11-nba-cross-book-ou-price.md) — NBA 兩間莊家大細盤比價（只睇價）：1,255 盤得 1 個共識 EV >2%，冇 edge，唔開。
 - [EXP-20261222-12](EXP-20261222-12-nba-refund-price-band.md) — Bet Return 三腳退款對單腳賠率：里程碑 1.15–1.50 連退款 +15%～+18%（CI >0），普通 ROI 全負；退款價值嚟自結構，唔係模型。待 Kelvin 決定。
 - [EXP-20261222-13](EXP-20261222-13-nba-bet-return-combined-pick.md) — 每晚一張 Bet Return 精選由大細高緩衝同里程碑三腳一齊揀（連退款 EV 最高、≥2 倍，Kelvin 批）；紙上，未證實賺錢。
+- [EXP-20261222-14](EXP-20261222-14-colab-review-writer-bench.md) — Colab Qwen3.8-27B 寫覆盤：AU／NBA 錯數多過現有寫手，唔換；可考慮做後備。
+- [EXP-20261222-15](EXP-20261222-15-colab-bug-hunt.md) — Colab 開源模型搵 bug：捉到 4/20、誤報 14/20，REJECT。
