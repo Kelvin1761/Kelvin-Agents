@@ -209,6 +209,7 @@ def _validate_auto_namespace(horse_num: str, auto: dict) -> list[str]:
             expected += float(auto.get("debut_trainer_delta", 0.0) or 0.0)         # EXP-20261123-13
             expected += float(auto.get("trial_time_delta", 0.0) or 0.0)
             expected += float(auto.get("straight_figure_delta", 0.0) or 0.0)       # EXP-20261123-18
+            expected += float(auto.get("model_blend_delta", 0.0) or 0.0)           # EXP-20261222-38
         except (TypeError, ValueError):
             errors.append(f"SCORE-010 horse {horse_num} invalid market history delta")
         if abs(float(ability_raw) - expected) > 0.05:

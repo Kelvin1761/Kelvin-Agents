@@ -18,6 +18,9 @@ from types import SimpleNamespace
 import uuid
 from zoneinfo import ZoneInfo
 
+# shared_wong_choi 都有一個 colab_job.py；一定要用同目錄呢份（有上傳閘嗰份）。
+if str(Path(__file__).resolve().parent) != sys.path[0]:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import colab_job
 import codex_delegate
 
@@ -28,7 +31,7 @@ DEFAULTS = dict(input=[], input_dir=[], split_input_dirs=False, repo_bundle=[], 
                 allow_unscanned=False, workdir='/content/repo', holdout_after=colab_job.DEFAULT_HOLDOUT_AFTER.isoformat(),
                 holdout_dates=[], allow_post_holdout=False, hkjc_static_metadata=False,
                 output=[], gpu='none', gpu_fallbacks=[], no_t4_fallback=False, timeout=3600,
-                pip=[], dry_run=False)
+                pip=[], dry_run=False, job_category='', first_race_start='', prepare_manifest='', input_sha256='', manifest_sha256='')
 
 
 def today():
@@ -89,7 +92,7 @@ def hashes(args):
     return [colab_job.inspect_file(p) for p in paths]
 
 
-def validate_job(args, title, priority, est_cu, max_attempts):
+def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
     if (not isinstance(args, dict) or not isinstance(title, str) or not title.strip()
             or type(priority) is not int or type(max_attempts) is not int or max_attempts < 1
             or type(est_cu) not in (int, float) or not math.isfinite(est_cu) or est_cu <= 0):
@@ -139,13 +142,27 @@ def validate_job(args, title, priority, est_cu, max_attempts):
     if args['gpu'] not in colab_job.GPU_CHOICES or any(g not in colab_job.GPU_FALLBACK_CHOICES for g in args['gpu_fallbacks']) or args['dry_run']:
 
         raise ValueError('invalid GPU or dry run')
+    if colab_job.tabicl_options(SimpleNamespace(**args)):
+        colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
+        if args['manifest_sha256']:
+            try:
+                manifest_hash = colab_job.inspect_file(Path(args['prepare_manifest']))['sha256']
+            except OSError as exc:
+                raise ValueError(f'TabICL manifest unavailable: {exc}') from exc
+            if manifest_hash != args['manifest_sha256']:
+                raise ValueError('TabICL manifest hash mismatch')
+    else:
+        for path in args['input']:
+            if Path(path).name == 'prerace.csv':
+                colab_job.check_dates(path, date.fromisoformat(args['holdout_after']))
     est_cu = max(est_cu, (args['timeout'] + 600) / 3600 * max(RATES[g] for g in [args['gpu'], *args['gpu_fallbacks'], *(['T4'] if args['gpu'] != 'none' and not args['no_t4_fallback'] else [])]))
     return args, est_cu
 
 
 class Queue:
-    def __init__(self, root=None, runner=None, job_runner=None):
+    def __init__(self, root=None, runner=None, job_runner=None, clock=None):
         self.root = (Path(root) if root else codex_delegate.control_root() / 'colab_queue').resolve()
+        self.clock = clock
         self.runner = runner or subprocess.run
         self.job_runner = job_runner or colab_job.run_job
         self.root.mkdir(parents=True, exist_ok=True)
@@ -169,15 +186,20 @@ class Queue:
         os.replace(path, self.root / state / path.name)
 
     def add(self, args, title, priority, est_cu, max_attempts, ident=None):
-        args, est_cu = validate_job(args, title, priority, est_cu, max_attempts)
+        args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
         ident = ident or uuid.uuid4().hex
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', ident):
             raise ValueError('invalid id')
         if any((self.root / s / (ident + '.json')).exists() for s in STATES):
             raise ValueError('duplicate id')
+        before = hashes(args)
+        if args['job_category'] == colab_job.TABICL_CATEGORY:
+            colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=self.clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
+            if before != hashes(args):
+                raise ValueError('input changed during validation')
         item = dict(id=ident, args=args, title=title, priority=priority, est_cu=est_cu,
                     max_attempts=max_attempts, attempts=0, capacity_retries=0,
-                    hashes=hashes(args), charges=[],
+                    hashes=before, charges=[],
                     attempt_outputs=[remote + ':' + str(self.root / 'results' / ident / 'attempt-1' / Path(remote).name)
                                      for remote in args['output']])
         atomic(self.root / 'pending' / (ident + '.json'), item)
@@ -260,7 +282,10 @@ class Queue:
                 raise ValueError('ownership session mismatch')
             item['ownership'] = {'session_name': name, 'time': ts}
             atomic(self.root / 'running' / (item['id'] + '.json'), item)
+        args.clock = self.clock
         args.ownership_callback = persist_ownership
+        if item['args'].get('job_category') == colab_job.TABICL_CATEGORY:
+            args.expected_hashes = item['hashes']
         start = time.monotonic()
         try:
             code = self.job_runner(args)
@@ -288,7 +313,7 @@ class Queue:
                         path, job = pending[0]
                         attempted.add(job['id'])
                         try:
-                            job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'])
+                            job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock)
                         except (ValueError, TypeError, KeyError) as exc:
                             job['error'] = f'invalid job: {exc}'
                             self.move(path, 'failed', job)

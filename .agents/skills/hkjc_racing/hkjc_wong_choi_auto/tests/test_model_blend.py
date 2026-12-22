@@ -1,0 +1,102 @@
+import copy
+import json
+import math
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from hkjc_racing_engine import model_blend as mb  # noqa: E402
+from hkjc_racing_engine import tags  # noqa: E402
+
+CTX = {"race_date": "2026-12-23", "race_number": 1}
+
+
+def logic():
+    horses = {}
+    for i, raw in enumerate((66.0, 60.0, 55.0), 1):
+        horses[str(i)] = {"hkjc_horse_id": f"H{i}", "jockey": f"J{i}", "barrier": i, "weight": 120 + i,
+                          "python_auto": {"ability_score_raw": raw, "ability_score": raw, "grade": "B",
+                                          "shadow_profiles": {"s": {"ability_score_raw": raw + 1, "ability_score": raw + 1}}}}
+    return {"horses": horses}
+
+
+def seal(data, ps=(0.2, 0.5, 0.3)):
+    return {"schema": 1, "date": "2026-12-23", "generated_at": "2026-12-23T01:00:00+00:00", "races": {"1": {
+        "start_utc": "2026-12-23T10:40:00+00:00",
+        "horses": {k: {"p": p, "fingerprint": mb.fingerprint(h)} for (k, h), p in zip(data["horses"].items(), ps)}}}}
+
+
+class ModelBlendTest(unittest.TestCase):
+    def run_apply(self, data, sealed, env="1", reseal=True):
+        if reseal and isinstance(sealed, dict):
+            try:
+                sealed["seal"] = mb.seal(sealed["races"])
+            except ValueError:
+                sealed["seal"] = "x"
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {mb.ENV: env}):
+            if sealed is not None:
+                (Path(d) / mb.FILE_NAME).write_text(sealed if isinstance(sealed, str) else json.dumps(sealed))
+            return mb.apply(data, CTX, d)
+
+    def test_formula_and_zero_sum(self):
+        data = logic(); base = {k: h["python_auto"]["ability_score_raw"] for k, h in data["horses"].items()}
+        self.assertTrue(self.run_apply(data, seal(data))["applied"])
+        c = mb.frozen()
+        want = {k: 10 * (c["a"] * base[k] / 10 + c["b"] * math.log(p / (1 - p))) / c["beta0"] - base[k]
+                for k, p in zip(base, (0.2, 0.5, 0.3))}
+        mean = sum(want.values()) / 3
+        for k, h in data["horses"].items():
+            a = h["python_auto"]
+            self.assertAlmostEqual(a["model_blend_delta"], want[k] - mean, places=4)
+            self.assertAlmostEqual(a["ability_score_raw"], base[k] + a["model_blend_delta"], places=3)
+            self.assertAlmostEqual(a["shadow_profiles"]["s"]["ability_score_raw"], base[k] + 1 + a["model_blend_delta"], places=3)
+        self.assertAlmostEqual(sum(h["python_auto"]["model_blend_delta"] for h in data["horses"].values()), 0, places=3)
+
+    def test_off_by_default_changes_nothing(self):
+        data = logic(); before = copy.deepcopy(data)
+        self.assertIsNone(self.run_apply(data, seal(data), env="0")); self.assertEqual(data, before)
+        with patch.object(mb, "ENABLED", False):
+            self.assertIsNone(self.run_apply(data, seal(data))); self.assertEqual(data, before)
+
+    def test_any_problem_disables_whole_race(self):
+        def change(field, value):
+            def f(d, s): d["horses"]["2"][field] = value
+            return f
+        cases = [change("jockey", "X"), change("barrier", 9), change("weight", 100), change("jockey", ""),
+                 lambda d, s: s["races"]["1"]["horses"].pop("3"),
+                 lambda d, s: s.update(date="2026-12-20"), lambda d, s: s["races"].clear(),
+                 lambda d, s: s.update(generated_at="2026-12-23T11:00:00+00:00"),
+                 lambda d, s: s["races"]["1"]["horses"]["1"].update(p=float("nan")),
+                 lambda d, s: s["races"]["1"]["horses"]["1"].update(p=None), lambda d, s: s.update(races=[])]
+        for case in cases:
+            data = logic(); s = seal(data); case(data, s); before = copy.deepcopy(data["horses"])
+            status = self.run_apply(data, s)
+            self.assertFalse(status["applied"]); self.assertTrue(status["reason"]); self.assertEqual(data["horses"], before)
+        for broken in (None, "{", "[]"):
+            data = logic(); before = copy.deepcopy(data["horses"])
+            self.assertFalse(self.run_apply(data, broken)["applied"]); self.assertEqual(data["horses"], before)
+
+    def test_changed_probability_breaks_seal(self):
+        data = logic(); s = seal(data); s["seal"] = mb.seal(s["races"]); s["races"]["1"]["horses"]["1"]["p"] = 0.9
+        status = self.run_apply(data, s, reseal=False)
+        self.assertEqual((status["applied"], status["reason"]), (False, "新模型預測檔內容唔完整"))
+
+    def test_withdrawn_horse_disables_race(self):
+        data = logic(); s = seal(data); del data["horses"]["3"]
+        self.assertFalse(self.run_apply(data, s)["applied"])
+
+    def test_tag(self):
+        self.assertEqual(tags._model_blend_tag({"model_blend_delta": 0.04}), [])
+        self.assertEqual(tags._model_blend_tag({"model_blend_delta": 0.4})[0]["tone"], "note")
+        tag = tags._model_blend_tag({"model_blend_delta": -1.26})[0]
+        self.assertEqual((tag["label"], tag["tone"], tag["scored"]), ("新模型 -1.3", "bad", True)); self.assertIn("試上線", tag["why"])
+        with patch.object(mb, "ENABLED", False):
+            self.assertEqual(tags._model_blend_tag({"model_blend_delta": 3}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

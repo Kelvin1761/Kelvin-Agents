@@ -1,0 +1,112 @@
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import hkjc_model_blend_forward as model
+import hkjc_forward_tracker as tracker
+
+
+def _snapshot(meeting, applied=True, scores=None, created='2026-12-23T10:00:00+08:00'):
+    snap = meeting / 'Prediction_Snapshots' / created.replace(':', '')
+    snap.mkdir(parents=True)
+    scores = scores or {'1': (11, 1), '2': (10, 0), '3': (9, 0), '4': (100, 0)}
+    docs = {'Race_Start_Times.sealed.json': {'decision_at': created, 'missing': [], 'races': {'1': '2026-12-23T11:00:00+08:00'}},
+            'Race_1_Logic.json': {'python_auto_model_blend': {'applied': applied, 'reason': 'test'}, 'horses': {n: {'python_auto': {'ability_score_raw': raw, 'model_blend_delta': delta}} for n, (raw, delta) in scores.items()}}}
+    (meeting / '12-23 Race 1 排位表.md').write_text('時間: 11:00\n')
+    (snap / 'Race_1_Auto_Scoring.csv').write_text('x')
+    entries = []
+    for name, value in docs.items():
+        raw = json.dumps(value).encode()
+        (snap / name).write_bytes(raw)
+        entries.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
+    (snap / 'manifest.json').write_text(json.dumps({'immutable_prediction_snapshot': True, 'created_at': created, 'files': entries}))
+    return snap
+
+
+def _result(meeting, positions=('1', '2', '3', '退出')):
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [{'horse_no': n, 'pos': pos} for n, pos in enumerate(positions, 1)]}}))
+
+
+def test_collect_direction_withdrawal_and_latest(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    _snapshot(meeting, applied=False)
+    _snapshot(meeting, created='2026-12-23T10:30:00+08:00')
+    _result(meeting)
+    days, usage, rejected = model.collect(tmp_path)
+    assert not rejected and usage['2026-12-23'] == [True]
+    race = days['2026-12-23'][0]
+    assert race['delta'] > 0
+    assert race['metrics']['new']['champion']
+    assert race['metrics']['new']['top2_any_hit']
+    _result(meeting, ('2', '1', '3', '退出'))
+    assert model.collect(tmp_path)[0]['2026-12-23'][0]['delta'] < 0
+
+
+def test_false_and_missing_results(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    _snapshot(meeting, applied=False)
+    _result(meeting)
+    days, usage, _ = model.collect(tmp_path)
+    assert not days and usage['2026-12-23'] == [False]
+    _snapshot(meeting, created='2026-12-23T10:30:00+08:00')
+    _result(meeting, ('1', '', '3', '退出'))
+    days, _, rejected = model.collect(tmp_path)
+    assert not days and rejected
+
+
+def test_dead_heat_uses_mean_nll():
+    logic = {'horses': {str(n): {'python_auto': {'ability_score_raw': score, 'model_blend_delta': delta}} for n, score, delta in [(1, 10, 2), (2, 9, 0), (3, 8, 0)]}}
+    result = {'results': [{'horse_no': n, 'pos': p} for n, p in [(1, '1'), (2, '1'), (3, '3')]]}
+    dead = model._race(logic, result)['delta']
+    result['results'][1]['pos'] = '2'
+    first = model._race(logic, result)['delta']
+    result['results'][0]['pos'], result['results'][1]['pos'] = '2', '1'
+    second = model._race(logic, result)['delta']
+    assert abs(dead - (first + second) / 2) < 1e-12
+
+
+def _days(value, n):
+    metrics = {arm: {k: False for k in ('gold', 'good_positional', 'top2_any_hit', 'champion')} for arm in ('old', 'new')}
+    return {f'2027-01-{i+1:02}': [{'delta': value, 'metrics': metrics} for _ in range(n // 2)] for i in range(2)}
+
+
+def test_milestones():
+    assert 'verdict' not in model.evaluate(_days(1, 298), 300)
+    assert model.evaluate(_days(-1, 300), 300)['verdict'] == '建議撤回'
+    assert model.evaluate(_days(0, 300), 300)['verdict'] == '續跑'
+    assert model.evaluate(_days(1, 700), 700)['verdict'] == '留低'
+    assert model.evaluate(_days(0, 700), 700)['verdict'] == '建議撤回，等 Kelvin'
+
+
+def test_freeze_and_notification_once(monkeypatch, tmp_path):
+    data = [_days(1, 300)]
+    monkeypatch.setattr(model, 'collect', lambda *args: (data[0], {'a': [False], 'b': [False]}, []))
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == 'model_blend_live')
+    state, messages = {}, []
+    notify = lambda message: messages.append(message) or True
+    tracker._judge_model_blend(test, state, tmp_path, lambda: 'now', notify, None)
+    frozen = state['model_blend_judgments']['300'].copy()
+    assert state['model_blend_progress']['unavailable']
+    data[0] = _days(-1, 700)
+    tracker._judge_model_blend(test, state, tmp_path, lambda: 'later', notify, None)
+    tracker._judge_model_blend(test, state, tmp_path, lambda: 'later', notify, None)
+    assert state['model_blend_judgments']['300'] == frozen
+    assert state['model_blend_judgments']['700']['verdict'] == '建議撤回，等 Kelvin'
+    assert len(messages) == 3
+
+
+def test_restored_run_counts_as_not_applied_and_matches_formal_review(tmp_path):
+    from unified_reflector_core import select_prerace_snapshot
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    snap = _snapshot(meeting)
+    logic = json.loads((snap / 'Race_1_Logic.json').read_text()); del logic['python_auto_model_blend']
+    raw = json.dumps(logic).encode(); (snap / 'Race_1_Logic.json').write_bytes(raw)
+    manifest = json.loads((snap / 'manifest.json').read_text())
+    next(f for f in manifest['files'] if f['name'] == 'Race_1_Logic.json')['sha256'] = hashlib.sha256(raw).hexdigest()
+    (snap / 'manifest.json').write_text(json.dumps(manifest)); _result(meeting)
+    days, usage, rejected = model.collect(tmp_path)
+    assert not days and not rejected and usage['2026-12-23'] == [False]
+    assert select_prerace_snapshot(meeting)[0] == snap

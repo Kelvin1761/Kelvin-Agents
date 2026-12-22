@@ -354,6 +354,111 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
     return completed.returncode, output
 
 
+def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
+    """同 run_cmd，但逾時／中斷會殺成組程序，返回之後冇子程序仲會寫檔。"""
+    log("$ " + " ".join(str(part) for part in cmd))
+    env = {**os.environ, **env_overlay}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(PROJECT_ROOT), env.get("PYTHONPATH", ""))))
+    process = subprocess.Popen([str(part) for part in cmd], cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True, encoding="utf-8", errors="replace")
+    try:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        finally:
+            shadow_timer.stop_owned_group(process)
+    except subprocess.TimeoutExpired:
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.stdout.close()
+            process.wait(timeout=1)
+        return 124, f"TIMEOUT after {timeout:.0f}s"
+    output = (output or "").strip()
+    for line in output.splitlines()[-20:]:
+        log("   | " + line)
+    return process.returncode, output
+
+
+def _blend_budget(meeting_dir: Path, now: datetime) -> float:
+    """重評秒數上限：正常約 20 秒；臨近下一場就最多用剩餘時間三分一，唔夠 45 秒就唔做。"""
+    try:   # 開跑時間只信正式排位表；有場次讀唔到就唔做
+        sealed = json.loads(_sealed_race_start_times(meeting_dir, now))
+        if sealed["missing"]:
+            return 0.0
+        left = [s for s in ((datetime.fromisoformat(t) - now).total_seconds() for t in sealed["races"].values()) if s > 0]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+    return min(240.0, min(left) / 3) if left else 0.0
+
+
+def _raw_scores(meeting_dir: Path) -> dict:
+    """{(場檔, 馬號): 混合之前嘅原始分}。"""
+    out = {}
+    for path in meeting_dir.glob("Race_*_Logic.json"):
+        for number, horse in json.loads(path.read_text(encoding="utf-8"))["horses"].items():
+            auto = horse["python_auto"]
+            out[path.name, number] = float(auto["ability_score_raw"]) - float(auto.get("model_blend_delta") or 0)
+    return out
+
+
+def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str:
+    """新模型混合（EXP-20261222-38）：攞預測 → 帶住 WC_HKJC_MODEL_BLEND=1 重新評分一次。
+
+    重評行返正式主程式（連 data health／compliance）；扣返混合分之後一定要同第一次逐匹一樣。
+    任何一步失敗都還原第一次評分嘅輸出，照發現有模型；永遠唔會令 prerace 失敗。
+    """
+    path = f"{Path.home() / '.local/bin'}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '/usr/bin:/bin')}"
+    live = [sys.executable, str(HERE / "hkjc_model_blend_live.py"), str(meeting_dir)]
+    code, output = _run_group(live, timeout=2400, env_overlay={"PATH": path})
+    refreshed = code == 0
+    if not refreshed:
+        log(f"⚠️ 新模型預測更新失敗：{output[-300:]}")
+        if code == 124:   # 外層殺咗：即刻核實雲端機已停
+            _run_group([*live, "--recover"], timeout=180, env_overlay={"PATH": path})
+    if not (meeting_dir / "Model_Blend.json").is_file():
+        return "no_prediction"
+    env = {"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1", "WC_HKJC_MODEL_BLEND": "1", "WC_DISABLE_POST_SUCCESS_DEPLOY": "1"}
+    if (Path(stats_root) / ".complete").is_file():   # 凍結失敗 = 第一次都係用正常來源
+        env["WC_HKJC_STATS_ROOT"] = stats_root
+
+    def outputs():
+        return {p for p in meeting_dir.iterdir() if p.is_file() and p.name != "racing_run_log.jsonl"}
+
+    with tempfile.TemporaryDirectory(prefix="hkjc-blend-backup-") as backup:
+        originals = outputs()
+        for p in originals:
+            shutil.copy2(p, Path(backup) / p.name)
+        baseline = _raw_scores(meeting_dir)
+        budget = _blend_budget(meeting_dir, datetime.now(timezone.utc))
+        if budget < 45:
+            log("⚠️ 太近開跑或者開跑時間未齊，唔再重評，照發現有模型")
+            return "too_close"
+        problem = "crashed"
+        try:
+            code, output = _run_group([sys.executable, str(HKJC_ORCHESTRATOR), str(meeting_dir), "--skip-extract", "--skip-facts",
+                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=budget, env_overlay=env)
+            problem = output[-300:] or f"rc={code}" if code else ""
+            if not problem:
+                again = _raw_scores(meeting_dir)
+                if again.keys() != baseline.keys() or any(abs(again[k] - baseline[k]) > 3e-4 for k in baseline):
+                    problem = "扣返混合分之後同第一次評分唔一樣"
+        finally:
+            if problem:
+                for p in outputs() - originals:
+                    p.unlink()
+                for p in originals:
+                    temp = p.with_name(f".{p.name}.restore")
+                    shutil.copy2(Path(backup) / p.name, temp)
+                    os.replace(temp, p)
+    if problem:
+        log(f"⚠️ 新模型混合重評失敗，已還原現有模型輸出：{problem}")
+        return "failed_restored"
+    states = [json.loads(p.read_text(encoding="utf-8")).get("python_auto_model_blend") or {} for p in sorted(meeting_dir.glob("Race_*_Logic.json"))]
+    used = sum(bool(s.get("applied")) for s in states)
+    log(f"新模型混合：{used}/{len(states)} 場用咗（預測{'已更新' if refreshed else '未更新，沿用排位冇變嘅上一份'}）")
+    return f"applied_{used}_of_{len(states)}"
+
+
 def _shadow_deadline(meeting_dir: Path, now: datetime) -> float:
     sealed = json.loads(_sealed_race_start_times(meeting_dir, now))
     if sealed.get("missing") or "1" not in sealed.get("races", {}):
@@ -1564,6 +1669,12 @@ def _run_prerace_impl(
                     log(shadow_output[-500:])
     except Exception as exc:  # observation must never block the production run
         log(f"⚠️ scratched starts shadow 失敗：{type(exc).__name__}: {exc}")
+    try:   # 一定要喺退出對照之後（佢同純引擎輸出逐位比較）、快照之前
+        with timed_prerace_step("model_blend") as step:
+            step["result"] = "failed"
+            step["result"] = apply_model_blend(meeting_dir, gate_mode, frozen_stats.name)
+    except Exception as exc:  # noqa: BLE001 — 混合永遠唔可以阻住現有模型發佈
+        log(f"⚠️ 新模型混合失敗：{type(exc).__name__}: {exc}")
     finally:
         frozen_stats.cleanup()
     try:
