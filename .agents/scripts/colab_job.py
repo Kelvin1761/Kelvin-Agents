@@ -77,6 +77,19 @@ TABICL_CATEGORY = 'hkjc_tabicl_prerace'
 TABICL_RESOURCE = Path(__file__).resolve().parents[1] / 'skills/hkjc_racing/hkjc_daily_auto/resources/hkjc_tabicl_frozen.json'
 TABICL_RESOURCE_SHA256 = '2b71ffecb7e357afd484f66906d3135d3b118209d26ab1fb32dee629db4d45f9'
 
+AU_TABICL_CATEGORY = 'au_tabicl_prerace'
+AU_TABICL_RESOURCE = Path(__file__).resolve().parents[1] / 'skills/au_racing/au_daily_auto/resources/au_tabicl_frozen.json'
+# Fail-closed placeholder until `au_tabicl_freeze.py` runs on the real v3 dev files.
+AU_TABICL_RESOURCE_SHA256 = '652d56f03e578896631d94556c3dfea35f79d93112f29224e5621099e3a8ce1d'
+_AU_DEV_START = date(2026, 8, 5)
+_AU_DEV_END = date(2026, 11, 23)
+_AU_ID_COLS = frozenset({'race_id', 'date', 'horse_no', 'horse'})
+_AU_FORBIDDEN_COL_RE = re.compile(
+    r'(^|_)(odds|market|price|sp|bsp|result|results|finish|pos|actual|'
+    r'dividend|dividends|margin|profit|roi|pnl|verdict|flucs|opening|closing|'
+    r'starting)(_|$)'
+)
+
 
 def _unique_json_keys(pairs):
     result = {}
@@ -174,17 +187,178 @@ def _validate_tabicl(script, inputs, first_start, *, manifest_path=None, clock=N
             raise ValueError('empty meeting or first race already started')
 
 
-def tabicl_options(args):
+def validate_au_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
+    try:
+        return _validate_au_tabicl(script, inputs, first_start, manifest_path=manifest_path, clock=clock, forbidden_dates=forbidden_dates)
+    except OSError as exc:
+        raise ValueError(f'AU TabICL validation source unavailable: {exc}') from exc
+
+
+def _validate_au_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
+    """Validate staged AU TabICL bytes, schema, hashes, Sydney window, and re-prepare parity."""
+    data = AU_TABICL_RESOURCE.read_bytes()
+    if hashlib.sha256(data).hexdigest() != AU_TABICL_RESOURCE_SHA256:
+        raise ValueError('AU TabICL frozen resource hash mismatch')
+    frozen = json.loads(data, object_pairs_hook=_unique_json_keys)
+    if not frozen.get('frozen'):
+        raise ValueError('AU TabICL resource is not frozen')
+    if inspect_file(script)['sha256'] != frozen['cloud_sha256']:
+        raise ValueError('AU TabICL script hash mismatch')
+    expected = frozen['training_sha256']
+    feature_names = sorted(n for n in expected if re.fullmatch(r'features_part_\d{3}\.csv\.gz', n))
+    if not feature_names or set(expected) != set(feature_names) | {'train_labels.csv.gz'}:
+        raise ValueError('AU TabICL frozen training file list mismatch')
+    input_cols = frozen.get('input_columns') or []
+    if not input_cols or len(input_cols) != len(set(input_cols)):
+        raise ValueError('AU TabICL frozen input_columns invalid')
+    if any(_AU_FORBIDDEN_COL_RE.search(str(c).lower()) for c in input_cols):
+        raise ValueError('AU TabICL frozen input_columns contain forbidden market/result column')
+
+    paths = [Path(p) for p in inputs]
+    names = [p.name for p in paths]
+    if len(set(names)) != len(paths) or set(names) != set(expected) | {'prerace.csv'}:
+        raise ValueError('AU TabICL training or prerace input list mismatch')
+    by_name = {p.name: p for p in paths}
+    for name, digest in expected.items():
+        if inspect_file(by_name[name])['sha256'] != digest:
+            raise ValueError(f'AU TabICL training hash mismatch: {name}')
+
+    # Ensure uploaded training labels carry NO SP/odds columns.
+    with gzip.open(by_name['train_labels.csv.gz'], 'rt', encoding='utf-8-sig', newline='') as f:
+        lbl_header = next(csv.reader(f, strict=True), None)
+        if lbl_header != ['race_id', 'horse_no', 'finish_pos']:
+            raise ValueError('AU TabICL train_labels.csv.gz must contain only race_id,horse_no,finish_pos')
+
+    # Ensure training features contain only frozen non-market columns within dev window.
+    for feature_name in feature_names:
+        with gzip.open(by_name[feature_name], 'rb') as raw:
+            if len(raw.read(9_000_000)) >= 9_000_000:
+                raise ValueError('AU TabICL training part must be smaller than 9 MB')
+        with gzip.open(by_name[feature_name], 'rt', encoding='utf-8-sig', newline='') as f:
+            feat_reader = csv.reader(f, strict=True)
+            feat_header = next(feat_reader, None)
+            if feat_header != input_cols:
+                raise ValueError('AU TabICL training features columns mismatch')
+            date_idx = feat_header.index('date')
+            for row in feat_reader:
+                if len(row) != len(feat_header):
+                    raise ValueError('AU TabICL malformed training feature row')
+                try:
+                    tday = date.fromisoformat(row[date_idx])
+                except ValueError as exc:
+                    raise ValueError('AU TabICL invalid training date') from exc
+                if tday < _AU_DEV_START or tday > _AU_DEV_END or tday in forbidden_dates:
+                    raise ValueError('AU TabICL training date outside dev window')
+
+    syd = ZoneInfo('Australia/Sydney')
+    now = (clock or (lambda: datetime.now(syd)))()
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('clock must return timezone-aware datetime')
+    now = now.astimezone(syd)
+    try:
+        start = datetime.fromisoformat(str(first_start).replace('Z', '+00:00'))
+        if start.tzinfo is None or start.utcoffset() is None:
+            raise ValueError('timezone required')
+        start = start.astimezone(syd)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('first race start must be timezone-aware ISO datetime') from exc
+
+    if not manifest_path:
+        raise ValueError('AU TabICL prepare manifest required')
+    manifest_path = Path(manifest_path)
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'), object_pairs_hook=_unique_json_keys)
+        manifest_hash = manifest['prerace_sha256']
+        meetings = manifest['meetings']
+        races = manifest['races']
+        if not isinstance(meetings, list) or not meetings or not isinstance(races, dict) or not races:
+            raise ValueError('empty meetings or races')
+        race_starts = [datetime.fromisoformat(str(r['start_utc']).replace('Z', '+00:00')) for r in races.values()]
+        if any(dt_v.tzinfo is None or dt_v.utcoffset() is None for dt_v in race_starts):
+            raise ValueError('race start missing timezone')
+        earliest = min(race_starts).astimezone(syd)
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError('invalid AU TabICL prepare manifest') from exc
+
+    trusted_root = wongchoi_paths.AU_RACING.resolve()
+    meeting_paths = [Path(m).resolve() for m in meetings]
+    if any(mp.parent != trusted_root for mp in meeting_paths):
+        raise ValueError('AU TabICL meeting outside trusted AU data root')
+
+    current = by_name['prerace.csv']
+    if inspect_file(current)['sha256'] != manifest_hash:
+        raise ValueError('AU TabICL prepare CSV hash mismatch')
+
+    paper_dir = Path(__file__).resolve().parents[1] / 'skills/au_racing/au_daily_auto'
+    if str(paper_dir) not in sys.path:
+        sys.path.insert(0, str(paper_dir))
+    import au_tabicl_paper as au_paper
+    with tempfile.TemporaryDirectory(prefix='au-tabicl-verify-') as verify_dir:
+        fresh = au_paper.prepare(meeting_paths, Path(verify_dir) / 'prepared', clock=lambda: now)
+    if fresh != manifest:
+        raise ValueError('AU TabICL prepare manifest does not match source')
+    if start != earliest:
+        raise ValueError('AU TabICL first race start mismatch')
+    if any(now >= dt_v for dt_v in race_starts):
+        raise ValueError('AU TabICL race already started')
+
+    with current.open(encoding='utf-8-sig', newline='') as f:
+        reader = csv.reader(f, strict=True)
+        header = next(reader, None)
+        if header != input_cols or len(set(header)) != len(header):
+            raise ValueError('AU TabICL prerace columns mismatch')
+        if any(_AU_FORBIDDEN_COL_RE.search(c.lower()) for c in header):
+            raise ValueError('AU TabICL prerace contains forbidden column')
+        date_idx = header.index('date')
+        hnum_idx = header.index('horse_no')
+        race_idx = header.index('race_id')
+        horse_idx = header.index('horse')
+        num_indices = [i for i, c in enumerate(header) if c not in _AU_ID_COLS]
+        count = 0
+        for row in reader:
+            if len(row) != len(header):
+                raise ValueError('AU TabICL malformed row')
+            try:
+                day = date.fromisoformat(row[date_idx])
+            except ValueError as exc:
+                raise ValueError('invalid AU prerace date') from exc
+            if not row[hnum_idx].isdigit() or int(row[hnum_idx]) < 1:
+                raise ValueError('invalid AU horse_no')
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}\|[a-z0-9]+\|[1-9]\d*', row[race_idx]) or row[race_idx].split('|')[0] != row[date_idx]:
+                raise ValueError('invalid AU race_id')
+            if row[horse_idx] != 'h' + row[hnum_idx]:
+                raise ValueError('invalid AU horse identifier')
+            for i in num_indices:
+                value = row[i]
+                if value.strip():
+                    try:
+                        number = float(value)
+                    except ValueError as exc:
+                        raise ValueError('non-numeric AU TabICL feature') from exc
+                    if not math.isfinite(number):
+                        raise ValueError('non-finite AU TabICL feature')
+            if day in forbidden_dates or day != start.date() or not now.date() <= day <= now.date() + timedelta(days=3):
+                raise ValueError('AU TabICL date outside allowed Sydney meeting window')
+            count += 1
+        if not count or now >= start:
+            raise ValueError('empty meeting or first race already started')
+
+
+def prerace_category(args):
     category = getattr(args, 'job_category', '')
-    if category not in ('', TABICL_CATEGORY):
+    if category not in ('', TABICL_CATEGORY, AU_TABICL_CATEGORY):
         raise ValueError('unknown job category')
-    if category == TABICL_CATEGORY:
+    if category in (TABICL_CATEGORY, AU_TABICL_CATEGORY):
         if (args.input_dir or args.repo_bundle or args.split_input_dirs or args.allow_dirty
                 or args.allow_unscanned or args.allow_post_holdout):
             raise ValueError('TabICL disallows extra uploads and overrides')
     elif getattr(args, 'first_race_start', ''):
         raise ValueError('first race start only applies to TabICL')
-    return category == TABICL_CATEGORY
+    return category
+
+
+def tabicl_options(args):
+    return prerace_category(args) == TABICL_CATEGORY
 
 
 def scan_sensitive_text(text, *, name=None):
@@ -588,7 +762,9 @@ def _run_job(args, temp, runner):
             raise ValueError('--allow-unscanned 需要 --title 寫明原因')
         if args.allow_post_holdout and not args.title.strip():
             raise ValueError('--allow-post-holdout 需要 --title 寫明原因')
-        tabicl = tabicl_options(args)
+        cat = prerace_category(args)
+        tabicl = cat == TABICL_CATEGORY
+        au_tabicl = cat == AU_TABICL_CATEGORY
         source = Path(args.script)
         if source.suffix.lower() != '.py':
             raise ValueError('script 必須係 .py 檔案')
@@ -617,6 +793,8 @@ def _run_job(args, temp, runner):
                     scan_sensitive_content(snapshot, source_stream)
             if tabicl and source.name == 'prerace.csv':
                 scan_res = {'unscanned': False}
+            elif au_tabicl and (source.name in ('prerace.csv', 'train_labels.csv.gz') or re.fullmatch(r'features_part_\d{3}\.csv\.gz', source.name)):
+                scan_res = {'unscanned': False}
             elif kind == 'tar':
                 unscanned_files.extend(check_tar(snapshot, MAX_BYTES, cutoff, allow_unscanned, args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=strict))
                 scan_res = {'unscanned': False}
@@ -626,8 +804,11 @@ def _run_job(args, temp, runner):
                 unscanned_files.append(str(source))
             inputs.append({**item, 'path': str(source)})
             direct_inputs.append(item)
-        if tabicl:
-            validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+        if tabicl or au_tabicl:
+            if tabicl:
+                validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+            else:
+                validate_au_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
             expected = getattr(args, 'expected_hashes', None)
             actual = [script['sha256']] + [x['sha256'] for x in direct_inputs]
             if expected is not None and actual != [x['sha256'] for x in expected]:
@@ -738,7 +919,8 @@ def _run_job(args, temp, runner):
         '\n'.join(f"os.makedirs({dest!r}, exist_ok=True)\nwith tarfile.open({('/content/' + Path(item['path']).name)!r}, 'r:gz') as t: t.extractall({dest!r}, filter='data')" for item, dest, _ in archives) +
         f"\nos.makedirs({args.workdir!r}, exist_ok=True)\nos.chdir({args.workdir!r})\n" +
         f"sys.path[:0] = {pythonpaths!r}\nos.environ['PYTHONPATH'] = os.pathsep.join({pythonpaths!r} + [os.environ.get('PYTHONPATH', '')])\n" +
-        f"runpy.run_path({('/content/' + Path(script['path']).name)!r}, run_name='__main__')\n")
+        # 一定要接住回傳值：否則 notebook 會印晒腳本 globals，撞到 regex 之類會炸，計成功都當失敗。
+        f"_ = runpy.run_path({('/content/' + Path(script['path']).name)!r}, run_name='__main__')\n")
     commands.append(['colab', 'exec', '-s', session, '-f', str(wrapper), '--timeout', str(args.timeout)])
     commands.extend([['colab', 'download', '-s', session, remote, local] for remote, local in outputs])
     stop = ['colab', 'stop', '-s', session]
@@ -763,8 +945,11 @@ def _run_job(args, temp, runner):
     try:
         for cmd in commands:
             stage = cmd[1]
-            if tabicl and stage == 'upload':
-                validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+            if (tabicl or au_tabicl) and stage == 'upload':
+                if tabicl:
+                    validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+                else:
+                    validate_au_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
                 if [inspect_file(x['path'])['sha256'] for x in direct] != [x['sha256'] for x in direct]:
                     raise ValueError('staged input sha256 changed')
                 for item, parts in zip(uploads, upload_parts):

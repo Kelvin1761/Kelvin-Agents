@@ -429,7 +429,7 @@ def test_review_done_blocked_when_shutdown_unverified(env):
         return 1
     q.job_runner = run
     assert q.run_once() == 3
-    assert len(q.items('done')) == 1 and (q.root / 'blocked.json').exists()
+    assert not q.items('done') and len(q.items('failed')) == 1 and (q.root / 'blocked.json').exists()
 
 
 def test_review_recovery_success_with_unverified_shutdown(env, monkeypatch):
@@ -448,7 +448,7 @@ def test_review_recovery_success_with_unverified_shutdown(env, monkeypatch):
                                                         'outputs': [cq.colab_job.inspect_file(dest)]}) + '\n')
     fake.fail_list = True
     assert q.recover() == 3
-    assert len(q.items('done')) == 1 and (q.root / 'blocked.json').exists()
+    assert not q.items('done') and len(q.items('running')) == 1 and (q.root / 'blocked.json').exists()
 
 
 def test_review_retries_keep_previous_attempt(env):
@@ -643,3 +643,37 @@ def test_notify_disabled_is_not_sent(monkeypatch):
     fake = SimpleNamespace(send_message=lambda text, audience: {'ok': True, 'status': 'disabled'})
     monkeypatch.setitem(sys.modules, 'racing_telegram', fake)
     assert cq.notify('x') is False
+
+
+def test_recover_reserved_session_without_ownership_stops_only_exact_match(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    path, item = q.items('pending')[0]
+    item.update(pid=123, process_start='old', started=time.time(), reserved_day=cq.today(),
+                session_name='wcq-one-a1b2c3d4', session_reserved=True, attempts=1)
+    q.move(path, 'running', item)
+    fake.names.update({'wcq-one-a1b2c3d4', 'manual-other'})
+    monkeypatch.setattr(cq, 'process_start', lambda pid: None)
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    assert q.recover() == 0
+    assert [c for c in fake.calls if c[1] == 'stop'] == [['colab', 'stop', '-s', 'wcq-one-a1b2c3d4']]
+    assert 'manual-other' in fake.names
+    assert len(q.items('pending')) == 1
+
+
+def test_recover_unblock_stops_failed_reserved_session_only(env, monkeypatch):
+    q, fake, _, add = env
+    add('two')
+    def run(args):
+        fake.names.update({args.session_name, 'unrelated-session'})
+        args.result_record = {'owned': False, 'unverified': True, 'error_stage': 'new', 'error': 'timeout'}
+        return 1
+    q.job_runner = run
+    assert q.run_once() == 3
+    failed = q.items('failed')[0][1]
+    assert failed['session_reserved'] is True
+    target = failed['session_name']
+    assert q.recover(unblock=True) == 0
+    assert [c for c in fake.calls if c[1] == 'stop'] == [['colab', 'stop', '-s', target]]
+    assert 'unrelated-session' in fake.names
+    assert not (q.root / 'blocked.json').exists()

@@ -142,8 +142,13 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
     if args['gpu'] not in colab_job.GPU_CHOICES or any(g not in colab_job.GPU_FALLBACK_CHOICES for g in args['gpu_fallbacks']) or args['dry_run']:
 
         raise ValueError('invalid GPU or dry run')
-    if colab_job.tabicl_options(SimpleNamespace(**args)):
-        colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
+    prerace_cat = colab_job.prerace_category(SimpleNamespace(**args))
+    if prerace_cat:
+        forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
+        if prerace_cat == colab_job.TABICL_CATEGORY:
+            colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=clock, forbidden_dates=forbidden)
+        else:
+            colab_job.validate_au_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=clock, forbidden_dates=forbidden)
         if args['manifest_sha256']:
             try:
                 manifest_hash = colab_job.inspect_file(Path(args['prepare_manifest']))['sha256']
@@ -195,6 +200,10 @@ class Queue:
         before = hashes(args)
         if args['job_category'] == colab_job.TABICL_CATEGORY:
             colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=self.clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
+            if before != hashes(args):
+                raise ValueError('input changed during validation')
+        elif args['job_category'] == colab_job.AU_TABICL_CATEGORY:
+            colab_job.validate_au_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=self.clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
             if before != hashes(args):
                 raise ValueError('input changed during validation')
         item = dict(id=ident, args=args, title=title, priority=priority, est_cu=est_cu,
@@ -284,7 +293,7 @@ class Queue:
             atomic(self.root / 'running' / (item['id'] + '.json'), item)
         args.clock = self.clock
         args.ownership_callback = persist_ownership
-        if item['args'].get('job_category') == colab_job.TABICL_CATEGORY:
+        if item['args'].get('job_category') in (colab_job.TABICL_CATEGORY, colab_job.AU_TABICL_CATEGORY):
             args.expected_hashes = item['hashes']
         start = time.monotonic()
         try:
@@ -312,6 +321,13 @@ class Queue:
                             break
                         path, job = pending[0]
                         attempted.add(job['id'])
+                        if (job['args'].get('job_category') == colab_job.AU_TABICL_CATEGORY
+                                and (self.root.parent / 'verdict.json').exists()):
+                            job['status'] = 'cancelled'
+                            job['cancelled'] = True
+                            job['error'] = 'cancelled: verdict_frozen'
+                            self.move(path, 'failed', job)
+                            continue
                         try:
                             job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock)
                         except (ValueError, TypeError, KeyError) as exc:
@@ -339,7 +355,8 @@ class Queue:
                         for key in ('exit_code', 'error', 'shutdown', 'next_try_at'):
                             job.pop(key, None)
                         job.update(pid=os.getpid(), process_start=start, started=time.time(), reserved_day=today(),
-                                   session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8], attempts=job['attempts'] + 1)
+                                   session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8],
+                                   session_reserved=True, attempts=job['attempts'] + 1)
                         serial = job.get('attempt_serial', 0) + 1
                         job['attempt_serial'] = serial
                         dest = self.root / 'results' / job['id'] / f'attempt-{serial}'
@@ -372,7 +389,7 @@ class Queue:
                             job['next_try_at'] = time.time() + min(7200, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
                         outputs_ok = self.outputs_ok(job, record)
                         execution_ok = record.get('execution_ok', code == 0) and outputs_ok
-                        if execution_ok:
+                        if execution_ok and status == 'stopped':
                             target = 'done'
                         elif status != 'stopped':
                             target = 'failed'
@@ -407,10 +424,21 @@ class Queue:
             manually_cleared = set()
             if unblock and blocked.exists():
                 b = json.loads(blocked.read_text())
+                reserved_sessions = set()
+                for state in ('running', 'failed'):
+                    for _, j in self.items(state):
+                        if not (j.get('session_reserved') and j.get('session_name')):
+                            continue
+                        if state == 'running' and j.get('pid') and process_start(j['pid']) == j.get('process_start'):
+                            continue
+                        if state == 'failed' and j.get('shutdown') == 'stopped':
+                            continue
+                        reserved_sessions.add(j['session_name'])
                 for incident in b['incidents']:
-                    status = self.verify(incident['session_name'], len(self.items('running')), owned=incident.get('owned', False))
+                    inc_owned = bool(incident.get('owned', False)) or incident['session_name'] in reserved_sessions
+                    status = self.verify(incident['session_name'], len(self.items('running')), owned=inc_owned)
                     if status != 'stopped':
-                        self.block(status, incident['session_name'], incident.get('owned', False))
+                        self.block(status, incident['session_name'], inc_owned)
                         return 3
                     manually_cleared.add(incident['session_name'])
                 blocked.unlink()
@@ -429,8 +457,10 @@ class Queue:
                             except (ValueError, AttributeError):
                                 continue
                 evidence = job.get('ownership', {})
+                reserved = bool(job.get('session_reserved') and job.get('session_name'))
                 owned = bool((record and record.get('owned')) or
-                             (evidence.get('session_name') == job['session_name'] and isinstance(evidence.get('time'), (int, float))))
+                             (evidence.get('session_name') == job['session_name'] and isinstance(evidence.get('time'), (int, float))) or
+                             reserved)
                 status = ('unverified' if not owned and job['session_name'] not in manually_cleared else
                           self.verify(job['session_name'], len(self.items('running')) - 1, owned=owned))
                 if status != 'stopped':
@@ -440,10 +470,10 @@ class Queue:
                     job['charges'].extend(split_charge(job['started'], max(time.time(), job['started'] + 1), job['est_cu'], job['args']['gpu']))
                 outputs_ok = bool(record and (record.get('execution_ok') is True or record.get('ok') is True)
                                   and self.outputs_ok(job, record))
+                if status != 'stopped':
+                    return 3
                 if outputs_ok:
                     target = 'done'
-                elif status != 'stopped':
-                    return 3
                 else:
                     job['error'] = job.get('error') or 'worker died; reservation retained'
                     target = 'failed' if job['attempts'] >= job['max_attempts'] else 'pending'

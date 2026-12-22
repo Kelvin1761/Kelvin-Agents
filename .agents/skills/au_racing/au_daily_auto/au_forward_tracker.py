@@ -37,6 +37,10 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("au_tabicl_paper", "AU TabICL 賽前封存紙上 forward", "EXP-20261222-43",
+                "au_tabicl_paper", 2000, "場",
+                "至少 40 個賽日而且 2,000 場；夠數自動判一次並凍結（主尺頭馬 Δll bootstrap 10,000 次、AUC／Gold／Good 護欄）；PASS 交 Kelvin 決定，唔自動上線",
+                status_file="au-tabicl-paper-status.json", ready_from_status=True),
     ForwardTest("refund_fav_v1", "退款優惠：市場第 1 熱門 <4 倍（紙上）", "EXP-20261222-23",
                 "status_file", 1000, "注", "至少 30 個賽日；按連實際退款 ROI 的信賴區間凍結判決",
                 status_file="au-refund-pick-status.json", ready_from_status=True),
@@ -243,6 +247,34 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         return _benter_progress(work_dir, test.minimum, "sb_early" if test.kind.endswith("sb_early") else "bf_t10")
     if test.kind in ("benter_place_bf_t10", "benter_place_sb_early"):
         return _benter_place_progress(work_dir, test.minimum, "sb_place_early" if test.kind.endswith("sb_early") else "bf_place_t10")
+    if test.kind == "au_tabicl_paper":
+        import au_tabicl_paper
+        import codex_delegate
+        paper_root = codex_delegate.control_root() / "au_tabicl_paper"
+        status_path = codex_delegate.control_root() / test.status_file
+        try:
+            status = au_tabicl_paper.settle(paper_root, status_out=status_path)
+        except Exception as exc:  # noqa: BLE001 — isolate this arm
+            out["error"] = f"au_tabicl_paper {type(exc).__name__}"
+            return out
+        count = int(status.get("races_collected") or 0)
+        minimum = int(status.get("target_races") or test.minimum)
+        days = int(status.get("days_collected") or 0)
+        target_days = int(status.get("target_days") or 40)
+        missed = int(status.get("missed_races") or 0)
+        missed_meetings = int(status.get("missed_meetings") or 0)
+        evaluation = status.get("evaluation")
+        ready = bool(status.get("ready"))
+        done = isinstance(evaluation, dict) and evaluation.get("verdict") in ("PASS", "撤回", "未證實")
+        missed_parts = []
+        if missed:
+            missed_parts.append(f"漏 {missed} 場")
+        if missed_meetings:
+            missed_parts.append(f"場次級 {missed_meetings} 個")
+        day_note = f"賽日 {days}/{target_days}" + (f"・{'・'.join(missed_parts)}" if missed_parts else "")
+        return {"count": count, "minimum": minimum, "ready": ready, "done": done,
+                "verdict": evaluation.get("verdict") if done else None,
+                "day_note": day_note, "excluded": status.get("excluded"), "error": ""}
     if test.kind == "wet_cohort":
         import au_cohort_residual_forward as wet
         root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData" / "WongChoiControl")
@@ -801,7 +833,7 @@ def _board_note(test, item):
         return item["error"]
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
-    verdict = f"判決：{item['verdict']}" if test.key == "refund_fav_v1" and item.get("verdict") else ""
+    verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper") and item.get("verdict") else ""
     parts = [item.get("day_note"), verdict, test.action if item["ready"] else ""]
     return "，".join(filter(None, parts))
 

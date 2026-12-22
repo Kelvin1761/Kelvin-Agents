@@ -315,10 +315,10 @@ test("mobile bottom tab bar carries every sport and stacks above the betting bar
     assert.match(html, new RegExp(`id="tabbar-${sport}"[^>]*onclick="showSport\\('${sport}'\\)"`));
   }
   assert.match(html, /id="tabbar-portfolio"/);
-  // 試驗模型只有香港馬：喺香港分頁入面、ROI 隔籬，唔係頂層分類（Kelvin 2026-12-22）
+  // 試驗模型喺香港同澳洲分頁入面、ROI 隔籬，唔係頂層分類
   assert.doesNotMatch(html, /id="(?:tabbar|sport)-trial"/);
   assert.match(html, /id="nav-roi"[^\n]*\n\s*<a href="#" id="nav-trial"[^>]*onclick="showTrial\(\)/);
-  assert.match(html, /trialNav\.style\.display = activeRegion === 'hkjc'/);
+  assert.match(html, /trialNav\.style\.display = \['hkjc', 'au'\]\.includes\(activeRegion\)/);
   // render() has to drive both navs off the same active sport.
   assert.match(html, /const tab = document\.getElementById\(`tabbar-\$\{sport\}`\);/);
   assert.match(html, /aria-current/);
@@ -4806,6 +4806,27 @@ test('trial model renders results, empty states, escapes names and switches tabs
   api.showSport('hkjc'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','dashboard']);
   assert.match(loadTemplateFunctions().renderTrialModel(),/等第一個賽日賽果/);
   assert.match(loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{status:'unavailable'}}).renderTrialModel(),/暫時讀唔到資料/);
+});
+
+test('AU trial model renders sealed rankings, probabilities, progress, empty states and stays on AU tab', () => {
+  const horse = {no:'1',name:'<script>bad</script>',p_win:.25,p_top3:.61,mix_p:.28,engine_p:.20,rank_mix:1,rank_engine:2,rank_tabicl:1};
+  const progress = {races_sealed:12,days_sealed:1,races_collected:0,days_collected:0,target_races:2000,target_days:40,missed_races:2,ready:false,done:false};
+  const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,au_trial_model:{progress,verdict:null,meetings:[{date:'2026-12-23',meeting:'2026-12-23 Randwick Race 1-8',races:[{race:'1',horses:[horse]}]}]}});
+  api.showTrial('au');
+  assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','trial']);
+  const html = api.renderTrialModel();
+  assert.match(html,/試驗・唔入分・未證實/);
+  assert.match(html,/25\.0%/); assert.match(html,/61\.0%/);
+  assert.match(html,/贏機率/); assert.match(html,/入位機率/);
+  assert.match(html,/首選唔同/);
+  assert.match(html,/0\/2000/); assert.match(html,/漏 <strong>2<\/strong> 場/);
+  assert.match(html,/&lt;script&gt;bad&lt;\/script&gt;/); assert.doesNotMatch(html,/<script>bad<\/script>/);
+  const emptyApi = loadTemplateFunctions();
+  emptyApi.showTrial('au');
+  assert.match(emptyApi.renderTrialModel(),/等第一個賽日封存/);
+  const errApi = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,au_trial_model:{status:'unavailable'}});
+  errApi.showTrial('au');
+  assert.match(errApi.renderTrialModel(),/暫時讀唔到資料/);
 });
 
 test('Each-way parlay binds every leg to the current top pick', () => {

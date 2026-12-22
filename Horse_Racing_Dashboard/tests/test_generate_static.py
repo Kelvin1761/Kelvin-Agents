@@ -681,3 +681,39 @@ def test_trial_feed_is_whitelisted_and_failure_is_isolated():
     def fail(root, today):
         raise RuntimeError('test')
     assert run(fail)[0] == {'status': 'unavailable'}
+
+
+def test_au_trial_feed_is_whitelisted_and_failure_is_isolated():
+    au_trial = {
+        'progress': {
+            'races_sealed': 2, 'days_sealed': 1, 'races_collected': 0, 'days_collected': 0,
+            'target_races': 2000, 'target_days': 40, 'missed_races': 0, 'ready': False, 'done': False,
+            'secret_stat': 999,
+        },
+        'verdict': None,
+        'meetings': [{
+            'date': '2026-12-23', 'meeting': '2026-12-23 Randwick Race 1-8',
+            'races': [{
+                'race': '1', 'start_utc': '2026-12-23T02:00:00+00:00', 'sealed_at': '2026-12-22T12:00:00+00:00',
+                'horses': [{
+                    'no': '1', 'name': '<au-horse>', 'p_win': 0.25, 'p_top3': 0.55,
+                    'mix_p': 0.28, 'engine_p': 0.22, 'rank_mix': 1, 'rank_engine': 2, 'rank_tabicl': 1,
+                    'odds': 4.5, 'ability': 75.0, 'features': {'f_form_score': 70},
+                }],
+            }],
+        }],
+    }
+    def run(build):
+        data = {'meetings': [], 'races': {}, 'consensus': {}, 'roi': {}}
+        with patch.dict(sys.modules, {'au_trial_model_feed': SimpleNamespace(build=build)}):
+            html = generate_static.generate_html(data)
+        return data['au_trial_model'], html
+    result, html = run(lambda root, status_file: au_trial)
+    assert result['progress']['races_sealed'] == 2
+    assert 'secret_stat' not in result['progress']
+    h = result['meetings'][0]['races'][0]['horses'][0]
+    assert 'odds' not in h and 'ability' not in h and 'features' not in h
+    assert '\\u003cau-horse>' in html
+    def fail(root, status_file):
+        raise RuntimeError('test')
+    assert run(fail)[0] == {'status': 'unavailable'}

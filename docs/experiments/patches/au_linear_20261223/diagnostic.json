@@ -1,0 +1,502 @@
+{
+  "schema": "au-linear-diagnostic/v1",
+  "weights": [
+    {
+      "column": "ability",
+      "mean_standardized_weight": 0.3720453541285219,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.3594600248088634,
+        0.3245576298697948,
+        0.35481906506765387,
+        0.44934469676777533
+      ],
+      "engine_role": "composite_score",
+      "engine_effective_weight": 1.0,
+      "engine_direction": "+"
+    },
+    {
+      "column": "m_stability",
+      "mean_standardized_weight": -0.01995525059905515,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        -0.030700604112285895,
+        -0.005455261132388436,
+        -0.015440450381122099,
+        -0.02822468677042417
+      ],
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.33568,
+      "engine_direction": "+"
+    },
+    {
+      "column": "m_pace_perf",
+      "mean_standardized_weight": 0.048495240235134005,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.049614989249572895,
+        0.04576895610753889,
+        0.05043212760632757,
+        0.048164887977096685
+      ],
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.1441,
+      "engine_direction": "+"
+    },
+    {
+      "column": "m_race_shape",
+      "mean_standardized_weight": 0.026521082989343463,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.016851249280311297,
+        0.026840073934870635,
+        0.039369658515134555,
+        0.023023350227057378
+      ],
+      "engine_role": "report_only_dimension",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "m_jockey_trainer",
+      "mean_standardized_weight": 0.09238962903818691,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.08995370702958894,
+        0.10231151237680369,
+        0.09622391451714718,
+        0.08106938222920783
+      ],
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.841718,
+      "engine_direction": "+"
+    },
+    {
+      "column": "m_class_weight",
+      "mean_standardized_weight": 0.01245222387346183,
+      "sign_consistent_folds": 3,
+      "fold_count": 4,
+      "fold_weights": [
+        -0.0009919287432002158,
+        0.01993075628038241,
+        0.01865570303943315,
+        0.012214364917231985
+      ],
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.375919,
+      "engine_direction": "+"
+    },
+    {
+      "column": "m_track",
+      "mean_standardized_weight": 0.033544024668484794,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.03549114609711594,
+        0.03344411604464872,
+        0.03376530892195037,
+        0.03147552761022415
+      ],
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.095992,
+      "engine_direction": "+"
+    },
+    {
+      "column": "m_form_line",
+      "mean_standardized_weight": 0.04263788445836268,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.048723629163016514,
+        0.043763535346785586,
+        0.037659299431802094,
+        0.04040507389184651
+      ],
+      "engine_role": "report_only_dimension",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "m_preparation",
+      "mean_standardized_weight": 0.03276354103136607,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.03220410256479374,
+        0.03586851059109327,
+        0.035217729753216014,
+        0.02776382121636127
+      ],
+      "engine_role": "ranking_dimension",
+      "engine_effective_weight": 0.18652,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_form_score",
+      "mean_standardized_weight": 0.11812508228375321,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.11682331943704725,
+        0.12162962701057663,
+        0.1251170431785035,
+        0.10893033950888545
+      ],
+      "engine_role": "unweighted_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_trial_score",
+      "mean_standardized_weight": 0.08903042227023375,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.09994209818676991,
+        0.09019323807344234,
+        0.08435064334587664,
+        0.08163570947484612
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_sectional_score",
+      "mean_standardized_weight": -0.011569062714686652,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        -0.0040084168483389875,
+        -0.008334936092776848,
+        -0.01088284850945559,
+        -0.023050049408175184
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_pace_map_score",
+      "mean_standardized_weight": 0.026552613498487865,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.01610325961843645,
+        0.026070884725079495,
+        0.03998644025890536,
+        0.024049869391530143
+      ],
+      "engine_role": "unweighted_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_jockey_score",
+      "mean_standardized_weight": 0.08197665237709291,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.07439854037362682,
+        0.08657775416939846,
+        0.08640668948949537,
+        0.080523625475851
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.280572,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_trainer_score",
+      "mean_standardized_weight": 0.07084590465967247,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.07856340502264367,
+        0.08002619990779158,
+        0.07088418794715232,
+        0.05390982576110229
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.240491,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_jockey_horse_fit_score",
+      "mean_standardized_weight": 0.012441200068066986,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.005924039767829454,
+        0.0201514321190113,
+        0.015566061991290724,
+        0.008123266394136465
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.320654,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_class_score",
+      "mean_standardized_weight": 0.022399708203189005,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.015567333256033338,
+        0.026714760610974185,
+        0.025364978966427466,
+        0.02195175997932102
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.056388,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_rating_score",
+      "mean_standardized_weight": 0.013560597932044074,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        4.183458098091554e-05,
+        0.02072335306915743,
+        0.020153997514444737,
+        0.013323206563593214
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.263143,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_weight_score",
+      "mean_standardized_weight": 0.0011337975577077127,
+      "sign_consistent_folds": 2,
+      "fold_count": 4,
+      "fold_weights": [
+        0.0,
+        0.00010788164423782748,
+        -0.003781938285365144,
+        0.008209246871958167
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_distance_score",
+      "mean_standardized_weight": 0.047871254859672176,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.040211961134194014,
+        0.04620954498797362,
+        0.057069685667363,
+        0.04799382764915808
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_track_score",
+      "mean_standardized_weight": 0.033544024668484794,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.03549114609711594,
+        0.03344411604464872,
+        0.03376530892195037,
+        0.03147552761022415
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.095992,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_formline_score",
+      "mean_standardized_weight": 0.04263788445836268,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.048723629163016514,
+        0.043763535346785586,
+        0.037659299431802094,
+        0.04040507389184651
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_consistency_score",
+      "mean_standardized_weight": -0.05767103850226811,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        -0.04908132700736423,
+        -0.06592065972394619,
+        -0.060066926809057467,
+        -0.05561524046870457
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_performance_quality_score",
+      "mean_standardized_weight": 0.13267846888589677,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.145570568379711,
+        0.13540465398910673,
+        0.1280225736114967,
+        0.12171607956327266
+      ],
+      "engine_role": "unweighted_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_health_score",
+      "mean_standardized_weight": 0.045216188723152355,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.053987065701558874,
+        0.04340659702308888,
+        0.04161544681130107,
+        0.04185564535666062
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_confidence_score",
+      "mean_standardized_weight": -0.035216607587547064,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        -0.023178242742889488,
+        -0.03621780127031765,
+        -0.04124713868814535,
+        -0.04022324764883575
+      ],
+      "engine_role": "report_only_leaf",
+      "engine_effective_weight": 0.0,
+      "engine_direction": "0"
+    },
+    {
+      "column": "f_pace_figure_score",
+      "mean_standardized_weight": 0.048466790364487734,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.049640458251224144,
+        0.045840423499093924,
+        0.050232165239284005,
+        0.048154114468348864
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.1441,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_preparation_score",
+      "mean_standardized_weight": 0.06372036421600265,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.03952530447150465,
+        0.06444401910363856,
+        0.07690048881571394,
+        0.07401164447315343
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.09326,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_form_quality_score",
+      "mean_standardized_weight": -0.020448818164676107,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        -0.03125520742900392,
+        -0.0058992266231365385,
+        -0.015870057871941196,
+        -0.02877078073462278
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.33568,
+      "engine_direction": "+"
+    },
+    {
+      "column": "f_trial_speed_score",
+      "mean_standardized_weight": 0.020638849246193722,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.02536408054851402,
+        0.02365508601876557,
+        0.02033997598968028,
+        0.013196254427815024
+      ],
+      "engine_role": "ranking_leaf",
+      "engine_effective_weight": 0.09326,
+      "engine_direction": "+"
+    },
+    {
+      "column": "barrier",
+      "mean_standardized_weight": 0.05355408840229062,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        0.044533895086117326,
+        0.052342403335691304,
+        0.07159475034019736,
+        0.045745304847156484
+      ],
+      "engine_role": "overlay_input (draw_feature, field>=8 inner +)",
+      "engine_effective_weight": null,
+      "engine_direction": "-"
+    },
+    {
+      "column": "weight_kg",
+      "mean_standardized_weight": -0.05032978091711554,
+      "sign_consistent_folds": 4,
+      "fold_count": 4,
+      "fold_weights": [
+        -0.032844006622770816,
+        -0.051854104695467335,
+        -0.06264970517746424,
+        -0.053971307172759775
+      ],
+      "engine_role": "proxy_input (unrated handicap proxy)",
+      "engine_effective_weight": null,
+      "engine_direction": "0"
+    }
+  ],
+  "scored_races": 1600,
+  "scored_days": 36,
+  "historical_delta_ll": 0.013258337012223622,
+  "day_influence_sd": 0.03805991926578653,
+  "day_mean_sd": 0.04745170435605694,
+  "races_per_day": 44.44444444444444,
+  "power_80pct_two_sided_5pct": {
+    "0.0133": {
+      "days": 100,
+      "races": 4445
+    },
+    "0.00665": {
+      "days": 400,
+      "races": 17778
+    }
+  },
+  "caveat": "Post-hoc dev diagnostic; coefficients on correlated features cannot directly be compared to engine coefficients or used as scoring evidence."
+}

@@ -1355,6 +1355,36 @@ def generate_html(data):
     except Exception as exc:  # noqa: BLE001 - optional display must not block build
         print(f"   ⚠️ 未能讀取試驗模型 ({type(exc).__name__}: {exc})")
         data["hkjc_trial_model"] = {"status": "unavailable"}
+    # AU TabICL trial feed (EXP-20261222-43) is display-only; never block the dashboard.
+    try:
+        au_daily = str(Path(__file__).resolve().parent.parent / ".agents/skills/au_racing/au_daily_auto")
+        if au_daily not in sys.path:
+            sys.path.insert(0, au_daily)
+        from au_trial_model_feed import build as build_au_trial
+        from wongchoi_paths import control_state_root
+        ctrl = control_state_root()
+        au_trial = build_au_trial(ctrl / "au_tabicl_paper", ctrl / "au-tabicl-paper-status.json")
+        p_keys = ("races_sealed", "days_sealed", "races_collected", "days_collected",
+                  "target_races", "target_days", "missed_races", "ready", "done")
+        h_keys = ("no", "name", "p_win", "p_top3", "mix_p", "engine_p", "rank_mix", "rank_engine", "rank_tabicl")
+        prog = au_trial.get("progress") or {}
+        data["au_trial_model"] = {
+            "progress": {k: prog.get(k) for k in p_keys},
+            "verdict": au_trial.get("verdict") if au_trial.get("verdict") in ("PASS", "撤回", "未證實") else None,
+            "meetings": [{
+                "date": m["date"],
+                "meeting": m["meeting"],
+                "races": [{
+                    "race": r["race"],
+                    "start_utc": r.get("start_utc", ""),
+                    "sealed_at": r.get("sealed_at", ""),
+                    "horses": [{k: h.get(k) for k in h_keys} for h in r["horses"]],
+                } for r in m["races"]],
+            } for m in (au_trial.get("meetings") or [])],
+        }
+    except Exception as exc:  # noqa: BLE001 - optional display must not block build
+        print(f"   ⚠️ 未能讀取 AU 試驗模型 ({type(exc).__name__}: {exc})")
+        data["au_trial_model"] = {"status": "unavailable"}
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
@@ -1894,7 +1924,7 @@ def main():
     html = generate_html(html_payload)
     # generate_html rebuilds the live sports feed on the copy it is handed;
     # carry that back so the snapshot JSON does not ship yesterday's feed.
-    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund", "hkjc_trial_model"):
+    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund", "hkjc_trial_model", "au_trial_model"):
         if key in html_payload:
             data[key] = html_payload[key]
     

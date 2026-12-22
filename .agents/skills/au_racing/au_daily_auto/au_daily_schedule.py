@@ -2513,6 +2513,130 @@ def step_forward_tracker(runlog: RunLog) -> bool:
     return True
 
 
+def _tabicl_record_skips(day, folders, reason):
+    import au_tabicl_paper as paper
+    import codex_delegate
+    root = codex_delegate.control_root() / "au_tabicl_paper"
+    sealed = {paper._canonical_missed_id(s.get("race_id", "")) for s in paper._load_seals(root)}
+    missed = []
+    for folder in folders:
+        folder = Path(folder)
+        race_nos = set(paper._meeting_logic_races(folder))
+        if not race_nos:
+            try:
+                timetable = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))
+                race_nos.update(str(n) for n in (timetable.get("races") or {}))
+            except (OSError, ValueError, TypeError):
+                pass
+        if race_nos:
+            for race in sorted(race_nos):
+                rid = f"{day}|{folder.name}|{race}"
+                if paper._canonical_missed_id(rid) not in sealed:
+                    missed.append({"race_id": rid, "reason": reason})
+        else:
+            rid = f"{day}|{folder.name}|*"
+            if paper._canonical_missed_id(rid) not in sealed:
+                missed.append({"race_id": rid, "reason": reason, "level": "meeting"})
+    paper._record_missed(root, day, missed)
+
+
+def step_au_tabicl_paper_health(runlog: RunLog) -> dict | None:
+    """morning / evening 開頭檢查最近一次 AU TabICL 紙上 forward 狀態。"""
+    try:
+        import au_tabicl_paper as paper
+        import codex_delegate
+
+        root = codex_delegate.control_root() / "au_tabicl_paper"
+        res = paper.check_recent_run(root)
+        if res.get("warn") and res.get("message"):
+            runlog.warn(str(res["message"]))
+            try:
+                alert_now(runlog, str(res["message"]))
+            except Exception:  # notification must not interrupt scheduling
+                pass
+            runlog.step("au-tabicl-paper-health", "warning",
+                        reasons=res.get("reasons"), recovered=res.get("recovered"),
+                        stop_verified=res.get("stop_verified"))
+        return res
+    except Exception as exc:  # noqa: BLE001 — 紙上 forward 健康檢查永遠唔影響正式排程
+        runlog.warn(f"AU TabICL 狀態檢查例外（唔影響正式結果）：{type(exc).__name__}: {exc}")
+        return None
+
+
+def step_au_tabicl_paper(runlog: RunLog, analysed: list[Path], *, total_timeout: int = 2400) -> bool:
+    """EXP-20261222-43 AU TabICL 賽前封存紙上 forward（detached supervisor，即刻返回）。
+    任何失敗只記 warning，永遠唔影響正式結果或 exit code；子程序唔會繼承 AU 鎖。"""
+    if not analysed:
+        return True
+    try:
+        import au_tabicl_paper as paper
+        import codex_delegate
+
+        paper_root = codex_delegate.control_root() / "au_tabicl_paper"
+        if (paper_root / "verdict.json").exists():
+            paper._cancel_pending_jobs(paper_root)
+            runlog.step("au-tabicl-paper", "skipped", reason="verdict_frozen")
+            return True
+
+        failed_keys = _failed_meeting_keys(runlog)
+        by_day: dict[str, list[Path]] = {}
+        for folder in analysed:
+            p = Path(folder)
+            if _meeting_identity(p.name) in failed_keys:
+                day = p.name[:10]
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                    _tabicl_record_skips(day, [p], "analysis_failed")
+                continue
+            day = p.name[:10]
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                by_day.setdefault(day, []).append(p)
+        if not by_day:
+            return True
+
+        script = HERE / "au_tabicl_paper.py"
+        log_dir = paper_root / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["PATH"] = f"{Path.home() / '.local/bin'}:/opt/homebrew/bin:/usr/local/bin:{env.get('PATH', '/usr/bin:/bin')}"
+
+        launched = []
+        ok = True
+        for day, folders in sorted(by_day.items()):
+            cmd = [
+                sys.executable, str(script), "supervise",
+                "--day", day,
+                "--root", str(paper_root),
+                "--total-timeout", str(max(1, int(total_timeout))),
+            ]
+            for folder in sorted(folders, key=lambda x: x.name):
+                cmd.extend(["--meeting", str(folder)])
+            log_path = log_dir / f"supervise-{day}.log"
+            try:
+                with log_path.open("a", encoding="utf-8") as log_f:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=PROJECT_ROOT,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_f,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                        close_fds=True,
+                        env=env,
+                    )
+                launched.append({"date": day, "pid": proc.pid, "log": str(log_path)})
+            except Exception as exc:  # noqa: BLE001
+                ok = False
+                _tabicl_record_skips(day, folders, "supervisor_launch_failed")
+                runlog.warn(f"AU TabICL 紙上 forward {day} 啟動 supervisor 失敗（唔影響正式結果）：{type(exc).__name__}: {exc}")
+                launched.append({"date": day, "error": f"{type(exc).__name__}: {exc}"})
+        runlog.step("au-tabicl-paper", "started" if ok else "warning", days=len(by_day), detail=launched)
+        return ok
+    except Exception as exc:  # noqa: BLE001 — 紙上 forward 永遠唔影響正式結果
+        runlog.warn(f"AU TabICL 紙上 forward 例外（唔影響正式結果）：{type(exc).__name__}: {exc}")
+        runlog.step("au-tabicl-paper", "warning", detail=f"{type(exc).__name__}: {exc}")
+        return False
+
+
 def step_speed_shadow(runlog: RunLog) -> bool:
     """Advance the blind EXP-20260927-02 terminal without changing live ranks.
 
@@ -6967,6 +7091,8 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
     analysed: list[Path] = []
     temporary = False
 
+    step_au_tabicl_paper_health(runlog)
+
     if not args.skip_review:
         try:
             archived = step_review_archive(runlog, review_day,
@@ -7067,6 +7193,9 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
             })
             for day in days:
                 push_betting(runlog, day, "list")
+        if (publishable and analysed and not args.skip_deploy and not args.skip_analysis
+                and not getattr(args, "skip_speed_shadow", False)):
+            step_au_tabicl_paper(runlog, analysed)
         return finish_run(runlog, ok, temporary)
     finally:
         if publisher is not None:
@@ -7078,6 +7207,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     updated: list[Path] = []
     archived: list[str] = []
     filled: list[Path] = []
+
+    step_au_tabicl_paper_health(runlog)
 
     # ⚠️ 收拾尋日一定要行喺**計合併名單之前**。倒轉嘅話名單會喺覆盤歸檔之前
     # 影低，跟住合併一啲已經搬走嘅 folder，把空殼加返上 dashboard。

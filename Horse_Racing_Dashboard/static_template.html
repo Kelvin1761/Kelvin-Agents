@@ -1127,7 +1127,7 @@
  .tennis-legs .tennis-matchup{gap:5px}.tennis-legs .tennis-versus{padding-left:0}
 }
 
-.trial-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;align-items:start;margin-top:12px}.trial-grid .trial-card{margin:0}.trial-number{text-align:right;flex:none;font-variant-numeric:tabular-nums}.trial-card summary{min-height:44px;display:flex;align-items:center;cursor:pointer}.trial-page{max-width:1000px;margin:auto;padding:24px 16px;color:var(--color-text)}
+.trial-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;align-items:start;margin-top:12px}.trial-grid .trial-card{margin:0}.trial-number{text-align:right;flex:none;font-variant-numeric:tabular-nums}.trial-numbers{display:flex;gap:12px;flex:none}.trial-card summary{min-height:44px;display:flex;align-items:center;cursor:pointer}.trial-page{max-width:1000px;margin:auto;padding:24px 16px;color:var(--color-text)}
 .trial-page h1,.trial-page h2,.trial-page h3{margin:0 0 12px}.trial-page p{color:var(--color-text-secondary);line-height:1.6}.trial-card{background:var(--color-surface);border:1px solid var(--color-border);border-radius:12px;padding:20px;margin:16px 0}.trial-tag{display:inline-block;background:var(--color-surface-alt);color:var(--color-text-secondary);border-radius:6px;padding:4px 8px;font-size:.75rem}.trial-table{overflow-x:auto}.trial-table table{width:100%;border-collapse:collapse;white-space:nowrap}.trial-table th,.trial-table td{padding:10px;border-bottom:1px solid var(--color-border);text-align:right;font-variant-numeric:tabular-nums}.trial-table th:first-child{text-align:left}.trial-card ol{margin:0;padding:0;list-style:none}.trial-card li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--color-border)}.trial-card li small{display:block;color:var(--color-text-secondary)}.trial-number{font-variant-numeric:tabular-nums;text-align:right}.trial-page select,.trial-page summary{min-height:44px}
 </style>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+HK:wght@400;600;700&display=swap" rel="stylesheet">
@@ -1452,6 +1452,14 @@ body { background: var(--color-bg); font-feature-settings: "cv11", "ss01"; }
   .app-header__logo-suffix { display: none; }
   .sport-switch { gap: 6px; padding: 6px 10px; }
   .nav-pill { padding: 8px 11px; }
+}
+/* 香港／澳洲多咗「試驗」一格：窄桌面唔畫分頁圖示，頂欄先唔會闊過畫面 */
+@media (min-width: 769px) and (max-width: 1160px) {
+  .app-header__nav-capsule .nav-pill { padding-left: 9px; padding-right: 9px; }
+  .app-header__nav-capsule .nav-pill svg { display: none; }
+}
+@media (min-width: 769px) and (max-width: 1000px) {
+  .sport-switcher .nav-flag, .sport-switcher .nav-emoji, .sport-switcher svg { display: none; }
 }
 @media (min-width: 769px) and (max-width: 960px) {
   .nav-pill__icon { display: none; }
@@ -6565,7 +6573,6 @@ function renderDashboard() {
       html += `<div class="rboard" style="--rb-cols:${raceBoardColumns(merged.length)};--rb-cols-sm:${raceBoardColumnsPhone(merged.length)}">${merged.map(race =>
         renderRaceCard(selectedMeeting, race, isDualAnalyst, race === nextRace)).join('')}</div>`;
 
-      html += renderParlayPreview(selectedMeeting, (racesData.races_by_analyst || {})[selectedMeeting.parlay_preview?.analyst]);
       html += renderMeetingJackpots(selectedMeeting);
       // Betting panel — consolidated list below all race tiles
       html += renderDashboardBettingPanel(selectedMeeting, merged, isDualAnalyst);
@@ -6986,7 +6993,7 @@ function renderFeatured() {
   };
   return `<div class="tl wc-featured"><header class="tl-head"><div><h2 class="tl-head__title">本日精選</h2><p class="tl-head__sub">${hk?'香港時間':'悉尼時間'} · ${esc(day)}${day > today ? ' · 下個賽日預覽' : ''} · ${all.length} 場</p></div>
     <div class="tl-days" role="group" aria-label="賽日">${switcher}</div></header>
-    ${hk ? '' : renderRefundPicks(day, now)}
+    ${hk ? meetings.filter(m => m.date === day).map(m => renderParlayPreview(m, (getRacesData(m)?.races_by_analyst || {})[m.parlay_preview?.analyst], now)).join('') : renderRefundPicks(day, now)}
     <section class="wc-summary"><div class="wc-head"><h3>${hk?'港馬':'澳馬'}精選 · 獨贏紙上 ROI</h3><span>累計 ${roi}　${net}</span></div>
       <p>${score}</p><div class="wc-small">按全場綜合戰力分差列出明顯領先嘅首選${hk?'':'（澳馬仍在驗證）'}。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></section>
     <div class="wc-tiles">${upcoming.map(card).join('')}</div>
@@ -11903,7 +11910,7 @@ function syncNavState() {
   }
   const trialNav = document.getElementById('nav-trial');
   if (trialNav) {
-    trialNav.style.display = activeRegion === 'hkjc' ? '' : 'none';
+    trialNav.style.display = ['hkjc', 'au'].includes(activeRegion) ? '' : 'none';
     trialNav.className = currentView === 'trial' ? 'nav-pill nav-pill--active' : 'nav-pill';
   }
   if (roiNav) roiNav.className = currentView === 'roi' ? 'nav-pill nav-pill--active' : 'nav-pill';
@@ -11948,42 +11955,72 @@ function renderNow(main) {
 }
 
 // ═══════════════════════════════════════════════
-// Trial rankings are independent of the official blended rankings.
+// Trial rankings are independent of the official rankings (HKJC & AU share one layout/renderer).
 let trialMeetingIndex = 0;
 function setTrialMeeting(value) { trialMeetingIndex = Number(value) || 0; render(); }
-// 試驗模型只有香港馬，所以係香港入面嘅分頁（Kelvin 2026-12-22）；舊連結 ?sport=trial 照開到。
-function showTrial() {
+function showTrial(region) {
+  const target = region === 'au' ? 'au' : (region === 'hkjc' ? 'hkjc' : (activeRegion === 'au' ? 'au' : 'hkjc'));
   activeSport = 'horses';
-  setActiveRegion('hkjc');
+  setActiveRegion(target);
   currentView = 'trial';
   try {
     const url = new URL(window.location.href);
-    url.searchParams.set('sport', 'hkjc');
+    url.searchParams.set('sport', target);
     url.searchParams.set('view', 'trial');
     window.history.replaceState({}, '', url.pathname + url.search + url.hash);
   } catch (_) {}
   render();
   window.scrollTo(0, 0);
 }
+function renderTrialMeetingCards(meetings, rowFn, opts) {
+  const index = Math.max(0, Math.min(trialMeetingIndex, meetings.length - 1));
+  const meeting = meetings[index];
+  const labelFn = opts.labelFn || (m => m.date);
+  const choices = meetings.length ? `<label>揀賽日 <select onchange="setTrialMeeting(this.value)">${meetings.map((m,i) => `<option value="${i}"${i === index ? ' selected' : ''}>${esc(labelFn(m))}</option>`).join('')}</select></label>` : '';
+  const cards = meeting ? (meeting.races || []).map(r => {
+    const horses = Array.isArray(r.horses) ? r.horses : [];
+    const different = opts.isDifferent(horses);
+    const result = opts.resultText ? opts.resultText(r) : '';
+    return `<article class="trial-card"><h3>第 ${esc(r.race)} 場 ${different ? '<span class="trial-tag">首選唔同</span>' : ''}</h3>${result ? `<p>${result}</p>` : ''}<ol>${horses.slice(0,5).map(rowFn).join('')}</ol>${horses.length > 5 ? `<details><summary>展開睇全場</summary><ol start="6">${horses.slice(5).map(rowFn).join('')}</ol></details>` : ''}</article>`;
+  }).join('') : `<p>${esc(opts.emptyRaces || '暫時未有排名。')}</p>`;
+  return `${choices}<div class="trial-grid">${cards}</div>`;
+}
 function renderTrialModel() {
+  const pct = v => typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—';
+  if (activeRegion === 'au') {
+    const feed = DASHBOARD_DATA.au_trial_model || {};
+    const meetings = Array.isArray(feed.meetings) ? feed.meetings : [];
+    const p = feed.progress || {};
+    const sealed = Number(p.races_sealed) || 0, collected = Number(p.races_collected) || 0;
+    const days = Number(p.days_collected) || 0, targetRaces = Number(p.target_races) || 2000, targetDays = Number(p.target_days) || 40;
+    const missed = Number(p.missed_races) || 0;
+    const progressHtml = feed.status === 'unavailable'
+      ? '<p>暫時讀唔到資料。</p>'
+      : (sealed || collected || feed.verdict
+        ? `<p>已封存 <strong>${sealed}</strong> 場・已核實結算 <strong>${collected}/${targetRaces}</strong> 場（賽日 <strong>${days}/${targetDays}</strong>）・漏 <strong>${missed}</strong> 場${feed.verdict ? `・凍結判決：<strong>${esc(feed.verdict)}</strong>` : '（途中唔報勝負）'}</p>`
+        : '<p>等第一個賽日封存</p>');
+    const row = h => `<li><span><strong>${esc(h.no)} ${esc(h.name)}</strong><small>引擎第 ${esc(h.rank_engine)}・混合第 ${esc(h.rank_mix)}</small></span><span class="trial-numbers"><span class="trial-number"><strong>${pct(h.p_win)}</strong><small>贏機率</small></span><span class="trial-number"><strong>${pct(h.p_top3)}</strong><small>入位機率</small></span></span></li>`;
+    const grid = renderTrialMeetingCards(meetings, row, {
+      labelFn: m => m.meeting ? `${m.date} ${m.meeting.replace(/^\d{4}-\d{2}-\d{2}\s+/, '').replace(/\s+Race\s+\d+-\d+$/, '')}` : m.date,
+      isDifferent: horses => horses[0] && Number(horses[0].rank_engine) !== 1,
+      emptyRaces: '等第一個賽日封存',
+    });
+    return `<section class="trial-page"><h1>澳洲試驗模型</h1><span class="trial-tag">試驗・唔入分・未證實</span><p>每日賽前封存一次嘅澳洲 TabICL 紙上測試，唔改正式評分同排名，唔落注。</p><section class="trial-card"><h2>進度</h2>${progressHtml}</section><section><h2>封存排名</h2>${grid}</section><section class="trial-card"><h2>說明</h2><p>贏機率：TabICL 估計頭馬機率。入位機率：TabICL 估計前三名機率。混合排名按凍結權重結合引擎分同 TabICL。</p><p>EXP-20261222-43：夠 2,000 場而且 40 個賽日先判一次並凍結。</p></section></section>`;
+  }
   const feed = DASHBOARD_DATA.hkjc_trial_model || {};
   const meetings = Array.isArray(feed.meetings) ? feed.meetings : [];
   const totals = feed.totals || {}, count = Number(totals.races) || 0;
-  const pct = v => typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—';
   const cols = ['champion', 'top2_any_hit', 'good_positional', 'gold'];
   const table = count ? `<div class="trial-table"><table><thead><tr><th>模型</th><th>首選贏</th><th>頭二有中</th><th>Good</th><th>Gold</th><th>場數</th></tr></thead><tbody>${[['new','新模型'],['current','現有'],['blend','混合']].map(([key,label]) => `<tr><th scope="row">${label}</th>${cols.map(k => `<td>${pct(totals[key]?.[k])}</td>`).join('')}<td>${count}</td></tr>`).join('')}</tbody></table></div>` : '<p>等第一個賽日賽果</p>';
-  const index = Math.max(0, Math.min(trialMeetingIndex, meetings.length - 1));
-  const meeting = meetings[index];
-  const choices = meetings.length ? `<label>揀賽日 <select onchange="setTrialMeeting(this.value)">${meetings.map((m,i) => `<option value="${i}"${i === index ? ' selected' : ''}>${esc(m.date)}</option>`).join('')}</select></label>` : '';
   const row = h => `<li><span><strong>${esc(h.no)} ${esc(h.name)}</strong><small>現有第 ${esc(h.rank_current)}・混合第 ${esc(h.rank_blend)}</small></span><span class="trial-number"><strong>${pct(h.p)}</strong><small>入位機率</small></span></li>`;
-  const cards = meeting ? (meeting.races || []).map(r => {
-    const horses = Array.isArray(r.horses) ? r.horses : [];
-    const first = horses[0], different = first && Number(first.rank_blend) !== 1;
-    const m = r.metrics?.new;
-    const result = m ? `賽前記錄賽果：${m.champion ? '首選贏' : '首選未贏'}・${m.top2_any_hit ? '頭二有中' : '頭二未中'}${m.gold ? '・Gold' : m.good_positional ? '・Good' : ''}` : '';
-    return `<article class="trial-card"><h3>第 ${esc(r.race)} 場 ${different ? '<span class="trial-tag">首選唔同</span>' : ''}</h3>${result ? `<p>${result}</p>` : ''}<ol>${horses.slice(0,5).map(row).join('')}</ol>${horses.length > 5 ? `<details><summary>展開睇全場</summary><ol start="6">${horses.slice(5).map(row).join('')}</ol></details>` : ''}</article>`;
-  }).join('') : '<p>暫時未有排名。</p>';
-  return `<section class="trial-page"><h1>試驗模型</h1><span class="trial-tag">試驗・唔係正式排名</span><p>另一個用歷史賽事訓練嘅模型，單獨排名。正式排名用緊混合，呢頁只作追蹤。</p><section class="trial-card"><h2>成績</h2>${feed.status === 'unavailable' ? '<p>暫時讀唔到資料。</p>' : table}</section><section><h2>賽日排名</h2>${choices}<div class="trial-grid">${cards}</div></section><section class="trial-card"><h2>點解要睇</h2><p>入位機率：模型估計馬匹跑入前三名嘅機會。Good：首兩選都跑入前三。Gold：頭四選包含實際前三名。</p><p>歷史 2,488 場：混合估得準啲，命中率改善未確認。</p></section></section>`;
+  const grid = renderTrialMeetingCards(meetings, row, {
+    isDifferent: horses => horses[0] && Number(horses[0].rank_blend) !== 1,
+    resultText: r => {
+      const m = r.metrics?.new;
+      return m ? `賽前記錄賽果：${m.champion ? '首選贏' : '首選未贏'}・${m.top2_any_hit ? '頭二有中' : '頭二未中'}${m.gold ? '・Gold' : m.good_positional ? '・Good' : ''}` : '';
+    },
+  });
+  return `<section class="trial-page"><h1>試驗模型</h1><span class="trial-tag">試驗・唔係正式排名</span><p>另一個用歷史賽事訓練嘅模型，單獨排名。正式排名用緊混合，呢頁只作追蹤。</p><section class="trial-card"><h2>成績</h2>${feed.status === 'unavailable' ? '<p>暫時讀唔到資料。</p>' : table}</section><section><h2>賽日排名</h2>${grid}</section><section class="trial-card"><h2>點解要睇</h2><p>入位機率：模型估計馬匹跑入前三名嘅機會。Good：首兩選都跑入前三。Gold：頭四選包含實際前三名。</p><p>歷史 2,488 場：混合估得準啲，命中率改善未確認。</p></section></section>`;
 }
 
 // HKJC 即場形勢 (display only: counts of placings on ONE race day, never odds or returns)
@@ -12290,7 +12327,7 @@ function restoreRacingView() {
     raceReturnView = ['timeline','featured'].includes(saved.returnView) ? saved.returnView : 'dashboard';
     featuredDay = saved.featuredDay || null;
     showRace(saved.race);
-  } else if (saved.view === 'trial' && saved.region === 'hkjc') showTrial();
+  } else if (saved.view === 'trial' && ['hkjc', 'au'].includes(saved.region)) showTrial(saved.region);
   else if (saved.view === 'roi') showROI();
   else render();
   if (saved.view !== 'race' && saved.y) window.scrollTo(0, saved.y);
@@ -12367,7 +12404,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const initialInsights = initialSport === 'hkjc' && /[?&]view=insights(?:&|$)/.test(String(window.location?.search || ''));
   const initialTrial = /[?&](?:sport|view)=trial(?:&|$)/.test(String(window.location?.search || ''));
   showSport(initialSport);
-  if (initialTrial) showTrial();
+  if (initialTrial) showTrial(initialSport === 'au' ? 'au' : 'hkjc');
   else if (initialInsights) showInsights();
   else if (initialFeatured) showFeatured();
   else if (initialTimeline) showTimeline();

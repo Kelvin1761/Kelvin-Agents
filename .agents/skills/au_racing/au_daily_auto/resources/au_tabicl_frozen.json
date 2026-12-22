@@ -1,0 +1,87 @@
+{
+  "blend_weights": [
+    0.19080263285720847,
+    0.7259164263558285
+  ],
+  "cloud_sha256": "4001ca08cac558cc807cd0b0dfbf837743eea1dcd465b6e8c3c8a6838bed9db1",
+  "dev_period": [
+    "2026-08-05",
+    "2026-11-23"
+  ],
+  "engine_weight": 0.8502033329849582,
+  "experiment": "EXP-20261222-43",
+  "fit_days": 50,
+  "fit_folds": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "fit_races": 2203,
+  "fit_source_sha256": "4bd7925b0ea705700e0732b418338d0d288dbdf8505c470c0e2187c3e230099d",
+  "frozen": true,
+  "input_columns": [
+    "race_id",
+    "date",
+    "horse_no",
+    "horse",
+    "ability",
+    "m_stability",
+    "m_pace_perf",
+    "m_race_shape",
+    "m_jockey_trainer",
+    "m_class_weight",
+    "m_track",
+    "m_form_line",
+    "m_preparation",
+    "f_form_score",
+    "f_trial_score",
+    "f_sectional_score",
+    "f_pace_map_score",
+    "f_jockey_score",
+    "f_trainer_score",
+    "f_jockey_horse_fit_score",
+    "f_class_score",
+    "f_rating_score",
+    "f_weight_score",
+    "f_distance_score",
+    "f_track_score",
+    "f_formline_score",
+    "f_consistency_score",
+    "f_performance_quality_score",
+    "f_health_score",
+    "f_confidence_score",
+    "f_pace_figure_score",
+    "f_preparation_score",
+    "f_form_quality_score",
+    "f_trial_speed_score",
+    "barrier",
+    "weight_kg",
+    "distance_m",
+    "field_size"
+  ],
+  "model": {
+    "n_estimators": 2,
+    "name": "TabICLv2",
+    "random_state": 20261222
+  },
+  "thresholds": {
+    "auc_ci_low": -0.0015,
+    "bootstrap": 10000,
+    "gold_good_pp": -1.0,
+    "min_days": 40,
+    "min_races": 2000,
+    "seed": 20261222
+  },
+  "training_columns": [
+    "race_id",
+    "horse_no",
+    "finish_pos"
+  ],
+  "training_sha256": {
+    "features_part_001.csv.gz": "65da09acb1124c24f944e4d261c41c7e0e16b1b891a89d376b6badcf8e1b5e5d",
+    "features_part_002.csv.gz": "b56d11015c765efd0802f407e481a562e45837274d415df08d7eb5ef0246af36",
+    "train_labels.csv.gz": "523561211881c90307d0430ab9465288e97bebf269f2c81f51de17ee54ed28f9"
+  },
+  "version": 1
+}
