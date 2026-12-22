@@ -974,10 +974,12 @@ def test_feed_merge_recomputes_bet_return_pick_from_merged_candidates():
                                                     'odds': 2.5, 'p_win': .5, 'p_one_miss': .36, 'ev_bonus': .502, 'state': 'pending', 'legs': [leg] * 3}]}
     ou = lambda d: {'day': d, 'game_tag': 'O_U', 'ticket_id': 'o' + d, 'ev_return': .2, 'price': 5., 'state': 'pending'}
     feed = lambda **k: {'sports': {'nba': {'tracking': {'status': 'valid', 'records': [], 'featured_records': [], **k}}}}
-    out = g._merge_sports_feed(feed(bet_return_days=[day], ou_sgm_buffer_records=[ou('2026-12-24')]),
-                               feed(bet_return_days=[], ou_sgm_buffer_records=[ou('2026-12-23')], bet_return_picks=[]))['sports']['nba']['tracking']
+    out = g._merge_sports_feed(feed(bet_return_days=[day], ou_sgm_over_records=[ou('2026-12-24')], ou_sgm_buffer_records=[{**ou('2026-12-24'), 'ev_return': .9}]),
+                               feed(bet_return_days=[], ou_sgm_over_records=[ou('2026-12-23')], ou_sgm_buffer_records=[{**ou('2026-12-23'), 'ev_return': .9}], bet_return_picks=[]))['sports']['nba']['tracking']
     assert [(p['day'], p['source']) for p in out['bet_return_picks']] == [('2026-12-23', 'milestone'), ('2026-12-24', 'ou')]
-    assert [(r['day'], r['bet_return_pick']) for r in out['ou_sgm_buffer_records']] == [('2026-12-23', False), ('2026-12-24', True)]
+    assert [(r['day'], r['bet_return_pick']) for r in out['ou_sgm_over_records']] == [('2026-12-23', False), ('2026-12-24', True)]
+    # 混合版（有「細」）照保留兩日，但唔參選
+    assert [(r['day'], 'bet_return_pick' in r) for r in out['ou_sgm_buffer_records']] == [('2026-12-23', False), ('2026-12-24', False)]
 
 
 def test_ladbrokes_cross_quote_joins_only_quoted_same_ticket(tmp_path):
@@ -990,3 +992,37 @@ def test_ladbrokes_cross_quote_joins_only_quoted_same_ticket(tmp_path):
     records = [{'day': '2026-12-24', 'ticket_id': 'a'}, {'day': '2026-12-24', 'ticket_id': 'b'}, {'day': '2026-12-25', 'ticket_id': 'a'}]
     assert [r['ladbrokes_price'] for r in nba_tracking._with_ladbrokes_price(records, [tmp_path])] == [6.1, None, None]
     assert nba_tracking._with_ladbrokes_price(records, []) == records
+
+
+def _single_book(tmp_path, **changes):
+    book = {'tag': 'AAA_BBB', 'target_date': '2026-12-24', 'captured_at': '2026-12-23T10:05:00+00:00',
+            'two_way': {'points': {'Luka Doncic': {'line': 24.5, 'over': {'price': 1.8}, 'under': {'price': 2.05}}}}, **changes}
+    (tmp_path / 'Ladbrokes_Odds_AAA_BBB.json').write_text(json.dumps(book))
+
+
+def _single_row(**leg):
+    return {'day': '2026-12-24', 'game_tag': 'AAA_BBB', 'start_time_utc': '2026-12-24T11:00:00+11:00', 'odds': 1.9, 'profit': None,
+            'legs': [{'player': 'Luka Doncic', 'market': 'pts', 'side': 'under', 'ou_line': 24.5, **leg}]}
+
+
+def test_featured_single_shows_same_line_same_side_ladbrokes_price(tmp_path):
+    from services import nba_tracking
+    _single_book(tmp_path)
+    row = nba_tracking._with_ladbrokes_single([_single_row()], [tmp_path])[0]
+    assert (row['ladbrokes_price'], row['odds'], row['profit']) == (2.05, 1.9, None)
+    assert row['ladbrokes_captured_at'].startswith('2026-12-23T10:05')
+
+
+@pytest.mark.parametrize('book, leg', [
+    ({}, {'ou_line': 25.5}), ({}, {'player': 'Someone Else'}), ({}, {'market': 'reb'}),
+    ({'captured_at': '2026-12-24T00:00:00+00:00'}, {}), ({'target_date': '2026-12-23'}, {}), ({'tag': 'AAA_CCC'}, {}),
+    ({'captured_at': '2026-12-22T01:00:00+00:00'}, {}), ({'captured_at': None}, {}), ({'two_way': None}, {}),
+    ({'two_way': {'points': {'Luka Doncic': {'line': 24.5, 'under': {'price': True}}}}}, {}),
+    ({'two_way': {'points': {'Luka Doncic': {'line': 24.5, 'under': {'price': 10 ** 400}}}}}, {}),
+    ({'two_way': {'points': {'Luka Doncic': {'line': 24.5, 'under': {'price': 2.0}}, 'Luka Dončić': {'line': 24.5, 'under': {'price': 1.7}}}}}, {}),
+])
+def test_featured_single_never_guesses_a_ladbrokes_price(tmp_path, book, leg):
+    from services import nba_tracking
+    _single_book(tmp_path, **book)
+    row = _single_row(**leg)
+    assert nba_tracking._with_ladbrokes_single([row], [tmp_path, tmp_path / 'missing']) == [row]

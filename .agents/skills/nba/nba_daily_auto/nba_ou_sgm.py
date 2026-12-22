@@ -1,7 +1,9 @@
 """Paper O/U SGM arms; independent joint probability approximation.
 
 BUFFER = v2（EXP-20261222-07，Kelvin 2026-12-22）：一定三腳、普通 EV > 0 就出、唔限張數、同場腳唔重複、
-損益唔計 Bet Return 退款。v1（EXP-20261221-08）冇出過單就被取代。VALUE（EXP-20261221-09）已停，排程唔再叫。
+損益唔計 Bet Return 退款。
+OVER = v1（EXP-20261222-22，Kelvin 2026-12-22 批）：BUFFER 合資格腳只留「大」，按帶方向緩衝總和排，真報價 ≥2，每場只出一張，
+唔要求模型 EV > 0（探索見模型 EV > 0 嘅腳反而高估）；BUFFER 照記做對照。v1（EXP-20261221-08）冇出過單就被取代。VALUE（EXP-20261221-09）已停，排程唔再叫。
 """
 from __future__ import annotations
 
@@ -29,16 +31,21 @@ from nba_identity import player_name_key
 
 BUFFER = 'nba-ou-sgm-buffer-v2'
 VALUE = 'nba-ou-sgm-value-v1'
-ARMS = (BUFFER, VALUE)
+OVER = 'nba-ou-sgm-over-v1'
+ARMS = (BUFFER, VALUE, OVER)
+MIN_OVER_PRICE = 2.0
+OVER_QUOTES_PER_GAME = 3   # 每場只出一張；多問兩組只為第一組報唔到價時補上
 START = '2026-12-23'
 # 估算 EV（單腳乘積）低過呢條線先唔使問價；入選永遠只睇真報價。大細 SGM 真報價中位只有乘積 0.905 倍（12-22 實測 12 組）。
 MIN_ESTIMATE = -0.10
 FILES = {
     BUFFER: 'ou_sgm_buffer_v2.jsonl',
+    OVER: 'ou_sgm_over_v1.jsonl',
     VALUE: 'ou_sgm_value_v1.jsonl',
 }
 LOCKS = {
     BUFFER: '.ou_sgm_buffer_v2.lock',
+    OVER: '.ou_sgm_over_v1.lock',
     VALUE: '.ou_sgm_value_v1.lock',
 }
 QUOTE_BUDGET_SECONDS = 60
@@ -48,7 +55,7 @@ _SYDNEY = ZoneInfo('Australia/Sydney')
 
 def legs_for_arm(odds, sidecar, arm):
     """Use the frozen sidecar's model probabilities, never reconstruct from results."""
-    if arm not in (BUFFER, VALUE):
+    if arm not in ARMS:
         raise ValueError('unknown arm')
     raw = sidecar.get('legs') or []
     stat_by_market = {value: key for key, value in MARKET.items()}
@@ -70,8 +77,10 @@ def legs_for_arm(odds, sidecar, arm):
         line = pick['ou_line']
         if not math.isclose(line % 1, .5, abs_tol=1e-9):
             continue
+        if arm == OVER and pick['side'] != 'over':
+            continue
         buffer = signed_buffer(pick, raw, require_ratio=True)
-        if arm == BUFFER:
+        if arm in (BUFFER, OVER):
             if buffer is None or buffer < featured.MIN_SIGNED_BUFFER:
                 continue
             mu = line + buffer if pick['side'] == 'over' else line - buffer
@@ -93,9 +102,13 @@ def _leg_ids(legs):
     return {(player_name_key(x['player']), x['market'], x['ou_line'], x['side']) for x in legs}
 
 
+def _total_buffer(legs):
+    return round(sum(x['signed_buffer'] for x in legs), 9)   # 免得浮點加法次序影響排名
+
+
 def ranked_groups(legs, arm):
-    """Buffer: every leg-disjoint group by plain EV; value: top four. Prices here are estimates only."""
-    if arm not in (BUFFER, VALUE):
+    """Buffer: leg-disjoint groups by plain EV; over: by total buffer; value: top four. Prices are estimates."""
+    if arm not in ARMS:
         raise ValueError('unknown arm')
     def groups():
         for group in itertools.combinations(legs, 3):
@@ -107,8 +120,8 @@ def ranked_groups(legs, arm):
             if arm == BUFFER and estimate <= MIN_ESTIMATE:
                 continue
             key = tuple(sorted((x['player'], x['market'], x['ou_line'], x['side']) for x in group))
-            yield (-estimate, key, list(group))
-    if arm == BUFFER:
+            yield (-_total_buffer(group) if arm == OVER else -estimate, key, list(group))
+    if arm in (BUFFER, OVER):
         chosen, used = [], set()
         for _, _, group in sorted(groups(), key=lambda x: (x[0], x[1])):
             ids = _leg_ids(group)
@@ -116,13 +129,15 @@ def ranked_groups(legs, arm):
                 continue
             used |= ids
             chosen.append(group)
+            if arm == OVER and len(chosen) == OVER_QUOTES_PER_GAME:
+                break
         return chosen
     return [item[2] for item in heapq.nsmallest(4, groups(), key=lambda x: (x[0], x[1]))]
 
 
 def select_quoted(items, arm):
     """Caller must validate every quote against its exact legs and event before calling."""
-    if arm not in (BUFFER, VALUE):
+    if arm not in ARMS:
         raise ValueError('unknown arm')
     pool = []
     for item in items:
@@ -136,19 +151,19 @@ def select_quoted(items, arm):
         win, one, _ = outcomes(ps)
         ev = win * price - 1
         ev_return = ev + one * REFUND
-        if ev > 0:
+        if price >= MIN_OVER_PRICE if arm == OVER else ev > 0:
             pool.append({**item, 'p_win': win, 'p_one_miss': one, 'ev': ev, 'ev_return': ev_return})
-    pool.sort(key=lambda x: (-x['ev'], x['game_tag'], sorted(_leg_ids(x['legs']))))
+    pool.sort(key=lambda x: (-_total_buffer(x['legs']) if arm == OVER else -x['ev'], x['game_tag'], sorted(_leg_ids(x['legs']))))
     chosen, used, counts = [], {}, {}
     for item in pool:
         game = item['game_tag']
         ids = _leg_ids(item['legs'])
-        if (arm != BUFFER and counts.get(game, 0) >= 2) or ids & used.get(game, set()):
+        if (arm == VALUE and counts.get(game, 0) >= 2) or (arm == OVER and counts.get(game, 0) >= 1) or ids & used.get(game, set()):
             continue
         chosen.append(item)
         used.setdefault(game, set()).update(ids)
         counts[game] = counts.get(game, 0) + 1
-        if arm != BUFFER and len(chosen) == 10:
+        if arm == VALUE and len(chosen) == 10:
             break
     return chosen
 

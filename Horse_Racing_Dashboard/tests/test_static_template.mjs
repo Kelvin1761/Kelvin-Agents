@@ -4403,6 +4403,13 @@ test('NBA featured v2 displays engine median and hides missing historical values
   assert.match(html, /預計 12 · 中位 11 · 過線 60%/);
   const old = {...row,rule:'nba-featured-ou-v1',legs:[{...row.legs[0],mu:null,median:null,p_over_model:null}]};
   assert.doesNotMatch(api.nbaFeaturedSlips([old]), /中位 11|v2・試上線/);
+  assert.doesNotMatch(html, /Ladbrokes 同注/);
+  const lb=p=>api.nbaFeaturedSlips([{...row,ladbrokes_price:p,ladbrokes_captured_at:'2026-12-21T10:05:00Z'}]);
+  assert.match(lb(1.95), /悉尼抓[^<]*>Ladbrokes 同注 <b>1\.95<\/b>（較高）/);
+  assert.match(lb(1.8), /1\.80<\/b>（較低）/);
+  assert.match(lb(1.9), /1\.90<\/b>（一樣）/);
+  assert.match(lb(1.899), /1\.90<\/b>（一樣）/);
+  assert.match(api.nbaFeaturedSlips([{...row,odds:2.135,ladbrokes_price:2.14}]), /（一樣）/);
 });
 
 test('NBA 高緩衝 SGM shows recorded paper tickets and hides missing history', () => {
@@ -4682,11 +4689,11 @@ test('NBA 高緩衝 SGM：排喺今日 SGM 明細前，每腿有隊徽、中文�
 test('NBA 12-23 三條線按賽日顯示，舊 SGM 收起及歷史保留', () => {
   const leg = {player:'Tester',team:'BOS',market:'pts',ou_line:25.5,side:'over',price:2,p_model:.6,p_fair:.5,edge:.1};
   const ticket = (day,state,profit) => ({day,game_tag:'BOS_LAL',state,profit,price:5,p_win:.2,p_one_miss:.4,ev:0,ev_return:.2,legs:[leg,leg,leg]});
-  const data = {...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],sgm_buffer_records:[],ou_sgm_buffer_records:[{...ticket('2026-12-22','one_miss',-1),bet_return_pick:true},{...ticket('2026-12-23','pending',null),game_tag:'PHX_MIN',bet_return_pick:false},{...ticket('2026-12-23','pending',null),bet_return_pick:true}],bet_return_picks:[{...ticket('2026-12-23','pending',null),source:'ou',bet_return_pick:true}],ou_sgm_value_records:[]}}}}};
+  const data = {...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],sgm_buffer_records:[],ou_sgm_over_records:[{...ticket('2026-12-22','one_miss',-1),bet_return_pick:true},{...ticket('2026-12-23','pending',null),game_tag:'PHX_MIN',bet_return_pick:false},{...ticket('2026-12-23','pending',null),bet_return_pick:true}],bet_return_picks:[{...ticket('2026-12-23','pending',null),source:'ou',bet_return_pick:true}],ou_sgm_value_records:[]}}}}};
   const api=loadTemplateFunctions(data);
   api.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const html=api.renderSportsWorkspace('nba');
-  const f=html.indexOf('大細盤精選（紙上）'),b=html.indexOf('大細高緩衝 SGM（紙上）'),v=html.indexOf('舊 SGM（只追蹤）'),old=html.indexOf('舊 SGM（只追蹤）');
+  const f=html.indexOf('大細盤精選（紙上）'),b=html.indexOf('大細高緩衝 SGM · 只揀大（紙上）'),v=html.indexOf('舊 SGM（只追蹤）'),old=html.indexOf('舊 SGM（只追蹤）');
   assert.ok(f>=0&&f<b&&b<old);
   assert.doesNotMatch(html,/高價值大細 SGM/);
   assert.equal((html.match(/bet-return-tab/g)||[]).length,1);
@@ -4696,17 +4703,17 @@ test('NBA 12-23 三條線按賽日顯示，舊 SGM 收起及歷史保留', () =>
   assert.doesNotMatch(html.slice(b,old),/BOS @ LAL/);
   assert.match(html.slice(b,old),/PHX @ MIN/);assert.match(html.slice(b,old),/喺上面綠框/);
   const mile={...ticket('2026-12-23','pending',null),source:'milestone',provisional:true,quoted_at:'2026-12-22T10:07:00+00:00',legs:[{player:'Mila',team:'BOS',market:'pts',milestone:15,side:'over',price:1.25,p_model:.78,edge:-.02}]};
-  const mApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,ou_sgm_buffer_records:[],bet_return_picks:[mile]}}}}});
+  const mApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,ou_sgm_over_records:[],bet_return_picks:[mile]}}}}});
   mApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
-  const mHtml=mApi.renderSportsWorkspace('nba'),mg=mHtml.indexOf('🎁 Bet Return 精選（紙上）'),mb=mHtml.indexOf('大細高緩衝 SGM（紙上）');
+  const mHtml=mApi.renderSportsWorkspace('nba'),mg=mHtml.indexOf('🎁 Bet Return 精選（紙上）'),mb=mHtml.indexOf('大細高緩衝 SGM · 只揀大（紙上）');
   assert.match(mHtml.slice(mg,mb),/15\+ · 單腿 1\.25/);assert.match(mHtml.slice(mg,mb),/里程碑 1 腿 SGM/);assert.match(mHtml.slice(mg,mb),/暫定/);assert.match(mHtml.slice(mg,mb),/21:07 真報價/);assert.match(mHtml.slice(mg,mb),/連退款預計回報 <b>\+20%/);
   assert.match(mHtml.slice(mb),/今日冇合資格注單/);
   const oApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,bet_return_picks:undefined}}}}});
   oApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
-  const oHtml=oApi.renderSportsWorkspace('nba');assert.match(oHtml.slice(oHtml.indexOf('大細高緩衝 SGM（紙上）')),/BOS @ LAL/);
+  const oHtml=oApi.renderSportsWorkspace('nba');assert.match(oHtml.slice(oHtml.indexOf('大細高緩衝 SGM · 只揀大（紙上）')),/BOS @ LAL/);
   const uApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,status:'unavailable'}}}}});
   uApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
-  const uHtml=uApi.renderSportsWorkspace('nba');assert.match(uHtml.slice(uHtml.indexOf('大細高緩衝 SGM（紙上）')),/BOS @ LAL/);
+  const uHtml=uApi.renderSportsWorkspace('nba');assert.match(uHtml.slice(uHtml.indexOf('大細高緩衝 SGM · 只揀大（紙上）')),/BOS @ LAL/);
   const sApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,bet_return_picks:[{...mile,provisional:false,quoted_at:null,compared:['milestone']}]}}}}});
   sApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const sHtml=sApi.renderSportsWorkspace('nba');assert.match(sHtml,/報價時間待核實/);assert.match(sHtml,/只得一邊有合資格單/);
@@ -4716,12 +4723,12 @@ test('NBA 12-23 三條線按賽日顯示，舊 SGM 收起及歷史保留', () =>
   assert.doesNotMatch(html.slice(0,old),/計退款/);
   assert.match(html,/<details class="panel"><summary>舊 SGM（只追蹤）/);
   assert.doesNotMatch(html,/· Ladbrokes（紙上）/);
-  const lbTracking={...data.sports_feed.sports.nba.tracking,ou_sgm_buffer_records:[{...ticket('2026-12-24','pending',null),ladbrokes_price:6.1}],ou_sgm_ladbrokes_records:[{...ticket('2026-12-24','pending',null),book:'ladbrokes'}]};
+  const lbTracking={...data.sports_feed.sports.nba.tracking,ou_sgm_over_records:[{...ticket('2026-12-24','pending',null),ladbrokes_price:6.1}],ou_sgm_ladbrokes_records:[{...ticket('2026-12-24','pending',null),book:'ladbrokes'}]};
   const lbApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:lbTracking}}}});
   lbApi.setNowForTest(Date.parse('2026-12-23T13:00:00Z'));
   const lbHtml=lbApi.renderSportsWorkspace('nba'),lbAt=lbHtml.indexOf('大細高緩衝 SGM · Ladbrokes（紙上）');
-  assert.ok(lbAt>lbHtml.indexOf('大細高緩衝 SGM（紙上）'));
-  const onlyLb=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...lbTracking,ou_sgm_buffer_records:[]}}}}});
+  assert.ok(lbAt>lbHtml.indexOf('大細高緩衝 SGM · 只揀大（紙上）'));
+  const onlyLb=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...lbTracking,ou_sgm_over_records:[]}}}}});
   onlyLb.setNowForTest(Date.parse('2026-12-23T10:30:00Z'));
   assert.match(onlyLb.renderSportsWorkspace('nba'),/今日投注 · 2026-12-24/);
   assert.match(lbHtml.slice(0,lbAt),/Ladbrokes 同單 <b>6\.10 倍<\/b>（較高）/);
@@ -4730,6 +4737,11 @@ test('NBA 12-23 三條線按賽日顯示，舊 SGM 收起及歷史保留', () =>
   const staleApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,status:'stale'}}}}});
   staleApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   assert.match(staleApi.renderSportsWorkspace('nba'),/顯示上次已保存紀錄/);
+  const mixApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,ou_sgm_buffer_records:[{...ticket('2026-12-23','pending',null),game_tag:'MIA_CHI'}]}}}}});
+  mixApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
+  const mix=mixApi.renderSportsWorkspace('nba'),watch=mix.indexOf('<summary>觀望：大細高緩衝 SGM 混合版');
+  assert.ok(watch>mix.indexOf('大細高緩衝 SGM · 只揀大（紙上）'));
+  assert.doesNotMatch(mix.slice(0,watch),/MIA @ CHI/);assert.match(mix.slice(watch,mix.indexOf('舊 SGM（只追蹤）')),/MIA @ CHI/);
   api.setSportsTab('archive');
   const history=api.renderSportsWorkspace('nba');
   assert.match(history,/2026-12-22 · 21:00 真報價/);

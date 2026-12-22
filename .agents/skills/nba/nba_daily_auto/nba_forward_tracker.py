@@ -35,6 +35,8 @@ class ForwardTest:
 
 
 # Checkpoint units are fixed by the individual experiment, not by its first letter.
+# 大細三腳 SGM 紙上 arm（同一個評估器）：逐張計普通 ROI。
+_OU_SGM_TESTS = frozenset(("OU_SGM_BUFFER", "OU_SGM_VALUE", "OU_SGM_LADBROKES", "OU_SGM_OVER"))
 _FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK"))
 
 
@@ -47,6 +49,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ou_sgm_buffer", "大細高緩衝 SGM 紙上（普通 ROI）", "EXP-20261222-07",
                 "docs/experiments/patches/nba_ou_sgm/forward_eval.py", "OU_SGM_BUFFER",
                 "100 張只報 ROI 同同期差值；唔提早停；由 Kelvin 決定"),
+    ForwardTest("ou_sgm_over", "大細高緩衝 SGM 只揀「大」紙上（普通 ROI）", "EXP-20261222-22",
+                "docs/experiments/patches/nba_ou_sgm/forward_eval.py", "OU_SGM_OVER",
+                "200 張先報 ROI；唔提早停；由 Kelvin 決定"),
     ForwardTest("ou_sgm_ladbrokes", "大細高緩衝 SGM Ladbrokes 紙上（普通 ROI）", "EXP-20261222-08",
                 "docs/experiments/patches/nba_ou_sgm/forward_eval.py", "OU_SGM_LADBROKES",
                 "100 張只報 ROI 同同期差值；唔提早停；由 Kelvin 決定"),
@@ -507,7 +512,14 @@ def _load(script: str):
 
 
 def _verdict(result: dict) -> str:
-    if result.get("test") in ("SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"):
+    if result.get("test") == "OU_SGM_OVER" and result.get("frozen"):   # EXP-20261222-22 預先登記三段
+        low, high = result.get("ci95") or [None, None]
+        if low is not None and low > 0:
+            return "✅ 普通 ROI 下界 > 0（下一步由 Kelvin 決定）"
+        if high is not None and high < 0:
+            return "⛔ STOP 建議停（Kelvin 決定）"
+        return "未分到好壞（Kelvin 決定）"
+    if result.get("test") == "SGM_BUFFER" or result.get("test") in _OU_SGM_TESTS:
         return "只報結果，由 Kelvin 決定"
     if result.get("test") == "FEATURED_V2_ROLLBACK":
         return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
@@ -547,9 +559,13 @@ def _verdict(result: dict) -> str:
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
-    if test.test in ("OU_SGM_BUFFER", "OU_SGM_VALUE"):   # EXP-20261221-08/09：對照只係參考，唔凍結
+    if test.test in _OU_SGM_TESTS:   # EXP-20261221-08/09：對照只係參考，唔凍結
         head = (f"{result.get('progress', {}).get('bets')} 張；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]")
+        leg = result.get('leg_roi')
+        if isinstance(leg, dict):
+            leg_ci = leg.get('ci95') or [None, None]
+            head += f"；單腳 {leg.get('legs')} 隻 ROI {fmt(leg.get('roi'))} [{fmt(leg_ci[0])}, {fmt(leg_ci[1])}]"
         ref = result.get('baseline_reference')
         if not isinstance(ref, dict):
             return head + "；同期參考暫缺"
@@ -919,7 +935,7 @@ def summary_line(report: dict) -> str:
                          + (" ✅" if item.get("ready") else ""))
         elif test.test == "3PM_BB":
             parts.append(f"{test.experiment} {item.get('bets')}/{item['checkpoint']['bets']} 腿" + (" ✅" if item.get("ready") else ""))
-        elif test.test in ("BR3", "BR4", "SGM_EDGE", "SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_VALUE"):
+        elif test.test in ("BR3", "BR4", "SGM_EDGE", "SGM_BUFFER") or test.test in _OU_SGM_TESTS:
             parts.append(f"{test.label} {item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))
         elif test.test == "SGM_AV":
             parts.append(f"{test.experiment} {item.get('days')}/{item['checkpoint']['days']} 日、{item.get('bets')}/{item['checkpoint']['bets']} 注" + (" ✅" if item.get("ready") else ""))

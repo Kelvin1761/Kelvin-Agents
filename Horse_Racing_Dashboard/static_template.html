@@ -4111,6 +4111,11 @@ function nbaFeaturedClv(r){
  if(c.status==='line_moved')return `<span class="${c.our_way?'pos':'neg'}" title="${esc('Sportsbet 收市時已經冇呢條線；主線向我哋嗰邊移 = 順')}">${esc('收市線 '+l.ou_line+'→'+c.close_line+'（'+(c.our_way?'順':'逆')+'）')}</span>`;
  return c.status==='pending'?`<span>${esc('收市價：開波後先有')}</span>`:'';
 }
+function nbaFeaturedLadbrokes(r){
+ const shown=v=>Number(nbaMoney.format(v).replace(/,/g,'')),p=shown(r.ladbrokes_price),sb=shown(r.odds);if(!Number.isFinite(r.ladbrokes_price)||r.ladbrokes_price<=1)return '';
+ const at=new Date(r.ladbrokes_captured_at||NaN),time=Number.isFinite(at.getTime())?at.toLocaleTimeString('zh-HK',{timeZone:'Australia/Sydney',hour:'2-digit',minute:'2-digit'})+' 悉尼抓':'抓價時間未知';
+ return `<span title="${esc('同一球員、同一條線、同一邊喺 Ladbrokes 嘅單注賠率（'+time+'）；落注前再睇。回報一律照 Sportsbet 價計')}">Ladbrokes 同注 <b>${nbaMoney.format(p)}</b>${p>sb?'（較高）':p<sb?'（較低）':'（一樣）'}</span>`;
+}
 function nbaFeaturedBuffer(l){
  const n=l.signed_buffer;if(!Number.isFinite(n))return '';
  return `<span title="預計值同盤口差距；&lt;0.5 歷史命中較低（未證實；forward 尚未啟動）；只顯示，未入分">帶方向緩衝 ${n>=0?'+':''}${n.toFixed(1)}</span>`;
@@ -4118,7 +4123,7 @@ function nbaFeaturedBuffer(l){
 function nbaFeaturedSlips(rows){
  return rows.slice().sort((a,b)=>(b.day+String(b.start_time_utc)).localeCompare(a.day+String(a.start_time_utc))).map(r=>{
   const l=r.legs[0],bet=nbaOuBet(l),start=new Date(r.start_time_utc||NaN),before=Number.isFinite(start.getTime())&&Date.now()<start.getTime(),status=r.state==='pending'?(before?['待開賽','upcoming']:['待結算','pending']):({won:['命中','won'],lost:['未中','lost'],void:[r.void_reason==='market_withdrawn'?'已收盤 · 不計':'作廢 · 不計','void']})[r.state],pnl=nbaPnl(r),[away,home]=String(r.game_tag||'').split('_'),time=Number.isFinite(start.getTime())?start.toLocaleTimeString('zh-HK',{timeZone:'Australia/Sydney',hour:'2-digit',minute:'2-digit'}):'時間待核實';
-  return `<article class="ou-slip ou-slip--${status[1]}"><div class="ou-slip-game"><span class="bet-teams">${nbaJersey(away)}${nbaJersey(home)}</span><span><b>${esc(r.event_name)}</b> · ${nbaShortDate(r.day)} ${time} 悉尼</span><span class="status-pill status-pill--${status[1]}">${status[0]}</span></div><div class="ou-slip-main"><div class="ou-slip-bet"><span class="ou-market">${esc(bet.market)}</span><span class="ou-pick ou-pick--${l.side==='under'?'under':'over'}">${esc(bet.pick)}</span></div><div class="ou-slip-price"><small>價</small>${nbaMoney.format(r.odds)}${pnl==null?'':`<em class="${pnl>0?'pos':'neg'}">${nbaSigned(pnl)}</em>`}</div></div><div class="ou-slip-foot">${r.rule==='nba-featured-ou-v2'?'<span class="kind-tag" title="先揀 v1 每日頭十注，再剔除均值及中位數方向不一致或緩衝少於 0.5 的注，不補選；門檻為事後選擇，回測樣本小且信賴區間跨零。">v2・試上線・forward 監察中</span>':''}${Number.isFinite(l.mu)&&Number.isFinite(l.median)&&Number.isFinite(l.p_over_model)?`<span title="引擎記錄的預計值、中位數及最終模型大過盤口的機率（包含市場資訊）">預計 ${nbaNumber.format(l.mu)} · 中位 ${nbaNumber.format(l.median)} · 過線 ${nbaPercent(l.p_over_model*100)}</span>`:''}<span>模型 ${nbaPercent(r.p_model*100)} · 市場 ${nbaPercent(r.p_fair*100)} · <b>edge ${r.edge>0?'+':''}${nbaNumber.format(r.edge*100)}pp</b></span>${nbaFeaturedBuffer(l)}${nbaFeaturedClv(r)}${r.void_reason==='market_withdrawn'?'<span class="ou-withdrawn">Sportsbet 開波前收咗呢個盤，落唔到，唔計入紀錄</span>':`<span>實際 <b>${l.actual==='void'?'作廢':Number.isFinite(l.actual)?l.actual:'—'}</b></span>`}${r.state==='pending'?`<span class="ou-slip-actions">${sbCta(nbaSportsbetUrl(r))}</span>`:''}</div>${nbaOuWhy(r,l)}</article>`;}).join('');}
+  return `<article class="ou-slip ou-slip--${status[1]}"><div class="ou-slip-game"><span class="bet-teams">${nbaJersey(away)}${nbaJersey(home)}</span><span><b>${esc(r.event_name)}</b> · ${nbaShortDate(r.day)} ${time} 悉尼</span><span class="status-pill status-pill--${status[1]}">${status[0]}</span></div><div class="ou-slip-main"><div class="ou-slip-bet"><span class="ou-market">${esc(bet.market)}</span><span class="ou-pick ou-pick--${l.side==='under'?'under':'over'}">${esc(bet.pick)}</span></div><div class="ou-slip-price"><small>價</small>${nbaMoney.format(r.odds)}${pnl==null?'':`<em class="${pnl>0?'pos':'neg'}">${nbaSigned(pnl)}</em>`}</div></div><div class="ou-slip-foot">${r.rule==='nba-featured-ou-v2'?'<span class="kind-tag" title="先揀 v1 每日頭十注，再剔除均值及中位數方向不一致或緩衝少於 0.5 的注，不補選；門檻為事後選擇，回測樣本小且信賴區間跨零。">v2・試上線・forward 監察中</span>':''}${Number.isFinite(l.mu)&&Number.isFinite(l.median)&&Number.isFinite(l.p_over_model)?`<span title="引擎記錄的預計值、中位數及最終模型大過盤口的機率（包含市場資訊）">預計 ${nbaNumber.format(l.mu)} · 中位 ${nbaNumber.format(l.median)} · 過線 ${nbaPercent(l.p_over_model*100)}</span>`:''}<span>模型 ${nbaPercent(r.p_model*100)} · 市場 ${nbaPercent(r.p_fair*100)} · <b>edge ${r.edge>0?'+':''}${nbaNumber.format(r.edge*100)}pp</b></span>${nbaFeaturedBuffer(l)}${nbaFeaturedLadbrokes(r)}${nbaFeaturedClv(r)}${r.void_reason==='market_withdrawn'?'<span class="ou-withdrawn">Sportsbet 開波前收咗呢個盤，落唔到，唔計入紀錄</span>':`<span>實際 <b>${l.actual==='void'?'作廢':Number.isFinite(l.actual)?l.actual:'—'}</b></span>`}${r.state==='pending'?`<span class="ou-slip-actions">${sbCta(nbaSportsbetUrl(r))}</span>`:''}</div>${nbaOuWhy(r,l)}</article>`;}).join('');}
 // Kelvin 2026-12-02：精選都要有「點解揀」。O/U 線借同一球員同一 stat 嘅 milestone 腿（over X.5 = ceil(X.5)+），
 // 數據係嗰條腿嘅 explain；方向（大／細）照揀嘅一邊計。只顯示。
 function nbaOuWhy(r,l){const w=l.why,num=v=>typeof v==='number'&&Number.isFinite(v),pc=v=>num(v)?nbaPercent(v*100):'—',one=v=>nbaNumber.format(v),under=l.side==='under',line=l.ou_line,stat=esc(nbaStatLabel(l.stat||l.market)),side=under?'細':'大';
@@ -4287,8 +4292,8 @@ function nbaOuSgmCard(r,title){
  const lbPrice=Number.isFinite(r.ladbrokes_price)?`<span title="同一組三隻腳喺 Ladbrokes 嘅真 SGM 報價；同晚 21 點後問，可能同 Sportsbet 差幾分鐘，落注前再睇">Ladbrokes 同單 <b>${r.ladbrokes_price.toFixed(2)} 倍</b>${r.ladbrokes_price>r.price?'（較高）':''}</span>`:'';
  return `<article class="bet-record bet-record--${st[1]}"><div class="bet-record-head"><div class="bet-match"><span class="bet-teams">${nbaJersey(away)}${nbaJersey(home)}</span><div><h3>${esc(String(r.game_tag||'NBA').replace(/_/g,' @ '))}</h3><p>${esc(r.day)} · ${quoteTime} · ${esc(title)} ${r.legs.length} 腿 SGM</p></div></div><div class="bet-result"><span class="status-pill status-pill--${st[1]}">${st[0]}</span><strong class="${pnl>0?'pos':pnl<0?'neg':''}">${pnl==null?'—':nbaSigned(pnl)}</strong></div></div><div class="bet-record-meta"><span class="kind-tag kind-tag--research">紙上盤</span><span>真報價 <b>${Number.isFinite(r.price)?Number(r.price).toFixed(2)+' 倍':'—'}</b></span>${lbPrice}<span>模擬注碼 <b>$1</b></span><span title="聯合機率按獨立假設計算；同場相關性可能令估算偏差">預計全中 ${nbaPercent(r.p_win*100)} · 啱啱錯一腳 ${nbaPercent(r.p_one_miss*100)}</span><span title="普通預計回報，唔計 Bet Return 退款">EV ${signedPct(r.ev)}</span>${sbLink}</div><div class="expanded-legs"><ul class="settled-legs">${legRows}</ul></div></article>`;
 }
-function nbaOuSgmTargetDay(){const slate=nbaSlateEnd(),feed=nbaTrackingFeed(),ou=[...(feed.ou_sgm_buffer_records||[]),...(feed.ou_sgm_value_records||[])].filter(r=>r&&typeof r.day==='string'&&Array.isArray(r.legs)&&r.day<=slate),sgm=nbaRecords().filter(r=>r&&typeof r.day==='string'&&r.day<=slate);return nbaLatestDay([...sgm,...ou])||slate;}
-function nbaOuSgmArmBlock(title,records,baseline,forward,exp,tip,history,range,stop,period){
+function nbaOuSgmTargetDay(){const slate=nbaSlateEnd(),feed=nbaTrackingFeed(),ou=[...(feed.ou_sgm_over_records||[]),...(feed.ou_sgm_buffer_records||[]),...(feed.ou_sgm_value_records||[])].filter(r=>r&&typeof r.day==='string'&&Array.isArray(r.legs)&&r.day<=slate),sgm=nbaRecords().filter(r=>r&&typeof r.day==='string'&&r.day<=slate);return nbaLatestDay([...sgm,...ou])||slate;}
+function nbaOuSgmArmBlock(title,records,baseline,forward,exp,tip,history,range,stop,period,target=100){
  const scoped=(records||[]).filter(r=>r&&r.day>=range[0]&&r.day<=stop&&Array.isArray(r.legs));
  const done=scoped.filter(r=>r.state==='won'||r.state==='one_miss'||r.state==='lost'),wins=done.filter(r=>r.state==='won').length;
  const profit=done.reduce((n,r)=>n+(Number.isFinite(r.profit)?r.profit:0),0),roi=done.length?profit/done.length*100:null;
@@ -4305,7 +4310,7 @@ function nbaOuSgmArmBlock(title,records,baseline,forward,exp,tip,history,range,s
  const bets=baseDays.reduce((n,d)=>n+d.bets,0),baseRoi=bets?baseDays.reduce((n,d)=>n+d.profit,0)/bets*100:null,baseWins=baseDays.reduce((n,d)=>n+d.wins,0);
  const incomplete=(baseline?.incomplete_days||[]).some(d=>d>=range[0]&&d<=stop);
  const summary=`累計 ${done.length} 注 · 中 ${wins} · ${nbaSigned(profit)} · ROI ${roi==null?'—':(roi>0?'+':'')+nbaPercent(roi)}`;
- const note=`<p class="ou-sgm-arm-note" title="${esc(tip)}">${baseline?.days?`現行 SGM 同期 ${bets} 注 · 中 ${baseWins} · ROI ${baseRoi==null?'—':(baseRoi>0?'+':'')+nbaPercent(baseRoi)}${incomplete?'（資料未齊）':''} · `:''}forward ${forward} / 100 張 · ${esc(exp)}</p>`;
+ const note=`<p class="ou-sgm-arm-note" title="${esc(tip)}">${baseline?.days?`現行 SGM 同期 ${bets} 注 · 中 ${baseWins} · ROI ${baseRoi==null?'—':(baseRoi>0?'+':'')+nbaPercent(baseRoi)}${incomplete?'（資料未齊）':''} · `:''}forward ${forward} / ${target} 張 · ${esc(exp)}</p>`;
  const emptyText=isDay
   ? '今晚未有紙上單 · 每晚 21:00 用真 SGM 報價記錄，冇合資格組合就唔出單'
   : '呢個時段未有紙上單。';
@@ -4318,15 +4323,16 @@ function nbaOuSgmSection(history=false){
  const period=history?nbaPeriod.history:nbaPeriod.today,range=nbaPeriodRange(period)||nbaPeriodsNow().week,stop=period==='day'||range[2]>nbaSlateEnd()?nbaSlateEnd():range[2];
  const feed=nbaTrackingFeed(),counts=feed.featured_forward_counts||{};
  const head=`<div class="section-label nba-sgm-head"><h2>🧾 大細 SGM（紙上）</h2><span title="球員大細盤 O/U .5 線、同場 3 個唔同球員、21:00 快照＋開波前 Sportsbet 真 SGM 報價；獨立假設近似，只追蹤唔入 ROI 板">3 球員大細 · 真報價 · 唔入 ROI 板</span></div>`;
- const buf=nbaOuSgmArmBlock('大細高緩衝 SGM',feed.ou_sgm_buffer_records,feed.ou_sgm_buffer_baseline,counts.ou_sgm_buffer??0,'EXP-20261222-07','每腳緩衝 ≥ 0.5 且中位數方向啱；一定三腳、真報價普通 EV > 0 就出、唔限張數、同場腳唔重複',history,range,stop,period);
+ const over=nbaOuSgmArmBlock('大細高緩衝 SGM · 只揀大',feed.ou_sgm_over_records,null,counts.ou_sgm_over??0,'EXP-20261222-22',NBA_TODAY_TEXT.over,history,range,stop,period,200);
+ const buf=nbaOuSgmArmBlock('大細高緩衝 SGM · 混合版（觀望）',feed.ou_sgm_buffer_records,feed.ou_sgm_buffer_baseline,counts.ou_sgm_buffer??0,'EXP-20261222-07','每腳緩衝 ≥ 0.5 且中位數方向啱；一定三腳、真報價普通 EV > 0 就出、唔限張數、同場腳唔重複',history,range,stop,period);
  const val=nbaOuSgmArmBlock('高價值大細 SGM',feed.ou_sgm_value_records,feed.ou_sgm_value_baseline,counts.ou_sgm_value??0,'EXP-20261221-09','每腳 edge ≥ 5pp、單腳價 ≤ 3.0；按真報價 EV（唔計退款）排序同入選（EV > 0）',history,range,stop,period);
  const legacy=`<details class="panel ou-legacy-buffer"><summary>舊版對照：高緩衝 SGM（milestone 2–3 腳，EXP-20261221-01，照記照判）</summary>${nbaSgmBufferSection(history)}</details>`;
- return `${head}${buf}${(feed.ou_sgm_value_records||[]).length?val:''}${legacy}`;
+ return `${head}${over}${buf}${(feed.ou_sgm_value_records||[]).length?val:''}${legacy}`;
 }
 // The new layout uses one explicit game date and never promotes older pending tickets.
 function nbaThreeLineDay(){
  const today=sydneyToday(), end=nbaSlateEnd(),feed=nbaTrackingFeed();
- const days=[...nbaFeaturedRows(),...nbaRecords(),...(feed.ou_sgm_buffer_records||[]),...(feed.ou_sgm_ladbrokes_records||[]),...(feed.bet_return_picks||[])].map(r=>r?.day).filter(d=>typeof d==='string'&&d>=today&&d<=end);
+ const days=[...nbaFeaturedRows(),...nbaRecords(),...(feed.ou_sgm_over_records||[]),...(feed.ou_sgm_buffer_records||[]),...(feed.ou_sgm_ladbrokes_records||[]),...(feed.bet_return_picks||[])].map(r=>r?.day).filter(d=>typeof d==='string'&&d>=today&&d<=end);
  return days.sort().at(-1)||today;
 }
 function nbaThreeLineStats(rows,featured=false){
@@ -4356,7 +4362,7 @@ function nbaThreeLineSection(day){
   const above=!isFeatured&&!unavailable&&today.some(shownAbove)?`<p class="ou-sgm-arm-note">${esc(NBA_TODAY_TEXT.pickedAbove)}</p>`:'';
   return `<section class="ou-sgm-arm"><div class="ou-sgm-arm-head"><h3>${esc(title)}（紙上）</h3><span>${unavailable?'資料未能讀取':nbaThreeLineStats(records,isFeatured)}</span></div>${text?`<p class="ou-sgm-arm-note">${esc(text)}</p>`:''}${above}${above&&!cards?'':cards?`<div class="${isFeatured?'ou-slips':'bet-list'}">${cards}</div>`:`<p class="ou-sgm-arm-empty">${esc(unavailable?'資料未能讀取，未能確認今日注單。':isFeatured?NBA_TODAY_TEXT.featuredEmpty:NBA_TODAY_TEXT.empty)}</p>`}</section>`;
  };
- return `<div class="section-label"><h2>今日投注 · ${esc(day)}</h2></div>${feed.status==='stale'?'<div class="nba-notice">顯示上次已保存紀錄；目前資料來源未能更新，唔係即時結算。</div>':''}${section('大細盤精選',featured,'',true)}${nbaBetReturnPickSection(day,feed,!['valid','stale'].includes(feed.status))}${section('大細高緩衝 SGM',buffer,NBA_TODAY_TEXT.buffer)}${day>='2026-12-24'?section('大細高緩衝 SGM · Ladbrokes',ladbrokes,NBA_TODAY_TEXT.ladbrokes):''}`;
+ return `<div class="section-label"><h2>今日投注 · ${esc(day)}</h2></div>${feed.status==='stale'?'<div class="nba-notice">顯示上次已保存紀錄；目前資料來源未能更新，唔係即時結算。</div>':''}${section('大細盤精選',featured,'',true)}${nbaBetReturnPickSection(day,feed,!['valid','stale'].includes(feed.status))}${section('大細高緩衝 SGM · 只揀大',feed.ou_sgm_over_records||[],NBA_TODAY_TEXT.over)}${day>='2026-12-24'?section('大細高緩衝 SGM · Ladbrokes',ladbrokes,NBA_TODAY_TEXT.ladbrokes):''}<details class="panel"><summary>觀望：大細高緩衝 SGM 混合版（有「細」） · ${esc(nbaThreeLineStats(buffer))}</summary>${section('大細高緩衝 SGM · 混合版',buffer,NBA_TODAY_TEXT.buffer)}</details>`;
 }
 function renderNbaWorkspace(){
   const tab=['featured','archive'].includes(activeSportsTab)?activeSportsTab:'history',scope=tab==='archive'?'history':'today',feed=nbaTrackingFeed(),rows=nbaSelectRows(nbaPeriod[scope]),latest=sportsFeedSnapshot('nba')?.latest_analysis;

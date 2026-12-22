@@ -1062,12 +1062,16 @@ def _ou_sgm_step(day: str, log: Any) -> None:
         from nba_daily_auto import nba_ou_sgm
         return nba_ou_sgm.settle(day, NBA_ANALYSIS, market_ledger.ledger_root(), nba_ou_sgm.BUFFER)
 
+    def over():
+        from nba_daily_auto import nba_ou_sgm
+        return nba_ou_sgm.settle(day, NBA_ANALYSIS, market_ledger.ledger_root(), nba_ou_sgm.OVER)
+
     def ladbrokes():
         from nba_daily_auto import nba_ou_sgm_ladbrokes
         return nba_ou_sgm_ladbrokes.settle(day, NBA_ANALYSIS, market_ledger.ledger_root())
 
     # 各自 import：一邊載入失敗唔會連累另一邊結算。
-    for settle, step in ((sportsbet, 'ou_sgm_buffer_settle'), (ladbrokes, 'ou_sgm_ladbrokes_settle')):
+    for settle, step in ((over, 'ou_sgm_over_settle'), (sportsbet, 'ou_sgm_buffer_settle'), (ladbrokes, 'ou_sgm_ladbrokes_settle')):
         try:
             result = settle()
             log.step(step, 'lock_timeout' if result == 'lock_timeout' else 'ok', result=result)
@@ -1117,7 +1121,9 @@ def _ou_sgm_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> N
     """Record the O/U SGM paper arm in a bounded subprocess after publication."""
     # high value arm 已停（Kelvin 2026-12-22，出第一張單之前；EXP-20261222-07）。
     # Ladbrokes 版一定要排喺 Sportsbet 後面：佢會攞 Sportsbet 已揀嗰批單問同腳報價（EXP-20261222-08）。
-    arms = (("nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.BUFFER))", 'ou_sgm_buffer_record'),
+    # 「只揀大」係主力（Kelvin 2026-12-22，EXP-20261222-22），行先；混合版做對照。
+    arms = (("nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.OVER))", 'ou_sgm_over_record'),
+            ("nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.BUFFER))", 'ou_sgm_buffer_record'),
             ("nba_ou_sgm_ladbrokes as s; print(s.record(*sys.argv[1:5]))", 'ou_sgm_ladbrokes_record'))
     any_recorded = False
     for call, step in arms:

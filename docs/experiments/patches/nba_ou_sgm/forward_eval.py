@@ -15,8 +15,10 @@ TESTS = {
     'OU_SGM_BUFFER': ('EXP-20261222-07', 'ou_sgm_buffer_v2.jsonl'),
     'OU_SGM_VALUE': ('EXP-20261221-09', 'ou_sgm_value_v1.jsonl'),
     'OU_SGM_LADBROKES': ('EXP-20261222-08', 'ou_sgm_buffer_ladbrokes_v1.jsonl'),
+    'OU_SGM_OVER': ('EXP-20261222-22', 'ou_sgm_over_v1.jsonl'),
 }
 STARTS = {'OU_SGM_LADBROKES': '2026-12-24'}
+CHECKPOINTS = {'OU_SGM_OVER': 200}   # 其餘照 CHECKPOINT_BETS
 
 
 def load(analysis, test):
@@ -78,18 +80,18 @@ def completed_days(rows, analysis=None, *, details=None, start=START):
     return completed
 
 
-def progress(days):
+def progress(days, checkpoint=CHECKPOINT_BETS):
     used, count = [], 0
     for day in days:
         used.append(day)
         count += len(day['shadow'])
-        if count >= CHECKPOINT_BETS:
+        if count >= checkpoint:
             break
     return {
         'bets': count,
         'days': len(used),
-        'checkpoint': {'bets': CHECKPOINT_BETS},
-        'ready': count >= CHECKPOINT_BETS,
+        'checkpoint': {'bets': checkpoint},
+        'ready': count >= checkpoint,
     }
 
 
@@ -136,6 +138,25 @@ def _arm_stats(days):
         if a is not None:
             values.append(a)
     return shadow, _ci(values)
+
+
+def _leg_stats(rows, arm_days):
+    """次指標（EXP-20261222-22）：入選單每隻腳平注 ROI；作廢腳不計，同一賽日一齊抽。"""
+    legs = {(r['day'], r['ticket_id']): r.get('legs') or [] for r in rows
+            if r.get('row_type') == 'decision' and r.get('status') == 'selected' and r.get('ticket_id')}
+    days = []
+    for day in arm_days:
+        values = []
+        for result in day['shadow']:
+            picks, outcomes = legs.get((day['day'], result['ticket_id']), []), result.get('leg_outcomes') or []
+            if len(picks) != len(outcomes):
+                continue
+            for pick, outcome in zip(picks, outcomes):
+                if outcome.get('outcome') in ('won', 'lost') and pick.get('price'):
+                    values.append({'pnl': pick['price'] - 1 if outcome['outcome'] == 'won' else -1.0})
+        days.append({'day': day['day'], 'shadow': values})
+    roi, ci95 = _arm_stats(days)
+    return {'legs': sum(len(d['shadow']) for d in days), 'roi': roi, 'ci95': ci95}
 
 
 def _baseline_reference(arm_days, cutoff, *, baseline, start=START):
@@ -216,7 +237,7 @@ def status(ledger=None, analysis=None, *, rows=None, baseline=None):
                 test_rows = rows
             details = {}
             all_days = completed_days(test_rows, analysis, details=details, start=STARTS.get(test, START))
-            result = progress(all_days)
+            result = progress(all_days, CHECKPOINTS.get(test, CHECKPOINT_BETS))
             result.update(details)
             arm_days = all_days[:result['days']]
             cutoff = arm_days[-1]['day'] if arm_days else None
@@ -258,7 +279,7 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None, 
         rows = load(analysis, test)
     details = {}
     days = completed_days(rows, analysis, details=details, start=STARTS.get(test, START))
-    state = progress(days)
+    state = progress(days, CHECKPOINTS.get(test, CHECKPOINT_BETS))
     state.update(details)
     arm_days = days[:state['days']]
     cutoff = arm_days[-1]['day'] if arm_days else None
@@ -279,6 +300,8 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None, 
         'ci95': ci95,
         'frozen': True,
     }
+    if test == 'OU_SGM_OVER':
+        frozen['leg_roi'] = _leg_stats(rows, arm_days)
     _write_json(path, frozen)
     if not baseline_loaded:
         baseline = _load_baseline(ledger, analysis)

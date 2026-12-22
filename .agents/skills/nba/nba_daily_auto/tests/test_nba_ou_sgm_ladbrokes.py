@@ -172,7 +172,7 @@ def test_ladbrokes_import_failure_does_not_block_sportsbet_settlement(monkeypatc
     monkeypatch.setitem(sys.modules, 'nba_daily_auto.nba_ou_sgm_ladbrokes', None)
     monkeypatch.setattr(schedule.market_ledger, 'ledger_root', lambda: tmp_path)
     schedule._ou_sgm_step('2026-12-24', type('L', (), {'step': lambda self, *a, **k: calls.append(a)})())
-    assert calls == [('ou_sgm_buffer_settle', 'ok'), ('ou_sgm_ladbrokes_settle', 'failed')]
+    assert calls == [('ou_sgm_over_settle', 'ok'), ('ou_sgm_buffer_settle', 'ok'), ('ou_sgm_ladbrokes_settle', 'failed')]
 
 
 def test_own_line_not_sportsbet_line(monkeypatch):

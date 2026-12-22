@@ -1202,13 +1202,16 @@ def _merge_sports_feed(cached, fresh, today=None):
         nba['tracking']['bet_return_days'] = sorted(bonus_days.values(), key=lambda r: r.get('target_date', ''))
         if 'bet_return_picks' in fresh_tracking:
             # 兩邊候選都合併完先揀，否則舊 feed 補返嘅里程碑單會漏比（EXP-20261222-13）
-            fresh_ou = fresh_tracking.get('ou_sgm_buffer_records') or []
-            ou_days = {r.get('day') for r in fresh_ou}
-            ou_rows = [r for r in (old_tracking or {}).get('ou_sgm_buffer_records') or [] if r.get('day') not in ou_days] + fresh_ou
-            ou_rows = sorted(copy.deepcopy(ou_rows), key=lambda r: r.get('day', ''))
-            picks = _bet_return_picks(ou_rows, nba['tracking']['bet_return_days'])
+            def merged_ou(key):
+                fresh_rows = fresh_tracking.get(key) or []
+                fresh_ou_days = {r.get('day') for r in fresh_rows}
+                kept = [r for r in (old_tracking or {}).get(key) or [] if r.get('day') not in fresh_ou_days]
+                return sorted(copy.deepcopy(kept + fresh_rows), key=lambda r: r.get('day', ''))
+            over_rows = merged_ou('ou_sgm_over_records')
+            picks = _bet_return_picks(over_rows, nba['tracking']['bet_return_days'])
             nba['tracking']['bet_return_picks'] = picks
-            nba['tracking']['ou_sgm_buffer_records'] = _mark_bet_return_pick(ou_rows, picks)
+            nba['tracking']['ou_sgm_over_records'] = _mark_bet_return_pick(over_rows, picks)
+            nba['tracking']['ou_sgm_buffer_records'] = merged_ou('ou_sgm_buffer_records')
         lb_fresh_days = (
             set(fresh_tracking.get('ladbrokes_scanned_days', []))
             | {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}

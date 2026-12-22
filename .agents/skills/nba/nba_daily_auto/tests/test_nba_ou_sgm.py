@@ -273,7 +273,7 @@ def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
     log = Log()
     deployed = []
     monkeypatch.setattr(schedule, '_deploy', lambda *a: deployed.append(a) or 'ok')
-    responses = [subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
+    responses = [SimpleNamespace(stdout='no_selections\n'), subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
     def fake_run(*a, **k):
         item = responses.pop(0)
         if isinstance(item, Exception):
@@ -281,10 +281,10 @@ def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
         return item
     monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
     schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, log)
-    assert log.calls[0][0] == ('ou_sgm_buffer_record', 'shadow_timeout')
+    assert [c[0] for c in log.calls[:2]] == [('ou_sgm_over_record', 'ok'), ('ou_sgm_buffer_record', 'shadow_timeout')]
     # high value arm 已停（EXP-20261222-07）：唔會再叫第二條
     # Sportsbet 版失敗唔會阻住 Ladbrokes 版（EXP-20261222-08）
-    assert [c[0][0] for c in log.calls] == ['ou_sgm_buffer_record', 'ou_sgm_ladbrokes_record', 'ou_sgm_dashboard']
+    assert [c[0][0] for c in log.calls] == ['ou_sgm_over_record', 'ou_sgm_buffer_record', 'ou_sgm_ladbrokes_record', 'ou_sgm_dashboard']
     assert len(deployed) == 1 and responses == []
 
     # _ou_sgm_step isolates failure in one arm
@@ -302,9 +302,8 @@ def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
     monkeypatch.setattr(nba_ou_sgm_ladbrokes, 'settle', lambda *a: seen.append('ladbrokes') or 0)
     monkeypatch.setattr(schedule.market_ledger, 'ledger_root', lambda: tmp_path)
     schedule._ou_sgm_step('2026-12-23', log2)
-    assert seen == [ou.BUFFER, 'ladbrokes']
-    assert log2.calls[0][0] == ('ou_sgm_buffer_settle', 'failed')
-    assert log2.calls[1][0] == ('ou_sgm_ladbrokes_settle', 'ok') and len(log2.calls) == 2
+    assert seen == [ou.OVER, ou.BUFFER, 'ladbrokes']
+    assert [c[0] for c in log2.calls] == [('ou_sgm_over_settle', 'ok'), ('ou_sgm_buffer_settle', 'failed'), ('ou_sgm_ladbrokes_settle', 'ok')]
 
 
 def test_forward_evaluator_checkpoint_and_bootstrap(tmp_path):
@@ -418,7 +417,7 @@ def test_schedule_timeout_log_failure_never_raises(monkeypatch, tmp_path):
 
     deployed = []
     monkeypatch.setattr(schedule, '_deploy', lambda *a: deployed.append(a) or 'ok')
-    responses = [subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
+    responses = [SimpleNamespace(stdout='no_selections\n'), subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
 
     def fake_run(*a, **k):
         item = responses.pop(0)
@@ -428,15 +427,15 @@ def test_schedule_timeout_log_failure_never_raises(monkeypatch, tmp_path):
 
     monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
     schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, BrokenLog())
-    assert calls == [('ou_sgm_buffer_record', 'shadow_timeout'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+    assert calls == [('ou_sgm_over_record', 'ok'), ('ou_sgm_buffer_record', 'shadow_timeout'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
     assert len(deployed) == 1
 
-    # 兩邊都記錄：仍然只 deploy 一次
+    # 三邊都記錄：仍然只 deploy 一次
     calls.clear()
     deployed.clear()
-    responses += [SimpleNamespace(stdout='recorded\n')] * 2
+    responses += [SimpleNamespace(stdout='recorded\n')] * 3
     schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, BrokenLog())
-    assert calls == [('ou_sgm_buffer_record', 'ok'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+    assert calls == [('ou_sgm_over_record', 'ok'), ('ou_sgm_buffer_record', 'ok'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
     assert len(deployed) == 1
 
 
@@ -604,3 +603,63 @@ def test_forward_counts_past_skipped_game_and_missing_day():
     assert state['skipped_games'] == [{'day': '2026-12-23', 'game_tag': 'A_B', 'reason': 'missing'}]
     unsettled = [r for r in rows if not (r['row_type'] == 'settlement' and r['ticket_id'] == '5')]
     assert not module.status(rows={'OU_SGM_BUFFER': unsettled}, baseline=[])['OU_SGM_BUFFER']['ready']
+
+
+def test_over_arm_uses_only_overs_ranks_by_buffer_and_emits_one_per_game(monkeypatch):
+    # 模型機率好低（EV 負）都照出；緩衝最高嗰組先
+    legs = [_ou_leg(n, p_model=.3, price=1.8, buffer=b) for n, b in zip('ABCDEFGHIJKL', range(12, 0, -1))]
+    groups = ou.ranked_groups(legs, ou.OVER)
+    assert [[x['player'] for x in g] for g in groups] == [list('ABC'), list('DEF'), list('GHI')]
+    items = [{'game_tag': tag, 'legs': g, 'price': price} for tag in ('A_B', 'C_D') for g, price in zip(groups, (1.99, 4.0, 9.0))]
+    picked = ou.select_quoted(items, ou.OVER)
+    assert [(x['game_tag'], x['price']) for x in picked] == [('A_B', 4.0), ('C_D', 4.0)] and all(x['ev'] < 0 for x in picked)
+    assert not ou.select_quoted(items, ou.BUFFER)
+
+
+def test_over_arm_filters_unders_with_same_buffer_rule(monkeypatch):
+    picks = [_ou_leg('A'), _ou_leg('B', side='under', buffer=3.0), _ou_leg('C', buffer=.4)]
+    monkeypatch.setattr(ou.featured, 'candidates', lambda odds, model: [{k: v for k, v in p.items() if k not in ('signed_buffer', 'nb_median')} for p in picks])
+    monkeypatch.setattr(ou, 'signed_buffer', lambda pick, raw, require_ratio: next(p['signed_buffer'] for p in picks if p['player'] == pick['player']))
+    monkeypatch.setattr(ou, 'nb_median', lambda mu, stat: 13 if mu > 10.5 else 5)
+    assert [x['player'] for x in ou.legs_for_arm({}, {'legs': []}, ou.OVER)] == ['A']
+    assert [x['player'] for x in ou.legs_for_arm({}, {'legs': []}, ou.BUFFER)] == ['A', 'B']
+
+
+def test_over_arm_has_its_own_file_lock_and_checkpoint():
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_over_eval', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert len(set(ou.FILES.values())) == len(ou.ARMS) == len(set(ou.LOCKS.values()))
+    assert mod.TESTS['OU_SGM_OVER'] == ('EXP-20261222-22', ou.FILES[ou.OVER])
+    rows = [{'row_type': 'snapshot', 'day': '2026-12-23'}]
+    for i in range(199):
+        rows += [{'row_type': 'decision', 'day': '2026-12-23', 'ticket_id': str(i), 'status': 'selected'},
+                 {'row_type': 'settlement', 'day': '2026-12-23', 'ticket_id': str(i), 'outcome': 'hit', 'pnl': 1.0}]
+    states = mod.status(rows={'OU_SGM_OVER': rows, 'OU_SGM_BUFFER': rows}, baseline=[])
+    assert not states['OU_SGM_OVER']['ready'] and states['OU_SGM_BUFFER']['ready']
+    assert mod.evaluate(rows={'OU_SGM_OVER': rows}, only='OU_SGM_OVER', out_dir='/nonexistent', baseline=[])['OU_SGM_OVER']['status'] == 'not_ready'
+
+
+def test_over_arm_tracker_summary_verdict_and_leg_roi(tmp_path):
+    import nba_forward_tracker as tracker
+    by = {t.test: t for t in tracker.FORWARD_TESTS}
+    for name in ('OU_SGM_OVER', 'OU_SGM_LADBROKES', 'OU_SGM_BUFFER'):   # 每晚摘要唔可以拋錯
+        assert '7/9 注' in tracker.summary_line({by[name].key: {'bets': 7, 'checkpoint': {'bets': 9}, 'ready': False}})
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_ou_sgm/forward_eval.py'
+    spec = importlib.util.spec_from_file_location('ou_over_eval2', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = [{'row_type': 'snapshot', 'day': '2026-12-23'}]
+    for i in range(200):
+        rows += [{'row_type': 'decision', 'day': '2026-12-23', 'ticket_id': str(i), 'status': 'selected', 'legs': [{'price': 2.0}] * 3},
+                 {'row_type': 'settlement', 'day': '2026-12-23', 'ticket_id': str(i), 'outcome': 'miss', 'pnl': -1.0,
+                  'leg_outcomes': [{'outcome': 'won'}, {'outcome': 'lost'}, {'outcome': 'lost'}]}]
+    result = mod.evaluate(rows={'OU_SGM_OVER': rows}, only='OU_SGM_OVER', out_dir=tmp_path, baseline=[])['OU_SGM_OVER']
+    assert result['leg_roi']['legs'] == 600 and abs(result['leg_roi']['roi'] + 1 / 3) < 1e-9
+    text = tracker._numbers(by['OU_SGM_OVER'], result)
+    assert '200 張；ROI -100.0pp' in text and '單腳 600 隻 ROI -33.3pp' in text and 'None' not in text
+    assert '建議停' in tracker._verdict(result)
+    assert tracker._board_verdict(tracker._verdict(result)) == 'STOP'   # 總板同健康檢查要見到
+    assert '未分到' in tracker._verdict({**result, 'ci95': [-.1, .2]}) and '下界 > 0' in tracker._verdict({**result, 'ci95': [.1, .2]})
+    assert tracker._verdict({'test': 'OU_SGM_LADBROKES', 'frozen': True, 'ci95': [.1, .2]}) == '只報結果，由 Kelvin 決定'

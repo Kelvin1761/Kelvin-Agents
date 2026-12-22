@@ -286,7 +286,7 @@ def _featured_forward_counts():
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
                 if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer',
-                                      'ou_sgm_buffer', 'ou_sgm_value', 'ou_sgm_ladbrokes')}
+                                      'ou_sgm_buffer', 'ou_sgm_value', 'ou_sgm_ladbrokes', 'ou_sgm_over')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -528,7 +528,7 @@ def _milestone_ticket(day, pick):
 
 
 def _bet_return_picks(records, days):
-    """每個賽日一張 Bet Return 精選：大細高緩衝同里程碑三腳之中，連退款 EV 最高、真報價 ≥2 倍
+    """每個賽日一張 Bet Return 精選：大細高緩衝「只揀大」（Kelvin 12-22：大先，細觀望）同里程碑三腳之中，連退款 EV 最高、真報價 ≥2 倍
     （EXP-20261222-13，Kelvin 12-22 批；唯一定義，只睇賽前欄位）。"""
     pool, checked = {}, set()
     for row in records:
@@ -557,6 +557,44 @@ def _bet_return_picks(records, days):
 def _mark_bet_return_pick(records, picks):
     chosen = {(p['day'], p['ticket_id']) for p in picks if p['source'] == 'ou'}
     return [{**row, 'bet_return_pick': (row['day'], row['ticket_id']) in chosen} for row in records]
+
+
+LADBROKES_TWO_WAY = {'pts': 'points', 'reb': 'rebounds', 'ast': 'assists', 'fg3m': 'threes_made'}
+
+# ff523be2 之前嘅解析器會將第二條線嘅價配落第一條線，嗰批檔唔可以攞嚟比價。
+LADBROKES_SINGLE_FROM = datetime(2026, 12, 22, 2, tzinfo=timezone.utc)
+
+
+def _with_ladbrokes_single(records, sources):
+    """精選同一條線、同一邊喺 Ladbrokes 嘅單注價（Kelvin 2026-12-22）。只顯示；損益照計 Sportsbet 價。"""
+    nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
+    if str(nba) not in sys.path:
+        sys.path.insert(0, str(nba))
+    from nba_identity import cross_book_key
+    out = []
+    for row in records:
+        found = {}
+        for folder in sources:
+            try:
+                book = json.loads((Path(folder) / f"Ladbrokes_Odds_{row['game_tag']}.json").read_text())
+                captured = datetime.fromisoformat(book['captured_at'].replace('Z', '+00:00'))
+                tip = datetime.fromisoformat(row['start_time_utc'].replace('Z', '+00:00'))
+                if book.get('tag') != row['game_tag'] or book.get('target_date') != row['day'] or not LADBROKES_SINGLE_FROM <= captured < tip:
+                    continue
+                leg = row['legs'][0]
+                players = book['two_way'][LADBROKES_TWO_WAY[leg['market']]]
+                names = [name for name in players if cross_book_key(name) == cross_book_key(leg['player'])]
+                if len(names) != 1:   # 冇呢個球員，或者兩個人名撞咗：唔估
+                    continue
+                item = players[names[0]]
+                price = item[leg['side']]['price']
+                if _number(price) and price > 1 and _number(item['line']) and float(item['line']) == float(leg['ou_line']):
+                    if not found or captured > found['at']:
+                        found = {'at': captured, 'price': price}
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                continue
+        out.append({**row, 'ladbrokes_price': found['price'], 'ladbrokes_captured_at': found['at'].isoformat()} if found else row)
+    return out
 
 
 def _with_ladbrokes_price(records, roots):
@@ -886,7 +924,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     records[prior] = {**records.pop(), 'morning_update':{'at':published, 'from':first}}
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 warnings.append(f'publication_unavailable:{day}:{tag}')
-        featured_records.extend(_featured_records(day, day_picks, actuals, sources))
+        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources), sources))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
@@ -927,8 +965,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result['sgm_buffer_records'] = _sgm_buffer_records(roots)
     result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
     result['ou_sgm_buffer_records'] = _with_ladbrokes_price(_ou_sgm_records(roots, 'ou_sgm_buffer_v2.jsonl'), roots)
-    result['bet_return_picks'] = _bet_return_picks(result['ou_sgm_buffer_records'], result['bet_return_days'])
-    result['ou_sgm_buffer_records'] = _mark_bet_return_pick(result['ou_sgm_buffer_records'], result['bet_return_picks'])
+    over = _ou_sgm_records(roots, 'ou_sgm_over_v1.jsonl')
+    result['bet_return_picks'] = _bet_return_picks(over, result['bet_return_days'])
+    result['ou_sgm_over_records'] = _mark_bet_return_pick(over, result['bet_return_picks'])
     result['ou_sgm_ladbrokes_records'] = _ou_sgm_records(roots, 'ou_sgm_buffer_ladbrokes_v1.jsonl')
     result['ou_sgm_value_records'] = _ou_sgm_records(roots, 'ou_sgm_value_v1.jsonl')
     result['ou_sgm_buffer_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_buffer_records'], 'ou_sgm_buffer_v2.jsonl')
