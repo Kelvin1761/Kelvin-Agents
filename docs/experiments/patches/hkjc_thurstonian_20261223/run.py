@@ -368,7 +368,6 @@ def power(races, log=print):
     within = np.mean([v.var(ddof=1) for v in g])
     n0 = 1 / np.mean([1 / len(v) for v in g])
     between = max(0., np.var([v.mean() for v in g], ddof=1) - within / n0)
-    cv2 = between / grand ** 2
     rng = np.random.default_rng(SEED)
     boot = []
     for _ in range(500):
