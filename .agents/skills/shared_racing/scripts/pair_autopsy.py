@@ -83,6 +83,7 @@ HKJC_DELTA_FIELDS = (
     ("incident_history", "incident_history_delta"),
     ("distance_move", "distance_move_delta"),
     ("surface_move", "surface_move_delta"),
+    ("surface_credit", "surface_credit_delta"),
     ("same_distance_venue", "same_distance_venue_delta"),
     ("horse_age", "horse_age_delta"),
     ("excuse_streak", "excuse_streak_delta"),

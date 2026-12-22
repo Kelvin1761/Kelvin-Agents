@@ -54,7 +54,7 @@ from hkjc_racing_engine import market_history
 from hkjc_racing_engine import draw_style
 from hkjc_racing_engine import model_blend
 from hkjc_racing_engine import incident_history, distance_move
-from hkjc_racing_engine import surface_move
+from hkjc_racing_engine import surface_move, surface_credit
 from hkjc_racing_engine import venue_distance, horse_age, performance_figure, debut_trainer, straight_figure, barrier_trial
 from hkjc_racing_engine import thin_evidence, excuse_streak, foreign_shadow
 from hkjc_racing_engine.validation import validate_engine_scripts, validate_logic_data
@@ -293,9 +293,12 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
             d = _profile_entry_date(e.get("date"))
             if sf is None or d is None:
                 continue
-            hist.append({"date": d.isoformat(), "surface": sf, "distance": e.get("distance"),
-                         "class": e.get("class_grade"), "placing": e.get("placing"),
-                         "jockey": str(e.get("jockey") or "").strip(), "weight": e.get("weight_carried")})
+            row = {"date": d.isoformat(), "surface": sf, "distance": e.get("distance"),
+                   "class": e.get("class_grade"), "placing": e.get("placing"),
+                   "jockey": str(e.get("jockey") or "").strip(), "weight": e.get("weight_carried")}
+            if surface_credit.ENABLED:
+                row.update(venue_track=e.get("venue_track"), placing_raw=e.get("placing_raw"))
+            hist.append(row)
         data["hk_history"] = hist[:40]
         # 純顯示（Kelvin 2026-11-18）：dashboard 近績格逐仗表＋重播連結。唔入任何評分。
         data["profile_runs"] = [
@@ -433,6 +436,9 @@ def _refresh_grade_transparency(horses):
         smove = float(auto.get("surface_move_delta", 0.0) or 0.0)
         if smove:
             adjustments.append({"key": "surface_move", "label": "轉場", "raw": round(smove, 2)})
+        scredit = float(auto.get("surface_credit_delta", 0.0) or 0.0)
+        if scredit:
+            adjustments.append({"key": "surface_credit", "label": "異場地穩定性折扣", "raw": round(scredit, 2)})
         vdist = float(auto.get("same_distance_venue_delta", 0.0) or 0.0)
         if vdist:
             adjustments.append({"key": "same_distance_venue", "label": "同程上名場地", "raw": round(vdist, 2)})
@@ -1351,6 +1357,7 @@ class HKJCAutoOrchestrator:
         distance_move.apply(horses, race_context)
         # 轉場（EXP-20261117-06 K2）：大幅增程之後、grade／排名之前
         surface_move.apply(horses, race_context)
+        surface_credit.apply(horses, race_context)
         # 同程上名要同場地（EXP-20261119-01 V2）＋馬齡（A2）：轉場之後、grade／排名之前
         venue_distance.apply(horses, race_context)
         horse_age.apply(horses, race_context)

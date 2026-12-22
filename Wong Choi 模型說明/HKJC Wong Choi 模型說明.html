@@ -57,7 +57,7 @@ ul, ol { padding-left:1.5rem; }
 <tr>
 <td>騎練訊號 <code>trainer_signal</code></td>
 <td>33.0%</td>
-<td>17.4%</td>
+<td>17.5%</td>
 <td>███·················</td>
 </tr>
 <tr>
@@ -69,13 +69,13 @@ ul, ol { padding-left:1.5rem; }
 <tr>
 <td>檔位與走位（不含步速） <code>race_shape</code></td>
 <td>19.2%</td>
-<td>18.3%</td>
+<td>18.4%</td>
 <td>████················</td>
 </tr>
 <tr>
 <td>段速表現 <code>sectional</code></td>
 <td>12.8%</td>
-<td>15.3%</td>
+<td>15.2%</td>
 <td>███·················</td>
 </tr>
 <tr>
@@ -87,7 +87,7 @@ ul, ol { padding-left:1.5rem; }
 <tr>
 <td>馬匹健康 / 新鮮感 <code>horse_health</code></td>
 <td>3.4%</td>
-<td>1.7%</td>
+<td>1.8%</td>
 <td>····················</td>
 </tr>
 <tr>
@@ -175,14 +175,19 @@ ul, ol { padding-left:1.5rem; }
 <td>試上線・forward 監察中；10·(a·原始分/10 + b·logit(新模型入位機率))/β0 − 原始分，再減場均（場內零和；hkjc_racing_engine/model_blend.py，係數凍結喺 resources/hkjc_model_blend.json）；所有其他調整之後先加</td>
 <td>冇賽前預測、缺馬、換騎師／檔位／負磅 = 成場不套用，照現有模型，並喺全場重點寫明原因</td>
 </tr>
+<tr>
+<td>異場地穩定性折扣（試上線・forward 監察中） <code>surface_credit</code></td>
+<td>−穩定性權重 × 0.5 × 近六仗異場比例 × max(0, 穩定分 − 60)</td>
+<td>只計今仗跑草地；今仗跑泥地、初出、外隊、未知跑道或無合資格往績 = 中性</td>
+</tr>
 </tbody></table>
 <p><strong>「權重」同「實測影響力」有咩分別？</strong>  權重係配方上寫死嘅數。實測影響力係</p>
 <p>實際跑落去，呢個維度喺同一場馬入面真係拉開幾多分距離 —— 一個權重好高但成場馬</p>
 <p>都畀差唔多分數嘅維度，其實冇乜影響力。兩者差得遠，就代表個維度「有名無實」。</p>
 <p><strong>⚠️ 配方同實際唔夾嘅維度：</strong></p>
-<ul><li><strong>馬匹健康 / 新鮮感</strong> — 帳面 3.4%，實際 1.7%（細過帳面 49%）</li>
+<ul><li><strong>馬匹健康 / 新鮮感</strong> — 帳面 3.4%，實際 1.8%（細過帳面 49%）</li>
 <li><strong>賽績線</strong> — 帳面 7.0%，實際 10.4%（大過帳面 49%）</li>
-<li><strong>騎練訊號</strong> — 帳面 33.0%，實際 17.4%（細過帳面 47%）</li>
+<li><strong>騎練訊號</strong> — 帳面 33.0%，實際 17.5%（細過帳面 47%）</li>
 <li><strong>狀態與穩定性</strong> — 帳面 24.5%，實際 33.7%（大過帳面 37%）</li></ul>
 <p>呢個唔一定係錯，但值得查：通常代表某個維度嘅分數散開程度同當初調校時唔同咗</p>
 <p>（例如換咗數據源、或者有 leaf 退役），權重就冇再對應返佢真正嘅話事權。</p>
@@ -241,7 +246,7 @@ ul, ol { padding-left:1.5rem; }
 <td>100.0%</td>
 </tr>
 </tbody></table>
-<p>實測：同一場馬入面呢個維度嘅分數差距（標準差）平均 <strong>8.74 分</strong>；<strong>4.3%</strong> 嘅馬喺呢個維度攞到恰好 60 分（即係冇證據）。</p>
+<p>實測：同一場馬入面呢個維度嘅分數差距（標準差）平均 <strong>8.69 分</strong>；<strong>4.3%</strong> 嘅馬喺呢個維度攞到恰好 60 分（即係冇證據）。</p>
 <h3>賽績線　<code>form_line</code>　— 權重 7.0%</h3>
 <table><thead><tr>
 <th>基礎分</th>
@@ -489,8 +494,8 @@ ul, ol { padding-left:1.5rem; }
 </tr>
 </tbody></table>
 <h2>呢份文件由邊度嚟</h2>
-<ul><li>生成時間：<code>2026-12-22 17:57 AEDT</code></li>
-<li>Git commit：<code>adcd6495</code></li>
+<ul><li>生成時間：<code>2026-12-23 10:56 AEDT</code></li>
+<li>Git commit：<code>37bc835f</code></li>
 <li>Scoring contract：<code>HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1</code></li>
 <li><code>scoring.py</code> 指紋：<code>6ff92a9cac64</code></li>
 <li><code>matrix_mapper.py</code> 指紋：<code>a675ec199a4c</code></li>

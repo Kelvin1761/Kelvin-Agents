@@ -86,6 +86,16 @@ def load_engine(engine_dir: Path):
         disabled_adjustments = {name for name in ("draw_style", "surface_move", "thin_evidence", "model_blend")
                                 if not importlib.import_module(f"{package}.{name}").ENABLED}
 
+    surface_credit_adjustment = ()
+    if package == "hkjc_racing_engine":
+        surface_credit = importlib.import_module(f"{package}.surface_credit")
+        if surface_credit.ENABLED:
+            surface_credit_adjustment = ({
+                "key": "surface_credit", "label": "異場地穩定性折扣（試上線・forward 監察中）",
+                "formula": f"−穩定性權重 × {surface_credit.LAMBDA} × 近六仗異場比例 × max(0, 穩定分 − 60)",
+                "missing": "只計今仗跑草地；今仗跑泥地、初出、外隊、未知跑道或無合資格往績 = 中性",
+            },)
+
     weights = dict(scoring.MATRIX_WEIGHTS)
     formulas = {k: list(v) for k, v in matrix_mapper.MATRIX_FORMULAS.items()}
     # Leaves kept only as data columns (AU registry `shown_in_report=False`) stay
@@ -130,7 +140,7 @@ def load_engine(engine_dir: Path):
         "ranking_adjustments": tuple(
             item for item in (getattr(scoring, "RANKING_ADJUSTMENTS", ()) or ())
             if item.get("key") not in disabled_adjustments
-        ),
+        ) + surface_credit_adjustment,
         "contract_version": getattr(scoring, "SCORING_CONTRACT_VERSION", None),
         "bands": band_thresholds(scoring),
     }
