@@ -3141,6 +3141,12 @@ def _has_unupdated_races(folder: Path, updated: set) -> bool:
     return False
 
 
+def _any_official_rating(folder: Path) -> bool:
+    """場次入面有冇任何一份 Racecard 已經有官方讓磅分。"""
+    return any(re.search(r"Rating:\s*\d", path.read_text(encoding="utf-8", errors="replace"))
+               for path in Path(folder).glob("*Racecard.md"))
+
+
 def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed_races=None) -> dict:
     """由 Racing Australia 補官方讓磅分入 Racecard，跟住落 Facts/Logic 就有值。
 
@@ -3177,8 +3183,11 @@ def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed
     # already-filled meeting returns filled=0 with already_had>0 — that is healthy, not
     # a failed lookup. Only "no horse has a rating at all" is the alarm (11-02..12-08
     # it fired on every morning re-run, 10-20 false alarms a day).
+    # 朝早只重抓一兩場（allowed_races）而嗰場係處女馬賽時，0 個評分係正常；同場次其他
+    # 場已經有官方評分 = 查冊冇壞（2026-12-22 Orange R1 誤報四次）。
     if (not result.get("filled") and not result.get("already_had")
-            and result.get("no_official_rating")):
+            and result.get("no_official_rating")
+            and not (allowed_races is not None and _any_official_rating(folder))):
         runlog.warn(f"{folder.name}: RA 配到場次但**一個讓磅分都補唔到**"
                     f"（{result['no_official_rating']} 匹全部冇）—— 通常係查冊壞咗，"
                     f"唔係全場真係未評分，請查 RA 州曆同馬名比對")

@@ -9,6 +9,8 @@ description: 'Search past model experiments before testing a hypothesis, and rec
 
 ### 開始之前：搵返有冇人試過
 
+先跑 `PYTHONDONTWRITEBYTECODE=1 python3 .agents/scripts/experiment_search.py "<假設>"` 搜尋相關舊實驗。
+
 呢個 repo 已經燒過好多次同一個想法。**未搜索過就開始試 = 重複燒錢。**
 
 ```bash

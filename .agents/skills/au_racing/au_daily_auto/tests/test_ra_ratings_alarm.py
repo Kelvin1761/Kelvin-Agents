@@ -40,3 +40,20 @@ def test_nothing_rated_at_all_still_alarms(monkeypatch):
     log = _run(monkeypatch, {"ok": True, "ra_venue": "Doomben", "ra_key": "k",
                              "filled": 0, "no_official_rating": 22, "already_had": 0})
     assert log.warnings and log.steps[-1][1] == "zero-filled"
+
+
+def test_partial_refetch_of_unrated_maiden_is_quiet_when_card_has_ratings(monkeypatch, tmp_path):
+    result = {"ok": True, "ra_venue": "Orange", "ra_key": "k", "filled": 0, "no_official_rating": 10, "already_had": 0}
+    monkeypatch.setitem(sys.modules, "ra_fields",
+                        types.SimpleNamespace(apply_to_meeting=lambda *a, **k: result, Fetcher=lambda **k: None))
+    (tmp_path / "12-22 Race 1 Racecard.md").write_text("Rating: -\n", encoding="utf-8")
+
+    def run(allowed):
+        log = Log()
+        S.apply_ra_ratings(log, tmp_path, "2026-12-22", "Orange", allowed_races=allowed)
+        return log.warnings
+
+    assert run({1})  # 成個場次都冇評分：仍然要嗌
+    (tmp_path / "12-22 Race 3 Racecard.md").write_text("Rating: 52\n", encoding="utf-8")
+    assert not run({1})
+    assert run(None)  # 全場次重抓照舊
