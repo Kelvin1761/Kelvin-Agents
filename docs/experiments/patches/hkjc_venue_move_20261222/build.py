@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT/'.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'))
+from hkjc_racing_engine.starts import is_valid_start  # noqa: E402
 from hkjc_racing_engine.surface_move import flags, surface_of  # noqa: E402
 START, END = '2020-09-01', '2024-07-31'
 ARMS = {'A': ['hv_to_st', 'st_to_hv', 'first_st', 'first_awt'], 'B': ['hv_to_st', 'st_to_hv']}
@@ -21,6 +22,7 @@ def load_runs(path):
     for line in gzip.open(path, 'rt', encoding='utf-8'):
         h = json.loads(line); o = []
         for r in h.get('runs') or []:
+            if not is_valid_start(r.get('pos')): continue                   # 退出唔算上仗（同 live 一致，修訂 2）
             try: d = dt.datetime.strptime(r['date'], '%d/%m/%Y').date().isoformat()
             except (ValueError, KeyError, TypeError): continue
             if s := surface_of(r.get('venue_track')): o.append((d, s))
