@@ -2696,7 +2696,7 @@ def test_index_slug_for_prefers_exact_poly_over_turf():
     assert S.index_slug_for(index, "2026-12-03 Sunshine Coast") == "sunshine-coast"
 
 class TestBatchMergeFallback(unittest.TestCase):
-    def test_stuck_batch_times_out_and_fallback_finishes_before_drain(self):
+    def test_stuck_batch_times_out_without_expensive_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             base = root / 'live.json'
@@ -2722,11 +2722,10 @@ class TestBatchMergeFallback(unittest.TestCase):
                  unittest.mock.patch.dict(os.environ, {'WC_AU_PUBLICATION_DRAIN_SECONDS': '2'}), \
                  unittest.mock.patch.object(S, 'download_live_snapshot', return_value=base), \
                  unittest.mock.patch.object(S, 'run_cmd', side_effect=run):
-                _, _, merged = S.build_snapshot(runlog, folders, recover_unpublished=False)
+                with self.assertRaises(S.TemporaryFailure):
+                    S.build_snapshot(runlog, folders, recover_unpublished=False)
             self.assertLess(time.time(), deadline)
-            self.assertEqual(len(calls), 3)
-            self.assertEqual(merged, folders)
-            self.assertTrue(any('TIMEOUT' in str(w) for w in runlog.data.get('warnings', [])))
+            self.assertEqual(len(calls), 1)
 
     def test_failed_batch_retries_each_meeting_from_original_base(self):
         with tempfile.TemporaryDirectory() as tmp:

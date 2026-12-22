@@ -5653,7 +5653,18 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
                         f"失敗）—— 今次補發：{[f.name for f in missed]}")
             meeting_dirs = list(meeting_dirs) + missed
     drop_keys = drops
-    if drop_keys and current is not None:
+    # Check every structure modified by drop_au_meetings, including orphaned
+    # race/consensus entries. Keep drop_keys intact for the final absent gate.
+    needs_prune = bool(drop_keys)
+    if needs_prune and current is not None:
+        from Horse_Racing_Dashboard.generate_static import load_snapshot
+        snapshot = load_snapshot(current)
+        present = {f"{m.get('date')}|{m.get('venue')}" for m in snapshot.get('meetings', [])}
+        present.update(snapshot.get('races', {}))
+        consensus = snapshot.get('consensus', {})
+        needs_prune = any(k in present or any(c == k or c.startswith(k + '|')
+                                               for c in consensus) for k in drop_keys)
+    if needs_prune and current is not None:
         pruned = WORK_DIR / "pruned.json"
         cmd = [sys.executable, GENERATE_STATIC,
                "--base-snapshot", str(current),
@@ -5745,6 +5756,13 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
         else:
             out_json.unlink(missing_ok=True)
             out_json.with_suffix(".html").unlink(missing_ok=True)
+            if marker is not None:
+                try:
+                    elapsed = max(0.0, time.time() - marker.stat().st_mtime)
+                except FileNotFoundError:
+                    elapsed = 0.0
+                if batch_timeout <= 0 or rc == 124 or drain_seconds - elapsed <= reserve:
+                    raise TemporaryFailure("drain 時間不足，批次未合併；場次留待下次發佈")
             runlog.warn(f"批次合併失敗（rc={rc}），改逐場重試：{error_excerpt(out, rc)}")
     for i, folder in enumerate(meeting_dirs, 1):
         out_json = WORK_DIR / f"merge-{i:02d}.json"

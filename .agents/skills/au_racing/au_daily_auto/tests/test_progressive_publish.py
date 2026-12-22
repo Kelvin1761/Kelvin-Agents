@@ -122,6 +122,80 @@ def test_worker_coalesces_arrivals_and_keeps_prior_published_meetings(tmp_path, 
     assert len(list((root / "batches").glob('*.json'))) == 2
 
 
+def test_seven_arrivals_wait_for_done_including_late_seventh(tmp_path, monkeypatch):
+    root = tmp_path / 'spool'
+    jobs = [job(tmp_path, 'Venue' + str(i), i) for i in range(1, 8)]
+    queue(root, jobs[:1])
+    batches = []
+    sleeps = []
+
+    def publish(log, folders, archived, **kwargs):
+        batches.append([p.name for p in folders])
+        return result_ok(log)
+
+    def advance(_):
+        sleeps.append(1)
+        if len(sleeps) <= 6:
+            queue(root, jobs[:len(sleeps) + 1])
+        if len(sleeps) == 6:
+            (root / 'done').touch()
+
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    monkeypatch.setattr(P.time, 'sleep', advance)
+    P.run_worker(root, S, poll_seconds=0)
+    assert batches == [[jobs[0]['meeting']], [j['meeting'] for j in jobs]]
+    assert P.read_json(root / 'result.json')['complete']
+
+
+def test_waiting_job_is_published_after_window_without_done(tmp_path, monkeypatch):
+    root = tmp_path / 'spool'
+    jobs = [job(tmp_path, name, i) for i, name in enumerate(('Alpha', 'Beta'), 1)]
+    queue(root, jobs[:1])
+    batches = []
+
+    def publish(log, folders, archived, **kwargs):
+        batches.append([p.name for p in folders])
+        if len(batches) == 1:
+            jobs[1]['queued_at'] = time.time() - 61
+            queue(root, jobs)
+        else:
+            (root / 'done').touch()
+        return result_ok(log)
+
+    monkeypatch.setenv('WC_AU_PUBLICATION_COALESCE_SECONDS', '60')
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    P.run_worker(root, S, poll_seconds=0)
+    assert len(batches) == 2 and batches[1] == [j['meeting'] for j in jobs]
+
+
+@pytest.mark.parametrize('section', ['absent', 'meetings', 'races', 'consensus'])
+def test_prune_only_skipped_when_key_absent_from_every_section(tmp_path, monkeypatch, section):
+    key = '2026-10-23|Old'
+    payload = {'meetings': [], 'races': {}, 'consensus': {}}
+    if section == 'meetings':
+        payload['meetings'] = [{'date': '2026-10-23', 'venue': 'Old', 'region': 'AU'}]
+    elif section == 'races':
+        payload['races'][key] = {}
+    elif section == 'consensus':
+        payload['consensus'][key + '|R1'] = {}
+    base = tmp_path / 'live.json'
+    base.write_text(json.dumps(payload))
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        Path(cmd[cmd.index('--output-json') + 1]).write_text('{}')
+        return 0, ''
+
+    monkeypatch.setattr(S, 'download_live_snapshot', lambda *a: base)
+    monkeypatch.setattr(S, 'run_cmd', run)
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    result, drops, _ = S.build_snapshot(log, [], [key], recover_unpublished=False)
+    assert drops == [key]  # final absent verification still receives the key
+    assert bool(calls) == (section != 'absent')
+    assert result == (base if section == 'absent' else S.WORK_DIR / 'pruned.json')
+
+
 def test_failed_upload_does_not_discard_new_or_previous_jobs(tmp_path, monkeypatch):
     root = tmp_path / "spool"
     jobs = [job(tmp_path, name, i) for i, name in enumerate(("Alpha", "Beta"), 1)]

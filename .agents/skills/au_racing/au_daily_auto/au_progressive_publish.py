@@ -22,6 +22,7 @@ import time
 COPY_SUFFIXES = {".md", ".json", ".csv"}
 MAX_MEETING_BYTES = 64 * 1024 * 1024
 MAX_QUEUE_BYTES = 512 * 1024 * 1024
+COALESCE_SECONDS = 3600.0
 
 
 def atomic_json(path: Path, payload) -> None:
@@ -356,6 +357,9 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
     seen_ids = set()
     rejected_ids = set()
     attempted = False
+    waiting = {}
+    coalesce_seconds = max(0.0, float(os.environ.get(
+        "WC_AU_PUBLICATION_COALESCE_SECONDS", str(COALESCE_SECONDS))))
     while True:
         # done is written only after the final atomic queue update. Read it
         # first, otherwise a stale queue read followed by done could lose a job.
@@ -365,8 +369,12 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
         for job in new:
             known[job["meeting"]] = job
             seen_ids.add(job["id"])
-        if new or (done and not attempted):
+            waiting[job["id"]] = job
+        due = waiting and (not attempted or done or any(
+            time.time() - j["queued_at"] >= coalesce_seconds for j in waiting.values()))
+        if due or (done and not attempted):
             jobs = [j for j in known.values() if j["id"] not in rejected_ids]
+            waiting.clear()
             state["batch_count"] += 1
             batch = publish_batch(schedule, root, jobs, queue.get("archived", []),
                                   state["batch_count"], date.fromisoformat(queue["review_day"]))
