@@ -286,7 +286,7 @@ def _featured_forward_counts():
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
                 if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer',
-                                      'ou_sgm_buffer', 'ou_sgm_value')}
+                                      'ou_sgm_buffer', 'ou_sgm_value', 'ou_sgm_ladbrokes')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -499,15 +499,81 @@ def _ou_sgm_records(roots, filename):
         return []
 
 
-def _mark_bet_return_pick(records):
-    """每個賽日揀一張 Bet Return 精選：含退款 EV 最高（EXP-20261222-07；唯一定義，只睇賽前欄位）。"""
-    best = {}
+BET_RETURN_PICK_START = '2026-12-23'
+BET_RETURN_MIN_ODDS = 2.0
+
+
+def _milestone_ticket(day, pick):
+    """`bet_return_sgm_v1` 嘅 Sportsbet 三腳單轉做同大細 SGM 一樣嘅形狀；欄位唔齊就唔參選。"""
+    legs, usable = pick.get('legs'), lambda price: _number(price) and price > 1
+    if (pick.get('rule') != 'bet_return_sgm_v1' or pick.get('platform') != 'Sportsbet' or pick.get('leg_count') != 3 or not isinstance(legs, list) or len(legs) != 3
+            or not pick.get('game_tag') or any(not _number(pick.get(k)) for k in ('odds', 'p_win', 'p_one_miss', 'ev_bonus')) or pick['odds'] < BET_RETURN_MIN_ODDS
+            or any(not isinstance(leg, dict) or not leg.get('player') or not leg.get('market')
+                   or any(not _number(leg.get(k)) for k in ('line', 'p_final')) for leg in legs)):
+        return None
+    state = {'void_refund': 'void'}.get(pick.get('state'), pick.get('state'))
+    if state not in ('won', 'one_miss', 'lost', 'void'):
+        state = 'pending'
+    price = pick['odds']
+    return {'day': day, 'source': 'milestone', 'game_tag': pick['game_tag'], 'ticket_id': f"milestone:{pick['game_tag']}",
+            'price': price, 'p_win': pick['p_win'], 'p_one_miss': pick['p_one_miss'],
+            'ev': pick['p_win'] * price - 1, 'ev_return': pick['ev_bonus'], 'state': state,
+            'quoted_at': pick.get('quoted_at'),
+            'legs': [{'player': leg['player'], 'team': leg.get('team'), 'market': leg['market'], 'side': 'over',
+                      'milestone': leg['line'], 'p_model': leg['p_final'],
+                      # 單腿價只作顯示；上游容許缺失，總價係獨立嘅真 SGM 報價
+                      'price': leg['price'] if usable(leg.get('price')) else None,
+                      'edge': leg['p_final'] - 1 / leg['price'] if usable(leg.get('price')) else None} for leg in legs],
+            'leg_outcomes': [{'outcome': leg.get('state'), 'actual': leg.get('actual')} for leg in legs]}
+
+
+def _bet_return_picks(records, days):
+    """每個賽日一張 Bet Return 精選：大細高緩衝同里程碑三腳之中，連退款 EV 最高、真報價 ≥2 倍
+    （EXP-20261222-13，Kelvin 12-22 批；唯一定義，只睇賽前欄位）。"""
+    pool, checked = {}, set()
     for row in records:
-        key = (-row['ev_return'], row['game_tag'], row['ticket_id'])
-        if row['day'] not in best or key < best[row['day']]:
-            best[row['day']] = key
-    return [{**row, 'bet_return_pick': (-row['ev_return'], row['game_tag'], row['ticket_id']) == best[row['day']]}
-            for row in records]
+        pool.setdefault(row['day'], []).append({**row, 'source': 'ou'})
+    for item in days:
+        day = item.get('target_date')
+        if not isinstance(day, str) or day < BET_RETURN_PICK_START:
+            continue
+        checked.add(day)
+        for pick in item.get('picks') or []:
+            ticket = _milestone_ticket(day, pick)
+            if ticket:
+                pool.setdefault(day, []).append(ticket)
+    out = []
+    for day in sorted(pool):
+        rows = [r for r in pool[day] if day >= BET_RETURN_PICK_START and r['price'] >= BET_RETURN_MIN_ODDS]
+        if rows:
+            best = min(rows, key=lambda r: (-r['ev_return'], r['game_tag'], r['ticket_id']))
+            # 普通 ROI（Kelvin 12-22）：錯一腳照計輸一注，退款唔計入
+            profit = {'won': best['price'] - 1, 'one_miss': -1.0, 'lost': -1.0, 'void': 0.0}.get(best['state'])
+            out.append({**best, 'profit': profit, 'provisional': day not in checked,
+                        'compared': sorted({r['source'] for r in rows})})
+    return out
+
+
+def _mark_bet_return_pick(records, picks):
+    chosen = {(p['day'], p['ticket_id']) for p in picks if p['source'] == 'ou'}
+    return [{**row, 'bet_return_pick': (row['day'], row['ticket_id']) in chosen} for row in records]
+
+
+def _with_ladbrokes_price(records, roots):
+    """同一張 Sportsbet 單喺 Ladbrokes 嘅真報價（EXP-20261222-08 cross_quote），畀 Kelvin 揀高價嗰邊。"""
+    paths = [Path(root) / 'forward' / 'ou_sgm_buffer_ladbrokes_v1.jsonl' for root in roots]
+    found = [path for path in paths if path.is_file()]
+    if len(found) != 1:
+        return records
+    prices = {}
+    try:
+        for line in found[0].read_text(encoding='utf-8').splitlines():
+            row = json.loads(line) if line.strip() else {}
+            if row.get('row_type') == 'cross_quote' and row.get('status') == 'quoted' and _number(row.get('ladbrokes_price')):
+                prices[(row.get('day'), row.get('ticket_id'))] = row['ladbrokes_price']
+    except (OSError, ValueError, AttributeError):
+        return records
+    return [{**r, 'ladbrokes_price': prices.get((r['day'], r['ticket_id']))} for r in records]
 
 
 def _ou_sgm_baseline(roots, ledger_root, records, filename):
@@ -860,7 +926,10 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result['featured_forward_counts'] = _featured_forward_counts()
     result['sgm_buffer_records'] = _sgm_buffer_records(roots)
     result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
-    result['ou_sgm_buffer_records'] = _mark_bet_return_pick(_ou_sgm_records(roots, 'ou_sgm_buffer_v2.jsonl'))
+    result['ou_sgm_buffer_records'] = _with_ladbrokes_price(_ou_sgm_records(roots, 'ou_sgm_buffer_v2.jsonl'), roots)
+    result['bet_return_picks'] = _bet_return_picks(result['ou_sgm_buffer_records'], result['bet_return_days'])
+    result['ou_sgm_buffer_records'] = _mark_bet_return_pick(result['ou_sgm_buffer_records'], result['bet_return_picks'])
+    result['ou_sgm_ladbrokes_records'] = _ou_sgm_records(roots, 'ou_sgm_buffer_ladbrokes_v1.jsonl')
     result['ou_sgm_value_records'] = _ou_sgm_records(roots, 'ou_sgm_value_v1.jsonl')
     result['ou_sgm_buffer_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_buffer_records'], 'ou_sgm_buffer_v2.jsonl')
     result['ou_sgm_value_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_value_records'], 'ou_sgm_value_v1.jsonl')

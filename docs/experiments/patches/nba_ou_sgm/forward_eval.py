@@ -14,7 +14,9 @@ REFERENCE_LABEL = '參考・唔凍結'
 TESTS = {
     'OU_SGM_BUFFER': ('EXP-20261222-07', 'ou_sgm_buffer_v2.jsonl'),
     'OU_SGM_VALUE': ('EXP-20261221-09', 'ou_sgm_value_v1.jsonl'),
+    'OU_SGM_LADBROKES': ('EXP-20261222-08', 'ou_sgm_buffer_ladbrokes_v1.jsonl'),
 }
+STARTS = {'OU_SGM_LADBROKES': '2026-12-24'}
 
 
 def load(analysis, test):
@@ -25,13 +27,13 @@ def load(analysis, test):
     return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
 
 
-def completed_days(rows, analysis=None, *, details=None):
+def completed_days(rows, analysis=None, *, details=None, start=START):
     """Stop only at a day with an unsettled selected ticket.
 
     缺場／缺日係開波前嘅抓取問題，同賽果無關：照計其餘單，另外報數，唔可以令 forward 永遠停低
     （EXP-20261222-07，首張單之前登記；同 nba_strategy_forward_eval 一樣做法）。
     """
-    snapshots = {r['day'] for r in rows if r.get('row_type') == 'snapshot' and r.get('day', '') >= START}
+    snapshots = {r['day'] for r in rows if r.get('row_type') == 'snapshot' and r.get('day', '') >= start}
     decisions, settlements = defaultdict(dict), defaultdict(dict)
     for row in rows:
         day, key = row.get('day'), row.get('ticket_id')
@@ -48,7 +50,7 @@ def completed_days(rows, analysis=None, *, details=None):
     completed = []
     if not snapshots:
         return completed
-    current, last = date.fromisoformat(START), date.fromisoformat(max(snapshots))
+    current, last = date.fromisoformat(start), date.fromisoformat(max(snapshots))
     while current <= last:
         day = current.isoformat()
         current += timedelta(days=1)
@@ -136,7 +138,7 @@ def _arm_stats(days):
     return shadow, _ci(values)
 
 
-def _baseline_reference(arm_days, cutoff, *, baseline):
+def _baseline_reference(arm_days, cutoff, *, baseline, start=START):
     """Non-frozen contemporary SGM baseline reference; None if unavailable or empty."""
     if not cutoff or not arm_days or not baseline:
         return None
@@ -144,7 +146,7 @@ def _baseline_reference(arm_days, cutoff, *, baseline):
         byday = {
             d['day']: list(d.get('live', []))
             for d in baseline
-            if START <= d.get('day', '') <= cutoff and d.get('live')
+            if start <= d.get('day', '') <= cutoff and d.get('live')
         }
         live_rows = [row for slips in byday.values() for row in slips]
         if not live_rows:
@@ -190,7 +192,7 @@ def _arm_days_for_cutoff(test, analysis, cutoff, *, rows=None):
                 from wongchoi_paths import NBA_ANALYSIS
                 analysis = NBA_ANALYSIS
             rows = load(analysis, test)
-        return [d for d in completed_days(rows, analysis) if d['day'] <= cutoff]
+        return [d for d in completed_days(rows, analysis, start=STARTS.get(test, START)) if d['day'] <= cutoff]
     except Exception:
         return []
 
@@ -213,7 +215,7 @@ def status(ledger=None, analysis=None, *, rows=None, baseline=None):
             else:
                 test_rows = rows
             details = {}
-            all_days = completed_days(test_rows, analysis, details=details)
+            all_days = completed_days(test_rows, analysis, details=details, start=STARTS.get(test, START))
             result = progress(all_days)
             result.update(details)
             arm_days = all_days[:result['days']]
@@ -222,7 +224,7 @@ def status(ledger=None, analysis=None, *, rows=None, baseline=None):
                 resolved_baseline = _load_baseline(ledger, analysis)
                 baseline_loaded = True
             result['baseline_reference'] = _baseline_reference(
-                arm_days, cutoff, baseline=resolved_baseline,
+                arm_days, cutoff, baseline=resolved_baseline, start=STARTS.get(test, START),
             )
             out[test] = result
         except Exception as exc:  # isolate one arm's corrupt JSONL or duplicate row error
@@ -247,7 +249,7 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None, 
         if cutoff and not baseline_loaded:
             baseline = _load_baseline(ledger, analysis)
             baseline_loaded = True
-        ref = _baseline_reference(arm_days, cutoff, baseline=baseline)
+        ref = _baseline_reference(arm_days, cutoff, baseline=baseline, start=STARTS.get(test, START))
         return {**frozen, 'baseline_reference': ref}, baseline, baseline_loaded
     if rows is None:
         if analysis is None:
@@ -255,7 +257,7 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None, 
             analysis = NBA_ANALYSIS
         rows = load(analysis, test)
     details = {}
-    days = completed_days(rows, analysis, details=details)
+    days = completed_days(rows, analysis, details=details, start=STARTS.get(test, START))
     state = progress(days)
     state.update(details)
     arm_days = days[:state['days']]
@@ -264,7 +266,7 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None, 
         if cutoff and not baseline_loaded:
             baseline = _load_baseline(ledger, analysis)
             baseline_loaded = True
-        ref = _baseline_reference(arm_days, cutoff, baseline=baseline)
+        ref = _baseline_reference(arm_days, cutoff, baseline=baseline, start=STARTS.get(test, START))
         return {'status': 'not_ready', 'progress': state, 'baseline_reference': ref}, baseline, baseline_loaded
     shadow, ci95 = _arm_stats(arm_days)
     frozen = {
@@ -281,7 +283,7 @@ def _evaluate_one(test, ledger, analysis, out_dir, *, rows=None, baseline=None, 
     if not baseline_loaded:
         baseline = _load_baseline(ledger, analysis)
         baseline_loaded = True
-    ref = _baseline_reference(arm_days, cutoff, baseline=baseline)
+    ref = _baseline_reference(arm_days, cutoff, baseline=baseline, start=STARTS.get(test, START))
     return {**frozen, 'baseline_reference': ref}, baseline, baseline_loaded
 
 

@@ -92,7 +92,7 @@ _UNSET = object()
 def parse_event_card(card, *, stats=_UNSET, decimal=_UNSET):
     stats = STATS if stats is _UNSET else stats
     decimal = _decimal if decimal is _UNSET else decimal
-    milestones, two_way = {}, {}
+    milestones, two_way, two_way_market = {}, {}, {}
     prices = {}
     for key, value in card.get('prices', {}).items():
         price = decimal(value)
@@ -116,6 +116,9 @@ def parse_event_card(card, *, stats=_UNSET, decimal=_UNSET):
                 player = re.sub(r' \([^()]*\)$', '', entrant['name'])
                 milestones.setdefault(stats[match[3]], {}).setdefault(player, {})[match[2]] = value
             elif entrant['name'].lower() in ('over', 'under'):
+                # 同一球員同項目有第二個盤：只認第一個，唔可以將第二條線嘅選項撈入第一條線。
+                if two_way_market.setdefault((stats[ou[1]], ou[2]), market['id']) != market['id']:
+                    continue
                 player = two_way.setdefault(stats[ou[1]], {}).setdefault(ou[2], {'line': market.get('handicap')})
                 player[entrant['name'].lower()] = value
     return {'milestones': milestones, 'two_way': two_way}

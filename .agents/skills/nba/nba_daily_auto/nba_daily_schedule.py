@@ -1058,18 +1058,18 @@ def _sgm_buffer_after_publish(day: str, snapshot: Path, folder: Path, log: Any) 
 
 def _ou_sgm_step(day: str, log: Any) -> None:
     """Settle paper O/U SGM arms independently; failures never interrupt production or v1."""
-    try:
+    def sportsbet():
         from nba_daily_auto import nba_ou_sgm
-        arms = ((nba_ou_sgm.BUFFER, 'ou_sgm_buffer_settle'),)
-    except Exception as exc:  # noqa: BLE001
+        return nba_ou_sgm.settle(day, NBA_ANALYSIS, market_ledger.ledger_root(), nba_ou_sgm.BUFFER)
+
+    def ladbrokes():
+        from nba_daily_auto import nba_ou_sgm_ladbrokes
+        return nba_ou_sgm_ladbrokes.settle(day, NBA_ANALYSIS, market_ledger.ledger_root())
+
+    # 各自 import：一邊載入失敗唔會連累另一邊結算。
+    for settle, step in ((sportsbet, 'ou_sgm_buffer_settle'), (ladbrokes, 'ou_sgm_ladbrokes_settle')):
         try:
-            log.step('ou_sgm_settle', 'failed', error=f'{type(exc).__name__}: {exc}')
-        except Exception:
-            pass
-        return
-    for arm, step in arms:
-        try:
-            result = nba_ou_sgm.settle(day, NBA_ANALYSIS, market_ledger.ledger_root(), arm)
+            result = settle()
             log.step(step, 'lock_timeout' if result == 'lock_timeout' else 'ok', result=result)
         except Exception as exc:  # noqa: BLE001
             try:
@@ -1116,14 +1116,15 @@ def _ou_coverage_notice(day: str, folder: Path, tags: list[str], log: Any) -> No
 def _ou_sgm_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> None:
     """Record the O/U SGM paper arm in a bounded subprocess after publication."""
     # high value arm 已停（Kelvin 2026-12-22，出第一張單之前；EXP-20261222-07）。
-    arms = (('nba-ou-sgm-buffer-v2', 'ou_sgm_buffer_record'),)
+    # Ladbrokes 版一定要排喺 Sportsbet 後面：佢會攞 Sportsbet 已揀嗰批單問同腳報價（EXP-20261222-08）。
+    arms = (("nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.BUFFER))", 'ou_sgm_buffer_record'),
+            ("nba_ou_sgm_ladbrokes as s; print(s.record(*sys.argv[1:5]))", 'ou_sgm_ladbrokes_record'))
     any_recorded = False
-    for arm, step in arms:
+    for call, step in arms:
         try:
             code = (f"import sys; sys.path[:0] = {[str(PROJECT_ROOT), str(NBA_SKILL)]!r}; "
-                    "from nba_daily_auto import nba_ou_sgm as s; "
-                    "print(s.record(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]))")
-            result = subprocess.run([sys.executable, '-c', code, day, str(snapshot), str(NBA_ANALYSIS), arm],
+                    "from nba_daily_auto import " + call)
+            result = subprocess.run([sys.executable, '-c', code, day, str(snapshot), str(folder), str(NBA_ANALYSIS)],
                                     cwd=HERE, capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=True)
             outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
             log.step(step, 'ok', result=outcome)

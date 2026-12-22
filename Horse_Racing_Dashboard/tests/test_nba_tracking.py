@@ -940,10 +940,53 @@ def test_day_scoped_tracking_ignores_other_dates_and_cannot_replace_roi(tmp_path
         nt.build_tracking([tmp_path], tmp_path, lambda *a, **k: (True, []), target_date=DAY)
 
 
-def test_bet_return_pick_is_one_per_day_and_ignores_results():
+def test_bet_return_pick_compares_ou_and_milestone_and_ignores_results():
+    from services import nba_tracking as nt
+    row = lambda day, tag, ev, state='pending', price=5.: {'day': day, 'game_tag': tag, 'ticket_id': tag + 't', 'ev_return': ev, 'state': state, 'price': price}
+    leg = {'player': 'A', 'team': 'BOS', 'market': 'pts', 'line': 15., 'price': 1.25, 'p_final': .78, 'state': 'won', 'actual': 20}
+    def ms(day, ev, state='pending', **kw):
+        return {'target_date': day, 'picks': [{'rule': 'bet_return_sgm_v1', 'platform': 'Sportsbet', 'leg_count': 3, 'game_tag': 'M_S', 'odds': 2.1, 'p_win': .47,
+                                               'p_one_miss': .4, 'ev_bonus': ev, 'state': state, 'legs': [leg] * 3, **kw}]}
+    rows = [row('2026-12-22', 'O_L', .9), row('2026-12-23', 'B_A', .2, 'won'), row('2026-12-23', 'C_D', .4, 'lost'),
+            row('2026-12-24', 'E_F', .1), row('2026-12-24', 'A_F', .9, price=1.9), row('2026-12-26', 'P_R', .3)]
+    days = [ms('2026-12-23', .3, 'won'), ms('2026-12-24', .3, 'one_miss'), ms('2026-12-27', .3, 'void_refund'),
+            ms('2026-12-28', .9, platform='Ladbrokes'), ms('2026-12-29', .9, leg_count=4), ms('2026-12-30', .9, odds=None), ms('2026-12-31', .9, rule='other'),
+            ms('2026-12-20', .9, legs=[{**leg, 'price': 0}] * 3)]
+    out = nt._bet_return_picks(rows, days)
+    assert [(p['day'], p['source'], p['game_tag'], p['provisional'], p['state']) for p in out] == [
+        ('2026-12-23', 'ou', 'C_D', False, 'lost'), ('2026-12-24', 'milestone', 'M_S', False, 'one_miss'),
+        ('2026-12-26', 'ou', 'P_R', True, 'pending'), ('2026-12-27', 'milestone', 'M_S', False, 'void')]
+    assert [p['compared'] for p in out] == [['milestone', 'ou'], ['milestone', 'ou'], ['ou'], ['milestone']]
+    assert out[1]['profit'] == -1 and out[3]['profit'] == 0 and abs(out[1]['ev'] - (.47 * 2.1 - 1)) < 1e-9
+    assert out[1]['legs'][0]['milestone'] == 15. and out[1]['leg_outcomes'][0] == {'outcome': 'won', 'actual': 20}
+    assert [r['game_tag'] for r in nt._mark_bet_return_pick(rows, out) if r['bet_return_pick']] == ['C_D', 'P_R']
+    assert nt._bet_return_picks([], []) == []
+    for bad in (0, None):   # 缺單腿價只係顯示唔到 edge，唔可以令成個 tracking 爛或者漏揀
+        got = nt._bet_return_picks([], [ms('2026-12-23', .3, legs=[{**leg, 'price': bad}] * 3)])
+        assert got[0]['legs'][0]['price'] is None and got[0]['legs'][0]['edge'] is None
+    assert nt._bet_return_picks([{**row('2026-12-23', 'A_B', .2, 'one_miss'), 'profit': -.3}], [])[0]['profit'] == -1
+
+
+def test_feed_merge_recomputes_bet_return_pick_from_merged_candidates():
+    import generate_static as g
+    leg = {'player': 'A', 'market': 'pts', 'line': 15., 'price': 1.25, 'p_final': .78}
+    day = {'target_date': '2026-12-23', 'picks': [{'rule': 'bet_return_sgm_v1', 'platform': 'Sportsbet', 'leg_count': 3, 'game_tag': 'M_S',
+                                                    'odds': 2.5, 'p_win': .5, 'p_one_miss': .36, 'ev_bonus': .502, 'state': 'pending', 'legs': [leg] * 3}]}
+    ou = lambda d: {'day': d, 'game_tag': 'O_U', 'ticket_id': 'o' + d, 'ev_return': .2, 'price': 5., 'state': 'pending'}
+    feed = lambda **k: {'sports': {'nba': {'tracking': {'status': 'valid', 'records': [], 'featured_records': [], **k}}}}
+    out = g._merge_sports_feed(feed(bet_return_days=[day], ou_sgm_buffer_records=[ou('2026-12-24')]),
+                               feed(bet_return_days=[], ou_sgm_buffer_records=[ou('2026-12-23')], bet_return_picks=[]))['sports']['nba']['tracking']
+    assert [(p['day'], p['source']) for p in out['bet_return_picks']] == [('2026-12-23', 'milestone'), ('2026-12-24', 'ou')]
+    assert [(r['day'], r['bet_return_pick']) for r in out['ou_sgm_buffer_records']] == [('2026-12-23', False), ('2026-12-24', True)]
+
+
+def test_ladbrokes_cross_quote_joins_only_quoted_same_ticket(tmp_path):
     from services import nba_tracking
-    row = lambda day, tag, ev, state='pending': {'day': day, 'game_tag': tag, 'ticket_id': tag + 't', 'ev_return': ev, 'state': state}
-    rows = [row('2026-12-23', 'B_A', .2, 'won'), row('2026-12-23', 'C_D', .4, 'lost'), row('2026-12-24', 'E_F', .1), row('2026-12-24', 'A_F', .1)]
-    out = nba_tracking._mark_bet_return_pick(rows)
-    assert [r['game_tag'] for r in out if r['bet_return_pick']] == ['C_D', 'A_F']
-    assert nba_tracking._mark_bet_return_pick([]) == []
+    folder = tmp_path / 'forward'
+    folder.mkdir()
+    rows = [{'row_type': 'cross_quote', 'day': '2026-12-24', 'ticket_id': 'a', 'status': 'quoted', 'ladbrokes_price': 6.1},
+            {'row_type': 'cross_quote', 'day': '2026-12-24', 'ticket_id': 'b', 'status': 'unmatched', 'ladbrokes_price': None}]
+    (folder / 'ou_sgm_buffer_ladbrokes_v1.jsonl').write_text('\n'.join(json.dumps(r) for r in rows))
+    records = [{'day': '2026-12-24', 'ticket_id': 'a'}, {'day': '2026-12-24', 'ticket_id': 'b'}, {'day': '2026-12-25', 'ticket_id': 'a'}]
+    assert [r['ladbrokes_price'] for r in nba_tracking._with_ladbrokes_price(records, [tmp_path])] == [6.1, None, None]
+    assert nba_tracking._with_ladbrokes_price(records, []) == records

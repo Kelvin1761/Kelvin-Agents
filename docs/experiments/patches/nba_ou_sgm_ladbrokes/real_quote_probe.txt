@@ -1,0 +1,12 @@
+nba-ou-sgm-buffer-v2
+CHI_MIA 抓價 2026-12-21T23:46 {'missing_player_or_market': 2, 'matched': 2, 'sgm_not_offered': 1} []
+DEN_LAC 抓價 2026-12-21T23:46 {'matched': 6, 'line_mismatch': 1, 'missing_player_or_market': 1, 'sgm_not_offered': 1} [('quoted', 5.45, 7.3)]
+IND_LAL 抓價 2026-12-21T23:46 {'matched': 2, 'missing_player_or_market': 2, 'sgm_not_offered': 1} []
+MEM_NOP 抓價 2026-12-21T23:46 {'matched': 5} []
+MIL_SAS 抓價 2026-12-21T23:46 {'matched': 4, 'sgm_not_offered': 1} []
+NYK_CLE 抓價 2026-12-21T23:46 {'matched': 5, 'sgm_not_offered': 2} [('quoted', 4.75, 6.14)]
+PHI_CHA 抓價 2026-12-21T23:46 {'matched': 2, 'sgm_not_offered': 2} []
+PHX_MIN 抓價 2026-12-21T23:46 {'line_mismatch': 1, 'matched': 4, 'sgm_not_offered': 1} [('quoted', 5.85, 6.46)]
+POR_BKN 抓價 2026-12-21T23:46 {'matched': 2, 'sgm_not_offered': 6} []
+SAC_ORL 抓價 2026-12-21T23:46 {'matched': 5, 'sgm_not_offered': 4} [('quoted', 5.88, 6.36)]
+真報價÷乘積 中位 0.84 n 4 0.746 0.924

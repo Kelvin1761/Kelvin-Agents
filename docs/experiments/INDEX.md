@@ -1012,3 +1012,7 @@
 - [EXP-20261222-02](EXP-20261222-02-hkjc-surface-switch.md) — HKJC 泥草轉換：泥地馬轉沙田草地入位 14.2% 對同名次預期 23.3%（dev 296 匹次）；扣分候選未達合約主指標，唔入分；補返 12-17 起消失嘅提示標籤。
 - [EXP-20261222-05](EXP-20261222-05-hkjc-incident-text-signal.md) — HKJC 上仗事件報告原文：文字模型 log-loss −0.00002 [−0.00010,+0.00005]，冇額外訊號，唔開細模型大訓練。
 - [EXP-20261222-09](EXP-20261222-09-hkjc-energy-thin-revert.md) — HKJC 能量趨勢改只顯示、薄證據收窄退回（Kelvin 12-22）；同 forward arm 256 匹逐匹一致；初出馬練馬師延長到 200 場、表現數字保留。唔聲稱改善。
+- [EXP-20261222-08](EXP-20261222-08-nba-ou-sgm-ladbrokes.md) — NBA 大細高緩衝 SGM Ladbrokes 紙上版：用 Ladbrokes 自己條線同真報價，12-24 賽日起，100 張判。
+- [EXP-20261222-11](EXP-20261222-11-nba-cross-book-ou-price.md) — NBA 兩間莊家大細盤比價（只睇價）：1,255 盤得 1 個共識 EV >2%，冇 edge，唔開。
+- [EXP-20261222-12](EXP-20261222-12-nba-refund-price-band.md) — Bet Return 三腳退款對單腳賠率：里程碑 1.15–1.50 連退款 +15%～+18%（CI >0），普通 ROI 全負；退款價值嚟自結構，唔係模型。待 Kelvin 決定。
+- [EXP-20261222-13](EXP-20261222-13-nba-bet-return-combined-pick.md) — 每晚一張 Bet Return 精選由大細高緩衝同里程碑三腳一齊揀（連退款 EV 最高、≥2 倍，Kelvin 批）；紙上，未證實賺錢。

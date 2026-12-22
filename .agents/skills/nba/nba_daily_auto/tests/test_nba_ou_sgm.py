@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from nba_daily_auto import nba_ou_sgm as ou
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # 單獨跑都搵到 nba_daily_schedule
+from nba_daily_auto import nba_ou_sgm as ou  # noqa: E402
 
 
 def _sidecar_leg(player, market='pts', line=11, p_final=.65, mu=13, ratio=1):
@@ -282,8 +283,9 @@ def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
     schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, log)
     assert log.calls[0][0] == ('ou_sgm_buffer_record', 'shadow_timeout')
     # high value arm 已停（EXP-20261222-07）：唔會再叫第二條
-    assert [c[0][0] for c in log.calls] == ['ou_sgm_buffer_record']
-    assert deployed == [] and len(responses) == 1
+    # Sportsbet 版失敗唔會阻住 Ladbrokes 版（EXP-20261222-08）
+    assert [c[0][0] for c in log.calls] == ['ou_sgm_buffer_record', 'ou_sgm_ladbrokes_record', 'ou_sgm_dashboard']
+    assert len(deployed) == 1 and responses == []
 
     # _ou_sgm_step isolates failure in one arm
     log2 = Log()
@@ -295,12 +297,14 @@ def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
             raise RuntimeError('boom')
         return 2
 
+    from nba_daily_auto import nba_ou_sgm_ladbrokes
     monkeypatch.setattr(ou, 'settle', fake_settle)
+    monkeypatch.setattr(nba_ou_sgm_ladbrokes, 'settle', lambda *a: seen.append('ladbrokes') or 0)
     monkeypatch.setattr(schedule.market_ledger, 'ledger_root', lambda: tmp_path)
     schedule._ou_sgm_step('2026-12-23', log2)
-    assert seen == [ou.BUFFER]
+    assert seen == [ou.BUFFER, 'ladbrokes']
     assert log2.calls[0][0] == ('ou_sgm_buffer_settle', 'failed')
-    assert len(log2.calls) == 1
+    assert log2.calls[1][0] == ('ou_sgm_ladbrokes_settle', 'ok') and len(log2.calls) == 2
 
 
 def test_forward_evaluator_checkpoint_and_bootstrap(tmp_path):
@@ -424,13 +428,15 @@ def test_schedule_timeout_log_failure_never_raises(monkeypatch, tmp_path):
 
     monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
     schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, BrokenLog())
-    assert calls == [('ou_sgm_buffer_record', 'shadow_timeout')]
-    assert deployed == []
+    assert calls == [('ou_sgm_buffer_record', 'shadow_timeout'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+    assert len(deployed) == 1
 
-    # 正常記錄：仍然 deploy 一次
+    # 兩邊都記錄：仍然只 deploy 一次
     calls.clear()
+    deployed.clear()
+    responses += [SimpleNamespace(stdout='recorded\n')] * 2
     schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, BrokenLog())
-    assert calls == [('ou_sgm_buffer_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+    assert calls == [('ou_sgm_buffer_record', 'ok'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
     assert len(deployed) == 1
 
 

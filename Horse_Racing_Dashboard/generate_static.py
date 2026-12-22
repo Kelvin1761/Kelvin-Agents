@@ -49,7 +49,7 @@ from services.au_display_policy import apply_au_display_policy
 from services.au_benter_display import attach_benter
 from services.hkjc_benter_display import attach_hkjc_benter
 from config import AU_ANALYSIS_ROOT, HKJC_ANALYSIS_ROOT
-from services.nba_tracking import TRACKING_START_DATE, ladbrokes_summary
+from services.nba_tracking import TRACKING_START_DATE, _bet_return_picks, _mark_bet_return_pick, ladbrokes_summary
 from services.hkjc_insights import (
     export_insights as export_hkjc_insights,
     select_insights as select_hkjc_insights,
@@ -1200,6 +1200,15 @@ def _merge_sports_feed(cached, fresh, today=None):
         bonus_days = {r.get('target_date'): r for r in (old_tracking or {}).get('bet_return_days', [])}
         bonus_days.update({r.get('target_date'): r for r in fresh_tracking.get('bet_return_days', [])})
         nba['tracking']['bet_return_days'] = sorted(bonus_days.values(), key=lambda r: r.get('target_date', ''))
+        if 'bet_return_picks' in fresh_tracking:
+            # 兩邊候選都合併完先揀，否則舊 feed 補返嘅里程碑單會漏比（EXP-20261222-13）
+            fresh_ou = fresh_tracking.get('ou_sgm_buffer_records') or []
+            ou_days = {r.get('day') for r in fresh_ou}
+            ou_rows = [r for r in (old_tracking or {}).get('ou_sgm_buffer_records') or [] if r.get('day') not in ou_days] + fresh_ou
+            ou_rows = sorted(copy.deepcopy(ou_rows), key=lambda r: r.get('day', ''))
+            picks = _bet_return_picks(ou_rows, nba['tracking']['bet_return_days'])
+            nba['tracking']['bet_return_picks'] = picks
+            nba['tracking']['ou_sgm_buffer_records'] = _mark_bet_return_pick(ou_rows, picks)
         lb_fresh_days = (
             set(fresh_tracking.get('ladbrokes_scanned_days', []))
             | {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}
