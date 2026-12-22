@@ -1288,6 +1288,13 @@ def main() -> int:
     for entry in REPLAY_ROOT.iterdir():
         if entry.is_dir() and re.match(r"^\\d{{4}}-\\d{{2}}-\\d{{2}}", entry.name) and entry.name[:10] >= HOLDOUT_START:
             raise RuntimeError(f"Holdout meeting detected on Colab: {{entry.name}}")
+    # 舊回放 Logic 冇 race_date，部分 arm 讀唔到就靜靜唔加分；用場次資料夾日期補（基準實測零變動）
+    for path in REPLAY_ROOT.glob("*/*_Logic.json"):
+        logic = json.loads(path.read_text(encoding="utf-8"))
+        analysis = logic.get("race_analysis")
+        if isinstance(analysis, dict) and not analysis.get("race_date"):
+            analysis["race_date"] = path.parent.name[:10]
+            path.write_text(json.dumps(logic, ensure_ascii=False), encoding="utf-8")
 
     os.environ.setdefault("TZ", "Asia/Hong_Kong")
     if hasattr(time, "tzset"):
