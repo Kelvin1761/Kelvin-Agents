@@ -24,6 +24,8 @@ import uuid
 from pathlib import Path
 
 import codex_delegate as delegate
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import wongchoi_paths
 
 BLOCKED = ('holdout', '_prediction_snapshots', 'prediction_snapshots', '.wongchoi_', '.env', '.key', 'credentials', 'token', 'secret', 'betfair', '.ssh', 'wongchoidata', 'wongchoicontrol')
 DEFAULT_HOLDOUT_AFTER = date(2024, 7, 31)
@@ -76,7 +78,16 @@ TABICL_RESOURCE = Path(__file__).resolve().parents[1] / 'skills/hkjc_racing/hkjc
 TABICL_RESOURCE_SHA256 = '2b71ffecb7e357afd484f66906d3135d3b118209d26ab1fb32dee629db4d45f9'
 
 
-def validate_tabicl(script, inputs, first_start, *, clock=None, forbidden_dates=frozenset()):
+def _unique_json_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate manifest key')
+        result[key] = value
+    return result
+
+
+def validate_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
     """Validate the exact staged bytes; first_start is supplied by the caller."""
     data = TABICL_RESOURCE.read_bytes()
     if hashlib.sha256(data).hexdigest() != TABICL_RESOURCE_SHA256:
@@ -103,7 +114,32 @@ def validate_tabicl(script, inputs, first_start, *, clock=None, forbidden_dates=
         start = start.astimezone(ZoneInfo('Asia/Hong_Kong'))
     except (TypeError, ValueError) as exc:
         raise ValueError('first race start must be timezone-aware ISO datetime') from exc
-    with next(p for p in paths if p.name == 'prerace.csv').open(encoding='utf-8-sig', newline='') as f:
+    if not manifest_path:
+        raise ValueError('TabICL prepare manifest required')
+    manifest_path = Path(manifest_path)
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'), object_pairs_hook=_unique_json_keys)
+        manifest_hash = manifest['prerace_sha256']
+        meeting = manifest['meeting']
+        first = manifest['races']['1']['start_utc']
+    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError('invalid TabICL prepare manifest') from exc
+    meeting_path = Path(meeting).resolve()
+    if meeting_path.parent != wongchoi_paths.HK_RACING.resolve():
+        raise ValueError('TabICL meeting outside trusted HKJC data root')
+    current = next(p for p in paths if p.name == 'prerace.csv')
+    if inspect_file(current)['sha256'] != manifest_hash:
+        raise ValueError('TabICL prepare CSV hash mismatch')
+    paper_dir = Path(__file__).resolve().parents[1] / 'skills/hkjc_racing/hkjc_daily_auto'
+    sys.path.insert(0, str(paper_dir))
+    import hkjc_tabicl_paper as paper
+    with tempfile.TemporaryDirectory(prefix='tabicl-verify-') as verify_dir:
+        fresh = paper.prepare(meeting_path, Path(verify_dir) / 'prepared')
+    if fresh != manifest:
+        raise ValueError('TabICL prepare manifest does not match source')
+    if start != datetime.fromisoformat(first):
+        raise ValueError('TabICL first race start mismatch')
+    with current.open(encoding='utf-8-sig', newline='') as f:
         reader = csv.reader(f, strict=True)
         header = next(reader, None)
         if header != frozen['input_columns'] or len(set(header)) != len(header):
@@ -584,7 +620,7 @@ def _run_job(args, temp, runner):
             inputs.append({**item, 'path': str(source)})
             direct_inputs.append(item)
         if tabicl:
-            validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+            validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
             expected = getattr(args, 'expected_hashes', None)
             actual = [script['sha256']] + [x['sha256'] for x in direct_inputs]
             if expected is not None and actual != [x['sha256'] for x in expected]:
@@ -721,7 +757,7 @@ def _run_job(args, temp, runner):
         for cmd in commands:
             stage = cmd[1]
             if tabicl and stage == 'upload':
-                validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+                validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
                 if [inspect_file(x['path'])['sha256'] for x in direct] != [x['sha256'] for x in direct]:
                     raise ValueError('staged input sha256 changed')
                 for item, parts in zip(uploads, upload_parts):
@@ -827,6 +863,7 @@ def main(argv=None):
     run.add_argument('--script', required=True)
     run.add_argument('--job-category', default='')
     run.add_argument('--first-race-start', default='')
+    run.add_argument('--prepare-manifest', default='')
     run.add_argument('--input', action='append', default=[])
     run.add_argument('--input-dir', action='append', default=[])
     run.add_argument('--split-input-dirs', action='store_true', help='分拆超過 2GB 的資料夾；每個封包維持 2GB 上限')
