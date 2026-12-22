@@ -1126,6 +1126,9 @@
  .tennis-card-evidence{padding:0 16px 14px}.sports-shell--tennis .tennis-record>details{padding:12px 16px}
  .tennis-legs .tennis-matchup{gap:5px}.tennis-legs .tennis-versus{padding-left:0}
 }
+
+.trial-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px;align-items:start;margin-top:12px}.trial-grid .trial-card{margin:0}.trial-number{text-align:right;flex:none;font-variant-numeric:tabular-nums}.trial-card summary{min-height:44px;display:flex;align-items:center;cursor:pointer}.trial-page{max-width:1000px;margin:auto;padding:24px 16px;color:var(--color-text)}
+.trial-page h1,.trial-page h2,.trial-page h3{margin:0 0 12px}.trial-page p{color:var(--color-text-secondary);line-height:1.6}.trial-card{background:var(--color-surface);border:1px solid var(--color-border);border-radius:12px;padding:20px;margin:16px 0}.trial-tag{display:inline-block;background:var(--color-surface-alt);color:var(--color-text-secondary);border-radius:6px;padding:4px 8px;font-size:.75rem}.trial-table{overflow-x:auto}.trial-table table{width:100%;border-collapse:collapse;white-space:nowrap}.trial-table th,.trial-table td{padding:10px;border-bottom:1px solid var(--color-border);text-align:right;font-variant-numeric:tabular-nums}.trial-table th:first-child{text-align:left}.trial-card ol{margin:0;padding:0;list-style:none}.trial-card li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--color-border)}.trial-card li small{display:block;color:var(--color-text-secondary)}.trial-number{font-variant-numeric:tabular-nums;text-align:right}.trial-page select,.trial-page summary{min-height:44px}
 </style>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+HK:wght@400;600;700&display=swap" rel="stylesheet">
 <style id="sports-v2">
@@ -2348,6 +2351,7 @@ dialog#kd-pin-dialog[open]{place-items:start center;padding:14vh 16px 16px}
         <button type="button" id="sport-nba" class="sport-switch" onclick="showSport('nba')"><span class="nav-emoji" aria-hidden="true">🏀</span><span>NBA</span></button>
         <button type="button" id="sport-tennis" class="sport-switch" onclick="showSport('tennis')"><span class="nav-emoji" aria-hidden="true">🎾</span><span>Tennis</span></button>
         <button type="button" id="sport-portfolio" class="sport-switch" onclick="showSport('portfolio')"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg><span>Portfolio</span></button>
+        <button type="button" id="sport-trial" class="sport-switch" onclick="showSport('trial')"><span>試驗模型</span></button>
       </nav>
       <nav class="app-header__nav-capsule" id="horse-nav">
         <a href="#" id="nav-races" class="nav-pill nav-pill--active" onclick="showDashboard(); return false;"><svg class="nav-pill__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg><span>賽事</span></a>
@@ -2389,6 +2393,9 @@ dialog#kd-pin-dialog[open]{place-items:start center;padding:14vh 16px 16px}
   </button>
   <button type="button" id="tabbar-portfolio" class="tabbar-btn" aria-label="投資組合" onclick="showSport('portfolio')">
     <span class="tabbar-btn__icon" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg></span><span class="tabbar-btn__label">Portfolio</span>
+  </button>
+  <button type="button" id="tabbar-trial" class="tabbar-btn" aria-label="試驗模型" onclick="showSport('trial')">
+    <span class="tabbar-btn__icon" aria-hidden="true"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7.5 15h9"/></svg></span><span class="tabbar-btn__label">試驗</span>
   </button>
 </nav>
 <!-- Shown only when deploy-manifest.json reports a snapshot strictly newer than
@@ -2490,7 +2497,7 @@ let roiRegionFilter = 'hkjc'; // follows the active racing tab ('hkjc' | 'au')
 // activeSport === 'horses'; activeRegion says which one. 'horses' in old links /
 // ?sport=horses keeps working and opens the HKJC tab.
 let activeRegion = 'hkjc';
-const TOP_LEVEL_TABS = ['hkjc', 'au', 'nba', 'tennis', 'portfolio'];
+const TOP_LEVEL_TABS = ['hkjc', 'au', 'nba', 'tennis', 'portfolio', 'trial'];
 function normaliseSportKey(value) {
   const key = String(value || '').toLowerCase();
   if (key === 'horses') return 'hkjc';
@@ -3440,7 +3447,10 @@ function showSport(sport) {
   }
   activeSport = sport;
   if (activeSportsTab === 'featured' && sport !== 'nba') activeSportsTab = 'history';
-  if (sport === 'portfolio') {
+  if (sport === 'trial') {
+    currentView = 'trial';
+    render();
+  } else if (sport === 'portfolio') {
     currentView = 'portfolio';
     render();
     Promise.all([loadSportsBetLedger(), loadPortfolio()]).then(() => {
@@ -11849,6 +11859,8 @@ function renderNow(main) {
     main.innerHTML = renderHkjcInsights();
   } else if (currentView === 'sports') {
     main.innerHTML = renderSportsWorkspace(activeSport);
+  } else if (currentView === 'trial') {
+    main.innerHTML = renderTrialModel();
   } else if (currentView === 'portfolio') {
     main.innerHTML = renderPortfolioWorkspace();
   } else {
@@ -11858,6 +11870,30 @@ function renderNow(main) {
 }
 
 // ═══════════════════════════════════════════════
+// Trial rankings are independent of the official blended rankings.
+let trialMeetingIndex = 0;
+function setTrialMeeting(value) { trialMeetingIndex = Number(value) || 0; render(); }
+function renderTrialModel() {
+  const feed = DASHBOARD_DATA.hkjc_trial_model || {};
+  const meetings = Array.isArray(feed.meetings) ? feed.meetings : [];
+  const totals = feed.totals || {}, count = Number(totals.races) || 0;
+  const pct = v => typeof v === 'number' && Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—';
+  const cols = ['champion', 'top2_any_hit', 'good_positional', 'gold'];
+  const table = count ? `<div class="trial-table"><table><thead><tr><th>模型</th><th>首選贏</th><th>頭二有中</th><th>Good</th><th>Gold</th><th>場數</th></tr></thead><tbody>${[['new','新模型'],['current','現有'],['blend','混合']].map(([key,label]) => `<tr><th scope="row">${label}</th>${cols.map(k => `<td>${pct(totals[key]?.[k])}</td>`).join('')}<td>${count}</td></tr>`).join('')}</tbody></table></div>` : '<p>等第一個賽日賽果</p>';
+  const index = Math.max(0, Math.min(trialMeetingIndex, meetings.length - 1));
+  const meeting = meetings[index];
+  const choices = meetings.length ? `<label>揀賽日 <select onchange="setTrialMeeting(this.value)">${meetings.map((m,i) => `<option value="${i}"${i === index ? ' selected' : ''}>${esc(m.date)}</option>`).join('')}</select></label>` : '';
+  const row = h => `<li><span><strong>${esc(h.no)} ${esc(h.name)}</strong><small>現有第 ${esc(h.rank_current)}・混合第 ${esc(h.rank_blend)}</small></span><span class="trial-number"><strong>${pct(h.p)}</strong><small>入位機率</small></span></li>`;
+  const cards = meeting ? (meeting.races || []).map(r => {
+    const horses = Array.isArray(r.horses) ? r.horses : [];
+    const first = horses[0], different = first && Number(first.rank_blend) !== 1;
+    const m = r.metrics?.new;
+    const result = m ? `賽前記錄賽果：${m.champion ? '首選贏' : '首選未贏'}・${m.top2_any_hit ? '頭二有中' : '頭二未中'}${m.gold ? '・Gold' : m.good_positional ? '・Good' : ''}` : '';
+    return `<article class="trial-card"><h3>第 ${esc(r.race)} 場 ${different ? '<span class="trial-tag">首選唔同</span>' : ''}</h3>${result ? `<p>${result}</p>` : ''}<ol>${horses.slice(0,5).map(row).join('')}</ol>${horses.length > 5 ? `<details><summary>展開睇全場</summary><ol start="6">${horses.slice(5).map(row).join('')}</ol></details>` : ''}</article>`;
+  }).join('') : '<p>暫時未有排名。</p>';
+  return `<section class="trial-page"><h1>試驗模型</h1><span class="trial-tag">試驗・唔係正式排名</span><p>另一個用歷史賽事訓練嘅模型，單獨排名。正式排名用緊混合，呢頁只作追蹤。</p><section class="trial-card"><h2>成績</h2>${feed.status === 'unavailable' ? '<p>暫時讀唔到資料。</p>' : table}</section><section><h2>賽日排名</h2>${choices}<div class="trial-grid">${cards}</div></section><section class="trial-card"><h2>點解要睇</h2><p>入位機率：模型估計馬匹跑入前三名嘅機會。Good：首兩選都跑入前三。Gold：頭四選包含實際前三名。</p><p>歷史 2,488 場：混合估得準啲，命中率改善未確認。</p></section></section>`;
+}
+
 // HKJC 即場形勢 (display only: counts of placings on ONE race day, never odds or returns)
 // The newest meeting only: leaders, standings and track bias on one page, results on the second tab.
 // ═══════════════════════════════════════════════

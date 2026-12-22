@@ -12,6 +12,7 @@ import math
 import warnings
 from pathlib import Path
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 # Fix the legacy Windows console encoding without replacing pytest/caller-owned
 # streams when this module is imported for tests or library use.
@@ -1325,6 +1326,28 @@ def generate_html(data):
     except Exception as exc:  # noqa: BLE001 - 紙上顯示唔可以攔發佈
         print(f"   ⚠️ 未能讀取退款優惠精選 ({type(exc).__name__}: {exc})")
         data["au_refund"] = {"status": "unavailable"}
+    # Trial feed is display-only; never let its failure block the dashboard.
+    try:
+        daily = str(Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+        if daily not in sys.path:
+            sys.path.insert(0, daily)
+        from hkjc_trial_model_feed import build as build_trial
+        from wongchoi_paths import HK_RACING
+        trial = build_trial(HK_RACING, datetime.now(ZoneInfo("Asia/Hong_Kong")).date())
+        # Whitelist the public fields; do not ship raw scores or incidental input.
+        fields = ("champion", "top2_any_hit", "good_positional", "gold")
+        arms = ("new", "current", "blend")
+        totals = trial["totals"]
+        data["hkjc_trial_model"] = {
+            "totals": {"races": totals["races"], **{a: {k: totals[a][k] for k in fields} for a in arms}},
+            "meetings": [{"date": m["date"], "meeting": m["meeting"], "races": [
+                {"race": r["race"], "horses": [{k: h[k] for k in ("no", "name", "p", "rank_new", "rank_current", "rank_blend")} for h in r["horses"]],
+                 **({"metrics": {a: {k: r["metrics"][a][k] for k in fields} for a in arms}} if "metrics" in r else {})}
+                for r in m["races"]]} for m in trial["meetings"][:6]],
+        }
+    except Exception as exc:  # noqa: BLE001 - optional display must not block build
+        print(f"   ⚠️ 未能讀取試驗模型 ({type(exc).__name__}: {exc})")
+        data["hkjc_trial_model"] = {"status": "unavailable"}
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
@@ -1864,7 +1887,7 @@ def main():
     html = generate_html(html_payload)
     # generate_html rebuilds the live sports feed on the copy it is handed;
     # carry that back so the snapshot JSON does not ship yesterday's feed.
-    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund"):
+    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund", "hkjc_trial_model"):
         if key in html_payload:
             data[key] = html_payload[key]
     

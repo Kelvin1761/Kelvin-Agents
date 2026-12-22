@@ -657,3 +657,27 @@ class PublishedAuTests(unittest.TestCase):
             self.assertEqual(previous[who][0]["start_time"], 200)
             self.assertNotIn("abandoned", previous[who][0])
             self.assertIn("ticket_preview", previous[who][0])
+
+
+def test_trial_feed_is_whitelisted_and_failure_is_isolated():
+    fields = ('champion', 'top2_any_hit', 'good_positional', 'gold')
+    arms = ('new', 'current', 'blend')
+    values = {k: 0.5 for k in fields}
+    trial = {'totals': {'races': 1, **{a: values for a in arms}}, 'meetings': [
+        {'date': '2026-12-23', 'meeting': 'test', 'races': [
+            {'race': '1', 'horses': [{'no': '1', 'name': '<horse>', 'p': .5,
+             'rank_new': 1, 'rank_current': 1, 'rank_blend': 1, 'odds': 99,
+             'current_raw': 42}], 'metrics': {a: {**values, 'nll': 123} for a in arms}}]}]}
+    def run(build):
+        data = {'meetings': [], 'races': {}, 'consensus': {}, 'roi': {}}
+        with patch.dict(sys.modules, {'hkjc_trial_model_feed': SimpleNamespace(build=build)}):
+            html = generate_static.generate_html(data)
+        return data['hkjc_trial_model'], html
+    result, html = run(lambda root, today: trial)
+    assert result['totals']['races'] == 1
+    assert 'odds' not in result['meetings'][0]['races'][0]['horses'][0]
+    assert 'nll' not in result['meetings'][0]['races'][0]['metrics']['new']
+    assert '\\u003chorse>' in html
+    def fail(root, today):
+        raise RuntimeError('test')
+    assert run(fail)[0] == {'status': 'unavailable'}

@@ -107,6 +107,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
+      renderTrialModel: typeof renderTrialModel === 'function' ? renderTrialModel : null, getTrialStateForTest: () => [activeSport, currentView],
       renderMeetingJackpots: typeof renderMeetingJackpots === "function" ? renderMeetingJackpots : null,
       applyBenterProjection: typeof applyBenterProjection === 'function' ? applyBenterProjection : null,
       refreshBenter: typeof refreshBenter === 'function' ? refreshBenter : null, renderBenterRates,
@@ -310,9 +311,12 @@ test("template ships the head tags iOS needs to install it as a standalone app",
 
 test("mobile bottom tab bar carries every sport and stacks above the betting bar", () => {
   const html = fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
-  for (const sport of ["hkjc", "au", "nba", "tennis", "portfolio"]) {
+  for (const sport of ["hkjc", "au", "nba", "tennis"]) {
     assert.match(html, new RegExp(`id="tabbar-${sport}"[^>]*onclick="showSport\\('${sport}'\\)"`));
   }
+  assert.match(html, /id="tabbar-portfolio"[\s\S]*id="tabbar-trial"/);
+  assert.match(html, /id="tabbar-portfolio"/);
+  assert.match(html, /id="tabbar-trial"/);
   // render() has to drive both navs off the same active sport.
   assert.match(html, /const tab = document\.getElementById\(`tabbar-\$\{sport\}`\);/);
   assert.match(html, /aria-current/);
@@ -4793,4 +4797,18 @@ test('Refund picks sit above the featured picks, AU only, metro first', () => {
   assert.match(load({status:'unavailable'}), /暫時讀唔到退款優惠精選/);
   assert.doesNotMatch(load(undefined), /退款優惠精選/);
   assert.doesNotMatch(load(feed,'hkjc'), /退款優惠精選/);
+});
+
+
+test('trial model renders results, empty states, escapes names and switches tabs', () => {
+  const horse = {no:'1',name:'<img src=x>',p:.42,rank_new:1,rank_current:2,rank_blend:2};
+  const totals = {races:1,new:{champion:1,top2_any_hit:1,good_positional:0,gold:0},current:{},blend:{}};
+  const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{totals,meetings:[{date:'2026-12-23',races:[{race:'1',horses:[horse],metrics:{new:{champion:true,top2_any_hit:true}}}]}]}});
+  const html = api.renderTrialModel();
+  assert.match(html,/42\.0%/); assert.match(html,/首選唔同/); assert.match(html,/首選贏/);
+  assert.match(html,/&lt;img src=x&gt;/); assert.doesNotMatch(html,/<img src=x>/);
+  api.showSport('trial'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['trial','trial']);
+  api.showSport('hkjc'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','dashboard']);
+  assert.match(loadTemplateFunctions().renderTrialModel(),/等第一個賽日賽果/);
+  assert.match(loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{status:'unavailable'}}).renderTrialModel(),/暫時讀唔到資料/);
 });
