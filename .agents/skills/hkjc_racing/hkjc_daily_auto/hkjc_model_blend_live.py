@@ -43,7 +43,8 @@ def build(manifest: dict, predictions: dict, logic: dict, now: dt.datetime) -> d
             raise ValueError(f'R{race}: already started')
         races[race] = {'start_utc': info['start_utc'],
                        'horses': {n: {'p': predictions[race][n], 'fingerprint': model_blend.fingerprint(h)} for n, h in horses.items()}}
-    return {'schema': 1, 'date': manifest['date'], 'generated_at': now.isoformat(), 'input_sha256': manifest['prerace_sha256'], 'races': races}
+    return {'schema': 1, 'date': manifest['date'], 'generated_at': now.isoformat(), 'input_sha256': manifest['prerace_sha256'],
+            'races': races, 'seal': model_blend.seal(races)}
 
 
 def write_atomic(path: Path, data: dict) -> None:
@@ -70,7 +71,7 @@ def refresh(meeting: Path, root: Path, *, queue=None, clock=paper.now_utc, train
         raise ValueError('too close to the first race')
     try:
         old = json.loads(target.read_text(encoding='utf-8'))
-        if old['input_sha256'] == manifest['prerace_sha256'] and old['date'] == manifest['date'] and all(
+        if old['input_sha256'] == manifest['prerace_sha256'] and old['date'] == manifest['date'] and old['seal'] == model_blend.seal(old['races']) and all(
                 old['races'][r]['horses'][n]['fingerprint'] == model_blend.fingerprint(h)
                 for r, hs in read_logic(meeting, manifest).items() for n, h in hs.items()):
             return 'unchanged'

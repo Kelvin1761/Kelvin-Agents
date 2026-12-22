@@ -1,3 +1,4 @@
+# ruff: noqa: F821  # 名由 exec 前一個研究檔提供
 """EXP-20261222-37：exotics.py pred.csv base.jsonl sd.jsonl dividends.json"""
 import itertools, json, sys
 from collections import defaultdict

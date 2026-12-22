@@ -1,3 +1,4 @@
+# ruff: noqa: F821  # 名由 exec 前一個研究檔提供
 """描述性：現有 vs 混合（登記版 引擎+TabICL）／TabICL 揀馬重疊。沿用 blend.py 前段。"""
 import sys
 from pathlib import Path

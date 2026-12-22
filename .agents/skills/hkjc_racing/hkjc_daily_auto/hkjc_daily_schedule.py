@@ -354,6 +354,38 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
     return completed.returncode, output
 
 
+def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
+    """同 run_cmd，但逾時／中斷會殺成組程序，返回之後冇子程序仲會寫檔。"""
+    log("$ " + " ".join(str(part) for part in cmd))
+    env = {**os.environ, **env_overlay}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(PROJECT_ROOT), env.get("PYTHONPATH", ""))))
+    process = subprocess.Popen([str(part) for part in cmd], cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True, encoding="utf-8", errors="replace")
+    try:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        finally:
+            shadow_timer.stop_owned_group(process)
+    except subprocess.TimeoutExpired:
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.stdout.close()
+            process.wait(timeout=1)
+        return 124, f"TIMEOUT after {timeout:.0f}s"
+    output = (output or "").strip()
+    for line in output.splitlines()[-20:]:
+        log("   | " + line)
+    return process.returncode, output
+
+
+def _blend_budget(meeting_dir: Path, now: datetime) -> float:
+    """重評秒數上限：正常約 20 秒；臨近下一場就最多用剩餘時間三分一，唔夠 45 秒就唔做。"""
+    races = json.loads((meeting_dir / "Model_Blend.json").read_text(encoding="utf-8"))["races"].values()
+    left = [s for s in ((datetime.fromisoformat(r["start_utc"]) - now).total_seconds() for r in races) if s > 0]
+    return min(240.0, min(left) / 3) if left else 0.0
+
+
 def _raw_scores(meeting_dir: Path) -> dict:
     """{(場檔, 馬號): 混合之前嘅原始分}。"""
     out = {}
@@ -372,14 +404,18 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
     """
     path = f"{Path.home() / '.local/bin'}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '/usr/bin:/bin')}"
     live = [sys.executable, str(HERE / "hkjc_model_blend_live.py"), str(meeting_dir)]
-    code, output = run_cmd(live, timeout=2400, env_overlay={"PATH": path})
+    code, output = _run_group(live, timeout=2400, env_overlay={"PATH": path})
     refreshed = code == 0
     if not refreshed:
         log(f"⚠️ 新模型預測更新失敗：{output[-300:]}")
         if code == 124:   # 外層殺咗：即刻核實雲端機已停
-            run_cmd([*live, "--recover"], timeout=180, env_overlay={"PATH": path})
+            _run_group([*live, "--recover"], timeout=180, env_overlay={"PATH": path})
     if not (meeting_dir / "Model_Blend.json").is_file():
         return "no_prediction"
+    budget = _blend_budget(meeting_dir, datetime.now(timezone.utc))
+    if budget < 45:
+        log("⚠️ 太近開跑，唔再重評，照發現有模型")
+        return "too_close"
     env = {"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1", "WC_HKJC_MODEL_BLEND": "1", "WC_DISABLE_POST_SUCCESS_DEPLOY": "1"}
     if (Path(stats_root) / ".complete").is_file():   # 凍結失敗 = 第一次都係用正常來源
         env["WC_HKJC_STATS_ROOT"] = stats_root
@@ -394,8 +430,8 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
         baseline = _raw_scores(meeting_dir)
         problem = "crashed"
         try:
-            code, output = run_cmd([sys.executable, str(HKJC_ORCHESTRATOR), str(meeting_dir), "--skip-extract", "--skip-facts",
-                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=600, env_overlay=env)
+            code, output = _run_group([sys.executable, str(HKJC_ORCHESTRATOR), str(meeting_dir), "--skip-extract", "--skip-facts",
+                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=budget, env_overlay=env)
             problem = output[-300:] or f"rc={code}" if code else ""
             if not problem:
                 again = _raw_scores(meeting_dir)

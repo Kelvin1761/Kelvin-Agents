@@ -1,3 +1,4 @@
+# ruff: noqa: F821  # 名由 exec 前一個研究檔提供
 """描述性：四種排名（現有＝引擎＋檔位×跑法、TabICL、混合＝引擎+TabICL、混合2＝現有+TabICL）。blend.py pred base sd odds.csv.gz"""
 import sys
 from pathlib import Path

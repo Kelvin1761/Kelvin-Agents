@@ -55,7 +55,7 @@ def _logic(raw, delta=None, applied=None):
 def test_schedule_restores_engine_output_on_failure(tmp_path, monkeypatch, mode):
     logic = tmp_path / "Race_1_Logic.json"; first = _logic(60.0); logic.write_text(first); calls = []
     (tmp_path / "evaluation_summary.json").write_text("old")
-    if mode != "no_file": (tmp_path / "Model_Blend.json").write_text("{}")
+    if mode != "no_file": (tmp_path / "Model_Blend.json").write_text(json.dumps({"races": {"1": {"start_utc": "2099-01-01T00:00:00+00:00"}}}))
     def run(cmd, *, timeout, env_overlay):
         calls.append((Path(cmd[1]).name, cmd, env_overlay))
         if Path(cmd[1]).name == "hkjc_model_blend_live.py":
@@ -64,7 +64,7 @@ def test_schedule_restores_engine_output_on_failure(tmp_path, monkeypatch, mode)
         (tmp_path / "Race_1_Extra.json").write_text("{}"); (tmp_path / "evaluation_summary.json").write_text("new")
         if mode == "crash": raise RuntimeError("boom")
         return (1 if mode == "bad_exit" else 0), "x"
-    monkeypatch.setattr(sched, "run_cmd", run)
+    monkeypatch.setattr(sched, "_run_group", run)
     stats = tmp_path / "stats"; stats.mkdir()
     if mode == "ok": (stats / ".complete").touch()
     if mode == "crash":
@@ -110,3 +110,20 @@ def test_refresh_retries_a_dropped_connection_once(tmp_path, monkeypatch, failur
             live.refresh(meeting, tmp_path / "root", queue=Queue(), clock=lambda: NOW)
         assert not (meeting / "Model_Blend.json").exists()
     assert len(seen) == calls
+
+
+def test_budget_shrinks_near_the_next_race(tmp_path):
+    races = {str(i): {"start_utc": f"2026-12-23T1{i}:00:00+00:00"} for i in (1, 2)}
+    (tmp_path / "Model_Blend.json").write_text(json.dumps({"races": races}))
+    at = lambda h, m: sched._blend_budget(tmp_path, dt.datetime(2026, 12, 23, h, m, tzinfo=dt.timezone.utc))
+    assert at(1, 0) == 240 and at(10, 55) == 100 and at(10, 58) == 40 and at(11, 1) == 240 and at(12, 1) == 0
+
+
+def test_timeout_kills_grandchildren_before_returning(tmp_path):
+    import time
+    target = tmp_path / "late"
+    child = f"import time,pathlib; time.sleep(3); pathlib.Path({str(target)!r}).write_text('x')"
+    code, _ = sched._run_group([sys.executable, "-c", f"import subprocess,sys; subprocess.run([sys.executable, '-c', {child!r}])"], timeout=1, env_overlay={})
+    assert code == 124
+    time.sleep(3)
+    assert not target.exists()

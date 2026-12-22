@@ -1,3 +1,4 @@
+# ruff: noqa: F821  # 名由 exec 前一個研究檔提供
 """混合2（現有+TabICL）三季合併擬合，換算成引擎原始分嘅場內零和加減分。"""
 from pathlib import Path
 import sys

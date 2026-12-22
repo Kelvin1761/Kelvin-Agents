@@ -170,6 +170,11 @@ ul, ol { padding-left:1.5rem; }
 <td>只限沙田直路 1000 米：5.04·(gap − 場均) − 0.16·(有 gap − 場均)（原始分）；gap = 最近 6 仗直路表現數字（≥1 仗）− 最近 6 仗整體（≥2 仗），都換算今仗負磅（hkjc_racing_engine/straight_figure.py、performance_figure.segment_gap）</td>
 <td>冇直路往績或者整體少過 2 仗 = gap 0、有 gap 旗 0；唔係直路 = 不套用</td>
 </tr>
+<tr>
+<td>新模型混合（EXP-20261222-38） <code>model_blend</code></td>
+<td>試上線・forward 監察中；10·(a·原始分/10 + b·logit(新模型入位機率))/β0 − 原始分，再減場均（場內零和；hkjc_racing_engine/model_blend.py，係數凍結喺 resources/hkjc_model_blend.json）；所有其他調整之後先加</td>
+<td>冇賽前預測、缺馬、換騎師／檔位／負磅 = 成場不套用，照現有模型，並喺全場重點寫明原因</td>
+</tr>
 </tbody></table>
 <p><strong>「權重」同「實測影響力」有咩分別？</strong>  權重係配方上寫死嘅數。實測影響力係</p>
 <p>實際跑落去，呢個維度喺同一場馬入面真係拉開幾多分距離 —— 一個權重好高但成場馬</p>
@@ -484,10 +489,10 @@ ul, ol { padding-left:1.5rem; }
 </tr>
 </tbody></table>
 <h2>呢份文件由邊度嚟</h2>
-<ul><li>生成時間：<code>2026-12-22 16:49 AEDT</code></li>
-<li>Git commit：<code>be6792e0</code></li>
+<ul><li>生成時間：<code>2026-12-22 17:57 AEDT</code></li>
+<li>Git commit：<code>adcd6495</code></li>
 <li>Scoring contract：<code>HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1</code></li>
-<li><code>scoring.py</code> 指紋：<code>5c617ff7a9e7</code></li>
+<li><code>scoring.py</code> 指紋：<code>6ff92a9cac64</code></li>
 <li><code>matrix_mapper.py</code> 指紋：<code>a675ec199a4c</code></li>
 <li><code>renderer.py</code> 指紋：<code>d184b90664e2</code></li>
 <li>實測樣本：<strong>218 場、2703 匹馬</strong>，由 <code>2026-10-11_ShaTin</code> 到 <code>2026-12-23_HappyValley</code>（跳過 351 個舊格式檔案）</li></ul>

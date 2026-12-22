@@ -31,7 +31,12 @@ def seal(data, ps=(0.2, 0.5, 0.3)):
 
 
 class ModelBlendTest(unittest.TestCase):
-    def run_apply(self, data, sealed, env="1"):
+    def run_apply(self, data, sealed, env="1", reseal=True):
+        if reseal and isinstance(sealed, dict):
+            try:
+                sealed["seal"] = mb.seal(sealed["races"])
+            except ValueError:
+                sealed["seal"] = "x"
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {mb.ENV: env}):
             if sealed is not None:
                 (Path(d) / mb.FILE_NAME).write_text(sealed if isinstance(sealed, str) else json.dumps(sealed))
@@ -74,6 +79,11 @@ class ModelBlendTest(unittest.TestCase):
         for broken in (None, "{", "[]"):
             data = logic(); before = copy.deepcopy(data["horses"])
             self.assertFalse(self.run_apply(data, broken)["applied"]); self.assertEqual(data["horses"], before)
+
+    def test_changed_probability_breaks_seal(self):
+        data = logic(); s = seal(data); s["seal"] = mb.seal(s["races"]); s["races"]["1"]["horses"]["1"]["p"] = 0.9
+        status = self.run_apply(data, s, reseal=False)
+        self.assertEqual((status["applied"], status["reason"]), (False, "新模型預測檔內容唔完整"))
 
     def test_withdrawn_horse_disables_race(self):
         data = logic(); s = seal(data); del data["horses"]["3"]

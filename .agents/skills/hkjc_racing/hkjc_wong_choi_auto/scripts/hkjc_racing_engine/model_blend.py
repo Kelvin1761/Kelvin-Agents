@@ -11,6 +11,7 @@ raw = 加混合之前嘅最終原始分；p = 新模型賽前估嘅前三名機�
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import math
 import os
@@ -25,6 +26,11 @@ DELTA_KEY = "model_blend_delta"
 
 def frozen() -> dict:
     return json.loads(FROZEN_PATH.read_text(encoding="utf-8"))
+
+
+def seal(races: dict) -> str:
+    """預測內容本身嘅封印：檔壞咗或者被改過就唔用。"""
+    return hashlib.sha256(json.dumps(races, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 def fingerprint(horse: dict) -> list[str]:
@@ -56,6 +62,8 @@ def _load(meeting_dir: Path, race_context: dict, scored: dict) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema") != 1 or data.get("date") != str(race_context.get("race_date") or "")[:10]:
         raise ValueError("新模型預測唔係今個賽日")
+    if data.get("seal") != seal(data.get("races")):
+        raise ValueError("新模型預測檔內容唔完整")
     race = (data.get("races") or {}).get(str(race_context.get("race_number") or ""))
     if not race:
         raise ValueError("新模型冇今場預測")
