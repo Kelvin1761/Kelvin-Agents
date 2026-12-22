@@ -156,6 +156,12 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("debut_trainer_post_live", "初出馬練馬師初出紀錄入分上線後 vs 冇", "EXP-20261123-13", "harness_ab", 60,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_debut_trainer_revert.py",
                 action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                decided="70 場判過一次（Gold／Good 0、NDCG 退回 +0.0038），Kelvin 2026-12-22 睇過後延長到 200；原有凍結結果保留",
+                extra={"pass_verdict": "建議退回（等你決定）"}),
+    # 用新 key：舊 key 已凍結，直接改 minimum 會被 judged 擋住，永遠唔會再判。
+    ForwardTest("debut_trainer_post_live_200", "初出馬練馬師初出紀錄退回監察（延長）", "EXP-20261123-13", "harness_ab", 200,
+                since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_debut_trainer_revert.py",
+                action="70 場判過一次（Gold／Good 0、NDCG 退回 +0.0038），Kelvin 2026-12-22 睇過後延長到 200；夠數自動再判，等 Kelvin 決定",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # 試閘時間數字（EXP-20261124-17；Kelvin 2026-11-24「唔上，forward monitor 住」）。只喺有初出馬嘅場有分別（約三成場），所以 600 場。
     ForwardTest("trial_time_shadow", "初出馬試閘時間數字（shadow）", "EXP-20261124-17", "harness_ab", 600,
@@ -203,6 +209,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("energy_off", "段速分拎走能量趨勢（驗證能量）", "EXP-20261115-16", "harness_ab", 60,
                 since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_energy_off.py",
                 action="自動判：拎走能量嘅版本 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議拎走能量（等你決定）；否則保留",
+                decided="2026-12-22 Kelvin 批准拎走（99 場三項全打和，回放驗證唔到）；能量改為只顯示",
                 extra={"pass_verdict": "建議拎走能量（等你決定）"}),
     # EXP-20261116-01（Kelvin 2026-11-16「檔位 × 跑法」＋「證實改善就上線」）：檔位 × 跑法＋逐檔曲線上線（取代 11-15 開嘅
     # draw_curve_shadow —— 曲線已經包含喺組件入面）。退回 arm = 關掉組件；退回版贏晒 → 建議退回。
@@ -262,11 +269,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("thin_shrink_post_live", "薄證據收窄上線後 vs 冇收窄", "EXP-20261119-05", "harness_ab", 60,
                 since="2026-11-22", arm="docs/experiments/patches/hkjc_arm_thin_shrink_revert.py",
                 action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                decided="2026-12-22 Kelvin 批准退回（90 場近零差別，原回放 REJECT）；ENABLED=False",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261123-10（Kelvin 2026-11-23「寫 live 版，上咗線先」）：表現數字取代段速；回放 dev／holdout v5.2 PASS → 退回式 forward 監察。
     ForwardTest("performance_figure_post_live", "表現數字取代段速上線後 vs 段速分", "EXP-20261123-10", "harness_ab", 60,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_performance_figure_revert.py",
                 action="自動判：退回版 forward Gold、Good、NDCG@5 Δ 全部 ≥ 0 → 建議退回（等你決定）；否則保留",
+                decided="2026-12-22 Kelvin 決定保留表現數字（70 場；回放 dev／holdout 都 PASS）",
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261117-07：J1 精簡版（9 個特徵，逐個拎走揀；揀用咗 dev → 只由 forward 判）。
     ForwardTest("joint_signals_lean_shadow", "未入分訊號 refit 精簡版（9 個，shadow）", "EXP-20261117-07", "harness_ab", 150,
@@ -893,6 +902,8 @@ def _verdict_version(test: ForwardTest, item: dict, state: dict) -> str:
     identity = {"key": test.key, "decided_at": frozen.get("decided_at"),
                 "count": frozen.get("count", frozen.get("races", item.get("count"))),
                 "evidence": frozen.get("evidence"), "line": frozen.get("line", item.get("note"))}
+    if frozen and test.decided:
+        identity["decided"] = test.decided  # 判決報過之後 Kelvin 先拍板：要再顯示一次
     return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 

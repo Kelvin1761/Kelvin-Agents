@@ -52,7 +52,7 @@ def test_complete_scoring_api_preserves_inputs_and_production_result(tmp_path):
     assert result == expected
     # 無截點證明嘅 Logic 賽績線唔入分；固定指紋涵蓋此缺失處理。
     assert all('formline_strength' not in h.get('_data', {}) for h in result['horses'].values())
-    assert model_fingerprint(result) == 'df12d9d82cf3494bd2f6dc4d774f338c6cc1e8ac61333e366b36b64d4aed3653'
+    assert model_fingerprint(result) == '3d125c37f136e79a3d99cc910a97c4f3d3eab07430403f00b47e500ee29bce9a'
     events = [json.loads(line) for line in runner.log_path.read_text().splitlines()]
     assert [e['horse_number'] for e in events if e['event_type'] == 'horse_scored'] == list(logic['horses'])
 

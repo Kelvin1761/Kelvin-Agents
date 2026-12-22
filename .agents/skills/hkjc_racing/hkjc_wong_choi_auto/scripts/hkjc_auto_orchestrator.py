@@ -1352,7 +1352,7 @@ class HKJCAutoOrchestrator:
         horse_age.apply(horses, race_context)
         # 連續兩仗有藉口（EXP-20261119-06 X1，實驗性上線）：馬齡之後、薄證據收窄之前
         excuse_streak.apply(horses, race_context.get("race_date"))
-        # 薄證據長休馬收窄信心（EXP-20261119-05 S3，實驗性上線）：最後一個後置組件，grade／排名之前
+        # 薄證據長休馬收窄信心（EXP-20261119-05 S3）：2026-12-22 已退回（ENABLED=False），呼叫保留供重開
         thin_evidence.apply(horses, race_context)
         # 表現數字取代段速維度（EXP-20261123-10 SW）：真正最後一個後置組件（回放 base 已含以上全部），grade／排名之前
         performance_figure.apply(horses, race_context)

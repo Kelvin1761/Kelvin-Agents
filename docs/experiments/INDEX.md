@@ -1011,3 +1011,4 @@
 - [EXP-20261221-03](EXP-20261221-03-hkjc-early90-dev4.md) — HKJC 季初練馬師 90 日（EXP-20261005-01 early90）dev 四季回放：538 場 active 合併 Gold 0.0、Good −0.37pp，CI 跨零；v5.2 REJECT。forward 86 場嘅 +3.49pp 冇重現，判 REJECT、建議唔上線
 - [EXP-20261222-02](EXP-20261222-02-hkjc-surface-switch.md) — HKJC 泥草轉換：泥地馬轉沙田草地入位 14.2% 對同名次預期 23.3%（dev 296 匹次）；扣分候選未達合約主指標，唔入分；補返 12-17 起消失嘅提示標籤。
 - [EXP-20261222-05](EXP-20261222-05-hkjc-incident-text-signal.md) — HKJC 上仗事件報告原文：文字模型 log-loss −0.00002 [−0.00010,+0.00005]，冇額外訊號，唔開細模型大訓練。
+- [EXP-20261222-09](EXP-20261222-09-hkjc-energy-thin-revert.md) — HKJC 能量趨勢改只顯示、薄證據收窄退回（Kelvin 12-22）；同 forward arm 256 匹逐匹一致；初出馬練馬師延長到 200 場、表現數字保留。唔聲稱改善。

@@ -1,6 +1,6 @@
 """薄證據長休馬收窄信心（EXP-20261119-05 S3；Kelvin 2026-11-19「實驗性上線收窄，呢類情況寧願保守啲」）。
 
-⚠️ **實驗性上線、未證實改善**：回放 dev 三個候選全部 REJECT（每季只有 ~20 匹次，把尺冇功效），
+⚠️ **2026-12-22 已退回（ENABLED = False）。** 原本係實驗性上線、未證實改善：回放 dev 三個候選全部 REJECT（每季只有 ~20 匹次，把尺冇功效），
 Kelvin 明文決定照上，並由 forward `thin_shrink_post_live` 退回式監察。
 
 群組 = 本地馬（唔係外隊）、香港往績 ≤2 仗、上一仗（香港）距今 >180 日。
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import date
 
-ENABLED = True
+ENABLED = False  # Kelvin 2026-12-22 批准退回（forward 90 場打和、回放 REJECT）；保留代碼供日後重開。
 LAMBDA = 0.5
 MAX_STARTS = 2
 MIN_GAP_DAYS = 180
