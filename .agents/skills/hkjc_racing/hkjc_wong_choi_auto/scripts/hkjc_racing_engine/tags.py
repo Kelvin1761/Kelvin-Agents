@@ -483,9 +483,10 @@ def _performance_figure_tag(auto: dict) -> list[dict]:
         detail = f"表現數字 {fig:+.3f}（全場平均 {mu:+.3f}）。"
     return [_tag("performance_figure", label, tone, scored=True, impact=round(delta, 2),
                  why=detail + "表現數字 = 近 6 仗每公里時間，扣走嗰場賽事本身快慢，再按今仗負磅換算（每磅 0.0094 秒／公里），"
-                     "越近嗰仗越重。佢取代咗段速分（輸頭馬差距、能量、L400 走勢、前段對標準一級級跳嘅標籤）："
+                     "越近嗰仗越重。佢取代咗段速分（輸頭馬差距、L400 走勢、前段對標準一級級跳嘅標籤）："
                      f"扣走段速 {float(info.get('sectional_removed') or 0):+.2f}、加表現數字 {float(info.get('figure_added') or 0):+.2f}。"
-                     "6,047 場回放：dev／holdout log-loss 都改善，頭二入頭三 +19／+3（EXP-20261123-10）。")]
+                     "6,047 場回放：dev／holdout log-loss 都改善，頭二入頭三 +19／+3（EXP-20261123-10）。"
+                     "上線後 70 場覆核，Kelvin 2026-12-22 決定保留。")]
 
 
 def _class_move_tags(horse: dict, meta: dict) -> list[dict]:

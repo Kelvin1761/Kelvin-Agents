@@ -17,6 +17,11 @@ CTX = {"race_date": "2026-11-18"}
 
 
 class ThinEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self.assertFalse(te.ENABLED)  # 2026-12-22 已退回；以下測保留代碼嘅行為
+        te.ENABLED = True
+        self.addCleanup(setattr, te, "ENABLED", False)
+
     def test_profile_conditions(self):
         self.assertEqual(te.profile(horse(70, ["2026-04-12"]), "2026-11-18"), {"starts": 1, "gap": 220})
         self.assertIsNone(te.profile(horse(70, ["2026-08-12"]), "2026-11-18"))              # 休唔夠 180 日
@@ -48,11 +53,9 @@ class ThinEvidenceTest(unittest.TestCase):
         hs = {"1": horse(80, ["2026-10-01"]), "2": horse(60, ["2026-10-01"])}
         self.assertEqual(te.apply(hs, CTX), 0)
         te.ENABLED = False
-        try:
-            hs = {"1": horse(80, ["2026-04-12"]), "2": horse(60, ["2026-10-01"])}
-            self.assertEqual(te.apply(hs, CTX), 0)
-        finally:
-            te.ENABLED = True
+        hs = {"1": horse(80, ["2026-04-12"]), "2": horse(60, ["2026-10-01"])}
+        self.assertEqual(te.apply(hs, CTX), 0)
+        self.assertNotIn("thin_evidence_delta", hs["1"]["python_auto"])
 
 
 if __name__ == "__main__":

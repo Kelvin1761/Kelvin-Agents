@@ -41,6 +41,38 @@ def _test(key):
     return next(t for t in tracker.FORWARD_TESTS if t.key == key)
 
 
+def test_debut_trainer_extension_preserves_old_verdict_and_judges_at_200(tmp_path, monkeypatch):
+    old = _test("debut_trainer_post_live")
+    new = _test("debut_trainer_post_live_200")
+    assert old.decided and new.minimum == 200 and new.since == old.since
+    monkeypatch.setattr(tracker, "FORWARD_TESTS", (old, new))
+    count = [199]
+    monkeypatch.setattr(tracker, "_harness_count", lambda *_: count[0])
+    previous = {"line": "70 場舊判決", "count": 70}
+    state = {tracker.STATE_KEY: {"judged": {old.key: previous.copy()}}}
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        out = Path(cmd[cmd.index("--out") + 1])
+        if "run" in cmd:
+            out.write_text("".join(json.dumps({"meeting": "m", "race": i}) + "\n" for i in range(200)))
+        else:
+            out.write_text(json.dumps({"races": 200, "races_with_ranking_change": 0, "verdict": {"detail": {
+                "primary": {"gold": {"delta": 0}, "good_positional": {"delta": 0}},
+                "ranking": {"ndcg_at5": {"delta": 0}}}}}))
+        return 0, "ok"
+
+    kwargs = dict(root=tmp_path, run_cmd=run, harness=Path("h.py"), python="py",
+                  out_dir=tmp_path / "out", stamp=lambda: "now")
+    assert tracker.judge_ready(state, **kwargs) == [] and not calls
+    count[0] = 200
+    assert tracker.judge_ready(state, **kwargs)
+    assert state[tracker.STATE_KEY]["judged"][old.key] == previous
+    assert state[tracker.STATE_KEY]["judged"][new.key]["count"] == 200
+    assert tracker.judge_ready(state, **kwargs) == [] and len(calls) == 3
+
+
 def test_foreign_scored_counts_only_finished_recorded_visitors(tmp_path, monkeypatch):
     meeting = tmp_path / '2026-12-13_ShaTin'
     meeting.mkdir()
@@ -1243,6 +1275,14 @@ def test_weekly_report_does_not_hide_a_newer_decision(tmp_path, monkeypatch):
     latest = {tracker.STATE_KEY: {"judged": {test.key: {"line": "新結果", "count": 61}}}}
     tracker.mark_weekly_reported(latest, root=tmp_path, ledger_path=None, reported_state=sent)
     assert test.key not in latest[tracker.STATE_KEY]["weekly_reported"]
+
+
+def test_kelvin_decision_after_reported_verdict_changes_version():
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "energy_off")
+    state = {tracker.STATE_KEY: {"judged": {"energy_off": {"count": 99, "line": "打和", "decided_at": "x"}}}}
+    item = {"count": None, "note": test.decided}
+    from dataclasses import replace
+    assert tracker._verdict_version(test, item, state) != tracker._verdict_version(replace(test, decided=""), item, state)
 
 
 def test_weekly_new_verdict_is_shown_after_old_report(tmp_path, monkeypatch):

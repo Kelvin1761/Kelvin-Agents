@@ -196,18 +196,9 @@ class SpeedScorer(BaseScorer):
         energy_trend = str(data.get("energy_trend") or "").strip()
         if energy_trend:
             signals += 1
-            reasons.append(f"能量={energy_trend}")
-            etail = energy_trend.split("趨勢:")[-1].strip() if "趨勢" in energy_trend else energy_trend
-            # NOTE: scoring intentionally keys on the source 趨勢 LABEL, not the raw
-            # first-vs-last numbers (ML-tested; numbers REGRESSED). Do not "fix".
-            if "上升" in energy_trend and "✅" in energy_trend:
-                add("能量趨勢", etail, scoring.SPEED_MICRO_WEIGHTS.get("energy_up_bonus", 4.0), "能量上升")
-                strong_signals += 1
-            elif "穩定" in energy_trend:
-                add("能量趨勢", etail, scoring.SPEED_MICRO_WEIGHTS.get("energy_steady_bonus", 1.5), "能量穩定")
-            elif "下降" in energy_trend and "⚠️" in energy_trend:
-                add("能量趨勢", etail, scoring.SPEED_MICRO_WEIGHTS.get("energy_down_pen", -4.0), "能量下降")
-                strong_signals += 1
+            # 能量趨勢由 2026-12-22 起只顯示、唔加減分（Kelvin 批；EXP-20261115-16 forward 99 場打和，回放驗證唔到）。
+            # 仍然計入 signals：同 forward arm 一致，唔會令馬突然跌落「資料不足」中性分。
+            reasons.append(f"能量（未入分）={energy_trend}")
 
         l400_trend = str(data.get("l400_trend") or "").strip()
         if l400_trend:

@@ -511,15 +511,15 @@ class Explanations:
         if present(energy):
             # Show the source 趨勢 LABEL (a model assessment that out-predicts naive
             # endpoint direction — confirmed by ML), without the raw endpoints, which
-            # can look contradictory (e.g. '99→90 → 上升'). Keeps display consistent
-            # with how speed.py scores energy.
+            # can look contradictory (e.g. '99→90 → 上升'). Display only: energy is
+            # no longer scored (2026-12-22).
             etail = self._trend_tail(energy)
             # Only surface energy when it is actually rising/falling — a "穩定" row
             # carries no signal, so skip it (user feedback).
             if "上升" in etail:
-                add("能量趨勢", "", "能量上升", band="✅")
+                add("能量趨勢（未入分）", "", "能量上升", band="➖")
             elif "下降" in etail:
-                add("能量趨勢", "", "能量下降", band="⚠️")
+                add("能量趨勢（未入分）", "", "能量下降", band="➖")
         ftb = self._value("finish_time_block")
         if present(ftb):
             # 趨勢箭嘴喺抽取檔用 emoji（📈進步／📉退步／📊平穩）表達，早期格式先用中文；
