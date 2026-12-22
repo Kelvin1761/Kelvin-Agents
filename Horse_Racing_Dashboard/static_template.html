@@ -2206,10 +2206,53 @@ details.verdict--fold > .verdict__items { margin: 4px 0 0 64px; }
 .wc-health-item li{display:flex;flex-wrap:wrap;gap:0 6px;font-size:.78rem;align-items:baseline;justify-content:space-between;padding-top:3px}
 .wc-health-item li small{font-size:.7rem;font-variant-numeric:tabular-nums}
 .wc-caution{font-size:.79rem;margin:10px 0 0;padding-left:9px;border-left:3px solid #d78d16}
-.wc-decision{border:1px solid var(--pf-line);border-radius:12px;margin-top:10px;padding:14px}
+.wc-kelvin-nav{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:0 6px 0 12px;border:0;border-radius:999px;background:var(--color-text);color:#fff;font:inherit;font-size:.76rem;font-weight:760;white-space:nowrap;cursor:pointer}
+.wc-kelvin-nav b{display:grid;place-items:center;min-width:24px;height:24px;padding:0 6px;border-radius:999px;background:#ffc845;color:#3b2a00;font-size:.78rem;font-variant-numeric:tabular-nums}
+.wc-kelvin-nav[hidden]{display:none}
+.kd{display:grid;gap:12px;margin-top:14px;padding:18px;border:1px solid var(--pf-line);border-radius:16px;background:var(--pf-paper);overflow-wrap:anywhere}
+.kd__top{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.76rem;font-weight:700;color:var(--pf-muted)}
+.kd__no{padding:2px 9px;border-radius:7px;background:var(--color-text);color:#fff;font-weight:800;font-variant-numeric:tabular-nums}
+.kd__pick{margin-left:auto;padding:4px 11px;border-radius:999px;font-weight:780}
+.kd__pick[data-r=yes]{background:var(--color-up-soft);color:var(--color-up)}
+.kd__pick[data-r=no]{background:var(--color-down-soft);color:var(--color-down)}
+.kd__pick[data-r=wait]{background:#fff4d5;color:#6b4700}
+.wc-center .kd h3{margin:0;font-size:1.14rem;line-height:1.4;font-weight:820;text-wrap:balance}
+.kd p{margin:0}
+.kd__pair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.kd__pair>div{padding:11px 13px;border-radius:12px;background:var(--color-surface-alt);line-height:1.55}
+.kd__pair .kd__gain{background:var(--color-up-soft)}
+.kd__pair b{display:block;margin-bottom:2px;font-size:.74rem;font-weight:780;color:var(--pf-muted)}
+.kd__pair .kd__gain b{color:var(--color-up)}
+.kd__after{padding-top:11px;border-top:1px solid var(--pf-line);color:var(--pf-muted);font-size:.8rem}
+.kd__after b{color:var(--pf-ink)}
+.kd__actions{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:8px}
+.kd__actions button{min-height:48px;padding:0 6px;border:1px solid var(--pf-line);border-radius:12px;background:var(--pf-paper);color:var(--pf-ink);font:inherit;font-size:.9rem;font-weight:760;cursor:pointer}
+.kd__actions button:hover{background:var(--color-surface-alt)}
+.kd[data-r=yes] .is-yes{border-color:var(--color-up);background:var(--color-up);color:#fff}
+.kd[data-r=yes] .is-yes:hover{background:#0b7450}
+.kd__actions button:disabled{opacity:.45;cursor:default}
+.kd__done{padding:12px 14px;border-radius:12px;background:var(--color-up-soft);color:var(--color-up);font-weight:740}
+.kd__done[data-a=no]{background:var(--color-down-soft);color:var(--color-down)}
+.kd__done[data-a=later]{background:#fff4d5;color:#6b4700}
+.kd-log{margin:10px 0 0;padding:0;list-style:none}
+.kd-log li{display:flex;gap:10px;align-items:baseline;padding:8px 0;border-top:1px solid var(--pf-line)}
+.kd-log li span:last-child{margin-left:auto;white-space:nowrap;font-weight:740}
+dialog#kd-pin-dialog[open]{place-items:start center;padding:14vh 16px 16px}
+.kd-pin{width:min(360px,100%);padding:24px 22px 20px;box-sizing:border-box;border-radius:18px;background:#fff;box-shadow:0 24px 70px rgba(15,23,42,.3);text-align:center;color:var(--color-text)}
+.kd-pin h3{margin:0 0 6px;font-size:1.08rem;font-weight:820}
+.kd-pin p{margin:0;color:var(--color-text-soft);font-size:.84rem;line-height:1.5}
+.kd-pin__cells{position:relative;display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:20px 0 10px}
+.kd-pin__cells span{display:grid;place-items:center;height:52px;border:1.5px solid var(--color-border);border-radius:12px;background:var(--color-surface-alt)}
+.kd-pin__cells span.on::after{content:"";width:12px;height:12px;border-radius:50%;background:var(--color-text)}
+.kd-pin__cells input:focus~span.next{border-color:var(--color-primary);background:#fff;box-shadow:0 0 0 3px var(--color-primary-100)}
+.kd-pin__cells input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:pointer}
+.kd-pin__msg{min-height:1.5em;color:var(--color-down)!important;font-weight:700}
+.kd-pin button{margin-top:6px;min-height:44px;width:100%;border:0;border-radius:12px;background:transparent;color:var(--color-text-soft);font:inherit;font-weight:700;cursor:pointer}
+@media (max-width:520px){.kd{padding:16px 14px}.kd__pair{grid-template-columns:1fr}.kd__actions{grid-template-columns:1fr 1fr}.kd__actions .is-yes{grid-column:1/-1}}
+.wc-decision{overflow-wrap:anywhere;border:1px solid var(--pf-line);border-radius:12px;margin-top:10px;padding:14px}
 .wc-decision p{margin:6px 0}
 .wc-decision-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 5px}
-.wc-decision-actions button{border:1px solid var(--pf-line);min-height:42px;font-size:.82rem}
+.wc-decision-actions button{border:1px solid var(--pf-line);min-height:42px;font-size:.82rem;padding:0 14px;border-radius:10px}
 .wc-decision-actions button:first-child{color:white;background:#126a57;border-color:#126a57}
 .wc-reports{background:var(--pf-paper);border:1px solid var(--pf-line);border-radius:14px;padding:16px 18px 5px;margin:0 0 16px}
 .wc-reports>.wc-head{margin-bottom:10px}
@@ -2298,6 +2341,7 @@ details.verdict--fold > .verdict__items { margin: 4px 0 0 64px; }
           <span class="app-header__logo-mark" aria-hidden="true">🏇</span><span class="app-header__logo-name">旺財<span class="app-header__logo-suffix"> Dashboard</span></span>
         </a>
       </div>
+      <button id="wc-kelvin-nav" class="wc-kelvin-nav" hidden onclick="wcGoDecisions()"></button>
       <nav class="sport-switcher" aria-label="運動切換">
               <button type="button" id="sport-hkjc" class="sport-switch" onclick="showSport('hkjc')"><span class="nav-flag" aria-hidden="true">🇭🇰</span><span>香港</span></button>
         <button type="button" id="sport-au" class="sport-switch" onclick="showSport('au')"><span class="nav-flag" aria-hidden="true">🇦🇺</span><span>澳洲</span></button>
@@ -5496,6 +5540,80 @@ function wcReports() {
     ${reports.map(([id,title,note])=>`<details class="wc-report" data-report="${id}" ontoggle="wcToggleReport(this)"${wcOpenReports[id]?' open':''}><summary>${title}<small>${esc(note)}</small></summary><div class="wc-report-body">${wcOpenReports[id]?wcFoldContent(id):''}</div></details>`).join('')}</section>`;
 }
 
+// Answers this browser already sent, kept across reloads until the Mac collects them.
+const WC_SENT_KEY = 'wc_decision_sent';
+let wcSent = {}; try { wcSent = JSON.parse(localStorage.getItem(WC_SENT_KEY)) || {}; } catch {}
+const wcSentAction = r => { const x = wcSent[r.n + ':' + r.digest12]; return x && Date.now() - x.at < 86400000 ? x.action : null; };
+function wcRemember(n, digest12, action) {
+  if (action) wcSent[n + ':' + digest12] = {action, at: Date.now()}; else delete wcSent[n + ':' + digest12];
+  try { localStorage.setItem(WC_SENT_KEY, JSON.stringify(wcSent)); } catch {}
+}
+function wcGoDecisions() {
+  showSport('portfolio');
+  requestAnimationFrame(()=>document.getElementById('kelvin-decisions')?.scrollIntoView({behavior:'smooth'}));
+}
+function wcBadge() {
+  const rows = DASHBOARD_DATA.learning_board?.decision_center?.kelvin_decisions?.pending || [];
+  const count = rows.filter(r=>!wcSentAction(r)).length;
+  const badge = document.getElementById('wc-kelvin-nav');
+  if (badge) { badge.hidden = !count; badge.innerHTML = '等你決定 <b>' + count + '</b>'; }
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wcBadge); else wcBadge();
+const WC_ACTION = {yes:'批准', no:'唔要', later:'遲啲先'};
+// The PIN is asked every time and never stored: it is the confirmation.
+function wcDecide(button, action) {
+  const card = button.closest('.kd'), n = Number(card.dataset.n), digest12 = card.dataset.digest;
+  const title = card.querySelector('h3').textContent;
+  let busy = false;
+  const dialog = openModalDialog('kd-pin-dialog', `<form class="kd-pin" autocomplete="off"><h3>${WC_ACTION[action]} D${n}？</h3><p>${esc(title)}</p>
+    <div class="kd-pin__cells"><input type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" aria-label="6 位確認 PIN">${'<span></span>'.repeat(6)}</div>
+    <p class="kd-pin__msg" role="status"></p><button type="button" onclick="closeModalDialog('kd-pin-dialog')">取消</button></form>`);
+  const input = dialog.querySelector('input'), cells = [...dialog.querySelectorAll('.kd-pin__cells span')], msg = dialog.querySelector('.kd-pin__msg');
+  const paint = () => cells.forEach((c,i)=>{ c.className = i < input.value.length ? 'on' : i === input.value.length ? 'next' : ''; });
+  const submit = async () => {
+    if (busy || input.value.length !== 6) return;
+    busy = true; input.disabled = true; msg.textContent = '';
+    try {
+      await wcSendDecision(n, digest12, action, input.value);
+      wcRemember(n, digest12, action); wcBadge();
+      closeModalDialog('kd-pin-dialog');
+      card.querySelector('.kd__foot').innerHTML = wcDecisionDone(action);
+    } catch (error) {
+      msg.textContent = error.message; input.value = ''; busy = false; input.disabled = false; paint(); input.focus();
+    }
+  };
+  input.addEventListener('input', () => { input.value = input.value.replace(/\D/g,''); paint(); submit(); });
+  dialog.querySelector('form').addEventListener('submit', event => { event.preventDefault(); submit(); });
+  paint(); input.focus();
+}
+async function wcSendDecision(n, digest12, action, pin) {
+  let response;
+  try {
+    response = await fetch('/api/decisions', {method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+pin}, body:JSON.stringify({n,digest12,action})});
+  } catch { throw new Error('網絡出錯，未有記錄，請再試。'); }
+  if (response.ok) return;
+  throw new Error(({401:'PIN 唔啱，未有記錄。', 429:'PIN 錯得太多次，15 分鐘後再試。', 409:'呢件事已經答過或者有新版本，請重新整理。',
+    503:`未設定確認 PIN，未有記錄。請直接同我講「D${n} ${action === 'yes' ? '得' : WC_ACTION[action]}」`})[response.status] || `記錄失敗（${response.status}），請稍後再試。`);
+}
+const wcDecisionDone = action => `<p class="kd__done" data-a="${action}" role="status">你答咗：${WC_ACTION[action]}。已記低，等系統收到。</p>`;
+function wcKelvinRows(data, stale) {
+  if (!data || !Array.isArray(data.pending)) return '<p class="wc-caution">暫時讀唔到決定清單。</p>';
+  const kind = {model:'改評分', bet:'落注', other:'其他'}, advice = {yes:'我建議批准', no:'我建議唔要', wait:'我建議等多陣'};
+  const card = r => { const n = Number(r.n), sent = wcSentAction(r); return `<article class="kd" data-n="${n}" data-digest="${esc(r.digest12)}" data-r="${esc(r.recommend)}">
+    <div class="kd__top"><span class="kd__no">D${n}</span><span>${esc(wcDomainLabels[r.domain] || '系統')} · ${kind[r.kind] || '其他'}</span><span class="kd__pick" data-r="${esc(r.recommend)}">${advice[r.recommend] || '建議待核對'}</span></div>
+    <h3>${esc(r.title)}</h3><p>${esc(r.what)}</p>
+    <div class="kd__pair"><div class="kd__gain"><b>好處</b>${esc(r.gain)}</div><div><b>風險</b>${esc(r.risk)}</div></div>
+    <p class="kd__after"><b>批咗之後：</b>${esc(r.if_yes)}</p>
+    <div class="kd__foot">${stale ? '<p class="wc-caution">資料過期，請重新整理先決定。</p>' : sent ? wcDecisionDone(sent) : `<div class="kd__actions"><button type="button" class="is-yes" onclick="wcDecide(this,'yes')">批准</button><button type="button" onclick="wcDecide(this,'no')">唔要</button><button type="button" onclick="wcDecide(this,'later')">遲啲先</button></div>`}</div></article>`; };
+  const later = data.later || [], log = (rows, label) => `<ul class="kd-log">${rows.map(r=>`<li><span class="kd__no">D${Number(r.n)}</span><span>${esc(r.title)}</span><span>${label(r)}</span></li>`).join('')}</ul>`;
+  const approved = data.approved || [], resolved = data.resolved || [];
+  return (data.errors ? '<p class="wc-caution">部分決定檔案損壞，請系統管理員檢查。</p>' : '') +
+    (data.pending.length ? data.pending.map(card).join('') + '<p style="margin:12px 0 0"><small>唔想撳都得，直接同我講「D1 得」或者「D1 唔要」。</small></p>' : '<p>暫時冇嘢要你決定。</p>') +
+    (later.length ? `<details class="wc-past-decisions"><summary>遲啲先 · ${later.length}</summary>${later.map(card).join('')}</details>` : '') +
+    (approved.length ? `<details class="wc-past-decisions"><summary>已批、未上線 · ${approved.length}</summary>${log(approved, ()=>'準備緊')}</details>` : '') +
+    (resolved.length ? `<details class="wc-past-decisions"><summary>最近答過 · ${resolved.length}</summary>${log(resolved, r=>r.action==='yes'?'已批准':'唔要')}</details>` : '');
+}
+
 async function wcCopyStudy(button) {
   const command = button.dataset.command || '';
   const parent = button.closest('.wc-decision');
@@ -5697,7 +5815,8 @@ function wcSourceObservation(key, x) {
   return text ? '<p class="wc-small">'+esc(text)+'</p>' : '';
 }
 
-function renderDecisionCenter() {
+// 'kelvin' = open decisions only (top of Portfolio); default = the rest, in its usual place.
+function renderDecisionCenter(part) {
   const lb = DASHBOARD_DATA.learning_board || {};
   const center = lb.decision_center || {};
   const d = center.decisions;
@@ -5705,7 +5824,8 @@ function renderDecisionCenter() {
   const research = center.research || {};
   const age = dashboardNow() - Date.parse(lb.generated_at);
   const stale = lb.status==='stale' || !Number.isFinite(age) || age > 36*3600000 || age < -300000;
-  const n = d?.status==='ok' && Array.isArray(d.pending) && !stale ? d.pending.length : null;
+  const kd = center.kelvin_decisions;
+  const n = Array.isArray(kd?.pending) ? kd.pending.length : null;
   const labels = {ok:'正常',warning:'需跟進',failed:'異常',unknown:'未確認',not_due:'未到時間',no_events:'休賽'};
   const previous = Boolean(health.source_date && health.date && health.source_date < health.date);
   const checkedAt = health.source_date ? (previous?'上次總檢 ':'總檢日期 ') + health.source_date : '等候總檢';
@@ -5748,8 +5868,13 @@ function renderDecisionCenter() {
   const fb = DASHBOARD_DATA.forward_board?.summary || {};
   if (fb.ready) alerts.push(`${Number(fb.ready)} 項前向測試夠樣本`);
   if (fb.stalled || fb.error) alerts.push(`${Number(fb.stalled||0)+Number(fb.error||0)} 項前向測試停滯或出錯`);
-  return `<section class="pf-panel wc-center" aria-label="研究決定同資料健康">
-    <div class="wc-head"><h2 class="pf-h2">待你決定 ${n===null?'':`<span class="wc-count">${n}</span>`}</h2><small>${stale?'資料過期 · 操作已暫停':'研究建議'}</small></div>
+  const kelvin = `<section id="kelvin-decisions" class="pf-panel wc-center" aria-label="等你決定">
+    <div class="wc-head"><h2 class="pf-h2">等你決定 ${n===null?'':`<span class="wc-count">${n}</span>`}</h2><small>${stale?'資料過期 · 操作已暫停':''}</small></div>
+    ${wcKelvinRows(kd,stale)}
+  </section>`;
+  if (part === 'kelvin') return n ? kelvin : '';
+  return `${n ? '' : kelvin}<section class="pf-panel wc-center" aria-label="研究建議同資料健康">
+    <div class="wc-head"><h2 class="pf-h2">研究建議</h2><small>${stale?'資料過期 · 操作已暫停':''}</small></div>
     ${wcStudyRows(d,stale)}
     <div class="wc-research-state"><b>自動研究 · ${esc(status)}</b>${work?`<span>${esc(work)}</span>`:''}${breakdown}</div>
     <div class="wc-head"><h2 class="pf-h2">每日資料健康</h2><small>${esc(checkedAt)}</small></div>
@@ -5799,6 +5924,7 @@ function renderPortfolioWorkspace() {
   const pending = Number(portfolioSnapshot?.horses_by_region?.hkjc?.pending || 0);
   const totalTone = pfTone(total);
   return `<section class="sports-shell sports-shell--portfolio pf">
+    ${renderDecisionCenter('kelvin')}
     <div class="pf-hero">
       <div>
         <div class="pf-eyebrow">WONG CHOI PORTFOLIO</div>

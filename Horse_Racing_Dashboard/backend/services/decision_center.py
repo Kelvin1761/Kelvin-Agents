@@ -210,15 +210,28 @@ def _research(root, now):
             "approved": _n(loop.get("approved_research"))}
 
 
+
+def _kelvin(root, source):
+    raw = source.summary(root)
+    result = {"status": "error" if raw["errors"] else "ok", "errors": len(raw["errors"])}
+    for group in ("pending", "later", "approved", "resolved"):
+        result[group] = [{"n": r["n"], "digest12": r["digest12"],
+                          **{k: r["item"][k] for k in ("kind", "domain", "title", "what", "gain", "risk", "recommend", "if_yes")},
+                          **{k: r[k] for k in ("action", "decided_at", "shipped") if k in r}}
+                         for r in raw[group]]
+    return result
+
 def export_center(root, *, now=None):
     shared = str(_REPO / ".agents/skills/shared_wong_choi")
     if shared not in sys.path:
         sys.path.insert(0, shared)
     import daily_data_health
     import learning_decisions
+    import kelvin_decisions
     now = now or datetime.now(timezone.utc)
     result = {}
-    for key, call in (("decisions", lambda: _decisions(root, learning_decisions)),
+    for key, call in (("kelvin_decisions", lambda: _kelvin(root, kelvin_decisions)),
+                      ("decisions", lambda: _decisions(root, learning_decisions)),
                       ("health", lambda: _health(root, daily_data_health, now)),
                       ("research", lambda: _research(root, now))):
         try:

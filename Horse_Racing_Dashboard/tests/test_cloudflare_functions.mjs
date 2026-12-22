@@ -615,3 +615,19 @@ test("NBA void proposals refund postponed and DNP combos without deriving a win"
   assert.equal(lost.profit, -2);
   assert.throws(() => applySettlementProposal(existing, { ...base, status: "won", legs: [{ status: "won" }, { status: "lost" }] }), /combo status does not match/);
 });
+
+test('decision API fails closed, authenticates, locks, and validates', async () => {
+  const api = await loadModule('../functions/api/decisions.js');
+  const kv = memoryKv();
+  const req = (pin, body, origin) => new Request('https://dashboard.example/api/decisions', {method:'POST', headers:{'Content-Type':'application/json','CF-Connecting-IP':'1.2.3.4', ...(pin ? {Authorization:'Bearer '+pin}:{}), ...(origin ? {Origin:origin}:{})}, body:JSON.stringify(body)});
+  const body = {n:1,digest12:'abcdef123456',action:'yes'};
+  assert.equal((await api.onRequestPost({request:req('123456',body),env:{WC_STATE:kv}})).status,503);
+  assert.equal((await api.onRequestPost({request:req('1234',body),env:{WC_STATE:kv,WC_DECISION_PIN:'1234'}})).status,503);
+  const env = {WC_STATE:kv, WC_DECISION_PIN:'123456'};
+  assert.equal((await api.onRequestPost({request:req('123456',body,'https://evil.example'),env})).status,403);
+  assert.equal((await api.onRequestPost({request:req('123456',{...body,extra:1}),env})).status,400);
+  assert.equal((await api.onRequestPost({request:req('123456',body),env})).status,200);
+  for (let i=0;i<4;i++) assert.equal((await api.onRequestPost({request:req('wrong',body),env})).status,401);
+  assert.equal((await api.onRequestPost({request:req('wrong',body),env})).status,429);
+  assert.equal((await api.onRequestPost({request:req('123456',body),env})).status,429);
+});

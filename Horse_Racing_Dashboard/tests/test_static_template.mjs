@@ -4754,3 +4754,17 @@ test('NBA 12-22 賽日仍保留舊版面', () => {
  assert.match(html,/今日 SGM 明細/);
  assert.doesNotMatch(html,/舊 SGM（只追蹤）/);
 });
+
+test('Kelvin decisions render escaped text, actions, and navigation badge', () => {
+  const row = {n:12,digest12:'abcdef123456',title:'<img src=x>',what:'<script>x</script>',gain:'未知',risk:'風險',recommend:'yes',if_yes:'可撤回'};
+  const data = {...EMPTY_DASHBOARD_DATA, learning_board:{generated_at:new Date().toISOString(), decision_center:{kelvin_decisions:{pending:[row],later:[],approved:[],resolved:[],errors:0}}}};
+  const html = loadTemplateFunctions(data).renderDecisionCenter('kelvin');
+  assert.doesNotMatch(loadTemplateFunctions(data).renderDecisionCenter(),/D12/);
+  data.learning_board.decision_center.kelvin_decisions.pending = [];
+  assert.equal(loadTemplateFunctions(data).renderDecisionCenter('kelvin'),'');
+  assert.match(html,/D12/); assert.match(html,/&lt;img/); assert.doesNotMatch(html,/<script>x/);
+  assert.match(html,/>批准<\/button>/); assert.match(html,/>唔要<\/button>/); assert.match(html,/>遲啲先<\/button>/); assert.match(html,/我建議批准/);
+  assert.match(html,/onclick="wcDecide\(this,'yes'\)"/);
+  const template = fs.readFileSync(new URL('../static_template.html',import.meta.url),'utf8');
+  assert.match(template,/等你決定 /); assert.match(template,/6 位確認 PIN/); assert.match(template,/type="password" inputmode="numeric"/); assert.doesNotMatch(template,/localStorage\.setItem\([^)]*pin/i);
+});

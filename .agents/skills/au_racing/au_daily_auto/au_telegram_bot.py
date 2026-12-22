@@ -1032,11 +1032,32 @@ def _study_callback(query, allowed):
     return True
 
 
+def _decisions_tick() -> None:
+    """收 dashboard「等你決定」答案同提示未答；失敗唔可以影響 bot。"""
+    try:
+        repo = _central_repo_root() / ".agents" / "skills"
+        for path in (repo, repo / "shared_racing" / "scripts"):
+            if str(path) not in sys.path:
+                sys.path.insert(0, str(path))
+        from racing_telegram import send_message
+        from shared_wong_choi import kelvin_decisions
+        kelvin_decisions.tick(kelvin_decisions.control_root(), lambda text: send_message(text, audience="primary"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"等你決定清單：{type(exc).__name__}")
+
+
 def main() -> int:
     allowed = os.environ.get("WC_NOTIFY_TELEGRAM_CHAT", "")
     if not allowed or not os.environ.get("WC_NOTIFY_TELEGRAM_TOKEN"):
         print("冇設 WC_NOTIFY_TELEGRAM_TOKEN / _CHAT —— 唔行")
         return 0
+    try:
+        return _poll(allowed)
+    finally:
+        _decisions_tick()      # after Kelvin's messages, so a slow page never delays the bot
+
+
+def _poll(allowed: str) -> int:
     d = api("getUpdates", offset=load_offset(), timeout=0)
     if not d or not d.get("ok"):
         return 0

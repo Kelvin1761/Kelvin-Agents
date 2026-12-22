@@ -233,3 +233,14 @@ def test_sectional_aggregate_excludes_raw_segments(tmp_path):
     assert row["partial_races"] == 2 and row["partial_missing_horses"] == 3
     assert "placeholder_unverified" not in row
     assert "private note" not in json.dumps(out)
+
+
+def test_kelvin_projection_is_whitelisted_and_survives_bad_file(tmp_path):
+    import kelvin_decisions as decisions
+    item = dict(kind='other', domain='system', title='決定', what='做乜', gain='未知', risk='未知', recommend='wait', if_yes='可撤回')
+    decisions.propose(tmp_path, item)
+    (tmp_path / 'decisions/D2.json').write_text('{')
+    out = center._kelvin(tmp_path, decisions)
+    assert out['status'] == 'error' and out['errors'] == 1
+    assert out['pending'][0]['title'] == '決定'
+    assert 'actor' not in out['pending'][0] and 'created_at' not in out['pending'][0]

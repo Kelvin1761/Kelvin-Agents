@@ -874,3 +874,7 @@ L10 次數／avg／med／SD／CoV 標籤，喺 reflector 行係 None。extractor
 1. `SETUP.md` 負責安裝
 2. `AGENTS.md` 負責講清楚現役架構同主入口
 3. `HKJC Wong Choi` / `AU Wong Choi` 以 Python orchestrator 為準
+
+### Kelvin 決定清單
+要 Kelvin 批嘅改評分、真錢、放寬閘及 `manual_required`，一律用 `kelvin_decisions.py propose` 登記；一單一件事，用人話寫清影響。
+對話答覆（例如「D12 得」）用 `record` 連原話入帳；批准只係記錄，照樣要過 gate 同 `./保存.sh`，上線後用 `shipped` 記錄。確認 PIN 係 Kelvin 自己行 `./設定確認PIN.sh`，agent 唔准經手。Telegram 只提「有 N 件等你決定」及 dashboard 連結。
