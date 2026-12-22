@@ -1,0 +1,2702 @@
+[
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 2.875,
+"prod": 3.069,
+"a": {
+"player": "Keaton Wagler",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 4.0,
+"side": "over",
+"price": 1.65
+},
+"b": {
+"player": "Keaton Wagler",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.86
+},
+"at": "2026-12-22T01:24:20.758731+00:00"
+},
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 2.3976,
+"a": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.62
+},
+"b": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.48
+},
+"at": "2026-12-22T01:24:21.872446+00:00"
+},
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 2.0,
+"prod": 1.9599999999999997,
+"a": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.4
+},
+"b": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.4
+},
+"at": "2026-12-22T01:24:22.481600+00:00"
+},
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 2.375,
+"prod": 2.43,
+"a": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 2.5,
+"side": "over",
+"price": 1.8
+},
+"b": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.35
+},
+"at": "2026-12-22T01:24:23.078679+00:00"
+},
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 3.0,
+"prod": 3.2560000000000002,
+"a": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.76
+},
+"b": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.85
+},
+"at": "2026-12-22T01:24:23.784766+00:00"
+},
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 3.4,
+"prod": 3.6119999999999997,
+"a": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 8.5,
+"side": "over",
+"price": 1.68
+},
+"b": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 2.15
+},
+"at": "2026-12-22T01:24:24.719678+00:00"
+},
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 3.0,
+"prod": 3.1992000000000003,
+"a": {
+"player": "Quentin Grimes",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 2.5,
+"side": "over",
+"price": 1.86
+},
+"b": {
+"player": "Quentin Grimes",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.72
+},
+"at": "2026-12-22T01:24:25.352756+00:00"
+},
+{
+"k": "同一球員|AST×3PM",
+"status": "ok",
+"price": 2.8,
+"prod": 2.9988,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 4.0,
+"side": "over",
+"price": 1.53
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.96
+},
+"at": "2026-12-22T01:24:25.947986+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 2.3,
+"prod": 3.456,
+"a": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 13.5,
+"side": "over",
+"price": 1.92
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:24:26.659808+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 2.0,
+"prod": 2.6455,
+"a": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.43
+},
+"b": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.85
+},
+"at": "2026-12-22T01:24:27.234372+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 3.366,
+"a": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 25.0,
+"side": "over",
+"price": 1.87
+},
+"b": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.5,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:24:27.880415+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 2.25,
+"prod": 3.168,
+"a": {
+"player": "Andrew Nembhard",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 13.5,
+"side": "over",
+"price": 1.8
+},
+"b": {
+"player": "Andrew Nembhard",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.76
+},
+"at": "2026-12-22T01:24:28.419226+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 2.2,
+"prod": 3.1870999999999996,
+"a": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.57
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 2.03
+},
+"at": "2026-12-22T01:24:29.089676+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 2.1,
+"prod": 2.6448,
+"a": {
+"player": "Sandro Mamukelashvili",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 6.5,
+"side": "over",
+"price": 1.74
+},
+"b": {
+"player": "Sandro Mamukelashvili",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.52
+},
+"at": "2026-12-22T01:24:29.671695+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 1.6666666666666665,
+"prod": 1.863,
+"a": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.38
+},
+"b": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.35
+},
+"at": "2026-12-22T01:24:30.318132+00:00"
+},
+{
+"k": "同一球員|PTS×3PM",
+"status": "ok",
+"price": 1.7272727272727273,
+"prod": 1.9257,
+"a": {
+"player": "Christian Braun",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.47
+},
+"b": {
+"player": "Christian Braun",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.31
+},
+"at": "2026-12-22T01:24:31.060999+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 2.7,
+"prod": 2.9516,
+"a": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.57
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.88
+},
+"at": "2026-12-22T01:24:31.675595+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 2.625,
+"prod": 2.78,
+"a": {
+"player": "Kobe Sanders",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 2.0
+},
+"b": {
+"player": "Kobe Sanders",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.39
+},
+"at": "2026-12-22T01:24:32.322182+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 2.4,
+"prod": 2.4648000000000003,
+"a": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.56
+},
+"b": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 1.58
+},
+"at": "2026-12-22T01:24:32.870710+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 3.75,
+"prod": 3.9060000000000006,
+"a": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 23.5,
+"side": "over",
+"price": 1.86
+},
+"b": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 5.5,
+"side": "over",
+"price": 2.1
+},
+"at": "2026-12-22T01:24:33.429634+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 3.25,
+"prod": 3.366,
+"a": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 25.0,
+"side": "over",
+"price": 1.87
+},
+"b": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 6.0,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:24:34.027343+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 2.6,
+"prod": 2.6879999999999997,
+"a": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 15.0,
+"side": "over",
+"price": 1.92
+},
+"b": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.4
+},
+"at": "2026-12-22T01:24:34.606159+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 2.625,
+"prod": 2.8951000000000002,
+"a": {
+"player": "Kris Dunn",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 5.0,
+"side": "over",
+"price": 2.21
+},
+"b": {
+"player": "Kris Dunn",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.31
+},
+"at": "2026-12-22T01:24:35.217695+00:00"
+},
+{
+"k": "同一球員|PTS×AST",
+"status": "ok",
+"price": 1.9090909090909092,
+"prod": 1.8304,
+"a": {
+"player": "Ivica Zubac",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.28
+},
+"b": {
+"player": "Ivica Zubac",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.43
+},
+"at": "2026-12-22T01:24:35.774306+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 3.0,
+"prod": 3.3407999999999998,
+"a": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 15.0,
+"side": "over",
+"price": 1.92
+},
+"b": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.74
+},
+"at": "2026-12-22T01:24:36.361099+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 1.95,
+"prod": 1.9591,
+"a": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.43
+},
+"b": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.37
+},
+"at": "2026-12-22T01:24:36.905191+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 1.8,
+"prod": 1.92,
+"a": {
+"player": "Ivica Zubac",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.28
+},
+"b": {
+"player": "Ivica Zubac",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 10.0,
+"side": "over",
+"price": 1.5
+},
+"at": "2026-12-22T01:24:37.519686+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 3.2,
+"prod": 3.9122999999999997,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 20.0,
+"side": "over",
+"price": 1.89
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 2.07
+},
+"at": "2026-12-22T01:24:38.162206+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 2.4,
+"prod": 2.7323999999999997,
+"a": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.38
+},
+"b": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 1.98
+},
+"at": "2026-12-22T01:24:38.921995+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 2.625,
+"prod": 2.805,
+"a": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 25.0,
+"side": "over",
+"price": 1.87
+},
+"b": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.5
+},
+"at": "2026-12-22T01:24:39.553016+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 2.05,
+"prod": 2.052,
+"a": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 5.0,
+"side": "over",
+"price": 1.35
+},
+"b": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.52
+},
+"at": "2026-12-22T01:24:40.110563+00:00"
+},
+{
+"k": "同一球員|PTS×REB",
+"status": "ok",
+"price": 2.4,
+"prod": 2.7750000000000004,
+"a": {
+"player": "T.J. McConnell",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 7.5,
+"side": "over",
+"price": 1.85
+},
+"b": {
+"player": "T.J. McConnell",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 1.5,
+"side": "over",
+"price": 1.5
+},
+"at": "2026-12-22T01:24:40.820644+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 2.5,
+"prod": 2.682,
+"a": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.49
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:24:41.398208+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 2.436,
+"a": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.74
+},
+"b": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.4
+},
+"at": "2026-12-22T01:24:41.967732+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 2.25,
+"prod": 2.349,
+"a": {
+"player": "Max Strus",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 4.5,
+"side": "over",
+"price": 1.74
+},
+"b": {
+"player": "Max Strus",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.35
+},
+"at": "2026-12-22T01:24:42.521979+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 2.492,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 6.5,
+"side": "over",
+"price": 1.78
+},
+"b": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 4.0,
+"side": "over",
+"price": 1.4
+},
+"at": "2026-12-22T01:24:43.158183+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 2.5345000000000004,
+"a": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.37
+},
+"b": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.85
+},
+"at": "2026-12-22T01:24:43.784644+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 2.875,
+"prod": 3.1992000000000003,
+"a": {
+"player": "Keaton Wagler",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 4.5,
+"side": "over",
+"price": 1.72
+},
+"b": {
+"player": "Keaton Wagler",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.86
+},
+"at": "2026-12-22T01:24:44.371412+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 2.6,
+"prod": 2.6671,
+"a": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.49
+},
+"b": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 3.0,
+"side": "over",
+"price": 1.79
+},
+"at": "2026-12-22T01:24:45.037327+00:00"
+},
+{
+"k": "同一球員|REB×3PM",
+"status": "ok",
+"price": 3.5,
+"prod": 4.0572,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 2.07
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.96
+},
+"at": "2026-12-22T01:24:45.633224+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 3.0,
+"prod": 3.564,
+"a": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 1.98
+},
+"b": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 2.5,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:24:46.191625+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 2.375,
+"prod": 2.436,
+"a": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.74
+},
+"b": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.4
+},
+"at": "2026-12-22T01:24:46.812552+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 2.375,
+"prod": 2.4112,
+"a": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.37
+},
+"b": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.76
+},
+"at": "2026-12-22T01:24:47.464997+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 2.75,
+"prod": 2.919,
+"a": {
+"player": "Kobe Sanders",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 3.5,
+"side": "over",
+"price": 2.1
+},
+"b": {
+"player": "Kobe Sanders",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.39
+},
+"at": "2026-12-22T01:24:48.097425+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 2.5,
+"prod": 2.6544,
+"a": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 10.5,
+"side": "over",
+"price": 1.68
+},
+"b": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 1.58
+},
+"at": "2026-12-22T01:24:48.650786+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 2.8,
+"prod": 3.1671,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 2.07
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 4.0,
+"side": "over",
+"price": 1.53
+},
+"at": "2026-12-22T01:24:49.232631+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 2.1,
+"prod": 2.2848,
+"a": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 10.0,
+"side": "over",
+"price": 1.36
+},
+"b": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 8.5,
+"side": "over",
+"price": 1.68
+},
+"at": "2026-12-22T01:24:49.804793+00:00"
+},
+{
+"k": "同一球員|REB×AST",
+"status": "ok",
+"price": 2.5,
+"prod": 2.752,
+"a": {
+"player": "Rui Hachimura",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.28
+},
+"b": {
+"player": "Rui Hachimura",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 2.15
+},
+"at": "2026-12-22T01:24:50.379668+00:00"
+},
+{
+"k": "對手|3PM×3PM",
+"status": "ok",
+"price": 4.0,
+"prod": 4.2139999999999995,
+"a": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 2.15
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.96
+},
+"at": "2026-12-22T01:24:50.941755+00:00"
+},
+{
+"k": "對手|3PM×3PM",
+"status": "ok",
+"price": 3.1,
+"prod": 3.0856,
+"a": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 2.03
+},
+"b": {
+"player": "Sandro Mamukelashvili",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.52
+},
+"at": "2026-12-22T01:24:51.547831+00:00"
+},
+{
+"k": "對手|3PM×3PM",
+"status": "ok",
+"price": 3.4,
+"prod": 3.528,
+"a": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.5,
+"side": "over",
+"price": 1.8
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.96
+},
+"at": "2026-12-22T01:24:52.130151+00:00"
+},
+{
+"k": "對手|AST×3PM",
+"status": "ok",
+"price": 3.75,
+"prod": 4.117,
+"a": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 2.3
+},
+"b": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 3.0,
+"side": "over",
+"price": 1.79
+},
+"at": "2026-12-22T01:24:52.723294+00:00"
+},
+{
+"k": "對手|AST×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 2.4174,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "ast",
+"M": "AST",
+"line": 4.0,
+"side": "over",
+"price": 1.53
+},
+"b": {
+"player": "Rui Hachimura",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.58
+},
+"at": "2026-12-22T01:24:53.290131+00:00"
+},
+{
+"k": "對手|AST×3PM",
+"status": "ok",
+"price": 2.875,
+"prod": 3.108,
+"a": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 8.5,
+"side": "over",
+"price": 1.68
+},
+"b": {
+"player": "Brook Lopez",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.85
+},
+"at": "2026-12-22T01:24:53.854390+00:00"
+},
+{
+"k": "對手|AST×AST",
+"status": "ok",
+"price": 4.2,
+"prod": 4.484999999999999,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 8.0,
+"side": "over",
+"price": 1.95
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 2.3
+},
+"at": "2026-12-22T01:24:54.450073+00:00"
+},
+{
+"k": "對手|AST×AST",
+"status": "ok",
+"price": 2.875,
+"prod": 3.003,
+"a": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 5.5,
+"side": "over",
+"price": 2.1
+},
+"b": {
+"player": "Ivica Zubac",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.43
+},
+"at": "2026-12-22T01:24:55.088841+00:00"
+},
+{
+"k": "對手|AST×AST",
+"status": "ok",
+"price": 2.8,
+"prod": 2.8665,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 8.0,
+"side": "over",
+"price": 1.95
+},
+"b": {
+"player": "T.J. McConnell",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 4.0,
+"side": "over",
+"price": 1.47
+},
+"at": "2026-12-22T01:24:55.666535+00:00"
+},
+{
+"k": "對手|PTS×3PM",
+"status": "ok",
+"price": 2.875,
+"prod": 2.9184,
+"a": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 13.5,
+"side": "over",
+"price": 1.92
+},
+"b": {
+"player": "Sandro Mamukelashvili",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.52
+},
+"at": "2026-12-22T01:24:56.301534+00:00"
+},
+{
+"k": "對手|PTS×3PM",
+"status": "ok",
+"price": 3.4,
+"prod": 3.7148999999999996,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 33.5,
+"side": "over",
+"price": 1.83
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 2.03
+},
+"at": "2026-12-22T01:24:56.941978+00:00"
+},
+{
+"k": "對手|PTS×3PM",
+"status": "ok",
+"price": 2.7,
+"prod": 2.8080000000000003,
+"a": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.56
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:24:57.495213+00:00"
+},
+{
+"k": "對手|PTS×AST",
+"status": "ok",
+"price": 3.75,
+"prod": 4.0634999999999994,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 20.0,
+"side": "over",
+"price": 1.89
+},
+"b": {
+"player": "Rui Hachimura",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 2.15
+},
+"at": "2026-12-22T01:24:58.051792+00:00"
+},
+{
+"k": "對手|PTS×AST",
+"status": "ok",
+"price": 3.25,
+"prod": 3.4019999999999997,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 20.0,
+"side": "over",
+"price": 1.89
+},
+"b": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 6.0,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:24:58.645011+00:00"
+},
+{
+"k": "對手|PTS×AST",
+"status": "ok",
+"price": 3.4,
+"prod": 3.634,
+"a": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 5.0,
+"side": "over",
+"price": 1.58
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 2.3
+},
+"at": "2026-12-22T01:24:59.221299+00:00"
+},
+{
+"k": "對手|PTS×PTS",
+"status": "ok",
+"price": 2.875,
+"prod": 3.0336,
+"a": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 15.0,
+"side": "over",
+"price": 1.92
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 5.0,
+"side": "over",
+"price": 1.58
+},
+"at": "2026-12-22T01:24:59.804506+00:00"
+},
+{
+"k": "對手|PTS×PTS",
+"status": "ok",
+"price": 3.0,
+"prod": 3.1832000000000003,
+"a": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 25.0,
+"side": "over",
+"price": 1.84
+},
+"b": {
+"player": "Max Strus",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.73
+},
+"at": "2026-12-22T01:25:00.363598+00:00"
+},
+{
+"k": "對手|PTS×PTS",
+"status": "ok",
+"price": 3.0,
+"prod": 3.2351,
+"a": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 25.0,
+"side": "over",
+"price": 1.87
+},
+"b": {
+"player": "Max Strus",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.73
+},
+"at": "2026-12-22T01:25:00.970641+00:00"
+},
+{
+"k": "對手|PTS×REB",
+"status": "ok",
+"price": 3.5,
+"prod": 3.6157,
+"a": {
+"player": "Max Strus",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.73
+},
+"b": {
+"player": "Derrick Jones Jr.",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 2.09
+},
+"at": "2026-12-22T01:25:01.610235+00:00"
+},
+{
+"k": "對手|PTS×REB",
+"status": "ok",
+"price": 2.2,
+"prod": 2.07,
+"a": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.38
+},
+"b": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.5
+},
+"at": "2026-12-22T01:25:02.192145+00:00"
+},
+{
+"k": "對手|PTS×REB",
+"status": "ok",
+"price": 3.5,
+"prod": 3.8087999999999997,
+"a": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 25.0,
+"side": "over",
+"price": 1.84
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 2.07
+},
+"at": "2026-12-22T01:25:02.820438+00:00"
+},
+{
+"k": "對手|REB×3PM",
+"status": "ok",
+"price": 2.05,
+"prod": 1.9221000000000001,
+"a": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.49
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.29
+},
+"at": "2026-12-22T01:25:03.412779+00:00"
+},
+{
+"k": "對手|REB×3PM",
+"status": "ok",
+"price": 2.2,
+"prod": 2.086,
+"a": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.49
+},
+"b": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 4.0,
+"side": "over",
+"price": 1.4
+},
+"at": "2026-12-22T01:25:03.981593+00:00"
+},
+{
+"k": "對手|REB×3PM",
+"status": "ok",
+"price": 2.375,
+"prod": 2.352,
+"a": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 10.5,
+"side": "over",
+"price": 1.68
+},
+"b": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.4
+},
+"at": "2026-12-22T01:25:04.587219+00:00"
+},
+{
+"k": "對手|REB×AST",
+"status": "ok",
+"price": 2.7,
+"prod": 2.7117,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 2.07
+},
+"b": {
+"player": "Kris Dunn",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.31
+},
+"at": "2026-12-22T01:25:05.186568+00:00"
+},
+{
+"k": "對手|REB×AST",
+"status": "ok",
+"price": 3.75,
+"prod": 4.093999999999999,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 6.5,
+"side": "over",
+"price": 1.78
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 2.3
+},
+"at": "2026-12-22T01:25:05.785338+00:00"
+},
+{
+"k": "對手|REB×AST",
+"status": "ok",
+"price": 3.2,
+"prod": 3.3264,
+"a": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 1.98
+},
+"b": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 8.5,
+"side": "over",
+"price": 1.68
+},
+"at": "2026-12-22T01:25:06.384132+00:00"
+},
+{
+"k": "對手|REB×REB",
+"status": "ok",
+"price": 2.875,
+"prod": 3.0972,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 6.5,
+"side": "over",
+"price": 1.78
+},
+"b": {
+"player": "Aaron Nesmith",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.74
+},
+"at": "2026-12-22T01:25:06.944086+00:00"
+},
+{
+"k": "對手|REB×REB",
+"status": "ok",
+"price": 2.75,
+"prod": 2.8565999999999994,
+"a": {
+"player": "Christian Braun",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.38
+},
+"b": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 2.07
+},
+"at": "2026-12-22T01:25:07.502896+00:00"
+},
+{
+"k": "對手|REB×REB",
+"status": "ok",
+"price": 2.375,
+"prod": 2.3735999999999997,
+"a": {
+"player": "Christian Braun",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.38
+},
+"b": {
+"player": "Keaton Wagler",
+"team": "LAC",
+"market": "reb",
+"M": "REB",
+"line": 4.5,
+"side": "over",
+"price": 1.72
+},
+"at": "2026-12-22T01:25:08.068197+00:00"
+},
+{
+"k": "隊友|3PM×3PM",
+"status": "ok",
+"price": 1.8,
+"prod": 1.7802,
+"a": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.38
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.29
+},
+"at": "2026-12-22T01:25:08.635174+00:00"
+},
+{
+"k": "隊友|3PM×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 2.4840000000000004,
+"a": {
+"player": "Aaron Gordon",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.35
+},
+"b": {
+"player": "Kobe Sanders",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.84
+},
+"at": "2026-12-22T01:25:09.220193+00:00"
+},
+{
+"k": "隊友|3PM×3PM",
+"status": "ok",
+"price": 3.0,
+"prod": 3.0788,
+"a": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 3.0,
+"side": "over",
+"price": 1.79
+},
+"b": {
+"player": "Quentin Grimes",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.5,
+"side": "over",
+"price": 1.72
+},
+"at": "2026-12-22T01:25:09.782292+00:00"
+},
+{
+"k": "隊友|AST×3PM",
+"status": "ok",
+"price": 2.75,
+"prod": 2.8979999999999997,
+"a": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 5.5,
+"side": "over",
+"price": 2.1
+},
+"b": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.38
+},
+"at": "2026-12-22T01:25:10.355015+00:00"
+},
+{
+"k": "隊友|AST×3PM",
+"status": "ok",
+"price": 2.3,
+"prod": 2.0898000000000003,
+"a": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.62
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.29
+},
+"at": "2026-12-22T01:25:10.947302+00:00"
+},
+{
+"k": "隊友|AST×3PM",
+"status": "ok",
+"price": 2.1,
+"prod": 2.0698000000000003,
+"a": {
+"player": "Kris Dunn",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.31
+},
+"b": {
+"player": "Rui Hachimura",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.58
+},
+"at": "2026-12-22T01:25:11.596186+00:00"
+},
+{
+"k": "隊友|AST×AST",
+"status": "ok",
+"price": 4.5,
+"prod": 4.784,
+"a": {
+"player": "Pascal Siakam",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 4.0,
+"side": "over",
+"price": 2.08
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 2.3
+},
+"at": "2026-12-22T01:25:12.152318+00:00"
+},
+{
+"k": "隊友|AST×AST",
+"status": "ok",
+"price": 2.8,
+"prod": 2.7636,
+"a": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.88
+},
+"b": {
+"player": "T.J. McConnell",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 4.0,
+"side": "over",
+"price": 1.47
+},
+"at": "2026-12-22T01:25:12.725220+00:00"
+},
+{
+"k": "隊友|AST×AST",
+"status": "ok",
+"price": 3.25,
+"prod": 3.3180000000000005,
+"a": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 5.5,
+"side": "over",
+"price": 2.1
+},
+"b": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 1.5,
+"side": "over",
+"price": 1.58
+},
+"at": "2026-12-22T01:25:13.350198+00:00"
+},
+{
+"k": "隊友|PTS×3PM",
+"status": "ok",
+"price": 2.5,
+"prod": 2.3994,
+"a": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 8.5,
+"side": "over",
+"price": 1.86
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.29
+},
+"at": "2026-12-22T01:25:13.930284+00:00"
+},
+{
+"k": "隊友|PTS×3PM",
+"status": "ok",
+"price": 2.4,
+"prod": 2.3607,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 33.5,
+"side": "over",
+"price": 1.83
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.29
+},
+"at": "2026-12-22T01:25:14.470412+00:00"
+},
+{
+"k": "隊友|PTS×3PM",
+"status": "ok",
+"price": 2.5,
+"prod": 2.5515,
+"a": {
+"player": "Brandon Ingram",
+"team": "LAC",
+"market": "pts",
+"M": "PTS",
+"line": 20.0,
+"side": "over",
+"price": 1.89
+},
+"b": {
+"player": "Max Strus",
+"team": "LAC",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 1.35
+},
+"at": "2026-12-22T01:25:15.014741+00:00"
+},
+{
+"k": "隊友|PTS×AST",
+"status": "ok",
+"price": 3.25,
+"prod": 3.384,
+"a": {
+"player": "Andrew Nembhard",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 13.5,
+"side": "over",
+"price": 1.8
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.88
+},
+"at": "2026-12-22T01:25:15.601599+00:00"
+},
+{
+"k": "隊友|PTS×AST",
+"status": "ok",
+"price": 3.3,
+"prod": 3.4779999999999998,
+"a": {
+"player": "T.J. McConnell",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 7.5,
+"side": "over",
+"price": 1.85
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.88
+},
+"at": "2026-12-22T01:25:16.183220+00:00"
+},
+{
+"k": "隊友|PTS×AST",
+"status": "ok",
+"price": 2.6,
+"prod": 2.646,
+"a": {
+"player": "Christian Braun",
+"team": "DEN",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.47
+},
+"b": {
+"player": "Jamal Murray",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 6.0,
+"side": "over",
+"price": 1.8
+},
+"at": "2026-12-22T01:25:16.735512+00:00"
+},
+{
+"k": "隊友|PTS×PTS",
+"status": "ok",
+"price": 2.875,
+"prod": 2.826,
+"a": {
+"player": "Andrew Nembhard",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 13.5,
+"side": "over",
+"price": 1.8
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.57
+},
+"at": "2026-12-22T01:25:17.394221+00:00"
+},
+{
+"k": "隊友|PTS×PTS",
+"status": "ok",
+"price": 2.875,
+"prod": 2.8548,
+"a": {
+"player": "Luka Doncic",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 33.5,
+"side": "over",
+"price": 1.83
+},
+"b": {
+"player": "Walker Kessler",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.56
+},
+"at": "2026-12-22T01:25:18.055540+00:00"
+},
+{
+"k": "隊友|PTS×PTS",
+"status": "ok",
+"price": 3.0,
+"prod": 2.9388,
+"a": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 8.5,
+"side": "over",
+"price": 1.86
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 5.0,
+"side": "over",
+"price": 1.58
+},
+"at": "2026-12-22T01:25:18.635512+00:00"
+},
+{
+"k": "隊友|PTS×REB",
+"status": "ok",
+"price": 2.25,
+"prod": 2.1376,
+"a": {
+"player": "Ivica Zubac",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 10.0,
+"side": "over",
+"price": 1.28
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.67
+},
+"at": "2026-12-22T01:25:19.216942+00:00"
+},
+{
+"k": "隊友|PTS×REB",
+"status": "ok",
+"price": 2.5,
+"prod": 2.3760000000000003,
+"a": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "pts",
+"M": "PTS",
+"line": 5.0,
+"side": "over",
+"price": 1.35
+},
+"b": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 1.5,
+"side": "over",
+"price": 1.76
+},
+"at": "2026-12-22T01:25:19.800519+00:00"
+},
+{
+"k": "隊友|PTS×REB",
+"status": "ok",
+"price": 2.7,
+"prod": 2.7565,
+"a": {
+"player": "T.J. McConnell",
+"team": "IND",
+"market": "pts",
+"M": "PTS",
+"line": 7.5,
+"side": "over",
+"price": 1.85
+},
+"b": {
+"player": "Kelly Oubre Jr.",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.49
+},
+"at": "2026-12-22T01:25:20.458637+00:00"
+},
+{
+"k": "隊友|REB×3PM",
+"status": "ok",
+"price": 1.9090909090909092,
+"prod": 1.7816000000000003,
+"a": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 10.0,
+"side": "over",
+"price": 1.36
+},
+"b": {
+"player": "Christian Braun",
+"team": "DEN",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.31
+},
+"at": "2026-12-22T01:25:21.044804+00:00"
+},
+{
+"k": "隊友|REB×3PM",
+"status": "ok",
+"price": 2.375,
+"prod": 2.2496,
+"a": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.52
+},
+"b": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "fg3m",
+"M": "3PM",
+"line": 1.0,
+"side": "over",
+"price": 1.48
+},
+"at": "2026-12-22T01:25:21.625323+00:00"
+},
+{
+"k": "隊友|REB×3PM",
+"status": "ok",
+"price": 3.6,
+"prod": 3.9381999999999997,
+"a": {
+"player": "Pascal Siakam",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 6.0,
+"side": "over",
+"price": 1.94
+},
+"b": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "fg3m",
+"M": "3PM",
+"line": 2.0,
+"side": "over",
+"price": 2.03
+},
+"at": "2026-12-22T01:25:22.187550+00:00"
+},
+{
+"k": "隊友|REB×AST",
+"status": "ok",
+"price": 3.0,
+"prod": 2.8836000000000004,
+"a": {
+"player": "Sandro Mamukelashvili",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.78
+},
+"b": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 2.0,
+"side": "over",
+"price": 1.62
+},
+"at": "2026-12-22T01:25:22.770168+00:00"
+},
+{
+"k": "隊友|REB×AST",
+"status": "ok",
+"price": 3.1,
+"prod": 3.192,
+"a": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.52
+},
+"b": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "ast",
+"M": "AST",
+"line": 5.5,
+"side": "over",
+"price": 2.1
+},
+"at": "2026-12-22T01:25:23.420538+00:00"
+},
+{
+"k": "隊友|REB×AST",
+"status": "ok",
+"price": 3.4,
+"prod": 3.5111999999999997,
+"a": {
+"player": "Derrick Jones Jr.",
+"team": "DEN",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 2.09
+},
+"b": {
+"player": "Nikola Jokic",
+"team": "DEN",
+"market": "ast",
+"M": "AST",
+"line": 8.5,
+"side": "over",
+"price": 1.68
+},
+"at": "2026-12-22T01:25:23.980385+00:00"
+},
+{
+"k": "隊友|REB×REB",
+"status": "ok",
+"price": 2.8,
+"prod": 2.6752000000000002,
+"a": {
+"player": "Jake Laravia",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.52
+},
+"b": {
+"player": "Collin Sexton",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 1.5,
+"side": "over",
+"price": 1.76
+},
+"at": "2026-12-22T01:25:24.549187+00:00"
+},
+{
+"k": "隊友|REB×REB",
+"status": "ok",
+"price": 3.0,
+"prod": 3.129,
+"a": {
+"player": "Austin Reaves",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.49
+},
+"b": {
+"player": "Matisse Thybulle",
+"team": "LAL",
+"market": "reb",
+"M": "REB",
+"line": 2.5,
+"side": "over",
+"price": 2.1
+},
+"at": "2026-12-22T01:25:25.117463+00:00"
+},
+{
+"k": "隊友|REB×REB",
+"status": "ok",
+"price": 2.5,
+"prod": 2.505,
+"a": {
+"player": "Obi Toppin",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 4.0,
+"side": "over",
+"price": 1.67
+},
+"b": {
+"player": "T.J. McConnell",
+"team": "IND",
+"market": "reb",
+"M": "REB",
+"line": 1.5,
+"side": "over",
+"price": 1.5
+},
+"at": "2026-12-22T01:25:25.682002+00:00"
+}
+]

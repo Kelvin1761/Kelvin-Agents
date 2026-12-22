@@ -1,0 +1,28 @@
+{
+  "valid_unique_history": 9729,
+  "conflicts_excluded": 56,
+  "coverage": {
+    "main / ITF / complete / 10": 9,
+    "main / ITF / complete / 3": 77,
+    "main / ITF / complete / 5": 43,
+    "main / ITF / complete / targets": 236,
+    "main / ITF / missing / 10": 41,
+    "main / ITF / missing / 3": 591,
+    "main / ITF / missing / 5": 295,
+    "main / ITF / missing / targets": 3578,
+    "main / UTR / complete / targets": 1,
+    "main / UTR / missing / 10": 4,
+    "main / UTR / missing / 3": 102,
+    "main / UTR / missing / 5": 50,
+    "main / UTR / missing / targets": 849,
+    "observed / ITF / complete / 3": 11,
+    "observed / ITF / complete / 5": 3,
+    "observed / ITF / complete / targets": 236,
+    "observed / ITF / missing / 3": 23,
+    "observed / ITF / missing / 5": 3,
+    "observed / ITF / missing / targets": 3578,
+    "observed / UTR / complete / targets": 1,
+    "observed / UTR / missing / 3": 1,
+    "observed / UTR / missing / targets": 849
+  }
+}

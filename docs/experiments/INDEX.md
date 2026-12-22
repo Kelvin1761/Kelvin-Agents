@@ -1024,3 +1024,24 @@
 - [EXP-20261222-38](EXP-20261222-38-hkjc-tabicl-blend-live.md) — HKJC 混合（現有＋TabICL）試上線＋撤回監察（300／700 場），Kelvin 12-22 批
 - [EXP-20261222-39](EXP-20261222-39-hkjc-kelvin-ticket-shapes.md) — HKJC 照 Kelvin 實際買法：三重彩兩膽拖四 24 注 −34.5%、三匹 Each Way 過 2＋3 關 20 注 −36.1%、分開買 −13.7%；玩法改正上板，全部歷史仍蝕
 - [EXP-20261222-42](EXP-20261222-42-nba-featured-backfill.md) — NBA 大細盤精選補位試上線（Kelvin 12-22 批，計入精選）：歷史約 34 注中 16、ROI 約 −15%；100 注撤回監察
+- [EXP-20261222-10](EXP-20261222-10-nba-featured-multi.md) — NBA 大細盤精選跨場 multi 回放：v2 2 腳 +24%、3 腳 +72%，但只得 23／12 日、CI 跨零、門檻事後揀；證據不足，等單注 v2 150 注。
+- [EXP-20261222-11](EXP-20261222-11-nba-cross-book-ou-price.md) — NBA 兩間莊家大細盤比價（只睇價）：1,255 盤得 1 個共識 EV >2%，冇 edge，唔開。
+- [EXP-20261222-12](EXP-20261222-12-nba-refund-price-band.md) — Bet Return 三腳退款對單腳賠率：里程碑 1.15–1.50 連退款 +15%～+18%（CI >0），普通 ROI 全負；退款價值嚟自結構，唔係模型。待 Kelvin 決定。
+- [EXP-20261222-13](EXP-20261222-13-nba-bet-return-combined-pick.md) — 每晚一張 Bet Return 精選由大細高緩衝同里程碑三腳一齊揀（連退款 EV 最高、≥2 倍，Kelvin 批）；紙上，未證實賺錢。
+- [EXP-20261222-14](EXP-20261222-14-colab-review-writer-bench.md) — Colab Qwen3.8-27B 寫覆盤：AU／NBA 錯數多過現有寫手，唔換；可考慮做後備。
+- [EXP-20261222-15](EXP-20261222-15-colab-bug-hunt.md) — Colab 開源模型搵 bug：捉到 4/20、誤報 14/20，REJECT。
+- [EXP-20261222-34](EXP-20261222-34-au-runner-splits-retest.md) — AU 逐駒分段（末 600 相對／全程平均／末段維持）重測：計分期得 303 場，功效 0/5，未計成效停低；約 2,900 場先重驗
+- [EXP-20261222-35](EXP-20261222-35-hkjc-trackwork-personal-pattern.md) — HKJC 晨操同自己佳績前／馬房習慣比：dev 只有 118 場有足夠紀錄，W1 功效 0/5，未計成效停低；等 2026/27 累積
+- [EXP-20261222-06](EXP-20261222-06-nba-ou-three-lines-review.md) — NBA 大細盤三條線體檢＋校準：高緩衝 SGM 用真報價倍數 0.905 重計 v1 −0.2%、v2 −28.9%，區間好闊；舊 ×1.0／×1.076 數字唔好再引用
+- [EXP-20261222-16](EXP-20261222-16-nba-sgm-correlation-pricing.md) — Sportsbet 同場 SGM 有冇計錯相關：冇，26 類冇一類有着數，唔開 forward
+- [EXP-20261222-17](EXP-20261222-17-nba-short-legs-sgm.md) — 多隻短賠穩腳夾 SGM：最好一段都 −4.4%，唔晉級；另類線單注賠率高約 1.6–2.0%
+- [EXP-20261222-18](EXP-20261222-18-nba-bet-return-leg-count.md) — Bet Return 幾多隻腳最着數：維持三腳（連退款 +16.8%，普通 −14.9%）
+- [EXP-20261222-19](EXP-20261222-19-nba-sgm-leg-picking-rule.md) — 里程碑三腳揀腳規則：冇候選好過現行，唔改
+- [EXP-20261222-20](EXP-20261222-20-nba-ou-high-buffer-deep-dive.md) — 大細高緩衝逐腳：現行 −17.0%（30 張）；「只揀大」+12.3% 但前半負，只做 forward，唔可以話賺錢
+- [EXP-20261222-24](EXP-20261222-24-nba-combo-market.md) — NBA 球員合併盤存檔盤點：冇足夠歷史，只有設計
+- [EXP-20261222-25](EXP-20261222-25-hkjc-handicap.md) — HKJC 讓磅／輸磅兩個假設 dev 診斷：兩條都唔做入分候選
+- [EXP-20261222-27](EXP-20261222-27-nba-ou-calib.md) — NBA 大細盤校準：探索，AST 已有 forward，唔改
+- [EXP-20261222-28](EXP-20261222-28-nba-minutes-variance.md) — NBA 分鐘不確定性：預先主尺失敗；尾線只屬事後探索
+- [EXP-20261222-29](EXP-20261222-29-tennis-score-strength.md) — 網球比分補實力：dev 未顯示可靠改善，唔登記
+- [EXP-20261222-30](EXP-20261222-30-au-leaf-checkup.md) — AU 現役評分項目體檢：冇一個項目證實拖低準確度，冇嘢可以剷；分段速度輸入改善優先
+- [EXP-20261222-33](EXP-20261222-33-hkjc-trainer-intent.md) — HKJC 練馬師出擊綜合訊號：統計過尺但 2,488 場只多中約 1 匹，市場已計入，唔入分

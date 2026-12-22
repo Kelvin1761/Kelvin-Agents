@@ -240,6 +240,7 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
 
 AU、HKJC、NBA、網球共用一個 Colab 帳戶。同一個 macOS 用戶下，Claude Code、Codex、agy 共用同一次授權，換 AI 帳戶唔使重新登入。
 Colab 只做研究重運算；日常評分、覆盤、發佈由本機排程負責。預設：歷史數據答得到嘅研究就上 Colab，唔好喺 8GB 本機跑大回放。
+**任何時候都係 Colab 優先（Kelvin 2026-12-22）**：唔使等本機忙或者佢打機先轉過去。只有唔准上載嘅資料（holdout、賠率、帳密、未批嘅資料）、正式排程，同幾秒就跑完嘅嘢先留本機；上載守門照舊，唔准為咗用 Colab 而繞過。
 
 | 要做咩 | 用咩 |
 |---|---|
