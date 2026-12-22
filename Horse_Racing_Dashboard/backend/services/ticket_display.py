@@ -323,7 +323,18 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
     return preview(dist, quotes={}, start=start, sealed=None, fixed=fixed, hk_ranked=hk_ranked)
 
 
-def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
+def _parlay_leg(race, field, dist, order, start):
+    """The model's first pick with the chances its win and place tickets settle on."""
+    top = order[0]
+    places = 3 if len(field) >= 7 else 2
+    podium = dist["Trifecta"].items()
+    return {"race": int(race["race_number"]), "number": top, "name": field[top]["horse_name"],
+            "start_at": start.isoformat(), "field": [[n, field[n]["horse_name"]] for n in order],
+            "win": math.fsum(p for k, p in podium if k[0] == top),
+            "place": math.fsum(p for k, p in podium if top in k[:places])}
+
+
+def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, card_races=None):
     """One input per meeting. Isolate malformed cards and clear cached projections."""
     region = str(meta.get("region", "")).lower()
     if region == "australia":
@@ -331,6 +342,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
     day = str(meta.get("date", ""))
     analysts = race_data.get("races_by_analyst") or {}
     folders = getattr(meeting, "folder_paths", None) or {}
+    meta.pop("parlay_preview", None)
     if region not in ("au", "hkjc"):
         return
     fit, params, mid = None, None, None
@@ -356,6 +368,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
     except _ERRORS:
         fit = None
     for analyst, races in analysts.items():
+        leaders = []
         for race in races:
             race.pop("ticket_preview", None)
             race.pop("leader_gap", None)
@@ -403,7 +416,18 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None):
                         [n, field[n]["horse_name"]] for n in hk_ranked
                     ]
                     race["ticket_preview"]["hk_race"] = str(race["race_number"])
+                    leaders.append(_parlay_leg(race, field, dist, hk_ranked, start))
             except _ERRORS:
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)
                 race["ticket_preview"] = {"unavailable": True}
+        # Three legs from one complete card; a partial card would silently swap picks.
+        runnable = [r for r in races if not r.get("abandoned")]
+        numbers = {str(r.get("race_number")) for r in races}
+        if (region == "hkjc" and "parlay_preview" not in meta and leaders and len(leaders) == len(runnable)
+                and numbers == {str(n) for n in range(1, len(races) + 1)}
+                and numbers >= {str(n) for n in card_races or ()}):
+            from ticket_preview import parlay
+            ticket = parlay(leaders)
+            if ticket:
+                meta["parlay_preview"] = {**ticket, "analyst": analyst}

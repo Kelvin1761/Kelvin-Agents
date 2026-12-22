@@ -901,9 +901,11 @@ def test_pre_reboot_script_smoke(tmp_path: Path) -> None:
     assert "可以安心重開機" in clean.stdout
 
     ps_busy = tmp_path / "busy.txt"
+    # macOS PIDs stop at 99998: a real shell can never be mistaken for these two
+    # (2026-12-22: the script itself ran as PID 202 and skipped the row).
     ps_busy.write_text(
-        "  202 12:34 /usr/bin/python3 /repo/au_daily_schedule.py --mode evening-analyse\n"
-        "  303 00:20 /bin/bash ./保存.sh --path foo.py msg\n",
+        "  900202 12:34 /usr/bin/python3 /repo/au_daily_schedule.py --mode evening-analyse\n"
+        "  900303 00:20 /bin/bash ./保存.sh --path foo.py msg\n",
         encoding="utf-8",
     )
     busy = subprocess.run(["bash", str(script)], env={**env, "FAKE_PS_FILE": str(ps_busy)}, capture_output=True, text=True)
