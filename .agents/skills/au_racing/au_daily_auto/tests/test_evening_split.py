@@ -968,3 +968,34 @@ def test_paper_seal_follows_the_evidence_not_the_website(tmp_path, monkeypatch, 
     else:
         seal.assert_called_once()
         assert [f.name for f in seal.call_args.args[1]] == expected
+
+
+def test_timeout_result_stays_failed_and_seals_paper_once(tmp_path, monkeypatch):
+    import au_progressive_publish as P
+
+    monkeypatch.setenv('WC_AU_PROGRESSIVE_PUBLISH', '1')
+    for name in set(re.findall(r'\b(step_\w+)\(', inspect.getsource(S.run_evening))):
+        monkeypatch.setattr(S, name, mock.Mock(return_value=True))
+    monkeypatch.setattr(S, 'close_browser', mock.Mock())
+    monkeypatch.setattr(S, 'step_au_tabicl_paper', mock.Mock())
+    monkeypatch.setattr(S, 'push_reflection', mock.Mock())
+    monkeypatch.setattr(S, 'push_run_summary', mock.Mock())
+    monkeypatch.setattr(S, 'push_betting', mock.Mock())
+    good = tmp_path / '2026-12-22 Alpha Race 1-1'
+    log = S.RunLog('evening', date(2026, 12, 21), tmp_path / 'run.json', notify=False)
+    log.step('prediction-evidence', 'ok', meetings=[{'meeting': good.name, 'prediction_id': 'p1'}])
+    log.error('progressive-publication', 'TimeoutError: deadline')
+    publisher = mock.Mock()
+    late = '2026-12-22 Beta Race 1-1'
+    alert = mock.Mock()
+    monkeypatch.setattr(S, 'alert_now', alert)
+    publisher.finish.return_value = {'timeout': True, 'complete': False, 'published': {good.name: '1'},
+                                     'pending': [late]}
+    monkeypatch.setattr(P, 'ProgressivePublisher', mock.Mock(return_value=publisher))
+    S.step_analyse_next_day.return_value = [good]
+    assert S.run_evening(log, _args(skip_speed_shadow=False), date(2026, 12, 21)) == S.EXIT_FAILED
+    assert log.data['status'] == 'failed'
+    S.step_au_tabicl_paper.assert_called_once_with(log, [good])
+    S.push_betting.assert_not_called()
+    S.push_run_summary.assert_not_called()
+    alert.assert_not_called()   # 超時名單跟 failed 通知一齊講，唔會多發一條

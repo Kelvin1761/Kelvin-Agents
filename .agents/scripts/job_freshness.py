@@ -796,7 +796,7 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
 def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
     """Postrace output must cover the latest completed meeting; grace only for first output."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
-    from hkjc_benter_stage2 import HKJC_WIN_V2_SWITCH_DAY, normalize_horse_name
+    from hkjc_benter_stage2 import HKJC_WIN_V2_SWITCH_DAY, normalize_horse_name, settlement_conflict, verify_win_settlement
 
     switch_day = date.fromisoformat(HKJC_WIN_V2_SWITCH_DAY)
     path = root / "HKJC_Benter_Stage2.jsonl"
@@ -828,8 +828,17 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
             results = [r for r in meeting_rows if r.get("kind") == "result"]
             voids = {str(r.get("race")) for r in meeting_rows
                      if r.get("kind") == "void" and r.get("reason") == "scratched_after_seal"}
-            errors = {str(r.get("race")) for r in meeting_rows
-                      if r.get("kind") == "settle_error"}
+            errors = set()
+            for race_no in {str(r.get("race")) for r in meeting_rows if r.get("kind") == "settle_error"}:
+                events = [r for r in meeting_rows if str(r.get("race")) == race_no and r.get("kind") in ("seal", "result", "void", "settle_error")]
+                matching_seals = [r for r in events if r.get("kind") == "seal"]
+                matching_results = [r for r in events if r.get("kind") == "result"]
+                try:
+                    if settlement_conflict(events) or len(matching_seals) != 1 or len(matching_results) != 1:
+                        raise ValueError("unresolved settlement")
+                    verify_win_settlement(root, matching_seals[0], matching_results[0])
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    errors.add(race_no)
             if errors:
                 error_dates.add(day)
             pairs = []
@@ -873,6 +882,9 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
 
 
 def _hkjc_benter_place_health(root: Path, today: date) -> tuple[str, str]:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
+    from hkjc_result_position import settlement_conflict
+    from hkjc_benter_place import verify_settlement
     path = root / "HKJC_Benter_Stage2.jsonl"
     if not path.exists():
         return "ok", "入位未有封印"
@@ -885,7 +897,13 @@ def _hkjc_benter_place_health(root: Path, today: date) -> tuple[str, str]:
                 continue
             events = [r for r in rows if r.get("date") == seal["date"] and r.get("venue") == seal["venue"] and str(r.get("race")) == str(seal.get("race"))]
             if any(r.get("kind") == "place_settle_error" for r in events):
-                return "bad", f"HKJC Benter 入位結算異常：{day} 第 {seal['race']} 場"
+                results = [r for r in events if r.get("kind") == "place_result"]
+                try:
+                    if settlement_conflict(events, 'place_') or len(results) != 1:
+                        raise ValueError("unresolved settlement")
+                    verify_settlement(root, seal, results[0])
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    return "bad", f"HKJC Benter 入位結算異常：{day} 第 {seal['race']} 場"
             settled = [r for r in events if r.get("kind") in ("place_result", "place_void")]
             if len(settled) != 1:
                 return "bad", f"HKJC Benter 入位未結算或重複：{day} 第 {seal['race']} 場"

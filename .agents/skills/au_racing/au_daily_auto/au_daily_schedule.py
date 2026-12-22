@@ -4856,6 +4856,7 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
         hist = {}
     stamp_label = f"{datetime.now().isoformat(timespec='seconds')}|{label}"
     added = 0
+    snapshot_pages = []
     for rid in meta["races"]:
         cache = fetch._cache_path(f"{BASE}/{meta['meetingId']}/{rid}/")
         if not cache.exists():
@@ -4889,6 +4890,26 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                 continue
             hist.setdefault(str(i), {})[stamp_label] = prices
             added += 1
+            try:
+                # A stale API sidecar must not inherit a newer HTML timestamp.
+                from claw_sportsbet_form import parse_odds_html, _odds_sidecar, cached_page_data
+                page_time = cache.stat().st_mtime
+                if not parse_odds_html(cache.read_text(encoding="utf-8", errors="replace")):
+                    side = _odds_sidecar(cache)
+                    if side.get("captured_at"):
+                        side_time = datetime.fromisoformat(side["captured_at"].replace("Z", "+00:00")).timestamp()
+                        if side_time < page_time - 2:
+                            continue
+                        page_time = max(page_time, side_time)
+                    # The API quote is cached separately after the HTML page.
+                    page_time = max(page_time, cache.with_suffix(".odds.json").stat().st_mtime)
+                _, status = cached_page_data(cache)
+                page_meta = {"odds": live}
+                if status is not None:
+                    page_meta["sb_status"] = status
+                snapshot_pages.append((page_time, i, {"meta": page_meta}, None))
+            except Exception as exc:  # snapshot is advisory
+                runlog.warn(f"{folder.name} R{i}：賠率快照時間無效：{exc}")
         elif coverage is not None:
             # Racecard lookup here is diagnostics-only; any failure is ignored.
             try:
@@ -4901,6 +4922,21 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                         encoding="utf-8")
         runlog.step("odds-snapshot", "ok", meeting=folder.name, races=added,
                     label=label)
+        if snapshot_pages:
+            try:
+                from claw_sportsbet_form import _write_odds_snapshot
+                latest = max(row[0] for row in snapshot_pages)
+                selected = [row for row in snapshot_pages if latest - row[0] <= 1800]
+                oldest = min(row[0] for row in selected)
+                match = re.match(r"^(\d{4}-\d{2}-\d{2}) (.+?) Race ", folder.name)
+                if not match:
+                    raise ValueError("invalid meeting folder name")
+                timestamp = lambda t: datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+                _write_odds_snapshot([(i, page, blocks) for _, i, page, blocks in selected],
+                                     folder, match.group(1), match.group(2),
+                                     captured_at=timestamp(latest), oldest_page_at=timestamp(oldest))
+            except Exception as exc:  # snapshot is advisory
+                runlog.warn(f"{folder.name}：寫早更 Odds.json 失敗：{exc}")
     diagnostic('emit', runlog, label)
     return added
 
@@ -5653,7 +5689,18 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
                         f"失敗）—— 今次補發：{[f.name for f in missed]}")
             meeting_dirs = list(meeting_dirs) + missed
     drop_keys = drops
-    if drop_keys and current is not None:
+    # Check every structure modified by drop_au_meetings, including orphaned
+    # race/consensus entries. Keep drop_keys intact for the final absent gate.
+    needs_prune = bool(drop_keys)
+    if needs_prune and current is not None:
+        from Horse_Racing_Dashboard.generate_static import load_snapshot
+        snapshot = load_snapshot(current)
+        present = {f"{m.get('date')}|{m.get('venue')}" for m in snapshot.get('meetings', [])}
+        present.update(snapshot.get('races', {}))
+        consensus = snapshot.get('consensus', {})
+        needs_prune = any(k in present or any(c == k or c.startswith(k + '|')
+                                               for c in consensus) for k in drop_keys)
+    if needs_prune and current is not None:
         pruned = WORK_DIR / "pruned.json"
         cmd = [sys.executable, GENERATE_STATIC,
                "--base-snapshot", str(current),
@@ -5745,6 +5792,13 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
         else:
             out_json.unlink(missing_ok=True)
             out_json.with_suffix(".html").unlink(missing_ok=True)
+            if marker is not None:
+                try:
+                    elapsed = max(0.0, time.time() - marker.stat().st_mtime)
+                except FileNotFoundError:
+                    elapsed = 0.0
+                if batch_timeout <= 0 or rc == 124 or drain_seconds - elapsed <= reserve:
+                    raise TemporaryFailure("drain 時間不足，批次未合併；場次留待下次發佈")
             runlog.warn(f"批次合併失敗（rc={rc}），改逐場重試：{error_excerpt(out, rc)}")
     for i, folder in enumerate(meeting_dirs, 1):
         out_json = WORK_DIR / f"merge-{i:02d}.json"
@@ -7205,7 +7259,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
         if publisher is not None:
             result = publisher.finish()
             temporary = temporary or not result.get("complete", False)
-            ok = bool(result.get("published") or result.get("complete"))
+            ok = bool(result.get("published") or result.get("complete")) and not result.get("timeout")
         else:
             evidence_ok = step_prediction_evidence(runlog, analysed)
             if not evidence_ok:

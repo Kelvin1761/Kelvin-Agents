@@ -586,3 +586,31 @@ def test_backfill_rejects_invalid_new_price(problem):
     shadow.refresh_prices(doc, snapshots, datetime.fromisoformat("2026-12-16T16:00:00+08:00"), "2026-12-16")
     assert not doc["price_seals"]["1"]
     assert set(doc["rejected_new_prices"].values()) == {"invalid_new_price"}
+
+
+@pytest.mark.parametrize('change,expected', [(None, 'settled'), ('sealed', 'settle_error'),
+                                              ('pos', 'settle_error'), ('time', 'settle_error'),
+                                              ('lbw', 'settle_error'), ('missing', 'settle_error')])
+def test_unnumbered_withdrawal_twelve_runner_field(tmp_path, change, expected):
+    import json
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    make_seal(meeting / 'HKJC_Exotic_Shadow.json',
+              {'Q': [{'combination': [1, 2], 'model_probability': .1}], 'QP': [], 'TRIO': []},
+              field=range(1, 13))
+    rows = [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in range(1, 13)]
+    withdrawal = {'horse_no': '', 'horse_name': '幸運有您(E356)', 'pos': '', 'draw': '---', 'lbw': '---',
+                  'running_positions': '---', 'finish_time': '---', 'win_odds': '---'}
+    if change == 'sealed':
+        withdrawal['horse_name'] = 'Horse 1'
+    elif change == 'pos':
+        withdrawal['pos'] = '1'
+    elif change == 'time':
+        withdrawal['finish_time'] = '1:10.00'
+    elif change == 'lbw':
+        withdrawal['lbw'] = '1-1/2'
+    elif change == 'missing':
+        withdrawal = {'horse_no': '', 'pos': '', 'horse_name': withdrawal['horse_name']}
+    rows.append(withdrawal)
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}, ensure_ascii=False))
+    assert shadow.run_for_meeting(meeting)['status'] == expected

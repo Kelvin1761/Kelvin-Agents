@@ -128,7 +128,7 @@ def test_refresh_does_not_write_a_snapshot_that_does_not_fit_the_field(tmp_path,
     warned = []
     log.warn = lambda msg, *a, **k: warned.append(msg)
     assert S.record_odds_from_cache(log, folder, "K", "morning-refresh") == 0
-    assert not (folder / S.ODDS_HISTORY).exists() and warned
+    assert not (folder / S.ODDS_HISTORY).exists() and not (folder / "Odds.json").exists() and warned
 
 
 def test_healthcheck_reports_misfiled_snapshot_for_today(tmp_path):
@@ -143,16 +143,61 @@ def test_healthcheck_reports_misfiled_snapshot_for_today(tmp_path):
     assert any("疑似入錯場" in i for i in issues)
 
 
-def test_refresh_history_does_not_update_odds_json(tmp_path, monkeypatch):
-    """Document the two distinct outputs: refresh alone does not append Odds.json."""
-    _pages(tmp_path, monkeypatch, order=[1])
-    folder = tmp_path / "2026-11-21 Cranbourne Race 1-1"
+def test_refresh_appends_odds_and_pairs_scoring(tmp_path, monkeypatch):
+    import os
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from types import SimpleNamespace
+    sys.path.insert(0, str(DAILY.parent / "au_wong_choi_auto" / "scripts"))
+    import au_benter_stage2 as stage
+    _pages(tmp_path, monkeypatch, order=[1, 2])
+    folder = tmp_path / "2026-12-18 Cranbourne Race 1-2"
     folder.mkdir()
-    original = '{"date":"2026-11-21","snapshots":[]}'
-    (folder / "Odds.json").write_text(original)
+    tz = ZoneInfo("Australia/Sydney")
+    for n, hour in [(1, 9), (2, 8)]:
+        stamp = datetime(2026, 12, 18, hour, 0, tzinfo=tz).timestamp()
+        os.utime(tmp_path / "cache" / f"r{n}.html", (stamp, stamp))
+        os.utime(tmp_path / "cache" / f"r{n}.odds.json", (stamp, stamp))
+    snapdir = folder / "_prediction_snapshots" / "early"
+    snapdir.mkdir(parents=True)
+    (snapdir / "manifest.json").write_text(json.dumps({"created_at": "2026-12-18T02:30:00+11:00"}))
+    (snapdir / "Race_1_Auto_Scoring.csv").write_text("test")
+    assert S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh") == 2
+    path = folder / "Odds.json"
+    evidence = stage.load_sb_evidence(path)
+    quote = stage.select_sb_quote(evidence, race_start=datetime(2026, 12, 18, 12, tzinfo=tz), meeting_day="2026-12-18")
+    assert quote["captured_at"] == datetime(2026, 12, 18, 9, tzinfo=tz)
+    assert set(quote["races"]) == {"1"}
+    assert evidence["document"]["snapshots"][0]["oldest_page_at"] == quote["captured_at"].isoformat()
+    core = SimpleNamespace(SNAPSHOT_DIRS=("_prediction_snapshots",), load_prediction_rows=lambda *args: ["ok"])
+    assert stage.select_sb_scoring_snapshot(core, folder, quote["captured_at"], datetime(2026, 12, 18, 10, 30, tzinfo=tz))[0] == snapdir
+    S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh")
+    assert len(json.loads(path.read_text())["snapshots"]) == 1
+
+
+def test_refresh_preserves_corrupt_odds(tmp_path, monkeypatch):
+    _pages(tmp_path, monkeypatch, order=[1])
+    folder = tmp_path / "2026-12-18 Cranbourne Race 1-1"
+    folder.mkdir()
+    path = folder / "Odds.json"
+    path.write_text("{")
+    log = _Log()
+    warnings = []
+    log.warn = warnings.append
+    assert S.record_odds_from_cache(log, folder, "K", "morning-refresh") == 1
+    assert path.read_text() == "{" and warnings
+
+
+def test_old_sidecar_does_not_become_new_quote(tmp_path, monkeypatch):
+    _pages(tmp_path, monkeypatch, order=[1])
+    side = tmp_path / "cache" / "r1.odds.json"
+    data = json.loads(side.read_text())
+    data["captured_at"] = "2020-01-01T00:00:00+00:00"
+    side.write_text(json.dumps(data))
+    folder = tmp_path / "2026-12-18 Cranbourne Race 1-1"
+    folder.mkdir()
     assert S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh") == 1
-    assert (folder / "Odds.json").read_text() == original
-    assert json.loads((folder / S.ODDS_HISTORY).read_text())["1"]
+    assert not (folder / "Odds.json").exists()
 
 
 def test_cache_reader_does_not_check_sidecar_capture_time(tmp_path):
@@ -164,3 +209,39 @@ def test_cache_reader_does_not_check_sidecar_capture_time(tmp_path):
         'odds': {'1': {'Sportsbet-FixedWin': 3.0}},
     }))
     assert C.cached_page_odds(page) == {1: {'Sportsbet-FixedWin': 3.0}}
+
+
+def _quote(n):
+    return (n, {"meta": {"odds": {"1": {"Sportsbet-FixedWin": 2.0, "Sportsbet-FixedPlace": 1.2}}}}, None)
+
+
+def test_partial_refresh_never_replaces_fuller_snapshot(tmp_path):
+    import pytest
+    args = (tmp_path, "2026-12-18", "Cranbourne")
+    assert C._write_odds_snapshot([_quote(1), _quote(2)], *args, captured_at="2026-12-18T08:00:00+11:00")
+    with pytest.raises(ValueError, match="少過"):
+        C._write_odds_snapshot([_quote(1)], *args, captured_at="2026-12-18T09:00:00+11:00")
+    # 同一時間唔可以有兩張唔同嘅快照（讀者會當證據不明而成場作廢）
+    assert C._write_odds_snapshot([_quote(1), _quote(2), _quote(3)], *args,
+                                  captured_at="2026-12-18T08:00:00+11:00") == 0
+    assert C._write_odds_snapshot([_quote(1), _quote(2), _quote(3)], *args,
+                                  captured_at="2026-12-17T21:00:00+00:00") == 0   # 同一刻，另一種寫法
+    assert len(json.loads((tmp_path / "Odds.json").read_text())["snapshots"]) == 1
+
+
+def test_later_sidecar_time_is_used(tmp_path, monkeypatch):
+    import os
+    from datetime import datetime
+    _pages(tmp_path, monkeypatch, order=[1])
+    side = tmp_path / "cache" / "r1.odds.json"
+    data = json.loads(side.read_text())
+    data["captured_at"] = "2026-12-18T10:35:00+11:00"
+    side.write_text(json.dumps(data))
+    early = datetime.fromisoformat("2026-12-18T09:00:00+11:00").timestamp()
+    for path in (side, tmp_path / "cache" / "r1.html"):
+        os.utime(path, (early, early))
+    folder = tmp_path / "2026-12-18 Cranbourne Race 1-1"
+    folder.mkdir()
+    S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh")
+    (snap,) = json.loads((folder / "Odds.json").read_text())["snapshots"]
+    assert datetime.fromisoformat(snap["captured_at"]) == datetime.fromisoformat("2026-12-18T10:35:00+11:00")

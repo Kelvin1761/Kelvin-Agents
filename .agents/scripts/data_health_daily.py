@@ -58,7 +58,7 @@ HK_CARD_LEAD_DAYS = 2              # 賽前幾日內要有排位表
 HK_SECTIONS_GRACE_DAYS = 2         # 賽後幾日內容許分段表未重建（賽果入庫＋背景更新要時間）
 TML_COVERAGE_MAX_LAG_DAYS = 21     # TennisMyLife ATP／Challenger 最新賽日落後超過呢個日數 = 匯入冇前進
 # 每個 domain 睇邊啲 mode 嘅 manifest 去判「今日有冇嘢做」（recovery／health／card／postgame 等唔係資料抓取，唔計）
-ACTIVITY_MODES = {"tennis": {"daily"}, "nba": {"pregame"}, "au": {"morning", "evening"}}
+ACTIVITY_MODES = {"tennis": {"daily"}, "nba": {"pregame"}, "au": {"morning", "evening", "evening-analyse"}}
 HK_VENUES = {"ShaTin", "HappyValley"}
 
 

@@ -154,6 +154,23 @@ def test_offline_and_retry(tmp_path):
     assert '2026-12-15' not in [d.isoformat() for d in b.retry_days(root, date(2026, 12, 16))]
 
 
+def test_retry_missing_status_only_with_results_and_after_switch(tmp_path, monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+    monkeypatch.setattr(b.model_probability, 'au_model_epoch', lambda: '2026-12-19T00:00:00+11:00')
+    meetings = [tmp_path / (d + ' Venue Race 1-1') for d in ('2026-12-18', '2026-12-20', '2026-12-21')]
+    for meeting in meetings:
+        meeting.mkdir()
+    for meeting in meetings[:2]:
+        (meeting / 'result').write_text('{}')
+    monkeypatch.setattr(b.model_probability, 'meeting_list', lambda *args: meetings)
+    monkeypatch.setattr(b.model_probability, '_core', lambda: SimpleNamespace(
+        find_existing_results_file=lambda platform, meeting: (meeting / 'result') if (meeting / 'result').is_file() else None))
+    assert b.retry_days(tmp_path, date(2026, 12, 23)) == [date(2026, 12, 20), date(2026, 12, 23)]
+    b._status(tmp_path, '2026-12-20', 'ok')
+    assert b.retry_days(tmp_path, date(2026, 12, 23)) == [date(2026, 12, 23)]
+
+
 def test_run_day_prior_only_idempotent_and_sp_not_in_p(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from datetime import timezone

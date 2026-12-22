@@ -122,6 +122,109 @@ def test_worker_coalesces_arrivals_and_keeps_prior_published_meetings(tmp_path, 
     assert len(list((root / "batches").glob('*.json'))) == 2
 
 
+def test_seven_arrivals_wait_for_done_including_late_seventh(tmp_path, monkeypatch):
+    root = tmp_path / 'spool'
+    jobs = [job(tmp_path, 'Venue' + str(i), i) for i in range(1, 8)]
+    queue(root, jobs[:1])
+    batches = []
+    sleeps = []
+
+    def publish(log, folders, archived, **kwargs):
+        batches.append([p.name for p in folders])
+        return result_ok(log)
+
+    def advance(_):
+        sleeps.append(1)
+        if len(sleeps) <= 6:
+            queue(root, jobs[:len(sleeps) + 1])
+        if len(sleeps) == 6:
+            (root / 'done').touch()
+
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    monkeypatch.setattr(P.time, 'sleep', advance)
+    P.run_worker(root, S, poll_seconds=0)
+    assert batches == [[jobs[0]['meeting']], [j['meeting'] for j in jobs]]
+    assert P.read_json(root / 'result.json')['complete']
+
+
+def test_waiting_job_is_published_after_window_without_done(tmp_path, monkeypatch):
+    root = tmp_path / 'spool'
+    jobs = [job(tmp_path, name, i) for i, name in enumerate(('Alpha', 'Beta'), 1)]
+    queue(root, jobs[:1])
+    batches = []
+
+    def publish(log, folders, archived, **kwargs):
+        batches.append([p.name for p in folders])
+        if len(batches) == 1:
+            jobs[1]['queued_at'] = time.time() - 61
+            queue(root, jobs)
+        else:
+            (root / 'done').touch()
+        return result_ok(log)
+
+    monkeypatch.setenv('WC_AU_PUBLICATION_COALESCE_SECONDS', '60')
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    P.run_worker(root, S, poll_seconds=0)
+    assert len(batches) == 2 and batches[1] == [j['meeting'] for j in jobs]
+
+
+def test_failed_first_batch_retries_on_next_arrival_then_coalesces(tmp_path, monkeypatch):
+    """首批失敗：第二場一到即刻再試（唔等 60 分鐘、唔等 done）；成功之後先開始合批。"""
+    root = tmp_path / 'spool'
+    jobs = [job(tmp_path, 'Venue' + str(i), i) for i in range(1, 5)]
+    queue(root, jobs[:1])
+    batches, ticks = [], []
+
+    def publish(log, folders, archived, **kwargs):
+        batches.append((len(ticks), [p.name for p in folders]))
+        if len(batches) == 1:
+            log.error('deploy', 'transient upload failure')
+            return False
+        return result_ok(log)
+
+    def advance(_):
+        ticks.append(1)
+        assert len(ticks) < 20
+        queue(root, jobs[:min(4, len(ticks) + 1)])
+        if len(ticks) == 5:
+            (root / 'done').touch()
+
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    monkeypatch.setattr(P.time, 'sleep', advance)
+    P.run_worker(root, S, poll_seconds=0)
+    names = [j['meeting'] for j in jobs]
+    assert batches == [(0, names[:1]), (1, names[:2]), (5, names)]
+    assert P.read_json(root / 'result.json')['complete']
+
+
+@pytest.mark.parametrize('section', ['absent', 'meetings', 'races', 'consensus'])
+def test_prune_only_skipped_when_key_absent_from_every_section(tmp_path, monkeypatch, section):
+    key = '2026-10-23|Old'
+    payload = {'meetings': [], 'races': {}, 'consensus': {}}
+    if section == 'meetings':
+        payload['meetings'] = [{'date': '2026-10-23', 'venue': 'Old', 'region': 'AU'}]
+    elif section == 'races':
+        payload['races'][key] = {}
+    elif section == 'consensus':
+        payload['consensus'][key + '|R1'] = {}
+    base = tmp_path / 'live.json'
+    base.write_text(json.dumps(payload))
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        Path(cmd[cmd.index('--output-json') + 1]).write_text('{}')
+        return 0, ''
+
+    monkeypatch.setattr(S, 'download_live_snapshot', lambda *a: base)
+    monkeypatch.setattr(S, 'run_cmd', run)
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    result, drops, _ = S.build_snapshot(log, [], [key], recover_unpublished=False)
+    assert drops == [key]  # final absent verification still receives the key
+    assert bool(calls) == (section != 'absent')
+    assert result == (base if section == 'absent' else S.WORK_DIR / 'pruned.json')
+
+
 def test_failed_upload_does_not_discard_new_or_previous_jobs(tmp_path, monkeypatch):
     root = tmp_path / "spool"
     jobs = [job(tmp_path, name, i) for i, name in enumerate(("Alpha", "Beta"), 1)]
@@ -326,8 +429,10 @@ def test_drain_timeout_cannot_leave_an_upload_running(tmp_path, monkeypatch):
         P.atomic_json(publisher.root/'result.json', {'rejected': {'Beta': 'digest'}})
         (publisher.root/'batches').mkdir(exist_ok=True)
         P.atomic_json(publisher.root/'batches'/'0002.json', {'publication_rejected': {'Gamma': 'dead field'}})
-        with pytest.raises(TimeoutError, match='deadline'):
-            publisher.finish()
+        result = publisher.finish()
+        assert result['timeout'] and not result['complete']
+        assert 'deadline' in result['worker_error']
+        assert result['pending'] == [publisher.queue['jobs'][0]['meeting']]
         assert log.data['publication_rejected'] == {'Beta': 'digest', 'Gamma': 'dead field'}
         assert publisher.process.poll() is not None
     finally:
@@ -589,3 +694,40 @@ def test_cleanup_ignores_linked_base_and_non_regular_evidence(tmp_path):
     P.cleanup_completed_spools(base, base / '7', now=10_000_000)
     assert not (base / '0').exists()
     assert (base / '1').exists()
+
+@pytest.mark.parametrize('contents', [None, '{broken', json.dumps({'published': {}}),
+                                      json.dumps({'published': {}, 'rejected': {'Alpha': None}})])
+def test_timeout_missing_or_corrupt_result_fails_closed(tmp_path, monkeypatch, contents):
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    publisher = P.ProgressivePublisher(S, log, [])
+    publisher.queue['jobs'] = [{'id': '1', 'meeting': 'Alpha'}]
+    process = Mock(returncode=-15)
+    publisher.process = process
+    monkeypatch.setattr(publisher, '_start', lambda: None)
+    monkeypatch.setattr(publisher, 'abort', lambda: None)
+    monkeypatch.setenv('WC_AU_PUBLICATION_DRAIN_SECONDS', '0')
+    if contents is not None:
+        (publisher.root / 'result.json').write_text(contents)
+    result = publisher.finish()
+    assert result['timeout'] and not result['complete']
+    assert not result.get('published')
+    assert result['pending'] == ['Alpha']
+    assert '未確認上網：Alpha' in str(log.data['errors'])
+
+
+def test_timeout_pending_is_derived_from_exact_job_ids(tmp_path, monkeypatch):
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    publisher = P.ProgressivePublisher(S, log, [])
+    publisher.queue['jobs'] = [{'id': '1', 'meeting': 'Alpha'}, {'id': '2', 'meeting': 'Beta'}]
+    publisher.process = Mock(returncode=-15)
+    monkeypatch.setattr(publisher, '_start', lambda: None)
+    monkeypatch.setattr(publisher, 'abort', lambda: None)
+    monkeypatch.setenv('WC_AU_PUBLICATION_DRAIN_SECONDS', '0')
+    P.atomic_json(publisher.root / 'result.json', {
+        'published': {'Alpha': '1', 'Beta': 'old'}, 'pending': ['Alpha'], 'rejected': {}})
+    result = publisher.finish()
+    assert result['pending'] == ['Beta']
+    assert result['published'] == {'Alpha': '1'}
+    assert result['timeout'] and not result['complete']
+    text = str(log.data['errors'])
+    assert '已確認上網：Alpha' in text and '未確認上網：Beta' in text

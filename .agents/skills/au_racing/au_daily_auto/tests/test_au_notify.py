@@ -427,3 +427,12 @@ def test_study_main_dispatch_and_usage(monkeypatch, tmp_path):
     assert any('用法：/study yes|no ID' in t for t in texts)
     assert any('已接受研究｜Cmd' in t for t in texts)
     assert any('已拒絕研究｜Btn' in t for t in texts)
+
+
+def test_publication_timeout_list_survives_other_errors():
+    import au_notify
+    names = "、".join(f"2026-12-24 Venue{i} Race 1-8" for i in range(7))
+    errors = [{"step": "publication-rejected", "message": f"bad {i}"} for i in range(4)]
+    errors.append({"step": "progressive-publication", "message": f"未確認上網：{names}"})
+    _, body = au_notify.summarise({"status": "failed", "mode": "evening", "errors": errors})
+    assert names in body

@@ -17,7 +17,7 @@ _SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
 if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 from hkjc_scratch_status import classify
-from hkjc_result_position import result_position  # noqa: E402
+from hkjc_result_position import result_position, is_unsealed_withdrawal  # noqa: E402
 from hkjc_benter_stage2 import normalize_horse_name, official_result_file
 
 
@@ -776,6 +776,8 @@ def run_for_meeting(meeting_dir):
                         or record.get("provisional", False) is not False):
                     raise ValueError('not a confirmed result')
                 for raw in record['results']:
+                    if is_unsealed_withdrawal(raw, names.values()):
+                        continue
                     placing = result_position(raw.get('pos'))
                     status = 'ran' if placing is not None else ('scratched' if classify(raw.get('pos')) == 'scratched' else 'unknown')
                     horse_no = int(raw['horse_no'])

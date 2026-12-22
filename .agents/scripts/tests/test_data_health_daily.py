@@ -715,6 +715,18 @@ def test_au_empty_api_failed_is_unknown(tmp_path):
     assert D.au_expected(now.timestamp(), tmp_path)["known"] is False
 
 
+def test_au_evening_analyse_discovery_and_missing_run(tmp_path):
+    now = datetime(2026, 12, 23, 7, 45, tzinfo=ZoneInfo("Australia/Sydney"))
+    assert D.manifest_activity("au", now.timestamp(), tmp_path)[0] is None
+    assert not D.au_expected(now.timestamp(), tmp_path)["known"]
+    _manifest(tmp_path, "au", "2026-12-22", "x", "succeeded", now - timedelta(hours=12),
+              "evening-analyse", {"steps": [{"step": "discover", "status": "ok",
+              "race_day": "2026-12-23", "api_venues": ["Bendigo"]}]})
+    assert D.manifest_activity("au", now.timestamp(), tmp_path)[0] is True
+    expected = D.au_expected(now.timestamp(), tmp_path)
+    assert expected["known"] and expected["meetings"] == [("2026-12-23", "Bendigo")]
+
+
 def test_hk_watch_notification_date_counts(tmp_path, monkeypatch):
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"notifications": {"racecard_available": "2026-11-29|ShaTin"}}))

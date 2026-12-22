@@ -94,9 +94,12 @@ def summarise(run: dict) -> tuple[str, str]:
     else:
         lines.append("發佈：冇行到")
 
-    errs = run.get("errors") or []
+    # 只顯示三條，所以發佈結果（連場次名單）要排先，唔好俾逐場錯誤迫走。
+    errs = sorted(run.get("errors") or [], key=lambda e: e.get("step") != "progressive-publication")
     for e in errs[:3]:
-        lines.append(f"❌ {e.get('step')}: {str(e.get('message'))[:100]}")
+        # 發佈超時嗰句有齊已確認／未確認場次名單，唔可以切走一半。
+        limit = 500 if e.get("step") == "progressive-publication" else 100
+        lines.append(f"❌ {e.get('step')}: {str(e.get('message'))[:limit]}")
     pending = sorted({m.get("status") for m in run.get("meetings_processed") or []}
                      & {"pending_extraction", "pending_results", "partial_results",
                         "refresh_deferred", "awaiting_source",

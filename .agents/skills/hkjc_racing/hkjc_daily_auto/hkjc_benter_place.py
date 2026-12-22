@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 import hkjc_benter_stage2 as win
-from hkjc_result_position import result_position
+from hkjc_result_position import result_position, is_unsealed_withdrawal, settlement_conflict
 
 _SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
 if str(_SHARED) not in sys.path:
@@ -129,6 +129,8 @@ def official_placed(root, seal):
         raise ValueError('missing official race')
     normalized = []
     for row in race.get('results', []):
+        if is_unsealed_withdrawal(row, [x['name'] for x in seal['runners']]):
+            continue
         pos = str(row.get('pos', '')).strip()
         placing = result_position(pos)
         normalized.append({'number': str(row.get('horse_no', '')).strip(), 'name': row.get('horse_name'),
@@ -170,7 +172,7 @@ def fit_records(records, target_day, model_version, root):
         try:
             events = grouped[key(row)]
             results = [r for r in events if r.get('kind') == 'place_result']
-            if len(results) != 1 or any(r.get('kind') in ('place_void', 'place_settle_error') for r in events):
+            if len(results) != 1 or settlement_conflict(events, 'place_'):
                 continue
             runners = row['runners']
             placed = verify_settlement(root, row, results[0])
@@ -273,6 +275,8 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
                 raise ValueError('missing_race')
             normalized = []
             for x in race.get('results', []):
+                if is_unsealed_withdrawal(x, [r['name'] for r in seal['runners']]):
+                    continue
                 pos = str(x.get('pos', '')).strip()
                 placing = result_position(pos)
                 normalized.append({'number': str(x.get('horse_no', '')).strip(), 'name': x.get('horse_name'),

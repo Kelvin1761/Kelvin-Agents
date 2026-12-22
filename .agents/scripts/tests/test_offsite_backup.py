@@ -300,6 +300,24 @@ class UploadRobustnessTests(unittest.TestCase):
         self.assertFalse(res2["failed_groups"])
         self.assertEqual(res2["uploaded_groups"], 1)
 
+    def test_stale_group_keeps_its_own_file_list(self) -> None:
+        """改名之後打包失敗：舊包要配舊清單，還原演練先唔會搵一個從來冇打包過嘅檔。"""
+        self.run_with(FlakyBackend(self.remote))
+        (self.src / "A" / "one.json").rename(self.src / "A" / "renamed.json")
+        be = FlakyBackend(self.remote, fail_prefix="objects/data/A/")
+        seen = []
+        original = ob._encrypt_json
+        ob._encrypt_json = lambda obj, *a, **k: (seen.append(obj), original(obj, *a, **k))[1]
+        try:
+            self.run_with(be)
+        finally:
+            ob._encrypt_json = original
+        group = next(g for g in seen[-1]["groups"] if g["name"] == "data/A")
+        names = [f[0] for f in group["files"]]
+        self.assertTrue(group["stale"])
+        self.assertTrue(any(n.endswith("one.json") for n in names), names)
+        self.assertFalse(any(n.endswith("renamed.json") for n in names), names)
+
     def test_failed_new_group_not_in_manifest(self) -> None:
         be = FlakyBackend(self.remote, fail_prefix="objects/data/A/")
         res = self.run_with(be)
@@ -732,3 +750,80 @@ def test_changed_retry_never_publishes_latest(tmp_path, monkeypatch):
         ob._run_locked(False, cfg, ob.backend_for(cfg["backend"]), [("data", root)])
     assert not (tmp_path / "remote" / "manifests" / "LATEST").exists()
     assert not list((tmp_path / "remote").rglob("LATEST.*"))
+
+
+def test_group_relists_after_disappearance(tmp_path, monkeypatch):
+    root = tmp_path / 'source'
+    root.mkdir()
+    data = root / 'data'
+    data.mkdir()
+    (data / 'a').write_text('a')
+    (data / 'b').write_text('b')
+    group = ob.plan_groups([('test', root)])[0]
+    files = ob.file_list(group)
+    (data / 'a').unlink()
+    ob._validate_with_relisting(group, files)
+    assert [row[0] for row in files] == ['data/b']
+    calls = []
+    def fake_pack(group, listed, key, work):
+        calls.append(list(listed))
+        if len(calls) == 1:
+            (data / 'b').rename(data / 'c')
+            raise ob.SourceChanged('renamed')
+        part = work / 'part.000'
+        part.write_text('packed')
+        return [part]
+    monkeypatch.setattr(ob, 'pack', fake_pack)
+    ob._pack_with_relisting(group, files, 'key', tmp_path)
+    assert len(calls) == 2
+    assert [row[0] for row in files] == ['data/c']
+
+
+def test_group_relisting_fails_after_three_attempts(tmp_path, monkeypatch):
+    import pytest
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'a').write_text('a')
+    group = ob.plan_groups([('test', root)])[0]
+    files = ob.file_list(group)
+    attempts = []
+    def fail(*args):
+        attempts.append(1)
+        raise ob.SourceChanged('changed')
+    monkeypatch.setattr(ob, 'pack', fail)
+    with pytest.raises(ob.SourceChanged, match='changed'):
+        ob._pack_with_relisting(group, files, 'key', tmp_path)
+    assert len(attempts) == 3
+
+
+def test_content_change_during_pack_is_accepted_without_retry(tmp_path, monkeypatch):
+    """控制資料夾成日寫：內容郁過（檔案仍在）唔可以令備份重試或者中止。"""
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'a').write_text('a')
+    group = ob.plan_groups([('test', root)])[0]
+    files = ob.file_list(group)
+    calls = []
+
+    def fake_pack(*args):
+        calls.append(1)
+        (root / 'a').write_text('changed while packing')
+        return []
+    monkeypatch.setattr(ob, 'pack', fake_pack)
+    assert ob._pack_with_relisting(group, files, 'key', tmp_path) == []
+    assert len(calls) == 1
+
+
+def test_plain_io_error_fails_only_that_group(tmp_path, monkeypatch):
+    import pytest
+    root = tmp_path / 'source'
+    root.mkdir()
+    (root / 'a').write_text('a')
+    group = ob.plan_groups([('test', root)])[0]
+
+    def denied(*args):
+        raise PermissionError('denied')
+    monkeypatch.setattr(ob, 'pack', denied)
+    with pytest.raises(ob.BackupError) as caught:
+        ob._pack_with_relisting(group, ob.file_list(group), 'key', tmp_path)
+    assert not isinstance(caught.value, ob.SourceChanged)   # SourceChanged 會中止成個 run

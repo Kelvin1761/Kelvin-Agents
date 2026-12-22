@@ -572,9 +572,28 @@ def _skipped(counts, arm, reason, detail=None):
 
 
 def retry_days(root: Path, day: date) -> list[date]:
+    """當日＋最近 7 日離線／等賽程嘅日子；有賽果但完全冇 status（run 中途被停）都補跑。"""
     latest = {r['day']: r['status'] for r in _read_rows(root / 'AU_Benter_Stage2_Status.jsonl')}
-    return sorted([day] + [day - timedelta(days=i) for i in range(1, 8)
-                           if latest.get((day - timedelta(days=i)).isoformat()) in ('offline', 'pending_catalogue')])
+    candidates = [day - timedelta(days=i) for i in range(1, 8)]
+    retry = {d for d in candidates if latest.get(d.isoformat()) in ('offline', 'pending_catalogue')}
+    epoch = model_probability.au_model_epoch()
+    try:
+        switch_day = max(date.fromisoformat(SB_V2_SWITCH_DAY),
+                         datetime.fromisoformat(epoch).astimezone(SYD).date()) if epoch else None
+    except ValueError:
+        switch_day = None
+    # 冇 status 嘅日子只喺現行模型同 SB v2 生效之後先補；舊有離線重試唔受呢個下限影響。
+    missing = {d for d in candidates if switch_day and d >= switch_day and d.isoformat() not in latest}
+    if missing:
+        core = model_probability._core()
+        for meeting in model_probability.meeting_list('au', root):
+            try:
+                meeting_day = date.fromisoformat(meeting.name[:10])
+            except ValueError:
+                continue
+            if meeting_day in missing and core.find_existing_results_file('au', meeting):
+                retry.add(meeting_day)
+    return sorted(retry | {day})
 
 
 def betfair_place_files(log_root: Path, race_day: str, venue: str, race: int, names: list[str], now=None, *, recorder=None) -> dict:
