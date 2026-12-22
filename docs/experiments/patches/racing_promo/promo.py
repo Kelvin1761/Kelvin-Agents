@@ -95,3 +95,26 @@ if plat == 'au':
     show('熱門而價 <4 其他', rule & ~s)
     for V in (.65, .75):
         print(f'  退款值 {V:.0%}：退第2', ci(rule, plain + np.where(pos == 2, V, 0)), '｜退2/3', ci(rule, plain + np.where((pos == 2) | (pos == 3), V, 0)))
+    print('— 實際條款（Kelvin 12-22）：8 匹或以上退第 2／3，少過 8 匹只退第 2')
+    V = .7
+    rt = plain + np.where((pos == 2) | ((pos == 3) & (n >= 8)), V, 0)
+    def line(name, m):
+        a, b = m & (D < mid), m & (D >= mid)
+        print(f'{name}: {m.sum()} 注 勝 {(pos[m] == 1).mean():.1%}｜普通 {ci(m, plain)}｜實際退款 {ci(m, rt)} 前 {rt[a].mean():+.1%} 後 {rt[b].mean():+.1%}')
+    for name, m in (('熱門 <4 全部', rule), ('　8 匹+', rule & (n >= 8)), ('　5–7 匹', rule & (n < 8)), ('　8 匹+ 價 <2', rule & (n >= 8) & (o < 2)),
+                    ('　8 匹+ 價 2–3', rule & (n >= 8) & (o >= 2) & (o < 3)), ('　8 匹+ 價 3–4', rule & (n >= 8) & (o >= 3)),
+                    ('　5–7 匹 價 <2', rule & (n < 8) & (o < 2)), ('　5–7 匹 價 2–4', rule & (n < 8) & (o >= 2)),
+                    ('星期六頭六場 8 匹+', rule & s & (n >= 8)), ('星期六頭六場 5–7 匹', rule & s & (n < 8)),
+                    ('第 2 熱門 <6、8 匹+', (fr == 2) & (o < 6) & (n >= 8))):
+        line(name, m)
+    print('— 每日只得一注：8 匹或以上、<4 熱門入面揀一隻')
+    m0 = rule & (n >= 8)
+    gap = np.zeros(len(o))
+    for name, score in (('價最低', o), ('價最接近 2.5', np.abs(o - 2.5)), ('價最高（<4）', -o)):
+        idx = [np.flatnonzero(m0 & (D == d)) for d in u]
+        pickm = np.zeros(len(o), bool)
+        pickm[[i[np.argmin(score[i])] for i in idx if len(i)]] = True
+        line(name, pickm)
+    print('— 8 匹或以上熱門，按價錢分段（探索）')
+    for a, b in ((1.0, 1.6), (1.6, 2.0), (2.0, 2.5), (2.5, 3.0), (3.0, 4.0)):
+        line(f'{a:.1f}–{b:.1f}', m0 & (o >= a) & (o < b))
