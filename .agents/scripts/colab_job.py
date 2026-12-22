@@ -34,6 +34,9 @@ BINARY_SUFFIXES = frozenset({'.npz', '.parquet'})
 MAX_BYTES = 2 * 1024 ** 3
 BUNDLE_MAX = 200 * 1024 ** 2
 UPLOAD_CHUNK_MAX = 64 * 1024 ** 2
+# colab CLI 每個上載請求寫入死線 30 秒：2 MiB（base64 後約 2.8 MB）只需要約 0.75 Mbps；以前成個 6 MB 檔一次過傳，線一慢就死
+UPLOAD_CHUNK_DEFAULT = 2 * 1024 ** 2
+UPLOAD_ATTEMPTS = 3
 DATE_FIELDS = ("date", "meeting_date", "race_date", "Date")
 DATE_KEYS = frozenset(k.lower() for k in DATE_FIELDS)
 STRUCTURED_SUFFIXES = frozenset({'.csv', '.jsonl', '.json'})
@@ -870,7 +873,7 @@ def _run_job(args, temp, runner):
             raise ValueError('workdir 必須位於 /content/ 內')
         chunk_size = getattr(args, 'upload_chunk_bytes', None)
         if chunk_size is None:
-            chunk_size = os.environ.get('WC_COLAB_UPLOAD_CHUNK_BYTES', UPLOAD_CHUNK_MAX)
+            chunk_size = os.environ.get('WC_COLAB_UPLOAD_CHUNK_BYTES', UPLOAD_CHUNK_DEFAULT)
         chunk_size = int(chunk_size)
         if not 0 < chunk_size <= UPLOAD_CHUNK_MAX:
             raise ValueError('上傳分塊大小必須介乎 1 至 67108864 bytes')
@@ -986,7 +989,13 @@ def _run_job(args, temp, runner):
                     if not is_503:
                         break
             else:
-                proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + (60 if cmd[1] == 'exec' else 0))
+                # 上載係覆寫同一個遠端檔，重試安全；全部傳完仲會對 SHA-256
+                for attempt in range(UPLOAD_ATTEMPTS if cmd[1] == 'upload' else 1):
+                    if attempt and runner is None:
+                        time.sleep(10 * attempt)
+                    proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + (60 if cmd[1] == 'exec' else 0))
+                    if not proc.returncode:
+                        break
             if cmd[1] == 'new' and proc.returncode == 0:
                 owned = True
                 callback = getattr(args, 'ownership_callback', None)
@@ -1059,7 +1068,7 @@ def main(argv=None):
     run.add_argument('--input', action='append', default=[])
     run.add_argument('--input-dir', action='append', default=[])
     run.add_argument('--split-input-dirs', action='store_true', help='分拆超過 2GB 的資料夾；每個封包維持 2GB 上限')
-    run.add_argument('--upload-chunk-bytes', type=int, help='每塊上傳大小（最多 64 MiB；亦可設定 WC_COLAB_UPLOAD_CHUNK_BYTES）')
+    run.add_argument('--upload-chunk-bytes', type=int, help='每塊上傳大小（預設 2 MiB，最多 64 MiB；亦可設定 WC_COLAB_UPLOAD_CHUNK_BYTES）')
     run.add_argument('--repo-bundle', action='append', default=[])
     run.add_argument('--allow-dirty', action='store_true')
     run.add_argument('--allow-unscanned', action='store_true')

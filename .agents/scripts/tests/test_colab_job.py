@@ -207,6 +207,34 @@ def test_chunk_upload_reassembles_and_rejects_corruption(tmp_path, monkeypatch):
     assert job.run_job(args(script, upload_chunk_bytes=0), fake) == 2
 
 
+def test_default_upload_is_small_pieces_and_retries_a_dropped_write(tmp_path, monkeypatch):
+    # 2026-12-23：6 MB 檔一次過傳撞正 CLI 30 秒寫入死線，跑馬地混合評分兩晚冇套用
+    script = tmp_path / 'run.py'
+    script.write_text('print(1)\n')
+    source = tmp_path / 'data.csv'
+    source.write_text('date,value\n' + '2024-01-01,1\n' * 400000)
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: None)
+    monkeypatch.delenv('WC_COLAB_UPLOAD_CHUNK_BYTES', raising=False)
+    sent, failures = [], 0
+
+    def fake(cmd, **kwargs):
+        if cmd[1] == 'upload':
+            sent.append((cmd[-1], Path(cmd[-2]).stat().st_size))
+            if len(sent) <= failures:
+                return SimpleNamespace(returncode=1, stdout='', stderr='The write operation timed out')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    failures = 2
+    assert job.run_job(args(script, input=[str(source)]), fake) == 0
+    assert max(size for _, size in sent) <= 2 * 1024 ** 2
+    assert len({name for name, _ in sent}) >= 4 and sent[0][0] == sent[1][0] == sent[2][0]
+    sent.clear()
+    failures = 99
+    assert job.run_job(args(script, input=[str(source)]), fake) == 1
+    assert len(sent) == 3
+
+
 def test_split_large_directory_keeps_paths_and_validates_every_part(tmp_path, monkeypatch):
     import tarfile
     monkeypatch.setattr(job, 'MAX_BYTES', 2048)
