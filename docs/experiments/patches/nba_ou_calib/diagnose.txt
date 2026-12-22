@@ -1,0 +1,88 @@
+COUNTS {'settlement_hit': 27113, 'settlement_miss': 47038, 'settlement_void': 2996, 'eligible_two_way_before_settlement': 3934, 'no_valid_settlement': 102, 'missing_cause_void:None': 94, 'missing_cause_no_ledger_row': 8, 'missing_snapshot_or_results': 1} rows 3832 days 44 games 193
+date range 2026-11-05 2026-12-21 duplicates 0
+split 2026-11-29 day counts 22 22
+CAL pts n 398 days 44 y 0.4799 model 0.4405 market 0.4969 y-model +0.0394 [-0.0027,+0.0817] y-market -0.0170 [-0.0612,+0.0273]
+MU pts valid 320 missing 78
+cut mu_effective [10.40176533 15.403385  ] ratio [0.98626667 1.01436667]
+ERR pts all n 320 effective_mean 0.436 effective_median -0.2679 raw_mu_mean 0.404 raw_mu_median -0.165
+ERR pts first n 142 effective_mean 0.2553 effective_median -0.6176 raw_mu_mean 0.1818 raw_mu_median -0.32
+ERR pts last n 178 effective_mean 0.5802 effective_median -0.1416 raw_mu_mean 0.5813 raw_mu_median -0.075
+ERR pts home n 165 effective_mean 0.5785 effective_median -0.3616 raw_mu_mean 0.4842 raw_mu_median -0.08
+ERR pts away n 155 effective_mean 0.2843 effective_median -0.2145 raw_mu_mean 0.3187 raw_mu_median -0.19
+ERR pts mu_tertile_1 n 107 effective_mean 0.5778 effective_median -0.5788 raw_mu_mean 0.6845 raw_mu_median -0.26
+ERR pts mu_tertile_2 n 106 effective_mean -0.5723 effective_median -1.1067 raw_mu_mean -0.5083 raw_mu_median -1.005
+ERR pts mu_tertile_3 n 107 effective_mean 1.2931 effective_median 0.8316 raw_mu_mean 1.0274 raw_mu_median 0.66
+ERR pts ratio_tertile_1 n 107 effective_mean 0.8452 effective_median 0.4184 raw_mu_mean 0.3039 raw_mu_median -0.07
+ERR pts ratio_tertile_2 n 106 effective_mean -0.1158 effective_median -0.3342 raw_mu_mean -0.123 raw_mu_median -0.435
+ERR pts ratio_tertile_3 n 107 effective_mean 0.5735 effective_median -0.4527 raw_mu_mean 1.0263 raw_mu_median -0.15
+DECOMP pts all n 320 actual/effective_mu 1.0338 minutes_ratio 1.0105 rate_ratio 1.0199 product_mean 1.0338 missing_ot_status 0
+DECOMP pts no_ot n 302 actual/effective_mu 1.0187 minutes_ratio 0.9973 rate_ratio 1.0188 product_mean 1.0187 missing_ot_status 0
+DECOMP pts ot n 18 actual/effective_mu 1.2872 minutes_ratio 1.2316 rate_ratio 1.0387 product_mean 1.2872 missing_ot_status 0
+EARLY pts under_half_predmin n 3 days 3 y 0.0000 model 0.4851 market 0.5133 y-model -0.4851 [-0.4912,-0.4760] y-market -0.5133 [-0.5213,-0.5080]
+EARLY pts others n 317 days 36 y 0.5047 model 0.4423 market 0.4966 y-model +0.0624 [+0.0166,+0.1086] y-market +0.0082 [-0.0401,+0.0541]
+CAL reb n 998 days 44 y 0.4810 model 0.4560 market 0.4898 y-model +0.0250 [-0.0072,+0.0571] y-market -0.0088 [-0.0406,+0.0237]
+MU reb valid 794 missing 204
+cut mu_effective [3.79048867 5.80536   ] ratio [0.9884 1.0155]
+ERR reb all n 794 effective_mean 0.0206 effective_median -0.2017 raw_mu_mean 0.0407 raw_mu_median -0.25
+ERR reb first n 359 effective_mean 0.0838 effective_median -0.2365 raw_mu_mean 0.0858 raw_mu_median -0.31
+ERR reb last n 435 effective_mean -0.0316 effective_median -0.1986 raw_mu_mean 0.0035 raw_mu_median -0.19
+ERR reb home n 383 effective_mean 0.0378 effective_median -0.2191 raw_mu_mean 0.0449 raw_mu_median -0.31
+ERR reb away n 411 effective_mean 0.0045 effective_median -0.1784 raw_mu_mean 0.0368 raw_mu_median -0.18
+ERR reb mu_tertile_1 n 265 effective_mean 0.1533 effective_median 0.0167 raw_mu_mean 0.1686 raw_mu_median 0.07
+ERR reb mu_tertile_2 n 264 effective_mean -0.2341 effective_median -0.4823 raw_mu_mean -0.2212 raw_mu_median -0.465
+ERR reb mu_tertile_3 n 265 effective_mean 0.1415 effective_median -0.0967 raw_mu_mean 0.1738 raw_mu_median -0.14
+ERR reb ratio_tertile_1 n 262 effective_mean 0.0842 effective_median -0.2589 raw_mu_mean -0.0811 raw_mu_median -0.5
+ERR reb ratio_tertile_2 n 266 effective_mean -0.1462 effective_median -0.3731 raw_mu_mean -0.1381 raw_mu_median -0.35
+ERR reb ratio_tertile_3 n 266 effective_mean 0.1246 effective_median 0.1973 raw_mu_mean 0.3396 raw_mu_median 0.355
+DECOMP reb all n 794 actual/effective_mu 1.0072 minutes_ratio 1.0243 rate_ratio 0.9798 product_mean 1.0072 missing_ot_status 0
+DECOMP reb no_ot n 759 actual/effective_mu 0.9972 minutes_ratio 1.0165 rate_ratio 0.9773 product_mean 0.9972 missing_ot_status 0
+DECOMP reb ot n 35 actual/effective_mu 1.2248 minutes_ratio 1.1937 rate_ratio 1.034 product_mean 1.2248 missing_ot_status 0
+EARLY reb under_half_predmin n 6 days 5 y 0.0000 model 0.4787 market 0.4961 y-model -0.4787 [-0.5551,-0.4244] y-market -0.4961 [-0.5487,-0.4585]
+EARLY reb others n 788 days 36 y 0.4886 model 0.4550 market 0.4886 y-model +0.0336 [-0.0002,+0.0680] y-market -0.0000 [-0.0337,+0.0349]
+CAL ast n 744 days 44 y 0.5228 model 0.4557 market 0.5046 y-model +0.0672 [+0.0425,+0.0921] y-market +0.0182 [-0.0066,+0.0433]
+MU ast valid 620 missing 124
+cut mu_effective [2.43241267 4.158688  ] ratio [0.98903333 1.01326667]
+ERR ast all n 620 effective_mean 0.138 effective_median -0.0096 raw_mu_mean 0.1318 raw_mu_median -0.035
+ERR ast first n 303 effective_mean 0.0867 effective_median -0.069 raw_mu_mean 0.0697 raw_mu_median -0.05
+ERR ast last n 317 effective_mean 0.187 effective_median 0.0434 raw_mu_mean 0.1911 raw_mu_median 0.03
+ERR ast home n 298 effective_mean 0.2126 effective_median 0.0202 raw_mu_mean 0.2022 raw_mu_median 0.035
+ERR ast away n 322 effective_mean 0.069 effective_median -0.0561 raw_mu_mean 0.0666 raw_mu_median -0.06
+ERR ast mu_tertile_1 n 207 effective_mean 0.239 effective_median -0.0153 raw_mu_mean 0.2493 raw_mu_median 0.0
+ERR ast mu_tertile_2 n 206 effective_mean 0.0969 effective_median -0.0774 raw_mu_mean 0.094 raw_mu_median -0.12
+ERR ast mu_tertile_3 n 207 effective_mean 0.0779 effective_median 0.0614 raw_mu_mean 0.0518 raw_mu_median -0.03
+ERR ast ratio_tertile_1 n 207 effective_mean 0.1738 effective_median 0.0696 raw_mu_mean 0.0509 raw_mu_median -0.07
+ERR ast ratio_tertile_2 n 206 effective_mean 0.1286 effective_median -0.0579 raw_mu_mean 0.1305 raw_mu_median -0.065
+ERR ast ratio_tertile_3 n 207 effective_mean 0.1116 effective_median -0.02 raw_mu_mean 0.2139 raw_mu_median 0.06
+DECOMP ast all n 620 actual/effective_mu 1.0625 minutes_ratio 1.0172 rate_ratio 1.0462 product_mean 1.0625 missing_ot_status 0
+DECOMP ast no_ot n 595 actual/effective_mu 1.07 minutes_ratio 1.0085 rate_ratio 1.0603 product_mean 1.07 missing_ot_status 0
+DECOMP ast ot n 25 actual/effective_mu 0.8847 minutes_ratio 1.2257 rate_ratio 0.7091 product_mean 0.8847 missing_ot_status 0
+EARLY ast under_half_predmin n 5 days 4 y 0.2000 model 0.4902 market 0.5157 y-model -0.2902 [-0.5020,+0.1890] y-market -0.3157 [-0.5363,+0.1740]
+EARLY ast others n 615 days 36 y 0.5317 model 0.4587 market 0.5035 y-model +0.0730 [+0.0470,+0.1001] y-market +0.0282 [+0.0005,+0.0584]
+CAL fg3m n 1692 days 44 y 0.4982 model 0.4826 market 0.4773 y-model +0.0156 [-0.0082,+0.0402] y-market +0.0209 [-0.0026,+0.0462]
+MU fg3m valid 1357 missing 335
+cut mu_effective [1.567263 2.247395] ratio [0.9859 1.0128]
+ERR fg3m all n 1357 effective_mean 0.0418 effective_median -0.1384 raw_mu_mean 0.0404 raw_mu_median -0.14
+ERR fg3m first n 605 effective_mean 0.0282 effective_median -0.1567 raw_mu_mean 0.0214 raw_mu_median -0.18
+ERR fg3m last n 752 effective_mean 0.0528 effective_median -0.1053 raw_mu_mean 0.0557 raw_mu_median -0.11
+ERR fg3m home n 655 effective_mean 0.0966 effective_median -0.1384 raw_mu_mean 0.0957 raw_mu_median -0.12
+ERR fg3m away n 702 effective_mean -0.0093 effective_median -0.1379 raw_mu_mean -0.0112 raw_mu_median -0.14
+ERR fg3m mu_tertile_1 n 452 effective_mean 0.2614 effective_median -0.0243 raw_mu_mean 0.266 raw_mu_median -0.025
+ERR fg3m mu_tertile_2 n 452 effective_mean 0.1253 effective_median 0.0414 raw_mu_mean 0.1195 raw_mu_median 0.025
+ERR fg3m mu_tertile_3 n 453 effective_mean -0.2605 effective_median -0.4715 raw_mu_mean -0.2636 raw_mu_median -0.47
+ERR fg3m ratio_tertile_1 n 452 effective_mean 0.0722 effective_median -0.0904 raw_mu_mean 0.0053 raw_mu_median -0.14
+ERR fg3m ratio_tertile_2 n 452 effective_mean -0.0926 effective_median -0.2682 raw_mu_mean -0.0953 raw_mu_median -0.255
+ERR fg3m ratio_tertile_3 n 453 effective_mean 0.1456 effective_median -0.1188 raw_mu_mean 0.2108 raw_mu_median -0.04
+DECOMP fg3m all n 1357 actual/effective_mu 1.0916 minutes_ratio 1.0207 rate_ratio 1.0464 product_mean 1.0916 missing_ot_status 0
+DECOMP fg3m no_ot n 1287 actual/effective_mu 1.0876 minutes_ratio 1.0144 rate_ratio 1.0507 product_mean 1.0876 missing_ot_status 0
+DECOMP fg3m ot n 70 actual/effective_mu 1.1646 minutes_ratio 1.1367 rate_ratio 0.9669 product_mean 1.1646 missing_ot_status 0
+EARLY fg3m under_half_predmin n 10 days 10 y 0.1000 model 0.5137 market 0.5038 y-model -0.4137 [-0.5533,-0.2068] y-market -0.4038 [-0.5397,-0.1992]
+EARLY fg3m others n 1347 days 36 y 0.4944 model 0.4846 market 0.4792 y-model +0.0098 [-0.0169,+0.0371] y-market +0.0152 [-0.0116,+0.0434]
+CROSS pts train first train_n 218 test_n 180 intercept 0.07218 ll current 0.69341 cal 0.68931 market 0.69151 cal-current -0.0041 [-0.0083,+0.0002] cal-market -0.0022 [-0.0140,+0.0103]
+CROSS pts train last train_n 180 test_n 218 intercept 0.26454 ll current 0.6851 cal 0.68904 market 0.69026 cal-current +0.0039 [-0.0118,+0.0195] cal-market -0.0012 [-0.0043,+0.0021]
+CROSS reb train first train_n 559 test_n 439 intercept 0.08112 ll current 0.68923 cal 0.68749 market 0.69089 cal-current -0.0017 [-0.0056,+0.0021] cal-market -0.0034 [-0.0089,+0.0015]
+CROSS reb train last train_n 439 test_n 559 intercept 0.12793 ll current 0.69222 cal 0.69168 market 0.69049 cal-current -0.0005 [-0.0066,+0.0048] cal-market +0.0012 [-0.0011,+0.0034]
+CROSS ast train first train_n 426 test_n 318 intercept 0.27062 ll current 0.68887 cal 0.67918 market 0.68124 cal-current -0.0097 [-0.0226,+0.0017] cal-market -0.0021 [-0.0114,+0.0076]
+CROSS ast train last train_n 318 test_n 426 intercept 0.28259 ll current 0.68098 cal 0.67205 market 0.67502 cal-current -0.0089 [-0.0168,-0.0013] cal-market -0.0030 [-0.0059,+0.0006]
+CROSS fg3m train first train_n 936 test_n 756 intercept 0.03832 ll current 0.66629 cal 0.66557 market 0.66482 cal-current -0.0007 [-0.0021,+0.0007] cal-market +0.0007 [-0.0034,+0.0046]
+CROSS fg3m train last train_n 756 test_n 936 intercept 0.09689 ll current 0.6841 cal 0.68434 market 0.68386 cal-current +0.0002 [-0.0029,+0.0034] cal-market +0.0005 [-0.0048,+0.0054]
+BUFFER existing eligible over 434 known buffer 1682 logit-only change to buffer eligibility 0: neither mu nor NB median changes
