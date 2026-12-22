@@ -9,7 +9,7 @@ for (dy, tag), (odds, side) in games.items():
     z = [dict(x, y=yy.get((dy, tag, x['player'], x['market'], x['ou_line'], x['side']))) for x in S.legs_for_arm(odds, side, S.BUFFER)]
     if z: LG[(dy, tag)] = z
 ds = sorted({k[0] for k in LG}); mid = ds[len(ds)//2]; print('合資格日', len(ds), ds[0], ds[-1], '切半', mid)
-def make(rule, m):
+def make(rule, m, first=False):
     T = []
     for (dy, tag), z in LG.items():
         z = z if rule == 'V' else [x for x in z if x['side'] == 'over']; C = []
@@ -22,6 +22,7 @@ def make(rule, m):
             if used & set(k): continue
             used |= set(k); ys = [x['y'] for x in g]
             if None not in ys: T.append((dy, o, w, sum(ys)))
+            if first: break
     return T
 for rule, m0 in (('V', .914), ('O1', .944), ('O2', .944)):
     for m in (m0, m0-.04):
@@ -29,3 +30,7 @@ for rule, m0 in (('V', .914), ('O1', .944), ('O2', .944)):
         if len(T) < 5: print(rule, m, '張', len(T)); continue
         d = np.array([t[0] for t in T]); o, w, h = (np.array([t[i] for t in T], float) for i in (1, 2, 3)); v = np.where(h == 3, o-1, -1); f = v+np.where(h == 2, .7, 0)
         print(f"{rule} m={m:.3f} 張 {len(T)} 日 {len(set(d))} 均價 {o.mean():.2f} 模型全中 {w.mean():.1%} 實際 {(h==3).mean():.1%} 差一腳 {(h==2).mean():.1%} 普通 {boot(d, v)} 前 {v[d < mid].mean():+.3f} 後 {v[d >= mid].mean():+.3f} 連退款 {boot(d, f)}")
+print('每場一條（緩衝總和最高嗰條）')
+for m in (.944, .904):
+    T = make('O2', m, True); d = np.array([t[0] for t in T]); o, w, h = (np.array([t[i] for t in T], float) for i in (1, 2, 3)); v = np.where(h == 3, o-1, -1)
+    print(f"O2 每場一條 m={m} 張 {len(T)} 日 {len(set(d))} 每晚 {len(T)/len(set(d)):.1f} 均價 {o.mean():.2f} 全中 模型 {w.mean():.1%} 實際 {(h==3).mean():.1%} 差一腳 {(h==2).mean():.1%} 普通 {boot(d, v)} 前 {v[d < mid].mean():+.3f} 後 {v[d >= mid].mean():+.3f} 連退款 {boot(d, v+np.where(h==2,.7,0))}")
