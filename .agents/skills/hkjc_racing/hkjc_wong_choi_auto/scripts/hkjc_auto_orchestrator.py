@@ -53,7 +53,7 @@ from hkjc_racing_engine import guest_jockey
 from hkjc_racing_engine import market_history
 from hkjc_racing_engine import draw_style
 from hkjc_racing_engine import incident_history, distance_move
-from hkjc_racing_engine import surface_move
+from hkjc_racing_engine import surface_move, surface_credit
 from hkjc_racing_engine import venue_distance, horse_age, performance_figure, debut_trainer, straight_figure, barrier_trial
 from hkjc_racing_engine import thin_evidence, excuse_streak, foreign_shadow
 from hkjc_racing_engine.validation import validate_engine_scripts, validate_logic_data
@@ -1347,6 +1347,7 @@ class HKJCAutoOrchestrator:
         distance_move.apply(horses, race_context)
         # 轉場（EXP-20261117-06 K2）：大幅增程之後、grade／排名之前
         surface_move.apply(horses, race_context)
+        surface_credit.apply(horses, race_context)
         # 同程上名要同場地（EXP-20261119-01 V2）＋馬齡（A2）：轉場之後、grade／排名之前
         venue_distance.apply(horses, race_context)
         horse_age.apply(horses, race_context)
