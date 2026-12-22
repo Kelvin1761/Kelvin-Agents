@@ -437,9 +437,11 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
         try:
             code, output = _run_group([sys.executable, str(HKJC_ORCHESTRATOR), str(meeting_dir), "--skip-extract", "--skip-facts",
                                     "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=budget, env_overlay=env)
-            problem = output[-300:] or f"rc={code}" if code else ""
-            if not problem:
+            if code:
+                problem = output[-300:] or f"rc={code}"
+            else:   # 核對過先清 problem：讀分拋例外都要行還原
                 again = _raw_scores(meeting_dir)
+                problem = ""
                 if again.keys() != baseline.keys() or any(abs(again[k] - baseline[k]) > 3e-4 for k in baseline):
                     problem = "扣返混合分之後同第一次評分唔一樣"
         finally:
