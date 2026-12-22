@@ -1,0 +1,10 @@
+Sportsbet: JSON檔=2202; 唯一日/賽事=454; 賽日=71; 首尾=2026-04-10 至 2026-12-07; research_markets=0; research_source_capture=0
+Ladbrokes: JSON檔=13; 唯一日/賽事=13; 賽日=4; 首尾=2026-12-04 至 2026-12-07; research_markets=0; research_source_capture=0
+日期不符排除: 0
+疑似命中檔: 0
+讀取錯誤: 0
+根目錄:
+  /Users/imac/WongChoiData/Wong Choi NBA Analysis
+  /Volumes/Kelvin Hardisk 1/WongChoi-Archive/gdrive-export-20261121/Antigravity/Wong Choi NBA Analysis
+  /Volumes/Kelvin Hardisk 1/WongChoi-Archive/nba
+範圍限制: 僅以上明列根、路徑帶日期且 <=2026-12-07、Sportsbet_Odds / Ladbrokes_Odds JSON；不查其他命名或壓縮檔。
