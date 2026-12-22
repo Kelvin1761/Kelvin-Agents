@@ -20,7 +20,7 @@ d2['F'] = d2.groupby(['d', 'RaceNo'])['Rank'].transform('count')
 for r in d2.itertuples():
     rp = str(r.RunningPos or '').split()
     if rp and rp[0].isdigit() and r.F:
-        HIST[str(r.HorseID).rsplit('_', 1)[-1]].append((r.d, int(rp[0]) / r.F))
+        HIST[str(r.HorseID).rsplit('_', 1)[-1]].append((r.d, round(int(rp[0]) / float(r.F), 4)))   # 取位同 run_style_table 一致
 CARD, MISS = {}, [0, 0]
 def card(x):
     k = (x['meeting'], x['race'])
