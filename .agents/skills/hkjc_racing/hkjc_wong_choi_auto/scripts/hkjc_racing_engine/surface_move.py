@@ -4,17 +4,17 @@
 raw' = raw + Σ β_k·(f_k − 場均)：
   谷草→田草（上仗跑馬地、今仗沙田草地） −2.65
   田草→谷草                              +1.12
-  初次田草（香港往績從未跑過沙田草地）    −1.70
-  初次泥地                                −2.03
+  初次田草及初次泥地只顯示，未入分。
 β = 2026/27 walk-forward 值（fit 2019/20–2025/26，docs/experiments/patches/hkjc_distance/build_kelvin7.py K2）。
 往績 = `_data.hk_history`（orchestrator 由 HKJC 馬匹頁寫，只計香港賽事、日期嚴格早過今仗）；冇往績（初出）= 冇旗。
-回放 v4：dev Δlog-loss −0.00072 [−0.00124,−0.00015]、holdout −0.00095 [−0.00149,−0.00040]（Holm 3 PASS），holdout Gold +0.70。
+EXP-20261222-31 四季 dev 重測兩方向：Δlog-loss −0.00057 [−0.00109,−0.00006]，單尾 p 0.0139 過唔到 Holm 0.0125 → 維持退回。
 `ENABLED = False` = 退回（forward 退回 arm 用）。
 """
 from __future__ import annotations
 
-ENABLED = False  # Kelvin 2026-12-17 按 forward 判決退回；保留代碼供日後重開。
+ENABLED = False  # 2026-12-17 退回；2026-12-22 重測過唔到 Holm，唔重開（EXP-20261222-31）。
 BETA = {"hv_to_st": -2.65, "st_to_hv": 1.12, "first_st": -1.70, "first_awt": -2.03}
+SCORED_FLAGS = ("hv_to_st", "st_to_hv")
 LABEL = {"hv_to_st": "跑馬地轉沙田草地", "st_to_hv": "沙田草地轉跑馬地", "first_st": "初次沙田草地", "first_awt": "初次泥地"}
 SURFACES = ("谷草", "田草", "泥地")
 SURFACE_NAME = {"谷草": "跑馬地", "田草": "沙田草地", "泥地": "泥地"}
@@ -63,7 +63,7 @@ def adjustments(horses: dict, today: str | None) -> tuple[dict, dict]:
     if not horses:
         return {}, {}
     fl = {k: flags(h, today) for k, h in horses.items()}
-    raw = {k: sum(BETA[f] for f, on in v.items() if on) for k, v in fl.items()}
+    raw = {k: sum(BETA[f] for f in SCORED_FLAGS if v[f]) for k, v in fl.items()}
     mean = sum(raw.values()) / len(raw)
     return {k: v - mean for k, v in raw.items()}, fl
 

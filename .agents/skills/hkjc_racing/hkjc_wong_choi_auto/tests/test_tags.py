@@ -281,15 +281,19 @@ def _hh(*rows):
     return {"hk_history": [dict(zip(("surface", "class", "distance", "placing", "jockey"), r)) for r in rows]}
 
 
-def test_surface_tags_scored_and_info(monkeypatch):
+def test_surface_move_shows_one_scored_chip_and_first_time_as_unscored_note(monkeypatch):
     from hkjc_racing_engine import surface_move
     monkeypatch.setattr(surface_move, "ENABLED", True)
-    auto = {"surface_move": {"today": "田草", "hv_to_st": True, "first_st": True}, "surface_move_delta": -3.9}
-    t = tags._surface_move_tags({"_data": _hh(("谷草", "4", 1200, 5, "A"))}, auto)
-    assert t[0]["label"] == "跑馬地轉沙田草地、初次沙田草地" and t[0]["scored"] and t[0]["tone"] == "bad"
-    auto = {"surface_move": {"today": "泥地"}, "surface_move_delta": 0.0}
-    t = tags._surface_move_tags({"_data": _hh(("谷草", "4", 1200, 5, "A"))}, auto)
-    assert [(x["label"], x["tone"], x["scored"]) for x in t] == [("跑馬地轉泥地", "bad", False)]
+    auto = {"surface_move": {"today": "田草", "hv_to_st": True, "first_st": True}, "surface_move_delta": -2.4}
+    horse = {"_data": {**_hh(("谷草", "4", 1200, 5, "A")), "hk_starts": 1}, "python_auto": auto}
+    t = tags._surface_move_tags(horse, auto)
+    assert [(x["label"], x["tone"], x["scored"]) for x in t] == [("跑馬地轉沙田草地", "bad", True)]
+    ctx = {"venue": "沙田", "track": "草地"}
+    assert tags._unscored_venue_notice(horse, ctx)["label"] == "初次沙田草地"      # 轉場唔重複
+    horse["_data"]["hk_starts"] = 3
+    assert tags._unscored_venue_notice(horse, ctx) is None                         # 往績唔齊唔叫初次
+    for mv in ({"today": "泥地", "first_awt": True}, {"today": "泥地"}):            # 冇入分旗 = 冇 chip
+        assert tags._surface_move_tags(horse, {"surface_move": mv, "surface_move_delta": 0.3}) == []
 
 
 def test_class_move_tags():

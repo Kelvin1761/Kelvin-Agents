@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import run_style
 
-ENABLED = False  # Kelvin 2026-12-17 按 forward 判決退回；保留代碼供日後重開。
+ENABLED = True  # 2026-12-22 四季重測 PASS 重開
 FROZEN_PATH = Path(__file__).resolve().parents[2] / "resources" / "hkjc_draw_style.json"
 _FROZEN: dict | None = None
 _TABLE: dict | None = None

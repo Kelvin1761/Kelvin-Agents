@@ -385,50 +385,37 @@ def _hist(horse: dict) -> list[dict]:
 
 
 def _surface_move_tags(horse: dict, auto: dict) -> list[dict]:
-    """轉場（EXP-20261117-06）：入分嘅四種寫埋影響；其他方向按回放殘差顯示（未入分）。"""
-    from .surface_move import BETA, LABEL, SURFACE_NAME, ENABLED
-    if not ENABLED:
-        return []
-    out = []
+    """轉場（EXP-20261222-31）：只出入分嗰個 chip；初次同其他方向由 venue／surface notice 出，唔重複。"""
+    from .surface_move import ENABLED, LABEL, SCORED_FLAGS
     mv = auto.get("surface_move") or {}
-    parts = [LABEL[k] for k in BETA if mv.get(k)]
-    if parts:
-        delta = float(auto.get("surface_move_delta") or 0.0)
-        out.append(_tag("surface_move", "、".join(parts), "good" if delta > 0 else "bad", scored=True, impact=round(delta, 2),
-                        why="轉場（6,000 場回放）：跑馬地轉沙田草地入位率低過模型約 5pp（7 季全負）、沙田草地轉跑馬地高約 3pp、"
-                            "初次沙田草地約 −5～−7pp、初次泥地約 −3pp；dev／holdout 都改善（EXP-20261117-06）。"))
-    hist = _hist(horse)
-    today = mv.get("today")
-    if not hist or not today:
-        return out
-    prev = hist[0].get("surface")
-    unscored = {("谷草", "泥地"): ("bad", "dev −1.4、holdout −3.5pp"), ("泥地", "田草"): ("bad", "dev −3.0、holdout −2.0pp"),
-                ("泥地", "谷草"): ("good", "dev +3.1、holdout +0.7pp"), ("田草", "泥地"): ("note", "dev +1.6、holdout +0.1pp，冇訊號")}
-    if (prev, today) in unscored and not parts:
-        tone, nums = unscored[(prev, today)]
-        out.append(_tag("surface_move_info", f"{SURFACE_NAME[prev]}轉{SURFACE_NAME[today]}", tone,
-                        why=f"上仗{SURFACE_NAME[prev]}、今仗{SURFACE_NAME[today]}。回放殘差 {nums}；入分 A/B 冇包呢個方向，未入分。"))
-    if today == "谷草" and not any(h.get("surface") == "谷草" for h in hist):
-        out.append(_tag("first_hv", "初次跑馬地", "note", why="香港往績從未跑過跑馬地；回放殘差 dev +0.9、holdout +0.4pp，冇訊號。未入分。"))
-    return out
+    parts = [LABEL[k] for k in SCORED_FLAGS if mv.get(k)]
+    if not ENABLED or not parts:
+        return []
+    delta = float(auto.get("surface_move_delta") or 0.0)
+    return [_tag("surface_move", "、".join(parts), "good" if delta > 0 else "bad", scored=True, impact=round(delta, 2),
+                 why="跑馬地同沙田草地互相轉場會加減分（EXP-20261222-31）。")]
+
+
+def _history_complete(horse: dict, loaded: int) -> bool:
+    """載到嘅香港往績夠唔夠官方出賽數；唔夠就唔准講「首跑／初次」。"""
+    try:
+        starts = int((horse.get("_data") or {}).get("hk_starts") or 0)
+    except (ValueError, TypeError):
+        return False
+    return 0 < starts <= loaded
 
 
 def _unscored_venue_notice(horse: dict, race_context: dict) -> dict | None:
-    """退回入分後，沿用引擎旗標顯示事實；歷史不完整不聲稱初次。"""
+    """未入分嘅轉場事實；轉場已經入分嘅就唔再重複。歷史不完整不聲稱初次。"""
     from . import surface_move
-    if surface_move.ENABLED:
-        return None
+    scored = surface_move.ENABLED and (horse.get("python_auto") or {}).get("surface_move")
     today = surface_move.today_surface(race_context)
     hist = [h for h in _hist(horse) if h.get("surface") in surface_move.SURFACES]
     if not hist or today not in surface_move.SURFACES:
         return None
     flags = surface_move.flags(horse, today)
-    parts = [surface_move.LABEL[k] for k in ("hv_to_st", "st_to_hv") if flags[k]]
-    try:
-        complete = int((horse.get("_data") or {}).get("hk_starts") or 0) > 0 and len(hist) >= int(horse["_data"]["hk_starts"])
-    except (ValueError, TypeError):
-        complete = False
-    if complete:
+    parts = [surface_move.LABEL[k] for k in surface_move.SCORED_FLAGS if flags[k] and not scored]
+    if _history_complete(horse, len(hist)):
         parts += [surface_move.LABEL[k] for k in ("first_st", "first_awt") if flags[k]]
         if today == "谷草" and not any(h.get("surface") == "谷草" for h in hist):
             parts.append("初次跑馬地")
@@ -985,15 +972,16 @@ def _draw_tags(horse: dict, auto: dict, field_dim_mean: float = 0.0) -> list[dic
         named_here = style_named and not misfit and (style_part > 0) == good
         label = f"{_BAND_WORD[band]}{style if named_here else ''}{'優勢' if good else '劣勢'}（{d}檔）"
         why = (f"{dim_why + '。' if dim_why else ''}組成（原始分，對全場平均）：檔位分 {dim:+.1f}"
-               + (f"、{place} {d} 檔歷史修正 {curve_part:+.1f}" if ENABLED else "")
-               + (f"、跑法×檔位 {style_part:+.1f}" if ENABLED and not misfit else "") + f"。{basis if ENABLED else ''}"
+               + (f"、{place} {d} 檔歷史修正 {curve_part:+.1f}" if det else "")
+               + (f"、跑法×檔位 {style_part:+.1f}" if det and not misfit else "") + f"。{basis if det else ''}"
+               + ("試上線・forward 監察中。" if det else "")
                + ("呢段檔位對呢個跑法特別有利／不利，所以寫埋跑法名。" if named_here else ""))
         out.append(_tag("draw", label, "good" if good else "bad", why=why, scored=True, impact=round(total, 2)))
     if misfit:
         out.append(_tag("draw_style_misfit", f"跑法唔夾檔位（{style}馬抽{_BAND_WORD[band]}）", "bad", scored=True,
                         impact=round(style_part, 2),
                         why=f"{basis}{place}{style}馬抽{_BAND_WORD[band]}，歷史入位率低過同檔位段其他跑法約 {abs(diff) * 100:.1f}pp"
-                            f"（6,000 場回放，檔位×跑法組件）。檔位本身有利，但呢個跑法用唔到。"))
+                            f"（6,000 場回放，檔位×跑法組件）。檔位本身有利，但呢個跑法用唔到。試上線・forward 監察中。"))
     return out
 
 
@@ -1127,7 +1115,8 @@ def race_tags(logic_data: dict, meeting_dir: Path | None = None) -> dict:
         for no, h in horses.items():
             pid = h.get("hkjc_horse_id") or ""
             runs_by_no[no] = past_runs(profiles.get(pid) or {}, meta["date"]) if pid in profiles else []
-            surface_notices[no] = surface_notice(profiles.get(pid) or {}, meta["race_context"])
+            surface_notices[no] = surface_notice(profiles.get(pid) or {}, meta["race_context"],
+                                                 (h.get("_data") or {}).get("hk_starts") or 0)
         priorities = load_priorities(meeting_dir, meta.get("race_no"))
         gear = load_gear(meeting_dir, meta.get("race_no"))
         extra: dict[str, list] = {}

@@ -20,6 +20,9 @@ def horse(code, draw, raw=60.0):
 
 
 class DrawStyleTest(unittest.TestCase):
+    def test_enabled_by_default(self):
+        self.assertTrue(ds.ENABLED)
+
     def test_style_strictly_before_and_min_runs(self):
         self.assertAlmostEqual(ds.habitual_position("L001", "2026-11-15", TABLE), 0.15)   # 唔用今仗 0.9
         self.assertIsNone(ds.habitual_position("L003", "2026-11-15", TABLE))             # 得 1 仗
