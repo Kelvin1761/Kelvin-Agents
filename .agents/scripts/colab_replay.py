@@ -51,7 +51,7 @@ import colab_job  # noqa: E402
 
 AU_CLEAN_SINCE = "2026-08-05"
 AU_MIN_LOADED_RUNNERS = 4
-HKJC_DEFAULT_REPLAY_ROOT = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/replay")
+HKJC_DEFAULT_REPLAY_ROOT = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/replay_all")
 HKJC_DEFAULT_HORSES_ARCHIVE = Path(
     "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/parsed/horses.jsonl.gz"
 )
@@ -112,6 +112,14 @@ HKJC_REPO_BUNDLE = (
     "wongchoi_paths.py",
     ".agents/scripts/build_comprehensive_stats.py",
     ".agents/scripts/hkjc_formline_dedupe.py",
+    ".agents/scripts/hkjc_frozen_enrichment.py",
+    ".agents/scripts/hkjc_enrichment_cache.py",
+    ".agents/scripts/scrape_hkjc_horse_profile.py",
+    ".agents/skills/shared_racing/scripts/corpus_exclusions.py",
+    ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_result_position.py",
+    ".agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_history_foreign_identity.py",
+    ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_same_course_times.py",
+    ".agents/skills/hkjc_racing/hkjc_race_extractor/scripts/extract_trackwork.py",
     ".agents/scripts/hkjc_standard_times.json",
     ".agents/scripts/hkjc_reference_sectionals.json",
     ".agents/skills/shared_racing/eval_metrics.py",
@@ -918,6 +926,54 @@ def _filter_hkjc_pit_sections(src: Path, dest: Path, holdout_start: str) -> dict
     }
 
 
+# Tables the live HKJC engine scores with (EXP-20261222-02 B1). A missing one silently scores
+# as neutral, so the pack must carry all of them or refuse to build.
+HKJC_DATED_TABLES = {
+    "market_history.json": "horses",
+    "incident_history.json": "horses",
+    "run_style.json": "horses",
+    "win_ratings.json": "horses",
+    "debut_trainer.json": "events",
+    "barrier_trials.json": "trials",
+}
+
+
+def _filter_hkjc_dated_table(src: Path, dest: Path, body_key: str, holdout_start: str) -> dict[str, int]:
+    """Keep only ``[date, ...]`` rows strictly before the holdout; undated rows are refused."""
+    payload = json.loads(src.read_text(encoding="utf-8"))
+    body = payload.get(body_key)
+    kept = dropped = 0
+
+    def keep(rows: list) -> list:
+        nonlocal kept, dropped
+        out = []
+        for row in rows:
+            day = _parse_iso_day(row[0]) if isinstance(row, list) and row else None
+            if day is None:
+                raise ValueError(f"{src.name}: row without a date: {row!r}")
+            if day.isoformat() < holdout_start:
+                out.append(row)
+            else:
+                dropped += 1
+        kept += len(out)
+        return out
+
+    if isinstance(body, dict):
+        filtered: Any = {k: rows for k, v in body.items() if (rows := keep(v))}
+    elif isinstance(body, list):
+        filtered = keep(body)
+    else:
+        raise ValueError(f"{src.name}: no {body_key!r} table")
+    if not kept:
+        raise ValueError(f"{src.name}: no rows before {holdout_start}")
+    # Only the version and the filtered rows travel; last_date/scraped describe the live refresh.
+    out = {k: payload[k] for k in ("version", "schema") if k in payload}
+    out[body_key] = filtered
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    return {"rows_kept": kept, "rows_dropped": dropped}
+
+
 def _filter_hkjc_horses_archive(src: Path, dest: Path, holdout_start: str) -> dict[str, int]:
     cutoff = dt.date.fromisoformat(holdout_start)
     horses_kept = runs_kept = runs_dropped = 0
@@ -1038,13 +1094,16 @@ def pack_hkjc(
             pit_sec_src, hk_dest / "HKJC_Sections" / "pit_sections.json", holdout_start
         )
 
-    # 3. HKJC_Sections/battlefield.json (display-only, optional)
-    bf_src = hk_root / "HKJC_Sections" / "battlefield.json"
-    if bf_src.is_file():
-        bf_dest = hk_dest / "HKJC_Sections" / "battlefield.json"
-        bf_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(bf_src, bf_dest)
-        deps["HKJC_Sections/battlefield.json"] = {"copied": True}
+    # 2b. Tables the live engine scores with (required; same cut-off)
+    missing = [n for n in HKJC_DATED_TABLES if not (hk_root / "HKJC_Sections" / n).is_file()]
+    if missing:
+        raise FileNotFoundError(f"HKJC scoring tables missing: {', '.join(missing)}")
+    for name, body_key in HKJC_DATED_TABLES.items():
+        deps[f"HKJC_Sections/{name}"] = _filter_hkjc_dated_table(
+            hk_root / "HKJC_Sections" / name, hk_dest / "HKJC_Sections" / name, body_key, holdout_start
+        )
+
+    # 3. battlefield.json is display-only and carries live dates, so it never travels.
 
     # 4. rail_draw_results.csv (optional shadow)
     rail_src = hk_root / "HKJC_Race_Results_Database" / "comprehensive_stats" / "rail_draw_results.csv"
@@ -1229,6 +1288,13 @@ def main() -> int:
     for entry in REPLAY_ROOT.iterdir():
         if entry.is_dir() and re.match(r"^\\d{{4}}-\\d{{2}}-\\d{{2}}", entry.name) and entry.name[:10] >= HOLDOUT_START:
             raise RuntimeError(f"Holdout meeting detected on Colab: {{entry.name}}")
+    # 舊回放 Logic 冇 race_date，部分 arm 讀唔到就靜靜唔加分；用場次資料夾日期補（基準實測零變動）
+    for path in REPLAY_ROOT.glob("*/*_Logic.json"):
+        logic = json.loads(path.read_text(encoding="utf-8"))
+        analysis = logic.get("race_analysis")
+        if isinstance(analysis, dict) and not analysis.get("race_date"):
+            analysis["race_date"] = path.parent.name[:10]
+            path.write_text(json.dumps(logic, ensure_ascii=False), encoding="utf-8")
 
     os.environ.setdefault("TZ", "Asia/Hong_Kong")
     if hasattr(time, "tzset"):
@@ -1356,6 +1422,13 @@ def build_job(
 
     # Defense-in-depth: re-verify zero holdout leakage before building the job
     verify_pack_no_holdout(corpus_dir, holdout_start)
+    if platform == "hkjc":
+        hk = corpus_dir / "hk_dev_racing"
+        needed = [hk / "HKJC_Sections" / n for n in (*HKJC_DATED_TABLES, "pit_sections.json")]
+        needed.append(hk / "parsed" / "horses.jsonl.gz")
+        absent = [p.name for p in needed if not p.is_file()]
+        if absent:
+            raise FileNotFoundError(f"HKJC pack incomplete, re-pack first: {', '.join(absent)}")
 
     job_path = Path(job_dir).expanduser().resolve()
     job_path.mkdir(parents=True, exist_ok=True)

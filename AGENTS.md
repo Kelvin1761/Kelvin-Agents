@@ -223,13 +223,43 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
   Opus 只做計劃、判決、收貨、保存、Telegram。Gemini 撞 429 會按訊息「Resets in …」停派到真正重置時間（唔再淨係 5 個鐘）。
 - **數據來源只用免費（Kelvin 2026-11-30）**：唔考慮任何要付費嘅數據來源／API；盡量由免費來源攞多啲有用數據。
 
+### 換帳戶／換模型接手（Kelvin 2026-12-22）
+
+無論用邊個 Claude／Codex／Gemini 帳戶，開工先讀呢四樣（全部喺本機，唔靠對話記憶）：
+1. `~/WongChoiData/WongChoiControl/handover/KELVIN-REQUESTS.md` —— Kelvin 每個要求同狀態。佢有新要求即刻加行，做完即刻更新。
+2. `python3 .agents/scripts/tell_kelvin.py --recent 15` —— 最近 Telegram 講過咩，免得重覆或者講法相反。
+3. `handover/` 最新 `*-handover.md` 同 `*-todo.md`。
+4. `python3 .agents/scripts/colab_queue.py list`、`./wongchoi-colab usage` —— 雲端有咩跑緊、剩幾多額度。
+
+**Telegram 點發**：人手／agent 講嘢一律 `printf '%s' "內容" | python3 .agents/scripts/tell_kelvin.py --by <claude|codex|gemini>`（只去 primary，自動留底）。
+唔好喺臨時資料夾自己寫發送腳本。用港式中文人話講：做咗咩、點解、對分數有冇影響、仲有咩未做；幾件細事合併一條，唔好洗版。
+每次上 main 後、每個研究有結論、有嘢要 Kelvin 批，都要發；自動 release 通知唔算。要批嘅入 dashboard「等你決定」（`kelvin_decisions.py`）再 Telegram 一次。
+唔准寫密碼、PIN、token。排程嘅 content 訊息照用原有 helper（見上面「Telegram 收件人」）。
+
 ### Colab 研究運算
 
-AU、HKJC、NBA、網球共用 repo 根目錄嘅 `./wongchoi-colab`。Claude Code、Codex 同 agy
-喺同一個 macOS 用戶下共用 Google Colab CLI 同一次授權。研究腳本直接叫 CLI，Python 任務毋須開
-AI agent。Colab 用於按需運算同開放權重模型試驗。日常評分、覆盤、發佈由本機排程負責。
-雲端試驗用合成／公開資料或已獲准上傳嘅指定研究檔。資料根、帳密同正式 holdout 留喺本機。
-快速驗證、傳檔同開放權重模型示例見 [SETUP.md](SETUP.md#colab-研究運算)。
+AU、HKJC、NBA、網球共用一個 Colab 帳戶。同一個 macOS 用戶下，Claude Code、Codex、agy 共用同一次授權，換 AI 帳戶唔使重新登入。
+Colab 只做研究重運算；日常評分、覆盤、發佈由本機排程負責。預設：歷史數據答得到嘅研究就上 Colab，唔好喺 8GB 本機跑大回放。
+
+| 要做咩 | 用咩 |
+|---|---|
+| 自包含腳本／GPU 訓練 | 寫 job JSON → `python3 .agents/scripts/colab_queue.py add --job-json F --title T --est-cu N --id ID`；launchd 每 30 分鐘自動開工，等唔切就 `colab_queue.py tick` |
+| HKJC／AU 引擎四季回放、試一個 arm | `python3 .agents/scripts/colab_replay.py pack --platform hkjc --out <包>` → `python3 .agents/scripts/colab_replay.py build-job --pack <包> --job-dir <job> --arm X.py --timeout 14000 --out <結果.jsonl> --run`；HKJC 四季一個 arm 約 80 分鐘（CPU） |
+| 開放權重模型 | `.agents/scripts/colab_llm.py` |
+| 睇狀態／額度 | `colab_queue.py list`、`stats`；`./wongchoi-colab usage` |
+
+- **可以上傳**：dev 期語料（AU 2026-08-05 起嘅 dev 日；HKJC 2020-09→2024-07）、公開數據、repo code、近期覆盤包。
+  **唔准上傳**：holdout、帳密、Betfair 同自己抓落嚟嘅莊家賠率（Sportsbet／Ladbrokes）、成個資料根。
+  HKJC dev 包入面嘅「上仗官方獨贏賠率」係引擎輸入，屬已批准語料。日期同機密檢查報錯就修輸入，唔准繞過。
+- **上限**：最多 3 部機同時開；每個文字檔 ≤10 MB（大檔要拆）；每月 200 CU。GPU 機一跑完即停。開唔到機就等 5 分鐘再試。
+- `colab_queue.py` 報 `Resource temporarily unavailable` = 有工作揸住隊列鎖跑緊，唔係壞，遲啲再睇。
+- **開工目錄要乾淨**：有未 commit 改動會拒絕打包。開一個 detached worktree 專門畀 Colab 用。
+- **用之前先對數**：新打包要先用幾個場次同正式引擎逐匹對分，一模一樣先跑四季。2026-12-22 發現舊包漏咗六張評分表，
+  0/92 場對得上，累三個研究作廢。`hkjc-1213-fix-20261216` 嘅 `base.jsonl` 唔准再用。
+- **arm 要證明真係有郁分**：先跑細樣本數「幾多匹分數變咗」；零改動多數係冇接通（例如舊檔冇賽日），唔係冇效。
+- **係數用過同一段數據擬合**嘅 arm，直接開／關只係樣本內篩選；要支持入分就逐季重擬合。
+
+詳細命令、傳檔同開放權重模型示例見 [SETUP.md](SETUP.md#colab-研究運算)。
 
 ### 大型暫存一律放外置碟
 

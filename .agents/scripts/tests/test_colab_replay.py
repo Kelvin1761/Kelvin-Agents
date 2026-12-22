@@ -423,6 +423,12 @@ def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_pat
         encoding="utf-8",
     )
 
+    rows = [["2023-11-12", 1.0], ["2024-08-01", 2.0], ["2026-10-11", 3.0]]
+    for name, key in colab_replay.HKJC_DATED_TABLES.items():
+        body = rows if key == "events" else {"E001": rows, "Z999": rows[1:]}
+        (sec_dir / name).write_text(json.dumps(
+            {"version": 1, "last_date": "2026-12-20", "scraped": ["2026-12-20"], key: body}), encoding="utf-8")
+
     with gzip.open(horses_gz, "wt", encoding="utf-8") as fh:
         fh.write(
             json.dumps({
@@ -462,6 +468,35 @@ def test_pack_hkjc_dev_four_seasons_excludes_holdout_and_forward_holdout(tmp_pat
     with gzip.open(pack_dir / "corpus" / "hk_dev_racing" / "parsed" / "horses.jsonl.gz", "rt") as fh:
         rec = json.loads(fh.readline())
     assert [r["date"] for r in rec["runs"]] == ["01/05/2020", "12/11/2023"]
+
+    # Every table the live engine scores with travels, cut strictly before the holdout.
+    for name, key in colab_replay.HKJC_DATED_TABLES.items():
+        out = json.loads((pack_dir / "corpus" / "hk_dev_racing" / "HKJC_Sections" / name).read_text())
+        assert out == {"version": 1, key: rows[:1] if key == "events" else {"E001": rows[:1]}}
+    # A missing table would score as neutral, so packing must refuse.
+    (sec_dir / "market_history.json").unlink()
+    with pytest.raises(FileNotFoundError, match="market_history.json"):
+        colab_replay.pack_hkjc(
+            tmp_path / "pack2", meeting_root=replay_root, data_root=hk_root, horses_archive=horses_gz
+        )
+
+
+def test_hkjc_dated_table_refuses_undated_rows(tmp_path):
+    src = tmp_path / "market_history.json"
+    src.write_text(json.dumps({"horses": {"E001": [["2023-01-01", 1.0], ["?", 2.0]]}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="without a date"):
+        colab_replay._filter_hkjc_dated_table(src, tmp_path / "out.json", "horses", "2024-08-01")
+
+
+def test_hkjc_pack_covers_every_table_the_engine_reads():
+    """A new `HKJC_Sections/*.json` reader must be packed (or listed as display-only) in the same change."""
+    import re
+    engine = Path(__file__).resolve().parents[3] / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine"
+    read = set()
+    for path in engine.glob("*.py"):
+        read |= set(re.findall(r"""['"]HKJC_Sections['"]\s*/\s*['"]([\w.]+\.json)['"]""", path.read_text(encoding="utf-8")))
+    assert "market_history.json" in read
+    assert read <= set(colab_replay.HKJC_DATED_TABLES) | {"pit_sections.json", "battlefield.json"}  # latter: display-only
 
 
 def test_build_job_and_mock_colab_execution(tmp_path, monkeypatch):

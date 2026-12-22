@@ -29,7 +29,7 @@ def test_replay_enrich_builds_history_as_of_and_restores(monkeypatch):
         {"date": "01/01/2023", "venue_track": "沙田全天候跑道", "distance": 1650, "class_grade": "4", "placing": 1, "jockey": "B", "weight_carried": 118, "rating": 48},
     ]}
     horses = {"1": {"horse_name": "跑得威", "jockey": "A", "trackwork": {"x": 1}}, "2": {"horse_name": "冇紀錄", "jockey": "C"}}
-    _install(monkeypatch, entries, {("2023-02-01", "跑得威"): "C127"})
+    _install(monkeypatch, entries, {"跑得威": [("2023-01-15", "C127")]})
     orch._enrich_profile_history(horses, as_of_date=date(2023, 2, 1))
     hist = horses["1"]["_data"]["hk_history"]
     assert [h["date"] for h in hist] == ["2023-01-15", "2023-01-01"]       # 02-05 係之後，唔准見到
@@ -47,3 +47,22 @@ def test_replay_scraper_never_uses_network(monkeypatch):
     monkeypatch.setattr(requests, "get", boom)
     monkeypatch.setattr(rp, "_archive", lambda: {"C1": []})
     assert rp._scraper("C1")["entries"] == []
+
+
+def test_card_ids_work_without_result_lookup_for_nonfinishers(monkeypatch):
+    entries = {code: [{"date": "01/01/2024", "venue_track": "沙田全天候跑道",
+                       "distance": 1200, "placing": 2}] for code in ("H227", "J120")}
+    _install(monkeypatch, entries, {})
+    def no_result_lookup():
+        raise AssertionError("existing card ID must not depend on the result")
+    monkeypatch.setattr(rp, "_name_index", no_result_lookup)
+    for day, code in ((date(2024, 1, 24), "H227"), (date(2024, 7, 6), "J120")):
+        horses = {"1": {"hkjc_horse_id": f"HK_2020_{code}"}}
+        orch._enrich_profile_history(horses, as_of_date=day)
+        assert horses["1"]["_data"]["hk_history"][0]["surface"] == "泥地"
+
+
+def test_result_fallback_only_uses_strictly_earlier_races():
+    index = {"跑得威": [("2021-01-01", "OLD1"), ("2023-01-15", "C127"), ("2023-02-01", "TODAY")]}
+    assert rp._prior_id(index, "跑得威", "2023-02-01") == "C127"
+    assert rp._prior_id(index, "跑得威", "2021-01-01") is None and rp._prior_id(index, "冇", "2023-02-01") is None

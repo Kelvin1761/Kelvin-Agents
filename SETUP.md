@@ -755,6 +755,22 @@ GPU 供應同免費額度由 Google 決定。用 `./wongchoi-colab usage` 睇帳
 Colab 免費 runtime 供應同時限會變，適合可重跑嘅按需研究。模型評分、日常 launchd、Dashboard
 及 Telegram 發布使用本機現有流程。
 
+### 排隊跑（`.agents/scripts/colab_queue.py`）
+
+launchd `com.antigravity.central-wong-choi.colab-queue` 每 30 分鐘開工一次，唔使人手開機。job JSON 係 `colab_job.py` 嘅參數：
+
+```json
+{"script": "/絕對路徑/run.py", "input": ["/絕對路徑/features_0.csv"], "output": ["/content/pred.csv"],
+ "gpu": "L4", "timeout": 6000, "pip": ["tabicl"], "holdout_after": "2024-07-31", "title": "研究名"}
+```
+
+```bash
+python3 .agents/scripts/colab_queue.py add --job-json job.json --title "研究名" --est-cu 5 --max-attempts 1 --id my-study-20261222
+python3 .agents/scripts/colab_queue.py list
+```
+
+輸出喺 `~/WongChoiData/WongChoiControl/colab_queue/results/<id>/`；失敗喺 `failed/<id>.json`，先睇 `error` 同 `exit_code` 再重排。
+
 ### AU / HKJC dev 重播（`.agents/scripts/colab_replay.py`）
 
 重型 AU / HKJC 引擎重播可以卸載去 Colab CPU runtime，**只准上傳 dev 期數據**，holdout 永遠留喺本機：
