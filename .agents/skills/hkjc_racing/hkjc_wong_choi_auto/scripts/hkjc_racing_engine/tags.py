@@ -437,6 +437,16 @@ def _same_distance_venue_tags(auto: dict) -> list[dict]:
                      "呢類馬入頭三少過模型估計 dev 2.7pp、holdout 4.6pp；修正後兩個窗都改善（EXP-20261119-01）。")]
 
 
+def _model_blend_tag(auto: dict) -> list[dict]:
+    from .model_blend import DELTA_KEY, ENABLED
+    delta = float(auto.get(DELTA_KEY) or 0.0) if ENABLED else 0.0
+    if abs(delta) < 0.5:
+        return []
+    return [_tag("model_blend", f"新模型 {delta:+.1f}", "good" if delta > 0 else "bad", scored=True, impact=round(delta, 2),
+                 why=f"另一個用歷史賽事訓練嘅模型，對呢匹馬比原有評分睇{'高' if delta > 0 else '低'}啲，折算 {delta:+.1f} 原始分，"
+                     "全場加減總和係零。原有七個維度分數唔變。歷史 2,488 場混合後估得準啲，命中率改善未確認。試上線・forward 監察中。")]
+
+
 def _horse_age_tag(auto: dict) -> list[dict]:
     """馬齡（EXP-20261119-01）：7 歲或以上先出 chip（6 歲或以下全部一樣 = 中性）。"""
     info = auto.get("horse_age") or {}
@@ -1070,7 +1080,7 @@ def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict
     venue = _same_distance_venue_tags(auto)
     if venue:   # 同一件事（同程）只出一個 chip：場地 chip 已講晒 distance_fit
         special = [t for t in special if t["key"] != "specialist"]
-    special += venue + _horse_age_tag(auto) + _excuse_streak_tag(auto) + _thin_evidence_tag(auto) + _trainer_work_tag(horse) + _performance_figure_tag(auto)
+    special += venue + _horse_age_tag(auto) + _excuse_streak_tag(auto) + _thin_evidence_tag(auto) + _trainer_work_tag(horse) + _performance_figure_tag(auto) + _model_blend_tag(auto)
     lock2 = auto.get("joint_lock2")
     if isinstance(lock2, dict):
         try:

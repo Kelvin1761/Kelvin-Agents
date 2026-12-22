@@ -52,6 +52,7 @@ from hkjc_racing_engine import past_runs
 from hkjc_racing_engine import guest_jockey
 from hkjc_racing_engine import market_history
 from hkjc_racing_engine import draw_style
+from hkjc_racing_engine import model_blend
 from hkjc_racing_engine import incident_history, distance_move
 from hkjc_racing_engine import surface_move
 from hkjc_racing_engine import venue_distance, horse_age, performance_figure, debut_trainer, straight_figure, barrier_trial
@@ -459,6 +460,9 @@ def _refresh_grade_transparency(horses):
         sfg = float(auto.get("straight_figure_delta", 0.0) or 0.0)
         if sfg:
             adjustments.append({"key": "straight_figure", "label": "直路表現數字（實驗性）", "raw": round(sfg, 2)})
+        blend = float(auto.get("model_blend_delta", 0.0) or 0.0)
+        if blend:
+            adjustments.append({"key": "model_blend", "label": "新模型（試上線）", "raw": round(blend, 2)})
         transparency["adjustments"] = adjustments
         # 報告「評分總覽」嘅總分係引擎階段（後置調整之前）印嘅：補一行點樣去到最終分，唔然頂部同總覽對唔上。
         summary = transparency.get("summary")
@@ -1382,6 +1386,9 @@ class HKJCAutoOrchestrator:
         neutral_snapshot = copy.deepcopy(neutral_horses) if foreign_ok else None
         if j1_horses is not None:
             joint_lock2.apply_lock2(horses, j1_horses)
+        else:
+            # 新模型混合（EXP-20261222-38，試上線）：所有後置調整之後、評分構成／排名之前
+            model_blend.apply(logic_data, race_context, race_file.parent)
         _refresh_grade_transparency(horses)
         self._apply_7d_official_ranking(horses)
         # ensure_verdict owns the single deterministic ranking path, including
@@ -1415,6 +1422,8 @@ class HKJCAutoOrchestrator:
             logic_data.pop("foreign_scored", None)
             if j1_horses is not None:
                 joint_lock2.apply_lock2(horses, j1_horses)
+            else:
+                model_blend.apply(logic_data, race_context, race_file.parent)
             _refresh_grade_transparency(horses)
             self._apply_7d_official_ranking(horses)
             ensure_verdict(logic_data)

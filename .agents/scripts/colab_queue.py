@@ -18,6 +18,9 @@ from types import SimpleNamespace
 import uuid
 from zoneinfo import ZoneInfo
 
+# shared_wong_choi 都有一個 colab_job.py；一定要用同目錄呢份（有上傳閘嗰份）。
+if str(Path(__file__).resolve().parent) != sys.path[0]:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 import colab_job
 import codex_delegate
 

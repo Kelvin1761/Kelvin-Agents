@@ -83,7 +83,7 @@ def load_engine(engine_dir: Path):
 
     disabled_adjustments = set()
     if package == "hkjc_racing_engine":
-        disabled_adjustments = {name for name in ("draw_style", "surface_move", "thin_evidence")
+        disabled_adjustments = {name for name in ("draw_style", "surface_move", "thin_evidence", "model_blend")
                                 if not importlib.import_module(f"{package}.{name}").ENABLED}
 
     weights = dict(scoring.MATRIX_WEIGHTS)

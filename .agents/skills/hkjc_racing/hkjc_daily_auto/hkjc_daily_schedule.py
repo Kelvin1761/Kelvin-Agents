@@ -75,6 +75,7 @@ from wongchoi_paths import (  # noqa: E402
 
 TIMEZONE = "Australia/Sydney"
 DISCOVERY_URL = "https://racing.hkjc.com/zh-hk/local/information/racecard"
+HKJC_AUTO_ORCHESTRATOR = HERE.parent / "hkjc_wong_choi_auto" / "scripts" / "hkjc_auto_orchestrator.py"
 HKJC_ORCHESTRATOR = (
     PROJECT_ROOT
     / ".agents/skills/hkjc_racing/hkjc_wong_choi/scripts/hkjc_orchestrator.py"
@@ -352,6 +353,48 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
         for line in output.splitlines()[-20:]:
             log("   | " + line)
     return completed.returncode, output
+
+
+BLEND_OUTPUTS = ("Race_*_Logic.json", "Race_*_Auto_Analysis.md", "Race_*_Auto_Scoring.csv",
+                 "HKJC_Auto_Scoring.csv", "Data_Health.json", "Data_Health.md")
+
+
+def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str:
+    """新模型混合（EXP-20261222-38）：攞預測 → 帶住 WC_HKJC_MODEL_BLEND=1 重新評分一次。
+
+    任何一步失敗都還原第一次評分嘅輸出，照發現有模型；永遠唔會令 prerace 失敗。
+    """
+    path = f"{Path.home() / '.local/bin'}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '/usr/bin:/bin')}"
+    code, output = run_cmd([sys.executable, str(HERE / "hkjc_model_blend_live.py"), str(meeting_dir)],
+                           timeout=1500, env_overlay={"PATH": path})
+    refreshed = code == 0
+    if not refreshed:
+        log(f"⚠️ 新模型預測更新失敗：{output[-300:]}")
+    with tempfile.TemporaryDirectory(prefix="hkjc-blend-backup-") as backup:
+        originals = {p for pattern in BLEND_OUTPUTS for p in meeting_dir.glob(pattern) if p.is_file()}
+        for p in originals:
+            shutil.copy2(p, Path(backup) / p.name)
+        code, output = 1, ""
+        try:
+            code, output = run_cmd(
+                [sys.executable, str(HKJC_AUTO_ORCHESTRATOR), str(meeting_dir), "--validate-engine"], timeout=1200,
+                env_overlay={"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1", "WC_HKJC_MODEL_BLEND": "1",
+                             "WC_HKJC_STATS_ROOT": stats_root, "WC_DISABLE_POST_SUCCESS_DEPLOY": "1"})
+        finally:
+            if code != 0:
+                for p in {q for pattern in BLEND_OUTPUTS for q in meeting_dir.glob(pattern)} - originals:
+                    p.unlink()
+                for p in originals:
+                    temp = p.with_name(f".{p.name}.restore")
+                    shutil.copy2(Path(backup) / p.name, temp)
+                    os.replace(temp, p)
+    if code != 0:
+        log(f"⚠️ 新模型混合重評失敗，已還原現有模型輸出：{output[-300:]}")
+        return "failed_restored"
+    states = [json.loads(p.read_text(encoding="utf-8")).get("python_auto_model_blend") or {} for p in sorted(meeting_dir.glob("Race_*_Logic.json"))]
+    used = sum(bool(s.get("applied")) for s in states)
+    log(f"新模型混合：{used}/{len(states)} 場用咗（預測{'已更新' if refreshed else '未更新'}）")
+    return f"applied_{used}_of_{len(states)}"
 
 
 def _shadow_deadline(meeting_dir: Path, now: datetime) -> float:
@@ -1564,6 +1607,12 @@ def _run_prerace_impl(
                     log(shadow_output[-500:])
     except Exception as exc:  # observation must never block the production run
         log(f"⚠️ scratched starts shadow 失敗：{type(exc).__name__}: {exc}")
+    try:   # 一定要喺退出對照之後（佢同純引擎輸出逐位比較）、快照之前
+        with timed_prerace_step("model_blend") as step:
+            step["result"] = "failed"
+            step["result"] = apply_model_blend(meeting_dir, gate_mode, frozen_stats.name)
+    except Exception as exc:  # noqa: BLE001 — 混合永遠唔可以阻住現有模型發佈
+        log(f"⚠️ 新模型混合失敗：{type(exc).__name__}: {exc}")
     finally:
         frozen_stats.cleanup()
     try:

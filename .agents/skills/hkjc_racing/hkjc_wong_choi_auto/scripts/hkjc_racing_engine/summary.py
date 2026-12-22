@@ -426,6 +426,10 @@ def race_summary(ranking: list[dict], logic_data: dict | None = None) -> dict:
     bf = battlefield(logic_data) if logic_data else None
     if logic_data:
         items += _items(logic_data, ranking, bf)
+    blend = (logic_data or {}).get("python_auto_model_blend")
+    if isinstance(blend, dict):
+        items.append({"kind": "mix", "title": "今場模型", "horses": [],
+                      "text": "混合新模型（試上線・forward 監察中）" if blend.get("applied") else f"用返現有模型：{blend.get('reason') or '新模型未能使用'}"})
     lines = []
     for it in items:
         if it["kind"] == "top":

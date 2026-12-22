@@ -1020,3 +1020,5 @@
 - [EXP-20261222-31](EXP-20261222-31-hkjc-venue-move-retest.md) — HKJC 跑馬地↔沙田草地轉場四季重測 Δlog-loss −0.00057，過唔到 Holm（p .0139 > .0125）→ 維持退回，等 Kelvin
 - [EXP-20261222-36](EXP-20261222-36-hkjc-tabicl-paper-forward.md) — HKJC TabICL 新模型紙上並排 forward（預先登記；300 場中期、700 場判；未入分）
 - [EXP-20261222-03](EXP-20261222-03-hkjc-tabiclv2.md) — HKJC TabICLv2 挑戰者：dev 三季有額外資訊（混合 Δnll +0.0180／場），仍輸市場；轉 EXP-20261222-36 forward
+- [EXP-20261222-37](EXP-20261222-37-hkjc-tabicl-exotics.md) — HKJC 新模型揀組合：位置 Q 命中 +1.82pp 過 Holm，連贏／三重彩／三T 唔過；全部彩池歷史回報仍然負
+- [EXP-20261222-38](EXP-20261222-38-hkjc-tabicl-blend-live.md) — HKJC 混合（現有＋TabICL）試上線＋撤回監察（300／700 場），Kelvin 12-22 批

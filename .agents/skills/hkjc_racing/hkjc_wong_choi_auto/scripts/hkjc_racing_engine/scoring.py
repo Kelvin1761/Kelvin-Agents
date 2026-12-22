@@ -181,6 +181,12 @@ RANKING_ADJUSTMENTS = (
         "formula": "只限沙田直路 1000 米：5.04·(gap − 場均) − 0.16·(有 gap − 場均)（原始分）；gap = 最近 6 仗直路表現數字（≥1 仗）− 最近 6 仗整體（≥2 仗），都換算今仗負磅（hkjc_racing_engine/straight_figure.py、performance_figure.segment_gap）",
         "missing": "冇直路往績或者整體少過 2 仗 = gap 0、有 gap 旗 0；唔係直路 = 不套用",
     },
+    {
+        "key": "model_blend",
+        "label": "新模型混合（EXP-20261222-38）",
+        "formula": "試上線・forward 監察中；10·(a·原始分/10 + b·logit(新模型入位機率))/β0 − 原始分，再減場均（場內零和；hkjc_racing_engine/model_blend.py，係數凍結喺 resources/hkjc_model_blend.json）；所有其他調整之後先加",
+        "missing": "冇賽前預測、缺馬、換騎師／檔位／負磅 = 成場不套用，照現有模型，並喺全場重點寫明原因",
+    },
 )
 
 DEBUT_MATRIX_WEIGHTS = dimensions.debut_weights()

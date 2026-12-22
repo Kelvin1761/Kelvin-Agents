@@ -59,6 +59,7 @@ class ForwardTest:
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
+    ForwardTest("model_blend_live", "混合試上線撤回監察", "EXP-20261222-38", "model_blend", 300, since="2026-12-23", action="300 場上界 < 0 建議撤回；700 場下界 > 0 留低，否則建議撤回，等 Kelvin"),
     ForwardTest("draw_style_reopen_v2", "檔位×跑法重開撤回監察", "EXP-20261222-32", "harness_ab", 300,
                 since="2026-12-23", arm="docs/experiments/patches/hkjc_arm_draw_style_revert.py", direction="OFF − ON",
                 history="四季 dev PASS：Δlog-loss −0.00076 [−0.00127,−0.00026]；首季無修正",
@@ -791,6 +792,17 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                 "note": note, "verdict": judged.get("verdict"),
                 "needs_decision": judged.get("needs_decision", any(x in judged.get("line", "") for x in ("建議", "等 Kelvin", "等你"))),
                 "first_enough_notify": judged.get("first_enough_notify", False)}
+    if test.kind == "model_blend":
+        item = (tracker.get("model_blend_progress") or {})
+        if item.get("error"):
+            return {"count": None, "minimum": test.minimum, "status": "unknown", "note": item["error"]}
+        frozen = tracker.get("model_blend_judgments", {})
+        minimum = 700 if "300" in frozen else 300
+        latest = frozen.get("700") or frozen.get("300")
+        note = latest.get("line", "") if latest else "已核實賽前快照及賽果配對"
+        if item.get("unavailable"):
+            note += "；連續兩日用唔到"
+        return {"count": item.get("count", 0), "minimum": minimum, "status": "decided" if "700" in frozen else "collecting", "note": note, "verdict": latest.get("verdict") if latest else None, "needs_decision": bool(latest and "建議撤回" in latest["verdict"])}
     if test.kind == "state_judge":
         frozen = state.get(test.state_key)
         if isinstance(frozen, dict) and frozen.get("line"):
@@ -1006,6 +1018,8 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                 tracker["judged"][test.key] = {"line": item["note"], "count": item["count"],
                     "verdict": item["verdict"], "needs_decision": item.get("needs_decision", False),
                     "first_enough_notify": True, "decided_at": datetime.now(timezone.utc).isoformat()}
+        if test.kind == "model_blend":
+            _judge_model_blend(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat(), notify, persist)
         if test.kind == "benter_stage2":
             _judge_benter(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
         if test.kind == "benter_place":
@@ -1227,6 +1241,57 @@ def _judge_benter(test, tracker, root, stamp):
             judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
     except Exception as exc:
         progress[test.key] = {"error": f"評估失敗：{type(exc).__name__}: {exc}"}
+
+
+def _judge_model_blend(test, tracker, root, stamp, notify, persist):
+    from hkjc_model_blend_forward import collect, evaluate
+    frozen = tracker.setdefault("model_blend_judgments", {})
+    try:
+        from zoneinfo import ZoneInfo
+        today = datetime.now(ZoneInfo("Asia/Hong_Kong")).date().isoformat()
+        days, usage, rejected = collect(root, test.since, today)
+        dates = sorted(usage)
+        unavailable = len(dates) >= 2 and all(usage[d] and all(x is False for x in usage[d]) for d in dates[-2:])
+        item = {"count": sum(map(len, days.values())), "unavailable": unavailable, "rejected": rejected}
+        tracker["model_blend_progress"] = item
+        for milestone in (300, 700):
+            key = str(milestone)
+            if key in frozen:
+                continue
+            result = evaluate(days, milestone)
+            if result.get("error"):
+                item["error"] = result["error"]
+                break
+            if "verdict" not in result:
+                break
+            result["line"] = (f"{milestone} 場：Δnll {result['mean']:+.6f}，"
+                              f"95% CI {result['ci']} → {result['verdict']}")
+            frozen[key] = {**result, "decided_at": stamp()}
+            if persist:
+                persist()
+    except Exception as exc:
+        tracker["model_blend_progress"] = {"error": f"評估失敗，未凍結：{type(exc).__name__}: {exc}"}
+    notified = tracker.setdefault("model_blend_notified", {})
+    for key in ("300", "700"):
+        if key in frozen and not notified.get(key):
+            try:
+                if notify(f"⏰ {test.label}：{frozen[key]['line']}；不會自動改模型"):
+                    notified[key] = True
+                    if persist:
+                        persist()
+            except Exception as exc:
+                print(f"forward 通知失敗：{test.key}: {exc}")
+    item = tracker.get("model_blend_progress", {})
+    if item.get("unavailable") and not notified.get("unavailable"):
+        try:
+            if notify(f"⚠️ {test.label}：連續兩日用唔到，請檢查"):
+                notified["unavailable"] = True
+                if persist:
+                    persist()
+        except Exception as exc:
+            print(f"forward 通知失敗：{test.key}: {exc}")
+    elif not item.get("unavailable") and not item.get("error"):
+        notified.pop("unavailable", None)
 
 
 def _judge_scratched_starts(test, tracker, root, stamp):

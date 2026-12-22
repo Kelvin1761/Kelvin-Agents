@@ -162,6 +162,8 @@ def prepare(meeting, out, *, allow_paper_root=False):
             if not all(k in a for k in ('ability_score_raw', 'matrix_scores', 'feature_scores', 'derived_feature_scores', 'reason_codes')):
                 raise ValueError(f'R{race} #{n}: incomplete engine fields')
             raw = num(a['ability_score_raw'])
+            # 訓練時引擎分冇呢兩項；唔扣走混合就會自己餵自己（EXP-20261222-38）。
+            raw = round(raw - float(a.get('model_blend_delta') or 0.0) - float(a.get('draw_style_delta') or 0.0), 4)
             if not math.isfinite(raw): raise ValueError('invalid engine raw')
             matrix = a['matrix_scores']
             if not isinstance(matrix, dict) or not isinstance(a['feature_scores'], dict) or not isinstance(a['derived_feature_scores'], dict):
@@ -274,7 +276,7 @@ def remove_withdrawals(seal, withdrawn):
     return remaining
 
 
-def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, upload_dir=None):
+def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, upload_dir=None, timeout=1800):
     import colab_queue
     root = Path(root).resolve()
     train_dir = Path(train_dir)
@@ -330,7 +332,7 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, up
             args = {'script': str(CLOUD), 'input': [*(str(p.resolve()) for p in paths), str(upload_csv)],
                     'job_category': 'hkjc_tabicl_prerace', 'first_race_start': first,
                     'prepare_manifest': str(dest / 'manifest.json'), 'input_sha256': key, 'manifest_sha256': manifest_key,
-                    'gpu': 'T4', 'timeout': 1800, 'pip': ['tabicl'],
+                    'gpu': 'T4', 'timeout': timeout, 'pip': ['tabicl'],
                     'output': ['/content/pred.csv', '/content/pred_meta.json']}
             ident = 'hkt-' + identity
             if any((p / (ident + '.json')).exists() for p in [q.root / 'failed']):
