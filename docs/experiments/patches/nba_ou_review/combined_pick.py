@@ -4,7 +4,7 @@ from pathlib import Path
 src = (Path(__file__).with_name('one_a_night.py')).read_text().split("KEYS = {")[0]
 src = src.replace("day = led.stem; act = {}", "day = led.stem; act = {}\n    if day > '2026-12-07': break").replace("a = act.get((tag, c['player'], c['market']))", "a = act.get((tag, c['player'], c['market']))", 1)
 src = src.replace("games[(day, tag)] = (odds, side)", "games[(day, tag)] = (odds, side); ACT.update({(day,)+k: v for k, v in act.items()}); PH[(day, tag)] = d")
-exec(compile("ACT = {}; PH = {}\n" + src, str(Path(__file__).with_name('one_a_night.py')), 'exec'), dict(globals(), __file__=str(Path(__file__).with_name('one_a_night.py'))), globals())
+exec(compile('ACT = {}; PH = {}\n' + src, 'one_a_night.py', 'exec'), globals())
 from nba_daily_auto import nba_bonus_sgm as B
 from nba_engine.legs import build_legs
 from nba_engine.slips.joint import outcomes
