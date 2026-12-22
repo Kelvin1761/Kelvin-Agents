@@ -1017,3 +1017,5 @@
 - [EXP-20261222-12](EXP-20261222-12-nba-refund-price-band.md) — Bet Return 三腳退款對單腳賠率：里程碑 1.15–1.50 連退款 +15%～+18%（CI >0），普通 ROI 全負；退款價值嚟自結構，唔係模型。待 Kelvin 決定。
 - [EXP-20261222-13](EXP-20261222-13-nba-bet-return-combined-pick.md) — 每晚一張 Bet Return 精選由大細高緩衝同里程碑三腳一齊揀（連退款 EV 最高、≥2 倍，Kelvin 批）；紙上，未證實賺錢。
 - [EXP-20261222-32](EXP-20261222-32-forward-vs-history-audit.md) — Forward 盤點：60 場判法有 21% 機會錯手退回有用組件；重測分類同規則（預先登記）
+- [EXP-20261222-36](EXP-20261222-36-hkjc-tabicl-paper-forward.md) — HKJC TabICL 新模型紙上並排 forward（預先登記；300 場中期、700 場判；未入分）
+- [EXP-20261222-03](EXP-20261222-03-hkjc-tabiclv2.md) — HKJC TabICLv2 挑戰者：dev 三季有額外資訊（混合 Δnll +0.0180／場），仍輸市場；轉 EXP-20261222-36 forward
