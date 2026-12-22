@@ -413,6 +413,30 @@ def _surface_move_tags(horse: dict, auto: dict) -> list[dict]:
     return out
 
 
+def _unscored_venue_notice(horse: dict, race_context: dict) -> dict | None:
+    """退回入分後，沿用引擎旗標顯示事實；歷史不完整不聲稱初次。"""
+    from . import surface_move
+    if surface_move.ENABLED:
+        return None
+    today = surface_move.today_surface(race_context)
+    hist = [h for h in _hist(horse) if h.get("surface") in surface_move.SURFACES]
+    if not hist or today not in surface_move.SURFACES:
+        return None
+    flags = surface_move.flags(horse, today)
+    parts = [surface_move.LABEL[k] for k in ("hv_to_st", "st_to_hv") if flags[k]]
+    try:
+        complete = int((horse.get("_data") or {}).get("hk_starts") or 0) > 0 and len(hist) >= int(horse["_data"]["hk_starts"])
+    except (ValueError, TypeError):
+        complete = False
+    if complete:
+        parts += [surface_move.LABEL[k] for k in ("first_st", "first_awt") if flags[k]]
+        if today == "谷草" and not any(h.get("surface") == "谷草" for h in hist):
+            parts.append("初次跑馬地")
+    if not parts:
+        return None
+    return {"label": "、".join(parts), "why": "香港賽前往績：" + "、".join(parts) + "；提示未入分。"}
+
+
 def _same_distance_venue_tags(auto: dict) -> list[dict]:
     """同程上名要同場地（EXP-20261119-01）：同程上名全部喺另一場地 → 一個 chip 講晒（連 distance_fit 嗰 +0.43）。"""
     from .venue_distance import label
@@ -1114,9 +1138,17 @@ def race_tags(logic_data: dict, meeting_dir: Path | None = None) -> dict:
         dims = [x for x in dims if x is not None]
         field_dim_mean = sum(dims) / len(dims) if len(dims) >= 2 else 0.0   # 得一匹（測試）= 冇對手可比
         for no, h in horses.items():
-            if surface_notices.get(no):
-                info = surface_notices[no]
-                extra.setdefault(no, []).append(_tag("surface_notice", info["label"], info["tone"], why=info["why"]))
+            info = surface_notices.get(no)
+            venue_info = _unscored_venue_notice(h, meta["race_context"])
+            if info:
+                label = info["label"]
+                why = info["why"]
+                if venue_info:
+                    label += "、" + venue_info["label"]
+                    why += " " + venue_info["why"]
+                extra.setdefault(no, []).append(_tag("surface_notice", label, info["tone"], why=why))
+            elif venue_info:
+                extra.setdefault(no, []).append(_tag("venue_notice", venue_info["label"], "note", why=venue_info["why"]))
             extra.setdefault(no, []).extend(_debut_trainer_tag(h, meta) + _trial_time_tag(h, meta) + _foreign_tag(h, (logic_data.get('foreign_scored') or {}).get('horses', {}).get(no)) + _form_pattern_tags(h, meta)
                                             + _draw_tags(h, h["python_auto"], field_dim_mean) + _incident_tag(h["python_auto"])
                                             + _trainer_pattern_tags(h, meta, gear.get(no, [])))
