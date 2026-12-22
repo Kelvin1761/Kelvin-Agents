@@ -70,8 +70,8 @@ def diagnose(tracking, day, *, proof=None):
                 return result('conflict', 'tracking_date_mismatch')
             continue
         tag = row.get('game_tag')
-        if (not isinstance(tag, str) or not _TAG.fullmatch(tag) or row.get('tracking_kind') != 'featured'
-                or row.get('id') != f'nba:{day}:{tag}:featured' or row.get('state') not in _STATES
+        if (not isinstance(tag, str) or not _TAG.fullmatch(tag) or row.get('tracking_kind') not in ('featured', 'featured_backfill')
+                or row.get('id') != f'nba:{day}:{tag}:featured' + ('-backfill' if row['tracking_kind'] == 'featured_backfill' else '') or row.get('state') not in _STATES
                 or not isinstance(row.get('legs'), list) or len(row['legs']) != 1
                 or not isinstance(row['legs'][0], dict)):
             return result('unknown', 'invalid_record')

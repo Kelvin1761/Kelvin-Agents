@@ -261,7 +261,9 @@ def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
     import nba_daily_schedule as schedule
 
     src = inspect.getsource(schedule.run_pregame)
-    assert src.index('_ou_sgm_after_publish(') > src.index('_sgm_buffer_after_publish(')
+    # Kelvin 2026-12-22：大細 SGM 要同其他單一齊出 → 主 deploy 之前開始同等候，之後先補發
+    publish = src.index('_deploy("NBA Wong Choi scheduled pregame"')
+    assert src.index('_start_paper_sgm(') < src.index('_wait_paper_sgm(') < src.index('_wait_side_slips(') < publish < src.index('_finish_paper_sgm(')
 
     class Log:
         def __init__(self):
@@ -269,23 +271,6 @@ def test_schedule_ou_sgm_isolation_and_order(monkeypatch, tmp_path):
 
         def step(self, *args, **kwargs):
             self.calls.append((args, kwargs))
-
-    log = Log()
-    deployed = []
-    monkeypatch.setattr(schedule, '_deploy', lambda *a: deployed.append(a) or 'ok')
-    responses = [SimpleNamespace(stdout='no_selections\n'), subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
-    def fake_run(*a, **k):
-        item = responses.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
-    monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
-    schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, log)
-    assert [c[0] for c in log.calls[:2]] == [('ou_sgm_over_record', 'ok'), ('ou_sgm_buffer_record', 'shadow_timeout')]
-    # high value arm 已停（EXP-20261222-07）：唔會再叫第二條
-    # Sportsbet 版失敗唔會阻住 Ladbrokes 版（EXP-20261222-08）
-    assert [c[0][0] for c in log.calls] == ['ou_sgm_over_record', 'ou_sgm_buffer_record', 'ou_sgm_ladbrokes_record', 'ou_sgm_dashboard']
-    assert len(deployed) == 1 and responses == []
 
     # _ou_sgm_step isolates failure in one arm
     log2 = Log()
@@ -404,38 +389,82 @@ def test_settle_void_with_missing_leg_and_wrong_day_or_outcome(tmp_path, monkeyp
     assert ou.settle('2026-12-23', tmp_path, tmp_path, ou.BUFFER) == 0
 
 
-def test_schedule_timeout_log_failure_never_raises(monkeypatch, tmp_path):
+def _paper_sgm(monkeypatch, tmp_path, responses, side_slips=None):
     import nba_daily_schedule as schedule
 
-    calls = []
-
-    class BrokenLog:
-        def step(self, step, status, **kwargs):
-            calls.append((step, status))
-            if status == 'shadow_timeout':
-                raise OSError('disk full')
-
-    deployed = []
+    deployed, commands, responses = [], [], list(responses)
     monkeypatch.setattr(schedule, '_deploy', lambda *a: deployed.append(a) or 'ok')
-    responses = [SimpleNamespace(stdout='no_selections\n'), subprocess.TimeoutExpired(['py'], 600), SimpleNamespace(stdout='recorded\n')]
 
-    def fake_run(*a, **k):
+    def fake_run(command, **kwargs):
+        assert kwargs['timeout'] == 600
+        commands.append(command[2])
         item = responses.pop(0)
+        if callable(item):
+            item = item()
         if isinstance(item, Exception):
             raise item
-        return item
+        return SimpleNamespace(stdout=item + '\n')
 
     monkeypatch.setattr(schedule.subprocess, 'run', fake_run)
-    schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, BrokenLog())
-    assert calls == [('ou_sgm_over_record', 'ok'), ('ou_sgm_buffer_record', 'shadow_timeout'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+    return schedule, schedule._PaperSgmJob('2026-12-23', tmp_path, tmp_path, side_slips), deployed, commands
+
+
+class _BrokenLog:
+    def __init__(self):
+        self.calls = []
+
+    def step(self, step, status, **kwargs):
+        self.calls.append((step, status))
+        if status in ('shadow_timeout', 'late'):
+            raise OSError('disk full')
+
+
+def test_paper_sgm_finished_before_publish_needs_no_second_deploy(monkeypatch, tmp_path):
+    waited = []
+    side = SimpleNamespace(wait=lambda timeout: waited.append(timeout))
+    schedule, job, deployed, commands = _paper_sgm(
+        monkeypatch, tmp_path, ['recorded', subprocess.TimeoutExpired(['py'], 600), 'recorded', RuntimeError('x')], side)
+    log = _BrokenLog()
+    job.thread.start()
+    schedule._wait_paper_sgm(job, log, timeout=10)
+    job.published = len(job.done)
+    schedule._finish_paper_sgm(job, tmp_path, log)
+    # 一個失敗唔會阻住其他；Ladbrokes 版等側單鏈抓完盤口先行
+    assert log.calls == [('ou_sgm_over_record', 'ok'), ('ou_sgm_buffer_record', 'shadow_timeout'),
+                         ('ou_sgm_ladbrokes_record', 'ok'), ('sgm_buffer_record', 'failed')]
+    assert waited == [900] and 's.OVER' in commands[0] and not deployed
+
+
+def test_paper_sgm_late_ticket_is_published_once(monkeypatch, tmp_path):
+    import threading
+    gate = threading.Event()
+
+    def late():
+        gate.wait(10)
+        return 'recorded'
+
+    schedule, job, deployed, _ = _paper_sgm(monkeypatch, tmp_path, ['no_selections', late, 'recorded', 'recorded'])
+    log = _BrokenLog()
+    job.thread.start()
+    schedule._wait_paper_sgm(job, log, timeout=0.3)
+    assert log.calls == [('ou_sgm_over_record', 'ok'), ('paper_sgm', 'late')] and not deployed
+    job.published = len(job.done)
+    schedule._finish_paper_sgm(job, tmp_path, log, timeout=0.1)   # 收尾有上限，唔會霸住 production 鎖
+    assert log.calls[-1] == ('paper_sgm', 'abandoned') and not deployed
+    gate.set()
+    schedule._finish_paper_sgm(job, tmp_path, log)
+    assert len(deployed) == 1 and log.calls[-1] == ('paper_sgm_dashboard', 'ok')
+    schedule._wait_paper_sgm(None, log)
+    schedule._finish_paper_sgm(None, tmp_path, log)
     assert len(deployed) == 1
 
-    # 三邊都記錄：仍然只 deploy 一次
-    calls.clear()
-    deployed.clear()
-    responses += [SimpleNamespace(stdout='recorded\n')] * 3
-    schedule._ou_sgm_after_publish('2026-12-23', tmp_path, tmp_path, BrokenLog())
-    assert calls == [('ou_sgm_over_record', 'ok'), ('ou_sgm_buffer_record', 'ok'), ('ou_sgm_ladbrokes_record', 'ok'), ('ou_sgm_dashboard', 'ok')]
+
+def test_late_ladbrokes_cross_quote_is_published(monkeypatch, tmp_path):
+    schedule, job, deployed, _ = _paper_sgm(monkeypatch, tmp_path, ['recorded', 'recorded', 'no_selections', 'no_selections'])
+    job.run()
+    job.published = 2
+    job.thread = SimpleNamespace(join=lambda t: None, is_alive=lambda: False)
+    schedule._finish_paper_sgm(job, tmp_path, _BrokenLog())
     assert len(deployed) == 1
 
 

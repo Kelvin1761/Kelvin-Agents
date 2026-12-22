@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time as _time
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta, timezone
@@ -1035,27 +1036,6 @@ def _sgm_buffer_step(day: str, log: Any, *, snapshot: Path | None = None) -> Non
             pass
 
 
-def _sgm_buffer_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> None:
-    """Bound paper quote work independently, after all production publication."""
-    try:
-        code = (f"import sys; sys.path[:0] = {[str(PROJECT_ROOT), str(NBA_SKILL)]!r}; "
-                "import nba_sgm_buffer_shadow as s; "
-                "print(s.record(sys.argv[1], sys.argv[2], sys.argv[3]))")
-        result = subprocess.run([sys.executable, '-c', code, day, str(snapshot), str(NBA_ANALYSIS)],
-                                cwd=HERE, capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=True)
-        outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
-        log.step('sgm_buffer_record', 'ok', result=outcome)
-        if outcome == 'recorded':
-            log.step('sgm_buffer_dashboard', _deploy('NBA SGM buffer shadow update', folder))
-    except subprocess.TimeoutExpired:
-        log.step('sgm_buffer_record', 'shadow_timeout')
-    except Exception as exc:  # Shadow and its deployment cannot undo published content.
-        try:
-            log.step('sgm_buffer_record', 'failed', error=f'{type(exc).__name__}: {exc}')
-        except Exception:
-            pass
-
-
 def _ou_sgm_step(day: str, log: Any) -> None:
     """Settle paper O/U SGM arms independently; failures never interrupt production or v1."""
     def sportsbet():
@@ -1117,42 +1097,101 @@ def _ou_coverage_notice(day: str, folder: Path, tags: list[str], log: Any) -> No
             pass
 
 
-def _ou_sgm_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> None:
-    """Record the O/U SGM paper arm in a bounded subprocess after publication."""
-    # high value arm 已停（Kelvin 2026-12-22，出第一張單之前；EXP-20261222-07）。
-    # Ladbrokes 版一定要排喺 Sportsbet 後面：佢會攞 Sportsbet 已揀嗰批單問同腳報價（EXP-20261222-08）。
-    # 「只揀大」係主力（Kelvin 2026-12-22，EXP-20261222-22），行先；混合版做對照。
-    arms = (("nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.OVER))", 'ou_sgm_over_record'),
-            ("nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.BUFFER))", 'ou_sgm_buffer_record'),
-            ("nba_ou_sgm_ladbrokes as s; print(s.record(*sys.argv[1:5]))", 'ou_sgm_ladbrokes_record'))
-    any_recorded = False
-    for call, step in arms:
-        try:
-            code = (f"import sys; sys.path[:0] = {[str(PROJECT_ROOT), str(NBA_SKILL)]!r}; "
-                    "from nba_daily_auto import " + call)
-            result = subprocess.run([sys.executable, '-c', code, day, str(snapshot), str(folder), str(NBA_ANALYSIS)],
-                                    cwd=HERE, capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=True)
-            outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
-            log.step(step, 'ok', result=outcome)
-            if outcome == 'recorded':
-                any_recorded = True
-        except subprocess.TimeoutExpired:
+PAPER_SGM_WAIT_S = 420  # 主 deploy 最多等大細 SGM 幾耐（同側單鏈並行，之後先寫側單 marker）
+PAPER_SGM_FINISH_S = 600  # 發佈之後最多再等幾耐；唔可以無限霸住 production 鎖
+
+
+class _PaperSgmJob:
+    """紙上 SGM（大細只揀大／混合、舊高緩衝、Ladbrokes 大細）喺背景問價，同精選／Bet Return 一次過發佈（Kelvin 2026-12-22）。
+
+    RunLog 唔係 thread-safe，所以背景只收集結果，由主線程 `flush` 寫 log。"""
+
+    # 「只揀大」係主力（EXP-20261222-22），行先；Ladbrokes 版要排喺 Sportsbet 兩版後面：佢會攞已揀嗰批單
+    # 問同腳報價（EXP-20261222-08）。high value arm 已停（EXP-20261222-07）。
+    ARMS = (("from nba_daily_auto import nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.OVER))", 'ou_sgm_over_record'),
+            ("from nba_daily_auto import nba_ou_sgm as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4], s.BUFFER))", 'ou_sgm_buffer_record'),
+            ("from nba_daily_auto import nba_ou_sgm_ladbrokes as s; print(s.record(*sys.argv[1:5]))", 'ou_sgm_ladbrokes_record'),
+            ("import nba_sgm_buffer_shadow as s; print(s.record(sys.argv[1], sys.argv[2], sys.argv[4]))", 'sgm_buffer_record'))
+
+    def __init__(self, day: str, snapshot: Path, folder: Path, side_slips: Any = None) -> None:
+        self.day, self.snapshot, self.folder, self.side_slips = day, snapshot, folder, side_slips
+        self.done: list[tuple[str, str, dict[str, Any]]] = []
+        self.logged = 0
+        self.published = 0  # 主 deploy 開始嗰刻已完成幾多個
+        self.thread = threading.Thread(target=self.run, name="nba-paper-sgm", daemon=True)
+
+    def run(self) -> None:
+        for call, step in self.ARMS:
+            if step == 'ou_sgm_ladbrokes_record' and self.side_slips is not None:
+                try:  # Ladbrokes 盤口由側單鏈抓落嚟，未抓完唔好讀
+                    self.side_slips.wait(timeout=900)
+                except Exception:  # noqa: BLE001 — 冇盤口檔，record 自己會記錄缺口
+                    pass
             try:
-                log.step(step, 'shadow_timeout')
-            except Exception:
-                pass
-        except Exception as exc:  # Shadow and its deployment cannot undo published content.
+                code = f"import sys; sys.path[:0] = {[str(PROJECT_ROOT), str(NBA_SKILL)]!r}; " + call
+                result = subprocess.run(
+                    [sys.executable, '-c', code, self.day, str(self.snapshot), str(self.folder), str(NBA_ANALYSIS)],
+                    cwd=HERE, capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=True)
+                outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
+                self.done.append((step, 'ok', {'result': outcome}))
+            except subprocess.TimeoutExpired:
+                self.done.append((step, 'shadow_timeout', {}))
+            except Exception as exc:  # noqa: BLE001 — 紙上單失敗唔可以影響出單
+                self.done.append((step, 'failed', {'error': f'{type(exc).__name__}: {exc}'}))
+
+    def flush(self, log: Any) -> None:
+        while self.logged < len(self.done):
+            step, status, detail = self.done[self.logged]
+            self.logged += 1
             try:
-                log.step(step, 'failed', error=f'{type(exc).__name__}: {exc}')
-            except Exception:
+                log.step(step, status, **detail)
+            except Exception:  # noqa: BLE001
                 pass
-    if any_recorded:
+
+
+def _start_paper_sgm(day: str, snapshot: Path, folder: Path, side_slips: Any, log: Any) -> Any:
+    try:
+        job = _PaperSgmJob(day, snapshot, folder, side_slips)
+        job.thread.start()
+        return job
+    except Exception as exc:  # noqa: BLE001
+        log.step('paper_sgm', 'failed', error=f'{type(exc).__name__}: {exc}')
+        return None
+
+
+def _wait_paper_sgm(job: Any, log: Any, timeout: float = PAPER_SGM_WAIT_S) -> None:
+    """主 deploy 前等紙上 SGM（有上限）；趕唔切嗰啲由 `_finish_paper_sgm` 補發一次。"""
+    if job is None:
+        return
+    job.thread.join(timeout)
+    job.flush(log)
+    if job.thread.is_alive():
         try:
-            log.step('ou_sgm_dashboard', _deploy('NBA O/U SGM paper update', folder))
+            log.step('paper_sgm', 'late', waited_s=timeout, finished=len(job.done))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _finish_paper_sgm(job: Any, folder: Path, log: Any, timeout: float = PAPER_SGM_FINISH_S) -> None:
+    """等齊紙上 SGM；只有主 deploy 開始之後先記錄到嘅單，先需要再 deploy 一次。"""
+    if job is None:
+        return
+    job.thread.join(timeout)
+    job.flush(log)
+    if job.thread.is_alive():
+        try:
+            log.step('paper_sgm', 'abandoned', waited_s=timeout, finished=len(job.done))
+        except Exception:  # noqa: BLE001
+            pass
+    # Ladbrokes 版冇入選單都可能寫咗「同單報價」，一樣要上板
+    if any(detail.get('result') == 'recorded' or (step == 'ou_sgm_ladbrokes_record' and detail.get('result') == 'no_selections')
+           for step, _, detail in job.done[job.published:]):
+        try:
+            log.step('paper_sgm_dashboard', _deploy('NBA paper SGM update', folder))
         except Exception as exc:  # noqa: BLE001
             try:
-                log.step('ou_sgm_dashboard', 'failed', error=f'{type(exc).__name__}: {exc}')
-            except Exception:
+                log.step('paper_sgm_dashboard', 'failed', error=f'{type(exc).__name__}: {exc}')
+            except Exception:  # noqa: BLE001
                 pass
 
 
@@ -1924,6 +1963,9 @@ def run_pregame(
     if freshness_role is FreshnessRole.PRODUCTION:
         side_slips = _ladbrokes_step(target_date, folder, snapshot, log,
                                      then_bet_return=season_context["automation_mode"] != "shadow")
+    paper_sgm = None
+    if freshness_role is FreshnessRole.PRODUCTION and season_context["automation_mode"] != "shadow":
+        paper_sgm = _start_paper_sgm(target_date, snapshot, folder, side_slips, log)
 
     recorded_snapshot = snapshot
     _market_ledger(
@@ -2025,8 +2067,13 @@ def run_pregame(
         return "complete"
 
     is_preseason = season_context["automation_mode"] == "shadow"
+    # 先等紙上 SGM：側單 marker 要貼住主 deploy 先寫，否則側單鏈會以為主 deploy 已開始而自己多發一次
+    _wait_paper_sgm(paper_sgm, log)
     if not is_preseason and side_slips is not None:
         _wait_side_slips(side_slips, folder, snapshot, log)
+    if paper_sgm is not None:
+        paper_sgm.published = len(paper_sgm.done)
+        paper_sgm.flush(log)
     deploy = (
         "shadow_skipped"
         if is_preseason
@@ -2104,9 +2151,7 @@ def run_pregame(
     _record_featured_shadow(target_date, folder, snapshot, log)
     _sgm_edge_step(target_date, log, snapshot=snapshot, folder=folder)
     _sgm_value_step(log, recorded_snapshot, target_date, event_starts if schedule_events is not None else None)
-    if not is_preseason:
-        _sgm_buffer_after_publish(target_date, snapshot, folder, log)
-        _ou_sgm_after_publish(target_date, snapshot, folder, log)
+    _finish_paper_sgm(paper_sgm, folder, log)
     return "complete"
 
 

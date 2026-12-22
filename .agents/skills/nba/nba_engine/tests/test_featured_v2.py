@@ -66,3 +66,18 @@ def test_model_minutes_ratio_never_falls_back_to_another_model():
     assert len(v2_day([p], {'model': data})[0]) == 1
     leg.update(probability_model_id='nba_engine:ms2m2:test', minutes_ratio_m2=None)
     assert v2_day([p], {'model': data})[2][0]['reason'] == 'unknown'
+
+
+def test_backfill_takes_best_edge_that_passes_every_v2_rule(monkeypatch):
+    from nba_engine import featured
+    base = dict(market="pts", stat="PTS", ou_line=9.5, price=1.9, team="X", side="over", p_model=.6)
+    pool = [{**base, "player": "Unknown", "edge": .13}, {**base, "player": "Good", "edge": .08},
+            {**base, "player": "Lower", "edge": .06}, {**base, "player": "Small", "edge": .04},
+            {**base, "player": "Dear", "edge": .2, "price": 9.0}]
+    monkeypatch.setattr(featured, "candidates", lambda *a: pool)
+    monkeypatch.setattr(featured, "v2_day", lambda picks, sidecars: (
+        ([], picks, [{"reason": "unknown"}]) if picks[0]["player"] == "Unknown" else ([{**picks[0], "rule": featured.V2_RULE}], picks, [])))
+    pick = featured.backfill_pick({}, [], [])
+    assert pick["player"] == "Good" and pick["rule"] == featured.BACKFILL_RULE
+    pool[:] = [pool[0], pool[3], pool[4]]
+    assert featured.backfill_pick({}, [], []) is None

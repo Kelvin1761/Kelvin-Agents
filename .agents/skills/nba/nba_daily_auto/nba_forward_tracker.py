@@ -37,7 +37,7 @@ class ForwardTest:
 # Checkpoint units are fixed by the individual experiment, not by its first letter.
 # 大細三腳 SGM 紙上 arm（同一個評估器）：逐張計普通 ROI。
 _OU_SGM_TESTS = frozenset(("OU_SGM_BUFFER", "OU_SGM_VALUE", "OU_SGM_LADBROKES", "OU_SGM_OVER"))
-_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK"))
+_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK", "FEATURED_BACKFILL"))
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -55,6 +55,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("ou_sgm_ladbrokes", "大細高緩衝 SGM Ladbrokes 紙上（普通 ROI）", "EXP-20261222-08",
                 "docs/experiments/patches/nba_ou_sgm/forward_eval.py", "OU_SGM_LADBROKES",
                 "100 張只報 ROI 同同期差值；唔提早停；由 Kelvin 決定"),
+    ForwardTest("featured_backfill", "大細盤精選補位撤回監察", "EXP-20261222-42",
+                "docs/experiments/patches/nba_featured_backfill/evaluate.py", "FEATURED_BACKFILL",
+                "100 注後 ROI 低於 −5% 建議撤走補位；由 Kelvin 決定"),
     ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
                 "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
                 "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
@@ -523,6 +526,8 @@ def _verdict(result: dict) -> str:
         return "只報結果，由 Kelvin 決定"
     if result.get("test") == "FEATURED_V2_ROLLBACK":
         return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
+    if result.get("test") == "FEATURED_BACKFILL":
+        return "⚠️ 建議撤走補位（Kelvin 決定）" if result.get("withdraw") else "維持補位（Kelvin 決定）"
     if result.get("test") in ("BUF500", "BAL500"):
         return "⛔ STOP 建議（Kelvin 決定）" if result.get("stop") else "➡️ 中期只報（唔判 PASS）"
     if result.get("test") == "3PM_BB":

@@ -16,6 +16,7 @@ from .slips.probability import milestone, side_probability
 
 RULE = "nba-featured-ou-v1"
 V2_RULE = "nba-featured-ou-v2"
+BACKFILL_RULE = "nba-featured-ou-backfill-v1"
 MIN_EDGE = 0.05
 MAX_PRICE = 3.0
 MIN_SIGNED_BUFFER = 0.5
@@ -110,6 +111,20 @@ def v2_day(picks: list[dict], sidecars: dict) -> tuple[list[dict], list[dict], l
                          "signed_buffer": buffer, "p_over_model": p_over})
     return retained, shadow, excluded
 
+
+
+def backfill_pick(odds: dict, legs: list, rows: list, prob: str = "p_final") -> dict | None:
+    """補位（EXP-20261222-42，Kelvin 批）：正選俾 v2 剔走之後，同場過到 v2 全部門檻嘅注入面 edge 最高嗰注。
+
+    計入正式精選；用獨立 rule，v2 forward 唔會讀到。"""
+    from .slips.policies import policy
+    config = policy("featured_ou")
+    pool = [c for c in candidates(odds, legs, prob) if c["edge"] >= config["min_edge"] and c["price"] <= config["price_max"]]
+    for pick in sorted(pool, key=lambda c: (c["edge"], c["player"], c["market"], -c["ou_line"], c["side"]), reverse=True):
+        kept, _, _ = v2_day([pick], {None: {"legs": rows}})
+        if kept:
+            return {**kept[0], "rule": BACKFILL_RULE}
+    return None
 
 
 # Sportsbet's own wording, so a pick can be found on the site: market "{Player} - Points",

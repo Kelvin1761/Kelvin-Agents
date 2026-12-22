@@ -86,6 +86,10 @@ def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
     if pick:
         out += [f"**{_featured_desc(pick)} @{pick['price']:g}** — 模型 {_pct(pick['p_model'])}｜"
                 f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp"]
+    elif diagnostics.get("featured_backfill"):
+        pick = diagnostics["featured_backfill"]
+        out += [f"**{_featured_desc(pick)} @{pick['price']:g}**（補位）— 模型 {_pct(pick['p_model'])}｜"
+                f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp"]
     else:
         exclusions = diagnostics.get("featured_v2_exclusions") or []
         reasons = {"signed_buffer_below_0.5": "緩衝不足", "median_direction_mismatch": "方向唔一致", "mean_direction_mismatch": "方向唔一致", "unknown": "輸入 unknown"}
@@ -200,6 +204,8 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         **({"featured_v1_shadow": [diagnostics["featured_v1_shadow"]] if diagnostics.get("featured_v1_shadow") else [],
             "featured_v2_exclusions": diagnostics.get("featured_v2_exclusions", [])}
            if "featured_v1_shadow" in diagnostics else {}),
+        # 補位（EXP-20261222-42）：分開一欄，等凍結嘅 v2 forward 只讀 featured；發佈面計入精選
+        **({"featured_backfill": [diagnostics["featured_backfill"]]} if diagnostics.get("featured_backfill") else {}),
         "featured_legacy": [diagnostics["featured_legacy"]] if diagnostics.get("featured_legacy") else [],
         "availability": {"meta": dict(meta), "injuries": package.get("injuries") or {}},
     }

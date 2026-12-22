@@ -1023,3 +1023,4 @@
 - [EXP-20261222-37](EXP-20261222-37-hkjc-tabicl-exotics.md) — HKJC 新模型揀組合：位置 Q 命中 +1.82pp 過 Holm，連贏／三重彩／三T 唔過；全部彩池歷史回報仍然負
 - [EXP-20261222-38](EXP-20261222-38-hkjc-tabicl-blend-live.md) — HKJC 混合（現有＋TabICL）試上線＋撤回監察（300／700 場），Kelvin 12-22 批
 - [EXP-20261222-39](EXP-20261222-39-hkjc-kelvin-ticket-shapes.md) — HKJC 照 Kelvin 實際買法：三重彩兩膽拖四 24 注 −34.5%、三匹 Each Way 過 2＋3 關 20 注 −36.1%、分開買 −13.7%；玩法改正上板，全部歷史仍蝕
+- [EXP-20261222-42](EXP-20261222-42-nba-featured-backfill.md) — NBA 大細盤精選補位試上線（Kelvin 12-22 批，計入精選）：歷史約 34 注中 16、ROI 約 −15%；100 注撤回監察

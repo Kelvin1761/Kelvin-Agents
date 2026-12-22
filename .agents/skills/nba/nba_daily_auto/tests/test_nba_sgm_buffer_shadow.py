@@ -210,34 +210,6 @@ def test_calibration_cutoff():
     assert not module.before_cutoff({'settled_at': None})
 
 
-def test_shadow_runs_after_production_publication():
-    import inspect, nba_daily_schedule
-    source = inspect.getsource(nba_daily_schedule.run_pregame)
-    assert source.index('_sgm_buffer_after_publish(') > source.index('_send_featured_card(')
-    assert source.index('_sgm_buffer_after_publish(') > source.index('_deploy("NBA Wong Choi scheduled pregame"')
-
-
-def test_shadow_timeout_and_redeploy(monkeypatch, tmp_path):
-    import subprocess
-    import nba_daily_schedule as schedule
-    class Log:
-        def __init__(self): self.calls = []
-        def step(self, *args, **kwargs): self.calls.append((args, kwargs))
-    log = Log(); deployments = []
-    monkeypatch.setattr(schedule, '_deploy', lambda *args: deployments.append(args) or 'ok')
-    def timeout(*args, **kwargs):
-        assert kwargs['timeout'] == 600
-        raise subprocess.TimeoutExpired(args[0], 600)
-    monkeypatch.setattr(schedule.subprocess, 'run', timeout)
-    schedule._sgm_buffer_after_publish('2026-12-22', tmp_path, tmp_path, log)
-    assert log.calls[0][0] == ('sgm_buffer_record', 'shadow_timeout')
-    assert not deployments
-    from types import SimpleNamespace
-    monkeypatch.setattr(schedule.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout='recorded\n'))
-    schedule._sgm_buffer_after_publish('2026-12-22', tmp_path, tmp_path, log)
-    assert len(deployments) == 1
-
-
 def test_failed_seal_stops_progress_and_reports_day():
     import importlib.util
     path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/nba_sgm_buffer/forward_eval.py'

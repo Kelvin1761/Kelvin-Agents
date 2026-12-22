@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable
 
-from nba_engine.featured import daily_top, describe
+from nba_engine.featured import BACKFILL_RULE, daily_top, describe
 
 HEADER_NOTE = "前向測試 EXP-20261110-01：未證實賺錢，唔好落真錢。每場一注、每日最多 10 注。"
 HOW_TO_FIND = ("Sportsbet 搵法：Basketball → NBA → 揀返場波 → All → 展開 Player Points／Rebounds／Assists／"
@@ -30,6 +30,15 @@ def snapshot_picks(snapshot: Path) -> list[dict]:
         for pick in payload.get("featured") or []:
             if isinstance(pick, dict) and isinstance(pick.get("edge"), (int, float)):
                 picks.append({**pick, "game_tag": tag})
+        if not payload.get("featured"):
+            try:  # 補位壞欄位只可以唔出嗰注，唔可以拖冧成張卡
+                for pick in payload.get("featured_backfill") or []:
+                    row = {**pick, "game_tag": tag}
+                    _line(1, row)
+                    float(row["edge"])
+                    picks.append(row)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass
         for pick in payload.get("featured_v1_shadow", payload.get("featured")) or []:
             if isinstance(pick, dict) and isinstance(pick.get("edge"), (int, float)):
                 baseline.append({**pick, "game_tag": tag})
@@ -38,7 +47,7 @@ def snapshot_picks(snapshot: Path) -> list[dict]:
 
 
 def _line(i: int, pick: dict) -> str:
-    return (f"{i}. {pick['game_tag'].replace('_', '@')}｜{describe(pick)} @{pick['price']:g}\n"
+    return (f"{i}. {pick['game_tag'].replace('_', '@')}｜{describe(pick)} @{pick['price']:g}{'（補位）' if pick.get('rule') == BACKFILL_RULE else ''}\n"
             f"   模型 {pick['p_model'] * 100:.0f}% 對 市場 {pick['p_fair'] * 100:.0f}%（{pick['edge'] * 100:+.1f}pp）")
 
 
@@ -53,7 +62,7 @@ def card(target_date: str, picks: list[dict]) -> str:
 
 
 def postgame_lines(target_date: str, records: Iterable[dict[str, Any]]) -> str | None:
-    rows = [r for r in records if r.get("day") == target_date and r.get("tracking_kind") == "featured"]
+    rows = [r for r in records if r.get("day") == target_date and r.get("tracking_kind") in ("featured", "featured_backfill")]
     if not rows:
         return None
     mark = {"won": "✅", "lost": "❌", "void": "➖", "pending": "⏳"}

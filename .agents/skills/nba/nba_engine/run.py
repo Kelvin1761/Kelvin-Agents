@@ -59,6 +59,8 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
         picked, _, excluded = featured.v2_day([original] if original else [], {None: {"legs": rows}})
         diagnostics["featured"] = picked[0] if picked else None
         diagnostics["featured_v2_exclusions"] = excluded
+        if original and not picked and phase != "PRESEASON":
+            diagnostics["featured_backfill"] = featured.backfill_pick(odds, legs, rows)
     diagnostics["featured_legacy"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs, prob="p_legacy")
     if phase == "PRESEASON":
         diagnostics["no_bet_reason"] = "preseason_shadow_only"

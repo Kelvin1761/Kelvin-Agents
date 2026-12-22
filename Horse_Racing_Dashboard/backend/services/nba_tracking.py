@@ -183,6 +183,35 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
     return out
 
 
+BACKFILL_RULE = 'nba-featured-ou-backfill-v1'
+# 規則 21:00 之後先批，得呢一注由人手（開波前）補記；其他一律唔認
+BACKFILL_MANUAL = ('2026-12-23', 'DET_OKC', 'John Collins', 'pts', 14.5, 'under', 1.8)
+
+
+def _backfill_pick(roots, day, tag, report, sidecar, odds, published):
+    """(補位注, 發佈時間)；冇就 (None, None)。人手補記一定要對得上封存快照同早過開波。"""
+    for pick in sidecar.get('featured_backfill') or []:
+        if _valid_pick(pick) and pick.get('rule') == BACKFILL_RULE:
+            return pick, published
+    if (day, tag) != BACKFILL_MANUAL[:2]:
+        return None, None
+    tip = datetime.fromisoformat(str(odds['event_start_time']).replace('Z', '+00:00'))
+    for root in roots:
+        path = Path(root) / 'forward' / 'featured_backfill_manual_v1.jsonl'
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding='utf-8').splitlines():
+            row = json.loads(line) if line.strip() else {}
+            if (row.get('day'), row.get('game_tag'), row.get('snapshot_id')) != (day, tag, Path(report).parent.name):
+                continue
+            at = datetime.fromisoformat(row['recorded_at'].replace('Z', '+00:00'))
+            pick = row.get('pick') or {}
+            if (at < tip and _valid_pick(pick) and pick.get('rule') == BACKFILL_RULE
+                    and tuple(pick.get(k) for k in ('player', 'market', 'ou_line', 'side', 'price')) == BACKFILL_MANUAL[2:]):
+                return pick, row['recorded_at']
+    return None, None
+
+
 def _featured_buffer(report, pick):
     """Display the same pre-tip signed projection used by the shadow selector."""
     nba = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba'
@@ -316,6 +345,28 @@ def _bet_return_days(ledger_root, reports=None):
                                                                      (reports or {}).get((day['target_date'], p.get('game_tag')), []))}
                                         for p in day.get('picks', [])]})
     return result
+
+
+def _with_ou_leg_why(records, reports):
+    """大細腿借同一球員嘅 milestone 腿（over X.5 == ceil(X.5)+）嘅賽前分析。
+
+    只認同一份快照、同一個模型機率（容差 1e-4，紀錄有四捨五入）；對唔上就冇，唔估。"""
+    out = []
+    for record in records:
+        report = next((p for p in reports.get((record.get('day'), record.get('game_tag')), [])
+                       if Path(p).parent.name == record.get('snapshot_id')), None)
+        legs = []
+        for leg in record.get('legs') or []:
+            why = leg.get('why')
+            if why is None and report is not None and _number(leg.get('ou_line')) and _number(leg.get('p_model')):
+                why = _featured_why(report, {**leg, 'milestone_line': math.ceil(leg['ou_line'])})
+                p = (why or {}).get('p_final')
+                side_p = (1 - p if leg.get('side') == 'under' else p) if _number(p) else None
+                if side_p is None or abs(side_p - leg['p_model']) > 1e-4:
+                    why = None
+            legs.append({**leg, 'why': why})
+        out.append({**record, 'legs': legs})
+    return out
 
 
 def _bet_return_leg_why(pick, legs, reports):
@@ -520,7 +571,7 @@ def _milestone_ticket(day, pick):
             'ev': pick['p_win'] * price - 1, 'ev_return': pick['ev_bonus'], 'state': state,
             'quoted_at': pick.get('quoted_at'),
             'legs': [{'player': leg['player'], 'team': leg.get('team'), 'market': leg['market'], 'side': 'over',
-                      'milestone': leg['line'], 'p_model': leg['p_final'],
+                      'milestone': leg['line'], 'p_model': leg['p_final'], 'why': leg.get('why'),
                       # 單腿價只作顯示；上游容許缺失，總價係獨立嘅真 SGM 報價
                       'price': leg['price'] if usable(leg.get('price')) else None,
                       'edge': leg['p_final'] - 1 / leg['price'] if usable(leg.get('price')) else None} for leg in legs],
@@ -799,7 +850,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                         if read_ok:
                             ladbrokes_read_ids.add(file_id)
         selected, featured_seen, day_picks, production_rules = {}, set(), [], {}
-        featured_baseline = []
+        featured_baseline, backfill_picks = [], []
         def publication_order(row):
             try:
                 role = json.loads((row[1].parent / 'manifest.json').read_text()).get('snapshot_role')
@@ -826,9 +877,18 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                             featured_baseline.append({**pick, 'game_tag': tag})
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
+            # 補位（EXP-20261222-42）獨立處理：壞欄位唔可以影響正式精選同每日頭十場排名
+            try:
+                if tag in featured_seen and not sidecar.get('featured'):
+                    pick, at = _backfill_pick(roots, day, tag, report, sidecar, odds, published)
+                    if pick:
+                        backfill_picks.append((pick, tag, report, odds, at))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                warnings.append(f'featured_backfill_unavailable:{day}:{tag}')
 
         allowed_featured_tags = {p['game_tag'] for p in _daily_top(featured_baseline)}
         day_picks = [row for row in day_picks if row[1] in allowed_featured_tags]
+        backfill_picks = [row for row in backfill_picks if row[1] in allowed_featured_tags]
 
         # 生效日前保持原有排序（published 字串，唔改寫歷史）；生效日起 production 先（Sol 2026-12-02）。
         sgm_order = publication_order if day >= NO_MORNING_CHANGE_FROM else (lambda r: (r[3], str(r[1])))
@@ -925,6 +985,10 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 warnings.append(f'publication_unavailable:{day}:{tag}')
         featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources), sources))
+        # 補位（EXP-20261222-42，Kelvin 2026-12-22 批）：計入正式精選同 ROI 板；tracking_kind 分開，
+        # 等凍結咗嘅 v1／v2 forward 評估照舊只讀原本嗰批。
+        featured_records.extend({**row, 'id': row['id'] + '-backfill', 'tracking_kind': 'featured_backfill'}
+                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources), sources))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
@@ -968,7 +1032,10 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     over = _ou_sgm_records(roots, 'ou_sgm_over_v1.jsonl')
     result['bet_return_picks'] = _bet_return_picks(over, result['bet_return_days'])
     result['ou_sgm_over_records'] = _mark_bet_return_pick(over, result['bet_return_picks'])
-    result['ou_sgm_ladbrokes_records'] = _ou_sgm_records(roots, 'ou_sgm_buffer_ladbrokes_v1.jsonl')
+    result['ou_sgm_ladbrokes_records'] = [{**r, 'book': 'ladbrokes'} for r in _ou_sgm_records(roots, 'ou_sgm_buffer_ladbrokes_v1.jsonl')]
+    # Kelvin 2026-12-22：Bet Return 同大細 SGM 每隻腳都要有「點解揀」（只顯示）
+    for name in ('bet_return_picks', 'ou_sgm_over_records', 'ou_sgm_buffer_records', 'ou_sgm_ladbrokes_records'):
+        result[name] = _with_ou_leg_why(result[name], bet_return_reports)
     result['ou_sgm_value_records'] = _ou_sgm_records(roots, 'ou_sgm_value_v1.jsonl')
     result['ou_sgm_buffer_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_buffer_records'], 'ou_sgm_buffer_v2.jsonl')
     result['ou_sgm_value_baseline'] = _ou_sgm_baseline(roots, ledger_root, result['ou_sgm_value_records'], 'ou_sgm_value_v1.jsonl')
