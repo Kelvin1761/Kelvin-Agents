@@ -1010,3 +1010,5 @@
 - [EXP-20261221-04](EXP-20261221-04-au-betfair-q1q2.md) — AU Betfair 市場走勢 Q1／Q2（EXP-20261106-02）：2,140 場合資格，但 T−5 買賣差 ≤2 格只 15.7%（要 80%）、中間價對 BSP 偏差 0.182（要 ≤0.15）→ 按協議停，冇研究結論；delayed key 報價質素唔夠，等 Kelvin 決定停 logger 定另開協議。
 - [EXP-20261221-03](EXP-20261221-03-hkjc-early90-dev4.md) — HKJC 季初練馬師 90 日（EXP-20261005-01 early90）dev 四季回放：538 場 active 合併 Gold 0.0、Good −0.37pp，CI 跨零；v5.2 REJECT。forward 86 場嘅 +3.49pp 冇重現，判 REJECT、建議唔上線
 - [EXP-20261222-10](EXP-20261222-10-nba-featured-multi.md) — NBA 大細盤精選跨場 multi 回放：v2 2 腳 +24%、3 腳 +72%，但只得 23／12 日、CI 跨零、門檻事後揀；證據不足，等單注 v2 150 注。
+- [EXP-20261222-11](EXP-20261222-11-nba-cross-book-ou-price.md) — NBA 兩間莊家大細盤比價（只睇價）：1,255 盤得 1 個共識 EV >2%，冇 edge，唔開。
+- [EXP-20261222-12](EXP-20261222-12-nba-refund-price-band.md) — Bet Return 三腳退款對單腳賠率：里程碑 1.15–1.50 連退款 +15%～+18%（CI >0），普通 ROI 全負；退款價值嚟自結構，唔係模型。待 Kelvin 決定。
