@@ -1,0 +1,84 @@
+{
+  "schema": "au-tabicl-v3-dedup/v1",
+  "holdout_start": "2026-11-24",
+  "input_features": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-tabicl-20261222/full_v2/features.csv.gz",
+  "input_labels": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-tabicl-20261222/full_v2/labels.csv.gz",
+  "output_dir": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-tabicl-20261222/full_v3",
+  "features_sha256_before": "76b77ef8948337ba2f7e8cc07ced1a965c787b9165e2a7f8cdc8eb8637294e9e",
+  "labels_sha256_before": "823bace86b4e52bcd9983d8a46c05bd4749b9841dc3af9788bd9b15042507bc6",
+  "features_sha256_after": "d9663d3a2deacc08e99a46de236ab5b8d74c54750b8ee34256ccf1d58968f111",
+  "labels_sha256_after": "1bc769324821e1316f1196c600cc93be270221184f33bdbcbdd8bf527cd0d645",
+  "races_before": 4749,
+  "races_after": 4748,
+  "races_dropped": 1,
+  "runners_before": 46709,
+  "runners_after": 46702,
+  "runners_dropped": 7,
+  "days_after": 110,
+  "first_date_after": "2026-08-05",
+  "last_date_after": "2026-11-23",
+  "duplicate_clusters_found": 1,
+  "duplicate_clusters": [
+    {
+      "cluster_id": "2026-10-24|R1|C7",
+      "date": "2026-10-24",
+      "race_no": 1,
+      "kept_race_id": "2026-10-24|2026-10-24 Gold Coast Poly Race 1-8|1",
+      "dropped_race_ids": [
+        "2026-10-24|2026-10-24 Gold Coast Race 1-8|1"
+      ],
+      "tie_dropped_all": false,
+      "pure_match_v3_fraction_winner": "2026-10-24|2026-10-24 Gold Coast Poly Race 1-8|1",
+      "cards": [
+        {
+          "race_id": "2026-10-24|2026-10-24 Gold Coast Poly Race 1-8|1",
+          "matched": 7,
+          "roster_size": 7,
+          "completeness": 1.0,
+          "action": "keep"
+        },
+        {
+          "race_id": "2026-10-24|2026-10-24 Gold Coast Race 1-8|1",
+          "matched": 5,
+          "roster_size": 7,
+          "completeness": 0.714286,
+          "action": "drop"
+        }
+      ],
+      "pair_overlaps": [
+        {
+          "race_a": "2026-10-24|2026-10-24 Gold Coast Poly Race 1-8|1",
+          "race_b": "2026-10-24|2026-10-24 Gold Coast Race 1-8|1",
+          "common_matched_horses": 5,
+          "common_roster_horses": 5
+        }
+      ]
+    }
+  ],
+  "dropped_races": [
+    {
+      "race_id": "2026-10-24|2026-10-24 Gold Coast Race 1-8|1",
+      "date": "2026-10-24",
+      "race_no": 1,
+      "cluster_id": "2026-10-24|R1|C7",
+      "reason": "duplicate_result_lower_matched_count",
+      "matched": 5,
+      "roster_size": 7,
+      "completeness": 0.714286,
+      "kept_race_id": "2026-10-24|2026-10-24 Gold Coast Poly Race 1-8|1"
+    }
+  ],
+  "conflicting_matched_overlaps": [],
+  "match_v3_vs_matched_first_differences": [],
+  "resolution_rule": "Group cards sharing (date, race_no) with >=1 common matched runner and identical finish_pos on all common matched runners. Prefer higher matched count, then exact Fraction(matched, roster_size) via match_v3.resolve_candidates; drop all tied cards on remaining tie.",
+  "exact_line_check": {
+    "passed": true,
+    "features_header_exact_match": true,
+    "labels_header_exact_match": true,
+    "features_kept_lines_exact": 46702,
+    "labels_kept_lines_exact": 46702,
+    "features_dropped_lines": 7,
+    "labels_dropped_lines": 7,
+    "dropped_race_ids_verified": 1
+  }
+}

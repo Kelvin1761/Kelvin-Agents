@@ -1,0 +1,1971 @@
+{
+  "schema": "au-tabicl-eval/v2",
+  "bootstrap": 10000,
+  "seed": 20261222,
+  "dropped_missing_ability_races": 0,
+  "dropped_missing_winner_races_total": 132,
+  "dropped_missing_winner_races_warmup": 7,
+  "dropped_missing_winner_races_scored": 125,
+  "missing_winner_distribution": {
+    "scored_by_date": {
+      "2026-10-20": 8,
+      "2026-10-22": 14,
+      "2026-10-23": 17,
+      "2026-10-24": 20,
+      "2026-10-25": 4,
+      "2026-10-30": 2,
+      "2026-10-31": 3,
+      "2026-11-02": 2,
+      "2026-11-03": 14,
+      "2026-11-06": 1,
+      "2026-11-08": 4,
+      "2026-11-09": 7,
+      "2026-11-11": 7,
+      "2026-11-13": 6,
+      "2026-11-15": 9,
+      "2026-11-20": 5,
+      "2026-11-21": 1,
+      "2026-11-22": 1
+    },
+    "scored_by_venue": {
+      "2026-10-20 Grafton Race 1-8": 8,
+      "2026-10-22 Gosford Race 1-8": 8,
+      "2026-10-22 Ipswich Race 1-6": 6,
+      "2026-10-23 Ballarat Race 1-9": 7,
+      "2026-10-23 Cranbourne Race 1-8": 1,
+      "2026-10-23 Launceston Race 1-8": 1,
+      "2026-10-23 Sunshine Coast Race 1-8": 8,
+      "2026-10-24 Armidale Race 1-6": 6,
+      "2026-10-24 Gold Coast Race 1-8": 7,
+      "2026-10-24 Laverton Race 1-6": 6,
+      "2026-10-24 Toowoomba Race 1-7": 1,
+      "2026-10-25 Coonabarabran Race 1-8": 3,
+      "2026-10-25 Northam Race 1-10": 1,
+      "2026-10-30 Launceston Race 1-10": 1,
+      "2026-10-30 Pakenham Race 1-8": 1,
+      "2026-10-31 Traralgon Race 1-7": 3,
+      "2026-11-02 Corowa Race 1-7": 2,
+      "2026-11-03 Doomben Race 1-10": 10,
+      "2026-11-03 Kembla Grange Race 1-8": 1,
+      "2026-11-03 Muswellbrook Race 1-7": 3,
+      "2026-11-06 Cranbourne Race 1-8": 1,
+      "2026-11-08 Warren Race 1-7": 1,
+      "2026-11-08 York Race 1-8": 3,
+      "2026-11-09 Scone Race 1-7": 7,
+      "2026-11-11 Eagle Farm Race 1-7": 5,
+      "2026-11-11 Launceston Race 1-8": 2,
+      "2026-11-13 Canterbury Race 1-8": 1,
+      "2026-11-13 Pakenham Race 1-8": 2,
+      "2026-11-13 Sunshine Coast Race 1-8": 3,
+      "2026-11-15 Hobart Race 1-8": 1,
+      "2026-11-15 Warwick Race 1-8": 8,
+      "2026-11-20 Gold Coast Race 1-8": 2,
+      "2026-11-20 Launceston Race 1-10": 2,
+      "2026-11-20 Pakenham Race 1-8": 1,
+      "2026-11-21 Toowoomba Race 1-8": 1,
+      "2026-11-22 Bunbury Race 1-8": 1
+    },
+    "scored_by_date_venue": [
+      {
+        "date": "2026-10-20",
+        "venue": "2026-10-20 Grafton Race 1-8",
+        "races": 8
+      },
+      {
+        "date": "2026-10-22",
+        "venue": "2026-10-22 Gosford Race 1-8",
+        "races": 8
+      },
+      {
+        "date": "2026-10-22",
+        "venue": "2026-10-22 Ipswich Race 1-6",
+        "races": 6
+      },
+      {
+        "date": "2026-10-23",
+        "venue": "2026-10-23 Ballarat Race 1-9",
+        "races": 7
+      },
+      {
+        "date": "2026-10-23",
+        "venue": "2026-10-23 Cranbourne Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-10-23",
+        "venue": "2026-10-23 Launceston Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-10-23",
+        "venue": "2026-10-23 Sunshine Coast Race 1-8",
+        "races": 8
+      },
+      {
+        "date": "2026-10-24",
+        "venue": "2026-10-24 Armidale Race 1-6",
+        "races": 6
+      },
+      {
+        "date": "2026-10-24",
+        "venue": "2026-10-24 Gold Coast Race 1-8",
+        "races": 7
+      },
+      {
+        "date": "2026-10-24",
+        "venue": "2026-10-24 Laverton Race 1-6",
+        "races": 6
+      },
+      {
+        "date": "2026-10-24",
+        "venue": "2026-10-24 Toowoomba Race 1-7",
+        "races": 1
+      },
+      {
+        "date": "2026-10-25",
+        "venue": "2026-10-25 Coonabarabran Race 1-8",
+        "races": 3
+      },
+      {
+        "date": "2026-10-25",
+        "venue": "2026-10-25 Northam Race 1-10",
+        "races": 1
+      },
+      {
+        "date": "2026-10-30",
+        "venue": "2026-10-30 Launceston Race 1-10",
+        "races": 1
+      },
+      {
+        "date": "2026-10-30",
+        "venue": "2026-10-30 Pakenham Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-10-31",
+        "venue": "2026-10-31 Traralgon Race 1-7",
+        "races": 3
+      },
+      {
+        "date": "2026-11-02",
+        "venue": "2026-11-02 Corowa Race 1-7",
+        "races": 2
+      },
+      {
+        "date": "2026-11-03",
+        "venue": "2026-11-03 Doomben Race 1-10",
+        "races": 10
+      },
+      {
+        "date": "2026-11-03",
+        "venue": "2026-11-03 Kembla Grange Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-11-03",
+        "venue": "2026-11-03 Muswellbrook Race 1-7",
+        "races": 3
+      },
+      {
+        "date": "2026-11-06",
+        "venue": "2026-11-06 Cranbourne Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-11-08",
+        "venue": "2026-11-08 Warren Race 1-7",
+        "races": 1
+      },
+      {
+        "date": "2026-11-08",
+        "venue": "2026-11-08 York Race 1-8",
+        "races": 3
+      },
+      {
+        "date": "2026-11-09",
+        "venue": "2026-11-09 Scone Race 1-7",
+        "races": 7
+      },
+      {
+        "date": "2026-11-11",
+        "venue": "2026-11-11 Eagle Farm Race 1-7",
+        "races": 5
+      },
+      {
+        "date": "2026-11-11",
+        "venue": "2026-11-11 Launceston Race 1-8",
+        "races": 2
+      },
+      {
+        "date": "2026-11-13",
+        "venue": "2026-11-13 Canterbury Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-11-13",
+        "venue": "2026-11-13 Pakenham Race 1-8",
+        "races": 2
+      },
+      {
+        "date": "2026-11-13",
+        "venue": "2026-11-13 Sunshine Coast Race 1-8",
+        "races": 3
+      },
+      {
+        "date": "2026-11-15",
+        "venue": "2026-11-15 Hobart Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-11-15",
+        "venue": "2026-11-15 Warwick Race 1-8",
+        "races": 8
+      },
+      {
+        "date": "2026-11-20",
+        "venue": "2026-11-20 Gold Coast Race 1-8",
+        "races": 2
+      },
+      {
+        "date": "2026-11-20",
+        "venue": "2026-11-20 Launceston Race 1-10",
+        "races": 2
+      },
+      {
+        "date": "2026-11-20",
+        "venue": "2026-11-20 Pakenham Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-11-21",
+        "venue": "2026-11-21 Toowoomba Race 1-8",
+        "races": 1
+      },
+      {
+        "date": "2026-11-22",
+        "venue": "2026-11-22 Bunbury Race 1-8",
+        "races": 1
+      }
+    ]
+  },
+  "missing_label_runners_in_kept_races": 389,
+  "scored_races": 1600,
+  "scored_days": 36,
+  "scored_date_range": [
+    "2026-10-19",
+    "2026-11-23"
+  ],
+  "complete_races_scored": 1395,
+  "partial_races_scored": 205,
+  "calibration_warmup_fold": 0,
+  "folds": [
+    {
+      "fold": 0,
+      "role": "calibration_warmup",
+      "dates": [
+        "2026-10-05",
+        "2026-10-18"
+      ],
+      "races": 603,
+      "days": 14
+    },
+    {
+      "fold": 1,
+      "role": "scored",
+      "dates": [
+        "2026-10-19",
+        "2026-11-01"
+      ],
+      "races": 599,
+      "days": 14,
+      "weights": {
+        "engine": [
+          0.8654
+        ],
+        "tabicl": [
+          1.0082
+        ],
+        "mix": [
+          0.1435,
+          0.8571
+        ],
+        "tabicl_top3": [
+          1.0254
+        ],
+        "mix_win_top3": [
+          0.0,
+          0.4493,
+          0.5796
+        ]
+      },
+      "mean_nll": {
+        "engine": 1.99915,
+        "tabicl": 1.97932,
+        "mix": 1.97867,
+        "tabicl_top3": 1.9758,
+        "mix_win_top3": 1.97424
+      },
+      "mean_nll_sp": 1.77519,
+      "sp_races": 494
+    },
+    {
+      "fold": 2,
+      "role": "scored",
+      "dates": [
+        "2026-11-02",
+        "2026-11-15"
+      ],
+      "races": 670,
+      "days": 14,
+      "weights": {
+        "engine": [
+          0.8277
+        ],
+        "tabicl": [
+          0.9215
+        ],
+        "mix": [
+          0.1099,
+          0.811
+        ],
+        "tabicl_top3": [
+          0.9646
+        ],
+        "mix_win_top3": [
+          0.0,
+          0.4142,
+          0.5418
+        ]
+      },
+      "mean_nll": {
+        "engine": 1.9056,
+        "tabicl": 1.89877,
+        "mix": 1.89503,
+        "tabicl_top3": 1.89383,
+        "mix_win_top3": 1.89174
+      },
+      "mean_nll_sp": 1.71944,
+      "sp_races": 601
+    },
+    {
+      "fold": 3,
+      "role": "scored",
+      "dates": [
+        "2026-11-16",
+        "2026-11-23"
+      ],
+      "races": 331,
+      "days": 8,
+      "weights": {
+        "engine": [
+          0.8424
+        ],
+        "tabicl": [
+          0.9081
+        ],
+        "mix": [
+          0.2225,
+          0.6907
+        ],
+        "tabicl_top3": [
+          0.9636
+        ],
+        "mix_win_top3": [
+          0.0948,
+          0.3486,
+          0.5055
+        ]
+      },
+      "mean_nll": {
+        "engine": 1.93521,
+        "tabicl": 1.89826,
+        "mix": 1.90037,
+        "tabicl_top3": 1.91058,
+        "mix_win_top3": 1.90229
+      },
+      "mean_nll_sp": 1.73925,
+      "sp_races": 291
+    }
+  ],
+  "arms": {
+    "engine": {
+      "mean_nll": 1.946745,
+      "gold": 0.219375,
+      "good_positional": 0.27875,
+      "top2_any_hit": 0.83375,
+      "champion": 0.2825,
+      "top5_pairwise_auc": 0.689019,
+      "all_pairwise_auc": 0.699394
+    },
+    "tabicl": {
+      "mean_nll": 1.928822,
+      "gold": 0.22125,
+      "good_positional": 0.29,
+      "top2_any_hit": 0.853125,
+      "champion": 0.3025,
+      "top5_pairwise_auc": 0.696498,
+      "all_pairwise_auc": 0.705564
+    },
+    "mix": {
+      "mean_nll": 1.927445,
+      "gold": 0.223125,
+      "good_positional": 0.290625,
+      "top2_any_hit": 0.8475,
+      "champion": 0.303125,
+      "top5_pairwise_auc": 0.695335,
+      "all_pairwise_auc": 0.704733
+    },
+    "tabicl_top3": {
+      "mean_nll": 1.927981,
+      "gold": 0.224375,
+      "good_positional": 0.286875,
+      "top2_any_hit": 0.83375,
+      "champion": 0.295625,
+      "top5_pairwise_auc": 0.694986,
+      "all_pairwise_auc": 0.704548
+    },
+    "mix_win_top3": {
+      "mean_nll": 1.924808,
+      "gold": 0.215,
+      "good_positional": 0.295,
+      "top2_any_hit": 0.848125,
+      "champion": 0.301875,
+      "top5_pairwise_auc": 0.695207,
+      "all_pairwise_auc": 0.705314
+    }
+  },
+  "comparisons": {
+    "mix_vs_engine": {
+      "delta_ll": {
+        "mean": 0.019299,
+        "ci_low": 0.008566,
+        "ci_high": 0.029566,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.00375,
+        "ci_low": -0.007688,
+        "ci_high": 0.015015,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.011875,
+        "ci_low": -0.000623,
+        "ci_high": 0.026989,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.01375,
+        "ci_low": 0.001656,
+        "ci_high": 0.025504,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.020625,
+        "ci_low": 0.003251,
+        "ci_high": 0.03786,
+        "races": 1600,
+        "days": 36
+      }
+    },
+    "tabicl_vs_engine": {
+      "delta_ll": {
+        "mean": 0.017923,
+        "ci_low": 0.005059,
+        "ci_high": 0.030259,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.001875,
+        "ci_low": -0.010746,
+        "ci_high": 0.014102,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.01125,
+        "ci_low": -0.004313,
+        "ci_high": 0.029493,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.019375,
+        "ci_low": 0.006658,
+        "ci_high": 0.032587,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.02,
+        "ci_low": 0.003608,
+        "ci_high": 0.036329,
+        "races": 1600,
+        "days": 36
+      }
+    },
+    "mix_win_top3_vs_engine": {
+      "delta_ll": {
+        "mean": 0.021937,
+        "ci_low": 0.011112,
+        "ci_high": 0.032694,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": -0.004375,
+        "ci_low": -0.016982,
+        "ci_high": 0.008378,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.01625,
+        "ci_low": 0.0,
+        "ci_high": 0.033888,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.014375,
+        "ci_low": 0.000842,
+        "ci_high": 0.027463,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.019375,
+        "ci_low": 0.000688,
+        "ci_high": 0.03787,
+        "races": 1600,
+        "days": 36
+      }
+    },
+    "tabicl_top3_vs_engine": {
+      "delta_ll": {
+        "mean": 0.018764,
+        "ci_low": 0.006927,
+        "ci_high": 0.030348,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_gold": {
+        "mean": 0.005,
+        "ci_low": -0.009169,
+        "ci_high": 0.019296,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_good_positional": {
+        "mean": 0.008125,
+        "ci_low": -0.010464,
+        "ci_high": 0.028369,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_top2_any_hit": {
+        "mean": 0.0,
+        "ci_low": -0.014399,
+        "ci_high": 0.013843,
+        "races": 1600,
+        "days": 36
+      },
+      "delta_champion": {
+        "mean": 0.013125,
+        "ci_low": -0.004226,
+        "ci_high": 0.029947,
+        "races": 1600,
+        "days": 36
+      }
+    }
+  },
+  "market_sp": {
+    "sp_races": 1386,
+    "sp_days": 36,
+    "sp_coverage_rate": 0.8662,
+    "mean_nll_sp": 1.743471,
+    "gap_change_mix_vs_engine": {
+      "mean": -0.015384,
+      "ci_low": -0.027298,
+      "ci_high": -0.003609,
+      "races": 1386,
+      "days": 36
+    },
+    "gap_vs_sp": {
+      "engine": {
+        "mean": 0.184204,
+        "ci_low": 0.153584,
+        "ci_high": 0.214104,
+        "races": 1386,
+        "days": 36
+      },
+      "tabicl": {
+        "mean": 0.170904,
+        "ci_low": 0.139539,
+        "ci_high": 0.200273,
+        "races": 1386,
+        "days": 36
+      },
+      "mix": {
+        "mean": 0.16882,
+        "ci_low": 0.138291,
+        "ci_high": 0.197803,
+        "races": 1386,
+        "days": 36
+      },
+      "mix_win_top3": {
+        "mean": 0.165735,
+        "ci_low": 0.135016,
+        "ci_high": 0.195019,
+        "races": 1386,
+        "days": 36
+      }
+    },
+    "gap_change_mix_vs_engine_m3_flags": {
+      "point_le_0": true,
+      "closer_to_market_ci_upper_lt_0": true,
+      "note": "Derived from Terra's raw-SP gap_change_mix_vs_engine (alpha=1, fixed z=ability/10, 14d fold refit, dead-heat/missing-label inclusive); NOT identical to market_ruler.py m3."
+    },
+    "m3_comparison_note": "Differences between Terra's market_sp.gap_change_mix_vs_engine and contract m3 (shared_racing/scripts/market_ruler.py): (1) SP calibration: evaluate.py fixes alpha=1.0 on mk=-log(sp), while market_ruler fits walk-forward alpha on log(p_m) (cancels out in paired gap_change, shifts gap_to_market level); (2) Model scaling & refit: evaluate.py uses z=ability/10 and 2-param mix refit every 14d fold (warmup=fold_0), while market_ruler standardizes each race score to within-race z-score and fits 1-param BFGS beta every 7 race days (WARMUP_DAYS=20); (3) Sample filter: market_ruler drops dead heats ((pos==1).sum()!=1) and incomplete finish_pos races, whereas evaluate.py retains both; (4) Bootstrap & flag: market_ruler uses 2000 draws seed=0 and reports closer_to_market=(ci_hi<0), contract m3 requires paired.gap_change point estimate <= 0. See gap_change_m3_exact for direct market_ruler.evaluate output on scored folds.",
+    "gap_change_m3_exact": {
+      "skipped": false,
+      "market_ruler_version": "m3",
+      "internal_warmup_days": 20,
+      "refit_every_days": 7,
+      "bootstrap": 2000,
+      "common_races": 1383,
+      "mismatched_races": 0,
+      "input_races_excluded": {
+        "missing_finish_pos": 205,
+        "dead_heat": 3,
+        "missing_sp": 9,
+        "field_lt3": 0
+      },
+      "skipped_by_market_ruler": {
+        "baseline": {},
+        "candidate": {}
+      },
+      "baseline_gap_to_market": {
+        "races": 620,
+        "days": 16,
+        "dll_per_race": 0.1811929325757275,
+        "ci": [
+          0.13370274380730401,
+          0.23667145264828005
+        ],
+        "blocks": [
+          {
+            "from": "2026-11-08",
+            "to": "2026-11-13",
+            "races": 197,
+            "mean": 0.19861531250444095
+          },
+          {
+            "from": "2026-11-14",
+            "to": "2026-11-18",
+            "races": 195,
+            "mean": 0.18872501795505117
+          },
+          {
+            "from": "2026-11-19",
+            "to": "2026-11-23",
+            "races": 228,
+            "mean": 0.15969746987868955
+          }
+        ]
+      },
+      "candidate_gap_to_market": {
+        "races": 620,
+        "days": 16,
+        "dll_per_race": 0.16043753005641664,
+        "ci": [
+          0.11164610387763242,
+          0.21429946752651377
+        ],
+        "blocks": [
+          {
+            "from": "2026-11-08",
+            "to": "2026-11-13",
+            "races": 197,
+            "mean": 0.17697495960933446
+          },
+          {
+            "from": "2026-11-14",
+            "to": "2026-11-18",
+            "races": 195,
+            "mean": 0.16259200686052516
+          },
+          {
+            "from": "2026-11-19",
+            "to": "2026-11-23",
+            "races": 228,
+            "mean": 0.14430596602691667
+          }
+        ]
+      },
+      "paired_gap_change": {
+        "races": 620,
+        "days": 16,
+        "dll_per_race": -0.0207554025193109,
+        "ci": [
+          -0.03419420448630676,
+          -0.011068176841309094
+        ],
+        "blocks": [
+          {
+            "from": "2026-11-08",
+            "to": "2026-11-13",
+            "races": 197,
+            "mean": -0.021640352895106473
+          },
+          {
+            "from": "2026-11-14",
+            "to": "2026-11-18",
+            "races": 195,
+            "mean": -0.026133011094526017
+          },
+          {
+            "from": "2026-11-19",
+            "to": "2026-11-23",
+            "races": 228,
+            "mean": -0.01539150385177285
+          }
+        ],
+        "closer_to_market": true
+      },
+      "paired_gap_change_point_le_0": true,
+      "paired_win": {
+        "races": 620,
+        "days": 16,
+        "dll_per_race": -0.0014001033578813018,
+        "ci": [
+          -0.002594202794389234,
+          0.00014440212384237862
+        ],
+        "blocks": [
+          {
+            "from": "2026-11-08",
+            "to": "2026-11-13",
+            "races": 197,
+            "mean": -0.0003173203032482798
+          },
+          {
+            "from": "2026-11-14",
+            "to": "2026-11-18",
+            "races": 195,
+            "mean": -0.0019308682241931405
+          },
+          {
+            "from": "2026-11-19",
+            "to": "2026-11-23",
+            "races": 228,
+            "mean": -0.0018817222738106742
+          }
+        ]
+      },
+      "paired_top3": {
+        "races": 620,
+        "days": 16,
+        "dll_per_race": -3.213110163194993e-06,
+        "ci": [
+          -0.0011275916060967698,
+          0.0013453381949071449
+        ],
+        "blocks": [
+          {
+            "from": "2026-11-08",
+            "to": "2026-11-13",
+            "races": 197,
+            "mean": 0.00048308191954426447
+          },
+          {
+            "from": "2026-11-14",
+            "to": "2026-11-18",
+            "races": 195,
+            "mean": -0.00012009927740419649
+          },
+          {
+            "from": "2026-11-19",
+            "to": "2026-11-23",
+            "races": 228,
+            "mean": -0.0003234206463051872
+          }
+        ]
+      },
+      "paired_verdict": "FAIL",
+      "paired_checks": {
+        "enough_days": false,
+        "win_ci_lower_gt_0": false,
+        "top3_point_ge_0": false,
+        "win_blocks_2_of_3": false
+      },
+      "fit_failures": [],
+      "note": "Exact call to shared_racing/scripts/market_ruler.py (VERSION=m3) using out-of-sample scored folds (fold >= 1) only, because mix scores do not exist during warmup/fold_0. Consequently market_ruler's internal 20-day warmup leaves 20 fewer scored race days than evaluate.py (e.g. 36 -> 16 days on AU dev v2/v3, below MIN_DAYS=30 for market_ruler verdict B)."
+    }
+  },
+  "contract_verdict_leakage_gated": {
+    "verdict": "REJECT",
+    "reason": "leakage_audit_failed",
+    "detail": {}
+  },
+  "contract_ranking_guardrails": {
+    "mix_vs_engine": {
+      "verdict": "RANKING_WIN",
+      "reason": "primary_neutral_ranking_supported_gain",
+      "detail": {
+        "mode": "walk_forward_oos",
+        "races": 1600,
+        "meeting_days": 36,
+        "blocks_required_nonnegative": 4,
+        "primary": {
+          "gold": {
+            "delta": 0.00375,
+            "ci_low": -0.007633587786259542,
+            "ci_high": 0.014334862385321102,
+            "p_value": 0.516,
+            "block_deltas": [
+              0.03361344537815126,
+              0.0,
+              -0.0029940119760479044,
+              -0.02459016393442623,
+              0.013986013986013986,
+              0.0033444816053511705
+            ],
+            "higher_is_better": true
+          },
+          "good_positional": {
+            "delta": 0.011875,
+            "ci_low": -0.0011961722488038277,
+            "ci_high": 0.02675343456254519,
+            "p_value": 0.078,
+            "block_deltas": [
+              0.01680672268907563,
+              0.020100502512562814,
+              0.005988023952095809,
+              0.020491803278688523,
+              -0.013986013986013986,
+              0.026755852842809364
+            ],
+            "higher_is_better": true
+          }
+        },
+        "ranking": {
+          "top3_capture_at5": {
+            "delta": 0.006614583333333333,
+            "ci_low": -0.0009279881217520408,
+            "ci_high": 0.014511587611002809,
+            "p_value": 0.086,
+            "block_deltas": [
+              0.012605042016806726,
+              0.0033500837520938015,
+              0.003992015968063873,
+              0.012295081967213113,
+              0.0023310023310023297,
+              0.006410256410256411
+            ],
+            "higher_is_better": true
+          },
+          "ndcg_at5": {
+            "delta": 0.010122708854796561,
+            "ci_low": 0.0036393435162529503,
+            "ci_high": 0.017395370839106583,
+            "p_value": 0.003,
+            "block_deltas": [
+              0.016660569300195445,
+              0.009854123682567202,
+              0.005168743618717586,
+              0.02368644780757751,
+              0.0018532404939200528,
+              0.007472467044934439
+            ],
+            "higher_is_better": true
+          },
+          "top5_pairwise_auc": {
+            "delta": 0.006316216606499163,
+            "ci_low": 0.0012836576794970406,
+            "ci_high": 0.012016445438791977,
+            "p_value": 0.01,
+            "block_deltas": [
+              0.006973897417587253,
+              0.009118742486878769,
+              0.0009115379364968326,
+              0.010414802994809019,
+              0.005313627056436843,
+              0.0075791514731095334
+            ],
+            "higher_is_better": true
+          },
+          "top2_any_hit": {
+            "delta": 0.01375,
+            "ci_low": 0.002622950819672131,
+            "ci_high": 0.025141097998973832,
+            "p_value": 0.027,
+            "block_deltas": [
+              0.01680672268907563,
+              0.035175879396984924,
+              -0.008982035928143712,
+              0.02459016393442623,
+              0.02097902097902098,
+              0.006688963210702341
+            ],
+            "higher_is_better": true
+          },
+          "top2_place_rate": {
+            "delta": 0.0128125,
+            "ci_low": 0.004807692307692308,
+            "ci_high": 0.021739130434782608,
+            "p_value": 0.002,
+            "block_deltas": [
+              0.01680672268907563,
+              0.02763819095477387,
+              -0.0014970059880239522,
+              0.022540983606557378,
+              0.0034965034965034965,
+              0.016722408026755852
+            ],
+            "higher_is_better": true
+          },
+          "top3_place_rate": {
+            "delta": 0.0035416666666666665,
+            "ci_low": -0.0038461538461538477,
+            "ci_high": 0.011764705882352946,
+            "p_value": 0.361,
+            "block_deltas": [
+              -0.002801120448179272,
+              0.005025125628140704,
+              2.4930157738588845e-18,
+              0.01092896174863388,
+              -0.0069930069930069895,
+              0.015607580824972128
+            ],
+            "higher_is_better": true
+          }
+        },
+        "positive_metrics": [
+          "top3_capture_at5",
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate",
+          "top3_place_rate"
+        ],
+        "ci_supported_metrics": [
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate"
+        ]
+      }
+    },
+    "tabicl_vs_engine": {
+      "verdict": "RANKING_WIN",
+      "reason": "primary_neutral_ranking_supported_gain",
+      "detail": {
+        "mode": "walk_forward_oos",
+        "races": 1600,
+        "meeting_days": 36,
+        "blocks_required_nonnegative": 4,
+        "primary": {
+          "gold": {
+            "delta": 0.001875,
+            "ci_low": -0.011049723756906077,
+            "ci_high": 0.013657056145675266,
+            "p_value": 0.789,
+            "block_deltas": [
+              0.03361344537815126,
+              0.0,
+              0.0,
+              -0.03278688524590164,
+              0.017482517482517484,
+              -0.006688963210702341
+            ],
+            "higher_is_better": true
+          },
+          "good_positional": {
+            "delta": 0.01125,
+            "ci_low": -0.004439511653718091,
+            "ci_high": 0.029301277235161533,
+            "p_value": 0.184,
+            "block_deltas": [
+              0.012605042016806723,
+              0.035175879396984924,
+              -0.008982035928143712,
+              0.02459016393442623,
+              -0.02097902097902098,
+              0.03678929765886288
+            ],
+            "higher_is_better": true
+          }
+        },
+        "ranking": {
+          "top3_capture_at5": {
+            "delta": 0.00901041666666667,
+            "ci_low": 0.0011699638374813848,
+            "ci_high": 0.017370272647317483,
+            "p_value": 0.03,
+            "block_deltas": [
+              0.01785714285714286,
+              -1.1158020347991523e-18,
+              0.007984031936127746,
+              0.013661202185792353,
+              0.0011655011655011655,
+              0.012820512820512822
+            ],
+            "higher_is_better": true
+          },
+          "ndcg_at5": {
+            "delta": 0.01122626251058266,
+            "ci_low": 0.005400093486245132,
+            "ci_high": 0.01800145513661878,
+            "p_value": 0.001,
+            "block_deltas": [
+              0.01896030603180348,
+              0.011708466187541861,
+              0.0030794027829803227,
+              0.0246983221995452,
+              0.00042850378874870643,
+              0.013184010636306318
+            ],
+            "higher_is_better": true
+          },
+          "top5_pairwise_auc": {
+            "delta": 0.0074792350103846435,
+            "ci_low": 0.0021014870924644085,
+            "ci_high": 0.013749474694967885,
+            "p_value": 0.004,
+            "block_deltas": [
+              0.011339874741692832,
+              0.01075897978022681,
+              0.00019171785282967043,
+              0.009232250061888112,
+              0.004212103601241516,
+              0.012058476401092002
+            ],
+            "higher_is_better": true
+          },
+          "top2_any_hit": {
+            "delta": 0.019375,
+            "ci_low": 0.006682867557715674,
+            "ci_high": 0.03227808814400993,
+            "p_value": 0.007,
+            "block_deltas": [
+              0.02100840336134454,
+              0.03015075376884422,
+              -0.017964071856287425,
+              0.03278688524590164,
+              0.038461538461538464,
+              0.023411371237458192
+            ],
+            "higher_is_better": true
+          },
+          "top2_place_rate": {
+            "delta": 0.0153125,
+            "ci_low": 0.004735792622133599,
+            "ci_high": 0.02729528535980149,
+            "p_value": 0.003,
+            "block_deltas": [
+              0.01680672268907563,
+              0.032663316582914576,
+              -0.01347305389221557,
+              0.028688524590163935,
+              0.008741258741258742,
+              0.030100334448160536
+            ],
+            "higher_is_better": true
+          },
+          "top3_place_rate": {
+            "delta": 0.0025000000000000005,
+            "ci_low": -0.005085529357374017,
+            "ci_high": 0.01092498179169702,
+            "p_value": 0.495,
+            "block_deltas": [
+              -6.997203936713172e-19,
+              0.008375209380234503,
+              -0.003992015968063869,
+              0.004098360655737703,
+              -0.005827505827505828,
+              0.014492753623188408
+            ],
+            "higher_is_better": true
+          }
+        },
+        "positive_metrics": [
+          "top3_capture_at5",
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate"
+        ],
+        "ci_supported_metrics": [
+          "top3_capture_at5",
+          "ndcg_at5",
+          "top5_pairwise_auc",
+          "top2_any_hit",
+          "top2_place_rate"
+        ]
+      }
+    },
+    "diagnostic_only_assuming_leakage_audit_passed": true,
+    "note": "Computed via shared_racing.model_evaluation_decision.evaluate_full_record (mode=walk_forward_oos, 6 blocks, 2000 day-cluster bootstrap, seed=7). Does NOT certify leakage_audit_passed; see contract_verdict_leakage_gated."
+  },
+  "au_v2_guardrail_check": {
+    "all_pairwise_auc_delta": {
+      "mean": 0.005339,
+      "ci_low": 0.002292,
+      "ci_high": 0.008977,
+      "races": 1600,
+      "days": 36
+    },
+    "gold_pp": 0.375,
+    "good_positional_pp": 1.1875,
+    "auc_ci_low_gt_threshold": true,
+    "gold_pp_gt_threshold": true,
+    "good_pp_gt_threshold": true,
+    "auc_guardrail_passed": true,
+    "thresholds": {
+      "auc_ci_low": -0.0015,
+      "gold_good_pp": -1.0
+    }
+  },
+  "proposal_check": {
+    "primary_delta_ll_ci_low_gt_0": true,
+    "top2_any_hit_not_sig_negative": true,
+    "proposal_pass": true,
+    "note": "Research draft gate only (EXP-20261222-40). Does not replace AU contract m3/ranking guardrails/null/leakage audit or Kelvin's approval."
+  },
+  "top3_logloss": {
+    "skipped": false,
+    "diagnostic_only": true,
+    "sign_convention": "delta_ll_cand_minus_engine (negative = candidate better, matches au_logloss_ruler v2)",
+    "calibration_formula": "p = clip(sigmoid(a + alpha*(s - race_mean_s) + gamma*logit(3/N)), 1e-6, 1-1e-6)",
+    "contract_alignment_note": "Uses docs/model-evaluation-contract.md AU log-loss v2 per-runner calibration form, probability clipping [1e-6, 1-1e-6], eligible>=3 top3 filter, and ratio-of-sums day-cluster bootstrap. Diagnostic difference vs standalone au_logloss_ruler.py: refits strictly on evaluate.py prior folds (fold < k, warmup=fold_0) instead of 20-day warmup / 7-day refit; tabicl_raw (uncalibrated p_top3) and mix_top3_cal are diagnostic extensions beyond the contract's single-score ruler.",
+    "scored_races": 1600,
+    "scored_runners": 15180,
+    "scored_days": 36,
+    "excluded_lt3_top3_races": 0,
+    "missing_label_runners_excluded": 290,
+    "mean_runner_nll": {
+      "engine_cal": 0.54852,
+      "tabicl_raw": 0.543407,
+      "tabicl_cal": 0.542453,
+      "mix_top3_cal": 0.542531
+    },
+    "comparisons_cand_minus_engine": {
+      "tabicl_cal_vs_engine_cal": {
+        "mean": -0.006068,
+        "ci_low": -0.008506,
+        "ci_high": -0.0039,
+        "p_dlogloss_ge0_boot": 0.0001,
+        "runners": 15180,
+        "days": 36,
+        "races": 1600
+      },
+      "mix_top3_cal_vs_engine_cal": {
+        "mean": -0.005989,
+        "ci_low": -0.00844,
+        "ci_high": -0.003788,
+        "p_dlogloss_ge0_boot": 0.0001,
+        "runners": 15180,
+        "days": 36,
+        "races": 1600
+      },
+      "tabicl_raw_vs_engine_cal": {
+        "mean": -0.005113,
+        "ci_low": -0.007635,
+        "ci_high": -0.002926,
+        "p_dlogloss_ge0_boot": 0.0001,
+        "runners": 15180,
+        "days": 36,
+        "races": 1600
+      }
+    },
+    "fold_calibrations": [
+      {
+        "fold": 1,
+        "hist_runners": 5778,
+        "test_runners": 5734,
+        "params": {
+          "engine_cal": [
+            0.004,
+            0.08808,
+            1.12628
+          ],
+          "tabicl_cal": [
+            -0.00711,
+            1.03296,
+            1.14106
+          ],
+          "mix_top3_cal": [
+            -0.00744,
+            -0.00375,
+            1.07265,
+            1.14109
+          ]
+        }
+      },
+      {
+        "fold": 2,
+        "hist_runners": 11512,
+        "test_runners": 6209,
+        "params": {
+          "engine_cal": [
+            0.01282,
+            0.08579,
+            1.12264
+          ],
+          "tabicl_cal": [
+            0.00306,
+            0.99093,
+            1.13832
+          ],
+          "mix_top3_cal": [
+            0.00289,
+            -0.00223,
+            1.01408,
+            1.13833
+          ]
+        }
+      },
+      {
+        "fold": 3,
+        "hist_runners": 17721,
+        "test_runners": 3237,
+        "params": {
+          "engine_cal": [
+            0.0143,
+            0.08558,
+            1.13205
+          ],
+          "tabicl_cal": [
+            0.00632,
+            0.97031,
+            1.14926
+          ],
+          "mix_top3_cal": [
+            0.00648,
+            0.00622,
+            0.90666,
+            1.1488
+          ]
+        }
+      }
+    ]
+  },
+  "null_test": {
+    "skipped": false,
+    "metric": "mix_vs_engine_delta_ll (nll_engine - nll_mix, higher = better)",
+    "method": "Within-race permutation of TabICL lt_win across ALL eval folds (including warmup fold_0); each draw refits prior-fold mix weights with identical L-BFGS-B objective and non-negative bounds.",
+    "draws": 200,
+    "seed": 20261222,
+    "observed_delta_ll": 0.019299,
+    "null_ge_obs_count": 0,
+    "p_value": 0.004975,
+    "beats_null_share": 1.0,
+    "null_distribution": {
+      "mean": -0.000317,
+      "std": 0.000699,
+      "min": -0.003829,
+      "q05": -0.00161,
+      "q25": -0.000425,
+      "median": -6.5e-05,
+      "q75": 0.0,
+      "q95": 0.000402,
+      "max": 0.000744
+    },
+    "null_values": [
+      0.000443,
+      -0.000886,
+      -0.0,
+      -0.000689,
+      -0.0,
+      9e-06,
+      -0.000665,
+      -0.000808,
+      -9.2e-05,
+      -7.7e-05,
+      -0.000308,
+      -0.000912,
+      -0.0,
+      -1.9e-05,
+      0.000401,
+      0.0,
+      -0.000367,
+      8.9e-05,
+      -0.0,
+      0.000316,
+      -0.000108,
+      -0.000466,
+      -0.001331,
+      -2.3e-05,
+      -0.000415,
+      -0.000384,
+      0.000625,
+      0.000656,
+      0.000744,
+      -0.0,
+      0.0,
+      -0.000335,
+      -0.002745,
+      0.0,
+      -0.000732,
+      -0.000716,
+      -0.000455,
+      0.000648,
+      -0.001407,
+      -6.8e-05,
+      -0.000158,
+      -0.000383,
+      0.0,
+      6.2e-05,
+      -2.9e-05,
+      0.000468,
+      0.0,
+      0.0,
+      -0.001791,
+      -0.000291,
+      0.0,
+      0.0,
+      -0.000663,
+      -0.0,
+      0.0,
+      0.000266,
+      0.000108,
+      -0.000717,
+      -0.0,
+      -0.0,
+      -0.001059,
+      -0.0,
+      0.0,
+      -0.0,
+      -0.000952,
+      -0.000717,
+      0.000252,
+      0.0,
+      4.4e-05,
+      -0.000351,
+      -0.000436,
+      -0.0002,
+      -0.000113,
+      0.0,
+      -0.000222,
+      -7e-05,
+      -0.000438,
+      -0.000206,
+      8e-06,
+      -7.7e-05,
+      -0.0,
+      -0.001085,
+      -4.8e-05,
+      1.8e-05,
+      0.000367,
+      -0.000166,
+      -7e-06,
+      -0.000649,
+      -0.0,
+      0.0,
+      0.000481,
+      0.0,
+      -0.000266,
+      -0.001059,
+      -0.003722,
+      -0.001972,
+      -0.003447,
+      -0.0,
+      9e-06,
+      0.000156,
+      -0.000231,
+      -0.00014,
+      -0.003829,
+      -0.000696,
+      -0.000315,
+      -7.3e-05,
+      0.0,
+      -0.000775,
+      -8.6e-05,
+      0.000207,
+      -0.000806,
+      -4.4e-05,
+      0.0,
+      6.2e-05,
+      -0.001274,
+      -6.3e-05,
+      -0.000402,
+      -4e-05,
+      -0.00136,
+      -0.000122,
+      0.0,
+      5e-05,
+      -0.000424,
+      -0.0,
+      -0.001216,
+      0.0,
+      -8.2e-05,
+      -0.00043,
+      -2.8e-05,
+      0.0,
+      -0.001498,
+      -0.00011,
+      0.0,
+      -0.002543,
+      -0.000421,
+      -0.000625,
+      -0.000501,
+      -0.000652,
+      3e-06,
+      -0.00026,
+      -0.002189,
+      -0.000185,
+      -0.000111,
+      -1.4e-05,
+      -1.3e-05,
+      -1.5e-05,
+      -0.000293,
+      -0.000422,
+      -0.000354,
+      0.000111,
+      0.000223,
+      -0.0003,
+      -0.000989,
+      -0.000387,
+      0.0,
+      0.000162,
+      -0.00213,
+      -0.000298,
+      0.000413,
+      -0.000254,
+      0.00034,
+      0.0,
+      -0.000693,
+      0.0,
+      -4.2e-05,
+      0.0,
+      -0.0001,
+      0.0,
+      -0.000137,
+      -0.000902,
+      -0.000409,
+      -0.0,
+      4.6e-05,
+      0.0,
+      0.0,
+      -0.002169,
+      -0.00013,
+      -1.2e-05,
+      -0.000202,
+      0.000162,
+      0.0,
+      0.000186,
+      0.0,
+      -0.000905,
+      -0.00035,
+      -0.000241,
+      0.000233,
+      -0.001601,
+      0.0,
+      0.0,
+      -0.000978,
+      0.0,
+      0.000377,
+      0.0,
+      0.000573,
+      -0.001129,
+      -0.000808,
+      -0.000294,
+      0.000733,
+      0.0
+    ]
+  },
+  "complete_races_sensitivity": {
+    "skipped": false,
+    "scored_races": 1395,
+    "scored_days": 36,
+    "scored_date_range": [
+      "2026-10-19",
+      "2026-11-23"
+    ],
+    "arms": {
+      "engine": {
+        "mean_nll": 1.927128,
+        "gold": 0.227957,
+        "good_positional": 0.291756,
+        "top2_any_hit": 0.836559,
+        "champion": 0.289606,
+        "top5_pairwise_auc": 0.689767,
+        "all_pairwise_auc": 0.699711
+      },
+      "tabicl": {
+        "mean_nll": 1.913806,
+        "gold": 0.230824,
+        "good_positional": 0.297491,
+        "top2_any_hit": 0.855197,
+        "champion": 0.306093,
+        "top5_pairwise_auc": 0.695557,
+        "all_pairwise_auc": 0.704281
+      },
+      "mix": {
+        "mean_nll": 1.911211,
+        "gold": 0.232975,
+        "good_positional": 0.297491,
+        "top2_any_hit": 0.846595,
+        "champion": 0.30681,
+        "top5_pairwise_auc": 0.693649,
+        "all_pairwise_auc": 0.703222
+      },
+      "tabicl_top3": {
+        "mean_nll": 1.911559,
+        "gold": 0.231541,
+        "good_positional": 0.297491,
+        "top2_any_hit": 0.834409,
+        "champion": 0.300358,
+        "top5_pairwise_auc": 0.694051,
+        "all_pairwise_auc": 0.703814
+      },
+      "mix_win_top3": {
+        "mean_nll": 1.908524,
+        "gold": 0.222939,
+        "good_positional": 0.303226,
+        "top2_any_hit": 0.850179,
+        "champion": 0.306093,
+        "top5_pairwise_auc": 0.694851,
+        "all_pairwise_auc": 0.704913
+      }
+    },
+    "comparisons": {
+      "mix_vs_engine": {
+        "delta_ll": {
+          "mean": 0.015917,
+          "ci_low": 0.004889,
+          "ci_high": 0.02702,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_gold": {
+          "mean": 0.005018,
+          "ci_low": -0.006569,
+          "ci_high": 0.016725,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_good_positional": {
+          "mean": 0.005735,
+          "ci_low": -0.007103,
+          "ci_high": 0.020349,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_top2_any_hit": {
+          "mean": 0.010036,
+          "ci_low": -0.00301,
+          "ci_high": 0.022537,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_champion": {
+          "mean": 0.017204,
+          "ci_low": 0.0,
+          "ci_high": 0.034623,
+          "races": 1395,
+          "days": 36
+        }
+      },
+      "tabicl_vs_engine": {
+        "delta_ll": {
+          "mean": 0.013322,
+          "ci_low": -0.000682,
+          "ci_high": 0.027503,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_gold": {
+          "mean": 0.002867,
+          "ci_low": -0.009475,
+          "ci_high": 0.015395,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_good_positional": {
+          "mean": 0.005735,
+          "ci_low": -0.009843,
+          "ci_high": 0.023915,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_top2_any_hit": {
+          "mean": 0.018638,
+          "ci_low": 0.00468,
+          "ci_high": 0.032203,
+          "races": 1395,
+          "days": 36
+        },
+        "delta_champion": {
+          "mean": 0.016487,
+          "ci_low": 0.0,
+          "ci_high": 0.033862,
+          "races": 1395,
+          "days": 36
+        }
+      }
+    },
+    "market_sp": {
+      "sp_races": 1386,
+      "sp_days": 36,
+      "sp_coverage_rate": 0.9935,
+      "mean_nll_sp": 1.743471,
+      "gap_change_mix_vs_engine": {
+        "mean": -0.014953,
+        "ci_low": -0.026257,
+        "ci_high": -0.003734,
+        "races": 1386,
+        "days": 36
+      },
+      "gap_vs_sp": {
+        "engine": {
+          "mean": 0.184379,
+          "ci_low": 0.153502,
+          "ci_high": 0.214365,
+          "races": 1386,
+          "days": 36
+        },
+        "tabicl": {
+          "mean": 0.172209,
+          "ci_low": 0.14066,
+          "ci_high": 0.201813,
+          "races": 1386,
+          "days": 36
+        },
+        "mix": {
+          "mean": 0.169427,
+          "ci_low": 0.138941,
+          "ci_high": 0.19867,
+          "races": 1386,
+          "days": 36
+        },
+        "mix_win_top3": {
+          "mean": 0.166305,
+          "ci_low": 0.135494,
+          "ci_high": 0.19587,
+          "races": 1386,
+          "days": 36
+        }
+      }
+    },
+    "contract_ranking_guardrails": {
+      "mix_vs_engine": {
+        "verdict": "RANKING_WIN",
+        "reason": "primary_neutral_ranking_supported_gain",
+        "detail": {
+          "mode": "walk_forward_oos",
+          "races": 1395,
+          "meeting_days": 36,
+          "blocks_required_nonnegative": 4,
+          "primary": {
+            "gold": {
+              "delta": 0.005017921146953405,
+              "ci_low": -0.006632277081798084,
+              "ci_high": 0.0164257555847569,
+              "p_value": 0.404,
+              "block_deltas": [
+                0.0297029702970297,
+                0.0,
+                -0.01486988847583643,
+                -0.013824884792626729,
+                0.022900763358778626,
+                0.007662835249042145
+              ],
+              "higher_is_better": true
+            },
+            "good_positional": {
+              "delta": 0.005734767025089606,
+              "ci_low": -0.007385524372230428,
+              "ci_high": 0.0199479618386817,
+              "p_value": 0.421,
+              "block_deltas": [
+                0.0,
+                0.016304347826086956,
+                0.007434944237918215,
+                0.018433179723502304,
+                -0.011450381679389313,
+                0.007662835249042145
+              ],
+              "higher_is_better": true
+            }
+          },
+          "ranking": {
+            "top3_capture_at5": {
+              "delta": 0.004241338112305855,
+              "ci_low": -0.00256955520113415,
+              "ci_high": 0.011904761904761911,
+              "p_value": 0.24,
+              "block_deltas": [
+                0.011551155115511554,
+                0.0,
+                0.0024783147459727394,
+                0.0076804915514592925,
+                -0.0012722646310432573,
+                0.006066411238825031
+              ],
+              "higher_is_better": true
+            },
+            "ndcg_at5": {
+              "delta": 0.008400328033607457,
+              "ci_low": 0.002308706059773969,
+              "ci_high": 0.015428305846399221,
+              "p_value": 0.004,
+              "block_deltas": [
+                0.017383241044482585,
+                0.010204979598572651,
+                -0.00012121058145205426,
+                0.01766021124978797,
+                0.001507933481473333,
+                0.008178497711954582
+              ],
+              "higher_is_better": true
+            },
+            "top5_pairwise_auc": {
+              "delta": 0.0038817853306399508,
+              "ci_low": -0.0010440852393735472,
+              "ci_high": 0.009446392610427193,
+              "p_value": 0.131,
+              "block_deltas": [
+                0.005212402287406306,
+                0.009390459550157954,
+                -0.0066912381599363085,
+                0.0076826800767153475,
+                0.004922486130110418,
+                0.005660731184844063
+              ],
+              "higher_is_better": true
+            },
+            "top2_any_hit": {
+              "delta": 0.01003584229390681,
+              "ci_low": -0.002898550724637681,
+              "ci_high": 0.022284122562674095,
+              "p_value": 0.128,
+              "block_deltas": [
+                0.01485148514851485,
+                0.02717391304347826,
+                -0.01486988847583643,
+                0.02304147465437788,
+                0.015267175572519083,
+                0.0038314176245210726
+              ],
+              "higher_is_better": true
+            },
+            "top2_place_rate": {
+              "delta": 0.007885304659498209,
+              "ci_low": 0.00042158516020236085,
+              "ci_high": 0.015677966101694914,
+              "p_value": 0.042,
+              "block_deltas": [
+                0.007425742574257425,
+                0.021739130434782608,
+                -0.0037174721189591076,
+                0.020737327188940093,
+                0.0019083969465648854,
+                0.005747126436781609
+              ],
+              "higher_is_better": true
+            },
+            "top3_place_rate": {
+              "delta": 0.004062126642771804,
+              "ci_low": -0.0032098765432098763,
+              "ci_high": 0.012506012506012514,
+              "p_value": 0.278,
+              "block_deltas": [
+                -0.006600660066006599,
+                0.016304347826086956,
+                -0.004956629491945476,
+                0.01382488479262673,
+                8.474984920802721e-19,
+                0.008939974457215838
+              ],
+              "higher_is_better": true
+            }
+          },
+          "positive_metrics": [
+            "top3_capture_at5",
+            "ndcg_at5",
+            "top5_pairwise_auc",
+            "top2_any_hit",
+            "top2_place_rate",
+            "top3_place_rate"
+          ],
+          "ci_supported_metrics": [
+            "ndcg_at5",
+            "top2_place_rate"
+          ]
+        }
+      },
+      "tabicl_vs_engine": {
+        "verdict": "REJECT",
+        "reason": "primary_regression",
+        "detail": {
+          "mode": "walk_forward_oos",
+          "races": 1395,
+          "meeting_days": 36,
+          "blocks_required_nonnegative": 4,
+          "primary": {
+            "gold": {
+              "delta": 0.002867383512544803,
+              "ci_low": -0.009419152276295133,
+              "ci_high": 0.01509433962264151,
+              "p_value": 0.687,
+              "block_deltas": [
+                0.034653465346534656,
+                0.005434782608695652,
+                -0.011152416356877323,
+                -0.027649769585253458,
+                0.022900763358778626,
+                -0.0038314176245210726
+              ],
+              "higher_is_better": true
+            },
+            "good_positional": {
+              "delta": 0.005734767025089606,
+              "ci_low": -0.01067378252168112,
+              "ci_high": 0.024271844660194174,
+              "p_value": 0.508,
+              "block_deltas": [
+                -0.0049504950495049506,
+                0.03260869565217391,
+                -0.01486988847583643,
+                0.03686635944700461,
+                -0.022900763358778626,
+                0.019157088122605363
+              ],
+              "higher_is_better": true
+            }
+          },
+          "ranking": {
+            "top3_capture_at5": {
+              "delta": 0.0067502986857825575,
+              "ci_low": -0.0013029315960912046,
+              "ci_high": 0.015339611872146126,
+              "p_value": 0.102,
+              "block_deltas": [
+                0.017739273927392742,
+                -0.0018115942028985503,
+                0.006195786864931848,
+                0.01228878648233487,
+                -0.0050890585241730275,
+                0.012132822477650067
+              ],
+              "higher_is_better": true
+            },
+            "ndcg_at5": {
+              "delta": 0.008966549297599513,
+              "ci_low": 0.002934485673293086,
+              "ci_high": 0.016130953143593287,
+              "p_value": 0.001,
+              "block_deltas": [
+                0.01909157815724828,
+                0.012929523268500215,
+                -0.0046357567375735,
+                0.021726021100126322,
+                -0.0024021548898269314,
+                0.013159546995393165
+              ],
+              "higher_is_better": true
+            },
+            "top5_pairwise_auc": {
+              "delta": 0.005790333522707733,
+              "ci_low": 0.0006078019369520606,
+              "ci_high": 0.011793778957121715,
+              "p_value": 0.028,
+              "block_deltas": [
+                0.010446647979046356,
+                0.011352332372636163,
+                -0.006960567643546362,
+                0.00937525612209703,
+                0.0038920142655889424,
+                0.010332251325208723
+              ],
+              "higher_is_better": true
+            },
+            "top2_any_hit": {
+              "delta": 0.01863799283154122,
+              "ci_low": 0.004163775156141568,
+              "ci_high": 0.032306536438767845,
+              "p_value": 0.011,
+              "block_deltas": [
+                0.024752475247524754,
+                0.02717391304347826,
+                -0.01858736059479554,
+                0.027649769585253458,
+                0.03435114503816794,
+                0.022988505747126436
+              ],
+              "higher_is_better": true
+            },
+            "top2_place_rate": {
+              "delta": 0.012186379928315413,
+              "ci_low": 0.00196078431372549,
+              "ci_high": 0.023061497326203207,
+              "p_value": 0.015,
+              "block_deltas": [
+                0.009900990099009901,
+                0.029891304347826088,
+                -0.016728624535315983,
+                0.03225806451612903,
+                0.0057251908396946565,
+                0.0210727969348659
+              ],
+              "higher_is_better": true
+            },
+            "top3_place_rate": {
+              "delta": 0.0031063321385902043,
+              "ci_low": -0.0041981528127623844,
+              "ci_high": 0.011631205673758872,
+              "p_value": 0.386,
+              "block_deltas": [
+                -0.0033003300330032986,
+                0.010869565217391302,
+                -0.0074349442379182135,
+                0.006144393241167432,
+                -1.4831223611404763e-18,
+                0.014048531289910604
+              ],
+              "higher_is_better": true
+            }
+          },
+          "metrics": [
+            "gold",
+            "good_positional"
+          ]
+        }
+      },
+      "diagnostic_only_assuming_leakage_audit_passed": true,
+      "note": "Computed via shared_racing.model_evaluation_decision.evaluate_full_record (mode=walk_forward_oos, 6 blocks, 2000 day-cluster bootstrap, seed=7). Does NOT certify leakage_audit_passed; see contract_verdict_leakage_gated."
+    },
+    "au_v2_guardrail_check": {
+      "all_pairwise_auc_delta": {
+        "mean": 0.003511,
+        "ci_low": 0.000557,
+        "ci_high": 0.007095,
+        "races": 1395,
+        "days": 36
+      },
+      "gold_pp": 0.5018,
+      "good_positional_pp": 0.5735,
+      "auc_ci_low_gt_threshold": true,
+      "gold_pp_gt_threshold": true,
+      "good_pp_gt_threshold": true,
+      "auc_guardrail_passed": true,
+      "thresholds": {
+        "auc_ci_low": -0.0015,
+        "gold_good_pp": -1.0
+      }
+    },
+    "proposal_check": {
+      "primary_delta_ll_ci_low_gt_0": true,
+      "top2_any_hit_not_sig_negative": true,
+      "proposal_pass": true,
+      "note": "Research draft gate only (EXP-20261222-40). Does not replace AU contract m3/ranking guardrails/null/leakage audit or Kelvin's approval."
+    }
+  }
+}
