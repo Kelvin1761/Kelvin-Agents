@@ -40,9 +40,8 @@ def fraction(horse, race_context):
         # Live enrichment already removes withdrawals. Some historical inputs
         # contain placing; reject explicit non-starters when it is available.
         if row.get("placing_raw") is not None or row.get("placing") is not None:
-            from .past_runs import is_actual_start
-            raw_placing = str(row.get("placing_raw") or row.get("placing") or "").strip().upper()
-            if raw_placing in {"SCR", "TNP", "DNS", "NR", "DID NOT START"} or not is_actual_start(row):
+            from .starts import is_valid_start
+            if not is_valid_start(row.get("placing_raw") or row.get("placing")):
                 continue
         eligible.append((day, kind))
     eligible.sort(key=lambda x: x[0], reverse=True)

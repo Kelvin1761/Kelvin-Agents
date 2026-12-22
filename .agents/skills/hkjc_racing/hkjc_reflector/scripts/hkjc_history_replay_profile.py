@@ -6,7 +6,7 @@ live 嘅 `hkjc_auto_orchestrator._enrich_profile_history` 用排位表 trackwork
 而且就算有 horseid 都會即時上網抓（48 小時 cache），結果睇網絡同 cache 狀態。
 
 呢度：
-  * 用賽果（同日、同馬名）搵返馬匹編號，暫時塞入 trackwork.horseid，叫**原版** `_enrich_profile_history`，
+  * 優先使用原有排位／晨操 ID；缺 ID 時先用賽果（同日、同馬名）後備配對並記錄匹數，叫原版 `_enrich_profile_history`，
     所以回放同 live 行同一段 code（as-of 過濾、新→舊、40 場上限、prev_distance 全部一樣）；
   * 抓頁換成讀存檔（同一個 HKJC 馬匹頁來源，parsed 過），永遠唔上網。
 用法：`install()`，喺 harness import orchestrator 之後、評分之前叫。
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -46,6 +47,7 @@ def _archive() -> dict:
             ents.append({
                 "date": d, "venue_track": q.get("venue_track"), "distance": _int(q.get("distance")),
                 "class_grade": str(q.get("class") or "").strip(), "placing": _int(q.get("pos")),
+                "placing_raw": str(q.get("pos") or "").strip() or None,
                 "jockey": q.get("jockey"), "weight_carried": _int(q.get("actual_wt")), "rating": _int(q.get("rating")),
             })
         ents.sort(key=lambda e: (e["date"][6:], e["date"][3:5], e["date"][:2]), reverse=True)
@@ -66,7 +68,8 @@ def _name_index() -> dict:
 
 
 def _scraper(horse_id: str) -> dict:
-    return {"horse_id": horse_id, "entries": list(_archive().get(horse_id, [])), "age": None, "error": None}
+    code = str(horse_id).upper().rsplit("_", 1)[-1]
+    return {"horse_id": horse_id, "entries": list(_archive().get(code, [])), "age": None, "error": None}
 
 
 def install() -> None:
@@ -78,17 +81,22 @@ def install() -> None:
 
     def enrich(horses, *, as_of_date=None):
         injected = []
+        fallback_count = missing_count = 0
         if as_of_date is not None:
-            idx = _name_index()
+            idx = None
             for h in (horses or {}).values():
                 if not isinstance(h, dict):
                     continue
                 tw = h.get("trackwork")
-                if isinstance(tw, dict) and tw.get("horseid"):
+                if (isinstance(tw, dict) and tw.get("horseid")) or h.get("hkjc_horse_id"):
                     continue
+                if idx is None:
+                    idx = _name_index()
                 hid = idx.get((as_of_date.isoformat(), str(h.get("horse_name") or "").strip()))
                 if not hid:
+                    missing_count += 1
                     continue
+                fallback_count += 1
                 if not isinstance(tw, dict):
                     tw = {}
                     h["trackwork"] = tw
@@ -96,6 +104,7 @@ def install() -> None:
                 else:
                     injected.append((h, tw))
                 tw["horseid"] = hid
+        logging.info("回放往績 ID：賽果後備配對 %d 匹，仍缺 ID %d 匹", fallback_count, missing_count)
         try:
             original(horses, as_of_date=as_of_date)
         finally:

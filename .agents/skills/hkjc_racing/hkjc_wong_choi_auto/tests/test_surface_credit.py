@@ -82,3 +82,38 @@ def test_validation_accounts_for_main_and_shadow(monkeypatch):
     assert not any(x.startswith(('SCORE-004', 'SHADOW-024', 'SHADOW-025', 'SHADOW-026', 'SHADOW-027')) for x in errors)
     auto['surface_credit_delta'] = 0
     assert any(x.startswith('SCORE-004') for x in _validate_auto_namespace('1', auto))
+
+
+@pytest.mark.parametrize('code', ['UR', 'PU', 'DNF'])
+def test_unfinished_starts_use_raw_placing(code):
+    h = horse(['谷草'])
+    h['_data']['hk_history'].append({'date': '2023-01-19', 'surface': '泥地',
+                                     'placing': 0, 'placing_raw': code})
+    assert sc.fraction(h, context()) == .5
+
+
+def test_transparency_includes_surface_credit_only_when_nonzero():
+    import hkjc_auto_orchestrator as orch
+    h = {'1': {'python_auto': {'ability_score_raw': 58, 'matrix_scores': {},
+          'grade_transparency': {'rows': []}}}}
+    orch._refresh_grade_transparency(h)
+    assert h['1']['python_auto']['grade_transparency']['adjustments'] == []
+    h['1']['python_auto']['surface_credit_delta'] = -2
+    orch._refresh_grade_transparency(h)
+    assert h['1']['python_auto']['grade_transparency']['adjustments'] == [
+        {'key': 'surface_credit', 'label': '異場地穩定性折扣', 'raw': -2.0}]
+    t = h['1']['python_auto']['grade_transparency']
+    assert t['impact_baseline'] + sum(x['impact'] for x in t['rows']) + sum(x['raw'] for x in t['adjustments']) == 58
+
+
+def test_live_history_enrichment_preserves_nonfinisher_placing():
+    from datetime import date
+    import hkjc_auto_orchestrator as orch
+    horses = {'1': {'hkjc_horse_id': 'H227'}}
+    def reader(_):
+        return {'entries': [
+            {'date': '20/01/2024', 'venue_track': '沙田全天候跑道', 'placing_raw': 'PU', 'placing': 0},
+            {'date': '01/01/2024', 'venue_track': '跑馬地草地', 'placing_raw': '1', 'placing': 1}]}
+    orch._enrich_profile_history(horses, as_of_date=date(2024, 1, 24), reader=reader)
+    assert horses['1']['_data']['hk_history'][0]['placing_raw'] == 'PU'
+    assert sc.fraction(horses['1'], {'race_date': '2024-01-24', 'venue': '沙田', 'track': '草地'}) == .5

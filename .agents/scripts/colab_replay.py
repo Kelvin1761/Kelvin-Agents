@@ -51,7 +51,7 @@ import colab_job  # noqa: E402
 
 AU_CLEAN_SINCE = "2026-08-05"
 AU_MIN_LOADED_RUNNERS = 4
-HKJC_DEFAULT_REPLAY_ROOT = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/replay")
+HKJC_DEFAULT_REPLAY_ROOT = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/replay_all")
 HKJC_DEFAULT_HORSES_ARCHIVE = Path(
     "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/parsed/horses.jsonl.gz"
 )
@@ -926,6 +926,54 @@ def _filter_hkjc_pit_sections(src: Path, dest: Path, holdout_start: str) -> dict
     }
 
 
+# Tables the live HKJC engine scores with (EXP-20261222-02 B1). A missing one silently scores
+# as neutral, so the pack must carry all of them or refuse to build.
+HKJC_DATED_TABLES = {
+    "market_history.json": "horses",
+    "incident_history.json": "horses",
+    "run_style.json": "horses",
+    "win_ratings.json": "horses",
+    "debut_trainer.json": "events",
+    "barrier_trials.json": "trials",
+}
+
+
+def _filter_hkjc_dated_table(src: Path, dest: Path, body_key: str, holdout_start: str) -> dict[str, int]:
+    """Keep only ``[date, ...]`` rows strictly before the holdout; undated rows are refused."""
+    payload = json.loads(src.read_text(encoding="utf-8"))
+    body = payload.get(body_key)
+    kept = dropped = 0
+
+    def keep(rows: list) -> list:
+        nonlocal kept, dropped
+        out = []
+        for row in rows:
+            day = _parse_iso_day(row[0]) if isinstance(row, list) and row else None
+            if day is None:
+                raise ValueError(f"{src.name}: row without a date: {row!r}")
+            if day.isoformat() < holdout_start:
+                out.append(row)
+            else:
+                dropped += 1
+        kept += len(out)
+        return out
+
+    if isinstance(body, dict):
+        filtered: Any = {k: rows for k, v in body.items() if (rows := keep(v))}
+    elif isinstance(body, list):
+        filtered = keep(body)
+    else:
+        raise ValueError(f"{src.name}: no {body_key!r} table")
+    if not kept:
+        raise ValueError(f"{src.name}: no rows before {holdout_start}")
+    # Only the version and the filtered rows travel; last_date/scraped describe the live refresh.
+    out = {k: payload[k] for k in ("version", "schema") if k in payload}
+    out[body_key] = filtered
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
+    return {"rows_kept": kept, "rows_dropped": dropped}
+
+
 def _filter_hkjc_horses_archive(src: Path, dest: Path, holdout_start: str) -> dict[str, int]:
     cutoff = dt.date.fromisoformat(holdout_start)
     horses_kept = runs_kept = runs_dropped = 0
@@ -1046,13 +1094,16 @@ def pack_hkjc(
             pit_sec_src, hk_dest / "HKJC_Sections" / "pit_sections.json", holdout_start
         )
 
-    # 3. HKJC_Sections/battlefield.json (display-only, optional)
-    bf_src = hk_root / "HKJC_Sections" / "battlefield.json"
-    if bf_src.is_file():
-        bf_dest = hk_dest / "HKJC_Sections" / "battlefield.json"
-        bf_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(bf_src, bf_dest)
-        deps["HKJC_Sections/battlefield.json"] = {"copied": True}
+    # 2b. Tables the live engine scores with (required; same cut-off)
+    missing = [n for n in HKJC_DATED_TABLES if not (hk_root / "HKJC_Sections" / n).is_file()]
+    if missing:
+        raise FileNotFoundError(f"HKJC scoring tables missing: {', '.join(missing)}")
+    for name, body_key in HKJC_DATED_TABLES.items():
+        deps[f"HKJC_Sections/{name}"] = _filter_hkjc_dated_table(
+            hk_root / "HKJC_Sections" / name, hk_dest / "HKJC_Sections" / name, body_key, holdout_start
+        )
+
+    # 3. battlefield.json is display-only and carries live dates, so it never travels.
 
     # 4. rail_draw_results.csv (optional shadow)
     rail_src = hk_root / "HKJC_Race_Results_Database" / "comprehensive_stats" / "rail_draw_results.csv"

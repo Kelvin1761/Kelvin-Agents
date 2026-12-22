@@ -294,6 +294,7 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
                 continue
             hist.append({"date": d.isoformat(), "surface": sf, "distance": e.get("distance"),
                          "class": e.get("class_grade"), "placing": e.get("placing"),
+                         "placing_raw": e.get("placing_raw"),
                          "jockey": str(e.get("jockey") or "").strip(), "weight": e.get("weight_carried")})
         data["hk_history"] = hist[:40]
         # 純顯示（Kelvin 2026-11-18）：dashboard 近績格逐仗表＋重播連結。唔入任何評分。
@@ -432,6 +433,9 @@ def _refresh_grade_transparency(horses):
         smove = float(auto.get("surface_move_delta", 0.0) or 0.0)
         if smove:
             adjustments.append({"key": "surface_move", "label": "轉場", "raw": round(smove, 2)})
+        scredit = float(auto.get("surface_credit_delta", 0.0) or 0.0)
+        if scredit:
+            adjustments.append({"key": "surface_credit", "label": "異場地穩定性折扣", "raw": round(scredit, 2)})
         vdist = float(auto.get("same_distance_venue_delta", 0.0) or 0.0)
         if vdist:
             adjustments.append({"key": "same_distance_venue", "label": "同程上名場地", "raw": round(vdist, 2)})

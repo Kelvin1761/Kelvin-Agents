@@ -47,3 +47,16 @@ def test_replay_scraper_never_uses_network(monkeypatch):
     monkeypatch.setattr(requests, "get", boom)
     monkeypatch.setattr(rp, "_archive", lambda: {"C1": []})
     assert rp._scraper("C1")["entries"] == []
+
+
+def test_card_ids_work_without_result_lookup_for_nonfinishers(monkeypatch):
+    entries = {code: [{"date": "01/01/2024", "venue_track": "沙田全天候跑道",
+                       "distance": 1200, "placing": 2}] for code in ("H227", "J120")}
+    _install(monkeypatch, entries, {})
+    def no_result_lookup():
+        raise AssertionError("existing card ID must not depend on the result")
+    monkeypatch.setattr(rp, "_name_index", no_result_lookup)
+    for day, code in ((date(2024, 1, 24), "H227"), (date(2024, 7, 6), "J120")):
+        horses = {"1": {"hkjc_horse_id": f"HK_2020_{code}"}}
+        orch._enrich_profile_history(horses, as_of_date=day)
+        assert horses["1"]["_data"]["hk_history"][0]["surface"] == "泥地"
