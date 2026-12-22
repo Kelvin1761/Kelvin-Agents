@@ -9,6 +9,9 @@ import os
 import tarfile
 import tempfile
 import hashlib
+import gzip
+import stat
+import unicodedata
 import io
 import re
 import json
@@ -21,6 +24,9 @@ from pathlib import Path
 import codex_delegate as delegate
 
 BLOCKED = ('holdout', '_prediction_snapshots', 'prediction_snapshots', '.wongchoi_', '.env', '.key', 'credentials', 'token', 'secret', 'betfair', '.ssh', 'wongchoidata', 'wongchoicontrol')
+DEFAULT_HOLDOUT_AFTER = date(2024, 7, 31)
+TEXT_SUFFIXES = frozenset({'.json', '.jsonl', '.csv', '.yaml', '.yml', '.txt', '.md', '.py', '.toml', '.ini', '.sh', '.js', '.ts', '.css', '.html'})
+BINARY_SUFFIXES = frozenset({'.npz', '.parquet'})
 MAX_BYTES = 2 * 1024 ** 3
 BUNDLE_MAX = 200 * 1024 ** 2
 UPLOAD_CHUNK_MAX = 64 * 1024 ** 2
@@ -39,7 +45,7 @@ _DATE_DMY_SLASH_RE = re.compile(r'^(\d{1,2})/(\d{1,2})/(\d{4})(?:$|[T\s].*)')
 _DATE_COMPACT_RE = re.compile(r'^(\d{4})(\d{2})(\d{2})$')
 _UNPARSED_TOKENS = frozenset({'', 'n/a', 'na', 'null', 'none', '-'})
 _METADATA_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$')
-_EMBEDDED_DATE_RE = re.compile(r'(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4})(?!\d)')
+_EMBEDDED_DATE_RE = re.compile(r'(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4}|\d{8})(?!\d)')
 _KEY_TOKEN_RE = re.compile(r'[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+')
 
 
@@ -52,10 +58,27 @@ _SECRET_RE = re.compile(
     r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]+|\b(?:[A-Z0-9]+(?:_[A-Z0-9]+)*_)?(?:PASSWORD|TOKEN|SECRET|KEY)['\"]?\s*[=:]\s*(?:['\"][^'\"\r\n]+['\"]|[^\s,}\]#]+)|(?:/Users/[^/\s'\"]+/WongChoiData|~/WongChoiData|WongChoiControl))"
 )
 
+# 封包、主 script 同一般文字檔用：只認真正帳密。`_SECRET_RE` 會將 `key=lambda`、`"key": "x"` 當帳密，
+# 44% repo Python 檔會中，用佢掃封包等於停晒所有 Colab replay；直接上傳嘅 .py 照舊用 `_SECRET_RE`。
+_CREDENTIAL_NAME = r"(?:[A-Za-z0-9]+[_-])*[a-z0-9]*(?:PASSWORD|PASSWD|SECRET|TOKEN|(?:API|APP|ACCESS|PRIVATE|SECRET)[_-]?KEY)"
+_CREDENTIAL_RE = re.compile(
+    r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}\b"
+    r"|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b" + _CREDENTIAL_NAME + r"['\"]?\s*[=:]\s*(?:'[^'\r\n]{4,}'|\"[^\"\r\n]{4,}\"))"
+)
+_ENV_CREDENTIAL_RE = re.compile(r"(?im)^\s*(?:-\s+)?(?:export\s+)?" + _CREDENTIAL_NAME + r"\s*[=:][ \t]*[^\s'\"#][^\r\n]{3,}")
+_CREDENTIAL_COLUMN = re.compile(r'(?i)(password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|credential|token$|(?:^|_)token_)')
 
-def scan_sensitive_text(text):
-    """Reject common credential patterns and private data-root references, without logging values."""
-    if _SECRET_RE.search(text):
+
+def scan_sensitive_text(text, *, name=None):
+    """Reject credentials and private data-root references, without logging values.
+
+    冇 `name` = 直接上傳嘅 .py（最嚴）；有 `name` = 封包成員／主 script／文字檔，用精準樣式。
+    """
+    if name is None:
+        found = _SECRET_RE.search(text)
+    else:
+        found = _CREDENTIAL_RE.search(text) or (Path(name).suffix.lower() not in ('.py', '.json', '.jsonl') and _ENV_CREDENTIAL_RE.search(text))
+    if found:
         raise ValueError('禁止上傳包含敏感資料嘅內容')
     repo = Path(__file__).resolve().parents[2]
     for key, marker in (
@@ -75,7 +98,7 @@ def scan_sensitive_text(text):
                     raise ValueError('禁止上傳包含敏感資料根路徑嘅內容')
 
 
-def scan_sensitive_file(path):
+def scan_sensitive_file(path, *, name=None):
     _, resolved, size = validate_file(path)
     if size > 10 * 1024 * 1024:
         raise ValueError('Python 上傳檔超過敏感掃描上限')
@@ -83,7 +106,51 @@ def scan_sensitive_file(path):
         text = resolved.read_text(encoding='utf-8')
     except UnicodeError as exc:
         raise ValueError('Python 上傳檔必須係 UTF-8') from exc
-    scan_sensitive_text(text)
+    scan_sensitive_text(text, name=name)
+
+
+def input_kind(path):
+    name = str(path).lower()
+    if name.endswith('.tar.gz'):
+        return 'tar'
+    if name.endswith('.gz'):
+        return 'text' if Path(name[:-3]).suffix in TEXT_SUFFIXES else 'unknown'
+    suffix = Path(name).suffix
+    return 'text' if suffix in TEXT_SUFFIXES else 'binary' if suffix in BINARY_SUFFIXES else 'unknown'
+
+
+def scan_sensitive_content(path, stream):
+    try:
+        if str(path).lower().endswith('.gz'):
+            stream = gzip.GzipFile(fileobj=stream)
+        data = stream.read(10 * 1024 * 1024 + 1)
+        if len(data) > 10 * 1024 * 1024:
+            raise ValueError('文字上傳檔超過敏感掃描上限')
+        logical = str(path)[:-3] if str(path).lower().endswith('.gz') else str(path)
+        scan_sensitive_text(data.decode('utf-8-sig'), name=logical)
+    except (UnicodeError, gzip.BadGzipFile, EOFError) as exc:
+        raise ValueError('文字上傳檔必須係有效 UTF-8') from exc
+
+
+def output_key(path):
+    return unicodedata.normalize('NFC', str(path)).casefold()
+
+
+def inspect_result(path, attempt_dir=None):
+    p = Path(path).expanduser().absolute()
+    if attempt_dir is not None:
+        root = Path(attempt_dir).absolute()
+        if p.parent != root or root.resolve() != root:
+            raise ValueError('結果不在指定 attempt 目錄')
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('結果必須係普通檔案')
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return {'path': str(p), 'bytes': info.st_size, 'sha256': digest.hexdigest()}
 
 
 def is_date_key(key) -> bool:
@@ -105,6 +172,10 @@ def validate_file(path):
     if size > MAX_BYTES:
         raise ValueError(f'檔案超過 2GB：{p}')
     return p, resolved, size
+
+
+def normalize_output_path(path):
+    return str(Path(path).expanduser().resolve())
 
 
 def inspect_file(path):
@@ -184,14 +255,24 @@ def _open_text_stream(path: Path, content=None):
     return io.TextIOWrapper(content, encoding='utf-8-sig', newline=''), False
 
 
+def unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('重複 JSON key')
+        result[key] = value
+    return result
+
+
 def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_holdout=False, metadata_fields=frozenset(), scan_all_values=False, forbidden_dates=frozenset()):
     """Scan structured data recursively; unsupported formats require explicit override."""
     path = Path(path)
-    suffix = path.suffix.lower()
+    compressed = path.suffix.lower() == '.gz' and not str(path).lower().endswith('.tar.gz')
+    suffix = Path(path.stem).suffix.lower() if compressed else path.suffix.lower()
     if suffix not in STRUCTURED_SUFFIXES:
-        if suffix in SAFE_TEXT_SUFFIXES:
+        if suffix in SAFE_TEXT_SUFFIXES and not compressed:   # 非結構化 .gz 照舊要 --allow-unscanned
             return {'path': str(path), 'has_date_field': False, 'parsed': 0, 'unparsed': 0, 'unscanned': False}
-        if suffix in UNSCANNED_TEXT_SUFFIXES:
+        if suffix in UNSCANNED_TEXT_SUFFIXES and not compressed:
             return {'path': str(path), 'has_date_field': False, 'parsed': 0, 'unparsed': 0, 'unscanned': True}
         if not allow_unscanned:
             raise ValueError(f'未支援掃描格式：{path}；需要 --allow-unscanned 同 --title 解釋')
@@ -220,6 +301,8 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
                 current = field_path + (str(key),)
                 # Only a scalar metadata value is exempt; arrays and nested data are scanned.
                 if current in metadata_fields and isinstance(item, str) and _METADATA_DATE_RE.fullmatch(item) and _parse_date(item):
+                    if _parse_date(item) in forbidden_dates:
+                        record_date(key, item)
                     continue
                 if scan_all_values:
                     for match in _EMBEDDED_DATE_RE.findall(str(key)):
@@ -242,11 +325,18 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
         elif date_context:
             record_date('.'.join(field_path), value)
 
+    if compressed:
+        content = gzip.open(path, 'rb') if content is None else gzip.GzipFile(fileobj=content)
     stream, close_stream = _open_text_stream(path, content)
     try:
         if suffix == '.csv':
             reader = csv.DictReader(stream)
-            date_cols = [col for col in (reader.fieldnames or []) if col is not None and is_date_key(col)]
+            fields = reader.fieldnames or []
+            if len(fields) != len(set(fields)):
+                raise ValueError('重複 CSV 欄名')
+            if any(_CREDENTIAL_COLUMN.search(col or '') for col in fields):
+                raise ValueError('CSV 含帳密欄名，拒絕上傳')
+            date_cols = [col for col in fields if col is not None and is_date_key(col)]
             if scan_all_values:
                 for row in reader:
                     scan(row)
@@ -258,9 +348,9 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
         elif suffix == '.jsonl':
             for line in stream:
                 if line.strip():
-                    scan(json.loads(line))
+                    scan(json.loads(line, object_pairs_hook=unique_pairs))
         else:
-            scan(json.load(stream))
+            scan(json.load(stream, object_pairs_hook=unique_pairs))
     finally:
         if close_stream:
             stream.close()
@@ -274,7 +364,7 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
     return {'path': str(path), 'has_date_field': has_date_field, 'parsed': parsed, 'unparsed': unparsed, 'unscanned': not has_date_field}
 
 
-def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdout=False, hkjc_static_metadata=False, scan_all_values=False, forbidden_dates=frozenset()):
+def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdout=False, hkjc_static_metadata=False, scan_all_values=False, forbidden_dates=frozenset(), strict_formats=False):
     unscanned = []
     with tarfile.open(path, 'r:gz') as archive:
         total = 0
@@ -287,8 +377,17 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
             total += member.size
             if total > limit:
                 raise ValueError('封包解壓後超過大小上限')
+            kind = input_kind(name)
+            if member.isfile() and strict_formats and kind in ('unknown', 'tar'):
+                raise ValueError('隊列不接受此封包成員格式')
+            if member.isfile() and kind == 'text':
+                source = archive.extractfile(member)
+                try:
+                    scan_sensitive_content(name, source)
+                finally:
+                    source.close()
             if cutoff is not None and member.isfile():
-                if Path(member.name).suffix.lower() in STRUCTURED_SUFFIXES:
+                if (Path(member.name).suffix.lower() in STRUCTURED_SUFFIXES or (str(name).lower().endswith('.gz') and Path(name.stem).suffix.lower() in STRUCTURED_SUFFIXES)):
                     extracted = archive.extractfile(member)
                     try:
                         res = check_dates(member.name, cutoff, allow_unscanned, extracted, allow_post_holdout=allow_post_holdout,
@@ -321,7 +420,7 @@ def build_bundle(repo, paths, dest, allow_dirty):
         if any(term in str(p).lower() for term in BLOCKED):
             raise ValueError(f'禁止上傳敏感路徑：{item}')
     sha = git(repo, 'rev-parse', 'HEAD').decode().strip()
-    dirty = bool(git(repo, 'status', '--porcelain', '--untracked-files=normal'))
+    dirty = bool(git(repo, 'status', '--porcelain', '--untracked-files=normal', '--', *paths))
     if dirty:
         print('⚠️ worktree 有未提交改動', file=sys.stderr)
         if not allow_dirty:
@@ -352,6 +451,10 @@ def build_bundle(repo, paths, dest, allow_dirty):
     return sha, dirty
 
 
+GPU_CHOICES = ('none', 'T4', 'L4', 'A100', 'G4')
+GPU_FALLBACK_CHOICES = GPU_CHOICES[1:]
+
+
 def run_job(args, runner=None):
     with tempfile.TemporaryDirectory(prefix='wc-colab-') as temp:
         return _run_job(args, Path(temp), runner)
@@ -367,7 +470,14 @@ def _run_job(args, temp, runner):
             raise ValueError('--allow-unscanned 需要 --title 寫明原因')
         if args.allow_post_holdout and not args.title.strip():
             raise ValueError('--allow-post-holdout 需要 --title 寫明原因')
-        script = inspect_file(args.script)
+        source = Path(args.script)
+        if source.suffix.lower() != '.py':
+            raise ValueError('script 必須係 .py 檔案')
+        validate_file(source)
+        script_snapshot = temp / 'main-script' / source.name   # 獨立資料夾，免得同 wrapper `wc-run.py` 撞名
+        script_snapshot.parent.mkdir()
+        script = copy_and_hash(source, script_snapshot)
+        scan_sensitive_file(script_snapshot, name=source.name)
         inputs = []
         direct_inputs = []
         unscanned_files = []
@@ -377,9 +487,20 @@ def _run_job(args, temp, runner):
             snapshot_dir.mkdir()
             snapshot = snapshot_dir / source.name
             item = copy_and_hash(source, snapshot)
+            kind = input_kind(snapshot)
+            strict = getattr(args, 'queue_strict', False)
+            if strict and kind == 'unknown':
+                raise ValueError('隊列不接受此輸入格式')
             if snapshot.suffix.lower() == '.py':
                 scan_sensitive_file(snapshot)
-            scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
+            elif kind == 'text':
+                with snapshot.open('rb') as source_stream:
+                    scan_sensitive_content(snapshot, source_stream)
+            if kind == 'tar':
+                unscanned_files.extend(check_tar(snapshot, MAX_BYTES, cutoff, allow_unscanned, args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=strict))
+                scan_res = {'unscanned': False}
+            else:
+                scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
             if scan_res.get('unscanned'):
                 unscanned_files.append(str(source))
             inputs.append({**item, 'path': str(source)})
@@ -423,14 +544,16 @@ def _run_job(args, temp, runner):
             repo = Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
             dest = temp / 'wc-repo.tar.gz'
             git_sha, dirty = build_bundle(repo, args.repo_bundle, dest, args.allow_dirty)
-            unscanned_files.extend(check_tar(dest, BUNDLE_MAX, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, hkjc_static_metadata=scan_all_values, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates))
+            unscanned_files.extend(check_tar(dest, BUNDLE_MAX, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, hkjc_static_metadata=scan_all_values, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=getattr(args, 'queue_strict', False)))
             archives.append((inspect_file(dest), '/content/repo', 'repo'))
         outputs = []
         for item in args.output:
             remote, sep, local = item.partition(':')
             if not sep or not remote.startswith('/content/') or not local:
                 raise ValueError(f'輸出格式要係 /content/遠端檔:本機檔：{item}')
-            outputs.append((remote, local))
+            outputs.append((remote, os.path.abspath(os.path.expanduser(local))))
+        if len({output_key(local) for _, local in outputs}) != len(outputs):
+            raise ValueError('輸出目的地重複')
         direct = [script] + direct_inputs
         names = [Path(x['path']).name for x in direct] + [Path(x[0]['path']).name for x in archives]
         if len(names) != len(set(names)):
@@ -453,7 +576,7 @@ def _run_job(args, temp, runner):
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
         print(f'⛔ {exc}', file=sys.stderr)
         return 2
-    session = 'wc-' + uuid.uuid4().hex
+    session = getattr(args, 'session_name', None) or 'wc-' + uuid.uuid4().hex
     gpu_requested = args.gpu
     gpu_list = list(dict.fromkeys([args.gpu] + list(getattr(args, 'gpu_fallbacks', None) or [])))
     if args.gpu != 'none' and not getattr(args, 'no_t4_fallback', False) and 'T4' not in gpu_list:
@@ -507,8 +630,12 @@ def _run_job(args, temp, runner):
     results = []
     selected_gpu = gpu_requested
     gpu_503 = []
+    owned = False
+    unverified = False
+    stage = 'new'
     try:
         for cmd in commands:
+            stage = cmd[1]
             if cmd[1] == 'new':
                 high_attempts = 0
                 new_timeout = min(args.timeout, NEW_TIMEOUT_MAX)
@@ -536,26 +663,35 @@ def _run_job(args, temp, runner):
                         break
             else:
                 proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + (60 if cmd[1] == 'exec' else 0))
+            if cmd[1] == 'new' and proc.returncode == 0:
+                owned = True
+                callback = getattr(args, 'ownership_callback', None)
+                if callback:
+                    callback(session, time.time())
             if proc.returncode:
                 raise RuntimeError(f"{cmd[1]} 失敗：{(proc.stderr or proc.stdout or '')[-500:]}")
         for _, local in outputs:
-            results.append(inspect_file(local))
+            results.append(inspect_result(local, getattr(args, 'result_dir', None)))
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
         error = str(exc)
+        if stage == 'new' and not owned and isinstance(exc, (OSError, subprocess.SubprocessError)):
+            unverified = True
     finally:
+        execution_ok = error is None
         try:
-            proc = call(stop, capture_output=True, text=True, timeout=60)
-            if proc.returncode:
+            proc = call(stop, capture_output=True, text=True, timeout=60) if owned else None
+            if proc is not None and proc.returncode:
                 error = (error + '；' if error else '') + '停機失敗（詳情已隱藏）'
         except (OSError, subprocess.SubprocessError) as exc:
             error = (error + '；' if error else '') + f'停機失敗：{type(exc).__name__}'
     after = delegate.read_colab_usage(runner=runner)
-    record = {'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
+    record = {'session_name': session, 'owned': owned, 'unverified': unverified, 'error_stage': stage if error else None, 'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
               'repo_bundle': args.repo_bundle, 'inputs': inputs, 'archives': [x[0] for x in archives],
               'holdout_after': args.holdout_after, 'holdout_dates': sorted(map(str, forbidden_dates)), 'allow_post_holdout': args.allow_post_holdout, 'allow_unscanned': allow_unscanned,
               'gpu_requested': gpu_requested, 'gpu': selected_gpu, 'gpu_503': gpu_503,
-              'seconds': round(time.time() - started, 1), 'cu_before': before,
+              'seconds': round(time.time() - started, 1), 'execution_ok': execution_ok, 'cu_before': before,
               'cu_after': after, 'ok': error is None, 'error': error, 'outputs': results}
+    args.result_record = record
     try:
         ledger = delegate.control_root() / 'colab_jobs.jsonl'
         ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -601,13 +737,13 @@ def main(argv=None):
     run.add_argument('--allow-dirty', action='store_true')
     run.add_argument('--allow-unscanned', action='store_true')
     run.add_argument('--workdir', default='/content/repo')
-    run.add_argument('--holdout-after', default='2024-07-31')
+    run.add_argument('--holdout-after', default=DEFAULT_HOLDOUT_AFTER.isoformat())
     run.add_argument('--holdout-dates', action='append', default=[], help='逗號分隔禁止日期，可重複；同時保留截止日期守門')
     run.add_argument('--allow-post-holdout', action='store_true')
     run.add_argument('--hkjc-static-metadata', action='store_true', help='Allow only designated HKJC repo metadata dates')
     run.add_argument('--output', action='append', default=[])
-    run.add_argument('--gpu', choices=['none', 'T4', 'L4', 'A100', 'G4'], default='none')
-    run.add_argument('--gpu-fallback', dest='gpu_fallbacks', action='append', choices=['T4', 'L4', 'A100', 'G4'])
+    run.add_argument('--gpu', choices=GPU_CHOICES, default='none')
+    run.add_argument('--gpu-fallback', dest='gpu_fallbacks', action='append', choices=GPU_FALLBACK_CHOICES)
     run.add_argument('--no-t4-fallback', action='store_true')
     run.add_argument('--timeout', type=int, default=3600)
     run.add_argument('--title', default='')
