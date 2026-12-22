@@ -22,3 +22,9 @@ print(len(D)); print(D[[c for c in D if c not in ('date', 'season')]].mean().rou
 for x, y in (('混合', '現有'), ('混合2', '現有'), ('TabICL', '現有'), ('混合2', 'TabICL'), ('混合', 'TabICL')):
     print(f'{x} − {y}: 準確度 {ci(D["nll_"+y]-D["nll_"+x])}', *(f'| {k} {ci(D[f"{k}_{x}"]-D[f"{k}_{y}"])}' for k in K))
 print('對市場', {m: ci(D['nll_'+m]-D['nll_市場']) for m in ARMS})
+vn = {(r['date'], r['race']): ('跑馬地' if r['venue'] == '跑馬地' else '沙田泥地' if r['awt'] else '沙田草地') for r in base}
+D['場'] = [vn[d, rn[r]] for d, r in zip(D.date, [r for s_ in sorted(p.season.unique()) for r, _ in p[(p.season == s_) & (p.part == 'test')].groupby('race')])]
+full = D
+for v in ('跑馬地', '沙田草地', '沙田泥地'):
+    D = full[full['場'] == v].reset_index(drop=True); days = D.date.unique(); I = np.random.default_rng(20261222).integers(0, len(days), (4000, len(days)))
+    print('##', v, len(D), {m: [round(D[f'{k}_{m}'].mean()*100, 1) for k in K] for m in ('現有', '混合2')}); print('  混合2 − 現有 準確度', ci(D['nll_現有']-D['nll_混合2']), *(f'| {k} {ci(D[f"{k}_混合2"]-D[f"{k}_現有"])}' for k in K)); print('  逐季', (D['nll_現有']-D['nll_混合2']).groupby(D.season).mean().round(4).to_dict(), '同市場', ci(D['nll_混合2']-D['nll_市場']))
