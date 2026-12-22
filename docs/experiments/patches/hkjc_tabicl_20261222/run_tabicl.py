@@ -19,7 +19,7 @@ def main(path, out, limit):
     import signal
     def late(*_): raise TimeoutError
     if limit < 1e8: signal.signal(signal.SIGALRM, late); signal.alarm(int(limit))      # 單次 fit 卡住都要交返已完成部分
-    t0 = time.time(); df = pd.read_csv(path); assert df.date.min() >= '2020-09-01' and df.date.max() <= '2024-07-31'
+    t0 = time.time(); df = pd.concat([pd.read_csv(q) for q in path.split(',')], ignore_index=True); assert df.date.min() >= '2020-09-01' and df.date.max() <= '2024-07-31'
     y = (df.pos <= 3).astype(int).to_numpy(); F = {g: feats(df, g) for g in ('F1', 'F2')}; res = []
     for lo, hi in SEASONS:
         tr = (df.date < lo).to_numpy(); te = ((df.date >= lo) & (df.date <= hi)).to_numpy()
@@ -34,5 +34,5 @@ if __name__ == '__main__':
     if len(sys.argv) > 2 and '-f' not in sys.argv: main(sys.argv[1], sys.argv[2], 1e9)
     else:
         import tabicl, torch; print('cuda', torch.cuda.is_available(), flush=True); print('tabicl', __import__('importlib.metadata',fromlist=['version']).version('tabicl')); 
-        try: main('/content/features.csv', '/content/pred.csv', 5400)
+        try: main(','.join(f'/content/features_{i}.csv' for i in range(3)), '/content/pred.csv', 5400)
         except TimeoutError: print('到時限，交已完成部分', flush=True)
