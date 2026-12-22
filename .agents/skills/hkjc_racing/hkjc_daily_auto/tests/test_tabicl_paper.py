@@ -146,7 +146,7 @@ def test_end_to_end_and_rejections(tmp_path, monkeypatch):
     model = {'model': frozen['model'], 'script_sha256': frozen['cloud_sha256'],
              'training_sha256': [frozen['training_sha256'][f'features_{i}.csv'] for i in range(3)]}
     meta = {**model, 'model_sha256': hashlib.sha256(json.dumps(model, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
-            'input_sha256': ident[4:], 'output_sha256': paper.digest(prediction)}
+            'input_sha256': json.loads((root / 'submissions' / (ident + '.json')).read_text())['input_sha256'], 'output_sha256': paper.digest(prediction)}
     meta_path = result_dir / 'pred_meta.json'
     meta_path.write_text(json.dumps(meta))
     job = q.jobs[ident][1]
@@ -233,6 +233,45 @@ def test_collect_does_not_take_queue_lock(tmp_path):
         def items(self, state):
             return []
     assert paper.collect(tmp_path / 'paper', Queue()) == []
+
+
+def test_same_csv_changed_source_creates_new_submission(tmp_path, monkeypatch):
+    import contextlib
+    import datetime as dt
+    meeting, _, _ = meeting_fixture(tmp_path)
+    frozen = json.loads(paper.FROZEN.read_text())
+    train = tmp_path / 'train'
+    train.mkdir()
+    for i in range(3):
+        path = train / f'features_{i}.csv'
+        path.write_text(f'train{i}')
+        frozen['training_sha256'][path.name] = paper.digest(path)
+    resource = tmp_path / 'frozen.json'
+    resource.write_text(json.dumps(frozen))
+    monkeypatch.setattr(paper, 'FROZEN', resource)
+    class Queue:
+        root = tmp_path / 'queue'
+        jobs = {}
+        def lock(self): return contextlib.nullcontext()
+        def items(self, state): return [(None, job) for job in self.jobs.values()] if state == 'pending' else []
+        def add(self, args, title, priority, est_cu, max_attempts, ident):
+            self.jobs[ident] = {'id': ident, 'args': args}
+    q = Queue()
+    root = tmp_path / 'paper'
+    clock = lambda: dt.datetime(2026, 12, 23, 8, tzinfo=dt.timezone.utc)
+    first = paper.submit(meeting, root, train, q, clock)
+    first_path = Path(q.jobs[first]['args']['prepare_manifest'])
+    first_bytes = first_path.read_bytes()
+    snapshot = tmp_path / 'HKJC_Entries/2026-12-23_snapshot.json'
+    snapshot.write_text(snapshot.read_text() + '\n')
+    second = paper.submit(meeting, root, train, q, clock)
+    assert first != second
+    a, b = (json.loads((root / 'submissions' / (i + '.json')).read_text()) for i in (first, second))
+    assert a['input_sha256'] == b['input_sha256']
+    assert a['manifest_sha256'] != b['manifest_sha256']
+    assert first_path.read_bytes() == first_bytes
+    assert Path(q.jobs[second]['args']['prepare_manifest']).is_file()
+    assert paper.submit(meeting, root, train, q, clock) == second
 
 
 def test_real_card_real_queue_and_retry(tmp_path, monkeypatch):
