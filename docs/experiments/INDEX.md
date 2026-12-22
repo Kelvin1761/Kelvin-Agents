@@ -1016,3 +1016,4 @@
 - [EXP-20261222-11](EXP-20261222-11-nba-cross-book-ou-price.md) — NBA 兩間莊家大細盤比價（只睇價）：1,255 盤得 1 個共識 EV >2%，冇 edge，唔開。
 - [EXP-20261222-12](EXP-20261222-12-nba-refund-price-band.md) — Bet Return 三腳退款對單腳賠率：里程碑 1.15–1.50 連退款 +15%～+18%（CI >0），普通 ROI 全負；退款價值嚟自結構，唔係模型。待 Kelvin 決定。
 - [EXP-20261222-13](EXP-20261222-13-nba-bet-return-combined-pick.md) — 每晚一張 Bet Return 精選由大細高緩衝同里程碑三腳一齊揀（連退款 EV 最高、≥2 倍，Kelvin 批）；紙上，未證實賺錢。
+- [EXP-20261222-35](EXP-20261222-35-hkjc-trackwork-personal-pattern.md) — HKJC 晨操同自己佳績前／馬房習慣比：dev 只有 118 場有足夠紀錄，W1 功效 0/5，未計成效停低；等 2026/27 累積
