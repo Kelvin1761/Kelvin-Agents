@@ -58,3 +58,7 @@ python3 .agents/scripts/colab_job.py run --script docs/experiments/patches/hkjc_
 - 主判同判準照上文；bootstrap 4,000 次。功效前檢未做：呢次係「有冇額外資訊」探索，唔係 KEEP 登記。
 - 流程測試用 HistGradientBoosting 假模型行過一次（混合 F1 +0.0007 [−0.0021,+0.0034]、F2 −0.0002 [−0.0046,+0.0040]，冇額外資訊），之後冇改特徵或者評估規則。
 - 檔案：`build_features.py`、`run_tabicl.py`、`evaluate.py`。
+
+## 執行修訂（12-22 14:35；三次都未出過任何預測，未睇過結果）
+
+r3 用 L4 跑足 6,900 秒都未完，亦冇交返部分結果。改：集成 8 → 2、每次預測 20,000 行一批（以前 4,000 行會重複計上文）、5,400 秒硬時限並交返已完成季度。訓練窗、特徵、判決不變。再逾時就停，唔再加機時。

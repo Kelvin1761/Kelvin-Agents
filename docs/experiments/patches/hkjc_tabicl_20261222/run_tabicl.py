@@ -13,9 +13,12 @@ def model(seed=0):
         from sklearn.ensemble import HistGradientBoostingClassifier
         return HistGradientBoostingClassifier(max_iter=30, random_state=seed)
     from tabicl import TabICLClassifier
-    return TabICLClassifier(random_state=seed)
-def prob(m, X, chunk=4000): return np.concatenate([m.predict_proba(X[i:i+chunk])[:, 1] for i in range(0, len(X), chunk)])
+    return TabICLClassifier(random_state=seed, n_estimators=2)
+def prob(m, X, chunk=20000): return np.concatenate([m.predict_proba(X[i:i+chunk])[:, 1] for i in range(0, len(X), chunk)])
 def main(path, out, limit):
+    import signal
+    def late(*_): raise TimeoutError
+    if limit < 1e8: signal.signal(signal.SIGALRM, late); signal.alarm(int(limit))      # 單次 fit 卡住都要交返已完成部分
     t0 = time.time(); df = pd.read_csv(path); assert df.date.min() >= '2020-09-01' and df.date.max() <= '2024-07-31'
     y = (df.pos <= 3).astype(int).to_numpy(); F = {g: feats(df, g) for g in ('F1', 'F2')}; res = []
     for lo, hi in SEASONS:
@@ -28,6 +31,8 @@ def main(path, out, limit):
                 d = df.loc[mask, ['race', 'date', 'n', 'pos', 'raw']].copy(); d['p'] = q; d['season'] = lo[:4]; d['group'] = g; d['part'] = part; res.append(d)
             pd.concat(res).to_csv(out, index=False); print(lo, g, X.shape, int(tr.sum()), int(te.sum()), round(time.time()-t), '秒', flush=True)
 if __name__ == '__main__':
-    if len(sys.argv) > 2: main(sys.argv[1], sys.argv[2], 1e9)
+    if len(sys.argv) > 2 and '-f' not in sys.argv: main(sys.argv[1], sys.argv[2], 1e9)
     else:
-        import tabicl; print('tabicl', tabicl.__version__); main('/content/features.csv.gz', '/content/pred.csv', 6000)
+        import tabicl, torch; print('cuda', torch.cuda.is_available(), flush=True); print('tabicl', __import__('importlib.metadata',fromlist=['version']).version('tabicl')); 
+        try: main('/content/features.csv', '/content/pred.csv', 5400)
+        except TimeoutError: print('到時限，交已完成部分', flush=True)
