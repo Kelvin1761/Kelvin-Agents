@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import argparse
 import csv
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 import os
 import tarfile
 import tempfile
 import hashlib
+import gzip
+import stat
+import unicodedata
 import io
+import math
 import re
 import json
 import subprocess
@@ -19,11 +24,19 @@ import uuid
 from pathlib import Path
 
 import codex_delegate as delegate
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import wongchoi_paths
 
 BLOCKED = ('holdout', '_prediction_snapshots', 'prediction_snapshots', '.wongchoi_', '.env', '.key', 'credentials', 'token', 'secret', 'betfair', '.ssh', 'wongchoidata', 'wongchoicontrol')
+DEFAULT_HOLDOUT_AFTER = date(2024, 7, 31)
+TEXT_SUFFIXES = frozenset({'.json', '.jsonl', '.csv', '.yaml', '.yml', '.txt', '.md', '.py', '.toml', '.ini', '.sh', '.js', '.ts', '.css', '.html'})
+BINARY_SUFFIXES = frozenset({'.npz', '.parquet'})
 MAX_BYTES = 2 * 1024 ** 3
 BUNDLE_MAX = 200 * 1024 ** 2
 UPLOAD_CHUNK_MAX = 64 * 1024 ** 2
+# colab CLI 每個上載請求寫入死線 30 秒：2 MiB（base64 後約 2.8 MB）只需要約 0.75 Mbps；以前成個 6 MB 檔一次過傳，線一慢就死
+UPLOAD_CHUNK_DEFAULT = 2 * 1024 ** 2
+UPLOAD_ATTEMPTS = 3
 DATE_FIELDS = ("date", "meeting_date", "race_date", "Date")
 DATE_KEYS = frozenset(k.lower() for k in DATE_FIELDS)
 STRUCTURED_SUFFIXES = frozenset({'.csv', '.jsonl', '.json'})
@@ -39,7 +52,7 @@ _DATE_DMY_SLASH_RE = re.compile(r'^(\d{1,2})/(\d{1,2})/(\d{4})(?:$|[T\s].*)')
 _DATE_COMPACT_RE = re.compile(r'^(\d{4})(\d{2})(\d{2})$')
 _UNPARSED_TOKENS = frozenset({'', 'n/a', 'na', 'null', 'none', '-'})
 _METADATA_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?$')
-_EMBEDDED_DATE_RE = re.compile(r'(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4})(?!\d)')
+_EMBEDDED_DATE_RE = re.compile(r'(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4}|\d{8})(?!\d)')
 _KEY_TOKEN_RE = re.compile(r'[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+')
 
 
@@ -52,10 +65,315 @@ _SECRET_RE = re.compile(
     r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}\b|\bBearer\s+[A-Za-z0-9._~+/-]+|\b(?:[A-Z0-9]+(?:_[A-Z0-9]+)*_)?(?:PASSWORD|TOKEN|SECRET|KEY)['\"]?\s*[=:]\s*(?:['\"][^'\"\r\n]+['\"]|[^\s,}\]#]+)|(?:/Users/[^/\s'\"]+/WongChoiData|~/WongChoiData|WongChoiControl))"
 )
 
+# 封包、主 script 同一般文字檔用：只認真正帳密。`_SECRET_RE` 會將 `key=lambda`、`"key": "x"` 當帳密，
+# 44% repo Python 檔會中，用佢掃封包等於停晒所有 Colab replay；直接上傳嘅 .py 照舊用 `_SECRET_RE`。
+_CREDENTIAL_NAME = r"(?:[A-Za-z0-9]+[_-])*[a-z0-9]*(?:PASSWORD|PASSWD|SECRET|TOKEN|(?:API|APP|ACCESS|PRIVATE|SECRET)[_-]?KEY)"
+_CREDENTIAL_RE = re.compile(
+    r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{12,}|\bAKIA[A-Z0-9]{16}\b"
+    r"|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|\b" + _CREDENTIAL_NAME + r"['\"]?\s*[=:]\s*(?:'[^'\r\n]{4,}'|\"[^\"\r\n]{4,}\"))"
+)
+_ENV_CREDENTIAL_RE = re.compile(r"(?im)^\s*(?:-\s+)?(?:export\s+)?" + _CREDENTIAL_NAME + r"\s*[=:][ \t]*[^\s'\"#][^\r\n]{3,}")
+_CREDENTIAL_COLUMN = re.compile(r'(?i)(password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key|credential|token$|(?:^|_)token_)')
 
-def scan_sensitive_text(text):
-    """Reject common credential patterns and private data-root references, without logging values."""
-    if _SECRET_RE.search(text):
+
+TABICL_CATEGORY = 'hkjc_tabicl_prerace'
+TABICL_RESOURCE = Path(__file__).resolve().parents[1] / 'skills/hkjc_racing/hkjc_daily_auto/resources/hkjc_tabicl_frozen.json'
+TABICL_RESOURCE_SHA256 = '2b71ffecb7e357afd484f66906d3135d3b118209d26ab1fb32dee629db4d45f9'
+
+AU_TABICL_CATEGORY = 'au_tabicl_prerace'
+AU_TABICL_RESOURCE = Path(__file__).resolve().parents[1] / 'skills/au_racing/au_daily_auto/resources/au_tabicl_frozen.json'
+# Fail-closed placeholder until `au_tabicl_freeze.py` runs on the real v3 dev files.
+AU_TABICL_RESOURCE_SHA256 = '652d56f03e578896631d94556c3dfea35f79d93112f29224e5621099e3a8ce1d'
+_AU_DEV_START = date(2026, 8, 5)
+_AU_DEV_END = date(2026, 11, 23)
+_AU_ID_COLS = frozenset({'race_id', 'date', 'horse_no', 'horse'})
+_AU_FORBIDDEN_COL_RE = re.compile(
+    r'(^|_)(odds|market|price|sp|bsp|result|results|finish|pos|actual|'
+    r'dividend|dividends|margin|profit|roi|pnl|verdict|flucs|opening|closing|'
+    r'starting)(_|$)'
+)
+
+
+def _unique_json_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate manifest key')
+        result[key] = value
+    return result
+
+
+def validate_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
+    try:
+        return _validate_tabicl(script, inputs, first_start, manifest_path=manifest_path, clock=clock, forbidden_dates=forbidden_dates)
+    except OSError as exc:
+        raise ValueError(f'TabICL validation source unavailable: {exc}') from exc
+
+
+def _validate_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
+    """Validate the exact staged bytes; first_start is supplied by the caller."""
+    data = TABICL_RESOURCE.read_bytes()
+    if hashlib.sha256(data).hexdigest() != TABICL_RESOURCE_SHA256:
+        raise ValueError('TabICL frozen resource hash mismatch')
+    frozen = json.loads(data)
+    if inspect_file(script)['sha256'] != frozen['cloud_sha256']:
+        raise ValueError('TabICL script hash mismatch')
+    expected = frozen['training_sha256']
+    paths = [Path(p) for p in inputs]
+    names = [p.name for p in paths]
+    if len(paths) != 4 or len(set(names)) != 4 or set(names) != set(expected) | {'prerace.csv'}:
+        raise ValueError('TabICL requires three frozen training files and one prerace.csv')
+    for p in paths:
+        if p.name in expected and inspect_file(p)['sha256'] != expected[p.name]:
+            raise ValueError('TabICL training hash mismatch')
+    now = (clock or (lambda: datetime.now(ZoneInfo('Asia/Hong_Kong'))))()
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('clock must return timezone-aware datetime')
+    now = now.astimezone(ZoneInfo('Asia/Hong_Kong'))
+    try:
+        start = datetime.fromisoformat(first_start)
+        if start.tzinfo is None or start.utcoffset() is None:
+            raise ValueError('timezone required')
+        start = start.astimezone(ZoneInfo('Asia/Hong_Kong'))
+    except (TypeError, ValueError) as exc:
+        raise ValueError('first race start must be timezone-aware ISO datetime') from exc
+    if not manifest_path:
+        raise ValueError('TabICL prepare manifest required')
+    manifest_path = Path(manifest_path)
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'), object_pairs_hook=_unique_json_keys)
+        manifest_hash = manifest['prerace_sha256']
+        meeting = manifest['meeting']
+        first = manifest['races']['1']['start_utc']
+    except (KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError('invalid TabICL prepare manifest') from exc
+    meeting_path = Path(meeting).resolve()
+    if meeting_path.parent != wongchoi_paths.HK_RACING.resolve():
+        raise ValueError('TabICL meeting outside trusted HKJC data root')
+    current = next(p for p in paths if p.name == 'prerace.csv')
+    if inspect_file(current)['sha256'] != manifest_hash:
+        raise ValueError('TabICL prepare CSV hash mismatch')
+    paper_dir = Path(__file__).resolve().parents[1] / 'skills/hkjc_racing/hkjc_daily_auto'
+    sys.path.insert(0, str(paper_dir))
+    import hkjc_tabicl_paper as paper
+    with tempfile.TemporaryDirectory(prefix='tabicl-verify-') as verify_dir:
+        fresh = paper.prepare(meeting_path, Path(verify_dir) / 'prepared')
+    if fresh != manifest:
+        raise ValueError('TabICL prepare manifest does not match source')
+    if start != datetime.fromisoformat(first):
+        raise ValueError('TabICL first race start mismatch')
+    with current.open(encoding='utf-8-sig', newline='') as f:
+        reader = csv.reader(f, strict=True)
+        header = next(reader, None)
+        if header != frozen['input_columns'] or len(set(header)) != len(header):
+            raise ValueError('TabICL prerace columns mismatch')
+        count = 0
+        for row in reader:
+            if len(row) != len(header):
+                raise ValueError('TabICL malformed row')
+            try:
+                day = date.fromisoformat(row[header.index('date')])
+            except ValueError as exc:
+                raise ValueError('invalid prerace date') from exc
+            for value in row[1:]:
+                if value.strip():
+                    try:
+                        number = float(value)
+                    except ValueError as exc:
+                        raise ValueError('non-numeric TabICL feature') from exc
+                    if not math.isfinite(number):
+                        raise ValueError('non-finite TabICL feature')
+            if day in forbidden_dates or day != start.date() or not now.date() <= day <= now.date() + timedelta(days=3):
+                raise ValueError('TabICL date outside allowed meeting window')
+            count += 1
+        if not count or now >= start:
+            raise ValueError('empty meeting or first race already started')
+
+
+def validate_au_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
+    try:
+        return _validate_au_tabicl(script, inputs, first_start, manifest_path=manifest_path, clock=clock, forbidden_dates=forbidden_dates)
+    except OSError as exc:
+        raise ValueError(f'AU TabICL validation source unavailable: {exc}') from exc
+
+
+def _validate_au_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
+    """Validate staged AU TabICL bytes, schema, hashes, Sydney window, and re-prepare parity."""
+    data = AU_TABICL_RESOURCE.read_bytes()
+    if hashlib.sha256(data).hexdigest() != AU_TABICL_RESOURCE_SHA256:
+        raise ValueError('AU TabICL frozen resource hash mismatch')
+    frozen = json.loads(data, object_pairs_hook=_unique_json_keys)
+    if not frozen.get('frozen'):
+        raise ValueError('AU TabICL resource is not frozen')
+    if inspect_file(script)['sha256'] != frozen['cloud_sha256']:
+        raise ValueError('AU TabICL script hash mismatch')
+    expected = frozen['training_sha256']
+    feature_names = sorted(n for n in expected if re.fullmatch(r'features_part_\d{3}\.csv\.gz', n))
+    if not feature_names or set(expected) != set(feature_names) | {'train_labels.csv.gz'}:
+        raise ValueError('AU TabICL frozen training file list mismatch')
+    input_cols = frozen.get('input_columns') or []
+    if not input_cols or len(input_cols) != len(set(input_cols)):
+        raise ValueError('AU TabICL frozen input_columns invalid')
+    if any(_AU_FORBIDDEN_COL_RE.search(str(c).lower()) for c in input_cols):
+        raise ValueError('AU TabICL frozen input_columns contain forbidden market/result column')
+
+    paths = [Path(p) for p in inputs]
+    names = [p.name for p in paths]
+    if len(set(names)) != len(paths) or set(names) != set(expected) | {'prerace.csv'}:
+        raise ValueError('AU TabICL training or prerace input list mismatch')
+    by_name = {p.name: p for p in paths}
+    for name, digest in expected.items():
+        if inspect_file(by_name[name])['sha256'] != digest:
+            raise ValueError(f'AU TabICL training hash mismatch: {name}')
+
+    # Ensure uploaded training labels carry NO SP/odds columns.
+    with gzip.open(by_name['train_labels.csv.gz'], 'rt', encoding='utf-8-sig', newline='') as f:
+        lbl_header = next(csv.reader(f, strict=True), None)
+        if lbl_header != ['race_id', 'horse_no', 'finish_pos']:
+            raise ValueError('AU TabICL train_labels.csv.gz must contain only race_id,horse_no,finish_pos')
+
+    # Ensure training features contain only frozen non-market columns within dev window.
+    for feature_name in feature_names:
+        with gzip.open(by_name[feature_name], 'rb') as raw:
+            if len(raw.read(9_000_000)) >= 9_000_000:
+                raise ValueError('AU TabICL training part must be smaller than 9 MB')
+        with gzip.open(by_name[feature_name], 'rt', encoding='utf-8-sig', newline='') as f:
+            feat_reader = csv.reader(f, strict=True)
+            feat_header = next(feat_reader, None)
+            if feat_header != input_cols:
+                raise ValueError('AU TabICL training features columns mismatch')
+            date_idx = feat_header.index('date')
+            for row in feat_reader:
+                if len(row) != len(feat_header):
+                    raise ValueError('AU TabICL malformed training feature row')
+                try:
+                    tday = date.fromisoformat(row[date_idx])
+                except ValueError as exc:
+                    raise ValueError('AU TabICL invalid training date') from exc
+                if tday < _AU_DEV_START or tday > _AU_DEV_END or tday in forbidden_dates:
+                    raise ValueError('AU TabICL training date outside dev window')
+
+    syd = ZoneInfo('Australia/Sydney')
+    now = (clock or (lambda: datetime.now(syd)))()
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('clock must return timezone-aware datetime')
+    now = now.astimezone(syd)
+    try:
+        start = datetime.fromisoformat(str(first_start).replace('Z', '+00:00'))
+        if start.tzinfo is None or start.utcoffset() is None:
+            raise ValueError('timezone required')
+        start = start.astimezone(syd)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('first race start must be timezone-aware ISO datetime') from exc
+
+    if not manifest_path:
+        raise ValueError('AU TabICL prepare manifest required')
+    manifest_path = Path(manifest_path)
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'), object_pairs_hook=_unique_json_keys)
+        manifest_hash = manifest['prerace_sha256']
+        meetings = manifest['meetings']
+        races = manifest['races']
+        if not isinstance(meetings, list) or not meetings or not isinstance(races, dict) or not races:
+            raise ValueError('empty meetings or races')
+        race_starts = [datetime.fromisoformat(str(r['start_utc']).replace('Z', '+00:00')) for r in races.values()]
+        if any(dt_v.tzinfo is None or dt_v.utcoffset() is None for dt_v in race_starts):
+            raise ValueError('race start missing timezone')
+        earliest = min(race_starts).astimezone(syd)
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError('invalid AU TabICL prepare manifest') from exc
+
+    trusted_root = wongchoi_paths.AU_RACING.resolve()
+    meeting_paths = [Path(m).resolve() for m in meetings]
+    if any(mp.parent != trusted_root for mp in meeting_paths):
+        raise ValueError('AU TabICL meeting outside trusted AU data root')
+
+    current = by_name['prerace.csv']
+    if inspect_file(current)['sha256'] != manifest_hash:
+        raise ValueError('AU TabICL prepare CSV hash mismatch')
+
+    paper_dir = Path(__file__).resolve().parents[1] / 'skills/au_racing/au_daily_auto'
+    if str(paper_dir) not in sys.path:
+        sys.path.insert(0, str(paper_dir))
+    import au_tabicl_paper as au_paper
+    with tempfile.TemporaryDirectory(prefix='au-tabicl-verify-') as verify_dir:
+        fresh = au_paper.prepare(meeting_paths, Path(verify_dir) / 'prepared', clock=lambda: now)
+    if fresh != manifest:
+        raise ValueError('AU TabICL prepare manifest does not match source')
+    if start != earliest:
+        raise ValueError('AU TabICL first race start mismatch')
+    if any(now >= dt_v for dt_v in race_starts):
+        raise ValueError('AU TabICL race already started')
+
+    with current.open(encoding='utf-8-sig', newline='') as f:
+        reader = csv.reader(f, strict=True)
+        header = next(reader, None)
+        if header != input_cols or len(set(header)) != len(header):
+            raise ValueError('AU TabICL prerace columns mismatch')
+        if any(_AU_FORBIDDEN_COL_RE.search(c.lower()) for c in header):
+            raise ValueError('AU TabICL prerace contains forbidden column')
+        date_idx = header.index('date')
+        hnum_idx = header.index('horse_no')
+        race_idx = header.index('race_id')
+        horse_idx = header.index('horse')
+        num_indices = [i for i, c in enumerate(header) if c not in _AU_ID_COLS]
+        count = 0
+        for row in reader:
+            if len(row) != len(header):
+                raise ValueError('AU TabICL malformed row')
+            try:
+                day = date.fromisoformat(row[date_idx])
+            except ValueError as exc:
+                raise ValueError('invalid AU prerace date') from exc
+            if not row[hnum_idx].isdigit() or int(row[hnum_idx]) < 1:
+                raise ValueError('invalid AU horse_no')
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}\|[a-z0-9]+\|[1-9]\d*', row[race_idx]) or row[race_idx].split('|')[0] != row[date_idx]:
+                raise ValueError('invalid AU race_id')
+            if row[horse_idx] != 'h' + row[hnum_idx]:
+                raise ValueError('invalid AU horse identifier')
+            for i in num_indices:
+                value = row[i]
+                if value.strip():
+                    try:
+                        number = float(value)
+                    except ValueError as exc:
+                        raise ValueError('non-numeric AU TabICL feature') from exc
+                    if not math.isfinite(number):
+                        raise ValueError('non-finite AU TabICL feature')
+            if day in forbidden_dates or day != start.date() or not now.date() <= day <= now.date() + timedelta(days=3):
+                raise ValueError('AU TabICL date outside allowed Sydney meeting window')
+            count += 1
+        if not count or now >= start:
+            raise ValueError('empty meeting or first race already started')
+
+
+def prerace_category(args):
+    category = getattr(args, 'job_category', '')
+    if category not in ('', TABICL_CATEGORY, AU_TABICL_CATEGORY):
+        raise ValueError('unknown job category')
+    if category in (TABICL_CATEGORY, AU_TABICL_CATEGORY):
+        if (args.input_dir or args.repo_bundle or args.split_input_dirs or args.allow_dirty
+                or args.allow_unscanned or args.allow_post_holdout):
+            raise ValueError('TabICL disallows extra uploads and overrides')
+    elif getattr(args, 'first_race_start', ''):
+        raise ValueError('first race start only applies to TabICL')
+    return category
+
+
+def tabicl_options(args):
+    return prerace_category(args) == TABICL_CATEGORY
+
+
+def scan_sensitive_text(text, *, name=None):
+    """Reject credentials and private data-root references, without logging values.
+
+    冇 `name` = 直接上傳嘅 .py（最嚴）；有 `name` = 封包成員／主 script／文字檔，用精準樣式。
+    """
+    if name is None:
+        found = _SECRET_RE.search(text)
+    else:
+        found = _CREDENTIAL_RE.search(text) or (Path(name).suffix.lower() not in ('.py', '.json', '.jsonl') and _ENV_CREDENTIAL_RE.search(text))
+    if found:
         raise ValueError('禁止上傳包含敏感資料嘅內容')
     repo = Path(__file__).resolve().parents[2]
     for key, marker in (
@@ -75,7 +393,7 @@ def scan_sensitive_text(text):
                     raise ValueError('禁止上傳包含敏感資料根路徑嘅內容')
 
 
-def scan_sensitive_file(path):
+def scan_sensitive_file(path, *, name=None):
     _, resolved, size = validate_file(path)
     if size > 10 * 1024 * 1024:
         raise ValueError('Python 上傳檔超過敏感掃描上限')
@@ -83,7 +401,51 @@ def scan_sensitive_file(path):
         text = resolved.read_text(encoding='utf-8')
     except UnicodeError as exc:
         raise ValueError('Python 上傳檔必須係 UTF-8') from exc
-    scan_sensitive_text(text)
+    scan_sensitive_text(text, name=name)
+
+
+def input_kind(path):
+    name = str(path).lower()
+    if name.endswith('.tar.gz'):
+        return 'tar'
+    if name.endswith('.gz'):
+        return 'text' if Path(name[:-3]).suffix in TEXT_SUFFIXES else 'unknown'
+    suffix = Path(name).suffix
+    return 'text' if suffix in TEXT_SUFFIXES else 'binary' if suffix in BINARY_SUFFIXES else 'unknown'
+
+
+def scan_sensitive_content(path, stream):
+    try:
+        if str(path).lower().endswith('.gz'):
+            stream = gzip.GzipFile(fileobj=stream)
+        data = stream.read(10 * 1024 * 1024 + 1)
+        if len(data) > 10 * 1024 * 1024:
+            raise ValueError('文字上傳檔超過敏感掃描上限')
+        logical = str(path)[:-3] if str(path).lower().endswith('.gz') else str(path)
+        scan_sensitive_text(data.decode('utf-8-sig'), name=logical)
+    except (UnicodeError, gzip.BadGzipFile, EOFError) as exc:
+        raise ValueError('文字上傳檔必須係有效 UTF-8') from exc
+
+
+def output_key(path):
+    return unicodedata.normalize('NFC', str(path)).casefold()
+
+
+def inspect_result(path, attempt_dir=None):
+    p = Path(path).expanduser().absolute()
+    if attempt_dir is not None:
+        root = Path(attempt_dir).absolute()
+        if p.parent != root or root.resolve() != root:
+            raise ValueError('結果不在指定 attempt 目錄')
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('結果必須係普通檔案')
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return {'path': str(p), 'bytes': info.st_size, 'sha256': digest.hexdigest()}
 
 
 def is_date_key(key) -> bool:
@@ -105,6 +467,10 @@ def validate_file(path):
     if size > MAX_BYTES:
         raise ValueError(f'檔案超過 2GB：{p}')
     return p, resolved, size
+
+
+def normalize_output_path(path):
+    return str(Path(path).expanduser().resolve())
 
 
 def inspect_file(path):
@@ -184,14 +550,24 @@ def _open_text_stream(path: Path, content=None):
     return io.TextIOWrapper(content, encoding='utf-8-sig', newline=''), False
 
 
+def unique_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('重複 JSON key')
+        result[key] = value
+    return result
+
+
 def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_holdout=False, metadata_fields=frozenset(), scan_all_values=False, forbidden_dates=frozenset()):
     """Scan structured data recursively; unsupported formats require explicit override."""
     path = Path(path)
-    suffix = path.suffix.lower()
+    compressed = path.suffix.lower() == '.gz' and not str(path).lower().endswith('.tar.gz')
+    suffix = Path(path.stem).suffix.lower() if compressed else path.suffix.lower()
     if suffix not in STRUCTURED_SUFFIXES:
-        if suffix in SAFE_TEXT_SUFFIXES:
+        if suffix in SAFE_TEXT_SUFFIXES and not compressed:   # 非結構化 .gz 照舊要 --allow-unscanned
             return {'path': str(path), 'has_date_field': False, 'parsed': 0, 'unparsed': 0, 'unscanned': False}
-        if suffix in UNSCANNED_TEXT_SUFFIXES:
+        if suffix in UNSCANNED_TEXT_SUFFIXES and not compressed:
             return {'path': str(path), 'has_date_field': False, 'parsed': 0, 'unparsed': 0, 'unscanned': True}
         if not allow_unscanned:
             raise ValueError(f'未支援掃描格式：{path}；需要 --allow-unscanned 同 --title 解釋')
@@ -220,6 +596,8 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
                 current = field_path + (str(key),)
                 # Only a scalar metadata value is exempt; arrays and nested data are scanned.
                 if current in metadata_fields and isinstance(item, str) and _METADATA_DATE_RE.fullmatch(item) and _parse_date(item):
+                    if _parse_date(item) in forbidden_dates:
+                        record_date(key, item)
                     continue
                 if scan_all_values:
                     for match in _EMBEDDED_DATE_RE.findall(str(key)):
@@ -242,11 +620,18 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
         elif date_context:
             record_date('.'.join(field_path), value)
 
+    if compressed:
+        content = gzip.open(path, 'rb') if content is None else gzip.GzipFile(fileobj=content)
     stream, close_stream = _open_text_stream(path, content)
     try:
         if suffix == '.csv':
             reader = csv.DictReader(stream)
-            date_cols = [col for col in (reader.fieldnames or []) if col is not None and is_date_key(col)]
+            fields = reader.fieldnames or []
+            if len(fields) != len(set(fields)):
+                raise ValueError('重複 CSV 欄名')
+            if any(_CREDENTIAL_COLUMN.search(col or '') for col in fields):
+                raise ValueError('CSV 含帳密欄名，拒絕上傳')
+            date_cols = [col for col in fields if col is not None and is_date_key(col)]
             if scan_all_values:
                 for row in reader:
                     scan(row)
@@ -258,9 +643,9 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
         elif suffix == '.jsonl':
             for line in stream:
                 if line.strip():
-                    scan(json.loads(line))
+                    scan(json.loads(line, object_pairs_hook=unique_pairs))
         else:
-            scan(json.load(stream))
+            scan(json.load(stream, object_pairs_hook=unique_pairs))
     finally:
         if close_stream:
             stream.close()
@@ -274,7 +659,7 @@ def check_dates(path, cutoff, allow_unscanned=False, content=None, allow_post_ho
     return {'path': str(path), 'has_date_field': has_date_field, 'parsed': parsed, 'unparsed': unparsed, 'unscanned': not has_date_field}
 
 
-def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdout=False, hkjc_static_metadata=False, scan_all_values=False, forbidden_dates=frozenset()):
+def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdout=False, hkjc_static_metadata=False, scan_all_values=False, forbidden_dates=frozenset(), strict_formats=False):
     unscanned = []
     with tarfile.open(path, 'r:gz') as archive:
         total = 0
@@ -287,8 +672,17 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
             total += member.size
             if total > limit:
                 raise ValueError('封包解壓後超過大小上限')
+            kind = input_kind(name)
+            if member.isfile() and strict_formats and kind in ('unknown', 'tar'):
+                raise ValueError('隊列不接受此封包成員格式')
+            if member.isfile() and kind == 'text':
+                source = archive.extractfile(member)
+                try:
+                    scan_sensitive_content(name, source)
+                finally:
+                    source.close()
             if cutoff is not None and member.isfile():
-                if Path(member.name).suffix.lower() in STRUCTURED_SUFFIXES:
+                if (Path(member.name).suffix.lower() in STRUCTURED_SUFFIXES or (str(name).lower().endswith('.gz') and Path(name.stem).suffix.lower() in STRUCTURED_SUFFIXES)):
                     extracted = archive.extractfile(member)
                     try:
                         res = check_dates(member.name, cutoff, allow_unscanned, extracted, allow_post_holdout=allow_post_holdout,
@@ -321,7 +715,7 @@ def build_bundle(repo, paths, dest, allow_dirty):
         if any(term in str(p).lower() for term in BLOCKED):
             raise ValueError(f'禁止上傳敏感路徑：{item}')
     sha = git(repo, 'rev-parse', 'HEAD').decode().strip()
-    dirty = bool(git(repo, 'status', '--porcelain', '--untracked-files=normal'))
+    dirty = bool(git(repo, 'status', '--porcelain', '--untracked-files=normal', '--', *paths))
     if dirty:
         print('⚠️ worktree 有未提交改動', file=sys.stderr)
         if not allow_dirty:
@@ -352,6 +746,10 @@ def build_bundle(repo, paths, dest, allow_dirty):
     return sha, dirty
 
 
+GPU_CHOICES = ('none', 'T4', 'L4', 'A100', 'G4')
+GPU_FALLBACK_CHOICES = GPU_CHOICES[1:]
+
+
 def run_job(args, runner=None):
     with tempfile.TemporaryDirectory(prefix='wc-colab-') as temp:
         return _run_job(args, Path(temp), runner)
@@ -367,7 +765,17 @@ def _run_job(args, temp, runner):
             raise ValueError('--allow-unscanned 需要 --title 寫明原因')
         if args.allow_post_holdout and not args.title.strip():
             raise ValueError('--allow-post-holdout 需要 --title 寫明原因')
-        script = inspect_file(args.script)
+        cat = prerace_category(args)
+        tabicl = cat == TABICL_CATEGORY
+        au_tabicl = cat == AU_TABICL_CATEGORY
+        source = Path(args.script)
+        if source.suffix.lower() != '.py':
+            raise ValueError('script 必須係 .py 檔案')
+        validate_file(source)
+        script_snapshot = temp / 'main-script' / source.name   # 獨立資料夾，免得同 wrapper `wc-run.py` 撞名
+        script_snapshot.parent.mkdir()
+        script = copy_and_hash(source, script_snapshot)
+        scan_sensitive_file(script_snapshot, name=source.name)
         inputs = []
         direct_inputs = []
         unscanned_files = []
@@ -377,13 +785,37 @@ def _run_job(args, temp, runner):
             snapshot_dir.mkdir()
             snapshot = snapshot_dir / source.name
             item = copy_and_hash(source, snapshot)
+            kind = input_kind(snapshot)
+            strict = getattr(args, 'queue_strict', False)
+            if strict and kind == 'unknown':
+                raise ValueError('隊列不接受此輸入格式')
             if snapshot.suffix.lower() == '.py':
                 scan_sensitive_file(snapshot)
-            scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
+            elif kind == 'text':
+                with snapshot.open('rb') as source_stream:
+                    scan_sensitive_content(snapshot, source_stream)
+            if tabicl and source.name == 'prerace.csv':
+                scan_res = {'unscanned': False}
+            elif au_tabicl and (source.name in ('prerace.csv', 'train_labels.csv.gz') or re.fullmatch(r'features_part_\d{3}\.csv\.gz', source.name)):
+                scan_res = {'unscanned': False}
+            elif kind == 'tar':
+                unscanned_files.extend(check_tar(snapshot, MAX_BYTES, cutoff, allow_unscanned, args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=strict))
+                scan_res = {'unscanned': False}
+            else:
+                scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
             if scan_res.get('unscanned'):
                 unscanned_files.append(str(source))
             inputs.append({**item, 'path': str(source)})
             direct_inputs.append(item)
+        if tabicl or au_tabicl:
+            if tabicl:
+                validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+            else:
+                validate_au_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+            expected = getattr(args, 'expected_hashes', None)
+            actual = [script['sha256']] + [x['sha256'] for x in direct_inputs]
+            if expected is not None and actual != [x['sha256'] for x in expected]:
+                raise ValueError('queued input sha256 changed')
         archives = []
         for index, directory in enumerate(args.input_dir):
             root = Path(directory).expanduser()
@@ -423,14 +855,16 @@ def _run_job(args, temp, runner):
             repo = Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
             dest = temp / 'wc-repo.tar.gz'
             git_sha, dirty = build_bundle(repo, args.repo_bundle, dest, args.allow_dirty)
-            unscanned_files.extend(check_tar(dest, BUNDLE_MAX, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, hkjc_static_metadata=scan_all_values, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates))
+            unscanned_files.extend(check_tar(dest, BUNDLE_MAX, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, hkjc_static_metadata=scan_all_values, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=getattr(args, 'queue_strict', False)))
             archives.append((inspect_file(dest), '/content/repo', 'repo'))
         outputs = []
         for item in args.output:
             remote, sep, local = item.partition(':')
             if not sep or not remote.startswith('/content/') or not local:
                 raise ValueError(f'輸出格式要係 /content/遠端檔:本機檔：{item}')
-            outputs.append((remote, local))
+            outputs.append((remote, os.path.abspath(os.path.expanduser(local))))
+        if len({output_key(local) for _, local in outputs}) != len(outputs):
+            raise ValueError('輸出目的地重複')
         direct = [script] + direct_inputs
         names = [Path(x['path']).name for x in direct] + [Path(x[0]['path']).name for x in archives]
         if len(names) != len(set(names)):
@@ -439,7 +873,7 @@ def _run_job(args, temp, runner):
             raise ValueError('workdir 必須位於 /content/ 內')
         chunk_size = getattr(args, 'upload_chunk_bytes', None)
         if chunk_size is None:
-            chunk_size = os.environ.get('WC_COLAB_UPLOAD_CHUNK_BYTES', UPLOAD_CHUNK_MAX)
+            chunk_size = os.environ.get('WC_COLAB_UPLOAD_CHUNK_BYTES', UPLOAD_CHUNK_DEFAULT)
         chunk_size = int(chunk_size)
         if not 0 < chunk_size <= UPLOAD_CHUNK_MAX:
             raise ValueError('上傳分塊大小必須介乎 1 至 67108864 bytes')
@@ -453,7 +887,7 @@ def _run_job(args, temp, runner):
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
         print(f'⛔ {exc}', file=sys.stderr)
         return 2
-    session = 'wc-' + uuid.uuid4().hex
+    session = getattr(args, 'session_name', None) or 'wc-' + uuid.uuid4().hex
     gpu_requested = args.gpu
     gpu_list = list(dict.fromkeys([args.gpu] + list(getattr(args, 'gpu_fallbacks', None) or [])))
     if args.gpu != 'none' and not getattr(args, 'no_t4_fallback', False) and 'T4' not in gpu_list:
@@ -488,7 +922,8 @@ def _run_job(args, temp, runner):
         '\n'.join(f"os.makedirs({dest!r}, exist_ok=True)\nwith tarfile.open({('/content/' + Path(item['path']).name)!r}, 'r:gz') as t: t.extractall({dest!r}, filter='data')" for item, dest, _ in archives) +
         f"\nos.makedirs({args.workdir!r}, exist_ok=True)\nos.chdir({args.workdir!r})\n" +
         f"sys.path[:0] = {pythonpaths!r}\nos.environ['PYTHONPATH'] = os.pathsep.join({pythonpaths!r} + [os.environ.get('PYTHONPATH', '')])\n" +
-        f"runpy.run_path({('/content/' + Path(script['path']).name)!r}, run_name='__main__')\n")
+        # 一定要接住回傳值：否則 notebook 會印晒腳本 globals，撞到 regex 之類會炸，計成功都當失敗。
+        f"_ = runpy.run_path({('/content/' + Path(script['path']).name)!r}, run_name='__main__')\n")
     commands.append(['colab', 'exec', '-s', session, '-f', str(wrapper), '--timeout', str(args.timeout)])
     commands.extend([['colab', 'download', '-s', session, remote, local] for remote, local in outputs])
     stop = ['colab', 'stop', '-s', session]
@@ -507,8 +942,27 @@ def _run_job(args, temp, runner):
     results = []
     selected_gpu = gpu_requested
     gpu_503 = []
+    owned = False
+    unverified = False
+    stage = 'new'
     try:
         for cmd in commands:
+            stage = cmd[1]
+            if (tabicl or au_tabicl) and stage == 'upload':
+                if tabicl:
+                    validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+                else:
+                    validate_au_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
+                if [inspect_file(x['path'])['sha256'] for x in direct] != [x['sha256'] for x in direct]:
+                    raise ValueError('staged input sha256 changed')
+                for item, parts in zip(uploads, upload_parts):
+                    digest = hashlib.sha256()
+                    for part in parts:
+                        with part.open('rb') as stream:
+                            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                                digest.update(block)
+                    if digest.hexdigest() != item['sha256']:
+                        raise ValueError('upload parts sha256 changed')
             if cmd[1] == 'new':
                 high_attempts = 0
                 new_timeout = min(args.timeout, NEW_TIMEOUT_MAX)
@@ -535,27 +989,42 @@ def _run_job(args, temp, runner):
                     if not is_503:
                         break
             else:
-                proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + (60 if cmd[1] == 'exec' else 0))
+                # 上載係覆寫同一個遠端檔，重試安全；全部傳完仲會對 SHA-256
+                for attempt in range(UPLOAD_ATTEMPTS if cmd[1] == 'upload' else 1):
+                    if attempt and runner is None:
+                        time.sleep(10 * attempt)
+                    proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + (60 if cmd[1] == 'exec' else 0))
+                    if not proc.returncode:
+                        break
+            if cmd[1] == 'new' and proc.returncode == 0:
+                owned = True
+                callback = getattr(args, 'ownership_callback', None)
+                if callback:
+                    callback(session, time.time())
             if proc.returncode:
                 raise RuntimeError(f"{cmd[1]} 失敗：{(proc.stderr or proc.stdout or '')[-500:]}")
         for _, local in outputs:
-            results.append(inspect_file(local))
+            results.append(inspect_result(local, getattr(args, 'result_dir', None)))
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
         error = str(exc)
+        if stage == 'new' and not owned and isinstance(exc, (OSError, subprocess.SubprocessError)):
+            unverified = True
     finally:
+        execution_ok = error is None
         try:
-            proc = call(stop, capture_output=True, text=True, timeout=60)
-            if proc.returncode:
+            proc = call(stop, capture_output=True, text=True, timeout=60) if owned else None
+            if proc is not None and proc.returncode:
                 error = (error + '；' if error else '') + '停機失敗（詳情已隱藏）'
         except (OSError, subprocess.SubprocessError) as exc:
             error = (error + '；' if error else '') + f'停機失敗：{type(exc).__name__}'
     after = delegate.read_colab_usage(runner=runner)
-    record = {'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
+    record = {'session_name': session, 'owned': owned, 'unverified': unverified, 'error_stage': stage if error else None, 'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
               'repo_bundle': args.repo_bundle, 'inputs': inputs, 'archives': [x[0] for x in archives],
               'holdout_after': args.holdout_after, 'holdout_dates': sorted(map(str, forbidden_dates)), 'allow_post_holdout': args.allow_post_holdout, 'allow_unscanned': allow_unscanned,
               'gpu_requested': gpu_requested, 'gpu': selected_gpu, 'gpu_503': gpu_503,
-              'seconds': round(time.time() - started, 1), 'cu_before': before,
+              'seconds': round(time.time() - started, 1), 'execution_ok': execution_ok, 'cu_before': before,
               'cu_after': after, 'ok': error is None, 'error': error, 'outputs': results}
+    args.result_record = record
     try:
         ledger = delegate.control_root() / 'colab_jobs.jsonl'
         ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -593,21 +1062,24 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     run = sub.add_parser('run')
     run.add_argument('--script', required=True)
+    run.add_argument('--job-category', default='')
+    run.add_argument('--first-race-start', default='')
+    run.add_argument('--prepare-manifest', default='')
     run.add_argument('--input', action='append', default=[])
     run.add_argument('--input-dir', action='append', default=[])
     run.add_argument('--split-input-dirs', action='store_true', help='分拆超過 2GB 的資料夾；每個封包維持 2GB 上限')
-    run.add_argument('--upload-chunk-bytes', type=int, help='每塊上傳大小（最多 64 MiB；亦可設定 WC_COLAB_UPLOAD_CHUNK_BYTES）')
+    run.add_argument('--upload-chunk-bytes', type=int, help='每塊上傳大小（預設 2 MiB，最多 64 MiB；亦可設定 WC_COLAB_UPLOAD_CHUNK_BYTES）')
     run.add_argument('--repo-bundle', action='append', default=[])
     run.add_argument('--allow-dirty', action='store_true')
     run.add_argument('--allow-unscanned', action='store_true')
     run.add_argument('--workdir', default='/content/repo')
-    run.add_argument('--holdout-after', default='2024-07-31')
+    run.add_argument('--holdout-after', default=DEFAULT_HOLDOUT_AFTER.isoformat())
     run.add_argument('--holdout-dates', action='append', default=[], help='逗號分隔禁止日期，可重複；同時保留截止日期守門')
     run.add_argument('--allow-post-holdout', action='store_true')
     run.add_argument('--hkjc-static-metadata', action='store_true', help='Allow only designated HKJC repo metadata dates')
     run.add_argument('--output', action='append', default=[])
-    run.add_argument('--gpu', choices=['none', 'T4', 'L4', 'A100', 'G4'], default='none')
-    run.add_argument('--gpu-fallback', dest='gpu_fallbacks', action='append', choices=['T4', 'L4', 'A100', 'G4'])
+    run.add_argument('--gpu', choices=GPU_CHOICES, default='none')
+    run.add_argument('--gpu-fallback', dest='gpu_fallbacks', action='append', choices=GPU_FALLBACK_CHOICES)
     run.add_argument('--no-t4-fallback', action='store_true')
     run.add_argument('--timeout', type=int, default=3600)
     run.add_argument('--title', default='')
