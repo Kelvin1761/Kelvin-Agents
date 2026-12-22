@@ -467,7 +467,7 @@ def _sgm_buffer_baseline(roots, ledger_root, records):
         spec = importlib.util.spec_from_file_location('nba_sgm_buffer_dashboard_eval', script)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        days, details = module._baseline(Path(ledger_root) / 'ledger', paths[0])
+        days, details = module._baseline(Path(ledger_root) / 'ledger', paths[0], start=module.START)
         end = max([row['day'] for row in records] + [day['day'] for day in days] +
                   details.get('pending', []) +
                   [item.get('day', '') for item in details.get('skipped', [])])
@@ -677,7 +677,7 @@ def _ou_sgm_baseline(roots, ledger_root, records, filename):
         spec = importlib.util.spec_from_file_location('nba_ou_sgm_dashboard_eval', script)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        days, details = module._baseline(Path(ledger_root) / 'ledger', paths[0])
+        days, details = module._baseline(Path(ledger_root) / 'ledger', paths[0], start=module.START)
         end = max([row['day'] for row in records] + [day['day'] for day in days] +
                   details.get('pending', []) +
                   [item.get('day', '') for item in details.get('skipped', [])])

@@ -107,7 +107,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
   });
   const source = `${scriptMatch[1]}
     globalThis.__dashboardTest = {
-      renderTrialModel: typeof renderTrialModel === 'function' ? renderTrialModel : null, getTrialStateForTest: () => [activeSport, currentView],
+      renderTrialModel: typeof renderTrialModel === 'function' ? renderTrialModel : null, showTrial: typeof showTrial === 'function' ? showTrial : null, getTrialStateForTest: () => [activeSport, currentView],
       renderMeetingJackpots: typeof renderMeetingJackpots === "function" ? renderMeetingJackpots : null,
       applyBenterProjection: typeof applyBenterProjection === 'function' ? applyBenterProjection : null,
       refreshBenter: typeof refreshBenter === 'function' ? refreshBenter : null, renderBenterRates,
@@ -314,9 +314,11 @@ test("mobile bottom tab bar carries every sport and stacks above the betting bar
   for (const sport of ["hkjc", "au", "nba", "tennis"]) {
     assert.match(html, new RegExp(`id="tabbar-${sport}"[^>]*onclick="showSport\\('${sport}'\\)"`));
   }
-  assert.match(html, /id="tabbar-portfolio"[\s\S]*id="tabbar-trial"/);
   assert.match(html, /id="tabbar-portfolio"/);
-  assert.match(html, /id="tabbar-trial"/);
+  // 試驗模型只有香港馬：喺香港分頁入面、ROI 隔籬，唔係頂層分類（Kelvin 2026-12-22）
+  assert.doesNotMatch(html, /id="(?:tabbar|sport)-trial"/);
+  assert.match(html, /id="nav-roi"[^\n]*\n\s*<a href="#" id="nav-trial"[^>]*onclick="showTrial\(\)/);
+  assert.match(html, /trialNav\.style\.display = activeRegion === 'hkjc'/);
   // render() has to drive both navs off the same active sport.
   assert.match(html, /const tab = document\.getElementById\(`tabbar-\$\{sport\}`\);/);
   assert.match(html, /aria-current/);
@@ -4681,7 +4683,7 @@ test('NBA 高緩衝 SGM：排喺今日 SGM 明細前，每腿有隊徽、中文�
   assert.ok((html.match(/nba-jersey|jersey/g)||[]).length>=4);
 });
 
-test('NBA 12-23 次序：精選、大細 SGM、Bet Return、舊版 SGM；逐腳有分析', () => {
+test('NBA 12-23 次序：精選、Bet Return、舊版 SGM、大細 SGM；逐腳有分析', () => {
   const leg = {player:'Tester',team:'BOS',market:'pts',ou_line:25.5,side:'over',price:2,p_model:.6,p_fair:.5,edge:.1};
   const ticket = (day,state,profit) => ({day,game_tag:'BOS_LAL',state,profit,price:5,p_win:.2,p_one_miss:.4,ev:0,ev_return:.2,legs:[leg,leg,leg]});
   const data = {...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],sgm_buffer_records:[],ou_sgm_over_records:[{...ticket('2026-12-22','one_miss',-1),bet_return_pick:true},{...ticket('2026-12-23','pending',null),game_tag:'PHX_MIN',bet_return_pick:false},{...ticket('2026-12-23','pending',null),bet_return_pick:true}],bet_return_picks:[{...ticket('2026-12-23','pending',null),source:'ou',bet_return_pick:true}],ou_sgm_value_records:[]}}}}};
@@ -4689,21 +4691,22 @@ test('NBA 12-23 次序：精選、大細 SGM、Bet Return、舊版 SGM；逐腳�
   api.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const html=api.renderSportsWorkspace('nba');
   const f=html.indexOf('大細盤精選（紙上）'),b=html.indexOf('大細高緩衝 SGM · 只揀大（紙上）'),v=html.indexOf('🎁 Bet Return 精選（紙上）'),old=html.indexOf('舊版 SGM（里程碑）');
-  assert.ok(f>=0&&f<b&&b<old);
+  const end=html.indexOf('賽前分析 ·')>0?html.indexOf('賽前分析 ·'):html.indexOf('舊版 SGM 成績');
+  assert.ok(f>=0&&f<old&&old<b);
   assert.doesNotMatch(html,/高價值大細 SGM/);
   assert.equal((html.match(/bet-return-tab/g)||[]).length,1);
   const g=html.indexOf('🎁 Bet Return 精選（紙上）');
-  assert.ok(b<g&&g<old);
+  assert.ok(f<g&&g<old&&b<end);
   assert.match(html.slice(g,old),/BOS @ LAL/);
-  assert.doesNotMatch(html.slice(b,g),/BOS @ LAL/);
-  assert.match(html.slice(b,g),/PHX @ MIN/);assert.match(html.slice(b,g),/喺下面綠框/);
+  assert.doesNotMatch(html.slice(b,end),/BOS @ LAL/);
+  assert.match(html.slice(b,end),/PHX @ MIN/);assert.match(html.slice(b,end),/喺上面綠框/);
   assert.match(html.slice(g,old),/aria-expanded="false"/);assert.match(html.slice(g,old),/對唔返當晚嘅分析紀錄/);
   const mile={...ticket('2026-12-23','pending',null),source:'milestone',provisional:true,quoted_at:'2026-12-22T10:07:00+00:00',legs:[{player:'Mila',team:'BOS',market:'pts',milestone:15,side:'over',price:1.25,p_model:.78,edge:-.02}]};
   const mApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,ou_sgm_over_records:[],bet_return_picks:[mile]}}}}});
   mApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const mHtml=mApi.renderSportsWorkspace('nba'),mg=mHtml.indexOf('🎁 Bet Return 精選（紙上）'),mb=mHtml.indexOf('舊版 SGM（里程碑）'),mo=mHtml.indexOf('大細高緩衝 SGM · 只揀大（紙上）');
   assert.match(mHtml.slice(mg,mb),/15\+ · 單腿 1\.25/);assert.match(mHtml.slice(mg,mb),/里程碑 1 腿 SGM/);assert.match(mHtml.slice(mg,mb),/暫定/);assert.match(mHtml.slice(mg,mb),/21:07 真報價/);assert.match(mHtml.slice(mg,mb),/連退款預計回報 <b>\+20%/);
-  assert.match(mHtml.slice(mo,mg),/今日冇合資格注單/);
+  assert.match(mHtml.slice(mo),/今日冇合資格注單/);
   const oApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,bet_return_picks:undefined}}}}});
   oApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const oHtml=oApi.renderSportsWorkspace('nba');assert.match(oHtml.slice(oHtml.indexOf('大細高緩衝 SGM · 只揀大（紙上）')),/BOS @ LAL/);
@@ -4713,10 +4716,10 @@ test('NBA 12-23 次序：精選、大細 SGM、Bet Return、舊版 SGM；逐腳�
   const sApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,bet_return_picks:[{...mile,provisional:false,quoted_at:null,compared:['milestone']}]}}}}});
   sApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const sHtml=sApi.renderSportsWorkspace('nba');assert.match(sHtml,/報價時間待核實/);assert.match(sHtml,/只得一邊有合資格單/);
-  assert.match(html.slice(f,b),/今日冇合資格注單/);
-  assert.doesNotMatch(html.slice(0,old),/2026-12-22 · 21:00 真報價/);
-  assert.match(html.slice(b,v),/ROI -100%/);
-  assert.doesNotMatch(html.slice(0,old),/計退款/);
+  assert.match(html.slice(f,v),/今日冇合資格注單/);
+  assert.doesNotMatch(html.slice(0,end),/2026-12-22 · 21:00 真報價/);
+  assert.match(html.slice(b,end),/ROI -100%/);
+  assert.doesNotMatch(html.slice(0,end),/計退款/);
   assert.match(html,/<details class="panel"><summary>舊版 SGM 成績/);
   assert.doesNotMatch(html,/· Ladbrokes（紙上）/);
   const lbTracking={...data.sports_feed.sports.nba.tracking,ou_sgm_over_records:[{...ticket('2026-12-24','pending',null),ladbrokes_price:6.1}],ou_sgm_ladbrokes_records:[{...ticket('2026-12-24','pending',null),book:'ladbrokes'}]};
@@ -4799,7 +4802,7 @@ test('trial model renders results, empty states, escapes names and switches tabs
   const html = api.renderTrialModel();
   assert.match(html,/42\.0%/); assert.match(html,/首選唔同/); assert.match(html,/首選贏/);
   assert.match(html,/&lt;img src=x&gt;/); assert.doesNotMatch(html,/<img src=x>/);
-  api.showSport('trial'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['trial','trial']);
+  api.showSport('au'); api.showTrial(); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','trial']);
   api.showSport('hkjc'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','dashboard']);
   assert.match(loadTemplateFunctions().renderTrialModel(),/等第一個賽日賽果/);
   assert.match(loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{status:'unavailable'}}).renderTrialModel(),/暫時讀唔到資料/);

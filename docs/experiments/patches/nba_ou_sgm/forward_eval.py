@@ -95,13 +95,13 @@ def progress(days, checkpoint=CHECKPOINT_BETS):
     }
 
 
-def _baseline(ledger, analysis):
+def _baseline(ledger, analysis, *, start=None):
     path = Path(__file__).resolve().parents[1] / 'nba_sgm_return' / 'evaluate.py'
     spec = importlib.util.spec_from_file_location('sgm_return_ou_baseline', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     details = {}
-    days = module._days(ledger, analysis, details)
+    days = module._days(ledger, analysis, details, start=start)
     return days, details
 
 

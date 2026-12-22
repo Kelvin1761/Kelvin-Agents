@@ -25,8 +25,10 @@ START = '2026-11-30'
 CHECKPOINT = {'days': 30, 'bets': 100}
 
 
-def _days(ledger=None, analysis=None, details=None):
-    return [d for d in base.load(ledger, analysis, diagnostics=details if details is not None else {}) if d['day'] >= START]
+def _days(ledger=None, analysis=None, details=None, *, start=None):
+    """start：dashboard 對照只要呢日起嘅賽日（冇畀就照舊全部，判決一律用全部）。"""
+    kwargs = {'start': start} if start else {}
+    return [d for d in base.load(ledger, analysis, diagnostics=details if details is not None else {}, **kwargs) if d['day'] >= START]
 
 
 def progress(days):

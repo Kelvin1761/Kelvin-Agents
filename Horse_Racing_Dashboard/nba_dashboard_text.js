@@ -6,7 +6,7 @@ const NBA_TODAY_TEXT = Object.freeze({
   betReturnEmpty: '今晚未有合資格 Bet Return 注單（要三腳、最少 2 倍）。',
   betReturnProvisional: '里程碑報價未有紀錄，未比較晒；報價返咗可能換另一張。',
   betReturnOneSide: '今晚只得一邊有合資格單可以比；另一邊冇單，可能係冇合資格組合，亦可能係未攞到報價。',
-  pickedAbove: '今晚有一張做咗 Bet Return 精選，喺下面綠框，唔重複顯示；累計照計入呢度。',
+  pickedAbove: '今晚有一張做咗 Bet Return 精選，喺上面綠框，唔重複顯示；累計照計入呢度。',
   betReturnWhy: 'Bet Return 揀最穩嘅三隻腳，目標係推高「全中＋只錯一腳（有退款）」嘅機會，唔係睇單隻腳抵唔抵買。',
   backfill: '同場優勢最大嗰注俾規則剔走，改揀過晒門檻入面優勢最大嗰注（Kelvin 12-22 批）。計入精選成績。舊數據補位約 34 注中 16、係蝕，所以 100 注時會檢討。',
   empty: '今日冇合資格注單；原因未確認（可能未開盤、未夠三腳或未到報價要求）。',

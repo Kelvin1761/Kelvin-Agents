@@ -25,13 +25,15 @@ REPORTS = Path.home() / 'WongChoiData/NBA_Market_Eval/reports'
 LEDGER = Path.home() / 'WongChoiData/NBA_Market_Eval/ledger'
 
 
-def load(ledger=None, analysis=None, *, diagnostics=None):
+def load(ledger=None, analysis=None, *, diagnostics=None, start=None):
     diagnostics = diagnostics if diagnostics is not None else {}
     diagnostics.update(skipped=[], pending=[], start=None)
     ledger = Path(ledger or LEDGER)
     folders = helpers.day_folders(analysis)
     days = []
     for day, dirs in sorted(folders.items()):
+        if start and day < start:   # 只供 dashboard 對照收窄；判決唔傳 start
+            continue
         games = helpers.production_games(dirs, day, ledger)
         sidecars = []
         for tag, report, odds_path, published in games:

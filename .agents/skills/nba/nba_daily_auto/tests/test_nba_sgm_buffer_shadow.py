@@ -249,7 +249,7 @@ def test_dashboard_baseline_includes_days_after_last_shadow_ticket(tmp_path, mon
             class Loader:
                 def exec_module(self, m):
                     m.START = '2026-12-22'
-                    m._baseline = lambda *args: ([{'day':'2026-12-23','live':[{'win':True,'pnl':1}]}], {'pending':[], 'skipped':[]})
+                    m._baseline = lambda *args, start: ([{'day':'2026-12-23','live':[{'win':True,'pnl':1}]}], {'pending':[], 'skipped':[]})
             spec.loader = Loader()
         return module
     monkeypatch.setattr(importlib.util, 'module_from_spec', module_from_spec)
