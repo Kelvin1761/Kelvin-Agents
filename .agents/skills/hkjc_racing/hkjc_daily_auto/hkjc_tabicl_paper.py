@@ -294,6 +294,8 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, up
     try:
         manifest = prepare(Path(meeting), temp, allow_paper_root=True)
         key = manifest['prerace_sha256']
+        manifest_key = digest(temp / 'manifest.json')
+        identity = hashlib.sha256((key + manifest_key).encode('ascii')).hexdigest()
         if any(clock() >= start_time(r['start_utc']) for r in manifest['races'].values()):
             raise ValueError('a race has already started')
         if any((root / 'seals' / manifest['date'] / (r + '.json')).exists() for r in manifest['races']):
@@ -303,13 +305,14 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, up
             for state in colab_queue.STATES:
                 for _, job in q.items(state):
                     if job.get('args', {}).get('job_category') == 'hkjc_tabicl_prerace':
-                        if job.get('args', {}).get('input_sha256') == key or job.get('id') == 'hkt-' + key:
+                        if job.get('args', {}).get('input_sha256') == key:
                             record_path = root / 'submissions' / (job['id'] + '.json')
                             if not record_path.is_file():
                                 raise ValueError('identical job already exists in another paper root')
-                            if state != 'failed':
+                            record = json.loads(record_path.read_text())
+                            if record.get('manifest_sha256') == manifest_key and state != 'failed':
                                 return job['id']
-            dest = root / 'inputs' / key
+            dest = root / 'inputs' / key / manifest_key
             dest.parent.mkdir(parents=True, exist_ok=True)
             if dest.exists():
                 if digest(dest / 'prerace.csv') != key or digest(dest / 'manifest.json') != digest(temp / 'manifest.json'):
@@ -326,12 +329,12 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, up
             first = manifest['races']['1']['start_utc']
             args = {'script': str(CLOUD), 'input': [*(str(p.resolve()) for p in paths), str(upload_csv)],
                     'job_category': 'hkjc_tabicl_prerace', 'first_race_start': first,
-                    'prepare_manifest': str(dest / 'manifest.json'), 'input_sha256': key,
+                    'prepare_manifest': str(dest / 'manifest.json'), 'input_sha256': key, 'manifest_sha256': manifest_key,
                     'gpu': 'T4', 'timeout': 1800, 'pip': ['tabicl'],
                     'output': ['/content/pred.csv', '/content/pred_meta.json']}
-            ident = 'hkt-' + key
+            ident = 'hkt-' + identity
             if any((p / (ident + '.json')).exists() for p in [q.root / 'failed']):
-                ident = 'hkt-' + key[:48] + '-' + uuid.uuid4().hex[:12]
+                ident = 'hkt-' + identity[:48] + '-' + uuid.uuid4().hex[:12]
             record = {'id': ident, 'input_sha256': key, 'manifest_sha256': digest(dest / 'manifest.json'),
                       'frozen_sha256': digest(FROZEN), 'date': manifest['date']}
             record_path = root / 'submissions' / (ident + '.json')
@@ -391,6 +394,8 @@ def collect(root, queue=None, clock=now_utc):
             record = json.loads(record_path.read_text())
             ident = record['id']
             dest = root / 'inputs' / record['input_sha256']
+            if (dest / record['manifest_sha256']).is_dir():
+                dest = dest / record['manifest_sha256']
             try:
                 if digest(FROZEN) != record['frozen_sha256'] or digest(dest / 'manifest.json') != record['manifest_sha256'] or digest(dest / 'prerace.csv') != record['input_sha256']:
                     raise ValueError('input, manifest or frozen hash mismatch')

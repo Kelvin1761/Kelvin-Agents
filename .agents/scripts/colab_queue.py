@@ -28,7 +28,7 @@ DEFAULTS = dict(input=[], input_dir=[], split_input_dirs=False, repo_bundle=[], 
                 allow_unscanned=False, workdir='/content/repo', holdout_after=colab_job.DEFAULT_HOLDOUT_AFTER.isoformat(),
                 holdout_dates=[], allow_post_holdout=False, hkjc_static_metadata=False,
                 output=[], gpu='none', gpu_fallbacks=[], no_t4_fallback=False, timeout=3600,
-                pip=[], dry_run=False, job_category='', first_race_start='', prepare_manifest='', input_sha256='')
+                pip=[], dry_run=False, job_category='', first_race_start='', prepare_manifest='', input_sha256='', manifest_sha256='')
 
 
 def today():
@@ -141,6 +141,13 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
         raise ValueError('invalid GPU or dry run')
     if colab_job.tabicl_options(SimpleNamespace(**args)):
         colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
+        if args['manifest_sha256']:
+            try:
+                manifest_hash = colab_job.inspect_file(Path(args['prepare_manifest']))['sha256']
+            except OSError as exc:
+                raise ValueError(f'TabICL manifest unavailable: {exc}') from exc
+            if manifest_hash != args['manifest_sha256']:
+                raise ValueError('TabICL manifest hash mismatch')
     else:
         for path in args['input']:
             if Path(path).name == 'prerace.csv':

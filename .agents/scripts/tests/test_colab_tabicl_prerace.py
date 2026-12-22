@@ -166,3 +166,21 @@ def test_untrusted_meeting_root_rejected(data, monkeypatch, tmp_path):
     monkeypatch.setattr(job.wongchoi_paths, 'HK_RACING', tmp_path / 'trusted')
     with pytest.raises(ValueError, match='trusted HKJC'):
         validate(data)
+
+
+@pytest.mark.parametrize('missing', ['manifest', 'cache'])
+def test_missing_validation_source_fails_one_job_and_continues(data, tmp_path, monkeypatch, missing):
+    q = queue.Queue(tmp_path / 'queue', clock=lambda: NOW)
+    q.add(args(data), 'broken', 1, 1, 1, ident='broken')
+    script = tmp_path / 'other.py'
+    script.write_text('print(1)')
+    q.add({'script': str(script)}, 'other', 0, 1, 1, ident='other')
+    target = data[2].parent / 'manifest.json' if missing == 'manifest' else tmp_path / '2026-12-23_HappyValley/.hkjc_cache/profile_cache.json'
+    target.unlink()
+    monkeypatch.setattr(queue, 'process_start', lambda pid: 'test')
+    monkeypatch.setattr(q, 'usage', lambda: {'balance': 100, 'active': 0})
+    monkeypatch.setattr(q, 'verify', lambda *a, **kw: 'stopped')
+    q.job_runner = lambda options: 0
+    assert q.run_once() == 1
+    assert [item['id'] for _, item in q.items('failed')] == ['broken']
+    assert [item['id'] for _, item in q.items('done')] == ['other']

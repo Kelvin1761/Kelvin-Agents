@@ -88,6 +88,13 @@ def _unique_json_keys(pairs):
 
 
 def validate_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
+    try:
+        return _validate_tabicl(script, inputs, first_start, manifest_path=manifest_path, clock=clock, forbidden_dates=forbidden_dates)
+    except OSError as exc:
+        raise ValueError(f'TabICL validation source unavailable: {exc}') from exc
+
+
+def _validate_tabicl(script, inputs, first_start, *, manifest_path=None, clock=None, forbidden_dates=frozenset()):
     """Validate the exact staged bytes; first_start is supplied by the caller."""
     data = TABICL_RESOURCE.read_bytes()
     if hashlib.sha256(data).hexdigest() != TABICL_RESOURCE_SHA256:
