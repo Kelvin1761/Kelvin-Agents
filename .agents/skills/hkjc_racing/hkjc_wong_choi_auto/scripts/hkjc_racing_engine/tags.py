@@ -440,9 +440,9 @@ def _same_distance_venue_tags(auto: dict) -> list[dict]:
 def _model_blend_tag(auto: dict) -> list[dict]:
     from .model_blend import DELTA_KEY, ENABLED
     delta = float(auto.get(DELTA_KEY) or 0.0) if ENABLED else 0.0
-    if abs(delta) < 0.5:
+    if abs(delta) < 0.05:   # 顯示一位小數都係 0
         return []
-    return [_tag("model_blend", f"新模型 {delta:+.1f}", "good" if delta > 0 else "bad", scored=True, impact=round(delta, 2),
+    return [_tag("model_blend", f"新模型 {delta:+.1f}", "note" if abs(delta) < 0.5 else "good" if delta > 0 else "bad", scored=True, impact=round(delta, 2),
                  why=f"另一個用歷史賽事訓練嘅模型，對呢匹馬比原有評分睇{'高' if delta > 0 else '低'}啲，折算 {delta:+.1f} 原始分，"
                      "全場加減總和係零。原有七個維度分數唔變。歷史 2,488 場混合後估得準啲，命中率改善未確認。試上線・forward 監察中。")]
 

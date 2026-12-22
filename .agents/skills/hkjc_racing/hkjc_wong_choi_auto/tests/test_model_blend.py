@@ -75,13 +75,13 @@ class ModelBlendTest(unittest.TestCase):
             data = logic(); before = copy.deepcopy(data["horses"])
             self.assertFalse(self.run_apply(data, broken)["applied"]); self.assertEqual(data["horses"], before)
 
-    def test_withdrawn_horse_keeps_race_zero_sum(self):
+    def test_withdrawn_horse_disables_race(self):
         data = logic(); s = seal(data); del data["horses"]["3"]
-        self.assertTrue(self.run_apply(data, s)["applied"])
-        self.assertAlmostEqual(sum(h["python_auto"]["model_blend_delta"] for h in data["horses"].values()), 0, places=3)
+        self.assertFalse(self.run_apply(data, s)["applied"])
 
     def test_tag(self):
-        self.assertEqual(tags._model_blend_tag({"model_blend_delta": 0.4}), [])
+        self.assertEqual(tags._model_blend_tag({"model_blend_delta": 0.04}), [])
+        self.assertEqual(tags._model_blend_tag({"model_blend_delta": 0.4})[0]["tone"], "note")
         tag = tags._model_blend_tag({"model_blend_delta": -1.26})[0]
         self.assertEqual((tag["label"], tag["tone"], tag["scored"]), ("新模型 -1.3", "bad", True)); self.assertIn("試上線", tag["why"])
         with patch.object(mb, "ENABLED", False):

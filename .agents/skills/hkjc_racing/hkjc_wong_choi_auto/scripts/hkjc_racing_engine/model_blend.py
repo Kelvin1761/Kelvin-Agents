@@ -5,7 +5,7 @@
 
 raw = 加混合之前嘅最終原始分；p = 新模型賽前估嘅前三名機率，由 hkjc_model_blend_live.py 寫入場次 `Model_Blend.json`。
 只有排程設咗 WC_HKJC_MODEL_BLEND=1 先會用（回放、golden、shadow arm 永遠係純引擎）。
-成場先用：缺馬、換騎師／檔位／負磅、過期、壞檔 → 成場 0，照現有模型，`python_auto_model_blend` 寫明原因。
+成場先用：出賽馬唔齊或多咗、換騎師／檔位／負磅、過期、壞檔 → 成場 0，照現有模型，`python_auto_model_blend` 寫明原因。
 `ENABLED = False` = 即刻撤回，標籤一齊消失。
 """
 from __future__ import annotations
@@ -62,9 +62,9 @@ def _load(meeting_dir: Path, race_context: dict, scored: dict) -> dict:
     if dt.datetime.fromisoformat(data["generated_at"]) >= dt.datetime.fromisoformat(race["start_utc"]):
         raise ValueError("新模型預測唔係賽前")
     sealed = race["horses"]
+    if set(sealed) != {str(k) for k in scored}:   # 退出／後備會改變場內相對特徵
+        raise ValueError("出賽馬有變，新模型預測過期")
     for k, h in scored.items():
-        if str(k) not in sealed:
-            raise ValueError(f"{k} 號馬未有新模型預測")
         if sealed[str(k)]["fingerprint"] != fingerprint(h):
             raise ValueError(f"{k} 號馬排位有改動，新模型預測過期")
     return {k: sealed[str(k)]["p"] for k in scored}

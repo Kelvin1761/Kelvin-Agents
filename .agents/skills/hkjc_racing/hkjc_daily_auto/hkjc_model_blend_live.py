@@ -25,8 +25,9 @@ for item in (ROOT / '.agents/scripts', HERE, HERE.parent / 'hkjc_wong_choi_auto/
 import hkjc_tabicl_paper as paper  # noqa: E402
 from hkjc_racing_engine import model_blend  # noqa: E402
 
-LEAD_MINUTES = 30   # 第一場開跑前少過呢個時間就唔再開 Colab，避免阻住發佈
-JOB_TIMEOUT = 600
+LEAD_MINUTES = 75   # 第一場開跑前少過呢個時間就唔再開 Colab（外層最多 40 分鐘＋重評 10 分鐘）
+JOB_TIMEOUT = 300   # 正常 ~95 秒
+ATTEMPTS = 2
 
 
 def build(manifest: dict, predictions: dict, logic: dict, now: dt.datetime) -> dict:
@@ -78,12 +79,21 @@ def refresh(meeting: Path, root: Path, *, queue=None, clock=paper.now_utc, train
     queue = queue or colab_queue.Queue(root / 'queue')
     if (queue.root / 'blocked.json').exists() or queue.items('running'):
         queue.recover(unblock=True)   # 上次中途斷咗：核實機已停先開新工
-    ident = paper.submit(meeting, root, train_dir=train_dir, queue=queue, clock=clock, timeout=JOB_TIMEOUT)
-    queue.run_once(1)
-    job = next((j for _, j in queue.items('done') if j['id'] == ident), None)
+    job, error = None, ''
+    for _ in range(ATTEMPTS):   # Colab 間中斷線；同一張卡重交一次，仍然受開跑前時限約束
+        if clock() >= first - dt.timedelta(minutes=LEAD_MINUTES):
+            break
+        ident = paper.submit(meeting, root, train_dir=train_dir, queue=queue, clock=clock, timeout=JOB_TIMEOUT)
+        queue.run_once(1)
+        job = next((j for _, j in queue.items('done') if j['id'] == ident), None)
+        if job is not None:
+            break
+        failed = next((j for _, j in queue.items('failed') if j['id'] == ident), None)
+        error = str((failed or {}).get('error') or '雲端額度或同時上限未許可')[:300]
+        if failed is None or (queue.root / 'blocked.json').exists():
+            break
     if job is None:
-        failed = next((j for _, j in queue.items('failed') if j['id'] == ident), {})
-        raise RuntimeError(f"cloud prediction not available: {str(failed.get('error') or failed.get('reason') or '')[:300]}")
+        raise RuntimeError(f'cloud prediction not available: {error}')
     result = sorted((queue.root / 'results' / ident).glob('attempt-*/pred.csv'))[-1]
     meta = json.loads(result.with_name('pred_meta.json').read_text(encoding='utf-8'))
     if meta['input_sha256'] != job['args']['input_sha256'] or meta['input_sha256'] != manifest['prerace_sha256'] or meta['output_sha256'] != paper.digest(result):
@@ -97,8 +107,12 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('meeting', type=Path)
     parser.add_argument('--root', type=Path, default=codex_delegate.control_root() / 'hkjc_model_blend')
+    parser.add_argument('--recover', action='store_true', help='只核實上次中斷嘅雲端機已停')
     a = parser.parse_args(argv)
     try:
+        if a.recover:
+            import colab_queue
+            return colab_queue.Queue(a.root / 'queue').recover(unblock=True) or 0
         print('model blend:', refresh(a.meeting, a.root))
         return 0
     except Exception as exc:  # noqa: BLE001 — 排程要一行講得清嘅原因

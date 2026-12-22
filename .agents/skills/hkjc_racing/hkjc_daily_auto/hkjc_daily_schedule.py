@@ -75,7 +75,6 @@ from wongchoi_paths import (  # noqa: E402
 
 TIMEZONE = "Australia/Sydney"
 DISCOVERY_URL = "https://racing.hkjc.com/zh-hk/local/information/racecard"
-HKJC_AUTO_ORCHESTRATOR = HERE.parent / "hkjc_wong_choi_auto" / "scripts" / "hkjc_auto_orchestrator.py"
 HKJC_ORCHESTRATOR = (
     PROJECT_ROOT
     / ".agents/skills/hkjc_racing/hkjc_wong_choi/scripts/hkjc_orchestrator.py"
@@ -355,45 +354,67 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
     return completed.returncode, output
 
 
-BLEND_OUTPUTS = ("Race_*_Logic.json", "Race_*_Auto_Analysis.md", "Race_*_Auto_Scoring.csv",
-                 "HKJC_Auto_Scoring.csv", "Data_Health.json", "Data_Health.md")
+def _raw_scores(meeting_dir: Path) -> dict:
+    """{(場檔, 馬號): 混合之前嘅原始分}。"""
+    out = {}
+    for path in meeting_dir.glob("Race_*_Logic.json"):
+        for number, horse in json.loads(path.read_text(encoding="utf-8"))["horses"].items():
+            auto = horse["python_auto"]
+            out[path.name, number] = float(auto["ability_score_raw"]) - float(auto.get("model_blend_delta") or 0)
+    return out
 
 
 def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str:
     """新模型混合（EXP-20261222-38）：攞預測 → 帶住 WC_HKJC_MODEL_BLEND=1 重新評分一次。
 
+    重評行返正式主程式（連 data health／compliance）；扣返混合分之後一定要同第一次逐匹一樣。
     任何一步失敗都還原第一次評分嘅輸出，照發現有模型；永遠唔會令 prerace 失敗。
     """
     path = f"{Path.home() / '.local/bin'}:/opt/homebrew/bin:/usr/local/bin:{os.environ.get('PATH', '/usr/bin:/bin')}"
-    code, output = run_cmd([sys.executable, str(HERE / "hkjc_model_blend_live.py"), str(meeting_dir)],
-                           timeout=1500, env_overlay={"PATH": path})
+    live = [sys.executable, str(HERE / "hkjc_model_blend_live.py"), str(meeting_dir)]
+    code, output = run_cmd(live, timeout=2400, env_overlay={"PATH": path})
     refreshed = code == 0
     if not refreshed:
         log(f"⚠️ 新模型預測更新失敗：{output[-300:]}")
+        if code == 124:   # 外層殺咗：即刻核實雲端機已停
+            run_cmd([*live, "--recover"], timeout=180, env_overlay={"PATH": path})
+    if not (meeting_dir / "Model_Blend.json").is_file():
+        return "no_prediction"
+    env = {"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1", "WC_HKJC_MODEL_BLEND": "1", "WC_DISABLE_POST_SUCCESS_DEPLOY": "1"}
+    if (Path(stats_root) / ".complete").is_file():   # 凍結失敗 = 第一次都係用正常來源
+        env["WC_HKJC_STATS_ROOT"] = stats_root
+
+    def outputs():
+        return {p for p in meeting_dir.iterdir() if p.is_file() and p.name != "racing_run_log.jsonl"}
+
     with tempfile.TemporaryDirectory(prefix="hkjc-blend-backup-") as backup:
-        originals = {p for pattern in BLEND_OUTPUTS for p in meeting_dir.glob(pattern) if p.is_file()}
+        originals = outputs()
         for p in originals:
             shutil.copy2(p, Path(backup) / p.name)
-        code, output = 1, ""
+        baseline = _raw_scores(meeting_dir)
+        problem = "crashed"
         try:
-            code, output = run_cmd(
-                [sys.executable, str(HKJC_AUTO_ORCHESTRATOR), str(meeting_dir), "--validate-engine"], timeout=1200,
-                env_overlay={"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1", "WC_HKJC_MODEL_BLEND": "1",
-                             "WC_HKJC_STATS_ROOT": stats_root, "WC_DISABLE_POST_SUCCESS_DEPLOY": "1"})
+            code, output = run_cmd([sys.executable, str(HKJC_ORCHESTRATOR), str(meeting_dir), "--skip-extract", "--skip-facts",
+                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=600, env_overlay=env)
+            problem = output[-300:] or f"rc={code}" if code else ""
+            if not problem:
+                again = _raw_scores(meeting_dir)
+                if again.keys() != baseline.keys() or any(abs(again[k] - baseline[k]) > 3e-4 for k in baseline):
+                    problem = "扣返混合分之後同第一次評分唔一樣"
         finally:
-            if code != 0:
-                for p in {q for pattern in BLEND_OUTPUTS for q in meeting_dir.glob(pattern)} - originals:
+            if problem:
+                for p in outputs() - originals:
                     p.unlink()
                 for p in originals:
                     temp = p.with_name(f".{p.name}.restore")
                     shutil.copy2(Path(backup) / p.name, temp)
                     os.replace(temp, p)
-    if code != 0:
-        log(f"⚠️ 新模型混合重評失敗，已還原現有模型輸出：{output[-300:]}")
+    if problem:
+        log(f"⚠️ 新模型混合重評失敗，已還原現有模型輸出：{problem}")
         return "failed_restored"
     states = [json.loads(p.read_text(encoding="utf-8")).get("python_auto_model_blend") or {} for p in sorted(meeting_dir.glob("Race_*_Logic.json"))]
     used = sum(bool(s.get("applied")) for s in states)
-    log(f"新模型混合：{used}/{len(states)} 場用咗（預測{'已更新' if refreshed else '未更新'}）")
+    log(f"新模型混合：{used}/{len(states)} 場用咗（預測{'已更新' if refreshed else '未更新，沿用排位冇變嘅上一份'}）")
     return f"applied_{used}_of_{len(states)}"
 
 

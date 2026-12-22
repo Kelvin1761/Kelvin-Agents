@@ -11,13 +11,14 @@ import sys
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[4]
-for path in (ROOT, ROOT / '.agents/skills/shared_racing', ROOT / '.agents/skills/shared_wong_choi'):
+for path in (ROOT, ROOT / '.agents/skills/shared_racing', ROOT / '.agents/skills/shared_wong_choi',
+             ROOT / '.agents/skills/shared_racing/race_reflector/scripts'):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 from eval_metrics import race_metrics
 from live_record_exclusions import is_excluded
 from learning_racing_time import sealed_race_times
-from wongchoi_paths import prediction_snapshot_dir
+from unified_reflector_core import select_prerace_snapshot
 
 SINCE = '2026-12-23'
 TEMPERATURE = 1.2664890248583673
@@ -25,8 +26,9 @@ TEMPERATURE = 1.2664890248583673
 
 def _candidates(meeting):
     candidates = defaultdict(list)
-    folder = prediction_snapshot_dir(meeting, 'Prediction_Snapshots')
-    for path in sorted(folder.glob('*/manifest.json')):
+    # 同正式覆盤同一份快照：首場開跑前最後一份全日快照
+    chosen = select_prerace_snapshot(meeting, names=('Prediction_Snapshots',))[0]
+    for path in ([chosen / 'manifest.json'] if chosen else []):
         try:
             manifest = json.loads(path.read_bytes())
             if manifest.get('immutable_prediction_snapshot') is not True:
@@ -109,7 +111,8 @@ def collect(root, since=SINCE, today='9999-12-31'):
                 if sum(x[0] == latest[0] for x in options) != 1 or latest[2] is None:
                     raise ValueError('ambiguous or invalid latest snapshot')
                 logic = json.loads(latest[2])
-                applied = logic['python_auto_model_blend']['applied']
+                # 重評失敗還原 = 冇呢欄 = 用咗現有模型
+                applied = (logic.get('python_auto_model_blend') or {'applied': False})['applied']
                 if type(applied) is not bool:
                     raise ValueError('missing applied flag')
                 flags.append(applied)

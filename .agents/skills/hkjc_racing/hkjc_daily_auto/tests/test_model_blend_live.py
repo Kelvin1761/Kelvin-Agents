@@ -46,24 +46,67 @@ def test_refresh_keeps_same_input_and_stops_near_start(tmp_path, monkeypatch):
     assert target.read_bytes() == before
 
 
-@pytest.mark.parametrize("mode", ["ok", "bad_exit", "crash", "no_prediction"])
+def _logic(raw, delta=None, applied=None):
+    auto = {"ability_score_raw": raw, **({} if delta is None else {"model_blend_delta": delta})}
+    return json.dumps({"horses": {"1": {"python_auto": auto}}, **({} if applied is None else {"python_auto_model_blend": {"applied": applied}})})
+
+
+@pytest.mark.parametrize("mode", ["ok", "reused", "bad_exit", "crash", "drift", "killed", "no_file"])
 def test_schedule_restores_engine_output_on_failure(tmp_path, monkeypatch, mode):
-    logic = tmp_path / "Race_1_Logic.json"; logic.write_text('{"old": 1}'); calls = []
+    logic = tmp_path / "Race_1_Logic.json"; first = _logic(60.0); logic.write_text(first); calls = []
+    (tmp_path / "evaluation_summary.json").write_text("old")
+    if mode != "no_file": (tmp_path / "Model_Blend.json").write_text("{}")
     def run(cmd, *, timeout, env_overlay):
-        calls.append((Path(cmd[1]).name, env_overlay))
-        if len(calls) == 1:
-            return (1 if mode == "no_prediction" else 0), "x"
-        logic.write_text(json.dumps({"python_auto_model_blend": {"applied": mode == "ok"}})); (tmp_path / "Race_2_Logic.json").write_text("{}")
+        calls.append((Path(cmd[1]).name, cmd, env_overlay))
+        if Path(cmd[1]).name == "hkjc_model_blend_live.py":
+            return {"killed": 124, "reused": 1, "no_file": 1}.get(mode, 0), "x"
+        logic.write_text(_logic(61.0 + (mode == "drift"), 1.0, True))
+        (tmp_path / "Race_1_Extra.json").write_text("{}"); (tmp_path / "evaluation_summary.json").write_text("new")
         if mode == "crash": raise RuntimeError("boom")
         return (1 if mode == "bad_exit" else 0), "x"
     monkeypatch.setattr(sched, "run_cmd", run)
+    stats = tmp_path / "stats"; stats.mkdir()
+    if mode == "ok": (stats / ".complete").touch()
     if mode == "crash":
         with pytest.raises(RuntimeError):
-            sched.apply_model_blend(tmp_path, "strict", "/stats")
+            sched.apply_model_blend(tmp_path, "strict", str(stats))
     else:
-        result = sched.apply_model_blend(tmp_path, "strict", "/stats")
-    assert calls[1][1]["WC_HKJC_MODEL_BLEND"] == "1" and calls[1][1]["WC_HKJC_LIVE_CARD"] == "1"
-    if mode in ("bad_exit", "crash"):
-        assert logic.read_text() == '{"old": 1}' and not (tmp_path / "Race_2_Logic.json").exists()
+        result = sched.apply_model_blend(tmp_path, "strict", str(stats))
+    if mode == "no_file":
+        assert result == "no_prediction" and len(calls) == 1 and logic.read_text() == first
+        return
+    assert any("--recover" in map(str, c[1]) for c in calls) == (mode == "killed")
+    name, _, env = calls[-1]
+    assert name == "hkjc_orchestrator.py" and env["WC_HKJC_MODEL_BLEND"] == "1" and env["WC_HKJC_LIVE_CARD"] == "1"
+    assert ("WC_HKJC_STATS_ROOT" in env) == (mode == "ok")   # 凍結唔齊就跟第一次用正常來源
+    if mode in ("bad_exit", "crash", "drift"):
+        assert logic.read_text() == first and not (tmp_path / "Race_1_Extra.json").exists()
+        assert (tmp_path / "evaluation_summary.json").read_text() == "old"
     else:
-        assert result == ("applied_1_of_2" if mode == "ok" else "applied_0_of_2")
+        assert result == "applied_1_of_1"
+
+
+@pytest.mark.parametrize("failures,calls", [(1, 2), (2, 2)])
+def test_refresh_retries_a_dropped_connection_once(tmp_path, monkeypatch, failures, calls):
+    m, p, h = fixture(); meeting = tmp_path / "meeting"; meeting.mkdir(); seen = []
+    (meeting / "Race_1_Logic.json").write_text(json.dumps({"horses": h["1"]}))
+    result = tmp_path / "q/results/ok/attempt-1"; result.mkdir(parents=True)
+    (result / "pred.csv").write_text("race,n,p\n1,1,0.4\n1,2,0.6\n")
+    (result / "pred_meta.json").write_text(json.dumps({"input_sha256": "abc", "output_sha256": live.paper.digest(result / "pred.csv")}))
+    class Queue:
+        root = tmp_path / "q"
+        def items(self, state):
+            if state == "running" or not seen: return []
+            ok = len(seen) > failures
+            return [(None, {"id": seen[-1], "args": {"input_sha256": "abc"}, "error": "Connection was lost."})] if (state == "done") == ok else []
+        def run_once(self, limit): return 0
+    monkeypatch.setattr(live.paper, "prepare", lambda *a, **k: m)
+    monkeypatch.setattr(live.paper, "submit", lambda *a, **k: seen.append("ok" if len(seen) >= failures else f"bad{len(seen)}") or seen[-1])
+    if failures == 1:
+        assert live.refresh(meeting, tmp_path / "root", queue=Queue(), clock=lambda: NOW) == "updated"
+        assert json.loads((meeting / "Model_Blend.json").read_text())["races"]["1"]["horses"]["2"]["p"] == .6
+    else:
+        with pytest.raises(RuntimeError, match="Connection was lost"):
+            live.refresh(meeting, tmp_path / "root", queue=Queue(), clock=lambda: NOW)
+        assert not (meeting / "Model_Blend.json").exists()
+    assert len(seen) == calls

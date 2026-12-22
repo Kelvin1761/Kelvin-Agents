@@ -74,10 +74,12 @@ def card_data(path, meeting, race):
             raise ValueError(f'missing race field: {k}')
     sm = surface(info['場地'])
     dm = re.fullmatch(r'(\d+)\s*(?:米|m)', info['路程'], re.I)
-    cm = re.fullmatch(r'第([一二三四五1-5])班', info['班次'])
-    if not sm or not dm or not cm:
+    cm = re.search(r'第([一二三四五1-5])班|([一二三])級賽', info['班次'])
+    if not sm or not dm:
         raise ValueError('unknown surface, distance or class')
-    cls = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5}.get(cm[1], int(cm[1]) if cm[1].isdigit() else None)
+    # 訓練檔班次 = 馬會往績代碼嘅數字（G1→1、3→3、新馬賽→空白）；級際賽同其他照同一口徑
+    key = (cm[1] or cm[2]) if cm else ''
+    cls = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5}.get(key, int(key) if key.isdigit() else float('nan'))
     for n, h in horses.items():
         for k in ('HKJC馬匹ID', '評分', '負磅', '檔位'):
             if k not in h or not h[k]:

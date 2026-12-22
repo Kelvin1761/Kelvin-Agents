@@ -15,6 +15,8 @@ def _snapshot(meeting, applied=True, scores=None, created='2026-12-23T10:00:00+0
     scores = scores or {'1': (11, 1), '2': (10, 0), '3': (9, 0), '4': (100, 0)}
     docs = {'Race_Start_Times.sealed.json': {'decision_at': created, 'missing': [], 'races': {'1': '2026-12-23T11:00:00+08:00'}},
             'Race_1_Logic.json': {'python_auto_model_blend': {'applied': applied, 'reason': 'test'}, 'horses': {n: {'python_auto': {'ability_score_raw': raw, 'model_blend_delta': delta}} for n, (raw, delta) in scores.items()}}}
+    (meeting / '12-23 Race 1 排位表.md').write_text('時間: 11:00\n')
+    (snap / 'Race_1_Auto_Scoring.csv').write_text('x')
     entries = []
     for name, value in docs.items():
         raw = json.dumps(value).encode()
@@ -94,3 +96,17 @@ def test_freeze_and_notification_once(monkeypatch, tmp_path):
     assert state['model_blend_judgments']['300'] == frozen
     assert state['model_blend_judgments']['700']['verdict'] == '建議撤回，等 Kelvin'
     assert len(messages) == 3
+
+
+def test_restored_run_counts_as_not_applied_and_matches_formal_review(tmp_path):
+    from unified_reflector_core import select_prerace_snapshot
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    snap = _snapshot(meeting)
+    logic = json.loads((snap / 'Race_1_Logic.json').read_text()); del logic['python_auto_model_blend']
+    raw = json.dumps(logic).encode(); (snap / 'Race_1_Logic.json').write_bytes(raw)
+    manifest = json.loads((snap / 'manifest.json').read_text())
+    next(f for f in manifest['files'] if f['name'] == 'Race_1_Logic.json')['sha256'] = hashlib.sha256(raw).hexdigest()
+    (snap / 'manifest.json').write_text(json.dumps(manifest)); _result(meeting)
+    days, usage, rejected = model.collect(tmp_path)
+    assert not days and not rejected and usage['2026-12-23'] == [False]
+    assert select_prerace_snapshot(meeting)[0] == snap
