@@ -323,3 +323,15 @@ def test_problem_board_separates_design_before_limiting(tmp_path):
     result = export_learning_board(tmp_path)['daily_problem_board']['domains']['au']['days'][0]
     assert result['total'] == 7 and result['counts']['數據缺口'] == 7 and len(result['items']) == 5
     assert result['design_count'] == 1 and result['design_items'][0]['reason'] == '六場停用'
+
+
+def test_dimension_check_is_read_directly_and_trimmed(tmp_path):
+    folder = tmp_path / 'learning' / 'dimension_checks'
+    folder.mkdir(parents=True)
+    path = folder / 'hkjc.json'
+    path.write_text(json.dumps({'races': 9, 'leaves': [1], 'dimensions': [{'label': '檔位', 'conclusion': '有用', 'removal': {}}]}))
+    board = export_learning_board(tmp_path)['dimension_check']
+    assert board['races'] == 9 and 'leaves' not in board
+    assert board['dimensions'] == [{'label': '檔位', 'conclusion': '有用', 'multiplier': None, 'venue': None}]
+    path.write_text('壞咗')
+    assert export_learning_board(tmp_path)['dimension_check'] is None

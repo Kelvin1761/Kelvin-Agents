@@ -4862,3 +4862,19 @@ test('Ticket card opens one pool at a time and keeps the notes folded', () => {
   delete race.ticket_preview.pools.QP; delete race.ticket_preview.pools.Trifecta;
   assert.doesNotMatch(renderTicketPreview(race, Date.parse('2026-12-19T01:00:05Z')), /wc-pool-tabs/);
 });
+
+test('dimension check card lists each dimension, escapes text, and disappears when empty', () => {
+  const v = {best: 0.61, lo: 0.49, hi: 0.74};
+  const learning_board = {generated_at: new Date().toISOString(), domains: {hkjc: {label: '香港', days: []}},
+    dimension_check: {generated_at: '2026-12-23T01:00:00+00:00', date_from: '2020-09-06', date_to: '2024-07-14', races: 3323,
+      dimensions: [{label: '狀態<script>', conclusion: '比重可能偏重', multiplier: v, venue: {best: {跑馬地: v}}}, {label: '晨操', conclusion: '查唔到'}]}};
+  let html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
+  assert.match(html, /香港馬維度體檢/);
+  assert.match(html, /未入分/);
+  assert.match(html, /跑馬地：0\.61 倍（0\.49–0\.74）/);
+  assert.match(html, /<b>晨操<\/b>：查唔到/);
+  assert.doesNotMatch(html, /<script>/);
+  learning_board.dimension_check = null;
+  html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
+  assert.doesNotMatch(html, /維度體檢/);
+});

@@ -36,6 +36,15 @@ def _read(p: Path):
         return None
 
 
+def dimension_check(root: Path) -> dict | None:
+    """維度體檢（dimension_check.py 寫）；只帶卡片要用嘅欄位。"""
+    d = _read(root / "learning" / "dimension_checks" / "hkjc.json")
+    if not isinstance(d, dict) or not isinstance(d.get("dimensions"), list):
+        return None
+    rows = [{k: r.get(k) for k in ("label", "conclusion", "multiplier", "venue")} for r in d["dimensions"] if isinstance(r, dict)]
+    return {**{k: d.get(k) for k in ("generated_at", "date_from", "date_to", "races")}, "dimensions": rows}
+
+
 def _sibling(root: Path, key: str, p: Path, suffix: str) -> Path:
     """同日嘅 .ai.json／.investigate.json：先睇 p 隔離，再睇原目錄同歸檔。"""
     name = p.stem + suffix
@@ -486,4 +495,5 @@ def export_learning_board(root: Path | None = None) -> dict:
     return {"decision_center": center, "proposal_summary": proposal_summary, "schema_version": SCHEMA_VERSION, "status": "valid",
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
-            "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap}
+            "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap,
+            "dimension_check": dimension_check(root)}
