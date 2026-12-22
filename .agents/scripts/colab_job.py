@@ -34,9 +34,9 @@ BINARY_SUFFIXES = frozenset({'.npz', '.parquet'})
 MAX_BYTES = 2 * 1024 ** 3
 BUNDLE_MAX = 200 * 1024 ** 2
 UPLOAD_CHUNK_MAX = 64 * 1024 ** 2
-# colab CLI 每個上載請求寫入死線 30 秒：2 MiB（base64 後約 2.8 MB）只需要約 0.75 Mbps；以前成個 6 MB 檔一次過傳，線一慢就死
-UPLOAD_CHUNK_DEFAULT = 2 * 1024 ** 2
-UPLOAD_ATTEMPTS = 3
+# colab CLI 每個上載請求寫入死線 30 秒：1 MiB（base64 後約 1.4 MB）只需要約 0.4 Mbps；以前成個 6 MB 檔一次過傳，線一慢就死
+UPLOAD_CHUNK_DEFAULT = 1024 ** 2
+UPLOAD_ATTEMPTS = 6
 DATE_FIELDS = ("date", "meeting_date", "race_date", "Date")
 DATE_KEYS = frozenset(k.lower() for k in DATE_FIELDS)
 STRUCTURED_SUFFIXES = frozenset({'.csv', '.jsonl', '.json'})
@@ -677,7 +677,7 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
                 raise ValueError('隊列不接受此封包成員格式')
             # r:gz 唔可以倒帶：同一個成員讀第二次會由封包頭重新解壓（一萬四千個檔 = 幾個鐘），所以讀一次、兩項檢查共用
             data = None
-            if member.isfile() and kind == 'text' and member.size <= UPLOAD_CHUNK_MAX:
+            if member.isfile() and kind == 'text' and member.size <= 10 * 1024 ** 2:
                 once = archive.extractfile(member)
                 try:
                     data = once.read(member.size + 1)
@@ -1076,7 +1076,7 @@ def main(argv=None):
     run.add_argument('--input', action='append', default=[])
     run.add_argument('--input-dir', action='append', default=[])
     run.add_argument('--split-input-dirs', action='store_true', help='分拆超過 2GB 的資料夾；每個封包維持 2GB 上限')
-    run.add_argument('--upload-chunk-bytes', type=int, help='每塊上傳大小（預設 2 MiB，最多 64 MiB；亦可設定 WC_COLAB_UPLOAD_CHUNK_BYTES）')
+    run.add_argument('--upload-chunk-bytes', type=int, help='每塊上傳大小（預設 1 MiB，最多 64 MiB；亦可設定 WC_COLAB_UPLOAD_CHUNK_BYTES）')
     run.add_argument('--repo-bundle', action='append', default=[])
     run.add_argument('--allow-dirty', action='store_true')
     run.add_argument('--allow-unscanned', action='store_true')
