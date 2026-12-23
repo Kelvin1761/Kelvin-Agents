@@ -10,7 +10,7 @@ def save(name, d, hi):
     (out / name).mkdir(exist_ok=True)
     d = d.round(5); n = -(-len(d) // 7000)   # 拆細，過上載閘嘅文字掃描上限
     for i in range(n): d.iloc[i * 7000:(i + 1) * 7000].to_csv(out / name / f"{name}.{i}.csv.gz", index=False)
-     print(name, len(d), "行", d.date.nunique(), "日", d.unit.nunique(), "場", round(d.y.mean(), 4), "特徵", d.shape[1] - 4, flush=True)
+    print(name, len(d), "行", d.date.nunique(), "日", d.unit.nunique(), "場", round(d.y.mean(), 4), "特徵", d.shape[1] - 4, flush=True)
 def field(d):
     d["b2"] = np.log(3 / (d.groupby("unit").y.transform("size").clip(lower=4) - 3)); d["b1"] = d.b1 - d.groupby("unit").b1.transform("mean"); return d
 # HKJC
