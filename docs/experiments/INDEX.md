@@ -1049,3 +1049,8 @@
 - [EXP-20261222-29](EXP-20261222-29-tennis-score-strength.md) — 網球比分補實力：dev 未顯示可靠改善，唔登記
 - [EXP-20261222-30](EXP-20261222-30-au-leaf-checkup.md) — AU 現役評分項目體檢：冇一個項目證實拖低準確度，冇嘢可以剷；分段速度輸入改善優先
 - [EXP-20261222-33](EXP-20261222-33-hkjc-trainer-intent.md) — HKJC 練馬師出擊綜合訊號：統計過尺但 2,488 場只多中約 1 匹，市場已計入，唔入分
+- [EXP-20261223-04](EXP-20261223-04-hkjc-form-state.md) — HKJC 狀態追蹤（Kalman 動態實力，計對手強弱同日距）：**REJECT**，S1／S2 Δlog-loss CI 跨零、同洗牌對照差唔多；γ 三季全負 = 現行分已包狀態兼輕微偏重
+- [EXP-20261223-12](EXP-20261223-12-hkjc-dirt-heavy-after-blend.md) — 致力之城類嚴重個案混合後扣分 REJECT：Δll CI 跨零、首選贏 −2；新模型已有同場地資料
+- [EXP-20261223-13](EXP-20261223-13-hkjc-newmodel-surface-form.md) — HKJC 新模型分開睇泥草近績（致力之城）：預先登記，Colab 重訓中
+- [EXP-20261223-15](EXP-20261223-15-hkjc-components-after-blend.md) — HKJC 十個組件混合後足額加：檔位×跑法＋轉場機率準咗但首選贏 −3 未過，待確認；其餘 REJECT
+- [EXP-20261223-11](EXP-20261223-11-nba-ou-buffer-learned.md) — NBA 大細緩衝門檻機器學習：2,152 線功效約一成，唔下結論；0.5 不變，等夠 60 日再判

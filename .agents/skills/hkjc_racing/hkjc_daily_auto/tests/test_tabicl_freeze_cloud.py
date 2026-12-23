@@ -61,3 +61,11 @@ def test_frozen_resource_script_hash():
     assert resource['cloud_sha256'] == frozen.sha256(ROOT / 'hkjc_tabicl_cloud.py')
     assert 'pos' not in resource['input_columns']
     assert set(resource['training_sha256']) == {f'features_{i}.csv' for i in range(3)}
+
+
+def test_live_cloud_jobs_pin_the_model_package():
+    """冇鎖版本，套件一更新模型就會靜靜變（I45）。要升版就要重新驗過預測先改。"""
+    repo = ROOT.parents[3]
+    for path in (ROOT / 'hkjc_tabicl_paper.py', repo / '.agents/skills/au_racing/au_daily_auto/au_tabicl_paper.py'):
+        text = path.read_text(encoding='utf-8')
+        assert 'tabicl==2.2.1' in text and "['tabicl']" not in text and '["tabicl"]' not in text, path
