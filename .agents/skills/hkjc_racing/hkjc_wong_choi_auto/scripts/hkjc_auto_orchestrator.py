@@ -292,7 +292,7 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
             d = _profile_entry_date(e.get("date"))
             if sf is None or d is None:
                 continue
-            hist.append({"date": d.isoformat(), "surface": sf, "distance": e.get("distance"),
+            hist.append({"date": d.isoformat(), "surface": sf, "venue_track": e.get("venue_track"), "distance": e.get("distance"),
                          "class": e.get("class_grade"), "placing": e.get("placing"),
                          "placing_raw": e.get("placing_raw"),
                          "jockey": str(e.get("jockey") or "").strip(), "weight": e.get("weight_carried")})

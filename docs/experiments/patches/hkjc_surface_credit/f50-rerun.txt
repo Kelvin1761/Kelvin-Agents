@@ -1,0 +1,8 @@
+# 必須先由已驗證 dev-only pack2 產生全新 pack；先確認外置碟已掛載、資料上傳已獲批准。以下先 build，不會啟動或上載。
+python3 .agents/scripts/colab_replay.py pack --platform hkjc --out '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/v4/pack' --data-root '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/pack2/corpus/hk_dev_racing' --meeting-root '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/pack2/corpus/replay' --horses-archive '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/pack2/corpus/hk_dev_racing/parsed/horses.jsonl.gz'
+python3 .agents/scripts/colab_replay.py build-job --pack '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/v4/pack' --job-dir '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/v4/job-base' --allow-dirty --timeout 14000 --out '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/v4/base.jsonl'
+python3 .agents/scripts/colab_replay.py build-job --pack '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/v4/pack' --job-dir '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/v4/job-f05' --arm docs/experiments/patches/hkjc_surface_credit/f05.py --allow-dirty --timeout 14000 --out '/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/v4/f05.jsonl'
+# 未實測上述命令；執行 run_colab.sh 前需核對新 pack、程式快照及上傳授權。
+# 本機 smoke：使用現有 smoke2 dev 語料，2022-01-09 共 10 場；F05 改動 10 匹 raw，最大差 0.7794。
+# base 與 v2 對應 10 場非結果欄位一致；smoke runner 故意不計結果指標，完整 JSON 不同，並非全檔 parity。
+# 新 pack 尚未建立或核驗；以上 build 命令尚未執行，需總指揮驗證後使用。

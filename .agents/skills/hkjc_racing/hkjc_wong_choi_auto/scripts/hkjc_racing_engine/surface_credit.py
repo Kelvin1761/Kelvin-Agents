@@ -5,7 +5,8 @@ Experimental only. The replay arm explicitly enables this module; live defaults 
 from datetime import date
 
 from . import dimensions
-from .surface_move import surface_of, today_surface
+from .starts import is_valid_start
+from . import foreign_scored, visitor
 
 ENABLED = False
 LAMBDA = 0.5
@@ -18,31 +19,52 @@ def _date(value):
         return None
 
 
-def _kind(surface):
-    # Existing history stores canonical labels produced by surface_of.
-    canonical = surface if surface in ("谷草", "田草", "泥地") else surface_of(surface)
-    return "awt" if canonical == "泥地" else "turf" if canonical in ("谷草", "田草") else None
+def _history_kind(row):
+    # The shared surface_of accepts overseas AWT and unknown ST courses; require
+    # the original venue/course rather than trusting its lossy canonical label.
+    raw = str(row.get("venue_track") or "").strip()
+    if raw.startswith("沙田") and ("全天候" in raw or "泥地" in raw):
+        return "awt"
+    if raw.startswith(("沙田", "跑馬地")) and "草地" in raw:
+        return "turf"
+    return None
+
+
+def _today_kind(context):
+    venue = str(context.get("venue") or "").strip()
+    track = str(context.get("track") or context.get("surface") or "").strip()
+    if venue == "沙田" and ("全天候" in track or "泥地" in track or track.upper() == "AWT"):
+        return "awt"
+    if venue in ("沙田", "跑馬地") and ("草地" in track or track in ("谷草", "田草") or track.upper() == "TURF"):
+        return "turf"
+    return None
+
+
+def _eligible_horse(horse):
+    trackwork = horse.get("trackwork") or {}
+    return bool(horse.get("hkjc_horse_id") or (trackwork.get("horseid") if isinstance(trackwork, dict) else None)) and not (
+        visitor.is_foreign(horse) or foreign_scored._is_target(horse, foreign_scored.FOREIGN_HK_STANDARD))
 
 
 def fraction(horse, race_context):
-    today = _kind(today_surface(race_context or {}))
+    today = _today_kind(race_context or {})
     cutoff = _date((race_context or {}).get("race_date"))
-    if not today or not cutoff or horse.get("is_debut") or horse.get("debut_runner") or horse.get("career_tag") == "DEBUT":
+    if (not today or not cutoff or not _eligible_horse(horse) or horse.get("is_debut")
+            or horse.get("debut_runner") or horse.get("career_tag") == "DEBUT"):
         return 0.0
     data = horse.get("_data") or {}
     eligible = []
     for row in data.get("hk_history") or []:
         if not isinstance(row, dict):
             continue
-        day, kind = _date(row.get("date")), _kind(row.get("surface"))
+        day, kind = _date(row.get("date")), _history_kind(row)
         if not day or day >= cutoff or not kind:
             continue
         # Live enrichment already removes withdrawals. Some historical inputs
         # contain placing; reject explicit non-starters when it is available.
-        if row.get("placing_raw") is not None or row.get("placing") is not None:
-            from .starts import is_valid_start
-            if not is_valid_start(row.get("placing_raw") or row.get("placing")):
-                continue
+        placing = str(row.get("placing_raw") or row.get("placing") or "").strip().upper()
+        if placing in {"TNP", "SCR"} or not is_valid_start(placing):
+            continue
         eligible.append((day, kind))
     eligible.sort(key=lambda x: x[0], reverse=True)
     recent = eligible[:6]
@@ -50,12 +72,12 @@ def fraction(horse, race_context):
 
 
 def apply(horses, race_context):
-    if not ENABLED:
+    if not ENABLED or not _today_kind(race_context or {}):
         return 0
     from .scoring import compute_grade, to_display_scale
     changed = 0
     for horse in horses.values():
-        if not isinstance(horse, dict):
+        if not isinstance(horse, dict) or not _eligible_horse(horse):
             continue
         auto = horse.get("python_auto")
         if not isinstance(auto, dict) or auto.get("ability_score_raw") is None:

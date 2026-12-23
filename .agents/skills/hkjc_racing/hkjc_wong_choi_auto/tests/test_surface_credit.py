@@ -10,9 +10,10 @@ from hkjc_racing_engine.scoring import compute_grade, to_display_scale
 
 
 def horse(surfaces, stability=80):
-    history = [{'date': f'2023-01-{20-i:02}', 'surface': sf, 'placing': 1} for i, sf in enumerate(surfaces)]
+    venue = {'泥地': '沙田全天候跑道', '谷草': '跑馬地草地', '田草': '沙田草地'}
+    history = [{'date': f'2023-01-{20-i:02}', 'surface': sf, 'venue_track': venue.get(sf, sf), 'placing': 1} for i, sf in enumerate(surfaces)]
     score = round(to_display_scale(70), 2)
-    return {'_data': {'hk_history': history}, 'python_auto': {'ability_score_raw': 70.0,
+    return {'hkjc_horse_id': 'H227', '_data': {'hk_history': history}, 'python_auto': {'ability_score_raw': 70.0,
             'ability_score': score, 'grade': compute_grade(score), 'matrix_scores': {'stability': stability}}}
 
 
@@ -27,7 +28,7 @@ def test_disabled_is_exact_noop(monkeypatch):
     assert h == before
 
 
-@pytest.mark.parametrize('surfaces,track,expected', [(['泥地'] * 6, '草地', 1), (['谷草'] * 6, '全天候', 1), (['泥地', '谷草'] * 3, '草地', .5)])
+@pytest.mark.parametrize('surfaces,track,expected', [(['泥地'] * 6, '草地', 1), (['泥地'] * 6, 'Turf', 1), (['谷草'] * 6, '全天候', 1), (['泥地', '谷草'] * 3, '草地', .5)])
 def test_both_directions_and_mixture(monkeypatch, surfaces, track, expected):
     monkeypatch.setattr(sc, 'ENABLED', True)
     h = {'1': horse(surfaces)}
@@ -84,12 +85,42 @@ def test_validation_accounts_for_main_and_shadow(monkeypatch):
     assert any(x.startswith('SCORE-004') for x in _validate_auto_namespace('1', auto))
 
 
-@pytest.mark.parametrize('code', ['UR', 'PU', 'DNF'])
+@pytest.mark.parametrize('code', ['UR', 'PU', 'FE', 'DNF', 'DISQ'])
 def test_unfinished_starts_use_raw_placing(code):
     h = horse(['谷草'])
-    h['_data']['hk_history'].append({'date': '2023-01-19', 'surface': '泥地',
+    h['_data']['hk_history'].append({'date': '2023-01-19', 'surface': '泥地', 'venue_track': '沙田全天候跑道',
                                      'placing': 0, 'placing_raw': code})
     assert sc.fraction(h, context()) == .5
+
+
+@pytest.mark.parametrize('code', ['TNP', 'SCR', 'WV', 'WX', 'WR', 'VOID', '退出'])
+def test_nonstarters_do_not_occupy_six(code):
+    h = horse(['谷草'] * 6)
+    h['_data']['hk_history'].insert(0, {'date': '2023-01-30', 'venue_track': '沙田全天候跑道', 'placing_raw': code})
+    assert sc.fraction(h, context()) == 0
+
+
+@pytest.mark.parametrize('raw', ['海外全天候跑道', '東京草地', '沙田未知', '', '跑馬地全天候跑道'])
+def test_unknown_and_overseas_excluded(raw):
+    h = horse(['谷草'])
+    h['_data']['hk_history'].insert(0, {'date': '2023-01-30', 'surface': '泥地', 'venue_track': raw, 'placing': 1})
+    assert sc.fraction(h, context()) == 0
+
+
+@pytest.mark.parametrize('ctx', [context(''), context('未知'), {'race_date': '2023-02-01', 'venue': '東京', 'track': '全天候'}])
+def test_unknown_today_is_exact_noop(monkeypatch, ctx):
+    monkeypatch.setattr(sc, 'ENABLED', True)
+    h = {'1': horse(['泥地'])}; before = copy.deepcopy(h)
+    assert sc.apply(h, ctx) == 0
+    assert h == before
+
+
+@pytest.mark.parametrize('change', [{'hkjc_horse_id': None}, {'import_category': 'VIS'}, {'import_category': 'PP', '_data': {'hk_history': [], 'hk_starts': 0}}])
+def test_missing_identity_and_foreign_are_exact_noop(monkeypatch, change):
+    monkeypatch.setattr(sc, 'ENABLED', True)
+    h = horse(['泥地']); h.update(change); before = copy.deepcopy(h)
+    assert sc.apply({'1': h}, context()) == 0
+    assert h == before
 
 
 def test_transparency_includes_surface_credit_only_when_nonzero():
