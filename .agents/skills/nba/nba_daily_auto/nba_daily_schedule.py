@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as _datetime
-import fcntl
 import hashlib
 import json
 import os
@@ -90,6 +89,9 @@ from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_settlement_for_event,
 )
 from shared_wong_choi.evidence import DecisionState  # noqa: E402
+from shared_wong_choi.scheduler_runtime import (  # noqa: E402
+    LockSpec, every, lease, read_holder, write_holder,
+)
 
 CLAW_SPORTSBET = (
     NBA_SKILL / "nba_data_extractor" / "scripts" / "claw_sportsbet_odds.py"
@@ -2796,21 +2798,6 @@ WARMUP_LOCK_WAIT_SECONDS = 600
 WARMUP_LOCK_POLL_SECONDS = 15
 
 
-def acquire_lock(fd: int, wait_seconds: float = 0, poll_seconds: float = WARMUP_LOCK_POLL_SECONDS,
-                 *, sleep=_time.sleep, clock=_time.monotonic) -> bool:
-    """攞排他鎖；wait_seconds=0 = 試一次。等夠時限仍然攞唔到 → False。"""
-    deadline = clock() + max(0.0, wait_seconds)
-    while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            remaining = deadline - clock()
-            if remaining <= 0:
-                return False
-            sleep(min(poll_seconds, remaining))
-
-
 def lock_wait_seconds(mode: str, freshness_role: str) -> float:
     """只有明寫 `--freshness-role warmup` 嘅 pregame（19:00 plist）先等。"""
     return WARMUP_LOCK_WAIT_SECONDS if mode == "pregame" and freshness_role == "warmup" else 0
@@ -2857,12 +2844,15 @@ def main() -> int:
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     lock_path = STATE_DIR / "nba_daily_schedule.lock"
-    with lock_path.open("a", encoding="utf-8") as lock:
-        wait = lock_wait_seconds(args.mode, args.freshness_role)
-        if not acquire_lock(lock.fileno(), wait):
+    wait = lock_wait_seconds(args.mode, args.freshness_role)
+    with lease(LockSpec(lock_path, wait, every(WARMUP_LOCK_POLL_SECONDS))) as waited:
+        if waited is None:
+            holder = read_holder(lock_path)     # 只作診斷：最後一個寫低名嘅 run，唔靠佢解鎖
             print(json.dumps({"status": "skipped_locked", "mode": args.mode, "target_date": target_date,
-                              **({"waited_seconds": wait} if wait else {})}))
+                              **({"waited_seconds": wait} if wait else {}),
+                              **({"last_holder": holder} if holder else {})}))
             return 0 if args.mode != "mark-no-prediction" else TEMPORARY_FAILURE
+        write_holder(lock_path, mode=args.mode)
         if wait:
             now = now_sydney()  # 可能等咗幾分鐘；新鮮度用真正開工嗰刻
 

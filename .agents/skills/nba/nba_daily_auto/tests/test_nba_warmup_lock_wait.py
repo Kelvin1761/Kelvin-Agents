@@ -1,80 +1,70 @@
-"""19:00 warmup 撞 postgame 鎖：有界等待（其他 mode 照舊即刻跳）。"""
+"""19:00 warmup 撞 postgame 鎖：有界等待（其他 mode 照舊即刻跳）。鎖本身嘅測試喺 shared_wong_choi/tests/test_scheduler_runtime.py。"""
 from __future__ import annotations
 
+import contextlib
 import fcntl
+import json
 import sys
-import tempfile
-import threading
-import time
-import unittest
+from datetime import datetime
 from pathlib import Path
+
+import pytest
 
 AUTO_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AUTO_DIR))
 import nba_daily_schedule as schedule  # noqa: E402
 
-
-class WarmupLockWaitTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self.tmp.name) / "nba_daily_schedule.lock"
-        self.holder = self.path.open("a")
-        fcntl.flock(self.holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)  # 扮 postgame 揸住
-        self.waiter = self.path.open("a")
-
-    def tearDown(self):
-        self.holder.close()
-        self.waiter.close()
-        self.tmp.cleanup()
-
-    def test_lock_released_within_bound_lets_warmup_proceed(self):
-        threading.Timer(0.3, lambda: fcntl.flock(self.holder.fileno(), fcntl.LOCK_UN)).start()
-        t0 = time.monotonic()
-        self.assertTrue(schedule.acquire_lock(self.waiter.fileno(), 5, 0.05))
-        self.assertLess(time.monotonic() - t0, 3)
-
-    def test_lock_held_past_bound_skips(self):
-        t0 = time.monotonic()
-        self.assertFalse(schedule.acquire_lock(self.waiter.fileno(), 0.4, 0.05))
-        self.assertGreaterEqual(time.monotonic() - t0, 0.35)
-
-    def test_zero_wait_tries_once(self):
-        sleeps = []
-        self.assertFalse(schedule.acquire_lock(self.waiter.fileno(), 0, sleep=sleeps.append))
-        self.assertEqual(sleeps, [])
-
-    def test_poll_interval_and_bound_respected(self):
-        clock = [0.0]
-        sleeps = []
-
-        def fake_sleep(s):
-            sleeps.append(s)
-            clock[0] += s
-
-        self.assertFalse(schedule.acquire_lock(self.waiter.fileno(), 600, 15,
-                                               sleep=fake_sleep, clock=lambda: clock[0]))
-        self.assertEqual(len(sleeps), 40)
-        self.assertTrue(all(s == 15 for s in sleeps))
-        self.assertEqual(sum(sleeps), 600)
-
-    def test_only_explicit_warmup_waits(self):
-        self.assertEqual(schedule.lock_wait_seconds("pregame", "warmup"), 600)
-        for mode, role in [("pregame", "production"), ("pregame", "final_refresh"),
-                           ("pregame", "auto"), ("postgame", "auto"), ("health", "warmup"),
-                           ("mark-no-prediction", "auto")]:
-            self.assertEqual(schedule.lock_wait_seconds(mode, role), 0, (mode, role))
+WARMUP = ["--mode", "pregame", "--date", "2026-12-21", "--freshness-role", "warmup"]
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.fixture
+def run(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(schedule, "STATE_DIR", tmp_path)
+
+    def go(*argv):
+        monkeypatch.setattr(sys, "argv", ["nba_daily_schedule.py", *argv])
+        code = schedule.main()
+        return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    return go
 
 
-def test_retry_cutoff_after_acquiring_lock(monkeypatch, tmp_path, capsys):
-    from datetime import datetime
-    import sys
-    monkeypatch.setattr(schedule, 'STATE_DIR', tmp_path)
-    monkeypatch.setattr(schedule, 'now_sydney', lambda: datetime(2026, 12, 20, 20, 40, 1, tzinfo=schedule.SYDNEY))
-    monkeypatch.setattr(schedule, 'acquire_lock', lambda *args: True)
-    monkeypatch.setattr(sys, 'argv', ['nba_daily_schedule.py', '--mode', 'pregame', '--date', '2026-12-21', '--freshness-role', 'warmup', '--warmup-retry-deadline'])
-    assert schedule.main() == 0
-    assert 'warmup_retry_cutoff' in capsys.readouterr().out
+def test_only_explicit_warmup_waits():
+    assert schedule.lock_wait_seconds("pregame", "warmup") == 600
+    for mode, role in [("pregame", "production"), ("pregame", "final_refresh"), ("pregame", "auto"),
+                       ("postgame", "auto"), ("health", "warmup"), ("mark-no-prediction", "auto")]:
+        assert schedule.lock_wait_seconds(mode, role) == 0, (mode, role)
+
+
+def test_busy_lock_skips_and_names_the_last_holder(run, tmp_path):
+    lock = tmp_path / "nba_daily_schedule.lock"
+    with lock.open("a") as held:                                    # 同一個路徑：同舊版 仍然互斥
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, out = run("--mode", "postgame", "--date", "2026-12-21")
+        assert (code, out) == (0, {"status": "skipped_locked", "mode": "postgame", "target_date": "2026-12-21"})
+        schedule.write_holder(lock, mode="pregame")
+        code, out = run("--mode", "postgame", "--date", "2026-12-21")
+        assert code == 0 and out["last_holder"]["mode"] == "pregame"
+        code, _ = run("--mode", "mark-no-prediction", "--date", "2026-12-21", "--reason", "x", "--by", "Kelvin")
+        assert code == schedule.TEMPORARY_FAILURE
+
+
+@pytest.mark.parametrize("argv,seconds", [(WARMUP, 600), (["--mode", "postgame", "--date", "2026-12-21"], 0)])
+def test_wait_bound_and_poll_interval(run, monkeypatch, tmp_path, argv, seconds):
+    seen = []
+
+    @contextlib.contextmanager
+    def fake(spec):
+        seen.append(spec)
+        yield None
+    monkeypatch.setattr(schedule, "lease", fake)
+    code, out = run(*argv)
+    assert code == 0 and out["status"] == "skipped_locked" and out.get("waited_seconds", 0) == seconds
+    assert seen[0].path == tmp_path / "nba_daily_schedule.lock"
+    assert seen[0].wait_seconds == seconds and {seen[0].poll(n) for n in range(5)} == {15}
+
+
+def test_retry_cutoff_after_acquiring_lock(run, monkeypatch, tmp_path):
+    monkeypatch.setattr(schedule, "now_sydney", lambda: datetime(2026, 12, 20, 20, 40, 1, tzinfo=schedule.SYDNEY))
+    code, out = run(*WARMUP, "--warmup-retry-deadline")
+    assert code == 0 and out["status"] == "warmup_retry_cutoff"
+    assert schedule.read_holder(tmp_path / "nba_daily_schedule.lock")["mode"] == "pregame"
