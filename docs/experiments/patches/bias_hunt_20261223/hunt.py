@@ -29,9 +29,9 @@ def test(r, day, n_boot=2000):   # 賽日 cluster
 def seg(mask, r, day):
     rr, dd = r[mask], day[mask]; m = rr.mean(); s = pd.Series(rr - m).groupby(dd).sum(); k = len(s); se = np.sqrt((s ** 2).sum() * k / max(k - 1, 1)) / len(rr); return m, se, k
 res = {}
-for f in sorted(inp.glob("*.csv.gz")):
-    t0 = time.time(); name = f.name.split(".")[0]; d = pd.read_csv(f); y = d.y.to_numpy(float); day = d.day.to_numpy(); B = d[["b1", "b2"]].to_numpy() if "b2" in d else lg(d[["b1"]].to_numpy())
-    F = d.drop(columns=["day", "unit", "y"]); cats = {}
+for f in sorted(inp.rglob("*.csv.gz")):
+    t0 = time.time(); name = f.name.split(".")[0]; d = pd.read_csv(f); y = d.y.to_numpy(float); day = d.date.rank(method="dense").astype(int).to_numpy(); B = d[["b1", "b2"]].to_numpy() if "b2" in d else lg(d[["b1"]].to_numpy())
+    F = d.drop(columns=["date", "unit", "y"]); cats = {}
     for c in F.columns:
         if F[c].dtype == object or F[c].dtype == bool: F[c] = F[c].astype("category"); cats[c] = list(F[c].cat.categories); F[c] = F[c].cat.codes
     X = F.to_numpy(float); D = day.max(); st = int(D * .4) + 1; ed = np.linspace(st, D + 1, 7).round().astype(int); folds = list(zip(ed[:-1], ed[1:])); imp = np.zeros(X.shape[1])
@@ -61,6 +61,4 @@ for f in sorted(inp.glob("*.csv.gz")):
     raw = None if "b2" in d else round(float((ll(y, lg(d.b1.to_numpy()))[ok] - ll(y, z0)[ok]).mean()), 5)
     res[name] = dict(rows=len(y), oof=int(ok.sum()), days=int(len(set(day[ok]))), base_ll=float(ll(y, z0)[ok].mean()), dll=m, ci=ci, p=float(norm.cdf(m / sd)), null_better=float(np.mean([m < v for v in nul])) if nul else None, raw_minus_recal=raw, tested=len(cand), selected=len(sel), confirmed=[s for s in segs if s["p_holm"] < .05], same_sign=int(sum(s["disc"] * s["conf"] > 0 for s in segs)), segs=sorted(segs, key=lambda s: s["p_holm"])[:40], top=[F.columns[j] for j in top], cal=cal, sec=round(time.time() - t0))
     print(name, {k: v for k, v in res[name].items() if k not in ("segs", "cal")}, flush=True); outp.write_text(json.dumps(res, ensure_ascii=False, indent=1))
-ks = list(res); h = holm(np.array([res[k]["p"] for k in ks]))
-for k, v in zip(ks, h): res[k]["holm"] = float(v); res[k]["PASS"] = bool(res[k]["ci"][1] < 0 and v < .05 and (res[k]["null_better"] or 0) >= .95)
-outp.write_text(json.dumps(res, ensure_ascii=False, indent=1)); print({k: (res[k]["PASS"], round(res[k]["holm"], 4)) for k in ks}); print("DONE")
+print("DONE")

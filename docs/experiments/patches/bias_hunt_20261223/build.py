@@ -6,22 +6,22 @@ import numpy as np, pandas as pd
 ROOT = Path(__file__).resolve().parents[4]; H = Path.home(); S = Path("/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch"); out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
 def save(name, d, hi):
     assert d.day.max() <= hi, (name, d.day.max()); d = d.copy()
-    d["day"] = d.day.rank(method="dense").astype(int); d["unit"] = d.groupby("unit", sort=False).ngroup()   # 日期轉次序，唔帶真日期
-    d.to_csv(out / f"{name}.csv.gz", index=False); print(name, len(d), "行", d.day.nunique(), "日", d.unit.nunique(), "場", round(d.y.mean(), 4), "特徵", d.shape[1] - 4, flush=True)
+    d["unit"] = d.groupby("unit", sort=False).ngroup(); d = d.rename(columns=dict(day="date"))   # 保留真日期，畀上載閘核對 dev 截止
+    (out / name).mkdir(exist_ok=True)
+    d.to_csv(out / name / f"{name}.csv.gz", index=False); print(name, len(d), "行", d.date.nunique(), "日", d.unit.nunique(), "場", round(d.y.mean(), 4), "特徵", d.shape[1] - 4, flush=True)
 def field(d):
     d["b2"] = np.log(3 / (d.groupby("unit").y.transform("size").clip(lower=4) - 3)); d["b1"] = d.b1 - d.groupby("unit").b1.transform("mean"); return d
 # HKJC
-rows = []
+rows = []; rid = 0
 for l in open(S / "hkjc-surface-credit-20261222/f50blend/x_base.jsonl"):
     x = json.loads(l)
+    if "horses" in x: rid += 1   # 特徵檔 race = 四季流水號
     if "horses" not in x or not "2021-09-01" <= x["date"] <= "2024-07-31": continue
     for h in x["horses"]:
-        if h["pos"]: rows.append(dict(day=x["date"], unit=f"{x['meeting']}|{x['race']}", n=h["n"], y=int(h["pos"] <= 3), b1=h["raw"]))
-f = pd.read_csv(S / "hkjc-tabicl-20261222/v2/features.csv.gz"); f["race"] = f.race.astype(str)
-print("HKJC race 鍵例", f.race.iloc[0], rows[0]["unit"])
-f = f.drop(columns=["pos", "raw"]); f["unit"] = f.race if "|" in f.race.iloc[0] else None
-if f.unit.isna().any(): f["unit"] = f.race.str.replace(r"^(.*?)[_ |]?(?:R|Race_?)?(\d+)$", r"\1|\2", regex=True)
-d = field(pd.DataFrame(rows)).merge(f.drop(columns=["date", "race"]), on=["unit", "n"], how="left", validate="1:1"); miss = d.f_class_score.isna().mean(); assert miss < .02, miss
+        if h["pos"]: rows.append(dict(day=x["date"], unit=rid, n=h["n"], pos=h["pos"], y=int(h["pos"] <= 3), b1=h["raw"]))
+f = pd.read_csv(S / "hkjc-tabicl-20261222/v2/features.csv.gz").drop(columns="raw").rename(columns=dict(race="unit", pos="fpos", date="fdate"))
+d = field(pd.DataFrame(rows)).merge(f, on=["unit", "n"], how="left", validate="1:1"); assert (d.pos == d.fpos).all() and (d.day == d.fdate).all()
+d = d.drop(columns=["pos", "fpos", "fdate"])
 save("hkjc", d.drop(columns="n"), "2024-07-31")
 # AU
 f = pd.read_csv(S / "au-tabicl-20261222/full_v3/features.csv.gz"); y = pd.read_csv(S / "au-tabicl-20261222/full_v3/labels.csv.gz")[["race_id", "horse_no", "finish_pos"]]
