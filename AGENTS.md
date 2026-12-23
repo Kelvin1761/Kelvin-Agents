@@ -244,6 +244,12 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
 每次上 main 後、每個研究有結論、有嘢要 Kelvin 批，都要發；自動 release 通知唔算。要批嘅入 dashboard「等你決定」（`kelvin_decisions.py`）再 Telegram 一次。
 唔准寫密碼、PIN、token。排程嘅 content 訊息照用原有 helper（見上面「Telegram 收件人」）。
 
+### 背景長工作要有看門狗（Kelvin 2026-12-23）
+
+agent 開超過幾分鐘嘅背景指令，用 `python3 .agents/scripts/run_watched.py --stall-min N --expect <輸出檔> -- <指令>`：
+冇輸入可以等、冇輸出又冇 CPU 就停兼報錯、話成功但冇新輸出檔當失敗。報「進行中」之前要見到真進度。
+原因：12-23 一句等輸入嘅 `cat` 令核對白等近一個鐘。
+
 ### Colab 研究運算
 
 AU、HKJC、NBA、網球共用一個 Colab 帳戶。同一個 macOS 用戶下，Claude Code、Codex、agy 共用同一次授權，換 AI 帳戶唔使重新登入。
