@@ -1047,3 +1047,4 @@
 - [EXP-20261222-29](EXP-20261222-29-tennis-score-strength.md) — 網球比分補實力：dev 未顯示可靠改善，唔登記
 - [EXP-20261222-30](EXP-20261222-30-au-leaf-checkup.md) — AU 現役評分項目體檢：冇一個項目證實拖低準確度，冇嘢可以剷；分段速度輸入改善優先
 - [EXP-20261222-33](EXP-20261222-33-hkjc-trainer-intent.md) — HKJC 練馬師出擊綜合訊號：統計過尺但 2,488 場只多中約 1 匹，市場已計入，唔入分
+- [EXP-20261223-05](EXP-20261223-05-hkjc-trial-comments.md) — HKJC 官方試閘評語：字典版 **dev PASS**（Δlog-loss −0.00063 [−0.00109, −0.00016]，市場差距 −0.00385 顯著；Gold／Good 冇改善），短句 ridge REJECT；未入分，待覆核
