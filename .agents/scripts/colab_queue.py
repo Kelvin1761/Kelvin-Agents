@@ -123,6 +123,9 @@ def validate_directories(args, *, scan=True):
                 colab_job.validate_queue_member(p, cutoff, scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden, directory=True)
 
 
+TICK_SECONDS = 3 * 3600      # 一輪最多接單 3 個鐘：每日維度單（dimension_daily）喺每輪開工前先派
+
+
 def code_version():
     here = Path(__file__).resolve()
     try:
@@ -560,11 +563,12 @@ class Queue:
             futures = {}
             attempted = set()
             version = code_version()
+            stop_taking = time.monotonic() + TICK_SECONDS
             result = 0
             with ThreadPoolExecutor(max_workers=limit) as pool:
                 while True:
                     # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
-                    while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version:
+                    while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
                         pending = sorted(self.items('pending'), key=lambda x: (-x[1]['priority'], x[1]['id']))
                         pending = [(p, j) for p, j in pending if j['id'] not in attempted and j.get('next_try_at', 0) <= time.time()]
                         if not pending:
@@ -620,7 +624,7 @@ class Queue:
                             break
                         if not usage or usage['balance'] < 20 or occupied >= cap or any(self.total(day) + job['est_cu'] > 12 for day in days):
                             continue
-                        if code_version() != version:
+                        if code_version() != version or time.monotonic() >= stop_taking:
                             break
                         start = process_start(os.getpid())
                         if not start:

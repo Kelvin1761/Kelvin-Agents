@@ -1202,3 +1202,19 @@ def test_code_updated_during_validation_keeps_job_pending(env, monkeypatch):
 def test_unreadable_code_counts_as_changed(monkeypatch):
     monkeypatch.setattr(cq.Path, 'read_bytes', lambda self: (_ for _ in ()).throw(FileNotFoundError()))
     assert cq.code_version() != cq.code_version()
+
+
+def test_tick_stops_taking_jobs_after_time_budget(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    add('two')
+
+    def job(args):
+        clock[0] += 4 * 3600
+        args.result_record = {}
+        return 0
+    clock, real = [0], time.monotonic
+    monkeypatch.setattr(cq.time, 'monotonic', lambda: real() + clock[0])
+    q.job_runner = job
+    q.run_once(limit=1)
+    assert len(q.items('done')) == 1 and len(q.items('pending')) == 1
