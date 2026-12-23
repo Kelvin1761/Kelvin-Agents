@@ -118,7 +118,7 @@ def hk_preview(race):
             "hk_race": str(race["race_number"]),
             "pools": {"Q": {"rows": [{"numbers": [1, 2]}]},
                       "QP": {"rows": [{"numbers": [1, 3]}]},
-                      "Trifecta": {"method": "swap_two"}}}
+                      "Trifecta": {"method": "roving_two"}}}
 
 
 def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
@@ -143,7 +143,7 @@ def test_only_legacy_hk_three_order_open_card_rebuilt(board, monkeypatch):
     assert not hits and race == original
     generator._upgrade_open_projections(data, now=t-1)
     assert hits == [1] and race["horses"] == original["horses"]
-    assert race["ticket_preview"]["pools"]["Trifecta"]["method"] == "swap_two"
+    assert race["ticket_preview"]["pools"]["Trifecta"]["method"] == "roving_two"
     generator._upgrade_open_projections(data, now=t-.5)
     assert hits == [1]
 

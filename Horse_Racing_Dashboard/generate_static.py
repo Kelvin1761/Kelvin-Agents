@@ -568,6 +568,10 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
                             d = float(record["d"])
                             if math.isfinite(d):
                                 horse["l200c_d"] = d
+                            # c = 同上仗全場中位數比較（正 = 尾段留得住力）；未封頂
+                            c = float(record["c"]) if record.get("c") is not None else math.nan
+                            if math.isfinite(c):
+                                horse["l200c_c"] = c
             except (OSError, ValueError, TypeError, KeyError, RuntimeError):
                 continue
     starts, abandoned = _read_race_start_times(meeting)
@@ -586,7 +590,8 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
                 race["abandoned"] = True
     # Project after binding start times. No ranking, quote or snapshot is changed.
     from services.ticket_display import attach_tickets
-    attach_tickets(meeting, meeting_data, races_data, hk_doc=hk_doc, hk_snapshots=hk_snapshots)
+    attach_tickets(meeting, meeting_data, races_data, hk_doc=hk_doc, hk_snapshots=hk_snapshots,
+                   card_races=set(starts) | set(abandoned))
     if starts:
         meeting_data["first_start"] = min(starts.values())
     else:
@@ -639,7 +644,7 @@ def _upgrade_open_projections(data, *, now=None):
                 legacy = True
         if region == "hkjc" and isinstance(ticket, dict) and isinstance(ticket.get("pools"), dict):
             tri = ticket["pools"].get("Trifecta")
-            legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "swap_two" or not ticket.get("hk_field")
+            legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "roving_two" or not ticket.get("hk_field")
                                                 or str(ticket.get("hk_race", "")) != str(race.get("race_number", ""))))
         return (upcoming(race) and not race.get("abandoned") and race.get("horses")
                 and (legacy or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
@@ -729,6 +734,8 @@ def _upgrade_open_projections(data, *, now=None):
                     for before, after in zip(original["horses"], new["horses"]):
                         if after.get("model_probability"):
                             before["model_probability"] = after["model_probability"]
+                        if "l200c_c" in after:
+                            before["l200c_c"] = after["l200c_c"]
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, AttributeError) as exc:
             print(f"   ⚠️ {day} {venue} 未能核對舊版顯示 ({type(exc).__name__})")
 

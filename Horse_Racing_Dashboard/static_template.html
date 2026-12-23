@@ -1447,7 +1447,7 @@ body { background: var(--color-bg); font-feature-settings: "cv11", "ss01"; }
 .app-header__logo:hover { text-decoration: none; }
 /* Between tablet and a roomy desktop the two navs plus the stamp do not fit on
    one line; give up the decoration first (word "Dashboard", then pill icons). */
-@media (min-width: 769px) and (max-width: 1180px) {
+@media (min-width: 769px) and (max-width: 1360px) {
   .app-header { gap: 10px; padding-left: var(--space-m); padding-right: var(--space-m); }
   .app-header__logo-suffix { display: none; }
   .sport-switch { gap: 6px; padding: 6px 10px; }
@@ -2280,31 +2280,46 @@ dialog#kd-pin-dialog[open]{place-items:start center;padding:14vh 16px 16px}
 @media(max-width:560px){.wc-health-grid{gap:8px}.wc-health-item{padding:10px}.wc-health-item .wc-head{gap:2px 6px}.wc-health-item li{display:block}.wc-health-item li small{display:block}.wc-report>summary small{display:block;margin:2px 0 0 15px}.wc-reports{padding:14px 12px 4px}.wc-center .wc-decision{padding:10px}}
 @media(max-width:350px){.wc-health-grid{grid-template-columns:1fr}}
 
-.wc-focus,.wc-tickets,.wc-empty,.wc-fold,.wc-summary{border:1px solid var(--color-border,#e0e6e8);background:var(--color-surface,#fff);color:var(--color-text,#162737);border-radius:14px;padding:16px;margin:12px 0;min-width:0;overflow-wrap:anywhere}
-.wc-focus{border-top:3px solid #16846e}
+.wc-tickets,.wc-empty,.wc-fold,.wc-summary{border:1px solid var(--color-border,#e0e6e8);background:var(--color-surface,#fff);color:var(--color-text,#162737);border-radius:14px;padding:16px;margin:12px 0;min-width:0;overflow-wrap:anywhere}
 .wc-head,.wc-pair,.wc-readout,.wc-model{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .wc-head,.wc-pair{justify-content:space-between}
 .wc-head h3,.wc-pools h4{font-size:1rem;font-weight:800;margin:0}
 .wc-head>span,.wc-method,.wc-fair{font-size:.8rem;font-weight:650;color:var(--color-text-soft,#485c71)}
 .wc-number{display:inline-grid;place-items:center;font-size:.85rem;min-width:1.65em;height:1.65em;background:var(--color-surface-alt,#f1f4f8);border:1px solid var(--color-border,#dee6ed);border-radius:6px;font-weight:700;color:var(--color-text,#17283b);font-variant-numeric:tabular-nums}
-.wc-duel,.wc-pools,.wc-facts,.wc-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.wc-duel{margin:12px 0}
-.wc-duel>div{display:flex;flex-direction:column;gap:4px;justify-content:flex-start}
-.wc-duel strong{display:flex;align-items:center;gap:6px;line-height:1.4}
-.wc-small,.wc-duel small,.wc-tickets small,.wc-facts small,.wc-model small,.wc-fold small{font-size:.77rem;line-height:1.55;color:var(--color-text-soft,#455a73);font-weight:450}
+.wc-pools,.wc-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.wc-small,.wc-tickets small,.wc-model small,.wc-fold small{font-size:.77rem;line-height:1.55;color:var(--color-text-soft,#455a73);font-weight:450}
 .wc-model{font-variant-numeric:tabular-nums;font-size:.8rem;line-height:1.45;font-weight:500;gap:2px 5px;white-space:normal;color:var(--color-text,#17283b);margin:4px 0}
 .wc-model i{height:10px;border-left:1px solid var(--color-border,#c8d4dc)}
-.wc-facts,.wc-pools{grid-template-columns:repeat(3,minmax(0,1fr));margin:12px 0}
-.wc-facts{padding:10px 0;border-block:1px solid var(--color-border,#dde4ec)}
-.wc-facts dt{font-size:.76rem;font-weight:750;margin-bottom:4px;color:var(--color-text-soft,#486070)}
-.wc-facts dd{margin:0;line-height:1.55;font-size:.84rem}
-.wc-facts dd small,.wc-pick [title] small{white-space:nowrap;display:inline-block}
+.wc-pools{grid-template-columns:repeat(3,minmax(0,1fr));margin:12px 0}
+.wc-pick [title] small{white-space:nowrap;display:inline-block}
 .wc-pools article{border:1px solid var(--color-border,#e0e6e8);border-radius:10px;padding:12px}
 .wc-pools ol{list-style:none;padding:0;margin:0}
 .wc-pools li{border-top:1px solid var(--color-border,#e0e6e8);padding:10px 0;line-height:1.65}
 .wc-pools li:last-child{padding-bottom:0}
 .wc-pair{font-size:.9rem;font-variant-numeric:tabular-nums;margin-bottom:4px}
 .wc-method{padding:5px 0 10px}
+.wc-pool-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.wc-pool-head h4{margin:0}
+.wc-pool-head small{display:block}
+.wc-chance{flex:none;margin-left:auto;text-align:right;font-variant-numeric:tabular-nums}
+.wc-chance b{display:block;font-size:1rem;font-weight:800;line-height:1.3}
+.wc-chance small{display:block;white-space:nowrap}
+.wc-chance--any b{font-size:1.2rem;color:var(--color-primary-700)}
+.wc-runners{display:flex;align-items:flex-start;gap:4px;min-width:0}
+.wc-runner{display:flex;flex-direction:column;align-items:center;gap:4px;width:66px;min-width:0}
+.wc-runner__silk{position:relative;display:flex;align-items:center;justify-content:center;width:44px;height:40px}
+.wc-runner__silk .wc-number{position:absolute;right:-6px;bottom:-3px;min-width:1.5em;height:1.5em;font-size:.74rem;background:var(--color-primary-700);border-color:var(--color-surface);color:#fff}
+.wc-runner__silk .wc-number:only-child,.wc-runner__silk .horse-silk--missing + .wc-number{position:static;font-size:.95rem;min-width:2em;height:2em}
+.wc-runner__name{max-width:100%;font-size:.76rem;font-weight:700;line-height:1.25;text-align:center;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.wc-join{align-self:flex-start;line-height:40px;font-style:normal;font-weight:700;color:var(--color-text-soft)}
+.wc-method--third{padding:12px 0 4px}
+.wc-pools ol.wc-legs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:6px 0 10px}
+.wc-pools ol.wc-legs li{display:flex;flex-direction:column;align-items:center;gap:4px;border:0;padding:0;font-size:.9rem;font-variant-numeric:tabular-nums}
+.wc-parlay h3{margin:0;font-size:1rem;font-weight:800}
+.wc-parlay__legs{list-style:none;padding:0;margin:12px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.wc-parlay__legs li{display:flex;align-items:center;gap:10px;border:1px solid var(--color-border,#e0e6e8);border-radius:10px;padding:10px 12px}
+.wc-parlay__legs li>small{flex:none}
+.wc-parlay__legs .wc-chance+.wc-chance{margin-left:0}
 .wc-bonus{margin-top:12px;border-top:1px solid var(--color-border,#e0e6e8);padding:10px 0 0;font-size:.85rem;line-height:1.6}
 .wc-bonus summary,.wc-fold>summary{cursor:pointer;font-weight:650;line-height:1.6}
 .wc-fold>summary{font-size:.88rem}
@@ -2315,15 +2330,29 @@ dialog#kd-pin-dialog[open]{place-items:start center;padding:14vh 16px 16px}
 .wc-pools ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 }
 @media(max-width:660px){
-.wc-focus,.wc-tickets,.wc-empty,.wc-fold,.wc-summary{padding:12px;border-radius:11px}
-.wc-facts,.wc-pools ol,.wc-tiles{grid-template-columns:1fr;gap:6px}
-.wc-facts>div{display:grid;grid-template-columns:4.3rem 1fr}
-.wc-duel{grid-template-columns:1fr;gap:8px}
-.wc-duel>div{display:grid;grid-template-columns:4.3rem 1fr;gap:0;align-items:center}
-.wc-duel .wc-model{grid-column:2}
+.wc-tickets,.wc-empty,.wc-fold,.wc-summary{padding:12px;border-radius:11px}
+.wc-pools ol,.wc-tiles{grid-template-columns:1fr;gap:6px}
 .wc-pools li{display:grid;grid-template-columns:minmax(0,1fr);padding:7px 0}
 .wc-pools li .wc-small{font-size:.74rem}
 .wc-pools article{padding:10px}
+.wc-parlay__legs{grid-template-columns:1fr;gap:8px}
+/* 手機：組合卡收細（Kelvin 2026-12-22 話霸位） */
+.wc-tickets{padding:10px}
+.wc-pools{gap:8px;margin:8px 0}
+.wc-pools article{padding:8px 10px}
+.wc-pools li{padding:6px 0}
+.wc-method{padding:2px 0 6px}
+.wc-method--third{padding:8px 0 2px}
+.wc-pair{margin-bottom:0}
+.wc-runner{width:58px;gap:2px}
+.wc-runner__silk{width:34px;height:30px}
+.wc-runner__silk .horse-silk,.wc-runner__silk .horse-silk img{width:30px;height:30px;flex-basis:30px}
+.wc-runner__silk .wc-number{font-size:.68rem}
+.wc-join{line-height:30px}
+.wc-chance b{font-size:.92rem}
+.wc-chance--any b{font-size:1.05rem}
+.wc-parlay__legs{gap:6px;margin:8px 0}
+.wc-parlay__legs li{padding:6px 10px}
 .wc-model{font-size:.78rem}
 }
 
@@ -4912,40 +4941,21 @@ function wcEvidence(horse, side) {
   return `<span title="${esc(detail)}">${esc(clue.label)}<small>${esc(impact)}</small></span>`;
 }
 
-function renderRaceTakeaways(analysis) {
-  if (!analysis || analysis.abandoned) return '';
-  if (!analysis.leader_gap && (!analysis.horses || (Array.isArray(analysis.horses) && analysis.horses.every(wcActiveRunner))))
-    return renderHkjcRaceSummary(analysis.race_summary);
-  const pair = wcLeaderPair(analysis);
-  if (!pair) return '<div class="wc-empty">頭兩名未能同最新出馬表核對，暫時收起全場重點。</div>';
-  const {first,second,gap} = pair;
-  const label = h => `<span class="wc-number">${esc(h.horse_number)}</span>${esc(h.horse_name)}`;
-  const plus = wcEvidence(first, 'good'), risk = wcEvidence(first, 'bad');
-  const secondClue = wcEvidence(second, 'good');
-  const facts = [
-    plus ? ['首選優勢', plus] : null,
-    risk ? ['要留意', risk] : null,
-    secondClue ? ['對手強項', secondClue] : null
-  ].filter(Boolean).map(([name, clue]) => `<div><dt>${name}</dt><dd>${clue}</dd></div>`).join('');
-  const heading = gap.gap === 0 ? '同分' : `領先 ${gap.gap.toFixed(1)} 分`;
-  const win = first.model_probability?.win;
-  const margin = Number.isFinite(win) && win > 0 && win <= 1 && Number.isFinite(1 / win) ? `<span class="wc-fair" title="模型勝率嘅倒數。未計扣除、臨場轉價同估算誤差。">獨贏打和價 <b>${(1 / win).toFixed(2)}</b></span>` : '';
-  const market = first.benter_win_preview || first.hkjc_benter_stage2 || first.benter_stage2;
-  const diff = (win - market?.market) * 100;
-  const compare = Number.isFinite(diff) && Number.isFinite(win) && Number.isFinite(market?.market)
-    ? `<div class="wc-small">市場估首選勝率 ${wcChance(market.market)}，模型${Math.abs(diff) < .05 ? '同市場相若' : `${diff > 0 ? '高' : '低'} ${Math.abs(diff).toFixed(1)} 個百分點`}。分歧只供覆核。</div>` : '';
-  return `<section class="wc-focus" aria-label="全場重點">
-    <div class="wc-head"><h3>全場重點</h3><span>${gap.category === 'clear' ? '分差較大' : '接近'} · ${heading}</span></div>
-    <div class="wc-duel"><div><small>首選</small><strong>${label(first)}</strong>${renderModelProbChip(first)}</div>
-    <div><small>主要對手</small><strong>${label(second)}</strong>${renderModelProbChip(second)}</div></div>
-    ${facts ? `<dl class="wc-facts">${facts}</dl>` : ''}
-    <div class="wc-readout">${margin}${compare}</div>
-  </section>`;
-}
-
 function wcNumbers(numbers, ordered) {
   if (!Array.isArray(numbers) || !numbers.every(n => Number.isInteger(n) && n > 0)) return '—';
   return numbers.map(n => `<span class="wc-number">${n}</span>`).join(ordered ? ' → ' : ' ＋ ');
+}
+
+// 組合入面每匹馬：綵衣＋馬號，馬名喺下面（Kelvin 2026-12-22）。
+function wcRunners(numbers, ordered, horses, separator) {
+  if (!Array.isArray(numbers) || !numbers.length || !numbers.every(n => Number.isInteger(n) && n > 0)) return '—';
+  const join = `<i class="wc-join" aria-hidden="true">${separator || (ordered ? '→' : '＋')}</i>`;
+  return `<span class="wc-runners">${numbers.map(n => {
+    const horse = (Array.isArray(horses) ? horses : []).find(h => String(h.horse_number) === String(n));
+    const name = String(horse?.horse_name || '').trim();
+    return `<span class="wc-runner"${name ? ` title="${esc(name)}"` : ''}><span class="wc-runner__silk">${horse ? renderSilk(horse) : ''}<span class="wc-number">${n}</span></span>`
+      + `${name ? `<b class="wc-runner__name">${esc(name)}</b>` : ''}</span>`;
+  }).join(join)}</span>`;
 }
 
 // A detail view can remain open after a fixed-price receipt expires.
@@ -5013,20 +5023,20 @@ function renderTicketPreview(analysis, now = Date.now()) {
   const section = (key, pool) => {
     if (!labels[key] || !Array.isArray(pool?.rows) || !pool.rows.length) return '';
     const ordered = key === 'Trifecta';
-    if (ordered && !ticket.fixed && pool.method !== 'swap_two' && (unknownTime || !ended)) return '';
-    if (ordered && !ticket.fixed && pool.method === 'swap_two') {
-      const unavailable = '<article><h4>三重彩</h4><p class="wc-small">名單或排列未核實，暫時唔列雙膽。</p></article>';
+    if (ordered && !ticket.fixed && pool.method !== 'roving_two' && (unknownTime || !ended)) return '';
+    if (ordered && !ticket.fixed && pool.method === 'roving_two') {
+      const unavailable = '<article><h4>三重彩</h4><p class="wc-small">名單或排列未核實，暫時唔列膽拖。</p></article>';
       const validIds = (ids,n) => Array.isArray(ids) && ids.length === n &&
         ids.every(id => Number.isSafeInteger(id) && id > 0);
-      if (!validIds(pool.bankers,2) || !validIds(pool.thirds,3) || pool.rows.length !== 6 ||
+      if (!validIds(pool.bankers,2) || !validIds(pool.legs,4) || pool.rows.length !== 24 ||
           !Array.isArray(analysis.horses) || !Number.isFinite(pool.p_any) || pool.p_any <= 0 || pool.p_any > 1)
         return unavailable;
-      const five = pool.bankers.concat(pool.thirds);
+      const picks = pool.bankers.concat(pool.legs);
       const horses = analysis.horses;
       if (unknownTime || !Number.isFinite(analysis.start_time) || Math.floor(analysis.start_time*1000) !== start ||
           !/^[1-9]\d*$/.test(ticket.hk_race) || String(analysis.race_number) !== ticket.hk_race ||
           !Array.isArray(ticket.hk_field) || ticket.hk_field.length !== horses.length ||
-          new Set(five).size !== 5 || horses.length < 5 || horses.length > 32 ||
+          new Set(picks).size !== 6 || horses.length < 6 || horses.length > 32 ||
           horses.some(h => {
             const x = ticket.hk_field[Number(h.rank)-1];
             return !Array.isArray(x) || x.length !== 2 || !Number.isSafeInteger(x[0]) ||
@@ -5036,10 +5046,11 @@ function renderTicketPreview(analysis, now = Date.now()) {
           new Set(horses.map(h => String(h.rank))).size !== horses.length ||
           horses.some(h => !/^[1-9]\d*$/.test(String(h.rank)) || Number(h.rank) > horses.length ||
             !/^[1-9]\d*$/.test(String(h.horse_number)) || typeof h.horse_name !== 'string' || !h.horse_name.trim()) ||
-          five.some((id,i) => !horses.some(h => String(h.horse_number) === String(id) && String(h.rank) === String(i+1))))
+          picks.some((id,i) => !horses.some(h => String(h.horse_number) === String(id) && String(h.rank) === String(i+1))))
         return unavailable;
       const [a,b] = pool.bankers;
-      const expected = new Set(pool.thirds.flatMap(c => [[a,b,c].join(),[b,a,c].join()]));
+      const expected = new Set(pool.legs.flatMap(c =>
+        [[a,b,c],[b,a,c],[a,c,b],[b,c,a],[c,a,b],[c,b,a]].map(x => x.join())));
       let total = 0;
       for (const row of pool.rows) {
         if (!validIds(row?.numbers,3) || !expected.delete(row.numbers.join()) ||
@@ -5047,18 +5058,19 @@ function renderTicketPreview(analysis, now = Date.now()) {
         total += row.p;
       }
       if (expected.size || Math.abs(pool.p_any - total) > 1e-8) return unavailable;
-      const legs = pool.thirds.map(c => {
-        const paths = pool.rows.filter(r => r.numbers[2] === c);
-        return `<li><div class="wc-pair"><b>第三名 ${wcNumbers([c],true)}</b><span>兩注合計 ${wcChance(paths[0].p+paths[1].p)}</span></div>
-          <div class="wc-small">${paths.map(r => r.numbers.slice(0,2).join(' → ') + '　' + wcChance(r.p)).join('　／　')}</div></li>`;
+      const legs = pool.legs.map(c => {
+        const chance = pool.rows.filter(r => r.numbers.includes(c)).reduce((sum,r) => sum + r.p,0);
+        return `<li>${wcRunners([c],true,horses)}<b>${wcChance(chance)}</b></li>`;
       }).join('');
-      return `<article><h4>三重彩</h4><small>雙膽互換 · 每個第三名各兩注</small>
-        <div class="wc-method">頭兩名 ${wcNumbers([a],true)} ⇄ ${wcNumbers([b],true)} · 共 6 注</div>
-        <div class="wc-pair"><span>至少中一注</span><b>${wcChance(pool.p_any)}</b></div>
-        <ol>${legs}</ol><div class="wc-small">未計派彩同成本，命中唔代表有盈利。</div></article>`;
+      return `<article><div class="wc-pool-head"><div><h4>三重彩</h4><small>兩膽拖四 · 頭三名次序不限</small></div>
+        <span class="wc-chance wc-chance--any"><b>${wcChance(pool.p_any)}</b><small>中飛機會</small></span></div>
+        <div class="wc-method">膽 · 兩匹都要入頭三</div>${wcRunners([a,b],false,horses)}
+        <div class="wc-method wc-method--third">腳 · 其中一匹入埋頭三（下面係每匹嘅中飛機會）</div><ol class="wc-legs">${legs}</ol>
+        <div class="wc-small">共 24 注。買 $2.50 即每注約 10.4%。以每 $1 計，派彩要超過 $${Math.ceil(24/pool.p_any).toLocaleString('en-AU')} 先抵返成本。過去三季 1,743 場照買，每 $100 平均收返 $65。</div></article>`;
     }
     const [title, subtitle] = labels[key];
-    const method = pool.banker ? (ordered ? `${esc(pool.banker)} 號做頭膽` : `${esc(pool.banker)} 號做膽`) : '逐組列出';
+    const method = pool.banker ? (ordered ? `${esc(pool.banker)} 號做頭膽` : `${esc(pool.banker)} 號做膽`) : '';
+    let missing = 0;
     const rows = pool.rows.map(row => {
       const invalidQ = key === 'Q' && evidence?.status === 'invalid';
       const available = !invalidQ && Number.isFinite(row.price) && row.price > 1 && Number.isFinite(row.ev) && beforeStart(row.at);
@@ -5066,17 +5078,19 @@ function renderTicketPreview(analysis, now = Date.now()) {
       const note = ticket.fixed && key === 'Q' && available
         ? (matchesBook(key,row) ? `<span ${receiptAttr(' · 只供回看')}> · 已對照當時獨贏盤</span>` : ' · 只供回看') : '';
       const line = available ? `${ticket.fixed ? '當時固定價' : '參考價'} ${row.price.toFixed(2)} · ${esc(at)}${ticket.fixed ? ' 悉尼' : ' 香港'} · ${row.ev >= 0 ? '+' : ''}${(100 * row.ev).toFixed(1)}%${note}`
-        : invalidQ ? '報價同記錄唔吻合，已收起' : '未有可核對報價';
-      return `<li><div class="wc-pair"><b>${wcNumbers(row.numbers,ordered)}</b><span>${wcChance(row.p)}</span></div>
-        <div class="wc-small">打和價 ${Number.isFinite(row.fair) ? row.fair.toFixed(2) : '—'} · ${line}</div></li>`;
+        : invalidQ ? '報價同記錄唔吻合，已收起' : '';
+      if (!line) missing += 1;
+      return `<li><div class="wc-pair">${wcRunners(row.numbers,ordered,analysis.horses)}<span class="wc-chance"><b>${wcChance(row.p)}</b><small>打和價 ${Number.isFinite(row.fair) ? row.fair.toFixed(2) : '—'}</small></span></div>
+        ${line ? `<div class="wc-small">${line}</div>` : ''}</li>`;
     }).join('');
     const p = pool.p_any;
     const sums = pool.rows.reduce((a,r) => a + r.p,0);
     const verified = pool.rows.length > 1 && Number.isFinite(p) && p > 0 && p <= 1 &&
       pool.rows.every(r => Number.isFinite(r.p) && r.p > 0 && r.p <= p + 1e-8) &&
       p <= sums + 1e-8 && (key === 'QP' || Math.abs(p - sums) <= 1e-8);
-    const anyHit = verified ? `<div class="wc-pair"><span>至少中一注</span><b>${wcChance(p)}</b></div>` : '';
-    return `<article><h4>${title}</h4><small>${subtitle}</small><div class="wc-method">${method} · ${pool.rows.length} 注</div>${anyHit}<ol>${rows}</ol></article>`;
+    const anyHit = verified ? `<span class="wc-chance wc-chance--any"><b>${wcChance(p)}</b><small>至少中一注</small></span>` : '';
+    const noQuote = missing ? `<div class="wc-small">${missing === pool.rows.length ? '' : `其中 ${missing} 注`}未有可核對報價</div>` : '';
+    return `<article><div class="wc-pool-head"><div><h4>${title}</h4><small>${subtitle} · ${pool.rows.length} 注</small></div>${anyHit}</div>${method ? `<div class="wc-method">${method}</div>` : ''}<ol>${rows}</ol>${noQuote}</article>`;
   };
   const notice = ticket.notice === 'changed' ? '名單或開跑資料有變，已移除舊報價。'
     : ticket.notice === 'updated' ? '已用最新賽前評分重算組合。' : '';
@@ -5108,10 +5122,41 @@ function renderTicketPreview(analysis, now = Date.now()) {
     <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/115004800447-Bonus-Bet-Offer-Terms-Conditions" target="_blank" rel="noopener noreferrer">Sportsbet 條款</a> · <a href="https://helpcentre.sportsbet.com.au/hc/en-us/articles/18424941397389-What-Markets-Can-I-Use-My-Bonus-Bets-On" target="_blank" rel="noopener noreferrer">合資格市場</a></details>` : '';
   return `<section class="wc-tickets" aria-label="模型組合">
     <div class="wc-head"><h3>模型組合</h3><span>${unknownTime ? '開跑時間未核實' : ended ? '已開跑 · 回看' : '紙上比較 · 未入分'}</span></div>
-    <p class="wc-small">${notice}${ticket.pools.Trifecta?.method === 'swap_two' && !ticket.fixed ? '連贏同位置 Q 按模型命中率排。三重彩由首兩匹互換頭二，第三名用排名第三至第五。' : '各玩法按模型命中率排，有共同馬匹先列膽。'}唔用賠率揀馬。</p>
+    <p class="wc-small">${notice}${ticket.pools.Trifecta?.method === 'roving_two' && !ticket.fixed ? '連贏同位置 Q 按模型命中率排。三重彩用排名頭兩匹做膽，拖第三至第六匹。' : '各玩法按模型命中率排，有共同馬匹先列膽。'}唔用賠率揀馬。</p>
     <div class="wc-pools">${Object.keys(labels).map(k => section(k,ticket.pools[k])).join('')}</div>
     <div class="wc-small">百分比係模型估計。「至少中一注」只計上面列出嘅組合，中咗都可能未回本。報價旁正負數係按當時價格估算嘅現金回報率，唔代表實收。位置 Q 可以同時中幾注，命中率唔可以直接相加。${ticket.fixed ? '' : '馬會派彩以最終結果為準。'}</div>
     ${bonus}</section>`;
+}
+
+
+// 過關（Kelvin 2026-12-22 嘅飛：Parlay Formula 2, 3，三匹 Each Way = 20 注）。
+function renderParlayPreview(meeting, races, now = dashboardNow()) {
+  const ticket = meeting?.parlay_preview;
+  if (meeting?.region !== 'hkjc' || !ticket || ticket.method !== 'each_way_2_3' || ticket.lines !== 20
+      || !Array.isArray(ticket.legs) || ticket.legs.length !== 3) return '';
+  const p = v => Number.isFinite(v) && v > 0 && v <= 1;
+  if (!p(ticket.p_return) || !p(ticket.p_three) || new Set(ticket.legs.map(l => l?.race)).size !== 3 ||
+      ticket.legs.some(l => !p(l?.win) || !p(l.place) || !Number.isSafeInteger(l.race) || l.race < 1 || !Array.isArray(l.field))) return '';
+  const bound = ticket.legs.map(leg => {
+    const race = (races || []).find(r => r.race_number === leg.race);
+    // 成場名單同排名逐匹對，開跑時間都要一樣；換咗後備或者改咗時間就收起。
+    const same = race && !race.abandoned && Array.isArray(race.horses) && race.horses.length === leg.field.length &&
+      race.horses.every(wcActiveRunner) && String(leg.field[0]?.[0]) === String(leg.number) &&
+      leg.field.every(([n, name], i) => race.horses.some(h => String(h.horse_number) === String(n) &&
+        h.horse_name === name && String(h.rank) === String(i + 1))) &&
+      Number.isFinite(race.start_time) && Math.floor(race.start_time*1000) === Math.floor(receiptMicros(leg.start_at)/1000);
+    return same ? {leg, race} : null;
+  });
+  if (bound.some(x => !x)) return '<div class="wc-empty">過關名單或者排名有變，等重新核對後再列。</div>';
+  const starts = ticket.legs.map(l => receiptMicros(l.start_at)/1000);
+  const started = !starts.every(Number.isFinite) || now >= Math.min(...starts);
+  return `<section class="wc-tickets wc-parlay" aria-label="過關">
+    <div class="wc-pool-head"><div><h3>過關</h3><small>三匹 Each Way · 2 關＋3 關 · 共 20 注${started ? ' · 首關已開跑，只供回看' : ''}</small></div>
+      <span class="wc-chance wc-chance--any"><b>${wcChance(ticket.p_return)}</b><small>至少兩匹入位</small></span></div>
+    <ol class="wc-parlay__legs">${bound.map(({leg, race}) => `<li><small>第 ${leg.race} 場</small>${wcRunners([leg.number],false,race.horses)}
+      <span class="wc-chance"><b>${wcChance(leg.place)}</b><small>入位</small></span><span class="wc-chance"><b>${wcChance(leg.win)}</b><small>獨贏</small></span></li>`).join('')}</ol>
+    <div class="wc-small">揀模型首選入面入位機會最高嘅三場。每注 $1 即共 $20。至少兩匹入位先有收回，三匹全部入位機會 ${wcChance(ticket.p_three)}，有收回唔代表回本。</div>
+    <div class="wc-small">過去三季 185 個賽日照買，每 $100 平均收返 $64。同樣三匹分開買 Each Way 收返 $86。</div></section>`;
 }
 
 
@@ -5499,7 +5544,8 @@ function wcDevelopmentResults() {
       <div><dt>港馬 · 按命中率買頭三組，過去有冇賺？</dt><dd>2021 至 2024 年三個馬季，每場本金平分三注。連贏同三重彩各核實 1,939 場，回報率分別係 −18.43% 同 −32.17%。位置 Q 核實 1,918 場，回報率 −17.41%。三季都蝕，同一膽四腳、首五全包嘅差距亦未夠穩定。每月只用之前嘅賽果校準，欠派彩嘅場次唔計。</dd></div>
       <div><dt>港馬 · 一膽四腳定首五全包？</dt><dd>兩邊每場用相同本金。連贏同位置 Q 用膽分別少蝕 0.80 同 2.50 個百分點。三重彩固定首選第一就少蝕 8.05 個百分點。三種玩法兩邊都蝕，差距亦可能只係賽日波動。</dd></div>
     </dl></details>
-    <details class="wc-research-topic"><summary>港馬雙膽、過關同直路賽<span>7 項</span></summary><dl>
+    <details class="wc-research-topic"><summary>港馬雙膽、過關同直路賽<span>8 項</span></summary><dl>
+      <div><dt>兩膽拖四同 Each Way 過關有冇著數？</dt><dd>按實際買法重算 2021 至 2024 三季。三重彩兩膽拖四、次序不限（24 注），1,743 場有收回 13.9%，回報 −34.5%。每日三匹 Each Way 過 2 關同 3 關（20 注），185 個賽日有收回 74.1%，有賺 20.5%，回報 −36.1%。同樣三匹分開買 Each Way 係 −13.7%。另外 79 個賽日派彩未齊，冇計入。</dd></div>
       <div><dt>雙膽互換有冇著數？</dt><dd>首兩匹互換頭二，第三名拖三匹，共六注。2,358 場中咗 119 場，每場等額回報 −26.70%。暫時只供睇排列同機會。</dd></div>
       <div><dt>每日三匹，分開買定過三關？</dt><dd>2020 至 2024 年重建名單，揀分差最大三場嘅首選。342 個賽日派彩齊全。同樣本金，獨贏分注 −13.18%，三關 −41.82%。位置分注 −11.27%，三關 −32.77%。分注亦蝕，唔建議每日湊三關。</dd></div>
       <div><dt>淨揀每日分差最大嗰場，會唔會有賺？</dt><dd>同一批 342 日，首選贏 130 次，獨贏回報 −6.99%。入位 242 次（70.76%），位置回報 −6.85%，四季都蝕。揀分差頭兩場，位置平分兩注 −9.66%，過兩關 −19.78%。</dd></div>
@@ -6494,6 +6540,7 @@ function renderDashboard() {
       html += `<div class="rboard" style="--rb-cols:${raceBoardColumns(merged.length)};--rb-cols-sm:${raceBoardColumnsPhone(merged.length)}">${merged.map(race =>
         renderRaceCard(selectedMeeting, race, isDualAnalyst, race === nextRace)).join('')}</div>`;
 
+      html += renderParlayPreview(selectedMeeting, (racesData.races_by_analyst || {})[selectedMeeting.parlay_preview?.analyst]);
       html += renderMeetingJackpots(selectedMeeting);
       // Betting panel — consolidated list below all race tiles
       html += renderDashboardBettingPanel(selectedMeeting, merged, isDualAnalyst);
@@ -7289,7 +7336,7 @@ function renderRaceDetail() {
     html += renderBattlefieldOverview(analysis.battlefield_overview, analysis.horses || [],
       (selectedMeeting && selectedMeeting.track_geometry) || null, analysis, m.region);
   } else if (analysis.leader_gap || analysis.ticket_preview) {
-    html += renderRaceTakeaways(analysis) + renderTicketPreview(analysis);
+    html += renderTicketPreview(analysis);
   } else if (analysis.pace_prediction) {
     html += `<div class="card" style="margin-bottom:16px;padding:12px 16px"><span style="font-size:0.75rem;font-weight:700;color:var(--color-text-soft)">🏃 步速預測</span><div style="font-size:0.85rem;margin-top:4px;white-space:pre-wrap">${esc(analysis.pace_prediction)}</div></div>`;
   }
@@ -8115,7 +8162,7 @@ function renderHkjcRanking(raceKey) {
       + `<span class="hkm-no">${esc(h.horse_number)}</span>${esc(h.horse_name)}${typeof ratingBadge === 'function' ? ratingBadge(h.final_grade || '') : ''}</div>`
       + `<div class="hkm-meta">${meta}</div>${renderBenterRates(h)}</div>`
       + `<div class="hkm-num">${score}${odds}</div></div>`
-      + `<div class="hkm-tags">${renderRatingManage(h)}${renderL200c(h)}${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record }) : ''}</div>`
+      + `<div class="hkm-tags">${renderGuestJockey(h.guest_jockey, summary)}${summary ? renderTagChips(summary, { guestJockey: !!h.guest_jockey?.low_record, extraNotes: researchNotes(h) }) : ''}</div>`
       + `</article>`;
   });
   html += `</div><div class="hkr__legend">撳馬名睇詳細分析。✅ 加分位、⚠️ 扣分位、📌 留意；實線 = 入分、虛線 = 未入分（停喺標籤睇原因）。淺藍底 = ${isAu ? "模型" : "ROI"} 頭兩選。</div></div>`;
@@ -8180,7 +8227,7 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
   const hkjcItems = analysis && analysis.race_summary && (analysis.race_summary.items || []).length;
   let notes = overview.notes;
   if (hkjcItems && notes) notes = notes.replace(/\*\*📝\s*全場重點\*\*[\s\S]*?(?=\n\s*\n|\n\s*\*\*|$)/, '').trim();
-  if (analysis) html += renderRaceTakeaways(analysis) + renderTicketPreview(analysis) + renderRunnerChances(horses);
+  if (analysis) html += renderTicketPreview(analysis) + renderRunnerChances(horses);
   const background = hkjcItems && wcLeaderPair(analysis) ? renderHkjcRaceSummary(analysis.race_summary) : '';
   if (background || (notes && analysis?.leader_gap)) {
     html += `<details class="wc-fold"><summary>跑法、檔位同其他場地資料</summary>${background}${notes ? formatRichSection(notes) : ''}</details>`;
@@ -8724,6 +8771,7 @@ function renderTagChips(summary, opts = {}) {
     if (!isJockeyTag(t)) return [t];
     return !opts.guestJockey && t === primary ? [merged] : [];
   }) : items]));
+  if (opts.extraNotes?.length) tags.note = [...(tags.note || []), ...opts.extraNotes];
   const chip = t => {
     const tip = [t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${t.impact > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考']
       .filter(Boolean).join(' · ');
@@ -8780,32 +8828,33 @@ function isJockeyTag(t) {
   return !!jockeyClass(t);
 }
 
-function renderRatingManage(horse) {
+// 未入分嘅研究訊號：同其他標籤一樣放入「留意」，唔再自己霸一行（Kelvin 2026-12-22）。
+function ratingManageNotes(horse) {
   const signals = horse.rating_manage || {};
   const definitions = {
-    first_drop: '首次跌六分：今仗評分比近六仗最高低至少六分，上仗尚未達此條件',
-    second_drop: '第二次：上仗首次跌六分',
-    two_large_defeats_drop: '連敗減分：近兩仗均負至少五個馬位，今仗評分低於上仗',
-    rest_low_rating: '休後低分：休息至少六十日，今仗評分比近六仗最高低至少六分',
+    first_drop: ['評分由高位跌 6 分以上', '今仗評分比近六仗最高低至少 6 分，今仗先第一次'],
+    second_drop: ['評分大跌後第二仗', '上仗評分先第一次比近六仗最高低至少 6 分'],
+    two_large_defeats_drop: ['兩仗大敗後減分', '近兩仗都輸至少五個馬位，今仗評分低過上仗'],
+    rest_low_rating: ['休後低分復出', '休息至少 60 日，今仗評分比近六仗最高低至少 6 分'],
   };
   const hits = Object.entries(definitions).filter(([key]) => signals[key] === true).map(([, value]) => value);
-  const rate = signals.trainer_drop_rate;
-  const n = signals.trainer_drop_n;
-  const lastDate = signals.trainer_drop_last_date;
-  const hasRate = Number.isFinite(rate) && rate >= 0 && rate <= 1 && Number.isInteger(n) && n > 0;
-  if (!hits.length && !hasRate) return '';
-  if (hasRate) hits.push(`練馬師減分馬勝率 ${(rate * 100).toFixed(1)}%（n=${n}，最後 ${lastDate || "未知"}）`);
-  const tip = hits.join('；') + '；研究中（EXP-20261218-04）';
-  const detail = hasRate ? `・練馬師減分馬勝率 ${(rate * 100).toFixed(1)}% (n=${n}，最後 ${lastDate || "未知"})` : '';
-  return `<span class="verdict__chip verdict__chip--info" title="${esc(tip)}">評分管理・未入分${esc(detail)}</span>`;
+  if (!hits.length) return [];   // 匹馬冇減分，練馬師嘅減分馬勝率就唔關事
+  const rate = signals.trainer_drop_rate, n = signals.trainer_drop_n;
+  const why = hits.map(([, text]) => text);
+  if (Number.isFinite(rate) && rate >= 0 && rate <= 1 && Number.isInteger(n) && n > 0)
+    why.push(`練馬師過往減分馬勝率 ${(rate * 100).toFixed(1)}%（${n} 匹次，計到 ${signals.trainer_drop_last_date || '未知日期'}）`);
+  why.push('研究中，歷史上未證實有用');
+  return [{label: hits.map(([text]) => text).join('、'), why: why.join('；'), scored: false}];
 }
 
-function renderL200c(horse) {
-  if (!Number.isFinite(horse.l200c_d) || !Number.isFinite(horse.l200c_delta)) return '';
-  const d = horse.l200c_d;
-  const shift = Math.abs(d) < .005 ? '同前一段一樣快' : `比前一段${d > 0 ? '快' : '慢'} ${Math.abs(d).toFixed(2)} 秒`;
-  return `<span class="verdict__chip verdict__chip--info" title="上仗最後 200 米對比再之前 200 米。只比較同一匹馬，未入分。">上仗末 200 米${shift}</span>`;
+// 馬匹尾段本身就會慢落嚟（一般慢約 0.6 秒），所以只同上仗同場馬比較，差得明顯先出標籤。
+function l200cNotes(horse) {
+  const c = horse.l200c_c;
+  if (!Number.isFinite(c) || Math.abs(c) < .2) return [];
+  return [{label: `上仗尾段比同場${c > 0 ? '有力' : '乏力'} ${Math.abs(c).toFixed(2)} 秒`, scored: false,
+    why: `上仗最後 200 米對比再之前 200 米，減速${c > 0 ? '少過' : '多過'}全場中位數 ${Math.abs(c).toFixed(2)} 秒。監察中，歷史上未證實有用`}];
 }
+const researchNotes = horse => [...ratingManageNotes(horse), ...l200cNotes(horse)];
 
 function renderGuestJockey(g, summary = null) {
   if (!g || !g.low_record) return '';
@@ -8826,7 +8875,7 @@ function renderGuestJockey(g, summary = null) {
 }
 
 function renderVerdictChips(horse) {
-  if (horse.analysis_summary && horse.analysis_summary.tags) return renderTagChips(horse.analysis_summary, { foldNote: true, guestJockey: !!horse.guest_jockey?.low_record });
+  if (horse.analysis_summary && horse.analysis_summary.tags) return renderTagChips(horse.analysis_summary, { foldNote: true, guestJockey: !!horse.guest_jockey?.low_record, extraNotes: researchNotes(horse) });
   const split = value => String(value || '').split('\n').map(x => x.trim()).filter(Boolean);
   const plus = split(cleanText(horse.advantage)).map(shortenVerdict);
   const minus = split(cleanText(horse.risk)).map(shortenVerdict);
@@ -9506,8 +9555,6 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   }
   html += renderTrackworkTimeline(horse);
   if (horse.analysis_summary?.tags) html += renderGuestJockey(horse.guest_jockey, horse.analysis_summary);
-  html += renderRatingManage(horse);
-  html += renderL200c(horse);
   html += renderVerdictChips(horse);
   // 數據判讀 used to live here. It restated what the ranking matrix now shows
   // -- 主要支柱 / 最弱環節 / 數據信心 are the strip's top bar, bottom bar and

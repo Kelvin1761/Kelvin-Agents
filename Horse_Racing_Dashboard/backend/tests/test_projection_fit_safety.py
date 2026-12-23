@@ -1,5 +1,7 @@
 """Synthetic regressions for missing calibration and unverified prices."""
 from datetime import datetime, timedelta, timezone
+from itertools import permutations, product
+import math
 from types import SimpleNamespace
 import sys
 from pathlib import Path
@@ -46,7 +48,6 @@ def test_unverified_q_never_contributes_ev():
 
 
 def test_any_hit_is_bound_to_the_same_podium_and_never_adds_qp_overlap(monkeypatch):
-    from itertools import permutations
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
     from ticket_preview import _attach_any_hit
 
@@ -68,8 +69,6 @@ def test_any_hit_is_bound_to_the_same_podium_and_never_adds_qp_overlap(monkeypat
 
 
 def test_hk_reverse_six_are_mutually_exclusive_and_never_import_trio_prices(monkeypatch):
-    from itertools import permutations
-    import math
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
     import ticket_preview as t
     order = [9, 3, 2, 6, 1, 8]
@@ -84,9 +83,10 @@ def test_hk_reverse_six_are_mutually_exclusive_and_never_import_trio_prices(monk
         return t.preview(dist, quotes={'Trifecta': [{'combination': [9, 3, 2], 'odds': 99}]},
                          start=start, sealed=start-timedelta(minutes=2), fixed=fixed, hk_ranked=ranking)['pools']
     pool = view(order)['Trifecta']
-    expected = [(9,3,2), (3,9,2), (9,3,6), (3,9,6), (9,3,1), (3,9,1)]
+    expected = [t for leg in (2, 6, 1, order[5]) for t in permutations((9, 3, leg))]
+    assert len(expected) == 24
     assert [tuple(x['numbers']) for x in pool['rows']] == expected
-    assert pool['method'] == 'swap_two' and pool['bankers'] == [9,3] and pool['thirds'] == [2,6,1]
+    assert pool['method'] == 'roving_two' and pool['bankers'] == [9,3] and pool['legs'] == [2,6,1,order[5]]
     assert math.isclose(pool['p_any'], sum(dist['Trifecta'][t] for t in expected))
     assert all('price' not in x and 'ev' not in x for x in pool['rows'])
     for bad in [[], order[:5], [True,3,2,6,1,8], [3,3,2,6,1,8], [9,3,2,6,1,4]]:
@@ -108,3 +108,57 @@ def test_hk_crossed_ranks_and_noncanonical_numbers_are_rejected(monkeypatch):
     swapped = {**field, 1: {'rank': 2}, 2: {'rank': 1}}
     with pytest.raises(ValueError):
         d._rank_order(swapped, sealed)
+
+
+def test_each_way_parlay_uses_three_likeliest_placers(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
+    import ticket_preview as t
+    races = [{'race': n, 'number': n, 'win': .2, 'place': q} for n, q in ((1, .5), (2, .6), (3, .7), (4, .6))]
+    ticket = t.parlay(races)
+    assert [leg['race'] for leg in ticket['legs']] == [2, 3, 4] and ticket['lines'] == 20
+    assert math.isclose(ticket['p_three'], .6*.7*.6)
+    # two or three placed, by enumeration
+    expected = sum(math.prod(q if hit else 1-q for q, hit in zip((.6, .7, .6), hits))
+                   for hits in product((0, 1), repeat=3) if sum(hits) >= 2)
+    assert math.isclose(ticket['p_return'], expected)
+    assert t.parlay(races[:2]) is None and t.parlay(races + [races[0]]) is None
+    assert t.parlay([{**races[0], 'win': .9}] + races[1:]) is None
+
+
+def test_parlay_leg_places_follow_the_field_size():
+    field = {n: {'horse_name': str(n)} for n in range(1, 7)}
+    combos = list(permutations(field, 3))
+    dist = {'Trifecta': {k: 1/len(combos) for k in combos}}
+    start = datetime(2026, 12, 23, 10, tzinfo=timezone.utc)
+    leg = d._parlay_leg({'race_number': 2}, field, dist, [4, 1, 2, 3, 5, 6], start)
+    assert leg['number'] == 4 and leg['field'][0] == [4, '4'] and len(leg['field']) == 6
+    assert math.isclose(leg['win'], 1/6) and math.isclose(leg['place'], 2/6)
+    seven = {**field, 7: {'horse_name': '7'}}
+    dist = {'Trifecta': {k: 1/210 for k in permutations(seven, 3)}}
+    assert math.isclose(d._parlay_leg({'race_number': 2}, seven, dist, [4, 1, 2, 3, 5, 6, 7], start)['place'], 3/7)
+
+
+def test_parlay_needs_the_complete_card(monkeypatch):
+    """A race missing from the board must hide the parlay, not swap its pick."""
+    field = {n: {'horse_name': str(n)} for n in range(1, 8)}
+    start = datetime(2026, 12, 23, 11, tzinfo=timezone.utc)
+    combos = list(permutations(field, 3))
+    dist = {'Trifecta': {k: 1/len(combos) for k in combos}}
+    monkeypatch.setattr(d, '_mp', lambda: SimpleNamespace(model_id=lambda region: 'm'))
+    monkeypatch.setattr(d, 'load_params', lambda region: {'status': 'ok', 'model_id': 'm', 'fit_until': '2026-12-20'})
+    monkeypatch.setattr(d, '_field', lambda race: field)
+    monkeypatch.setattr(d, '_start', lambda *a: start)
+    monkeypatch.setattr(d, '_gap', lambda *a: {})
+    monkeypatch.setattr(d, '_hk_dist', lambda *a: (dist, list(field)))
+    monkeypatch.setattr(d, '_attach_prices', lambda *a, **k: {})
+    def run(numbers, card, **extra):
+        races = [{'race_number': n, 'horses': [{}], **(extra if n == 2 else {})} for n in numbers]
+        meta = {'region': 'hkjc', 'date': '2026-12-23', 'parlay_preview': 'stale'}
+        d.attach_tickets(SimpleNamespace(folder_paths={'K': '/x/2026-12-23_HV'}), meta, {'races_by_analyst': {'K': races}},
+                         hk_snapshots={'K': (None, {'created_at': '2026-12-23T01:00:00+00:00'})}, card_races=card)
+        return meta.get('parlay_preview')
+    card = {'1', '2', '3', '4'}
+    assert run([1, 2, 3, 4], card)['analyst'] == 'K'
+    assert run([1, 2, 3], card) is None and run([1, 3, 4], None) is None
+    assert run([1, 2, 3, 4], card, horses=[]) is None
+    assert [leg['race'] for leg in run([1, 2, 3, 4], card, abandoned=True)['legs']] == [1, 3, 4]

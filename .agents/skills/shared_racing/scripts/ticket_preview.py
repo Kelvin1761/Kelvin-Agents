@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from datetime import date, datetime
-from itertools import combinations
+from itertools import combinations, permutations
 
 import numpy as np
 
@@ -112,26 +112,45 @@ def swap_two_orders(picks):
     return [(x, y, third) for third in picks[2:] for x, y in ((a, b), (b, a))]
 
 
-def _swapped_trifecta(ordered, ranked):
-    """Return a complete six-line paper comparison or no ticket at all."""
-    if not ranked or len(ranked) < 5:
-        return None
+def _roving_trifecta(ordered, ranked):
+    """Kelvin's roving-banker ticket (2026-12-22): both bankers and one leg fill
+    the first three in any order. Bankers are ranks 1-2, legs ranks 3-6 = 24 lines.
+    Return the complete ticket or nothing at all."""
     ids = {n for order in ordered for n in order}
-    if (not isinstance(ranked, (list, tuple)) or len(ranked) != len(ids)
+    if (not isinstance(ranked, (list, tuple)) or len(ranked) < 6 or len(ranked) != len(ids)
             or any(type(x) is not int or x < 1 for x in ranked) or set(ranked) != ids):
         return None
+    bankers, legs = list(ranked[:2]), list(ranked[2:6])
     rows = []
-    for entry in swap_two_orders(ranked[:5]):
-        p = ordered.get(entry)
-        if type(p) not in (int, float) or not math.isfinite(p) or not 0 < p <= 1 or not math.isfinite(1 / p):
-            return None
-        rows.append({'numbers': list(entry), 'p': p, 'fair': 1 / p})
-    return {'method': 'swap_two', 'bankers': list(ranked[:2]), 'thirds': list(ranked[2:5]),
-            'banker': None, 'rows': rows}
+    for leg in legs:
+        for entry in permutations((*bankers, leg)):
+            p = ordered.get(entry)
+            if type(p) not in (int, float) or not math.isfinite(p) or not 0 < p <= 1:
+                return None
+            rows.append({'numbers': list(entry), 'p': p})
+    return {'method': 'roving_two', 'bankers': bankers, 'legs': legs, 'banker': None, 'rows': rows}
+
+
+def parlay(races):
+    """Each-way doubles and treble on the three likeliest-to-place top picks.
+
+    ``races`` holds one {'race','number','name','start_at','field','win','place'}
+    per race. Three legs, win and place each: 3 x 4 doubles + 8 trebles = 20 lines.
+    Any return needs two placed legs, so the two chances below cover the ticket.
+    """
+    if len(races) < 3 or len({r['race'] for r in races}) != len(races):
+        return None
+    if any(not 0 < r['win'] <= r['place'] + 1e-9 or r['place'] > 1 + 1e-9 for r in races):
+        return None
+    legs = sorted(sorted(races, key=lambda r: (-r['place'], r['race']))[:3], key=lambda r: r['race'])
+    a, b, c = (min(r['place'], 1.) for r in legs)
+    three = a * b * c
+    return {'method': 'each_way_2_3', 'lines': 20, 'legs': legs, 'p_three': three,
+            'p_return': a * b + a * c + b * c - 2 * three}
 
 
 def preview(dist, *, quotes, start, sealed, fixed, hk_ranked=None):
-    """Three highest model-probability combinations, except the explicit HK reverse.
+    """Three highest model-probability combinations, except the HK roving-banker trifecta.
 
     hk_ranked=None preserves prior research replay. An empty verified order
     suppresses just this pool. No single-order substitution is permitted.
@@ -145,9 +164,9 @@ def preview(dist, *, quotes, start, sealed, fixed, hk_ranked=None):
     for pool in ('Q', 'QP', 'Trifecta'):
         ordered = pool == 'Trifecta'
         if ordered and not fixed and hk_ranked is not None:
-            reverse = _swapped_trifecta(dist[pool], hk_ranked)
-            if reverse:
-                pools[pool] = reverse
+            roving = _roving_trifecta(dist[pool], hk_ranked)
+            if roving:
+                pools[pool] = roving
             continue
         book = {}
         for quote in quotes.get(pool, []):

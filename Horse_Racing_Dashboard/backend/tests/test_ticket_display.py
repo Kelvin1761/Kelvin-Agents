@@ -15,7 +15,7 @@ def test_hk_changed_start_discards_quote_but_keeps_current_model(monkeypatch, de
     calls = []
     def preview(dist, **kwargs):
         calls.append(kwargs)
-        return {'pools': {'Trifecta': {'method': 'swap_two'}}}
+        return {'pools': {'Trifecta': {'method': 'roving_two'}}}
     monkeypatch.setitem(sys.modules, 'ticket_preview', SimpleNamespace(preview=preview))
     monkeypatch.setattr(display, '_hk_quotes', lambda *_: ({'Q': [{'odds': 12}]},
                         start + timedelta(seconds=delta), start-timedelta(minutes=20), True))
@@ -34,7 +34,7 @@ def test_hk_matching_start_preserves_verified_quote(monkeypatch):
     calls = []
     def preview(dist, **kwargs):
         calls.append(kwargs)
-        return {'pools': {'Trifecta': {'method': 'swap_two'}}}
+        return {'pools': {'Trifecta': {'method': 'roving_two'}}}
     monkeypatch.setitem(sys.modules, 'ticket_preview', SimpleNamespace(preview=preview))
     monkeypatch.setattr(display, '_hk_quotes', lambda *_: (quotes, start,
                         start-timedelta(minutes=20), True))
