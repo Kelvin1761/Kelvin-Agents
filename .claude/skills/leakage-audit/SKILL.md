@@ -75,8 +75,8 @@ description: 'Detect data leakage and invalid backtesting in the Wong Choi racin
 ## 點做
 
 ```bash
-# 1. 睇欄位覆蓋同 fallback，唔係睇有冇 key
-python3 .agents/skills/au_racing/au_wong_choi_auto/scripts/au_source_coverage_audit.py
+# 1. 睇欄位覆蓋同 fallback 趨勢，唔係睇有冇 key
+python3 .agents/skills/shared_racing/scripts/field_health.py --platform au --trend
 
 # 2. 數據合約：presence / neutral 比例 / 場內散佈 / 值域
 python3 .agents/skills/shared_racing/scripts/data_contract.py --platform au --check

@@ -41,6 +41,9 @@ PF backfill、jockey/trainer 六個公式方向、layoff 做排名特徵、
 
 ## 記錄模板
 
+> AU／HKJC 主指標係入頭三 Δlog-loss 同「同市場差距」變化（見 `model-regression-gate`）；模板入面嘅頭 5 位 AUC 只係輔助。
+> 另加「功效預估」一行。
+
 `docs/experiments/_TEMPLATE.md` 有一份可以 copy 嘅。必要欄位：
 
 ```markdown
