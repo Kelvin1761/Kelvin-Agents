@@ -26,6 +26,8 @@ from hkjc_tabicl_features import feature_values, lbw, num, surface
 from hkjc_auto_orchestrator import _parse_racecard_meta
 
 FROZEN = HERE / 'resources/hkjc_tabicl_frozen.json'
+# 新模型訓練之後先加入引擎嘅後置加減分：送入新模型之前一律扣返。新增後置組件要加落呢度。
+UNTRAINED_DELTAS = ('model_blend_delta', 'draw_style_delta', 'surface_credit_delta')
 RESULT_NAMES = {'pos', 'position', 'placing', 'place', 'finish', 'result', 'results', 'win_odds', 'odds', '賽果', '名次', '獨贏賠率'}
 
 
@@ -164,8 +166,8 @@ def prepare(meeting, out, *, allow_paper_root=False):
             if not all(k in a for k in ('ability_score_raw', 'matrix_scores', 'feature_scores', 'derived_feature_scores', 'reason_codes')):
                 raise ValueError(f'R{race} #{n}: incomplete engine fields')
             raw = num(a['ability_score_raw'])
-            # 訓練時引擎分冇呢兩項；唔扣走混合就會自己餵自己（EXP-20261222-38）。
-            raw = round(raw - float(a.get('model_blend_delta') or 0.0) - float(a.get('draw_style_delta') or 0.0), 4)
+            # 訓練時引擎分冇呢啲項；唔扣走混合就會自己餵自己（EXP-20261222-38）。
+            raw = round(raw - sum(float(a.get(k) or 0.0) for k in UNTRAINED_DELTAS), 4)
             if not math.isfinite(raw): raise ValueError('invalid engine raw')
             matrix = a['matrix_scores']
             if not isinstance(matrix, dict) or not isinstance(a['feature_scores'], dict) or not isinstance(a['derived_feature_scores'], dict):
