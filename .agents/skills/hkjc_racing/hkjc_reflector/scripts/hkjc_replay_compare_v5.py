@@ -32,6 +32,9 @@ except ImportError:
     sys.path.insert(0, "/Users/imac/Antigravity-repo/.agents/skills/shared_racing")
     from eval_metrics import race_metrics  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engine_fingerprint  # noqa: E402
+
 AUC_GUARD = -0.0015          # v5.1：場內 AUC Δ 95% CI 下界要高過呢個（EXP-20261122-33）
 GOLD_GOOD_GUARD_PP = -1.0    # v5.1：Gold、Good 點估計要高過呢個（pp，EXP-20261122-33）
 TOP2_PL_GUARD = 0.0          # v5.2：爭勝馬頭二 PL 損失 Δ 95% CI 下界要 ≤ 0（EXP-20261123-03）
@@ -490,7 +493,7 @@ def main():
     verdict = "PASS" if (pass1 and pass2 and pass3 and pass4) else "REJECT"
     print(f"v5.2 判決：{verdict}（log-loss CI 上界<0 {'✅' if pass1 else '❌'}｜AUC 下界>{AUC_GUARD} 而且 Gold／Good 點估計>−1pp {'✅' if pass2 else '❌'}｜好過 95% null {'✅' if pass3 else '❌'}｜頭二唔顯著變差 {'✅' if pass4 else '❌'}）")
     print(f"（舊 v5 護欄 Gold／Good CI 下界>−1pp：{'✅' if old_pass2 else '❌'} —— 只供對照）")
-    for line in coverage_lines(venue_coverage(B, C, test)):
+    for line in coverage_lines(venue_coverage(B, C, test)) + engine_fingerprint.warnings([B[k] for k in {*devk, *test}], engine_fingerprint.production()):
         print(line)
 
 

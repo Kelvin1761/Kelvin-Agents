@@ -4956,7 +4956,8 @@ function wcEvidence(horse, side) {
   if (!clue) return '';
   const sentence = String(clue.why || '').split(/[；。]/)[0];
   const detail = sentence && sentence.length <= 72 && !/EXP-|forward|shadow/i.test(sentence) ? sentence : '';
-  const impact = Number.isFinite(clue.impact) ? ` ${clue.impact > 0 ? '+' : ''}${clue.impact.toFixed(1)} 分` : '';
+  const shown = /[+\-−]\d+(\.\d+)?$/.test(clue.label);   // 標籤本身已經有分數（例如「新模型 +2.6」）就唔好再寫多次
+  const impact = !Number.isFinite(clue.impact) ? '' : shown ? ' 分' : ` ${clue.impact > 0 ? '+' : ''}${clue.impact.toFixed(1)} 分`;
   return `<span title="${esc(detail)}">${esc(clue.label)}<small>${esc(impact)}</small></span>`;
 }
 
@@ -6994,7 +6995,7 @@ function renderFeatured() {
   const roi = ready ? `${board.roi > 0 ? '+' : ''}${(board.roi * 100).toFixed(1)}%` : '—';
   const net = ready ? `${board.pnl > 0 ? '+' : ''}${board.pnl.toFixed(2)}u` : '—';
   const countText = n => Number.isSafeInteger(n) && n >= 0 ? String(n) : '—';
-  const score = notStarted ? '未有賽前紙上紀錄，暫時未能計回報' : board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
+  const score = board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
   const card = ({m,r,first,gap}) => {
     const i = DASHBOARD_DATA.meetings.indexOf(m);
     const started = r.start_time*1000 <= now;
@@ -7006,7 +7007,7 @@ function renderFeatured() {
     return `<article class="wc-summary wc-pick">
       <div class="wc-head"><span>${raceClock(m,r.start_time)} · ${esc(formatVenueDisplay(m.venue))} R${Number(r.race_number)}</span><small>${esc(status)}</small></div>
       <h3><span class="wc-number">${esc(first.horse_number)}</span> ${esc(first.horse_name)}</h3>
-      <div class="wc-small">首選領先 ${gap.gap.toFixed(1)} 分 · ${badge}</div>
+      <div class="wc-small">首選領先 ${gap.gap.toFixed(1)} 分${notStarted ? '' : ` · ${badge}`}</div>
       ${renderModelProbChip(first) || '<div class="wc-small">模型機率待核對</div>'}
       ${reason ? `<div class="wc-small">優勢　${reason}</div>` : ''}${risk ? `<div class="wc-small">留意　${risk}</div>` : ''}
       <button type="button" class="btn btn--ghost btn--sm" onclick="openFeaturedRace(${i},${Number(r.race_number)})">睇全場分析及組合 →</button></article>`;
@@ -7014,8 +7015,9 @@ function renderFeatured() {
   return `<div class="tl wc-featured"><header class="tl-head"><div><h2 class="tl-head__title">本日精選</h2><p class="tl-head__sub">${hk?'香港時間':'悉尼時間'} · ${esc(day)}${day > today ? ' · 下個賽日預覽' : ''} · ${all.length} 場</p></div>
     <div class="tl-days" role="group" aria-label="賽日">${switcher}</div></header>
     ${hk ? meetings.filter(m => m.date === day).map(m => renderParlayPreview(m, (getRacesData(m)?.races_by_analyst || {})[m.parlay_preview?.analyst], now)).join('') : renderRefundPicks(day, now)}
-    <section class="wc-summary"><div class="wc-head"><h3>${hk?'港馬':'澳馬'}精選 · 獨贏紙上 ROI</h3><span>累計 ${roi}　${net}</span></div>
-      <p>${score}</p><div class="wc-small">按全場綜合戰力分差列出明顯領先嘅首選${hk?'':'（澳馬仍在驗證）'}。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></section>
+    ${notStarted ? `<section class="wc-summary"><div class="wc-head"><h3>${hk?'港馬':'澳馬'}精選</h3></div>
+      <div class="wc-small">按全場綜合戰力分差列出明顯領先嘅首選，方便揀場次睇，唔係投注建議，冇計回報。${hk?'舊版評分歷史回放：領先 3 分或以上照買獨贏，每 $100 約收返 $85。':'未證明有盈利。'}</div></section>` : `<section class="wc-summary"><div class="wc-head"><h3>${hk?'港馬':'澳馬'}精選 · 獨贏紙上 ROI</h3><span>累計 ${roi}　${net}</span></div>
+      <p>${score}</p><div class="wc-small">按全場綜合戰力分差列出明顯領先嘅首選${hk?'':'（澳馬仍在驗證）'}。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></section>`}
     <div class="wc-tiles">${upcoming.map(card).join('')}</div>
     ${!upcoming.length ? '<div class="wc-empty">呢日暫時冇符合分差條件、尚未開跑嘅場次。</div>' : ''}
     ${past.length ? `<details class="wc-fold"><summary>已開跑 · ${past.length} 場</summary><div class="wc-tiles">${past.map(card).join('')}</div></details>` : ''}

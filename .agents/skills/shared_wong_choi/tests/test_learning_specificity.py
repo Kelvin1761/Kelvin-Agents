@@ -121,3 +121,13 @@ def test_generate_unbounded_and_validate_helper():
     assert len(unbounded) >= len(limited) and unbounded
     cat = S.catalogue('au')
     assert all(S._validate(row, 'au', cat) is None for row in unbounded)
+
+
+def test_hypothesis_direction_must_match_its_own_numbers():
+    import review_ai as R
+    review = {"cohorts": [{"cohort": "tag:a", "trail_model_ci_pp": [1.0, 3.0]}, {"cohort": "tag:b", "trail_model_ci_pp": [-3.0, -1.0]},
+                          {"cohort": "tag:c", "trail_model_ci_pp": [-1.0, 2.0]}, {"cohort": "tag:d", "trail_model_ci_pp": None}]}
+    run = lambda c, d: bool(R.check_hypotheses([{"cohort": [c], "direction": d}], review)[0])  # noqa: E731
+    assert run("tag:a", "model_under") and not run("tag:a", "model_over")
+    assert run("tag:b", "model_over") and not run("tag:b", "model_under")
+    assert all(run(c, d) for c in ("tag:c", "tag:d") for d in ("model_under", "model_over"))
