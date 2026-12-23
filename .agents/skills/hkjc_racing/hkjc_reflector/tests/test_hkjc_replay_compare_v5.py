@@ -110,3 +110,17 @@ def test_evaluate_v52_guardrails_requires_beta_and_handles_small_fields():
     assert small["passed"] is False
     assert small["guardrail_2"] is False
     assert small["guardrail_4"] is False
+
+
+def test_venue_coverage_flags_silently_dead_surface():
+    def row(venue, awt, raw):
+        return {"venue": venue, "awt": awt, "horses": [{"n": 1, "raw": raw}]}
+    base = {1: row("沙田", False, 60), 2: row("沙田AWT", True, 60), 3: row("跑馬地", False, 60)}
+    cand = {1: row("沙田", False, 59), 2: row("沙田AWT", True, 60), 3: row("跑馬地", False, 59)}
+    cov = v5.venue_coverage(base, cand, [1, 2, 3])
+    assert cov == {"沙田草地": (1, 1), "泥地": (0, 1), "跑馬地": (1, 1)}
+    lines = v5.coverage_lines(cov)
+    assert len(lines) == 2 and "泥地 一場都冇改分" in lines[1]
+    cand[2] = row("沙田AWT", True, 58)
+    assert len(v5.coverage_lines(v5.venue_coverage(base, cand, [1, 2, 3]))) == 1
+    assert v5.coverage_lines({}) == []
