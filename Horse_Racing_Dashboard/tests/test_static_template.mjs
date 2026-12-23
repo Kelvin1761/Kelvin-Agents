@@ -119,7 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       restoreTennisView, tennisStats, tennisPnl, tennisSelectRows, tennisRenderBets, tennisLoadMore, setTennisFilter, renderTennisWorkspace, loadSportsBetLedger,
       setTennisQueryForTest: (query) => { tennisSearch = query; },
       setTennisLimitForTest: (limit) => { tennisLimit = limit; },
-      nbaSgmBufferSection: typeof nbaSgmBufferSection === 'function' ? nbaSgmBufferSection : undefined, nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, showInsights, saveRacingView, restoreRacingView, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
+      nbaSgmReturn3Section: typeof nbaSgmReturn3Section === 'function' ? nbaSgmReturn3Section : undefined, nbaSgmBufferSection: typeof nbaSgmBufferSection === 'function' ? nbaSgmBufferSection : undefined, nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, showInsights, saveRacingView, restoreRacingView, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
       nbaShouldAutoRefresh, racingShouldAutoRefresh, checkForNewSnapshot, setNbaPeriod, setSportsTab,
       setPendingBetSyncForTest: (value) => { hasPendingCommittedChanges = value; }, reloadSnapshot, restoreNbaTrackingView,
       getSportsTabForTest: () => activeSportsTab,
@@ -2954,7 +2954,7 @@ test('NBA SGM leg expands into a plain-language reason built from the saved pric
   const html=api.nbaRenderBets(api.nbaRecords(),'today');
   for(const text of ['點解揀 Michael Porter Jr. 籃板 6+？','預計上場分鐘','每分鐘籃板','對手修正（對 DEN）','<b>7.3</b><small>預計籃板</small>','預計高過條線 <b>1.3</b>','10 場有 <b>8</b> 場做到','冇價值優勢','✓ 近 10 場命中 80%','未有記錄分析數據','nbaToggleLeg(this)'])assert.ok(html.includes(text),text);
   assert.doesNotMatch(html,/點解揀 ▾/);assert.match(html,/leg-chevron/);
-  assert.match(html,/籃板 6\+ · 預計 7\.3 <b class="edge-tag neg">edge −7\.9pp<\/b>/);   // 0.69 − 1/1.3
+  assert.match(html,/籃板 6\+ · 預計命中 69% · 預計 7\.3 <b class="edge-tag neg">edge −7\.9pp<\/b>/);   // 0.69 − 1/1.3
   assert.match(html,/模型 40% · 市場 41\.7% · <b class="edge-tag neg">edge −1\.7pp<\/b>/);  // SGM: 0.40 − 1/2.4
 });
 
@@ -3422,7 +3422,7 @@ test('Bet Return legs open the same 點解揀 panel as SGM, with the Bet Return 
   assert.match(br,/三分 2\+/);
   assert.match(br,/點解揀 Three Shooter 三分 2\+？/);
   assert.doesNotMatch(br,/>[^<]*fg3m/i);
-  assert.match(br,/模型估全中 39%、失一腳（有退注）41%/);
+  assert.match(br,/預計全中 39%、失一腳（有退注）41%/);
   assert.match(br,/單計全中，模型比賠率估低 1%/);
   assert.match(br,/長遠每 \$10 預期：用退注碼計 \+\$2\.6、當現金計 \+\$3\.9/);
   assert.match(br,/title="[^"]*注單 edge −1%/);
@@ -4392,7 +4392,7 @@ test('NBA 高緩衝 SGM shows recorded paper tickets and hides missing history',
   const html=show([ticket]);
   assert.match(html,/高緩衝 SGM（紙上追蹤）/);
   assert.match(html,/class="bet-record bet-record--won"/);
-  assert.match(html,/緩衝 3\.0 · 中位 8/);
+  assert.match(html,/緩衝 \+3\.0 · 中位 8/);
   assert.match(html,/校準 EV 36%/);
   assert.match(html,/forward 1 \/ 100 張/);
 });
@@ -4525,4 +4525,31 @@ test('NBA 無可信時間、重覆場次、欠機率或未結算不進命中比�
  const none=reviewPanel(rows.slice(0,-1)).renderSportsWorkspace('nba');
  assert.match(none,/暫時比較唔到/);
  assert.doesNotMatch(none,/命中率同預計差幾遠/);
+});
+
+
+test('NBA return3 shows refund and never presents an old ticket as tonight', () => {
+  const ticket={day:'2020-12-22',game_tag:'AAA_BBB',state:'lost',refund_triggered:true,profit:-.3,price:2,ev_adj_return:.1,legs:[{player:'A',market:'pts',line:5}]};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],sgm_return3_records:[ticket],featured_forward_counts:{sgm_return3:1}}}}}});
+  api.setNbaPeriod('history','m:2020-12');
+  const history=api.nbaSgmReturn3Section(true);
+  assert.match(history,/3 腳 Bet Return/); assert.match(history,/退款/); assert.match(history,/EV（含退款） 10%/);
+  assert.match(api.nbaSgmReturn3Section(false),/今晚冇合資格 3 腳單/);
+  assert.doesNotMatch(api.nbaSgmReturn3Section(false),/AAA_BBB/);
+});
+
+
+test('NBA 紙上 SGM 顯示校準機率、中文腿及排序，缺值顯示破折號', () => {
+ const leg={player:'A',team:'BOS',market:'Reb',line:5,signed_buffer:2.3,nb_median:7.3,p_final:.8,adjusted_probability:.75,price:1.4};
+ const ticket={day:'2026-12-22',game_tag:'BOS_NYK',state:'pending',price:2,p_joint:.7,p_joint_adj:.65,ev_raw:.4,ev_adj:.3,ev_adj_return:.35,legs:[leg]};
+ const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],sgm_buffer_records:[ticket],sgm_return3_records:[ticket]}}}}});
+ const html=api.renderSportsWorkspace('nba');
+ assert.ok(html.indexOf('高緩衝 SGM（紙上追蹤）')<html.indexOf('今日 SGM 明細'));
+ assert.ok(html.indexOf('3 腳 Bet Return（紙上）')<html.indexOf('今日 SGM 明細'));
+ assert.match(html,/籃板 5\+ · 緩衝 \+2\.3/); assert.match(html,/預計命中 75%/);
+ assert.match(html,/原始 p_final 80%/); assert.match(html,/單腿 1\.40/);
+ assert.match(html,/預計全中 65%/); assert.match(html,/原始 EV 40% · 校準 EV 30%/);
+ assert.match(html,/EV（含退款） 35%/);
+ const missing=api.nbaFeaturedSlips([{day:'2026-12-22',event_name:'A',state:'pending',odds:2,legs:[{player:'A',market:'pts',side:'under',ou_line:5}]}]);
+ assert.match(missing,/預計命中 —/);
 });

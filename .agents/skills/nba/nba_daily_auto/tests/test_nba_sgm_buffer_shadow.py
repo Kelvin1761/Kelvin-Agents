@@ -235,7 +235,7 @@ def test_shadow_timeout_and_redeploy(monkeypatch, tmp_path):
     from types import SimpleNamespace
     monkeypatch.setattr(schedule.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout='recorded\n'))
     schedule._sgm_buffer_after_publish('2026-12-22', tmp_path, tmp_path, log)
-    assert len(deployments) == 1
+    assert len(deployments) == 2
 
 
 def test_failed_seal_stops_progress_and_reports_day():
@@ -283,3 +283,63 @@ def test_dashboard_baseline_includes_days_after_last_shadow_ticket(tmp_path, mon
     monkeypatch.setattr(importlib.util, 'module_from_spec', module_from_spec)
     baseline = nba_tracking._sgm_buffer_baseline([tmp_path], tmp_path, [{'day':'2026-12-22'}])
     assert baseline['days'] == [{'day':'2026-12-23','bets':1,'wins':1,'profit':1}]
+
+
+def test_return3_selection_and_ev_preserve_v1():
+    import json
+    from nba_engine.slips.joint import outcomes
+    from nba_bonus_sgm import REFUND
+    legs = [leg(str(i)) for i in range(5)]
+    calibration = {1: 0, 2: 0, 3: 0}
+    assert all(len(group) == 3 for group in combinations(legs, return3=True))
+    assert all(len(group) == 3 for group in rank_for_quotes(legs, calibration, return3=True))
+    row = {'game_tag': 'g', 'legs': legs[:3], 'price': 1.8}
+    result = select_quoted([row], calibration, return3=True)[0]
+    win, one, _ = outcomes([.8] * 3)
+    assert abs(result['ev_adj_return'] - (win * 1.8 + one * REFUND - 1)) < 1e-12
+    assert result['ev_adj'] < 0 and result['ev_adj_return'] > 0
+    assert json.dumps(select_quoted([row], calibration), sort_keys=True) == json.dumps(select_quoted([row], calibration, return3=False), sort_keys=True)
+
+
+def test_return3_settlement_results(tmp_path, monkeypatch):
+    import json
+    import nba_market_ledger
+    import nba_sgm_buffer_shadow as shadow
+    from services import nba_tracking
+    folder = tmp_path / 'forward'; folder.mkdir()
+    path = folder / 'sgm_buffer_return3_v1.jsonl'
+    decisions = [dict(row_type='decision', status='selected', day='2026-12-22', game_tag='A_B', ticket_id=str(i),
+                      legs=[leg(f'{i}-{j}') for j in range(3)], price=2) for i in range(4)]
+    path.write_text(''.join(json.dumps(r)+'\n' for r in decisions))
+    outcomes = [('hit','hit','hit'), ('hit','hit','miss'), ('miss','miss','hit'), ('void','miss','hit')]
+    rows = [dict(row_type='settlement', target_date='2026-12-22', game_tag='A_B', player=f'{i}-{j}', market='pts', line=5,
+                 side='over', outcome=o, results_sha256='sha') for i, group in enumerate(outcomes) for j,o in enumerate(group)]
+    monkeypatch.setattr(nba_market_ledger, 'read_rows', lambda *args: rows)
+    monkeypatch.setattr(nba_tracking, '_verified_settlement', lambda row: True)
+    assert shadow.settle('2026-12-22', tmp_path, tmp_path, return3=True) == 4
+    results = [json.loads(x) for x in path.read_text().splitlines()][4:]
+    assert [r['outcome'] for r in results] == ['hit','miss','miss','void']
+    assert [r['pnl'] for r in results] == [1, -.30000000000000004, -1, None]
+    assert [r['refund_triggered'] for r in results] == [False, True, False, False]
+
+
+def test_return3_tracker_registration():
+    from nba_forward_tracker import FORWARD_TESTS
+    assert any(t.key == 'sgm_return3' for t in FORWARD_TESTS)
+
+
+def test_return3_failure_does_not_block_v1_settlement(monkeypatch):
+    import nba_daily_schedule as schedule
+    import nba_sgm_buffer_shadow as shadow
+    calls = []
+    class Log:
+        def step(self, *args, **kwargs): calls.append(args)
+    def settle(*args, **kwargs):
+        if kwargs.get('return3'):
+            raise RuntimeError('return3 failure')
+        return 1
+    monkeypatch.setattr(shadow, 'settle', settle)
+    monkeypatch.setattr(schedule.market_ledger, 'ledger_root', lambda: Path('/tmp'))
+    schedule._sgm_buffer_step('2026-12-22', Log())
+    assert ('sgm_buffer_settle', 'ok') in calls
+    assert ('sgm_return3_settle', 'failed') in calls

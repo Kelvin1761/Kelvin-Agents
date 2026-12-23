@@ -15,6 +15,7 @@ from nba_engine.slips.joint import all_hit
 from nba_identity import player_name_key
 
 RULE = 'nba-sgm-buffer-shadow-v1'
+RETURN3_RULE = 'nba-sgm-buffer-return3-v1'
 START = '2026-12-22'
 # 2026-11-11 through 2026-12-20; cumulative thresholds >=1, >=2, >=3.
 # The exploratory replay excludes unverified or void settlements and missing snapshots.
@@ -68,22 +69,26 @@ def adjusted_probability(leg, calibration):
     return min(1.0, max(0.0, leg['p_final'] + calibration[tier]))
 
 
-def rank_for_quotes(legs, calibration):
+def rank_for_quotes(legs, calibration, *, return3=False):
     """Return at most four combinations in estimated adjusted EV order."""
     import heapq
     def candidates():
-        for group in combinations(legs):
+        for group in combinations(legs, return3=return3):
             prices = [leg.get('price') for leg in group]
             if not all(_number(p) and p > 1 for p in prices):
                 continue
             p_adj = all_hit([adjusted_probability(leg, calibration) for leg in group])
             estimate = p_adj * math.prod(prices) * .80 - 1
+            if return3:
+                from nba_engine.slips.joint import outcomes
+                from nba_bonus_sgm import REFUND
+                estimate += outcomes([adjusted_probability(leg, calibration) for leg in group])[1] * REFUND
             key = tuple(sorted((player_name_key(l['player']), l['market'], l['line']) for l in group))
             yield (-estimate, key, group)
     return [group for _, _, group in heapq.nsmallest(4, candidates(), key=lambda item: (item[0], item[1]))]
 
 
-def quote_ranked(odds, legs, calibration, *, quote=None, clock=time.monotonic, window_end=None):
+def quote_ranked(odds, legs, calibration, *, quote=None, clock=time.monotonic, window_end=None, return3=False):
     """Quote the top four within a shared 60-second budget; retain failures."""
     from nba_sgm_quote import quote_combo, quote_valid
     from nba_daily_auto.nba_market_ledger import _default_sgm_post
@@ -93,7 +98,7 @@ def quote_ranked(odds, legs, calibration, *, quote=None, clock=time.monotonic, w
     quote = quote or quote_combo
     deadline = clock() + 60
     results = []
-    for group in rank_for_quotes(legs, calibration):
+    for group in rank_for_quotes(legs, calibration, return3=return3):
         remaining = deadline - clock()
         if remaining <= 0:
             results.append({'legs': group, 'status': 'quote_timeout'})
@@ -129,7 +134,7 @@ def quote_ranked(odds, legs, calibration, *, quote=None, clock=time.monotonic, w
     return results
 
 
-def select_quoted(candidates, calibration):
+def select_quoted(candidates, calibration, *, return3=False):
     """Rank already verified, legs-bound quotes and enforce paper-card caps.
 
     Caller must verify quote identity, freshness, pre-tip time and snapshot integrity.
@@ -140,18 +145,24 @@ def select_quoted(candidates, calibration):
         price = item.get('price')
         players = [player_name_key(str(leg.get('player') or '')) for leg in legs]
         ps = [leg.get('p_final') for leg in legs]
-        if (len(legs) not in (2, 3) or not all(players) or len(set(players)) != len(players)
+        if (len(legs) not in ((3,) if return3 else (2, 3)) or not all(players) or len(set(players)) != len(players)
                 or not _number(price) or price <= 1 or not all(_number(p) and 0 <= p <= 1 for p in ps)):
             continue
         joint = all_hit(ps)
         joint_adj = all_hit([adjusted_probability(leg, calibration) for leg in legs])
         ev_raw, ev_adj = joint * price - 1, joint_adj * price - 1
-        if ev_adj > 0:
+        extra = {}
+        if return3:
+            from nba_engine.slips.joint import outcomes
+            from nba_bonus_sgm import REFUND
+            one = outcomes([adjusted_probability(leg, calibration) for leg in legs])[1]
+            extra = {'p_one_miss_adj': one, 'ev_adj_return': ev_adj + one * REFUND}
+        if (extra['ev_adj_return'] if return3 else ev_adj) > 0:
             eligible.append({**item, 'p_joint': joint, 'p_joint_adj': joint_adj,
-                             'ev_raw': ev_raw, 'ev_adj': ev_adj})
+                             'ev_raw': ev_raw, 'ev_adj': ev_adj, **extra})
     def identity(leg):
         return (player_name_key(leg['player']), leg['market'], leg['line'])
-    eligible.sort(key=lambda x: (-x['ev_adj'], str(x['game_tag']), tuple(sorted(identity(l) for l in x['legs']))))
+    eligible.sort(key=lambda x: (-x['ev_adj_return' if return3 else 'ev_adj'], str(x['game_tag']), tuple(sorted(identity(l) for l in x['legs']))))
     chosen, used, counts = [], {}, {}
     for item in eligible:
         game = item['game_tag']
@@ -166,9 +177,9 @@ def select_quoted(candidates, calibration):
     return chosen
 
 
-def combinations(legs):
+def combinations(legs, *, return3=False):
     """Enumerate two- and three-player candidates; no network requests."""
-    for size in (2, 3):
+    for size in ((3,) if return3 else (2, 3)):
         for group in itertools.combinations(legs, size):
             names = [player_name_key(str(x.get('player') or '')) for x in group]
             if all(names) and len(set(names)) == size:
@@ -188,7 +199,7 @@ def _acquire_lock(lock, timeout=2.0):
             time.sleep(min(0.05, max(0, deadline - time.monotonic())))
 
 
-def record(day, snapshot, root, *, now=None, quote=None):
+def record(day, snapshot, root, *, now=None, quote=None, return3=False):
     """Record paper selections from one sealed previous-evening production snapshot."""
     import fcntl
     import hashlib
@@ -212,9 +223,10 @@ def record(day, snapshot, root, *, now=None, quote=None):
             or current.astimezone(ZoneInfo('Australia/Sydney')).hour != 21):
         return 'ineligible_snapshot'
     entries = {entry['name']: entry for entry in manifest.get('files', [])}
-    path = root / 'forward' / 'sgm_buffer_v1.jsonl'
+    name = 'sgm_buffer_return3_v1' if return3 else 'sgm_buffer_v1'
+    path = root / 'forward' / (name + '.jsonl')
     path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / '.sgm_buffer_v1.lock').open('a') as lock:
+    with (path.parent / ('.' + name + '.lock')).open('a') as lock:
         if not _acquire_lock(lock):
             return 'lock_timeout'
         existing = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
@@ -242,7 +254,7 @@ def record(day, snapshot, root, *, now=None, quote=None):
                     raise ValueError('invalid_tip')
                 legs = select_legs(sidecar)
                 window_end = local.replace(hour=22, minute=0, second=0, microsecond=0)
-                quoted = quote_ranked(odds, legs, CALIBRATION, quote=quote, window_end=window_end)
+                quoted = quote_ranked(odds, legs, CALIBRATION, quote=quote, window_end=window_end, return3=return3)
             except (OSError, KeyError, TypeError, ValueError) as exc:
                 rows.append({'row_type': 'skipped', 'day': day, 'game_tag': tag, 'reason': str(exc)})
                 continue
@@ -252,14 +264,14 @@ def record(day, snapshot, root, *, now=None, quote=None):
                 rows.append({'row_type': 'quote_attempt', **item})
                 if item['status'] == 'quoted':
                     candidates.append(item)
-        selected = select_quoted(candidates, CALIBRATION)
+        selected = select_quoted(candidates, CALIBRATION, return3=return3)
         for item in selected:
             rows.append({'row_type': 'decision', **item, 'status': 'selected'})
         _atomic_rows(path, existing + rows)
     return 'recorded' if selected else 'no_selections'
 
 
-def settle(day, root, ledger):
+def settle(day, root, ledger, *, return3=False):
     """Settle selected tickets against the existing verified SGM leg ledger."""
     import fcntl
     import json
@@ -274,10 +286,11 @@ def settle(day, root, ledger):
         sys.path.insert(0, str(backend))
     from services.nba_tracking import _verified_settlement, settle_sgm
 
-    path = Path(root) / 'forward' / 'sgm_buffer_v1.jsonl'
+    name = 'sgm_buffer_return3_v1' if return3 else 'sgm_buffer_v1'
+    path = Path(root) / 'forward' / (name + '.jsonl')
     if not path.exists():
         return 0
-    with (path.parent / '.sgm_buffer_v1.lock').open('a') as lock:
+    with (path.parent / ('.' + name + '.lock')).open('a') as lock:
         if not _acquire_lock(lock):
             return 'lock_timeout'
         rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -297,9 +310,16 @@ def settle(day, root, ledger):
             if any(row is None or row.get('outcome') not in ('hit', 'miss', 'void') for row in matches):
                 continue
             state, pnl = settle_sgm(decision['price'], [{'hit': 'won', 'miss': 'lost', 'void': 'void'}[row['outcome']] for row in matches])
+            extra = {}
+            if return3:
+                from nba_bonus_sgm import REFUND
+                refund = state != 'void' and sum(row['outcome'] == 'miss' for row in matches) == 1
+                if refund:
+                    pnl = REFUND - 1
+                extra['refund_triggered'] = refund
             new.append({'row_type': 'settlement', 'day': day, 'game_tag': tag, 'ticket_id': key[1],
                         'outcome': {'void': 'void', 'won': 'hit', 'lost': 'miss'}[state],
-                        'pnl': pnl,
+                        'pnl': pnl, **extra,
                         'results_sha256': sorted({row['results_sha256'] for row in matches}),
                         'settled_at': datetime.now(timezone.utc).isoformat()})
             existing.add(key)

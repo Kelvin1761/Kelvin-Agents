@@ -177,7 +177,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual, 'signed_buffer': buffer,
                               'mu': pick.get('mu'), 'median': pick.get('median'),
-                              'p_over_model': pick.get('p_over_model'),
+                              'p_over_model': pick.get('p_over_model'), 'p_model': pick.get('p_model'),
                               'settled_at': row.get('settled_at'), 'why': why}],
                     'settled_at': row.get('settled_at')})
     return out
@@ -285,7 +285,7 @@ def _featured_forward_counts():
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
-                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer')}
+                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer', 'sgm_return3')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -363,8 +363,8 @@ def _bet_return_leg_results(pick, rows, key):
     return legs
 
 
-def _sgm_buffer_records(roots):
-    paths = [Path(root) / 'forward' / 'sgm_buffer_v1.jsonl' for root in roots]
+def _sgm_buffer_records(roots, filename='sgm_buffer_v1.jsonl'):
+    paths = [Path(root) / 'forward' / filename for root in roots]
     found = [path for path in paths if path.is_file()]
     if len(found) != 1:
         return []
@@ -397,7 +397,7 @@ def _sgm_buffer_records(roots):
                 continue
             result = settled.get((row['day'], row['ticket_id']), {})
             output.append({**row, 'state': {'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(result.get('outcome'), 'pending'),
-                           'profit': result.get('pnl')})
+                           'profit': result.get('pnl'), **({'refund_triggered': result.get('refund_triggered', False)} if filename != 'sgm_buffer_v1.jsonl' else {})})
         return output
     except (OSError, ValueError, TypeError):
         return []
@@ -752,6 +752,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         result['warnings'] = sorted(set(warnings))
     result['featured_forward_counts'] = _featured_forward_counts()
     result['sgm_buffer_records'] = _sgm_buffer_records(roots)
+    result['sgm_return3_records'] = _sgm_buffer_records(roots, 'sgm_buffer_return3_v1.jsonl')
     result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
     result['featured_v2'] = _featured_v2(ledger_root, cache_dir)
     result['recal_forward'] = _recal_forward(ledger_root, cache_dir)

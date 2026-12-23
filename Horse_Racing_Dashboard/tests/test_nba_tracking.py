@@ -901,3 +901,18 @@ def test_day_scoped_tracking_ignores_other_dates_and_cannot_replace_roi(tmp_path
             scoped(invalid)
     with pytest.raises(ValueError):
         nt.build_tracking([tmp_path], tmp_path, lambda *a, **k: (True, []), target_date=DAY)
+
+
+def test_buffer_record_preserves_publication_probabilities_and_ev(tmp_path):
+    from services.nba_tracking import _sgm_buffer_records
+    forward = tmp_path / 'forward'
+    forward.mkdir()
+    leg = {'player': 'A', 'market': 'reb', 'line': 5, 'signed_buffer': 2.3,
+           'nb_median': 7.3, 'p_final': .8, 'adjusted_probability': .75, 'price': 1.4}
+    row = {'row_type': 'decision', 'status': 'selected', 'ticket_id': 't', 'day': DAY,
+           'game_tag': TAG, 'price': 2, 'p_joint': .7, 'p_joint_adj': .65,
+           'ev_raw': .4, 'ev_adj': .3, 'ev_adj_return': .35, 'legs': [leg]}
+    (forward / 'sgm_buffer_return3_v1.jsonl').write_text(json.dumps(row) + '\n')
+    actual = _sgm_buffer_records([tmp_path], 'sgm_buffer_return3_v1.jsonl')[0]
+    assert actual['legs'] == [leg]
+    assert [actual[k] for k in ('p_joint', 'p_joint_adj', 'ev_raw', 'ev_adj', 'ev_adj_return')] == [.7, .65, .4, .3, .35]

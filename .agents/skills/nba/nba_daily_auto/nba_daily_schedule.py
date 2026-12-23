@@ -1035,6 +1035,19 @@ def _sgm_buffer_step(day: str, log: Any, *, snapshot: Path | None = None) -> Non
             pass
 
 
+    try:
+        import nba_sgm_buffer_shadow
+        result = (nba_sgm_buffer_shadow.record(day, snapshot, NBA_ANALYSIS, return3=True) if snapshot is not None
+                  else nba_sgm_buffer_shadow.settle(day, NBA_ANALYSIS, market_ledger.ledger_root(), return3=True))
+        log.step('sgm_return3_record' if snapshot is not None else 'sgm_return3_settle',
+                 'lock_timeout' if result == 'lock_timeout' else 'ok', result=result)
+    except Exception as exc:
+        try:
+            log.step('sgm_return3_record' if snapshot is not None else 'sgm_return3_settle', 'failed', error=f'{type(exc).__name__}: {exc}')
+        except Exception:
+            pass
+
+
 def _sgm_buffer_after_publish(day: str, snapshot: Path, folder: Path, log: Any) -> None:
     """Bound paper quote work independently, after all production publication."""
     try:
@@ -1052,6 +1065,23 @@ def _sgm_buffer_after_publish(day: str, snapshot: Path, folder: Path, log: Any) 
     except Exception as exc:  # Shadow and its deployment cannot undo published content.
         try:
             log.step('sgm_buffer_record', 'failed', error=f'{type(exc).__name__}: {exc}')
+        except Exception:
+            pass
+
+
+    try:
+        code = (f"import sys; sys.path[:0] = {[str(PROJECT_ROOT), str(NBA_SKILL)]!r}; "
+                "import nba_sgm_buffer_shadow as s; "
+                "print(s.record(sys.argv[1], sys.argv[2], sys.argv[3], return3=True))")
+        result = subprocess.run([sys.executable, '-c', code, day, str(snapshot), str(NBA_ANALYSIS)],
+                                cwd=HERE, capture_output=True, encoding='utf-8', errors='replace', timeout=600, check=True)
+        outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
+        log.step('sgm_return3_record', 'ok', result=outcome)
+        if outcome == 'recorded':
+            log.step('sgm_return3_dashboard', _deploy('NBA SGM return3 shadow update', folder))
+    except Exception as exc:
+        try:
+            log.step('sgm_return3_record', 'shadow_timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'failed', error=f'{type(exc).__name__}: {exc}')
         except Exception:
             pass
 
