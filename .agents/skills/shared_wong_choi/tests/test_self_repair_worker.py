@@ -732,7 +732,7 @@ def test_input_producer_change_escalates_to_kelvin(env, name):
     assert make(InputChange()).process(*packet())['status'] == 'needs_kelvin'
 
 
-@pytest.mark.parametrize('name', sorted(worker._OPUS_PATHS))
+@pytest.mark.parametrize('name', sorted(worker.STRICT_PATHS))
 def test_main_scheduler_repairs_are_ready_as_tier_two(env, name):
     packet, make, _, _ = env
     class OpusChange(FakeRunner):
@@ -868,3 +868,67 @@ def test_no_fix_rejects_changed_worktree(env, monkeypatch):
     result = instance.process(*packet())
     assert result['status'] == 'needs_opus'
     assert 'changed worktree' in result['reason']
+
+
+def test_plumbing_list_exists_and_never_covers_scoring_or_the_repair_system_itself():
+    repo = Path(worker.__file__).resolve().parents[3]
+    direct = worker.direct_scoring_dependencies(repo, 'HEAD')
+    for name in worker._PLUMBING_PATHS:
+        assert (repo / name).is_file() and worker.allowed_path(name), name
+        assert name not in direct and not worker._SCORING_NAME.search(name), name
+    for name in ('self_repair_worker', 'self_repair_saver', 'notice_intake', 'board_intake', 'release_gate', 'release_approval',
+                 'reliability', 'health_sweep', 'tests/test_self_repair_worker', 'tests/test_self_repair_saver',
+                 'tests/test_notice_intake', 'tests/test_release_replay'):
+        assert not worker.allowed_path(f'.agents/skills/shared_wong_choi/{name}.py')
+    assert not worker.allowed_path('.agents/scripts/self_repair.py')
+
+
+def _git_repo(tmp_path, names):
+    def git(*args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *args], cwd=tmp_path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+    git('init', '-q')
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text('x = 1\n')
+    git('add', '-A')
+    git('commit', '-qm', 'base')
+    return git('rev-parse', 'HEAD')
+
+
+PLUMBING = '.agents/skills/shared_wong_choi/process_runner.py'
+
+
+@pytest.mark.parametrize('changed, direct, error', [
+    (['.agents/skills/nba/nba_minutes.py'], {'.agents/skills/nba/nba_minutes.py'}, worker.ScoringPathError),
+    (['README.md', 'tennis-wong-choi/src/tennis_wc/pricing/a.py'], set(), worker.ScoringPathError),
+    (['README.md', '.agents/skills/x/odds_table.py'], set(), worker.ScoringPathError),
+    (['.agents/skills/au_racing/au_wong_choi_auto/resources/AU_Jockey_Ratings.csv'], set(), worker.ScoringPathError),
+    (['README.md', '.agents/skills/au_racing/au_wong_choi_auto/scripts/au_build_jt_ratings.py'], set(), worker.ScoringPathError),
+    (['.agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_auto_outputs.py'], set(), worker.ScoringPathError),
+    (['README.md'], set(), RuntimeError),
+    ([PLUMBING, 'README.md'], set(), RuntimeError),
+])
+def test_scoring_wins_over_ordinary_outside_file(tmp_path, monkeypatch, changed, direct, error):
+    base = _git_repo(tmp_path, [*changed, PLUMBING])
+    monkeypatch.setattr(worker, 'direct_scoring_dependencies', lambda wt, b: direct)
+    for name in changed:
+        (tmp_path / name).write_text('x = 2\n')
+    with pytest.raises(error) as caught:
+        worker.Worker(tmp_path, tmp_path / 'control').changes(tmp_path, base)
+    assert type(caught.value) is error
+
+
+def test_plumbing_edit_is_accepted_but_delete_and_mode_change_are_not(tmp_path, monkeypatch):
+    base = _git_repo(tmp_path, [PLUMBING])
+    monkeypatch.setattr(worker, 'direct_scoring_dependencies', lambda wt, b: set())
+    instance = worker.Worker(tmp_path, tmp_path / 'control')
+    path = tmp_path / PLUMBING
+    path.write_text('x = 2\n')
+    assert instance.changes(tmp_path, base)[0] == [PLUMBING]
+    path.chmod(0o755)
+    with pytest.raises(RuntimeError, match='delete files or change modes'):
+        instance.changes(tmp_path, base)
+    path.unlink()
+    with pytest.raises(RuntimeError, match='delete files or change modes'):
+        instance.changes(tmp_path, base)

@@ -149,7 +149,7 @@ def test_interrupted_saving_is_never_retried(tmp_path, monkeypatch, alive):
 def test_saved_repair_tells_kelvin_no_followup_and_tier_two_gets_strict_rules(tmp_path, monkeypatch):
     path = candidate(tmp_path)
     setup(monkeypatch)
-    name = sorted(saver.worker._OPUS_PATHS)[0]
+    name = sorted(saver.worker._PLUMBING_PATHS)[0]
     record = json.loads(path.read_text())
     record['changed_files'] = [name]
     path.write_text(json.dumps(record))

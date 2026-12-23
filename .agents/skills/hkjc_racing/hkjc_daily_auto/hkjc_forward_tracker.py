@@ -223,7 +223,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # EXP-20261116-13 G2a（Kelvin 2026-11-16「開分級賽 G2a forward shadow」）：分級賽專用模型，回放 dev PASS、
     # holdout CI 上界 +0.00001 擦邊 REJECT。只郁分級賽（一季約 40 場）→ 淨數分級賽，30 場判。
     ForwardTest("group_model_shadow", "分級賽專用模型 G2a（shadow）", "EXP-20261116-13", "harness_ab", 30,
-                since="2026-11-17", arm="docs/experiments/patches/hkjc_arm_group_model_shadow.py",
+                since="2026-11-17",
+                decided="2026-12-23 Kelvin 停 forward：歷史 holdout 未過，30 場分級賽推翻唔到（EXP-20261223-06 第二批）", arm="docs/experiments/patches/hkjc_arm_group_model_shadow.py",
                 action="夠數後由 Claude 人手評估分級賽",
                 history="G2a dev PASS；holdout CI 跨零 REJECT",
                 extra={"pass_verdict": "建議入分（等你決定）", "count_filter": "group"}),
@@ -261,7 +262,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # EXP-20261117-05 J1（Kelvin「refit，factor in all components that has signals」）：13 個特徵線性一齊加；
     # 回放 dev／holdout log-loss 都顯著改善，但 holdout Good 下界 −1.28 穿護欄 → REJECT，forward 判。
     ForwardTest("joint_signals_shadow", "13 個未入分訊號一齊 refit（shadow）", "EXP-20261117-05", "harness_ab", 150,
-                since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_joint_signals_shadow.py",
+                since="2026-11-18",
+                decided="2026-12-23 Kelvin 停 forward：歷史 holdout REJECT；後續 J1 方案 12-12 已決定唔開（EXP-20261223-06 第二批）", arm="docs/experiments/patches/hkjc_arm_joint_signals_shadow.py",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 history="J1 dev PASS；holdout Good 下界 −1.28pp，REJECT",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
@@ -306,7 +308,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # EXP-20261117-07：J1 精簡版（9 個特徵，逐個拎走揀；揀用咗 dev → 只由 forward 判）。
     ForwardTest("joint_signals_lean_shadow", "未入分訊號 refit 精簡版（9 個，shadow）", "EXP-20261117-07", "harness_ab", 150,
-                since="2026-11-18", arm="docs/experiments/patches/hkjc_arm_joint_signals_lean_shadow.py",
+                since="2026-11-18",
+                decided="2026-12-23 Kelvin 停 forward：J1 精簡版，150 場分唔到；底層排名 12-22 已改（EXP-20261223-06 第二批）", arm="docs/experiments/patches/hkjc_arm_joint_signals_lean_shadow.py",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 history="九特徵版用 dev 揀特徵，冇回放判決，只由 forward 判",
                 extra={"pass_verdict": "建議入分（等你決定）"}),

@@ -41,6 +41,12 @@ def _test(key):
     return next(t for t in tracker.FORWARD_TESTS if t.key == key)
 
 
+def _open_group_test():
+    """group_model_shadow 2026-12-23 已停；用佢未停時嘅設定測分級賽計數機制。"""
+    from dataclasses import replace
+    return replace(_test("group_model_shadow"), decided="")
+
+
 def test_debut_trainer_extension_preserves_old_verdict_and_judges_at_200(tmp_path, monkeypatch):
     old = _test("debut_trainer_post_live")
     new = _test("debut_trainer_post_live_200")
@@ -327,7 +333,8 @@ def _results(root: Path, name: str, races: dict) -> None:
 def test_slimmed_forward_tests_are_closed_without_verdict(tmp_path):
     """EXP-20261223-06：停咗嘅測試顯示原因，唔再數、唔再自動判。"""
     stopped = {"l200c_shadow", "form_patterns_shadow", "weight_rating_shadow", "group_rating_shadow",
-               "awt_figure_shadow", "trial_time_shadow", "purton_rival"}
+               "awt_figure_shadow", "trial_time_shadow", "purton_rival", "group_model_shadow",
+               "joint_signals_shadow", "joint_signals_lean_shadow"}
     assert {t.key for t in tracker.FORWARD_TESTS if "EXP-20261223-06" in t.decided} == stopped
     for key in stopped:
         item = tracker.progress(_test(key), root=tmp_path, ledger={}, state={})
@@ -363,7 +370,7 @@ def test_group_model_shadow_counts_only_group_races(tmp_path):
     _meeting(tmp_path, "2026-11-22_ShaTin", 10, group={8})
     _meeting(tmp_path, "2026-11-25_HappyValley", 9)
     assert tracker._group_race_count(tmp_path, "2026-11-17") == 1
-    item = tracker.progress(_test("group_model_shadow"), root=tmp_path, ledger={}, state={})
+    item = tracker.progress(_open_group_test(), root=tmp_path, ledger={}, state={})
     assert item["count"] is None and item["rough_count"] == 1 and item["status"] == "collecting"
 
 
@@ -472,7 +479,7 @@ def test_eligible_keys_match_dead_fields_and_last_row(tmp_path):
 
 def test_group_pairs_notify_without_all_class_verdict(tmp_path, monkeypatch):
     from dataclasses import replace
-    test = replace(_test("group_model_shadow"), minimum=2)
+    test = replace(_open_group_test(), minimum=2)
     monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
     _meeting(tmp_path, "2026-11-22_ShaTin", 3, group={1})
     state = {}
@@ -525,7 +532,7 @@ def test_incomplete_replay_uses_legacy_and_unready_board_collects(tmp_path, monk
 
 
 def test_old_rough_ready_still_notifies_once_when_paired(tmp_path, monkeypatch):
-    test = _test("group_model_shadow")
+    test = _open_group_test()
     monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
     state = {tracker.STATE_KEY: {"notified": {test.key: "ready"},
                                  "paired": {test.key: test.minimum}}}
@@ -538,7 +545,7 @@ def test_old_rough_ready_still_notifies_once_when_paired(tmp_path, monkeypatch):
 
 def test_group_rerun_preserves_verified_evidence_until_atomic_publish(tmp_path, monkeypatch):
     from dataclasses import replace
-    test = replace(_test("group_model_shadow"), minimum=1)
+    test = replace(_open_group_test(), minimum=1)
     monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
     monkeypatch.setattr(tracker, "_harness_count", lambda *_: 1)
     monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
@@ -570,7 +577,7 @@ def test_group_rerun_preserves_verified_evidence_until_atomic_publish(tmp_path, 
 
 def test_group_restart_reads_published_count_before_state_save(tmp_path, monkeypatch):
     from dataclasses import replace
-    test = replace(_test("group_model_shadow"), minimum=1)
+    test = replace(_open_group_test(), minimum=1)
     monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
     monkeypatch.setattr(tracker, "_harness_count", lambda *_: 1)
     monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: {("m", 1)})
@@ -599,7 +606,7 @@ def test_group_restart_reads_published_count_before_state_save(tmp_path, monkeyp
 
 def _group_rig(tmp_path, monkeypatch, minimum, keys):
     from dataclasses import replace
-    test = replace(_test("group_model_shadow"), minimum=minimum)
+    test = replace(_open_group_test(), minimum=minimum)
     monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
     monkeypatch.setattr(tracker, "_harness_count", lambda *_: len(keys))
     monkeypatch.setattr(tracker, "_group_race_keys", lambda *_: set(keys))
@@ -1308,7 +1315,7 @@ def test_weekly_new_verdict_is_shown_after_old_report(tmp_path, monkeypatch):
 
 
 def test_group_rough_count_uses_group_races(tmp_path):
-    test = _test("group_model_shadow")
+    test = _open_group_test()
     for i in range(4):
         _meeting(tmp_path, f"2026-12-{i+1:02d}_ShaTin", 10, group={1})
     item = tracker.progress(test, root=tmp_path, ledger={}, state={})

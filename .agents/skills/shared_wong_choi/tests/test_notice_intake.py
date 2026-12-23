@@ -256,3 +256,12 @@ def test_release_notice_with_error_in_its_title_is_not_a_fault(tmp_path, monkeyp
     sender = seen[0][seen[0].index('--sender') + 1]
     notices(tmp_path, [(NOW, sender, '▶️ 自動發佈 feat: 錯誤通知')])
     assert not notice_intake.intake(tmp_path, NOW)
+
+
+def test_unreported_kelvin_case_never_expires_and_beats_other_folders(tmp_path):
+    for folder in ('needs_opus', 'needs_kelvin'):
+        n._atomic(tmp_path / folder / '2026-11-01-aaaa.json', {'incident_id': '2026-11-01-aaaa', 'status': folder})
+        n._atomic(tmp_path / folder / f'2026-11-01-{folder}.json', {'incident_id': folder, 'status': folder})
+    found = n._incidents(tmp_path, NOW)
+    assert set(found) == {'2026-11-01-aaaa', 'needs_kelvin'}
+    assert found['2026-11-01-aaaa']['status'] == 'needs_kelvin'
