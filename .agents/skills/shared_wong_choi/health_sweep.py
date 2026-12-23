@@ -452,7 +452,13 @@ def main(argv=None) -> int:
     if a.telegram and not marker.exists():           # 同一日重跑唔重發
         sys.path.insert(0, str(RACING))
         import racing_telegram as T
-        res = T.send_message(telegram_text(r), audience="primary")
+        message = telegram_text(r)
+        try:                                         # 成績表壞咗唔可以連巡查都唔發
+            import system_scorecard
+            message += "\n\n" + system_scorecard.text(system_scorecard.collect(control_root()))
+        except Exception as exc:  # noqa: BLE001
+            message += f"\n\n⚠️ 系統成績表計唔到（{type(exc).__name__}）"
+        res = T.send_message(message, audience="primary")
         if isinstance(res, dict) and res.get("ok"):
             marker.write_text(r["generated_at"], encoding="utf-8")
     return 0 if r["status"] == "ok" else 1

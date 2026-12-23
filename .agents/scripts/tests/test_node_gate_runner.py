@@ -48,7 +48,7 @@ def test_node_suite_gate_uses_exit_status_and_requires_runtime(tmp_path, case):
     result = subprocess.run(["/bin/bash", str(runner)], cwd=tmp_path, env=env,
                             capture_output=True, text=True, timeout=30)
     output = result.stdout + result.stderr
-    assert len(invocations.read_text().splitlines()) == 15
+    assert len(invocations.read_text().splitlines()) == 16
     if case == "pass":
         assert result.returncode == 0, output
         assert "PASS  Dashboard (node)" in output

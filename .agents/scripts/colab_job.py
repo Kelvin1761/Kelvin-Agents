@@ -427,6 +427,32 @@ def scan_sensitive_content(path, stream):
         raise ValueError('文字上傳檔必須係有效 UTF-8') from exc
 
 
+def reject_queue_unscanned(path, result):
+    name = Path(path).name.lower()
+    if (result.get('unscanned') and Path(name).suffix in UNSCANNED_TEXT_SUFFIXES
+            and not re.fullmatch(r'requirements[^/]*\.txt', name)):
+        raise ValueError(f'隊列不接受未掃日期格式：{path}')
+
+
+def validate_queue_member(path, cutoff, *, scan_all_values=False, forbidden_dates=frozenset(), directory=False):
+    kind = input_kind(path)
+    if kind == 'unknown' or (directory and kind == 'tar'):
+        raise ValueError('隊列不接受此輸入格式')
+    path, _, _ = validate_file(path)   # 之後一律用展開咗 ~ 嘅路徑
+    if kind == 'tar':
+        check_tar(path, MAX_BYTES, cutoff, False, scan_all_values=scan_all_values,
+                  forbidden_dates=forbidden_dates, strict_formats=True)
+        return
+    if kind == 'text':
+        if not directory and Path(path).suffix.lower() == '.py':
+            scan_sensitive_file(path)
+        else:
+            with Path(path).open('rb') as stream:
+                scan_sensitive_content(path, stream)
+    result = check_dates(path, cutoff, False, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
+    reject_queue_unscanned(path, result)
+
+
 def output_key(path):
     return unicodedata.normalize('NFC', str(path)).casefold()
 
@@ -701,6 +727,8 @@ def check_tar(path, limit, cutoff=None, allow_unscanned=False, allow_post_holdou
                 else:
                     res = check_dates(member.name, cutoff, allow_unscanned, allow_post_holdout=allow_post_holdout, forbidden_dates=forbidden_dates)
                 if res.get('unscanned'):
+                    if strict_formats:
+                        reject_queue_unscanned(member.name, res)
                     unscanned.append(member.name)
     if Path(path).stat().st_size > limit:
         raise ValueError('封包超過大小上限')
@@ -812,6 +840,8 @@ def _run_job(args, temp, runner):
             else:
                 scan_res = check_dates(snapshot, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
             if scan_res.get('unscanned'):
+                if strict:
+                    reject_queue_unscanned(source, scan_res)
                 unscanned_files.append(str(source))
             inputs.append({**item, 'path': str(source)})
             direct_inputs.append(item)
@@ -820,11 +850,8 @@ def _run_job(args, temp, runner):
                 validate_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
             else:
                 validate_au_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
-            expected = getattr(args, 'expected_hashes', None)
-            actual = [script['sha256']] + [x['sha256'] for x in direct_inputs]
-            if expected is not None and actual != [x['sha256'] for x in expected]:
-                raise ValueError('queued input sha256 changed')
         archives = []
+        actual_members = []
         for index, directory in enumerate(args.input_dir):
             root = Path(directory).expanduser()
             if root.is_symlink() or not root.is_dir():
@@ -845,7 +872,10 @@ def _run_job(args, temp, runner):
                         raise ValueError(f'資料夾超過 2GB：{root}')
                     groups.append(files)
                     files, total = [], 0
-                check_dates(p, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
+                if getattr(args, 'queue_strict', False):
+                    validate_queue_member(p, cutoff, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, directory=True)
+                else:
+                    check_dates(p, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
                 inputs.append(item)
                 files.append(p)
                 total += item['bytes']
@@ -856,8 +886,27 @@ def _run_job(args, temp, runner):
                 with tarfile.open(dest, 'w:gz') as archive:
                     for p in group:
                         archive.add(p, arcname=str(Path(root.name) / p.relative_to(root)), recursive=False)
-                unscanned_files.extend(check_tar(dest, MAX_BYTES, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates))
+                strict = getattr(args, 'queue_strict', False)
+                unscanned_files.extend(check_tar(dest, MAX_BYTES, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=strict))
+                if getattr(args, 'expected_hashes', None) is not None:
+                    with tarfile.open(dest, 'r:gz') as packed:
+                        for member in packed:
+                            if not member.isfile():
+                                raise ValueError('queued input contains non-file member')
+                            rel = Path(member.name).relative_to(root.name).as_posix()
+                            digest = hashlib.sha256()
+                            with packed.extractfile(member) as stream:
+                                for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                                    digest.update(chunk)
+                            actual_members.append((str(root), rel, digest.hexdigest()))
                 archives.append((inspect_file(dest), '/content', 'input'))
+        expected = getattr(args, 'expected_hashes', None)
+        if expected is not None:
+            expected_files = [x['sha256'] for x in expected if 'input_dir' not in x]
+            actual_files = [script['sha256']] + [x['sha256'] for x in direct_inputs]
+            expected_members = [(x['input_dir'], x['relative_path'], x['sha256']) for x in expected if 'input_dir' in x]
+            if actual_files != expected_files or sorted(actual_members) != sorted(expected_members):
+                raise ValueError('queued input sha256 changed')
         git_sha, dirty = None, False
         if args.repo_bundle:
             repo = Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
@@ -1036,6 +1085,7 @@ def _run_job(args, temp, runner):
     try:
         ledger = delegate.control_root() / 'colab_jobs.jsonl'
         ledger.parent.mkdir(parents=True, exist_ok=True)
+        record = {**record, **store_inputs(ledger.parent, session, inputs)}
         with ledger.open('a', encoding='utf-8') as f:
             f.write(json.dumps(record, ensure_ascii=False) + '\n')
     except OSError as exc:
@@ -1043,6 +1093,21 @@ def _run_job(args, temp, runner):
         return 1
     print('完成' if error is None else f'⛔ {error}')
     return 0 if error is None else 1
+
+
+def store_inputs(control, session, inputs):
+    """逐檔清單另存壓縮檔，帳簿只記數量同指紋（2026-12-23：105 行食咗 160 MB，每次開工都成份讀）。"""
+    raw = json.dumps(inputs, ensure_ascii=False).encode('utf-8')
+    if len(raw) <= 4096:
+        return {}
+    digest = hashlib.sha256(raw).hexdigest()
+    path = Path(control) / 'colab_inputs' / f'{session}-{digest[:12]}.json.gz'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_bytes(gzip.compress(raw, mtime=0))
+    os.replace(tmp, path)
+    return {'inputs': [], 'inputs_count': len(inputs), 'inputs_sha256': digest,
+            'inputs_file': str(path.relative_to(control))}
 
 
 def status():

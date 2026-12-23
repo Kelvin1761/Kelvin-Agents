@@ -16,6 +16,11 @@ description: 'Isolate the marginal contribution of each change when more than on
 同時：**閘門會拒絕 40/40 個中性改動**。所以細幅度候選唔可以用場數指標判死，
 要用 ability AUC + 配對 bootstrap（見 `model-regression-gate`）。
 
+## 判決用邊把尺
+
+KEEP／REJECT 一律用 `model-regression-gate` 嘅現行尺（AU `au_logloss_ruler.py`、HKJC `hkjc_replay_compare_v5.py`，
+加市場差距）。下面嘅頭 5 位 AUC 只係快查，用嚟睇邊樣有貢獻，唔係判決；輸出表要加 Δlog-loss 一欄。
+
 ## 流程
 
 1. **列清楚今次動咗幾件獨立嘢。** 一個「候選」如果同時改咗 leaf 公式、加咗

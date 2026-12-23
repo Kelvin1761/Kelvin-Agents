@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 GATE_TIMEOUT_SECONDS = 7200
@@ -40,6 +41,30 @@ class GateReceipt:
                     and self.environment == environment_fingerprint(repo))
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
+
+
+def record_time(control: Path, check: str, commit: str, seconds: float, ok: bool) -> None:
+    """每次閘用咗幾耐（每週系統成績表用）；寫唔到唔可以影響發佈。"""
+    try:
+        with (control / "gate_times.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(), "check": check,
+                                     "commit": commit[:12], "seconds": round(seconds, 1), "ok": ok}) + "\n")
+    except OSError:
+        pass
+
+
+def prune_small_logs(directory: Path, now: float | None = None) -> int:
+    """測試自己開嘅細 log 會積到幾萬個；兩日以上、細過 4KB 嘅先清，真發佈 log 唔郁。"""
+    removed, cutoff = 0, (time.time() if now is None else now) - 2 * 86400
+    for path in directory.glob("*.log"):
+        try:
+            stat = path.stat()
+            if stat.st_size < 4096 and stat.st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def environment_fingerprint(repo: Path) -> str:
@@ -122,7 +147,17 @@ def run_gate(repo: Path, check: str, *, commit: str = "working-tree", attest: bo
     from .release_manager import ReleaseError
 
     with full_gate_slot() if check == "full" else nullcontext() as slot_fd:
-        return _run_gate(repo, check, commit=commit, attest=attest, slot_fd=slot_fd)
+        started, ok = time.monotonic(), False
+        try:
+            receipt = _run_gate(repo, check, commit=commit, attest=attest, slot_fd=slot_fd)
+            ok = True
+            return receipt
+        finally:                                             # 超時、紅燈、環境變咗都要記做紅燈
+            if not os.environ.get("PYTEST_CURRENT_TEST"):    # 測試入面嘅假閘唔算
+                control = os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData/WongChoiControl"
+                record_time(Path(control), check, commit, time.monotonic() - started, ok)
+                if check == "full":
+                    prune_small_logs(Path(tempfile.gettempdir()) / "wc-release-gate-logs")
 
 
 def _run_gate(repo: Path, check: str, *, commit: str, attest: bool, slot_fd: int | None) -> GateReceipt:

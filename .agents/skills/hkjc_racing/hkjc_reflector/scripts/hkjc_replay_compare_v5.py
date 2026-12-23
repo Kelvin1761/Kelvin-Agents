@@ -350,6 +350,30 @@ def fit_top2(B, C, keys, use_c):
     return float(minimize_scalar(f, bounds=(0.0, 2.0), method="bounded").x)
 
 
+def venue_coverage(B, C, keys):
+    """逐場地數候選有幾多場真係改咗分 → {場地: (有變場數, 場數)}；只做接線診斷，唔影響判決。
+
+    EXP-20261222-02：組件唔認得「沙田AWT」，325 場泥地一場都冇生效，但合計 PASS 睇唔出。
+    """
+    out = {}
+    for k in keys:
+        venue = "泥地" if B[k].get("awt") else {"沙田": "沙田草地"}.get(B[k].get("venue"), B[k].get("venue") or "未知")
+        raws = [{h["n"]: h["raw"] for h in x[k]["horses"]} for x in (B, C)]
+        changed, total = out.get(venue, (0, 0))
+        out[venue] = (changed + (raws[0] != raws[1]), total + 1)
+    return out
+
+
+def coverage_lines(coverage):
+    if not coverage:
+        return []
+    lines = ["生效範圍（有改分場數）：" + "｜".join(f"{v} {c}/{n}" for v, (c, n) in sorted(coverage.items()))]
+    dead = [v for v, (c, n) in sorted(coverage.items()) if n and not c]
+    if dead:
+        lines.append(f"⚠️ {'、'.join(dead)} 一場都冇改分：如果唔係設計只計其他場地，就係接線漏咗；判決唔涵蓋呢啲場地。")
+    return lines
+
+
 def main():
     a = sys.argv
     window = a[a.index("--window") + 1] if "--window" in a else "dev"
@@ -466,6 +490,8 @@ def main():
     verdict = "PASS" if (pass1 and pass2 and pass3 and pass4) else "REJECT"
     print(f"v5.2 判決：{verdict}（log-loss CI 上界<0 {'✅' if pass1 else '❌'}｜AUC 下界>{AUC_GUARD} 而且 Gold／Good 點估計>−1pp {'✅' if pass2 else '❌'}｜好過 95% null {'✅' if pass3 else '❌'}｜頭二唔顯著變差 {'✅' if pass4 else '❌'}）")
     print(f"（舊 v5 護欄 Gold／Good CI 下界>−1pp：{'✅' if old_pass2 else '❌'} —— 只供對照）")
+    for line in coverage_lines(venue_coverage(B, C, test)):
+        print(line)
 
 
 if __name__ == "__main__":

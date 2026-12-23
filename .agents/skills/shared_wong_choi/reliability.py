@@ -38,7 +38,8 @@ def _aware(value: str | None) -> datetime | None:
     return parsed if parsed.tzinfo is not None and parsed.utcoffset() is not None else None
 
 
-def _domain_reliability(root: Path, domain: Domain, cutoff: datetime) -> dict[str, Any]:
+def _domain_reliability(root: Path, domain: Domain, cutoff: datetime,
+                        until: datetime | None = None) -> dict[str, Any]:
     attempts: dict[str, list[dict[str, Any]]] = {}
     folder = root / "runs" / domain.value
     if folder.exists():
@@ -47,7 +48,7 @@ def _domain_reliability(root: Path, domain: Domain, cutoff: datetime) -> dict[st
             if payload is None:
                 continue
             completed = _aware(str(payload.get("completed_at") or ""))
-            if completed is None or completed < cutoff:
+            if completed is None or completed < cutoff or (until is not None and completed >= until):
                 continue
             key = str(payload.get("idempotency_key") or payload.get("run_id") or path)
             attempts.setdefault(key, []).append(payload)

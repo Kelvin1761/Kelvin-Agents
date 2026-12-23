@@ -31,10 +31,13 @@ python3 .agents/skills/shared_racing/scripts/data_contract.py --platform hkjc --
 # ⚠️ 佢係 per-meeting scanner，一定要兩個參數，而且要 PYTHONPATH=<repo root>
 PYTHONPATH=. python3 .agents/skills/shared_racing/scripts/racing_data_health.py \
     --platform au --meeting-dir "<meeting folder>"
-# ⚠️ 目前只有 hkjc_orchestrator 會自動叫佢；AU 主流程冇接 —— AU 要手動跑
+# hkjc_orchestrator 同 au_orchestrator 都會自動叫；呢度係人手重查用
 
-# 來源連結 + neutral/fallback 覆蓋
-python3 .agents/skills/au_racing/au_wong_choi_auto/scripts/au_source_coverage_audit.py
+# 逐週欄位健康：neutral／fallback／來源有冇慢慢變差（--platform hkjc 一樣用）
+python3 .agents/skills/shared_racing/scripts/field_health.py --platform au --trend
+
+# 營運層：來源新鮮度、排程、欄位警報一次過睇
+./健康.sh
 
 # 賽果語料庫有冇停 ingest
 python3 .agents/skills/au_racing/au_wong_choi_auto/scripts/au_results_ingest.py
@@ -97,7 +100,6 @@ python3 .agents/skills/au_racing/au_wong_choi_auto/scripts/au_results_ingest.py
   嗰份，冇自動同步。
 - **`檔位` 喺 racecard 係原本抽嗰個**，退出馬會重編；只有
   `Race_Results_*.json` 對得足。
-- **Drive 讀取會 stall**：listing 即時，file read 冇 exception 咁掛住。
-  用 SIGALRM 偵測，fallback 去 scratch cache。
-- **外置碟 launchd 讀唔到**：`stat()` 成功但 listdir/read/write 全拒絕。
-  `is_dir()` 唔可以當可讀性探測。
+- **Google Drive 已退役**（2026-11-21）：資料根係 `~/WongChoiData`，唔准再指去 Drive。
+- **外置碟可以由 launchd 讀寫**（2026-09-01 起），但可能冇掛載：先真係 listdir／讀一次，
+  唔好只靠 `is_dir()`。舊快照一律經 `wongchoi_paths.prediction_snapshot_dir()` 攞。

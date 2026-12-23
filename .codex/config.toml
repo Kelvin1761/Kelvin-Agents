@@ -1,6 +1,9 @@
 # GSD Agent Configuration — managed by gsd-core installer
 # GSD codex_hooks ownership: section
 
+# AGENTS.md 大過 Codex 預設 32 KiB，唔調高就會靜靜截走後半（同 codex_delegate.PROJECT_DOC_MAX_BYTES 一致）
+project_doc_max_bytes = 131072
+
 [features]
 hooks = true
 

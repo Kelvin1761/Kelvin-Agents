@@ -102,7 +102,7 @@ def au_data(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(job, "AU_TABICL_RESOURCE_SHA256", digest(resource))
 
     out = tmp_path / "prepared"
-    au_paper.prepare([meeting], out)
+    au_paper.prepare([meeting], out, clock=lambda: NOW)
     current = out / "prerace.csv"
     return script, feat_gz, lbl_gz, current, resource, meeting
 

@@ -55,6 +55,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CODEX_HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+# Codex 預設只讀 AGENTS.md 頭 32 KiB，之後靜靜截走。2026-12-23 核實：全份 68 KB，最近 12 個 session
+# 全部收唔到「五件唔可以做」「香港日期」「改模型嘅規矩」。test_agent_docs.py 守住檔案唔好大過呢個數。
+PROJECT_DOC_MAX_BYTES = 131072
 PRIMARY_REPO = Path(os.environ.get("WC_PRIMARY_REPO_ROOT", Path.home() / "Antigravity-repo"))
 LEDGER_NAME = "codex_delegations.jsonl"
 
@@ -1658,6 +1661,7 @@ def build_command(role: str, cwd: Path, out_file: Path,
         "-m", model or latest_model(family),
         "-c", f'model_reasoning_effort="{effort or default_effort}"',
         "-c", 'approval_policy="never"',
+        "-c", f"project_doc_max_bytes={PROJECT_DOC_MAX_BYTES}",
         "-s", sandbox,
         "-C", str(cwd),
         "--skip-git-repo-check",

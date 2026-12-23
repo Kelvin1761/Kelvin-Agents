@@ -35,8 +35,10 @@ if [ "$(uname -s)" = "Darwin" ] && [ -z "${WC_TEST_TMPDIR:-}" ]; then
 fi
 TEST_TEMP_PARENT="$(cd "$TEST_TEMP_PARENT" && pwd -P)" || exit 1
 # 失敗或者被中斷嘅 run 會留低 wct.*（見 cleanup_test_temp），之前冇人清：
-# 2026-11-01 搵到 134 份、2.6GB，一日加 60 幾份。一日以上嘅一定唔係跑緊嗰個。
-find "$TEST_TEMP_PARENT" -maxdepth 1 -type d -name 'wct.*' -mtime +0 -exec rm -rf {} + 2>/dev/null
+# 2026-11-01 搵到 134 份、2.6GB，一日加 60 幾份。2026-12-23 半日又積到 4GB，所以改做 6 個鐘
+# （全套約 40 分鐘，6 個鐘冇郁過嘅一定唔係跑緊嗰個）；通過咗嗰套即刻刪。
+# 唔好用 pytest 嘅 tmp_path_retention_policy：佢喺 monkeypatch 仲生效時刪檔，會令假 os.scandir 嘅測試出錯。
+find "$TEST_TEMP_PARENT" -maxdepth 1 -type d -name 'wct.*' -mmin +360 -exec rm -rf {} + 2>/dev/null
 TEST_TEMP_ROOT="$(mktemp -d "$TEST_TEMP_PARENT/wct.XXXXXX")" || exit 1
 TEST_SUITE_NUMBER=0
 cleanup_test_temp() {
@@ -60,6 +62,7 @@ run_suite() {
   if ( cd "$workdir" && "$PY" -m pytest "$@" -q -p no:cacheprovider --durations=5 \
         --basetemp="$TEST_TEMP_ROOT/$TEST_SUITE_NUMBER" ); then
     PASSED+=("$label")
+    rm -rf "${TEST_TEMP_ROOT:?}/$TEST_SUITE_NUMBER"
   else
     FAILED+=("$label")
   fi
@@ -80,7 +83,29 @@ run_suite "HKJC daily auto"     "$REPO_ROOT" .agents/skills/hkjc_racing/hkjc_dai
 run_suite "HKJC extractor"      "$REPO_ROOT" .agents/skills/hkjc_racing/hkjc_race_extractor/tests
 run_suite "HKJC reflector"      "$REPO_ROOT" .agents/skills/hkjc_racing/hkjc_reflector/tests
 run_suite "Shared racing"       "$REPO_ROOT" .agents/skills/shared_racing/tests
-run_suite "Shared Wong Choi"   "$REPO_ROOT" .agents/skills/shared_wong_choi/tests
+# 最重嗰批（research-review＋安裝器）只喺相關 code 有改、或者 24 小時未全跑過先跑；
+# 判斷唔到（或者冇咗支腳本）一律跑。強制全跑：WC_HEAVY_TESTS=always。
+HEAVY=.agents/skills/shared_wong_choi/tests
+HEAVY_SCOPE=.agents/scripts/heavy_test_scope.py
+heavy_decision="run：冇判斷腳本"
+if [ -f "$HEAVY_SCOPE" ]; then
+  heavy_decision="$("$PY" "$HEAVY_SCOPE")" || heavy_decision="run：判斷腳本失敗"
+fi
+run_suite "Shared Wong Choi"   "$REPO_ROOT" "$HEAVY" \
+  --ignore-glob='*/test_research_*' --ignore-glob='*/test_runtime_installer*' \
+  --ignore-glob='*/test_activation_installer_process*'
+case "$heavy_decision" in
+  skip*) echo ""; echo "⏭ Shared Wong Choi (heavy) 跳過 — $heavy_decision" ;;
+  *)
+    echo ""; echo "Shared Wong Choi (heavy) — $heavy_decision"
+    heavy_files=()
+    while IFS= read -r f; do heavy_files+=("$f"); done < <(find "$HEAVY" -type f \( -name 'test_research_*.py' \
+      -o -name 'test_runtime_installer*.py' -o -name 'test_activation_installer_process*.py' \) 2>/dev/null)
+    failed_before=${#FAILED[@]}
+    run_suite "Shared Wong Choi (heavy)" "$REPO_ROOT" "${heavy_files[@]:-$HEAVY}"
+    if [ "${#FAILED[@]}" -eq "$failed_before" ] && [ -f "$HEAVY_SCOPE" ]; then "$PY" "$HEAVY_SCOPE" --record-pass; fi
+    ;;
+esac
 # Central's scheduler/calendar/CLI tests must participate in every full gate.
 run_suite "Central Wong Choi"  "$REPO_ROOT" .agents/skills/central_wong_choi/tests
 run_suite "Race compliance QA"  "$REPO_ROOT" .agents/skills/race_compliance_qa/tests

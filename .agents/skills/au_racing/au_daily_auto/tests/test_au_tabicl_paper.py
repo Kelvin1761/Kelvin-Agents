@@ -152,7 +152,7 @@ def test_feature_parity_and_market_fields_ignored(tmp_path):
 
     meeting = _make_au_meeting(tmp_path / "au_root")
     out1 = tmp_path / "out1"
-    paper.prepare([meeting], out1)
+    paper.prepare([meeting], out1, clock=lambda: NOW)
     with (out1 / "prerace.csv").open(encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         assert reader.fieldnames == expected_cols
@@ -170,7 +170,7 @@ def test_feature_parity_and_market_fields_ignored(tmp_path):
     logic["horses"]["1"].update(win_odds=999.0, sp=999.0, finish_pos=14)
     logic_path.write_text(json.dumps(logic), encoding="utf-8")
     out2 = tmp_path / "out2"
-    paper.prepare([meeting], out2)
+    paper.prepare([meeting], out2, clock=lambda: NOW)
     assert (out1 / "prerace.csv").read_bytes() == (out2 / "prerace.csv").read_bytes()
 
     # Demeaned matrix parity with run_tabicl.py
