@@ -83,7 +83,8 @@ def live_odds_issues(day: str, *, payload=None) -> list[str]:
     if payload is None:
         return ["live dashboard odds 未能核實（讀取失敗）"]
     # 同 run 嘅判斷一樣（一樣嘢只准一個標準）：整個場次未開盤唔算問題
-    return split_unopened_markets(payload, day)[0]
+    import au_daily_schedule as S
+    return split_unopened_markets(payload, day, started=S.dashboard_odds_unobtainable)[0]
 
 
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -120,19 +120,22 @@ def split_unopened_markets(
     day: str | None = None,
     *,
     abandoned: Iterable[str] = (),
+    started: Callable[[str, object], bool] = lambda key, number: False,
 ) -> tuple[list[str], list[str]]:
     """→ (真問題, 市場未開嘅場次)。系統升級第二輪第 4 項（2026-11-25）。
 
     一個場次**每一場**都 0 匹有價，而同一次 run 有其他 AU 場次全部有價（證明抓價冇壞）
     = Sportsbet 未開盤（22:00 晚更睇下一日、或者細郊區場根本冇定額盤）。呢啲唔係 run 失敗，
     以前每次都令 run 變 partial、AU 30 日 SLO 跌到 61%。其他（部分有價、或者冇一個場次有價）照舊係真問題。
+
+    `started(key, 場次)`：已證實開跑嘅場次唔計 —— 開跑後唔會再有賽前價，重做成個 run 都補唔到（2026-12-23 Wangaratta R2）。
     """
     per_meeting = _au_meeting_race_counts(payload, day, abandoned)
     issues = [
         f"{key} R{number}: dashboard win/place odds {priced}/{total} runners"
         for key, races in per_meeting.items()
         for number, priced, total in races
-        if not total or priced < total
+        if (not total or priced < total) and not started(key, number)
     ]
     # 「抓價冇壞」嘅證據要有一場 >4 匹（贏＋位都齊）；淨係細場獨贏齊唔證明位置價抓得到
     fully_priced = [
