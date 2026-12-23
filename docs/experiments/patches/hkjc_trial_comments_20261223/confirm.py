@@ -5,7 +5,7 @@
   rehearse   用 dev 最後一季扮確認窗，行晒同一條路（證明判決碼同比較器一致）
   open       寫低開封標記先計；已有標記就拒絕
 """
-import collections, datetime, hashlib, json, re, subprocess, sys
+import collections, datetime, hashlib, json, os, re, secrets, subprocess, sys
 from pathlib import Path
 
 import numpy as np
@@ -16,19 +16,59 @@ import parse
 W = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222'); H = W / 'current-main'; OUT = W / 'trialtxt/final'
 REPO = Path('/private/tmp/wc-r2base'); REPLAY = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/hkjc-history/replay_all'); PAGES = REPLAY.parent / 'raw/trials'
 TABLE = Path.home() / 'WongChoiData/Wong Choi Horse Race Analysis/HK_Racing/HKJC_Sections/barrier_trials.json'
-HERE = Path(__file__).resolve().parent; FROZEN = HERE / 'frozen_final.json'; EXPECT = HERE / 'holdout_expect.json'; MARK = HERE / 'HOLDOUT_OPENED.json'
+HERE = Path(__file__).resolve().parent; FROZEN = HERE / 'frozen_final.json'; EXPECT = HERE / 'holdout_expect.json'; MARK = final.MARK
+KNOWN = HERE / 'holdout_known_missing.json'  # 開封前人手核實過原因嘅缺場（例如取消）
 sys.path[:0] = [str(REPO / '.agents/skills/hkjc_racing/hkjc_reflector/scripts'), str(REPO / '.agents/skills/shared_racing/scripts')]
 import hkjc_replay_compare_v5 as cmp  # noqa: E402
 import market_ruler  # noqa: E402
 
 BASES = [H / 'main-2024.jsonl', H / 'main-2025.jsonl']; LO, HI = '2024-09-01', '2026-07-31'
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-code_sha = lambda: {f: sha(HERE / f) for f in ('final.py', 'confirm.py', 'parse.py', 'run.py', 'fit.py', 'frozen_final.json')}
+CMP = REPO / '.agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_replay_compare_v5.py'
+SEALED = [*BASES, H / 'main-dev.jsonl', OUT / 'base_dev.jsonl', OUT / 'cand_dev.jsonl', TABLE, CMP, REPO / '.agents/skills/shared_racing/scripts/market_ruler.py',
+          REPO / '.agents/skills/shared_racing/eval_metrics.py', *(HERE / f for f in ('final.py', 'confirm.py', 'parse.py', 'run.py', 'fit.py', 'rank_vs_text.py', 'frozen_final.json'))]
+
+
+def seal():
+    tree = lambda fs: hashlib.sha256('\n'.join(f'{f.name}|{f.parent.name}|{sha(f)}' for f in sorted(fs)).encode()).hexdigest()
+    cards = [c for d in REPLAY.iterdir() if '2020-09-01' <= d.name[:10] <= HI for c in d.glob('* Race * 排位表.md')]
+    return {**{str(p): sha(p) for p in SEALED}, '排位表': tree(cards), '試閘頁': tree([f for f in PAGES.rglob('*') if f.is_file()])}
+
+
+def roster(path):
+    out = {}
+    for l in open(path):
+        r = json.loads(l)
+        if 'horses' in r:
+            k = (r['meeting'], int(r['race'])); v = (r['date'], tuple((h['n'], h['pos'], h['debut']) for h in r['horses']))
+            if k in out or len({h[0] for h in v[1]}) != len(v[1]) or sorted(r['picks']) != sorted(h[0] for h in v[1]):
+                raise SystemExit(f'重複或排序不完整 {k}')
+            out[k] = v
+    return out
+
+
+def check_dev():
+    """重新由封印輸入生成 dev 候選，要同實際校準檔逐匹一樣。"""
+    frozen = json.load(open(FROZEN))
+    if frozen['base_sha256'] != [sha(H / 'main-dev.jsonl')]:
+        raise SystemExit('凍結係數唔係由登記嘅 dev 基準擬合')
+    trials = collections.defaultdict(list)
+    for t in parse.load(PAGES, '2024-07-31'):
+        trials[t['code']].append(t)
+    rows = final.load([H / 'main-dev.jsonl'], REPLAY, trials); xs = final.matrix(rows, final.figures(json.load(open(TABLE))['trials'], '2024-07-31'))
+    want = final.apply(rows, xs, np.array(frozen['points'])); got = [json.loads(l) for l in open(OUT / 'cand_dev.jsonl')]; base = [json.loads(l) for l in open(OUT / 'base_dev.jsonl')]
+    strip = lambda r: {k: v for k, v in r.items() if k not in ('trial', 'codes')}
+    if json.loads(json.dumps(want)) != got or [strip(r) for r in rows] != base:
+        raise SystemExit('dev 校準檔同封印輸入重新生成嘅結果唔一致')
 
 
 def preflight():
     rows = [json.loads(l) for p in BASES for l in open(p)]; have = {(r['meeting'], int(r['race'])) for r in rows if 'horses' in r}
     cards = {(d.name, int(re.search(r'Race (\d+) ', c.name).group(1))) for d in REPLAY.iterdir() if LO <= d.name[:10] <= HI for c in d.glob('* Race * 排位表.md')}
+    missing = sorted(map(list, cards ^ have)); known = json.load(open(KNOWN)) if KNOWN.exists() else {}
+    if [m for m in missing if f'{m[0]}|{m[1]}' not in known]:
+        raise SystemExit(f'排位表同基準唔齊，要逐場核實原因先：{missing}')
+    roster(BASES[0]); roster(BASES[1]); check_dev()
     trials = collections.defaultdict(list)
     for t in parse.load(PAGES, HI):
         trials[t['code']].append(t)
@@ -37,9 +77,9 @@ def preflight():
     miss = sum((c, t['day']) not in tf for r in x for t, c in zip(r['trial'], r['codes']) if t)
     for r in x:
         cov[r['date'][:7]][0] += sum(t is not None for t in r['trial']); cov[r['date'][:7]][1] += len(r['horses'])
-    e = {'races': len(have), 'days': len({r['date'] for r in x}), 'horses': sum(len(r['horses']) for r in x), 'with_trial': sum(v[0] for v in cov.values()), 'trial_no_time': miss,
-         'cards_without_replay': sorted(map(list, cards - have)), 'replay_without_card': sorted(map(list, have - cards)), 'coverage': {k: round(a / b, 3) for k, (a, b) in sorted(cov.items())},
-         'sha256': {str(p): sha(p) for p in [*BASES, H / 'main-dev.jsonl', TABLE]}, 'code': code_sha()}
+    e = {'races': len(cards) - sum(tuple(m) in cards for m in missing), 'days': len({r['date'] for r in x}), 'horses': sum(len(r['horses']) for r in x), 'with_trial': sum(v[0] for v in cov.values()), 'trial_no_time': miss,
+         'missing': missing, 'known_missing': known, 'coverage': {k: round(a / b, 3) for k, (a, b) in sorted(cov.items())},
+         'seal': seal()}
     EXPECT.write_text(json.dumps(e, ensure_ascii=False, indent=1) + '\n'); print(json.dumps(e, ensure_ascii=False)[:2500])
 
 
@@ -101,6 +141,8 @@ def compare(b, c, w):
 
 
 def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in ('preflight', 'rehearse', 'open'):
+        raise SystemExit('用法：confirm.py preflight｜rehearse｜open')
     m = sys.argv[1]
     if m == 'preflight':
         return preflight()
@@ -109,15 +151,16 @@ def main():
     e = json.load(open(EXPECT))
     if MARK.exists():
         raise SystemExit('holdout 已經開過，拒絕再開')
-    if e['code'] != code_sha() or any(sha(p) != s for p, s in e['sha256'].items()):
+    if e['seal'] != seal():
         raise SystemExit('code 或輸入同 preflight 登記唔同，停')
-    if json.load(open(FROZEN))['base_sha256'] != [e['sha256'][str(H / 'main-dev.jsonl')]]:
-        raise SystemExit('凍結係數唔係由登記嘅 dev 基準擬合')
-    MARK.write_text(json.dumps({'opened_at': datetime.datetime.now().astimezone().isoformat(), 'expect_sha256': sha(EXPECT)}) + '\n')
-    subprocess.run([sys.executable, str(HERE / 'final.py'), 'holdout', '--pages', str(PAGES), '--table', str(TABLE), '--corpus', str(REPLAY), '--out', str(OUT), '--frozen', str(FROZEN), '--base', *map(str, BASES)], check=True)
-    n = sum(LO <= json.loads(l)['date'] <= HI for l in open(OUT / 'cand_all.jsonl'))
-    if n != e['races']:
-        raise SystemExit(f'候選 {n} 場 ≠ 登記 {e["races"]} 場')
+    check_dev(); token = secrets.token_hex(16)
+    with open(MARK, 'x', encoding='utf-8') as f:   # 獨佔建立：同時開兩個，只有一個過到
+        json.dump({'opened_at': datetime.datetime.now().astimezone().isoformat(), 'expect_sha256': sha(EXPECT), 'token': token}, f)
+    subprocess.run([sys.executable, str(HERE / 'final.py'), 'holdout', '--pages', str(PAGES), '--table', str(TABLE), '--corpus', str(REPLAY), '--out', str(OUT), '--frozen', str(FROZEN), '--base', *map(str, BASES)],
+                   check=True, env={**os.environ, 'WC_HOLDOUT_TOKEN': token})
+    b, c = roster(OUT / 'base_all.jsonl'), roster(OUT / 'cand_all.jsonl'); src = {**roster(H / 'main-dev.jsonl'), **roster(BASES[0]), **roster(BASES[1])}
+    if not b == c == src or sum(LO <= v[0] <= HI for v in c.values()) != e['races']:
+        raise SystemExit('場次、日期、馬號、名次或初出同登記唔一致，未計成績')
     txt = compare(OUT / 'base_all.jsonl', OUT / 'cand_all.jsonl', 'holdout'); print(txt)
     d, hi = report(judge(OUT / 'base_all.jsonl', OUT / 'cand_all.jsonl', LO, HI, cmp.WIN['dev'][1]))
     if abs(d - float(re.search(r'Δlog-loss（每匹）([+-][\d.]+)', txt).group(1))) > 2e-5:

@@ -6,7 +6,7 @@
 - 選課：賽前 3–45 日、上仗之後、最近一日；同日兩課放棄；評語空白 = 當冇試閘（同研究版一樣，dev 有 86 次）；缺時間保留名次、分母。
 - 名次 = 官方頁組內排列次序（平頭可能同走位數字唔同）。
 """
-import argparse, collections, datetime as dt, hashlib, json, statistics
+import argparse, collections, datetime as dt, hashlib, json, os, statistics
 from pathlib import Path
 
 import numpy as np
@@ -89,13 +89,19 @@ def dump(rows, path):
             f.write(json.dumps({k: v for k, v in r.items() if k not in ('trial', 'codes')}, ensure_ascii=False) + '\n')
 
 
+MARK = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/trialtxt/HOLDOUT_OPENED_EXP-20261223-10.json')  # 跨 worktree 固定位置
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('mode', choices=['dev', 'holdout'])
     for a in ('pages', 'table', 'corpus', 'out', 'frozen'):
         p.add_argument('--' + a, required=True)
     p.add_argument('--base', nargs='+', required=True)
-    a = p.parse_args(); out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    a = p.parse_args()
+    if a.mode == 'holdout' and json.loads(MARK.read_text())['token'] != os.environ.get('WC_HOLDOUT_TOKEN'):
+        raise SystemExit('確認窗只可以由 confirm.py open 生成')
+    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     until = {'dev': '2024-07-31', 'holdout': '2026-07-31'}[a.mode]
     trials = collections.defaultdict(list)
     for t in parse.load(a.pages, until):
