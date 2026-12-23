@@ -546,11 +546,11 @@
           "available_now": null,
           "coverage": null,
           "market_input": false,
-          "name": "last_trial",
+          "name": "trial_score_delta",
           "pit_safe": true,
           "scored": null,
           "source": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/barrier_trial.py",
-          "zh": "賽前試閘"
+          "zh": "試閘名次＋時間"
         },
         {
           "availability": "需逐個賽前快照核實",

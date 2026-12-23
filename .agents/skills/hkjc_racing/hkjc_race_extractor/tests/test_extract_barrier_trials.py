@@ -81,3 +81,22 @@ def test_recent_legacy_day_is_upgraded(tmp_path, monkeypatch):
     records = json.loads(path.read_text())['trials']['A123']
     assert len(records) == 1 and records[0][:9] == ['2026-01-01', 0.1, '草地', 1000, '', 59.1, 1, 1, '']
     assert m.URL.format('2026/01/01') in calls
+
+
+def test_archive_has_no_first_seen_and_two_column_upgrade():
+    table = {'trials': {'A123': [['2026-01-01', .1]]}, 'scraped': [], 'empty': []}
+    m.add_day(table, '2026-01-01', PAGE, live=False)
+    m.add_day(table, '2026-01-01', PAGE, live=False)
+    assert len(table['trials']['A123']) == 1
+    assert table['trials']['A123'][0][9] is None
+
+
+def test_window_priority_and_45_page_cap(tmp_path, monkeypatch):
+    path = tmp_path / 'trials.json'
+    path.write_text(json.dumps({'trials': {'A123': [['2026-01-01', 1]]}, 'scraped': ['2026-01-01'], 'empty': []}))
+    calls = []
+    monkeypatch.setattr(m, 'fetch_url', lambda url, **kw: calls.append(url) or '<html></html>')
+    monkeypatch.setattr(m.time, 'sleep', lambda _: None)
+    m.update(path, today=dt.date(2026, 2, 20))
+    assert len(calls) == 45
+    assert calls[0].endswith('2026/01/02') and calls[-1].endswith('2026/02/15')

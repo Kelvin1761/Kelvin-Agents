@@ -65,6 +65,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 history="四季 dev PASS：Δlog-loss −0.00076 [−0.00127,−0.00026]；首季無修正",
                 action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）"}),
     # Kelvin 2026-12-23「上」：dev 四季 PASS（未確認），試上線；由下一個賽日開始。
+    ForwardTest("trial_score_post_live", "試閘名次＋時間撤回監察", "EXP-20261223-10", "harness_ab", 200,
+                since="2026-12-24", arm="docs/experiments/patches/hkjc_arm_trial_score_revert.py", direction="OFF − ON",
+                history="dev Δlog-loss −0.00181、未見過兩季 −0.00308 PASS；第五班頭二入位 −8 要分開睇",
+                action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）"}),
     ForwardTest("surface_credit_post_live", "異場穩定分折扣撤回監察", "EXP-20261222-02", "harness_ab", 200,
                 since="2026-12-24", arm="docs/experiments/patches/hkjc_arm_surface_credit_revert.py", direction="OFF − ON",
                 history="四季 dev PASS：Δlog-loss −0.00013 [−0.00020,−0.00006]；命中率改善未確認",
@@ -183,6 +187,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # 試閘時間數字（EXP-20261124-17；Kelvin 2026-11-24「唔上，forward monitor 住」）。只喺有初出馬嘅場有分別（約三成場），所以 600 場。
     ForwardTest("trial_time_shadow", "初出馬試閘時間數字（shadow）", "EXP-20261124-17", "harness_ab", 600,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_trial_time_shadow.py",
+                decided="被 EXP-20261223-10 取代：試閘名次＋時間 12-24 起入分，舊 shadow 會重複計",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     # EXP-20261114-08（Kelvin 2026-11-15）：「換上頂級騎師」做 forward 收集數據，唔入分。

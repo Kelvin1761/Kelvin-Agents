@@ -39,7 +39,7 @@ SPECS = {
   (HK+'dimensions.py','trackwork_trend_score','晨操趨勢','field',True),
   (HK+'tags.py','trainer_trials_21d','練馬師親自試閘','field',True),
   (HK+'tags.py','trainer_gallops_21d','練馬師親自快操','field',True),
-  (HK+'barrier_trial.py','last_trial','賽前試閘','field',True),
+  (HK+'barrier_trial.py','trial_score_delta','試閘名次＋時間','field',True),
   (HK+'_explain.py','swimming','游水紀錄','field',True),
   (HK+'features/draw.py','draw','檔位','condition',True),
   (HK+'_facts.py','venue','場地','condition',True),

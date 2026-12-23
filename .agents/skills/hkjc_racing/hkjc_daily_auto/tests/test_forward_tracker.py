@@ -1489,3 +1489,15 @@ def test_reopened_draw_style_has_new_ci_monitor():
             assert module.ENABLED is False
         finally:
             module.ENABLED = original
+
+
+def test_trial_score_post_live_and_replaced_shadow(tmp_path, monkeypatch):
+    old = _test('trial_time_shadow')
+    new = _test('trial_score_post_live')
+    assert old.decided and tracker.progress(old, root=tmp_path, ledger={}, state={})['status'] == 'decided'
+    assert (new.kind, new.minimum, new.since, new.direction) == ('harness_ab', 200, '2026-12-24', 'OFF − ON')
+    assert new.arm.endswith('hkjc_arm_trial_score_revert.py')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (old,))
+    def unexpected(*args, **kwargs):
+        raise AssertionError('decided shadow must never run')
+    assert tracker.judge_ready({}, root=tmp_path, run_cmd=unexpected, harness=tmp_path, python='python', out_dir=tmp_path, stamp=lambda: 'now') == []

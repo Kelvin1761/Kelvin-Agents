@@ -56,6 +56,17 @@ class ModelBlendTest(unittest.TestCase):
             self.assertAlmostEqual(a["shadow_profiles"]["s"]["ability_score_raw"], base[k] + 1 + a["model_blend_delta"], places=3)
         self.assertAlmostEqual(sum(h["python_auto"]["model_blend_delta"] for h in data["horses"].values()), 0, places=3)
 
+    def test_trial_delta_survives_blend_in_full(self):
+        base = logic(); trial = copy.deepcopy(base)
+        for h, delta in zip(trial["horses"].values(), (2.1, -1.2, .3)):
+            h["python_auto"]["ability_score_raw"] += delta
+            h["python_auto"]["trial_score_delta"] = delta
+        self.assertTrue(self.run_apply(base, seal(base))["applied"])
+        self.assertTrue(self.run_apply(trial, seal(trial))["applied"])
+        for key in base["horses"]:
+            a = trial["horses"][key]["python_auto"]
+            self.assertAlmostEqual(a["ability_score_raw"] - a["trial_score_delta"], base["horses"][key]["python_auto"]["ability_score_raw"], delta=.0002)
+
     def test_off_by_default_changes_nothing(self):
         data = logic(); before = copy.deepcopy(data)
         self.assertIsNone(self.run_apply(data, seal(data), env="0")); self.assertEqual(data, before)

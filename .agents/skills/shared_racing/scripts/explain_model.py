@@ -96,6 +96,20 @@ def load_engine(engine_dir: Path):
                 "missing": "只計今仗跑草地；今仗跑泥地、初出、外隊、未知跑道或無合資格往績 = 中性",
             },)
 
+    trial_score_adjustment = ()
+    if package == "hkjc_racing_engine":
+        trial = importlib.import_module(f"{package}.barrier_trial")
+        if trial.ENABLED:
+            rank, time, present = trial.POINTS
+            d_rank, d_time, d_present = trial.DEBUT_POINTS
+            trial_score_adjustment = ({
+                "key": "trial_score", "label": "試閘名次＋時間（試上線・forward 監察中）",
+                "formula": (f"{rank} × 名次比例 + {time} × 時間數字 + {present} × 有試閘；"
+                            f"初出馬另加 {d_rank} × 名次比例 + {d_time} × 時間數字 + {d_present} × 有試閘；"
+                            "混合之後足額計入原始分"),
+                "missing": "無合資格試閘或評語空白 = 0；無時間標準或時間 = 時間項 0，名次照計",
+            },)
+
     weights = dict(scoring.MATRIX_WEIGHTS)
     formulas = {k: list(v) for k, v in matrix_mapper.MATRIX_FORMULAS.items()}
     # Leaves kept only as data columns (AU registry `shown_in_report=False`) stay
@@ -140,7 +154,7 @@ def load_engine(engine_dir: Path):
         "ranking_adjustments": tuple(
             item for item in (getattr(scoring, "RANKING_ADJUSTMENTS", ()) or ())
             if item.get("key") not in disabled_adjustments
-        ) + surface_credit_adjustment,
+        ) + surface_credit_adjustment + trial_score_adjustment,
         "contract_version": getattr(scoring, "SCORING_CONTRACT_VERSION", None),
         "bands": band_thresholds(scoring),
     }

@@ -90,14 +90,14 @@ HKJC_DELTA_FIELDS = (
     ("thin_evidence", "thin_evidence_delta"),
     ("performance_figure", "performance_figure_delta"),
     ("debut_trainer", "debut_trainer_delta"),
-    ("trial_time", "trial_time_delta"),
+    ("trial_score", "trial_score_delta"),
     ("straight_figure", "straight_figure_delta"),
 )
 
 HKJC_EXTRA_ADJUSTMENT_LABELS = {
     "overlays": "情境修正",
     "sip_boost": "shadow／SIP 調整",
-    "trial_time": "試閘時間（實驗性）",
+    "trial_score": "試閘名次＋時間",
 }
 
 WEAK_EVIDENCE_STATES = frozenset({"missing", "fallback"})
