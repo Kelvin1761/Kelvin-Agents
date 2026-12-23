@@ -356,3 +356,71 @@ def test_raw_data_that_never_differs_inside_a_race_is_refused():
         t[c] = 1.
     with pytest.raises(ValueError, match='場內冇差異'):
         R.run('trainer_signal', t, nulls=1)
+
+
+def tennis_program():
+    space = {'__name__': 'tennis'}
+    exec(compile(D.program(D.read(D.ROUNDS[3])), 'tennis_dimension.py', 'exec'), space)
+    return space
+
+
+def tennis_rows(n=6000):
+    rng, space = np.random.default_rng(6), tennis_program()
+    names = {'z_rating_model'} | {c for a, b in space['DIMS'].values() for c in a + b}
+    t = pd.DataFrame({c: rng.normal(0, .4, n) for c in sorted(names)})
+    day = np.arange(n) * 60 // n
+    return space, t.assign(match_id=np.arange(n), tour=np.where(rng.random(n) < .3, 'WTA', 'ATP'), surface=np.where(rng.random(n) < .5, 'hard', 'clay'),
+                           tier=np.where(rng.random(n) < .6, 'CHALLENGER', 'ATP_250'), date=[str(np.datetime64('2026-01-01') + d) for d in day])
+
+
+def tennis_checks(z):
+    space, t = tennis_rows()
+    t['y'] = (np.random.default_rng(3).random(len(t)) < 1 / (1 + np.exp(-(t.z_rating_model + z(t))))).astype(int)
+    space['QUESTIONS'] = ('weight', 'shape', 'venue', 'interaction')
+    checks = space['run']('serve', space['prepare'](t), 20)['checks']
+    return {k for k, c in checks.items() if c['p'] < .01 and c['delta'] < 0 and c['fake_better'] < .05}
+
+
+def test_tennis_round_matches_program_and_upload_rules(tmp_path):
+    from datetime import date
+    space, t = tennis_rows(400)
+    cfg = D.read(D.ROUNDS[3])
+    assert cfg['platform'] == 'tennis' and set(cfg['order']) == set(space['DIMS']) and set(cfg['labels']) <= set(D.LABELS)
+    path = tmp_path / 'tennis.0.csv'
+    t.assign(y=0).to_csv(path, index=False)
+    D.colab_queue.validate_domain_csv(path, 'tennis', date(2026, 11, 30), set())
+    for bad in ('z_form_odds', 'z_level_bet365', 'z_pressure_back', 'z_level_lay', 'z_rest_x'):
+        t.assign(y=0, **{bad: 1.91}).to_csv(path, index=False)
+        with pytest.raises(ValueError, match='column not allowed'):
+            D.colab_queue.validate_domain_csv(path, 'tennis', date(2026, 11, 30), set())
+
+
+def test_tennis_result_does_not_depend_on_who_is_listed_first():
+    space, t = tennis_rows(800)
+    t['y'] = np.arange(800) % 2
+    swap = t.assign(y=1 - t.y, **{c: -t[c] for c in t if c.startswith('z_') and c != 'z_h2h_n'})
+    a, b = space['prepare'](t), space['prepare'](swap)
+    pd.testing.assert_frame_equal(a, b)
+    assert (a.b1 >= 0).all()
+    side = np.where(t.z_rating_model < 0, -1, 1)
+    assert np.allclose(a.m_rating, side * (t.z_rating_surface - t.z_rating_overall))                         # 場地對整體嘅份額
+    assert np.allclose(a.m_pressure, side * (.6 * t.z_pressure_edge + .4 * t.z_pressure_big))
+
+
+def test_tennis_training_stops_two_weeks_before_each_test_block():
+    space, t = tennis_rows(6000)
+    t['y'] = 0
+    space['prepare'](t)
+    day = t.date.rank(method='dense').astype(int).to_numpy() - 1
+    when = pd.to_datetime(t.date)
+    folds = space['folds_of'](day)
+    assert len(folds) == 6
+    for tr, te in folds:
+        assert tr.any() and (when[te].min() - when[tr].max()).days >= 14
+
+
+def test_tennis_checks_only_flag_what_was_planted():
+    assert tennis_checks(lambda t: 0 * t.z_serve_edge) == set()
+    assert tennis_checks(lambda t: .6 * t.z_form_edge) == set()                                       # 其他維度嘅作用唔入發球數
+    assert 'weight' in tennis_checks(lambda t: .8 * t.z_serve_edge)
+    assert 'venue' in tennis_checks(lambda t: 1.5 * t.z_serve_edge * np.where(t.tour == 'WTA', 1, -.43))

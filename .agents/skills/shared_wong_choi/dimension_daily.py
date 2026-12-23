@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """每日自動揀一個評分維度，放入 Colab 隊列深入查；每個旺財各自一轉、各自一日一單。只出研究結果，永遠唔改評分。
-（I10，EXP-20261224-01 香港馬；I11，EXP-20261224-32 澳洲馬；I12，EXP-20261224-34 NBA）
+（I10，EXP-20261224-01 香港馬；I11，EXP-20261224-32 澳洲馬；I12，EXP-20261224-34 NBA、EXP-20261224-37 網球）
 
 掛喺 run_colab_queue.sh 開工之前（每 30 分鐘），每個旺財一日最多入一單，全部行完一轉就停。
 一轉（round）嘅資料表、次序同門檻寫死喺 resources/dimension_daily_*.json；要開新一轉就換新表同改 round，
@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / 'scripts'))
 import colab_queue  # noqa: E402
 
-ROUNDS = tuple(HERE / 'resources' / n for n in ('dimension_daily_round.json', 'dimension_daily_au.json', 'dimension_daily_nba.json'))
+ROUNDS = tuple(HERE / 'resources' / n for n in ('dimension_daily_round.json', 'dimension_daily_au.json', 'dimension_daily_nba.json', 'dimension_daily_tennis.json'))
 REMOTE = HERE / 'dimension_deep_remote.py'
 OUTPUT = '/content/dimension.json'
 START_HOUR, TIMEOUT = 6, 5400

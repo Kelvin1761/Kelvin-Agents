@@ -1183,7 +1183,7 @@ def test_existing_attempt_directory_fails_without_reuse(env):
     assert q.items('done')[0][1]['attempt_serial'] == 2
 
 
-HEAD = {'au': ('race_id,date,z_wt_x', '{0}|{0} Randwick Race 1-8|1,{0},1'), 'nba': ('game_id,date,z_rest_x', '401,{0},1'), 'tennis': ('match_id,date,tour,z_rest_x', '9,{0},ATP,1')}
+HEAD = {'au': ('race_id,date,z_wt_x', '{0}|{0} Randwick Race 1-8|1,{0},1'), 'nba': ('game_id,date,z_rest_x', '401,{0},1'), 'tennis': ('match_id,date,tour,z_h2h_n', '9,{0},ATP,1')}
 
 
 def _domain_csv(tmp_path, domain, day='2026-11-10', header='', cell=''):
