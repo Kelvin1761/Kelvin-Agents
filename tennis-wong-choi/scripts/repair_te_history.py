@@ -75,6 +75,14 @@ def fixtures_by_day(conn, since: str, until: str) -> dict:
     return out, names
 
 
+def disputed_pairs(conn, since: str, until: str) -> set:
+    """(日期, 球員組合)：賽程本身有爭議，就算兩位球員喺其他日子確認到身份，嗰場都唔補。"""
+    return {(day, frozenset((identity.terminal_canonical_id(conn, a), identity.terminal_canonical_id(conn, b))))
+            for day, a, b in conn.execute(
+                "SELECT match_date, player_a_id, player_b_id FROM matches WHERE match_date BETWEEN ? AND ? "
+                "AND fixture_status='DISPUTED'", (since, until))}
+
+
 def resolve_identities(conn, pages: dict, fixtures: dict, names: dict):
     """{來源編號: {id, 證據}}。同一編號只可以對一個人、同一人只可以對一個編號、排名巡迴賽唔可以相反。"""
     votes = defaultdict(lambda: defaultdict(list))
@@ -146,6 +154,7 @@ def repair(conn, since: str, until: str) -> dict:
     fixtures, names = fixtures_by_day(conn, since, until)
     chosen, held = resolve_identities(conn, pages, fixtures, names)
     stats, added, seen_fixture, conflicts = Counter(), [], set(), conflicting_refs(pages)
+    disputed = disputed_pairs(conn, since, until)
 
     stored = {key for row in conn.execute(
         "SELECT provider_match_id, source_match_ref FROM player_match_history WHERE source_provider=? AND match_date BETWEEN ? AND ?",
@@ -169,6 +178,8 @@ def repair(conn, since: str, until: str) -> dict:
                 stats[f"{r.tour}_{'one' if any(known) else 'no'}_side_confirmed"] += 1
             elif r.match_source_ref in conflicts:
                 stats[f"{r.tour}_source_conflict"] += 1
+            elif (day, frozenset(x["id"] for x in known)) in disputed:
+                stats[f"{r.tour}_disputed_fixture"] += 1
             elif r.retired:
                 stats[f"{r.tour}_retired_held"] += 1
             elif r.match_source_ref in seen_fixture or already_known(conn, known[0]["id"], known[1]["id"], day):
@@ -205,8 +216,8 @@ def main(argv=None) -> int:
     if args.apply and args.allow_production and args.expect_added is None:
         parser.error("寫正式庫要有 --expect-added（副本核對過嘅場數）")
     if args.plan:
-        if args.plan.resolve() == args.db.resolve():
-            parser.error("計劃檔唔可以同資料庫同一個檔")
+        if args.plan.resolve() in (args.db.resolve(), PRODUCTION.resolve()):
+            parser.error("計劃檔唔可以係資料庫")
         args.plan.write_text("{}", encoding="utf-8")        # 寫唔到就喺掂資料庫之前停
     if not args.db.is_file():
         parser.error(f"搵唔到資料庫：{args.db}")

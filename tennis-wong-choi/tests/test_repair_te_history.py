@@ -111,6 +111,22 @@ def test_conflicting_winner_retirement_and_disputed_fixture_are_held(tmp_path, m
     assert _history(conn) == []
 
 
+def test_disputed_fixture_is_held_even_when_other_days_confirm_both_players(tmp_path, monkeypatch):
+    conn = _setup(tmp_path, monkeypatch)
+    for pid, name in ((1, "Lucia Bronzetti"), (2, "Sofia Avataneo")):
+        _player(conn, pid, name)
+    won, early = _result("ITF W35 Rome", "Bronzetti L.", "Avataneo S."), "2026-11-10"
+    _fixture(conn, 1, 2, early)
+    _fixture(conn, 1, 2)
+    conn.execute("UPDATE matches SET fixture_status='DISPUTED' WHERE match_date=?", (DAY,))
+    chosen, _ = rep.resolve_identities(conn, {early: (1, [won])}, *rep.fixtures_by_day(conn, early, DAY))
+    monkeypatch.setattr(rep, "resolve_identities", lambda *_: (chosen, {}))
+    assert _run(conn, monkeypatch, [won])["stats"]["WTA_disputed_fixture"] == 1
+    assert _history(conn) == []
+    conn.execute("UPDATE matches SET fixture_status='NOT_LISTED' WHERE match_date=?", (DAY,))     # 只係冇再列出，唔係有爭議
+    assert _run(conn, monkeypatch, [won])["stats"]["added_matches"] == 1
+
+
 def test_unexpected_count_rolls_everything_back(tmp_path, monkeypatch):
     conn = _setup(tmp_path, monkeypatch)
     _player(conn, 1, "Lucia Bronzetti")
