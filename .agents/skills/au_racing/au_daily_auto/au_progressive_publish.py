@@ -249,7 +249,10 @@ class ProgressivePublisher:
                 data = read_json(path, {})
             except (OSError, ValueError):
                 continue
-            rejected.update(data.get("publication_rejected") or data.get("rejected") or {})
+            if isinstance(data, dict):
+                found = data.get("publication_rejected") or data.get("rejected") or {}
+                if isinstance(found, dict):
+                    rejected.update(found)
         if rejected:
             known = self.runlog.data.setdefault("publication_rejected", {})
             for name, reason in rejected.items():
@@ -258,6 +261,7 @@ class ProgressivePublisher:
     def finish(self) -> dict:
         started = time.monotonic()
         timeout = float(os.environ.get("WC_AU_PUBLICATION_DRAIN_SECONDS", "3600"))
+        timeout_error = None
         try:
             self._start()
             (self.root / "done").touch()
@@ -270,21 +274,46 @@ class ProgressivePublisher:
                     break
                 except subprocess.TimeoutExpired:
                     progress = read_json(self.root / "result.json", {})
+                    if not isinstance(progress, dict) or not isinstance(progress.get("published", {}), dict):
+                        progress = {}
                     self.runlog.step("progressive-publication", "draining",
                                      published=len(progress.get("published", {})),
                                      queued=len(self.queue["jobs"]))
+        except TimeoutError as exc:
+            self.abort()
+            self._keep_worker_rejections()
+            timeout_error = f"{type(exc).__name__}: {exc}"
         except BaseException:
             self.abort()
             self._keep_worker_rejections()
             raise
         result = read_json(self.root / "result.json", {})
-        if self.process.returncode != 0 or not result.get("finished"):
+        if not isinstance(result, dict) or not isinstance(result.get("published", {}), dict):
+            result = {}
+        rejected = result.get("rejected", {})
+        result["rejected"] = ({str(n): r if isinstance(r, str) else "拒收原因紀錄損壞"
+                               for n, r in rejected.items()} if isinstance(rejected, dict) else {})
+        if timeout_error:
+            published = result.get("published", {})
+            result["published"] = {j["meeting"]: j["id"] for j in self.queue["jobs"]
+                                   if published.get(j["meeting"]) == j["id"]}
+            result["worker_error"] = timeout_error
+            result["timeout"] = True
+            result["complete"] = False
+        if not timeout_error and (self.process.returncode != 0 or not result.get("finished")):
             result["complete"] = False
             result["worker_error"] = f"publisher exit={self.process.returncode}; {self.root / 'worker.out'}"
         missing = [j["meeting"] for j in self.queue["jobs"]
                    if result.get("published", {}).get(j["meeting"]) != j["id"]
-                   and j["meeting"] not in result.get("rejected", {})]
-        result["pending"] = sorted(set(result.get("pending", [])) | set(missing))
+                   and (timeout_error or j["meeting"] not in result.get("rejected", {}))]
+        result["pending"] = (sorted(set(missing)) if timeout_error else
+                             sorted(set(result.get("pending", [])) | set(missing)))
+        if timeout_error:
+            # 跟 run failed 嗰條通知一齊講，唔另外發。worker 可能上咗網但未寫低回執，所以只講「未確認」。
+            result["worker_error"] = (
+                "澳洲晚上發佈超時，今晚唔出投注卡。"
+                f"已確認上網：{'、'.join(sorted(result['published'])) or '冇'}；"
+                f"未確認上網：{'、'.join(result['pending']) or '冇'}（{timeout_error}）")
         result["complete"] = bool(result.get("complete") and not result["pending"]
                                   and not result.get("rejected"))
         result.update(copy_seconds=round(self.copy_seconds, 4), input_bytes=self.copy_bytes,

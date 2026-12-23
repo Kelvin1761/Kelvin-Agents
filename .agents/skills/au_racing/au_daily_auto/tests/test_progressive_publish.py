@@ -400,8 +400,10 @@ def test_drain_timeout_cannot_leave_an_upload_running(tmp_path, monkeypatch):
         P.atomic_json(publisher.root/'result.json', {'rejected': {'Beta': 'digest'}})
         (publisher.root/'batches').mkdir(exist_ok=True)
         P.atomic_json(publisher.root/'batches'/'0002.json', {'publication_rejected': {'Gamma': 'dead field'}})
-        with pytest.raises(TimeoutError, match='deadline'):
-            publisher.finish()
+        result = publisher.finish()
+        assert result['timeout'] and not result['complete']
+        assert 'deadline' in result['worker_error']
+        assert result['pending'] == [publisher.queue['jobs'][0]['meeting']]
         assert log.data['publication_rejected'] == {'Beta': 'digest', 'Gamma': 'dead field'}
         assert publisher.process.poll() is not None
     finally:
@@ -663,3 +665,40 @@ def test_cleanup_ignores_linked_base_and_non_regular_evidence(tmp_path):
     P.cleanup_completed_spools(base, base / '7', now=10_000_000)
     assert not (base / '0').exists()
     assert (base / '1').exists()
+
+@pytest.mark.parametrize('contents', [None, '{broken', json.dumps({'published': {}}),
+                                      json.dumps({'published': {}, 'rejected': {'Alpha': None}})])
+def test_timeout_missing_or_corrupt_result_fails_closed(tmp_path, monkeypatch, contents):
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    publisher = P.ProgressivePublisher(S, log, [])
+    publisher.queue['jobs'] = [{'id': '1', 'meeting': 'Alpha'}]
+    process = Mock(returncode=-15)
+    publisher.process = process
+    monkeypatch.setattr(publisher, '_start', lambda: None)
+    monkeypatch.setattr(publisher, 'abort', lambda: None)
+    monkeypatch.setenv('WC_AU_PUBLICATION_DRAIN_SECONDS', '0')
+    if contents is not None:
+        (publisher.root / 'result.json').write_text(contents)
+    result = publisher.finish()
+    assert result['timeout'] and not result['complete']
+    assert not result.get('published')
+    assert result['pending'] == ['Alpha']
+    assert '未確認上網：Alpha' in str(log.data['errors'])
+
+
+def test_timeout_pending_is_derived_from_exact_job_ids(tmp_path, monkeypatch):
+    log = S.RunLog('evening', S.date(2026, 10, 23), tmp_path / 'run.json', notify=False)
+    publisher = P.ProgressivePublisher(S, log, [])
+    publisher.queue['jobs'] = [{'id': '1', 'meeting': 'Alpha'}, {'id': '2', 'meeting': 'Beta'}]
+    publisher.process = Mock(returncode=-15)
+    monkeypatch.setattr(publisher, '_start', lambda: None)
+    monkeypatch.setattr(publisher, 'abort', lambda: None)
+    monkeypatch.setenv('WC_AU_PUBLICATION_DRAIN_SECONDS', '0')
+    P.atomic_json(publisher.root / 'result.json', {
+        'published': {'Alpha': '1', 'Beta': 'old'}, 'pending': ['Alpha'], 'rejected': {}})
+    result = publisher.finish()
+    assert result['pending'] == ['Beta']
+    assert result['published'] == {'Alpha': '1'}
+    assert result['timeout'] and not result['complete']
+    text = str(log.data['errors'])
+    assert '已確認上網：Alpha' in text and '未確認上網：Beta' in text

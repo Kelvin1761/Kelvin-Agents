@@ -96,7 +96,9 @@ def summarise(run: dict) -> tuple[str, str]:
 
     errs = run.get("errors") or []
     for e in errs[:3]:
-        lines.append(f"❌ {e.get('step')}: {str(e.get('message'))[:100]}")
+        # 發佈超時嗰句有齊已確認／未確認場次名單，唔可以切走一半。
+        limit = 500 if e.get("step") == "progressive-publication" else 100
+        lines.append(f"❌ {e.get('step')}: {str(e.get('message'))[:limit]}")
     pending = sorted({m.get("status") for m in run.get("meetings_processed") or []}
                      & {"pending_extraction", "pending_results", "partial_results",
                         "refresh_deferred", "awaiting_source",

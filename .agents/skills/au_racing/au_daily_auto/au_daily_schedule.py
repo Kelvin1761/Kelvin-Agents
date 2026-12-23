@@ -7223,7 +7223,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
         if publisher is not None:
             result = publisher.finish()
             temporary = temporary or not result.get("complete", False)
-            ok = bool(result.get("published") or result.get("complete"))
+            ok = bool(result.get("published") or result.get("complete")) and not result.get("timeout")
         else:
             evidence_ok = step_prediction_evidence(runlog, analysed)
             if not evidence_ok:
