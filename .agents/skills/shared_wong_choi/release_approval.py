@@ -60,6 +60,12 @@ def _run_gate_in_clean_clone(repo: Path, commit: str, check_name: str):
         )
         if checked_out.returncode != 0:
             raise ReleaseError("approval commit is not available in clean checkout")
+        # clone 嘅 origin/main 係來源嘅**本機** main，可以落後好多日；對返真 origin/main，
+        # 閘先知今次實際改咗咩（heavy_test_scope）。對唔到就停，唔可以憑錯嘅範圍跳過測試。
+        upstream = _run(repo, "git", "rev-parse", "--verify", "-q", "refs/remotes/origin/main", check=False)
+        if upstream.returncode != 0 or _run(clone, "git", "update-ref", "refs/remotes/origin/main",
+                                            upstream.stdout.strip(), check=False).returncode != 0:
+            raise ReleaseError("clean checkout could not align origin/main")
         for marker in repo.glob(".wongchoi_*root"):
             shutil.copy2(marker, clone / marker.name)
         receipt = run_gate(clone, check_name, commit=commit,

@@ -27,6 +27,12 @@ cd "$PROJECT_ROOT"
 # 個 wrapper 會 ff** —— 其餘四個更新 code 全靠 AU 啱啱好有開工帶挈。AU 一停，
 # 佢哋就無限期跑舊 code 而冇任何嘢會投訴。失敗唔會阻開工（見個 script 頭）。
 /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" "$PROJECT_ROOT" || true
+# 主 checkout（開新 AI session 用佢嘅 AGENTS.md 同 hooks）都要跟 main。2026-12-23 發現停咗喺兩日前，
+# 新規則同自動筆記上咗線都冇人用到。只喺佢停喺 main 先快進；有改動撞到會自己拒絕。
+MAIN_CHECKOUT="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+if [ -n "$MAIN_CHECKOUT" ] && [ "$(git -C "$MAIN_CHECKOUT" branch --show-current)" = main ]; then
+  git -C "$MAIN_CHECKOUT" merge --ff-only --quiet origin/main || true      # 上面啱啱 fetch 過，refs 共用
+fi
 rc=0
 /usr/bin/python3 "$SCRIPT_DIR/central_daily_maintenance.py" || rc=$?
 

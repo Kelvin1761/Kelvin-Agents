@@ -233,3 +233,20 @@ def test_repo_marks_the_experiment_index_union():
     root = Path(__file__).resolve().parents[4]
     lines = (root / ".gitattributes").read_text(encoding="utf-8").splitlines()
     assert f"{INDEX} merge=union" in lines
+
+
+def test_clean_clone_sees_the_real_origin_main_not_a_stale_local_main(repo, monkeypatch):
+    from shared_wong_choi import release_gate
+    stale = git(repo, "rev-parse", "main")
+    upstream = other_agent_lands(repo, {"other.py": "OTHER = 1\n"})
+    git(repo, "fetch", "-q", "origin")
+    assert stale != upstream
+    seen = []
+    monkeypatch.setattr(release_gate, "run_gate",
+                        lambda clone, *a, **kw: seen.append(git(clone, "rev-parse", "origin/main")))
+    release_approval._run_gate_in_clean_clone(repo, upstream, "quick")
+    assert seen == [upstream]
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    with pytest.raises(release_approval.ReleaseError, match="align"):
+        release_approval._run_gate_in_clean_clone(repo, upstream, "quick")
+    assert len(seen) == 1
