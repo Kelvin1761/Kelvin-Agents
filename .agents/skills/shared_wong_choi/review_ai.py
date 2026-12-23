@@ -397,9 +397,18 @@ def fact_check(narrative: str, review: dict) -> tuple[str, list[str]]:
     return "".join(kept), dropped
 
 
+def _direction_reversed(cohort: dict, direction: str) -> bool:
+    """跨日 CI 唔包 0 而方向相反先算寫反；實際好過預期（殘差正）= 模型低估。"""
+    ci = cohort.get("trail_model_ci_pp")
+    if not isinstance(ci, (list, tuple)) or len(ci) != 2 or None in ci:
+        return False
+    return ci[1] < 0 if direction == "model_under" else ci[0] > 0
+
+
 def check_hypotheses(hyps: list, review: dict, domain: str = "hkjc") -> tuple[list[dict], list[dict]]:
     """→ (語法 OK, 拒絕＋原因)。條件只准用當日 cohorts 嘅組別、≤2 個、方向合法。"""
-    allowed = {c.get("cohort") for c in review.get("cohorts") or []}
+    stats = {c.get("cohort"): c for c in review.get("cohorts") or []}
+    allowed = set(stats)
     ok, bad = [], []
     for h in (hyps or [])[:MAX_HYP]:
         if not isinstance(h, dict):
@@ -417,6 +426,8 @@ def check_hypotheses(hyps: list, review: dict, domain: str = "hkjc") -> tuple[li
             reason = "用賽後 SP 分組（洩漏）"
         elif h.get("direction") not in ("model_under", "model_over"):
             reason = "方向唔合法"
+        elif len(cond) == 1 and _direction_reversed(stats[cond[0]], h["direction"]):
+            reason = "方向寫反（跨日殘差方向相反）"
         (bad if reason else ok).append(dict(h, cohort=cond, **({"rejected": reason} if reason else {})))
     return ok, bad
 
