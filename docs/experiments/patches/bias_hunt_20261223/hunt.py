@@ -1,11 +1,11 @@
-"""EXP-20261223-21 遠端／本機都行到：hunt.py <in_dir> <out.json> [null 次數]。見協議。"""
+"""EXP-20261223-21 遠端／本機都行到：hunt.py [<in_dir> <out.json> [null 次數]]，冇參數 = Colab /content。見協議。"""
 import json, sys, time
 from itertools import combinations
 from pathlib import Path
 import lightgbm as lgb, numpy as np, pandas as pd
 from scipy.stats import norm
 from sklearn.linear_model import LogisticRegression
-inp, outp = Path(sys.argv[1]), Path(sys.argv[2]); NULL = int(sys.argv[3]) if len(sys.argv) > 3 else 100
+A = [a for a in sys.argv[1:] if not a.startswith('-')]; inp, outp = (Path(A[0]), Path(A[1])) if len(A) > 1 else (Path('/content'), Path('/content/bias.json')); NULL = int(A[2]) if len(A) > 2 else 100
 lg = lambda p: np.log(np.clip(p, 1e-4, 1 - 1e-4) / (1 - np.clip(p, 1e-4, 1 - 1e-4))); sg = lambda z: 1 / (1 + np.exp(-z)); ll = lambda y, z: np.logaddexp(0, z) - y * z
 PAR = dict(objective="binary", learning_rate=.03, num_leaves=8, min_data_in_leaf=200, lambda_l2=10, feature_fraction=.5, bagging_fraction=.8, bagging_freq=1, verbosity=-1, seed=20261223, deterministic=True, force_row_wise=True)
 def holm(p):
@@ -29,7 +29,7 @@ def test(r, day, n_boot=2000):   # 賽日 cluster
 def seg(mask, r, day):
     rr, dd = r[mask], day[mask]; m = rr.mean(); s = pd.Series(rr - m).groupby(dd).sum(); k = len(s); se = np.sqrt((s ** 2).sum() * k / max(k - 1, 1)) / len(rr); return m, se, k
 res = {}
-for f in sorted(inp.rglob("*.csv.gz")):
+for f in sorted(inp.glob("*.csv.gz")):
     t0 = time.time(); name = f.name.split(".")[0]; d = pd.read_csv(f); y = d.y.to_numpy(float); day = d.date.rank(method="dense").astype(int).to_numpy(); B = d[["b1", "b2"]].to_numpy() if "b2" in d else lg(d[["b1"]].to_numpy())
     F = d.drop(columns=["date", "unit", "y"]); cats = {}
     for c in F.columns:
