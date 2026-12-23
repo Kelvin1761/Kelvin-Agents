@@ -2,6 +2,12 @@
 from __future__ import annotations
 
 import math
+import pytest
+
+@pytest.fixture(autouse=True)
+def _version(monkeypatch):
+    monkeypatch.setattr(pm, "ELO_VERSION", "v1")
+    monkeypatch.setattr(pm, "ELO_V2_SINCE", None)
 
 from tennis_wc.model.features.elo import elo_probability
 from tennis_wc.model import match as pm
@@ -58,3 +64,25 @@ def test_shadow_is_absent_when_a_player_has_no_start_of_day_rating():
 
 def test_a_malformed_shadow_never_raises():
     assert pm.predict_match_probability(_snapshot({"player_a": "nonsense"}))["shadow"] is None
+
+
+def test_v2_is_exactly_the_validated_shadow_and_keeps_v1_beside_it(monkeypatch):
+    v1 = pm.predict_match_probability(_snapshot(SHADOW))
+    monkeypatch.setattr(pm, "ELO_VERSION", "v2")
+    v2 = pm.predict_match_probability(_snapshot(SHADOW))
+    assert v2["player_a_probability"] == v1["shadow"]["player_a_probability"]
+    assert v2["elo_base_logit"] == v1["shadow"]["elo_base_logit"]
+    assert v2["rollback"]["player_a_probability"] == round(v1["player_a_probability"], 6)
+    assert v2["elo_version"] == "v2" and "shadow" not in v2
+    weights = {c["name"]: c["weight"] for c in v2["components"]}
+    assert (weights["surface_elo_edge"], weights["overall_elo_edge"]) == (0.35, 0.65)
+    other = lambda out: [c for c in out["components"] if "elo_edge" not in c["name"]]
+    assert other(v1) == other(v2)
+
+
+def test_v2_falls_back_whole_match_when_one_player_has_no_rating(monkeypatch):
+    for backbone in (None, "bad", {**SHADOW, "player_b": {"overall": None, "surface": None}}):
+        v1 = pm.predict_match_probability(_snapshot(backbone))
+        monkeypatch.setattr(pm, "ELO_VERSION", "v2")
+        assert pm.predict_match_probability(_snapshot(backbone)) == {**v1, "elo_code": "v2"}
+        monkeypatch.setattr(pm, "ELO_VERSION", "v1")

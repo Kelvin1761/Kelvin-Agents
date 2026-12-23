@@ -23,6 +23,19 @@ _PROVIDER_PLACEHOLDERS = ",".join("?" for _ in ELO_PROVIDERS)
 
 
 def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = None) -> dict:
+    """重建評分。新版做緊正式嗰陣，任何一步失敗都清走新版評分：過期評分唔可以扮最新，成場退返舊版。"""
+    try:
+        return _build_sackmann_elo(initial_rating, k_factor)
+    except Exception:
+        from tennis_wc.model import match
+        if match.ELO_VERSION == "v2":
+            with get_connection() as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='player_elo_history_v2'").fetchone():
+                    conn.execute("DELETE FROM player_elo_history_v2")
+        raise
+
+
+def _build_sackmann_elo(initial_rating: float, k_factor: float | None) -> dict:
     """
     Build deterministic Elo ratings from the stored match corpus.
 
@@ -73,6 +86,7 @@ def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = 
     def k_for(played: int) -> float:
         return float(k_factor) if k_factor is not None else elo_k_factor(played)
 
+    v2_error = None
     with get_connection() as conn:
         from tennis_wc.model import elo_history
 
@@ -210,10 +224,16 @@ def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = 
             conn.execute("SAVEPOINT elo_shadow_v2")
             shadow_written = elo_history.replace_post_match(conn, post_rows)
             conn.execute("RELEASE SAVEPOINT elo_shadow_v2")
-        except Exception:
+        except Exception as exc:
             conn.execute("ROLLBACK TO SAVEPOINT elo_shadow_v2")
             conn.execute("RELEASE SAVEPOINT elo_shadow_v2")
             shadow_written = 0
+            from tennis_wc.model import match
+            if match.ELO_VERSION == "v2":
+                v2_error = exc          # 舊版評分照保存；外層會清走新版
+
+    if v2_error is not None:
+        raise RuntimeError("Elo v2 rebuild failed; falling back to v1") from v2_error
 
     return {
         "players_rated": len(overall),

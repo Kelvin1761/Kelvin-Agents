@@ -48,6 +48,13 @@ WEIGHTS = {**ELO_BACKBONE_WEIGHTS, **NUDGE_GAINS}
 SHADOW_BACKBONE_VERSION = "elo-v2-start-of-day.surface-0.35"
 SHADOW_SURFACE_WEIGHT = 0.35
 
+# 正式版用邊套實力分（EXP-20261224-38，D5）。v2 = 上面嗰套，只喺兩位球員都有開波前評分時用，
+# 否則成場照用舊版，唔會兩把尺撈埋；兩套都會寫低，方便撤回監察。退回 = 改返 "v1"。
+# 轉 "v2" 要 Kelvin 批（D5），同時填上線日期。
+ELO_VERSION = "v1"
+ELO_V2_SINCE: str | None = None
+ELO_V2_LABEL = "實力分用開波前最新評分・試上線"
+
 # Cap the total nudge so secondary signals cannot fully override the Elo base.
 _MAX_TOTAL_NUDGE = 1.20
 
@@ -358,11 +365,21 @@ def _combine_components(components: list[Component]) -> tuple[float, float, floa
 
 def predict_match_probability(feature_snapshot: dict) -> dict:
     components = _component_probabilities(feature_snapshot)
-    active_components = [component for component in components if _is_active_component(component)]
     probability_a, base_logit, total_nudge = _combine_components(components)
+    shadow = _shadow_prediction(feature_snapshot, total_nudge)
+    versions: dict = {"shadow": shadow}
+    if ELO_VERSION == "v2" and shadow is not None:
+        versions = {"elo_version": "v2",
+                    "rollback": {"version": "v1", "elo_base_logit": round(base_logit, 6),
+                                 "player_a_probability": round(probability_a, 6)}}
+        probability_a, base_logit = shadow["player_a_probability"], shadow["elo_base_logit"]
+        components = _with_v2_backbone(components, feature_snapshot["shadow_backbone"])
+    if ELO_VERSION == "v2":
+        versions["elo_code"] = "v2"      # 定價嗰刻行緊邊版 code（退返舊版嗰場都有）：精選靠佢剔走切版前嘅舊價
+    active_components = [component for component in components if _is_active_component(component)]
     total_weight = sum(component.weight for component in active_components)
     return {
-        "shadow": _shadow_prediction(feature_snapshot, total_nudge),
+        **versions,
         "player_a_probability": probability_a,
         "player_b_probability": 1 - probability_a,
         "active_weight": total_weight,
@@ -382,6 +399,28 @@ def predict_match_probability(feature_snapshot: dict) -> dict:
     }
 
 
+def _shadow_edges(backbone: dict) -> tuple[float, float] | None:
+    """(場地, 整體) 勝算；任何一位冇開波前整體評分就 None。"""
+    a, b = backbone["player_a"], backbone["player_b"]
+    if a.get("overall") is None or b.get("overall") is None:
+        return None
+    a_surface = a.get("surface") if a.get("surface") is not None else a["overall"]
+    b_surface = b.get("surface") if b.get("surface") is not None else b["overall"]
+    return (elo_probability(float(a_surface), float(b_surface)),
+            elo_probability(float(a["overall"]), float(b["overall"])))
+
+
+def _with_v2_backbone(components: list[Component], backbone: dict) -> list[Component]:
+    """顯示同有效比重都跟正式版實際用嗰套評分。"""
+    p_surface, p_overall = _shadow_edges(backbone)
+    swap = {"surface_elo_edge": (p_surface, SHADOW_SURFACE_WEIGHT),
+            "overall_elo_edge": (p_overall, 1 - SHADOW_SURFACE_WEIGHT)}
+    missing = {"missing_surface_elo", "missing_overall_elo"}
+    return [Component(c.name, *swap[c.name], "Start-of-day Elo (v2)",
+                      tuple(w for w in c.warnings if w not in missing))
+            if c.name in swap else c for c in components]
+
+
 def _shadow_prediction(feature_snapshot: dict, total_nudge: float) -> dict | None:
     """The same nudges on the shadow backbone. None when either player has no
     start-of-day rating -- production prices those on nudges alone, and a
@@ -390,13 +429,10 @@ def _shadow_prediction(feature_snapshot: dict, total_nudge: float) -> dict | Non
         shadow = feature_snapshot.get("shadow_backbone")
         if not shadow:
             return None
-        a, b = shadow["player_a"], shadow["player_b"]
-        if a.get("overall") is None or b.get("overall") is None:
+        edges = _shadow_edges(shadow)
+        if edges is None:
             return None
-        p_overall = elo_probability(float(a["overall"]), float(b["overall"]))
-        a_surface = a.get("surface") if a.get("surface") is not None else a["overall"]
-        b_surface = b.get("surface") if b.get("surface") is not None else b["overall"]
-        p_surface = elo_probability(float(a_surface), float(b_surface))
+        p_surface, p_overall = edges
         base = (SHADOW_SURFACE_WEIGHT * _logit(p_surface)
                 + (1 - SHADOW_SURFACE_WEIGHT) * _logit(p_overall))
         probability_a = _clamp(_sigmoid(base + total_nudge), 0.02, 0.98)
