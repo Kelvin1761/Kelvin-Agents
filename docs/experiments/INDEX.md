@@ -1059,3 +1059,4 @@
 - [EXP-20261223-21](EXP-20261223-21-hkjc-hemisphere-maturity.md) — HKJC 南北半球×年輕馬：功效 25–42% → UNRESOLVABLE；補返 1,004 匹出生地（缺值=現役，會洩漏）
 - [EXP-20261223-22](EXP-20261223-22-hkjc-sire-distance-new-trip.md) — HKJC 父系×路程（初出／首次增程）：dev Δll −0.00004 CI 跨零 → REJECT
 - [EXP-20261223-23](EXP-20261223-23-hkjc-sex-description.md) — HKJC 性別／閹割：公馬雌馬樣本太少，只描述
+- [EXP-20261223-24](EXP-20261223-24-hkjc-weight-ratio.md) — HKJC 負磅÷體重：設計季 −0.02pp/SD，同體重相關 −0.76，冇獨立訊號 → 唔開判決
