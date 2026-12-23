@@ -2,9 +2,13 @@ name: 檢查
 
 # Runs the same gates as ./檢查.sh, minus the ones that need the private data
 # root (that lives on Kelvin's Mac, not in the repo).
+#
+# 每日一次（2026-12-23，repo 改私人）：私人 repo 每月約 2,000 分鐘，用完連機外監察都會停；
+# 之前每次 push 都跑，一星期 627 次 × 13 分鐘。每次發佈喺部 Mac 已經跑齊同一套全套測試，
+# 呢度淨係捉「喺另一部機、另一個 Python 裝唔裝得起」。要即刻跑就用 workflow_dispatch。
 on:
-  push:
-  pull_request:
+  schedule:
+    - cron: "41 17 * * *"
   workflow_dispatch:
 
 jobs:
