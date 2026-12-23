@@ -247,7 +247,8 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
 ### Colab 研究運算
 
 AU、HKJC、NBA、網球共用一個 Colab 帳戶。同一個 macOS 用戶下，Claude Code、Codex、agy 共用同一次授權，換 AI 帳戶唔使重新登入。
-Colab 只做研究重運算；日常評分、覆盤、發佈由本機排程負責。預設：歷史數據答得到嘅研究就上 Colab，唔好喺 8GB 本機跑大回放。
+Colab 主要做研究重運算；日常評分、覆盤、發佈由本機排程負責。**唯一正式評分例外：HKJC 混合排名**（EXP-20261222-38）——
+Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇變嘅上一份，否則退返原有引擎。預設：歷史數據答得到嘅研究就上 Colab，唔好喺 8GB 本機跑大回放。
 **任何時候都係 Colab 優先（Kelvin 2026-12-22）**：唔使等本機忙或者佢打機先轉過去。只有唔准上載嘅資料（holdout、賠率、帳密、未批嘅資料）、正式排程，同幾秒就跑完嘅嘢先留本機；上載守門照舊，唔准為咗用 Colab 而繞過。
 
 | 要做咩 | 用咩 |
@@ -487,7 +488,8 @@ assert 緊兩個冇 merge 過嘅嘢 —— `rating_series` 只存在於
   排名尺 PASS 而且差距唔變大（追市場軌），或者市場尺 B PASS（贏市場軌）。真錢落注只准用贏市場軌。實驗記錄一定要報差距變化。
 - **研究範圍（Kelvin 2026-11-25；同日更新：「唔好放棄改善同調整模型」）**：調權重／改 leaf 照做，目標係收窄同市場差距（追市場軌）；
   優先：失手研究（市場中模型唔中）搵出嘅假設、市場未有嘅新資料（逐駒段速、臨場變化，用 `--price early` 判）、
-  唔靠模型嘅價差／時機（EXP-20261121-31）。失手結果只可以出假設，唔准直接調（EXP-20261013-01）。NBA SGM 唔再開研究（只追蹤）。紙上 arm 照預先登記判決點收，
+  唔靠模型嘅價差／時機（EXP-20261121-31）。失手結果只可以出假設，唔准直接調（EXP-20261013-01）。**NBA SGM 研究已重開（Kelvin 2026-12-22／23，取代 11-25「唔再開」）**：方向係 SGM 配合退款優惠（Bet Return）同 Bonus Bet；
+  普通 ROI、連退款、Bonus Bet 三種計法分開報，先紙上，未證實唔落真錢。紙上 arm 照預先登記判決點收，
   唔准提早停（optional stopping）；總板 ⛔ 先提 Kelvin 決定停唔停。
 - **開實驗之前先跑功效預估**（`shared_racing/scripts/power_precheck.py`，合約 §6）：理想訊號都量唔到（PASS < 50%）就唔好開。
 - **改之前先量 baseline。** baseline 同 candidate 要行同一份語料、同一個時間窗。
@@ -753,7 +755,7 @@ Deploy wrapper：
   之前賽日嘅朝早更新紀錄（`morning_update`）照保留。SGM 卡同大細盤／網球一樣有 Sportsbet 連結（未結算先出）。
 - **S2 shadow（EXP-20261111-05）**：`nba_minutes.py` 計賽前時間特徵 → package `minutes_context` → 每條腿 `p_s2`（sidecar／ledger）。
   **唔入 `p_final`**；forward 判 MS2（S 份額 0.35）對現行 MS。
-- **大細盤精選排頂，SGM 只追蹤（Kelvin 2026-11-16）**：dashboard NBA「今日投注」精選放最頂、SGM 放下面；ROI 只計精選（見上面 ROI 口徑）。
+- **大細盤精選排頂（Kelvin 2026-11-16；SGM「只追蹤」已由 2026-12-22 重開研究取代，見「改模型嘅規矩」）**：dashboard NBA「今日投注」精選放最頂、SGM 放下面；ROI 只計精選（見上面 ROI 口徑）。
   **SGM 唔再發 Telegram**（同日，EXP-20261116-09）：21:00／部分場次 SGM card、朝早換單通知、傷停提示、覆盤 SGM 摘要全部停；
   content 只收精選 card、精選覆盤同 ROI 板。dashboard 照追蹤 SGM、穩膽停損照跑（暫停／S3 通知照發 primary）。
   開關：`nba_daily_schedule.SGM_TELEGRAM`（`True` 即恢復）。milestone 腿唔好剷：精選嘅模型機率就係借 milestone 腿嘅 `p_final`。
