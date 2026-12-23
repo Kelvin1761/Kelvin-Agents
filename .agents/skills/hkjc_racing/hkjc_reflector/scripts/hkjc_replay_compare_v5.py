@@ -493,7 +493,7 @@ def main():
     verdict = "PASS" if (pass1 and pass2 and pass3 and pass4) else "REJECT"
     print(f"v5.2 判決：{verdict}（log-loss CI 上界<0 {'✅' if pass1 else '❌'}｜AUC 下界>{AUC_GUARD} 而且 Gold／Good 點估計>−1pp {'✅' if pass2 else '❌'}｜好過 95% null {'✅' if pass3 else '❌'}｜頭二唔顯著變差 {'✅' if pass4 else '❌'}）")
     print(f"（舊 v5 護欄 Gold／Good CI 下界>−1pp：{'✅' if old_pass2 else '❌'} —— 只供對照）")
-    for line in coverage_lines(venue_coverage(B, C, test)) + engine_fingerprint.warnings([B[k] for k in test], engine_fingerprint.production()):
+    for line in coverage_lines(venue_coverage(B, C, test)) + engine_fingerprint.warnings([B[k] for k in {*devk, *test}], engine_fingerprint.production()):
         print(line)
 
 

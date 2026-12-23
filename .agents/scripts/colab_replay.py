@@ -1701,6 +1701,7 @@ def _load_dump_races(path: Path | str, platform: str = "au") -> list[dict[str, A
             if not line.strip():
                 continue
             row = json.loads(line)
+            row.pop("engine", None)   # 引擎指紋（I59）只作提示；對數只比分數，新舊格式先可以互比
             if "error" not in row:
                 races.append(row)
         return races

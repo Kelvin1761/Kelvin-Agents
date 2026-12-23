@@ -224,7 +224,6 @@ def run(args) -> int:
                         continue
             row = {
                 "arm": arm_name,
-                "engine": engine_id,
                 "date": day,
                 "meeting": md.name,
                 "race": race_no,
@@ -251,6 +250,7 @@ def run(args) -> int:
             row.pop("_provenance", None)
             row["meeting_dead_fields"] = dead
             row["policy_neutral"] = policy_neutral
+            row["engine"] = engine_id
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             written += 1
         print(f"{md.name}: {len(meeting_rows)} races  dead={dead or '-'} policy_neutral={policy_neutral}", file=sys.stderr)
