@@ -178,7 +178,7 @@ def evaluate(horse, race_date, table):
     delta, parts = score(row, figure, debut)
     return round(delta, 4), {'date': row[0], 'track': row[2], 'dist': row[3], 'going': row[4], 'time': row[5],
                              'tf': figure, 'order': row[6], 'field': row[7], 'debut': debut,
-                             'parts': {k: round(v, 4) for k, v in parts.items()}}
+                             'parts': {k: round(v, 4) + 0.0 for k, v in parts.items()}}
 
 
 def apply(horses, race_context=None):

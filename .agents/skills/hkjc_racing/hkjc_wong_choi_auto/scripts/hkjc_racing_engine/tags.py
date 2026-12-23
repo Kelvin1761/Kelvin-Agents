@@ -884,7 +884,7 @@ def _trial_tag(auto: dict) -> list[dict]:
            f"合共 {delta:+.2f} 原始分：名次 {parts['rank']:+.2f}、時間 {parts['time']:+.2f}、有試閘 {parts['present']:+.2f}。"
            + ("初出馬用較重比重。" if info.get("debut") else "")
            + "只計賽前 3–45 日、上仗之後最近一課；試閘未必有盡力。試上線・forward 監察中（EXP-20261223-10）。")
-    label = f"試閘 {info['order']}/{info['field']}" + (f"・{'快' if tf >= 0 else '慢'} {abs(tf):.1f} 秒/公里" if tf is not None else "")
+    label = f"試閘 {info['field']} 匹跑第 {info['order']}"
     return [_tag("trial", label, "good" if delta > 0 else "bad" if delta < 0 else "note", why=why, scored=True, impact=delta)]
 
 
