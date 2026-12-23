@@ -1039,7 +1039,7 @@ def test_failed_card_still_runs_forward_tests_and_keeps_the_error(tmp_path, monk
 def test_followup_error_neither_reruns_the_card_nor_stops_other_steps(tmp_path, monkeypatch):
     days = []
     names = set(re.findall(r'\b(step_\w+)\(', inspect.getsource(S._evening_followups)))
-    assert len(names) == 19
+    assert len(names) == 20
     for name in names:
         monkeypatch.setattr(S, name, mock.Mock(side_effect=lambda *a, **k: days.append(S.os.environ['WC_AU_RUN_DAY'])))
     monkeypatch.setattr(S, 'step_speed_shadow', mock.Mock(side_effect=RuntimeError('broken')))
@@ -1052,4 +1052,4 @@ def test_followup_error_neither_reruns_the_card_nor_stops_other_steps(tmp_path, 
     S.run_evening(log, _args(skip_speed_shadow=False), date(2026, 12, 21))
     finish.assert_called_once_with(log, True, False)
     alert.assert_called_once()
-    assert days == ['2026-12-21'] * 18 and 'WC_AU_RUN_DAY' not in S.os.environ
+    assert days == ['2026-12-21'] * 19 and 'WC_AU_RUN_DAY' not in S.os.environ

@@ -2413,6 +2413,23 @@ def step_post_review(runlog: RunLog, review_day: date) -> bool:
     return True
 
 
+def step_lagged_trip(runlog: RunLog, review_day: date) -> bool:
+    """延遲覆盤只記錄診斷，失敗唔影響每日 run。"""
+    script = POST_REVIEW.parents[2] / "shared_wong_choi" / "au_lagged_trip.py"
+    try:
+        rc, out = run_cmd([sys.executable, str(script), "daily", "--date",
+                           (review_day - timedelta(days=21)).isoformat()], timeout=120)
+        if rc:
+            runlog.step("lagged-trip", "failed", detail=error_excerpt(out, rc))
+            return False
+        skipped = '"status": "skipped"' in (out or "")
+        runlog.step("lagged-trip", "skipped" if skipped else "ok", detail=(out or "").strip()[-300:])
+        return True
+    except Exception as exc:  # noqa: BLE001
+        runlog.step("lagged-trip", "failed", detail=str(exc))
+        return False
+
+
 def step_trainer_residual_shadow(runlog: RunLog) -> bool:
     """EXP-20261125-08：練馬師剩餘表現表新版 vs 上一版 shadow（只比改寫咗舊歷史嘅版本），預先登記規則判到
     明顯差就自動將版本指針指返上一版並鎖定，推 primary Telegram。失敗唔阻 live 分析（引擎照讀現有指針）。"""
@@ -7254,6 +7271,7 @@ def _evening_followups(runlog: RunLog, args, review_day: date) -> None:
         lambda: step_post_review(runlog, review_day),
         lambda: step_benter_stage2(runlog, review_day),
         lambda: step_forward_tracker(runlog),
+        lambda: step_lagged_trip(runlog, review_day),
     )
     before = os.environ.get("WC_AU_RUN_DAY")
     os.environ["WC_AU_RUN_DAY"] = review_day.isoformat()     # 前向測試嘅到期日唔可以因為跨午夜而郁

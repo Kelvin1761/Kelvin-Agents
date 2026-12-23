@@ -1087,6 +1087,12 @@ def weekly(telegram: bool = False, today: str | None = None) -> dict:
         print(f"gap_report 失敗：{exc}", file=sys.stderr)
     prompt = OPUS_WEEKLY.format(reviews_dir=reviews_dir, since=since, until=until, ledger=ledger_path(),
                                 sweep_dir=sweep_dir, gap_report=gap_path)
+    try:                                   # 澳洲馬翌日冇比賽經過，三星期後先補到（I120）；只作描述
+        import au_lagged_trip
+        trips = au_lagged_trip.weekly_text(reviews_dir.parent / "reviews_lagged" / "au", Date.fromisoformat(until))
+        prompt += f"\n\n{trips}\n" if trips else ""
+    except Exception as exc:  # noqa: BLE001
+        print(f"au_lagged_trip 失敗：{exc}", file=sys.stderr)
     dirs = (reviews_dir, ledger_path().parent, sweep_dir)
     def colab_weekly():
         if os.environ.get("PYTEST_CURRENT_TEST"):
