@@ -2,7 +2,8 @@
 """每日維度深入查（EXP-20261224-01）：Colab 上面跑嘅一份，一次一個維度。永遠唔改評分。
 
 比較對象 = 現行混合排名分（引擎分＋新模型，逐季向前預測）；問「知道混合分之後，呢個維度仲有冇剩餘資訊」。
-第一條（比重）對混合分；二至四條對「混合分＋比重」；第五條（未用資料）比較同一個樹模型加原始資料前後。
+第一條（比重）對混合分；二至四條對「混合分＋比重」，其中分場地再加埋賽事條件、互相影響再加埋兩邊本身嘅作用（連曲線）做對照，
+咁先唔會將對方自己嘅作用當成互相影響；第五條（未用資料）比較同一個樹模型加原始資料前後。
 每條只問自己嗰樣嘢，免得一個訊號令幾條一齊過關。
 場內平均用全部出賽馬；未完成嘅馬 y 係空，唔訓練亦唔計分。
 五條問題預先寫死；時間向前 6 折；賽日聚類標準誤；另將維度資料喺同場馬之間打亂做假訊號對照。
@@ -101,15 +102,17 @@ def columns(name, own, raw, d, unit):
             knots = np.unique(np.quantile(v[d['early']], [.2, .4, .6, .8]))
             cols += [inside(v, unit), *(inside(np.maximum(v - k, 0), unit) for k in knots[:-1])]
         return np.column_stack(cols)
-    if name == 'venue':
-        c = inside(m, unit)
-        return np.column_stack([c, c * d['hv'], c * d['awt'], c * d['dist']])
-    if name == 'interaction':
-        c = inside(m, unit)
-        return np.column_stack([c, *(inside((m - 60) * (o - 60) / 100, unit) for o in d['others'].T)])
+    if name in ALONE:                                                    # 頭幾欄 = 對照，之後先係相乘欄
+        c, alone = inside(m, unit), d[ALONE[name]]
+        if name == 'interaction':                                        # 對照連自己同對方嘅曲線都包埋，免得「太高太低都差」當成互相影響
+            bend = np.column_stack([inside(np.maximum(v - k, 0), unit) for v in (m, *d['raw_others'].T) for k in np.unique(np.quantile(v[d['early']], [.2, .5, .8]))])
+            alone, pair = np.column_stack([alone, bend]), alone
+        both = c[:, None] * d['ctx'] if name == 'venue' else np.column_stack([inside(c * v, unit) for v in pair.T])
+        return np.column_stack([c, alone, both]), 1 + alone.shape[1]
     return np.column_stack([own, *(inside(v, unit) for v in own.T), raw])
 
 
+ALONE = dict(venue='ctx', interaction='others')
 QUESTIONS = ('weight', 'shape', 'venue', 'interaction', 'unused')
 
 
@@ -137,10 +140,10 @@ def run(dim, table, nulls=NULLS):
     varied = table[raws].groupby(unit).nunique().gt(1).any(axis=1).mean()
     if varied < .9:                                                      # 場內個個一樣，打亂對照就冇作用
         raise ValueError('原始資料場內冇差異，第五條查唔到')
-    others = [f'm_{k}' for k in DIMS if k != dim]
-    dist = table.x_dist.to_numpy(float)
-    d = dict(early=early, hv=table.x_hv.to_numpy(float), awt=table.x_awt.to_numpy(float), dist=(dist - dist[early].mean()) / dist[early].std(),
-             others=table[others].fillna(60.).to_numpy(float))
+    scale = lambda v: (v - v[early].mean(0)) / np.where(v[early].std(0) > 1e-9, v[early].std(0), 1.)  # noqa: E731 - 只用最早訓練段定單位
+    others = table[[f'm_{k}' for k in DIMS if k != dim]].fillna(60.).to_numpy(float)
+    d = dict(early=early, ctx=scale(table[['x_hv', 'x_awt', 'x_dist']].to_numpy(float)),
+             others=scale(np.column_stack([inside(v, unit) for v in others.T])), raw_others=scale(others))
 
     linear_names = [q for q in QUESTIONS if q != 'unused']
     weight = columns('weight', own, raw, d, unit)
@@ -151,8 +154,12 @@ def run(dim, table, nulls=NULLS):
         o, w = own[perm], weight if perm is every else columns('weight', own[perm], raw, d, unit)
         zw, out = linear(y, B, w, folds), {}
         for name in linear_names:
-            z = zw if name == 'weight' else linear(y, B, columns(name, o, raw, d, unit), folds)
-            out[name] = losses(y[ok], z[ok]) - losses(y[ok], (z0 if name == 'weight' else zw)[ok])
+            if name in ALONE:
+                Z, keep = columns(name, o, raw, d, unit)
+                new, old = linear(y, B, Z, folds), linear(y, B, Z[:, :keep], folds)
+            else:
+                new, old = (zw, z0) if name == 'weight' else (linear(y, B, columns(name, o, raw, d, unit), folds), zw)
+            out[name] = losses(y[ok], new[ok]) - losses(y[ok], old[ok])
         if tree_own is not None:                                         # 對照只打亂原始資料，維度分照舊
             out['unused'] = losses(y[ok], trees(y, start, columns('unused', own, raw[perm], d, unit), folds)[ok]) - tree_own
         return out

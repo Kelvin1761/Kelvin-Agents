@@ -4900,15 +4900,16 @@ test('dimension check card lists each dimension, escapes text, and disappears wh
     dimension_check: {generated_at: '2026-12-23T01:00:00+00:00', date_from: '2020-09-06', date_to: '2024-07-14', races: 3323,
       dimensions: [{label: '狀態<script>', conclusion: '比重可能偏重', multiplier: v, venue: {best: {跑馬地: v}}}, {label: '晨操', conclusion: '查唔到'}]}};
   let html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
-  assert.match(html, /香港馬維度體檢/);
+  assert.match(html, /逐個維度體檢/);
   assert.match(html, /未入分/);
   assert.match(html, /跑馬地：0\.61 倍（0\.49–0\.74）/);
   assert.match(html, /<b>晨操<\/b>：查唔到/);
   assert.doesNotMatch(html, /<script>/);
   assert.doesNotMatch(html, /每日深入查/);
-  learning_board.dimension_check.daily = [{label: '檔位<script>', conclusion: '五條問題都未證實有得改善', finished: '2026-12-24T09:00:00+11:00', total: 8}];
+  learning_board.dimension_check.daily = [{label: '檔位<script>', conclusion: '五條問題都未證實有得改善', finished: '2026-12-24T09:00:00+11:00', total: 8},
+    {platform: '澳洲馬', label: '騎練訊號', conclusion: '有線索（比重），未確認', finished: '2026-12-24T10:00:00+11:00', total: 9}];
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
-  assert.match(html, /每日深入查[\s\S]*1\/8 個維度[\s\S]*未證實有得改善 <small>2026-12-24/);
+  assert.match(html, /香港馬・每日深入查[\s\S]*1\/8 個維度[\s\S]*未證實有得改善 <small>2026-12-24[\s\S]*澳洲馬・每日深入查[\s\S]*1\/9 個維度[\s\S]*騎練訊號/);
   assert.doesNotMatch(html, /<script>/);
   learning_board.dimension_check = {dimensions: [], daily: learning_board.dimension_check.daily};
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();

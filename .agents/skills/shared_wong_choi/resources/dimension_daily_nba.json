@@ -1,0 +1,28 @@
+{
+ "platform": "nba",
+ "name": "NBA ",
+ "overlay": "dimension_deep_nba.py",
+ "round": "n1-20261224",
+ "engine": "正式 S 模型逐場重算",
+ "alpha": 0.05,
+ "last_day": "2026-11-30",
+ "table": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/research/nba-dimension-table-20261224",
+ "labels": {
+  "venue": "分得分／主客／上陣時間",
+  "unused": "分數以外嘅球員同球隊資料"
+ },
+ "files": {
+  "nba.0.csv": "4adfd4e0f4fa313dc67c7483f957b1eb3075fb3e3f73ef35ff0644ca940776dd",
+  "nba.1.csv": "008fe2a61f6c649a69ceba6bb10bdd34afff0f9158260d9cc73f7fe3e8d9be25",
+  "nba.2.csv": "74db3ff94c4a455264a14c5f4d4a8a9ff40bf7914ded5dd598ebba9e55ca9e17",
+  "nba.3.csv": "ba7c28945b0dc0703e60b4d18367ceb10fb22f44359f529bd513a7f5d3635794"
+ },
+ "order": {
+  "minutes": "上陣時間",
+  "rate": "每分鐘效率",
+  "opp": "對手防守",
+  "usage": "球權",
+  "pace": "比賽節奏估算（未入模型）",
+  "rest": "休息同主客（未入模型）"
+ }
+}

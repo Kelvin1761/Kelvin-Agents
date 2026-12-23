@@ -26,7 +26,7 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
 - **跑完點跟進（Kelvin 2026-12-23）**：入隊同時一定要登記判決：`python3 .agents/scripts/colab_followup.py register --id <單號> --judge <judge.py> --arg '{result}/pred.csv'`。
   判決程式即刻封存；單跑完，隊列會自動喺本機判、寫 `colab_queue/judges/<單號>/`、Telegram 通知。出咗結果先登記會被拒。冇登記嘅單會 Telegram 提一次。
   一輪最多接單 3 個鐘，做完手上嗰張就收工，下一輪（30 分鐘內）再接。
-  **每日維度**（EXP-20261224-01）：每輪開工前行 `shared_wong_choi/dimension_daily.py`，每日 06:00 後派一張 `dim-…`，八日一轉；轉中途唔准改程式、門檻或者資料表。
+  **每日維度**（EXP-20261224-01 香港馬、-32 澳洲馬、-34 NBA）：每輪開工前行 `shared_wong_choi/dimension_daily.py`，每日 06:00 後每個旺財派一張 `dim-…`，香港八日、澳洲九日、NBA 六日一轉；加旺財＝加 `resources/dimension_daily_*.json`＋輸入定義，計法共用；轉中途唔准改程式、門檻或者資料表。
   只出研究結果，唔改入分；「值得再驗」要用未見過嘅數據確認再問 Kelvin。`dim-` 單用 `dimension_daily.py` 自己判。
 - **上限**：最多 3 部機同時開；每個文字檔 ≤10 MB（大檔要拆）；每月 200 CU。GPU 機一跑完即停。開唔到機就等 5 分鐘再試。
 - `colab_queue.py` 報 `Resource temporarily unavailable` = 有工作揸住隊列鎖跑緊，唔係壞，遲啲再睇。
