@@ -1055,3 +1055,4 @@
 - [EXP-20261223-17](EXP-20261223-17-hkjc-body-weight-explore.md) — HKJC 體重：短途大隻馬被睇低、細隻馬被睇高（探索，未判）；長途未分到
 - [EXP-20261223-18](EXP-20261223-18-hkjc-home-distance-explore.md) — HKJC 大幅增減程返首本（探索，未判）：增程已豁免但混合分仍高估；減程本身冇扣分，殘差未分到
 - [EXP-20261223-19](EXP-20261223-19-hkjc-body-weight-distance.md) — HKJC 體重×路程（短途大隻馬加分）：dev PASS −0.00021，頭二 +0；holdout 功效 28–43% 唔開 → NEEDS MORE TESTING，做下次重訓候選輸入
+- [EXP-20261223-20](EXP-20261223-20-hkjc-jockey-run-style.md) — HKJC 騎師×慣性跑法：真差異 SD 約 0.66pp，理想功效 20% → UNRESOLVABLE，唔開判決；前後兩季相關 0.15 CI 跨零
