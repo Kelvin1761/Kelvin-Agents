@@ -5,12 +5,11 @@ import hashlib
 import json
 import logging
 import math
-import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from hkjc_result_position import result_position
+from hkjc_result_position import result_position, normalize_horse_name, is_unsealed_withdrawal, settlement_conflict
 
 HK = ZoneInfo("Asia/Hong_Kong")
 WIN_CODE_VERSION = 'hkjc-win-code-v2'
@@ -52,12 +51,6 @@ def validate_history(history: dict, day: str, venue: str) -> None:
             or history.get('date') != day or history.get('venue') != venue
             or not isinstance(history.get('snapshots'), list)):
         raise ValueError('odds history metadata mismatch')
-
-
-def normalize_horse_name(name: str) -> str:
-    if not isinstance(name, str):
-        raise ValueError('invalid horse name')
-    return re.sub(r'\s+', '', re.sub(r'\([A-Za-z]\d{3}\)', '', name)).casefold()
 
 
 def select_quote(history: dict, race: int, start: datetime, *, cutoff: datetime | None = None) -> dict | None:
@@ -243,6 +236,8 @@ def verify_win_settlement(root, seal, result):
         raise ValueError('settle_error: missing official race')
     normalized = []
     for row in race.get('results', []):
+        if is_unsealed_withdrawal(row, [x['name'] for x in seal['runners']]):
+            continue
         pos = str(row.get('pos', '')).strip()
         placing = result_position(pos)
         normalized.append({'number': str(row.get('horse_no', '')).strip(),
@@ -332,8 +327,10 @@ def _append_event(path: Path, record: dict) -> bool:
 def fit_alpha_beta(records: list[dict], target_day: str, model_version: str, root: Path,
                    code_version=WIN_CODE_VERSION) -> dict:
     date.fromisoformat(target_day)
-    conflicts = {(r['date'], r['venue'], str(r['race'])) for r in records
-                 if r.get('kind') in ('void', 'settle_error')}
+    keys = {(r['date'], r['venue'], str(r['race'])) for r in records
+            if r.get('kind') in ('void', 'settle_error')}
+    conflicts = {key for key in keys if settlement_conflict(
+        [r for r in records if (r.get('date'), r.get('venue'), str(r.get('race'))) == key])}
     results = {(r['date'], r['venue'], str(r['race'])): r for r in records
                if r.get('kind') == 'result' and r.get('date', '') < target_day
                and (r['date'], r['venue'], str(r['race'])) not in conflicts}
@@ -515,6 +512,8 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
                     raw_rows = race.get('results', [])
                     normalized = []
                     for x in raw_rows:
+                        if is_unsealed_withdrawal(x, names.values()):
+                            continue
                         pos = str(x.get('pos', '')).strip()
                         normalized.append({'number': str(x.get('horse_no', '')).strip(),
                                            'name': x.get('horse_name'),

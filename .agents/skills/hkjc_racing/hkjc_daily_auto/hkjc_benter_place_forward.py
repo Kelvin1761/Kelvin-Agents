@@ -43,7 +43,7 @@ def evaluate(root, since='2026-12-16', minimum=60):
             day, venue, number = key
             if date.fromisoformat(day).isoformat() < since:
                 continue
-            if any(x.get('kind') in ('place_void', 'place_settle_error') for x in events):
+            if stage.settlement_conflict(events, 'place_'):
                 raise ValueError('conflicting settlement events')
             if len(seals) != 1 or len(results) != 1 or not venue or '/' in venue or '..' in venue:
                 raise ValueError('duplicate or missing evidence')

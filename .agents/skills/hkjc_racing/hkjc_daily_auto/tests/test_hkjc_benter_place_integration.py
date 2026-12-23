@@ -48,7 +48,7 @@ def test_invalid_one_arm_other_arm_seals_and_previews(tmp_path, monkeypatch, arm
     assert [r['arm'] for r in result['races']] == ['hkjc_pla_t10' if arm == 'win' else 'hkjc_win_t10']
 
 
-@pytest.mark.parametrize('scenario,expected', [('normal', 'place_result'), ('tie', 'place_result'),
+@pytest.mark.parametrize('scenario,expected', [('normal', 'place_result'), ('recovered', 'place_result'), ('tie', 'place_result'),
                                                ('scratch', 'place_void'), ('missing', 'place_settle_error')])
 def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
@@ -80,8 +80,12 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     if scenario == 'missing':
         rows.pop()
     result_path.write_text(json.dumps({'1': {'results': rows}}, ensure_ascii=False))
-    m.run_for_meeting(meeting, data_root=tmp_path)
     ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    if scenario == 'recovered':
+        base = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1}
+        m._append_event(ledger, {**base, 'kind': 'settle_error'})
+        m._append_event(ledger, {**base, 'kind': 'place_settle_error', 'arm': 'hkjc_pla_t10'})
+    m.run_for_meeting(meeting, data_root=tmp_path)
     records = m._read_records(ledger)
     seal = next(r for r in records if r['kind'] == 'place_seal')
     win_seal = next(r for r in records if r['kind'] == 'seal')
@@ -97,7 +101,7 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     spec = importlib.util.spec_from_file_location('benter_freshness_test', freshness_path)
     freshness = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(freshness)
-    if scenario == 'normal':
+    if scenario in ('normal', 'recovered'):
         import hkjc_benter_place_forward as place_forward
         verdict = place_forward.evaluate(tmp_path, minimum=1)
         assert verdict['verdict'] == 'FAIL' and verdict['mean'] == 0
@@ -128,6 +132,49 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records))
     before_forward = forward.evaluate(tmp_path, minimum=1)
     before_health = freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16))
+    if scenario == 'recovered':
+        assert before_forward['count'] == 1
+        assert before_health[0] == 'ok'
+        assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'ok'
     ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records if not r['kind'].startswith('place_')))
     assert forward.evaluate(tmp_path, minimum=1) == before_forward
     assert freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16)) == before_health
+
+
+@pytest.mark.parametrize('change,valid', [(None, True), ('sealed', False), ('pos', False), ('time', False)])
+def test_twelve_runner_unnumbered_withdrawal_official_recheck(tmp_path, change, valid):
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    names = {str(i): f'Horse {i}' for i in range(1, 13)}
+    runners = [{'no': n, 'name': name} for n, name in names.items()]
+    seal = {'date': '2026-12-20', 'venue': 'ShaTin', 'race': 10, 'runners': runners, 'k': 3}
+    rows = [{'horse_no': n, 'horse_name': name, 'pos': n} for n, name in names.items()]
+    extra = {'horse_no': '', 'pos': '', 'horse_name': '幸運有您(E356)', 'actual_wt': '135',
+             'horse_wt': '---', 'draw': '---', 'running_positions': '---', 'finish_time': '---', 'win_odds': '---'}
+    if change == 'sealed':
+        extra['horse_name'] = 'Horse 1'
+    elif change == 'pos':
+        extra['pos'] = '1'
+    elif change == 'time':
+        extra['finish_time'] = '1:10.00'
+    rows.append(extra)
+    (meeting / '全日賽果.json').write_text(json.dumps({'10': {'results': rows}}, ensure_ascii=False))
+    result = {'winner_no': '1', 'winner_name': 'Horse 1'}
+    if valid:
+        assert m.verify_win_settlement(tmp_path, seal, result) == '1'
+        assert set(place.official_placed(tmp_path, seal)) == {'1', '2', '3'}
+    else:
+        with pytest.raises(ValueError):
+            m.verify_win_settlement(tmp_path, seal, result)
+        with pytest.raises(ValueError):
+            place.official_placed(tmp_path, seal)
+
+
+@pytest.mark.parametrize('prefix', ['', 'place_'])
+def test_settlement_supersession_order_and_void(prefix):
+    def event(kind):
+        return {'kind': prefix + kind}
+    assert m.settlement_conflict([event('settle_error')], prefix)
+    assert m.settlement_conflict([event('result'), event('settle_error')], prefix)
+    assert not m.settlement_conflict([event('settle_error'), event('result')], prefix)
+    assert m.settlement_conflict([event('settle_error'), event('result'), event('void')], prefix)
