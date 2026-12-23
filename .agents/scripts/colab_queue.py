@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Bounded, file-backed Colab queue; all execution goes through colab_job."""
 import argparse
+import gzip
+import csv
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -37,7 +39,7 @@ DEFAULTS = dict(input=[], input_dir=[], split_input_dirs=False, repo_bundle=[], 
                 allow_unscanned=False, workdir='/content/repo', holdout_after=colab_job.DEFAULT_HOLDOUT_AFTER.isoformat(),
                 holdout_dates=[], allow_post_holdout=False, hkjc_static_metadata=False,
                 output=[], gpu='none', gpu_fallbacks=[], no_t4_fallback=False, timeout=3600,
-                pip=[], dry_run=False, job_category='', first_race_start='', prepare_manifest='', input_sha256='', manifest_sha256='', repo_commit='')
+                pip=[], dry_run=False, job_category='', first_race_start='', prepare_manifest='', domain='', input_sha256='', manifest_sha256='', repo_commit='')
 
 
 def today():
@@ -138,6 +140,114 @@ def touches_reserved(now, timeout):
     return False
 
 
+# 每個旺財只准呢啲欄；唔喺名單 = 唔收，所以賠率欄改咩名都入唔到。實驗欄一律 `z_<因素組>_<名>`，
+# 新因素組要喺呢度登記（即係要經覆核），唔好開返任意 z_。
+DOMAIN_COLUMNS = {
+    'au': ('race_id', r'race_id|date|horse_no|finish_pos|ability|barrier|weight_kg|distance_m|field_size'
+                      r'|m_(?:stability|pace_perf|race_shape|jockey_trainer|class_weight|track|form_line|preparation)'
+                      r'|f_(?:class|confidence|consistency|distance|form|form_quality|formline|health|jockey|jockey_horse_fit|'
+                      r'pace_figure|pace_map|performance_quality|preparation|rating|sectional|track|trainer|trial|'
+                      r'trial_speed|weight)_score'
+                      r'|z_(?:home|trial|away|claim|synth|wet|straight|debut|spell|intent|cmove|wt)_[a-z0-9_]+'),
+    'nba': ('game_id', r'game_id|date|player_id|team_id|stat|y|z_(?:rate|minutes|rest|usage|opp|pace)_[a-z0-9_]+'),
+    'tennis': ('match_id', r'match_id|date|tour|player_id|surface|tier|y|z_(?:serve|return|rating|rest|round|h2h)_[a-z0-9_]+'),
+}
+PRICE_PARTS = re.compile(r'odds|price|market|money_?line|implied|overround|dividend|payout|book|sportsbet|ladbrokes|betfair|b365|pinnacle|bsp|bfsp|fluc|spread|handicap|over_?under|threshold')
+PRICE_TOKENS = frozenset(('sp', 'mkt', 'fair', 'vig', 'devig', 'novig', 'tab', 'ml'))
+OTHER_SPORT = re.compile(r'hkjc|sha ?tin|happy ?valley|沙田|跑馬地', re.I)
+CELL_DATE = re.compile(r'(?<!\d)(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)|(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d\d)(?!\d)|(?<!\d)(20\d\d)([01]\d)([0-3]\d)(?!\d)')
+
+
+def domain_dev_end(domain):
+    if domain not in DOMAIN_COLUMNS:
+        raise ValueError('unknown queue domain')
+    shared = str(Path(__file__).resolve().parents[1] / 'skills/shared_wong_choi')
+    if shared not in sys.path:
+        sys.path.append(shared)
+    import dev_inventory
+    return dev_inventory.AU_REPLAY_END if domain == 'au' else dev_inventory.CUTOFF - timedelta(days=1)
+
+
+def with_defaults(args):
+    """冇寫截止日先用該旺財 dev 截止日；自己寫明嘅照跟，唔放寬。"""
+    if args.get('domain') and 'holdout_after' not in args:
+        args = {**args, 'holdout_after': domain_dev_end(args['domain']).isoformat()}
+    return {**DEFAULTS, **args}
+
+
+def apply_domain(args):
+    """AU／NBA／網球研究單（Kelvin 2026-12-23 批「happy to make it automatic」）：每個旺財用自己嘅 dev 截止日。
+
+    日期只喺 `dev_inventory` 定義，唔另寫。只收 CSV：欄名要喺 `DOMAIN_COLUMNS`、每行要有合法日期同該旺財嘅賽事編號，
+    全部格仔掃日期。留白 = 照舊用 HKJC 截止日。
+    """
+    domain = args['domain']
+    if not domain:
+        if date.fromisoformat(args['holdout_after']) > colab_job.DEFAULT_HOLDOUT_AFTER:
+            raise ValueError('queue cutoff cannot be later than default')
+        return args
+    last = domain_dev_end(domain)
+    if args['input_dir'] or args['repo_bundle'] or args['job_category'] or args['hkjc_static_metadata'] or not args['input']:
+        raise ValueError('domain job accepts CSV input files only')
+    cutoff = date.fromisoformat(args['holdout_after'])
+    if cutoff > last:
+        raise ValueError('queue cutoff cannot be later than domain dev end')
+    blocked = {x for item in args['holdout_dates'] for x in item.split(',')}
+    if domain == 'nba':
+        import dev_inventory
+        blocked |= dev_inventory.NBA_HOLDOUT_DAYS
+        args = {**args, 'holdout_dates': sorted(blocked)}
+    for path in args['input']:
+        validate_domain_csv(path, domain, cutoff, {date.fromisoformat(x) for x in blocked})
+    return args
+
+
+def validate_domain_csv(path, domain, cutoff, blocked):
+    name = str(path).lower()
+    if not name.endswith(('.csv', '.csv.gz')):
+        raise ValueError('domain job accepts CSV input files only')
+    identity, allowed = DOMAIN_COLUMNS[domain]
+    with (gzip.open if name.endswith('.gz') else open)(Path(path).expanduser(), 'rt', encoding='utf-8-sig', newline='') as stream:
+        reader = csv.reader(stream, strict=True)
+        header = next(reader, None) or []
+        if len(header) != len(set(header)) or not {identity, 'date'} <= set(header) or (domain == 'tennis' and 'tour' not in header):
+            raise ValueError('domain CSV needs unique headers with date and event identity')
+        for column in header:
+            if (not re.fullmatch(allowed, column) or PRICE_PARTS.search(column) or PRICE_TOKENS.intersection(column.split('_'))
+                    or (domain != 'au' and 'line' in column.split('_'))):   # AU 嘅 form_line 係賽績線，唔係盤口
+                raise ValueError('column not allowed: ' + column)
+        at, who, rows = header.index('date'), header.index(identity), 0
+        for row in reader:
+            if len(row) != len(header) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', row[at]):
+                raise ValueError('domain CSV row needs an ISO date')
+            if domain == 'au':
+                if not re.fullmatch(re.escape(row[at]) + r'\|[^|]*[A-Za-z]{3}[^|]*\|\d+', row[who]) or row[at] < '2026-08-05':
+                    raise ValueError('AU race_id must be date|meeting|race')
+            elif not re.fullmatch(r'\d+', row[who]):
+                raise ValueError('event identity must be numeric')
+            if domain == 'tennis' and not row[header.index('tour')].strip():
+                raise ValueError('tennis row needs a tour')
+            for column, cell in zip(header, row):
+                if OTHER_SPORT.search(cell):
+                    raise ValueError('row belongs to another sport')
+                if column in ('player_id', 'team_id') and not re.fullmatch(r'\d*', cell):
+                    raise ValueError('identity must be numeric')
+                for m in CELL_DATE.finditer(cell):
+                    g = m.groups()
+                    y, mo, d = (g[0:3] if g[0] else (g[5], g[4], g[3]) if g[3] else g[6:9])
+                    try:
+                        day = date(int(y), int(mo), int(d))
+                    except ValueError:
+                        if g[6]:
+                            continue   # 純數字，唔係日期
+                        raise ValueError('invalid date in domain CSV') from None
+                    if day > cutoff or day in blocked:
+                        raise ValueError('domain CSV contains a non-dev date')
+            rows += 1
+        if not rows:
+            raise ValueError('domain CSV is empty')
+
+
 def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, scan_directories=True):
     if (not isinstance(args, dict) or not isinstance(title, str) or not title.strip()
             or type(priority) is not int or type(max_attempts) is not int or max_attempts < 1
@@ -146,7 +256,7 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
     unknown = set(args) - (set(DEFAULTS) | {'script', 'upload_chunk_bytes', 'title'})
     if unknown or not args.get('script'):
         raise ValueError('invalid or missing job arguments')
-    args = {**DEFAULTS, **args, 'title': title}
+    args = {**with_defaults(args), 'title': title}
     for key, default in DEFAULTS.items():
         value = args[key]
         if type(value) is not type(default):
@@ -161,8 +271,7 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
         p = Path(path).expanduser()
         if p.is_symlink() or not p.is_file():
             raise ValueError('input must be a regular non-symlink file')
-    if date.fromisoformat(args['holdout_after']) > colab_job.DEFAULT_HOLDOUT_AFTER:
-        raise ValueError('queue cutoff cannot be later than default')
+    args = apply_domain(args)
     if any(colab_job.input_kind(p) == 'unknown' for p in args['input']):
         raise ValueError('unsupported queue input format')
     names = []
@@ -270,7 +379,7 @@ class Queue:
             os.replace(path, self.root / state / path.name)
 
     def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
-        args = {**DEFAULTS, **args}
+        args = with_defaults(args)
         pin_head = ''
         if args['repo_bundle'] and not args['repo_commit']:
             pin_head = colab_job.git(Path.cwd(), 'rev-parse', 'HEAD').decode().strip()
