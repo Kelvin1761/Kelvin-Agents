@@ -345,6 +345,9 @@ def parse_horse(html: str) -> dict | None:
     kv = {cells[i - 1]: cells[i + 1] for i in range(1, len(cells) - 1) if cells[i] == ":"}
     static = ("出生地", "毛色 / 性別", "進口類別", "父系", "母系", "外祖父")
     profile = {k: kv.get(k) for k in static}
+    # 現役馬寫「出生地 / 馬齡：紐西蘭 / 6」；馬齡係抓取當日，照留喺 snapshot
+    if profile["出生地"] is None and kv.get("出生地 / 馬齡"):
+        profile["出生地"] = kv["出生地 / 馬齡"].rsplit("/", 1)[0].strip() or None
     # 其餘欄（總獎金、冠-亞-季-總出賽次數、現時／季初／最後評分、馬主、同父系馬…）係「抓取當日」快照：
     # 回測用會有前視，所以分開放；季初評分、各跑道成績要由 runs 按賽日 as-of 計
     snapshot = {k: v for k, v in kv.items() if k not in static}
