@@ -158,7 +158,7 @@ def collect(root, today=None, frozen=None):
     races, snapshots, blocked, counts = [], {}, set(), defaultdict(int)
     if today is None:
         from zoneinfo import ZoneInfo
-        today = datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()
+        today = os.environ.get("WC_AU_RUN_DAY") or datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat()   # 夜間 run 跨午夜都用開工嗰日
     from datetime import date, timedelta
     hold_from = (date.fromisoformat(today) - timedelta(days=HOLD_DAYS)).isoformat()
 

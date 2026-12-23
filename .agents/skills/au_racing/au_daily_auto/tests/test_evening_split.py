@@ -928,7 +928,7 @@ def test_paper_seal_follows_the_evidence_not_the_website(tmp_path, monkeypatch, 
     monkeypatch.setenv("WC_AU_PROGRESSIVE_PUBLISH", "0" if batch else "1")
     _patch_evening_pre_steps(monkeypatch)
     # 真夜間步驟會讀語料、Betfair 記錄同發訊息：全部換走。
-    for name in set(re.findall(r"\b(step_\w+)\(", inspect.getsource(S.run_evening))) - {"step_review_archive"}:
+    for name in set(re.findall(r"\b(step_\w+)\(", inspect.getsource(S._evening_card) + inspect.getsource(S._evening_followups))) - {"step_review_archive"}:
         monkeypatch.setattr(S, name, mock.Mock(return_value=True))
     good, rejected, unverified = (tmp_path / f"2026-12-22 {n}" for n in ("Alpha", "Beta", "Gamma"))
     runlog = S.RunLog("evening", date(2026, 12, 21), tmp_path / "evening.json", notify=False)
@@ -974,7 +974,7 @@ def test_timeout_result_stays_failed_and_seals_paper_once(tmp_path, monkeypatch)
     import au_progressive_publish as P
 
     monkeypatch.setenv('WC_AU_PROGRESSIVE_PUBLISH', '1')
-    for name in set(re.findall(r'\b(step_\w+)\(', inspect.getsource(S.run_evening))):
+    for name in set(re.findall(r'\b(step_\w+)\(', inspect.getsource(S._evening_card) + inspect.getsource(S._evening_followups))):
         monkeypatch.setattr(S, name, mock.Mock(return_value=True))
     monkeypatch.setattr(S, 'close_browser', mock.Mock())
     monkeypatch.setattr(S, 'step_au_tabicl_paper', mock.Mock())
@@ -999,3 +999,57 @@ def test_timeout_result_stays_failed_and_seals_paper_once(tmp_path, monkeypatch)
     S.push_betting.assert_not_called()
     S.push_run_summary.assert_not_called()
     alert.assert_not_called()   # 超時名單跟 failed 通知一齊講，唔會多發一條
+
+
+def test_card_is_published_before_forward_tests(tmp_path, monkeypatch):
+    # 2026-12-23：前向測試排喺分析前面，22:30 開工到 00:34 先開始出單。
+    order = []
+    monkeypatch.setenv('WC_AU_PROGRESSIVE_PUBLISH', '0')
+    names = set(re.findall(r'\b(step_\w+)\(', inspect.getsource(S._evening_card) + inspect.getsource(S._evening_followups)))
+    for name in names:
+        monkeypatch.setattr(S, name, mock.Mock(side_effect=lambda *a, _n=name, **k: order.append(_n) or True))
+    monkeypatch.setattr(S, 'step_analyse_next_day', mock.Mock(side_effect=lambda *a, **k: order.append('step_analyse_next_day') or []))
+    for name in ('push_reflection', 'push_run_summary', 'push_betting', '_seal_evening_paper'):
+        monkeypatch.setattr(S, name, mock.Mock(side_effect=lambda *a, _n=name, **k: order.append(_n)))
+    monkeypatch.setattr(S, '_card_delivery', mock.Mock(return_value=(True, True)))
+    monkeypatch.setattr(S, 'finish_run', mock.Mock(side_effect=lambda *a: order.append('finish') or S.EXIT_OK))
+    log = S.RunLog('evening', date(2026, 12, 21), tmp_path / 'run.json', notify=False)
+    assert S.run_evening(log, _args(skip_speed_shadow=False), date(2026, 12, 21)) == S.EXIT_OK
+    card = order.index('push_run_summary')
+    for name in ('step_ingest_results', 'step_trainer_residual_table', 'step_trainer_residual_shadow', 'step_calibration_shadow'):
+        assert order.index(name) < order.index('step_analyse_next_day'), name
+    for name in set(re.findall(r'\b(step_\w+)\(', inspect.getsource(S._evening_followups))):
+        assert order.index(name) > card, name
+    assert order[-1] == 'finish'
+
+
+def test_failed_card_still_runs_forward_tests_and_keeps_the_error(tmp_path, monkeypatch):
+    follow = mock.Mock(side_effect=RuntimeError('second'))
+    monkeypatch.setattr(S, '_evening_card', mock.Mock(side_effect=OSError('disk full')))
+    monkeypatch.setattr(S, '_evening_followups', follow)
+    alert = mock.Mock(side_effect=lambda *a: follow.assert_not_called())      # 先通知，後做夜間測試
+    monkeypatch.setattr(S, 'alert_now', alert)
+    log = S.RunLog('evening', date(2026, 12, 21), tmp_path / 'run.json', notify=False)
+    with pytest.raises(OSError):
+        S.run_evening(log, _args(skip_speed_shadow=False), date(2026, 12, 21))
+    follow.assert_called_once()
+    alert.assert_called_once()
+
+
+def test_followup_error_neither_reruns_the_card_nor_stops_other_steps(tmp_path, monkeypatch):
+    days = []
+    names = set(re.findall(r'\b(step_\w+)\(', inspect.getsource(S._evening_followups)))
+    assert len(names) == 19
+    for name in names:
+        monkeypatch.setattr(S, name, mock.Mock(side_effect=lambda *a, **k: days.append(S.os.environ['WC_AU_RUN_DAY'])))
+    monkeypatch.setattr(S, 'step_speed_shadow', mock.Mock(side_effect=RuntimeError('broken')))
+    monkeypatch.setattr(S, '_evening_card', mock.Mock(return_value=(True, False)))
+    alert, finish = mock.Mock(), mock.Mock(return_value=S.EXIT_OK)
+    monkeypatch.setattr(S, 'alert_now', alert)
+    monkeypatch.setattr(S, 'finish_run', finish)
+    monkeypatch.delenv('WC_AU_RUN_DAY', raising=False)
+    log = S.RunLog('evening', date(2026, 12, 21), tmp_path / 'run.json', notify=False)
+    S.run_evening(log, _args(skip_speed_shadow=False), date(2026, 12, 21))
+    finish.assert_called_once_with(log, True, False)
+    alert.assert_called_once()
+    assert days == ['2026-12-21'] * 18 and 'WC_AU_RUN_DAY' not in S.os.environ

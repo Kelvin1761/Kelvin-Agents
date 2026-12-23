@@ -7187,7 +7187,56 @@ def _seal_evening_paper(runlog: RunLog, args, analysed: list[Path]) -> None:
         step_au_tabicl_paper(runlog, sealable)
 
 
-def run_evening(runlog: RunLog, args, review_day: date) -> int:
+def _evening_followups(runlog: RunLog, args, review_day: date) -> None:
+    """唔影響聽日張單嘅夜間工作（前向測試、覆盤、紙上注）。
+
+    2026-12-23 呢批嘢排喺分析前面，22:30 開工到 00:34 先開始出單；所以一律排喺出單之後。
+    入分或者網站勝率要用到嘅步驟唔准放喺度。逐步捕錯：張單已經出咗，唔可以因為測試壞咗而重跑成晚、重發張單。
+    """
+    if getattr(args, "skip_speed_shadow", False):
+        return
+    steps = (
+        lambda: step_speed_shadow(runlog),
+        lambda: step_speed_recency_shadow(runlog),
+        lambda: step_l600_recency_forward(runlog),
+        lambda: step_draw_forward(runlog),
+        lambda: step_overseas_proxy_forward(runlog),
+        lambda: step_heavy_h2_forward(runlog),
+        lambda: step_debut_neutral_forward(runlog),
+        lambda: step_lpos_forward(runlog),
+        lambda: step_age_upnil_forward(runlog),
+        lambda: step_pr1_shadow_forward(runlog),
+        lambda: step_fq_floor_forward(runlog),
+        lambda: step_speed_forward(runlog),
+        lambda: step_s2_forward(runlog),
+        lambda: step_h1_forward(runlog),
+        lambda: step_hyp_forward(runlog),
+        lambda: step_sb_betfair_forward(runlog),
+        lambda: step_post_review(runlog, review_day),
+        lambda: step_benter_stage2(runlog, review_day),
+        lambda: step_forward_tracker(runlog),
+    )
+    before = os.environ.get("WC_AU_RUN_DAY")
+    os.environ["WC_AU_RUN_DAY"] = review_day.isoformat()     # 前向測試嘅到期日唔可以因為跨午夜而郁
+    failed = []
+    try:
+        for step in steps:
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001
+                failed.append(f"{type(exc).__name__}: {str(exc)[:120]}")
+    finally:
+        if before is None:
+            os.environ.pop("WC_AU_RUN_DAY", None)
+        else:
+            os.environ["WC_AU_RUN_DAY"] = before
+    if failed:
+        runlog.step("evening-followups", "failed", detail=failed)
+        alert_now(runlog, "⚠️ 澳洲馬張單已處理完，但夜間測試有步驟出錯（聽晚會再做）：\n" + "\n".join(failed)[:600])
+
+
+def _evening_card(runlog: RunLog, args, review_day: date) -> tuple[bool, bool]:
+    """出單必需嘅步驟：賽果 → 入分參考表 → 分析 → 發佈。回傳 (ok, temporary)。"""
     archived: list[str] = []
     analysed: list[Path] = []
     temporary = False
@@ -7218,26 +7267,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
     step_trainer_residual_table(runlog)
     step_trainer_residual_shadow(runlog)   # 判到明顯差就自動回退指針（EXP-20261125-08），一定要喺分析之前
     if not getattr(args, "skip_speed_shadow", False):
-        step_speed_shadow(runlog)
-        step_speed_recency_shadow(runlog)
-        step_l600_recency_forward(runlog)
-        step_draw_forward(runlog)
-        step_overseas_proxy_forward(runlog)
-        step_heavy_h2_forward(runlog)
-        step_debut_neutral_forward(runlog)
-        step_lpos_forward(runlog)
-        step_age_upnil_forward(runlog)
-        step_pr1_shadow_forward(runlog)
-        step_fq_floor_forward(runlog)
-        step_speed_forward(runlog)
-        step_s2_forward(runlog)
-        step_h1_forward(runlog)
-        step_hyp_forward(runlog)
-        step_sb_betfair_forward(runlog)
-        step_calibration_shadow(runlog)
-        step_post_review(runlog, review_day)
-        step_benter_stage2(runlog, review_day)
-        step_forward_tracker(runlog)
+        step_calibration_shadow(runlog)     # 網站顯示嘅勝率用佢重 fit 嘅參數，所以要喺出單之前
 
     publisher = None
     progressive = (not args.skip_deploy and not args.skip_analysis
@@ -7297,7 +7327,7 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
                 push_betting(runlog, day, "list")
         sealed = True
         _seal_evening_paper(runlog, args, analysed)
-        return finish_run(runlog, ok, temporary)
+        return ok, temporary
     except Exception:
         if not sealed:
             with contextlib.suppress(Exception):   # 補封存出錯唔可以遮住原本嗰個錯
@@ -7306,6 +7336,20 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
     finally:
         if publisher is not None:
             publisher.abort()
+
+
+def run_evening(runlog: RunLog, args, review_day: date) -> int:
+    try:
+        ok, temporary = _evening_card(runlog, args, review_day)
+    except Exception as exc:
+        with contextlib.suppress(Exception):      # 夜間測試要成個鐘，先即刻通知；亦唔可以遮住原本嗰個錯
+            runlog.error("evening-card", f"{type(exc).__name__}: {exc}")
+            alert_now(runlog, f"❌ 澳洲馬今晚出單中途出錯：{type(exc).__name__}: {str(exc)[:200]}\n未發佈嘅場次，早更 10:00 會再試")
+        with contextlib.suppress(Exception):
+            _evening_followups(runlog, args, review_day)
+        raise
+    _evening_followups(runlog, args, review_day)
+    return finish_run(runlog, ok, temporary)
 
 
 def run_morning(runlog: RunLog, args, today: date) -> int:

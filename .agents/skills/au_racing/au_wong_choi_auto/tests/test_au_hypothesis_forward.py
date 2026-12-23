@@ -797,3 +797,8 @@ def test_witness_unavailable_is_not_a_horse_with_missing_venue(monkeypatch, tmp_
     monkeypatch.setattr(F.learning_sealed_extract, "validate_sealed_extract", offline)
     with pytest.raises(F.observer.WitnessOffline):
         F.collect_meeting(CORR["EXP-20261201-05"], m, FakeCore(snap), {})
+
+
+def test_run_day_overrides_the_clock_across_midnight(monkeypatch):
+    monkeypatch.setenv("WC_AU_RUN_DAY", "2026-12-23")
+    assert F.sydney_today() == "2026-12-23"

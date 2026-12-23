@@ -298,6 +298,8 @@ def _after_registration(arm: Arm, races: list[dict]) -> list[dict]:
 
 def sydney_today() -> str:
     from zoneinfo import ZoneInfo
+    if os.environ.get("WC_AU_RUN_DAY"):        # 夜間 run 跨午夜都用開工嗰日
+        return datetime.fromisoformat(os.environ["WC_AU_RUN_DAY"]).date().isoformat()
     return datetime.now(ZoneInfo(SYDNEY_TZ)).date().isoformat()
 
 
