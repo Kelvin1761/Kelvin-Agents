@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""EXP-20261223-10：試閘名次＋時間 R2 嘅可執行凍結流程（dev 重判 → 凍結 → holdout 套用）。
+"""EXP-20261223-10：試閘名次＋時間 R2 嘅可執行凍結流程（dev 重判 → 凍結）；確認窗只由 confirm.py 生成。
 
 固定規則（開 holdout 之前寫低）：
 - 時間標準：逐日更新；同日先計晒數字先加入歷史；同日入歷史次序 = 烙號、完成時間；最近 600 筆中位數；同（場地、路程、狀況）< 30 筆退（場地、路程），再唔夠 = 時間項 0；差距封頂慢 3 秒。
 - 選課：賽前 3–45 日、上仗之後、最近一日；同日兩課放棄；評語空白 = 當冇試閘（同研究版一樣，dev 有 86 次）；缺時間保留名次、分母。
 - 名次 = 官方頁組內排列次序（平頭可能同走位數字唔同）。
 """
-import argparse, collections, datetime as dt, hashlib, json, os, statistics
+import argparse, collections, datetime as dt, hashlib, json, statistics
 from pathlib import Path
 
 import numpy as np
@@ -89,20 +89,15 @@ def dump(rows, path):
             f.write(json.dumps({k: v for k, v in r.items() if k not in ('trial', 'codes')}, ensure_ascii=False) + '\n')
 
 
-MARK = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/hkjc-surface-credit-20261222/trialtxt/HOLDOUT_OPENED_EXP-20261223-10.json')  # 跨 worktree 固定位置
-
-
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('mode', choices=['dev', 'holdout'])
+    p.add_argument('mode', choices=['dev'])
     for a in ('pages', 'table', 'corpus', 'out', 'frozen'):
         p.add_argument('--' + a, required=True)
     p.add_argument('--base', nargs='+', required=True)
     a = p.parse_args()
-    if a.mode == 'holdout' and json.loads(MARK.read_text())['token'] != os.environ.get('WC_HOLDOUT_TOKEN'):
-        raise SystemExit('確認窗只可以由 confirm.py open 生成')
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    until = {'dev': '2024-07-31', 'holdout': '2026-07-31'}[a.mode]
+    until = '2024-07-31'
     trials = collections.defaultdict(list)
     for t in parse.load(a.pages, until):
         trials[t['code']].append(t)
@@ -110,18 +105,12 @@ def main():
     if not all(r['date'] <= until for r in rows):
         raise ValueError('日期超出窗')
     print(a.mode, len(rows), '場', sum(len(r['horses']) for r in rows), '匹；有試閘', sum(t is not None for r in rows for t in r['trial']))
-    if a.mode == 'dev':
-        res, ll = walk([{k: v for k, v in r.items() if k != 'codes'} for r in rows], xs, 'r2'); print('條件似然增益', round(ll, 3)); dump(res, out / 'walk_dev.jsonl')
-        ok = [i for i, r in enumerate(rows) if usable(r)]; beta = float(fit.fit(pack(rows, xs, ok))[0]); w = fit.fit(pack(rows, xs, ok, beta))
-        frozen = {'columns': COLS, 'points': [round(float(v / beta), 6) for v in w], 'beta': beta, 'races': len(ok), 'fit_until': until,
-                  'base_sha256': [hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in a.base]}
-        Path(a.frozen).write_text(json.dumps(frozen, ensure_ascii=False, indent=1) + '\n'); print(frozen['points'])
-        dump(apply(rows, xs, np.array(frozen['points'])), out / 'cand_dev.jsonl'); dump(rows, out / 'base_dev.jsonl')
-        return
-    frozen = json.load(open(a.frozen)); dev = [json.loads(l) for l in open(out / 'base_dev.jsonl')]; cd = [json.loads(l) for l in open(out / 'cand_dev.jsonl')]
-    if min(r['date'] for r in rows) <= max(r['date'] for r in dev):
-        raise ValueError('holdout 同 dev 重疊')
-    dump(dev + rows, out / 'base_all.jsonl'); dump(cd + apply(rows, xs, np.array(frozen['points'])), out / 'cand_all.jsonl')
+    res, ll = walk([{k: v for k, v in r.items() if k != 'codes'} for r in rows], xs, 'r2'); print('條件似然增益', round(ll, 3)); dump(res, out / 'walk_dev.jsonl')
+    ok = [i for i, r in enumerate(rows) if usable(r)]; beta = float(fit.fit(pack(rows, xs, ok))[0]); w = fit.fit(pack(rows, xs, ok, beta))
+    frozen = {'columns': COLS, 'points': [round(float(v / beta), 6) for v in w], 'beta': beta, 'races': len(ok), 'fit_until': until,
+              'base_sha256': [hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in a.base]}
+    Path(a.frozen).write_text(json.dumps(frozen, ensure_ascii=False, indent=1) + '\n'); print(frozen['points'])
+    dump(apply(rows, xs, np.array(frozen['points'])), out / 'cand_dev.jsonl'); dump(rows, out / 'base_dev.jsonl')
 
 
 if __name__ == '__main__':
