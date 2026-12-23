@@ -25,6 +25,9 @@ import gzip
 import hashlib
 import json
 import math
+import os
+import tempfile
+import uuid
 import re
 import shlex
 import shutil
@@ -1408,17 +1411,23 @@ def build_job(
     dry_run: bool = False,
     run: bool = False,
     runner=None,
+    manifest=None,
+    freeze_dates=False,
 ) -> dict[str, Any]:
     """Create a self-contained Colab job folder + runnable command line from a verified dev pack."""
     pack_path = Path(pack_dir).expanduser().resolve()
     manifest_path = pack_path / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Pack manifest missing: {manifest_path}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest is None:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     platform = manifest["platform"]
     holdout_start = manifest["holdout_start"]
     dev_end = manifest["dev_end"]
-    dev_dates = json.loads(Path(manifest["dev_dates_file"]).read_text(encoding="utf-8"))
+    if platform == "hkjc" and (holdout_start != HKJC_HOLDOUT_START or dev_end != "2024-07-31"):
+        raise ValueError("HKJC manifest cutoff does not match fixed contract")
+    dates_raw = Path(manifest["dev_dates_file"]).read_bytes()
+    dev_dates = json.loads(dates_raw)
     corpus_dir = Path(manifest["corpus_dir"])
 
     # Defense-in-depth: re-verify zero holdout leakage before building the job
@@ -1433,6 +1442,10 @@ def build_job(
 
     job_path = Path(job_dir).expanduser().resolve()
     job_path.mkdir(parents=True, exist_ok=True)
+    dates_path = Path(manifest["dev_dates_file"])
+    if freeze_dates:
+        dates_path = job_path / "dev_dates.json"
+        dates_path.write_bytes(dates_raw)
 
     ext = "json" if platform == "au" else "jsonl"
     remote_output = f"/content/{platform}_dev_replay.{ext}"
@@ -1546,7 +1559,7 @@ def build_job(
             "--remote",
             str(out_local),
             "--dev-dates",
-            str(manifest["dev_dates_file"]),
+            str(dates_path),
         ]
     )
 
@@ -1554,8 +1567,9 @@ def build_job(
         "schema": "wc-colab-replay-job/v1",
         "platform": platform,
         "pack_dir": str(pack_path),
+        "corpus_dir": str(corpus_dir),
         "job_dir": str(job_path),
-        "dev_dates_file": str(manifest["dev_dates_file"]),
+        "dev_dates_file": str(dates_path),
         "dev_start": manifest["dev_start"],
         "dev_end": dev_end,
         "holdout_start": holdout_start,
@@ -2569,6 +2583,122 @@ def _cmd_run(args) -> int:
     return 0
 
 
+def _pin_clean_head() -> str:
+    """入隊檢查要行十幾分鐘；開頭就固定版本，之後有人 commit 都唔會換 code。"""
+    import colab_job
+    if colab_job.git(REPO_ROOT, 'status', '--porcelain', '--untracked-files=normal', '--', *HKJC_REPO_BUNDLE):
+        raise ValueError('回放 code 有未 commit 改動，請先 commit 或者用 --repo-commit')
+    return colab_job.git(REPO_ROOT, 'rev-parse', 'HEAD').decode().strip()
+
+
+def _cmd_enqueue(args):
+    import colab_queue
+    manifest = json.loads((Path(args.pack) / 'manifest.json').read_text(encoding='utf-8'))
+    if manifest['platform'] == 'au':
+        raise ValueError('AU 回放暫時唔准入自動隊列，要另外批')
+    commit = args.repo_commit or _pin_clean_head()
+    corpus = manifest['corpus_dir']
+    expected_members = colab_queue.hashes({'script': __file__, 'input_dir': [corpus]})[1:]
+    job_dir = Path(args.job_dir).expanduser().resolve() / uuid.uuid4().hex
+    job_dir.mkdir(parents=True, exist_ok=False)
+    spec = build_job(args.pack, job_dir, arm=args.arm, extra_env=_parse_env_pairs(args.env),
+                     gpu=args.gpu, timeout=args.timeout, manifest=manifest, freeze_dates=True)
+    inputs = ([spec['arm']] if spec['arm'] else []) + [spec['dev_dates_file']]
+    job = dict(script=spec['remote_runner'], input=inputs,
+               input_dir=[spec['corpus_dir']], repo_bundle=spec['repo_bundle'],
+               repo_commit=commit, holdout_after=spec['dev_end'],
+               hkjc_static_metadata=spec['platform'] == 'hkjc', output=[spec['remote_output']],
+               gpu=args.gpu, timeout=args.timeout)
+    old = Path.cwd()
+    try:
+        os.chdir(REPO_ROOT)
+        q = colab_queue.Queue()
+        ident = q.add(job, args.title, args.priority,
+                      (args.timeout + 600) / 3600 * colab_queue.RATES[args.gpu],
+                      args.max_attempts, args.id, expected_members=expected_members)
+    finally:
+        os.chdir(old)
+    print(f"已入隊 {ident}；結果位置：{q.root / 'results' / ident / 'attempt-N'}")
+    return 0
+
+
+def _cmd_collect(args):
+    import colab_queue
+    q = colab_queue.Queue()
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', args.id):
+        raise ValueError('invalid id')
+    path = q.root / 'done' / (args.id + '.json')
+    if not path.is_file():
+        raise ValueError('任務未完成或不在 done')
+    item = json.loads(path.read_text(encoding='utf-8'))
+    outputs = item.get('outputs', [])
+    if len(outputs) != 1 or not q.outputs_ok(item, {'outputs': outputs}):
+        raise ValueError('結果缺失或 sha256 不符')
+    job = item['args']
+    remote = job['output'][0]
+    if remote != '/content/hkjc_dev_replay.jsonl':
+        raise ValueError('不支援或不明嘅回放結果')
+    # The last direct input is the frozen dev-date list from enqueue.
+    dates_file = job['input'][-1]
+    expected = q.expected_hashes(item)
+    date_entry = next((x for x in expected if x.get('path') == dates_file and 'input_dir' not in x), None)
+    raw = Path(dates_file).read_bytes()
+    if not date_entry or hashlib.sha256(raw).hexdigest() != date_entry['sha256']:
+        raise ValueError('dev dates 缺失或 sha256 不符')
+    dates = json.loads(raw)
+    if not isinstance(dates, list) or any(not isinstance(d, str) or dt.date.fromisoformat(d) > dt.date.fromisoformat(job['holdout_after']) for d in dates):
+        raise ValueError('dev dates 無效')
+    dest = Path(args.out).expanduser().resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix='.' + dest.name + '.', dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, 'wb') as target, Path(outputs[0]['path']).open('rb') as source:
+            shutil.copyfileobj(source, target)
+            target.flush()
+            os.fsync(target.fileno())
+        temp = Path(temp_name)
+        if _sha256(temp) != outputs[0]['sha256']:
+            raise ValueError('結果 sha256 不符')
+        rows = []
+        errors = []
+        with temp.open(encoding='utf-8') as source:
+            for number, line in enumerate(source, 1):
+                if not line.strip():
+                    raise ValueError(f'empty JSONL line {number}')
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError(f'JSONL line {number} is not an object')
+                if 'error' in row:
+                    errors.append((number, row))
+                rows.append(row)
+        if errors:
+            raise ValueError(f'queue output has {len(errors)} error rows; first: {errors[0]}')
+        if not rows:
+            raise ValueError('queue output contains no races')
+        _assert_dev_only_races(rows, set(dates), 'queue output')
+        # 只得日期嘅列唔算有效回放：要有場次同逐匹有限評分（--dump-matrix 格式），馬號同場唯一。
+        # 去重用 (meeting, race)，同下游比較器建字典嘅鍵一樣。
+        seen = set()
+        for number, row in enumerate(rows, 1):
+            horses, meeting, race = row.get('horses'), row.get('meeting'), row.get('race')
+            if (not isinstance(meeting, str) or not re.fullmatch(re.escape(str(row.get('date'))) + r'_\w+', meeting)
+                    or type(race) is not int or race < 1 or not isinstance(horses, list) or not horses
+                    or any(not isinstance(h, dict) or type(h.get('n')) is not int or h['n'] < 1
+                           or type(h.get('raw')) not in (int, float) or not math.isfinite(h['raw'])
+                           for h in horses)
+                    or len({h['n'] for h in horses}) != len(horses)):
+                raise ValueError(f'JSONL line {number} has no valid race data')
+            if (meeting, race) in seen:
+                raise ValueError(f'JSONL line {number} repeats race {(meeting, race)}')
+            seen.add((meeting, race))
+        os.replace(temp, dest)
+    finally:
+        Path(temp_name).unlink(missing_ok=True)
+    covered = {r['date'] for r in rows}
+    print(f'已驗證並收取：{dest}（{len(rows)} 場，{len(covered)}／{len(set(dates))} 個 dev 賽日）')
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2594,6 +2724,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_job.add_argument("--allow-dirty", action="store_true")
     p_job.add_argument("--dry-run", action="store_true")
     p_job.add_argument("--run", action="store_true", help="Execute immediately via colab_job.py")
+
+    p_enqueue = sub.add_parser('enqueue', help='Queue a verified replay')
+    p_enqueue.add_argument('--pack', required=True)
+    p_enqueue.add_argument('--job-dir', required=True)
+    p_enqueue.add_argument('--arm')
+    p_enqueue.add_argument('--env', action='append', default=[])
+    p_enqueue.add_argument('--gpu', choices=['none', 'T4', 'L4', 'A100', 'G4'], default='none')
+    p_enqueue.add_argument('--timeout', type=int, default=14000)
+    p_enqueue.add_argument('--title', required=True)
+    p_enqueue.add_argument('--priority', type=int, default=0)
+    p_enqueue.add_argument('--max-attempts', type=int, default=2)
+    p_enqueue.add_argument('--id')
+    p_enqueue.add_argument('--repo-commit')
+    p_collect = sub.add_parser('collect', help='Verify and collect a completed queue replay')
+    p_collect.add_argument('--id', required=True)
+    p_collect.add_argument('--out', required=True)
 
     p_fetch = sub.add_parser("fetch", help="Download replay artifact from Colab session and verify dev-only")
     p_fetch.add_argument("--session", required=True, help="Colab session id")
@@ -2652,6 +2798,8 @@ def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     dispatch = {
+        "enqueue": _cmd_enqueue,
+        "collect": _cmd_collect,
         "pack": _cmd_pack,
         "build-job": _cmd_build_job,
         "fetch": _cmd_fetch,

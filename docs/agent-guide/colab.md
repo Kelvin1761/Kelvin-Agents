@@ -13,6 +13,7 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
 |---|---|
 | 自包含腳本／GPU 訓練 | 寫 job JSON → `python3 .agents/scripts/colab_queue.py add --job-json F --title T --est-cu N --id ID`；launchd 每 30 分鐘自動開工，等唔切就 `colab_queue.py tick` |
 | HKJC／AU 引擎四季回放、試一個 arm | `python3 .agents/scripts/colab_replay.py pack --platform hkjc --out <包>` → `python3 .agents/scripts/colab_replay.py build-job --pack <包> --job-dir <job> --arm X.py --timeout 14000 --out <結果.jsonl> --run`；HKJC 四季一個 arm 約 80 分鐘（CPU） |
+| HKJC 四季回放自動排隊（隊列有空位先開機，唔使守住） | `python3 .agents/scripts/colab_replay.py enqueue --pack <包> --job-dir <外置碟資料夾> --title "<題目>" [--arm <arm.py>] [--id <編號>]`；完咗 `colab_replay.py collect --id <編號> --out <檔>`（自動核場次、賽日同評分齊唔齊）。12-23 實跑：CPU 82 分鐘、0.11 CU，40,036 匹同本機比只有 6 匹 raw 差 ≤0.01、排名全部一樣 |
 | 開放權重模型 | `.agents/scripts/colab_llm.py` |
 | 睇狀態／額度 | `colab_queue.py list`、`stats`；`./wongchoi-colab usage` |
 

@@ -1055,3 +1055,5 @@
 - [EXP-20261223-13](EXP-20261223-13-hkjc-newmodel-surface-form.md) — HKJC 新模型分開睇泥草近績（致力之城）：NEEDS MORE TESTING：整體 p .013（要 .0125）差一線，G 組高估只由 5.5% 縮到 4.9%，未上線
 - [EXP-20261223-15](EXP-20261223-15-hkjc-components-after-blend.md) — HKJC 十個組件混合後足額加：檔位×跑法＋轉場機率準咗但首選贏 −3 未過，待確認；其餘 REJECT
 - [EXP-20261223-16](EXP-20261223-16-hkjc-parlay-min-odds.md) — HKJC 過三關只揀賠率 ≥3／4／6 嘅首選：REJECT，冇證據好過現行，歷史仍然蝕
+- [EXP-20261223-24](EXP-20261223-24-hkjc-pace-forecast.md) — HKJC 預計步速：四季 3,283 場 ρ 0.169（門檻 0.30，舊法 0.157）FAIL；完全估中疊落引擎 Δll −0.00027 [−0.00066,+0.00012] 都 REJECT → 步速×跑法×檔位唔上引擎回放。
+- [EXP-20261223-25](EXP-20261223-25-four-domain-bias-hunt.md) — 四個旺財高估／低估自動搜尋（Colab）：AU 排名尺 PASS、同市場差距 −0.0081 → NEEDS MORE TESTING（H1／TabICL forward 已測緊同類資訊）；HKJC 改善細而差距冇收窄 → REJECT；NBA、網球 REJECT

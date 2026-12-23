@@ -5,6 +5,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -13,6 +14,7 @@ import re
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 from types import SimpleNamespace
 import uuid
@@ -27,13 +29,15 @@ import codex_delegate
 # L4 and CPU measured 2026-12-22; remaining rates are conservative estimates.
 RATES = {'none': .08, 'T4': 1.5, 'L4': 2.8, 'G4': 5., 'A100': 8.}
 STATES = ('pending', 'running', 'done', 'failed')
+DIRECTORY_MAX_BYTES = 1200 * 1024 * 1024
+DIRECTORY_MAX_FILES = 20000
 MACHINE_CAP = 2
 RESERVED_OVERHEAD_SECONDS = 1200
 DEFAULTS = dict(input=[], input_dir=[], split_input_dirs=False, repo_bundle=[], allow_dirty=False,
                 allow_unscanned=False, workdir='/content/repo', holdout_after=colab_job.DEFAULT_HOLDOUT_AFTER.isoformat(),
                 holdout_dates=[], allow_post_holdout=False, hkjc_static_metadata=False,
                 output=[], gpu='none', gpu_fallbacks=[], no_t4_fallback=False, timeout=3600,
-                pip=[], dry_run=False, job_category='', first_race_start='', prepare_manifest='', input_sha256='', manifest_sha256='')
+                pip=[], dry_run=False, job_category='', first_race_start='', prepare_manifest='', input_sha256='', manifest_sha256='', repo_commit='')
 
 
 def today():
@@ -95,7 +99,7 @@ def hashes(args):
     return result
 
 
-def validate_directories(args):
+def validate_directories(args, *, scan=True):
     count = total = 0
     cutoff = date.fromisoformat(args['holdout_after'])
     forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
@@ -111,9 +115,10 @@ def validate_directories(args):
             _, _, size = colab_job.validate_file(p)
             count += 1
             total += size
-            if count > 20000 or total > 600 * 1024 * 1024:
+            if count > DIRECTORY_MAX_FILES or total > DIRECTORY_MAX_BYTES:
                 raise ValueError('input directories exceed queue limits')
-            colab_job.validate_queue_member(p, cutoff, scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden, directory=True)
+            if scan:
+                colab_job.validate_queue_member(p, cutoff, scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden, directory=True)
 
 
 def touches_reserved(now, timeout):
@@ -133,7 +138,7 @@ def touches_reserved(now, timeout):
     return False
 
 
-def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
+def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, scan_directories=True):
     if (not isinstance(args, dict) or not isinstance(title, str) or not title.strip()
             or type(priority) is not int or type(max_attempts) is not int or max_attempts < 1
             or type(est_cu) not in (int, float) or not math.isfinite(est_cu) or est_cu <= 0):
@@ -168,19 +173,27 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
         names.append(colab_job.output_key(p.name))
     if len(names) != len(set(names)):
         raise ValueError('duplicate output filename')
+    if args['repo_commit'] and not re.fullmatch(r'[0-9a-f]{40}', args['repo_commit']):
+        raise ValueError('repo_commit must be a full lowercase SHA-1')
     if args['repo_bundle']:
         repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
+        commit = args['repo_commit']
+        if commit:
+            if colab_job.git(repo, 'rev-parse', '--verify', commit + '^{commit}').decode().strip() != commit:
+                raise ValueError('repo_commit is not a commit')
         for item in args['repo_bundle']:
             p = Path(item)
             if p.is_absolute() or '..' in p.parts or str(p) in ('', '.') or any(x in item.lower() for x in colab_job.BLOCKED):
                 raise ValueError('invalid repo path')
-            if not colab_job.git(repo, 'ls-files', '-z', '--', item) or colab_job.git(repo, 'status', '--porcelain', '--untracked-files=normal', '--', item):
+            if commit:
+                colab_job.git(repo, 'cat-file', '-e', commit + ':' + item)
+            elif not colab_job.git(repo, 'ls-files', '-z', '--', item) or colab_job.git(repo, 'status', '--porcelain', '--untracked-files=normal', '--', item):
                 raise ValueError('repo path must be tracked and clean')
     if 'upload_chunk_bytes' in args and (type(args['upload_chunk_bytes']) is not int or args['upload_chunk_bytes'] <= 0):
         raise ValueError('invalid chunk size')
     if args['allow_unscanned'] or args['allow_post_holdout'] or args['timeout'] <= 0:
         raise ValueError('unsafe override or timeout')
-    validate_directories(args)
+    validate_directories(args, scan=scan_directories)
     if args['gpu'] not in colab_job.GPU_CHOICES or any(g not in colab_job.GPU_FALLBACK_CHOICES for g in args['gpu_fallbacks']) or args['dry_run']:
 
         raise ValueError('invalid GPU or dry run')
@@ -213,7 +226,7 @@ class Queue:
         self.runner = runner or subprocess.run
         self.job_runner = job_runner or colab_job.run_job
         self.root.mkdir(parents=True, exist_ok=True)
-        for state in STATES:
+        for state in (*STATES, 'manifests'):
             (self.root / state).mkdir(exist_ok=True)
 
     @contextmanager
@@ -225,40 +238,112 @@ class Queue:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
+    @contextmanager
+    def add_lock(self):
+        with (self.root / '.add.lock').open('a') as f:
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError('queue add lock timed out after 60 seconds')
+                    time.sleep(0.1)
+            try:
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def items(self, state):
-        return [(p, json.loads(p.read_text())) for p in sorted((self.root / state).glob('*.json'))]
+        result = []
+        for p in sorted((self.root / state).glob('*.json')):
+            try:
+                result.append((p, json.loads(p.read_text())))
+            except FileNotFoundError:
+                continue
+        return result
 
     def move(self, path, state, item):
-        atomic(path, item)
-        os.replace(path, self.root / state / path.name)
+        with self.add_lock():
+            atomic(path, item)
+            os.replace(path, self.root / state / path.name)
 
-    def add(self, args, title, priority, est_cu, max_attempts, ident=None):
+    def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
+        args = {**DEFAULTS, **args}
+        pin_head = ''
+        if args['repo_bundle'] and not args['repo_commit']:
+            pin_head = colab_job.git(Path.cwd(), 'rev-parse', 'HEAD').decode().strip()
+        before = hashes(args)
+        if expected_members is not None and [x for x in before if 'input_dir' in x] != expected_members:
+            raise ValueError('corpus changed since replay validation')
         args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
+        if before != hashes(args):
+            raise ValueError('input changed during validation')
+        if args['repo_bundle'] and not args['repo_commit']:
+            repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
+            if colab_job.git(repo, 'rev-parse', 'HEAD').decode().strip() != pin_head:
+                raise ValueError('HEAD changed during validation')
+            args['repo_commit'] = pin_head
+            # Check paths again after resolving HEAD, so a concurrent checkout fails closed.
+            validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock, scan_directories=False)
+        if args['repo_bundle']:
+            repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
+            with tempfile.TemporaryDirectory(prefix='wc-bundle-preflight-') as tmp:
+                archive = Path(tmp) / 'repo.tar.gz'
+                colab_job.build_bundle(repo, args['repo_bundle'], archive, False, args['repo_commit'],
+                                       hkjc_static_metadata=args['hkjc_static_metadata'])
+                forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
+                colab_job.check_tar(archive, colab_job.BUNDLE_MAX, date.fromisoformat(args['holdout_after']),
+                                    hkjc_static_metadata=args['hkjc_static_metadata'],
+                                    scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden,
+                                    strict_formats=True)
         ident = ident or uuid.uuid4().hex
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', ident):
             raise ValueError('invalid id')
-        if any((self.root / s / (ident + '.json')).exists() for s in STATES):
-            raise ValueError('duplicate id')
-        before = hashes(args)
-        if args['input_dir']:
-            validate_directories(args)
-            if before != hashes(args):
-                raise ValueError('input changed during validation')
-        if args['job_category'] == colab_job.TABICL_CATEGORY:
-            colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=self.clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
-            if before != hashes(args):
-                raise ValueError('input changed during validation')
-        elif args['job_category'] == colab_job.AU_TABICL_CATEGORY:
-            colab_job.validate_au_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=self.clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
-            if before != hashes(args):
-                raise ValueError('input changed during validation')
+        members = [x for x in before if 'input_dir' in x]
+        raw = json.dumps(members, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+        digest = hashlib.sha256(raw).hexdigest()
+        manifest = self.root / 'manifests' / (digest + '.json')
+        if manifest.exists():
+            if hashlib.sha256(manifest.read_bytes()).hexdigest() != digest:
+                raise ValueError('existing directory manifest hash mismatch')
+        else:
+            tmp = manifest.with_name('.' + uuid.uuid4().hex)
+            try:
+                with tmp.open('xb') as f:
+                    f.write(raw)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, manifest)
+            finally:
+                tmp.unlink(missing_ok=True)
         item = dict(id=ident, args=args, title=title, priority=priority, est_cu=est_cu,
                     max_attempts=max_attempts, attempts=0, capacity_retries=0,
-                    hashes=before, charges=[],
+                    hashes=[x for x in before if 'input_dir' not in x],
+                    dir_manifest=dict(sha256=digest, count=len(members), bytes=sum(x['bytes'] for x in members)), charges=[],
                     attempt_outputs=[remote + ':' + str(self.root / 'results' / ident / 'attempt-1' / Path(remote).name)
                                      for remote in args['output']])
-        atomic(self.root / 'pending' / (ident + '.json'), item)
+        with self.add_lock():
+            if any((self.root / state / (ident + '.json')).exists() for state in STATES):
+                raise ValueError('duplicate id')
+            atomic(self.root / 'pending' / (ident + '.json'), item)
         return ident
+
+    def expected_hashes(self, item):
+        if 'dir_manifest' not in item:
+            return item['hashes']
+        meta = item['dir_manifest']
+        digest = meta['sha256']
+        if not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError('invalid directory manifest sha256')
+        raw = (self.root / 'manifests' / (digest + '.json')).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('directory manifest sha256 mismatch')
+        members = json.loads(raw)
+        if not isinstance(members, list) or len(members) != meta['count'] or sum(x['bytes'] for x in members) != meta['bytes']:
+            raise ValueError('directory manifest metadata mismatch')
+        return item['hashes'] + members
 
     def usage(self):
         # Require an explicit active count; the shared helper defaults missing counts to zero.
@@ -319,11 +404,11 @@ class Queue:
         existing.append({'reason': reason, 'session_name': name, 'owned': owned, 'time': time.time()})
         atomic(path, {'incidents': existing})
 
-    def total(self, day=None):
+    def total(self, day=None, snapshot=None):
         day = day or today()
         total = 0.
         for state in STATES:
-            for _, item in self.items(state):
+            for item in (snapshot[state] if snapshot is not None else [j for _, j in self.items(state)]):
                 total += sum(c['cu'] for c in item.get('charges', []) if c['day'] == day)
                 if state == 'running' and day in {x['day'] for x in split_charge(item['started'], item['started'] + item['args']['timeout'] + 600, item['est_cu'], item['args']['gpu'])}:
                     total += item['est_cu']
@@ -339,9 +424,9 @@ class Queue:
             atomic(self.root / 'running' / (item['id'] + '.json'), item)
         args.clock = self.clock
         args.ownership_callback = persist_ownership
-        args.expected_hashes = item['hashes']
         start = time.monotonic()
         try:
+            args.expected_hashes = self.expected_hashes(item)
             code = self.job_runner(args)
             error = getattr(args, 'result_record', {}).get('error') or ''
         except Exception as exc:
@@ -373,19 +458,26 @@ class Queue:
                             job['error'] = 'cancelled: verdict_frozen'
                             self.move(path, 'failed', job)
                             continue
+                        if job['args'].get('repo_bundle') and not job['args'].get('repo_commit'):
+                            job['error'] = '舊單冇固定 code 版本，請重新入隊'
+                            self.move(path, 'failed', job)
+                            result = 1
+                            continue
                         try:
-                            job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock)
+                            job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
                         except Exception as exc:
                             job['error'] = f'invalid job: {type(exc).__name__}: {exc}'
                             self.move(path, 'failed', job)
                             result = 1
                             continue
                         try:
-                            valid = hashes(job['args']) == job['hashes']
-                        except Exception:
+                            valid = hashes(job['args']) == self.expected_hashes(job)
+                            reason = 'input sha256 changed or unavailable'
+                        except Exception as exc:
                             valid = False
+                            reason = f'input or directory manifest unavailable: {exc}'
                         if not valid:
-                            job['error'] = 'input sha256 changed or unavailable'
+                            job['error'] = reason
                             self.move(path, 'failed', job)
                             result = 1
                             continue
@@ -406,7 +498,7 @@ class Queue:
                         if not start:
                             result = 1
                             break
-                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at'):
+                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership'):
                             job.pop(key, None)
                         job.update(pid=os.getpid(), process_start=start, started=time.time(), reserved_day=today(),
                                    session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8],
@@ -414,20 +506,29 @@ class Queue:
                         serial = job.get('attempt_serial', 0) + 1
                         job['attempt_serial'] = serial
                         dest = self.root / 'results' / job['id'] / f'attempt-{serial}'
-                        if dest.resolve() != dest:
-                            raise ValueError('result directory contains a symlink')
-                        dest.mkdir(parents=True, exist_ok=False)
+                        job['session_reserved'] = False
                         job['attempt_outputs'] = [remote + ':' + str(dest / Path(remote).name) for remote in job['args']['output']]
                         self.move(path, 'running', job)
+                        try:
+                            if dest.resolve() != dest:
+                                raise ValueError('result directory contains a symlink')
+                            dest.mkdir(parents=True, exist_ok=False)
+                        except (OSError, ValueError) as exc:
+                            job['error'] = f'attempt directory: {exc}'
+                            self.move(self.root / 'running' / (job['id'] + '.json'), 'failed' if job['attempts'] >= job['max_attempts'] else 'pending', job)
+                            result = 1
+                            continue
+                        job['session_reserved'] = True
+                        atomic(self.root / 'running' / (job['id'] + '.json'), job)
                         futures[pool.submit(self.execute, job)] = job
                     if not futures:
                         break
-                    completed, _ = wait(futures, return_when=FIRST_COMPLETED)
+                    completed, _ = wait(futures, timeout=60, return_when=FIRST_COMPLETED)
                     for future in completed:
                         job = futures.pop(future)
                         code, error, seconds, gpu, record = future.result()
                         job['charges'].extend(split_charge(job['started'], job['started'] + seconds, seconds / 3600 * RATES[gpu], gpu))
-                        job.update(error=error, exit_code=code)
+                        job.update(error=error, exit_code=code, outputs=record.get('outputs', []))
                         path = self.root / 'running' / (job['id'] + '.json')
                         atomic(path, job)  # Save charge before checking shutdown.
                         status = ('unverified' if record.get('unverified') else
@@ -499,6 +600,10 @@ class Queue:
             for path, job in self.items('running'):
                 if process_start(job['pid']) == job['process_start']:
                     continue
+                if job.get('session_reserved') is False and not job.get('ownership'):
+                    job['error'] = 'worker died before session reservation'
+                    self.move(path, 'failed' if job['attempts'] >= job['max_attempts'] else 'pending', job)
+                    continue
                 record = None
                 ledger = codex_delegate.control_root() / 'colab_jobs.jsonl'
                 if ledger.exists():
@@ -527,6 +632,7 @@ class Queue:
                 if status != 'stopped':
                     return 3
                 if outputs_ok:
+                    job['outputs'] = record.get('outputs', [])
                     target = 'done'
                 else:
                     job['error'] = job.get('error') or 'worker died; reservation retained'
@@ -645,8 +751,7 @@ def main(argv=None):
     q = Queue()
     try:
         if a.command == 'add':
-            with q.lock():
-                print(q.add(json.loads(Path(a.job_json).read_text()), a.title, a.priority, a.est_cu, a.max_attempts, a.id))
+            print(q.add(json.loads(Path(a.job_json).read_text()), a.title, a.priority, a.est_cu, a.max_attempts, a.id))
         elif a.command == 'tick':
             return tick(q)
         elif a.command == 'run-once':
@@ -654,9 +759,9 @@ def main(argv=None):
         elif a.command == 'recover':
             return q.recover(a.unblock)
         else:
-            with q.lock():
+            with q.add_lock():
                 data = {s: [j for _, j in q.items(s)] for s in STATES}
-                print(json.dumps(data if a.command == 'list' else {'day': today(), 'cu': q.total(), 'counts': {k: len(v) for k, v in data.items()}}, ensure_ascii=False))
+            print(json.dumps(data if a.command == 'list' else {'day': today(), 'cu': q.total(snapshot=data), 'counts': {k: len(v) for k, v in data.items()}}, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         print(f'queue error: {exc}')

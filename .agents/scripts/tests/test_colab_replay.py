@@ -996,3 +996,96 @@ def test_pf_dev_filter_uses_meeting_day_not_just_split(tmp_path, meeting, target
         assert stats["kept_runs"] == 1 and stats["dropped_runs"] == len(runs) - 1
     else:
         assert result == {} and stats["dropped_meetings"] == 1
+
+
+def test_enqueue_rejects_au_before_queue(tmp_path):
+    pack = tmp_path / 'pack'
+    pack.mkdir()
+    (pack / 'manifest.json').write_text(json.dumps({'platform': 'au'}))
+    args = SimpleNamespace(pack=str(pack))
+    with pytest.raises(ValueError, match='AU 回放暫時唔准入自動隊列'):
+        colab_replay._cmd_enqueue(args)
+
+
+GOOD = '{"date":"2024-01-01","meeting":"2024-01-01_ShaTin","race":1,"horses":[{"n":1,"raw":70.5}]}\n'
+
+
+def test_collect_rejects_future_and_accepts_dev(tmp_path, monkeypatch):
+    import colab_queue
+    q = colab_queue.Queue(tmp_path / 'queue')
+    monkeypatch.setattr(colab_queue, 'Queue', lambda: q)
+    dates = tmp_path / 'dates.json'
+    dates.write_text('["2024-01-01"]')
+    script = tmp_path / 'runner.py'
+    script.write_text('print(1)')
+    q.add({'script': str(script), 'input': [str(dates)],
+           'output': ['/content/hkjc_dev_replay.jsonl']}, 'replay', 0, 1, 2, 'replay')
+    path, item = q.items('pending')[0]
+    dest = q.root / 'results' / 'replay' / 'attempt-1' / 'hkjc_dev_replay.jsonl'
+    dest.parent.mkdir(parents=True)
+    dest.write_text('{"date":"2025-01-01"}\n')
+    item['attempt_outputs'] = ['/content/hkjc_dev_replay.jsonl:' + str(dest)]
+    item['outputs'] = [colab_job.inspect_result(dest, dest.parent)]
+    q.move(path, 'done', item)
+    output = tmp_path / 'out.jsonl'
+    args = SimpleNamespace(id='replay', out=str(output))
+    with pytest.raises(ValueError, match='non-dev'):
+        colab_replay._cmd_collect(args)
+    assert not output.exists()
+    done = q.root / 'done' / 'replay.json'
+    for bad in ('', '{"date":"2024-01-01","error":"failed"}\n',
+                '{"date":"2024-01-01"}\n{"date":"2099-01-01","error":"bad"}\n', '[]\n',
+                '{"date":"2024-01-01"}\n', GOOD.replace('[{"n":1,"raw":70.5}]', '[]'), GOOD + GOOD,
+                *(GOOD.replace('70.5', raw) for raw in ('true', 'NaN', 'Infinity', '1e999')),
+                *(GOOD.replace('"n":1', f'"n":{n}') for n in ('0', '-1', 'true')),
+                GOOD.replace('{"n":1,"raw":70.5}', '{"n":1,"raw":70.5},{"n":1,"raw":60}'),
+                GOOD.replace('2024-01-01_ShaTin', '2024-01-03_ShaTin')):
+        dest.write_text(bad)
+        item['outputs'] = [colab_job.inspect_result(dest, dest.parent)]
+        colab_queue.atomic(done, item)
+        with pytest.raises(ValueError):
+            colab_replay._cmd_collect(args)
+    dest.write_text(GOOD)
+    item['outputs'] = [colab_job.inspect_result(dest, dest.parent)]
+    colab_queue.atomic(done, item)
+    assert colab_replay._cmd_collect(args) == 0
+    assert output.read_text() == dest.read_text()
+
+
+def test_enqueue_passes_structured_queue_job(tmp_path, monkeypatch):
+    import colab_queue
+    pack = tmp_path / 'pack'
+    pack.mkdir()
+    corpus = tmp_path / 'corpus'
+    corpus.mkdir()
+    (pack / 'manifest.json').write_text(json.dumps({'platform': 'hkjc', 'corpus_dir': str(corpus)}))
+    spec = {'corpus_dir': str(corpus), 'arm': '/tmp/arm.py', 'dev_dates_file': '/tmp/dates.json',
+            'remote_runner': '/tmp/runner.py', 'repo_bundle': ['code'],
+            'dev_end': '2024-07-31', 'platform': 'hkjc',
+            'remote_output': '/content/hkjc_dev_replay.jsonl'}
+    monkeypatch.setattr(colab_replay, 'build_job', lambda *a, **kw: spec)
+    monkeypatch.setattr(colab_replay, '_pin_clean_head', lambda: 'b' * 40)
+    observed = {}
+    class FakeQueue:
+        root = tmp_path / 'queue'
+        def add(self, job, title, priority, est_cu, max_attempts, ident, expected_members=None):
+            observed.update(job=job, title=title, est=est_cu, attempts=max_attempts, ident=ident)
+            return 'abc'
+    monkeypatch.setattr(colab_queue, 'Queue', FakeQueue)
+    args = colab_replay.build_parser().parse_args(['enqueue', '--pack', str(pack), '--job-dir', str(tmp_path / 'job'), '--title', 'arm name'])
+    assert colab_replay._cmd_enqueue(args) == 0
+    assert observed['title'] == 'arm name'
+    assert observed['job']['repo_commit'] == 'b' * 40
+    assert observed['job']['hkjc_static_metadata'] is True
+    assert 'allow_unscanned' not in observed['job']
+    assert not observed['job'].get('split_input_dirs', False)
+    assert observed['attempts'] == 2 and observed['job']['timeout'] == 14000
+
+
+def test_pin_clean_head_rejects_dirty_code(monkeypatch):
+    answers = {'status': b'', 'rev-parse': b'a' * 40 + b'\n'}
+    monkeypatch.setattr(colab_job, 'git', lambda repo, command, *rest: answers[command])
+    assert colab_replay._pin_clean_head() == 'a' * 40
+    answers['status'] = b' M code.py\n'
+    with pytest.raises(ValueError, match='未 commit'):
+        colab_replay._pin_clean_head()

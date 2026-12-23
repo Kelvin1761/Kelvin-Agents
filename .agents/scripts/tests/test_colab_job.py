@@ -880,3 +880,154 @@ def test_large_input_manifest_is_stored_beside_the_ledger(tmp_path):
     assert row['inputs'] == [] and row['inputs_count'] == 500 and len(json.dumps(row)) < 400
     raw = gzip.decompress((tmp_path / row['inputs_file']).read_bytes())
     assert json.loads(raw) == big and job.hashlib.sha256(raw).hexdigest() == row['inputs_sha256']
+
+
+def test_final_tar_scanned_even_when_expected_hash_matches(tmp_path):
+    script = tmp_path / 'main.py'
+    script.write_text('print(1)')
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'a.csv'
+    source.write_text('date,value\n2025-01-01,1\n')
+    expected = [job.inspect_file(script), {**job.inspect_file(source), 'input_dir': str(root), 'relative_path': 'a.csv'}]
+    assert job.run_job(args(script, input_dir=[str(root)], queue_strict=True,
+                            expected_hashes=expected, dry_run=True)) == 2
+
+
+def test_bundle_pinned_commit_ignores_later_worktree(tmp_path):
+    import subprocess
+    import tarfile
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    def git(*argv, data=None):
+        return subprocess.check_output(['git', '-C', str(repo), *argv], input=data).decode().strip()
+    git('init')
+    (repo / 'code').mkdir()
+    source = repo / 'code' / 'run.py'
+    source.write_text('version = 1')
+    git('add', 'code')
+    tree = git('write-tree')
+    def fixture_commit(tree, message):
+        raw = (f'tree {tree}\nauthor Test <test@example.invalid> 1700000000 +0000\n'
+               f'committer Test <test@example.invalid> 1700000000 +0000\n\n{message}\n')
+        return git('hash-object', '-t', 'commit', '-w', '--stdin', data=raw.encode())
+    old = fixture_commit(tree, 'old')
+    git('update-ref', 'HEAD', old)
+    source.write_text('version = 2')
+    git('add', 'code')
+    new = fixture_commit(git('write-tree'), 'new')
+    git('update-ref', 'HEAD', new)
+    source.write_text('version = 3')
+    for n in range(2):
+        bundle = tmp_path / f'bundle{n}.tar.gz'
+        sha, dirty = job.build_bundle(repo, ['code'], bundle, False, old)
+        assert sha == old and not dirty
+        with tarfile.open(bundle) as archive:
+            assert archive.extractfile('code/run.py').read() == b'version = 1'
+
+
+def test_actual_hkjc_bundle_sanitizes_only_comments(tmp_path):
+    import tarfile
+    from datetime import date
+    import colab_replay
+    repo = Path(__file__).resolve().parents[3]
+    archive = tmp_path / 'repo.tar.gz'
+    changes = []
+    sha, dirty = job.build_bundle(repo, colab_replay.HKJC_REPO_BUNDLE, archive, False,
+                                  hkjc_static_metadata=True, sanitized=changes)
+    assert not dirty and len(sha) == 40
+    assert len(changes) == 3
+    job.check_tar(archive, job.BUNDLE_MAX, date(2024, 7, 31),
+                  hkjc_static_metadata=True, scan_all_values=True, strict_formats=True)
+    with tarfile.open(archive, 'r:gz') as tar:
+        for entry in changes:
+            original = json.loads(job.git(repo, 'show', sha + ':' + entry['path']))
+            actual = json.load(tar.extractfile(entry['path']))
+            for field in ('experiment', 'fit', 'source'):
+                if field in entry['fields']:
+                    del original[field]
+            if 'cells.*.source' in entry['fields']:
+                assert sum(cell.pop('source', None) is not None for cell in original['cells']) == entry['fields']['cells.*.source']
+            assert original == actual
+
+
+def test_sanitize_rejects_other_future_values_and_links(tmp_path):
+    import io
+    import tarfile
+    from datetime import date
+    field_path = next(iter(job.SANITIZE_FIELDS))
+    field = job.SANITIZE_FIELDS[field_path][0][0]
+    patterns = next(x for x in job.SANITIZE_FIELDS if x.endswith('trainer_patterns.json'))
+    for name, data, link in [(field_path, {field: 'EXP-20261116-01', 'other': '2026-11-11'}, False),
+                             ('other.json', {'x': 'EXP-20261116-01'}, False),
+                             ('other.json', {field: 'EXP-20261116-01'}, False),
+                             (patterns, {'cells': [{'source': 'x', 'n': '2026-11-11'}]}, False),
+                             (patterns, {'other': [{'source': 'EXP-20261116-01'}]}, False),
+                             (field_path, {}, True)]:
+        path = tmp_path / 'bundle.tar.gz'
+        raw = json.dumps(data).encode()
+        with tarfile.open(path, 'w:gz') as tar:
+            member = tarfile.TarInfo(name)
+            if link:
+                member.type = tarfile.SYMTYPE
+                member.linkname = 'other'
+                tar.addfile(member)
+            else:
+                member.size = len(raw)
+                tar.addfile(member, io.BytesIO(raw))
+        if link:
+            with pytest.raises(ValueError): job.sanitize_bundle(path)
+        else:
+            job.sanitize_bundle(path)
+            with pytest.raises(ValueError):
+                job.check_tar(path, job.BUNDLE_MAX, date(2024, 7, 31), scan_all_values=True, strict_formats=True)
+
+
+def test_sanitize_rejects_duplicate_keys(tmp_path):
+    import io
+    import tarfile
+    path = tmp_path / 'bundle.tar.gz'
+    raw = b'{"experiment": "a", "experiment": "b"}'
+    with tarfile.open(path, 'w:gz') as tar:
+        member = tarfile.TarInfo(next(iter(job.SANITIZE_FIELDS)))
+        member.size = len(raw)
+        tar.addfile(member, io.BytesIO(raw))
+    with pytest.raises(ValueError, match='duplicate'):
+        job.sanitize_bundle(path)
+
+
+def test_sanitized_resources_load_the_same_in_engine(tmp_path):
+    """三個引擎載入器讀清理副本，除註解外結果要同原檔一樣。"""
+    import subprocess
+    import sys
+    import tarfile
+    import colab_replay
+    repo = Path(__file__).resolve().parents[3]
+    archive = tmp_path / 'repo.tar.gz'
+    job.build_bundle(repo, colab_replay.HKJC_REPO_BUNDLE, archive, False, hkjc_static_metadata=True)
+    clean = tmp_path / 'clean'
+    with tarfile.open(archive, 'r:gz') as tar:
+        for name in job.SANITIZE_FIELDS:
+            target = clean / Path(name).name
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(tar.extractfile(name).read())
+    probe = tmp_path / 'probe.py'
+    probe.write_text("""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from hkjc_racing_engine import draw_style, model_blend, trainer_patterns
+root = Path(sys.argv[2])
+def strip(x):
+    return {k: v for k, v in x.items() if k not in ('experiment', 'fit', 'source')}
+assert draw_style.FROZEN_PATH.name == 'hkjc_draw_style.json' and model_blend.FROZEN_PATH.name == 'hkjc_model_blend.json'
+for path in (draw_style.FROZEN_PATH, model_blend.FROZEN_PATH):
+    assert strip(json.loads(path.read_text())) == json.loads((root / path.name).read_text())
+before = trainer_patterns.table()
+cells = json.loads((root / 'hkjc_trainer_patterns.json').read_text())['cells']
+after = {(c['trainer'], c['pattern']): c for c in cells}
+assert len(before) > 1 and {k: strip(v) for k, v in before.items()} == after
+""", encoding='utf-8')
+    scripts = repo / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'
+    result = subprocess.run([sys.executable, str(probe), str(scripts), str(clean)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

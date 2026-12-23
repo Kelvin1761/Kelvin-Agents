@@ -169,7 +169,7 @@ def test_prerace_exempt_from_reserved_slot(env, monkeypatch, category):
     path, item = q.items('pending')[0]
     item['args']['job_category'] = category
     cq.atomic(path, item)
-    monkeypatch.setattr(cq, 'validate_job', lambda args, title, priority, est, attempts, clock=None: (args, est))
+    monkeypatch.setattr(cq, 'validate_job', lambda args, title, priority, est, attempts, clock=None, **kwargs: (args, est))
     q.clock = lambda: datetime(2026, 6, 1, 21, 30, tzinfo=ZoneInfo('Australia/Sydney'))
     fake.names.add('external')
     q.job_runner = lambda args: 0
@@ -227,7 +227,9 @@ def test_directory_validation_and_dispatch(env, tmp_path):
     source = root / 'a.csv'
     source.write_text('date,value\n2024-01-01,1\n')
     q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 2, 'one')
-    assert q.items('pending')[0][1]['hashes'][-1]['relative_path'] == 'a.csv'
+    item = q.items('pending')[0][1]
+    assert all('relative_path' not in x for x in item['hashes'])
+    assert q.expected_hashes(item)[-1]['relative_path'] == 'a.csv'
     q.job_runner = lambda args: 0
     assert q.run_once() == 0 and q.items('done')
     source.write_text('date,value\n2025-01-01,1\n')
@@ -920,3 +922,132 @@ def test_home_relative_input_is_accepted(env, tmp_path, monkeypatch):
     args, _ = cq.validate_job({'script': str(script), 'input': ['~/home.csv']}, 'home', 0, 1, 1)
     assert args['input'] == ['~/home.csv']
     assert cq.hashes(args)
+
+
+def test_manifest_tamper_fails_closed(env, tmp_path):
+    q, _, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    (root / 'a.csv').write_text('date,value\n2024-01-01,1\n')
+    q.add({'script': str(script), 'input_dir': [str(root)]}, 'manifest', 0, 1, 2, 'm')
+    item = q.items('pending')[0][1]
+    (q.root / 'manifests' / (item['dir_manifest']['sha256'] + '.json')).write_text('[]')
+    q.job_runner = lambda args: pytest.fail('tampered manifest dispatched')
+    assert q.run_once() == 1
+    assert 'manifest' in q.items('failed')[0][1]['error']
+
+
+def test_legacy_embedded_manifest(env, tmp_path):
+    q, _, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    (root / 'a.csv').write_text('date,value\n2024-01-01,1\n')
+    q.add({'script': str(script), 'input_dir': [str(root)]}, 'old', 0, 1, 2, 'old')
+    path, item = q.items('pending')[0]
+    item['hashes'] = q.expected_hashes(item)
+    del item['dir_manifest']
+    item['args'].pop('repo_commit')
+    cq.atomic(path, item)
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 0
+    assert q.items('done')
+
+
+def test_add_while_worker_running(env, monkeypatch):
+    q, _, _, add = env
+    add('first')
+    entered, release = threading.Event(), threading.Event()
+    def run(args):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+        return 0
+    q.job_runner = run
+    thread = threading.Thread(target=q.run_once, kwargs={'limit': 2})
+    thread.start()
+    assert entered.wait(5)
+    add('second')
+    release.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert {j['id'] for _, j in q.items('done')} == {'first', 'second'}
+
+
+def test_two_jobs_keep_pinned_code_after_head_moves(env, tmp_path, monkeypatch):
+    import subprocess
+    import tarfile
+    q, _, script, _ = env
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    def git(*argv, data=None):
+        return subprocess.check_output(['git', '-C', str(repo), *argv], input=data).decode().strip()
+    git('init')
+    (repo / 'code').mkdir()
+    source = repo / 'code' / 'run.py'
+    source.write_text('version = 1')
+    git('add', 'code')
+    def snapshot(message):
+        tree = git('write-tree')
+        raw = (f'tree {tree}\nauthor Test <test@example.invalid> 1700000000 +0000\n'
+               f'committer Test <test@example.invalid> 1700000000 +0000\n\n{message}\n')
+        sha = git('hash-object', '-t', 'commit', '-w', '--stdin', data=raw.encode())
+        git('update-ref', 'HEAD', sha)
+        return sha
+    first = snapshot('first')
+    monkeypatch.chdir(repo)
+    for ident in ('a', 'b'):
+        q.add({'script': str(script), 'repo_bundle': ['code']}, ident, 0, 1, 2, ident)
+    source.write_text('version = 2')
+    git('add', 'code')
+    snapshot('second')
+    observed = []
+    def run(args):
+        archive = tmp_path / (args.session_name + '.tar.gz')
+        sha, _ = cq.colab_job.build_bundle(repo, args.repo_bundle, archive, False, args.repo_commit)
+        with tarfile.open(archive) as f:
+            observed.append((sha, f.extractfile('code/run.py').read()))
+        return 0
+    q.job_runner = run
+    assert q.run_once() == 0
+    assert observed == [(first, b'version = 1')] * 2
+
+
+def test_recover_before_attempt_directory_does_not_charge_or_block(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    path, item = q.items('pending')[0]
+    item.update(pid=123, process_start='old', started=time.time(), session_name='wcq-one',
+                attempts=1, attempt_serial=1, session_reserved=False)
+    q.move(path, 'running', item)
+    monkeypatch.setattr(cq, 'process_start', lambda pid: None)
+    assert q.recover() == 0
+    restored = q.items('pending')[0][1]
+    assert restored['attempt_serial'] == 1 and restored['charges'] == []
+    assert not (q.root / 'blocked.json').exists()
+    assert not fake.calls
+
+
+def test_old_unpinned_bundle_is_failed_before_dispatch(env):
+    q, fake, _, add = env
+    add('one')
+    path, item = q.items('pending')[0]
+    item['args']['repo_bundle'] = ['some/path']
+    cq.atomic(path, item)
+    assert q.run_once() == 1
+    assert '舊單冇固定 code 版本' in q.items('failed')[0][1]['error']
+    assert not fake.calls
+
+
+def test_existing_attempt_directory_fails_without_reuse(env):
+    q, _, _, add = env
+    add('one')
+    old = q.root / 'results' / 'one' / 'attempt-1'
+    old.mkdir(parents=True)
+    (old / 'old-result').write_text('old')
+    assert q.run_once() == 1
+    item = q.items('pending')[0][1]
+    assert item['attempt_serial'] == 1 and item['session_reserved'] is False
+    assert item['charges'] == [] and (old / 'old-result').read_text() == 'old'
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 0
+    assert q.items('done')[0][1]['attempt_serial'] == 2

@@ -742,7 +742,77 @@ def git(repo, *args):
     return proc.stdout
 
 
-def build_bundle(repo, paths, dest, allow_dirty):
+_HKJC_RESOURCES = '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/resources/'
+# 純註解欄（實驗編號會被當成日期）。只清理上載副本，日期檢查本身唔變；'*' = list 每一格。
+SANITIZE_FIELDS = {
+    _HKJC_RESOURCES + 'hkjc_draw_style.json': (('experiment',),),
+    _HKJC_RESOURCES + 'hkjc_model_blend.json': (('fit',),),
+    _HKJC_RESOURCES + 'hkjc_trainer_patterns.json': (('source',), ('cells', '*', 'source')),
+}
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate JSON key')
+    return result
+
+
+def _drop_field(value, field):
+    """Return (copy without field, removed count); every other value is kept as is."""
+    head, rest = field[0], field[1:]
+    if head == '*':
+        if not isinstance(value, list):
+            return value, 0
+        pairs = [_drop_field(item, rest) for item in value]
+        return [x for x, _ in pairs], sum(n for _, n in pairs)
+    if not isinstance(value, dict) or head not in value:
+        return value, 0
+    if not rest:
+        return {k: v for k, v in value.items() if k != head}, 1
+    child, removed = _drop_field(value[head], rest)
+    return {k: child if k == head else v for k, v in value.items()}, removed
+
+
+def sanitize_bundle(path):
+    """Remove only the listed comment fields from the upload copy; the date guard still scans the result."""
+    changes = []
+    temporary = Path(str(path) + '.sanitized')
+    try:
+        with tarfile.open(path, 'r:gz') as src, tarfile.open(temporary, 'w:gz') as out:
+            for member in src:
+                fields = SANITIZE_FIELDS.get(member.name)
+                if fields and not member.isfile():
+                    raise ValueError('sanitized JSON must be a regular file: ' + member.name)
+                stream = src.extractfile(member) if member.isfile() else None
+                if fields:
+                    raw = stream.read()
+                    obj = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object)
+                    if not isinstance(obj, dict):
+                        raise ValueError('sanitized JSON must be an object: ' + member.name)
+                    removed = {}
+                    for field in fields:
+                        obj, count = _drop_field(obj, field)
+                        if count:
+                            removed['.'.join(field)] = count
+                    if removed:
+                        new_raw = json.dumps(obj, ensure_ascii=False, indent=1).encode('utf-8')
+                        if json.loads(new_raw.decode('utf-8')) != obj:
+                            raise ValueError('sanitized JSON changed other values: ' + member.name)
+                        changes.append(dict(path=member.name, fields=removed,
+                                            before_sha256=hashlib.sha256(raw).hexdigest(),
+                                            after_sha256=hashlib.sha256(new_raw).hexdigest()))
+                        raw = new_raw
+                    member.size = len(raw)
+                    stream = io.BytesIO(raw)
+                out.addfile(member, stream)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return changes
+
+
+def build_bundle(repo, paths, dest, allow_dirty, repo_commit=None, *, hkjc_static_metadata=False, sanitized=None):
     repo = Path(repo).resolve()
     for item in paths:
         p = Path(item)
@@ -750,8 +820,12 @@ def build_bundle(repo, paths, dest, allow_dirty):
             raise ValueError(f'只接受 repo 相對路徑：{item}')
         if any(term in str(p).lower() for term in BLOCKED):
             raise ValueError(f'禁止上傳敏感路徑：{item}')
-    sha = git(repo, 'rev-parse', 'HEAD').decode().strip()
-    dirty = bool(git(repo, 'status', '--porcelain', '--untracked-files=normal', '--', *paths))
+    if repo_commit and not re.fullmatch(r'[0-9a-f]{40}', repo_commit):
+        raise ValueError('invalid repo commit')
+    sha = git(repo, 'rev-parse', '--verify', (repo_commit or 'HEAD') + '^{commit}').decode().strip()
+    if repo_commit and sha != repo_commit:
+        raise ValueError('invalid repo commit')
+    dirty = False if repo_commit else bool(git(repo, 'status', '--porcelain', '--untracked-files=normal', '--', *paths))
     if dirty:
         print('⚠️ worktree 有未提交改動', file=sys.stderr)
         if not allow_dirty:
@@ -775,9 +849,13 @@ def build_bundle(repo, paths, dest, allow_dirty):
             for p, rel in files:
                 archive.add(p, arcname=rel, recursive=False)
     else:
-        proc = subprocess.run(['git', '--literal-pathspecs', '-C', str(repo), 'archive', '--format=tar.gz', f'--output={dest}', 'HEAD', '--', *paths], capture_output=True, timeout=120)
+        proc = subprocess.run(['git', '--literal-pathspecs', '-C', str(repo), 'archive', '--format=tar.gz', f'--output={dest}', sha, '--', *paths], capture_output=True, timeout=120)
         if proc.returncode:
             raise ValueError(f'git archive 失敗：{proc.stderr.decode(errors="replace")[-500:]}')
+    if hkjc_static_metadata:
+        changes = sanitize_bundle(dest)
+        if sanitized is not None:
+            sanitized.extend(changes)
     check_tar(dest, BUNDLE_MAX)
     return sha, dirty
 
@@ -852,6 +930,7 @@ def _run_job(args, temp, runner):
                 validate_au_tabicl(script_snapshot, [x['path'] for x in direct_inputs], getattr(args, 'first_race_start', ''), manifest_path=getattr(args, 'prepare_manifest', ''), clock=getattr(args, 'clock', None), forbidden_dates=forbidden_dates)
         archives = []
         actual_members = []
+        input_dirs = []
         for index, directory in enumerate(args.input_dir):
             root = Path(directory).expanduser()
             if root.is_symlink() or not root.is_dir():
@@ -861,6 +940,7 @@ def _run_job(args, temp, runner):
             files = []
             total = 0
             groups = []
+            dir_members = []
             for p in sorted(root.rglob('*')):
                 if p.is_symlink():
                     raise ValueError(f'不接受連結：{p}')
@@ -872,14 +952,16 @@ def _run_job(args, temp, runner):
                         raise ValueError(f'資料夾超過 2GB：{root}')
                     groups.append(files)
                     files, total = [], 0
-                if getattr(args, 'queue_strict', False):
+                if getattr(args, 'queue_strict', False) and getattr(args, 'expected_hashes', None) is None:
                     validate_queue_member(p, cutoff, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, directory=True)
-                else:
+                elif not getattr(args, 'queue_strict', False):
                     check_dates(p, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates)
-                inputs.append(item)
+                dir_members.append((p.relative_to(root).as_posix(), item['sha256']))
                 files.append(p)
                 total += item['bytes']
             groups.append(files)
+            digest = hashlib.sha256(json.dumps(sorted(dir_members), ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+            input_dirs.append({'path': str(root), 'count': len(dir_members), 'bytes': sum(p.stat().st_size for group in groups for p in group), 'sha256': digest})
             for part, group in enumerate(groups):
                 suffix = f'-part-{part}' if part else ''
                 dest = temp / f'wc-input-{index}{suffix}.tar.gz'
@@ -908,10 +990,11 @@ def _run_job(args, temp, runner):
             if actual_files != expected_files or sorted(actual_members) != sorted(expected_members):
                 raise ValueError('queued input sha256 changed')
         git_sha, dirty = None, False
+        bundle_sanitized = []
         if args.repo_bundle:
             repo = Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
             dest = temp / 'wc-repo.tar.gz'
-            git_sha, dirty = build_bundle(repo, args.repo_bundle, dest, args.allow_dirty)
+            git_sha, dirty = build_bundle(repo, args.repo_bundle, dest, args.allow_dirty, getattr(args, 'repo_commit', '') or None, hkjc_static_metadata=scan_all_values, sanitized=bundle_sanitized)
             unscanned_files.extend(check_tar(dest, BUNDLE_MAX, cutoff, allow_unscanned, allow_post_holdout=args.allow_post_holdout, hkjc_static_metadata=scan_all_values, scan_all_values=scan_all_values, forbidden_dates=forbidden_dates, strict_formats=getattr(args, 'queue_strict', False)))
             archives.append((inspect_file(dest), '/content/repo', 'repo'))
         outputs = []
@@ -1076,7 +1159,7 @@ def _run_job(args, temp, runner):
             error = (error + '；' if error else '') + f'停機失敗：{type(exc).__name__}'
     after = delegate.read_colab_usage(runner=runner)
     record = {'session_name': session, 'owned': owned, 'unverified': unverified, 'error_stage': stage if error else None, 'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
-              'repo_bundle': args.repo_bundle, 'inputs': inputs, 'archives': [x[0] for x in archives],
+              'repo_bundle': args.repo_bundle, 'bundle_sanitized': bundle_sanitized, 'inputs': inputs, 'input_dirs': input_dirs, 'archives': [x[0] for x in archives],
               'holdout_after': args.holdout_after, 'holdout_dates': sorted(map(str, forbidden_dates)), 'allow_post_holdout': args.allow_post_holdout, 'allow_unscanned': allow_unscanned,
               'gpu_requested': gpu_requested, 'gpu': selected_gpu, 'gpu_503': gpu_503,
               'seconds': round(time.time() - started, 1), 'execution_ok': execution_ok, 'cu_before': before,
