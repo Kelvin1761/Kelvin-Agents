@@ -41,7 +41,37 @@ TEST_TEMP_PARENT="$(cd "$TEST_TEMP_PARENT" && pwd -P)" || exit 1
 find "$TEST_TEMP_PARENT" -maxdepth 1 -type d -name 'wct.*' -mmin +360 -exec rm -rf {} + 2>/dev/null
 TEST_TEMP_ROOT="$(mktemp -d "$TEST_TEMP_PARENT/wct.XXXXXX")" || exit 1
 TEST_SUITE_NUMBER=0
+HEAVY_PID=""
+FRONT_PID=""
+tree_pids() {
+  local child
+  echo "$1"
+  for child in $(pgrep -P "$1" 2>/dev/null); do tree_pids "$child"; done
+}
+# 前景套件都放背景再 wait：bash 等前景程序期間唔會執行 TERM trap，停唔到。
+run_front() {
+  "$@" &
+  FRONT_PID=$!
+  wait "$FRONT_PID"
+  local rc=$?
+  FRONT_PID=""
+  return $rc
+}
 cleanup_test_temp() {
+  # 中途停咗：前景同背景兩棵程序樹一齊收，5 秒後仲喺度就 KILL。唔開新 process group，咁發佈閘 killpg 先收得齊。
+  local pids="" pid n=0
+  [ -n "$FRONT_PID" ] && pids="$(tree_pids "$FRONT_PID")"
+  [ -n "$HEAVY_PID" ] && pids="$pids $(tree_pids "$HEAVY_PID")"
+  if [ -n "${pids// /}" ]; then
+    for pid in $pids; do kill "$pid" 2>/dev/null; done
+    while [ $n -lt 50 ]; do
+      n=$((n + 1))
+      for pid in $pids; do kill -0 "$pid" 2>/dev/null && { sleep 0.1; continue 2; }; done
+      break
+    done
+    for pid in $pids; do kill -9 "$pid" 2>/dev/null; done
+    wait 2>/dev/null
+  fi
   if [ "${#FAILED[@]}" -eq 0 ]; then
     rm -rf "$TEST_TEMP_ROOT"
   else
@@ -49,6 +79,12 @@ cleanup_test_temp() {
   fi
 }
 trap cleanup_test_temp EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+suite_command() {
+  cd "$1" && shift && exec "$PY" -m pytest "$@"
+}
 
 run_suite() {
   local label="$1" workdir="$2"
@@ -59,8 +95,8 @@ run_suite() {
   echo "=============================================================="
   echo "  $label"
   echo "=============================================================="
-  if ( cd "$workdir" && "$PY" -m pytest "$@" -q -p no:cacheprovider --durations=5 \
-        --basetemp="$TEST_TEMP_ROOT/$TEST_SUITE_NUMBER" ); then
+  if run_front suite_command "$workdir" "$@" -q -p no:cacheprovider --durations=5 \
+        --basetemp="$TEST_TEMP_ROOT/$TEST_SUITE_NUMBER"; then
     PASSED+=("$label")
     rm -rf "${TEST_TEMP_ROOT:?}/$TEST_SUITE_NUMBER"
   else
@@ -68,6 +104,28 @@ run_suite() {
   fi
   echo "  ⏱ $label: $((SECONDS - started))s"
 }
+
+# 最重嗰批（research-review＋安裝器）只喺相關 code 有改、或者 24 小時未全跑過先跑；
+# 判斷唔到（或者冇咗支腳本）一律跑。強制全跑：WC_HEAVY_TESTS=always。
+# 佢自己佔 15 分鐘而且大部分時間喺度等，所以由頭放背景同其他套件一齊跑（12-23），最尾先收結果；
+# 要逐套跑：WC_TESTS_SERIAL=1。
+HEAVY=.agents/skills/shared_wong_choi/tests
+HEAVY_SCOPE=.agents/scripts/heavy_test_scope.py
+heavy_decision="run：冇判斷腳本"
+if [ -f "$HEAVY_SCOPE" ]; then
+  heavy_decision="$("$PY" "$HEAVY_SCOPE")" || heavy_decision="run：判斷腳本失敗"
+fi
+heavy_suite() {
+  local heavy_files=() f
+  while IFS= read -r f; do heavy_files+=("$f"); done < <(find "$HEAVY" -type f \( -name 'test_research_*.py' \
+    -o -name 'test_runtime_installer*.py' -o -name 'test_activation_installer_process*.py' \) 2>/dev/null)
+  run_suite "Shared Wong Choi (heavy)" "$REPO_ROOT" "${heavy_files[@]:-$HEAVY}"
+}
+if [ "${heavy_decision#skip}" = "$heavy_decision" ] && [ -z "${WC_TESTS_SERIAL:-}" ]; then
+  ( trap - EXIT TERM INT; HEAVY_PID=""; TEST_SUITE_NUMBER=90; FAILED=(); heavy_suite; [ "${#FAILED[@]}" -eq 0 ] ) \
+    > "$TEST_TEMP_ROOT/heavy.log" 2>&1 &
+  HEAVY_PID=$!
+fi
 
 run_suite "AU Wong Choi"        "$REPO_ROOT" .agents/skills/au_racing/au_wong_choi_auto/tests
 # 2026-09-04: same gap as the HKJC side had -- 295 AU tests existed and none of
@@ -83,29 +141,9 @@ run_suite "HKJC daily auto"     "$REPO_ROOT" .agents/skills/hkjc_racing/hkjc_dai
 run_suite "HKJC extractor"      "$REPO_ROOT" .agents/skills/hkjc_racing/hkjc_race_extractor/tests
 run_suite "HKJC reflector"      "$REPO_ROOT" .agents/skills/hkjc_racing/hkjc_reflector/tests
 run_suite "Shared racing"       "$REPO_ROOT" .agents/skills/shared_racing/tests
-# 最重嗰批（research-review＋安裝器）只喺相關 code 有改、或者 24 小時未全跑過先跑；
-# 判斷唔到（或者冇咗支腳本）一律跑。強制全跑：WC_HEAVY_TESTS=always。
-HEAVY=.agents/skills/shared_wong_choi/tests
-HEAVY_SCOPE=.agents/scripts/heavy_test_scope.py
-heavy_decision="run：冇判斷腳本"
-if [ -f "$HEAVY_SCOPE" ]; then
-  heavy_decision="$("$PY" "$HEAVY_SCOPE")" || heavy_decision="run：判斷腳本失敗"
-fi
 run_suite "Shared Wong Choi"   "$REPO_ROOT" "$HEAVY" \
   --ignore-glob='*/test_research_*' --ignore-glob='*/test_runtime_installer*' \
   --ignore-glob='*/test_activation_installer_process*'
-case "$heavy_decision" in
-  skip*) echo ""; echo "⏭ Shared Wong Choi (heavy) 跳過 — $heavy_decision" ;;
-  *)
-    echo ""; echo "Shared Wong Choi (heavy) — $heavy_decision"
-    heavy_files=()
-    while IFS= read -r f; do heavy_files+=("$f"); done < <(find "$HEAVY" -type f \( -name 'test_research_*.py' \
-      -o -name 'test_runtime_installer*.py' -o -name 'test_activation_installer_process*.py' \) 2>/dev/null)
-    failed_before=${#FAILED[@]}
-    run_suite "Shared Wong Choi (heavy)" "$REPO_ROOT" "${heavy_files[@]:-$HEAVY}"
-    if [ "${#FAILED[@]}" -eq "$failed_before" ] && [ -f "$HEAVY_SCOPE" ]; then "$PY" "$HEAVY_SCOPE" --record-pass; fi
-    ;;
-esac
 # Central's scheduler/calendar/CLI tests must participate in every full gate.
 run_suite "Central Wong Choi"  "$REPO_ROOT" .agents/skills/central_wong_choi/tests
 run_suite "Race compliance QA"  "$REPO_ROOT" .agents/skills/race_compliance_qa/tests
@@ -130,13 +168,29 @@ if command -v node >/dev/null 2>&1; then
     echo "--- $t"
     # Node 24 defaults to a different reporter. Do not infer success from text
     # formatting or discard the diagnostics from a failed assertion.
-    if ! node --test-reporter=tap "$t"; then node_ok=0; fi
+    if ! run_front node --test-reporter=tap "$t"; then node_ok=0; fi
   done
   if [ "$node_ok" -eq 1 ]; then PASSED+=("Dashboard (node)"); else FAILED+=("Dashboard (node)"); fi
 else
   echo "!! node not found — Dashboard (node) suite cannot run"
   FAILED+=("Dashboard (node)")
 fi
+
+case "$heavy_decision" in
+  skip*) echo ""; echo "⏭ Shared Wong Choi (heavy) 跳過 — $heavy_decision" ;;
+  *)
+    echo ""; echo "Shared Wong Choi (heavy) — $heavy_decision"
+    failed_before=${#FAILED[@]}
+    if [ -n "$HEAVY_PID" ]; then
+      if wait "$HEAVY_PID"; then PASSED+=("Shared Wong Choi (heavy)"); else FAILED+=("Shared Wong Choi (heavy)"); fi
+      HEAVY_PID=""
+      cat "$TEST_TEMP_ROOT/heavy.log"
+    else
+      heavy_suite
+    fi
+    if [ "${#FAILED[@]}" -eq "$failed_before" ] && [ -f "$HEAVY_SCOPE" ]; then "$PY" "$HEAVY_SCOPE" --record-pass; fi
+    ;;
+esac
 
 echo ""
 echo "=============================================================="

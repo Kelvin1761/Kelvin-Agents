@@ -11,6 +11,7 @@ MODE="${1:-watch}"
 [ "$#" -gt 0 ] && shift
 
 cd "$REPO_ROOT" || exit 1
+PY="$("$REPO_ROOT/.agents/scripts/wc_python.sh" hkjc 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
 
 # `live` wakes every minute on race nights to fetch each race 5 minutes after its
 # start (hkjc_live_results.py). It skips the self-update below (the other jobs keep
@@ -20,13 +21,13 @@ if [ "$MODE" = "live" ]; then
   NOTIFY_ENV="${WC_NOTIFY_ENV_FILE:-$HOME/.wongchoi_notify.env}"
   [ -f "$NOTIFY_ENV" ] && source "$NOTIFY_ENV"
   export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
-  exec /usr/bin/python3 "$SCRIPT_DIR/hkjc_live_results.py" "$@"
+  exec "$PY" "$SCRIPT_DIR/hkjc_live_results.py" "$@"
 fi
 
 # Pull the shared scheduler worktree forward before starting.  Failure is
 # deliberately non-fatal: the run can continue on the currently checked-out
 # version and the helper emits the operational warning.
-/usr/bin/python3 "$REPO_ROOT/.agents/scripts/wongchoi_self_update.py" "$REPO_ROOT" || true
+"$PY" "$REPO_ROOT/.agents/scripts/wongchoi_self_update.py" "$REPO_ROOT" || true
 
 # Reuse AU Wong Choi's existing bot/chat without copying credentials into the repo.
 NOTIFY_ENV="${WC_NOTIFY_ENV_FILE:-$HOME/.wongchoi_notify.env}"
@@ -39,6 +40,6 @@ export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 # Weekly is a release review and intraday is a read-only prospective evidence
 # collector; neither is a new event prediction lifecycle run.
 if [ "$MODE" = "weekly" ] || [ "$MODE" = "intraday" ]; then
-  exec /usr/bin/caffeinate -ims /usr/bin/python3 "$SCRIPT_DIR/hkjc_daily_schedule.py" --mode "$MODE" "$@"
+  exec /usr/bin/caffeinate -ims "$PY" "$SCRIPT_DIR/hkjc_daily_schedule.py" --mode "$MODE" "$@"
 fi
-exec /usr/bin/caffeinate -ims /usr/bin/python3 "$CONTROL_PLANE" --domain hkjc --mode "$MODE" "$@"
+exec /usr/bin/caffeinate -ims "$PY" "$CONTROL_PLANE" --domain hkjc --mode "$MODE" "$@"

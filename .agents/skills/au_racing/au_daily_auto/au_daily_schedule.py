@@ -7417,6 +7417,37 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
 
 
 # ── 入口 ────────────────────────────────────────────────────────────────────
+def _lock_holder_file(lock_path: Path) -> Path:
+    return lock_path.with_name(lock_path.name + ".holder.json")
+
+
+def _write_lock_holder(lock_path: Path) -> None:
+    """記低邊個揸住把鎖。另開檔寫：等鎖嘅人會用 "w" 開鎖檔，會洗走入面嘅字。寫唔到唔影響開工。"""
+    try:
+        _lock_holder_file(lock_path).write_text(json.dumps(
+            {"pid": os.getpid(), "command": " ".join(sys.argv[1:])[:200],
+             "started_at": datetime.now().astimezone().isoformat(timespec="seconds")}, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        log(f"寫唔到鎖嘅佔用紀錄：{type(exc).__name__}")
+
+
+def lock_holder() -> str:
+    """俾人睇嘅一句：而家（或者最後）邊個揸住把鎖。"""
+    try:
+        info = json.loads(_lock_holder_file(Path(AU_RACING) / ".au_daily_schedule.lock").read_text(encoding="utf-8"))
+        pid = int(info["pid"])
+        try:
+            os.kill(pid, 0)
+            alive = "仲跑緊"
+        except ProcessLookupError:
+            alive = "已經完咗"
+        except PermissionError:
+            alive = "仲跑緊"
+        return f"pid {pid}（{alive}）｜{info.get('command')}｜{info.get('started_at')} 開始"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "冇紀錄"
+
+
 @contextlib.contextmanager
 def single_run_lock(wait_seconds: float = 0.0, poll_seconds: float = 30.0, sleep=time.sleep, clock=time.monotonic):
     """兩個 mode 共用一把鎖 —— 佢哋都會動同一批目錄同同一個 dashboard。
@@ -7450,6 +7481,7 @@ def single_run_lock(wait_seconds: float = 0.0, poll_seconds: float = 30.0, sleep
                 yield False
                 return
             sleep(min(poll_seconds, remaining))
+    _write_lock_holder(lock_path)
     try:
         yield True
     finally:
@@ -7641,10 +7673,11 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_FAILED
         if not acquired and lock_wait > 0:
             # 等咗都攞唔到：暫時性失敗（control plane 會重試／報警），唔可以當「完成」靜靜冇咗成程。
-            log(f"等咗 {lock_wait:.0f} 秒另一個 AU run 都未完，今次延後（暫時性失敗）。")
+            holder = lock_holder()
+            log(f"等咗 {lock_wait:.0f} 秒另一個 AU run 都未完，今次延後（暫時性失敗）。佔鎖：{holder}")
             if args.json:
                 print(json.dumps({"status": "temporary_failure", "mode": args.mode,
-                                  "reason": "another_run_active_timeout"}))
+                                  "reason": "another_run_active_timeout", "lock_holder": holder}))
             return EXIT_TEMPORARY
         if not acquired:
             log("另一個 AU daily run 仲喺度跑，今次唔開工（避免撞車）。")

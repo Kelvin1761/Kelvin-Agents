@@ -932,3 +932,142 @@ def test_plumbing_edit_is_accepted_but_delete_and_mode_change_are_not(tmp_path, 
     path.unlink()
     with pytest.raises(RuntimeError, match='delete files or change modes'):
         instance.changes(tmp_path, base)
+
+
+def _fail_once(env, **runner):
+    packet, make, control, day = env
+    paths = packet()
+    failed = make(FakeRunner(reviews=('FIX', 'FIX'))).process(*paths)
+    assert failed['status'] == 'needs_opus'
+    return control / 'self_repair/needs_opus' / (failed['incident_id'] + '.json'), paths
+
+
+def _tomorrow(env, fake, days=1):
+    instance = env[1](fake)
+    instance.today = date.fromordinal(env[3].toordinal() + days)
+    return instance
+
+
+def test_failed_repair_gets_one_more_try_next_day_with_the_old_reason(env):
+    path, _ = _fail_once(env)
+    assert env[1](FakeRunner()).rescue() is None                       # 同日唔再試
+    fake = FakeRunner()
+    result = _tomorrow(env, fake).rescue()
+    assert result['status'] == 'ready' and result['rescue_of'] == path.stem
+    prompt = next(c for c in fake.calls if 'grunt' in c)
+    assert 'two repair rounds did not ship' in Path(prompt[prompt.index('--prompt-file') + 1]).read_text()
+    assert json.loads(path.read_text())['rescued_on'] == '2026-12-16'
+    assert _tomorrow(env, FakeRunner(), 2).rescue() is None            # 一單只再試一次
+
+
+def test_rescue_skips_saves_in_doubt_and_keeps_the_case_without_quota(env):
+    path, _ = _fail_once(env)
+    original = json.loads(path.read_text())
+    for change in ({'reason': 'save interrupted; outcome requires Opus investigation'}, {'commit_sha': 'c' * 40},
+                   {'saving_at': '2026-12-15T01:00:00+00:00', 'reason': 'timed out'}, {'verify_after': {'job': 'x'}}, {'status': 'regressed'}):
+        path.write_text(json.dumps({**original, **change}))
+        assert _tomorrow(env, FakeRunner()).rescue() is None
+    path.write_text(json.dumps(original))
+    assert _tomorrow(env, FakeRunner(quota=False)).rescue()['status'] == 'no_quota'
+    assert 'rescued_on' not in json.loads(path.read_text())
+    assert _tomorrow(env, FakeRunner(), 9).rescue() is None            # 太舊唔再試
+
+
+def test_failed_rescue_stops_there(env):
+    _fail_once(env)
+    assert _tomorrow(env, FakeRunner(reviews=('FIX', 'FIX'))).rescue()['status'] == 'needs_opus'
+    assert _tomorrow(env, FakeRunner(), 2).rescue() is None
+
+
+def _day(env, days, fake):
+    return _tomorrow(env, fake, days).run_day()
+
+
+class NoReviewer(FakeRunner):
+    def __call__(self, cmd, cwd=None, timeout=None):
+        if 'route' in cmd and cmd[cmd.index('route') + 1] != 'heavy':
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': None}), '')
+        return super().__call__(cmd, cwd, timeout)
+
+
+def test_scheduled_job_without_a_result_is_picked_up_by_later_daily_runs(env):
+    env[0]()
+    assert [r['reason'] for r in _day(env, 0, NoReviewer())] == ['no reviewer quota']
+    assert [r['status'] for r in _day(env, 1, FakeRunner())] == ['ready']            # 冇再壞過都會返去做
+    assert [r['status'] for r in _day(env, 2, FakeRunner())] == ['duplicate']
+
+
+def test_never_started_job_is_kept_a_week_then_dropped(env):
+    env[0]()
+    assert [r['status'] for r in _day(env, 0, FakeRunner(quota=False))] == ['no_quota']
+    assert _day(env, 7, FakeRunner()) == []
+    assert [r['status'] for r in _day(env, 6, FakeRunner())] == ['ready']
+
+
+def test_backlog_skips_jobs_that_recovered_by_themselves(env, monkeypatch):
+    import job_freshness
+    _, bundle = env[0]()
+    bundle.write_text(json.dumps({**json.loads(bundle.read_text()), 'at': '2026-12-15T09:00:00+11:00'}))
+    check = {'current_run_evidence': True, 'state': 'complete', 'started_at': '2026-12-15T21:00:00+11:00'}
+    monkeypatch.setattr(job_freshness, 'check', lambda label: check)
+    assert _day(env, 1, FakeRunner()) == []
+    check['started_at'] = '2026-12-15T08:00:00+11:00'
+    assert [r['status'] for r in _day(env, 1, FakeRunner())] == ['ready']
+
+
+def test_rescue_is_claimed_on_disk_before_work_starts(env, monkeypatch):
+    path, _ = _fail_once(env)
+    first, second = _tomorrow(env, FakeRunner()), _tomorrow(env, FakeRunner())
+    seen = {}
+
+    def repair(*args):
+        seen['claimed'] = json.loads(path.read_text())['rescued_on']
+        raise KeyboardInterrupt                                       # 停電
+    monkeypatch.setattr(first, 'repair', repair)
+    with pytest.raises(KeyboardInterrupt):
+        first.rescue()
+    assert seen['claimed'] == '2026-12-16'
+    assert second.rescue() is None
+    record = json.loads(path.read_text())
+    assert second.process(record['triage'], record['bundle'], rescue_path=path)['status'] == 'skipped_rescue'
+
+
+def test_rescue_refuses_when_the_same_fault_has_a_later_result(env):
+    path, _ = _fail_once(env)
+    record = json.loads(path.read_text())
+    for folder, status in (('ready', 'ready'), ('ready', 'saving'), ('ready', 'saved'), ('no_fix', 'no_fix')):
+        other = env[2] / 'self_repair' / folder / ('2026-12-16-' + 'f' * 20 + '.json')
+        other.parent.mkdir(exist_ok=True)
+        other.write_text(json.dumps({'fingerprint': record['fingerprint'], 'status': status, 'date': '2026-12-16'}))
+        assert _tomorrow(env, FakeRunner()).rescue() is None
+        other.unlink()
+    assert _tomorrow(env, FakeRunner()).rescue()['status'] == 'ready'
+
+
+def test_rescue_losing_quota_midway_gets_its_chance_back_but_not_the_same_day(env):
+    path, _ = _fail_once(env)
+    assert _tomorrow(env, NoReviewer()).rescue()['reason'] == 'no reviewer quota'
+    assert _tomorrow(env, FakeRunner()).rescue() is None
+    assert _tomorrow(env, FakeRunner(), 2).rescue()['status'] == 'ready'
+
+
+def test_rescue_skips_recovered_or_overwritten_evidence(env, monkeypatch):
+    path, (_, bundle) = _fail_once(env)
+    original = bundle.read_text()
+    bundle.write_text(json.dumps({'label': 'job', 'cause': {'label': 'job', 'state': 'failed', 'exit': 9, 'error': 'OtherError'}}))
+    assert _tomorrow(env, FakeRunner()).rescue() is None                  # 同日另一個故障覆寫咗個包
+    assert 'rescued_on' not in json.loads(path.read_text())
+    bundle.write_text(original)
+    monkeypatch.setattr(worker.Worker, 'recovered', lambda self, b: True)
+    assert _tomorrow(env, FakeRunner()).rescue() is None
+
+
+def test_old_evidence_is_redacted_before_it_reaches_a_model(env):
+    path, (_, bundle) = _fail_once(env)
+    bundle.write_text(json.dumps({**json.loads(bundle.read_text()), 'stderr_tail': 'token=example123'}))
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'writer_reply': 'x --password example123 ' + 'y' * 5990}))
+    fake = FakeRunner()
+    assert _tomorrow(env, fake).rescue()['status'] == 'ready'
+    for cmd in fake.calls:
+        if '--prompt-file' in cmd:
+            assert 'example123' not in Path(cmd[cmd.index('--prompt-file') + 1]).read_text()

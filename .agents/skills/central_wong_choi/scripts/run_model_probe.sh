@@ -14,6 +14,7 @@ export WONGCHOI_CONTROL_STATE_ROOT
 
 cd "$PROJECT_ROOT"
 # 開工前追上 origin/main（每個排程 wrapper 都要；失敗唔阻開工）
-/usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" "$PROJECT_ROOT" || true
+PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" model-probe 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
+"$PY" "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" "$PROJECT_ROOT" || true
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') model probe"
-exec /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/codex_delegate.py" health --probe
+exec "$PY" "$PROJECT_ROOT/.agents/scripts/codex_delegate.py" health --probe

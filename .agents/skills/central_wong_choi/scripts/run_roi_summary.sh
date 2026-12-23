@@ -14,4 +14,5 @@ export WONGCHOI_CONTROL_STATE_ROOT
 
 cd "$PROJECT_ROOT"
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') ROI summary"
-exec /usr/bin/python3 "$PROJECT_ROOT/.agents/skills/shared_racing/scripts/wongchoi_roi.py" --summary
+PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" roi-summary 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
+exec "$PY" "$PROJECT_ROOT/.agents/skills/shared_racing/scripts/wongchoi_roi.py" --summary

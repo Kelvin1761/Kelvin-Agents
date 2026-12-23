@@ -143,12 +143,13 @@ def test_path_change_during_initial_open_fails_closed_and_does_not_cache_old_fil
     runtime, runner, paths = fixture(tmp_path, 1)
     original = os.open
     moved = [False]
+    target = str(paths[0])
     def replace_during_open(path, flags, *args, **kwargs):
         fd = original(path, flags, *args, **kwargs)
-        if str(path) == str(paths[0]) and not moved[0]:
+        if os.fspath(path) == target and not moved[0]:
+            moved[0] = True      # 3.12 嘅 touch() 都會行 os.open，要先記低
             paths[0].rename(tmp_path / 'prior.lock')
             paths[0].touch()
-            moved[0] = True
         return fd
     monkeypatch.setattr(os, 'open', replace_during_open)
     assert runner._production_active() is True

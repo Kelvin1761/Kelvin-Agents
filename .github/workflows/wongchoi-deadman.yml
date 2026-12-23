@@ -2,12 +2,13 @@ name: Wong Choi 機外監察
 
 # 系統升級第三輪第 1 項（Kelvin 2026-11-25；Astra 提出）：所有警報都由部 Mac 自己發 ——
 # 部 Mac 死機、斷電、斷網嘅時候 Telegram 會靜晒，Kelvin 只會以為「冇嘢報」。
-# 呢個 job 喺 GitHub 伺服器跑（同部 Mac 冇關），每 3 個鐘讀 live dashboard 嘅 meta.generated_at（悉尼時間），
-# 超過 STALE_HOURS 冇更新就推 Telegram。正常最長空檔約 7–8 個鐘（03:00 → 10:00），所以門檻 14 個鐘。
+# 呢個 job 喺 GitHub 伺服器跑（同部 Mac 冇關），每個鐘讀 live dashboard 嘅 meta.generated_at（悉尼時間），
+# 超過 STALE_HOURS 冇更新就推 Telegram。正常最長空檔約 7–8 個鐘（03:00 → 10:00），所以門檻 10 個鐘（12-23 由 14 收緊）。
 # 要設兩個 repo secret（Settings → Secrets and variables → Actions）：WC_TELEGRAM_TOKEN、WC_TELEGRAM_CHAT。
 on:
   schedule:
-    - cron: "17 */3 * * *"
+    # GitHub 會漏跑排程：寫每 3 個鐘，實測 11-25→12-23 中位隔 8.6 個鐘、最長 26 個鐘，所以改做每個鐘。
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -20,7 +21,7 @@ jobs:
       - name: 檢查 live dashboard 新唔新鮮
         id: check
         env:
-          STALE_HOURS: "14"
+          STALE_HOURS: "10"
           URL: "https://wongchoi-dashboard.pages.dev/dashboard-data.json"
         run: |
           python3 - <<'PY'

@@ -66,6 +66,7 @@ NBA／網球 `field_health_sports`）同假設帳，回覆要列「查過咩＋�
 2. **唔設假設上限（Kelvin 12-15 改）**：越多情境越好，按潛在價值排隊、Colab 有額度就跑；用 **online FDR（LORD 類）** 逐個即時判、整體假陽性比例控制喺 5%，失敗照入帳。全 dev 多季數據＋holdout 單次確認＋forward 三關一齊防「靠運氣過關」。
 3. **自修白名單**：只限 automation／資料管線 bug（唔包入分邏輯）；Terra 修 → Astra／Sol 覆核 → 測試＋健康重掃 → 排隊等 Opus `./保存.sh`；每事故最多兩輪，涉及入分即停通知 Kelvin；唔准改檢查門檻、停監控。
    自動維修 v2 全自動（Kelvin 12-15）：名單內嘅檔經獨立覆核、測試同 Opus 收貨後自動上線；主排程同純管線檔（`_OPUS_PATHS`／`_PLUMBING_PATHS`）用更嚴條件收貨（Kelvin 12-23 批）；保存後驗證 24 小時。
+   修唔到嘅隔日帶住上次失敗原因再試一次（每日一單）；冇額度或者中斷嘅六日內自動補做；失敗 run 會留獨立 `attempt-N.log`（已遮密鑰）畀診斷。
    名單外但唔關入分 = `needs_opus`，等 AI session 收貨，唔問 Kelvin；檔名或者依賴似入分 = `needs_kelvin`。名單只准逐個加，自動維修、發佈、健康監察自己嘅 code 唔准加。
    五個每日板（資料健康、覆盤、問題板、改善空間、前向測試）由 `board_intake.py` 自動入同一條維修隊（每日最多 2 件，K121）；長期低填充、舊 REJECT、假設照由自學系統跟，前向夠數只列「等 Kelvin」。
 4. **forward 名額**：預先批准嘅 DSL shadow arm 每個旺財每月可自動開 1 個、全部最多 4 個（照「Forward 測試一律登記」規則）；其他新 arm 逐個問 Kelvin。

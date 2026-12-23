@@ -1082,6 +1082,9 @@ class SelfRepair:
                    if err_path else None)
         out_log = ((last_log_section(self.sys.tail(Path(out_path), 120), manifest or {}) if historical else recent_log(self.sys.tail(Path(out_path), 120), manifest, self.sys.mtime(Path(out_path))))
                    if out_path else None)
+        sys.path.insert(0, str(REPO / ".agents/skills"))
+        from shared_wong_choi import run_log
+        own_log = run_log.tail(hit[1]) if hit and hit[1].endswith(".json") and not historical else None
         fingerprint_err, fingerprint_out = err_log, out_log
         if historical:
             # 舊 manifest 完成之後（或純 log job 嘅 approx_end 之後）有時間戳嘅行先可歸屬後續執行；無時間戳唔猜。
@@ -1104,8 +1107,10 @@ class SelfRepair:
         payload = {"label": label, "reason": reason, "cause": cause,
                    "at": datetime.fromtimestamp(self.now).astimezone().isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
-                   "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest}
+                   "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest,
+                   "run_log_tail": own_log or "(呢次 run 冇獨立 log)"}
         bundle.parent.mkdir(parents=True, exist_ok=True)
+        payload = run_log.redact_all(payload)               # 診斷包會貼俾 AI：寫出之前成份再遮一次
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         known = self_repair_triage.known_cause(
             data if hit and not historical else None,

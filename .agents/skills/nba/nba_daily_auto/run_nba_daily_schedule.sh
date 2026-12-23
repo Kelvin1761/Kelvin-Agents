@@ -3,6 +3,7 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+PY="$("$REPO_ROOT/.agents/scripts/wc_python.sh" nba 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
 CONTROL_PLANE="$REPO_ROOT/.agents/skills/shared_wong_choi/control_plane.py"
 MODE="${1:-health}"
 [ "$#" -gt 0 ] && shift
@@ -13,7 +14,7 @@ cd "$REPO_ROOT" || exit 1
 # 個 wrapper 會 ff** —— 其餘四個更新 code 全靠 AU 啱啱好有開工帶挈。AU 一停，
 # 佢哋就無限期跑舊 code 而冇任何嘢會投訴。失敗唔會阻開工（見個 script 頭）。
 if [[ "$MODE" != "postgame" ]]; then
-  /usr/bin/python3 "$REPO_ROOT/.agents/scripts/wongchoi_self_update.py" "$REPO_ROOT" || true
+  "$PY" "$REPO_ROOT/.agents/scripts/wongchoi_self_update.py" "$REPO_ROOT" || true
 fi
 NOTIFY_ENV="${WC_NOTIFY_ENV_FILE:-$HOME/.wongchoi_notify.env}"
 [ -f "$NOTIFY_ENV" ] && source "$NOTIFY_ENV"
@@ -31,4 +32,4 @@ if [[ "$MODE" == "postgame" ]]; then
   RESULTS_QUARTER=$((10#$RESULTS_MINUTE / 15 * 15))
   set -- --scheduled-slot "postgame-$(TZ=Australia/Sydney date +%Y%m%d-%H)-${RESULTS_QUARTER}" "$@"
 fi
-exec /usr/bin/caffeinate -ims /usr/bin/python3 "$CONTROL_PLANE" --domain nba --mode "$MODE" "$@"
+exec /usr/bin/caffeinate -ims "$PY" "$CONTROL_PLANE" --domain nba --mode "$MODE" "$@"

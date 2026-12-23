@@ -71,5 +71,6 @@ def test_json_weight_order_does_not_change_production_rounding():
                  'feature_scores':{},'wet_raw':0.0,'class_raw':0.0} for i in range(1,5)}
     p={'schema':'au-serving-training-projection/v1','runner_ids':list(rows),'rows':rows}
     expected=round(compose_matrix_score(matrix,weights=weights),4)
-    assert expected==60.1235
+    # 3.12 起 sum() 有補償加法，同一組數會落喺 60.1234；呢度守嘅係「回放同正式引擎一樣」。
+    assert expected==(60.1235 if sys.version_info<(3,12) else 60.1234)
     assert replay_projection(p,dict(reversed(list(weights.items()))))['ability']['1']==expected

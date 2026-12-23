@@ -4,6 +4,7 @@
 beautifulsoup4
 curl-cffi
 fastapi
+lxml
 numbers-parser
 numpy
 openpyxl

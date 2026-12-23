@@ -6,8 +6,9 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ROOT="${0:A:h:h:h:h:h}"
 cd "$ROOT" || exit 2
 print -r -- "== $(date '+%F %T') offsite backup"
-/usr/bin/python3 .agents/scripts/offsite_backup.py run --notify || exit $?
+PY="$("$ROOT/.agents/scripts/wc_python.sh" offsite-backup 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
+"$PY" .agents/scripts/offsite_backup.py run --notify || exit $?
 if [ "$(date +%u)" = "7" ]; then
   print -r -- "== $(date '+%F %T') restore drill"
-  /usr/bin/python3 .agents/scripts/offsite_backup.py drill --groups 3 --notify || exit $?
+  "$PY" .agents/scripts/offsite_backup.py drill --groups 3 --notify || exit $?
 fi

@@ -19,6 +19,7 @@ from .contracts import (
 )
 from .control import RunManifest, manifest_path, single_run_lock
 from .process_runner import run_bounded
+from . import run_log
 
 
 Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
@@ -183,10 +184,11 @@ class ManifestCommandAdapter(ABC):
                 # 諗到係我哋自己個 timeout 太短、而且已經穩定咁切走一半場次。
                 # 個狀態名同 detail 要一眼睇得出「係我哋斬佢，唔係佢自己死」。
                 status = "adapter_timeout"
+                said = f"timed out after {timeout}s: {run_log.redact_all(command)}"
                 detail = {
-                    "error": str(exc),
+                    "error": said,
                     "timeout_seconds": timeout,
-                    "command": command,
+                    "command": run_log.redact_all(command),
                     "hint": (
                         f"{self.spec.domain.value} {request.identity.mode} 跑夠 "
                         f"{timeout}s 俾 adapter 殺死 —— 手上嘅工作做咗一半就冇咗。"
@@ -194,10 +196,11 @@ class ManifestCommandAdapter(ABC):
                         "`run_timeouts` 加返，唔好靠重試。"
                     ),
                 }
+                detail["run_log"] = run_log.save(path, exc.stdout, exc.stderr)
                 manifest.record_operation(request.operation, status, detail=detail)
                 manifest.transition(
                     RunState.FAILED,
-                    error=f"TimeoutExpired after {timeout}s: {exc}",
+                    error=f"TimeoutExpired: {said}",
                 )
                 return OperationResult(
                     state=RunState.FAILED,
@@ -210,14 +213,14 @@ class ManifestCommandAdapter(ABC):
                 manifest.record_operation(
                     request.operation,
                     status,
-                    detail={"error": str(exc)},
+                    detail={"error": run_log.redact(str(exc))},
                 )
-                manifest.transition(RunState.FAILED, error=f"{type(exc).__name__}: {exc}")
+                manifest.transition(RunState.FAILED, error=run_log.redact(f"{type(exc).__name__}: {exc}"))
                 return OperationResult(
                     state=RunState.FAILED,
                     status=status,
                     artifacts=(str(path),),
-                    detail={"error": str(exc)},
+                    detail={"error": run_log.redact(str(exc))},
                 )
 
             payload = self.source_payload(completed)
@@ -236,28 +239,30 @@ class ManifestCommandAdapter(ABC):
 
             detail = {
                 "exit_code": completed.returncode,
-                "source_payload": payload,
-                "stderr_tail": completed.stderr[-2000:],
+                "source_payload": run_log.redact_all(payload),
+                "stderr_tail": run_log.clip(completed.stderr, 2000),
             }
             if target is RunState.FAILED and completed.returncode != 0 and not payload:
-                detail["stdout_tail"] = completed.stdout[-2000:]
+                detail["stdout_tail"] = run_log.clip(completed.stdout, 2000)
                 pattern = re.compile(r"\b[A-Za-z_][\w.]*(?:Error|Exception)\b|error\s*:|denied|No space left|not found"
                                      r"|No such file|Killed|失敗|出錯|錯誤", re.I)
                 error = None
-                for stream in (completed.stderr, completed.stdout):      # stderr 行先，唔好俾正常 stdout 遮住
+                streams = [run_log.clip(text, run_log.MAX_CHARS) for text in (completed.stderr, completed.stdout)]
+                for stream in streams:      # stderr 行先，唔好俾正常 stdout 遮住
                     matches = [line.strip() for line in stream.splitlines() if pattern.search(line)]
                     if matches:
                         error = matches[-1]
                         break
                 if error is None:
-                    last = next((line.strip() for line in reversed(completed.stderr.splitlines()) if line.strip()), "")
+                    last = next((line.strip() for line in reversed(streams[0].splitlines()) if line.strip()), "")
                     error = f"無明確錯誤訊息，退出碼 {completed.returncode}" + (f"；stderr 最後一行：{last}" if last else "")
-                detail["error"] = error
+                error = detail["error"] = run_log.redact(error)
             elif target is RunState.FAILED and error is None and payload:
-                payload_error = _payload_error(payload)
+                payload_error = _payload_error(run_log.redact_all(payload))
                 if payload_error:
-                    error = payload_error
-                    detail["error"] = payload_error
+                    error = detail["error"] = run_log.redact(payload_error)
+            if target in (RunState.FAILED, RunState.PARTIAL):
+                detail["run_log"] = run_log.save(path, completed.stdout, completed.stderr)
             manifest.record_operation(request.operation, source_status, detail=detail)
             if self.spec.domain.value == "tennis":
                 for analysis in payload.get("source_analyses", []):
@@ -268,8 +273,8 @@ class ManifestCommandAdapter(ABC):
             manifest.transition(
                 target,
                 warning=source_status if target is RunState.PARTIAL else None,
-                error=error
-                or (completed.stderr[-2000:] if target is RunState.FAILED else None),
+                error=(run_log.redact(error) if error else None)
+                or (run_log.clip(completed.stderr, 2000) if target is RunState.FAILED else None),
             )
             return OperationResult(
                 state=target,

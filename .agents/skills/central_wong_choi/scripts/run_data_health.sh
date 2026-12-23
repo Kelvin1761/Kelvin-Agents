@@ -14,9 +14,10 @@ export WONGCHOI_CONTROL_STATE_ROOT
 
 cd "$PROJECT_ROOT"
 # 開工前追上 origin/main（每個排程 wrapper 都要；失敗唔阻開工）
-/usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" "$PROJECT_ROOT" || true
+PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" data-health 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
+"$PY" "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" "$PROJECT_ROOT" || true
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') data health"
-/usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/data_health_daily.py" --write --telegram
+"$PY" "$PROJECT_ROOT/.agents/scripts/data_health_daily.py" --write --telegram
 rc=$?
 # 1 = 搵到問題（設計如此，已寫 latest.json、已推 Telegram）；其他非 0 = 檢查本身崩潰 → 原樣傳畀 launchd／job_freshness
 [ "$rc" -eq 1 ] && exit 0
