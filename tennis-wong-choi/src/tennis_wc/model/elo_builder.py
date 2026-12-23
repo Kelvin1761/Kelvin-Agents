@@ -6,6 +6,7 @@ from collections import defaultdict
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.history import active_clause
 from tennis_wc.model.features.elo import elo_probability
+from tennis_wc.sources.betfair_history import PROVIDER_NAME as BETFAIR_PROVIDER
 from tennis_wc.sources.ingest_sackmann import HISTORY_PROVIDERS
 from tennis_wc.sources.ingest_tennisexplorer_history import (
     PROVIDER_NAME as TENNISEXPLORER_PROVIDER,
@@ -17,7 +18,7 @@ from tennis_wc.sources.raw_response_store import store_raw_response, utc_now
 # Challenger and WTA and no ITF at all, which is why Elo reached 75.9% of tour
 # fixtures and 1.2% of ITF ones while ITF is ~85% of the board we price. The
 # TennisExplorer corpus exists to close exactly that gap.
-ELO_PROVIDERS = (*HISTORY_PROVIDERS, TENNISEXPLORER_PROVIDER)
+ELO_PROVIDERS = (*HISTORY_PROVIDERS, TENNISEXPLORER_PROVIDER, BETFAIR_PROVIDER)
 
 _PROVIDER_PLACEHOLDERS = ",".join("?" for _ in ELO_PROVIDERS)
 

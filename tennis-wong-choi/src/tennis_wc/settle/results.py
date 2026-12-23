@@ -317,7 +317,7 @@ def _resolve_pending_from_player_history(match_date: str) -> int:
             JOIN players p ON p.id = h.player_id
             JOIN players op ON op.id = h.opponent_id
             WHERE h.match_date IN ({placeholders})
-              AND h.won = 1 AND {active_clause("h")}
+              AND h.won = 1 AND h.source_provider != 'betfair_winner' AND {active_clause("h")}
             """,
             dates,
         ).fetchall()

@@ -98,6 +98,7 @@ def _ingest_odds_reporting(ingest_odds, match_date: str) -> dict:
 
 
 def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
+    from tennis_wc.sources.betfair_history import ingest_daily as ingest_betfair_history
     from tennis_wc.sources.confirmed_metadata import backfill_confirmed_metadata_for_date
     from tennis_wc.sources.ingest_matches import ingest_default_history, ingest_upcoming_matches
     from tennis_wc.sources.ingest_odds import enrich_sportsbet_event_markets, ingest_odds
@@ -114,6 +115,7 @@ def refresh_sources(match_date: str, stages: Stages) -> list[dict] | None:
         ("rankings_wta", lambda: ingest_rankings("WTA", match_date)),
         ("history", lambda: ingest_default_history(match_date)),
         ("history_lowtier", lambda: ingest_tml_low_tier_history(year, year)),
+        ("history_betfair", ingest_betfair_history),
         ("elo_rebuild", build_sackmann_elo),
         ("upcoming_matches", lambda: ingest_upcoming_matches(match_date)),
         ("odds", lambda: _ingest_odds_reporting(ingest_odds, match_date)),
