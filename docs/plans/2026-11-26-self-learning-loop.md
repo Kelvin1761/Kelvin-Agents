@@ -214,4 +214,7 @@ availability；網球 prop_tracker＋pricing_evidence），記 n／填充率／�
 | NBA | `nba_game_data_<場>.json`：傷兵、對手防守、近十場（`review_context_nba.py`） | ESPN 摘要：每節比分、每節得分、犯規時間、冇上陣原因、AP 賽後報導 |
 | 網球 | 定價證據指住嘅 `feature_snapshots`（`review_context_tennis.py`） | 比分、局數、ACE、雙發失誤、破發點、退賽 |
 
+**賽前新聞庫**（`prerace_news.py`，`<WongChoiControl>/news/<旺財>.jsonl`）：香港＝馬會官方中文新聞同公告（每次賽前 run 背景抓；RSS 冇修改時間，所以只認開跑前已經抓低嘅版本），
+NBA、網球＝ESPN 新聞（用最後修改時間證明係賽前）。只畀調查員睇，唔入模型。澳洲未有來源。新出現嘅「額外晨操資料」（2026-12 起）儲夠先開實驗。
+
 NBA 而家連大細盤精選輸咗嘅腿都會查，唔止 SGM。報導係外來文字，只作資料。調查員結果照舊只可以出假設，唔改模型。

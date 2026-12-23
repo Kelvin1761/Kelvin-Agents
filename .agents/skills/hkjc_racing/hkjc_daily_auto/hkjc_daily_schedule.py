@@ -84,6 +84,7 @@ SHARED_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "shared_racing" / "script
 MISS_AUTOPSY = SHARED_SCRIPTS / "miss_autopsy.py"
 CALIBRATION_BOARD = SHARED_SCRIPTS / "calibration_board.py"
 POST_REVIEW = SHARED_SCRIPTS / "post_review.py"
+PRERACE_NEWS = PROJECT_ROOT / ".agents" / "skills" / "shared_wong_choi" / "prerace_news.py"
 REFLECTOR = (
     PROJECT_ROOT
     / ".agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_reflector_orchestrator.py"
@@ -1032,6 +1033,19 @@ def update_calibration_shadow_async() -> None:
         log(f"calibration-shadow: 開唔到背景更新：{exc}")
 
 
+def capture_prerace_news_async() -> None:
+    """官方新聞庫（K147／I28）：賽前喺背景抓低馬會公告同時間，只畀賽後覆盤睇，唔入評分；失敗只寫 log。"""
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WC_DISABLE_PRERACE_NEWS"):
+        return
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        with open(LOG_DIR / "prerace_news.log", "a", encoding="utf-8") as fh:
+            subprocess.Popen([sys.executable, str(PRERACE_NEWS), "capture", "--domain", "hkjc"], cwd=str(PROJECT_ROOT),
+                             stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+    except Exception as exc:  # noqa: BLE001 —— 新聞唔可以令賽前分析失敗
+        log(f"prerace-news: 開唔到：{exc}")
+
+
 def update_post_review_async(meeting_dirs) -> None:
     """自動覆盤（自學循環 L1，2026-11-26）：每個完成嘅賽日喺背景出 `<WongChoiControl>/reviews/hkjc/<日>.json/.md`，
     並發 content 摘要（Kelvin＋Heison）。只描述、唔改模型；失敗只寫 log，唔影響覆盤。"""
@@ -1777,6 +1791,7 @@ def _run_prerace_impl(
 
 
 def run_prerace(state, state_path, *, meeting=None, **kwargs):
+    capture_prerace_news_async()
     if meeting is None:
         try:
             meeting = discover_next_meeting()

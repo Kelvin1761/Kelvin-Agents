@@ -419,13 +419,27 @@ _NBA_VIG_RE = re.compile(r"implied|隱含|1\s*/\s*price|未去水|未除水|raw.
 _NBA_MARKET_COMPARISON_RE = re.compile(r"(?:model_p|模型機率|模型概率|模型勝率).*(?:市場機率|市場概率|市場勝率)|(?:市場機率|市場概率|市場勝率).*(?:model_p|模型機率|模型概率|模型勝率)", re.I)
 
 
+def _news(domain: str, names: list[str], start: Any) -> str | None:
+    """賽前新聞（prerace_news）：證明到開賽前已存在先出；出錯唔影響封包。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    try:
+        import prerace_news
+        return prerace_news.pregame_text(domain, names, datetime.fromisoformat(start.replace("Z", "+00:00")) if isinstance(start, str) else start)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _nba_extras(day: str, combo: dict[str, Any], leg: dict[str, Any]) -> tuple[str | None, str | None]:
     """賽前背景同比賽經過；任何一步出錯都照做原本嘅封包。"""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None, None
     try:
         import review_context_nba
-        return review_context_nba.extras(day, str(combo.get("game_tag") or ""), leg)
+        before, after = review_context_nba.extras(day, str(combo.get("game_tag") or ""), leg)
+        found = review_context_nba._load(review_context_nba.game_file(day, str(combo.get("game_tag") or "")))
+        news = _news("nba", [str(leg.get("player") or "")], ((found or {}).get("meta") or {}).get("date"))
+        return (f"{before}\n{news}" if before and news else before), after
     except Exception:  # noqa: BLE001
         return None, None
 
@@ -497,6 +511,7 @@ def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
                         db: Path | str | None = None) -> Path:
     # Match exactly as the review renderer does; never guess when labels collide.
     import post_review_sports as sports
+    news_cutoff = None
     path = Path(db) if db is not None else sports.tennis_db()
     con = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
@@ -627,6 +642,8 @@ def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
                     raise PacketBuildError(f"精選封存收據無效: {exc}") from exc
             if len(events) == 1:
                 pre["sealed_fixture"] = {k: events[0].get(k) for k in ("start_utc", "status", "observed_at")}
+                times = [datetime.fromisoformat(x.replace("Z", "+00:00")) for x in (events[0].get("earliest_start_at_seal"), events[0].get("start_utc")) if x]
+                news_cutoff = min(times, default=None)               # 改過時間就用最早嗰個，寧嚴勿鬆
     import review_context_tennis as context
     before, after = None, []
     con = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
@@ -634,6 +651,9 @@ def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
     try:
         before = context.pregame_text(con, row["match_id"], [x for x in evidence.get("features") or [] if isinstance(x, dict)])
         after = context.postgame_lines(con, row["match_id"])
+        news = _news("tennis", [r[0] for r in con.execute("SELECT p.name FROM matches m JOIN players p ON p.id IN (m.player_a_id, m.player_b_id) WHERE m.id=?", (row["match_id"],))],
+                     news_cutoff)
+        before = f"{before}\n{news}" if before and news else before
     except (sqlite3.Error, IndexError):
         pass                                                   # 舊庫冇呢啲表／欄：照出原本封包
     finally:
@@ -753,6 +773,10 @@ def build_packet(
         pre[f"PRE_model_{hno}.json"] = _dump(_model_subset(horses_by_no.get(hno), hno))
         if tw_sections.get(hno):
             pre[f"PRE_trackwork_{hno}.md"] = tw_sections[hno].strip() + "\n"
+    if platform == "hkjc":
+        news = _news("hkjc", [str(h.get("name") or "") for h in (above, below)], cutoff)
+        if news:
+            pre["PRE_news.md"] = news
     out = Path(out_dir)
     _write_phase(out / "pre", pre)
 
@@ -1343,6 +1367,13 @@ def investigate_day(
 
         if runner is run_hydrogen and os.environ.get("PYTEST_CURRENT_TEST"):
             raise RuntimeError("PYTEST_CURRENT_TEST 下禁止呼叫真實 run_hydrogen，必須注入 runner")
+
+        if domain in ("nba", "tennis") and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:                                               # ESPN 有最後修改時間，賽後先抓都證明到邊份係賽前
+                import prerace_news
+                prerace_news.capture(domain)
+            except Exception as exc:  # noqa: BLE001 —— 新聞攞唔到照做調查
+                print(f"賽前新聞抓取失敗：{type(exc).__name__}", file=sys.stderr)
 
         review = json.loads(review_path.read_text(encoding="utf-8"))
         cases_out: list[dict[str, Any]] = list(resume_cases)     # 上次停咗：做過嘅唔再做，由未做嘅繼續（Sol）
