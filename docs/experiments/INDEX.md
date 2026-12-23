@@ -1051,3 +1051,4 @@
 - [EXP-20261223-12](EXP-20261223-12-hkjc-dirt-heavy-after-blend.md) — 致力之城類嚴重個案混合後扣分 REJECT：Δll CI 跨零、首選贏 −2；新模型已有同場地資料
 - [EXP-20261223-13](EXP-20261223-13-hkjc-newmodel-surface-form.md) — HKJC 新模型分開睇泥草近績（致力之城）：預先登記，Colab 重訓中
 - [EXP-20261223-15](EXP-20261223-15-hkjc-components-after-blend.md) — HKJC 十個組件混合後足額加：檔位×跑法＋轉場機率準咗但首選贏 −3 未過，待確認；其餘 REJECT
+- [EXP-20261223-16](EXP-20261223-16-hkjc-parlay-min-odds.md) — HKJC 過三關只揀賠率 ≥3／4／6 嘅首選：REJECT，冇證據好過現行，歷史仍然蝕
