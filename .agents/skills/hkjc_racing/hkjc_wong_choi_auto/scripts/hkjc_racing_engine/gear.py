@@ -24,7 +24,8 @@ def name(code: str) -> str:
 
 
 def removed(codes) -> list[str]:
-    return [c for c in codes or [] if str(c).strip().endswith("-")]
+    # 「--」／「-」＝冇配備，唔係除去配備（EXP-20261222-33 中過招）
+    return [c for c in codes or [] if str(c).strip().endswith("-") and base(c)]
 
 
 def first(codes) -> list[str]:
