@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Colab 單跑完之後自動判結果（K142，Kelvin 2026-12-23「who will follow up after running on colab?」）。
+
+入隊時登記判決程式：
+  colab_followup.py register --id <單號> --judge <judge.py> [--arg ...] [--dep <判決要讀嘅檔>] [--title T]
+判決程式同參數即刻抄入 `colab_queue/judges/<單號>/` 封存；程式、參數同 `--dep` 一齊記雜湊，之後任何一樣變咗就唔判。
+`--dep repo:<相對路徑>` ＝ repo 入面嘅檔（例如比較器），用生產 checkout 嗰份對。
+參數可以用 `{result}`（結果資料夾）同 `{out}`（輸出資料夾）。隊列每次 tick 之後會行 `run`：
+完成 → 本機判 → 寫 verdict.json → Telegram（送唔到下次補）。冇登記判決嘅單會列出嚟提醒一次。
+只出研究結果，**永遠唔改入分、唔發佈**。一張單判決出錯唔影響其他單，亦唔會停隊列。
+"""
+import argparse, fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codex_delegate
+
+REPO = Path(__file__).resolve().parents[2]
+OWN_JUDGE = re.compile(r'^dim-')      # 每日維度單有自己嘅判決（dimension_daily.py）
+TIMEOUT = 900           # 單張上限
+BUDGET = 900            # 一次 tick 用咗咁耐就唔再開下一張，留返下一轉
+MAX_TRIES = 3
+
+
+def queue_root():
+    return (codex_delegate.control_root() / 'colab_queue').resolve()
+
+
+def write(path, doc):
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding='utf-8')
+    os.replace(tmp, path)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def dep_path(dep):
+    return REPO / dep[5:] if dep.startswith('repo:') else Path(dep)
+
+
+def seal(sealed, args, deps):
+    parts = [digest(sealed), *args, *(f'{d}={digest(dep_path(d))}' for d in deps)]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
+def register(root, ident, judge, args=(), title='', deps=()):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', ident) or Path(judge).suffix != '.py':
+        raise ValueError('invalid id or judge')
+    if any(f.is_file() for f in (root / 'results' / ident).rglob('*')):
+        raise ValueError('結果已經出咗先登記判決 = 事後揀尺，唔准')
+    folder = root / 'judges' / ident
+    if folder.exists():                   # 已登記過就報錯，唔准換尺
+        raise FileExistsError(ident)
+    draft = root / 'judges' / f'.{ident}.{os.getpid()}'
+    draft.mkdir(parents=True)
+    sealed = draft / 'judge.py'
+    shutil.copyfile(judge, sealed)
+    doc = {'id': ident, 'title': title or ident, 'args': list(args), 'deps': list(deps), 'sha256': seal(sealed, list(args), list(deps)), 'source': str(Path(judge).resolve()),
+           'registered': time.time(), 'status': 'waiting', 'tries': 0, 'sent': False}
+    write(draft / 'state.json', doc)
+    os.rename(draft, folder)              # 寫齊先出現；半途死咗唔會變成「已登記」
+    return doc
+
+
+def judge_one(root, folder, doc):
+    ident, sealed = doc['id'], folder / 'judge.py'
+    job = json.loads((root / 'done' / f'{ident}.json').read_text(encoding='utf-8'))
+    try:
+        same = seal(sealed, doc['args'], doc['deps']) == doc['sha256']
+    except OSError as exc:                 # 外置碟未插＝暫時讀唔到，唔當改咗
+        return {**doc, 'tries': doc['tries'] + 1, 'status': 'error' if doc['tries'] + 1 >= MAX_TRIES else 'waiting', 'text': f'讀唔到判決要用嘅檔：{exc}'[:300]}
+    if not same:
+        return {**doc, 'status': 'error', 'tries': MAX_TRIES, 'text': '判決程式、參數或者佢用嘅檔登記之後變咗，唔自動判，要總指揮睇'}
+    result = root / 'results' / ident / f"attempt-{job['attempt_serial']}"
+    out = folder / 'out'
+    out.mkdir(exist_ok=True)
+    argv = [a.replace('{result}', str(result)).replace('{out}', str(out)) for a in doc['args']]
+    env = {**os.environ, 'WC_REPO_ROOT': str(REPO), 'PYTHONDONTWRITEBYTECODE': '1'}
+    proc = subprocess.Popen([sys.executable, '-W', 'ignore', str(sealed), *argv], cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, start_new_session=True)
+    try:
+        text, err = proc.communicate(timeout=TIMEOUT)
+        code, text = proc.returncode, text.strip()
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)    # 連比較器子程序一齊停
+        proc.communicate()
+        code, text, err = -1, '', f'判決超過 {TIMEOUT} 秒'
+    (folder / 'output.txt').write_text(text + '\n--- stderr\n' + err, encoding='utf-8')
+    doc = {**doc, 'tries': doc['tries'] + 1, 'judged': time.time()}
+    if code == 0 and text:
+        return {**doc, 'status': 'judged', 'text': text}
+    return {**doc, 'status': 'error' if doc['tries'] >= MAX_TRIES else 'waiting', 'text': (err.strip().splitlines() or ['冇輸出'])[-1][:300]}
+
+
+def run(root, send):
+    """回傳今次處理咗幾多張。"""
+    judges = root / 'judges'
+    judges.mkdir(parents=True, exist_ok=True)
+    with (judges / '.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        count, start = 0, time.monotonic()
+        for state in sorted(judges.glob('*/state.json')):
+            try:
+                doc = json.loads(state.read_text(encoding='utf-8'))
+                if doc['status'] == 'waiting' and (root / 'done' / f"{doc['id']}.json").is_file() and time.monotonic() - start < BUDGET:
+                    doc = judge_one(root, state.parent, doc)
+                    write(state, doc)             # 先寫低，再通知
+                    count += 1
+                if doc['status'] in ('judged', 'error') and not doc['sent']:
+                    head = '🔬 Colab 實驗有結果（只係研究，評分冇改）' if doc['status'] == 'judged' else '⚠️ Colab 實驗跑完但判唔到'
+                    if send(f"{head}\n{doc['title']}\n\n{doc['text'][-1500:]}"):
+                        write(state, {**doc, 'sent': True})
+            except Exception as exc:  # noqa: BLE001 - 一張單壞唔可以拖冧其他
+                print(f'followup {state.parent.name}: {type(exc).__name__}: {exc}')
+        remind(root, judges, send)
+        return count
+
+
+def baseline(root):
+    """開跑之前叫：第一次記低舊單，之後完成嘅先算漏判。"""
+    (root / 'judges').mkdir(parents=True, exist_ok=True)
+    if not (root / 'judges/unjudged-seen.json').exists():
+        remind(root, root / 'judges', lambda text: False)
+
+
+def remind(root, judges, send):
+    """完成但冇登記判決嘅研究單：提一次。第一次行只記低舊單，唔補發。"""
+    seen_file = judges / 'unjudged-seen.json'
+    done = {}
+    for path in (root / 'done').glob('*.json'):
+        job = json.loads(path.read_text(encoding='utf-8'))
+        if not (judges / path.stem).exists() and not OWN_JUDGE.match(path.stem) and not job.get('args', {}).get('job_category'):
+            done[path.stem] = job.get('title', path.stem)
+    if not seen_file.exists():
+        write(seen_file, sorted(done))
+        return
+    seen = json.loads(seen_file.read_text(encoding='utf-8'))
+    new = {k: v for k, v in done.items() if k not in seen}
+    if new and send('📌 Colab 跑完但冇人登記判決，要總指揮跟進：\n' + '\n'.join(f'• {v}' for v in new.values())):
+        write(seen_file, sorted({*seen, *new}))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='command', required=True)
+    r = sub.add_parser('register')
+    r.add_argument('--id', required=True)
+    r.add_argument('--judge', required=True)
+    r.add_argument('--arg', action='append', default=[])
+    r.add_argument('--dep', action='append', default=[])
+    r.add_argument('--title', default='')
+    sub.add_parser('run')
+    sub.add_parser('list')
+    a = p.parse_args(argv)
+    root = queue_root()
+    if a.command == 'register':
+        print(json.dumps(register(root, a.id, a.judge, a.arg, a.title, a.dep), ensure_ascii=False))
+    elif a.command == 'run':
+        from colab_queue import notify
+        print('judged', run(root, notify))
+    else:
+        for state in sorted((root / 'judges').glob('*/state.json')):
+            doc = json.loads(state.read_text(encoding='utf-8'))
+            print(doc['status'], '已通知' if doc['sent'] else '未通知', doc['id'], doc['title'])
+
+
+if __name__ == '__main__':
+    main()

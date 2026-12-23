@@ -862,7 +862,18 @@ def main(argv=None):
         if a.command == 'add':
             print(q.add(json.loads(Path(a.job_json).read_text()), a.title, a.priority, a.est_cu, a.max_attempts, a.id))
         elif a.command == 'tick':
-            return tick(q)
+            try:
+                import colab_followup
+                colab_followup.baseline(q.root)
+            except Exception as exc:  # noqa: BLE001
+                print(f'followup baseline failed: {type(exc).__name__}: {exc}')
+            rc = tick(q)
+            try:                                       # 跑完自動判結果；判決壞咗唔影響隊列
+                import colab_followup
+                colab_followup.run(q.root, notify)
+            except Exception as exc:  # noqa: BLE001
+                print(f'followup failed: {type(exc).__name__}: {exc}')
+            return rc
         elif a.command == 'run-once':
             return q.run_once(a.limit)
         elif a.command == 'recover':
