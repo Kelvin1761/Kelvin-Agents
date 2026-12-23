@@ -339,7 +339,7 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             _live_quality(r["pricing_evidence_json"]), r["edge"], r["ev"],
         ):
             continue
-        if pending_only and RULE == ELO2_RULE and not _priced_under_v2(conn, r["match_id"], priced):
+        if pending_only and RULE == ELO2_RULE and not _priced_under_v2(conn, r["match_id"], r["pricing_evidence_json"]):
             continue
         if require_complete and not data_complete(r["pricing_evidence_json"], (r["player_a_id"], r["player_b_id"])):
             continue
@@ -357,10 +357,16 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
     return out
 
 
-def _priced_under_v2(conn, match_id, priced) -> bool:
-    """盤口定價嗰刻用嘅勝算係咪換版之後先計；切版前留低嘅舊價唔准入新序列。"""
-    row = conn.execute("SELECT pricing_json FROM predictions WHERE match_id=? AND julianday(created_at)<=julianday(?) "
-                       "ORDER BY id DESC LIMIT 1", (match_id, _iso(priced))).fetchone()
+def _priced_under_v2(conn, match_id, evidence_json) -> bool:
+    """只認定價嗰刻封印嘅證據：程式同所用預測都要係新版；切版前留低嘅舊價唔准入新序列。"""
+    from tennis_wc.store.evidence import read_evidence
+    evidence = read_evidence(evidence_json) or {}
+    if evidence.get("elo_code") != "v2":
+        return False
+    if evidence.get("match_prediction_id") is None:
+        return True          # 呢個價冇用到勝算預測
+    row = conn.execute("SELECT pricing_json FROM predictions WHERE id=? AND match_id=?",
+                       (evidence["match_prediction_id"], match_id)).fetchone()
     try:
         return json.loads(row[0])["pricing"]["model"].get("elo_code") == "v2"
     except (AttributeError, KeyError, TypeError, ValueError):

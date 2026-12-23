@@ -23,16 +23,18 @@ def comparison(conn, since, limit=None):
     conflicts = conflicting_result_matches(conn)
     rows = conn.execute('''SELECT m.id, m.match_date, m.player_a_id, m.player_b_id,
         m.market_event_id, m.start_time_utc, r.winner_player_id,
-        (SELECT MIN(julianday(created_at)) FROM match_results WHERE match_id=m.id) AS first_result,
         p.created_at, p.pricing_json FROM matches m JOIN match_results r ON r.id=(
           SELECT MIN(id) FROM match_results WHERE match_id=m.id)
         JOIN predictions p ON p.match_id=m.id
         WHERE m.match_date>=? ORDER BY julianday(m.start_time_utc), m.id,
           julianday(p.created_at) DESC, p.id DESC''', (since,)).fetchall()
     pair_of = lambda r: (r['match_date'], *sorted((r['player_a_id'], r['player_b_id'])))
-    # 同一場可以有幾個編號：任何一個先入咗賽果，或者勝方／有爭議對唔上，成場都要跟。
+    # 同一場可以有幾個編號：任何一個（包括冇預測嗰個）先入咗賽果，或者勝方／有爭議對唔上，成場都要跟。
     first, winners, disputed = {}, {}, set()
-    for row in rows:
+    results = conn.execute('''SELECT m.id, m.match_date, m.player_a_id, m.player_b_id, m.market_event_id,
+        r.winner_player_id, julianday(r.created_at) AS first_result
+        FROM match_results r JOIN matches m ON m.id=r.match_id WHERE m.match_date>=?''', (since,)).fetchall()
+    for row in results:
         for key in filter(None, (row['market_event_id'], pair_of(row))):
             if row['first_result'] is not None:
                 first[key] = min(first.get(key, row['first_result']), row['first_result'])

@@ -40,7 +40,7 @@ def _show(value: Any) -> str:
     return "冇資料" if value is None else f"{value:.3f}" if isinstance(value, float) and not value.is_integer() else f"{value:g}" if isinstance(value, float) else str(value)
 
 
-def pregame_text(con: sqlite3.Connection, match_id: int, features: list[dict[str, Any]], priced_at: str | None = None) -> str | None:
+def pregame_text(con: sqlite3.Connection, match_id: int, features: list[dict[str, Any]], prediction_id: int | None = None) -> str | None:
     """`features` = 定價證據（呼叫方已核實建立時間唔遲過定價）。兩位球員都對得上先出。"""
     lines, seen = ["# 賽前球員資料（定價當刻用嘅快照）"], set()
     for ref in features:
@@ -59,21 +59,21 @@ def pregame_text(con: sqlite3.Connection, match_id: int, features: list[dict[str
             lines.append(f"- {label}：{_show(value)}" + (f"（警告：{'、'.join(warnings)}）" if warnings else ""))
     if len(seen) != 2:
         return None
-    return "\n".join(lines + _elo_v2_lines(con, match_id, priced_at)) + "\n"
+    return "\n".join(lines + _elo_v2_lines(con, match_id, prediction_id)) + "\n"
 
 
-def _elo_v2_lines(con: sqlite3.Connection, match_id: int, priced_at: str | None) -> list[str]:
-    """正式勝算用新版實力分嗰場，寫明定價嗰刻實際用嘅數；上面嗰兩個 Elo 係舊版讀法。"""
+def _elo_v2_lines(con: sqlite3.Connection, match_id: int, prediction_id: int | None) -> list[str]:
+    """正式勝算用新版實力分嗰場，寫明定價嗰刻封印嗰個預測用嘅數；上面嗰兩個 Elo 係舊版讀法。"""
     try:
-        row = con.execute("SELECT pricing_json FROM predictions WHERE match_id=? AND julianday(created_at)<=julianday(?) "
-                          "ORDER BY id DESC LIMIT 1", (match_id, priced_at)).fetchone()
+        row = con.execute("SELECT pricing_json FROM predictions WHERE match_id=? AND id=?",
+                          (match_id, prediction_id)).fetchone()
         payload = json.loads(row[0])
         if payload["pricing"]["model"].get("elo_version") != "v2":
             return []
         sides = payload["feature_snapshot"]["shadow_backbone"]
         rows = [f"- {label}：整體 {_show(sides[key]['overall'])}／場地 {_show(sides[key]['surface'])}"
                 for label, key in (("球員 A", "player_a"), ("球員 B", "player_b"))]
-    except (sqlite3.Error, KeyError, TypeError, ValueError):
+    except (sqlite3.Error, AttributeError, KeyError, TypeError, ValueError):
         return []
     return ["## 正式勝算實際用嘅實力分（開波前最新；上面嘅 Elo 係舊版，只作對照）", *rows]
 

@@ -36,6 +36,7 @@ from tennis_wc.model.serve import (
 from tennis_wc.model.simulate import FITTED_HOLD_GAP_DISPERSION, simulate_match
 from tennis_wc.pricing import quotes as q
 from tennis_wc.pricing.families import family_for_market, is_value_selection, value_profile, value_profile_for_family
+from tennis_wc.model import match as match_model
 from tennis_wc.store.evidence import capture_context, freeze_context
 from tennis_wc.store.results import conflicting_result_matches
 
@@ -353,7 +354,10 @@ def price_date_witnessed(conn, match_date: str, now: str) -> tuple[list[dict], d
             continue  # doubles, disputed results, or not a verified best-of-three
         if len({(str(r["bookmaker"]).strip().lower(), r["source_provider"]) for r in match_rows}) > 1:
             continue  # quotes from more than one source
-        out.extend(_price_match(conn, _Match(conn, meta, match_rows, now), match_rows,
+        priced = _Match(conn, meta, match_rows, now)
+        # 封印呢個價用咗邊個預測、行緊邊版實力分；事後靠時間猜會猜錯（同一秒、補寫）。
+        priced.evidence.update(match_prediction_id=prediction_ids.get(match_id), elo_code=match_model.ELO_VERSION)
+        out.extend(_price_match(conn, priced, match_rows,
                                 match_date, p_match.get(match_id), weight))
     return out, prediction_ids
 
