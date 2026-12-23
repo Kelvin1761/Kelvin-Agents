@@ -57,3 +57,19 @@ def test_partial_refetch_of_unrated_maiden_is_quiet_when_card_has_ratings(monkey
     (tmp_path / "12-22 Race 3 Racecard.md").write_text("Rating: 52\n", encoding="utf-8")
     assert not run({1})
     assert run(None)  # 全場次重抓照舊
+
+
+def test_single_race_stage_is_quiet_only_for_maidens(monkeypatch, tmp_path):
+    result = {"ok": True, "ra_venue": "Werribee", "ra_key": "k", "filled": 0, "no_official_rating": 11, "already_had": 0}
+    monkeypatch.setitem(sys.modules, "ra_fields",
+                        types.SimpleNamespace(apply_to_meeting=lambda *a, **k: result, Fetcher=lambda **k: None))
+
+    def run(title, allowed={1}):
+        (tmp_path / "12-24 Race 1 Racecard.md").write_text(f"RACE 1 — 2761m | {title} | $32,000\nRating: -\n", encoding="utf-8")
+        log = Log()
+        S.apply_ra_ratings(log, tmp_path, "2026-12-24", "Werribee", allowed_races=allowed)
+        return log.warnings
+
+    assert not run("Core Protective Group Maiden Plate")
+    assert run("BM58 Handicap")                        # 有評分嘅班次一個都冇 = 真係壞
+    assert run("Core Protective Group Maiden Plate", {1, 2})  # 有一場認唔到就照嗌

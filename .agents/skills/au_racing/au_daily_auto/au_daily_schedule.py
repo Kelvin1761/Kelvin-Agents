@@ -3357,6 +3357,16 @@ def _any_official_rating(folder: Path) -> bool:
                for path in Path(folder).glob("*Racecard.md"))
 
 
+def _only_maiden_races(folder: Path, races) -> bool:
+    """要補嗰幾場係咪全部處女馬賽（未有官方評分係正常）。認唔到場次名就當唔係。"""
+    titles = {}
+    for path in Path(folder).glob("*Racecard.md"):
+        match = re.search(r"^RACE (\d+)\s*[—-].*$", path.read_text(encoding="utf-8", errors="replace"), re.M)
+        if match:
+            titles[int(match.group(1))] = match.group(0)
+    return bool(races) and all(re.search(r"\bMAIDEN\b", titles.get(int(race), ""), re.I) for race in races)
+
+
 def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed_races=None) -> dict:
     """由 Racing Australia 補官方讓磅分入 Racecard，跟住落 Facts/Logic 就有值。
 
@@ -3395,9 +3405,11 @@ def apply_ra_ratings(runlog: RunLog, folder: Path, day: str, venue: str, allowed
     # it fired on every morning re-run, 10-20 false alarms a day).
     # 朝早只重抓一兩場（allowed_races）而嗰場係處女馬賽時，0 個評分係正常；同場次其他
     # 場已經有官方評分 = 查冊冇壞（2026-12-22 Orange R1 誤報四次）。
+    # 逐場暫存之後資料夾得嗰一場，睇唔到其他場 → 直接睇嗰場係咪處女馬賽（12-24 朝早誤報六次）。
     if (not result.get("filled") and not result.get("already_had")
             and result.get("no_official_rating")
-            and not (allowed_races is not None and _any_official_rating(folder))):
+            and not (allowed_races is not None
+                     and (_any_official_rating(folder) or _only_maiden_races(folder, allowed_races)))):
         runlog.warn(f"{folder.name}: RA 配到場次但**一個讓磅分都補唔到**"
                     f"（{result['no_official_rating']} 匹全部冇）—— 通常係查冊壞咗，"
                     f"唔係全場真係未評分，請查 RA 州曆同馬名比對")
