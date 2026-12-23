@@ -1065,3 +1065,4 @@
 - [EXP-20261223-29](EXP-20261223-29-hkjc-newmodel-pedigree.md) — HKJC 新模型加「血統 × 路程／泥地／早熟」輸入：預先登記，Colab 排隊中
 - [EXP-20261223-30](EXP-20261223-30-hkjc-newmodel-runstyle.md) — HKJC 新模型加「慣性跑法」輸入：預先登記，Colab 排隊中
 - [EXP-20261223-31](EXP-20261223-31-hkjc-newmodel-dimension-ablation.md) — HKJC 新模型逐個維度消融（診斷）：預先登記，Colab 排隊中
+- [EXP-20261223-32](EXP-20261223-32-hkjc-newmodel-venue-split.md) — HKJC 新模型沙田／跑馬地分開訓練：預先登記，Colab 排隊中
