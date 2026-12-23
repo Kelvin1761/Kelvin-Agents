@@ -1056,3 +1056,6 @@
 - [EXP-20261223-18](EXP-20261223-18-hkjc-home-distance-explore.md) — HKJC 大幅增減程返首本（探索，未判）：增程已豁免但混合分仍高估；減程本身冇扣分，殘差未分到
 - [EXP-20261223-19](EXP-20261223-19-hkjc-body-weight-distance.md) — HKJC 體重×路程（短途大隻馬加分）：dev PASS −0.00021，頭二 +0；holdout 功效 28–43% 唔開 → NEEDS MORE TESTING，做下次重訓候選輸入
 - [EXP-20261223-20](EXP-20261223-20-hkjc-jockey-run-style.md) — HKJC 騎師×慣性跑法：真差異 SD 約 0.66pp，理想功效 20% → UNRESOLVABLE，唔開判決；前後兩季相關 0.15 CI 跨零
+- [EXP-20261223-21](EXP-20261223-21-hkjc-hemisphere-maturity.md) — HKJC 南北半球×年輕馬：功效 25–42% → UNRESOLVABLE；補返 1,004 匹出生地（缺值=現役，會洩漏）
+- [EXP-20261223-22](EXP-20261223-22-hkjc-sire-distance-new-trip.md) — HKJC 父系×路程（初出／首次增程）：dev Δll −0.00004 CI 跨零 → REJECT
+- [EXP-20261223-23](EXP-20261223-23-hkjc-sex-description.md) — HKJC 性別／閹割：公馬雌馬樣本太少，只描述
