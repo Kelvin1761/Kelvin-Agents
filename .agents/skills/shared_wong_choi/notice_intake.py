@@ -173,7 +173,7 @@ def intake(control, now):
     return created
 
 
-_WORST = ('no_fix', 'ready', 'needs_kelvin', 'needs_opus')      # 同一事故喺幾個資料夾，後面嗰個為準
+_WORST = ('no_fix', 'ready', 'needs_opus', 'needs_kelvin')      # 同一事故喺幾個資料夾，後面嗰個為準
 
 
 def _incidents(root, now):
@@ -184,7 +184,8 @@ def _incidents(root, now):
                 recent = now.date() - datetime.fromisoformat(path.name[:10]).date() <= timedelta(days=10)
             except ValueError:
                 continue
-            item = _load(path, {}) if recent else {}
+            # 要問 Kelvin 嘅唔計日數：摘要停過幾日都唔可以漏；報過嘅由 reported 去重
+            item = _load(path, {}) if recent or folder == 'needs_kelvin' else {}
             if isinstance(item, dict) and item.get('incident_id') and not retryable(item):
                 found[item['incident_id']] = item
     return found

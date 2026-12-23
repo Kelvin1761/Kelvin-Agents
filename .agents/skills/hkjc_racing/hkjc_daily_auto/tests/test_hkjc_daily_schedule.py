@@ -670,7 +670,7 @@ def test_pit_sections_update_never_spawns_under_pytest(monkeypatch):
 def test_weekly_tracker_notifies_and_publishes_once_after_pairing(tmp_path, monkeypatch):
     from dataclasses import replace
     tracker = schedule.forward_tracker
-    test = replace(next(t for t in tracker.FORWARD_TESTS if t.key == "group_model_shadow"), minimum=1)
+    test = replace(next(t for t in tracker.FORWARD_TESTS if t.key == "group_model_shadow"), minimum=1, decided="")
     monkeypatch.setattr(tracker, "FORWARD_TESTS", [test])
     monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
     monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))

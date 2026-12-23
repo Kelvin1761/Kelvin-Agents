@@ -17,6 +17,13 @@ cold = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cold)
 
 
+@pytest.fixture(autouse=True)
+def no_real_chats(tmp_path, monkeypatch):
+    """run() 會順手搬舊對話：測試永遠唔准見到真對話或者真外置碟。"""
+    monkeypatch.setattr(cold, 'CHATS', {})
+    monkeypatch.setattr(cold, 'CHAT_ROOT', tmp_path / 'ai-chats')
+
+
 def test_move_and_repeat(tmp_path):
     root = tmp_path / 'local'
     root.mkdir()
@@ -195,3 +202,92 @@ def test_overlapping_roots_are_refused(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('WC_NBA_ESPN_HTTP_RESPONSES_DIR', str(folder))
     assert cold.run(45, 60, False) == 1
     assert page.read_text() == 'only copy'
+
+
+def _uuid(n):
+    return f'{n:08x}-0000-4000-8000-000000000000'
+
+
+def _chats(tmp_path, monkeypatch):
+    home, store = tmp_path / 'home', tmp_path / 'store'
+    monkeypatch.setattr(cold, 'CHAT_ROOT', store)
+    monkeypatch.setattr(cold, 'CHATS', {
+        'codex': (home / 'codex', '**/*.jsonl'), 'gemini': (home / 'gemini', '*.db'), 'claude': (home / 'claude', '*/*.jsonl')})
+
+    def write(name, text=None, days=8):
+        path = home / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text or name)
+        stamp = time.time() - days * 86400
+        os.utime(path, (stamp, stamp))
+        return path
+    return store, write
+
+
+def test_old_chats_move_restore_and_never_touch_other_files(tmp_path, monkeypatch):
+    store, write = _chats(tmp_path, monkeypatch)
+    moved = [write(f'codex/2026/12/01/rollout-2026-12-01T00-00-00-{_uuid(1)}.jsonl'), write(f'gemini/{_uuid(2)}.db'),
+             write(f'claude/proj/{_uuid(3)}.jsonl')]
+    kept = [write('claude/proj/memory/MEMORY.md'), write(f'claude/proj/{_uuid(4)}.jsonl', days=0), write('gemini/index.db'),
+            write(f'gemini/{_uuid(5)}.db'), write(f'gemini/{_uuid(5)}.db-wal')]
+    assert cold.move_chats(60, True) == 0 and all(p.exists() for p in moved)
+    assert cold.move_chats(60, False) == 0
+    assert not any(p.exists() for p in moved) and all(p.exists() for p in kept)
+    assert cold.restore_chat(_uuid(3)) == 0 and moved[2].read_text().startswith('claude/proj/')
+    assert cold.move_chats(60, False) == 0 and moved[2].exists()          # 搬返嗰個唔會今晚又走
+    assert cold.restore_chat('zzzzzzzz') == 1 and cold.restore_chat('c') == 2
+
+
+def test_open_chat_is_never_moved(tmp_path, monkeypatch):
+    store, write = _chats(tmp_path, monkeypatch)
+    path = write(f'claude/proj/{_uuid(1)}.jsonl')
+    with path.open('a') as writer:
+        assert cold.move_chats(60, False) == 0 and path.exists() and not list(store.rglob('*.jsonl'))
+        real = cold.in_use                                               # 核對之後先開：改名後嗰次一樣要捉到
+        monkeypatch.setattr(cold, 'in_use', lambda p: False if p == path else real(p))
+        assert cold.move_chats(60, False) == 1
+        writer.write('新一句')
+    assert path.read_text().endswith('新一句')
+
+
+def test_continued_chat_keeps_both_versions_and_restore_never_overwrites(tmp_path, monkeypatch):
+    store, write = _chats(tmp_path, monkeypatch)
+    name = f'claude/proj/{_uuid(1)}.jsonl'
+    path = write(name, 'v1')
+    assert cold.move_chats(60, False) == 0
+    write(name, 'v1 v2')
+    assert cold.move_chats(60, False) == 0 and not path.exists()
+    assert sorted(p.read_text() for p in store.rglob('*.jsonl')) == ['v1', 'v1 v2']
+    assert cold.restore_chat(_uuid(1)) == 0 and path.read_text() == 'v1 v2'
+    path.unlink()
+    real = os.link
+
+    def app_wins(src, dst):
+        Path(dst).write_text('app 新版')
+        return real(src, dst)
+    monkeypatch.setattr(cold.os, 'link', app_wins)
+    assert cold.restore_chat(_uuid(1)) == 0 and path.read_text() == 'app 新版'
+    assert not list(path.parent.glob('.cold-restore-*'))
+
+
+def test_lsof_failure_after_rename_puts_the_chat_back(tmp_path, monkeypatch):
+    store, write = _chats(tmp_path, monkeypatch)
+    path = write(f'claude/proj/{_uuid(1)}.jsonl', 'only')
+
+    def hung(*args, **kwargs):
+        raise cold.subprocess.TimeoutExpired('lsof', 60)
+    real = cold.in_use
+    monkeypatch.setattr(cold.subprocess, 'run', hung)
+    assert cold.move_chats(60, False) == 0 and path.read_text() == 'only'      # 第一次查唔到：唔郁
+    monkeypatch.setattr(cold, 'in_use', lambda p: False if p == path else real(p))
+    assert cold.move_chats(60, False) == 1 and path.read_text() == 'only'      # 改名後查唔到：復原
+    assert not list(path.parent.glob('.cold-held-*'))
+
+
+def test_three_versions_with_the_same_timestamp_are_all_kept(tmp_path, monkeypatch):
+    store, write = _chats(tmp_path, monkeypatch)
+    for text in ('v1', 'v2', 'v3'):
+        path = write(f'gemini/{_uuid(1)}.db', text)
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        assert cold.move_chats(60, False) == 0
+    assert sorted(p.read_text() for p in store.rglob('*.db')) == ['v1', 'v2', 'v3']

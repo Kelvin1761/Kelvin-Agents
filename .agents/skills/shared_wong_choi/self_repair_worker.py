@@ -56,6 +56,27 @@ _INFRA_EXACT = frozenset({
     'Horse_Racing_Dashboard/deploy.sh',
     'tennis-wong-choi/scripts/run_tennis_daily_schedule.sh',
 })
+# 純管線檔：執行外殼、摘要、狀態顯示（Kelvin 2026-12-23 批：唔關入分嘅經另一個 AI 覆核＋全部測試就自動上線）。
+# 逐個開過檔先加（Astra 12-23 剔走 22 個：密鑰、刪檔、過期門檻、上板內容、通知渠道）。唔好改用「唔似評分就准」：
+# 約 350 個檔會漏入去，好多間接餵評分。
+_PLUMBING_PATHS = frozenset({
+    '.agents/skills/au_racing/au_daily_auto/au_run_summary.py',
+    '.agents/skills/central_wong_choi/scripts/central_daily_maintenance.py',
+    '.agents/skills/shared_wong_choi/au_adapter.py',
+    '.agents/skills/shared_wong_choi/dashboard_status.py',
+    '.agents/skills/shared_wong_choi/hkjc_adapter.py',
+    '.agents/skills/shared_wong_choi/network_readiness.py',
+    '.agents/skills/shared_wong_choi/process_runner.py',
+    '.agents/skills/shared_wong_choi/tennis_adapter.py',
+    'Horse_Racing_Dashboard/auto_regenerate.py',
+    'Horse_Racing_Dashboard/backend/services/file_watcher.py',
+    'Horse_Racing_Dashboard/backend/services/learning_board_export.py',
+    'tennis-wong-choi/scripts/db_size_readonly.py',
+})
+STRICT_PATHS = _OPUS_PATHS | _PLUMBING_PATHS      # saver 收貨時用更嚴嗰套條件
+
+
+_REPAIR_SELF = re.compile(r'self_repair|notice_intake|board_intake|review_ai|codex_delegate|research_guard', re.I)
 
 
 def allowed_path(name):
@@ -67,7 +88,9 @@ def allowed_path(name):
     lower = name.lower()
     if _INPUT_DENY.search(lower) or protected(lower):
         return False
-    if name not in _INFRA_EXACT | _OPUS_PATHS and _DENY.search(lower):
+    if name not in _INFRA_EXACT | STRICT_PATHS and _DENY.search(lower):
+        return False
+    if _REPAIR_SELF.search(lower):      # 自動維修唔准改自己、自己嘅測試或者派工／覆核工具
         return False
     is_test = 'tests' in parts and parts[-1].startswith('test_') and lower.endswith('.py')
     if parts[0] == 'tests':
@@ -76,11 +99,20 @@ def allowed_path(name):
                        or parts[0] in ('Horse_Racing_Dashboard', 'tennis-wong-choi'))
     if not production_root:
         return False
-    if is_test or name in _INFRA_EXACT | _OPUS_PATHS:
+    if is_test or name in _INFRA_EXACT | STRICT_PATHS:
         return True
     if 'tests' in parts:
         return False
     return False
+
+
+# 名單以外而檔名似評分／揀注／研究判決嘅，先要 Kelvin 睇
+_SCORING_NAME = re.compile(r'holdout|golden|forward|weight|coeff|scor|model|engine|threshold|config|benter|odds|price|market|'
+                           r'bet|stake|pick|featured|select|sgm|feature|rank|prob|calib|predict', re.I)
+
+
+# 評分 skill 成個資料夾（包 resources 評分表同生成器）：引擎係讀檔名用，import 掃描見唔到
+_SCORING_DIRS = ('.agents/skills/au_racing/au_wong_choi_auto/', '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/')
 
 
 class ScoringPathError(Exception):
@@ -329,7 +361,9 @@ def tool_env(extra=()):
     """launchd 冇 homebrew／node 路徑。2026-12-15 至 12-23 十一次維修全部因為搵唔到 codex 即刻失敗。"""
     import review_ai
     paths = review_ai._env()['PATH'].split(':')
-    node = sorted((Path.home() / '.nvm/versions/node').glob('v20.*/bin'))
+    node = sorted((p for p in (Path.home() / '.nvm/versions/node').glob('v*/bin')      # 最新、最少 20
+                   if int(p.parent.name[1:].split('.')[0]) >= 20),
+                  key=lambda p: tuple(map(int, p.parent.name[1:].split('.'))))
     os.environ['PATH'] = ':'.join(dict.fromkeys([str(p) for p in node[-1:]] + [p for p in paths if p]))
     os.environ.setdefault('WC_AU_PRODUCTION_ROOT', str(REPO))
     return [name for name in ('codex', 'git', 'node', *extra) if shutil.which(name) is None]
@@ -385,19 +419,26 @@ class Worker:
         raw = self.command(['git', 'diff', '--no-renames', '--name-only', '-z', 'HEAD'], cwd=wt)
         raw += self.command(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=wt)
         files = sorted(set(filter(None, raw.split('\0'))))
-        for name in files:
-            if protected(name):
-                raise ScoringPathError('protected scoring path: ' + name)
-            if not allowed_path(name):
-                raise ScoringPathError('outside repair allowlist: ' + name)
-            path = wt / name
-            if path.is_symlink() or not path.resolve().is_relative_to(wt.resolve()):
-                raise RuntimeError('symlink or outside worktree: ' + name)
         if not files:
             raise RuntimeError('no changed files')
+        # 先睇晒全部檔有冇掂到入分，之後先理名單；唔係一個普通檔排頭位就會遮住入分改動。
+        outside = [name for name in files if not allowed_path(name)]
+        risky = [name for name in files if protected(name) or name.startswith(_SCORING_DIRS)] + [
+            name for name in outside if _INPUT_DENY.search(name.lower()) or _SCORING_NAME.search(name)]
+        if risky:
+            raise ScoringPathError('protected scoring path or name: ' + ', '.join(sorted(set(risky))))
         overlap = set(files) & direct_scoring_dependencies(wt, base)
         if overlap:
             raise ScoringPathError('scoring dependency changed: ' + ', '.join(sorted(overlap)))
+        if outside:      # 唔關入分：等 AI session 收貨，唔問 Kelvin
+            raise RuntimeError('outside repair allowlist: ' + ', '.join(outside))
+        summary = self.command(['git', 'diff', '--no-renames', '--summary', 'HEAD'], cwd=wt)
+        if re.search(r'(?m)^ (?:delete mode|mode change) ', summary):
+            raise RuntimeError('repair may not delete files or change modes')
+        for name in files:
+            path = wt / name
+            if path.is_symlink() or not path.resolve().is_relative_to(wt.resolve()):
+                raise RuntimeError('symlink or outside worktree: ' + name)
         diff = self.command(['git', 'diff', '--binary', 'HEAD'], cwd=wt)
         # Untracked files are not in git diff. Include their contents in the review and digest.
         untracked = self.command(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=wt).split('\0')
@@ -708,7 +749,7 @@ class Worker:
                 return self.finish(result, 'needs_opus', reason='no quota after verification')
             result.update(changed_files=files, diff=diff, base_commit=base, review=review)
             # 主排程檔（tier 2）由 saver 嘅 Opus 用更嚴條件收貨，唔使等人（Kelvin 2026-12-23：要全自動）。
-            return self.finish(result, 'ready', tier=2 if set(files) & _OPUS_PATHS else 1)
+            return self.finish(result, 'ready', tier=2 if set(files) & STRICT_PATHS else 1)
         return self.finish(result, 'needs_opus', reason='two repair rounds did not ship')
 
     def run_day(self):

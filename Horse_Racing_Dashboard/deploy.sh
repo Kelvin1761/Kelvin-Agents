@@ -101,8 +101,9 @@ export NVM_DIR="$HOME/.nvm"
 # wrangler 4.x 要 Node ≥20；nvm default 係 18 嘅話（release activation／launchd 環境）就揀已裝最新 ≥20 嗰個。
 # 2026-12-13 B5／E4 兩次 activation 都係 Node 18 → whoami 預檢失敗 → rollback。
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-if [ "${NODE_MAJOR:-0}" -lt 20 ] && command -v nvm >/dev/null 2>&1; then
-    nvm use 20 >/dev/null 2>&1 || nvm use node >/dev/null 2>&1 || true
+# Node 20 已冇安全更新（2026-12-23）：低過 22 就用已裝嘅 24，冇先退返最新／20。
+if [ "${NODE_MAJOR:-0}" -lt 22 ] && command -v nvm >/dev/null 2>&1; then
+    nvm use 24 >/dev/null 2>&1 || nvm use node >/dev/null 2>&1 || nvm use 20 >/dev/null 2>&1 || true
 fi
 
 # ⚠️ wrangler 一定要釘版本。`npx wrangler` 冇釘就每次去 registry 攞當日最新，
