@@ -1,0 +1,43 @@
+{
+  "mutant": {
+    "id": "26ba353b6af14f2bd903",
+    "file": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/scoring.py",
+    "line": 461,
+    "start": 16968,
+    "end": 16969,
+    "original": "1",
+    "replacement": "(1 * 1.1)",
+    "kind": "constant",
+    "source_sha256": "cc0f29a1e3e5f985d609421d197981cf28520c5c517c3217d751aa14f4c726fa"
+  },
+  "status": "survived",
+  "seconds": 2.72,
+  "outputs": [
+    {
+      "command": [
+        "/Library/Developer/CommandLineTools/usr/bin/python3",
+        "-m",
+        "pytest",
+        "-q",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_draw_style.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_run_style.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_market_history.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_performance_figure.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_invalid_history_status.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_odds_stay_out_of_scoring.py"
+      ],
+      "exit": 0,
+      "output": ".............................                                            [100%]\n29 passed in 1.14s\n"
+    },
+    {
+      "command": [
+        "/Library/Developer/CommandLineTools/usr/bin/python3",
+        ".agents/skills/shared_racing/scripts/golden_scoring.py",
+        "--platform",
+        "hkjc"
+      ],
+      "exit": 0,
+      "output": "✅ HKJC 評分golden：120 匹馬全部一致\n"
+    }
+  ]
+}

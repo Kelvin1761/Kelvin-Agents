@@ -1,0 +1,43 @@
+{
+  "mutant": {
+    "id": "29dca3c6ad83f20fa463",
+    "file": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/scoring.py",
+    "line": 339,
+    "start": 13196,
+    "end": 13198,
+    "original": "64",
+    "replacement": "(64 * 1.1)",
+    "kind": "constant",
+    "source_sha256": "cc0f29a1e3e5f985d609421d197981cf28520c5c517c3217d751aa14f4c726fa"
+  },
+  "status": "killed",
+  "seconds": 2.82,
+  "outputs": [
+    {
+      "command": [
+        "/Library/Developer/CommandLineTools/usr/bin/python3",
+        "-m",
+        "pytest",
+        "-q",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_draw_style.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_run_style.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_market_history.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_performance_figure.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_invalid_history_status.py",
+        ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_odds_stay_out_of_scoring.py"
+      ],
+      "exit": 0,
+      "output": ".............................                                            [100%]\n29 passed in 1.23s\n"
+    },
+    {
+      "command": [
+        "/Library/Developer/CommandLineTools/usr/bin/python3",
+        ".agents/skills/shared_racing/scripts/golden_scoring.py",
+        "--platform",
+        "hkjc"
+      ],
+      "exit": 1,
+      "output": "\n❌ HKJC 評分 golden 唔一致\n\n19/120 匹馬嘅分數變咗。\n受影響維度：\n\n  • 2026-11-04_HappyValley/Race_4_Logic/#7\n      Grade B-→C+\n  • 2026-11-08_ShaTin/Race_8_Logic/#11\n      Grade B-→C+\n  • 2026-11-11_HappyValley/Race_2_Logic/#2\n      Grade B-→C+\n  • 2026-11-04_HappyValley/Race_8_Logic/#7\n      Grade B-→C+\n  • 2026-10-25_ShaTin/Race_6_Logic/#1\n      Grade B-→C+\n  • 2026-11-11_HappyValley/Race_9_Logic/#1\n      Grade B-→C+\n  • 2026-10-25_ShaTin/Race_2_Logic/#10\n      Grade B-→C+\n  • 2026-10-28_ShaTin/Race_6_Logic/#5\n      Grade B-→C+\n  • 2026-10-25_ShaTin/Race_9_Logic/#1\n      Grade B-→C+\n  • 2026-10-28_ShaTin/Race_9_Logic/#2\n      Grade B-→C+\n  • 2026-10-25_ShaTin/Race_8_Logic/#14\n      Grade B-→C+\n  • 2026-10-21_HappyValley/Race_8_Logic/#4\n      Grade B-→C+\n  …仲有 7 匹馬冇列出\n\n如果呢個變化係你想要嘅，跑：\n  python3 .agents/skills/shared_racing/scripts/golden_scoring.py --platform hkjc --record\n\n"
+    }
+  ]
+}

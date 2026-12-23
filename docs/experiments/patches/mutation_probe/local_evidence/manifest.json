@@ -1,0 +1,59 @@
+{
+  "signature": "297925d8f54d1c3c53e7875f2a7cdf95539d1e6195ac2f7d7f0104de11b7db34",
+  "commands": [
+    [
+      "/Library/Developer/CommandLineTools/usr/bin/python3",
+      "-m",
+      "pytest",
+      "-q",
+      ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_draw_style.py",
+      ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_run_style.py",
+      ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_market_history.py",
+      ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_performance_figure.py",
+      ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_invalid_history_status.py",
+      ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_odds_stay_out_of_scoring.py"
+    ],
+    [
+      "/Library/Developer/CommandLineTools/usr/bin/python3",
+      ".agents/skills/shared_racing/scripts/golden_scoring.py",
+      "--platform",
+      "hkjc"
+    ]
+  ],
+  "timeout": 180,
+  "mutants": [
+    {
+      "id": "26ba353b6af14f2bd903",
+      "file": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/scoring.py",
+      "line": 461,
+      "start": 16968,
+      "end": 16969,
+      "original": "1",
+      "replacement": "(1 * 1.1)",
+      "kind": "constant",
+      "source_sha256": "cc0f29a1e3e5f985d609421d197981cf28520c5c517c3217d751aa14f4c726fa"
+    },
+    {
+      "id": "2907b514a5787b5bdc33",
+      "file": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/scoring.py",
+      "line": 358,
+      "start": 13568,
+      "end": 13572,
+      "original": "56.0",
+      "replacement": "(56.0 * 1.1)",
+      "kind": "constant",
+      "source_sha256": "cc0f29a1e3e5f985d609421d197981cf28520c5c517c3217d751aa14f4c726fa"
+    },
+    {
+      "id": "29dca3c6ad83f20fa463",
+      "file": ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/scoring.py",
+      "line": 339,
+      "start": 13196,
+      "end": 13198,
+      "original": "64",
+      "replacement": "(64 * 1.1)",
+      "kind": "constant",
+      "source_sha256": "cc0f29a1e3e5f985d609421d197981cf28520c5c517c3217d751aa14f4c726fa"
+    }
+  ]
+}
