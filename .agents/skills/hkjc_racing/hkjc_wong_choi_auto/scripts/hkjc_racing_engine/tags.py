@@ -873,7 +873,7 @@ def _trial_time_tag(horse, meta):
     if not scored:
         label += " · 未入分"
     why = (f"實驗性入分；調整 {delta:+.2f}" if scored else
-           f"未入分（forward 紙上測試 EXP-20261124-17）；如果入分會調整 {delta:+.2f}")
+           f"未入分（四季歷史回放未過門檻，EXP-20261223-06）；如果入分會調整 {delta:+.2f}")
     return [_tag("trial_time", label, tone, scored=scored,
                  impact=round(delta, 2) if scored and delta is not None else None, why=why)]
 

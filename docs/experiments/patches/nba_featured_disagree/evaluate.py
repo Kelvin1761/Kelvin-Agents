@@ -39,6 +39,8 @@ DEADLINE = '2027-06-30'
 LEDGER = Path.home() / 'WongChoiData/NBA_Market_Eval/ledger'
 REPORTS = Path.home() / 'WongChoiData/NBA_Market_Eval/reports'
 ARMS = ('DS', 'AV_H1', 'AV_H3', 'AV_H4')
+# EXP-20261223-06：Kelvin 停。唔再凍結新結果；Holm 家族仍然係四個，停咗嘅當 p = 1（只會更嚴）。
+STOPPED = ('AV_H1', 'AV_H3', 'AV_H4')
 FINAL, INTERIM = 150, 60
 DS_GAP = 0.15
 STAT = {'pts': 'pts', 'reb': 'reb', 'ast': 'ast', 'fg3m': 'fg3m', '3pm': 'fg3m', 'threes': 'fg3m'}
@@ -498,7 +500,7 @@ def _verdict(holm_p, lo, hi):
     return 'undecided'
 
 
-def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, rows=None, sgm_days=None, data=None):
+def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, rows=None, sgm_days=None, data=None, stopped=()):
     out_dir = Path(out_dir or REPORTS)
     names = list(ARMS) + [a + '_I' for a in ARMS] + ['SGM_AV']
     wanted = [n for n in names if not only or n == only]
@@ -516,6 +518,8 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
             raise ValueError(f'{name} is frozen; delete its frozen result file manually to recalculate')
         if cached is not None:
             results[name] = cached
+        elif name.removesuffix('_I') in stopped:
+            results[name] = {'status': 'stopped'}
         else:
             todo.append(name)
     data = data if data is not None else (load_ledger(ledger) if todo else None)
@@ -553,19 +557,19 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
     # Single-arm tracker calls freeze raw results only; family judging requires a full batch.
     if only:
         return results
-    return _judge_family(out_dir, results, now)
+    return _judge_family(out_dir, results, now, stopped)
 
 
-def _judge_family(out_dir, results, now):
+def _judge_family(out_dir, results, now, stopped=()):
     def frozen(name):
         path = out_dir / f'{EXPERIMENT}-{name}-result.json'
         return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
 
     family_path = out_dir / f'{EXPERIMENT}-holm-result.json'
     family = json.loads(family_path.read_text(encoding='utf-8')) if family_path.is_file() else None
-    raw = {a: frozen(a) for a in ARMS}
+    raw = {a: None if a in stopped else frozen(a) for a in ARMS}   # 停咗嘅一律當 p = 1，舊檔都唔計
     errors = any(results.get(a, {}).get("status") == "error" for a in ARMS)
-    if family is None and not errors and (all(raw.values()) or datetime.now(timezone.utc).date().isoformat() >= DEADLINE):
+    if family is None and not errors and (all(raw[a] for a in ARMS if a not in stopped) or datetime.now(timezone.utc).date().isoformat() >= DEADLINE):
         adjusted = stats.holm({a: (raw[a] or {}).get('p_one_sided') for a in ARMS})
         family = {'adjusted': adjusted, 'frozen_at': now, 'eligible': [a for a in ARMS if raw[a]]}
         _write(family_path, family)
@@ -584,7 +588,7 @@ def main(argv=None):
     ap.add_argument('--out', type=Path, default=None)
     ap.add_argument('--force', action='store_true')
     a = ap.parse_args(argv)
-    print(json.dumps(status() if a.mode == 'status' else evaluate(out_dir=a.out, force=a.force), ensure_ascii=False, indent=1))
+    print(json.dumps(status() if a.mode == 'status' else evaluate(out_dir=a.out, force=a.force, stopped=STOPPED), ensure_ascii=False, indent=1))
     return 0
 
 

@@ -1689,7 +1689,8 @@ def _run_prerace_impl(
         return EXIT_FAILED
     step_exotic_shadow(meeting_dir, "prerace")
     try:
-        write_l200c_shadow(meeting_dir, snapshot)
+        if any(t.kind == "l200c" and not t.decided for t in forward_tracker.FORWARD_TESTS):
+            write_l200c_shadow(meeting_dir, snapshot)
     except Exception as exc:  # shadow is observational and must not block scoring
         log(f"⚠️ L200C shadow 寫入失敗：{type(exc).__name__}: {exc}")
     try:
@@ -2825,7 +2826,7 @@ def run_l200c_forward(state_path: Path) -> None:
         before = load_state(state_path).get(forward_tracker.STATE_KEY, {})
         calculated = copy.deepcopy(before)
         for test in forward_tracker.FORWARD_TESTS:
-            if test.kind == "l200c":
+            if test.kind == "l200c" and not test.decided:
                 forward_tracker._judge_l200c(test, calculated, HK_RACING, stamp)
             elif test.kind == "fix1213":
                 forward_tracker._judge_fix1213(test, calculated, HK_RACING, stamp)

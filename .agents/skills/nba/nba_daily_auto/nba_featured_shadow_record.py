@@ -15,6 +15,8 @@ from nba_engine.featured import daily_top
 from nba_engine.featured_strategy_shadow import select_balanced, select_buffer
 
 START = '2026-12-15'
+# EXP-20261223-06：緩衝／平衡兩個 arm 由呢日起停選。baseline 同 v1_shadow 要照記（v2 回退監察逐日讀）。
+STOPPED_FROM = '2026-12-24'
 ARMS = ('buffer_ge_0_5', 'ou_balanced', 'v1_shadow')
 
 
@@ -127,13 +129,15 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         raise ValueError('partial snapshot lacks missing game details')
     if previous and not set(item['game_tag'] for item in previous['missing']).issubset(tags):
         raise ValueError('replacement does not include all missing games')
-    retained, unknown = select_buffer(baseline, sidecars)
+    strategy_arms, unknown = {}, []
+    if day < STOPPED_FROM:
+        retained, unknown = select_buffer(baseline, sidecars)
+        strategy_arms = {'buffer_ge_0_5': retained, 'ou_balanced': select_balanced(sidecars, len(baseline))}
     payload = {'missing': missing, 'cutoff_at': min(cutoffs).isoformat(), 'date': day, 'created_at': now.isoformat(), 'snapshot': str(snapshot),
                'manifest_sha256': hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest(),
                'baseline': picks, 'unknown_buffer': unknown,
                'v1_no_pick_games': sorted(set(sidecars) - {p['game_tag'] for p in baseline}) if has_v1_shadow else [],
-               'arms': {'buffer_ge_0_5': retained, 'ou_balanced': select_balanced(sidecars, len(baseline)),
-                        **({'v1_shadow': baseline} if has_v1_shadow else {})}}
+               'arms': {**strategy_arms, **({'v1_shadow': baseline} if has_v1_shadow else {})}}
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f'.{day}.', suffix='.tmp', dir=path.parent)
     try:

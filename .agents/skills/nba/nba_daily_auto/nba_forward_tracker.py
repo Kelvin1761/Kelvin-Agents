@@ -114,29 +114,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sgm_return", "SGM 穩膽（C 公式）復出：絕對 ROI",
                 "EXP-20261202-01 SR", "docs/experiments/patches/nba_sgm_return/evaluate.py", "SR",
                 "CI 下限 > 0 = 建議復出（入 ROI 板＋恢復 SGM Telegram，Kelvin 決定）；上限 < 0 = 維持只追蹤；跨零 = 繼續追蹤"),
+    # EXP-20261223-06（Kelvin 2026-12-23）：AV_H1／AV_H3／AV_H4 同 EXP-20261214-05 緩衝／平衡 shadow 停止，冇 forward 判決。
+    # DS 終判嘅 Holm 仍然當四個 arm（未凍結嗰三個 p = 1），唔會因為停咗而放寬。
     ForwardTest("disagree_ds", "大細盤精選避開：模型市場分歧 ≥15pp（被剔走注，150 注終判）",
                 "EXP-20261202-03 DS", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "DS",
                 "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
-    ForwardTest("disagree_av_h1", "大細盤精選避開：分鐘突變（被剔走注，150 注終判）",
-                "EXP-20261202-03 AV_H1", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H1",
-                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
-    ForwardTest("disagree_av_h3", "大細盤精選避開：前場主力缺陣籃板（被剔走注，150 注終判）",
-                "EXP-20261202-03 AV_H3", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H3",
-                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
-    ForwardTest("disagree_av_h4", "大細盤精選避開：主力復出（被剔走注，150 注終判）",
-                "EXP-20261202-03 AV_H4", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H4",
-                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
     ForwardTest("disagree_ds_i", "大細盤精選避開 DS：中期（60 注，只報）",
                 "EXP-20261202-03 DS_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "DS_I",
-                "中期只報、唔判決；繼續到 150 注"),
-    ForwardTest("disagree_av_h1_i", "大細盤精選避開 AV_H1：中期（60 注，只報）",
-                "EXP-20261202-03 AV_H1_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H1_I",
-                "中期只報、唔判決；繼續到 150 注"),
-    ForwardTest("disagree_av_h3_i", "大細盤精選避開 AV_H3：中期（60 注，只報）",
-                "EXP-20261202-03 AV_H3_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H3_I",
-                "中期只報、唔判決；繼續到 150 注"),
-    ForwardTest("disagree_av_h4_i", "大細盤精選避開 AV_H4：中期（60 注，只報）",
-                "EXP-20261202-03 AV_H4_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H4_I",
                 "中期只報、唔判決；繼續到 150 注"),
     ForwardTest("sgm_av", "SGM 次要：含避開腿 對 乾淨 注單 ROI（同 SGM 復出一齊夠數）",
                 "EXP-20261202-03 SGM_AV", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "SGM_AV",
@@ -162,10 +146,6 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "supported = 只係紙上證據，要真錢要 Kelvin 決定兼另開 forward；rejected／undecided = 記低"),
     ForwardTest("bet_return_sgm_v1_lb4", "Bet Return Ladbrokes 4 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR4", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
     ForwardTest("bet_return_sgm_v1_sb3", "Bet Return Sportsbet 3 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR3", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
-    ForwardTest("shadow_buffer_500", "緩衝 shadow 中期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BUF500", "中期只報；上界低於 −5pp 建議停，由 Kelvin 決定"),
-    ForwardTest("shadow_buffer_2500", "緩衝 shadow 終期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BUF2500", "紙上證據；由 Kelvin 決定"),
-    ForwardTest("shadow_balanced_500", "平衡 shadow 中期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BAL500", "中期只報；上界低於 −5pp 建議停，由 Kelvin 決定"),
-    ForwardTest("shadow_balanced_2500", "平衡 shadow 終期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BAL2500", "紙上證據；由 Kelvin 決定"),
 )
 
 REGISTERED_TIMEOUT_SECONDS = 600
@@ -793,7 +773,8 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                         states = module.status(ledger, analysis, rows=rows, sgm_days=days)
                         if sgm_error:
                             states["SGM_AV"] = {"error": sgm_error, "ready": False}
-                        results = module.evaluate(ledger, analysis, reports, rows=rows, sgm_days=days, data=data)
+                        results = module.evaluate(ledger, analysis, reports, rows=rows, sgm_days=days, data=data,
+                                                  stopped=getattr(module, "STOPPED", ()))
                         grouped = (states, results)
                     except TimeoutError:
                         group_error = {"status": "skipped: timeout", "error": "export_tracking timeout"}
