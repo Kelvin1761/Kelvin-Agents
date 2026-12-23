@@ -1,0 +1,24 @@
+{
+ "round": "r1-20261224",
+ "engine": "d534e2555a05",
+ "alpha": 0.05,
+ "last_day": "2024-07-31",
+ "table": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/research/hkjc-dimension-table-20261224",
+ "files": {
+  "hkjc.0.csv.gz": "818756d264a08fcee1334351e2de9db990345057ffc5fc19f4cdb3687cc0f0b6",
+  "hkjc.1.csv.gz": "2da870d4e076bd426d270fc6cea8cf24c3d881920f5c98a6d5b195f4e8423857",
+  "hkjc.2.csv.gz": "1a7dee5e0d01bef69ebafa9440c19b7a1b2573ef050616f570b584da6b67ead2",
+  "hkjc.3.csv.gz": "84838da0cbcbb2c158dd0aca0ec34eb313d7abf5ca579f82968c2f44bef20a13",
+  "hkjc.4.csv.gz": "18e609074d625efbfbbf14d2783f9f464b74abde03ae188482b370c64ec7739c"
+ },
+ "order": {
+  "race_shape": "檔位與走位",
+  "stability": "狀態與穩定性",
+  "form_line": "賽績線",
+  "class_advantage": "評分與經驗",
+  "horse_health": "健康與新鮮感",
+  "distance_fit": "同程表現",
+  "sectional": "段速",
+  "trainer_signal": "騎練"
+ }
+}
