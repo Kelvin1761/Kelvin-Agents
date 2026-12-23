@@ -33,7 +33,7 @@ def comparison(conn, since, limit=None):
     first, winners, disputed = {}, {}, set()
     results = conn.execute('''SELECT m.id, m.match_date, m.player_a_id, m.player_b_id, m.market_event_id,
         r.winner_player_id, julianday(r.created_at) AS first_result
-        FROM match_results r JOIN matches m ON m.id=r.match_id WHERE m.match_date>=?''', (since,)).fetchall()
+        FROM match_results r JOIN matches m ON m.id=r.match_id WHERE m.match_date>=date(?, '-7 day')''', (since,)).fetchall()     # 同場編號可以差一日
     for row in results:
         for key in filter(None, (row['market_event_id'], pair_of(row))):
             if row['first_result'] is not None:

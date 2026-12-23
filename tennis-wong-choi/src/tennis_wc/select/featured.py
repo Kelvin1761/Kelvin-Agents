@@ -361,7 +361,7 @@ def _priced_under_v2(conn, match_id, evidence_json) -> bool:
     """只認定價嗰刻封印嘅證據：程式同所用預測都要係新版；切版前留低嘅舊價唔准入新序列。"""
     from tennis_wc.store.evidence import read_evidence
     evidence = read_evidence(evidence_json) or {}
-    if evidence.get("elo_code") != "v2":
+    if evidence.get("elo_code") != "v2" or "match_prediction_id" not in evidence:
         return False
     if evidence.get("match_prediction_id") is None:
         return True          # 呢個價冇用到勝算預測

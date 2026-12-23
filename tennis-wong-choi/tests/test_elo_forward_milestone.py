@@ -92,8 +92,9 @@ def test_result_filed_under_an_id_without_a_prediction_still_counts(db):
     _match(db, 2, event="e2")
     with get_connection() as conn:
         conn.execute("PRAGMA foreign_keys=OFF")
-        for mid, event, winner, at in ((11, "e1", 2, "2026-12-25T00:30:00+00:00"), (12, "e2", 5, "2026-12-25T13:00:00+00:00")):
-            _insert(conn, "matches", id=mid, provider_match_id=str(mid), match_date="2026-12-25", market_event_id=event,
+        for mid, event, winner, at, day in ((11, "e1", 2, "2026-12-25T00:30:00+00:00", "2026-12-24"),      # 編號日期早一日
+                                            (12, "e2", 5, "2026-12-25T13:00:00+00:00", "2026-12-25")):
+            _insert(conn, "matches", id=mid, provider_match_id=str(mid), match_date=day, market_event_id=event,
                     player_a_id=mid * 2, player_b_id=mid * 2 + 1, fixture_status="ACTIVE")
             _insert(conn, "match_results", match_id=mid, winner_player_id=winner, created_at=at)
     assert _compare()["n"] == 0          # 一場賽果早過預測，一場勝方唔同
@@ -114,7 +115,7 @@ def test_prices_from_before_the_switch_cannot_enter_the_new_sequence(db):
         assert ok(2, "v2", ids[2]) and ok(2, "v2", None)
         assert not ok(1, "v2", ids[1])          # 換版後定價，但仲用緊舊預測
         assert not ok(2, "v1", ids[2])          # 換版前定價
-        assert not ok(2, "v2", ids[1]) and not featured._priced_under_v2(conn, 2, '{"version": 1}')
+        assert not ok(2, "v2", ids[1]) and not featured._priced_under_v2(conn, 2, '{"version": 1, "elo_code": "v2"}')
     assert featured.max20_state_key(600) == "pre_max20:600"
     db.setattr(featured, "RULE", featured.ELO2_RULE)
     assert featured.max20_state_key(600) != "pre_max20:600"
