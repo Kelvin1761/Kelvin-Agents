@@ -204,3 +204,14 @@ availability；網球 prop_tracker＋pricing_evidence），記 n／填充率／�
   `field_health_sports` 每日記 `source_lag.<provider>`（player_match_history 最新 match_date 落後幾多日），落後 ≥7 日而且比之前
   14 日中位數多 ≥3 日 = stale 警報；gap_report 列 ≥7 日做缺口。回補會計埋後入庫嘅舊賽（基準偏低 → 更易報，唔會漏報）。
   今日：TML 落後 31 日（最新 10-26）、Sackmann 192 日（10-14 已知凍結）。
+
+## 盲點覆盤資料來源（2026-12-24，K147）
+
+| 旺財 | 賽前（要證明早過開賽） | 比賽經過／賽後 |
+|---|---|---|
+| HKJC | Facts、晨操、模型欄位（賽前快照） | 官方競賽事件報告、沿途位置 |
+| AU | Facts、Formguide、步速圖（賽前快照） | 未有：Sportsbet 冇賽評，新州競賽主任報告有防機械人驗證，唔繞過 |
+| NBA | `nba_game_data_<場>.json`：傷兵、對手防守、近十場（`review_context_nba.py`） | ESPN 摘要：每節比分、每節得分、犯規時間、冇上陣原因、AP 賽後報導 |
+| 網球 | 定價證據指住嘅 `feature_snapshots`（`review_context_tennis.py`） | 比分、局數、ACE、雙發失誤、破發點、退賽 |
+
+NBA 而家連大細盤精選輸咗嘅腿都會查，唔止 SGM。報導係外來文字，只作資料。調查員結果照舊只可以出假設，唔改模型。

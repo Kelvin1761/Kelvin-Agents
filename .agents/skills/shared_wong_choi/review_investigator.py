@@ -419,6 +419,17 @@ _NBA_VIG_RE = re.compile(r"implied|隱含|1\s*/\s*price|未去水|未除水|raw.
 _NBA_MARKET_COMPARISON_RE = re.compile(r"(?:model_p|模型機率|模型概率|模型勝率).*(?:市場機率|市場概率|市場勝率)|(?:市場機率|市場概率|市場勝率).*(?:model_p|模型機率|模型概率|模型勝率)", re.I)
 
 
+def _nba_extras(day: str, combo: dict[str, Any], leg: dict[str, Any]) -> tuple[str | None, str | None]:
+    """賽前背景同比賽經過；任何一步出錯都照做原本嘅封包。"""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None, None
+    try:
+        import review_context_nba
+        return review_context_nba.extras(day, str(combo.get("game_tag") or ""), leg)
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
 def _nba_devig_p(leg: dict[str, Any]) -> float | None:
     """NBA 去水機率：只有一個標準（`nba_market_ledger.devig_two_way_proportional`）；冇對面價就 None（單邊 milestone 盤去唔到水）。"""
     price = leg.get("price")
@@ -437,22 +448,26 @@ def _nba_devig_p(leg: dict[str, Any]) -> float | None:
 NBA_PRE_WHY_DROP = ("actual", "result", "state", "settled", "act_minutes", "minutes_actual")
 
 
-def build_nba_packet(combo: dict[str, Any], leg: dict[str, Any], out_dir: Path | str) -> Path:
+def build_nba_packet(combo: dict[str, Any], leg: dict[str, Any], out_dir: Path | str,
+                     extras: tuple[str | None, str | None] = (None, None)) -> Path:
     """NBA 斷纜腿：`pre/`（只有賽前欄位＋框架句）同 `post/`（實際數據、分鐘）分開兩個封包、兩次呼叫。"""
     out = Path(out_dir)
+    before, after = extras                              # review_context_nba：證明到係開賽前嘅背景、完場後嘅比賽經過
     why = leg.get("why") if isinstance(leg.get("why"), dict) else {}
     pre_leg: dict[str, Any] = {k: leg.get(k) for k in NBA_PRE_KEYS if k in leg}
     if leg.get("implied_p") is not None:
         pre_leg["implied_p_raw_vigged"] = leg.get("implied_p")     # 未去水，唔准直接同 model_p 比
     pre_leg["devig_p"] = _nba_devig_p(leg)
     # Review legs are reconstructed from settled records, not a verified pre-game seal.
-    pre_leg["decision_context"] = {k: "未封存" for k in ("對手", "傷兵", "樣本明細")}
+    pre_leg["decision_context"] = {k: "見 PRE_context.md" if before else "未封存" for k in ("對手", "傷兵", "樣本明細")}
     if why:
         pre_leg["why"] = {k: v for k, v in why.items() if k not in NBA_PRE_WHY_DROP}
     label = leg.get("selection") or f"{leg.get('player')} {leg.get('market')} {leg.get('line')}"
     case = {"kind": "nba_sgm_leg", "event": combo.get("event") or combo.get("game_tag"),
             "framing": f"我哋將「{label}」放咗入 SGM 組合；結果呢條腿冇中，令成張組合輸咗。"}
-    _write_phase(out / "pre", {"CASE.json": _dump(case), "PRE_leg.json": _dump(pre_leg)})
+    if combo.get("tracking_kind") == "featured":
+        case.update(kind="nba_featured", framing=f"我哋將「{label}」揀做大細盤精選；結果冇中。")
+    _write_phase(out / "pre", {"CASE.json": _dump(case), "PRE_leg.json": _dump(pre_leg), **({"PRE_context.md": before} if before else {})})
     diag = combo.get("diagnosis") or {}
     post_lines = [
         "POST-GAME: explanation only, never a model input",
@@ -462,9 +477,8 @@ def build_nba_packet(combo: dict[str, Any], leg: dict[str, Any], out_dir: Path |
         f"- 預期分鐘：{leg.get('exp_minutes')}｜實際分鐘：{leg.get('act_minutes')}｜分鐘比例：{leg.get('minutes_ratio')}",
         f"- 組合：斷 {diag.get('busted_legs')} 關，差一關＝{diag.get('one_leg_away')}",
     ]
-    _write_phase(out / "post", {"CASE.json": _dump(case), "POST_box.md": "\n".join(post_lines) + "\n"})
+    _write_phase(out / "post", {"CASE.json": _dump(case), "POST_box.md": "\n".join(post_lines) + "\n", **({"POST_game.md": after} if after else {})})
     return out
-
 
 
 def _extract_tennis_cases(review: dict[str, Any]) -> list[dict[str, Any]]:
@@ -613,11 +627,24 @@ def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
                     raise PacketBuildError(f"精選封存收據無效: {exc}") from exc
             if len(events) == 1:
                 pre["sealed_fixture"] = {k: events[0].get(k) for k in ("start_utc", "status", "observed_at")}
+    import review_context_tennis as context
+    before, after = None, []
+    con = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    try:
+        before = context.pregame_text(con, row["match_id"], [x for x in evidence.get("features") or [] if isinstance(x, dict)])
+        after = context.postgame_lines(con, row["match_id"])
+    except (sqlite3.Error, IndexError):
+        pass                                                   # 舊庫冇呢啲表／欄：照出原本封包
+    finally:
+        con.close()
+    if before:
+        pre["quality_details"] = "見 PRE_context.md"
     out = Path(out_dir)
     framing = {"kind": "tennis_pick", "event": case.get("event"), "pick": case.get("pick")}
-    _write_phase(out / "pre", {"CASE.json": _dump(framing), "PRE_pick.json": _dump(pre)})
+    _write_phase(out / "pre", {"CASE.json": _dump(framing), "PRE_pick.json": _dump(pre), **({"PRE_context.md": before} if before else {})})
     _write_phase(out / "post", {"CASE.json": _dump(framing), "POST_result.md": "POST-MATCH: explanation only\n" +
-                 f"投注結果：落敗；賽後分類：{case.get('miss') or '未提供'}\n"})
+                 f"投注結果：落敗；賽後分類：{case.get('miss') or '未提供'}\n" + "".join(f"{x}\n" for x in after)})
     return out
 
 _FRAMING = {
@@ -1091,6 +1118,9 @@ def _extract_racing_cases(review: dict[str, Any]) -> list[tuple[str, dict[str, A
     return uniq
 
 
+FEATURED_PICK_RE = re.compile(r"^(.+?) (PTS|REB|AST|3PM) (大|細) (\d+(?:\.\d+)?)$")
+
+
 def _extract_nba_cases(review: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     combos = (review.get("sgm") or {}).get("combos") or []
     out: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -1100,6 +1130,15 @@ def _extract_nba_cases(review: dict[str, Any]) -> list[tuple[dict[str, Any], dic
         for leg in combo.get("legs") or []:
             if isinstance(leg, dict) and leg.get("state") == "lost":
                 out.append((combo, leg))
+    for pick in review.get("featured") or []:                      # 大細盤精選輸咗嘅都要查，唔止 SGM
+        parsed = FEATURED_PICK_RE.match(str(pick.get("pick") or "")) if isinstance(pick, dict) and pick.get("state") == "lost" else None
+        if parsed:
+            player, code, side, line = parsed.groups()
+            event = str(pick.get("event") or "")
+            out.append(({"id": f"nba:featured:{event}", "event": event, "game_tag": event.replace(" @ ", "_"), "tracking_kind": "featured"},
+                        {"selection": pick["pick"], "player": player, "market_code": {"3PM": "fg3m"}.get(code, code.lower()), "line": float(line),
+                         "side": "over" if side == "大" else "under", "model_p": pick.get("p_model"), "price": pick.get("odds"),
+                         "actual": pick.get("actual"), "act_minutes": pick.get("minutes"), "state": "lost"}))
     return out
 
 
@@ -1259,7 +1298,7 @@ def investigate_day(
     if domain not in VALID_DOMAINS:
         raise ValueError(f"不支援 domain：{domain}（只支援 {VALID_DOMAINS}）")
 
-    version = "review-investigator-v4" if domain == "tennis" else VERSION
+    version = {"tennis": "review-investigator-v5", "nba": "review-investigator-v4"}.get(domain, VERSION)
     out = Path(out_dir) if out_dir is not None else PR.output_dir(domain)
     out.mkdir(parents=True, exist_ok=True)
     done = review_ai.review_file(out, f"{day}.investigate.json")
@@ -1388,7 +1427,7 @@ def investigate_day(
                     pkt_dir = tmp_root / f"case_{idx:03d}"
                     stopped_reason = _run_case_into(
                         case_ref,
-                        lambda cb=combo, lg=leg, p=pkt_dir: build_nba_packet(cb, lg, p),
+                        lambda cb=combo, lg=leg, p=pkt_dir: build_nba_packet(cb, lg, p, _nba_extras(day, cb, lg)),
                         pkt_dir,
                         runner,
                         timeout,
