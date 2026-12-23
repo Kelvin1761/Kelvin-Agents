@@ -25,6 +25,8 @@ for name in ("hkjc", "au"):
                     for h in x["horses"]:
                         if h["pos"]:
                             i = next(it); assert d.date[i] == x["date"] and d.y[i] == int(h["pos"] <= 3); h["raw"] += float(sh[i])
+                    order = [h["n"] for h in sorted(x["horses"], key=lambda h: (-h["raw"], h["n"]))]; x["picks"] = order
+                    for k in ("gold", "gold_strict", "good_positional", "champion", "top3_capture_at5", "ndcg_at5", "competitive_recall_at5", "mean_top3_model_rank", "top2_any_hit"): x.pop(k, None)   # 舊排名指標作廢，由尺重計
                 fc.write(json.dumps(x, ensure_ascii=False) + "\n")
             assert next(it, None) is None
     else:
@@ -37,4 +39,4 @@ for name in ("hkjc", "au"):
             dt, mt, no = rid.split("|")
             for k, c in (("base", "ability"), ("cand", "cand")):
                 o[k].append(dict(date=dt, meeting=mt, race=int(no), rows=[dict(name=str(n), ability=float(a), pos=int(p), sp=None if s != s else float(s)) for n, a, p, s in zip(q.horse_no, q[c], q.finish_pos, q.sp)]))
-        for k in o: (OUT / f"au_{k}.json").write_text(json.dumps(o[k]))
+        for k in o: (OUT / f"au_{k}.json").write_text(json.dumps(dict(races=o[k])))

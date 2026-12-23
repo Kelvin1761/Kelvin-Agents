@@ -1048,3 +1048,4 @@
 - [EXP-20261222-30](EXP-20261222-30-au-leaf-checkup.md) — AU 現役評分項目體檢：冇一個項目證實拖低準確度，冇嘢可以剷；分段速度輸入改善優先
 - [EXP-20261222-33](EXP-20261222-33-hkjc-trainer-intent.md) — HKJC 練馬師出擊綜合訊號：統計過尺但 2,488 場只多中約 1 匹，市場已計入，唔入分
 - [EXP-20261223-20](EXP-20261223-20-hkjc-pace-forecast.md) — HKJC 預計步速：四季 3,283 場 ρ 0.169（門檻 0.30，舊法 0.157）FAIL；完全估中疊落引擎 Δll −0.00027 [−0.00066,+0.00012] 都 REJECT → 步速×跑法×檔位唔上引擎回放。
+- [EXP-20261223-21](EXP-20261223-21-four-domain-bias-hunt.md) — 四個旺財高估／低估自動搜尋（Colab）：AU 排名尺 PASS、同市場差距 −0.0081 → NEEDS MORE TESTING（H1／TabICL forward 已測緊同類資訊）；HKJC 改善細而差距冇收窄 → REJECT；NBA、網球 REJECT
