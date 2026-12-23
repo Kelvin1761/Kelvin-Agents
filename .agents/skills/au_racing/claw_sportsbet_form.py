@@ -1460,7 +1460,7 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
             "blocked_races": blocked}
 
 
-def _write_odds_snapshot(races, out, date_str, venue):
+def _write_odds_snapshot(races, out, date_str, venue, captured_at=None, oldest_page_at=None):
     """把賠率寫落 `Odds.json`（**追加快照**，唔覆蓋）。→ 今次寫咗幾多匹。
 
     ⚠️ **呢個檔唔入分析。** Kelvin 2026-08-04 講明賠率係做 dashboard 預填同
@@ -1500,10 +1500,15 @@ def _write_odds_snapshot(races, out, date_str, venue):
         doc = _json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(doc, dict) or "snapshots" not in doc:
             raise ValueError
-    except (OSError, ValueError):
+        if not isinstance(doc["snapshots"], list):
+            raise ValueError("invalid odds snapshots")
+    except (OSError, ValueError) as exc:
+        # 抽取（冇傳 captured_at）照舊重建；朝早刷新遇到壞檔就唔准覆蓋。
+        if captured_at is not None and not isinstance(exc, FileNotFoundError):
+            raise
         doc = {"venue": venue, "date": date_str, "snapshots": []}
     snapshot = {
-        "captured_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "captured_at": captured_at or datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "races": snap,
     }
     if field:
@@ -1513,8 +1518,26 @@ def _write_odds_snapshot(races, out, date_str, venue):
     if topn:
         snapshot["topn"] = topn
         snapshot["topn_captured_at"] = topn_at
+    if oldest_page_at is not None:
+        snapshot["oldest_page_at"] = oldest_page_at
+    if captured_at is not None:
+        # 讀者攞「最新一張」用：同一時間唔可以有兩張，場次少過上一張都唔准蓋住佢。
+        olds = [o for o in doc["snapshots"] if isinstance(o, dict)]
+        if any(o.get("captured_at") == captured_at for o in olds):
+            return 0
+        if olds and not set(olds[-1].get("races") or {}) <= set(snap):
+            raise ValueError("今次場次少過上一張快照，唔寫入")
     doc["snapshots"].append(snapshot)
-    path.write_text(_json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    import tempfile
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=out, delete=False) as fh:
+            temp_name = fh.name
+            _json.dump(doc, fh, ensure_ascii=False, indent=1)
+        os.replace(temp_name, path)
+    finally:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
     return sum(len(v) for v in snap.values())
 
 

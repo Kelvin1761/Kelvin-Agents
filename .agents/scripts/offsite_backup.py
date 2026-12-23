@@ -410,6 +410,46 @@ def _validate_group(group: dict, files: list[list]) -> None:
         raise BackupError(f"來源清單包含不存在的檔案：{group['name']}")
 
 
+def _refresh_group_files(group: dict, files: list[list]) -> None:
+    """Refresh a changing group without accepting a missing source or empty group."""
+    fresh = file_list(group)
+    _validate_group(group, fresh)
+    files[:] = fresh
+
+
+def _validate_with_relisting(group: dict, files: list[list]) -> None:
+    for attempt in range(3):
+        try:
+            if attempt:
+                _refresh_group_files(group, files)
+            _validate_group(group, files)
+            return
+        except (OSError, BackupError) as exc:
+            if attempt == 2:
+                raise SourceChanged(f"來源清單三次仍不穩定：{group['name']}: {exc}") from exc
+
+
+def _pack_with_relisting(group: dict, files: list[list], key_file: str, workdir: Path) -> list[Path]:
+    for attempt in range(3):
+        try:
+            if attempt:
+                _refresh_group_files(group, files)
+            # 檔案內容喺打包期間郁過係正常（控制資料夾成日寫），照舊接受；只有檔案消失先重列。
+            return pack(group, files, key_file, workdir)
+        except (OSError, BackupError) as exc:
+            transient = isinstance(exc, (SourceChanged, OSError)) or any(
+                token in str(exc).lower() for token in ("不存在的檔案", "cannot stat", "file changed"))
+            if not transient:
+                raise
+            for part in workdir.glob("part.*"):
+                part.unlink(missing_ok=True)
+            if attempt == 2:
+                if isinstance(exc, BackupError):
+                    raise
+                # 一般讀寫錯誤只計嗰組失敗，唔會中止成個 run
+                raise BackupError(f"打包 {group['name']} 失敗：{type(exc).__name__}: {exc}") from exc
+
+
 def pack(group: dict, files: list[list], key_file: str, workdir: Path) -> list[Path]:
     """tar（只包 file_list 列出嘅檔）→ zstd → openssl → 切舊。→ 每舊嘅路徑。"""
     _validate_group(group, files)
@@ -708,7 +748,7 @@ def _run_locked(dry_run, cfg, be, sources):
         failed: list[dict] = []
         pend = dict(state.get("pending") or {})
         for g, files in group_files:
-            _validate_group(g, files)
+            _validate_with_relisting(g, files)
             fp = g.get("content_hash") or fingerprint(files)
             old = prev.get(g["name"])
             entry = {"name": g["name"], "fingerprint": fp, "files": files}
@@ -727,7 +767,7 @@ def _run_locked(dry_run, cfg, be, sources):
                 gdir.mkdir()
                 objs: list[dict] = []
                 try:
-                    parts = pack(g, files, cfg["key_file"], gdir)
+                    parts = _pack_with_relisting(g, files, cfg["key_file"], gdir)
                     fp = g.get("content_hash") or fingerprint(files)
                     entry["fingerprint"] = fp
                     for i, p in enumerate(parts):
@@ -750,7 +790,8 @@ def _run_locked(dry_run, cfg, be, sources):
                             pass
                     if old and old.get("objects"):
                         manifest["groups"].append({"name": g["name"], "fingerprint": old["fingerprint"],
-                                                   "files": files, "objects": old["objects"], "stale": True})
+                                                   "files": _previous_files(be, cfg, old, files),
+                                                   "objects": old["objects"], "stale": True})
                     continue
                 shutil.rmtree(gdir)
                 entry["objects"] = objs
@@ -880,6 +921,19 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
         return report
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _previous_files(be, cfg, old: dict, current: list[list]) -> list[list]:
+    """沿用舊包就要配返舊清單，否則還原演練會搵一啲從來冇打包過嘅檔。讀唔到上一代 → 用而家清單（舊行為）。"""
+    try:
+        with tempfile.TemporaryDirectory(prefix="offsite-prev-") as tmp:
+            _, manifest = _remote_manifest(be, cfg, Path(tmp))
+        for group in manifest.get("groups") or []:
+            if group.get("name") == old.get("name") and group.get("objects") == old.get("objects"):
+                return group["files"]
+    except (BackupError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f"⚠️ 讀唔到上一代清單（{old.get('name')}）：{exc}", file=sys.stderr)
+    return current
 
 
 def _remote_manifest(be, cfg, work: Path, generation: str | None = None) -> tuple[str, dict]:

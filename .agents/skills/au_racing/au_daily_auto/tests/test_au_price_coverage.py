@@ -47,6 +47,9 @@ def test_optional_failure_does_not_change_capture(tmp_path, monkeypatch):
     fake.SportsbetFormFetcher = Fetch
     fake.cached_page_race_number = lambda _: 1
     fake.cached_page_odds = lambda _: {1: {'Sportsbet-FixedWin': 3, 'Sportsbet-FixedPlace': 2}}
+    fake.parse_odds_html = lambda _: {}
+    fake._odds_sidecar = lambda _: {'captured_at': '2020-01-01T00:00:00+00:00'}
+    fake.cached_page_data = lambda _: (fake.cached_page_odds(_), None)
     (tmp_path / 'synthetic-cache').write_text('synthetic')
     (tmp_path / 'x Race 1 Racecard.md').write_text('1. Horse\n')
     monkeypatch.setitem(sys.modules, 'claw_sportsbet_form', fake)

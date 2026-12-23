@@ -4856,6 +4856,7 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
         hist = {}
     stamp_label = f"{datetime.now().isoformat(timespec='seconds')}|{label}"
     added = 0
+    snapshot_pages = []
     for rid in meta["races"]:
         cache = fetch._cache_path(f"{BASE}/{meta['meetingId']}/{rid}/")
         if not cache.exists():
@@ -4889,6 +4890,26 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                 continue
             hist.setdefault(str(i), {})[stamp_label] = prices
             added += 1
+            try:
+                # A stale API sidecar must not inherit a newer HTML timestamp.
+                from claw_sportsbet_form import parse_odds_html, _odds_sidecar, cached_page_data
+                page_time = cache.stat().st_mtime
+                if not parse_odds_html(cache.read_text(encoding="utf-8", errors="replace")):
+                    side = _odds_sidecar(cache)
+                    if side.get("captured_at"):
+                        side_time = datetime.fromisoformat(side["captured_at"].replace("Z", "+00:00")).timestamp()
+                        if side_time < page_time - 2:
+                            continue
+                        page_time = max(page_time, side_time)
+                    # The API quote is cached separately after the HTML page.
+                    page_time = max(page_time, cache.with_suffix(".odds.json").stat().st_mtime)
+                _, status = cached_page_data(cache)
+                page_meta = {"odds": live}
+                if status is not None:
+                    page_meta["sb_status"] = status
+                snapshot_pages.append((page_time, i, {"meta": page_meta}, None))
+            except Exception as exc:  # snapshot is advisory
+                runlog.warn(f"{folder.name} R{i}：賠率快照時間無效：{exc}")
         elif coverage is not None:
             # Racecard lookup here is diagnostics-only; any failure is ignored.
             try:
@@ -4901,6 +4922,21 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                         encoding="utf-8")
         runlog.step("odds-snapshot", "ok", meeting=folder.name, races=added,
                     label=label)
+        if snapshot_pages:
+            try:
+                from claw_sportsbet_form import _write_odds_snapshot
+                latest = max(row[0] for row in snapshot_pages)
+                selected = [row for row in snapshot_pages if latest - row[0] <= 1800]
+                oldest = min(row[0] for row in selected)
+                match = re.match(r"^(\d{4}-\d{2}-\d{2}) (.+?) Race ", folder.name)
+                if not match:
+                    raise ValueError("invalid meeting folder name")
+                timestamp = lambda t: datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
+                _write_odds_snapshot([(i, page, blocks) for _, i, page, blocks in selected],
+                                     folder, match.group(1), match.group(2),
+                                     captured_at=timestamp(latest), oldest_page_at=timestamp(oldest))
+            except Exception as exc:  # snapshot is advisory
+                runlog.warn(f"{folder.name}：寫早更 Odds.json 失敗：{exc}")
     diagnostic('emit', runlog, label)
     return added
 
