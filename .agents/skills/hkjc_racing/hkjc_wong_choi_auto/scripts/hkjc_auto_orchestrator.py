@@ -460,9 +460,9 @@ def _refresh_grade_transparency(horses):
             adjustments.append({"key": "debut_trainer",
                                 "label": "初出馬練馬師（全場置中：其他初出馬嘅影響）" if switched else "初出馬練馬師初出紀錄",
                                 "raw": round(dtr, 2)})
-        tt = float(auto.get("trial_time_delta", 0.0) or 0.0)
+        tt = float(auto.get("trial_score_delta", 0.0) or 0.0)
         if tt:
-            adjustments.append({"key": "trial_time", "label": "試閘時間（實驗性）", "raw": round(tt, 2)})
+            adjustments.append({"key": "trial_score", "label": "試閘名次＋時間", "raw": round(tt, 2)})
         sfg = float(auto.get("straight_figure_delta", 0.0) or 0.0)
         if sfg:
             adjustments.append({"key": "straight_figure", "label": "直路表現數字（實驗性）", "raw": round(sfg, 2)})
