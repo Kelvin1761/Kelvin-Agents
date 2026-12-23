@@ -123,6 +123,14 @@ def validate_directories(args, *, scan=True):
                 colab_job.validate_queue_member(p, cutoff, scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden, directory=True)
 
 
+def code_version():
+    here = Path(__file__).resolve()
+    try:
+        return tuple(hashlib.sha256((here.parent / n).read_bytes()).hexdigest() for n in ('colab_queue.py', 'colab_job.py', 'colab_followup.py'))
+    except OSError:                    # 更新緊讀唔到：當已經變咗，收手
+        return time.monotonic_ns()
+
+
 def touches_reserved(now, timeout):
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError('clock must return timezone-aware datetime')
@@ -334,6 +342,7 @@ class Queue:
         self.clock = clock
         self.runner = runner or subprocess.run
         self.job_runner = job_runner or colab_job.run_job
+        self.after_job = None
         self.root.mkdir(parents=True, exist_ok=True)
         for state in (*STATES, 'manifests'):
             (self.root / state).mkdir(exist_ok=True)
@@ -550,10 +559,12 @@ class Queue:
                 return 3
             futures = {}
             attempted = set()
+            version = code_version()
             result = 0
             with ThreadPoolExecutor(max_workers=limit) as pool:
                 while True:
-                    while len(futures) < limit and not (self.root / 'blocked.json').exists():
+                    # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
+                    while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version:
                         pending = sorted(self.items('pending'), key=lambda x: (-x[1]['priority'], x[1]['id']))
                         pending = [(p, j) for p, j in pending if j['id'] not in attempted and j.get('next_try_at', 0) <= time.time()]
                         if not pending:
@@ -575,6 +586,8 @@ class Queue:
                         try:
                             job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
                         except Exception as exc:
+                            if code_version() != version:      # 可能只係舊規則唔識新單，留返下一轉
+                                break
                             job['error'] = f'invalid job: {type(exc).__name__}: {exc}'
                             self.move(path, 'failed', job)
                             result = 1
@@ -592,7 +605,8 @@ class Queue:
                             continue
                         names = self.sessions() if futures else []
                         if names is None:
-                            continue
+                            attempted.discard(job['id'])       # 有工跑緊先會問；讀唔到就等一陣再試
+                            break
                         usage = self.usage()
                         reserved_futures = sum(1 for running in futures.values() if running['session_name'] not in names)
                         occupied = (usage['active'] if usage else 0) + reserved_futures
@@ -601,8 +615,13 @@ class Queue:
                         if job['args'].get('job_category') not in (colab_job.TABICL_CATEGORY, colab_job.AU_TABICL_CATEGORY) and touches_reserved(now, job['args']['timeout']):
                             cap -= 1
                         days = {x['day'] for x in split_charge(time.time(), time.time() + job['args']['timeout'] + 600, job['est_cu'], job['args']['gpu'])}
+                        if futures and usage and usage['balance'] >= 20 and occupied >= cap:
+                            attempted.discard(job['id'])       # 只係暫時冇機位：等手上嗰部完，唔好成批留到下一轉
+                            break
                         if not usage or usage['balance'] < 20 or occupied >= cap or any(self.total(day) + job['est_cu'] > 12 for day in days):
                             continue
+                        if code_version() != version:
+                            break
                         start = process_start(os.getpid())
                         if not start:
                             result = 1
@@ -664,6 +683,11 @@ class Queue:
                         self.move(path, target, job)
                         if code and not execution_ok and (not capacity or job['capacity_retries'] >= 20) and result != 3:
                             result = 1
+                    if completed and self.after_job:
+                        try:
+                            self.after_job()
+                        except Exception as exc:  # noqa: BLE001 - 判結果壞咗唔可以停隊列
+                            print(f'after_job failed: {type(exc).__name__}: {exc}')
             return result
 
     def outputs_ok(self, job, record):
@@ -865,6 +889,7 @@ def main(argv=None):
             try:
                 import colab_followup
                 colab_followup.baseline(q.root)
+                q.after_job = lambda: colab_followup.run(q.root, notify)      # 每完一張即刻判，唔等成轉完
             except Exception as exc:  # noqa: BLE001
                 print(f'followup baseline failed: {type(exc).__name__}: {exc}')
             rc = tick(q)

@@ -1146,3 +1146,59 @@ def test_au_leaf_columns_match_engine_registry():
     pattern = cq.DOMAIN_COLUMNS['au'][1]
     assert all(cq.re.fullmatch(pattern, 'f_' + spec.key) for spec in dimensions.LEAF_SPECS)
     assert all(cq.re.fullmatch(pattern, 'm_' + spec.key) for spec in dimensions.DIMENSION_SPECS)
+
+
+def test_one_slot_window_drains_whole_queue_and_judges_each_job(env):
+    """夜晚只准一部機：一轉要逐張做晒，唔好做完一張就收工；每完一張即刻判。"""
+    q, fake, _, add = env
+    q.clock = lambda: datetime(2026, 6, 1, 21, 0, tzinfo=ZoneInfo('Australia/Sydney'))
+    for i in range(3):
+        add(str(i))
+    judged = []
+
+    def boom():
+        judged.append(len(q.items('done')))
+        raise RuntimeError('judge broke')
+    q.after_job = boom
+
+    def job(args):
+        args.result_record = {}
+        return 0
+    q.job_runner = job
+    assert q.run_once() == 0
+    assert len(q.items('done')) == 3 and judged == [1, 2, 3]
+
+
+def test_updated_code_stops_taking_new_jobs(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    add('two')
+    versions = ['old']
+    monkeypatch.setattr(cq, 'code_version', lambda: versions[-1])
+
+    def job(args):
+        versions.append('new')
+        args.result_record = {}
+        return 0
+    q.job_runner = job
+    q.run_once(limit=1)
+    assert len(q.items('done')) == 1 and len(q.items('pending')) == 1 and not q.items('failed')
+
+
+def test_code_updated_during_validation_keeps_job_pending(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    versions = ['old']
+    monkeypatch.setattr(cq, 'code_version', lambda: versions[-1])
+
+    def reject(*a, **k):
+        versions.append('new')
+        raise ValueError('old rules')
+    monkeypatch.setattr(cq, 'validate_job', reject)
+    q.run_once()
+    assert len(q.items('pending')) == 1 and not q.items('failed')
+
+
+def test_unreadable_code_counts_as_changed(monkeypatch):
+    monkeypatch.setattr(cq.Path, 'read_bytes', lambda self: (_ for _ in ()).throw(FileNotFoundError()))
+    assert cq.code_version() != cq.code_version()
