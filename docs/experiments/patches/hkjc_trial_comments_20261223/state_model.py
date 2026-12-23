@@ -8,12 +8,11 @@ import datetime as dt
 import itertools
 import json
 import math
+import re
 from pathlib import Path
 from statistics import NormalDist
 
 import numpy as np
-
-
 
 ND = NormalDist()
 
@@ -21,6 +20,29 @@ ND = NormalDist()
 def season(d):
     y, m = int(d[:4]), int(d[5:7])
     return y if m >= 8 else y - 1
+
+
+def card_identities(text):
+    """Use the HKJC brand as canonical identity, whether or not an ID is present."""
+    identities, duplicates = {}, set()
+    for block in re.split(r'(?m)^馬號:\s*', text)[1:]:
+        n = re.match(r'(\d+)', block)
+        official = re.search(r'(?m)^HKJC馬匹ID:\s*(HK_\d{4}_([A-Z]\d{3}))\s*$', block)
+        brand = re.search(r'(?m)^烙號:\s*([A-Z]\d{3})\s*$', block)
+        if not n:
+            continue
+        number = int(n.group(1))
+        if number in identities:
+            duplicates.add(number)
+            continue
+        if official and brand and official.group(2) != brand.group(1):
+            duplicates.add(number)
+            continue
+        if official or brand:
+            identities[number] = official.group(2) if official else brand.group(1)
+    for number in duplicates:
+        identities.pop(number, None)
+    return identities
 
 
 def load(base, corpus):
