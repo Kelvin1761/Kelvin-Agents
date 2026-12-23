@@ -35,6 +35,10 @@ DIRECTORY_MAX_BYTES = 1200 * 1024 * 1024
 DIRECTORY_MAX_FILES = 20000
 MACHINE_CAP = 2
 RESERVED_OVERHEAD_SECONDS = 1200
+# 正式評分用緊 Colab 嘅時段（悉尼時間）：(開始), (隔幾多日, 完)。完嗰刻用 03:00：轉鐘日 02:xx 會重複或者消失。夜晚＝HKJC 21:30/23:30/00:30＋AU 22:30 封存；朝早＝HKJC 08:00/11:00
+RESERVED_WINDOWS = (((21, 15), (1, 3, 0)), ((7, 45), (0, 11, 45)))
+CAPACITY_POLL = 120          # 正式單等機位，最耐幾多秒試一次
+PRERACE_CATEGORIES = (colab_job.TABICL_CATEGORY, colab_job.AU_TABICL_CATEGORY)
 DEFAULTS = dict(input=[], input_dir=[], split_input_dirs=False, repo_bundle=[], allow_dirty=False,
                 allow_unscanned=False, workdir='/content/repo', holdout_after=colab_job.DEFAULT_HOLDOUT_AFTER.isoformat(),
                 holdout_dates=[], allow_post_holdout=False, hkjc_static_metadata=False,
@@ -135,6 +139,7 @@ def code_version():
 
 
 def touches_reserved(now, timeout):
+    """研究單連埋啟動時間會唔會撞到正式評分時段（夜晚同朝早）。"""
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError('clock must return timezone-aware datetime')
     zone = ZoneInfo('Australia/Sydney')
@@ -143,12 +148,39 @@ def touches_reserved(now, timeout):
     duration = timeout + RESERVED_OVERHEAD_SECONDS
     end = start + duration
     for offset in range(-1, int(duration // 86400) + 3):
-        day = now.date() + timedelta(days=offset)
-        begin = datetime.combine(day, datetime.min.time(), zone).replace(hour=21, minute=15).timestamp()
-        finish = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone).replace(hour=2).timestamp()
-        if start < finish and end >= begin:
-            return True
+        midnight = datetime.combine(now.date() + timedelta(days=offset), datetime.min.time(), zone)
+        for (h1, m1), (days, h2, m2) in RESERVED_WINDOWS:
+            begin = midnight.replace(hour=h1, minute=m1).timestamp()
+            finish = (midnight + timedelta(days=days)).replace(hour=h2, minute=m2).timestamp()
+            if start < finish and end >= begin:
+                return True
     return False
+
+
+def uses_gpu(job):
+    return job['args'].get('gpu', 'none') != 'none' or bool(job['args'].get('gpu_fallbacks'))
+
+
+def gpu_reserved(now, job):
+    try:
+        return touches_reserved(now, job['args'].get('timeout', DEFAULTS['timeout']))
+    except TypeError:                          # 壞單：放行畀 validate_job 移去 failed，唔好阻住成條隊
+        return False
+
+
+def run_job(queue, ident, wait_seconds, sleep=time.sleep):
+    """正式單專用：淨係跑 ident 呢張；暫時開唔到機就等位再試，最多等 wait_seconds。"""
+    limit = time.monotonic() + wait_seconds
+    while time.monotonic() < limit:            # 過咗時限就一次都唔准再開機
+        rc = queue.run_once(1, only=ident)
+        job = next((j for _, j in queue.items('pending') if j['id'] == ident), None)
+        if rc or job is None:
+            return rc
+        pause = min(CAPACITY_POLL, max(1, job.get('next_try_at', 0) - time.time()) if job.get('next_try_at') else CAPACITY_POLL)
+        if time.monotonic() + pause >= limit:
+            break
+        sleep(pause)
+    return 0
 
 
 # 每個旺財只准呢啲欄；唔喺名單 = 唔收，所以賠率欄改咩名都入唔到。實驗欄一律 `z_<因素組>_<名>`，
@@ -554,7 +586,7 @@ class Queue:
             code, error = 1, f'{type(exc).__name__}: {exc}'
         return code, error, time.monotonic() - start, args.gpu, getattr(args, 'result_record', {})
 
-    def run_once(self, limit=2):
+    def run_once(self, limit=2, only=None):
         if not 1 <= limit <= 2:
             raise ValueError('limit must be 1 or 2')
         with self.lock():
@@ -562,6 +594,7 @@ class Queue:
                 return 3
             futures = {}
             attempted = set()
+            waiting_gpu = set()
             version = code_version()
             stop_taking = time.monotonic() + TICK_SECONDS
             result = 0
@@ -570,11 +603,17 @@ class Queue:
                     # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
                     while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
                         pending = sorted(self.items('pending'), key=lambda x: (-x[1]['priority'], x[1]['id']))
-                        pending = [(p, j) for p, j in pending if j['id'] not in attempted and j.get('next_try_at', 0) <= time.time()]
+                        pending = [(p, j) for p, j in pending if j['id'] not in attempted and only in (None, j['id']) and j.get('next_try_at', 0) <= time.time()]
                         if not pending:
                             break
                         path, job = pending[0]
                         attempted.add(job['id'])
+                        now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
+                        # Google 實際上只畀我哋同時開一部 T4（2026-12-24 四次拒開）：研究單唔准喺正式時段佔住，亦唔好自己撞自己
+                        if uses_gpu(job) and job['args'].get('job_category') not in PRERACE_CATEGORIES and (
+                                any(uses_gpu(running) for running in futures.values()) or gpu_reserved(now, job)):
+                            waiting_gpu.add(job['id'])
+                            continue
                         if (job['args'].get('job_category') == colab_job.AU_TABICL_CATEGORY
                                 and (self.root.parent / 'verdict.json').exists()):
                             job['status'] = 'cancelled'
@@ -614,10 +653,9 @@ class Queue:
                         usage = self.usage()
                         reserved_futures = sum(1 for running in futures.values() if running['session_name'] not in names)
                         occupied = (usage['active'] if usage else 0) + reserved_futures
-                        now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
                         cap = MACHINE_CAP
-                        if job['args'].get('job_category') not in (colab_job.TABICL_CATEGORY, colab_job.AU_TABICL_CATEGORY) and touches_reserved(now, job['args']['timeout']):
-                            cap -= 1
+                        if job['args'].get('job_category') not in PRERACE_CATEGORIES:
+                            cap -= touches_reserved(now, job['args']['timeout'])
                         days = {x['day'] for x in split_charge(time.time(), time.time() + job['args']['timeout'] + 600, job['est_cu'], job['args']['gpu'])}
                         if futures and usage and usage['balance'] >= 20 and occupied >= cap:
                             attempted.discard(job['id'])       # 只係暫時冇機位：等手上嗰部完，唔好成批留到下一轉
@@ -656,6 +694,8 @@ class Queue:
                     if not futures:
                         break
                     completed, _ = wait(futures, timeout=60, return_when=FIRST_COMPLETED)
+                    attempted -= waiting_gpu           # 機位或者時段可能啱啱吉返，下一圈再睇
+                    waiting_gpu.clear()
                     for future in completed:
                         job = futures.pop(future)
                         code, error, seconds, gpu, record = future.result()
@@ -673,7 +713,8 @@ class Queue:
                         if capacity:
                             job['attempts'] -= 1
                             job['capacity_retries'] += 1
-                            job['next_try_at'] = time.time() + min(7200, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+                            longest = CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200
+                            job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
                         outputs_ok = self.outputs_ok(job, record)
                         execution_ok = record.get('execution_ok', code == 0) and outputs_ok
                         if execution_ok and status == 'stopped':

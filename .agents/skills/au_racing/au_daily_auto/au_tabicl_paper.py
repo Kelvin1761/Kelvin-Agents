@@ -82,7 +82,7 @@ AUC_BOOTSTRAP = 2000
 AUC_SEED = 7
 AUC_GUARD = -0.0015
 GOLD_GOOD_GUARD_PP = -1.0
-DEFAULT_JOB_TIMEOUT = 1800
+DEFAULT_JOB_TIMEOUT = 900  # 正常 2-3 分鐘；留返時間等機位
 DEFAULT_TOTAL_TIMEOUT = 2400
 DEFAULT_RECOVER_TIMEOUT = 180
 STALE_RUN_SECONDS = 3600
@@ -941,6 +941,12 @@ def _record_missed(root: Path, day: str, missed: list[dict[str, str]], clock=now
     write_atomic(path, {"date": day, "missed": existing})
 
 
+def wait_room(q, ident: str, deadline: float) -> float:
+    """等機位最多幾多秒：總時限要留返張單自己寫死嘅時限（舊版入隊嘅係 1,800 秒），先唔會中途殺走。"""
+    own = next((int(j["args"].get("timeout", 0)) for _, j in q.items("pending") if j["id"] == ident), 0)
+    return deadline - time.monotonic() - (own or DEFAULT_JOB_TIMEOUT) - 60
+
+
 def _run_day_locked(
     day: str,
     meetings: Path | Iterable[Path],
@@ -994,7 +1000,7 @@ def _run_day_locked(
                         _cancel_pending_jobs(root, queue=q, clock=clock)
                         summary["error"] = "verdict_frozen"
                         return summary
-                    if q.run_once(1):
+                    if colab_queue.run_job(q, record["id"], wait_room(q, record["id"], deadline)):
                         raise RuntimeError("queue run failed")
                     collect(root, queue=q, clock=clock)
                 else:
@@ -1031,7 +1037,7 @@ def _run_day_locked(
                 _cancel_pending_jobs(root, queue=q, clock=clock)
                 summary["error"] = "verdict_frozen"
                 return summary
-            if q.run_once(1):
+            if colab_queue.run_job(q, ident, wait_room(q, ident, deadline)):
                 raise RuntimeError("queue run failed")
             done = any(j["id"] == ident for _, j in q.items("done"))
             if done:
