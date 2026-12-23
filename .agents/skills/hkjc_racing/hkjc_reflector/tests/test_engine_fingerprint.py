@@ -55,7 +55,6 @@ def test_every_cloud_file_is_fingerprinted_or_known_not_to_score(tmp_path):
         '.agents/skills/shared_racing/eval_metrics.py', '.agents/skills/shared_racing/model_evaluation_decision.py',
         '.agents/skills/shared_racing/scripts/corpus_paths.py',
         '.agents/skills/hkjc_racing/hkjc_reflector/scripts/engine_fingerprint.py',
-        '.agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_eval_harness.py',
     }
     bundle = set(colab_replay.HKJC_REPO_BUNDLE)
     assert bundle - not_scoring == set(fp.SCORING)     # 新增打包檔要揀邊：入指紋定寫明唔入分

@@ -1693,6 +1693,12 @@ def fetch(
 
 # ---------------------------------------------------------------- compare & dev-only ruler
 
+def _parity_races(path: Path | str, platform: str) -> list[dict[str, Any]]:
+    """對數用：唔比引擎指紋（I59，只作提示），新舊格式先可以互比。"""
+    return [{k: v for k, v in r.items() if k != "engine"} if isinstance(r, dict) else r
+            for r in _load_dump_races(path, platform)]
+
+
 def _load_dump_races(path: Path | str, platform: str = "au") -> list[dict[str, Any]]:
     p = Path(path)
     if platform == "hkjc" or p.suffix.lower() == ".jsonl":
@@ -1701,7 +1707,6 @@ def _load_dump_races(path: Path | str, platform: str = "au") -> list[dict[str, A
             if not line.strip():
                 continue
             row = json.loads(line)
-            row.pop("engine", None)   # 引擎指紋（I59）只作提示；對數只比分數，新舊格式先可以互比
             if "error" not in row:
                 races.append(row)
         return races
@@ -1773,8 +1778,8 @@ def compare(
     dev_set = set(dev_dates or ())
     if not dev_set:
         raise ValueError("empty dev date list")
-    local = _load_dump_races(local_path, platform)
-    remote = _load_dump_races(remote_path, platform)
+    local = _parity_races(local_path, platform)
+    remote = _parity_races(remote_path, platform)
     _assert_dev_only_races(remote, dev_set, "remote dump")
     selected = [r for r in local if isinstance(r, dict) and r.get("date") in dev_set]
     if not selected or not remote:
@@ -1869,8 +1874,8 @@ def compare_report(
     dev_set = set(dev_dates or ())
     if not dev_set:
         raise ValueError("empty dev date list")
-    local = _load_dump_races(local_path, platform)
-    remote = _load_dump_races(remote_path, platform)
+    local = _parity_races(local_path, platform)
+    remote = _parity_races(remote_path, platform)
     _assert_dev_only_races(remote, dev_set, "remote dump")
     selected = [r for r in local if isinstance(r, dict) and r.get("date") in dev_set]
     if not selected or not remote:

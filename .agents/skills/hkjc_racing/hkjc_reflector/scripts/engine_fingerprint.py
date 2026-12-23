@@ -21,6 +21,7 @@ SCORING = (
     '.agents/scripts/hkjc_standard_times.json',
     '.agents/scripts/hkjc_reference_sectionals.json',
     _HK + 'hkjc_race_extractor/scripts/extract_trackwork.py',
+    _HK + 'hkjc_reflector/scripts/hkjc_eval_harness.py',   # 賽績線截數政策喺度
     _HK + 'hkjc_reflector/scripts/hkjc_history_foreign_identity.py',
     _HK + 'hkjc_reflector/scripts/hkjc_history_replay_eval.py',
     _HK + 'hkjc_reflector/scripts/hkjc_history_replay_pit.py',
