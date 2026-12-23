@@ -75,7 +75,13 @@ def material():
     for t in parse.load(PAGES, HI):
         trials[t['code']].append(t)
     x = final.load(BASES, REPLAY, trials); tf = final.figures(json.load(open(TABLE))['trials'], HI)
-    return x, tf, final.matrix(x, tf)
+    xs = final.matrix(x, tf); num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and np.isfinite(v)
+    if not all(num(h['raw']) for r in x for h in r['horses']) or not all(np.isfinite(m).all() and m.shape == (len(r['horses']), len(final.COLS)) for r, m in zip(x, xs)):
+        raise SystemExit('有馬原始分或者特徵唔係有限數值，停')
+    p = json.load(open(FROZEN))['points']
+    if len(p) != len(final.COLS) or not all(map(num, p)):
+        raise SystemExit('凍結係數唔完整，停')
+    return x, tf, xs
 
 
 def preflight():
