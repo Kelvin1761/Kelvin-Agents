@@ -91,10 +91,11 @@ def render(odds, package, legs, combo, quote, diagnostics, paused=None) -> str:
         out += [f"**{_featured_desc(pick)} @{pick['price']:g}**（補位）— 模型 {_pct(pick['p_model'])}｜"
                 f"去水市場 {_pct(pick['p_fair'])}｜edge {100 * pick['edge']:+.1f}pp"]
     else:
-        exclusions = diagnostics.get("featured_v2_exclusions") or []
-        reasons = {"signed_buffer_below_0.5": "緩衝不足", "median_direction_mismatch": "方向唔一致", "mean_direction_mismatch": "方向唔一致", "unknown": "輸入 unknown"}
+        v3 = "featured_v3_exclusions" in diagnostics
+        exclusions = diagnostics.get("featured_v3_exclusions" if v3 else "featured_v2_exclusions") or []
+        reasons = {"signed_buffer_below_0.5": "緩衝不足", "signed_buffer_below_1.5": "得分緩衝不足 1.5", "median_direction_mismatch": "方向唔一致", "mean_direction_mismatch": "方向唔一致", "unknown": "輸入 unknown"}
         if exclusions:
-            out += ["v2 剔除：" + "、".join(reasons.get(e.get("reason"), "輸入 unknown") for e in exclusions)]
+            out += [("v3" if v3 else "v2") + " 剔除：" + "、".join(reasons.get(e.get("reason"), "輸入 unknown") for e in exclusions)]
         else:
             out += ["今場冇大細盤 edge ≥ 5pp。"]
     out += ["", "## 📊 全部盤口（按模型機率）", "",
@@ -204,6 +205,11 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         **({"featured_v1_shadow": [diagnostics["featured_v1_shadow"]] if diagnostics.get("featured_v1_shadow") else [],
             "featured_v2_exclusions": diagnostics.get("featured_v2_exclusions", [])}
            if "featured_v1_shadow" in diagnostics else {}),
+        # EXP-20261223-14：v3 上卡之後，v2 整張卡（正選＋補位）只作背後比較
+        **({"featured_v2_shadow": [diagnostics["featured_v2_shadow"]] if diagnostics["featured_v2_shadow"] else [],
+            "featured_v2_backfill_shadow": [diagnostics["featured_v2_backfill_shadow"]] if diagnostics.get("featured_v2_backfill_shadow") else [],
+            "featured_v3_exclusions": diagnostics.get("featured_v3_exclusions", [])}
+           if "featured_v2_shadow" in diagnostics else {}),
         # 補位（EXP-20261222-42）：分開一欄，等凍結嘅 v2 forward 只讀 featured；發佈面計入精選
         **({"featured_backfill": [diagnostics["featured_backfill"]]} if diagnostics.get("featured_backfill") else {}),
         "featured_legacy": [diagnostics["featured_legacy"]] if diagnostics.get("featured_legacy") else [],

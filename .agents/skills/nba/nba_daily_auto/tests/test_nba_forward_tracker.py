@@ -139,7 +139,7 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"FEATURED_BACKFILL", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "DS_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE", "FEATURED_V2_ROLLBACK", "SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_LADBROKES", "OU_SGM_OVER"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"FEATURED_BACKFILL", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "DS_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE", "FEATURED_V2_ROLLBACK", "FEATURED_V3_POINTS", "SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_LADBROKES", "OU_SGM_OVER"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 

@@ -10,6 +10,8 @@ edge = 模型機率 − 去水機率（去水 = 兩邊隱含機率按比例除�
 from __future__ import annotations
 
 import math
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from .legs import CATEGORY, LABEL, MARKET
 from .slips.probability import milestone, side_probability
@@ -17,10 +19,26 @@ from .slips.probability import milestone, side_probability
 RULE = "nba-featured-ou-v1"
 V2_RULE = "nba-featured-ou-v2"
 BACKFILL_RULE = "nba-featured-ou-backfill-v1"
+# EXP-20261223-14（Kelvin 2026-12-23）：得分緩衝要 ≥1.5，其他項目照 0.5；v2 整張卡照喺背後記錄比較。
+V3_RULE = "nba-featured-ou-v3"
+BACKFILL_V2_RULE = "nba-featured-ou-backfill-v2"
+BACKFILL_RULES = (BACKFILL_RULE, BACKFILL_V2_RULE)
+V3_START = "2026-12-24"
 MIN_EDGE = 0.05
 MAX_PRICE = 3.0
 MIN_SIGNED_BUFFER = 0.5
+V3_MIN_BUFFER = {"pts": 1.5}   # market → 緩衝下限；冇列嘅照 MIN_SIGNED_BUFFER
 DAILY_LIMIT = 10
+
+
+def sydney_day(odds: dict, package: dict) -> str:
+    """悉尼賽日。package meta.date 係 ESPN 嘅 UTC 開波時間，直接截頭十個字會將早場當咗前一日。"""
+    if odds.get("target_analysis_date"):
+        return str(odds["target_analysis_date"])
+    raw = str((package.get("meta") or {}).get("date") or "")
+    if "T" not in raw:
+        return raw[:10]
+    return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(ZoneInfo("Australia/Sydney")).date().isoformat()
 
 
 def candidates(odds: dict, legs: list, prob: str = "p_final") -> list[dict]:
@@ -70,7 +88,7 @@ def daily_top(picks: list[dict], limit: int = DAILY_LIMIT) -> list[dict]:
     return featured_day(picks, limit)
 
 
-def v2_day(picks: list[dict], sidecars: dict) -> tuple[list[dict], list[dict], list[dict]]:
+def v2_day(picks: list[dict], sidecars: dict, floors: dict | None = None, rule: str = V2_RULE) -> tuple[list[dict], list[dict], list[dict]]:
     """Filter the frozen v1 daily card without replacement; return picks, shadow, exclusions.
 
     The caller supplies contemporaneous sidecars keyed by game_tag.
@@ -98,8 +116,8 @@ def v2_day(picks: list[dict], sidecars: dict) -> tuple[list[dict], list[dict], l
             if reason is None:
                 if buffer <= 0:
                     reason = "mean_direction_mismatch"
-                elif buffer < MIN_SIGNED_BUFFER:
-                    reason = "signed_buffer_below_0.5"
+                elif buffer < (floors or {}).get(pick.get("market"), MIN_SIGNED_BUFFER):
+                    reason = f"signed_buffer_below_{(floors or {}).get(pick.get('market'), MIN_SIGNED_BUFFER):g}"
                 elif not (median > line if side == "over" else median < line):
                     reason = "median_direction_mismatch"
         if reason:
@@ -107,13 +125,17 @@ def v2_day(picks: list[dict], sidecars: dict) -> tuple[list[dict], list[dict], l
             continue
         p = pick.get("p_model")
         p_over = p if side == "over" else 1 - p if isinstance(p, (int, float)) else None
-        retained.append({**pick, "rule": V2_RULE, "mu": mu, "median": median,
+        retained.append({**pick, "rule": rule, "mu": mu, "median": median,
                          "signed_buffer": buffer, "p_over_model": p_over})
     return retained, shadow, excluded
 
 
+def v3_day(picks: list[dict], sidecars: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """v2 全部門檻，另加得分緩衝 ≥1.5。"""
+    return v2_day(picks, sidecars, V3_MIN_BUFFER, V3_RULE)
 
-def backfill_pick(odds: dict, legs: list, rows: list, prob: str = "p_final") -> dict | None:
+
+def backfill_pick(odds: dict, legs: list, rows: list, prob: str = "p_final", *, v3: bool = False) -> dict | None:
     """補位（EXP-20261222-42，Kelvin 批）：正選俾 v2 剔走之後，同場過到 v2 全部門檻嘅注入面 edge 最高嗰注。
 
     計入正式精選；用獨立 rule，v2 forward 唔會讀到。"""
@@ -121,9 +143,9 @@ def backfill_pick(odds: dict, legs: list, rows: list, prob: str = "p_final") -> 
     config = policy("featured_ou")
     pool = [c for c in candidates(odds, legs, prob) if c["edge"] >= config["min_edge"] and c["price"] <= config["price_max"]]
     for pick in sorted(pool, key=lambda c: (c["edge"], c["player"], c["market"], -c["ou_line"], c["side"]), reverse=True):
-        kept, _, _ = v2_day([pick], {None: {"legs": rows}})
+        kept, _, _ = (v3_day if v3 else v2_day)([pick], {None: {"legs": rows}})
         if kept:
-            return {**kept[0], "rule": BACKFILL_RULE}
+            return {**kept[0], "rule": BACKFILL_V2_RULE if v3 else BACKFILL_RULE}
     return None
 
 

@@ -3654,7 +3654,16 @@ test('NBA 精選 shows known signed buffer without inventing missing values',()=
   api.setSportsTabForTest('featured');const html=api.renderSportsWorkspace('nba');
   assert.match(html,/帶方向緩衝 \+0\.5/);assert.match(html,/帶方向緩衝 -0\.7/);
   assert.equal((html.match(/帶方向緩衝/g)||[]).length,2);
-  assert.match(html,/forward 尚未啟動/);assert.match(html,/未入分/);
+  assert.match(html,/Points ≥1\.5、其他 ≥0\.5/);assert.match(html,/唔改模型機率/);
+  assert.doesNotMatch(html,/Points 緩衝 1\.5・試上線/);
+});
+
+test('NBA 精選 v3 正選同補位都有得分緩衝標籤，舊注冇',()=>{
+  const rec=(id,rule,kind='featured')=>({id,rule,tracking_kind:kind,day:'2026-12-24',event_name:'A @ B',game_tag:'A_B',start_time_utc:'2099-01-01T00:00:00Z',odds:1.8,stake:1,edge:0.08,p_model:0.6,p_fair:0.52,state:'pending',legs:[{player:'P',market:'pts',stat:'PTS',ou_line:14.5,side:'under',signed_buffer:1.6}]});
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_forward_counts:{featured_v3_points:7,featured_v2_rollback:9},featured_records:[rec('a','nba-featured-ou-v3'),rec('b','nba-featured-ou-backfill-v2','featured_backfill'),rec('c','nba-featured-ou-v2')]}}}}});
+  api.setSportsTabForTest('featured');const html=api.renderSportsWorkspace('nba');
+  assert.equal((html.match(/Points 緩衝 1\.5・試上線・forward 監察中/g)||[]).length,2);
+  assert.match(html,/監察進度<\/span><strong>7/);
 });
 
 

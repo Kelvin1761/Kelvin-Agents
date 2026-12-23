@@ -17,7 +17,8 @@ from nba_engine.featured_strategy_shadow import select_balanced, select_buffer
 START = '2026-12-15'
 # EXP-20261223-06：緩衝／平衡兩個 arm 由呢日起停選。baseline 同 v1_shadow 要照記（v2 回退監察逐日讀）。
 STOPPED_FROM = '2026-12-24'
-ARMS = ('buffer_ge_0_5', 'ou_balanced', 'v1_shadow')
+# v2_card／v3_card（EXP-20261223-14）：正選＋補位嘅整張卡；v3 上卡後 baseline 照舊係 v2 正選，等 v2 監察唔會混入 v3。
+ARMS = ('buffer_ge_0_5', 'ou_balanced', 'v1_shadow', 'v2_card', 'v3_card')
 
 
 def availability_file(arm):
@@ -84,7 +85,9 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         raise ValueError('unverified sealed tip times')
     seal = json.loads(seal_raw)
     sidecars, picks, baseline, cutoffs, late = {}, [], [], [], []
-    has_v1_shadow = True
+    has_v1_shadow = has_v2_shadow = True
+    any_v2_shadow = False
+    v2_picks, v2_card, v3_card = [], [], []
     for tag, report, odds, captured in verified:
         tip = datetime.fromisoformat(json.loads(odds.read_text())['event_start_time'].replace('Z', '+00:00'))
         official = datetime.fromisoformat(seal['games'][tag]['start_utc'].replace('Z', '+00:00'))
@@ -96,6 +99,17 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
             raise ValueError('missing sidecar fields')
         picks.extend({**p, 'game_tag': tag} for p in data.get('featured', []) if _valid_pick(p))
         has_v1_shadow &= 'featured_v1_shadow' in data
+        v3_keys = [k in data for k in ('featured_v2_shadow', 'featured_v2_backfill_shadow', 'featured_v3_exclusions')]
+        if any(v3_keys) and not all(v3_keys):
+            raise ValueError('incomplete v2 shadow fields')
+        has_v2_shadow &= all(v3_keys)
+        any_v2_shadow |= all(v3_keys)
+        def rows(*keys):
+            return [{**p, 'game_tag': tag} for key in keys for p in data.get(key) or [] if _valid_pick(p)]
+        # 舊版 sidecar（生效前，或者轉版當晚有場未轉）嘅正式卡本身就係 v2
+        v2_picks += rows('featured_v2_shadow' if all(v3_keys) else 'featured')
+        v2_card += rows(*(('featured_v2_shadow', 'featured_v2_backfill_shadow') if all(v3_keys) else ('featured', 'featured_backfill')))
+        v3_card += rows('featured', 'featured_backfill')
         baseline.extend({**p, 'game_tag': tag} for p in data.get('featured_v1_shadow', data.get('featured', [])) if _valid_pick(p))
         if now >= tip:
             late.append(tag)
@@ -108,7 +122,8 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         return 'after_tip'
     baseline = [p for p in daily_top(baseline) if p['game_tag'] in sidecars]
     allowed = {p['game_tag'] for p in baseline}
-    picks = [p for p in daily_top(picks) if p['game_tag'] in allowed]
+    picks, v2_picks, v2_card, v3_card = (daily_top([p for p in rows if p['game_tag'] in allowed])
+                                        for rows in (picks, v2_picks, v2_card, v3_card))
     tracking = export_tracking(Path(__file__).resolve().parents[4], cards_only=True, target_date=day)
     if tracking.get('status') not in ('valid', 'stale'):
         raise ValueError('featured tracking unavailable')
@@ -116,11 +131,13 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         return (p.get('game_tag'), p.get('player'), p.get('market'), p.get('ou_line'), p.get('side'), p.get('price'))
     published = []
     for row in tracking.get('featured_records') or []:
-        if row.get('day') == day and row.get('tracking_kind') == 'featured' and row.get('game_tag') in sidecars:
+        if (row.get('day') == day and row.get('game_tag') in sidecars
+                and row.get('tracking_kind') in (('featured', 'featured_backfill') if any_v2_shadow else ('featured',))):
             if len(row.get('legs') or []) != 1:
                 raise ValueError('invalid featured record')
             published.append(identity({**row['legs'][0], 'game_tag': row.get('game_tag'), 'price': row.get('odds')}))
-    if Counter(published) != Counter(map(identity, picks)):
+    # 轉 v3 之後連補位一齊核對：重跑換咗補位就唔可以靜靜記錯注
+    if Counter(published) != Counter(map(identity, v3_card if any_v2_shadow else picks)):
         raise ValueError('snapshot does not match published featured card')
     missing = ([{'game_tag': tag, 'reason': 'missing_partial_snapshot'}
                 for tag in sorted(set(manifest.get('blocked_game_tags') or []))]
@@ -135,9 +152,11 @@ def _record_locked(day, folder, snapshot, root, firewall, *, now=None):
         strategy_arms = {'buffer_ge_0_5': retained, 'ou_balanced': select_balanced(sidecars, len(baseline))}
     payload = {'missing': missing, 'cutoff_at': min(cutoffs).isoformat(), 'date': day, 'created_at': now.isoformat(), 'snapshot': str(snapshot),
                'manifest_sha256': hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest(),
-               'baseline': picks, 'unknown_buffer': unknown,
+               'baseline': v2_picks, 'unknown_buffer': unknown,
                'v1_no_pick_games': sorted(set(sidecars) - {p['game_tag'] for p in baseline}) if has_v1_shadow else [],
-               'arms': {**strategy_arms, **({'v1_shadow': baseline} if has_v1_shadow else {})}}
+               'arms': {**strategy_arms, **({'v1_shadow': baseline} if has_v1_shadow else {}),
+                        **({'v2_card': v2_card} if any_v2_shadow else {}),
+                        **({'v3_card': v3_card} if has_v2_shadow else {})}}
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=f'.{day}.', suffix='.tmp', dir=path.parent)
     try:
@@ -199,7 +218,9 @@ def _settle_locked(day, root, ledger, sources):
             tag = pick['game_tag']
             report = snapshot / f'Game_{tag}_Full_Analysis.md'
             odds = json.loads((snapshot / f'Sportsbet_Odds_{tag}.json').read_text())
-            filename = availability_file(arm) if arm in ARMS else None
+            # v3 上卡後 baseline（v2 正選）唔再係發佈注，收盤要跟 v2_card 自己嗰份紀錄
+            source = 'v2_card' if arm == 'baseline' and 'v2_card' in payload['arms'] else arm
+            filename = availability_file(source) if source in ARMS else None
             rows.extend(_featured_records(day, [(pick, tag, report, odds, payload['created_at'])], actuals, sources,
                                           availability_filename=filename))
         result['arms'][arm] = rows

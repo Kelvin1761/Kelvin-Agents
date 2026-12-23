@@ -37,7 +37,7 @@ class ForwardTest:
 # Checkpoint units are fixed by the individual experiment, not by its first letter.
 # 大細三腳 SGM 紙上 arm（同一個評估器）：逐張計普通 ROI。
 _OU_SGM_TESTS = frozenset(("OU_SGM_BUFFER", "OU_SGM_VALUE", "OU_SGM_LADBROKES", "OU_SGM_OVER"))
-_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK", "FEATURED_BACKFILL"))
+_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK", "FEATURED_V3_POINTS", "FEATURED_BACKFILL"))
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -58,6 +58,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("featured_backfill", "大細盤精選補位撤回監察", "EXP-20261222-42",
                 "docs/experiments/patches/nba_featured_backfill/evaluate.py", "FEATURED_BACKFILL",
                 "100 注後 ROI 低於 −5% 建議撤走補位；由 Kelvin 決定"),
+    ForwardTest("featured_v3_points", "精選 v3（得分緩衝 1.5）對 v2（0.5）整張卡", "EXP-20261223-14",
+                "docs/experiments/patches/nba_featured_v3/forward_eval.py", "FEATURED_V3_POINTS",
+                "150 注後 v3 ROI 低過 v2 就建議退回 0.5；由 Kelvin 決定"),
     ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
                 "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
                 "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
@@ -506,6 +509,10 @@ def _verdict(result: dict) -> str:
         return "只報結果，由 Kelvin 決定"
     if result.get("test") == "FEATURED_V2_ROLLBACK":
         return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
+    if result.get("test") == "FEATURED_V3_POINTS":
+        low, high = result.get("ci95") or [None, None]
+        note = "；區間跨零，未分到高低" if low is not None and high is not None and low <= 0 <= high else ""
+        return ("⚠️ 建議得分緩衝退回 0.5" if result.get("verdict") == "recommend_rollback" else "維持 1.5") + f"（Kelvin 決定{note}）"
     if result.get("test") == "FEATURED_BACKFILL":
         return "⚠️ 建議撤走補位（Kelvin 決定）" if result.get("withdraw") else "維持補位（Kelvin 決定）"
     if result.get("test") in ("BUF500", "BAL500"):
@@ -564,9 +571,11 @@ def _numbers(test: ForwardTest, result: dict) -> str:
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；同期 {result.get('baseline_bets')} 張 "
                 f"ROI {fmt(result.get('baseline_roi'))}；差 {fmt(result.get('roi_difference'))} "
                 f"[{fmt(diff[0])}, {fmt(diff[1])}]")
-    if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500", "FEATURED_V2_ROLLBACK"):
+    if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500", "FEATURED_V2_ROLLBACK", "FEATURED_V3_POINTS"):
+        extra = "".join(f"；{name} {part.get('bets')} 注 ROI {fmt(part.get('roi'))}"
+                        for name, part in (("被剔走", result.get("dropped")), ("換入", result.get("added"))) if part)
         return (f"{result.get('n_bets')} 注、同期基線 {result.get('baseline_bets')} 注、{result.get('days')} 日；"
-                f"ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]")
+                f"ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]" + extra)
     if test.test == "SGM_AV":
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         a, c = result.get("avoid") or {}, result.get("clean") or {}

@@ -184,6 +184,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
 
 
 BACKFILL_RULE = 'nba-featured-ou-backfill-v1'
+BACKFILL_RULES = (BACKFILL_RULE, 'nba-featured-ou-backfill-v2')   # v2 = 得分緩衝 1.5（EXP-20261223-14）
 # 規則 21:00 之後先批，得呢一注由人手（開波前）補記；其他一律唔認
 BACKFILL_MANUAL = ('2026-12-23', 'DET_OKC', 'John Collins', 'pts', 14.5, 'under', 1.8)
 
@@ -191,7 +192,7 @@ BACKFILL_MANUAL = ('2026-12-23', 'DET_OKC', 'John Collins', 'pts', 14.5, 'under'
 def _backfill_pick(roots, day, tag, report, sidecar, odds, published):
     """(補位注, 發佈時間)；冇就 (None, None)。人手補記一定要對得上封存快照同早過開波。"""
     for pick in sidecar.get('featured_backfill') or []:
-        if _valid_pick(pick) and pick.get('rule') == BACKFILL_RULE:
+        if _valid_pick(pick) and pick.get('rule') in BACKFILL_RULES:
             return pick, published
     if (day, tag) != BACKFILL_MANUAL[:2]:
         return None, None
@@ -314,7 +315,7 @@ def _featured_forward_counts():
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
         return {row['key']: row.get('count') for row in payload['tests']
-                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'sgm_buffer',
+                if row.get('key') in ('featured_250', 'featured_1000', 'featured_v2_rollback', 'featured_v3_points', 'sgm_buffer',
                                       'ou_sgm_buffer', 'ou_sgm_value', 'ou_sgm_ladbrokes', 'ou_sgm_over')}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
