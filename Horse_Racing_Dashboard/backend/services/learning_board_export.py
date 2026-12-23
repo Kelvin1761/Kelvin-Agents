@@ -40,10 +40,22 @@ def _read(p: Path):
 def dimension_check(root: Path) -> dict | None:
     """維度體檢（dimension_check.py 寫）；只帶卡片要用嘅欄位。"""
     d = _read(root / "learning" / "dimension_checks" / "hkjc.json")
+    daily = dimension_daily(root)
     if not isinstance(d, dict) or not isinstance(d.get("dimensions"), list):
-        return None
+        return {"dimensions": [], "daily": daily} if daily else None      # 舊體檢檔壞咗都要見到每日結果
     rows = [{k: r.get(k) for k in ("label", "conclusion", "multiplier", "venue")} for r in d["dimensions"] if isinstance(r, dict)]
-    return {**{k: d.get(k) for k in ("generated_at", "date_from", "date_to", "races")}, "dimensions": rows}
+    return {**{k: d.get(k) for k in ("generated_at", "date_from", "date_to", "races")}, "dimensions": rows, "daily": daily}
+
+
+def dimension_daily(root: Path) -> list[dict]:
+    """每日維度深入查（dimension_daily.py 寫）最新一轉；底線開頭嘅係派工記錄。"""
+    rounds = [p for p in (root / "learning" / "dimension_checks" / "hkjc_daily").glob("*") if p.is_dir()]
+    if not rounds:
+        return []
+    files = max(rounds, key=lambda p: p.stat().st_mtime).glob("[!_.]*.json")
+    rows = [r for r in map(_read, files) if isinstance(r, dict) and r.get("conclusion")]
+    rows.sort(key=lambda r: str(r.get("finished")), reverse=True)
+    return [{k: r.get(k) for k in ("label", "conclusion", "finished", "total")} for r in rows]
 
 
 def _sibling(root: Path, key: str, p: Path, suffix: str) -> Path:

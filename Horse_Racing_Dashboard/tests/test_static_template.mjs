@@ -4905,6 +4905,15 @@ test('dimension check card lists each dimension, escapes text, and disappears wh
   assert.match(html, /跑馬地：0\.61 倍（0\.49–0\.74）/);
   assert.match(html, /<b>晨操<\/b>：查唔到/);
   assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(html, /每日深入查/);
+  learning_board.dimension_check.daily = [{label: '檔位<script>', conclusion: '五條問題都未證實有得改善', finished: '2026-12-24T09:00:00+11:00', total: 8}];
+  html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
+  assert.match(html, /每日深入查[\s\S]*1\/8 個維度[\s\S]*未證實有得改善 <small>2026-12-24/);
+  assert.doesNotMatch(html, /<script>/);
+  learning_board.dimension_check = {dimensions: [], daily: learning_board.dimension_check.daily};
+  html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
+  assert.match(html, /每日深入查/);
+  assert.doesNotMatch(html, /undefined/);
   learning_board.dimension_check = null;
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   assert.doesNotMatch(html, /維度體檢/);

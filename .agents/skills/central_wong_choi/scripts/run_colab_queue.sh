@@ -17,4 +17,6 @@ cd "$PROJECT_ROOT"
 PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" colab-queue 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
 "$PY" "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" "$PROJECT_ROOT" || true
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') colab queue"
+# 每日揀一個香港馬維度入隊（一日一單，行完一轉自動停）；出錯會自己通知，唔阻隊列開工
+"$PY" "$PROJECT_ROOT/.agents/skills/shared_wong_choi/dimension_daily.py" || true
 exec "$PY" "$PROJECT_ROOT/.agents/scripts/colab_queue.py" tick

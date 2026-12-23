@@ -1059,3 +1059,10 @@
 - [EXP-20261223-25](EXP-20261223-25-four-domain-bias-hunt.md) — 四個旺財高估／低估自動搜尋（Colab）：AU 排名尺 PASS、同市場差距 −0.0081 → NEEDS MORE TESTING（H1／TabICL forward 已測緊同類資訊）；HKJC 改善細而差距冇收窄 → REJECT；NBA、網球 REJECT
 - [EXP-20261224-21 至 -31](EXP-20261224-21-au-newmodel-factors-21-to-31.md) — 澳洲馬新模型逐組加 11 組新因素（每組獨立）：預先登記，Colab 排隊
 - [EXP-20261224-20](EXP-20261224-20-au-newmodel-dimension-ablation.md) — 澳洲馬新模型逐個維度消融（診斷）：預先登記，Colab 自動隊列第一張澳洲單
+- [EXP-20261223-33](EXP-20261223-33-hkjc-newmodel-trainer-action.md) — HKJC 新模型加「練馬師出擊動作」輸入（K79／I79）：預先登記，待 Colab。
+- [EXP-20261223-34](EXP-20261223-34-hkjc-newmodel-class-people.md) — HKJC 新模型加「練馬師／騎師遇升降班」輸入（K80）：預先登記，待 Colab。
+- [EXP-20261223-35](EXP-20261223-35-hkjc-newmodel-imported.md) — HKJC 新模型加「自購馬（外地有往績）」輸入（K73）：預先登記，待 Colab。
+- [EXP-20261223-36](EXP-20261223-36-hkjc-newmodel-debut.md) — HKJC 新模型加「初出馬」輸入（K77）：預先登記，待 Colab。
+- [EXP-20261223-37](EXP-20261223-37-hkjc-newmodel-guest-jockey.md) — HKJC 新模型加「客串騎師」輸入（K74）：預先登記，待 Colab。
+- [EXP-20261223-38](EXP-20261223-38-hkjc-newmodel-straight.md) — HKJC 新模型加「沙田直路 1000 米」輸入（K76）：預先登記，待 Colab。
+- [EXP-20261224-01](EXP-20261224-01-hkjc-daily-dimension.md) — 香港馬每日自動深入查一個維度（Colab 隊列）：八個維度、五條固定問題，對照現行混合分；預先登記，收集中，只出線索
