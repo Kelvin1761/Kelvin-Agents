@@ -1052,4 +1052,4 @@
 - [EXP-20261223-07](EXP-20261223-07-hkjc-trial-result-vs-text.md) — HKJC 試閘名次對評語：REJECT（一匹缺時間馬令擬合分離）；評語喺名次之後冇增量
 - [EXP-20261223-08](EXP-20261223-08-hkjc-trial-placing-fixed.md) — HKJC 試閘名次＋時間 R2（初出／其他馬分開比重）：dev PASS（Δll −0.00180，差距 −0.0090）；待 holdout
 - [EXP-20261223-09](EXP-20261223-09-hkjc-trial-rival-quality.md) — HKJC 試閘同場馬質素：REJECT（加咗冇更好）
-- [EXP-20261223-10](EXP-20261223-10-hkjc-trial-placing-holdout.md) — HKJC 試閘 R2 holdout 單次確認：已登記、未開；現行引擎 dev 重判 PASS
+- [EXP-20261223-10](EXP-20261223-10-hkjc-trial-placing-holdout.md) — HKJC 試閘 R2 holdout 單次確認：**PASS**（1,710 場 Δll −0.00308，97.5% CI [−0.00421, −0.00193]；差距 0.187→0.170）；交 Kelvin 決定試上線
