@@ -53,6 +53,7 @@
 | 直路表現數字（EXP-20261123-18，實驗性上線、未證實改善） `straight_figure` | 只限沙田直路 1000 米：5.04·(gap − 場均) − 0.16·(有 gap − 場均)（原始分）；gap = 最近 6 仗直路表現數字（≥1 仗）− 最近 6 仗整體（≥2 仗），都換算今仗負磅（hkjc_racing_engine/straight_figure.py、performance_figure.segment_gap） | 冇直路往績或者整體少過 2 仗 = gap 0、有 gap 旗 0；唔係直路 = 不套用 |
 | 新模型混合（EXP-20261222-38） `model_blend` | 試上線・forward 監察中；10·(a·原始分/10 + b·logit(新模型入位機率))/β0 − 原始分，再減場均（場內零和；hkjc_racing_engine/model_blend.py，係數凍結喺 resources/hkjc_model_blend.json）；所有其他調整之後先加 | 冇賽前預測、缺馬、換騎師／檔位／負磅 = 成場不套用，照現有模型，並喺全場重點寫明原因 |
 | 異場地穩定性折扣（試上線・forward 監察中） `surface_credit` | −穩定性權重 × 0.5 × 近六仗異場比例 × max(0, 穩定分 − 60) | 只計今仗跑草地；今仗跑泥地、初出、外隊、未知跑道或無合資格往績 = 中性 |
+| 試閘名次＋時間（試上線・forward 監察中） `trial_score` | -3.941901 × 名次比例 + 0.236503 × 時間數字 + 2.443285 × 有試閘；初出馬另加 -6.498718 × 名次比例 + 3.797977 × 時間數字 + 0.472107 × 有試閘；混合之後足額計入原始分 | 無合資格試閘或評語空白 = 0；無時間標準或時間 = 時間項 0，名次照計 |
 
 **「權重」同「實測影響力」有咩分別？**  權重係配方上寫死嘅數。實測影響力係
 實際跑落去，呢個維度喺同一場馬入面真係拉開幾多分距離 —— 一個權重好高但成場馬
@@ -234,8 +235,8 @@ Grade 只係一個閱讀標籤，排名純粹按分數高低，唔會因為 Grad
 
 ## 呢份文件由邊度嚟
 
-- 生成時間：`2026-12-23 10:56 AEDT`
-- Git commit：`37bc835f`
+- 生成時間：`2026-12-23 16:01 AEDT`
+- Git commit：`0d69dd20`
 - Scoring contract：`HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1`
 - `scoring.py` 指紋：`6ff92a9cac64`
 - `matrix_mapper.py` 指紋：`a675ec199a4c`
