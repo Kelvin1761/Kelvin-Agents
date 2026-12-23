@@ -66,7 +66,8 @@ def load_pages(conn, since: str, until: str):
 def fixtures_by_day(conn, since: str, until: str) -> dict:
     out = defaultdict(set)
     names = {r[0]: r[1] for r in conn.execute("SELECT id, name FROM players")}
-    for day, a, b in conn.execute("SELECT match_date, player_a_id, player_b_id FROM matches WHERE match_date BETWEEN ? AND ?",
+    for day, a, b in conn.execute("SELECT match_date, player_a_id, player_b_id FROM matches WHERE match_date BETWEEN ? AND ? "
+                                  "AND COALESCE(fixture_status,'ACTIVE')='ACTIVE'",
                                   (since, until)):
         a, b = identity.terminal_canonical_id(conn, a), identity.terminal_canonical_id(conn, b)
         if a and b and a != b and "/" not in f"{names.get(a)}{names.get(b)}":
@@ -118,6 +119,19 @@ def resolve_identities(conn, pages: dict, fixtures: dict, names: dict):
     return chosen, dict(held)
 
 
+def conflicting_refs(pages: dict) -> set:
+    """同一來源賽事編號喺唔同日子嘅贏家、比分或者退賽狀態唔同：邊份啱冇得知，成組唔收。"""
+    facts = defaultdict(set)
+    for _, results in pages.values():
+        for r in results:
+            by_ref = {r.player_a_source_ref: r.player_a_name, r.player_b_source_ref: r.player_b_name}
+            winner = next(ref for ref, name in by_ref.items() if name == r.winner_name)
+            flip = r.player_a_source_ref > r.player_b_source_ref
+            sets = tuple((x["player_b_games"], x["player_a_games"]) if flip else (x["player_a_games"], x["player_b_games"]) for x in r.sets)
+            facts[r.match_source_ref].add((frozenset(by_ref), winner, sets, r.retired))
+    return {ref for ref, seen in facts.items() if len(seen) > 1}
+
+
 def already_known(conn, a: int, b: int, day: str) -> bool:
     """任何來源、任何身份寫法已經有呢場（部分來源記賽事開始日）。"""
     start = date.fromisoformat(day)
@@ -131,7 +145,7 @@ def repair(conn, since: str, until: str) -> dict:
     pages, bad = load_pages(conn, since, until)
     fixtures, names = fixtures_by_day(conn, since, until)
     chosen, held = resolve_identities(conn, pages, fixtures, names)
-    stats, added, seen_fixture = Counter(), [], set()
+    stats, added, seen_fixture, conflicts = Counter(), [], set(), conflicting_refs(pages)
 
     stored = {key for row in conn.execute(
         "SELECT provider_match_id, source_match_ref FROM player_match_history WHERE source_provider=? AND match_date BETWEEN ? AND ?",
@@ -153,6 +167,10 @@ def repair(conn, since: str, until: str) -> dict:
                 stats[f"{r.tour}_already_stored"] += 1
             elif not all(known):
                 stats[f"{r.tour}_{'one' if any(known) else 'no'}_side_confirmed"] += 1
+            elif r.match_source_ref in conflicts:
+                stats[f"{r.tour}_source_conflict"] += 1
+            elif r.retired:
+                stats[f"{r.tour}_retired_held"] += 1
             elif r.match_source_ref in seen_fixture or already_known(conn, known[0]["id"], known[1]["id"], day):
                 stats[f"{r.tour}_known_elsewhere"] += 1
             else:
@@ -180,20 +198,31 @@ def main(argv=None) -> int:
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--allow-production", action="store_true")
+    parser.add_argument("--expect-added", type=int, help="副本核對過嘅補回場數；寫正式庫必填，唔啱就全部還原")
     args = parser.parse_args(argv)
     if args.apply and not args.allow_production and args.db.resolve() == PRODUCTION.resolve():
         parser.error("拒絕寫正式資料庫；要先喺副本重播過，再加 --allow-production")
+    if args.apply and args.allow_production and args.expect_added is None:
+        parser.error("寫正式庫要有 --expect-added（副本核對過嘅場數）")
+    if args.plan:
+        if args.plan.resolve() == args.db.resolve():
+            parser.error("計劃檔唔可以同資料庫同一個檔")
+        args.plan.write_text("{}", encoding="utf-8")        # 寫唔到就喺掂資料庫之前停
     if not args.db.is_file():
         parser.error(f"搵唔到資料庫：{args.db}")
-    if args.apply:
-        conn = sqlite3.connect(args.db)
-    else:                                   # 計劃都行晒成個寫入檢查，但只喺記憶體交易入面，完咗還原
-        conn = sqlite3.connect(args.db, isolation_level=None)
+    conn = sqlite3.connect(args.db, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.isolation_level = None
     try:
         conn.execute("BEGIN IMMEDIATE")
+        first = conn.execute("SELECT COALESCE(MAX(id),0) FROM player_match_history").fetchone()[0]
         out = repair(conn, args.since, args.until)
+        added = out["stats"].get("added_matches", 0)
+        written = conn.execute("SELECT COUNT(*), COALESCE(SUM(won),0) FROM player_match_history WHERE id>?", (first,)).fetchone()
+        if tuple(written) != (2 * added, added):
+            raise RuntimeError(f"寫入行數唔啱：{tuple(written)}，應該 {(2 * added, added)}；已還原")
+        if args.expect_added is not None and added != args.expect_added:
+            raise RuntimeError(f"補回 {added} 場，同核對過嘅 {args.expect_added} 場唔同；已還原")
         conn.execute("COMMIT" if args.apply else "ROLLBACK")
     except BaseException:
         if conn.in_transaction:
