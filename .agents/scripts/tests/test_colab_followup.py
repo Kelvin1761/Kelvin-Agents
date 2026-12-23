@@ -1,0 +1,112 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import colab_followup as cf
+
+
+@pytest.fixture
+def root(tmp_path):
+    (tmp_path / 'done').mkdir()
+    return tmp_path
+
+
+def finish(root, ident, category=''):
+    out = root / 'results' / ident / 'attempt-1'
+    out.mkdir(parents=True)
+    (out / 'x.txt').write_text('42')
+    (root / 'done' / f'{ident}.json').write_text(json.dumps({'title': ident, 'attempt_serial': 1, 'args': {'job_category': category}}))
+
+
+def judge(tmp_path, body='import sys; print("判決", open(sys.argv[1] + "/x.txt").read())'):
+    path = tmp_path / 'j.py'
+    path.write_text(body)
+    return path
+
+
+def state(root, ident):
+    return json.loads((root / 'judges' / ident / 'state.json').read_text())
+
+
+def test_waits_judges_once_and_retries_telegram(root, tmp_path):
+    cf.register(root, 'a', judge(tmp_path), ['{result}'], '題目')
+    sent = []
+    assert cf.run(root, lambda t: sent.append(t) or False) == 0 and not sent
+    finish(root, 'a')
+    assert cf.run(root, lambda t: sent.append(t) or False) == 1
+    assert '判決 42' in sent[0] and state(root, 'a')['status'] == 'judged' and not state(root, 'a')['sent']
+    assert cf.run(root, lambda t: sent.append(t) or True) == 0 and state(root, 'a')['sent']       # 補發但唔重判
+    cf.run(root, lambda t: sent.append(t) or True)
+    assert len(sent) == 2
+
+
+def test_rule_cannot_change_or_come_after_result(root, tmp_path):
+    cf.register(root, 'a', judge(tmp_path), ['{result}'])
+    with pytest.raises(FileExistsError):
+        cf.register(root, 'a', judge(tmp_path))
+    (root / 'judges/a/judge.py').write_text('print("PASS")')
+    finish(root, 'a')
+    cf.run(root, lambda t: True)
+    assert state(root, 'a')['status'] == 'error'
+    finish(root, 'late')
+    with pytest.raises(ValueError):
+        cf.register(root, 'late', judge(tmp_path))
+
+
+def test_changed_dependency_or_argument_stops_judging(root, tmp_path):
+    dep = tmp_path / 'ruler.txt'
+    dep.write_text('old')
+    cf.register(root, 'dep', judge(tmp_path), ['{result}'], deps=[str(dep)])
+    cf.register(root, 'arg', judge(tmp_path), ['{result}'])
+    dep.write_text('new')
+    path = root / 'judges/arg/state.json'
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'args': ['elsewhere']}))
+    finish(root, 'dep')
+    finish(root, 'arg')
+    cf.run(root, lambda t: True)
+    assert {state(root, i)['status'] for i in ('dep', 'arg')} == {'error'}
+
+
+def test_job_finished_in_first_tick_is_not_swallowed(root):
+    finish(root, 'old')
+    cf.baseline(root)
+    finish(root, 'orphan')
+    sent = []
+    cf.run(root, lambda t: sent.append(t) or True)
+    assert len(sent) == 1 and 'orphan' in sent[0] and 'old' not in sent[0]
+
+
+def test_timeout_kills_the_judge(root, tmp_path, monkeypatch):
+    monkeypatch.setattr(cf, 'TIMEOUT', 1)
+    cf.register(root, 'slow', judge(tmp_path, 'import subprocess; subprocess.run(["sleep", "30"])'))
+    finish(root, 'slow')
+    cf.run(root, lambda t: True)
+    assert '超過' in state(root, 'slow')['text']
+
+
+def test_one_bad_judge_does_not_block_others(root, tmp_path):
+    cf.register(root, 'bad', judge(tmp_path, 'raise SystemExit("爛咗")'))
+    cf.register(root, 'good', judge(tmp_path), ['{result}'])
+    finish(root, 'bad')
+    finish(root, 'good')
+    sent = []
+    for _ in range(4):
+        cf.run(root, lambda t: sent.append(t) or True)
+    assert state(root, 'good')['status'] == 'judged' and state(root, 'bad')['status'] == 'error'
+    assert len(sent) == 2 and state(root, 'bad')['tries'] == 3
+
+
+def test_unjudged_job_is_flagged_once(root, tmp_path):
+    finish(root, 'old')
+    sent = []
+    cf.run(root, lambda t: sent.append(t) or True)
+    assert not sent                                   # 舊單唔補發
+    finish(root, 'orphan')
+    finish(root, 'dim-1-draw')
+    finish(root, 'live', 'hkjc_tabicl_prerace')
+    cf.run(root, lambda t: sent.append(t) or True)
+    cf.run(root, lambda t: sent.append(t) or True)
+    assert len(sent) == 1 and 'orphan' in sent[0] and 'dim-' not in sent[0] and 'live' not in sent[0]
