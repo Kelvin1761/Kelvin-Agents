@@ -113,6 +113,17 @@ def telegram_targets(audience: str = "primary") -> list[str]:
     return targets
 
 
+def _record_notice(message, status):
+    try:
+        skills = str(PROJECT_ROOT / '.agents' / 'skills')
+        if skills not in sys.path:
+            sys.path.insert(0, skills)
+        from shared_wong_choi.notice_intake import record
+        record(message, sender=Path(sys.argv[0]).stem, status=status)
+    except Exception:
+        pass
+
+
 def send_message(
     message: str,
     *,
@@ -174,6 +185,8 @@ def send_message(
             sent += 1
         if target_ok:
             sent_targets += 1
+    if audience == "primary":
+        _record_notice(message, "partial_failure" if failures and sent_targets else "request_failed" if failures else "sent")
     if failures:
         return {
             "ok": False,

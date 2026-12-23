@@ -7657,6 +7657,8 @@ def main(argv: list[str] | None = None) -> int:
             f"· fetch delay={fetch_delay()}s ===")
         if not check_data_root(runlog):
             runlog.finish("failed")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return EXIT_FAILED
         def _on_sigterm(signum, _frame):
             raise _TerminatedBySignal(signum)
@@ -7677,10 +7679,14 @@ def main(argv: list[str] | None = None) -> int:
             close_browser(runlog)
             runlog.data["interrupted_signal"] = "SIGTERM" if exc.signum == signal.SIGTERM else str(exc.signum)
             runlog.finish("interrupted")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return 128 + exc.signum
         except KeyboardInterrupt:
             close_browser(runlog)
             runlog.finish("interrupted")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return EXIT_FAILED
         except Exception as exc:  # noqa: BLE001
             # 一定要收 Chrome —— 中途炸咗留一個 headed 窗喺度，下一次 run 會撞
@@ -7688,6 +7694,8 @@ def main(argv: list[str] | None = None) -> int:
             close_browser(runlog)
             runlog.error(args.mode, f"{type(exc).__name__}: {exc}")
             runlog.finish("failed")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return EXIT_FAILED
         finally:
             if prev_sigterm is not None:

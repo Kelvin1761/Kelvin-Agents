@@ -5,6 +5,7 @@ AGENTS.md：Kelvin 睇得到嘅改動一定要有 dashboard 顯示。呢度只�
   * `<日>.investigate.json`（AI 調查員：Hydrogen 讀賽前原文、Python 核引文，2026-11-29）
   * `learning/hypotheses.jsonl`（假設帳）
   * `health_sweep/<日>.json`（每週健康巡查）
+  * `self_repair/boards.json`（每個板自動跟到邊，board_intake.py 每半個鐘寫）
   * `reviews/weekly/<日>.json`（每週 Opus 總結）
   * `learning/gap_report.json`（改善空間清單：填唔滿嘅輸入欄、可以重評嘅舊 REJECT；Kelvin：唔准假設已經做晒）
 每個 domain 只帶最近 7 日、精簡欄位（避免 snapshot 太大）。冇檔 = 照列「未有」，唔扮有。
@@ -495,5 +496,5 @@ def export_learning_board(root: Path | None = None) -> dict:
     return {"decision_center": center, "proposal_summary": proposal_summary, "schema_version": SCHEMA_VERSION, "status": "valid",
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
-            "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap,
+            "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap, "auto_follow": _optional_dict(root / "self_repair" / "boards.json"),
             "dimension_check": dimension_check(root)}

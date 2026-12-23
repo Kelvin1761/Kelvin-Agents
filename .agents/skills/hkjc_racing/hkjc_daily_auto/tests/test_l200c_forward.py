@@ -42,7 +42,7 @@ def test_paired_sealed_shadow_and_shared_calibration(tmp_path, monkeypatch):
 
 
 def test_freezes_and_notifies_once(tmp_path, monkeypatch):
-    test = replace(next(t for t in tracker.FORWARD_TESTS if t.key == 'l200c_shadow'), minimum=3)
+    test = replace(next(t for t in tracker.FORWARD_TESTS if t.key == 'l200c_shadow'), minimum=3, decided='')
     monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
     monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
     monkeypatch.setattr(f, 'paired', lambda *a: [('a', -1., 10, 0.), ('b', -1., 10, 0.), ('c', -1., 10, 0.)])

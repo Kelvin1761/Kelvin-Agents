@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -217,6 +218,20 @@ class ManifestCommandAdapter(ABC):
                 "source_payload": payload,
                 "stderr_tail": completed.stderr[-2000:],
             }
+            if target is RunState.FAILED and completed.returncode != 0 and not payload:
+                detail["stdout_tail"] = completed.stdout[-2000:]
+                pattern = re.compile(r"\b[A-Za-z_][\w.]*(?:Error|Exception)\b|error\s*:|denied|No space left|not found"
+                                     r"|No such file|Killed|失敗|出錯|錯誤", re.I)
+                error = None
+                for stream in (completed.stderr, completed.stdout):      # stderr 行先，唔好俾正常 stdout 遮住
+                    matches = [line.strip() for line in stream.splitlines() if pattern.search(line)]
+                    if matches:
+                        error = matches[-1]
+                        break
+                if error is None:
+                    last = next((line.strip() for line in reversed(completed.stderr.splitlines()) if line.strip()), "")
+                    error = f"無明確錯誤訊息，退出碼 {completed.returncode}" + (f"；stderr 最後一行：{last}" if last else "")
+                detail["error"] = error
             manifest.record_operation(request.operation, source_status, detail=detail)
             if self.spec.domain.value == "tennis":
                 for analysis in payload.get("source_analyses", []):

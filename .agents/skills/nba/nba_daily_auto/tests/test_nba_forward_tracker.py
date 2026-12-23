@@ -139,13 +139,14 @@ class FakeScript:
 
 
 def test_registry_covers_both_tests():
-    assert {t.test for t in tracker.FORWARD_TESTS} == {"BUF500", "BUF2500", "BAL500", "BAL2500", "FEATURED_BACKFILL", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE", "FEATURED_V2_ROLLBACK", "SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_LADBROKES", "OU_SGM_OVER"}
+    assert {t.test for t in tracker.FORWARD_TESTS} == {"FEATURED_BACKFILL", "3PM_BB", "M", "T", "F250", "F1000", "FU_AVG", "FU_EDGE", "S2", "V2_250", "V2_600", "RC", "MP", "SC", "SR", "M2F", "M3F", "AST", "FG3", "DS", "DS_I", "SGM_AV", "LS", "BP", "GAP", "LBE", "SBE", "BR3", "BR4", "H_GAP", "H_MIDBAND", "SGM_EDGE", "FEATURED_V2_ROLLBACK", "SGM_BUFFER", "OU_SGM_BUFFER", "OU_SGM_LADBROKES", "OU_SGM_OVER"}
     for t in tracker.FORWARD_TESTS:
         assert (REPO / t.script).is_file()
 
 
 def test_shadow_checkpoint_notifies_and_publishes(tmp_path, monkeypatch):
-    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'BUF500')
+    test = tracker.ForwardTest('shadow_buffer_500', '緩衝 shadow 中期', 'EXP-20261214-05',
+                               'docs/experiments/patches/nba_strategy/forward_eval.py', 'BUF500', '中期只報')
     sent, published = [], []
     class Script:
         def status(self, ledger, analysis):
@@ -401,12 +402,12 @@ def test_disagree_group_loads_once_and_timeout_isolated(tmp_path, monkeypatch, c
 
 def test_evaluation_not_ready_never_notifies(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'AV_H1')
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'DS')
     class Script:
         def status(self, *args):
-            return {'AV_H1': {'ready': True, 'bets': 150, 'checkpoint': {'bets': 150}}}
+            return {'DS': {'ready': True, 'bets': 150, 'checkpoint': {'bets': 150}}}
         def evaluate(self, *args, **kwargs):
-            return {'AV_H1': {'status': 'not_ready', 'bets': 149}}
+            return {'DS': {'status': 'not_ready', 'bets': 149}}
     monkeypatch.setattr(tracker, '_forward_board', lambda: SimpleNamespace(publish=lambda *a: None, row=lambda *a, **k: {}))
     sent = []
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),

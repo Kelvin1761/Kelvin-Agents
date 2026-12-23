@@ -1,0 +1,295 @@
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from shared_wong_choi import board_intake, notice_intake, self_repair_worker
+
+NOW = datetime.fromisoformat('2026-12-23T02:00:00+00:00')
+
+
+def put(root, path, value):
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(value), encoding='utf-8')
+
+
+def empty(root):
+    put(root, 'data_health/latest.json', {'date': '2026-12-23', 'sources': []})
+    put(root, 'data_health/alert_state.json', {'open': {}})
+    put(root, 'bugs/registry.json', {'bugs': []})
+    for day in ('21', '22', '23'):
+        put(root, f'bugs/daily/2026-12-{day}.json', {'candidates': []})
+    put(root, 'learning/gap_report.json', {'date': '2026-12-21', 'domains': {}})
+    for domain in board_intake.DOMAINS:
+        put(root, f'forward_tests/{domain}.json', {'domain': domain, 'tests': []})
+
+
+def test_age_and_job_exclusion(tmp_path):
+    empty(tmp_path)
+    put(tmp_path, 'data_health/latest.json', {'date': '2026-12-23', 'sources': [
+        {'domain': 'au', 'source': 'old', 'status': 'dead', 'error': 'broken'},
+        {'domain': 'au', 'source': 'old 有效行', 'status': 'dead'},
+        {'domain': 'au', 'source': 'new', 'status': 'error'},
+    ]})
+    put(tmp_path, 'data_health/alert_state.json', {'open': {
+        'src:au:old': '2026-12-21', 'src:au:old 有效行': '2026-12-20', 'src:au:new': '2026-12-22', 'job:au:job': '2026-12-01'}})
+    out = board_intake.collect(tmp_path, NOW)
+    assert [i['title'] for i in out['items']] == ['old、old 有效行']
+    assert out['items'][0]['first_seen'] == '2026-12-20'
+    assert 'broken' in out['items'][0]['evidence']
+
+
+def test_registry_gap_and_forward_are_conservative(tmp_path):
+    empty(tmp_path)
+    put(tmp_path, 'bugs/registry.json', {'bugs': [
+        {'id': 'AU-1', 'domain': 'au', 'title': 'repeat', 'status': 'open',
+         'daily_counts': {'2026-12-20': 1, '2026-12-23': 2}},
+        {'id': 'AU-2', 'domain': 'au', 'title': 'fixed', 'status': 'fixed',
+         'daily_counts': {'2026-12-20': 1, '2026-12-23': 2}},
+    ]})
+    put(tmp_path, 'learning/gap_report.json', {'date': '2026-12-21', 'domains': {'au': {'gaps': [
+        {'field': 'drop', 'source': 'x', 'why': '由 2026-W40 90% 跌到 20%'},
+        {'field': 'zero', 'source': 'x', 'why': '填充率 0%'},
+        {'field': 'gone', 'source': 'x', 'why': '2026-W51 冇咗呢欄（2026-W50 仲有）'},
+    ]}}})
+    put(tmp_path, 'forward_tests/au.json', {'domain': 'au', 'tests': [
+        {'key': 'a', 'label': 'ready', 'status': 'ready'},
+        {'key': 'b', 'label': 'stalled', 'status': 'stalled'},
+        {'key': 'c', 'label': 'blind', 'status': 'collecting', 'verdict': 'DO NOT READ'},
+    ]})
+    out = board_intake.collect(tmp_path, NOW)
+    assert {i['title']: i['route'] for i in out['items']} == {
+        'repeat': 'repair', 'gone': 'repair', 'drop': 'repair', 'ready': 'kelvin', 'stalled': 'repair'}
+    assert out['watch_only']['gaps'] == 1
+    assert all('2026-12' not in item['key'] for item in out['items'])
+
+
+def test_missing_and_corrupt_are_errors(tmp_path):
+    empty(tmp_path)
+    (tmp_path / 'forward_tests/au.json').write_text('{', encoding='utf-8')
+    (tmp_path / 'bugs/registry.json').unlink()
+    out = board_intake.collect(tmp_path, NOW)
+    assert out['errors']['forward'] and out['errors']['problem_board']
+
+
+def test_candidate_type_absence_is_reported(tmp_path):
+    empty(tmp_path)
+    put(tmp_path, 'bugs/daily/2026-12-23.json', {'candidates': [{'example': 'unknown'}]})
+    out = board_intake.collect(tmp_path, NOW)
+    assert not out['errors']['problem_board']
+    assert out['watch_only']['problem_board'] == 1
+    assert not out['items']
+
+
+def test_typed_candidates_and_missing_daily(tmp_path):
+    empty(tmp_path)
+    (tmp_path / 'bugs/daily/2026-12-23.json').unlink()
+    for day in ('21', '22'):
+        put(tmp_path, f'bugs/daily/2026-12-{day}.json', {'candidates': [
+            {'domain': 'au', 'example': 'broken field', 'normalized': 'brokenfield', 'count': 2}]})
+        put(tmp_path, f'reviews/au/2026-12-{day}.investigate.json', {'cases': [
+            {'findings_kept': [{'claim': 'broken field', 'type': 'data_gap'}]}]})
+    out = board_intake.collect(tmp_path, NOW)
+    assert not out['errors']['problem_board']
+    assert [x['title'] for x in out['items']] == ['broken field']
+    put(tmp_path, 'reviews/au/2026-12-22.investigate.json', {'cases': [
+        {'findings_kept': [{'claim': 'broken field', 'type': 'model_misuse'}]}]})
+    out = board_intake.collect(tmp_path, NOW)
+    assert not out['items'] and out['watch_only']['problem_board'] == 1
+    (tmp_path / 'bugs/daily/2026-12-22.json').unlink()
+    assert board_intake.collect(tmp_path, NOW)['errors']['problem_board']
+
+
+def test_queue_limit_and_rollover(tmp_path):
+    empty(tmp_path)
+    put(tmp_path, 'forward_tests/au.json', {'domain': 'au', 'tests': [
+        {'key': str(i), 'status': 'stalled'} for i in range(3)] + [{'key': 'ready', 'status': 'ready'}]})
+    first = board_intake.intake(tmp_path, NOW)
+    assert len(first) == 2
+    assert not board_intake.intake(tmp_path, NOW)
+    state = json.loads((tmp_path / 'self_repair/boards-state.json').read_text())
+    assert len(state['pending']) == 1
+    later = board_intake.intake(tmp_path, NOW + timedelta(days=1))
+    assert len(later) == 1
+    assert len(notice_intake.unfinished(tmp_path / 'self_repair')) == 3        # 維修隊用同一個函數攞單
+    row = json.loads((tmp_path / 'self_repair/boards.json').read_text())['boards']['forward']
+    assert (row['open'], row['queued'], row['needs_kelvin']) == (4, 3, 1)
+    assert all(json.loads(Path(p).read_text())['label'].startswith('notice.board.forward.') for p in first + later)
+
+
+def test_pending_item_that_healed_itself_is_dropped_but_not_when_unreadable(tmp_path):
+    empty(tmp_path)
+    put(tmp_path, 'forward_tests/au.json', {'domain': 'au', 'tests': [{'key': str(i), 'status': 'stalled'} for i in range(4)]})
+    board_intake.intake(tmp_path, NOW)
+    pending = lambda: json.loads((tmp_path / 'self_repair/boards-state.json').read_text())['pending']  # noqa: E731
+    (tmp_path / 'forward_tests/au.json').write_text('{', encoding='utf-8')
+    board_intake.intake(tmp_path, NOW)
+    assert len(pending()) == 2
+    put(tmp_path, 'forward_tests/au.json', {'domain': 'au', 'tests': []})
+    board_intake.intake(tmp_path, NOW)
+    assert not pending()
+
+
+def incident(tmp_path, status, **extra):
+    put(tmp_path, 'bugs/registry.json', {'version': 1, 'bugs': [
+        {'id': 'AU-1', 'domain': 'au', 'title': 'repeat', 'status': 'open', 'types': ['data_gap'], 'daily_counts': {'2026-12-20': 1, '2026-12-23': 2}}]})
+    bundle = board_intake.intake(tmp_path, NOW)[0]
+    data = json.loads(Path(bundle).read_text())
+    name = '2026-12-23-' + 'a' * 20
+    put(tmp_path, f'self_repair/ready/{name}.json', {
+        'incident_id': name, 'fingerprint': self_repair_worker.fingerprint(data), 'label': data['label'], 'bundle': bundle,
+        'status': status, **extra})
+    return data
+
+
+def bug(tmp_path):
+    return next(b for b in json.loads((tmp_path / 'bugs/registry.json').read_text())['bugs'] if b['id'] == 'AU-1')
+
+
+def test_released_fix_closes_the_bug_once_and_only_with_a_commit(tmp_path):
+    empty(tmp_path)
+    incident(tmp_path, 'ready')
+    board_intake.intake(tmp_path, NOW)
+    assert bug(tmp_path)['status'] == 'open'
+    name = next((tmp_path / 'self_repair/ready').glob('*.json'))
+    name.write_text(json.dumps({**json.loads(name.read_text()), 'status': 'saved', 'commit_sha': 'b' * 40,
+                                'verify_after': {'saved_at': NOW.isoformat()}}))
+    board_intake.intake(tmp_path, NOW)
+    assert (bug(tmp_path)['status'], bug(tmp_path)['commit']) == ('fixed', 'b' * 40)
+    data = json.loads((tmp_path / 'bugs/registry.json').read_text())
+    next(b for b in data['bugs'] if b['id'] == 'AU-1')['status'] = 'open'          # Kelvin 改返開
+    put(tmp_path, 'bugs/registry.json', data)
+    board_intake.intake(tmp_path, NOW)
+    assert bug(tmp_path)['status'] == 'open'
+
+
+def saved_incident(tmp_path, saved):
+    data = incident(tmp_path, 'saved', commit_sha='b' * 40, verify_after={
+        'job': 'x', 'saved_at': saved.isoformat(), 'deadline': (saved + timedelta(hours=24)).isoformat()})
+    path = next((tmp_path / 'self_repair/ready').glob('*.json'))
+    record = json.loads(path.read_text())
+    record['verify_after'].update(fingerprint=self_repair_worker.fingerprint(data), job=data['label'])
+    path.write_text(json.dumps(record))
+
+
+def verify(tmp_path, now):
+    return self_repair_worker.verify_saved(
+        tmp_path, board_intake.observations(tmp_path, now), lambda job: board_intake.freshness(tmp_path, job, now),
+        lambda text: {'ok': True, 'status': 'sent'}, now)[0]['status']
+
+
+def review_day(tmp_path, day, hit=False, status='ok', run='succeeded'):
+    put(tmp_path, f'reviews/au/{day}.investigate.json', {'status': status, 'cases': []})
+    put(tmp_path, f'bugs/daily/{day}.json', {'candidates': [], 'missing_domains': []})
+    put(tmp_path, 'bugs/last_run.json', {'completed_at': day + 'T23:00:00+11:00', 'status': run})
+    if hit:
+        data = json.loads((tmp_path / 'bugs/registry.json').read_text())
+        next(b for b in data['bugs'] if b['id'] == 'AU-1')['daily_counts'][day] = 1
+        put(tmp_path, 'bugs/registry.json', data)
+
+
+def test_fix_is_verified_only_by_a_later_completed_review(tmp_path):
+    empty(tmp_path)
+    saved_incident(tmp_path, NOW)
+    board_intake.intake(tmp_path, NOW)                                  # 登記冊已標 fixed，唔可以當證據
+    later = NOW + timedelta(days=2.2)
+    assert verify(tmp_path, later) == 'saved'
+    review_day(tmp_path, '2026-12-24')                                  # 分析可能上線前已做好
+    assert verify(tmp_path, later) == 'saved'
+    review_day(tmp_path, '2026-12-25', status='partial')
+    assert verify(tmp_path, later) == 'saved'
+    review_day(tmp_path, '2026-12-25')
+    put(tmp_path, 'reviews/au/2026-12-25.investigate.json', {'status': 'ok', 'cases': [{'error': 'no meeting'}]})
+    review = tmp_path / 'bugs/daily/2026-12-25.json'
+    review.write_text(review.read_text())
+    assert verify(tmp_path, later) == 'saved'
+    review_day(tmp_path, '2026-12-25', run='failed')
+    assert verify(tmp_path, later) == 'saved'
+    review_day(tmp_path, '2026-12-25')
+    assert verify(tmp_path, later) == 'verified'
+
+
+def test_recurrence_after_the_bug_was_closed_is_caught(tmp_path):
+    empty(tmp_path)
+    saved_incident(tmp_path, NOW)
+    board_intake.intake(tmp_path, NOW)
+    assert bug(tmp_path)['status'] == 'fixed'
+    review_day(tmp_path, '2026-12-24', hit=True)
+    assert verify(tmp_path, NOW + timedelta(days=2.2)) == 'saved'
+    review_day(tmp_path, '2026-12-25', hit=True)
+    assert verify(tmp_path, NOW + timedelta(days=2.2)) == 'regressed'
+
+
+def test_candidate_recurrence_needs_only_one_sighting(tmp_path):
+    empty(tmp_path)
+    item = {'board': 'problem_board', 'domain': 'au', 'identity': 'candidate:x', 'key': 'k'}
+    put(tmp_path, 'bugs/daily/2026-12-23.json', {'candidates': [{'domain': 'au', 'normalized': 'x', 'example': 'x', 'count': 1}]})
+    assert board_intake._last_seen(tmp_path, item, NOW) == board_intake._race_day(NOW.date())
+
+
+def test_field_recovery_needs_positive_evidence(tmp_path):
+    empty(tmp_path)
+    item = {'board': 'gaps', 'domain': 'au', 'identity': 'x:f', 'key': 'k'}
+    for row, expected in (({'week': None, 'gaps': []}, False), ({'week': '2026-W52', 'gaps': [], 'healthy': ['x:f'], 'measured_weeks': {'x:f': '2026-W49'}}, True)):
+        put(tmp_path, 'learning/gap_report.json', {'generated_at': NOW.isoformat(), 'domains': {'au': row}})
+        at = board_intake._clean_since(tmp_path, item, NOW)
+        assert (at is not None) is expected
+    assert at.date().isoformat() == '2026-11-30'        # 用嗰欄量度嘅星期，唔係報告日期
+
+
+def test_data_source_must_be_seen_healthy(tmp_path):
+    empty(tmp_path)
+    item = {'board': 'data_health', 'domain': 'au', 'identity': 'src', 'key': 'k'}
+    for status, expected in (('dormant', False), ('warn', False), ('ok', True)):
+        put(tmp_path, 'data_health/latest.json', {'date': '2026-12-24', 'generated_at': NOW.isoformat(), 'sources': [
+            {'domain': 'au', 'source': 'src 有效行', 'status': status}]})
+        assert (board_intake._clean_since(tmp_path, item, NOW) is not None) is expected
+
+
+def test_model_hypotheses_stay_with_research(tmp_path):
+    empty(tmp_path)
+    put(tmp_path, 'bugs/registry.json', {'bugs': [
+        {'id': 'H', 'domain': 'au', 'title': 'h', 'status': 'hypothesis', 'types': ['data_gap'],
+         'daily_counts': {'2026-12-22': 1, '2026-12-23': 1}}]})
+    out = board_intake.collect(tmp_path, NOW)
+    assert not out['items'] and out['watch_only']['problem_board'] == 1
+
+
+def test_ready_forward_test_cancels_its_repair_even_if_another_domain_is_broken(tmp_path):
+    empty(tmp_path)
+    put(tmp_path, 'forward_tests/au.json', {'domain': 'au', 'tests': [{'key': str(i), 'status': 'stalled'} for i in range(3)]})
+    board_intake.intake(tmp_path, NOW)
+    (tmp_path / 'forward_tests/nba.json').write_text('{', encoding='utf-8')
+    put(tmp_path, 'forward_tests/au.json', {'domain': 'au', 'tests': [{'key': str(i), 'status': 'ready'} for i in range(3)]})
+    assert not board_intake.intake(tmp_path, NOW + timedelta(days=1))
+    assert not notice_intake.unfinished(tmp_path / 'self_repair')
+    assert not json.loads((tmp_path / 'self_repair/boards-state.json').read_text())['pending']
+
+
+def test_fix_waiting_for_release_is_never_ticketed_again(tmp_path):
+    empty(tmp_path)
+    incident(tmp_path, 'ready')
+    for path in notice_intake.unfinished(tmp_path / 'self_repair'):
+        put(tmp_path, notice_intake.done_marker(path).relative_to(tmp_path), {'status': 'ready'})
+    later = NOW + timedelta(days=20)
+    review_day(tmp_path, '2027-01-11', hit=True)
+    review_day(tmp_path, '2027-01-12', hit=True)
+    for day in ('10',):
+        review_day(tmp_path, f'2027-01-{day}')
+    assert not board_intake.intake(tmp_path, later)
+    assert json.loads((tmp_path / 'self_repair/boards.json').read_text())['boards']['problem_board']['working'] == 1
+
+
+def test_digest_uses_the_problem_title(tmp_path, monkeypatch):
+    import types
+    empty(tmp_path)
+    incident(tmp_path, 'saved', commit_sha='b' * 40, expected_result='唔會再重複',
+             verify_after={'saved_at': NOW.isoformat()})
+    board_intake.intake(tmp_path, NOW)
+    sent = []
+    monkeypatch.setitem(sys.modules, 'racing_telegram', types.SimpleNamespace(
+        send_message=lambda text, audience: sent.append(text) or {'ok': True, 'status': 'sent'}))
+    assert notice_intake.daily_digest(tmp_path, NOW + timedelta(hours=6))
+    assert 'au・repeat：唔會再重複' in sent[0] and '📋 每日資料健康' in sent[0]

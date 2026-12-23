@@ -324,7 +324,18 @@ def _results(root: Path, name: str, races: dict) -> None:
     (m / f"{name}_全日賽果.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
+def test_slimmed_forward_tests_are_closed_without_verdict(tmp_path):
+    """EXP-20261223-06：停咗嘅測試顯示原因，唔再數、唔再自動判。"""
+    stopped = {"l200c_shadow", "form_patterns_shadow", "weight_rating_shadow", "group_rating_shadow",
+               "awt_figure_shadow", "trial_time_shadow", "purton_rival"}
+    assert {t.key for t in tracker.FORWARD_TESTS if "EXP-20261223-06" in t.decided} == stopped
+    for key in stopped:
+        item = tracker.progress(_test(key), root=tmp_path, ledger={}, state={})
+        assert item["status"] == "decided" and "停 forward" in item["note"]
+
+
 def test_purton_rival_counts_only_when_purton_rides_another_horse_in_the_same_race(tmp_path):
+    from dataclasses import replace
     import hkjc_purton_rival as pr
     _results(tmp_path, "2026-11-08_ShaTin", {1: [(1, "A001", "潘頓", 1), (2, "B002", "潘頓", 4), (3, "C003", "潘頓", 2)]})
     _results(tmp_path, "2026-11-11_HappyValley", {
@@ -336,7 +347,7 @@ def test_purton_rival_counts_only_when_purton_rides_another_horse_in_the_same_ra
     cases = pr.rival_cases(tmp_path, "2026-11-11")
     assert [(c["date"], c["horse"]) for c in cases] == [("2026-11-11", "A001")]
     assert pr.rival_cases(tmp_path, "2026-11-12") == []
-    item = tracker.progress(_test("purton_rival"), root=tmp_path, ledger={}, state={})
+    item = tracker.progress(replace(_test("purton_rival"), decided=""), root=tmp_path, ledger={}, state={})
     assert (item["count"], item["status"]) == (1, "collecting")
 
 

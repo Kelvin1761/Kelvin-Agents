@@ -404,9 +404,10 @@ if __name__ == "__main__":
 
 def test_l200c_fit_runs_outside_scheduler_lock(tmp_path, monkeypatch):
     import fcntl
+    from dataclasses import replace
     path = tmp_path / 'state.json'
     monkeypatch.setattr(sched, 'HK_RACING', tmp_path)
-    monkeypatch.setattr(sched.forward_tracker, 'FORWARD_TESTS', tuple(t for t in sched.forward_tracker.FORWARD_TESTS if t.kind == 'l200c'))
+    monkeypatch.setattr(sched.forward_tracker, 'FORWARD_TESTS', tuple(replace(t, decided='') for t in sched.forward_tracker.FORWARD_TESTS if t.kind == 'l200c'))
     monkeypatch.setattr(sched, 'forward_tracker_remind', lambda *a: None)
     def fit(test, state, root, stamp):
         with path.with_suffix('.lock').open('a') as lock:

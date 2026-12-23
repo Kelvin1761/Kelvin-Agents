@@ -34,6 +34,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -1689,7 +1690,8 @@ def _run_prerace_impl(
         return EXIT_FAILED
     step_exotic_shadow(meeting_dir, "prerace")
     try:
-        write_l200c_shadow(meeting_dir, snapshot)
+        if any(t.kind == "l200c" and not t.decided for t in forward_tracker.FORWARD_TESTS):
+            write_l200c_shadow(meeting_dir, snapshot)
     except Exception as exc:  # shadow is observational and must not block scoring
         log(f"⚠️ L200C shadow 寫入失敗：{type(exc).__name__}: {exc}")
     try:
@@ -2084,7 +2086,9 @@ def run_intraday(
     return EXIT_OK
 
 
-def pending_postrace_meetings(*, today: date | None = None) -> list[Path]:
+def pending_postrace_meetings(*, today: date | None = None, state: dict | None = None) -> list[Path]:
+    """未有覆盤報告，或者有報告但賽果證據未入帳（`settlement_retry`）嘅賽日。"""
+    meetings = (state or {}).get("meetings") or {}
     today = today or hk_today()
     pending = []
     if not HK_RACING.exists():
@@ -2101,7 +2105,9 @@ def pending_postrace_meetings(*, today: date | None = None) -> list[Path]:
             continue
         if not list(path.glob("Race_*_Logic.json")):
             continue
-        if is_materialized_file(path / "HKJC_Reflection_Report.md"):
+        if is_materialized_file(path / "HKJC_Reflection_Report.md") and not (
+            meetings.get(path.name) or {}
+        ).get("settlement_retry"):
             continue
         pending.append(path)
     return sorted(pending, key=lambda path: path.name)
@@ -2189,10 +2195,10 @@ def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path],
 
 def run_postrace(state: dict, state_path: Path) -> int:
     step_benter_stage2(benter_retry_meetings())
-    pending = pending_postrace_meetings()
+    pending = pending_postrace_meetings(state=state)
     retry_payload = state.get("pending_dashboard_refresh") or {}
     retry_dirs = [Path(path) for path in retry_payload.get("meeting_dirs", [])]
-    if not pending and not retry_dirs:
+    if not pending and not retry_dirs and not state.get("postrace_followup"):
         log("HKJC post-race: no pending analyzed meeting")
         set_control_outcome("dormant", reason="no_pending_postrace")
         return EXIT_OK
@@ -2314,6 +2320,9 @@ def run_postrace(state: dict, state_path: Path) -> int:
         except Exception as exc:  # noqa: BLE001
             log(f"settlement evidence pending {key}: {type(exc).__name__}: {exc}")
             overall = max(overall, EXIT_TEMPORARY)
+            # 報告已經寫咗；唔記低嘅話下次會當做完，證據同入庫永遠漏咗。
+            state["meetings"].setdefault(key, {})["settlement_retry"] = True
+            save_state(state_path, state)
             continue
         state["meetings"].setdefault(key, {}).update(
             {
@@ -2322,6 +2331,7 @@ def run_postrace(state: dict, state_path: Path) -> int:
                 "settlement_evidence": settlement,
             }
         )
+        state["meetings"][key].pop("settlement_retry", None)
         mirror = mirror_meeting(meeting_dir)
         results = store_meeting_results(meeting_dir)
         log(f"results-db {meeting_dir.name}: {results['stored']}")
@@ -2337,28 +2347,41 @@ def run_postrace(state: dict, state_path: Path) -> int:
         forward_tracker_remind(state, state_path)
 
     dashboard_targets = sorted({*retry_dirs, *completed}, key=lambda path: str(path))
-    if dashboard_targets:
-        refreshed = refresh_dashboard_after_results(
+    # 網站未更新成功就欠住收尾（完成通知、段速表、校準）；下次重試成功嗰刻先一次過補。
+    owed = sorted({*state.get("postrace_followup", []), *(str(path) for path in completed)})
+    state["postrace_followup"] = owed
+    save_state(state_path, state)
+    if dashboard_targets or owed:
+        refreshed = not dashboard_targets or refresh_dashboard_after_results(
             state, state_path, meeting_dirs=dashboard_targets
         )
         if not refreshed:
-            notify(
-                "⚠️ HKJC 覆盤已完成，但 dashboard 更新失敗；"
-                "排程會自動重試。\n"
-                + "、".join(path.name for path in dashboard_targets)
-            )
+            # 補跑會密密重試：同一批賽日每個香港日只報一次。
+            alert = [hk_today().isoformat(), *(path.name for path in dashboard_targets)]
+            if state.get("dashboard_refresh_alert") != alert:
+                sent = notify(
+                    "⚠️ HKJC 覆盤已完成，但 dashboard 更新失敗；"
+                    "排程會自動重試。\n"
+                    + "、".join(path.name for path in dashboard_targets)
+                )
+                if sent:
+                    state["dashboard_refresh_alert"] = alert
+                    save_state(state_path, state)
             set_control_outcome("partial", reason="dashboard_refresh_pending")
             return max(overall, EXIT_TEMPORARY)
-        for meeting_dir in completed:
+        for meeting_dir in map(Path, owed):
             # 覆盤完成係內容 —— Kelvin + Heison（2026-11-05 Kelvin 定）。
             notify(
                 f"🏁 HKJC 覆盤完成｜{meeting_dir.name}\n"
                 "正式賽果已對齊賽前預測；已由 Wong Choi dashboard 移除已完成賽日。",
                 audience="content",
             )
-        if completed:
+        if owed:
             update_pit_sections_async()     # 全部賽日入咗庫先更新一次段速表
             update_calibration_shadow_async()   # 校準機率 shadow（EXP-20261125-07）
+        # 做完先銷帳：中途斷咗下次會再做（寧願重覆一次通知，唔好永久漏）。
+        state.pop("postrace_followup", None)
+        save_state(state_path, state)
     if overall == EXIT_TEMPORARY:
         set_control_outcome("partial", reason="results_pending")
     else:
@@ -2825,7 +2848,7 @@ def run_l200c_forward(state_path: Path) -> None:
         before = load_state(state_path).get(forward_tracker.STATE_KEY, {})
         calculated = copy.deepcopy(before)
         for test in forward_tracker.FORWARD_TESTS:
-            if test.kind == "l200c":
+            if test.kind == "l200c" and not test.decided:
                 forward_tracker._judge_l200c(test, calculated, HK_RACING, stamp)
             elif test.kind == "fix1213":
                 forward_tracker._judge_fix1213(test, calculated, HK_RACING, stamp)
@@ -3145,9 +3168,78 @@ def _clear_skip(lock_path: Path, mode: str) -> None:
         _save_skips(lock_path, data)
 
 
+def _pending_dir(state_path: Path) -> Path:
+    return state_path.with_name(state_path.name + ".pending-fixed")
+
+
+def _mark_fixed_pending(state_path: Path, mode: str, target: date) -> None:
+    """Each blocked invocation gets its own marker, avoiding lost concurrent writes."""
+    folder = _pending_dir(state_path)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{mode}_{target.isoformat()}_{uuid.uuid4().hex}").touch(exist_ok=False)
+
+
+def _fixed_pending(state_path: Path, today: date) -> dict[str, list[Path]]:
+    result: dict[str, list[Path]] = {"postrace": [], "watch": []}
+    folder = _pending_dir(state_path)
+    if not folder.is_dir():
+        return result
+    for path in folder.iterdir():
+        match = re.fullmatch(r"(postrace|watch)_(\d{4}-\d{2}-\d{2})_[0-9a-f]{32}", path.name)
+        if not match:
+            continue
+        try:
+            target = date.fromisoformat(match.group(2))
+        except ValueError:
+            continue
+        if target < today - timedelta(days=2):
+            path.unlink(missing_ok=True)
+            log(f"HKJC {match.group(1)} 待補標記過期：{target}")
+        elif target <= today:
+            result[match.group(1)].append(path)
+    return result
+
+
+def _clear_fixed_pending(markers: list[Path]) -> None:
+    for marker in markers:
+        marker.unlink(missing_ok=True)
+
+
+def _catch_up_fixed(state: dict, state_path: Path) -> list[str]:
+    """補跑失敗只留低標記俾下一格再試；絕對唔可以擋住 recovery 自己嘅工作。"""
+    failed: list[str] = []
+    try:
+        pending = _fixed_pending(state_path, hk_today())
+    except OSError as exc:
+        log(f"⚠️ HKJC 待補標記讀唔到：{exc}")
+        return ["marker_io"]
+    for mode in ("postrace", "watch"):
+        markers = pending[mode]
+        if not markers:
+            continue
+        log(f"HKJC {mode} 補跑：{len(markers)} 個待補標記")
+        try:
+            code = run_postrace(state, state_path) if mode == "postrace" else run_watch(state, state_path)
+        except Exception as exc:  # noqa: BLE001 — 一樣出錯唔可以連累另一樣同 recovery
+            log(f"⚠️ HKJC {mode} 補跑出錯：{type(exc).__name__}: {exc}")
+            failed.append(mode)
+            continue
+        if code != EXIT_OK:
+            log(f"HKJC {mode} 補跑未成功（code {code}），標記留低下次再試")
+            failed.append(mode)
+            continue
+        try:
+            _clear_fixed_pending(markers)
+        except OSError as exc:
+            log(f"⚠️ HKJC {mode} 待補標記清唔到：{exc}")
+            failed.append(mode)
+    return failed
+
+
 def main(argv: list[str] | None = None) -> int:
     _PRERACE_STEPS.clear()
     args = parse_args(argv)
+    target_date = hk_today()
     _CONTROL_OUTCOME.clear()
     if (args.mode == "intraday" and not args.meeting_url and not args.force
             and _intraday_must_be_dormant(now_local(), LOCK_WAIT_SECONDS)):
@@ -3173,6 +3265,8 @@ def main(argv: list[str] | None = None) -> int:
             handed_over = first_pid is not None and _holder_pid(lock_path) != first_pid
             if handed_over:
                 holder = f"{holder}（等緊嗰陣換過手，之前係 {before}）"
+            if args.mode in {"postrace", "watch"}:
+                _mark_fixed_pending(args.state_file, args.mode, target_date)
             skips = _record_skip(lock_path, args.mode, holder)
             total_wait = LOCK_WAIT_SECONDS + (POSTRACE_RETRY_WAIT_SECONDS if retry_postrace else 0)
             log(f"HKJC {args.mode} 等咗最多 {total_wait}s 都攞唔到鎖：{holder}"
@@ -3196,6 +3290,8 @@ def main(argv: list[str] | None = None) -> int:
         _write_holder(lock_path, args.mode)
         _clear_skip(lock_path, args.mode)
         state = load_state(args.state_file)
+        fixed_markers = (_fixed_pending(args.state_file, hk_today()).get(args.mode, [])
+                         if args.mode in {"postrace", "watch"} else [])
         meeting = _meeting_from_url(args.meeting_url) if args.meeting_url else None
         try:
             if args.mode == "watch":
@@ -3211,7 +3307,12 @@ def main(argv: list[str] | None = None) -> int:
             elif args.mode == "intraday":
                 code = run_intraday(state, args.state_file, meeting=meeting)
             elif args.mode == "recovery":
+                failed_catchup = _catch_up_fixed(state, args.state_file)
+                _CONTROL_OUTCOME.clear()
                 code = run_recovery(state, args.state_file)
+                if failed_catchup and code == EXIT_OK:
+                    # 唔可以報 dormant：可靠度會當之前撞鎖已經補返。
+                    set_control_outcome("partial", reason="fixed_catchup_failed", modes=failed_catchup)
                 if code == EXIT_OK and state.get("weekly_forward_pending") and not state.get("weekly_review_ready"):
                     code = run_weekly(state, args.state_file, args.candidate_gate)
             elif args.mode == "postrace":
@@ -3222,6 +3323,8 @@ def main(argv: list[str] | None = None) -> int:
                 code = run_monthly_review_reminder(state, args.state_file)
             else:
                 code = run_weekly(state, args.state_file, args.candidate_gate)
+            if code == EXIT_OK and fixed_markers:
+                _clear_fixed_pending(fixed_markers)
         except Exception as exc:  # noqa: BLE001
             log(f"HKJC {args.mode} failed: {type(exc).__name__}: {exc}")
             notify(f"❌ HKJC {args.mode} automation failed：{type(exc).__name__}: {exc}")

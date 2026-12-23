@@ -139,7 +139,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       setFocusedElementForTest: (value) => { document.activeElement = value; },
       setSeenAutoVersionForTest: (value) => { sessionStorage.setItem('wc_nba_auto_version', value); },
       calcProfit,
-      pfPeriod, pfSum, renderPortfolioWorkspace, renderDailyProblemBoard, renderLearningBoard,
+      pfPeriod, pfSum, renderPortfolioWorkspace, renderDailyProblemBoard, lbFollow: typeof lbFollow === 'function' ? lbFollow : null, renderLearningBoard,
       setPortfolioForTest: (value) => { portfolioSnapshot = value; },
       setPfViewForTest: (granularity, offset = 0) => { pfGranularity = granularity; pfOffset = offset; },
       mergeBetStateMaps,
@@ -3350,6 +3350,19 @@ test('daily problem board shows missing reviews for all domains', () => {
   const html = t.renderDailyProblemBoard();
   assert.match(html, /每日問題板/);
   assert.equal((html.match(/未有覆盤/g) || []).length, 4);
+});
+
+
+test('boards show automatic follow-up, escape text and flag stale status', () => {
+  const row = {queued: 1, working: 0, fixed: 2, failed: 0, needs_kelvin: 1, errors: 0,
+    items: [{title: '<b>x</b>', domain: 'au', status_text: '排緊隊'}]};
+  const board = (at) => ({learning_board: {auto_follow: {checked_at: at, boards: {problem_board: row}}}});
+  const fresh = loadTemplateFunctions(board(new Date().toISOString()));
+  const html = fresh.renderDailyProblemBoard();
+  assert.match(html, /自動跟進：排緊隊 1・修好 2・等你決定 1/);
+  assert.match(html, /&lt;b&gt;x/);
+  assert.equal(fresh.lbFollow('gaps'), '');
+  assert.match(loadTemplateFunctions(board('2026-01-01T00:00:00Z')).lbFollow('problem_board'), /自動跟進過期/);
 });
 
 

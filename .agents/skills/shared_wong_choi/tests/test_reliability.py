@@ -100,3 +100,34 @@ def test_lock_skip_superseded_by_later_success_is_not_a_failure(tmp_path: Path):
     nba = collect_reliability(tmp_path, now=datetime(2026, 8, 26, tzinfo=timezone.utc))["domains"]["nba"]
     assert nba["superseded_locked"] == 1
     assert (nba["slots"], nba["healthy"], nba["failed_or_partial"]) == (3, 1, 2)
+
+
+def test_hkjc_lock_reason_and_midnight_grace(tmp_path: Path):
+    def record(slot, mode, target, at, state, payload=None):
+        path = tmp_path / "runs" / "hkjc" / slot / "attempt-1.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"idempotency_key": slot, "mode": mode,
+            "target_date": target, "completed_at": at, "state": state,
+            "operations": [{"detail": {"source_payload": payload or {}}}]}))
+
+    locked = {"status": "blocked", "reason": "scheduler_locked"}
+    record("a", "recovery", "2026-08-25", "2026-08-25T15:55:00+00:00", "blocked", locked)
+    record("b", "recovery", "2026-08-26", "2026-08-25T16:30:00+00:00", "succeeded")
+    record("c", "watch", "2026-08-25", "2026-08-25T15:55:00+00:00", "blocked", locked)
+    record("d", "watch", "2026-08-26", "2026-08-25T16:30:00+00:00", "succeeded")
+    record("e", "postrace", "2026-08-25", "2026-08-25T10:00:00+00:00", "blocked", locked)
+    record("f", "postrace", "2026-08-25", "2026-08-25T11:00:00+00:00", "succeeded")
+    record("g", "recovery", "2026-08-24", "2026-08-24T15:00:00+00:00", "blocked", locked)
+    report = collect_reliability(tmp_path, now=datetime(2026, 8, 26, tzinfo=timezone.utc))["domains"]["hkjc"]
+    assert report["superseded_locked"] == 2
+    assert report["failed_or_partial"] == 2
+
+
+def test_nba_postgame_midnight_grace_requires_success_within_two_hours(tmp_path: Path):
+    _poll(tmp_path, "a", "blocked", "2026-08-25T23:55:00+00:00", "skipped_locked")
+    _poll(tmp_path, "b", "succeeded", "2026-08-26T00:15:00+00:00", target="2026-08-26")
+    _poll(tmp_path, "c", "blocked", "2026-08-26T23:55:00+00:00", "skipped_locked", target="2026-08-26")
+    _poll(tmp_path, "d", "succeeded", "2026-08-27T02:00:01+00:00", target="2026-08-27")
+    report = collect_reliability(tmp_path, now=datetime(2026, 8, 28, tzinfo=timezone.utc))["domains"]["nba"]
+    assert report["superseded_locked"] == 1
+    assert report["failed_or_partial"] == 1

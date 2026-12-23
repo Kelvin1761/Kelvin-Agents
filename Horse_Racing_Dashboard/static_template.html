@@ -5388,7 +5388,20 @@ function renderDailyProblemBoard() {
   const lb = DASHBOARD_DATA.learning_board || {};
   const generated = Date.parse(lb.generated_at || "");
   const stale = lb.status === "stale" || !Number.isFinite(generated) || Date.now() - generated > 36 * 60 * 60 * 1000;
-  return `<section class="pf-panel">${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}<h2 class="pf-h2">每日問題板 <small>最近 7 日 · 每類最多顯示 5 項</small></h2><div class="calib-grid">${cards}</div></section>`;
+  return `<section class="pf-panel">${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}<h2 class="pf-h2">每日問題板 <small>最近 7 日 · 每類最多顯示 5 項</small></h2>${lbFollow('problem_board')}<div class="calib-grid">${cards}</div></section>`;
+}
+
+// 每日板下面嗰行「🤖 自動跟進」：只抄 self_repair/boards.json，唔重計
+function lbFollow(board) {
+  const follow = DASHBOARD_DATA.learning_board?.auto_follow, row = follow?.boards?.[board];
+  if (!row) return '';
+  const at = Date.parse(follow.checked_at || '');
+  if (!Number.isFinite(at) || Date.now() - at > 26 * 60 * 60 * 1000) return '<p class="lb-tag lb-tag--bad">自動跟進過期</p>';
+  const parts = [['排緊隊', row.queued], ['處理緊', row.working], ['修好', row.fixed], ['自動修唔到', row.failed], ['等你決定', row.needs_kelvin], ['讀唔到嘅報告', row.errors]]
+    .filter(([, n]) => Number(n) > 0).map(([label, n]) => `${label} ${Number(n)}`);
+  const items = (row.items || []).map(i => `<li>${esc(String(i.domain || '').toUpperCase())}・${esc(i.title)}：${esc(i.status_text)}</li>`).join('');
+  const head = `🤖 自動跟進：${parts.length ? parts.join('・') : (Number(row.open) ? `未解決 ${Number(row.open)}，已查過` : '而家冇嘢要跟')}`;
+  return items ? `<details class="lb-more"><summary>${head}</summary><ul class="lb-list">${items}</ul></details>` : `<p class="calib-card__meta">${head}</p>`;
 }
 
 function renderLearningBoard(section = null) {
@@ -5426,12 +5439,13 @@ function renderLearningBoard(section = null) {
   const dcRows = Array.isArray(dc?.dimensions) ? dc.dimensions.filter(d => d && d.label && d.conclusion) : [];
   const dcX = v => v && [v.best, v.lo, v.hi].every(Number.isFinite) ? `${v.best.toFixed(2)} 倍（${v.lo.toFixed(2)}–${v.hi.toFixed(2)}）` : '未能計算';
   const dcCard = dcRows.length ? `<article class="calib-card" style="min-width:0;overflow-wrap:anywhere"><h3>香港馬維度體檢 <small>未入分・只供研究</small></h3><p class="calib-card__meta">${esc(String(dc.generated_at || '').slice(0, 10))} 更新・${esc(dc.date_from)} 至 ${esc(dc.date_to)}・${lbN(dc.races)} 場</p>${dcRows.map(d => `<details style="font-size:.85rem;margin:.45rem 0"><summary><b>${esc(d.label)}</b>：${esc(d.conclusion)}</summary>${d.multiplier ? `<ul class="lb-list"><li>探索估計倍率（95% 區間）：${dcX(d.multiplier)}；1 倍＝同現時整體尺度一致</li>${Object.entries(d.venue?.best || {}).map(([k, v]) => `<li>${esc(k)}：${dcX(v)}</li>`).join('')}</ul>` : ''}</details>`).join('')}<p class="calib-card__meta">呢度只係搵線索，唔會自動改評分；要改分必須另外重跑引擎同做前向測試。</p></article>` : '';
-  const gapPanel = (gapHtml || dcCard) ? `<section class="pf-panel"><h2 class="pf-h2">改善空間 <small>${esc(gr?.date || '')} · 缺資料嘅欄位同值得重測嘅方法</small></h2><div class="calib-grid">${repairHtml}${dcCard}${gapHtml}</div></section>` : '';
+  const gapPanel = (gapHtml || dcCard) ? `<section class="pf-panel"><h2 class="pf-h2">改善空間 <small>${esc(gr?.date || '')} · 缺資料嘅欄位同值得重測嘅方法</small></h2>${lbFollow('gaps')}<div class="calib-grid">${repairHtml}${dcCard}${gapHtml}</div></section>` : '';
   const generated = Date.parse(lb.generated_at || "");
   const stale = lb.status === "stale" || !Number.isFinite(generated) || Date.now() - generated > 36 * 60 * 60 * 1000;
   const review = `<section class="pf-panel">
       ${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}
       <h2 class="pf-h2">每日覆盤 <small>賽果、預測偏差同已核實嘅賽前線索</small></h2>
+      <p class="calib-card__meta">🤖 捉到嘅資料錯漏會自動入每日問題板跟進</p>
       ${weekly}
       <div class="lb-tabs" role="group" aria-label="範疇">${tabs}</div>
       ${dayHtml}
@@ -5540,6 +5554,7 @@ function renderForwardBoard() {
   const staleNote = fb.status === 'stale' ? ' · ⚠️ 讀取失敗，顯示上次數字' : '';
   return `<section class="pf-panel">
       <h2 class="pf-h2">前向測試 <small>按預定樣本量收集新賽事，夠數會經 Telegram 通知${staleNote}</small></h2>
+      ${lbFollow('forward')}
       <div class="fb-summary">${sumHtml}</div>
       <div class="lb-tabs" role="group" aria-label="Forward 範疇">${tabs}</div>
       ${domHead}
@@ -5971,6 +5986,7 @@ function renderDecisionCenter(part) {
     ${wcStudyRows(d,stale)}
     <div class="wc-research-state"><b>自動研究 · ${esc(status)}</b>${work?`<span>${esc(work)}</span>`:''}${breakdown}</div>
     <div class="wc-head"><h2 class="pf-h2">每日資料健康</h2><small>${esc(checkedAt)}</small></div>
+    ${lbFollow('data_health')}
     <div class="wc-health-grid">${cards}</div>
     ${alerts.length?`<p class="wc-caution">${esc(alerts.join(' · '))}</p>`:''}
   </section>`;

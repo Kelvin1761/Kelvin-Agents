@@ -65,3 +65,22 @@ def test_rate_limit_is_retried(monkeypatch):
     err = urllib.error.HTTPError("u", 429, "Too Many", {}, io.BytesIO(b"{}"))
     calls = _setup(monkeypatch, [err, {"ok": True}])
     assert rt.send_message("hello")["status"] == "sent" and len(calls) == 2
+
+
+def test_intake_primary_and_content_exclusion(monkeypatch):
+    _setup(monkeypatch, [{'ok': True}, {'ok': True}])
+    calls = []
+    monkeypatch.setattr(rt, '_record_notice', lambda message, status: calls.append((message, status)))
+    assert rt.send_message('hello')['status'] == 'sent'
+    assert rt.send_message('content', audience='content')['status'] == 'sent'
+    assert calls == [('hello', 'sent')]
+
+
+def test_intake_error_does_not_change_send_result(monkeypatch):
+    _setup(monkeypatch, [{'ok': True}])
+    sys.path.insert(0, str(rt.PROJECT_ROOT / ".agents" / "skills"))
+    from shared_wong_choi import notice_intake
+    def fail(*args, **kwargs):
+        raise RuntimeError('intake unavailable')
+    monkeypatch.setattr(notice_intake, 'record', fail)
+    assert rt.send_message('hello')['status'] == 'sent'

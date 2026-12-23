@@ -26,19 +26,18 @@ def candidate(tmp_path):
 
 
 def setup(monkeypatch):
-    monkeypatch.setattr(saver, 'release_busy', lambda control: False)
+    monkeypatch.setattr(saver, 'notify', lambda message: None)
+    monkeypatch.setattr(saver.worker, 'tool_env', lambda extra=(): [])
     monkeypatch.setattr(saver.worker.Worker, 'changes', lambda *args: (['tests/test_fix.py'], 'diff'))
     monkeypatch.setattr(saver.review_ai, '_claude', lambda *args, **kwargs: ('SAVE\nSafe.', ''))
 
 
-def test_dry_run_and_busy_do_not_call_claude(tmp_path, monkeypatch):
+def test_dry_run_does_not_call_claude(tmp_path, monkeypatch):
     candidate(tmp_path)
     setup(monkeypatch)
     claude = Mock(side_effect=AssertionError('should not run'))
     monkeypatch.setattr(saver.review_ai, '_claude', claude)
     assert saver.run(tmp_path, tmp_path, True)['status'] == 'dry_run'
-    monkeypatch.setattr(saver, 'release_busy', lambda control: True)
-    assert saver.run(tmp_path, tmp_path)['status'] == 'skipped_release_busy'
     claude.assert_not_called()
 
 
@@ -136,7 +135,6 @@ def test_interrupted_saving_is_never_retried(tmp_path, monkeypatch, alive):
     path.write_text(json.dumps(record))
     setup(monkeypatch)
     monkeypatch.setattr(saver, 'pid_alive', lambda pid: alive)
-    monkeypatch.setattr(saver, 'release_busy', Mock(side_effect=AssertionError('must check recovery first')))
     save = Mock(side_effect=AssertionError('save must not run'))
     monkeypatch.setattr(saver.subprocess, 'run', save)
     alerts = []
@@ -146,3 +144,21 @@ def test_interrupted_saving_is_never_retried(tmp_path, monkeypatch, alive):
     assert json.loads(path.read_text())['status'] == ('saving' if alive else 'needs_opus')
     assert bool(alerts) is not alive
     save.assert_not_called()
+
+
+def test_saved_repair_tells_kelvin_no_followup_and_tier_two_gets_strict_rules(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    name = sorted(saver.worker._OPUS_PATHS)[0]
+    record = json.loads(path.read_text())
+    record['changed_files'] = [name]
+    path.write_text(json.dumps(record))
+    prompts, sent = [], []
+    monkeypatch.setattr(saver.worker.Worker, 'changes', lambda *a: ([name], 'diff'))
+    monkeypatch.setattr(saver.review_ai, '_claude', lambda prompt, *a, **k: prompts.append(prompt) or ('SAVE', ''))
+    monkeypatch.setattr(saver, 'notify', sent.append)
+    monkeypatch.setattr(saver.subprocess, 'run', lambda cmd, **k: subprocess.CompletedProcess(
+        cmd, 0, json.dumps({'automation_status': 'completed', 'status': 'merged', 'commit': SHA}), ''))
+    assert saver.run(tmp_path, tmp_path)['status'] == 'saved'
+    assert saver.TIER2_RULES in prompts[0]
+    assert len(sent) == 1 and '唔使你跟進' in sent[0]

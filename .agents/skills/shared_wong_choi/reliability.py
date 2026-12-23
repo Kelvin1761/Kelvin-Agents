@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -66,7 +66,8 @@ def _domain_reliability(root: Path, domain: Domain, cutoff: datetime,
             return False
         for op in item.get("operations") or []:
             payload = (op.get("detail") or {}).get("source_payload") or {}
-            if isinstance(payload, dict) and payload.get("status") == "skipped_locked":
+            if isinstance(payload, dict) and (payload.get("status") == "skipped_locked"
+                    or (payload.get("status") == "blocked" and payload.get("reason") == "scheduler_locked")):
                 return True
         return False
 
@@ -76,13 +77,29 @@ def _domain_reliability(root: Path, domain: Domain, cutoff: datetime,
         t = _aware(str(item.get("completed_at") or ""))
         if t and (k not in later_success or t > later_success[k]):
             later_success[k] = t
-    superseded = [
-        item for item in terminal
-        if _skipped_locked(item)
-        and (later_success.get((item.get("mode"), item.get("target_date")))
-             or datetime.min.replace(tzinfo=timezone.utc))
-        > (_aware(str(item.get("completed_at") or "")) or datetime.max.replace(tzinfo=timezone.utc))
-    ]
+    def superseded_by_success(item):
+        completed = _aware(str(item.get("completed_at") or ""))
+        if completed is None:
+            return False
+        same_day = later_success.get((item.get("mode"), item.get("target_date")))
+        if same_day and same_day > completed:
+            return True
+        # Only known frequent pollers get the cross-date grace; fixed slots do not.
+        poller = (domain, item.get("mode"))
+        if poller not in {(Domain.HKJC, "recovery"), (Domain.NBA, "postgame")}:
+            return False
+        try:
+            next_date = (date.fromisoformat(item.get("target_date")) + timedelta(days=1)).isoformat()
+        except (TypeError, ValueError):
+            return False
+        later = sorted(((t, row) for row in healthy
+                        if row.get("mode") == item.get("mode")
+                        and (t := _aware(str(row.get("completed_at") or "")))
+                        and t > completed), key=lambda pair: pair[0])
+        return bool(later and later[0][1].get("target_date") == next_date
+                    and later[0][0] - completed <= timedelta(hours=2))
+
+    superseded = [item for item in terminal if _skipped_locked(item) and superseded_by_success(item)]
     if superseded:
         ids = {id(item) for item in superseded}
         terminal = [item for item in terminal if id(item) not in ids]

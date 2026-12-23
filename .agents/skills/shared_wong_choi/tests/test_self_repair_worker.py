@@ -286,7 +286,6 @@ def test_baseline_must_show_test_failure(env, baseline_rc, baseline_output):
 
 @pytest.mark.parametrize('check', [
     {'registered': None},
-    {'registered': True, 'fresh': True, 'state': 'failed'},
 ])
 def test_job_freshness_fails_closed(env, check):
     packet, make, _, _ = env
@@ -420,19 +419,20 @@ def test_unregistered_job_is_recorded_without_blocking(env):
     assert result['status'] == 'ready'
 
 
-def test_stale_nonfailed_job_does_not_block(env):
+@pytest.mark.parametrize('state', ['succeeded', 'failed'])
+def test_still_broken_job_is_recorded_but_does_not_block_its_own_repair(env, state):
     packet, make, _, _ = env
 
     class Stale(FakeRunner):
         def __call__(self, cmd, cwd=None, timeout=None):
             if '-c' in cmd and 'job_freshness' in cmd[cmd.index('-c') + 1]:
                 return subprocess.CompletedProcess(cmd, 0, json.dumps(
-                    {'label': cmd[-1], 'registered': True, 'fresh': False, 'state': 'succeeded'}), '')
+                    {'label': cmd[-1], 'registered': True, 'fresh': False, 'state': state}), '')
             return super().__call__(cmd, cwd=cwd, timeout=timeout)
 
     result = make(Stale()).process(*packet())
     assert result['freshness']['fresh'] is False
-    assert result['status'] == 'needs_opus'
+    assert result['status'] == 'ready'
 
 
 def test_saved_verification_paths_and_idempotency(env):
@@ -472,7 +472,7 @@ def test_saved_verified_only_after_deadline(env):
                          'completed_at': (saved + timedelta(hours=2)).isoformat()}
     assert worker.verify_saved(control, [], check, notify, saved + timedelta(hours=3))[0]['status'] == 'saved'
     outcome = worker.verify_saved(control, [], check, notify, saved + timedelta(hours=24))[0]
-    assert outcome['status'] == 'verified' and outcome['verification_reason'] == 'deadline'
+    assert outcome['status'] == 'verified' and outcome['verification_reason'] == 'healthy run after release'
 
 
 
@@ -541,16 +541,16 @@ def test_after_requires_exact_passed_node(env, output):
     assert make(NotPassed()).process(*packet())['status'] == 'needs_opus'
 
 
-def test_recurrence_window_includes_deadline_but_not_after(env):
+def test_recurrence_after_deadline_still_counts_until_verified(env):
     packet, make, control, _ = env
     saved = datetime(2026, 12, 15, tzinfo=timezone.utc)
     result = make(FakeRunner()).process(*packet())
     worker.mark_saved(result['incident_id'], 'a' * 40, saved, control=control)
     cause = {'label': 'job', 'state': 'failed', 'exit': 1, 'error': 'ValueError'}
     event = {'cause': cause, 'at': (saved + timedelta(hours=24, seconds=1)).isoformat()}
-    row = worker.verify_saved(control, [event], lambda job: {}, lambda msg: pytest.fail('late alert'),
+    row = worker.verify_saved(control, [event], lambda job: {}, lambda msg: {'ok': True},
                               saved + timedelta(hours=25))[0]
-    assert row['status'] == 'verified'
+    assert row['status'] == 'regressed'
 
 
 def test_scoring_overlap_and_scan_failure_stop(env, monkeypatch):
@@ -733,7 +733,7 @@ def test_input_producer_change_escalates_to_kelvin(env, name):
 
 
 @pytest.mark.parametrize('name', sorted(worker._OPUS_PATHS))
-def test_opus_paths_review_and_verify_but_never_ready(env, name):
+def test_main_scheduler_repairs_are_ready_as_tier_two(env, name):
     packet, make, _, _ = env
     class OpusChange(FakeRunner):
         def __call__(self, cmd, cwd=None, timeout=None):
@@ -743,8 +743,7 @@ def test_opus_paths_review_and_verify_but_never_ready(env, name):
             return super().__call__(cmd, cwd=cwd, timeout=timeout)
     fake = OpusChange()
     result = make(fake).process(*packet())
-    assert result['status'] == 'needs_opus'
-    assert result['reason'] == 'changed file requires Opus review'
+    assert result['status'] == 'ready' and result['tier'] == 2
     assert len(result['tests']) == 6
     assert any('run' in cmd and 'review' in cmd for cmd in fake.calls)
 
@@ -767,3 +766,105 @@ def test_ship_requires_exact_content_rules_line(env, line):
 def test_unknown_infrastructure_paths_not_ready():
     assert not worker.allowed_path('.agents/skills/nba/nba_daily_auto/example_scheduler.py')
     assert not worker.allowed_path('.agents/scripts/other_notify.py')
+
+
+def test_tool_failure_never_counts_as_an_attempt(env):
+    """2026-12-15 至 12-23：launchd 搵唔到 codex，11 單即死，仲被當「七日內試過」。"""
+    packet, make, _, _ = env
+    paths = packet()
+    first = make(FakeRunner()).process(*paths)
+    assert make(FakeRunner()).process(*paths)['status'] == 'duplicate'
+    root = make(FakeRunner()).root
+    worker.atomic_json(root / 'needs_opus' / (first['incident_id'] + '.json'),
+                       {'reason': 'command failed (1): 錯誤：codex CLI 唔喺 PATH'})
+    assert make(FakeRunner(), daily_limit=1).process(*paths)['status'] == 'ready'
+    assert make(FakeRunner()).process(*paths)['status'] == 'duplicate'      # 只豁免一次
+    assert (root / 'tool_missing' / (first['incident_id'] + '.json')).exists()
+
+
+def test_gemini_writer_route_is_used(env):
+    packet, make, _, _ = env
+    class Gemini(FakeRunner):
+        def __call__(self, cmd, cwd=None, timeout=None):
+            if 'route' in cmd and 'heavy' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': 'work', 'provider': 'gemini'}), '')
+            if 'run' in cmd and 'work' in cmd:
+                self.used = True
+                cmd = ['grunt' if x == 'work' else x for x in cmd]
+            return super().__call__(cmd, cwd=cwd, timeout=timeout)
+    fake = Gemini()
+    assert make(fake).process(*packet())['status'] == 'ready' and fake.used
+    writer = next(c for c in fake.calls if 'run' in c and 'grunt' in c)
+    assert '--no-agy-refs' in writer        # 診斷包係不可信文字
+
+
+def test_missing_tools_fail_the_run_before_any_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, 'tool_env', lambda: ['codex'])
+    monkeypatch.setattr(worker, 'Worker', lambda *a, **k: pytest.fail('must not start'))
+    assert worker.main(['--control', str(tmp_path)]) == 1
+    latest = json.loads((tmp_path / 'self_repair/worker-latest.json').read_text())
+    assert latest['status'] == 'failed' and 'codex' in latest['reason']
+
+
+def test_tool_env_finds_homebrew_tools_from_bare_launchd_path(monkeypatch):
+    monkeypatch.setenv('PATH', '/usr/bin:/bin')
+    worker.tool_env()
+    import os
+    assert '/opt/homebrew/bin' in os.environ['PATH'].split(':')
+
+
+def test_tool_failure_cleanup_survives_an_early_return(env):
+    packet, make, _, _ = env
+    paths = packet()
+    first = make(FakeRunner()).process(*paths)
+    root = make(FakeRunner()).root
+    worker.atomic_json(root / 'needs_opus' / (first['incident_id'] + '.json'), {'reason': 'codex CLI 唔喺 PATH'})
+    assert make(FakeRunner(quota=False)).process(*paths)['status'] == 'no_quota'
+    assert make(FakeRunner()).process(*paths)['status'] == 'ready'
+
+
+def test_silence_without_a_healthy_run_is_never_called_verified(env):
+    packet, make, control, _ = env
+    saved = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    result = make(FakeRunner()).process(*packet())
+    worker.mark_saved(result['incident_id'], 'a' * 40, saved, control=control)
+    old = lambda job: {'registered': True, 'state': 'succeeded', 'current_run_evidence': True,
+                       'started_at': (saved - timedelta(hours=1)).isoformat()}
+    ok = lambda text: {'ok': True}
+    assert worker.verify_saved(control, [], old, ok, saved + timedelta(hours=30))[0]['status'] == 'saved'
+    row = worker.verify_saved(control, [], old, ok, saved + timedelta(days=8))[0]
+    assert row['status'] == 'unconfirmed'
+    assert (control / 'self_repair/needs_opus' / (result['incident_id'] + '.json')).exists()
+
+
+def test_interrupted_cleanup_does_not_exempt_the_new_attempt(env):
+    packet, make, _, _ = env
+    paths = packet()
+    first = make(FakeRunner()).process(*paths)
+    root = make(FakeRunner()).root
+    worker.atomic_json(root / 'worker-state.json', {'attempts': []})      # state 寫咗，但未刪記錄就斷
+    worker.atomic_json(root / 'needs_opus' / (first['incident_id'] + '.json'), {'reason': 'codex CLI 唔喺 PATH'})
+    assert make(FakeRunner()).process(*paths)['status'] == 'ready'
+    assert make(FakeRunner()).process(*paths)['status'] == 'duplicate'
+
+
+def test_no_fix_requires_clean_worktree(env, monkeypatch):
+    packet, make, _, _ = env
+    runner = FakeRunner()
+    instance = make(runner)
+    monkeypatch.setattr(instance, 'delegate_run', lambda *args: 'NO_FIX: 外部來源暫時未開')
+    assert instance.process(*packet())['status'] == 'no_fix'
+
+
+def test_no_fix_rejects_changed_worktree(env, monkeypatch):
+    packet, make, _, _ = env
+    fake = FakeRunner()
+    def runner(cmd, cwd=None, timeout=None):
+        if 'status' in cmd and '--porcelain' in cmd:
+            return subprocess.CompletedProcess(cmd, 0, ' M file.py\n', '')
+        return fake(cmd, cwd=cwd, timeout=timeout)
+    instance = make(runner)
+    monkeypatch.setattr(instance, 'delegate_run', lambda *args: 'NO_FIX: 已修好')
+    result = instance.process(*packet())
+    assert result['status'] == 'needs_opus'
+    assert 'changed worktree' in result['reason']
