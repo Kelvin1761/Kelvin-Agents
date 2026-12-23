@@ -1053,3 +1053,4 @@
 - [EXP-20261223-15](EXP-20261223-15-hkjc-components-after-blend.md) — HKJC 十個組件混合後足額加：檔位×跑法＋轉場機率準咗但首選贏 −3 未過，待確認；其餘 REJECT
 - [EXP-20261223-16](EXP-20261223-16-hkjc-parlay-min-odds.md) — HKJC 過三關只揀賠率 ≥3／4／6 嘅首選：REJECT，冇證據好過現行，歷史仍然蝕
 - [EXP-20261223-17](EXP-20261223-17-hkjc-body-weight-explore.md) — HKJC 體重：短途大隻馬被睇低、細隻馬被睇高（探索，未判）；長途未分到
+- [EXP-20261223-18](EXP-20261223-18-hkjc-home-distance-explore.md) — HKJC 大幅增減程返首本（探索，未判）：增程已豁免但混合分仍高估；減程本身冇扣分，殘差未分到
