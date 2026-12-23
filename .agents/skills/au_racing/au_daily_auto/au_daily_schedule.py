@@ -5063,7 +5063,8 @@ def missing_race_day_odds(folder: Path, day: str) -> list[int]:
         hist = {}
     return [race for race in expected
             if not has_snapshot(hist.get(str(race)), day=day,
-                                field_size=starter_count(folder, race))]
+                                field_size=starter_count(folder, race))
+            and not odds_unobtainable(folder, race)]
 
 
 def odds_not_open_for_meeting(runlog: RunLog, meeting: str) -> bool:
@@ -5184,6 +5185,41 @@ def _race_start_status(folder: Path, race: int, *, now: datetime | None = None) 
         return "future" if jump > clock else "started"
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return "unknown"
+
+
+ODDS_JUMP_GRACE = timedelta(minutes=10)      # 表定時間之後 10 分鐘先當開咗跑：延遲開跑嗰陣仲會有價
+
+
+def odds_unobtainable(folder: Path, race: int) -> bool:
+    """賽前價已經冇可能再攞到（取消，或者過咗表定時間 10 分鐘）；冇時間表 = 唔知 = False（照舊要求有價）。
+
+    重做成個 run 都補唔返，所以唔可以令 run 變「部分完成」（2026-12-23 連做三次，每次成個鐘）。
+    """
+    return _race_start_status(folder, race, now=datetime.now(timezone.utc) - ODDS_JUMP_GRACE) in {"started", "abandoned"}
+
+
+def dashboard_odds_unobtainable(key: str, race) -> bool:
+    """同上，用 dashboard 嘅場次鍵（`YYYY-MM-DD|馬場`）；搵唔到場次資料夾 = 照舊要求有價。"""
+    day, _, venue = str(key).partition("|")
+    folder = find_meeting_dir(day, venue) if day and normalise(venue) else None
+    return folder is not None and odds_unobtainable(folder, race)
+
+
+def _odds_stamps(folder: Path) -> dict[str, set]:
+    try:
+        history = json.loads((folder / ODDS_HISTORY).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(race): set(stamps) for race, stamps in history.items() if isinstance(stamps, dict)} \
+        if isinstance(history, dict) else {}
+
+
+def unpriced_open_races(folder: Path, races, before: dict[str, set]) -> list[int]:
+    """今次冇寫入新賠率快照（對住影之前嘅 `before`）、而又仲有可能攞到價嘅場次。"""
+    after = _odds_stamps(folder)
+    return sorted(int(race) for race in races
+                  if not after.get(str(race), set()) - before.get(str(race), set())
+                  and not odds_unobtainable(folder, int(race)))
 
 
 def _race_is_future(folder: Path, race: int) -> bool:
@@ -5319,13 +5355,16 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     _key = mapping_key_for(folder) or ""
     market_drift(runlog, folder, _key)
     # 每次覆核都影一個賠率時間點，唔理有冇實質變動。
+    stamps_before = _odds_stamps(folder)
     odds_races = record_odds_from_cache(runlog, folder, _key, "morning-refresh")
     record_betfair_prices(runlog, folder, "morning-refresh")
-    if odds_races < len(stored):
+    # 已開跑／取消嘅場次唔會再有賽前價：唔可以當未齊，否則每次都白白重做成個鐘（2026-12-23）
+    unpriced = unpriced_open_races(folder, stored, stamps_before) if odds_races < len(stored) else []
+    if unpriced:
         runlog.step("odds-snapshot", "missing" if odds_races == 0 else "partial",
                     meeting=folder.name, label="morning-refresh",
-                    races=odds_races, expected=len(stored))
-        runlog.warn(f"{folder.name}: 早更只有 {odds_races}/{len(stored)} 場賠率")
+                    races=odds_races, expected=odds_races + len(unpriced), missing_races=unpriced)
+        runlog.warn(f"{folder.name}: 早更仲有未開跑嘅場次冇賠率 R{unpriced}")
 
     changes = diff_race_state(stored, live)
     for rno, delta in changes.items():
@@ -6029,7 +6068,7 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
                     seen_abandoned.add(norm)
                     abandoned_venues.append(f"{day_text}|{name}" if day_text else name)
     odds_issues, odds_not_open = split_unopened_markets(
-        payload, abandoned=abandoned_venues)
+        payload, abandoned=abandoned_venues, started=dashboard_odds_unobtainable)
     snapshot_au = {
         (str(m.get("date") or ""), normalise(m.get("venue") or ""))
         for m in meetings
