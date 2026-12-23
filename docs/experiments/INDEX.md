@@ -1066,3 +1066,4 @@
 - [EXP-20261223-37](EXP-20261223-37-hkjc-newmodel-guest-jockey.md) — HKJC 新模型加「客串騎師」輸入（K74）：預先登記，待 Colab。
 - [EXP-20261223-38](EXP-20261223-38-hkjc-newmodel-straight.md) — HKJC 新模型加「沙田直路 1000 米」輸入（K76）：預先登記，待 Colab。
 - [EXP-20261224-01](EXP-20261224-01-hkjc-daily-dimension.md) — 香港馬每日自動深入查一個維度（Colab 隊列）：八個維度、五條固定問題，對照現行混合分；預先登記，收集中，只出線索
+- [EXP-20261224-32](EXP-20261224-32-au-daily-dimension.md) — 澳洲馬每日自動深入查一個維度（Colab 隊列）：九個維度、五條固定問題，對照現行能力分；預先登記，收集中，只出線索
