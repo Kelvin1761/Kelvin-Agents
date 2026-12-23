@@ -4,7 +4,8 @@
 EXP-20261116-23 (Sportsbet-vs-Betfair paper decisions) was stopped 2026-11-30;
 the prices are kept as the benchmark for the 精選 diagnostic (EXP-20261130-01,
 `select/betfair_clv.py`). Read-only on Betfair (the AU client refuses any non-read
-method). Writes only `betfair_markets` and `betfair_price_snapshots`; the card,
+method). Writes only `betfair_markets`, `betfair_price_snapshots` and `betfair_results` (winners
+of closed markets, kept because TennisExplorer stopped carrying low-tier results 2026-12-16); the card,
 精選, dashboard and every replay never read them. Never sends Telegram (the 18:00 daily run sends the milestones) and never
 touches the daily run's lock or control-plane slots.
 """
@@ -43,7 +44,7 @@ def log(message: str) -> None:
         handle.write(line + "\n")
 
 
-def run_tick(conn, *, snapshot=None) -> dict:
+def run_tick(conn, *, snapshot=None, results=None) -> dict:
     from tennis_wc.sources import betfair_prices
 
     snapshot = snapshot or betfair_prices.snapshot
@@ -59,6 +60,11 @@ def run_tick(conn, *, snapshot=None) -> dict:
     except Exception as exc:  # noqa: BLE001 -- a tick must report, not die
         conn.rollback()
         out["betfair_error"] = f"{type(exc).__name__}: {exc}"
+    try:      # 賽果收集失敗唔可以影響收價
+        out["results"] = (results or betfair_prices.collect_results)(conn)
+    except Exception as exc:  # noqa: BLE001
+        conn.rollback()
+        out["results_error"] = f"{type(exc).__name__}: {exc}"
     return out
 
 

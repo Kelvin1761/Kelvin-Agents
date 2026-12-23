@@ -11,6 +11,7 @@ is the newest row with ``fetched_at <= T`` whose ``last_seen_at`` is near T.
 from __future__ import annotations
 
 import os
+import random
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -160,6 +161,63 @@ def snapshot(conn, now: datetime | None = None, rpc=None, *, clock=None) -> dict
                 continue
             counts[store(conn, market, row, observed_at)] += 1
     conn.commit()
+    return counts
+
+
+RESULTS_TABLE = """CREATE TABLE IF NOT EXISTS betfair_results (
+        market_id TEXT PRIMARY KEY,
+        outcome TEXT NOT NULL,          -- WINNER / NO_WINNER（兩邊都冇贏家；唔等於證實取消）
+        winner_selection INTEGER,       -- 市場贏家；退賽都會有，唔代表打完
+        observed_at TEXT NOT NULL
+    )"""
+RESULT_DAYS = 45        # 官方唯讀介面大約仲答到咁耐之前嘅已收市場
+RESULT_LIMIT = 200      # 每轉上限；每 15 分鐘一轉，積壓好快清
+
+
+def collect_results(conn, now: datetime | None = None, rpc=None) -> dict:
+    """記低已收市場邊個贏（只有贏家，冇比分）。只寫 `betfair_results`；評分、結算、卡都唔讀呢個表。
+
+    未收市或者答唔到嘅唔寫，留返下一轉再問；兩邊都冇贏家（取消）先記 NO_WINNER。
+    """
+    now = now or datetime.now(timezone.utc)
+    ensure_schema(conn)
+    conn.execute(RESULTS_TABLE)      # 唔放入共用 SCHEMA：建唔到都唔可以阻住收價
+    pending = conn.execute(
+        "SELECT market_id, selection_a, selection_b FROM betfair_markets WHERE market_start_utc BETWEEN ? AND ? "
+        "AND market_id NOT IN (SELECT market_id FROM betfair_results) ORDER BY market_start_utc DESC",
+        (iso(now - timedelta(days=RESULT_DAYS)), iso(now - timedelta(hours=1)))).fetchall()
+    if len(pending) > RESULT_LIMIT:      # 一半最新、一半隨機：長期冇答案嗰啲唔會霸晒位
+        half = RESULT_LIMIT // 2
+        pending = pending[:half] + random.sample(pending[half:], RESULT_LIMIT - half)
+    markets = {r["market_id"]: {r["selection_a"], r["selection_b"]} for r in pending}
+    counts = {"asked": len(markets), "winner": 0, "no_winner": 0, "open_or_missing": 0}
+    if not markets:
+        return counts
+    rpc = rpc or client_rpc()
+    ids, done = list(markets), []
+    for start in range(0, len(ids), BOOK_CHUNK):
+        chunk = ids[start:start + BOOK_CHUNK]
+        books = rpc("listMarketBook", {"marketIds": chunk}) or []
+        # 官方行為：開緊同收咗嘅市場一齊問，只會答開緊嗰啲；剔走佢哋再問一次。
+        still_open = {b.get("marketId") for b in books if b.get("status") != "CLOSED"}
+        rest = [m for m in chunk if m not in still_open]
+        if still_open and rest:
+            books = rpc("listMarketBook", {"marketIds": rest}) or []
+        for book in books:
+            expected = markets.get(book.get("marketId"))
+            status = {r.get("selectionId"): r.get("status") for r in book.get("runners") or []}
+            if expected is None or book.get("status") != "CLOSED" or set(status) != expected:
+                continue
+            winners = [sid for sid, value in status.items() if value == "WINNER"]
+            if len(winners) == 1 and sorted(status.values()) == ["LOSER", "WINNER"]:
+                done.append((book["marketId"], "WINNER", winners[0], iso(now)))
+            elif set(status.values()) <= {"REMOVED", "LOSER"}:
+                done.append((book["marketId"], "NO_WINNER", None, iso(now)))
+    conn.executemany("INSERT OR IGNORE INTO betfair_results VALUES (?,?,?,?)", done)
+    conn.commit()
+    counts["winner"] = sum(d[1] == "WINNER" for d in done)
+    counts["no_winner"] = len(done) - counts["winner"]
+    counts["open_or_missing"] = len(markets) - len(done)
     return counts
 
 
