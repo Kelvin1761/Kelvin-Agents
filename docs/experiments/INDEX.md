@@ -1048,3 +1048,8 @@
 - [EXP-20261222-30](EXP-20261222-30-au-leaf-checkup.md) — AU 現役評分項目體檢：冇一個項目證實拖低準確度，冇嘢可以剷；分段速度輸入改善優先
 - [EXP-20261222-33](EXP-20261222-33-hkjc-trainer-intent.md) — HKJC 練馬師出擊綜合訊號：統計過尺但 2,488 場只多中約 1 匹，市場已計入，唔入分
 - [EXP-20261223-05](EXP-20261223-05-hkjc-trial-comments.md) — HKJC 官方試閘評語：字典版 **dev PASS**（Δlog-loss −0.00063 [−0.00109, −0.00016]，市場差距 −0.00385 顯著；Gold／Good 冇改善），短句 ridge REJECT；未入分，待覆核
+- [EXP-20261223-06](EXP-20261223-06-hkjc-trial-comments-by-experience.md) — HKJC 試閘評語分初出／其他馬：兩個都 REJECT
+- [EXP-20261223-07](EXP-20261223-07-hkjc-trial-result-vs-text.md) — HKJC 試閘名次對評語：REJECT（一匹缺時間馬令擬合分離）；評語喺名次之後冇增量
+- [EXP-20261223-08](EXP-20261223-08-hkjc-trial-placing-fixed.md) — HKJC 試閘名次＋時間 R2（初出／其他馬分開比重）：dev PASS（Δll −0.00180，差距 −0.0090）；待 holdout
+- [EXP-20261223-09](EXP-20261223-09-hkjc-trial-rival-quality.md) — HKJC 試閘同場馬質素：REJECT（加咗冇更好）
+- [EXP-20261223-10](EXP-20261223-10-hkjc-trial-placing-holdout.md) — HKJC 試閘 R2 holdout 單次確認：已登記、未開；現行引擎 dev 重判 PASS

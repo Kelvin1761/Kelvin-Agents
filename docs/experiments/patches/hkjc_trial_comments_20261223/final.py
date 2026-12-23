@@ -15,7 +15,7 @@ import fit
 import parse
 from fit import pack, usable
 from rank_vs_text import walk
-from run import choose_trial, racecard, season
+from run import choose_trial, racecard
 
 COLS = ['名次', '時間', '有試閘', '名次×初出', '時間×初出', '有試閘×初出']
 
@@ -91,8 +91,9 @@ def dump(rows, path):
 
 def main():
     p = argparse.ArgumentParser()
-    for a in ('mode', 'pages', 'table', 'corpus', 'out', 'frozen'):
-        p.add_argument(a if a == 'mode' else '--' + a, required=True)
+    p.add_argument('mode', choices=['dev', 'holdout'])
+    for a in ('pages', 'table', 'corpus', 'out', 'frozen'):
+        p.add_argument('--' + a, required=True)
     p.add_argument('--base', nargs='+', required=True)
     a = p.parse_args(); out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     until = {'dev': '2024-07-31', 'holdout': '2026-07-31'}[a.mode]
