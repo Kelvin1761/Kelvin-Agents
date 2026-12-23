@@ -349,7 +349,7 @@ def submit(meeting, root, train_dir=DEFAULT_TRAIN, queue=None, clock=now_utc, up
             args = {'script': str(CLOUD), 'input': [*(str(p.resolve()) for p in paths), str(upload_csv)],
                     'job_category': 'hkjc_tabicl_prerace', 'first_race_start': first,
                     'prepare_manifest': str(check_manifest), 'input_sha256': key, 'manifest_sha256': manifest_key,
-                    'gpu': 'T4', 'timeout': timeout, 'pip': ['tabicl'],
+                    'gpu': 'T4', 'timeout': timeout, 'pip': ['tabicl==2.2.1'],
                     'output': ['/content/pred.csv', '/content/pred_meta.json']}
             ident = 'hkt-' + identity
             if any((p / (ident + '.json')).exists() for p in [q.root / 'failed']):

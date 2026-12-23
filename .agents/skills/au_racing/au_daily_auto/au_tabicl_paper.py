@@ -667,7 +667,7 @@ def submit(
                 "manifest_sha256": manifest_key,
                 "gpu": "T4",
                 "timeout": timeout,
-                "pip": ["tabicl"],
+                "pip": ["tabicl==2.2.1"],
                 "output": ["/content/pred.csv", "/content/pred_meta.json"],
             }
             ident = "aut-" + identity
