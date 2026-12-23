@@ -1,0 +1,6 @@
+{
+  "model_repo": "ggml-org/Qwen3.8-27B-GGUF",
+  "model_file": "Qwen3.8-27B-Q4_K_M.gguf",
+  "context": 32768,
+  "seconds": 5400
+}
