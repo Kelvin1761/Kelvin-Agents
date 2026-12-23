@@ -139,3 +139,23 @@ for rho in (.2, .3, .4, .5, .7):
         g = np.random.default_rng([seed, int(rho * 100)]); arm(f"_N{int(rho*100)}_{seed}", {k: rho * v[0] + np.sqrt(1 - rho**2) * g.standard_normal() for k, v in sorted(uz.items())}, A)
 report["步速配到場次"] = sum((x["date"], int(x["race"])) in uz for x in rows)
 (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1)); print(json.dumps(report, ensure_ascii=False))
+# ---- 4. 目標健全性（跑完第 1、2 關之後加，只描述）：U 三分位 × 今仗實際位置／慣性跑法 嘅上名率
+tab = defaultdict(list); act = {}
+for d in days:
+    if d < START: continue
+    for r in days[d]:
+        hs = [h for h in r["horses"] if h.get("sections")]
+        for h in hs:
+            p = h["sections"][0].get("pos")
+            if isinstance(p, int) and p > 0: act[(d, int(r["race_no"]), str(h["horse_no"]))] = p / len(hs)
+cls = lambda e: None if e is None else ("前" if e <= .3 else "中" if e <= .6 else "後")
+for x in rows:
+    k = (x["date"], int(x["race"]))
+    if k not in uz: continue
+    u = uz[k][0] * sdU; pace = "慢" if u < hi[0] else "快" if u > hi[1] else "中"
+    for h in x["horses"]:
+        if not h["pos"]: continue
+        for typ, e in (("實際", act.get((*k, str(h["n"])))), ("慣性", info[k]["H"].get(str(h["n"]), {}).get("e"))):
+            if cls(e): tab[(typ, pace, cls(e))].append(h["pos"] <= 3)
+for typ in ("實際", "慣性"):
+    for pace in "慢中快": print(typ, pace, {c: (round(100 * float(np.mean(tab[(typ, pace, c)])), 1), len(tab[(typ, pace, c)])) for c in "前中後"})
