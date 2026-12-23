@@ -11,6 +11,8 @@ description: 'Search past model experiments before testing a hypothesis, and rec
 
 先跑 `PYTHONDONTWRITEBYTECODE=1 python3 .agents/scripts/experiment_search.py "<假設>"` 搜尋相關舊實驗。
 
+開新記錄之前用 `python3 .agents/scripts/next_experiment.py` 攞編號（會睇晒全部分支同 worktree），攞到即刻開檔，免得兩個 session 撞號。
+
 呢個 repo 已經燒過好多次同一個想法。**未搜索過就開始試 = 重複燒錢。**
 
 ```bash
