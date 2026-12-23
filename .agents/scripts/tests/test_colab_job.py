@@ -869,3 +869,14 @@ def test_queue_hash_rejects_added_or_missing_archive_members(tmp_path, mismatch)
     else:
         source.unlink()
     assert job.run_job(args(script, input_dir=[str(root)], queue_strict=True, expected_hashes=expected, dry_run=True)) == 2
+
+
+def test_large_input_manifest_is_stored_beside_the_ledger(tmp_path):
+    import gzip
+    small = [{'path': 'a', 'bytes': 1, 'sha256': 'x'}]
+    assert job.store_inputs(tmp_path, 's1', small) == {}                 # 細清單照舊寫喺帳簿
+    big = [{'path': f'/data/{i}', 'bytes': i, 'sha256': 'x' * 64} for i in range(500)]
+    row = job.store_inputs(tmp_path, 's1', big)
+    assert row['inputs'] == [] and row['inputs_count'] == 500 and len(json.dumps(row)) < 400
+    raw = gzip.decompress((tmp_path / row['inputs_file']).read_bytes())
+    assert json.loads(raw) == big and job.hashlib.sha256(raw).hexdigest() == row['inputs_sha256']

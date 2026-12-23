@@ -1,0 +1,40 @@
+# Forward／shadow 測試點登記（逐旺財）
+
+> 由 `AGENTS.md` 逐字搬出（2026-12-23，瘦身）。**效力同 `AGENTS.md` 一樣**；同主檔有衝突以主檔為準。
+
+### Forward 測試一律登記入追蹤表（夠數一定要 Telegram）
+
+**規則：每個 forward／shadow 測試（「夠 N 場／N 日先判」），第一次夠數可以做實驗嗰刻一定要推 Telegram 俾 Kelvin。**
+新開 forward 測試嘅同一個改動入面就要登記，唔准淨係寫喺實驗記錄或者 `runlog.warn`（AU `au_notify.send` 唔推 warning）。
+
+- **AU**：加入 `.agents/skills/au_racing/au_daily_auto/au_forward_tracker.py` 嘅 `FORWARD_TESTS`
+  （`status_file` 讀狀態檔，或者加新 `kind`）。scheduler `step_forward_tracker` 每晚更新，第一次夠數
+  經 `alert_now` 推一次（state 記喺 `work/au-forward-tracker-state.json`）。原因：2026-11-01 發現 AU 三個
+  forward 測試冇一個會推 Telegram，S2 forward（EXP-20261016-03）連 scheduler step 都冇。
+
+- **Tennis**：精選前向測試（EXP-20261105-10）由 `tennis_wc/publish/telegram.py` 嘅 `forward_milestone`
+  喺每日覆盤後檢查，250／600 注第一次夠數推 Telegram（state：`data/logs/featured-forward-state.json`）。
+  新開 tennis forward 測試要喺同一處加。精選 shadow arm（紙上、唔發、唔上板）登記喺 `tennis_wc/select/featured_shadow.py` 嘅 `ARMS`，
+  由 `shadow_forward_milestones` 推（現有 `cap3`：賠率 <3.0，EXP-20261116-14；`no_game_hcp`：剔走全場讓局，EXP-20261120-51；`max_disagree20`：唔揀模型同市場差距 >20pp，EXP-20261125-10）。Tennis 投注推送只有精選（**23:00 主 card**，包 21:00 靜靜揀咗嗰批；09:00 補充；Kelvin 2026-11-20 由 21:00 改）。
+  **Sportsbet 對 Betfair 紙上測試**（EXP-20261116-23）**已停**（Kelvin 2026-11-30，012bbf87）：唔再寫新決定、唔再推 milestone，總板顯示「已停」。
+  `scripts/tennis_betfair_tick.py`（launchd `.betfair`，每 15 分鐘，AU 只讀 Betfair client，credentials `~/.wongchoi_betfair.env`）照抓 `MATCH_ODDS`，
+  改餵 **精選 vs Betfair 收市價診斷**（EXP-20261201-10，`select/betfair_clv.py`，表 `betfair_clv`，18:00 覆盤後記錄；`tennis-wc betfair-clv`）——只診斷，唔准用嚟調模型或改精選規則。
+
+- **NBA**：加入 `.agents/skills/nba/nba_daily_auto/nba_forward_tracker.py` 嘅 `FORWARD_TESTS`（指住一個凍結評估腳本，
+  要有 `status`／`evaluate(only=...)`）。postgame `_forward_tracker` 每晚跑，第一次夠數自動評估一次、凍結結果並經
+  `notify_once` 推 primary。舊 `nba_experiment_readiness.py` 隨 EXP-20261103-16 刪咗，呢個係替代（EXP-20261109-04）。
+
+**Forward 總板**（2026-11-25）：四個 tracker 跑完都會寫 `<WongChoiControl>/forward_tests/<domain>.json`
+（`shared_wong_choi/forward_board.py`），`健康.sh` 一個地方睇晒，仲捉「tracker 自己停咗」。判決同推送照舊喺各 domain；
+新開一種 tracker 就要喺同一個改動加 `forward_board.publish(...)`。
+
+**細樣本唔准推翻大樣本（Kelvin 2026-12-22，EXP-20261222-32）**：HKJC 歷史回放（dev 四季）做得到嘅問題，由歷史主判，默認上 Colab 跑；
+forward 只做安全監察同歷史答唔到嘅問題（賽前賠率、即場、冇儲低嘅快照）。forward 要 CI 支持先可以建議退回／入分；跨零＝「未分到，維持現狀」，
+打和唔算退回理由。向 Kelvin 提建議一定要並列歷史判決、forward 場數同 CI。係數用過該段資料擬合嘅，直接開／關回放屬樣本內，要逐季重擬合先可以支持入分。
+原因：60 場判法有 21% 機會錯手退回有用組件，2026-12-17 退回咗兩個歷史 PASS 組件。
+
+HKJC 每個 forward／shadow 測試（「夠 N 場先判」）都要加入
+`.agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_forward_tracker.py` 嘅 `FORWARD_TESTS`。
+賽後第一次夠數（或者冇累積）會即刻 Telegram 一次；每週 review 列晒進度；規則完全預先登記嘅
+A/B（`harness_ab`）夠數會自動判一次並凍結結果。**永遠唔會自動改模型** —— 上唔上線係 Kelvin 決定。
+原因：2026-10-27 發現兩個 shadow 早就夠數（53/20、27/20）、一個由頭到尾冇記錄，冇人知。

@@ -64,3 +64,12 @@ def test_missing_script_detector_catches_a_deleted_script():
 
 def test_indented_table_is_not_top_level():
     assert "project_doc_max_bytes" not in top_level_toml("  [features]\nproject_doc_max_bytes = 131072\n")
+
+
+def test_agents_md_stays_slim_and_its_guides_exist():
+    """2026-12-23 由 69 KB 瘦身：細節放 docs/agent-guide，主檔只留規則。加長之前先諗可唔可以放 guide。"""
+    text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert len(text.encode("utf-8")) <= 48 * 1024
+    linked = set(re.findall(r"\]\((docs/agent-guide/[\w.-]+\.md)\)", text))
+    on_disk = {str(p.relative_to(ROOT)) for p in (ROOT / "docs" / "agent-guide").glob("*.md")}
+    assert linked == on_disk

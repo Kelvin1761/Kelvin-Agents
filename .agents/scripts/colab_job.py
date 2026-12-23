@@ -1085,6 +1085,7 @@ def _run_job(args, temp, runner):
     try:
         ledger = delegate.control_root() / 'colab_jobs.jsonl'
         ledger.parent.mkdir(parents=True, exist_ok=True)
+        record = {**record, **store_inputs(ledger.parent, session, inputs)}
         with ledger.open('a', encoding='utf-8') as f:
             f.write(json.dumps(record, ensure_ascii=False) + '\n')
     except OSError as exc:
@@ -1092,6 +1093,21 @@ def _run_job(args, temp, runner):
         return 1
     print('完成' if error is None else f'⛔ {error}')
     return 0 if error is None else 1
+
+
+def store_inputs(control, session, inputs):
+    """逐檔清單另存壓縮檔，帳簿只記數量同指紋（2026-12-23：105 行食咗 160 MB，每次開工都成份讀）。"""
+    raw = json.dumps(inputs, ensure_ascii=False).encode('utf-8')
+    if len(raw) <= 4096:
+        return {}
+    digest = hashlib.sha256(raw).hexdigest()
+    path = Path(control) / 'colab_inputs' / f'{session}-{digest[:12]}.json.gz'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_bytes(gzip.compress(raw, mtime=0))
+    os.replace(tmp, path)
+    return {'inputs': [], 'inputs_count': len(inputs), 'inputs_sha256': digest,
+            'inputs_file': str(path.relative_to(control))}
 
 
 def status():

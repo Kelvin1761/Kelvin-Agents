@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from shared_wong_choi import research_runner as runner
 
 
-@pytest.mark.parametrize('probes', [[], ['denied'], ['present'], ['denied', 'present']])
+@pytest.mark.parametrize('probes', [[], ['denied'], ['present'], ['denied', 'present'], ['denied'] * 40])
 def test_cleanup_accepts_only_observed_disappearance_after_permission_race(monkeypatch, probes):
     denied = PermissionError(errno.EPERM, 'fixture permission race')
     calls, sleeps = [], []
@@ -33,7 +33,7 @@ def test_cleanup_accepts_only_observed_disappearance_after_permission_race(monke
     runner.SubprocessResearchExecutor(terminate_grace=.1)._cleanup_group(
         SimpleNamespace(pid=123456, poll=lambda: 0))
     assert calls == [(123456, signal.SIGKILL)] + [(123456, 0)] * (len(probes) + 1)
-    assert sum(sleeps) <= .1
+    assert sum(sleeps) <= .1 + 1e-9
 
 
 @pytest.mark.parametrize('probe_state', ['denied', 'present'])
@@ -51,8 +51,44 @@ def test_persistent_or_unverifiable_group_still_fails_closed(monkeypatch, probe_
         runner.SubprocessResearchExecutor(terminate_grace=5)._cleanup_group(
             SimpleNamespace(pid=123456, poll=lambda: 0))
     assert error.value is denied
-    assert 1 < len(calls) <= 26 and calls.count(signal.SIGKILL) == 1
-    assert sum(sleeps) <= .25
+    assert 1 < len(calls) <= 51 and calls.count(signal.SIGKILL) == 1
+    assert sum(sleeps) <= 5 + 1e-9
+
+
+@pytest.mark.parametrize('exited', [True, False])
+def test_terminate_tolerates_only_an_already_exited_leader(monkeypatch, exited):
+    denied = PermissionError(errno.EPERM, 'fixture race')
+    def killpg(pid, sig):
+        raise denied
+    states = iter([None])
+    process = SimpleNamespace(pid=123456, poll=lambda: next(states, 0 if exited else None),
+                              communicate=lambda timeout=None: ('out', 'err'))
+    monkeypatch.setattr(runner.os, 'killpg', killpg)
+    executor = runner.SubprocessResearchExecutor()
+    if exited:
+        assert executor._terminate(process) == ('out', 'err')
+    else:
+        with pytest.raises(PermissionError):
+            executor._terminate(process)
+
+
+def test_kill_denied_with_surviving_descendant_fails_instead_of_hanging(monkeypatch):
+    denied = PermissionError(errno.EPERM, 'fixture surviving descendant')
+    calls = []
+    def killpg(pid, sig):
+        calls.append(sig)
+        if sig != signal.SIGTERM:
+            raise denied
+    def communicate(timeout=None):
+        assert timeout is not None, 'unbounded wait on a pipe held by a survivor'
+        raise runner.subprocess.TimeoutExpired('fixture', timeout)
+    states = iter([None])
+    process = SimpleNamespace(pid=123456, poll=lambda: next(states, 0), communicate=communicate)
+    monkeypatch.setattr(runner.os, 'killpg', killpg)
+    monkeypatch.setattr(runner.time, 'sleep', lambda seconds: None)
+    with pytest.raises(PermissionError):
+        runner.SubprocessResearchExecutor()._terminate(process)
+    assert 0 in calls
 
 
 def test_permission_denial_while_leader_alive_is_not_downgraded(monkeypatch):

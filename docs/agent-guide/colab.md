@@ -1,0 +1,30 @@
+# Colab 點用（命令、上限、陷阱）
+
+> 由 `AGENTS.md` 逐字搬出（2026-12-23，瘦身）。**效力同 `AGENTS.md` 一樣**；同主檔有衝突以主檔為準。
+
+### Colab 研究運算
+
+AU、HKJC、NBA、網球共用一個 Colab 帳戶。同一個 macOS 用戶下，Claude Code、Codex、agy 共用同一次授權，換 AI 帳戶唔使重新登入。
+Colab 主要做研究重運算；日常評分、覆盤、發佈由本機排程負責。**唯一正式評分例外：HKJC 混合排名**（EXP-20261222-38）——
+Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇變嘅上一份，否則退返原有引擎。預設：歷史數據答得到嘅研究就上 Colab，唔好喺 8GB 本機跑大回放。
+**任何時候都係 Colab 優先（Kelvin 2026-12-22）**：唔使等本機忙或者佢打機先轉過去。只有唔准上載嘅資料（holdout、賠率、帳密、未批嘅資料）、正式排程，同幾秒就跑完嘅嘢先留本機；上載守門照舊，唔准為咗用 Colab 而繞過。
+
+| 要做咩 | 用咩 |
+|---|---|
+| 自包含腳本／GPU 訓練 | 寫 job JSON → `python3 .agents/scripts/colab_queue.py add --job-json F --title T --est-cu N --id ID`；launchd 每 30 分鐘自動開工，等唔切就 `colab_queue.py tick` |
+| HKJC／AU 引擎四季回放、試一個 arm | `python3 .agents/scripts/colab_replay.py pack --platform hkjc --out <包>` → `python3 .agents/scripts/colab_replay.py build-job --pack <包> --job-dir <job> --arm X.py --timeout 14000 --out <結果.jsonl> --run`；HKJC 四季一個 arm 約 80 分鐘（CPU） |
+| 開放權重模型 | `.agents/scripts/colab_llm.py` |
+| 睇狀態／額度 | `colab_queue.py list`、`stats`；`./wongchoi-colab usage` |
+
+- **可以上傳**：dev 期語料（AU 2026-08-05 起嘅 dev 日；HKJC 2020-09→2024-07）、公開數據、repo code、近期覆盤包。
+  **唔准上傳**：holdout、帳密、Betfair 同自己抓落嚟嘅莊家賠率（Sportsbet／Ladbrokes）、成個資料根。
+  HKJC dev 包入面嘅「上仗官方獨贏賠率」係引擎輸入，屬已批准語料。日期同機密檢查報錯就修輸入，唔准繞過。
+- **上限**：最多 3 部機同時開；每個文字檔 ≤10 MB（大檔要拆）；每月 200 CU。GPU 機一跑完即停。開唔到機就等 5 分鐘再試。
+- `colab_queue.py` 報 `Resource temporarily unavailable` = 有工作揸住隊列鎖跑緊，唔係壞，遲啲再睇。
+- **開工目錄要乾淨**：有未 commit 改動會拒絕打包。開一個 detached worktree 專門畀 Colab 用。
+- **用之前先對數**：新打包要先用幾個場次同正式引擎逐匹對分，一模一樣先跑四季。2026-12-22 發現舊包漏咗六張評分表，
+  0/92 場對得上，累三個研究作廢。`hkjc-1213-fix-20261216` 嘅 `base.jsonl` 唔准再用。
+- **arm 要證明真係有郁分**：先跑細樣本數「幾多匹分數變咗」；零改動多數係冇接通（例如舊檔冇賽日），唔係冇效。
+- **係數用過同一段數據擬合**嘅 arm，直接開／關只係樣本內篩選；要支持入分就逐季重擬合。
+
+詳細命令、傳檔同開放權重模型示例見 [SETUP.md](../../SETUP.md#colab-研究運算)。

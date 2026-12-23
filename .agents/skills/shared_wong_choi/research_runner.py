@@ -481,19 +481,22 @@ class SubprocessResearchExecutor:
             # Darwin may briefly retain a group containing only exiting/zombie
             # members and return EPERM. Do not equate that with successful
             # cleanup, retry killing, or bypass a real permission denial.
-            # With the leader reaped, observe only (signal 0), for <=250ms.
+            # With the leader reaped, observe only (signal 0), for at most the
+            # terminate grace: a loaded Mac took longer than 250ms to reap them
+            # and failed a 29-minute release gate (2026-12-23).
             # Only ESRCH proves the entire owned group has disappeared.
             if process.poll() is None:
                 raise
-            for attempt in range(10):
+            probes = 50
+            for attempt in range(probes):
                 try:
                     os.killpg(process.pid, 0)
                 except ProcessLookupError:
                     return
                 except PermissionError:
                     pass
-                if attempt < 9:
-                    time.sleep(min(self.terminate_grace, 0.25) / 10)
+                if attempt < probes - 1:
+                    time.sleep(self.terminate_grace / probes)
             raise
 
     def _terminate(self, process: subprocess.Popen[str]) -> tuple[str, str]:
@@ -502,6 +505,9 @@ class SubprocessResearchExecutor:
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+            except PermissionError:      # 啱啱退出：由 _cleanup_group 證實成組真係消失
+                if process.poll() is None:
+                    raise
         try:
             return process.communicate(timeout=self.terminate_grace)
         except subprocess.TimeoutExpired:
@@ -509,6 +515,11 @@ class SubprocessResearchExecutor:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except PermissionError:
+                # Leader 已退出但仲有子程序揸住 pipe：先有界證實成組消失，唔係 communicate 會永遠等。
+                if process.poll() is None:
+                    raise
+                self._cleanup_group(process)
             return process.communicate()
 
     def run(
