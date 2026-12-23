@@ -29,8 +29,8 @@ def test(r, day, n_boot=2000):   # 賽日 cluster
 def seg(mask, r, day):
     rr, dd = r[mask], day[mask]; m = rr.mean(); s = pd.Series(rr - m).groupby(dd).sum(); k = len(s); se = np.sqrt((s ** 2).sum() * k / max(k - 1, 1)) / len(rr); return m, se, k
 res = {}
-for f in sorted(inp.glob("*.csv.gz")):
-    t0 = time.time(); name = f.name.split(".")[0]; d = pd.read_csv(f); y = d.y.to_numpy(float); day = d.date.rank(method="dense").astype(int).to_numpy(); B = d[["b1", "b2"]].to_numpy() if "b2" in d else lg(d[["b1"]].to_numpy())
+for name in sorted({f.name.split(".")[0] for f in inp.glob("*.csv.gz")}):   # 大檔拆做 <name>.0.csv.gz、.1…
+    t0 = time.time(); d = pd.concat([pd.read_csv(f) for f in sorted(inp.glob(name + ".*csv.gz"))], ignore_index=True); y = d.y.to_numpy(float); day = d.date.rank(method="dense").astype(int).to_numpy(); B = d[["b1", "b2"]].to_numpy() if "b2" in d else lg(d[["b1"]].to_numpy())
     F = d.drop(columns=["date", "unit", "y"]); cats = {}
     for c in F.columns:
         if F[c].dtype == object or F[c].dtype == bool: F[c] = F[c].astype("category"); cats[c] = list(F[c].cat.categories); F[c] = F[c].cat.codes
