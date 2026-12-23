@@ -94,3 +94,11 @@ python3 docs/experiments/patches/hkjc_distance_suitability_v2.py \
 Production activation gate：只用今次之後未見賽事，Gold／Good 都非負，至少兩個預先
 登記 ranking metric 改善且其中一個 terminal paired CI 下界 > 0；AWT 另要求足夠
 surface-labelled races，唔同 HV/ST turf 合併判決。
+
+## 2026-12-24 補充：前向一直冇人判
+
+結算帳本 `hkjc_shadow_monitor.PROFILE_MINIMUMS` 冇呢個名，賽後靜靜跳過；追蹤表亦冇登記。用凍結嘅賽前快照補對（按賽日重抽，只報唔判）：
+
+205 場有記錄、179 場有郁（20 日）：NDCG −0.0093 [−0.0168, −0.0018]，Recall@5 −0.95pp [−1.83, −0.11]，Gold −0.56pp [−1.73, 0]，Good 0。暫時差過正式版；維持唔入分。
+
+同日補返登記，並加測試：引擎每個影子都要有結算同追蹤表登記。

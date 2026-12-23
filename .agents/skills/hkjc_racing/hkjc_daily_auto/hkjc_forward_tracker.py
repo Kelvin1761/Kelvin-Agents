@@ -394,6 +394,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 profile="race_shape_st_draw70", decided="Kelvin 12-21 停：dev 四季 REJECT"),
     ForwardTest("race_shape_legacy_unbounded", "形勢 winsor10 rollback 對照", "EXP-20261008-03", "shadow_profile", 80,
                 profile="race_shape_legacy_unbounded", action="ledger 已有 rollback gate；夠數睇 gate 狀態"),
+    # 12-24 先補登記（I126）：兩個影子由 9／10 月起每場都計，但結算帳本唔認得個名，靜靜跳過，一直冇人判。
+    ForwardTest("incident_reliability", "多仗能力＋異常仗可靠度（影子）", "EXP-20260910-02", "shadow_profile", 120,
+                profile="incident_reliability",
+                history="12-24 補對：51 場有郁，NDCG −0.006 [−0.027, +0.018]，分唔到"),
+    ForwardTest("distance_suitability_v2", "路程適應 v2（同馬目標路程減全路程，影子）", "EXP-20261007-05", "shadow_profile", 300,
+                profile="distance_suitability_v2",
+                history="12-24 補對：179 場有郁，NDCG −0.009 [−0.017, −0.002]，暫時差過正式版"),
     ForwardTest("trainer_recency_st_early90", "沙田季初練馬師 90 日", "EXP-20261005-01", "shadow_profile", 80,
                 profile="trainer_recency_st_early90", decided="Kelvin 12-21 停：dev 四季 REJECT"),
     # pre_race_draw_context_v2 已經上線（EXP-20261007-01），由 v1_generic 做 rollback 對照。

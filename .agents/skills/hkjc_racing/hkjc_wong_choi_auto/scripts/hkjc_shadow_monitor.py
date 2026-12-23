@@ -38,6 +38,8 @@ PROFILE_MINIMUMS = {
     "race_shape_legacy_unbounded": 80,
     "pre_race_draw_context_v2": 80,
     "pre_race_draw_context_v1_generic": 20,
+    "incident_reliability": 120,
+    "distance_suitability_v2": 300,
 }
 METRICS = (
     "gold",

@@ -1523,3 +1523,21 @@ def test_trial_score_post_live_and_replaced_shadow(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         raise AssertionError('decided shadow must never run')
     assert tracker.judge_ready({}, root=tmp_path, run_cmd=unexpected, harness=tmp_path, python='python', out_dir=tmp_path, stamp=lambda: 'now') == []
+
+
+def test_every_engine_shadow_is_settled_and_registered():
+    """影子冇登記 = 賽後靜靜跳過、永遠冇人判（2026-12-24 發現兩個漏咗兩個月）。"""
+    import ast
+    scripts = Path(__file__).resolve().parents[2] / "hkjc_wong_choi_auto" / "scripts"
+
+    def constant(path, name):
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.Assign) and node.targets[0].id == name:
+                return ast.literal_eval(node.value)
+        raise AssertionError(name)
+
+    shadows = set(constant(scripts / "hkjc_racing_engine" / "_shadows.py", "SHADOW_PROFILES"))
+    settled = set(constant(scripts / "hkjc_shadow_monitor.py", "PROFILE_MINIMUMS"))
+    text = (scripts.parents[1] / "hkjc_daily_auto" / "hkjc_forward_tracker.py").read_text(encoding="utf-8")
+    assert shadows <= settled
+    assert not [name for name in shadows if f'profile="{name}"' not in text]

@@ -60,3 +60,11 @@ python3 -m unittest discover -s .agents/skills/hkjc_racing/hkjc_wong_choi_auto/t
 ```
 
 研究決定：**NEEDS MORE TESTING／SHADOW ONLY**。未證實分析命中率改善，不准升主線。
+
+## 2026-12-24 補充：前向一直冇人判
+
+結算帳本 `hkjc_shadow_monitor.PROFILE_MINIMUMS` 冇呢個名，賽後靜靜跳過；追蹤表亦冇登記。用凍結嘅賽前快照補對（按賽日重抽，只報唔判）：
+
+205 場有記錄、51 場有郁（21 日）：Good −2.0pp [−7.0, 0]，NDCG −0.0057 [−0.0267, +0.0175]，分唔到。
+
+同日補返登記，並加測試：引擎每個影子都要有結算同追蹤表登記。
