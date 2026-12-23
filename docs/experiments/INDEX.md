@@ -1052,3 +1052,4 @@
 - [EXP-20261223-13](EXP-20261223-13-hkjc-newmodel-surface-form.md) — HKJC 新模型分開睇泥草近績（致力之城）：NEEDS MORE TESTING：整體 p .013（要 .0125）差一線，G 組高估只由 5.5% 縮到 4.9%，未上線
 - [EXP-20261223-15](EXP-20261223-15-hkjc-components-after-blend.md) — HKJC 十個組件混合後足額加：檔位×跑法＋轉場機率準咗但首選贏 −3 未過，待確認；其餘 REJECT
 - [EXP-20261223-16](EXP-20261223-16-hkjc-parlay-min-odds.md) — HKJC 過三關只揀賠率 ≥3／4／6 嘅首選：REJECT，冇證據好過現行，歷史仍然蝕
+- [EXP-20261223-17](EXP-20261223-17-hkjc-body-weight-explore.md) — HKJC 體重：短途大隻馬被睇低、細隻馬被睇高（探索，未判）；長途未分到
