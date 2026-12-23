@@ -11,23 +11,44 @@ description: 'Enforce measured evidence before any Wong Choi model change is kep
 ## 第一件事：定住把尺
 
 **唯一真源係 [`docs/model-evaluation-contract.md`](../../../docs/model-evaluation-contract.md)**
-—— 開工之前讀佢。裡面有 AU 判決規則、bootstrap 設定、dev/holdout 切法、
-AU + HKJC 兩邊 baseline、同五個已知缺陷。下面係摘要。
+—— 開工之前讀佢最頂嘅 m3，再讀自己平台嗰把尺。下面係摘要，同合約有出入就以合約為準。
+合約入面「v1 歷史記錄」嘅舊尺（頭 5 位 AUC）**唔再係主裁判**，只可以做輔助數字。
 
-AU 嘅唯一判決規則寫死喺 `au_eval.py` 個 docstring 度，照跟：
+**AU／HKJC 要 KEEP，過其中一條路（合約 m3）**：
+- **追市場軌**：排名尺 PASS，而且 `market_ruler.py` 嘅 `paired.gap_change` 點估計 ≤ 0。
+- **贏市場軌**：下面三樣都要，排名尺唔使整體 PASS：
+  1. AU：`--price sp` 市場尺 B PASS，而且 `--price bsp` 獨贏 ΔΔ 點估計 ≥ 0。
+     HKJC：`--window dev` 市場尺 B PASS，而且 holdout 獨贏 ΔΔ 點估計 ≥ 0。
+  2. 排名 Δlog-loss 95% CI 下界 ≤ 0（即係冇顯著變差）。
+  3. 排名尺護欄照過。
 
-> **頭 K 位（K=5）配對嘅場內 AUC，holdout 上 95% 配對 bootstrap 區間唔過 0。
-> dev 唔准係負（點估計）。**
+  真錢落注只准用呢條軌嘅版本，另外要過嗰個落注規則自己嘅 ROI forward。
+  （`market_ruler.py` 每次只判一個價／一個窗，單次 PASS 未算完成。）
 
-點解唔用場數指標（Gold / Good位 / Pass / champion）做主裁判：2026-08-04 校準過，
-對 leaf 加 ±0.3 **確定中性** 嘅隨機擾動跑 40 次，dev 5-fold + walk-forward +
-holdout 三道閘全過嘅係 **0/40**。假陽性 0 好，但同時代表真 +1pp 嘅改動大機會
-過唔到 —— 用佢做裁判會系統性拒絕所有細改善。場數指標照要報，但係**次要**。
+**腳本印 PASS 之後仲要**：同一候選家族做 Holm（AU、HKJC 都要，判決器唔會自動校正）。
+AU 可用 `p_dlogloss_ge0_boot`；HKJC 判決器冇直接輸出所需 p 值，要另行計算，唔准用場內洗牌 null 比例代替。
+HKJC holdout 每個候選家族只睇一次，睇之前登記入 `docs/experiments/holdout-ledger-hkjc-replay.md`。
 
-HKJC 用 `hkjc_no_regression_gate.py`。tennis 用 `tennis_wc` 自己嘅 backtest／
-settlement，並且**一定要** `MIN(id)` 取賠率快照（詳見 leakage-audit）。
+| 平台 | 排名尺 | 語料 |
+|---|---|---|
+| AU | `au_logloss_ruler.py`（v2） | 2026-08-05 起乾淨賽前語料；頭 20 個賽日只訓練唔計分 |
+| HKJC | `hkjc_replay_compare_v5.py`（v5.2） | 歷史回放：dev 四季主判（預設上 Colab），過咗先開 holdout 單次確認 |
+
+兩把尺嘅主指標都係**入頭三 log-loss**：Δ 95% CI 上界 < 0，加護欄，同埋好過至少 95% 場內洗牌 null。
+護欄：場內 AUC Δ 95% CI 下界 > −0.0015，而且 Gold、Good 點估計 > −1.0pp。
+HKJC 另加爭勝馬頭二 PL 損失：Δ 95% CI 下界 > 0（顯著變差）即 REJECT。
+
+細 forward 樣本唔准推翻 HKJC 四季歷史判決；CI 跨零 = 未分到，維持現狀。
+NBA 用 `docs/experiments/patches/nba_rebuild/evaluate.py`。tennis 改定價 code 先過
+`docs/experiments/patches/tennis_rebuild/replay.py`，回測**一定要** `MIN(id)` 取賠率快照（詳見 leakage-audit）。
 
 ## 流程（次序唔可以調）
+
+0. **先搜舊實驗，再跑功效預估。** 理想訊號 PASS 率 < 50% = 預設唔開（合約 §6）。
+   ```bash
+   python3 .agents/scripts/experiment_search.py "<假設>"
+   python3 .agents/skills/shared_racing/scripts/power_precheck.py --platform au BASE.json --gap-pp <pp> --coverage <0-1>
+   ```
 
 1. **先寫落 baseline，改之前。**
    ```bash
@@ -50,11 +71,15 @@ settlement，並且**一定要** `MIN(id)` 取賠率快照（詳見 leakage-audi
 4. **量。** 揀對嘅工具：
    | 你改咩 | 用邊個 |
    |---|---|
-   | 加一個候選特徵入排名分 | `au_feature_ab.py`（dev 85% / holdout 15%，z-score 場內做） |
-   | 改維度權重 / display gain | `au_matrix_refit.py`（先 `verify`，未 verify 過唔好信搜索結果） |
-   | 改 leaf 公式 | `au_eval.py --swap-leaf` 快查，再 `au_rescore_and_eval.py` 全跑 |
+   | **AU 判決** | `au_logloss_ruler.py BASE.json CAND.json` |
+   | **HKJC 判決** | `hkjc_replay_compare_v5.py base.jsonl cand.jsonl --window dev`；過咗所行嗰條軌嘅 dev 要求先開 `--window holdout`（家族一次） |
+   | **同市場差距（兩邊都要報）** | `market_ruler.py --platform au BASE.json CAND.json --price sp`，再跑 `--price bsp`；HKJC 用 `--platform hkjc --window dev` |
+   | 篩選：加一個候選特徵入排名分 | `au_feature_ab.py`（dev 85% / holdout 15%，z-score 場內做） |
+   | 篩選：改維度權重 / display gain | `au_matrix_refit.py`（先 `verify`，未 verify 過唔好信搜索結果） |
+   | 篩選：改 leaf 公式 | `au_eval.py --swap-leaf` 快查，再 `au_rescore_and_eval.py` 全跑 |
    | 想知兩個版本嘅差距係咪真 | `au_paired_significance.py`（McNemar，唔係兩獨立比例） |
-   | HKJC | `hkjc_no_regression_gate.py` + `walk_forward_auto_backtest.py` |
+
+   「篩選」工具只用嚟快查，佢哋嘅輸出唔係 KEEP 判決。係數用過該段資料擬合嘅候選，要交 walk-forward 預測。
 
 5. **睇分層，唔係只睇總數。** 至少睇：短賠 vs 長賠、馬群大細、場地／going、
    班次、初出馬 / 久休。一個總數升但短賠段跌嘅改動係退步（見
@@ -78,7 +103,7 @@ settlement，並且**一定要** `MIN(id)` 取賠率快照（詳見 leakage-audi
 - **冇量到改善，默認唔留。** 「code 睇落合理啲」唔係證據。
 - **一個 cohort gap 唔等於一個可上線嘅收益**（`au-cohort-gap-is-not-a-gain`）。
   先問模型係咪已經另有路捉到同一件事。
-- **保住可以退返嘅 baseline。** 改之前 `git stash` / 開分支，`golden_scoring`
+- **保住可以退返嘅 baseline。** 開獨立 worktree（唔好用 `git stash`：所有 worktree 共用同一疊），`golden_scoring`
   舊 snapshot 唔准同 code 一次過覆蓋。
 - **唔准因為「理論上好啲」就 commit / push。**
 
@@ -90,13 +115,18 @@ settlement，並且**一定要** `MIN(id)` 取賠率快照（詳見 leakage-audi
 語料：<archive 掃描範圍> ｜ 窗口：<dev 日期範圍 / holdout 日期範圍>
 樣本：<場數> 場 / <匹數> 匹 / <配對數> 對
 
-主裁判 —— 頭5位場內 AUC（holdout）
-  baseline   0.xxxx
-  candidate  0.xxxx
-  差         +0.xxxx   95% 配對 bootstrap [lo, hi]   → 過 / 唔過
+主裁判 —— 入頭三 log-loss（AU v2 / HKJC v5.2）
+  Δlog-loss（候選 − baseline）  −0.xxxxx   95% CI [lo, hi]   → PASS / FAIL
+  場內洗牌 null：好過 xx%（要 ≥95%）｜家族 Holm：k 個候選，校正後 p = x.xxx
+  護欄：場內 AUC Δ 下界 / Gold / Good（HKJC 加頭二 PL）→ 過 / 唔過
+  另報（唔係閘）：AU = Gold／Good CI 下界、capture@5、頭二選有中、v3 判決；
+                HKJC = 頭二入頭三總匹數差、首選贏差（dev／holdout，連 CI）
 
-dev 點估計：+x.xxxx（唔准負）
-5 個時間 fold：x/5 唔輸
+市場尺
+  同市場差距變化 gap_change：±0.xxxx  [lo, hi]
+  市場尺 B：AU sp ＿ / bsp ΔΔ ＿；HKJC dev ＿ / holdout ΔΔ ＿ ｜ 軌：追市場 / 贏市場
+
+功效預估：x/5 PASS
 
 次要（場數指標，語料 N 場）
   Gold      xx.x% → xx.x%   (+x.xpp,  +x.x%)
@@ -113,9 +143,6 @@ golden diff：<有冇馬匹分數郁到、郁咗邊個維度>
 可重現：<命令 + leaves.json 路徑 + commit hash>
 
 決定：KEEP / REJECT / NEEDS MORE TESTING
-
-> **AU／HKJC 模型候選（2026-11-25 起，合約 m3）**：最終目標長期盈利；KEEP 兩條路 ——
-> 追市場軌（排名尺 PASS ＋ `market_ruler.py` `paired.gap_change` 點估計 ≤ 0）或者贏市場軌（市場尺 B PASS ＋ 排名唔顯著變差）。
-> 實驗記錄一定要報「同市場差距」變化；真錢落注只准贏市場軌。開實驗前先跑 `power_precheck.py`。
+```
 
 跟住去 `experiment-review` 落底。
