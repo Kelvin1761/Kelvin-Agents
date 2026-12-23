@@ -1,3 +1,5 @@
+> ⚠️ 2026-12-23：呢份係 LLM 年代文件，提到嘅 `hkjc_horse_analyst` 同部分掃描腳本已刪除，唔好照做；現役流程係 `hkjc_orchestrator.py`。
+
 # 環境與數據驗證協議 (Data & Environment Validation)
 
 為了確保在分析過程中不會因為系統或資源問題而中斷，Wong Choi 在正式啟動 Pipeline 前，必須執行本文件內的掃描。

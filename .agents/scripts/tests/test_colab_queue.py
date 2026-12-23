@@ -1051,3 +1051,98 @@ def test_existing_attempt_directory_fails_without_reuse(env):
     q.job_runner = lambda args: 0
     assert q.run_once() == 0
     assert q.items('done')[0][1]['attempt_serial'] == 2
+
+
+HEAD = {'au': ('race_id,date,z_wt_x', '{0}|{0} Randwick Race 1-8|1,{0},1'), 'nba': ('game_id,date,z_rest_x', '401,{0},1'), 'tennis': ('match_id,date,tour,z_rest_x', '9,{0},ATP,1')}
+
+
+def _domain_csv(tmp_path, domain, day='2026-11-10', header='', cell=''):
+    head, row = HEAD[domain]
+    path = tmp_path / 'rows.csv'
+    path.write_text(head + (',' + header if header else '') + '\n' + row.format(day) + (',' + cell if header else '') + '\n')
+    return str(path)
+
+
+def _add(env, source, domain, **extra):
+    q, _, script, _ = env
+    q.add({'script': str(script), 'input': [source], 'domain': domain, **extra}, 'test', 0, 1, 2)
+    return q.items('pending')[0][1]['args']
+
+
+@pytest.mark.parametrize('domain,day', [('au', '2026-11-23'), ('nba', '2026-11-30'), ('tennis', '2026-11-30')])
+def test_domain_job_uses_own_dev_end(env, tmp_path, domain, day):
+    args = _add(env, _domain_csv(tmp_path, domain, day), domain)
+    assert args['holdout_after'] == day
+    assert ('2026-10-29' in args['holdout_dates']) == (domain == 'nba')
+    assert cq.validate_job(args, 'test', 0, 1, 2)[0] == args   # 開工前再驗結果一樣
+
+
+@pytest.mark.parametrize('domain,day', [('au', '2026-11-24'), ('au', '2026-08-04'), ('nba', '2026-12-01'), ('nba', '2026-10-29'),
+                                        ('tennis', '2026-12-01'), ('au', ''), ('au', '24/11/2026')])
+def test_domain_job_rejects_non_dev_day(env, tmp_path, domain, day):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, domain, day), domain)
+
+
+@pytest.mark.parametrize('header', ['sp', 'z_sp', 'z_winodds', 'winOdds', 'z_moneyline', 'B365W', 'z_b365w', 'BFSP', 'z_bfsp', '赔率', '賠率',
+                                    'z_market_prob', 'z_fair', 'z_spread', 'z_handicap', 'line', 'z_bf_win', 'z_sb_place', 'z_ltp', 'z_back', 'z_lay', 'f_bf_win', 'm_ltp', 'f_bf_win_score', 'f_ltp_score', 'f_unregistered_score', 'z_wt_market', 'z_note', 'horse', 'z_wt_x', 'date'])
+def test_domain_job_rejects_price_unknown_and_duplicate_columns(env, tmp_path, header):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, 'au', header=header, cell='1'), 'au')
+
+
+@pytest.mark.parametrize('domain,cell', [('nba', '2026-10-29'), ('nba', '29/10/2026'), ('nba', '20261029'), ('nba', '2026-11-31'), ('au', '2026-12-01'), ('au', 'HKJC_ST'), ('au', '沙田')])
+def test_domain_job_scans_every_cell(env, tmp_path, domain, cell):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, domain, header='z_wt_note' if domain == 'au' else 'z_rest_note', cell=cell), domain)
+
+
+@pytest.mark.parametrize('source,label', [('nba', 'tennis'), ('nba', 'au'), ('tennis', 'nba'), ('tennis', 'au'), ('au', 'nba'), ('au', 'hkjc')])
+def test_domain_job_rejects_mislabelled_file(env, tmp_path, source, label):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, source), label)
+
+
+@pytest.mark.parametrize('extra', [{'holdout_after': '2026-11-24'}, {'holdout_after': '2024-07-31'}, {'input': []}, {'input_dir': ['/tmp']},
+                                   {'repo_bundle': ['x.py']}, {'job_category': 'au_tabicl_prerace'}, {'allow_post_holdout': True}, {'allow_unscanned': True}])
+def test_domain_job_cannot_widen(env, tmp_path, extra):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, 'au'), 'au', **extra)
+
+
+def test_domain_cutoff_not_available_without_domain(env, tmp_path):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, 'au'), '')
+
+
+@pytest.mark.parametrize('ident', ['2026-11-10|3', '2026-11-10|3|1', '2026-11-09|Randwick|1', '2026-11-10|Happy Valley|1'])
+def test_au_job_needs_meeting_in_race_id(env, tmp_path, ident):
+    path = tmp_path / 'rows.csv'
+    path.write_text(f'race_id,date,z_wt_x\n{ident},2026-11-10,1\n')
+    with pytest.raises(ValueError):
+        _add(env, str(path), 'au')
+
+
+@pytest.mark.parametrize('ident', ['2026-10-29', '20261029', 'abc'])
+def test_nba_identity_cannot_hide_a_date(env, tmp_path, ident):
+    with pytest.raises(ValueError):
+        _add(env, _domain_csv(tmp_path, 'nba', header='player_id', cell=ident), 'nba')
+
+
+def test_other_guards_use_columns_that_are_otherwise_allowed(env, tmp_path):
+    """上面嘅反例要因為日期／編號被攔，唔係因為欄名本身唔收。"""
+    assert _add(env, _domain_csv(tmp_path, 'nba', header='z_rest_note', cell='3'), 'nba')
+    assert _add((env[0], env[1], env[2], env[3]), _domain_csv(tmp_path, 'au', header='z_wt_note', cell='1.5'), 'au')
+
+
+def test_au_leaf_columns_match_engine_registry():
+    """引擎加減 leaf 時呢度會紅，提醒同步名單。"""
+    scripts = Path(__file__).resolve().parents[2] / 'skills/au_racing/au_wong_choi_auto/scripts'
+    sys.path.insert(0, str(scripts))
+    try:
+        from au_racing_engine import dimensions
+    finally:
+        sys.path.remove(str(scripts))
+    pattern = cq.DOMAIN_COLUMNS['au'][1]
+    assert all(cq.re.fullmatch(pattern, 'f_' + spec.key) for spec in dimensions.LEAF_SPECS)
+    assert all(cq.re.fullmatch(pattern, 'm_' + spec.key) for spec in dimensions.DIMENSION_SPECS)

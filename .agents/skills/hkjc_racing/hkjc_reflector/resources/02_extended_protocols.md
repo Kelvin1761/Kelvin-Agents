@@ -1,3 +1,5 @@
+> ⚠️ 2026-12-23：呢份係 LLM 年代文件，提到嘅 `hkjc_horse_analyst` 同部分掃描腳本已刪除，唔好照做；現役流程係 `hkjc_orchestrator.py`。
+
 ### 4a. 命中率統計
 
 **Python 自動化統計(強制):**

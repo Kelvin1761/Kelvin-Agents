@@ -1058,3 +1058,4 @@
 - [EXP-20261223-24](EXP-20261223-24-hkjc-pace-forecast.md) — HKJC 預計步速：四季 3,283 場 ρ 0.169（門檻 0.30，舊法 0.157）FAIL；完全估中疊落引擎 Δll −0.00027 [−0.00066,+0.00012] 都 REJECT → 步速×跑法×檔位唔上引擎回放。
 - [EXP-20261223-25](EXP-20261223-25-four-domain-bias-hunt.md) — 四個旺財高估／低估自動搜尋（Colab）：AU 排名尺 PASS、同市場差距 −0.0081 → NEEDS MORE TESTING（H1／TabICL forward 已測緊同類資訊）；HKJC 改善細而差距冇收窄 → REJECT；NBA、網球 REJECT
 - [EXP-20261224-21 至 -31](EXP-20261224-21-au-newmodel-factors-21-to-31.md) — 澳洲馬新模型逐組加 11 組新因素（每組獨立）：預先登記，Colab 排隊
+- [EXP-20261224-20](EXP-20261224-20-au-newmodel-dimension-ablation.md) — 澳洲馬新模型逐個維度消融（診斷）：預先登記，Colab 自動隊列第一張澳洲單
