@@ -398,7 +398,8 @@ def load_start_times(mapping_path: Path | None, cache_dir: Path | None):
             return {}
         for rid in meta.get("races") or []:
             url = f"https://www.sportsbetform.com.au/{meta['meetingId']}/{rid}/"
-            page = Path(cache_dir) / (_h.sha1(url.encode()).hexdigest() + ".html")
+            from wongchoi_paths import cold_file
+            page = cold_file(Path(cache_dir) / (_h.sha1(url.encode()).hexdigest() + ".html"), "sportsbetform")
             try:
                 text = page.read_text(encoding="utf-8", errors="replace")
             except OSError:

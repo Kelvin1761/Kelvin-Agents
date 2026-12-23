@@ -209,7 +209,9 @@ def _is_live(folder: Path) -> bool:
     if not folder.is_dir():
         return False
     names = {c.name for c in folder.iterdir()}
-    shell = EVIDENCE_DIR in names and names <= {EVIDENCE_DIR, ".DS_Store"}
+    shell = bool(names & {EVIDENCE_DIR, EVIDENCE_DIR + ".offloaded.json"}) and names <= {
+        EVIDENCE_DIR, EVIDENCE_DIR + ".offloaded.json", ".DS_Store"
+    }
     return not (shell and any(NBA_ANALYSIS.glob(f"{folder.name}*")))
 
 
@@ -227,6 +229,8 @@ def _archive(source: Path, destination: Path, analysis_date: str, **extra: str) 
         target = final_destination / child.name
         if child.name == EVIDENCE_DIR:
             shutil.copytree(child, target, copy_function=shutil.copy2)
+        elif child.name == EVIDENCE_DIR + ".offloaded.json":
+            shutil.copy2(child, target)
         else:
             shutil.move(str(child), str(target))
     if not any(source.iterdir()):

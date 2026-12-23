@@ -27,7 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from claw_sportsbet_form import BASE, CACHE_DIR  # noqa: E402
+from claw_sportsbet_form import BASE, CACHE_DIR, cold_file, cold_glob  # noqa: E402
 
 MIN_BYTES = 5000        # 同 fetcher 一致 —— 細過呢個多數係攔截頁
 
@@ -79,12 +79,12 @@ class Handler(BaseHTTPRequestHandler):
             import collections
             import json as _json
             ids = collections.Counter()
-            for f in Path(CACHE_DIR).glob("*.html"):
+            for f in cold_glob(Path(CACHE_DIR), "*.html", "sportsbetform"):
                 for kind, pid in re.findall(r'href="/(Jockey|Trainer)/(\d+)/"',
                                             f.read_text(errors="replace")):
                     ids[(kind, pid)] += 1
             jobs = [[k, i] for (k, i), _ in ids.most_common()
-                    if not cache_path(f"{BASE}/{k}/{i}/").exists()]
+                    if not cold_file(cache_path(f"{BASE}/{k}/{i}/"), "sportsbetform").exists()]
             body = _json.dumps(jobs).encode()
             self.send_response(200)
             self._cors()
@@ -113,9 +113,9 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             for rid in v["races"]:
                 base_url = f"{BASE}/{v['meetingId']}/{rid}/"
-                if suffix and not cache_path(base_url).exists():
+                if suffix and not cold_file(cache_path(base_url), "sportsbetform").exists():
                     continue          # 賽事頁都未抓，Speedmap 攞返嚟冇用
-                if not cache_path(base_url + suffix).exists():
+                if not cold_file(cache_path(base_url + suffix), "sportsbetform").exists():
                     jobs.append([v["meetingId"], rid])
         body = json.dumps(jobs).encode()
         self.send_response(200)
@@ -153,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port):
-    n0 = len(list(Path(CACHE_DIR).glob("*.html"))) if Path(CACHE_DIR).exists() else 0
+    n0 = len(list(cold_glob(Path(CACHE_DIR), "*.html", "sportsbetform"))) if Path(CACHE_DIR).exists() else 0
     print(f"bridge 聽緊 http://127.0.0.1:{port}  →  {CACHE_DIR}")
     print(f"cache 而家有 {n0} 版。Ctrl-C 收工。")
     # threading：`/wait` 會瞓住，單線程會連 POST 都塞住
@@ -166,7 +166,7 @@ def main():
     ap.add_argument("--status", action="store_true")
     args = ap.parse_args()
     if args.status:
-        n = len(list(Path(CACHE_DIR).glob("*.html"))) if Path(CACHE_DIR).exists() else 0
+        n = len(list(cold_glob(Path(CACHE_DIR), "*.html", "sportsbetform"))) if Path(CACHE_DIR).exists() else 0
         print(f"cache：{n} 版 → {CACHE_DIR}")
         return 0
     try:

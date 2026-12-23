@@ -44,6 +44,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
+from wongchoi_paths import prediction_snapshot_dir
+
 
 MARKER_NAME = "_no_prediction.json"
 SCHEMA_VERSION = 1
@@ -152,7 +154,7 @@ def _sha256(path: Path) -> str:
 
 
 def _snapshotted_tags(folder: Path) -> tuple[bool, set[str]]:
-    root = Path(folder) / "_prediction_snapshots"
+    root = prediction_snapshot_dir(Path(folder))
     any_snapshot = False
     tags: set[str] = set()
     for manifest in sorted(root.glob("*/manifest.json")) if root.is_dir() else []:

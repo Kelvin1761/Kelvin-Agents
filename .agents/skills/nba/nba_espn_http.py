@@ -27,6 +27,7 @@ import fcntl
 import hashlib
 import json
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -154,7 +155,9 @@ def cached(url: str, fresh_after: datetime | None):
     """The cached answer for ``url`` if it was fetched at or after ``fresh_after``."""
     if fresh_after is None:
         return None
-    entry = _read(_cache_path(url))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from wongchoi_paths import cold_file
+    entry = _read(cold_file(_cache_path(url), "espn_http"))
     if not isinstance(entry, dict) or entry.get("url") != url:
         return None
     try:

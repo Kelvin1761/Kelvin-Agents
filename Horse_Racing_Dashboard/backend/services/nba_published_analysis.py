@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from wongchoi_paths import prediction_snapshot_dir
+
 
 def _time(value):
     try:
@@ -15,7 +17,7 @@ def _time(value):
 
 def verified_published_reports(folder, target_date, firewall, *, include_warmup=False, all_publications=False):
     roles = {"production", "final_refresh"} | ({"warmup"} if include_warmup else set())
-    root = Path(folder) / "_prediction_snapshots"
+    root = prediction_snapshot_dir(Path(folder))
     seen = set()
     result = []
     for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):

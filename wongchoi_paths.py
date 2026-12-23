@@ -60,6 +60,78 @@ from uuid import uuid4
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
 
+COLD_CACHE_ROOT = Path('/Volumes/Kelvin Hardisk 1/WongChoi-Archive/cold-cache')
+_cold_warned = False
+
+
+def cold_local_root(tier: str) -> Path:
+    if tier == 'sportsbetform':
+        primary = Path(os.environ.get('WC_PRIMARY_REPO_ROOT') or Path.home() / 'Antigravity-repo')
+        return Path(os.environ.get('WC_SB_CACHE') or primary / '.agents/skills/au_racing/.sportsbet_cache').expanduser().resolve()
+    if tier == 'espn_http':
+        root = Path(os.environ.get('WC_NBA_ESPN_HTTP_DIR') or Path.home() / '.cache/wongchoi/espn_http')
+        return Path(os.environ.get('WC_NBA_ESPN_HTTP_RESPONSES_DIR') or root / 'responses').expanduser().resolve()
+    raise ValueError(f'unknown cold tier: {tier}')
+
+
+def _cold_target(path: Path, tier: str) -> Path | None:
+    try:
+        relative = Path(path).resolve().relative_to(cold_local_root(tier))
+    except ValueError:
+        return None
+    return COLD_CACHE_ROOT / tier / relative
+
+
+def _cold_warn(why: str) -> None:
+    global _cold_warned
+    if not _cold_warned:
+        print(f'⚠️ 冷層 cache 外置碟{why}，冷資料暫時讀唔到', file=sys.stderr)
+        _cold_warned = True
+
+
+def _cold_online(tier: str) -> bool:
+    mount = Path('/Volumes/Kelvin Hardisk 1')
+    online = os.path.ismount(mount)
+    if not online and (cold_local_root(tier) / '.cold-tier.json').is_file():
+        _cold_warn('未掛載')
+    return online
+
+
+def cold_file(path: Path, tier: str) -> Path:
+    local = Path(path)
+    try:
+        relative = local.relative_to(COLD_CACHE_ROOT / tier)
+        local = cold_local_root(tier) / relative
+    except ValueError:
+        pass
+    if local.is_file():
+        return local
+    target = _cold_target(local, tier)
+    try:
+        if target is not None and _cold_online(tier) and target.is_file():
+            with target.open('rb') as handle:   # macOS 可以 stat 到但讀唔到，要真讀一下先信
+                handle.read(1)
+            return target
+    except OSError as exc:                      # 排程冇外置碟權限：當 miss，照重新抓，唔好令成個 run 死
+        _cold_warn(f'讀唔到（{exc}）')
+    return local
+
+
+def cold_glob(folder: Path, pattern: str, tier: str) -> list[Path]:
+    folder = Path(folder)
+    found = {p.name: p for p in folder.glob(pattern)}
+    target = _cold_target(folder, tier)
+    if target is not None and _cold_online(tier):
+        try:
+            for n, path in enumerate(target.glob(pattern)):
+                if n == 0:                      # 同 cold_file 一樣：列到檔名唔代表讀到
+                    with path.open('rb') as handle:
+                        handle.read(1)
+                found.setdefault(path.name, path)
+        except OSError as exc:
+            _cold_warn(f'讀唔到（{exc}）')
+    return list(found.values())
+
 
 def is_materialized_file(path: Path) -> bool:
     """True only when a regular file has local, readable bytes.

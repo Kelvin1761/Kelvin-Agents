@@ -45,3 +45,17 @@ def test_evidence_only_folder_is_not_live(tmp_path, monkeypatch):
     (folder / "Game_X_Full_Analysis.md").write_text("r")
     assert archive._is_live(folder)
     assert not archive._is_live(tmp_path / "missing")
+
+
+def test_archive_keeps_offload_marker_for_evidence(tmp_path, monkeypatch):
+    source = tmp_path / "2026-11-24 NBA Analysis"
+    source.mkdir()
+    marker = source / "_prediction_snapshots.offloaded.json"
+    marker.write_text('{"archive_relpath": "nba/example/_prediction_snapshots"}')
+    (source / "report.md").write_text("report")
+    dest = tmp_path / "archive" / source.name
+    monkeypatch.setattr(archive, "NBA_ANALYSIS", dest.parent)
+    monkeypatch.setattr(archive, "emit", lambda *args, **kwargs: 0)
+    assert archive._archive(source, dest, "2026-11-24") == 0
+    assert marker.read_bytes() == (dest / marker.name).read_bytes()
+    assert not archive._is_live(source)

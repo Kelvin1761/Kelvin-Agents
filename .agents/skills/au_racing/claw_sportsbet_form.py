@@ -37,6 +37,9 @@ import re
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from wongchoi_paths import cold_file, cold_glob  # noqa: E402
+
 try:
     from curl_cffi import requests
 except ImportError:  # pragma: no cover - 環境問題，唔應該靜靜失敗
@@ -74,8 +77,11 @@ class SportsbetFormFetcher:
         self._last_request = 0.0
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
-    def _cache_path(self, url):
+    def _cache_write_path(self, url):
         return self.cache_dir / (hashlib.sha1(url.encode()).hexdigest() + ".html")
+
+    def _cache_path(self, url):
+        return cold_file(self._cache_write_path(url), "sportsbetform")
 
     def get_cached(self, url):
         """只讀 cache，**永遠唔會出網**。冇 cache 就返 None。
@@ -123,7 +129,7 @@ class SportsbetFormFetcher:
                 continue
             self._last_request = time.time()
             if r.status_code == 200 and len(r.text) > 5000:
-                cp.write_text(r.text, encoding="utf-8")
+                self._cache_write_path(url).write_text(r.text, encoding="utf-8")
                 if self.verbose:
                     print(f"   ✅ {len(r.text):,} bytes  {url}")
                 return r.text
@@ -1800,7 +1806,7 @@ SIDECAR_STALE_SLACK_SECONDS = 2.0
 
 
 def _odds_sidecar(cache_file):
-    path = Path(cache_file).with_suffix(".odds.json")
+    path = cold_file(Path(cache_file).with_suffix(".odds.json"), "sportsbetform")
     try:
         if path.stat().st_mtime + SIDECAR_STALE_SLACK_SECONDS < Path(cache_file).stat().st_mtime:
             return {}

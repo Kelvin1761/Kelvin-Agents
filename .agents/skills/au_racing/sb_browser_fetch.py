@@ -285,10 +285,12 @@ class BrowserFetcher:
         讀永遠都係「未跑」。
         """
         target = cache_path(url)
-        if not force and target.exists():
+        from wongchoi_paths import cold_file
+        cached_target = cold_file(target, "sportsbetform")
+        if not force and cached_target.exists():
             if self.verbose:
                 self.log(f"（cache）{url}")
-            return target.read_text(encoding="utf-8")
+            return cached_target.read_text(encoding="utf-8")
         if self.stop_reason or self.network_reason or self.launch_reason:
             return None
         if not url.startswith(BASE):

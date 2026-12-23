@@ -51,25 +51,9 @@ if [ "${#KEEP[@]}" -gt 0 ]; then
 fi
 
 # ── 2. 工作副本 ──────────────────────────────────────────────────────────
+# 規則同每晚自動清嗰個係同一份（worktree_gc.py）。以前呢度用 --force，未 commit 嘅嘢會一齊冇咗。
 bold "工作副本 worktrees"
-WT_SAFE=()
-while read -r path _ rest; do
-  [ -z "$path" ] && continue
-  [ "$path" = "$(pwd)" ] && continue
-  case "$path" in
-    */.claude/worktrees/*) ;;
-    *) printf '   %-70s（唔喺 .claude/worktrees，唔郁）\n' "$path"; continue ;;
-  esac
-  br=$(echo "$rest" | tr -d '[]')
-  ahead=$(git rev-list --count origin/main.."$br" 2>/dev/null || echo "?")
-  sz=$(du -sh "$path" 2>/dev/null | cut -f1)
-  if [ "$ahead" = "0" ]; then
-    WT_SAFE+=("$path")
-    green "   可刪 $sz  $path  [$br]"
-  else
-    yellow "   保留 $sz  $path  [$br → 仲有 $ahead 個未合併 commit]"
-  fi
-done < <(git worktree list)
+python3 .agents/scripts/worktree_gc.py | grep -v '^KEEP' | tr '\t' ' '
 
 # ── 3. 做定唔做 ──────────────────────────────────────────────────────────
 if [ "$DO" != "1" ]; then
@@ -83,9 +67,6 @@ for b in "${SAFE[@]:-}"; do
   [ -z "$b" ] && continue
   git branch -d "$b" >/dev/null 2>&1 && echo "   刪咗分支 $b"
 done
-for p in "${WT_SAFE[@]:-}"; do
-  [ -z "$p" ] && continue
-  git worktree remove --force "$p" >/dev/null 2>&1 && echo "   刪咗工作副本 $p"
-done
+python3 .agents/scripts/worktree_gc.py --apply | grep -v '^KEEP' | tr '\t' ' '
 git worktree prune
 green "搞掂"
