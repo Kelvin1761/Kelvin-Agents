@@ -1,6 +1,6 @@
 ---
 name: HKJC Racing
-description: Thin router for Hong Kong Jockey Club racing workflows. Use hkjc_wong_choi for pre-race analysis, hkjc_race_extractor for data extraction, hkjc_horse_analyst for per-horse analysis rules, and hkjc_reflector for post-race review.
+description: Thin router for Hong Kong Jockey Club racing workflows. Use hkjc_wong_choi for pre-race analysis, hkjc_race_extractor for data extraction, and hkjc_reflector for post-race review.
 version: 1.0.0
 ---
 
