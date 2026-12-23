@@ -1371,7 +1371,6 @@ class HKJCAutoOrchestrator:
         debut_trainer.apply(horses, race_context)
         # 直路表現數字（EXP-20261123-18 SF，Kelvin 2026-11-24 實驗性上線）：初出馬之後、grade／排名之前
         straight_figure.apply(horses, race_context)
-        barrier_trial.apply(horses, race_context)
         import copy
         neutral_horses = copy.deepcopy(horses)
         foreign_ok = False
@@ -1389,6 +1388,10 @@ class HKJCAutoOrchestrator:
             horses.update(neutral_horses)
             logic_data.pop("foreign_scored", None)
             print(f"⚠️ 外隊馬評估分失敗，採用中性分：{type(exc).__name__}: {exc}")
+        # 試閘名次＋時間（EXP-20261223-10）：外隊馬身份定咗之後先計，初出／普通馬比重同研究一樣
+        barrier_trial.apply(horses, race_context)
+        if foreign_ok:
+            barrier_trial.apply(neutral_horses, race_context)
         pre_rank_snapshot = copy.deepcopy(logic_data) if foreign_ok else None
         neutral_snapshot = copy.deepcopy(neutral_horses) if foreign_ok else None
         if j1_horses is not None:

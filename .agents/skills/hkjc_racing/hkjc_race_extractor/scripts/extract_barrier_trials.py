@@ -22,7 +22,8 @@ URL = 'https://racing.hkjc.com/zh-hk/local/information/btresult?Date={}'
 
 def add_day(table, day, html, live=True):
     table['schema'] = 3
-    groups = barrier_trial.parse_trial_page(html)
+    groups = barrier_trial.parse_trial_page(html) if barrier_trial.page_date(html) == day else []   # 揀錯日會出第二日嘅頁
+    now = dt.datetime.now(ZoneInfo('Asia/Hong_Kong')).isoformat(timespec='seconds') if live else None
     if not any(__import__('re').search(r'第\s*1\s*組', g['group']) for g in groups):
         # Error pages must never replace a previously acquired trial.
         if not any(e and e[0] == day for entries in table['trials'].values() for e in entries):
@@ -36,6 +37,10 @@ def add_day(table, day, html, live=True):
             for row in group['rows']:
                 counts[row['code']] = counts.get(row['code'], 0) + 1
         for group in groups:
+            stored = max((e[7] for entries in table['trials'].values() for e in entries
+                          if len(e) >= 11 and e[0] == day and e[10] == group['group']), default=0)
+            if len(group['rows']) < stored:      # 殘頁：少咗馬嘅組唔准覆蓋完整紀錄
+                continue
             for row in group['rows']:
                 margin = row['margin']
                 entries = table['trials'].setdefault(row['code'], [])
@@ -48,10 +53,12 @@ def add_day(table, day, html, live=True):
                     old = [e for e in entries if len(e) < 6 and e and e[0] == day]
                     if len(old) == 1:
                         same = old
-                first_seen = same[0][9] if same and len(same[0]) > 9 and same[0][9] else (
-                    dt.datetime.now(ZoneInfo('Asia/Hong_Kong')).isoformat(timespec='seconds') if live else None)
+                old = same[0] if same and len(same[0]) >= 11 else [None] * 12
+                comment = row['comment'] if row['comment'].strip() else (old[8] or '')      # 空白評語唔准抹走舊評語
+                comment_seen = (old[11] if (old[8] or '').strip() and len(old) > 11 else now) if comment.strip() else None
                 record = [day, min(margin, 15) if margin is not None else None, group['track'], group['dist'],
-                          group['going'], row['time'], row['order'], row['field'], row['comment'], first_seen, group['group']]
+                          group['going'], row['time'], row['order'], row['field'], comment,
+                          old[9] if same and len(same[0]) >= 11 else now, group['group'], comment_seen]
                 if same:
                     entries[entries.index(same[0])] = record
                 else:

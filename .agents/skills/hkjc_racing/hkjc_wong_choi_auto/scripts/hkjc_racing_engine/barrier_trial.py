@@ -8,14 +8,14 @@
 """
 from __future__ import annotations
 import json
+import math
 import re
 import statistics
 import sys
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import debut_trainer
 from .margins import MARGIN_TOKENS, to_lengths
 from .market_history import horse_code
 
@@ -44,6 +44,13 @@ def margin_lengths(text):
     if not re.fullmatch(r'(\d+)(?:[ -](\d+)/(\d+))?|(\d+)/(\d+)', u):
         return None
     return to_lengths(u)
+
+
+def page_date(html):
+    """官方頁寫住嘅試閘日期（ISO）；冇就 None。揀錯日 HKJC 會出第二日嘅頁。"""
+    text = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>|&nbsp;', ' ', html or ''))
+    m = re.search(r'試閘日期\s*[:：]\s*(\d{2})/(\d{2})/(\d{4})', text)
+    return f'{m[3]}-{m[2]}-{m[1]}' if m else None
 
 
 def parse_trial_page(html):
@@ -84,20 +91,47 @@ def parse_trial_page(html):
     return groups
 
 
+def _clean(row):
+    """[日期, 距離, 場地, 路程, 狀況, 時間, 次序, 匹數, 評語, 首見, 組別, 評語首見]；前六格舊格式照收（只供時間標準）。壞行 → None。"""
+    try:
+        if len(row) < 6:
+            return None
+        date.fromisoformat(row[0])
+        track, dist, going, seconds = row[2:6]
+        if not (isinstance(track, str) and isinstance(going, str)):
+            return None
+        for value in (dist, seconds):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
+                return None
+        if len(row) >= 9:
+            order, field, comment = row[6:9]
+            if type(order) is not int or type(field) is not int or not 1 <= order <= field or not isinstance(comment, str):
+                return None
+            if len(row) > 11 and row[11] is not None:
+                datetime.fromisoformat(row[11])
+        return row
+    except (TypeError, ValueError):
+        return None
+
+
 def load_table(path=None):
+    """→ 只剩合格紀錄嘅表；冇檔、壞檔 → None（全場試閘中性），唔會令評分失敗。"""
     if path is None:
         import wongchoi_paths
         path = Path(wongchoi_paths.HK_RACING) / 'HKJC_Sections' / 'barrier_trials.json'
-    p = Path(path)
-    return json.loads(p.read_text(encoding='utf-8')) if p.exists() else None
-
-
-def _records(table):
-    """新格式紀錄 [日期, 距離, 場地, 路程, 狀況, 時間, 次序, 匹數, 評語, 首見時間, 組別]。"""
-    for code, rows in ((table or {}).get('trials') or {}).items():
-        for row in rows if isinstance(rows, list) else ():
-            if isinstance(row, list) and len(row) >= 6 and isinstance(row[0], str):
-                yield code, row
+    try:
+        trials = json.loads(Path(path).read_text(encoding='utf-8'))['trials']
+        items = [(code, rows) for code, rows in trials.items() if isinstance(rows, list)]
+        table = {'trials': {code: [r for r in rows if isinstance(r, list) and _clean(r)] for code, rows in items}}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(f'⚠️ 試閘表讀唔到，今場試閘唔加減：{type(exc).__name__}')
+        return None
+    dropped = sum(isinstance(r, list) and len(r) >= 6 and not _clean(r) for _, rows in items for r in rows)
+    if dropped or len(items) != len(trials):
+        print(f'⚠️ 試閘表有 {dropped} 筆壞紀錄已略過')
+    return table
 
 
 def trial_figures(table):
@@ -106,9 +140,10 @@ def trial_figures(table):
     if _CACHE is not None and _CACHE[0] is table:
         return _CACHE[1]
     days = defaultdict(list)
-    for code, row in _records(table):
-        if isinstance(row[5], (int, float)) and row[5] > 0 and row[3]:
-            days[row[0]].append((code, row[5], (row[2], row[3], row[4])))
+    for code, rows in ((table or {}).get('trials') or {}).items():
+        for row in rows:
+            if len(row) >= 6 and row[5] and row[5] > 0 and row[3]:
+                days[row[0]].append((code, row[5], (row[2], row[3], row[4])))
     pools, out = defaultdict(list), {}
     for day in sorted(days):
         today = sorted(days[day], key=lambda t: (t[0], t[1], str(t[2])))
@@ -142,8 +177,8 @@ def choose(code, race_date, last_start, table):
     if len(rows) != 1 or len(rows[0]) < 9:      # 同日兩課 = 分唔到；舊格式冇名次
         return None
     row = rows[0]
-    order, field = row[6], row[7]
-    if not (isinstance(order, int) and isinstance(field, int) and 1 <= order <= field and str(row[8] or '').strip()):
+    seen = row[11] if len(row) > 11 else None      # 封存頁冇首見時間 = None；live 要賽日中午（香港）之前已經見到評語
+    if not row[8].strip() or (seen and datetime.fromisoformat(seen) >= datetime.fromisoformat(f'{race_date}T12:00:00+08:00')):
         return None
     return row
 
@@ -155,22 +190,24 @@ def score(row, figure, debut):
     return sum(parts), dict(zip(('rank', 'time', 'present'), parts))
 
 
+def _is_debut(horse):
+    """同研究一樣：睇最終 reason_codes（外隊馬有海外往績已轉普通馬權重，就唔再當初出）。"""
+    return any('debut' in str(c).lower() for c in (horse.get('python_auto') or {}).get('reason_codes') or [])
+
+
 def _last_start(horse, race_date):
-    """非初出馬上仗日期；資料缺 → 賽日當日，即係冇合資格試閘。"""
-    for value in ((horse.get('python_auto') or {}).get('days_since_last'), horse.get('days_since_last')):
-        try:
-            days = int(value)
-        except (TypeError, ValueError):
-            continue
-        if days > 0:
-            return date.fromisoformat(race_date) - timedelta(days=days)
-    return date.fromisoformat(race_date)
+    """非初出馬上仗日期 = 引擎重算嘅距今日數；冇或者唔係正數 → 賽日當日，即係冇合資格試閘。"""
+    try:
+        days = int((horse.get('python_auto') or {}).get('days_since_last'))
+    except (TypeError, ValueError, OverflowError):
+        days = 0
+    return date.fromisoformat(race_date) - timedelta(days=max(days, 0))
 
 
 def evaluate(horse, race_date, table):
     """→ (加減, 顯示資料) 或 None（冇合資格試閘）。"""
     code = horse_code(horse)
-    debut = debut_trainer.is_debut(horse)
+    debut = _is_debut(horse)
     row = choose(code, race_date, None if debut else _last_start(horse, race_date), table) if code else None
     if row is None:
         return None
@@ -189,15 +226,18 @@ def apply(horses, race_context=None):
     table = load_table()
     if table is None:
         return 0
+    scored = [h for h in horses.values() if isinstance(h, dict) and isinstance(h.get('python_auto'), dict)
+              and h['python_auto'].get('ability_score_raw') is not None]
+    try:      # 全場先計齊先套用，唔會半場加咗半場冇
+        found = [(h['python_auto'], evaluate(h, race_date, table)) for h in scored]
+    except Exception as exc:
+        print(f'⚠️ 試閘計算失敗，今場試閘唔加減：{type(exc).__name__}: {exc}')
+        return 0
     changed = 0
-    for horse in horses.values():
-        auto = horse.get('python_auto') if isinstance(horse, dict) else None
-        if not isinstance(auto, dict) or auto.get('ability_score_raw') is None:
+    for auto, result in found:
+        if result is None:
             continue
-        found = evaluate(horse, race_date, table)
-        if found is None:
-            continue
-        delta, auto['trial_score'] = found
+        delta, auto['trial_score'] = result
         auto['trial_score_delta'] = delta
         raw = round(float(auto['ability_score_raw']) + delta, 4)
         auto['ability_score_raw'] = raw

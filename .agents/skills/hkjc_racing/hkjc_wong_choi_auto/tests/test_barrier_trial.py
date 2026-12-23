@@ -1,4 +1,5 @@
 import copy
+import json
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -52,13 +53,49 @@ def test_figures_prior_day_fallback_window_and_cap():
     assert ('B123', '2026-01-02') not in bt.trial_figures(table3)
 
 
-def test_evaluate_missing_last_and_missing_time(monkeypatch):
-    monkeypatch.setattr(bt, 'horse_code', lambda h: 'A123')
-    monkeypatch.setattr(bt.debut_trainer, 'is_debut', lambda h: h.get('debut', False))
+def _runner(debut=False, days=None):
+    return {'horse_code': 'A123', 'python_auto': {'ability_score_raw': 60.0, 'days_since_last': days,
+                                                  'reason_codes': ['debut_weights'] if debut else ['form']}}
+
+
+def test_debut_status_and_last_start_follow_the_final_engine_state():
     table = {'trials': {'A123': [row(seconds=None)]}}
-    assert bt.evaluate({}, '2026-02-10', table) is None
-    delta, info = bt.evaluate({'debut': True}, '2026-02-10', table)
-    assert info['tf'] is None and delta == pytest.approx(bt.score(row(seconds=None), None, True)[0], abs=.0001)
+    assert bt.evaluate(_runner(), '2026-02-10', table) is None
+    # 引擎日數 0 = 上仗日期未知，唔准退讀 Logic 舊欄
+    assert bt.evaluate({**_runner(days=0), 'days_since_last': 60}, '2026-02-10', table) is None
+    delta, info = bt.evaluate(_runner(debut=True), '2026-02-10', table)
+    assert info['tf'] is None and info['debut'] and delta == pytest.approx(bt.score(row(), None, True)[0], abs=1e-4)
+    # 外隊馬有海外往績已轉普通馬權重：is_debut 旗仲喺度都用普通馬比重
+    switched = {**_runner(days=60), 'is_debut': True, 'debut_runner': True}
+    delta, info = bt.evaluate(switched, '2026-02-10', table)
+    assert not info['debut'] and delta == pytest.approx(bt.score(row(), None, False)[0], abs=1e-4)
+
+
+def test_comment_first_seen_after_race_day_noon_never_scores():
+    ok, late = [[*row(), seen] for seen in ('2026-02-10T11:59:00+08:00', '2026-02-10T12:00:00+08:00')]
+    assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [ok]}}) == ok
+    assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [late]}}) is None
+
+
+def test_broken_table_never_breaks_scoring(tmp_path, monkeypatch):
+    path = tmp_path / 't.json'
+    good = row()
+    for text in ('{', '[]', '{"trials": []}', '{"trials": null}', '{}'):
+        path.write_text(text)
+        assert bt.load_table(path) is None
+    bad = [['2099-01-01', 0, [], 1000, '好', 60], [*good[:5], 'x', *good[6:]], [*good[:6], 'x', 3, '好', None, 'g'],
+           [*good[:5], float('nan'), *good[6:]], [*good, 'not-a-time']]
+    path.write_text(json.dumps({'trials': {'A123': [good], 'B456': bad, 'C789': 'x'}}))
+    table = bt.load_table(path)
+    assert table['trials'] == {'A123': [good], 'B456': []}
+    assert bt.evaluate(_runner(debut=True), '2026-02-10', table)
+    # 計算途中出錯 → 全場都唔加，唔會半場
+    monkeypatch.setattr(bt, 'load_table', lambda: table)
+    calls = []
+    monkeypatch.setattr(bt, 'evaluate', lambda *a: calls.append(1) or (_ for _ in ()).throw(TypeError()) if calls else (calls.append(1), (2, {}))[1])
+    horses = {'1': _runner(), '2': _runner()}
+    before = copy.deepcopy(horses)
+    assert bt.apply(horses, {'race_date': '2026-02-10'}) == 0 and horses == before
 
 
 def test_apply_and_disabled(monkeypatch):

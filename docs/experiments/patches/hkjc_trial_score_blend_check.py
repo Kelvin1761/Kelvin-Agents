@@ -13,15 +13,21 @@ key = lambda d, prs: (d, frozenset((int(n), round(float(w), 3)) for n, w in prs)
 ix = {key(r['date'], ((h['n'], h['raw']) for h in r['horses'])): (r['meeting'], r['race']) for r in load(sys.argv[2])}
 prob = {ix[key(d.date.iloc[0], zip(d.n, d.raw))]: dict(zip(d.n.astype(int), d.p)) for _, d in P.groupby('race')}
 out, par = Path(sys.argv[5]), model_blend.frozen(); out.mkdir(parents=True, exist_ok=True)
-for name, f in (('base', sys.argv[3]), ('cand', sys.argv[4])):
-    n = 0
-    with open(out / f'blend_{name}.jsonl', 'w', encoding='utf-8') as fh:
-        for r in load(f):
-            p = prob.get((r['meeting'], r['race']))
-            if p is None or set(p) != {int(h['n']) for h in r['horses']}:
-                continue
-            d = model_blend.deltas({int(h['n']): h['raw'] for h in r['horses']}, p, par)
-            order = {x: i for i, x in enumerate(r['picks'])}
-            hs = [{**h, 'raw': round(h['raw'] + d[int(h['n'])], 6)} for h in r['horses']]
-            fh.write(json.dumps({**r, 'horses': hs, 'picks': [h['n'] for h in sorted(hs, key=lambda h: (-h['raw'], order.get(h['n'], 99)))]}, ensure_ascii=False) + '\n'); n += 1
-    print(name, n, '場')
+base, cand = load(sys.argv[3]), load(sys.argv[4])
+assert [(r['meeting'], r['race']) for r in base] == [(r['meeting'], r['race']) for r in cand]
+first = min(r['date'] for r in base if (r['meeting'], r['race']) in prob)
+arms = {k: open(out / f'x_{k}.jsonl', 'w', encoding='utf-8') for k in ('base', 'in', 'full')}   # full = 正式做法：混合之後足額加
+n = 0
+for a, b in zip(base, cand):
+    p, raw = prob.get((a['meeting'], a['race'])), {}
+    ra, rb = ({int(h['n']): h['raw'] for h in r['horses']} for r in (a, b))
+    if p is not None and set(p) == set(ra):
+        da, db = model_blend.deltas(ra, p, par), model_blend.deltas(rb, p, par); n += 1
+        raw = {'base': {k: ra[k] + da[k] for k in ra}, 'in': {k: rb[k] + db[k] for k in ra}, 'full': {k: rb[k] + da[k] for k in ra}}
+    elif a['date'] < first:      # 第一季冇逐季向前預測：三邊一樣，只供校準
+        raw = dict.fromkeys(arms, ra)
+    for k, v in raw.items():
+        order = {x: i for i, x in enumerate(a['picks'])}
+        hs = [{**h, 'raw': round(v[int(h['n'])], 6)} for h in a['horses']]
+        arms[k].write(json.dumps({**a, 'horses': hs, 'picks': [h['n'] for h in sorted(hs, key=lambda h: (-h['raw'], order.get(h['n'], 99)))]}, ensure_ascii=False) + '\n')
+print(n, '場有新模型預測')

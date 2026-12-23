@@ -1495,8 +1495,9 @@ def test_trial_score_post_live_and_replaced_shadow(tmp_path, monkeypatch):
     old = _test('trial_time_shadow')
     new = _test('trial_score_post_live')
     assert old.decided and tracker.progress(old, root=tmp_path, ledger={}, state={})['status'] == 'decided'
-    assert (new.kind, new.minimum, new.since, new.direction) == ('harness_ab', 200, '2026-12-24', 'OFF − ON')
-    assert new.arm.endswith('hkjc_arm_trial_score_revert.py')
+    assert (new.kind, new.minimum, new.since, new.direction) == ('sealed_delta', 200, '2026-12-24', 'OFF − ON')
+    assert not new.arm
+    assert new.extra['delta_key'] == 'trial_score_delta' and new.extra['info_key'] == 'trial_score'
     monkeypatch.setattr(tracker, 'FORWARD_TESTS', (old,))
     def unexpected(*args, **kwargs):
         raise AssertionError('decided shadow must never run')

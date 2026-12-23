@@ -65,10 +65,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 history="四季 dev PASS：Δlog-loss −0.00076 [−0.00127,−0.00026]；首季無修正",
                 action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）"}),
     # Kelvin 2026-12-23「上」：dev 四季 PASS（未確認），試上線；由下一個賽日開始。
-    ForwardTest("trial_score_post_live", "試閘名次＋時間撤回監察", "EXP-20261223-10", "harness_ab", 200,
-                since="2026-12-24", arm="docs/experiments/patches/hkjc_arm_trial_score_revert.py", direction="OFF − ON",
+    ForwardTest("trial_score_post_live", "試閘名次＋時間撤回監察", "EXP-20261223-10", "sealed_delta", 200,
+                since="2026-12-24", direction="OFF − ON",
                 history="dev Δlog-loss −0.00181、未見過兩季 −0.00308 PASS；第五班頭二入位 −8 要分開睇",
-                action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）"}),
+                action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）", "delta_key": "trial_score_delta", "info_key": "trial_score"}),
     ForwardTest("surface_credit_post_live", "異場穩定分折扣撤回監察", "EXP-20261222-02", "harness_ab", 200,
                 since="2026-12-24", arm="docs/experiments/patches/hkjc_arm_surface_credit_revert.py", direction="OFF − ON",
                 history="四季 dev PASS：Δlog-loss −0.00013 [−0.00020,−0.00006]；命中率改善未確認",
@@ -862,6 +862,11 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         note = "已核實賽前快照及賽果配對" if test.kind == "fix1213" else "已核實賽前快照、shadow 及賽果配對"
         if test.kind == "scratched_starts" and item.get("excluded"):
             note += f"；排除 {len(item['excluded'])} 賽日（詳見 tracker excluded）"
+    elif test.kind == "sealed_delta":
+        from hkjc_sealed_delta_forward import collect
+        rows, inactive, rejected = collect(root, test.since, test.extra["delta_key"], test.extra["info_key"])
+        count = len(rows)
+        note = f"已核實封存快照；無試閘 {inactive} 場；拒絕 {len(rejected)} 場"
     elif test.kind == "harness_ab":
         paired = (tracker.get("paired") or {}).get(test.key)
         if test.extra.get("count_filter") == "group":
@@ -933,7 +938,7 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         return {"count": None, "minimum": test.minimum, "status": "unknown", "note": f"未知 kind {test.kind}"}
     status = "ready" if count >= test.minimum else "collecting"
     out = {"count": count, "minimum": test.minimum, "status": status, "note": note}
-    if status == "ready" and test.kind == "harness_ab":
+    if status == "ready" and test.kind in {"harness_ab", "sealed_delta"}:
         out["review_stage"] = "verification"
     return out
 
@@ -1053,7 +1058,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if item["status"] not in {"ready", "stalled"} and not first_decided:
             continue
         marker = "decided" if first_decided else item["status"]
-        paired_notification = test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"} and (first_decided or marker == "ready")
+        paired_notification = test.kind in {"harness_ab", "sealed_delta", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"} and (first_decided or marker == "ready")
         already = {marker, "ready"} if first_decided else {marker}
         # Earlier releases used a single receipt for paired and frozen notices.
         # Opt in on new decisions only. A legacy success must not be broadcast again.
@@ -1069,7 +1074,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                 continue
         elif sent.get(test.key) in already:
             continue
-        if first_decided and test.kind in {"harness_ab", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"}:
+        if first_decided and test.kind in {"harness_ab", "sealed_delta", "foreign_hk_standard", "l200c", "fix1213", "benter_stage2", "scratched_starts", "benter_place"}:
             message = (f"⏰ Forward 測試夠數喇：{test.label}（{test.experiment}）{item['count']}/{item['minimum']}\n"
                        f"{item['note']}\n要做：{test.action}")
         elif first_decided:
@@ -1447,6 +1452,32 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
             line = _judge_foreign(test, judged, root, stamp)
             if line:
                 lines.append('🧪 ' + line)
+            continue
+        if test.kind == "sealed_delta":
+            if test.key in judged or test.decided:
+                continue
+            from hkjc_sealed_delta_forward import collect, compare
+            rows, inactive, rejected = collect(root, test.since, test.extra["delta_key"], test.extra["info_key"])
+            if len(rows) < test.minimum:
+                continue
+            try:
+                report, paths = compare(rows, out_dir / test.experiment / test.key)
+                passed, verdict, detail = _small_sample_verdict(test, report)
+                if report['races'] != len(rows):
+                    raise ValueError('配對場數不一致')
+                group = report['class_5']
+                difference = group['top2_any_hit_delta']
+                group_text = f"第五班 {group['races']} 場，頭二入位差 " + (f"{difference * 100:+.2f}pp" if difference is not None else "未有資料")
+                line = (f"{test.label}（{test.experiment}）forward 配對 {len(rows)} 場：{detail} → {verdict}；"
+                        f"{group_text}；無試閘 {inactive} 場；拒絕 {len(rejected)} 場；{_history(test)}")
+                judged[test.key] = {"line": line, "count": len(rows), "decided_at": stamp(), "passed": passed,
+                                    "first_enough_notify": True, "notice_version": 2,
+                                    "ranking_changed": report['races_with_ranking_change'], "class_5": group,
+                                    "inactive_races": inactive, "rejected": rejected,
+                                    "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}}
+                lines.append("🧪 " + line)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                lines.append(f"⚠️ {test.label} 自動判失敗：{exc}，唔判")
             continue
         if test.kind != "harness_ab" or test.key in judged or test.decided:
             continue
