@@ -90,6 +90,15 @@ def notify(text: str, *, audience: str = "primary", path: Path | None = None) ->
                 _LOG.warning("Notify failed for one %s recipient: %s", audience, exc)
                 break
         sent += int(ok)
+    if audience == "primary":
+        try:
+            skills = str(Path(__file__).resolve().parents[4] / '.agents' / 'skills')
+            if skills not in sys.path:
+                sys.path.insert(0, skills)
+            from shared_wong_choi.notice_intake import record
+            record(text, sender=Path(sys.argv[0]).stem, status="sent" if sent == len(chats) else "request_failed")
+        except Exception:
+            pass
     _LOG.info("Notify %s: %d/%d recipients", audience, sent, len(chats))
     return sent == len(chats)
 

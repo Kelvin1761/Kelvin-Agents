@@ -88,7 +88,7 @@ def claim_index():
     """{(venue_key, race_no, horse_norm): claim_kg} 由所有 cache 賽事頁抽。撞 key 而值唔同 = 棄。"""
     import claw_sportsbet_form as c
     idx, bad = {}, set()
-    for f in Path(c.CACHE_DIR).glob("*.html"):
+    for f in c.cold_glob(Path(c.CACHE_DIR), "*.html", "sportsbetform"):
         h = f.read_text(errors="replace")
         if "Jump to top" not in h:
             continue

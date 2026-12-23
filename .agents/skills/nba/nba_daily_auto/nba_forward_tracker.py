@@ -37,7 +37,7 @@ class ForwardTest:
 # Checkpoint units are fixed by the individual experiment, not by its first letter.
 # 大細三腳 SGM 紙上 arm（同一個評估器）：逐張計普通 ROI。
 _OU_SGM_TESTS = frozenset(("OU_SGM_BUFFER", "OU_SGM_VALUE", "OU_SGM_LADBROKES", "OU_SGM_OVER"))
-_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK", "FEATURED_BACKFILL"))
+_FEATURED_BET_TESTS = frozenset(("F250", "F1000", "FU_AVG", "FU_EDGE", "V2_250", "V2_600", "FEATURED_V2_ROLLBACK", "FEATURED_V3_POINTS", "FEATURED_BACKFILL"))
 
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
@@ -58,6 +58,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("featured_backfill", "大細盤精選補位撤回監察", "EXP-20261222-42",
                 "docs/experiments/patches/nba_featured_backfill/evaluate.py", "FEATURED_BACKFILL",
                 "100 注後 ROI 低於 −5% 建議撤走補位；由 Kelvin 決定"),
+    ForwardTest("featured_v3_points", "精選 v3（得分緩衝 1.5）對 v2（0.5）整張卡", "EXP-20261223-14",
+                "docs/experiments/patches/nba_featured_v3/forward_eval.py", "FEATURED_V3_POINTS",
+                "150 注後 v3 ROI 低過 v2 就建議退回 0.5；由 Kelvin 決定"),
     ForwardTest("featured_v2_rollback", "精選 v2 撤回監察", "EXP-20261220-01",
                 "docs/experiments/patches/nba_featured_v2/forward_eval.py", "FEATURED_V2_ROLLBACK",
                 "95% 下界低於 −5pp 建議撤回；由 Kelvin 決定"),
@@ -114,29 +117,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("sgm_return", "SGM 穩膽（C 公式）復出：絕對 ROI",
                 "EXP-20261202-01 SR", "docs/experiments/patches/nba_sgm_return/evaluate.py", "SR",
                 "CI 下限 > 0 = 建議復出（入 ROI 板＋恢復 SGM Telegram，Kelvin 決定）；上限 < 0 = 維持只追蹤；跨零 = 繼續追蹤"),
+    # EXP-20261223-06（Kelvin 2026-12-23）：AV_H1／AV_H3／AV_H4 同 EXP-20261214-05 緩衝／平衡 shadow 停止，冇 forward 判決。
+    # DS 終判嘅 Holm 仍然當四個 arm（未凍結嗰三個 p = 1），唔會因為停咗而放寬。
     ForwardTest("disagree_ds", "大細盤精選避開：模型市場分歧 ≥15pp（被剔走注，150 注終判）",
                 "EXP-20261202-03 DS", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "DS",
                 "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
-    ForwardTest("disagree_av_h1", "大細盤精選避開：分鐘突變（被剔走注，150 注終判）",
-                "EXP-20261202-03 AV_H1", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H1",
-                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
-    ForwardTest("disagree_av_h3", "大細盤精選避開：前場主力缺陣籃板（被剔走注，150 注終判）",
-                "EXP-20261202-03 AV_H3", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H3",
-                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
-    ForwardTest("disagree_av_h4", "大細盤精選避開：主力復出（被剔走注，150 注終判）",
-                "EXP-20261202-03 AV_H4", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H4",
-                "上限 < 0 且過 Holm = 建議上線剔走（新 RULE＋Kelvin 決定）；下限 > 0 = REJECT；跨零 = 照記"),
     ForwardTest("disagree_ds_i", "大細盤精選避開 DS：中期（60 注，只報）",
                 "EXP-20261202-03 DS_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "DS_I",
-                "中期只報、唔判決；繼續到 150 注"),
-    ForwardTest("disagree_av_h1_i", "大細盤精選避開 AV_H1：中期（60 注，只報）",
-                "EXP-20261202-03 AV_H1_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H1_I",
-                "中期只報、唔判決；繼續到 150 注"),
-    ForwardTest("disagree_av_h3_i", "大細盤精選避開 AV_H3：中期（60 注，只報）",
-                "EXP-20261202-03 AV_H3_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H3_I",
-                "中期只報、唔判決；繼續到 150 注"),
-    ForwardTest("disagree_av_h4_i", "大細盤精選避開 AV_H4：中期（60 注，只報）",
-                "EXP-20261202-03 AV_H4_I", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "AV_H4_I",
                 "中期只報、唔判決；繼續到 150 注"),
     ForwardTest("sgm_av", "SGM 次要：含避開腿 對 乾淨 注單 ROI（同 SGM 復出一齊夠數）",
                 "EXP-20261202-03 SGM_AV", "docs/experiments/patches/nba_featured_disagree/evaluate.py", "SGM_AV",
@@ -162,10 +149,6 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "supported = 只係紙上證據，要真錢要 Kelvin 決定兼另開 forward；rejected／undecided = 記低"),
     ForwardTest("bet_return_sgm_v1_lb4", "Bet Return Ladbrokes 4 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR4", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
     ForwardTest("bet_return_sgm_v1_sb3", "Bet Return Sportsbet 3 腿紙上", "bet_return_sgm_v1", "docs/experiments/patches/nba_bet_return_sgm/evaluate.py", "BR3", "200 張；按比賽日 bootstrap ROI（bonus 折算 0.70）95% CI 下限 > 0 才算通過，由 Kelvin 決定"),
-    ForwardTest("shadow_buffer_500", "緩衝 shadow 中期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BUF500", "中期只報；上界低於 −5pp 建議停，由 Kelvin 決定"),
-    ForwardTest("shadow_buffer_2500", "緩衝 shadow 終期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BUF2500", "紙上證據；由 Kelvin 決定"),
-    ForwardTest("shadow_balanced_500", "平衡 shadow 中期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BAL500", "中期只報；上界低於 −5pp 建議停，由 Kelvin 決定"),
-    ForwardTest("shadow_balanced_2500", "平衡 shadow 終期", "EXP-20261214-05", "docs/experiments/patches/nba_strategy/forward_eval.py", "BAL2500", "紙上證據；由 Kelvin 決定"),
 )
 
 REGISTERED_TIMEOUT_SECONDS = 600
@@ -526,6 +509,10 @@ def _verdict(result: dict) -> str:
         return "只報結果，由 Kelvin 決定"
     if result.get("test") == "FEATURED_V2_ROLLBACK":
         return "⚠️ 建議撤回（Kelvin 決定）" if result.get("verdict") == "recommend_rollback" else "繼續監察（Kelvin 決定）"
+    if result.get("test") == "FEATURED_V3_POINTS":
+        low, high = result.get("ci95") or [None, None]
+        note = "；區間跨零，未分到高低" if low is not None and high is not None and low <= 0 <= high else ""
+        return ("⚠️ 建議得分緩衝退回 0.5" if result.get("verdict") == "recommend_rollback" else "維持 1.5") + f"（Kelvin 決定{note}）"
     if result.get("test") == "FEATURED_BACKFILL":
         return "⚠️ 建議撤走補位（Kelvin 決定）" if result.get("withdraw") else "維持補位（Kelvin 決定）"
     if result.get("test") in ("BUF500", "BAL500"):
@@ -584,9 +571,11 @@ def _numbers(test: ForwardTest, result: dict) -> str:
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]；同期 {result.get('baseline_bets')} 張 "
                 f"ROI {fmt(result.get('baseline_roi'))}；差 {fmt(result.get('roi_difference'))} "
                 f"[{fmt(diff[0])}, {fmt(diff[1])}]")
-    if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500", "FEATURED_V2_ROLLBACK"):
+    if test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500", "FEATURED_V2_ROLLBACK", "FEATURED_V3_POINTS"):
+        extra = "".join(f"；{name} {part.get('bets')} 注 ROI {fmt(part.get('roi'))}"
+                        for name, part in (("被剔走", result.get("dropped")), ("換入", result.get("added"))) if part)
         return (f"{result.get('n_bets')} 注、同期基線 {result.get('baseline_bets')} 注、{result.get('days')} 日；"
-                f"ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]")
+                f"ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]" + extra)
     if test.test == "SGM_AV":
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         a, c = result.get("avoid") or {}, result.get("clean") or {}
@@ -793,7 +782,8 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                         states = module.status(ledger, analysis, rows=rows, sgm_days=days)
                         if sgm_error:
                             states["SGM_AV"] = {"error": sgm_error, "ready": False}
-                        results = module.evaluate(ledger, analysis, reports, rows=rows, sgm_days=days, data=data)
+                        results = module.evaluate(ledger, analysis, reports, rows=rows, sgm_days=days, data=data,
+                                                  stopped=getattr(module, "STOPPED", ()))
                         grouped = (states, results)
                     except TimeoutError:
                         group_error = {"status": "skipped: timeout", "error": "export_tracking timeout"}

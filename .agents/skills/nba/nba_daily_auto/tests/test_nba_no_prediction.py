@@ -344,3 +344,33 @@ def test_review_archive_marked_day_waits_for_final_results(tmp_path, monkeypatch
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert out["status"] == "archive_skipped" and "games_not_final" in out["message"]
     assert folder.is_dir()
+
+
+def test_offloaded_snapshot_cannot_be_marked_no_prediction(tmp_path, monkeypatch):
+    import wongchoi_paths
+
+    folder = _day(tmp_path)
+    archive_root = tmp_path / "external"
+    snap = archive_root / "nba" / folder.name / "_prediction_snapshots" / "sealed"
+    snap.mkdir(parents=True)
+    (snap / "manifest.json").write_text(json.dumps({"game_tags": ["ATL_IND"]}))
+    (folder / "_prediction_snapshots.offloaded.json").write_text(json.dumps({
+        "archive_relpath": f"nba/{folder.name}/_prediction_snapshots"
+    }))
+    monkeypatch.setattr(wongchoi_paths, "SNAPSHOT_ARCHIVE_ROOT", archive_root)
+    with pytest.raises(no_prediction.NoPredictionError):
+        _mark(folder)
+    assert not (folder / no_prediction.MARKER_NAME).exists()
+
+
+def test_offline_offloaded_snapshot_cannot_be_marked_no_prediction(tmp_path, monkeypatch):
+    import wongchoi_paths
+
+    folder = _day(tmp_path)
+    (folder / "_prediction_snapshots.offloaded.json").write_text(json.dumps({
+        "archive_relpath": f"nba/{folder.name}/_prediction_snapshots"
+    }))
+    monkeypatch.setattr(wongchoi_paths, "SNAPSHOT_ARCHIVE_ROOT", tmp_path / "missing")
+    with pytest.raises(wongchoi_paths.SnapshotArchiveOffline):
+        _mark(folder)
+    assert not (folder / no_prediction.MARKER_NAME).exists()

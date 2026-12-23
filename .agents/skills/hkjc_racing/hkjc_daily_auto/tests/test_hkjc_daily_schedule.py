@@ -85,6 +85,81 @@ def test_watch_notifies_once(tmp_path: Path) -> None:
     notify.assert_called_once()
 
 
+@pytest.mark.parametrize("mode", ["postrace", "watch"])
+def test_blocked_fixed_schedule_creates_marker(tmp_path, monkeypatch, mode):
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(schedule, "hk_today", lambda: date(2026, 12, 23))
+    monkeypatch.setattr(schedule, "_acquire_lock", lambda *args: None)
+    monkeypatch.setattr(schedule, "LOCK_WAIT_SECONDS", 0)
+    monkeypatch.setattr(schedule, "notify", lambda *args, **kwargs: pytest.fail("unexpected notification"))
+    assert schedule.main(["--mode", mode, "--state-file", str(state_path)]) == schedule.EXIT_OK
+    assert len(schedule._fixed_pending(state_path, date(2026, 12, 23))[mode]) == 1
+
+
+def test_fixed_catchup_deduplicates_retries_and_expires(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    today = date(2026, 12, 23)
+    monkeypatch.setattr(schedule, "hk_today", lambda: today)
+    for day in (date(2026, 12, 20), today, today):
+        schedule._mark_fixed_pending(state_path, "postrace", day)
+    schedule._mark_fixed_pending(state_path, "watch", today)
+    calls = []
+    monkeypatch.setattr(schedule, "run_postrace", lambda *a: calls.append("postrace") or schedule.EXIT_TEMPORARY)
+    monkeypatch.setattr(schedule, "run_watch", lambda *a: calls.append("watch") or schedule.EXIT_OK)
+    schedule._catch_up_fixed({}, state_path)          # 一樣失敗唔可以擋住另一樣
+    assert calls == ["postrace", "watch"]
+    assert len(schedule._fixed_pending(state_path, today)["postrace"]) == 2
+    monkeypatch.setattr(schedule, "run_postrace", lambda *a: calls.append("postrace") or schedule.EXIT_OK)
+    schedule._catch_up_fixed({}, state_path)
+    assert calls == ["postrace", "watch", "postrace"]
+    schedule._catch_up_fixed({}, state_path)
+    assert calls == ["postrace", "watch", "postrace"]
+
+
+@pytest.mark.parametrize("broken", ["code", "raise"])
+def test_failed_catchup_never_blocks_recovery(tmp_path, monkeypatch, broken):
+    state_path = tmp_path / "state.json"
+    monkeypatch.setattr(schedule, "hk_today", lambda: date(2026, 12, 23))
+    monkeypatch.setattr(schedule, "LOCK_WAIT_SECONDS", 0)
+    schedule._mark_fixed_pending(state_path, "postrace", date(2026, 12, 23))
+    def postrace(*args):
+        if broken == "raise":
+            raise RuntimeError("source down")
+        return schedule.EXIT_TEMPORARY
+    ran = []
+    monkeypatch.setattr(schedule, "run_postrace", postrace)
+    monkeypatch.setattr(schedule, "run_recovery", lambda *a: ran.append(True) or schedule.EXIT_OK)
+    assert schedule.main(["--mode", "recovery", "--state-file", str(state_path)]) == schedule.EXIT_OK
+    assert ran and len(schedule._fixed_pending(state_path, date(2026, 12, 23))["postrace"]) == 1
+    assert schedule._CONTROL_OUTCOME["status"] == "partial"
+
+
+def test_catchup_exception_in_one_mode_still_runs_the_other(tmp_path, monkeypatch):
+    state_path, today = tmp_path / "state.json", date(2026, 12, 23)
+    monkeypatch.setattr(schedule, "hk_today", lambda: today)
+    for mode in ("postrace", "watch"):
+        schedule._mark_fixed_pending(state_path, mode, today)
+    ran = []
+    monkeypatch.setattr(schedule, "run_postrace", lambda *a: (_ for _ in ()).throw(RuntimeError("down")))
+    monkeypatch.setattr(schedule, "run_watch", lambda *a: ran.append(True) or schedule.EXIT_OK)
+    assert schedule._catch_up_fixed({}, state_path) == ["postrace"]
+    left = schedule._fixed_pending(state_path, today)
+    assert ran and len(left["postrace"]) == 1 and not left["watch"]
+
+
+def test_fixed_catchup_preserves_new_marker_created_during_work(tmp_path, monkeypatch):
+    state_path = tmp_path / "state.json"
+    today = date(2026, 12, 23)
+    monkeypatch.setattr(schedule, "hk_today", lambda: today)
+    schedule._mark_fixed_pending(state_path, "watch", today)
+    def run(*args):
+        schedule._mark_fixed_pending(state_path, "watch", today)
+        return schedule.EXIT_OK
+    monkeypatch.setattr(schedule, "run_watch", run)
+    schedule._catch_up_fixed({}, state_path)
+    assert len(schedule._fixed_pending(state_path, today)["watch"]) == 1
+
+
 def test_prediction_snapshot_is_immutable_and_deduplicated(tmp_path: Path) -> None:
     meeting = tmp_path / "2026-09-06_ShaTin"
     meeting.mkdir()
@@ -1146,3 +1221,52 @@ def test_main_intraday_dormant_fast_path_respects_window_and_explicit_flags(tmp_
     monkeypatch.setattr(schedule, "_meeting_from_url", lambda url: {"date": "2026-12-20", "venue": "ShaTin", "course": "ST", "url": url})
     assert schedule.main(["--mode", "intraday", "--meeting-url", "https://example.invalid", "--state-file", str(state_path)]) == schedule.EXIT_OK
     assert called == ["lock"]
+
+
+def test_reported_meeting_with_unsettled_evidence_stays_pending(tmp_path, monkeypatch):
+    meeting = tmp_path / "2026-12-20_ShaTin"
+    meeting.mkdir()
+    (meeting / "Race_1_Logic.json").write_text("{}")
+    (meeting / "HKJC_Reflection_Report.md").write_text("done")
+    monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
+    today = date(2026, 12, 23)
+    assert schedule.pending_postrace_meetings(today=today, state={"meetings": {}}) == []
+    state = {"meetings": {meeting.name: {"settlement_retry": True}}}
+    assert schedule.pending_postrace_meetings(today=today, state=state) == [meeting]
+
+
+def test_marker_io_error_never_blocks_recovery(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "_fixed_pending", lambda *a: (_ for _ in ()).throw(OSError("disk")))
+    monkeypatch.setattr(schedule, "LOCK_WAIT_SECONDS", 0)
+    ran = []
+    monkeypatch.setattr(schedule, "run_recovery", lambda *a: ran.append(True) or schedule.EXIT_OK)
+    schedule.main(["--mode", "recovery", "--state-file", str(tmp_path / "state.json")])
+    assert ran and schedule._CONTROL_OUTCOME["status"] == "partial"
+
+
+def test_dashboard_retry_alerts_once_then_finishes_owed_followup(tmp_path, monkeypatch):
+    meeting = tmp_path / "2026-12-20_ShaTin"
+    meeting.mkdir()
+    state = {"meetings": {}, "postrace_followup": [str(meeting)],
+             "pending_dashboard_refresh": {"meeting_dirs": [str(meeting)]}}
+    state_path = tmp_path / "state.json"
+    sent, delivered, updates = [], [False, True], []
+    monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
+    monkeypatch.setattr(schedule, "step_benter_stage2", lambda *a: None)
+    monkeypatch.setattr(schedule, "benter_retry_meetings", lambda: [])
+    monkeypatch.setattr(schedule, "update_pit_sections_async", lambda: updates.append("pit"))
+    monkeypatch.setattr(schedule, "update_calibration_shadow_async", lambda: updates.append("cal"))
+    monkeypatch.setattr(schedule, "notify", lambda text, **k: sent.append(text) or (delivered.pop(0) if delivered else True))
+    monkeypatch.setattr(schedule, "publish_dashboard_meetings", lambda *a: (1, "down"))
+    for _ in range(3):          # 第一次發送失敗要再試；成功之後唔再推
+        assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
+    assert len(sent) == 2
+    monkeypatch.setattr(schedule, "publish_dashboard_meetings", lambda *a: (0, ""))
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_OK
+    assert "覆盤完成" in sent[-1] and updates == ["pit", "cal"]
+    assert "postrace_followup" not in state
+    # 網站已更新但收尾之前斷咗：只剩欠帳都要補做
+    schedule.save_state(state_path, {**state, "postrace_followup": [str(meeting)]})
+    assert schedule.run_postrace(schedule.load_state(state_path), state_path) == schedule.EXIT_OK
+    assert updates == ["pit", "cal"] * 2
+    assert "postrace_followup" not in schedule.load_state(state_path)

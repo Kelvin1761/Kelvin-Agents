@@ -38,7 +38,8 @@ def _pct(value: int, total: int) -> float:
 def audit_cache(cache_dir: Path, *, limit: int | None = None) -> dict:
     counts = Counter()
     errors = Counter()
-    files = sorted(cache_dir.glob("*.html"))
+    from claw_sportsbet_form import cold_glob
+    files = sorted(cold_glob(cache_dir, "*.html", "sportsbetform"))
     if limit:
         files = files[:limit]
 

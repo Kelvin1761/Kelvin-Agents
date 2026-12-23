@@ -52,7 +52,8 @@ def _identity(value: str) -> str:
 
 def _cache_path(cache_dir: Path, meeting_id: str, race_id: str) -> Path:
     url = f"{BASE}/{meeting_id}/{race_id}/"
-    return cache_dir / f"{hashlib.sha1(url.encode()).hexdigest()}.html"
+    from wongchoi_paths import cold_file
+    return cold_file(cache_dir / f"{hashlib.sha1(url.encode()).hexdigest()}.html", "sportsbetform")
 
 
 def _entry(run: dict) -> dict:

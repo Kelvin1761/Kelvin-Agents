@@ -61,6 +61,14 @@ def analyse(odds: dict, package: dict, *, quote=quote_combo, valid=quote_valid, 
         diagnostics["featured_v2_exclusions"] = excluded
         if original and not picked and phase != "PRESEASON":
             diagnostics["featured_backfill"] = featured.backfill_pick(odds, legs, rows)
+        if featured.sydney_day(odds, package) >= featured.V3_START:   # EXP-20261223-14：正式卡用 v3，v2 整張卡留低比較
+            diagnostics["featured_v2_shadow"] = diagnostics["featured"]
+            diagnostics["featured_v2_backfill_shadow"] = diagnostics.pop("featured_backfill", None)
+            picked, _, excluded = featured.v3_day([original] if original else [], {None: {"legs": rows}})
+            diagnostics["featured"] = picked[0] if picked else None
+            diagnostics["featured_v3_exclusions"] = excluded
+            if original and not picked and phase != "PRESEASON":
+                diagnostics["featured_backfill"] = featured.backfill_pick(odds, legs, rows, v3=True)
     diagnostics["featured_legacy"] = None if phase == "PRESEASON" else featured.game_pick(odds, legs, prob="p_legacy")
     if phase == "PRESEASON":
         diagnostics["no_bet_reason"] = "preseason_shadow_only"

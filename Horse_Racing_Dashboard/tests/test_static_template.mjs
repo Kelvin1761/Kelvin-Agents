@@ -139,7 +139,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       setFocusedElementForTest: (value) => { document.activeElement = value; },
       setSeenAutoVersionForTest: (value) => { sessionStorage.setItem('wc_nba_auto_version', value); },
       calcProfit,
-      pfPeriod, pfSum, renderPortfolioWorkspace, renderDailyProblemBoard, renderLearningBoard,
+      pfPeriod, pfSum, renderPortfolioWorkspace, renderDailyProblemBoard, lbFollow: typeof lbFollow === 'function' ? lbFollow : null, renderLearningBoard,
       setPortfolioForTest: (value) => { portfolioSnapshot = value; },
       setPfViewForTest: (granularity, offset = 0) => { pfGranularity = granularity; pfOffset = offset; },
       mergeBetStateMaps,
@@ -3353,6 +3353,19 @@ test('daily problem board shows missing reviews for all domains', () => {
 });
 
 
+test('boards show automatic follow-up, escape text and flag stale status', () => {
+  const row = {queued: 1, working: 0, fixed: 2, failed: 0, needs_kelvin: 1, errors: 0,
+    items: [{title: '<b>x</b>', domain: 'au', status_text: '排緊隊'}]};
+  const board = (at) => ({learning_board: {auto_follow: {checked_at: at, boards: {problem_board: row}}}});
+  const fresh = loadTemplateFunctions(board(new Date().toISOString()));
+  const html = fresh.renderDailyProblemBoard();
+  assert.match(html, /自動跟進：排緊隊 1・修好 2・等你決定 1/);
+  assert.match(html, /&lt;b&gt;x/);
+  assert.equal(fresh.lbFollow('gaps'), '');
+  assert.match(loadTemplateFunctions(board('2026-01-01T00:00:00Z')).lbFollow('problem_board'), /自動跟進過期/);
+});
+
+
 test('learning board marks stale data, ledger failures and investigation availability', () => {
   const day = (status) => ({date: '2026-12-07', items: [], investigate_status: status});
   const learning_board = {status: 'valid', generated_at: new Date(Date.now() - 37 * 3600000).toISOString(),
@@ -3641,7 +3654,16 @@ test('NBA 精選 shows known signed buffer without inventing missing values',()=
   api.setSportsTabForTest('featured');const html=api.renderSportsWorkspace('nba');
   assert.match(html,/帶方向緩衝 \+0\.5/);assert.match(html,/帶方向緩衝 -0\.7/);
   assert.equal((html.match(/帶方向緩衝/g)||[]).length,2);
-  assert.match(html,/forward 尚未啟動/);assert.match(html,/未入分/);
+  assert.match(html,/Points ≥1\.5、其他 ≥0\.5/);assert.match(html,/唔改模型機率/);
+  assert.doesNotMatch(html,/Points 緩衝 1\.5・試上線/);
+});
+
+test('NBA 精選 v3 正選同補位都有得分緩衝標籤，舊注冇',()=>{
+  const rec=(id,rule,kind='featured')=>({id,rule,tracking_kind:kind,day:'2026-12-24',event_name:'A @ B',game_tag:'A_B',start_time_utc:'2099-01-01T00:00:00Z',odds:1.8,stake:1,edge:0.08,p_model:0.6,p_fair:0.52,state:'pending',legs:[{player:'P',market:'pts',stat:'PTS',ou_line:14.5,side:'under',signed_buffer:1.6}]});
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_forward_counts:{featured_v3_points:7,featured_v2_rollback:9},featured_records:[rec('a','nba-featured-ou-v3'),rec('b','nba-featured-ou-backfill-v2','featured_backfill'),rec('c','nba-featured-ou-v2')]}}}}});
+  api.setSportsTabForTest('featured');const html=api.renderSportsWorkspace('nba');
+  assert.equal((html.match(/Points 緩衝 1\.5・試上線・forward 監察中/g)||[]).length,2);
+  assert.match(html,/監察進度<\/span><strong>7/);
 });
 
 

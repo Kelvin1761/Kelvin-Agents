@@ -1627,9 +1627,22 @@ class SelfRepair:
                 data = self.sys.read_json(item["bundle"])
                 if isinstance(data, dict):
                     observations.append(data)
+        try:                                                     # 通知類事故冇 launchd 狀態可睇，靠通知有冇再出現
+            sys.path.insert(0, str(REPO / ".agents/skills"))
+            from shared_wong_choi import board_intake, notice_intake
+            seen, notices_readable = notice_intake.observations(
+                self.control, datetime.fromtimestamp(self.now).astimezone())
+            observations += seen + board_intake.observations(self.control, datetime.fromtimestamp(self.now).astimezone())
+            if not notices_readable:
+                self.report.notes.append("通知紀錄有行讀唔到，今輪唔判已修好")
+        except Exception as exc:  # noqa: BLE001
+            self.report.notes.append(f"通知紀錄讀唔到，今輪唔判已修好：{type(exc).__name__}")
+            notices_readable = False
         self_repair_worker.verify_saved(
-            self.control, observations, lambda label: self.freshness(label, self.now),
-            self.sys.send_telegram, datetime.fromtimestamp(self.now).astimezone())
+            self.control, observations, lambda label: (
+                board_intake.freshness(self.control, label, datetime.fromtimestamp(self.now).astimezone())
+                if label.startswith(board_intake.LABEL) else self.freshness(label, self.now)),
+            self.sys.send_telegram, datetime.fromtimestamp(self.now).astimezone(), allow_completion=notices_readable)
 
     def run(self) -> Report:
         self.control.mkdir(parents=True, exist_ok=True)

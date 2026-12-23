@@ -43,7 +43,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(NBA_SKILL))
 from nba_schedule import canonical_game_tag, load_espn_events, load_espn_schedule  # noqa: E402
 from nba_season import classify_nba_season  # noqa: E402
-from wongchoi_paths import NBA_ANALYSIS  # noqa: E402
+from wongchoi_paths import NBA_ANALYSIS, prediction_snapshot_dir, snapshot_offload_marker  # noqa: E402
 from nba_research_evidence import (  # noqa: E402
     build_feature_projection,
     build_recommendation_projection,
@@ -257,14 +257,14 @@ def live_dir(target_date: str) -> Path:
 # 歸檔之後 live 位置只會剩 `_prediction_snapshots`（研究證據記錄嘅絕對路徑指住佢，所以唔可以搬走，
 # EXP-20261125-03）。「淨係得證據，而且嗰日已經有歸檔」= 證據殼，唔係 live —— 否則 catch-up 會對已歸檔
 # 嘅日子重跑 postgame。冇歸檔嘅（例如快照寫咗但報告未出）照舊當 live。
-EVIDENCE_ONLY_NAMES = frozenset({"_prediction_snapshots", ".DS_Store"})
+EVIDENCE_ONLY_NAMES = frozenset({"_prediction_snapshots", "_prediction_snapshots.offloaded.json", ".DS_Store"})
 
 
 def is_evidence_shell(folder: Path) -> bool:
     if not folder.is_dir():
         return False
     names = {child.name for child in folder.iterdir()}
-    return ("_prediction_snapshots" in names and names <= EVIDENCE_ONLY_NAMES
+    return (bool(names & {"_prediction_snapshots", "_prediction_snapshots.offloaded.json"}) and names <= EVIDENCE_ONLY_NAMES
             and bool(archived_dirs(folder.name[:10])))
 
 
@@ -675,7 +675,7 @@ def latest_snapshot(
     tell the next pregame run "already snapshotted": the blocked games still
     need their retry.
     """
-    root = folder / "_prediction_snapshots"
+    root = prediction_snapshot_dir(folder)
     snapshots = sorted(path for path in root.glob("*") if (path / "manifest.json").is_file())
     if include_partial is None:
         include_partial = role is None
@@ -802,6 +802,8 @@ def create_prediction_snapshot(
         raise ValueError("analysis_not_snapshot_ready:" + ",".join(problems))
 
     root = folder / "_prediction_snapshots"
+    if snapshot_offload_marker(folder).exists():
+        raise ValueError("snapshot_offloaded_restore_before_writing")
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(SYDNEY).strftime("%Y%m%d-%H%M%S-%f")
     temp = root / f".{stamp}.tmp"

@@ -184,6 +184,17 @@ def split_blocks(text: str, limit: int = LIMIT) -> list[str]:
     return [f"{p}\n\n（{i}/{n}）" for i, p in enumerate(parts, 1)]
 
 
+def _record_notice(text, status):
+    try:
+        skills = str(Path(__file__).resolve().parents[2])
+        if skills not in sys.path:
+            sys.path.insert(0, skills)
+        from shared_wong_choi.notice_intake import record
+        record(text, sender=Path(sys.argv[0]).stem, status=status)
+    except Exception:
+        pass
+
+
 def push(text: str, title: str = "🏇 AU 覆盤",
          audience: str = "primary", include_ntfy: bool = True) -> list[str]:
     """推一段自訂文字（覆盤／摘要用）。太長會喺馬場邊界分條。"""
@@ -200,6 +211,8 @@ def push(text: str, title: str = "🏇 AU 覆盤",
                        {"Content-Type": "application/json"})
             out.append(f"telegram(…{str(chat)[-4:]}): "
                        f"{'ok' if err is None else err}")
+    if audience == "primary" and any(x.startswith("telegram(…") for x in out):
+        _record_notice(text, "request_failed" if any(not x.endswith(": ok") for x in out) else "sent")
     topic = os.environ.get("WC_NOTIFY_NTFY_TOPIC") if include_ntfy else None
     if topic:
         # ⚠️ 用 `text` 唔用 `chunk` —— 之前 loop 覆寫咗個變數名，ntfy 只會收到
@@ -233,6 +246,7 @@ def send(run: dict) -> list[str]:
         err = post(f"https://api.telegram.org/bot{tg_token}/sendMessage",
                    payload, {"Content-Type": "application/json"})
         out.append(f"telegram: {'ok' if err is None else err}")
+        _record_notice(f"{title}\n\n{body}", "sent" if err is None else "request_failed")
     elif tg_token or tg_chat:
         out.append("telegram: 只設咗一半（token 同 chat id 兩樣都要）")
     topic = os.environ.get("WC_NOTIFY_NTFY_TOPIC")

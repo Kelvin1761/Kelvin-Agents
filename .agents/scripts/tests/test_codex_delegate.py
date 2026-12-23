@@ -1401,6 +1401,17 @@ def test_codex_command_does_not_stage_agy_references(tmp_path, monkeypatch):
     assert not (tmp_path / ".agy_refs").exists()
 
 
+def test_no_agy_refs_flag_keeps_untrusted_paths_out_of_the_worktree(tmp_path, monkeypatch):
+    brief = tmp_path / "brief.md"
+    brief.write_text("log: /Users/someone/data.txt", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(cd, "cmd_run", lambda args: seen.update(flag=args.no_agy_refs) or 0)
+    assert cd.main(["run", "work", "--prompt-file", str(brief), "--no-agy-refs"]) == 0
+    assert seen["flag"] is True
+    import inspect
+    assert 'not getattr(args, "no_agy_refs", False)' in inspect.getsource(cd.cmd_run_gemini)
+
+
 def test_failure_summary_and_timeout_alert(tmp_path):
     brief = tmp_path / 'brief'
     brief.write_text('任務')

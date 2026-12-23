@@ -124,6 +124,26 @@ def test_holm_is_independent_of_freezing_order(tmp_path):
     assert all(v[1] == 'recommend' for v in results[0].values())
 
 
+def test_stopped_arms_never_freeze_and_ds_keeps_four_member_holm(tmp_path):
+    """EXP-20261223-06：停咗嘅三臂夠數都唔凍結；DS 照用四臂 Holm，其餘當 p = 1。"""
+    rows = [{'id': str(i), 'day': f'2026-12-{i % 20 + 1:02d}', 'state': 'lost', 'pnl': -1,
+             'tags': {a: True for a in ev.ARMS}} for i in range(150)]
+    out = ev.evaluate(out_dir=tmp_path, rows=rows, data={}, sgm_days=[], stopped=ev.STOPPED)
+    for arm in ev.STOPPED:
+        assert out[arm] == out[arm + '_I'] == {'status': 'stopped'}
+        assert not list(tmp_path.glob(f'*-{arm}*-result.json'))
+    assert abs(out['DS']['holm_p'] - min(1, 4 * out['DS']['p_one_sided'])) < 1e-12
+
+
+def test_old_frozen_file_of_a_stopped_arm_cannot_loosen_ds_holm(tmp_path):
+    rows = [{'id': str(i), 'day': f'2026-12-{i % 20 + 1:02d}', 'state': 'lost', 'pnl': -1,
+             'tags': {a: True for a in ev.ARMS}} for i in range(150)]
+    for arm, p in (('DS', 0.014), ('AV_H1', 0.001)):
+        ev._write(tmp_path / f'{ev.EXPERIMENT}-{arm}-result.json', {'p_one_sided': p, 'ci95': [-0.3, -0.1]})
+    out = ev.evaluate(out_dir=tmp_path, rows=rows, data={}, sgm_days=[], stopped=ev.STOPPED)
+    assert abs(out['DS']['holm_p'] - 0.056) < 1e-12 and out['DS']['verdict'] == 'undecided'
+
+
 def test_h4_no_six_game_minimum():
     data = {'minutes': {'Star': {'2026-11-01': [('2026-11-01T00:00:00+00:00', 30)], '2026-11-02': [('2026-11-02T00:00:00+00:00', 0)]}},
             'team_days': {'AAA': {'2026-11-02': ['2026-11-02T00:00:00+00:00']}}, 'avail': {}}
@@ -262,7 +282,7 @@ def test_one_arm_failure_does_not_block_other_arms(tmp_path, monkeypatch):
 def test_sgm_error_does_not_skip_family_judgement(tmp_path, monkeypatch):
     monkeypatch.setattr(ev, '_sgm_status', lambda *args: (_ for _ in ()).throw(RuntimeError('offline')))
     judged = []
-    monkeypatch.setattr(ev, '_judge_family', lambda out, results, now: (judged.append(True) or results))
+    monkeypatch.setattr(ev, '_judge_family', lambda out, results, now, stopped=(): (judged.append(True) or results))
     result = ev.evaluate(out_dir=tmp_path, rows=[], sgm_days=[], data=[])
     assert result['SGM_AV']['status'] == 'error'
     assert judged == [True]

@@ -1888,7 +1888,7 @@ def cmd_run_gemini(args) -> int:
         if write:
             rules += GEMINI_WRITE_RULES
         preamble = preamble.replace("任務：\n", rules + "\n任務：\n")
-        if write:
+        if write and not getattr(args, "no_agy_refs", False):
             task = stage_agy_refs(task, cwd)
         brief.write_text(preamble + task.strip() + ("\n\n測試由總指揮跑，唔好執行測試。\n" if write else "\n"), encoding="utf-8")
         gate_warning = warn_release_gates()
@@ -2224,6 +2224,8 @@ def cmd_run(args) -> int:
                 retry += ["--" + name.replace("_", "-"), str(value)]
         for value in getattr(args, "add_dir", None) or []:
             retry += ["--add-dir", value]
+        if getattr(args, "no_agy_refs", False):
+            retry += ["--no-agy-refs"]
         for name in ("force", "read_only"):
             if getattr(args, name, False):
                 retry.append("--" + name.replace("_", "-"))
@@ -2268,6 +2270,8 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("--title", help="一句講呢個委派做咩（記帳用）")
     rn.add_argument("--model", help="覆蓋自動揀嘅模型")
     rn.add_argument("--read-only", action="store_true", help="強制 Codex 唯讀 sandbox")
+    rn.add_argument("--no-agy-refs", action="store_true",
+                    help="唔好將 brief 提到嘅外部檔抄入 worktree（brief 夾住 log 等不可信文字就要用）")
     rn.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     rn.add_argument("--reply-limit", type=int, default=300)
     rn.add_argument("--timeout", type=int, default=None)

@@ -78,7 +78,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("fix1213_f", "12-13 外隊港績修正撤回監察", "EXP-20261216-11", "fix1213", 60,
                 since="2026-12-17", extra={"fix": "foreign"}, action="60 匹或 2027-07-31 先到判；CI 上界 < 0 撤回同拆標籤"),
     ForwardTest("l200c_shadow", "上仗末段 200 米 C 臂（shadow）", "EXP-20261216-10", "l200c", 1000,
-                since="2026-12-16", action="配對 Δlog-loss 同場內 AUC；結果由 Kelvin 決定"),
+                since="2026-12-16",
+                decided="2026-12-23 Kelvin 停 forward：歷史 dev 已 REJECT（EXP-20261214-02）（EXP-20261223-06）", action="配對 Δlog-loss 同場內 AUC；結果由 Kelvin 決定"),
     # 2026-12-12（Kelvin）：改為「海外往績逐維度入分、唔當初出馬」；12-11 嘅舊版（一個評估分填中性格）唔再混埋計。
     ForwardTest("foreign_scored", "外隊馬海外往績逐維度入分 vs 中性做法", "foreign_scored", "foreign_starts", 40,
                 since="2026-12-13", action="夠 40 匹次後人手評估（逐維度 vs 中性名次對實際名次）；唔自動改模型"),
@@ -90,11 +91,13 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     ForwardTest("group_rating_shadow", "分級賽評分負磅（shadow）", "EXP-20261124-10", "harness_ab", 1000,
-                since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_group_rating_shadow.py",
+                since="2026-11-26",
+                decided="2026-12-23 Kelvin 停 forward：四季回放未見改善（EXP-20261223-06）", arm="docs/experiments/patches/hkjc_arm_group_rating_shadow.py",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     ForwardTest("awt_figure_shadow", "泥地表現數字（shadow）", "EXP-20261123-18", "harness_ab", 1000,
-                since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_awt_figure_shadow.py",
+                since="2026-11-26",
+                decided="2026-12-23 Kelvin 停 forward：四季回放未過 log-loss 同 Holm（EXP-20261223-06）", arm="docs/experiments/patches/hkjc_arm_awt_figure_shadow.py",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     ForwardTest("gear_removed", "配備「除去」−3 剷走", "EXP-20261010-05", "harness_ab", 60,
@@ -182,8 +185,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 extra={"pass_verdict": "建議退回（等你決定）"}),
     # 試閘時間數字（EXP-20261124-17；Kelvin 2026-11-24「唔上，forward monitor 住」）。只喺有初出馬嘅場有分別（約三成場），所以 600 場。
     ForwardTest("trial_time_shadow", "初出馬試閘時間數字（shadow）", "EXP-20261124-17", "harness_ab", 600,
-                since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_trial_time_shadow.py",
-                decided="被 EXP-20261223-10 取代：試閘名次＋時間 12-24 起入分，舊 shadow 會重複計",
+                since="2026-11-26",
+                decided="2026-12-23 Kelvin 停 forward：四季回放過單項尺，但唔過四候選 Holm（EXP-20261223-06）；其後由 EXP-20261223-10 試閘名次＋時間入分取代", arm="docs/experiments/patches/hkjc_arm_trial_time_shadow.py",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 extra={"pass_verdict": "建議上線（等你決定）"}),
     # EXP-20261114-08（Kelvin 2026-11-15）：「換上頂級騎師」做 forward 收集數據，唔入分。
@@ -209,14 +212,16 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # EXP-20261115-15（Kelvin 2026-11-15「forward shadow 同顯示標籤兩樣都做」）：老馬贏後 −4.62、降班＋評分跌返贏馬分 +2.56。
     # 回放殘差兩段都持續（−11.2／−9.7pp、+5.2／+5.2pp）但罕見，排名 A/B 冇功效。罕見 → 用 150 場。
     ForwardTest("form_patterns_shadow", "老馬贏後／降班評分回落入分（shadow）", "EXP-20261115-15", "harness_ab", 150,
-                since="2026-11-15", arm="docs/experiments/patches/hkjc_arm_form_patterns_shadow.py",
+                since="2026-11-15",
+                decided="2026-12-23 Kelvin 停 forward：歷史回放已 REJECT（EXP-20261115-15）（EXP-20261223-06）", arm="docs/experiments/patches/hkjc_arm_form_patterns_shadow.py",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 history="老馬贏後及評分跌返相關候選回放 REJECT",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
     # EXP-20261116-07 HR（Kelvin「負磅 dig deep」）：一二班評分項＋分級賽負磅／評分項，回放 dev CI 跨零，唔入分。
     # 只郁一二班同分級賽（約一成場次）→ 用 150 場。
     ForwardTest("weight_rating_shadow", "一二班評分／分級賽負磅入分（shadow）", "EXP-20261116-07", "harness_ab", 150,
-                since="2026-11-17", arm="docs/experiments/patches/hkjc_arm_weight_rating_shadow.py",
+                since="2026-11-17",
+                decided="2026-12-23 Kelvin 停 forward：歷史 dev 已 REJECT（EXP-20261116-07）（EXP-20261223-06）", arm="docs/experiments/patches/hkjc_arm_weight_rating_shadow.py",
                 action="自動判：三項點估計非負，Good 或 NDCG CI 下界大於零先支持候選；任何 CI 上界小於零即候選較差，其餘未分到",
                 history="HR 回放 dev REJECT：Gold +0.04pp、Good +0.16pp",
                 extra={"pass_verdict": "建議入分（等你決定）"}),
@@ -369,6 +374,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     # forward 只數 2026-11-11 起（之前嗰批用咗嚟揀呢個分法）；定義喺 hkjc_purton_rival.py。
     ForwardTest("purton_rival", "潘頓棄騎、同場揀咗另一匹", "EXP-20261111-21", "purton_rival", 400,
                 since="2026-11-11",
+                decided="2026-12-23 Kelvin 停 forward：四季回放模型確有高估（−3.1pp），但 −0.5 分候選唔過 Holm（EXP-20261223-06）",
                 action="夠數之後原封重跑 docs/experiments/patches/hkjc_screen_purton_rival.py forward"
                        "（模型排名分層差；CI 上界 < 0 先開預先登記嘅 −0.5 分排名 arm，行 model-regression-gate）；"
                        "上唔上線由 Kelvin 決定"),

@@ -3128,6 +3128,15 @@ def rotate_for_fairness(pending: list) -> list:
     return list(pending)
 
 
+def _cached_page_exists(path) -> bool:
+    if path.exists():
+        return True
+    if not isinstance(path, (str, os.PathLike)):
+        return False
+    from wongchoi_paths import cold_file
+    return cold_file(path, "sportsbetform").exists()
+
+
 def warm_race_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
                     label: str, *, force: bool = False) -> list[str]:
     """**逐場**攞賽事頁落 cache。撞到拒絕即刻停，回已經有 cache 嘅 raceId。
@@ -3144,7 +3153,7 @@ def warm_race_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
     force = force or runlog.data.get("mode") == "evening"
     for index, race_id in enumerate(race_ids, 1):
         url = f"{BASE}/{meeting_id}/{race_id}/"
-        if not force and cache_path(url).exists():
+        if not force and _cached_page_exists(cache_path(url)):
             ready.append(race_id)
             continue
         if runlog.site_refusing:
@@ -3180,10 +3189,11 @@ def warm_speedmap_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
         return 0
     from claw_sportsbet_form import BASE
     from sb_browser_fetch import cache_path
+    from wongchoi_paths import cold_file
     got = 0
     for index, race_id in enumerate(race_ids, 1):
         url = f"{BASE}/{meeting_id}/{race_id}/?view=Speedmap"
-        if cache_path(url).exists():
+        if cold_file(cache_path(url), "sportsbetform").exists():
             got += 1
             continue
         if runlog.site_refusing:
@@ -3209,6 +3219,7 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
     """
     from claw_sportsbet_form import BASE
     from sb_browser_fetch import cache_path
+    from wongchoi_paths import cold_file
     if limit is None:
         try:
             limit = int(os.environ.get("WC_AU_PEOPLE_PER_MEETING", "40"))
@@ -3229,7 +3240,7 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
     reused = 0
     seen_here: set[str] = set()
     for race_id in race_ids:
-        page = cache_path(f"{BASE}/{meeting_id}/{race_id}/")
+        page = cold_file(cache_path(f"{BASE}/{meeting_id}/{race_id}/"), "sportsbetform")
         if not page.exists():
             continue
         for kind, pid in re.findall(r'href="/(Jockey|Trainer)/(\d+)/"',
@@ -3240,7 +3251,7 @@ def warm_people_pages(runlog: RunLog, race_ids: list[str], meeting_id: str,
             if url in seen_here or url in refreshed_this_run:
                 continue
             seen_here.add(url)
-            person_page = cache_path(url)
+            person_page = cold_file(cache_path(url), "sportsbetform")
             if not person_page.exists():
                 missing_cache.append(url)
             elif force:
@@ -7657,6 +7668,8 @@ def main(argv: list[str] | None = None) -> int:
             f"· fetch delay={fetch_delay()}s ===")
         if not check_data_root(runlog):
             runlog.finish("failed")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return EXIT_FAILED
         def _on_sigterm(signum, _frame):
             raise _TerminatedBySignal(signum)
@@ -7677,10 +7690,14 @@ def main(argv: list[str] | None = None) -> int:
             close_browser(runlog)
             runlog.data["interrupted_signal"] = "SIGTERM" if exc.signum == signal.SIGTERM else str(exc.signum)
             runlog.finish("interrupted")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return 128 + exc.signum
         except KeyboardInterrupt:
             close_browser(runlog)
             runlog.finish("interrupted")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return EXIT_FAILED
         except Exception as exc:  # noqa: BLE001
             # 一定要收 Chrome —— 中途炸咗留一個 headed 窗喺度，下一次 run 會撞
@@ -7688,6 +7705,8 @@ def main(argv: list[str] | None = None) -> int:
             close_browser(runlog)
             runlog.error(args.mode, f"{type(exc).__name__}: {exc}")
             runlog.finish("failed")
+            if args.json:
+                print(json.dumps(runlog.data, ensure_ascii=False, indent=2))
             return EXIT_FAILED
         finally:
             if prev_sigterm is not None:

@@ -228,8 +228,10 @@ def sportsbet_cache_index(cache_dir: Path = SPORTSBET_CACHE) -> dict:
     if _SB_INDEX is not None:
         return _SB_INDEX
     counts: dict = {}
+    sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
+    from wongchoi_paths import cold_glob
     if cache_dir.is_dir():
-        for path in cache_dir.glob("*.html"):
+        for path in cold_glob(cache_dir, "*.html", "sportsbetform"):
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:

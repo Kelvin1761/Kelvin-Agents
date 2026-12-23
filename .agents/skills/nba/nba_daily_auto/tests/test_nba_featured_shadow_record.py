@@ -197,7 +197,7 @@ def test_started_game_is_missing_but_later_game_can_be_recorded(tmp_path, monkey
     assert decision['missing'] == [{'game_tag': 'A_B', 'reason': 'after_tip'}]
 
 
-def test_v2_and_v1_shadow_are_recorded_and_settled_separately(tmp_path, monkeypatch):
+def _record_and_settle_v1(tmp_path, monkeypatch):
     folder, snapshot, report, odds = prepare_day(tmp_path, monkeypatch)
     v1 = {'rule': 'nba-featured-ou-v1', 'player': 'P', 'market': 'pts', 'ou_line': 9.5,
           'side': 'over', 'price': 2.0, 'edge': .1}
@@ -210,7 +210,6 @@ def test_v2_and_v1_shadow_are_recorded_and_settled_separately(tmp_path, monkeypa
     decision = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.json').read_text())
     assert decision['baseline'] == []
     assert decision['arms']['v1_shadow'][0]['player'] == 'P'
-    assert decision['unknown_buffer'][0]['player'] == 'P'
     ledger = tmp_path / 'ledger'
     ledger.mkdir()
     (ledger / '2026-12-15.jsonl').write_text(json.dumps({
@@ -221,3 +220,19 @@ def test_v2_and_v1_shadow_are_recorded_and_settled_separately(tmp_path, monkeypa
     result = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.results.json').read_text())
     assert result['arms']['baseline'] == []
     assert result['arms']['v1_shadow'][0]['state'] == 'won'
+    return decision
+
+
+def test_v2_and_v1_shadow_are_recorded_and_settled_separately(tmp_path, monkeypatch):
+    decision = _record_and_settle_v1(tmp_path, monkeypatch)
+    assert decision['unknown_buffer'][0]['player'] == 'P'
+
+
+
+def test_stopped_strategy_arms_keep_the_v2_rollback_monitor_fed(tmp_path, monkeypatch):
+    """EXP-20261223-06：停緩衝／平衡，但 baseline 同 v1_shadow 一定要照記照結算。"""
+    monkeypatch.setattr(shadow, 'STOPPED_FROM', '2026-12-15')
+    decision = _record_and_settle_v1(tmp_path, monkeypatch)
+    result = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.results.json').read_text())
+    assert set(decision['arms']) == {'v1_shadow'}
+    assert set(result['arms']) == {'baseline', 'v1_shadow'}

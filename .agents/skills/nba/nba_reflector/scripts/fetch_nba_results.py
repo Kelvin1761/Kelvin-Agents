@@ -40,8 +40,10 @@ if sys.stdout.encoding != 'utf-8':
 SITE = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
 _NBA_SKILL = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, _NBA_SKILL)
+sys.path.insert(0, os.path.abspath(os.path.join(_NBA_SKILL, "..", "..", "..")))
 from nba_schedule import canonical_team_abbr, canonical_game_tag, events_for_sydney_date, event_sydney_date  # noqa: E402
 from nba_game_void import game_final_seen, game_void_reason  # noqa: E402
+from wongchoi_paths import prediction_snapshot_dir  # noqa: E402
 import nba_espn_http  # noqa: E402
 import nba_espn_lineups  # noqa: E402
 from nba_results_brief import write_results_brief  # noqa: E402
@@ -476,7 +478,7 @@ def _matchup(row):
 def _frozen_schedule(folder, target_date):
     """Read the latest archived manifest, failing closed on incomplete lists."""
     from pathlib import Path
-    snapshots = sorted(p for p in (Path(folder) / '_prediction_snapshots').glob('*')
+    snapshots = sorted(p for p in prediction_snapshot_dir(Path(folder)).glob('*')
                        if p.is_dir() and not p.name.startswith('.'))
     if not snapshots:
         return None
@@ -513,7 +515,7 @@ def _frozen_starts(folder, target_date):
     """Earliest sealed starts and ESPN IDs, verified against each manifest."""
     from pathlib import Path
     result = {}
-    for snap in sorted((Path(folder) / '_prediction_snapshots').glob('*')):
+    for snap in sorted(prediction_snapshot_dir(Path(folder)).glob('*')):
         try:
             manifest = json.loads((snap / 'manifest.json').read_text())
             if manifest.get('target_date') != target_date:

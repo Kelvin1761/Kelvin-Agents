@@ -285,7 +285,8 @@ def _names_from_page(html: str) -> dict | None:
 def backfill(cache_dir, path=None) -> dict:
     """由現有 cache 補：只收賽前頁，captured_at = 檔案 mtime。"""
     stats = {"pages_with_tips": 0, "pre_race": 0, "written": 0}
-    for f in sorted(Path(cache_dir).glob("*.html")):
+    from claw_sportsbet_form import cold_glob
+    for f in sorted(cold_glob(Path(cache_dir), "*.html", "sportsbetform")):
         html = f.read_text(encoding="utf-8", errors="replace")
         if 'id="expert-tips"' not in html:
             continue

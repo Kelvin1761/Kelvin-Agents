@@ -123,7 +123,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
     # 成熟週 = 最新完結週往前 LAG_WEEKS 週（全域週曆，唔睇個別欄有冇紀錄）；嗰週全域都冇資料就退去之前最近嘅全域週
     older_weeks = [w for w in weeks if w <= lag_cut]
     mature = max(older_weeks) if older_weeks else None
-    gaps, hidden, information = [], [], []
+    gaps, hidden, information, measured = [], [], [], {}
     for (src, field), wk in by.items():
         if field in IGNORED_FIELDS:  # 舊記錄以賽事開始日計，不可當抓取 lag
             continue
@@ -145,6 +145,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
             continue
         if not now:
             if prev and prev in wk and not _is_known(field, known):    # 上週仲有、今週冇咗（Sol）
+                measured[f"{src}:{field}"] = lat
                 gaps.append({"field": field, "source": src, "fill_rate": None, "weak_rate": None, "n": 0,
                              "why": f"{lat} 冇咗呢欄（{prev} 仲有）"})
             continue
@@ -161,6 +162,8 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
             continue
         reasons = []
         fill, weak = now.get("fill_rate"), now.get("weak_rate")
+        if fill is not None:
+            measured[f"{src}:{field}"] = lat
         # After a denominator change, compare from the earliest observed week
         # using the same denominator. An absent scoped value isn't a baseline.
         first = next((week for week in earlier if wk.get(week, {}).get("fill_rate") is not None
@@ -185,7 +188,9 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
                          "why": "；".join(reasons)})
     gaps.sort(key=lambda g: (-(1 if ("跌到" in g["why"] or "冇咗" in g["why"]) else 0),
                              g["fill_rate"] if g["fill_rate"] is not None else 0))
-    return {"week": latest, "gaps": gaps[:MAX_PER_DOMAIN], "gaps_total": len(gaps),
+    short = {f"{g['source']}:{g['field']}" for g in gaps}
+    healthy = sorted(set(measured) - short)                  # 連埋每欄實際量度邊個星期：上線後核實「真係好返」用
+    return {"week": latest, "healthy": healthy, "measured_weeks": measured, "gaps": gaps[:MAX_PER_DOMAIN], "gaps_total": len(gaps),
             "known_retired_hidden": sorted(hidden), "known_retired_total": len(hidden), "information": information}
 
 

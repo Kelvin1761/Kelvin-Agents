@@ -25,7 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from claw_sportsbet_form import BASE, CACHE_DIR  # noqa: E402
+from claw_sportsbet_form import BASE, CACHE_DIR, cold_file, cold_glob  # noqa: E402
 from sb_browser_fetch import BrowserFetcher, cache_path  # noqa: E402
 
 
@@ -42,7 +42,7 @@ PERSON_LINK_RE = re.compile(
 
 
 def _iter_cached_pages():
-    for page in Path(CACHE_DIR).glob("*.html"):
+    for page in cold_glob(Path(CACHE_DIR), "*.html", "sportsbetform"):
         try:
             yield page.read_text(errors="replace")
         except OSError:
@@ -82,7 +82,7 @@ def wanted(limit: int) -> list[tuple[str, str, int, str]]:
             if seen[(kind, pid)] == 0:
                 seen[(kind, pid)] = 1
     todo = [(k, i, n, names.get((k, i), "")) for (k, i), n in seen.most_common()
-            if not cache_path(f"{BASE}/{k}/{i}/").exists()]
+            if not cold_file(cache_path(f"{BASE}/{k}/{i}/"), "sportsbetform").exists()]
     return todo[:limit] if limit else todo
 
 
