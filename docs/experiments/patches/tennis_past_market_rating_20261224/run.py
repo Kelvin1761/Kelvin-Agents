@@ -1,6 +1,7 @@
-import sys,json,re,collections
+import sys,json,re,collections,math,sqlite3  # noqa: E401
 src=open('/Users/imac/wongchoi-scheduler/docs/experiments/patches/tennis_elo_shadow_forward_20261224/win.py').read()
 src=src[:src.index("ns['run_shadow_report']")].replace("__import__('pathlib').Path(__file__).with_name('tune_elo_backbone_4a3b667b.py')","__import__('pathlib').Path('/Users/imac/wongchoi-scheduler/docs/experiments/patches/tennis_elo_shadow_forward_20261224/tune_elo_backbone_4a3b667b.py')")
+ns = {}  # exec 會重新填返
 exec(src); import numpy as np
 ns['HOLDOUT_START']='2026-07-01'; rows=[r for r in ns['load_holdout']('/Users/imac/Antigravity-repo/tennis-wong-choi/tennis_wc.db') if str(r['match_date'])<='2026-12-23']
 DB='/Users/imac/Antigravity-repo/tennis-wong-choi/tennis_wc.db'; c=sqlite3.connect(f'file:{DB}?mode=ro',uri=True)
