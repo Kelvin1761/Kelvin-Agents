@@ -86,7 +86,7 @@ def test_untrained_post_adjustments_never_reach_the_new_model(tmp_path):
         auto[key] = float(i)
         auto['ability_score_raw'] += i
     logic_path.write_text(json.dumps(logic))
-    assert {'surface_credit_delta', 'trial_score_delta'} <= set(paper.UNTRAINED_DELTAS)
+    assert {'draw_style_delta', 'trial_score_delta'} <= set(paper.UNTRAINED_DELTAS)
     assert paper.prepare(meeting, tmp_path / 'out')['races']['1']['engine_raw'] == {'1': 60.0}
 
 

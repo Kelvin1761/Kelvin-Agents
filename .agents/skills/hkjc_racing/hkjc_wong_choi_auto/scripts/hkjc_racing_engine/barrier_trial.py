@@ -94,7 +94,7 @@ def parse_trial_page(html):
 def _clean(row):
     """[日期, 距離, 場地, 路程, 狀況, 時間, 次序, 匹數, 評語, 首見, 組別, 評語首見]；前六格舊格式照收（只供時間標準）。壞行 → None。"""
     try:
-        if len(row) < 6:
+        if len(row) != 6 and len(row) < 11:      # 舊格式得 6 格；新格式最少 11 格，中間嘅係殘行
             return None
         date.fromisoformat(row[0])
         track, dist, going, seconds = row[2:6]

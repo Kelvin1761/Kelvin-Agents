@@ -105,7 +105,7 @@ def test_broken_table_never_breaks_scoring(tmp_path, monkeypatch):
         path.write_text(text)
         assert bt.load_table(path) is None
     bad = [['2099-01-01', 0, '草地', 10 ** 400, '好', 60], ['2099-01-01', 0, [], 1000, '好', 60], [*good[:5], 'x', *good[6:]], [*good[:6], 'x', 3, '好', None, 'g'],
-           [*good[:5], float('nan'), *good[6:]], [*good, 'not-a-time']]
+           [*good[:5], float('nan'), *good[6:]], [*good, 'not-a-time'], good[:9], good[:10]]
     path.write_text(json.dumps({'trials': {'A123': [good], 'B456': bad, 'C789': 'x'}}))
     table = bt.load_table(path)
     assert table['trials'] == {'A123': [good], 'B456': []}

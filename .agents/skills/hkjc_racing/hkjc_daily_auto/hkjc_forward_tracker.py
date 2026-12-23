@@ -69,10 +69,6 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 since="2026-12-24", direction="OFF − ON",
                 history="dev Δlog-loss −0.00181、未見過兩季 −0.00308 PASS；第五班頭二入位 −8 要分開睇",
                 action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）", "delta_key": "trial_score_delta", "info_key": "trial_score"}),
-    ForwardTest("surface_credit_post_live", "異場穩定分折扣撤回監察", "EXP-20261222-02", "harness_ab", 200,
-                since="2026-12-24", arm="docs/experiments/patches/hkjc_arm_surface_credit_revert.py", direction="OFF − ON",
-                history="四季 dev PASS：Δlog-loss −0.00013 [−0.00020,−0.00006]；命中率改善未確認",
-                action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）"}),
     ForwardTest("benter_place", "Benter HKJC 入位 shadow", "EXP-20261217-01", "benter_place", 60, since="2026-12-17", action="賽日 bootstrap 2,000 次，95% 下界 > 1e-9；上線由 Kelvin 決定"),
     ForwardTest("benter_stage2_v2", "Benter 第二階段 HKJC WIN v2 shadow", "EXP-20261216-17", "benter_stage2", 60, since="2026-12-20", action="賽日 bootstrap 2,000 次，95% 下界 > 0；上線由 Kelvin 決定"),
     ForwardTest("scratched_starts_fix", "出賽數退出修正撤回監察", "EXP-20261216-18", "scratched_starts", 30,
@@ -1474,12 +1470,13 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                 group_text = f"第五班 {group['races']} 場，頭二入位差 " + (f"{difference * 100:+.2f}pp" if difference is not None else "未有資料")
                 line = (f"{test.label}（{test.experiment}）forward 配對 {len(rows)} 場：{detail} → {verdict}；"
                         f"{group_text}；無試閘 {inactive} 場；拒絕 {len(rejected)} 場；{_history(test)}")
-                judged[test.key] = {"line": line, "count": len(rows), "decided_at": stamp(), "passed": passed,
+                verdict_record = {"line": line, "count": len(rows), "decided_at": stamp(), "passed": passed,
                                     "first_enough_notify": True, "notice_version": 2,
                                     "ranking_changed": report['races_with_ranking_change'], "class_5": group,
                                     "inactive_races": inactive, "rejected": rejected,
                                     "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}}
                 (folder / ".complete").write_text("complete\n", encoding="utf-8")
+                judged[test.key] = verdict_record      # 證據封好先凍結判決
                 lines.append("🧪 " + line)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 lines.append(f"⚠️ {test.label} 自動判失敗：{exc}，唔判")

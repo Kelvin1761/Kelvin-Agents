@@ -176,11 +176,6 @@ ul, ol { padding-left:1.5rem; }
 <td>冇賽前預測、缺馬、換騎師／檔位／負磅 = 成場不套用，照現有模型，並喺全場重點寫明原因</td>
 </tr>
 <tr>
-<td>異場地穩定性折扣（試上線・forward 監察中） <code>surface_credit</code></td>
-<td>−穩定性權重 × 0.5 × 近六仗異場比例 × max(0, 穩定分 − 60)</td>
-<td>只計今仗跑草地；今仗跑泥地、初出、外隊、未知跑道或無合資格往績 = 中性</td>
-</tr>
-<tr>
 <td>試閘名次＋時間（試上線・forward 監察中） <code>trial_score</code></td>
 <td>-3.941901 × 名次比例 + 0.236503 × 時間數字 + 2.443285 × 有試閘；初出馬另加 -6.498718 × 名次比例 + 3.797977 × 時間數字 + 0.472107 × 有試閘；混合之後足額計入原始分</td>
 <td>無合資格試閘或評語空白 = 0；無時間標準或時間 = 時間項 0，名次照計</td>
@@ -499,8 +494,8 @@ ul, ol { padding-left:1.5rem; }
 </tr>
 </tbody></table>
 <h2>呢份文件由邊度嚟</h2>
-<ul><li>生成時間：<code>2026-12-23 16:01 AEDT</code></li>
-<li>Git commit：<code>0d69dd20</code></li>
+<ul><li>生成時間：<code>2026-12-23 16:09 AEDT</code></li>
+<li>Git commit：<code>1075ee88</code></li>
 <li>Scoring contract：<code>HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1</code></li>
 <li><code>scoring.py</code> 指紋：<code>6ff92a9cac64</code></li>
 <li><code>matrix_mapper.py</code> 指紋：<code>a675ec199a4c</code></li>

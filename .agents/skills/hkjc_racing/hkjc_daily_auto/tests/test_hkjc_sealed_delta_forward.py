@@ -99,3 +99,20 @@ def test_removed_delta_restores_engine_precision_and_evidence_is_complete(tmp_pa
     judged = state[tracker.STATE_KEY]['judged'][test.key]
     assert judged['class_5']['races'] == 1
     assert {str(p) for p in tracker.evidence_paths(out, test)} == set(judged['evidence'])
+
+
+def test_verdict_is_not_frozen_when_evidence_cannot_be_sealed(tmp_path, monkeypatch):
+    setup_race(tmp_path, monkeypatch)
+    test = replace(next(t for t in tracker.FORWARD_TESTS if t.key == 'trial_score_post_live'), minimum=1)
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    state, real = {}, Path.write_text
+    kwargs = dict(root=tmp_path, run_cmd=None, harness=tmp_path, python='python', out_dir=tmp_path / 'out', stamp=lambda: 'now')
+
+    def broken(self, *a, **k):
+        if self.name == '.complete':
+            raise OSError('disk')
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, 'write_text', broken)
+    assert '唔判' in tracker.judge_ready(state, **kwargs)[0]
+    monkeypatch.setattr(Path, 'write_text', real)
+    assert tracker.judge_ready(state, **kwargs) and test.key in state[tracker.STATE_KEY]['judged']

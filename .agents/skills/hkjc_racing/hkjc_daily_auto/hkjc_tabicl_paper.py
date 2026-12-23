@@ -27,7 +27,7 @@ from hkjc_auto_orchestrator import _parse_racecard_meta
 
 FROZEN = HERE / 'resources/hkjc_tabicl_frozen.json'
 # 新模型訓練之後先加入引擎嘅後置加減分：送入新模型之前一律扣返。新增後置組件要加落呢度。
-UNTRAINED_DELTAS = ('model_blend_delta', 'draw_style_delta', 'surface_credit_delta', 'trial_score_delta')
+UNTRAINED_DELTAS = ('model_blend_delta', 'draw_style_delta', 'trial_score_delta')
 RESULT_NAMES = {'pos', 'position', 'placing', 'place', 'finish', 'result', 'results', 'win_odds', 'odds', '賽果', '名次', '獨贏賠率'}
 
 

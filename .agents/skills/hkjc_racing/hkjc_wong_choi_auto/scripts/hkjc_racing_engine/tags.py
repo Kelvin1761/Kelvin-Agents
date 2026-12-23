@@ -396,21 +396,6 @@ def _surface_move_tags(horse: dict, auto: dict) -> list[dict]:
                  why="跑馬地同沙田草地互相轉場會加減分（EXP-20261222-31）。")]
 
 
-def _surface_credit_info(auto: dict) -> dict | None:
-    """異場穩定分折扣（EXP-20261222-02 F50）：有扣分先出；併入現有轉場提示，唔另出 chip。"""
-    from .surface_credit import ENABLED, LAMBDA
-    delta = float(auto.get("surface_credit_delta") or 0.0) if ENABLED else 0.0
-    runs = auto.get("surface_credit_runs") or {}
-    if not delta or not runs.get("total"):
-        return None
-    other = "草地" if runs.get("today") == "awt" else "泥地"
-    stability = float((auto.get("matrix_scores") or {}).get("stability", 60))
-    return {"delta": delta, "label": f"近績主要靠{other}" if runs["other"] * 2 > runs["total"] else f"部分近績靠{other}",
-            "why": (f"近 {runs['total']} 仗有 {runs['other']} 仗喺{other}跑，今仗跑{'泥地' if other == '草地' else '草地'}：穩定分 {stability:.1f} 高過 60 嘅部分打折"
-                    f"（異場比例 × {LAMBDA:g}），扣 {abs(delta):.2f} 原始分。四季 2,488 場回放估得準少少，命中率改善未確認。"
-                    "試上線・forward 監察中（EXP-20261222-02）。")}
-
-
 def _history_complete(horse: dict, loaded: int) -> bool:
     """載到嘅香港往績夠唔夠官方出賽數；唔夠就唔准講「首跑／初次」。"""
     try:
@@ -1149,17 +1134,7 @@ def race_tags(logic_data: dict, meeting_dir: Path | None = None) -> dict:
         for no, h in horses.items():
             info = surface_notices.get(no)
             venue_info = _unscored_venue_notice(h, meta["race_context"])
-            credit = _surface_credit_info(h["python_auto"])
-            if credit:   # 同一件事只出一個 chip：入分折扣＋原有轉場提示合併
-                label = "、".join([info["label"]] if info else []) or credit["label"]
-                why = credit["why"]
-                if info:
-                    why += " " + info["why"].split("未入分：")[0]
-                if venue_info and venue_info["label"] not in label:
-                    why += " 另供參考（呢部分冇加減分）：" + venue_info["label"] + "。"
-                extra.setdefault(no, []).append(_tag("surface_notice", label, "bad", scored=True,
-                                                     impact=round(credit["delta"], 2), why=why))
-            elif info:
+            if info:
                 label = info["label"]
                 why = info["why"]
                 if venue_info:
