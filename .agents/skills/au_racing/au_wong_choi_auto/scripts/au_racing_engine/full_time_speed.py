@@ -503,7 +503,7 @@ def prepare_field(logic_data, facts_path, *, bundle_path=None, prediction_at=Non
             run = RUN.match(line)
             if run and not re.search(r"\*\*\(TRIAL\)\*\*|\$0\s|(?:TRIAL|TRL|JUMP.?OUT)", line, re.I):
                 runs.append((normalize_venue_name(run[1]), run[3], int(run[2]), int(run[4])))
-        runs = sorted(set(runs), key=lambda k: k[1], reverse=True)
+        runs = sorted(set(runs), key=lambda k: (k[1], k), reverse=True)
         values, n, reliability = aggregate(runs, name, target, distance, today_going, lookup)
         recent = next((lookup[(k, name)] for k in runs if k[1] < target and (k, name) in lookup), None)
         detail = {

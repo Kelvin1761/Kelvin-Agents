@@ -106,7 +106,7 @@ def block_runs(body: str, target_date: str, raw=None, first_seen=None):
             ev["class"].add(fts.class_key(line))
             ev["rows"][block_name(body)] = ctx["winning_time"] + float(margin[1]) * SEC_PER_LENGTH
         keys.append(key)
-    return sorted(set(keys), key=lambda k: k[1], reverse=True)
+    return sorted(set(keys), key=lambda k: (k[1], k), reverse=True)
 
 
 def block_name(body: str) -> str:
