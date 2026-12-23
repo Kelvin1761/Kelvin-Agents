@@ -113,13 +113,16 @@ def telegram_targets(audience: str = "primary") -> list[str]:
     return targets
 
 
+NOTICE_SENDER = None        # 命令列 --sender：呼叫者自報身份，唔報就用程式名
+
+
 def _record_notice(message, status):
     try:
         skills = str(PROJECT_ROOT / '.agents' / 'skills')
         if skills not in sys.path:
             sys.path.insert(0, skills)
         from shared_wong_choi.notice_intake import record
-        record(message, sender=Path(sys.argv[0]).stem, status=status)
+        record(message, sender=NOTICE_SENDER or Path(sys.argv[0]).stem, status=status)
     except Exception:
         pass
 
@@ -318,9 +321,12 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--document", type=Path)
     parser.add_argument("--caption", default="")
     parser.add_argument("--audience", choices=("primary", "content"), default="primary")
+    parser.add_argument("--sender", help="通知紀錄用嘅發送者名")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
+    global NOTICE_SENDER
+    NOTICE_SENDER = args.sender
     if args.document:
         result = send_document(
             args.document,

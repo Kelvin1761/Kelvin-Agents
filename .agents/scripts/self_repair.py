@@ -846,6 +846,11 @@ class SelfRepair:
                 (benign or state in job_freshness.HEALTHY_STATES)
                 and not fresh.get("current_run_evidence", True)
             )
+            if fresh.get("fresh") and info.get("running") and state == "running":
+                detail = f"（上一輪 {last_signal or f'退出碼 {exit_code}'}）" if exit_bad else ""
+                self.report.skipped.append({"label": label, "reason":
+                                            f"job 進行中{detail}，等佢完成再核對"})
+                continue
             if fresh.get("fresh") and uncertain:
                 if exit_bad or running_leftover:
                     exit_desc = last_signal or f"退出碼 {exit_code}"
@@ -869,6 +874,9 @@ class SelfRepair:
                 continue
             if fresh.get("fresh"):
                 self._unknown(label, plist, info, fresh, "最新 run 自己寫住失敗（新鮮但 failed）")
+                continue
+            if info["running"] and state == "running":      # 過期嗰個就係而家呢轉 = 卡死，唔係舊輸出等緊新一轉
+                self._unknown(label, plist, info, fresh, f"跑咗 {fresh.get('age_hours')} 個鐘仲未完（上限 {fresh.get('max_age_hours')}），可能卡死")
                 continue
             if info["running"]:
                 self.report.skipped.append({"label": label, "reason": "輸出過期但正在跑，等佢完"})
