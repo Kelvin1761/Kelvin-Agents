@@ -1,4 +1,4 @@
-"""EXP-20261223-24 設計：負磅÷體重，扣走體重×路程之後仲有冇嘢。只睇 2020/21（唔入判決嗰季）。"""
+"""EXP-20261223-26 設計：負磅÷體重，扣走體重×路程之後仲有冇嘢。只睇 2020/21（唔入判決嗰季）。"""
 import gzip, json
 import numpy as np
 from scipy.optimize import minimize
