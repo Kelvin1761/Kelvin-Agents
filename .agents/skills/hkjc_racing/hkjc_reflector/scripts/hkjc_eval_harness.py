@@ -48,6 +48,8 @@ for path in (SCRIPTS, AUTO_SCRIPTS, REPO, SHARED):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
+import engine_fingerprint  # noqa: E402
+
 MEETING_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(ShaTin|HappyValley)$")
 FORMLINE_CUTOFF_PROOF_SINCE = "2026-12-11"
 # top2_any_hit（頭二選最少一隻上名）：Kelvin 2026-11-12 加；見 docs/model-evaluation-contract.md v3「ranking metric」。
@@ -153,6 +155,7 @@ def run(args) -> int:
     root = Path(args.meeting_root) if args.meeting_root else _default_root()
     meetings = discover_meetings(root, args.since, args.until)
     all_rows = None if args.no_pit else pit_backtest.load_all_rows()
+    engine_id = engine_fingerprint.local()
     out = open(args.out, "w", encoding="utf-8")
     written = 0
     date_mismatches = 0
@@ -221,6 +224,7 @@ def run(args) -> int:
                         continue
             row = {
                 "arm": arm_name,
+                "engine": engine_id,
                 "date": day,
                 "meeting": md.name,
                 "race": race_no,

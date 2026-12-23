@@ -125,6 +125,7 @@ HKJC_REPO_BUNDLE = (
     ".agents/skills/shared_racing/eval_metrics.py",
     ".agents/skills/shared_racing/model_evaluation_decision.py",
     ".agents/skills/shared_racing/scripts/corpus_paths.py",
+    ".agents/skills/hkjc_racing/hkjc_reflector/scripts/engine_fingerprint.py",
     ".agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_eval_harness.py",
     ".agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_history_replay_eval.py",
     ".agents/skills/hkjc_racing/hkjc_reflector/scripts/hkjc_history_replay_pit.py",
