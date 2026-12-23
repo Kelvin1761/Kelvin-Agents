@@ -2,8 +2,10 @@ import json
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -40,7 +42,7 @@ def env(tmp_path, monkeypatch):
     script = tmp_path / 'job.py'
     script.write_text('print(1)')
     fake = Fake()
-    q = cq.Queue(tmp_path / 'queue', fake)
+    q = cq.Queue(tmp_path / 'queue', fake, clock=lambda: datetime(2026, 6, 1, 12, tzinfo=ZoneInfo('Australia/Sydney')))
     def add(ident, est=1):
         q.add({'script': str(script)}, ident, 0, est, 2, ident)
     return q, fake, script, add
@@ -96,6 +98,171 @@ def test_capacity_retry(env):
     job = q.items('pending')[0][1]
     assert (job['attempts'], job['capacity_retries']) == (0, 1)
     assert len(job['charges']) == 1
+
+
+@pytest.mark.parametrize('message', ['Allocation refused', 'precondition failed'])
+def test_new_capacity_three_retries_then_success(env, message):
+    q, _, _, add = env
+    add('one')
+    calls = []
+    def run(args):
+        calls.append(1)
+        args.result_record = {'error': message, 'error_stage': 'new'} if len(calls) <= 3 else {}
+        return int(len(calls) <= 3)
+    q.job_runner = run
+    for _ in range(3):
+        assert q.run_once() == 0
+        path, item = q.items('pending')[0]
+        assert item['attempts'] == 0
+        item['next_try_at'] = 0
+        cq.atomic(path, item)
+    assert q.run_once() == 0
+    assert q.items('done')[0][1]['attempts'] == 1
+
+
+@pytest.mark.parametrize('message', ['Allocation refused', 'precondition failed'])
+def test_capacity_message_only_at_new(env, message):
+    q, _, _, add = env
+    add('one')
+    def run(args):
+        args.result_record = {'error': message, 'error_stage': 'exec'}
+        return 1
+    q.job_runner = run
+    assert q.run_once() == 1
+    assert q.items('pending')[0][1]['attempts'] == 1
+
+
+@pytest.mark.parametrize('month', [1, 6])
+def test_reserved_window_boundaries(month):
+    zone = ZoneInfo('Australia/Sydney')
+    assert not cq.touches_reserved(datetime(2026, month, 5, 19, 54, 59, tzinfo=zone), 3600)
+    assert cq.touches_reserved(datetime(2026, month, 5, 19, 55, tzinfo=zone), 3600)
+    assert cq.touches_reserved(datetime(2026, month, 5, 20, 50, tzinfo=zone), 3600)
+    assert cq.touches_reserved(datetime(2026, month, 6, 1, 59, 59, tzinfo=zone), 1)
+    assert not cq.touches_reserved(datetime(2026, month, 6, 2, tzinfo=zone), 1)
+
+
+@pytest.mark.parametrize('active,expected', [(1, 1), (2, 0)])
+def test_external_capacity(env, active, expected):
+    q, fake, _, add = env
+    fake.names.update(f'external-{n}' for n in range(active))
+    add('one')
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 0
+    assert len(q.items('done')) == expected
+
+
+def test_reserved_capacity_keeps_pending(env):
+    q, fake, _, add = env
+    q.clock = lambda: datetime(2026, 6, 1, 21, 0, tzinfo=ZoneInfo('Australia/Sydney'))
+    fake.names.add('external')
+    add('one')
+    q.job_runner = lambda args: pytest.fail('reserved slot used')
+    assert q.run_once() == 0
+    assert q.items('pending')[0][1]['attempts'] == 0
+
+
+@pytest.mark.parametrize('category', [cq.colab_job.TABICL_CATEGORY, cq.colab_job.AU_TABICL_CATEGORY])
+def test_prerace_exempt_from_reserved_slot(env, monkeypatch, category):
+    q, fake, _, add = env
+    add('one')
+    path, item = q.items('pending')[0]
+    item['args']['job_category'] = category
+    cq.atomic(path, item)
+    monkeypatch.setattr(cq, 'validate_job', lambda args, title, priority, est, attempts, clock=None: (args, est))
+    q.clock = lambda: datetime(2026, 6, 1, 21, 30, tzinfo=ZoneInfo('Australia/Sydney'))
+    fake.names.add('external')
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 0 and q.items('done')
+
+
+def test_running_session_counted_once(env):
+    q, fake, _, add = env
+    add('one')
+    add('two')
+    first_started = threading.Event()
+    second_started = threading.Event()
+    original_sessions = q.sessions
+    def sessions():
+        assert first_started.wait(3)
+        return original_sessions()
+    q.sessions = sessions
+    def run(args):
+        fake.names.add(args.session_name)
+        first_started.set()
+        if len(fake.names) == 2:
+            second_started.set()
+        assert second_started.wait(3)
+        fake.names.discard(args.session_name)
+        return 0
+    q.job_runner = run
+    assert q.run_once() == 0 and len(q.items('done')) == 2
+
+
+@pytest.mark.parametrize('change', ['add', 'modify', 'rename', 'symlink'])
+def test_directory_changes_refused(env, tmp_path, change):
+    q, _, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'a.csv'
+    source.write_text('date,value\n2024-01-01,1\n')
+    q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 2, 'one')
+    if change == 'add':
+        (root / 'b.csv').write_text('date,value\n2024-01-01,2\n')
+    elif change == 'modify':
+        source.write_text('date,value\n2024-01-01,3\n')
+    elif change == 'rename':
+        source.rename(root / 'b.csv')
+    else:
+        (root / 'link').symlink_to(source)
+    q.job_runner = lambda args: pytest.fail('changed directory dispatched')
+    assert q.run_once() == 1
+    assert q.items('failed')
+
+
+def test_directory_validation_and_dispatch(env, tmp_path):
+    q, _, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'a.csv'
+    source.write_text('date,value\n2024-01-01,1\n')
+    q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 2, 'one')
+    assert q.items('pending')[0][1]['hashes'][-1]['relative_path'] == 'a.csv'
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 0 and q.items('done')
+    source.write_text('date,value\n2025-01-01,1\n')
+    with pytest.raises(ValueError):
+        q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 2, 'two')
+
+
+def test_directory_rejects_blocked_and_secret_and_symlink(env, tmp_path):
+    q, _, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'secret.csv'
+    source.write_text('date,value\n2024-01-01,1\n')
+    with pytest.raises(ValueError):
+        q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 2)
+    source.rename(root / 'a.csv')
+    source = root / 'a.csv'
+    source.write_text('date,value\n2024-01-01,1\npassword=supersecretpassword\n')
+    with pytest.raises(ValueError):
+        q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 2)
+    source.unlink()
+    (root / 'link').symlink_to(script)
+    with pytest.raises(ValueError):
+        q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 2)
+
+
+def test_directory_count_limit(env, tmp_path):
+    q, _, script, _ = env
+    roots = []
+    for i in range(6):
+        root = tmp_path / f'data{i}'
+        root.mkdir()
+        roots.append(str(root))
+    with pytest.raises(ValueError):
+        q.add({'script': str(script), 'input_dir': roots}, 'test', 0, 1, 2)
 
 
 def test_leak_and_unblock(env):
@@ -389,7 +556,7 @@ def test_callback_persists_ownership_in_running_file(env):
 
 def test_review_queue_narrow_inputs_and_outputs(env):
     q, _, script, _ = env
-    for extra in ({'input_dir': [str(script.parent)]}, {'allow_dirty': True},
+    for extra in ({'allow_dirty': True},
                   {'input': [str(script)] * 21}, {'output': ['/content/x:/tmp/x']},
                   {'repo_bundle': ['../outside']}):
         with pytest.raises(ValueError):
@@ -677,3 +844,79 @@ def test_recover_unblock_stops_failed_reserved_session_only(env, monkeypatch):
     assert [c for c in fake.calls if c[1] == 'stop'] == [['colab', 'stop', '-s', target]]
     assert 'unrelated-session' in fake.names
     assert not (q.root / 'blocked.json').exists()
+
+@pytest.mark.parametrize('name', ['data.yaml', 'data.yml', 'data.toml', 'data.txt'])
+@pytest.mark.parametrize('directory', [False, True])
+def test_queue_rejects_unscanned_formats(env, tmp_path, name, directory):
+    q, _, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / name
+    source.write_text('date: 2025-01-01\n')
+    upload = {'input_dir': [str(root)]} if directory else {'input': [str(source)]}
+    with pytest.raises(ValueError, match='未掃日期'):
+        q.add({'script': str(script), **upload}, 'test', 0, 1, 1)
+
+
+def test_directory_tar_rejected_and_python_scanner_consistent(env, tmp_path):
+    import tarfile
+    q, _, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'data.tar.gz'
+    with tarfile.open(source, 'w:gz'):
+        pass
+    with pytest.raises(ValueError, match='格式'):
+        q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 1)
+    source.unlink()
+    source = root / 'code.py'
+    source.write_text('sorted(rows, key=lambda x:x)\n')
+    q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 1, 'ok')
+    source.write_text('passwd="testonly"\n')
+    with pytest.raises(ValueError):
+        q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 1, 'bad')
+
+
+def test_corrupt_gzip_does_not_block_next_job(env, tmp_path):
+    import gzip
+    q, _, script, add = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'a.csv.gz'
+    with gzip.open(source, 'wt') as f:
+        f.write('date,value\n2024-01-01,1\n')
+    q.add({'script': str(script), 'input_dir': [str(root)]}, 'bad', 0, 1, 1, 'a')
+    add('b')
+    source.write_bytes(b'not gzip')
+    ran = []
+    q.job_runner = lambda args: ran.append(args.session_name) or 0
+    assert q.run_once(limit=1) == 1
+    assert q.items('failed')[0][1]['error']
+    assert len(q.items('done')) == 1 and len(ran) == 1
+
+
+def test_queue_detects_change_during_usage_before_launch(env, tmp_path):
+    q, fake, script, _ = env
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'a.csv'
+    source.write_text('date,value\n2024-01-01,1\n')
+    q.add({'script': str(script), 'input_dir': [str(root)]}, 'test', 0, 1, 1, 'a')
+    usage = q.usage
+    def change_then_usage():
+        source.write_text('date,value\n2024-01-01,2\n')
+        return usage()
+    q.usage = change_then_usage
+    q.job_runner = lambda args: cq.colab_job.run_job(args, fake)
+    assert q.run_once(limit=1) == 1
+    assert q.items('failed')
+    assert not any(call[1] == 'new' for call in fake.calls)
+
+
+def test_home_relative_input_is_accepted(env, tmp_path, monkeypatch):
+    _, _, script, _ = env
+    monkeypatch.setenv('HOME', str(tmp_path))
+    (tmp_path / 'home.csv').write_text('date,value\n2024-01-01,1\n')
+    args, _ = cq.validate_job({'script': str(script), 'input': ['~/home.csv']}, 'home', 0, 1, 1)
+    assert args['input'] == ['~/home.csv']
+    assert cq.hashes(args)

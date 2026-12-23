@@ -27,6 +27,8 @@ import codex_delegate
 # L4 and CPU measured 2026-12-22; remaining rates are conservative estimates.
 RATES = {'none': .08, 'T4': 1.5, 'L4': 2.8, 'G4': 5., 'A100': 8.}
 STATES = ('pending', 'running', 'done', 'failed')
+MACHINE_CAP = 2
+RESERVED_OVERHEAD_SECONDS = 1200
 DEFAULTS = dict(input=[], input_dir=[], split_input_dirs=False, repo_bundle=[], allow_dirty=False,
                 allow_unscanned=False, workdir='/content/repo', holdout_after=colab_job.DEFAULT_HOLDOUT_AFTER.isoformat(),
                 holdout_dates=[], allow_post_holdout=False, hkjc_static_metadata=False,
@@ -80,16 +82,55 @@ def atomic(path, obj):
 
 def hashes(args):
     paths = [Path(args['script']), *(Path(p) for p in args.get('input', []))]
+    result = [colab_job.inspect_file(p) for p in paths]
     for item in args.get('input_dir', []):
-        root = Path(item)
+        root = Path(item).expanduser()
         if root.is_symlink() or not root.is_dir():
             raise ValueError('input directory missing or symlink')
         for p in sorted(root.rglob('*')):
             if p.is_symlink():
                 raise ValueError('symlink in input directory')
             if p.is_file():
-                paths.append(p)
-    return [colab_job.inspect_file(p) for p in paths]
+                result.append({**colab_job.inspect_file(p), 'relative_path': p.relative_to(root).as_posix(), 'input_dir': str(root)})
+    return result
+
+
+def validate_directories(args):
+    count = total = 0
+    cutoff = date.fromisoformat(args['holdout_after'])
+    forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
+    for directory in args['input_dir']:
+        root = Path(directory).expanduser()
+        if root.is_symlink() or not root.is_dir() or any(term in str(root).lower() or term in str(root.resolve()).lower() for term in colab_job.BLOCKED):
+            raise ValueError('invalid or blocked input directory')
+        for p in sorted(root.rglob('*')):
+            if p.is_symlink():
+                raise ValueError('symlink in input directory')
+            if p.is_dir():
+                continue
+            _, _, size = colab_job.validate_file(p)
+            count += 1
+            total += size
+            if count > 20000 or total > 600 * 1024 * 1024:
+                raise ValueError('input directories exceed queue limits')
+            colab_job.validate_queue_member(p, cutoff, scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden, directory=True)
+
+
+def touches_reserved(now, timeout):
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError('clock must return timezone-aware datetime')
+    zone = ZoneInfo('Australia/Sydney')
+    now = now.astimezone(zone)
+    start = now.timestamp()
+    duration = timeout + RESERVED_OVERHEAD_SECONDS
+    end = start + duration
+    for offset in range(-1, int(duration // 86400) + 3):
+        day = now.date() + timedelta(days=offset)
+        begin = datetime.combine(day, datetime.min.time(), zone).replace(hour=21, minute=15).timestamp()
+        finish = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone).replace(hour=2).timestamp()
+        if start < finish and end >= begin:
+            return True
+    return False
 
 
 def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
@@ -109,7 +150,7 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
             raise ValueError('invalid list: ' + key)
     if type(args['script']) is not str or not args['script']:
         raise ValueError('invalid script')
-    if Path(args['script']).suffix.lower() != '.py' or args['input_dir'] or args['split_input_dirs'] or args['allow_dirty'] or len(args['input']) > 20:
+    if Path(args['script']).suffix.lower() != '.py' or len(args['input_dir']) > 5 or args['split_input_dirs'] or args['allow_dirty'] or len(args['input']) > 20:
         raise ValueError('queue accepts only Python script, up to 20 files, and clean repo paths')
     for path in [args['script'], *args['input']]:
         p = Path(path).expanduser()
@@ -139,6 +180,7 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
         raise ValueError('invalid chunk size')
     if args['allow_unscanned'] or args['allow_post_holdout'] or args['timeout'] <= 0:
         raise ValueError('unsafe override or timeout')
+    validate_directories(args)
     if args['gpu'] not in colab_job.GPU_CHOICES or any(g not in colab_job.GPU_FALLBACK_CHOICES for g in args['gpu_fallbacks']) or args['dry_run']:
 
         raise ValueError('invalid GPU or dry run')
@@ -158,8 +200,8 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None):
                 raise ValueError('TabICL manifest hash mismatch')
     else:
         for path in args['input']:
-            if Path(path).name == 'prerace.csv':
-                colab_job.check_dates(path, date.fromisoformat(args['holdout_after']))
+            forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
+            colab_job.validate_queue_member(path, date.fromisoformat(args['holdout_after']), scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden)
     est_cu = max(est_cu, (args['timeout'] + 600) / 3600 * max(RATES[g] for g in [args['gpu'], *args['gpu_fallbacks'], *(['T4'] if args['gpu'] != 'none' and not args['no_t4_fallback'] else [])]))
     return args, est_cu
 
@@ -198,6 +240,10 @@ class Queue:
         if any((self.root / s / (ident + '.json')).exists() for s in STATES):
             raise ValueError('duplicate id')
         before = hashes(args)
+        if args['input_dir']:
+            validate_directories(args)
+            if before != hashes(args):
+                raise ValueError('input changed during validation')
         if args['job_category'] == colab_job.TABICL_CATEGORY:
             colab_job.validate_tabicl(args['script'], args['input'], args['first_race_start'], manifest_path=args['prepare_manifest'], clock=self.clock, forbidden_dates=frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(',')))
             if before != hashes(args):
@@ -293,8 +339,7 @@ class Queue:
             atomic(self.root / 'running' / (item['id'] + '.json'), item)
         args.clock = self.clock
         args.ownership_callback = persist_ownership
-        if item['args'].get('job_category') in (colab_job.TABICL_CATEGORY, colab_job.AU_TABICL_CATEGORY):
-            args.expected_hashes = item['hashes']
+        args.expected_hashes = item['hashes']
         start = time.monotonic()
         try:
             code = self.job_runner(args)
@@ -330,23 +375,32 @@ class Queue:
                             continue
                         try:
                             job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock)
-                        except (ValueError, TypeError, KeyError) as exc:
-                            job['error'] = f'invalid job: {exc}'
+                        except Exception as exc:
+                            job['error'] = f'invalid job: {type(exc).__name__}: {exc}'
                             self.move(path, 'failed', job)
                             result = 1
                             continue
                         try:
                             valid = hashes(job['args']) == job['hashes']
-                        except (OSError, ValueError):
+                        except Exception:
                             valid = False
                         if not valid:
                             job['error'] = 'input sha256 changed or unavailable'
                             self.move(path, 'failed', job)
                             result = 1
                             continue
+                        names = self.sessions() if futures else []
+                        if names is None:
+                            continue
                         usage = self.usage()
+                        reserved_futures = sum(1 for running in futures.values() if running['session_name'] not in names)
+                        occupied = (usage['active'] if usage else 0) + reserved_futures
+                        now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
+                        cap = MACHINE_CAP
+                        if job['args'].get('job_category') not in (colab_job.TABICL_CATEGORY, colab_job.AU_TABICL_CATEGORY) and touches_reserved(now, job['args']['timeout']):
+                            cap -= 1
                         days = {x['day'] for x in split_charge(time.time(), time.time() + job['args']['timeout'] + 600, job['est_cu'], job['args']['gpu'])}
-                        if not usage or usage['balance'] < 20 or usage['active'] + len(futures) >= 3 or any(self.total(day) + job['est_cu'] > 12 for day in days):
+                        if not usage or usage['balance'] < 20 or occupied >= cap or any(self.total(day) + job['est_cu'] > 12 for day in days):
                             continue
                         start = process_start(os.getpid())
                         if not start:
@@ -382,7 +436,7 @@ class Queue:
                         if status != 'stopped':
                             self.block(status, job['session_name'], record.get('owned', False))
                             result = 3
-                        capacity = record.get('error_stage') == 'new' and bool(re.search(r'too many active sessions|\b503\b', error, re.I))
+                        capacity = record.get('error_stage') == 'new' and bool(re.search(r'too many active sessions|\b503\b|allocation refused|precondition failed', error, re.I))
                         if capacity:
                             job['attempts'] -= 1
                             job['capacity_retries'] += 1

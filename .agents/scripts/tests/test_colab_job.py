@@ -820,3 +820,52 @@ def test_unscannable_formats_still_need_override(name, tmp_path):
     path.write_bytes(b'x')
     with pytest.raises(ValueError, match='allow-unscanned'):
         job.check_dates(path, job.DEFAULT_HOLDOUT_AFTER)
+
+@pytest.mark.parametrize('directory', [False, True])
+def test_strict_rejects_unscanned_yaml_and_allows_requirements(tmp_path, directory):
+    script = tmp_path / 'main.py'
+    script.write_text('print(1)')
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'data.yaml'
+    source.write_text('date: 2025-01-01\n')
+    upload = {'input_dir': [str(root)]} if directory else {'input': [str(source)]}
+    assert job.run_job(args(script, queue_strict=True, dry_run=True, **upload)) == 2
+    source.unlink()
+    requirements = root / 'requirements-extra.txt'
+    requirements.write_text('numpy==1.0\n')
+    upload = {'input_dir': [str(root)]} if directory else {'input': [str(requirements)]}
+    assert job.run_job(args(script, queue_strict=True, dry_run=True, **upload)) == 0
+
+
+def test_queue_hash_checks_bytes_written_to_archive(tmp_path, monkeypatch):
+    import tarfile
+    script = tmp_path / 'main.py'
+    script.write_text('print(1)')
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'a.csv'
+    source.write_text('date,value\n2024-01-01,1\n')
+    expected = [job.inspect_file(script), {**job.inspect_file(source), 'input_dir': str(root), 'relative_path': 'a.csv'}]
+    original_add = tarfile.TarFile.add
+    def replace_then_add(self, name, *a, **kw):
+        source.write_text('date,value\n2024-01-01,2\n')
+        return original_add(self, name, *a, **kw)
+    monkeypatch.setattr(tarfile.TarFile, 'add', replace_then_add)
+    assert job.run_job(args(script, input_dir=[str(root)], queue_strict=True, expected_hashes=expected, dry_run=True)) == 2
+
+@pytest.mark.parametrize('mismatch', ['extra', 'missing'])
+def test_queue_hash_rejects_added_or_missing_archive_members(tmp_path, mismatch):
+    script = tmp_path / 'main.py'
+    script.write_text('print(1)')
+    root = tmp_path / 'data'
+    root.mkdir()
+    source = root / 'a.csv'
+    source.write_text('date,value\n2024-01-01,1\n')
+    member = {**job.inspect_file(source), 'input_dir': str(root), 'relative_path': 'a.csv'}
+    expected = [job.inspect_file(script), member]
+    if mismatch == 'extra':
+        (root / 'b.csv').write_text('date,value\n2024-01-01,2\n')
+    else:
+        source.unlink()
+    assert job.run_job(args(script, input_dir=[str(root)], queue_strict=True, expected_hashes=expected, dry_run=True)) == 2
