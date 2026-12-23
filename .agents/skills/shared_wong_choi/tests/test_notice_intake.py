@@ -245,3 +245,14 @@ def test_no_quota_days_do_not_use_up_the_interruption_limit(tmp_path, monkeypatc
         w.run_day()
         return len(n.unfinished(tmp_path / 'self_repair'))
     assert [run(0, False), run(1, False), run(2, True), run(3, True), run(4, True)] == [1, 1, 1, 1, 0]
+
+
+def test_release_notice_with_error_in_its_title_is_not_a_fault(tmp_path, monkeypatch):
+    import types
+    from shared_wong_choi import notice_intake, release_manager
+    seen = []
+    monkeypatch.setattr(release_manager, '_run', lambda repo, *cmd, **kw: seen.append(cmd) or types.SimpleNamespace(stdout='{}'))
+    release_manager._notify(Path(__file__).resolve().parents[4], '▶️ 自動發佈 feat: 錯誤通知', dry_run=False)
+    sender = seen[0][seen[0].index('--sender') + 1]
+    notices(tmp_path, [(NOW, sender, '▶️ 自動發佈 feat: 錯誤通知')])
+    assert not notice_intake.intake(tmp_path, NOW)

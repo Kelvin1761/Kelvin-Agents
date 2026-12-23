@@ -239,6 +239,7 @@ def _notify(repo: Path, message: str, *, dry_run: bool) -> dict:
             "--message",
             message,
             "--json",
+            "--sender", "release_manager",      # 發佈通知唔入自動維修隊（標題有「錯誤」都唔係故障）
             *(["--dry-run"] if dry_run else []),
             check=False,
             timeout=30,

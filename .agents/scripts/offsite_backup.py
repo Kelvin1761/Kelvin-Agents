@@ -608,8 +608,11 @@ def _lock(wait: bool = False):
 
 
 def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dict:
-    started = datetime.now().astimezone().replace(microsecond=0)
     attempt = None
+    if not dry_run:
+        banner_at = datetime.now().astimezone()
+        print(f"== {banner_at.strftime('%Y-%m-%d %H:%M:%S')} offsite backup", file=sys.stderr, flush=True)
+    started = datetime.now().astimezone()
     record = {"started_at": started.isoformat(), "state": "running", "status": "running", "pid": os.getpid()}
     if not dry_run:
         root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT", HOME / "WongChoiData" / "WongChoiControl"))
@@ -624,7 +627,6 @@ def cmd_run(dry_run: bool = False, cfg: dict | None = None, sources=None) -> dic
                 break
             except FileExistsError:
                 number += 1
-        print(f"== {started.strftime('%Y-%m-%d %H:%M:%S')} offsite backup", file=sys.stderr, flush=True)
     try:
         cfg = cfg or load_config()
         be = backend_for(cfg["backend"])

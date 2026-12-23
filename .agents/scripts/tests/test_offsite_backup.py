@@ -827,3 +827,44 @@ def test_plain_io_error_fails_only_that_group(tmp_path, monkeypatch):
     with pytest.raises(ob.BackupError) as caught:
         ob._pack_with_relisting(group, ob.file_list(group), 'key', tmp_path)
     assert not isinstance(caught.value, ob.SourceChanged)   # SourceChanged 會中止成個 run
+
+
+def test_cmd_run_writes_banner_before_started_at_with_microseconds(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    import io
+    import json
+
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(ob, 'STATE', tmp_path / 'state.json')
+    monkeypatch.setattr(ob, 'backend_for', lambda name: object())
+    monkeypatch.setattr(ob, '_lock', lambda: io.StringIO())
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, 4, 0, 5, 543210, tzinfo=tz or timezone.utc)
+
+    monkeypatch.setattr(ob, 'datetime', FixedDatetime)
+
+    seen_banner = []
+    running_docs = []
+
+    class SpyStderr(io.StringIO):
+        def write(self, s):
+            if 'offsite backup' in s:
+                seen_banner.append(list(tmp_path.glob('runs/central/*/offsite-backup/attempt-*.json')))
+            return super().write(s)
+
+    monkeypatch.setattr(ob.sys, 'stderr', SpyStderr())
+
+    def fake_run_locked(*args):
+        for path in tmp_path.glob('runs/central/*/offsite-backup/attempt-*.json'):
+            running_docs.append(json.loads(path.read_text(encoding='utf-8')))
+        return {'failed_groups': []}
+
+    monkeypatch.setattr(ob, '_run_locked', fake_run_locked)
+    ob.cmd_run(cfg={'backend': 'test'})
+
+    assert seen_banner == [[]]
+    assert len(running_docs) == 1
+    assert datetime.fromisoformat(running_docs[0]['started_at']).microsecond == 543210

@@ -657,3 +657,89 @@ def test_new_attempt_lock_precedes_reboot_and_old_pid_cannot_mask_failure(tmp_pa
     assert T.running_evidence(manifest, tmp_path, system, started - 60) == 'unknown'
     del manifest['process_start_token']
     assert T.running_evidence(manifest, tmp_path, system, started - 60) == 'unknown'
+
+
+def test_running_job_with_previous_exit_and_unmatched_stderr_is_not_alarmed(tmp_path, monkeypatch):
+    import self_repair as sr
+
+    label = "central-wong-choi.offsite-backup"
+    plist = tmp_path / f"{sr.PREFIX}{label}.plist"
+    plist.write_bytes(b"bplist")
+    manifest = tmp_path / "attempt-1.json"
+    manifest.write_text(json.dumps({
+        "state": "running",
+        "status": "running",
+        "started_at": "2026-12-23T04:00:05+11:00",
+        "pid": 88068,
+    }), encoding="utf-8")
+
+    class StubSys:
+        def __init__(self, running: bool):
+            self.running = running
+
+        def installed_plists(self):
+            return {label: plist}
+
+        def disabled_labels(self):
+            return set()
+
+        def paused_labels(self):
+            return set()
+
+        def ignore_labels(self):
+            return set()
+
+        def file_in_use(self, _p):
+            return False
+
+        def launchctl_print(self, _lbl):
+            return ("loaded", {
+                "loaded": True,
+                "state": "running" if self.running else "not running",
+                "pid": 88066 if self.running else None,
+                "last_exit": 2,
+                "last_signal": None,
+                "running": self.running,
+            })
+
+        def newest_output(self, _globs):
+            return (0.0, str(manifest))
+
+        def read_json(self, path):
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+
+        def tail(self, *_args):
+            return ""
+
+        def mtime(self, *_args):
+            return None
+
+    fresh = {
+        "label": label,
+        "state": "running",
+        "fresh": True,
+        "fresh_manifest": True,
+        "current_run_evidence": False,
+        "manifest_path": str(manifest),
+        "started_at": "2026-12-23T04:00:05+11:00",
+        "completed_at": None,
+    }
+    repair = sr.SelfRepair(system=StubSys(running=True), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    repair.state["incident_first_seen"][label] = "2026-12-22T04:05:00+11:00"
+    monkeypatch.setattr(repair, "freshness", lambda *_a: fresh)
+    repair.check_jobs()
+    assert repair.report.unknown == []
+    assert any(s["label"] == label and "進行中" in s["reason"] and "退出碼 2" in s["reason"] for s in repair.report.skipped)
+    assert label in repair.state["incident_first_seen"]
+
+    stopped = sr.SelfRepair(system=StubSys(running=False), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+    monkeypatch.setattr(stopped, "freshness", lambda *_a: fresh)
+    stopped.check_jobs()
+    assert any(u["label"] == label for u in stopped.report.unknown)
+
+    # 同一轉跑到過咗期限 = 卡死，要報；舊輸出過期而新一轉啱啱開始就照等
+    for state, expected in (("running", True), ("succeeded", False)):
+        late = sr.SelfRepair(system=StubSys(running=True), dry_run=True, now=1_700_000_000.0, control=tmp_path)
+        monkeypatch.setattr(late, "freshness", lambda *_a, s=state: {**fresh, "fresh": False, "state": s, "age_hours": 31, "max_age_hours": 30})
+        late.check_jobs()
+        assert any(u["label"] == label for u in late.report.unknown) is expected

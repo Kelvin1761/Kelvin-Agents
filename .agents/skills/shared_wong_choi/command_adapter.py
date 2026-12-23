@@ -44,6 +44,27 @@ def last_json_object(output: str) -> dict | None:
     return None
 
 
+def _payload_error(payload: dict) -> str | None:
+    """Extract the most recent structured error message from a run payload."""
+    errors = payload.get("errors")
+    if isinstance(errors, list):
+        for item in reversed(errors):
+            if isinstance(item, dict):
+                message = str(item.get("message") or item.get("error") or "").strip()
+                step = str(item.get("step") or "").strip()
+                if message:
+                    return (f"[{step}] {message}" if step else message)[:2000]
+                if step:
+                    return step[:2000]
+            elif item is not None and str(item).strip():
+                return str(item).strip()[:2000]
+    for key in ("error", "reason"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:2000]
+    return None
+
+
 class ManifestCommandAdapter(ABC):
     """Execute one existing scheduler behind the canonical run contract."""
 
@@ -232,6 +253,11 @@ class ManifestCommandAdapter(ABC):
                     last = next((line.strip() for line in reversed(completed.stderr.splitlines()) if line.strip()), "")
                     error = f"無明確錯誤訊息，退出碼 {completed.returncode}" + (f"；stderr 最後一行：{last}" if last else "")
                 detail["error"] = error
+            elif target is RunState.FAILED and error is None and payload:
+                payload_error = _payload_error(payload)
+                if payload_error:
+                    error = payload_error
+                    detail["error"] = payload_error
             manifest.record_operation(request.operation, source_status, detail=detail)
             if self.spec.domain.value == "tennis":
                 for analysis in payload.get("source_analyses", []):
