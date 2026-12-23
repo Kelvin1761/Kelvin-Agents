@@ -77,13 +77,34 @@ def test_comment_first_seen_after_race_day_noon_never_scores():
     assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [late]}}) is None
 
 
+def test_live_row_without_comment_seen_is_not_treated_as_archive():
+    old_live = row(); old_live[9] = '2026-02-10T13:00:00+08:00'
+    for r in (old_live, [*old_live, None]):
+        assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [r]}}) is None
+
+
+def test_foreign_comparison_scores_move_with_the_official_score(monkeypatch):
+    monkeypatch.setattr(bt, 'load_table', lambda: {'trials': {'A123': [row()]}})
+    horse = _runner(debut=True)
+    horse['python_auto'].update(_foreign_arm_scores={'new': 60.0, 'old': 58.0, 'neutral': 57.0}, _foreign_neutral_raw=57.0)
+    bt.apply({'1': horse}, {'race_date': '2026-02-10'})
+    auto = horse['python_auto']; arms = auto['_foreign_arm_scores']
+    assert arms['new'] == auto['ability_score_raw'] != 60
+    assert arms['new'] - arms['old'] == pytest.approx(2) and arms['neutral'] == auto['_foreign_neutral_raw']
+
+
+def test_joint_lock_stays_off_while_the_sealed_monitor_subtracts_the_delta():
+    from hkjc_racing_engine import joint_lock2      # 重開會重排第 3–6 名，封存監察唔可以再直接扣 delta
+    assert not joint_lock2.ENABLED
+
+
 def test_broken_table_never_breaks_scoring(tmp_path, monkeypatch):
     path = tmp_path / 't.json'
     good = row()
     for text in ('{', '[]', '{"trials": []}', '{"trials": null}', '{}'):
         path.write_text(text)
         assert bt.load_table(path) is None
-    bad = [['2099-01-01', 0, [], 1000, '好', 60], [*good[:5], 'x', *good[6:]], [*good[:6], 'x', 3, '好', None, 'g'],
+    bad = [['2099-01-01', 0, '草地', 10 ** 400, '好', 60], ['2099-01-01', 0, [], 1000, '好', 60], [*good[:5], 'x', *good[6:]], [*good[:6], 'x', 3, '好', None, 'g'],
            [*good[:5], float('nan'), *good[6:]], [*good, 'not-a-time']]
     path.write_text(json.dumps({'trials': {'A123': [good], 'B456': bad, 'C789': 'x'}}))
     table = bt.load_table(path)

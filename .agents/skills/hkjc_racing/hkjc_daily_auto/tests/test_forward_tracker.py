@@ -1110,6 +1110,9 @@ def test_foreign_field_scores_and_nonfinishers(tmp_path, monkeypatch):
     result = tracker._foreign_standard_evaluate(tmp_path, '')
     assert result['metrics']['new']['good'] == 1
     assert result['metrics']['old']['good'] == 0
+    for h in horses.values():      # 新模型混合喺存分之後先加，扣返就對得上
+        h['python_auto'].update(ability_score_raw=h['python_auto']['ability_score_raw'] + 1.5, model_blend_delta=1.5)
+    assert 'error' not in tracker._foreign_standard_evaluate(tmp_path, '')
     horses['6']['python_auto']['ability_score_raw'] = 99
     assert 'live score changed' in tracker._foreign_standard_evaluate(tmp_path, '')['error']
 

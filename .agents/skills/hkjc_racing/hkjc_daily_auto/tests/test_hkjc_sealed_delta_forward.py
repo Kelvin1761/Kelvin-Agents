@@ -80,3 +80,22 @@ def test_real_sealed_snapshot_and_tampering(tmp_path):
     path.write_text('{}')
     rows, _, rejected = sealed.collect(tmp_path, '2026-12-23', 'trial_score_delta', 'trial_score')
     assert not rows and rejected
+
+
+def test_removed_delta_restores_engine_precision_and_evidence_is_complete(tmp_path, monkeypatch):
+    setup_race(tmp_path, monkeypatch)
+    _, _, blob = sealed._candidates(None)['1'][0]
+    logic = json.loads(blob)
+    logic['race_analysis']['race_class'] = 'C5'
+    for n, raw, delta in (('1', 61.5569, 0), ('2', 64.0002, 2.4433), ('3', 70, 0)):   # 64.0002 − 2.4433 浮點會大過 61.5569
+        logic['horses'][n]['python_auto'].update(ability_score_raw=raw, trial_score_delta=delta)
+    monkeypatch.setattr(sealed, '_candidates', lambda *a: {'1': [(1, 2, json.dumps(logic).encode())]})
+    rows, _, _ = sealed.collect(tmp_path, '', 'trial_score_delta', 'trial_score')
+    assert rows[0][0]['picks'] == [3, 2, 1] and rows[0][1]['picks'] == [3, 1, 2]
+    test = replace(next(t for t in tracker.FORWARD_TESTS if t.key == 'trial_score_post_live'), minimum=1)
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (test,))
+    out, state = tmp_path / 'out', {}
+    tracker.judge_ready(state, root=tmp_path, run_cmd=None, harness=tmp_path, python='python', out_dir=out, stamp=lambda: 'now')
+    judged = state[tracker.STATE_KEY]['judged'][test.key]
+    assert judged['class_5']['races'] == 1
+    assert {str(p) for p in tracker.evidence_paths(out, test)} == set(judged['evidence'])

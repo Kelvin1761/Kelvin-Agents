@@ -541,8 +541,10 @@ def _foreign_standard_evaluate(root: Path, since: str):
                     if not math.isfinite(raw):
                         raise ValueError('non-finite score')
                     field[n][arm] = raw
-                live_raw = float(horses[n]['python_auto']['ability_score_raw'])
-                if not math.isfinite(live_raw) or abs(field[n]['new'] - live_raw) > 1e-6:
+                # 三臂係混合前嘅引擎分；正式分要扣返新模型混合先可以對（各步四捨五入 4 位）
+                auto = horses[n]['python_auto']
+                live_raw = float(auto['ability_score_raw']) - float(auto.get('model_blend_delta') or 0)
+                if not math.isfinite(live_raw) or abs(field[n]['new'] - live_raw) > 2e-4:
                     raise ValueError('live score changed after arm capture')
             top = [n for n, pos in positions.items() if pos <= 3]
             if len(top) < 3:
@@ -1461,7 +1463,9 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
             if len(rows) < test.minimum:
                 continue
             try:
-                report, paths = compare(rows, out_dir / test.experiment / test.key)
+                folder = out_dir / test.experiment / test.key
+                (folder / ".complete").unlink(missing_ok=True)
+                report, paths = compare(rows, folder)
                 passed, verdict, detail = _small_sample_verdict(test, report)
                 if report['races'] != len(rows):
                     raise ValueError('配對場數不一致')
@@ -1475,6 +1479,7 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
                                     "ranking_changed": report['races_with_ranking_change'], "class_5": group,
                                     "inactive_races": inactive, "rejected": rejected,
                                     "evidence": {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}}
+                (folder / ".complete").write_text("complete\n", encoding="utf-8")
                 lines.append("🧪 " + line)
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
                 lines.append(f"⚠️ {test.label} 自動判失敗：{exc}，唔判")

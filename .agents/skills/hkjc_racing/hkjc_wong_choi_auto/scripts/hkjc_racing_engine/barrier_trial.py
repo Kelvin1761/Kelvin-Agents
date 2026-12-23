@@ -110,7 +110,7 @@ def _clean(row):
             if len(row) > 11 and row[11] is not None:
                 datetime.fromisoformat(row[11])
         return row
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -125,7 +125,7 @@ def load_table(path=None):
         table = {'trials': {code: [r for r in rows if isinstance(r, list) and _clean(r)] for code, rows in items}}
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except Exception as exc:      # 壞表只可以令試閘中性，唔可以令全場評分失敗
         print(f'⚠️ 試閘表讀唔到，今場試閘唔加減：{type(exc).__name__}')
         return None
     dropped = sum(isinstance(r, list) and len(r) >= 6 and not _clean(r) for _, rows in items for r in rows)
@@ -177,7 +177,9 @@ def choose(code, race_date, last_start, table):
     if len(rows) != 1 or len(rows[0]) < 9:      # 同日兩課 = 分唔到；舊格式冇名次
         return None
     row = rows[0]
-    seen = row[11] if len(row) > 11 else None      # 封存頁冇首見時間 = None；live 要賽日中午（香港）之前已經見到評語
+    seen = row[11] if len(row) > 11 else None      # live 要賽日中午（香港）之前已經見到評語
+    if seen is None and row[9] is not None:        # live 紀錄但評語首見未知 → 唔用；封存頁兩格都係 None
+        return None
     if not row[8].strip() or (seen and datetime.fromisoformat(seen) >= datetime.fromisoformat(f'{race_date}T12:00:00+08:00')):
         return None
     return row
@@ -241,6 +243,11 @@ def apply(horses, race_context=None):
         auto['trial_score_delta'] = delta
         raw = round(float(auto['ability_score_raw']) + delta, 4)
         auto['ability_score_raw'] = raw
+        # 外隊馬三臂對照喺試閘之前存分：三臂同中性排名加同一個試閘分，對照只反映外隊計法
+        arms = auto.get('_foreign_arm_scores') or {}
+        arms.update({k: round(v + delta, 4) for k, v in arms.items()})
+        if auto.get('_foreign_neutral_raw') is not None:
+            auto['_foreign_neutral_raw'] = round(auto['_foreign_neutral_raw'] + delta, 4)
         auto['ability_score'] = round(to_display_scale(raw), 2)
         auto['grade'] = compute_grade(auto['ability_score'])
         for shadow in (auto.get('shadow_profiles') or {}).values():

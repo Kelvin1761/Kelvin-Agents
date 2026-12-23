@@ -42,7 +42,7 @@ def collect(root, since, delta_key, info_key):
                     delta = float(auto.get(delta_key, 0))
                     if not math.isfinite(raw) or not math.isfinite(delta):
                         raise ValueError('invalid score')
-                    scores[int(n)] = (raw, raw - delta)
+                    scores[int(n)] = (raw, round(raw - delta, 4))      # 引擎分係 4 位小數，唔還原會假唔同分
                 if not any(info_key in horses[n]['python_auto'] for n in starters):
                     inactive += 1
                     continue
@@ -80,7 +80,7 @@ def compare(rows, folder):
     with contextlib.redirect_stdout(io.StringIO()):
         harness.compare(args)
     report = json.loads(report_path.read_text(encoding='utf-8'))
-    fifth = [(b, c) for b, c, cls in rows if cls.strip() in {'第五班', '第5班', '5', 'Class 5', 'CLASS 5'}]
+    fifth = [(b, c) for b, c, cls in rows if cls.strip() in {'第五班', '第5班', '5', 'C5', 'Class 5', 'CLASS 5'}]
     report['class_5'] = {'races': len(fifth), 'top2_any_hit_delta': (
         sum(int(c['top2_any_hit']) - int(b['top2_any_hit']) for b, c in fifth) / len(fifth) if fifth else None)}
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
