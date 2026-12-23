@@ -168,6 +168,35 @@ def test_waiting_job_is_published_after_window_without_done(tmp_path, monkeypatc
     assert len(batches) == 2 and batches[1] == [j['meeting'] for j in jobs]
 
 
+def test_failed_first_batch_retries_on_next_arrival_then_coalesces(tmp_path, monkeypatch):
+    """首批失敗：第二場一到即刻再試（唔等 60 分鐘、唔等 done）；成功之後先開始合批。"""
+    root = tmp_path / 'spool'
+    jobs = [job(tmp_path, 'Venue' + str(i), i) for i in range(1, 5)]
+    queue(root, jobs[:1])
+    batches, ticks = [], []
+
+    def publish(log, folders, archived, **kwargs):
+        batches.append((len(ticks), [p.name for p in folders]))
+        if len(batches) == 1:
+            log.error('deploy', 'transient upload failure')
+            return False
+        return result_ok(log)
+
+    def advance(_):
+        ticks.append(1)
+        assert len(ticks) < 20
+        queue(root, jobs[:min(4, len(ticks) + 1)])
+        if len(ticks) == 5:
+            (root / 'done').touch()
+
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    monkeypatch.setattr(P.time, 'sleep', advance)
+    P.run_worker(root, S, poll_seconds=0)
+    names = [j['meeting'] for j in jobs]
+    assert batches == [(0, names[:1]), (1, names[:2]), (5, names)]
+    assert P.read_json(root / 'result.json')['complete']
+
+
 @pytest.mark.parametrize('section', ['absent', 'meetings', 'races', 'consensus'])
 def test_prune_only_skipped_when_key_absent_from_every_section(tmp_path, monkeypatch, section):
     key = '2026-10-23|Old'

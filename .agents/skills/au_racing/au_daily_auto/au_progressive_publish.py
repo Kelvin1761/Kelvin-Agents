@@ -370,7 +370,8 @@ def run_worker(root: Path, schedule=None, poll_seconds=1.0):
             known[job["meeting"]] = job
             seen_ids.add(job["id"])
             waiting[job["id"]] = job
-        due = waiting and (not attempted or done or any(
+        # 只喺上一批成功之後先合批；未有成功發佈或者有失敗場次未補，就照舊新場次一到即重試。
+        due = waiting and (not state["published"] or state["pending"] or done or any(
             time.time() - j["queued_at"] >= coalesce_seconds for j in waiting.values()))
         if due or (done and not attempted):
             jobs = [j for j in known.values() if j["id"] not in rejected_ids]
