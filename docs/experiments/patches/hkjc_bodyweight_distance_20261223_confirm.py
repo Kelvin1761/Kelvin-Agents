@@ -53,6 +53,7 @@ hold = [r for r in load(HOLD) if LO <= r["date"] <= HI]; b = beta(dev); c = coll
 miss = sum(xs(r)[1] for r in hold); tot = sum(len(r["horses"]) for r in hold); dup = len(hold) - len({(r["meeting"], r["race"]) for r in hold})
 print("凍結 β", round(b, 4), "場數", dict(c), "缺體重", miss, "/", tot, "重複", dup)
 if mode == "open":
+    raise SystemExit("已停用：功效 <50%、家族同開封前驗證未齊（EXP-20261223-19 決定）")
     if dup or miss / tot > .02: raise SystemExit("覆蓋唔合格，未開封")
     with open(MARK, "x") as f:   # 已開過就會失敗
         json.dump({"at": datetime.datetime.now().isoformat(), "beta": b, "sha": {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in [*DEV, *HOLD, CMP, Path(__file__), H / "horses.jsonl.gz", H / "sectionals.jsonl.gz"]}}, f, ensure_ascii=False, indent=1)
