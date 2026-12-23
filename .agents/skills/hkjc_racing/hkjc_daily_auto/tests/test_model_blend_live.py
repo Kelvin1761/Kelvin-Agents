@@ -98,10 +98,10 @@ def test_refresh_retries_a_dropped_connection_once(tmp_path, monkeypatch, failur
     class Queue:
         root = tmp_path / "q"
         def items(self, state):
-            if state == "running" or not seen: return []
+            if state in ("running", "pending") or not seen: return []
             ok = len(seen) > failures
             return [(None, {"id": seen[-1], "args": {"input_sha256": "abc"}, "error": "Connection was lost."})] if (state == "done") == ok else []
-        def run_once(self, limit): return 0
+        def run_once(self, limit, only=None): return 0
     monkeypatch.setattr(live.paper, "prepare", lambda *a, **k: m)
     monkeypatch.setattr(live.paper, "submit", lambda *a, **k: seen.append("ok" if len(seen) >= failures else f"bad{len(seen)}") or seen[-1])
     if failures == 1:
@@ -123,7 +123,7 @@ def test_card_changed_while_cloud_runs_keeps_old_file(tmp_path, monkeypatch):
     class Queue:
         root = tmp_path / "q"
         def items(self, state): return [(None, {"id": "ok", "args": {"input_sha256": "abc"}})] if state == "done" else []
-        def run_once(self, limit): return 0
+        def run_once(self, limit, only=None): return 0
     cards = iter([m, {**m, "prerace_sha256": "changed"}])
     monkeypatch.setattr(live.paper, "prepare", lambda *a, **k: next(cards))
     monkeypatch.setattr(live.paper, "submit", lambda *a, **k: "ok")

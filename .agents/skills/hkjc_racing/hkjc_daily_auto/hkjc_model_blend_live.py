@@ -28,6 +28,7 @@ from hkjc_racing_engine import model_blend  # noqa: E402
 LEAD_MINUTES = 75   # 第一場開跑前少過呢個時間就唔再開 Colab（外層最多 40 分鐘＋重評 10 分鐘）
 JOB_TIMEOUT = 300   # 正常 ~95 秒
 ATTEMPTS = 2
+CAPACITY_WAIT = 600  # 雲端暫時冇機位最多等 10 分鐘，再唔得就照舊沿用上一份／現有模型
 
 
 def build(manifest: dict, predictions: dict, logic: dict, now: dt.datetime) -> dict:
@@ -85,7 +86,7 @@ def refresh(meeting: Path, root: Path, *, queue=None, clock=paper.now_utc, train
         if clock() >= first - dt.timedelta(minutes=LEAD_MINUTES):
             break
         ident = paper.submit(meeting, root, train_dir=train_dir, queue=queue, clock=clock, timeout=JOB_TIMEOUT)
-        queue.run_once(1)
+        colab_queue.run_job(queue, ident, min(CAPACITY_WAIT, (first - dt.timedelta(minutes=LEAD_MINUTES) - clock()).total_seconds()))
         job = next((j for _, j in queue.items('done') if j['id'] == ident), None)
         if job is not None:
             break

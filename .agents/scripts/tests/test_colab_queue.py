@@ -138,8 +138,138 @@ def test_reserved_window_boundaries(month):
     assert not cq.touches_reserved(datetime(2026, month, 5, 19, 54, 59, tzinfo=zone), 3600)
     assert cq.touches_reserved(datetime(2026, month, 5, 19, 55, tzinfo=zone), 3600)
     assert cq.touches_reserved(datetime(2026, month, 5, 20, 50, tzinfo=zone), 3600)
-    assert cq.touches_reserved(datetime(2026, month, 6, 1, 59, 59, tzinfo=zone), 1)
-    assert not cq.touches_reserved(datetime(2026, month, 6, 2, tzinfo=zone), 1)
+    assert cq.touches_reserved(datetime(2026, month, 6, 2, 59, 59, tzinfo=zone), 1)
+    assert not cq.touches_reserved(datetime(2026, month, 6, 3, 0, tzinfo=zone), 1)
+    assert not cq.touches_reserved(datetime(2026, month, 6, 6, 24, 59, tzinfo=zone), 3600)   # 朝早正式更
+    assert cq.touches_reserved(datetime(2026, month, 6, 6, 25, tzinfo=zone), 3600)
+    assert cq.touches_reserved(datetime(2026, month, 6, 11, 44, 59, tzinfo=zone), 1)
+    assert not cq.touches_reserved(datetime(2026, month, 6, 11, 45, tzinfo=zone), 1)
+
+
+@pytest.mark.parametrize('hour,gpu,runs', [(22, 'T4', False), (22, 'none', True), (9, 'T4', False), (12, 'T4', True)])
+def test_research_gpu_never_holds_production_hours(env, hour, gpu, runs):
+    q, _, script, _ = env
+    q.add({'script': str(script), 'gpu': gpu}, 'one', 0, 1, 2, 'one')
+    q.clock = lambda: datetime(2026, 6, 1, hour, tzinfo=ZoneInfo('Australia/Sydney'))
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 0
+    assert bool(q.items('done')) == runs and bool(q.items('pending')) != runs
+
+
+def test_clock_change_nights_stay_reserved_until_three():
+    zone, utc = ZoneInfo('Australia/Sydney'), ZoneInfo('UTC')
+    second_two = datetime(2026, 4, 4, 16, 15, tzinfo=utc)      # 回撥後第二次 02:15
+    assert second_two.astimezone(zone).hour == 2 and cq.touches_reserved(second_two, 1)
+    assert not cq.touches_reserved(datetime(2026, 10, 3, 16, 0, tzinfo=utc), 1)      # 跳鐘日 03:00
+
+
+def test_cpu_job_with_gpu_fallback_counts_as_gpu(env):
+    q, _, script, _ = env
+    q.add({'script': str(script), 'gpu_fallbacks': ['T4']}, 'one', 0, 1, 2, 'one')
+    q.clock = lambda: datetime(2026, 6, 1, 22, tzinfo=ZoneInfo('Australia/Sydney'))
+    q.job_runner = lambda args: pytest.fail('GPU 可能喺正式時段開咗')
+    assert q.run_once() == 0 and q.items('pending')
+
+
+def test_gpu_job_starts_in_same_round_once_window_ends(env, monkeypatch):
+    q, _, script, _ = env
+    q.add({'script': str(script)}, 'cpu', 5, 1, 2, 'cpu')
+    q.add({'script': str(script), 'gpu': 'T4'}, 'gpu', 0, 1, 2, 'gpu')
+    real, hour, release = cq.wait, [11], threading.Event()
+    q.clock = lambda: datetime(2026, 6, 1, hour[0], tzinfo=ZoneInfo('Australia/Sydney'))
+    def tick(futures, timeout, return_when):
+        done = real(futures, timeout=.05, return_when=return_when)
+        hour[0] = 12
+        return done
+    monkeypatch.setattr(cq, 'wait', tick)
+    def job(args):
+        if args.gpu == 'none':
+            assert release.wait(10)                             # CPU 單未完，GPU 單都要開到
+        else:
+            release.set()
+        return 0
+    q.job_runner = job
+    assert q.run_once() == 0 and len(q.items('done')) == 2
+
+
+def test_production_job_never_starts_after_its_limit(env):
+    q, _, _, add = env
+    add('one')
+    q.job_runner = lambda args: pytest.fail('過咗時限仍然開機')
+    assert cq.run_job(q, 'one', 0) == 0 and cq.run_job(q, 'one', -5) == 0 and q.items('pending')
+
+
+@pytest.mark.parametrize('bad', ['3600', None])
+def test_broken_gpu_job_fails_without_blocking_others(env, bad):
+    q, _, script, add = env
+    q.add({'script': str(script), 'gpu': 'T4'}, 'bad', 9, 1, 2, 'bad')
+    add('good')
+    path, item = next((p, j) for p, j in q.items('pending') if j['id'] == 'bad')
+    item['args']['timeout'] = bad
+    cq.atomic(path, item)
+    q.job_runner = lambda args: 0
+    q.run_once()
+    assert [j['id'] for _, j in q.items('failed')] == ['bad'] and [j['id'] for _, j in q.items('done')] == ['good']
+
+
+def test_production_job_never_runs_other_pending(env):
+    q, _, _, add = env
+    add('old')
+    add('new')
+    q.job_runner = lambda args: 0
+    assert cq.run_job(q, 'new', 60, lambda s: None) == 0
+    assert [j['id'] for _, j in q.items('done')] == ['new'] and [j['id'] for _, j in q.items('pending')] == ['old']
+
+
+def test_research_gpu_jobs_run_one_at_a_time_beside_cpu(env):
+    q, _, script, _ = env
+    for name, gpu in (('g1', 'T4'), ('g2', 'T4'), ('c1', 'none')):
+        q.add({'script': str(script), 'gpu': gpu}, name, 0, 1, 2, name)
+    lock, live, peak, both = threading.Lock(), [], [], []
+    def job(args):
+        with lock:
+            live.append(args.gpu)
+            peak.append(live.count('T4'))
+            both.append(len(live))
+        time.sleep(0.2)
+        with lock:
+            live.remove(args.gpu)
+        return 0
+    q.job_runner = job
+    assert q.run_once() == 0
+    assert len(q.items('done')) == 3 and max(peak) == 1 and max(both) == 2
+
+
+def test_production_job_waits_for_a_machine(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    now, calls, naps = [1000.0], [], []
+    monkeypatch.setattr(cq, 'PRERACE_CATEGORIES', ('',))
+    monkeypatch.setattr(cq.time, 'monotonic', lambda: now[0])
+    def job(args):
+        calls.append(1)
+        args.result_record = {'error': 'Allocation refused', 'error_stage': 'new'} if len(calls) < 3 else {}
+        return int(len(calls) < 3)
+    q.job_runner = job
+    def sleep(seconds):
+        naps.append(seconds)
+        now[0] += seconds
+        path, item = q.items('pending')[0]
+        item['next_try_at'] = 0
+        cq.atomic(path, item)
+    assert cq.run_job(q, 'one', 600, sleep) == 0
+    assert q.items('done') and len(calls) == 3 and all(0 < n <= cq.CAPACITY_POLL for n in naps)
+
+
+def test_production_wait_is_bounded(env):
+    q, _, _, add = env
+    add('one')
+    def job(args):
+        args.result_record = {'error': 'Allocation refused', 'error_stage': 'new'}
+        return 1
+    q.job_runner = job
+    assert cq.run_job(q, 'one', 5, lambda s: pytest.fail('waited past the limit')) == 0
+    assert q.items('pending')
 
 
 @pytest.mark.parametrize('active,expected', [(1, 1), (2, 0)])
