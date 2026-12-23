@@ -66,6 +66,11 @@ def _build_sackmann_elo(initial_rating: float, k_factor: float | None) -> dict:
                 ELO_PROVIDERS,
             ).fetchall()
         ]
+        from tennis_wc.model import elo_betfair, match
+        betfair = None
+        if elo_betfair.ENABLED and match.ELO_VERSION == "v2":
+            extra, betfair = elo_betfair.winner_rows(conn, rows)
+            rows = sorted(rows + extra, key=lambda row: row["match_date"])     # 穩定排序：同日照原次序，接力排最後
 
     raw_id = store_raw_response(
         "jeff_sackmann_elo",
@@ -236,6 +241,7 @@ def _build_sackmann_elo(initial_rating: float, k_factor: float | None) -> dict:
         raise RuntimeError("Elo v2 rebuild failed; falling back to v1") from v2_error
 
     return {
+        **({"betfair": betfair} if betfair is not None else {}),
         "players_rated": len(overall),
         "elo_history_rows": history_written,
         "elo_history_v2_rows": shadow_written,
