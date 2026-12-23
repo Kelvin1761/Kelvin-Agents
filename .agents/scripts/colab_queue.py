@@ -193,7 +193,8 @@ DOMAIN_COLUMNS = {
                       r'trial_speed|weight)_score'
                       r'|z_(?:home|trial|away|claim|synth|wet|straight|debut|spell|intent|cmove|wt)_[a-z0-9_]+'),
     'nba': ('game_id', r'game_id|date|player_id|team_id|stat|y|z_(?:rate|minutes|rest|usage|opp|pace)_[a-z0-9_]+'),
-    'tennis': ('match_id', r'match_id|date|tour|player_id|surface|tier|y|z_(?:serve|return|rating|rest|round|h2h)_[a-z0-9_]+'),
+    'tennis': ('match_id', r'match_id|date|tour|player_id|surface|tier|y|z_(?:serve_(?:edge|first|second|return|ace)|rating_(?:model|overall|surface|rank_gap|has_rank|n)|form_(?:edge|n90|win10|opponent)'
+                      r'|rank_(?:edge|top_n)|level_(?:edge|n|surface_n)|round_edge|h2h_(?:edge|n)|pressure_(?:edge|big|tiebreak|saved))'),
 }
 PRICE_PARTS = re.compile(r'odds|price|market|money_?line|implied|overround|dividend|payout|book|sportsbet|ladbrokes|betfair|b365|pinnacle|bsp|bfsp|fluc|spread|handicap|over_?under|threshold')
 PRICE_TOKENS = frozenset(('sp', 'mkt', 'fair', 'vig', 'devig', 'novig', 'tab', 'ml'))

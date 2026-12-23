@@ -1,0 +1,28 @@
+{
+ "platform": "tennis",
+ "name": "網球",
+ "overlay": "dimension_deep_tennis.py",
+ "round": "t1-20261224",
+ "engine": "正式勝算公式歷史逐場重算",
+ "alpha": 0.05,
+ "last_day": "2026-11-30",
+ "table": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/research/tennis-dimension-table-20261224d",
+ "labels": {
+  "venue": "挑戰賽／女子／硬地",
+  "unused": "分數以外嘅球員資料"
+ },
+ "files": {
+  "tennis.0.csv": "28126722da54d033862c715488dd7885bbee81e8447e5c0a904c1a1542cafb00",
+  "tennis.1.csv": "2a12c2c22eb03b9524a8f48c78fb938dcf7833dca8714c9f98f66cdf9ac5e362",
+  "tennis.2.csv": "a1a5ee051ae7f6d0ec5120d16d0665ff94cf4600d651ac1d3c127507b050d324"
+ },
+ "order": {
+  "serve": "發球接發",
+  "rating": "場地對整體評分嘅份額",
+  "level": "同級賽事表現",
+  "form": "近況",
+  "rank": "對不同排名對手",
+  "pressure": "關鍵分",
+  "round": "賽事輪次"
+ }
+}
