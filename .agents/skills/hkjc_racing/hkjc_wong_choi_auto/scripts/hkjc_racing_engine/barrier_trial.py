@@ -1,25 +1,29 @@
-"""初出馬試閘時間數字（EXP-20261124-17）—— forward shadow，**唔入分**（Kelvin 2026-11-24「應該唔上，但係 forward monitor 住」）。
+"""試閘名次＋時間（EXP-20261223-10 R2；Kelvin 2026-12-23「上」試上線，forward 監察中）。全 repo 試閘只有呢一份定義。
 
-tf = (同跑道／路程／場地狀況嘅試閘標準時間 − 完成時間) ÷ 公里；標準只用之前日子嘅試閘，中位數，樣本 < 30 退 (跑道, 路程)，封頂 std + 3 秒。
-β=4.36 為 2026/27 walk-forward；MU=0.122 為 2019/20–2025/26 初出馬最後試閘 tf 平均。
-研究回放六季初出馬 Δlog-loss −0.00163、dev −0.00055、holdout −0.00051（三窗 PASS；dev 頭二 −3，Sol 話擦邊）。
-`ENABLED = False`：live 只記低 `trial_time`／`trial_time_shadow_delta` 畀 dashboard 顯示「未入分」，唔郁分數；
-forward shadow arm（`hkjc_arm_trial_time_shadow.py`）將佢打開。只用賽日前紀錄。
+選課：賽前 3–45 日、上仗之後、最近一日；同日兩課放棄；評語空白或者冇試閘 = 0。
+加減 = POINTS · [名次, 時間, 1] ＋ 初出馬另加 DEBUT_POINTS · [名次, 時間, 1]，直接加落原始分（冇場內置中）。
+名次 = (官方頁組內次序 − 1) ÷ (組內匹數 − 1)，0 = 第一、1 = 包尾；冇時間嘅馬照計匹數。
+時間 = (標準 − 完成時間) ÷ 公里；標準只用之前日子嘅試閘、最近 600 筆中位數，少過 30 筆退 (場地, 路程)，再唔夠 = 0；最多當慢 3 秒。
+係數只用 2020/21–2023/24 擬合，2024/25–2025/26 單次確認 PASS；唔准再調。撤回 = `ENABLED = False`（標籤一齊消失）。
 """
 from __future__ import annotations
-import bisect
-from collections import defaultdict
 import json
+import math
 import re
+import statistics
 import sys
+from collections import defaultdict
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from . import debut_trainer
+
 from .margins import MARGIN_TOKENS, to_lengths
 from .market_history import horse_code
 
-ENABLED = False
-BETA = 4.36
-MU = 0.122
+ENABLED = True
+POINTS = (-3.941901, 0.236503, 2.443285)          # 名次、時間、有試閘
+DEBUT_POINTS = (-6.498718, 3.797977, 0.472107)    # 初出馬另加
+MIN_DAYS, MAX_DAYS = 3, 45
+MIN_SAMPLE, WINDOW, SLOW_CAP = 30, 600, 3.0
 _CACHE = None
 
 
@@ -40,6 +44,13 @@ def margin_lengths(text):
     if not re.fullmatch(r'(\d+)(?:[ -](\d+)/(\d+))?|(\d+)/(\d+)', u):
         return None
     return to_lengths(u)
+
+
+def page_date(html):
+    """官方頁寫住嘅試閘日期（ISO）；冇就 None。揀錯日 HKJC 會出第二日嘅頁。"""
+    text = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>|&nbsp;', ' ', html or ''))
+    m = re.search(r'試閘日期\s*[:：]\s*(\d{2})/(\d{2})/(\d{4})', text)
+    return f'{m[3]}-{m[2]}-{m[1]}' if m else None
 
 
 def parse_trial_page(html):
@@ -71,104 +82,182 @@ def parse_trial_page(html):
         if groups and match and len(cells) >= 9:
             t = re.fullmatch(r'(\d+)\.(\d+)\.(\d+)', cells[7].strip())
             seconds = int(t[1]) * 60 + int(t[2]) + int(t[3]) / 100 if t else None
-            groups[-1]['rows'].append({'code': match[1], 'margin': margin_lengths(cells[5]), 'time': seconds})
+            groups[-1]['rows'].append({'code': match[1], 'margin': margin_lengths(cells[5]), 'time': seconds,
+                                       'order': len(groups[-1]['rows']) + 1,
+                                       'comment': cells[9] if len(cells) == 10 else ''})
+    for group in groups:
+        for row in group['rows']:
+            row['field'] = len(group['rows'])
     return groups
 
 
+def _clean(row):
+    """[日期, 距離, 場地, 路程, 狀況, 時間, 次序, 匹數, 評語, 首見, 組別, 評語首見]；前六格舊格式照收（只供時間標準）。壞行 → None。"""
+    try:
+        if len(row) != 6 and len(row) < 11:      # 舊格式得 6 格；新格式最少 11 格，中間嘅係殘行
+            return None
+        date.fromisoformat(row[0])
+        track, dist, going, seconds = row[2:6]
+        if not (isinstance(track, str) and isinstance(going, str)):
+            return None
+        for value in (dist, seconds):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
+                return None
+        if len(row) >= 9:
+            order, field, comment = row[6:9]
+            if type(order) is not int or type(field) is not int or not 1 <= order <= field or not isinstance(comment, str):
+                return None
+            if len(row) > 11 and row[11] is not None:
+                datetime.fromisoformat(row[11])
+        return row
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def load_table(path=None):
+    """→ 只剩合格紀錄嘅表；冇檔、壞檔 → None（全場試閘中性），唔會令評分失敗。"""
     if path is None:
         import wongchoi_paths
         path = Path(wongchoi_paths.HK_RACING) / 'HKJC_Sections' / 'barrier_trials.json'
-    p = Path(path)
-    return json.loads(p.read_text(encoding='utf-8')) if p.exists() else None
-
-
-def last_trial(code, race_date, table):
-    past = [row for row in (table or {}).get('trials', {}).get(code, []) if row[0] < race_date]
-    return tuple(max(past, key=lambda row: row[0])) if past else None
+    try:
+        trials = json.loads(Path(path).read_text(encoding='utf-8'))['trials']
+        items = [(code, rows) for code, rows in trials.items() if isinstance(rows, list)]
+        table = {'trials': {code: [r for r in rows if isinstance(r, list) and _clean(r)] for code, rows in items}}
+    except FileNotFoundError:
+        return None
+    except Exception as exc:      # 壞表只可以令試閘中性，唔可以令全場評分失敗
+        print(f'⚠️ 試閘表讀唔到，今場試閘唔加減：{type(exc).__name__}')
+        return None
+    dropped = sum(isinstance(r, list) and len(r) >= 6 and not _clean(r) for _, rows in items for r in rows)
+    if dropped or len(items) != len(trials):
+        print(f'⚠️ 試閘表有 {dropped} 筆壞紀錄已略過')
+    return table
 
 
 def trial_figures(table):
+    """{(烙號, 日期): 每公里快過標準幾多秒}。同日先計晒先加入歷史。"""
     global _CACHE
     if _CACHE is not None and _CACHE[0] is table:
         return _CACHE[1]
     days = defaultdict(list)
-    for code, records in (table or {}).get('trials', {}).items():
-        for row in records:
-            if len(row) >= 6 and row[2] and isinstance(row[3], (int, float)) and row[3] > 0 and isinstance(row[5], (int, float)):
-                days[row[0]].append((code, row))
-    pools, result = defaultdict(list), defaultdict(list)
+    for code, rows in ((table or {}).get('trials') or {}).items():
+        for row in rows:
+            if len(row) >= 6 and row[5] and row[5] > 0 and row[3]:
+                days[row[0]].append((code, row[5], (row[2], row[3], row[4])))
+    pools, out = defaultdict(list), {}
     for day in sorted(days):
-        for code, row in days[day]:
-            _, _, track, dist, going, t = row[:6]
-            values = pools[(track, dist, going)]
-            if len(values) < 30:
-                values = pools[(track, dist)]
-            std = values[len(values) // 2] if len(values) >= 30 else None
-            tf = (std - min(t, std + 3)) / (dist / 1000) if std is not None else None
-            result[code].append((day, tf))
-        for _, row in days[day]:
-            _, _, track, dist, going, t = row[:6]
-            bisect.insort(pools[(track, dist, going)], t)
-            bisect.insort(pools[(track, dist)], t)
-    _CACHE = (table, dict(result))
-    return _CACHE[1]
+        today = sorted(days[day], key=lambda t: (t[0], t[1], str(t[2])))
+        for code, seconds, key in today:
+            pool = pools[key] if len(pools[key]) >= MIN_SAMPLE else pools[key[:2]]
+            if len(pool) >= MIN_SAMPLE:
+                standard = statistics.median(pool[-WINDOW:])
+                out[code, day] = (standard - min(seconds, standard + SLOW_CAP)) / (key[1] / 1000)
+        for _, seconds, key in today:
+            pools[key].append(seconds)
+            pools[key[:2]].append(seconds)
+    _CACHE = (table, out)
+    return out
 
 
-def last_trial_figure(code, race_date, table):
-    # The latest trial remains the latest even when it has no usable time.
-    rows = [r for r in (table or {}).get('trials', {}).get(code, []) if r[0] < race_date]
-    if not rows:
+def choose(code, race_date, last_start, table):
+    """→ 合資格嗰課紀錄，冇就 None。last_start = 上仗日期（初出馬 None）。"""
+    race = date.fromisoformat(race_date)
+    valid = []
+    for row in ((table or {}).get('trials') or {}).get(code) or []:
+        try:
+            day = date.fromisoformat(row[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if MIN_DAYS <= (race - day).days <= MAX_DAYS and (last_start is None or day > last_start):
+            valid.append((day, row))
+    if not valid:
         return None
-    # 同日如果有舊 2 欄紀錄（未升級嘅抓取寫入）同 v2 紀錄，揀 v2。
-    row = sorted(rows, key=lambda r: (r[0], len(r) >= 6))[-1]
-    figures = trial_figures(table).get(code, [])
-    # Same-day trials preserve table insertion order.
-    same_day = [tf for day, tf in figures if day == row[0]]
-    tf = same_day[-1] if len(row) >= 6 and same_day and row[2] and row[3] and row[5] is not None else None
-    return (row[0], tf, row[2] if len(row) >= 6 else None, row[3] if len(row) >= 6 else None)
+    latest = max(day for day, _ in valid)
+    rows = [row for day, row in valid if day == latest]
+    if len(rows) != 1 or len(rows[0]) < 9:      # 同日兩課 = 分唔到；舊格式冇名次
+        return None
+    row = rows[0]
+    seen = row[11] if len(row) > 11 else None      # live 要賽日中午（香港）之前已經見到評語
+    if seen is None and row[9] is not None:        # live 紀錄但評語首見未知 → 唔用；封存頁兩格都係 None
+        return None
+    if not row[8].strip() or (seen and datetime.fromisoformat(seen) >= datetime.fromisoformat(f'{race_date}T12:00:00+08:00')):
+        return None
+    return row
 
 
-def adjustments(horses, race_date, table):
-    zs, infos = {}, {}
-    for key, horse in horses.items():
-        info = last_trial_figure(horse_code(horse), race_date, table) if debut_trainer.is_debut(horse) else None
-        infos[key] = info
-        zs[key] = float(info[1]) - MU if info and info[1] is not None else 0.0
-    mean = sum(zs.values()) / len(zs) if zs else 0
-    return {key: (BETA * (z - mean), infos[key]) for key, z in zs.items()}
+def score(row, figure, debut):
+    """→ (總加減, {名次／時間／有試閘 各自加減})。"""
+    x = ((row[6] - 1) / max(row[7] - 1, 1), figure or 0.0, 1.0)
+    parts = [v * (a + (b if debut else 0.0)) for v, a, b in zip(x, POINTS, DEBUT_POINTS)]
+    return sum(parts), dict(zip(('rank', 'time', 'present'), parts))
+
+
+def _is_debut(horse):
+    """同研究一樣：睇最終 reason_codes（外隊馬有海外往績已轉普通馬權重，就唔再當初出）。"""
+    return any('debut' in str(c).lower() for c in (horse.get('python_auto') or {}).get('reason_codes') or [])
+
+
+def _last_start(horse, race_date):
+    """非初出馬上仗日期 = 引擎重算嘅距今日數；冇或者唔係正數 → 賽日當日，即係冇合資格試閘。"""
+    try:
+        days = int((horse.get('python_auto') or {}).get('days_since_last'))
+    except (TypeError, ValueError, OverflowError):
+        days = 0
+    return date.fromisoformat(race_date) - timedelta(days=max(days, 0))
+
+
+def evaluate(horse, race_date, table):
+    """→ (加減, 顯示資料) 或 None（冇合資格試閘）。"""
+    code = horse_code(horse)
+    debut = _is_debut(horse)
+    row = choose(code, race_date, None if debut else _last_start(horse, race_date), table) if code else None
+    if row is None:
+        return None
+    figure = trial_figures(table).get((code, row[0]))
+    delta, parts = score(row, figure, debut)
+    return round(delta, 4), {'date': row[0], 'track': row[2], 'dist': row[3], 'going': row[4], 'time': row[5],
+                             'tf': figure, 'order': row[6], 'field': row[7], 'debut': debut,
+                             'parts': {k: round(v, 4) + 0.0 for k, v in parts.items()}}
 
 
 def apply(horses, race_context=None):
-    from .scoring import compute_grade, to_display_scale
     race_date = str((race_context or {}).get('race_date') or '')[:10]
-    scored = {k: h for k, h in horses.items() if isinstance(h, dict) and isinstance(h.get('python_auto'), dict) and h['python_auto'].get('ability_score_raw') is not None}
-    if not scored or not race_date or not any(debut_trainer.is_debut(h) for h in scored.values()):
+    if not ENABLED or not race_date:
         return 0
+    from .scoring import compute_grade, to_display_scale
     table = load_table()
     if table is None:
         return 0
-    n = 0
-    for key, (add, info) in adjustments(scored, race_date, table).items():
-        auto = scored[key]['python_auto']
-        add = round(add, 4)
-        if info:
-            auto['trial_time'] = dict(zip(('date', 'tf', 'track', 'dist'), info))
-        if not ENABLED:
-            auto['trial_time_shadow_delta'] = add    # 顯示用，唔入分
+    scored = [h for h in horses.values() if isinstance(h, dict) and isinstance(h.get('python_auto'), dict)
+              and h['python_auto'].get('ability_score_raw') is not None]
+    try:      # 全場先計齊先套用，唔會半場加咗半場冇
+        found = [(h['python_auto'], evaluate(h, race_date, table)) for h in scored]
+    except Exception as exc:
+        print(f'⚠️ 試閘計算失敗，今場試閘唔加減：{type(exc).__name__}: {exc}')
+        return 0
+    changed = 0
+    for auto, result in found:
+        if result is None:
             continue
-        raw = round(float(auto['ability_score_raw']) + add, 4)
+        delta, auto['trial_score'] = result
+        auto['trial_score_delta'] = delta
+        raw = round(float(auto['ability_score_raw']) + delta, 4)
         auto['ability_score_raw'] = raw
+        # 外隊馬三臂對照喺試閘之前存分：三臂同中性排名加同一個試閘分，對照只反映外隊計法
+        arms = auto.get('_foreign_arm_scores') or {}
+        arms.update({k: round(v + delta, 4) for k, v in arms.items()})
+        if auto.get('_foreign_neutral_raw') is not None:
+            auto['_foreign_neutral_raw'] = round(auto['_foreign_neutral_raw'] + delta, 4)
         auto['ability_score'] = round(to_display_scale(raw), 2)
         auto['grade'] = compute_grade(auto['ability_score'])
-        auto['trial_time_delta'] = add
         for shadow in (auto.get('shadow_profiles') or {}).values():
             try:
-                s_raw = round(float(shadow.get('ability_score_raw')) + add, 4)
+                shadow_raw = round(float(shadow.get('ability_score_raw')) + delta, 4)
             except (TypeError, ValueError):
                 continue
-            s_score = round(to_display_scale(s_raw), 2)
-            shadow.update(ability_score_raw=s_raw, ability_score=s_score, grade=compute_grade(s_score), ability_delta=round(s_score - auto['ability_score'], 2))
-            shadow.setdefault('sip_flags', []).append({'reason': 'trial_time', 'boost': add, 'boost_scale': 'raw'})
-        n += abs(add) > 1e-9
-    return n
+            shown = round(to_display_scale(shadow_raw), 2)
+            shadow.update(ability_score_raw=shadow_raw, ability_score=shown, grade=compute_grade(shown),
+                          ability_delta=round(shown - auto['ability_score'], 2))
+            shadow.setdefault('sip_flags', []).append({'reason': 'trial_score', 'boost': delta, 'boost_scale': 'raw'})
+        changed += abs(delta) > 1e-9
+    return changed

@@ -4,6 +4,7 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
+| [EXP-20261223-03](EXP-20261223-03-hkjc-hv-draw-up.md) | 2026-12-23 | 港馬 | 跑馬地檔位加重 1.8／1.4 倍 | **REJECT**：引擎四季重跑兩個倍率都過唔到主指標 |
 | [EXP-20261223-06](EXP-20261223-06-forward-slim-history.md) | 2026-12-23 | 港馬／NBA | 太慢嘅 forward 改用歷史判 | **12 個紙上測試全部停**：4 個補跑四季都唔過 Holm（潘頓棄騎、試閘時間最接近），6 個早有歷史反面結果，2 個歷史答唔到 |
 | [EXP-20261223-02](EXP-20261223-02-hkjc-thurstonian-protocol.md) | 2026-12-23 | 港馬 | Thurstonian 波幅及組合機率 | **功效不足，不啟動（唔係 REJECT）**：由往績估每匹馬波幅可靠度得 12%（10 仗），功效約 12%；馬匹間波幅差 CI 含 0 |
 | [EXP-20261223-01](EXP-20261223-01-hkjc-dimension-check.md) | 2026-12-23 | 港馬 | 全部入分維度體檢 | **探索，未改分**：狀態相對偏重 0.61 倍（舊發現，forward 觀察中）；跑馬地純檔位分有效份額 1.84（現行 1.00），四季 1.80–1.88，沙田現行份額啱 → 另開引擎消融；未支持兩個場完整分開評分 |
@@ -1049,6 +1050,12 @@
 - [EXP-20261222-29](EXP-20261222-29-tennis-score-strength.md) — 網球比分補實力：dev 未顯示可靠改善，唔登記
 - [EXP-20261222-30](EXP-20261222-30-au-leaf-checkup.md) — AU 現役評分項目體檢：冇一個項目證實拖低準確度，冇嘢可以剷；分段速度輸入改善優先
 - [EXP-20261222-33](EXP-20261222-33-hkjc-trainer-intent.md) — HKJC 練馬師出擊綜合訊號：統計過尺但 2,488 場只多中約 1 匹，市場已計入，唔入分
+- [EXP-20261223-05](EXP-20261223-05-hkjc-trial-comments.md) — HKJC 官方試閘評語：字典版 **dev PASS**（Δlog-loss −0.00063 [−0.00109, −0.00016]，市場差距 −0.00385 顯著；Gold／Good 冇改善），短句 ridge REJECT；未入分，待覆核
+- [EXP-20261223-06](EXP-20261223-06-hkjc-trial-comments-by-experience.md) — HKJC 試閘評語分初出／其他馬：兩個都 REJECT
+- [EXP-20261223-07](EXP-20261223-07-hkjc-trial-result-vs-text.md) — HKJC 試閘名次對評語：REJECT（一匹缺時間馬令擬合分離）；評語喺名次之後冇增量
+- [EXP-20261223-08](EXP-20261223-08-hkjc-trial-placing-fixed.md) — HKJC 試閘名次＋時間 R2（初出／其他馬分開比重）：dev PASS（Δll −0.00180，差距 −0.0090）；待 holdout
+- [EXP-20261223-09](EXP-20261223-09-hkjc-trial-rival-quality.md) — HKJC 試閘同場馬質素：REJECT（加咗冇更好）
+- [EXP-20261223-10](EXP-20261223-10-hkjc-trial-placing-holdout.md) — HKJC 試閘 R2 holdout 單次確認：**PASS**（1,710 場 Δll −0.00308，97.5% CI [−0.00421, −0.00193]；差距 0.187→0.170）；交 Kelvin 決定試上線
 - [EXP-20261223-04](EXP-20261223-04-hkjc-form-state.md) — HKJC 狀態追蹤（Kalman 動態實力，計對手強弱同日距）：**REJECT**，S1／S2 Δlog-loss CI 跨零、同洗牌對照差唔多；γ 三季全負 = 現行分已包狀態兼輕微偏重
 - [EXP-20261223-11](EXP-20261223-11-nba-ou-buffer-learned.md) — NBA 大細緩衝門檻機器學習：2,152 線功效約一成，唔下結論；0.5 不變，等夠 60 日再判
 - [EXP-20261223-12](EXP-20261223-12-hkjc-dirt-heavy-after-blend.md) — 致力之城類嚴重個案混合後扣分 REJECT：Δll CI 跨零、首選贏 −2；新模型已有同場地資料

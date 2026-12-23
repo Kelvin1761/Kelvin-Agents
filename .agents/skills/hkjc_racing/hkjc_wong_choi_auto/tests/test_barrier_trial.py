@@ -1,128 +1,180 @@
+import copy
+import json
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from hkjc_racing_engine import barrier_trial as bt  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from hkjc_racing_engine import barrier_trial as bt, tags
 
 
-@pytest.mark.parametrize("text,value", [("", 0.0), ("SH", 0.1), ("S/H", 0.1), ("N", 0.05), ("NOSE", 0.05), ("HD", 0.2),
-                                        ("neck", 0.25), ("DH", 0.0), ("1-1/4L", 1.25), ("4 1/4L", 4.25), ("1/2l", 0.5),
-                                        ("短馬頭位", 0.1), ("鼻位", 0.05), ("6", 6.0), ("ML", None)])
-def test_margin(text, value):
-    assert bt.margin_lengths(text) == value
+def row(day='2026-02-01', order=2, field=3, comment='好', seconds=60):
+    return [day, 0, '草地', 1000, '好', seconds, order, field, comment, None, '第1組']
 
 
-def test_last_trial_is_strictly_before_race_date():
-    table = {"trials": {"A123": [["2026-01-01", 1.0], ["2026-01-05", 2.0]]}}
-    assert bt.last_trial("A123", "2026-01-05", table) == ("2026-01-01", 1.0)
-    assert bt.last_trial("A123", "2026-01-06", table) == ("2026-01-05", 2.0)
-    assert bt.last_trial("B999", "2026-01-06", table) is None
+def test_formula_and_single_horse_no_centering():
+    r = row()
+    assert bt.score(r, 2, False)[0] == pytest.approx(-3.941901 * .5 + .236503 * 2 + 2.443285)
+    assert bt.score(r, 2, True)[0] == pytest.approx((-3.941901 - 6.498718) * .5 + (.236503 + 3.797977) * 2 + 2.443285 + .472107)
+    assert bt.score(row(order=1, field=1), None, False)[0] == pytest.approx(2.443285)
 
 
-def test_parse_trial_page():
-    html = ('<table><tr><td>第 1 組 - 沙田全天候跑道 - 1200米</td></tr>'
-            '<tr><td>好馬 (A123)</td><td>j</td><td>t</td><td>07</td><td></td><td></td><td>3 3 1</td><td>1.08.84</td><td></td></tr>'
-            '<tr><td>二馬 (B456)</td><td>j</td><td>t</td><td>06</td><td></td><td>SH</td><td>6 6 2</td><td>1.08.86</td><td></td></tr></table>')
-    g = bt.parse_trial_page(html)
-    assert len(g) == 1 and [r["code"] for r in g[0]["rows"]] == ["A123", "B456"]
-    assert g[0]["rows"][0]["margin"] == 0.0 and g[0]["rows"][1]["margin"] == 0.1
-    assert abs(g[0]["rows"][0]["time"] - 68.84) < 1e-9
+@pytest.mark.parametrize('days,valid', [(2, False), (3, True), (45, True), (46, False)])
+def test_selection_boundaries(days, valid):
+    race = date(2026, 3, 1)
+    r = row((race - timedelta(days=days)).isoformat())
+    assert (bt.choose('A123', race.isoformat(), None, {'trials': {'A123': [r]}}) is not None) == valid
 
 
-def test_figure_day_fallback_cap_and_old_records():
-    table = {'trials': {f'X{i:03}': [['2026-01-01', 0, '草地', 1000, '好', 60.0]] for i in range(30)}}
-    table['trials']['A123'] = [['2026-01-01', 0, '草地', 1000, '好', 60], ['2026-01-02', 0, '草地', 1000, '黏', 65]]
-    table['trials']['B123'] = [['2026-01-01', 3]]
-    figures = bt.trial_figures(table)
-    assert figures['A123'] == [('2026-01-01', None), ('2026-01-02', -3.0)]
-    assert bt.trial_figures(table) is figures
-    assert bt.last_trial_figure('A123', '2026-01-02', table) == ('2026-01-01', None, '草地', 1000)
-    assert bt.last_trial_figure('B123', '2026-01-02', table) == ('2026-01-01', None, None, None)
-    assert bt.last_trial_figure('A123', '2026-01-03', table)[1] == -3
+def test_last_start_duplicate_comment_and_legacy():
+    r = row()
+    table = {'trials': {'A123': [r]}}
+    assert bt.choose('A123', '2026-02-10', date(2026, 2, 1), table) is None
+    assert bt.choose('A123', '2026-02-10', date(2026, 2, 2), table) is None
+    assert bt.choose('A123', '2026-02-10', None, table) == r
+    for rows in ([r, r], [row(comment=' ')], [['2026-02-01', 1]], [r[:6]], [None, [], ['broken']]):
+        assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': rows}}) is None
 
 
-def test_parse_metadata():
-    html = '<table><tr><td>第 1 組 - 草地 - 1000米</td></tr><tr><td>場地狀況: 好地</td></tr><tr><td>分段時間: 23.4 24.5</td></tr></table>'
-    g = bt.parse_trial_page(html)[0]
-    assert (g['track'], g['dist'], g['going'], g['splits']) == ('草地', 1000, '好地', [23.4, 24.5])
+def test_figures_prior_day_fallback_window_and_cap():
+    table = {'trials': {f'A{i:03}': [row('2026-01-01', seconds=60)] for i in range(30)}}
+    table['trials']['B123'] = [row('2026-01-01', seconds=20), row('2026-01-02', seconds=70)]
+    table['trials']['B123'][1][4] = '黏'
+    figs = bt.trial_figures(table)
+    assert ('B123', '2026-01-01') not in figs
+    assert figs['B123', '2026-01-02'] == -3
+    table2 = {'trials': {'A123': [row('2026-01-01', seconds=10)] * 30 + [row('2026-01-02', seconds=60)] * 600,
+                         'B123': [row('2026-01-03', seconds=59)]}}
+    assert bt.trial_figures(table2)['B123', '2026-01-03'] == 1
+    table3 = {'trials': {f'A{i:03}': [row('2026-01-01')] for i in range(29)}}
+    table3['trials']['B123'] = [row('2026-01-02')]
+    assert ('B123', '2026-01-02') not in bt.trial_figures(table3)
 
 
-def test_adjustments_center_and_disabled(monkeypatch):
-    horses = {'a': {'debut_runner': True}, 'b': {}}
-    monkeypatch.setattr(bt.debut_trainer, 'is_debut', lambda h: bool(h.get('debut_runner')))
-    monkeypatch.setattr(bt, 'horse_code', lambda h: 'A123')
-    monkeypatch.setattr(bt, 'last_trial_figure', lambda *args: ('2026-01-01', 1.0, '草地', 1000))
-    result = bt.adjustments(horses, '2026-01-02', {})
-    assert result['b'][1] is None
-    assert sum(v[0] for v in result.values()) == pytest.approx(0)
+def _runner(debut=False, days=None):
+    return {'horse_code': 'A123', 'python_auto': {'ability_score_raw': 60.0, 'days_since_last': days,
+                                                  'reason_codes': ['debut_weights'] if debut else ['form']}}
 
 
-def test_v2_record_preferred_over_legacy_same_day():
-    rows = [["2026-01-0%d" % (i % 9 + 1), 1.0, "沙田草地", 1000, "好地", 60.0] for i in range(40)]
-    table = {"trials": {"A123": [["2026-02-01", 1.0], ["2026-02-01", 1.0, "沙田草地", 1000, "好地", 59.0]], "B999": rows}}
-    info = bt.last_trial_figure("A123", "2026-02-02", table)
-    assert info[0] == "2026-02-01" and info[1] is not None and info[2] == "沙田草地"
+def test_debut_status_and_last_start_follow_the_final_engine_state():
+    table = {'trials': {'A123': [row(seconds=None)]}}
+    assert bt.evaluate(_runner(), '2026-02-10', table) is None
+    # 引擎日數 0 = 上仗日期未知，唔准退讀 Logic 舊欄
+    assert bt.evaluate({**_runner(days=0), 'days_since_last': 60}, '2026-02-10', table) is None
+    delta, info = bt.evaluate(_runner(debut=True), '2026-02-10', table)
+    assert info['tf'] is None and info['debut'] and delta == pytest.approx(bt.score(row(), None, True)[0], abs=1e-4)
+    # 外隊馬有海外往績已轉普通馬權重：is_debut 旗仲喺度都用普通馬比重
+    switched = {**_runner(days=60), 'is_debut': True, 'debut_runner': True}
+    delta, info = bt.evaluate(switched, '2026-02-10', table)
+    assert not info['debut'] and delta == pytest.approx(bt.score(row(), None, False)[0], abs=1e-4)
 
 
-def _field():
-    return {'1': {'debut_runner': True, 'python_auto': {'ability_score_raw': 70.0, 'ability_score': 70.0}},
-            '2': {'python_auto': {'ability_score_raw': 70.0, 'ability_score': 70.0}}}
+def test_comment_first_seen_after_race_day_noon_never_scores():
+    ok, late = [[*row(), seen] for seen in ('2026-02-10T11:59:00+08:00', '2026-02-10T12:00:00+08:00')]
+    assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [ok]}}) == ok
+    assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [late]}}) is None
 
 
-def test_shadow_default_records_but_does_not_score(monkeypatch):
-    assert bt.ENABLED is False                       # Kelvin 2026-11-24：唔上，forward monitor
-    monkeypatch.setattr(bt.debut_trainer, 'is_debut', lambda h: bool(h.get('debut_runner')))
+def test_live_row_without_comment_seen_is_not_treated_as_archive():
+    old_live = row(); old_live[9] = '2026-02-10T13:00:00+08:00'
+    for r in (old_live, [*old_live, None]):
+        assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [r]}}) is None
+
+
+def test_foreign_comparison_scores_move_with_the_official_score(monkeypatch):
+    monkeypatch.setattr(bt, 'load_table', lambda: {'trials': {'A123': [row()]}})
+    horse = _runner(debut=True)
+    horse['python_auto'].update(_foreign_arm_scores={'new': 60.0, 'old': 58.0, 'neutral': 57.0}, _foreign_neutral_raw=57.0)
+    bt.apply({'1': horse}, {'race_date': '2026-02-10'})
+    auto = horse['python_auto']; arms = auto['_foreign_arm_scores']
+    assert arms['new'] == auto['ability_score_raw'] != 60
+    assert arms['new'] - arms['old'] == pytest.approx(2) and arms['neutral'] == auto['_foreign_neutral_raw']
+
+
+def test_joint_lock_stays_off_while_the_sealed_monitor_subtracts_the_delta():
+    from hkjc_racing_engine import joint_lock2      # 重開會重排第 3–6 名，封存監察唔可以再直接扣 delta
+    assert not joint_lock2.ENABLED
+
+
+def test_broken_table_never_breaks_scoring(tmp_path, monkeypatch):
+    path = tmp_path / 't.json'
+    good = row()
+    for text in ('{', '[]', '{"trials": []}', '{"trials": null}', '{}'):
+        path.write_text(text)
+        assert bt.load_table(path) is None
+    bad = [['2099-01-01', 0, '草地', 10 ** 400, '好', 60], ['2099-01-01', 0, [], 1000, '好', 60], [*good[:5], 'x', *good[6:]], [*good[:6], 'x', 3, '好', None, 'g'],
+           [*good[:5], float('nan'), *good[6:]], [*good, 'not-a-time'], good[:9], good[:10]]
+    path.write_text(json.dumps({'trials': {'A123': [good], 'B456': bad, 'C789': 'x'}}))
+    table = bt.load_table(path)
+    assert table['trials'] == {'A123': [good], 'B456': []}
+    assert bt.evaluate(_runner(debut=True), '2026-02-10', table)
+    # 計算途中出錯 → 全場都唔加，唔會半場
+    monkeypatch.setattr(bt, 'load_table', lambda: table)
+    calls = []
+    monkeypatch.setattr(bt, 'evaluate', lambda *a: calls.append(1) or (_ for _ in ()).throw(TypeError()) if calls else (calls.append(1), (2, {}))[1])
+    horses = {'1': _runner(), '2': _runner()}
+    before = copy.deepcopy(horses)
+    assert bt.apply(horses, {'race_date': '2026-02-10'}) == 0 and horses == before
+
+
+def test_apply_and_disabled(monkeypatch):
     monkeypatch.setattr(bt, 'load_table', lambda: {'trials': {}})
-    monkeypatch.setattr(bt, 'last_trial_figure', lambda code, d, t: ('2026-01-01', 1.0, '沙田草地', 1000))
-    horses = _field()
-    assert bt.apply(horses, {'race_date': '2026-01-02'}) == 0
-    a = horses['1']['python_auto']
-    assert a['ability_score_raw'] == 70.0 and 'trial_time_delta' not in a
-    assert a['trial_time_shadow_delta'] > 0 and a['trial_time']['tf'] == 1.0
+    monkeypatch.setattr(bt, 'evaluate', lambda *args: (2, {'parts': {}}))
+    horses = {'1': {'python_auto': {'ability_score_raw': 60, 'grade': 'old', 'shadow_profiles': {'s': {'ability_score_raw': 61}}}}}
+    assert bt.apply(horses, {'race_date': '2026-02-10'}) == 1
+    a = horses['1']['python_auto']; shadow = a['shadow_profiles']['s']
+    assert a['ability_score_raw'] == 62 and a['trial_score_delta'] == 2 and a['grade'] != 'old'
+    assert shadow['ability_score_raw'] == 63 and shadow['sip_flags'][-1]['boost'] == 2
+    before = copy.deepcopy(horses)
+    monkeypatch.setattr(bt, 'ENABLED', False)
+    assert bt.apply(horses, {'race_date': '2026-02-10'}) == 0 and horses == before
 
 
-def test_shadow_arm_enables_scoring(monkeypatch):
+@pytest.mark.parametrize('delta,debut,tf,seconds', [(2,False,1,60),(-2,False,-1,60),(1,True,0,60),(1,False,None,60),(1,False,None,None)])
+def test_trial_chip(monkeypatch, delta, debut, tf, seconds):
     monkeypatch.setattr(bt, 'ENABLED', True)
-    monkeypatch.setattr(bt.debut_trainer, 'is_debut', lambda h: bool(h.get('debut_runner')))
-    monkeypatch.setattr(bt, 'load_table', lambda: {'trials': {}})
-    monkeypatch.setattr(bt, 'last_trial_figure', lambda code, d, t: ('2026-01-01', 1.0, '沙田草地', 1000))
-    horses = _field()
-    assert bt.apply(horses, {'race_date': '2026-01-02'}) == 2
-    assert horses['1']['python_auto']['ability_score_raw'] > 70.0 > horses['2']['python_auto']['ability_score_raw']
+    info = {'date':'2026-02-01','track':'草地','dist':1000,'field':3,'order':1,'tf':tf,'time':seconds,'debut':debut,'parts':{'rank':0,'time':0,'present':delta}}
+    chips = tags._trial_tag({'trial_score': info, 'trial_score_delta': delta})
+    assert len(chips) == 1 and chips[0]['key'] == 'trial' and chips[0]['impact'] == delta
+    assert chips[0]['tone'] == ('good' if delta > 0 else 'bad')
+    assert not tags._trial_tag({})
+    monkeypatch.setattr(bt, 'ENABLED', False)
+    assert not tags._trial_tag({'trial_score': info, 'trial_score_delta': delta})
 
 
-def test_legacy_margin_parser_compatibility():
-    import re
-    def old(text):
-        raw = str(text or '').strip()
-        if not raw:
-            return 0.0
-        u = raw.upper().rstrip('L').strip()
-        abbr = {'SH': .1, 'S/H': .1, 'N': .05, 'NOSE': .05, 'HD': .2, 'NECK': .3, 'DH': 0.0}
-        if u in abbr:
-            return abbr[u]
-        for word, value in (('短馬頭位', .1), ('SHORT HEAD', .1), ('馬頭位', .2), ('頭位', .2), ('HEAD', .2), ('鼻位', .05), ('NOSE', .05), ('頸位', .3), ('NECK', .3)):
-            if word in u:
-                return value
-        m = re.fullmatch(r'(\d+)(?:[ -](\d+)/(\d+))?|(\d+)/(\d+)', u)
-        if not m:
-            return None
-        try:
-            return int(m[4]) / int(m[5]) if m[4] else int(m[1]) + (int(m[2]) / int(m[3]) if m[2] else 0.0)
-        except ZeroDivisionError:
-            return None
+def test_validation_includes_trial_delta(monkeypatch):
+    from hkjc_racing_engine.scoring import MATRIX_KEYS_ALL, MATRIX_WEIGHTS, to_display_scale, compute_grade
+    from hkjc_racing_engine.validation import _validate_auto_namespace
+    matrix = {k: 60.0 for k in MATRIX_KEYS_ALL}
+    raw = sum(matrix[k] * w for k, w in MATRIX_WEIGHTS.items())
+    shown = round(to_display_scale(raw), 2)
+    auto = {'matrix_scores': matrix, 'ability_score_raw': raw, 'ability_score': shown, 'grade': compute_grade(shown)}
+    monkeypatch.setattr(bt, 'load_table', lambda: {})
+    monkeypatch.setattr(bt, 'evaluate', lambda *args: (2, {'parts': {}}))
+    bt.apply({'1': {'python_auto': auto}}, {'race_date': '2026-02-10'})
+    assert not any(e.startswith('SCORE-004') for e in _validate_auto_namespace('1', auto))
+    auto['trial_score_delta'] = 0
+    assert any(e.startswith('SCORE-004') for e in _validate_auto_namespace('1', auto))
 
-    samples = [None, '', ' ', '-', 'ML', 'NK', '短頭位', '半', '1¼', '1-1/4lL', '1/2LL', '3lL',
-               'SH', 'S/H', 'N', 'NOSE', 'HD', 'NECK', 'DH', '短馬頭位', 'SHORT HEAD',
-               '馬頭位', '頭位', 'HEAD', '鼻位', 'NOSE', '頸位', 'NECK', '1/0', '1-1/0']
-    samples += [f'{prefix}{token}{suffix}' for prefix in ('', 'X') for suffix in ('', 'L', ' note')
-                for token in ('短馬頭位', 'HEAD', 'NOSE', '頸位', 'NECK', '1-1/4', '3/4')]
-    for sample in samples:
-        expected = old(sample)
-        if sample == 'NK':
-            expected = 0.25
-        elif sample == '短頭位':
-            expected = 0.1
-        assert bt.margin_lengths(sample) == (0.25 if expected == 0.3 else expected), repr(sample)
+
+def test_explanation_follows_live_constants_and_switch(monkeypatch):
+    import importlib.util
+    root = Path(__file__).resolve().parents[3]
+    path = root / 'shared_racing/scripts/explain_model.py'
+    spec = importlib.util.spec_from_file_location('trial_explain_test', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    engine = Path(bt.__file__).parent
+    monkeypatch.setattr(bt, 'ENABLED', True)
+    adjustment = next(a for a in module.load_engine(engine)['ranking_adjustments'] if a['key'] == 'trial_score')
+    assert all(str(n) in adjustment['formula'] for n in bt.POINTS + bt.DEBUT_POINTS)
+    assert '混合之後足額' in adjustment['formula'] and 'forward' in adjustment['label']
+    monkeypatch.setattr(bt, 'ENABLED', False)
+    assert not any(a['key'] == 'trial_score' for a in module.load_engine(engine)['ranking_adjustments'])
+
+
+@pytest.mark.parametrize('text,expected', [('SH', .1), ('NECK', .25), ('1-1/4L', 1.25), ('ML', None)])
+def test_margin_parser(text, expected):
+    assert bt.margin_lengths(text) == expected

@@ -852,30 +852,25 @@ def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
     return [assessment]
 
 
-def _trial_time_tag(horse, meta):
-    from . import debut_trainer
-    if not debut_trainer.is_debut(horse):
+def _trial_tag(auto: dict) -> list[dict]:
+    """試閘名次＋時間（EXP-20261223-10 R2）：入分，一匹馬一個 chip；冇合資格試閘唔出。"""
+    from .barrier_trial import ENABLED
+    info, delta = auto.get("trial_score") or {}, auto.get("trial_score_delta")
+    if not ENABLED or not info or delta is None:
         return []
-    auto = horse.get("python_auto") or {}
-    scored = "trial_time_delta" in auto
-    if not scored and "trial_time_shadow_delta" not in auto:
-        return []
-    info = auto.get("trial_time")
-    if not info:
-        return [_tag("trial_time", "未有試閘紀錄", "note")]
-    tf = info.get("tf")
+    delta, tf, parts = float(delta), info.get("tf"), info["parts"]
+    seconds = info.get("time")
+    clock = f"，時間 {int(seconds // 60)}:{seconds % 60:05.2f}" if seconds else "，冇完成時間"
     if tf is None:
-        return [_tag("trial_time", "試閘：未有標準時間", "note")]
-    delta = auto.get("trial_time_delta") if scored else auto.get("trial_time_shadow_delta")
-    tone = "good" if delta is not None and delta > 0 else "bad" if delta is not None and delta < 0 else "note"
-    direction = "快過" if tf >= 0 else "慢過"
-    label = f"試閘時間：{direction}標準 {abs(tf):.2f} 秒／公里（{info['date'][5:]} {info['track']} {info['dist']}米）"
-    if not scored:
-        label += " · 未入分"
-    why = (f"實驗性入分；調整 {delta:+.2f}" if scored else
-           f"未入分（四季歷史回放未過門檻，EXP-20261223-06）；如果入分會調整 {delta:+.2f}")
-    return [_tag("trial_time", label, tone, scored=scored,
-                 impact=round(delta, 2) if scored and delta is not None else None, why=why)]
+        speed = "冇標準時間可比，時間唔加減"
+    else:
+        speed = f"每公里{'快' if tf >= 0 else '慢'}過標準 {abs(tf):.2f} 秒"
+    why = (f"{info['date'][5:]} {info['track']} {info['dist']}米試閘，{info['field']} 匹跑第 {info['order']}{clock}；{speed}。"
+           f"合共 {delta:+.2f} 原始分：名次 {parts['rank']:+.2f}、時間 {parts['time']:+.2f}、有試閘 {parts['present']:+.2f}。"
+           + ("初出馬用較重比重。" if info.get("debut") else "")
+           + "只計賽前 3–45 日、上仗之後最近一課；試閘未必有盡力。試上線・forward 監察中（EXP-20261223-10）。")
+    label = f"試閘 {info['field']} 匹跑第 {info['order']}（{delta:+.1f}）"
+    return [_tag("trial", label, "good" if delta > 0 else "bad" if delta < 0 else "note", why=why, scored=True, impact=delta)]
 
 
 def _debut_trainer_tag(horse: dict, meta: dict) -> list[dict]:
@@ -1148,7 +1143,7 @@ def race_tags(logic_data: dict, meeting_dir: Path | None = None) -> dict:
                 extra.setdefault(no, []).append(_tag("surface_notice", label, info["tone"], why=why))
             elif venue_info:
                 extra.setdefault(no, []).append(_tag("venue_notice", venue_info["label"], "note", why=venue_info["why"]))
-            extra.setdefault(no, []).extend(_debut_trainer_tag(h, meta) + _trial_time_tag(h, meta) + _foreign_tag(h, (logic_data.get('foreign_scored') or {}).get('horses', {}).get(no)) + _form_pattern_tags(h, meta)
+            extra.setdefault(no, []).extend(_debut_trainer_tag(h, meta) + _trial_tag(h["python_auto"]) + _foreign_tag(h, (logic_data.get('foreign_scored') or {}).get('horses', {}).get(no)) + _form_pattern_tags(h, meta)
                                             + _draw_tags(h, h["python_auto"], field_dim_mean) + _incident_tag(h["python_auto"])
                                             + _trainer_pattern_tags(h, meta, gear.get(no, [])))
             tp = {t["key"].split(":", 1)[1] for t in extra[no] if t["key"].startswith("trainer_pattern:")}

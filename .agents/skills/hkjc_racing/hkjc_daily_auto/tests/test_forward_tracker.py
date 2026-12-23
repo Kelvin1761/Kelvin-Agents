@@ -1128,6 +1128,9 @@ def test_foreign_field_scores_and_nonfinishers(tmp_path, monkeypatch):
     result = tracker._foreign_standard_evaluate(tmp_path, '')
     assert result['metrics']['new']['good'] == 1
     assert result['metrics']['old']['good'] == 0
+    for h in horses.values():      # 新模型混合喺存分之後先加，扣返就對得上
+        h['python_auto'].update(ability_score_raw=h['python_auto']['ability_score_raw'] + 1.5, model_blend_delta=1.5)
+    assert 'error' not in tracker._foreign_standard_evaluate(tmp_path, '')
     horses['6']['python_auto']['ability_score_raw'] = 99
     assert 'live score changed' in tracker._foreign_standard_evaluate(tmp_path, '')['error']
 
@@ -1507,3 +1510,16 @@ def test_reopened_draw_style_has_new_ci_monitor():
             assert module.ENABLED is False
         finally:
             module.ENABLED = original
+
+
+def test_trial_score_post_live_and_replaced_shadow(tmp_path, monkeypatch):
+    old = _test('trial_time_shadow')
+    new = _test('trial_score_post_live')
+    assert old.decided and tracker.progress(old, root=tmp_path, ledger={}, state={})['status'] == 'decided'
+    assert (new.kind, new.minimum, new.since, new.direction) == ('sealed_delta', 200, '2026-12-24', 'OFF − ON')
+    assert not new.arm
+    assert new.extra['delta_key'] == 'trial_score_delta' and new.extra['info_key'] == 'trial_score'
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (old,))
+    def unexpected(*args, **kwargs):
+        raise AssertionError('decided shadow must never run')
+    assert tracker.judge_ready({}, root=tmp_path, run_cmd=unexpected, harness=tmp_path, python='python', out_dir=tmp_path, stamp=lambda: 'now') == []

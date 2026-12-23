@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from zoneinfo import ZoneInfo
 
 AUTO = Path(__file__).resolve().parents[2] / 'hkjc_wong_choi_auto' / 'scripts'
 if str(AUTO) not in sys.path:
@@ -19,23 +20,48 @@ RECHECK_DAYS = 7
 URL = 'https://racing.hkjc.com/zh-hk/local/information/btresult?Date={}'
 
 
-def add_day(table, day, html):
-    table['schema'] = 2
-    groups = barrier_trial.parse_trial_page(html)
+def add_day(table, day, html, live=True):
+    table['schema'] = 3
+    groups = barrier_trial.parse_trial_page(html) if barrier_trial.page_date(html) == day else []   # 揀錯日會出第二日嘅頁
+    now = dt.datetime.now(ZoneInfo('Asia/Hong_Kong')).isoformat(timespec='seconds') if live else None
     if not any(__import__('re').search(r'第\s*1\s*組', g['group']) for g in groups):
-        if day not in table['empty']:
-            table['empty'].append(day)
+        # Error pages must never replace a previously acquired trial.
+        if not any(e and e[0] == day for entries in table['trials'].values() for e in entries):
+            if day not in table['empty']:
+                table['empty'].append(day)
     else:
         if day in table['empty']:
             table['empty'].remove(day)
+        counts = {}
         for group in groups:
             for row in group['rows']:
-                if row['time'] is None:
-                    continue
+                counts[row['code']] = counts.get(row['code'], 0) + 1
+        for group in groups:
+            stored = max((e[7] for entries in table['trials'].values() for e in entries
+                          if len(e) >= 11 and e[0] == day and e[10] == group['group']), default=0)
+            if len(group['rows']) < stored:      # 殘頁：少咗馬嘅組唔准覆蓋完整紀錄
+                continue
+            for row in group['rows']:
                 margin = row['margin']
-                record = [day, min(margin, 15) if margin is not None else None, group['track'], group['dist'], group['going'], row['time']]
                 entries = table['trials'].setdefault(row['code'], [])
-                if not any(len(e) >= 6 and (e[0], e[2], e[3], e[5]) == (day, group['track'], group['dist'], row['time']) for e in entries):
+                # Group label disambiguates two otherwise identical groups.
+                same = [e for e in entries if len(e) >= 11 and e[0] == day and e[10] == group['group']]
+                if not same:
+                    same = [e for e in entries if len(e) >= 6 and len(e) < 11 and
+                            (e[0], e[2], e[3], e[5]) == (day, group['track'], group['dist'], row['time'])]
+                if not same and counts[row['code']] == 1:
+                    old = [e for e in entries if len(e) < 6 and e and e[0] == day]
+                    if len(old) == 1:
+                        same = old
+                old = same[0] if same and len(same[0]) >= 11 else [None] * 12
+                comment = row['comment'] if row['comment'].strip() else (old[8] or '')      # 空白評語唔准抹走舊評語
+                comment_seen = (old[11] if (old[8] or '').strip() and len(old) > 11 else now) if comment.strip() else None
+                record = [day, min(margin, 15) if margin is not None else None, group['track'], group['dist'],
+                          group['going'], row['time'], row['order'], row['field'], comment,
+                          old[9] if same and len(same[0]) >= 11 else now, group['group'], comment_seen]
+                if same:
+                    entries[entries.index(same[0])] = record
+                else:
                     entries.append(record)
     if day not in table['scraped']:
         table['scraped'].append(day)
@@ -64,7 +90,7 @@ def update(path, archive=None, today=None):
         archive = Path(archive)
         for file in sorted(archive.glob('*.html.gz')):
             with gzip.open(file, 'rt', encoding='utf-8') as f:
-                add_day(table, file.name[:10], f.read())
+                add_day(table, file.name[:10], f.read(), live=False)
         empty = archive / 'empty.txt'
         if empty.exists():
             for day in empty.read_text().splitlines():
@@ -83,15 +109,24 @@ def update(path, archive=None, today=None):
     # 試閘頁當日稍後先出、或者一時出錯頁 —— 最近 RECHECK_DAYS 日每次都重抓，唔會因為一次「冇第 1 組」永久當冇試閘。
     latest = dt.date.fromisoformat(max(table['scraped'] + table['empty'])) + dt.timedelta(days=1)
     day = min(latest, today - dt.timedelta(days=RECHECK_DAYS))
-    count = 0
-    while day <= today and count < 45:
+    recent_start = today - dt.timedelta(days=50)
+    legacy_days = set()
+    for entries in table['trials'].values():
+        for entry in entries:
+            try:
+                d = dt.date.fromisoformat(entry[0])
+                if len(entry) < 10 and recent_start <= d <= today:
+                    legacy_days.add(d)
+            except (TypeError, ValueError, IndexError):
+                continue
+    window = [day + dt.timedelta(days=i) for i in range(max(0, (today - day).days + 1))]
+    days = window + sorted(legacy_days - set(window), reverse=True)   # 新日子先，舊格式升級後
+    for count, day in enumerate(days[:45]):
         if count:
             time.sleep(1.5)
         html = fetch_url(URL.format(day.strftime('%Y/%m/%d')), timeout=30, retries=2)
         add_day(table, day.isoformat(), html)
         atomic_write(path, table)
-        day += dt.timedelta(days=1)
-        count += 1
 
 
 def main():

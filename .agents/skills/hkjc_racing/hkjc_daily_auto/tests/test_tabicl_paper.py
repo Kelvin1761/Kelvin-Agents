@@ -77,6 +77,19 @@ def test_prepare_features_and_result_isolation(tmp_path):
     assert (out / 'prerace.csv').read_bytes() == (tmp_path / 'out2/prerace.csv').read_bytes()
 
 
+def test_untrained_post_adjustments_never_reach_the_new_model(tmp_path):
+    meeting, _, _ = meeting_fixture(tmp_path)
+    logic_path = meeting / 'Race_1_Logic.json'
+    logic = json.loads(logic_path.read_text())
+    auto = logic['horses']['1']['python_auto']
+    for i, key in enumerate(paper.UNTRAINED_DELTAS, 1):
+        auto[key] = float(i)
+        auto['ability_score_raw'] += i
+    logic_path.write_text(json.dumps(logic))
+    assert {'draw_style_delta', 'trial_score_delta'} <= set(paper.UNTRAINED_DELTAS)
+    assert paper.prepare(meeting, tmp_path / 'out')['races']['1']['engine_raw'] == {'1': 60.0}
+
+
 def test_retains_withdrawn_history(tmp_path):
     meeting, _, cache = meeting_fixture(tmp_path)
     data = json.loads(cache.read_text())

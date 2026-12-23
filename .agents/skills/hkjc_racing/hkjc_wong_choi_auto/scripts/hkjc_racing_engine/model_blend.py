@@ -3,7 +3,7 @@
     u     = a·raw/10 + b·logit(p)
     delta = 10·u/β0 − raw，再減全場均值（場內零和）
 
-raw = 加混合之前嘅最終原始分；p = 新模型賽前估嘅前三名機率，由 hkjc_model_blend_live.py 寫入場次 `Model_Blend.json`。
+raw = 加混合之前嘅最終原始分，扣走試閘加減（試閘唔入混合，足額另加）；p = 新模型賽前估嘅前三名機率，由 hkjc_model_blend_live.py 寫入場次 `Model_Blend.json`。
 只有排程設咗 WC_HKJC_MODEL_BLEND=1 先會用（回放、golden、shadow arm 永遠係純引擎）。
 成場先用：出賽馬唔齊或多咗、換騎師／檔位／負磅、過期、壞檔 → 成場 0，照現有模型，`python_auto_model_blend` 寫明原因。
 `ENABLED = False` = 即刻撤回，標籤一齊消失。
@@ -101,7 +101,9 @@ def apply(logic_data: dict, race_context: dict, meeting_dir) -> dict | None:
         if len(scored) < 2:
             raise ValueError("出賽馬少過兩匹")
         prob = _load(Path(meeting_dir), race_context, scored)
-        add = deltas({k: float(h["python_auto"]["ability_score_raw"]) for k, h in scored.items()}, prob, frozen())
+        # 試閘（EXP-20261223-10）喺混合之後先足額計：新模型睇唔到試閘，放入去會被混合縮到約 15%（四季回放：足額好過縮細）。
+        add = deltas({k: float(h["python_auto"]["ability_score_raw"]) - float(h["python_auto"].get("trial_score_delta") or 0.0)
+                      for k, h in scored.items()}, prob, frozen())
     except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
         reason = str(exc) if type(exc) is ValueError else "新模型預測檔讀唔到"
         status = {"applied": False, "reason": reason}
