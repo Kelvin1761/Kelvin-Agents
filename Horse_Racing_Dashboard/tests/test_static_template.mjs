@@ -119,6 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       featuredRows: typeof featuredRows === 'function' ? featuredRows : null,
       renderRunnerChances: typeof renderRunnerChances === 'function' ? renderRunnerChances : null,
       getRacesDataForTest: getRacesData,
+      wcEvidence: typeof wcEvidence === 'function' ? wcEvidence : null,
       renderFeatured: typeof renderFeatured === 'function' ? renderFeatured : null,
       showFeatured: typeof showFeatured === 'function' ? showFeatured : null,
       renderModelProbChip: typeof renderModelProbChip === "function" ? renderModelProbChip : null, wcDevelopmentResults: typeof wcDevelopmentResults === "function" ? wcDevelopmentResults : null, renderTicketPreview: typeof renderTicketPreview === "function" ? renderTicketPreview : null, refreshFixedReceipts: typeof refreshFixedReceipts === "function" ? refreshFixedReceipts : null, renderTagChips, renderGuestJockey: typeof renderGuestJockey === 'function' ? renderGuestJockey : null, renderVerdictChips, unpackDashboardData, tennisRows, tennisTrackingFeed,
@@ -4354,8 +4355,16 @@ test("Featured missing paper ledger differs from zero settlements", () => {
     leader_paper:{au:{status:"not_started",cumulative:{settled:0,hits:0,roi:0,pnl:0}}}});
   app.setActiveRegionForTest("au");
   const view = app.renderFeatured();
-  assert.match(view,/未有賽前紙上紀錄/);
-  assert.doesNotMatch(view,/0 注已結|0\.0%|NaN/);
+  assert.match(view,/唔係投注建議，冇計回報/);
+  assert.doesNotMatch(view,/紙上 ROI|未入紙上帳|0 注已結|0\.0%|NaN/);
+});
+
+test('Evidence label that already carries its score is not printed twice', () => {
+  const app = loadTemplateFunctions(EMPTY_DASHBOARD_DATA);
+  const line = (label, impact) => app.wcEvidence({analysis_summary:{tags:{good:[{label, impact, scored:true}]}}}, 'good').replace(/<[^>]+>/g, '');
+  assert.equal(line('新模型 +2.6', 2.6), '新模型 +2.6 分');
+  assert.equal(line('狀態穩定（近6仗 3-1-2-2-2-4）', 5.5), '狀態穩定（近6仗 3-1-2-2-2-4） +5.5 分');
+  assert.equal(line('外檔 -1.25', -1.25), '外檔 -1.25 分');
 });
 
 test('HK live coverage counts actual windows and never renders unexpected race text', () => {
@@ -4801,7 +4810,7 @@ test('Refund picks sit above the featured picks, AU only, metro first', () => {
   const load = (refund, region='au') => { const a = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[{...m,region}],au_refund:refund,
     leader_paper:{[region]:{status:'not_started'}}}); a.setActiveRegionForTest(region); a.setNowForTest((start-7200)*1000); return a.renderFeatured(); };
   const html = load(feed);
-  assert.ok(html.indexOf('退款優惠精選') < html.indexOf('獨贏紙上 ROI'));
+  assert.ok(html.indexOf('退款優惠精選') < html.indexOf('澳馬精選'));
   assert.ok(html.indexOf('大馬場') < html.indexOf('Bush'));
   assert.match(html, /暫定，10:30 定/); assert.match(html, />已定</);
   assert.match(html, /再有一匹退出就只退第 2/); assert.match(html, /只跑第 2 退 · 舊數據未證實/);
