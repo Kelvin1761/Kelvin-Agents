@@ -20,6 +20,9 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
 - **可以上傳**：dev 期語料（AU 2026-08-05 起嘅 dev 日；HKJC 2020-09→2024-07）、公開數據、repo code、近期覆盤包。
   **唔准上傳**：holdout、帳密、Betfair 同自己抓落嚟嘅莊家賠率（Sportsbet／Ladbrokes）、成個資料根。
   HKJC dev 包入面嘅「上仗官方獨贏賠率」係引擎輸入，屬已批准語料。日期同機密檢查報錯就修輸入，唔准繞過。
+- **澳洲馬／NBA／網球自動排隊**（Kelvin 2026-12-23 批）：job JSON 加 `"domain": "au"|"nba"|"tennis"`，截止日由 `dev_inventory` 決定
+  （AU 2026-11-23；NBA、網球 2026-11-30，NBA 四個保留日剔走）。只收 CSV：欄名要喺 `colab_queue.DOMAIN_COLUMNS`（實驗欄用 `z_<已登記因素組>_…`；新因素組要喺嗰度登記），
+  每行要有 `date` 同賽事編號，賠率／盤口欄唔收；冇寫 `domain` 就照舊 2024-07-31。
 - **上限**：最多 3 部機同時開；每個文字檔 ≤10 MB（大檔要拆）；每月 200 CU。GPU 機一跑完即停。開唔到機就等 5 分鐘再試。
 - `colab_queue.py` 報 `Resource temporarily unavailable` = 有工作揸住隊列鎖跑緊，唔係壞，遲啲再睇。
 - **開工目錄要乾淨**：有未 commit 改動會拒絕打包。開一個 detached worktree 專門畀 Colab 用。
