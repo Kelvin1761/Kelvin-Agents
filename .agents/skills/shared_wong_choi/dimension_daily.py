@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""每日自動揀一個香港馬評分維度，放入 Colab 隊列深入查（I10，EXP-20261224-01）。只出研究結果，永遠唔改評分。
+"""每日自動揀一個評分維度，放入 Colab 隊列深入查；每個旺財各自一轉、各自一日一單。只出研究結果，永遠唔改評分。
+（I10，EXP-20261224-01 香港馬；I11，EXP-20261224-32 澳洲馬；I12，EXP-20261224-34 NBA）
 
-掛喺 run_colab_queue.sh 開工之前（每 30 分鐘），一日最多入一單，全部行完一轉就停。
-一轉（round）嘅資料表、次序同門檻寫死喺 resources/dimension_daily_round.json；要開新一轉就換新表同改 round，
+掛喺 run_colab_queue.sh 開工之前（每 30 分鐘），每個旺財一日最多入一單，全部行完一轉就停。
+一轉（round）嘅資料表、次序同門檻寫死喺 resources/dimension_daily_*.json；要開新一轉就換新表同改 round，
 唔會自己重複挖同一批舊賽事。
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / 'scripts'))
 import colab_queue  # noqa: E402
 
-ROUND = HERE / 'resources/dimension_daily_round.json'
+ROUNDS = tuple(HERE / 'resources' / n for n in ('dimension_daily_round.json', 'dimension_daily_au.json', 'dimension_daily_nba.json'))
 REMOTE = HERE / 'dimension_deep_remote.py'
 OUTPUT = '/content/dimension.json'
 START_HOUR, TIMEOUT = 6, 5400
@@ -35,7 +36,24 @@ class Offline(RuntimeError):
 
 
 def folder(control, cfg):
-    return Path(control) / 'learning/dimension_checks/hkjc_daily' / cfg['round']
+    return Path(control) / f"learning/dimension_checks/{cfg.get('platform', 'hkjc')}_daily" / cfg['round']
+
+
+def name(cfg):
+    return cfg.get('name', '香港馬')
+
+
+def labels(cfg):
+    return {**LABELS, **cfg.get('labels', {})}
+
+
+def program(cfg):
+    """Colab 上面跑嘅整份程式；其他旺財喺共用計法後面接返自己嘅輸入定義，計法同判法得一份。"""
+    text = REMOTE.read_text(encoding='utf-8')
+    if 'overlay' not in cfg:
+        return text
+    head, tail = text.split("\n\nif __name__ == '__main__':")
+    return head + '\n\n' + (HERE / cfg['overlay']).read_text(encoding='utf-8')
 
 
 def read(path):
@@ -55,18 +73,18 @@ def judge(checks, alpha):
 
 
 def message(cfg, row, done):
-    total, label = len(cfg['order']), cfg['order'][row['dimension']]
+    total, label, names = len(cfg['order']), cfg['order'][row['dimension']], labels(cfg)
     if row['status'] == 'failed':
         body = f"❌ 今次跑唔到：{row['error']}\n跳過，排隊跑下一個維度。"
     elif row['passed']:
-        body = ('🔎 有線索：' + '、'.join(LABELS[k] for k in row['passed'])
+        body = ('🔎 有線索：' + '、'.join(names[k] for k in row['passed'])
                 + '\n只係舊賽事入面嘅線索，有機會係撞彩；要再用引擎重跑同留底賽季確認，未過之前唔會改分。')
     else:
-        body = '五條問題（比重、分數形狀、分場地、互相影響、分數以外嘅馬匹資料）都未證實有得改善。唔等於冇，只係呢批舊賽事量唔到。'
+        body = f"五條問題（{'、'.join(names.values())}）都未證實有得改善。唔等於冇，只係呢批舊賽事量唔到。"
     tail = f"\n進度 {done}/{total}。評分冇改。"
     if done == total:
         tail = f"\n全部 {total} 個維度行完一轉，自動停低；有新引擎或者新賽季資料先開下一轉。評分冇改。"
-    return f"🩺 香港馬每日維度深入查：{label}\n{body}{tail}"
+    return f"🩺 {name(cfg)}每日維度深入查：{label}\n{body}{tail}"
 
 
 def valid(data, dim):
@@ -99,7 +117,7 @@ def result(q, state, item, cfg, dim):
         passed = judge(valid(data, dim), cfg['alpha'])
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         return failed(row, exc)
-    text = '有線索（' + '、'.join(LABELS[k] for k in passed) + '），未確認' if passed else '五條問題都未證實有得改善'
+    text = '有線索（' + '、'.join(labels(cfg)[k] for k in passed) + '），未確認' if passed else '五條問題都未證實有得改善'
     return {**data, **row, 'status': 'candidate' if passed else 'no_signal', 'passed': passed, 'conclusion': text}
 
 
@@ -121,15 +139,16 @@ def enqueue(q, cfg, dim, ident):
     inputs = verified_inputs(cfg)
     script = Path(cfg['table']) / 'jobs' / f'{ident}.py'       # 抄一份定住，發佈換咗 code 都唔影響排緊嘅單
     script.parent.mkdir(exist_ok=True)
-    script.write_text(f'JOB_DIMENSION = {dim!r}\n' + REMOTE.read_text(encoding='utf-8'), encoding='utf-8')
-    job = dict(script=str(script), input=inputs, output=[OUTPUT], pip=['lightgbm'], timeout=TIMEOUT, holdout_after=cfg['last_day'])
-    q.add(job, f"香港馬維度深入查：{cfg['order'][dim]}", 5, (TIMEOUT + 600) / 3600 * colab_queue.RATES['none'], 2, ident)
+    script.write_text(f'JOB_DIMENSION = {dim!r}\n' + program(cfg), encoding='utf-8')
+    job = dict(script=str(script), input=inputs, output=[OUTPUT], pip=['lightgbm'], timeout=TIMEOUT, holdout_after=cfg['last_day'],
+               **({'domain': cfg['platform']} if 'platform' in cfg else {}))
+    q.add(job, f"{name(cfg)}維度深入查：{cfg['order'][dim]}", 5, (TIMEOUT + 600) / 3600 * colab_queue.RATES['none'], 2, ident)
 
 
 def seal(home, cfg):
     """一轉入面程式、門檻、次序、資料表唔准變；要變就開新一轉。"""
     sha = lambda b: hashlib.sha256(b).hexdigest()  # noqa: E731
-    now = dict(cfg=json.dumps(cfg, ensure_ascii=False), remote_sha256=sha(REMOTE.read_bytes()),      # 文字比較，次序都計
+    now = dict(cfg=json.dumps(cfg, ensure_ascii=False), remote_sha256=sha(program(cfg).encode()),      # 文字比較，次序都計
                judge_sha256=sha((inspect.getsource(judge) + inspect.getsource(valid) + f'{MIN_ROWS} {NULLS}').encode()))
     old = read(home / '_round.json')
     if old is None:
@@ -186,19 +205,25 @@ def _step(q, home, cfg, send, now):
 
 def main():
     control = Path(os.environ.get('WONGCHOI_CONTROL_STATE_ROOT') or Path.home() / 'WongChoiData/WongChoiControl')
-    cfg = read(ROUND)
-    warned = folder(control, cfg) / '_warned.json'
+    return max([one(path, control) for path in ROUNDS])       # 一個旺財壞咗唔可以阻住另一個
+
+
+def one(path, control):
+    who = path.stem
     try:
-        print('每日維度：', step(colab_queue.Queue(), control, cfg, colab_queue.notify))
+        cfg = json.loads(path.read_text(encoding='utf-8'))
+        who = name(cfg)
+        print('每日維度', who, step(colab_queue.Queue(), control, cfg, colab_queue.notify))
         return 0
     except Offline as exc:
-        print('每日維度：', exc)
+        print('每日維度', who, exc)
         return 0
     except Exception as exc:  # noqa: BLE001 - 唔可以阻住隊列開工，但一定要有人知
-        text = f'{type(exc).__name__}: {str(exc)[:200]}'
-        print('每日維度出錯：', text)
-        day = colab_queue.today()
-        if (read(warned) or {}).get('day') != day and colab_queue.notify('⚠️ 每日維度深入查出錯，今日未入到隊\n' + text):
+        text, day = f'{type(exc).__name__}: {str(exc)[:200]}', colab_queue.today()
+        warned = control / 'learning/dimension_checks' / f'_warned_{path.stem}.json'
+        print('每日維度出錯：', who, text)
+        if (read(warned) or {}).get('day') != day and colab_queue.notify(f'⚠️ {who}每日維度深入查出錯，今日未入到隊\n' + text):
+            warned.parent.mkdir(parents=True, exist_ok=True)
             colab_queue.atomic(warned, dict(day=day))
         return 1
 

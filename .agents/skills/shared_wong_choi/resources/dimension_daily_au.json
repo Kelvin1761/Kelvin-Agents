@@ -1,0 +1,27 @@
+{
+ "platform": "au",
+ "name": "澳洲馬",
+ "overlay": "dimension_deep_au.py",
+ "round": "a1-20261224",
+ "engine": "EXP-20261224-20 逐匹表",
+ "alpha": 0.05,
+ "last_day": "2026-11-23",
+ "table": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/research/au-dimension-table-20261224",
+ "files": {
+  "au.0.csv": "7d43cb7727e7c7880024099b4e3d547aae82bd34b95840d5774b8597c85b06cb",
+  "au.1.csv": "92c2114a3ef236643f1344ce98d274c79e62f11fa287c9ac0c91fee16ade2534",
+  "au.2.csv": "30fdd3712833695171ad61bd094b0f7ceef4550887e0b0bcc5ad24c853a71622",
+  "au.3.csv": "3f73ed88edc2471ae6886a535ab693e3f207fe771d9bb4924b77aef738f0262f"
+ },
+ "order": {
+  "jockey_trainer": "騎練訊號",
+  "stability": "近績穩定性",
+  "pace_perf": "速度考驗背景",
+  "preparation": "試閘備戰",
+  "class_weight": "官方評分對位",
+  "track": "場地與地況適性",
+  "distance": "路程（未入排名）",
+  "form_line": "賽績線（未入排名）",
+  "race_shape": "檔位形勢（未入排名）"
+ }
+}

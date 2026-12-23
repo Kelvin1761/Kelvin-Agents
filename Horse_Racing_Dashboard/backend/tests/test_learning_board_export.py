@@ -340,7 +340,12 @@ def test_dimension_check_is_read_directly_and_trimmed(tmp_path):
     for name, day in (('a', '2026-12-24'), ('b', '2026-12-25')):
         (daily / f'{name}.json').write_text(json.dumps({'label': name, 'conclusion': '未證實', 'finished': day, 'total': 8, 'checks': {}}))
     rows = export_learning_board(tmp_path)['dimension_check']['daily']
-    assert [r['label'] for r in rows] == ['b', 'a'] and 'checks' not in rows[0]
+    assert [r['label'] for r in rows] == ['b', 'a'] and 'checks' not in rows[0] and rows[0]['platform'] == '香港馬'
+    au = folder / 'au_daily' / 'a1'
+    au.mkdir(parents=True)
+    (au / 'c.json').write_text(json.dumps({'label': 'c', 'conclusion': '有線索', 'finished': '2026-12-26', 'total': 9}))
+    assert [(r['platform'], r['label']) for r in export_learning_board(tmp_path)['dimension_check']['daily']][-1] == ('澳洲馬', 'c')
+    (au / 'c.json').unlink()
     path.write_text('壞咗')
     assert len(export_learning_board(tmp_path)['dimension_check']['daily']) == 2
     for f in daily.glob('*.json'):
