@@ -136,7 +136,12 @@ def test_budget_uses_official_card_times(tmp_path, monkeypatch):
     sealed = {"missing": [], "races": {str(i): f"2026-12-23T1{i}:00:00+00:00" for i in (1, 2)}}
     monkeypatch.setattr(sched, "_sealed_race_start_times", lambda *a: json.dumps(sealed).encode())
     at = lambda h, m: sched._blend_budget(tmp_path, dt.datetime(2026, 12, 23, h, m, tzinfo=dt.timezone.utc))
-    assert at(1, 0) == 240 and at(10, 55) == 100 and at(10, 58) == 40 and at(11, 1) == 240 and at(12, 1) == 0
+    assert at(1, 0) == 900 and at(10, 15) == 900 and at(10, 30) == 600   # 11 場重評要約 245 秒（I219）
+    assert at(10, 55) == 100 and at(10, 58) == 40 and at(11, 1) == 900 and at(12, 1) == 0
+    real = sched.time.monotonic()
+    monkeypatch.setattr(sched, "_PROCESS_STARTED", real - 4000); assert 480 < at(1, 0) <= 500
+    monkeypatch.setattr(sched, "_PROCESS_STARTED", real - 6000); assert at(1, 0) == 0   # 留返時間發佈
+    monkeypatch.setattr(sched, "_PROCESS_STARTED", real)
     sealed["missing"] = ["3"]
     assert at(1, 0) == 0
 
@@ -145,6 +150,41 @@ def test_no_rescore_when_close_or_times_unknown(tmp_path, monkeypatch):
     (tmp_path / "Race_1_Logic.json").write_text(_logic(60.0)); (tmp_path / "Model_Blend.json").write_text("{}"); calls = []
     monkeypatch.setattr(sched, "_run_group", lambda *a, **k: calls.append(a) or (0, ""))
     assert sched.apply_model_blend(tmp_path, "strict", str(tmp_path)) == "too_close" and len(calls) == 1
+
+
+@pytest.mark.parametrize("result,text", [
+    ("applied_11_of_11", None), ("applied_9_of_11", "11 場入面得 9 場"), ("applied_0_of_0", "得 0 場"),
+    ("failed_restored", "超時"), ("no_prediction", "攞唔到"), ("too_close", "時間唔夠"), ("failed", "程式出錯")])
+def test_notifies_when_blend_not_fully_used(monkeypatch, result, text):
+    sent = []
+    monkeypatch.setattr(sched, "notify", lambda message, **k: sent.append((message, k)) or True)
+    state, meeting = {}, {"date": "2026-12-26", "venue": "ShaTin"}
+    for _ in range(2):   # 同一結果只發一次
+        sched._notify_blend(state, meeting, result)
+    if text is None:
+        assert not sent
+    else:   # 預設 audience=primary：運維訊息唔可以去埋 content
+        assert len(sent) == 1 and text in sent[0][0] and "audience" not in sent[0][1]
+        sched._notify_blend(state, meeting, "applied_11_of_11"); sched._notify_blend(state, meeting, result)
+        assert len(sent) == 2   # 好返之後再壞要再通知
+
+
+def test_timeout_restores_engine_output(tmp_path, monkeypatch):
+    logic = tmp_path / "Race_1_Logic.json"; first = _logic(60.0); logic.write_text(first)
+    (tmp_path / "Model_Blend.json").write_text("{}")
+    odds = tmp_path / "HKJC_Exotic_Odds_History.json"; odds.write_text("old")
+    lock = tmp_path / "HKJC_Exotic_Odds_History.json.lock"; lock.touch(); inode = lock.stat().st_ino
+    new_odds = tmp_path / "HKJC_Odds_History.json"
+    preview = tmp_path / "HKJC_Benter_Preview.json"; preview.write_text("old")
+    health = tmp_path / "Data_Health.json"; health.write_text("old")
+    half = tmp_path / ".Race_1_Logic.json.ab12.tmp"   # 寫到一半俾人殺咗
+    def run(cmd, **k):
+        if Path(cmd[1]).name == "hkjc_model_blend_live.py": return 0, ""
+        logic.write_text(_logic(61.0, 1.0, True)); odds.write_text("new"); new_odds.write_text("new"); preview.write_text("new"); health.write_text("new"); half.write_text("{"); return 124, "TIMEOUT after 900s"
+    monkeypatch.setattr(sched, "_run_group", run)
+    monkeypatch.setattr(sched, "_blend_budget", lambda *a: 900)
+    assert sched.apply_model_blend(tmp_path, "strict", str(tmp_path)) == "failed_restored" and logic.read_text() == first
+    assert not half.exists() and health.read_text() == "old" and odds.read_text() == new_odds.read_text() == preview.read_text() == "new" and lock.stat().st_ino == inode   # 即場寫嘅新賠率唔准冚走
 
 
 def test_timeout_kills_grandchildren_before_returning(tmp_path):
