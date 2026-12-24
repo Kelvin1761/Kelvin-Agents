@@ -259,15 +259,19 @@ def _next_request(
         path = manifest_path(state_root / "runs", candidate.identity)
         if not path.exists():
             return candidate
+        following = replace(candidate, identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1))
+        if candidate.identity.attempt >= FORCE_ATTEMPT_CEILING:
+            return candidate
+        # 已經有下一個 attempt = 之前已經決定行過呢個；一律以最後一次嘅結果判斷，
+        # 否則「逾時兩次之後俾人中斷」會停喺中間嗰次，睇唔到最尾嗰個中斷。
+        if manifest_path(state_root / "runs", following.identity).exists():
+            candidate = following
+            continue
         existing = RunManifest.load(path)
         if existing.state not in TERMINAL_STATES:
             existing = _close_orphan(path, state_root, candidate)
-        if candidate.identity.attempt < FORCE_ATTEMPT_CEILING and _was_interrupted(existing):
-            candidate = replace(
-                candidate,
-                identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1),
-            )
-            continue
+        if _was_interrupted(existing):
+            return following
         exit_code = _last_exit_code(existing)
         if (
             existing.state is RunState.PARTIAL
@@ -410,6 +414,8 @@ def main(
     except ValueError as exc:
         parser.error(str(exc))
 
+    if not 1 <= args.attempt <= FORCE_ATTEMPT_CEILING:
+        parser.error(f"--attempt must be between 1 and {FORCE_ATTEMPT_CEILING}")
     identity = RunIdentity(domain, mode, target, slot, args.attempt)
     if args.warmup_lock_retry:
         if (domain, mode, slot, args.attempt, args.max_attempts, args.freshness_role) != (

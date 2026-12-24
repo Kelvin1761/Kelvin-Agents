@@ -429,6 +429,29 @@ def test_a_finished_startup_is_not_repeated_after_a_restart(tmp_path, monkeypatc
     assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 1
 
 
+def test_an_interruption_after_exhausted_retries_is_still_resumed(tmp_path):
+    identity = RunIdentity(Domain.HKJC, "recovery", date(2026, 9, 9), "09:00")
+    _interrupted(tmp_path, identity)
+    for attempt in (2, 3):
+        _write_manifest(tmp_path, replace(identity, attempt=attempt), RunState.PARTIAL, exit_code=75)
+    _interrupted(tmp_path, replace(identity, attempt=4))
+    request = RunRequest(identity, Operation.RECOVER)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 5
+
+
+def test_the_ceiling_holds_for_every_path(tmp_path):
+    identity = RunIdentity(Domain.AU, "morning", date(2026, 9, 9), "10:00")
+    for attempt in range(1, M.FORCE_ATTEMPT_CEILING + 1):
+        _write_manifest(tmp_path, replace(identity, attempt=attempt), RunState.PARTIAL, exit_code=75)
+    request = RunRequest(identity, Operation.PREDICT)
+    for force in (False, True):
+        chosen = M._next_request(request, tmp_path, RetryPolicy(max_attempts=99), force=force)
+        assert chosen.identity.attempt == M.FORCE_ATTEMPT_CEILING
+    with pytest.raises(SystemExit):
+        M.main(["--domain", "au", "--mode", "morning", "--attempt", "21", "--state-root", str(tmp_path), "--dry-run"],
+               now=datetime(2026, 9, 9, 10, tzinfo=SYDNEY), repo_root=REPO_ROOT)
+
+
 def test_immediate_retry_never_passes_the_ceiling():
     identity = RunIdentity(Domain.HKJC, "recovery", date(2026, 9, 9), "09:00", attempt=M.FORCE_ATTEMPT_CEILING)
     seen = []

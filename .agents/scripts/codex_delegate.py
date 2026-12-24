@@ -1280,6 +1280,8 @@ def check_claude_login(now: float | None = None) -> str:
         proc = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, timeout=60, env=env)
         data = json.loads(proc.stdout)
         logged_in = data["loggedIn"]
+        if not isinstance(logged_in, bool):
+            raise ValueError("loggedIn 唔係布林值")
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
         print(f"  Claude    讀唔到登入狀態：{type(exc).__name__}")
         return "unknown"

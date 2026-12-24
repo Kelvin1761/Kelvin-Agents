@@ -58,7 +58,7 @@ class ClaudeLoginTests(unittest.TestCase):
         self.assertEqual(self._check('{"loggedIn": true}'), ("ok", 0))
 
     def test_unreadable_status_never_claims_logged_out(self):
-        for text in ("", "not json", "[]", "{}"):
+        for text in ("", "not json", "[]", "{}", '{"loggedIn": null}', '{"loggedIn": "false"}'):
             self.assertEqual(self._check(text), ("unknown", 0))
 
 
