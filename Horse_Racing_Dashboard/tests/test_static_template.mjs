@@ -3483,7 +3483,7 @@ test('tennis header date box prevents YYYY-MM-DD wrapping at 375px without affec
   const template = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
   assert.match(template, /^\.sports-shell--tennis \.page-head>div:first-child\{min-width:0\}$/m);
   assert.match(template, /^\.sports-shell--tennis \.date\{white-space:nowrap;flex-shrink:0;max-width:none\}$/m);
-  assert.match(template, /@media \(max-width:480px\)\{[\s\S]*?\.sports-shell--tennis \.date\{padding:6px 10px;font-size:11px\}[\s\S]*?\.sports-shell--tennis \.date strong\{font-size:13px\}/);
+  assert.match(template, /@media \(max-width:480px\)\{[\s\S]*?\.sports-shell--tennis \.date\{padding:6px 10px;font-size:var\(--text-xs\)\}[\s\S]*?\.sports-shell--tennis \.date strong\{font-size:var\(--text-sm\)\}/);
 });
 
 test('learning board renders hypothesis context safely', () => {
