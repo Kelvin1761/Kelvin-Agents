@@ -381,8 +381,13 @@ def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
     return process.returncode, output
 
 
+_PROCESS_STARTED = time.monotonic()
+CONTROL_PLANE_SECONDS = 7200     # shared_wong_choi DEFAULT_RUN_TIMEOUT_SECONDS：夠鐘會斬走成個 run
+AFTER_BLEND_RESERVE = 2700       # 留畀快照、合約同 deploy（deploy 自己上限 1800 秒）
+
+
 def _blend_budget(meeting_dir: Path, now: datetime) -> float:
-    """重評秒數上限：最多 15 分鐘；臨近下一場就最多用剩餘時間三分一，唔夠 45 秒就唔做。
+    """重評秒數上限：最多 15 分鐘、臨近下一場最多用剩餘時間三分一、唔食入發佈要用嘅時間；唔夠 45 秒就唔做。
 
     重評係成個主程式再跑一次：11 場平時約 2–4 分鐘，部機忙嗰陣單係評分試過 10 分鐘以上。
     2026-12-24 用 240 秒上限，一日兩次超時退返未混合排名（I219）。
@@ -394,7 +399,8 @@ def _blend_budget(meeting_dir: Path, now: datetime) -> float:
         left = [s for s in ((datetime.fromisoformat(t) - now).total_seconds() for t in sealed["races"].values()) if s > 0]
     except (OSError, ValueError, KeyError, TypeError):
         return 0.0
-    return min(900.0, min(left) / 3) if left else 0.0
+    spare = CONTROL_PLANE_SECONDS - AFTER_BLEND_RESERVE - (time.monotonic() - _PROCESS_STARTED)
+    return max(0.0, min(900.0, min(left) / 3, spare)) if left else 0.0
 
 
 def _raw_scores(meeting_dir: Path) -> dict:
@@ -428,7 +434,9 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
         env["WC_HKJC_STATS_ROOT"] = stats_root
 
     def outputs():
-        return {p for p in meeting_dir.iterdir() if p.is_file() and p.name != "racing_run_log.jsonl"}
+        # 賠率歷史同鎖檔係即場程式同時寫緊，唔屬重評輸出：還原會冚走新賠率
+        return {p for p in meeting_dir.iterdir() if p.is_file() and p.name != "racing_run_log.jsonl"
+                and p.suffix != ".lock" and not p.name.startswith(("HKJC_Odds_", "HKJC_Exotic_", "."))}
 
     with tempfile.TemporaryDirectory(prefix="hkjc-blend-backup-") as backup:
         originals = outputs()
@@ -467,18 +475,23 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
     return f"applied_{used}_of_{len(states)}"
 
 
-def _notify_blend(meeting: dict, result: str) -> None:
-    """混合冇用齊就通知：呢次發佈嘅排名會同平時唔同，唔可以淨係寫 log。"""
+def _notify_blend(state: dict, meeting: dict, result: str) -> None:
+    """混合冇用齊就通知，唔可以淨係寫 log；同一場次同一結果只發一次。只講今次評分，發唔發佈仲未知。"""
+    record = state.setdefault("meetings", {}).setdefault(f"{meeting['date']}|{meeting['venue']}", {})
     used = re.fullmatch(r"applied_(\d+)_of_(\d+)", result)
     if used and used[1] == used[2] != "0":
+        record.pop("blend_notice", None)
+        return
+    if record.get("blend_notice") == result:
         return
     if used:
         what = f"{used[2]} 場入面得 {used[1]} 場用到合併試驗模型嘅排名，其餘用返原有模型"
     else:
         why = {"failed_restored": "重新評分失敗或者超時", "no_prediction": "攞唔到試驗模型預測",
-               "too_close": "太近開跑或者開跑時間未齊"}.get(result, "程式出錯")
-        what = f"今次用返原有模型排名，冇合併試驗模型（{why}）"
-    notify(f"⚠️ HKJC 混合排名｜{meeting['date']} {meeting['venue']}\n{what}。\n賽前更新照常發佈；下次更新會自動再試。")
+               "too_close": "剩餘時間唔夠，或者開跑時間未齊"}.get(result, "程式出錯")
+        what = f"今次評分用返原有模型排名，冇合併試驗模型（{why}）"
+    if notify(f"⚠️ HKJC 混合排名｜{meeting['date']} {meeting['venue']}\n{what}。"):
+        record["blend_notice"] = result
 
 
 def _shadow_deadline(meeting_dir: Path, now: datetime) -> float:
@@ -1713,7 +1726,7 @@ def _run_prerace_impl(
         log(f"⚠️ 新模型混合失敗：{type(exc).__name__}: {exc}")
     finally:
         frozen_stats.cleanup()
-    _notify_blend(meeting, blend_result)
+    _notify_blend(state, meeting, blend_result)
     try:
         with timed_prerace_step("snapshot"):
             snapshot = create_prediction_snapshot(meeting_dir, include_scratched_shadow=shadow_ok)
