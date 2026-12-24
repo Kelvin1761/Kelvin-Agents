@@ -535,7 +535,7 @@
       .bh-info { display: grid; grid-template-columns: 48px minmax(0,1fr); align-items: center; width: 100%; gap: 10px; }
       .bh-info:where(:has(.horse-silk:not(.horse-silk--missing))) { grid-template-columns: 40px 48px minmax(0,1fr); }
       .bh-name-en { overflow: hidden; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; }
-      .bh-meta { flex-wrap: nowrap; gap: 9px; }
+      .bh-meta { gap: 2px 9px; } .bh-meta-item { white-space: normal; }
       .bh-grades { width: 100%; box-sizing: border-box; justify-content: flex-start; padding-left: 58px; }
       :where(.bh-info:has(.horse-silk:not(.horse-silk--missing))) + .bh-grades { padding-left: 108px; }
       .bh-analysis { min-height: 44px; padding: 7px 11px; }
