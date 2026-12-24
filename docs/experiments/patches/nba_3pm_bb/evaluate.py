@@ -42,7 +42,9 @@ def load(ledger=None):
         if path.stem < START:
             continue
         with path.open(encoding='utf-8') as handle:
-            rows.extend(json.loads(line) for line in handle if line.strip())
+            # 只解讀下面用到嘅行；其他市場佔八成（I208，結果逐項一樣）。大括號唔夾（截斷）嘅行照解讀，等佢照樣報錯。
+            rows.extend(json.loads(line) for line in handle if line.strip() and (
+                '"fg3m"' in line or '"no_prediction"' in line or line.count('{') != line.count('}')))
     exclusions = {(r.get('target_date'), r.get('game_tag')) for r in rows if r.get('row_type') == 'no_prediction'}
     models, settlements = {}, {}
     for r in rows:

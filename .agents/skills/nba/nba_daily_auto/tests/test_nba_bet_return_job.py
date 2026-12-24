@@ -1,3 +1,4 @@
+import json
 import signal
 import sys
 from datetime import datetime, timezone
@@ -316,3 +317,52 @@ def test_busy_lock_still_deploys_ladbrokes_when_marker_exists(setup_job, monkeyp
     finally:
         os.close(fd)
     assert [c[0] for c in calls] == ['deploy']
+
+
+@pytest.mark.parametrize('broken,event_date,abbr,error', [
+    (False, None, None, None),                                          # 兩日都冇賽事
+    (False, '2026-12-26T01:00Z', 'BOS', None),                          # 有賽事但係第二日（悉尼）
+    (True, None, None, 'official schedule unavailable'),                # 讀唔到賽程
+    (False, 'TBD', 'BOS', 'official schedule unavailable'),             # 日期壞咗
+    (False, '2026-12-25T01:00Z', None, 'official schedule unavailable'),  # 目標日但讀唔到隊名
+    (False, '2026-12-25T01:00Z', 'BOS', 'complete production snapshot unavailable'),
+])
+def test_missing_snapshot_is_normal_only_when_no_games(setup_job, monkeypatch, tmp_path, broken, event_date, abbr, error):
+    import io
+    import nba_schedule
+    calls, frozen = setup_job
+    events = [] if event_date is None else [{'date': event_date, 'competitions': [{'competitors': [
+        {'homeAway': 'home', 'team': {'abbreviation': abbr}}, {'homeAway': 'away', 'team': {'abbreviation': 'LAL'}}]}]}]
+
+    def urlopen(req, timeout):
+        if broken:
+            raise OSError('down')
+        return io.BytesIO(json.dumps({'events': events}).encode())
+    monkeypatch.setattr(nba_schedule.request, 'urlopen', urlopen)
+    monkeypatch.setattr(job.schedule, 'load_espn_events', nba_schedule.load_espn_events)
+    monkeypatch.setattr(job.schedule, 'latest_snapshot', lambda *a, **kw: None)
+    root = tmp_path / 'snapshots'
+    monkeypatch.setattr(job.schedule, 'prediction_snapshot_dir', lambda folder: root)
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            job.run_day('2026-12-25')
+    else:
+        assert job.run_day('2026-12-25') == 'no_games'
+        (root / 'broken-manifest').mkdir(parents=True)                   # 有快照但壞咗，唔可以當冇賽事
+        with pytest.raises(RuntimeError, match='complete production snapshot unavailable'):
+            job.run_day('2026-12-25')
+        (root / 'broken-manifest').rmdir()
+        root.rmdir()
+        root.write_text('唔係資料夾')
+        with pytest.raises(NotADirectoryError):
+            job.run_day('2026-12-25')
+        monkeypatch.setattr(job.os, 'lstat', lambda path: (_ for _ in ()).throw(PermissionError('denied')))
+        with pytest.raises(PermissionError):
+            job.run_day('2026-12-25')
+    assert not frozen and not calls
+
+
+def test_confirm_empty_rejects_error_payload():
+    import nba_schedule
+    assert nba_schedule._every_event_is_another_day({'events': []}, '2026-12-25')
+    assert not nba_schedule._every_event_is_another_day({'events': [], 'errors': ['x']}, '2026-12-25')

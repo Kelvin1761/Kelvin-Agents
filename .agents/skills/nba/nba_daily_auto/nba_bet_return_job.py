@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import os
 import signal
 from datetime import date, timedelta
 from pathlib import Path
@@ -67,11 +68,23 @@ def run_day(day):
     if row is not None:
         return publish_frozen(day, row, folder)
     snapshot = schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION, include_partial=True)
-    if snapshot is None or schedule.snapshot_is_partial(snapshot):
-        raise RuntimeError('complete production snapshot unavailable')
     starts, reachable = schedule.load_espn_events(day)
     if not reachable:
         raise RuntimeError('official schedule unavailable')
+    if snapshot is None and not starts:
+        # 21:00 班冇波打就唔會抓價，冇快照係正常（I226）；但要官方賽程逐場判斷得到，
+        # 而且快照資料夾真係空（壞咗、讀唔到都唔算）先當冇賽事。
+        if schedule.load_espn_events(day, confirm_empty=True) != ({}, True):
+            raise RuntimeError('official schedule unavailable')
+        root = schedule.prediction_snapshot_dir(folder)
+        try:
+            os.lstat(root)
+        except FileNotFoundError:
+            return 'no_games'
+        if root.parent == folder and not any(root.iterdir()):   # 已搬去外置碟嘅唔可以當冇開過
+            return 'no_games'
+    if snapshot is None or schedule.snapshot_is_partial(snapshot):
+        raise RuntimeError('complete production snapshot unavailable')
     tags = [p.stem.removeprefix('Sportsbet_Odds_') for p in snapshot.glob('Sportsbet_Odds_*.json')]
     if not tags:
         raise RuntimeError('snapshot has no odds')
