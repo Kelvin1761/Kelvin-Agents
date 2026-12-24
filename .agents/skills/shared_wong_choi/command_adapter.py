@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import subprocess
@@ -17,7 +16,7 @@ from .contracts import (
     RunState,
     normalize_run_state,
 )
-from .control import RunManifest, manifest_path, single_run_lock
+from .control import RunManifest, manifest_path, run_lock_path, single_run_lock
 from .process_runner import run_bounded
 from . import run_log
 
@@ -145,10 +144,7 @@ class ManifestCommandAdapter(ABC):
         return str(payload.get("status") or payload.get("state") or "missing_status")
 
     def _lock_path(self, request: RunRequest) -> Path:
-        digest = hashlib.sha256(
-            request.identity.idempotency_key.encode("utf-8")
-        ).hexdigest()
-        return self.state_root / "locks" / f"{digest}.lock"
+        return run_lock_path(self.state_root, request.identity)
 
     def execute(self, request: RunRequest) -> OperationResult:
         command = self.command(request)

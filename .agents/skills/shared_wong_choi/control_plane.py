@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -29,7 +31,7 @@ if __package__ in (None, ""):
         RunRequest,
         RunState,
     )
-    from shared_wong_choi.control import RetryPolicy, RunManifest, manifest_path
+    from shared_wong_choi.control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock
     from shared_wong_choi.operational import operational_event
 else:
     from .adapters import create_adapter
@@ -42,7 +44,7 @@ else:
         RunRequest,
         RunState,
     )
-    from .control import RetryPolicy, RunManifest, manifest_path
+    from .control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock
     from .operational import operational_event
 
 
@@ -177,6 +179,48 @@ def _last_exit_code(manifest: RunManifest) -> int | None:
 FORCE_ATTEMPT_CEILING = 20
 
 
+def _boot_time() -> datetime | None:
+    """今次開機時間（macOS）；讀唔到就當唔知，維持舊行為。"""
+    try:
+        text = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"],
+                              capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"\bsec = (\d+)", text)
+    return datetime.fromtimestamp(int(match.group(1)), SYDNEY) if match else None
+
+
+def _was_interrupted(manifest: RunManifest) -> bool:
+    """重開機／登出／換版本中途斬停（唔係 code 自己衰）。"""
+    operations = manifest.payload.get("operations") or [{}]
+    return (manifest.state is RunState.FAILED
+            and operations[-1].get("status") == "adapter_exception:SchedulerTerminated")
+
+
+def _close_orphan(path: Path, state_root: Path, request: RunRequest) -> RunManifest:
+    """`running` 但冇人揸住嗰個 run 嘅鎖 = 程序已經死咗（斷電／SIGKILL），收返做「中斷」。
+
+    鎖喺建立 manifest 之前攞、成個 run 揸住，所以攞到鎖就證明冇程序跑緊。
+    """
+    with single_run_lock(run_lock_path(state_root, request.identity)) as acquired:
+        manifest = RunManifest.load(path)
+        if acquired and manifest.state is RunState.RUNNING:
+            message = "scheduler process died while the run was active"
+            manifest.record_operation(request.operation, "adapter_exception:SchedulerTerminated",
+                                      detail={"error": message})
+            manifest.transition(RunState.FAILED, error=f"SchedulerTerminated: {message}")
+        return manifest
+
+
+def _before_this_boot(manifest: RunManifest, boot: datetime | None) -> bool:
+    if boot is None or manifest.state not in TERMINAL_STATES:
+        return False
+    try:
+        return datetime.fromisoformat(manifest.payload["started_at"].replace("Z", "+00:00")) < boot
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _next_request(
     request: RunRequest,
     state_root: Path,
@@ -198,13 +242,27 @@ def _next_request(
 
     NBA warmup 另容許暫時失敗後嘅後續調用讀取新市場；其他排程政策保持不變。明確人手／復原調用
     有辦法開一個新 attempt。`--max-attempts` 同 `FORCE_ATTEMPT_CEILING` 照封頂。
+
+    俾人中途斬停嘅 run（SIGTERM，或者斷電死剩 `running`）唔係真 bug，同一時段再叫就開新
+    attempt；`startup` 係「每次開機」嘅工作，所以上次開機留低嘅結果唔會擋住今次。
+    2026-12-24：重開機後 HKJC startup 即刻 `duplicate_skipped`，沙田分析要人手補跑。
     """
     candidate = request
+    boot = _boot_time() if request.identity.mode == "startup" else None
     while True:
         path = manifest_path(state_root / "runs", candidate.identity)
         if not path.exists():
             return candidate
         existing = RunManifest.load(path)
+        if existing.state is RunState.RUNNING:
+            existing = _close_orphan(path, state_root, candidate)
+        if (candidate.identity.attempt < FORCE_ATTEMPT_CEILING
+                and (_was_interrupted(existing) or _before_this_boot(existing, boot))):
+            candidate = replace(
+                candidate,
+                identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1),
+            )
+            continue
         exit_code = _last_exit_code(existing)
         if (
             existing.state is RunState.PARTIAL

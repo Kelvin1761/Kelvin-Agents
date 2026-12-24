@@ -22,7 +22,7 @@ from shared_wong_choi.contracts import (  # noqa: E402
     RunRequest,
     RunState,
 )
-from shared_wong_choi.control import RetryPolicy  # noqa: E402
+from shared_wong_choi.control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock  # noqa: E402
 
 
 SYDNEY = ZoneInfo("Australia/Sydney")
@@ -238,7 +238,8 @@ def test_later_nba_warmup_resumes_after_exhausted_temporary_batch(tmp_path: Path
 def test_nba_warmup_preserves_success_failure_and_active_identity(tmp_path: Path, state, code) -> None:
     identity = RunIdentity(Domain.NBA, "pregame", date(2026, 10, 11), "21:00")
     _write_manifest(tmp_path, identity, state, exit_code=code)
-    assert M._next_request(RunRequest(identity, Operation.PREDICT), tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 1
+    with single_run_lock(run_lock_path(tmp_path, identity)):  # 真係跑緊嘅 run 一定揸住鎖
+        assert M._next_request(RunRequest(identity, Operation.PREDICT), tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 1
 
 
 def test_nba_warmup_recovery_is_bounded_and_other_slots_keep_policy(tmp_path: Path) -> None:
@@ -330,7 +331,8 @@ def test_hkjc_recovery_only_moves_past_failed(tmp_path, state, expected):
     identity = RunIdentity(Domain.HKJC, 'recovery', date(2026, 9, 9), '09:00')
     _write_manifest(tmp_path, identity, state)
     request = RunRequest(identity, Operation.PREDICT)
-    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == expected
+    with single_run_lock(run_lock_path(tmp_path, identity)):  # 真係跑緊嘅 run 一定揸住鎖
+        assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == expected
 
 
 def test_hkjc_recovery_third_identity_keeps_immediate_retry(tmp_path):
@@ -364,3 +366,59 @@ def test_warmup_retry_after_cutoff_noop(tmp_path, capsys, monkeypatch):
     output = json.loads(capsys.readouterr().out)
     assert code == 75 and output['reason'] == '過咗截止' and output['severity'] == 'critical'
     assert output['target_date'] == '2026-12-21'
+
+
+def _interrupted(root: Path, identity: RunIdentity) -> None:
+    manifest = RunManifest.create(manifest_path(root / "runs", identity), identity)
+    manifest.transition(RunState.RUNNING)
+    manifest.record_operation(Operation.RECOVER, "adapter_exception:SchedulerTerminated")
+    manifest.transition(RunState.FAILED, error="SchedulerTerminated: scheduler received SIGTERM")
+
+
+def test_an_interrupted_run_is_resumed_by_the_same_slot_and_is_bounded(tmp_path, monkeypatch):
+    """2026-12-24 重開機：HKJC startup 俾 SIGTERM 斬停，開機後即刻 duplicate_skipped。"""
+    identity = RunIdentity(Domain.HKJC, "startup", date(2026, 12, 24), "startup")
+    request, retry = RunRequest(identity, Operation.RECOVER), RetryPolicy(max_attempts=3)
+    monkeypatch.setattr(M, "_boot_time", lambda: None)
+    _interrupted(tmp_path, identity)
+    assert M._next_request(request, tmp_path, retry).identity.attempt == 2
+    for attempt in range(2, M.FORCE_ATTEMPT_CEILING + 1):
+        _interrupted(tmp_path, replace(identity, attempt=attempt))
+    assert M._next_request(request, tmp_path, retry).identity.attempt == M.FORCE_ATTEMPT_CEILING
+
+
+def test_a_dead_running_manifest_is_closed_and_resumed_but_a_live_one_is_not(tmp_path):
+    identity = RunIdentity(Domain.AU, "evening", date(2026, 12, 14), "22:00")
+    path = manifest_path(tmp_path / "runs", identity)
+    RunManifest.create(path, identity).transition(RunState.RUNNING)
+    request, retry = RunRequest(identity, Operation.PREDICT), RetryPolicy(max_attempts=3)
+    with single_run_lock(run_lock_path(tmp_path, identity)) as held:
+        assert held
+        assert M._next_request(request, tmp_path, retry).identity.attempt == 1
+        assert RunManifest.load(path).state is RunState.RUNNING
+    assert M._next_request(request, tmp_path, retry).identity.attempt == 2
+    closed = RunManifest.load(path)
+    assert closed.state is RunState.FAILED and closed.payload["errors"][0].startswith("SchedulerTerminated")
+
+
+@pytest.mark.parametrize("mode,slot,boot_hour,expected", [
+    ("startup", "startup", 17, 2),    # 今次開機之前做過 → 再補做
+    ("startup", "startup", 7, 1),     # 同一次開機重複啟動 → 照跳過
+    ("prerace", "11:00", 17, 1),      # 只限 startup
+])
+def test_startup_runs_once_per_boot(tmp_path, monkeypatch, mode, slot, boot_hour, expected):
+    identity = RunIdentity(Domain.HKJC, mode, date(2026, 12, 24), slot)
+    manifest = RunManifest.create(manifest_path(tmp_path / "runs", identity), identity,
+                                  at=datetime(2026, 12, 24, 8, tzinfo=SYDNEY))
+    manifest.transition(RunState.RUNNING)
+    manifest.transition(RunState.SUCCEEDED)
+    monkeypatch.setattr(M, "_boot_time", lambda: datetime(2026, 12, 24, boot_hour, tzinfo=SYDNEY))
+    request = RunRequest(identity, Operation.RECOVER)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == expected
+
+
+def test_boot_time_is_readable_on_this_mac():
+    if sys.platform != "darwin":
+        pytest.skip("macOS only")
+    boot = M._boot_time()
+    assert boot is not None and boot < datetime.now(SYDNEY)
