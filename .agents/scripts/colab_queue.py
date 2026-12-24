@@ -158,6 +158,25 @@ def touches_reserved(now, timeout):
     return False
 
 
+DISCONNECT_RETRIES = 3
+# Colab 工具自己嘅錯誤框之後先有呢句；研究 code 自己拋嘅錯唔會跟住個框尾。
+DISCONNECTED = re.compile(r'╯\s*\nRuntimeError: Connection was lost\.')
+
+
+def disconnected(record):
+    return record.get('error_stage') in ('install', 'exec') and bool(DISCONNECTED.search(record.get('error') or ''))
+
+
+def forgive_disconnect(job):
+    """斷線唔係研究 code 錯：唔計嘗試次數，但有上限同退避（每次都會用點數）。夠數就照計。"""
+    if job.get('disconnect_retries', 0) >= DISCONNECT_RETRIES:
+        return False
+    job['disconnect_retries'] = job.get('disconnect_retries', 0) + 1
+    job['attempts'] = max(0, job['attempts'] - 1)
+    job['next_try_at'] = time.time() + 300 * 2 ** (job['disconnect_retries'] - 1)
+    return True
+
+
 def uses_gpu(job):
     return job['args'].get('gpu', 'none') != 'none' or bool(job['args'].get('gpu_fallbacks'))
 
@@ -718,6 +737,9 @@ class Queue:
                             job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
                         outputs_ok = self.outputs_ok(job, record)
                         execution_ok = record.get('execution_ok', code == 0) and outputs_ok
+                        lost = not execution_ok and disconnected(record)
+                        if lost and status == 'stopped':
+                            lost = forgive_disconnect(job)
                         if execution_ok and status == 'stopped':
                             target = 'done'
                         elif status != 'stopped':
@@ -726,8 +748,13 @@ class Queue:
                             target = 'pending'
                         else:
                             target = 'failed'
+                        if lost and status != 'stopped':
+                            # 停機未核實就留喺 running：recover 確認部機停咗先排返隊。放入 failed 會俾下游當真失敗。
+                            job['process_start'] = 'ended'     # 今次工作已完，下一轉 recover 先會處理
+                            atomic(path, job)
+                            continue
                         self.move(path, target, job)
-                        if code and not execution_ok and (not capacity or job['capacity_retries'] >= 20) and result != 3:
+                        if code and not execution_ok and not lost and (not capacity or job['capacity_retries'] >= 20) and result != 3:
                             result = 1
                     if completed and self.after_job:
                         try:
@@ -815,6 +842,8 @@ class Queue:
                     target = 'done'
                 else:
                     job['error'] = job.get('error') or 'worker died; reservation retained'
+                    if record and disconnected(record):
+                        forgive_disconnect(job)
                     target = 'failed' if job['attempts'] >= job['max_attempts'] else 'pending'
                 job['shutdown'] = status
                 self.move(path, target, job)

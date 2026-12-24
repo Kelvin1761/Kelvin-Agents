@@ -1363,3 +1363,91 @@ def test_tick_stops_taking_jobs_after_time_budget(env, monkeypatch):
     q.job_runner = job
     q.run_once(limit=1)
     assert len(q.items('done')) == 1 and len(q.items('pending')) == 1
+
+
+LOST = '│ ❱ 305 │ raise RuntimeError("Connection was lost.") │\n╰──────╯\nRuntimeError: Connection was lost.\n'
+
+
+def lose(stage='exec', error=LOST):
+    def run(args):
+        args.result_record = {'error': error, 'error_stage': stage, 'owned': True}
+        return 1
+    return run
+
+
+@pytest.mark.parametrize('stage', ['install', 'exec'])
+def test_disconnect_does_not_use_attempts_but_is_capped(env, stage):
+    q, _, _, add = env
+    add('one')
+    q.job_runner = lose(stage)
+    for n in range(1, cq.DISCONNECT_RETRIES + 1):
+        now = time.time()
+        assert q.run_once() == 0
+        path, job = q.items('pending')[0]
+        assert (job['attempts'], job['disconnect_retries']) == (0, n)
+        assert job['next_try_at'] >= now + 300 * 2 ** (n - 1)
+        assert len(job['charges']) == n                 # 點數照計，唔准當冇用過
+        job['next_try_at'] = 0
+        cq.atomic(path, job)
+    for left in ('pending', 'failed'):                  # 夠上限之後照計嘗試次數（呢度上限 2 次）
+        assert q.run_once() == 1
+        assert len(q.items(left)) == 1
+    assert q.items('failed')[0][1]['attempts'] == 2
+
+
+@pytest.mark.parametrize('stage,error', [
+    ('exec', 'ValueError: bad data\nRuntimeError: Connection was lost.\n'),
+    ('exec', LOST.replace('Connection was lost', 'Something else')),
+    ('download', LOST),
+])
+def test_other_errors_still_use_attempts(env, stage, error):
+    q, _, _, add = env
+    add('one')
+    q.job_runner = lose(stage, error)
+    assert q.run_once() == 1
+    job = q.items('pending')[0][1]
+    assert job['attempts'] == 1 and 'disconnect_retries' not in job
+
+
+def write_lost_record(q, job):
+    (q.root / 'colab_jobs.jsonl').write_text(json.dumps(
+        {'session_name': job['session_name'], 'ok': False, 'owned': True, 'error': LOST, 'error_stage': 'exec'}) + '\n')
+
+
+def test_disconnect_with_unverified_stop_requeues_after_unblock(env, monkeypatch):
+    q, fake, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    fake.stop_works = False
+
+    def run(args):
+        fake.names.add(args.session_name)
+        return lose()(args)
+    q.job_runner = run
+    assert q.run_once() == 3
+    write_lost_record(q, q.items('running')[0][1])
+    assert not q.items('failed')                        # 入 failed 會俾下游寫死做失敗、重試成功又唔報
+    assert q.recover(unblock=True) == 3                 # 部機仲喺度：唔准排返隊
+    assert not q.items('pending') and not q.items('failed')
+    charges = len(q.items('running')[0][1]['charges'])
+    fake.stop_works = True
+    assert q.recover(unblock=True) == 0
+    job = q.items('pending')[0][1]
+    assert (job['attempts'], job['disconnect_retries'], job['shutdown']) == (0, 1, 'stopped')
+    assert job['next_try_at'] > time.time() and len(job['charges']) == charges
+    assert not q.items('running') and not q.items('failed')
+
+
+def test_worker_death_after_disconnect_does_not_use_attempt(env, monkeypatch):
+    q, _, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    path, job = q.items('pending')[0]
+    now = time.time()
+    job.update(pid=1, process_start='dead', started=now - 60, session_name='wcq-one-x', session_reserved=True, attempts=1,
+               exit_code=1, error=LOST)
+    q.move(path, 'running', job)
+    write_lost_record(q, job)
+    assert q.recover() == 0
+    job = q.items('pending')[0][1]
+    assert (job['attempts'], job['disconnect_retries']) == (0, 1) and job['next_try_at'] > now
