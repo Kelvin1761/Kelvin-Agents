@@ -439,7 +439,7 @@ def test_an_interruption_after_exhausted_retries_is_still_resumed(tmp_path):
     assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 5
 
 
-@pytest.mark.parametrize("first,code", [(RunState.SUCCEEDED, 0), (RunState.PARTIAL, 0), (RunState.FAILED, 1)])
+@pytest.mark.parametrize("first,code", [(RunState.SUCCEEDED, 0), (RunState.BLOCKED, 0), (RunState.PARTIAL, 0), (RunState.FAILED, 1)])
 @pytest.mark.parametrize("second", ["interrupted", "temporary"])
 def test_a_later_attempt_does_not_unlock_a_success_lock_skip_or_real_failure(tmp_path, first, code, second):
     """成功後人手 --force 中斷，或者 NBA 撞鎖補跑（attempt 2）失敗，普通調用都唔可以開第 3 次。"""
