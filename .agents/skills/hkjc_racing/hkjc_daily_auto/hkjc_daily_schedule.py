@@ -382,7 +382,11 @@ def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
 
 
 def _blend_budget(meeting_dir: Path, now: datetime) -> float:
-    """重評秒數上限：正常約 20 秒；臨近下一場就最多用剩餘時間三分一，唔夠 45 秒就唔做。"""
+    """重評秒數上限：最多 15 分鐘；臨近下一場就最多用剩餘時間三分一，唔夠 45 秒就唔做。
+
+    重評係成個主程式再跑一次：11 場平時約 2–4 分鐘，部機忙嗰陣單係評分試過 10 分鐘以上。
+    2026-12-24 用 240 秒上限，一日兩次超時退返未混合排名（I219）。
+    """
     try:   # 開跑時間只信正式排位表；有場次讀唔到就唔做
         sealed = json.loads(_sealed_race_start_times(meeting_dir, now))
         if sealed["missing"]:
@@ -390,7 +394,7 @@ def _blend_budget(meeting_dir: Path, now: datetime) -> float:
         left = [s for s in ((datetime.fromisoformat(t) - now).total_seconds() for t in sealed["races"].values()) if s > 0]
     except (OSError, ValueError, KeyError, TypeError):
         return 0.0
-    return min(240.0, min(left) / 3) if left else 0.0
+    return min(900.0, min(left) / 3) if left else 0.0
 
 
 def _raw_scores(meeting_dir: Path) -> dict:
@@ -461,6 +465,20 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
     used = sum(bool(s.get("applied")) for s in states)
     log(f"新模型混合：{used}/{len(states)} 場用咗（預測{'已更新' if refreshed else '未更新，沿用排位冇變嘅上一份'}）")
     return f"applied_{used}_of_{len(states)}"
+
+
+def _notify_blend(meeting: dict, result: str) -> None:
+    """混合冇用齊就通知：呢次發佈嘅排名會同平時唔同，唔可以淨係寫 log。"""
+    used = re.fullmatch(r"applied_(\d+)_of_(\d+)", result)
+    if used and used[1] == used[2] != "0":
+        return
+    if used:
+        what = f"{used[2]} 場入面得 {used[1]} 場用到合併試驗模型嘅排名，其餘用返原有模型"
+    else:
+        why = {"failed_restored": "重新評分失敗或者超時", "no_prediction": "攞唔到試驗模型預測",
+               "too_close": "太近開跑或者開跑時間未齊"}.get(result, "程式出錯")
+        what = f"今次用返原有模型排名，冇合併試驗模型（{why}）"
+    notify(f"⚠️ HKJC 混合排名｜{meeting['date']} {meeting['venue']}\n{what}。\n賽前更新照常發佈；下次更新會自動再試。")
 
 
 def _shadow_deadline(meeting_dir: Path, now: datetime) -> float:
@@ -1686,14 +1704,16 @@ def _run_prerace_impl(
                     log(shadow_output[-500:])
     except Exception as exc:  # observation must never block the production run
         log(f"⚠️ scratched starts shadow 失敗：{type(exc).__name__}: {exc}")
+    blend_result = "failed"
     try:   # 一定要喺退出對照之後（佢同純引擎輸出逐位比較）、快照之前
         with timed_prerace_step("model_blend") as step:
             step["result"] = "failed"
-            step["result"] = apply_model_blend(meeting_dir, gate_mode, frozen_stats.name)
+            step["result"] = blend_result = apply_model_blend(meeting_dir, gate_mode, frozen_stats.name)
     except Exception as exc:  # noqa: BLE001 — 混合永遠唔可以阻住現有模型發佈
         log(f"⚠️ 新模型混合失敗：{type(exc).__name__}: {exc}")
     finally:
         frozen_stats.cleanup()
+    _notify_blend(meeting, blend_result)
     try:
         with timed_prerace_step("snapshot"):
             snapshot = create_prediction_snapshot(meeting_dir, include_scratched_shadow=shadow_ok)
