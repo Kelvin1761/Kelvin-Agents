@@ -29,6 +29,9 @@ def test_sealed_wins_over_preview_and_scratch_updates_field(tmp_path):
     assert not two["final"] and two["scratched"]
     assert three["reason"] == "abandoned"
     assert four["reason"] == "not_sealed"
+    write("Race_Start_Times.json", {"races": {"1": 1, "2": None, "3": FUTURE, "4": 1}, "abandoned": ["3"]})
+    untimed = build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]
+    assert untimed["start_time"] is None and untimed["number"] == "1"  # 冇開跑時間唔好整冧成欄
     write("AU_Refund_Pick_Settlement.json", {"rows": [{"race": "1", "result": "third", "actual_runners": 6}]})
     assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][0]["runners"] == 6
     (folder / "AU_Refund_Pick.json").write_text("{")

@@ -50,12 +50,13 @@ def build(root, status_file, *, tier=lambda venue: "country", now=None):
             races = []
             for no in sorted((times.get("races") or {}), key=int):
                 item = sealed.get(no) or preview.get(no) or {"status": "no_pick", "reason": "no_prices"}
-                row = {"race": int(no), "start_time": times["races"][no], "final": no in sealed}
+                start = times["races"][no]
+                row = {"race": int(no), "start_time": start, "final": no in sealed}
                 if no in {str(n) for n in times.get("abandoned") or []}:
                     row["reason"] = "abandoned"
                 elif sealed_doc.get("unreadable"):
                     row["reason"] = "unreadable"
-                elif no not in sealed and times["races"][no] <= now.timestamp():
+                elif no not in sealed and isinstance(start, (int, float)) and start <= now.timestamp():
                     row["reason"] = "not_sealed"
                 elif item.get("horse_number"):
                     out = scratched.get(no, set())
