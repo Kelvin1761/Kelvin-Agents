@@ -33,7 +33,7 @@ def control_root() -> Path:
 def _read(p: Path):
     try:
         return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, RecursionError):      # UnicodeError 係 ValueError 一種；疊得太深會爆 RecursionError
         return None
 
 
@@ -53,6 +53,28 @@ def colab_next_steps(root: Path) -> list[dict]:
     rows = d.get("items") if isinstance(d, dict) else None
     return [{k: r.get(k) for k in ("title", "meaning", "next", "next_text", "step", "at")}
             for r in (rows if isinstance(rows, list) else [])[:12] if isinstance(r, dict)]
+
+
+def weekly_scorecards(root: Path) -> list[dict]:
+    """每週輪值成績單（weekly_scorecard.py 寫），最新 6 張有效嘅；期間讀唔到嘅照列出，唔好靜靜少一張。"""
+    out, good = [], 0
+    for path in sorted((root / "learning" / "weekly_scorecards").glob("????-??-??.json"), reverse=True)[:14]:
+        r = _read(path)
+        parts = r.get("sections") if isinstance(r, dict) else None      # 同 weekly_scorecard.valid 一樣：有一段壞就當成張壞
+        if (not isinstance(parts, list) or not isinstance(r.get("todo"), list) or r.get("day") != path.stem or not isinstance(r.get("name"), str)
+                or r.get("notify") not in ("pending", "sending", "sent", "unknown")
+                or not all(isinstance(s, list) and len(s) == 2 and isinstance(s[1], list) for s in parts)):
+            out.append({"day": path.stem, "name": "成績單讀唔到", "ok": False, "sections": [], "todo": ["檔案損壞，要重新產生"]})
+            continue
+        rows = [[str(s[0]), [str(x) for x in s[1]]] for s in parts]
+        todo = [str(x) for x in r["todo"]] + (["Telegram 通知未確認送到"] if r.get("notify") != "sent" else [])
+        if r.get("ok") is not True and not r["todo"]:
+            todo.insert(0, "檢查未過，睇下面內容")
+        out.append({"day": path.stem, "name": r["name"], "ok": not todo, "sections": rows, "todo": todo})
+        good += 1
+        if good == 6:
+            break
+    return out
 
 
 DAILY_PLATFORMS = (("hkjc", "香港馬"), ("au", "澳洲馬"), ("nba", "NBA"), ("tennis", "網球"))
@@ -524,4 +546,5 @@ def export_learning_board(root: Path | None = None) -> dict:
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
             "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap, "auto_follow": _optional_dict(root / "self_repair" / "boards.json"),
             "dimension_check": dimension_check(root),
-            "colab_next_steps": colab_next_steps(root)}
+            "colab_next_steps": colab_next_steps(root),
+            "weekly_scorecards": weekly_scorecards(root)}

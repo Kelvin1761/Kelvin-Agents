@@ -13,10 +13,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 SYDNEY = ZoneInfo('Australia/Sydney')
-# 唔收：自動維修自己、人／AI 手寫、發佈同派工工具（嗰啲屬於開緊嗰個 session，自動去修會郁到人哋分支）、bot。
+# 唔收：自動維修自己、人／AI 手寫、發佈同派工工具（嗰啲屬於開緊嗰個 session，自動去修會郁到人哋分支）、bot、
+# 每週輪值例行成績單（rota_card；出卡失敗嘅警報寄件人係 weekly_scorecard，照收）。
 EXCLUDED_SENDERS = ('self_repair', 'tell_kelvin', 'auto_approve_release', 'scoped_release', 'release_manager',
                     'central_wong_choi',
-                    'codex_delegate', 'colab_queue', 'telegram_bot', 'pytest')
+                    'codex_delegate', 'colab_queue', 'telegram_bot', 'pytest', 'rota_card')
 
 
 def _atomic(path, data):
