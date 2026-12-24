@@ -40,6 +40,10 @@ frozen Logic fixtures carry no `margin`, so the new code path never ran.
 Coverage for that layer lives in
 `au_wong_choi_auto/tests/test_pace_figure_individualised.py`.
 
+2026-12-24（變異測試 K14④）：將 HKJC `scoring.py` 細項加減分改 10%，37 個有 20 個冇任何測試發覺，
+因為樣本由已計好嘅細項分開始。所以另外凍結引擎 package 入面**所有函數以外嘅賦值同語句**
+（`scoring_constants.json`）：邊個常數變咗就紅燈兼印出名。函數入面寫死嘅數字仍然唔喺保護範圍。
+
 Rule of thumb: green here means "the combination maths did not move".  It does
 NOT mean "scoring did not move".
 
@@ -47,13 +51,15 @@ Usage
 -----
     python golden_scoring.py --platform au --record    # after an INTENDED change
     python golden_scoring.py --platform au             # verify
+    python golden_scoring.py --platform au --record-constants   # 淨係常數改咗（唔重抽樣本馬）
 
 One platform per process: AU and HKJC both ship a top-level `scoring` module.
 """
 from __future__ import annotations
 
 import argparse
-import glob
+import ast
+import hashlib
 import importlib
 import json
 import random
@@ -93,6 +99,89 @@ def load(platform: str):
     scoring = importlib.import_module(f"{package}.scoring")
     matrix_mapper = importlib.import_module(f"{package}.matrix_mapper")
     return scoring, matrix_mapper
+
+
+class _Skeleton(ast.NodeTransformer):
+    """去走函數內容同說明字串；函數以外嘅 code、預設參數同裝飾器照留。"""
+
+    def visit_FunctionDef(self, node):
+        node.body = []
+        return node
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Expr(self, node):
+        return ast.Pass() if isinstance(node.value, ast.Constant) else self.generic_visit(node)
+
+
+def _tree(node) -> str:
+    """語法樹轉文字。唔用 ast.unparse／ast.dump：3.9 同 3.12 出嘅字唔同。"""
+    if isinstance(node, ast.AST):
+        fields = ((k, v) for k, v in ast.iter_fields(node) if k not in ("ctx", "kind", "type_comment", "type_params"))
+        return type(node).__name__ + "(" + ",".join(f"{k}={_tree(v)}" for k, v in fields) + ")"
+    if isinstance(node, list):
+        return "[" + ",".join(map(_tree, node)) + "]"
+    return repr(node)
+
+
+def _flatten(node, path: str, out: dict) -> None:
+    """dict 逐個 key 拆開，咁先印得出係邊個數變咗；其餘照原樣記。"""
+    if isinstance(node, ast.Dict) and node.keys:
+        for key, value in zip(node.keys, node.values):
+            _flatten(value, f"{path}[{ast.unparse(key) if key is not None else '**'}]", out)
+        return
+    out[path] = ast.unparse(node)
+
+
+def engine_constants(engine: Path) -> dict[str, str]:
+    """引擎 package 每個 module 函數以外嘅 code（讀 source，唔使 import、唔讀資料）。
+
+    每個檔一個骨架指紋：任何改動（數字、標籤、次序、if／del）都會變。
+    另外逐個列出賦值，淨係為咗印得出邊個變咗。
+    """
+    out: dict[str, str] = {}
+    for path in sorted(engine.rglob("*.py")):
+        module = path.relative_to(engine).as_posix()
+        tree = _Skeleton().visit(ast.parse(path.read_text(encoding="utf-8")))
+        out[f"{module}:<骨架>"] = hashlib.sha256(_tree(tree).encode("utf-8")).hexdigest()[:16]
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    if not any(isinstance(x, ast.comprehension) for x in ast.walk(node)):    # 3.9／3.12 寫法唔同，靠骨架
+                        _flatten(node.value, f"{module}:{ast.unparse(target)}", out)
+    return out
+
+
+def constants_path(platform: str) -> Path:
+    return PLATFORMS[platform]["golden"].with_name("scoring_constants.json")
+
+
+def record_constants(platform: str) -> int:
+    values = engine_constants(PLATFORMS[platform]["engine"])
+    path = constants_path(platform)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(values, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"記錄咗 {len(values)} 個評分常數 → {path}")
+    return 0
+
+
+def verify_constants(platform: str) -> list[str]:
+    path = constants_path(platform)
+    if not path.exists():
+        return [f"未有常數基準：{path}（先跑 --record-constants）"]
+    want = json.loads(path.read_text(encoding="utf-8"))
+    got = engine_constants(PLATFORMS[platform]["engine"])
+    diff = {k: f"  • {k}：{want.get(k, '（冇）')} → {got.get(k, '（剷走咗）')}"
+            for k in sorted(set(want) | set(got)) if want.get(k) != got.get(k)}
+    # 只由骨架判變咗未；逐項文字係俾人睇，3.9 同 3.12 嘅 ast.unparse 出字可以唔同（例如 lambda）。
+    # 所以淨係列骨架有變嗰啲檔案。
+    moved = {k.split(":", 1)[0] for k in diff if k.endswith(":<骨架>")}
+    diff = [text for k, text in diff.items() if k.split(":", 1)[0] in moved]
+    if not diff:
+        return []
+    more = [f"  …仲有 {len(diff) - 40} 個冇列出"] if len(diff) > 40 else []
+    return [f"{len(diff)} 個評分常數變咗：", *diff[:40], *more, "", "如果係你想要嘅（入分改動要過 model-regression-gate），跑：",
+            f"  python3 .agents/skills/shared_racing/scripts/golden_scoring.py --platform {platform} --record-constants"]
 
 
 def score_one(scoring, matrix_mapper, features: dict) -> dict:
@@ -190,7 +279,7 @@ def record(platform: str) -> int:
 def verify(platform: str, quiet: bool = False) -> tuple[int, list[str]]:
     path = PLATFORMS[platform]["golden"]
     if not path.exists():
-        return 2, [f"未有基準檔：{path}（先跑 --record）"]
+        return 1, [f"未有基準檔：{path}（先跑 --record）"]
     golden = json.loads(path.read_text(encoding="utf-8"))
     scoring, matrix_mapper = load(platform)
 
@@ -258,11 +347,19 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
     parser.add_argument("--record", action="store_true")
+    parser.add_argument("--record-constants", action="store_true")
     args = parser.parse_args(argv)
 
     if args.record:
-        return record(args.platform)
+        return record(args.platform) or record_constants(args.platform)
+    if args.record_constants:
+        return record_constants(args.platform)
     status, messages = verify(args.platform)
+    constants = verify_constants(args.platform)
+    if constants:
+        status, messages = 1, messages + constants     # 冇基準都係紅燈，唔准當 SKIP
+    else:
+        print(f"✅ {args.platform.upper()} 評分常數：冇變")
     if messages:
         print(f"\n❌ {args.platform.upper()} 評分 golden 唔一致\n")
         print("\n".join(messages))
