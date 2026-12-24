@@ -1216,6 +1216,63 @@ def test_benter_place_revokes_missing_evidence_and_alerts(tmp_path, monkeypatch)
     assert len(messages) == 2 and 'evidence_missing' in messages[-1]
 
 
+@pytest.mark.parametrize('broken', ['evidence', 'evaluate'])
+@pytest.mark.parametrize('failure', ['false', 'raise'])
+def test_benter_place_alert_is_resent_until_delivered(tmp_path, monkeypatch, broken, failure):
+    import hkjc_benter_place_forward as forward
+    t = _test('benter_place')
+    monkeypatch.setattr(tracker, 'FORWARD_TESTS', (t,))
+    monkeypatch.setattr(tracker, '_registered_tests', lambda *a, **kw: ())
+    monkeypatch.setattr(tracker, '_registered_child', lambda timeout: ({}, [], {}))
+    monkeypatch.setattr(tracker, '_forward_board', lambda: (_ for _ in ()).throw(RuntimeError('no board')))
+    def evaluate(*args):
+        if broken == 'evaluate':
+            raise ValueError('broken')
+        return {'count': 0, 'evidence': {}, 'rejected_evidence': []}
+    monkeypatch.setattr(forward, 'evaluate', evaluate)
+    old = {'verdict': 'PASS', 'line': '舊判決', 'evidence': {'day': ['x']}}
+    state = {tracker.STATE_KEY: {'judged': {t.key: old}}}
+    tries, delivered, saved = [], [], []
+    def notify(text):
+        tries.append(text)
+        if len(tries) == 1:
+            if failure == 'raise':
+                raise OSError('offline')
+            return False
+        delivered.append(text)
+        return True
+    def run():
+        tracker.remind(state, root=tmp_path, ledger_path=None, notify=notify,
+                       persist=lambda: saved.append(json.loads(json.dumps(state))))
+    run()
+    inner = state[tracker.STATE_KEY]
+    # 發唔出：唔當已通知、會再試；判決就算通知失敗都已經撤回兼存好
+    assert not delivered and t.key not in inner.get('benter_place_alerts', {})
+    assert t.key in tracker.refresh_errors(state)
+    assert t.key in saved[0][tracker.STATE_KEY]['benter_place_revoked']
+    if broken == 'evidence':
+        assert inner['benter_progress'][t.key]['error'] == 'evidence_missing'
+    run()
+    run()
+    assert len(delivered) == 1 and '判決已撤回' in delivered[0]
+    assert (t.key in tracker.refresh_errors(state)) is (broken == 'evaluate')
+
+
+def test_benter_place_save_failure_after_delivery_is_not_an_evaluation_error(tmp_path, monkeypatch):
+    import hkjc_benter_place_forward as forward
+    t = _test('benter_place')
+    monkeypatch.setattr(forward, 'evaluate', lambda *a: {'count': 0, 'evidence': {}, 'rejected_evidence': []})
+    state = {'judged': {t.key: {'verdict': 'PASS', 'evidence': {'day': ['x']}}}}
+    sent = []
+    def persist():
+        if sent:
+            raise OSError('disk')
+    tracker._judge_benter_place(t, state, tmp_path, lambda: 'now', lambda m: sent.append(m) or True, persist)
+    assert len(sent) == 1 and 'evidence_missing' in sent[0]
+    assert state['benter_progress'][t.key]['error'] == 'evidence_missing'
+    assert state['benter_place_alerts'][t.key] == 'evidence_missing'
+
+
 def test_benter_v2_old_judgement_does_not_block_freeze(tmp_path, monkeypatch):
     import hkjc_benter_forward as forward
     t = _test('benter_stage2_v2')

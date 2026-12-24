@@ -56,15 +56,22 @@ def test_schedule_restores_engine_output_on_failure(tmp_path, monkeypatch, mode)
     logic = tmp_path / "Race_1_Logic.json"; first = _logic(60.0); logic.write_text(first); calls = []
     (tmp_path / "evaluation_summary.json").write_text("old")
     if mode != "no_file": (tmp_path / "Model_Blend.json").write_text("{}")
-    def run(cmd, *, timeout, env_overlay):
+    def run(cmd, *, timeout, env_overlay, hold_lock=False):
         calls.append((Path(cmd[1]).name, cmd, env_overlay))
         if Path(cmd[1]).name == "hkjc_model_blend_live.py":
             return {"killed": 124, "reused": 1, "no_file": 1}.get(mode, 0), "x"
         logic.write_text(_logic(61.0 + (mode == "drift"), 1.0, True))
+        scoring.write_text("new"); odds.write_text("T-30"); new_odds.write_text("T-30")   # 獨立賠率程序喺重評期間寫入
         (tmp_path / "Race_1_Extra.json").write_text("{}"); (tmp_path / "evaluation_summary.json").write_text("new")
         if mode == "crash": raise RuntimeError("boom")
         if mode == "corrupt": logic.write_text("{half")   # 返零但輸出讀唔到
         return (1 if mode == "bad_exit" else 0), "x"
+    odds, new_odds = tmp_path / "HKJC_Odds_History.json", tmp_path / "HKJC_Benter_Preview.json"
+    lock = tmp_path / ".hkjc-odds-history.lock"; lock.touch(); inode = lock.stat().st_ino
+    scoring = tmp_path / "HKJC_Auto_Scoring.csv"; scoring.write_text("old")
+    odds.write_text("T-60")
+    sent = []
+    monkeypatch.setattr(sched, "notify", lambda m, **k: sent.append(m) or True)
     monkeypatch.setattr(sched, "_run_group", run)
     monkeypatch.setattr(sched, "_blend_budget", lambda *a: 240)
     stats = tmp_path / "stats"; stats.mkdir()
@@ -84,8 +91,11 @@ def test_schedule_restores_engine_output_on_failure(tmp_path, monkeypatch, mode)
     if mode in ("bad_exit", "crash", "drift", "corrupt"):
         assert logic.read_text() == first and not (tmp_path / "Race_1_Extra.json").exists()
         assert (tmp_path / "evaluation_summary.json").read_text() == "old"
+        assert odds.read_text() == new_odds.read_text() == "T-30"
+        assert scoring.read_text() == "old" and lock.stat().st_ino == inode
     else:
         assert result == "applied_1_of_1"
+    assert len(sent) == (mode in ("bad_exit", "drift"))
 
 
 @pytest.mark.parametrize("failures,calls", [(1, 2), (2, 2)])
@@ -136,7 +146,7 @@ def test_budget_uses_official_card_times(tmp_path, monkeypatch):
     sealed = {"missing": [], "races": {str(i): f"2026-12-23T1{i}:00:00+00:00" for i in (1, 2)}}
     monkeypatch.setattr(sched, "_sealed_race_start_times", lambda *a: json.dumps(sealed).encode())
     at = lambda h, m: sched._blend_budget(tmp_path, dt.datetime(2026, 12, 23, h, m, tzinfo=dt.timezone.utc))
-    assert at(1, 0) == 240 and at(10, 55) == 100 and at(10, 58) == 40 and at(11, 1) == 240 and at(12, 1) == 0
+    assert at(1, 0) == 480 and at(10, 55) == 100 and at(10, 58) == 40 and at(11, 1) == 480 and at(12, 1) == 0
     sealed["missing"] = ["3"]
     assert at(1, 0) == 0
 
@@ -155,3 +165,23 @@ def test_timeout_kills_grandchildren_before_returning(tmp_path):
     assert code == 124
     time.sleep(3)
     assert not target.exists()
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_killed_scheduler_leaves_lock_with_surviving_child(tmp_path, hold):
+    """主排程俾人 SIGKILL：未收工嘅重評子程序要繼續揸住主鎖，收工先放（I196）。"""
+    import fcntl, os, signal, subprocess, time
+    lock_path, ready = tmp_path / "s.lock", tmp_path / "ready"
+    child = f"import time,pathlib; pathlib.Path({str(ready)!r}).touch(); time.sleep(3)"
+    code = (f"import sys; sys.path.insert(0, {str(Path(sched.__file__).parent)!r}); import hkjc_daily_schedule as s\n"
+            f"lock = open({str(lock_path)!r}, 'a'); s._acquire_lock(lock, 0); s._PIPELINE_LOCK_FD = lock.fileno()\n"
+            f"s._run_group([sys.executable, '-c', {child!r}], timeout=30, env_overlay={{}}, hold_lock={hold})")
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if ready.exists(): break
+        time.sleep(.1)
+    assert ready.exists()
+    parent.send_signal(signal.SIGKILL); parent.wait()
+    with lock_path.open("a") as lock:
+        assert (sched._acquire_lock(lock, 0) is None) == hold
+        assert sched._acquire_lock(lock, 15) is not None

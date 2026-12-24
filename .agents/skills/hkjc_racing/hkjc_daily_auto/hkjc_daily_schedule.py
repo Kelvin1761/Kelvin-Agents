@@ -356,13 +356,21 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
     return completed.returncode, output
 
 
-def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
-    """同 run_cmd，但逾時／中斷會殺成組程序，返回之後冇子程序仲會寫檔。"""
+_PIPELINE_LOCK_FD: int | None = None   # main() 攞到主鎖之後先設
+
+
+def _run_group(cmd, *, timeout: float, env_overlay: dict, hold_lock: bool = False) -> tuple[int, str]:
+    """同 run_cmd，但逾時／中斷會殺成組程序，返回之後冇子程序仲會寫檔。
+
+    主排程俾人強殺（SIGKILL）就執行唔到收尾；`hold_lock` 令子程序一齊揸住主鎖，
+    佢未收工，補跑嗰班就攞唔到鎖，唔會兩邊同時寫同一場次（I196）。
+    """
+    held = (_PIPELINE_LOCK_FD,) if hold_lock and _PIPELINE_LOCK_FD is not None else ()
     log("$ " + " ".join(str(part) for part in cmd))
     env = {**os.environ, **env_overlay}
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(PROJECT_ROOT), env.get("PYTHONPATH", ""))))
     process = subprocess.Popen([str(part) for part in cmd], cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, start_new_session=True, encoding="utf-8", errors="replace")
+                               stderr=subprocess.STDOUT, start_new_session=True, encoding="utf-8", errors="replace", pass_fds=held)
     try:
         try:
             output, _ = process.communicate(timeout=timeout)
@@ -382,7 +390,8 @@ def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
 
 
 def _blend_budget(meeting_dir: Path, now: datetime) -> float:
-    """重評秒數上限：正常約 20 秒；臨近下一場就最多用剩餘時間三分一，唔夠 45 秒就唔做。"""
+    """重評秒數上限：9 場實測 93–150 秒（2026-12-23），11 場加低優先權試過 240 秒都唔夠（12-24，I183）；
+    上限 480 秒（再長會令排位班等鎖逾時），臨近下一場就最多用剩餘時間三分一，唔夠 45 秒就唔做。"""
     try:   # 開跑時間只信正式排位表；有場次讀唔到就唔做
         sealed = json.loads(_sealed_race_start_times(meeting_dir, now))
         if sealed["missing"]:
@@ -390,7 +399,7 @@ def _blend_budget(meeting_dir: Path, now: datetime) -> float:
         left = [s for s in ((datetime.fromisoformat(t) - now).total_seconds() for t in sealed["races"].values()) if s > 0]
     except (OSError, ValueError, KeyError, TypeError):
         return 0.0
-    return min(240.0, min(left) / 3) if left else 0.0
+    return min(480.0, min(left) / 3) if left else 0.0
 
 
 def _raw_scores(meeting_dir: Path) -> dict:
@@ -424,7 +433,9 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
         env["WC_HKJC_STATS_ROOT"] = stats_root
 
     def outputs():
-        return {p for p in meeting_dir.iterdir() if p.is_file() and p.name != "racing_run_log.jsonl"}
+        # 賠率抓取係獨立程序，重評期間照寫佢嘅 HKJC_*（賠率歷史、預覽、冷門盤）同鎖檔；還原唔可以蓋走佢哋（I183 覆核）
+        return {p for p in meeting_dir.iterdir() if p.is_file() and p.name != "racing_run_log.jsonl"
+                and (p.name == "HKJC_Auto_Scoring.csv" or not p.name.startswith((".", "HKJC_")))}
 
     with tempfile.TemporaryDirectory(prefix="hkjc-blend-backup-") as backup:
         originals = outputs()
@@ -438,7 +449,7 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
         problem = "crashed"
         try:
             code, output = _run_group([sys.executable, str(HKJC_ORCHESTRATOR), str(meeting_dir), "--skip-extract", "--skip-facts",
-                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=budget, env_overlay=env)
+                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=budget, env_overlay=env, hold_lock=True)
             if code:
                 problem = output[-300:] or f"rc={code}"
             else:   # 核對過先清 problem：讀分拋例外都要行還原
@@ -456,6 +467,7 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
                     os.replace(temp, p)
     if problem:
         log(f"⚠️ 新模型混合重評失敗，已還原現有模型輸出：{problem}")
+        notify(f"⚠️ 香港 {meeting_dir.name}：新模型重評失敗，今次排名暫時用返舊模型。原因：{problem[-150:]}")
         return "failed_restored"
     states = [json.loads(p.read_text(encoding="utf-8")).get("python_auto_model_blend") or {} for p in sorted(meeting_dir.glob("Race_*_Logic.json"))]
     used = sum(bool(s.get("applied")) for s in states)
@@ -1692,6 +1704,7 @@ def _run_prerace_impl(
             step["result"] = apply_model_blend(meeting_dir, gate_mode, frozen_stats.name)
     except Exception as exc:  # noqa: BLE001 — 混合永遠唔可以阻住現有模型發佈
         log(f"⚠️ 新模型混合失敗：{type(exc).__name__}: {exc}")
+        notify(f"⚠️ 香港 {meeting_dir.name}：新模型混合出錯（{type(exc).__name__}），通常會用返舊模型排名，請核實今次輸出")
     finally:
         frozen_stats.cleanup()
     try:
@@ -3333,6 +3346,7 @@ def _catch_up_fixed(state: dict, state_path: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _PIPELINE_LOCK_FD
     _PRERACE_STEPS.clear()
     args = parse_args(argv)
     target_date = hk_today()
@@ -3391,6 +3405,7 @@ def main(argv: list[str] | None = None) -> int:
         meeting = _meeting_from_url(args.meeting_url) if args.meeting_url else None
         if args.mode in {"postrace", "weekly", "startup"}:
             _mark_forward_dirty(args.state_file)
+        _PIPELINE_LOCK_FD = lock.fileno()
         try:
             if args.mode == "watch":
                 code = run_watch(state, args.state_file, meeting=meeting)
@@ -3434,6 +3449,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.mode in {"postrace", "weekly", "startup"}:
                 _mark_forward_dirty(args.state_file)
             _clear_holder(lock_path)
+            _PIPELINE_LOCK_FD = None
     # 冇嘢要補嘅 recovery 一日約 40 轉，每轉都揸住主鎖重讀成個語料，會擋住排位班；
     # 有真補跑、postrace 同 weekly 照樣即刻計。
     idle_recovery = (args.mode == "recovery" and _CONTROL_OUTCOME.get("status") == "dormant"
