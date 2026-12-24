@@ -290,6 +290,8 @@ L10 次數／avg／med／SD／CoV 標籤，喺 reflector 行係 None。extractor
   `prop_tracker`（包括凍結證據），容差 1e-9。重播唔一樣就係改咗模型，要行 `model-regression-gate`。
 - **歷史重播要剔走「同一場」**：`player_match_history` 嘅日期有時早過賽程日（來源用賽事開始日），直接用「日期早過今場」會食咗自己賽果。
   一定要剔走同一對球員喺賽程日 −13 至 +1 日內嘅往績，並且唔准退用 `players.overall_elo`（係現時值）。2026 年舊賽程未清走之前，歷史判斷只用 2021–2025 研究表。
+- **用舊賠率做研究一律經 `tennis_wc.select.clean_price.clean_prematch_prices`**：只取第一個賽前快照，用原始頁面核對 A/B 方向
+  同開波時間，走地價、賽果衝突、身份唔符、方向調轉（2026-10-09 或之前有 79 行）全部剔走並報原因。唔好自己寫 `MIN(id)`。
 - 未證實賺錢：唔落真錢，`store/live_bets.py` 只收精選、每注最多 0.5 單位。
 
 ## HKJC / AU Reflectors
