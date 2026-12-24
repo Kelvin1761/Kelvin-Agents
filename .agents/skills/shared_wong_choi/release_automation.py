@@ -146,6 +146,67 @@ MAX_REPLAYS = 3
 _EXPIRY_MARKERS = ("approval expired", "changed while approval gate was running")
 
 
+# 換生產版係直接 fast-forward 排程行緊嘅 checkout；長班中途先開嘅子程式會食到新 code（I190）。
+# 啟用前等相關旺財把 run 鎖放返，最多等一個鐘；AU 夜更可以過 7 個鐘，所以逾時照舊啟用並寫明，唔會卡死發佈。
+SCHEDULE_WAIT_SECONDS = float(os.environ.get("WC_RELEASE_SCHEDULE_WAIT_SECONDS", "3600"))
+SCHEDULE_POLL_SECONDS = 20.0
+
+
+def _schedule_lock(domain: str, root: Path) -> Path | None:
+    """嗰個旺財排程自己用緊嘅 run 鎖；搵唔到就 None。"""
+    skills = root / ".agents" / "skills"
+    if domain == "hkjc":
+        return skills / "hkjc_racing/hkjc_daily_auto/state/hkjc_daily_state.lock"
+    if domain == "nba":
+        return skills / "nba/nba_daily_auto/state/nba_daily_schedule.lock"
+    if domain == "au":
+        marker = root / ".wongchoi_au_data_root"
+        text = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
+        return Path(text).expanduser() / ".au_daily_schedule.lock" if text else None
+    if domain == "tennis":
+        for label in DOMAIN_LABELS["tennis"]:
+            path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
+            plist, _error = _load_plist(path) if path.exists() else (None, None)
+            if plist and any(str(arg).startswith(f"{root}/") for arg in plist.get("ProgramArguments") or []):
+                logs = (plist.get("EnvironmentVariables") or {}).get("TENNIS_LOG_DIR")
+                if logs:
+                    return Path(logs) / "tennis_daily_schedule.lock"
+        return root / "tennis-wong-choi/data/logs/tennis_daily_schedule.lock"
+    return None
+
+
+def _lock_is_held(path: Path) -> bool:
+    """只試一試即刻放手：唔揸住，免得排程撞到我哋嘅鎖而跳過一班。"""
+    try:
+        with path.open("rb") as handle:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def _wait_for_schedules(domains, roots) -> dict:
+    """等相關旺財嘅長班跑完先換程式；逾時都會返回，由結果講明邊個仲跑緊。"""
+    locks = {domain: _schedule_lock(domain, Path(roots[domain])) for domain in domains}
+    started = time.monotonic()
+    next_update = 0.0
+    while True:
+        busy = [domain for domain, path in locks.items() if path and _lock_is_held(path)]
+        waited = time.monotonic() - started
+        if not busy or not waited < SCHEDULE_WAIT_SECONDS:
+            return {"waited_seconds": round(waited, 1), "still_running": busy,
+                    "unknown_locks": [domain for domain, path in locks.items() if path is None]}
+        if waited >= next_update:       # 定時出聲：看門狗見冇輸出冇 CPU 會當死咗
+            print(f"⏳ 已等 {waited:.0f} 秒：{', '.join(busy)} 排程跑完先換生產版（最多 {SCHEDULE_WAIT_SECONDS / 60:.0f} 分鐘）",
+                  file=sys.stderr, flush=True)
+            next_update = waited + 60
+        time.sleep(min(SCHEDULE_POLL_SECONDS, SCHEDULE_WAIT_SECONDS - waited))
+
+
 def _git_out(repo: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, text=True, capture_output=True, check=True).stdout
 
@@ -269,6 +330,8 @@ def auto_approve_release(
                 result["replayed_from"] = replayed
             # Docs/tests still have no production activation side effects.
             if manifest["policy"]["risk"] != "docs_tests":
+                result["schedule_wait"] = _wait_for_schedules(
+                    manifest.get("activation_plan", {}).get("production_sync_domains") or [], roots)
                 activation = activate_release(
                     repo, state_root, selector=selector, actor=actor,
                     production_roots=roots, notify=False,
@@ -291,6 +354,8 @@ def auto_approve_release(
             + f"\n{manifest.get('message') or ''}\ncommit：{manifest['commit'][:12]}"
             + f"\nmerge：{result['status']} · activation：{result['activation']}"
             + "\n預期結果（非已量度改善）：\n" + "\n".join(expected)
+            + (f"\n等咗一個鐘 {'、'.join(result['schedule_wait']['still_running'])} 排程仲未完，照換版；嗰班可能新舊程式混用"
+               if (result.get("schedule_wait") or {}).get("still_running") else "")
             + (f"\n原因：{result['error']}" if result.get("error") else ""),
             dry_run=False,
         )

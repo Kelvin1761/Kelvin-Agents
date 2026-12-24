@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import fcntl
 import json
+import plistlib
 from pathlib import Path
 
 import pytest
@@ -182,3 +184,76 @@ def test_generated_hkjc_cache_survives_sync_and_rollback(repo):
     assert (production / cache).read_text() == runtime
     release_activation._rollback_checkout(production, base)
     assert (production / cache).read_text() == runtime
+
+
+def hold(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("w")
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return handle
+
+
+def test_activation_waits_until_running_schedule_releases_its_lock(tmp_path, monkeypatch):
+    handle = hold(release_automation._schedule_lock("nba", tmp_path))
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        handle.close()          # 嗰班跑完
+    monkeypatch.setattr(release_automation.time, "sleep", sleep)
+    result = release_automation._wait_for_schedules(["nba", "hkjc"], {"nba": tmp_path, "hkjc": tmp_path})
+    assert len(sleeps) == 1 and result["still_running"] == [] and result["unknown_locks"] == []
+
+
+def test_schedule_wait_is_bounded_and_names_who_is_still_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(release_automation, "SCHEDULE_WAIT_SECONDS", 0.0)
+    with hold(release_automation._schedule_lock("hkjc", tmp_path)):
+        result = release_automation._wait_for_schedules(["nba", "hkjc"], {"nba": tmp_path, "hkjc": tmp_path})
+    assert result["still_running"] == ["hkjc"]
+
+
+def test_probe_never_keeps_or_creates_a_schedule_lock(tmp_path):
+    path = release_automation._schedule_lock("nba", tmp_path)
+    assert release_automation._lock_is_held(path) is False and not path.exists()
+    hold(path).close()
+    assert release_automation._lock_is_held(path) is False
+    hold(path).close()          # 試完之後排程照攞到
+
+
+def test_schedule_locks_follow_each_domain_runtime(tmp_path, monkeypatch):
+    assert release_automation._schedule_lock("au", tmp_path) is None
+    (tmp_path / ".wongchoi_au_data_root").write_text(f"{tmp_path}/data\n")
+    assert release_automation._schedule_lock("au", tmp_path) == tmp_path / "data/.au_daily_schedule.lock"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert release_automation._schedule_lock("tennis", tmp_path) == (
+        tmp_path / "tennis-wong-choi/data/logs/tennis_daily_schedule.lock")
+    label = next(iter(release_automation.DOMAIN_LABELS["tennis"]))
+    plist = tmp_path / "Library/LaunchAgents" / f"{label}.plist"
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(plistlib.dumps({"ProgramArguments": [f"{tmp_path}/run.sh"],
+                                      "EnvironmentVariables": {"TENNIS_LOG_DIR": f"{tmp_path}/logs"}}))
+    assert release_automation._schedule_lock("tennis", tmp_path) == tmp_path / "logs/tennis_daily_schedule.lock"
+
+
+def test_lock_paths_match_the_schedulers_own_source():
+    """排程改咗把鎖而呢度冇跟，就會靜靜變返唔等。"""
+    skills = Path(release_automation.__file__).resolve().parents[1]
+    hkjc = (skills / "hkjc_racing/hkjc_daily_auto/hkjc_daily_schedule.py").read_text(encoding="utf-8")
+    assert 'DEFAULT_STATE = STATE_DIR / "hkjc_daily_state.json"' in hkjc and '.with_suffix(".lock")' in hkjc
+    assert 'STATE_DIR / "nba_daily_schedule.lock"' in (
+        skills / "nba/nba_daily_auto/nba_daily_schedule.py").read_text(encoding="utf-8")
+    assert 'Path(AU_RACING) / ".au_daily_schedule.lock"' in (
+        skills / "au_racing/au_daily_auto/au_daily_schedule.py").read_text(encoding="utf-8")
+    assert 'LOCK_NAME = "tennis_daily_schedule.lock"' in (
+        skills.parents[1] / "tennis-wong-choi/scripts/tennis_daily_schedule.py").read_text(encoding="utf-8")
+
+
+def test_release_waits_for_schedules_before_activation_starts(repo, monkeypatch):
+    enable(repo)
+    order = []
+    monkeypatch.setattr(release_automation, "_wait_for_schedules", lambda domains, roots: order.append("wait") or {
+        "waited_seconds": 0.0, "still_running": [], "unknown_locks": []})
+    monkeypatch.setattr(release_activation, "activate_release",
+                        lambda *args, **kwargs: order.append("activate") or {"status": "activated"})
+    assert release(repo)["schedule_wait"]["still_running"] == []
+    assert order == ["wait", "activate"]
