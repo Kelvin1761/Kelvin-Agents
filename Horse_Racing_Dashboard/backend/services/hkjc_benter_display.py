@@ -42,6 +42,19 @@ def _load_hkjc_stage2_constants():
 HKJC_WIN_V2_SWITCH_DAY, WIN_CODE_VERSION = _load_hkjc_stage2_constants()
 
 
+def _load_hkjc_place_constants():
+    tree = ast.parse(_HKJC_STAGE2_SCRIPT.with_name('hkjc_benter_place.py').read_text(encoding='utf-8'))
+    found = {
+        node.targets[0].id: ast.literal_eval(node.value) for node in tree.body
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id in ('PLACE_V2_SWITCH_DAY', 'CODE_VERSION')
+    }
+    return found['PLACE_V2_SWITCH_DAY'], found['CODE_VERSION']
+
+
+PLACE_V2_SWITCH_DAY, PLACE_CODE_VERSION = _load_hkjc_place_constants()
+
+
 def _iso_day(value):
     if not isinstance(value, str) or len(value) != 10:
         return None
@@ -103,24 +116,18 @@ def _build_hkjc_arm_status(rows, events):
         'last_skip': _summarize_hkjc_skips(win_rows, ('void', 'settle_error')),
     }
 
-    # hkjc_pla_t10 (no v2 switch; read code_version from sealed rows, fallback 'v1')
-    pla_versions = [
-        r['code_version'] for r in rows
-        if r.get('kind') == 'place_seal' and r.get('arm') == 'hkjc_pla_t10'
-        and isinstance(r.get('code_version'), str) and r['code_version']
-    ]
-    pla_cv = pla_versions[-1] if pla_versions else 'v1'
+    # hkjc_pla_t10 (v2 switch on PLACE_V2_SWITCH_DAY)
+    pla_cv = PLACE_CODE_VERSION
     pla_days = set()
     for (day, _venue_key, _race_no), group in events.items():
         day_iso = _iso_day(day)
-        if not day_iso:
+        if not day_iso or day_iso < PLACE_V2_SWITCH_DAY:
             continue
         if any(r.get('arm') in (None, 'hkjc_pla_t10') for r in group.get('place_void', []) + group.get('place_settle_error', [])):
             continue
         seals = [
             s for s in group.get('place_seal', [])
-            if s.get('arm') == 'hkjc_pla_t10'
-            and ((s.get('code_version') if isinstance(s.get('code_version'), str) and s.get('code_version') else 'v1') == pla_cv)
+            if s.get('arm') == 'hkjc_pla_t10' and s.get('code_version') == pla_cv
         ]
         results = [r for r in group.get('place_result', []) if r.get('arm') == 'hkjc_pla_t10']
         if len(seals) == 1 and len(results) == 1:
@@ -129,9 +136,12 @@ def _build_hkjc_arm_status(rows, events):
         r for r in rows
         if r.get('kind') in ('place_seal', 'place_result', 'place_void', 'place_settle_error')
         and r.get('arm') in (None, 'hkjc_pla_t10')
+        and (d := _iso_day(r.get('date'))) is not None and d >= PLACE_V2_SWITCH_DAY
     ]
     pla_n, pla_judged = progress(board.get('benter_place', {}) if board is not None else None, len(pla_days))
-    pla_phase, pla_label = phase_and_label(pla_n, today_s=today_s, judged=pla_judged)
+    if pla_n is not None:
+        pla_n = min(pla_n, len(pla_days))  # 總板未更新前仲係舊版日數，唔可以多過帳入面新版日數
+    pla_phase, pla_label = phase_and_label(pla_n, today_s=today_s, switch_day=PLACE_V2_SWITCH_DAY, judged=pla_judged)
     pla_status = {
         'arm': 'hkjc_pla_t10',
         'code_version': pla_cv,

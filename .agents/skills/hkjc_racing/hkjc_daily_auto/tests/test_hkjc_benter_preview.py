@@ -119,14 +119,15 @@ def test_seals_match_pre_refactor_bytes(tmp_path, monkeypatch, scenario):
     monkeypatch.setitem(sys.modules, 'hkjc_benter_stage2', win)
     monkeypatch.setitem(sys.modules, 'hkjc_benter_place', place)
     win.run_for_meeting(meeting, data_root=tmp_path)
-    # WIN adds its code version; all prior evidence and PLA bytes are unchanged.
+    # 兩邊只准版本號唔同；其他證據同 PLA bytes 完全不變。
     old_lines = expected.splitlines(keepends=True)
-    new_lines = ledger.read_bytes().splitlines(keepends=True)
+    new_bytes = ledger.read_bytes().replace(place.CODE_VERSION.encode(), old_place.CODE_VERSION.encode())
+    new_lines = new_bytes.splitlines(keepends=True)
     assert [line for line in new_lines if json.loads(line).get('arm') == 'hkjc_pla_t10'] == [
         line for line in old_lines if json.loads(line).get('arm') == 'hkjc_pla_t10']
     assert any(json.loads(line).get('arm') == 'hkjc_pla_t10' for line in old_lines) == (scenario not in ('placeholder', 'place_closed'))
     old_rows = [json.loads(line) for line in old_lines]
-    new_rows = [json.loads(line) for line in ledger.read_bytes().splitlines()]
+    new_rows = [json.loads(line) for line in new_lines]
     for row in new_rows:
         if row['kind'] == 'seal':
             assert row.pop('code_version') == win.WIN_CODE_VERSION

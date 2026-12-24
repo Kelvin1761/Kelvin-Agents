@@ -164,6 +164,8 @@ def _integration_meeting(tmp_path, monkeypatch, result_name=None):
     monkeypatch.setattr(m, 'HKJC_WIN_V2_SWITCH_DAY', '2026-01-01')
     import hkjc_benter_stage2 as imported_stage
     monkeypatch.setattr(imported_stage, 'HKJC_WIN_V2_SWITCH_DAY', '2026-01-01')
+    import hkjc_benter_place as imported_place
+    monkeypatch.setattr(imported_place, 'PLACE_V2_SWITCH_DAY', '2026-01-01')
     sys.path.insert(0, str(path.parents[4] / '.agents/skills/shared_racing/scripts'))
     import model_probability as model
     monkeypatch.setattr(model, 'model_id', lambda platform: 'v1')
@@ -232,6 +234,8 @@ def test_fit_uses_only_settled_prior_same_version(tmp_path):
 @pytest.mark.parametrize('value', [999, 1000, 0, -1, 1, None, float('nan'), float('inf'), True, False])
 @pytest.mark.parametrize('arm', ['win', 'place'])
 def test_invalid_price_skips_entire_market(value, arm):
+    if arm == 'place' and value is not True and value == 1:
+        pytest.skip('位置賠率 1.0 係馬會最低派彩，v2 照收（I199）')
     import hkjc_benter_place as place
     runners = ['1', '2', '3', '4']
     pool = {'runners': {n: {'win': 4, 'place': 2} for n in runners}}

@@ -4,6 +4,8 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+import pytest
+
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -65,7 +67,7 @@ def _hkjc_settled_day_rows(day_s: str, *, races=(1, 2), win_v2=True):
         rows.extend([
             win_seal,
             {**key, 'kind': 'result', 'winner_no': '1', 'winner_name': '好馬'},
-            {**key, 'kind': 'place_seal', 'arm': 'hkjc_pla_t10', 'code_version': 'hkjc-place-code-v1',
+            {**key, 'kind': 'place_seal', 'arm': 'hkjc_pla_t10', 'code_version': hkjc_display.PLACE_CODE_VERSION if win_v2 else 'hkjc-place-code-v1',
              'k': 2, 'runners': runners},
             {**key, 'kind': 'place_result', 'arm': 'hkjc_pla_t10',
              'placed': [{'no': '1', 'name': '好馬'}, {'no': '2', 'name': '另一匹'}]},
@@ -214,6 +216,7 @@ def test_au_missing_files_defaults_to_zero_without_error(tmp_path, monkeypatch):
 
 def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch):
     switch = date.fromisoformat(hkjc_display.HKJC_WIN_V2_SWITCH_DAY)
+    monkeypatch.setattr(hkjc_display, 'PLACE_V2_SWITCH_DAY', switch.isoformat())
 
     # 1. Missing file before switch day
     monkeypatch.setattr(hkjc_display, 'hk_today', lambda: switch - timedelta(days=1))
@@ -225,10 +228,10 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
     assert arms['hkjc_win_t10']['label'] == _switch_label(hkjc_display.HKJC_WIN_V2_SWITCH_DAY)
     assert arms['hkjc_win_t10']['code_version'] == hkjc_display.WIN_CODE_VERSION
     assert arms['hkjc_win_t10']['last_skip'] is None
-    assert arms['hkjc_pla_t10']['phase'] == 'warmup'
+    assert arms['hkjc_pla_t10']['phase'] == 'pre_switch'
     assert arms['hkjc_pla_t10']['settled_days'] == 0
-    assert arms['hkjc_pla_t10']['label'] == '累積緊 0／20 個賽日，夠數先校準'
-    assert arms['hkjc_pla_t10']['code_version'] == 'v1'
+    assert arms['hkjc_pla_t10']['label'] == _switch_label(switch.isoformat())
+    assert arms['hkjc_pla_t10']['code_version'] == hkjc_display.PLACE_CODE_VERSION
     assert arms['hkjc_pla_t10']['last_skip'] is None
 
     # 2. Missing file after switch day -> both warmup 0/20
@@ -255,9 +258,9 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
     assert arms['hkjc_win_t10']['label'] == '累積緊 5／20 個賽日，夠數先校準'
     assert arms['hkjc_win_t10']['last_skip'] == '退賽 1 場'
     assert arms['hkjc_pla_t10']['phase'] == 'warmup'
-    assert arms['hkjc_pla_t10']['settled_days'] == 6  # 1 pre-switch + 5 post-switch
-    assert arms['hkjc_pla_t10']['label'] == '累積緊 6／20 個賽日，夠數先校準'
-    assert arms['hkjc_pla_t10']['code_version'] == 'hkjc-place-code-v1'
+    assert arms['hkjc_pla_t10']['settled_days'] == 5  # 舊版嗰日唔計
+    assert arms['hkjc_pla_t10']['label'] == '累積緊 5／20 個賽日，夠數先校準'
+    assert arms['hkjc_pla_t10']['code_version'] == hkjc_display.PLACE_CODE_VERSION
     assert arms['hkjc_pla_t10']['last_skip'] is None
 
     # 4. Judging 25 days
@@ -284,6 +287,24 @@ def test_hkjc_pre_switch_warmup_judging_judged_and_missing(tmp_path, monkeypatch
         assert arms[arm]['phase'] == 'judging'
         assert arms[arm]['settled_days'] == 60
         assert arms[arm]['label'] == '等緊評估'
+
+
+@pytest.mark.parametrize('stale_board', [False, True])
+def test_hkjc_place_v1_days_never_shown_as_v2_progress(tmp_path, monkeypatch, stale_board):
+    # 覆核 12-24：未有 v2 封印、又冇總板時，舊版兩日唔可以當新版進度。
+    assert (hkjc_display.PLACE_V2_SWITCH_DAY, hkjc_display.PLACE_CODE_VERSION) == ('2026-12-26', 'hkjc-place-code-v2')
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path))
+    if stale_board:
+        (tmp_path / 'hkjc.json').write_text(json.dumps({'domain': 'hkjc', 'tests': [
+            {'key': 'benter_place', 'count': 2, 'minimum': 60, 'unit': '賽日', 'status': 'collecting'}]}))
+    rows = _hkjc_settled_day_rows('2026-12-20', win_v2=False) + _hkjc_settled_day_rows('2026-12-23', win_v2=False)
+    _write_jsonl(tmp_path / 'HKJC_Benter_Stage2.jsonl', rows)
+    payload = {'meetings': [], 'races': {}}
+    for today, label in ((date(2026, 12, 25), '新版12月26日起計'), (date(2026, 12, 26), '累積緊 0／20 個賽日，夠數先校準')):
+        monkeypatch.setattr(hkjc_display, 'hk_today', lambda today=today: today)
+        hkjc_display.attach_hkjc_benter(payload, tmp_path)
+        arm = _by_arm(payload['hkjc_benter_arm_status'])['hkjc_pla_t10']
+        assert (arm['settled_days'], arm['label']) == (0, label)
 
 
 def test_tracker_published_progress_and_decision(tmp_path, monkeypatch):
