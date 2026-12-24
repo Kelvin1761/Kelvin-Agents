@@ -325,14 +325,13 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
 
 
 def _parlay_leg(race, field, dist, order, start):
-    """The model's first pick with the chances its win and place tickets settle on."""
-    top = order[0]
-    places = 3 if len(field) >= 7 else 2
-    podium = dist["Trifecta"].items()
-    return {"race": int(race["race_number"]), "number": top, "name": field[top]["horse_name"],
+    """位置 Q 一膽兩腳，連中彩機率（同一份頭三分佈計）。"""
+    from ticket_preview import qp_banker
+    banker, legs = qp_banker(dist["QP"], sorted(field))
+    return {"race": int(race["race_number"]), "banker": banker, "legs": legs,
             "start_at": start.isoformat(), "field": [[n, field[n]["horse_name"]] for n in order],
-            "win": math.fsum(p for k, p in podium if k[0] == top),
-            "place": math.fsum(p for k, p in podium if top in k[:places])}
+            "qp": [dist["QP"][tuple(sorted((banker, n)))] for n in legs],
+            "any": math.fsum(p for k, p in dist["Trifecta"].items() if banker in k and set(legs) & set(k))}
 
 
 def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, card_races=None):
@@ -428,7 +427,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
         if (region == "hkjc" and "parlay_preview" not in meta and leaders and len(leaders) == len(runnable)
                 and numbers == {str(n) for n in range(1, len(races) + 1)}
                 and numbers >= {str(n) for n in card_races or ()}):
-            from ticket_preview import parlay
-            ticket = parlay(leaders)
+            from ticket_preview import qp_parlay
+            ticket = qp_parlay(leaders)
             if ticket:
                 meta["parlay_preview"] = {**ticket, "analyst": analyst}
