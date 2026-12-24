@@ -756,3 +756,10 @@ def test_au_trial_feed_is_whitelisted_and_failure_is_isolated():
     def fail(root, status_file):
         raise RuntimeError('test')
     assert run(fail)[0] == {'status': 'unavailable'}
+
+
+def test_one_missing_start_time_keeps_the_rest_of_the_meeting(tmp_path):
+    (tmp_path / generate_static.RACE_START_TIMES_FILE).write_text(
+        json.dumps({"races": {"1": None, "2": 4070908800, "3": "x"}, "abandoned": [3]}))
+    meeting = SimpleNamespace(folder_paths={"Kelvin": tmp_path}, region="au")
+    assert generate_static._read_race_start_times(meeting) == ({"2": 4070908800}, {"3"})

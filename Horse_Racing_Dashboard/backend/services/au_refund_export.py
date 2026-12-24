@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+
+MAX_EPOCH = 32_503_680_000  # 公元 3000 年
 
 
 def _read(path):
@@ -18,15 +22,43 @@ def _read(path):
         return {"unreadable": True}
 
 
+def _is_price(value):
+    return type(value) in (int, float) and math.isfinite(value) and value > 1
+
+
 def _latest_scratched(folder):
-    """每場各自最近一張有名單嘅快照。"""
+    """每場各自最近一張有名單嘅快照：{場次: (記錄時間, {馬號})}。壞咗嘅快照略過，唔影響其他。"""
     out = {}
-    for snap in sorted((s for s in _read(folder / "Odds.json").get("snapshots") or [] if isinstance(s, dict)),
-                       key=lambda s: str(s.get("captured_at"))):
-        for no, field in (snap.get("field") or {}).items():
+    snaps = _read(folder / "Odds.json").get("snapshots")
+    for snap in sorted((s for s in (snaps if isinstance(snaps, list) else []) if isinstance(s, dict)),
+                       key=lambda s: str(s.get("captured_at") or "")):
+        fields = snap.get("field")
+        for no, field in fields.items() if isinstance(fields, dict) else ():
             if isinstance(field, dict) and isinstance(field.get("scratched"), list):
-                out[str(no)] = {str(n) for n in field["scratched"]}
+                out[str(no)] = (str(snap.get("captured_at") or ""), {str(n) for n in field["scratched"]})
     return out
+
+
+def _start(value):
+    """合理嘅開跑時間先用；離譜數字會令瀏覽器顯示唔到成頁。"""
+    return value if type(value) in (int, float) and 0 < value < MAX_EPOCH else None
+
+
+def late_scratched(root, *, now=None):
+    """今日起每場最新退出馬：{(日期, 馬場, 場次): {馬號}}。分析未重跑之前，精選同試驗頁都要認到。"""
+    root = Path(root)
+    today = (now or datetime.now(ZoneInfo("Australia/Sydney"))).date().isoformat()
+    out = {}
+    for base in (root / "Archive", root):
+        for folder in sorted(base.iterdir()) if base.is_dir() else ():
+            match = re.match(r"(\d{4}-\d{2}-\d{2}) (.+) Race \d+-\d+$", folder.name)
+            if match and match[1] >= today:
+                # 同一場有兩份資料就用較新嗰張；新嘅寫明冇退出，都要蓋過舊名單。
+                for no, seen in _latest_scratched(folder).items():
+                    key = (match[1], match[2], no)
+                    if key not in out or seen[0] >= out[key][0]:
+                        out[key] = seen
+    return {key: nums for key, (_, nums) in out.items() if nums}
 
 
 def build(root, status_file, *, tier=lambda venue: "country", now=None):
@@ -50,15 +82,18 @@ def build(root, status_file, *, tier=lambda venue: "country", now=None):
             races = []
             for no in sorted((times.get("races") or {}), key=int):
                 item = sealed.get(no) or preview.get(no) or {"status": "no_pick", "reason": "no_prices"}
-                row = {"race": int(no), "start_time": times["races"][no], "final": no in sealed}
+                start = _start(times["races"][no])
+                row = {"race": int(no), "start_time": start, "final": no in sealed}
                 if no in {str(n) for n in times.get("abandoned") or []}:
                     row["reason"] = "abandoned"
                 elif sealed_doc.get("unreadable"):
                     row["reason"] = "unreadable"
-                elif no not in sealed and times["races"][no] <= now.timestamp():
+                elif no not in sealed and start is not None and start <= now.timestamp():
                     row["reason"] = "not_sealed"
+                elif item.get("horse_number") and not _is_price(item.get("price")):
+                    row["reason"] = "missing_price"
                 elif item.get("horse_number"):
-                    out = scratched.get(no, set())
+                    out = scratched.get(no, ("", set()))[1]
                     active = [str(n) for n in item.get("active_numbers") or [] if str(n) not in out]
                     row.update(number=str(item["horse_number"]), name=item.get("horse_name") or "", price=item["price"],
                                price_at=item.get("price_captured_at"), runners=settled.get(no, {}).get("actual_runners") or len(active) or item.get("runners"),
