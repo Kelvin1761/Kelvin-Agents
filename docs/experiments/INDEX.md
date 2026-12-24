@@ -1064,7 +1064,7 @@
 - [EXP-20261223-16](EXP-20261223-16-hkjc-parlay-min-odds.md) — HKJC 過三關只揀賠率 ≥3／4／6 嘅首選：REJECT，冇證據好過現行，歷史仍然蝕
 - [EXP-20261223-24](EXP-20261223-24-hkjc-pace-forecast.md) — HKJC 預計步速：四季 3,283 場 ρ 0.169（門檻 0.30，舊法 0.157）FAIL；完全估中疊落引擎 Δll −0.00027 [−0.00066,+0.00012] 都 REJECT → 步速×跑法×檔位唔上引擎回放。
 - [EXP-20261223-25](EXP-20261223-25-four-domain-bias-hunt.md) — 四個旺財高估／低估自動搜尋（Colab）：AU 排名尺 PASS、同市場差距 −0.0081 → NEEDS MORE TESTING（H1／TabICL forward 已測緊同類資訊）；HKJC 改善細而差距冇收窄 → REJECT；NBA、網球 REJECT
-- [EXP-20261224-21 至 -31](EXP-20261224-21-au-newmodel-factors-21-to-31.md) — 澳洲馬新模型逐組加 11 組新因素（每組獨立）：首本路程、作客、換騎師／減磅、初出、升降班、練馬師出擊六組 **REJECT**；合成跑道初步過，**NEEDS MORE TESTING**；其餘四組喺 Colab 排隊
+- [EXP-20261224-21 至 -31](EXP-20261224-21-au-newmodel-factors-21-to-31.md) — 澳洲馬新模型逐組加 11 組新因素（每組獨立）：首本路程、作客、換騎師／減磅、初出、升降班、練馬師出擊六組 **REJECT**；試閘、合成跑道初步過，**NEEDS MORE TESTING**；其餘三組喺 Colab 排隊
 - [EXP-20261224-20](EXP-20261224-20-au-newmodel-dimension-ablation.md) — 澳洲馬新模型逐個維度消融（診斷）：騎練 +0.043、穩定性 +0.041、速度 +0.010、備戰 +0.008 有獨立資訊；其餘六組分唔到
 - [EXP-20261223-33](EXP-20261223-33-hkjc-newmodel-trainer-action.md) — HKJC 新模型加「練馬師出擊動作」輸入（K79／I79）：預先登記，待 Colab。
 - [EXP-20261223-34](EXP-20261223-34-hkjc-newmodel-class-people.md) — HKJC 新模型加「練馬師／騎師遇升降班」輸入（K80）：預先登記，待 Colab。
@@ -1085,3 +1085,4 @@
 - [EXP-20261224-42](EXP-20261224-42-tennis-nudges-off.md) — 網球六項加減分改 0：歷史好似有用，真賽前 2,135 場 −0.00042 [−0.00190, +0.00096]，**REJECT**
 - [EXP-20261224-43](EXP-20261224-43-tennis-past-market-rating.md) — 網球用之前賽事市場勝算砌實力分：1,765 場 −0.0289 [−0.0423, −0.0150]，收緊後新訊號淨值跨零、集中 ITF，**NEEDS MORE TESTING，未入分**
 - [EXP-20261224-44](EXP-20261224-44-tennis-shrink-by-tier.md) — 網球勝算分級別縮細：331 場 −0.0014 [−0.0155, +0.0123]，同市場差距冇收窄，**REJECT**
+- [EXP-20261224-45](EXP-20261224-45-au-draw-big-field-rejudge.md) — 澳洲馬大場次檔位分用齊歷史重判：2,985 場頭三 log-loss −0.0063 [−0.0096, −0.0033]，次指標冇證實變差，**建議維持**（v3 判決仍 REJECT，未轉正式）
