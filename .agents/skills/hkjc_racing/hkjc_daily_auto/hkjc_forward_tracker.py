@@ -417,13 +417,25 @@ STALLED_AFTER_ROWS = 20
 READER_WINDOW_SECONDS = 7 * 86400  # 舊證據版本保留期（手動讀者拎咗舊路徑）
 
 
+_READ_FAILURES: list[str] = []      # 今次 `remind` 讀唔到嘅檔；`remind` 開頭會清
+
+
+def _note_read_failure(exc: Exception) -> None:
+    """暫時讀唔到（碟離線、檔寫緊一半）照樣跳過，但今次唔可以當計齊。檔根本冇就係正常。"""
+    offline = type(exc).__name__ == "SnapshotArchiveOffline"        # 外置碟未插
+    if offline or (isinstance(exc, (OSError, json.JSONDecodeError, UnicodeDecodeError))
+                   and not isinstance(exc, FileNotFoundError)):
+        _READ_FAILURES.append(f"{type(exc).__name__}: {exc}")
+
+
 def _results_races(meeting_dir: Path) -> dict:
     files = sorted(meeting_dir.glob("*全日賽果.json"))
     if not files:
         return {}
     try:
         payload = json.loads(files[0].read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        _note_read_failure(exc)
         return {}
     return {k: v for k, v in payload.items() if isinstance(v, dict) and v.get("results")}
 
@@ -436,7 +448,8 @@ def _live_nights(root: Path, since: str = "") -> tuple[int, int]:
             continue
         try:
             races = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            _note_read_failure(exc)
             continue
         records = [r for r in races.values() if isinstance(r, dict)] if isinstance(races, dict) else []
         if not records:
@@ -470,7 +483,8 @@ def _foreign_starts(root: Path, since: str) -> int:
     for meeting in _meetings(root, since):
         try:
             snapshot, _ = _prerace_snapshot(meeting)
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            _note_read_failure(exc)
             continue
         for race_no, race in _results_races(meeting).items():
             try:
@@ -479,7 +493,8 @@ def _foreign_starts(root: Path, since: str) -> int:
                 finished = {str(row.get("horse_no")) for row in race["results"]
                             if isinstance(row, dict) and _finished_pos(row.get("pos"))}
                 count += len(set(foreign) & finished)
-            except (OSError, ValueError, TypeError, KeyError):
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                _note_read_failure(exc)
                 continue
     return count
 
@@ -493,7 +508,8 @@ def _foreign_standard_races(root: Path, since: str):
     for meeting in _meetings(root, since):
         try:
             snapshot, _ = _prerace_snapshot(meeting)
-        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            _note_read_failure(exc)
             continue
         for number, race in _results_races(meeting).items():
             try:
@@ -516,7 +532,8 @@ def _foreign_standard_races(root: Path, since: str):
                     for arm in ('new', 'old', 'neutral')
                 ):
                     yield meeting.name, str(number), horses, positions, eligible, starters, arm_scores
-            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                _note_read_failure(exc)
                 continue
 
 
@@ -641,7 +658,8 @@ def speedpro_pre_race_snapshot(root: Path, meeting_name: str) -> Path | None:
     try:
         snaps = sorted(p for p in base.iterdir()
                        if p.is_dir() and re.fullmatch(r"\d{8}T\d{6}Z", p.name) and p.name < cutoff)
-    except OSError:
+    except OSError as exc:
+        _note_read_failure(exc)
         return None
     return snaps[-1] if snaps else None
 
@@ -676,7 +694,8 @@ def _rail_meetings(root: Path) -> dict[str, int] | None:
     for line in path.read_text(encoding="utf-8").splitlines():
         try:
             row = json.loads(line)
-        except ValueError:
+        except ValueError as exc:
+            _note_read_failure(exc)
             continue
         if row.get("venue") in meetings:
             meetings[row["venue"]].add(row.get("meeting"))
@@ -688,7 +707,8 @@ def _ledger_summary(ledger_path: Path | None) -> dict:
         return {}
     try:
         payload = json.loads(ledger_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        _note_read_failure(exc)
         return {}
     summary = payload.get("summary") or {}
     total = len(payload.get("rows") or [])
@@ -747,12 +767,16 @@ def _registered_child(timeout: float):
 
 def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTest, ...]:
     """Discover verified arms; isolate failures and retain only blind progress."""
-    cache = state.setdefault(STATE_KEY, {}).setdefault("registered_arms", {})
+    tracker = state.setdefault(STATE_KEY, {})
+    cache = tracker.setdefault("registered_arms", {})
     if refresh:
+        tracker.pop("registry_error", None)
         try:
             arms, rejected, statuses = _registered_child(REGISTERED_TIMEOUT_SECONDS)
             for bad in rejected:
                 print(f"⚠️ HKJC registered arm rejected: {bad}")
+            if rejected:        # 分唔到係暫時讀唔到定登記無效，一律下轉再試
+                tracker["registry_error"] = f"{len(rejected)} 個登記讀唔到或者無效"
             fresh = {}
             for aid, arm in arms.items():
                 sha = arm["manifest_sha256"]
@@ -781,6 +805,7 @@ def _registered_tests(state: dict, *, refresh: bool = False) -> tuple[ForwardTes
             cache.update(fresh)
         except Exception as exc:
             print(f"⚠️ HKJC registered arm registry: {type(exc).__name__}: {exc}")
+            tracker["registry_error"] = f"{type(exc).__name__}: {exc}"   # cache 空都要睇得到
             # Never report stale data as current after discovery fails.
             for entry in cache.values():
                 entry.update(status="unknown", count=None, days=None, reason=f"registry: {type(exc).__name__}: {exc}")
@@ -899,8 +924,8 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
                         value = json.loads((folder / version / "meta.json").read_text(encoding="utf-8"))["paired"]
                         if type(value) is int and value >= 0:
                             paired = value
-                except (OSError, ValueError, KeyError, TypeError):
-                    pass  # A broken version must never fall back to a stale state cache.
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    _note_read_failure(exc)  # A broken version must never fall back to a stale state cache.
         issue = (tracker.get("comparison_issues") or {}).get(test.key)
         if issue and type(paired) is not int:
             return {"count": None, "minimum": test.minimum, "status": "error",
@@ -1040,10 +1065,13 @@ def mark_weekly_reported(state: dict, *, root: Path, ledger_path: Path | None,
 def remind(state: dict, *, root: Path, ledger_path: Path | None,
            notify: Callable[[str], bool], persist: Callable[[], None] | None = None) -> list[str]:
     """Mark notifications only after the sender reports delivery."""
+    _READ_FAILURES.clear()
     ledger = _ledger_summary(ledger_path)
     tracker = state.setdefault(STATE_KEY, {})
     ledger["_path"] = str(ledger_path) if ledger_path else "未提供"
+    tracker["refresh_errors"] = ["未計完"]      # 中途拋錯都唔會當完整
     registered = _registered_tests(state, refresh=True)
+    foreign_errors = []
     for test in FORWARD_TESTS:
         if test.kind == "shadow_profile" and not test.decided and test.key not in tracker.setdefault("judged", {}):
             item = progress(test, root=root, ledger=ledger, state=state)
@@ -1058,8 +1086,10 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if test.kind == "benter_place":
             _judge_benter_place(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat(), notify, persist)
         if test.kind == "foreign_hk_standard":
-            _judge_foreign(test, tracker.setdefault("judged", {}), root,
-                           lambda: datetime.now(timezone.utc).isoformat())
+            line = _judge_foreign(test, tracker.setdefault("judged", {}), root,
+                                  lambda: datetime.now(timezone.utc).isoformat())
+            if line and test.key not in tracker["judged"]:
+                foreign_errors.append(test.key)
         elif test.kind == "scratched_starts":
             _judge_scratched_starts(test, tracker, root, lambda: datetime.now(timezone.utc).isoformat())
     sent = tracker.setdefault("notified", {})
@@ -1130,6 +1160,17 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
                 print(f"forward 通知失敗：{test.key}")
         except Exception as exc:
             print(f"forward 通知失敗：{test.key}: {type(exc).__name__}: {exc}")
+    tracker["refresh_errors"] = (
+        # harness_ab 嘅 error 係上次週檢留低，只有週檢先修到；今次讀檔失敗另外記。
+        # 已撤回嘅判決（evidence_missing）等緊人手，重計都唔會變；真係評估失敗先再試。
+        [t.key for t, i in rows if not t.decided and t.kind != "harness_ab"
+         and i["status"] in {"unknown", "error"}
+         and not (t.key in tracker.get("benter_place_revoked", {})
+                  and tracker.get("benter_progress", {}).get(t.key, {}).get("error") == "evidence_missing")
+         and tracker.get("registered_arms", {}).get(t.key, {}).get("status") != "expired"]   # 到期係正常終態
+        + foreign_errors + _READ_FAILURES[:5]
+        + (["registry"] if tracker.get("registry_error") else [])
+        + (["model_blend"] if tracker.get("model_blend_progress", {}).get("error") else []))
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
         fb.publish("hkjc", [fb.row(t.key, t.label, t.experiment, count=i["count"], minimum=i["minimum"], unit="匹次" if t.kind in {"foreign_hk_standard", "foreign_starts"} or t.key == "fix1213_f" else "賽日" if t.key in {"fix1213_s", "benter_stage2_v2", "benter_place"} else "場",
@@ -1350,6 +1391,11 @@ def _judge_scratched_starts(test, tracker, root, stamp):
         judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
     except Exception as exc:
         progress[test.key] = {"error": f"評估失敗，未凍結：{type(exc).__name__}: {exc}"}
+
+
+def refresh_errors(state: dict) -> list[str]:
+    """上次 `remind` 有邊啲測試計唔到（讀檔失敗、逾時…）；未夠數或者已判決唔算。"""
+    return list(state.get(STATE_KEY, {}).get("refresh_errors") or [])
 
 
 def _judge_fix1213(test, tracker, root, stamp):
