@@ -435,7 +435,7 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
 
     def outputs():
         # 只還原重評自己會寫嘅檔；其他（賠率歷史、賽前預覽、鎖檔）即場程式同時寫緊，還原會冚走新資料
-        return {p for p in meeting_dir.iterdir() if p.is_file() and (p.name.startswith("Race_") or p.name in {
+        return {p for p in meeting_dir.iterdir() if p.is_file() and (p.name.startswith(("Race_", ".Race_")) or p.name in {
             "HKJC_Auto_Scoring.csv", "evaluation_summary.json", "Data_Health.json", "Data_Health.md"})}
 
     with tempfile.TemporaryDirectory(prefix="hkjc-blend-backup-") as backup:

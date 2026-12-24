@@ -177,13 +177,14 @@ def test_timeout_restores_engine_output(tmp_path, monkeypatch):
     new_odds = tmp_path / "HKJC_Odds_History.json"
     preview = tmp_path / "HKJC_Benter_Preview.json"; preview.write_text("old")
     health = tmp_path / "Data_Health.json"; health.write_text("old")
+    half = tmp_path / ".Race_1_Logic.json.ab12.tmp"   # 寫到一半俾人殺咗
     def run(cmd, **k):
         if Path(cmd[1]).name == "hkjc_model_blend_live.py": return 0, ""
-        logic.write_text(_logic(61.0, 1.0, True)); odds.write_text("new"); new_odds.write_text("new"); preview.write_text("new"); health.write_text("new"); return 124, "TIMEOUT after 900s"
+        logic.write_text(_logic(61.0, 1.0, True)); odds.write_text("new"); new_odds.write_text("new"); preview.write_text("new"); health.write_text("new"); half.write_text("{"); return 124, "TIMEOUT after 900s"
     monkeypatch.setattr(sched, "_run_group", run)
     monkeypatch.setattr(sched, "_blend_budget", lambda *a: 900)
     assert sched.apply_model_blend(tmp_path, "strict", str(tmp_path)) == "failed_restored" and logic.read_text() == first
-    assert health.read_text() == "old" and odds.read_text() == new_odds.read_text() == preview.read_text() == "new" and lock.stat().st_ino == inode   # 即場寫嘅新賠率唔准冚走
+    assert not half.exists() and health.read_text() == "old" and odds.read_text() == new_odds.read_text() == preview.read_text() == "new" and lock.stat().st_ino == inode   # 即場寫嘅新賠率唔准冚走
 
 
 def test_timeout_kills_grandchildren_before_returning(tmp_path):
