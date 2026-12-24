@@ -60,6 +60,10 @@ class ForwardTest:
 
 FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("model_blend_live", "混合試上線撤回監察", "EXP-20261222-38", "model_blend", 300, since="2026-12-23", action="300 場上界 < 0 建議撤回；700 場下界 > 0 留低，否則建議撤回，等 Kelvin"),
+    ForwardTest("surface_move_reopen_v2", "跑馬地↔沙田草地轉場重開撤回監察", "EXP-20261222-31", "harness_ab", 300,
+                since="2026-12-25", arm="docs/experiments/patches/hkjc_arm_surface_move_revert.py", direction="OFF − ON",
+                history="四季 dev：Δlog-loss −0.00057 [−0.00109,−0.00006]，單尾 p 0.0139 過唔到 Holm 0.0125，首季無修正；Kelvin 12-23 知情批准破例試上線（D2）；量純引擎分，正式混合分影響約 15%",
+                action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）"}),
     ForwardTest("draw_style_reopen_v2", "檔位×跑法重開撤回監察", "EXP-20261222-32", "harness_ab", 300,
                 since="2026-12-23", arm="docs/experiments/patches/hkjc_arm_draw_style_revert.py", direction="OFF − ON",
                 history="四季 dev PASS：Δlog-loss −0.00076 [−0.00127,−0.00026]；首季無修正",

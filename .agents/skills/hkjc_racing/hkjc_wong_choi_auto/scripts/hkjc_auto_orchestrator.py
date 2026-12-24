@@ -209,6 +209,15 @@ def _card_profile_history(race_file, horses, meeting_date):
         logging.warning("未能保留 %s 評分用往績供退出對照 (%s)", Path(race_file).name, type(exc).__name__)
 
 
+def _drop_stale_history(h_obj):
+    """馬匹頁讀到就由頭重建往績欄：舊檔留低嘅唔准再用（可能包今仗之後嘅賽事）。讀唔到就沿用舊檔。"""
+    data = h_obj.get("_data")
+    if isinstance(data, dict):
+        for key in ("hk_history", "prev_distance", "profile_runs", "class_perf_3s",
+                    "rating_high_3s", "rating_low_3s", "rating_season_start"):
+            data.pop(key, None)
+
+
 def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=None):
     """Inject point-in-time multi-season profile fields, some used for scoring.
 
@@ -246,6 +255,8 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
             continue
         if observed is not None:
             observed[str(hid)] = prof
+        if ents:
+            _drop_stale_history(h_obj)
         # This snapshot is display-only; identity and chronology must be unambiguous.
         card = str(card_id or "").strip().upper()
         track = str(tw_id or "").strip().upper()

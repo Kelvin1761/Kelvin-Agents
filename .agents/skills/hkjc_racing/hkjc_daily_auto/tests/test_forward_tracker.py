@@ -1488,17 +1488,17 @@ def test_zero_ranking_change_with_metric_change_is_rejected(tmp_path, monkeypatc
     assert not list((tmp_path / "fc").rglob(".complete"))
 
 
-def test_reopened_draw_style_has_new_ci_monitor():
+def test_reopened_components_have_new_ci_monitors():
     import importlib.util
     import sys
     from pathlib import Path
     root = Path(__file__).resolve().parents[5]
     sys.path.insert(0, str(root / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"))
-    from hkjc_racing_engine import draw_style
+    from hkjc_racing_engine import draw_style, surface_move
     tests = {t.key: t for t in tracker.FORWARD_TESTS}
-    for key, module in (("draw_style_reopen_v2", draw_style),):
+    for key, module, since in (("draw_style_reopen_v2", draw_style, "2026-12-23"), ("surface_move_reopen_v2", surface_move, "2026-12-25")):
         t = tests[key]
-        assert t.minimum == 300 and t.since == "2026-12-23" and t.history
+        assert t.minimum == 300 and t.since == since and t.history
         assert t.kind == "harness_ab" and t.direction == "OFF − ON"
         spec = importlib.util.spec_from_file_location("test_revert_arm", root / t.arm)
         arm = importlib.util.module_from_spec(spec)

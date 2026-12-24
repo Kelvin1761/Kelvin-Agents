@@ -23,27 +23,34 @@ def get(rows, track='Turf', venue='沙田'):
 def test_dirt_to_turf_and_full_record():
     rows = entries([('沙田全天候', 4)] * 5 + [('沙田草地', 1)])
     result = get(rows)
-    assert (result['label'], result['tone']) == ('泥地轉沙田草地', 'bad')
+    assert (result['label'], result['tone']) == ('近仗多跑泥地', 'bad')
     assert '泥地 5 仗、草地 1 仗' in result['why'] and '1 戰 1 勝、入位 1 次' in result['why']
     assert get(rows[:5])['label'] == '首跑草地'
 
 
 def test_happy_valley_is_weaker_evidence():
     result = get(entries([('沙田全天候', 4)] * 5 + [('跑馬地草地', 5)]), venue='跑馬地')
-    assert (result['label'], result['tone']) == ('泥地轉跑馬地', 'note')
+    assert (result['label'], result['tone']) == ('近仗多跑泥地', 'note')
 
 
 def test_turf_to_dirt_only_when_recent_form_good():
-    assert get(entries([('沙田草地', 2)] * 4 + [('沙田全天候', 3)]), 'AWT')['label'] == '草地轉泥地'
+    assert get(entries([('沙田草地', 2)] * 4 + [('沙田全天候', 3)]), 'AWT')['label'] == '近仗多跑草地'
     assert get(entries([('沙田草地', 2)] * 2), 'AWT')['label'] == '首跑泥地'
     assert get(entries([('沙田草地', 9)] * 5), 'AWT') is None
 
 
 def test_exact_two_thirds_threshold():
     rows = entries([('沙田全天候', 4), ('沙田全天候', 5), ('沙田草地', 3)])
-    assert get(rows)['label'] == '泥地轉沙田草地'
+    assert get(rows)['label'] == '近仗多跑泥地'   # 上仗已跑草地，唔叫「轉」
     rows.append(_entry('04/10/2026', '沙田草地', 1200, '巴度', 4))
     assert get(rows) is None
+
+
+def test_last_start_on_other_ground_is_a_move():
+    rows = entries([('沙田草地', 3), ('沙田全天候', 4), ('沙田全天候', 5), ('沙田全天候', 6)])
+    assert get(rows)['label'] == '泥地轉沙田草地'
+    rows = entries([('沙田全天候', 4), ('沙田全天候', 5), ('跑馬地草地', 5)])   # 轉場 chip 已講跑馬地轉沙田草地
+    assert get(rows)['label'] == '近仗多跑泥地'
 
 
 def test_withdrawal_unknown_and_future_are_ignored():

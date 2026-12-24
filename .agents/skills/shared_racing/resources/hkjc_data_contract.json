@@ -1,6 +1,6 @@
 {
   "platform": "hkjc",
-  "engine_fingerprint": "4879d87bcb49",
+  "engine_fingerprint": "fafc63aca968",
   "calibrated_from": {
     "races": 150,
     "horses": 1878,
@@ -54,7 +54,7 @@
     "formline_strength_score": {
       "horses": 1878,
       "neutral_rate": 0.2439,
-      "mean_within_race_spread": 11.0397,
+      "mean_within_race_spread": 11.0326,
       "min": 60.0,
       "max": 96.0
     },
@@ -82,7 +82,7 @@
     "speed_score": {
       "horses": 1878,
       "neutral_rate": 0.0501,
-      "mean_within_race_spread": 8.6318,
+      "mean_within_race_spread": 8.5598,
       "min": 31.56,
       "max": 89.12
     },
