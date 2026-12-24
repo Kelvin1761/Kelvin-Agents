@@ -414,3 +414,33 @@ def test_disabled_components_hide_stale_scored_tags():
         assert len(draw) == 1 and draw[0]["impact"] == 1.0
         assert "跑法×檔位" not in draw[0]["why"] and "歷史修正" not in draw[0]["why"]
         assert tags._surface_move_tags({"_data": _hh(("谷草", "4", 1200, 5, "A"))}, auto) == []
+
+
+def test_blended_race_tags_also_state_the_effect_on_the_final_score(tmp_path):
+    """混合新模型後，引擎加減分只剩 a/β0 去到最終分；試閘係混合之後足額加，唔縮細（I178）。"""
+    from hkjc_racing_engine import model_blend
+    horse = _horse("甲", "田泰安", hid="H1", rows=(("race_shape", 2.0),))
+    horse["python_auto"].update(trial_score={"date": "2026-11-01", "track": "沙田草地", "dist": 1000, "field": 8, "order": 1, "tf": 0.2,
+                                             "time": 58.1, "parts": {"rank": 1.0, "time": 0.3, "present": 0.2}}, trial_score_delta=1.5)
+    plain = [t for tone in tags.race_tags(*_meeting(tmp_path / "a", {"1": horse}, {"H1": []}))["1"].values() for t in tone]
+    assert plain and not any("final_impact" in t for t in plain)
+
+    horse["python_auto"]["model_blend_delta"] = -0.4
+    blended = [t for tone in tags.race_tags(*_meeting(tmp_path / "b", {"1": horse}, {"H1": []}))["1"].values() for t in tone]
+    share = model_blend.engine_share()
+    assert 0.1 < share < 0.2
+    engine = [t for t in blended if t["scored"] and t["impact"] is not None and t["key"] not in tags.FULL_IMPACT_KEYS]
+    assert engine and all(t["final_impact"] == round(t["impact"] * share, 2) for t in engine)
+    assert not any("final_impact" in t for t in blended if t["key"] in tags.FULL_IMPACT_KEYS or not t["scored"])
+    assert any(t["key"] == "trial" for t in blended)
+    assert [t["impact"] for t in blended if t["key"] != "model_blend"] == [t["impact"] for t in plain]
+
+
+def test_engine_share_matches_the_blend_formula():
+    from hkjc_racing_engine import model_blend
+    params, prob = model_blend.frozen(), {"1": 0.2, "2": 0.5}
+    base = {"1": 60.0, "2": 62.0}
+    final = lambda raw: {k: raw[k] + v for k, v in model_blend.deltas(raw, prob, params).items()}
+    before, after = final(base), final({"1": 61.0, "2": 62.0})
+    gap = (after["1"] - after["2"]) - (before["1"] - before["2"])
+    assert abs(gap - model_blend.engine_share()) < 1e-9
