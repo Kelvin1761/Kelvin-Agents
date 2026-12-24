@@ -158,6 +158,25 @@ def touches_reserved(now, timeout):
     return False
 
 
+DISCONNECT_RETRIES = 3
+# Colab 工具自己嘅錯誤框之後先有呢句；研究 code 自己拋嘅錯唔會跟住個框尾。
+DISCONNECTED = re.compile(r'╯\s*\nRuntimeError: Connection was lost\.')
+
+
+def disconnected(record):
+    return record.get('error_stage') in ('install', 'exec') and bool(DISCONNECTED.search(record.get('error') or ''))
+
+
+def forgive_disconnect(job):
+    """斷線唔係研究 code 錯：唔計嘗試次數，但有上限同退避（每次都會用點數）。夠數就照計。"""
+    if job.get('disconnect_retries', 0) >= DISCONNECT_RETRIES:
+        return False
+    job['disconnect_retries'] = job.get('disconnect_retries', 0) + 1
+    job['attempts'] = max(0, job['attempts'] - 1)
+    job['next_try_at'] = time.time() + 300 * 2 ** (job['disconnect_retries'] - 1)
+    return True
+
+
 def uses_gpu(job):
     return job['args'].get('gpu', 'none') != 'none' or bool(job['args'].get('gpu_fallbacks'))
 
@@ -421,7 +440,7 @@ class Queue:
 
     def move(self, path, state, item):
         with self.add_lock():
-            atomic(path, item)
+            atomic(path, {**item, 'move_to': state})     # 寫完未搬就死機：recover 照搬，唔再計一次數
             os.replace(path, self.root / state / path.name)
 
     def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
@@ -565,7 +584,7 @@ class Queue:
         for state in STATES:
             for item in (snapshot[state] if snapshot is not None else [j for _, j in self.items(state)]):
                 total += sum(c['cu'] for c in item.get('charges', []) if c['day'] == day)
-                if state == 'running' and day in {x['day'] for x in split_charge(item['started'], item['started'] + item['args']['timeout'] + 600, item['est_cu'], item['args']['gpu'])}:
+                if state == 'running' and 'exit_code' not in item and item.get('move_to', 'running') == 'running' and day in {x['day'] for x in split_charge(item['started'], item['started'] + item['args']['timeout'] + 600, item['est_cu'], item['args']['gpu'])}:
                     total += item['est_cu']
         return total
 
@@ -669,11 +688,13 @@ class Queue:
                         if not start:
                             result = 1
                             break
-                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership'):
+                        # 上次寫完 pending 未搬去 running 就死機：嗰次未開工但已扣咗一次，唔再扣。
+                        counted = job.get('move_to') == 'running'
+                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected'):
                             job.pop(key, None)
                         job.update(pid=os.getpid(), process_start=start, started=time.time(), reserved_day=today(),
                                    session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8],
-                                   session_reserved=True, attempts=job['attempts'] + 1)
+                                   session_reserved=True, attempts=job['attempts'] + (not counted))
                         serial = job.get('attempt_serial', 0) + 1
                         job['attempt_serial'] = serial
                         dest = self.root / 'results' / job['id'] / f'attempt-{serial}'
@@ -702,6 +723,8 @@ class Queue:
                         code, error, seconds, gpu, record = future.result()
                         job['charges'].extend(split_charge(job['started'], job['started'] + seconds, seconds / 3600 * RATES[gpu], gpu))
                         job.update(error=error, exit_code=code, outputs=record.get('outputs', []))
+                        if disconnected(record):
+                            job['disconnected'] = True      # 核實停機期間死機，帳簿又寫唔到，recover 都知係斷線
                         path = self.root / 'running' / (job['id'] + '.json')
                         atomic(path, job)  # Save charge before checking shutdown.
                         status = ('unverified' if record.get('unverified') else
@@ -718,6 +741,11 @@ class Queue:
                             job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
                         outputs_ok = self.outputs_ok(job, record)
                         execution_ok = record.get('execution_ok', code == 0) and outputs_ok
+                        lost = not execution_ok and disconnected(record)
+                        if lost and status == 'stopped':
+                            lost = forgive_disconnect(job)
+                        if status == 'stopped':
+                            job.pop('disconnected', None)
                         if execution_ok and status == 'stopped':
                             target = 'done'
                         elif status != 'stopped':
@@ -726,8 +754,13 @@ class Queue:
                             target = 'pending'
                         else:
                             target = 'failed'
+                        if lost and status != 'stopped':
+                            # 停機未核實就留喺 running：recover 確認部機停咗先排返隊。放入 failed 會俾下游當真失敗。
+                            job.update(process_start='ended', disconnected=True)     # 工作已完，下一轉 recover 先會處理；唔靠帳簿一定寫到
+                            atomic(path, job)
+                            continue
                         self.move(path, target, job)
-                        if code and not execution_ok and (not capacity or job['capacity_retries'] >= 20) and result != 3:
+                        if code and not execution_ok and not lost and (not capacity or job['capacity_retries'] >= 20) and result != 3:
                             result = 1
                     if completed and self.after_job:
                         try:
@@ -777,6 +810,9 @@ class Queue:
                     manually_cleared.add(incident['session_name'])
                 blocked.unlink()
             for path, job in self.items('running'):
+                if job.get('move_to', 'running') != 'running':
+                    self.move(path, job['move_to'], job)
+                    continue
                 if process_start(job['pid']) == job['process_start']:
                     continue
                 if job.get('session_reserved') is False and not job.get('ownership'):
@@ -815,6 +851,8 @@ class Queue:
                     target = 'done'
                 else:
                     job['error'] = job.get('error') or 'worker died; reservation retained'
+                    if job.pop('disconnected', False) or (record and disconnected(record)):
+                        forgive_disconnect(job)
                     target = 'failed' if job['attempts'] >= job['max_attempts'] else 'pending'
                 job['shutdown'] = status
                 self.move(path, target, job)
