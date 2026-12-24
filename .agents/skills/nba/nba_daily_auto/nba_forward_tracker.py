@@ -9,6 +9,8 @@ Kelvin 決定。
 """
 from __future__ import annotations
 
+import functools
+import gc
 import importlib.util
 import json
 import re
@@ -742,6 +744,23 @@ def _tracking_receipt(tests, report, registered, rows, board_published, *, async
     return result
 
 
+def _less_gc(fn):
+    """盤口帳逐行 json.loads 出成千萬個細 dict，預設每 700 個就掃一次垃圾，用咗一半時間（I208）。
+
+    只係掃疏啲（唔係停），計出嚟嘅嘢一樣；做完還原。
+    """
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        before = gc.get_threshold()
+        gc.set_threshold(200_000, 20, 50)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            gc.set_threshold(*before)
+    return run
+
+
+@_less_gc
 def check(*, ledger: Path, analysis: Path, reports: Path,
           notify: Callable[[str, str], object],
           tests: tuple[ForwardTest, ...] = FORWARD_TESTS,
