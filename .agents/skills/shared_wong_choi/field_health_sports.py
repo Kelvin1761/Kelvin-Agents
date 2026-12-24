@@ -12,7 +12,7 @@
 
 警報（只係捉變化，唔睇絕對值；預先寫死）：同之前 14 日（最少 5 日有數）比較
   * dead：之前填充率中位數 ≥ 0.8，今日 < 0.5
-  * constant：（數值欄）之前唔同值中位數 ≥ 5，今日 n ≥ 30 但得 1 個值；日期／時間類欄唔計（一日得一場波就自然得一個值）
+  * constant：（數值欄）之前唔同值中位數 ≥ 5，今日有值 ≥ 30 行但得 1 個值（空白行唔計，I173）；日期／時間類欄唔計（一日得一場波就自然得一個值）
   * shrunk：之前 n 中位數 ≥ 50，今日 n < 中位數嘅 30%（成批冇咗）
   * stale：（網球歷史來源）落後 ≥7 日而且比之前 14 日中位數多 ≥3 日 = 來源停咗更新
 一直都空／一直都常數嘅欄位唔報（佢哋係「預期空」，例如已中止 shadow 留低嘅欄）。同一個 (domain, 欄位, 類型) 7 日內只推一次 primary。
@@ -311,8 +311,8 @@ def alerts(domain: str, day: str, history: list[dict] | None = None) -> list[dic
             continue
         if fill >= 0.8 and t["fill_rate"] < 0.5:
             out.append({"field": field, "kind": "dead", "detail": f"填充率 {fill:.2f} → {t['fill_rate']:.2f}"})
-        elif dist >= 5 and t["n"] >= 30 and t["distinct"] == 1 and t.get("mean") is not None:   # 只計數值欄
-            out.append({"field": field, "kind": "constant", "detail": f"唔同值 {dist:g} → 1（n={t['n']}）"})
+        elif dist >= 5 and round(t["n"] * (t.get("fill_rate") or 0)) >= 30 and t["distinct"] == 1 and t.get("mean") is not None:   # 只計數值欄
+            out.append({"field": field, "kind": "constant", "detail": f"唔同值 {dist:g} → 1（有值 {round(t['n'] * t['fill_rate'])} 行）"})
         elif n >= 50 and shrink_allowed and current_n < (0.5 if domain == "nba" and day not in game_counts else 0.3) * shrink_n and not (field == "game_tag" and game_tag_shrunk):
             out.append({"field": field, "kind": "shrunk", "detail": f"n {n:g} → {t['n']}"})
     known = _known(domain)

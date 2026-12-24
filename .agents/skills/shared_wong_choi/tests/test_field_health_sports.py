@@ -55,13 +55,15 @@ def test_alerts():
     h = _hist("dead_one", 14) + [{"date": day, "field": "dead_one", "n": 100, "fill_rate": 0.1, "distinct": 3, "mean": 1}]
     h += _hist("const_num", 14) + [{"date": day, "field": "const_num", "n": 80, "fill_rate": 1, "distinct": 1, "mean": 65.0}]
     h += _hist("const_cat", 14) + [{"date": day, "field": "const_cat", "n": 80, "fill_rate": 1, "distinct": 1, "mean": None}]
+    h += _hist("just_enough", 14) + [{"date": day, "field": "just_enough", "n": 31, "fill_rate": round(30 / 31, 4), "distinct": 1, "mean": 65.0}]   # 啱啱 30 行有值，唔可以因為四捨五入漏報
+    h += _hist("mostly_blank", 14, fill_rate=0.1) + [{"date": day, "field": "mostly_blank", "n": 80, "fill_rate": 0.05, "distinct": 1, "mean": 65.0}]   # 得 4 行有值，唔算「變常數」（I173）
     h += _hist("gone", 14)
     h += _hist("always_empty", 14, fill_rate=0.0) + [{"date": day, "field": "always_empty", "n": 100, "fill_rate": 0, "distinct": 0, "mean": None}]
     h += _hist("few_days", 3) + [{"date": day, "field": "few_days", "n": 100, "fill_rate": 0.0, "distinct": 0, "mean": None}]
     h += _hist("game_tag", 14, distinct=10) + [{"date": day, "field": "game_tag", "n": 100, "fill_rate": 1, "distinct": 10, "mean": None}]
     h += _hist("scheduled_games", 14, mean=10) + [{"date": day, "field": "scheduled_games", "mean": 10}]
     got = {(a["field"], a["kind"]) for a in F.alerts("nba", day, h)}
-    assert got == {("dead_one", "dead"), ("const_num", "constant"), ("gone", "shrunk")}
+    assert got == {("dead_one", "dead"), ("const_num", "constant"), ("just_enough", "constant"), ("gone", "shrunk")}
 
 
 def test_cooldown_marks_only_after_send(tmp_path, monkeypatch):

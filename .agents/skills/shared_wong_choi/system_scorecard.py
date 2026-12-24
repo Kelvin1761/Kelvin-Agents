@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.append(str(Path(__file__).resolve().parents[3]))  # wongchoi_paths（直接執行都搵得到）
 from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.reliability import _aware, _domain_reliability, _read  # noqa: E402
 

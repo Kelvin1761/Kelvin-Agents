@@ -156,6 +156,38 @@ def _number(value):
     return str(value).strip()
 
 
+def _attach_place(race, group):
+    """入位同獨贏分開判：平頭冠軍令獨贏計唔到，但入位照樣有效（I171）。"""
+    places, results = group.get('place_seal', []), group.get('place_result', [])
+    if len(places) != 1 or len(results) != 1 or group.get('place_void') or group.get('place_settle_error'):
+        return
+    ps, pr = places[0], results[0]
+    if ps.get('arm') != 'hkjc_pla_t10' or pr.get('arm') != 'hkjc_pla_t10':
+        return
+    runners, placed, k = ps.get('runners'), pr.get('placed'), ps.get('k')
+    if (not isinstance(runners, list) or not all(isinstance(x, dict) for x in runners)
+            or not isinstance(k, int) or isinstance(k, bool) or k not in (2, 3)
+            or not isinstance(placed, list) or len(placed) < k
+            or not all(isinstance(x, dict) and isinstance(x.get('name'), str) for x in placed)):
+        return
+    identities = {_number(x.get('no')): _name(x['name']) for x in runners if isinstance(x.get('name'), str)}
+    if (len(identities) != len(runners) or len({_number(x.get('no')) for x in placed}) != len(placed)
+            or any(identities.get(_number(x.get('no'))) != _name(x['name']) for x in placed)):
+        return
+    for horse in race.get('horses') or []:
+        name = horse.get('horse_name')
+        if not isinstance(name, str) or not _name(name):
+            continue
+        found = [x for x in runners if _number(x.get('no')) == _number(horse.get('horse_number')) and _name(x['name']) == _name(name)]
+        if len(found) != 1:
+            continue
+        values = [found[0].get(key) for key in ('f', 'pi', 'p')]
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 1 for v in values):
+            continue
+        horse['hkjc_benter_place_stage2'] = dict(zip(('model', 'market', 'combined'), values),
+            arm=ps['arm'], k=k, calibration=ps.get('version'), quote_ts=ps.get('quote_ts'))
+
+
 def attach_hkjc_benter(payload, root):
     for meeting in payload.get('meetings') or []:
         if str(meeting.get('region', '')).lower() != 'hkjc':
@@ -179,11 +211,15 @@ def attach_hkjc_benter(payload, root):
         return payload
 
     events = {}
+    last_event = {}  # 最後一件係錯誤（例如結算後官方改賽果）＝未結算，要人手核實
     for row in rows:
         if row.get('kind') not in ('seal', 'result', 'void', 'settle_error', 'place_seal', 'place_result', 'place_void', 'place_settle_error'):
             continue
         key = (row.get('date'), _venue(row.get('venue')), _number(row.get('race')))
-        events.setdefault(key, {}).setdefault(row['kind'], []).append(row)
+        group = events.setdefault(key, {})
+        group.setdefault(row['kind'], []).append(row)
+        if row['kind'] in ('result', 'void', 'settle_error'):
+            last_event[key] = row['kind']
     payload['hkjc_benter_arm_status'] = _build_hkjc_arm_status(rows, events)
     # A day is publishable only after every non-void race has a result.
     # Include dashboard races as well as event rows so missing seals cannot
@@ -203,7 +239,8 @@ def attach_hkjc_benter(payload, root):
                 day_races.setdefault(day, set()).add((day, _venue(venue), _number(race.get('race_number'))))
     settled_days = {
         day for day, keys in day_races.items()
-        if all(events.get(key, {}).get('void') or len(events.get(key, {}).get('result', [])) == 1 for key in keys)
+        if all(last_event.get(key) == 'void'
+               or last_event.get(key) == 'result' and len(events[key]['result']) == 1 for key in keys)
     }
     for meeting in payload.get('meetings') or []:
         if str(meeting.get('region', '')).lower() != 'hkjc':
@@ -264,6 +301,7 @@ def attach_hkjc_benter(payload, root):
         for races in (entry.get('races_by_analyst') or {}).values():
             for race in races:
                 group = events.get((day, _venue(venue), _number(race.get('race_number')))) or {}
+                _attach_place(race, group)
                 if group.get('void') or group.get('settle_error') or len(group.get('seal', [])) != 1 or len(group.get('result', [])) != 1:
                     continue
                 seal, result = group['seal'][0], group['result'][0]
@@ -293,31 +331,4 @@ def attach_hkjc_benter(payload, root):
                         continue
                     horse['hkjc_benter_stage2'] = {'model': values[0], 'market': values[1], 'combined': values[2], 'alpha': alpha, 'beta': beta,
                                                    'calibration': seal['calibration'], 'quote_ts': seal['quote_ts']}
-                    places = group.get('place_seal', [])
-                    results = group.get('place_result', [])
-                    if len(places) != 1 or len(results) != 1 or group.get('place_void') or group.get('place_settle_error'):
-                        continue
-                    ps, pr = places[0], results[0]
-                    if ps.get('arm') != 'hkjc_pla_t10' or pr.get('arm') != 'hkjc_pla_t10':
-                        continue
-                    runners = ps.get('runners')
-                    placed, k = pr.get('placed'), ps.get('k')
-                    if (not isinstance(runners, list) or not all(isinstance(x, dict) for x in runners)
-                            or not isinstance(k, int) or isinstance(k, bool) or k not in (2, 3)
-                            or not isinstance(placed, list) or len(placed) < k
-                            or not all(isinstance(x, dict) and isinstance(x.get('name'), str) for x in placed)):
-                        continue
-                    identities = {_number(x.get('no')): _name(x['name']) for x in runners if isinstance(x.get('name'), str)}
-                    if (len(identities) != len(runners) or len({_number(x.get('no')) for x in placed}) != len(placed)
-                            or any(identities.get(_number(x.get('no'))) != _name(x['name']) for x in placed)):
-                        continue
-                    candidates = [x for x in runners if _number(x.get('no')) == _number(horse.get('horse_number'))
-                                  and isinstance(x.get('name'), str) and _name(x['name']) == _name(name)]
-                    if len(candidates) != 1 or len({_number(x.get('no')) for x in runners}) != len(runners):
-                        continue
-                    values = [candidates[0].get(k) for k in ('f', 'pi', 'p')]
-                    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 1 for v in values):
-                        continue
-                    horse['hkjc_benter_place_stage2'] = dict(zip(('model', 'market', 'combined'), values),
-                        arm=ps['arm'], k=ps.get('k'), calibration=ps.get('version'), quote_ts=ps.get('quote_ts'))
     return payload

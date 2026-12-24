@@ -111,6 +111,23 @@ def test_preview_identity_and_sealed_place(tmp_path, monkeypatch):
     assert 'benter_win_preview' not in horse
     assert horse['hkjc_benter_place_stage2']['market'] == .3
     assert 'hkjc_benter_place_stage2' not in other
+    # 平頭冠軍：獨贏正式剔出，入位照樣顯示（I171）
+    dead_heat = [rows[0], {**key, 'kind': 'void', 'reason': '平頭冠軍'}, *rows[2:]]
+    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in dead_heat))
+    attach_hkjc_benter(data, tmp_path)
+    assert 'hkjc_benter_stage2' not in horse
+    assert horse['hkjc_benter_place_stage2']['market'] == .3
+    # 正常次序：先報錯、後確認平頭 → 照顯示；剔出之後官方再改賽果 → 未結算，全日唔顯示
+    error = {**key, 'kind': 'settle_error', 'reason': 'official_result_changed_after_dead_heat'}
+    for events, shown in (([rows[0], error, *dead_heat[1:]], True), ([*dead_heat, error], False),
+                          ([rows[0], error, *rows[1:]], True), ([*rows, error], False)):
+        (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in events))
+        attach_hkjc_benter(data, tmp_path)
+        assert ('hkjc_benter_place_stage2' in horse) is shown
+    # 入位自己被剔出就唔顯示
+    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in [*dead_heat, {**key, 'kind': 'place_void'}]))
+    attach_hkjc_benter(data, tmp_path)
+    assert 'hkjc_benter_place_stage2' not in horse
 
 
 def test_preview_only_today_before_start_and_preserves_au(tmp_path, monkeypatch):
