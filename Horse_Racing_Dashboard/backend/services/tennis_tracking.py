@@ -169,8 +169,8 @@ def _shadow_arms(c, log_dir=None):
             cmp = featured_shadow.live_max20_comparison(c)
             from tennis_wc.publish.telegram import load_forward_state
             state = load_forward_state(log_dir)
-            verdict = (state.get(f"pre_max20:{featured_shadow.LIVE_MAX20_FINAL}") or state.get(f"pre_max20:{featured_shadow.LIVE_MAX20_INTERIM}") or {}).get("verdict")
-            target = (featured_shadow.LIVE_MAX20_FINAL if f"pre_max20:{featured_shadow.LIVE_MAX20_INTERIM}" in state
+            verdict = (state.get(featured.max20_state_key(featured_shadow.LIVE_MAX20_FINAL)) or state.get(featured.max20_state_key(featured_shadow.LIVE_MAX20_INTERIM)) or {}).get("verdict")
+            target = (featured_shadow.LIVE_MAX20_FINAL if featured.max20_state_key(featured_shadow.LIVE_MAX20_INTERIM) in state
                       else featured_shadow.LIVE_MAX20_INTERIM)
             perf, real = cmp["shadow"], None
             dates = featured_shadow.paired_days(c, arm.name, min((r[0] for r in featured_shadow._max20_runs(c)), default="9999-12-31"))
@@ -394,9 +394,15 @@ def export_tennis_tracking(db_path, log_dir=None):
                 result["shadow_arms"] = []
             try:
                 from tennis_wc.select import featured
-                result["max20_trial"] = featured.RULE == featured.MAX20_RULE
+                result["max20_trial"] = featured.max20_active()
             except ImportError:
                 result["max20_trial"] = False
+            try:
+                from tennis_wc.model import match as match_model
+                if match_model.ELO_VERSION == "v2":
+                    result["elo_v2_trial"] = match_model.ELO_V2_LABEL
+            except (ImportError, AttributeError):
+                pass
             result.update(
                 status="valid" if any(v is not None for v in sources.values()) else "unavailable",
                 records=records,

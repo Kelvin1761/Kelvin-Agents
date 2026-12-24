@@ -99,6 +99,25 @@ def test_both_sides_of_every_match_are_stored(tmp_path, monkeypatch):
     assert rows[0]["tour"] == "WTA", "a W35 event is a women's event"
 
 
+def test_source_resolver_holds_whole_match_if_one_side_unconfirmed(tmp_path, monkeypatch):
+    from tennis_wc.sources import ingest_tennisexplorer_history as corpus
+
+    conn = _setup(tmp_path, monkeypatch)
+    result = _result("ITF W35 Southaven USA", "Piper Charney", "Jia-Jing Lu")
+    seen = []
+
+    def resolver(conn, name, ref, tour):
+        seen.append((name, ref, tour))
+        return 1 if len(seen) == 1 else None
+
+    counts = corpus._store_history(conn, "2026-03-01", [result], 1,
+                                   resolve_source_player=resolver)
+    assert counts["held_reasons"] == {"unconfirmed_source_identity": 1}
+    assert seen == [(result.player_a_name, result.player_a_source_ref, "WTA"),
+                    (result.player_b_name, result.player_b_source_ref, "WTA")]
+    assert conn.execute("SELECT COUNT(*) FROM player_match_history").fetchone()[0] == 0
+
+
 def test_a_rerun_updates_rather_than_duplicating(tmp_path, monkeypatch):
     from tennis_wc.sources import ingest_tennisexplorer_history as corpus
 

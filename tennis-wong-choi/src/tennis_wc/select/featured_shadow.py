@@ -209,12 +209,12 @@ def picks_with_results(conn, arm: str, *, read_only: bool = False) -> list[dict]
     return rows
 
 
-def _max20_runs(conn) -> set[tuple[str, str, str]]:
+def _max20_runs(conn, rules=featured.MAX20_RULES) -> set[tuple[str, str, str]]:
     if not (_has_table(conn, "featured_run_log") and _has_table(conn, "featured_rule_runs")):
         return set()
     return {tuple(r) for r in conn.execute(
         "SELECT r.match_date, r.run_label, r.run_id FROM featured_run_log r "
-        "JOIN featured_rule_runs v ON r.run_id=v.run_id WHERE v.rule=?", (featured.MAX20_RULE,))}
+        f"JOIN featured_rule_runs v ON r.run_id=v.run_id WHERE v.rule IN ({','.join('?' * len(rules))})", tuple(rules))}
 
 
 def _run_key(row: dict) -> tuple:
@@ -394,7 +394,9 @@ def live_max20_comparison(conn) -> dict:
     """Paired complete days, with day-cluster bootstrap of live minus shadow ROI."""
     import random
 
-    runs = _max20_runs(conn)
+    # 只計現行規則：實力分換版之後由零計，唔同舊版嘅日子混。
+    rule = featured.RULE if featured.max20_active() else featured.MAX20_RULE
+    runs = _max20_runs(conn, (rule,))
     inp = gate_inputs(conn, "pre_max20", min((r[0] for r in runs), default="9999-12-31"))
     # Reject mixed release/rollback days and legacy runs without rule identity.
     cols = {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}
@@ -403,9 +405,9 @@ def live_max20_comparison(conn) -> dict:
     else:
         valid = {day for day in inp["paired_days"] if not conn.execute(
             "SELECT 1 FROM featured_run_log r LEFT JOIN featured_rule_runs v ON r.run_id=v.run_id WHERE r.match_date=? AND (v.rule IS NULL OR v.rule != ?) LIMIT 1",
-            (day, featured.MAX20_RULE)).fetchone() and not conn.execute(
+            (day, rule)).fetchone() and not conn.execute(
             "SELECT 1 FROM featured_picks WHERE match_date=? AND rule != ? LIMIT 1",
-            (day, featured.MAX20_RULE)).fetchone()}
+            (day, rule)).fetchone()}
         inp = {"paired_days": sorted(valid), **{side: [r for r in inp[side] if r["match_date"] in valid]
                                                   for side in ("live", "shadow")}}
     live_profit, live_pending = featured._day_profit(inp["live"])

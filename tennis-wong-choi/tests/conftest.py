@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -89,3 +91,13 @@ def pytest_configure(config) -> None:
     os.environ["DATABASE_URL"] = (
         f"sqlite:///{tempfile.mkdtemp(prefix='tennis-test-db-')}/tennis_wc_test.db"
     )
+
+
+@pytest.fixture(autouse=True)
+def _pin_elo_version(monkeypatch):
+    """測試固定用舊版實力分，唔跟正式開關；新版行為由測試自己明確開。"""
+    from tennis_wc.model import match
+    from tennis_wc.select import featured
+    monkeypatch.setattr(match, "ELO_VERSION", "v1")
+    monkeypatch.setattr(match, "ELO_V2_SINCE", None)
+    monkeypatch.setattr(featured, "RULE", featured.MAX20_RULE)

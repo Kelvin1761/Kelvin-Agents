@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from contextlib import nullcontext
 
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.history import active_clause
@@ -23,6 +24,29 @@ _PROVIDER_PLACEHOLDERS = ",".join("?" for _ in ELO_PROVIDERS)
 
 
 def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = None) -> dict:
+    """重建評分。新版做緊正式嗰陣，任何一步失敗都清走新版評分：過期評分唔可以扮最新，成場退返舊版。"""
+    try:
+        return _build_sackmann_elo(initial_rating, k_factor)
+    except Exception:
+        from tennis_wc.model import match
+        if match.ELO_VERSION == "v2":
+            with get_connection() as conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='player_elo_history_v2'").fetchone():
+                    conn.execute("DELETE FROM player_elo_history_v2")
+        raise
+
+
+def rebuild_all_ratings(conn) -> dict:
+    """補過舊賽果之後，喺叫嘅人個交易入面由頭重寫兩版評分（平時只補新行，會留低過期值）。
+
+    唔 commit、唔清表扮成功：任何一步失敗直接拋出，由叫嘅人成個交易回滾。評分表要已經存在。
+    """
+    if not conn.in_transaction:
+        raise RuntimeError("rebuild_all_ratings 要喺交易入面行")
+    return _build_sackmann_elo(1500.0, None, shared=conn)
+
+
+def _build_sackmann_elo(initial_rating: float, k_factor: float | None, *, shared=None) -> dict:
     """
     Build deterministic Elo ratings from the stored match corpus.
 
@@ -35,7 +59,7 @@ def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = 
     by the calibration scorer — so production ratings match what calibration
     validates. Pass a float ``k_factor`` to force a flat K.
     """
-    with get_connection() as conn:
+    with (get_connection() if shared is None else nullcontext(shared)) as conn:
         history_columns = {r["name"] for r in conn.execute("PRAGMA table_info(player_match_history)")}
         source_order = ("COALESCE(source_match_ref,provider_match_id)"
                         if "source_match_ref" in history_columns else "provider_match_id")
@@ -62,6 +86,7 @@ def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = 
         200,
         "player_elo",
         "jeff_sackmann",
+        conn=shared,
     )
 
     overall: dict[int, float] = defaultdict(lambda: initial_rating)
@@ -73,10 +98,12 @@ def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = 
     def k_for(played: int) -> float:
         return float(k_factor) if k_factor is not None else elo_k_factor(played)
 
-    with get_connection() as conn:
+    v2_error = None
+    with (get_connection() if shared is None else nullcontext(shared)) as conn:
         from tennis_wc.model import elo_history
 
-        elo_history.ensure_schema(conn)
+        if shared is None:          # executescript 會偷偷 commit，唔可以喺人哋個交易入面行
+            elo_history.ensure_schema(conn)
         # The walk is already chronological, so the rating held at the top of
         # each iteration IS the pre-match rating. Capturing it here is what
         # makes an as-of lookup possible at all; without it the only rating
@@ -203,6 +230,8 @@ def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = 
                 ),
             )
 
+        if shared is not None:
+            conn.execute("DELETE FROM player_elo_history")
         history_written = elo_history.record(conn, history_rows)
         # Shadow only (EXP-20261009-01). Inside a savepoint so a failure here
         # rolls back v2 alone and can never cost production its daily Elo.
@@ -210,10 +239,18 @@ def build_sackmann_elo(initial_rating: float = 1500.0, k_factor: float | None = 
             conn.execute("SAVEPOINT elo_shadow_v2")
             shadow_written = elo_history.replace_post_match(conn, post_rows)
             conn.execute("RELEASE SAVEPOINT elo_shadow_v2")
-        except Exception:
+        except Exception as exc:
             conn.execute("ROLLBACK TO SAVEPOINT elo_shadow_v2")
             conn.execute("RELEASE SAVEPOINT elo_shadow_v2")
+            if shared is not None:
+                raise
             shadow_written = 0
+            from tennis_wc.model import match
+            if match.ELO_VERSION == "v2":
+                v2_error = exc          # 舊版評分照保存；外層會清走新版
+
+    if v2_error is not None:
+        raise RuntimeError("Elo v2 rebuild failed; falling back to v1") from v2_error
 
     return {
         "players_rated": len(overall),

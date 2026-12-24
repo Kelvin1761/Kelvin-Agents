@@ -26,6 +26,8 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from tennis_wc.model import match
+
 # Score-settled families only (Kelvin 2026-11-05). Aces, double faults, match
 # aces and exact set score are paused: thin samples, and stat-settled.
 FAMILIES = frozenset({
@@ -165,7 +167,16 @@ ODDS_CAP = 3.0
 ODDS_CAP_VERDICT = 300
 PRE_MAX20_RULE = "featured-cap3-v1"
 MAX20_RULE = "featured-cap3-max20-v1"
-RULE = MAX20_RULE  # rollback: restore PRE_MAX20_RULE in a reviewed release
+# 實力分換新版 = 揀注輸入變咗，當新規則由零計，唔同舊序列混（EXP-20261224-38）。
+ELO2_RULE = "featured-elo2-cap3-max20-v1"
+MAX20_RULES = (MAX20_RULE, ELO2_RULE)
+RULE = ELO2_RULE if match.ELO_VERSION == "v2" else MAX20_RULE
+
+
+def max20_active() -> bool:
+    return RULE in MAX20_RULES
+
+
 MAX_DISAGREEMENT = 0.20
 # 過渡日：2026-12-01 嘅 live 精選喺 11-30 21:37（悉尼）已凍結，當時 no_data_gate arm 未上線（第一輪 shadow 要到 23:41），
 # 所以嗰日冇配對對照。已凍結選注保留；嗰日剔出門檻比較，亦唔入舊規則序列（除非可核實係舊規則原輪次凍結）。
@@ -328,6 +339,8 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             _live_quality(r["pricing_evidence_json"]), r["edge"], r["ev"],
         ):
             continue
+        if pending_only and RULE == ELO2_RULE and not _priced_under_v2(conn, r["match_id"], r["pricing_evidence_json"]):
+            continue
         if require_complete and not data_complete(r["pricing_evidence_json"], (r["player_a_id"], r["player_b_id"])):
             continue
         out.append(Candidate(
@@ -342,6 +355,27 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             frozen_evidence_json=json.dumps({"prop": dict(r), "match": {"player_a_id": r["player_a_id"], "player_b_id": r["player_b_id"]}}),
         ))
     return out
+
+
+def _priced_under_v2(conn, match_id, evidence_json) -> bool:
+    """只認定價嗰刻封印嘅證據：程式同所用預測都要係新版；切版前留低嘅舊價唔准入新序列。"""
+    from tennis_wc.store.evidence import read_evidence
+    evidence = read_evidence(evidence_json) or {}
+    if evidence.get("elo_code") != "v2" or "match_prediction_id" not in evidence:
+        return False
+    if evidence.get("match_prediction_id") is None:
+        return True          # 呢個價冇用到勝算預測
+    row = conn.execute("SELECT pricing_json FROM predictions WHERE id=? AND match_id=?",
+                       (evidence["match_prediction_id"], match_id)).fetchone()
+    try:
+        return json.loads(row[0])["pricing"]["model"].get("elo_code") == "v2"
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def max20_state_key(milestone: int) -> str:
+    """max20 判決按規則版本分開凍結；舊版沿用原有鍵。"""
+    return f"{ELO2_RULE}:pre_max20:{milestone}" if RULE == ELO2_RULE else f"pre_max20:{milestone}"
 
 
 def default_run_id(run_label: str, now: datetime) -> str:
@@ -387,7 +421,7 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     taken = {int(r["match_id"]) for r in existing}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
     pool = live_candidates(conn, match_date, now) if pool is None else pool
-    if RULE == MAX20_RULE:
+    if max20_active():
         pool = [c for c in pool if c.edge <= MAX_DISAGREEMENT]
     picks = choose(pool, taken, MAX_PER_DAY - len(existing))
     added = []
@@ -643,7 +677,8 @@ def _progress_line(perf: dict, gated: dict | None = None) -> str:
 
 
 def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dict,
-                     gated_perf: dict | None = None, state: dict | None = None) -> str:
+                     gated_perf: dict | None = None, state: dict | None = None,
+                     elo2_perf: dict | None = None) -> str:
     """kind: 'main' (23:00, always sent) or 'topup' (09:00, new picks only).
 
     The main card lists every pick frozen for the date so far, the silent
@@ -658,8 +693,13 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
         head = [f"🎾 Tennis Wong Choi｜補充精選｜{match_date}",
                 f"新增 {len(picks)} 注（之前未開盤）"]
     verdict = display_verdict(perf, state)
-    if RULE == MAX20_RULE:
+    if max20_active():
         head.append("試上線：唔揀同市場差距 >20pp（forward 監察中）")
+    if RULE == ELO2_RULE:
+        head.append(f"{match.ELO_V2_LABEL}（forward 監察中）")
+        if elo2_perf is not None:
+            roi = f"{elo2_perf['roi']:+.1%}" if elo2_perf["roi"] is not None else "—"
+            head.append(f"換新版之後（由零計）：{elo2_perf['settled']} 注已結算｜ROI {roi}")
     footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]

@@ -649,7 +649,8 @@ def build_tennis_packet(case: dict[str, Any], day: str, out_dir: Path | str,
     con = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
-        before = context.pregame_text(con, row["match_id"], [x for x in evidence.get("features") or [] if isinstance(x, dict)])
+        before = context.pregame_text(con, row["match_id"], [x for x in evidence.get("features") or [] if isinstance(x, dict)],
+                                      evidence.get("match_prediction_id"))
         after = context.postgame_lines(con, row["match_id"])
         news = _news("tennis", [r[0] for r in con.execute("SELECT p.name FROM matches m JOIN players p ON p.id IN (m.player_a_id, m.player_b_id) WHERE m.id=?", (row["match_id"],))],
                      news_cutoff)
