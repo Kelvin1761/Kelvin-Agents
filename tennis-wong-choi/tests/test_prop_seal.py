@@ -317,6 +317,7 @@ def test_witnessed_rows_equal_price_date_on_a_real_pricing_run(conn):
     assert ids == {1: latest}
     assert ids[1] == conn.execute("SELECT MAX(id) FROM predictions WHERE match_id=1").fetchone()[0]
     assert all(json.loads(r["pricing_evidence_json"])["quote"]["id"] for r in plain)
+    assert {json.loads(r["pricing_evidence_json"])["match_prediction_id"] for r in plain} == {latest}
 
 
 def test_start_between_write_and_publish_is_not_eligible(conn, tmp_path):

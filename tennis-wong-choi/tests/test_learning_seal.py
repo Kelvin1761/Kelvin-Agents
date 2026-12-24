@@ -213,6 +213,10 @@ def test_match_prediction_clock_is_latest_row_before_pricing(conn, tmp_path):
     pick = read_seal(conn, tmp_path)['picks'][0]
     assert (pick['match_prediction_id'], pick['match_prediction_at'], pick['match_feature_set_version']) == \
         (2, '2026-12-09T11:40:00Z', 'v2')
+    sealed = dict(prop, pricing_evidence_json=json.dumps({'priced_at': '2026-12-09T11:50:00Z', 'quote': {}, 'match_prediction_id': 1}))
+    conn.execute('UPDATE featured_picks SET frozen_evidence_json=?', (json.dumps({'prop': sealed}),))
+    assert read_seal(conn, tmp_path / 'sealed')['picks'][0]['match_prediction_id'] == 1        # 封印咗就唔用時間估
+    conn.execute('UPDATE featured_picks SET frozen_evidence_json=?', (json.dumps({'prop': prop}),))
     conn.execute('DELETE FROM predictions WHERE id < 3')
     assert read_seal(conn, tmp_path / 'none')['picks'][0]['match_prediction_id'] is None
 

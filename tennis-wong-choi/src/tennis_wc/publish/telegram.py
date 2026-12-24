@@ -166,18 +166,21 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
             pick["visible_price"] = visible_price(conn, pick)
         perf = featured.performance(featured_shadow.old_rule_series(conn))
         gated_perf = featured.performance(featured_shadow.gated_live_series(conn))
+        elo2_perf = featured.performance(
+            [r for r in featured.picks_with_results(conn) if r.get("rule") == featured.ELO2_RULE]
+        ) if featured.RULE == featured.ELO2_RULE else None
     _LOG.info("精選 %s @ %s: +%d (total %d)", match_date, run_label, len(added), len(today))
     if before_send is not None:
         before_send()
     if not send:
         return added
     if main:
-        message = featured.telegram_message(match_date, today, kind="main", perf=perf, gated_perf=gated_perf,
+        message = featured.telegram_message(match_date, today, kind="main", perf=perf, gated_perf=gated_perf, elo2_perf=elo2_perf,
                                             state=load_forward_state(log_dir))
     elif added:
         new_ids = {row["prop_id"] for row in added}
         message = featured.telegram_message(match_date, [r for r in today if r["prop_id"] in new_ids],
-                                            kind="topup", perf=perf, gated_perf=gated_perf,
+                                            kind="topup", perf=perf, gated_perf=gated_perf, elo2_perf=elo2_perf,
                                             state=load_forward_state(log_dir))
     else:
         return added
@@ -237,8 +240,45 @@ def send_roi_board(match_date: str, today: str) -> bool:
 
 
 def forward_milestone(log_dir: Path) -> str | None:
-    """EXP-20261105-10 已由 Kelvin 於 2026-12-08 判 REJECT，停止追蹤。"""
-    return None
+    """新版實力分夠數時凍結判決，通知失敗會重試。"""
+    from tennis_wc.model import match
+    from tennis_wc.select import elo_forward
+    from tennis_wc.store.db import get_connection
+
+    if match.ELO_VERSION != "v2" or match.ELO_V2_SINCE is None:
+        return None
+    path = log_dir / FORWARD_STATE
+    state = json.loads(path.read_text()) if path.exists() else {}
+    milestones = elo_forward.MILESTONES
+    missing = [n for n in milestones if f"elo_v2:{n}" not in state]
+    if missing:
+        for n in missing:
+            with get_connection() as conn:
+                result = elo_forward.comparison(conn, match.ELO_V2_SINCE, limit=n)
+            if result["n"] < n or result["days"] < elo_forward.MIN_DAYS:
+                continue
+            ci = result["rollback"]["ci"]
+            verdict = elo_forward.verdict(result)
+            message = (f"🎾 實力分新版 {n} 場檢查：{verdict}（實際 {result['n']} 場、{result['days']} 日）。"
+                       f"新版減舊版 Δlog-loss {result['rollback']['delta']:+.4f}，95% CI [{ci[0]:+.4f}, {ci[1]:+.4f}]，負數＝新版準啲。")
+            if result["market"]["delta"] is not None:
+                message += f"新版減市場 {result['market']['delta']:+.4f}（{result['market_n']} 場）。"
+            state[f"elo_v2:{n}"] = {"verdict": verdict, "comparison": result,
+                                    "message": message, "notification_pending": True}
+            _atomic_json(path, state)
+    verdict = None
+    for n in milestones:
+        item = state.get(f"elo_v2:{n}")
+        if item and item.get("notification_pending"):
+            try:
+                if notify(item["message"], audience="primary"):
+                    item["notification_pending"] = False
+                    item["sent_at"] = datetime.now().isoformat()
+                    _atomic_json(path, state)
+                    verdict = item["verdict"]
+            except Exception:
+                _LOG.exception("Elo forward notification failed")
+    return verdict
 
 
 def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
@@ -253,7 +293,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
             if arm.name == "pre_max20":
                 state = json.loads(state_path.read_text()) if state_path.exists() else {}
                 milestones = (featured_shadow.LIVE_MAX20_INTERIM, featured_shadow.LIVE_MAX20_FINAL)
-                missing = [m for m in milestones if f"pre_max20:{m}" not in state]
+                missing = [m for m in milestones if featured.max20_state_key(m) not in state]
                 cmp = featured_shadow.live_max20_comparison(conn) if missing else None
                 if cmp and cmp["verdict"] is not None:
                     n = cmp["live"]["settled"]
@@ -266,13 +306,13 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                         message = (f"🎾 網球 max20 試上線 {milestone} 注：{verdict}；"
                                    f"同日配對 ROI 差（現役−pre_max20）{cmp['roi_diff']}，95% CI [{cmp['ci_low']}, {cmp['ci_high']}]；"
                                    f"EXP-20261216-09{confirmation}，等 Kelvin 決定。")
-                        state[f"pre_max20:{milestone}"] = {
+                        state[featured.max20_state_key(milestone)] = {
                             "verdict": verdict, "settled": n, "comparison": cmp,
                             "message": message, "notification_pending": True}
                         _atomic_json(state_path, state)
                 result = None
                 for milestone in milestones:
-                    frozen = state.get(f"pre_max20:{milestone}")
+                    frozen = state.get(featured.max20_state_key(milestone))
                     if not frozen or not frozen.get("notification_pending"):
                         continue
                     result = frozen["verdict"]
@@ -517,7 +557,7 @@ def publish_forward_board(log_dir: Path) -> int:
         for arm in featured_shadow.ARMS.values():
             if arm.name == "pre_max20":
                 cmp = featured_shadow.live_max20_comparison(conn)
-                key = f"pre_max20:{featured_shadow.LIVE_MAX20_FINAL}"
+                key = featured.max20_state_key(featured_shadow.LIVE_MAX20_FINAL)
                 rows.append(fb.row("shadow_pre_max20", arm.label, arm.experiment,
                                    count=cmp["live"]["settled"], minimum=featured_shadow.LIVE_MAX20_FINAL,
                                    unit="注", status=status(cmp["live"]["settled"], featured_shadow.LIVE_MAX20_FINAL, key),
@@ -553,6 +593,17 @@ def publish_forward_board(log_dir: Path) -> int:
                                status=status(p["settled"], sharp_forward.FINAL_VERDICT,
                                              f"sharp:{sharp_forward.FINAL_VERDICT}"),
                                **perf_fields(p, sharp_forward.verdict)))
+    from tennis_wc.model import match
+    if match.ELO_VERSION == "v2" and match.ELO_V2_SINCE is not None:
+        from tennis_wc.select import elo_forward
+        with get_connection() as conn:
+            cmp = elo_forward.comparison(conn, match.ELO_V2_SINCE)
+        final = elo_forward.MILESTONES[-1]
+        rows.append(fb.row("elo_v2", match.ELO_V2_LABEL, elo_forward.EXPERIMENT,
+                           count=cmp["n"], minimum=final, unit="場",
+                           status=status(cmp["n"] if cmp.get("days", 0) >= elo_forward.MIN_DAYS else 0, final, f"elo_v2:{final}"),
+                           verdict=(state.get(f"elo_v2:{final}") or state.get(f"elo_v2:{elo_forward.MILESTONES[0]}")
+                                    or {}).get("verdict")))
     from tennis_wc.select import earliest_price, earliest_price_eval
     with get_connection() as conn:
         ep_rows = earliest_price.outcome_rows(conn)

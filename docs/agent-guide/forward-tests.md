@@ -19,6 +19,8 @@
   **Sportsbet 對 Betfair 紙上測試**（EXP-20261116-23）**已停**（Kelvin 2026-11-30，012bbf87）：唔再寫新決定、唔再推 milestone，總板顯示「已停」。
   `scripts/tennis_betfair_tick.py`（launchd `.betfair`，每 15 分鐘，AU 只讀 Betfair client，credentials `~/.wongchoi_betfair.env`）照抓 `MATCH_ODDS`，
   改餵 **精選 vs Betfair 收市價診斷**（EXP-20261201-10，`select/betfair_clv.py`，表 `betfair_clv`，18:00 覆盤後記錄；`tennis-wc betfair-clv`）——只診斷，唔准用嚟調模型或改精選規則。
+  **實力分新版撤回監察**（EXP-20261224-38，D5，2026-12-24 試上線）：`forward_milestone` 喺 600／1,500 場（最少 20 個賽日）各判一次，
+  新版減舊版 log-loss 95% CI 下界 >0 就建議退回；總板 id `elo_v2`，計法 `select/elo_forward.py`。補返漏收賽果（D6）之後另開一條由零計。
 
 - **NBA**：加入 `.agents/skills/nba/nba_daily_auto/nba_forward_tracker.py` 嘅 `FORWARD_TESTS`（指住一個凍結評估腳本，
   要有 `status`／`evaluate(only=...)`）。postgame `_forward_tracker` 每晚跑，第一次夠數自動評估一次、凍結結果並經

@@ -182,9 +182,12 @@ def seal_run(conn, match_date, run_label, run_id, now, root=None, *, sealed_at=N
                             'SELECT id, created_at, feature_set_version FROM predictions '
                             'WHERE match_id=? ORDER BY id DESC', (r[0],)).fetchall()
                         priced = _utc(pricing['priced_at'])
-                        prediction = next((x for x in prediction
-                                           if _utc(x[1]) is not None and priced is not None
-                                           and _utc(x[1]) <= priced), None)
+                        if 'match_prediction_id' in pricing:         # 定價嗰刻封印咗就唔使用時間估
+                            prediction = next((x for x in prediction if x[0] == pricing['match_prediction_id']), None)
+                        else:
+                            prediction = next((x for x in prediction
+                                               if _utc(x[1]) is not None and priced is not None
+                                               and _utc(x[1]) <= priced), None)
                 except sqlite3.Error:
                     prediction = None
                 match_prediction = None

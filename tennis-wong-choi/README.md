@@ -21,6 +21,15 @@ replay (`docs/experiments/patches/tennis_rebuild/`).
 | `publish/` | report file, Telegram, weekly timing check, dashboard deploy |
 | `run.py`, `monitor.py` | the daily pipeline (`price_day`, `review_day`, `settle_backlog`, `readiness`) and silent-failure alarms |
 
+## 勝算用邊套實力分（試上線・forward 監察中，2026-12-24 起）
+
+- 正式勝算用 v2：讀**開波前最新**評分（`player_elo_history_v2`），場地分佔 35%、整體分佔 65%。舊版 v1 讀遲一場嘅評分，場地分佔 65%。
+- 任何一位球員冇開波前評分，成場照用 v1，唔會兩把尺撈埋。v2 重建失敗就清走 v2 表，全部退返 v1。
+- 每場兩套都會寫低。`select/elo_forward.py` 喺 600／1,500 場（最少 20 個賽日）各判一次：新版減舊版 log-loss 嘅 95% CI 下界 >0 就建議退回，否則維持。
+- 精選改用新規則 `featured-elo2-cap3-max20-v1`，由零計數，唔同舊序列混。
+- 退回：`model/match.py` 將 `ELO_VERSION` 改返 `"v1"`，標籤同規則會跟住退。
+- 證據同限制（更準，但**未贏到市場**）：[EXP-20261224-38](../docs/experiments/EXP-20261224-38-tennis-elo-shadow-forward.md)。
+
 ## Commands
 
 ```bash
