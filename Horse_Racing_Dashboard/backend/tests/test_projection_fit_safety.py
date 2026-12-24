@@ -1,6 +1,6 @@
 """Synthetic regressions for missing calibration and unverified prices."""
 from datetime import datetime, timedelta, timezone
-from itertools import permutations, product
+from itertools import combinations, permutations, product
 import math
 from types import SimpleNamespace
 import sys
@@ -110,32 +110,44 @@ def test_hk_crossed_ranks_and_noncanonical_numbers_are_rejected(monkeypatch):
         d._rank_order(swapped, sealed)
 
 
-def test_each_way_parlay_uses_three_likeliest_placers(monkeypatch):
+def _qp_leg(race, first, second, either):
+    return {'race': race, 'banker': 1, 'legs': [2, 3], 'qp': [first, second], 'any': either}
+
+
+def test_qp_parlay_uses_the_three_likeliest_banker_races(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
     import ticket_preview as t
-    races = [{'race': n, 'number': n, 'win': .2, 'place': q} for n, q in ((1, .5), (2, .6), (3, .7), (4, .6))]
-    ticket = t.parlay(races)
-    assert [leg['race'] for leg in ticket['legs']] == [2, 3, 4] and ticket['lines'] == 20
-    assert math.isclose(ticket['p_three'], .6*.7*.6)
-    # two or three placed, by enumeration
-    expected = sum(math.prod(q if hit else 1-q for q, hit in zip((.6, .7, .6), hits))
+    races = [_qp_leg(1, .15, .15, .25), _qp_leg(2, .2, .2, .35), _qp_leg(3, .3, .2, .4), _qp_leg(4, .2, .2, .3)]
+    ticket = t.qp_parlay(races)
+    assert [leg['race'] for leg in ticket['legs']] == [2, 3, 4]
+    assert ticket['lines'] == 20 and ticket['method'] == 'qp_banker_2_3'
+    assert math.isclose(ticket['p_three'], .35*.4*.3)
+    expected = sum(math.prod(q if hit else 1-q for q, hit in zip((.35, .4, .3), hits))
                    for hits in product((0, 1), repeat=3) if sum(hits) >= 2)
     assert math.isclose(ticket['p_return'], expected)
-    assert t.parlay(races[:2]) is None and t.parlay(races + [races[0]]) is None
-    assert t.parlay([{**races[0], 'win': .9}] + races[1:]) is None
+    assert math.isclose(ticket['p_one'], 1 - .65*.6*.7)
+    assert t.qp_parlay(races[:2]) is None and t.qp_parlay(races + [races[0]]) is None
+    # 最少中一組唔可以細過任何一組，亦唔可以大過兩組相加
+    for bad in (_qp_leg(1, .3, .2, .25), _qp_leg(1, .2, .2, .5), _qp_leg(1, 0, .2, .2)):
+        assert t.qp_parlay([bad] + races[1:]) is None
 
 
-def test_parlay_leg_places_follow_the_field_size():
-    field = {n: {'horse_name': str(n)} for n in range(1, 7)}
-    combos = list(permutations(field, 3))
-    dist = {'Trifecta': {k: 1/len(combos) for k in combos}}
+def test_parlay_leg_picks_the_best_banker_and_counts_shared_finishes(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / '.agents/skills/shared_racing/scripts'))
+    from ticket_preview import distribution
+    field = {n: {'horse_name': str(n)} for n in range(1, 8)}
+    win = [.05, .3, .1, .25, .05, .15, .1]
+    dist = distribution(list(field), win, [min(.95, 3 * w ** .9 / sum(x ** .9 for x in win)) for w in win],
+                        {'fit_until': '2026-12-01', 'lambda2': .8, 'lambda3': .7}, '2026-12-23')
     start = datetime(2026, 12, 23, 10, tzinfo=timezone.utc)
-    leg = d._parlay_leg({'race_number': 2}, field, dist, [4, 1, 2, 3, 5, 6], start)
-    assert leg['number'] == 4 and leg['field'][0] == [4, '4'] and len(leg['field']) == 6
-    assert math.isclose(leg['win'], 1/6) and math.isclose(leg['place'], 2/6)
-    seven = {**field, 7: {'horse_name': '7'}}
-    dist = {'Trifecta': {k: 1/210 for k in permutations(seven, 3)}}
-    assert math.isclose(d._parlay_leg({'race_number': 2}, seven, dist, [4, 1, 2, 3, 5, 6, 7], start)['place'], 3/7)
+    leg = d._parlay_leg({'race_number': 2}, field, dist, [2, 4, 6, 3, 7, 1, 5], start)
+    pair = lambda a, b: dist['QP'][tuple(sorted((a, b)))]
+    brute = max(pair(k, a) + pair(k, b) for k in field for a in field for b in field if len({k, a, b}) == 3)
+    assert math.isclose(sum(leg['qp']), brute) and leg['banker'] == 2 and leg['legs'] == [4, 6]
+    # 膽同兩隻腳包辦頭三嗰陣兩組一齊中，只可以計一次
+    both = sum(p for k, p in dist['Trifecta'].items() if set(k) == {2, 4, 6})
+    assert both > 0 and math.isclose(leg['any'], sum(leg['qp']) - both)
+    assert leg['field'][0] == [2, '2'] and len(leg['field']) == 7
 
 
 def test_parlay_needs_the_complete_card(monkeypatch):
@@ -143,7 +155,8 @@ def test_parlay_needs_the_complete_card(monkeypatch):
     field = {n: {'horse_name': str(n)} for n in range(1, 8)}
     start = datetime(2026, 12, 23, 11, tzinfo=timezone.utc)
     combos = list(permutations(field, 3))
-    dist = {'Trifecta': {k: 1/len(combos) for k in combos}}
+    dist = {'Trifecta': {k: 1/len(combos) for k in combos},
+            'QP': {k: 1/7 for k in combinations(field, 2)}}
     monkeypatch.setattr(d, '_mp', lambda: SimpleNamespace(model_id=lambda region: 'm'))
     monkeypatch.setattr(d, 'load_params', lambda region: {'status': 'ok', 'model_id': 'm', 'fit_until': '2026-12-20'})
     monkeypatch.setattr(d, '_field', lambda race: field)
