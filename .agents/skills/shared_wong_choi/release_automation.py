@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -150,6 +151,13 @@ _EXPIRY_MARKERS = ("approval expired", "changed while approval gate was running"
 # 啟用前等相關旺財把 run 鎖放返，最多等一個鐘；AU 夜更可以過 7 個鐘，所以逾時照舊啟用並寫明，唔會卡死發佈。
 SCHEDULE_WAIT_SECONDS = float(os.environ.get("WC_RELEASE_SCHEDULE_WAIT_SECONDS", "3600"))
 SCHEDULE_POLL_SECONDS = 20.0
+_FLOCK = "qqihh"  # macOS struct flock：start, len, pid, type, whence
+
+
+def _data_root(env: str, marker: Path) -> Path | None:
+    """同 wongchoi_paths 一樣次序：環境變數行先，再睇標記檔。"""
+    text = os.environ.get(env, "").strip() or (marker.read_text(encoding="utf-8").strip() if marker.is_file() else "")
+    return Path(text).expanduser() if text else None
 
 
 def _schedule_lock(domain: str, root: Path) -> Path | None:
@@ -157,12 +165,14 @@ def _schedule_lock(domain: str, root: Path) -> Path | None:
     skills = root / ".agents" / "skills"
     if domain == "hkjc":
         return skills / "hkjc_racing/hkjc_daily_auto/state/hkjc_daily_state.lock"
+    if domain == "hkjc_live":           # 即場賽果班有自己把鎖，揸住嗰陣會重出 dashboard
+        root_dir = _data_root("WONGCHOI_HK_DATA_ROOT", root / ".wongchoi_hk_data_root")
+        return root_dir / "HKJC_Race_Results_Database/_live/.lock" if root_dir else None
     if domain == "nba":
         return skills / "nba/nba_daily_auto/state/nba_daily_schedule.lock"
     if domain == "au":
-        marker = root / ".wongchoi_au_data_root"
-        text = marker.read_text(encoding="utf-8").strip() if marker.is_file() else ""
-        return Path(text).expanduser() / ".au_daily_schedule.lock" if text else None
+        root_dir = _data_root("WONGCHOI_AU_DATA_ROOT", root / ".wongchoi_au_data_root")
+        return root_dir / ".au_daily_schedule.lock" if root_dir else None
     if domain == "tennis":
         for label in DOMAIN_LABELS["tennis"]:
             path = Path.home() / "Library" / "LaunchAgents" / f"{label}.plist"
@@ -176,17 +186,24 @@ def _schedule_lock(domain: str, root: Path) -> Path | None:
 
 
 def _lock_is_held(path: Path) -> bool:
-    """只試一試即刻放手：唔揸住，免得排程撞到我哋嘅鎖而跳過一班。"""
+    """有冇人揸住把鎖。只係問系統（F_GETLK），唔會真係攞鎖：試攞一下都會令啱啱開工嘅排程當有人跑緊而跳過一班。
+
+    macOS 嘅 F_GETLK 睇得到 `flock`；淨係開住個檔唔算揸鎖。讀唔到就拋錯，由呼叫嗰邊決定。
+    其他系統（雲端測試嘅 Linux）睇唔到，只可以試攞即放；嗰邊冇生產排程，唔會阻到人。
+    """
     try:
         with path.open("rb") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            if sys.platform != "darwin":
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                fcntl.flock(handle, fcntl.LOCK_UN)
+                return False
+            query = struct.pack(_FLOCK, 0, 0, 0, fcntl.F_WRLCK, 0)
+            return struct.unpack(_FLOCK, fcntl.fcntl(handle, fcntl.F_GETLK, query))[3] != fcntl.F_UNLCK
     except FileNotFoundError:
-        pass
-    return False
+        return False
 
 
 def _wait_for_schedules(domains, roots) -> dict:

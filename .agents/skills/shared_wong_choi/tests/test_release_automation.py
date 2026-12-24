@@ -221,9 +221,15 @@ def test_probe_never_keeps_or_creates_a_schedule_lock(tmp_path):
 
 
 def test_schedule_locks_follow_each_domain_runtime(tmp_path, monkeypatch):
+    monkeypatch.delenv("WONGCHOI_AU_DATA_ROOT", raising=False)
+    monkeypatch.delenv("WONGCHOI_HK_DATA_ROOT", raising=False)
     assert release_automation._schedule_lock("au", tmp_path) is None
     (tmp_path / ".wongchoi_au_data_root").write_text(f"{tmp_path}/data\n")
     assert release_automation._schedule_lock("au", tmp_path) == tmp_path / "data/.au_daily_schedule.lock"
+    monkeypatch.setenv("WONGCHOI_AU_DATA_ROOT", str(tmp_path / "other"))        # 排程係環境變數行先
+    assert release_automation._schedule_lock("au", tmp_path) == tmp_path / "other/.au_daily_schedule.lock"
+    monkeypatch.setenv("WONGCHOI_HK_DATA_ROOT", str(tmp_path / "hk"))
+    assert release_automation._schedule_lock("hkjc_live", tmp_path) == tmp_path / "hk/HKJC_Race_Results_Database/_live/.lock"
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert release_automation._schedule_lock("tennis", tmp_path) == (
         tmp_path / "tennis-wong-choi/data/logs/tennis_daily_schedule.lock")
