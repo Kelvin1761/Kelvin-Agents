@@ -1060,6 +1060,21 @@ def _incident_tag(auto: dict) -> list[dict]:
     return out
 
 
+# 呢兩個係混合當中或者之後先足額計，唔會被縮細
+FULL_IMPACT_KEYS = ("model_blend", "trial")
+
+
+def _add_final_impact(tags: list[dict], auto: dict) -> None:
+    """用咗新模型混合嘅場次：引擎分差只剩約七分一去到最終排名分差，標籤要講埋（I178）。純顯示。"""
+    from .model_blend import DELTA_KEY, ENABLED, engine_share
+    if not ENABLED or DELTA_KEY not in auto:
+        return
+    share = engine_share()
+    for t in tags:
+        if t["scored"] and t["impact"] is not None and t["key"] not in FULL_IMPACT_KEYS:
+            t["final_impact"] = round(t["impact"] * share, 2)
+
+
 def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict,
                priority: str = "", extra: list | None = None, horses: dict | None = None) -> dict:
     fix_flags = horse.get("fix_flags") or {}
@@ -1105,6 +1120,7 @@ def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict
         covered.add("distance_fit")
     covered.add("race_shape")   # 檔位：_draw_tags 一個 chip 講晒（Kelvin 2026-11-17）
     tags = _driver_tags(horse, auto, covered) + special
+    _add_final_impact(tags, auto)
     order = lambda t: (not t["scored"], -abs(t["impact"] or 0))
     return {tone: sorted([t for t in tags if t["tone"] == tone], key=order) for tone in ("good", "bad", "note")}
 

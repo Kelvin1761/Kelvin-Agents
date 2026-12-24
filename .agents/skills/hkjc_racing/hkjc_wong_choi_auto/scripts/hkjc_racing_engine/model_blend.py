@@ -55,6 +55,12 @@ def deltas(raw: dict, prob: dict, params: dict) -> dict:
     return {k: v - mean for k, v in out.items()}
 
 
+def engine_share() -> float:
+    """引擎分差每 1 分，混合後同場兩匹馬嘅最終原始分差剩幾多（a/β0；單匹絕對值仲有全場置中）。"""
+    params = frozen()
+    return float(params["a"]) / float(params["beta0"])
+
+
 def _load(meeting_dir: Path, race_context: dict, scored: dict) -> dict:
     path = Path(meeting_dir) / FILE_NAME
     if not path.is_file():

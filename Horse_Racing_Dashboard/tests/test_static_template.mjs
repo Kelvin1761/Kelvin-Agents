@@ -3511,6 +3511,26 @@ test("guest jockey chip is display only and does not duplicate jockey tags", () 
 });
 
 
+test('blended HKJC tags state engine points and the smaller final effect', () => {
+  const { renderTagChips } = loadTemplateFunctions();
+  const html = renderTagChips({ tags: { good: [
+    { key: 'draw', label: '好檔', scored: true, impact: 2.8, final_impact: 0.41 },
+    { key: 'trial', label: '試閘好', scored: true, impact: 1.5 },
+  ] } });
+  assert.match(html, /入分（引擎分 \+2\.8；混合新模型後，同場分差約 \+0\.41）/);
+  assert.match(html, /入分（對綜合分 \+1\.5）/);
+});
+
+
+test('daily pick evidence uses the effect left after the new model blend', () => {
+  const app = loadTemplateFunctions();
+  const good = [{ label: '好檔', scored: true, impact: 2.8, final_impact: 0.41 }, { label: '試閘好', scored: true, impact: 1.5 }];
+  const text = tags => app.wcEvidence({ analysis_summary: { tags: { good: tags } } }, 'good').replace(/<[^>]+>/g, '');
+  assert.equal(text(good), '試閘好 +1.5 分');
+  assert.equal(text(good.slice(0, 1)), '好檔 +0.41 分');
+});
+
+
 test('guest jockey combines trial and jockey signals into one tooltip', () => {
   const api = loadTemplateFunctions();
   const guest = { low_record: true, class: 'strong', rides_365: 4, past_rides: 5, top3_rate: 20 };

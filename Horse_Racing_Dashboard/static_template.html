@@ -4951,13 +4951,14 @@ function wcEvidence(horse, side) {
   const summary = horse?.analysis_summary || {};
   const choices = summary.tags?.[side] || summary[side === 'good' ? 'plus' : 'minus'] || [];
   const ranked = (Array.isArray(choices) ? choices : []).filter(t => t && t.label && t.scored !== false)
+    .map(t => Number.isFinite(t.final_impact) ? {...t, impact: t.final_impact, blended: true} : t)
     .sort((a,b) => Math.abs(b.impact || 0) - Math.abs(a.impact || 0));
   const clue = ranked.find(t => !/EXP-|forward|Lpos|shadow/i.test(t.label));
   if (!clue) return '';
   const sentence = String(clue.why || '').split(/[；。]/)[0];
   const detail = sentence && sentence.length <= 72 && !/EXP-|forward|shadow/i.test(sentence) ? sentence : '';
   const shown = /[+\-−]\d+(\.\d+)?$/.test(clue.label);   // 標籤本身已經有分數（例如「新模型 +2.6」）就唔好再寫多次
-  const impact = !Number.isFinite(clue.impact) ? '' : shown ? ' 分' : ` ${clue.impact > 0 ? '+' : ''}${clue.impact.toFixed(1)} 分`;
+  const impact = !Number.isFinite(clue.impact) ? '' : shown ? ' 分' : ` ${clue.impact > 0 ? '+' : ''}${clue.impact.toFixed(clue.blended ? 2 : 1)} 分`;
   return `<span title="${esc(detail)}">${esc(clue.label)}<small>${esc(impact)}</small></span>`;
 }
 
@@ -8815,12 +8816,20 @@ function shortenVerdict(line) {
 // 冇入分，畫成虛線 chip、tooltip 寫明，唔扮成模型理由。
 // Kelvin 2026-11-16：全部標籤都要見到，唔再收埋做「+1／+2」。
 const TAG_LIMIT = { good: Infinity, bad: Infinity, note: Infinity };
+// 標籤加減分係引擎分；香港場次混合新模型後會縮細，引擎會寫低 final_impact（I178）。
+function impactNote(t) {
+  if (t.impact == null) return '入分';
+  const signed = (v, d) => `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(d)}`;
+  return t.final_impact == null ? `入分（對綜合分 ${signed(t.impact, 1)}）`
+    : `入分（引擎分 ${signed(t.impact, 1)}；混合新模型後，同場分差約 ${signed(t.final_impact, 2)}）`;
+}
+
 function renderTagChips(summary, opts = {}) {
   const sourceTags = summary.tags || {};
   const jockeyTags = Object.values(sourceTags).flatMap(items => Array.isArray(items) ? items : []).filter(isJockeyTag);
   jockeyTags.sort((a, b) => jockeyPriority(a) - jockeyPriority(b));
   const primary = jockeyTags[0];
-  const merged = primary && {...primary, why: [primary.why, ...jockeyTags.slice(1).map(t => [t.label, t.why, t.scored ? (t.impact != null ? `入分 ${t.impact}` : '入分') : '未入分'].filter(Boolean).join('；'))].filter(Boolean).join('；')};
+  const merged = primary && {...primary, why: [primary.why, ...jockeyTags.slice(1).map(t => [t.label, t.why, t.scored ? impactNote(t) : '未入分'].filter(Boolean).join('；'))].filter(Boolean).join('；')};
   let firstJockey = merged || null;
   const tags = Object.fromEntries(Object.entries(sourceTags).map(([k, items]) => [k, Array.isArray(items) ? items.flatMap(t => {
     if (!isJockeyTag(t)) return [t];
@@ -8828,7 +8837,7 @@ function renderTagChips(summary, opts = {}) {
   }) : items]));
   if (opts.extraNotes?.length) tags.note = [...(tags.note || []), ...opts.extraNotes];
   const chip = t => {
-    const tip = [t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${t.impact > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考']
+    const tip = [t.why, t.scored ? impactNote(t) : '未入分，只供參考']
       .filter(Boolean).join(' · ');
     return `<span class="verdict__chip${t.scored ? '' : ' verdict__chip--info'}" title="${esc(tip)}" aria-label="${esc([t.label, tip].filter(Boolean).join('：'))}">${esc(t.label)}</span>`;
   };
@@ -8920,7 +8929,7 @@ function renderGuestJockey(g, summary = null) {
     : [...(summary?.plus || []), ...(summary?.minus || []), ...(summary?.watch || [])].map(t => typeof t === 'string' ? {label: t} : {...t, scored: t.impact != null});
   if (summary?.tags) candidates.push(...(summary.watch || []).map(label => ({label})));
   const signals = candidates.filter(isJockeyTag)
-    .map(t => [t.label, t.why, t.scored ? (t.impact != null ? `入分（對綜合分 ${Number(t.impact) > 0 ? '+' : ''}${Number(t.impact).toFixed(1)}）` : '入分') : '未入分，只供參考'].filter(Boolean).join(' · '));
+    .map(t => [t.label, t.why, t.scored ? impactNote(t) : '未入分，只供參考'].filter(Boolean).join(' · '));
   const tip = [`過往香港 ${g.past_rides} 次、前三率 ${rate}；365 日 ${g.rides_365} 次。未入分（探索性，EXP 待登記）`, ...signals].join('；');
   // 冇 label 欄嘅話，chip 會跌入 78px 嘅第一欄被逼直排（Kelvin 12-16 截圖），所以要同其他行一樣有「騎師」欄。
   const stat = `香港 ${g.past_rides ?? '—'} 次・前三 ${rate}`;
