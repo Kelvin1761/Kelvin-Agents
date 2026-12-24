@@ -4959,24 +4959,41 @@ test('AU trial model renders sealed rankings, probabilities, progress, empty sta
   assert.match(errApi.renderTrialModel(),/暫時讀唔到資料/);
 });
 
-test('Each-way parlay binds every leg to the current top pick', () => {
+test('QP banker parlay binds every leg to the current field', () => {
   const { renderParlayPreview } = loadTemplateFunctions();
   const names = n => [1,2,3,4,5,6,7].map(i => ({horse_number:i, rank:i === n ? 1 : i === 1 ? n : i, horse_name:`馬${n}${i}`}));
   const races = [2,4,9].map(n => ({race_number:n, start_time:Date.parse('2026-12-23T11:00:00Z')/1000, horses:names(n === 9 ? 6 : n)}));
-  const leg = (race,number) => ({race, number, name:`馬${number}${number}`, start_at:'2026-12-23T11:00:00+00:00', field:names(number).slice().sort((a,b) => a.rank-b.rank).map(h => [h.horse_number,h.horse_name]), win:.3, place:.6});
-  const meeting = {region:'hkjc', parlay_preview:{method:'each_way_2_3', lines:20, p_return:.648, p_three:.216, legs:[leg(2,2),leg(4,4),leg(9,6)]}};
+  const leg = (race,number) => ({race, banker:number, legs:[number === 3 ? 5 : 3, 7], start_at:'2026-12-23T11:00:00+00:00', field:names(number).slice().sort((a,b) => a.rank-b.rank).map(h => [h.horse_number,h.horse_name]), qp:[.22,.18], any:.33});
+  const meeting = {region:'hkjc', parlay_preview:{method:'qp_banker_2_3', lines:20, p_one:.937, p_return:.648, p_three:.216, legs:[leg(2,2),leg(4,4),leg(9,6)]}};
   const now = Date.parse('2026-12-23T09:00:00Z');
   const html = renderParlayPreview(meeting, races, now);
-  assert.match(html, /共 20 注/);
-  assert.match(html, /<b>64\.8%<\/b><small>至少兩匹入位/);
+  assert.match(html, /2 關 12 注＋3 關 8 注/);
+  assert.equal((html.match(/<small>膽<\/small>/g) || []).length, 3);
+  assert.equal((html.match(/<small>腳<\/small>/g) || []).length, 6);
+  assert.match(html, /<b>22\.0%<\/b><small>同膽一齊入前三/);
+  assert.match(html, /\$56/);
+  assert.match(html, /唔係投注建議/);
+  assert.match(html, /<b>93\.7%<\/b><small>至少一場有中/);
+  assert.match(html, /<b>64\.8%<\/b><small>至少兩場有中/);
+  assert.match(html, /<b>21\.6%<\/b><small>三場都有中/);
+  assert.match(html, /81% 對 82%/);
+  assert.match(html, /未核實馬會收唔收/);
   assert.match(html, /第 9 場/);
   assert.doesNotMatch(html, /已開跑|undefined|NaN/);
   assert.match(renderParlayPreview(meeting, races, now + 86400000), /首關已開跑/);
   for (const edit of [r => r[0].horses[1].withdrawn = true, r => r[1].horses[3].horse_name = '後補', r => r[2].horses.pop(), r => r[0].horses[1].rank = 2,
       r => r[1].horses[6].horse_name = '後補', r => r[1].start_time -= 3600, r => r[0].abandoned = true]) {
     const changed = structuredClone(races); edit(changed);
-    assert.doesNotMatch(renderParlayPreview(meeting, changed, now), /共 20 注/);
+    assert.doesNotMatch(renderParlayPreview(meeting, changed, now), /共 \$20/);
   }
+  for (const edit of [l => l.legs = [l.banker, 7], l => l.qp = [.2], l => l.any = 0, l => l.legs[1] = l.legs[0]]) {
+    const bad = structuredClone(meeting); edit(bad.parlay_preview.legs[0]);
+    assert.equal(renderParlayPreview(bad, races, now), '');
+  }
+  const old = structuredClone(meeting); delete old.parlay_preview.p_one;
+  assert.equal(renderParlayPreview(old, races, now), '');
+  const stranger = structuredClone(meeting); stranger.parlay_preview.legs[0].legs[1] = 12;
+  assert.match(renderParlayPreview(stranger, races, now), /過關名單或者排名有變/);
   assert.equal(renderParlayPreview({region:'hkjc'}, races, now), '');
 });
 
