@@ -1,19 +1,24 @@
 """本日精選三關（K173／K176，EXP-20261224-60）。純顯示：唔改入分、排名、落注或者紙上帳。
 
 三關只喺呢度計，頁面淨係讀每場 `featured_pick`：
-1. 首選拋離第二名 >=3 分。香港用未合併新模型嘅原始分（研究用嗰把尺），澳洲用正式分。
+1. 首選拋離第二名 >=3 分。香港用未合併新模型嘅原始分（研究用嗰把尺）；澳洲正式分同封存時嗰版分都要夠。
 2. 原有模型同試驗模型都揀佢第一。
 3. 合併勝率係第二高嗰匹嘅 1.5 倍或以上。
 退出馬唔計（澳洲連賠率快照見到嘅最新退出）。試驗資料未出就係 waiting，唔會退返得分差嘅舊門檻。
+開跑後唔再判：只保留開跑前判過（`judged_at` 早過開跑時間）嗰個結果，冇就唔寫。
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 import sys
+import time
+from functools import lru_cache
 from pathlib import Path
 
-_SHARED = Path(__file__).resolve().parents[3] / ".agents/skills/shared_racing/scripts"
+_SKILLS = Path(__file__).resolve().parents[3] / ".agents/skills"
+_SHARED = _SKILLS / "shared_racing/scripts"
 if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 
@@ -41,6 +46,13 @@ def _num(value):
     if not math.isfinite(value):
         raise ValueError("not finite")
     return value
+
+
+@lru_cache(maxsize=1)
+def _au_engine_weight():
+    """封存勝率 = softmax(權重 x 分 / 10)；權重只讀凍結檔，唔另寫一份。"""
+    frozen = json.loads((_SKILLS / "au_racing/au_daily_auto/resources/au_tabicl_frozen.json").read_text(encoding="utf-8"))
+    return _num(frozen["engine_weight"])
 
 
 def _index(feed):
@@ -73,7 +85,7 @@ def judge(horses, trial, region, scratched=()):
     by_no = {str(h["no"]): h for h in trial}
     if len(by_no) != len(trial) or len({str(h["horse_number"]) for h in active}) != len(active) or len(active) < 2:
         raise ValueError("field not unique")
-    rows, sealed_rank = [], {}
+    rows, sealed = [], {}
     for horse in active:
         no = str(horse["horse_number"])
         other = by_no.get(no)
@@ -82,9 +94,12 @@ def judge(horses, trial, region, scratched=()):
         if region == "hkjc":
             # 頁面顯示緊嘅獨贏率已經係合併後，用返同一個數，唔會同一匹馬兩個勝率。
             score, single, win = other["current_raw"], other["p"], horse["model_probability"]["win"]
+            if horse["model_probability"].get("field_n") != len(active):
+                # 有馬退出但未重評：總和差少少都係舊名單嘅機率。
+                raise ValueError("probabilities cover another field")
         else:
             score, single, win = horse["ability_score"], other["p_win"], other["mix_p"]
-            sealed_rank[no] = _num(other["rank_engine"])
+            sealed[no] = _num(other["engine_p"])
         rows.append({"no": no, "score": _num(score), "trial": _num(single), "win": _num(win)})
     total = sum(r["win"] for r in rows)
     if region == "au":
@@ -98,15 +113,22 @@ def judge(horses, trial, region, scratched=()):
         raise ValueError("probabilities cover another field")
     order = sorted(rows, key=lambda r: -r["score"])
     first, second = order[:2]
-    if sealed_rank and min(sealed_rank, key=sealed_rank.get) != first["no"]:
-        # 封存之後重評過而換咗首選：合併勝率仲係舊分數計，唔可以夾埋判。
-        raise ValueError("official leader changed after sealing")
     gap = classify_gap(first["score"], second["score"], region)
+    clear = gap["category"] == "clear"
+    if sealed:
+        one, two = sorted(sealed.values(), reverse=True)[:2]
+        if two <= 0:
+            raise ValueError("no sealed probability")
+        if sealed[first["no"]] != one:
+            # 封存之後重評過而換咗首選：合併勝率仲係舊分數計，唔可以夾埋判。
+            raise ValueError("official leader changed after sealing")
+        # 合併勝率用封存嗰版分計，所以嗰版都要拋離 3 分，唔可以淨係重評後先夠。
+        clear = clear and classify_gap(10 * math.log(one / two) / _au_engine_weight(), 0, region)["category"] == "clear"
     rival = max(r["win"] for r in rows if r is not first)
     if rival <= 0:
         raise ValueError("no rival probability")
     checks = {
-        "gap": gap["category"] == "clear",
+        "gap": clear,
         "both": _best(rows, "score") == first["no"] == _best(rows, "trial"),
         "ratio": first["win"] >= WIN_RATIO * rival - 1e-9,
     }
@@ -120,28 +142,47 @@ def judge(horses, trial, region, scratched=()):
     }
 
 
-def attach(data, *, hk_trial=None, au_trial=None, scratched=None):
+def _started(race, now):
+    start = race.get("start_time")
+    return type(start) in (int, float) and start <= now
+
+
+def _kept(old, race):
+    """開跑前判過先留；冇時間證明就唔留。"""
+    stamp = old.get("judged_at") if isinstance(old, dict) else None
+    return type(stamp) in (int, float) and stamp < race["start_time"] and old.get("status") in ("pass", "no")
+
+
+def attach(data, *, hk_trial=None, au_trial=None, scratched=None, now=None):
     """每場寫入 `featured_pick`；讀唔到試驗資料就 waiting，馬匹對唔上就 changed。"""
+    now = time.time() if now is None else now
     late = {(str(d), _name(v), str(n)): sorted(nums) for (d, v, n), nums in (scratched or {}).items()}
     feeds = {"hkjc": _index(hk_trial), "au": _index(au_trial)}
     for meeting in data.get("meetings") or []:
         region = "hkjc" if str(meeting.get("region", "")).lower() == "hkjc" else "au"
         day, venue = str(meeting.get("date")), meeting.get("venue")
         races = (data.get("races") or {}).get(f"{day}|{venue}") or {}
-        for rows in (races.get("races_by_analyst") or {}).values():
-            for race in rows:
-                race.pop("featured_pick", None)
+        groups = races.get("races_by_analyst")
+        for rows in groups.values() if isinstance(groups, dict) else ():
+            for race in rows if isinstance(rows, list) else ():
+                if not isinstance(race, dict):
+                    continue
+                old = race.pop("featured_pick", None)
                 race.pop("late_scratched", None)
                 out = late.get((day, _name(venue), str(race.get("race_number"))), []) if region == "au" else []
                 if out:
                     race["late_scratched"] = out
                 if race.get("abandoned"):
                     continue
+                if _started(race, now):
+                    if _kept(old, race):
+                        race["featured_pick"] = old
+                    continue
                 trial = feeds[region].get((day, _name(venue), str(race.get("race_number"))))
                 if not trial:
                     race["featured_pick"] = {"status": "waiting"}
                     continue
                 try:
-                    race["featured_pick"] = judge(race.get("horses") or [], trial, region, out)
-                except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                    race["featured_pick"] = {**judge(race.get("horses") or [], trial, region, out), "judged_at": int(now)}
+                except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
                     race["featured_pick"] = {"status": "changed"}

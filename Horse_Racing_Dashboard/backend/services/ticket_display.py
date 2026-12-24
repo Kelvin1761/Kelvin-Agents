@@ -6,7 +6,7 @@ import json
 import math
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -83,15 +83,33 @@ def _gap(field, region):
             "leader": first, "second": second}
 
 
+FIT_MAX_AGE_DAYS = 4
+
+
 def au_fit(folder, day):
+    """今日嘅校準；朝早未計好就借最近一份（最多四日前），`borrowed_day` 寫明日期。
+
+    重計一次要兩分幾鐘，而逐日校準數幾乎唔變。只作顯示：唔寫檔，封存同紙上紀錄照舊只用當日嗰份。
+    """
     root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData/WongChoiControl")
     _au_scripts()
     from au_exotic_probability import _cache_key, _stored_fit
-    fit = _stored_fit(root / "au_exotic_lambda" / (day + ".json"),
-                      _cache_key(day, Path(folder).parent))
-    if fit is None:
-        raise ValueError("incompatible fit")
-    return fit
+    home, corpus = root / "au_exotic_lambda", Path(folder).parent
+    fit = _stored_fit(home / (day + ".json"), _cache_key(day, corpus))
+    if fit is not None:
+        return fit
+    for back in range(1, FIT_MAX_AGE_DAYS + 1):
+        old = (date.fromisoformat(day) - timedelta(days=back)).isoformat()
+        try:
+            key = json.loads((home / (old + ".json")).read_text())["key"]
+            if key[:2] != list(_cache_key(old, corpus))[:2]:
+                continue                    # 唔同日子或者唔同資料根
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue
+        fit = _stored_fit(home / (old + ".json"), key)
+        if fit is not None:
+            return {**fit, "borrowed_day": old}
+    raise ValueError("incompatible fit")
 
 
 def _au_dist(field, fit, day, mid):
@@ -325,14 +343,13 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
 
 
 def _parlay_leg(race, field, dist, order, start):
-    """The model's first pick with the chances its win and place tickets settle on."""
-    top = order[0]
-    places = 3 if len(field) >= 7 else 2
-    podium = dist["Trifecta"].items()
-    return {"race": int(race["race_number"]), "number": top, "name": field[top]["horse_name"],
+    """位置 Q 一膽兩腳，連中彩機率（同一份頭三分佈計）。"""
+    from ticket_preview import qp_banker
+    banker, legs = qp_banker(dist["QP"], sorted(field))
+    return {"race": int(race["race_number"]), "banker": banker, "legs": legs,
             "start_at": start.isoformat(), "field": [[n, field[n]["horse_name"]] for n in order],
-            "win": math.fsum(p for k, p in podium if k[0] == top),
-            "place": math.fsum(p for k, p in podium if top in k[:places])}
+            "qp": [dist["QP"][tuple(sorted((banker, n)))] for n in legs],
+            "any": math.fsum(p for k, p in dist["Trifecta"].items() if banker in k and set(legs) & set(k))}
 
 
 def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, card_races=None):
@@ -410,6 +427,8 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                     dist = _au_dist(field, fit, day, mid)
                 race["ticket_preview"] = _attach_prices(
                     race, field, dist, start, region, hk_doc, model_time, meta=meta, hk_ranked=hk_ranked)
+                if region == "au" and fit.get("borrowed_day"):
+                    race["ticket_preview"]["borrowed_fit_day"] = fit["borrowed_day"]
                 if region == "hkjc" and hk_ranked:
                     # A number can be reused for a reserve. Bind the client-side
                     # six-line comparison to the entire verified field in order.
@@ -428,7 +447,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
         if (region == "hkjc" and "parlay_preview" not in meta and leaders and len(leaders) == len(runnable)
                 and numbers == {str(n) for n in range(1, len(races) + 1)}
                 and numbers >= {str(n) for n in card_races or ()}):
-            from ticket_preview import parlay
-            ticket = parlay(leaders)
+            from ticket_preview import qp_parlay
+            ticket = qp_parlay(leaders)
             if ticket:
                 meta["parlay_preview"] = {**ticket, "analyst": analyst}
