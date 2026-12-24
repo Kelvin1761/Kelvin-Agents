@@ -1260,6 +1260,45 @@ PROBES = [  # (標籤, run 參數)：每日一次，最平設定
 ]
 
 
+CLAUDE_LOGIN_WARN_DAYS = 7
+
+
+def check_claude_login(now: float | None = None) -> str:
+    """Claude 登出咗（或者 7 日內過期）就提 Kelvin；每日探測跑一次。回傳 ok／expiring／logged_out／unknown。
+
+    Claude 登入淨係 Kelvin 自己做得到。斷咗嘅話 Telegram 對答、AI 覆盤後備、自動維修都會靜靜停。
+    """
+    import getpass
+    from datetime import datetime
+    now = time.time() if now is None else now
+    exe = shutil_which("claude")
+    if not exe:
+        print("  Claude    搵唔到 claude CLI，驗唔到登入")
+        return "unknown"
+    env = {**os.environ, "USER": os.environ.get("USER") or getpass.getuser()}  # 冇 USER 會讀唔到鑰匙圈，誤報登出
+    try:
+        proc = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, timeout=60, env=env)
+        data = json.loads(proc.stdout)
+        logged_in = data["loggedIn"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        print(f"  Claude    讀唔到登入狀態：{type(exc).__name__}")
+        return "unknown"
+    if logged_in is False:
+        alert("🔑 Claude 已經登出\nTelegram 對答、AI 覆盤後備同自動維修會停，要你本人登入一次："
+              "\n喺部 Mac 開 Terminal 打 claude，跟畫面登入。")
+        return "logged_out"
+    try:
+        days = (datetime.fromisoformat(str(data["loginExpiresAt"]).replace("Z", "+00:00")).timestamp() - now) / 86400
+    except (KeyError, ValueError):
+        days = None
+    if days is not None and days <= CLAUDE_LOGIN_WARN_DAYS:
+        alert(f"🔑 Claude 登入仲有約 {max(0, int(days))} 日過期\n過咗期 Telegram 對答同自動維修會停。"
+              "\n得閒喺部 Mac 開 Terminal 打 claude，入去打 /login 重新登入一次。")
+        return "expiring"
+    print("  Claude    ok" + (f"（登入仲有 {int(days)} 日）" if days is not None else ""))
+    return "ok"
+
+
 def cmd_health(args) -> int:
     if not args.probe:
         state = _load_health()
@@ -1268,6 +1307,10 @@ def cmd_health(args) -> int:
         for fam, slug in state.get("latest", {}).items():
             print(f"  {fam:<8} {slug}")
         return 0
+    try:
+        check_claude_login()
+    except Exception as exc:  # 登入檢查出錯唔可以拖冧模型探測
+        print(f"⚠️ Claude 登入檢查失敗：{type(exc).__name__}", file=sys.stderr)
     msgs = check_model_versions(force=True)
     results = _probe_once()
     failed = [r for r in results if r["status"] == "failed"]

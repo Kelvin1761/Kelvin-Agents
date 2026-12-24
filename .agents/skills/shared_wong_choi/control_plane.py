@@ -191,34 +191,42 @@ def _boot_time() -> datetime | None:
 
 
 def _was_interrupted(manifest: RunManifest) -> bool:
-    """重開機／登出／換版本中途斬停（唔係 code 自己衰）。"""
-    operations = manifest.payload.get("operations") or [{}]
-    return (manifest.state is RunState.FAILED
-            and operations[-1].get("status") == "adapter_exception:SchedulerTerminated")
+    """重開機／登出／換版本中途斬停（唔係 code 自己衰）。
+
+    adapter 自己收到 SIGTERM 會寫 `adapter_exception:SchedulerTerminated`；AU 排程自己收到就報
+    `interrupted`、退出碼 143；子程序直接俾訊號殺死，subprocess 會報 -15。
+    """
+    if manifest.state is not RunState.FAILED:
+        return False
+    last = (manifest.payload.get("operations") or [{}])[-1]
+    return (last.get("status") in ("adapter_exception:SchedulerTerminated", "interrupted")
+            or _last_exit_code(manifest) in (143, -15))
 
 
 def _close_orphan(path: Path, state_root: Path, request: RunRequest) -> RunManifest:
-    """`running` 但冇人揸住嗰個 run 嘅鎖 = 程序已經死咗（斷電／SIGKILL），收返做「中斷」。
+    """斷電／SIGKILL 令 manifest 停喺 ready／running，永遠冇人收：收返做「中斷」。
 
-    鎖喺建立 manifest 之前攞、成個 run 揸住，所以攞到鎖就證明冇程序跑緊。
+    兩個條件都要成立：今次開機之前開始（父程序死咗，子程序都可以仲跑緊；重開過機先肯定冇晒），
+    同埋攞到嗰個 run 嘅鎖。
     """
+    manifest = RunManifest.load(path)
+    try:
+        started = datetime.fromisoformat(manifest.payload["started_at"].replace("Z", "+00:00"))
+        boot = _boot_time()
+        if boot is None or started >= boot:
+            return manifest
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return manifest
     with single_run_lock(run_lock_path(state_root, request.identity)) as acquired:
         manifest = RunManifest.load(path)
-        if acquired and manifest.state is RunState.RUNNING:
-            message = "scheduler process died while the run was active"
+        if acquired and manifest.state not in TERMINAL_STATES:
+            message = "machine restarted while the run was active"
+            if manifest.state is RunState.READY:
+                manifest.transition(RunState.RUNNING)
             manifest.record_operation(request.operation, "adapter_exception:SchedulerTerminated",
                                       detail={"error": message})
             manifest.transition(RunState.FAILED, error=f"SchedulerTerminated: {message}")
         return manifest
-
-
-def _before_this_boot(manifest: RunManifest, boot: datetime | None) -> bool:
-    if boot is None or manifest.state not in TERMINAL_STATES:
-        return False
-    try:
-        return datetime.fromisoformat(manifest.payload["started_at"].replace("Z", "+00:00")) < boot
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return False
 
 
 def _next_request(
@@ -244,20 +252,17 @@ def _next_request(
     有辦法開一個新 attempt。`--max-attempts` 同 `FORCE_ATTEMPT_CEILING` 照封頂。
 
     俾人中途斬停嘅 run（SIGTERM，或者斷電死剩 `running`）唔係真 bug，同一時段再叫就開新
-    attempt；`startup` 係「每次開機」嘅工作，所以上次開機留低嘅結果唔會擋住今次。
-    2026-12-24：重開機後 HKJC startup 即刻 `duplicate_skipped`，沙田分析要人手補跑。
+    attempt。成功過嘅照樣唔會重跑（HKJC 重跑會重發「分析完成」）。2026-12-24：重開機後 HKJC startup 即刻 `duplicate_skipped`，沙田分析要人手補跑。
     """
     candidate = request
-    boot = _boot_time() if request.identity.mode == "startup" else None
     while True:
         path = manifest_path(state_root / "runs", candidate.identity)
         if not path.exists():
             return candidate
         existing = RunManifest.load(path)
-        if existing.state is RunState.RUNNING:
+        if existing.state not in TERMINAL_STATES:
             existing = _close_orphan(path, state_root, candidate)
-        if (candidate.identity.attempt < FORCE_ATTEMPT_CEILING
-                and (_was_interrupted(existing) or _before_this_boot(existing, boot))):
+        if candidate.identity.attempt < FORCE_ATTEMPT_CEILING and _was_interrupted(existing):
             candidate = replace(
                 candidate,
                 identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1),
@@ -322,6 +327,7 @@ def execute_with_retry(adapter, request: RunRequest, retry: RetryPolicy) -> Oper
         exit_code = result.detail.get("exit_code")
         if not (
             result.state is RunState.PARTIAL
+            and current.identity.attempt < FORCE_ATTEMPT_CEILING
             and isinstance(exit_code, int)
             and retry.should_retry(
                 exit_code=exit_code,
