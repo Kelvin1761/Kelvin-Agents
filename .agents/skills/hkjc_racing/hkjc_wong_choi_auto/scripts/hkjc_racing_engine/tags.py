@@ -392,8 +392,10 @@ def _surface_move_tags(horse: dict, auto: dict) -> list[dict]:
     if not ENABLED or not parts:
         return []
     delta = float(auto.get("surface_move_delta") or 0.0)
-    return [_tag("surface_move", "、".join(parts), "good" if delta > 0 else "bad", scored=True, impact=round(delta, 2),
-                 why="跑馬地同沙田草地互相轉場會加減分（EXP-20261222-31）。")]
+    return [_tag("surface_move", "、".join(parts), "note" if abs(delta) < 0.005 else "good" if delta > 0 else "bad",
+                 scored=True, impact=round(delta, 2),
+                 why="上仗跑馬地、今仗沙田草地會扣分，反過來會加分（三季歷史回放方向一致，但未過最嚴格門檻；EXP-20261222-31）。"
+                     "呢個係原有引擎嘅加減分，同新模型混合之後對最終排名嘅影響會細好多。試上線・forward 監察中。")]
 
 
 def _history_complete(horse: dict, loaded: int) -> bool:

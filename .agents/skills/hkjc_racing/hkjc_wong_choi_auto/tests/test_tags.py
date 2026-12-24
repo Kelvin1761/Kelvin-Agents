@@ -288,6 +288,8 @@ def test_surface_move_shows_one_scored_chip_and_first_time_as_unscored_note(monk
     horse = {"_data": {**_hh(("谷草", "4", 1200, 5, "A")), "hk_starts": 1}, "python_auto": auto}
     t = tags._surface_move_tags(horse, auto)
     assert [(x["label"], x["tone"], x["scored"]) for x in t] == [("跑馬地轉沙田草地", "bad", True)]
+    assert "試上線・forward 監察中" in t[0]["why"]
+    assert tags._surface_move_tags(horse, {**auto, "surface_move_delta": 0.0})[0]["tone"] == "note"   # 全場同方向 = 零分
     ctx = {"venue": "沙田", "track": "草地"}
     assert tags._unscored_venue_notice(horse, ctx)["label"] == "初次沙田草地"      # 轉場唔重複
     horse["_data"]["hk_starts"] = 3

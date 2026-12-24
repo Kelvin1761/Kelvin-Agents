@@ -135,8 +135,8 @@ RANKING_ADJUSTMENTS = (
     },
     {
         "key": "surface_move",
-        "label": "轉場（EXP-20261117-06）",
-        "formula": "Σ β·(旗 − 場均)：跑馬地轉沙田草地 −2.65、沙田草地轉跑馬地 +1.12（原始分）；初次沙田草地及初次泥地只顯示、未入分；往績 = HKJC 馬匹頁香港賽事、日期嚴格早過今仗（hkjc_racing_engine/surface_move.py）",
+        "label": "轉場（EXP-20261222-31）",
+        "formula": "試上線・forward 監察中；Σ β·(旗 − 場均)：跑馬地轉沙田草地 −2.65、沙田草地轉跑馬地 +1.12（原始分）；初次沙田草地及初次泥地只顯示、未入分；往績 = HKJC 馬匹頁香港賽事、日期嚴格早過今仗（hkjc_racing_engine/surface_move.py）",
         "missing": "冇香港往績（初出／外隊）= 冇旗；其他轉場方向只顯示、唔入分",
     },
     {

@@ -16,7 +16,7 @@ def horse(*surfaces, raw=60.0):
 
 class SurfaceMoveTest(unittest.TestCase):
     def test_defaults_and_unscored_flags(self):
-        self.assertFalse(sm.ENABLED)   # 2026-12-22 重測過唔到 Holm
+        self.assertTrue(sm.ENABLED)   # Kelvin 2026-12-23 批准破例試上線（D2）
         adds, flags = sm.adjustments({"1": horse("谷草"), "2": horse("田草")}, "泥地")
         self.assertTrue(flags["1"]["first_awt"])
         self.assertEqual(adds, {"1": 0.0, "2": 0.0})
@@ -38,6 +38,18 @@ class SurfaceMoveTest(unittest.TestCase):
         f = sm.flags(horse("谷草", "田草"), "泥地")
         self.assertTrue(f["first_awt"] and not f["hv_to_st"])
         self.assertFalse(any(sm.flags(horse(), "田草").values()))          # 初出 = 冇旗
+
+    def test_rescore_without_eligible_starts_drops_old_history(self):
+        import datetime as dt
+        import hkjc_auto_orchestrator as orch
+        future = {"date": "20/12/26", "race_date_full": "20/12/2026", "venue_track": '沙田草地"A"', "placing": 1, "placing_raw": "1", "distance": 1200}
+        withdrawn = {**future, "date": "01/11/26", "race_date_full": "01/11/2026", "placing": None, "placing_raw": "WV"}
+        overseas = {**future, "date": "01/11/26", "race_date_full": "01/11/2026", "venue_track": "蘭域/草地"}
+        for entries, kept in (([future], False), ([withdrawn], False), ([overseas], False), ([], True)):   # 空白 = 讀唔到，沿用
+            h = {"hkjc_horse_id": "A001", "_data": {"hk_history": [{"surface": "田草"}], "prev_distance": 1200, "profile_runs": [{}]}}
+            orch._enrich_profile_history({"1": h}, as_of_date=dt.date(2026, 12, 6), reader=lambda _hid, e=entries: {"horse_id": "A001", "entries": e})
+            self.assertEqual("prev_distance" in h["_data"], kept, entries)
+            self.assertEqual(bool(h["_data"].get("hk_history")), kept, entries)
 
     @patch.object(sm, "ENABLED", True)
     def test_apply_centred_shadow_and_disable(self):

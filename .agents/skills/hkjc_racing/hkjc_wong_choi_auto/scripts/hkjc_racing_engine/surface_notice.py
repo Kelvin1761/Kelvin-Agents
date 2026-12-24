@@ -17,7 +17,7 @@ _SHOW = {  # (方向, 近績好) → (語氣, 回放數字)；dev 2020/21–2023
 
 def _date(value):
     text = str(value or "")[:10]
-    for fmt in ("%Y/%m/%d", "%d/%m/%Y", "%Y-%m-%d"):
+    for fmt in ("%Y/%m/%d", "%d/%m/%Y", "%Y-%m-%d", "%d/%m/%y"):
         try:
             return datetime.strptime(text, fmt).date()
         except ValueError:
@@ -61,7 +61,10 @@ def notice(profile, race_context, hk_starts=None):
         return None
     record = [r[2] for r in runs if (r[1] == "泥地") == on_dirt]
     kind = "泥地" if on_dirt else "草地"
-    label = f"首跑{kind}" if not record and complete else f"{'草地' if on_dirt else '泥地'}轉{SURFACE_NAME[current]}"
+    was = "草地" if on_dirt else "泥地"
+    # 上仗已經喺今仗嗰種地面就唔叫「轉」，唔然會同轉場 chip（跑馬地轉沙田草地）打交
+    label = (f"首跑{kind}" if not record and complete else
+             f"{was}轉{SURFACE_NAME[current]}" if recent[0] in other else f"近仗多跑{was}")
     dirt = sum(r[1] == "泥地" for r in recent)
     return {
         "label": label, "tone": shown[0],

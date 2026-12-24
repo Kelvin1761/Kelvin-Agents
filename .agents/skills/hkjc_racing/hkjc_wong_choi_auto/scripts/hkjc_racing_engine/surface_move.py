@@ -7,12 +7,13 @@ raw' = raw + Σ β_k·(f_k − 場均)：
   初次田草及初次泥地只顯示，未入分。
 β = 2026/27 walk-forward 值（fit 2019/20–2025/26，docs/experiments/patches/hkjc_distance/build_kelvin7.py K2）。
 往績 = `_data.hk_history`（orchestrator 由 HKJC 馬匹頁寫，只計香港賽事、日期嚴格早過今仗）；冇往績（初出）= 冇旗。
-EXP-20261222-31 四季 dev 重測兩方向：Δlog-loss −0.00057 [−0.00109,−0.00006]，單尾 p 0.0139 過唔到 Holm 0.0125 → 維持退回。
+EXP-20261222-31 四季 dev 重測兩方向：Δlog-loss −0.00057 [−0.00109,−0.00006]，單尾 p 0.0139 過唔到 Holm 0.0125。
+Kelvin 2026-12-23 知情批准破例試上線（決定 D2）；300 場撤回監察 = `surface_move_reopen_v2`。
 `ENABLED = False` = 退回（forward 退回 arm 用）。
 """
 from __future__ import annotations
 
-ENABLED = False  # 2026-12-17 退回；2026-12-22 重測過唔到 Holm，唔重開（EXP-20261222-31）。
+ENABLED = True  # Kelvin 2026-12-23 批准破例試上線（D2，EXP-20261222-31；重測僅僅過唔到 Holm）。
 BETA = {"hv_to_st": -2.65, "st_to_hv": 1.12, "first_st": -1.70, "first_awt": -2.03}
 SCORED_FLAGS = ("hv_to_st", "st_to_hv")
 LABEL = {"hv_to_st": "跑馬地轉沙田草地", "st_to_hv": "沙田草地轉跑馬地", "first_st": "初次沙田草地", "first_awt": "初次泥地"}
