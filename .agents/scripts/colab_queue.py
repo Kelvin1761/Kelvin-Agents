@@ -27,6 +27,7 @@ if str(Path(__file__).resolve().parent) != sys.path[0]:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import colab_job
 import codex_delegate
+import weekly_scorecard
 
 # L4 and CPU measured 2026-12-22; remaining rates are conservative estimates.
 RATES = {'none': .08, 'T4': 1.5, 'L4': 2.8, 'G4': 5., 'A100': 8.}
@@ -134,7 +135,7 @@ TICK_SECONDS = 3 * 3600      # 一輪最多接單 3 個鐘：每日維度單（d
 def code_version():
     here = Path(__file__).resolve()
     try:
-        return tuple(hashlib.sha256((here.parent / n).read_bytes()).hexdigest() for n in ('colab_queue.py', 'colab_job.py', 'colab_followup.py'))
+        return tuple(hashlib.sha256((here.parent / n).read_bytes()).hexdigest() for n in ('colab_queue.py', 'colab_job.py', 'colab_followup.py', 'weekly_scorecard.py'))
     except OSError:                    # 更新緊讀唔到：當已經變咗，收手
         return time.monotonic_ns()
 
@@ -623,7 +624,8 @@ class Queue:
                 while True:
                     # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
                     while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
-                        pending = sorted(self.items('pending'), key=lambda x: (-x[1]['priority'], x[1]['id']))
+                        day = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))().date()
+                        pending = sorted(self.items('pending'), key=lambda x: weekly_scorecard.queue_order(x[1], day))
                         pending = [(p, j) for p, j in pending if j['id'] not in attempted and only in (None, j['id']) and j.get('next_try_at', 0) <= time.time()]
                         if not pending:
                             break

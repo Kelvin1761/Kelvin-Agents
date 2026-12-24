@@ -55,6 +55,23 @@ def colab_next_steps(root: Path) -> list[dict]:
             for r in (rows if isinstance(rows, list) else [])[:12] if isinstance(r, dict)]
 
 
+def weekly_scorecards(root: Path) -> list[dict]:
+    """每週輪值成績單（weekly_scorecard.py 寫），最新 6 張有效嘅；期間讀唔到嘅照列出，唔好靜靜少一張。"""
+    out, good = [], 0
+    for path in sorted((root / "learning" / "weekly_scorecards").glob("????-??-??.json"), reverse=True)[:14]:
+        r = _read(path)
+        if not isinstance(r, dict) or not isinstance(r.get("sections"), list) or not isinstance(r.get("todo"), list):
+            out.append({"day": path.stem, "name": "成績單讀唔到", "ok": False, "sections": [], "todo": ["檔案損壞，要重新產生"]})
+            continue
+        rows = [[str(s[0]), [str(x) for x in s[1]]] for s in r["sections"] if isinstance(s, list) and len(s) == 2 and isinstance(s[1], list)]
+        todo = [str(x) for x in r["todo"]] + (["Telegram 通知未確認送到"] if r.get("notify") == "unknown" else [])
+        out.append({"day": path.stem, "name": str(r.get("name")), "ok": r.get("ok") is True, "sections": rows, "todo": todo})
+        good += 1
+        if good == 6:
+            break
+    return out
+
+
 DAILY_PLATFORMS = (("hkjc", "香港馬"), ("au", "澳洲馬"), ("nba", "NBA"), ("tennis", "網球"))
 
 
@@ -524,4 +541,5 @@ def export_learning_board(root: Path | None = None) -> dict:
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
             "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap, "auto_follow": _optional_dict(root / "self_repair" / "boards.json"),
             "dimension_check": dimension_check(root),
-            "colab_next_steps": colab_next_steps(root)}
+            "colab_next_steps": colab_next_steps(root),
+            "weekly_scorecards": weekly_scorecards(root)}

@@ -1,0 +1,250 @@
+import json
+import os
+import subprocess
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import weekly_scorecard as ws
+
+SYD = ZoneInfo('Australia/Sydney')
+MON = date(2026, 12, 21)
+NOW = datetime(2026, 12, 21, 11, tzinfo=SYD)
+
+
+@pytest.fixture(autouse=True)
+def fresh_backup(monkeypatch):
+    monkeypatch.setattr(ws, 'backup', lambda now: (['最近一次成功：3 小時前'], False))
+
+
+def put(path, doc, day=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc))
+    if day:
+        t = datetime(day.year, day.month, day.day, 8, tzinfo=SYD).timestamp()
+        os.utime(path, (t, t))
+
+
+def run(root, day, hour=11, ok=True):
+    sent = []
+    out = ws.step(root, lambda m: sent.append(m) or ok, datetime(day.year, day.month, day.day, hour, tzinfo=SYD))
+    return out, sent
+
+
+def card(root, day):
+    return json.loads((ws.folder(root) / f'{day}.json').read_text())
+
+
+def lines(doc, title):
+    return dict(doc['sections'])[title]
+
+
+def test_rota_covers_the_week_and_rests_on_sunday(tmp_path):
+    names = [ws.focus(MON + timedelta(days=i)) for i in range(7)]
+    assert names == ['hkjc', 'au', 'nba', 'tennis', 'system', 'catchup', None]
+    assert run(tmp_path, MON + timedelta(days=6)) == ('星期日休息', [])
+    assert run(tmp_path, MON, hour=9) == ('未到時間', [])
+
+
+def test_sends_once_and_retries_the_same_card_when_telegram_fails(tmp_path):
+    out, sent = run(tmp_path, MON, ok=False)
+    assert '未發到' in out and len(sent) == 1 and card(tmp_path, MON)['notify'] == 'pending'
+    again, sent2 = run(tmp_path, MON)
+    assert '已發' in again and sent2 == sent and card(tmp_path, MON)['notify'] == 'sent'
+    assert run(tmp_path, MON) == ('今日已出', [])
+
+
+def test_undelivered_card_is_sent_on_a_later_day_with_its_own_date(tmp_path):
+    run(tmp_path, MON, ok=False)
+    _, sent = run(tmp_path, MON + timedelta(days=1))
+    assert len(sent) == 2 and '香港馬（2026-12-21 嗰張，遲咗送到）' in sent[0] and '澳洲馬\n' in sent[1]
+    run(tmp_path, MON + timedelta(days=5), ok=False)
+    _, sunday = run(tmp_path, MON + timedelta(days=6))
+    assert len(sunday) == 1 and '補跑' in sunday[0]
+
+
+def test_interrupted_send_is_marked_unknown_and_never_repeated(tmp_path):
+    def die(_):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        ws.step(tmp_path, die, NOW)
+    assert card(tmp_path, MON)['notify'] == 'sending'
+    out, sent = run(tmp_path, MON)
+    assert sent == [] and '結果不明' in out and card(tmp_path, MON)['notify'] == 'unknown'
+    assert run(tmp_path, MON) == ('今日已出', [])
+
+
+def test_every_card_survives_empty_and_broken_files_without_claiming_ok(tmp_path):
+    for day in range(5):
+        run(tmp_path, MON + timedelta(days=day))
+        assert card(tmp_path, MON + timedelta(days=day))['ok'] is False
+    assert lines(card(tmp_path, MON), '資料健康') == ['資料健康讀唔到']
+    broken = tmp_path / 'b'
+    for name in ('data_health/latest.json', 'self_repair/boards.json', 'forward_tests/hkjc.json', 'reviews/hkjc/2026-12-20.json',
+                 'colab_queue/pending/x.json', 'learning/dimension_checks/hkjc_daily/r1/a.json'):
+        put(broken / name, [])
+    for day in range(6):
+        run(broken, MON + timedelta(days=day))
+    todo = card(broken, MON)['todo']
+    assert '補返近 7 日唔完整嘅覆盤' in todo and '1 個維度結果讀唔到' in todo and '前向測試板讀唔到' in todo and '1 張 Colab 單讀唔到' in todo
+    assert '問題板讀唔到' in card(broken, MON + timedelta(days=4))['todo']
+
+
+def health_doc(**extra):
+    return {**dict(date=MON.isoformat(), sources=[dict(domain='hkjc', source='甲', status='ok'), dict(domain='tennis', source='乙', status='dead'),
+                   dict(domain='nba', source='丙', status='dormant')], stale_jobs=[dict(label='au-x', message='壞')], field_alerts={}, coverage_gaps={}), **extra}
+
+
+def test_health_must_be_today_and_only_lists_that_sport(tmp_path):
+    put(tmp_path / 'data_health/latest.json', health_doc())
+    assert ws.health(tmp_path, 'hkjc', MON) == ([], [])
+    assert ws.health(tmp_path, 'tennis', MON) == (['乙：停咗'], [])
+    assert ws.health(tmp_path, 'nba', MON) == ([], ['丙：休季'])
+    assert ws.health(tmp_path, 'au', MON) == (['冇呢個旺財嘅資料來源紀錄', '排程 au-x：壞'], [])
+    assert '今日未更新' in ws.health(tmp_path, 'hkjc', MON + timedelta(days=1))[0][0]
+
+
+@pytest.mark.parametrize('extra,word', [
+    (dict(field_alerts=dict(error='x')), '欄位檢查做唔到'), (dict(coverage_gaps=dict(error='x')), '覆蓋檢查做唔到'),
+    (dict(coverage_gaps=dict(hkjc=dict(error='x'))), '覆蓋檢查做唔到'), (dict(field_alerts=None), '欄位檢查做唔到'),
+    (dict(runtime_checks=[dict(domain='hkjc', source='丁', status='warn')]), '丁：有警告')])
+def test_failed_checks_are_problems(tmp_path, extra, word):
+    put(tmp_path / 'data_health/latest.json', health_doc(**extra))
+    assert ws.health(tmp_path, 'hkjc', MON)[0] == [word]
+
+
+def review(root, day, model, market, races, sub='reviews/hkjc'):
+    put(root / sub / f'{day}.json', dict(summary=dict(races=races, model_logloss_top3=model, market_logloss_top3=market),
+                                             reconciliation=dict(ok=True)))
+
+
+def test_market_gap_is_weighted_windows_do_not_overlap_and_archive_counts_once(tmp_path):
+    review(tmp_path, '2026-12-14', .50, .40, 10)       # 近 7 日第一日
+    review(tmp_path, '2026-12-20', .40, .40, 30)       # 近 7 日最後一日
+    review(tmp_path, '2026-12-20', .90, .10, 30, 'reviews/_archive/hkjc/2026-12')      # 重複：原目錄為準
+    review(tmp_path, '2026-12-13', .45, .50, 20, 'reviews/_archive/hkjc/2026-12')      # 之前 28 日
+    review(tmp_path, '2026-12-21', .99, .10, 50)       # 今日未完，唔計
+    review(tmp_path, '2026-12-16', None, None, 0)      # 冇賽事
+    (tmp_path / 'reviews/hkjc/2026-12-17.ai.json').write_text('{}')
+    gap, text, bad = ws.market(tmp_path, 'hkjc', MON)
+    assert gap['now']['gap'] == pytest.approx(.025) and gap['now']['n'] == 40 and gap['now']['days'] == 2
+    assert gap['before']['gap'] == pytest.approx(-.05) and gap['before']['n'] == 20
+    assert text[0].startswith('近 7 日：輸市場 0.0250') and any(x.startswith('之前 28 日：贏市場 0.0500') for x in text)
+    assert bad == [] and gap['now']['idle'] == 1 and gap['now']['absent'] == 4
+
+
+def test_incomplete_reviews_are_counted_not_treated_as_no_racing(tmp_path):
+    base = tmp_path / 'reviews/au'
+    good = dict(races=60, model_logloss_top3=.5, market_logloss_top3=.4)
+    put(base / '2026-12-20.json', dict(summary=dict(races=0), reconciliation=dict(ok=False, missing_races=9)))      # 成個場次冇快照
+    put(base / '2026-12-19.json', dict(summary=good, reconciliation=dict(ok=False, missing_races=1)))
+    put(base / '2026-12-18.json', dict(summary=dict(races=8, model_logloss_top3=None, market_logloss_top3=.4), reconciliation=dict(ok=True)))
+    put(base / '2026-12-17.json', [])
+    gap, text, bad = ws.market(tmp_path, 'au', MON)
+    assert gap['now']['n'] == 60 and bad == ['補返近 7 日唔完整嘅覆盤']
+    assert '近 7 日覆盤唔完整：1 日讀唔到、2 日核對唔齊、1 日冇計到準確度（欠 10 場）' in text
+
+
+def test_no_review_file_all_week_is_a_problem(tmp_path):
+    assert '近 7 日完全冇覆盤檔，要查' in ws.market(tmp_path, 'nba', MON)[2]
+
+
+def test_small_samples_never_report_a_direction(tmp_path):
+    review(tmp_path, '2026-12-20', .40, .50, 9)
+    assert '樣本太少' in ws.market(tmp_path, 'hkjc', MON)[1][0]
+
+
+def test_only_an_explicit_finished_rerun_or_cancel_clears_a_failure(tmp_path):
+    q = tmp_path / 'colab_queue'
+    put(q / 'failed/nba-a.json', dict(id='nba-a', title='訓練', superseded_by='nba-b'), MON)
+    put(q / 'done/nba-b.json', dict(id='nba-b', title='訓練（重跑）'), MON)
+    put(q / 'failed/nba-c.json', dict(id='nba-c', title='訓練'), MON)                         # 標題一樣唔算已重做
+    put(q / 'failed/nba-d.json', dict(id='nba-d', title='舊嘢'), MON - timedelta(days=20))
+    put(q / 'failed/nba-e.json', dict(id='nba-e', title='取消咗', cancelled=True), MON)
+    put(q / 'failed/nba-f.json', dict(id='nba-f', title='未重做完', superseded_by='nba-zz'), MON)
+    c = ws.colab(tmp_path, NOW, 'nba')
+    assert c['done'] == ['訓練（重跑）'] and c['failed'] == ['訓練', '未重做完']
+    folder = tmp_path / 'learning/dimension_checks/nba_daily/r1'
+    put(folder / 'x.json', dict(label='甲', status='failed', job='nba-a', total=2))
+    put(folder / 'y.json', dict(label='乙', status='failed', job='nba-c', total=2))
+    assert ws.clues(tmp_path, 'nba')[1] == ['逐維度體檢要重做：乙']
+
+
+def board(root, domain, tests, updated):
+    base = dict(experiment='E', unit='場', note='', count=None, minimum=9)
+    put(root / f'forward_tests/{domain}.json', dict(domain=domain, updated_at=updated.astimezone(timezone.utc).isoformat(),
+                                                    tests=[{**base, 'key': str(i), **t} for i, t in enumerate(tests)]))
+
+
+def test_forward_section_names_live_monitors_and_ready_tests(tmp_path):
+    board(tmp_path, 'au', [dict(label='甲', status='ready', count=5, minimum=5), dict(label='乙撤回監察', status='collecting'),
+                           dict(label='舊規則（撤回對照）', status='collecting'), dict(label='丙', status='stalled')], NOW)
+    text, todo = ws.forward(tmp_path, 'au', NOW)
+    assert todo == ['前向測試停咗或者出錯：丙', '夠數要判：甲（5/5）']
+    assert '上咗線監察緊：乙撤回監察（未計到/9）' in text and not any('撤回對照' in x for x in text)
+    assert '小時冇更新' in ws.forward(tmp_path, 'au', NOW + timedelta(days=3))[1][0]
+
+
+def test_saturday_reruns_missing_days_with_current_data(tmp_path):
+    for i in (0, 1, 3):
+        run(tmp_path, MON + timedelta(days=i))
+    run(tmp_path, MON + timedelta(days=5))
+    sat = card(tmp_path, MON + timedelta(days=5))
+    assert [t for t, _ in sat['sections']][:2] == ['補返NBA', '補返成個系統']
+    assert any(x.startswith('NBA：') for x in sat['todo']) and not any(x.startswith('網球：') for x in sat['todo'])
+
+
+def test_unresolved_problem_board_and_stale_backup_need_follow_up(tmp_path, monkeypatch):
+    put(tmp_path / 'data_health/latest.json', health_doc(stale_jobs=[]))
+    row = dict(label='每日問題板', open=0, needs_kelvin=0, failed=0)
+    put(tmp_path / 'self_repair/boards.json', dict(boards=dict(a=row)))
+    assert ws.system_card(tmp_path, NOW)['ok'] is True
+    put(tmp_path / 'self_repair/boards.json', dict(boards=dict(a={**row, 'open': 2})))
+    monkeypatch.setattr(ws, 'backup', lambda now: (['過期'], True))
+    assert ws.system_card(tmp_path, NOW)['todo'] == ['清返問題板未解決嘅項目', '異地備份要處理']
+
+
+def test_message_always_fits_telegram_and_keeps_follow_ups():
+    text = ws.message(dict(day='d', name='香港馬', todo=['跟進' * 90] * 30, sections=[[f's{i}', ['長' * 300] * 20] for i in range(9)]), 'd')
+    assert len(text) <= 3500 and '要跟進' in text and text.endswith('評分冇改。')
+
+
+@pytest.mark.parametrize('item,who', [
+    (dict(id='dim-r2-20261224-form_line', title='香港馬維度深入查：賽績線', args={}), 'hkjc'),
+    (dict(id='tabicl-r4-20261222', title='HKJC 表格大模型挑戰', args={}), 'hkjc'),
+    (dict(id='bias-hkjc-20261223', title='高估搜尋', args=[]), 'hkjc'), (dict(id='dim-t1-x', title='y', args=dict(domain='tennis')), 'tennis'),
+    (dict(id='x', title='香港同澳洲比較', args='壞'), None), (dict(id='smoke', args=dict(domain=['au'])), None), ([], None), (dict(), None)])
+def test_job_domain_is_safe_and_never_guesses_between_two(item, who):
+    assert ws.job_domain(item) == who
+
+
+def test_queue_order_keeps_priority_then_prefers_todays_sport():
+    job = lambda i, p=0, d='': dict(id=i, priority=p, args=dict(domain=d))      # noqa: E731
+    jobs = [job('nba-x'), job('hkjc-z'), job('dim-t', -1, 'tennis'), job('au-u', 5), job('hkjc-a'), job('au-b')]
+    order = lambda day: [j['id'] for j in sorted(jobs, key=lambda j: ws.queue_order(j, day))]      # noqa: E731
+    assert order(MON) == ['au-u', 'hkjc-a', 'hkjc-z', 'au-b', 'nba-x', 'dim-t']
+    assert order(MON + timedelta(days=2)) == ['au-u', 'nba-x', 'au-b', 'hkjc-a', 'hkjc-z', 'dim-t']
+    assert order(MON + timedelta(days=6)) == ['au-u', 'au-b', 'hkjc-a', 'hkjc-z', 'nba-x', 'dim-t']
+
+
+def test_crash_is_reported_once_a_day_inside_the_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, '_step', lambda *a: 1 / 0)
+    sent = []
+    for ok in (False, True, True):
+        with pytest.raises(ZeroDivisionError):
+            ws.step(tmp_path, lambda m: sent.append(m) or ok, NOW)
+    assert len(sent) == 2                        # 第一次冇送到先再試，送到之後唔再嗌
+
+
+def test_a_stuck_notifier_is_killed_so_the_queue_can_start(tmp_path):
+    code = ('import sys, time; sys.path.insert(0, sys.argv[1]); import weekly_scorecard as w, colab_queue\n'
+            'w.TIME_LIMIT = 1; w.step = lambda *a: time.sleep(60); w.main()')
+    p = subprocess.run([sys.executable, '-c', code, str(Path(ws.__file__).parent)], timeout=30,
+                       env={**os.environ, 'WONGCHOI_CONTROL_STATE_ROOT': str(tmp_path)})
+    assert p.returncode == -14
+    wrapper = Path(ws.__file__).parents[1] / 'skills/central_wong_choi/scripts/run_colab_queue.sh'
+    assert 'weekly_scorecard.py" || true' in wrapper.read_text()
