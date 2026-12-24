@@ -56,10 +56,11 @@ def test_schedule_restores_engine_output_on_failure(tmp_path, monkeypatch, mode)
     logic = tmp_path / "Race_1_Logic.json"; first = _logic(60.0); logic.write_text(first); calls = []
     (tmp_path / "evaluation_summary.json").write_text("old")
     if mode != "no_file": (tmp_path / "Model_Blend.json").write_text("{}")
-    def run(cmd, *, timeout, env_overlay):
+    def run(cmd, *, timeout, env_overlay, hold_lock=False):
         calls.append((Path(cmd[1]).name, cmd, env_overlay))
         if Path(cmd[1]).name == "hkjc_model_blend_live.py":
             return {"killed": 124, "reused": 1, "no_file": 1}.get(mode, 0), "x"
+        assert hold_lock   # 重評先會改場次檔，一定要揸住主鎖（I196）
         logic.write_text(_logic(61.0 + (mode == "drift"), 1.0, True))
         (tmp_path / "Race_1_Extra.json").write_text("{}"); (tmp_path / "evaluation_summary.json").write_text("new")
         if mode == "crash": raise RuntimeError("boom")
@@ -195,3 +196,119 @@ def test_timeout_kills_grandchildren_before_returning(tmp_path):
     assert code == 124
     time.sleep(3)
     assert not target.exists()
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_killed_scheduler_leaves_lock_with_surviving_child(tmp_path, hold):
+    """主排程俾人 SIGKILL：未收工嘅重評子程序要繼續揸住主鎖，收工先放（I196）。"""
+    import fcntl, os, signal, subprocess, time
+    lock_path, ready = tmp_path / "s.lock", tmp_path / "ready"
+    child = f"import time,pathlib; pathlib.Path({str(ready)!r}).touch(); time.sleep(3)"
+    code = (f"import sys; sys.path.insert(0, {str(Path(sched.__file__).parent)!r}); import hkjc_daily_schedule as s\n"
+            f"lock = open({str(lock_path)!r}, 'a'); s._acquire_lock(lock, 0); s._PIPELINE_LOCK_FD = lock.fileno()\n"
+            f"s._run_group([sys.executable, '-c', {child!r}], timeout=30, env_overlay={{}}, hold_lock={hold})")
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if ready.exists(): break
+        time.sleep(.1)
+    assert ready.exists()
+    parent.send_signal(signal.SIGKILL); parent.wait()
+    with lock_path.open("a") as lock:
+        assert (sched._acquire_lock(lock, 0) is None) == hold
+        assert sched._acquire_lock(lock, 15) is not None
+
+
+def test_orphan_holding_lock_kills_itself_after_timeout(tmp_path):
+    """主排程死咗之後重評卡住：過鐘要自己死兼放鎖，唔可以令之後每班都等到放棄。"""
+    import os, signal, subprocess, time
+    lock_path, ready = tmp_path / "s.lock", tmp_path / "ready"
+    child = f"import time,pathlib; pathlib.Path({str(ready)!r}).touch(); time.sleep(60)"
+    code = (f"import sys; sys.path.insert(0, {str(Path(sched.__file__).parent)!r}); import hkjc_daily_schedule as s\n"
+            f"lock = open({str(lock_path)!r}, 'a'); s._acquire_lock(lock, 0); s._PIPELINE_LOCK_FD = lock.fileno()\n"
+            f"s.ORPHAN_GRACE_SECONDS = -14\n"
+            f"s._run_group([sys.executable, '-c', {child!r}], timeout=20, env_overlay={{}}, hold_lock=True)")
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if ready.exists(): break
+        time.sleep(.1)
+    assert ready.exists()
+    parent.send_signal(signal.SIGKILL); parent.wait()
+    with lock_path.open("a") as lock:
+        assert sched._acquire_lock(lock, 0) is None      # 仲未過鐘：照揸住
+        assert sched._acquire_lock(lock, 20) is not None  # 6 秒鬧鐘響咗：放鎖
+
+
+def test_orphan_timeout_also_stops_grandchildren_before_releasing_lock(tmp_path):
+    """真正寫檔嘅係孫程序：過鐘要連佢一齊停，放咗鎖之後唔可以仲有人寫檔。"""
+    import signal, subprocess, time
+    lock_path, ready, late = tmp_path / "s.lock", tmp_path / "ready", tmp_path / "late"
+    grand = (f"import time,pathlib; pathlib.Path({str(ready)!r}).touch(); time.sleep(9); "
+             f"pathlib.Path({str(late)!r}).write_text('x')")
+    child = f"import subprocess,sys; subprocess.run([sys.executable, '-c', {grand!r}])"
+    code = (f"import sys; sys.path.insert(0, {str(Path(sched.__file__).parent)!r}); import hkjc_daily_schedule as s\n"
+            f"lock = open({str(lock_path)!r}, 'a'); s._acquire_lock(lock, 0); s._PIPELINE_LOCK_FD = lock.fileno()\n"
+            f"s.ORPHAN_GRACE_SECONDS = -14\n"
+            f"s._run_group([sys.executable, '-c', {child!r}], timeout=20, env_overlay={{}}, hold_lock=True)")
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if ready.exists(): break
+        time.sleep(.05)
+    started = time.monotonic()
+    assert ready.exists()
+    parent.send_signal(signal.SIGKILL); parent.wait()
+    with lock_path.open("a") as lock:
+        assert sched._acquire_lock(lock, 0) is None
+        assert sched._acquire_lock(lock, 20) is not None
+    assert not late.exists()
+    time.sleep(max(0, 10 - (time.monotonic() - started)))
+    assert not late.exists()
+
+
+def test_lock_keeper_passes_output_and_exit_code(tmp_path, monkeypatch):
+    with (tmp_path / "s.lock").open("a") as lock:
+        monkeypatch.setattr(sched, "_PIPELINE_LOCK_FD", lock.fileno())
+        assert sched._run_group([sys.executable, "-c", "print('好'); raise SystemExit(3)"],
+                                timeout=30, env_overlay={}, hold_lock=True) == (3, "好")
+        assert sched._run_group([sys.executable, "-c", "import os,signal; os.kill(os.getpid(), signal.SIGKILL)"],
+                                timeout=30, env_overlay={}, hold_lock=True)[0] == 128 + 9
+
+
+def test_timeout_with_keeper_stops_grandchildren_before_returning(tmp_path, monkeypatch):
+    """逾時由看守停人：返回之後鎖已經冇第二個人揸，孫程序亦冇得再寫。"""
+    import time
+    late, ready = tmp_path / "late", tmp_path / "ready"
+    grand = (f"import time,pathlib; pathlib.Path({str(ready)!r}).touch(); time.sleep(6); "
+             f"pathlib.Path({str(late)!r}).write_text('x')")
+    child = f"import subprocess,sys; subprocess.run([sys.executable, '-c', {grand!r}])"
+    with (tmp_path / "s.lock").open("a") as lock:
+        assert sched._acquire_lock(lock, 0) is not None
+        monkeypatch.setattr(sched, "_PIPELINE_LOCK_FD", lock.fileno())
+        started = time.monotonic()
+        assert sched._run_group([sys.executable, "-c", child], timeout=3, env_overlay={}, hold_lock=True)[0] == 124
+        assert ready.exists() and time.monotonic() - started < 6
+    with (tmp_path / "s.lock").open("a") as lock:
+        assert sched._acquire_lock(lock, 0) is not None
+    time.sleep(5)
+    assert not late.exists()
+
+
+def test_grandchildren_are_dead_before_keeper_releases_lock(tmp_path):
+    """重評自己收咗工但留低孫程序，主排程跟住被殺：放鎖嗰刻孫程序一定要已經停。"""
+    import os, signal, subprocess, time
+    lock_path, ready, late = tmp_path / "s.lock", tmp_path / "ready", tmp_path / "late"
+    grand = (f"import time,pathlib; pathlib.Path({str(ready)!r}).touch(); time.sleep(4); "
+             f"pathlib.Path({str(late)!r}).write_text('x')")
+    child = f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {grand!r}]); import time; time.sleep(1.5)"
+    code = (f"import sys; sys.path.insert(0, {str(Path(sched.__file__).parent)!r}); import hkjc_daily_schedule as s\n"
+            f"lock = open({str(lock_path)!r}, 'a'); s._acquire_lock(lock, 0); s._PIPELINE_LOCK_FD = lock.fileno()\n"
+            f"s._run_group([sys.executable, '-c', {child!r}], timeout=60, env_overlay={{}}, hold_lock=True)")
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if ready.exists(): break
+        time.sleep(.05)
+    assert ready.exists()
+    parent.send_signal(signal.SIGKILL); parent.wait()
+    with lock_path.open("a") as lock:
+        assert sched._acquire_lock(lock, 15) is not None
+    time.sleep(5)
+    assert not late.exists()
