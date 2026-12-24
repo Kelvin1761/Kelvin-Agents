@@ -831,9 +831,13 @@ def build_bundle(repo, paths, dest, allow_dirty, repo_commit=None, *, hkjc_stati
         if not allow_dirty:
             raise ValueError('需要 --allow-dirty 才可打包 working tree')
         names = git(repo, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', *paths).split(b'\0')
+        # 同乾淨打包（git archive）一樣跟 .gitattributes 嘅 export-ignore
+        marks = subprocess.run(['git', '-C', str(repo), 'check-attr', '-z', '--stdin', 'export-ignore'],
+                               input=b'\0'.join(filter(None, names)), capture_output=True, check=True).stdout.split(b'\0')
+        ignored = {path for path, value in zip(marks[::3], marks[2::3]) if value == b'set'}
         files = []
         total = 0
-        for raw in sorted(set(filter(None, names))):
+        for raw in sorted(set(filter(None, names)) - ignored):
             rel = os.fsdecode(raw)
             p = repo / rel
             if p.is_symlink():

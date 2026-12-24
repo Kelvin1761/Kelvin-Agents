@@ -130,6 +130,11 @@ def test_bundle_clean_dirty_and_blocked(tmp_path):
     assert job.build_bundle(repo, ['code'], bundle, True)[1]
     with tarfile.open(bundle) as archive:
         assert archive.extractfile('code/run.py').read() == b'version = 2'
+    (repo / '.gitattributes').write_text('code/keep_* export-ignore\n')     # 同 git archive 一樣唔准入包
+    (repo / 'code' / 'keep_home.json').write_text('{}')
+    job.build_bundle(repo, ['code'], bundle, True)
+    with tarfile.open(bundle) as archive:
+        assert archive.getnames() == ['code/run.py']
     (repo / 'code' / 'secret.txt').write_text('x')
     with pytest.raises(ValueError, match='禁止'):
         job.build_bundle(repo, ['code'], bundle, True)
