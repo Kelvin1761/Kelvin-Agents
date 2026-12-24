@@ -4914,6 +4914,20 @@ test('Ticket card opens one pool at a time and keeps the notes folded', () => {
   assert.doesNotMatch(renderTicketPreview(race, Date.parse('2026-12-19T01:00:05Z')), /wc-pool-tabs/);
 });
 
+test('weekly scorecard shows newest open, escapes text, and disappears when empty', () => {
+  const learning_board = {generated_at: new Date().toISOString(), domains: {hkjc: {label: '香港', days: []}}, weekly_scorecards: [
+    {day: '2026-12-29', name: '澳洲馬', ok: false, sections: [['資料健康', ['<script>壞</script>']]], todo: ['查清資料']},
+    {day: '2026-12-28', name: '香港馬', ok: true, sections: [['線索', ['甲']]], todo: []}]};
+  let html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
+  assert.match(html, /每週輪值成績單/);
+  assert.match(html, /<details[^>]* open><summary><b>澳洲馬<\/b>（2026-12-29）：1 項要跟進/);
+  assert.equal((html.match(/<details[^>]*><summary><b>香港馬<\/b>（2026-12-28）：冇嘢要跟進/g) || []).length, 1);
+  assert.doesNotMatch(html, /<script>|undefined/);
+  learning_board.weekly_scorecards = [];
+  html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
+  assert.doesNotMatch(html, /每週輪值/);
+});
+
 test('dimension check card lists each dimension, escapes text, and disappears when empty', () => {
   const v = {best: 0.61, lo: 0.49, hi: 0.74};
   const learning_board = {generated_at: new Date().toISOString(), domains: {hkjc: {label: '香港', days: []}},

@@ -362,3 +362,18 @@ def test_colab_next_steps_card_rows(tmp_path):
     assert len(rows) == 12 and rows[0]['title'] == '0' and 'by' not in rows[0]
     path.write_text('[]')
     assert export_learning_board(tmp_path)['colab_next_steps'] == []
+
+
+def test_weekly_scorecards_latest_six_and_bad_files_skipped(tmp_path):
+    folder = tmp_path / 'learning' / 'weekly_scorecards'
+    folder.mkdir(parents=True)
+    assert export_learning_board(tmp_path)['weekly_scorecards'] == []
+    for i in range(1, 9):
+        (folder / f'2026-12-0{i}.json').write_text(json.dumps({'day': f'2026-12-0{i}', 'name': '香港馬', 'ok': i != 6, 'notify': 'pending' if i == 7 else 'sent', 'sections': [['線索', ['甲']]] + (['bad'] if i == 5 else []), 'todo': [], 'gap': {}}))
+    (folder / '2026-12-08.json').write_text('[]')
+    (folder / '_warned.json').write_text('{}')
+    rows = export_learning_board(tmp_path)['weekly_scorecards']
+    assert [r['day'][-1] for r in rows] == list('87654321') and rows[0]['todo'] == ['檔案損壞，要重新產生'] and rows[0]['ok'] is False
+    assert rows[1]['sections'] == [['線索', ['甲']]] and 'gap' not in rows[1]
+    assert [(r['ok'], r['todo']) for r in rows[1:4]] == [(False, ['Telegram 通知未確認送到']), (False, ['檢查未過，睇下面內容']), (False, ['檔案損壞，要重新產生'])]
+    assert (rows[4]['ok'], rows[4]['todo']) == (True, [])

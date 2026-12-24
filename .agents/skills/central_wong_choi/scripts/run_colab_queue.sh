@@ -19,4 +19,6 @@ PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" colab-queue 2>/dev/null || tr
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') colab queue"
 # 每日揀一個香港馬維度入隊（一日一單，行完一轉自動停）；出錯會自己通知，唔阻隊列開工
 "$PY" "$PROJECT_ROOT/.agents/skills/shared_wong_choi/dimension_daily.py" || true
+# 每週輪值：10 點後出當日主角嘅成績單（一日一次，K185）
+"$PY" "$PROJECT_ROOT/.agents/scripts/weekly_scorecard.py" || true
 exec "$PY" "$PROJECT_ROOT/.agents/scripts/colab_queue.py" tick
