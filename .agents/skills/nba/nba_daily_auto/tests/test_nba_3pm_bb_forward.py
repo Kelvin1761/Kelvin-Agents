@@ -48,3 +48,16 @@ def test_threshold_frozen_result_and_board(tmp_path, monkeypatch):
     write_ledger(tmp_path, [])
     assert ev.evaluate(tmp_path, out_dir=tmp_path / 'reports')[ev.TEST] == result
     assert ev.evaluate(tmp_path, out_dir=tmp_path, only='other') == {}
+
+
+def test_line_prefilter_keeps_exclusions_and_still_rejects_truncated_rows(tmp_path):
+    import pytest
+    path = tmp_path / '2026-12-12.jsonl'
+    path.write_text('\n'.join([json.dumps({'row_type': 'price_obs', 'market': 'pts'}), '',
+                               json.dumps({'row_type': 'no_prediction', 'target_date': '2026-12-12', 'game_tag': None})]) + '\n')
+    assert ev.load(tmp_path) == []
+    good = path.read_text()
+    for cut in ('{"row_type": "settlement", "mark', '{"row_type": "model_obs", "extra": {"a": 1}'):
+        path.write_text(good + cut)
+        with pytest.raises(ValueError):
+            ev.load(tmp_path)

@@ -82,18 +82,28 @@ def events_for_sydney_date(payload: dict, target_date: str) -> dict[str, datetim
     return events
 
 
+def _every_event_is_another_day(payload: dict, target_date: str) -> bool:
+    """每場都讀得到日期而且唔係目標日；有一場判斷唔到就 False（唔可以當冇賽事）。"""
+    target = date.fromisoformat(target_date)
+    days = [event_sydney_date(event) if isinstance(event, dict) else None for event in payload["events"]]
+    return not payload.get("errors") and all(day is not None and day != target for day in days)
+
+
 def tags_for_sydney_date(payload: dict, target_date: str) -> set[str]:
     return set(events_for_sydney_date(payload, target_date))
 
 
 def load_espn_events(
-    target_date: str, *, timeout: int = 10
+    target_date: str, *, timeout: int = 10, confirm_empty: bool = False
 ) -> tuple[dict[str, datetime], bool]:
     """Return exact Australia/Sydney game starts and source reachability.
 
     ESPN indexes by US date, so two adjacent indexes are queried. Every event
     is converted from its UTC start time and retained only when its Sydney date
     exactly matches ``target_date``.
+
+    ``confirm_empty=True`` 用嚟證明「嗰日冇波打」：有任何一場判斷唔到日期、或者
+    係目標日但讀唔到隊名，都當賽程不可用。
     """
     target = date.fromisoformat(target_date)
     events: dict[str, datetime] = {}
@@ -113,6 +123,8 @@ def load_espn_events(
         except Exception:
             continue
         if not isinstance(payload, dict) or "error" in payload or not isinstance(payload.get("events"), list):
+            continue
+        if confirm_empty and not _every_event_is_another_day(payload, target_date):
             continue
         successful_queries += 1
         for tag, starts_at in events_for_sydney_date(payload, target_date).items():
