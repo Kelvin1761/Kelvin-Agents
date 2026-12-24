@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -29,7 +31,7 @@ if __package__ in (None, ""):
         RunRequest,
         RunState,
     )
-    from shared_wong_choi.control import RetryPolicy, RunManifest, manifest_path
+    from shared_wong_choi.control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock
     from shared_wong_choi.operational import operational_event
 else:
     from .adapters import create_adapter
@@ -42,7 +44,7 @@ else:
         RunRequest,
         RunState,
     )
-    from .control import RetryPolicy, RunManifest, manifest_path
+    from .control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock
     from .operational import operational_event
 
 
@@ -177,6 +179,56 @@ def _last_exit_code(manifest: RunManifest) -> int | None:
 FORCE_ATTEMPT_CEILING = 20
 
 
+def _boot_time() -> datetime | None:
+    """今次開機時間（macOS）；讀唔到就當唔知，維持舊行為。"""
+    try:
+        text = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"],
+                              capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"\bsec = (\d+)", text)
+    return datetime.fromtimestamp(int(match.group(1)), SYDNEY) if match else None
+
+
+def _was_interrupted(manifest: RunManifest) -> bool:
+    """重開機／登出／換版本中途斬停（唔係 code 自己衰）。
+
+    adapter 自己收到 SIGTERM 會寫 `adapter_exception:SchedulerTerminated`；AU 排程自己收到就報
+    `interrupted`、退出碼 143；子程序直接俾訊號殺死，subprocess 會報 -15。
+    """
+    if manifest.state is not RunState.FAILED:
+        return False
+    last = (manifest.payload.get("operations") or [{}])[-1]
+    return (last.get("status") in ("adapter_exception:SchedulerTerminated", "interrupted")
+            or _last_exit_code(manifest) in (143, -15))
+
+
+def _close_orphan(path: Path, state_root: Path, request: RunRequest) -> RunManifest:
+    """斷電／SIGKILL 令 manifest 停喺 ready／running，永遠冇人收：收返做「中斷」。
+
+    兩個條件都要成立：今次開機之前開始（父程序死咗，子程序都可以仲跑緊；重開過機先肯定冇晒），
+    同埋攞到嗰個 run 嘅鎖。
+    """
+    manifest = RunManifest.load(path)
+    try:
+        started = datetime.fromisoformat(manifest.payload["started_at"].replace("Z", "+00:00"))
+        boot = _boot_time()
+        if boot is None or started >= boot:
+            return manifest
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return manifest
+    with single_run_lock(run_lock_path(state_root, request.identity)) as acquired:
+        manifest = RunManifest.load(path)
+        if acquired and manifest.state not in TERMINAL_STATES:
+            message = "machine restarted while the run was active"
+            if manifest.state is RunState.READY:
+                manifest.transition(RunState.RUNNING)
+            manifest.record_operation(request.operation, "adapter_exception:SchedulerTerminated",
+                                      detail={"error": message})
+            manifest.transition(RunState.FAILED, error=f"SchedulerTerminated: {message}")
+        return manifest
+
+
 def _next_request(
     request: RunRequest,
     state_root: Path,
@@ -198,6 +250,9 @@ def _next_request(
 
     NBA warmup 另容許暫時失敗後嘅後續調用讀取新市場；其他排程政策保持不變。明確人手／復原調用
     有辦法開一個新 attempt。`--max-attempts` 同 `FORCE_ATTEMPT_CEILING` 照封頂。
+
+    俾人中途斬停嘅 run（SIGTERM，或者斷電死剩 `running`）唔係真 bug，同一時段再叫就開新
+    attempt。成功過嘅照樣唔會重跑（HKJC 重跑會重發「分析完成」）。2026-12-24：重開機後 HKJC startup 即刻 `duplicate_skipped`，沙田分析要人手補跑。
     """
     candidate = request
     while True:
@@ -205,7 +260,22 @@ def _next_request(
         if not path.exists():
             return candidate
         existing = RunManifest.load(path)
+        if existing.state not in TERMINAL_STATES:
+            existing = _close_orphan(path, state_root, candidate)
+        if candidate.identity.attempt >= FORCE_ATTEMPT_CEILING:
+            return candidate
         exit_code = _last_exit_code(existing)
+        following = replace(candidate, identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1))
+        interrupted = _was_interrupted(existing)
+        temporary = (existing.state is RunState.PARTIAL and exit_code is not None
+                     and retry.should_retry(exit_code=exit_code, attempt=1))
+        # 暫時失敗／被中斷之後已經有下一次，就睇下一次：否則「逾時、逾時、中斷」會停喺中間，
+        # 睇唔到最尾嗰個中斷。成功、撞鎖（skipped_locked）同真失敗唔准越過。
+        if (interrupted or temporary) and manifest_path(state_root / "runs", following.identity).exists():
+            candidate = following
+            continue
+        if interrupted:
+            return following
         if (
             existing.state is RunState.PARTIAL
             and exit_code is not None
@@ -264,6 +334,7 @@ def execute_with_retry(adapter, request: RunRequest, retry: RetryPolicy) -> Oper
         exit_code = result.detail.get("exit_code")
         if not (
             result.state is RunState.PARTIAL
+            and current.identity.attempt < FORCE_ATTEMPT_CEILING
             and isinstance(exit_code, int)
             and retry.should_retry(
                 exit_code=exit_code,
@@ -346,6 +417,8 @@ def main(
     except ValueError as exc:
         parser.error(str(exc))
 
+    if not 1 <= args.attempt <= FORCE_ATTEMPT_CEILING:
+        parser.error(f"--attempt must be between 1 and {FORCE_ATTEMPT_CEILING}")
     identity = RunIdentity(domain, mode, target, slot, args.attempt)
     if args.warmup_lock_retry:
         if (domain, mode, slot, args.attempt, args.max_attempts, args.freshness_role) != (

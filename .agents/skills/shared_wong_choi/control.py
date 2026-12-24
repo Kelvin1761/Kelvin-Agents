@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 from contextlib import contextmanager
@@ -164,6 +165,12 @@ class RetryPolicy:
         if attempt < 1:
             raise ValueError("attempt must be at least 1")
         return attempt < self.max_attempts and exit_code in self.retryable_exit_codes
+
+
+def run_lock_path(state_root: Path, identity: RunIdentity) -> Path:
+    """One lock per run identity; its owner holds it for the whole run."""
+    digest = hashlib.sha256(identity.idempotency_key.encode("utf-8")).hexdigest()
+    return state_root / "locks" / f"{digest}.lock"
 
 
 @contextmanager

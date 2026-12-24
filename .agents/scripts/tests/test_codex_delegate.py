@@ -18,6 +18,8 @@ import codex_delegate as cd  # noqa: E402
 REAL_CHECK_VERSIONS = cd.check_model_versions
 cd.check_model_versions = lambda *a, **k: []
 REAL_NUDGE = cd.nudge_codex_surplus
+_REAL_LOGIN_CHECK = cd.check_claude_login
+cd.check_claude_login = lambda *a, **k: "ok"  # 唔好喺測試叫真 claude
 cd.nudge_codex_surplus = lambda *a, **k: False  # 唔好讀真 Codex 額度（11-26 真窗觸發令 probe 測試紅）
 REAL_REFRESH = cd.refresh_if_stale
 cd.refresh_if_stale = lambda limits, state, **k: limits  # 測試唔好真係行 codex 探測
@@ -31,6 +33,33 @@ MODELS = [
     {"slug": "gpt-6-luna", "visibility": "list"},
     {"slug": "codex-auto-review", "visibility": "hide"},
 ]
+
+
+class ClaudeLoginTests(unittest.TestCase):
+    NOW = 1_800_000_000.0
+
+    def _check(self, stdout):
+        with mock.patch.object(cd, "shutil_which", return_value="/x/claude"), \
+             mock.patch.object(cd.subprocess, "run", return_value=mock.Mock(stdout=stdout)) as run, \
+             mock.patch.object(cd, "alert") as alert:
+            result = _REAL_LOGIN_CHECK(self.NOW)
+        self.assertTrue(run.call_args.kwargs["env"]["USER"])
+        return result, alert.call_count
+
+    def _expires(self, days):
+        from datetime import datetime, timezone
+        when = datetime.fromtimestamp(self.NOW + days * 86400, timezone.utc).isoformat().replace("+00:00", "Z")
+        return json.dumps({"loggedIn": True, "loginExpiresAt": when})
+
+    def test_login_states(self):
+        self.assertEqual(self._check('{"loggedIn": false}'), ("logged_out", 1))
+        self.assertEqual(self._check(self._expires(3)), ("expiring", 1))
+        self.assertEqual(self._check(self._expires(29)), ("ok", 0))
+        self.assertEqual(self._check('{"loggedIn": true}'), ("ok", 0))
+
+    def test_unreadable_status_never_claims_logged_out(self):
+        for text in ("", "not json", "[]", "{}", '{"loggedIn": null}', '{"loggedIn": "false"}'):
+            self.assertEqual(self._check(text), ("unknown", 0))
 
 
 class LatestModelTest(unittest.TestCase):

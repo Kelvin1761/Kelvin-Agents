@@ -22,7 +22,7 @@ from shared_wong_choi.contracts import (  # noqa: E402
     RunRequest,
     RunState,
 )
-from shared_wong_choi.control import RetryPolicy  # noqa: E402
+from shared_wong_choi.control import RetryPolicy, RunManifest, manifest_path, run_lock_path, single_run_lock  # noqa: E402
 
 
 SYDNEY = ZoneInfo("Australia/Sydney")
@@ -364,3 +364,133 @@ def test_warmup_retry_after_cutoff_noop(tmp_path, capsys, monkeypatch):
     output = json.loads(capsys.readouterr().out)
     assert code == 75 and output['reason'] == '過咗截止' and output['severity'] == 'critical'
     assert output['target_date'] == '2026-12-21'
+
+
+def _interrupted(root: Path, identity: RunIdentity) -> None:
+    manifest = RunManifest.create(manifest_path(root / "runs", identity), identity)
+    manifest.transition(RunState.RUNNING)
+    manifest.record_operation(Operation.RECOVER, "adapter_exception:SchedulerTerminated")
+    manifest.transition(RunState.FAILED, error="SchedulerTerminated: scheduler received SIGTERM")
+
+
+def test_an_interrupted_run_is_resumed_by_the_same_slot_and_is_bounded(tmp_path):
+    """2026-12-24 重開機：HKJC startup 俾 SIGTERM 斬停，開機後即刻 duplicate_skipped。"""
+    identity = RunIdentity(Domain.HKJC, "startup", date(2026, 12, 24), "startup")
+    request, retry = RunRequest(identity, Operation.RECOVER), RetryPolicy(max_attempts=3)
+    _interrupted(tmp_path, identity)
+    assert M._next_request(request, tmp_path, retry).identity.attempt == 2
+    for attempt in range(2, M.FORCE_ATTEMPT_CEILING + 1):
+        _interrupted(tmp_path, replace(identity, attempt=attempt))
+    assert M._next_request(request, tmp_path, retry).identity.attempt == M.FORCE_ATTEMPT_CEILING
+
+
+@pytest.mark.parametrize("state", [RunState.READY, RunState.RUNNING])
+def test_a_run_left_active_by_a_restart_is_closed_and_resumed(tmp_path, monkeypatch, state):
+    identity = RunIdentity(Domain.AU, "evening", date(2026, 12, 14), "22:00")
+    path = manifest_path(tmp_path / "runs", identity)
+    manifest = RunManifest.create(path, identity, at=datetime(2026, 12, 14, 22, tzinfo=SYDNEY))
+    if state is RunState.RUNNING:
+        manifest.transition(state)
+    request, retry = RunRequest(identity, Operation.PREDICT), RetryPolicy(max_attempts=3)
+
+    def attempt(boot):
+        monkeypatch.setattr(M, "_boot_time", lambda: boot)
+        return M._next_request(request, tmp_path, retry).identity.attempt
+
+    # 冇重開過機：父程序死咗，子程序都可以仲跑緊 → 唔准當死
+    assert attempt(datetime(2026, 12, 14, 8, tzinfo=SYDNEY)) == 1
+    assert attempt(None) == 1
+    restarted = datetime(2026, 12, 15, 1, tzinfo=SYDNEY)
+    with single_run_lock(run_lock_path(tmp_path, identity)):
+        assert attempt(restarted) == 1
+    assert RunManifest.load(path).state is state
+    assert attempt(restarted) == 2
+    closed = RunManifest.load(path)
+    assert closed.state is RunState.FAILED and closed.payload["errors"][0].startswith("SchedulerTerminated")
+
+
+@pytest.mark.parametrize("status,code,expected", [
+    ("interrupted", 143, 2), ("unstructured_output", -15, 2), ("failed", 1, 1)])
+def test_a_scheduler_that_was_itself_terminated_is_resumed(tmp_path, status, code, expected):
+    identity = RunIdentity(Domain.AU, "morning", date(2026, 12, 20), "10:00")
+    manifest = RunManifest.create(manifest_path(tmp_path / "runs", identity), identity)
+    manifest.transition(RunState.RUNNING)
+    manifest.record_operation(Operation.PREDICT, status, detail={"exit_code": code})
+    manifest.transition(RunState.FAILED)
+    request = RunRequest(identity, Operation.PREDICT)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == expected
+
+
+def test_a_finished_startup_is_not_repeated_after_a_restart(tmp_path, monkeypatch):
+    identity = RunIdentity(Domain.HKJC, "startup", date(2026, 12, 24), "startup")
+    _write_manifest(tmp_path, identity, RunState.SUCCEEDED)
+    monkeypatch.setattr(M, "_boot_time", lambda: datetime(2099, 1, 1, tzinfo=SYDNEY))
+    request = RunRequest(identity, Operation.RECOVER)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 1
+
+
+def test_an_interruption_after_exhausted_retries_is_still_resumed(tmp_path):
+    identity = RunIdentity(Domain.HKJC, "recovery", date(2026, 9, 9), "09:00")
+    _interrupted(tmp_path, identity)
+    for attempt in (2, 3):
+        _write_manifest(tmp_path, replace(identity, attempt=attempt), RunState.PARTIAL, exit_code=75)
+    _interrupted(tmp_path, replace(identity, attempt=4))
+    request = RunRequest(identity, Operation.RECOVER)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 5
+
+
+@pytest.mark.parametrize("first,code", [(RunState.SUCCEEDED, 0), (RunState.BLOCKED, 0), (RunState.PARTIAL, 0), (RunState.FAILED, 1)])
+@pytest.mark.parametrize("second", ["interrupted", "temporary"])
+def test_a_later_attempt_does_not_unlock_a_success_lock_skip_or_real_failure(tmp_path, first, code, second):
+    """成功後人手 --force 中斷，或者 NBA 撞鎖補跑（attempt 2）失敗，普通調用都唔可以開第 3 次。"""
+    identity = RunIdentity(Domain.NBA, "pregame", date(2026, 10, 11), "21:00")
+    _write_manifest(tmp_path, identity, first, exit_code=code)
+    if second == "interrupted":
+        _interrupted(tmp_path, replace(identity, attempt=2))
+    else:
+        _write_manifest(tmp_path, replace(identity, attempt=2), RunState.PARTIAL, exit_code=75)
+    request = RunRequest(identity, Operation.PREDICT)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 1
+
+
+def test_the_last_allowed_attempt_is_still_closed_after_a_restart(tmp_path, monkeypatch):
+    identity = RunIdentity(Domain.AU, "evening", date(2026, 12, 14), "22:00", attempt=M.FORCE_ATTEMPT_CEILING)
+    path = manifest_path(tmp_path / "runs", identity)
+    RunManifest.create(path, identity, at=datetime(2026, 12, 14, 22, tzinfo=SYDNEY)).transition(RunState.RUNNING)
+    monkeypatch.setattr(M, "_boot_time", lambda: datetime(2026, 12, 15, tzinfo=SYDNEY))
+    request = RunRequest(identity, Operation.PREDICT)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == M.FORCE_ATTEMPT_CEILING
+    assert RunManifest.load(path).state is RunState.FAILED
+
+
+def test_the_ceiling_holds_for_every_path(tmp_path):
+    identity = RunIdentity(Domain.AU, "morning", date(2026, 9, 9), "10:00")
+    for attempt in range(1, M.FORCE_ATTEMPT_CEILING + 1):
+        _write_manifest(tmp_path, replace(identity, attempt=attempt), RunState.PARTIAL, exit_code=75)
+    request = RunRequest(identity, Operation.PREDICT)
+    for force in (False, True):
+        chosen = M._next_request(request, tmp_path, RetryPolicy(max_attempts=99), force=force)
+        assert chosen.identity.attempt == M.FORCE_ATTEMPT_CEILING
+    with pytest.raises(SystemExit):
+        M.main(["--domain", "au", "--mode", "morning", "--attempt", "21", "--state-root", str(tmp_path), "--dry-run"],
+               now=datetime(2026, 9, 9, 10, tzinfo=SYDNEY), repo_root=REPO_ROOT)
+
+
+def test_immediate_retry_never_passes_the_ceiling():
+    identity = RunIdentity(Domain.HKJC, "recovery", date(2026, 9, 9), "09:00", attempt=M.FORCE_ATTEMPT_CEILING)
+    seen = []
+
+    class Adapter:
+        def execute(self, request):
+            seen.append(request.identity.attempt)
+            return OperationResult(RunState.PARTIAL, "test", detail={"exit_code": 75})
+
+    M.execute_with_retry(Adapter(), RunRequest(identity, Operation.RECOVER), RetryPolicy(max_attempts=3))
+    assert seen == [M.FORCE_ATTEMPT_CEILING]
+
+
+def test_boot_time_is_readable_on_this_mac():
+    if sys.platform != "darwin":
+        pytest.skip("macOS only")
+    boot = M._boot_time()
+    assert boot is not None and boot < datetime.now(SYDNEY)
