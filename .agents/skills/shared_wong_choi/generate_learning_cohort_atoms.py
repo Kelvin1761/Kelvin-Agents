@@ -64,4 +64,12 @@ def render():
 
 
 if __name__ == '__main__':
-    OUTPUT.write_text(render(), encoding='utf-8')
+    if sys.argv[1:] == ['--check']:
+        if OUTPUT.read_text(encoding='utf-8') != render():
+            sys.exit('❌ 假設目錄過期：來源檔改過但未重新生成。\n'
+                     '   睇清楚個改動有冇影響分組，再行：python3 .agents/skills/shared_wong_choi/generate_learning_cohort_atoms.py')
+        print('✅ 假設目錄同來源檔一致')
+    elif sys.argv[1:]:
+        sys.exit('用法：generate_learning_cohort_atoms.py [--check]')
+    else:
+        OUTPUT.write_text(render(), encoding='utf-8')

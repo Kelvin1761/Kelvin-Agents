@@ -13,6 +13,7 @@
 #   2. 評分 golden       —— 改一行 code 意外郁到第三個維度，逐匹馬印出嚟
 #   3. 模型說明新鮮度    —— 文件同 live code 對唔上就紅燈
 #   4. 數據合約          —— 欄位靜靜變空／變常數／單位飛咗
+#   4b. 自學假設目錄     —— 改咗分組來源檔但冇重新生成目錄（以前要等成個 full gate 先知）
 #   5. 單元測試          —— 原有 8 個 suite
 set -uo pipefail
 cd "$(dirname "$0")"
@@ -63,6 +64,8 @@ for p in au hkjc; do
   P=$(echo "$p" | tr "[:lower:]" "[:upper:]")
   soft_step "4. 數據合約 — $P" "$PY" "$SHARED/data_contract.py" --platform "$p" --check --limit 60
 done
+
+step "4b. 自學假設目錄" "$PY" .agents/skills/shared_wong_choi/generate_learning_cohort_atoms.py --check
 
 if [ "$QUICK" = "1" ]; then
   SKIP+=("5. 單元測試（--quick 跳過）")
