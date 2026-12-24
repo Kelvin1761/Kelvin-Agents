@@ -172,3 +172,144 @@ def test_the_kill_switch_is_honoured(tmp_path: Path, monkeypatch) -> None:
 
     assert M.self_update(work) == ""
     assert (work / "f.txt").read_text(encoding="utf-8") == "one\n"
+
+
+@pytest.fixture
+def held_hkjc(tmp_path: Path):
+    """香港班跑緊：真係由另一個 handle 揸住佢個 run 鎖。"""
+    import fcntl
+
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    lock = work / ".agents/skills/hkjc_racing/hkjc_daily_auto/state/hkjc_daily_state.lock"
+    lock.parent.mkdir(parents=True)
+    with lock.open("w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield origin, work, holder
+
+
+def _read(work: Path) -> str:
+    return (work / "f.txt").read_text(encoding="utf-8")
+
+
+def test_a_running_schedule_defers_the_update_until_it_finishes(held_hkjc) -> None:
+    import fcntl
+
+    origin, work, holder = held_hkjc
+    _commit(origin, "two\n")
+    assert M.self_update(work) == ""
+    assert _read(work) == "one\n"
+
+    holder.close()
+    assert M.self_update(work) == ""
+    assert _read(work) == "two\n"
+
+
+def test_deferral_is_bounded_from_the_first_skip(held_hkjc, monkeypatch) -> None:
+    origin, work, _holder = held_hkjc
+    # commit 幾舊都唔計，由第一次跳過開始計
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(M.time.time()) - 5 * M.MAX_DEFER_SECONDS} +0000")
+    _commit(origin, "two\n")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    now = M.time.time()
+    for later, expected in ((0, "one\n"), (M.MAX_DEFER_SECONDS - 60, "one\n"), (M.MAX_DEFER_SECONDS + 60, "two\n")):
+        monkeypatch.setattr(M.time, "time", lambda t=now + later: t)
+        assert M.self_update(work) == ""
+        assert _read(work) == expected
+    # 換過版本，下一次延後由頭計
+    _commit(origin, "three\n")
+    assert M.self_update(work) == ""
+    assert _read(work) == "two\n"
+
+
+def test_deferral_survives_an_unwritable_stamp_and_stays_bounded(held_hkjc, monkeypatch) -> None:
+    origin, work, _holder = held_hkjc
+    _commit(origin, "two\n")
+    (work / ".git/wc-self-update-deferred").mkdir()
+    assert M.self_update(work) == ""
+    assert _read(work) == "one\n"
+    now = M.time.time()
+    monkeypatch.setattr(M.time, "time", lambda: now + M.MAX_DEFER_SECONDS + 60)
+    assert M.self_update(work) == ""
+    assert _read(work) == "two\n"
+
+
+def test_checking_never_takes_the_schedule_lock(tmp_path, monkeypatch) -> None:
+    import fcntl
+
+    M.busy_domains(tmp_path)
+    from shared_wong_choi import release_automation as release
+
+    lock = tmp_path / "run.lock"
+    assert release._lock_is_held(lock) is False
+    lock.touch()
+    with lock.open("w") as holder:
+        assert release._lock_is_held(lock) is False  # 淨係開住唔算
+        for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH):
+            fcntl.flock(holder, mode)
+            with monkeypatch.context() as patch:
+                patch.setattr(fcntl, "flock", lambda *_a: pytest.fail("掂咗把鎖"))
+                assert release._lock_is_held(lock) is True
+            fcntl.flock(holder, fcntl.LOCK_UN)
+        assert release._lock_is_held(lock) is False
+    lock.chmod(0)
+    with pytest.raises(PermissionError):  # 查唔到唔可以靜靜當冇人用
+        release._lock_is_held(lock)
+
+
+def test_unreadable_locks_keep_the_old_behaviour(held_hkjc, monkeypatch) -> None:
+    origin, work, _holder = held_hkjc
+    _commit(origin, "two\n")
+
+    def broken(_root):
+        raise OSError("讀唔到")
+
+    monkeypatch.setattr(M, "busy_domains", broken)
+    assert M.self_update(work) == ""
+    assert _read(work) == "two\n"
+
+
+@pytest.mark.parametrize("domain", M.DOMAINS)
+def test_each_domain_lock_defers_even_when_the_others_cannot_be_read(tmp_path, monkeypatch, domain) -> None:
+    import fcntl
+
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    _commit(origin, "two\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    data = tmp_path / "au-data"
+    data.mkdir()
+    (work / ".wongchoi_au_data_root").write_text(str(data), encoding="utf-8")
+    M.busy_domains(work)
+    from shared_wong_choi import release_automation as release
+
+    real, held = release._schedule_lock, release._schedule_lock(domain, work)
+
+    def only_this_one(name, root):
+        if name != domain:
+            raise OSError("讀唔到")
+        return real(name, root)
+
+    monkeypatch.setattr(release, "_schedule_lock", only_this_one)
+    held.parent.mkdir(parents=True, exist_ok=True)
+    with held.open("w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert M.busy_domains(work) == [domain]
+        assert M.self_update(work) == ""
+        assert _read(work) == "one\n"
+    assert M.self_update(work) == ""
+    assert _read(work) == "two\n"
+
+
+def test_should_defer_command_for_the_au_wrapper(held_hkjc) -> None:
+    import fcntl
+
+    origin, work, holder = held_hkjc
+    _commit(origin, "two\n")
+    subprocess.run(["git", "-C", str(work), "fetch", "-q"], check=True)
+    assert M.main(["--should-defer", str(work)]) == 0
+    holder.close()
+    assert M.main(["--should-defer", str(work)]) == 1
+
+    text = (REPO_ROOT / SCHEDULER_WRAPPERS[0]).read_text(encoding="utf-8")
+    assert 0 < text.index("--should-defer") < text.index("merge --ff-only")
