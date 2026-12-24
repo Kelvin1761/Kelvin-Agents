@@ -418,7 +418,8 @@ def _summary(today: list[dict], by_race: dict, day: str) -> dict:
     races = [rr for (m, _r), rr in by_race.items() if rr and rr[0]["date"] == day]
     out = {"races": len(races), "model_top3_hits": 0, "market_top3_hits": 0, "slots": 0,
            "model_top1_wins": 0, "fav_wins": 0, "winner_in_model_top5": 0,
-           "model_logloss_top3": None, "market_logloss_top3": None}
+           "model_logloss_top3": None, "market_logloss_top3": None,
+           "market_races": 0, "market_horses": 0}      # log-loss 實際計咗幾多場、幾多匹（有市場機率嘅先計）
     ll_m, ll_k = [], []
     for rr in races:
         top3 = {x["n"] for x in rr if x["pos"] <= 3}
@@ -430,10 +431,12 @@ def _summary(today: list[dict], by_race: dict, day: str) -> dict:
         out["model_top1_wins"] += any(x.get("rank") == 1 and x["pos"] == 1 for x in rr)
         out["fav_wins"] += any(x.get("sp_rank") == 1 and x["pos"] == 1 for x in rr)
         out["winner_in_model_top5"] += any(x["pos"] == 1 and x.get("rank") and x["rank"] <= 5 for x in rr)
+        out["market_races"] += any(x.get("m_top3") is not None for x in rr)
         for x in rr:
             if x.get("m_top3") is not None:
                 ll_m.append(_ll(x["p_top3"], x["hit3"]))
                 ll_k.append(_ll(x["m_top3"], x["hit3"]))
+    out["market_horses"] = len(ll_m)
     if ll_m:
         out["model_logloss_top3"], out["market_logloss_top3"] = float(np.mean(ll_m)), float(np.mean(ll_k))
     return out
