@@ -176,17 +176,19 @@ def _schedule_lock(domain: str, root: Path) -> Path | None:
 
 
 def _lock_is_held(path: Path) -> bool:
-    """只試一試即刻放手：唔揸住，免得排程撞到我哋嘅鎖而跳過一班。"""
+    """有冇程序開住把鎖。用 lsof 睇，唔掂把鎖：試攞一下都會令啱啱開工嘅排程當有人跑緊而跳過一班。
+
+    查唔到（逾時、冇 lsof）就當冇人用，同時出聲。
+    """
+    if not path.exists():
+        return False
     try:
-        with path.open("rb") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-    except FileNotFoundError:
-        pass
-    return False
+        found = subprocess.run(["/usr/sbin/lsof", "-t", "--", str(path)], capture_output=True,
+                               encoding="utf-8", errors="replace", timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"⚠️ 查唔到 {path.name} 有冇人用緊（{type(exc).__name__}）—— 當冇", file=sys.stderr)
+        return False
+    return bool(found.stdout.strip())
 
 
 def _wait_for_schedules(domains, roots) -> dict:
