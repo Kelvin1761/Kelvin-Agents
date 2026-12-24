@@ -16,6 +16,7 @@ DASHBOARD = 'https://wongchoi-dashboard.pages.dev/?sport=portfolio'
 ENDPOINT = 'https://wongchoi-dashboard.pages.dev/api/decisions'
 PIN_FILE = Path.home() / '.wongchoi_decision_pin'   # written only by 設定確認PIN.sh
 REMIND = timedelta(days=3)
+FOLLOW_UP = timedelta(hours=24)     # 批咗之後幾耐未上線就要提
 FIELDS = {'kind', 'domain', 'title', 'what', 'gain', 'risk', 'recommend', 'if_yes'}
 
 
@@ -92,6 +93,16 @@ def summary(root):
     return {'pending': [r for r in active if due(r)], 'later': [r for r in active if r.get('action') == 'later' and not due(r)],
             'approved': [r for r in active if r.get('action') == 'yes' and not r.get('shipped')],
             'resolved': [r for r in reversed(active) if r.get('action') in ('yes', 'no')][:10], 'errors': errors}
+
+
+def unshipped(root, now=None):
+    """批咗超過 24 個鐘仲未標上線（D2 試過咁樣漏咗一日）。時間讀唔到當過期。"""
+    now = now or datetime.now(timezone.utc); out = []
+    for row in summary(root)['approved']:
+        try: late = now - datetime.fromisoformat(row['decided_at']) >= FOLLOW_UP
+        except (KeyError, ValueError, TypeError): late = True
+        if late: out.append(row)
+    return out
 
 
 def propose(root, item, *, supersedes=None):
@@ -186,8 +197,8 @@ def tick(root, send, now=None):
     label = {'yes': '批准', 'no': '唔要', 'later': '遲啲先'}
     receipts = [r for r in rows if r.get('actor') == 'kelvin-dashboard' and r.get('receipt') != r.get('decided_at')]
     waiting = summary(root)['pending']
-    def stale(r):
-        try: return now - datetime.fromisoformat(r['reminded_at']) >= REMIND
+    def stale(r, key='reminded_at'):
+        try: return now - datetime.fromisoformat(r[key]) >= REMIND
         except (KeyError, ValueError, TypeError): return True
     # Kelvin may have answered on a page we cannot read: say so after an hour, then once a day.
     state_path = Path(root) / 'decisions' / '.pull-state.json'
@@ -200,16 +211,20 @@ def tick(root, send, now=None):
     broken = bool(fresh) and older('since', timedelta(hours=1)) and older('told', timedelta(days=1))
     if fresh != state: write(state_path, fresh)
     remind = any(stale(r) for r in waiting)
+    late = [r for r in unshipped(root, now) if stale(r, 'late_told_at')]
     lines = [f"收到你答 D{r['n']}「{r['item']['title']}」：{label[r['action']]}。唔係你撳就即刻話我知。" for r in receipts]
     if remind:
         lines += [f'有 {len(waiting)} 件事等你決定：'] + [f"D{r['n']} {r['item']['title']}" for r in waiting] + [DASHBOARD]
+    if late:
+        lines += ['你批咗超過一日、但仲未上線（我會跟，你唔使做嘢）：'] + [f"D{r['n']} {r['item']['title']}" for r in late]
     if broken: lines += [f'收唔到你喺網站撳嘅答案（{status}）。如果你答咗，請直接同我講，例如「D1 得」或「D1 唔要」。']
     if not lines: return {'status': status, 'sent': False}
     result = send('\n'.join(lines))
     if not (isinstance(result, dict) and result.get('ok') and result.get('status') == 'sent'): return {'status': status, 'sent': False}
     if broken: write(state_path, {**fresh, 'told': now.isoformat()})
     with locked(root) as path:
-        for group, key, value in ((receipts, 'receipt', None), (waiting if remind else [], 'reminded_at', now.isoformat())):
+        for group, key, value in ((receipts, 'receipt', None), (waiting if remind else [], 'reminded_at', now.isoformat()),
+                                  (late, 'late_told_at', now.isoformat())):
             for r in group:
                 row = read(path / f"D{r['n']}.json"); row[key] = value or r['decided_at']; write(path / f"D{r['n']}.json", row)
     return {'status': status, 'sent': True}
@@ -221,10 +236,17 @@ def main():
     sub.add_parser('list'); p = sub.add_parser('show'); p.add_argument('n', type=int)
     p = sub.add_parser('shipped'); p.add_argument('n', type=int); p.add_argument('commit')
     p = sub.add_parser('record'); p.add_argument('n', type=int); p.add_argument('action', choices=['yes', 'no', 'later']); p.add_argument('--digest', required=True); p.add_argument('--quote', required=True)
-    sub.add_parser('pull')
+    sub.add_parser('pull'); sub.add_parser('unshipped')
     a = parser.parse_args(); root = control_root()
     if a.cmd == 'propose': result = propose(root, json.loads(a.json), supersedes=a.supersedes)
     elif a.cmd == 'list': result = summary(root)
+    elif a.cmd == 'unshipped':
+        next((root / 'decisions').iterdir(), None)      # 目錄唔見咗或者讀唔到就要報錯，唔准當冇嘢
+        rows = unshipped(root)
+        for r in rows: print(f"D{r['n']} {r['item']['title']}（{r.get('decided_at') or '時間不明'} 批准）")
+        bad = summary(root)['errors']
+        if bad: print('讀唔到：' + '、'.join(bad))
+        raise SystemExit(2 if bad else 10 if rows else 0)
     elif a.cmd == 'show': result = read(root / 'decisions' / f'D{a.n}.json')
     elif a.cmd == 'shipped': result = mark_shipped(root, a.n, a.commit)
     elif a.cmd == 'record':

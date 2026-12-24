@@ -84,3 +84,31 @@ def test_unreadable_answers_are_reported_after_an_hour_then_daily(tmp_path, monk
     k.tick(tmp_path, send, now + timedelta(hours=2)); assert '收唔到' in sent[-1]
     k.tick(tmp_path, send, now + timedelta(hours=3)); assert len(sent) == 2
     assert k.summary(tmp_path)['errors'] == []
+
+
+def test_approved_but_unshipped_is_chased_after_a_day(tmp_path, monkeypatch):
+    sent = []; send = lambda text: (sent.append(text), {'ok': True, 'status': 'sent'})[1]
+    monkeypatch.setattr(k, 'pull', lambda root: {'status': 'ok', 'recorded': 0})
+    a = k.propose(tmp_path, ITEM); k.decide(tmp_path, 1, a['digest12'], 'yes', 'kelvin-chat')
+    now = datetime.now(timezone.utc)
+    assert k.unshipped(tmp_path, now) == [] and k.tick(tmp_path, send, now)['sent'] is False
+    later = now + timedelta(hours=25)
+    assert [r['n'] for r in k.unshipped(tmp_path, later)] == [1]
+    assert k.tick(tmp_path, send, later)['sent'] and '仲未上線' in sent[-1]
+    assert k.tick(tmp_path, send, later + timedelta(days=2))['sent'] is False
+    assert k.tick(tmp_path, send, later + timedelta(days=3))['sent'] is True
+    k.mark_shipped(tmp_path, 1, '1234567')
+    assert k.unshipped(tmp_path, later) == [] and k.tick(tmp_path, send, later + timedelta(days=9))['sent'] is False
+
+
+def test_unshipped_command_reports_rows_and_bad_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(k, 'control_root', lambda: tmp_path); monkeypatch.setattr(sys, 'argv', ['x', 'unshipped'])
+    def rc():
+        with pytest.raises(SystemExit) as e: k.main()
+        return e.value.code
+    a = k.propose(tmp_path, ITEM); k.decide(tmp_path, 1, a['digest12'], 'yes', 'kelvin'); assert rc() == 0
+    p = tmp_path / 'decisions/D1.json'; row = json.loads(p.read_text()); row['decided_at'] = 'bad'; p.write_text(json.dumps(row))
+    assert rc() == 10 and 'D1 改動' in capsys.readouterr().out
+    (tmp_path / 'decisions/D2.json').write_text('{'); assert rc() == 2
+    monkeypatch.setattr(k, 'control_root', lambda: tmp_path / 'gone')
+    with pytest.raises(OSError): k.main()
