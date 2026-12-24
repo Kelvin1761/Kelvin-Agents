@@ -259,20 +259,23 @@ def _next_request(
         path = manifest_path(state_root / "runs", candidate.identity)
         if not path.exists():
             return candidate
-        following = replace(candidate, identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1))
-        if candidate.identity.attempt >= FORCE_ATTEMPT_CEILING:
-            return candidate
-        # 已經有下一個 attempt = 之前已經決定行過呢個；一律以最後一次嘅結果判斷，
-        # 否則「逾時兩次之後俾人中斷」會停喺中間嗰次，睇唔到最尾嗰個中斷。
-        if manifest_path(state_root / "runs", following.identity).exists():
-            candidate = following
-            continue
         existing = RunManifest.load(path)
         if existing.state not in TERMINAL_STATES:
             existing = _close_orphan(path, state_root, candidate)
-        if _was_interrupted(existing):
-            return following
+        if candidate.identity.attempt >= FORCE_ATTEMPT_CEILING:
+            return candidate
         exit_code = _last_exit_code(existing)
+        following = replace(candidate, identity=replace(candidate.identity, attempt=candidate.identity.attempt + 1))
+        interrupted = _was_interrupted(existing)
+        temporary = (existing.state is RunState.PARTIAL and exit_code is not None
+                     and retry.should_retry(exit_code=exit_code, attempt=1))
+        # 暫時失敗／被中斷之後已經有下一次，就睇下一次：否則「逾時、逾時、中斷」會停喺中間，
+        # 睇唔到最尾嗰個中斷。成功、撞鎖（skipped_locked）同真失敗唔准越過。
+        if (interrupted or temporary) and manifest_path(state_root / "runs", following.identity).exists():
+            candidate = following
+            continue
+        if interrupted:
+            return following
         if (
             existing.state is RunState.PARTIAL
             and exit_code is not None

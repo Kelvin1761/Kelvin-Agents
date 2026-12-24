@@ -439,6 +439,30 @@ def test_an_interruption_after_exhausted_retries_is_still_resumed(tmp_path):
     assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 5
 
 
+@pytest.mark.parametrize("first,code", [(RunState.SUCCEEDED, 0), (RunState.PARTIAL, 0), (RunState.FAILED, 1)])
+@pytest.mark.parametrize("second", ["interrupted", "temporary"])
+def test_a_later_attempt_does_not_unlock_a_success_lock_skip_or_real_failure(tmp_path, first, code, second):
+    """成功後人手 --force 中斷，或者 NBA 撞鎖補跑（attempt 2）失敗，普通調用都唔可以開第 3 次。"""
+    identity = RunIdentity(Domain.NBA, "pregame", date(2026, 10, 11), "21:00")
+    _write_manifest(tmp_path, identity, first, exit_code=code)
+    if second == "interrupted":
+        _interrupted(tmp_path, replace(identity, attempt=2))
+    else:
+        _write_manifest(tmp_path, replace(identity, attempt=2), RunState.PARTIAL, exit_code=75)
+    request = RunRequest(identity, Operation.PREDICT)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == 1
+
+
+def test_the_last_allowed_attempt_is_still_closed_after_a_restart(tmp_path, monkeypatch):
+    identity = RunIdentity(Domain.AU, "evening", date(2026, 12, 14), "22:00", attempt=M.FORCE_ATTEMPT_CEILING)
+    path = manifest_path(tmp_path / "runs", identity)
+    RunManifest.create(path, identity, at=datetime(2026, 12, 14, 22, tzinfo=SYDNEY)).transition(RunState.RUNNING)
+    monkeypatch.setattr(M, "_boot_time", lambda: datetime(2026, 12, 15, tzinfo=SYDNEY))
+    request = RunRequest(identity, Operation.PREDICT)
+    assert M._next_request(request, tmp_path, RetryPolicy(max_attempts=3)).identity.attempt == M.FORCE_ATTEMPT_CEILING
+    assert RunManifest.load(path).state is RunState.FAILED
+
+
 def test_the_ceiling_holds_for_every_path(tmp_path):
     identity = RunIdentity(Domain.AU, "morning", date(2026, 9, 9), "10:00")
     for attempt in range(1, M.FORCE_ATTEMPT_CEILING + 1):
