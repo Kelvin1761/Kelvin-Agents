@@ -55,6 +55,18 @@ def colab_next_steps(root: Path) -> list[dict]:
             for r in (rows if isinstance(rows, list) else [])[:12] if isinstance(r, dict)]
 
 
+def weekly_scorecards(root: Path) -> list[dict]:
+    """每週輪值成績單（weekly_scorecard.py 寫），最新 6 張。"""
+    files = sorted((root / "learning" / "weekly_scorecards").glob("????-??-??.json"), reverse=True)[:6]
+    out = []
+    for r in map(_read, files):
+        if not isinstance(r, dict) or not isinstance(r.get("sections"), list) or not isinstance(r.get("todo"), list):
+            continue
+        rows = [[str(s[0]), [str(x) for x in s[1]]] for s in r["sections"] if isinstance(s, list) and len(s) == 2 and isinstance(s[1], list)]
+        out.append({"day": r.get("day"), "name": r.get("name"), "ok": r.get("ok") is True, "sections": rows, "todo": [str(x) for x in r["todo"]]})
+    return out
+
+
 DAILY_PLATFORMS = (("hkjc", "香港馬"), ("au", "澳洲馬"), ("nba", "NBA"), ("tennis", "網球"))
 
 
@@ -524,4 +536,5 @@ def export_learning_board(root: Path | None = None) -> dict:
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
             "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap, "auto_follow": _optional_dict(root / "self_repair" / "boards.json"),
             "dimension_check": dimension_check(root),
-            "colab_next_steps": colab_next_steps(root)}
+            "colab_next_steps": colab_next_steps(root),
+            "weekly_scorecards": weekly_scorecards(root)}
