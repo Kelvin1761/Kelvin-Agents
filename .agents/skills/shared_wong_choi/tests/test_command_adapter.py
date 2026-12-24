@@ -76,3 +76,27 @@ def test_failed_run_prefers_payload_errors_over_stderr_notice(tmp_path: Path) ->
     ]
     assert "corpus_paths" not in manifest["errors"][0]
     assert "corpus_paths" in result.detail["stderr_tail"]
+
+
+def test_partial_reasons_reach_the_ledger_in_plain_words() -> None:
+    from shared_wong_choi.command_adapter import _partial_reasons
+    assert _partial_reasons({"status": "temporary_failure", "reason": "another_run_active_timeout"}) == ["another_run_active_timeout"]
+    assert _partial_reasons({"steps": [
+        {"step": "outcome", "status": "odds-degraded", "meetings": ["Hobart"], "display_issues": ["Wangaratta R2: 9/11 runners"]},
+        {"step": "outcome", "status": "partial", "reasons": ["odds_missing", "display_issues"], "retryable": None},
+        {"step": "other", "reasons": ["ignored"]}, "junk"]}) == [
+        "meetings: Hobart", "display_issues: Wangaratta R2: 9/11 runners", "reasons: odds_missing; display_issues"]
+    assert _partial_reasons({"steps": "bad"}) == []
+    assert _partial_reasons({"status": "temporary_failure", "error": "injury report unavailable"}) == ["injury report unavailable"]
+
+
+def test_temporary_failure_without_json_still_leaves_a_reason(tmp_path: Path) -> None:
+    def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 75, stdout="", stderr="first\ntrade journal unreadable\n\n")
+
+    request = RunRequest(
+        identity=RunIdentity(Domain.AU, "morning", date(2026, 12, 22), "10:00", 1), operation=Operation.PREDICT)
+    result = create_adapter(Domain.AU, REPO_ROOT, tmp_path, runner=runner).execute(request)
+    warnings = json.loads(Path(result.artifacts[0]).read_text(encoding="utf-8"))["warnings"]
+    assert result.state is RunState.PARTIAL
+    assert "退出碼 75，冇結果輸出；最後一行：trade journal unreadable" in warnings

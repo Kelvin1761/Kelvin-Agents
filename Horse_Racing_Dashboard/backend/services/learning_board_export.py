@@ -47,6 +47,14 @@ def dimension_check(root: Path) -> dict | None:
     return {**{k: d.get(k) for k in ("generated_at", "date_from", "date_to", "races")}, "dimensions": rows, "daily": daily}
 
 
+def colab_next_steps(root: Path) -> list[dict]:
+    """Colab 結果嘅人話同建議下一步（colab_next_steps.py 寫），最新 12 項。"""
+    d = _read(root / "learning" / "colab_next_steps.json")
+    rows = d.get("items") if isinstance(d, dict) else None
+    return [{k: r.get(k) for k in ("title", "meaning", "next", "next_text", "step", "at")}
+            for r in (rows if isinstance(rows, list) else [])[:12] if isinstance(r, dict)]
+
+
 DAILY_PLATFORMS = (("hkjc", "香港馬"), ("au", "澳洲馬"), ("nba", "NBA"), ("tennis", "網球"))
 
 
@@ -515,4 +523,5 @@ def export_learning_board(root: Path | None = None) -> dict:
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
             "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap, "auto_follow": _optional_dict(root / "self_repair" / "boards.json"),
-            "dimension_check": dimension_check(root)}
+            "dimension_check": dimension_check(root),
+            "colab_next_steps": colab_next_steps(root)}

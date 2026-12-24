@@ -351,3 +351,14 @@ def test_dimension_check_is_read_directly_and_trimmed(tmp_path):
     for f in daily.glob('*.json'):
         f.unlink()
     assert export_learning_board(tmp_path)['dimension_check'] is None
+
+
+def test_colab_next_steps_card_rows(tmp_path):
+    path = tmp_path / 'learning' / 'colab_next_steps.json'
+    path.parent.mkdir(parents=True)
+    assert export_learning_board(tmp_path)['colab_next_steps'] == []
+    path.write_text(json.dumps({'seen': ['x'], 'items': [{'title': str(i), 'next': 'drop', 'next_text': '放低', 'by': 'python'} for i in range(20)]}))
+    rows = export_learning_board(tmp_path)['colab_next_steps']
+    assert len(rows) == 12 and rows[0]['title'] == '0' and 'by' not in rows[0]
+    path.write_text('[]')
+    assert export_learning_board(tmp_path)['colab_next_steps'] == []

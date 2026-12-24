@@ -66,6 +66,19 @@ def _payload_error(payload: dict) -> str | None:
     return None
 
 
+def _partial_reasons(payload: dict) -> list[str]:
+    """部分完成嘅人話原因：澳洲馬寫喺 `outcome` step，等鎖或者暫時失敗就寫喺頂層 `reason`／`error`。"""
+    found = [str(payload[key]) for key in ("reason", "error") if payload.get(key)]
+    steps = payload.get("steps")
+    for step in steps if isinstance(steps, list) else []:
+        if isinstance(step, dict) and step.get("step") == "outcome":
+            for key in ("reasons", "statuses", "retryable", "meetings", "display_issues"):
+                values = step.get(key)
+                if isinstance(values, list) and values:
+                    found.append(f"{key}: " + "; ".join(map(str, values)))
+    return [text[:500] for text in dict.fromkeys(found)]
+
+
 class ManifestCommandAdapter(ABC):
     """Execute one existing scheduler behind the canonical run contract."""
 
@@ -270,6 +283,12 @@ class ManifestCommandAdapter(ABC):
                         manifest.payload["warnings"].append(
                             f"tennis {analysis.get('date')}: {analysis.get('error_count', 0)} source errors, "
                             f"{analysis.get('warning_count', 0)} warnings")
+            if target is RunState.PARTIAL:      # 部分完成一定要喺帳面見到原因
+                reasons = _partial_reasons(run_log.redact_all(payload))
+                if not reasons and not payload:     # 逾時或者冇輸出結果：至少留退出碼同最後一行
+                    lines = [line for line in run_log.clip(completed.stderr, 2000).splitlines() if line.strip()]
+                    reasons = [f"退出碼 {completed.returncode}，冇結果輸出" + (f"；最後一行：{lines[-1].strip()[:300]}" if lines else "")]
+                manifest.payload["warnings"].extend(reasons)
             manifest.transition(
                 target,
                 warning=source_status if target is RunState.PARTIAL else None,

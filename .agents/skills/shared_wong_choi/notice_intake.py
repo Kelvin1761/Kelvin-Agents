@@ -191,6 +191,15 @@ def _incidents(root, now):
     return found
 
 
+def _packet(item):
+    """事故嘅診斷包；一份舊包損壞唔可以令成個每日摘要停咗。"""
+    try:
+        data = _load(Path(str(item.get('bundle'))), {}) if item.get('bundle') else {}
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def daily_digest(control, now):
     """每日一條：只報上次摘要之後有新結果嘅事故，邊日收、邊日修好都唔會漏。"""
     now = now.astimezone(SYDNEY)
@@ -213,7 +222,9 @@ def daily_digest(control, now):
                  if kinds.get(item.get('status')) and kinds[item['status']] != reported.get(key)}
         groups = {kind: [i for i in fresh.values() if kinds[i['status']] == kind]
                   for kind in ('fixed', 'no_fix', 'failed', 'kelvin')}
-        known = {str(item.get('bundle')) for item in incidents.values()}
+        # 處理完再壞，診斷包會換新時間；舊結果唔可以遮住新故障（舊格式冇時間就照當已知）
+        known = {str(item.get('bundle')) for item in incidents.values()
+                 if not item.get('bundle_at') or _packet(item).get('at') == item['bundle_at']}
         jobs = [p for p in (root / day).glob('*.triage.json') if not p.name.startswith('notice-')
                 and _load(p, {}).get('decision') in ('opus_handle', 'unknown')
                 and str(p.with_name(p.name[:-len('.triage.json')] + '.json')) not in known]
@@ -230,7 +241,7 @@ def daily_digest(control, now):
             pass
 
         def name(item):
-            source = _load(Path(str(item.get('bundle'))), {}).get('board_item') if item.get('bundle') else None
+            source = _packet(item).get('board_item')
             if source:
                 return f"{source['domain']}・{source['title']}"
             return str(item.get('label', '通知')).replace('notice.', '')

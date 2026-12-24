@@ -938,12 +938,22 @@ def main(argv=None):
                 q.after_job = lambda: colab_followup.run(q.root, notify)      # 每完一張即刻判，唔等成轉完
             except Exception as exc:  # noqa: BLE001
                 print(f'followup baseline failed: {type(exc).__name__}: {exc}')
+            try:
+                import colab_next_steps
+                colab_next_steps.baseline(q.root, codex_delegate.control_root() / 'learning')
+            except Exception as exc:  # noqa: BLE001
+                print(f'next steps baseline failed: {type(exc).__name__}: {exc}')
             rc = tick(q)
             try:                                       # 跑完自動判結果；判決壞咗唔影響隊列
                 import colab_followup
                 colab_followup.run(q.root, notify)
             except Exception as exc:  # noqa: BLE001
                 print(f'followup failed: {type(exc).__name__}: {exc}')
+            try:                                       # 人話解讀＋建議下一步；壞咗唔影響隊列
+                import colab_next_steps
+                colab_next_steps.run(q.root, codex_delegate.control_root() / 'learning', notify)
+            except Exception as exc:  # noqa: BLE001
+                print(f'next steps failed: {type(exc).__name__}: {exc}')
             return rc
         elif a.command == 'run-once':
             return q.run_once(a.limit)

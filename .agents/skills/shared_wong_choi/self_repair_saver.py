@@ -97,6 +97,7 @@ def run(control, repo, dry_run=False):
                 files, diff = worker.Worker(repo=repo, control=control).changes(wt, base)
                 if files != record['changed_files'] or diff != record['diff']:
                     raise ValueError('candidate changed')
+                waiting(record, repo, control)
                 expected = record['expected_result']
                 if not isinstance(expected, str) or not expected.strip():
                     raise ValueError('missing expected result')
@@ -110,6 +111,7 @@ def run(control, repo, dry_run=False):
                     raise RuntimeError('Opus review failed: ' + (error or answer[:500]))
                 if worker.Worker(repo=repo, control=control).changes(wt, base) != (files, diff):
                     raise RuntimeError('candidate changed after review')
+                waiting(record, repo, control)      # 覆核期間都可能補入分證據
                 cmd = ['./保存.sh']
                 for name in files:
                     cmd += ['--path', name]
@@ -138,6 +140,20 @@ def run(control, repo, dry_run=False):
             except Exception as exc:
                 return escalate(root, path, record, exc)
         return {'status': 'succeeded', 'reason': 'no ready candidate'}
+
+
+def waiting(record, repo, control):
+    """同一事故有入分證據、等緊 Kelvin，就唔准自動發佈（唔會過期）。"""
+    fp, current = record.get('fingerprint'), worker.Worker(repo=repo, control=control)
+    if fp and (current.asked_kelvin(fp, days=None) or current.scoring_seen(fp)):
+        raise ValueError('same incident is waiting for Kelvin (scoring evidence)')
+    # 診斷包可能啱啱先補入分證據，worker 未及登記。
+    evidence = []
+    for key in ('triage', 'bundle'):
+        path = Path(record[key]) if record.get(key) else None
+        evidence.append(json.loads(path.read_text(encoding='utf-8')) if path and path.exists() else {})
+    if worker.mentions_scoring(*evidence):
+        raise ValueError('incident now has scoring evidence; waiting for Kelvin')
 
 
 def main(argv=None):

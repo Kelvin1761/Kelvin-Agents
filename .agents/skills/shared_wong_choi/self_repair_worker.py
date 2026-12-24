@@ -24,7 +24,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 CONTROL = Path(os.environ.get('WONGCHOI_CONTROL_STATE_ROOT', Path.home() / 'WongChoiData/WongChoiControl'))
-PROTECTED = ('hkjc_racing_engine', 'au_racing_engine', 'nba_engine', 'tennis-wong-choi/src/tennis_wc/pricing')
+PROTECTED = ('hkjc_racing_engine', 'au_racing_engine', 'nba_engine',
+             # 錯誤記錄可能只寫短路徑或者模組名
+             'tennis_wc/pricing', 'tennis_wc.pricing', 'tennis_wc/model', 'tennis_wc.model')
 # Only explicit code locations and file types are eligible; unknown names fail closed.
 _DENY = re.compile(r"(?:holdout|golden|data.?contract|forward|monitor|health|release|launchd|install|"
                    r"weight|coeff|scor|model|engine|threshold|config|freshness|observability|audit|integrity|檢查|健康|保存)", re.I)
@@ -123,12 +125,17 @@ def protected(text):
     return any(part.lower() in str(text).replace('\\', '/').lower() for part in PROTECTED)
 
 
+def mentions_scoring(triage, bundle):
+    return protected(json.dumps({'triage': triage, 'bundle': bundle}, ensure_ascii=False))
+
+
 # Roots are scoring packages only; callers are not scoring dependencies.
 _SCORING_ROOTS = (
     '.agents/skills/au_racing/au_wong_choi_auto/scripts/au_racing_engine',
     '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine',
     '.agents/skills/nba/nba_engine',
     'tennis-wong-choi/src/tennis_wc/pricing',
+    'tennis-wong-choi/src/tennis_wc/model',
     'tennis-wong-choi/src/tennis_wc/select',
 )
 
@@ -369,8 +376,12 @@ def tool_env(extra=()):
     return [name for name in ('codex', 'git', 'node', *extra) if shutil.which(name) is None]
 
 
+RESERVED = 2                # 每日名額留幾格畀當日新故障；舊單凌晨唔可以一次過食晒（2026-12-24 試過）
+RESERVE_UNTIL = 20          # 夜晚八點後仲未用嘅預留格放返畀舊單
+
+
 class Worker:
-    def __init__(self, repo=REPO, control=CONTROL, worktree_root=None, runner=invoke, today=None, daily_limit=5):
+    def __init__(self, repo=REPO, control=CONTROL, worktree_root=None, runner=invoke, today=None, daily_limit=5, hour=None):
         self.repo = Path(repo).resolve()
         self.control = Path(control)
         self.root = self.control / 'self_repair'
@@ -380,6 +391,8 @@ class Worker:
         if daily_limit < 0:
             raise ValueError('daily limit must be nonnegative')
         self.daily_limit = daily_limit
+        self.hour = datetime.now().hour if hour is None else hour
+        self._seen = None
         self.delegate = self.repo / '.agents/scripts/codex_delegate.py'
 
     def command(self, args, cwd=None, timeout=1800):
@@ -526,12 +539,14 @@ class Worker:
         triage_path, bundle_path = Path(triage_path), Path(bundle_path)
         triage = json.loads(triage_path.read_text(encoding='utf-8'))
         bundle = json.loads(bundle_path.read_text(encoding='utf-8'))
-        if triage.get('decision') not in ('opus_handle', 'unknown'):
+        if triage.get('decision') not in ('opus_handle', 'unknown') and not (
+                triage.get('decision') == 'opus_review'
+                and (mentions_scoring(triage, bundle) or self.scoring_seen(fingerprint(bundle)))):
             return {'status': 'skipped_decision'}
         fp = fingerprint(bundle)
         incident_id = self.today.isoformat() + '-' + fp[:20]
         result = {'incident_id': incident_id, 'fingerprint': fp, 'date': self.today.isoformat(),
-                  'label': bundle.get('label'), 'triage': str(triage_path), 'bundle': str(bundle_path)}
+                  'label': bundle.get('label'), 'triage': str(triage_path), 'bundle': str(bundle_path), 'bundle_at': bundle.get('at')}
         self.root.mkdir(parents=True, exist_ok=True)
         with (self.root / 'worker.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -553,6 +568,10 @@ class Worker:
                 atomic_json(state_path, state)
                 for item in unstarted:      # state 寫實咗先刪；之前中斷就下次重做
                     (self.root / 'needs_opus' / (item['incident_id'] + '.json')).unlink(missing_ok=True)
+            if mentions_scoring(triage, bundle) or self.scoring_seen(fp):      # 行先過去重同自癒；七日內報過 Kelvin 就唔再開
+                if self.asked_kelvin(fp):
+                    return {**result, 'status': 'duplicate'}
+                return self.finish(result, 'needs_kelvin', reason='diagnosis mentions protected scoring path')
             for item in state['attempts']:
                 if not isinstance(item, dict) or not isinstance(item.get('fingerprint'), str):
                     raise ValueError('invalid worker state entry')
@@ -564,9 +583,14 @@ class Worker:
                             continue
                         return {**result, 'status': 'retry_tomorrow'}
                     return {**result, 'status': 'duplicate'}
-            if protected(json.dumps({'triage': triage, 'bundle': bundle}, ensure_ascii=False)):
-                return self.finish(result, 'needs_kelvin', reason='diagnosis mentions protected scoring path')
-            if sum(item['date'] == self.today.isoformat() for item in state['attempts']) >= self.daily_limit:
+            if prior is None and self.recovered(bundle_path):      # 唔用名額、唔使 AI
+                # 獨立編號：同一故障今日再壞而中斷，唔可以被呢份記錄當成「已有結果」而七日冇人修。
+                return self.finish({**result, 'incident_id': incident_id + '-recovered'}, 'no_fix',
+                                   reason='排程之後已經自己成功，唔使修', recovered=True)
+            used = [item for item in state['attempts'] if item['date'] == self.today.isoformat()]
+            new = self.is_new(triage_path)
+            old_limit = self.daily_limit - (min(RESERVED, self.daily_limit - 1) if self.hour < RESERVE_UNTIL else 0)
+            if len(used) >= self.daily_limit or not new and sum(not item.get('new') for item in used) >= old_limit:
                 return {**result, 'status': 'daily_limit'}
             try:
                 if not self.quota('heavy'):
@@ -580,7 +604,7 @@ class Worker:
                 prior.update(rescued_on=self.today.isoformat(), rescue_tried_on=self.today.isoformat())
                 atomic_json(Path(rescue_path), prior)
             # Reserve before creating a worktree; failures and crashes still consume quota.
-            state['attempts'].append({'date': self.today.isoformat(), 'fingerprint': fp, 'incident_id': incident_id})
+            state['attempts'].append({'date': self.today.isoformat(), 'fingerprint': fp, 'incident_id': incident_id, 'new': new})
             atomic_json(state_path, state)
             try:
                 return self.repair(result, triage, bundle, prior)
@@ -591,6 +615,18 @@ class Worker:
                 broken = isinstance(exc, subprocess.TimeoutExpired) or str(exc).startswith('command failed')
                 again = broken and self.interruptions(str(bundle_path)) < 2
                 return self.finish(result, 'needs_opus', reason=str(exc), interrupted=again)
+
+    def asked_kelvin(self, fp, days=7):
+        """同一故障近七日已經列咗「等 Kelvin」；發佈前用 days=None，等幾耐都唔過期。"""
+        for path in (self.root / 'needs_kelvin').glob('*.json'):
+            try:
+                row = json.loads(path.read_text(encoding='utf-8'))
+                if row.get('fingerprint') == fp and (
+                        days is None or 0 <= (self.today - date.fromisoformat(row['date'])).days < days):
+                    return True
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return False
 
     def interruptions(self, bundle_path):
         """呢張單之前真正開咗工但中斷過幾多次（冇額度、工具失蹤唔計，舊單唔計）。"""
@@ -794,6 +830,8 @@ class Worker:
                         return None                                    # 每日一單
                     if found.get('fingerprint') != record.get('fingerprint') or not record.get('fingerprint'):
                         continue
+                    if folder == 'needs_kelvin':
+                        return None                                    # 同日都算：等緊 Kelvin 就唔再試
                     later = str(found.get('date')) > record['date']
                     if (found.get('saving_at') or found.get('commit_sha') or found.get('verify_after')
                             or (folder == 'ready' and found.get('status') != 'needs_opus')
@@ -810,7 +848,7 @@ class Worker:
             if record is None:
                 continue
             outcome = self.process(record['triage'], record['bundle'], rescue_path=path)
-            if outcome['status'] == 'skipped_rescue':
+            if outcome['status'] in ('skipped_rescue', 'duplicate'):      # 冇真正試過，唔好霸住今日嗰單
                 continue
             from shared_wong_choi import notice_intake
             if notice_intake.retryable(outcome):      # 中途冇額度唔當用咗嗰次機會，聽日再嚟
@@ -827,9 +865,74 @@ class Worker:
             if str(REPO / '.agents' / 'scripts') not in sys.path:
                 sys.path.insert(0, str(REPO / '.agents' / 'scripts'))
             import job_freshness
-            return _healthy_run_after(job_freshness.check, str(bundle.get('label')), _time(bundle['at'])) == 'healthy run after release'
+            label, at = str(bundle.get('label')), _time(bundle['at'])
+            return (_healthy_run_after(job_freshness.check, label, at, ran=True) == 'healthy run after release'
+                    or self.resolved_since(label, at))
         except Exception:  # noqa: BLE001
             return False
+
+    def resolved_since(self, label, at):
+        """事故帳記低診斷之後好返，而之後冇再壞。最新一次 run 可能係另一個故障，淨睇佢會認唔到舊單已經好返。"""
+        last = None
+        with (self.control / 'self_repair_incidents.jsonl').open(encoding='utf-8') as lines:
+            for line in lines:
+                row = json.loads(line)
+                if row.get('label') == label and row.get('event') in ('seen', 'resolved') and _time(row['ts']) > at:
+                    last = row['event']
+        return last == 'resolved'
+
+    def is_new(self, triage_path):
+        """今日先發生嘅排程故障或者錯誤通知；每日板嘅單係長期項目，之前六日見過嘅同一故障亦唔算。"""
+        path = Path(triage_path)
+        if path.name.startswith('notice-zboard-'):
+            return False
+        try:
+            bundle = json.loads(path.with_name(path.name[:-len('.triage.json')] + '.json').read_text(encoding='utf-8'))
+            at, fp = bundle.get('at'), fingerprint(bundle)
+            today = _time(at).astimezone().date() == self.today if at else path.parent.name == self.today.isoformat()
+        except (OSError, ValueError, AttributeError, TypeError):
+            return False
+        return today and fp not in self.seen_before()
+
+    def seen_before(self):
+        """之前六日診斷過嘅故障指紋（重新診斷會更新時間，所以唔可以淨睇時間）。"""
+        if self._seen is None:
+            self._seen = set()
+            for days in range(1, 7):
+                for path in (self.root / (self.today - timedelta(days=days)).isoformat()).glob('*.triage.json'):
+                    try:
+                        self._seen.add(fingerprint(json.loads(path.with_name(path.name[:-len('.triage.json')] + '.json').read_text(encoding='utf-8'))))
+                    except (OSError, ValueError, AttributeError, TypeError):
+                        continue
+        return self._seen
+
+    def scoring_evidence(self, path):
+        try:
+            triage, bundle = (json.loads(p.read_text(encoding='utf-8'))
+                              for p in (path, path.with_name(path.name[:-len('.triage.json')] + '.json')))
+            return mentions_scoring(triage, bundle) or self.scoring_seen(fingerprint(bundle))
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def scoring_seen(self, fp):
+        """同一故障近七日任何一份證據似入分都算：診斷去重令新一日嘅包可以冇 triage，淨睇手上嗰份會漏。"""
+        for days in range(7):
+            for path in (self.root / (self.today - timedelta(days=days)).isoformat()).glob('*.json'):
+                if path.name.endswith('.triage.json'):
+                    continue
+                try:
+                    data = json.loads(path.read_text(encoding='utf-8'))
+                    if fingerprint(data) != fp:
+                        continue
+                    try:      # 診斷讀唔到都要睇返份包本身，唔可以當冇事
+                        triage = json.loads(path.with_name(path.name[:-len('.json')] + '.triage.json').read_text(encoding='utf-8'))
+                    except (OSError, ValueError):
+                        triage = {}
+                    if mentions_scoring(triage if isinstance(triage, dict) else {}, data):
+                        return True
+                except (OSError, ValueError, AttributeError, TypeError):
+                    continue
+        return False
 
     def backlog(self):
         """之前六日冇額度、到上限或者中斷而未有結果嘅排程單；有結果嗰啲 process() 自己識跳過。"""
@@ -841,10 +944,12 @@ class Worker:
                 if path.name.startswith('notice-') or not bundle.is_file():
                     continue
                 try:
-                    fp = fingerprint(json.loads(bundle.read_text(encoding='utf-8')))
+                    data = json.loads(bundle.read_text(encoding='utf-8'))
+                    fp = fingerprint(data)
+                    scoring = mentions_scoring(json.loads(path.read_text(encoding='utf-8')), data) or self.scoring_seen(fp)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     continue
-                if fp not in seen and not self.recovered(bundle):
+                if scoring or fp not in seen and not self.recovered(bundle):      # 似入分嘅好返、有新證據都要報 Kelvin
                     found.append(path)
                 seen.add(fp)                                       # 同一故障只用最新嗰份證據
         return found
@@ -855,8 +960,10 @@ class Worker:
         from shared_wong_choi import notice_intake
         jobs = [p for p in sorted((self.root / self.today.isoformat()).glob('*.triage.json'))
                 if not p.name.startswith('notice-')]
-        # 今日排程失敗行先，跟住之前未有結果嘅，最後通知按先後。
-        for path in jobs + self.backlog() + notice_intake.unfinished(self.root):
+        # 今日新故障行先（排程、通知），跟住之前未有結果嘅排程，最後舊通知同每日板。
+        todo = jobs + self.backlog() + notice_intake.unfinished(self.root)
+        # 似入分嘅行最先：佢哋唔使額度，唔可以因為前面嗰單冇額度就報唔到 Kelvin。
+        for path in sorted(todo, key=lambda p: (not self.scoring_evidence(p), not self.is_new(p))):
             bundle = path.with_name(path.name[:-len('.triage.json')] + '.json')
             try:
                 outcome = self.process(path, bundle)
@@ -927,15 +1034,16 @@ UNCONFIRMED_AFTER = timedelta(days=8)      # 每週 job 都會有一次
 WEEKLY_REPORT_AFTER = timedelta(days=15)   # 改善空間報告講上一個完整星期，要等兩份
 
 
-def _healthy_run_after(freshness, job, saved):
-    """冇再報錯唔等於好返：要有上線之後嘅成功 run；冇登記輸出嘅 job 先准淨係靠期限。"""
+def _healthy_run_after(freshness, job, saved, ran=False):
+    """冇再報錯唔等於好返：要有上線之後嘅成功 run；冇登記輸出嘅 job 先准淨係靠期限。
+    `ran=True`：要真係跑過，dormant（今次冇嘢做）唔算好返。"""
     try:
         check = freshness(job)
         if check.get('registered') is False:
             return 'deadline (job output unregistered)'
         if (check.get('current_run_evidence') is True
                 and str(check.get('state') or '').lower() in (
-                    'succeeded', 'success', 'ok', 'dormant', 'complete', 'completed')
+                    'succeeded', 'success', 'ok', 'complete', 'completed', *(() if ran else ('dormant',)))
                 and _time(check.get('started_at') or check['completed_at']) > saved):
             return 'healthy run after release'
     except (KeyError, TypeError, ValueError, AttributeError, OSError):

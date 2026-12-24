@@ -88,6 +88,28 @@ def test_digest_covers_job_failures_and_work_finished_the_next_day(tmp_path, mon
     assert '修好上線 1 件' in sent[1] and 'late' in sent[1] and 'nba.job' not in sent[1]
 
 
+def test_digest_shows_a_job_that_broke_again_after_recovering(tmp_path, monkeypatch):
+    import racing_telegram
+    sent = []
+    monkeypatch.setattr(racing_telegram, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    root = tmp_path / 'self_repair'
+    day, bundle = root / '2026-12-23', root / '2026-12-23/hkjc.job.json'
+    day.mkdir(parents=True)
+    (root / 'no_fix').mkdir()
+    (day / 'hkjc.job.triage.json').write_text(json.dumps({'decision': 'unknown'}))
+    ident = '2026-12-23-' + 'a' * 20 + '-recovered'
+    (root / 'no_fix' / (ident + '.json')).write_text(json.dumps(
+        {'incident_id': ident, 'status': 'no_fix', 'recovered': True, 'bundle': str(bundle), 'bundle_at': 'early'}))
+    bundle.write_text(json.dumps({'at': 'late'}))
+    assert n.daily_digest(tmp_path, NOW) and '仲有 1 件' in sent[0]
+    (root / 'notice-digest-state.json').unlink()
+    bundle.write_text(json.dumps({'at': 'early'}))
+    assert n.daily_digest(tmp_path, NOW) and '仲有 1 件' not in sent[1]
+    (root / 'notice-digest-state.json').unlink()
+    bundle.write_text('{broken')      # 一份包損壞，摘要照出
+    assert n.daily_digest(tmp_path, NOW) and len(sent) == 3
+
+
 def test_real_senders_record_primary_only(tmp_path, monkeypatch):
     import racing_telegram
     monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))

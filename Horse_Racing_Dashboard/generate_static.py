@@ -1752,6 +1752,10 @@ def _unpack_tennis_tracking(payload):
     return payload
 
 
+# 中間步驟淨寫 JSON 嘅上限；Cloudflare 每檔 25 MiB，AU 排程 24 MiB 開始縮細。
+JSON_ONLY_MAX_BYTES = 20 * 1024 * 1024
+
+
 def pack_for_transport(payload):
     """Packed copy of a snapshot for the JSON file or the page; input untouched."""
     if not isinstance(payload, dict) or "races" not in payload:
@@ -1804,6 +1808,12 @@ def parse_args():
         "--output-json",
         default="",
         help="Optional JSON snapshot output path.",
+    )
+    parser.add_argument(
+        "--json-only",
+        action="store_true",
+        help="Intermediate prune/merge step: write only --output-json. Skips the HTML and "
+             "every live feed (NBA, tennis, boards), which the publishing pass rebuilds anyway.",
     )
     parser.add_argument(
         "--output-manifest",
@@ -1874,6 +1884,8 @@ def main():
     if args.base_snapshot and args.au_meeting_dir and args.drop_meeting:
         parser.error("--drop-meeting and --au-meeting-dir are separate passes; "
                      "run the drop first, then merge from its output")
+    if args.json_only and not (args.output_json and args.base_snapshot):
+        parser.error("--json-only is for incremental steps: it needs --base-snapshot and --output-json")
     if args.from_snapshot:
         data = load_snapshot(args.from_snapshot)
         data.setdefault("roi", {})
@@ -1915,6 +1927,16 @@ def main():
     data, slimmed = _slim_for_transport(data)
     if slimmed:
         print(f"   Transport slim: dropped {slimmed} duplicated fields")
+
+    if args.json_only:
+        # 中間步驟嘅 HTML 冇人讀；運動資料同各個板由正式發佈嗰轉（--from-snapshot）重建。
+        body = json.dumps(pack_for_transport(data), ensure_ascii=False, separators=(",", ":"), default=str)
+        if len(body.encode("utf-8")) < JSON_ONLY_MAX_BYTES:
+            _write_json(Path(args.output_json), data)
+            print(f"✅ Intermediate snapshot written: {Path(args.output_json).name}")
+            return
+        # 接近上傳上限：排程嘅縮細判斷要睇重建後嘅真大細，所以照行完整流程。
+        args.output_html = str(Path(args.output_json).with_suffix(".html"))
 
     print("   Building HTML...")
     # The HTML gets a copy with raw_text lifted out; `data` keeps it so the

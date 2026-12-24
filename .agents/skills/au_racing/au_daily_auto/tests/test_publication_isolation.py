@@ -47,7 +47,7 @@ def snapshot_fixture(tmp_path, monkeypatch):
             payload['meetings'].append({'date':'2026-10-24','venue':venue,'region':'AU'})
             payload['races'][key] = {'races_by_analyst':{'Kelvin':[{'race_number':1}]}}
         Path(command[command.index('--output-json')+1]).write_text(json.dumps(payload))
-        Path(command[command.index('--output-html')+1]).write_text('html')
+        assert '--json-only' in command and '--output-html' not in command
         return 0, 'ok'
 
     monkeypatch.setattr(S, 'download_live_snapshot', download)
@@ -78,7 +78,7 @@ def test_dead_and_broken_meetings_do_not_block_healthy_or_hkjc(snapshot_fixture,
     assert set(validation['meetings']) == {'2026-10-25|ShaTin', '2026-10-24|Alpha', '2026-10-24|Gamma'}
     assert set(log.data['publication_rejected']) == {candidates[1].name, candidates[2].name}
     assert len(list(work.glob('merge-*.json'))) == 1
-    assert len(list(work.glob('merge-*.html'))) == 1
+    assert not list(work.glob('merge-*.html'))
 
 
 def test_closed_queue_never_auto_sweeps_unsubmitted_local_meetings(snapshot_fixture, tmp_path, monkeypatch):
@@ -688,7 +688,7 @@ def test_time_only_change_is_visible_before_no_change_shortcut(snapshot_fixture,
 
     def merge(command, **kwargs):
         Path(command[command.index('--output-json')+1]).write_text(json.dumps(board(False)))
-        Path(command[command.index('--output-html')+1]).write_text('html')
+        assert '--json-only' in command and '--output-html' not in command
         return 0, 'ok'
 
     monkeypatch.setattr(S, 'download_live_snapshot', download)
@@ -877,7 +877,7 @@ def test_progressive_shadow_publish_uses_separate_evidence_dir_and_isolates_miss
         merged['meetings'].append(entry['meeting'])
         merged['races'][key] = entry
         Path(command[command.index('--output-json') + 1]).write_text(json.dumps(merged))
-        Path(command[command.index('--output-html') + 1]).write_text('html')
+        assert '--json-only' in command and '--output-html' not in command
         return 0, 'ok'
 
     deploy = Mock(return_value={'ok': True})
