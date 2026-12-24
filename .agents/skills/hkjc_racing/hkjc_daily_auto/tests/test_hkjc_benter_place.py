@@ -23,6 +23,43 @@ def test_market_and_warmup():
         place.market_probs(pool, runners)
 
 
+def test_minimum_place_dividend_is_a_real_price():
+    # 12-23 跑馬地第 9 場真實 T-10 位置賠率（5 號 1.0）；v1 因此成場冇封存。
+    prices = [4.0, 3.4, 16.0, 3.3, 1.0, 3.6, 3.8, 9.0, 5.0, 13.0, 5.6, 1.9]
+    runners = [str(i) for i in range(1, 13)]
+    pool = {'runners': {n: {'place': p} for n, p in zip(runners, prices)}}
+    pi = place.market_probs(pool, runners)
+    total = sum(1 / p for p in prices)
+    assert sum(pi.values()) == pytest.approx(3)
+    assert pi == pytest.approx({n: 3 / p / total for n, p in zip(runners, prices)})
+    for bad in (0.99, 0, True, None, float('nan'), '1.0'):
+        pool['runners']['5']['place'] = bad
+        with pytest.raises(ValueError, match='missing_or_invalid_pla_price'):
+            place.market_probs(pool, runners)
+
+
+def test_days_before_v2_never_sealed_fitted_or_judged(tmp_path, monkeypatch):
+    # 賽後重試舊場次會以 v2 補封，混入擬合同判決（覆核 12-24 搵到）。
+    import hkjc_benter_place_forward as forward
+    meeting = tmp_path / '2026-12-23_HappyValley'
+    meeting.mkdir()
+    monkeypatch.setattr(place, 'compute_stage2', lambda *a, **k: pytest.fail('舊場次唔可以補封'))
+    start = datetime.fromisoformat('2026-12-23T22:50:00+08:00')
+    place.run_for_meeting(meeting, '2026-12-23', 'HappyValley', tmp_path / 'HKJC_Benter_Stage2.jsonl',
+                          {'9': (start, start, meeting / 'x', meeting / 'y')}, None, tmp_path)
+    old = [{'kind': 'place_seal', 'arm': 'hkjc_pla_t10', 'date': day, 'venue': 'HappyValley', 'race': 9,
+            'protocol': place.PROTOCOL, 'code_version': version, 'model_version': 'v1', 'k': 3, 'runners': []}
+           for day, version in (('2026-12-20', 'hkjc-place-code-v1'), ('2026-12-23', place.CODE_VERSION))]
+    (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in old))
+    seen = []
+    monkeypatch.setattr(place, 'coefficients', lambda history, days, target: seen.extend(days))
+    monkeypatch.setattr(place, 'verify_settlement', lambda *a: {'1'})
+    place.fit_records(old + [dict(r, kind='place_result', placed=[]) for r in old], '2026-12-30', 'v1', tmp_path)
+    assert not seen
+    result = forward.evaluate(tmp_path)
+    assert result['count'] == 0 and 'error' not in result
+
+
 def test_latest_snapshot_requires_both_pools():
     start = datetime.fromisoformat('2026-12-17T14:00:00+08:00')
     pool = {'pre_race': True, 'win_status': 'START_SELL', 'place_status': 'CLOSED'}
@@ -60,6 +97,7 @@ def test_official_dead_heat_crosses_top_three(tmp_path):
 
 def test_sixty_forged_days_excluded_from_fit_and_forward(tmp_path, monkeypatch):
     import hkjc_benter_place_forward as forward
+    monkeypatch.setattr(place, 'PLACE_V2_SWITCH_DAY', '2026-01-01')
     names = {str(i): f'Horse {i}' for i in range(1, 5)}
     records = []
     for offset in range(60):

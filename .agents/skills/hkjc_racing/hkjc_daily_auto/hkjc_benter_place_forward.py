@@ -20,6 +20,7 @@ def evaluate(root, since='2026-12-16', minimum=60):
     if _shared not in sys.path:
         sys.path.insert(0, _shared)  # tracker 唔會預先加呢條路徑（Astra 12-17 審計：生產 ModuleNotFoundError）
     from learning_racing_time import sealed_race_times
+    since = max(since, place.PLACE_V2_SWITCH_DAY)
     path = Path(root) / 'HKJC_Benter_Stage2.jsonl'
     rows = stage._read_records(path)
     sys.path.insert(0, str(Path(__file__).resolve().parents[4] / '.agents/skills/shared_racing/scripts'))

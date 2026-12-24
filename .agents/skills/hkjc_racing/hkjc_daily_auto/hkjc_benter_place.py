@@ -17,7 +17,8 @@ if str(_SHARED) not in sys.path:
 import devig
 
 PROTOCOL = 'hkjc-benter-place-v1'
-CODE_VERSION = 'hkjc-place-code-v1'
+CODE_VERSION = 'hkjc-place-code-v2'  # v2（I199）：收 1.0 位置賠率
+PLACE_V2_SWITCH_DAY = '2026-12-26'  # 早過呢日嘅場次唔補封、唔擬合、唔判決
 
 
 def places(field_size: int) -> int:
@@ -40,6 +41,9 @@ def market_probs(pool: dict, runners: list[str]) -> dict[str, float]:
     if len(set(runners)) != len(runners) or not isinstance(quotes, dict) or set(quotes) != set(runners):
         raise ValueError('missing_or_invalid_pla_price')
     prices = [quotes[n].get('place') if isinstance(quotes[n], dict) else None for n in runners]
+    # 馬會位置賠率最低就係 1.0（保本），係真價唔係壞數據；v1 見到就成場剔走，偏走有大熱門嘅場次（I199）。
+    # 去水工具只收大過 1 嘅數，用緊貼 1 嘅值代入，比例唔變。
+    prices = [math.nextafter(1.0, 2.0) if type(p) in (int, float) and p == 1 else p for p in prices]
     if any(not win.valid_price(p) for p in prices):
         raise ValueError('missing_or_invalid_pla_price')
     result = devig.proportional(prices, target_sum=k, allow_underround=True)
@@ -167,6 +171,7 @@ def fit_records(records, target_day, model_version, root):
         if (row.get('kind') != 'place_seal' or row.get('arm') != 'hkjc_pla_t10'
                 or row.get('protocol') != PROTOCOL or row.get('code_version') != CODE_VERSION
                 or row.get('model_version') != model_version or row.get('date', '') >= target_day
+                or row.get('date', '') < PLACE_V2_SWITCH_DAY
                 or len([r for r in grouped[key(row)] if r.get('kind') == 'place_seal']) != 1):
             continue
         try:
@@ -225,7 +230,7 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
     records = win._read_records(output)
     existing = {(r.get('date'), r.get('venue'), str(r.get('race'))) for r in records
                 if r.get('kind') == 'place_seal'}
-    todo = [(n, x) for n, x in races.items() if (day, venue, n) not in existing]
+    todo = [(n, x) for n, x in races.items() if (day, venue, n) not in existing and day >= PLACE_V2_SWITCH_DAY]
     if todo:
         try:
             history = __import__('json').loads((meeting / 'HKJC_Odds_History.json').read_text(encoding='utf-8'))
