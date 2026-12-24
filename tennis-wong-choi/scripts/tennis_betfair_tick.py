@@ -12,7 +12,6 @@ touches the daily run's lock or control-plane slots.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import sqlite3
@@ -34,6 +33,8 @@ from tennis_wc.store.db import is_busy_error
 OWN_LOCK = LOG_DIR / "tennis_betfair_tick.lock"
 LOG_PATH = LOG_DIR / "tennis_betfair_tick.log"
 
+
+from shared_wong_choi.scheduler_runtime import LockSpec, lease
 
 def log(message: str) -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -79,10 +80,8 @@ def main(argv: list[str] | None = None) -> int:
         log(f"betfair tick skipped: DISK HEADROOM TOO LOW: {headroom['detail']}")
         return 75
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with OWN_LOCK.open("w") as lock_file:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with lease(LockSpec(OWN_LOCK)) as waited:
+        if waited is None:
             log("betfair tick skipped: previous tick still running")
             return 0
         from tennis_wc.store.db import get_connection

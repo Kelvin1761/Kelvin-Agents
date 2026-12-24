@@ -12,12 +12,11 @@ from contextlib import ExitStack
 from datetime import datetime, timezone
 import fcntl
 import json
-import os
 from pathlib import Path
 import sqlite3
 import sys
 
-from tennis_daily_schedule import LOCK_NAME, PROJECT_DIR
+from tennis_daily_schedule import LOCK_NAME, PROJECT_DIR, runtime_log_dir
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.agents/scripts'))
 from offload_prediction_snapshots import mount_point  # noqa: E402
@@ -114,8 +113,7 @@ def main() -> int:
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
     try:
-        log_dir = Path(os.environ.get('TENNIS_LOG_DIR') or (args.db.resolve().parent / 'data' / 'logs'))
-        print(json.dumps(run(args.db, args.backup_dir, log_dir, args.dry_run), indent=2))
+        print(json.dumps(run(args.db, args.backup_dir, runtime_log_dir(args.db), args.dry_run), indent=2))
         return 0
     except (OSError, RuntimeError, sqlite3.Error) as exc:
         print(str(exc), file=sys.stderr)

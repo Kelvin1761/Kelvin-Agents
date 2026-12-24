@@ -11,7 +11,6 @@ and verifies the production alias; the model is not rerun.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import signal
@@ -32,6 +31,8 @@ except ImportError:  # direct script execution under launchd
     )
     from verify_scheduled_runs import read_runs  # type: ignore
 
+
+from shared_wong_choi.scheduler_runtime import LockSpec, lease
 
 RUNNER = PROJECT_DIR / "scripts" / "run_tennis_daily_schedule.sh"
 SCHEDULE_LOG = LOG_DIR / "tennis_daily_schedule.log"
@@ -93,17 +94,8 @@ def save_state(path: Path, payload: dict) -> None:
 
 def runner_active(lock_path: Path) -> bool:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+") as lock_file:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        finally:
-            try:
-                fcntl.flock(lock_file, fcntl.LOCK_UN)
-            except OSError:
-                pass
-    return False
+    with lease(LockSpec(lock_path)) as waited:
+        return waited is None
 
 
 def _live_payload(destination: Path | None = None) -> dict | None:

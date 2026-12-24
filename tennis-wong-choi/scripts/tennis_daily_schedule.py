@@ -15,7 +15,6 @@ tennis_card_recovery.py / verify_scheduled_runs.py.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import shutil
@@ -32,7 +31,12 @@ PROJECT_DIR = Path(__file__).resolve().parents[1]
 if str(PROJECT_DIR / "src") not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR / "src"))
 
-LOG_DIR = Path(os.environ.get("TENNIS_LOG_DIR") or (PROJECT_DIR / "data" / "logs"))
+sys.path.insert(0, str(PROJECT_DIR.parent / ".agents" / "skills"))
+from shared_wong_choi.scheduler_runtime import LockSpec, every, lease, write_holder
+
+from tennis_wc.log_dir import runtime_log_dir
+
+LOG_DIR = runtime_log_dir()
 LOCK_NAME = "tennis_daily_schedule.lock"
 TIMEZONE = "Australia/Sydney"
 MAX_LOG_BYTES = 8 * 1024 * 1024
@@ -466,20 +470,6 @@ def _archive(match_date: str) -> None:
 
 # --------------------------------------------------------------------------- entry
 
-def _lock(path: Path, wait_seconds: int):
-    handle = path.open("w")
-    deadline = time.monotonic() + wait_seconds
-    while True:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return handle
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                handle.close()
-                return None
-            time.sleep(30)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--today", help="Override today's Sydney date (YYYY-MM-DD).")
@@ -498,12 +488,12 @@ def main(argv: list[str] | None = None) -> int:
         label = args.night
         if label == "auto":
             label = "21:00" if datetime.now(ZoneInfo(TIMEZONE)).hour < 22 else "23:00"
-        lock = _lock(LOG_DIR / LOCK_NAME, NIGHT_LOCK_WAIT_SECONDS)
-        if lock is None:
-            log(f"NIGHT {label}: scheduler busy for 40 min; giving up.")
-            notify(f"⚠️ Tennis {label} 精選未能開始：排程塞住 40 分鐘。")
-            return 75
-        with lock:
+        with lease(LockSpec(LOG_DIR / LOCK_NAME, NIGHT_LOCK_WAIT_SECONDS, every(30))) as waited:
+            if waited is None:
+                log(f"NIGHT {label}: scheduler busy for 40 min; giving up.")
+                notify(f"⚠️ Tennis {label} 精選未能開始：排程塞住 40 分鐘。")
+                return 75
+            write_holder(LOG_DIR / LOCK_NAME, mode="night")
             log(f"Starting NIGHT {label} for {today + timedelta(days=1)}. run_source={args.source} mode=night")
             return night(today, label)
 
@@ -526,11 +516,11 @@ def main(argv: list[str] | None = None) -> int:
     if not headroom["ok"]:
         log(f"DISK HEADROOM TOO LOW: {headroom['detail']} -- refusing to start.")
         return done(75, "partial", "disk_headroom_low")
-    lock = _lock(LOG_DIR / LOCK_NAME, 0)
-    if lock is None:
-        log("Another Tennis Wong Choi run is already active; exiting.")
-        return done(0, "blocked", "scheduler_locked")
-    with lock:
+    with lease(LockSpec(LOG_DIR / LOCK_NAME, 0, every(30))) as waited:
+        if waited is None:
+            log("Another Tennis Wong Choi run is already active; exiting.")
+            return done(0, "blocked", "scheduler_locked")
+        write_holder(LOG_DIR / LOCK_NAME, mode=mode)
         log(f"Starting {mode} for {target}. run_source={args.source} mode={mode}")
         try:
             if args.refresh_today:
