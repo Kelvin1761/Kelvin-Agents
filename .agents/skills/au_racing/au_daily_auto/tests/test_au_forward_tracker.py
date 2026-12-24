@@ -328,3 +328,27 @@ def test_benter_sb_sixty_warmup_days_zero_delta(tmp_path, monkeypatch):
     assert got['count'] == 60 and got['ready'] and got['verdict'] == 'FAIL' and not got['error']
     verdict = json.loads((tmp_path / 'au-benter-stage2-sb_early-v2-verdict.json').read_text())
     assert verdict['mean'] == verdict['lower_95'] == 0
+
+
+def _static(key):
+    return next(t for t in tracker.FORWARD_TESTS if t.key == key)
+
+
+def test_betfair_log_shows_stopped_on_board(tmp_path, monkeypatch):
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    t = _static("betfair_market_log")
+    (tmp_path / t.status_file).write_text(json.dumps({"races_collected": 2219, "outcomes_visible": False}))
+    tracker.check(work_dir=tmp_path, push=lambda _m: True, tests=(t,))
+    row = json.loads((tmp_path / "board" / "au.json").read_text())["tests"][0]
+    assert row["status"] == "stop" and "EXP-20261221-04" in row["note"] and "夠數就跑" not in row["note"]
+
+
+def test_enough_races_but_not_days_explains_wait(tmp_path):
+    t = _static("h1_trial_prep")
+    path = tmp_path / t.status_file
+    path.write_text(json.dumps({"races_collected": 1150, "race_days": 27, "target_days": 30, "ready": False}))
+    item = tracker.progress(t, work_dir=tmp_path)
+    assert not item["ready"] and tracker._board_note(t, item) == "仲要等賽日：27/30"
+    path.write_text(json.dumps({"races_collected": 1150, "race_days": 30, "target_days": 30, "ready": True}))
+    item = tracker.progress(t, work_dir=tmp_path)
+    assert item["ready"] and tracker._board_note(t, item) == t.action

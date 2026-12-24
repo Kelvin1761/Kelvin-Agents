@@ -821,3 +821,11 @@ def test_ou_sgm_numbers_read_baseline_reference():
     assert "參考・唔凍結：同期 1 張" in with_ref and "+50.0pp" in with_ref and "None" not in with_ref
     without = tracker._numbers(t, {**base, "baseline_reference": None})
     assert without.endswith("同期參考暫缺") and "None" not in without
+
+
+def test_enough_bets_but_not_days_explains_wait():
+    fb, t = tracker._forward_board(), next(t for t in tracker.FORWARD_TESTS if t.key == "sgm_return")
+    item = {"bets": 119, "days": 21, "checkpoint": {"days": 30, "bets": 100}, "ready": False}
+    row = tracker._board_row(fb, t, item)
+    assert "21/30" in row["note"] or row["unit"] == "日"
+    assert "仲要等賽日" not in tracker._board_row(fb, t, {**item, "days": 30, "ready": True})["note"]

@@ -338,7 +338,8 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
                 elif not evaluation:
                     out["day_note"] = f"另需至少 {target} 個合資格賽日"
         if test.key == "betfair_market_log":
-            out["day_note"] = "只計收集場數，未確認收市價完整度同研究條件"
+            # EXP-20261221-04：2,140 場時按協議做咗資料檢查，買賣差同 BSP 偏差唔過 → 停，Q1／Q2 冇跑。
+            out["day_note"] = "已停：免費報價質素唔過（EXP-20261221-04），冇研究結論；記錄器照行，畀第二階段紙上盤用"
         elif test.key == "trainer_residual_autorollback" and status.get("state") == "pending" and status.get("pinned") is False:
             out["day_note"] = "仍在監察，未觸發回退"
         if test.key.startswith("learn_"):
@@ -352,6 +353,12 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         else:
             out["done"] = bool(status.get("outcomes_visible") or evaluation)
         out["verdict"] = evaluation.get("verdict") if isinstance(evaluation, dict) else None
+        if test.key == "betfair_market_log":
+            out["done"], out["verdict"] = True, "STOP"
+        elif test.ready_from_status and not evaluation and not out.get("day_note"):
+            days, target = status.get("race_days"), status.get("target_days")
+            if type(days) is int and type(target) is int and days < target:
+                out["day_note"] = f"仲要等賽日：{days}/{target}"
         enough = out["count"] >= out["minimum"]
         if test.ready_from_status:
             # 只限明確標咗嘅測試（EXP-20261125-11：要同時夠賽日同場數），而且一定要係真 boolean
@@ -834,7 +841,8 @@ def _board_note(test, item):
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
     verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper") and item.get("verdict") else ""
-    parts = [item.get("day_note"), verdict, test.action if item["ready"] else ""]
+    parts = [item.get("day_note"), verdict,
+             test.action if item["ready"] and item.get("verdict") != "STOP" else ""]
     return "，".join(filter(None, parts))
 
 
@@ -883,7 +891,8 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
         fb = _forward_board()
         fb.publish("au", [fb.row(t.key, t.label, t.experiment, count=report[t.key]["count"],
                                  minimum=report[t.key]["minimum"], unit=t.unit,
-                                 status=("error" if report[t.key]["error"] else "decided" if report[t.key]["done"]
+                                 status=("error" if report[t.key]["error"]
+                                         else "stop" if report[t.key].get("verdict") == "STOP" else "decided" if report[t.key]["done"]
                                          else "ready" if report[t.key]["ready"] else "collecting"),
                                  note=_board_note(t, report[t.key]))
                           for t in tests]

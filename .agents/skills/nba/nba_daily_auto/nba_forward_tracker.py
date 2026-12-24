@@ -868,6 +868,14 @@ def _board_verdict(text):
     return str(text)
 
 
+def _waiting_days(field, item, cp) -> str:
+    """注數夠但賽日未夠時講明等緊咩（只係顯示）。"""
+    days, target = item.get("days"), cp.get("days")
+    if field == "days" or type(days) is not int or type(target) is not int or days >= target:
+        return ""
+    return f"仲要等賽日：{days}/{target}"
+
+
 def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     """NBA 進度嘅計數欄唔一樣（注／日／宗）：揀第一個有 checkpoint 嘅欄。"""
     if test.stopped:
@@ -902,7 +910,7 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
         if field in cp:
             return fb.row(test.key, test.label, test.experiment, count=item.get(field), minimum=cp[field],
                           unit=unit, status=status,
-                          note=(f"注數 {item.get('bets', 0)}／{cp.get('bets', 150 if test.test == 'SC' else 600)}" if test.test in ("MP", "SC") else (test.action if item.get("ready") or has_verdict else "")),
+                          note=(f"注數 {item.get('bets', 0)}／{cp.get('bets', 150 if test.test == 'SC' else 600)}" if test.test in ("MP", "SC") else (test.action if item.get("ready") or has_verdict else _waiting_days(field, item, cp))),
                           verdict=verdict)
     return fb.row(test.key, test.label, test.experiment, status=status, verdict=verdict)
 
