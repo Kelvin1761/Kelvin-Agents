@@ -36,13 +36,23 @@ def _prob(value):
         return None
 
 
+def _looks_complete(line):
+    """唔解讀都認得出截斷：引號成對，字串以外嘅大括號夾得返，而且以 } 收尾。有反斜線就唔估。"""
+    parts = line.split('"')
+    outside = ''.join(parts[::2]).rstrip()
+    return ('\\' not in line and len(parts) % 2 == 1 and outside.endswith('}')
+            and outside.count('{') == outside.count('}'))
+
+
 def load(ledger=None):
     rows = []
     for path in sorted(Path(ledger or LEDGER).glob('*.jsonl')):
         if path.stem < START:
             continue
         with path.open(encoding='utf-8') as handle:
-            rows.extend(json.loads(line) for line in handle if line.strip())
+            # 只解讀下面用到嘅行；其他市場佔八成（I208，結果逐項一樣）。唔似完整嘅行照解讀，等佢照樣報錯。
+            rows.extend(json.loads(line) for line in handle if line.strip() and (
+                '"fg3m"' in line or '"no_prediction"' in line or not _looks_complete(line)))
     exclusions = {(r.get('target_date'), r.get('game_tag')) for r in rows if r.get('row_type') == 'no_prediction'}
     models, settlements = {}, {}
     for r in rows:
