@@ -1,5 +1,5 @@
 """EXP-20261224-48：新模型對去水市場價。本機跑，賠率唔上傳。
-用法：profit.py <lines.csv> <dev|confirm> [--fake]
+用法：profit.py <dev.csv> dev [--fake]；第一關過咗先可以 profit.py <dev.csv> confirm <confirm.csv>（dev 段只用嚟擬合）
 lines.csv：date,game,player,stat,line,over,under,y,m,p_final（一條線一行；y=1 即係開大）。--fake：用市場機率抽假賽果試程式。"""
 import sys
 import numpy as np, pandas as pd
@@ -36,8 +36,14 @@ def boot(day, num, den=None):
     return g[:, 0].sum() / g[:, 1].sum(), *np.percentile(s[:, 0] / s[:, 1], [2.5, 97.5])
 
 
-d = pd.read_csv(sys.argv[1])
-window = sys.argv[2]
+window, d = sys.argv[2], pd.read_csv(sys.argv[1])
+if d.date.max() > WINDOW['dev'][1]:
+    raise SystemExit('dev 檔有 12 月資料：唔判')
+if window == 'confirm':
+    extra = pd.read_csv(sys.argv[3])
+    if extra.date.min() < WINDOW['confirm'][0]:
+        raise SystemExit('確認檔日子唔啱：唔判')
+    d = pd.concat([d, extra], ignore_index=True)
 if d.duplicated(['date', 'game', 'player', 'stat', 'line']).any() or d[['over', 'under', 'y', 'm']].isna().any().any():
     raise SystemExit('重複線或者缺值：唔判')
 d = d[~d.date.isin(HOLDOUT) & (d.date >= WINDOW['dev'][0]) & (d.date <= WINDOW[window][1])].sort_values(['date', 'game', 'player', 'stat', 'line']).reset_index(drop=True)

@@ -5,6 +5,8 @@ import numpy as np, pandas as pd, xgboost as xgb
 from scipy.stats import nbinom
 
 t, m = pd.read_csv(sys.argv[1]), pickle.load(open(sys.argv[2], 'rb'))
+for c in t.select_dtypes('float'):                                                          # 同 pack.py 一樣嘅捨入，訓練同預測先一致
+    t[c] = t[c].map(('%.5g' if c.startswith(('z_rate_s_', 'z_rate_k_')) or c == 'z_minutes_s' else '%.3g').__mod__).astype(float)
 assert set(m['columns']) <= set(t), sorted(set(m['columns']) - set(t))
 X = t[m['columns']].astype('float32')
 
