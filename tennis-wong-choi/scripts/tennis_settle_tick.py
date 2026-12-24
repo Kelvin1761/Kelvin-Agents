@@ -19,7 +19,6 @@ Disable with TENNIS_SETTLE_TICK_DISABLED=1.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 from datetime import datetime
@@ -32,6 +31,8 @@ except ImportError:  # direct script execution under launchd
 
 LOG_PATH = LOG_DIR / "tennis_settle_tick.log"
 
+
+from shared_wong_choi.scheduler_runtime import LockSpec, lease
 
 def log(message: str) -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -65,10 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         log(f"settle tick skipped: DISK HEADROOM TOO LOW: {headroom['detail']}")
         return 75
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with (Path(LOG_DIR) / LOCK_NAME).open("w") as lock_file:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with lease(LockSpec((Path(LOG_DIR) / LOCK_NAME))) as waited:
+        if waited is None:
             log("settle tick skipped: a scheduled run is active")
             return 0
         try:

@@ -21,7 +21,6 @@ tables the card never reads, under the 30s SQLite busy timeout.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 from datetime import datetime, timedelta
@@ -35,6 +34,8 @@ except ImportError:  # direct script execution under launchd
 OWN_LOCK = LOG_DIR / "tennis_preclose_refresh.lock"
 LOG_PATH = LOG_DIR / "tennis_preclose_refresh.log"
 
+
+from shared_wong_choi.scheduler_runtime import LockSpec, lease
 
 def log(message: str) -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -78,10 +79,8 @@ def main(argv: list[str] | None = None) -> int:
         log(f"preclose refresh skipped: DISK HEADROOM TOO LOW: {headroom['detail']}")
         return 75
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with OWN_LOCK.open("w") as lock_file:
-        try:
-            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with lease(LockSpec(OWN_LOCK)) as waited:
+        if waited is None:
             log("preclose refresh skipped: previous tick still running")
             return 0
         today = args.today or local_today().isoformat()

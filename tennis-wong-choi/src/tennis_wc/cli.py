@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
+from pathlib import Path
 from datetime import date
 
 
@@ -96,7 +98,22 @@ def main(argv: list[str] | None = None) -> None:
         (("--prop-id",), {"required": True, "type": int}), (("--odds",), {"required": True, "type": float}),
         (("--stake-aud",), {"required": True, "type": float}), (("--placed-at",), {}), (("--notes",), {}))
     args = parser.parse_args(argv)
-    args.func(args)
+    if args.command in {"init-db", "price", "review", "featured", "record-live-prop-bet"}:
+        project = Path(__file__).resolve().parents[2]
+        sys.path.insert(0, str(project.parent / ".agents" / "skills"))
+        from shared_wong_choi.scheduler_runtime import LockSpec, lease, write_holder
+        from tennis_wc.log_dir import runtime_log_dir
+        log_dir = runtime_log_dir()
+        log_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = log_dir / "tennis_daily_schedule.lock"
+        with lease(LockSpec(lock_path)) as waited:
+            if waited is None:
+                print("排程跑緊，遲啲再試", file=sys.stderr)
+                raise SystemExit(1)
+            write_holder(lock_path, mode="cli:" + args.command)
+            args.func(args)
+    else:
+        args.func(args)
 
 
 if __name__ == "__main__":

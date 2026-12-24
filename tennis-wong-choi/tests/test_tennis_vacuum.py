@@ -64,10 +64,15 @@ def test_busy_and_offline_refuse(database, tmp_path):
             vac.run(database, tmp_path / 'backup', logs)
 
 
-def test_cli_uses_database_runtime_locks(database, tmp_path, monkeypatch):
-    logs = database.parent / 'data' / 'logs'
+@pytest.mark.parametrize('dotenv', [False, True])
+def test_cli_uses_database_runtime_locks(database, tmp_path, monkeypatch, dotenv):
+    logs = tmp_path / 'custom-logs' if dotenv else database.parent / 'data' / 'logs'
     logs.mkdir(parents=True)
     monkeypatch.delenv('TENNIS_LOG_DIR', raising=False)
+    monkeypatch.setenv('DATABASE_URL', 'sqlite:////nowhere/other.db')      # --db 行先
+    env_file = tmp_path / 'test.env'
+    env_file.write_text(f'TENNIS_LOG_DIR="{logs}"\n' if dotenv else '')
+    monkeypatch.setenv('TENNIS_ENV_FILE', str(env_file))
     monkeypatch.setattr(sys, 'argv', ['tennis_vacuum', '--db', str(database), '--backup-dir', str(tmp_path / 'backup')])
     with (logs / vac.LOCK_NAME).open('a+') as held:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
