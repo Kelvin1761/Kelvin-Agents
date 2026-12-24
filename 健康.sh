@@ -668,6 +668,16 @@ case "$FB_RC" in
   *) note_bad "forward 總板檢查失敗／崩潰（rc=${FB_RC}）" ;;
 esac
 
+# ── Kelvin 批咗但未上線嘅決定（2026-12-24：D2 批咗一日冇人跟）──────────────
+hdr "Kelvin 決定跟進"
+KDU=$("$PY" .agents/skills/shared_wong_choi/kelvin_decisions.py unshipped 2>&1); KDU_RC=$?
+case "$KDU_RC" in
+  0) ok "冇批咗超過一日而未上線嘅決定" ;;
+  10) printf '%s\n' "$KDU" | sed 's/^/  /'
+      warn "有決定批咗超過一日仲未上線（做咗就用 kelvin_decisions.py shipped 標記）" ;;
+  *) printf '%s\n' "$KDU" | tail -3 | sed 's/^/  /'; note_bad "決定清單讀唔到（rc=${KDU_RC}）" ;;
+esac
+
 # ── 每日數據健康總檢（2026-11-30）────────────────────────────────────────────
 # 來源層新鮮度：WTA 官方發球數據 11-06 重建誤剷，25 日冇人知（field_health 只睇欄位由有變冇）。脈搏新鮮而來源過期 = ❌。
 hdr "來源新鮮度（每日數據健康總檢）"
