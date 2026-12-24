@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +19,10 @@ def _read(path):
         return {"unreadable": True}
 
 
+def _is_price(value):
+    return type(value) in (int, float) and math.isfinite(value) and value > 1
+
+
 def _latest_scratched(folder):
     """每場各自最近一張有名單嘅快照。"""
     out = {}
@@ -26,6 +31,19 @@ def _latest_scratched(folder):
         for no, field in (snap.get("field") or {}).items():
             if isinstance(field, dict) and isinstance(field.get("scratched"), list):
                 out[str(no)] = {str(n) for n in field["scratched"]}
+    return out
+
+
+def late_scratched(root, *, now=None):
+    """今日起每場最新退出馬：{(日期, 馬場, 場次): {馬號}}。分析未重跑之前，精選同試驗頁都要認到。"""
+    root = Path(root)
+    today = (now or datetime.now(ZoneInfo("Australia/Sydney"))).date().isoformat()
+    out = {}
+    for base in (root / "Archive", root):
+        for folder in sorted(base.iterdir()) if base.is_dir() else ():
+            match = re.match(r"(\d{4}-\d{2}-\d{2}) (.+) Race \d+-\d+$", folder.name)
+            if match and match[1] >= today:
+                out.update({(match[1], match[2], no): nums for no, nums in _latest_scratched(folder).items() if nums})
     return out
 
 
@@ -50,13 +68,16 @@ def build(root, status_file, *, tier=lambda venue: "country", now=None):
             races = []
             for no in sorted((times.get("races") or {}), key=int):
                 item = sealed.get(no) or preview.get(no) or {"status": "no_pick", "reason": "no_prices"}
-                row = {"race": int(no), "start_time": times["races"][no], "final": no in sealed}
+                start = times["races"][no]
+                row = {"race": int(no), "start_time": start, "final": no in sealed}
                 if no in {str(n) for n in times.get("abandoned") or []}:
                     row["reason"] = "abandoned"
                 elif sealed_doc.get("unreadable"):
                     row["reason"] = "unreadable"
-                elif no not in sealed and times["races"][no] <= now.timestamp():
+                elif no not in sealed and isinstance(start, (int, float)) and start <= now.timestamp():
                     row["reason"] = "not_sealed"
+                elif item.get("horse_number") and not _is_price(item.get("price")):
+                    row["reason"] = "missing_price"
                 elif item.get("horse_number"):
                     out = scratched.get(no, set())
                     active = [str(n) for n in item.get("active_numbers") or [] if str(n) not in out]

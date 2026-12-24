@@ -4245,13 +4245,14 @@ test('daily research counts are triage only and hide on bad or stale inputs',()=
 function leaderMatchForTest() {
   return {race_number:1,start_time:Date.parse('2099-01-01T03:00:00Z')/1000,
     leader_gap:{leader:5,second:2,gap:4.5,category:'clear'},
-    horses:[{horse_number:5,horse_name:'大步',rank:1,
+    featured_pick:{status:'pass',leader:5,gap:4.5,ratio:1.8,win:.31,failed:[]},
+    horses:[{horse_number:5,horse_name:'大步',rank:1,silk_url:'https://x.test/5.svg',
              model_probability:{win:.25,places_paid:2,place:.45,field_n:6,fit_until:'2026-01-01',n_days:20,n_races:198}},
             {horse_number:2,horse_name:'隨風',rank:'2',
              model_probability:{win:.18,places_paid:2,place:.33,field_n:6,fit_until:'2026-01-01',n_days:20,n_races:198}}]};
 }
 
-test("Race takeaways and featured use the same identified and active pair", () => {
+test("Featured picks trust only the backend verdict and an identified active leader", () => {
   const r = leaderMatchForTest();
   const day = "2099-01-01", m = {date:day,region:"au",venue:"Test"};
   const a = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],
@@ -4264,16 +4265,45 @@ test("Race takeaways and featured use the same identified and active pair", () =
   assert.match(view,/0 注已結/);
   assert.doesNotMatch(view,/undefined|NaN|3 顯示分|0 待結/);
   for (const change of [
-    x=>x.horses[0].withdrawn=true, x=>x.horses[1].scratched=true, x=>x.horses[0].is_scratched=true,
-    x=>x.horses[1].rank=3, x=>x.horses[0].rank=true, x=>x.horses[0].horse_name='',
-    x=>x.horses.push({...x.horses[0]}), x=>x.horses.push({...x.horses[0],horse_number:7}),
-    x=>x.leader_gap.gap=-3, x=>x.leader_gap.second=5, x=>x.abandoned=true,
+    x=>x.horses[0].withdrawn=true, x=>x.horses[0].is_scratched=true, x=>x.horses[0].horse_name='',
+    x=>x.horses.push({...x.horses[0]}), x=>x.abandoned=true, x=>x.featured_pick.leader=9,
+    x=>delete x.featured_pick.ratio, x=>x.featured_pick.gap=null,
+    x=>x.featured_pick.status='no', x=>x.featured_pick.status='waiting', x=>delete x.featured_pick,
   ]) {
     const copy = leaderMatchForTest();
     change(copy);
     a.getRacesDataForTest(m).races_by_analyst.Kelvin[0]=copy;
     assert.equal(a.featuredRows([m],day).length,0);
   }
+  // 顯示嘅分差一定係判斷用嗰個；正式排名分差細過或者冇咗都唔影響。
+  for (const change of [x=>x.leader_gap={leader:2,second:5,gap:2}, x=>delete x.leader_gap, x=>x.horses[1].scratched=true]) {
+    const copy = leaderMatchForTest();
+    change(copy);
+    a.getRacesDataForTest(m).races_by_analyst.Kelvin[0]=copy;
+    assert.match(a.renderFeatured(),/原有模型分數領先第二名 4\.5 分/);
+  }
+});
+
+test("Featured page shows three biggest cards, links the race and says when the trial model is missing", () => {
+  const day = "2099-01-01", m = {date:day,region:"au",venue:"Test"};
+  const make = edits => { const races = edits.map((edit,i) => { const r = leaderMatchForTest(); r.race_number = i+1;
+      r.watch = {url:`https://www.sportsbet.com.au/r${i+1}`,sky:'1'}; r.featured_pick.win = .2 + i/100; edit(r); return r; });
+    const a = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],races:{[day+'|Test']:{meeting:m,races_by_analyst:{Kelvin:races}}},leader_paper:{au:{status:'not_started'}}});
+    a.setActiveRegionForTest("au"); a.setNowForTest(Date.parse('2099-01-01T00:00:00Z')); return a.renderFeatured(); };
+  const same = () => {};
+  const html = make([same,same,same,same]);
+  assert.ok(html.indexOf('Test R4') < html.indexOf('Test R3'));
+  assert.ok(html.indexOf('其餘 1 匹') < html.indexOf('Test R1') && html.indexOf('其餘 1 匹') > html.indexOf('Test R2'));
+  assert.match(html, /href="https:\/\/www\.sportsbet\.com\.au\/r4"/);
+  assert.match(html, /5\.svg/); assert.match(html, /23\.0%/); assert.match(html, /入位 · 頭二 · 原有模型/); assert.match(html, /未證明有賺/);
+  assert.match(make([r=>r.featured_pick={status:'no'}]), /今日冇精選/);
+  const wait = make([r=>r.featured_pick={status:'waiting'}, r=>r.featured_pick={status:'changed'}]);
+  assert.match(wait, /1 場等緊試驗模型 · 1 場馬匹或者分數改過/); assert.doesNotMatch(wait, /今日冇精選|大步/);
+  const late = make([r=>{r.start_time=1; r.featured_pick={status:'waiting'};}]);   // 已開跑但從來未判過
+  assert.match(late, /1 場已開跑，賽前未有齊資料判斷/); assert.doesNotMatch(late, /今日冇精選/);
+  const untimed = make([r=>delete r.start_time]);
+  assert.match(untimed, /1 場未有開跑時間/); assert.doesNotMatch(untimed, /今日冇精選/);
+  assert.doesNotMatch(make([r=>r.watch.url='https://evil.test/']), /evil\.test|去 Sportsbet/);
 });
 
 test("Runner chances distinguish legacy top three from place settlement", () => {
@@ -4835,8 +4865,17 @@ test('Refund picks sit above the featured picks, AU only, metro first', () => {
   assert.match(html, /暫定，10:30 定/); assert.match(html, />已定</);
   assert.match(html, /再有一匹退出就只退第 2/); assert.match(html, /只跑第 2 退 · 舊數據未證實/);
   assert.equal(html.match(/頭六場 · 可能有優惠/g).length, 2);
-  assert.match(html, /今日得一張就先睇：<\/b>Test R1 4/);
-  assert.match(html, /2 場可以落、1 場跳過/); assert.match(html, /嗰場有優惠先落/);
+  assert.equal(html.match(/· Test R1</g).length, 1);   // 首選唔喺「其餘」再出一次
+  assert.match(html, /全日得一張就揀呢匹/);
+  assert.ok(html.indexOf('Test R1') < html.indexOf('各馬場其餘選擇 · 2 場可以落'));   // 最好一張唔使撳開
+  assert.match(html, /\+11\.5%/); assert.match(html, /唔係呢匹馬嘅預計/);
+  const gone = structuredClone(feed); Object.assign(gone.meetings[1].races[1], {scratched:true,number:'14',name:''});
+  assert.match(load(gone), /14 號（已退出）/); assert.match(load(gone), /各馬場其餘選擇 · 1 場可以落/);
+  const noTime = structuredClone(feed); noTime.meetings[1].races.forEach(r => delete r.start_time); noTime.meetings.push({date:day,venue:'Empty',races:[]});
+  assert.match(load(noTime), /時間待定/); assert.doesNotMatch(load(noTime), /全日得一張[\s\S]*· Test R1<[\s\S]*各馬場其餘選擇|Invalid|NaN/);
+  const badStamp = structuredClone(feed); badStamp.meetings[1].races[0].price_at = 'broken';
+  assert.match(load(badStamp), /獨贏 2\.50<\/b> · 8 匹/);   // 取價時間壞咗：唔寫時間，成頁照出
+  assert.match(html, /1 場可以落、1 場跳過/); assert.match(html, /嗰場有優惠先落/);
   assert.match(html, /R2 兩匹同價熱門/); assert.match(html, /未有結算/);
   assert.doesNotMatch(html, /<b>x|undefined|NaN/);
   assert.match(load({...feed,board:{bets:12,metrics:{actual_refund:{roi:.1},ordinary:{roi:-.05}}}}), /12 注已結 · 連退款 \+10\.0% · 普通 -5\.0%/);
@@ -4857,6 +4896,46 @@ test('trial model renders results, empty states, escapes names and switches tabs
   api.showSport('hkjc'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','dashboard']);
   assert.match(loadTemplateFunctions().renderTrialModel(),/等第一個賽日賽果/);
   assert.match(loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{status:'unavailable'}}).renderTrialModel(),/暫時讀唔到資料/);
+});
+
+test('Trial page ranks the merged order, drops withdrawn runners and shows silks', () => {
+  const day = '2099-01-01', m = {date:day,region:'au',venue:'MooneeValley'};
+  const h = (no,mix,eng,tab,mix_p) => ({no:String(no),name:`馬${no}`,p_win:.2,p_top3:.5,mix_p,engine_p:.2,rank_mix:mix,rank_engine:eng,rank_tabicl:tab});
+  let lost = .3;
+  const race = {race_number:1,horses:[2,3].map(n => ({horse_number:n,horse_name:`馬${n}`,silk_url:`https://x.test/${n}.svg`}))};
+  const load = () => { const app = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],races:{[day+'|MooneeValley']:{meeting:m,races_by_analyst:{Kelvin:[race]}}},
+    au_trial_model:{progress:{},meetings:[{date:day,meeting:day+' Moonee Valley Race 1-8',races:[{race:'1',horses:[h(3,3,2,3,.2),h(1,1,1,1,.5),h(2,2,3,2,lost)]}]}]}});
+    app.showTrial('au'); return app.renderTrialModel(); };
+  const html = load();
+  assert.match(html, /trial-rank">1<\/span><span class="trial-silk"><span[^>]*><img src="https:\/\/x\.test\/2\.svg"/);
+  assert.match(html, /2 馬2<\/strong><small>原有第 2・試驗第 1</);
+  assert.match(html, /60\.0%<\/strong><small>合併獨贏/); assert.match(html, /40\.0%/);
+  assert.match(html, /已退出：1 馬1/); assert.match(html, /首選唔同/);
+  assert.doesNotMatch(html, /冇呢場賽卡/);
+  race.horses.push({horse_number:1,horse_name:'改咗名'});
+  const renamed = load();
+  assert.doesNotMatch(renamed, /已退出/); assert.match(renamed, /1 馬1<[\s\S]*馬名同最新賽卡唔同，待核對/);
+  race.horses = [{horse_name:'馬1'},{horse_number:2,horse_name:'馬2'},{horse_number:3,horse_name:'馬3'}];
+  assert.doesNotMatch(load(), /已退出/);        // 缺馬號唔等於退出
+  race.horses[0].horse_number = 1; race.late_scratched = ['1'];
+  assert.match(load(), /已退出：1 馬1/); delete race.late_scratched;
+  race.horses = [];
+  assert.match(load(), /冇呢場賽卡可以核對，名單可能包括退出馬/);
+  race.horses = [1,2,3].map(n => ({horse_number:n,horse_name:`馬${n}`})); lost = null;
+  const partial = load();   // 有一匹冇勝率：成場留空，唔寫 0%
+  assert.doesNotMatch(partial, /0\.0%<\/strong><small>合併獨贏/); assert.equal(partial.match(/<strong>—<\/strong><small>合併獨贏/g).length, 3);
+});
+
+test('HK trial page hides win chances that no longer cover the whole field', () => {
+  const day = '2099-01-01', m = {date:day,region:'hkjc',venue:'ShaTin'};
+  const race = {race_number:1,horses:[[1,.75],[2,.25]].map(([n,win]) => ({horse_number:n,horse_name:`馬${n}`,model_probability:{win}}))};
+  const load = () => { const app = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],races:{[day+'|ShaTin']:{meeting:m,races_by_analyst:{Kelvin:[race]}}},
+    hkjc_trial_model:{meetings:[{date:day,meeting:day+'_ShaTin',races:[{race:'1',horses:[1,2].map(n => ({no:String(n),name:`馬${n}`,p:.5,rank_blend:n,rank_current:n,rank_new:n}))}]}]}});
+    app.showTrial('hkjc'); return app.renderTrialModel(); };
+  assert.match(load(), /75\.0%<\/strong><small>合併獨贏/);
+  race.horses[0].scratched = true;
+  const html = load();
+  assert.match(html, /已退出：1 馬1/); assert.match(html, /<strong>—<\/strong><small>合併獨贏/); assert.doesNotMatch(html, /25\.0%/);
 });
 
 test('AU trial model renders sealed rankings, probabilities, progress, empty states and stays on AU tab', () => {

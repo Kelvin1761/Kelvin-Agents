@@ -483,7 +483,9 @@ def _read_race_start_times(meeting):
     for folder in (getattr(meeting, "folder_paths", None) or {}).values():
         try:
             body = json.loads((Path(folder) / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))
-            starts = {str(k): int(v) for k, v in (body.get("races") or {}).items()}
+            # 一場未有時間，唔可以令全個馬場嘅時間同取消名單一齊唔見。
+            starts = {str(k): int(v) for k, v in (body.get("races") or {}).items()
+                      if type(v) in (int, float) and math.isfinite(v)}
             return starts, {str(n) for n in body.get("abandoned") or []}
         except (OSError, ValueError, TypeError, AttributeError):
             continue
@@ -1334,6 +1336,7 @@ def generate_html(data):
         print(f"   ⚠️ 未能讀取退款優惠精選 ({type(exc).__name__}: {exc})")
         data["au_refund"] = {"status": "unavailable"}
     # Trial feed is display-only; never let its failure block the dashboard.
+    trial = au_trial = None
     try:
         daily = str(Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_daily_auto")
         if daily not in sys.path:
@@ -1385,6 +1388,16 @@ def generate_html(data):
     except Exception as exc:  # noqa: BLE001 - optional display must not block build
         print(f"   ⚠️ 未能讀取 AU 試驗模型 ({type(exc).__name__}: {exc})")
         data["au_trial_model"] = {"status": "unavailable"}
+    # 本日精選三關：用未剪裁嘅試驗資料計，頁面只收結果（原始分唔出街）。
+    from services.featured_picks import attach as attach_featured
+    try:
+        from services.au_refund_export import late_scratched
+        from wongchoi_paths import AU_RACING
+        late = late_scratched(AU_RACING)
+    except Exception as exc:  # noqa: BLE001 - optional display must not block build
+        print(f"   ⚠️ 未能讀取最新退出名單 ({type(exc).__name__}: {exc})")
+        late = {}
+    attach_featured(data, hk_trial=trial, au_trial=au_trial, scratched=late)
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
