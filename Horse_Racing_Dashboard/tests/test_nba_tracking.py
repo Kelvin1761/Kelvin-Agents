@@ -1026,3 +1026,23 @@ def test_featured_single_never_guesses_a_ladbrokes_price(tmp_path, book, leg):
     _single_book(tmp_path, **book)
     row = _single_row(**leg)
     assert nba_tracking._with_ladbrokes_single([row], [tmp_path, tmp_path / 'missing']) == [row]
+
+
+def test_quote_rows_are_skipped_without_hiding_a_broken_ledger(tmp_path, monkeypatch):
+    """I208：盤口行唔使解讀，但半截行仍然要警告，唔可以靜靜當冇事。"""
+    publication(tmp_path); results(tmp_path)
+    ledger = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    settled = ledger.read_text()
+    quote = json.dumps({'row_type': 'prediction', 'target_date': DAY, 'game_tag': TAG}) + '\n'
+    ledger.write_text(quote * 50 + settled)
+    want = build(tmp_path)
+    assert want['records'][0]['state'] == 'won' and not want['warnings']
+    parsed = []
+    real = nt.json.loads
+    monkeypatch.setattr(nt.json, 'loads', lambda text, *a, **k: (parsed.append(text), real(text, *a, **k))[1])
+    build(tmp_path)
+    assert quote not in parsed
+    ledger.write_text(settled + quote.rstrip()[:-5])
+    broken = build(tmp_path)
+    assert f'settlement_unavailable:{DAY}' in broken['warnings']
+    assert broken['records'][0]['state'] == 'pending'

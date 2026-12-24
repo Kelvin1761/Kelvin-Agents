@@ -733,6 +733,10 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
             # Stream large all-market ledgers; only small settlement rows survive.
             with path.open(encoding='utf-8') as stream:
                 for line in stream:
+                    # 九成幾係盤口／預測行，呢度用唔著：完整嘅行先按字串跳過，唔使逐行解讀（I208）。半截行照解讀，壞帳照警告。
+                    if ('settlement' not in line and 'no_prediction' not in line and '\\u' not in line
+                            and line.startswith('{') and line.rstrip().endswith('}')):
+                        continue
                     row = json.loads(line)
                     if row.get('target_date') != day:
                         continue
