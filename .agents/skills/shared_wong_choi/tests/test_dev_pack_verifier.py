@@ -2281,3 +2281,22 @@ def test_pr2d3_ra_witness_real_file_sha_inode_and_limits(tmp_path):
     )
     assert dev_pack_census.SUPPORTED_DOMAINS == ()
     assert dpv.dev_pack_pit.SUPPORTED_PIT_DOMAINS == ()
+
+
+def test_lock_creation_survives_the_macos_race_but_not_a_removed_directory(tmp_path):
+    flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
+    folder = tmp_path / 'locks'
+    folder.mkdir()
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            for i in range(200):
+                for lock in pool.map(lambda _: dpv._open_lock_at(f'{i}.lock', flags, fd), range(6)):
+                    os.close(lock)
+        for path in folder.iterdir():
+            path.unlink()
+        folder.rmdir()
+        with pytest.raises(FileNotFoundError):
+            dpv._open_lock_at('gone.lock', flags, fd)
+    finally:
+        os.close(fd)
