@@ -450,7 +450,7 @@ def test_sessions_failure_blocks(env):
     assert json.loads((q.root / 'blocked.json').read_text())['incidents'][0]['reason'] == 'unverified'
 
 
-def test_reservation_budget_and_retry(env):
+def test_two_big_jobs_both_start_and_retry(env):
     q, _, _, add = env
     add('a', 11)
     add('b', 2)
@@ -471,7 +471,22 @@ def test_reservation_budget_and_retry(env):
     assert started.is_set()
     pending = {item['id']: item for _, item in q.items('pending')}
     assert pending['a']['attempts'] == 1
-    assert pending['b']['attempts'] == 0
+    assert pending['b']['attempts'] == 1       # 冇單日上限，大單唔會擋住第二單
+
+
+@pytest.mark.parametrize('balance,ran', [(20, 1), (19.9, 0)])
+def test_no_daily_cap_only_balance_floor(env, monkeypatch, balance, ran):
+    q, fake, _, add = env
+    add('a', 3)
+    fake.balance = balance
+    monkeypatch.setattr(q, 'total', lambda day=None, snapshot=None: 500)
+
+    def job(args):
+        args.result_record = {}
+        return 0
+    q.job_runner = job
+    q.run_once()
+    assert len(q.items('done')) == ran and len(q.items('pending')) == 1 - ran
 
 
 def test_recovered_completed_job_not_reexecuted(env, monkeypatch):

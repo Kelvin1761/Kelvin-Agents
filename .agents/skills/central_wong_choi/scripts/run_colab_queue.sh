@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Colab 研究隊列（每 30 分鐘，launchd）：有工自動上 Colab，冇工即走。單日 12 點上限、餘額 20 點保留由 colab_queue.py 守。
+# Colab 研究隊列（每 30 分鐘，launchd）：有工自動上 Colab，冇工即走。冇單日上限；餘額 20 點保留由 colab_queue.py 守。
 set -eu
 
 SCRIPT_DIR="${0:A:h}"

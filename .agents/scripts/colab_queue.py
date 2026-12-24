@@ -34,6 +34,7 @@ STATES = ('pending', 'running', 'done', 'failed')
 DIRECTORY_MAX_BYTES = 1200 * 1024 * 1024
 DIRECTORY_MAX_FILES = 20000
 MACHINE_CAP = 2
+MIN_BALANCE = 20             # 冇每日上限，用到淨返呢個數先停，留畀正式評分（Kelvin 2026-12-24）
 RESERVED_OVERHEAD_SECONDS = 1200
 # 正式評分用緊 Colab 嘅時段（悉尼時間）：(開始), (隔幾多日, 完)。完嗰刻用 03:00：轉鐘日 02:xx 會重複或者消失。夜晚＝HKJC 21:30/23:30/00:30＋AU 22:30 封存；朝早＝HKJC 08:00/11:00
 RESERVED_WINDOWS = (((21, 15), (1, 3, 0)), ((7, 45), (0, 11, 45)))
@@ -657,11 +658,10 @@ class Queue:
                         cap = MACHINE_CAP
                         if job['args'].get('job_category') not in PRERACE_CATEGORIES:
                             cap -= touches_reserved(now, job['args']['timeout'])
-                        days = {x['day'] for x in split_charge(time.time(), time.time() + job['args']['timeout'] + 600, job['est_cu'], job['args']['gpu'])}
-                        if futures and usage and usage['balance'] >= 20 and occupied >= cap:
+                        if futures and usage and usage['balance'] >= MIN_BALANCE and occupied >= cap:
                             attempted.discard(job['id'])       # 只係暫時冇機位：等手上嗰部完，唔好成批留到下一轉
                             break
-                        if not usage or usage['balance'] < 20 or occupied >= cap or any(self.total(day) + job['est_cu'] > 12 for day in days):
+                        if not usage or usage['balance'] < MIN_BALANCE or occupied >= cap:
                             continue
                         if code_version() != version or time.monotonic() >= stop_taking:
                             break
@@ -900,8 +900,8 @@ def tick(q, send=notify):
             usage = q.usage()
             if usage is None:
                 return finish('failed', 1, ('usage', '有工排隊，但讀唔到 Colab 額度，可能要重新登入。'))
-            if usage['balance'] < 20:
-                return finish('dormant', 0, ('balance', f"有工排隊，但 Colab 只剩 {usage['balance']:.0f} 點（少過 20 唔開工）。"))
+            if usage['balance'] < MIN_BALANCE:
+                return finish('dormant', 0, ('balance', f"有工排隊，但 Colab 只剩 {usage['balance']:.0f} 點（少過 {MIN_BALANCE} 唔開工）。"))
         return finish('ok' if not rc else 'failed', rc)
     except BlockingIOError:                        # 有人手 run 揸住鎖
         return finish('dormant', 0)
