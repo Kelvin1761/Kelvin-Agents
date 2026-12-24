@@ -145,7 +145,8 @@ def _get_or_create_player(conn, name: str, tour: str, created: list) -> int:
     return player_id
 
 
-def _store_history(conn, match_date: str, results: list[ParsedResult], raw_id: int) -> dict:
+def _store_history(conn, match_date: str, results: list[ParsedResult], raw_id: int,
+                   *, resolve_source_player=None) -> dict:
     counts = {"matches": 0, "rows": 0, "players_created": 0, "skipped": 0,
               "held_reasons": {}}
     created: list[int] = []
@@ -222,8 +223,19 @@ def _store_history(conn, match_date: str, results: list[ParsedResult], raw_id: i
         created_before = len(created)
         conn.execute("SAVEPOINT te_history_match")
         try:
-            winner_id = _get_or_create_player(conn, winner_name, tour, created)
-            loser_id = _get_or_create_player(conn, loser_name, tour, created)
+            if resolve_source_player is None:
+                winner_id = _get_or_create_player(conn, winner_name, tour, created)
+                loser_id = _get_or_create_player(conn, loser_name, tour, created)
+            else:
+                winner_ref, loser_ref = (
+                    (result.player_a_source_ref, result.player_b_source_ref)
+                    if winner_name == result.player_a_name else
+                    (result.player_b_source_ref, result.player_a_source_ref)
+                )
+                winner_id = resolve_source_player(conn, winner_name, winner_ref, tour)
+                loser_id = resolve_source_player(conn, loser_name, loser_ref, tour)
+                if winner_id is None or loser_id is None:
+                    raise _HistoryHold("unconfirmed_source_identity")
             if winner_id == loser_id:
                 raise _HistoryHold("same_resolved_player")
             base = (

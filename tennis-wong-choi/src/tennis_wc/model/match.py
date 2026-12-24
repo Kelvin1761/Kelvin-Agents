@@ -52,7 +52,7 @@ SHADOW_SURFACE_WEIGHT = 0.35
 # 否則成場照用舊版，唔會兩把尺撈埋；兩套都會寫低，方便撤回監察。退回 = 改返 "v1"。
 # Kelvin 2026-12-24 批（D5「d5 ok」），試上線；撤回監察見 select/elo_forward.py。
 ELO_VERSION = "v2"
-ELO_V2_SINCE: str | None = "2026-12-24"
+ELO_V2_SINCE: str | None = "2026-12-28"   # D6 補完賽果、由頭重建之後先計（預測最早提前 3 日出）
 ELO_V2_LABEL = "實力分用開波前最新評分・試上線"
 
 # Cap the total nudge so secondary signals cannot fully override the Elo base.

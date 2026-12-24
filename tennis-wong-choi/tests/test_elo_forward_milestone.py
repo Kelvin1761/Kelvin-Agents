@@ -68,6 +68,11 @@ def test_production_rows_reach_the_monitor(db):
     assert out["rollback"]["delta"] == pytest.approx(-math.log(p) + math.log(.5))
 
 
+def test_prediction_made_before_the_start_day_never_counts_even_if_rescheduled(db):
+    _match(db, 1, at="2026-12-24T01:00:00+00:00")
+    assert _compare()["n"] == 0
+
+
 def test_late_duplicate_and_pre_launch_rows_do_not_count(db):
     _match(db, 1, event="e1")
     _match(db, 2, event="e1")                                                     # 同一場兩個編號

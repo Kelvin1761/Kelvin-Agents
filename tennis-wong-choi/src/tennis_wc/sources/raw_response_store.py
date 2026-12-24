@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from tennis_wc.store.db import get_connection
@@ -24,12 +25,15 @@ def store_raw_response(
     status_code: int,
     entity_type: str | None = None,
     entity_external_id: str | None = None,
+    *,
+    conn=None,
 ) -> int:
     """
     Store raw API response and return raw_response_id.
+    ``conn``: write inside the caller's open transaction (never commits it).
     """
     now = utc_now()
-    with get_connection() as conn:
+    with (get_connection() if conn is None else nullcontext(conn)) as conn:
         cursor = conn.execute(
             """
             INSERT INTO raw_api_responses (

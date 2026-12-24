@@ -26,8 +26,9 @@ def comparison(conn, since, limit=None):
         p.created_at, p.pricing_json FROM matches m JOIN match_results r ON r.id=(
           SELECT MIN(id) FROM match_results WHERE match_id=m.id)
         JOIN predictions p ON p.match_id=m.id
-        WHERE m.match_date>=? ORDER BY julianday(m.start_time_utc), m.id,
-          julianday(p.created_at) DESC, p.id DESC''', (since,)).fetchall()
+        WHERE m.match_date>=? AND julianday(p.created_at)>=julianday(?)
+        ORDER BY julianday(m.start_time_utc), m.id,
+          julianday(p.created_at) DESC, p.id DESC''', (since, since)).fetchall()          # 之前做嘅預測唔計，改期都帶唔到入嚟
     pair_of = lambda r: (r['match_date'], *sorted((r['player_a_id'], r['player_b_id'])))
     # 同一場可以有幾個編號：任何一個（包括冇預測嗰個）先入咗賽果，或者勝方／有爭議對唔上，成場都要跟。
     first, winners, disputed = {}, {}, set()
