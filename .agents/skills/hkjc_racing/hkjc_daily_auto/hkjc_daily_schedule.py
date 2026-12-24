@@ -2760,15 +2760,32 @@ def step_benter_stage2(meeting_dirs):
         log(f"WARN Benter shadow: {type(exc).__name__}: {exc}")
 
 
-def forward_tracker_remind(state: dict, state_path: Path) -> None:
-    """賽後：forward 測試第一次夠數（或者冇累積）就即刻 Telegram 一次。失敗唔影響覆盤。"""
+def forward_tracker_remind(state: dict, state_path: Path) -> bool:
+    """賽後：forward 測試第一次夠數（或者冇累積）就即刻 Telegram 一次。失敗唔影響覆盤。
+
+    回 False = 有通知發唔出或者計算出錯，下一轉要即刻重試。
+    """
+    failed = []
+
+    def tracked_notify(message):
+        failed.append(message)          # notify 拋錯都要當未送到
+        delivered = notify(message)
+        if delivered:
+            failed.pop()
+        return delivered
+
     try:
         forward_tracker.remind(state, root=HK_RACING,
-                               ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME, notify=notify,
+                               ledger_path=state_path.parent / DEFAULT_SHADOW_LEDGER_NAME, notify=tracked_notify,
                                persist=lambda: save_state(state_path, state))
         save_state(state_path, state)
     except Exception as exc:  # noqa: BLE001
         log(f"forward tracker reminder failed (non-blocking): {exc}")
+        failed.append(str(exc))
+    failed.extend(forward_tracker.refresh_errors(state))
+    if failed:
+        _mark_forward_dirty(state_path)
+    return not failed
 
 
 def forward_tracker_section(state: dict, state_path: Path) -> str:
@@ -2855,11 +2872,63 @@ def run_weekly(state: dict, state_path: Path, candidate_gate: Path) -> int:
     return EXIT_OK
 
 
+# 冇新賽後工作都定時重計：萬一有讀檔失敗冇被認出，夠數提醒最遲約三個半鐘就會補返
+#（recovery 半個鐘一轉）。
+FORWARD_REFRESH_SECONDS = 3 * 3600
+
+
+def _forward_refresh_path(state_path: Path) -> Path:
+    """mtime = 上次完整成功嗰次「開始計」嘅時間。"""
+    return state_path.with_name(state_path.name + ".forward-refresh")
+
+
+def _forward_dirty_path(state_path: Path) -> Path:
+    """mtime = 最近一次有新賽後工作，或者計算／通知失敗。"""
+    return state_path.with_name(state_path.name + ".forward-dirty")
+
+
+def _stamp_file(path: Path, when: int) -> None:
+    """一步到位：中途死機或者 utime 失敗都唔會留低錯嘅時間。"""
+    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temp.touch()
+        os.utime(temp, ns=(when, when))
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _mark_forward_dirty(state_path: Path) -> None:
+    try:
+        _stamp_file(_forward_dirty_path(state_path), time.time_ns())
+    except OSError as exc:
+        log(f"forward 待重計標記寫唔到：{exc}")
+        try:                                # 退一步：冇成功記錄就一定會重計
+            _forward_refresh_path(state_path).unlink(missing_ok=True)
+        except OSError as again:
+            log(f"forward 成功記錄都清唔到：{again}")
+
+
+def _forward_refresh_recent(state_path: Path) -> bool:
+    """上限內完整計過、而且之後冇新嘢先叫新鮮；有任何懷疑都重計。"""
+    try:
+        started = _forward_refresh_path(state_path).stat().st_mtime_ns
+        try:
+            if _forward_dirty_path(state_path).stat().st_mtime_ns >= started:
+                return False
+        except FileNotFoundError:
+            pass
+    except OSError:
+        return False
+    return 0 <= time.time() - started / 1e9 < FORWARD_REFRESH_SECONDS
+
+
 def run_l200c_forward(state_path: Path) -> None:
     """Fit outside the scheduler lock; merge only an unchanged decision."""
     with state_path.with_suffix(".l200c-forward.lock").open("a", encoding="utf-8") as lock:
         if _acquire_lock(lock, 0) is None:
             return
+        started = time.time_ns()        # 計緊期間先嚟嘅新賽果唔算計咗
         before = load_state(state_path).get(forward_tracker.STATE_KEY, {})
         calculated = copy.deepcopy(before)
         for test in forward_tracker.FORWARD_TESTS:
@@ -2871,20 +2940,29 @@ def run_l200c_forward(state_path: Path) -> None:
         with lock_path.open("a", encoding="utf-8") as scheduler_lock:
             if _acquire_lock(scheduler_lock, LOCK_WAIT_SECONDS) is None:
                 raise RuntimeError("L200C 無法取得排程鎖保存判決")
-            current = load_state(state_path)
-            target = current.setdefault(forward_tracker.STATE_KEY, {})
-            for field in ("judged", "l200c_progress", "fix1213_progress"):
-                old, new = before.get(field, {}), calculated.get(field, {})
-                dest = target.setdefault(field, {})
-                for test in forward_tracker.FORWARD_TESTS:
-                    key = test.key
-                    if test.kind in {"l200c", "fix1213"} and new.get(key) != old.get(key) and dest.get(key) == old.get(key):
-                        if key in new:
-                            dest[key] = new[key]
-                        else:
-                            dest.pop(key, None)
-            save_state(state_path, current)
-            forward_tracker_remind(current, state_path)
+            _write_holder(lock_path, "forward-tracker")
+            try:
+                current = load_state(state_path)
+                target = current.setdefault(forward_tracker.STATE_KEY, {})
+                for field in ("judged", "l200c_progress", "fix1213_progress"):
+                    old, new = before.get(field, {}), calculated.get(field, {})
+                    dest = target.setdefault(field, {})
+                    for test in forward_tracker.FORWARD_TESTS:
+                        key = test.key
+                        if test.kind in {"l200c", "fix1213"} and new.get(key) != old.get(key) and dest.get(key) == old.get(key):
+                            if key in new:
+                                dest[key] = new[key]
+                            else:
+                                dest.pop(key, None)
+                save_state(state_path, current)
+                complete = forward_tracker_remind(current, state_path)
+            finally:
+                _clear_holder(lock_path)
+        if complete:            # 唔齊就唔記，下一轉 recovery 即刻重試
+            try:
+                _stamp_file(_forward_refresh_path(state_path), started)
+            except OSError as exc:
+                log(f"forward 計算時間寫唔到（下次照計）：{exc}")
 
 
 def run_weekly_forward(state_path: Path) -> int:
@@ -3233,12 +3311,15 @@ def _catch_up_fixed(state: dict, state_path: Path) -> list[str]:
         if not markers:
             continue
         log(f"HKJC {mode} 補跑：{len(markers)} 個待補標記")
+        _mark_forward_dirty(state_path)
         try:
             code = run_postrace(state, state_path) if mode == "postrace" else run_watch(state, state_path)
         except Exception as exc:  # noqa: BLE001 — 一樣出錯唔可以連累另一樣同 recovery
             log(f"⚠️ HKJC {mode} 補跑出錯：{type(exc).__name__}: {exc}")
             failed.append(mode)
             continue
+        finally:
+            _mark_forward_dirty(state_path)     # 補跑期間嚟嘅賽果都要計
         if code != EXIT_OK:
             log(f"HKJC {mode} 補跑未成功（code {code}），標記留低下次再試")
             failed.append(mode)
@@ -3308,6 +3389,8 @@ def main(argv: list[str] | None = None) -> int:
         fixed_markers = (_fixed_pending(args.state_file, hk_today()).get(args.mode, [])
                          if args.mode in {"postrace", "watch"} else [])
         meeting = _meeting_from_url(args.meeting_url) if args.meeting_url else None
+        if args.mode in {"postrace", "weekly", "startup"}:
+            _mark_forward_dirty(args.state_file)
         try:
             if args.mode == "watch":
                 code = run_watch(state, args.state_file, meeting=meeting)
@@ -3348,12 +3431,20 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             # flock 本身會喺 process 死嗰陣自動放，所以呢度唔使處理殘留鎖；
             # 要清嘅係 holder 記錄，唔然下一個等緊嘅人會讀到過咗期嘅資料。
+            if args.mode in {"postrace", "weekly", "startup"}:
+                _mark_forward_dirty(args.state_file)
             _clear_holder(lock_path)
-    if args.mode in {"postrace", "recovery", "weekly"} and code == EXIT_OK:
+    # 冇嘢要補嘅 recovery 一日約 40 轉，每轉都揸住主鎖重讀成個語料，會擋住排位班；
+    # 有真補跑、postrace 同 weekly 照樣即刻計。
+    idle_recovery = (args.mode == "recovery" and _CONTROL_OUTCOME.get("status") == "dormant"
+                     and not state.get("weekly_forward_pending")
+                     and _forward_refresh_recent(args.state_file))
+    if args.mode in {"postrace", "recovery", "weekly"} and code == EXIT_OK and not idle_recovery:
         try:
             run_l200c_forward(args.state_file)
         except Exception as exc:
             log(f"L200C forward failed (non-blocking): {type(exc).__name__}: {exc}")
+            _mark_forward_dirty(args.state_file)
     if ((args.mode == "weekly" and code == EXIT_OK)
             or (args.mode == "recovery" and code == EXIT_OK and state.get("weekly_forward_pending"))):
         try:

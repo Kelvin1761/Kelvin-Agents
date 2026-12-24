@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import fcntl
+import os
 import json
 import sys
 import threading
@@ -436,3 +437,282 @@ def test_weekly_partial_delivery_retries_full_report(tmp_path, monkeypatch):
     assert sent[0] == sent[1]
     assert "weekly_forward_pending" not in sched.load_state(path)
     assert sched.load_state(path)["last_weekly_review"]
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_forward_step_names_itself_and_only_records_complete_runs(tmp_path, monkeypatch, complete):
+    path = tmp_path / "state.json"
+    monkeypatch.setattr(sched, "HK_RACING", tmp_path)
+    monkeypatch.setattr(sched.forward_tracker, "FORWARD_TESTS", ())
+    seen = []
+    monkeypatch.setattr(sched, "forward_tracker_remind",
+                        lambda *a: seen.append(sched._describe_holder(path.with_suffix(".lock"))) or complete)
+    sched.run_l200c_forward(path)
+    assert "forward-tracker" in seen[0]
+    assert not sched._holder_path(path.with_suffix(".lock")).exists()
+    assert sched._forward_refresh_recent(path) is complete
+
+
+@pytest.mark.parametrize("reply,expected", [(True, True), (False, False), (OSError("斷線"), False)])
+def test_remind_reports_undelivered_notice(tmp_path, monkeypatch, reply, expected):
+    def send(message):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    def remind(state, *, notify, **kw):
+        try:
+            notify("夠數")
+        except OSError:
+            pass                        # 真 tracker 都係吞咗再繼續
+    monkeypatch.setattr(sched, "notify", send)
+    monkeypatch.setattr(sched.forward_tracker, "remind", remind)
+    assert sched.forward_tracker_remind({}, tmp_path / "state.json") is expected
+
+
+@pytest.mark.parametrize("mode,status,age,runs", [
+    ("recovery", "dormant", 60, False),            # 啱啱計過又冇嘢要補
+    ("recovery", "dormant", None, True),           # 未計過
+    ("recovery", "dormant", 7 * 3600, True),       # 過咗上限
+    ("recovery", "dormant", 3 * 3600 + 60, True),
+    ("recovery", "dormant", -3600, True),          # 時鐘倒退唔可以永遠跳過
+    ("recovery", "partial", 60, True),             # 有真補跑
+    ("postrace", "dormant", 60, True),             # 賽後班唔慳
+])
+def test_idle_recovery_skips_recent_forward_refresh(tmp_path, monkeypatch, mode, status, age, runs):
+    path = tmp_path / "state.json"
+    if age is not None:
+        stamp = sched._forward_refresh_path(path)
+        stamp.touch()
+        when = sched.time.time() - age
+        os.utime(stamp, (when, when))
+    called = []
+    def work(*a):
+        sched.set_control_outcome(status, reason="test")
+        return sched.EXIT_OK
+    monkeypatch.setattr(sched, "run_recovery", work)
+    monkeypatch.setattr(sched, "run_postrace", work)
+    monkeypatch.setattr(sched, "_catch_up_fixed", lambda *a: [])
+    monkeypatch.setattr(sched, "run_l200c_forward", called.append)
+    assert sched.main(["--mode", mode, "--state-file", str(path)]) == sched.EXIT_OK
+    assert bool(called) is runs
+
+
+def _forward_env(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    monkeypatch.setattr(sched, "HK_RACING", tmp_path)
+    monkeypatch.setattr(sched.forward_tracker, "FORWARD_TESTS", ())
+    monkeypatch.setattr(sched, "run_recovery", lambda *a: (
+        sched.set_control_outcome("dormant", reason="no_pending_recovery"), sched.EXIT_OK)[1])
+    calls, plan = [], {"reply": True, "during": None}
+    def remind(state, *, notify, **kw):
+        calls.append(1)
+        if plan["during"]:
+            plan["during"]()
+        notify("夠數")
+    monkeypatch.setattr(sched.forward_tracker, "remind", remind)
+    monkeypatch.setattr(sched, "notify", lambda message: plan["reply"])
+    def go(mode="recovery"):
+        before = len(calls)
+        assert sched.main(["--mode", mode, "--state-file", str(path)]) == sched.EXIT_OK
+        return len(calls) - before
+    return path, plan, go
+
+
+def test_failed_notice_after_a_good_run_retries_next_recovery(tmp_path, monkeypatch):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(sched, "run_postrace", lambda *a: sched.EXIT_OK)
+    assert [go(), go()] == [1, 0]           # 計一次，之後冇新嘢就慳返
+    plan["reply"] = False
+    assert go("postrace") == 1              # 賽後照計，但通知送唔到
+    assert go() == 1                        # 舊成功記錄唔可以擋住重試
+    plan["reply"] = True
+    assert [go(), go()] == [1, 0]
+
+
+def test_result_arriving_during_forward_step_is_counted_next_time(tmp_path, monkeypatch):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    plan["during"] = lambda: sched._mark_forward_dirty(path)
+    assert go() == 1
+    plan["during"] = None
+    assert [go(), go()] == [1, 0]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_real_catch_up_forces_forward_refresh(tmp_path, monkeypatch, fails):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    assert [go(), go()] == [1, 0]
+    sched._mark_fixed_pending(path, "postrace", sched.hk_today())
+    def postrace(*a):
+        if fails:
+            raise RuntimeError("壞咗")
+        return sched.EXIT_OK
+    monkeypatch.setattr(sched, "run_postrace", postrace)
+    assert go() == 1
+
+
+def test_pending_weekly_forward_is_never_skipped(tmp_path, monkeypatch):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    assert [go(), go()] == [1, 0]
+    state = sched.load_state(path)
+    state.update(weekly_forward_pending="p", weekly_review_ready=True)
+    sched.save_state(path, state)
+    monkeypatch.setattr(sched, "run_weekly_forward", lambda path: sched.EXIT_OK)
+    assert go() == 1
+
+
+def test_busy_forward_lock_keeps_new_work_pending(tmp_path, monkeypatch):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(sched, "run_postrace", lambda *a: sched.EXIT_OK)
+    assert [go(), go()] == [1, 0]
+    with path.with_suffix(".l200c-forward.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert go("postrace") == 0
+    assert go() == 1
+
+
+def test_calculation_error_is_not_a_complete_run(tmp_path, monkeypatch):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    errors = [["fix1213_s"]]
+    def remind(state, **kw):
+        state.setdefault("forward_tracker", {})["refresh_errors"] = errors[0]
+        counts.append(1)
+    counts = []
+    monkeypatch.setattr(sched.forward_tracker, "remind", remind)
+    go(), go()
+    assert len(counts) == 2                 # 未計齊 = 每轉再試
+    errors[0] = []
+    go(), go()
+    assert len(counts) == 3
+
+
+@pytest.mark.parametrize("case", ["registry", "progress", "crash", "clean"])
+def test_tracker_reports_its_own_errors(tmp_path, monkeypatch, case):
+    ft = sched.forward_tracker
+    test = ft.ForwardTest("k", "k", "E", "other", 1)
+    monkeypatch.setattr(ft, "FORWARD_TESTS", (test,))
+    def child(timeout):
+        if case == "registry":
+            raise TimeoutError("鎖住")      # 首次就失敗，cache 仲係空
+        return {}, [], {}
+    def progress(*a, **kw):
+        if case == "crash":
+            raise RuntimeError("x")
+        return {"count": None, "minimum": 1, "note": "",
+                "status": "error" if case == "progress" else "collecting"}
+    monkeypatch.setattr(ft, "_registered_child", child)
+    monkeypatch.setattr(ft, "progress", progress)
+    monkeypatch.setattr(ft, "_forward_board", lambda: (_ for _ in ()).throw(RuntimeError("no board")))
+    state = {}
+    try:
+        ft.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: True)
+    except RuntimeError:
+        assert case == "crash"
+    assert bool(ft.refresh_errors(state)) is (case != "clean")
+
+
+def test_startup_postrace_forces_next_refresh(tmp_path, monkeypatch):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(sched, "run_startup", lambda *a: sched.EXIT_OK)
+    assert [go(), go()] == [1, 0]
+    go("startup")
+    assert go() == 1
+
+
+def test_forward_step_exception_invalidates_old_success(tmp_path, monkeypatch):
+    path, plan, go = _forward_env(tmp_path, monkeypatch)
+    assert [go(), go()] == [1, 0]
+    real, dormant = sched.run_l200c_forward, sched.run_recovery
+    def boom(*a):
+        raise RuntimeError("等唔到鎖")
+    monkeypatch.setattr(sched, "run_l200c_forward", boom)
+    monkeypatch.setattr(sched, "run_recovery", lambda *a: (
+        sched.set_control_outcome("succeeded", reason="t"), sched.EXIT_OK)[1])
+    go()
+    monkeypatch.setattr(sched, "run_l200c_forward", real)
+    monkeypatch.setattr(sched, "run_recovery", dormant)
+    assert go() == 1
+
+
+def test_interrupted_stamp_never_looks_fresh(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    sched._mark_forward_dirty(path)
+    def broken(*a, **kw):
+        raise OSError("碟滿")
+    monkeypatch.setattr(sched.os, "utime", broken)
+    with pytest.raises(OSError):
+        sched._stamp_file(sched._forward_refresh_path(path), sched.time.time_ns())
+    assert not sched._forward_refresh_recent(path)
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("rejected,arm_state,bad", [
+    (["a: OSError"], None, True), ([], "expired", False), ([], "paused", True), ([], "collecting", False)])
+def test_registered_arm_errors_versus_normal_end(tmp_path, monkeypatch, rejected, arm_state, bad):
+    ft = sched.forward_tracker
+    monkeypatch.setattr(ft, "FORWARD_TESTS", ())
+    sha = "a" * 64
+    arms = {"arm": {"manifest_sha256": sha, "N": 10, "min_days": 3}} if arm_state else {}
+    status = {"arm": {"arm_id": "arm", "manifest_sha256": sha, "outcomes_visible": False,
+                      "state": arm_state, "counts": {"races": 1, "days": 1}}} if arm_state else {}
+    monkeypatch.setattr(ft, "_registered_child", lambda timeout: (arms, rejected, status))
+    monkeypatch.setattr(ft, "_forward_board", lambda: (_ for _ in ()).throw(RuntimeError("no board")))
+    state = {}
+    ft.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: True)
+    assert bool(ft.refresh_errors(state)) is bad
+
+
+def test_unreadable_live_night_makes_the_run_incomplete(tmp_path, monkeypatch):
+    ft = sched.forward_tracker
+    test = ft.ForwardTest("k", "k", "E", "live_nights", 5)
+    monkeypatch.setattr(ft, "FORWARD_TESTS", (test,))
+    monkeypatch.setattr(ft, "_registered_child", lambda timeout: ({}, [], {}))
+    monkeypatch.setattr(ft, "_forward_board", lambda: (_ for _ in ()).throw(RuntimeError("no board")))
+    folder = tmp_path / "HKJC_Race_Results_Database" / "_live"
+    folder.mkdir(parents=True)
+    night = folder / "2026-12-20.state.json"
+    night.write_text("{", encoding="utf-8")         # 寫緊一半
+    state = {}
+    def run():
+        ft.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: True)
+        return bool(ft.refresh_errors(state))
+    assert run()
+    night.write_text('{"1": {"captured_at": "x"}}', encoding="utf-8")
+    assert not run()                                # 好返就唔可以留低舊錯誤
+
+
+def test_weekly_only_comparison_issue_does_not_disable_skipping(tmp_path, monkeypatch):
+    ft = sched.forward_tracker
+    test = ft.ForwardTest("k", "k", "E", "harness_ab", 5)
+    monkeypatch.setattr(ft, "FORWARD_TESTS", (test,))
+    monkeypatch.setattr(ft, "_registered_child", lambda timeout: ({}, [], {}))
+    monkeypatch.setattr(ft, "_forward_board", lambda: (_ for _ in ()).throw(RuntimeError("no board")))
+    state = {ft.STATE_KEY: {"comparison_issues": {"k": "上次週檢失敗"}}}
+    ft.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: True)
+    assert ft.refresh_errors(state) == []
+
+
+def test_half_written_rail_ledger_line_is_noted(tmp_path):
+    ft = sched.forward_tracker
+    (tmp_path / ft.RAIL_LEDGER_NAME).write_text('{"venue": "沙田", "meeting": "a"}\n{"ven', encoding="utf-8")
+    ft._READ_FAILURES.clear()
+    assert ft._rail_meetings(tmp_path)["沙田"] == 1
+    assert ft._READ_FAILURES
+    ft._READ_FAILURES.clear()
+
+
+@pytest.mark.parametrize("own_error,bad", [(None, False), ("評估失敗", True)])
+def test_revoked_benter_place_waits_for_a_person_without_disabling_skipping(tmp_path, monkeypatch, own_error, bad):
+    import types
+    ft = sched.forward_tracker
+    test = ft.ForwardTest("benter_place", "b", "E", "benter_place", 60, since="2026-12-17")
+    monkeypatch.setattr(ft, "FORWARD_TESTS", (test,))
+    monkeypatch.setattr(ft, "_registered_child", lambda timeout: ({}, [], {}))
+    monkeypatch.setattr(ft, "_forward_board", lambda: (_ for _ in ()).throw(RuntimeError("no board")))
+    result = {"count": 3, "evidence": {}, **({"error": own_error} if own_error else {})}
+    monkeypatch.setitem(sys.modules, "hkjc_benter_place_forward",
+                        types.SimpleNamespace(evaluate=lambda *a, **k: dict(result)))
+    state = {ft.STATE_KEY: {"benter_place_revoked": {"benter_place": {"line": "舊判決"}}}}
+    for _ in range(2):
+        ft.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: True)
+    assert state[ft.STATE_KEY]["benter_place_revoked"]          # 撤回紀錄要留低
+    assert bool(ft.refresh_errors(state)) is bad
