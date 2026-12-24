@@ -54,3 +54,9 @@ bootstrap.sh    text eol=lf
 # this and still re-gates the replayed commit. Only safe for append-only files.
 # ----------------------------------------------------------------------
 docs/experiments/INDEX.md merge=union
+
+# ----------------------------------------------------------------------
+# 香港成場評分凍結樣本有 2024-08 之後嘅賽果：唔准跟 `git archive` 打包上 Colab。
+# ----------------------------------------------------------------------
+.agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/golden/raw_golden* export-ignore
+.agents/skills/hkjc_racing/hkjc_wong_choi_auto/tests/test_raw_golden.py export-ignore
