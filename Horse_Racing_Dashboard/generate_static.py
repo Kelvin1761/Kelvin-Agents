@@ -1334,6 +1334,7 @@ def generate_html(data):
         print(f"   ⚠️ 未能讀取退款優惠精選 ({type(exc).__name__}: {exc})")
         data["au_refund"] = {"status": "unavailable"}
     # Trial feed is display-only; never let its failure block the dashboard.
+    trial = au_trial = None
     try:
         daily = str(Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_daily_auto")
         if daily not in sys.path:
@@ -1385,6 +1386,9 @@ def generate_html(data):
     except Exception as exc:  # noqa: BLE001 - optional display must not block build
         print(f"   ⚠️ 未能讀取 AU 試驗模型 ({type(exc).__name__}: {exc})")
         data["au_trial_model"] = {"status": "unavailable"}
+    # 本日精選三關：用未剪裁嘅試驗資料計，頁面只收結果（原始分唔出街）。
+    from services.featured_picks import attach as attach_featured
+    attach_featured(data, hk_trial=trial, au_trial=au_trial)
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
