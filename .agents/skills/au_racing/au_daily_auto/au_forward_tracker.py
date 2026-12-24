@@ -177,6 +177,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "EXP-20261201-08", "status_file", 2000, "場",
                 "要同時夠 60 個賽日同 2,000 場；四個修正 arm 全部夠數先一次過判（家族 Holm＋m3 追市場軌）並凍結；PASS 先由你決定上唔上線",
                 status_file="au-hyp-forward-EXP-20261201-08.json", ready_from_status=True),
+    ForwardTest("trial_1_frac", "今輪試閘名次（最近一課、對同場有試閘嘅馬；w 凍結 −21.17 分／單位，shadow 唔郁排名）",
+                "EXP-20261224-46", "status_file", 2500, "場",
+                "要同時夠 80 個賽日同 2,500 場；夠數自動判一次（m3 追市場軌）並凍結；PASS 都要再問你先入分",
+                status_file="au-hyp-forward-EXP-20261224-46.json", ready_from_status=True),
 )
 
 REGISTERED_LIST_FILE = "au-hyp-registered.json"   # = au_hypothesis_forward.REGISTERED_LIST_FILE（runner 寫）
