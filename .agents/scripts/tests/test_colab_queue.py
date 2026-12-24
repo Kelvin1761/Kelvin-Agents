@@ -920,7 +920,8 @@ def test_tick_reports_corrupt_queue_file(env):
     q, _, _, _ = env
     (q.root / 'pending' / 'bad.json').write_text('{')
     rc, sent, doc = _tick(q)
-    assert rc == 1 and doc['state'] == 'failed' and '隊列出錯' in sent[0]
+    assert rc == 1 and doc['state'] == 'failed' and '壞單，已隔離' in sent[0]
+    assert (q.root / 'quarantine' / 'bad.json').read_text() == '{' and not (q.root / 'pending' / 'bad.json').exists()
 
 
 def test_tick_unreadable_usage_is_failed(env, monkeypatch):
@@ -1546,3 +1547,101 @@ def test_worker_death_after_disconnect_does_not_use_attempt(env, monkeypatch):
     assert q.recover() == 0
     job = q.items('pending')[0][1]
     assert (job['attempts'], job['disconnect_retries']) == (0, 1) and job['next_try_at'] > now
+
+
+@pytest.mark.parametrize('change', [{'priority': '5'}, {'priority': None}, {'next_try_at': None}, {'args': ['invalid']}, {'charges': 'x'},
+                                    {'id': 'other'}, {'est_cu': float('nan')}, 'drop-priority', 'drop-id', 'text', 'list', 'bytes'])
+def test_bad_pending_job_is_quarantined_and_others_run(env, change):
+    q, _, _, add = env
+    add('bad')
+    add('good')
+    path = q.root / 'pending' / 'bad.json'
+    item = json.loads(path.read_text())
+    if isinstance(change, dict):
+        path.write_text(json.dumps({**item, **change}))
+    elif change.startswith('drop-'):
+        item.pop(change[5:])
+        path.write_text(json.dumps(item))
+    else:
+        path.write_bytes({'text': b'{', 'list': b'[]', 'bytes': b'\xff\xfe'}[change])
+    raw = path.read_bytes()
+    q.job_runner = lambda args: 0
+    rc, sent, doc = _tick(q)
+    assert [j['id'] for _, j in q.items('done')] == ['good'] and not q.items('pending')
+    assert [j['id'] for _, j in q.items('failed')] == ['bad'] and (q.root / 'quarantine' / 'bad.json').read_bytes() == raw
+    assert rc == 1 and doc['state'] == 'failed' and '壞單' in sent[0] and 'good' in sent[0]
+    assert _tick(q)[1] == []                       # 只通知一次
+
+
+def test_quarantine_keeps_spent_cu_and_never_overwrites_old_failure(env):
+    q, _, _, add = env
+    add('bad')
+    path = q.root / 'pending' / 'bad.json'
+    item = json.loads(path.read_text())
+    cq.atomic(q.root / 'failed' / 'bad.json', {**item, 'error': 'old'})
+    item.update(priority='x', charges=[{'day': cq.today(), 'cu': 2.5}])
+    path.write_text(json.dumps(item))
+    assert len(q.quarantine()) == 1
+    assert json.loads((q.root / 'failed' / 'bad.json').read_text())['error'] == 'old'
+    assert len(q.items('failed')) == 2 and q.total() == 2.5
+
+
+def test_unreadable_usage_retries_while_another_job_runs(env, monkeypatch, capsys):
+    q, _, _, add = env
+    add('one')
+    add('two')
+    real, answers = q.usage, []
+    def usage():
+        answers.append(1)
+        return None if len(answers) == 2 else real()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: 0
+    q.run_once()
+    assert len(q.items('done')) == 2 and '讀唔到 Colab 用量' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('how', ['cancel', 'edit'])
+def test_job_changed_while_checking_is_not_started_as_was(env, monkeypatch, how):
+    q, _, _, add = env
+    add('one')
+    path, real, ran, hits = q.root / 'pending' / 'one.json', cq.hashes, [], []
+    def slow(args):
+        if not hits:
+            hits.append(1)
+            if how == 'cancel':
+                path.unlink()
+            else:
+                cq.atomic(path, {**json.loads(path.read_text()), 'title': 'new'})
+        return real(args)
+    monkeypatch.setattr(cq, 'hashes', slow)
+    q.job_runner = lambda args: ran.append(args.session_name) or 0
+    q.run_once()
+    assert len(ran) == (how == 'edit') and not q.items('running')
+    assert [j['title'] for _, j in q.items('done')] == (['new'] if how == 'edit' else [])
+
+
+def test_input_is_scanned_once_per_round_but_again_after_it_changes(env, monkeypatch):
+    q, _, script, add = env
+    add('one')
+    add('two')
+    real_hashes, real_usage, scans, asked = cq.hashes, q.usage, [], []
+    monkeypatch.setattr(cq, 'hashes', lambda args: scans.append(1) or real_hashes(args))
+    def usage():
+        asked.append(1)
+        return None if len(asked) == 2 else real_usage()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: 0
+    q.run_once()
+    assert len(scans) == 2 and len(q.items('done')) == 2
+    add('three')
+    add('four')
+    asked.clear()
+    def tamper():
+        asked.append(1)
+        if len(asked) == 2:
+            script.write_text('print(22)')
+            return None
+        return real_usage()
+    monkeypatch.setattr(q, 'usage', tamper)
+    q.run_once()
+    assert len(q.items('failed')) == 1 and 'sha256' in q.items('failed')[0][1]['error']

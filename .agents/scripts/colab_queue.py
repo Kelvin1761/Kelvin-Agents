@@ -393,6 +393,35 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
     return args, est_cu
 
 
+def job_problem(path):
+    """pending 單有冇壞到隊列排唔到位；None = 冇問題。內容合唔合規矩照由 validate_job 判。"""
+    try:
+        j = json.loads(path.read_text(encoding='utf-8'))
+    except (ValueError, RecursionError) as exc:
+        return f'讀唔到內容（{type(exc).__name__}）'
+    if not isinstance(j, dict):
+        return '內容唔係一張單'
+    number = lambda x: type(x) in (int, float) and math.isfinite(x)
+    ok = {'id': j.get('id') == path.stem, 'title': isinstance(j.get('title'), str), 'args': isinstance(j.get('args'), dict),
+          'priority': type(j.get('priority')) is int, 'est_cu': number(j.get('est_cu')),
+          'next_try_at': number(j.get('next_try_at', 0)),
+          'charges': isinstance(j.get('charges'), list) and all(isinstance(c, dict) and number(c.get('cu')) and 'day' in c for c in j['charges']),
+          **{k: type(j.get(k)) is int for k in ('attempts', 'max_attempts', 'capacity_retries')}}
+    bad = [k for k, good in ok.items() if not good]
+    return '欄位壞咗：' + '、'.join(bad) if bad else None
+
+
+def input_signature(args):
+    """輸入檔冇郁過就唔使同一轉重新掃（70MB 要幾分鐘）；資料夾輸入照舊每次掃。"""
+    if args.get('input_dir'):
+        return None
+    try:
+        stats = [os.stat(Path(p).expanduser()) for p in [args['script'], *args['input']]]
+    except (OSError, KeyError, TypeError):
+        return None
+    return tuple((x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns) for x in stats)
+
+
 class Queue:
     def __init__(self, root=None, runner=None, job_runner=None, clock=None):
         self.root = (Path(root) if root else codex_delegate.control_root() / 'colab_queue').resolve()
@@ -434,10 +463,38 @@ class Queue:
         result = []
         for p in sorted((self.root / state).glob('*.json')):
             try:
+                if state == 'pending' and job_problem(p):      # quarantine() 會搬走；喺度唔好拖冧成轉
+                    continue
                 result.append((p, json.loads(p.read_text())))
             except FileNotFoundError:
                 continue
         return result
+
+    def quarantine(self):
+        """壞單原檔搬去 quarantine/，failed 留一張寫明原因嘅記錄（會通知）；其他單照跑。回搬走咗嘅編號。"""
+        moved = []
+        for p in sorted((self.root / 'pending').glob('*.json')):
+            with self.add_lock():
+                try:
+                    problem = job_problem(p)
+                    if not problem:
+                        continue
+                    old = json.loads(p.read_text(encoding='utf-8'))
+                except FileNotFoundError:
+                    continue
+                except (ValueError, RecursionError):
+                    old = {}
+                old = old if isinstance(old, dict) else {}
+                charges = old.get('charges') if isinstance(old.get('charges'), list) else []
+                name = p.stem if not (self.root / 'failed' / p.name).exists() else f'{p.stem}-bad-{uuid.uuid4().hex[:8]}'
+                atomic(self.root / 'failed' / f'{name}.json', {
+                    'id': name, 'title': str(old.get('title') or p.stem).encode('utf-8', 'replace').decode(), 'args': {}, 'quarantined': True,
+                    'error': f'壞單，已隔離：{problem}',
+                    'charges': [c for c in charges if isinstance(c, dict) and type(c.get('cu')) in (int, float) and math.isfinite(c['cu']) and isinstance(c.get('day'), str)]})
+                (self.root / 'quarantine').mkdir(exist_ok=True)
+                os.replace(p, self.root / 'quarantine' / f'{name}.json')
+                moved.append(name)
+        return moved
 
     def move(self, path, state, item):
         with self.add_lock():
@@ -620,10 +677,13 @@ class Queue:
             version = code_version()
             stop_taking = time.monotonic() + TICK_SECONDS
             result = 0
+            checked = {}
             with ThreadPoolExecutor(max_workers=limit) as pool:
                 while True:
                     # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
                     while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
+                        if self.quarantine():
+                            result = 1
                         day = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))().date()
                         pending = sorted(self.items('pending'), key=lambda x: weekly_scorecard.queue_order(x[1], day))
                         pending = [(p, j) for p, j in pending if j['id'] not in attempted and only in (None, j['id']) and j.get('next_try_at', 0) <= time.time()]
@@ -649,8 +709,12 @@ class Queue:
                             self.move(path, 'failed', job)
                             result = 1
                             continue
+                        signature = input_signature(job['args'])
+                        seen = checked.get(job['id'])
+                        fresh = not (signature and seen and seen[:2] == (signature, json.dumps(job, sort_keys=True)))
+                        before = json.dumps(job, sort_keys=True)
                         try:
-                            job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
+                            job['args'], job['est_cu'] = seen[2:] if not fresh else validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
                         except Exception as exc:
                             if code_version() != version:      # 可能只係舊規則唔識新單，留返下一轉
                                 break
@@ -659,7 +723,7 @@ class Queue:
                             result = 1
                             continue
                         try:
-                            valid = hashes(job['args']) == self.expected_hashes(job)
+                            valid = not fresh or hashes(job['args']) == self.expected_hashes(job)
                             reason = 'input sha256 changed or unavailable'
                         except Exception as exc:
                             valid = False
@@ -669,6 +733,7 @@ class Queue:
                             self.move(path, 'failed', job)
                             result = 1
                             continue
+                        checked[job['id']] = (signature, before, job['args'], job['est_cu'])
                         names = self.sessions() if futures else []
                         if names is None:
                             attempted.discard(job['id'])       # 有工跑緊先會問；讀唔到就等一陣再試
@@ -679,10 +744,15 @@ class Queue:
                         cap = MACHINE_CAP
                         if job['args'].get('job_category') not in PRERACE_CATEGORIES:
                             cap -= touches_reserved(now, job['args']['timeout'])
-                        if futures and usage and usage['balance'] >= MIN_BALANCE and occupied >= cap:
-                            attempted.discard(job['id'])       # 只係暫時冇機位：等手上嗰部完，唔好成批留到下一轉
-                            break
-                        if not usage or usage['balance'] < MIN_BALANCE or occupied >= cap:
+                        why = ('讀唔到 Colab 用量' if not usage else f"餘額 {usage['balance']:.0f} 點，少過 {MIN_BALANCE}" if usage['balance'] < MIN_BALANCE
+                               else f'冇機位（用緊 {occupied}，上限 {cap}）' if occupied >= cap else None)
+                        if why:
+                            print(f"⏳ {job['id']} 未開：{why}", flush=True)
+                            if futures:
+                                attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
+                                break
+                            if not usage or usage['balance'] < MIN_BALANCE:
+                                break                          # 逐張試都一樣，下一轉再嚟
                             continue
                         if code_version() != version or time.monotonic() >= stop_taking:
                             break
@@ -690,6 +760,12 @@ class Queue:
                         if not start:
                             result = 1
                             break
+                        try:                                   # 掃檔要幾分鐘：期間取消咗或者改咗就唔好照舊開
+                            if json.loads(path.read_text()) != json.loads(before):
+                                attempted.discard(job['id'])
+                                continue
+                        except (OSError, ValueError):
+                            continue
                         # 上次寫完 pending 未搬去 running 就死機：嗰次未開工但已扣咗一次，唔再扣。
                         counted = job.get('move_to') == 'running'
                         for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected'):
@@ -902,8 +978,11 @@ def tick(q, send=notify):
         atomic(latest, doc)
         return rc
 
+    broken = []
+
     def snapshot():
         with q.lock():
+            broken.extend(q.quarantine())
             return {**{s: {j['id']: j for _, j in q.items(s)} for s in STATES}, 'cu': q.total()}
 
     stop = threading.Event()
@@ -914,7 +993,7 @@ def tick(q, send=notify):
 
     try:
         before = snapshot()
-        doc.setdefault('reported', [*before['done'], *before['failed']])     # 第一次：舊單唔補發
+        doc.setdefault('reported', [i for i in (*before['done'], *before['failed']) if i not in broken])     # 第一次：舊單唔補發
         rc, after = 0, before
         if before['pending'] or before['running'] or (q.root / 'blocked.json').exists():
             atomic(latest, doc)
@@ -934,7 +1013,7 @@ def tick(q, send=notify):
         doc['pending'] = len(after['pending'])
         if (q.root / 'blocked.json').exists():
             return finish('blocked', 3, ('blocked', '隊列停咗：核實唔到上一部 Colab 機已經停。下次會自動再核實；未核實之前唔會開新工。'))
-        if set(after['failed']) - set(before['failed']):
+        if broken or set(after['failed']) - set(before['failed']):
             return finish('failed', rc or 1)
         if after['pending']:
             usage = q.usage()
