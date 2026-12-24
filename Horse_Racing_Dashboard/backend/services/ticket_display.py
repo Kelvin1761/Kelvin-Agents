@@ -156,6 +156,7 @@ def _hk_quotes(doc, number, dist, field):
     source = doc["races"][number]
     from hkjc_exotic_shadow import matching_field
     if (number in (doc.get("quote_vetoes") or {}) or number in doc.get("failed_races", ())
+            or number in doc.get("excluded_races", ())
             or not matching_field(source, field.items())):
         raise ValueError("replaced runner")
     # Keep the old archive visible only when its marginals still match.

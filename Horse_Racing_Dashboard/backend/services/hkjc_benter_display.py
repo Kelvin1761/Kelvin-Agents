@@ -57,10 +57,14 @@ def _summarize_hkjc_skips(rows, skip_kinds):
         return None
     latest_day = max(d for d, _ in dated)
     counts = {}
-    for d, r in dated:
+    latest = {}  # 每場只計最後一個原因；帳只加唔改，舊錯誤之後可能已有正式剔出。
+    for i, (d, r) in enumerate(dated):
         if d == latest_day and r.get('kind') in skip_kinds:
             reason = r.get('reason') if isinstance(r.get('reason'), str) and r.get('reason') else r.get('kind')
-            counts[reason] = counts.get(reason, 0) + 1
+            race = r.get('race')
+            latest[(r.get('venue'), str(race)) if race is not None else i] = reason
+    for reason in latest.values():
+        counts[reason] = counts.get(reason, 0) + 1
     if not counts:
         return None
     return skip_summary(counts)

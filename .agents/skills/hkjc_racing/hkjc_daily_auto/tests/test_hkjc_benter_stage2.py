@@ -669,3 +669,78 @@ def test_backfill_before_switch_and_cross_day_retry(tmp_path, monkeypatch):
     assert m.main(['--backfill-from', '2026-12-16', '--data-root', str(tmp_path)]) == 0
     assert not [r for r in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
                 if r.get('kind') == 'seal' and r.get('code_version') == m.WIN_CODE_VERSION]
+
+
+def _dead_heat_rows(second='1 平頭馬'):
+    return {'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1,
+                  'results': [{'horse_no': '1', 'horse_name': '甲', 'pos': '1 平頭馬'},
+                              {'horse_no': '2', 'horse_name': '乙', 'pos': second}]}}
+
+
+def test_official_dead_heat_is_excluded_not_an_error(tmp_path, monkeypatch):
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    official = meeting / '全日賽果.json'
+    output = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    # 兩隻都要官方寫明平頭；淨係撞咗兩個第一仍然係錯誤。
+    official.write_text(json.dumps(_dead_heat_rows('1'), ensure_ascii=False))
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    assert [r['kind'] for r in m._read_records(output)] == ['seal', 'settle_error']
+    # 未確認賽果唔准剔出。
+    provisional = _dead_heat_rows()
+    provisional['1']['provisional'] = True
+    official.write_text(json.dumps(provisional, ensure_ascii=False))
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    assert [r['kind'] for r in m._read_records(output)] == ['seal', 'settle_error']
+    official.write_text(json.dumps(_dead_heat_rows(), ensure_ascii=False))
+    for _ in range(2):
+        assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 0
+    rows = m._read_records(output)
+    assert [(r['kind'], r.get('reason')) for r in rows[1:]] == [
+        ('settle_error', 'missing or ambiguous winner'), ('void', 'dead_heat_winner')]
+    assert m.verify_dead_heat(tmp_path, rows[0])
+    changed = _dead_heat_rows()
+    changed['1']['results'][1]['horse_name'] = '丙'
+    official.write_text(json.dumps(changed, ensure_ascii=False))
+    assert not m.verify_dead_heat(tmp_path, rows[0])
+    for key, value in (('racedate', '2026-12-17'), ('venue', 'ShaTin'), ('race_no', 2)):
+        wrong = _dead_heat_rows()
+        wrong['1'][key] = value
+        official.write_text(json.dumps(wrong, ensure_ascii=False))
+        assert not m.verify_dead_heat(tmp_path, rows[0])
+    # 官方之後改做單一冠軍：唔准報已結算，要留錯誤。
+    single = _dead_heat_rows('2')
+    single['1']['results'][0]['pos'] = '1'
+    official.write_text(json.dumps(single, ensure_ascii=False))
+    assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 0
+    last = m._read_records(output)[-1]
+    assert (last['kind'], last['reason']) == ('settle_error', 'official_result_changed_after_dead_heat')
+    size = output.stat().st_size
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    assert output.stat().st_size == size  # 重跑唔會愈寫愈長
+
+
+def test_provisional_dead_heat_after_result_stays_an_error(tmp_path, monkeypatch):
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 1
+    rows = _dead_heat_rows()
+    rows['1']['provisional'] = True
+    (meeting / '全日賽果.json').write_text(json.dumps(rows, ensure_ascii=False))
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    assert m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[-1]['kind'] == 'settle_error'
+
+
+def test_correction_with_scratching_after_dead_heat_is_recorded(tmp_path, monkeypatch):
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    output = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    (meeting / '全日賽果.json').write_text(json.dumps(_dead_heat_rows(), ensure_ascii=False))
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    rows = m._read_records(output)
+    rows[-1]['race'] = '1'
+    output.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+    changed = _dead_heat_rows()
+    changed['1']['results'][0]['pos'] = '1'
+    changed['1']['results'][1]['pos'] = 'WV'
+    (meeting / '全日賽果.json').write_text(json.dumps(changed, ensure_ascii=False))
+    assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 0
+    last = m._read_records(output)[-1]
+    assert (last['kind'], last['reason']) == ('settle_error', 'official_result_changed_after_dead_heat')

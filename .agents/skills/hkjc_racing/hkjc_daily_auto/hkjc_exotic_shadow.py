@@ -17,7 +17,7 @@ _SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
 if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 from hkjc_scratch_status import classify
-from hkjc_result_position import result_position, is_unsealed_withdrawal  # noqa: E402
+from hkjc_result_position import result_position, is_confirmed_race, reserve_substitution_field, is_unsealed_withdrawal  # noqa: E402
 from hkjc_benter_stage2 import normalize_horse_name, official_result_file
 
 
@@ -597,6 +597,23 @@ def capture_exotic_prices(meeting, race_date, venue_code, getter=None):
         venue_code=code, label=None, getter=getter)
 
 
+def confirmed_reserve_substitution(meeting, day, number, record, names):
+    """Final result and the scored card must independently name the same new field."""
+    import json
+    if not is_confirmed_race(record, day, meeting.name[11:], number):
+        return False
+    field = reserve_substitution_field(record['results'], names)
+    if field is None:
+        return False
+    try:
+        logic = json.loads((meeting / f'Race_{int(number)}_Logic.json').read_text(encoding='utf-8'))
+        return (str(logic['race_analysis']['race_number']) == str(number)
+                and matching_field({'horse_numbers': [int(n) for n in field], 'horse_names': field},
+                                   logic['horses'].items()))
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return False
+
+
 def run_for_meeting(meeting_dir):
     """Seal a forward-only meeting forecast, then attach results when available.
 
@@ -746,11 +763,16 @@ def run_for_meeting(meeting_dir):
             info["history"] = history_status
         if not any(meeting.glob('*全日賽果.json')):
             write(doc)
+            if doc.get('excluded_races'):
+                # 剔出要有官方檔撐住；檔案唔見咗就報錯，檔案返嚟會重新結算。
+                doc.setdefault('settlement', {'rows': []})['status'] = 'settle_error'
+                write(doc)
             status = 'sealed' if 'settlement' not in doc else 'settled'
             if (doc.get('settlement') or {}).get('status') == 'settle_error':
                 status = 'settle_error'
             return {'status': status, **info}
         doc.pop('failed_races', None)
+        doc.pop('excluded_races', None)
         try:
             if meeting.name != f'{day}_{meeting.name[11:]}':
                 raise ValueError('invalid meeting identity')
@@ -763,18 +785,29 @@ def run_for_meeting(meeting_dir):
         dividends = _dividends(meeting, day, result_file)
         settled = []
         invalid = []
+        excluded = {}
         for number, race in doc['races'].items():
             field = race['horse_numbers']
             rows, scratches, numbers = [], [], []
             try:
                 names = race['horse_names']
-                if set(names) != {str(n) for n in field} or any(
+                if any(type(n) is not int for n in field) or len(field) != len(set(field)) or set(names) != {str(n) for n in field} or any(
                         not isinstance(name, str) or not normalize_horse_name(name) for name in names.values()):
                     raise ValueError('invalid sealed runner identities')
+                if any(len(row['combination']) != (3 if pool == 'TRIO' else 2)
+                       or len(set(row['combination'])) != len(row['combination'])
+                       or any(type(n) is not int for n in row['combination'])
+                       or not set(row['combination']).issubset(field)
+                       for pool, data in race['pools'].items() for row in data['rows']):
+                    raise ValueError('invalid sealed combinations')
                 record = results[str(number)]
                 if (not isinstance(record, dict) or not isinstance(record.get("results"), list)
                         or record.get("provisional", False) is not False):
                     raise ValueError('not a confirmed result')
+                if confirmed_reserve_substitution(meeting, day, number, record, names):
+                    # 後備馬頂替咗封印馬嘅號碼：預測嘅陣容冇跑過，成場剔出，唔計中亦唔計錯。
+                    excluded[number] = 'reserve_substitution'
+                    continue
                 for raw in record['results']:
                     if is_unsealed_withdrawal(raw, names.values()):
                         continue
@@ -807,12 +840,6 @@ def run_for_meeting(meeting_dir):
             top.sort(key=lambda r: r['placing'])
             winners = {'Q': set(r['horse_no'] for r in top[:2]), 'QP': set(r['horse_no'] for r in top),
                        'TRIO': set(r['horse_no'] for r in top)}
-            if any(len(row['combination']) != (3 if pool == 'TRIO' else 2)
-                   or len(set(row['combination'])) != len(row['combination'])
-                   or not set(row['combination']).issubset(field)
-                   for pool, data in race['pools'].items() for row in data['rows']):
-                invalid.append(number)
-                continue
             for pool, data in race['pools'].items():
                 for row in data['rows']:
                     combo = sorted(row['combination'])
@@ -822,6 +849,9 @@ def run_for_meeting(meeting_dir):
                                     'race': int(number), 'pool': pool, 'combo': combo,
                                     'hit': hit, 'dividend': dividends.get((int(number), pool, tuple(combo))) if hit else None,
                                     'status': 'void' if void else 'settled'})
+        if excluded:
+            doc['excluded_races'] = excluded
+            info['excluded_races'] = excluded
         if invalid:
             doc['failed_races'] = invalid
             doc['settlement'] = {'status': 'settle_error', 'rows': settled}

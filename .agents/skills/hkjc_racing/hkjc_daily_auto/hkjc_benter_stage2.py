@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from hkjc_result_position import result_position, normalize_horse_name, is_unsealed_withdrawal, settlement_conflict
+from hkjc_result_position import result_position, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, settlement_conflict
 
 HK = ZoneInfo("Asia/Hong_Kong")
 WIN_CODE_VERSION = 'hkjc-win-code-v2'
@@ -190,6 +190,10 @@ def model_probabilities(model, races: list[dict], target_day: str, model_id: str
     return dict(zip(abilities, map(float, probs)))
 
 
+class DeadHeatWinner(ValueError):
+    """Officially confirmed dead heat for first; a single-winner rule cannot score it."""
+
+
 def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     """Validate the complete field; return None for an official scratch."""
     if len(runners) < 2 or any(not str(n).isdigit() or not isinstance(name, str) or not name.strip()
@@ -208,6 +212,8 @@ def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     winners = [n for n, row in matched.items() if row.get('placing') == 1]
     if not winners and any(r['status'] == 'scratched' for r in matched.values()):
         raise UnsettledRace('missing winner')
+    if len(winners) > 1 and all(matched[n].get('dead_heat') is True for n in winners):
+        raise DeadHeatWinner('dead_heat_winner')
     if len(winners) != 1:
         raise ValueError('missing or ambiguous winner')
     if any(r['status'] == 'scratched' for r in matched.values()):
@@ -227,6 +233,40 @@ def official_result_file(root, day, venue):
     return files[0]
 
 
+def official_rows(race, sealed_names):
+    """Normalise one official race once for settlement and later verification."""
+    normalized = []
+    for row in race.get('results', []):
+        if is_unsealed_withdrawal(row, sealed_names):
+            continue
+        pos = str(row.get('pos', '')).strip()
+        placing = result_position(pos)
+        normalized.append({'number': str(row.get('horse_no', '')).strip(),
+                           'name': row.get('horse_name'),
+                           'status': 'finished' if placing is not None else result_status(pos),
+                           'placing': placing,
+                           'dead_heat': placing is not None and pos.endswith('平頭馬')})
+    return normalized
+
+
+def verify_dead_heat(root, seal):
+    """True only if the official file still proves a full-field dead heat for first."""
+    race = json.loads(official_result_file(root, seal['date'], seal['venue'])
+                      .read_text(encoding='utf-8')).get(str(seal['race']))
+    if not is_confirmed_race(race, seal['date'], seal['venue'], seal['race']):
+        return False
+    try:
+        names = {str(x['no']): x['name'] for x in seal['runners']}
+        if len(names) != len(seal['runners']):
+            return False
+        match_result(names, official_rows(race, list(names.values())))
+    except DeadHeatWinner:
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
+    return False
+
+
 def verify_win_settlement(root, seal, result):
     """Re-read the official meeting and reject ambiguous or inconsistent wins."""
     day, venue = seal['date'], seal['venue']
@@ -234,16 +274,7 @@ def verify_win_settlement(root, seal, result):
     race = json.loads(result_file.read_text(encoding='utf-8')).get(str(seal['race']))
     if not race:
         raise ValueError('settle_error: missing official race')
-    normalized = []
-    for row in race.get('results', []):
-        if is_unsealed_withdrawal(row, [x['name'] for x in seal['runners']]):
-            continue
-        pos = str(row.get('pos', '')).strip()
-        placing = result_position(pos)
-        normalized.append({'number': str(row.get('horse_no', '')).strip(),
-                           'name': row.get('horse_name'),
-                           'status': 'finished' if placing is not None else result_status(pos),
-                           'placing': placing})
+    normalized = official_rows(race, [x['name'] for x in seal['runners']])
     if sum(row['placing'] == 1 for row in normalized) > 1:
         raise ValueError('settle_error: dead_heat_winner')
     runners = seal['runners']
@@ -318,8 +349,10 @@ def _append_event(path: Path, record: dict) -> bool:
                     if old_key == key:
                         duplicate = True
                     elif (key[3].endswith('settle_error') and old_key[:3] == key[:3]
-                          and old_key[3] == key[3].replace('settle_error', 'result')):
-                        # 已有結果之後再出錯＝新事件，一定要記低，唔可以當舊錯誤去重。
+                          and (old_key[3] == key[3].replace('settle_error', 'result')
+                               or old_key[3] == 'void' and key[3] == 'settle_error'
+                               and old.get('reason') == 'dead_heat_winner')):
+                        # 已有結果或者平頭剔出之後再出錯＝新事件，一定要記低，唔可以當舊錯誤去重。
                         duplicate = False
             if duplicate:
                 return False
@@ -517,21 +550,24 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
                 event = {'date': day, 'venue': venue, 'race': int(number)}
                 try:
                     names = {str(x['no']): x['name'] for x in seal['runners']}
-                    raw_rows = race.get('results', [])
-                    normalized = []
-                    for x in raw_rows:
-                        if is_unsealed_withdrawal(x, names.values()):
-                            continue
-                        pos = str(x.get('pos', '')).strip()
-                        normalized.append({'number': str(x.get('horse_no', '')).strip(),
-                                           'name': x.get('horse_name'),
-                                           'status': 'finished' if result_position(pos) is not None else result_status(pos),
-                                           'placing': result_position(pos)})
+                    normalized = official_rows(race, list(names.values()))
                     winner_no = match_result(names, normalized)
+                    if any(r.get('kind') == 'void' and r.get('reason') == 'dead_heat_winner'
+                           and all(str(r.get(k)) == str(v) for k, v in event.items()) for r in records):
+                        # 官方由平頭改做單一冠軍：帳只加唔改，留紅燈等人手核實，唔當已結算。
+                        raise ValueError('official_result_changed_after_dead_heat')
                     if winner_no is None:
                         _append_event(output, {'kind': 'void', **event, 'reason': 'scratched_after_seal'})
                         continue
                     winner_name = next(x['name'] for x in normalized if x['number'] == winner_no)
+                except DeadHeatWinner as exc:
+                    if is_confirmed_race(race, day, venue, number):
+                        _append_event(output, {'kind': 'void', **event, 'reason': str(exc)})
+                        report['skipped'].append({'race': int(number), 'reason': str(exc)})
+                    else:
+                        _append_event(output, {'kind': 'settle_error', **event, 'reason': 'missing or ambiguous winner'})
+                        report['skipped'].append({'race': int(number), 'reason': 'settle_error'})
+                    continue
                 except UnsettledRace:
                     report['skipped'].append({'race': int(number), 'reason': 'unsettled'})
                     continue

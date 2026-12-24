@@ -60,7 +60,7 @@ SKIP_REASONS = {
     'runner_mismatch': '場次或馬匹對唔上',
     'duplicate_scoring_runners': '場次或馬匹對唔上',
     'duplicate_or_invalid_scoring_runners': '場次或馬匹對唔上',
-    'scratched_after_seal': '退賽',
+    'scratched_after_seal': '退賽', 'dead_heat_winner': '平頭冠軍，唔計',
     'settle_error': '賽果未能核實', 'missing_race': '賽果未能核實',
     'offline': '資料離線', 'snapshot_offline': '資料離線',
 }

@@ -796,7 +796,7 @@ def _au_benter_output_health(root: Path, today: date, lines: list[dict]) -> tupl
 def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
     """Postrace output must cover the latest completed meeting; grace only for first output."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/hkjc_racing/hkjc_daily_auto"))
-    from hkjc_benter_stage2 import HKJC_WIN_V2_SWITCH_DAY, normalize_horse_name, settlement_conflict, verify_win_settlement
+    from hkjc_benter_stage2 import HKJC_WIN_V2_SWITCH_DAY, normalize_horse_name, settlement_conflict, verify_dead_heat, verify_win_settlement
 
     switch_day = date.fromisoformat(HKJC_WIN_V2_SWITCH_DAY)
     path = root / "HKJC_Benter_Stage2.jsonl"
@@ -822,14 +822,33 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
             raise ValueError("empty")
         available = set()
         error_dates = set()
+        # 平頭剔出要一直有官方檔撐住；檔案唔見咗就唔可以靜靜跌出檢查範圍。
+        orphans = {date.fromisoformat(r["date"]) for r in rows
+                   if r.get("kind") == "void" and r.get("reason") == "dead_heat_winner"
+                   and date.fromisoformat(r["date"]) >= switch_day
+                   and (date.fromisoformat(r["date"]), r.get("venue")) not in meetings}
+        error_dates |= orphans
         for day, venue in meetings:
             meeting_rows = [r for r in rows if r.get("date") == day.isoformat() and r.get("venue") == venue]
             seals = [r for r in meeting_rows if r.get("kind") == "seal"]
             results = [r for r in meeting_rows if r.get("kind") == "result"]
             voids = {str(r.get("race")) for r in meeting_rows
                      if r.get("kind") == "void" and r.get("reason") == "scratched_after_seal"}
+            # 平頭冠軍：單一冠軍尺計唔到。每次由官方賽果重新證實先當已剔出，唔淨係信個標記。
+            dead_heats = set()
+            for race_no in {str(r.get("race")) for r in meeting_rows
+                            if r.get("kind") == "void" and r.get("reason") == "dead_heat_winner"}:
+                own = [r for r in meeting_rows if str(r.get("race")) == race_no]
+                kinds = [r.get("kind") for r in own if r.get("kind") in ("seal", "result", "void", "settle_error")]
+                own_seals = [r for r in own if r.get("kind") == "seal"]
+                # 標記之後再有錯、有結果或者第二個 void，都唔算已解決。
+                if (len(own_seals) == 1 and kinds.count("void") == 1 and kinds[-1] == "void"
+                        and "result" not in kinds and verify_dead_heat(root, own_seals[0])):
+                    dead_heats.add(race_no)
+            voids |= dead_heats
             errors = set()
-            for race_no in {str(r.get("race")) for r in meeting_rows if r.get("kind") == "settle_error"}:
+            for race_no in {str(r.get("race")) for r in meeting_rows if r.get("kind") == "settle_error"
+                            or (r.get("kind") == "void" and r.get("reason") == "dead_heat_winner")} - dead_heats:
                 events = [r for r in meeting_rows if str(r.get("race")) == race_no and r.get("kind") in ("seal", "result", "void", "settle_error")]
                 matching_seals = [r for r in events if r.get("kind") == "seal"]
                 matching_results = [r for r in events if r.get("kind") == "result"]
@@ -861,9 +880,9 @@ def _hkjc_benter_win_health(root: Path, today: date) -> tuple[str, str]:
             expected = set(map(str, official))
             if expected and set(pairs) == expected and len(pairs) == len(expected):
                 available.add((day.isoformat(), venue))
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
         return "bad", "HKJC Benter shadow 輸出損壞或空白"
-    recent_days = set(sorted({day for day, _ in meetings}, reverse=True)[:3])
+    recent_days = set(sorted({day for day, _ in meetings} | orphans, reverse=True)[:3])
     if error_dates & recent_days:
         return "bad", "HKJC Benter shadow 結算異常：" + ", ".join(str(d) for d in sorted(error_dates))
     missing = [(d, v) for d, v in meetings if (d.isoformat(), v) not in available]

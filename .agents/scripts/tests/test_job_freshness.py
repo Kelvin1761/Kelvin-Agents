@@ -994,3 +994,34 @@ def test_au_benter_wrong_meeting_venue_fails_even_when_count_matches(tmp_path):
     archived.parent.mkdir()
     meeting.rename(archived)
     assert write([meeting.name, meeting.name]) is None
+
+
+def test_hkjc_benter_dead_heat_needs_official_proof(tmp_path):
+    from datetime import date
+    meeting = tmp_path / '2026-12-23_HappyValley'
+    meeting.mkdir()
+    official = meeting / '全日賽果.json'
+    def results(second='1 平頭馬'):
+        official.write_text(json.dumps({'1': {'racedate': '2026-12-23', 'venue': 'HappyValley', 'race_no': 1, 'results': [
+            {'horse_no': '1', 'horse_name': '甲', 'pos': '1 平頭馬'},
+            {'horse_no': '2', 'horse_name': '乙', 'pos': second}]}}, ensure_ascii=False))
+    base = {'date': '2026-12-23', 'venue': 'HappyValley', 'race': 1}
+    seal = {**base, 'kind': 'seal', 'runners': [{'no': '1', 'name': '甲'}, {'no': '2', 'name': '乙'}]}
+    error = {**base, 'kind': 'settle_error', 'reason': 'missing or ambiguous winner'}
+    void = {**base, 'kind': 'void', 'reason': 'dead_heat_winner'}
+    result = {**base, 'kind': 'result', 'winner_no': '1', 'winner_name': '甲'}
+    def level(*rows):
+        (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        return jf._hkjc_benter_health(tmp_path, date(2026, 12, 24))[0]
+    results()
+    assert level(seal, error, void) == 'ok'
+    assert level(seal, error) == 'bad'
+    assert level(seal, void, result) == 'bad'
+    assert level(seal, void, {**error, 'reason': 'runner identity mismatch'}) == 'bad'
+    assert level({**seal, 'runners': [{'no': '1'}, {'no': '2', 'name': '乙'}]}, void) == 'bad'
+    results('2')
+    assert level(seal, error, void) == 'bad'
+    assert level(seal, void) == 'bad'
+    assert level(seal, {k: v for k, v in void.items() if k != 'date'}) == 'bad'
+    official.unlink()
+    assert level(seal, error, void) == 'bad'

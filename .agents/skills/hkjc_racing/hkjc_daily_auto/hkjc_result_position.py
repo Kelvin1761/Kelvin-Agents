@@ -31,6 +31,65 @@ def is_unsealed_withdrawal(row, sealed_names):
             and normalize_horse_name(name) not in {normalize_horse_name(n) for n in sealed_names})
 
 
+def is_confirmed_race(race, day, venue, number):
+    """Only a final, self-consistent official record may exclude a sealed race.
+
+    剔出一場會令錯誤靜咗，所以身份、確認狀態同名次次序都要齊；平頭標記要同名次人數夾。
+    """
+    try:
+        if (not isinstance(race, dict) or race.get('provisional', False) is not False
+                or race['racedate'] != day or race['venue'] != venue
+                or type(race['race_no']) is not int or str(race['race_no']) != str(number) or not isinstance(race['results'], list)):
+            return False
+        ranks = {}
+        for row in race['results']:
+            rank = result_position(row.get('pos'))
+            if rank is not None:
+                ranks.setdefault(rank, []).append(str(row['pos']).strip().endswith('平頭馬'))
+        expected = 1
+        for rank, flags in sorted(ranks.items()):
+            if rank != expected or any(flag != (len(flags) > 1) for flag in flags):
+                return False
+            expected += len(flags)
+        return expected > 1
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def reserve_substitution_field(rows, sealed):
+    """Return the official {number: name} field when a reserve took a withdrawn
+    sealed runner's number, else None.
+
+    Every changed number must belong to a sealed horse listed officially, once, as an
+    unnumbered withdrawal, and the replacement must be new. Anything else stays an error.
+    """
+    try:
+        names = {str(n): normalize_horse_name(v) for n, v in sealed.items()}
+        if not names or any(not v.strip('-') for v in names.values()) or len(set(names.values())) != len(names):
+            return None
+        withdrawn, actual, shown = set(), {}, {}
+        for row in rows:
+            name = normalize_horse_name(row.get('horse_name'))
+            if is_unsealed_withdrawal(row, ()):
+                if name in withdrawn:
+                    return None
+                withdrawn.add(name)
+                continue
+            number = str(row.get('horse_no', '')).strip()
+            if not name.strip('-') or number in actual or result_position(row.get('pos')) is None:
+                return None
+            actual[number], shown[number] = name, row['horse_name']
+        changed = {n for n in names if actual.get(n) != names[n]}
+        if (changed and set(actual) == set(names) and len(set(actual.values())) == len(actual)
+                and not withdrawn & set(actual.values())
+                and {names[n] for n in changed} == withdrawn & set(names.values())
+                and not {actual[n] for n in changed} & set(names.values())):
+            return shown
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return None
+
+
 def settlement_conflict(events, prefix=''):
     """A later result supersedes earlier errors; a void always conflicts."""
     last_error = -1

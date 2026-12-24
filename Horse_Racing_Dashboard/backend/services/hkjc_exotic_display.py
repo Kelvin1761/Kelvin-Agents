@@ -32,6 +32,7 @@ def attach_exotic(meeting, races_data):
                 forecast = (doc.get('races') or {}).get(number, {})
                 horses = race.get('horses')
                 if (number in vetoes or number in doc.get('failed_races', ()) or
+                        number in doc.get('excluded_races', ()) or
                         race.get('abandoned') or not isinstance(horses, list) or
                         not matching_field(forecast, ((h.get('horse_number'), h) for h in horses))):
                     continue

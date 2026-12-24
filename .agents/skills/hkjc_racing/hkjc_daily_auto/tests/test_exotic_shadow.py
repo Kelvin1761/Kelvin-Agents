@@ -614,3 +614,74 @@ def test_unnumbered_withdrawal_twelve_runner_field(tmp_path, change, expected):
     rows.append(withdrawal)
     (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}, ensure_ascii=False))
     assert shadow.run_for_meeting(meeting)['status'] == expected
+
+
+@pytest.mark.parametrize("change,excluded", [
+    (None, True), ("no_withdrawal", False), ("other_withdrawn", False),
+    ("known_name", False), ("extra_mismatch", False), ("provisional", False), ("unknown_pos", False),
+    ("stranger", False), ("overlap", False), ("twice_withdrawn", False), ("dash_name", False),
+    ("no_winner", False), ("unmarked_tie", False), ("wrong_race_no", False), ("fraction_race_no", False), ("no_card", False),
+])
+def test_only_proven_reserve_substitution_is_excluded(tmp_path, change, excluded):
+    import json
+    meeting, path, source = _two_races(tmp_path)
+    results = {n: {"results": [{"horse_no": str(i), "horse_name": f"Horse {i}", "pos": str(i)}
+                               for i in range(1, 5)]} for n in ("1", "2")}
+    results["2"].update(racedate=meeting.name[:10], venue=meeting.name[11:], race_no=2)
+    rows = results["2"]["results"]
+    rows[3]["horse_name"] = "Reserve"
+    card = {str(i): {"horse_name": f"Horse {i}"} for i in range(1, 4)}
+    card["4"] = {"horse_name": "---" if change == "dash_name" else "Reserve"}
+    if change != "no_card":
+        (meeting / "Race_2_Logic.json").write_text(json.dumps(
+            {"race_analysis": {"race_number": 2}, "horses": card}))
+    gone = {"horse_no": "", "pos": "", "horse_name": "Horse 4", "draw": "---", "lbw": "---",
+            "running_positions": "---", "finish_time": "---", "win_odds": "---"}
+    if change != "no_withdrawal":
+        rows.append(gone)
+    if change == "other_withdrawn":
+        gone["horse_name"] = "Stranger"
+    if change == "known_name":
+        rows[3]["horse_name"] = "Horse 1"
+    if change == "extra_mismatch":
+        rows[2]["horse_name"] = "Another"
+    if change == "provisional":
+        results["2"]["provisional"] = True
+    if change == "unknown_pos":
+        rows[3]["pos"] = "??"
+    if change in ("stranger", "dash_name"):
+        rows[3]["horse_name"] = "Nobody" if change == "stranger" else "---"
+    if change == "overlap":
+        rows.append({**gone, "horse_name": "Reserve"})
+    if change == "twice_withdrawn":
+        rows.append(dict(gone))
+    if change == "no_winner":
+        rows[0]["pos"] = "5"
+    if change == "unmarked_tie":
+        rows[1]["pos"] = "1"
+    if change == "wrong_race_no":
+        results["2"]["race_no"] = 3
+    if change == "fraction_race_no":
+        results["2"]["race_no"] = 2.7
+    (meeting / "全日賽果.json").write_text(json.dumps(results))
+    out = shadow.run_for_meeting(meeting)
+    doc = json.loads(path.read_text())
+    assert doc["prediction"] == source["prediction"]
+    assert [x["race"] for x in doc["settlement"]["rows"]] == [1, 1, 1]
+    if excluded:
+        assert out["status"] == "settled"
+        assert doc["excluded_races"] == {"2": "reserve_substitution"} and "failed_races" not in doc
+        (meeting / "全日賽果.json").unlink()  # 證據唔見咗，唔准繼續當已結算
+        saved = path.read_text()
+        only = json.loads(saved)
+        only.pop("settlement")  # 全日場次都剔出時冇結算欄
+        path.write_text(json.dumps(only))
+        assert shadow.run_for_meeting(meeting)["status"] == "settle_error"
+        path.write_text(saved)
+        assert shadow.run_for_meeting(meeting)["status"] == "settle_error"
+        assert json.loads(path.read_text())["settlement"]["status"] == "settle_error"
+        (meeting / "全日賽果.json").write_text(json.dumps(results))
+        assert shadow.run_for_meeting(meeting)["status"] == "settled"
+    else:
+        assert out["status"] == "settle_error"
+        assert doc["failed_races"] == ["2"] and "excluded_races" not in doc
