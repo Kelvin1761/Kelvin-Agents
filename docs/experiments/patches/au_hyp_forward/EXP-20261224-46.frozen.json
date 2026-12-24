@@ -1,0 +1,50 @@
+{
+ "experiment": "EXP-20261224-46",
+ "hypothesis": "今輪最近一課試閘名次（對同場有試閘嘅馬）（EXP-20261224-22／D10）",
+ "terms": [
+  {
+   "key": "trial_1_frac",
+   "kind": "gap",
+   "name": "trial_1_frac",
+   "op": "",
+   "value": 0.0,
+   "lower_exclusive": null,
+   "bin": ""
+  }
+ ],
+ "fit": {
+  "source": "/Volumes/Kelvin Hardisk 1/WongChoi-Archive/scratch/au-trial-20261214/base.json",
+  "source_sha256": "574e282b292e3cf15c7688cd39864f55e1ee799b6179bb21df98a43fc77dd84f",
+  "since": "2026-08-05",
+  "until": "2026-11-23",
+  "eligible_races_before_snapshot_filter": 4213,
+  "races": 4213,
+  "runners": 40409,
+  "days": 110,
+  "shape": "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k",
+  "a": -0.010008698961523147,
+  "alpha": 0.08414277132060947,
+  "gamma": 1.131055034790961,
+  "beta": {
+   "trial_1_frac": -1.7814295518331043
+  },
+  "gap_nonzero_share": {
+   "trial_1_frac": 0.15753916206785618
+  },
+  "indicator_coverage": {},
+  "reference_without_terms": {
+   "a": -0.009987347408134329,
+   "alpha": 0.08447194052310725,
+   "gamma": 1.1254558981589058
+  },
+  "in_sample_logloss": {
+   "without": 0.551581015188115,
+   "with": 0.5495979893060775,
+   "note": "in-sample，只供參考；唔係證據"
+  }
+ },
+ "weights": {
+  "trial_1_frac": -21.171510325531322
+ },
+ "unit": "ability 分 / term 單位（z = 場內 SD；ind = 0／1）"
+}

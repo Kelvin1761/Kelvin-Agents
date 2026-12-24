@@ -31,18 +31,25 @@ FIT_UNTIL = "2026-11-25"      # 舊 arm 預設；新 arm 用 --until 明寫
 _CTX = {}
 
 
-def _snapshot_logic(race, arm):
-    """新 arm（EXP-20261201+）：欄位由**賽前快照** Race_N_Logic.json 抽（同 forward 一份 `load_logic_fields`）。
-    冇賽前快照 → None（成場唔用，同 forward 一樣）。"""
+def _meetings():
+    """場次名 → 資料夾；兩種讀法共用，邊個先行都得。"""
     from pathlib import Path
     if "meetings" not in _CTX:
         sys.path.insert(0, str(REPO / ".agents/skills/shared_racing/scripts"))
         from corpus_paths import meeting_dirs
         from wongchoi_paths import AU_RACING
         _CTX["meetings"] = {m.name: m for m in meeting_dirs(Path(AU_RACING))}
+    return _CTX["meetings"]
+
+
+def _snapshot_logic(race, arm):
+    """新 arm（EXP-20261201+）：欄位由**賽前快照** Race_N_Logic.json 抽（同 forward 一份 `load_logic_fields`）。
+    冇賽前快照 → None（成場唔用，同 forward 一樣）。"""
+    from pathlib import Path
+    if "snap" not in _CTX:
         _CTX["core"] = F.H1._core()
         _CTX["snap"] = {}
-    m = _CTX["meetings"].get(race["meeting"])
+    m = _meetings().get(race["meeting"])
     if m is None:
         return None
     if m.name not in _CTX["snap"]:
@@ -58,9 +65,31 @@ def _snapshot_logic(race, arm):
     return logic or None
 
 
+def _corpus_trials(race, arm):
+    """fg_trials 要 2026-10 中先有落盤，舊快照冇；所以由語料 Formguide 用引擎自己嘅 `refresh_trial_runs` 重算
+    （只收今場日期之前嘅課，同 live 一份 code）。冇 Logic／Formguide → None（成場唔用）。"""
+    from au_racing_engine.data_prep import refresh_trial_runs
+    m = _meetings().get(race["meeting"])
+    path = m / f"Race_{race['race']}_Logic.json" if m else None
+    if path is None or not path.exists():
+        return None
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc.setdefault("race_analysis", {})["race_number"] = int(race["race"])
+    if not refresh_trial_runs(doc, m / f"{race['date'][5:]} Race {race['race']} Facts.md"):
+        return None
+    out = {}
+    for key, h in doc["horses"].items():
+        out[int(float(h.get("horse_number") or key))] = {f: F._logic_value(h, f, doc["race_analysis"]) for f in arm.logic_fields}
+    return out
+
+
 def field_rows(race, arm=None):
     if arm is not None and arm.id >= "EXP-20261201":
-        logic = _snapshot_logic(race, arm)
+        key = (arm.id, race["meeting"], race["race"])
+        cache = _CTX.setdefault("logic", {})
+        if key not in cache:
+            cache[key] = _corpus_trials(race, arm) if "trial_1_frac" in arm.logic_fields else _snapshot_logic(race, arm)
+        logic = cache[key]
         if logic is None:
             return None
         return [dict(row["features"], **logic.get(row["n"], {f: None for f in arm.logic_fields})) for row in race["rows"]]
@@ -96,11 +125,13 @@ def main():
     races = [r for r in races if all(f in row["features"] for row in r["rows"] for f in arm.z_leaves)]
     keys = [t.key for t in arm.terms]
     Xs, Ys, cover = [], [], {k: 0.0 for k in keys}
+    nonzero = {k: 0 for k in keys}
     for r in races:
         x, y = L._xy(r, version="v2")
         vals = F.term_values(arm, field_rows(r, arm))
         for k in keys:
             cover[k] += float(np.abs(vals[k]).sum()) if arm.terms[keys.index(k)].kind == "ind" else 0.0
+            nonzero[k] += int((vals[k] != 0).sum()) if arm.terms[keys.index(k)].kind == "gap" else 0
         # forward 將 shift 加落 ability，判決尺再減場均 → 等於 term 場內置中；fit 要用同一個定義
         Xs.append(np.column_stack([x] + [vals[k] - vals[k].mean() for k in keys]))
         Ys.append(y)
@@ -123,6 +154,7 @@ def main():
                 "shape": "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k",
                 "a": float(a0), "alpha": float(alpha), "gamma": float(gamma),
                 "beta": {k: float(v) for k, v in zip(keys, b)},
+                "gap_nonzero_share": {k: nonzero[k] / len(Y) for k in keys if nonzero[k]},
                 "indicator_coverage": {k: cover[k] / len(Y) for k in keys if cover[k]},
                 "reference_without_terms": {"a": float(ref[0]), "alpha": float(ref[1]), "gamma": float(ref[2])},
                 "in_sample_logloss": {"without": ll(list(ref), [0, 1]),

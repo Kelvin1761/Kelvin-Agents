@@ -32,7 +32,8 @@ def _locks_in_tmp(tmp_path, monkeypatch):
 def _row(rng, i, k):
     return {"n": i + 1, "name": f"H{k}-{i}", "ability": float(rng.normal(60, 3)),
             "jockey_score": float(rng.normal(60, 5)), "trainer_score": float(rng.normal(60, 5)),
-            "days_since_last": float(rng.choice([7, 21, 35, 120])), "sp": float(rng.uniform(2, 30))}
+            "days_since_last": float(rng.choice([7, 21, 35, 120])),
+            "trial_1_frac": [None, 0.2, 0.5, 1.0][int(rng.integers(4))], "sp": float(rng.uniform(2, 30))}
 
 
 def _races(arm, start, days, per_day, seed=0, n=8):
@@ -98,6 +99,62 @@ def test_shift_is_computed_on_full_prerace_field():
     rows = [{"ability": 60.0, "days_since_last": d} for d in (7, 30, 120, None)]
     F.score_field(H3, rows, {"spell90": -2.0, "backup14": 1.0})
     assert [x["cand_ability"] for x in rows] == [61.0, 60.0, 58.0, 60.0]
+
+
+TRIAL = F.ARMS["EXP-20261224-46"]
+
+
+def _trial_horse(trials, last=""):
+    return {"_data": {"fg_trials": trials, "fg_last_formal_date": last}}
+
+
+@pytest.mark.parametrize("trials,last,want", [
+    ([{"date": "2026-12-01", "finish_pos": 2, "starters": 8}], "2026-11-01", 0.25),
+    ([{"date": "2026-10-01", "finish_pos": 2, "starters": 8}], "2026-11-01", None),          # 上一輪嘅試閘唔計
+    ([{"date": "2026-11-01", "finish_pos": 2, "starters": 8}], "2026-11-01", None),          # 同日 = 唔係之後
+    ([{"date": "2026-12-01", "finish_pos": 3, "starters": 6}], "", 0.5),                     # 初出馬
+    ([{"date": "2026-11-20", "finish_pos": 1, "starters": 8},                                # 次序唔影響，揀最近一課
+      {"date": "2026-12-01", "finish_pos": 6, "starters": 8}], "2026-11-01", 0.75),
+    ([{"date": "2026-12-01", "finish_pos": None, "starters": 8},                             # 最近一課名次不明唔退去舊課
+      {"date": "2026-11-20", "finish_pos": 1, "starters": 8}], "2026-11-01", None),
+    ([{"date": "2026-12-01", "finish_pos": 9, "starters": 8}], "", None),
+    ([{"date": "2026-12-01", "finish_pos": 1, "starters": None}], "", None),
+    ([], "", None), (None, "", None), ("壞", "", None),
+])
+def test_trial_1_frac_field(trials, last, want):
+    assert F._logic_value(_trial_horse(trials, last), "trial_1_frac") == want
+
+
+def test_trial_gap_term_centres_on_horses_with_a_value():
+    def shifts(values):
+        rows = [{"ability": 60.0, "trial_1_frac": v} for v in values]
+        F.score_field(TRIAL, rows, {"trial_1_frac": -10.0})
+        return [round(x["cand_ability"] - 60.0, 9) for x in rows]
+    assert shifts([0.2, None, 0.6]) == [2.0, 0.0, -2.0]          # 名次好加分；冇試閘嘅馬唔郁
+    assert shifts([0.2, None, None]) == [0.0, 0.0, 0.0]          # 同場得一匹有值 = 冇得比
+    assert shifts([None, None]) == [0.0, 0.0]
+
+
+def test_trial_arm_registration_is_the_approved_plan():
+    assert (TRIAL.start, TRIAL.target_days, TRIAL.target_races) == ("2026-12-26", 80, 2500)
+    assert TRIAL.logic_fields == ("trial_1_frac",) and TRIAL.z_leaves == ()
+    assert TRIAL.id not in F.CORRECTION_FAMILY and F.load_frozen(TRIAL)["trial_1_frac"] < 0
+
+
+def test_trial_field_reads_what_the_engine_stores(tmp_path):
+    """同引擎 `refresh_trial_runs` 接駁：今場當日／之後嘅試閘唔會入到嚟。"""
+    from au_racing_engine import data_prep as D
+    meeting = tmp_path / "2026-12-26 Test Race 1-1"
+    meeting.mkdir()
+    entries = [{"date": d, "finish_pos": f, "starters": 8, "is_trial": t} for d, f, t in
+               [("2026-12-26", 1, True), ("2026-12-10", 4, True), ("2026-11-01", 5, False), ("2026-10-01", 1, True)]]
+    (meeting / "12-26 Race 1 Formguide.md").write_text("[1] Horse A (1)\n", encoding="utf-8")
+    doc = {"race_analysis": {"race_number": 1}, "horses": {"1": {"horse_number": 1}}}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(D, "_parse_formguide_entries", lambda *a: entries)
+        D.refresh_trial_runs(doc, meeting / "12-26 Race 1 Facts.md")
+    (meeting / "Race_1_Logic.json").write_text(json.dumps(doc), encoding="utf-8")
+    assert F.load_logic_fields(meeting, 1, TRIAL.logic_fields) == {1: {"trial_1_frac": 0.5}}
 
 
 # 3. 盲測、計數
@@ -195,6 +252,138 @@ def test_collect_reads_logic_days_and_full_field(tmp_path):
     assert races == [] and info["skipped_races"] == 1                                 # 冇 Logic = 成場唔要
     (r2,), _ = F.collect_meeting(H2, m, FakeCore(snap), F.load_frozen(H2))            # H2 唔使 Logic
     assert len(r2["rows"]) == 3
+
+
+def _trial_meeting(tmp_path):
+    m = tmp_path / "2026-12-01 Randwick Race 1-8"
+    snap = tmp_path / "snap"
+    m.mkdir()
+    snap.mkdir()
+    horses = {str(i): dict(_trial_horse([{"date": "2026-11-20", "finish_pos": p, "starters": 10}] if p else []),
+                           horse_number=str(i)) for i, p in zip((1, 2, 3, 4), (1, 5, None, 9))}
+    (snap / "Race_1_Logic.json").write_text(json.dumps({"horses": horses}), encoding="utf-8")
+    (snap / "manifest.json").write_text(json.dumps({"files": []}), encoding="utf-8")
+    return m, snap
+
+
+def test_trial_arm_uses_full_prerace_field(tmp_path):
+    m, snap = _trial_meeting(tmp_path)
+    (r,), _ = F.collect_meeting(TRIAL, m, FakeCore(snap), {"trial_1_frac": -10.0})
+    # 4 號冇賽果，但同場平均（0.1、0.5、0.9 → 0.5）要計埋佢
+    assert [round(x["cand_ability"], 6) for x in r["rows"]] == [65.0, 62.0, 63.0]
+
+
+@pytest.mark.parametrize("start,kept", [
+    ("2026-11-30T22:29:00+00:00", 0),           # 快照 22:30 UTC 發佈，已開跑
+    ("2026-11-30T22:30:00+00:00", 0),           # 同一刻都唔收
+    ("2026-11-30T22:31:00Z", 1),
+    (1796077740, 0), ("1796077860", 1),         # 舊檔用 epoch 秒：22:29／22:31 UTC
+    ("壞", 1), (None, 1),                        # 冇開跑時間 → 只靠 11:30 截止
+])
+def test_trial_arm_drops_races_already_started(tmp_path, start, kept):
+    m, snap = _trial_meeting(tmp_path)
+    (snap / "Race_Start_Times.sealed.json").write_text(json.dumps({"races": {"1": start}}), encoding="utf-8")
+    races, info = F.collect_meeting(TRIAL, m, FakeCore(snap), {"trial_1_frac": -10.0})
+    assert len(races) == kept and info["skipped_races"] == 1 - kept
+
+
+def test_start_times_are_filled_race_by_race(tmp_path):
+    m, snap = _trial_meeting(tmp_path)                             # 封存時間表得第 2 場，第 1 場要由場次資料夾補
+    (snap / "Race_Start_Times.sealed.json").write_text(json.dumps({"races": {"2": "2026-12-01T01:00:00Z"}}), encoding="utf-8")
+    (m / "Race_Start_Times.json").write_text(
+        json.dumps({"races": {"1": "2026-11-30T22:00:00Z", "2": "2026-12-01T02:00:00Z"}}), encoding="utf-8")
+    got = F.snapshot_start_times(snap, m)
+    assert got[2].hour == 1 and got[1].hour == 22                  # 兩份都有就取最早
+    races, info = F.collect_meeting(TRIAL, m, FakeCore(snap), {"trial_1_frac": -10.0})
+    assert races == [] and info["skipped_races"] == 1
+
+
+def test_wrong_day_start_time_does_not_hide_the_right_one(tmp_path):
+    m, snap = _trial_meeting(tmp_path)
+    (snap / "Race_Start_Times.sealed.json").write_text(json.dumps({"races": {}}), encoding="utf-8")
+    (snap / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": "2026-12-01T22:00:00Z"}}), encoding="utf-8")
+    (m / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": "2026-11-30T22:00:00Z"}}), encoding="utf-8")
+    assert F.snapshot_start_times(snap, m)[1].day == 30            # 快照誤記翌日 → 用場次資料夾嗰個
+    races, info = F.collect_meeting(TRIAL, m, FakeCore(snap), {"trial_1_frac": -10.0})
+    assert races == [] and info["skipped_races"] == 1
+
+
+@pytest.mark.parametrize("sealed,kept", [("2026-11-30T22:30:01+00:00", 1), ("2026-11-30T22:31:00+00:00", 0)])
+def test_race_that_jumps_while_sealing_is_dropped(tmp_path, sealed, kept):
+    m, snap = _trial_meeting(tmp_path)                             # 22:30 建立、22:31 開跑
+    (snap / "manifest.json").write_text(json.dumps({"sealed_completed_at": sealed}), encoding="utf-8")
+    (m / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": "2026-11-30T22:31:00Z"}}), encoding="utf-8")
+    races, info = F.collect_meeting(TRIAL, m, FakeCore(snap), {"trial_1_frac": -10.0})
+    assert len(races) == kept and info["skipped_races"] == 1 - kept
+
+
+def test_snapshot_sealed_after_the_cutoff_is_dropped(tmp_path):
+    m, snap = _trial_meeting(tmp_path)                             # 冇開跑時間，淨係靠截止
+    cutoff = FakeCore(snap).select_prerace_snapshot(m, "au")[2]
+    for late, source in ((-1, "snapshot"), (0, "no_snapshot"), (1, "no_snapshot")):
+        sealed = (cutoff + timedelta(seconds=late)).isoformat()
+        (snap / "manifest.json").write_text(json.dumps({"sealed_completed_at": sealed}), encoding="utf-8")
+        assert F.collect_meeting(TRIAL, m, FakeCore(snap), {"trial_1_frac": -10.0})[1]["source"] == source
+
+
+def test_wrong_venue_time_does_not_hide_the_right_one(tmp_path):
+    m, snap = _trial_meeting(tmp_path)                             # 快照誤用另一個馬場嘅下晝時間
+    (snap / "Race_Start_Times.json").write_text(
+        json.dumps({"venue": "Ascot", "races": {"1": "2026-12-01T05:00:00Z"}}), encoding="utf-8")
+    (m / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": "2026-11-30T22:00:00Z"}}), encoding="utf-8")
+    races, info = F.collect_meeting(TRIAL, m, FakeCore(snap), {"trial_1_frac": -10.0})
+    assert races == [] and info["skipped_races"] == 1
+
+
+@pytest.mark.parametrize("name,value,hour", [
+    ("2026-12-02 Ascot Race 1-8", "2026-12-02T13:30:00Z", 13),     # 柏斯夜場：當地仍係 12-02，悉尼已過午夜
+    ("2026-12-02 Randwick Race 1-8", "2026-12-02T13:30:00Z", None),
+    ("2026-12-02 Randwick Race 1-8", "2026-12-02T11:30:00", 0),    # 冇時區 = 當地時間
+    ("2026-12-02 Ascot Race 1-8", "2026-12-02T11:30:00", 3),
+    ("2026-12-02 Nowhere Race 1-8", "2026-12-02T03:00:00Z", 3),    # 認唔到馬場用悉尼
+])
+def test_start_times_use_the_track_local_day(tmp_path, name, value, hour):
+    m = tmp_path / name
+    m.mkdir()
+    (m / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": value}}), encoding="utf-8")
+    got = F.snapshot_start_times(tmp_path / "none", m).get(1)
+    assert (got and got.astimezone(F.timezone.utc).hour) == hour
+
+
+def test_started_race_rule_does_not_touch_older_arms():
+    assert [a.id for a in F.ARMS.values() if a.drop_started] == [TRIAL.id]
+
+
+def test_short_calibration_refuses_to_judge():
+    races = _races(TRIAL, TRIAL.start, 80, 32, seed=5)            # 夠 80 日／2,560 場，但冇 START 前校準日
+    assert F.forward_counts(TRIAL, races)["cutoff"]
+    with pytest.raises(AssertionError, match="校準資料不足|計分賽日"):
+        F.evaluate(TRIAL, races)
+
+
+def test_fit_cache_is_per_arm(monkeypatch):
+    sys.path.insert(0, str(F.PATCH_DIR))
+    import fit_frozen as X
+    monkeypatch.setattr(X, "_CTX", {})
+    monkeypatch.setattr(X, "_corpus_trials", lambda r, a: {1: {"trial_1_frac": 0.5}})
+    monkeypatch.setattr(X, "_snapshot_logic", lambda r, a: {1: {"trip_cut": 1.0}})
+    race = {"date": "2026-11-01", "meeting": "M", "race": 1, "rows": [{"n": 1, "ability": 60.0, "features": {}}]}
+    assert X.field_rows(race, TRIAL)[0]["trial_1_frac"] == 0.5
+    assert X.field_rows(race, F.ARMS["EXP-20261201-08"])[0]["trip_cut"] == 1.0
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_fit_readers_work_in_either_order(tmp_path, monkeypatch, order):
+    """唔 mock 兩個讀取函數：先試閘後快照（或者相反）都唔可以因為共用 cache 未開而炒。"""
+    sys.path.insert(0, str(F.PATCH_DIR))
+    import fit_frozen as X
+    m, snap = _trial_meeting(tmp_path)
+    monkeypatch.setattr(X, "_CTX", {"meetings": {m.name: m}})
+    monkeypatch.setattr(F.H1, "_core", lambda: FakeCore(snap))
+    race = {"date": "2026-12-01", "meeting": m.name, "race": 1, "rows": []}
+    calls = [lambda: X._corpus_trials(race, TRIAL), lambda: X._snapshot_logic(race, TRIAL)]
+    got = {i: calls[i]() for i in order}
+    assert got[0] is None and got[1][1]["trial_1_frac"] == 0.1     # 冇 Formguide → 試閘重算唔用
 
 
 # 6. 接駁

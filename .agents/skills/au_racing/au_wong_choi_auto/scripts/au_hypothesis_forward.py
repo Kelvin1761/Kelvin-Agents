@@ -37,12 +37,14 @@ import hashlib
 import json
 import operator
 import os
+import re
 import sys
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -95,19 +97,37 @@ def _field_trip_cut(horse: dict, race: dict):
     return 1.0 if change == "縮程" else 0.0
 
 
+def _field_trial_1_frac(horse: dict, race: dict):
+    """今輪（上一次正式賽之後；初出 = 全部）最近一課試閘嘅「名次 ÷ 試閘馬匹數」；冇今輪試閘／名次不明 = None。
+    `fg_trials`／`fg_last_formal_date` 由引擎 `data_prep.refresh_trial_runs` 賽前寫低（只收今場之前嘅日期）。"""
+    data = horse.get("_data") if isinstance(horse.get("_data"), dict) else {}
+    trials, last = data.get("fg_trials"), str(data.get("fg_last_formal_date") or "")
+    if not isinstance(trials, list):
+        return None
+    prep = [t for t in trials if isinstance(t, dict) and str(t.get("date") or "") > last]
+    if not prep:
+        return None
+    latest = max(prep, key=lambda t: str(t["date"]))          # 同日兩課：取排喺前面嗰課
+    pos, n = H1._float(latest.get("finish_pos")), H1._float(latest.get("starters"))
+    if pos is None or n is None or not 1 <= pos <= n:         # 最近一課名次不明唔會退去再舊嗰課
+        return None
+    return pos / n
+
+
 LOGIC_FIELDS = {
     "days_since_last": ("python_auto", "preparation_cycle", "days_since_last_run"),
     "prep_runs": ("python_auto", "preparation_cycle", "completed_prep_runs"),
     "venue_poor": _field_venue_poor,
     "trip_cut": _field_trip_cut,
+    "trial_1_frac": _field_trial_1_frac,
 }
 
 
 @dataclass(frozen=True)
 class Term:
     key: str            # frozen.json weights 嘅 key
-    kind: str           # "z" | "ind"
-    name: str           # leaf（z）或者 LOGIC_FIELDS key（ind）
+    kind: str           # "z" | "ind" | "gap"（本駒值 − 同場有值馬平均；冇值／同場少過兩匹有值 = 0）
+    name: str           # leaf（z）或者 LOGIC_FIELDS key（ind／gap）
     op: str = ""
     value: float = 0.0
     lower_exclusive: float | None = None   # ind：另加 name > lower_exclusive（例：0 < 日數 ≤ 14）
@@ -140,6 +160,7 @@ class Arm:
     end_date: str = ""        # 悉尼日期：過咗仍未夠數 = 封「未定」
     family_id: str = ""       # 自學家族（Holm）
     frozen_abs: str = ""      # learning/frozen/<id>/<sha>.json 絕對路徑
+    drop_started: bool = False  # 快照發佈嗰刻已開跑嘅場次唔收（11:30 截止之外多一關；2026-12-24 起新 arm 先開）
 
     @property
     def registered(self) -> bool:
@@ -155,7 +176,7 @@ class Arm:
 
     @property
     def logic_fields(self) -> tuple[str, ...]:
-        return tuple(sorted({t.name for t in self.terms if t.kind == "ind"}))
+        return tuple(sorted({t.name for t in self.terms if t.kind in ("ind", "gap")}))
 
 
 # 登記：加 arm = code 改動（要 Sol 覆核＋保存）。sha256 喺 fit 完之後先填，唔准之後改。
@@ -189,6 +210,12 @@ ARMS: dict[str, Arm] = {
         "EXP-20261201-08", "大幅縮程 修正（trip_change 縮程，模型高估）", "H-au-2026-11-27-1",
         "EXP-20261201-08.frozen.json", "83300b01911b644717ee75a707381f69f31df4797c9d864dbcf014561e9bd502", "2026-12-01", 60, 2000,
         (Term("trip_cut", "ind", "trip_cut", ">=", 1.0),)),
+
+    # ---- 今輪試閘名次（Kelvin 2026-12-24 批 D10；獨立 arm，唔入任何家族；只判一次、過關都要再問先入分）
+    "EXP-20261224-46": Arm(
+        "EXP-20261224-46", "今輪最近一課試閘名次（對同場有試閘嘅馬）", "EXP-20261224-22／D10",
+        "EXP-20261224-46.frozen.json", "0be4c6bc10375f6fb7c9af91f18a42e337ad798a789184da674fdb0523fdc78b", "2026-12-26", 80, 2500,
+        (Term("trial_1_frac", "gap", "trial_1_frac"),), drop_started=True),
 }
 
 
@@ -330,6 +357,10 @@ def term_values(arm: Arm, field: list[dict]) -> dict[str, np.ndarray]:
             out[t.key] = H1.race_z([x[t.name] for x in field])
         elif t.kind == "ind":
             out[t.key] = np.array([t.indicator(x.get(t.name)) for x in field], float)
+        elif t.kind == "gap":
+            v = np.array([np.nan if x.get(t.name) is None else float(x[t.name]) for x in field], float)
+            ok = np.isfinite(v)
+            out[t.key] = np.where(ok, v - v[ok].mean(), 0.0) if ok.sum() >= 2 else np.zeros(len(field))
         else:
             raise ValueError(f"唔識 term kind {t.kind}")
     return out
@@ -464,6 +495,40 @@ def load_logic_fields(snapshot: Path, race_num: int, fields: tuple[str, ...], me
     return out
 
 
+def snapshot_start_times(snapshot: Path, meeting_dir: Path) -> dict[int, datetime]:
+    """場號 → 開跑時間（UTC）；三份時間表逐場取**最早**，錯咗嘅遲時間遮唔住真開跑時間。冇檔／讀唔明 = 冇嗰場（只靠 11:30 截止）。
+
+    同封存程序一樣，馬場當地日期唔係賽日嘅時間當壞資料唔收；誤用咗其他場嘅早時間只會少收一場，同賽果無關。
+    認唔到馬場就用悉尼日期。
+    """
+    from au_venue_state import STATE_TIMEZONES, venue_state_exact
+    venue = re.sub(r" Race \d+-\d+$", "", meeting_dir.name[10:].strip())
+    local = ZoneInfo(STATE_TIMEZONES.get(venue_state_exact(venue), SYDNEY_TZ))
+    out: dict[int, datetime] = {}
+    for path in (snapshot / "Race_Start_Times.sealed.json", snapshot / "Race_Start_Times.json",
+                 meeting_dir / "Race_Start_Times.json"):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))["races"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        for key, value in (raw.items() if isinstance(raw, dict) else ()):
+            try:
+                when = datetime.fromtimestamp(float(value), timezone.utc) if str(value).replace(".", "", 1).isdigit() \
+                    else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                when = when if when.tzinfo is not None else when.replace(tzinfo=local)
+                if when.astimezone(local).date().isoformat() == meeting_dir.name[:10]:
+                    out[int(key)] = min(when, out.get(int(key), when))
+            except (ValueError, TypeError, OverflowError, OSError):
+                continue
+    return out
+
+
+def snapshot_ready_at(snapshot: Path, created: datetime) -> datetime:
+    """快照真正完成嘅時間：封存完成遲過建立就用封存完成。"""
+    sealed = json.loads(bounded_regular_read(snapshot / "manifest.json")).get("sealed_completed_at")
+    return max(created, datetime.fromisoformat(sealed)) if sealed else created
+
+
 def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[list[dict], dict]:
     from live_record_exclusions import is_excluded
     from wongchoi_paths import SnapshotArchiveOffline
@@ -483,6 +548,9 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
         return [], dict(info, source="offline")
     if snapshot is None or created is None or cutoff is None or created >= cutoff:
         return [], dict(info, source="no_snapshot")
+    ready = snapshot_ready_at(Path(snapshot), created) if arm.drop_started else created
+    if ready >= cutoff:                                            # 截止前建立、截止後先封存完：唔收
+        return [], dict(info, source="no_snapshot")
     candidates = []
     if arm.registered and meeting_dir.name[:10] >= arm.start:
         if isinstance(core, StrictJudgeCore):
@@ -499,8 +567,12 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
     results = core.load_structured_results("au", Path(results_file))
     preds = core.load_prediction_rows(Path(snapshot), "au")
     date_s = meeting_dir.name[:10]
+    starts = snapshot_start_times(Path(snapshot), meeting_dir) if arm.drop_started else {}
     races = []
     for race_num in sorted(results):
+        if int(race_num) in starts and ready >= starts[int(race_num)]:
+            info["skipped_races"] += 1
+            continue
         scratched = set(results[race_num].get("scratched_horse_numbers") or [])
         actual = {r["horse_no"]: r for r in results[race_num].get("results") or []
                   if r.get("horse_no") and r["horse_no"] not in scratched and 0 < int(r.get("placing") or 0) < 90}
@@ -640,6 +712,8 @@ def evaluate(arm: Arm, races: list[dict], *, nnull: int = 200) -> dict:
     scored = sorted(forward_only(base, "v2"))
     if not scored or scored[0] < arm.start or scored[-1] > cutoff:
         raise AssertionError(f"計分賽日唔喺 [{arm.start}, {cutoff}]")
+    if len(scored) != c["days_at_cutoff"]:      # 校準日唔夠 → 頭幾個 forward 日會靜靜變咗校準，唔准當夠數判
+        raise AssertionError(f"校準資料不足：夠數 {c['days_at_cutoff']} 日，但只計到 {len(scored)} 日")
     L.calibrations = forward_only
     try:
         rank = L.evaluate(base, cand, nnull=nnull, version="v2")
