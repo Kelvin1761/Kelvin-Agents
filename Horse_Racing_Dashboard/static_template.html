@@ -2339,9 +2339,8 @@ dialog#kd-pin-dialog[open]{place-items:start center;padding:14vh 16px 16px}
 .wc-pools ol.wc-legs li{display:flex;flex-direction:column;align-items:center;gap:4px;border:0;padding:0;font-size:var(--text-md);font-variant-numeric:tabular-nums}
 .wc-parlay h3{margin:0;font-size:var(--text-lg);font-weight:var(--weight-strong)}
 .wc-parlay__legs{list-style:none;padding:0;margin:12px 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-.wc-parlay__legs li{display:flex;align-items:center;gap:10px;border:1px solid var(--color-border,#e0e6e8);border-radius:10px;padding:10px 12px}
-.wc-parlay__legs li>small{flex:none}
-.wc-parlay__legs .wc-chance+.wc-chance{margin-left:0}
+.wc-parlay__legs li{display:grid;gap:6px;align-content:start;border:1px solid var(--color-border,#e0e6e8);border-radius:10px;padding:10px 12px}
+.wc-parlay__pick>div{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:4px 0}
 .wc-bonus{margin-top:12px;border-top:1px solid var(--color-border,#e0e6e8);padding:10px 0 0;font-size:var(--text-base);line-height:1.6}
 .wc-bonus summary,.wc-fold>summary{cursor:pointer;font-weight:var(--weight-label);line-height:1.6}
 .wc-fold>summary{font-size:var(--text-base)}
@@ -5178,16 +5177,17 @@ function renderTicketPreview(analysis, now = Date.now()) {
 
 function renderParlayPreview(meeting, races, now = dashboardNow()) {
   const ticket = meeting?.parlay_preview;
-  if (meeting?.region !== 'hkjc' || !ticket || ticket.method !== 'each_way_2_3' || ticket.lines !== 20
+  if (meeting?.region !== 'hkjc' || !ticket || ticket.method !== 'qp_banker_2_3' || ticket.lines !== 20
       || !Array.isArray(ticket.legs) || ticket.legs.length !== 3) return '';
   const p = v => Number.isFinite(v) && v > 0 && v <= 1;
   if (!p(ticket.p_return) || !p(ticket.p_three) || new Set(ticket.legs.map(l => l?.race)).size !== 3 ||
-      ticket.legs.some(l => !p(l?.win) || !p(l.place) || !Number.isSafeInteger(l.race) || l.race < 1 || !Array.isArray(l.field))) return '';
+      ticket.legs.some(l => !p(l?.any) || !Number.isSafeInteger(l.race) || l.race < 1 || !Array.isArray(l.field) ||
+      !Array.isArray(l.legs) || !Array.isArray(l.qp) || l.legs.length !== 2 || l.qp.length !== 2 || !l.qp.every(p) || new Set([l.banker, ...l.legs]).size !== 3)) return '';
   const bound = ticket.legs.map(leg => {
     const race = (races || []).find(r => r.race_number === leg.race);
     // 成場名單同排名逐匹對，開跑時間都要一樣；換咗後備或者改咗時間就收起。
     const same = race && !race.abandoned && Array.isArray(race.horses) && race.horses.length === leg.field.length &&
-      race.horses.every(wcActiveRunner) && String(leg.field[0]?.[0]) === String(leg.number) &&
+      race.horses.every(wcActiveRunner) && [leg.banker, ...leg.legs].every(x => leg.field.some(([n]) => String(n) === String(x))) &&
       leg.field.every(([n, name], i) => race.horses.some(h => String(h.horse_number) === String(n) &&
         h.horse_name === name && String(h.rank) === String(i + 1))) &&
       Number.isFinite(race.start_time) && Math.floor(race.start_time*1000) === Math.floor(receiptMicros(leg.start_at)/1000);
@@ -5196,13 +5196,15 @@ function renderParlayPreview(meeting, races, now = dashboardNow()) {
   if (bound.some(x => !x)) return '<div class="wc-empty">過關名單或者排名有變，等重新核對後再列。</div>';
   const starts = ticket.legs.map(l => receiptMicros(l.start_at)/1000);
   const started = !starts.every(Number.isFinite) || now >= Math.min(...starts);
-  return `<section class="wc-tickets wc-parlay" aria-label="過關">
-    <div class="wc-pool-head"><div><h3>過關</h3><small>三匹 Each Way · 2 關＋3 關 · 共 20 注${started ? ' · 首關已開跑，只供回看' : ''}</small></div>
-      <span class="wc-chance wc-chance--any"><b>${wcChance(ticket.p_return)}</b><small>至少兩匹入位</small></span></div>
-    <ol class="wc-parlay__legs">${bound.map(({leg, race}) => `<li><small>第 ${leg.race} 場</small>${wcRunners([leg.number],false,race.horses)}
-      <span class="wc-chance"><b>${wcChance(leg.place)}</b><small>入位</small></span><span class="wc-chance"><b>${wcChance(leg.win)}</b><small>獨贏</small></span></li>`).join('')}</ol>
-    <div class="wc-small">揀模型首選入面入位機會最高嘅三場。每注 $1 即共 $20。至少兩匹入位先有收回，三匹全部入位機會 ${wcChance(ticket.p_three)}，有收回唔代表回本。</div>
-    <div class="wc-small">過去三季 185 個賽日照買，每 $100 平均收返 $64。同樣三匹分開買 Each Way 收返 $86。</div></section>`;
+  return `<section class="wc-tickets wc-parlay" aria-label="位置 Q 過關">
+    <div class="wc-pool-head"><div><h3>位置 Q 過關</h3><small>三場 · 每場一膽兩腳 · 2 關 12 注＋3 關 8 注${started ? ' · 首關已開跑，只供回看' : ''}</small></div>
+      <span class="wc-chance wc-chance--any"><b>${wcChance(ticket.p_return)}</b><small>最少兩場有中</small></span></div>
+    <ol class="wc-parlay__legs">${bound.map(({leg, race}) => `<li><small>第 ${leg.race} 場</small>
+      <div class="wc-parlay__pick"><div><small>膽</small>${wcRunners([leg.banker],false,race.horses)}</div>
+        ${leg.legs.map((n,i) => `<div><small>腳</small>${wcRunners([n],false,race.horses)}<span class="wc-chance"><b>${wcChance(leg.qp[i])}</b><small>同膽一齊入前三</small></span></div>`).join('')}</div>
+      <div class="wc-small">呢場最少中一組 <b>${wcChance(leg.any)}</b></div></li>`).join('')}</ol>
+    <div class="wc-small">機率用已合併試驗模型嘅數，揀全日兩組加埋機會最高嘅三場。每注 $1 即共 $20；最少兩場有中先有收回，三場都有中機會 ${wcChance(ticket.p_three)}，有收回唔代表回本。</div>
+    <div class="wc-small">過去三季 185 個賽日照買，每 $100 平均收返：呢張 20 注 $56 · 淨係 3 關 8 注 $47 · 六組分開買 $78。三種都係蝕，唔係投注建議。</div></section>`;
 }
 
 

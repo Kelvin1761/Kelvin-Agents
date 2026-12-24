@@ -15,7 +15,7 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(Path(__file__).parents[4] / '.agents/skills/shared_racing/scripts'))
 import model_probability as mp  # noqa: E402
 from exotic_probability import fit_lambdas  # noqa: E402
-from ticket_preview import distribution  # noqa: E402
+from ticket_preview import distribution, qp_banker  # noqa: E402
 
 season = sys.argv[4]
 src = (ROOT / 'hkjc_tabicl_20261222/kelvin_tickets.py').read_text().split('tri, legs = [], []')[0]
@@ -53,13 +53,8 @@ for r in races(t):
         continue
     q = distribution(ids, mp.win_probs(r['u'], par['beta_win']), mp.top3_probs(r['u'], par, 'hkjc'), F, r['date'])['QP']
     ranked = sorted(q.items(), key=lambda v: (-v[1], v[0]))
-    best = None
-    for z in ids:   # 膽＝同最夾兩隻腳加埋機率最高嗰匹
-        two = sorted(((q[tuple(sorted((z, y)))], -y) for y in ids if y != z), reverse=True)[:2]
-        ev = sum(v for v, _ in two)
-        if best is None or ev > best[0]:
-            best = ev, z, [-y for _, y in two]
-    ev, k, legs = best
+    k, legs = qp_banker(q, ids)
+    ev = sum(q[tuple(sorted((k, y)))] for y in legs)
     race = ix[key(r['date'], zip(d.n, d.raw))]
     dv = pays((div.get(f"{r['date']}_{race}") or {}).get('QPL'))
     dv = {tuple(sorted(a)): b for a, b in dv.items()} if dv else None

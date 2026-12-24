@@ -131,21 +131,36 @@ def _roving_trifecta(ordered, ranked):
     return {'method': 'roving_two', 'bankers': bankers, 'legs': legs, 'banker': None, 'rows': rows}
 
 
-def parlay(races):
-    """Each-way doubles and treble on the three likeliest-to-place top picks.
+def qp_banker(qp, numbers):
+    """一膽兩腳：揀同最夾兩隻腳加埋位置 Q 機率最高嗰匹做膽。回 (膽, [腳, 腳])。
 
-    ``races`` holds one {'race','number','name','start_at','field','win','place'}
-    per race. Three legs, win and place each: 3 x 4 doubles + 8 trebles = 20 lines.
-    Any return needs two placed legs, so the two chances below cover the ticket.
+    歷史回放（EXP-20261224-60 qp_live.py）同線上共用呢一份。
+    """
+    best = None
+    for banker in numbers:
+        legs = sorted(((qp[tuple(sorted((banker, n)))], -n) for n in numbers if n != banker), reverse=True)[:2]
+        expected = sum(p for p, _ in legs)
+        if best is None or expected > best[0]:
+            best = expected, banker, [-n for _, n in legs]
+    return best[1], best[2]
+
+
+def qp_parlay(races):
+    """每日三場位置 Q 過關，每場一膽兩腳（兩組位置 Q）。
+
+    ``races`` 每場一份 {'race','start_at','field','banker','legs','qp','any'}：
+    `qp` 係兩組各自機率，`any` 係最少中一組。揀兩組加埋機率最高嘅三場。
+    2 關 3×(2×2)=12 注，3 關 2×2×2=8 注。最少兩場有中先有收回。
     """
     if len(races) < 3 or len({r['race'] for r in races}) != len(races):
         return None
-    if any(not 0 < r['win'] <= r['place'] + 1e-9 or r['place'] > 1 + 1e-9 for r in races):
+    if any(len(r['qp']) != 2 or not all(0 < p <= r['any'] + 1e-9 for p in r['qp'])
+           or not r['any'] <= min(1., sum(r['qp'])) + 1e-9 for r in races):
         return None
-    legs = sorted(sorted(races, key=lambda r: (-r['place'], r['race']))[:3], key=lambda r: r['race'])
-    a, b, c = (min(r['place'], 1.) for r in legs)
+    legs = sorted(sorted(races, key=lambda r: (-sum(r['qp']), r['race']))[:3], key=lambda r: r['race'])
+    a, b, c = (min(r['any'], 1.) for r in legs)
     three = a * b * c
-    return {'method': 'each_way_2_3', 'lines': 20, 'legs': legs, 'p_three': three,
+    return {'method': 'qp_banker_2_3', 'lines': 20, 'legs': legs, 'p_three': three,
             'p_return': a * b + a * c + b * c - 2 * three}
 
 
