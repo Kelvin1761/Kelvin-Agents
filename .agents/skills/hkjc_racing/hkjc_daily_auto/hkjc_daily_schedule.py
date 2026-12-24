@@ -356,13 +356,54 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
     return completed.returncode, output
 
 
-def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
-    """同 run_cmd，但逾時／中斷會殺成組程序，返回之後冇子程序仲會寫檔。"""
+_PIPELINE_LOCK_FD: int | None = None   # main() 攞到主鎖之後先設
+ORPHAN_GRACE_SECONDS = 60              # 正常由主排程喺 timeout 停佢，看守只係後備
+# 看守：自己揸住主鎖（唔傳落去）。重評收工就將退出碼寫入管道，再成組一次過停（包括自己）先放鎖，
+# 所以放鎖之後唔會仲有孫程序寫檔；主排程死咗又過鐘都係同一個做法。
+_LOCK_KEEPER = """
+import os, signal, subprocess, sys
+def stop(*_):
+    os.killpg(0, signal.SIGKILL)
+signal.signal(signal.SIGALRM, stop)
+signal.alarm(int(sys.argv[1]))
+try:
+    code = subprocess.call(sys.argv[3:])
+    sys.stdout.flush()
+    os.write(int(sys.argv[2]), str(code).encode())
+finally:
+    stop()
+"""
+
+
+def _run_group(cmd, *, timeout: float, env_overlay: dict, hold_lock: bool = False) -> tuple[int, str]:
+    """同 run_cmd，但逾時／中斷會殺成組程序，返回之後冇子程序仲會寫檔。
+
+    主排程俾人強殺（SIGKILL）就執行唔到收尾；`hold_lock` 加一個看守程序揸住主鎖，
+    重評未收工，補跑嗰班就攞唔到鎖，唔會兩邊同時寫同一場次；過鐘看守會停晒成組，唔會永久霸鎖（I196）。
+    """
+    held = (_PIPELINE_LOCK_FD,) if hold_lock and _PIPELINE_LOCK_FD is not None else ()
     log("$ " + " ".join(str(part) for part in cmd))
     env = {**os.environ, **env_overlay}
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(PROJECT_ROOT), env.get("PYTHONPATH", ""))))
-    process = subprocess.Popen([str(part) for part in cmd], cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, start_new_session=True, encoding="utf-8", errors="replace")
+    argv = [str(part) for part in cmd]
+    code_read = None
+    if held:
+        code_read, code_write = os.pipe()
+        os.set_blocking(code_read, False)
+        argv = [sys.executable, "-c", _LOCK_KEEPER, str(int(timeout) + ORPHAN_GRACE_SECONDS), str(code_write), *argv]
+        held += (code_write,)
+    try:
+        return _communicate_group(argv, env, timeout, held, code_read)
+    finally:
+        if code_read is not None:
+            os.close(code_read)
+            os.close(code_write)
+
+
+def _communicate_group(argv, env, timeout, held, code_read) -> tuple[int, str]:
+    process = subprocess.Popen(argv, cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True, encoding="utf-8", errors="replace",
+                               pass_fds=held)
     try:
         try:
             output, _ = process.communicate(timeout=timeout)
@@ -378,7 +419,12 @@ def _run_group(cmd, *, timeout: float, env_overlay: dict) -> tuple[int, str]:
     output = (output or "").strip()
     for line in output.splitlines()[-20:]:
         log("   | " + line)
-    return process.returncode, output
+    if code_read is None:
+        return process.returncode, output
+    try:   # 看守收工會連自己一齊停，真正退出碼喺管道；冇寫低 = 看守自己出事，當失敗
+        return int(os.read(code_read, 32)), output
+    except (BlockingIOError, ValueError):
+        return process.returncode or 1, output
 
 
 _PROCESS_STARTED = time.monotonic()
@@ -450,7 +496,7 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
         problem = "crashed"
         try:
             code, output = _run_group([sys.executable, str(HKJC_ORCHESTRATOR), str(meeting_dir), "--skip-extract", "--skip-facts",
-                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=budget, env_overlay=env)
+                                    "--skip-logic", "--validate-engine", "--skip-cloudflare-deploy"], timeout=budget, env_overlay=env, hold_lock=True)
             if code:
                 problem = output[-300:] or f"rc={code}"
             else:   # 核對過先清 problem：讀分拋例外都要行還原
@@ -3366,6 +3412,7 @@ def _catch_up_fixed(state: dict, state_path: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _PIPELINE_LOCK_FD
     _PRERACE_STEPS.clear()
     args = parse_args(argv)
     target_date = hk_today()
@@ -3424,6 +3471,7 @@ def main(argv: list[str] | None = None) -> int:
         meeting = _meeting_from_url(args.meeting_url) if args.meeting_url else None
         if args.mode in {"postrace", "weekly", "startup"}:
             _mark_forward_dirty(args.state_file)
+        _PIPELINE_LOCK_FD = lock.fileno()
         try:
             if args.mode == "watch":
                 code = run_watch(state, args.state_file, meeting=meeting)
@@ -3467,6 +3515,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.mode in {"postrace", "weekly", "startup"}:
                 _mark_forward_dirty(args.state_file)
             _clear_holder(lock_path)
+            _PIPELINE_LOCK_FD = None
     # 冇嘢要補嘅 recovery 一日約 40 轉，每轉都揸住主鎖重讀成個語料，會擋住排位班；
     # 有真補跑、postrace 同 weekly 照樣即刻計。
     idle_recovery = (args.mode == "recovery" and _CONTROL_OUTCOME.get("status") == "dormant"

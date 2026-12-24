@@ -1166,9 +1166,12 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         [t.key for t, i in rows if not t.decided and t.kind != "harness_ab"
          and i["status"] in {"unknown", "error"}
          and not (t.key in tracker.get("benter_place_revoked", {})
-                  and tracker.get("benter_progress", {}).get(t.key, {}).get("error") == "evidence_missing")
+                  and tracker.get("benter_progress", {}).get(t.key, {}).get("error") == "evidence_missing"
+                  # 通知未送達就要再試，唔可以當已經交咗俾人手（I179）
+                  and tracker.get("benter_place_alerts", {}).get(t.key) == "evidence_missing")
          and tracker.get("registered_arms", {}).get(t.key, {}).get("status") != "expired"]   # 到期係正常終態
         + foreign_errors + _READ_FAILURES[:5]
+        + [k for k in tracker.get("benter_place_pending", {}) if k not in {t.key for t, i in rows if i["status"] in {"unknown", "error"}}]
         + (["registry"] if tracker.get("registry_error") else [])
         + (["model_blend"] if tracker.get("model_blend_progress", {}).get("error") else []))
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
@@ -1252,10 +1255,51 @@ def evidence_paths(out_dir: Path, test: ForwardTest) -> tuple[Path, Path, Path]:
     return tuple(folder / name for name in ("fwd_base.jsonl", "fwd_candidate.jsonl", "compare.json"))
 
 
+def _alert_once(tracker, key, code, message, notify, persist):
+    """同一個錯誤只通知一次，但送達先當通知咗；發唔出就排隊留低，下次再試（I179）。
+
+    `code=None` = 今次冇錯，只補發之前未送達嘅通知。呢度任何失敗都唔可以當評估失敗。
+    """
+    alerts = tracker.setdefault("benter_place_alerts", {})
+    pending = tracker.setdefault("benter_place_pending", {})   # key → [[錯誤碼, 訊息], …]
+    queue = pending.get(key, [])
+    if code is None:
+        alerts.pop(key, None)
+    elif alerts.get(key) != code and code not in [c for c, _ in queue]:
+        queue = pending[key] = [*queue, [code, message]]
+    if not queue:
+        return
+
+    def save():
+        try:
+            if persist:
+                persist()
+        except Exception as exc:  # noqa: BLE001 - 存唔到最多下次重發；狀態仲喺記憶體，收尾會再存
+            print(f"forward 通知狀態存唔到：{key}: {type(exc).__name__}: {exc}")
+
+    save()   # 通知之前先存好撤回狀態
+    while queue:
+        try:
+            sent = notify(queue[0][1])
+        except Exception as exc:  # noqa: BLE001
+            print(f"forward 通知失敗：{key}: {type(exc).__name__}: {exc}")
+            return
+        if not sent:
+            print(f"forward 通知失敗：{key}")
+            return
+        delivered, _ = queue.pop(0)
+        if code is not None:
+            alerts[key] = delivered
+        if not queue:
+            pending.pop(key, None)
+            if code is not None:
+                alerts[key] = code   # 今次嘅錯誤要麼啱啱送達，要麼之前已送達
+        save()
+
+
 def _judge_benter_place(test, tracker, root, stamp, notify, persist):
     judged = tracker.setdefault("judged", {})
     progress = tracker.setdefault("benter_progress", {})
-    alerts = tracker.setdefault("benter_place_alerts", {})
     revoked = tracker.setdefault("benter_place_revoked", {})
     try:
         from hkjc_benter_place_forward import evaluate
@@ -1275,13 +1319,8 @@ def _judge_benter_place(test, tracker, root, stamp, notify, persist):
             result.pop("verdict", None)
         progress[test.key] = result
         error = result.get("error")
-        if error and alerts.get(test.key) != error:
-            alerts[test.key] = error
-            if persist:
-                persist()
-            notify(f"⚠️ {test.label} 證據異常：{error}；判決已撤回，請檢查。")
-        elif not error:
-            alerts.pop(test.key, None)
+        _alert_once(tracker, test.key, error or None, f"⚠️ {test.label} 證據異常：{error}；判決已撤回，請檢查。",
+                    notify, persist)
         if not previous and not error and "verdict" in result:
             selected = result['days']
             result['evidence'] = {d: result['evidence'][d] for d in selected}
@@ -1293,11 +1332,7 @@ def _judge_benter_place(test, tracker, root, stamp, notify, persist):
         if previous:
             revoked[test.key] = previous
         progress[test.key] = {"error": f"評估失敗：{type(exc).__name__}: {exc}"}
-        if alerts.get(test.key) != "evaluation_error":
-            alerts[test.key] = "evaluation_error"
-            if persist:
-                persist()
-            notify(f"⚠️ {test.label} 評估失敗；判決已撤回，請檢查。")
+        _alert_once(tracker, test.key, "evaluation_error", f"⚠️ {test.label} 評估失敗；判決已撤回，請檢查。", notify, persist)
 
 
 def _judge_benter(test, tracker, root, stamp):
