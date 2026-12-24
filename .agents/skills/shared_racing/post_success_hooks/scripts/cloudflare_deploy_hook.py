@@ -264,7 +264,6 @@ def _build_target_snapshot(target_dir: Path | None, *, scored: bool | None = Non
     work.mkdir(parents=True, exist_ok=True)
     live = work / "live-dashboard-data.json"
     merged = work / "post-success-dashboard-data.json"
-    preview = work / "post-success-dashboard.html"
     try:
         fetch = subprocess.run(
             [sys.executable, str(DASHBOARD_FETCH_LIVE),
@@ -281,7 +280,7 @@ def _build_target_snapshot(target_dir: Path | None, *, scored: bool | None = Non
              "--base-snapshot", str(live),
              "--meeting-dir", str(meeting),
              "--output-json", str(merged),
-             "--output-html", str(preview)],
+             "--json-only"],
             cwd=DASHBOARD_ROOT,
             text=True,
             timeout=1800,

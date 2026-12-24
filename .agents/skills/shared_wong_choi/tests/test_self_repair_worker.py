@@ -1071,3 +1071,197 @@ def test_old_evidence_is_redacted_before_it_reaches_a_model(env):
     for cmd in fake.calls:
         if '--prompt-file' in cmd:
             assert 'example123' not in Path(cmd[cmd.index('--prompt-file') + 1]).read_text()
+
+
+def _notice(env, name, at, error):
+    folder = env[2] / 'self_repair' / at[:10]
+    folder.mkdir(parents=True, exist_ok=True)
+    label = 'notice.' + error
+    (folder / (name + '.json')).write_text(json.dumps(
+        {'label': label, 'at': at, 'cause': {'label': label, 'state': 'notified', 'exit': None, 'error': error}}))
+    (folder / (name + '.triage.json')).write_text(json.dumps({'decision': 'unknown'}))
+
+
+def _old_and_new(env):
+    for n in range(5):
+        _notice(env, f'notice-{n}', f'2026-12-14T0{n}:00:00+11:00', f'old{n}')
+    env[1](FakeRunner(reviews=('SHIP',) * 9), hour=0).run_day()                      # 凌晨只有舊單
+    _notice(env, 'notice-new', '2026-12-15T09:00:00+11:00', 'new')
+    _notice(env, 'notice-zboard-x', '2026-12-15T00:00:00+11:00', 'board')
+
+
+def test_old_cases_cannot_use_up_the_slots_kept_for_todays_new_faults(env):
+    _old_and_new(env)
+    results = env[1](FakeRunner(reviews=('SHIP',) * 9), hour=11).run_day()
+    assert (results[0]['label'], results[0]['status']) == ('notice.new', 'ready')     # 今日新故障行先，而且有位
+    assert {r['label']: r['status'] for r in results[1:]} == {
+        'notice.old3': 'daily_limit', 'notice.old4': 'daily_limit', 'notice.board': 'daily_limit'}
+
+
+def test_unused_reserved_slots_go_back_to_old_cases_at_night(env):
+    _old_and_new(env)
+    results = env[1](FakeRunner(reviews=('SHIP',) * 9), hour=21).run_day()
+    assert [r['status'] for r in results].count('ready') == 2                         # 全日上限照舊 5 件
+    assert [r['status'] for r in results].count('daily_limit') == 2
+
+
+def test_recovered_job_is_closed_without_using_a_slot_or_ai(env, monkeypatch):
+    import job_freshness
+    monkeypatch.setattr(job_freshness, 'check', lambda label: {'state': 'partial', 'registered': True})   # 最新一次係另一個故障
+    _, bundle = env[0]()
+    bundle.write_text(json.dumps({**json.loads(bundle.read_text()), 'at': '2026-12-15T09:00:00+11:00'}))
+    ledger = env[2] / 'self_repair_incidents.jsonl'
+    rows = [{'label': 'job', 'event': 'seen', 'ts': '2026-12-15T08:59:00+11:00'},
+            {'label': 'job', 'event': 'resolved', 'ts': '2026-12-15T12:00:00+11:00'},
+            {'label': 'job', 'event': 'seen', 'ts': '2026-12-15T13:00:00+11:00'}]
+    ledger.write_text('\n'.join(map(json.dumps, rows[:2])))
+    fake = FakeRunner()
+    result = env[1](fake).run_day()[0]
+    assert (result['status'], result['recovered'], fake.calls) == ('no_fix', True, [])
+    assert not (env[2] / 'self_repair/worker-state.json').exists()
+    ledger.write_text('\n'.join(map(json.dumps, rows)))                               # 好返之後又壞 = 照修
+    assert env[1](FakeRunner()).run_day()[0]['status'] == 'ready'
+
+
+def _resolved_job(env, **extra):
+    _, bundle = env[0]()
+    bundle.write_text(json.dumps({**json.loads(bundle.read_text()), 'at': '2026-12-15T09:00:00+11:00', **extra}))
+    (env[2] / 'self_repair_incidents.jsonl').write_text(json.dumps({'label': 'job', 'event': 'resolved', 'ts': '2026-12-15T12:00:00+11:00'}))
+    return bundle
+
+
+def test_recovered_scoring_incident_still_goes_to_kelvin(env):
+    _resolved_job(env, stderr_tail='au_racing_engine/scoring.py')
+    assert env[1](FakeRunner()).run_day()[0]['status'] == 'needs_kelvin'
+
+
+def test_recovery_record_does_not_hide_a_later_interrupted_repair(env):
+    _resolved_job(env)
+    result = env[1](FakeRunner()).run_day()[0]
+    assert result['recovered'] and not env[1](FakeRunner()).settled(result['incident_id'].removesuffix('-recovered'))
+
+
+def test_dormant_run_is_not_a_recovery(env, monkeypatch):
+    import job_freshness
+    check = {'state': 'dormant', 'registered': True, 'current_run_evidence': True, 'started_at': '2026-12-15T12:00:00+11:00'}
+    monkeypatch.setattr(job_freshness, 'check', lambda label: check)
+    bundle = _resolved_job(env)
+    (env[2] / 'self_repair_incidents.jsonl').unlink()
+    assert not env[1](FakeRunner()).recovered(bundle)
+    check['state'] = 'succeeded'
+    (env[2] / 'self_repair_incidents.jsonl').write_text('')
+    assert env[1](FakeRunner()).recovered(bundle)
+
+
+def test_old_fault_diagnosed_again_today_is_not_new(env):
+    _notice(env, 'notice-a', '2026-12-13T09:00:00+11:00', 'same')
+    _notice(env, 'notice-b', '2026-12-15T09:00:00+11:00', 'same')
+    _notice(env, 'notice-c', '2026-12-15T09:00:00+11:00', 'fresh')
+    w, day = env[1](FakeRunner()), env[2] / 'self_repair/2026-12-15'
+    assert not w.is_new(day / 'notice-b.triage.json') and w.is_new(day / 'notice-c.triage.json')
+
+
+def test_yesterdays_recovered_scoring_incident_is_still_reported(env):
+    bundle = _resolved_job(env, stderr_tail='au_racing_engine/scoring.py')
+    old = env[2] / 'self_repair/2026-12-14'
+    old.mkdir(parents=True)
+    for path in (bundle, bundle.with_name(bundle.stem + '.triage.json')):
+        path.rename(old / path.name)
+    assert [r['status'] for r in env[1](FakeRunner()).run_day()] == ['needs_kelvin']
+    from datetime import date
+    later = env[1](FakeRunner())
+    later.today = date(2026, 12, 16)
+    assert [r['status'] for r in later.run_day()] == ['duplicate']      # 唔會日日開新單
+
+
+def test_scoring_evidence_added_later_beats_an_old_no_fix(env):
+    triage, bundle = env[0]()
+    w = env[1](FakeRunner())
+    first = w.process(triage, bundle)
+    assert first['status'] != 'needs_kelvin'
+    triage.write_text(json.dumps({**json.loads(triage.read_text()), 'root_cause': 'au_racing_engine/scoring.py'}))
+    assert w.process(triage, bundle)['status'] == 'needs_kelvin'
+
+
+def test_older_scoring_evidence_survives_a_newer_recovered_packet(env):
+    bundle = _resolved_job(env)
+    data, triage = bundle.read_text(), bundle.with_name(bundle.stem + '.triage.json')
+    diagnosis = triage.read_text()
+    for day, cause in (('2026-12-13', 'au_racing_engine/scoring.py'), ('2026-12-14', 'network')):
+        old = env[2] / 'self_repair' / day
+        old.mkdir(parents=True)
+        (old / bundle.name).write_text(data)
+        (old / triage.name).write_text(json.dumps({**json.loads(diagnosis), 'root_cause': cause}))
+    bundle.unlink()
+    triage.unlink()
+    assert [r['status'] for r in env[1](FakeRunner()).run_day()] == ['needs_kelvin', 'duplicate']      # 只報一次
+
+
+def test_scoring_incident_is_reported_even_when_quota_is_out(env):
+    env[0]()
+    today = env[2] / 'self_repair/2026-12-15'
+    first = next(p for p in today.glob('*.triage.json'))
+    data = json.loads(first.with_name(first.name[:-len('.triage.json')] + '.json').read_text())
+    diagnosis = json.loads(first.read_text())
+    (today / 'zz-scoring.json').write_text(json.dumps({**data, 'label': 'zz-scoring', 'stderr_tail': 'other failure',
+                                                      'cause': {**data['cause'], 'label': 'zz-scoring'}}))
+    (today / 'zz-scoring.triage.json').write_text(json.dumps(
+        {**diagnosis, 'decision': 'opus_review', 'root_cause': 'au_racing_engine/scoring.py'}))
+    assert [r['status'] for r in env[1](FakeRunner(quota=False)).run_day()][:2] == ['needs_kelvin', 'no_quota']
+
+
+@pytest.mark.parametrize('text', ['tennis-wong-choi/src/tennis_wc/model/match.py', 'src/tennis_wc/model/match.py',
+                                  'tennis_wc.model.match', 'tennis_wc.pricing.edge'])
+def test_tennis_win_probability_code_counts_as_scoring(text):
+    assert worker.mentions_scoring({'root_cause': text}, {})
+
+
+def _next_day_packet_without_triage(env, bundle):
+    later = env[2] / 'self_repair/2026-12-16'
+    later.mkdir(parents=True)
+    (later / bundle.name).write_text(json.dumps({**json.loads(bundle.read_text()), 'stderr_tail': 'au_racing_engine/scoring.py'}))
+
+
+def test_scoring_evidence_in_a_next_day_packet_without_triage_reaches_kelvin(env):
+    """三日內去重：第二日嘅包冇 triage，舊單仍然要認得新證據，冇額度都要報。"""
+    _, bundle = env[0]()
+    _next_day_packet_without_triage(env, bundle)
+    assert [r['status'] for r in _day(env, 1, FakeRunner(quota=False))] == ['needs_kelvin']
+
+
+def test_scoring_evidence_in_a_next_day_packet_reaches_kelvin_from_an_opus_review_case(env):
+    """舊單判咗 opus_review（唔使自動修），第二日先補入分證據：唔可以提早返回 skipped_decision。"""
+    triage, bundle = env[0]()
+    triage.write_text(json.dumps({**json.loads(triage.read_text()), 'decision': 'opus_review'}))
+    _next_day_packet_without_triage(env, bundle)
+    assert [r['status'] for r in _day(env, 1, FakeRunner(quota=False))] == ['needs_kelvin']
+
+
+def test_scoring_evidence_beside_a_broken_triage_still_counts(env):
+    """配對診斷損壞，都要睇返份包本身有冇入分證據。"""
+    _, bundle = env[0]()
+    _next_day_packet_without_triage(env, bundle)
+    folder = sorted(p for p in (env[2] / 'self_repair').iterdir() if p.is_dir() and p.name[:2] == '20')[-1]
+    packet = next(p for p in folder.glob('*.json') if not p.name.endswith('.triage.json'))
+    packet.with_name(packet.stem + '.triage.json').write_text('{broken')
+    assert _tomorrow(env, FakeRunner()).scoring_seen(worker.fingerprint(json.loads(packet.read_text())))
+
+
+def test_case_waiting_for_kelvin_does_not_block_other_rescues(env):
+    path, _ = _fail_once(env)
+    record = json.loads(path.read_text())
+    folder = env[2] / 'self_repair/needs_kelvin'
+    folder.mkdir(exist_ok=True)
+    (folder / 'same-day.json').write_text(json.dumps({'fingerprint': record['fingerprint'], 'date': record['date']}))
+    assert _tomorrow(env, FakeRunner()).rescue() is None
+
+
+def test_duplicate_first_case_lets_the_next_rescue_run(env, monkeypatch):
+    path, _ = _fail_once(env)
+    first = path.with_name('2026-12-14-' + '0' * 20 + '.json')
+    first.write_text(path.read_text())
+    w = _tomorrow(env, FakeRunner())
+    monkeypatch.setattr(w, 'rescuable', lambda p: {'triage': str(p), 'bundle': str(p)})
+    outcomes = iter([{'status': 'duplicate'}, {'status': 'ready'}])
+    monkeypatch.setattr(w, 'process', lambda *args, **kwargs: next(outcomes))
+    assert w.rescue()['status'] == 'ready'

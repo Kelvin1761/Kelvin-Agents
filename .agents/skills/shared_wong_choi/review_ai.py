@@ -234,7 +234,7 @@ def _safe_automation_order(candidates):
         return list(candidates)
 
 
-def run_gemini(domain: str, review_path: Path, timeout: int = 600, *, task: str | None = None) -> tuple[dict | None, str]:
+def run_gemini(domain: str, review_path: Path, timeout: int = 600, *, task: str | None = None, skip: tuple[str, ...] = ()) -> tuple[dict | None, str]:
     """按額度排序候選寫手；Python 確定性摘要由呼叫者最後啟用。"""
     kw = {"task": task} if task is not None else {}
     candidates = {
@@ -247,7 +247,7 @@ def run_gemini(domain: str, review_path: Path, timeout: int = 600, *, task: str 
         "colab": lambda: _run_colab_writer(domain, review_path, timeout, **kw),
     }
     errors = []
-    for label in _safe_automation_order(list(candidates)):
+    for label in _safe_automation_order([c for c in candidates if c not in skip]):
         data, err = candidates[label]()
         if data:
             return dict(data, _writer="colab_llm" if label == "colab" else label), ""

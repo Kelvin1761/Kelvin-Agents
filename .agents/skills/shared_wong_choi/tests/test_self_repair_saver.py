@@ -162,3 +162,57 @@ def test_saved_repair_tells_kelvin_no_followup_and_tier_two_gets_strict_rules(tm
     assert saver.run(tmp_path, tmp_path)['status'] == 'saved'
     assert saver.TIER2_RULES in prompts[0]
     assert len(sent) == 1 and '唔使你跟進' in sent[0]
+
+
+def ask_kelvin(tmp_path, day):
+    folder = tmp_path / 'self_repair/needs_kelvin'
+    folder.mkdir(exist_ok=True)
+    (folder / 'x.json').write_text(json.dumps({'fingerprint': 'd' * 64, 'date': day}))
+
+
+@pytest.mark.parametrize('day', ['2026-12-15', saver.worker.date.today().isoformat()])
+def test_candidate_is_held_while_the_same_incident_waits_for_kelvin(tmp_path, monkeypatch, day):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    ask_kelvin(tmp_path, day)
+    monkeypatch.setattr(saver.subprocess, 'run', Mock(side_effect=AssertionError('must not save')))
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+    held = json.loads((tmp_path / 'self_repair/needs_opus' / path.name).read_text())
+    assert 'waiting for Kelvin' in held['reason']
+
+
+def test_scoring_evidence_arriving_during_review_stops_the_save(tmp_path, monkeypatch):
+    candidate(tmp_path)
+    setup(monkeypatch)
+    def review(*args, **kwargs):
+        ask_kelvin(tmp_path, saver.worker.date.today().isoformat())
+        return 'SAVE\nSafe.', ''
+    monkeypatch.setattr(saver.review_ai, '_claude', review)
+    monkeypatch.setattr(saver.subprocess, 'run', Mock(side_effect=AssertionError('must not save')))
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+
+
+def test_scoring_evidence_added_to_the_bundle_during_review_stops_the_save(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    bundle = tmp_path / 'bundle.json'
+    bundle.write_text('{}')
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'bundle': str(bundle)}))
+    def review(*args, **kwargs):
+        bundle.write_text(json.dumps({'stderr_tail': 'au_racing_engine/scoring.py'}))
+        return 'SAVE\nSafe.', ''
+    monkeypatch.setattr(saver.review_ai, '_claude', review)
+    monkeypatch.setattr(saver.subprocess, 'run', Mock(side_effect=AssertionError('must not save')))
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+
+
+def test_scoring_evidence_in_a_later_packet_of_the_same_incident_stops_the_save(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    data = {'cause': {'label': 'job', 'state': 'failed', 'exit': 1, 'error': 'x'}, 'stderr_tail': 'au_racing_engine/scoring.py'}
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'fingerprint': saver.worker.fingerprint(data)}))
+    today = tmp_path / 'self_repair' / saver.worker.date.today().isoformat()
+    today.mkdir()
+    (today / 'job.json').write_text(json.dumps(data))
+    monkeypatch.setattr(saver.subprocess, 'run', Mock(side_effect=AssertionError('must not save')))
+    assert saver.run(tmp_path, tmp_path)['status'] == 'failed'

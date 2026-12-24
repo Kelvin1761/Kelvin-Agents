@@ -1201,7 +1201,7 @@ def build_dashboard_snapshot(*meeting_dirs: Path) -> Path | None:
              "--base-snapshot", str(base),
              "--meeting-dir", str(meeting_dir),
              "--output-json", str(merged),
-             "--output-html", str(work / f"dashboard-{index}.html")],
+             "--json-only"],
             timeout=1800,
         )
         if code != 0 or not merged.exists():

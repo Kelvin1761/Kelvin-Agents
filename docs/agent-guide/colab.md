@@ -25,6 +25,9 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
   每行要有 `date` 同賽事編號，賠率／盤口欄唔收；冇寫 `domain` 就照舊 2024-07-31。
 - **跑完點跟進（Kelvin 2026-12-23）**：入隊同時一定要登記判決：`python3 .agents/scripts/colab_followup.py register --id <單號> --judge <judge.py> --arg '{result}/pred.csv'`。
   判決程式即刻封存；單跑完，隊列會自動喺本機判、寫 `colab_queue/judges/<單號>/`、Telegram 通知。出咗結果先登記會被拒。冇登記嘅單會 Telegram 提一次。
+- **人話同下一步（Kelvin 2026-12-24，K151）**：判決同維度深入查出咗之後，`colab_next_steps.py` 夾埋一條 Telegram（🧭）講即係點、下一步，
+  dashboard「改善空間」亦有。判決程式最後要印一行「判決：…」（REJECT／值得再驗／樣本分唔到），下一步按呢行分類；冇就當純分析。
+  佢只列建議：唔判 KEEP、唔改入分、唔自動開新實驗，「總指揮跟進」嘅項目由開住嘅 session 做。試睇：`colab_next_steps.py preview`。
   一輪最多接單 3 個鐘，做完手上嗰張就收工，下一輪（30 分鐘內）再接。
   **每日維度**（EXP-20261224-01 香港馬、-32 澳洲馬、-34 NBA）：每輪開工前行 `shared_wong_choi/dimension_daily.py`，每日 06:00 後每個旺財派一張 `dim-…`，香港八日、澳洲九日、NBA 六日一轉；加旺財＝加 `resources/dimension_daily_*.json`＋輸入定義，計法共用；轉中途唔准改程式、門檻或者資料表。
   只出研究結果，唔改入分；「值得再驗」要用未見過嘅數據確認再問 Kelvin。`dim-` 單用 `dimension_daily.py` 自己判。

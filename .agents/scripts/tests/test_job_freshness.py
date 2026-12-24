@@ -5,6 +5,7 @@ import json
 import os
 import plistlib
 import sys
+import subprocess
 import tempfile
 import time
 import unittest
@@ -1025,3 +1026,33 @@ def test_hkjc_benter_dead_heat_needs_official_proof(tmp_path):
     assert level(seal, {k: v for k, v in void.items() if k != 'date'}) == 'bad'
     official.unlink()
     assert level(seal, error, void) == 'bad'
+
+
+def test_main_table_shows_a_deliberately_paused_job(monkeypatch, tmp_path, capsys):
+    (tmp_path / 'paused-launchd').mkdir()
+    (tmp_path / 'paused-launchd/com.antigravity.central-wong-choi.research-review.plist').write_text('x')
+    monkeypatch.setenv('WC_PAUSED_LAUNCHD_ROOT', str(tmp_path))
+    monkeypatch.setattr(jf, 'PLIST_DIR', tmp_path)
+    monkeypatch.setattr(jf, '_not_loaded', lambda label: True)
+    monkeypatch.setattr(jf, 'REGISTRY', {'central-wong-choi.research-review': ([], 28), 'other.job': ([], 28)})
+    jf.main([])
+    paused, other = sorted(capsys.readouterr().out.splitlines(), key=lambda line: 'other.job' in line)
+    assert paused.startswith('⏸') and other.startswith('❌')
+
+    (tmp_path / 'com.antigravity.central-wong-choi.research-review.plist').write_text('x')
+    jf.main([])
+    assert '⏸' not in capsys.readouterr().out
+    (tmp_path / 'com.antigravity.central-wong-choi.research-review.plist').unlink()
+    monkeypatch.setattr(jf, '_not_loaded', lambda label: False)
+    jf.main([])
+    assert '⏸' not in capsys.readouterr().out
+
+
+def test_launchctl_problems_never_count_as_not_loaded(monkeypatch):
+    for outcome, expected in ((113, True), (0, False), (1, False), (subprocess.TimeoutExpired('launchctl', 10), False)):
+        def run(*_a, outcome=outcome, **_k):
+            if isinstance(outcome, Exception):
+                raise outcome
+            return subprocess.CompletedProcess([], outcome)
+        monkeypatch.setattr(jf.subprocess, 'run', run)
+        assert jf._not_loaded('x') is expected

@@ -91,7 +91,7 @@ def test_nba_adapter_records_temporary_exit_as_partial(tmp_path: Path) -> None:
     result = NBAAdapter(REPO_ROOT, tmp_path, runner=runner).execute(_request())
     assert result.state is RunState.PARTIAL
     assert RunManifest.load(Path(result.artifacts[0])).payload["warnings"] == [
-        "temporary_failure"
+        "odds unavailable", "temporary_failure"
     ]
 
 

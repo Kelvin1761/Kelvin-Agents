@@ -5784,7 +5784,7 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
         cmd = [sys.executable, GENERATE_STATIC,
                "--base-snapshot", str(current),
                "--output-json", str(pruned),
-               "--output-html", str(WORK_DIR / "pruned.html")]
+               "--json-only"]
         for key in drop_keys:
             cmd += ["--drop-meeting", key]
         rc, out = run_cmd(cmd, cwd=DASHBOARD_DIR, timeout=3600)
@@ -5838,7 +5838,7 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
         cmd = [sys.executable, GENERATE_STATIC,
                "--base-snapshot", str(current),
                "--output-json", str(out_json),
-               "--output-html", str(WORK_DIR / "merge-batch.html")]
+               "--json-only"]
         for folder in meeting_dirs:
             cmd += ["--au-meeting-dir", str(folder)]
         marker = getattr(sys.modules[__name__], "_progressive_drain_marker", None)
@@ -5885,7 +5885,7 @@ def build_snapshot(runlog: RunLog, meeting_dirs: list[Path],
                "--au-meeting-dir", str(folder),
                "--base-snapshot", str(current),
                "--output-json", str(out_json),
-               "--output-html", str(WORK_DIR / f"merge-{i:02d}.html")]
+               "--json-only"]
         rc, out = run_cmd(cmd, cwd=DASHBOARD_DIR, timeout=3600)
         if rc != 0 or not out_json.exists():
             reason = f"合併失敗（rc={rc}）：{error_excerpt(out, rc)}"
@@ -5976,7 +5976,7 @@ def shrink_to_fit(runlog: RunLog, snapshot: Path, today: date) -> Path:
     out = WORK_DIR / "shrunk.json"
     cmd = [sys.executable, GENERATE_STATIC,
            "--base-snapshot", str(snapshot), "--output-json", str(out),
-           "--output-html", str(WORK_DIR / "shrunk.html")]
+           "--json-only"]
     for key in past:
         cmd += ["--drop-meeting", key]
     rc, _ = run_cmd(cmd, cwd=DASHBOARD_DIR, timeout=3600)
@@ -7809,6 +7809,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001
             runlog.error("race-recovery", f"Recovery failed; backups retained: {exc}")
             runlog.finish("partial")
+            if args.json:
+                print(json.dumps({"status": "temporary_failure", "mode": args.mode,
+                                  "reason": f"race_recovery_failed: {exc}"}, ensure_ascii=False))
             return EXIT_TEMPORARY
         log(f"=== AU Wong Choi {args.mode} run · day={today} "
             f"· fetch delay={fetch_delay()}s ===")

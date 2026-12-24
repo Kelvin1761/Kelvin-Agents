@@ -84,6 +84,45 @@ class DropAuMeetingTests(unittest.TestCase):
         # dashboard 個 header 會報一個唔存在嘅場次數。
         self.assertEqual(out["meta"]["regions"]["AU"]["meetings"], 1)
 
+    def test_json_only_step_never_builds_html_or_live_feeds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, out = self._snapshot(tmp), Path(tmp) / "out.json"
+            payload = json.loads(base.read_text(encoding="utf-8"))
+            payload["sports_feed"] = {"sports": {"nba": {"analysis_run_id": "nba:live"}}}
+            base.write_text(json.dumps(payload), encoding="utf-8")
+            argv = ["generate_static.py", "--base-snapshot", str(base), "--drop-meeting",
+                    "2026-08-05|Belmont", "--json-only", "--output-json", str(out)]
+            with patch.object(sys, "argv", argv), \
+                    patch.object(generate_static, "generate_html", side_effect=AssertionError("built HTML")):
+                generate_static.main()
+            result = generate_static.load_snapshot(out)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["live.json", "out.json"])
+        self.assertEqual(len(result["meetings"]), 2)
+        # 正式發佈嗰轉要靠呢份舊 feed 做後備，中間步驟唔可以整走。
+        self.assertEqual(result["sports_feed"]["sports"]["nba"]["analysis_run_id"], "nba:live")
+
+    def test_json_only_near_the_upload_limit_does_the_full_rebuild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out.json"
+            argv = ["generate_static.py", "--base-snapshot", str(self._snapshot(tmp)), "--drop-meeting",
+                    "2026-08-05|Belmont", "--json-only", "--output-json", str(out)]
+
+            def rebuild(payload):
+                payload["sports_feed"] = {"fresh": True}
+                return "<html></html>"
+
+            with patch.object(sys, "argv", argv), patch.object(generate_static, "JSON_ONLY_MAX_BYTES", 1), \
+                    patch.object(generate_static, "generate_html", side_effect=rebuild):
+                generate_static.main()
+            self.assertEqual(generate_static.load_snapshot(out)["sports_feed"], {"fresh": True})
+            self.assertTrue(out.with_suffix(".html").exists())
+
+    def test_json_only_is_refused_for_a_publishing_build(self):
+        for extra in ([], ["--from-snapshot", "x.json", "--output-json", "y.json"]):
+            with patch.object(sys, "argv", ["generate_static.py", "--json-only", *extra]), \
+                    self.assertRaises(SystemExit):
+                generate_static.main()
+
 
 class GenerateStaticTests(unittest.TestCase):
     def test_generate_html_always_replaces_cached_sports_feed(self):

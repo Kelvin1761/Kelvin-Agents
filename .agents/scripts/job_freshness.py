@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from wongchoi_paths import HK_RACING
 from hypothesis_judge import control_root
+from runtime_launchd import paused_launchd_labels
 from control_plane import Domain, FIXED_MODE_SLOTS, NBA_FINAL_REFRESH_SLOTS, NBA_ROLE_SLOTS
 from wongchoi_paths import AU_RACING
 
@@ -1119,6 +1120,15 @@ def classify(label: str, exit_code: int | None, now: float | None = None,
     return max((base, exotic), key=lambda result: {"ok": 0, "warn": 1, "bad": 2}[result[0]])
 
 
+def _not_loaded(label: str) -> bool:
+    """launchctl 明確答「冇呢個工作」（113）先算；逾時或者權限問題唔可以當冇載入。"""
+    try:
+        return subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                              capture_output=True, timeout=10, check=False).returncode == 113
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--json", action="store_true")
@@ -1129,11 +1139,17 @@ def main(argv=None) -> int:
         level, msg = classify(label, int(code) if code.lstrip("-").isdigit() else None)
         print(f"{level}\t{msg}")
         return 0
-    rows = [check(k) for k in sorted(REGISTRY)]
+    paused = paused_launchd_labels()
+    # 有標記但又裝返／仲載入緊 = 唔算暫停，照報真狀態。
+    rows = [{**check(k), "paused": label in paused and not (PLIST_DIR / f"{label}.plist").exists() and _not_loaded(label)}
+            for k in sorted(REGISTRY) for label in [f"com.antigravity.{k}"]]
     if a.json:
         print(json.dumps(rows, ensure_ascii=False, indent=1))
     else:
         for r in rows:
+            if r["paused"]:
+                print(f"⏸ {r['label']:38s} 刻意暫停（paused-launchd）")
+                continue
             if r.get("slot_error"):
                 print(f"❌ {r['label']:38s} {r['slot_error']}")
                 continue
