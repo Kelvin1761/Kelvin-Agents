@@ -289,6 +289,43 @@ def test_started_race_is_never_rewritten(board, monkeypatch):
     assert (board.folder / "Race_1_Logic.json").read_bytes() == first
 
 
+def test_real_engine_end_to_end(tmp_path, monkeypatch):
+    """真評分程式（獨立行程）評兩次：只有雲端嗰步係假。"""
+    sys.path.insert(0, str(HERE.parents[1] / "au_wong_choi_auto/tests"))
+    from test_market_reference import _logic as market_logic
+    folder = tmp_path / f"{DAY} Randwick Race 1-1"
+    folder.mkdir()
+    (folder / "Race_Start_Times.json").write_text(json.dumps({"venue": "Randwick", "races": {"1": START}, "abandoned": []}))
+    data = market_logic(with_odds=False)
+    data["race_analysis"]["race_number"] = 1
+    for i, h in enumerate(data["horses"].values(), 1):
+        h.update(barrier=str(i), jockey=f"J{i}", trainer=f"T{i}", weight=55)
+    path = folder / "Race_1_Logic.json"
+    path.write_text(json.dumps(data, ensure_ascii=False))
+    rc, out = S.run_cmd([sys.executable, S.AU_AUTO_ORCH, str(path)])
+    assert rc == 0, out
+    S._merge_meeting_scoring_csv(folder, updated_races={1})
+    before = S._engine_scores(folder, 1)
+
+    def group(cmd, **_):
+        horses = json.loads(path.read_text())["horses"]
+        doc = {"schema": 1, "date": DAY, "meeting": folder.name, "generated_at": NOW.isoformat(), "races": {"1": {
+            "start_utc": f"{DAY}T03:00:00+00:00", "horses": {n: {"p": i / 20, "engine_score": before[n],
+                                                                "fingerprint": model_blend.fingerprint(h)} for i, (n, h) in enumerate(horses.items(), 1)}}}}
+        (folder / model_blend.FILE_NAME).write_text(json.dumps({**doc, "seal": model_blend.seal(doc)}))
+        return 0, "ok"
+
+    monkeypatch.setattr(paper, "_run_group", group)
+    monkeypatch.setenv(S.MODEL_BLEND_LIVE_ENV, "1")
+    log = Log()
+    assert S.step_model_blend(log, folder) == [1], (log.steps, log.warnings)
+    after = json.loads(path.read_text())
+    assert S._engine_scores(folder, 1) == pytest.approx(before, abs=3e-4)
+    assert abs(sum(h["python_auto"]["model_blend_delta"] for h in after["horses"].values())) < 1e-3
+    assert model_blend.LABEL in (folder / "Race_1_Auto_Analysis.md").read_text()
+    assert "model_blend_delta" in (folder / "Meeting_Auto_Scoring.csv").read_text().splitlines()[0]
+
+
 def test_scheduler_blends_before_sealing_and_after_morning_rescore():
     source = Path(S.__file__).read_text()
     evening = source[source.index("def step_analyse_next_day"):source.index("def rotate_for_fairness")]
