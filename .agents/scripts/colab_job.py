@@ -868,6 +868,45 @@ GPU_CHOICES = ('none', 'T4', 'L4', 'A100', 'G4')
 GPU_FALLBACK_CHOICES = GPU_CHOICES[1:]
 
 
+def open_machine(args, call, session, gpu_list, gpu_503, runner):
+    """開機（GPU 冇位就跟次序降級）；揀咗邊隻寫返落 `args.gpu`。同步同斷線續跑共用。"""
+    high_attempts = 0
+    new_timeout = min(args.timeout, NEW_TIMEOUT_MAX)
+    proc = None
+    for gpu in gpu_list:
+        if gpu != 'T4' and high_attempts >= NEW_MAX_ATTEMPTS:
+            continue
+        args.gpu = gpu
+        new_cmd = ['colab', 'new', '-s', session] + ([] if gpu == 'none' else ['--gpu', gpu])
+        max_tries = NEW_T4_ATTEMPTS if gpu == 'T4' else NEW_PER_GPU_ATTEMPTS
+        is_503 = False
+        for attempt in range(max_tries):
+            if gpu != 'T4':
+                high_attempts += 1
+            proc = call(new_cmd, capture_output=True, text=True, timeout=new_timeout)
+            is_503 = bool(proc.returncode and '503' in ((proc.stderr or '') + (proc.stdout or '')))
+            if not is_503:
+                break
+            if attempt < max_tries - 1 and runner is None:
+                time.sleep(120)
+        if is_503 and gpu != 'none' and gpu not in gpu_503:
+            gpu_503.append(gpu)
+        if not is_503:
+            break
+    return proc
+
+
+def run_step(cmd, call, timeout, runner):
+    """行一句 colab；上載係覆寫同一個遠端檔，重試安全，全部傳完仲會對 SHA-256。"""
+    for attempt in range(UPLOAD_ATTEMPTS if cmd[1] == 'upload' else 1):
+        if attempt and runner is None:
+            time.sleep(10 * attempt)
+        proc = call(cmd, capture_output=True, text=True, timeout=timeout)
+        if not proc.returncode:
+            break
+    return proc
+
+
 def run_job(args, runner=None):
     with tempfile.TemporaryDirectory(prefix='wc-colab-') as temp:
         return _run_job(args, Path(temp), runner)
@@ -884,6 +923,10 @@ def _run_job(args, temp, runner):
         if args.allow_post_holdout and not args.title.strip():
             raise ValueError('--allow-post-holdout 需要 --title 寫明原因')
         cat = prerace_category(args)
+        detached = getattr(args, 'detached', False)
+        if detached:
+            import colab_detached
+            colab_detached.validate_options(args)
         tabicl = cat == TABICL_CATEGORY
         au_tabicl = cat == AU_TABICL_CATEGORY
         source = Path(args.script)
@@ -1078,13 +1121,26 @@ def _run_job(args, temp, runner):
             print(f"⚠️ 未做日期掃描：{name}")
         for cmd in commands + [stop]:
             print(' '.join(cmd))
+        if detached:
+            print('斷線續跑：exec 會改為喺部機背景行，本機隔一排連返去收結果')
         return 0
     call = runner or subprocess.run
+    if detached:
+        return colab_detached.start(
+            args, runner, session=session, gpu_list=gpu_list, wrapper=wrapper, outputs=outputs,
+            steps=[cmd for cmd in commands if cmd[1] in ('upload', 'install')],
+            content={'script': script['sha256'], 'inputs': [[Path(x['path']).name, x['sha256']] for x in direct_inputs],
+                     'archives': [[Path(x[0]['path']).name, x[1], colab_detached.archive_digest(x[0]['path'])] for x in archives],
+                     'pip': args.pip, 'workdir': args.workdir},
+            record={'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
+                    'repo_bundle': args.repo_bundle, 'bundle_sanitized': bundle_sanitized, 'inputs': inputs, 'input_dirs': input_dirs,
+                    'archives': [x[0] for x in archives], 'holdout_after': args.holdout_after,
+                    'holdout_dates': sorted(map(str, forbidden_dates)), 'allow_post_holdout': args.allow_post_holdout,
+                    'allow_unscanned': allow_unscanned, 'gpu_requested': gpu_requested})
     before = delegate.read_colab_usage(runner=runner)
     started = time.time()
     error = None
     results = []
-    selected_gpu = gpu_requested
     gpu_503 = []
     owned = False
     unverified = False
@@ -1108,38 +1164,9 @@ def _run_job(args, temp, runner):
                     if digest.hexdigest() != item['sha256']:
                         raise ValueError('upload parts sha256 changed')
             if cmd[1] == 'new':
-                high_attempts = 0
-                new_timeout = min(args.timeout, NEW_TIMEOUT_MAX)
-                proc = None
-                for gpu in gpu_list:
-                    if gpu != 'T4' and high_attempts >= NEW_MAX_ATTEMPTS:
-                        continue
-                    selected_gpu = gpu
-                    args.gpu = selected_gpu
-                    new_cmd = ['colab', 'new', '-s', session] + ([] if gpu == 'none' else ['--gpu', gpu])
-                    max_tries = NEW_T4_ATTEMPTS if gpu == 'T4' else NEW_PER_GPU_ATTEMPTS
-                    is_503 = False
-                    for attempt in range(max_tries):
-                        if gpu != 'T4':
-                            high_attempts += 1
-                        proc = call(new_cmd, capture_output=True, text=True, timeout=new_timeout)
-                        is_503 = bool(proc.returncode and '503' in ((proc.stderr or '') + (proc.stdout or '')))
-                        if not is_503:
-                            break
-                        if attempt < max_tries - 1 and runner is None:
-                            time.sleep(120)
-                    if is_503 and gpu != 'none' and gpu not in gpu_503:
-                        gpu_503.append(gpu)
-                    if not is_503:
-                        break
+                proc = open_machine(args, call, session, gpu_list, gpu_503, runner)
             else:
-                # 上載係覆寫同一個遠端檔，重試安全；全部傳完仲會對 SHA-256
-                for attempt in range(UPLOAD_ATTEMPTS if cmd[1] == 'upload' else 1):
-                    if attempt and runner is None:
-                        time.sleep(10 * attempt)
-                    proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + (60 if cmd[1] == 'exec' else 0))
-                    if not proc.returncode:
-                        break
+                proc = run_step(cmd, call, args.timeout + (60 if cmd[1] == 'exec' else 0), runner)
             if cmd[1] == 'new' and proc.returncode == 0:
                 owned = True
                 callback = getattr(args, 'ownership_callback', None)
@@ -1165,21 +1192,25 @@ def _run_job(args, temp, runner):
     record = {'session_name': session, 'owned': owned, 'unverified': unverified, 'error_stage': stage if error else None, 'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
               'repo_bundle': args.repo_bundle, 'bundle_sanitized': bundle_sanitized, 'inputs': inputs, 'input_dirs': input_dirs, 'archives': [x[0] for x in archives],
               'holdout_after': args.holdout_after, 'holdout_dates': sorted(map(str, forbidden_dates)), 'allow_post_holdout': args.allow_post_holdout, 'allow_unscanned': allow_unscanned,
-              'gpu_requested': gpu_requested, 'gpu': selected_gpu, 'gpu_503': gpu_503,
+              'gpu_requested': gpu_requested, 'gpu': args.gpu, 'gpu_503': gpu_503,
               'seconds': round(time.time() - started, 1), 'execution_ok': execution_ok, 'cu_before': before,
               'cu_after': after, 'ok': error is None, 'error': error, 'outputs': results}
     args.result_record = record
     try:
-        ledger = delegate.control_root() / 'colab_jobs.jsonl'
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        record = {**record, **store_inputs(ledger.parent, session, inputs)}
-        with ledger.open('a', encoding='utf-8') as f:
-            f.write(json.dumps(record, ensure_ascii=False) + '\n')
+        append_ledger(record)
     except OSError as exc:
         print(f'⛔ 記帳失敗：{exc}', file=sys.stderr)
         return 1
     print('完成' if error is None else f'⛔ {error}')
     return 0 if error is None else 1
+
+
+def append_ledger(record):
+    ledger = delegate.control_root() / 'colab_jobs.jsonl'
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    record = {**record, **store_inputs(ledger.parent, record['session_name'], record['inputs'])}
+    with ledger.open('a', encoding='utf-8') as f:
+        f.write(json.dumps(record, ensure_ascii=False) + '\n')
 
 
 def store_inputs(control, session, inputs):
@@ -1245,8 +1276,24 @@ def main(argv=None):
     run.add_argument('--title', default='')
     run.add_argument('--pip', action='append', default=[])
     run.add_argument('--dry-run', action='store_true')
+    run.add_argument('--detached', action='store_true', help='斷線續跑：程式喺 Colab 部機背景行，本機斷網唔當失敗（預設關）')
+    run.add_argument('--hold-seconds', type=int, help='完咗之後部機最多留幾耐等本機收結果（預設 CPU 12 個鐘、GPU 2 個鐘）')
+    run.add_argument('--poll-seconds', type=int, default=120, help='斷線續跑：隔幾耐連返去睇一次')
+    run.add_argument('--wait-seconds', type=int, help='斷線續跑：本機最多守幾耐；0 = 開工即走，之後用 resume')
+    run.add_argument('--new-attempt', action='store_true', help='斷線續跑：同一單已經成功都要重跑')
     sub.add_parser('status')
+    resume = sub.add_parser('resume', help='認返斷線續跑嘅單，收結果同停機')
+    resume.add_argument('--job', default='', help='單號；留空 = 全部未收尾嘅單')
+    resume.add_argument('--poll-seconds', type=int, default=120)
+    resume.add_argument('--wait-seconds', type=int, default=0, help='最多守幾耐；預設睇一次就走')
+    sub.add_parser('detached', help='列出斷線續跑嘅單')
+    abandon = sub.add_parser('abandon', help='唔要結果，即刻停機')
+    abandon.add_argument('--job', required=True)
+    abandon.add_argument('--confirm-stopped', action='store_true', help='你已經親眼睇過部機停咗，淨係收返張單')
     args = parser.parse_args(argv)
+    if args.command in ('resume', 'detached', 'abandon'):
+        import colab_detached
+        return colab_detached.command(args)
     return run_job(args) if args.command == 'run' else status()
 
 
