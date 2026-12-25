@@ -1645,3 +1645,99 @@ def test_input_is_scanned_once_per_round_but_again_after_it_changes(env, monkeyp
     monkeypatch.setattr(q, 'usage', tamper)
     q.run_once()
     assert len(q.items('failed')) == 1 and 'sha256' in q.items('failed')[0][1]['error']
+
+
+@pytest.mark.parametrize('change', [{'attempt_serial': '1'}, {'disconnect_retries': 'x'}, {'title': '\ud800'}, {'est_cu': 10 ** 400}, {'deep': 1}])
+def test_more_shapes_of_bad_job_do_not_block_the_round(env, change):
+    q, _, _, add = env
+    add('bad')
+    add('good')
+    path = q.root / 'pending' / 'bad.json'
+    text = json.dumps({**json.loads(path.read_text()), **change})
+    path.write_text(text.replace('"deep": 1', '"deep": ' + '[' * 900 + ']' * 900))
+    q.job_runner = lambda args: 0
+    rc, sent, doc = _tick(q)
+    assert [j['id'] for _, j in q.items('done')] == ['good'] and [j['id'] for _, j in q.items('failed')] == ['bad']
+    assert not q.items('pending') and doc['state'] == 'failed' and 'good' in sent[0]
+
+
+@pytest.mark.parametrize('timeout', [float('nan'), float('inf'), 10 ** 400])
+def test_broken_gpu_timeout_does_not_block_others(env, timeout):
+    q, _, script, add = env
+    q.add({'script': str(script), 'gpu': 'T4'}, 'bad', 9, 1, 2, 'bad')
+    add('good')
+    path = q.root / 'pending' / 'bad.json'
+    item = json.loads(path.read_text())
+    item['args']['timeout'] = timeout
+    path.write_text(json.dumps(item))
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 1
+    assert [j['id'] for _, j in q.items('done')] == ['good'] and [j['id'] for _, j in q.items('failed')] == ['bad']
+
+
+def test_someone_elses_bad_job_does_not_fail_the_production_job(env):
+    q, _, _, add = env
+    add('prod')
+    (q.root / 'pending' / 'research.json').write_text('{')
+    q.job_runner = lambda args: 0
+    assert cq.run_job(q, 'prod', 60) == 0 and len(q.items('done')) == 1
+    assert [j['id'] for _, j in q.items('failed')] == ['research']
+    (q.root / 'pending' / 'prod2.json').write_text('{')
+    assert cq.run_job(q, 'prod2', 60) == 1                  # 自己張單壞咗就一定要報失敗
+    (q.root / 'pending' / 'prod2.json').write_text('{')     # 同名舊失敗記錄喺度，都一樣要報
+    assert cq.run_job(q, 'prod2', 60) == 1
+
+
+def test_killed_between_record_and_move_is_not_reported_or_charged_twice(env, monkeypatch):
+    q, _, _, add = env
+    add('bad')
+    path = q.root / 'pending' / 'bad.json'
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'priority': 'x', 'charges': [{'day': cq.today(), 'cu': 2.5}]}))
+    real = cq.os.replace
+    def die(a, b):
+        if Path(b).parent.name == 'quarantine':
+            raise KeyboardInterrupt
+        return real(a, b)
+    monkeypatch.setattr(cq.os, 'replace', die)
+    with pytest.raises(KeyboardInterrupt):
+        q.quarantine()
+    monkeypatch.setattr(cq.os, 'replace', real)
+    assert q.quarantine() == ['bad']
+    assert [j['id'] for _, j in q.items('failed')] == ['bad'] and q.total() == 2.5
+    assert (q.root / 'quarantine' / 'bad.json').exists() and not path.exists()
+
+
+def test_low_balance_does_not_rescan_the_same_job_every_minute(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    add('two')
+    real_hashes, real_wait, scans, release, rounds = cq.hashes, cq.wait, [], threading.Event(), []
+    monkeypatch.setattr(cq, 'input_signature', lambda args: None)            # 資料夾輸入每次都要重新掃
+    monkeypatch.setattr(cq, 'hashes', lambda args: scans.append(1) or real_hashes(args))
+    def wait(futures, timeout, return_when):
+        fake.balance = 5
+        rounds.append(1)
+        if len(rounds) > 5:
+            release.set()
+        return real_wait(futures, timeout=.05 if len(rounds) <= 5 else 10, return_when=return_when)
+    monkeypatch.setattr(cq, 'wait', wait)
+    def usage(real=q.usage):
+        fake.balance = 5 if len(scans) > 1 else 100
+        return real()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: 0 if release.wait(10) else 1
+    q.run_once()
+    assert len(scans) == 2 and len(q.items('done')) == 1 and len(q.items('pending')) == 1
+
+
+def test_production_job_is_always_checked_again(env):
+    _, _, script, _ = env
+    assert cq.input_signature({'script': str(script), 'input': []})
+    assert cq.input_signature({'script': str(script), 'input': [], 'job_category': 'tabicl_prerace'}) is None
+
+
+def test_broken_finished_record_names_the_file(env):
+    q, _, _, _ = env
+    (q.root / 'done' / 'odd.json').write_text('{')
+    rc, sent, _ = _tick(q)
+    assert rc == 1 and 'done/odd.json' in sent[0]

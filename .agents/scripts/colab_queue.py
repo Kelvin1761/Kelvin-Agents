@@ -183,9 +183,12 @@ def uses_gpu(job):
 
 
 def gpu_reserved(now, job):
+    timeout = job['args'].get('timeout', DEFAULTS['timeout'])
+    if type(timeout) is not int:               # 壞單：放行畀 validate_job 移去 failed，唔好阻住成條隊
+        return False
     try:
-        return touches_reserved(now, job['args'].get('timeout', DEFAULTS['timeout']))
-    except TypeError:                          # 壞單：放行畀 validate_job 移去 failed，唔好阻住成條隊
+        return touches_reserved(now, timeout)
+    except OverflowError:                      # 大到計唔到，validate_job 一樣會拒
         return False
 
 
@@ -393,27 +396,37 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
     return args, est_cu
 
 
+def finite(x):
+    try:
+        return type(x) in (int, float) and math.isfinite(x)
+    except OverflowError:                      # 幾百位嘅整數
+        return False
+
+
 def job_problem(path):
     """pending 單有冇壞到隊列排唔到位；None = 冇問題。內容合唔合規矩照由 validate_job 判。"""
     try:
         j = json.loads(path.read_text(encoding='utf-8'))
+        json.dumps(j, ensure_ascii=False).encode('utf-8')      # 寫唔返落盤嘅字元，之後搬單會爆
     except (ValueError, RecursionError) as exc:
         return f'讀唔到內容（{type(exc).__name__}）'
     if not isinstance(j, dict):
         return '內容唔係一張單'
-    number = lambda x: type(x) in (int, float) and math.isfinite(x)
+    if not weekly_scorecard.shallow(j):
+        return '內容疊得太深'
     ok = {'id': j.get('id') == path.stem, 'title': isinstance(j.get('title'), str), 'args': isinstance(j.get('args'), dict),
-          'priority': type(j.get('priority')) is int, 'est_cu': number(j.get('est_cu')),
-          'next_try_at': number(j.get('next_try_at', 0)),
-          'charges': isinstance(j.get('charges'), list) and all(isinstance(c, dict) and number(c.get('cu')) and 'day' in c for c in j['charges']),
-          **{k: type(j.get(k)) is int for k in ('attempts', 'max_attempts', 'capacity_retries')}}
+          'priority': type(j.get('priority')) is int, 'est_cu': finite(j.get('est_cu')),
+          'next_try_at': finite(j.get('next_try_at', 0)),
+          'charges': isinstance(j.get('charges'), list) and all(isinstance(c, dict) and finite(c.get('cu')) and 'day' in c for c in j['charges']),
+          **{k: type(j.get(k)) is int for k in ('attempts', 'max_attempts', 'capacity_retries')},
+          **{k: type(j.get(k, 0)) is int for k in ('attempt_serial', 'disconnect_retries')}}
     bad = [k for k, good in ok.items() if not good]
     return '欄位壞咗：' + '、'.join(bad) if bad else None
 
 
 def input_signature(args):
-    """輸入檔冇郁過就唔使同一轉重新掃（70MB 要幾分鐘）；資料夾輸入照舊每次掃。"""
-    if args.get('input_dir'):
+    """輸入檔冇郁過就唔使同一轉重新掃（70MB 要幾分鐘）；資料夾輸入照舊每次掃；正式單有開跑前時限，每次都要重新驗。"""
+    if args.get('input_dir') or args.get('job_category'):
         return None
     try:
         stats = [os.stat(Path(p).expanduser()) for p in [args['script'], *args['input']]]
@@ -468,6 +481,8 @@ class Queue:
                 result.append((p, json.loads(p.read_text())))
             except FileNotFoundError:
                 continue
+            except (ValueError, RecursionError) as exc:        # 其他狀態壞咗照停隊列（可能仲有機開緊），但要講明邊個檔
+                raise ValueError(f'{state}/{p.name} 讀唔到（{type(exc).__name__}）') from exc
         return result
 
     def quarantine(self):
@@ -486,11 +501,15 @@ class Queue:
                     old = {}
                 old = old if isinstance(old, dict) else {}
                 charges = old.get('charges') if isinstance(old.get('charges'), list) else []
-                name = p.stem if not (self.root / 'failed' / p.name).exists() else f'{p.stem}-bad-{uuid.uuid4().hex[:8]}'
+                name, prior = p.stem, self.root / 'failed' / p.name
+                # 上次寫完記錄未搬檔就死機：沿用嗰張記錄，唔好通知同計數兩次
+                halfway = (weekly_scorecard.read(prior) or {}).get('quarantined') is True and not (self.root / 'quarantine' / p.name).exists()
+                if prior.exists() and not halfway:
+                    name = f'{p.stem}-bad-{uuid.uuid4().hex[:8]}'
                 atomic(self.root / 'failed' / f'{name}.json', {
                     'id': name, 'title': str(old.get('title') or p.stem).encode('utf-8', 'replace').decode(), 'args': {}, 'quarantined': True,
                     'error': f'壞單，已隔離：{problem}',
-                    'charges': [c for c in charges if isinstance(c, dict) and type(c.get('cu')) in (int, float) and math.isfinite(c['cu']) and isinstance(c.get('day'), str)]})
+                    'charges': [c for c in charges if isinstance(c, dict) and finite(c.get('cu')) and re.fullmatch(r'\d{4}-\d\d-\d\d', str(c.get('day')))]})
                 (self.root / 'quarantine').mkdir(exist_ok=True)
                 os.replace(p, self.root / 'quarantine' / f'{name}.json')
                 moved.append(name)
@@ -682,7 +701,9 @@ class Queue:
                 while True:
                     # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
                     while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
-                        if self.quarantine():
+                        moved = self.quarantine()
+                        # 指定淨跑一張（正式單）：隔籬張單壞咗照記錄，但唔可以令呢張當失敗
+                        if any(only is None or n == only or n.startswith(only + '-bad-') for n in moved):
                             result = 1
                         day = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))().date()
                         pending = sorted(self.items('pending'), key=lambda x: weekly_scorecard.queue_order(x[1], day))
@@ -748,11 +769,12 @@ class Queue:
                                else f'冇機位（用緊 {occupied}，上限 {cap}）' if occupied >= cap else None)
                         if why:
                             print(f"⏳ {job['id']} 未開：{why}", flush=True)
-                            if futures:
+                            low = usage and usage['balance'] < MIN_BALANCE
+                            if futures and not low:
                                 attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
                                 break
-                            if not usage or usage['balance'] < MIN_BALANCE:
-                                break                          # 逐張試都一樣，下一轉再嚟
+                            if low or not usage:
+                                break                          # 逐張試都一樣，下一轉再嚟；點數唔會自己返嚟，唔好每分鐘重掃
                             continue
                         if code_version() != version or time.monotonic() >= stop_taking:
                             break
