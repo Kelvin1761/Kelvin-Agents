@@ -4,7 +4,7 @@
 
 ## 第 4 批：每週輪值（`claude-cloud-rota-20261225`）
 
-來源 `claude-wip-rota-r8-20261225`，套落最新 `origin/main`（`e009240`）。後端九個檔全部套得到；**dashboard 頁面撞咗，今次冇套**（見下面）。
+來源 `claude-wip-rota-r8-20261225`，套落最新 `origin/main`（`e009240`）。後端八個檔全部套得到；**dashboard 頁面撞咗，今次冇套**（見下面）。
 
 ### 搵到同修咗
 
