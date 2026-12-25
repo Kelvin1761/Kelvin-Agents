@@ -9,12 +9,29 @@ looking failures at once, so wait here before any remote dependency is used.
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import socket
 import time
 from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime, timedelta
+from pathlib import Path
 
 
 DEFAULT_DELAYS = (0, 15, 30, 60, 60, 60, 60, 60)
+POLL_SECONDS = 60
+#: `--until` 指住嘅鐘數已經過咗（例如半夜重開機先補跑）就唔好等到聽日。
+MAX_UNTIL_SECONDS = 6 * 3600
+
+
+def seconds_until(clock_time: str, now: datetime) -> float:
+    """Seconds to the next HH:MM; 0 when that is too far away to be tonight's cutoff."""
+    target = datetime.strptime(clock_time, "%H:%M").time()
+    due = datetime.combine(now.date(), target)
+    if due <= now:
+        due += timedelta(days=1)
+    seconds = (due - now).total_seconds()
+    return seconds if seconds <= MAX_UNTIL_SECONDS else 0.0
 
 
 def unresolved_hosts(
@@ -38,13 +55,22 @@ def wait_until_resolvable(
     delays: Sequence[int] = DEFAULT_DELAYS,
     resolver: Callable[..., object] = socket.getaddrinfo,
     sleeper: Callable[[float], None] = time.sleep,
+    max_wait: float = 0.0,
+    clock: Callable[[], float] = time.time,
+    on_long_wait: Callable[[], None] = lambda: None,
 ) -> tuple[bool, list[str], int]:
-    """Wait for every host to resolve, returning status, failures and attempts."""
+    """Wait for every host to resolve, returning status, failures and attempts.
+
+    After `delays` run out, keep polling until `max_wait` seconds of wall clock
+    have passed since the start (a DNS attempt itself can take many seconds).
+    `on_long_wait` runs once, just before that extended polling begins.
+    """
     if not hosts:
         raise ValueError("at least one host is required")
     if not delays or any(delay < 0 for delay in delays):
         raise ValueError("delays must contain non-negative values")
 
+    started = clock()
     missing = list(hosts)
     for attempt, delay in enumerate(delays, start=1):
         if delay:
@@ -52,7 +78,33 @@ def wait_until_resolvable(
         missing = unresolved_hosts(hosts, resolver=resolver)
         if not missing:
             return True, [], attempt
-    return False, missing, len(delays)
+    attempts = len(delays)
+    if max_wait - (clock() - started) > 0:
+        on_long_wait()
+    while (left := max_wait - (clock() - started)) > 0:
+        sleeper(min(POLL_SECONDS, left))
+        attempts += 1
+        missing = unresolved_hosts(hosts, resolver=resolver)
+        if not missing:
+            return True, [], attempts
+    return False, missing, attempts
+
+
+def write_waiting_record(path: Path, mode: str, review_day: str) -> None:
+    """長等期間未有 run log；留低記錄，等重開機／被殺之後補跑檢查認得到呢班。
+
+    正常等完會刪；中途死咗就留低，欄位同 run log 一致。寫唔到唔可以阻住開工。
+    """
+    record = {"mode": mode, "review_day": review_day, "status": "running", "completed_at": None,
+              "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+              "waiting_pid": os.getpid()}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        print(f"waiting record not written: {exc}", flush=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -63,6 +115,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=",".join(str(delay) for delay in DEFAULT_DELAYS),
         help="comma-separated seconds before each DNS attempt",
     )
+    parser.add_argument(
+        "--until", metavar="HH:MM",
+        help="after --delays, keep polling until this local time (ignored if over 6 hours away)",
+    )
+    parser.add_argument("--waiting-dir", type=Path,
+                        help="during the extended wait keep waiting-<mode>-<time>.json here")
+    parser.add_argument("--mode", default="")
+    parser.add_argument("--review-day", default="")
     return parser
 
 
@@ -70,7 +130,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         delays = tuple(int(value) for value in args.delays.split(","))
-        ok, missing, attempts = wait_until_resolvable(args.host, delays=delays)
+        max_wait = seconds_until(args.until, datetime.now()) if args.until else 0.0
+        record = None
+        if args.waiting_dir:
+            record = args.waiting_dir / f"waiting-{args.mode}-{datetime.now():%Y%m%dT%H%M%S}.json"
+        ok, missing, attempts = wait_until_resolvable(
+            args.host, delays=delays, max_wait=max_wait,
+            on_long_wait=(lambda: write_waiting_record(record, args.mode, args.review_day)) if record else (lambda: None))
+        if record:
+            record.unlink(missing_ok=True)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     if ok:

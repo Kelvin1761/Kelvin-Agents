@@ -11,6 +11,8 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PACKAGE_ROOT.parents[2]
 sys.path.insert(0, str(PACKAGE_ROOT.parent))
 
+import pytest
+
 from shared_wong_choi.contracts import (  # noqa: E402
     Domain,
     DomainAdapter,
@@ -133,3 +135,26 @@ def test_incremental_postgame_statuses_are_explicit_and_keep_source_detail(tmp_p
         manifest = RunManifest.load(Path(result.artifacts[0]))
         assert manifest.payload['operations'][0]['status'] == status
         assert not manifest.payload['errors']
+
+
+def test_explicit_role_survives_a_custom_slot(tmp_path):
+    """I250：手動補跑自訂時段＋明示角色，角色唔可以靜靜跌咗。"""
+    request = RunRequest(identity=RunIdentity(Domain.NBA, "pregame", date(2026, 12, 26), "manual-1", 1),
+                         operation=Operation.PREDICT, dry_run=True, metadata={"freshness_role": "production"})
+    command = NBAAdapter(REPO_ROOT, tmp_path).execute(request).detail["command"]
+    assert command[-2:] == ["--freshness-role", "production"]
+
+
+@pytest.mark.parametrize("slot, role", [("21:00", "warmup"), ("19:00", "production"), ("06:30", "production"), ("manual-1", "auto")])
+def test_role_conflict_or_unknown_role_is_refused_before_any_manifest(tmp_path, slot, role):
+    request = RunRequest(identity=RunIdentity(Domain.NBA, "pregame", date(2026, 12, 26), slot, 1),
+                         operation=Operation.PREDICT, metadata={"freshness_role": role})
+    with pytest.raises(ValueError, match="NBA"):
+        NBAAdapter(REPO_ROOT, tmp_path).execute(request)
+    assert not list(tmp_path.rglob("*.json"))
+
+
+def test_missing_role_falls_back_to_the_slot(tmp_path):
+    request = RunRequest(identity=RunIdentity(Domain.NBA, "pregame", date(2026, 12, 26), "19:00", 1),
+                         operation=Operation.PREDICT, dry_run=True, metadata={"freshness_role": None})
+    assert NBAAdapter(REPO_ROOT, tmp_path).execute(request).detail["command"][-1] == "warmup"
