@@ -42,7 +42,7 @@ shared_racing 兩條紅：
 
 ## 覆核時要決定或者留意
 
-- **`au_hypothesis_forward.py` 會被污染（照工作單冇改）**：兩條路（`load_prediction_rows`、`prediction_rows_from_csvs`）都讀 `ability_score`，開咗混合之後比較就會變「混合分＋假設項」，同 `EXP-20261224-46.frozen.json` 登記嘅「純引擎分＋假設項」唔同。CSV 讀者已經帶埋 `model_blend_delta` 出嚟，建議改做 `engine_score(row)`，**喺開開關之前做**。
+- **`au_hypothesis_forward.py` 會被污染（照工作單冇改）**：開開關之前要落下面「建議 diff 一」，連同獨立覆核。
 - 網頁獨贏機率用引擎歷史擬合嘅係數去套混合分；頭馬大致啱（同一個 engine_weight），上三名機率未驗，歷史亦會混住新舊兩段。
 - 覆盤、校準板、濕地好手（已判決）跟已發佈分，即係混合後嘅分。離線研究工具（walk-forward、window review 等）仍然讀已發佈分，用嚟做研究前要先扣返。
 - 晚更嗰次雲端失敗，早更只會補做當日場次同重評過嘅場次，其他照原有排名。
@@ -52,5 +52,180 @@ shared_racing 兩條紅：
 ## Dashboard 要改（冇掂 `static_template.html`）
 
 - 評分構成要識得 overlay `model_blend`，寫「新模型（試上線・forward 監察中）」；引擎 chip 已經有文字同 tooltip。
-- dash-merge 分支嘅精選「原有獨贏／原有模型分差」要用 `ability_score − model_blend_delta`，否則「原有」會變咗混合後。
+- dash-merge 分支嘅精選三關同「原有獨贏／原有入位」：落下面「建議 diff 二」。
 - 前向測試板會自動多一行。
+
+## 讀分位改用純引擎分（第四輪 D，12-26）
+
+**今次改咗 code 嘅只有一處**：`model_prob_display.race_probabilities`。評分表有混合分先會多附 `engine_win`／`engine_place`（純引擎機率）；已發佈嘅 `win`／`place` 照舊。
+開關關住：同改之前比，400 場隨機合成場次輸出逐 byte 一樣。
+
+### 建議 diff 一：`au_hypothesis_forward.py`（未落，進行中嘅預先登記測試）
+
+兩條讀取路（一般快照、已驗快照）最後都行同一個 `collect_meeting`，所以改一行就夠；登記 arm 擬合（`au_registered_arm.py:244`）都係經佢。凍結檔唔使改。
+
+```diff
+diff --git a/.agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py b/.agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py
+index a59490da4..33956b7bf 100644
+--- a/.agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py
++++ b/.agents/skills/au_racing/au_wong_choi_auto/scripts/au_hypothesis_forward.py
+@@ -59,6 +59,7 @@ import learning_sealed_extract  # noqa: E402
+ import learning_snapshot_observer as observer  # noqa: E402
+ from immutable_snapshot import bounded_regular_read  # noqa: E402
+ 
++from engine_score import engine_score  # noqa: E402
+ import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、meeting_list、_atomic_write）
+ 
+ CALIBRATION_SINCE = H1.CALIBRATION_SINCE
+@@ -603,7 +604,7 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
+                     or (arm.logic_fields and p["horse_no"] not in logic):
+                 field = None
+                 break
+-            row = {"n": p["horse_no"], "name": p.get("horse_name"), "ability": float(p["ability_score"])}
++            row = {"n": p["horse_no"], "name": p.get("horse_name"), "ability": engine_score(p)}
+             row.update({f: float(fs[f]) for f in arm.z_leaves})
+             row.update(logic.get(p["horse_no"], {}))
+             field.append(row)
+```
+
+核對（`docs/plans/2026-12-25-au-blend-hyp-check.py`，60 場合成場次，經真評分表產生器同真讀取器）：
+
+| | 結果 |
+|---|---|
+| 開關關住，改前 對 改後 | **逐 byte 一樣** |
+| 開關開咗，未改 | 數字變咗（污染證實） |
+| 開關開咗，改咗 | 同關住逐 byte 一樣 |
+
+有行到嘅 arm：`EXP-20261126-01`、`-02`、`EXP-20261201-06`、`-07`、`EXP-20261224-46`。`EXP-20261201-05`、`-08` 要真封存見證，合成場次行唔到；佢哋用同一行 code，但本機要用真快照補驗。
+
+### 建議 diff 二：精選三關（code 喺 dash-merge 分支先有，未抄過嚟）
+
+喺 `claude-dash-merge-cloud-20261225` `298eb0356` 要改：
+- `featured_picks.py:111`：首選同分差改用純引擎分。封存嗰邊（`engine_p`）本身已經係純引擎，兩邊同一把尺，`official leader changed after sealing` 就唔會因為混合而誤報。
+- `static_template.html:7054`：「原有獨贏」同「原有入位」改讀 `engine_win`／`engine_place`（要先有本分支嘅 `model_prob_display.py`）。
+
+```diff
+diff --git a/Horse_Racing_Dashboard/backend/services/featured_picks.py b/Horse_Racing_Dashboard/backend/services/featured_picks.py
+index fe6f86d79..f5e15f780 100644
+--- a/Horse_Racing_Dashboard/backend/services/featured_picks.py
++++ b/Horse_Racing_Dashboard/backend/services/featured_picks.py
+@@ -66,6 +66,16 @@ def _au_engine_weight():
+     return _num(frozen["engine_weight"])
+ 
+ 
++def _au_engine_score(horse):
++    """澳洲原有模型分：開咗混合排名就扣返新模型嗰部分（同封存時純引擎分比先啱），冇混合照用顯示分。"""
++    shown = horse.get("score_overlays") or {}
++    delta = next((x["value"] for x in shown.get("overlays") or () if x.get("key") == "model_blend"), None)
++    if delta is None:
++        return horse["ability_score"]
++    from engine_score import engine_score
++    return engine_score({"ability_score": shown["ability_score"], "model_blend_delta": delta})
++
++
+ def _index(feed):
+     """壞咗嘅場次當冇資料（waiting），唔會拖冧成個 build。"""
+     out = {}
+@@ -108,7 +118,7 @@ def judge(horses, trial, region, scratched=()):
+             # 頁面顯示緊嘅獨贏率已經係合併後，用返同一個數，唔會同一匹馬兩個勝率。
+             score, single, win = other["current_raw"], other["p"], horse["model_probability"]["win"]
+         else:
+-            score, single, win = horse["ability_score"], other["p_win"], other["mix_p"]
++            score, single, win = _au_engine_score(horse), other["p_win"], other["mix_p"]
+             sealed[no] = _num(other["engine_p"])
+         rows.append({"no": no, "score": _num(score), "trial": _num(single), "win": _num(win)})
+     total = sum(r["win"] for r in rows)
+diff --git a/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py b/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py
+index 6f49568e6..f3369173d 100644
+--- a/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py
++++ b/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py
+@@ -176,3 +176,23 @@ def test_broken_trial_runner_is_changed():
+             "races": {"2099-01-01|ShaTin": {"races_by_analyst": {"Kelvin": [race]}}}}
+     attach(data, hk_trial={"meetings": [{"date": "2099-01-01", "meeting": "2099-01-01_ShaTin", "races": [{"race": "1", "horses": [None, *trial]}]}]})
+     assert race["featured_pick"] == {"status": "changed"}
++
++
++def blended(h, t):
++    """混合後 2 號變咗首選；`score_overlays` 照真報告帶住四位小數同混合分。"""
++    for x, new in zip(h, (76.1234, 79.0021, 65.5)):
++        was = x["ability_score"]
++        x.update(ability_score=round(new, 1), score_overlays={"ability_score": new, "overlays": [
++            {"key": "lpos", "value": 0.2}, {"key": "model_blend", "value": round(new - was, 4)}]})
++
++
++def test_au_blend_does_not_change_the_featured_result():
++    """開咗混合排名：三關照用純引擎首選，同關住時一樣。"""
++    assert au_race(blended)["featured_pick"] == au_race()["featured_pick"]
++
++
++def test_au_overlays_without_blend_keep_the_shown_score():
++    def plain(h, t):
++        for x in h:
++            x["score_overlays"] = {"ability_score": x["ability_score"] + .04, "overlays": [{"key": "lpos", "value": 0.2}]}
++    assert au_race(plain)["featured_pick"] == au_race()["featured_pick"]
+diff --git a/Horse_Racing_Dashboard/static_template.html b/Horse_Racing_Dashboard/static_template.html
+index d9d76dd67..9066022c9 100644
+--- a/Horse_Racing_Dashboard/static_template.html
++++ b/Horse_Racing_Dashboard/static_template.html
+@@ -7051,7 +7051,9 @@ function renderFeatured() {
+   const score = board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
+   const card = ({m,r,first,pick}) => {
+     // 有馬退出而未重評：原有模型機率仲係舊名單，寫「—」，唔同重新計過嘅合併勝率並排
+-    const own = r.late_scratched?.length ? null : first.model_probability;
++    const shown = r.late_scratched?.length ? null : first.model_probability;
++    // 澳洲開咗混合排名：「原有」要用純引擎機率，唔係混合後嗰個
++    const own = shown?.engine_win == null ? shown : {...shown, win: shown.engine_win, place: shown.engine_place};
+     const i = DASHBOARD_DATA.meetings.indexOf(m);
+     const started = r.start_time*1000 <= now;
+     const reason = wcEvidence(first,'good'), risk = wcEvidence(first,'bad');
+```
+
+喺臨時合併版（dash-merge＋本分支，合併冇衝突）實試：後端 358 過 18 跳過、網頁模板 267 過；混合令 2 號變首選時，三關結果同關住時一樣（冇落 diff 呢條測試會紅）。網頁嗰兩行得現有模板測試，未有專門測試「開咗」嘅卡面。
+
+### 全 repo 讀分／首選／名次位
+
+搜法：`ability_score`、`final_rank_score`、`rank_score`、`rank`、排名表、`load_prediction_rows`、評分表檔名。「混合」＝跟已發佈排名；「純引擎」＝扣返 `model_blend_delta`。香港另有自己嘅處理，唔喺呢度。路徑簡寫：`auto/`＝`au_wong_choi_auto/scripts/`，`daily/`＝`au_daily_auto/`，`shared/`＝`shared_racing/scripts/`，`dash/`＝`Horse_Racing_Dashboard/`。
+
+**要純引擎，已處理**
+
+| 位置 | 讀咩 |
+|---|---|
+| `daily/au_tabicl_paper.py:383` | 模型輸入同紙上對照 |
+| `daily/au_model_blend_forward.py:71`、`daily/au_daily_schedule.py:4818` | 撤回監察嘅舊分、重評核對 |
+| `auto/au_benter_stage2.py:711,896`、`auto/au_benter_preview.py:37,217` | 第二階段輸入同擬合 |
+| `auto/au_exotic_probability.py:158,366,382` | 組合紙上盤 |
+| `auto/au_h1_forward.py:200`、`auto/au_lpos_live_forward.py:63`、`auto/au_fit_calibration_forward.py:107` | 前向測試 |
+| `auto/au_trainer_residual_table.py:65,71` | 練馬師剩餘表現表（`auto/au_residual_shadow.py` 食佢個 `live`） |
+| `auto/au_sectional_audit.py:241`、`auto/au_speed_recency_shadow.py:150`、`auto/au_speed_venue_audit.py:103`、`auto/au_feature_ab.py:74` | 審核同 A/B |
+| `dash/backend/services/model_prob_display.py` `engine_win`／`engine_place` | 今次加，畀精選卡用 |
+
+**要純引擎，本身已經係**：`au_speed_forward`、`au_s2_forward`、`au_fq_floor_forward`、`au_age_upnil_forward`、`au_pr1_shadow_forward`、`au_draw_forward`、`au_debut_neutral_forward`、`au_heavy_h2_forward`、`au_overseas_proxy_forward`、`au_l600_recency_forward`、`au_lpos_forward` 全部由儲存特徵用 `exact_score` 重算，唔讀總分。`daily/au_forward_tracker.py:438` 只核對馬號同價。
+
+**要純引擎，未處理**
+
+| 位置 | 而家 | 點做 |
+|---|---|---|
+| `auto/au_hypothesis_forward.py:606` | 已發佈分 | 建議 diff 一，開開關前落 |
+| dash-merge `featured_picks.py:111`、`static_template.html:7054` | 已發佈分／機率 | 建議 diff 二 |
+
+**開咗之後會夾雜新舊兩段，要本機決定（未改）**
+
+| 位置 | 而家 | 影響同建議 |
+|---|---|---|
+| `daily/au_sb_betfair_forward.py:112`（經 `au_betting.top_two`） | 已發佈頭兩選 | 測試中途換咗揀馬方法。登記寫「頭兩選」冇講邊把尺；建議開開關前決定用純引擎頭兩選，定喺判決分兩段列 |
+| `shared_wong_choi/hypothesis_judge.py:87` | 已發佈分計機率 | 假設出世後嘅殘差會跨兩個模型；建議照 `engine_races` 扣返，但要先確認假設登記時嘅定義 |
+| `shared/model_probability.py:312`（擬合） | 已發佈分 | 機率係數用新舊夾雜歷史擬合；`engine_win` 都係用同一套係數。混合分散度大過引擎分就會偏，要用真數睇校準 |
+
+**應該跟混合（已發佈排名），唔使改**
+
+| 位置 | 讀咩 |
+|---|---|
+| `daily/au_betting.py:65`、`daily/au_daily_schedule.py:4300,4958,5793` | 落注單、名次變動、賠率飛起警號 |
+| `daily/au_race_versions.py:140`、`dash/generate_static.py:625` | 核對顯示同封存係咪同一版 |
+| `dash/backend/services/parser_au.py:813`、`ticket_display.py:79,97`、`consensus.py`、`static_template.html` 排名同總分 | 頁面排名、分差、組合預覽 |
+| `shared/post_review.py:254`、`miss_autopsy.py:184`、`pair_autopsy.py:649,966,1432`、`unified_reflector_core.py:706`、`shared_wong_choi/learning_specificity.py:122` | 賽後覆盤：量緊用戶見到嘅排名 |
+| `shared/racing_data_health.py:579`、`.agents/scripts/racing_observability.py:125`、`shared_wong_choi/review_investigator.py:82` | 健康檢查同記錄 |
+| 引擎內部 `au_auto_orchestrator.py`、`renderer.py`、`validation.py`、`narrative.py` | 出分嗰邊 |
+
+**人手研究工具，用新日子嘅存檔之前要先扣返（未改）**：`au_window_review.py:306`、`au_dump_sb_leaves.py:98`、`au_archive_calibrator.py:148–196,328–337`、`au_cached_walkforward_ml.py:182,304`、`au_failure_cohorts.py:55,97`、`au_model_improvement_shadow.py`、`au_rescore_and_eval.py:115`、`re_score_archive.py:121`、`au_serve_prediction_adapter.py:118`、`au_paired_significance.py:65`、`au_source_compare.py:117`、`au_reflector/scripts/` 四個診斷腳本。
+`au_dump_engine_leaves.py`、`au_runtime_micro_ablation.py`、`au_serve_training_projection.py` 係自己重跑引擎，唔會有混合分。
