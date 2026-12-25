@@ -39,6 +39,13 @@
 - au-blend：開開關之前要處理 `au_hypothesis_forward.py`（工作單唔准改）：佢會讀到混合後嘅分，EXP-20261224-46 等假設測試會被污染。建議改用 `engine_score(row)`。
 - au-blend ＋ dash-merge：精選卡「原有獨贏」要用 `ability_score − model_blend_delta`，否則開咗混合之後「原有」會變咗混合數。
 
+## 十一條分支試合併（只喺雲端臨時做，冇推）
+由 main `e00924094` 照下面次序逐條合併，**冇文字衝突**。合併版測試：AU 評分 2064 過／6 紅、AU 排程 1129 過、共用賽馬 615 過／2 紅、香港排程 685 過、共用自動化 3574 過／49 紅、Agent scripts 1567 過／47 紅、Dashboard pytest 710 過、node 310 過、ruff 過。未跑香港評分、網球同 heavy 組。
+- 紅嗰啲同 main 對過：多數係雲端環境（冇 `agy`、時區唔係悉尼、用 root、套件版本），main 一樣紅。`test_process_runner` 有一條喺四組同時跑時紅過一次，單獨跑三次全過。
+- 捉到一條真問題兼修咗：成績單分支改咗 `post_review.py`，但冇重出自學因子目錄，`test_generated_catalogue_matches_golden` 會紅。已補落 rota（`1a2b881cc`）同 i207（`f435d38b9`），分組冇變。
+- 只剩 AU 評分基準（`test_golden_constants`）一條係改動引起，等本機覆核後重錄。
+- au-blend ＋ dash-merge 開開關之前要改：`featured_picks.judge` 會攞已發佈首選同封存時嘅純引擎首選比；混合換咗首選就會拋 `official leader changed after sealing`，嗰場精選三關判唔到。要改用扣返 `model_blend_delta` 嘅分先比。
+
 ## 建議發佈次序
 lockrace → selfupd → srbackup → dash-merge → rota（補返 dashboard 頁面）→ i207。i207 唔可以單獨先上。
 i208、small-fixes、nba-sgm-eval、au-blend 獨立，次序冇所謂；每批都要本機真資料驗證同獨立覆核先發佈。
