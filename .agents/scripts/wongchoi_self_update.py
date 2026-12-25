@@ -24,10 +24,12 @@ Telegram 報咗上線，但生產跑緊嘅仍然係舊 code。
   flock 會由 OS 自動放返；而「有冇個檔」嗰種鎖會留低一個爛鎖，令自動更新**永久
   靜靜咁停咗** —— 就係我哋想避免嗰種失敗形狀。攞唔到鎖 = 另一個 wrapper 做緊
   同一件事，跳過就啱，唔使等。
-* ⚠️ **已知殘留風險**：一個 domain 喺另一個 domain **跑到一半**嗰陣 ff，之後
-  spawn 出嚟嘅 subprocess 會用新 code。呢個風險 AU 一直都存在（佢個 ff 一樣係
-  攞 run lock 之前做），而家由一個更新者變五個，機會率高咗。照做嘅原因係：另一
-  個選擇（永遠唔更新）今日已經實測咬過我哋一次。
+* **其他旺財跑緊班就今次唔換 code（I227）。** 中途 ff，跑緊嗰班之後開嘅
+  subprocess 會食到新 code（2026-12-25 澳洲夜班實測撞過）。所以四個旺財（連香港即場賽果班同 NBA Bet Return 班）有任何一個
+  揸住 run 鎖就跳過，用現有版本開工。由第一次跳過計，過咗 12 個鐘就照追，
+  唔會永遠跑舊 code。睇唔到邊把鎖就當嗰個旺財冇跑，全部睇唔到就照追，同以前一樣。
+  呢個係減少撞中，唔係完全隔離：查完鎖到換完碼之間先開工嘅班、同埋冇 run 鎖嘅
+  中央工作（備份、覆盤），仍然可能遇到換碼。
 
 用法（wrapper 入面，`cd "$REPO_ROOT"` 之後，`exec` 之前）：
 
@@ -38,14 +40,20 @@ Telegram 報咗上線，但生產跑緊嘅仍然係舊 code。
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 LOCK_NAME = ".wongchoi_code_update.lock"
 FETCH_TIMEOUT = 120
 MERGE_TIMEOUT = 120
+MAX_DEFER_SECONDS = 12 * 3600
+DOMAINS = ("hkjc", "hkjc_live", "au", "nba", "nba_bet_return", "nba_bet_return_deploy",
+           "tennis", "tennis_preclose", "tennis_betfair")
 
 
 def _git(root: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProcess:
@@ -64,6 +72,93 @@ def _git(root: Path, *args: str, timeout: int = 30) -> subprocess.CompletedProce
 def _warn(message: str) -> str:
     print(f"⚠️ {message}", file=sys.stderr)
     return message
+
+
+def busy_domains(root: Path) -> list[str]:
+    """邊個旺財揸住 run 鎖。鎖位置同發佈程式共用一份定義。"""
+    skills = str(root / ".agents" / "skills")
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+    from shared_wong_choi.release_automation import _lock_is_held, _schedule_lock
+
+    busy = []
+    for domain in DOMAINS:
+        try:  # 逐把鎖獨立：一把讀唔到，唔可以令已知跑緊嗰班都唔算
+            path = _schedule_lock(domain, root)
+            if path and _lock_is_held(path):
+                busy.append(domain)
+        except Exception as exc:  # noqa: BLE001
+            _warn(f"睇唔到 {domain} 有冇跑緊（{type(exc).__name__}: {exc}）—— 當佢冇跑")
+    return busy
+
+
+def _stamps(root: Path) -> list[Path]:
+    """延後時間記兩份：git 資料夾寫唔到（權限、檔案壞咗）仲有暫存位，延遲先至一定有上限。"""
+    primary = root / _git(root, "rev-parse", "--git-path", "wc-self-update-deferred").stdout.strip()
+    key = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:16]
+    try:
+        return [primary, Path(tempfile.gettempdir()) / f"wc-self-update-deferred-{key}"]
+    except OSError as exc:  # 冇可用嘅暫存位：照用第一份，上限先唔會失效
+        _warn(f"搵唔到暫存位（{type(exc).__name__}: {exc}）—— 延後時間只記一份")
+        return [primary]
+
+
+def _deferred_since(root: Path) -> float:
+    """今個版本第一次因為有班跑緊而跳過嘅時間；換過版本就由頭計。兩份記錄取最早嗰個。"""
+    head = _git(root, "rev-parse", "HEAD").stdout.strip()
+    stamps, now, found = _stamps(root), time.time(), {}
+    for stamp in stamps:
+        try:
+            version, since = stamp.read_text(encoding="utf-8").split()
+            if version == head and 0 < float(since) <= now:
+                found[stamp] = float(since)
+        except (OSError, ValueError):
+            pass
+    start = min(found.values(), default=now)
+    saved = False
+    for stamp in stamps:
+        if found.get(stamp) == start:
+            saved = True
+            continue
+        try:
+            stamp.write_text(f"{head} {start}\n", encoding="utf-8")
+            saved = True
+        except OSError as exc:
+            _warn(f"寫唔到延後時間（{stamp}：{type(exc).__name__}）")
+    if saved:
+        return start
+    # 兩個位都寫唔到：冇嘢記得第一次跳過係幾時，由最舊未追嘅 commit 計。寧願早換，唔好永遠唔換；
+    # 之後有一處恢復寫得到，就由嗰刻重新計 12 個鐘。
+    # 連 commit 時間都攞唔到就當等夠，唔係就會永遠跳過。
+    try:
+        pending = _git(root, "log", "--reverse", "--format=%ct", "HEAD..origin/main").stdout.split()
+        return min(start, float(pending[0]))
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
+        _warn(f"延後時間寫唔到，又計唔到新版本幾時出（{type(exc).__name__}）—— 當等夠")
+        return now - MAX_DEFER_SECONDS
+
+
+def should_defer(root: Path) -> bool:
+    """有班跑緊，而未等夠最長延遲，今次就唔換 code。"""
+    try:
+        busy = busy_domains(root)
+    except Exception as exc:  # noqa: BLE001 - 睇唔到就照追，同以前一樣
+        _warn(f"睇唔到有冇排程跑緊（{type(exc).__name__}: {exc}）—— 照追最新版本")
+        return False
+    if not busy:
+        return False
+    names = ", ".join(busy)
+    try:
+        since = _deferred_since(root)       # 先攞起點先睇鐘，唔係「當等夠」會差幾微秒
+        waited = time.time() - since
+    except Exception as exc:  # noqa: BLE001 - 已知有班跑緊，計唔到等咗幾耐都唔可以中途換碼
+        _warn(f"{names} 跑緊，但計唔到等咗幾耐（{type(exc).__name__}: {exc}）—— 今次唔換，下次再計")
+        return True
+    if waited >= MAX_DEFER_SECONDS:
+        _warn(f"{names} 仲跑緊，但新版本等咗 {waited / 3600:.0f} 個鐘，今次照追")
+        return False
+    print(f"ℹ️ {names} 跑緊，今次用現有版本，費事中途換 code", file=sys.stderr)
+    return True
 
 
 def self_update(root: Path) -> str:
@@ -118,7 +213,7 @@ def _fast_forward(root: Path) -> str:
             f"production branch 已分叉（ahead {ahead} / behind {behind}），"
             "唔會自動 fast-forward；要人手合併 origin/main"
         )
-    else:
+    elif not should_defer(root):
         try:
             merged = _git(root, "merge", "--ff-only", "--quiet", "origin/main",
                           timeout=MERGE_TIMEOUT)
@@ -142,6 +237,8 @@ def _fast_forward(root: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["--should-defer"]:  # 澳洲 wrapper 自己有 ff，只問要唔要等
+        return 0 if should_defer(Path(args[1]).resolve()) else 1
     root = Path(args[0]).resolve() if args else Path(__file__).resolve().parents[2]
     try:
         self_update(root)

@@ -100,6 +100,8 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
       :
     elif [ "$AHEAD" -gt 0 ] 2>/dev/null; then
       WC_AU_CODE_UPDATE_WARNING="production branch 已分叉（ahead ${AHEAD} / behind ${BEHIND}），無法自動 fast-forward"
+    elif /usr/bin/python3 "$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py" --should-defer "$PROJECT_ROOT"; then
+      :  # 其他旺財跑緊班：今次用現有版本（I227）
     elif ! git merge --ff-only --quiet origin/main 2>/dev/null; then
       WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
     fi

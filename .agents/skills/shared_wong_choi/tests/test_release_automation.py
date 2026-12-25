@@ -221,9 +221,15 @@ def test_probe_never_keeps_or_creates_a_schedule_lock(tmp_path):
 
 
 def test_schedule_locks_follow_each_domain_runtime(tmp_path, monkeypatch):
+    monkeypatch.delenv("WONGCHOI_AU_DATA_ROOT", raising=False)
+    monkeypatch.delenv("WONGCHOI_HK_DATA_ROOT", raising=False)
     assert release_automation._schedule_lock("au", tmp_path) is None
     (tmp_path / ".wongchoi_au_data_root").write_text(f"{tmp_path}/data\n")
     assert release_automation._schedule_lock("au", tmp_path) == tmp_path / "data/.au_daily_schedule.lock"
+    monkeypatch.setenv("WONGCHOI_AU_DATA_ROOT", str(tmp_path / "other"))        # 排程係環境變數行先
+    assert release_automation._schedule_lock("au", tmp_path) == tmp_path / "other/.au_daily_schedule.lock"
+    monkeypatch.setenv("WONGCHOI_HK_DATA_ROOT", str(tmp_path / "hk"))
+    assert release_automation._schedule_lock("hkjc_live", tmp_path) == tmp_path / "hk/HKJC_Race_Results_Database/_live/.lock"
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     assert release_automation._schedule_lock("tennis", tmp_path) == (
         tmp_path / "tennis-wong-choi/data/logs/tennis_daily_schedule.lock")
@@ -257,3 +263,10 @@ def test_release_waits_for_schedules_before_activation_starts(repo, monkeypatch)
                         lambda *args, **kwargs: order.append("activate") or {"status": "activated"})
     assert release(repo)["schedule_wait"]["still_running"] == []
     assert order == ["wait", "activate"]
+
+
+def test_tennis_price_jobs_have_their_own_locks(tmp_path, monkeypatch):
+    monkeypatch.setattr(release_automation.Path, "home", lambda: tmp_path)
+    names = {d: release_automation._schedule_lock(d, tmp_path).name for d in ("tennis", "tennis_preclose", "tennis_betfair")}
+    assert names == {"tennis": "tennis_daily_schedule.lock", "tennis_preclose": "tennis_preclose_refresh.lock",
+                     "tennis_betfair": "tennis_betfair_tick.lock"}
