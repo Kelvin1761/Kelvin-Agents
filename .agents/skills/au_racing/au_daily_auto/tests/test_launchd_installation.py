@@ -87,7 +87,7 @@ class LaunchdInstallationTests(unittest.TestCase):
     def test_scheduled_runner_waits_for_remote_dns_before_self_update(self):
         runner = (HERE / "run_au_daily_schedule.sh").read_text(encoding="utf-8")
         gate = runner.index('"$NETWORK_READINESS"')
-        update = runner.index("git fetch --quiet origin")
+        update = runner.index('"$SELF_UPDATE" --print-warning')
         self.assertLess(gate, update)
         for host in ("github.com", "wongchoi-dashboard.pages.dev",
                      "www.sportsbet.com.au"):
