@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,7 @@ import pytest
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE_ROOT.parent))
 
+from shared_wong_choi import release_activation  # noqa: E402
 from shared_wong_choi.release_activation import (  # noqa: E402
     _command_failure,
     _rollback_checkout,
@@ -587,3 +591,69 @@ def test_deploy_failure_restores_installer_state_before_git_rollback(
         }
     ]
     assert failure["detail"]["external_rollback_errors"] == []
+
+
+def _hold_update_lock(root: Path):
+    handle = (root / release_activation.self_update.LOCK_NAME).open("a+")
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return handle
+
+
+def test_activation_fails_loudly_when_an_update_holds_the_checkout(release_setup, monkeypatch) -> None:
+    """攞唔到更新鎖唔可以當成功；未換過 code，所以亦唔可以報退版失敗。"""
+    repo, production, state, release = release_setup
+    monkeypatch.setattr(release_activation.self_update, "UPDATE_WAIT_SECONDS", 0.1)
+    before = git(production, "rev-parse", "HEAD")
+    held = _hold_update_lock(production)
+    try:
+        with pytest.raises(ReleaseError, match="rollback complete.*production checkout busy"):
+            activate_release(repo, state, selector=release["commit"][:12], actor="telegram:kelvin",
+                             production_roots={"nba": production}, notify=False)
+    finally:
+        held.close()
+    assert git(production, "rev-parse", "HEAD") == before
+    events = ReleaseEventStore(state / "release-events").list(release["release_id"])
+    assert [e["event_type"] for e in events][-1] == "activation_failed"
+
+
+def test_sync_and_rollback_hold_the_shared_update_lock_and_release_it(release_setup, monkeypatch) -> None:
+    _repo, production, _state, release = release_setup
+    before = git(production, "rev-parse", "HEAD")
+    real, blocked = release_activation._run, []
+
+    def spy(root, *args, **kwargs):
+        if args[:2] in {("git", "fetch"), ("git", "merge"), ("git", "reset")}:
+            try:
+                _hold_update_lock(production).close()
+            except BlockingIOError:
+                blocked.append(args[1])
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(release_activation, "_run", spy)
+    # 一個跟一個攞放：自己等自己就會喺呢度逾時
+    monkeypatch.setattr(release_activation.self_update, "UPDATE_WAIT_SECONDS", 0.1)
+    assert _sync_checkout(production, release["commit"])["status"] == "updated"
+    assert _rollback_checkout(production, before, expected_current=release["commit"])["status"] == "rolled_back"
+    assert blocked == ["fetch", "merge", "reset"]
+    _hold_update_lock(production).close()
+
+
+def test_sync_waits_for_a_running_update_to_finish(release_setup) -> None:
+    _repo, production, _state, release = release_setup
+    held = _hold_update_lock(production)
+    timer = threading.Timer(1.0, held.close)
+    timer.start()
+    started = time.monotonic()
+    assert _sync_checkout(production, release["commit"])["after"] == release["commit"]
+    assert time.monotonic() - started >= 0.9
+    timer.join()
+
+
+def test_a_stuck_index_lock_is_named_in_the_failure_and_left_alone(release_setup) -> None:
+    _repo, production, _state, release = release_setup
+    lock = production / ".git" / "index.lock"
+    lock.touch()
+    os.utime(lock, (time.time() - 3600,) * 2)
+    with pytest.raises(ReleaseError, match="fast-forward failed.*index.lock"):
+        _sync_checkout(production, release["commit"])
+    assert lock.exists()
