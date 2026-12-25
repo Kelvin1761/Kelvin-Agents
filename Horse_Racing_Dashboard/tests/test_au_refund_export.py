@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-from services.au_refund_export import build  # noqa: E402
+from services.au_refund_export import build, late_scratched  # noqa: E402
 
 NOW = datetime.fromisoformat("2026-12-22T11:00:00+11:00")
 
@@ -29,9 +29,33 @@ def test_sealed_wins_over_preview_and_scratch_updates_field(tmp_path):
     assert not two["final"] and two["scratched"]
     assert three["reason"] == "abandoned"
     assert four["reason"] == "not_sealed"
+    write("Race_Start_Times.json", {"races": {"1": 1, "2": None, "3": FUTURE, "4": 1}, "abandoned": ["3"]})
+    untimed = build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]
+    assert untimed["start_time"] is None and untimed["number"] == "1"  # 冇開跑時間唔好整冧成欄
+    assert late_scratched(tmp_path, now=NOW) == {("2026-12-22", "Example", "1"): {"8"}, ("2026-12-22", "Example", "2"): {"1"}}
+    write("Race_Start_Times.json", {"races": {"1": 1, "2": 1e20, "3": FUTURE, "4": 1}, "abandoned": ["3"]})
+    assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]["start_time"] is None
+    for price in (None, "x", 0):      # 冇價唔可以拖冧成欄，亦唔可以當 0.00 落得
+        write("AU_Refund_Pick_Preview.json", {"races": {"2": dict(item, price=price)}})
+        row = build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]
+        assert row["reason"] == "missing_price" and "number" not in row
     write("AU_Refund_Pick_Settlement.json", {"rows": [{"race": "1", "result": "third", "actual_runners": 6}]})
     assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][0]["runners"] == 6
     (folder / "AU_Refund_Pick.json").write_text("{")
     assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][0]["reason"] == "unreadable"
     (folder / ".analysis_pending").touch()
     assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"] == []
+
+
+def test_newest_scratching_list_wins_and_broken_files_only_lose_themselves(tmp_path):
+    def odds(folder, snapshots):
+        folder.mkdir(parents=True)
+        (folder / "Odds.json").write_text(json.dumps({"snapshots": snapshots}))
+    snap = lambda at, nums: {"captured_at": at, "field": {"1": {"scratched": nums}}}
+    odds(tmp_path / "Archive/2026-12-22 Alpha Race 1-3", [snap("2026-12-22T08:00:00", [1])])
+    odds(tmp_path / "2026-12-22 Alpha Race 1-3", [snap("2026-12-22T09:00:00", [])])      # 新快照寫明冇退出
+    odds(tmp_path / "Archive/2026-12-22 Beta Race 1-3", [snap("2026-12-22T09:00:00", [2])])
+    odds(tmp_path / "2026-12-22 Beta Race 1-3", [snap("2026-12-22T08:00:00", [])])
+    odds(tmp_path / "2026-12-22 Gamma Race 1-3", [{"captured_at": "2026-12-22T09:00:00", "field": [1]}, None, snap("2026-12-22T08:00:00", [3])])
+    odds(tmp_path / "2026-12-22 Delta Race 1-3", {"a": 1})
+    assert late_scratched(tmp_path, now=NOW) == {("2026-12-22", "Beta", "1"): {"2"}, ("2026-12-22", "Gamma", "1"): {"3"}}

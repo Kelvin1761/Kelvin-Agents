@@ -483,7 +483,9 @@ def _read_race_start_times(meeting):
     for folder in (getattr(meeting, "folder_paths", None) or {}).values():
         try:
             body = json.loads((Path(folder) / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))
-            starts = {str(k): int(v) for k, v in (body.get("races") or {}).items()}
+            # 一場未有時間，唔可以令全個馬場嘅時間同取消名單一齊唔見。
+            starts = {str(k): int(v) for k, v in (body.get("races") or {}).items()
+                      if type(v) in (int, float) and 0 < v < 32_503_680_000}  # 離譜時間會令頁面出唔到
             return starts, {str(n) for n in body.get("abandoned") or []}
         except (OSError, ValueError, TypeError, AttributeError):
             continue
@@ -914,6 +916,15 @@ def _merge_incremental_meeting(data, meeting_dir):
     meeting_data, meeting_key, races_data, consensus = _collect_meeting(meeting)
     _attach_meeting_context(meeting, meeting_data, races_data)
 
+    # 開跑前判過嘅精選要跟住場次走；仲未開跑嘅出版時會重新判。
+    known = {(a, str(r.get("race_number"))): r["featured_pick"]
+             for a, rows in ((data.get("races") or {}).get(meeting_key, {}).get("races_by_analyst") or {}).items()
+             for r in rows if r.get("featured_pick")}
+    for analyst, rows in races_data["races_by_analyst"].items():
+        for race in rows:
+            if (analyst, str(race.get("race_number"))) in known:
+                race["featured_pick"] = known[analyst, str(race.get("race_number"))]
+
     if meeting.region == Region.AU:
         _retain_published_au_races(data, meeting_key, races_data, consensus, datetime.now().timestamp())
 
@@ -1334,6 +1345,7 @@ def generate_html(data):
         print(f"   ⚠️ 未能讀取退款優惠精選 ({type(exc).__name__}: {exc})")
         data["au_refund"] = {"status": "unavailable"}
     # Trial feed is display-only; never let its failure block the dashboard.
+    trial = au_trial = None
     try:
         daily = str(Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_daily_auto")
         if daily not in sys.path:
@@ -1348,7 +1360,7 @@ def generate_html(data):
         data["hkjc_trial_model"] = {
             "totals": {"races": totals["races"], **{a: {k: totals[a][k] for k in fields} for a in arms}},
             "meetings": [{"date": m["date"], "meeting": m["meeting"], "races": [
-                {"race": r["race"], "horses": [{k: h[k] for k in ("no", "name", "p", "rank_new", "rank_current", "rank_blend")} for h in r["horses"]],
+                {"race": r["race"], "horses": [{k: h.get(k) for k in ("no", "name", "p", "rank_new", "rank_current", "rank_blend")} for h in r["horses"]],
                  **({"metrics": {a: {k: r["metrics"][a][k] for k in fields} for a in arms}} if "metrics" in r else {})}
                 for r in m["races"]]} for m in trial["meetings"][:6]],
         }
@@ -1385,6 +1397,16 @@ def generate_html(data):
     except Exception as exc:  # noqa: BLE001 - optional display must not block build
         print(f"   ⚠️ 未能讀取 AU 試驗模型 ({type(exc).__name__}: {exc})")
         data["au_trial_model"] = {"status": "unavailable"}
+    # 本日精選三關：用未剪裁嘅試驗資料計，頁面只收結果（原始分唔出街）。
+    from services.featured_picks import attach as attach_featured
+    try:
+        from services.au_refund_export import late_scratched
+        from wongchoi_paths import AU_RACING
+        late = late_scratched(AU_RACING)
+    except Exception as exc:  # noqa: BLE001 - optional display must not block build
+        print(f"   ⚠️ 未能讀取最新退出名單 ({type(exc).__name__}: {exc})")
+        late = {}
+    attach_featured(data, hk_trial=trial, au_trial=au_trial, scratched=late)
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
@@ -1949,6 +1971,13 @@ def main():
     for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund", "hkjc_trial_model", "au_trial_model"):
         if key in html_payload:
             data[key] = html_payload[key]
+    # 開跑後唔可以再判，所以快照要記住開跑前嘅精選結果。
+    for key, rendered in html_payload["races"].items():
+        for analyst, rows in rendered["races_by_analyst"].items():
+            for race, shown in zip(data["races"][key]["races_by_analyst"][analyst], rows):
+                race.pop("featured_pick", None)
+                if "featured_pick" in shown:
+                    race["featured_pick"] = shown["featured_pick"]
     
     output_path = Path(args.output_html)
     output_path.parent.mkdir(parents=True, exist_ok=True)
