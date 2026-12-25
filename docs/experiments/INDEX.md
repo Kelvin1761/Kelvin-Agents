@@ -4,8 +4,10 @@
 
 | ID | 日期 | 平台 | 假設 | 決定 |
 |---|---|---|---|---|
-| [EXP-20261226-02](EXP-20261226-02-nba-pbp-ablation.md) | 2026-12-26 | NBA | 逐球特徵邊一組真係有用（四組逐組抽走） | **已登記，等結果**（Colab 兩單） |
+| [EXP-20261226-03](EXP-20261226-03-nba-pbp-keep.md) | 2026-12-26 | NBA | 淨低 12 個逐球特徵對冇逐球 | **已登記，等結果**（Colab） |
+| [EXP-20261226-02](EXP-20261226-02-nba-pbp-ablation.md) | 2026-12-26 | NBA | 逐球特徵邊一組真係有用（四組逐組抽走） | **只留兩組**：出手來源 +0.00011、輪換 +0.00022 有用；機會、對手防守未證實 |
 | [EXP-20261225-01](EXP-20261225-01-nba-pbp-features.md) | 2026-12-25 | NBA | 加 23 個逐球特徵會唔會準啲 | **值得再驗**：過盤 log-loss −0.00034 [−0.00044, −0.00023]，五季；未對市場、未改正式推介 |
+| [EXP-20261223-33](EXP-20261223-33-hkjc-newmodel-trainer-action.md) | 2026-12-26 | 港馬 | 新模型加「練馬師出擊動作」資料 | **REJECT**：Δlog-loss −0.00004 [−0.00021, +0.00014]，Gold −0.64 顯著跌 |
 | [EXP-20261223-38](EXP-20261223-38-hkjc-newmodel-straight.md) | 2026-12-25 | 港馬 | 新模型加「沙田直路」資料 | **REJECT**：Δlog-loss +0.00010 [−0.00010, +0.00032] |
 | [EXP-20261223-37](EXP-20261223-37-hkjc-newmodel-guest-jockey.md) | 2026-12-25 | 港馬 | 新模型加「客串騎師」資料 | **REJECT**：Δlog-loss −0.00031 [−0.00063, −0.00001]，但 AUC 同 Gold 護欄唔過 |
 | [EXP-20261223-36](EXP-20261223-36-hkjc-newmodel-debut.md) | 2026-12-25 | 港馬 | 新模型加「初出馬」資料 | **REJECT**：Δlog-loss −0.00010 [−0.00030, +0.00010] |
@@ -1074,12 +1076,26 @@
 - [EXP-20261223-25](EXP-20261223-25-four-domain-bias-hunt.md) — 四個旺財高估／低估自動搜尋（Colab）：AU 排名尺 PASS、同市場差距 −0.0081 → NEEDS MORE TESTING（H1／TabICL forward 已測緊同類資訊）；HKJC 改善細而差距冇收窄 → REJECT；NBA、網球 REJECT
 - [EXP-20261224-21 至 -31](EXP-20261224-21-au-newmodel-factors-21-to-31.md) — 澳洲馬新模型逐組加 11 組新因素（每組獨立）：首本路程、作客、換騎師／減磅、初出、升降班、練馬師出擊六組 **REJECT**；試閘、合成跑道初步過，**NEEDS MORE TESTING**；其餘三組喺 Colab 排隊
 - [EXP-20261224-20](EXP-20261224-20-au-newmodel-dimension-ablation.md) — 澳洲馬新模型逐個維度消融（診斷）：騎練 +0.043、穩定性 +0.041、速度 +0.010、備戰 +0.008 有獨立資訊；其餘六組分唔到
-- [EXP-20261223-33](EXP-20261223-33-hkjc-newmodel-trainer-action.md) — HKJC 新模型加「練馬師出擊動作」輸入（K79／I79）：預先登記，待 Colab。
-- [EXP-20261223-34](EXP-20261223-34-hkjc-newmodel-class-people.md) — HKJC 新模型加「練馬師／騎師遇升降班」輸入（K80）：預先登記，待 Colab。
-- [EXP-20261223-35](EXP-20261223-35-hkjc-newmodel-imported.md) — HKJC 新模型加「自購馬（外地有往績）」輸入（K73）：預先登記，待 Colab。
-- [EXP-20261223-36](EXP-20261223-36-hkjc-newmodel-debut.md) — HKJC 新模型加「初出馬」輸入（K77）：預先登記，待 Colab。
-- [EXP-20261223-37](EXP-20261223-37-hkjc-newmodel-guest-jockey.md) — HKJC 新模型加「客串騎師」輸入（K74）：預先登記，待 Colab。
-- [EXP-20261223-38](EXP-20261223-38-hkjc-newmodel-straight.md) — HKJC 新模型加「沙田直路 1000 米」輸入（K76）：預先登記，待 Colab。
+- [EXP-20261223-17](EXP-20261223-17-hkjc-body-weight-explore.md) — HKJC 體重：短途大隻馬被睇低、細隻馬被睇高（探索，未判）；長途未分到
+- [EXP-20261223-18](EXP-20261223-18-hkjc-home-distance-explore.md) — HKJC 大幅增減程返首本（探索，未判）：增程已豁免但混合分仍高估；減程本身冇扣分，殘差未分到
+- [EXP-20261223-19](EXP-20261223-19-hkjc-body-weight-distance.md) — HKJC 體重×路程（短途大隻馬加分）：dev PASS −0.00021，頭二 +0；holdout 功效 28–43% 唔開 → NEEDS MORE TESTING，做下次重訓候選輸入
+- [EXP-20261223-20](EXP-20261223-20-hkjc-jockey-run-style.md) — HKJC 騎師×慣性跑法：真差異 SD 約 0.66pp，理想功效 20% → UNRESOLVABLE，唔開判決；前後兩季相關 0.15 CI 跨零
+- [EXP-20261223-21](EXP-20261223-21-hkjc-hemisphere-maturity.md) — HKJC 南北半球×年輕馬：功效 25–42% → UNRESOLVABLE；補返 1,004 匹出生地（缺值=現役，會洩漏）
+- [EXP-20261223-22](EXP-20261223-22-hkjc-sire-distance-new-trip.md) — HKJC 父系×路程（初出／首次增程）：dev Δll −0.00004 CI 跨零 → REJECT
+- [EXP-20261223-23](EXP-20261223-23-hkjc-sex-description.md) — HKJC 性別／閹割：公馬雌馬樣本太少，只描述
+- [EXP-20261223-26](EXP-20261223-26-hkjc-weight-ratio.md) — HKJC 負磅÷體重：設計季 −0.02pp/SD，同體重相關 −0.76，冇獨立訊號 → 唔開判決
+- [EXP-20261223-27](EXP-20261223-27-hkjc-newmodel-weight.md) — HKJC 新模型加「體重」輸入：REJECT，−0.00013 [−0.00034, +0.00009]
+- [EXP-20261223-28](EXP-20261223-28-hkjc-newmodel-hemisphere.md) — HKJC 新模型加「南北半球 × 馬齡 × 月份」輸入：REJECT，−0.00001 [−0.00028, +0.00027]
+- [EXP-20261223-29](EXP-20261223-29-hkjc-newmodel-pedigree.md) — HKJC 新模型加「血統 × 路程／泥地／早熟」輸入：REJECT，+0.00025 [+0.00005, +0.00046] 顯著變差
+- [EXP-20261223-30](EXP-20261223-30-hkjc-newmodel-runstyle.md) — HKJC 新模型加「慣性跑法」輸入：REJECT，−0.00018 [−0.00040, +0.00005]
+- [EXP-20261223-31](EXP-20261223-31-hkjc-newmodel-dimension-ablation.md) — HKJC 新模型逐個維度消融（診斷）：騎練 +0.0057、往仗紀錄 +0.0022、引擎總分 +0.0010 有獨立資訊；其餘分唔到，晨操量唔到
+- [EXP-20261223-32](EXP-20261223-32-hkjc-newmodel-venue-split.md) — HKJC 新模型沙田／跑馬地分開訓練：REJECT，+0.00003 [−0.00049, +0.00057]
+- [EXP-20261223-33](EXP-20261223-33-hkjc-newmodel-trainer-action.md) — HKJC 新模型加「練馬師出擊動作」輸入（K79／I79）：REJECT，準繩度跨零、Gold 跌。
+- [EXP-20261223-34](EXP-20261223-34-hkjc-newmodel-class-people.md) — HKJC 新模型加「練馬師／騎師遇升降班」輸入（K80）：REJECT，跨零。
+- [EXP-20261223-35](EXP-20261223-35-hkjc-newmodel-imported.md) — HKJC 新模型加「自購馬（外地有往績）」輸入（K73）：REJECT，跨零。
+- [EXP-20261223-36](EXP-20261223-36-hkjc-newmodel-debut.md) — HKJC 新模型加「初出馬」輸入（K77）：REJECT，跨零。
+- [EXP-20261223-37](EXP-20261223-37-hkjc-newmodel-guest-jockey.md) — HKJC 新模型加「客串騎師」輸入（K74）：REJECT，護欄唔過。
+- [EXP-20261223-38](EXP-20261223-38-hkjc-newmodel-straight.md) — HKJC 新模型加「沙田直路 1000 米」輸入（K76）：REJECT，冇改善。
 - [EXP-20261224-01](EXP-20261224-01-hkjc-daily-dimension.md) — 香港馬每日自動深入查一個維度（Colab 隊列）：八個維度、五條固定問題，對照現行混合分；預先登記，收集中，只出線索
 - [EXP-20261224-32](EXP-20261224-32-au-daily-dimension.md) — 澳洲馬每日自動深入查一個維度（Colab 隊列）：九個維度、五條固定問題，對照現行能力分；第一轉收齊，分數以外資料（尤其試閘備戰、近績穩定性）有線索，**未確認、未入分**
 - [EXP-20261224-34](EXP-20261224-34-nba-daily-dimension.md) — NBA 每日自動深入查一個維度（Colab 隊列）：六個維度、五條固定問題，對照正式 S 模型；預先登記，收集中；附網球資料覆蓋診斷
