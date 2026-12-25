@@ -1499,7 +1499,12 @@ def candidate_problem(role: str, provider: str, codex: Limits | None, codex_stat
             return f"Claude 本週 {claude_used:.0f}% ≥ {CLAUDE_EXHAUSTED:.0f}%"
         return None
     if provider == "gemini":
-        return gemini_problem or model_is_bad(role_gemini_model(role, GEMINI_ROLES[role][0]))
+        if gemini_problem:
+            return gemini_problem
+        model = role_gemini_model(role, GEMINI_ROLES[role][0])
+        tier = _GEMINI_SLUG.match(model)
+        paused = gemini_paused_until(tier=tier.group(2)) if tier else None      # run 時一樣會拒，揀人嗰陣就要講
+        return f"{tier.group(2)} 額度暫停至 {_fmt_reset(paused)}" if paused else model_is_bad(model)
     if codex_state == "stop":
         return "Codex 停派"
     if not role_allowed(role, codex_state):
@@ -1624,6 +1629,7 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
     if tight_5h:
         chain = sorted(chain, key=lambda c: 2 if c == ("opus", "") else 1 if c[1] == "claude" and c[0] in CLAUDE_SUBAGENTS else 0)
     skipped = []
+    usable = []      # 全部而家用得嘅人選，照次序；自動維修要自己夾「寫手＋另一家族覆核」
     stop_5h = claude_5h is not None and claude_5h >= CLAUDE_5H_STOP
     other_available = stop_5h and any(
         candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
@@ -1638,14 +1644,19 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
         problem = candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
                                     colab_available=colab_available)
         if problem is None:
-            pool = _pool(role, provider)
-            return {"task": task, "risk": risk, "role": role, "provider": provider or "claude",
-                    "orchestrator": orchestrator, "skipped": skipped,
-                    **({"notice": "Claude 5 小時窗緊，Sonnet／Haiku 押後"} if tight_5h else {}),
-                    "surplus": extra[pool].describe() if pool in extra and task in DAILY_TASKS else None}
-        skipped.append(f"{role}（{provider or 'claude'}）：{problem}")
+            usable.append((role, provider))
+        elif not usable:
+            skipped.append(f"{role}（{provider or 'claude'}）：{problem}")
+    available = [[role, provider or "claude"] for role, provider in usable]
+    if usable:
+        role, provider = usable[0]
+        pool = _pool(role, provider)
+        return {"task": task, "risk": risk, "role": role, "provider": provider or "claude",
+                "orchestrator": orchestrator, "skipped": skipped, "available": available,
+                **({"notice": "Claude 5 小時窗緊，Sonnet／Haiku 押後"} if tight_5h else {}),
+                "surplus": extra[pool].describe() if pool in extra and task in DAILY_TASKS else None}
     return {"task": task, "risk": risk, "role": None, "provider": None, "orchestrator": orchestrator,
-            "skipped": skipped, "surplus": None}
+            "skipped": skipped, "available": available, "surplus": None}
 
 
 def _route_label(r: dict) -> str:
@@ -2076,7 +2087,8 @@ def _cmd_run(args) -> int:
         fallback = GEMINI_FALLBACK_ROLE.get(role)
         if fallback is None and getattr(args, "_quota_tier", None):
             return result
-        if fallback is None or (args.provider == "gemini" and not getattr(args, "_quota_tier", None)):
+        if (fallback is None or getattr(args, "no_fallback", False)
+                or (args.provider == "gemini" and not getattr(args, "_quota_tier", None))):
             print(f"⛔ 唔派：{why_not}。", file=sys.stderr)
             return 3
         print(f"↪ {why_not}，{role} 改派 Codex {fallback}", file=sys.stderr)
@@ -2271,6 +2283,8 @@ def cmd_run(args) -> int:
             retry += ["--add-dir", value]
         if getattr(args, "no_agy_refs", False):
             retry += ["--no-agy-refs"]
+        if getattr(args, "no_fallback", False):
+            retry += ["--no-fallback"]
         for name in ("force", "read_only"):
             if getattr(args, name, False):
                 retry.append("--" + name.replace("_", "-"))
@@ -2317,6 +2331,8 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("--read-only", action="store_true", help="強制 Codex 唯讀 sandbox")
     rn.add_argument("--no-agy-refs", action="store_true",
                     help="唔好將 brief 提到嘅外部檔抄入 worktree（brief 夾住 log 等不可信文字就要用）")
+    rn.add_argument("--no-fallback", action="store_true",
+                    help="唔准靜靜轉去另一間公司嘅模型（寫手／覆核要跨家族時用）；用唔到就退出碼 3")
     rn.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     rn.add_argument("--reply-limit", type=int, default=300)
     rn.add_argument("--timeout", type=int, default=None)

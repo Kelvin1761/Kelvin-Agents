@@ -10,6 +10,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import self_repair_worker as worker  # noqa: E402
 
 
+def _route(cmd, *available):
+    """照 codex_delegate route --json 嘅真實格式（test_worker_reads_the_real_route_output 對住真 code 核過）。"""
+    first = available[0] if available else (None, None)
+    return subprocess.CompletedProcess(cmd, 0, 'route info\n' + json.dumps(
+        {'role': first[0], 'provider': first[1], 'available': [list(x) for x in available]}), '')
+
+
+ASTRA, SOL, NEON = ('review', 'codex'), ('review_sol', 'codex'), ('b_review', 'gemini')
+HELIUM, TERRA, LUNA = ('work', 'gemini'), ('grunt', 'codex'), ('chore', 'codex')
+
+
 class FakeRunner:
     def __init__(self, reviews=('SHIP',), quota=True, reviewer_fail=False, changed_scoring=False):
         self.reviews = list(reviews)
@@ -25,8 +36,7 @@ class FakeRunner:
         out, rc, err = '', 0, ''
         if 'route' in cmd:
             task = cmd[cmd.index('route') + 1]
-            out = 'route info\n' + json.dumps({'role': ('grunt' if task == 'heavy' else 'review') if self.quota else None,
-                                                'provider': 'codex' if self.quota else None})
+            return _route(cmd, *([{'heavy': HELIUM, 'review': ASTRA}[task]] if self.quota and task != 'edit' else []))
         elif 'worktree' in cmd and 'add' in cmd:
             tree = Path(cmd[-2])
             tree.mkdir(parents=True)
@@ -35,14 +45,14 @@ class FakeRunner:
         elif 'rev-parse' in cmd:
             out = 'abcdef\n'
         elif 'ls-files' in cmd:
-            out = 'tests/test_fix.py\0' if self.writer else ''
+            out = 'tests/test_fix.py\0' if (Path(cwd) / 'tests/test_fix.py').exists() else ''
         elif 'diff' in cmd and '--name-only' in cmd:
             out = ('hkjc_racing_engine/score.py' if self.changed_scoring else '.agents/skills/shared_wong_choi/dashboard_publish_lock.py') + '\0'
         elif 'diff' in cmd:
             out = 'diff --git a/.agents/skills/shared_wong_choi/dashboard_publish_lock.py b/.agents/skills/shared_wong_choi/dashboard_publish_lock.py\n+fix\n'
-        elif 'run' in cmd and any(x in cmd for x in ('grunt', 'review', 'review_sol')):
+        elif 'run' in cmd and any(x in cmd for x in ('work', 'review', 'review_sol')):
             role = cmd[cmd.index('run') + 1]
-            if role == 'grunt':
+            if role == 'work':
                 self.writer += 1
                 test = self.wt / 'tests/test_fix.py'
                 test.parent.mkdir(exist_ok=True)
@@ -120,7 +130,7 @@ def test_fix_then_second_round_includes_review(env):
     fake = FakeRunner(reviews=('FIX', 'SHIP'))
     result = make(fake).process(*packet())
     assert result['status'] == 'ready' and fake.writer == 2
-    prompt = next(c for c in reversed(fake.calls) if 'grunt' in c)
+    prompt = next(c for c in reversed(fake.calls) if 'work' in c)
     assert 'Review details' in Path(prompt[prompt.index('--prompt-file') + 1]).read_text()
 
 
@@ -182,9 +192,9 @@ def test_no_reviewer_quota_stops_processing_the_day(env):
 
     class NoReviewQuota(FakeRunner):
         def __call__(self, cmd, cwd=None, timeout=None):
-            if 'route' in cmd and 'review' in cmd:
+            if 'route' in cmd and 'review' in cmd and self.writer:      # 開工之後先冇
                 self.calls.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': None, 'provider': None}), '')
+                return _route(cmd)
             return super().__call__(cmd, cwd=cwd, timeout=timeout)
 
     fake = NoReviewQuota()
@@ -219,7 +229,7 @@ def test_fallback_review_sol_and_block(env):
     fake = FakeRunner(reviews=('BLOCK',), reviewer_fail=True)
     assert make(fake).process(*packet())['status'] == 'needs_opus'
     assert not any('run' in cmd and 'review_sol' in cmd for cmd in fake.calls)
-    assert sum('route' in cmd and 'review' in cmd for cmd in fake.calls) == 2
+    assert sum('run' in cmd and 'review' in cmd for cmd in fake.calls) == 1      # 冇其他人選：唔會自己派 Sol
 
 
 def test_route_selected_sol_is_used_directly(env):
@@ -229,7 +239,7 @@ def test_route_selected_sol_is_used_directly(env):
         def __call__(self, cmd, cwd=None, timeout=None):
             if 'route' in cmd and 'review' in cmd:
                 self.calls.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': 'review_sol', 'provider': 'codex'}), '')
+                return _route(cmd, SOL)
             return super().__call__(cmd, cwd=cwd, timeout=timeout)
 
     fake = SolRoute()
@@ -378,9 +388,9 @@ def test_sol_fallback_only_after_route_selects_sol(env):
         def __call__(self, cmd, cwd=None, timeout=None):
             if 'route' in cmd and 'review' in cmd:
                 self.routes += 1
-                if self.routes == 2:
+                if any('run' in c and 'review' in c for c in self.calls):
                     self.calls.append(cmd)
-                    return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': 'review_sol', 'provider': 'codex'}), '')
+                    return _route(cmd, SOL)
             return super().__call__(cmd, cwd, timeout)
     fake = Fallback(reviewer_fail=True)
     result = make(fake).process(*packet())
@@ -787,14 +797,13 @@ def test_gemini_writer_route_is_used(env):
     class Gemini(FakeRunner):
         def __call__(self, cmd, cwd=None, timeout=None):
             if 'route' in cmd and 'heavy' in cmd:
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': 'work', 'provider': 'gemini'}), '')
+                return _route(cmd, HELIUM, TERRA)
             if 'run' in cmd and 'work' in cmd:
                 self.used = True
-                cmd = ['grunt' if x == 'work' else x for x in cmd]
             return super().__call__(cmd, cwd=cwd, timeout=timeout)
     fake = Gemini()
     assert make(fake).process(*packet())['status'] == 'ready' and fake.used
-    writer = next(c for c in fake.calls if 'run' in c and 'grunt' in c)
+    writer = next(c for c in fake.calls if 'run' in c and 'work' in c)
     assert '--no-agy-refs' in writer        # 診斷包係不可信文字
 
 
@@ -954,7 +963,7 @@ def test_failed_repair_gets_one_more_try_next_day_with_the_old_reason(env):
     fake = FakeRunner()
     result = _tomorrow(env, fake).rescue()
     assert result['status'] == 'ready' and result['rescue_of'] == path.stem
-    prompt = next(c for c in fake.calls if 'grunt' in c)
+    prompt = next(c for c in fake.calls if 'work' in c)
     assert 'two repair rounds did not ship' in Path(prompt[prompt.index('--prompt-file') + 1]).read_text()
     assert json.loads(path.read_text())['rescued_on'] == '2026-12-16'
     assert _tomorrow(env, FakeRunner(), 2).rescue() is None            # 一單只再試一次
@@ -985,8 +994,8 @@ def _day(env, days, fake):
 
 class NoReviewer(FakeRunner):
     def __call__(self, cmd, cwd=None, timeout=None):
-        if 'route' in cmd and cmd[cmd.index('route') + 1] != 'heavy':
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': None}), '')
+        if 'route' in cmd and 'review' in cmd and self.writer:
+            return _route(cmd)
         return super().__call__(cmd, cwd, timeout)
 
 
@@ -1268,123 +1277,190 @@ def test_duplicate_first_case_lets_the_next_rescue_run(env, monkeypatch):
 
 
 class Routes(FakeRunner):
-    """照 codex_delegate.route 真實輸出格式逐項派；claude -p 就當 Sonnet 寫手。"""
-    def __init__(self, heavy=('sonnet', 'claude'), edit=('sonnet', 'claude'), review=('review', 'codex'),
-                 luna_edits=None, claude=None, **kwargs):
+    """逐項派工表自己填；`fail` = 角色 → (退出碼, 錯誤, 失敗前有冇改檔)。"""
+    def __init__(self, heavy=(), edit=(), review=(), fail=None, diff=None, **kwargs):
         super().__init__(**kwargs)
-        self.table = {'heavy': heavy, 'edit': edit, 'review': review}
-        self.luna_edits, self.claude, self.dirty = luna_edits, claude, ''
+        self.table, self.fail, self.diff = {'heavy': heavy, 'edit': edit, 'review': review}, fail or {}, diff
 
-    def ran(self, role):
-        return [c for c in self.calls if c[0] == role or 'run' in c and c[c.index('run') + 1] == role]
+    def ran(self):
+        return [c[c.index('run') + 1] for c in self.calls if 'run' in c]
 
     def __call__(self, cmd, cwd=None, timeout=None):
         if 'route' in cmd:
             self.calls.append(cmd)
-            role, provider = self.table[cmd[cmd.index('route') + 1]]
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': role, 'provider': provider}), '')
-        if '--porcelain' in cmd:
+            return _route(cmd, *self.table[cmd[cmd.index('route') + 1]])
+        if self.diff and '--binary' in cmd:
             self.calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, self.dirty, '')
-        if cmd[0] == 'claude':
-            self.calls.append(cmd)
-            if self.claude is not None:
-                return self.claude
-            self.writer += 1
-            (self.wt / 'tests').mkdir(exist_ok=True)
-            (self.wt / 'tests/test_fix.py').write_text('def test_fix(): pass\n')
-            reply = 'EXPECTED_RESULT: works\nREGRESSION_TEST: tests/test_fix.py::test_fix'
-            return subprocess.CompletedProcess(cmd, 0, json.dumps({'is_error': False, 'result': reply}), '')
-        if 'run' in cmd and 'chore' in cmd:
-            if self.luna_edits is not None:
+            return subprocess.CompletedProcess(cmd, 0, self.diff, '')
+        if 'run' in cmd:
+            role = cmd[cmd.index('run') + 1]
+            if role in self.fail:
                 self.calls.append(cmd)
-                self.dirty = self.luna_edits
-                return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
-            done = super().__call__(['grunt' if x == 'chore' else x for x in cmd], cwd=cwd, timeout=timeout)
+                rc, err, edited = self.fail[role]
+                self.diff = 'half-written' if edited else self.diff
+                return subprocess.CompletedProcess(cmd, rc, '', err)
+            done = super().__call__([{'grunt': 'work', 'chore': 'work', 'b_review': 'review'}.get(x, x) for x in cmd], cwd, timeout)
             self.calls[-1] = cmd
-            return done
-        if 'run' in cmd and 'b_review' in cmd:
-            done = super().__call__(['review' if x == 'b_review' else x for x in cmd], cwd=cwd, timeout=timeout)
-            self.calls[-1] = cmd
+            if role == 'b_review':
+                brief, out = (Path(cmd[cmd.index(flag) + 1]) for flag in ('--prompt-file', '--out'))
+                out.write_text(out.read_text() + '\n' + brief.read_text().splitlines()[-1])
             return done
         return super().__call__(cmd, cwd=cwd, timeout=timeout)
 
 
-@pytest.fixture
-def claude(monkeypatch):
-    monkeypatch.setattr(worker.shutil, 'which', lambda name, *a, **k: '/bin/' + name)
+def _repair(env, fake, name='job'):
+    return env[1](fake).process(*env[0](name))
 
 
-def test_sonnet_writes_when_terra_and_gemini_have_no_quota(env, claude):
-    packet, make, control, day = env
-    fake = Routes()
-    result = make(fake).process(*packet())
-    assert result['status'] == 'ready' and result['writer'] == 'sonnet'
-    command, = fake.ran('claude')
-    tools = command[command.index('--tools') + 1:command.index('--disallowedTools')]
-    assert tools == ['Read', 'Grep', 'Glob', 'Edit', 'Write'] and '--strict-mcp-config' in command
-    assert command[command.index('--setting-sources') + 1] == 'user'
-    entry, = json.loads((control / 'self_repair/worker-state.json').read_text())['attempts']
-    assert entry['sonnet'] is True and entry['date'] == day.isoformat()
+@pytest.mark.parametrize('writers, reviewers, ran', [
+    ([HELIUM, TERRA], [ASTRA, SOL, NEON], ['work', 'review']),
+    ([HELIUM, TERRA], [NEON], ['grunt', 'b_review']),              # Astra／Sol 冇額度：Gemini 唔開工，由 Terra 寫
+    ([TERRA], [ASTRA, SOL, NEON], ['grunt', 'b_review']),
+    ([LUNA], [ASTRA, NEON], ['chore', 'b_review']),
+    ([TERRA], [ASTRA, SOL], []),                                    # Codex 寫 Codex 審：寧願等
+    ([HELIUM], [NEON], []),
+    ([('sonnet', 'claude'), ('opus', 'claude')], [ASTRA, SOL, NEON], []),      # Sonnet 冇檔案邊界，唔做寫手
+    ([HELIUM], [('agy_opus', 'agy'), ('opus', 'claude'), ('sonnet', 'claude'), ('quick', 'gemini')], []),
+    ([HELIUM], [], [])])
+def test_writer_only_starts_with_a_reviewer_from_another_family(env, writers, reviewers, ran):
+    heavy, edit = [w for w in writers if w != LUNA], [w for w in writers if w == LUNA]
+    fake = Routes(heavy=heavy, edit=edit, review=reviewers)
+    result = _repair(env, fake)
+    assert fake.ran() == ran and result['status'] == ('ready' if ran else 'no_quota')
+    if ran:
+        assert worker.independent(result) and result['writer'] == ran[0] and result['reviewer'] == ran[1]
+    else:      # 冇開工就唔好扣名額、唔好開 worktree
+        assert not (env[2] / 'self_repair/worker-state.json').exists() and fake.wt is None
 
 
-def test_sonnet_takes_one_incident_a_day_but_both_of_its_rounds(env, claude):
-    packet, make, _, _ = env
-    fake = Routes(reviews=('FIX', 'SHIP'))
-    assert make(fake).process(*packet('first'))['status'] == 'ready' and len(fake.ran('claude')) == 2
-    assert make(fake).process(*packet('second'))['status'] == 'no_quota'
-    assert len(fake.ran('claude')) == 2
+def test_every_run_is_pinned_to_its_company(env):
+    for writer in (HELIUM, TERRA, LUNA):
+        fake = Routes(heavy=[writer], edit=[writer], review=[ASTRA, NEON])
+        assert _repair(env, fake, writer[0])['status'] == 'ready'
+        for cmd in (c for c in fake.calls if 'run' in c):
+            role = cmd[cmd.index('run') + 1]
+            assert cmd[cmd.index('--provider') + 1] == dict([HELIUM, TERRA, LUNA, ASTRA, NEON])[role] and '--no-fallback' in cmd
 
 
-@pytest.mark.parametrize('review', [('opus', ''), ('agy_opus', 'agy')])
-def test_sonnet_does_not_start_without_an_independent_reviewer(env, claude, review):
-    packet, make, _, _ = env
-    fake = Routes(review=review)
-    assert make(fake).process(*packet())['status'] == 'no_quota' and not fake.ran('claude')
+def test_second_round_counts_the_first_writer(env):
+    """第一輪 Gemini 寫、第二輪淨返 Terra：累積 diff 兩個家族都掂過就冇人審得，唔可以照開。"""
+    class Switch(Routes):
+        def __call__(self, cmd, cwd=None, timeout=None):
+            if self.writer:
+                self.table = {'heavy': [TERRA], 'edit': [LUNA], 'review': [ASTRA, SOL, NEON]}
+            return super().__call__(cmd, cwd, timeout)
+    fake = Switch(heavy=[HELIUM], review=[ASTRA], reviews=('FIX', 'SHIP'))
+    result = _repair(env, fake)
+    assert result['status'] == 'needs_opus' and result['reason'] == 'no quota for repair'
+    assert fake.ran() == ['work', 'review'] and result['writer_families'] == ['gemini']
 
 
-def test_sonnet_needs_the_claude_program(env, monkeypatch):
-    packet, make, _, _ = env
-    monkeypatch.setattr(worker.shutil, 'which', lambda name, *a, **k: None if name == 'claude' else '/bin/' + name)
-    fake = Routes()
-    assert make(fake).process(*packet())['status'] == 'no_quota' and not fake.ran('claude')
+@pytest.mark.parametrize('rc, edited, ran, status', [
+    (1, False, ['work', 'grunt', 'b_review'], 'ready'), (3, False, ['work', 'grunt', 'b_review'], 'ready'),
+    (1, True, ['work'], 'needs_opus')])
+def test_next_writer_takes_over_only_from_an_untouched_tree(env, rc, edited, ran, status):
+    fake = Routes(heavy=[HELIUM, TERRA], review=[ASTRA, NEON], fail={'work': (rc, '429', edited)})
+    result = _repair(env, fake)
+    assert fake.ran() == ran and result['status'] == status
+    assert result.get('writer_families') == (['codex'] if status == 'ready' else None)
 
 
-@pytest.mark.parametrize('answer', [(1, 'limit reached'), (0, 'not json'), (0, '{"is_error": true, "result": "usage limit"}'),
-                                    (0, '{"result": ""}')])
-def test_a_broken_sonnet_run_is_retried_another_day(env, claude, answer):
-    packet, make, _, _ = env
-    fake = Routes(claude=subprocess.CompletedProcess([], answer[0], answer[1], ''))
-    result = make(fake).process(*packet())
-    assert result['status'] == 'needs_opus' and result['interrupted'] is True
+def test_luna_can_take_over_in_the_second_round(env):
+    """第一輪留低咗改動唔等於今輪寫手改過嘢（覆核第 5 項）。"""
+    class Round2(Routes):
+        def __call__(self, cmd, cwd=None, timeout=None):
+            if self.writer:
+                self.fail = {'grunt': (1, 'dead', False)}
+            return super().__call__(cmd, cwd, timeout)
+    fake = Round2(heavy=[TERRA], edit=[LUNA], review=[NEON], reviews=('FIX', 'SHIP'))
+    assert _repair(env, fake)['status'] == 'ready'
+    assert fake.ran() == ['grunt', 'b_review', 'grunt', 'chore', 'b_review']
 
 
-def test_luna_writes_before_sonnet_and_is_told_to_use_codex(env, claude):
-    packet, make, _, _ = env
-    fake = Routes(edit=('chore', 'codex'))
-    result = make(fake).process(*packet())
-    assert result['status'] == 'ready' and result['writer'] == 'chore' and not fake.ran('claude')
-    command, = fake.ran('chore')
-    assert command[command.index('--provider') + 1] == 'codex'
+def test_timed_out_writer_is_never_replaced(env):
+    """逾時嗰個可能仲喺背景改檔。"""
+    class Slow(Routes):
+        def __call__(self, cmd, cwd=None, timeout=None):
+            if 'run' in cmd:
+                self.calls.append(cmd)
+                raise subprocess.TimeoutExpired('x', 1)
+            return super().__call__(cmd, cwd, timeout)
+    fake = Slow(heavy=[HELIUM, TERRA], review=[ASTRA, NEON])
+    assert _repair(env, fake)['interrupted'] is True and fake.ran() == ['work']
 
 
-@pytest.mark.parametrize('edits, status, writers', [('', 'ready', 1), (' M half.py', 'needs_opus', 0)])
-def test_sonnet_replaces_a_dead_luna_only_when_nothing_was_changed(env, claude, edits, status, writers):
-    packet, make, _, _ = env
-    fake = Routes(edit=('chore', 'codex'), luna_edits=edits)
-    assert make(fake).process(*packet())['status'] == status
-    assert len(fake.ran('claude')) == writers
+@pytest.mark.parametrize('rc, reason, interrupted', [(3, 'no quota for repair', None), (1, 'command failed (1)', True)])
+def test_refused_writer_waits_for_quota_but_a_broken_one_does_not(env, rc, reason, interrupted):
+    result = _repair(env, Routes(heavy=[HELIUM], review=[ASTRA], fail={'work': (rc, 'x', False)}))
+    assert result['reason'].startswith(reason) and result.get('interrupted') is interrupted
 
 
-def test_neon_reviews_when_codex_is_out_but_never_its_own_family(env, claude):
-    packet, make, _, _ = env
-    neon = ('b_review', 'gemini')
-    fake = Routes(review=neon)
-    assert make(fake).process(*packet('sonnet'))['status'] == 'ready' and fake.ran('b_review')
-    fake = Routes(heavy=('grunt', 'codex'), review=neon)
-    assert make(fake).process(*packet('terra'))['status'] == 'ready' and fake.ran('b_review')
-    assert make(Routes(review=neon)).quota('review', 'work') is None
-    assert make(Routes(review=neon)).quota('review') is None
+def test_failed_reviewer_is_not_reported_as_missing_quota(env):
+    fake = Routes(heavy=[HELIUM], review=[ASTRA], fail={'review': (1, 'crash', False)})
+    result = _repair(env, fake)
+    assert result['status'] == 'needs_opus' and result['reason'].startswith('command failed (1)') and result['interrupted']
+    fake = Routes(heavy=[HELIUM], review=[ASTRA, SOL], fail={'review': (1, 'crash', False), 'review_sol': (3, 'stop', False)})
+    assert _repair(env, fake, 'two')['reason'] == 'no reviewer quota' and fake.ran() == ['work', 'review', 'review_sol']
+
+
+@pytest.mark.parametrize('answer', ['BLOCK', 'SHIP but BLOCK this', 'hmm'])
+def test_an_unclear_or_negative_answer_is_never_taken_to_another_reviewer(env, answer):
+    fake = Routes(heavy=[HELIUM], review=[ASTRA, SOL], reviews=(answer, 'SHIP'))
+    assert _repair(env, fake)['status'] == 'needs_opus' and fake.ran() == ['work', 'review']
+
+
+def test_neon_gets_the_whole_diff_or_nothing(env):
+    diff = 'x' * (worker.GEMINI_DIFF_LIMIT - 1000) + 'THE_END'
+    fake = Routes(heavy=[TERRA], review=[NEON], diff=diff)
+    assert _repair(env, fake)['status'] == 'ready'
+    brief = next(Path(c[c.index('--prompt-file') + 1]).read_text() for c in fake.calls if 'b_review' in c)
+    assert diff in brief and 'untracked: tests/test_fix.py' in brief and 'def test_fix(): pass' in brief
+    fake = Routes(heavy=[TERRA], review=[NEON], diff='x' * worker.GEMINI_DIFF_LIMIT)
+    result = _repair(env, fake, 'big')
+    assert result['status'] == 'needs_opus' and 'diff 太大' in result['reason'] and fake.ran() == ['grunt']
+
+
+def test_neon_must_prove_it_reached_the_end_of_the_diff(env):
+    class Truncated(Routes):
+        def __call__(self, cmd, cwd=None, timeout=None):
+            done = super().__call__(cmd, cwd, timeout)
+            if 'b_review' in cmd:
+                Path(cmd[cmd.index('--out') + 1]).write_text('SHIP\nCONTENT_RULES: OK')
+            return done
+    result = _repair(env, Truncated(heavy=[TERRA], review=[NEON]))
+    assert result['status'] == 'needs_opus' and '讀晒' in result['reason']
+
+
+def test_without_quota_the_day_stops_and_old_cases_are_not_tried(env):
+    _fail_once(env)
+    env[0]('other')
+    fake = Routes(heavy=[HELIUM], review=[NEON])
+    w = env[1](fake)
+    w.rescue = lambda: pytest.fail('must not rescue')
+    assert [r['status'] for r in w.run_day()][-1] == 'no_quota'
+
+
+def test_worker_reads_the_real_route_output(env, monkeypatch, capsys):
+    """真 codex_delegate route：Astra／Sol 用爆、Gemini 有額度 → 要見到 Terra＋Neon 呢個組合。"""
+    sys.path.insert(0, str(worker.REPO / '.agents/scripts'))
+    import codex_delegate as cd
+    monkeypatch.setattr(cd, 'read_limits', lambda: None)
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: None)
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda *a, **k: None)
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: None)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda *a: None)
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_is_bad', lambda model: None)
+    monkeypatch.setattr(cd, 'over_budget', lambda family, limits: 'over' if family in ('astra', 'sol') else None)
+
+    def runner(cmd, cwd=None, timeout=None):
+        rc = cd.main(cmd[2:])
+        return subprocess.CompletedProcess(cmd, rc, capsys.readouterr().out, '')
+    instance = env[1](runner)
+    assert instance.available('heavy')[:2] == [HELIUM, TERRA]
+    assert instance.reviewers({'codex'}) == ['b_review'] and instance.reviewers({'gemini'}) == []
+    assert instance.pick_writer() == 'grunt' and instance.pick_writer({'gemini'}) is None
 
 
 @pytest.mark.parametrize('outcomes, status, waiting', [

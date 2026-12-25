@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["WC_DELEGATE_ALERTS"] = "0"  # 測試永遠唔發 Telegram
 import codex_delegate as cd  # noqa: E402
@@ -1603,3 +1605,35 @@ def test_helium_429_without_hydrogen_goes_to_codex(tmp_path, monkeypatch):
     assert cd.main(['run', 'quick', '--prompt-file', str(brief)]) == 3
     assert attempts == [None]
     assert cd.latest_gemini('low', ['gemini-helium-low'], tier='hydrogen') == 'gemini-4-hydrogen-low'
+
+
+@pytest.mark.parametrize('role', ['work', 'b_review'])
+@pytest.mark.parametrize('down', [True, False])
+def test_no_fallback_never_switches_company(tmp_path, monkeypatch, role, down):
+    """自動維修要知真正邊個家族寫過：Gemini 開工前唔得、或者跑到一半 429，都唔准轉 Codex。"""
+    brief = tmp_path / 'brief'
+    brief.write_text('task')
+    def run_gemini(args):
+        args._quota_tier = 'hydrogen'
+        return 3
+    monkeypatch.setattr(cd, 'cmd_run_gemini', run_gemini)
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: '429' if down else None)
+    monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
+    monkeypatch.setattr(cd, 'read_limits', lambda: (_ for _ in ()).throw(AssertionError('went to Codex')))
+    assert cd.main(['run', role, '--provider', 'gemini', '--no-fallback', '--prompt-file', str(brief)]) == 3
+
+
+def test_route_lists_everyone_usable_and_skips_a_paused_neon(monkeypatch):
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: None)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda *a: None)
+    monkeypatch.setattr(cd, 'agy_unavailable', lambda pool='gemini': 'off')
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_is_bad', lambda model: None)
+    monkeypatch.setattr(cd, 'over_budget', lambda *a: None)
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda *a, tier=None, **k: None)
+    found = cd.route('review', None, 'normal', None)
+    assert found['available'] == [['review', 'codex'], ['review_sol', 'codex'], ['b_review', 'gemini'], ['opus', 'claude']]
+    assert (found['role'], found['skipped']) == ('review', [])
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda *a, tier=None, **k: 9e9 if tier == 'neon' else None)
+    assert ['b_review', 'gemini'] not in cd.route('review', None, 'normal', None)['available']

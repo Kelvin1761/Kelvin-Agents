@@ -19,7 +19,8 @@ def candidate(tmp_path):
     wt.mkdir()
     record = {'status': 'ready', 'incident_id': INCIDENT, 'worktree': str(wt),
               'base_commit': BASE, 'changed_files': ['tests/test_fix.py'], 'diff': 'diff',
-              'expected_result': 'fix the pipeline', 'fingerprint': 'd' * 64, 'label': 'job'}
+              'expected_result': 'fix the pipeline', 'fingerprint': 'd' * 64, 'label': 'job',
+              'writer_families': ['gemini'], 'reviewer': 'review'}
     path = root / (INCIDENT + '.json')
     path.write_text(json.dumps(record))
     return path
@@ -216,3 +217,13 @@ def test_scoring_evidence_in_a_later_packet_of_the_same_incident_stops_the_save(
     (today / 'job.json').write_text(json.dumps(data))
     monkeypatch.setattr(saver.subprocess, 'run', Mock(side_effect=AssertionError('must not save')))
     assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+
+
+@pytest.mark.parametrize('families, reviewer', [(['codex'], 'review'), (['codex', 'gemini'], 'b_review'), (None, 'review'), (['gemini'], None)])
+def test_candidate_reviewed_by_its_own_family_is_never_saved(tmp_path, monkeypatch, families, reviewer):
+    path = candidate(tmp_path)
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'writer_families': families, 'reviewer': reviewer}))
+    setup(monkeypatch)
+    saver.run(tmp_path, tmp_path)
+    record = json.loads(path.read_text())
+    assert record['status'] == 'needs_opus' and '家族' in record['reason']

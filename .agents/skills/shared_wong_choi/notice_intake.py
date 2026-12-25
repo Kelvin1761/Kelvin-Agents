@@ -125,8 +125,9 @@ def observations(control, now):
 
 
 def waiting_quota(outcome):
-    """所有模型都冇額度而停低：額度返嚟會再試。"""
-    return outcome.get('status') == 'no_quota' or str(outcome.get('reason')).startswith(('no quota', 'no reviewer quota'))
+    """所有模型都冇額度而停低：額度返嚟會再試。寫手答覆入面自己講 no quota 唔算。"""
+    return outcome.get('status') == 'no_quota' or (
+        outcome.get('status') == 'needs_opus' and str(outcome.get('reason')).startswith(('no quota', 'no reviewer quota')))
 
 
 def retryable(outcome):

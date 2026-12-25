@@ -190,7 +190,7 @@ def test_notice_stays_open_until_it_has_an_outcome(tmp_path, monkeypatch):
     root = tmp_path / 'self_repair'
     def run(days, limit):
         w = worker.Worker(control=tmp_path, today=NOW.date() + timedelta(days=days), daily_limit=limit)
-        monkeypatch.setattr(w, 'quota', lambda task: True)
+        monkeypatch.setattr(w, 'pick_writer', lambda: 'work')
         monkeypatch.setattr(w, 'repair', lambda result, *a: w.finish(result, 'no_fix', reason='x'))
         return sorted(r['status'] for r in w.run_day())
     assert run(0, 0) == ['daily_limit', 'needs_kelvin']       # 到上限嘅留低；要 Kelvin 決定嘅只問一次
@@ -216,7 +216,7 @@ def test_quota_loss_or_crash_mid_repair_is_retried_the_next_day(tmp_path, monkey
     n.intake(tmp_path, NOW)
     def run(days, repair):
         w = worker.Worker(control=tmp_path, today=NOW.date() + timedelta(days=days))
-        monkeypatch.setattr(w, 'quota', lambda task: True)
+        monkeypatch.setattr(w, 'pick_writer', lambda: 'work')
         monkeypatch.setattr(w, 'repair', lambda result, *a: repair(w, result))
         return [r['status'] for r in w.run_day()]
     no_quota = lambda w, r: w.finish(r, 'needs_opus', reason='no quota for repair')
@@ -241,7 +241,7 @@ def test_interrupted_or_toolless_repair_retries_daily_but_is_bounded(tmp_path, m
               2: RuntimeError('command failed (1): usage limit'), 3: RuntimeError('command failed (1): usage limit')}
     def run(day):
         w = worker.Worker(control=tmp_path, today=NOW.date() + timedelta(days=day))
-        monkeypatch.setattr(w, 'quota', lambda task: True)
+        monkeypatch.setattr(w, 'pick_writer', lambda: 'work')
         def repair(*a):
             raise errors[day]
         monkeypatch.setattr(w, 'repair', repair)
@@ -258,7 +258,7 @@ def test_no_quota_days_do_not_use_up_the_interruption_limit(tmp_path, monkeypatc
     n.intake(tmp_path, NOW)
     def run(day, quota):
         w = worker.Worker(control=tmp_path, today=NOW.date() + timedelta(days=day))
-        monkeypatch.setattr(w, 'quota', lambda task: True)
+        monkeypatch.setattr(w, 'pick_writer', lambda: 'work')
         def repair(result, *a):
             if not quota:
                 return w.finish(result, 'needs_opus', reason='no quota for repair')
@@ -287,3 +287,11 @@ def test_unreported_kelvin_case_never_expires_and_beats_other_folders(tmp_path):
     found = n._incidents(tmp_path, NOW)
     assert set(found) == {'2026-11-01-aaaa', 'needs_kelvin'}
     assert found['2026-11-01-aaaa']['status'] == 'needs_kelvin'
+
+
+def test_waiting_quota_only_means_every_model_is_out():
+    """寫手答覆自己提到 no quota（上游 API 限流）唔係我哋冇額度，唔可以停晒當日其餘故障。"""
+    assert n.waiting_quota({'status': 'no_quota'})
+    assert n.waiting_quota({'status': 'needs_opus', 'reason': 'no reviewer quota'})
+    assert not n.waiting_quota({'status': 'no_fix', 'reason': 'no quota on upstream API'})
+    assert not n.waiting_quota({'status': 'needs_opus', 'reason': 'command failed (1): x'})
