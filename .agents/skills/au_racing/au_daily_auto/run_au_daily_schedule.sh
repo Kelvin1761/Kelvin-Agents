@@ -95,6 +95,7 @@ fi
 #
 # 舊版可能將新增場次寫入 repo；先遷移到 runtime cache，保留 dirty 檔待人處理。
 if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
+  SELF_UPDATE="$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py"
   MAPPING=".agents/skills/au_racing/data/sb_archive_meeting_ids.json"
   WC_AU_CODE_UPDATE_WARNING=""
   export WC_AU_CODE_UPDATE_WARNING
@@ -107,25 +108,11 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
     fi
     rm -f "$MAP_SEED"
     WC_AU_CODE_UPDATE_WARNING="舊 meeting-ID mapping 已遷移至 cache；repo 仍有本機改動，請人手處理"
-  elif ! git fetch --quiet origin 2>/dev/null; then
-    WC_AU_CODE_UPDATE_WARNING="git fetch 失敗 —— 未能核實 production code 係咪最新，今次用現有版本"
-  else
-    AHEAD=0
-    BEHIND=0
-    COUNTS="$(git rev-list --left-right --count HEAD...origin/main 2>/dev/null || true)"
-    if [ -n "$COUNTS" ]; then
-      read -r AHEAD BEHIND <<< "$COUNTS"
-    fi
-    if [ "$BEHIND" -eq 0 ] 2>/dev/null; then
-      :
-    elif [ "$AHEAD" -gt 0 ] 2>/dev/null; then
-      WC_AU_CODE_UPDATE_WARNING="production branch 已分叉（ahead ${AHEAD} / behind ${BEHIND}），無法自動 fast-forward"
-    elif ! git merge --ff-only --quiet origin/main 2>/dev/null; then
-      WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
-    fi
-  fi
-  if [ -n "$WC_AU_CODE_UPDATE_WARNING" ]; then
     print -r -- "⚠️ $WC_AU_CODE_UPDATE_WARNING" >&2
+  else
+    # 同其他 wrapper 共用一套更新：一次揸鎖做晒。警告會自己印去 stderr，呢度攞埋交畀排程。
+    WC_AU_CODE_UPDATE_WARNING="$(/usr/bin/python3 "$SELF_UPDATE" --print-warning "$PROJECT_ROOT")" \
+      || WC_AU_CODE_UPDATE_WARNING="自動更新程式行唔到 —— 未能核實 production code 係咪最新，今次用現有版本"
   fi
   print -r -- "▶ 版本 $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD))"
 fi
