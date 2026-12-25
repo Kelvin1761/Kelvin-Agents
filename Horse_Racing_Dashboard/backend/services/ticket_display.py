@@ -99,6 +99,8 @@ def _au_dist(field, fit, day, mid):
 
     ids = sorted(field)
     probs = [field[i]["model_probability"] for i in ids]
+    if any(p["top3"] is None for p in probs):
+        raise ValueError("blend calibration not ready")
     if not all(p["model_id"] == mid and p["field_n"] == len(ids)
                and date.fromisoformat(p["fit_until"]) < date.fromisoformat(day) for p in probs):
         raise ValueError("model or field changed")

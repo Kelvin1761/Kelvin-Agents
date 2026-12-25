@@ -8,14 +8,38 @@
 1. **引擎** `au_racing_engine/model_blend.py`：讀凍結權重，計場內零和加減分；冇設 `WC_AU_MODEL_BLEND=1` 輸出完全不變。預測檔 `Model_Blend.json` 核對 schema、日期、場次、封印、賽前時間、名單、指紋（馬名、騎師、練馬師、檔位、負磅）同引擎分（容差 3e-4）；一樣唔啱就成場 0，原因寫入 `python_auto_model_blend`。`validation.py` 總分核對、報告、chip、CSV 一齊跟。
 2. **純引擎分 helper** `shared_racing/scripts/engine_score.py`：紙上同前向測試一律扣返混合分。工作單列嘅以外，再改咗組合機率、人馬合拍校準、速度場地審核、A/B 工具，同 `au_trainer_residual_table.py`（呢個係上線緊嘅練馬師剩餘表現表，唔扣就會食返自己嘅混合分）。
 3. **排程層** `au_daily_auto/au_model_blend_live.py` ＋ `au_daily_schedule.py` 嘅 `step_model_blend`：
-   - 次序：第一次評分 → 攞預測 → 逐場喺暫存資料夾重評 → 扣返混合分逐匹核對 → 先替換 → 合併總表 → 封存同發佈。核對唔過、重評失敗、已開跑，嗰場原檔一個 byte 都冇郁過；總表合併失敗就全部還原。
+   - 次序：第一次評分 → 攞預測 → 逐場喺暫存資料夾重評 → 扣返混合分逐匹核對 → 先替換 → 合併總表 → 封存同發佈。核對唔過、重評失敗、已開跑，嗰場原檔一個 byte 都冇郁過；總表合併失敗就還原未開跑嘅場次，已開跑嘅唔再郁兼出警告。
+   - 每場逐場計時間：離開跑少過 30 分鐘、時間不明或者已開跑嘅場次唔混合，唔會拖冧後面場次。早更改寫過嘅場次即刻重新封存，封唔到就唔發佈。詳情睇「第五輪修正」。
    - 晚更喺 `on_complete`（封存快照）之前做；早更重評之後再混一次先發佈；19:00 預熱唔做。
-   - 時間上限：每場次 10 分鐘（攞預測最多 6.5 分鐘），晚更成個 run 40 分鐘，早更 20 分鐘，兼唔超過離下一場開跑嘅三分一；雲端連續失敗兩次，今次 run 唔再試。夠鐘嘅場次照原有排名出。
+   - 時間上限：每場次 10 分鐘（攞預測預留 6.5 分鐘，唔夠就唔開單），晚更成個 run 40 分鐘，早更 20 分鐘，兼唔超過離下一場開跑嘅三分一；雲端連續失敗兩次，今次 run 唔再試。夠鐘嘅場次照原有排名出。
    - 有場次冇用齊，夾埋一條 Telegram（primary），同一結果唔重複。
-4. **撤回監察** `au_model_blend_forward.py`，登記做 `model_blend_live`：頭 1,000 場（最少 10 個賽日）判一次並凍結；頭馬 log-loss 差按賽日 bootstrap 10,000 次，95% 上界 <0 建議撤回、下界 >0 留低、**跨零維持現狀**（照 12-22 規矩，同香港「跨零都建議撤回」唔同）。未夠數唔出任何表現數字。
+4. **撤回監察** `au_model_blend_forward.py`，登記做 `model_blend_live`：由頭收到同時夠 1,000 場同 10 個賽日先判一次並凍結；頭馬 log-loss 差按賽日 bootstrap 10,000 次，95% 上界 <0 建議撤回、下界 >0 留低、**跨零維持現狀**（照 12-22 規矩，同香港「跨零都建議撤回」唔同）。未夠數唔出任何表現數字。
 5. `explain_model.py` 加說明；`forward-tests.md` 加一行。
 
-## 測試原文（雲端 Python 3.13）
+## 第五輪修正（12-25，七點全部核實成立）
+
+1. **紙上測試一律純引擎分。** `au_hypothesis_forward.py` 只改讀分嗰行（另加一行 import，冇得慳）；`au_registered_arm` 經佢讀，跟住啱。覆盤 `post_review._build` 同 `hypothesis_judge._racing_rows` 收集之後即刻扣返，所以濕地好手（**265／4,107 匹，未完**）、L3 判決、季度篩選都係純引擎；覆盤「模型頭三命中」照用用戶見到嘅排名，但組別成員資格用 `engine_rank`。`au_sb_betfair_forward` 有混合先改用純引擎頭兩選，真錢注單照跟已發佈排名。
+2. **早更封存。** 混合改寫過嘅場次記入 `model_blend.rewritten`，即刻重新封存，發佈前再加入封存清單一次（之後補賠率會覆寫清單）；封唔到，原有 `_check_refresh_cutoffs` 會攔住發佈。
+3. **逐場揀。** `au_model_blend_live.py --race N`；退出碼分雲端失敗 1、本機原因 10、停機未核實 11，本機原因唔計入連續失敗。更新失敗一律唔再用舊 `Model_Blend.json`。上載清單多一欄 `only_races`；`colab_job.validate_au_tabicl` 照同一個範圍由來源重砌，仍然逐項要一樣，冇放寬。
+4. **撤回監察。** 夠場數兼夠賽日先凍結；`ready` 由狀態檔講，tracker 唔會提早通知。`--data-root` 試跑唔再掂正式判決檔。覆核講「缺逐場截點核對」**唔成立**：`applied=True` 本身已經要求評分時間早過該場開跑。
+5. **回滾同 Colab。** 還原只限未開跑場次。停機未核實會即時推警報兼今次 run 唔再開機。雲端工作時限 300 → 240 秒，連開機要喺預留嘅 390 秒內做完；冇機位只試一次。
+6. **負分同壞混合分。** 報告解析識讀負分。混合分壞咗：`engine_score` 拋錯，校準唔收嗰場，網頁帶 `engine_status="unavailable"`，「原有」機率留空，唔攞混合機率頂上。
+7. **兩套校準。** `AU_Prob_Calibration.json` 主參數只用純引擎；`blend` 一格係混合專用，有自己 `model_id`（引擎 golden ＋ 凍結權重檔）同起點。校準板只計純引擎，因為混合嘅表現要等撤回監察判決先可以睇。
+
+**混合校準未夠 20 個賽日之前：** 獨贏用凍結公式 softmax(engine_weight × 混合分 ÷ 10)，頭三同入位顯示「—」，網頁寫明未有賽果校準。限制：
+- 獨贏呢條公式係 EXP-20261224-61 凍結嗰條，冇用上線後賽果校準過，準唔準要等監察。
+- 用混合嘅場次冇組合預覽（位置 Q、三重彩嗰啲）：λ 係用純引擎擬合，撈埋唔啱。20 日之後都係咁，除非另外擬合。
+- 入位機率要夠 20 日先第一次有，之前唔會估。
+
+**兩個防守位：** 混合開住時，每場會由評分表睇有冇 `model_blend_delta`；冇就完全行舊路，所以開關關住輸出不變。
+
+## 測試原文（雲端 Python 3.13，第五輪）
+
+```
+@@TESTS@@
+```
+
+以下係第四輪嘅舊紀錄：
 
 ```
 au_wong_choi_auto/tests   6 failed, 2064 passed, 261 subtests passed   （6 條同原版 main 一樣：雲端 scipy／sklearn 版本）
@@ -42,9 +66,7 @@ shared_racing 兩條紅：
 
 ## 覆核時要決定或者留意
 
-- **`au_hypothesis_forward.py` 會被污染（照工作單冇改）**：開開關之前要落下面「建議 diff 一」，連同獨立覆核。
-- 網頁獨贏機率用引擎歷史擬合嘅係數去套混合分；頭馬大致啱（同一個 engine_weight），上三名機率未驗，歷史亦會混住新舊兩段。
-- 覆盤、校準板、濕地好手（已判決）跟已發佈分，即係混合後嘅分。離線研究工具（walk-forward、window review 等）仍然讀已發佈分，用嚟做研究前要先扣返。
+- 覆盤嘅排名命中跟已發佈排名，機率同組別跟純引擎。離線研究工具（walk-forward、window review 等）仍然讀已發佈分，用嚟做研究前要先扣返。
 - 晚更嗰次雲端失敗，早更只會補做當日場次同重評過嘅場次，其他照原有排名。
 - 程式喺合併總表前被殺：逐場檔有自己還原記錄，下次行到會補合併。
 - 紙上測試（EXP-20261222-43）同混合各開一次 Colab，計同一份嘢兩次；想慳先另外改。
@@ -60,7 +82,7 @@ shared_racing 兩條紅：
 **今次改咗 code 嘅只有一處**：`model_prob_display.race_probabilities`。評分表有混合分先會多附 `engine_win`／`engine_place`（純引擎機率）；已發佈嘅 `win`／`place` 照舊。
 開關關住：同改之前比，400 場隨機合成場次輸出逐 byte 一樣。
 
-### 建議 diff 一：`au_hypothesis_forward.py`（未落，進行中嘅預先登記測試）
+### Diff 一：`au_hypothesis_forward.py`（**第五輪已落**）
 
 兩條讀取路（一般快照、已驗快照）最後都行同一個 `collect_meeting`，所以改一行就夠；登記 arm 擬合（`au_registered_arm.py:244`）都係經佢。凍結檔唔使改。
 
@@ -93,7 +115,7 @@ index a59490da4..33956b7bf 100644
 | | 結果 |
 |---|---|
 | 開關關住，改前 對 改後 | **逐 byte 一樣** |
-| 開關開咗，未改 | 數字變咗（污染證實） |
+| 開關開咗，未改（第四輪） | 數字變咗（污染證實） |
 | 開關開咗，改咗 | 同關住逐 byte 一樣 |
 
 有行到嘅 arm：`EXP-20261126-01`、`-02`、`EXP-20261201-06`、`-07`、`EXP-20261224-46`。`EXP-20261201-05`、`-08` 要真封存見證，合成場次行唔到；佢哋用同一行 code，但本機要用真快照補驗。
@@ -167,14 +189,15 @@ diff --git a/Horse_Racing_Dashboard/static_template.html b/Horse_Racing_Dashboar
 index d9d76dd67..9066022c9 100644
 --- a/Horse_Racing_Dashboard/static_template.html
 +++ b/Horse_Racing_Dashboard/static_template.html
-@@ -7051,7 +7051,9 @@ function renderFeatured() {
+@@ -7051,7 +7051,10 @@ function renderFeatured() {
    const score = board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
    const card = ({m,r,first,pick}) => {
      // 有馬退出而未重評：原有模型機率仲係舊名單，寫「—」，唔同重新計過嘅合併勝率並排
 -    const own = r.late_scratched?.length ? null : first.model_probability;
 +    const shown = r.late_scratched?.length ? null : first.model_probability;
 +    // 澳洲開咗混合排名：「原有」要用純引擎機率，唔係混合後嗰個
-+    const own = shown?.engine_win == null ? shown : {...shown, win: shown.engine_win, place: shown.engine_place};
++    // `engine_status` 只喺有混合先有；計唔到就寫「—」，唔准攞混合機率當原有
++    const own = !shown?.engine_status ? shown : shown.engine_status === 'ok' ? {...shown, win: shown.engine_win, place: shown.engine_place} : null;
      const i = DASHBOARD_DATA.meetings.indexOf(m);
      const started = r.start_time*1000 <= now;
      const reason = wcEvidence(first,'good'), risk = wcEvidence(first,'bad');
@@ -205,16 +228,16 @@ index d9d76dd67..9066022c9 100644
 
 | 位置 | 而家 | 點做 |
 |---|---|---|
-| `auto/au_hypothesis_forward.py:606` | 已發佈分 | 建議 diff 一，開開關前落 |
 | dash-merge `featured_picks.py:111`、`static_template.html:7054` | 已發佈分／機率 | 建議 diff 二 |
 
-**開咗之後會夾雜新舊兩段，要本機決定（未改）**
+**第五輪改咗做純引擎**
 
-| 位置 | 而家 | 影響同建議 |
-|---|---|---|
-| `daily/au_sb_betfair_forward.py:112`（經 `au_betting.top_two`） | 已發佈頭兩選 | 測試中途換咗揀馬方法。登記寫「頭兩選」冇講邊把尺；建議開開關前決定用純引擎頭兩選，定喺判決分兩段列 |
-| `shared_wong_choi/hypothesis_judge.py:87` | 已發佈分計機率 | 假設出世後嘅殘差會跨兩個模型；建議照 `engine_races` 扣返，但要先確認假設登記時嘅定義 |
-| `shared/model_probability.py:312`（擬合） | 已發佈分 | 機率係數用新舊夾雜歷史擬合；`engine_win` 都係用同一套係數。混合分散度大過引擎分就會偏，要用真數睇校準 |
+| 位置 | 做法 |
+|---|---|
+| `auto/au_hypothesis_forward.py`（連 `daily`／`auto` 登記 arm） | `engine_score` |
+| `daily/au_sb_betfair_forward.py` | `top_two`：有混合先扣返重排 |
+| `shared/post_review.py`、`shared_wong_choi/hypothesis_judge.py`、`quarterly_screen.py`（經 judge） | `engine_races` |
+| `shared/model_probability.py` 擬合、`shared/calibration_board.py` | 主參數同校準板純引擎；混合另開一格 |
 
 **應該跟混合（已發佈排名），唔使改**
 
@@ -223,7 +246,7 @@ index d9d76dd67..9066022c9 100644
 | `daily/au_betting.py:65`、`daily/au_daily_schedule.py:4300,4958,5793` | 落注單、名次變動、賠率飛起警號 |
 | `daily/au_race_versions.py:140`、`dash/generate_static.py:625` | 核對顯示同封存係咪同一版 |
 | `dash/backend/services/parser_au.py:813`、`ticket_display.py:79,97`、`consensus.py`、`static_template.html` 排名同總分 | 頁面排名、分差、組合預覽 |
-| `shared/post_review.py:254`、`miss_autopsy.py:184`、`pair_autopsy.py:649,966,1432`、`unified_reflector_core.py:706`、`shared_wong_choi/learning_specificity.py:122` | 賽後覆盤：量緊用戶見到嘅排名 |
+| `shared/post_review.py` 嘅排名命中、`miss_autopsy.py:184`、`pair_autopsy.py:649,966,1432`、`unified_reflector_core.py:706`、`shared_wong_choi/learning_specificity.py:122` | 賽後覆盤：量緊用戶見到嘅排名 |
 | `shared/racing_data_health.py:579`、`.agents/scripts/racing_observability.py:125`、`shared_wong_choi/review_investigator.py:82` | 健康檢查同記錄 |
 | 引擎內部 `au_auto_orchestrator.py`、`renderer.py`、`validation.py`、`narrative.py` | 出分嗰邊 |
 

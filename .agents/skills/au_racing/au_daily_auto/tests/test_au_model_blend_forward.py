@@ -61,12 +61,26 @@ def test_blind_then_single_frozen_verdict(tmp_path, monkeypatch):
     assert judged == [30] and frozen.read_bytes() == saved
 
 
-def test_needs_enough_days(tmp_path, monkeypatch):
+def test_enough_races_but_few_days_keeps_collecting_then_judges(tmp_path, monkeypatch):
     monkeypatch.setattr(F, "TARGET_RACES", 30)
-    monkeypatch.setattr(F, "collect", lambda root: (make(40, 5, 4), {}))
+    data = make(40, 5, 4)
+    monkeypatch.setattr(F, "collect", lambda root: (data, {}))
     monkeypatch.setattr(F, "join_results", lambda rows: rows)
-    status = F.run(tmp_path, tmp_path / "s.json", verdict_file=tmp_path / "v.json")
-    assert "evaluation" not in status and status["race_days"] == 5
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "model_blend_live")
+    out, frozen = tmp_path / test.status_file, tmp_path / "v.json"
+
+    def step():
+        F.run(tmp_path, out, verdict_file=frozen)
+        return tracker.progress(test, work_dir=tmp_path, run=lambda c: (0, ""))
+    got = step()
+    assert not frozen.exists() and got["count"] == 40 and not got["ready"] and not got["done"] and got["day_note"] == "仲要等賽日：5/10"
+    extra = make(200, 25, 4)
+    data.extend(r for r in sorted(extra, key=lambda r: r["date"]) if r["date"] > "2027-01-05")
+    got = step()
+    saved = json.loads(frozen.read_text())
+    assert got["ready"] and got["done"] and got["verdict"] == "留低"
+    assert saved["race_days"] == 10 and saved["races_collected"] == 40 + 4 * 8 + 1      # 第 10 日第一場就夠，唔再加
+    assert len(saved["cohort"]) == saved["races_collected"]
 
 
 def test_collect_reads_only_applied_races_from_prerace_snapshot(tmp_path, monkeypatch):
@@ -96,7 +110,7 @@ def test_tracker_registers_and_reports(tmp_path):
 
     def run(cmd):
         assert cmd[1].endswith("au_model_blend_forward.py") and Path(cmd[1]).is_file()
-        (tmp_path / test.status_file).write_text(json.dumps({"races_collected": 12, "target_races": 1000, "race_days": 1}))
+        (tmp_path / test.status_file).write_text(json.dumps({"races_collected": 12, "target_races": 1000, "race_days": 1, "target_days": 10, "ready": False}))
         return 0, ""
     got = tracker.progress(test, work_dir=tmp_path, run=run)
     assert got["count"] == 12 and not got["ready"] and not got["done"] and not got["error"]
@@ -111,3 +125,4 @@ def test_command_runs_on_empty_root(tmp_path):
                           capture_output=True, text=True, env=env, timeout=120)
     assert done.returncode == 0, done.stderr
     assert json.loads(out.read_text())["races_collected"] == 0
+    assert not list((tmp_path / "control").rglob("*.json"))          # 試跑唔掂正式判決

@@ -71,6 +71,48 @@ class ModelProbabilityTests(unittest.TestCase):
         b = MP.params_before([r for r in races if r["date"] < target], target, "au")
         self.assertEqual(a, b)
 
+    def _blended(self, races, since, shift=4.0):
+        """since 起開混合：ability 變咗，delta 帶住。"""
+        rng, out = np.random.default_rng(9), []
+        for r in races:
+            r = {**r, "published_at": f"{r['date']}T01:00:00+00:00", "rows": [dict(x) for x in r["rows"]]}
+            for x in r["rows"]:
+                x["ability"] = round(x["ability"], 4)
+            if r["date"] >= since:
+                for x in r["rows"]:
+                    d = round(float(rng.normal(0, shift)), 4)
+                    x.update(ability=round(x["ability"] + d, 4), model_blend_delta=d)
+            out.append(r)
+        return out
+
+    def test_engine_and_blend_calibration_never_mix(self):
+        kw = dict(mid="m", epoch="2026-08-01T00:00:00+00:00")
+        stamp = lambda p: {k: v for k, v in p.items() if k != "built_at"}  # noqa: E731
+        plain = self._blended(fixture(days=50), "2099-01-01")
+        mixed = self._blended(fixture(days=50), "2026-08-30")
+        a, b = MP.build("au", plain, "2026-12-01", **kw), MP.build("au", mixed, "2026-12-01", **kw)
+        self.assertNotIn("blend", a)                       # 冇混合：輸出同以前一樣
+        blend = b.pop("blend")
+        self.assertEqual(stamp(a), stamp(b))               # 純引擎嗰套完全唔受混合影響
+        self.assertNotEqual(blend["model_id"], MP.model_id("au"))
+
+    def test_blend_calibration_uses_only_blended_days_and_waits_for_warmup(self):
+        from unittest.mock import patch
+        mixed = self._blended(fixture(days=50), "2026-08-30")
+        with patch.object(MP, "au_model_epoch", return_value="2026-08-01T00:00:00+00:00"):
+            early = MP.build("au", [r for r in mixed if r["date"] < "2026-09-10"], "2026-09-10", mid="m", epoch="2026-08-01T00:00:00+00:00")
+            full = MP.build("au", mixed, "2026-12-01", mid="m", epoch="2026-08-01T00:00:00+00:00")
+        self.assertEqual((early["blend"]["status"], early["blend"]["n_days"], early["status"]), ("insufficient", 11, "ok"))
+        only = MP.params_before([r for r in mixed if r["date"] >= "2026-08-30"], "2026-12-01", "au")
+        self.assertEqual({k: full["blend"][k] for k in only}, only)
+
+    def test_blend_id_and_frozen_formula(self):
+        from au_racing_engine import model_blend
+        self.assertEqual(MP.AU_BLEND_FROZEN.resolve(), model_blend.FROZEN_PATH.resolve())
+        ab, w = [60.0, 63.5, 48.0], model_blend.frozen()["engine_weight"]
+        z = np.exp(w * np.array(ab) / 10 - 40)
+        np.testing.assert_allclose(MP.blend_win_probs(ab), z / z.sum())
+
     def test_warmup_insufficient(self):
         races = fixture(days=10)
         p = MP.params_before(races, "2099-01-01", "au")

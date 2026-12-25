@@ -1,6 +1,7 @@
 """澳洲混合排名排程層：攞預測、逐場重評、核對、還原、時間上限。真引擎重評，雲端用假嘅。"""
 import datetime as dt
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -132,14 +133,118 @@ def test_refresh_failure_keeps_old_file(card, monkeypatch, bad):
     assert bool(card.calls) == (bad in ("tampered", "card_changed"))
 
 
+def _add_race(card, number, start, **change):
+    """多加一場（抄第一場）；change 改每匹馬嘅欄位。"""
+    card.meeting = card.meeting.rename(re.sub(r"Race 1-\d+$", f"Race 1-{number}", str(card.meeting)))
+    card.path = card.meeting / "Race_1_Logic.json"
+    logic = json.loads(card.path.read_text())
+    logic["race_analysis"]["race_number"] = number
+    for h in logic["horses"].values():
+        h.update(change)
+    (card.meeting / f"Race_{number}_Logic.json").write_text(json.dumps(logic))
+    times = card.meeting / "Race_Start_Times.json"
+    table = json.loads(times.read_text())
+    table["races"][str(number)] = int(start.timestamp())
+    times.write_text(json.dumps(table))
+
+
+def _races(card):
+    return set(json.loads((card.meeting / model_blend.FILE_NAME).read_text())["races"])
+
+
+def test_refresh_only_sends_the_asked_or_still_open_races(card):
+    start = dt.datetime.fromtimestamp(START, dt.timezone.utc)
+    _add_race(card, 2, start + dt.timedelta(hours=3))
+    assert live.refresh(card.meeting, card.root, train_dir=card.train, clock=lambda: NOW, races={2}) == "updated" and _races(card) == {"2"}
+    late = lambda: start - dt.timedelta(minutes=15)  # noqa: E731    R1 就嚟開跑：只剔走 R1
+    card.root = card.root.with_name("blend2")
+    assert _refresh(card, late) == "unchanged"
+    with pytest.raises(live.LocalProblem):
+        live.refresh(card.meeting, card.root, train_dir=card.train, clock=late, races={1})
+    assert len(card.calls) == 1
+
+
+@pytest.mark.parametrize("bad", [[], ["1"], [0], 1, [1]])
+def test_upload_gate_still_rejects_a_wrong_race_list(card, monkeypatch, bad):
+    """上載閘照清單範圍由來源重砌再逐項比；亂改 `only_races` 一定唔過。"""
+    import colab_job
+    _add_race(card, 2, dt.datetime.fromtimestamp(START, dt.timezone.utc) + dt.timedelta(hours=3))
+    seen = {}
+
+    def cloud(queue, ident, wait):
+        seen.update(json.loads((queue.root / "pending" / f"{ident}.json").read_text())["args"])
+        return card.cloud(queue, ident, wait)
+    monkeypatch.setattr(colab_queue, "run_job", cloud)
+    live.refresh(card.meeting, card.root, train_dir=card.train, clock=lambda: NOW, races={2})
+    path = Path(seen["prepare_manifest"])
+
+    def gate():
+        colab_job.validate_au_tabicl(seen["script"], seen["input"], seen["first_race_start"], manifest_path=path, clock=lambda: NOW)
+    gate()
+    path.write_text(json.dumps({**json.loads(path.read_text()), "only_races": bad}))
+    with pytest.raises(ValueError):
+        gate()
+
+
+def test_incomplete_card_in_one_race_does_not_rerun_the_cloud(card):
+    _add_race(card, 2, dt.datetime.fromtimestamp(START, dt.timezone.utc) + dt.timedelta(hours=1), jockey="")
+    assert _refresh(card) == "updated" and _races(card) == {"1"}
+    assert _refresh(card) == "unchanged" and len(card.calls) == 1
+    path = card.meeting / "Race_2_Logic.json"
+    logic = json.loads(path.read_text())
+    for h in logic["horses"].values():
+        h["jockey"] = "J"
+    path.write_text(json.dumps(logic))
+    assert _refresh(card) == "updated" and _races(card) == {"1", "2"}      # 資料齊咗就要補計
+
+
+class _Queue:
+    def __init__(self, root, rc):
+        self.root, self.rc = root, rc
+        root.mkdir(parents=True)
+        (root / "blocked.json").write_text("{}")
+
+    def items(self, _state):
+        return []
+
+    def recover(self, unblock=False):
+        return self.rc
+
+
+def test_old_unstopped_machine_blocks_new_jobs(card):
+    with pytest.raises(live.StopUnverified):
+        live.refresh(card.meeting, card.root, train_dir=card.train, clock=lambda: NOW, queue=_Queue(card.root / "queue", 3))
+    assert not card.calls
+
+
+def test_exit_codes_tell_local_cloud_and_unverified_apart(card, monkeypatch):
+    for error, code in ((live.LocalProblem("x"), live.LOCAL_EXIT), (live.StopUnverified("x"), live.UNVERIFIED_EXIT), (RuntimeError("x"), 1)):
+        monkeypatch.setattr(live, "refresh", lambda *a, _e=error, **k: (_ for _ in ()).throw(_e))
+        assert live.main([str(card.meeting), "--root", str(card.root)]) == code
+    monkeypatch.setattr(colab_queue.Queue, "recover", lambda *a, **k: 3)
+    assert live.main([str(card.meeting), "--root", str(card.root), "--recover"]) == live.UNVERIFIED_EXIT
+
+
+def test_cloud_job_that_ends_with_unverified_stop_is_loud(card, monkeypatch):
+    def cloud(queue, ident, wait):
+        card.cloud(queue, ident, wait)
+        (queue.root / "blocked.json").write_text("{}")
+        return 3
+    monkeypatch.setattr(colab_queue, "run_job", cloud)
+    monkeypatch.setattr(colab_queue.Queue, "recover", lambda *a, **k: 3)
+    with pytest.raises(live.StopUnverified):
+        _refresh(card)
+    assert not (card.meeting / model_blend.FILE_NAME).exists()
+
+
 # ── 重評同還原 ──────────────────────────────────────────────────────────────
-RAW = {"1": 66.0, "2": 62.5, "3": 58.0}
+RAW = {"1": 66.0, "2": 62.5, "3": 58.0, "4": 50.0}
 
 
 def _logic(race_no, delta=None, raw=RAW, reason=""):
     horses = {}
     for i, (n, score) in enumerate(raw.items()):
-        d = None if delta is None else delta * (i - 1)
+        d = None if delta is None else delta * (i - 1.5)
         total = round(score + (d or 0), 4)
         auto = {"ability_score": total, "final_rank_score": total, "rank_score": total, "rank": i + 1, "grade": "C",
                 **({} if d is None else {"model_blend_delta": d, "model_blend_p": .3})}
@@ -164,13 +269,14 @@ def board(tmp_path, monkeypatch):
     for r in (1, 2):
         _write(folder, r, _logic(r))
     S._merge_meeting_scoring_csv(folder, updated_races={1, 2})
-    state = SimpleNamespace(folder=folder, cloud=[], scores=[], mode="ok", rc=0, alerts=[])
+    state = SimpleNamespace(folder=folder, cloud=[], scores=[], mode="ok", rc=0, recover_rc=0, alerts=[])
 
     def group(cmd, *, timeout, **_):
         state.cloud.append((cmd, timeout))
         if state.rc == 0:
-            (folder / model_blend.FILE_NAME).write_text("{}")
-        return (0 if "--recover" in cmd else state.rc), "x"
+            asked = [cmd[i + 1] for i, x in enumerate(cmd) if x == "--race"]
+            (folder / model_blend.FILE_NAME).write_text(json.dumps({"races": {r: {} for r in asked}}))
+        return (state.recover_rc if "--recover" in cmd else state.rc), "x"
 
     def score(cmd, *, timeout, env, **_):
         path = Path(cmd[2])
@@ -183,7 +289,7 @@ def board(tmp_path, monkeypatch):
         elif state.mode == "drift":
             _write(path.parent, race_no, _logic(race_no, 2.0, {**RAW, "2": 63.0}))
         elif state.mode == "lost_horse":
-            _write(path.parent, race_no, _logic(race_no, 2.0, {"1": 66.0, "2": 62.5}))
+            _write(path.parent, race_no, _logic(race_no, 2.0, {"1": 66.0, "2": 62.5, "3": 58.0}))
         elif state.mode == "crash" and race_no == 2:
             return 1, "boom"
         else:
@@ -216,7 +322,7 @@ def test_blend_applies_to_race_files_and_meeting_table(board):
     assert S.step_model_blend(log, board.folder) == [1, 2]
     assert S._engine_scores(board.folder, 1) == RAW
     table = (board.folder / "Meeting_Auto_Scoring.csv").read_text()
-    assert "model_blend_delta" in table.splitlines()[0] and "60.0" in table
+    assert "model_blend_delta" in table.splitlines()[0] and "63.0" in table
     assert log.steps[-1][1] == "ok"
     S.notify_model_blend(log)
     assert board.alerts == []
@@ -276,10 +382,192 @@ def test_time_budget(board):
     assert S.step_model_blend(log, board.folder) == [] and not board.cloud          # 成晚額度用晒
     assert S._blend_budget(board.folder, [1, 2], 0, "evening") == S.BLEND_MEETING_SECONDS
     assert S._blend_budget(board.folder, [1, 2], 1100, "morning") == 100
-    near = int(dt.datetime.now(dt.timezone.utc).timestamp()) + 900
-    (board.folder / "Race_Start_Times.json").write_text(json.dumps({"venue": "Randwick", "races": {"1": near, "2": near + 60}, "abandoned": []}))
-    folder = board.folder.rename(board.folder.with_name(f"{dt.datetime.fromtimestamp(near, dt.timezone.utc).astimezone(paper.SYDNEY).date()} Randwick Race 1-2"))
-    assert S._blend_budget(folder, [1, 2], 0, "morning") <= 300
+    assert S._blend_budget(board.folder, [1, 9], 0, "evening") == 0                 # 時間表冇呢場：唔開單，唔好拋錯
+
+
+def _set_starts(board, monkeypatch, **minutes):
+    """R1=分鐘、R2=分鐘；連場次資料夾名一齊改去啱嘅日子。"""
+    now = dt.datetime.now(dt.timezone.utc)
+    starts = {r[1:]: int((now + dt.timedelta(minutes=m)).timestamp()) for r, m in minutes.items()}
+    day = dt.datetime.fromtimestamp(max(starts.values()), dt.timezone.utc).astimezone(paper.SYDNEY).date()
+    (board.folder / "Race_Start_Times.json").write_text(json.dumps({"venue": "Randwick", "races": starts, "abandoned": []}))
+    monkeypatch.setattr(S, "_sealed_race_start_times", lambda *_a: json.dumps(
+        {"races": {r: dt.datetime.fromtimestamp(v, dt.timezone.utc).isoformat() for r, v in starts.items()}}).encode())
+    return day
+
+
+def test_first_race_about_to_start_does_not_block_the_last(board, monkeypatch):
+    _set_starts(board, monkeypatch, r1=15, r2=180)
+    first, log = (board.folder / "Race_1_Logic.json").read_bytes(), Log("morning")
+    assert S.step_model_blend(log, board.folder) == [2]
+    assert board.cloud[0][0][-2:] == ["--race", "2"] and "1" not in board.cloud[0][0][3:]
+    assert (board.folder / "Race_1_Logic.json").read_bytes() == first
+    S.notify_model_blend(log)
+    assert "：R1 照原有模型" in board.alerts[0]
+
+
+def test_no_cloud_job_without_enough_time_left(board, monkeypatch):
+    log = Log("morning")
+    log.data["model_blend"] = {"seconds": S.BLEND_TOTAL_DEFAULT - S.BLEND_CLOUD_SECONDS, "cloud_fails": 0, "meetings": {}}
+    before = _bytes(board.folder)
+    assert S.step_model_blend(log, board.folder) == [] and not board.cloud and _bytes(board.folder) == before
+    assert log.steps[-1][2]["result"] == "no_time"
+
+
+def test_cloud_limits_fit_inside_the_outer_kill():
+    assert live.JOB_TIMEOUT + 60 + live.CAPACITY_WAIT < S.BLEND_CLOUD_SECONDS      # exec 本身多畀 60 秒
+
+
+@pytest.mark.parametrize("rc", [1, live.LOCAL_EXIT, 124])
+def test_failed_fetch_never_reuses_the_old_prediction_file(board, rc):
+    (board.folder / model_blend.FILE_NAME).write_text(json.dumps({"races": {"1": {}, "2": {}}}))
+    board.rc, before = rc, _bytes(board.folder)
+    assert S.step_model_blend(Log(), board.folder) == []
+    assert not board.scores and _bytes(board.folder) == before
+
+
+def test_local_problems_never_count_as_cloud_failures(board):
+    board.rc, log = live.LOCAL_EXIT, Log("morning")
+    for _ in range(3):
+        S.step_model_blend(log, board.folder)
+    assert len(board.cloud) == 3 and log.data["model_blend"]["cloud_fails"] == 0 and log.steps[-1][2]["result"] == "not_ready"
+    board.rc = 0
+    assert S.step_model_blend(log, board.folder) == [1, 2]
+
+
+@pytest.mark.parametrize("rc,recover_rc", [(124, live.UNVERIFIED_EXIT), (live.UNVERIFIED_EXIT, 0)])
+def test_unverified_cloud_stop_alerts_and_blocks_this_run(board, rc, recover_rc):
+    board.rc, board.recover_rc, log = rc, recover_rc, Log()
+    assert S.step_model_blend(log, board.folder) == []
+    calls = len(board.cloud)
+    assert len(board.alerts) == 1 and "未能核實雲端機已經停" in board.alerts[0]
+    board.rc = 0
+    assert S.step_model_blend(log, board.folder) == [] and len(board.cloud) == calls and len(board.alerts) == 1
+
+
+def test_races_without_prediction_are_not_rescored(board, monkeypatch):
+    real = paper._run_group
+
+    def only_two(cmd, **k):
+        out = real(cmd, **k)
+        (board.folder / model_blend.FILE_NAME).write_text(json.dumps({"races": {"2": {}}}))
+        return out
+    monkeypatch.setattr(paper, "_run_group", only_two)
+    assert S.step_model_blend(Log(), board.folder) == [2] and [r for r, *_ in board.scores] == [2]
+
+
+def test_small_field_is_not_reported_as_missing(board):
+    _write(board.folder, 1, _logic(1, raw={"1": 66.0, "2": 60.0, "3": 55.0}))
+    log = Log()
+    assert S.step_model_blend(log, board.folder) == [2]
+    S.notify_model_blend(log)
+    assert log.steps[-1][1] == "ok" and board.alerts == []
+
+
+def test_rollback_leaves_a_started_race_alone(board, monkeypatch):
+    before, started = _bytes(board.folder), []
+    monkeypatch.setattr(S, "_race_is_future", lambda _f, r: r not in started)
+
+    def broken(folder, **_k):
+        if not started:
+            started.append(1)                 # R1 已經換咗檔，跟住就開跑，合併先出事
+            raise OSError("disk")
+    monkeypatch.setattr(S, "_merge_meeting_scoring_csv", broken)
+    log = Log("morning")
+    assert S.step_model_blend(log, board.folder) == [1]
+    after = _bytes(board.folder)
+    assert after["Race_1_Logic.json"] != before["Race_1_Logic.json"]           # 開跑後冇再覆寫
+    assert {k: v for k, v in after.items() if not k.startswith("Race_1_")} == {k: v for k, v in before.items() if not k.startswith("Race_1_")}
+    assert any("已開跑所以冇還原" in w for w in log.warnings) and log.steps[-1][1] == "partial"
+
+
+def test_same_missing_races_are_told_once_across_calls(board):
+    board.rc, log = 1, Log("morning")
+    for _ in range(2):
+        S.step_model_blend(log, board.folder)
+        S.notify_model_blend(log)
+    assert len(board.alerts) == 1
+
+
+# ── 早更封存 ────────────────────────────────────────────────────────────────
+@pytest.fixture
+def morning(board, monkeypatch):
+    """真 `step_analyse_next_day` ＋真 `step_prediction_evidence`；只換走出網同建快照。"""
+    board.sealed = []
+
+    def seal(_log, folder, race_no, _root):
+        board.sealed.append((race_no, S._blend_applied(folder, race_no)))
+        return {"race": race_no}
+    monkeypatch.setattr(S, "_seal_one_race_evidence", seal)
+    monkeypatch.setattr(S, "_unchanged_refresh_seal", lambda *_a: False)
+    log = Log("morning")
+    log._refresh_attempts, log._refresh_seals, log._pending_refresh_seals = set(), {}, {}
+    return SimpleNamespace(board=board, log=log)
+
+
+def test_morning_blend_after_a_partial_refresh_seals_every_rewritten_race(morning):
+    board, log = morning.board, morning.log
+    log.data["per_race_refreshed"] = {board.folder.name: [2]}                  # 覆核嗰步只重評過 R2
+    assert S.step_model_blend(log, board.folder) == [1, 2]
+    S.seal_blended_races(log, board.folder)
+    assert log.data["per_race_refreshed"][board.folder.name] == [1, 2]
+    assert board.sealed == [(1, True), (2, True)] and {r for _, r in log._refresh_seals} == {1, 2}
+
+
+def test_later_refresh_cannot_drop_blended_races_from_the_final_seal(morning):
+    board, log = morning.board, morning.log
+    S.step_model_blend(log, board.folder)
+    log.data["per_race_refreshed"] = {board.folder.name: [2]}                  # 之後補賠率又覆寫咗清單
+    S.add_blended_races(log)
+    assert log.data["per_race_refreshed"][board.folder.name] == [1, 2]
+
+
+def test_new_meeting_keeps_all_its_races_when_only_some_were_blended(morning, monkeypatch):
+    board, log = morning.board, morning.log
+    monkeypatch.setattr(S, "_blend_open", lambda _f, r: r == 2)
+    assert S.step_model_blend(log, board.folder) == [2]
+    S.seal_blended_races(log, board.folder)
+    assert log.data["per_race_refreshed"][board.folder.name] == [1, 2]
+
+
+def test_failed_seal_after_blend_stops_publication(morning, monkeypatch):
+    board, log = morning.board, morning.log
+    log.error = lambda *a: log.warnings.append(a)
+    monkeypatch.setattr(S, "_seal_one_race_evidence", lambda *_a: (_ for _ in ()).throw(OSError("disk")))
+    S.step_model_blend(log, board.folder)
+    S.seal_blended_races(log, board.folder)
+    assert S._check_refresh_cutoffs(log) is False
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_race_about_to_start_is_never_rewritten_again(morning, monkeypatch, sealed):
+    board, log = morning.board, morning.log
+    _set_starts(board, monkeypatch, r1=20, r2=25)
+    if sealed:
+        log._refresh_seals[(board.folder, 1)] = {"x": 1}
+    before = _bytes(board.folder)
+    assert S.step_model_blend(log, board.folder) == [] and not board.cloud and _bytes(board.folder) == before
+    assert log.steps[-1][2]["result"] == "too_close"
+
+
+@pytest.mark.parametrize("mode", ["morning", "evening"])
+def test_analyse_step_seals_blended_races_itself_only_without_a_publisher(morning, monkeypatch, mode):
+    """真排程迴圈：場次昨晚已分析好，早更補混合；晚更由 on_complete 封存。"""
+    board, log = morning.board, morning.log
+    log.data["mode"] = mode
+    log.meeting = log.error = lambda *a, **k: None
+    order = []
+    monkeypatch.setattr(S, "analyse_one_meeting", lambda *a, **k: (board.folder, True, False))
+    monkeypatch.setattr(S, "record_race_start_times", lambda *a, **k: None)
+    real = S.step_model_blend
+    monkeypatch.setattr(S, "step_model_blend", lambda *a, **k: order.append("blend") or real(*a, **k))
+    got = S.step_analyse_next_day(log, dt.date.fromisoformat(DAY), on_complete=(lambda _f: order.append("publish")) if mode == "evening" else None,
+                                  discovered={"target": DAY, "planned": [{"venue": "Randwick"}], "first_starts": {}, "race_starts": {}})
+    assert got == [board.folder]
+    if mode == "evening":
+        assert order == ["blend", "publish"] and board.sealed == []
+    else:
+        assert order == ["blend"] and board.sealed == [(1, True), (2, True)]
 
 
 def test_started_race_is_never_rewritten(board, monkeypatch):
@@ -324,11 +612,3 @@ def test_real_engine_end_to_end(tmp_path, monkeypatch):
     assert abs(sum(h["python_auto"]["model_blend_delta"] for h in after["horses"].values())) < 1e-3
     assert model_blend.LABEL in (folder / "Race_1_Auto_Analysis.md").read_text()
     assert "model_blend_delta" in (folder / "Meeting_Auto_Scoring.csv").read_text().splitlines()[0]
-
-
-def test_scheduler_blends_before_sealing_and_after_morning_rescore():
-    source = Path(S.__file__).read_text()
-    evening = source[source.index("def step_analyse_next_day"):source.index("def rotate_for_fairness")]
-    assert evening.index("step_model_blend(runlog, folder)") < evening.index("on_complete(folder)")
-    morning = source[source.index("def refresh_one_meeting"):]
-    assert morning.index("_merge_meeting_scoring_csv(folder") < morning.index("step_model_blend(runlog, folder, updated_races)") < morning.index("diff_top_picks(picks_before")

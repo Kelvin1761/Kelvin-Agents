@@ -94,7 +94,7 @@ def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional
         return {}
     try:
         ab = _abilities(Path(csv_path), expected=expected)
-        engine = _abilities(Path(csv_path), expected=expected, engine=True)
+        blended = platform == "au" and _blended(Path(csv_path))
     except (ValueError, OSError, TypeError, csv.Error, OverflowError):
         return {}
     if expected is not None and set(ab) != set(expected):
@@ -102,14 +102,53 @@ def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional
     if len(ab) < 2:
         return {}
     nums = sorted(ab)
-    out = calibrated(nums, [ab[n] for n in nums], params, platform, race_date)
-    if out and engine != ab and set(engine) == set(ab):
-        # 混合排名開咗先有：精選卡「原有」嗰兩格要純引擎，唔可以顯示混合後
-        pure = calibrated(nums, [engine[n] for n in nums], params, platform, race_date)
-        if set(pure) == set(out):
-            for n, p in out.items():
-                p.update(engine_win=pure[n]["win"], engine_place=pure[n]["place"])
+    if not blended:
+        return calibrated(nums, [ab[n] for n in nums], params, platform, race_date)
+    # 混合排名：已發佈分用混合自己嗰套校準，「原有」用純引擎嗰套，兩套唔會撈埋。
+    out = _blend_probabilities(nums, [ab[n] for n in nums], params, platform, race_date)
+    engine = _abilities(Path(csv_path), expected=expected, engine=True)
+    pure = calibrated(nums, [engine[n] for n in nums], params, platform, race_date) if set(engine) == set(ab) else {}
+    for n, p in out.items():
+        # 計唔到「原有」就寫明唔可用；頁面唔准攞混合機率頂上
+        p.update(engine_status="ok" if pure else "unavailable",
+                 engine_win=pure[n]["win"] if pure else None, engine_place=pure[n]["place"] if pure else None)
     return out
+
+
+def _blended(csv_path: Path) -> bool:
+    _mp()
+    from engine_score import is_blended
+    with csv_path.open(encoding="utf-8-sig", newline="") as fh:
+        return is_blended(csv.DictReader(fh))
+
+
+def _blend_probabilities(nums, raws, params, platform, race_date):
+    """有得用嘅混合校準就用；未夠賽日 = 獨贏用凍結公式，頭三同入位留空（冇校準唔估）。"""
+    M = _mp()
+    try:
+        blend = params.get("blend") or {}
+        if blend.get("model_id") == M.blend_model_id():
+            out = _calibrated(nums, raws, blend, platform, race_date, expected_id=blend["model_id"])
+            if out:
+                return out
+        from au_racing_engine.market_reference import places_paid
+        win = [float(v) for v in M.blend_win_probs(raws)]
+        if not all(math.isfinite(v) and 0 <= v <= 1 for v in win):
+            return {}
+        return {n: {"top3": None, "win": _published(w), "place": None, "places_paid": places_paid(len(nums)),
+                    "basis": "frozen_weights", "fit_until": None, "n_days": blend.get("n_days") or 0,
+                    "n_races": blend.get("n_races") or 0, "model_id": M.blend_model_id(), "field_n": len(nums),
+                    "experiment": "EXP-20261224-61"} for n, w in zip(nums, win)}
+    except (OSError, KeyError, TypeError, AttributeError, ValueError, ArithmeticError, ImportError):
+        return {}
+
+
+def _published(value):
+    value = float(value)
+    rounded = round(value, 4)
+    # The joint distribution needs a strictly positive mass. Do not
+    # manufacture a zero or a guaranteed winner at the rounding boundary.
+    return value if rounded in (0, 1) else rounded
 
 
 def calibrated(nums, raws, params, platform, race_date):
@@ -120,10 +159,10 @@ def calibrated(nums, raws, params, platform, race_date):
         return {}
 
 
-def _calibrated(nums, raws, params, platform, race_date):
+def _calibrated(nums, raws, params, platform, race_date, expected_id=None):
     M = _mp()
     if (platform not in ("au", "hkjc") or not _valid_fit(params, M, win=True)
-            or params.get("model_id") != M.model_id(platform)
+            or params.get("model_id") != (expected_id or M.model_id(platform))
             or any(type(v) is not int or v <= 0 for v in nums)
             or any(isinstance(v, bool) for v in raws)):
         return {}
@@ -166,15 +205,8 @@ def _calibrated(nums, raws, params, platform, race_date):
         pass
     if not all(0 <= p <= 1 for seq in (win, top3, place) for p in seq if p is not None):
         return {}
-    def published(value):
-        value = float(value)
-        rounded = round(value, 4)
-        # The joint distribution needs a strictly positive mass. Do not
-        # manufacture a zero or a guaranteed winner at the rounding boundary.
-        return value if rounded in (0, 1) else rounded
-
-    return {n: {"top3": published(t), "win": published(w),
-                "place": published(p) if p is not None and p >= w else None,
+    return {n: {"top3": _published(t), "win": _published(w),
+                "place": _published(p) if p is not None and p >= w else None,
                 "places_paid": paid, **meta}
             for n, t, w, p in zip(nums, top3, win, place)}
 

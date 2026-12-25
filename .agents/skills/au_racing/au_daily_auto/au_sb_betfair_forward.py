@@ -29,7 +29,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[3]))  # repo root：wongchoi_paths
+sys.path.insert(0, str(HERE.parents[1] / "shared_racing/scripts"))
 import au_betting as B  # noqa: E402
+from engine_score import engine_ranks, is_blended  # noqa: E402
 
 try:  # 入錯場守衛（同落注單／dashboard 同一份）
     from odds_quality import field_numbers, outside_field  # noqa: E402
@@ -93,6 +95,19 @@ def betfair_pair(bf_history: dict, sb_key: str) -> tuple[str, dict] | None:
     return (best[1], best[2]) if best else None
 
 
+def top_two(folder: Path, race: int) -> list[tuple[int, str]]:
+    """純引擎頭兩選：呢個測試喺混合排名之前開始，中途唔可以換揀馬方法。冇混合 = 照讀分析檔排名表。"""
+    try:
+        horses = json.loads((folder / f"Race_{race}_Logic.json").read_text(encoding="utf-8"))["horses"]
+        rows = {int(n): h["python_auto"] for n, h in horses.items() if isinstance(h, dict) and isinstance(h.get("python_auto"), dict)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):      # 冇得睇有冇混合：同以前一樣讀分析檔
+        return B.top_two(folder, race)
+    if not is_blended(rows.values()):
+        return B.top_two(folder, race)
+    ranks = engine_ranks(rows)
+    return [(n, str(horses[str(n)]["horse_name"]).strip()) for n in sorted(ranks, key=ranks.get)[:2]]
+
+
 def picks_for_meeting(folder: Path, day: str) -> list[dict]:
     try:
         sb = json.loads((folder / "odds_history.json").read_text(encoding="utf-8"))
@@ -109,7 +124,7 @@ def picks_for_meeting(folder: Path, day: str) -> list[dict]:
             continue
         sb_key, sb_prices = point
         pair = betfair_pair(bf, sb_key)
-        for rank, (num, name) in enumerate(B.top_two(folder, race), 1):
+        for rank, (num, name) in enumerate(top_two(folder, race), 1):
             row = {"meeting": folder.name, "day": day, "race": race, "num": num, "name": name,
                    "rank": rank, "sb_key": sb_key, "bf_key": pair[0] if pair else None}
             p = sb_prices.get(str(num)) or []

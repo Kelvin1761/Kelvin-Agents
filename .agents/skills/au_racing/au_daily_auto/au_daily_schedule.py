@@ -3077,7 +3077,9 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
             if folder is not None and folder not in analysed:
                 analysed.append(folder)
             if complete and folder is not None:
-                step_model_blend(runlog, folder)      # 一定要喺封存／發佈之前
+                blended = step_model_blend(runlog, folder)      # 一定要喺封存／發佈之前
+                if blended and on_complete is None:             # 早更冇即場封存嗰步，改寫咗就要即刻補
+                    seal_blended_races(runlog, folder)
             if complete and folder is not None and on_complete is not None:
                 # Publication errors must not reclassify a successful analysis.
                 try:
@@ -4797,13 +4799,15 @@ def _rescore_races_isolated(runlog: RunLog, folder: Path, races: list[int],
 # ── 新模型混合（D11，試上線）─────────────────────────────────────────────────
 MODEL_BLEND_LIVE_ENV = "WC_AU_MODEL_BLEND_LIVE"   # 排程總開關，預設關；引擎自己嗰個 WC_AU_MODEL_BLEND 只喺重評嗰下先設
 BLEND_MEETING_SECONDS = 600     # 一個場次最多用幾耐（攞預測＋重評）
-BLEND_CLOUD_SECONDS = 390       # 入面攞預測最多幾耐
+BLEND_CLOUD_SECONDS = 390       # 入面攞預測要留足咁多；唔夠就唔開單，費事中途殺機白燒點數
+BLEND_RESCORE_SECONDS = 60      # 攞完預測之後最少留幾耐重評
 BLEND_TOTAL_SECONDS = {"evening": 2400}   # 成個 run 加埋；大賽日夠鐘就其餘場次照現有模型，唔拖遲出單
 BLEND_TOTAL_DEFAULT = 1200      # 早更
 BLEND_MAX_CLOUD_FAILS = 2       # 雲端連續失敗咁多次，今次 run 唔再試
 BLEND_REASONS = {
-    "no_time": "時間唔夠，出單優先", "cloud_down": "雲端連續失敗，今次唔再試",
-    "no_prediction": "攞唔到新模型預測", "error": "程式出錯，已還原",
+    "no_time": "時間唔夠或者開跑時間不明，出單優先", "cloud_down": "雲端連續失敗，今次唔再試",
+    "no_prediction": "攞唔到新模型預測", "error": "程式出錯，已還原", "too_close": "太近開跑",
+    "not_ready": "太近開跑或者排位資料未齊", "cloud_unverified": "未能核實雲端機已停，今次唔再開",
 }
 
 
@@ -4826,12 +4830,37 @@ def _blend_budget(folder: Path, races: list[int], spent: float, mode: str) -> fl
     """今個場次仲可以用幾多秒：單場上限、成個 run 上限、離下一場開跑三分一，三樣取最細。"""
     now = datetime.now(timezone.utc)
     starts = json.loads(_sealed_race_start_times(folder, now)).get("races") or {}
+    if any(str(r) not in starts for r in races):
+        return 0.0
     left = min((datetime.fromisoformat(starts[str(r)]) - now).total_seconds() for r in races)
     return min(BLEND_MEETING_SECONDS, BLEND_TOTAL_SECONDS.get(mode, BLEND_TOTAL_DEFAULT) - spent, left / 3)
 
 
+def _blend_open(folder: Path, race_no: int) -> bool:
+    """仲有足夠時間改寫兼重新封存先准混合；時間不明、已開跑、就嚟開跑一律唔掂。"""
+    from au_model_blend_live import LEAD_MINUTES
+    return _race_start_status(folder, race_no, now=datetime.now(timezone.utc) + timedelta(minutes=LEAD_MINUTES)) == "future"
+
+
+def add_blended_races(runlog: RunLog) -> None:
+    """將今次混合改寫過嘅場次加入早更封存清單（之後嘅覆核可能會覆寫咗清單）。"""
+    per_race = runlog.data.setdefault("per_race_refreshed", {})
+    for name, races in ((runlog.data.get("model_blend") or {}).get("rewritten") or {}).items():
+        per_race[name] = sorted(set(per_race.get(name) or ()) | set(races))
+
+
+def seal_blended_races(runlog: RunLog, folder: Path) -> None:
+    """早更補混合之後即刻封存；最後發佈前 `_check_refresh_cutoffs` 仍然會逐場核對，封唔到就唔發佈。"""
+    runlog.data.setdefault("per_race_refreshed", {}).setdefault(folder.name, race_numbers(folder))
+    add_blended_races(runlog)
+    try:
+        step_prediction_evidence(runlog, [folder], early=True)
+    except Exception as exc:  # noqa: BLE001 — 發佈前仲會再封同再核對
+        runlog.warn(f"{folder.name} 混合後即時留證未完成，發佈前再核對（{type(exc).__name__}）")
+
+
 def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = None) -> list[int]:
-    """將新模型混入呢個場次嘅正式排名，回傳用咗混合嘅場次。永遠唔拋例外。
+    """將新模型混入呢個場次嘅正式排名，回傳用咗混合（即係改寫過）嘅場次。永遠唔拋例外。
 
     一定要喺封存／發佈之前叫。每場喺暫存資料夾重評，扣返混合分之後要逐匹同原本一樣（容差 3e-4）
     先替換；所以任何失敗，嗰場都係原封不動嘅現有模型輸出。
@@ -4841,81 +4870,122 @@ def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = Non
     book = runlog.data.setdefault("model_blend", {"seconds": 0.0, "cloud_fails": 0, "meetings": {}})
     started = time.monotonic()
     used: list[int] = []
-    todo: list[int] = []
+    wanted: list[int] = []
     try:
+        import au_tabicl_paper as paper
         want = sorted(races if races is not None else stored_race_state(folder))
         future = [r for r in want if _race_is_future(folder, r)]
-        todo = [r for r in future if not _blend_applied(folder, r)]
-        if not todo:
+        # 少過四匹嘅場次新模型本身唔計，唔算「冇用到」
+        wanted = [r for r in future if not _blend_applied(folder, r)
+                  and len(_blend_logic(folder, r)["horses"]) >= paper.MIN_LOADED_RUNNERS]
+        if not wanted:
             # 上次合併總表之前中斷過：逐場檔新過總表就補合併一次
             total = folder / "Meeting_Auto_Scoring.csv"
             if future and total.is_file() and any((folder / f"Race_{r}_Auto_Scoring.csv").stat().st_mtime > total.stat().st_mtime for r in future):
                 _merge_meeting_scoring_csv(folder, updated_races=set(future))
             return []
-        result = _blend_meeting(runlog, folder, todo, book, used)
+        todo = [r for r in wanted if _blend_open(folder, r)]
+        result = _blend_meeting(runlog, folder, todo, book, used) if todo else "too_close"
     except Exception as exc:  # noqa: BLE001 — 混合壞咗照出現有模型
-        used.clear()
-        result = "error"
+        result = "error"          # `used` 淨低嘅只可能係已開跑、唔准還原嗰啲
         runlog.warn(f"{folder.name}: 新模型混合出錯，照現有模型（{type(exc).__name__}: {exc}）")
+    if used:
+        rewritten = book.setdefault("rewritten", {})
+        rewritten[folder.name] = sorted(set(rewritten.get(folder.name) or ()) | set(used))
     book["seconds"] = round(book["seconds"] + time.monotonic() - started, 1)
-    book["meetings"][folder.name] = {"result": result, "used": sorted(used), "wanted": todo}
-    runlog.step("model-blend", "ok" if todo == sorted(used) else "partial", meeting=folder.name,
-                result=result, used=sorted(used), wanted=todo, total_seconds=book["seconds"])
+    book["meetings"][folder.name] = {"result": result, "used": sorted(used), "wanted": wanted}
+    runlog.step("model-blend", "ok" if wanted == sorted(used) else "partial", meeting=folder.name,
+                result=result, used=sorted(used), wanted=wanted, total_seconds=book["seconds"])
     return sorted(used)
 
 
-def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, used: list[int]) -> str:
+def _blend_fetch(runlog: RunLog, folder: Path, todo: list[int], book: dict) -> str:
+    """叫雲端更新呢幾場嘅預測；"" = 得，其他 = 唔用混合嘅原因（舊預測檔都唔准再用）。"""
     import au_tabicl_paper as paper
+    from au_model_blend_live import LOCAL_EXIT, UNVERIFIED_EXIT
+
+    live = [sys.executable, str(HERE / "au_model_blend_live.py"), str(folder)]
+    rc, out = paper._run_group([*live, *(x for r in todo for x in ("--race", str(r)))], timeout=BLEND_CLOUD_SECONDS)
+    if rc == 0:
+        book["cloud_fails"] = 0
+        return ""
+    runlog.warn(f"{folder.name}: 新模型預測更新失敗（rc={rc}）：{out.strip()[-300:]}")
+    if rc == LOCAL_EXIT:
+        return "not_ready"
+    if rc == 124:      # 外層殺咗：即刻核實雲端機已停
+        rc, out = paper._run_group([*live, "--recover"], timeout=120)
+        rc = UNVERIFIED_EXIT if rc else 124
+    if rc == UNVERIFIED_EXIT:
+        book["cloud_unverified"] = True
+        runlog.warn(f"{folder.name}: 未能核實雲端機已停：{out.strip()[-300:]}")
+        alert_now(runlog, f"🚨 澳洲混合排名：{folder.name} 攞預測之後，未能核實雲端機已經停。可能仲燒緊點數，要人手睇 Colab。\n"
+                          "今次 run 唔會再開雲端，排名照原有模型出。")
+        return "cloud_unverified"
+    book["cloud_fails"] += 1
+    return "no_prediction"
+
+
+def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, used: list[int]) -> str:
     from au_racing_engine import model_blend
 
+    if book.get("cloud_unverified"):
+        return "cloud_unverified"
     if book["cloud_fails"] >= BLEND_MAX_CLOUD_FAILS:
         return "cloud_down"
     began = time.monotonic()
     budget = _blend_budget(folder, todo, book["seconds"], str(runlog.data.get("mode") or ""))
-    if budget < 120:
+    if budget < BLEND_CLOUD_SECONDS + BLEND_RESCORE_SECONDS:
         return "no_time"
-    live = [sys.executable, str(HERE / "au_model_blend_live.py"), str(folder)]
-    rc, out = paper._run_group(live, timeout=min(BLEND_CLOUD_SECONDS, budget * 0.7))
-    book["cloud_fails"] = 0 if rc == 0 else book["cloud_fails"] + 1
-    if rc != 0:
-        runlog.warn(f"{folder.name}: 新模型預測更新失敗（rc={rc}）：{out.strip()[-300:]}")
-        if rc == 124:      # 外層殺咗：即刻核實雲端機已停
-            paper._run_group([*live, "--recover"], timeout=120)
-    if not (folder / model_blend.FILE_NAME).is_file():
-        return "no_prediction"
+    problem = _blend_fetch(runlog, folder, todo, book)
+    if problem:
+        return problem
+    fresh = json.loads((folder / model_blend.FILE_NAME).read_text(encoding="utf-8"))["races"]
 
     def check(stage: Path, race_no: int) -> None:
+        status = _blend_logic(stage, race_no).get(model_blend.STATUS_KEY) or {}
+        if not status.get("applied"):
+            raise ValueError(f"引擎冇用混合：{status.get('reason')}")
         again = _engine_scores(stage, race_no)
-        if again.keys() != baseline.keys() or any(abs(again[n] - baseline[n]) > model_blend.RAW_TOLERANCE for n in baseline):
+        if again.keys() != baseline.keys() or any(not abs(again[n] - baseline[n]) <= model_blend.RAW_TOLERANCE for n in baseline):
             raise ValueError("扣返混合分之後同第一次評分唔一樣")
 
-    names = [f"Race_{r}_{kind}" for r in todo for kind in ("Logic.json", "Auto_Analysis.md", "Auto_Scoring.csv")]
-    names.append("Meeting_Auto_Scoring.csv")
-    with tempfile.TemporaryDirectory(prefix="au-blend-backup-") as backup:
+    def restore(names) -> None:
         for name in names:
+            saved = Path(backup) / name
+            if saved.is_file():
+                temp = folder / f".{name}.restore"
+                shutil.copy2(saved, temp)
+                os.replace(temp, folder / name)
+
+    races = [r for r in todo if str(r) in fresh]      # 排位未齊嘅場次冇預測，唔好白重評
+    files = {r: [f"Race_{r}_{kind}" for kind in ("Logic.json", "Auto_Analysis.md", "Auto_Scoring.csv")] for r in races}
+    with tempfile.TemporaryDirectory(prefix="au-blend-backup-") as backup:
+        for name in [*(n for names in files.values() for n in names), "Meeting_Auto_Scoring.csv"]:
             if (folder / name).is_file():
                 shutil.copy2(folder / name, Path(backup) / name)
-        changed: list[int] = []
         try:
-            for race_no in todo:
+            for race_no in races:
                 left = budget - (time.monotonic() - began)
                 if left < 20:
                     break
+                if not _blend_open(folder, race_no):      # 時間表中途改早咗
+                    continue
                 baseline = _engine_scores(folder, race_no)
                 going = str(((_blend_logic(folder, race_no).get("race_analysis") or {}).get("going_refresh") or {}).get("applied") or "")
                 report = _rescore_races_isolated(runlog, folder, [race_no], going, env={model_blend.ENV: "1"},
                                                  extra=(model_blend.FILE_NAME,), check=check, timeout=left)
-                changed.extend(report["updated"])
-            if changed:
-                _merge_meeting_scoring_csv(folder, updated_races=set(changed) | {r for r in stored_race_state(folder) if _blend_applied(folder, r)})
-            used.extend(r for r in changed if _blend_applied(folder, r))
+                used.extend(report["updated"])
+            if used:
+                _merge_meeting_scoring_csv(folder, updated_races=set(used) | {r for r in stored_race_state(folder) if _blend_applied(folder, r)})
         except BaseException:
-            for name in names:
-                saved = Path(backup) / name
-                if saved.is_file():
-                    temp = folder / f".{name}.restore"
-                    shutil.copy2(saved, temp)
-                    os.replace(temp, folder / name)
+            # 已開跑（或者時間不明）嘅場次一個 byte 都唔准再郁，只還原未開跑嗰啲
+            for race_no in [r for r in used if _race_is_future(folder, r)]:
+                restore(files[race_no])
+                used.remove(race_no)
+            restore(["Meeting_Auto_Scoring.csv"])
+            if used:
+                runlog.warn(f"{folder.name}: 混合中途出錯，R{used} 已開跑所以冇還原，總表或者未跟到")
+                _merge_meeting_scoring_csv(folder, updated_races=set(used))
             raise
     return f"applied_{len(used)}_of_{len(todo)}"
 
@@ -4923,13 +4993,13 @@ def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, us
 def notify_model_blend(runlog: RunLog) -> None:
     """有場次冇用齊混合就通知一次（夾埋一條，唔逐場洗版）；同一結果唔重複。"""
     book = runlog.data.get("model_blend") or {}
-    lines = []
+    lines, told = [], book.setdefault("notified", {}) if book else {}
     for name, row in (book.get("meetings") or {}).items():
         missing = [r for r in row["wanted"] if r not in row["used"]]
-        if missing and not row.get("notified"):
+        if set(missing) - set(told.get(name) or ()):
             why = BLEND_REASONS.get(row["result"], "預測過期、名單有變或者重評唔過")
             lines.append(f"· {name}：R{'、'.join(map(str, missing))} 照原有模型（{why}）")
-            row["notified"] = True
+            told[name] = sorted(set(told.get(name) or ()) | set(missing))
     if lines:
         alert_now(runlog, "⚠️ 澳洲混合排名（試上線）有場次冇用到新模型，已用返原有排名：\n" + "\n".join(lines)[:1500])
 
@@ -7649,6 +7719,7 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     per_race = runlog.data.setdefault("per_race_refreshed", {})
     for folder in filled:
         per_race.setdefault(folder.name, race_numbers(folder))
+    add_blended_races(runlog)         # 混合改寫過嘅場次一定要封存先可以發佈
     evidence_meetings = []
     for folder in updated:
         races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]

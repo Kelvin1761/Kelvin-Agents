@@ -59,6 +59,7 @@ import learning_sealed_extract  # noqa: E402
 import learning_snapshot_observer as observer  # noqa: E402
 from immutable_snapshot import bounded_regular_read  # noqa: E402
 
+from engine_score import engine_score  # noqa: E402  （混合排名：紙上測試一律用純引擎分）
 import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、meeting_list、_atomic_write）
 
 CALIBRATION_SINCE = H1.CALIBRATION_SINCE
@@ -603,7 +604,7 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
                     or (arm.logic_fields and p["horse_no"] not in logic):
                 field = None
                 break
-            row = {"n": p["horse_no"], "name": p.get("horse_name"), "ability": float(p["ability_score"])}
+            row = {"n": p["horse_no"], "name": p.get("horse_name"), "ability": engine_score(p)}
             row.update({f: float(fs[f]) for f in arm.z_leaves})
             row.update(logic.get(p["horse_no"], {}))
             field.append(row)

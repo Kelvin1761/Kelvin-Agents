@@ -2,7 +2,8 @@
 """混合排名（D11）試上線撤回監察：同一場、同一份賽前快照，已發佈混合分 vs 扣返混合嘅純引擎分。
 
 預先寫死（未有任何一場結果之前）：
-- 樣本：首場開跑前最後一份快照入面有用混合嘅場次，按日期、場次排，頭 1,000 場齊結果嘅賽事。
+- 樣本：首場開跑前最後一份快照入面有用混合嘅場次，按日期、場次排，由頭開始收齊結果嘅賽事，
+  收到夠 1,000 場**而且**夠 10 個賽日嗰一場為止（1,000 場未夠 10 日就繼續收，唔會卡死）。
 - 主指標：頭馬 log-loss 差（引擎 − 混合；正數 = 混合好），兩邊都用凍結 engine_weight 轉機率。
 - 按賽日 bootstrap 10,000 次、seed 20261222，95% 信賴區間；只判一次，判完凍結。
 - 上界 < 0 = 建議撤回；下界 > 0 = 留低；跨零 = 未分到，維持現狀。未夠數之前唔出任何表現數字。
@@ -36,7 +37,7 @@ from eval_metrics import race_metrics  # noqa: E402
 EXPERIMENT_ID = "EXP-20261224-61"
 START_DATE = "2026-12-26"
 TARGET_RACES = 1000
-MIN_DAYS = 10            # 太少賽日 bootstrap 冇意思；1,000 場實際約 20 日以上
+MIN_DAYS = 10            # 太少賽日 bootstrap 冇意思
 BOOTSTRAP, SEED = 10000, 20261222
 METRICS = ("champion", "gold", "good_positional", "top2_any_hit")
 
@@ -113,6 +114,16 @@ def evaluate(races: list[dict]) -> dict:
             "metrics": {arm: {k: sum(s[arm][k] for s in everything) / len(everything) for k in METRICS} for arm in ("old", "new")}}
 
 
+def pick_cohort(good: list[dict]) -> list[dict] | None:
+    """夠場數兼夠賽日嘅最短開頭一段；未夠 = None。"""
+    days = set()
+    for count, race in enumerate(good, 1):
+        days.add(race["date"])
+        if count >= TARGET_RACES and len(days) >= MIN_DAYS:
+            return good[:count]
+    return None
+
+
 def verdict_path() -> Path:
     import codex_delegate
     return codex_delegate.control_root() / "forward_verdicts" / f"{EXPERIMENT_ID}-live.json"
@@ -142,14 +153,15 @@ def run(root, output, *, verdict_file=None) -> dict:
             for r in checked:
                 if r.get("excluded_reason"):
                     excluded[r["excluded_reason"]] += 1
-            cohort = good[:TARGET_RACES]
-            days = len({r["date"] for r in cohort})
-            status = {"experiment": EXPERIMENT_ID, "start_date": START_DATE, "target_races": TARGET_RACES, "race_days": days,
+            cohort = pick_cohort(good)
+            status = {"experiment": EXPERIMENT_ID, "start_date": START_DATE, "target_races": TARGET_RACES, "target_days": MIN_DAYS,
+                      "race_days": len({r["date"] for r in good}), "ready": cohort is not None,
                       "races_collected": len(good), "excluded": dict(excluded), "usage": usage, "outcomes_visible": False,
                       "generated_at": datetime.now(timezone.utc).isoformat()}
-            if len(cohort) == TARGET_RACES and days >= MIN_DAYS:
+            if cohort is not None:
                 sample = [[r["date"], r["meeting"], r["race"], r["rows"]] for r in cohort]
-                status.update(outcomes_visible=True, evaluation=evaluate(cohort), races_collected=TARGET_RACES,
+                status.update(outcomes_visible=True, evaluation=evaluate(cohort), races_collected=len(cohort),
+                              race_days=len({r["date"] for r in cohort}),
                               cohort=[row[:3] for row in sample],
                               cohort_sha256=hashlib.sha256(json.dumps(sample, sort_keys=True).encode()).hexdigest())
                 _atomic(verdict_file, status)
@@ -164,7 +176,9 @@ def main(argv=None) -> int:
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
     from au_archive_calibrator import ARCHIVE_ROOT
-    run(args.data_root or ARCHIVE_ROOT, args.output)
+    # 指定咗第二個資料根 = 試跑：判決寫喺輸出檔隔籬，唔准掂正式凍結判決
+    run(args.data_root or ARCHIVE_ROOT, args.output,
+        verdict_file=Path(args.output).with_suffix(".verdict.json") if args.data_root else None)
     return 0
 
 

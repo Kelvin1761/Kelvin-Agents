@@ -1235,3 +1235,20 @@ def test_au_run_style_reads_engine_readout_only(tmp_path):
     horses[0].run_style_outlook = None
     _attach_au_run_style(horses, path)
     assert horses[0].run_style_outlook is None
+
+
+def test_negative_blended_score_from_the_real_report_is_parsed():
+    """混合分可以推到負數；真報告出嚟嘅負分同名次都要讀到，唔可以變空白。"""
+    import sys
+    from services.parser_au import _parse_au_scoreline, _split_au_horse_blocks
+    root = Path(__file__).resolve().parents[3] / ".agents/skills/au_racing/au_wong_choi_auto/scripts"
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from au_racing_engine.renderer import render_race_markdown
+    horses = {str(n): {"horse_number": str(n), "horse_name": f"Horse {n}", "jockey": "J", "trainer": "T", "barrier": n, "weight": 55,
+                       "python_auto": {"ability_score": s, "final_rank_score": s, "rank_score": s, "grade": "D",
+                                       "tags": {"good": [], "bad": [], "note": []}, "grade_transparency": {}}}
+              for n, s in ((1, 61.5), (2, 40.25), (3, -7.31))}
+    report = render_race_markdown({"race_analysis": {"race_number": 1}, "horses": horses})
+    got = {n: _parse_au_scoreline(block) for n, _name, block in _split_au_horse_blocks(report)}
+    assert got[3] == (-7.3, 3) and got[1][1] == 1

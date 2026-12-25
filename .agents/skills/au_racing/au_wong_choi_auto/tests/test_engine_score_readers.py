@@ -106,9 +106,130 @@ def test_collect_meeting_marks_blended_rows(tmp_path, monkeypatch):
     assert engine_races(blended)[0]["rows"] == plain[0]["rows"]
 
 
+def test_broken_delta_is_never_read_as_an_engine_score(tmp_path):
+    import unified_reflector_core as core
+    from au_racing_engine.renderer import render_race_csv
+    path = tmp_path / "Race_1.csv"
+    path.write_text(render_race_csv(logic(True)).replace("2.3457", "abc"), encoding="utf-8")
+    rows = {r["horse_no"]: r for r in core.prediction_rows_from_csvs([path])[1]}
+    for bad in (rows[1], {"ability_score": 60, "model_blend_delta": "nan"}, {"ability_score": 60, "model_blend_delta": "abc"}):
+        with pytest.raises(ValueError):
+            engine_score(bad)
+    assert engine_score(rows[2]) == RAW["2"]
+
+
+def _hyp_rows(tmp_path, blended):
+    """真 `collect_meeting`＋真評分表：登記 arm（`au_registered_arm`）都係行呢條路。"""
+    import json
+    import au_hypothesis_forward as F
+    import test_au_hypothesis_forward as T
+    snap = tmp_path / f"snap{blended}"
+    snap.mkdir()
+    doc = logic(blended)
+    for i, h in enumerate(doc["horses"].values(), 1):
+        h["python_auto"]["feature_scores"].update(jockey_score=50 + i, trainer_score=55 - i, trial_score=60 + i, preparation_score=61)
+    from au_racing_engine.renderer import render_race_csv
+    (snap / "Race_1_Logic.json").write_text(json.dumps(doc))
+    (snap / "Race_1_Auto_Scoring.csv").write_text(render_race_csv(doc))
+    (snap / "manifest.json").write_text('{"files": []}')
+    import unified_reflector_core as core
+
+    class Core(T.FakeCore):
+        def load_structured_results(self, *_a):
+            return {1: {"results": [{"horse_no": i, "placing": i, "odds": "4"} for i in (1, 2, 3)], "scratched_horse_numbers": []}}
+
+        def load_prediction_rows(self, *_a):
+            return core.prediction_rows_from_csvs([snap / "Race_1_Auto_Scoring.csv"])
+    meeting = tmp_path / "2026-12-01 Randwick Race 1-8"
+    meeting.mkdir(exist_ok=True)
+    out = {}
+    for arm in F.ARMS.values():
+        races, _info = F.collect_meeting(arm, meeting, Core(snap), F.load_frozen(arm))
+        out[arm.id] = [r["rows"] for r in races]
+    return out
+
+
+def test_hypothesis_arms_are_identical_with_and_without_blend(tmp_path, monkeypatch):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import au_hypothesis_forward as F
+    monkeypatch.setattr(F.learning_sealed_extract, "validate_sealed_extract", lambda *a, **k: (True, None, {"observed_at": "x"}))
+    plain = _hyp_rows(tmp_path, False)
+    assert sum(bool(v) for v in plain.values()) >= 2
+    assert all(x["ability"] == RAW[str(x["n"])] for rows in plain.values() for race in rows for x in race)
+    assert _hyp_rows(tmp_path, True) == plain
+
+
+def _review_world(tmp_path, monkeypatch, blended):
+    """真 `model_probability`＋真 `post_review`：25 日、每日一場，最後五日先開混合。"""
+    import model_probability as M
+    import numpy as np
+    rng = np.random.default_rng(4)
+    races, detail = [], {}
+    for day, race in ((d, r) for d in range(25) for r in range(1, 5)):
+        date, size = f"2026-12-{day + 1:02d}", int(rng.integers(6, 13))
+        raw = [round(float(x), 4) for x in rng.normal(60, 6, size)]
+        delta = [round(float(x), 4) for x in rng.normal(0, 8, size)]
+        order = np.argsort(-(np.array(raw) * .15 + rng.gumbel(size=size)))
+        on = blended and day >= 20
+        rows = [{"n": i + 1, "name": f"H{i}", "ability": round(raw[i] + (delta[i] if on else 0), 4), "sp": 3.0 + i,
+                 "pos": int(np.where(order == i)[0][0]) + 1, "model_id": None, **({"model_blend_delta": delta[i]} if on else {})}
+                for i in range(size)]
+        races.append({"date": date, "meeting": f"{date} T", "race": race, "rows": rows, "published_at": f"{date}T01:00:00+00:00"})
+        engine = M.engine_ranks({r["n"]: r for r in rows}, "ability")
+        for rank, r in enumerate(sorted(rows, key=lambda r: -r["ability"]), 1):
+            detail[(f"{date} T", race, r["n"])] = {"rank": rank, "tags": [], "cohorts": ["tag:濕地好手"], **({"engine_rank": engine[r["n"]]} if on else {})}
+    monkeypatch.setattr(M, "collect", lambda *a, **k: (races, {}))
+    monkeypatch.setattr(M, "meeting_list", lambda *a: [tmp_path / m for m in dict.fromkeys(r["meeting"] for r in races)])
+    import post_review as P
+    monkeypatch.setattr(P, "_core", lambda: type("C", (), {"au_prerace_cutoff": staticmethod(lambda m: 1), "first_post_time": staticmethod(lambda m: 1)}))
+    monkeypatch.setattr(P, "meeting_detail", lambda _p, m, *_a, **_k: (
+        {(r, n): v for (name, r, n), v in detail.items() if name == m.name}, {"meeting": m.name, "results_races": 4, "detail_races": 4, "reason": None}))
+    monkeypatch.setattr(P, "_meetings", lambda *a: [])
+    monkeypatch.setattr(P, "_pair_autopsy", lambda *a: None)
+    return M, P
+
+
+def test_review_cohorts_and_hypothesis_judge_are_identical_with_and_without_blend(tmp_path, monkeypatch):
+    """濕地好手 forward 食覆盤嘅 cohorts；L3 判決同季度篩選食 `racing_rows`。"""
+    sys.path.insert(0, str(SKILLS / "shared_wong_choi"))
+    import hypothesis_judge as J
+    got = []
+    for blended in (False, True):
+        M, P = _review_world(tmp_path, monkeypatch, blended)
+        review = P._build("au", "2026-12-25", tmp_path)
+        got.append((review["cohorts"], review["probability"], review["summary"]["model_logloss_top3"],
+                    J.racing_rows("au", "2026-12-20", "2026-12-25")))
+        if blended:
+            assert M.is_blended(M.collect()[0][-1]["rows"])
+    assert any("濕地好手" in c["cohort"] for c in got[0][0]) and got[0][3]
+    assert got[0] == got[1]
+
+
+def test_wet_cohort_forward_reads_the_same_numbers(tmp_path, monkeypatch):
+    import json
+    import au_cohort_residual_forward as W
+    out = []
+    for blended in (False, True):
+        _M, P = _review_world(tmp_path, monkeypatch, blended)
+        folder = tmp_path / str(blended)
+        folder.mkdir()
+        review = P._build("au", "2026-12-25", tmp_path)
+        (folder / "2026-12-25.json").write_text(json.dumps({"cohorts": review["cohorts"], "reconciliation": {"ok": True}}))
+        out.append(W.read_days(folder))
+    assert out[0] and out[0] == out[1]
+
+
+def test_engine_rank_ignores_the_blend():
+    from engine_score import engine_ranks, is_blended
+    rows = {int(n): {"ability_score": round(RAW[n] + d, 4), "model_blend_delta": d} for n, d in {"1": -9.0, "2": 4.0, "3": 5.0}.items()}
+    assert is_blended(rows.values()) and engine_ranks(rows) == {1: 1, 2: 2, 3: 3}
+    assert not is_blended([{"ability_score": 1, "model_blend_delta": ""}, {"ability_score": 1}])
+
+
 READERS = {   # 每個讀者都要經共用 helper；有人改返直接讀就紅
     "au_wong_choi_auto/scripts/au_lpos_live_forward.py": "engine_score(auto)",
     "au_wong_choi_auto/scripts/au_h1_forward.py": "engine_score(p)",
+    "au_wong_choi_auto/scripts/au_hypothesis_forward.py": "engine_score(p)",
     "au_wong_choi_auto/scripts/au_speed_recency_shadow.py": "engine_score(score_row",
     "au_wong_choi_auto/scripts/au_speed_venue_audit.py": "engine_score(score_row",
     "au_wong_choi_auto/scripts/au_feature_ab.py": "engine_score(row",

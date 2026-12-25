@@ -107,8 +107,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 "lpos_live", 2500, "場", "v3 fixed_rule 判一次並凍結；撤回與否由 Kelvin 決定",
                 status_file="au-lpos-live-forward-status.json"),
     ForwardTest("model_blend_live", "新模型混合排名試上線撤回監察", "EXP-20261224-61",
-                "model_blend", 1000, "場", "頭馬 log-loss 差（混合 vs 純引擎）判一次並凍結：95% 上界 < 0 建議撤回、下界 > 0 留低、"
-                "跨零維持現狀；撤唔撤由 Kelvin 決定", status_file="au-model-blend-forward-status.json"),
+                "model_blend", 1000, "場", "要同時夠 1,000 場同 10 個賽日；頭馬 log-loss 差（混合 vs 純引擎）判一次並凍結：95% 上界 < 0 建議撤回、下界 > 0 留低、"
+                "跨零維持現狀；撤唔撤由 Kelvin 決定", status_file="au-model-blend-forward-status.json", ready_from_status=True),
     ForwardTest("sb_over_betfair", "頭兩選 Sportsbet 位賠明顯高過 Betfair（≥1.10 倍）紙上位注（盲測，只計數量）",
                 "EXP-20261121-31", "status_file", 1000, "注",
                 "scheduler 夠數會自動判一次（高價組 ROI CI 下限 >0 同高過其餘）並凍結；睇 au-sb-betfair-forward-status.json，"

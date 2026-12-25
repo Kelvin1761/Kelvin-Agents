@@ -182,3 +182,19 @@ def test_place_terms_date_filter_and_last_valid_winners(tmp_path, monkeypatch):
     assert visited == [days[1]]
     assert au_bsp.place_terms(tmp_path, days=set()) == {}
     assert visited == [days[1]]
+
+
+def test_blended_race_still_uses_the_engine_top_two(tmp_path):
+    """混合將 5 號推上頭位：呢個測試照用混合之前嘅頭兩選；冇混合就同以前一樣讀分析檔。"""
+    folder = _meeting(tmp_path, {}, {})
+    engine = {"8": ("Graffiti Tycoon", 66.0), "3": ("Iron Rebel", 63.0), "5": ("Nobody", 60.0)}
+    path = folder / "Race_5_Logic.json"
+
+    def write(delta):
+        path.write_text(json.dumps({"horses": {n: {"horse_name": name, "python_auto": {
+            "ability_score": raw + delta.get(n, 0), **({"model_blend_delta": delta[n]} if delta else {})}} for n, (name, raw) in engine.items()}}))
+    write({})
+    assert F.top_two(folder, 5) == F.B.top_two(folder, 5) == [(8, "Graffiti Tycoon"), (3, "Iron Rebel")]
+    write({"8": -5.0, "3": -4.0, "5": 9.0})
+    (folder / "Race_5_Auto_Analysis.md").write_text(RANK.replace("| 1 | 8 | Graffiti Tycoon |", "| 1 | 5 | Nobody |"))
+    assert F.B.top_two(folder, 5)[0] == (5, "Nobody") and F.top_two(folder, 5) == [(8, "Graffiti Tycoon"), (3, "Iron Rebel")]

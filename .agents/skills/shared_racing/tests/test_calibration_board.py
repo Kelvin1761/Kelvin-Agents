@@ -48,6 +48,25 @@ class CalibrationBoardTests(unittest.TestCase):
     def test_logloss(self):
         self.assertAlmostEqual(CB.logloss([(0.5, 1), (0.5, 0)]), 0.69315, places=4)
 
+    def test_board_uses_engine_scores_when_races_are_blended(self):
+        """混合嘅表現要等撤回監察判決；呢塊板有冇混合都一樣。"""
+        from unittest.mock import patch
+        plain, mixed = fixture(), fixture()
+        for races, on in ((plain, False), (mixed, True)):
+            for i, r in enumerate(races):
+                for k, x in enumerate(r["rows"]):
+                    x["ability"] = round(x["ability"], 4)
+                    if on and i > 60:
+                        d = round((-1) ** k * 5.1234, 4)
+                        x.update(ability=round(x["ability"] + d, 4), model_blend_delta=d)
+        got = []
+        for races in (plain, mixed):
+            with patch.object(CB.MP, "collect", return_value=(races, {})):
+                board = CB.build_board(["au"], roots={"au": Path(tempfile.gettempdir())}, write_params=False)
+            got.append(board["domains"]["au"])
+        self.assertGreater(got[0]["races"], 0)
+        self.assertEqual(got[0], got[1])
+
     def test_racing_domain_with_market(self):
         races = fixture()
         for r in races:

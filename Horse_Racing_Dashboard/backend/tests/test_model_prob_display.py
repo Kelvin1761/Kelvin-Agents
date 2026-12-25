@@ -109,17 +109,46 @@ def test_tiny_legitimate_win_probability_is_not_a_structural_zero(tmp_path):
     assert all(isinstance(i['win'], float) for i in x.values())
 
 
-def test_engine_only_probability_appears_only_when_blended(tmp_path):
-    """混合關咗：輸出逐位不變，冇多欄。開咗：已發佈機率照用混合分，另附純引擎機率。"""
-    _, _, csv = _setup(tmp_path)
+BLENDED = ("race_number,horse_number,horse_name,ability_score,rank,model_blend_delta,model_blend_p\n"
+           "1,1,A,60.0,2,-2.0,0.2\n1,2,B,63.5,1,5.0,0.4\n1,3,C,59.0,3,-1.0,0.2\n1,4,D,48.0,4,-2.0,0.2\n")
+SCORES = [60.0, 63.5, 59.0, 48.0]
+
+
+def test_blended_race_without_blend_calibration_uses_frozen_win_only(tmp_path):
+    """混合未夠數擬合：獨贏用凍結公式，頭三／入位留空；「原有」仍然係純引擎嗰套校準。"""
+    M, _, csv = _setup(tmp_path)
     kw = dict(platform="au", data_root=str(tmp_path), race_date="2026-11-26")
     plain = D.race_probabilities(csv, **kw)
-    assert not any(k.startswith("engine_") for p in plain.values() for k in p)
-    csv.write_text("race_number,horse_number,horse_name,ability_score,rank,model_blend_delta,model_blend_p\n"
-                   "1,1,A,60.0,2,-2.0,0.2\n1,2,B,63.5,1,5.0,0.4\n1,3,C,59.0,3,-1.0,0.2\n1,4,D,48.0,4,-2.0,0.2\n", encoding="utf-8")
-    blended = D.race_probabilities(csv, **kw)
-    assert {n: (p["engine_win"], p["engine_place"]) for n, p in blended.items()} == {n: (p["win"], p["place"]) for n, p in plain.items()}
-    assert blended[2]["win"] > blended[1]["win"] and blended[2]["engine_win"] < blended[1]["engine_win"]
+    assert not any(k.startswith("engine_") or k == "basis" for p in plain.values() for k in p)
+    csv.write_text(BLENDED, encoding="utf-8")
+    got = D.race_probabilities(csv, **kw)
+    assert [got[n]["win"] for n in (1, 2, 3, 4)] == pytest.approx(M.blend_win_probs(SCORES), abs=1e-4)
+    assert all(p["top3"] is None and p["place"] is None and p["basis"] == "frozen_weights" for p in got.values())
+    assert {n: (p["engine_win"], p["engine_place"]) for n, p in got.items()} == {n: (p["win"], p["place"]) for n, p in plain.items()}
+    assert {p["engine_status"] for p in got.values()} == {"ok"}
+    json.dumps(got, allow_nan=False)
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_blend_calibration_is_used_only_with_its_own_id(tmp_path, ready):
+    M = D._mp()
+    blend = {"status": "ok", "model_id": M.blend_model_id() if ready else M.model_id("au"), "a": .1, "alpha": .05, "gamma": 1.0,
+             "beta_win": .05, "fit_until": "2026-11-20", "n_days": 20, "n_races": 400}
+    _, _, csv = _setup(tmp_path, blend=blend)
+    csv.write_text(BLENDED, encoding="utf-8")
+    got = D.race_probabilities(csv, "au", str(tmp_path), "2026-11-26")
+    want = M.win_probs(SCORES, .05) if ready else M.blend_win_probs(SCORES)
+    assert [got[n]["win"] for n in (1, 2, 3, 4)] == pytest.approx(want, abs=1e-4)
+    assert (got[1]["top3"] is not None) == ready and got[1]["model_id"] == M.blend_model_id()
+
+
+@pytest.mark.parametrize("bad", ["nan", "abc", "inf"])
+def test_broken_delta_is_marked_unavailable_not_shown_as_original(tmp_path, bad):
+    _, _, csv = _setup(tmp_path)
+    csv.write_text(BLENDED.replace("5.0", bad), encoding="utf-8")
+    got = D.race_probabilities(csv, "au", str(tmp_path), "2026-11-26")
+    assert len(got) == 4
+    assert all(p["engine_status"] == "unavailable" and p["engine_win"] is None and p["engine_place"] is None for p in got.values())
 
 
 def test_blend_columns_with_no_change_add_nothing(tmp_path):

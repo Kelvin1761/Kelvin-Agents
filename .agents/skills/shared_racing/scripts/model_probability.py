@@ -54,8 +54,10 @@ for _p in (str(AU_SCRIPTS), str(SHARED), str(HERE), str(REPO)):
         sys.path.insert(0, _p)
 
 import au_logloss_ruler as L  # noqa: E402
+from engine_score import engine_races, engine_ranks, is_blended  # noqa: E402,F401  （覆盤同假設判決經呢度攞）
 
 WARMUP_DAYS = L.WARMUP_DAYS          # 20：同判決尺
+AU_BLEND_FROZEN = AU_SCRIPTS.parents[1] / "au_daily_auto/resources/au_tabicl_frozen.json"      # = au_racing_engine.model_blend.FROZEN_PATH
 AU_GOLDEN = REPO / ".agents/skills/au_racing/au_wong_choi_auto/tests/golden/scoring_golden.json"
 HKJC_SCORING = HKJC_SCRIPTS / "hkjc_racing_engine" / "scoring.py"
 HKJC_MEETING = re.compile(r"^\d{4}-\d{2}-\d{2}_(ShaTin|HappyValley)$")
@@ -211,10 +213,21 @@ def model_id(platform: str) -> str:
     raise RuntimeError("搵唔到 SCORING_CONTRACT_VERSION")
 
 
-def au_model_epoch() -> str | None:
-    """AU golden 最後一次改動嘅 commit 時間（ISO）。冇 git = None。"""
+def blend_model_id() -> str:
+    """AU 混合排名嘅 id：引擎或者凍結權重任何一樣改咗都唔同，所以同純引擎唔會撈亂。"""
+    return model_id("au") + "+blend:" + hashlib.sha256(AU_BLEND_FROZEN.read_bytes()).hexdigest()[:16]
+
+
+def blend_win_probs(abilities) -> np.ndarray:
+    """混合校準未夠數之前用：凍結權重本身嘅定義 softmax(engine_weight × 混合分 / 10)，冇再擬合。"""
+    weight = json.loads(AU_BLEND_FROZEN.read_text(encoding="utf-8"))["engine_weight"]
+    return win_probs(abilities, float(weight) / 10)
+
+
+def au_model_epoch(*extra: Path) -> str | None:
+    """AU golden（同 `extra`）最後一次改動嘅 commit 時間（ISO）。冇 git = None。"""
     try:
-        out = subprocess.run(["git", "-C", str(REPO), "log", "-1", "--format=%cI", "--", str(AU_GOLDEN)],
+        out = subprocess.run(["git", "-C", str(REPO), "log", "-1", "--format=%cI", "--", str(AU_GOLDEN), *map(str, extra)],
                              capture_output=True, text=True, timeout=30).stdout.strip()
         return out or None
     except (OSError, subprocess.SubprocessError):
@@ -318,6 +331,9 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
                  # `ability` = 已發佈分；紙上測試要用 `engine_score.engine_races` 扣返混合分
                  **({"model_blend_delta": s["model_blend_delta"]} if s.get("model_blend_delta") else {})}
                 for n, s in sorted(scored.items()) if n in actual]
+        # 混合分壞咗 = 分唔返純引擎，成場唔要
+        if not all(math.isfinite(x.get("model_blend_delta", 0)) for x in rows):
+            continue
         # 有結果但冇預測嘅馬 = 預測唔齊，成場唔要（唔好靜靜令 N 細咗）
         if len(rows) < 2 or len(rows) != len(actual):
             continue
@@ -371,6 +387,7 @@ def _optional_top2(cur, target, platform):
 
 def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str | None, previous: dict | None = None,
           sources: dict | None = None) -> dict:
+    published, races = races, engine_races(races)      # 主參數永遠淨係純引擎；混合另外一套，喺下面 `blend`
     cur = current_model_races(races, platform, mid, epoch)
     p = params_before(cur, target, platform)
     ref = params_before(races, target, platform)
@@ -391,6 +408,12 @@ def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str
                                                      "gamma", "beta_win")},
         "sources": sources or {},
     }
+    blended = [r for r in published if is_blended(r["rows"])]
+    if platform == "au" and blended:
+        blend_epoch = au_model_epoch(AU_BLEND_FROZEN)
+        cur_blend = current_model_races(blended, platform, "", blend_epoch)
+        out["blend"] = {"model_id": blend_model_id(), "model_epoch": blend_epoch, **params_before(cur_blend, target, platform),
+                        "top2": _optional_top2(cur_blend, target, platform)}
     if p["status"] == "insufficient":
         out["reason"] = "current_model_days_below_warmup" if cur or races else "no_data"
     if previous and previous.get("model_id") not in (None, mid):
