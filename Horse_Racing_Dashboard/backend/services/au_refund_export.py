@@ -27,16 +27,25 @@ def _is_price(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 1
 
 
+def _captured(snap):
+    """記錄時間；冇時區當悉尼（寫入嗰部機嘅時間），讀唔到就 None。"""
+    try:
+        at = datetime.fromisoformat(snap["captured_at"].replace("Z", "+00:00"))
+        return (at if at.utcoffset() is not None else at.replace(tzinfo=ZoneInfo("Australia/Sydney"))).timestamp()
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def _latest_scratched(folder):
     """每場各自最近一張有名單嘅快照：{場次: (記錄時間, {馬號})}。壞咗嘅快照略過，唔影響其他。"""
     out = {}
     snaps = _read(folder / "Odds.json").get("snapshots")
-    for snap in sorted((s for s in (snaps if isinstance(snaps, list) else []) if isinstance(s, dict)),
-                       key=lambda s: str(s.get("captured_at") or "")):
+    timed = [(at, s) for s in (snaps if isinstance(snaps, list) else []) if isinstance(s, dict) and (at := _captured(s)) is not None]
+    for at, snap in sorted(timed, key=lambda x: x[0]):
         fields = snap.get("field")
         for no, field in fields.items() if isinstance(fields, dict) else ():
             if isinstance(field, dict) and isinstance(field.get("scratched"), list):
-                out[str(no)] = (str(snap.get("captured_at") or ""), {str(n) for n in field["scratched"]})
+                out[str(no)] = (at, {str(n) for n in field["scratched"]})
     return out
 
 
@@ -45,15 +54,18 @@ def _start(value):
     return value if type(value) in (int, float) and 0 < value < MAX_EPOCH else None
 
 
-def late_scratched(root, *, now=None):
-    """今日起每場最新退出馬：{(日期, 馬場, 場次): {馬號}}。分析未重跑之前，精選同試驗頁都要認到。"""
+def late_scratched(root, days):
+    """`days`（頁面上有嘅賽日）每場最新退出馬：{(日期, 馬場, 場次): {馬號}}。
+
+    分析未重跑之前，精選同試驗頁都要認到。唔用悉尼「今日」切：西澳夜場過咗悉尼午夜仲跑緊，
+    而琴日嘅精選仲喺頁面度，退出咗嘅馬唔可以過咗夜又出返嚟。
+    """
     root = Path(root)
-    today = (now or datetime.now(ZoneInfo("Australia/Sydney"))).date().isoformat()
     out = {}
     for base in (root / "Archive", root):
         for folder in sorted(base.iterdir()) if base.is_dir() else ():
             match = re.match(r"(\d{4}-\d{2}-\d{2}) (.+) Race \d+-\d+$", folder.name)
-            if match and match[1] >= today:
+            if match and match[1] in days:
                 # 同一場有兩份資料就用較新嗰張；新嘅寫明冇退出，都要蓋過舊名單。
                 for no, seen in _latest_scratched(folder).items():
                     key = (match[1], match[2], no)
@@ -94,7 +106,7 @@ def build(root, status_file, *, tier=lambda venue: "country", now=None):
                 elif item.get("horse_number") and not _is_price(item.get("price")):
                     row["reason"] = "missing_price"
                 elif item.get("horse_number"):
-                    out = scratched.get(no, ("", set()))[1]
+                    out = scratched.get(no, (0, set()))[1]
                     active = [str(n) for n in item.get("active_numbers") or [] if str(n) not in out]
                     runners = settled.get(no, {}).get("actual_runners") or len(active) or item.get("runners")
                     known = type(runners) is int

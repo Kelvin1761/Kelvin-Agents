@@ -1,11 +1,14 @@
 """本日精選三關（K173／K176，EXP-20261224-60）。純顯示：唔改入分、排名、落注或者紙上帳。
 
 三關只喺呢度計，頁面淨係讀每場 `featured_pick`：
-1. 首選拋離第二名 >=3 分。香港用未合併新模型嘅原始分（研究用嗰把尺）；澳洲正式分同封存時嗰版分都要夠。
+1. 首選拋離第二名：澳洲 >=3 分，正式分同封存時嗰版分都要夠。香港用未合併新模型嘅**原始分** >=3.0
+   （`HK_RAW_GAP`，歷史數就係咁計），寫出街一律換算做頁面嗰把顯示尺，即係約 6.8 分。
 2. 原有模型同試驗模型都揀佢第一。
 3. 合併勝率係第二高嗰匹嘅 1.5 倍或以上。
 退出馬唔計（澳洲連賠率快照見到嘅最新退出）。試驗資料未出就係 waiting，唔會退返得分差嘅舊門檻。
+香港賽卡同試驗資料唔係同一版（馬號、名次、分數）就係 changed；有馬退出而未重評就係 scratched。
 開跑後唔再判：只保留開跑前判過（`judged_at` 早過開跑時間）嗰個結果，冇就唔寫。
+冇開跑時間就證明唔到係賽前，所以唔判，亦唔郁舊紀錄。
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 
 WIN_RATIO = 1.5
+HK_RAW_GAP = 3.0        # 原始分，唔係頁面嗰把顯示尺；EXP-20261224-60 嘅歷史數用呢條線
 WIN_TOTAL_TOLERANCE = 0.02
 _NAME = re.compile(r"\W+", re.UNICODE)
 
@@ -42,11 +46,50 @@ def _active(horse, scratched=()):
 
 def covers_field(active):
     """正式獨贏率啱啱好覆蓋晒而家嘅出賽馬先用得；有馬退出但未重評就唔啱。精選同試驗頁共用。"""
-    probs = [h.get("model_probability") or {} for h in active]
     try:
+        probs = [h.get("model_probability") or {} for h in active]
         return bool(probs) and all(p.get("field_n") == len(active) for p in probs) \
             and abs(sum(_num(p.get("win")) for p in probs) - 1) <= WIN_TOTAL_TOLERANCE
-    except (TypeError, ValueError, OverflowError):
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def awaiting_rescore(horses):
+    """有馬退出，但機率仲係舊名單計。"""
+    active = [h for h in horses if _active(h)]
+    sizes = {(h.get("model_probability") or {}).get("field_n") for h in active}
+    return len(sizes) == 1 and type(size := sizes.pop()) is int and size > len(active) > 0
+
+
+def _hk_display():
+    path = str(_SKILLS / "hkjc_racing/hkjc_wong_choi_auto/scripts")
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    from hkjc_racing_engine import scoring
+    return scoring
+
+
+def same_hk_version(horses, trial):
+    """賽卡同試驗資料係咪同一次評分：馬號一樣、合併後分數逐匹一樣、名次次序一樣。
+
+    合併分係成場一齊計，名單或者評分改過，分數就會唔同。試驗資料多咗嘅馬，賽卡一定要標明退出。
+    """
+    try:
+        active = [h for h in horses if _active(h)]
+        gone = {str(h["horse_number"]) for h in horses if not _active(h)}
+        by_no = {str(h["no"]): h for h in trial}
+        cards = {str(h["horse_number"]): h for h in active}
+        if (len(by_no) != len(trial) or len(cards) != len(active) or not cards
+                or not cards.keys() <= by_no.keys() or by_no.keys() - cards.keys() - gone):
+            return False
+        show = _hk_display().to_display_scale
+        score = {n: round(show(_num(by_no[n]["blend_raw"])), 2) for n in cards}     # 正式名次都係用呢個兩位小數排
+        if any(abs(score[n] - _num(h["ability_score"])) > .011 for n, h in cards.items()):
+            return False
+        order = sorted(cards, key=lambda n: int(cards[n]["rank"]))
+        scores = [score[n] for n in order]
+        return [int(cards[n]["rank"]) for n in order] == list(range(1, len(order) + 1)) and scores == sorted(scores, reverse=True)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return False
 
 
@@ -98,6 +141,8 @@ def judge(horses, trial, region, scratched=()):
         raise ValueError("field not unique")
     if region == "hkjc" and not covers_field(active):
         raise ValueError("probabilities cover another field")
+    if region == "hkjc" and not same_hk_version(horses, trial):
+        raise ValueError("card and trial come from different scoring runs")
     rows, sealed = [], {}
     for horse in active:
         no = str(horse["horse_number"])
@@ -118,10 +163,15 @@ def judge(horses, trial, region, scratched=()):
             raise ValueError("no probability")
         for r in rows:
             r["win"] /= total
-    order = sorted(rows, key=lambda r: -r["score"])
+    # 同分就跟封存時嗰版，再唔得跟馬號：結果唔可以睇馬匹排列次序
+    order = sorted(rows, key=lambda r: (-r["score"], -sealed.get(r["no"], 0), int(r["no"])))
     first, second = order[:2]
-    gap = classify_gap(first["score"], second["score"], region)
-    clear = gap["category"] == "clear"
+    if region == "hkjc":
+        raw = round(first["score"] - second["score"], 1)
+        clear, gap = raw >= HK_RAW_GAP, round(raw * _hk_display().DISPLAY_SLOPE, 1)
+    else:
+        one = classify_gap(first["score"], second["score"], region)
+        clear, gap = one["category"] == "clear", one["gap"]
     if sealed:
         one, two = sorted(sealed.values(), reverse=True)[:2]
         if two <= 0:
@@ -142,29 +192,69 @@ def judge(horses, trial, region, scratched=()):
     return {
         "status": "pass" if all(checks.values()) else "no",
         "leader": int(first["no"]),
-        "gap": gap["gap"],
+        "gap": gap,
         "ratio": round(first["win"] / rival, 2),
         "win": round(first["win"], 4),
         "failed": [k for k, ok in checks.items() if not ok],
     }
 
 
-def _started(race, now):
+def _start(race):
     start = race.get("start_time")
-    return type(start) in (int, float) and start <= now
+    return start if type(start) in (int, float) and math.isfinite(start) and start > 0 else None
 
 
-def _kept(old, race):
+def _kept(old, start):
     """開跑前判過先留；冇時間證明就唔留。"""
     stamp = old.get("judged_at") if isinstance(old, dict) else None
-    return type(stamp) in (int, float) and stamp < race["start_time"] and old.get("status") in ("pass", "no")
+    return type(stamp) in (int, float) and stamp < start and old.get("status") in ("pass", "no")
 
 
-def attach(data, *, hk_trial=None, au_trial=None, scratched=None, now=None):
-    """每場寫入 `featured_pick`；讀唔到試驗資料就 waiting，馬匹對唔上就 changed。"""
+def _attach_race(race, trial, region, out, now):
+    """寫一場。`out` = 臨場退出馬號；None = 讀唔到退出名單，所以唔可以判。"""
+    old = race.pop("featured_pick", None)
+    race.pop("late_scratched", None)
+    race.pop("win_covers_field", None)
+    if out:
+        race["late_scratched"] = out
+    horses = race.get("horses") or []
+    if region == "hkjc":
+        active = [h for h in horses if _active(h)]
+        if covers_field(active) and (not trial or same_hk_version(horses, trial)):
+            race["win_covers_field"] = True
+    if race.get("abandoned"):
+        return
+    start = _start(race)
+    if start is None:
+        if old is not None:
+            race["featured_pick"] = old
+        return
+    if start <= now:
+        if _kept(old, start):
+            race["featured_pick"] = old
+        return
+    if region == "hkjc" and awaiting_rescore(horses):
+        race["featured_pick"] = {"status": "scratched"}
+    elif not trial:
+        race["featured_pick"] = {"status": "waiting"}
+    elif out is None:
+        race["featured_pick"] = {"status": "changed"}
+    else:
+        try:
+            race["featured_pick"] = {**judge(horses, trial, region, out), "judged_at": int(now)}
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            race["featured_pick"] = {"status": "changed"}
+
+
+def attach(data, *, hk_trial=None, au_trial=None, scratched=(), now=None):
+    """每場寫入 `featured_pick`；讀唔到試驗資料就 waiting，馬匹對唔上就 changed。
+
+    `scratched=None` = 退出名單讀唔到，澳洲唔判。回傳資料壞咗、要出聲嘅場次。
+    """
     now = time.time() if now is None else now
-    late = {(str(d), _name(v), str(n)): sorted(nums) for (d, v, n), nums in (scratched or {}).items()}
+    late = {(str(d), _name(v), str(n)): sorted(nums) for (d, v, n), nums in dict(scratched or {}).items()}
     feeds = {"hkjc": _index(hk_trial), "au": _index(au_trial)}
+    broken = []
     for meeting in data.get("meetings") or []:
         region = "hkjc" if str(meeting.get("region", "")).lower() == "hkjc" else "au"
         day, venue = str(meeting.get("date")), meeting.get("venue")
@@ -174,25 +264,11 @@ def attach(data, *, hk_trial=None, au_trial=None, scratched=None, now=None):
             for race in rows if isinstance(rows, list) else ():
                 if not isinstance(race, dict):
                     continue
-                old = race.pop("featured_pick", None)
-                race.pop("late_scratched", None)
-                race.pop("win_covers_field", None)
-                out = late.get((day, _name(venue), str(race.get("race_number"))), []) if region == "au" else []
-                if out:
-                    race["late_scratched"] = out
-                if region == "hkjc" and covers_field([h for h in race.get("horses") or [] if _active(h)]):
-                    race["win_covers_field"] = True
-                if race.get("abandoned"):
-                    continue
-                if _started(race, now):
-                    if _kept(old, race):
-                        race["featured_pick"] = old
-                    continue
-                trial = feeds[region].get((day, _name(venue), str(race.get("race_number"))))
-                if not trial:
-                    race["featured_pick"] = {"status": "waiting"}
-                    continue
+                key = (day, _name(venue), str(race.get("race_number")))
+                out = [] if region == "hkjc" else None if scratched is None else late.get(key, [])
                 try:
-                    race["featured_pick"] = {**judge(race.get("horses") or [], trial, region, out), "judged_at": int(now)}
-                except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
+                    _attach_race(race, feeds[region].get(key), region, out, now)
+                except Exception as exc:  # noqa: BLE001 — 一場壞資料唔可以整冧成個發佈
                     race["featured_pick"] = {"status": "changed"}
+                    broken.append(f"{day} {venue} R{race.get('race_number')}（{type(exc).__name__}）")
+    return broken

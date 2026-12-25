@@ -898,7 +898,7 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
                 if str(row["race_number"]) in cancelled:
                     fixed = dict(row, abandoned=True)
                     for field in ("watch", "start_time", "ticket_preview", "exotic_shadow",
-                                  "au_exotic_shadow", "leader_gap"):
+                                  "au_exotic_shadow", "leader_gap", "featured_pick"):
                         fixed.pop(field, None)
                     current[index] = fixed
     for number in locked:
@@ -907,6 +907,16 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
             consensus[key] = data["consensus"][key]
         elif any(str(r["race_number"]) == number for races in previous.values() for r in races):
             consensus.pop(key, None)
+
+
+def _carry_featured_back(data, html_payload):
+    """開跑後唔可以再判，所以快照要記住開跑前嘅精選結果。"""
+    for key, rendered in html_payload["races"].items():
+        for analyst, rows in rendered["races_by_analyst"].items():
+            for race, shown in zip(data["races"][key]["races_by_analyst"][analyst], rows):
+                race.pop("featured_pick", None)
+                if "featured_pick" in shown:
+                    race["featured_pick"] = shown["featured_pick"]
 
 
 def _merge_incremental_meeting(data, meeting_dir):
@@ -1400,15 +1410,20 @@ def generate_html(data):
         print(f"   ⚠️ 未能讀取 AU 試驗模型 ({type(exc).__name__}: {exc})")
         data["au_trial_model"] = {"status": "unavailable"}
     # 本日精選三關：用未剪裁嘅試驗資料計，頁面只收結果（原始分唔出街）。
-    from services.featured_picks import attach as attach_featured
     try:
-        from services.au_refund_export import late_scratched
-        from wongchoi_paths import AU_RACING
-        late = late_scratched(AU_RACING)
+        from services.featured_picks import attach as attach_featured
+        try:
+            from services.au_refund_export import late_scratched
+            from wongchoi_paths import AU_RACING
+            late = late_scratched(AU_RACING, {str(m.get("date")) for m in data["meetings"] if str(m.get("region", "")).lower() != "hkjc"})
+        except Exception as exc:  # noqa: BLE001 - optional display must not block build
+            print(f"   ⚠️ 未能讀取最新退出名單，澳洲精選今次唔判 ({type(exc).__name__}: {exc})")
+            late = None
+        broken = attach_featured(data, hk_trial=trial, au_trial=au_trial, scratched=late)
+        if broken:
+            print(f"   ⚠️ {len(broken)} 場資料壞咗，精選判唔到：{'、'.join(broken[:5])}")
     except Exception as exc:  # noqa: BLE001 - optional display must not block build
-        print(f"   ⚠️ 未能讀取最新退出名單 ({type(exc).__name__}: {exc})")
-        late = {}
-    attach_featured(data, hk_trial=trial, au_trial=au_trial, scratched=late)
+        print(f"   ⚠️ 本日精選砌唔到 ({type(exc).__name__}: {exc})")
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
@@ -1973,14 +1988,8 @@ def main():
     for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund", "hkjc_trial_model", "au_trial_model"):
         if key in html_payload:
             data[key] = html_payload[key]
-    # 開跑後唔可以再判，所以快照要記住開跑前嘅精選結果。
-    for key, rendered in html_payload["races"].items():
-        for analyst, rows in rendered["races_by_analyst"].items():
-            for race, shown in zip(data["races"][key]["races_by_analyst"][analyst], rows):
-                race.pop("featured_pick", None)
-                if "featured_pick" in shown:
-                    race["featured_pick"] = shown["featured_pick"]
-    
+    _carry_featured_back(data, html_payload)
+
     output_path = Path(args.output_html)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(html, encoding="utf-8")

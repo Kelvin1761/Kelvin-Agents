@@ -159,13 +159,14 @@ def test_parlay_needs_the_complete_card(monkeypatch):
             'QP': {k: 1/7 for k in combinations(field, 2)}}
     monkeypatch.setattr(d, '_mp', lambda: SimpleNamespace(model_id=lambda region: 'm'))
     monkeypatch.setattr(d, 'load_params', lambda region: {'status': 'ok', 'model_id': 'm', 'fit_until': '2026-12-20'})
-    monkeypatch.setattr(d, '_field', lambda race: field)
+    small = {n: field[n] for n in range(1, 7)}
+    monkeypatch.setattr(d, '_field', lambda race: small if race.get('small') else field)
     monkeypatch.setattr(d, '_start', lambda *a: start)
     monkeypatch.setattr(d, '_gap', lambda *a: {})
-    monkeypatch.setattr(d, '_hk_dist', lambda *a: (dist, list(field)))
+    monkeypatch.setattr(d, '_hk_dist', lambda race, field, *a: (dist, list(field)))
     monkeypatch.setattr(d, '_attach_prices', lambda *a, **k: {})
-    def run(numbers, card, **extra):
-        races = [{'race_number': n, 'horses': [{}], **(extra if n == 2 else {})} for n in numbers]
+    def run(numbers, card, tiny=(), **extra):
+        races = [{'race_number': n, 'horses': [{}], **(extra if n == 2 else {}), **({'small': True} if n in tiny else {})} for n in numbers]
         meta = {'region': 'hkjc', 'date': '2026-12-23', 'parlay_preview': 'stale'}
         d.attach_tickets(SimpleNamespace(folder_paths={'K': '/x/2026-12-23_HV'}), meta, {'races_by_analyst': {'K': races}},
                          hk_snapshots={'K': (None, {'created_at': '2026-12-23T01:00:00+00:00'})}, card_races=card)
@@ -175,3 +176,7 @@ def test_parlay_needs_the_complete_card(monkeypatch):
     assert run([1, 2, 3], card) is None and run([1, 3, 4], None) is None
     assert run([1, 2, 3, 4], card, horses=[]) is None
     assert [leg['race'] for leg in run([1, 2, 3, 4], card, abandoned=True)['legs']] == [1, 3, 4]
+    # 位置 Q 要七匹或以上：小馬場唔入選，但核對過就唔會令成張唔見
+    assert [leg['race'] for leg in run([1, 2, 3, 4], card, tiny=(1,))['legs']] == [2, 3, 4]
+    assert run([1, 2, 3, 4], card, tiny=(1, 2)) is None
+    assert run([1, 2, 3], card, tiny=(1,)) is None

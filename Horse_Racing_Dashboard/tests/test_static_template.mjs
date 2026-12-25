@@ -4320,13 +4320,32 @@ test("Featured page shows three biggest cards, links the race and says when the 
   assert.doesNotMatch(make([r=>r.late_scratched=['5']]), /大步/);   // 判完先退出
   assert.match(make([r=>r.late_scratched=['2']]), /大步[\s\S]*<b>20\.0%<\/b><small>合併獨贏[\s\S]*<b>—<\/b><small>原有獨贏[\s\S]*<b>—<\/b><small>原有入位</);   // 原有機率仲包住退出馬
   const wait = make([r=>r.featured_pick={status:'waiting'}, r=>r.featured_pick={status:'changed'}]);
-  assert.match(wait, /1 場等緊試驗模型 · 1 場馬匹、分數或者機率未對得上/); assert.doesNotMatch(wait, /今日冇精選|大步/);
+  assert.match(wait, /1 場等緊試驗模型 · 1 場資料更新緊，馬匹、分數或者機率未對得上/); assert.doesNotMatch(wait, /今日冇精選|大步/);
+  assert.match(make([r=>r.featured_pick={status:'scratched'}]), /1 場有馬退出，等重評/);
+  assert.match(make([r=>r.late_scratched=['2']]), /有馬退出，等重評/); assert.doesNotMatch(html, /等重評/);
+  assert.match(html, /領先第二名 3 分或以上/);
   const late = make([r=>{r.start_time=1; r.featured_pick={status:'waiting'};}]);   // 已開跑但從來未判過
   assert.match(late, /1 場已開跑，冇賽前判斷紀錄/); assert.doesNotMatch(late, /今日冇精選/);
   for (const bad of [1e20, -1e20]) assert.match(make([r=>r.start_time=bad]), /1 場未有開跑時間/);
   const untimed = make([r=>delete r.start_time]);
   assert.match(untimed, /1 場未有開跑時間/); assert.doesNotMatch(untimed, /今日冇精選/);
   assert.doesNotMatch(make([r=>r.watch.url='https://evil.test/']), /evil\.test|去 Sportsbet/);
+});
+
+test("HK featured page states the gate on the same display scale as the card", () => {
+  const day = "2099-01-01", m = {date:day,region:"hkjc",venue:"ShaTin"}, r = leaderMatchForTest();
+  r.featured_pick.gap = 6.8;
+  const a = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,meetings:[m],races:{[day+'|ShaTin']:{meeting:m,races_by_analyst:{Kelvin:[r]}}}});
+  a.setActiveRegionForTest("hkjc"); a.setNowForTest(Date.parse('2099-01-01T00:00:00Z'));
+  const html = a.renderFeatured();
+  assert.match(html, /領先第二名 6\.8 分/); assert.match(html, /領先第二名 約 6\.8 分或以上/); assert.doesNotMatch(html, /領先第二名 3 分/);
+  assert.match(html, /贏 31\.2%/);
+});
+
+test("Calibration that failed is not called pending", () => {
+  const a = loadTemplateFunctions();
+  const show = notice => a.renderTicketPreview({horses:[],ticket_preview:{unavailable:true,notice}});
+  assert.match(show('not_converged'), /計唔到穩定結果/); assert.match(show('awaiting_fit'), /仲未校準好/);
 });
 
 test("Runner chances distinguish legacy top three from place settlement", () => {
@@ -4962,7 +4981,7 @@ test('HK trial page hides win chances that no longer cover the whole field', () 
   assert.match(load(), /75\.0%<\/strong><small>合併獨贏/);
   race.horses[0].scratched = true; delete race.win_covers_field;   // Python 計（test_featured_picks.py），頁面唔自己再判
   const html = load();
-  assert.match(html, /已退出：1 馬1/); assert.match(html, /<strong>—<\/strong><small>合併獨贏/); assert.doesNotMatch(html, /25\.0%/);
+  assert.match(html, /已退出：1 馬1。有馬退出，等重評/); assert.match(html, /<strong>—<\/strong><small>合併獨贏/); assert.doesNotMatch(html, /25\.0%/);
   race.horses[0].model_probability.win = .01; race.horses[1].model_probability.win = .99;   // 退出嗰匹機率好細，總和睇唔出
   assert.doesNotMatch(load(), /99\.0%/);
   // 試驗資料冇馬名：唔可以得個馬號，賽卡有就用賽卡嗰個

@@ -33,7 +33,7 @@ def test_sealed_wins_over_preview_and_scratch_updates_field(tmp_path):
     write("Race_Start_Times.json", {"races": {"1": 1, "2": None, "3": FUTURE, "4": 1}, "abandoned": ["3"]})
     untimed = build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]
     assert untimed["start_time"] is None and untimed["number"] == "1"  # 冇開跑時間唔好整冧成欄
-    assert late_scratched(tmp_path, now=NOW) == {("2026-12-22", "Example", "1"): {"8"}, ("2026-12-22", "Example", "2"): {"1"}}
+    assert late_scratched(tmp_path, {"2026-12-22"}) == {("2026-12-22", "Example", "1"): {"8"}, ("2026-12-22", "Example", "2"): {"1"}}
     write("Race_Start_Times.json", {"races": {"1": 1, "2": 1e20, "3": FUTURE, "4": 1}, "abandoned": ["3"]})
     assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]["start_time"] is None
     for price in (None, "x", 0):      # 冇價唔可以拖冧成欄，亦唔可以當 0.00 落得
@@ -63,4 +63,23 @@ def test_newest_scratching_list_wins_and_broken_files_only_lose_themselves(tmp_p
     odds(tmp_path / "2026-12-22 Beta Race 1-3", [snap("2026-12-22T08:00:00", [])])
     odds(tmp_path / "2026-12-22 Gamma Race 1-3", [{"captured_at": "2026-12-22T09:00:00", "field": [1]}, None, snap("2026-12-22T08:00:00", [3])])
     odds(tmp_path / "2026-12-22 Delta Race 1-3", {"a": 1})
-    assert late_scratched(tmp_path, now=NOW) == {("2026-12-22", "Beta", "1"): {"2"}, ("2026-12-22", "Gamma", "1"): {"3"}}
+    assert late_scratched(tmp_path, {"2026-12-22"}) == {("2026-12-22", "Beta", "1"): {"2"}, ("2026-12-22", "Gamma", "1"): {"3"}}
+
+
+def test_scratchings_follow_the_board_not_sydney_midnight(tmp_path):
+    """西澳夜場過咗悉尼午夜仲未跑完：退出馬唔可以因為過咗夜就唔見。"""
+    folder = tmp_path / "2026-12-22 Pinjarra Race 1-8"
+    folder.mkdir()
+    (folder / "Odds.json").write_text(json.dumps({"snapshots": [{"captured_at": "2026-12-22T09:00:00", "field": {"8": {"scratched": [4]}}}]}))
+    assert late_scratched(tmp_path, {"2026-12-22", "2026-12-23"}) == {("2026-12-22", "Pinjarra", "8"): {"4"}}
+    assert late_scratched(tmp_path, {"2026-12-23"}) == {}
+
+
+def test_newest_snapshot_is_chosen_by_time_not_by_text(tmp_path):
+    folder = tmp_path / "2026-12-22 Alpha Race 1-3"
+    folder.mkdir()
+    snap = lambda at, nums: {"captured_at": at, "field": {"1": {"scratched": nums}}}
+    (folder / "Odds.json").write_text(json.dumps({"snapshots": [
+        snap("2026-12-22T00:30:00+00:00", [1, 2]),        # 悉尼 11:30，最新；用文字排會輸
+        snap("2026-12-22T10:00:00", [1]), snap("唔係時間", [9]), snap(None, [9])]}))
+    assert late_scratched(tmp_path, {"2026-12-22"}) == {("2026-12-22", "Alpha", "1"): {"1", "2"}}

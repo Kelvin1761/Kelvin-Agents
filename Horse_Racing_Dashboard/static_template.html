@@ -5051,6 +5051,8 @@ function renderTicketPreview(analysis, now = Date.now()) {
     return '<div class="wc-empty">本場已開跑。未能重新核對模型機率，只保留賽前封存紀錄。</div>';
   if (ticket.unavailable && ticket.notice === 'awaiting_fit')
     return '<div class="wc-empty">今日嘅連贏、位置 Q 同三重彩仲未校準好，暫時唔列組合。</div>';
+  if (ticket.unavailable && ticket.notice === 'not_converged')
+    return '<div class="wc-empty">今日嘅校準計唔到穩定結果，今日唔列連贏、位置 Q 同三重彩組合。</div>';
   if (!ticket.pools || ticket.unavailable) return '<div class="wc-empty">組合所需嘅名單或機率未齊，暫時唔列組合。</div>';
   const start = Math.floor(receiptMicros(ticket.start_at)/1000);
   const unknownTime = !Number.isFinite(start) || !Number.isFinite(now);
@@ -7066,22 +7068,23 @@ function renderFeatured() {
         ${hk ? '' : `<div class="wc-pick__stat"><b>${wcChance(own?.win)}</b><small>原有獨贏</small></div>`}
         <div class="wc-pick__stat"><b>${place(own)}</b><small>${hk ? '合併' : '原有'}入位${[2,3].includes(own?.places_paid) ? ` · 頭${own.places_paid === 2 ? '二' : '三'}` : ''}</small></div></div>
       <div class="wc-small">原有模型第 1 · 試驗模型第 1 · 原有模型分數領先第二名 ${pick.gap.toFixed(1)} 分 · 勝率係次高嗰匹 ${pick.ratio.toFixed(1)} 倍${notStarted ? '' : ` · ${badge}`}</div>
+      ${!started && r.late_scratched?.length ? '<div class="wc-small"><b>有馬退出，等重評</b></div>' : ''}
       ${reason ? `<div class="wc-small">優勢　${reason}</div>` : ''}${risk ? `<div class="wc-small">留意　${risk}</div>` : ''}
       <div class="wc-pick__links">${hk ? '' : sportsbetRaceLink(r)}<button type="button" class="btn btn--ghost btn--sm" onclick="openFeaturedRace(${i},${Number(r.race_number)})">睇全場分析及組合 →</button></div></article>`;
   };
   const place = p => !p ? '—' : [2,3].includes(p.places_paid) ? wcChance(p.place) : p.places_paid === 0 ? '不設' : '—';
-  const waiting = {waiting:0, changed:0};
+  const waiting = {waiting:0, changed:0, scratched:0};
   let untimed = 0, unjudged = 0;
   for (const m of meetings) if (m.date === day) for (const r of getRacesData(m)?.races_by_analyst?.Kelvin || [])
     if (!r.abandoned && !wcTimed(r)) untimed += 1;
     else if (!r.abandoned && r.start_time*1000 > now) { const k = r.featured_pick?.status || 'waiting'; if (k in waiting) waiting[k] += 1; }
     else if (!r.abandoned && r.featured_pick?.status !== 'pass' && r.featured_pick?.status !== 'no') unjudged += 1;
-  const pendingNote = [waiting.waiting ? `${waiting.waiting} 場等緊試驗模型` : '', waiting.changed ? `${waiting.changed} 場馬匹、分數或者機率未對得上，等下次更新` : '', untimed ? `${untimed} 場未有開跑時間` : '', unjudged ? `${unjudged} 場已開跑，冇賽前判斷紀錄` : ''].filter(Boolean).join(' · ');
+  const pendingNote = [waiting.waiting ? `${waiting.waiting} 場等緊試驗模型` : '', waiting.scratched ? `${waiting.scratched} 場有馬退出，等重評` : '', waiting.changed ? `${waiting.changed} 場資料更新緊，馬匹、分數或者機率未對得上` : '', untimed ? `${untimed} 場未有開跑時間` : '', unjudged ? `${unjudged} 場已開跑，冇賽前判斷紀錄` : ''].filter(Boolean).join(' · ');
   return `<div class="tl wc-featured"><header class="tl-head"><div><h2 class="tl-head__title">本日精選</h2><p class="tl-head__sub">${hk?'香港時間':'悉尼時間'} · ${esc(day)}${day > today ? ' · 下個賽日預覽' : ''}</p></div>
     <div class="tl-days" role="group" aria-label="賽日">${switcher}</div></header>
     ${hk ? meetings.filter(m => m.date === day).map(m => renderParlayPreview(m, (getRacesData(m)?.races_by_analyst || {})[m.parlay_preview?.analyst], now)).join('') : renderRefundPicks(day, now)}
     <div class="wc-head wc-section"><h3>${hk?'港馬':'澳馬'}精選</h3><span>${upcoming.length} 匹突出</span></div>
-    <div class="wc-small">三樣都要啱先上榜：原有模型分數領先第二名 3 分或以上、原有同試驗模型都排第一、勝率係次高嗰匹 1.5 倍或以上。${hk
+    <div class="wc-small">三樣都要啱先上榜：原有模型分數領先第二名 ${hk ? '約 6.8' : '3'} 分或以上、原有同試驗模型都排第一、勝率係次高嗰匹 1.5 倍或以上。${hk
       ? '歷史呢類馬贏 31.2%、入前三 63.1%；照買獨贏每 $100 約收返 $80。'
       : '歷史呢類馬贏 38.6%、入前三 69.4%；照買獨贏每 $100 約收返 $94。'}命中較高，但未證明有賺，唔係投注建議${notStarted ? '，冇計回報' : ''}。${hk ? '「合併」即係原有同試驗模型合埋，獨贏同入位都係。' : '「合併」係兩個模型合埋，得獨贏；入位只有原有模型，所以旁邊並列返佢自己嘅獨贏。'}</div>
     ${pendingNote ? `<div class="wc-small"><b>${pendingNote}</b></div>` : ''}
@@ -12115,7 +12118,7 @@ function renderTrialMeetingCards(meetings, region, opts) {
       <span class="trial-horse"><strong>${esc(x.h.no)} ${named(x)}</strong><small>原有第 ${x.old}・試驗第 ${x.trial}</small><small>${x.renamed ? '馬名同最新賽卡唔同，待核對' : opts.trialText(x.h)}</small></span>
       <span class="trial-number"><strong>${x.win}</strong><small>合併獨贏</small></span></li>`;
     const out = all.filter(x => x.out).map(x => `${esc(x.h.no)} ${named(x)}`).join('、');
-    return `<article class="trial-card"><h3>第 ${esc(r.race)} 場 ${different ? '<span class="trial-tag">首選唔同</span>' : ''}</h3>${result ? `<p>${result}</p>` : ''}<ol>${rows.slice(0,5).map(row).join('')}</ol>${rows.length > 5 ? `<details><summary>展開睇全場 ${rows.length} 匹</summary><ol>${rows.slice(5).map(row).join('')}</ol></details>` : ''}${out ? `<p><small>已退出：${out}</small></p>` : ''}${all.some(x => x.checked) ? '' : '<p><small>冇呢場賽卡可以核對，名單可能包括退出馬。</small></p>'}</article>`;
+    return `<article class="trial-card"><h3>第 ${esc(r.race)} 場 ${different ? '<span class="trial-tag">首選唔同</span>' : ''}</h3>${result ? `<p>${result}</p>` : ''}<ol>${rows.slice(0,5).map(row).join('')}</ol>${rows.length > 5 ? `<details><summary>展開睇全場 ${rows.length} 匹</summary><ol>${rows.slice(5).map(row).join('')}</ol></details>` : ''}${out ? `<p><small>已退出：${out}${rows.some(x => x.win === '—') ? '。有馬退出，等重評' : ''}</small></p>` : ''}${all.some(x => x.checked) ? '' : '<p><small>冇呢場賽卡可以核對，名單可能包括退出馬。</small></p>'}</article>`;
   }).join('') : `<p>${esc(opts.emptyRaces || '暫時未有排名。')}</p>`;
   return `${choices}<div class="trial-grid">${cards}</div>`;
 }

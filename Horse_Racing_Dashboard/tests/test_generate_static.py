@@ -763,3 +763,49 @@ def test_one_missing_start_time_keeps_the_rest_of_the_meeting(tmp_path):
         json.dumps({"races": {"1": None, "2": 4070908800, "3": "x"}, "abandoned": [3]}))
     meeting = SimpleNamespace(folder_paths={"Kelvin": tmp_path}, region="au")
     assert generate_static._read_race_start_times(meeting) == ({"2": 4070908800}, {"3"})
+
+
+def _au_page_race(**extra):
+    return {"race_number": 1, "start_time": 4070908800, "horses": [{"horse_number": 1, "horse_name": "A"}], **extra}
+
+
+def test_featured_failure_is_loud_and_never_blocks_the_page(monkeypatch, capsys):
+    from services import au_refund_export, featured_picks
+    def page():
+        race = _au_page_race()
+        data = {"meetings": [{"date": "2099-01-01", "venue": "Test", "region": "au"}], "consensus": {}, "roi": {},
+                "races": {"2099-01-01|Test": {"meeting": {}, "races_by_analyst": {"Kelvin": [race]}}}}
+        return generate_static.generate_html(data), capsys.readouterr().out
+    seen = {}
+    real = featured_picks.attach
+    monkeypatch.setattr(featured_picks, "attach", lambda data, **k: seen.update(k) or real(data, **k))
+    def broken(*a):
+        raise OSError("x")
+    monkeypatch.setattr(au_refund_export, "late_scratched", broken)
+    html, out = page()
+    assert html and seen["scratched"] is None and "澳洲精選今次唔判" in out
+    monkeypatch.setattr(featured_picks, "attach", broken)
+    html, out = page()
+    assert html and "本日精選砌唔到" in out
+    monkeypatch.setattr(featured_picks, "attach", lambda *a, **k: ["2099-01-01 Test R1（TypeError）"])
+    assert "Test R1" in page()[1]
+
+
+def test_cancelled_race_drops_its_featured_pick():
+    pick = {"status": "pass", "leader": 1, "judged_at": 1}
+    key = "2099-01-01|Test"
+    data = {"races": {key: {"races_by_analyst": {"Kelvin": [_au_page_race(featured_pick=pick)]}}}, "consensus": {}}
+    fresh = {"races_by_analyst": {"Kelvin": [_au_page_race(abandoned=True)]}}
+    generate_static._retain_published_au_races(data, key, fresh, {}, 1000)
+    row = fresh["races_by_analyst"]["Kelvin"][0]
+    assert row["abandoned"] is True and "featured_pick" not in row
+    assert data["races"][key]["races_by_analyst"]["Kelvin"][0]["featured_pick"] == pick
+
+
+def test_featured_picks_are_carried_back_into_the_snapshot():
+    pick = {"status": "pass", "leader": 1, "judged_at": 1}
+    table = lambda *rows: {"races": {"k": {"races_by_analyst": {"Kelvin": list(rows)}}}}
+    data = table(_au_page_race(), _au_page_race(featured_pick={"status": "waiting"}))
+    generate_static._carry_featured_back(data, table(_au_page_race(featured_pick=pick), _au_page_race()))
+    one, two = data["races"]["k"]["races_by_analyst"]["Kelvin"]
+    assert one["featured_pick"] == pick and "featured_pick" not in two

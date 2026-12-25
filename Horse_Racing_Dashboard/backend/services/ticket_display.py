@@ -86,6 +86,14 @@ def _gap(field, region):
 FIT_MAX_AGE_DAYS = 4
 
 
+def _not_converged(path, key):
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        return saved["status"] == "not_converged" and saved["key"] == list(key)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
 def au_fit(folder, day):
     """今日嘅校準；朝早未計好就借最近一份（最多四日前），`borrowed_day` 寫明日期。
 
@@ -94,19 +102,16 @@ def au_fit(folder, day):
     root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData/WongChoiControl")
     _au_scripts()
     from au_exotic_probability import _cache_key, _stored_fit
-    home, corpus = root / "au_exotic_lambda", Path(folder).parent
-    fit = _stored_fit(home / (day + ".json"), _cache_key(day, corpus))
+    home, key = root / "au_exotic_lambda", _cache_key(day, Path(folder).parent)
+    fit = _stored_fit(home / (day + ".json"), key)
     if fit is not None:
         return fit
+    if _not_converged(home / (day + ".json"), key):
+        raise ValueError("fit did not converge")      # 計過但唔收斂：唔好靜靜借舊日嗰份扮冇事
     for back in range(1, FIT_MAX_AGE_DAYS + 1):
         old = (date.fromisoformat(day) - timedelta(days=back)).isoformat()
-        try:
-            key = json.loads((home / (old + ".json")).read_text())["key"]
-            if key[:2] != list(_cache_key(old, corpus))[:2]:
-                continue                    # 唔同日子或者唔同資料根
-        except (OSError, ValueError, TypeError, KeyError, RecursionError):
-            continue
-        fit = _stored_fit(home / (old + ".json"), key)
+        # 只係日子可以唔同；資料根同 code 指紋一定要同今日一樣
+        fit = _stored_fit(home / (old + ".json"), (old, *key[1:]))
         if fit is not None:
             return {**fit, "borrowed_day": old}
     raise ValueError("incompatible fit")
@@ -342,6 +347,9 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
     return preview(dist, quotes={}, start=start, sealed=None, fixed=fixed, hk_ranked=hk_ranked)
 
 
+QP_MIN_RUNNERS = 7      # 少過七匹馬會唔開位置 Q；歷史核對（qp_live.py）亦冇計
+
+
 def _parlay_leg(race, field, dist, order, start):
     """位置 Q 一膽兩腳，連中彩機率（同一份頭三分佈計）。"""
     from ticket_preview import qp_banker
@@ -363,7 +371,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
     meta.pop("parlay_preview", None)
     if region not in ("au", "hkjc"):
         return
-    fit, params, mid = None, None, None
+    fit, params, mid, no_fit = None, None, None, "awaiting_fit"
     try:
         mid = _mp().model_id(region)
         if region == "hkjc":
@@ -383,10 +391,12 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
             fit = (hk_doc or {}).get("fit")
         else:
             fit = au_fit(next(iter(folders.values())), day)
-    except _ERRORS:
+    except _ERRORS as exc:
         fit = None
+        if "did not converge" in str(exc):
+            no_fit = "not_converged"
     for analyst, races in analysts.items():
-        leaders = []
+        leaders, checked = [], 0
         for race in races:
             race.pop("ticket_preview", None)
             race.pop("leader_gap", None)
@@ -422,7 +432,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                                 race["ticket_preview"] = {"unavailable": True, "notice": "archived"}
                                 continue
                         race.pop("au_exotic_shadow", None)
-                        race["ticket_preview"] = {"unavailable": True, "notice": "awaiting_fit"}
+                        race["ticket_preview"] = {"unavailable": True, "notice": no_fit}
                         continue
                     dist = _au_dist(field, fit, day, mid)
                 race["ticket_preview"] = _attach_prices(
@@ -436,15 +446,18 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                         [n, field[n]["horse_name"]] for n in hk_ranked
                     ]
                     race["ticket_preview"]["hk_race"] = str(race["race_number"])
-                    leaders.append(_parlay_leg(race, field, dist, hk_ranked, start))
+                    checked += 1
+                    if len(field) >= QP_MIN_RUNNERS:
+                        leaders.append(_parlay_leg(race, field, dist, hk_ranked, start))
             except _ERRORS:
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)
                 race["ticket_preview"] = {"unavailable": True}
         # Three legs from one complete card; a partial card would silently swap picks.
+        # 小馬場照計入「核對咗」，只係冇位置 Q 可以買，唔會入選。
         runnable = [r for r in races if not r.get("abandoned")]
         numbers = {str(r.get("race_number")) for r in races}
-        if (region == "hkjc" and "parlay_preview" not in meta and leaders and len(leaders) == len(runnable)
+        if (region == "hkjc" and "parlay_preview" not in meta and leaders and checked == len(runnable)
                 and numbers == {str(n) for n in range(1, len(races) + 1)}
                 and numbers >= {str(n) for n in card_races or ()}):
             from ticket_preview import qp_parlay

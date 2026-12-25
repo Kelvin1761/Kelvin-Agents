@@ -977,6 +977,19 @@ def test_feed_missed_fallback_deduplicates_sealed(tmp_path):
     assert feed._count_missed(tmp_path) == 0
 
 
+def test_trial_feed_keeps_todays_open_races_when_two_later_days_are_sealed(tmp_path, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 25, 9, tzinfo=tz)
+    monkeypatch.setattr(trial_feed, "datetime", Clock)
+    horse = {"horse_name": "A", "tabicl_p_win": .5, "tabicl_p_top3": .6, "mix_p": .5, "engine_p": .5}
+    for day in ("2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"):
+        paper.write_atomic(tmp_path / f"seals/{day}/1.json", {"schema": "au-tabicl-seal/v1", "race_id": day, "date": day,
+                                                             "meeting": f"{day} Test Race 1-1", "race_no": 1, "horses": {"1": horse}})
+    assert [m["date"] for m in trial_feed.build(tmp_path)["meetings"]] == ["2026-12-27", "2026-12-26", "2026-12-25"]
+
+
 def test_run_day_partial_and_health_alert(tmp_path, monkeypatch):
     meeting = tmp_path / "meeting"
     meeting.mkdir()

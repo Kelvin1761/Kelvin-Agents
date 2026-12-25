@@ -102,7 +102,10 @@ def build(paper_root: Path, status_file: Path | None = None) -> dict[str, Any]:
 
     meetings = []
     # 最近兩個賽日全部馬場（一日可以有十個；按馬場數封頂會漏）
-    recent_days = sorted({day for day, _ in by_meeting}, reverse=True)[:2]
+    # 今日起嘅全部要：提早封存咗兩日之後，都唔可以擠走今日未開跑嘅場次
+    today = datetime.now(SYDNEY).date().isoformat()
+    every = sorted({day for day, _ in by_meeting}, reverse=True)
+    recent_days = {*every[:2], *(day for day in every if day >= today)}
     for (day, meeting) in sorted((k for k in by_meeting if k[0] in recent_days), key=lambda kv: (kv[0], kv[1]), reverse=True):
         races = sorted(by_meeting[(day, meeting)], key=lambda r: int(r["race"]) if str(r["race"]).isdigit() else 999)
         meetings.append({"date": day, "meeting": meeting, "races": races})
