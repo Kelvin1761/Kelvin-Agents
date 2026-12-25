@@ -1112,3 +1112,109 @@
 - [EXP-20261224-45](EXP-20261224-45-au-draw-big-field-rejudge.md) — 澳洲馬大場次檔位分用齊歷史重判：2,985 場頭三 log-loss −0.0063 [−0.0096, −0.0033]，次指標冇證實變差，**建議維持**（v3 判決仍 REJECT，未轉正式）
 - [EXP-20261224-47](EXP-20261224-47-nba-player-distribution-model.md) — NBA 球員數據分佈模型（18 季訓練）：五季 6,336 場過盤 log-loss −0.00713 [−0.00756, −0.00673]，五季四項全部改善，**值得再驗**（未同正式版同市場比）
 - [EXP-20261224-48](EXP-20261224-48-nba-model-profit.md) — 用上面模型對真 Sportsbet 盤口搵值博注：4,525 條線對市場 +0.00016 [−0.00029, +0.00062]，44 注 −26%；但好過自家唔睇價公式 S（−0.0102 [−0.0144, −0.0057]）；做揀注用 **REJECT**（12 月未開）
+
+## 由舊分支補返嘅記錄（2026-12-26）
+
+原文搬入，未逐份重新核對；決定睇內文。
+
+| ID | 題目 |
+|---|---|
+| [EXP-20261009-11](EXP-20261009-11-hkjc-market-teacher-diagnostics.md) | HKJC「市場做老師」探索診斷（10-07 跑馬地 feedback） |
+| [EXP-20261009-12](EXP-20261009-12-hkjc-rating-progress.md) | HKJC 今季評分升幅 |
+| [EXP-20261009-13](EXP-20261009-13-hkjc-restore-july-outer-weights.md) | HKJC 還原被 merge 食咗嘅七月外層權重 |
+| [EXP-20261009-14](EXP-20261009-14-hkjc-core-balance-user-accepted.md) | 七月外層權重上線（user-accepted）＋ race_shape 前瞻 arms |
+| [EXP-20261009-15](EXP-20261009-15-hkjc-race-shape-early-draw.md) | HKJC race_shape：按條件調整、習慣前速、檔位 × 前速 |
+| [EXP-20261015-01](EXP-20261015-01-au-trial-six-start-cutoff.md) | AU trial performance cutoff at six career starts |
+| [EXP-20261015-03](EXP-20261015-03-au-measured-runner-time.md) | AU 逐駒實測全程時間 |
+| [EXP-20261015-06](EXP-20261015-06-au-joint-pace-capacity.md) | Joint pace and full-time capacity (discovery) |
+| [EXP-20261015-08](EXP-20261015-08-au-neutral-speed-protocol.md) | 純速度、相同樣本比較及聯合重配（預先登記） |
+| [EXP-20261015-08](EXP-20261015-08-au-neutral-speed-results.md) | AU 純速度與聯合重配 |
+| [EXP-20261015-09](EXP-20261015-09-au-distance-par-protocol.md) | 精確賽程標準與下一階段驗證（預登記） |
+| [EXP-20261015-09](EXP-20261015-09-au-distance-par-results.md) | 精確途程標準、分段剖面與前瞻準備 |
+| [EXP-20261015-10](EXP-20261015-10-au-next-start-speed-protocol.md) | 以最近正式賽速度剖面預測下一次出賽（預登記） |
+| [EXP-20261015-10](EXP-20261015-10-au-next-start-speed-results.md) | 上一仗速度剖面預測下一次出賽 |
+| [EXP-20261015-11](EXP-20261015-11-au-history-preserved-results.md) | 近兩、三場延伸（舊基準，未採用） |
+| [EXP-20261015-11](EXP-20261015-11-au-stale-weights-b0-vs-a0.md) | AU 現行權重有冇過時？（合約 §8 stale arm：B0 vs A0） |
+| [EXP-20261015-12](EXP-20261015-12-au-time-coverage-protocol.md) | 補可靠逐駒時間、乾淨語料重測與條件發布 |
+| [EXP-20261015-12](EXP-20261015-12-au-time-coverage-results.md) | ／13 — 可靠時間覆蓋與RQ冠名配對 |
+| [EXP-20261015-13](EXP-20261015-13-au-rq-venue-binding-protocol.md) | RQ 冠名場地配對正確性 |
+| [EXP-20261015-14](EXP-20261015-14-au-sportsbet-only-speed-contract.md) | Sportsbet-only 速度欄位盤點與計算定義 |
+| [EXP-20261016-11](EXP-20261016-11-au-pg33-forward-shadow-protocol.md) | 預先登記：pg33_N6 forward shadow |
+| [EXP-20261016-32](EXP-20261016-32-hkjc-first-section-protocol.md) | HKJC 最快第一段（e1_best）入 段速表現：預先登記 |
+| [EXP-20261016-32](EXP-20261016-32-hkjc-first-section-results.md) | 結果 — HKJC 最快第一段（e1_best）入 段速表現 |
+| [EXP-20261016-33](EXP-20261016-33-hkjc-first-section-owner-release.md) | 最快第一段 K=4 上線（Kelvin 決定，未證實）＋ forward 退回條件 |
+| [EXP-20261016-73](EXP-20261016-73-au-trip-change-magnitude-protocol.md) | 預先登記：大幅轉程扣分幅度（dev 揀、OOS 確認一次） |
+| [EXP-20261016-73](EXP-20261016-73-au-trip-change-magnitude-results.md) | 結果：大幅轉程扣分幅度 —— 維持 −5 |
+| [EXP-20261016-74](EXP-20261016-74-au-bundle-forward-protocol.md) | 預先登記：今日改動合併 forward 確認 + walk-forward refit 權重 + GBM 對照 |
+| [EXP-20261016-80](EXP-20261016-80-hkjc-stability-overlap.md) | HKJC 近績與穩定性重疊可以靠單獨設60簡化 |
+| [EXP-20261016-81](EXP-20261016-81-hkjc-rank67-bucket.md) | HKJC 第六七名同第四五名同分可減少粗化損失 |
+| [EXP-20261016-82](EXP-20261016-82-hkjc-top3-margin.md) | HKJC 亞季但輸距大嘅close credit應按輸距折減 |
+| [EXP-20261016-83](EXP-20261016-83-hkjc-consistency-fallback-scale.md) | HKJC 缺詳情改用同一穩定性尺有益 |
+| [EXP-20261016-84](EXP-20261016-84-hkjc-invalid-finish-correctness.md) | HKJC 非完成0名次不應進入consistency樣本及趨勢 |
+| [EXP-20261016-85](EXP-20261016-85-hkjc-nine-dimension-weight-recheck.md) | HKJC 最新code下既定walk-forward權重refit可贏現役 |
+| [EXP-20261016-86](EXP-20261016-86-hkjc-draw-percentile.md) | HKJC 相對檔位連續分 |
+| [EXP-20261016-87](EXP-20261016-87-hkjc-draw-pit-group.md) | HKJC 分場地／途程歷史差 |
+| [EXP-20261016-88](EXP-20261016-88-hkjc-draw-pit-hierarchy.md) | HKJC 檔位／出馬數／欄位分層 |
+| [EXP-20261016-89](EXP-20261016-89-hkjc-draw-pit-ridge.md) | HKJC 正則化回歸曲線 |
+| [EXP-20261016-90](EXP-20261016-90-hkjc-trip-winner.md) | HKJC 外疊仍勝出消耗扣分豁免 |
+| [EXP-20261016-91](EXP-20261016-91-hkjc-trip-close-top3.md) | HKJC 外疊仍勝出／前三且輸≤3馬位消耗扣分豁免 |
+| [EXP-20261016-92](EXP-20261016-92-hkjc-trip-neutral-trip.md) | HKJC 沙田消耗分一律60消耗扣分豁免 |
+| [EXP-20261023-03](EXP-20261023-03-nba-fit-layer-shadow-integration.md) | NBA 擬合機率層 shadow 接駁（只記錄，唔影響任何選擇） |
+| [EXP-20261025-01](EXP-20261025-01-nba-market-residual-trends.md) | NBA 市場殘差與動態分鐘／每分鐘產出消融 |
+| [EXP-20261025-06](EXP-20261025-06-nba-l10-selected-calibration.md) | 80/80 基準、stats 消融及選中腿校準 |
+| [EXP-20261029-03](EXP-20261029-03-tennis-unified-feature-study.md) | 統一歷史特徵研究（F04／05／06／08） |
+| [EXP-20261029-04](EXP-20261029-04-tennis-fixed-feature-head.md) | 相同賽前特徵嘅非線性head |
+| [EXP-20261029-05](EXP-20261029-05-tennis-market-offset-devig.md) | 歷史去水及固定市場offset |
+| [EXP-20261029-06](EXP-20261029-06-tennis-source-qualification.md) | MCP／全量單打逐分來源及歷年規則資格 |
+| [EXP-20261030-02](EXP-20261030-02-tennis-player-tour-repair.md) | Tennis 球員 tour 標籤修正（資料正確性修正，唔係模型改善） |
+| [EXP-20261101-28](EXP-20261101-28-tennis-memory-identity-split.md) | 身份雙側 generation 的記憶體遷移與回退 |
+| [EXP-20261101-29](EXP-20261101-29-tennis-recorded-history-clock.md) | 歷史 observation 時鐘與固定身份修補重播 |
+| [EXP-20261101-44](EXP-20261101-44-tennis-source-split-and-te-retention.md) | Christian／Jumpei 來源拆分 proposal 與 TE 原文缺口 |
+| [EXP-20261102-05](EXP-20261102-05-tennis-public-preprice-capture.md) | 預測前公開輸入 capture 與 hot-source shadow 讀取 |
+| [EXP-20261104-08](EXP-20261104-08-tennis-source-native-elo-generation.md) | Tennis 來源身份群組及 Elo 重建 |
+| [EXP-20261104-09](EXP-20261104-09-tennis-fixture-surface-gap.md) | Tennis 賽前場地缺口 |
+| [EXP-20261104-14](EXP-20261104-14-tennis-cross-provider-point-overlap.md) | 發球點數跨來源重疊 |
+| [EXP-20261104-15](EXP-20261104-15-tennis-official-match-reconciliation.md) | Tennis 四組跨來源賽事官方對照 |
+| [EXP-20261104-16](EXP-20261104-16-tennis-history-date-guard-boundary.md) | Tennis 歷史發球點數日期閘界線 |
+| [EXP-20261104-17](EXP-20261104-17-tennis-recorded-prop-history-clocks.md) | Tennis 已保存 props 發球履歷時鐘 |
+| [EXP-20261104-18](EXP-20261104-18-tennis-prop-point-source-coverage.md) | Tennis 已存 props 發球點數原文覆蓋 |
+| [EXP-20261104-19](EXP-20261104-19-tennis-prop-point-source-gap-triage.md) | Tennis props 未對上點數原因 |
+| [EXP-20261104-20](EXP-20261104-20-tennis-serve-profile-parity.md) | Tennis 原發球 profile 重播 |
+| [EXP-20261104-21](EXP-20261104-21-tennis-terminal-receipt-clocks.md) | Tennis 完成比分收據時間 |
+| [EXP-20261104-22](EXP-20261104-22-tennis-legacy-receipt-relink.md) | Tennis 舊履歷收據重連機制 |
+| [EXP-20261107-01](EXP-20261107-01-au-position-environment-protocol.md) | 位置修正 L600 與賽事環境分離（預先登記） |
+| [EXP-20261107-01](EXP-20261107-01-au-position-environment-results.md) | 位置估算更準，但分離環境後仍未證明排名改善 |
+| [EXP-20261107-01](EXP-20261107-01-au-stewards-trouble-protocol.md) | 預先登記：上仗競賽主任「受阻」評語 → 今仗有冇跑贏預期 |
+| [EXP-20261107-01](EXP-20261107-01-au-stewards-trouble-results.md) | 結果：「受阻」唔預測反彈；「大外冇遮擋」勉強過預先登記門檻，但市場已經計咗 |
+| [EXP-20261111-12](EXP-20261111-12-hkjc-overseas-jt-fallback.md) | HKJC 未知騎練唔再用匹馬海外班次計分（§7 正確性修正） |
+| [EXP-20261111-15](EXP-20261111-15-hkjc-gear-change-by-gear.md) | HKJC 換配備訊號：逐個配備分開量 |
+| [EXP-20261116-25](EXP-20261116-25-au-bsp-strategy-real-commission-protocol.md) | 預先登記：AU 用 Betfair BSP 落注 —— 計真實佣金，應該用邊個策略 |
+| [EXP-20261116-25](EXP-20261116-25-au-bsp-strategy-real-commission-results.md) | 結果：計真實佣金之後，9 個 BSP 策略全部 REJECT —— 唔好用真錢落 |
+| [EXP-20261123-07](EXP-20261123-07-hkjc-j3-refine-and-h2h.md) | ／08 — HKJC：J3 剷噪音（藉口封頂、慢閘非慣性、剷 4 個噪音訊號）＋同場對手交手訊號 |
+| [EXP-20261123-11](EXP-20261123-11-hkjc-draw-curve.md) | HKJC：檔位平滑曲線／1000 米檔號斜率 —— 全部 REJECT |
+| [EXP-20261123-12](EXP-20261123-12-hkjc-form-margin.md) | HKJC：近績分計埋輸馬位（F1）／再計班次（F2）—— REJECT |
+| [EXP-20261123-14](EXP-20261123-14-hkjc-debut-spread.md) | HKJC：初出馬分數幅度（DW）—— REJECT |
+| [EXP-20261123-15](EXP-20261123-15-hkjc-awt-on-figure-base.md) | HKJC：泥地訊號喺表現數字 base 重判（六季泥地場）—— 全部 REJECT |
+| [EXP-20261123-16](EXP-20261123-16-hkjc-awt-jockey-trainer.md) | HKJC：泥地騎練訊號（縮權重／泥地專屬上名率）—— REJECT |
+| [EXP-20261123-18](EXP-20261123-18-hkjc-surface-figures.md) | HKJC：泥地／直路專屬表現數字 —— 兩個都 REJECT（直路方向正） |
+| [EXP-20261124-01](EXP-20261124-01-hkjc-samedist-and-proven-rerun.md) | HKJC：同程四項獨立測＋返首本（E1／E2）喺表現數字 base 重跑 —— 全部 REJECT |
+| [EXP-20261124-02](EXP-20261124-02-hkjc-signal-retest-protocol.md) | 預先登記 — HKJC：新 base（表現數字＋初出馬）下逐個後置組件重測 |
+| [EXP-20261124-03](EXP-20261124-03-hkjc-straight-pack.md) | HKJC：直路組件（表現數字＋檔號＋經驗）—— REJECT；SF 單獨仍然最好 |
+| [EXP-20261124-05](EXP-20261124-05-hkjc-figure-variants-and-warmup.md) | ／06／07 — HKJC：同程表現數字、高峰／日數衰減變體、熱身後返首本 |
+| [EXP-20261124-09](EXP-20261124-09-hkjc-group-net-rating-experimental-live.md) | HKJC：級際賽淨評分實驗性上線（Kelvin 2026-11-24）—— **未證實改善** |
+| [EXP-20261124-10](EXP-20261124-10-hkjc-group-rating-lag-fixes.md) | HKJC：級際賽淨評分「評分滯後」修正 —— 兩個都未贏原版；級際賽評分暫時唔上 |
+| [EXP-20261124-11](EXP-20261124-11-hkjc-class-level-figure-and-dsf.md) | HKJC：同級或以上表現數字（CL）＋檔位×跑法細場（DSF，EXP-20261123-17）—— 兩個都 REJECT |
+| [EXP-20261124-13](EXP-20261124-13-hkjc-form-class-blend.md) | HKJC 近績分加埋班次（F3／F4）：REJECT |
+| [EXP-20261124-14](EXP-20261124-14-hkjc-weight-refit.md) | HKJC：成套維度權重重新 fit（表現數字 base）—— REJECT，S 版權重維持 |
+| [EXP-20261124-15](EXP-20261124-15-hkjc-pace-collision.md) | HKJC：步速衝突（同場放頭馬數目）—— REJECT |
+| [EXP-20261124-16](EXP-20261124-16-hkjc-four-directions-prereg.md) | HKJC 四個方向預先登記（Kelvin 2026-11-24「go ahead to do all」） |
+| [EXP-20261124-17](EXP-20261124-17-hkjc-trial-time-figure.md) | HKJC 初出馬試閘時間數字（TT1 PASS／TT2 REJECT） |
+| [EXP-20261201-01](EXP-20261201-01-nba-game-context-features.md) | NBA 比賽情境特徵（全場總分線／隱含隊總分、節奏、按位置防守） |
+| [EXP-20261201-04](EXP-20261201-04-tennis-shrink-to-market-forward.md) | 網球「向市場收縮」紙上 forward（全盤定價 prop） |
+| [EXP-20261201-09](EXP-20261201-09-tennis-featured-shrunk-edge-arm.md) | 網球精選 shadow arm `shrunk_edge`（用收縮後機率揀注） |
+| [EXP-20261209-02](EXP-20261209-02-hkjc-margin-synonyms.md) | HKJC 頭馬距離同義詞（預先登記） |
+| [EXP-20261209-03](EXP-20261209-03-tennis-market-shrink.md) | Tennis 模型向市場收縮：dev 協議 |
+| [EXP-20261216-07](EXP-20261216-07-au-ft-early-section-rerun.md) | AU FT／前段／末段重測（未完成） |
+| [EXP-20261221-07](EXP-20261221-07-nba-featured-morning-supplement.md) | NBA 大細盤精選「朝早補揀」（紙上盤） |
+| [EXP-20261222-01](EXP-20261222-01-hkjc-class-drop-opponent-strength.md) | HKJC 升降班對手評分差：前置登記（未開效果測試） |
+| [EXP-20261222-04](EXP-20261222-04-bet-portfolio-risk.md) | 投注組合風險模擬：預先登記 |
