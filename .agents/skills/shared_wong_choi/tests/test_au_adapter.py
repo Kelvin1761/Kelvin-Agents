@@ -87,3 +87,30 @@ def test_au_health_degraded_is_partial_even_with_exit_one(tmp_path: Path) -> Non
     )
     # Non-temporary non-zero exit always wins over source wording.
     assert result.state is RunState.FAILED
+
+
+def test_evening_retry_tells_the_scheduler_when_tonight_started(tmp_path: Path, monkeypatch) -> None:
+    import os
+    from dataclasses import replace
+
+    names = ("WC_AU_EVENING_ATTEMPT", "WC_AU_EVENING_FIRST_START")
+    monkeypatch.setenv(names[1], "stale")
+    seen = []
+
+    def runner(command):
+        seen.append(tuple(os.environ.get(name) for name in names))
+        return subprocess.CompletedProcess(command, 75, '{"status": "partial"}', "")
+
+    adapter = AUAdapter(REPO_ROOT, tmp_path, runner=runner)
+    first = _request()
+    second = replace(first, identity=replace(first.identity, attempt=2))
+    path = Path(adapter.execute(first).artifacts[0])
+    adapter.execute(second)
+    assert seen == [(None, None), ("2", json.loads(path.read_text())["started_at"])]
+
+    path.write_text("{broken")
+    adapter.execute(replace(first, identity=replace(first.identity, attempt=3)))
+    morning = _request(mode="morning")
+    adapter.execute(replace(morning, identity=replace(morning.identity, attempt=2)))
+    assert seen[2:] == [(None, None)] * 2
+    assert not any(name in os.environ for name in names)

@@ -2969,6 +2969,148 @@ def _discover_target_day_plan(
     }
 
 
+#: 呢啲步驟砌入分用嘅表；第一次有一樣未做好，嗰次嘅分就唔可以沿用。
+_SCORE_INPUT_STEPS = frozenset({"ingest-results", "speed-reference-table", "sb-fulltime-table",
+                                "trainer-residual-table", "people-prize-table"})
+_REUSED = "reused_tonight"
+
+
+def _tonight_analyses(runlog: RunLog) -> tuple[datetime, dict[tuple[str, str], list[dict]]] | None:
+    """今晚之前幾次晚更分析好嘅場次 → (第一次開工時間, {場次: [分析嗰次, 之後每次] 嘅 run log})。
+
+    唔係重試，或者啟動程式傳落嚟嘅資料缺咗／壞咗 = None，全部照舊重做。
+    """
+    first = _parse_iso_aware(os.environ.get("WC_AU_EVENING_FIRST_START"))
+    attempt = os.environ.get("WC_AU_EVENING_ATTEMPT", "")
+    now = datetime.now(timezone.utc)
+    if (runlog.data.get("mode") != "evening" or not re.fullmatch(r"[1-9]\d?", attempt) or int(attempt) < 2
+            or first is None or not timedelta(0) <= now - first <= timedelta(hours=12)):
+        return None
+    runs = []
+    for path in runlog.path.parent.glob("run-evening-*.json"):
+        if path == runlog.path or path.name.startswith("run-evening-analyse-"):
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            started = _parse_iso_aware(data["started_at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if (started and started >= first and data.get("mode") == "evening"
+                and data.get("review_day") == runlog.data["review_day"]):
+            runs.append((started, data))
+    logs = [data for _, data in sorted(runs, key=lambda row: row[0])]
+    done: dict[tuple[str, str], list[dict]] = {}
+    for index, data in enumerate(logs):
+        latest = {ident: entry.get("status") for entry in data.get("meetings_processed") or []
+                  if (ident := _meeting_identity(entry.get("meeting")))}
+        for name in data.get("publication_rejected") or {}:
+            latest[_meeting_identity(name)] = "publication_rejected"
+        for ident, status in latest.items():
+            if status == "analysed":
+                done[ident] = logs[index:]
+            elif status != _REUSED:      # 之後嗰次失敗、未完成或者拒收 = 唔可以再信之前嗰份
+                done.pop(ident, None)
+    return first, done
+
+
+def _redo_reason(runlog: RunLog, folder: Path | None, day: str, plan: dict,
+                 first: datetime, since: list[dict] | None) -> str | None:
+    """本機已有嘅資料夠唔夠證明今晚嗰份分析仲用得；有原因 = 重做。"""
+    if folder is None or folder.parent == ARCHIVE_ROOT:
+        return "本機未有呢個場次"
+    if not since:
+        return "今晚之前冇成功分析紀錄"
+    if (folder / ANALYSIS_PENDING).exists() or is_prewarm_only(folder):
+        return "上次分析未完成或者只係預熱"
+    expected = set(range(1, len(plan["races"]) + 1))
+    reports = {int(m.group(1)): p for p in folder.glob("Race_*_Auto_Analysis.md")
+               if (m := re.match(r"Race_(\d+)_", p.name))}
+    if not expected or set(race_numbers(folder)) != expected or set(reports) != expected:
+        return "場數未齊"
+    if any(p.stat().st_mtime < first.timestamp() for p in reports.values()):
+        return "有分析檔早過今晚第一次開工"
+    earlier, runs = since[0], [*since, runlog.data]
+    versions = [run.get("code_version") or {} for run in (earlier, runlog.data)]
+    if (versions[0].get("commit") in (None, "", "?") or versions[0].get("commit") != versions[1].get("commit")
+            or any(v.get("engine_dirty") for v in versions)):
+        return "評分程式版本有變或者認唔到"
+    labels = {folder.name, f"{day} {plan['venue']}"}
+    steps = earlier.get("steps") or []
+    if any(s.get("step") in _SCORE_INPUT_STEPS and s.get("status") in ("failed", "partial")
+           for run in runs for s in run.get("steps") or []):
+        return "入分用嘅表未更新好"
+    after = [s for run in runs[1:] for s in run.get("steps") or []]
+    if any(s.get("step") == "ingest-results" and (s.get("rows_added") or s.get("times_filled")) for s in after):
+        return "分析之後有新賽果入咗表"
+    if any(s.get("step") == "trainer-residual-shadow" and s.get("rollback") for s in after):
+        return "分析之後換咗練馬師表版本"
+    if any(s.get("step") == "warm-people" and s.get("meeting") in labels and s.get("status") != "ok" for s in steps):
+        return "分析嗰次騎練資料未攞齊"
+    if [s.get("status") for s in steps if s.get("step") == "ra-ratings" and s.get("meeting") in labels][-1:] != ["ok"]:
+        return "分析嗰次未確認官方評分"
+    if races := lpos_races_needing_rescore(folder):
+        return f"有新段速位置資料 R{races}"
+    return None
+
+
+def _reuse_tonights_analysis(runlog: RunLog, day: str, plan: dict,
+                             tonight: tuple[datetime, dict[tuple[str, str], list[dict]]]) -> Path | None:
+    """重試用：今晚已分析好、重抓頁面核對過出賽名單同場地冇變 → 只補賠率，唔重做。
+
+    任何一樣唔肯定都回 None，由呼叫嗰邊照舊由頭重做。
+    """
+    first, done = tonight
+    folder = find_meeting_dir(day, plan["venue"])
+    try:
+        reason = _redo_reason(runlog, folder, day, plan, first, done.get((day, _venue_key(plan["venue"]))))
+        if reason is None:
+            ensure_mapping(runlog, folder.name, day, plan["slug"], plan["meetingId"], plan["races"])
+            stored = stored_race_state(folder)
+            live, _ = live_race_state(runlog, folder)
+            if not stored or set(live) != set(stored) or set(stored) != set(race_numbers(folder)):
+                reason = "最新頁面同本機場次對唔上"
+            else:
+                # 重做時評分會用官方場地；有官方就對官方，冇先對頁面。合成跑道評分時會將
+                # 掛牌 Good／Firm 改寫做 Synthetic，所以同一個函式轉咗先比，唔係次次都當有變。
+                official = normalise_going(plan.get("going"))
+                live = {race: {**state, "going": official or state["going"]} for race, state in live.items()}
+                if synthetic := [r for r, state in stored.items() if state["going"].startswith("Synthetic")]:
+                    from au_racing_engine.engine_core import normalise_synthetic_going
+                    for race in synthetic:
+                        live[race]["going"] = normalise_synthetic_going("synthetic", live[race]["going"])
+                if any(state["going"] and not live[race]["going"] for race, state in stored.items()):
+                    reason = "最新頁面冇場地狀況"
+                elif any(was and now[field].get(number) == "" for race, now in live.items()
+                         for field in ("jockeys", "barriers") for number, was in stored[race][field].items()):
+                    reason = "最新頁面有騎師或者檔位係空"
+                elif changes := diff_race_state(stored, live):
+                    reason = f"有變：{compact(changes)}"
+    except Exception as exc:  # noqa: BLE001 —— 核對唔到唔可以當冇變
+        reason = f"核對唔到（{type(exc).__name__}: {str(exc)[:160]}）"
+    if reason is not None:
+        runlog.step("evening-retry", "redo", meeting=folder.name if folder else f"{day} {plan['venue']}", reason=reason)
+        return None
+
+    # 啱啱重抓嘅頁已經喺 cache。標籤同重做一樣叫 `analysis`；第一張價永遠留喺度。
+    races = sorted(stored)
+    before = _odds_stamps(folder)
+    try:
+        priced = record_odds_from_cache(runlog, folder, mapping_key_for(folder) or "", "analysis")
+        record_betfair_prices(runlog, folder, "analysis")
+    except Exception as exc:  # noqa: BLE001 —— 補賠率出錯唔可以令分析好嘅場次出唔到
+        runlog.warn(f"{folder.name}: 重試補賠率出錯（{type(exc).__name__}: {exc}）")
+        priced = 0
+    if priced < len(races) and (unpriced := unpriced_open_races(folder, races, before)):
+        runlog.step("odds-snapshot", "partial" if priced else "missing", meeting=folder.name,
+                    label="analysis", races=priced, missing_races=unpriced)
+        runlog.warn(f"{folder.name}: 重試後仍然冇賠率 R{unpriced}")
+    runlog.step("evening-retry", "reuse", meeting=folder.name, reason="今晚已分析好，名單同場地冇變", priced=priced)
+    runlog.meeting(folder.name, _REUSED, races=races)
+    runlog.data["races_added"].append({"meeting": folder.name, "races": races, "expected_races": len(races),
+                                       "complete": True, "reused": True, "going": plan.get("going") or None})
+    return folder
+
+
 def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                           max_meetings: int = 0, rounds: int = 1,
                           round_gap: int = 900,
@@ -3023,6 +3165,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
     # reset，已經抽好嘅場次全部 cache 命中，所以續跑唔會重打。
     analysed: list[Path] = []
     remaining = list(planned)
+    tonight = _tonight_analyses(runlog) if force_reanalyse else None
     dry_rounds = 0
     gap = round_gap
     # 做唔成嘅場次即刻推，每輪最多一條：新延誤、補返各一次，放棄喺最後一次。
@@ -3042,9 +3185,13 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         progress = False
         for plan in remaining:
             try:
-                folder, complete, gained = analyse_one_meeting(
-                    runlog, target, {**plan, "_race_starts": race_starts},
-                    force_reanalyse=force_reanalyse)
+                folder = _reuse_tonights_analysis(runlog, target, plan, tonight) if tonight and round_no == 1 else None
+                if folder is not None:
+                    complete = gained = True
+                else:
+                    folder, complete, gained = analyse_one_meeting(
+                        runlog, target, {**plan, "_race_starts": race_starts},
+                        force_reanalyse=force_reanalyse)
             except TemporaryFailure as exc:
                 runlog.meeting(f"{target} {plan['venue']}", "pending_extraction",
                                detail=str(exc), round_no=round_no)
