@@ -16,8 +16,23 @@
 | 6c | infra-prereview：Colab 壞單隔離（第 5 批，疊喺第 4 批） | `claude-cloud-i207-20261225` | 預檢做完，修咗 6 樣；未用真隊列試，未做正式獨立覆核 | 463 passed、0 failed（總指揮重跑，三組相關測試） |
 | 7 | au-blend：澳洲混合排名 | `claude-au-blend-cloud-20261225` | 接駁做完，**開關預設關**；真場次未逐匹對分、未開過真 Colab、未做正式獨立覆核；評分基準未重錄（唔准改），所以有 1 條測試故意紅 | AU 評分 2064 passed、6 failed（main 一樣紅）；AU 排程 1129 passed；共用 605 passed、2 failed（1 條 main 一樣紅，1 條係評分基準）；ruff 過 |
 
+## 第二輪：照 Neon 覆核修正（12-26，四份全部做完）
+總指揮逐份讀咗改動同重跑測試。以下仍然只係 code 同測試，未用真資料驗，等 Neon 再覆核。
+
+| 分支 | 最新 SHA | 做咗乜 | 測試 |
+|---|---|---|---|
+| `claude-cloud-selfupd-20261225` | `c1c1d526c` | 7 點全部成立，全部改咗。澳洲 wrapper 改用共用更新程式，一次揸鎖做晒；強追後會清延後記錄 | 更新程式 55 過；發佈 19 過／1 紅（main 一樣）；真 wrapper 用假 repo 行咗六種情況都啱 |
+| `claude-fix-srbackup-cloud-20261225` | `658d8a467` | 第 1 至 5 項全部改咗，第 6 項收緊。真崩潰照報崩潰，其他單照做 | 851 過／5 紅（3 條冇 `agy`，2 條 main 本身紅） |
+| `claude-small-fixes-cloud-20261225` | `0d5d97e29` | 「等開盤」成套拆走，只留「正式班寫冇賽事 → 退款班都寫 `dormant`」；網球狀態檔、空日期、例外類型照修 | 2557 過／2 紅（main 一樣） |
+| `claude-nba-sgm-eval-cloud-20261225` | `62c9c2e82` | 改做 `EXP-20261226-01`；亂數種子保留，計法冇變 | 36 過 |
+
+- 用新版再試合併十一條：冇文字衝突；重跑受影響嘅測試，冇新增紅。`notice_intake.py` 兩邊改動都喺度。
+- NBA 退款班：main 嘅 I226 已經處理咗大部分冇賽事情況，今次實際只多咗 `dormant` 呢個講法，同賽程源斷咗嗰陣用正式班紀錄頂住。本機要核對 12-24 晚 21:00 正式班 log 有 `freshness_role: production` 同 `reason: no_nba_games`。
+- selfupd 仍然要喺 Mac 跑兩個測試檔（macOS 查鎖嗰段雲端行唔到）。
+- srbackup 未用真 Codex／Gemini 行過；同一模型連續兩次 429 會被舊有健康規則標做壞，到下次探測前可能報 `error`。
+
 ## 等 Kelvin 決定
-- NBA：21:45 之後先開盤嘅賽事冇正式班補做，嗰晚 Bet Return 就冇注。要唔要喺 22:15 或者 22:45 加一班？今次冇改排程。**Kelvin 12-25 答：等對完真 log 先決定。**本機先對 log，再帶結果問佢。
+- NBA 22:15／22:45 加正式班：**理由唔成立，建議唔加。**Kelvin 12-25 話等對完真 log 先決定；本機對咗 12-24 晚，失敗係因為冇賽事，唔係遲開盤。請本機將結果話返畀佢知。
 - NBA 換底：有真結果先問（唔換／只顯示／影子單／試上線），選擇寫喺嗰條分支嘅 `docs/plans/2026-12-25-nba-model-swap-decision.md`。
 
 ## Kelvin 已決定
@@ -30,7 +45,7 @@
 - lockrace：喺 Mac 連跑 `test_dev_pack_verifier.py` 幾次。
 - i208：用真帳本對新舊 `build_tracking` 輸出。
 - srbackup：用真 Neon 審一份約 5 萬字假 diff，確認讀得晒；升級前已喺 `self_repair/ready/` 嘅候選會轉做 `needs_opus`；`notice_intake.py` 同 rota 分支都有改，合併要睇。
-- small-fixes：核對 NBA Bet Return 連續失敗嗰幾晚嘅 `run-*-pregame.json`／`run-*-bet-return.json`，睇成因係咪 21:45 仲未開盤；第一晚睇 `tennis_night_status.json` 有冇寫到；確認本機 sqlite 有 `json_valid`。網球夜班監察嚴咗，部分失敗會報紅。
+- small-fixes：第一晚睇 `tennis_night_status.json` 有冇寫到；確認本機 sqlite 有 `json_valid`；用真帳跑一次三分評估。網球夜班監察嚴咗，部分失敗會報紅。
 - nba-sgm-eval：砌候選腳同報價檔（雲端冇 ledger，未寫砌檔程式），先跑 `run.py power`，填晒〔待填〕、獨立覆核、登記，之後先跑。12 月建議打完先開封。唔好再行 `nba_model_profit_20261224` 嘅 `profit.py confirm`／`lines.py … confirm`，佢哋唔識呢把 12 月鎖。
 - rota／i207：抄一份真 `colab_queue/pending/` 去臨時目錄逐張行 `job_problem()`，確認冇好單俾人當壞單；用 control root 副本出一張真成績單。
 - 建議另開單：GPU 研究單時限太長（連開機過約 9.5 個鐘）會永遠排緊而冇人講，main 本來就係咁。
@@ -59,7 +74,7 @@ i208、small-fixes、nba-sgm-eval、au-blend 獨立，次序冇所謂；每批�
 ## 要抄入本機要求總表（雲端冇 `KELVIN-REQUESTS.md`，未對過）
 K 表（Kelvin 原話）：
 1. 「三個數並排得，繼續做埋其餘幾份」→ 澳洲精選並排合併獨贏、原有獨贏、原有入位，已批。亦要入決定清單。
-2. 「等對完真 log 先決定，繼續做埋其餘幾份」→ NBA 22:15／22:45 加正式班，未決定；本機對完真 log 再問。
+2. 「等對完真 log 先決定，繼續做埋其餘幾份」→ NBA 22:15／22:45 加正式班；真 log 顯示當晚係冇賽事，建議唔加，要話返畀佢知。
 3. 雲端總指揮六份工作單，加澳洲混合排名：狀態睇上面表。
 
 I 表：上面「本機要跟進」同「補記本機跟進」每一點各開一行。
