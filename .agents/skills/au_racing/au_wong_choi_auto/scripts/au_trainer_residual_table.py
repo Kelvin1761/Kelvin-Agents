@@ -27,6 +27,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing"))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing" / "scripts"))
 
+from engine_score import engine_score  # noqa: E402
+
 from au_racing_engine.people_overlays import TRAINER_BETA, TRAINER_K, live_table_path, norm  # noqa: E402
 
 
@@ -60,13 +62,13 @@ def collect(root):
                 result = lookup.get(normalize_horse_name(get_true_horse_name(horse)))
                 if auto.get("ability_score") is None or result is None:
                     continue
-                ability = (float(auto["ability_score"]) - float(auto.get("old_horse_feature") or 0.0)
+                ability = (engine_score(auto) - float(auto.get("old_horse_feature") or 0.0)
                            - float(auto.get("trainer_residual_feature") or 0.0)
                            - float(auto.get("people_prize_feature") or 0.0)
                            - float(auto.get("people_prize_leaf_delta") or 0.0))
                 # live／tres 只畀 shadow 比較用（au_residual_shadow，EXP-20261125-08）；build() 唔讀，表內容唔變
                 rows.append({"ability": ability, "pos": int(result["pos"]), "trainer": norm(horse.get("trainer")),
-                             "live": float(auto["ability_score"]),
+                             "live": engine_score(auto),
                              "tres": float(auto.get("trainer_residual_feature") or 0.0)})
             if rows:
                 races.append({"meeting": meeting_dir.name, "date": date, "race": race_no, "rows": rows})

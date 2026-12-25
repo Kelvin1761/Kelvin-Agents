@@ -101,9 +101,10 @@ def probability_rows(races, snapshots):
     """Map frozen scores with the shared strictly prior-day walk-forward fit."""
     import model_probability as M
     from au_racing_engine.market_reference import harville_top_k
+    from engine_score import engine_races
     rows, counts, bad = [], defaultdict(int), set()
     clean = []
-    for race in races:
+    for race in engine_races(races):
         if any(not isinstance(x.get("ability"), (int, float)) or not math.isfinite(x["ability"])
                for x in race["rows"]):
             # Validate before the fit so a bad score never trains later days' mapping.

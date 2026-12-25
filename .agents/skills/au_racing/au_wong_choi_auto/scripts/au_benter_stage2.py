@@ -16,6 +16,7 @@ if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 import devig
 import model_probability
+from engine_score import engine_races, engine_score
 from au_recorder_book import RecorderBook
 
 
@@ -707,7 +708,7 @@ def compute_stage2(arm, meeting, race, cutoff, *, preview_books=None, diagnostic
     prior = meeting['prior']
     old_predictions, old_results = meeting['predictions'], meeting['results']
     by_name = {x['horse_name']: x for x in rows}
-    abilities = {n: float(by_name[n]['ability_score']) for n in pi}
+    abilities = {n: engine_score(by_name[n]) for n in pi}
     if arm in ('bf_place_t10', 'sb_place_early'):
         cached_params = meeting.get('_place_params')
         if cached_params is not None and k in cached_params:
@@ -892,7 +893,7 @@ def run_day(day: date | str, *, data_root: Path | None = None,
     try:
         history, _ = model_probability.collect('au', root, until=day_s, fail_offline=True)
         # The filtering is repeated here as a defence against future changes to collect.
-        prior = [r for r in history if r['date'] < day_s]
+        prior = [r for r in engine_races(history) if r['date'] < day_s]
         prior = model_probability.current_model_races(
             prior, 'au', model_probability.model_id('au'), model_probability.au_model_epoch())
         params = model_probability.params_before(prior, day_s, 'au', warmup=20)

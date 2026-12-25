@@ -30,6 +30,7 @@ def collect(root, start=START_DATE):
     """Read only pre-race snapshots, never results or mutable meeting Logic."""
     from corpus_paths import meeting_dirs
     from live_record_exclusions import is_excluded
+    from engine_score import engine_score
     from unified_reflector_core import select_prerace_snapshot
 
     races = []
@@ -59,7 +60,7 @@ def collect(root, start=START_DATE):
                 # An older or partial snapshot must not be silently counted as zero coverage.
                 if auto.get('lpos_status') not in ('ok', 'no_history', 'identity_mismatch', 'no_prerace_page'):
                     raise ValueError(f'{path}: missing Lpos status')
-                base, cand = float(auto['score_pre_lpos']), float(auto['ability_score'])
+                base, cand = float(auto['score_pre_lpos']), engine_score(auto)
                 if not math.isfinite(base) or not math.isfinite(cand):
                     raise ValueError(f'{path}: nonfinite score')
                 n = int(horse.get('horse_number') or key)

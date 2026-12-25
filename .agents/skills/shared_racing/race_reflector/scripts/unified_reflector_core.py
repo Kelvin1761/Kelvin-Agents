@@ -721,6 +721,8 @@ def prediction_rows_from_csvs(csv_paths) -> dict[int, list[dict[str, Any]]]:
                         "ability_score": _to_float(row.get("ability_score")),
                         "rank_score": _to_float(row.get("rank_score")),
                         "factor_scores": factor_scores,
+                        # 新模型混合分（AU 試上線）：有先帶出，紙上測試用 engine_score 扣返
+                        **({"model_blend_delta": _to_float(row["model_blend_delta"])} if row.get("model_blend_delta") else {}),
                     }
                 )
 

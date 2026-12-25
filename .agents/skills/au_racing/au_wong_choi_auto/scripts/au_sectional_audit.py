@@ -18,10 +18,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
-for _folder in (HERE.parents[4], HERE.parents[2], HERE.parents[2] / "shared_racing", HERE):
+for _folder in (HERE.parents[4], HERE.parents[2], HERE.parents[2] / "shared_racing", HERE.parents[2] / "shared_racing/scripts", HERE):
     if str(_folder) not in sys.path:
         sys.path.insert(0, str(_folder))
 
+from engine_score import engine_score  # noqa: E402
 from live_record_exclusions import is_excluded  # noqa: E402
 from au_lpos_common import _norm, venue_key  # noqa: E402
 from au_lpos_input_audit import FIELDS, input_summary  # noqa: E402,F401
@@ -237,7 +238,7 @@ def _rows(logic, day, venue, no):
         if (n < 1 or n in rows or auto["lpos_status"] not in _STATUS or
                 any(type(v) not in (float, int) or not math.isfinite(v) for v in (base, final))):
             raise ValueError("missing or invalid score")
-        rows[n] = {"n": n, "name": horse["horse_name"], "base": base, "cand": final,
+        rows[n] = {"n": n, "name": horse["horse_name"], "base": base, "cand": engine_score(auto),
                    "status": auto["lpos_status"], "lpos": auto.get("lpos_avg4")}
     if len(rows) < 2:
         raise ValueError("incomplete field")

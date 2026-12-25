@@ -308,12 +308,15 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         actual = {r["horse_no"]: r for r in results[race_num].get("results") or []
                   if r.get("horse_no") and r["horse_no"] not in scratched and 0 < int(r.get("placing") or 0) < 90}
         if platform == "au":
-            scored = {p["horse_no"]: {"ability": p["ability_score"], "name": p["horse_name"], "model_id": None}
+            scored = {p["horse_no"]: {"ability": p["ability_score"], "name": p["horse_name"], "model_id": None,
+                                      "model_blend_delta": p.get("model_blend_delta")}
                       for p in (preds or {}).get(race_num, []) if p.get("ability_score") is not None}
         else:
             scored = _hkjc_logic_rows(analysis_dir, race_num)
         rows = [{"n": n, "name": s["name"], "ability": float(s["ability"]), "pos": int(actual[n]["placing"]),
-                 "sp": _float(actual[n].get("odds")), "model_id": s["model_id"]}
+                 "sp": _float(actual[n].get("odds")), "model_id": s["model_id"],
+                 # `ability` = 已發佈分；紙上測試要用 `engine_score.engine_races` 扣返混合分
+                 **({"model_blend_delta": s["model_blend_delta"]} if s.get("model_blend_delta") else {})}
                 for n, s in sorted(scored.items()) if n in actual]
         # 有結果但冇預測嘅馬 = 預測唔齊，成場唔要（唔好靜靜令 N 細咗）
         if len(rows) < 2 or len(rows) != len(actual):

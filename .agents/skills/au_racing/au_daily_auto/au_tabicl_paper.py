@@ -45,6 +45,7 @@ for _p in (REPO, REPO / ".agents/scripts", SKILLS, SKILLS / "shared_racing",
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from engine_score import engine_score  # noqa: E402
 from au_tabicl_features import (  # noqa: E402
     DEFAULT_SEED,
     EXPERIMENT_ID,
@@ -379,7 +380,7 @@ def prepare(
                     ability = pa.get("ability_score")
                     if ability is None or isinstance(ability, bool):
                         raise ValueError(f"{meeting.name} R{race_no} #{parsed_hnum}: missing ability_score")
-                    ability_f = float(ability)
+                    ability_f = engine_score(pa)   # 模型輸入同紙上對照都要純引擎分，唔可以餵返混合分
                     if not math.isfinite(ability_f):
                         raise ValueError(f"{meeting.name} R{race_no} #{parsed_hnum}: non-finite ability_score")
                     ms = pa.get("matrix_scores")

@@ -50,6 +50,8 @@ for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from engine_score import engine_score  # noqa: E402
+
 EXPERIMENT_ID = "EXP-20261125-11"
 SOURCE_EXPERIMENT = "EXP-20261125-06"
 START_DATE = "2026-11-26"      # 凍結之後第一個賽日
@@ -195,7 +197,7 @@ def collect_meeting(meeting_dir: Path, core, weights: dict) -> tuple[list[dict],
             if p.get("ability_score") is None or any(fs.get(f) is None for f in FEATURES):
                 field = None   # 快照場唔齊（賽前判斷，同賽果無關）→ 成場唔要
                 break
-            field.append({"n": p["horse_no"], "name": p.get("horse_name"), "ability": float(p["ability_score"]),
+            field.append({"n": p["horse_no"], "name": p.get("horse_name"), "ability": engine_score(p),
                           "trial_score": float(fs["trial_score"]), "preparation_score": float(fs["preparation_score"])})
         if not field:
             info["skipped_races"] += 1
