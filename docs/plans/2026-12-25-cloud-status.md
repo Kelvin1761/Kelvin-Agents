@@ -35,12 +35,41 @@
 | 工作單 | 分支 | 狀態 | 測試 |
 |---|---|---|---|
 | 香港賽前班霸鎖（I220） | `claude-cloud-hkjc-lock-20261226` `bb9fa80d4` | 做完第 1 同第 4 項；**冇搬任何步驟出鎖**，所以霸鎖時間未縮短 | 香港排程 691 過、2 跳過；共用自動化相關組 263 過／1 紅（main 一樣）；ruff 過 |
-| 澳洲夜更重試重做（I241） | 未開分支 | **卡住**：要等 main 有「開工前等網絡」。main 仍然係 `e00924094`，`network_readiness.py` 未有等候記錄 | 未有 |
+| 澳洲夜更重試重做（I241） | 未開分支 | **卡住**：要等 main 有「開工前等網絡」。最後查到 `a4eac8196`，仍然未有 | 未有 |
 
 - 唔搬嘅原因：發佈程式靠呢把鎖避開換版；狀態檔成份覆寫，兩班會互相蓋；上載最多佔 8 至 15 分鐘，搬走之後其他班等 15 分鐘多數一樣入唔到。
 - 每班輸出多咗 `lock`（等咗幾耐、邊班霸住、自己揸幾耐），發佈分開砌資料同上載兩段計時。
 - 本機跟進：行一個星期睇真數。若退出馬對照真係成日行到 900 秒，由嗰度慳最多，但改佢幾時跑要本機決定。步驟表同其他建議喺該分支 `docs/plans/2026-12-26-hkjc-schedule-lock.md`。
 - 鎖檔真名係 `hkjc_daily_state.lock`，工作單寫錯咗。
+
+## 第四輪（12-26）
+| 工作單 | 分支 | 狀態 | 測試 |
+|---|---|---|---|
+| A 發佈生效攞更新鎖 | `claude-cloud-activation-lock-20261226` `2505b58b9`（疊喺 selfupd） | 完成 | 發佈＋自更新 273 過；健康檢查相關 163 過；ruff 過 |
+| B GPU 單時限過長即拒 | `claude-cloud-gpu-limit-20261226` `b893c1cce`（由 main 開） | 完成 | Colab 全部 400 過；相關共用 51 過；ruff 過 |
+| C NBA 帳本半截行 | `claude-cloud-append-rows-20261226` `fa0d14862`（由 main 開） | 完成 | NBA 排程 1069 過、1 跳過；相關覆盤 122 過；ruff 過 |
+| D 混合排名讀分位 | `claude-au-blend-cloud-20261225` `04a0f44e0` | 完成；兩個 diff 只寫建議 | Dashboard 313 過；AU 排程 1129 過；ruff 過 |
+
+**A**：同步同退版各自攞同一把更新鎖，等最多 150 秒，攞唔到就報錯、當失敗。未換過 code 就唔會報退版失敗。`index.lock` 過 10 分鐘先報（年齡、有冇進程揸住、查唔查到），健康檢查同發佈失敗訊息都有，冇刪。
+- 同步完會放鎖先驗證，所以驗證期間自更新仍可能換版本；原有版本核對會令發佈失敗，唔會當成功。
+- 本機：Mac 跑兩份發佈測試；手動放一個舊 `index.lock` 喺測試 checkout，睇 `lsof` 結果啱唔啱。
+
+**B**：上限由保留時段計出嚟，而家最長空檔 9.5 個鐘，扣 20 分鐘，時限最多 32,999 秒。入隊即拒；已排隊嘅會連原因移去失敗，唔阻其他單。冇改保留時段或者上限數值。
+- 本機：先列一次真 `pending/`，睇有冇舊單過長，免得合併後突然報失敗。
+
+**C**：追加前睇尾字元，唔係換行就補返；冇刪舊行、冇改讀取閘。另外新行改用純 ASCII 寫（中文同特別字母用跳脫碼，讀返一樣），否則半截行斷喺一個字中間，成份檔都會讀唔到。
+- 限制：舊檔如果已經有斷開嘅半個字，仍然會讀唔到；本機可以查一次現有帳本。
+
+**D**：詳情、讀分位清單同兩個 diff 喺該分支 `docs/plans/2026-12-25-au-blend-live.md`。
+- 只改咗一處顯示用 code：有混合分先多附純引擎機率。關住時同改之前逐 byte 一樣（400 場合成）。
+- 假設測試（冇改）同精選三關（code 喺 dash-merge）只寫 diff。兩個都實試過：關住時輸出一樣，開咗之後結果同關住時一樣。
+- 未驗：`EXP-20261201-05`、`-08` 要真封存見證；精選卡「開咗」嘅樣未有專門測試；全部係合成場次。
+- 要本機決定：Sportsbet 對 Betfair 紙上測試同假設判決，開咗混合之後會夾雜新舊兩段。
+
+**試合併**（main `547839053`＋全部分支）：只有 B 撞 i207，其他冇衝突。合併版（未包 B）Colab＋NBA 1544 過、發佈相關 257 過。B＋i207 解法已試，隊列測試 235 過：`gpu_reserved` 用 i207 版本，`return` 嗰行改做
+`return not gpu_limit_problem(job['args']) and touches_reserved(now, timeout)`；測試檔兩邊都留。
+
+全部未有獨立覆核。A 要喺 selfupd 之後發佈；D 兩個 diff 要喺開 `WC_AU_MODEL_BLEND_LIVE` 之前落。
 
 ## 等 Kelvin 決定
 - NBA 22:15／22:45 加正式班：**理由唔成立，建議唔加。**Kelvin 12-25 話等對完真 log 先決定；本機對咗 12-24 晚，失敗係因為冇賽事，唔係遲開盤。請本機將結果話返畀佢知。
@@ -52,18 +81,17 @@
 ## 本機要跟進
 - dash-merge：用真資料砌一次，對精選三關、退款首選、NBA 盈虧、綵衣同 Sportsbet 連結。香港發佈後要重跑一次先出位置 Q 過關。
 - dash-merge：馬會收唔收位置 Q 過關仍未核實，落注前要查。
-- selfupd：喺 Mac 跑 `test_release_automation.py` 同 `test_scheduler_self_update.py`。發佈啟用 `release_activation._sync_checkout` 未攞更新鎖，建議另開一批。
+- selfupd：喺 Mac 跑 `test_release_automation.py` 同 `test_scheduler_self_update.py`。發佈啟用未攞更新鎖嗰樣，第四輪 A 已做。
 - lockrace：喺 Mac 連跑 `test_dev_pack_verifier.py` 幾次。
 - i208：用真帳本對新舊 `build_tracking` 輸出。
 - srbackup：用真 Neon 審一份約 5 萬字假 diff，確認讀得晒；升級前已喺 `self_repair/ready/` 嘅候選會轉做 `needs_opus`；`notice_intake.py` 同 rota 分支都有改，合併要睇。
 - small-fixes：第一晚睇 `tennis_night_status.json` 有冇寫到；確認本機 sqlite 有 `json_valid`；用真帳跑一次三分評估。網球夜班監察嚴咗，部分失敗會報紅。
 - nba-sgm-eval：砌候選腳同報價檔（雲端冇 ledger，未寫砌檔程式），先跑 `run.py power`，填晒〔待填〕、獨立覆核、登記，之後先跑。12 月建議打完先開封。唔好再行 `nba_model_profit_20261224` 嘅 `profit.py confirm`／`lines.py … confirm`，佢哋唔識呢把 12 月鎖。
 - rota／i207：抄一份真 `colab_queue/pending/` 去臨時目錄逐張行 `job_problem()`，確認冇好單俾人當壞單；用 control root 副本出一張真成績單。
-- 建議另開單：GPU 研究單時限太長（連開機過約 9.5 個鐘）會永遠排緊而冇人講，main 本來就係咁。
+- GPU 研究單時限太長會永遠排緊：第四輪 B 已做。
 
 - au-blend：照 `docs/plans/2026-12-25-au-blend-live.md` 次序驗：真場次逐匹對分 → 真 Colab 一次 → 計重評時間 → 獨立覆核 → 重錄評分基準 → 先開 `WC_AU_MODEL_BLEND_LIVE=1`。
-- au-blend：開開關之前要處理 `au_hypothesis_forward.py`（工作單唔准改）：佢會讀到混合後嘅分，EXP-20261224-46 等假設測試會被污染。建議改用 `engine_score(row)`。
-- au-blend ＋ dash-merge：精選卡「原有獨贏」要用 `ability_score − model_blend_delta`，否則開咗混合之後「原有」會變咗混合數。
+- au-blend：開開關之前要落兩個建議 diff，睇第四輪 D。
 
 ## 十一條分支試合併（只喺雲端臨時做，冇推）
 由 main `e00924094` 照下面次序逐條合併，**冇文字衝突**。合併版測試：AU 評分 2064 過／6 紅、AU 排程 1129 過、共用賽馬 615 過／2 紅、香港排程 685 過、共用自動化 3574 過／49 紅、Agent scripts 1567 過／47 紅、Dashboard pytest 710 過、node 310 過、ruff 過。未跑香港評分、網球同 heavy 組。
@@ -79,8 +107,8 @@ i208、small-fixes、nba-sgm-eval、au-blend 獨立，次序冇所謂；每批�
 ## 補記本機跟進
 - colab-detached：先用 CPU 同合成數據開細單，拔網 20 分鐘再 `resume`；再試 90 分鐘以上；`--hold-seconds 60` 試自動收機。未知：冇人連住時 Colab 會唔會提早收機。隊列 `recover()` 會殺咗背景單，未改之前唔好經隊列用。
 - dash-merge：香港賽事頁有馬退出但未重評時，仍會顯示舊名單機率（main 本身都係）。
-- selfupd：git 中途俾人殺會留低 `.git/index.lock`，之後更新會一直失敗，建議健康檢查報出嚟。
-- i208：`append_rows` 半截行會黏住下一行，係舊問題，建議另開單。
+- selfupd：git 中途俾人殺會留低 `.git/index.lock`，之後更新會一直失敗，健康檢查報告：第四輪 A 已做。
+- i208：`append_rows` 半截行會黏住下一行，係舊問題，第四輪 C 已做。
 
 ## 要抄入本機要求總表（雲端冇 `KELVIN-REQUESTS.md`，未對過）
 K 表（Kelvin 原話）：
