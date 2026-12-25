@@ -129,7 +129,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       restoreTennisView, tennisStats, tennisPnl, tennisSelectRows, tennisRenderBets, tennisLoadMore, setTennisFilter, renderTennisWorkspace, loadSportsBetLedger,
       setTennisQueryForTest: (query) => { tennisSearch = query; },
       setTennisLimitForTest: (limit) => { tennisLimit = limit; },
-      nbaOuSgmSection: typeof nbaOuSgmSection === 'function' ? nbaOuSgmSection : undefined, nbaSgmBufferSection: typeof nbaSgmBufferSection === 'function' ? nbaSgmBufferSection : undefined, nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, showInsights, saveRacingView, restoreRacingView, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
+      nbaDayStrip: typeof nbaDayStrip === 'function' ? nbaDayStrip : undefined, nbaOuSgmSection: typeof nbaOuSgmSection === 'function' ? nbaOuSgmSection : undefined, nbaSgmBufferSection: typeof nbaSgmBufferSection === 'function' ? nbaSgmBufferSection : undefined, nbaFeaturedSlips, nbaFeaturedCard, renderHkjcInsights, setInsights, showInsights, saveRacingView, restoreRacingView, nbaStats, nbaRecords, nbaRenderBets, nbaDashboard, nbaSelectRows, nbaPeriodsNow, nbaPeriodRange, nbaRenderMonths, nbaShortDate, nbaJersey,
       nbaShouldAutoRefresh, racingShouldAutoRefresh, checkForNewSnapshot, setNbaPeriod, setSportsTab,
       setPendingBetSyncForTest: (value) => { hasPendingCommittedChanges = value; }, reloadSnapshot, restoreNbaTrackingView,
       getSportsTabForTest: () => activeSportsTab,
@@ -4011,6 +4011,9 @@ test("Fixed Q evidence labels only the exact pair at its original valid time", (
   const race = fixedTicketForTest(), ticket = race.ticket_preview;
   const t = Date.parse(ticket.fixed_q_evidence.captured_at);
   const html = renderTicketPreview(race, t + 60000);
+  assert.doesNotMatch(html, /暫用/);
+  const borrowed = {...race, ticket_preview:{...race.ticket_preview, borrowed_fit_day:'2026-12-18'}};
+  assert.match(renderTicketPreview(borrowed, t + 60000), /今日嘅校準未計好，暫用 12 月 18 日嗰份/);
   assert.equal((html.match(/已對照當時獨贏盤/g) || []).length, 1);
   assert.equal((html.replace(/data-receipt-fallback="[^"]*"/g,'').match(/只供回看/g) || []).length, 1);
   assert.match(html,/試算/);
@@ -4966,24 +4969,41 @@ test('AU trial model renders sealed rankings, probabilities, progress, empty sta
   assert.match(errApi.renderTrialModel(),/暫時讀唔到資料/);
 });
 
-test('Each-way parlay binds every leg to the current top pick', () => {
+test('QP banker parlay binds every leg to the current field', () => {
   const { renderParlayPreview } = loadTemplateFunctions();
   const names = n => [1,2,3,4,5,6,7].map(i => ({horse_number:i, rank:i === n ? 1 : i === 1 ? n : i, horse_name:`馬${n}${i}`}));
   const races = [2,4,9].map(n => ({race_number:n, start_time:Date.parse('2026-12-23T11:00:00Z')/1000, horses:names(n === 9 ? 6 : n)}));
-  const leg = (race,number) => ({race, number, name:`馬${number}${number}`, start_at:'2026-12-23T11:00:00+00:00', field:names(number).slice().sort((a,b) => a.rank-b.rank).map(h => [h.horse_number,h.horse_name]), win:.3, place:.6});
-  const meeting = {region:'hkjc', parlay_preview:{method:'each_way_2_3', lines:20, p_return:.648, p_three:.216, legs:[leg(2,2),leg(4,4),leg(9,6)]}};
+  const leg = (race,number) => ({race, banker:number, legs:[number === 3 ? 5 : 3, 7], start_at:'2026-12-23T11:00:00+00:00', field:names(number).slice().sort((a,b) => a.rank-b.rank).map(h => [h.horse_number,h.horse_name]), qp:[.22,.18], any:.33});
+  const meeting = {region:'hkjc', parlay_preview:{method:'qp_banker_2_3', lines:20, p_one:.937, p_return:.648, p_three:.216, legs:[leg(2,2),leg(4,4),leg(9,6)]}};
   const now = Date.parse('2026-12-23T09:00:00Z');
   const html = renderParlayPreview(meeting, races, now);
-  assert.match(html, /共 20 注/);
-  assert.match(html, /<b>64\.8%<\/b><small>至少兩匹入位/);
+  assert.match(html, /2 關 12 注＋3 關 8 注/);
+  assert.equal((html.match(/<small>膽<\/small>/g) || []).length, 3);
+  assert.equal((html.match(/<small>腳<\/small>/g) || []).length, 6);
+  assert.match(html, /<b>22\.0%<\/b><small>同膽一齊入前三/);
+  assert.match(html, /\$56/);
+  assert.match(html, /唔係投注建議/);
+  assert.match(html, /<b>93\.7%<\/b><small>至少一場有中/);
+  assert.match(html, /<b>64\.8%<\/b><small>至少兩場有中/);
+  assert.match(html, /<b>21\.6%<\/b><small>三場都有中/);
+  assert.match(html, /81% 對 82%/);
+  assert.match(html, /未核實馬會收唔收/);
   assert.match(html, /第 9 場/);
   assert.doesNotMatch(html, /已開跑|undefined|NaN/);
   assert.match(renderParlayPreview(meeting, races, now + 86400000), /首關已開跑/);
   for (const edit of [r => r[0].horses[1].withdrawn = true, r => r[1].horses[3].horse_name = '後補', r => r[2].horses.pop(), r => r[0].horses[1].rank = 2,
       r => r[1].horses[6].horse_name = '後補', r => r[1].start_time -= 3600, r => r[0].abandoned = true]) {
     const changed = structuredClone(races); edit(changed);
-    assert.doesNotMatch(renderParlayPreview(meeting, changed, now), /共 20 注/);
+    assert.doesNotMatch(renderParlayPreview(meeting, changed, now), /共 \$20/);
   }
+  for (const edit of [l => l.legs = [l.banker, 7], l => l.qp = [.2], l => l.any = 0, l => l.legs[1] = l.legs[0]]) {
+    const bad = structuredClone(meeting); edit(bad.parlay_preview.legs[0]);
+    assert.equal(renderParlayPreview(bad, races, now), '');
+  }
+  const old = structuredClone(meeting); delete old.parlay_preview.p_one;
+  assert.equal(renderParlayPreview(old, races, now), '');
+  const stranger = structuredClone(meeting); stranger.parlay_preview.legs[0].legs[1] = 12;
+  assert.match(renderParlayPreview(stranger, races, now), /過關名單或者排名有變/);
   assert.equal(renderParlayPreview({region:'hkjc'}, races, now), '');
 });
 
@@ -5024,4 +5044,21 @@ test('dimension check card lists each dimension, escapes text, and disappears wh
   learning_board.dimension_check = null;
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   assert.doesNotMatch(html, /維度體檢/);
+});
+
+test('NBA 今日表現（K178）：每類注只計自己，未結就補上個比賽日',()=>{
+  const day='2099-01-02',prev='2099-01-01';
+  const ou=(id,d,state,odds=1.8)=>({id,day:d,event_name:'A @ B',game_tag:'A_B',start_time_utc:'2099-01-02T00:00:00Z',odds,stake:1,tracking_kind:'featured',state,legs:[{player:'P',team:'A',market:'pts',stat:'PTS',ou_line:9.5,side:'over',price:odds,state}]});
+  const load=(extra={})=>{const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],...extra}}}}});return api;};
+  const text=html=>html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
+  const api=load();
+  let s=text(api.nbaDayStrip([ou('a',day,'won'),ou('b',day,'lost'),ou('c',day,'pending'),ou('v',day,'void'),ou('p',prev,'won')],day,true));
+  assert.match(s,/注數 3 已結 2 中 1 盈虧 −\$0\.20 待結 1/);assert.match(s,/1 注作廢，不計/);assert.doesNotMatch(s,/上個比賽日/);
+  s=text(api.nbaDayStrip([ou('c',day,'pending'),ou('p',prev,'won'),ou('q',prev,'pending'),ou('o','2098-12-30','lost')],day,true));
+  assert.match(s,/注數 1 已結 0 中 — 盈虧 — 待結 1/);assert.match(s,/上個比賽日 1\/1：1 注中 1 · \+\$0\.80 · 1 注待結/);
+  // 退注單：失一腳用已結算 profit，唔當輸清
+  s=text(api.nbaDayStrip([{day,state:'one_miss',profit:-0.3},{day,state:'lost',profit:-1}],day));
+  assert.match(s,/已結 2 中 0 盈虧 −\$1\.30/);
+  assert.match(text(api.nbaDayStrip([],day)),/注數 0 已結 0/);
+  assert.match(load({status:'missing'}).nbaDayStrip([],day),/資料未能讀取/);
 });

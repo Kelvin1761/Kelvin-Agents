@@ -644,6 +644,8 @@ def _upgrade_open_projections(data, *, now=None):
                 legacy = stamp.utcoffset() is None or stamp.timestamp() != start
             except (ValueError, TypeError, OverflowError, OSError):
                 legacy = True
+        if isinstance(ticket, dict) and ticket.get("borrowed_fit_day"):
+            legacy = True                   # 借用舊校準：當日嗰份計好就要換
         if region == "hkjc" and isinstance(ticket, dict) and isinstance(ticket.get("pools"), dict):
             tri = ticket["pools"].get("Trifecta")
             legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "roving_two" or not ticket.get("hk_field")
