@@ -9,7 +9,7 @@
 | 1c | review-fixes：NBA 盤口帳 | `claude-fix-i208-cloud-20261225` | 完成；真帳本未對 | 448 passed；1,500 份隨機帳本新舊 0 份唔同 |
 | 2 | dash-merge | `claude-dash-merge-cloud-20261225` | 完成；只用合成資料睇過畫面，真資料未對、未做正式獨立覆核 | node 310 passed；Dashboard pytest 688 passed、18 skipped（總指揮重跑） |
 | 3 | nba-sgm-eval | `claude-nba-sgm-eval-cloud-20261225` | 工具完成；未用真資料跑，新模型好唔好仍然未知 | 36 passed（總指揮重跑） |
-| 4 | colab-detached | `claude-colab-detached-cloud-20261225` | 做緊 | — |
+| 4 | colab-detached | `claude-colab-detached-cloud-20261225` | 做完，預設關，未接隊列；未喺真 Colab 行過 | 432 passed、ruff 過（總指揮重跑） |
 | 5 | small-fixes | `claude-small-fixes-cloud-20261225` | 完成；真 log／真帳未對，健康監察同排程部分要獨立覆核 | 相關測試檔 377 passed、0 failed（總指揮重跑） |
 | 6a | infra-prereview：生產自動更新 | `claude-cloud-selfupd-20261225` | 預檢做完，修咗 5 樣；macOS 查鎖未驗，未做正式獨立覆核 | 66 passed、2 failed（1 條因 root，1 條 main 一樣紅） |
 | 6b | infra-prereview：每週成績單（第 4 批） | `claude-cloud-rota-20261225` | 後端預檢做完；**dashboard 頁面未放入，未可以發佈**，要等 dash-merge 落 main 先補；未做正式獨立覆核 | 同 i207 一齊跑（見下） |
@@ -38,3 +38,17 @@
 ## 建議發佈次序
 lockrace → selfupd → srbackup → dash-merge → rota（補返 dashboard 頁面）→ i207。i207 唔可以單獨先上。
 i208、small-fixes、nba-sgm-eval 獨立，次序冇所謂；每批都要本機真資料驗證同獨立覆核先發佈。
+
+## 補記本機跟進
+- colab-detached：先用 CPU 同合成數據開細單，拔網 20 分鐘再 `resume`；再試 90 分鐘以上；`--hold-seconds 60` 試自動收機。未知：冇人連住時 Colab 會唔會提早收機。隊列 `recover()` 會殺咗背景單，未改之前唔好經隊列用。
+- dash-merge：香港賽事頁有馬退出但未重評時，仍會顯示舊名單機率（main 本身都係）。
+- selfupd：git 中途俾人殺會留低 `.git/index.lock`，之後更新會一直失敗，建議健康檢查報出嚟。
+- i208：`append_rows` 半截行會黏住下一行，係舊問題，建議另開單。
+
+## 要抄入本機要求總表（雲端冇 `KELVIN-REQUESTS.md`，未對過）
+K 表（Kelvin 原話）：
+1. 「三個數並排得，繼續做埋其餘幾份」→ 澳洲精選並排合併獨贏、原有獨贏、原有入位，已批。亦要入決定清單。
+2. 「等對完真 log 先決定，繼續做埋其餘幾份」→ NBA 22:15／22:45 加正式班，未決定；本機對完真 log 再問。
+3. 雲端總指揮六份工作單，加澳洲混合排名：狀態睇上面表。
+
+I 表：上面「本機要跟進」同「補記本機跟進」每一點各開一行。
