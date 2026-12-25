@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -1454,7 +1455,7 @@ def test_failure_summary_and_timeout_alert(tmp_path):
     with mock.patch.object(cd, '_cmd_run', side_effect=fail), \
          mock.patch.object(cd, 'changed_files', return_value=['a.py', 'b.py']), \
          mock.patch.object(cd, 'alert') as alert:
-        assert cd.main(['run', 'grunt', '--cd', str(tmp_path), '--prompt-file', str(brief), '--out', str(out)]) == 1
+        assert cd.main(['run', 'grunt', '--cd', str(tmp_path), '--prompt-file', str(brief), '--out', str(out)]) == cd.EXIT_TIMEOUT
     result = out.read_text()
     assert all(x in result for x in ('## ❌ 派工失敗', 'timeout', '用時', 'a.py', 'b.py', '建議重派命令'))
     alert.assert_called_once()
@@ -1507,7 +1508,7 @@ def test_codex_timeout_records_gate_and_writes_summary(tmp_path):
          mock.patch.object(cd, 'note_run_health'), mock.patch.object(cd, 'alert') as alert, \
          mock.patch.object(cd.subprocess, 'run', side_effect=run):
         assert cd.main(['run', 'grunt', '--provider', 'codex', '--cd', str(tmp_path),
-                        '--prompt-file', str(brief), '--out', str(out), '--timeout', '10']) == 1
+                        '--prompt-file', str(brief), '--out', str(out), '--timeout', '10']) == cd.EXIT_TIMEOUT
     assert ledger[0]['release_gate_warning'] == '2 gates'
     assert 'timeout after 10s' in out.read_text()
     alert.assert_called_once()
@@ -1607,20 +1608,37 @@ def test_helium_429_without_hydrogen_goes_to_codex(tmp_path, monkeypatch):
     assert cd.latest_gemini('low', ['gemini-helium-low'], tier='hydrogen') == 'gemini-4-hydrogen-low'
 
 
-@pytest.mark.parametrize('role', ['work', 'b_review'])
+@pytest.mark.parametrize('role, tiers', [('work', ['helium', 'hydrogen']), ('b_review', ['neon'])])
 @pytest.mark.parametrize('down', [True, False])
-def test_no_fallback_never_switches_company(tmp_path, monkeypatch, role, down):
-    """自動維修要知真正邊個家族寫過：Gemini 開工前唔得、或者跑到一半 429，都唔准轉 Codex。"""
+def test_no_fallback_never_switches_company(tmp_path, monkeypatch, role, tiers, down):
+    """自動維修要知真正邊個家族寫過：Gemini 開工前唔得、或者跑到一半 429，都唔准轉 Codex，退出碼一律 3。"""
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'state'))
     brief = tmp_path / 'brief'
     brief.write_text('task')
-    def run_gemini(args):
-        args._quota_tier = 'hydrogen'
-        return 3
-    monkeypatch.setattr(cd, 'cmd_run_gemini', run_gemini)
+    models, real_run = [], subprocess.run
+    def run(cmd, **kwargs):      # 真 cmd_run_gemini，淨係假 agy 答 429
+        if cmd[0] != 'agy':
+            return real_run(cmd, **kwargs)
+        models.append(cmd[cmd.index('--model') + 1].split('-')[-2])
+        return subprocess.CompletedProcess(cmd, 1, '{"status": "ERROR", "error": "429 quota exceeded"}', '')
+    monkeypatch.setattr(cd.subprocess, 'run', run)
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: ['gemini-helium-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high'])
+    monkeypatch.setattr(cd, 'write_target_problem', lambda cwd: None)
     monkeypatch.setattr(cd, 'gemini_unavailable', lambda: '429' if down else None)
     monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
     monkeypatch.setattr(cd, 'read_limits', lambda: (_ for _ in ()).throw(AssertionError('went to Codex')))
-    assert cd.main(['run', role, '--provider', 'gemini', '--no-fallback', '--prompt-file', str(brief)]) == 3
+    assert cd.main(['run', role, '--provider', 'gemini', '--no-fallback', '--cd', str(tmp_path), '--prompt-file', str(brief),
+                    '--out', str(tmp_path / 'out')]) == 3
+    assert models == ([] if down else tiers)
+
+
+def test_route_tells_a_broken_model_from_missing_quota(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [])
+    cd._save_health({'models': {cd.latest_model('astra'): {'status': 'bad', 'error': 'crash'}}})
+    assert cd.route('review', None, 'normal', '429')['unhealthy'] == [['review', 'codex']]
+    assert cd.route('review', None, 'stop', '429')['unhealthy'] == []
 
 
 def test_route_lists_everyone_usable_and_skips_a_paused_neon(monkeypatch):

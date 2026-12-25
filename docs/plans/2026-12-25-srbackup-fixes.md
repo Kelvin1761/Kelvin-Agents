@@ -7,7 +7,7 @@
 
 1. 寫手：Gemini `work` → Terra `grunt` → Luna `chore`（實際次序跟派工表額度）。
 2. 第一線覆核：Astra → Sol → Neon，**一定唔可以同任何掂過呢份 diff 嘅寫手同一家族**，兩輪一齊計。
-3. 開工之前要夾到「寫手＋另一家族覆核」先扣每日名額同開 worktree；夾唔到就寫 `waiting_quota` 等下一轉。
+3. 開工之前要夾到「寫手＋另一家族覆核」先扣每日名額同開 worktree；夾唔到就寫 `dormant`（`waiting_quota` 記低幾多單等緊）等下一轉。
 4. 測試、`CONTENT_RULES`、入分名單、Opus 收貨全部照舊。
 
 | 寫手 | 可以覆核 | 唔可以 |
@@ -63,7 +63,7 @@ diff 最尾加一行隨機暗號，答覆冇抄返就當冇覆核過。暗號只
 
 1. 跑完整 `./檢查.sh`。
 2. 用真 Neon 覆核一份約 5 萬字嘅假 diff，確認佢讀得晒、會抄返暗號；唔得就調低 `GEMINI_DIFF_LIMIT`。
-3. 上線後睇一轉 `worker-latest.json`：有冇 `writer_families`、`reviewer`，冇額度時係咪 `waiting_quota`。
+3. 上線後睇一轉 `worker-latest.json`：有冇 `writer_families`、`reviewer`，冇額度時係咪 `dormant` 而 `waiting_quota` 大過 0。
 4. 睇 `self_repair/ready/` 有冇舊候選會被轉去 `needs_opus`。
 
 合併留意：`claude-cloud-rota-20261225` 都有改 `notice_intake.py`；呢邊只改咗 `waiting_quota()` 一個函數。
@@ -71,3 +71,29 @@ diff 最尾加一行隨機暗號，答覆冇抄返就當冇覆核過。暗號只
 ## 要 Kelvin 決定
 
 冇急嘢。如果之後覺得等額度等得太耐，先再傾要唔要試 macOS 沙盒版 Sonnet。
+
+## 第二輪（2026-12-26 獨立覆核之後）
+
+同上面有出入嘅以呢節為準。測試新加一組行真 `codex_delegate` 子程序（淨係 `codex`／`agy` 指令係假）；**仍然未用真模型跑過**。
+
+| # | 判斷 | 做法 |
+|---|---|---|
+| 1 寫手逾時防唔到換人 | 成立 | `codex_delegate run` 逾時改用專屬退出碼 124（包括 agy 自己到 `--print-timeout` 收工）；維修員見到 124 就當逾時，唔換人，計一次中斷 |
+| 2 真崩潰變「冇額度」 | 成立 | 記住第一個真崩潰，唔再重問派工表；有崩潰就一定報崩潰，其他單照做，計入中斷上限。模型標咗壞（唔係冇額度）→ 該單 `error`、成個 run `failed`；派工表多咗 `unhealthy` 一欄分得出 |
+| 3 冇 `agy` 扮等額度 | 成立 | 維修員開工前一定要有 `agy`；派工表壞咗報 `error`，通知單留低唔會當做完 |
+| 4 監察唔識 `waiting_quota` | 成立 | 唔加新狀態，改寫兩邊都識嘅 `dormant`。單數照記喺 `waiting_quota` |
+| 5 Neon 中途 429 回 1 | 成立 | 有 `--no-fallback` 就回 3；測試改行真 `cmd_run_gemini` |
+| 6 `independent()` 太鬆 | 成立 | 家族一定要係 list 而且全部識得。冇加「核對 `writer`」：兩欄由同一段 code 一齊寫，再對一次捉唔到新嘢 |
+| 7a 時間注入 | 唔改 | 生產行為冇錯，淨係測試注入唔一致；`role_gemini_model`／`model_is_bad` 喺 main 本身都係咁 |
+| 7b 後備寫手冚咗記錄 | 成立 | 檔名加寫手角色 |
+| 7c Neon 讀唔讀得晒大 diff | 未能喺雲端證實 | 照「本機要跟進」第 2 項實測；讀唔晒會冇暗號，當冇覆核過 |
+
+退出碼 124 查過全部叫方：`review_ai`、`review_investigator`、`health_sweep`、`learning_signoff`、`self_repair_triage`、
+`astra_weekly_audit` 淨係分「0／非 0」同「3」，冇人專登認 1，所以唔受影響。
+
+刻意保留嘅行為：
+
+- 舊警報喺 `dormant` 期間唔會解除，要等到真係成功跑過一次。冇額度唔算證明修好咗。
+- Codex 跑到一半先用爆額度仍然係退出碼 1，當中斷（隔日再試、有上限），唔會停晒其他單。
+- 額度記錄檔寫唔到時，Neon 429 照報崩潰，因為嗰刻部機真係有問題。
+- 同一模型連續兩次 429 會被原有健康規則標做壞，額度返嚟之後到每朝探測之前會報 `error`。規則本身冇改。

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -10,11 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import self_repair_worker as worker  # noqa: E402
 
 
-def _route(cmd, *available):
+def _route(cmd, *available, unhealthy=()):
     """照 codex_delegate route --json 嘅真實格式（test_worker_reads_the_real_route_output 對住真 code 核過）。"""
     first = available[0] if available else (None, None)
     return subprocess.CompletedProcess(cmd, 0, 'route info\n' + json.dumps(
-        {'role': first[0], 'provider': first[1], 'available': [list(x) for x in available]}), '')
+        {'role': first[0], 'provider': first[1], 'available': [list(x) for x in available],
+         'unhealthy': [list(x) for x in unhealthy]}), '')
 
 
 ASTRA, SOL, NEON = ('review', 'codex'), ('review_sol', 'codex'), ('b_review', 'gemini')
@@ -182,7 +184,7 @@ def test_no_quota_stops_processing_the_day(env):
     packet('second')
     fake = FakeRunner(quota=False)
     assert [result['status'] for result in make(fake).run_day()] == ['no_quota']
-    assert all('route' in cmd for cmd in fake.calls) and sum('heavy' in cmd for cmd in fake.calls) == 1
+    assert all('route' in cmd for cmd in fake.calls) and sum('heavy' in cmd for cmd in fake.calls) == 2      # 一單：有冇人、係咪模型壞
 
 
 def test_no_reviewer_quota_stops_processing_the_day(env):
@@ -808,17 +810,18 @@ def test_gemini_writer_route_is_used(env):
 
 
 def test_missing_tools_fail_the_run_before_any_attempt(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, 'tool_env', lambda: ['codex'])
+    # 冇 agy 就永遠夾唔到兩個家族：要報工具失蹤，唔可以扮等額度（真 tool_env，淨係假 which）
+    monkeypatch.setattr(worker.shutil, 'which', lambda name: None if name == 'agy' else '/bin/' + name)
+    monkeypatch.setenv('PATH', os.environ['PATH'])
     monkeypatch.setattr(worker, 'Worker', lambda *a, **k: pytest.fail('must not start'))
     assert worker.main(['--control', str(tmp_path)]) == 1
     latest = json.loads((tmp_path / 'self_repair/worker-latest.json').read_text())
-    assert latest['status'] == 'failed' and 'codex' in latest['reason']
+    assert latest['status'] == 'failed' and latest['reason'] == 'missing tools: agy'
 
 
 def test_tool_env_finds_homebrew_tools_from_bare_launchd_path(monkeypatch):
     monkeypatch.setenv('PATH', '/usr/bin:/bin')
     worker.tool_env()
-    import os
     assert '/opt/homebrew/bin' in os.environ['PATH'].split(':')
 
 
@@ -1363,6 +1366,8 @@ def test_next_writer_takes_over_only_from_an_untouched_tree(env, rc, edited, ran
     result = _repair(env, fake)
     assert fake.ran() == ran and result['status'] == status
     assert result.get('writer_families') == (['codex'] if status == 'ready' else None)
+    briefs = [c[c.index('--prompt-file') + 1] for c in fake.calls if 'run' in c]
+    assert len(set(briefs)) == len(ran)      # 後備唔可以冚咗失敗嗰個嘅記錄
 
 
 def test_luna_can_take_over_in_the_second_round(env):
@@ -1400,7 +1405,31 @@ def test_failed_reviewer_is_not_reported_as_missing_quota(env):
     result = _repair(env, fake)
     assert result['status'] == 'needs_opus' and result['reason'].startswith('command failed (1)') and result['interrupted']
     fake = Routes(heavy=[HELIUM], review=[ASTRA, SOL], fail={'review': (1, 'crash', False), 'review_sol': (3, 'stop', False)})
-    assert _repair(env, fake, 'two')['reason'] == 'no reviewer quota' and fake.ran() == ['work', 'review', 'review_sol']
+    result = _repair(env, fake, 'two')      # 第一個崩潰、第二個冇額度：照講崩潰
+    assert result['reason'].startswith('command failed (1)') and result['interrupted']
+    assert fake.ran() == ['work', 'review', 'review_sol']
+
+
+def test_one_crash_does_not_stop_the_day_and_counts_towards_the_limit(env):
+    """第一個寫手崩潰、第二個冇額度：其他單照做；同一張單最多中斷兩次，之後交人。"""
+    class CrashFirst(Routes):
+        def __call__(self, cmd, cwd=None, timeout=None):
+            if 'work' in cmd and self.ran().count('work') == 1:
+                self.fail = {}
+            return super().__call__(cmd, cwd, timeout)
+    env[0]('a')
+    env[0]('b')
+    fail = {'work': (1, 'crash', False), 'grunt': (3, 'stop', False)}
+    fake = CrashFirst(heavy=[HELIUM, TERRA], review=[ASTRA, NEON], fail=fail)
+    first, second = env[1](fake).run_day()
+    assert first['reason'].startswith('command failed (1)') and first['interrupted'] is True
+    assert second['status'] == 'ready'
+    seen = []
+    for later in (1, 2):
+        w = env[1](Routes(heavy=[HELIUM, TERRA], review=[ASTRA, NEON], fail=fail))
+        w.today = env[3] + timedelta(days=later)
+        seen.append(w.process(*env[0]('a'))['interrupted'])
+    assert seen == [True, False]
 
 
 @pytest.mark.parametrize('answer', ['BLOCK', 'SHIP but BLOCK this', 'hmm'])
@@ -1464,16 +1493,97 @@ def test_worker_reads_the_real_route_output(env, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize('outcomes, status, waiting', [
-    ([{'status': 'no_quota'}], 'waiting_quota', 1),
-    ([{'status': 'needs_opus', 'reason': 'no reviewer quota'}, {'status': 'ready'}], 'waiting_quota', 1),
+    ([{'status': 'no_quota'}], 'dormant', 1),
+    ([{'status': 'needs_opus', 'reason': 'no reviewer quota'}, {'status': 'ready'}], 'dormant', 1),
     ([{'status': 'ready'}, {'status': 'daily_limit'}], 'succeeded', 0),
     ([{'status': 'no_quota'}, {'status': 'error'}], 'failed', 1)])
 def test_the_run_record_says_it_is_waiting_for_quota(tmp_path, monkeypatch, outcomes, status, waiting):
     class Fake:
         def __init__(self, *a, **k): pass
         def run_day(self): return outcomes
-    monkeypatch.setattr(worker, 'tool_env', lambda: [])
+    monkeypatch.setattr(worker, 'tool_env', lambda extra=(): [])
     monkeypatch.setattr(worker, 'Worker', Fake)
     assert worker.main(['--control', str(tmp_path)]) == int(status == 'failed')
     latest = json.loads((tmp_path / 'self_repair/worker-latest.json').read_text())
     assert (latest['status'], latest['waiting_quota']) == (status, waiting)
+    sys.path.insert(0, str(worker.REPO / '.agents/scripts'))      # 監察兩邊都要識呢個狀態
+    import job_freshness
+    import self_repair
+    assert (status in job_freshness.FAILED_STATES) == (status == 'failed')
+    assert status == 'failed' or status in job_freshness.COMPLETED_HEALTHY_STATES
+    assert status == 'failed' or status in self_repair.VERIFY_OK_STATES | self_repair.VERIFY_WAIT_STATES
+
+
+@pytest.fixture
+def real(env, tmp_path, monkeypatch):
+    """真 codex_delegate 子程序＋假 codex／agy 指令：退出碼、額度檔、模型健康全部行真 code。"""
+    tools, tree = tmp_path / 'bin', tmp_path / 'tree'
+    tools.mkdir()
+    subprocess.run(['git', 'init', '-q', str(tree)], check=True)
+    subprocess.run(['git', '-C', str(tree), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x'], check=True)
+    for key, value in {'HOME': tmp_path / 'home', 'CODEX_HOME': tmp_path / 'home', 'WONGCHOI_CONTROL_STATE_ROOT': tmp_path / 'state',
+                       'WC_DELEGATE_ALERTS': '0', 'WC_SKIP_VERSION_CHECK': '1',
+                       'PATH': f'{tools}:/usr/bin:/bin'}.items():
+        monkeypatch.setenv(key, str(value))
+    ran = []
+
+    def make(codex='exit 1', agy='exit 1'):
+        for name, body in {'codex': f'[ "$1" = exec ] || exit 1\n{codex}', 'agy': f'[ "$1" = -p ] || exit 1\n{agy}'}.items():
+            (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+            (tools / name).chmod(0o755)
+
+        def runner(cmd, cwd=None, timeout=None):
+            if 'run' in cmd:
+                ran.append(cmd[cmd.index('run') + 1])
+            return worker.invoke(['1' if x == '1800' else x for x in cmd], cwd=cwd, timeout=60)      # 逾時改做一秒
+        w = env[1](runner)
+        w.delegate = worker.REPO / '.agents/scripts/codex_delegate.py'
+        return w
+    return make, tree, tmp_path / 'art', ran
+
+
+@pytest.mark.parametrize('families, cli, ran', [
+    ({'codex'}, {'codex': 'exec sleep 30'}, ['grunt']),              # codex_delegate 自己殺
+    (set(), {'agy': 'sleep 1.2; exit 1'}, ['work'])])                # agy 自己到 --print-timeout 收工
+def test_a_real_delegate_timeout_never_brings_in_another_writer(real, families, cli, ran):
+    make, tree, art, seen = real
+    with pytest.raises(subprocess.TimeoutExpired):
+        make(**cli).write_candidate(families, tree, 'task', art)
+    assert seen == ran
+
+
+def test_a_real_crash_that_marks_models_bad_is_still_a_crash(env, real):
+    """連續失敗會令派工表當個模型壞咗；唔可以因此變「冇額度」，下一單亦要照講模型壞。"""
+    make, tree, art, ran = real
+    w = make()
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=r'command failed \(1\)'):
+            w.write_candidate({'codex'}, tree, 'task', art)
+        with pytest.raises(RuntimeError, match=r'command failed \(1\)'):
+            w.review({'gemini'}, tree, 'p', 'd', art.with_name('ROLE-1'))
+    assert ran == ['grunt', 'chore', 'review', 'review_sol'] * 2
+    result = w.process(*env[0]())
+    assert result['status'] == 'error' and '壞' in result['reason']
+
+
+def test_neon_hitting_429_midway_is_quota_not_a_crash(real):
+    make, tree, art, ran = real
+    w = make(agy="""echo '{"status": "ERROR", "error": "429 quota exceeded"}'; exit 1""")
+    assert w.review({'codex'}, tree, 'p', 'd', art.with_name('ROLE-1')) == (None, '') and ran == ['b_review']
+
+
+def test_a_broken_route_is_an_error_and_keeps_the_case(env):
+    from shared_wong_choi import notice_intake
+    packet, make, control, _ = env
+    packet('notice-x')
+    packet('job')
+    fake = lambda cmd, cwd=None, timeout=None: subprocess.CompletedProcess(cmd, 1, '', 'boom')      # noqa: E731
+    results = make(fake).run_day()
+    assert [r['status'] for r in results] == ['error', 'error']
+    assert len(notice_intake.unfinished(control / 'self_repair')) == 1
+
+
+def test_independence_needs_a_known_family_list():
+    for families in ('gemini', ['unknown'], ['codex', 'unknown'], [['codex']], [], None):
+        assert not worker.independent({'writer_families': families, 'reviewer': 'b_review'})
+    assert worker.independent({'writer_families': ['codex'], 'reviewer': 'b_review'})

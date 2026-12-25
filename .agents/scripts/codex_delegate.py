@@ -1149,9 +1149,13 @@ def _save_health(d: dict) -> None:
         pass
 
 
+class BadModel(str):
+    """用唔得嘅原因係模型壞咗，唔係冇額度。"""
+
+
 def model_is_bad(model: str) -> str | None:
     v = _load_health().get("models", {}).get(model, {})
-    return f"{model} 標咗唔正常（{v.get('error', '')[:60]}）" if v.get("status") == "bad" else None
+    return BadModel(f"{model} 標咗唔正常（{v.get('error', '')[:60]}）") if v.get("status") == "bad" else None
 
 
 def alert(text: str) -> bool:
@@ -1630,6 +1634,7 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
         chain = sorted(chain, key=lambda c: 2 if c == ("opus", "") else 1 if c[1] == "claude" and c[0] in CLAUDE_SUBAGENTS else 0)
     skipped = []
     usable = []      # 全部而家用得嘅人選，照次序；自動維修要自己夾「寫手＋另一家族覆核」
+    unhealthy = []   # 有額度，淨係因為模型壞咗而用唔得
     stop_5h = claude_5h is not None and claude_5h >= CLAUDE_5H_STOP
     other_available = stop_5h and any(
         candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
@@ -1645,18 +1650,21 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
                                     colab_available=colab_available)
         if problem is None:
             usable.append((role, provider))
-        elif not usable:
+            continue
+        if isinstance(problem, BadModel):
+            unhealthy.append([role, provider])
+        if not usable:
             skipped.append(f"{role}（{provider or 'claude'}）：{problem}")
     available = [[role, provider or "claude"] for role, provider in usable]
     if usable:
         role, provider = usable[0]
         pool = _pool(role, provider)
         return {"task": task, "risk": risk, "role": role, "provider": provider or "claude",
-                "orchestrator": orchestrator, "skipped": skipped, "available": available,
+                "orchestrator": orchestrator, "skipped": skipped, "available": available, "unhealthy": unhealthy,
                 **({"notice": "Claude 5 小時窗緊，Sonnet／Haiku 押後"} if tight_5h else {}),
                 "surplus": extra[pool].describe() if pool in extra and task in DAILY_TASKS else None}
     return {"task": task, "risk": risk, "role": None, "provider": None, "orchestrator": orchestrator,
-            "skipped": skipped, "available": available, "surplus": None}
+            "skipped": skipped, "available": available, "unhealthy": unhealthy, "surplus": None}
 
 
 def _route_label(r: dict) -> str:
@@ -1975,6 +1983,8 @@ def cmd_run_gemini(args) -> int:
     except OSError as exc:
         error = f"OSError：{exc}"
     finally:
+        if error and time.time() - started >= args.timeout:      # agy 自己到 --print-timeout 收工，一樣係逾時
+            args._timed_out = True
         shutil.rmtree(brief_dir, ignore_errors=True)
         shutil.rmtree(ro_dir, ignore_errors=True)
     reply = str(data.get("response") or "").strip()
@@ -2082,7 +2092,8 @@ def _cmd_run(args) -> int:
                 else:
                     args._quota_tier = "hydrogen"
             if getattr(args, "_quota_tier", None) != "hydrogen":
-                return result
+                # Neon 跑到一半 429：--no-fallback 講明用唔到就係 3，同開工前冇額度一樣
+                return 3 if getattr(args, "no_fallback", False) and getattr(args, "_quota_tier", None) else result
             why_not = "Hydrogen 額度暫停"
         fallback = GEMINI_FALLBACK_ROLE.get(role)
         if fallback is None and getattr(args, "_quota_tier", None):
@@ -2240,6 +2251,9 @@ def warn_release_gates() -> str | None:
     return None
 
 
+EXIT_TIMEOUT = 124      # 同 `timeout` 指令一樣；叫方靠佢知道舊程序可能仲喺背景改檔
+
+
 def cmd_run(args) -> int:
     started = time.time()
     original_role = args.role
@@ -2264,6 +2278,8 @@ def cmd_run(args) -> int:
     except Exception as exc:
         rc = 1
         print(f"⛔ 例外：{type(exc).__name__}: {exc}", file=err)
+    if rc and getattr(args, "_timed_out", False):
+        rc = EXIT_TIMEOUT
     if rc:
         elapsed = time.time() - started
         cwd = _resolved(Path(args.cd or os.getcwd()))

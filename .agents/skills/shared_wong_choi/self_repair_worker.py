@@ -395,6 +395,8 @@ def refused(exc):
 def independent(record):
     """候選有記低邊個家族寫過，而覆核員唔屬於任何一個。冇記低 = 唔知，當唔獨立。"""
     families = record.get('writer_families')
+    if not isinstance(families, list) or not all(family in WRITERS.values() for family in families):
+        return False
     return bool(families) and REVIEWERS.get(record.get('reviewer')) not in (None, *families)
 
 
@@ -415,15 +417,18 @@ class Worker:
 
     def command(self, args, cwd=None, timeout=1800):
         result = self.runner([str(x) for x in args], cwd=cwd, timeout=timeout)
+        if result.returncode == 124:      # codex_delegate 自己等到逾時（EXIT_TIMEOUT）
+            raise subprocess.TimeoutExpired([str(x) for x in args[:4]], timeout)
         if result.returncode:
             raise RuntimeError(f'command failed ({result.returncode}): {args[0]}: {(result.stderr or result.stdout)[-1000:]}')
         return result.stdout
 
-    def available(self, task):
-        """派工表而家用得嘅全部人選（照次序）。"""
+    def available(self, task, sick=False):
+        """派工表而家用得嘅全部人選（照次序）；`sick` 連有額度但模型壞咗嘅都計。"""
         output = self.command([sys.executable, self.delegate, 'route', task, '--json'])
         try:
-            return [tuple(pair) for pair in json.loads(output.splitlines()[-1])['available']]
+            found = json.loads(output.splitlines()[-1])
+            return [tuple(pair) for pair in found['available'] + (found['unhealthy'] if sick else [])]
         except (ValueError, IndexError, KeyError, TypeError) as exc:
             raise RuntimeError('route output invalid') from exc
 
@@ -432,15 +437,15 @@ class Worker:
         found = self.available('review')
         return [role for role, provider in REVIEWERS.items() if (role, provider) in found and provider not in families]
 
-    def pick_writer(self, families=frozenset(), tried=()):
+    def pick_writer(self, families=frozenset(), tried=(), sick=False):
         """揀到寫手而又一定有另一家族覆核先開工；第二輪要連第一輪寫手嘅家族一齊計。"""
         reviewers = None
         for task in ('heavy', 'edit'):      # edit 只係為咗 Luna（Codex chore）；Gemini chore 唔做呢度嘅寫手
-            for role, provider in self.available(task):
+            for role, provider in self.available(task, sick):
                 if WRITERS.get(role) != provider or role in tried:
                     continue
                 if reviewers is None:
-                    reviewers = self.available('review')
+                    reviewers = self.available('review', sick)
                 if any(pair in reviewers and pair[1] not in families | {provider} for pair in REVIEWERS.items()):
                     return role
         return None
@@ -453,18 +458,19 @@ class Worker:
                  for name in untracked.split('\0') if name])
 
     def write_candidate(self, families, wt, prompt, artifact):
-        """派寫手。冇開到工或者失敗而未改過任何嘢，就換下一個；改到一半就停。回 (寫手, 答覆)，冇額度回 (None, '')。"""
+        """派寫手。冇開到工或者失敗而未改過任何嘢，就換下一個；改到一半就停。
+        回 (寫手, 答覆)；全部都係冇額度先回 (None, '')，有一個真係壞咗就照報。"""
         tried, failure = [], None
         before = self.tree_state(wt)
         while writer := self.pick_writer(families, tried):
             try:
-                return writer, self.delegate_run(writer, wt, prompt, artifact)
+                return writer, self.delegate_run(writer, wt, prompt, artifact.with_name(artifact.name.replace('ROLE', writer)))
             except (RuntimeError, OSError) as exc:      # 逾時唔換人：舊寫手嘅子程序可能仲改緊檔
                 if self.tree_state(wt) != before:
                     raise
                 tried.append(writer)
-                failure = exc
-        if failure and not refused(failure) and self.pick_writer(families):
+                failure = failure or (None if refused(exc) else exc)
+        if failure:
             raise failure
         return None, ''
 
@@ -486,15 +492,15 @@ class Worker:
                 reply = self.delegate_run(role, wt, text, artifact.with_name(artifact.name.replace('ROLE', role)))
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                 tried.append(role)
-                failure = exc
+                failure = failure or (None if refused(exc) else exc)
                 continue
             if token and token not in (line.strip() for line in reply.splitlines()):
                 raise RuntimeError('Neon 冇證實讀晒成份 diff，覆核唔算數')
             return role, reply
+        if failure:
+            raise failure
         if ready and not tried:
             raise RuntimeError(f'diff 太大（{len(diff)} 字），Neon 睇唔晒，唔可以截斷；要人手覆核')
-        if failure and not refused(failure) and ready:
-            raise failure
         return None, ''
 
     def delegate_run(self, role, wt, prompt, artifact):
@@ -681,9 +687,11 @@ class Worker:
                 return {**result, 'status': 'daily_limit'}
             try:
                 if not self.pick_writer():
+                    if self.pick_writer(sick=True):
+                        return {**result, 'status': 'error', 'reason': '有額度，但係寫手或者覆核模型標咗壞，夾唔到兩個家族'}
                     return {**result, 'status': 'no_quota'}
-            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
-                return {**result, 'status': 'no_quota', 'reason': str(exc)}
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:      # 派工表壞咗唔係冇額度
+                return {**result, 'status': 'error', 'reason': str(exc)}
             # 舊工具失敗記錄（上次清理中途斷咗先會剩低）唔可以令呢個新 attempt 下次被豁免。
             if self.never_started({'incident_id': incident_id}):
                 (self.root / 'needs_opus' / (incident_id + '.json')).unlink(missing_ok=True)
@@ -800,7 +808,7 @@ class Worker:
                                     ensure_ascii=False, indent=2))
         families = set()      # 掂過呢份累積 diff 嘅所有家族
         for attempt in (1, 2):
-            writer, reply = self.write_candidate(families, wt, prompt, artifacts / f'writer-{attempt}')
+            writer, reply = self.write_candidate(families, wt, prompt, artifacts / f'writer-{attempt}-ROLE')
             if not writer:
                 return self.finish(result, 'needs_opus', reason='no quota for repair')
             families.add(WRITERS[writer])
@@ -1047,7 +1055,7 @@ class Worker:
                 results.append(outcome)
                 # 有結果先銷單；冇額度／到每日上限／工具失蹤就留低下次再做。
                 if (path.name.startswith('notice-')
-                        and outcome['status'] not in ('no_quota', 'daily_limit', 'retry_tomorrow')
+                        and outcome['status'] not in ('no_quota', 'daily_limit', 'retry_tomorrow', 'error')
                         and not notice_intake.retryable(outcome)):
                     atomic_json(notice_intake.done_marker(path), {'status': outcome['status'],
                                                                  'incident_id': outcome.get('incident_id')})
@@ -1209,14 +1217,14 @@ def main(argv=None):
         intake_error = '；'.join(filter(None, (intake_error, f'每日板：{type(exc).__name__}: {exc}')))
     try:
         from shared_wong_choi import notice_intake      # 上面兩段失敗都唔可以令呢度變成未定義
-        missing = tool_env()
+        missing = tool_env(('agy',))      # 寫手同覆核一定要兩個家族，冇 agy 永遠開唔到工
         if missing:
             raise RuntimeError('missing tools: ' + ', '.join(missing))
         results = Worker(args.repo, args.control, args.worktree_root, today=args.date, daily_limit=args.daily_limit).run_day()
         failed = any(r['status'] == 'error' for r in results)
-        # 有單而全部模型都冇額度：照實寫「等額度」，唔好扮做完。額度返嚟下一轉會自動再試。
+        # 有單而全部模型都冇額度：寫監察識得嘅 dormant（今次冇做到嘢），數目喺 waiting_quota。額度返嚟下一轉會自動再試。
         waiting = sum(notice_intake.waiting_quota(r) for r in results)
-        summary = {'status': 'failed' if failed else 'waiting_quota' if waiting else 'succeeded',
+        summary = {'status': 'failed' if failed else 'dormant' if waiting else 'succeeded',
                    'waiting_quota': waiting, 'results': results}
     except Exception as exc:
         summary = {'status': 'failed', 'reason': str(exc)}
