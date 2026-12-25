@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.featured_picks import _au_engine_weight, attach, judge
+from services.featured_picks import WIN_RATIO, _au_engine_weight, attach, judge
 
 
 def hk():
@@ -63,6 +63,31 @@ def test_changed_field_fails_closed(edit):
     attach(data, hk_trial={"meetings": [{"date": "2099-01-01", "meeting": "2099-01-01_ShaTin",
                                          "races": [{"race": "1", "horses": trial}]}]})
     assert data["races"]["2099-01-01|ShaTin"]["races_by_analyst"]["Kelvin"][0]["featured_pick"] == {"status": "changed"}
+
+
+@pytest.mark.parametrize("edit,ok", [
+    (lambda h: None, True),
+    (lambda h: h[1].update(scratched=True), False),
+    (lambda h: (h[0]["model_probability"].update(win=.39), h[6]["model_probability"].update(win=.01), h[6].update(scratched=True)), False),
+    (lambda h: h[1]["model_probability"].update(win=.1), False),
+    (lambda h: h[1].pop("model_probability"), False),
+])
+def test_hk_win_flag_follows_the_current_field(edit, ok):
+    """試驗頁嘅「合併獨贏」只讀呢個標記；冇試驗資料都要有。"""
+    horses, _ = hk()
+    edit(horses)
+    race = {"race_number": 1, "horses": horses, "win_covers_field": True}
+    attach({"meetings": [{"date": "2099-01-01", "venue": "ShaTin", "region": "hkjc"}],
+            "races": {"2099-01-01|ShaTin": {"races_by_analyst": {"Kelvin": [race]}}}})
+    assert race.get("win_covers_field", False) is ok
+
+
+def test_page_wording_matches_the_real_gates():
+    """門檻只喺 Python 計；頁面嗰句說明唔可以靜靜走樣。"""
+    from leader_gap import classify_gap
+    text = (Path(__file__).resolve().parents[2] / "static_template.html").read_text(encoding="utf-8")
+    assert f"勝率係次高嗰匹 {WIN_RATIO} 倍或以上" in text and "領先第二名 3 分或以上" in text
+    assert all(classify_gap(3.0, 0, r)["category"] == "clear" and classify_gap(2.9, 0, r)["category"] == "close" for r in ("hkjc", "au"))
 
 
 def sealed(scores):

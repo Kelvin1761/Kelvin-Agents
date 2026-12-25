@@ -23,6 +23,7 @@ if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 
 WIN_RATIO = 1.5
+WIN_TOTAL_TOLERANCE = 0.02
 _NAME = re.compile(r"\W+", re.UNICODE)
 
 
@@ -37,6 +38,16 @@ def _venue(meeting):
 
 def _active(horse, scratched=()):
     return str(horse.get("horse_number")) not in scratched and not (horse.get("scratched") or horse.get("withdrawn") or horse.get("is_scratched"))
+
+
+def covers_field(active):
+    """正式獨贏率啱啱好覆蓋晒而家嘅出賽馬先用得；有馬退出但未重評就唔啱。精選同試驗頁共用。"""
+    probs = [h.get("model_probability") or {} for h in active]
+    try:
+        return bool(probs) and all(p.get("field_n") == len(active) for p in probs) \
+            and abs(sum(_num(p.get("win")) for p in probs) - 1) <= WIN_TOTAL_TOLERANCE
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _num(value):
@@ -85,6 +96,8 @@ def judge(horses, trial, region, scratched=()):
     by_no = {str(h["no"]): h for h in trial}
     if len(by_no) != len(trial) or len({str(h["horse_number"]) for h in active}) != len(active) or len(active) < 2:
         raise ValueError("field not unique")
+    if region == "hkjc" and not covers_field(active):
+        raise ValueError("probabilities cover another field")
     rows, sealed = [], {}
     for horse in active:
         no = str(horse["horse_number"])
@@ -94,9 +107,6 @@ def judge(horses, trial, region, scratched=()):
         if region == "hkjc":
             # 頁面顯示緊嘅獨贏率已經係合併後，用返同一個數，唔會同一匹馬兩個勝率。
             score, single, win = other["current_raw"], other["p"], horse["model_probability"]["win"]
-            if horse["model_probability"].get("field_n") != len(active):
-                # 有馬退出但未重評：總和差少少都係舊名單嘅機率。
-                raise ValueError("probabilities cover another field")
         else:
             score, single, win = horse["ability_score"], other["p_win"], other["mix_p"]
             sealed[no] = _num(other["engine_p"])
@@ -108,9 +118,6 @@ def judge(horses, trial, region, scratched=()):
             raise ValueError("no probability")
         for r in rows:
             r["win"] /= total
-    elif abs(total - 1) > 0.02:
-        # 香港用正式獨贏率；有馬退出但未重評就等，唔自己另計一套數。
-        raise ValueError("probabilities cover another field")
     order = sorted(rows, key=lambda r: -r["score"])
     first, second = order[:2]
     gap = classify_gap(first["score"], second["score"], region)
@@ -169,9 +176,12 @@ def attach(data, *, hk_trial=None, au_trial=None, scratched=None, now=None):
                     continue
                 old = race.pop("featured_pick", None)
                 race.pop("late_scratched", None)
+                race.pop("win_covers_field", None)
                 out = late.get((day, _name(venue), str(race.get("race_number"))), []) if region == "au" else []
                 if out:
                     race["late_scratched"] = out
+                if region == "hkjc" and covers_field([h for h in race.get("horses") or [] if _active(h)]):
+                    race["win_covers_field"] = True
                 if race.get("abandoned"):
                     continue
                 if _started(race, now):

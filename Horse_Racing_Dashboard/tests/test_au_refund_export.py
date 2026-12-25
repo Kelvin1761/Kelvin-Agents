@@ -27,6 +27,7 @@ def test_sealed_wins_over_preview_and_scratch_updates_field(tmp_path):
     one, two, three, four = out["meetings"][0]["races"]
     assert one["final"] and one["price"] == 2.5 and one["runners"] == 7 and not one["scratched"]
     assert not two["final"] and two["scratched"]
+    assert (one["third_refund"], one["third_refund_edge"]) == (False, False)      # 8 匹退咗一匹 = 只退第 2
     assert three["reason"] == "abandoned"
     assert four["reason"] == "not_sealed"
     write("Race_Start_Times.json", {"races": {"1": 1, "2": None, "3": FUTURE, "4": 1}, "abandoned": ["3"]})
@@ -39,6 +40,10 @@ def test_sealed_wins_over_preview_and_scratch_updates_field(tmp_path):
         write("AU_Refund_Pick_Preview.json", {"races": {"2": dict(item, price=price)}})
         row = build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]
         assert row["reason"] == "missing_price" and "number" not in row
+    for size, flags in ((9, (True, False)), (8, (True, True)), (7, (False, False))):
+        write("AU_Refund_Pick_Preview.json", {"races": {"2": dict(item, active_numbers=[str(n) for n in range(2, size + 2)])}})
+        row = build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][1]
+        assert (row["third_refund"], row["third_refund_edge"]) == flags
     write("AU_Refund_Pick_Settlement.json", {"rows": [{"race": "1", "result": "third", "actual_runners": 6}]})
     assert build(tmp_path, tmp_path / "none.json", now=NOW)["meetings"][0]["races"][0]["runners"] == 6
     (folder / "AU_Refund_Pick.json").write_text("{")

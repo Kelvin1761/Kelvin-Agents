@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 
 MAX_EPOCH = 32_503_680_000  # 公元 3000 年
+THIRD_REFUND_RUNNERS = 8        # 跑第 3 都退嘅最少匹數；頁面淨係讀 `third_refund`
 
 
 def _read(path):
@@ -95,8 +96,12 @@ def build(root, status_file, *, tier=lambda venue: "country", now=None):
                 elif item.get("horse_number"):
                     out = scratched.get(no, ("", set()))[1]
                     active = [str(n) for n in item.get("active_numbers") or [] if str(n) not in out]
+                    runners = settled.get(no, {}).get("actual_runners") or len(active) or item.get("runners")
+                    known = type(runners) is int
                     row.update(number=str(item["horse_number"]), name=item.get("horse_name") or "", price=item["price"],
-                               price_at=item.get("price_captured_at"), runners=settled.get(no, {}).get("actual_runners") or len(active) or item.get("runners"),
+                               price_at=item.get("price_captured_at"), runners=runners,
+                               third_refund=known and runners >= THIRD_REFUND_RUNNERS,
+                               third_refund_edge=known and runners == THIRD_REFUND_RUNNERS,
                                scratched=str(item["horse_number"]) in out, result=settled.get(no, {}).get("result", "pending"))
                 else:
                     row["reason"] = item.get("reason") or "no_prices"
