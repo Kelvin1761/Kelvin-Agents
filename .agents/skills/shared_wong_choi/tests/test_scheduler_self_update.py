@@ -13,8 +13,10 @@ commit），因為最後一個 AU run 11:49 收咗工。四個修正 merge 咗�
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -590,3 +592,48 @@ def test_hkjc_forward_replays_use_the_locks_the_schedule_takes(tmp_path) -> None
     for domain, suffix in (("hkjc_weekly_forward", ".weekly-forward.lock"), ("hkjc_l200c_forward", ".l200c-forward.lock")):
         assert f'with_suffix("{suffix}")' in source
         assert release._schedule_lock(domain, tmp_path).name == f"hkjc_daily_state{suffix}"
+
+
+def _old_index_lock(work: Path, minutes: int = 30) -> Path:
+    lock = work / ".git" / "index.lock"
+    lock.touch()
+    stamp = time.time() - minutes * 60
+    os.utime(lock, (stamp, stamp))
+    return lock
+
+
+def test_a_leftover_index_lock_is_reported_and_never_deleted(tmp_path: Path, monkeypatch, capsys) -> None:
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    assert M.index_lock_report(work) == ""
+    lock = _old_index_lock(work)
+    monkeypatch.setattr(M.shutil, "which", lambda _name: "/usr/bin/true")   # 冇輸出 = 冇進程揸住
+    report = M.index_lock_report(work)
+    assert "30 分鐘" in report and "冇進程揸住" in report
+    _commit(origin, "two")
+    warning = M.self_update(work)
+    assert "fast-forward" in warning and "index.lock" in warning     # 更新失敗兼講得出原因
+    capsys.readouterr()
+    assert M.main(["--index-lock", str(work)]) == 0
+    assert "index.lock" in capsys.readouterr().out
+    assert lock.exists()
+
+
+def test_a_fresh_index_lock_is_normal_work(tmp_path: Path) -> None:
+    work = _clone(_repo(tmp_path / "origin"), tmp_path / "work")
+    _old_index_lock(work, minutes=2)
+    assert M.index_lock_report(work) == ""
+
+
+@pytest.mark.parametrize("tool,expected", [("echo 4321", "pid 4321"), ("echo broken >&2; exit 1", "查唔到有冇進程揸住"),
+                                           (None, "冇 lsof")])
+def test_index_lock_report_never_claims_more_than_it_knows(tmp_path: Path, monkeypatch, tool, expected) -> None:
+    work = _clone(_repo(tmp_path / "origin"), tmp_path / "work")
+    _old_index_lock(work)
+    lsof = tmp_path / "lsof"
+    if tool:
+        lsof.write_text(f"#!/bin/sh\n{tool}\n", encoding="utf-8")
+        lsof.chmod(0o755)
+    monkeypatch.setattr(M.shutil, "which", lambda _name: str(lsof))
+    report = M.index_lock_report(work)
+    assert expected in report and "似係上次中途死咗" not in report

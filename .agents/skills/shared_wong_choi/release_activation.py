@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
 import signal
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -15,6 +17,12 @@ from .deployment_verify import verify_deployment
 from .release_approval import _load_release
 from .release_events import ReleaseEventStore, effective_status
 from .release_manager import ReleaseError, _notify, _run
+
+# 更新鎖只有一份定義，同排程開工前自動更新共用。
+_spec = importlib.util.spec_from_file_location(
+    "wongchoi_self_update", Path(__file__).resolve().parents[2] / "scripts" / "wongchoi_self_update.py")
+self_update = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(self_update)
 
 
 EXPECTED_MUTABLE_PATHS = frozenset(
@@ -108,7 +116,8 @@ def _dirty_paths(root: Path) -> list[str]:
             continue
         # NUL porcelain contains raw paths. Whitespace is part of identity,
         # and rename detection is disabled to avoid two-entry ambiguity.
-        values.append(entry[3:])
+        if entry[3:] != self_update.LOCK_NAME:      # 自己把更新鎖唔算雜檔
+            values.append(entry[3:])
     return sorted(set(values))
 
 
@@ -167,10 +176,31 @@ def _restore_mutable_paths(root: Path, backups: Mapping[str, Path]) -> None:
             shutil.copy2(backup, target)
 
 
+@contextmanager
+def _checkout_lock(root: Path):
+    """換 code 期間揸住更新鎖，攞唔到就報錯。同步同退版各自攞各自放；唔准一個包住另一個，會自己等自己。"""
+    with self_update._update_lock(root) as handle:
+        if handle is None:
+            raise ReleaseError(
+                f"production checkout busy: code update lock still held after "
+                f"{self_update.UPDATE_WAIT_SECONDS}s: {root}"
+            )
+        yield
+
+
+def _with_index_lock(message: str, root: Path) -> str:
+    return "; ".join(filter(None, (message, self_update.index_lock_report(root))))
+
+
 def _sync_checkout(root: Path, commit: str) -> dict[str, Any]:
     root = root.expanduser().resolve()
     if not (root / ".git").exists():
         raise ReleaseError(f"production checkout missing: {root}")
+    with _checkout_lock(root):
+        return _sync_locked(root, commit)
+
+
+def _sync_locked(root: Path, commit: str) -> dict[str, Any]:
     fetched = _run(root, "git", "fetch", "origin", check=False, timeout=300)
     if fetched.returncode != 0:
         raise ReleaseError(f"production fetch failed: {root}")
@@ -192,14 +222,14 @@ def _sync_checkout(root: Path, commit: str) -> dict[str, Any]:
                 root, "git", "restore", "--worktree", "--", relative, check=False
             )
             if restored.returncode != 0:
-                raise ReleaseError(f"cannot preserve runtime state before sync: {relative}")
+                raise ReleaseError(_with_index_lock(f"cannot preserve runtime state before sync: {relative}", root))
         merged = _run(
             root, "git", "merge", "--ff-only", commit, check=False, timeout=300
         )
         if merged.returncode != 0:
             for relative, backup in backups.items():
                 shutil.copy2(backup, root / relative)
-            raise ReleaseError(f"production fast-forward failed: {root}")
+            raise ReleaseError(_with_index_lock(f"production fast-forward failed: {root}", root))
         _restore_mutable_paths(root, backups)
 
     after = _run(root, "git", "rev-parse", "HEAD").stdout.strip()
@@ -213,14 +243,20 @@ def _rollback_checkout(root: Path, commit: str, *, expected_current: str | None 
     root = root.expanduser().resolve()
     if not (root / ".git").exists():
         raise ReleaseError(f"production checkout missing during rollback: {root}")
-    current = _run(root, "git", "rev-parse", "HEAD").stdout.strip()
-    if current == commit:
+    # 未換過就唔使攞鎖：同步攞唔到鎖而失敗嗰陣，冇嘢要退，唔好再等一轉兼報退版失敗。
+    if _run(root, "git", "rev-parse", "HEAD").stdout.strip() == commit:
         return {
             "root": str(root),
-            "before": current,
-            "after": current,
+            "before": commit,
+            "after": commit,
             "status": "already_rolled_back",
         }
+    with _checkout_lock(root):
+        return _rollback_locked(root, commit, expected_current=expected_current)
+
+
+def _rollback_locked(root: Path, commit: str, *, expected_current: str | None) -> dict[str, Any]:
+    current = _run(root, "git", "rev-parse", "HEAD").stdout.strip()
     if expected_current is not None and current != expected_current:
         raise ReleaseError("rollback blocked: production HEAD changed after activation")
     if not _is_ancestor(root, commit, current):
@@ -249,7 +285,7 @@ def _rollback_checkout(root: Path, commit: str, *, expected_current: str | None 
             timeout=300,
         )
         if reset.returncode != 0:
-            raise ReleaseError(f"production rollback failed: {root}")
+            raise ReleaseError(_with_index_lock(f"production rollback failed: {root}", root))
         _restore_mutable_paths(root, backups)
 
     after = _run(root, "git", "rev-parse", "HEAD").stdout.strip()

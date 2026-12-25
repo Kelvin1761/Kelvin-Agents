@@ -45,6 +45,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,6 +58,7 @@ FETCH_TIMEOUT = 120
 MERGE_TIMEOUT = 120
 UPDATE_WAIT_SECONDS = 150          # 揸住更新鎖嗰個最耐係 fetch 逾時（120 秒）再加 merge
 LOCK_POLL_SECONDS = 0.5
+INDEX_LOCK_STALE_SECONDS = 600     # 正常 git 動作最耐 300 秒逾時；過咗一倍先當可疑
 MAX_DEFER_SECONDS = 12 * 3600
 DOMAINS = ("hkjc", "hkjc_weekly_forward", "hkjc_l200c_forward", "hkjc_live", "au",
            "nba", "nba_bet_return", "nba_bet_return_deploy",
@@ -189,9 +191,36 @@ def should_defer(root: Path) -> bool:
     return True
 
 
+def index_lock_report(root: Path) -> str:
+    """git 中途俾人殺會留低 `index.lock`，之後每次更新都失敗。只報告，唔刪：刪錯會整爛人哋做緊嘅 git 動作。"""
+    path = "index.lock"
+    try:
+        path = root / _rev_parse(root, "--git-path", "index.lock")
+        age = time.time() - path.stat().st_mtime
+        if age < INDEX_LOCK_STALE_SECONDS:
+            return ""
+        done = subprocess.run([shutil.which("lsof") or "/usr/sbin/lsof", "-t", "--", str(path)],
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=20, check=False)
+        pids = done.stdout.split()
+        if pids:
+            state = f"仲有進程揸住（pid {', '.join(pids)}），可能卡住咗"
+        elif done.stderr.strip():                 # lsof 搵唔到同查唔到都係回 1，靠 stderr 分
+            state = "查唔到有冇進程揸住"
+        else:
+            state = "冇進程揸住，似係上次中途死咗留低"
+    except FileNotFoundError as exc:
+        if exc.filename == str(path):
+            return ""
+        state = "查唔到有冇進程揸住（冇 lsof）"
+    except (OSError, subprocess.SubprocessError) as exc:
+        _warn(f"查唔到 git 鎖檔 {path}（{type(exc).__name__}）")
+        return ""
+    return f"git 鎖檔 {path} 已經 {age / 60:.0f} 分鐘，{state}；未清走之前更新 code 會一直失敗，要人手核實再清"
+
+
 @contextmanager
 def _update_lock(root: Path):
-    """攞更新鎖，回鎖檔；逾時回 None。揸鎖嗰個死咗，OS 會自動放。"""
+    """攞更新鎖（發佈生效 `release_activation` 都用呢把），回鎖檔；逾時回 None。揸鎖嗰個死咗，OS 會自動放。"""
     with (root / LOCK_NAME).open("a+", encoding="utf-8", errors="replace") as handle:
         started = time.monotonic()
         while True:
@@ -246,7 +275,8 @@ def self_update(root: Path) -> str:
                 return ""
             if not _fetch(root, handle, asked):
                 return _warn("git fetch 失敗 —— 未能核實係咪最新，今次用現有版本")
-            return _fast_forward(root)
+            warning, stuck = _fast_forward(root), index_lock_report(root)
+            return "；".join(filter(None, (warning, stuck and _warn(stuck))))
     except OSError as exc:
         return _warn(f"用唔到更新鎖或者 repo（{root / LOCK_NAME}：{type(exc).__name__}）—— 今次用現有版本")
 
@@ -294,6 +324,9 @@ def _fast_forward(root: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["--index-lock"]:         # 健康檢查用：只報告
+        print(index_lock_report(Path(args[1]).resolve()))
+        return 0
     show = args[:1] == ["--print-warning"]  # 澳洲 wrapper 要將警告交畀排程，由 stdout 攞
     args = args[show:]
     try:
