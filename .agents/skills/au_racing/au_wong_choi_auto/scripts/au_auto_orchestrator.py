@@ -40,6 +40,7 @@ from au_racing_engine.validation import validate_engine_scripts, validate_logic_
 from au_racing_engine.full_time_speed import prepare_field
 from au_racing_engine import winning_time_speed as _wts
 from au_racing_engine import sb_full_time as _s2
+from au_racing_engine import model_blend as _model_blend
 
 
 LPOS_LIVE = True
@@ -129,6 +130,25 @@ def _apply_lpos(logic_data: dict, logic_path: Path, scored_at: datetime) -> None
             transparency["summary"] = re.sub(
                 r"綜合戰力分 = [-\d.]+ 分 → Grade = \[.*?\]\*\*",
                 f"Lpos 調整 {auto['lpos_adj']:+.4f}；綜合戰力分 = {final:.2f} 分 → Grade = [{grade}]**",
+                transparency["summary"], count=1)
+
+
+def _apply_model_blend(logic_data: dict, logic_path: Path, scored_at: datetime) -> None:
+    """新模型混合（試上線）；`WC_AU_MODEL_BLEND` 冇開就唔郁任何輸出。"""
+    race_no = re.fullmatch(r"Race_(\d+)_Logic", logic_path.stem)
+    from au_racing_engine.scoring import compute_grade
+    for key, (delta, prob) in _model_blend.plan(
+            logic_data, logic_path.parent, race_no[1] if race_no else "", scored_at).items():
+        auto = logic_data["horses"][key]["python_auto"]
+        final = round(float(auto["ability_score"]) + delta, 4)
+        grade = compute_grade(final)
+        auto.update({_model_blend.DELTA_KEY: delta, _model_blend.PROB_KEY: prob},
+                    ability_score=final, final_rank_score=final, rank_score=final, grade=grade)
+        transparency = auto.get("grade_transparency") or {}
+        if isinstance(transparency.get("summary"), str):
+            transparency["summary"] = re.sub(
+                r"綜合戰力分 = [-\d.]+ 分 → Grade = \[.*?\]\*\*",
+                f"{_model_blend.LABEL} {delta:+.4f}；綜合戰力分 = {final:.2f} 分 → Grade = [{grade}]**",
                 transparency["summary"], count=1)
 
 
@@ -273,6 +293,7 @@ def score_logic_data(
         engine = RacingEngine(horse, race_context, facts_section=facts_section, facts_path=facts_path)
         horse["python_auto"] = engine.analyze_horse()
     _apply_lpos(logic_data, logic_path, scored_at)
+    _apply_model_blend(logic_data, logic_path, scored_at)
     # SIP-030: legacy post-hoc place rerank layer removed; engine ability_score is computed upstream.
     ensure_verdict(logic_data)
     errors = validate_logic_data(logic_data)

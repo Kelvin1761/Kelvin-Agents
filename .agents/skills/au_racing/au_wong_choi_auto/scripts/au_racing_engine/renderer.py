@@ -18,6 +18,7 @@ from .full_time_speed import render_detail as render_full_time_detail
 from .matrix_mapper import MATRIX_FORMULAS
 from . import track_going as _track
 from . import class_rating as _class_rating
+from . import model_blend as _model_blend
 
 
 def _reference_tag(key):
@@ -103,6 +104,9 @@ def overlay_metadata(horses: dict) -> dict:
         if auto.get("lpos_status") == "ok":
             out[str(number)]["overlays"].append({"key": "lpos", "label": "末段扣位 Lpos",
                                                "dimension": "總分", "value": auto.get("lpos_adj", 0)})
+        if _model_blend.DELTA_KEY in auto:
+            out[str(number)]["overlays"].append({"key": "model_blend", "label": _model_blend.LABEL,
+                                               "dimension": "總分", "value": auto[_model_blend.DELTA_KEY]})
     return {"schema": "au/overlays-v1", "horses": out}
 
 
@@ -288,7 +292,17 @@ def _pace_figure_coverage(horses: dict) -> dict:
 
 
 def _display_tags(auto: dict) -> dict:
-    """Merge the live Lpos signal into the existing AU tag metadata."""
+    """Merge the live Lpos and model-blend signals into the existing AU tag metadata."""
+    tags = _lpos_tags(auto)
+    blend = _model_blend.tag(auto)
+    if blend:
+        tone, chip = blend
+        tags = {k: list(v) for k, v in tags.items() if isinstance(v, list)}
+        tags.setdefault(tone, []).insert(0, chip)
+    return tags
+
+
+def _lpos_tags(auto: dict) -> dict:
     original = auto.get("tags")
     if not auto.get("lpos_sentinel_excluded") and (auto.get("lpos_avg4") is None or not auto.get("lpos_adj")):
         return original if isinstance(original, dict) else {}
@@ -338,7 +352,8 @@ def render_race_markdown(logic_data: dict, meeting_dir: Path | None = None) -> s
         and "_error" not in (h.get("python_auto") or {}).get("tags")
         or (h.get("python_auto") or {}).get("lpos_sentinel_excluded")
         or ((h.get("python_auto") or {}).get("lpos_avg4") is not None
-            and (h.get("python_auto") or {}).get("lpos_adj"))}}
+            and (h.get("python_auto") or {}).get("lpos_adj"))
+        or _model_blend.DELTA_KEY in (h.get("python_auto") or {})}}
     encoded_tags = base64.b64encode(json.dumps(tag_metadata, sort_keys=True,
         separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode()).decode("ascii")
     lines = [
@@ -393,6 +408,9 @@ def render_race_csv(logic_data: dict) -> str:
     if any((h.get("python_auto") or {}).get("lpos_status") in ("ok", "no_history")
            for h in logic_data.get("horses", {}).values()):
         fields.extend(lpos_fields)
+    blend_fields = (_model_blend.DELTA_KEY, _model_blend.PROB_KEY)
+    if any(_model_blend.DELTA_KEY in (h.get("python_auto") or {}) for h in logic_data.get("horses", {}).values()):
+        fields.extend(blend_fields)   # 冇用混合就唔加欄：舊輸出一個 byte 都唔變
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     race_number = logic_data.get("race_analysis", {}).get("race_number", "")
@@ -425,6 +443,8 @@ def render_race_csv(logic_data: dict) -> str:
         row.update(auto.get("feature_scores", {}))
         if "score_pre_lpos" in fields:
             row.update({key: auto.get(key, "") for key in lpos_fields})
+        if _model_blend.DELTA_KEY in fields:
+            row.update({key: auto.get(key, "") for key in blend_fields})
         writer.writerow(row)
     return output.getvalue()
 
@@ -1937,7 +1957,8 @@ def _data_readout_lines(auto: dict) -> list[str]:
     『數據』錨點，唔需要喺呢度重覆一次。"""
     summary = _seven_d_summary_lines(auto)
     digest = _seven_d_matrix_digest_lines(auto)
-    if not summary and not digest and not (auto.get("lpos_avg4") is not None and auto.get("lpos_adj")):
+    if not summary and not digest and not (auto.get("lpos_avg4") is not None and auto.get("lpos_adj")) \
+            and _model_blend.DELTA_KEY not in auto:
         return []
     lines = list(summary) if summary else ["#### 📊 數據判讀", ""]
     lines.extend(_tag_lines(auto))
@@ -1953,7 +1974,7 @@ def _tag_lines(auto: dict) -> list[str]:
         return []
     def text(t):
         label = t["label"] + ("" if t.get("scored") else "（未入分）")
-        if label.startswith("末段扣位 Lpos"):
+        if label.startswith(("末段扣位 Lpos", "新模型 ")):
             return f'<span title="{html.escape(t["why"], quote=True)}">{html.escape(label)}</span>'
         return label
     out = []
