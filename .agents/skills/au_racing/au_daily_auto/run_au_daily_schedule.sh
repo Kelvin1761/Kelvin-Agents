@@ -60,7 +60,27 @@ cd "$PROJECT_ROOT" || exit 1
 # review failure 加一條假嘅 discovery failure，仲會先推 partial 警報。先用 DNS
 # readiness gate 等最多 5 分 45 秒；超時仍然照開工，保留原本 fail-closed 行為同
 # control-plane retry。每段 sleep 最長 60 秒，唔會一鋪不可觀測咁瞓幾分鐘。
-if ! /usr/bin/python3 "$NETWORK_READINESS" \
+#
+# 晚間兩班等耐啲（2026-12-25 斷網成晚：22:30 班連重試三次，每次冇網照行約 75 分鐘，
+# 全程揸住鎖）。喺呢度等未攞鎖，亦唔食 pipeline 嘅時間上限。到鐘仍冇網就照舊開工。
+# 等候可能跨過午夜，所以開工嗰刻就釘死日期；人手畀嘅 --date／--today 排後面，照樣優先。
+NETWORK_UNTIL=()
+RUN_DAY=()
+case "$MODE" in
+  evening-analyse) NETWORK_UNTIL=(--until 21:30) ;;
+  # 02:00 = 當晚可補跑上限（in_evening_recovery_window），亦避開 02:30 體檢。
+  evening) NETWORK_UNTIL=(--until 02:00) ;;
+esac
+if (( ${#NETWORK_UNTIL} )); then
+  RUN_DAY=(--date "$(TZ=Australia/Sydney date +%F)")
+  # 長等期間留低記錄，重開機或者重裝排程殺咗呢班，補跑檢查先會知。
+  REVIEW_DAY="${RUN_DAY[2]}"
+  for (( i = 1; i < $#; i++ )); do
+    [[ "${argv[i]}" == --(today|date) ]] && REVIEW_DAY="${argv[i+1]}"
+  done
+  NETWORK_UNTIL+=(--waiting-dir "$SCRIPT_DIR/logs" --mode "$MODE" --review-day "$REVIEW_DAY")
+fi
+if ! /usr/bin/python3 "$NETWORK_READINESS" "${NETWORK_UNTIL[@]}" \
     --host github.com \
     --host wongchoi-dashboard.pages.dev \
     --host www.sportsbet.com.au; then
@@ -75,6 +95,7 @@ fi
 #
 # 舊版可能將新增場次寫入 repo；先遷移到 runtime cache，保留 dirty 檔待人處理。
 if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
+  SELF_UPDATE="$PROJECT_ROOT/.agents/scripts/wongchoi_self_update.py"
   MAPPING=".agents/skills/au_racing/data/sb_archive_meeting_ids.json"
   WC_AU_CODE_UPDATE_WARNING=""
   export WC_AU_CODE_UPDATE_WARNING
@@ -87,27 +108,13 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
     fi
     rm -f "$MAP_SEED"
     WC_AU_CODE_UPDATE_WARNING="舊 meeting-ID mapping 已遷移至 cache；repo 仍有本機改動，請人手處理"
-  elif ! git fetch --quiet origin 2>/dev/null; then
-    WC_AU_CODE_UPDATE_WARNING="git fetch 失敗 —— 未能核實 production code 係咪最新，今次用現有版本"
-  else
-    AHEAD=0
-    BEHIND=0
-    COUNTS="$(git rev-list --left-right --count HEAD...origin/main 2>/dev/null || true)"
-    if [ -n "$COUNTS" ]; then
-      read -r AHEAD BEHIND <<< "$COUNTS"
-    fi
-    if [ "$BEHIND" -eq 0 ] 2>/dev/null; then
-      :
-    elif [ "$AHEAD" -gt 0 ] 2>/dev/null; then
-      WC_AU_CODE_UPDATE_WARNING="production branch 已分叉（ahead ${AHEAD} / behind ${BEHIND}），無法自動 fast-forward"
-    elif ! git merge --ff-only --quiet origin/main 2>/dev/null; then
-      WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
-    fi
-  fi
-  if [ -n "$WC_AU_CODE_UPDATE_WARNING" ]; then
     print -r -- "⚠️ $WC_AU_CODE_UPDATE_WARNING" >&2
+  else
+    # 同其他 wrapper 共用一套更新：一次揸鎖做晒。警告會自己印去 stderr，呢度攞埋交畀排程。
+    WC_AU_CODE_UPDATE_WARNING="$(/usr/bin/python3 "$SELF_UPDATE" --print-warning "$PROJECT_ROOT")" \
+      || WC_AU_CODE_UPDATE_WARNING="自動更新程式行唔到 —— 未能核實 production code 係咪最新，今次用現有版本"
   fi
   print -r -- "▶ 版本 $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD))"
 fi
 
-exec /usr/bin/python3 "$CONTROL_PLANE" --domain au --mode "$MODE" "$@"
+exec /usr/bin/python3 "$CONTROL_PLANE" --domain au --mode "$MODE" "${RUN_DAY[@]}" "$@"

@@ -1,6 +1,7 @@
 """Synthetic tests for dev_pack_census.py and dev_pack_verifier.py (PR2a/PR2b)."""
 from __future__ import annotations
 
+import errno
 import concurrent.futures
 import hashlib
 import json
@@ -2281,3 +2282,92 @@ def test_pr2d3_ra_witness_real_file_sha_inode_and_limits(tmp_path):
     )
     assert dev_pack_census.SUPPORTED_DOMAINS == ()
     assert dpv.dev_pack_pit.SUPPORTED_PIT_DOMAINS == ()
+
+
+def test_lock_creation_survives_the_macos_race_but_not_a_removed_directory(tmp_path):
+    flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
+    folder = tmp_path / 'locks'
+    folder.mkdir()
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            for i in range(200):
+                jobs = [pool.submit(dpv._open_lock_at, f'{i}.lock', flags, fd) for _ in range(6)]
+                concurrent.futures.wait(jobs)
+                for job in jobs:
+                    if job.exception() is None:
+                        os.close(job.result())
+                assert [job.exception() for job in jobs] == [None] * 6
+        for path in folder.iterdir():
+            path.unlink()
+        folder.rmdir()
+        with pytest.raises(FileNotFoundError):
+            dpv._open_lock_at('gone.lock', flags, fd)
+    finally:
+        os.close(fd)
+
+
+def _fake_open(monkeypatch, errors, match=lambda name: True):
+    """頭 len(errors) 次開鎖檔拋假錯誤，之後照開；唔使靠 macOS 真撞車。回傳每次開鎖嘅名。"""
+    real, calls, left = os.open, [], list(errors)
+
+    def fake(name, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is None or not match(name):
+            return real(name, flags, mode, dir_fd=dir_fd)
+        calls.append(name)
+        if left:
+            raise left.pop(0)
+        return real(name, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(dpv.os, 'open', fake)
+    monkeypatch.setattr(dpv.time, 'sleep', lambda _seconds: None)
+    return calls
+
+
+@pytest.mark.parametrize('error,times,calls_wanted,raises', [
+    (errno.ENOENT, 0, 1, None),
+    (errno.ENOENT, 3, 4, None),
+    (errno.ENOENT, 49, 50, None),                  # 最後一次先成功
+    (errno.ENOENT, 80, 50, FileNotFoundError),     # 資料夾真係冇咗：有限次之後照拋
+    (errno.ELOOP, 80, 1, OSError),                 # symlink 鎖檔即刻拒絕，唔准重試
+    (errno.EACCES, 80, 1, PermissionError),
+])
+def test_lock_open_retries_only_a_missing_file(tmp_path, monkeypatch, error, times, calls_wanted, raises):
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        calls = _fake_open(monkeypatch, [OSError(error, 'fake') for _ in range(times)])
+        flags = os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW
+        if raises:
+            with pytest.raises(raises) as caught:
+                dpv._open_lock_at('x.lock', flags, fd)
+            assert caught.value.errno == error
+        else:
+            os.close(dpv._open_lock_at('x.lock', flags, fd))
+        assert len(calls) == calls_wanted
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize('own_lock', [False, True])
+def test_publish_survives_the_lock_race_and_still_refuses_a_symlink_lock(tmp_path, monkeypatch, own_lock):
+    ctx, att, raw = _make_signed_verified_au_attestation(tmp_path / 'att_ctx')
+    monkeypatch.setattr(dpv.dev_pack_census, 'SUPPORTED_DOMAINS', ('au',))
+    monkeypatch.setattr(dpv.dev_pack_pit, 'SUPPORTED_PIT_DOMAINS', ('au',))
+    target = tmp_path / 'packs' / 'au.verification.json'
+    target.parent.mkdir()
+    lock = tmp_path / 'locks' / 'au.lock' if own_lock else target.parent / f'.{target.name}.lock'
+    lock.parent.mkdir(exist_ok=True)
+
+    def publish():
+        return dpv._publish_verified_attestation(
+            target, raw, domain='au', attestation=att, control_root=ctx['ctl'],
+            allowed_roots=(ctx['data_root'],), lock_path=lock if own_lock else None,
+        )
+
+    lock.symlink_to(tmp_path / 'elsewhere')
+    with pytest.raises(dpv.AttestationCollision, match='symlink lock file'):
+        publish()
+    assert not target.exists() and not (tmp_path / 'elsewhere').exists()
+    lock.unlink()
+    calls = _fake_open(monkeypatch, [FileNotFoundError(errno.ENOENT, 'fake')] * 2, lambda name: name == lock.name)
+    assert publish() == 'published' and len(calls) == 3

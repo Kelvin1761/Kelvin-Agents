@@ -4,6 +4,7 @@ One first formal or steady research candidate per date/game. Never reprice a rec
 The market ledger supplies only verified final outcomes, never recommendations.
 """
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -698,6 +699,56 @@ def _ou_sgm_baseline(roots, ledger_root, records, filename):
         return None
 
 
+def _sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _ledger_rows(path, day, cache_dir):
+    """逐行讀盤口帳，只交出當日嘅賽果同「冇預測」行（I208）。
+
+    九成幾係盤口行，但壞行一定要發現，所以唔可以按字串跳過。改為記住「成個檔逐 byte 一樣、
+    之前已經逐行解讀過而且冇壞行」嘅結果：對得返 sha256 先用快取，差一個 byte 都由頭逐行解讀。
+    壞帳、讀緊時有人寫入都唔會入快取；快取壞咗或者寫唔到就當冇快取。
+    """
+    digest = _sha256(path)
+    cache_path = Path(cache_dir) / f'{day}.json'
+    try:
+        cached = json.loads(cache_path.read_text(encoding='utf-8'))
+        rows = cached['rows']
+        if (cached['ledger_sha256'] == digest
+                and cached['rows_sha256'] == hashlib.sha256(json.dumps(rows).encode()).hexdigest()):
+            yield from rows
+            return
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    kept = []
+    # Stream large all-market ledgers; only small settlement rows survive.
+    with path.open(encoding='utf-8') as stream:
+        for line in stream:
+            row = json.loads(line)
+            if row.get('target_date') == day and row.get('row_type') in ('settlement', 'no_prediction'):
+                kept.append(row)
+                yield row
+    temporary = cache_path.with_name(f'.{day}.{os.getpid()}.tmp')
+    try:
+        if _sha256(path) != digest:
+            return
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps({
+            'ledger_sha256': digest, 'rows': kept,
+            'rows_sha256': hashlib.sha256(json.dumps(kept).encode()).hexdigest()}), encoding='utf-8')
+        os.replace(temporary, cache_path)
+    except OSError:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+
+
 def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
                    cards_only=False, target_date=None):
     """Reuse publication and settlement checks for date-local operational readers.
@@ -730,18 +781,12 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
         try:
-            # Stream large all-market ledgers; only small settlement rows survive.
-            with path.open(encoding='utf-8') as stream:
-                for line in stream:
-                    row = json.loads(line)
-                    if row.get('target_date') != day:
-                        continue
-                    if row.get('row_type') == 'no_prediction':
-                        excluded.add(row.get('game_tag'))
-                    elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit','miss','void'}
-                          and _verified_settlement(row)):
-                        settlements.setdefault(_key(row.get('game_tag'), row), row)
-                        actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
+            for row in _ledger_rows(path, day, Path(cache_dir or ledger_root / 'reports') / 'nba-ledger-rows'):
+                if row['row_type'] == 'no_prediction':
+                    excluded.add(row.get('game_tag'))
+                elif row.get('outcome') in {'hit','miss','void'} and _verified_settlement(row):
+                    settlements.setdefault(_key(row.get('game_tag'), row), row)
+                    actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, AttributeError):
