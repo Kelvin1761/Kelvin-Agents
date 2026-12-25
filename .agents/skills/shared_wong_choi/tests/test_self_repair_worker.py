@@ -172,7 +172,7 @@ def test_no_quota_stops_processing_the_day(env):
     packet('second')
     fake = FakeRunner(quota=False)
     assert [result['status'] for result in make(fake).run_day()] == ['no_quota']
-    assert len(fake.calls) == 1
+    assert all('route' in cmd for cmd in fake.calls) and sum('heavy' in cmd for cmd in fake.calls) == 1
 
 
 def test_no_reviewer_quota_stops_processing_the_day(env):
@@ -1265,3 +1265,139 @@ def test_duplicate_first_case_lets_the_next_rescue_run(env, monkeypatch):
     outcomes = iter([{'status': 'duplicate'}, {'status': 'ready'}])
     monkeypatch.setattr(w, 'process', lambda *args, **kwargs: next(outcomes))
     assert w.rescue()['status'] == 'ready'
+
+
+class Routes(FakeRunner):
+    """照 codex_delegate.route 真實輸出格式逐項派；claude -p 就當 Sonnet 寫手。"""
+    def __init__(self, heavy=('sonnet', 'claude'), edit=('sonnet', 'claude'), review=('review', 'codex'),
+                 luna_edits=None, claude=None, **kwargs):
+        super().__init__(**kwargs)
+        self.table = {'heavy': heavy, 'edit': edit, 'review': review}
+        self.luna_edits, self.claude, self.dirty = luna_edits, claude, ''
+
+    def ran(self, role):
+        return [c for c in self.calls if c[0] == role or 'run' in c and c[c.index('run') + 1] == role]
+
+    def __call__(self, cmd, cwd=None, timeout=None):
+        if 'route' in cmd:
+            self.calls.append(cmd)
+            role, provider = self.table[cmd[cmd.index('route') + 1]]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'role': role, 'provider': provider}), '')
+        if '--porcelain' in cmd:
+            self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, self.dirty, '')
+        if cmd[0] == 'claude':
+            self.calls.append(cmd)
+            if self.claude is not None:
+                return self.claude
+            self.writer += 1
+            (self.wt / 'tests').mkdir(exist_ok=True)
+            (self.wt / 'tests/test_fix.py').write_text('def test_fix(): pass\n')
+            reply = 'EXPECTED_RESULT: works\nREGRESSION_TEST: tests/test_fix.py::test_fix'
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({'is_error': False, 'result': reply}), '')
+        if 'run' in cmd and 'chore' in cmd:
+            if self.luna_edits is not None:
+                self.calls.append(cmd)
+                self.dirty = self.luna_edits
+                return subprocess.CompletedProcess(cmd, 1, '', 'timeout')
+            done = super().__call__(['grunt' if x == 'chore' else x for x in cmd], cwd=cwd, timeout=timeout)
+            self.calls[-1] = cmd
+            return done
+        if 'run' in cmd and 'b_review' in cmd:
+            done = super().__call__(['review' if x == 'b_review' else x for x in cmd], cwd=cwd, timeout=timeout)
+            self.calls[-1] = cmd
+            return done
+        return super().__call__(cmd, cwd=cwd, timeout=timeout)
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    monkeypatch.setattr(worker.shutil, 'which', lambda name, *a, **k: '/bin/' + name)
+
+
+def test_sonnet_writes_when_terra_and_gemini_have_no_quota(env, claude):
+    packet, make, control, day = env
+    fake = Routes()
+    result = make(fake).process(*packet())
+    assert result['status'] == 'ready' and result['writer'] == 'sonnet'
+    command, = fake.ran('claude')
+    tools = command[command.index('--tools') + 1:command.index('--disallowedTools')]
+    assert tools == ['Read', 'Grep', 'Glob', 'Edit', 'Write'] and '--strict-mcp-config' in command
+    assert command[command.index('--setting-sources') + 1] == 'user'
+    entry, = json.loads((control / 'self_repair/worker-state.json').read_text())['attempts']
+    assert entry['sonnet'] is True and entry['date'] == day.isoformat()
+
+
+def test_sonnet_takes_one_incident_a_day_but_both_of_its_rounds(env, claude):
+    packet, make, _, _ = env
+    fake = Routes(reviews=('FIX', 'SHIP'))
+    assert make(fake).process(*packet('first'))['status'] == 'ready' and len(fake.ran('claude')) == 2
+    assert make(fake).process(*packet('second'))['status'] == 'no_quota'
+    assert len(fake.ran('claude')) == 2
+
+
+@pytest.mark.parametrize('review', [('opus', ''), ('agy_opus', 'agy')])
+def test_sonnet_does_not_start_without_an_independent_reviewer(env, claude, review):
+    packet, make, _, _ = env
+    fake = Routes(review=review)
+    assert make(fake).process(*packet())['status'] == 'no_quota' and not fake.ran('claude')
+
+
+def test_sonnet_needs_the_claude_program(env, monkeypatch):
+    packet, make, _, _ = env
+    monkeypatch.setattr(worker.shutil, 'which', lambda name, *a, **k: None if name == 'claude' else '/bin/' + name)
+    fake = Routes()
+    assert make(fake).process(*packet())['status'] == 'no_quota' and not fake.ran('claude')
+
+
+@pytest.mark.parametrize('answer', [(1, 'limit reached'), (0, 'not json'), (0, '{"is_error": true, "result": "usage limit"}'),
+                                    (0, '{"result": ""}')])
+def test_a_broken_sonnet_run_is_retried_another_day(env, claude, answer):
+    packet, make, _, _ = env
+    fake = Routes(claude=subprocess.CompletedProcess([], answer[0], answer[1], ''))
+    result = make(fake).process(*packet())
+    assert result['status'] == 'needs_opus' and result['interrupted'] is True
+
+
+def test_luna_writes_before_sonnet_and_is_told_to_use_codex(env, claude):
+    packet, make, _, _ = env
+    fake = Routes(edit=('chore', 'codex'))
+    result = make(fake).process(*packet())
+    assert result['status'] == 'ready' and result['writer'] == 'chore' and not fake.ran('claude')
+    command, = fake.ran('chore')
+    assert command[command.index('--provider') + 1] == 'codex'
+
+
+@pytest.mark.parametrize('edits, status, writers', [('', 'ready', 1), (' M half.py', 'needs_opus', 0)])
+def test_sonnet_replaces_a_dead_luna_only_when_nothing_was_changed(env, claude, edits, status, writers):
+    packet, make, _, _ = env
+    fake = Routes(edit=('chore', 'codex'), luna_edits=edits)
+    assert make(fake).process(*packet())['status'] == status
+    assert len(fake.ran('claude')) == writers
+
+
+def test_neon_reviews_when_codex_is_out_but_never_its_own_family(env, claude):
+    packet, make, _, _ = env
+    neon = ('b_review', 'gemini')
+    fake = Routes(review=neon)
+    assert make(fake).process(*packet('sonnet'))['status'] == 'ready' and fake.ran('b_review')
+    fake = Routes(heavy=('grunt', 'codex'), review=neon)
+    assert make(fake).process(*packet('terra'))['status'] == 'ready' and fake.ran('b_review')
+    assert make(Routes(review=neon)).quota('review', 'work') is None
+    assert make(Routes(review=neon)).quota('review') is None
+
+
+@pytest.mark.parametrize('outcomes, status, waiting', [
+    ([{'status': 'no_quota'}], 'waiting_quota', 1),
+    ([{'status': 'needs_opus', 'reason': 'no reviewer quota'}, {'status': 'ready'}], 'waiting_quota', 1),
+    ([{'status': 'ready'}, {'status': 'daily_limit'}], 'succeeded', 0),
+    ([{'status': 'no_quota'}, {'status': 'error'}], 'failed', 1)])
+def test_the_run_record_says_it_is_waiting_for_quota(tmp_path, monkeypatch, outcomes, status, waiting):
+    class Fake:
+        def __init__(self, *a, **k): pass
+        def run_day(self): return outcomes
+    monkeypatch.setattr(worker, 'tool_env', lambda: [])
+    monkeypatch.setattr(worker, 'Worker', Fake)
+    assert worker.main(['--control', str(tmp_path)]) == int(status == 'failed')
+    latest = json.loads((tmp_path / 'self_repair/worker-latest.json').read_text())
+    assert (latest['status'], latest['waiting_quota']) == (status, waiting)

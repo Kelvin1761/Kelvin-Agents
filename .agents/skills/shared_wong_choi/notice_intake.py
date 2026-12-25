@@ -124,6 +124,11 @@ def observations(control, now):
     return [_bundle(*row) for row in rows], complete
 
 
+def waiting_quota(outcome):
+    """所有模型都冇額度而停低：額度返嚟會再試。"""
+    return outcome.get('status') == 'no_quota' or str(outcome.get('reason')).startswith(('no quota', 'no reviewer quota'))
+
+
 def retryable(outcome):
     """未真正有結果：冇額度、工具失蹤、超時或者派工中斷，唔可以當修唔到。"""
     reason = str(outcome.get('reason'))

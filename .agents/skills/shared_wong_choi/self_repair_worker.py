@@ -3,7 +3,7 @@
 
 Opus policy: no offline fingerprint replay is required. Ready requires a red/green
 regression, a recorded job-freshness reading (the broken job is still red before release),
-relevant pytest and quick checks, a first-line Astra/Sol SHIP, and allowlisted files.
+relevant pytest and quick checks, a first-line Astra/Sol/Neon SHIP, and allowlisted files.
 Saved candidates are monitored after release.
 """
 from __future__ import annotations
@@ -401,23 +401,90 @@ class Worker:
             raise RuntimeError(f'command failed ({result.returncode}): {args[0]}: {(result.stderr or result.stdout)[-1000:]}')
         return result.stdout
 
-    def quota(self, task):
+    def route(self, task):
         output = self.command([sys.executable, self.delegate, 'route', task, '--json'])
         try:
-            route = json.loads(output.splitlines()[-1])
-        except (ValueError, IndexError) as exc:
+            found = json.loads(output.splitlines()[-1])
+            return found.get('role'), found.get('provider')
+        except (ValueError, IndexError, AttributeError) as exc:
             raise RuntimeError('route output invalid') from exc
-        allowed = ('grunt', 'work') if task == 'heavy' else ('review', 'review_sol')
-        role = route.get('role')
-        providers = ('codex', 'gemini') if task == 'heavy' else ('codex',)
-        return role if role in allowed and route.get('provider') in providers else None
+
+    def quota(self, task, writer=None):
+        """派工表而家揀得邊個。覆核後備 Neon 唔准覆核自己家族（Gemini 寫手）嘅改動。"""
+        found = self.route(task)
+        if task == 'heavy':
+            allowed = {(role, provider) for role in ('grunt', 'work') for provider in ('codex', 'gemini')}
+        else:
+            allowed = {('review', 'codex'), ('review_sol', 'codex')} | (
+                {('b_review', 'gemini')} if writer in ('grunt', 'chore', 'sonnet') else set())
+        return found[0] if found in allowed else None
+
+    def pick_writer(self, incident_id):
+        """Terra／Gemini → Luna → Sonnet。Sonnet 每日最多一單，冇獨立覆核額度就唔開工。"""
+        role = self.quota('heavy')
+        if role:
+            return role
+        if self.route('edit') == ('chore', 'codex'):
+            return 'chore'
+        return 'sonnet' if self.sonnet_free(incident_id) else None
+
+    def sonnet_free(self, incident_id):
+        if shutil.which('claude') is None or not self.quota('review', 'sonnet'):
+            return False
+        return not any(item.get('sonnet') and item['date'] == self.today.isoformat() and item['incident_id'] != incident_id
+                       for item in self.attempts())
+
+    def attempts(self):
+        try:
+            return json.loads((self.root / 'worker-state.json').read_text(encoding='utf-8'))['attempts']
+        except FileNotFoundError:
+            return []
+
+    def write_candidate(self, role, wt, prompt, artifact, incident_id):
+        """寫手開工。Luna 自己壞咗而又未改過檔，即刻轉 Sonnet；改到一半就照舊當中斷。回 (實際寫手, 答覆)。"""
+        if role == 'chore':
+            try:
+                return role, self.delegate_run(role, wt, prompt, artifact)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                if (self.command(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=wt).strip()
+                        or not self.sonnet_free(incident_id)):
+                    raise
+                role = 'sonnet'
+        if role != 'sonnet':
+            return role, self.delegate_run(role, wt, prompt, artifact)
+        attempts = self.attempts()
+        for item in attempts:      # 落盤先開工：中途斷電都當用咗今日嗰單
+            if item['incident_id'] == incident_id and item['date'] == self.today.isoformat():
+                item['sonnet'] = True
+        atomic_json(self.root / 'worker-state.json', {'attempts': attempts})
+        return role, self.sonnet_run(wt, prompt, artifact)
+
+    def sonnet_run(self, wt, prompt, artifact):
+        """只可以讀同改呢個 worktree 嘅檔：冇 shell、冇上網、冇 MCP、唔載 project hook。測試由維修員自己跑。"""
+        artifact.with_suffix('.prompt.txt').write_text(prompt, encoding='utf-8')
+        output = self.command(['claude', '-p', prompt, '--model', 'sonnet', '--permission-mode', 'acceptEdits',
+                               '--output-format', 'json', '--strict-mcp-config', '--setting-sources', 'user',
+                               '--tools', 'Read', 'Grep', 'Glob', 'Edit', 'Write',
+                               '--disallowedTools', 'Bash', 'NotebookEdit', 'WebFetch', 'WebSearch'], cwd=wt, timeout=1900)
+        try:
+            data = json.loads(output)
+            reply = str(data.get('result') or '').strip()
+            broken = data.get('is_error') or not reply
+        except (ValueError, AttributeError) as exc:
+            raise RuntimeError('command failed: claude: output invalid') from exc
+        if broken:
+            raise RuntimeError('command failed: claude: ' + (reply or 'empty reply')[-500:])
+        artifact.with_suffix('.output.txt').write_text(reply, encoding='utf-8')
+        return reply
 
     def delegate_run(self, role, wt, prompt, artifact):
         prompt_path = artifact.with_suffix('.prompt.txt')
         output_path = artifact.with_suffix('.output.txt')
         prompt_path.write_text(prompt, encoding='utf-8')
         output_path.unlink(missing_ok=True)
-        self.command([sys.executable, self.delegate, 'run', role, '--cd', wt, '--prompt-file', prompt_path,
+        # Luna 嘅 chore 預設走 Gemini；呢度係 Gemini 冇額度先用到，要指明 Codex。
+        provider = ['--provider', 'codex'] if role == 'chore' else []
+        self.command([sys.executable, self.delegate, 'run', role, *provider, '--cd', wt, '--prompt-file', prompt_path,
                       '--out', output_path, '--title', 'self-repair candidate', '--timeout', '1800', '--no-agy-refs'], timeout=1900)
         result = output_path.read_text(encoding='utf-8').strip()
         if not result:
@@ -593,7 +660,7 @@ class Worker:
             if len(used) >= self.daily_limit or not new and sum(not item.get('new') for item in used) >= old_limit:
                 return {**result, 'status': 'daily_limit'}
             try:
-                if not self.quota('heavy'):
+                if not self.pick_writer(incident_id):
                     return {**result, 'status': 'no_quota'}
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                 return {**result, 'status': 'no_quota', 'reason': str(exc)}
@@ -712,11 +779,11 @@ class Worker:
                        + json.dumps({key: str(run_log.redact_all(prior.get(key, '')))[-6000:] for key in ('reason', 'reviews', 'tests', 'writer_reply')},
                                     ensure_ascii=False, indent=2))
         for attempt in (1, 2):
-            writer = self.quota('heavy')
+            writer = self.pick_writer(result['incident_id'])
             if not writer:
                 return self.finish(result, 'needs_opus', reason='no quota for repair')
-            reply = self.delegate_run(writer, wt, prompt, artifacts / f'writer-{attempt}')
-            result['writer_reply'] = reply
+            writer, reply = self.write_candidate(writer, wt, prompt, artifacts / f'writer-{attempt}', result['incident_id'])
+            result.update(writer=writer, writer_reply=reply)
             first = reply.splitlines()[0].strip()
             if first.startswith('NO_FIX:'):
                 reason = first[len('NO_FIX:'):].strip()
@@ -739,7 +806,7 @@ class Worker:
                              'standalone line CONTENT_RULES: OK; otherwise do not SHIP. '
                              'Give exactly one standalone verdict line: SHIP, FIX, or BLOCK; explain findings.\n'
                              + diff)
-            reviewer = self.quota('review')
+            reviewer = self.quota('review', writer)
             if not reviewer:
                 return self.finish(result, 'needs_opus', reason='no reviewer quota')
             try:
@@ -748,11 +815,12 @@ class Worker:
                     result['reviews'].append(review)
                     raise RuntimeError('review has no unambiguous verdict')
             except (RuntimeError, OSError, subprocess.TimeoutExpired):
-                if reviewer == 'review_sol':
+                if reviewer != 'review':
                     raise
-                if self.quota('review') != 'review_sol':
+                backup = self.quota('review', writer)
+                if backup not in ('review_sol', 'b_review'):
                     return self.finish(result, 'needs_opus', reason='no quota for Sol fallback')
-                review = self.delegate_run('review_sol', wt, review_prompt, artifacts / f'review-sol-{attempt}')
+                review = self.delegate_run(backup, wt, review_prompt, artifacts / f"{backup.replace('_', '-')}-{attempt}")
             result['reviews'].append(review)
             if self.changes(wt, base) != (files, diff):
                 raise RuntimeError('worktree changed during review')
@@ -767,7 +835,7 @@ class Worker:
             tests = [f for f in files if Path(f).name.startswith('test_') and f.endswith('.py') and (wt / f).is_file()]
             if not tests:
                 raise RuntimeError('no changed regression test; cannot verify candidate')
-            if not self.quota('review'):
+            if not self.quota('review', writer):
                 return self.finish(result, 'needs_opus', reason='no quota before verification')
             try:
                 reach = scoring_dependencies(wt, base)
@@ -789,7 +857,7 @@ class Worker:
             self.regression(wt, base, files, reply, result)
             self.freshness(wt, bundle.get('label'), result)
             for command in ([sys.executable, '-m', 'pytest', '-q', *tests], ['./檢查.sh', '--quick']):
-                if not self.quota('review'):
+                if not self.quota('review', writer):
                     return self.finish(result, 'needs_opus', reason='no quota before verification')
                 proc = self.runner(command, cwd=wt, timeout=3600)
                 result['tests'].append({'command': command, 'returncode': proc.returncode,
@@ -798,7 +866,7 @@ class Worker:
                     raise RuntimeError(f'test failed ({proc.returncode}): {command[0]}')
             if self.changes(wt, base) != (files, diff):
                 raise RuntimeError('worktree changed during tests')
-            if not self.quota('review'):
+            if not self.quota('review', writer):
                 return self.finish(result, 'needs_opus', reason='no quota after verification')
             result.update(changed_files=files, diff=diff, base_commit=base, review=review)
             # 主排程檔（tier 2）由 saver 嘅 Opus 用更嚴條件收貨，唔使等人（Kelvin 2026-12-23：要全自動）。
@@ -974,9 +1042,7 @@ class Worker:
                         and not notice_intake.retryable(outcome)):
                     atomic_json(notice_intake.done_marker(path), {'status': outcome['status'],
                                                                  'incident_id': outcome.get('incident_id')})
-                if (outcome['status'] == 'no_quota'
-                        or str(outcome.get('reason', '')).startswith('no quota')
-                        or outcome.get('reason') == 'no reviewer quota'):
+                if notice_intake.waiting_quota(outcome):
                     break
             except (OSError, ValueError, KeyError) as exc:
                 results.append({'triage': str(path), 'status': 'error', 'reason': str(exc)})
@@ -1136,7 +1202,10 @@ def main(argv=None):
             raise RuntimeError('missing tools: ' + ', '.join(missing))
         results = Worker(args.repo, args.control, args.worktree_root, today=args.date, daily_limit=args.daily_limit).run_day()
         failed = any(r['status'] == 'error' for r in results)
-        summary = {'status': 'failed' if failed else 'succeeded', 'results': results}
+        # 有單而全部模型都冇額度：照實寫「等額度」，唔好扮做完。額度返嚟下一轉會自動再試。
+        waiting = sum(notice_intake.waiting_quota(r) for r in results)
+        summary = {'status': 'failed' if failed else 'waiting_quota' if waiting else 'succeeded',
+                   'waiting_quota': waiting, 'results': results}
     except Exception as exc:
         summary = {'status': 'failed', 'reason': str(exc)}
         failed = True
