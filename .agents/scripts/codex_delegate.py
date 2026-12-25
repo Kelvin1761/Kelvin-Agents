@@ -349,6 +349,11 @@ def _gemini_quota_error(text: str) -> bool:
         "resource_exhausted", "resource has been exhausted", "quota exceeded", "exceeded your", "rate limit"))
 
 
+def quota_failure(error: str | None) -> bool:
+    """撞額度（Gemini 429、Codex usage limit）唔等於模型壞。"""
+    return bool(error) and (_gemini_quota_error(error) or "usage limit" in error.lower())
+
+
 # ── 額度 ────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -1177,14 +1182,14 @@ _CALLER_FAULT = ("headless mode cannot prompt", "被拒動作", "auto-denied")
 
 
 def caller_fault(error: str | None) -> bool:
-    """brief 叫模型做佢冇權做嘅嘢（讀 workspace 以外、行命令）＝ 派工嗰邊錯，唔係模型壞（2026-11-26 誤報）。"""
-    return bool(error) and any(k in error for k in _CALLER_FAULT)
+    """唔關模型事嘅失敗：brief 叫佢做冇權做嘅嘢（2026-11-26 誤報），或者撞額度。"""
+    return quota_failure(error) or (bool(error) and any(k in error for k in _CALLER_FAULT))
 
 
 def note_run_health(model: str, ok: bool, error: str | None, entries: list[dict] | None = None,
                     fault: bool | None = None, suppress_notification: bool = False) -> None:
     """每次委派之後：同一個模型連續 HEALTH_FAIL_STREAK 次失敗 → 報一次；之後成功 → 報恢復。
-    權限被拒（caller_fault）唔計：唔當失敗、亦唔打斷連續失敗。"""
+    權限被拒同撞額度（caller_fault）唔計：唔當失敗、亦唔打斷連續失敗。"""
     if os.environ.get("WC_SKIP_RUN_HEALTH") == "1":  # 健康探測自己處理結果
         return
     if not ok and (caller_fault(error) if fault is None else fault):
@@ -1261,7 +1266,14 @@ PROBES = [  # (標籤, run 參數)：每日一次，最平設定
     ("Astra", ["design", "--effort", "low"]),
     ("Hydrogen", ["quick", "--provider", "gemini", "--effort", "low"]),
     ("Helium", ["quick", "--provider", "gemini", "--effort", "low"]),
+    ("Neon", ["quick", "--provider", "gemini", "--effort", "low"]),
 ]
+
+
+def _model_base(model: str) -> str:
+    """Gemini slug 去走 effort；探測只用最平 effort，恢復就要認返同一個模型嘅其他 effort。"""
+    m = _GEMINI_SLUG.match(model)
+    return model[:m.start(3)] if m else model
 
 
 CLAUDE_LOGIN_WARN_DAYS = 7
@@ -1350,9 +1362,11 @@ def cmd_health(args) -> int:
             continue
         if r["status"] == "failed":
             models[model] = {"status": "bad", "since": time.time(), "error": r["detail"][:300], "alerted": True}
-        elif r["status"] == "ok" and models.get(model, {}).get("status") == "bad":
-            models[model] = {"status": "ok", "since": time.time()}
-            recovered.append(r["model"])
+        elif r["status"] == "ok":
+            same = [m for m, v in models.items() if v.get("status") == "bad" and _model_base(m) == _model_base(model)]
+            models.update({m: {"status": "ok", "since": time.time()} for m in same})
+            if same:
+                recovered.append(r["model"])
     _save_health(state)
     if failed:
         alert("⚠️ 每日模型探測：" + "、".join(r["model"] for r in failed) + " 唔正常\n"
@@ -1413,7 +1427,7 @@ def _probe_once() -> list[dict]:
         repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=repo, capture_output=True)
         for label, argv in PROBES:
-            if label in ("Hydrogen", "Helium"):
+            if "gemini" in argv:
                 tier = label.lower()
                 slugs = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == tier]
                 argv = [*argv, "--model", latest_gemini("low", slugs=slugs, tier=tier)]
@@ -1422,11 +1436,12 @@ def _probe_once() -> list[dict]:
                    "--title", f"健康探測 {label}", "--out", str(Path(tmp) / f"{label}.md")]
             try:
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=420, env=child_env)
-                rc, err = proc.returncode, (proc.stderr or proc.stdout).strip()[-200:]
+                rc, full = proc.returncode, (proc.stderr or proc.stdout).strip()
             except subprocess.TimeoutExpired:
-                rc, err = 1, "探測逾時"
-            # rc 3 = 額度唔准派（跳過）；但 CLI 唔喺 PATH 係壞咗，唔係額度
-            status = "ok" if rc == 0 else ("skipped" if rc == 3 and "唔喺 PATH" not in err else "failed")
+                rc, full = 1, "探測逾時"
+            err = full[-200:]
+            # rc 3 = 額度唔准派、或者跑到一半撞額度（跳過）；但 CLI 唔喺 PATH 係壞咗，唔係額度
+            status = "ok" if rc == 0 else ("skipped" if (rc == 3 or quota_failure(full)) and "唔喺 PATH" not in err else "failed")
             try:
                 slug = _probe_slug(argv)
             except Exception:
@@ -1940,7 +1955,7 @@ def cmd_run_gemini(args) -> int:
         return 2
     tool = stage_hydrogen_ro(ro_dir, ro_roots)
     cmd += ["--settings", gemini_settings(tool)]
-    started = time.time()
+    started, clock = time.time(), time.monotonic()
     data: dict = {}
     error = None
     raw_error = ""
@@ -1983,12 +1998,12 @@ def cmd_run_gemini(args) -> int:
     except OSError as exc:
         error = f"OSError：{exc}"
     finally:
-        if error and time.time() - started >= args.timeout:      # agy 自己到 --print-timeout 收工，一樣係逾時
-            args._timed_out = True
         shutil.rmtree(brief_dir, ignore_errors=True)
         shutil.rmtree(ro_dir, ignore_errors=True)
     reply = str(data.get("response") or "").strip()
     ok = error is None and bool(reply)
+    if not ok and time.monotonic() - clock >= args.timeout:      # agy 自己到 --print-timeout 收工，一樣係逾時
+        args._timed_out = True
     changes = changed_files(cwd) if write else []
     if reply:
         try:
@@ -2084,20 +2099,18 @@ def _cmd_run(args) -> int:
             result = cmd_run_gemini(args)
             if os.environ.get("WC_MODEL_PROBE") == "1":
                 return result
-            if getattr(args, "_quota_tier", None) == "helium" and role != "b_review":
+            if getattr(args, "_quota_tier", None) == "helium" and role != "b_review" and not getattr(args, "_timed_out", False):
                 hydrogen = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == "hydrogen"]
                 if hydrogen:
                     args.model = latest_gemini(GEMINI_ROLES[role][0] if args.effort not in GEMINI_EFFORTS else args.effort, slugs=hydrogen, tier="hydrogen")
                     result = cmd_run_gemini(args)
                 else:
                     args._quota_tier = "hydrogen"
-            if getattr(args, "_quota_tier", None) != "hydrogen":
+            if getattr(args, "_quota_tier", None) != "hydrogen" or getattr(args, "_timed_out", False):      # 逾時唔換人
                 # Neon 跑到一半 429：--no-fallback 講明用唔到就係 3，同開工前冇額度一樣
                 return 3 if getattr(args, "no_fallback", False) and getattr(args, "_quota_tier", None) else result
             why_not = "Hydrogen 額度暫停"
         fallback = GEMINI_FALLBACK_ROLE.get(role)
-        if fallback is None and getattr(args, "_quota_tier", None):
-            return result
         if (fallback is None or getattr(args, "no_fallback", False)
                 or (args.provider == "gemini" and not getattr(args, "_quota_tier", None))):
             print(f"⛔ 唔派：{why_not}。", file=sys.stderr)

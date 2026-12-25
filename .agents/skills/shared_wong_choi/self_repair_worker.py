@@ -395,9 +395,9 @@ def refused(exc):
 def independent(record):
     """候選有記低邊個家族寫過，而覆核員唔屬於任何一個。冇記低 = 唔知，當唔獨立。"""
     families = record.get('writer_families')
-    if not isinstance(families, list) or not all(family in WRITERS.values() for family in families):
+    if not isinstance(record.get('reviewer'), str) or not isinstance(families, list) or not all(family in WRITERS.values() for family in families):
         return False
-    return bool(families) and REVIEWERS.get(record.get('reviewer')) not in (None, *families)
+    return bool(families) and REVIEWERS.get(record['reviewer']) not in (None, *families)
 
 
 class Worker:
@@ -1059,7 +1059,7 @@ class Worker:
                         and not notice_intake.retryable(outcome)):
                     atomic_json(notice_intake.done_marker(path), {'status': outcome['status'],
                                                                  'incident_id': outcome.get('incident_id')})
-                if notice_intake.waiting_quota(outcome):
+                if outcome['status'] == 'no_quota':      # 而家冇任何組合開到工；淨係一單中途冇額度，其他單照試
                     break
             except (OSError, ValueError, KeyError) as exc:
                 results.append({'triage': str(path), 'status': 'error', 'reason': str(exc)})

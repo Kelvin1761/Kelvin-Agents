@@ -201,8 +201,8 @@ def test_no_reviewer_quota_stops_processing_the_day(env):
 
     fake = NoReviewQuota()
     results = make(fake).run_day()
-    assert [r['reason'] for r in results] == ['no reviewer quota']
-    assert fake.writer == 1
+    assert [(r['status'], r.get('reason')) for r in results] == [('needs_opus', 'no reviewer quota'), ('no_quota', None)]
+    assert fake.writer == 1      # 第二單問過派工表就停，冇開工
 
 
 def test_modified_scoring_file_is_blocked(env):
@@ -1359,10 +1359,9 @@ def test_second_round_counts_the_first_writer(env):
 
 
 @pytest.mark.parametrize('rc, edited, ran, status', [
-    (1, False, ['work', 'grunt', 'b_review'], 'ready'), (3, False, ['work', 'grunt', 'b_review'], 'ready'),
-    (1, True, ['work'], 'needs_opus')])
+    (1, False, ['work', 'grunt', 'b_review'], 'ready'), (1, True, ['work'], 'needs_opus')])
 def test_next_writer_takes_over_only_from_an_untouched_tree(env, rc, edited, ran, status):
-    fake = Routes(heavy=[HELIUM, TERRA], review=[ASTRA, NEON], fail={'work': (rc, '429', edited)})
+    fake = Routes(heavy=[HELIUM, TERRA], review=[ASTRA, NEON], fail={'work': (rc, 'crash', edited)})
     result = _repair(env, fake)
     assert fake.ran() == ran and result['status'] == status
     assert result.get('writer_families') == (['codex'] if status == 'ready' else None)
@@ -1469,6 +1468,22 @@ def test_without_quota_the_day_stops_and_old_cases_are_not_tried(env):
     assert [r['status'] for r in w.run_day()][-1] == 'no_quota'
 
 
+def test_one_case_losing_its_reviewer_midway_does_not_stop_the_others(env):
+    """第一單 Neon 中途撞額度；派工表仲有 Helium＋Astra，第二單照做得。全部冇晒先停。"""
+    class NeonOut(Routes):
+        def __call__(self, cmd, cwd=None, timeout=None):
+            if 'run' in cmd and 'b_review' in cmd:
+                self.table = {'heavy': [HELIUM], 'edit': [], 'review': [ASTRA]}
+            return super().__call__(cmd, cwd, timeout)
+    from shared_wong_choi import notice_intake
+    for name in ('notice-a', 'notice-b'):
+        env[0](name)
+    fake = NeonOut(heavy=[TERRA], review=[NEON], fail={'b_review': (3, 'stop', False)})
+    results = env[1](fake).run_day()
+    assert [(r['status'], r.get('reason')) for r in results] == [('needs_opus', 'no reviewer quota'), ('ready', None)]
+    assert [p.name for p in notice_intake.unfinished(env[2] / 'self_repair')] == ['notice-a.triage.json']      # 冇額度嗰單留低
+
+
 def test_worker_reads_the_real_route_output(env, monkeypatch, capsys):
     """真 codex_delegate route：Astra／Sol 用爆、Gemini 有額度 → 要見到 Terra＋Neon 呢個組合。"""
     sys.path.insert(0, str(worker.REPO / '.agents/scripts'))
@@ -1527,8 +1542,8 @@ def real(env, tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(value))
     ran = []
 
-    def make(codex='exit 1', agy='exit 1'):
-        for name, body in {'codex': f'[ "$1" = exec ] || exit 1\n{codex}', 'agy': f'[ "$1" = -p ] || exit 1\n{agy}'}.items():
+    def make(codex='exit 1', agy='exit 1', models=''):
+        for name, body in {'codex': f'[ "$1" = exec ] || exit 1\n{codex}', 'agy': f'[ "$1" = models ] && printf "{models}"\n[ "$1" = -p ] || exit 1\n{agy}'}.items():
             (tools / name).write_text('#!/bin/sh\n' + body + '\n')
             (tools / name).chmod(0o755)
 
@@ -1572,6 +1587,33 @@ def test_neon_hitting_429_midway_is_quota_not_a_crash(real):
     assert w.review({'codex'}, tree, 'p', 'd', art.with_name('ROLE-1')) == (None, '') and ran == ['b_review']
 
 
+def test_both_gemini_writers_out_of_quota_waits_instead_of_using_codex_with_neon(real):
+    """Helium 同 Hydrogen 都 429，真派工表會連 Neon 一齊停，Terra 冇人審，所以要等；模型亦唔算壞。"""
+    make, tree, art, ran = real
+    w = make(agy="""echo '{"status": "ERROR", "error": "429 quota exceeded"}'; exit 1""",
+             models=r'gemini-helium-high\ngemini-4-hydrogen-high\ngemini-4-neon-xhigh\n')
+    assert w.pick_writer() == 'work'
+    assert w.write_candidate(set(), tree, 'task', art) == (None, '') and ran == ['work']
+    assert w.pick_writer() is None and w.pick_writer(sick=True) is None
+
+
+def test_a_real_writer_crash_hands_over_to_codex_with_neon(real):
+    make, tree, art, ran = real
+    codex = """while [ "$1" != -o ]; do shift; done; echo done > "$2"; echo '{"type": "turn.completed"}'"""
+    w = make(codex=codex)
+    assert w.write_candidate(set(), tree, 'task', art) == ('grunt', 'done') and ran == ['work', 'grunt']
+    assert w.reviewers({'codex'}) == ['b_review']
+
+
+def test_repeated_429_never_becomes_a_broken_model(real):
+    make, tree, art, ran = real
+    w = make(agy="""echo '{"status": "ERROR", "error": "429 quota exceeded"}'; exit 1""")
+    for _ in range(3):      # 每次都當冷卻完再撞
+        assert w.review({'codex'}, tree, 'p', 'd', art.with_name('ROLE-1')) == (None, '')
+        (art.parent / 'state/gemini_quota_neon.json').unlink()
+    assert ran == ['b_review'] * 3 and w.reviewers({'codex'}) == ['b_review']
+
+
 def test_a_broken_route_is_an_error_and_keeps_the_case(env):
     from shared_wong_choi import notice_intake
     packet, make, control, _ = env
@@ -1586,4 +1628,6 @@ def test_a_broken_route_is_an_error_and_keeps_the_case(env):
 def test_independence_needs_a_known_family_list():
     for families in ('gemini', ['unknown'], ['codex', 'unknown'], [['codex']], [], None):
         assert not worker.independent({'writer_families': families, 'reviewer': 'b_review'})
+    for reviewer in (['b_review'], {}, None):
+        assert not worker.independent({'writer_families': ['codex'], 'reviewer': reviewer})
     assert worker.independent({'writer_families': ['codex'], 'reviewer': 'b_review'})
