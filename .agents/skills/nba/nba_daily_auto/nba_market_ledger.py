@@ -246,9 +246,18 @@ def append_rows(root: Path, target_date: str, rows: Iterable[dict]) -> int:
             seen.add(key)
             fresh.append(row)
         if fresh:
+            # 上次寫到一半死機會冇咗尾行換行；補返先，新行先唔會黏住半截行一齊讀唔到。
+            torn = False
+            if path.is_file() and path.stat().st_size:
+                with path.open("rb") as tail:
+                    tail.seek(-1, os.SEEK_END)
+                    torn = tail.read(1) != b"\n"
             with path.open("a", encoding="utf-8") as handle:
+                if torn:
+                    handle.write("\n")
                 for row in fresh:
-                    handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n")
+                    # 純 ASCII（預設）：斷喺邊個 byte 都仲係合法文字，讀取先可以淨係跳過嗰行。
+                    handle.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
     return len(fresh)
