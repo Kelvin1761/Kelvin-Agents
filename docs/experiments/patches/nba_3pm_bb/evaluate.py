@@ -17,7 +17,7 @@ DRAWS = 1000
 SEED = 20261212
 LEDGER = Path.home() / 'WongChoiData' / 'NBA_Market_Eval' / 'ledger'
 REPORTS = Path.home() / 'WongChoiData' / 'NBA_Market_Eval' / 'reports'
-_JSON = sqlite3.connect(':memory:', check_same_thread=False)      # 只用嚟驗 JSON，唔掂任何檔
+_JSON = sqlite3.connect(':memory:')      # 只用嚟驗 JSON，唔掂任何檔；冇加鎖，只准單線程用
 
 
 def _key(row):

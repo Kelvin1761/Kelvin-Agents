@@ -1382,6 +1382,7 @@ class SelfRepair:
         key = u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
         message = cause.get("message") or u.get("reason") or ""
         message = re.sub(r"連續\s+\d+\s+輪撞鎖", "連續撞鎖", str(message))
+        message = re.sub(r"(開始咗|跑咗)\s*\d+(?:\.\d+)?\s*個鐘", r"\1 <n> 個鐘", message)      # 卡死嘅 run 每轉都會加
         message = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?", "<time>", message)
         message = re.sub(r"(?i)\bpid[=: ]+\d+", "pid=<pid>", message)
         # 只正規化暫存路徑（tmp／var/folders／外置 scratch），保留穩定檔名；支援引號／含空格路徑同暫存檔名。
@@ -1393,7 +1394,7 @@ class SelfRepair:
             # 低磁碟：餘量只供顯示，唔入指紋（其他告警嘅數值照計）。
             message = re.sub(r"\d+(?:\.\d+)?\s*(?:GB|MB|%)", "<n>", message)
         fp = hashlib.sha256(json.dumps([key, cause.get("error"), message, cause.get("exit"), cause.get("failed_step")], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-        severity = {"none": 0, "unknown": 0, "stale": 1, "partial": 2, "blocked": 2, "failed": 3}.get(cause.get("state"), 0)
+        severity = {"none": 0, "unknown": 0, "stale": 1, "partial": 2, "blocked": 2, "failed": 3, "interrupted": 3}.get(cause.get("state"), 0)
         return key, fp, severity
 
     def _send_outbox(self, summary_line: str) -> bool:

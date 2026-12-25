@@ -22,7 +22,7 @@
 - 狀態：`running`、`succeeded`、`failed`、`interrupted`；退出碼 0 但出精選或者 dashboard 失敗，寫 `partial`。退出碼同原本嘅錯誤冇變。
 - 狀態檔寫唔到：會寫入 log，夜班照跑，唔會蓋過原本錯誤。
 - `job_freshness.py` 優先讀狀態檔。被殺嘅 run（行程已死、PID 俾人重用、或者超過 4 個鐘未完）當 `interrupted`，報紅。
-- 狀態檔舊過共用 log 最後一次夜班，或者內容唔啱，就唔信佢，改睇 log 並報黃。
+- 狀態檔舊過共用 log 最後一次夜班，或者內容唔啱（包括冇開始時間），就唔信佢，改睇 log 並報黃。
 - 順帶效果：以前夜班停咗，共用 log 仍然日日俾其他班更新，所以永遠當新鮮；而家超過 26 個鐘會報紅。
 
 ### 3. NBA Bet Return「complete production snapshot unavailable」（第二輪之後嘅樣）
@@ -61,19 +61,36 @@ NBA `dormant` 點樣先算（全部要中）：
 
 `dormant` 本來就係 `job_freshness.py` 同自動維修識得嘅健康狀態，冇加新狀態。
 
-## 測試結果原文
+## 第三輪（第二輪覆核之後）
+
+先合併咗最新 main，冇衝突。覆核七點逐項：
+
+| 項目 | 處理 |
+|---|---|
+| 1 夜班卡死每半個鐘重發 | **修咗**：訊息照講「開始咗 4.6 個鐘」，計指紋時將鐘數換走，同一次卡死只發一次。舊有嗰句「跑咗 X 個鐘仲未完」有同一個毛病，同一行一齊修。嚴重度表補咗 `interrupted`，同 `failed` 一樣 |
+| 2 `giving up` 俾之後先完成嘅班遮住；`started_at` 冇驗 | **修咗**：改用開始時間比。`started_at` 要有、唔可以遲過完成時間；完成時間亦唔可以喺將來。揸住鎖嗰班自己失敗或者卡死，就照報紅，唔會因為「放棄」嗰行變返黃燈 |
+| 3 退款優惠舊測試讀到真 log | **修咗**：成個測試檔自動隔離 `LOG_DIR`。放一份假嘅 12-24 正式班紀錄入 checkout 重現過：舊測試 3 條紅，新測試全綠 |
+| 4 `steps` 型別；快照資料夾係捷徑 | **修咗**：`steps` 唔係一列物件就當未確認；快照資料夾係 symlink 就唔當「冇開過」 |
+| 5 抽樣日期 | **修咗**：只有冇呢欄、`null` 同空字串先當「冇日期」；`0`、`false`、`[]`、`{}` 同唔存在嘅日子（例如 2026-99-99）都會停 |
+| 6 快照標記有 NUL | **唔成立**：Python 3.9、3.11、3.12、3.13 逐個試過，`Path.is_dir()` 遇到 NUL 係回 `False`，唔會拋 `ValueError`，所以本來就會報 `SnapshotArchiveOffline`。冇改 code，加咗一條測試守住（舊 code 都係綠） |
+| 7 sqlite 線程檢查 | **修咗**：刪咗 `check_same_thread=False`，第日有人多線程用會即刻報錯。而家嘅追蹤表係邊個線程載入就邊個線程用，唔受影響 |
+
+除咗第 6 點，每項嘅新測試都喺舊 code 上面跑過係紅，改完先綠。
+
+## 測試結果原文（第三輪）
 
 ```
-nba_daily_auto/tests                                   1078 passed, 1 skipped, 1 warning, 47 subtests passed in 36.72s
-job_freshness＋self_repair*＋data_health＋offload        1 failed, 448 passed, 16 skipped in 13.12s
-tennis-wong-choi/tests                                 1 failed, 1017 passed in 38.81s
-raw_golden＋wongchoi_paths＋3pm_bb                      20 passed in 20.52s
+nba_daily_auto/tests                    1086 passed, 1 skipped, 1 warning, 47 subtests passed in 51.02s
+job_freshness＋self_repair*             357 passed in 17.77s
+data_health*＋offload*                  1 failed, 94 passed, 16 skipped in 10.54s
+tennis-wong-choi/tests                  1 failed, 1017 passed in 99.82s
+raw_golden＋wongchoi_paths              16 passed in 31.19s
 ruff（指定規則）                                       All checks passed!
 ```
 
 兩條紅喺原版 main 一樣紅：`test_data_health_daily.py::test_au_evening_analyse_discovery_and_missing_run`、
 網球 `test_round_backfill_copy.py::test_db_guard`（要 `/private/tmp`，雲端 Linux 冇呢個路徑）。
-新測試喺第一輪 code 上面先跑過，14 條紅，改完變綠（其中一條係測試自己寫錯，已修正）。
+第二輪嘅新測試喺第一輪 code 上面有 14 條紅，改完變綠（其中一條係測試自己寫錯，已修正）。
 
 ## 未驗到
 

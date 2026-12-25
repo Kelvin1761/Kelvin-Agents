@@ -32,6 +32,7 @@ def test_zero_byte_file_is_not_materialized(tmp_path: Path) -> None:
 @pytest.mark.parametrize("text", [
     "", '{"archive_relpath": "hkjc/x"', '{"archive_relpath": hkjc}', "[]", "null", "{}",
     '{"archive_relpath": null}', '{"archive_relpath": 5}', '{"archive_relpath": ""}', '{"archive_relpath": "../x"}',
+    '{"archive_relpath": "hkjc/x\\u0000y"}',
 ])
 def test_damaged_offload_marker_never_reads_as_no_snapshots(tmp_path: Path, text: str) -> None:
     meeting = tmp_path / "2026-09-06_ShaTin"

@@ -87,3 +87,12 @@ def test_balanced_but_corrupt_rows_are_not_silently_skipped(tmp_path):
     # Python 寫得出嘅非標準數字（NaN）唔可以變咗新錯誤
     path.write_text(json.dumps(model('A')) + '\n' + good + '\n' + json.dumps({'market': 'pts', 'p': float('nan')}) + '\n')
     assert len(ev.load(tmp_path)) == 1
+
+
+def test_sharing_the_json_checker_across_threads_is_an_error():
+    """連線冇加鎖，計劃係單線程用；第日有人多線程叫佢要即刻出聲。"""
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    import pytest
+    with ThreadPoolExecutor(1) as pool, pytest.raises(sqlite3.ProgrammingError):
+        pool.submit(ev._looks_complete, '{"market": "pts"}').result()

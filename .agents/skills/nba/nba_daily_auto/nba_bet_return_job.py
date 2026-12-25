@@ -74,7 +74,9 @@ def production_dormant(day):
             return False
         if run.get('target_date') != day:
             continue
-        steps = run.get('steps') or []
+        steps = run.get('steps')
+        if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+            return False
         role = next((s.get('freshness_role') for s in steps if s.get('step') == 'schedule'), None)
         if role in ('warmup', 'final_refresh'):
             continue
@@ -109,7 +111,7 @@ def run_day(day):
             if not moved:
                 return 'dormant' if dormant else 'no_games'
         else:
-            if not moved and root.parent == folder and not any(root.iterdir()):
+            if not moved and root.parent == folder and not root.is_symlink() and not any(root.iterdir()):
                 return 'dormant' if dormant else 'no_games'
     if snapshot is None or schedule.snapshot_is_partial(snapshot):
         raise RuntimeError('complete production snapshot unavailable')

@@ -1491,6 +1491,35 @@ class Round5Tests(Round3Tests):
         self.assertEqual(killed['cause']['state'], 'interrupted')
         self.assertIn('冇完成紀錄', killed['reason'])
 
+    def test_stuck_tennis_night_alerts_once_not_every_half_hour(self):
+        """卡死嘅夜班：鐘數每轉都變，但同一件事只發一次；訊息照寫鐘數。"""
+        import os
+        from unittest.mock import patch
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        label = 'tennis-wong-choi.night'
+        status, log = self.tmp / 'tennis_night_status.json', self.tmp / 'tennis_daily_schedule.log'
+        log.write_text(f'[{sr._iso(NOW)}] Starting NIGHT 23:00 for x.\n')
+        status.write_text(json.dumps({'state': 'running', 'started_at': sr._iso(NOW), 'completed_at': None, 'errors': [],
+                                      'pid': os.getpid(), 'process_start_token': probe_process_start_token(os.getpid())}))
+        fake = FakeSystem(self.tmp, {label: _info(running=True)})
+        fake.read_json = lambda p: sr.System.read_json(fake, p)
+        reasons = []
+        with patch.dict(sr.job_freshness.REGISTRY, {label: ([str(status), str(log)], 26)}):
+            for hours in (4.1, 4.6, 5.1, 12):
+                now = NOW + hours * 3600
+                self.fresh[label] = sr.job_freshness.check(label, now, self.tmp)
+                item, = self.make(fake, now=now).run().unknown
+                reasons.append(item['reason'])
+                self.assertEqual(item['cause']['state'], 'interrupted')
+        self.assertIn('4.1 個鐘', reasons[0])
+        self.assertEqual(len(set(reasons)), 4)
+        self.assertEqual(len(fake.telegrams), 1, fake.telegrams)
+
+    def test_interrupted_alert_is_as_severe_as_failed(self):
+        severity = lambda state: sr.SelfRepair._alert_details(      # noqa: E731
+            {'label': 'x', 'reason': 'y', 'cause': {'state': state, 'message': 'y'}})[2]
+        self.assertEqual(severity('interrupted'), severity('failed'))
+
     def test_manual_tennis_night_still_running_is_not_an_incident(self):
         """人手喺 launchd 外面跑夜班：狀態檔由真寫檔 code 寫，自動維修要認得行程仲生。"""
         import importlib.util

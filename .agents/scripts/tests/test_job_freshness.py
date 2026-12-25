@@ -117,9 +117,31 @@ class JobFreshnessTests(unittest.TestCase):
         done, start = (f'"{k}": "{datetime.fromtimestamp(now - 60).astimezone().isoformat()}"' for k in ("completed_at", "started_at"))
         odd = [f'{{"state": {state}, {start}, {done}}}' for state in ('""', '"RUNNING"', '"running"', '"ok"', "null", "[]")]
         odd.append(f'{{"state": "succeeded", {start}}}')            # 話成功但冇完成時間
+        early = datetime.fromtimestamp(now - 90).astimezone().isoformat()
+        odd += [f'{{"state": "{s}", {done}}}' for s in ("succeeded", "failed")]                         # 冇開始時間
+        odd += [f'{{"state": "succeeded", "started_at": "{bad}", {done}}}' for bad in ("x", "2999-01-01T00:00:00+00:00")]
+        odd.append(f'{{"state": "succeeded", {start}, "completed_at": "{early}"}}')                     # 完成早過開始
         for broken in (*odd, "{", "[]", "{}", '{"state": "succeeded"}', '{"state": "succeeded", "completed_at": "2999-01-01T00:00:00+00:00"}'):
             path.write_text(broken)
             self.assertEqual(jf.classify(label, 0, now)[0], "warn", broken)
+
+    def test_tennis_night_giving_up_during_another_run_is_not_hidden_by_its_success(self):
+        """人手班 22:50 開、23:45 成功；23:00 主卡等唔到鎖，23:40 放棄。"""
+        now = time.time()
+        def night(gave_up, **status):
+            label, _ = self._night(now, status["started_at"], **status)
+            with (self.t / "tennis_daily_schedule.log").open("a") as log:
+                stamp = datetime.fromtimestamp(now - gave_up * 3600).astimezone().isoformat(timespec="seconds")
+                log.write(f"[{stamp}] NIGHT 23:00: scheduler busy for 40 min; giving up.\n")
+            return label
+        overlap = dict(started_at=2, completed_at=1)
+        label = night(1.1, state="succeeded", **overlap)
+        self.assertIsNone(jf.check(label, now)["state"])
+        self.assertEqual(jf.classify(label, 75, now)[0], "warn")
+        self.assertEqual(jf.classify(night(2.1, state="succeeded", **overlap), 75, now)[0], "ok")      # 之後嗰班補返
+        # 揸住鎖嗰班自己失敗或者卡死：放棄嗰行唔可以將紅燈變黃燈
+        for status in (dict(state="failed", **overlap), dict(state="partial", **overlap), dict(state="running", started_at=5)):
+            self.assertEqual(jf.classify(night(1.1, **status), 75, now)[0], "bad", status)
 
     def test_tennis_night_without_status_file_keeps_old_behaviour(self):
         now = time.time()

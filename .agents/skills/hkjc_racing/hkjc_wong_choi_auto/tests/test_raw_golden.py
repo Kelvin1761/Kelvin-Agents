@@ -27,7 +27,8 @@ def test_capture_rejects_malformed_results_instead_of_dropping_them():
         "1": {"racedate": "2026-09-01", "results": race["results"]}}
     assert keep({"1": {**race, "racedate": "2026-12-20"}}) is None
     for bad in ("壞咗", None, {"racedate": "2026-09-01"}, {**race, "results": "壞咗"}, {**race, "results": ["壞咗"]},
-                {**race, "racedate": "01/01/2027"}, {**race, "racedate": "2026-9-1"}, {**race, "racedate": 20270101}):
+                {**race, "racedate": "01/01/2027"}, {**race, "racedate": "2026-9-1"}, {**race, "racedate": 20270101},
+                *({**race, "racedate": day} for day in (0, False, [], {}, "2026-99-99", "2026-02-30", "20260901"))):
         with pytest.raises(SystemExit, match="x.json"):
             keep({"1": race, "2": bad})
     with pytest.raises(SystemExit, match="x.json"):
@@ -41,7 +42,7 @@ def test_capture_reports_results_without_a_date(capsys):
     spec = importlib.util.spec_from_file_location("raw_golden_unit", Path(__file__).with_name("golden") / "raw_golden.py")
     raw = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(raw)
-    for undated in ({}, {"racedate": ""}, {"racedate": None}, {"racedate": 0}):
+    for undated in ({}, {"racedate": ""}, {"racedate": None}):
         text = json.dumps({"1": {**undated, "results": [{"horse_name": "甲 (A123)"}]}})
         assert raw._sample_results("x.json", text, "2026-12-16", {"A123"}) is None, undated
         assert "x.json" in capsys.readouterr().out

@@ -573,7 +573,7 @@ def quarterly_last_slot(label: str, now: float) -> float:
 TENNIS_NIGHT = "tennis-wong-choi.night"
 NIGHT_STATES = ("running", "succeeded", "partial", "failed", "interrupted")
 NIGHT_MAX_HOURS = 4      # 21:00 同 23:00 相隔兩個鐘，等鎖上限 40 分鐘；四個鐘仲未完就唔係正常跑緊
-_NIGHT_START = re.compile(rb"^\[([^\]\n]+)\] (?:Starting NIGHT |NIGHT [^\n]*giving up)", re.M)
+_NIGHT_START = re.compile(rb"^\[([^\]\n]+)\] (Starting NIGHT |NIGHT [^\n]*giving up)", re.M)
 
 
 def _run_process_alive(data: dict) -> bool | None:
@@ -607,26 +607,29 @@ def tennis_night_status(patterns: list[str], now: float) -> tuple[dict | None, f
     if not path.exists():
         return None, None, None
     data = _read_json(str(path)) or {}
-    state, done = data.get("state"), _parse_iso_ts(data.get("completed_at"))
-    at = _parse_iso_ts(data.get("started_at")) if state == "running" else done
-    if state not in NIGHT_STATES or at is None or at > now + 300 or (state == "running" and done is not None):
+    state, done, note = data.get("state"), _parse_iso_ts(data.get("completed_at")), None
+    started = _parse_iso_ts(data.get("started_at"))
+    at = started if state == "running" else done
+    if (state not in NIGHT_STATES or started is None or at is None or not started <= at <= now + 300
+            or (state == "running" and done is not None)):
         return None, None, "夜班狀態檔讀唔到或者內容唔啱，改睇共用 log"
+    if state == "running":
+        hours = (now - at) / 3600
+        if _run_process_alive(data) is False:
+            state, note = "interrupted", "夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷"
+        elif hours > NIGHT_MAX_HOURS:
+            state, note = "interrupted", f"夜班開始咗 {hours:.1f} 個鐘都冇完成紀錄，當中斷或者卡死"
     log = Path(next(p for p in patterns if not p.endswith(".json")))
     try:
-        found = [_parse_iso_ts(m.decode("utf-8", "replace")) for file in (log, log.with_name(log.name + ".1"))
-                 if file.exists() for m in _NIGHT_START.findall(file.read_bytes())]
+        found = [(_parse_iso_ts(stamp.decode("utf-8", "replace")), what) for file in (log, log.with_name(log.name + ".1"))
+                 if file.exists() for stamp, what in _NIGHT_START.findall(file.read_bytes())]
     except OSError:
         return None, None, "共用 log 讀唔到，核對唔到夜班狀態檔係咪最新"
-    if max((ts for ts in found if ts is not None), default=at) > at:
-        return None, None, "夜班狀態檔舊過共用 log 最後一次夜班（狀態寫唔到？），改睇共用 log"
-    if state != "running":
-        return data, at, None
-    hours = (now - at) / 3600
-    if _run_process_alive(data) is False:
-        return {**data, "state": "interrupted"}, at, "夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷"
-    if hours > NIGHT_MAX_HOURS:
-        return {**data, "state": "interrupted"}, at, f"夜班開始咗 {hours:.1f} 個鐘都冇完成紀錄，當中斷或者卡死"
-    return data, at, None
+    # 同開始時間比：呢班行緊嗰陣，另一班可以等唔到鎖放棄，之後呢班先成功。呢班自己失敗嘅話，放棄嗰行唔可以遮住佢。
+    if any(ts is not None and ts > started and (what.startswith(b"Starting") or state in HEALTHY_STATES)
+           for ts, what in found):
+        return None, None, "夜班狀態檔舊過共用 log 最後一次夜班（狀態寫唔到，或者有一班等唔到鎖放棄咗），改睇共用 log"
+    return {**data, "state": state}, at, note
 
 
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:

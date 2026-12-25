@@ -9,6 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import nba_bet_return_job as job
 
 
+@pytest.fixture(autouse=True)
+def isolated_logs(tmp_path, monkeypatch):
+    """run_day 會讀正式班 run log；唔隔離就會讀到 checkout 入面嘅真紀錄。"""
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    monkeypatch.setattr(job.schedule, 'LOG_DIR', logs)
+
+
 @pytest.fixture
 def setup_job(tmp_path, monkeypatch):
     snapshot = tmp_path / 'snapshot'
@@ -386,9 +394,7 @@ DAY = '2026-12-25'
 def production(setup_job, monkeypatch, tmp_path):
     """真 job 流程；只換走時間、賽程、快照同正式班 run log。預設冇快照、賽程冇賽事。"""
     calls, frozen = setup_job
-    logs = tmp_path / 'logs'
-    logs.mkdir()
-    monkeypatch.setattr(job.schedule, 'LOG_DIR', logs)
+    logs = job.schedule.LOG_DIR
     monkeypatch.setattr(job.schedule, 'latest_snapshot', lambda *a, **kw: None)
     monkeypatch.setattr(job, 'settle_recent', lambda today: None)
     monkeypatch.setattr(sys, 'argv', ['job', '--date', DAY])
@@ -429,6 +435,8 @@ def test_no_games_tonight_is_dormant_not_a_failure(production, reachable):
     lambda p: p.log('20261224-210005', reason='all_games_started'),                  # 休眠但唔係冇賽事
     lambda p: (p.log('20261224-210005'), p.log('20261224-214505', 'partial')),       # 之後有更新嘅正式班
     lambda p: (p.log('20261224-210005'), p.log('20261224-214505', 'running', role=None)),
+    *[lambda p, steps=steps: (p.dir / 'run-20261224-210005-pregame.json').write_text(json.dumps(
+        {'target_date': DAY, 'status': 'dormant', 'steps': steps})) for steps in ([None], 5, {'a': 1}, ['x'])],
     lambda p: (p.log('20261224-210005'), (p.dir / 'run-20261224-214505-pregame.json').write_text('{')),
 ])
 def test_only_tonights_latest_production_run_counts(production, setup):
@@ -451,6 +459,22 @@ def test_dormant_never_hides_a_listed_game_or_a_broken_snapshot(production, tmp_
     (job.schedule.prediction_snapshot_dir(tmp_path) / 'broken').mkdir(parents=True)
     with pytest.raises(RuntimeError, match='complete production snapshot unavailable'):
         job.run_day(DAY)
+
+
+def test_symlinked_snapshot_folder_is_not_an_empty_one(production, tmp_path):
+    (tmp_path / 'elsewhere').mkdir()
+    job.schedule.prediction_snapshot_dir(tmp_path).symlink_to(tmp_path / 'elsewhere')
+    with pytest.raises(RuntimeError, match='complete production snapshot unavailable'):
+        job.run_day(DAY)
+
+
+def test_malformed_run_log_does_not_break_a_confirmed_empty_day(production):
+    (production.dir / 'run-20261224-210005-pregame.json').write_text(json.dumps({'target_date': DAY, 'steps': [None]}))
+    assert job.run_day(DAY) == 'no_games'
+
+
+def test_old_style_tests_never_read_the_real_run_logs(setup_job, tmp_path):
+    assert job.schedule.LOG_DIR.is_relative_to(tmp_path)
 
 
 def test_dormant_does_not_hide_a_settlement_failure(production, monkeypatch):

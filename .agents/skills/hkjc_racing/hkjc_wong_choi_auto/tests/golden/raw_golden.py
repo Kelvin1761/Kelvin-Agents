@@ -125,10 +125,15 @@ def _sample_results(rel: str, text: str, last: str, codes: set) -> str | None:
         rows = race.get("results") if isinstance(race, dict) else None
         if not isinstance(rows, list) or not all(isinstance(x, dict) for x in rows):
             raise SystemExit(f"{rel} 第 {key} 場內容壞咗，唔覆寫樣本")
-        if not (day := race.get("racedate")):      # 已知有一個賽日用另一個格式，冇呢欄
+        day = race.get("racedate")
+        if day is None or day == "":      # 已知有一個賽日用另一個格式，冇呢欄
             undated += 1
             continue
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)):      # 下面用文字比較先後，唔係年-月-日就會比錯
+        try:      # 下面用文字比較先後，唔係真日子、唔係年-月-日就會比錯
+            valid = dt.date.fromisoformat(day).isoformat() == day
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
             raise SystemExit(f"{rel} 第 {key} 場日期 {day!r} 唔係年-月-日，唔覆寫樣本")
         if day < last and codes & {m for x in rows for m in CODE.findall(str(x.get("horse_name")))}:
             kept[key] = {f: v for f, v in race.items() if f not in ("dividends", "incident_report", "result_page_sha256")}
