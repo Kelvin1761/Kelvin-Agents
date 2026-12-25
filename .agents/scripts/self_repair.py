@@ -873,7 +873,7 @@ class SelfRepair:
                     self.report.skipped.append({"label": label, "reason": f"最新 run 撞鎖跳過（連續 {streak}），下一轉會做返"})
                 continue
             if fresh.get("fresh"):
-                self._unknown(label, plist, info, fresh, "最新 run 自己寫住失敗（新鮮但 failed）")
+                self._unknown(label, plist, info, fresh, fresh.get("note") or "最新 run 自己寫住失敗（新鮮但 failed）")
                 continue
             if info["running"] and state == "running":      # 過期嗰個就係而家呢轉 = 卡死，唔係舊輸出等緊新一轉
                 self._unknown(label, plist, info, fresh, f"跑咗 {fresh.get('age_hours')} 個鐘仲未完（上限 {fresh.get('max_age_hours')}），可能卡死")
@@ -1284,7 +1284,7 @@ class SelfRepair:
                 pending.pop(label, None)
                 plist = self.sys.installed_plists().get(label)
                 if plist is not None:
-                    self._unknown(label, plist, info, fresh, "最新 run 自己寫住失敗（新鮮但 failed）")
+                    self._unknown(label, plist, info, fresh, fresh.get("note") or "最新 run 自己寫住失敗（新鮮但 failed）")
                 self._queue_event("fail", label, commit)
                 first_seen[label] = _iso(self.now)
                 if commit:

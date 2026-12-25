@@ -67,6 +67,102 @@ class JobFreshnessTests(unittest.TestCase):
         path.write_text(json.dumps({'status': 'succeeded'}))
         self.assertFalse(jf.check(label, now)['fresh'])
 
+    def _night(self, now, log_start=None, **status):
+        """寫網球夜班狀態檔＋共用 log；時間用「幾多個鐘前」。"""
+        label = "tennis-wong-choi.night"
+        iso = lambda hours: datetime.fromtimestamp(now - hours * 3600).astimezone().isoformat()
+        path, log = self.t / "tennis_night_status.json", self.t / "tennis_daily_schedule.log"
+        jf.REGISTRY[label] = ([str(path), str(log)], 26)
+        for key in ("started_at", "work_started_at", "completed_at"):
+            if isinstance(status.get(key), (int, float)):
+                status[key] = iso(status[key])
+        path.write_text(json.dumps(status))
+        lines = [f"[{iso(log_start)}] Starting NIGHT 23:00 for x. run_source=launchd mode=night"] if log_start is not None else []
+        log.write_text("\n".join([*lines, f"[{iso(0)}] Starting daily for x. run_source=launchd mode=daily"]) + "\n")
+        return label, path
+
+    def test_tennis_night_registry_reads_status_file_and_shared_log(self):
+        names = [Path(p).name for p in self._reg["tennis-wong-choi.night"][0]]
+        self.assertEqual(names, ["tennis_night_status.json", "tennis_daily_schedule.log"])
+
+    def test_tennis_night_failure_is_not_hidden_by_the_shared_log(self):
+        now = time.time()
+        label, path = self._night(now, 10, state="failed", started_at=10.1, work_started_at=10, completed_at=9.9)
+        result = jf.check(label, now)
+        self.assertEqual((result["state"], result["manifest_path"], result["current_run_evidence"]), ("failed", str(path), True))
+        self.assertAlmostEqual(result["age_hours"], 9.9, places=1)
+        self.assertEqual(jf.classify(label, 1, now)[0], "bad")
+        self.assertEqual(jf.classify(label, 0, now)[0], "bad")
+
+    def test_tennis_night_success_heals_old_exit_code_but_goes_stale(self):
+        now = time.time()
+        label, _ = self._night(now, 10, state="succeeded", started_at=10, work_started_at=10, completed_at=9.9)
+        self.assertEqual(jf.classify(label, 1, now)[0], "ok")
+        # 夜班停咗兩日，共用 log 日日有第二班寫：以前永遠當新鮮
+        label, _ = self._night(now, 50, state="succeeded", started_at=50, work_started_at=50, completed_at=49.9)
+        self.assertEqual(jf.classify(label, 0, now)[0], "bad")
+
+    def test_tennis_night_stale_status_never_hides_a_newer_log(self):
+        now = time.time()
+        old = dict(state="succeeded", started_at=26, work_started_at=26, completed_at=25.9)
+        label, path = self._night(now, 2, **old)
+        result = jf.check(label, now)
+        self.assertIsNone(result["state"])
+        self.assertIsNone(result["manifest_path"])
+        for code in (0, 1):
+            level, msg = jf.classify(label, code, now)
+            self.assertEqual(level, "warn")
+            self.assertIn("舊過共用 log", msg)
+        # 夜班嗰行已經轉咗去 .1
+        log = self.t / "tennis_daily_schedule.log"
+        log.rename(self.t / "tennis_daily_schedule.log.1")
+        log.write_text("x\n")
+        self.assertIsNone(jf.check(label, now)["state"])
+        for broken in ("{", "[]", "{}", '{"state": "succeeded"}', '{"state": "succeeded", "completed_at": "2999-01-01T00:00:00+00:00"}'):
+            path.write_text(broken)
+            self.assertEqual(jf.classify(label, 0, now)[0], "warn", broken)
+
+    def test_tennis_night_without_status_file_keeps_old_behaviour(self):
+        now = time.time()
+        label, path = self._night(now, 2, state="succeeded", started_at=2)
+        path.unlink()
+        self.assertEqual(jf.classify(label, 0, now)[0], "ok")
+        self.assertEqual(jf.classify(label, 1, now)[0], "warn")
+
+    def test_tennis_night_running_needs_a_live_recent_process(self):
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        now = time.time()
+        me = dict(state="running", pid=os.getpid(), process_start=probe_process_start_token(os.getpid()))
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        cases = [(0.5, me, "running"),
+                 (0.5, {**me, "pid": dead.pid}, "interrupted"),                  # 行程死咗
+                 (0.5, {**me, "process_start": "linux:1"}, "interrupted"),       # PID 俾人重用
+                 (0.5, {**me, "process_start": None}, "running"),                # 核對唔到，未夠鐘
+                 (5, me, "interrupted"),                                          # 太耐
+                 (5, {"state": "running"}, "interrupted")]
+        for hours, status, want in cases:
+            label, _ = self._night(now, hours, started_at=hours, work_started_at=hours, **status)
+            self.assertEqual(jf.check(label, now)["state"], want, status)
+            if want == "interrupted":
+                for code in (0, 1, None):
+                    self.assertEqual(jf.classify(label, code, now)[0], "bad")
+
+    def test_tennis_night_traceback_after_status_is_same_run_but_startup_crash_is_not(self):
+        now = time.time()
+        label, _ = self._night(now, 1, state="failed", started_at=1, work_started_at=1, completed_at=0.9)
+        err = self.t / "err.log"
+        err.write_text("x")
+        with (jf.PLIST_DIR / f"com.antigravity.{label}.plist").open("wb") as f:
+            plistlib.dump({"StandardErrorPath": str(err)}, f)
+        os.utime(err, (now - 0.9 * 3600 + 5,) * 2)
+        self.assertTrue(jf.check(label, now)["current_run_evidence"])
+        os.utime(err, (now, now))
+        self.assertFalse(jf.check(label, now)["current_run_evidence"])
+        self._night(now, 1, state="running", started_at=1, work_started_at=1, pid=2 ** 22 + 5)
+        result = jf.check(label, now)
+        self.assertEqual((result["state"], result["current_run_evidence"]), ("interrupted", True))
+
     def test_snapshot_observer_succeeded_recovers_old_exit_code(self):
         label = 'central-wong-choi.snapshot-observer'
         status = self.t / 'snapshot_observer_status.json'

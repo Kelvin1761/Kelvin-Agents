@@ -214,3 +214,97 @@ def test_telegram_disabled_before_credentials_read(monkeypatch):
     monkeypatch.setenv('WC_TELEGRAM_DISABLE', 'true')
     monkeypatch.setattr(telegram, '_env', lambda *a: (_ for _ in ()).throw(AssertionError('credentials read')))
     assert telegram.notify('message') is False
+
+
+# ---- 夜班狀態檔：共用 log 分唔到邊個 run，診斷要靠佢 ----
+
+def _night_status():
+    return json.loads((scheduler.LOG_DIR / scheduler.NIGHT_STATUS_NAME).read_text(encoding="utf-8"))
+
+
+def _stub_night(monkeypatch, analyse=lambda d, today: {}, publish=lambda *a, **k: []):
+    monkeypatch.setattr(scheduler, "preflight", lambda: None)
+    monkeypatch.setattr(scheduler, "analyse", analyse)
+    monkeypatch.setattr(scheduler, "publish", publish)
+
+
+def test_night_status_running_then_succeeded(monkeypatch):
+    seen = []
+    _stub_night(monkeypatch, lambda d, today: seen.append(_night_status()))
+    assert scheduler.main(["--night", "23:00", "--today", "2026-11-06", "--source", "launchd"]) == 0
+    assert seen[0]["state"] == "running" and seen[0]["completed_at"] is None and seen[0]["work_started_at"]
+    done = _night_status()
+    assert (done["state"], done["exit_code"], done["errors"], done["label"], done["target_date"], done["source"]) == (
+        "succeeded", 0, [], "23:00", "2026-11-07", "launchd")
+    assert done["started_at"] <= done["work_started_at"] <= done["completed_at"]
+    assert list(scheduler.LOG_DIR.glob("*.tmp")) == []
+
+
+def test_night_status_keeps_the_masked_error(monkeypatch):
+    secret = "123456789:" + "A" * 35
+    monkeypatch.setenv("ODDS_API_KEY", "plainsecretvalue")
+
+    def broken(d, today):
+        raise RuntimeError(f"GET /bot{secret}/x password=hunter22 plainsecretvalue" + "y" * 900)
+    _stub_night(monkeypatch, broken)
+    assert scheduler.main(["--night", "21:00", "--today", "2026-11-06"]) == 1
+    raw = (scheduler.LOG_DIR / scheduler.NIGHT_STATUS_NAME).read_text(encoding="utf-8")
+    assert not any(word in raw for word in (secret, "hunter22", "plainsecretvalue"))
+    done = _night_status()
+    assert done["state"] == "failed" and done["exit_code"] == 1
+    assert done["errors"][0].startswith("RuntimeError: GET") and len(done["errors"][0]) <= 500
+    assert "in broken" in done["traceback"]
+
+
+@pytest.mark.parametrize("exc, state", [(ValueError("boom"), "failed"), (KeyboardInterrupt(), "interrupted")])
+def test_night_escaping_exception_is_recorded_and_reraised(monkeypatch, exc, state):
+    def publish(*a, **k):
+        raise exc
+    _stub_night(monkeypatch, publish=publish)
+    with pytest.raises(type(exc)):
+        scheduler.main(["--night", "21:00", "--today", "2026-11-06"])
+    assert _night_status()["state"] == state and _night_status()["completed_at"]
+
+
+def test_night_swallowed_publish_failure_is_partial_but_exit_code_unchanged(monkeypatch):
+    from tennis_wc.publish import telegram
+    monkeypatch.setattr(scheduler, "preflight", lambda: None)
+    monkeypatch.setattr(scheduler, "analyse", lambda d, today: {})
+
+    def broken(*a, **k):
+        raise RuntimeError("db locked")
+    monkeypatch.setattr(telegram, "publish_featured", broken)
+    assert scheduler.main(["--night", "21:00", "--today", "2026-11-06"]) == 0
+    assert _night_status()["state"] == "partial" and "db locked" in _night_status()["errors"][0]
+
+
+def test_night_lock_timeout_is_recorded(monkeypatch, isolated):
+    monkeypatch.setattr(scheduler, "_lock", lambda *a: None)
+    assert scheduler.main(["--night", "23:00", "--today", "2026-11-06"]) == 75
+    assert _night_status()["state"] == "failed" and "scheduler_locked" in _night_status()["errors"][0]
+
+
+@pytest.mark.parametrize("fails, code", [(False, 0), (True, 1)])
+def test_night_status_write_failure_is_logged_and_keeps_the_outcome(monkeypatch, fails, code):
+    def analyse(d, today):
+        if fails:
+            raise RuntimeError("sportsbet down")
+        return {}
+    _stub_night(monkeypatch, analyse)
+    scheduler.LOG_DIR.mkdir(parents=True)
+    (scheduler.LOG_DIR / scheduler.NIGHT_STATUS_NAME).mkdir()          # 寫唔到
+    assert scheduler.main(["--night", "21:00", "--today", "2026-11-06"]) == code
+    text = (scheduler.LOG_DIR / "tennis_daily_schedule.log").read_text(encoding="utf-8")
+    assert "NIGHT status file not written" in text and ("sportsbet down" in text) is fails
+
+
+def test_night_status_write_failure_never_replaces_the_original_exception(monkeypatch):
+    def publish(*a, **k):
+        def no_disk(message):
+            raise OSError("No space left on device")
+        monkeypatch.setattr(scheduler, "log", no_disk)
+        monkeypatch.setattr(scheduler.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("No space left on device")))
+        raise ValueError("original")
+    _stub_night(monkeypatch, publish=publish)
+    with pytest.raises(ValueError, match="original"):
+        scheduler.main(["--night", "21:00", "--today", "2026-11-06"])

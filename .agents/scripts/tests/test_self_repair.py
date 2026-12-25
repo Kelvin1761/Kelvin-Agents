@@ -1461,6 +1461,36 @@ class Round5Tests(Round3Tests):
         self.assertEqual(bundle['cause']['error'], 'OSError')
         self.assertNotIn('ValueError', bundle['stdout_tail'])
 
+    def test_tennis_night_bundle_uses_status_file_and_only_that_runs_log(self):
+        """夜班失敗：共用 log 之後有第二班寫過，診斷包都要攞到真錯誤同嗰次 run 自己嘅輸出。"""
+        from unittest.mock import patch
+        label = 'tennis-wong-choi.night'
+        status, log, out = (self.tmp / n for n in ('tennis_night_status.json', 'tennis_daily_schedule.log', 'out.log'))
+        log.write_text(f'[{sr._iso(NOW - 3600)}] Starting NIGHT 23:00 for x.\n[{sr._iso(NOW)}] Starting daily for x.\n')
+        out.write_text(f'[{sr._iso(NOW - 90000)}] KeyError: 上一晚\n[{sr._iso(NOW - 3500)}] NIGHT 23:00: sportsbet down\n')
+        row = {'state': 'failed', 'started_at': sr._iso(NOW - 3600), 'work_started_at': sr._iso(NOW - 3600),
+               'completed_at': sr._iso(NOW - 3400), 'exit_code': 1, 'errors': ['RuntimeError: sportsbet down'], 'pid': 1}
+
+        def bundle(name):
+            fake = FakeSystem(self.tmp, {label: _info(last_exit=1)})
+            fake.plists[label].write_bytes(plistlib.dumps({'StandardOutPath': str(out)}))
+            fake.tail, fake.read_json = (lambda *a: sr.System.tail(fake, *a)), (lambda p: sr.System.read_json(fake, p))
+            self.fresh[label] = sr.job_freshness.check(label, NOW, self.tmp)
+            self.control = self.tmp / name
+            self.control.mkdir()
+            return json.loads(Path(self.make(fake).run().unknown[0]['bundle']).read_text())
+        with patch.dict(sr.job_freshness.REGISTRY, {label: ([str(status), str(log)], 26)}):
+            status.write_text(json.dumps(row))
+            failed = bundle('failed')
+            status.write_text(json.dumps({**row, 'state': 'running', 'completed_at': None, 'errors': [], 'pid': 2 ** 22 + 5}))
+            killed = bundle('killed')
+        self.assertEqual((failed['cause']['state'], failed['cause']['message']), ('failed', 'RuntimeError: sportsbet down'))
+        self.assertEqual(failed['manifest']['path'], str(status))
+        self.assertIn('sportsbet down', failed['stdout_tail'])
+        self.assertNotIn('上一晚', failed['stdout_tail'])
+        self.assertEqual(killed['cause']['state'], 'interrupted')
+        self.assertIn('冇完成紀錄', killed['reason'])
+
     def test_nba_control_result_clears_incident_and_verifies_pending(self):
         import os
         label = 'nba-wong-choi.production'
