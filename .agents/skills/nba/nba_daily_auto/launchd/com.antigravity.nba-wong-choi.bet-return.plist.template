@@ -10,7 +10,8 @@
     <dict><key>Hour</key><integer>23</integer><key>Minute</key><integer>20</integer></dict>
     <dict><key>Hour</key><integer>23</integer><key>Minute</key><integer>50</integer></dict>
   </array>
-  <key>ProcessType</key><string>Background</string>
+  <!-- 分析／發佈班（Kelvin 2026-12-26，D12）：唔用 Background（實測慢 6–8 倍），Nice 10 照讓前景 app -->
+  <key>Nice</key><integer>10</integer>
   <key>StandardOutPath</key><string>__LOG_DIR__/launchd-bet-return.log</string>
   <key>StandardErrorPath</key><string>__LOG_DIR__/launchd-bet-return-error.log</string>
 </dict></plist>
