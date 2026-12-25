@@ -570,6 +570,7 @@ def quarterly_last_slot(label: str, now: float) -> float:
     return max(slot.timestamp() for slot in slots if slot.timestamp() <= now)
 
 
+NBA_BET_RETURN = "nba-wong-choi.bet-return"
 TENNIS_NIGHT = "tennis-wong-choi.night"
 NIGHT_MAX_HOURS = 4      # 21:00 同 23:00 相隔兩個鐘，等鎖上限 40 分鐘；四個鐘仲未完就唔係正常跑緊
 _NIGHT_START = re.compile(rb"^\[([^\]\n]+)\] (?:Starting NIGHT |NIGHT [^\n]*giving up)", re.M)
@@ -688,6 +689,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if hit and not hit[1].endswith(".json"):
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
     data = night or (_read_json(mhit[1]) if mhit else None)
+    if label == NBA_BET_RETURN and isinstance(data, dict) and data.get("status") == "waiting":
+        note = str(data.get("reason") or "未講等緊乜")
     if backup and (not isinstance(data, dict) or data.get("state") != backup["state"]):
         return {"label": label, "registered": True, "slot_error": "備份狀態更新中或無法核實"}
     invalid_quarterly = quarterly and mhit and (not isinstance(data, dict) or data.get("quarter") != expected_quarter
@@ -1146,7 +1149,7 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         detail = (f"過期 {c['effective_age_hours']:.1f} 小時（{sleep_note}）"
                   if c['age_hours'] is not None else "從未寫過")
         return "bad", f"{label} 輸出過期：{detail}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
-    if c.get("note") and not c.get("state"):
+    if c.get("note") and c.get("state") in (None, "waiting"):
         return "warn", f"{label} {c['note']}（{age}；退出碼 {exit_code}）"
     if label == "nba-wong-choi.warmup-retry" and exit_code == 75:
         return "bad", f"{label} 補跑失敗或過咗截止（退出碼 75）"
@@ -1223,7 +1226,7 @@ def main(argv=None) -> int:
                 print(f"❌ {r['label']:38s} {r['slot_error']}")
                 continue
             mark = ("🆕" if r.get("pending_first_run") else
-                    "⚠️" if r["fresh"] and r.get("note") and not r["state"] else
+                    "⚠️" if r["fresh"] and r.get("note") and r["state"] in (None, "waiting") else
                     "✅" if r["fresh"] and r.get("benign") else
                     "⚠️" if r["fresh"] and (r["state"] or "").lower() == "blocked" and r.get("skipped_locked") else
                     "✅" if r["fresh"] and (r["state"] or "").lower() not in FAILED_STATES else "❌")

@@ -81,6 +81,17 @@ class JobFreshnessTests(unittest.TestCase):
         log.write_text("\n".join([*lines, f"[{iso(0)}] Starting daily for x. run_source=launchd mode=daily"]) + "\n")
         return label, path
 
+    def test_bet_return_waiting_is_a_warning_with_its_reason_and_failure_stays_bad(self):
+        label = "nba-wong-choi.bet-return"
+        path = self.t / "run-20261224-215000-bet-return.json"
+        jf.REGISTRY[label] = ([str(path)], 28)
+        path.write_text(json.dumps({"status": "waiting", "reason": "等緊 Sportsbet 開盤：A_B"}))
+        level, msg = jf.classify(label, 0)
+        self.assertEqual(level, "warn")
+        self.assertIn("等緊 Sportsbet 開盤：A_B", msg)
+        path.write_text(json.dumps({"status": "failed", "reason": "x"}))
+        self.assertEqual(jf.classify(label, 1)[0], "bad")
+
     def test_tennis_night_registry_reads_status_file_and_shared_log(self):
         names = [Path(p).name for p in self._reg["tennis-wong-choi.night"][0]]
         self.assertEqual(names, ["tennis_night_status.json", "tennis_daily_schedule.log"])
