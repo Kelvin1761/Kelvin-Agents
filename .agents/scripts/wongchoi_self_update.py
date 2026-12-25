@@ -22,12 +22,15 @@ Telegram 報咗上線，但生產跑緊嘅仍然係舊 code。
   撞到會衝突嘅本機改動自己會拒絕，我哋照 warn 就算 —— 拒絕本身就係安全結果。
 * **鎖用 `fcntl.flock`，唔用 lock file 存唔存在。** process 俾 SIGKILL 殺咗，
   flock 會由 OS 自動放返；而「有冇個檔」嗰種鎖會留低一個爛鎖，令自動更新**永久
-  靜靜咁停咗** —— 就係我哋想避免嗰種失敗形狀。攞唔到鎖 = 另一個 wrapper 做緊
-  同一件事，跳過就啱，唔使等。
+  靜靜咁停咗** —— 就係我哋想避免嗰種失敗形狀。
+* **攞唔到更新鎖就等一等先開工。** 攞唔到 = 另一個 wrapper 換緊 code；即刻照開工會
+  一半舊 code 一半新 code 咁跑（部 Mac 瞓醒，幾個排程會同一秒開）。最多等
+  `UPDATE_WAIT_SECONDS`，逾時就跳過，用現有版本開工。澳洲 wrapper 自己嘅 fetch／
+  merge 亦都經 `--locked` 揸同一把鎖。
 * **其他旺財跑緊班就今次唔換 code（I227）。** 中途 ff，跑緊嗰班之後開嘅
   subprocess 會食到新 code（2026-12-25 澳洲夜班實測撞過）。所以四個旺財（連香港即場賽果班同 NBA Bet Return 班）有任何一個
   揸住 run 鎖就跳過，用現有版本開工。由第一次跳過計，過咗 12 個鐘就照追，
-  唔會永遠跑舊 code。睇唔到邊把鎖就當嗰個旺財冇跑，全部睇唔到就照追，同以前一樣。
+  唔會永遠跑舊 code。睇唔到邊把鎖就出聲兼當嗰個旺財冇跑，全部睇唔到就照追，同以前一樣。
   呢個係減少撞中，唔係完全隔離：查完鎖到換完碼之間先開工嘅班、同埋冇 run 鎖嘅
   中央工作（備份、覆盤），仍然可能遇到換碼。
 
@@ -46,13 +49,17 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 LOCK_NAME = ".wongchoi_code_update.lock"
 FETCH_TIMEOUT = 120
 MERGE_TIMEOUT = 120
+UPDATE_WAIT_SECONDS = 150          # 揸住更新鎖嗰個最耐係 fetch 逾時（120 秒）再加 merge
+LOCK_POLL_SECONDS = 0.5
 MAX_DEFER_SECONDS = 12 * 3600
-DOMAINS = ("hkjc", "hkjc_live", "au", "nba", "nba_bet_return", "nba_bet_return_deploy",
+DOMAINS = ("hkjc", "hkjc_weekly_forward", "hkjc_l200c_forward", "hkjc_live", "au",
+           "nba", "nba_bet_return", "nba_bet_return_deploy",
            "tennis", "tennis_preclose", "tennis_betfair")
 
 
@@ -85,7 +92,9 @@ def busy_domains(root: Path) -> list[str]:
     for domain in DOMAINS:
         try:  # 逐把鎖獨立：一把讀唔到，唔可以令已知跑緊嗰班都唔算
             path = _schedule_lock(domain, root)
-            if path and _lock_is_held(path):
+            if path is None:
+                _warn(f"搵唔到 {domain} 個資料根，唔知佢有冇跑緊 —— 當佢冇跑")
+            elif _lock_is_held(path):
                 busy.append(domain)
         except Exception as exc:  # noqa: BLE001
             _warn(f"睇唔到 {domain} 有冇跑緊（{type(exc).__name__}: {exc}）—— 當佢冇跑")
@@ -138,6 +147,20 @@ def _deferred_since(root: Path) -> float:
         return now - MAX_DEFER_SECONDS
 
 
+def _forget_deferral(root: Path) -> None:
+    """冇嘢要等就清走起點。留低嘅話，發佈退返舊版本之後會攞返好耐之前嗰次嚟計，即刻當等夠。"""
+    try:
+        stamps = _stamps(root)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _warn(f"搵唔到延後時間記錄（{type(exc).__name__}）")
+        return
+    for stamp in stamps:
+        try:
+            stamp.unlink(missing_ok=True)
+        except OSError as exc:
+            _warn(f"清唔到舊嘅延後時間（{stamp}：{type(exc).__name__}）")
+
+
 def should_defer(root: Path) -> bool:
     """有班跑緊，而未等夠最長延遲，今次就唔換 code。"""
     try:
@@ -146,6 +169,7 @@ def should_defer(root: Path) -> bool:
         _warn(f"睇唔到有冇排程跑緊（{type(exc).__name__}: {exc}）—— 照追最新版本")
         return False
     if not busy:
+        _forget_deferral(root)
         return False
     names = ", ".join(busy)
     try:
@@ -161,6 +185,35 @@ def should_defer(root: Path) -> bool:
     return True
 
 
+@contextmanager
+def _update_lock(root: Path):
+    """攞更新鎖，回等咗幾耐（秒）；逾時回 None。揸鎖嗰個死咗，OS 會自動放。"""
+    started = time.monotonic()
+    with (root / LOCK_NAME).open("w") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() - started >= UPDATE_WAIT_SECONDS:
+                    yield None
+                    return
+                time.sleep(LOCK_POLL_SECONDS)
+        try:
+            yield time.monotonic() - started
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def run_locked(root: Path, command: list[str]) -> int:
+    """揸住更新鎖先行一句指令（澳洲 wrapper 自己嗰兩句 fetch／merge 用），免得同其他 wrapper 一齊換 code。"""
+    with _update_lock(root) as waited:
+        if waited is None:
+            _warn(f"另一個排程更新 code 超過 {UPDATE_WAIT_SECONDS} 秒 —— 今次用現有版本")
+            return 1
+        return subprocess.run(command, cwd=root, timeout=MERGE_TIMEOUT, check=False).returncode
+
+
 def self_update(root: Path) -> str:
     """追上 origin/main。回一句警告（空字串 = 冇嘢報）。永遠唔會 raise。"""
     if os.environ.get("WC_NO_SELF_UPDATE"):
@@ -169,32 +222,26 @@ def self_update(root: Path) -> str:
         # 唔係 git checkout（tarball 部署）—— 冇嘢可以追。
         return ""
 
-    lock_path = root / LOCK_NAME
     try:
-        handle = lock_path.open("w")
+        with _update_lock(root) as waited:
+            if waited is None:
+                # 等極都係咁：唔係失敗，照開工。
+                print("ℹ️ 另一個排程正在更新 code，今次跳過", file=sys.stderr)
+                return ""
+            # 等過 = 人哋啱啱 fetch 完；唔使再 fetch，斷網嗰陣先唔會逐個排隊等逾時。
+            return _fast_forward(root, fetch=waited < LOCK_POLL_SECONDS)
     except OSError as exc:
-        return _warn(f"開唔到更新鎖 {lock_path}：{type(exc).__name__} —— 今次用現有版本")
+        return _warn(f"用唔到更新鎖或者 repo（{root / LOCK_NAME}：{type(exc).__name__}）—— 今次用現有版本")
 
-    with handle:
+
+def _fast_forward(root: Path, fetch: bool = True) -> str:
+    if fetch:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            # 另一個 wrapper 做緊同一件事。唔係失敗，唔使等。
-            print("ℹ️ 另一個排程正在更新 code，今次跳過", file=sys.stderr)
-            return ""
-        try:
-            return _fast_forward(root)
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
-
-
-def _fast_forward(root: Path) -> str:
-    try:
-        fetched = _git(root, "fetch", "--quiet", "origin", timeout=FETCH_TIMEOUT)
-    except subprocess.SubprocessError as exc:
-        return _warn(f"git fetch 出事（{type(exc).__name__}）—— 今次用現有版本")
-    if fetched.returncode != 0:
-        return _warn("git fetch 失敗 —— 未能核實係咪最新，今次用現有版本")
+            fetched = _git(root, "fetch", "--quiet", "origin", timeout=FETCH_TIMEOUT)
+        except subprocess.SubprocessError as exc:
+            return _warn(f"git fetch 出事（{type(exc).__name__}）—— 今次用現有版本")
+        if fetched.returncode != 0:
+            return _warn("git fetch 失敗 —— 未能核實係咪最新，今次用現有版本")
 
     counts = _git(root, "rev-list", "--left-right", "--count", "HEAD...origin/main")
     parts = (counts.stdout or "").split()
@@ -207,7 +254,7 @@ def _fast_forward(root: Path) -> str:
 
     warning = ""
     if behind == 0:
-        pass  # 已經包含 origin/main。
+        _forget_deferral(root)  # 已經包含 origin/main。
     elif ahead > 0:
         warning = _warn(
             f"production branch 已分叉（ahead {ahead} / behind {behind}），"
@@ -239,6 +286,8 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["--should-defer"]:  # 澳洲 wrapper 自己有 ff，只問要唔要等
         return 0 if should_defer(Path(args[1]).resolve()) else 1
+    if args[:1] == ["--locked"]:  # --locked ROOT 指令…
+        return run_locked(Path(args[1]).resolve(), args[2:])
     root = Path(args[0]).resolve() if args else Path(__file__).resolve().parents[2]
     try:
         self_update(root)

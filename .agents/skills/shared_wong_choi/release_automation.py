@@ -157,10 +157,16 @@ _TENNIS_LOCKS = {"tennis": "tennis_daily_schedule.lock", "tennis_preclose": "ten
 _FLOCK = "qqihh"  # macOS struct flock：start, len, pid, type, whence
 
 
-def _data_root(env: str, marker: Path) -> Path | None:
-    """同 wongchoi_paths 一樣次序：環境變數行先，再睇標記檔。"""
-    text = os.environ.get(env, "").strip() or (marker.read_text(encoding="utf-8").strip() if marker.is_file() else "")
-    return Path(text).expanduser() if text else None
+def _data_root(platform: str, root: Path) -> Path | None:
+    """同 wongchoi_paths 一樣次序：平台環境變數、平台標記檔，再退返總資料根（SETUP.md 平台標記係可選）。"""
+    for name, tail in ((f"{platform}_DATA_ROOT", ""),
+                       ("DATA_ROOT", f"Wong Choi Horse Race Analysis/{platform}_Racing")):
+        marker = root / f".wongchoi_{name.lower()}"
+        text = os.environ.get(f"WONGCHOI_{name}", "").strip() or (
+            marker.read_text(encoding="utf-8").strip() if marker.is_file() else "")
+        if text:
+            return Path(text).expanduser() / tail
+    return None
 
 
 def _schedule_lock(domain: str, root: Path) -> Path | None:
@@ -168,15 +174,18 @@ def _schedule_lock(domain: str, root: Path) -> Path | None:
     skills = root / ".agents" / "skills"
     if domain == "hkjc":
         return skills / "hkjc_racing/hkjc_daily_auto/state/hkjc_daily_state.lock"
+    if domain in ("hkjc_weekly_forward", "hkjc_l200c_forward"):     # 回放計數喺排程鎖外面跑，各自有鎖
+        name = domain[5:].replace("_", "-")
+        return skills / f"hkjc_racing/hkjc_daily_auto/state/hkjc_daily_state.{name}.lock"
     if domain == "hkjc_live":           # 即場賽果班有自己把鎖，揸住嗰陣會重出 dashboard
-        root_dir = _data_root("WONGCHOI_HK_DATA_ROOT", root / ".wongchoi_hk_data_root")
+        root_dir = _data_root("HK", root)
         return root_dir / "HKJC_Race_Results_Database/_live/.lock" if root_dir else None
     if domain == "nba":
         return skills / "nba/nba_daily_auto/state/nba_daily_schedule.lock"
     if domain in ("nba_bet_return", "nba_bet_return_deploy"):   # 抓價同上板各自有鎖，唔用主排程嗰把
         return skills / f"nba/nba_daily_auto/state/{domain}.lock"
     if domain == "au":
-        root_dir = _data_root("WONGCHOI_AU_DATA_ROOT", root / ".wongchoi_au_data_root")
+        root_dir = _data_root("AU", root)
         return root_dir / ".au_daily_schedule.lock" if root_dir else None
     if domain in _TENNIS_LOCKS:
         for label in DOMAIN_LABELS["tennis"]:

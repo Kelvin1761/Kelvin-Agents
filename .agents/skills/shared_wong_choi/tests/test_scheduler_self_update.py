@@ -132,8 +132,11 @@ def test_a_dead_lock_file_cannot_disable_updates_forever(tmp_path: Path) -> None
     assert (work / "f.txt").read_text(encoding="utf-8") == "two\n"
 
 
-def test_a_held_lock_skips_instead_of_waiting(tmp_path: Path) -> None:
+def test_a_held_lock_skips_instead_of_waiting(tmp_path: Path, monkeypatch) -> None:
+    """等夠上限都攞唔到，就照開工。"""
     import fcntl
+
+    monkeypatch.setattr(M, "UPDATE_WAIT_SECONDS", 0)
 
     origin = _repo(tmp_path / "origin")
     work = _clone(origin, tmp_path / "work")
@@ -143,7 +146,7 @@ def test_a_held_lock_skips_instead_of_waiting(tmp_path: Path) -> None:
     fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
         assert M.self_update(work) == ""
-        # 另一個 wrapper 做緊 —— 我哋唔等、唔更新，亦唔當失敗。
+        # 另一個 wrapper 做緊 —— 我哋唔再等、唔更新，亦唔當失敗。
         assert (work / "f.txt").read_text(encoding="utf-8") == "one\n"
     finally:
         fcntl.flock(holder, fcntl.LOCK_UN)
@@ -413,3 +416,115 @@ def test_should_defer_command_for_the_au_wrapper(held_hkjc) -> None:
 
     text = (REPO_ROOT / SCHEDULER_WRAPPERS[0]).read_text(encoding="utf-8")
     assert 0 < text.index("--should-defer") < text.index("merge --ff-only")
+
+
+HOLD_THEN_UPDATE = """
+import fcntl, subprocess, sys, time
+lock = open(sys.argv[1] + "/.wongchoi_code_update.lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+print("held", flush=True)
+time.sleep(1.2)
+if sys.argv[2] == "merge":
+    subprocess.run(["git", "-C", sys.argv[1], "pull", "-q", "--ff-only"], check=True)
+"""
+
+
+def _hold(work: Path, action: str) -> subprocess.Popen:
+    holder = subprocess.Popen([sys.executable, "-c", HOLD_THEN_UPDATE, str(work), action],
+                              stdout=subprocess.PIPE, encoding="utf-8")
+    assert holder.stdout.readline().strip() == "held"
+    return holder
+
+
+def test_a_schedule_starting_during_an_update_waits_for_it(tmp_path: Path, monkeypatch) -> None:
+    """兩個排程同一秒開：後到嗰個唔可以趁人哋換緊 code 就開工（一半舊一半新）。"""
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    _commit(origin, "two\n")
+    holder = _hold(work, "merge")
+    real, called = M._git, []
+    monkeypatch.setattr(M, "_git", lambda root, *args, **kw: called.append(args[0]) or real(root, *args, **kw))
+    try:
+        assert M.self_update(work) == ""
+        assert _read(work) == "two\n"
+    finally:
+        assert holder.wait(timeout=30) == 0
+    assert "fetch" not in called  # 人哋啱啱 fetch 完；斷網嗰陣唔可以逐個排隊等逾時
+
+
+def test_a_killed_updater_does_not_hold_up_the_next_one(tmp_path: Path) -> None:
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    holder = _hold(work, "none")
+    holder.kill()
+    holder.wait()
+    _commit(origin, "two\n")
+    assert M.self_update(work) == "" and _read(work) == "two\n"
+
+
+def test_locked_command_shares_the_update_lock(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+
+    probe = ("import fcntl,sys\n"
+             f"f=open({str(tmp_path / M.LOCK_NAME)!r})\n"
+             "try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+             "except BlockingIOError: sys.exit(7)\n")
+    command = ["--locked", str(tmp_path), sys.executable, "-c", probe]
+    assert M.main(command) == 7  # 行緊嗰陣真係揸住把鎖
+    monkeypatch.setattr(M, "UPDATE_WAIT_SECONDS", 0)
+    with (tmp_path / M.LOCK_NAME).open("w") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        assert M.main(command) == 1  # 攞唔到就唔行
+
+    text = (REPO_ROOT / SCHEDULER_WRAPPERS[0]).read_text(encoding="utf-8")
+    code = [line for line in text.splitlines() if not line.strip().startswith("#")]
+    for step in ("git fetch --quiet origin", "git merge --ff-only"):
+        assert [line for line in code if step in line and "--locked" in line], f"澳洲 wrapper 嘅 {step} 冇揸更新鎖"
+
+
+def test_a_rolled_back_version_does_not_reuse_an_old_wait(held_hkjc, monkeypatch) -> None:
+    """延後過一次、跟住順利換咗版；幾日後發佈退返舊版，唔可以攞幾日前嘅起點當「等夠」。"""
+    import fcntl
+
+    origin, work, holder = held_hkjc
+    git = lambda *args: subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True)  # noqa: E731
+    _commit(origin, "two\n")
+    assert M.self_update(work) == "" and _read(work) == "one\n"
+    fcntl.flock(holder, fcntl.LOCK_UN)
+    assert M.self_update(work) == "" and _read(work) == "two\n"
+
+    git("reset", "--hard", "-q", "HEAD~1")
+    fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    now = M.time.time()
+    monkeypatch.setattr(M.time, "time", lambda: now + 3 * 86400)
+    assert M.self_update(work) == "" and _read(work) == "one\n"
+
+
+def test_a_release_that_already_caught_up_clears_the_wait(held_hkjc) -> None:
+    origin, work, _holder = held_hkjc
+    _commit(origin, "two\n")
+    assert M.self_update(work) == "" and _read(work) == "one\n"
+    stamps = M._stamps(work)
+    assert all(stamp.is_file() for stamp in stamps)
+    subprocess.run(["git", "-C", str(work), "merge", "-q", "--ff-only", "origin/main"], check=True)
+    assert M.self_update(work) == ""
+    assert not any(stamp.exists() for stamp in stamps)
+
+
+def test_an_unknown_data_root_is_said_out_loud(tmp_path, monkeypatch, capsys) -> None:
+    for name in ("WONGCHOI_AU_DATA_ROOT", "WONGCHOI_HK_DATA_ROOT", "WONGCHOI_DATA_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert M.busy_domains(tmp_path) == []
+    warned = capsys.readouterr().err
+    assert "au 個資料根" in warned and "hkjc_live 個資料根" in warned
+
+
+def test_hkjc_forward_replays_use_the_locks_the_schedule_takes(tmp_path) -> None:
+    M.busy_domains(tmp_path)
+    from shared_wong_choi import release_automation as release
+
+    source = (REPO_ROOT / ".agents/skills/hkjc_racing/hkjc_daily_auto/hkjc_daily_schedule.py").read_text(encoding="utf-8")
+    for domain, suffix in (("hkjc_weekly_forward", ".weekly-forward.lock"), ("hkjc_l200c_forward", ".l200c-forward.lock")):
+        assert f'with_suffix("{suffix}")' in source
+        assert release._schedule_lock(domain, tmp_path).name == f"hkjc_daily_state{suffix}"

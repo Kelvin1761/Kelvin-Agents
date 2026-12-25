@@ -223,6 +223,7 @@ def test_probe_never_keeps_or_creates_a_schedule_lock(tmp_path):
 def test_schedule_locks_follow_each_domain_runtime(tmp_path, monkeypatch):
     monkeypatch.delenv("WONGCHOI_AU_DATA_ROOT", raising=False)
     monkeypatch.delenv("WONGCHOI_HK_DATA_ROOT", raising=False)
+    monkeypatch.delenv("WONGCHOI_DATA_ROOT", raising=False)
     assert release_automation._schedule_lock("au", tmp_path) is None
     (tmp_path / ".wongchoi_au_data_root").write_text(f"{tmp_path}/data\n")
     assert release_automation._schedule_lock("au", tmp_path) == tmp_path / "data/.au_daily_schedule.lock"
@@ -270,3 +271,17 @@ def test_tennis_price_jobs_have_their_own_locks(tmp_path, monkeypatch):
     names = {d: release_automation._schedule_lock(d, tmp_path).name for d in ("tennis", "tennis_preclose", "tennis_betfair")}
     assert names == {"tennis": "tennis_daily_schedule.lock", "tennis_preclose": "tennis_preclose_refresh.lock",
                      "tennis_betfair": "tennis_betfair_tick.lock"}
+
+
+def test_platform_locks_follow_the_shared_data_root_when_no_platform_marker(tmp_path, monkeypatch):
+    """平台標記檔係可選（SETUP.md）；只有總資料根都要搵到同引擎一樣嘅位，唔可以靜靜當冇排程。"""
+    for name in ("WONGCHOI_AU_DATA_ROOT", "WONGCHOI_HK_DATA_ROOT", "WONGCHOI_DATA_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".wongchoi_data_root").write_text(f"{tmp_path}/all\n", encoding="utf-8")
+    races = tmp_path / "all/Wong Choi Horse Race Analysis"
+    assert release_automation._schedule_lock("au", tmp_path) == races / "AU_Racing/.au_daily_schedule.lock"
+    assert release_automation._schedule_lock("hkjc_live", tmp_path) == (
+        races / "HK_Racing/HKJC_Race_Results_Database/_live/.lock")
+    monkeypatch.setenv("WONGCHOI_DATA_ROOT", str(tmp_path / "env"))
+    assert release_automation._schedule_lock("au", tmp_path) == (
+        tmp_path / "env/Wong Choi Horse Race Analysis/AU_Racing/.au_daily_schedule.lock")
