@@ -133,3 +133,11 @@ def test_incremental_postgame_statuses_are_explicit_and_keep_source_detail(tmp_p
         manifest = RunManifest.load(Path(result.artifacts[0]))
         assert manifest.payload['operations'][0]['status'] == status
         assert not manifest.payload['errors']
+
+
+def test_explicit_role_survives_a_custom_slot(tmp_path):
+    """I250：手動補跑自訂時段＋明示角色，角色唔可以靜靜跌咗。"""
+    request = RunRequest(identity=RunIdentity(Domain.NBA, "pregame", date(2026, 12, 26), "manual-1", 1),
+                         operation=Operation.PREDICT, dry_run=True, metadata={"freshness_role": "production"})
+    command = NBAAdapter(REPO_ROOT, tmp_path).execute(request).detail["command"]
+    assert command[-2:] == ["--freshness-role", "production"]

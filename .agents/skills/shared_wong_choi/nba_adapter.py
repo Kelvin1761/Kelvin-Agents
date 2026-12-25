@@ -34,7 +34,8 @@ class NBAAdapter(ManifestCommandAdapter):
                 "11:30": "final_refresh",
                 "13:00": "final_refresh",
             }
-            role = role_by_slot.get(identity.scheduled_slot)
+            # 有明示角色就跟佢：手動補跑用自訂時段唔會喺表入面，以前會靜靜當咗臨場更新、唔出投注卡（I250）。
+            role = request.metadata.get("freshness_role") or role_by_slot.get(identity.scheduled_slot)
             if role:
                 command.extend(("--freshness-role", role))
         command.extend(str(item) for item in request.metadata.get("scheduler_args", ()))
