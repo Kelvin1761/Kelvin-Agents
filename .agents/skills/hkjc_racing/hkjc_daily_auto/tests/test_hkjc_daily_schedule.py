@@ -575,6 +575,7 @@ def test_control_json_reports_dormant_without_future_racecard(
         )
     assert code == schedule.EXIT_OK
     payload = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert payload.pop("lock")["acquired"] is True     # 等鎖計時（I220），秒數每次唔同
     assert payload == {
         "exit_code": 0,
         "mode": "watch",
