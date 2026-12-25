@@ -1,11 +1,11 @@
-# EXP-20261225-01：市場價混新模型，好唔好過而家嘅正式機率？揀里程碑 SGM 腳有冇幫助？
+# EXP-20261226-01：市場價混新模型，好唔好過而家嘅正式機率？揀里程碑 SGM 腳有冇幫助？
 
 - **日期**：2026-12-25
 - **平台**：NBA
 - **狀態**：**草稿，未登記、未用真資料跑過。** 本機砌好輸入、填晒〔待填〕、獨立覆核之後先算登記；之前睇到嘅任何數都唔可以當結果。
 - **來源**：Kelvin K168；接 EXP-20261224-47／-48
 - **搜索過嘅舊記錄**：EXP-20261224-47、-48、EXP-20261203-01、EXP-20261201-23（MS2 逐日向前）、EXP-20261222-13／-16／-19（SGM 揀腳同相關）
-- **改到嘅檔案**：只有 `patches/nba_mix_20261225/`（研究工具同測試）。正式機率、揀腳、排程、dashboard 一個字冇改。
+- **改到嘅檔案**：只有 `patches/nba_mix_20261226/`（研究工具同測試）。正式機率、揀腳、排程、dashboard 一個字冇改。
 
 ## 問題
 
@@ -130,7 +130,7 @@ python3 run.py power --legs <開發檔> --eval-from 2026-11-11 --signal 0 0.1 0.
 ## 重跑
 
 ```bash
-cd docs/experiments/patches/nba_mix_20261225
+cd docs/experiments/patches/nba_mix_20261226
 python3 -m pytest -q -p no:cacheprovider test_nba_mix.py
 python3 run.py blend --legs <開發檔> --eval-from 2026-11-11 --out dev.json
 python3 run.py sgm --legs <開發檔> --quotes <報價檔> --candidate <過關候選> --eval-from 2026-11-11 --out sgm.json

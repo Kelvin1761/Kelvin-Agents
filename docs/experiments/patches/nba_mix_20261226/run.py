@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EXP-20261225-01 入口。全部輸入路徑同欄名由參數畀；唔會改正式機率、唔會上傳任何嘢。
+"""EXP-20261226-01 入口。全部輸入路徑同欄名由參數畀；唔會改正式機率、唔會上傳任何嘢。
 
   run.py blend   --legs dev.csv --eval-from 2026-11-11 --out dev.json
   run.py sgm     --legs dev.csv --quotes quotes.csv --candidate market_s4_new --eval-from 2026-11-11 --out sgm.json
