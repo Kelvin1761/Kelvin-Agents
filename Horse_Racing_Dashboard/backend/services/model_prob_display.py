@@ -57,7 +57,10 @@ def _valid_fit(params, model, *, win=False):
             and all(type(params.get(k)) in (int, float) and math.isfinite(params[k]) for k in fields))
 
 
-def _abilities(csv_path: Path, expected=None) -> dict[int, float]:
+def _abilities(csv_path: Path, expected=None, *, engine=False) -> dict[int, float]:
+    """`engine=True` = 扣返新模型混合分嘅純引擎分；冇混合就同已發佈分一樣。"""
+    _mp()                                        # 放好共用 scripts 路徑
+    from engine_score import engine_score
     out: dict[int, float] = {}
     with csv_path.open(encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
@@ -73,7 +76,7 @@ def _abilities(csv_path: Path, expected=None) -> dict[int, float]:
                     if (abs(float(horse["ability_score"]) - score) > .050001
                             or int(horse["rank"]) != int(row["rank"])):
                         return {}
-                out[int(number)] = score
+                out[int(number)] = engine_score(row) if engine else score
             except (TypeError, ValueError, KeyError):
                 return {}
     return out
@@ -91,6 +94,7 @@ def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional
         return {}
     try:
         ab = _abilities(Path(csv_path), expected=expected)
+        engine = _abilities(Path(csv_path), expected=expected, engine=True)
     except (ValueError, OSError, TypeError, csv.Error, OverflowError):
         return {}
     if expected is not None and set(ab) != set(expected):
@@ -98,8 +102,14 @@ def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional
     if len(ab) < 2:
         return {}
     nums = sorted(ab)
-    raws = [ab[n] for n in nums]
-    return calibrated(nums, raws, params, platform, race_date)
+    out = calibrated(nums, [ab[n] for n in nums], params, platform, race_date)
+    if out and engine != ab and set(engine) == set(ab):
+        # 混合排名開咗先有：精選卡「原有」嗰兩格要純引擎，唔可以顯示混合後
+        pure = calibrated(nums, [engine[n] for n in nums], params, platform, race_date)
+        if set(pure) == set(out):
+            for n, p in out.items():
+                p.update(engine_win=pure[n]["win"], engine_place=pure[n]["place"])
+    return out
 
 
 def calibrated(nums, raws, params, platform, race_date):

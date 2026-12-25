@@ -107,3 +107,25 @@ def test_tiny_legitimate_win_probability_is_not_a_structural_zero(tmp_path):
     assert 0 < x[4]['win'] < .00005
     assert 0 < x[4]['top3'] < .00005
     assert all(isinstance(i['win'], float) for i in x.values())
+
+
+def test_engine_only_probability_appears_only_when_blended(tmp_path):
+    """混合關咗：輸出逐位不變，冇多欄。開咗：已發佈機率照用混合分，另附純引擎機率。"""
+    _, _, csv = _setup(tmp_path)
+    kw = dict(platform="au", data_root=str(tmp_path), race_date="2026-11-26")
+    plain = D.race_probabilities(csv, **kw)
+    assert not any(k.startswith("engine_") for p in plain.values() for k in p)
+    csv.write_text("race_number,horse_number,horse_name,ability_score,rank,model_blend_delta,model_blend_p\n"
+                   "1,1,A,60.0,2,-2.0,0.2\n1,2,B,63.5,1,5.0,0.4\n1,3,C,59.0,3,-1.0,0.2\n1,4,D,48.0,4,-2.0,0.2\n", encoding="utf-8")
+    blended = D.race_probabilities(csv, **kw)
+    assert {n: (p["engine_win"], p["engine_place"]) for n, p in blended.items()} == {n: (p["win"], p["place"]) for n, p in plain.items()}
+    assert blended[2]["win"] > blended[1]["win"] and blended[2]["engine_win"] < blended[1]["engine_win"]
+
+
+def test_blend_columns_with_no_change_add_nothing(tmp_path):
+    _, _, csv = _setup(tmp_path)
+    kw = dict(platform="au", data_root=str(tmp_path), race_date="2026-11-26")
+    plain = json.dumps(D.race_probabilities(csv, **kw))
+    lines = csv.read_text(encoding="utf-8").splitlines()
+    csv.write_text("\n".join([lines[0] + ",model_blend_delta", *(x + "," for x in lines[1:])]) + "\n", encoding="utf-8")
+    assert json.dumps(D.race_probabilities(csv, **kw)) == plain
