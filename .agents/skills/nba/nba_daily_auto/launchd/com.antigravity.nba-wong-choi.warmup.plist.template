@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <!-- 打機時段（Kelvin 2026-11-21）：Background = M1 只用效能核，性能核留俾前景 app；結果一樣，只係慢啲 -->
-  <key>LowPriorityIO</key><true/>
-  <key>LowPriorityBackgroundIO</key><true/>
+  <!-- 分析／發佈班（Kelvin 2026-12-26，D12）：唔用 Background（實測慢 6–8 倍），Nice 10 照讓前景 app -->
   <key>Nice</key><integer>10</integer>
   <key>Label</key><string>com.antigravity.nba-wong-choi.warmup</string>
   <key>ProgramArguments</key><array>
@@ -11,7 +9,6 @@
     <string>--freshness-role</string><string>warmup</string>
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>19</integer><key>Minute</key><integer>0</integer></dict>
-  <key>ProcessType</key><string>Background</string>
   <key>StandardOutPath</key><string>__LOG_DIR__/launchd-warmup.log</string>
   <key>StandardErrorPath</key><string>__LOG_DIR__/launchd-warmup-error.log</string>
 </dict></plist>

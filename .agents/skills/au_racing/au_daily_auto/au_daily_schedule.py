@@ -6919,6 +6919,23 @@ def is_killed_run(run: dict) -> bool:
     return bool(run.get("status") == "running" and run.get("started_at") and not run.get("completed_at"))
 
 
+def _still_waiting_for_network(run: dict) -> bool:
+    """`waiting-*.json`（network_readiness 長等記錄）嘅程序仲生存，即係未死，唔好補跑。
+
+    睇埋指令內容：重開機之後 pid 會俾其他程序用返。查唔到就當仲等緊，寧願遲補都唔好撞班。
+    """
+    pid = run.get("waiting_pid")
+    if not isinstance(pid, int):
+        return False
+    try:
+        done = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "command="],
+                              capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return "network_readiness" in done.stdout
+
+
 def _au_morning_schedule_time() -> tuple[int, int]:
     """讀 AU morning 排程時間（單一標準：`control_plane.FIXED_MODE_SLOTS`；後備 10:00）。"""
     try:
@@ -7021,7 +7038,8 @@ def find_killed_evening_run(
     entries: list[tuple[float, str, Path, dict]] = []
     # `run-evening-*.json` 同時會 match 到 `run-evening-analyse-*.json`，用 seen_paths 去重。
     seen_paths: set[Path] = set()
-    for path in base.glob("run-evening-*.json"):
+    # `waiting-*`：斷網長等期間被殺，未去到寫 run log（I253）。
+    for path in (*base.glob("run-evening-*.json"), *base.glob("waiting-evening*.json")):
         if path in seen_paths:
             continue
         seen_paths.add(path)
@@ -7059,7 +7077,7 @@ def find_killed_evening_run(
             continue
         if day and (day in ok_evening_days or (mode == "evening-analyse" and day in ok_analyse_days)):
             continue
-        if name in seen:
+        if name in seen or _still_waiting_for_network(data):
             continue
         return path, data
     return None

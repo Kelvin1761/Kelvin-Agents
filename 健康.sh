@@ -809,6 +809,16 @@ case "$UNSAVED_RC" in
   *) warn "未保存工作掃唔到（rc=${UNSAVED_RC}）" ;;
 esac
 
+# git 中途俾人殺會留低 index.lock，之後生產版每次更新都失敗。只報告，唔自動刪。
+SCHED_ROOT="${WC_SCHEDULER_ROOT:-/Users/imac/wongchoi-scheduler}"
+if [ -e "$SCHED_ROOT/.git" ]; then
+  if STUCK_LOCK="$("$PY" .agents/scripts/wongchoi_self_update.py --index-lock "$SCHED_ROOT")"; then
+    [ -z "$STUCK_LOCK" ] || note_bad "$STUCK_LOCK"
+  else
+    warn "生產版 git 鎖檔查唔到"
+  fi
+fi
+
 # ── 總結 ─────────────────────────────────────────────────────────────────
 printf '\n\033[1m════════ 總結 ════════\033[0m\n'
 if [ "$PROBLEMS" -gt 0 ]; then
