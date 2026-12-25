@@ -570,8 +570,8 @@ def quarterly_last_slot(label: str, now: float) -> float:
     return max(slot.timestamp() for slot in slots if slot.timestamp() <= now)
 
 
-NBA_BET_RETURN = "nba-wong-choi.bet-return"
 TENNIS_NIGHT = "tennis-wong-choi.night"
+NIGHT_STATES = ("running", "succeeded", "partial", "failed", "interrupted")
 NIGHT_MAX_HOURS = 4      # 21:00 同 23:00 相隔兩個鐘，等鎖上限 40 分鐘；四個鐘仲未完就唔係正常跑緊
 _NIGHT_START = re.compile(rb"^\[([^\]\n]+)\] (?:Starting NIGHT |NIGHT [^\n]*giving up)", re.M)
 
@@ -585,15 +585,19 @@ def _run_process_alive(data: dict) -> bool | None:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except (OSError, OverflowError):
+    except OverflowError:
+        return None
+    except OSError:
         pass
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills"))
+        skills = str(Path(__file__).resolve().parents[1] / "skills")
+        if skills not in sys.path:
+            sys.path.insert(0, skills)
         from shared_wong_choi.research_liveness import probe_process_start_token
         current = probe_process_start_token(pid)
     except Exception:  # noqa: BLE001 — 核對工具用唔到，靠時間上限把關
         return None
-    recorded = data.get("process_start")
+    recorded = data.get("process_start_token")
     return current == recorded if current and recorded else None
 
 
@@ -603,11 +607,10 @@ def tennis_night_status(patterns: list[str], now: float) -> tuple[dict | None, f
     if not path.exists():
         return None, None, None
     data = _read_json(str(path)) or {}
-    stamps = [ts for key in ("started_at", "work_started_at", "completed_at")
-              if (ts := _parse_iso_ts(data.get(key))) is not None]
-    if not stamps or not isinstance(data.get("state"), str) or max(stamps) > now + 300:
+    state, done = data.get("state"), _parse_iso_ts(data.get("completed_at"))
+    at = _parse_iso_ts(data.get("started_at")) if state == "running" else done
+    if state not in NIGHT_STATES or at is None or at > now + 300 or (state == "running" and done is not None):
         return None, None, "夜班狀態檔讀唔到或者內容唔啱，改睇共用 log"
-    at = max(stamps)
     log = Path(next(p for p in patterns if not p.endswith(".json")))
     try:
         found = [_parse_iso_ts(m.decode("utf-8", "replace")) for file in (log, log.with_name(log.name + ".1"))
@@ -616,7 +619,7 @@ def tennis_night_status(patterns: list[str], now: float) -> tuple[dict | None, f
         return None, None, "共用 log 讀唔到，核對唔到夜班狀態檔係咪最新"
     if max((ts for ts in found if ts is not None), default=at) > at:
         return None, None, "夜班狀態檔舊過共用 log 最後一次夜班（狀態寫唔到？），改睇共用 log"
-    if data["state"] != "running":
+    if state != "running":
         return data, at, None
     hours = (now - at) / 3600
     if _run_process_alive(data) is False:
@@ -689,8 +692,6 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     if hit and not hit[1].endswith(".json"):
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
     data = night or (_read_json(mhit[1]) if mhit else None)
-    if label == NBA_BET_RETURN and isinstance(data, dict) and data.get("status") == "waiting":
-        note = str(data.get("reason") or "未講等緊乜")
     if backup and (not isinstance(data, dict) or data.get("state") != backup["state"]):
         return {"label": label, "registered": True, "slot_error": "備份狀態更新中或無法核實"}
     invalid_quarterly = quarterly and mhit and (not isinstance(data, dict) or data.get("quarter") != expected_quarter
@@ -712,8 +713,9 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
         try:
             with plist.open('rb') as f:
                 stderr = plistlib.load(f).get('StandardErrorPath')
-            # 夜班寫完狀態檔先至印 traceback，差幾秒仍然係同一次 run；未完成嘅 run 之後寫嘅都係佢自己
-            grace = (60 if night.get("completed_at") else float("inf")) if night else 0
+            # 夜班失敗係寫完狀態檔先印 traceback；未寫完成嘅 run 行緊時亦會印嘢。成功就唔寬限，免得遮住下一次啟動崩潰。
+            grace = (0 if not night or night["state"] in ("succeeded", "partial")
+                     else 60 if night.get("completed_at") else 3600)
             if stderr and Path(stderr).stat().st_mtime > (hit[0] if matched_result else mhit[0]) + grace:
                 current_evidence = False
         except (OSError, ValueError, plistlib.InvalidFileException, AttributeError, ExpatError):
@@ -1149,7 +1151,7 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         detail = (f"過期 {c['effective_age_hours']:.1f} 小時（{sleep_note}）"
                   if c['age_hours'] is not None else "從未寫過")
         return "bad", f"{label} 輸出過期：{detail}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
-    if c.get("note") and c.get("state") in (None, "waiting"):
+    if c.get("note") and not c.get("state"):
         return "warn", f"{label} {c['note']}（{age}；退出碼 {exit_code}）"
     if label == "nba-wong-choi.warmup-retry" and exit_code == 75:
         return "bad", f"{label} 補跑失敗或過咗截止（退出碼 75）"
@@ -1226,7 +1228,7 @@ def main(argv=None) -> int:
                 print(f"❌ {r['label']:38s} {r['slot_error']}")
                 continue
             mark = ("🆕" if r.get("pending_first_run") else
-                    "⚠️" if r["fresh"] and r.get("note") and r["state"] in (None, "waiting") else
+                    "⚠️" if r["fresh"] and r.get("note") and not r["state"] else
                     "✅" if r["fresh"] and r.get("benign") else
                     "⚠️" if r["fresh"] and (r["state"] or "").lower() == "blocked" and r.get("skipped_locked") else
                     "✅" if r["fresh"] and (r["state"] or "").lower() not in FAILED_STATES else "❌")

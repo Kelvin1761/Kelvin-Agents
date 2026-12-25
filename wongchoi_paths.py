@@ -452,9 +452,9 @@ def prediction_snapshot_dir(
         return local
     try:
         relpath = read_snapshot_offload_marker(marker)["archive_relpath"]
+        rel = Path(relpath)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SnapshotArchiveOffline(f"unreadable offload marker {marker}: {exc}") from exc
-    rel = Path(relpath)
     if rel.is_absolute() or ".." in rel.parts or not rel.parts:
         raise SnapshotArchiveOffline(f"unsafe archive path in {marker}: {relpath!r}")
     target = Path(archive_root or SNAPSHOT_ARCHIVE_ROOT) / rel

@@ -118,13 +118,19 @@ def _trim(value, codes):
 
 def _sample_results(rel: str, text: str, last: str, codes: set) -> str | None:
     """賽果檔只留 last 之前有樣本馬嘅場次；一場都冇就 None。內容壞咗要停，唔可以當冇樣本馬篩走。"""
-    kept, undated = {}, 0
-    for key, race in json.loads(text).items():
+    kept, undated, races = {}, 0, json.loads(text)
+    if not isinstance(races, dict):
+        raise SystemExit(f"{rel} 內容壞咗，唔覆寫樣本")
+    for key, race in races.items():
         rows = race.get("results") if isinstance(race, dict) else None
         if not isinstance(rows, list) or not all(isinstance(x, dict) for x in rows):
             raise SystemExit(f"{rel} 第 {key} 場內容壞咗，唔覆寫樣本")
-        undated += not race.get("racedate")      # 已知有一個賽日用另一個格式，冇呢欄
-        if str(race.get("racedate")) < last and codes & {m for x in rows for m in CODE.findall(str(x.get("horse_name")))}:
+        if not (day := race.get("racedate")):      # 已知有一個賽日用另一個格式，冇呢欄
+            undated += 1
+            continue
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(day)):      # 下面用文字比較先後，唔係年-月-日就會比錯
+            raise SystemExit(f"{rel} 第 {key} 場日期 {day!r} 唔係年-月-日，唔覆寫樣本")
+        if day < last and codes & {m for x in rows for m in CODE.findall(str(x.get("horse_name")))}:
             kept[key] = {f: v for f, v in race.items() if f not in ("dividends", "incident_report", "result_page_sha256")}
     if undated:
         print(f"⚠️ {rel} 有 {undated} 場冇 racedate，冇入樣本")

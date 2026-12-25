@@ -1468,7 +1468,7 @@ class Round5Tests(Round3Tests):
         status, log, out = (self.tmp / n for n in ('tennis_night_status.json', 'tennis_daily_schedule.log', 'out.log'))
         log.write_text(f'[{sr._iso(NOW - 3600)}] Starting NIGHT 23:00 for x.\n[{sr._iso(NOW)}] Starting daily for x.\n')
         out.write_text(f'[{sr._iso(NOW - 90000)}] KeyError: 上一晚\n[{sr._iso(NOW - 3500)}] NIGHT 23:00: sportsbet down\n')
-        row = {'state': 'failed', 'started_at': sr._iso(NOW - 3600), 'work_started_at': sr._iso(NOW - 3600),
+        row = {'state': 'failed', 'started_at': sr._iso(NOW - 3600),
                'completed_at': sr._iso(NOW - 3400), 'exit_code': 1, 'errors': ['RuntimeError: sportsbet down'], 'pid': 1}
 
         def bundle(name):
@@ -1490,6 +1490,37 @@ class Round5Tests(Round3Tests):
         self.assertNotIn('上一晚', failed['stdout_tail'])
         self.assertEqual(killed['cause']['state'], 'interrupted')
         self.assertIn('冇完成紀錄', killed['reason'])
+
+    def test_manual_tennis_night_still_running_is_not_an_incident(self):
+        """人手喺 launchd 外面跑夜班：狀態檔由真寫檔 code 寫，自動維修要認得行程仲生。"""
+        import importlib.util
+        from unittest.mock import patch
+        label = 'tennis-wong-choi.night'
+        root = Path(sr.__file__).resolve().parents[2]
+        spec = importlib.util.spec_from_file_location('tennis_schedule_status', root / 'tennis-wong-choi/scripts/tennis_daily_schedule.py')
+        night = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(night)
+        night.LOG_DIR = self.tmp
+        fake = FakeSystem(self.tmp, {label: _info(last_exit=0)})
+        fake.read_json = lambda p: sr.System.read_json(fake, p)
+        fake.pid_alive, fake.process_start_token = (lambda pid: sr.System.pid_alive(fake, pid)), (lambda pid: sr.System.process_start_token(fake, pid))
+        fake.file_in_use = lambda p: False
+        reports = []
+
+        def running(today, slot):
+            status = self.tmp / night.NIGHT_STATUS_NAME
+            with patch.dict(sr.job_freshness.REGISTRY, {label: ([str(status), str(self.tmp / 'tennis_daily_schedule.log')], 26)}):
+                import time
+                now = time.time()
+                self.fresh[label] = sr.job_freshness.check(label, now, self.tmp)
+            self.assertEqual(self.fresh[label]['state'], 'running')
+            with patch.object(sr.self_repair_triage, 'boot_time', lambda: 1.0):
+                reports.append(self.make(fake).run())
+            return 0
+        with patch.object(night, 'night', running):
+            self.assertEqual(night.main(['--night', '23:00', '--today', '2026-11-06']), 0)
+        self.assertEqual(reports[0].unknown, [])
+        self.assertTrue(any('pid_alive' in row['reason'] for row in reports[0].skipped))
 
     def test_nba_control_result_clears_incident_and_verifies_pending(self):
         import os

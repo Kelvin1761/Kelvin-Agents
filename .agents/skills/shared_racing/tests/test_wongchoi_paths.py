@@ -37,5 +37,5 @@ def test_damaged_offload_marker_never_reads_as_no_snapshots(tmp_path: Path, text
     meeting = tmp_path / "2026-09-06_ShaTin"
     meeting.mkdir()
     (meeting / "_prediction_snapshots.offloaded.json").write_text(text, encoding="utf-8")
-    with pytest.raises((SnapshotArchiveOffline, TypeError)):
+    with pytest.raises(SnapshotArchiveOffline):
         prediction_snapshot_dir(meeting, archive_root=tmp_path)

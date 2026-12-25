@@ -232,12 +232,12 @@ def test_night_status_running_then_succeeded(monkeypatch):
     seen = []
     _stub_night(monkeypatch, lambda d, today: seen.append(_night_status()))
     assert scheduler.main(["--night", "23:00", "--today", "2026-11-06", "--source", "launchd"]) == 0
-    assert seen[0]["state"] == "running" and seen[0]["completed_at"] is None and seen[0]["work_started_at"]
+    assert seen[0]["state"] == "running" and seen[0]["completed_at"] is None and seen[0]["started_at"]
     done = _night_status()
     assert (done["state"], done["exit_code"], done["errors"], done["label"], done["target_date"], done["source"]) == (
         "succeeded", 0, [], "23:00", "2026-11-07", "launchd")
-    assert done["started_at"] <= done["work_started_at"] <= done["completed_at"]
-    assert list(scheduler.LOG_DIR.glob("*.tmp")) == []
+    assert done["started_at"] <= done["completed_at"]
+    assert not [p for p in scheduler.LOG_DIR.iterdir() if p.suffix == ".tmp"]
 
 
 def test_night_status_keeps_the_masked_error(monkeypatch):
@@ -278,10 +278,47 @@ def test_night_swallowed_publish_failure_is_partial_but_exit_code_unchanged(monk
     assert _night_status()["state"] == "partial" and "db locked" in _night_status()["errors"][0]
 
 
-def test_night_lock_timeout_is_recorded(monkeypatch, isolated):
+def test_night_lock_timeout_leaves_the_status_file_alone(monkeypatch, isolated):
     monkeypatch.setattr(scheduler, "_lock", lambda *a: None)
     assert scheduler.main(["--night", "23:00", "--today", "2026-11-06"]) == 75
-    assert _night_status()["state"] == "failed" and "scheduler_locked" in _night_status()["errors"][0]
+    assert not (scheduler.LOG_DIR / scheduler.NIGHT_STATUS_NAME).exists()        # 冇揸鎖就唔准寫
+    assert "giving up" in (scheduler.LOG_DIR / "tennis_daily_schedule.log").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_night_status_is_only_written_while_holding_the_lock(monkeypatch, fails):
+    """兩個夜班重疊：放咗鎖先寫，就會蓋過下一班啱寫低嘅「行緊」。"""
+    import fcntl
+    held, real = [], scheduler._write_night_status
+
+    def write(row):
+        with (scheduler.LOG_DIR / scheduler.LOCK_NAME).open("a") as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+        real(row)
+
+    def publish(*a, **k):
+        if fails:
+            raise ValueError("boom")
+        return []
+    monkeypatch.setattr(scheduler, "_write_night_status", write)
+    _stub_night(monkeypatch, publish=publish)
+    try:
+        scheduler.main(["--night", "21:00", "--today", "2026-11-06"])
+    except ValueError:
+        assert fails
+    assert held == [True, True] and _night_status()["completed_at"]
+
+
+def test_night_status_records_a_dashboard_deploy_that_reported_failure(monkeypatch):
+    _stub_night(monkeypatch, publish=lambda *a, **k: scheduler.publish_dashboard("2026-11-07", {}) or [])
+    from tennis_wc import run
+    monkeypatch.setattr(run, "publish_day", lambda d, payload: {"cloudflare_deploy": {"status": "failed"}})
+    assert scheduler.main(["--night", "21:00", "--today", "2026-11-06"]) == 0
+    assert _night_status()["state"] == "partial" and "Dashboard deploy failed" in _night_status()["errors"][0]
 
 
 @pytest.mark.parametrize("fails, code", [(False, 0), (True, 1)])

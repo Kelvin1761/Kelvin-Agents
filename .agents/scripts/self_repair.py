@@ -1284,7 +1284,7 @@ class SelfRepair:
                 pending.pop(label, None)
                 plist = self.sys.installed_plists().get(label)
                 if plist is not None:
-                    self._unknown(label, plist, info, fresh, fresh.get("note") or "最新 run 自己寫住失敗（新鮮但 failed）")
+                    self._unknown(label, plist, info, fresh, "最新 run 自己寫住失敗（新鮮但 failed）")
                 self._queue_event("fail", label, commit)
                 first_seen[label] = _iso(self.now)
                 if commit:

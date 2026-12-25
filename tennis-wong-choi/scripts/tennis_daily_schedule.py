@@ -112,7 +112,7 @@ def _process_start() -> str | None:
 
 
 def _write_night_status(row: dict) -> None:
-    """Atomic and masked. A failed write is logged and never changes the run's own outcome.
+    """Call it holding the scheduler lock. Atomic; a failed write is logged and never changes the run's outcome.
 
     job_freshness.py ignores a status older than the last night line in the log,
     so a missed write cannot pass an earlier success off as this run's.
@@ -120,12 +120,13 @@ def _write_night_status(row: dict) -> None:
     try:
         _shared_skills()
         from shared_wong_choi import run_log
-        out = run_log.redact_all({
-            **row, "errors": [e["message"] for e in _NIGHT_ERRORS],
+        # Only this text can hold a secret; masking the whole row would also blank process_start_token.
+        text = run_log.redact_all({
+            "errors": [e["message"] for e in _NIGHT_ERRORS],
             "traceback": run_log.clip("\n".join(e["traceback"] for e in _NIGHT_ERRORS if e["traceback"]), 4000)})
-        out["errors"] = [e[:500] for e in out["errors"]]        # mask first, then cut
+        out = {**row, **text, "errors": [e[:500] for e in text["errors"]]}        # mask first, then cut
         path = LOG_DIR / NIGHT_STATUS_NAME
-        temp = path.with_suffix(".tmp")
+        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         with temp.open("w", encoding="utf-8") as handle:
             json.dump(out, handle, ensure_ascii=False, indent=1)
             handle.flush()
@@ -547,37 +548,32 @@ def _lock(path: Path, wait_seconds: int):
 
 def _night_run(today: date, label: str, source: str) -> int:
     """Run night() and leave its outcome in the status file; exit code and exception pass through."""
-    _NIGHT_ERRORS.clear()
-    row = {"job": "tennis-night", "state": "running", "label": label, "source": source,
-           "target_date": (today + timedelta(days=1)).isoformat(), "pid": os.getpid(),
-           "process_start": _process_start(), "started_at": _night_now(), "work_started_at": None,
-           "completed_at": None, "exit_code": None}
-    _write_night_status(row)
-
-    def finish(state: str, code: int | None) -> None:
-        row.update(state=state, exit_code=code, completed_at=_night_now())
+    lock = _lock(LOG_DIR / LOCK_NAME, NIGHT_LOCK_WAIT_SECONDS)
+    if lock is None:
+        # The status file belongs to the lock holder; job_freshness reads this line from the log instead.
+        log(f"NIGHT {label}: scheduler busy for 40 min; giving up.")
+        notify(f"⚠️ Tennis {label} 精選未能開始：排程塞住 40 分鐘。")
+        return 75
+    with lock:
+        log(f"Starting NIGHT {label} for {today + timedelta(days=1)}. run_source={source} mode=night")
+        _NIGHT_ERRORS.clear()
+        row = {"job": "tennis-night", "state": "running", "label": label, "source": source,
+               "target_date": (today + timedelta(days=1)).isoformat(), "pid": os.getpid(),
+               "process_start_token": _process_start(), "started_at": _night_now(),
+               "completed_at": None, "exit_code": None}
         _write_night_status(row)
-
-    try:
-        lock = _lock(LOG_DIR / LOCK_NAME, NIGHT_LOCK_WAIT_SECONDS)
-        if lock is None:
-            log(f"NIGHT {label}: scheduler busy for 40 min; giving up.")
-            _night_error("scheduler_locked: scheduler busy for 40 min")
-            notify(f"⚠️ Tennis {label} 精選未能開始：排程塞住 40 分鐘。")
-            code = 75
-        else:
-            with lock:
-                log(f"Starting NIGHT {label} for {today + timedelta(days=1)}. run_source={source} mode=night")
-                row["work_started_at"] = _night_now()
-                _write_night_status(row)
-                code = night(today, label)
-    except BaseException as exc:
-        _night_error(f"{type(exc).__name__}: {exc}", exc)
-        finish("failed" if isinstance(exc, Exception) else "interrupted", None)
-        raise
-    # Exit 0 with a swallowed publish error is not a clean success.
-    finish("failed" if code else "partial" if _NIGHT_ERRORS else "succeeded", code)
-    return code
+        try:
+            code = night(today, label)
+            # Exit 0 with a swallowed publish error is not a clean success.
+            row.update(state="failed" if code else "partial" if _NIGHT_ERRORS else "succeeded", exit_code=code)
+            return code
+        except BaseException as exc:
+            _night_error(f"{type(exc).__name__}: {exc}", exc)
+            row["state"] = "failed" if isinstance(exc, Exception) else "interrupted"
+            raise
+        finally:
+            row["completed_at"] = _night_now()
+            _write_night_status(row)
 
 
 def main(argv: list[str] | None = None) -> int:

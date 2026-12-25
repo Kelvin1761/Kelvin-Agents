@@ -6,27 +6,16 @@ import argparse
 import fcntl
 import os
 import signal
-import subprocess
-from datetime import date, datetime, time, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import nba_daily_schedule as schedule
 from nba_daily_auto import nba_bonus_sgm as bonus, nba_ladbrokes as ladbrokes
 from nba_daily_auto.nba_production_context import PRODUCTION_SLOTS
 
-PRODUCTION_RUN_LIMIT_MINUTES = 180      # 分析一步已經容許兩個鐘；行程死咗靠主鎖紀錄即刻認出，呢個只係後備
-
 
 class CaptureTimeout(BaseException):
     pass
-
-
-class SnapshotWaiting(Exception):
-    """未有完整正式快照，但知道等緊乜而唔係系統壞。照樣唔出注。"""
-
-    def __init__(self, kind, message):
-        self.kind = kind
-        super().__init__(message)
 
 
 def _alarm(_signum, _frame):
@@ -73,66 +62,26 @@ def settle_recent(today):
         raise RuntimeError(f'settlement notification failed: {failures}')
 
 
-def _production_run(day, first):
-    """呢個比賽日最新一次正式班嘅 run log；冇就 None。"""
-    midnight = datetime.combine(date.fromisoformat(day), time(), schedule.SYDNEY)
-    paths = [p for d in (first.date(), midnight.date()) for p in schedule.LOG_DIR.glob(f'run-{d:%Y%m%d}-*-pregame.json')]
-    for path in sorted(paths, reverse=True):
+def production_dormant(day):
+    """今晚（賽日前一晚 21:00 起）最新一次正式班，係咪已經寫低呢個比賽日冇賽事。"""
+    eve = date.fromisoformat(day) - timedelta(days=1)
+    first = f"run-{eve:%Y%m%d}-{PRODUCTION_SLOTS[0].replace(':', '')}00"
+    for path in sorted(schedule.LOG_DIR.glob('run-*-pregame.json'), reverse=True):
+        if path.name < first:
+            break
         run = schedule._read_json(path, None)
         if not isinstance(run, dict):
-            return {'status': f'{path.name} 讀唔到'}
+            return False
         if run.get('target_date') != day:
             continue
-        role = next((s.get('freshness_role') for s in run.get('steps') or [] if s.get('step') == 'schedule'), None)
-        # 未行到賽程嗰步就未寫角色：睇開工時間分返係唔係正式班
-        if role == 'production' or (role is None and first <= datetime.fromisoformat(run['started_at']) < midnight):
-            return run
-    return None
-
-
-def missing_snapshot(day, starts):
-    """未有完整正式快照時點解：等緊嘅回 SnapshotWaiting，其他一律當真故障。"""
-    def fault(reason):
-        return RuntimeError(f'complete production snapshot unavailable: {reason}')
-
-    now = schedule.now_sydney()
-    first, last = (datetime.combine(date.fromisoformat(day) - timedelta(days=1), time.fromisoformat(slot), schedule.SYDNEY)
-                   for slot in (PRODUCTION_SLOTS[0], PRODUCTION_SLOTS[-1]))
-    holder = schedule.read_holder(schedule.STATE_DIR / 'nba_daily_schedule.lock')      # 要喺讀 run log 之前讀
-    run = _production_run(day, first)
-    if run is None:
-        if now < last:
-            return SnapshotWaiting('slot', f'等緊正式班（{first:%H:%M}／{last:%H:%M}）開工')
-        return fault(f'正式班（{first:%H:%M}／{last:%H:%M}）冇開過工')
-    status = run.get('status')
-    if status == 'running':
-        began = datetime.fromisoformat(run['started_at'])
-        minutes = round((now - began).total_seconds() / 60)
-        # 正式班成個 run 揸住主鎖：揸鎖行程死咗，或者之後有另一個 run 攞咗鎖，即係佢已經冇咗。
-        gone = holder and (not holder['alive'] or datetime.fromisoformat(holder['since']) > began)
-        if not gone and 0 <= minutes <= PRODUCTION_RUN_LIMIT_MINUTES:
-            return SnapshotWaiting('running', f'等緊 {began:%H:%M} 開始嘅正式班跑完')
-        return fault(f'{began:%H:%M} 開始嘅正式班冇完成紀錄（{minutes} 分鐘），可能中斷咗')
-    # 等開盤嘅賽事由正式班自己寫低；同一次 run 有其他場過唔到檢查就唔算等開盤。
-    unopened = set(run.get('waiting_games') or [])
-    missing = set(unopened)
-    for step in run.get('steps') or []:
-        if step.get('step') == 'orchestrator' and step.get('status') == 'waiting':
-            result = subprocess.CompletedProcess([], step.get('exit_code'), step.get('stdout_tail') or '', '')
-            unopened.update(schedule.waiting_game_markets(result) or schedule.waiting_player_games(result))
-    errors = [str(e) for e in run.get('errors') or []]
-    for error in errors:
-        if error.startswith('games_blocked:'):
-            missing.update(error.split(':')[1].split(','))
-    if missing and missing <= unopened:
-        started = sorted(tag for tag in missing if tag in starts and starts[tag] <= now)
-        if started:
-            return fault(f'{", ".join(started)} 已經開賽，正式班都未抓到盤口')
-        tail = '' if now < last else '；今晚正式班已經跑晒，唔會再自動重抓，要出就人手補跑正式班'
-        return SnapshotWaiting('markets', f'等緊 Sportsbet 開盤：{", ".join(sorted(missing))}{tail}')
-    if missing - unopened:
-        return fault(f'{", ".join(sorted(missing - unopened))} 過唔到正式版檢查')
-    return fault('；'.join(errors)[:300] or f'正式班狀態 {status}，但搵唔到完整快照')
+        steps = run.get('steps') or []
+        role = next((s.get('freshness_role') for s in steps if s.get('step') == 'schedule'), None)
+        if role in ('warmup', 'final_refresh'):
+            continue
+        # 未寫到角色（啱開工或者一早死咗）唔估，當未確認
+        return (role == 'production' and run.get('status') == 'dormant'
+                and any(s.get('step') == 'pregame' and s.get('reason') == 'no_nba_games' for s in steps))
+    return False
 
 
 def run_day(day):
@@ -143,12 +92,14 @@ def run_day(day):
         return publish_frozen(day, row, folder)
     snapshot = schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION, include_partial=True)
     starts, reachable = schedule.load_espn_events(day)
-    if not reachable:
+    dormant = snapshot is None and not starts and production_dormant(day)
+    if not reachable and not dormant:
         raise RuntimeError('official schedule unavailable')
     if snapshot is None and not starts:
         # 21:00 班冇波打就唔會抓價，冇快照係正常（I226）；但要官方賽程逐場判斷得到，
         # 而且快照資料夾真係空（壞咗、讀唔到都唔算）先當冇賽事。
-        if schedule.load_espn_events(day, confirm_empty=True) != ({}, True):
+        # 賽程源斷咗先用正式班嘅紀錄頂住；讀得到就照樣要逐場確認。
+        if reachable and schedule.load_espn_events(day, confirm_empty=True) != ({}, True):
             raise RuntimeError('official schedule unavailable')
         root = schedule.prediction_snapshot_dir(folder)
         moved = os.path.lexists(schedule.snapshot_offload_marker(folder, root.name))   # 已搬去外置碟＝開過
@@ -156,14 +107,12 @@ def run_day(day):
             os.lstat(root)
         except FileNotFoundError:
             if not moved:
-                return 'no_games'
+                return 'dormant' if dormant else 'no_games'
         else:
             if not moved and root.parent == folder and not any(root.iterdir()):
-                return 'no_games'
-    if snapshot is None and schedule.no_prediction.scope(folder).whole_date:
-        return 'no_prediction'      # 已經寫低成日冇預測，正式班永遠唔會補快照
+                return 'dormant' if dormant else 'no_games'
     if snapshot is None or schedule.snapshot_is_partial(snapshot):
-        raise missing_snapshot(day, starts)
+        raise RuntimeError('complete production snapshot unavailable')
     tags = [p.stem.removeprefix('Sportsbet_Odds_') for p in snapshot.glob('Sportsbet_Odds_*.json')]
     if not tags:
         raise RuntimeError('snapshot has no odds')
@@ -246,7 +195,7 @@ def main():
     day = date.fromisoformat(args.date).isoformat() if args.date else schedule.pregame_target(now).isoformat()
     schedule.STATE_DIR.mkdir(parents=True, exist_ok=True)
     log = schedule.RunLog('bet-return', day)
-    error = waiting = None
+    error, status = None, 'complete'
     with (schedule.STATE_DIR / 'nba_bet_return.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -265,11 +214,8 @@ def main():
                 settle_recent(now.date().isoformat())
             except Exception as exc:
                 settlement_error = exc
-            if not args.settle:
-                try:
-                    run_day(day)
-                except SnapshotWaiting as exc:
-                    waiting = exc
+            if not args.settle and run_day(day) == 'dormant':
+                status = 'dormant'      # 同正式班一樣講法：冇賽事
             if settlement_error is not None:
                 raise settlement_error
         except CaptureTimeout:
@@ -294,13 +240,7 @@ def main():
         log.finish('failed', error=error)
         notify_once(f'bet-return:{day}:error:{error}', f'⚠️ NBA Bet Return 失敗：{error}', audience='primary')
         return 1
-    if waiting is not None:
-        log.finish('waiting', waiting_for=waiting.kind, reason=str(waiting))
-        if waiting.kind == 'markets':      # 另外兩種下一轉自己會有結果，唔洗版
-            notify_once(f'bet-return:{day}:waiting:markets',
-                        f'⏳ NBA Bet Return｜{day}\n未出注，{waiting}\n唔係系統壞；要齊晒先出。', audience='primary')
-        return 0
-    log.finish('complete')
+    log.finish(status)
     return 0
 
 

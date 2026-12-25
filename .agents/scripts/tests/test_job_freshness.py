@@ -73,7 +73,7 @@ class JobFreshnessTests(unittest.TestCase):
         iso = lambda hours: datetime.fromtimestamp(now - hours * 3600).astimezone().isoformat()
         path, log = self.t / "tennis_night_status.json", self.t / "tennis_daily_schedule.log"
         jf.REGISTRY[label] = ([str(path), str(log)], 26)
-        for key in ("started_at", "work_started_at", "completed_at"):
+        for key in ("started_at", "completed_at"):
             if isinstance(status.get(key), (int, float)):
                 status[key] = iso(status[key])
         path.write_text(json.dumps(status))
@@ -81,24 +81,9 @@ class JobFreshnessTests(unittest.TestCase):
         log.write_text("\n".join([*lines, f"[{iso(0)}] Starting daily for x. run_source=launchd mode=daily"]) + "\n")
         return label, path
 
-    def test_bet_return_waiting_is_a_warning_with_its_reason_and_failure_stays_bad(self):
-        label = "nba-wong-choi.bet-return"
-        path = self.t / "run-20261224-215000-bet-return.json"
-        jf.REGISTRY[label] = ([str(path)], 28)
-        path.write_text(json.dumps({"status": "waiting", "reason": "等緊 Sportsbet 開盤：A_B"}))
-        level, msg = jf.classify(label, 0)
-        self.assertEqual(level, "warn")
-        self.assertIn("等緊 Sportsbet 開盤：A_B", msg)
-        path.write_text(json.dumps({"status": "failed", "reason": "x"}))
-        self.assertEqual(jf.classify(label, 1)[0], "bad")
-
-    def test_tennis_night_registry_reads_status_file_and_shared_log(self):
-        names = [Path(p).name for p in self._reg["tennis-wong-choi.night"][0]]
-        self.assertEqual(names, ["tennis_night_status.json", "tennis_daily_schedule.log"])
-
     def test_tennis_night_failure_is_not_hidden_by_the_shared_log(self):
         now = time.time()
-        label, path = self._night(now, 10, state="failed", started_at=10.1, work_started_at=10, completed_at=9.9)
+        label, path = self._night(now, 10, state="failed", started_at=10, completed_at=9.9)
         result = jf.check(label, now)
         self.assertEqual((result["state"], result["manifest_path"], result["current_run_evidence"]), ("failed", str(path), True))
         self.assertAlmostEqual(result["age_hours"], 9.9, places=1)
@@ -107,15 +92,15 @@ class JobFreshnessTests(unittest.TestCase):
 
     def test_tennis_night_success_heals_old_exit_code_but_goes_stale(self):
         now = time.time()
-        label, _ = self._night(now, 10, state="succeeded", started_at=10, work_started_at=10, completed_at=9.9)
+        label, _ = self._night(now, 10, state="succeeded", started_at=10, completed_at=9.9)
         self.assertEqual(jf.classify(label, 1, now)[0], "ok")
         # 夜班停咗兩日，共用 log 日日有第二班寫：以前永遠當新鮮
-        label, _ = self._night(now, 50, state="succeeded", started_at=50, work_started_at=50, completed_at=49.9)
+        label, _ = self._night(now, 50, state="succeeded", started_at=50, completed_at=49.9)
         self.assertEqual(jf.classify(label, 0, now)[0], "bad")
 
     def test_tennis_night_stale_status_never_hides_a_newer_log(self):
         now = time.time()
-        old = dict(state="succeeded", started_at=26, work_started_at=26, completed_at=25.9)
+        old = dict(state="succeeded", started_at=26, completed_at=25.9)
         label, path = self._night(now, 2, **old)
         result = jf.check(label, now)
         self.assertIsNone(result["state"])
@@ -129,7 +114,10 @@ class JobFreshnessTests(unittest.TestCase):
         log.rename(self.t / "tennis_daily_schedule.log.1")
         log.write_text("x\n")
         self.assertIsNone(jf.check(label, now)["state"])
-        for broken in ("{", "[]", "{}", '{"state": "succeeded"}', '{"state": "succeeded", "completed_at": "2999-01-01T00:00:00+00:00"}'):
+        done, start = (f'"{k}": "{datetime.fromtimestamp(now - 60).astimezone().isoformat()}"' for k in ("completed_at", "started_at"))
+        odd = [f'{{"state": {state}, {start}, {done}}}' for state in ('""', '"RUNNING"', '"running"', '"ok"', "null", "[]")]
+        odd.append(f'{{"state": "succeeded", {start}}}')            # 話成功但冇完成時間
+        for broken in (*odd, "{", "[]", "{}", '{"state": "succeeded"}', '{"state": "succeeded", "completed_at": "2999-01-01T00:00:00+00:00"}'):
             path.write_text(broken)
             self.assertEqual(jf.classify(label, 0, now)[0], "warn", broken)
 
@@ -143,36 +131,43 @@ class JobFreshnessTests(unittest.TestCase):
     def test_tennis_night_running_needs_a_live_recent_process(self):
         from shared_wong_choi.research_liveness import probe_process_start_token
         now = time.time()
-        me = dict(state="running", pid=os.getpid(), process_start=probe_process_start_token(os.getpid()))
+        me = dict(state="running", pid=os.getpid(), process_start_token=probe_process_start_token(os.getpid()))
         dead = subprocess.Popen([sys.executable, "-c", ""])
         dead.wait()
         cases = [(0.5, me, "running"),
                  (0.5, {**me, "pid": dead.pid}, "interrupted"),                  # 行程死咗
-                 (0.5, {**me, "process_start": "linux:1"}, "interrupted"),       # PID 俾人重用
-                 (0.5, {**me, "process_start": None}, "running"),                # 核對唔到，未夠鐘
+                 (0.5, {**me, "process_start_token": "linux:1"}, "interrupted"),       # PID 俾人重用
+                 (0.5, {**me, "process_start_token": None}, "running"),                # 核對唔到，未夠鐘
                  (5, me, "interrupted"),                                          # 太耐
                  (5, {"state": "running"}, "interrupted")]
         for hours, status, want in cases:
-            label, _ = self._night(now, hours, started_at=hours, work_started_at=hours, **status)
+            label, _ = self._night(now, hours, started_at=hours, **status)
             self.assertEqual(jf.check(label, now)["state"], want, status)
             if want == "interrupted":
                 for code in (0, 1, None):
                     self.assertEqual(jf.classify(label, code, now)[0], "bad")
 
-    def test_tennis_night_traceback_after_status_is_same_run_but_startup_crash_is_not(self):
+    def test_tennis_night_traceback_belongs_to_the_run_only_for_a_short_while(self):
         now = time.time()
-        label, _ = self._night(now, 1, state="failed", started_at=1, work_started_at=1, completed_at=0.9)
         err = self.t / "err.log"
         err.write_text("x")
-        with (jf.PLIST_DIR / f"com.antigravity.{label}.plist").open("wb") as f:
+        with (jf.PLIST_DIR / "com.antigravity.tennis-wong-choi.night.plist").open("wb") as f:
             plistlib.dump({"StandardErrorPath": str(err)}, f)
-        os.utime(err, (now - 0.9 * 3600 + 5,) * 2)
-        self.assertTrue(jf.check(label, now)["current_run_evidence"])
-        os.utime(err, (now, now))
-        self.assertFalse(jf.check(label, now)["current_run_evidence"])
-        self._night(now, 1, state="running", started_at=1, work_started_at=1, pid=2 ** 22 + 5)
-        result = jf.check(label, now)
-        self.assertEqual((result["state"], result["current_run_evidence"]), ("interrupted", True))
+        done, killed = dict(started_at=3, completed_at=2.5), dict(started_at=3, pid=2 ** 22 + 5)
+        cases = [("failed", done, 2.5 * 3600 - 5, True),            # 失敗：寫完狀態檔先印 traceback
+                 ("failed", done, 0, False),                        # 之後啟動即死
+                 ("succeeded", done, 2.5 * 3600 - 5, False),        # 成功之後五秒重跑死咗
+                 ("partial", done, 2.5 * 3600 - 5, False),
+                 ("running", killed, 3 * 3600 - 600, True),         # 行到一半俾人殺咗
+                 ("running", killed, 3600, False)]                  # 兩個鐘後嗰班啟動即死
+        for state, stamps, err_age, current in cases:
+            label, _ = self._night(now, 3, state=state, **stamps)
+            os.utime(err, (now - err_age,) * 2)
+            result = jf.check(label, now)
+            self.assertEqual(result["current_run_evidence"], current, (state, err_age))
+            self.assertEqual(result["state"], "interrupted" if state == "running" else state)
+            if state == "succeeded":
+                self.assertEqual(jf.classify(label, 1, now)[0], "warn")
 
     def test_snapshot_observer_succeeded_recovers_old_exit_code(self):
         label = 'central-wong-choi.snapshot-observer'

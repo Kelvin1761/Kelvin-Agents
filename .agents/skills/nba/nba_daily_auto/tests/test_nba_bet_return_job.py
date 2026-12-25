@@ -377,23 +377,14 @@ def test_confirm_empty_rejects_error_payload():
     assert not nba_schedule._every_event_is_another_day({'events': [], 'errors': ['x']}, '2026-12-25')
 
 
-# ---- 未有完整正式快照：分清等緊同真故障 ----
+# ---- 正式班寫低冇賽事（dormant）：Bet Return 跟佢講，其他照舊報失敗 ----
 
 DAY = '2026-12-25'
 
 
-def _sydney(text):
-    return datetime.fromisoformat(text).replace(tzinfo=job.schedule.SYDNEY)
-
-
-def _orchestrator_waiting(*games, status='waiting_player_markets', reason='player_markets_not_open'):
-    return {'step': 'orchestrator', 'status': 'waiting', 'exit_code': 75, 'stdout_tail':
-            'x\nNBA_PIPELINE_RESULT: ' + json.dumps({'status': status, 'reason': reason, 'waiting_games': list(games)}) + '\n'}
-
-
 @pytest.fixture
 def production(setup_job, monkeypatch, tmp_path):
-    """真 job 流程；只換走時間、賽程、快照同正式班 run log。"""
+    """真 job 流程；只換走時間、賽程、快照同正式班 run log。預設冇快照、賽程冇賽事。"""
     calls, frozen = setup_job
     logs = tmp_path / 'logs'
     logs.mkdir()
@@ -402,112 +393,67 @@ def production(setup_job, monkeypatch, tmp_path):
     monkeypatch.setattr(job, 'settle_recent', lambda today: None)
     monkeypatch.setattr(sys, 'argv', ['job', '--date', DAY])
 
-    def at(clock):
-        monkeypatch.setattr(job.schedule, 'now_sydney', lambda: _sydney(clock))
+    def espn(starts, reachable=True, confirmed=True):
+        monkeypatch.setattr(job.schedule, 'load_espn_events', lambda day, confirm_empty=False:
+                            (starts, reachable and (confirmed or not confirm_empty)))
 
-    def log(clock, status, *steps, role='production', **extra):
-        start = _sydney(f'2026-12-24T{clock}')
-        steps = ([{'step': 'schedule', 'freshness_role': role}] if role else []) + list(steps)
-        (logs / f'run-{start:%Y%m%d-%H%M%S}-pregame.json').write_text(json.dumps(
-            {'mode': 'pregame', 'target_date': DAY, 'started_at': start.isoformat(), 'status': status, 'steps': steps, **extra}))
+    def log(stamp, status='dormant', role='production', reason='no_nba_games', day=DAY):
+        steps = [{'step': 'schedule', 'freshness_role': role}] if role else []
+        steps.append({'step': 'pregame', 'status': status, 'reason': reason})
+        (logs / f'run-{stamp}-pregame.json').write_text(json.dumps({'target_date': day, 'status': status, 'steps': steps}))
 
     def run():
-        calls.clear()
         code = job.main()
-        assert not frozen and not [c for c in calls if c[0] == 'deploy']      # 未齊就一定唔出注
-        path = max(logs.glob('run-*-bet-return.json'), key=lambda p: p.stat().st_mtime_ns)
-        payload = json.loads(path.read_text())
-        path.unlink()
-        assert all(c[2]['audience'] == 'primary' for c in calls)
-        return code, payload, [c[1][0] for c in calls]
-    at('2026-12-24T22:20')
-    run.at, run.log, run.dir = at, log, logs
+        assert not frozen and not [c for c in calls if c[0] == 'deploy']
+        path, = logs.glob('run-*-bet-return.json')
+        return code, json.loads(path.read_text()), [c for c in calls if c[0] == 'notify']
+    espn({})
+    run.log, run.espn, run.dir = log, espn, logs
     return run
 
 
-def test_waiting_for_markets_is_not_a_failure_and_notifies_once(production):
-    production.log('21:00:05', 'complete', role='warmup')
-    production.log('21:45:05', 'partial', _orchestrator_waiting('A_B'), waiting_games=['A_B'], reason='player_markets_not_open')
+@pytest.mark.parametrize('reachable', [True, False])
+def test_no_games_tonight_is_dormant_not_a_failure(production, reachable):
+    production.log('20261224-201005', role='warmup')
+    production.log('20261224-210005')
+    production.espn({}, reachable)
     code, payload, sent = production()
-    assert code == 0 and (payload['status'], payload['waiting_for']) == ('waiting', 'markets')
-    assert 'A_B' in payload['reason'] and '唔會再自動重抓' in payload['reason']
-    assert len(sent) == 1 and '唔係系統壞' in sent[0]
-    assert production()[2] == []
+    assert (code, payload['status'], sent) == (0, 'dormant', [])
 
 
-def test_partial_snapshot_waits_only_when_every_missing_game_is_unopened(production, monkeypatch, tmp_path):
-    monkeypatch.setattr(job.schedule, 'latest_snapshot', lambda *a, **kw: tmp_path / 'snapshot')
-    monkeypatch.setattr(job.schedule, 'snapshot_is_partial', lambda snapshot: True)
-    production.log('21:45:05', 'temporary_failure', _orchestrator_waiting('A_B'),
-                   errors=['games_blocked:A_B:partial_snapshot_frozen'])
-    assert production()[1]['waiting_for'] == 'markets'
-    production.log('21:46:05', 'temporary_failure', _orchestrator_waiting('A_B'),
-                   errors=['games_blocked:A_B,C_D:partial_snapshot_frozen'])
-    code, payload, sent = production()
-    assert code == 1 and payload['status'] == 'failed' and 'C_D 過唔到正式版檢查' in payload['error']
-    assert len(sent) == 1 and '失敗' in sent[0]
-
-
-def test_running_and_not_yet_due_production_are_waiting_without_a_message(production):
-    production.at('2026-12-24T20:00')
-    assert (production()[0], production()[1]['waiting_for']) == (0, 'slot')
-    production.at('2026-12-24T21:50')
-    production.log('21:45:05', 'running', role=None)
-    code, payload, sent = production()
-    assert (code, payload['waiting_for'], sent) == (0, 'running', [])
-
-
-@pytest.mark.parametrize('pid, since, waiting', [
-    ('self', '21:45:04', True), ('dead', '21:45:04', False), ('self', '22:00:00', False)])      # 最後一個＝之後另一班攞咗鎖
-def test_running_production_must_still_hold_the_main_lock(production, tmp_path, pid, since, waiting):
-    import os
-    import subprocess
-    dead = subprocess.Popen([sys.executable, '-c', ''])
-    dead.wait()
-    lock = tmp_path / 'nba_daily_schedule.lock'
-    job.schedule.write_holder(lock, mode='pregame')
-    path = next(tmp_path.glob('nba_daily_schedule*holder*'))
-    path.write_text(json.dumps({'mode': 'pregame', 'pid': os.getpid() if pid == 'self' else dead.pid,
-                                'since': _sydney(f'2026-12-24T{since}').astimezone(timezone.utc).isoformat()}))
-    production.log('21:45:05', 'running')
-    code, payload, _ = production()
-    assert (code, payload['status']) == ((0, 'waiting') if waiting else (1, 'failed'))
-
-
-@pytest.mark.parametrize('setup, reason', [
-    (lambda p: None, '冇開過工'),
-    (lambda p: (p.at('2026-12-25T00:50'), p.log('21:45:05', 'running')), '可能中斷'),
-    (lambda p: p.log('21:45:05', 'temporary_failure', errors=['orchestrator_exit_2:all']), 'orchestrator_exit_2:all'),
-    (lambda p: p.log('21:45:05', 'failed', role=None, errors=['OSError: x']), 'OSError: x'),
-    (lambda p: p.log('21:45:05', 'complete'), '正式班狀態 complete'),
-    (lambda p: (p.dir / 'run-20261224-214505-pregame.json').write_text('{'), '讀唔到'),
+@pytest.mark.parametrize('setup', [
+    lambda p: None,                                                                  # 今晚冇正式班紀錄
+    lambda p: p.log('20261223-210005'),                                              # 舊一晚嘅
+    lambda p: p.log('20261224-210005', day='2026-12-24'),                            # 第二個比賽日嘅
+    lambda p: p.log('20261224-201005', role='warmup'),                               # 唔係正式班
+    lambda p: p.log('20261224-210005', reason='all_games_started'),                  # 休眠但唔係冇賽事
+    lambda p: (p.log('20261224-210005'), p.log('20261224-214505', 'partial')),       # 之後有更新嘅正式班
+    lambda p: (p.log('20261224-210005'), p.log('20261224-214505', 'running', role=None)),
+    lambda p: (p.log('20261224-210005'), (p.dir / 'run-20261224-214505-pregame.json').write_text('{')),
 ])
-def test_genuine_faults_stay_red_with_their_reason(production, setup, reason):
-    production.log('19:00:05', 'complete', role='warmup')
+def test_only_tonights_latest_production_run_counts(production, setup):
     setup(production)
+    production.espn({}, reachable=False)
     code, payload, sent = production()
-    assert code == 1 and payload['status'] == 'failed' and len(sent) == 1
-    assert payload['error'].startswith('RuntimeError: complete production snapshot unavailable') and reason in payload['error']
+    assert code == 1 and payload['status'] == 'failed' and 'official schedule unavailable' in payload['error']
+    assert len(sent) == 1
 
 
-def test_unopened_game_that_already_started_is_a_fault(production, monkeypatch):
-    monkeypatch.setattr(job.schedule, 'load_espn_events', lambda day: ({'A_B': _sydney('2026-12-24T22:00')}, True))
-    production.log('21:45:05', 'partial', _orchestrator_waiting('A_B'), waiting_games=['A_B'])
-    code, payload, _ = production()
-    assert code == 1 and '已經開賽' in payload['error']
+def test_dormant_never_hides_a_listed_game_or_a_broken_snapshot(production, tmp_path):
+    production.log('20261224-210005')
+    production.espn({'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)})
+    with pytest.raises(RuntimeError, match='complete production snapshot unavailable'):
+        job.run_day(DAY)
+    production.espn({}, confirmed=False)                                             # 有場賽事讀唔到日期或者隊名
+    with pytest.raises(RuntimeError, match='official schedule unavailable'):
+        job.run_day(DAY)
+    production.espn({}, reachable=False)
+    (job.schedule.prediction_snapshot_dir(tmp_path) / 'broken').mkdir(parents=True)
+    with pytest.raises(RuntimeError, match='complete production snapshot unavailable'):
+        job.run_day(DAY)
 
 
-def test_waiting_never_hides_a_settlement_failure(production, monkeypatch):
-    production.log('21:45:05', 'partial', waiting_games=['A_B'])
+def test_dormant_does_not_hide_a_settlement_failure(production, monkeypatch):
+    production.log('20261224-210005')
     monkeypatch.setattr(job, 'settle_recent', lambda today: (_ for _ in ()).throw(RuntimeError('settlement broke')))
-    code, payload, _ = production()
-    assert code == 1 and payload['status'] == 'failed' and 'settlement broke' in payload['error']
-
-
-def test_written_off_date_has_nothing_to_wait_for(production, tmp_path):
-    marker = job.schedule.no_prediction.marker_path(tmp_path)
-    marker.write_text(json.dumps({'kind': 'no_prediction', 'entries': [{'scope': 'date'}]}))
-    code, payload, sent = production()
-    assert (code, payload['status'], sent) == (0, 'complete', [])
-    marker.write_text('{')
     assert production()[0] == 1
