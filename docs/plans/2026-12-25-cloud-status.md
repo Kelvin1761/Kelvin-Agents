@@ -5,7 +5,7 @@
 | # | 工作單 | 分支 | 狀態 | 測試 |
 |---|---|---|---|---|
 | 1a | review-fixes：鎖檔撞車 | `claude-fix-lockrace-cloud-20261225` | 完成；macOS 未實跑 | 普通用戶 43 passed（root 有 1 條假紅，main 一樣） |
-| 1b | review-fixes：自動維修後備 | `claude-fix-srbackup-cloud-20261225` | 做緊 | — |
+| 1b | review-fixes：自動維修後備 | `claude-fix-srbackup-cloud-20261225` | 完成；Sonnet 寫手停用；未用真 Codex／Gemini 試，未做正式獨立覆核 | 642 passed、3 failed（雲端冇 `agy`，main 一樣紅） |
 | 1c | review-fixes：NBA 盤口帳 | `claude-fix-i208-cloud-20261225` | 完成；真帳本未對 | 448 passed；1,500 份隨機帳本新舊 0 份唔同 |
 | 2 | dash-merge | `claude-dash-merge-cloud-20261225` | 完成；只用合成資料睇過畫面，真資料未對、未做正式獨立覆核 | node 310 passed；Dashboard pytest 688 passed、18 skipped（總指揮重跑） |
 | 3 | nba-sgm-eval | `claude-nba-sgm-eval-cloud-20261225` | 做緊 | — |
@@ -24,3 +24,4 @@
 - selfupd：喺 Mac 跑 `test_release_automation.py` 同 `test_scheduler_self_update.py`。發佈啟用 `release_activation._sync_checkout` 未攞更新鎖，建議另開一批。
 - lockrace：喺 Mac 連跑 `test_dev_pack_verifier.py` 幾次。
 - i208：用真帳本對新舊 `build_tracking` 輸出。
+- srbackup：用真 Neon 審一份約 5 萬字假 diff，確認讀得晒；升級前已喺 `self_repair/ready/` 嘅候選會轉做 `needs_opus`；`notice_intake.py` 同 rota 分支都有改，合併要睇。
