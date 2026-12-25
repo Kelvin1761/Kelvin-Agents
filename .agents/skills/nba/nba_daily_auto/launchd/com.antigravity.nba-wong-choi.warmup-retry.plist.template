@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>LowPriorityIO</key><true/>
-  <key>LowPriorityBackgroundIO</key><true/>
   <key>Nice</key><integer>10</integer>
   <key>Label</key><string>com.antigravity.nba-wong-choi.warmup-retry</string>
   <key>ProgramArguments</key><array>
@@ -13,7 +11,6 @@
     <string>--warmup-lock-retry</string>
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>10</integer></dict>
-  <key>ProcessType</key><string>Background</string>
   <key>StandardOutPath</key><string>__LOG_DIR__/launchd-warmup-retry.log</string>
   <key>StandardErrorPath</key><string>__LOG_DIR__/launchd-warmup-retry-error.log</string>
 </dict></plist>
