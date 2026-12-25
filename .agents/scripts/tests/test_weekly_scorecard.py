@@ -527,3 +527,33 @@ def test_review_saved_under_the_wrong_day_is_not_counted_twice(tmp_path):
     put(tmp_path / 'reviews/hkjc/2026-12-19.json', {**wrong, 'date': '2026-12-20'})
     r = ws.losses(tmp_path, 'hkjc', date(2026, 12, 14), date(2026, 12, 20))
     assert (r['days'], r['n'], r['unreadable']) == (1, 10, 1)
+
+
+def test_being_killed_every_round_is_reported_instead_of_silent(tmp_path):
+    code = ('import sys, time; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import weekly_scorecard as w, colab_queue\n'
+            'from datetime import datetime; from zoneinfo import ZoneInfo\n'
+            'now = datetime(2026, 12, 21, 11, tzinfo=ZoneInfo("Australia/Sydney")); real = w.step\n'
+            'w.TIME_LIMIT = 1; w.domain_card = lambda *a: time.sleep(30)\n'
+            'w.step = lambda control, send, alert: real(control, send, alert, now)\n'
+            'w.post_alert = lambda text: (Path(sys.argv[2]) / "alerts").open("a").write(text + "\\n---\\n") and "sent"\n'
+            'w.main()')
+    alerts = tmp_path / 'alerts'
+    counts = []
+    for _ in range(4):
+        p = subprocess.run([sys.executable, '-c', code, str(Path(ws.__file__).parent), str(tmp_path)], timeout=30,
+                           env={**os.environ, 'WONGCHOI_CONTROL_STATE_ROOT': str(tmp_path)})
+        assert p.returncode == -14
+        counts.append(alerts.read_text().count('---') if alerts.exists() else 0)
+    assert counts == [0, 0, 1, 1]                    # 一次可能只係熄機；連續兩次先嗌，一日一次
+    assert '未做完就停咗' in alerts.read_text()
+    assert '香港馬' in run(tmp_path, MON)[1][0] and not (ws.folder(tmp_path) / '_unfinished.json').exists()
+    assert run(tmp_path, MON) == ('今日已出', [])
+
+
+def test_nesting_check_does_not_depend_on_the_python_version(tmp_path):
+    run(tmp_path, MON, ok=False)
+    path, deep = ws.folder(tmp_path) / f'{MON}.json', []
+    for _ in range(30):
+        deep = [deep]
+    put(path, {**card(tmp_path, MON), 'extra': deep})
+    assert ws.valid(path) is None

@@ -344,11 +344,20 @@ def folder(control):
     return Path(control) / 'learning/weekly_scorecards'
 
 
+def shallow(x, left=20):
+    """成績單只有幾層；疊得深嘅係壞檔。自己數，唔靠各版本 Python 寫檔嗰陣喺唔同深度先爆。"""
+    if not isinstance(x, (dict, list)):
+        return True
+    return left > 0 and all(shallow(v, left - 1) for v in (x.values() if isinstance(x, dict) else x))
+
+
 def valid(path):
     """成績單齊全先返回；唔存在或者內容壞咗返 None。讀檔出錯（例如冇權限）照拋，唔好當冇而重出一張。"""
     try:
         card = json.loads(path.read_text(encoding='utf-8'))
-        json.dumps(card, ensure_ascii=False).encode('utf-8')    # 之後要寫得返出去；壞字元或者太深都當壞卡
+        if not shallow(card):
+            return None
+        json.dumps(card, ensure_ascii=False).encode('utf-8')    # 之後要寫得返出去；壞字元都當壞卡
     except (FileNotFoundError, ValueError, RecursionError):
         return None
     ok = isinstance(card, dict) and card.get('day') == path.stem and isinstance(card.get('name'), str) and card.get('notify') in NOTIFY
@@ -413,11 +422,23 @@ def step(control, send, alert, now=None):
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return '另一個行緊'
+        today, unfinished = now.date().isoformat(), home / '_unfinished.json'
         try:
+            stopped = unfinished_rounds(unfinished, today)
+            atomic(unfinished, dict(day=today, rounds=stopped + 1))      # 做完先刪；超時俾系統殺咗就會留低
+            if stopped >= 2:                                             # 一次可能只係熄機
+                warn(home / '_warned.json', alert, today, f'連續 {stopped} 轉未做完就停咗（每轉上限 {TIME_LIMIT} 秒）')
             return _step(control, home, send, now)
         except Exception as exc:  # noqa: BLE001 - 喺鎖入面報錯，一日最多一次
-            warn(home / '_warned.json', alert, now.date().isoformat(), f'{type(exc).__name__}: {str(exc)[:200]}')
+            warn(home / '_warned.json', alert, today, f'{type(exc).__name__}: {str(exc)[:200]}')
             raise
+        finally:
+            unfinished.unlink(missing_ok=True)
+
+
+def unfinished_rounds(path, day):
+    last = read(path)
+    return last['rounds'] if isinstance(last, dict) and last.get('day') == day and type(last.get('rounds')) is int else 0
 
 
 def warn(path, alert, day, text):
