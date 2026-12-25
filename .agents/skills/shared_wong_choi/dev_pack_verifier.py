@@ -45,6 +45,7 @@ import secrets
 import stat
 import sys
 import threading
+import time
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -116,6 +117,21 @@ def _sha256_bytes(raw: bytes) -> str:
 
 def _cloexec_flag() -> int:
     return getattr(os, 'O_CLOEXEC', 0)
+
+
+def _open_lock_at(name: str, flags: int, dir_fd: int) -> int:
+    """macOS 幾條線同一刻用 dir_fd 建立同一個檔，輸咗嗰條會誤報 ENOENT（I238）。
+
+    只再試有限次；資料夾真係刪咗就每次都 ENOENT，最後照樣拋出，唔會當成功。
+    """
+    for attempt in range(50):
+        try:
+            return os.open(name, flags, 0o600, dir_fd=dir_fd)
+        except FileNotFoundError:
+            if attempt == 49:
+                raise
+            time.sleep(0.002)
+    raise AssertionError('unreachable')
 
 
 def _open_dir_nofollow(path: Path) -> int:
@@ -926,7 +942,7 @@ def _publish_verified_attestation(
             if lock_path is None:
                 lock_name = f'.{target_path.name}.lock'
                 try:
-                    lock_fd = os.open(lock_name, lock_flags, 0o600, dir_fd=dir_fd)
+                    lock_fd = _open_lock_at(lock_name, lock_flags, dir_fd)
                 except OSError as exc:
                     if exc.errno == errno.ELOOP:
                         raise AttestationCollision(
@@ -944,7 +960,7 @@ def _publish_verified_attestation(
                         raise AttestationCollision(f'refusing symlink lock parent directory: {lp.parent}') from exc
                     raise
                 try:
-                    lock_fd = os.open(lp.name, lock_flags, 0o600, dir_fd=lock_dir_fd)
+                    lock_fd = _open_lock_at(lp.name, lock_flags, lock_dir_fd)
                 except OSError as exc:
                     if exc.errno == errno.ELOOP:
                         raise AttestationCollision(f'refusing symlink lock file: {lp}') from exc

@@ -1026,3 +1026,120 @@ def test_featured_single_never_guesses_a_ladbrokes_price(tmp_path, book, leg):
     _single_book(tmp_path, **book)
     row = _single_row(**leg)
     assert nba_tracking._with_ladbrokes_single([row], [tmp_path, tmp_path / 'missing']) == [row]
+
+
+def _real_quote(kind='model_obs', **extra):
+    """真帳本嘅行有巢狀 dict，而且 sort_keys 令 row_type 排得好後。"""
+    return json.dumps({'row_type': kind, 'target_date': DAY, 'game_tag': TAG, 'player': 'X', 'market': 'pts',
+                       'prop_training': {'n': 5}, 'zone': {'a': {'b': 1}}, **extra}, sort_keys=True) + '\n'
+
+
+def _count_parsed(monkeypatch):
+    import services.nba_tracking as module
+    parsed, real = [], json.loads
+
+    def loads(text, *args, **kwargs):
+        parsed.append(text)
+        return real(text, *args, **kwargs)
+    monkeypatch.setattr(module.json, 'loads', loads)
+    return parsed
+
+
+def _state(result):
+    return result['records'][0]['state'], result['records'][0]['profit'], result['warnings']
+
+
+def test_unchanged_ledger_is_not_parsed_twice_and_gives_the_same_answer(tmp_path, monkeypatch):
+    publication(tmp_path); results(tmp_path)
+    ledger = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    quote = _real_quote()
+    ledger.write_text(quote * 50 + ledger.read_text())
+    parsed = _count_parsed(monkeypatch)
+    first = build(tmp_path)
+    assert parsed.count(quote) == 50 and _state(first) == ('won', 1.5, [])
+    parsed.clear()
+    second = build(tmp_path)
+    assert quote not in parsed and not any('"model_obs"' in text for text in parsed)
+    first.pop('generated_at'); second.pop('generated_at')
+    assert second == first
+    # 加咗新賽果就要由頭解讀，唔可以攞舊快取
+    results(tmp_path, ('hit', 'miss'))
+    assert _state(build(tmp_path))[:2] == ('lost', -1)
+
+
+@pytest.mark.parametrize('broken', [
+    _real_quote()[:_real_quote().index('}') + 1] + '\n',                       # 停喺內層 }
+    '{"actual": 25, "game_tag": "BOS_NYK", ' + _real_quote(),                 # 半截賽果行黏住新行
+    '{"game_tag": null, "marked_at": "x", ' + _real_quote(),                  # 半截「冇預測」黏住新行
+    '{corrupt}\n', '{"a": 1,}\n', '{"a": 1}{"b": 2}\n', '{"a": 1}\x0c\n', '[]\n', '\n',
+    _real_quote().rstrip()[:-5],
+])
+def test_every_broken_row_still_warns_even_after_a_good_cached_read(tmp_path, broken):
+    publication(tmp_path); results(tmp_path)
+    ledger = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    good = _real_quote() * 3 + ledger.read_text()
+    ledger.write_text(good)
+    assert _state(build(tmp_path)) == ('won', 1.5, [])
+    ledger.write_text(good + broken)
+    for _ in range(2):    # 壞帳唔准入快取：第二次一樣要警告
+        assert _state(build(tmp_path)) == ('pending', None, [f'settlement_unavailable:{DAY}'])
+    ledger.write_text(good)
+    assert _state(build(tmp_path)) == ('won', 1.5, [])
+
+
+def test_same_size_same_mtime_corruption_is_not_hidden_by_the_cache(tmp_path):
+    import os
+    publication(tmp_path); results(tmp_path)
+    ledger = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    ledger.write_text(_real_quote() + ledger.read_text())
+    build(tmp_path)
+    before = ledger.stat()
+    text = ledger.read_text()
+    ledger.write_text(text.replace('{', '[', 1))
+    os.utime(ledger, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert ledger.stat().st_size == before.st_size
+    assert f'settlement_unavailable:{DAY}' in build(tmp_path)['warnings']
+
+
+@pytest.mark.parametrize('damage', ['', '{"rows"', '[]', '{"ledger_sha256": "x"}', 'edited'])
+def test_a_damaged_cache_is_ignored_not_trusted(tmp_path, damage):
+    publication(tmp_path); results(tmp_path)
+    build(tmp_path)
+    cache = tmp_path / 'reports' / 'nba-ledger-rows' / f'{DAY}.json'
+    assert cache.is_file() and not list(cache.parent.glob('.*'))
+    cache.write_text(cache.read_text().replace('"hit"', '"miss"') if damage == 'edited' else damage)
+    assert _state(build(tmp_path)) == ('won', 1.5, [])
+
+
+def test_an_unwritable_cache_does_not_block_or_warn(tmp_path):
+    publication(tmp_path); results(tmp_path)
+    (tmp_path / 'cachefile').write_text('not a folder')
+    for _ in range(2):
+        result = build_tracking([tmp_path], tmp_path, lambda *a, **kw: (True, []), cache_dir=tmp_path / 'cachefile')
+        assert _state(result) == ('won', 1.5, [])
+
+
+def test_a_ledger_growing_during_the_read_is_not_cached(tmp_path, monkeypatch):
+    import services.nba_tracking as module
+    publication(tmp_path); results(tmp_path)
+    ledger = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    real, calls = module._sha256, []
+
+    def growing(path):
+        digest = real(path)
+        calls.append(path)
+        if len(calls) == 1:
+            ledger.write_text(ledger.read_text() + _real_quote())
+        return digest
+    monkeypatch.setattr(module, '_sha256', growing)
+    assert _state(build(tmp_path)) == ('won', 1.5, [])
+    assert not (tmp_path / 'reports' / 'nba-ledger-rows' / f'{DAY}.json').exists()
+
+
+def test_a_cached_settlement_is_still_verified_every_time(tmp_path, monkeypatch):
+    """賽果證據檔之後先壞咗，快取唔可以令佢繼續過關。"""
+    import services.nba_tracking as module
+    publication(tmp_path); results(tmp_path)
+    assert _state(build(tmp_path))[0] == 'won'
+    monkeypatch.setattr(module, '_verified_settlement', lambda row: False)
+    assert _state(build(tmp_path))[0] == 'pending'
