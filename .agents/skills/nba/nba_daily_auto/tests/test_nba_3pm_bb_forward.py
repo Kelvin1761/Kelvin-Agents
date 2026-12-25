@@ -69,3 +69,21 @@ def test_skipped_lines_never_hide_truncation():
         assert ev._looks_complete(row)
         assert not any(ev._looks_complete(row[:cut]) for cut in range(len(row)))
     assert not ev._looks_complete('{"a":"q\\"}","b":1}')      # 有反斜線就唔估，照解讀
+
+
+def test_balanced_but_corrupt_rows_are_not_silently_skipped(tmp_path):
+    """引號、括號都夾得返但內容壞咗（跌咗引號、多咗逗號、斷電留低 NUL），以前會當「其他市場」靜靜跳過。"""
+    import pytest
+    path = tmp_path / '2026-12-12.jsonl'
+    good = json.dumps(settlement('A'))
+    path.write_text(json.dumps(model('A')) + '\n' + good + '\n')
+    assert len(ev.load(tmp_path)) == 1
+    for bad in (good.replace('"fg3m"', 'fg3m'), '{"market": "pts",}', '{"market": "pts" "line": 2}',
+                '[{"market": "pts"}, {}', '{"market": "pts"}\x00', '\x00\x00{"market": "pts"}',
+                '\x00\x00'):
+        path.write_text(json.dumps(model('A')) + '\n' + bad + '\n')
+        with pytest.raises(ValueError):
+            ev.load(tmp_path)
+    # Python 寫得出嘅非標準數字（NaN）唔可以變咗新錯誤
+    path.write_text(json.dumps(model('A')) + '\n' + good + '\n' + json.dumps({'market': 'pts', 'p': float('nan')}) + '\n')
+    assert len(ev.load(tmp_path)) == 1

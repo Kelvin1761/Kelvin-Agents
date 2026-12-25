@@ -116,6 +116,21 @@ def _trim(value, codes):
     return value
 
 
+def _sample_results(rel: str, text: str, last: str, codes: set) -> str | None:
+    """賽果檔只留 last 之前有樣本馬嘅場次；一場都冇就 None。內容壞咗要停，唔可以當冇樣本馬篩走。"""
+    kept, undated = {}, 0
+    for key, race in json.loads(text).items():
+        rows = race.get("results") if isinstance(race, dict) else None
+        if not isinstance(rows, list) or not all(isinstance(x, dict) for x in rows):
+            raise SystemExit(f"{rel} 第 {key} 場內容壞咗，唔覆寫樣本")
+        undated += not race.get("racedate")      # 已知有一個賽日用另一個格式，冇呢欄
+        if str(race.get("racedate")) < last and codes & {m for x in rows for m in CODE.findall(str(x.get("horse_name")))}:
+            kept[key] = {f: v for f, v in race.items() if f not in ("dividends", "incident_report", "result_page_sha256")}
+    if undated:
+        print(f"⚠️ {rel} 有 {undated} 場冇 racedate，冇入樣本")
+    return json.dumps(kept, ensure_ascii=False, separators=(",", ":")) if kept else None
+
+
 def _capture() -> None:
     sys.path[:0] = [str(AUTO / "scripts"), str(REPO)]
     for name in SWITCHES:
@@ -143,12 +158,9 @@ def _capture() -> None:
             continue
         rel, text = str(path.relative_to(live)), path.read_text(encoding="utf-8")
         if "hkjc results " in rel or "_research_old_season_results" in rel:
-            kept = {k: {f: v for f, v in r.items() if f not in ("dividends", "incident_report", "result_page_sha256")}
-                    for k, r in json.loads(text).items() if isinstance(r, dict) and str(r.get("racedate")) < last
-                    and codes & {m for x in r.get("results") or [] for m in CODE.findall(str(x.get("horse_name")))}}
-            if not kept:
+            text = _sample_results(rel, text, last, codes)
+            if text is None:
                 continue
-            text = json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
         elif path.suffix == ".json":
             text = json.dumps(_trim(json.loads(text), codes), ensure_ascii=False, separators=(",", ":"))
         elif path.suffix == ".csv" and len(text) > 200_000:
