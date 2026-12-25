@@ -36,7 +36,13 @@
 ## 測試原文（雲端 Python 3.13，第五輪）
 
 ```
-@@TESTS@@
+合併 main b2bdccfdc 之後，逐個測試檔分開行，同原版 main 對照：
+shared_wong_choi/tests    3534 passed，16 紅，全部 main 一樣
+au_daily_auto/tests       1168 passed，0 紅
+au_wong_choi_auto/tests   2069 passed，7 紅，全部 main 一樣（雲端套件版本）
+shared_racing/tests       575 passed，1 紅：test_live_engine_matches_its_baseline[au]（故意留紅，見下）
+Horse_Racing_Dashboard    pytest 673 passed、18 skipped；node 306 passed
+ruff --select F821,F811,F823,F701,F702,F706,F707,E9   All checks passed!
 ```
 
 以下係第四輪嘅舊紀錄：
@@ -122,16 +128,16 @@ index a59490da4..33956b7bf 100644
 
 ### 建議 diff 二：精選三關（code 喺 dash-merge 分支先有，未抄過嚟）
 
-喺 `claude-dash-merge-cloud-20261225` `298eb0356` 要改：
-- `featured_picks.py:111`：首選同分差改用純引擎分。封存嗰邊（`engine_p`）本身已經係純引擎，兩邊同一把尺，`official leader changed after sealing` 就唔會因為混合而誤報。
-- `static_template.html:7054`：「原有獨贏」同「原有入位」改讀 `engine_win`／`engine_place`（要先有本分支嘅 `model_prob_display.py`）。
+對住 `claude-dash-merge-cloud-20261225` 第五輪 `57a7e73e2`（兩條分支都上咗先落）：
+- `featured_picks.py` `judge`：首選同分差改用純引擎分。封存嗰邊（`engine_p`）本身已經係純引擎，兩邊同一把尺，`official leader changed after sealing` 就唔會因為混合而誤報。
+- `static_template.html` `renderFeatured`：「原有獨贏」同「原有入位」改讀 `engine_win`／`engine_place`（要先有本分支嘅 `model_prob_display.py`）。
 
 ```diff
 diff --git a/Horse_Racing_Dashboard/backend/services/featured_picks.py b/Horse_Racing_Dashboard/backend/services/featured_picks.py
-index fe6f86d79..f5e15f780 100644
+index 966791666..d4a867084 100644
 --- a/Horse_Racing_Dashboard/backend/services/featured_picks.py
 +++ b/Horse_Racing_Dashboard/backend/services/featured_picks.py
-@@ -66,6 +66,16 @@ def _au_engine_weight():
+@@ -109,6 +109,16 @@ def _au_engine_weight():
      return _num(frozen["engine_weight"])
  
  
@@ -148,7 +154,7 @@ index fe6f86d79..f5e15f780 100644
  def _index(feed):
      """壞咗嘅場次當冇資料（waiting），唔會拖冧成個 build。"""
      out = {}
-@@ -108,7 +118,7 @@ def judge(horses, trial, region, scratched=()):
+@@ -153,7 +163,7 @@ def judge(horses, trial, region, scratched=()):
              # 頁面顯示緊嘅獨贏率已經係合併後，用返同一個數，唔會同一匹馬兩個勝率。
              score, single, win = other["current_raw"], other["p"], horse["model_probability"]["win"]
          else:
@@ -158,10 +164,10 @@ index fe6f86d79..f5e15f780 100644
          rows.append({"no": no, "score": _num(score), "trial": _num(single), "win": _num(win)})
      total = sum(r["win"] for r in rows)
 diff --git a/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py b/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py
-index 6f49568e6..f3369173d 100644
+index 7535b85a8..11653b91a 100644
 --- a/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py
 +++ b/Horse_Racing_Dashboard/backend/tests/test_featured_picks.py
-@@ -176,3 +176,23 @@ def test_broken_trial_runner_is_changed():
+@@ -269,3 +269,23 @@ def test_broken_trial_runner_is_changed():
              "races": {"2099-01-01|ShaTin": {"races_by_analyst": {"Kelvin": [race]}}}}
      attach(data, hk_trial={"meetings": [{"date": "2099-01-01", "meeting": "2099-01-01_ShaTin", "races": [{"race": "1", "horses": [None, *trial]}]}]})
      assert race["featured_pick"] == {"status": "changed"}
@@ -186,10 +192,10 @@ index 6f49568e6..f3369173d 100644
 +            x["score_overlays"] = {"ability_score": x["ability_score"] + .04, "overlays": [{"key": "lpos", "value": 0.2}]}
 +    assert au_race(plain)["featured_pick"] == au_race()["featured_pick"]
 diff --git a/Horse_Racing_Dashboard/static_template.html b/Horse_Racing_Dashboard/static_template.html
-index d9d76dd67..9066022c9 100644
+index d0e2addb0..e8453c8e1 100644
 --- a/Horse_Racing_Dashboard/static_template.html
 +++ b/Horse_Racing_Dashboard/static_template.html
-@@ -7051,7 +7051,10 @@ function renderFeatured() {
+@@ -7056,7 +7056,10 @@ function renderFeatured() {
    const score = board && !board.error ? `${countText(board.settled)} 注已結 · ${countText(board.hits)} 中 · ${countText(board.pending)} 待結 · ${countText(board.void)} 作廢` : '暫時讀唔到紙上紀錄';
    const card = ({m,r,first,pick}) => {
      // 有馬退出而未重評：原有模型機率仲係舊名單，寫「—」，唔同重新計過嘅合併勝率並排
@@ -203,7 +209,7 @@ index d9d76dd67..9066022c9 100644
      const reason = wcEvidence(first,'good'), risk = wcEvidence(first,'bad');
 ```
 
-喺臨時合併版（dash-merge＋本分支，合併冇衝突）實試：後端 358 過 18 跳過、網頁模板 267 過；混合令 2 號變首選時，三關結果同關住時一樣（冇落 diff 呢條測試會紅）。網頁嗰兩行得現有模板測試，未有專門測試「開咗」嘅卡面。
+喺臨時合併版（dash-merge＋本分支，合併冇衝突）實試：dashboard 兩個資料夾 744 過 18 跳過、網頁 313 過；混合令 2 號變首選時，三關結果同關住時一樣（冇落 diff 呢條測試會紅）。網頁嗰兩行得現有模板測試，未有專門測試「開咗」嘅卡面。
 
 ### 全 repo 讀分／首選／名次位
 
@@ -228,7 +234,7 @@ index d9d76dd67..9066022c9 100644
 
 | 位置 | 而家 | 點做 |
 |---|---|---|
-| dash-merge `featured_picks.py:111`、`static_template.html:7054` | 已發佈分／機率 | 建議 diff 二 |
+| dash-merge `featured_picks.judge`、`static_template.html` `renderFeatured` | 已發佈分／機率 | 建議 diff 二 |
 
 **第五輪改咗做純引擎**
 
