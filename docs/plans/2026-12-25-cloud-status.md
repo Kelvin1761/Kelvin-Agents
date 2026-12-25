@@ -11,5 +11,6 @@
 | 3 | nba-sgm-eval | `claude-nba-sgm-eval-cloud-20261225` | 做緊 | — |
 | 4 | colab-detached | `claude-colab-detached-cloud-20261225` | 做緊 | — |
 | 5 | small-fixes | `claude-small-fixes-cloud-20261225` | 做緊 | — |
-| 6 | infra-prereview | `claude-cloud-{selfupd,rota,i207}-20261225` | 做緊 | — |
+| 6a | infra-prereview：生產自動更新 | `claude-cloud-selfupd-20261225` | 預檢做完，修咗 5 樣；macOS 查鎖未驗，未做正式獨立覆核 | 66 passed、2 failed（1 條因 root，1 條 main 一樣紅） |
+| 6b | infra-prereview：每週成績單、Colab 隊列 | `claude-cloud-rota-20261225`、`claude-cloud-i207-20261225` | 做緊 | — |
 | 7 | au-blend（六份做完後先檢查） | — | 未開始 | — |
