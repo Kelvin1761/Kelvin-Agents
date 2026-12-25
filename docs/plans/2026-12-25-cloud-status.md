@@ -5,7 +5,7 @@
 | # | 工作單 | 分支 | 狀態 | 測試 |
 |---|---|---|---|---|
 | 1a | review-fixes：鎖檔撞車 | `claude-fix-lockrace-cloud-20261225` | 完成；macOS 未實跑 | 普通用戶 43 passed（root 有 1 條假紅，main 一樣） |
-| 1b | review-fixes：自動維修後備 | `claude-fix-srbackup-cloud-20261225` | 完成；Sonnet 寫手停用；未用真 Codex／Gemini 試，未做正式獨立覆核 | 642 passed、3 failed（雲端冇 `agy`，main 一樣紅） |
+| 1b | review-fixes：自動維修後備 | `claude-fix-srbackup-cloud-20261225` | 完成；Sonnet 寫手停用；未用真 Codex／Gemini 試，未做正式獨立覆核 | 716 passed、3 failed（雲端冇 `agy`，main 一樣紅；總指揮重跑） |
 | 1c | review-fixes：NBA 盤口帳 | `claude-fix-i208-cloud-20261225` | 完成；真帳本未對 | 448 passed；1,500 份隨機帳本新舊 0 份唔同 |
 | 2 | dash-merge | `claude-dash-merge-cloud-20261225` | 完成；只用合成資料睇過畫面，真資料未對、未做正式獨立覆核 | node 310 passed；Dashboard pytest 688 passed、18 skipped（總指揮重跑） |
 | 3 | nba-sgm-eval | `claude-nba-sgm-eval-cloud-20261225` | 工具完成；未用真資料跑，新模型好唔好仍然未知 | 36 passed（總指揮重跑） |
@@ -14,7 +14,7 @@
 | 6a | infra-prereview：生產自動更新 | `claude-cloud-selfupd-20261225` | 預檢做完，修咗 5 樣；macOS 查鎖未驗，未做正式獨立覆核 | 66 passed、2 failed（1 條因 root，1 條 main 一樣紅） |
 | 6b | infra-prereview：每週成績單（第 4 批） | `claude-cloud-rota-20261225` | 後端預檢做完；**dashboard 頁面未放入，未可以發佈**，要等 dash-merge 落 main 先補；未做正式獨立覆核 | 同 i207 一齊跑（見下） |
 | 6c | infra-prereview：Colab 壞單隔離（第 5 批，疊喺第 4 批） | `claude-cloud-i207-20261225` | 預檢做完，修咗 6 樣；未用真隊列試，未做正式獨立覆核 | 463 passed、0 failed（總指揮重跑，三組相關測試） |
-| 7 | au-blend（六份做完後先檢查） | — | 未開始 | — |
+| 7 | au-blend：澳洲混合排名 | `claude-au-blend-cloud-20261225` | 接駁做完，**開關預設關**；真場次未逐匹對分、未開過真 Colab、未做正式獨立覆核；評分基準未重錄（唔准改），所以有 1 條測試故意紅 | AU 評分 2064 passed、6 failed（main 一樣紅）；AU 排程 1129 passed；共用 605 passed、2 failed（1 條 main 一樣紅，1 條係評分基準）；ruff 過 |
 
 ## 等 Kelvin 決定
 - NBA：21:45 之後先開盤嘅賽事冇正式班補做，嗰晚 Bet Return 就冇注。要唔要喺 22:15 或者 22:45 加一班？今次冇改排程。**Kelvin 12-25 答：等對完真 log 先決定。**本機先對 log，再帶結果問佢。
@@ -35,9 +35,13 @@
 - rota／i207：抄一份真 `colab_queue/pending/` 去臨時目錄逐張行 `job_problem()`，確認冇好單俾人當壞單；用 control root 副本出一張真成績單。
 - 建議另開單：GPU 研究單時限太長（連開機過約 9.5 個鐘）會永遠排緊而冇人講，main 本來就係咁。
 
+- au-blend：照 `docs/plans/2026-12-25-au-blend-live.md` 次序驗：真場次逐匹對分 → 真 Colab 一次 → 計重評時間 → 獨立覆核 → 重錄評分基準 → 先開 `WC_AU_MODEL_BLEND_LIVE=1`。
+- au-blend：開開關之前要處理 `au_hypothesis_forward.py`（工作單唔准改）：佢會讀到混合後嘅分，EXP-20261224-46 等假設測試會被污染。建議改用 `engine_score(row)`。
+- au-blend ＋ dash-merge：精選卡「原有獨贏」要用 `ability_score − model_blend_delta`，否則開咗混合之後「原有」會變咗混合數。
+
 ## 建議發佈次序
 lockrace → selfupd → srbackup → dash-merge → rota（補返 dashboard 頁面）→ i207。i207 唔可以單獨先上。
-i208、small-fixes、nba-sgm-eval 獨立，次序冇所謂；每批都要本機真資料驗證同獨立覆核先發佈。
+i208、small-fixes、nba-sgm-eval、au-blend 獨立，次序冇所謂；每批都要本機真資料驗證同獨立覆核先發佈。
 
 ## 補記本機跟進
 - colab-detached：先用 CPU 同合成數據開細單，拔網 20 分鐘再 `resume`；再試 90 分鐘以上；`--hold-seconds 60` 試自動收機。未知：冇人連住時 Colab 會唔會提早收機。隊列 `recover()` 會殺咗背景單，未改之前唔好經隊列用。
