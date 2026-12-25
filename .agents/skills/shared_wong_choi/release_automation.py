@@ -161,9 +161,11 @@ def _data_root(platform: str, root: Path) -> Path | None:
     """同 wongchoi_paths 一樣次序：平台環境變數、平台標記檔，再退返總資料根（SETUP.md 平台標記係可選）。"""
     for name, tail in ((f"{platform}_DATA_ROOT", ""),
                        ("DATA_ROOT", f"Wong Choi Horse Race Analysis/{platform}_Racing")):
-        marker = root / f".wongchoi_{name.lower()}"
-        text = os.environ.get(f"WONGCHOI_{name}", "").strip() or (
-            marker.read_text(encoding="utf-8").strip() if marker.is_file() else "")
+        text = os.environ.get(f"WONGCHOI_{name}", "").strip()
+        try:
+            text = text or (root / f".wongchoi_{name.lower()}").read_text(encoding="utf-8").strip()
+        except OSError:     # 冇標記或者讀唔到，同 wongchoi_paths 一樣退返下一層
+            pass
         if text:
             return Path(text).expanduser() / tail
     return None

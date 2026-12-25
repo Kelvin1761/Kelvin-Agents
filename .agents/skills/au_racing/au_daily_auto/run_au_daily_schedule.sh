@@ -88,28 +88,11 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
     fi
     rm -f "$MAP_SEED"
     WC_AU_CODE_UPDATE_WARNING="舊 meeting-ID mapping 已遷移至 cache；repo 仍有本機改動，請人手處理"
-  # fetch 同 merge 都經共用更新鎖：同一秒開工嘅其他 wrapper 換緊 code，就等佢換完
-  elif ! /usr/bin/python3 "$SELF_UPDATE" --locked "$PROJECT_ROOT" git fetch --quiet origin 2>/dev/null; then
-    WC_AU_CODE_UPDATE_WARNING="git fetch 失敗 —— 未能核實 production code 係咪最新，今次用現有版本"
-  else
-    AHEAD=0
-    BEHIND=0
-    COUNTS="$(git rev-list --left-right --count HEAD...origin/main 2>/dev/null || true)"
-    if [ -n "$COUNTS" ]; then
-      read -r AHEAD BEHIND <<< "$COUNTS"
-    fi
-    if [ "$BEHIND" -eq 0 ] 2>/dev/null; then
-      :
-    elif [ "$AHEAD" -gt 0 ] 2>/dev/null; then
-      WC_AU_CODE_UPDATE_WARNING="production branch 已分叉（ahead ${AHEAD} / behind ${BEHIND}），無法自動 fast-forward"
-    elif /usr/bin/python3 "$SELF_UPDATE" --should-defer "$PROJECT_ROOT"; then
-      :  # 其他旺財跑緊班：今次用現有版本（I227）
-    elif ! /usr/bin/python3 "$SELF_UPDATE" --locked "$PROJECT_ROOT" git merge --ff-only --quiet origin/main 2>/dev/null; then
-      WC_AU_CODE_UPDATE_WARNING="fast-forward origin/main 失敗 —— 今次用現有版本（工作區可能有其他改動）"
-    fi
-  fi
-  if [ -n "$WC_AU_CODE_UPDATE_WARNING" ]; then
     print -r -- "⚠️ $WC_AU_CODE_UPDATE_WARNING" >&2
+  else
+    # 同其他 wrapper 共用一套更新：一次揸鎖做晒。警告會自己印去 stderr，呢度攞埋交畀排程。
+    WC_AU_CODE_UPDATE_WARNING="$(/usr/bin/python3 "$SELF_UPDATE" --print-warning "$PROJECT_ROOT")" \
+      || WC_AU_CODE_UPDATE_WARNING="自動更新程式行唔到 —— 未能核實 production code 係咪最新，今次用現有版本"
   fi
   print -r -- "▶ 版本 $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD))"
 fi

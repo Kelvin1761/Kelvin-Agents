@@ -333,28 +333,41 @@ def test_other_systems_probe_and_release(tmp_path, monkeypatch, mode) -> None:
         fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)  # 試完有放返
 
 
+HOLD_LOCK = """
+import fcntl, sys
+f = open(sys.argv[1], "a+"); fcntl.flock(f, getattr(fcntl, sys.argv[2])); print("held", flush=True); sys.stdin.read()
+"""
+
+
 def test_checking_never_takes_the_schedule_lock(tmp_path, monkeypatch) -> None:
+    """真係由另一個程序揸鎖。Mac 上面，有冇人揸住都唔准掂把鎖；其他系統只可以試攞即放。"""
     import fcntl
 
     M.busy_domains(tmp_path)
     from shared_wong_choi import release_automation as release
 
     lock = tmp_path / "run.lock"
+    if sys.platform == "darwin":
+        monkeypatch.setattr(fcntl, "flock", lambda *_a: pytest.fail("掂咗把鎖"))
     assert release._lock_is_held(lock) is False
     lock.touch()
-    with lock.open("w") as holder:
+    with lock.open("w"):
         assert release._lock_is_held(lock) is False  # 淨係開住唔算
-        for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH):
-            fcntl.flock(holder, mode)
-            with monkeypatch.context() as patch:
-                if sys.platform == "darwin":  # 其他系統只可以試攞即放
-                    patch.setattr(fcntl, "flock", lambda *_a: pytest.fail("掂咗把鎖"))
-                assert release._lock_is_held(lock) is True
-            fcntl.flock(holder, fcntl.LOCK_UN)
+    for mode in ("LOCK_EX", "LOCK_SH"):
+        holder = subprocess.Popen([sys.executable, "-c", HOLD_LOCK, str(lock), mode], encoding="utf-8",
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        assert holder.stdout.readline().strip() == "held"
+        assert release._lock_is_held(lock) is True
+        holder.communicate(timeout=30)
         assert release._lock_is_held(lock) is False
-    lock.chmod(0)
-    with pytest.raises(PermissionError):  # 查唔到唔可以靜靜當冇人用
-        release._lock_is_held(lock)
+
+
+def test_an_unreadable_lock_is_an_error_not_idle(tmp_path) -> None:
+    M.busy_domains(tmp_path)
+    from shared_wong_choi import release_automation as release
+
+    with pytest.raises(OSError):  # 查唔到唔可以靜靜當冇人用
+        release._lock_is_held(tmp_path)
 
 
 def test_unreadable_locks_keep_the_old_behaviour(held_hkjc, monkeypatch) -> None:
@@ -404,36 +417,56 @@ def test_each_domain_lock_defers_even_when_the_others_cannot_be_read(tmp_path, m
     assert _read(work) == "two\n"
 
 
-def test_should_defer_command_for_the_au_wrapper(held_hkjc) -> None:
-    import fcntl
-
-    origin, work, holder = held_hkjc
-    _commit(origin, "two\n")
-    subprocess.run(["git", "-C", str(work), "fetch", "-q"], check=True)
-    assert M.main(["--should-defer", str(work)]) == 0
-    holder.close()
-    assert M.main(["--should-defer", str(work)]) == 1
-
+def test_the_au_wrapper_uses_the_shared_updater_only() -> None:
+    """fetch → 比較 → 延後 → merge 要一次揸鎖做晒；wrapper 自己拆開做就會夾喺人哋換緊 code 中間。"""
     text = (REPO_ROOT / SCHEDULER_WRAPPERS[0]).read_text(encoding="utf-8")
-    assert 0 < text.index("--should-defer") < text.index("merge --ff-only")
+    code = "\n".join(line for line in text.splitlines() if not line.strip().startswith("#"))
+    assert '"$SELF_UPDATE" --print-warning "$PROJECT_ROOT"' in code
+    assert not [step for step in ("git fetch", "git merge", "rev-list") if step in code]
+
+
+def test_print_warning_hands_the_reason_to_the_wrapper(tmp_path: Path, monkeypatch, capsys) -> None:
+    solo = _repo(tmp_path / "solo")
+    assert M.main(["--print-warning", str(solo)]) == 0
+    assert "git fetch 失敗" in capsys.readouterr().out
+    work = _clone(solo, tmp_path / "work")
+    assert M.main(["--print-warning", str(work)]) == 0
+    assert capsys.readouterr().out.strip() == ""
+
+    def broken(_root):
+        raise RuntimeError("壞咗")
+
+    monkeypatch.setattr(M, "self_update", broken)
+    assert M.main(["--print-warning", str(work)]) == 0
+    assert "壞咗" in capsys.readouterr().out
 
 
 HOLD_THEN_UPDATE = """
-import fcntl, subprocess, sys, time
-lock = open(sys.argv[1] + "/.wongchoi_code_update.lock", "w")
-fcntl.flock(lock, fcntl.LOCK_EX)
-print("held", flush=True)
-time.sleep(1.2)
-if sys.argv[2] == "merge":
-    subprocess.run(["git", "-C", sys.argv[1], "pull", "-q", "--ff-only"], check=True)
+import subprocess, sys, time
+from pathlib import Path
+import wongchoi_self_update as M
+root, action, real = Path(sys.argv[1]), sys.argv[2], M._git
+if action == "fail":
+    M._git = lambda r, *a, **k: subprocess.CompletedProcess(a, 1, "", "") if a[0] == "fetch" else real(r, *a, **k)
+with M._update_lock(root) as handle:
+    print("held", flush=True)
+    time.sleep(1.2)
+    if M._fetch(root, handle, time.time()):
+        M._fast_forward(root)
 """
 
 
 def _hold(work: Path, action: str) -> subprocess.Popen:
     holder = subprocess.Popen([sys.executable, "-c", HOLD_THEN_UPDATE, str(work), action],
-                              stdout=subprocess.PIPE, encoding="utf-8")
+                              stdout=subprocess.PIPE, encoding="utf-8", cwd=REPO_ROOT / ".agents/scripts")
     assert holder.stdout.readline().strip() == "held"
     return holder
+
+
+def _count_fetches(monkeypatch) -> list:
+    real, called = M._git, []
+    monkeypatch.setattr(M, "_git", lambda root, *args, **kw: called.append(args[0]) or real(root, *args, **kw))
+    return called
 
 
 def test_a_schedule_starting_during_an_update_waits_for_it(tmp_path: Path, monkeypatch) -> None:
@@ -441,48 +474,52 @@ def test_a_schedule_starting_during_an_update_waits_for_it(tmp_path: Path, monke
     origin = _repo(tmp_path / "origin")
     work = _clone(origin, tmp_path / "work")
     _commit(origin, "two\n")
-    holder = _hold(work, "merge")
-    real, called = M._git, []
-    monkeypatch.setattr(M, "_git", lambda root, *args, **kw: called.append(args[0]) or real(root, *args, **kw))
+    holder = _hold(work, "ok")
+    called = _count_fetches(monkeypatch)
     try:
         assert M.self_update(work) == ""
         assert _read(work) == "two\n"
     finally:
         assert holder.wait(timeout=30) == 0
-    assert "fetch" not in called  # 人哋啱啱 fetch 完；斷網嗰陣唔可以逐個排隊等逾時
+    assert "fetch" not in called  # 人哋啱啱 fetch 完
+
+
+def test_waiting_behind_a_failed_fetch_says_so_without_trying_again(tmp_path: Path, monkeypatch) -> None:
+    """斷網：前面嗰個已經等到逾時，後面唔可以逐個再等，但一定要出聲。"""
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    _commit(origin, "two\n")
+    holder = _hold(work, "fail")
+    called = _count_fetches(monkeypatch)
+    assert "git fetch 失敗" in M.self_update(work)
+    assert holder.wait(timeout=30) == 0
+    assert "fetch" not in called and _read(work) == "one\n"
+
+
+def test_a_slow_disk_or_an_old_record_still_fetches(tmp_path: Path, monkeypatch) -> None:
+    """冇人爭鎖但開鎖檔慢（部 Mac 啱瞓醒）、舊記錄、未來時間、亂碼：都要自己 fetch。"""
+    origin = _repo(tmp_path / "origin")
+    work = _clone(origin, tmp_path / "work")
+    real = M.fcntl.flock
+    monkeypatch.setattr(M.fcntl, "flock", lambda *a: M.time.sleep(M.LOCK_POLL_SECONDS + 0.1) or real(*a))
+    for number, record in enumerate(("", "1 ok", f"{M.time.time() + 9999} ok", "nan ok", "爛 咗 晒")):
+        (work / M.LOCK_NAME).write_text(record, encoding="utf-8")
+        _commit(origin, f"v{number}\n")
+        assert M.self_update(work) == "" and _read(work) == f"v{number}\n"
 
 
 def test_a_killed_updater_does_not_hold_up_the_next_one(tmp_path: Path) -> None:
     origin = _repo(tmp_path / "origin")
     work = _clone(origin, tmp_path / "work")
-    holder = _hold(work, "none")
+    holder = _hold(work, "ok")
     holder.kill()
     holder.wait()
     _commit(origin, "two\n")
     assert M.self_update(work) == "" and _read(work) == "two\n"
 
 
-def test_locked_command_shares_the_update_lock(tmp_path: Path, monkeypatch) -> None:
-    import fcntl
-
-    probe = ("import fcntl,sys\n"
-             f"f=open({str(tmp_path / M.LOCK_NAME)!r})\n"
-             "try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
-             "except BlockingIOError: sys.exit(7)\n")
-    command = ["--locked", str(tmp_path), sys.executable, "-c", probe]
-    assert M.main(command) == 7  # 行緊嗰陣真係揸住把鎖
-    monkeypatch.setattr(M, "UPDATE_WAIT_SECONDS", 0)
-    with (tmp_path / M.LOCK_NAME).open("w") as holder:
-        fcntl.flock(holder, fcntl.LOCK_EX)
-        assert M.main(command) == 1  # 攞唔到就唔行
-
-    text = (REPO_ROOT / SCHEDULER_WRAPPERS[0]).read_text(encoding="utf-8")
-    code = [line for line in text.splitlines() if not line.strip().startswith("#")]
-    for step in ("git fetch --quiet origin", "git merge --ff-only"):
-        assert [line for line in code if step in line and "--locked" in line], f"澳洲 wrapper 嘅 {step} 冇揸更新鎖"
-
-
-def test_a_rolled_back_version_does_not_reuse_an_old_wait(held_hkjc, monkeypatch) -> None:
+@pytest.mark.parametrize("caught_up_by", ["idle", "forced"])
+def test_a_rolled_back_version_does_not_reuse_an_old_wait(held_hkjc, monkeypatch, caught_up_by) -> None:
     """延後過一次、跟住順利換咗版；幾日後發佈退返舊版，唔可以攞幾日前嘅起點當「等夠」。"""
     import fcntl
 
@@ -490,14 +527,39 @@ def test_a_rolled_back_version_does_not_reuse_an_old_wait(held_hkjc, monkeypatch
     git = lambda *args: subprocess.run(["git", "-C", str(work), *args], check=True, capture_output=True)  # noqa: E731
     _commit(origin, "two\n")
     assert M.self_update(work) == "" and _read(work) == "one\n"
-    fcntl.flock(holder, fcntl.LOCK_UN)
+    now = M.time.time()
+    if caught_up_by == "forced":  # 等夠 12 個鐘強行追，香港班仲跑緊
+        monkeypatch.setattr(M.time, "time", lambda: now + M.MAX_DEFER_SECONDS + 60)
+    else:
+        fcntl.flock(holder, fcntl.LOCK_UN)
     assert M.self_update(work) == "" and _read(work) == "two\n"
 
     git("reset", "--hard", "-q", "HEAD~1")
     fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    now = M.time.time()
     monkeypatch.setattr(M.time, "time", lambda: now + 3 * 86400)
     assert M.self_update(work) == "" and _read(work) == "one\n"
+
+
+@pytest.mark.parametrize("broken", ["HEAD", "--git-path"])
+def test_a_failing_git_never_corrupts_the_wait(held_hkjc, monkeypatch, broken) -> None:
+    """rev-parse 失敗會回空字串：唔可以寫壞起點，亦唔可以將 repo 根目錄當記錄檔。"""
+    origin, work, _holder = held_hkjc
+    _commit(origin, "two\n")
+    assert M.self_update(work) == ""
+    stamps = M._stamps(work)
+    before, real = [s.read_text() for s in stamps], M._git
+
+    def failing(root, *args, **kw):
+        if args[:2] == ("rev-parse", broken):
+            return subprocess.CompletedProcess(args, 128, "", "fatal")
+        return real(root, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(M, "_git", failing)
+        assert M.self_update(work) == "" and _read(work) == "one\n"
+        if broken == "--git-path":
+            assert M._stamps(work) == stamps[1:]  # 仲有暫存嗰份，上限照計
+    assert [s.read_text() for s in stamps] == before
 
 
 def test_a_release_that_already_caught_up_clears_the_wait(held_hkjc) -> None:

@@ -285,3 +285,13 @@ def test_platform_locks_follow_the_shared_data_root_when_no_platform_marker(tmp_
     monkeypatch.setenv("WONGCHOI_DATA_ROOT", str(tmp_path / "env"))
     assert release_automation._schedule_lock("au", tmp_path) == (
         tmp_path / "env/Wong Choi Horse Race Analysis/AU_Racing/.au_daily_schedule.lock")
+
+
+def test_an_unreadable_platform_marker_falls_back_to_the_shared_root(tmp_path, monkeypatch):
+    """讀唔到平台標記唔可以拋錯：發佈係 merge 之後先等排程，拋錯就會卡喺「已 merge 未啟用」。"""
+    for name in ("WONGCHOI_AU_DATA_ROOT", "WONGCHOI_DATA_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    (tmp_path / ".wongchoi_au_data_root").mkdir()       # 用資料夾扮讀唔到，root 都一樣會拋 OSError
+    (tmp_path / ".wongchoi_data_root").write_text(f"{tmp_path}/all\n", encoding="utf-8")
+    assert release_automation._schedule_lock("au", tmp_path) == (
+        tmp_path / "all/Wong Choi Horse Race Analysis/AU_Racing/.au_daily_schedule.lock")
