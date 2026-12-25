@@ -7,10 +7,20 @@
 | 1a | review-fixes：鎖檔撞車 | `claude-fix-lockrace-cloud-20261225` | 完成；macOS 未實跑 | 普通用戶 43 passed（root 有 1 條假紅，main 一樣） |
 | 1b | review-fixes：自動維修後備 | `claude-fix-srbackup-cloud-20261225` | 做緊 | — |
 | 1c | review-fixes：NBA 盤口帳 | `claude-fix-i208-cloud-20261225` | 完成；真帳本未對 | 448 passed；1,500 份隨機帳本新舊 0 份唔同 |
-| 2 | dash-merge | `claude-dash-merge-cloud-20261225` | 做緊 | — |
+| 2 | dash-merge | `claude-dash-merge-cloud-20261225` | 完成；只用合成資料睇過畫面，真資料未對、未做正式獨立覆核 | node 310 passed；Dashboard pytest 688 passed、18 skipped（總指揮重跑） |
 | 3 | nba-sgm-eval | `claude-nba-sgm-eval-cloud-20261225` | 做緊 | — |
 | 4 | colab-detached | `claude-colab-detached-cloud-20261225` | 做緊 | — |
 | 5 | small-fixes | `claude-small-fixes-cloud-20261225` | 做緊 | — |
 | 6a | infra-prereview：生產自動更新 | `claude-cloud-selfupd-20261225` | 預檢做完，修咗 5 樣；macOS 查鎖未驗，未做正式獨立覆核 | 66 passed、2 failed（1 條因 root，1 條 main 一樣紅） |
 | 6b | infra-prereview：每週成績單、Colab 隊列 | `claude-cloud-rota-20261225`、`claude-cloud-i207-20261225` | 做緊 | — |
 | 7 | au-blend（六份做完後先檢查） | — | 未開始 | — |
+
+## 等 Kelvin 決定
+- 澳洲精選卡並排三個數（合併獨贏｜原有獨贏｜原有入位）得唔得？暫時照三個數。另一個做法係暫時唔寫入位。
+
+## 本機要跟進
+- dash-merge：用真資料砌一次，對精選三關、退款首選、NBA 盈虧、綵衣同 Sportsbet 連結。香港發佈後要重跑一次先出位置 Q 過關。
+- dash-merge：馬會收唔收位置 Q 過關仍未核實，落注前要查。
+- selfupd：喺 Mac 跑 `test_release_automation.py` 同 `test_scheduler_self_update.py`。發佈啟用 `release_activation._sync_checkout` 未攞更新鎖，建議另開一批。
+- lockrace：喺 Mac 連跑 `test_dev_pack_verifier.py` 幾次。
+- i208：用真帳本對新舊 `build_tracking` 輸出。
