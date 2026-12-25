@@ -12,7 +12,8 @@
 | 4 | colab-detached | `claude-colab-detached-cloud-20261225` | 做緊 | — |
 | 5 | small-fixes | `claude-small-fixes-cloud-20261225` | 完成；真 log／真帳未對，健康監察同排程部分要獨立覆核 | 相關測試檔 377 passed、0 failed（總指揮重跑） |
 | 6a | infra-prereview：生產自動更新 | `claude-cloud-selfupd-20261225` | 預檢做完，修咗 5 樣；macOS 查鎖未驗，未做正式獨立覆核 | 66 passed、2 failed（1 條因 root，1 條 main 一樣紅） |
-| 6b | infra-prereview：每週成績單、Colab 隊列 | `claude-cloud-rota-20261225`、`claude-cloud-i207-20261225` | 做緊 | — |
+| 6b | infra-prereview：每週成績單（第 4 批） | `claude-cloud-rota-20261225` | 後端預檢做完；**dashboard 頁面未放入，未可以發佈**，要等 dash-merge 落 main 先補；未做正式獨立覆核 | 同 i207 一齊跑（見下） |
+| 6c | infra-prereview：Colab 壞單隔離（第 5 批，疊喺第 4 批） | `claude-cloud-i207-20261225` | 預檢做完，修咗 6 樣；未用真隊列試，未做正式獨立覆核 | 463 passed、0 failed（總指揮重跑，三組相關測試） |
 | 7 | au-blend（六份做完後先檢查） | — | 未開始 | — |
 
 ## 等 Kelvin 決定
@@ -31,3 +32,9 @@
 - srbackup：用真 Neon 審一份約 5 萬字假 diff，確認讀得晒；升級前已喺 `self_repair/ready/` 嘅候選會轉做 `needs_opus`；`notice_intake.py` 同 rota 分支都有改，合併要睇。
 - small-fixes：核對 NBA Bet Return 連續失敗嗰幾晚嘅 `run-*-pregame.json`／`run-*-bet-return.json`，睇成因係咪 21:45 仲未開盤；第一晚睇 `tennis_night_status.json` 有冇寫到；確認本機 sqlite 有 `json_valid`。網球夜班監察嚴咗，部分失敗會報紅。
 - nba-sgm-eval：砌候選腳同報價檔（雲端冇 ledger，未寫砌檔程式），先跑 `run.py power`，填晒〔待填〕、獨立覆核、登記，之後先跑。12 月建議打完先開封。唔好再行 `nba_model_profit_20261224` 嘅 `profit.py confirm`／`lines.py … confirm`，佢哋唔識呢把 12 月鎖。
+- rota／i207：抄一份真 `colab_queue/pending/` 去臨時目錄逐張行 `job_problem()`，確認冇好單俾人當壞單；用 control root 副本出一張真成績單。
+- 建議另開單：GPU 研究單時限太長（連開機過約 9.5 個鐘）會永遠排緊而冇人講，main 本來就係咁。
+
+## 建議發佈次序
+lockrace → selfupd → srbackup → dash-merge → rota（補返 dashboard 頁面）→ i207。i207 唔可以單獨先上。
+i208、small-fixes、nba-sgm-eval 獨立，次序冇所謂；每批都要本機真資料驗證同獨立覆核先發佈。
