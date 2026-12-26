@@ -86,7 +86,7 @@ def venue_prices(day: date, venue: str, rpc=bf.rpc) -> dict[str, dict[str, float
         markets += [(kind, m) for m in found]
     venues = {(m.get("event") or {}).get("venue") for _, m in markets}
     hits = [v for v in venues if v and _venue_matches(v, venue)]
-    if len(hits) != 1:          # 冇或者唔唯一（例如兩個 Sandown）→ 唔貼
+    if len(hits) != 1:                             # 冇或者唔唯一（例如兩個 Sandown）→ 唔貼
         return {}
     mine = [(k, m) for k, m in markets if (m.get("event") or {}).get("venue") == hits[0]
             and not HARNESS.search(m.get("marketName") or "")]
@@ -94,8 +94,8 @@ def venue_prices(day: date, venue: str, rpc=bf.rpc) -> dict[str, dict[str, float
     for kind, m in mine:
         for r in m.get("runners") or []:
             names[(m["marketId"], r.get("selectionId"))] = norm(r.get("runnerName"))
-    kind_of = {m["marketId"]: kind for kind, m in mine}
-    ids = list(kind_of)
+    kinds = {m["marketId"]: kind for kind, m in mine}
+    ids = list(kinds)
     out: dict[str, dict[str, float]] = {}
     seen: dict[tuple[str, str], int] = {}
     for i in range(0, len(ids), BOOK_CHUNK):
@@ -104,17 +104,16 @@ def venue_prices(day: date, venue: str, rpc=bf.rpc) -> dict[str, dict[str, float
         for book in books:
             if book.get("status") != "OPEN" or book.get("inplay"):
                 continue
-            kind = "win" if kind_of.get(book.get("marketId")) == "WIN" else "place"
+            kind = "win" if kinds.get(book.get("marketId")) == "WIN" else "place"
             for r in book.get("runners") or []:
                 if r.get("status") != "ACTIVE":
                     continue
                 name = names.get((book.get("marketId"), r.get("selectionId")))
                 back = ((r.get("ex") or {}).get("availableToBack") or [{}])[0].get("price")
-                if not name or not back:
-                    continue
-                seen[(name, kind)] = seen.get((name, kind), 0) + 1
-                out.setdefault(name, {})[kind] = float(back)
-    for (name, kind), count in seen.items():   # 同名出現喺兩場 → 對唔準，成匹唔要
+                if name and back:
+                    seen[(name, kind)] = seen.get((name, kind), 0) + 1
+                    out.setdefault(name, {})[kind] = float(back)
+    for (name, kind), count in seen.items():       # 同名出現喺兩場 → 對唔準，成匹唔要
         if count > 1:
             out.pop(name, None)
     return out

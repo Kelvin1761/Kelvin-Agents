@@ -320,3 +320,46 @@ def test_grandchildren_are_dead_before_keeper_releases_lock(tmp_path):
         assert sched._acquire_lock(lock, 15) is not None
     time.sleep(5)
     assert not late.exists()
+
+
+def test_one_pass_only_close_to_or_after_first_race(tmp_path, monkeypatch):
+    sealed = {"missing": [], "races": {str(i): f"2026-12-26T0{i + 4}:00:00+00:00" for i in (1, 2)}}
+    monkeypatch.setattr(sched, "_sealed_race_start_times", lambda *a: json.dumps(sealed).encode())
+    at = lambda h, m: sched._blend_in_one_pass(tmp_path, dt.datetime(2026, 12, 26, h, m, tzinfo=dt.timezone.utc))
+    assert not at(5, 30)   # 未有預測檔
+    (tmp_path / "Model_Blend.json").write_text("{}")
+    assert not at(4, 29) and at(4, 30) and at(5, 30) and at(9, 0)
+    sealed["missing"] = ["3"]
+    assert not at(5, 30)
+    monkeypatch.setattr(sched, "_sealed_race_start_times", lambda *a: b'{"status": "unavailable"}')
+    assert not at(5, 30)
+
+
+@pytest.mark.parametrize("one_pass", [True, False])
+def test_catch_up_run_after_start_scores_once_with_saved_prediction(tmp_path, monkeypatch, one_pass):
+    """2026-12-26 沙田：賽事中途補跑，重評超時令網站跌返舊模型排名（I371）。"""
+    seen, blended = [], []
+    monkeypatch.setattr(sched, "hk_today", lambda: dt.date(2026, 12, 26))
+    monkeypatch.setattr(sched, "meeting_dir_for", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(sched, "capture_prerace_odds", lambda *a, **k: {})
+    monkeypatch.setattr(sched, "collect_pipeline_timings", lambda _: None)
+    monkeypatch.setattr(sched, "notify", lambda *a, **k: True)
+    monkeypatch.setattr(sched, "_record_prerace_failure", lambda *a: ("key", {}, 1, False))
+    monkeypatch.setattr(sched, "_shadow_deadline", lambda *a: 0)
+    monkeypatch.setattr(sched, "_blend_in_one_pass", lambda *a: one_pass)
+    monkeypatch.setattr(sched, "apply_model_blend", lambda *a: blended.append(a) or "applied_1_of_1")
+    def pipeline(*a, env_overlay, **k):
+        seen.append(env_overlay.get("WC_HKJC_MODEL_BLEND"))
+        (tmp_path / "Race_1_Logic.json").write_text(_logic(61.0, 1.0, True))
+        return 0, ""
+    monkeypatch.setattr(sched, "run_cmd", pipeline)
+    def stop(*a, **k): raise ValueError("stop")
+    monkeypatch.setattr(sched, "create_prediction_snapshot", stop)
+    sched._PRERACE_STEPS.clear()
+    try:
+        sched._run_prerace_impl({}, tmp_path / "state", meeting={"date": "2026-12-26", "venue": "ShaTin", "url": "x"}, collect_speedpro=False)
+        step = next(x for x in sched._PRERACE_STEPS if x["name"] == "model_blend")
+    finally:
+        sched._PRERACE_STEPS.clear()
+    assert seen == (["1"] if one_pass else [None]) and bool(blended) is not one_pass and step["result"] == "applied_1_of_1"
+    assert json.loads((tmp_path / "Race_1_Logic.json").read_text())["python_auto_model_blend"]["applied"]

@@ -11,13 +11,15 @@ delayed key：價延遲 1–180 秒（每行記 `delayed`），冇成交量。ha
 """
 from __future__ import annotations
 
+import fcntl
 import argparse
+import http.client
 import json
+import math
 import os
 import re
 import subprocess
 import sys
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -71,17 +73,69 @@ def day_dir(when: datetime) -> Path:
 
 
 def append(path: Path, rows: list[dict]) -> None:
+    """追加；上次寫到一半（最尾冇換行）先補換行，唔會將新行黐落舊行（A7）。壞行照留，由 read() 嚴格報錯。"""
     if rows:
-        with path.open("a", encoding="utf-8") as fh:
+        with path.open("ab+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            if fh.seek(0, 2):
+                fh.seek(-1, 2)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
             for row in rows:
-                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+                fh.write((json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def read(path: Path) -> list[dict]:
+def read(path: Path, *, skip_bad_lines: bool = False) -> list[dict]:
     try:
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except (OSError, ValueError):
+        lines = path.read_bytes().splitlines()
+    except FileNotFoundError:
         return []
+    rows = []
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except (ValueError, UnicodeDecodeError):
+            if not skip_bad_lines:
+                raise
+            print(f"警告：{path} 第 {number} 行損壞，收價暫時略過；原檔保留", file=sys.stderr)
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError(f"{path}: 紀錄唔係物件")
+    for row in rows:
+        if not row.get("market"):
+            raise ValueError(f"{path}: 缺市場身份")
+        if path.name == "settle.jsonl" and (not isinstance(row.get("runners"), list)
+                or any(not isinstance(r, dict) for r in row["runners"])):
+            raise ValueError(f"{path}: 結算名單壞")
+        if path.name == "snapshots.jsonl" and not isinstance(row.get("ts"), (int, float)):
+            raise ValueError(f"{path}: 快照缺時間")
+    return rows
+
+
+def quarantine_tail(path: Path) -> None:
+    """只隔離未寫完嘅尾行；中間壞行照由嚴格讀取報錯。"""
+    import tempfile
+    try:
+        with path.open("r+b") as source:
+            fcntl.flock(source, fcntl.LOCK_EX)
+            data = source.read()
+            if not data or data.endswith(b"\n"):
+                return
+            last = data.rsplit(b"\n", 1)[-1]
+            try:
+                json.loads(last)
+                return
+            except (ValueError, UnicodeDecodeError):
+                pass
+            with tempfile.NamedTemporaryFile(prefix=path.name + ".corrupt.", dir=path.parent, delete=False) as backup:
+                backup.write(last)
+                backup.flush()
+                os.fsync(backup.fileno())
+            source.truncate(len(data) - len(last))
+            print(f"警告：{path} 尾行不完整，已隔離", file=sys.stderr)
+    except FileNotFoundError:
+        return
 
 
 def is_thoroughbred(market: dict) -> bool:
@@ -120,7 +174,8 @@ def book_rows(markets: list[dict], now_ms: int, rpc=bf.rpc) -> list[dict]:
                 runners.append({"id": r.get("selectionId"), "status": r.get("status"), "ltp": r.get("lastPriceTraded"),
                                 "back": back.get("price"), "back_size": back.get("size"),
                                 "lay": lay.get("price"), "lay_size": lay.get("size")})
-            rows.append({"ts": now_ms, "market": book.get("marketId"), "start": starts.get(book.get("marketId")),
+            rows.append({"ts": now_ms,
+                         "market": book.get("marketId"), "start": starts.get(book.get("marketId")),
                          "status": book.get("status"), "inplay": book.get("inplay"), "winners": book.get("numberOfWinners"),
                          "delayed": book.get("isMarketDataDelayed"), "runners": runners})
     return rows
@@ -134,7 +189,10 @@ def cmd_snapshot(now: datetime | None = None, rpc=bf.rpc) -> int:
     if not markets:
         return 0
     folder = day_dir(now)
-    seen = {m["market"] for m in read(folder / "catalogue.jsonl")}
+    catalogue_path = folder / "catalogue.jsonl"
+    quarantine_tail(catalogue_path)
+    quarantine_tail(folder / "snapshots.jsonl")
+    seen = {m["market"] for m in read(catalogue_path, skip_bad_lines=True)}
     append(folder / "catalogue.jsonl", [{
         "market": m["marketId"], "type": (m.get("description") or {}).get("marketType"),
         "event_id": (m.get("event") or {}).get("id"), "name": m.get("marketName"), "start": m.get("marketStartTime"),
@@ -154,13 +212,22 @@ def actual_sp(runner: dict) -> float | None:
         v = float((runner.get("sp") or {}).get("actualSP"))
     except (TypeError, ValueError):
         return None
-    return v if v == v and v > 1 else None
+    return v if math.isfinite(v) and v > 1 else None
 
 
 def bsp_missing(row: dict) -> bool:
     """結算咗但係有跑嘅馬全部冇 BSP（11-24 之前嘅舊行）→ 要重新結算。"""
-    runners = [r for r in row.get("runners") or [] if r.get("status") != "REMOVED"]
-    return bool(runners) and all(r.get("bsp") is None for r in runners)
+    runners = [r for r in row.get("runners") or [] if r.get("status") not in {"REMOVED", "REMOVED_VACANT"}]
+    return not row.get("runners") or (bool(runners) and all(actual_sp({"sp": {"actualSP": r.get("bsp")}}) is None for r in runners))
+
+
+def market_settlement_evidence(row: dict) -> dict:
+    """只供「冇 BSP 要出聲」用：全退出（取消）同有冇 BSP。唔改 forward 場數。"""
+    runners = row.get("runners") or []
+    active = [r for r in runners if r.get("status") not in {"REMOVED", "REMOVED_VACANT"}]
+    cancelled = row.get("status") == "CLOSED" and bool(runners) and not active
+    has_bsp = any(actual_sp({"sp": {"actualSP": r.get("bsp")}}) is not None for r in active)
+    return {"cancelled": cancelled, "has_bsp": has_bsp}
 
 
 def latest_settle(folder: Path) -> dict[str, dict]:
@@ -168,6 +235,8 @@ def latest_settle(folder: Path) -> dict[str, dict]:
     out = {}
     for s in read(folder / "settle.jsonl"):
         if s.get("status") == "CLOSED":
+            if not s.get("market"):
+                raise ValueError(f"{folder}: 結算缺市場身份")
             out[s["market"]] = s
     return out
 
@@ -175,6 +244,7 @@ def latest_settle(folder: Path) -> dict[str, dict]:
 def cmd_settle(date_str: str, rpc=bf.rpc) -> int:
     folder = ensure_log_root() / date_str
     ids = sorted({m["market"] for m in read(folder / "catalogue.jsonl")})
+    quarantine_tail(folder / "settle.jsonl")
     done = {m for m, s in latest_settle(folder).items() if not bsp_missing(s)}
     todo = [i for i in ids if i not in done]
     rows = []
@@ -189,6 +259,19 @@ def cmd_settle(date_str: str, rpc=bf.rpc) -> int:
                  "bsp": actual_sp(r)} for r in book.get("runners") or []]})
     append(folder / "settle.jsonl", rows)
     return len(rows)
+
+
+def settle_days(days: list[str], rpc=bf.rpc) -> list[str]:
+    """逐日結算；某日檔案壞（ValueError／OSError）只記低，繼續其他日。→ 失敗日清單。
+    Betfair 錯誤同外置碟離線照舊即刻拋（全部日都一樣會失敗）。"""
+    failed = []
+    for d in days:
+        try:
+            print(f"settle {d}: {cmd_settle(d, rpc)} markets")
+        except (ValueError, OSError, TypeError, AttributeError, bf.BetfairError, http.client.HTTPException) as exc:
+            print(f"settle {d}: 結算失敗 {type(exc).__name__}: {exc}", file=sys.stderr)
+            failed.append(f"{d} {type(exc).__name__}" + (f": {exc}" if isinstance(exc, bf.BetfairError) else ""))
+    return failed
 
 
 def usable_race(snaps: list[dict], start_iso: str) -> dict | None:
@@ -209,22 +292,32 @@ def market_type(row: dict) -> str:
 
 
 def collect_counts(root: Path = LOG_ROOT) -> dict:
+    """正式場數照舊計法。壞日（讀唔到／壞行）隔離唔計、列入 `unreadable_days`，其他日照計（A7）。"""
     races = days = place = with_bsp = closed = 0
+    bad = []
     for folder in sorted(p for p in root.glob("20*") if p.is_dir()):
-        cat = {m["market"]: m for m in read(folder / "catalogue.jsonl")}
-        settled = latest_settle(folder)
+        try:
+            cat = {m["market"]: m for m in read(folder / "catalogue.jsonl")}
+            settled = latest_settle(folder)
+            snaps = {}
+            for s in read(folder / "snapshots.jsonl"):
+                snaps.setdefault(s["market"], []).append(s)
+            ok = [m for mid, m in cat.items() if mid in settled and m.get("start") and usable_race(snaps.get(mid, []), m["start"])]
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            bad.append(f"{folder.name}: {type(exc).__name__}")
+            continue
         closed += len(settled)
-        with_bsp += sum(not bsp_missing(s) for s in settled.values())
-        snaps = {}
-        for s in read(folder / "snapshots.jsonl"):
-            snaps.setdefault(s["market"], []).append(s)
-        ok = [m for mid, m in cat.items() if mid in settled and m.get("start") and usable_race(snaps.get(mid, []), m["start"])]
+        for settlement in settled.values():
+            try:
+                with_bsp += market_settlement_evidence(settlement)["has_bsp"]
+            except (ValueError, TypeError, AttributeError, KeyError) as exc:
+                bad.append(f"{folder.name}: BSP 分類 {type(exc).__name__}")
         n = sum(market_type(m) == "WIN" for m in ok)
         races += n
         place += sum(market_type(m) == "PLACE" for m in ok)
         days += bool(n)
     return {"races": races, "days": days, "place_markets": place, "settled_markets": closed,
-            "settled_markets_with_bsp": with_bsp}
+            "settled_markets_with_bsp": with_bsp, "unreadable_days": bad}
 
 
 def cmd_status(output: Path) -> dict:
@@ -234,6 +327,7 @@ def cmd_status(output: Path) -> dict:
               "place_markets_collected": counts["place_markets"],
               "settled_markets": counts["settled_markets"],
               "settled_markets_with_bsp": counts["settled_markets_with_bsp"],
+              "unreadable_days": counts["unreadable_days"],
               "outcomes_visible": False, "state": "collecting",
               "generated_at": datetime.now(timezone.utc).isoformat()}
     output.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -256,8 +350,8 @@ def notify_settle_failed(reason: str) -> None:
     try:
         sys.path.insert(0, str(HERE.parent / "au_daily_auto"))
         import au_notify
-        au_notify.push(f"⚠️ Betfair 市場走勢記錄：今晚結算失敗（{reason}）。賽果同 BSP 未寫入，"
-                       f"前向測試（EXP-20261106-02）場數唔會增加；{SETTLE_LOOKBACK_DAYS} 日內修好會自動補返。",
+        au_notify.push(f"⚠️ Betfair 市場走勢記錄：部分或全部結算失敗（{reason}）。"
+                       f"受影響日子見上方；其他日子可能已結算，{SETTLE_LOOKBACK_DAYS} 日內修好會自動補返。",
                        title="🏇 AU Betfair 記錄", audience="primary")
     except Exception as exc:  # noqa: BLE001
         print(f"Telegram 推送失敗：{type(exc).__name__}", file=sys.stderr)
@@ -266,7 +360,8 @@ def notify_settle_failed(reason: str) -> None:
 def check_bsp_present(date_str: str) -> bool:
     """今晚結算咗嘅市場冇一個有 BSP = 同 11-06 → 11-24 一樣靜靜壞咗 → 推 primary。"""
     settled = latest_settle(ensure_log_root() / date_str)
-    if not settled or any(not bsp_missing(s) for s in settled.values()):
+    if (not settled or all(market_settlement_evidence(s)["cancelled"] for s in settled.values())
+            or any(market_settlement_evidence(s)["has_bsp"] for s in settled.values())):
         return True
     try:
         sys.path.insert(0, str(HERE.parent / "au_daily_auto"))
@@ -315,9 +410,14 @@ def main() -> int:
         elif args.cmd == "settle":
             today = datetime.now(SYDNEY).date()
             days = [str(today - timedelta(days=k)) for k in range(SETTLE_LOOKBACK_DAYS, -1, -1)]
-            for d in ([args.date] if args.date else days):
-                print(f"settle {d}: {cmd_settle(d)} markets")
-            check_bsp_present(days[-1] if not args.date else args.date)
+            failed = settle_days([args.date] if args.date else days)
+            try:
+                check_bsp_present(days[-1] if not args.date else args.date)
+            except (ValueError, OSError, TypeError, AttributeError) as exc:
+                failed.append(f"BSP 檢查: {type(exc).__name__}")
+            if failed:            # 壞日只隔離嗰日，其他日已經結算；最後先彙報
+                notify_settle_failed("；".join(failed))
+                return 4
         else:
             print(json.dumps(cmd_status(Path(args.output)), ensure_ascii=False))
     except bf.BetfairError as exc:
