@@ -11,6 +11,8 @@
   （`status_file` 讀狀態檔，或者加新 `kind`）。scheduler `step_forward_tracker` 每晚更新，第一次夠數
   經 `alert_now` 推一次（state 記喺 `work/au-forward-tracker-state.json`）。原因：2026-11-01 發現 AU 三個
   forward 測試冇一個會推 Telegram，S2 forward（EXP-20261016-03）連 scheduler step 都冇。
+  **新模型混合排名撤回監察**（`model_blend_live`，EXP-20261224-61，D11 試上線）：只計晚更全場賽前快照入面有用混合嘅場次，
+  夠 1,000 場**而且**夠 10 個賽日先判一次並凍結（未齊就繼續收，唔通知）；頭馬 log-loss 差 95% 上界 <0 建議撤回、下界 >0 留低、跨零維持現狀。計法 `au_daily_auto/au_model_blend_forward.py`。
 
 - **Tennis**：精選前向測試（EXP-20261105-10）由 `tennis_wc/publish/telegram.py` 嘅 `forward_milestone`
   喺每日覆盤後檢查，250／600 注第一次夠數推 Telegram（state：`data/logs/featured-forward-state.json`）。

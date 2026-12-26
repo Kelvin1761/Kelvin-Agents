@@ -159,6 +159,10 @@ class HorseAnalysis(BaseModel):
     risk_score: Optional[float] = None
     model_pick_status: Optional[str] = None
     rank: Optional[int] = None
+    # AU 混合排名（D11 試上線，收據式 K187）：rank／ability_score／final_grade 跟混合時，
+    # 原有模型（純引擎）分同名次留喺呢兩欄。冇收據 = None（generate_static 唔輸出呢兩個 key）。
+    engine_ability_score: Optional[float] = None
+    engine_rank: Optional[int] = None
 
     # Evidence thickness. The engine's own 數據信心 counts dimensions that have
     # measured data (X of Y); it is near-constant in practice -- 93.9% of 477
@@ -262,6 +266,8 @@ class RaceAnalysis(BaseModel):
     race_summary: Optional[dict] = None  # HKJC 全場重點（engine summary.race_summary）：lines／gap_1_2／tightness
     market_divergence: Optional[dict] = None  # AU 首選早盤分歧（純顯示）：level/icon/top_pick/market_rank/priced
     confidence_notice: Optional[dict] = None  # AU 可信度提示（純顯示）：大爛地「預測可信度較低」
+    # AU 混合排名 chip：{label, tooltip, experiment}；冇有效收據 = None（generate_static 唔輸出）
+    model_blend: Optional[dict] = None
     verdict_text: Optional[str] = None  # 第三部分
     blind_spots: Optional[str] = None  # 第四部分
     analysis_type: Optional[str] = None  # classic / auto

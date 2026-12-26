@@ -193,7 +193,11 @@ def build_feature_projection(folder: Path, *, captured_at: datetime, races: set[
 
 def validate_snapshot_projection(snapshot: Path, recommendations: list[dict]) -> list[int]:
     """Check projection and ranking are bound to the files actually sealed."""
-    from shared_wong_choi.domain_evidence import scoring_recommendations
+    import sys
+    shared = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    from blend_receipt import scoring_recommendations   # AU：快照有收據就用正式名次（冇 = 原函數）
 
     snapshot = Path(snapshot)
     manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))

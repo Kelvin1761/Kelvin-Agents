@@ -354,6 +354,8 @@ def publish_batch(schedule, root, jobs, archived, number, review_day):
                 schedule.reject_publication(log, folder, "frozen input digest changed")
             else:
                 valid.append(folder)
+        log._publication_evidence = {Path(job["folder"]): Path(job["evidence_snapshot"]) for job in jobs
+                                     if Path(job["folder"]) in valid and job.get("evidence_snapshot")}
         log.data["au_shadow_receipts"] = [job["shadow_receipt"] for job in jobs
                                           if job.get("shadow_receipt") and Path(job["folder"]) in valid]
         ok = schedule.step_dashboard(

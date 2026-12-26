@@ -85,6 +85,22 @@ def test_valid_match_can_repopulate_after_clearing(upgrade):
     assert race['horses'][0]['rank'] == 1
 
 
+@pytest.mark.parametrize('notice,kept', [('blend_uncalibrated', True), ('awaiting_fit', False)])
+def test_blended_race_keeps_independent_sealed_shadow_on_publication(upgrade, notice, kept):
+    data, race = sample({'unavailable': True, 'notice': notice})
+    data['meetings'][0]['region'] = data['races']['2099-01-01|Example']['meeting']['region'] = 'au'
+    upgrade['discover_meetings'] = lambda: [types.SimpleNamespace(
+        date='2099-01-01', venue='Example', region=types.SimpleNamespace(value='au'), folder_paths={})]
+    def attach(_meeting, _meta, payload):
+        current = payload['races_by_analyst']['a'][0]
+        current['ticket_preview'] = {'unavailable': True, 'notice': notice}
+        current['au_exotic_shadow'] = {'status': 'ok', 'sealed': True}
+    upgrade['_attach_meeting_context'] = attach
+    upgrade['_upgrade_open_projections'](data, now=0)
+    assert race['ticket_preview'] == {'unavailable': True, 'notice': notice}
+    assert (race.get('au_exotic_shadow') == {'status': 'ok', 'sealed': True}) is kept
+
+
 @pytest.mark.parametrize('region', ['hkjc', 'au'])
 @pytest.mark.parametrize('condition', [
     'ok', 'started', 'venue', 'date', 'region', 'wrong_type', 'past_start',

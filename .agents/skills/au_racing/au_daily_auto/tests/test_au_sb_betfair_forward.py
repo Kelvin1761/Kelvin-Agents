@@ -182,3 +182,21 @@ def test_place_terms_date_filter_and_last_valid_winners(tmp_path, monkeypatch):
     assert visited == [days[1]]
     assert au_bsp.place_terms(tmp_path, days=set()) == {}
     assert visited == [days[1]]
+
+
+def test_blend_receipt_does_not_change_this_tests_picks(tmp_path):
+    """收據式（K187）：EXP-20261121-31 照讀純引擎分析檔頭兩選；有效收據喺隔籬都唔影響。"""
+    import datetime as dt
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "shared_racing/tests"))
+    import blend_fixture as BF
+
+    folder = tmp_path / "2026-11-21 Kembla Grange Race 1-1"
+    now = dt.datetime(2026, 11, 20, 22, tzinfo=dt.timezone.utc)
+    BF.blended_meeting(folder, now=now, start=now + dt.timedelta(hours=3))
+    assert BF.R.official(folder, 1).ranks["4"] == 1                 # 收據將 4 號推上首選
+    hist = {"1": {"2026-11-21T10:00:00|morning-refresh": {"1": ["2", "1.2"], "4": ["9", "3"]}}}
+    (folder / "odds_history.json").write_text(json.dumps(hist))
+    (folder / "betfair_odds_history.json").write_text("{}")
+    assert F.B.top_two(folder, 1) == [(1, "H1"), (2, "H2")]
+    assert [(r["rank"], r["num"]) for r in F.picks_for_meeting(folder, "2026-11-21")] == [(1, 1), (2, 2)]
+    assert F.B.official_top_two(folder, 1)[0] == (4, "H4")           # 落注建議跟官方排名；呢個 forward 唔跟

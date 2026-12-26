@@ -30,6 +30,8 @@ AU_RACING = SCRIPT_DIR.parents[1]
 sys.path.insert(0, str(AU_RACING))
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(AU_RACING.parent / "shared_racing"))
+sys.path.insert(0, str(AU_RACING.parent / "shared_racing" / "scripts"))
+from engine_score import engine_score  # noqa: E402
 
 from au_leaf_power import norm, results_for  # noqa: E402
 from au_unused_field_power import (RE_HDR_DIST, RE_RUNNER,  # noqa: E402
@@ -69,7 +71,7 @@ def _meeting_races(meeting_dir, date, results):
             row, pos = rows.get(key), actual.get(key)
             if not row or pos is None:
                 continue
-            runners.append((key, float(row["final_rank_score"]),
+            runners.append((key, engine_score(row, "final_rank_score"),
                             runner_features(text[match.start():end], dist,
                                             match.group(2)), pos))
         if len(runners) >= 4:

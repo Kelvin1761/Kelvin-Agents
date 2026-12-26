@@ -391,7 +391,7 @@ def _parse_au_final_grade(text: str) -> Optional[str]:
 
 # ⭐ 最終評級: **B-** | 綜合戰力分: **64.5** | 排名: **1**
 AU_SCORELINE_RE = re.compile(
-    r'綜合戰力分[：:]\s*\*{0,2}([\d.]+)\*{0,2}\s*\|\s*排名[：:]\s*\*{0,2}(\d+)\*{0,2}')
+    r'綜合戰力分[：:]\s*\*{0,2}(-?[\d.]+)\*{0,2}\s*\|\s*排名[：:]\s*\*{0,2}(\d+)\*{0,2}')
 # **📎 參考分（不直接入六維公式）：** 路程分 60.0、信心分 83.0、備戰 …
 # 2026-11-13 起叫「資料覆蓋分」（計嘅係資料錨點數目，唔係預測信心）；舊檔仍然係「信心分」。
 AU_CONFIDENCE_RE = re.compile(r'(?:資料覆蓋分|信心分)\s*([\d.]+)')
@@ -1347,6 +1347,73 @@ def _attach_au_run_style(horses, analysis_path: Path):
                 break
 
 
+_REPO = Path(__file__).resolve().parents[3]
+_SHARED_SCRIPTS = _REPO / ".agents" / "skills" / "shared_racing" / "scripts"
+
+
+def _apply_au_model_blend(horses, top_picks, folder: Path, race_number: int):
+    """有效混合收據（`blend_receipt.official`）→ 頁面名次、分數、grade、top picks、chip 跟混合。
+
+    冇收據、收據過期／壞咗、報告分數同收據純引擎分唔夾 → 原封不動回傳 (None, top_picks)。
+    原有模型分同名次留喺 `engine_ability_score`／`engine_rank`；報告內文（判語、觀察名單）係純引擎。
+    """
+    import sys
+    if str(_SHARED_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(_SHARED_SCRIPTS))
+    import blend_receipt
+    if not race_number or not blend_receipt.has_receipts(folder):
+        return None, top_picks
+    official = blend_receipt.official(folder, race_number)
+    board = blend_receipt.board(folder, race_number, official) if official else None
+    if not board or not horses:
+        return None, top_picks
+    for horse in horses:
+        n = str(horse.horse_number)
+        if n not in board:
+            return None, top_picks
+        if n in official.engine and (horse.ability_score is None
+                                     or abs(float(horse.ability_score) - official.engine[n]) > 0.0501):
+            return None, top_picks          # 報告（一位小數）同收據唔係同一版純引擎分
+    for horse in horses:
+        n, got = str(horse.horse_number), board[str(horse.horse_number)]
+        horse.engine_ability_score, horse.engine_rank = horse.ability_score, horse.rank
+        horse.rank = got["rank"]
+        if n not in official.score:
+            continue
+        delta = official.delta[n]
+        horse.ability_score = round(official.score[n], 1)     # 同報告一樣一位小數
+        horse.final_grade = got["grade"]
+        if isinstance(horse.score_overlays, dict):
+            overlays = list(horse.score_overlays.get("overlays") or [])
+            overlays.append({"key": "model_blend", "label": "新模型（試上線・forward 監察中）",
+                             "dimension": "總分", "value": round(delta, 4)})
+            horse.score_overlays = {**horse.score_overlays, "overlays": overlays, "ability_score": horse.ability_score}
+        tone = "note" if abs(delta) < 0.5 else "good" if delta > 0 else "bad"
+        tags = {k: list(v) for k, v in ((horse.analysis_summary or {}).get("tags") or {}).items() if isinstance(v, list)}
+        tags.setdefault(tone, []).insert(0, {
+            "label": f"新模型 {delta:+.1f} 分・試上線",
+            "why": f"新模型（試上線・forward 監察中）：賽前估頭馬機率 {official.p[n]:.1%}，同原有模型分合併後呢匹加減 "
+                   f"{delta:+.2f} 分（全場加埋係零）。原有模型分 {official.engine[n]:.2f}、名次 {horse.engine_rank or '-'}；"
+                   "報告內文係原有模型分析。",
+            "scored": True, "impact": delta})
+        horse.analysis_summary = {**(horse.analysis_summary or {}), "tags": tags}
+    horses.sort(key=lambda h: (h.rank or 999, h.horse_number))
+    if top_picks:
+        old = {p.horse_number: p for p in top_picks}
+        labels = {1: '🥇', 2: '🥈', 3: '🥉', 4: '🏅'}
+        ordered = sorted(board, key=lambda k: board[k]["rank"])[:len(top_picks)]
+        by_number = {h.horse_number: h for h in horses}
+        top_picks = [TopPick(rank=i, rank_label=labels.get(i, ''), horse_number=int(k),
+                             horse_name=(by_number.get(int(k)).horse_name if by_number.get(int(k)) else board[k]["name"]),
+                             grade=board[k]["grade"],
+                             checkmarks=old[int(k)].checkmarks if int(k) in old else None,
+                             core_rationale=old[int(k)].core_rationale if int(k) in old else None,
+                             max_risk=old[int(k)].max_risk if int(k) in old else None)
+                     for i, k in enumerate(ordered, 1)]
+    return {"label": blend_receipt.CHIP, "tooltip": blend_receipt.TOOLTIP, "experiment": "EXP-20261224-61",
+            "receipt_sha256": official.receipt_sha256}, top_picks
+
+
 def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optional[RaceAnalysis]:
     """Parse a complete AU Racing Analysis.txt file."""
     path = Path(filepath)
@@ -1436,6 +1503,15 @@ def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optiona
             tags = captured.get("tags")
             if captured and isinstance(tags, dict) and clean_name(captured.get("name")) == clean_name(horse.horse_name):
                 horse.analysis_summary = {**(horse.analysis_summary or {}), "tags": tags}
+    # 混合排名（D11 試上線；收據式 K187）：有效收據 → 名次／分數／grade／chip 跟混合；內文照純引擎
+    model_blend = None
+    try:
+        model_blend, top_picks = _apply_au_model_blend(horses, top_picks, path.parent, race_number)
+    except Exception as exc:  # noqa: BLE001 — 套唔到 = 照原有模型，唔可以令解析失敗
+        print(f"   ⚠️ 混合排名略過：{type(exc).__name__}: {exc}")
+    market_divergence = _parse_au_market_divergence(text)
+    if model_blend and market_divergence and top_picks and str(market_divergence.get("top_pick")) != str(top_picks[0].horse_number):
+        market_divergence = None      # 報告講嘅係原有模型首選；混合換咗首選就唔好同頁講兩匹
     # 校準機率（shadow · 未入分）：同判決尺同一條公式；條件唔符合就唔掛（見 model_prob_display）
     try:
         from services.model_prob_display import attach as _attach_prob
@@ -1455,7 +1531,8 @@ def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optiona
         scenario_top_picks=scenario_top_picks,
         monte_carlo_simulation=monte_carlo if monte_carlo else None,
         battlefield_overview=battlefield,
-        market_divergence=_parse_au_market_divergence(text),
+        market_divergence=market_divergence,
         confidence_notice=confidence_notice(header_info.get('going')),
+        model_blend=model_blend,
         analysis_type='auto' if path.name.endswith("_Auto_Analysis.md") else 'classic',
     )

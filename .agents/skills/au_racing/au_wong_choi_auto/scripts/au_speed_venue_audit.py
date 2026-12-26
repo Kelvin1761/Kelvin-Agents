@@ -32,6 +32,8 @@ AU_RACING = SCRIPT_DIR.parents[1]
 sys.path.insert(0, str(AU_RACING))
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing"))
+sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing" / "scripts"))
+from engine_score import engine_score  # noqa: E402
 
 from au_feature_ab import MEETING_RE, _historical_results  # noqa: E402
 from au_leaf_power import norm, within_race_auc  # noqa: E402
@@ -98,7 +100,7 @@ def load_races(root: Path, clean_from: str, standards_by_date: dict) -> list[dic
                 runners.append({
                     "key": key,
                     "number": int(score_row["horse_number"]),
-                    "score": float(score_row["final_rank_score"]),
+                    "score": engine_score(score_row, "final_rank_score"),
                     "pace_figure": float(score_row["pace_figure_score"]),
                     "speed": runner_speed_best3(block, standards, date),
                     "position": int(position),
