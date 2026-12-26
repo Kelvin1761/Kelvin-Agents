@@ -179,6 +179,10 @@ def _last_exit_code(manifest: RunManifest) -> int | None:
 FORCE_ATTEMPT_CEILING = 20
 
 
+#: 子程序俾 SIGTERM 斬停（重開機／登出／換版本）嘅退出碼。
+KILLED_EXIT_CODES = (143, -15)
+
+
 def _boot_time() -> datetime | None:
     """今次開機時間（macOS）；讀唔到就當唔知，維持舊行為。"""
     try:
@@ -200,27 +204,28 @@ def _was_interrupted(manifest: RunManifest) -> bool:
         return False
     last = (manifest.payload.get("operations") or [{}])[-1]
     return (last.get("status") in ("adapter_exception:SchedulerTerminated", "interrupted")
-            or _last_exit_code(manifest) in (143, -15))
+            or _last_exit_code(manifest) in KILLED_EXIT_CODES)
 
 
 def _close_orphan(path: Path, state_root: Path, request: RunRequest) -> RunManifest:
     """斷電／SIGKILL 令 manifest 停喺 ready／running，永遠冇人收：收返做「中斷」。
 
-    兩個條件都要成立：今次開機之前開始（父程序死咗，子程序都可以仲跑緊；重開過機先肯定冇晒），
-    同埋攞到嗰個 run 嘅鎖。
+    一定要攞到嗰個 run 嘅鎖，另加其中一樣：今次開機之前開始；或者同一次開機，但核實到父程序
+    （PID＋啟動識別）同佢開嘅子程序組都已經死晒。證實唔到就原封不動。
     """
-    manifest = RunManifest.load(path)
-    try:
-        started = datetime.fromisoformat(manifest.payload["started_at"].replace("Z", "+00:00"))
-        boot = _boot_time()
-        if boot is None or started >= boot:
-            return manifest
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return manifest
     with single_run_lock(run_lock_path(state_root, request.identity)) as acquired:
         manifest = RunManifest.load(path)
-        if acquired and manifest.state not in TERMINAL_STATES:
-            message = "machine restarted while the run was active"
+        if not acquired or manifest.state in TERMINAL_STATES:
+            return manifest
+        try:
+            started = datetime.fromisoformat(manifest.payload["started_at"].replace("Z", "+00:00"))
+            boot = _boot_time()
+            restarted = boot is not None and started < boot
+        except (KeyError, TypeError, ValueError, AttributeError):
+            restarted = False
+        if restarted or manifest.abandoned():
+            message = ("machine restarted while the run was active" if restarted
+                       else "scheduler process died while the run was active")
             if manifest.state is RunState.READY:
                 manifest.transition(RunState.RUNNING)
             manifest.record_operation(request.operation, "adapter_exception:SchedulerTerminated",
@@ -489,6 +494,12 @@ def main(
         "detail": dict(result.detail),
     }
     print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+    # AU 晚更開工前留低嘅等候記錄：排程開到 run log 會自己刪；正常收尾但冇 run log（重複、撞鎖）喺度刪。
+    # 俾訊號殺死就留低，等補跑檢查認得返呢班。
+    waiting = os.environ.get("WC_WAITING_RECORD")
+    if waiting and not (result.status == "adapter_exception:SchedulerTerminated"
+                        or result.detail.get("exit_code") in KILLED_EXIT_CODES):
+        Path(waiting).unlink(missing_ok=True)
     if result.state is RunState.FAILED:
         return 1
     if result.state in (RunState.PARTIAL, RunState.BLOCKED):

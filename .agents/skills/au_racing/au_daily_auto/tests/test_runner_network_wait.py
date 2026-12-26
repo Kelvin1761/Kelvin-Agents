@@ -32,10 +32,10 @@ def run(tmp_path):
     fakebin = tmp_path / "home/.nvm/versions/node/v1/bin"
     fakebin.mkdir(parents=True)
 
-    def _run(*args, network_code=0, day="2026-12-25"):
+    def _run(*args, network_code=0, day="2026-12-25", hour="22"):
         (shared / "network_readiness.py").write_text(STUB.format(tag="NET", code=network_code))
         date = fakebin / "date"
-        date.write_text(f"#!/bin/sh\n[ \"$TZ\" = Australia/Sydney ] || exit 9\necho {day}\n")
+        date.write_text(f"#!/bin/sh\n[ \"$TZ\" = Australia/Sydney ] || exit 9\ncase \"$1\" in *%H*) echo {day} {hour};; *) echo {day};; esac\n")
         date.chmod(0o755)
         env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"],
                "WC_AU_NO_SELF_UPDATE": "1", "WONGCHOI_AU_DATA_ROOT": str(tmp_path)}
@@ -53,9 +53,39 @@ def run(tmp_path):
 def test_evening_runs_wait_longer_and_pin_the_day(run, mode, until):
     net, plane = run(mode)
     assert net[:2] == ["--until", until]
-    assert net[2] == "--waiting-dir" and net[3].endswith("/au_daily_auto/logs")
-    assert net[4:8] == ["--mode", mode, "--review-day", "2026-12-25"]
+    assert net[2] == "--waiting-record" and f"/au_daily_auto/logs/waiting-{mode}-" in net[3]
+    assert net[4] == "--waiting-pid" and net[6:10] == ["--mode", mode, "--review-day", "2026-12-25"]
     assert plane == ["--domain", "au", "--mode", mode, "--date", "2026-12-25"]
+
+
+@pytest.mark.parametrize("mode", ["evening-analyse", "evening"])
+def test_catch_up_after_midnight_belongs_to_the_previous_evening(run, mode):
+    """瞓過午夜先補開：計 26 號嗰班；27 號當晚正式嗰班係另一個身份，唔會撞。"""
+    net, plane = run(mode, day="2026-12-27", hour="00")
+    assert plane[4:] == ["--date", "2026-12-26"]
+    assert net[net.index("--review-day") + 1] == "2026-12-26"
+    assert run(mode, day="2026-12-27", hour="22")[1][4:] == ["--date", "2026-12-27"]
+    # 人手指定日期、或者自己畀 slot（Telegram 補跑）照舊
+    assert run(mode, "--today", "2026-12-27", day="2026-12-27", hour="00")[1][-2:] == ["--today", "2026-12-27"]
+    assert run(mode, "--slot", "telegram-retry", day="2026-12-27", hour="00")[1][4:6] == ["--date", "2026-12-27"]
+
+
+def test_midnight_catch_up_does_not_block_the_real_night_run(run, tmp_path, monkeypatch, capsys):
+    """用 wrapper 真係交出嚟嘅參數跑 control plane：補跑成功之後，27 日 22:30 正式夜更唔可以 duplicate_skipped。"""
+    sys.path.insert(0, str(READINESS.parents[1]))
+    from shared_wong_choi import control_plane as M
+    from shared_wong_choi.au_adapter import AUAdapter
+    ran = []
+
+    def runner(command):
+        ran.append(command[command.index("--today") + 1])
+        return subprocess.CompletedProcess(command, 0, stdout='{"status": "ok"}', stderr="")
+    monkeypatch.setattr(M, "create_adapter", lambda d, root, state: AUAdapter(root, state, runner=runner))
+    for hour in ("00", "22"):
+        plane = run("evening", day="2026-12-27", hour=hour)[1]
+        assert M.main([*plane, "--state-root", str(tmp_path / "state")], repo_root=READINESS.parents[3]) == 0
+        assert json.loads(capsys.readouterr().out)["status"] == "ok"
+    assert ran == ["2026-12-26", "2026-12-27"]
 
 
 def test_still_offline_at_the_cutoff_runs_as_before(run):
@@ -76,10 +106,11 @@ def test_other_modes_are_unchanged(run):
 
 
 def _wait(tmp_path, **kwargs):
-    until = (datetime.now() + timedelta(hours=1)).strftime("%H:%M")
+    """第一段短等（未到長等）就要有記錄。"""
     return subprocess.Popen(
-        [sys.executable, str(READINESS), "--host", "offline.invalid", "--delays", "0", "--until", until,
-         "--waiting-dir", str(tmp_path), "--mode", "evening", "--review-day", "2026-12-25"], **kwargs)
+        [sys.executable, str(READINESS), "--host", "offline.invalid", "--delays", "0,60",
+         "--waiting-record", str(tmp_path / "waiting-evening-1.json"), "--mode", "evening",
+         "--review-day", "2026-12-25"], **kwargs)
 
 
 def test_killed_while_waiting_is_found_but_a_live_wait_is_not(tmp_path):
@@ -88,7 +119,7 @@ def test_killed_while_waiting_is_found_but_a_live_wait_is_not(tmp_path):
         deadline = time.time() + 20
         while not (records := list(tmp_path.glob("waiting-evening-*.json"))) and time.time() < deadline:
             time.sleep(0.1)
-        assert records, "長等期間應該有記錄"
+        assert records, "一開工就應該有記錄"
         later = datetime.now().astimezone() + timedelta(seconds=2)
         assert S.find_killed_evening_run(later, log_dir=tmp_path) is None
     finally:
@@ -113,19 +144,37 @@ def test_reused_pid_after_reboot_does_not_hide_the_lost_run(tmp_path):
         other.wait()
 
 
-def test_finished_wait_leaves_no_record(tmp_path):
-    sys.path.insert(0, str(READINESS.parents[1]))
-    from shared_wong_choi import network_readiness as N
-    seen = []
-
-    def fake_wait(hosts, *, on_long_wait, **_kwargs):
-        on_long_wait()
-        seen.extend(p.name for p in tmp_path.glob("waiting-*.json"))
-        return True, [], 5
-
-    original, N.wait_until_resolvable = N.wait_until_resolvable, fake_wait
+def test_record_outlives_the_wait_until_the_run_log_exists(tmp_path, monkeypatch, capsys):
+    """網絡好返之後仲要更新、等鎖：run log 落碟先可以刪記錄；同一個 pid 變咗 control plane 都要認得係生存。"""
+    record = tmp_path / "waiting-evening-1.json"
+    host = subprocess.Popen(["/bin/sh", "-c", "sleep 60; :", "control_plane.py --domain au --mode evening"])
     try:
-        assert N.main(["--host", "x", "--waiting-dir", str(tmp_path), "--mode", "evening"]) == 0
+        done = subprocess.run([sys.executable, str(READINESS), "--host", "localhost", "--delays", "0",
+                               "--waiting-record", str(record), "--waiting-pid", str(host.pid),
+                               "--mode", "evening", "--review-day", "2026-12-25"])
+        assert done.returncode == 0 and record.exists()
+        later = datetime.now().astimezone() + timedelta(seconds=2)
+        assert S.find_killed_evening_run(later, log_dir=tmp_path) is None
     finally:
-        N.wait_until_resolvable = original
-    assert len(seen) == 1 and not list(tmp_path.iterdir())
+        host.kill()
+        host.wait()
+    assert S.find_killed_evening_run(later, log_dir=tmp_path)[0] == record
+
+    seen = []
+    monkeypatch.setenv("WC_WAITING_RECORD", str(record))
+    monkeypatch.setattr(S, "LOG_DIR", tmp_path)
+    monkeypatch.setenv("WC_AU_LOCK_WAIT_SECONDS", "0")
+
+    class Lock:
+        def __enter__(self):
+            seen.append(record.exists())           # 等鎖期間仲喺度
+            return True
+
+        def __exit__(self, *exc):
+            return False
+    monkeypatch.setattr(S, "single_run_lock", lambda **_k: Lock())
+    monkeypatch.setattr(S, "check_timezone", lambda _log: seen.append((record.exists(), len(list(tmp_path.glob("run-evening-*.json"))))))
+    monkeypatch.setattr(S, "AU_RACING", tmp_path)
+    monkeypatch.setattr(S, "check_data_root", lambda _log: False)
+    S.main(["--mode", "evening", "--today", "2026-12-25", "--no-notify"])
+    assert seen == [True, (False, 1)]

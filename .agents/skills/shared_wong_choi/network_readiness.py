@@ -57,13 +57,11 @@ def wait_until_resolvable(
     sleeper: Callable[[float], None] = time.sleep,
     max_wait: float = 0.0,
     clock: Callable[[], float] = time.time,
-    on_long_wait: Callable[[], None] = lambda: None,
 ) -> tuple[bool, list[str], int]:
     """Wait for every host to resolve, returning status, failures and attempts.
 
     After `delays` run out, keep polling until `max_wait` seconds of wall clock
     have passed since the start (a DNS attempt itself can take many seconds).
-    `on_long_wait` runs once, just before that extended polling begins.
     """
     if not hosts:
         raise ValueError("at least one host is required")
@@ -79,8 +77,6 @@ def wait_until_resolvable(
         if not missing:
             return True, [], attempt
     attempts = len(delays)
-    if max_wait - (clock() - started) > 0:
-        on_long_wait()
     while (left := max_wait - (clock() - started)) > 0:
         sleeper(min(POLL_SECONDS, left))
         attempts += 1
@@ -90,14 +86,16 @@ def wait_until_resolvable(
     return False, missing, attempts
 
 
-def write_waiting_record(path: Path, mode: str, review_day: str) -> None:
-    """長等期間未有 run log；留低記錄，等重開機／被殺之後補跑檢查認得到呢班。
+def write_waiting_record(path: Path, mode: str, review_day: str, pid: int) -> None:
+    """由第一次 DNS 探測之前，到正式 run log 落碟為止，都未有其他嘢記住呢班開咗工。
 
-    正常等完會刪；中途死咗就留低，欄位同 run log 一致。寫唔到唔可以阻住開工。
+    留低記錄，等重開機／被殺之後補跑檢查認得到；欄位同 run log 一致。`pid` 係成班嘅主程序
+    （wrapper 之後會 exec 做 control plane，pid 不變），唔係呢個等候程序。唔喺度刪：
+    au_daily_schedule 開到 run log、或者 control plane 正常收尾先刪。寫唔到唔可以阻住開工。
     """
     record = {"mode": mode, "review_day": review_day, "status": "running", "completed_at": None,
               "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-              "waiting_pid": os.getpid()}
+              "waiting_pid": pid}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(".tmp")
@@ -119,8 +117,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--until", metavar="HH:MM",
         help="after --delays, keep polling until this local time (ignored if over 6 hours away)",
     )
-    parser.add_argument("--waiting-dir", type=Path,
-                        help="during the extended wait keep waiting-<mode>-<time>.json here")
+    parser.add_argument("--waiting-record", type=Path,
+                        help="written before the first DNS attempt; removed later by the run itself")
+    parser.add_argument("--waiting-pid", type=int, default=os.getpid())
     parser.add_argument("--mode", default="")
     parser.add_argument("--review-day", default="")
     return parser
@@ -131,14 +130,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         delays = tuple(int(value) for value in args.delays.split(","))
         max_wait = seconds_until(args.until, datetime.now()) if args.until else 0.0
-        record = None
-        if args.waiting_dir:
-            record = args.waiting_dir / f"waiting-{args.mode}-{datetime.now():%Y%m%dT%H%M%S}.json"
-        ok, missing, attempts = wait_until_resolvable(
-            args.host, delays=delays, max_wait=max_wait,
-            on_long_wait=(lambda: write_waiting_record(record, args.mode, args.review_day)) if record else (lambda: None))
-        if record:
-            record.unlink(missing_ok=True)
+        if args.waiting_record:
+            write_waiting_record(args.waiting_record, args.mode, args.review_day, args.waiting_pid)
+        ok, missing, attempts = wait_until_resolvable(args.host, delays=delays, max_wait=max_wait)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     if ok:

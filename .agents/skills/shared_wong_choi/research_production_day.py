@@ -181,7 +181,8 @@ def _manifest(
     process_fields = {"pid", "process_start_token"}
     present_process_fields = set(value) & process_fields
     if (
-        set(value) - process_fields != fields
+        set(value) - process_fields - {"child_pgid"} != fields
+        or ("child_pgid" in value and (type(value["child_pgid"]) is not int or value["child_pgid"] <= 0))
         or present_process_fields not in (set(), process_fields)
         or (present_process_fields and (
             type(value["pid"]) is not int or value["pid"] <= 0

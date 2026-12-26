@@ -64,6 +64,8 @@ cd "$PROJECT_ROOT" || exit 1
 # 晚間兩班等耐啲（2026-12-25 斷網成晚：22:30 班連重試三次，每次冇網照行約 75 分鐘，
 # 全程揸住鎖）。喺呢度等未攞鎖，亦唔食 pipeline 嘅時間上限。到鐘仍冇網就照舊開工。
 # 等候可能跨過午夜，所以開工嗰刻就釘死日期；人手畀嘅 --date／--today 排後面，照樣優先。
+# 部 Mac 瞓過午夜先補開嘅，照計前一晚嗰班：用當日日期會分析錯賽日，兼霸咗當晚正式嗰班嘅身份。
+# 中午前開 = 補跑尋晚（同 in_evening_recovery_window 一樣）；自己畀 --slot 嘅唔係排程，照用當日。
 NETWORK_UNTIL=()
 RUN_DAY=()
 case "$MODE" in
@@ -72,13 +74,19 @@ case "$MODE" in
   evening) NETWORK_UNTIL=(--until 02:00) ;;
 esac
 if (( ${#NETWORK_UNTIL} )); then
-  RUN_DAY=(--date "$(TZ=Australia/Sydney date +%F)")
-  # 長等期間留低記錄，重開機或者重裝排程殺咗呢班，補跑檢查先會知。
-  REVIEW_DAY="${RUN_DAY[2]}"
+  NOW_SYDNEY="$(TZ=Australia/Sydney date '+%F %H')"
+  DAY="${NOW_SYDNEY% *}"
+  if (( 10#${NOW_SYDNEY#* } < 12 )) && [[ -z "${(M)@:#--(scheduled-|)slot(|=*)}" ]]; then
+    DAY="$(/usr/bin/python3 -c 'import datetime as d, sys; print(d.date.fromisoformat(sys.argv[1]) - d.timedelta(1))' "$DAY")"
+  fi
+  RUN_DAY=(--date "$DAY")
+  # 未有正式 run log 之前留低記錄，重開機或者重裝排程殺咗呢班，補跑檢查先會知。
+  REVIEW_DAY="$DAY"
   for (( i = 1; i < $#; i++ )); do
     [[ "${argv[i]}" == --(today|date) ]] && REVIEW_DAY="${argv[i+1]}"
   done
-  NETWORK_UNTIL+=(--waiting-dir "$SCRIPT_DIR/logs" --mode "$MODE" --review-day "$REVIEW_DAY")
+  export WC_WAITING_RECORD="$SCRIPT_DIR/logs/waiting-$MODE-${NOW_SYDNEY//[- ]/}-$$.json"
+  NETWORK_UNTIL+=(--waiting-record "$WC_WAITING_RECORD" --waiting-pid $$ --mode "$MODE" --review-day "$REVIEW_DAY")
 fi
 if ! /usr/bin/python3 "$NETWORK_READINESS" "${NETWORK_UNTIL[@]}" \
     --host github.com \
@@ -104,6 +112,7 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
     if ! git show "HEAD:$MAPPING" > "$MAP_SEED" || ! /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" --migrate "$MAP_SEED" "$MAPPING"; then
       rm -f "$MAP_SEED"
       print -r -- "FATAL: 舊 meeting-ID mapping 遷移失敗，今次唔開工" >&2
+      [ -n "${WC_WAITING_RECORD:-}" ] && rm -f "$WC_WAITING_RECORD"    # 自己收工，唔係被殺
       exit 1
     fi
     rm -f "$MAP_SEED"

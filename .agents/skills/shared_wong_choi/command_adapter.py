@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from .contracts import (
+    TERMINAL_STATES,
     AdapterSpec,
     OperationResult,
     RunRequest,
@@ -101,7 +102,7 @@ class ManifestCommandAdapter(ABC):
         return self.spec.run_timeout_seconds(request.identity.mode)
 
     def _run_subprocess(
-        self, command: list[str], timeout: int
+        self, command: list[str], timeout: int, on_start: Callable[[int], None]
     ) -> subprocess.CompletedProcess[str]:
         # ⚠️ 一定要 encoding="utf-8", errors="replace"。`text=True` 係嚴格
         # UTF-8 而且喺 launchd 嘅 POSIX locale 會退去 ASCII；`stderr=STDOUT`
@@ -112,7 +113,7 @@ class ManifestCommandAdapter(ABC):
         # 提都冇提過係邊條命令、真正壞咗嘅係咩。AU 個 runner 2026-08-13
         # 已經因為同一件事修好咗 —— 但呢個教訓冇搬過嚟。
         # subprocess 輸出係俾人睇嘅 log，永遠唔應該有能力令 run 死。
-        return run_bounded(command, cwd=self.repo_root, timeout=timeout)
+        return run_bounded(command, cwd=self.repo_root, timeout=timeout, on_start=on_start)
 
     def entrypoint(self, request: RunRequest) -> Path:
         identity = request.identity
@@ -146,6 +147,18 @@ class ManifestCommandAdapter(ABC):
     def _lock_path(self, request: RunRequest) -> Path:
         return run_lock_path(self.state_root, request.identity)
 
+    @staticmethod
+    def _existing_result(path: Path) -> OperationResult:
+        """同一身份已經有記錄。未去到終局（包括停喺 ready）= 冇做完，唔准當跳過成功（退出碼 0）。"""
+        existing = RunManifest.load(path)
+        active = existing.state not in TERMINAL_STATES
+        return OperationResult(
+            state=RunState.BLOCKED if active else existing.state,
+            status="duplicate_active" if active else "duplicate_skipped",
+            artifacts=(str(path),),
+            detail={"run_id": existing.payload["run_id"]},
+        )
+
     def execute(self, request: RunRequest) -> OperationResult:
         command = self.command(request)
         if request.dry_run:
@@ -157,26 +170,13 @@ class ManifestCommandAdapter(ABC):
 
         path = manifest_path(self.state_root / "runs", request.identity)
         if path.exists():
-            existing = RunManifest.load(path)
-            active = existing.state is RunState.RUNNING
-            return OperationResult(
-                state=RunState.BLOCKED if active else existing.state,
-                status="duplicate_active" if active else "duplicate_skipped",
-                artifacts=(str(path),),
-                detail={"run_id": existing.payload["run_id"]},
-            )
+            return self._existing_result(path)
 
         with single_run_lock(self._lock_path(request)) as acquired:
             if not acquired:
                 return OperationResult(state=RunState.BLOCKED, status="locked")
             if path.exists():
-                existing = RunManifest.load(path)
-                return OperationResult(
-                    state=existing.state,
-                    status="duplicate_skipped",
-                    artifacts=(str(path),),
-                    detail={"run_id": existing.payload["run_id"]},
-                )
+                return self._existing_result(path)
 
             manifest = RunManifest.create(path, request.identity)
             manifest.transition(RunState.RUNNING)
@@ -185,7 +185,7 @@ class ManifestCommandAdapter(ABC):
                 if self._runner is not None:
                     completed = self._runner(command)
                 else:
-                    completed = self._run_subprocess(command, timeout)
+                    completed = self._run_subprocess(command, timeout, manifest.record_child)
             except subprocess.TimeoutExpired as exc:
                 # ⚠️ 專門捉 timeout，唔好俾佢混入下面嗰個 generic handler。
                 # 2026-08-26 起連續三晚嘅 AU 晚更就係咁死：警報淨係寫住

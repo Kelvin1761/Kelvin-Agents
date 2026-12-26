@@ -397,7 +397,7 @@ def test_a_run_left_active_by_a_restart_is_closed_and_resumed(tmp_path, monkeypa
         monkeypatch.setattr(M, "_boot_time", lambda: boot)
         return M._next_request(request, tmp_path, retry).identity.attempt
 
-    # 冇重開過機：父程序死咗，子程序都可以仲跑緊 → 唔准當死
+    # 冇重開過機而父程序仲生存 → 唔准當死
     assert attempt(datetime(2026, 12, 14, 8, tzinfo=SYDNEY)) == 1
     assert attempt(None) == 1
     restarted = datetime(2026, 12, 15, 1, tzinfo=SYDNEY)
@@ -494,3 +494,83 @@ def test_boot_time_is_readable_on_this_mac():
         pytest.skip("macOS only")
     boot = M._boot_time()
     assert boot is not None and boot < datetime.now(SYDNEY)
+
+
+def _dead_pid() -> int:
+    import subprocess
+    child = subprocess.Popen(["true"])
+    child.wait()
+    return child.pid
+
+
+@pytest.mark.parametrize("state,owner,child,expected", [
+    (RunState.READY, "dead", None, 2),
+    (RunState.READY, "reused", None, 2),
+    (RunState.READY, "unknown", None, 1),
+    (RunState.RUNNING, "dead", "dead", 2),
+    (RunState.RUNNING, "dead", "alive", 1),
+    (RunState.RUNNING, "dead", None, 1),
+])
+def test_same_boot_leftover_is_only_resumed_when_proven_dead(tmp_path, monkeypatch, capsys, state, owner, child, expected):
+    """寫完 READY 就俾人殺：以前同時段重跑零工作兼退出碼 0。證實唔到死咗就唔開新 attempt，但唔准報成功。"""
+    import os
+    import subprocess
+    from shared_wong_choi.au_adapter import AUAdapter
+    monkeypatch.setattr(M, "_boot_time", lambda: None)
+    identity = RunIdentity(Domain.AU, "evening", date(2026, 12, 14), "22:30")
+    path = manifest_path(tmp_path / "runs", identity)
+    manifest = RunManifest.create(path, identity)
+    if owner == "dead":
+        manifest.payload["pid"] = _dead_pid()
+    else:                       # PID 仲有人用
+        manifest.payload["process_start_token"] = "linux:1" if owner == "reused" else None
+    if state is RunState.RUNNING:
+        manifest.transition(state)
+    sleeper = subprocess.Popen(["sleep", "60"], start_new_session=True) if child == "alive" else None
+    if child:
+        manifest.payload["child_pgid"] = sleeper.pid if sleeper else _dead_pid()
+    path.write_text(json.dumps(manifest.payload))
+    ran = []
+
+    def runner(command):
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout='{"status": "ok"}', stderr="")
+    monkeypatch.setattr(M, "create_adapter", lambda d, root, state_root: AUAdapter(root, state_root, runner=runner))
+    try:
+        code = M.main(["--domain", "au", "--mode", "evening", "--date", "2026-12-14", "--state-root", str(tmp_path)],
+                      now=datetime(2026, 12, 14, 23, tzinfo=SYDNEY), repo_root=REPO_ROOT)
+    finally:
+        if sleeper:
+            os.kill(sleeper.pid, 9)
+            sleeper.wait()
+    payload = json.loads(capsys.readouterr().out)
+    if expected == 2:
+        assert (code, len(ran)) == (0, 1) and payload["artifacts"][0].endswith("attempt-2.json")
+        assert RunManifest.load(path).state is RunState.FAILED
+    else:
+        assert (code, ran, payload["status"]) == (75, [], "duplicate_active")
+        assert RunManifest.load(path).state is state
+
+
+def test_running_manifest_records_its_real_child_group(tmp_path):
+    from shared_wong_choi.process_runner import run_bounded
+    identity = RunIdentity(Domain.AU, "evening", date(2026, 12, 14), "22:30")
+    manifest = RunManifest.create(manifest_path(tmp_path, identity), identity)
+    manifest.transition(RunState.RUNNING)
+    done = run_bounded([sys.executable, "-c", "import os; print(os.getpgrp())"], cwd=tmp_path, timeout=20,
+                       on_start=manifest.record_child)
+    assert RunManifest.load(manifest.path).payload["child_pgid"] == int(done.stdout)
+
+
+@pytest.mark.parametrize("code,kept", [(0, False), (75, False), (-15, True), (143, True)])
+def test_waiting_record_survives_only_a_killed_run(tmp_path, monkeypatch, code, kept):
+    import subprocess
+    from shared_wong_choi.au_adapter import AUAdapter
+    record = tmp_path / "waiting-evening-x.json"
+    record.write_text("{}")
+    monkeypatch.setenv("WC_WAITING_RECORD", str(record))
+    runner = lambda command: subprocess.CompletedProcess(command, code, stdout="", stderr="")  # noqa: E731
+    monkeypatch.setattr(M, "create_adapter", lambda d, root, state_root: AUAdapter(root, state_root, runner=runner))
+    M.main(["--domain", "au", "--mode", "evening", "--date", "2026-12-14", "--max-attempts", "1", "--state-root", str(tmp_path)],
+           now=datetime(2026, 12, 14, 23, tzinfo=SYDNEY), repo_root=REPO_ROOT)
+    assert record.exists() is kept

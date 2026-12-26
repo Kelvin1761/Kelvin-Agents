@@ -129,6 +129,52 @@ class RunManifest:
             self.payload["completed_at"] = _timestamp(at)
         _atomic_json(self.path, self.payload)
 
+    def record_child(self, pgid: int) -> None:
+        """記低子程序組。父程序俾 SIGKILL 之後，子程序可以仲跑緊，收尾要靠呢個先分得出。
+
+        寫唔到（例如爆碟）唔可以整死個 run；冇記錄 = 之後證實唔到 = 唔開新 attempt。
+        """
+        self.payload["child_pgid"] = pgid
+        try:
+            _atomic_json(self.path, self.payload)
+        except OSError:
+            pass
+
+    def abandoned(self) -> bool:
+        """未完成嘅 run 確定冇人做緊：owner 死咗，跑過嘅子程序組亦死晒。證實唔到就 False。
+
+        呼叫者一定要揸住嗰個 run 嘅鎖。
+        """
+        from .research_liveness import probe_process_start_token
+
+        if self.state in TERMINAL_STATES:
+            return False
+        pid, token = self.payload.get("pid"), self.payload.get("process_start_token")
+        if type(pid) is not int or pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            return False
+        else:       # PID 仲有人用：要證實係另一個程序（重用咗）先算死
+            current = probe_process_start_token(pid)
+            if not token or not current or current == token:
+                return False
+        if self.state is RunState.READY:       # 未轉 running = 未開過子程序
+            return True
+        pgid = self.payload.get("child_pgid")
+        if type(pgid) is not int or pgid <= 1:
+            return False
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+        return False
+
     def record_operation(
         self,
         operation: Operation,
