@@ -85,7 +85,7 @@ def test_official_dead_heat_crosses_top_three(tmp_path):
     positions = ['1', '2', '3 平頭馬', '3 平頭馬', '5', '6', '7']
     rows = [{'horse_no': n, 'horse_name': name, 'pos': pos}
             for (n, name), pos in zip(names.items(), positions)]
-    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': rows}}, ensure_ascii=False))
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': rows}}, ensure_ascii=False))
     seal = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1, 'k': 3,
             'arm': 'hkjc_pla_t10', 'runners': [{'no': n, 'name': name} for n, name in names.items()]}
     result = {'arm': 'hkjc_pla_t10', 'placed': [{'no': n, 'name': names[n]} for n in ('1', '2', '3', '4')]}
@@ -105,7 +105,7 @@ def test_sixty_forged_days_excluded_from_fit_and_forward(tmp_path, monkeypatch):
         meeting = tmp_path / f'{day}_HV'
         meeting.mkdir()
         official = [{'horse_no': n, 'horse_name': name, 'pos': n} for n, name in names.items()]
-        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': official}}))
+        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': day, 'venue': 'HV', 'race_no': 1, 'results': official}}))
         seal = {'kind': 'place_seal', 'arm': 'wrong', 'date': day, 'venue': 'HV', 'race': 1,
                 'protocol': place.PROTOCOL, 'code_version': place.CODE_VERSION, 'model_version': 'v1', 'k': 2,
                 'runners': [{'no': n, 'name': name, 'f': .5, 'pi': .5} for n, name in names.items()]}

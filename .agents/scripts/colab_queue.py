@@ -158,6 +158,32 @@ def touches_reserved(now, timeout):
     return False
 
 
+def longest_gpu_window():
+    """兩段正式時段之間最長嘅空檔（秒）。保留時段一改，呢個數自己跟。"""
+    spans = []
+    for day in range(3):
+        for (h1, m1), (days, h2, m2) in RESERVED_WINDOWS:
+            spans.append((day * 86400 + h1 * 3600 + m1 * 60, (day + days) * 86400 + h2 * 3600 + m2 * 60))
+    spans.sort()
+    longest, busy_until = 0, spans[0][1]
+    for start, finish in spans[1:]:
+        longest = max(longest, start - busy_until)
+        busy_until = max(busy_until, finish)
+    return longest
+
+
+def gpu_limit_problem(args):
+    """GPU 研究單連開機收機長過最長空檔，就永遠排唔到；回原因，冇問題回空字串。"""
+    if not uses_gpu({'args': args}) or args.get('job_category') in PRERACE_CATEGORIES:
+        return ''
+    timeout = args.get('timeout', DEFAULTS['timeout'])
+    longest = longest_gpu_window() - RESERVED_OVERHEAD_SECONDS       # 撞正邊界都算撞，所以要細過
+    if timeout < longest:
+        return ''
+    return (f'GPU 研究單時限 {timeout} 秒太長，會永遠排唔到：正式評分時段之間最長空檔 {longest_gpu_window() / 3600:g} 個鐘，'
+            f'扣開機收機 {RESERVED_OVERHEAD_SECONDS // 60} 分鐘，時限最多 {longest - 1} 秒。請拆細張單再入隊')
+
+
 DISCONNECT_RETRIES = 3
 # Colab 工具自己嘅錯誤框之後先有呢句；研究 code 自己拋嘅錯唔會跟住個框尾。
 DISCONNECTED = re.compile(r'╯\s*\nRuntimeError: Connection was lost\.')
@@ -183,6 +209,8 @@ def uses_gpu(job):
 
 def gpu_reserved(now, job):
     try:
+        if gpu_limit_problem(job['args']):     # 永遠排唔到：唔好靜靜等，放行畀 validate_job 連原因移去 failed
+            return False
         return touches_reserved(now, job['args'].get('timeout', DEFAULTS['timeout']))
     except TypeError:                          # 壞單：放行畀 validate_job 移去 failed，唔好阻住成條隊
         return False
@@ -366,6 +394,8 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
         raise ValueError('invalid chunk size')
     if args['allow_unscanned'] or args['allow_post_holdout'] or args['timeout'] <= 0:
         raise ValueError('unsafe override or timeout')
+    if problem := gpu_limit_problem(args):
+        raise ValueError(problem)
     validate_directories(args, scan=scan_directories)
     if args['gpu'] not in colab_job.GPU_CHOICES or any(g not in colab_job.GPU_FALLBACK_CHOICES for g in args['gpu_fallbacks']) or args['dry_run']:
 

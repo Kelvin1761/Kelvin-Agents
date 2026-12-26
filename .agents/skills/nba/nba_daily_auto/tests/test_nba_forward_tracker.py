@@ -189,7 +189,7 @@ def test_loader_failure_is_reported_not_raised(tmp_path):
         raise OSError("missing")
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
                            notify=lambda k, m: None, loader=boom)
-    assert all("error" in v for k, v in report.items() if k not in {"minutes_risk", "late_receivers"})
+    assert all("error" in v for k, v in report.items() if k not in {t.key for t in tracker.FORWARD_TESTS if t.stopped})
 
 
 def test_evaluation_error_does_not_block_later_test_or_board(tmp_path, monkeypatch):
@@ -222,7 +222,9 @@ def test_stopped_arms_only_read_frozen_results(tmp_path, monkeypatch):
     tests = tuple(t for t in tracker.FORWARD_TESTS if t.test in ("M", "T"))
     for t in tests:
         (tmp_path / f"EXP-20261109-04-{t.test}-result.json").write_text(json.dumps({
-            "progress": {"days": 21, "events": 60, "checkpoint": {"days": 21, "events": 60}},
+            "experiment": "EXP-20261109-04", "test": t.test,
+            "progress": {"days": 21, "flagged_legs": 2595, "events": 60, "event_legs": 225, "ready": True,
+                         "checkpoint": {"days": 21, "flagged_legs": 800} if t.test == "M" else {"events": 60, "event_legs": 200}},
             "pass": False}))
     sent = []
     report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=tests,
@@ -829,3 +831,42 @@ def test_enough_bets_but_not_days_explains_wait():
     row = tracker._board_row(fb, t, item)
     assert "21/30" in row["note"] or row["unit"] == "日"
     assert "仲要等賽日" not in tracker._board_row(fb, t, {**item, "days": 30, "ready": True})["note"]
+
+
+def test_stopped_3pm_bb_reads_its_own_frozen_result(tmp_path):
+    test = next(t for t in tracker.FORWARD_TESTS if t.key == "3pm_bb")
+    assert test.stopped
+    (tmp_path / "EXP-20261212-02-3PM_BB-result.json").write_text(json.dumps(
+        {"experiment": "EXP-20261212-02", "test": "3PM_BB", "progress": {"bets": 2036, "days": 7, "checkpoint": {"bets": 2000}, "ready": True}, "verdict": "REJECT"}))
+    report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),
+                           loader=lambda _: (_ for _ in ()).throw(AssertionError("loaded")),
+                           notify=lambda *a: (_ for _ in ()).throw(AssertionError("notified")))
+    row = tracker._board_row(tracker._forward_board(), test, report[test.key])
+    assert (row["status"], row["count"], row["minimum"], row["unit"]) == ("stop", 2036, 2000, "腿")
+    assert row["note"] == "REJECT，Kelvin 2026-12-26"
+    assert "EXP-20261212-02 已停（REJECT，Kelvin 2026-12-26）" in tracker.summary_line(report)
+
+
+def test_invalid_stopped_evidence_is_isolated(tmp_path):
+    stopped = next(t for t in tracker.FORWARD_TESTS if t.key == "3pm_bb")
+    active = tracker.ForwardTest("later", "later", "exp", "fake", "X", "none")
+    class Script:
+        def status(self, *args):
+            return {"X": {"ready": False, "checkpoint": {"bets": 10}}}
+    valid = {"experiment": "EXP-20261212-02", "test": "3PM_BB", "verdict": "REJECT",
+             "progress": {"bets": 2036, "checkpoint": {"bets": 2000}, "ready": True}}
+    bad = [[], {**valid, "progress": None}, {**valid, "progress": {"checkpoint": None}},
+           {**valid, "experiment": "other"}, {**valid, "test": "other"}, {**valid, "verdict": "PASS"},
+           {**valid, "progress": {"bets": 1999, "checkpoint": {"bets": 2000}, "ready": True}},
+           {**valid, "progress": {"bets": 2036, "checkpoint": {"bets": 1}, "ready": True}}]
+    for data in bad:
+        (tmp_path / "EXP-20261212-02-3PM_BB-result.json").write_text(json.dumps(data))
+        receipt = {}
+        report = tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path,
+                               tests=(stopped, active), loader=lambda _: Script(),
+                               notify=lambda *args: None, receipt=receipt)
+        assert report[stopped.key].get("frozen_error")
+        assert report[active.key]["ready"] is False
+        assert receipt["stopped_verified"] == 0 and receipt["stopped_unverified"] == 1
+        row = tracker._board_row(tracker._forward_board(), stopped, report[stopped.key])
+        assert row["status"] == "stop" and row["count"] is None and "讀取失敗" in row["note"]

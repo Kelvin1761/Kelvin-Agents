@@ -33,6 +33,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -1143,11 +1144,16 @@ def build(day: str | None = None, now: float | None = None) -> dict:
     fa = field_alerts(day)
     cg = coverage_gaps(day)
     job_levels: dict = {}
+    import experiment_branch_audit
+    try:
+        experiments = {"missing": experiment_branch_audit.missing_experiments(experiment_branch_audit.REPO)}
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        experiments = {"error": str(exc)}
     rep = {"version": VERSION, "date": day, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "sources": src, "field_alerts": fa, "coverage_gaps": cg, "stale_jobs": schedule_freshness(job_levels),
            "job_levels": job_levels,
            "runtime_checks": [au_sectional_check(now), *hk_live_price_checks(now)],
-           "source_observations": daily_observations(day, now)}
+           "source_observations": daily_observations(day, now), "experiment_branches": experiments}
     errors = [s for s in src if s["status"] in ("error", "warn")]
     dead = [s for s in src if s["status"] == "dead"]
     check_errors = ([fa["error"]] if isinstance(fa.get("error"), str) else []) + \
@@ -1173,6 +1179,11 @@ def build(day: str | None = None, now: float | None = None) -> dict:
 def render(rep: dict) -> str:
     L = [f"📊 每日數據健康（{rep['date']}）"]
     s = rep["summary"]
+    experiments = rep.get("experiment_branches") or {}
+    if experiments.get("error"):
+        L.append(f"  ⚠️ 實驗記錄分支檢查失敗：{experiments['error']}")
+    for name, branches in sorted(experiments.get("missing", {}).items()):
+        L.append(f"  ⚠️ docs/experiments/{name} 未見於 origin/main（未 fetch）：{', '.join(sorted(branches))}")
     L.append(f"死來源 {s['dead_sources']}｜讀唔到／未能確認 {s.get('error_sources', 0)}｜欄位警報 {s['field_alerts']}｜過期排程 {s['stale_jobs']}"
              + (f"｜休季／冇賽事：{'、'.join(s['dormant_domains'])}" if s["dormant_domains"] else ""))
     for e in s.get("check_errors", []):

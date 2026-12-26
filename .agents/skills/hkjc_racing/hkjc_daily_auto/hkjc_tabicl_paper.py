@@ -23,7 +23,7 @@ sys.path.insert(0, str(SKILLS / 'hkjc_racing/hkjc_wong_choi_auto/scripts'))
 from shared_wong_choi.learning_racing_time import parse_hkjc_card
 from hkjc_racing_engine.tags import load_profiles, _entry_date
 from hkjc_tabicl_features import feature_values, lbw, num, surface
-from hkjc_auto_orchestrator import _parse_racecard_meta
+from hkjc_auto_orchestrator import _parse_racecard_meta, _is_withdrawn_runner
 
 FROZEN = HERE / 'resources/hkjc_tabicl_frozen.json'
 # 新模型訓練之後先加入引擎嘅後置加減分：送入新模型之前一律扣返。新增後置組件要加落呢度。
@@ -82,6 +82,8 @@ def card_data(path, meeting, race):
     # 訓練檔班次 = 馬會往績代碼嘅數字（G1→1、3→3、新馬賽→空白）；級際賽同其他照同一口徑
     key = (cm[1] or cm[2]) if cm else ''
     cls = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5}.get(key, int(key) if key.isdigit() else float('nan'))
+    horses = {n: h for n, h in horses.items()
+              if not _is_withdrawn_runner({'horse_name': h.get('馬名')})}
     for n, h in horses.items():
         for k in ('HKJC馬匹ID', '評分', '負磅', '檔位'):
             if k not in h or not h[k]:

@@ -9,6 +9,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 import hkjc_model_blend_forward as forward
+from hkjc_result_position import normalize_horse_name
 from hkjc_forward_tracker import _meetings, _results_races
 from wongchoi_paths import HK_RACING, SnapshotArchiveOffline, control_state_root
 
@@ -102,6 +103,18 @@ def meeting_feed(meeting, today=None):
                 if day <= today and number in results and rankings(sealed) is not None:
                     try:
                         row['metrics'] = _outcome(sealed, results[number])
+                        result_rows = {str(r['horse_no']): r for r in results[number]['results']}
+                        sealed_horses = sealed['horses']
+                        for horse in row['horses']:
+                            no = horse['no']
+                            result = result_rows.get(no, {})
+                            name = result.get('horse_name')
+                            pos = result.get('pos')
+                            if (no in sealed_horses and horse['name'] == str(sealed_horses[no].get('horse_name') or '')
+                                    and isinstance(name, str) and normalize_horse_name(name)
+                                    and normalize_horse_name(name) == normalize_horse_name(horse['name'])
+                                    and pos is not None and str(pos).strip()):
+                                horse['result_pos'] = str(pos).strip()
                     except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
                         pass
                 races.append(row)

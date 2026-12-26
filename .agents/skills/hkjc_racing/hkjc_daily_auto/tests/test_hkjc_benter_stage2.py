@@ -190,7 +190,7 @@ def _integration_meeting(tmp_path, monkeypatch, result_name=None):
     (meeting / 'HKJC_Odds_History.json').write_text(json.dumps({'platform': 'hkjc', 'source': 'bet.hkjc.com GraphQL sp4e_racing_pmPool (WIN, PLA)', 'date': '2026-12-16', 'venue': 'HappyValley', 'snapshots': [
         {'captured_at': '2026-12-16T10:50:00+08:00', 'races': {'1': pool}}]}))
     if result_name is not None:
-        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [
+        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': [
             {'horse_no': '1', 'horse_name': result_name, 'pos': '1'}, {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]}}, ensure_ascii=False))
     return meeting
 
@@ -214,7 +214,7 @@ def test_fit_uses_only_settled_prior_same_version(tmp_path):
         day = f'2026-11-{i + 1:02d}'
         meeting = tmp_path / f'{day}_HV'
         meeting.mkdir()
-        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [
+        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': day, 'venue': 'HV', 'race_no': 1, 'results': [
             {'horse_no': '1', 'horse_name': '甲', 'pos': '1'},
             {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]}}))
         rows.extend([{'kind': 'seal', 'date': day, 'venue': 'HV', 'race': 1, 'model_version': 'old',
@@ -390,8 +390,8 @@ def test_scratch_without_winner_retries(tmp_path, monkeypatch):
     doc['1']['results'][0]['pos'] = 'SCR'
     file.write_text(json.dumps(doc))
     report = m.run_for_meeting(meeting, data_root=tmp_path)
-    assert [x['kind'] for x in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')] == ['seal']
-    assert any(x['reason'] == 'unsettled' for x in report['skipped'])
+    assert [x['kind'] for x in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')] == ['seal', 'settle_error']
+    assert any(x['reason'] == 'settle_error' for x in report['skipped'])
 
 
 def test_forward_rejects_conflicting_result_void_error(tmp_path, monkeypatch):
@@ -501,7 +501,7 @@ def test_forward_sixty_days_uses_recomputed_probabilities(tmp_path, monkeypatch)
         (snap / 'manifest.json').write_bytes(raw_manifest)
         history = json.loads(original_history.replace('2026-12-16', day))
         (directory / 'HKJC_Odds_History.json').write_text(json.dumps(history))
-        (directory / '全日賽果.json').write_text(original_result)
+        (directory / '全日賽果.json').write_text(original_result.replace('2026-12-16', day))
         rows.extend([dict(seal, date=day, snapshot_path=str(snap),
                           snapshot_sha256=hashlib.sha256(raw_manifest).hexdigest(),
                           snapshot_ts=seal['snapshot_ts'].replace('2026-12-16', day),
@@ -640,6 +640,7 @@ def test_conflicting_post_times_skip_preview_and_win_seal(tmp_path, monkeypatch)
     import hashlib
     import shutil
     import hkjc_benter_preview as preview
+    import hkjc_benter_place as place
     meeting = _integration_meeting(tmp_path, monkeypatch)
     snap = meeting / 'Prediction_Snapshots' / 'one'
     other = snap.parent / 'two'
@@ -655,7 +656,11 @@ def test_conflicting_post_times_skip_preview_and_win_seal(tmp_path, monkeypatch)
     manifest_path.write_text(json.dumps(manifest))
     payload = preview.build_preview(meeting, m.timestamp('2026-12-16T10:50:00+08:00'), data_root=tmp_path)
     assert payload['races'] == []
-    assert m.run_for_meeting(meeting, data_root=tmp_path)['sealed'] == 0
+    received = []
+    monkeypatch.setattr(place, 'run_for_meeting', lambda meeting, day, venue, output, races, *args, **kwargs: received.append(races))
+    report = m.run_for_meeting(meeting, data_root=tmp_path)
+    assert report['sealed'] == 0 and received == [{}]
+    assert {'race': 1, 'reason': 'conflicting_post_times'} in report['skipped']
 
 
 def test_backfill_before_switch_and_cross_day_retry(tmp_path, monkeypatch):
@@ -700,7 +705,7 @@ def test_official_dead_heat_is_excluded_not_an_error(tmp_path, monkeypatch):
         assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 0
     rows = m._read_records(output)
     assert [(r['kind'], r.get('reason')) for r in rows[1:]] == [
-        ('settle_error', 'missing or ambiguous winner'), ('void', 'dead_heat_winner')]
+        ('settle_error', 'unconfirmed official race'), ('void', 'dead_heat_winner')]
     assert m.verify_dead_heat(tmp_path, rows[0])
     changed = _dead_heat_rows()
     changed['1']['results'][1]['horse_name'] = '丙'

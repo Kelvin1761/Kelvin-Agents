@@ -50,7 +50,7 @@ command = 'seal' if kind == 'seal' else 'run'
 months = (3, 6, 9, 12) if kind == 'seal' else (1, 4, 7, 10)
 day = 20 if kind == 'seal' else 8
 payload = {'Label': label,
-           'ProgramArguments': ['/usr/bin/python3', root + '/.agents/skills/shared_wong_choi/quarterly_screen.py', command, '--due'],
+           'ProgramArguments': ['/bin/zsh', skill + '/scripts/run_quarterly.sh', command, '--due'],
            'WorkingDirectory': root,
            'EnvironmentVariables': {'TZ': 'Australia/Sydney', 'PYTHONDONTWRITEBYTECODE': '1'},
            'StartCalendarInterval': [{'Month': m, 'Day': day, 'Hour': 10, 'Minute': 0} for m in months],

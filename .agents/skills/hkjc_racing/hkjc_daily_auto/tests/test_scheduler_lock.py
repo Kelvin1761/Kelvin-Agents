@@ -716,3 +716,95 @@ def test_revoked_benter_place_waits_for_a_person_without_disabling_skipping(tmp_
         ft.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: True)
     assert state[ft.STATE_KEY]["benter_place_revoked"]          # 撤回紀錄要留低
     assert bool(ft.refresh_errors(state)) is bad
+
+
+def _control_payload(mode, state_file, capsys):
+    assert sched.main(["--mode", mode, "--state-file", str(state_file), "--control-json"]) == sched.EXIT_OK
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def _finish(*_args, **_kwargs):
+    sched.set_control_outcome("succeeded")
+    return sched.EXIT_OK
+
+
+def test_control_payload_reports_wait_holder_and_hold_time(tmp_path, monkeypatch, capsys):
+    """I220：等咗幾耐、邊班霸住、自己揸咗幾耐，要入到正式 run 記錄，唔使再翻 log。"""
+    state_file = tmp_path / "hkjc_daily_state.json"
+    monkeypatch.setattr(sched, "LOCK_WAIT_SECONDS", 20)
+    monkeypatch.setattr(sched, "run_watch", _finish)
+    held = _hold(state_file.with_suffix(".lock"), "prerace")
+    timer = threading.Timer(1.6, held.close)
+    timer.start()
+    try:
+        payload = _control_payload("watch", state_file, capsys)
+    finally:
+        timer.join()
+        held.close()
+    assert payload["status"] == "succeeded" and payload["exit_code"] == 0
+    lock = payload["lock"]
+    assert lock["acquired"] is True
+    assert 1.0 < lock["waited_seconds"] < 20
+    assert "prerace" in lock["holder_at_start"]
+    assert lock["held_seconds"] >= 0
+
+
+def test_control_payload_reports_who_blocked_a_skipped_run(tmp_path, monkeypatch, capsys):
+    state_file = tmp_path / "hkjc_daily_state.json"
+    monkeypatch.setattr(sched, "LOCK_WAIT_SECONDS", 0)
+    monkeypatch.setattr(sched, "notify", lambda *a, **k: True)
+    held = _hold(state_file.with_suffix(".lock"), "prerace")
+    try:
+        payload = _control_payload("lineup", state_file, capsys)
+    finally:
+        held.close()
+    assert payload["status"] == "blocked" and payload["reason"] == "scheduler_locked"
+    assert payload["consecutive_skips"] == 1
+    lock = payload["lock"]
+    assert lock["acquired"] is False and "held_seconds" not in lock
+    assert "prerace" in lock["holder_at_start"] and "prerace" in lock["holder_at_end"]
+
+
+def test_leftover_holder_file_is_not_blamed_when_nobody_held_the_lock(tmp_path, monkeypatch, capsys):
+    state_file = tmp_path / "hkjc_daily_state.json"
+    monkeypatch.setattr(sched, "run_watch", _finish)
+    sched._write_holder(state_file.with_suffix(".lock"), "prerace")     # 上一班俾人強殺，冇清到
+    lock = _control_payload("watch", state_file, capsys)["lock"]
+    assert lock["acquired"] is True and "holder_at_start" not in lock
+
+
+def test_failed_run_still_reports_how_long_it_held_the_lock(tmp_path, monkeypatch, capsys):
+    state_file = tmp_path / "hkjc_daily_state.json"
+    monkeypatch.setattr(sched, "notify", lambda *a, **k: True)
+    def crash(*_args, **_kwargs):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(sched, "run_watch", crash)
+    code = sched.main(["--mode", "watch", "--state-file", str(state_file), "--control-json"])
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == payload["exit_code"] == sched.EXIT_FAILED
+    assert payload["status"] == "failed" and payload["reason"] == "RuntimeError: boom"
+    assert payload["lock"]["held_seconds"] >= 0
+
+
+def test_postrace_wait_counts_both_rounds(tmp_path, monkeypatch, capsys):
+    state_file = tmp_path / "hkjc_daily_state.json"
+    clock = [1000.0]
+    monkeypatch.setattr(sched, "LOCK_WAIT_SECONDS", 900)
+    monkeypatch.setattr(sched, "notify", lambda *a, **k: True)
+    monkeypatch.setattr(sched.time, "monotonic", lambda: clock[0])
+    def never(_lock, timeout):
+        clock[0] += timeout
+    monkeypatch.setattr(sched, "_acquire_lock", never)
+    assert _control_payload("postrace", state_file, capsys)["lock"]["waited_seconds"] == 1800
+
+
+def test_dashboard_publish_times_build_and_upload_separately(tmp_path, monkeypatch):
+    monkeypatch.setenv("WC_DASHBOARD_PUBLICATION_LOCK_PATH", str(tmp_path / "publish.lock"))
+    monkeypatch.setattr(sched, "build_dashboard_snapshot", lambda *a: tmp_path / "snapshot.json")
+    monkeypatch.setattr(sched, "run_cmd", lambda *a, **k: (7, "upload failed"))
+    sched._PRERACE_STEPS.clear()
+    try:
+        assert sched.publish_dashboard_meetings(tmp_path) == (7, "upload failed")
+        assert [s["name"] for s in sched._PRERACE_STEPS] == ["dashboard_build", "dashboard_upload"]
+    finally:
+        sched._PRERACE_STEPS.clear()

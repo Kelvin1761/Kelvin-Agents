@@ -123,6 +123,7 @@ EXIT_FAILED = 1
 
 _CONTROL_OUTCOME: dict[str, object] = {}
 _PRERACE_STEPS: list[dict[str, object]] = []
+_LOCK_TIMING: dict[str, object] = {}     # 排程鎖：等咗幾耐、等緊邊班、自己揸咗幾耐（I220）
 
 
 @contextmanager
@@ -168,6 +169,7 @@ def emit_control_outcome(args: argparse.Namespace, code: int) -> int:
             {
                 **_CONTROL_OUTCOME,
                 **({"steps": list(_PRERACE_STEPS)} if _PRERACE_STEPS else {}),
+                **({"lock": dict(_LOCK_TIMING)} if _LOCK_TIMING else {}),
                 "mode": args.mode,
                 "exit_code": code,
             },
@@ -2235,12 +2237,15 @@ def venue_from_meeting_dir(path: Path) -> str:
 
 @serialized_publication
 def publish_dashboard_meetings(*meeting_dirs: Path) -> tuple[int, str]:
-    snapshot = build_dashboard_snapshot(*meeting_dirs)
+    # 兩段分開計時；賽前班 `deploy` 減去呢兩段，就係等發佈鎖嘅時間（I220）。
+    with timed_prerace_step("dashboard_build"):
+        snapshot = build_dashboard_snapshot(*meeting_dirs)
     if snapshot is None:
         return 1, "dashboard: live fetch or snapshot merge failed; deploy skipped"
     env = {"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot),
            "WC_DASHBOARD_HKJC_REPLACEMENT": "1"}
-    return run_cmd([str(DASHBOARD_DEPLOY)], timeout=1800, env_overlay=env)
+    with timed_prerace_step("dashboard_upload"):
+        return run_cmd([str(DASHBOARD_DEPLOY)], timeout=1800, env_overlay=env)
 
 
 def refresh_dashboard_after_results(
@@ -3436,6 +3441,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     target_date = hk_today()
     _CONTROL_OUTCOME.clear()
+    _LOCK_TIMING.clear()
     if (args.mode == "intraday" and not args.meeting_url and not args.force
             and _intraday_must_be_dormant(now_local(), LOCK_WAIT_SECONDS)):
         set_control_outcome("dormant", reason="no_intraday_meeting")
@@ -3445,12 +3451,18 @@ def main(argv: list[str] | None = None) -> int:
     with lock_path.open("a", encoding="utf-8") as lock:
         holder = _describe_holder(lock_path)
         first_pid = _holder_pid(lock_path)
+        wait_started = time.monotonic()
         waited = _acquire_lock(lock, LOCK_WAIT_SECONDS)
         retry_postrace = args.mode == "postrace" and LOCK_WAIT_SECONDS > 0  # WC_HKJC_LOCK_WAIT=0 = 即退（測試／人手）
         if waited is None and retry_postrace:
             # Postrace has only one daily slot; recovery only retries prerace.
             log("HKJC postrace 撞鎖，再等最多 900 秒重試一次")
             waited = _acquire_lock(lock, POSTRACE_RETRY_WAIT_SECONDS)
+        acquired_at = time.monotonic()
+        total_waited = acquired_at - wait_started      # 覆盤班會等兩轉，要計埋第一轉
+        _LOCK_TIMING.update(acquired=waited is not None, waited_seconds=round(total_waited, 1))
+        if waited is None or total_waited > 1.0:       # 即刻攞到 = 冇人霸住，holder 檔可能係舊記錄
+            _LOCK_TIMING["holder_at_start"] = holder
         if waited is None:
             # ⚠️ 要喺等完之後重新讀。2026-11-03：開始等嗰陣係 recovery 66276，
             # 00:41 已經交咗畀 prerace，但 Telegram 照報 66276「霸住」，叫人去查
@@ -3458,6 +3470,7 @@ def main(argv: list[str] | None = None) -> int:
             before = holder
             holder = _describe_holder(lock_path)
             handed_over = first_pid is not None and _holder_pid(lock_path) != first_pid
+            _LOCK_TIMING["holder_at_end"] = holder
             if handed_over:
                 holder = f"{holder}（等緊嗰陣換過手，之前係 {before}）"
             if args.mode in {"postrace", "watch"}:
@@ -3480,8 +3493,8 @@ def main(argv: list[str] | None = None) -> int:
             set_control_outcome("blocked", reason="scheduler_locked", holder=holder,
                                 consecutive_skips=skips)
             return emit_control_outcome(args, EXIT_OK)
-        if waited > 1.0:
-            log(f"HKJC {args.mode} 等咗 {waited:.0f}s 攞到鎖（之前：{holder}）")
+        if total_waited > 1.0:
+            log(f"HKJC {args.mode} 等咗 {total_waited:.0f}s 攞到鎖（之前：{holder}）")
         _write_holder(lock_path, args.mode)
         _clear_skip(lock_path, args.mode)
         state = load_state(args.state_file)
@@ -3535,6 +3548,7 @@ def main(argv: list[str] | None = None) -> int:
                 _mark_forward_dirty(args.state_file)
             _clear_holder(lock_path)
             _PIPELINE_LOCK_FD = None
+            _LOCK_TIMING["held_seconds"] = round(time.monotonic() - acquired_at, 1)
     # 冇嘢要補嘅 recovery 一日約 40 轉，每轉都揸住主鎖重讀成個語料，會擋住排位班；
     # 有真補跑、postrace 同 weekly 照樣即刻計。
     idle_recovery = (args.mode == "recovery" and _CONTROL_OUTCOME.get("status") == "dormant"

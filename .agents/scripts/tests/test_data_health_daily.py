@@ -1071,3 +1071,20 @@ def test_source_updated_during_live_read_does_not_override_pinned_time(monkeypat
     assert D.check_sources([s], NOW, ACT)[0]['status'] == 'error'
     future = D.Source('x','sample',1, lambda: NOW + 5)
     assert D.check_sources([future],activity=ACT)[0]['status'] == 'error'
+
+
+def test_daily_report_includes_experiment_branch_warning_without_failing(monkeypatch):
+    import experiment_branch_audit as audit
+    monkeypatch.setattr(audit, "missing_experiments", lambda repo: {"EXP-中文.md": ["origin/topic"]})
+    monkeypatch.setattr(D, "build_sources", lambda now: [])
+    monkeypatch.setattr(D, "check_sources", lambda *args: [])
+    monkeypatch.setattr(D, "tennis_output_checks", lambda *args, **kwargs: [])
+    monkeypatch.setattr(D, "field_alerts", lambda day: {})
+    monkeypatch.setattr(D, "coverage_gaps", lambda day: {})
+    monkeypatch.setattr(D, "schedule_freshness", lambda levels: [])
+    monkeypatch.setattr(D, "au_sectional_check", lambda now: {"status": "ok"})
+    monkeypatch.setattr(D, "hk_live_price_checks", lambda now: [])
+    monkeypatch.setattr(D, "daily_observations", lambda *args: {})
+    rep = D.build("2026-12-26", NOW)
+    assert rep["summary"]["ok"]
+    assert "EXP-中文.md" in D.render(rep) and "origin/topic" in D.render(rep)
