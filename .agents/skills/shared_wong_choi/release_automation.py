@@ -148,7 +148,7 @@ _EXPIRY_MARKERS = ("approval expired", "changed while approval gate was running"
 
 
 # 換生產版係直接 fast-forward 排程行緊嘅 checkout；長班中途先開嘅子程式會食到新 code（I190）。
-# 啟用前等相關旺財把 run 鎖放返，最多等一個鐘；AU 夜更可以過 7 個鐘，所以逾時照舊啟用並寫明，唔會卡死發佈。
+# 啟用前等共用 checkout 嘅正式班放鎖；逾時延後，唔可以中途換碼。
 SCHEDULE_WAIT_SECONDS = float(os.environ.get("WC_RELEASE_SCHEDULE_WAIT_SECONDS", "3600"))
 SCHEDULE_POLL_SECONDS = 20.0
 # 網球兩個抓價班各自有鎖，同主排程放喺同一個 log 資料夾
@@ -223,21 +223,38 @@ def _lock_is_held(path: Path) -> bool:
 
 
 def _wait_for_schedules(domains, roots) -> dict:
-    """等相關旺財嘅長班跑完先換程式；逾時都會返回，由結果講明邊個仲跑緊。"""
-    locks = {domain: _schedule_lock(domain, Path(roots[domain])) for domain in domains}
+    """等共用 checkout 嘅所有正式班放鎖（同自動更新用同一張清單）；逾時會返回，由 `_require_idle` 決定延後。"""
+    from .release_activation import self_update
+
+    targets = {Path(roots[domain]).expanduser().resolve() for domain in domains}
+    locks = {(domain, root): _schedule_lock(domain, root)
+             for root in targets for domain in self_update.DOMAINS}
     started = time.monotonic()
     next_update = 0.0
     while True:
-        busy = [domain for domain, path in locks.items() if path and _lock_is_held(path)]
+        busy = [domain for (domain, _root), path in locks.items() if path and _lock_is_held(path)]
         waited = time.monotonic() - started
         if not busy or not waited < SCHEDULE_WAIT_SECONDS:
             return {"waited_seconds": round(waited, 1), "still_running": busy,
-                    "unknown_locks": [domain for domain, path in locks.items() if path is None]}
+                    "unknown_locks": [domain for (domain, _root), path in locks.items() if path is None]}
         if waited >= next_update:       # 定時出聲：看門狗見冇輸出冇 CPU 會當死咗
             print(f"⏳ 已等 {waited:.0f} 秒：{', '.join(busy)} 排程跑完先換生產版（最多 {SCHEDULE_WAIT_SECONDS / 60:.0f} 分鐘）",
                   file=sys.stderr, flush=True)
             next_update = waited + 60
         time.sleep(min(SCHEDULE_POLL_SECONDS, SCHEDULE_WAIT_SECONDS - waited))
+
+
+def _require_idle(domains, roots) -> dict:
+    from .release_manager import ReleaseError
+
+    missing = {"au", "hkjc", "nba", "tennis"} - roots.keys() if domains else set()
+    if missing:
+        raise ReleaseError(f"activation deferred: unknown production roots: {sorted(missing)}")
+    result = _wait_for_schedules(domains, roots)
+    unknown = result["still_running"] + result["unknown_locks"]
+    if unknown:
+        raise ReleaseError("activation deferred: schedules still running or locks unknown: " + ", ".join(unknown))
+    return result
 
 
 def _git_out(repo: Path, *args: str) -> str:
@@ -329,6 +346,8 @@ def auto_approve_release(
                     f"activation preflight blocked: missing roots={sorted(missing)}; "
                     f"installer requirements={plan.get('manual_reasons') or []}"
                 )
+            if manifest["policy"]["risk"] != "docs_tests":
+                _require_idle(plan.get("production_sync_domains") or [], roots)
             if notify:
                 _notify(repo, "▶️ 自動發佈，毋須 Telegram 批准\n"
                         f"{manifest.get('message') or manifest['commit'][:12]}\n"
@@ -362,15 +381,31 @@ def auto_approve_release(
             if replayed:
                 result["replayed_from"] = replayed
             # Docs/tests still have no production activation side effects.
-            if manifest["policy"]["risk"] != "docs_tests":
-                result["schedule_wait"] = _wait_for_schedules(
-                    manifest.get("activation_plan", {}).get("production_sync_domains") or [], roots)
-                activation = activate_release(
-                    repo, state_root, selector=selector, actor=actor,
-                    production_roots=roots, notify=False,
-                )
-                result["activation_result"] = activation
-                result["activation"] = "succeeded"
+            sync_domains = (manifest.get("activation_plan") or {}).get("production_sync_domains") or []
+            if manifest["policy"]["risk"] != "docs_tests" and not sync_domains:
+                # 冇同步目標：merge 照做，生產靠排程開工前自動更新追上；冇驗證過，唔可以報已啟用。
+                result["activation"] = "awaiting_self_update"
+                result["activation_note"] = "已 merge，等自動更新；未經 activation 驗證"
+            elif manifest["policy"]["risk"] != "docs_tests":
+                try:
+                    # 長等已經喺 merge 之前做咗；呢度係補查 merge 期間先開工嘅班，上限一樣。
+                    result["schedule_wait"] = _require_idle(
+                        manifest.get("activation_plan", {}).get("production_sync_domains") or [], roots)
+                except ReleaseError as exc:
+                    # 已 merge 就唔好當失敗，亦唔硬換：生產 checkout 未郁，排程空咗自動更新會追上
+                    # origin/main；再跑同一句（approve 會當已 merge）就補做 activation 同記錄。
+                    result.update(
+                        status="merged", activation="deferred", automation_status="deferred",
+                        error=f"{exc}; 已 merge、未換生產版。排程空咗自動更新會追上；補記啟用：python3 "
+                              ".agents/skills/central_wong_choi/scripts/auto_approve_release.py "
+                              f"--commit {manifest['commit']}")
+                else:
+                    activation = activate_release(
+                        repo, state_root, selector=selector, actor=actor,
+                        production_roots=roots, notify=False,
+                    )
+                    result["activation_result"] = activation
+                    result["activation"] = "succeeded"
     except (ReleaseError, OSError) as exc:
         effective = effective_status(manifest, ReleaseEventStore(state_root / "release-events").list(manifest["release_id"]))
         result["status"] = effective["status"]
@@ -378,17 +413,18 @@ def auto_approve_release(
         result["error"] = str(exc)
         result["automation_status"] = "blocked"
     else:
-        result["automation_status"] = "completed"
+        result.setdefault("automation_status", "completed")
     if notify:
         done = result["automation_status"] == "completed"
         result["telegram"] = _notify(
             repo,
-            ("✅ 自動發佈完成" if done else "⚠️ 自動發佈未完成")
+            ("✅ 已 merge，等自動更新（未啟用驗證）" if result["activation"] == "awaiting_self_update" else
+             "✅ 自動發佈完成" if done else
+             "⏸ 已 merge，換生產版延後（有班跑緊）" if result["automation_status"] == "deferred" else
+             "⚠️ 自動發佈未完成")
             + f"\n{manifest.get('message') or ''}\ncommit：{manifest['commit'][:12]}"
             + f"\nmerge：{result['status']} · activation：{result['activation']}"
             + "\n預期結果（非已量度改善）：\n" + "\n".join(expected)
-            + (f"\n等咗一個鐘 {'、'.join(result['schedule_wait']['still_running'])} 排程仲未完，照換版；嗰班可能新舊程式混用"
-               if (result.get("schedule_wait") or {}).get("still_running") else "")
             + (f"\n原因：{result['error']}" if result.get("error") else ""),
             dry_run=False,
         )

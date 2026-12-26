@@ -28,6 +28,12 @@ sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills"))
 
 import wongchoi_self_update as M  # noqa: E402
 
+@pytest.fixture(autouse=True)
+def _own_control_root(tmp_path, monkeypatch):
+    """自動更新會讀發佈啟用記錄；測試唔准讀本機真記錄。"""
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+
+
 #: 每一個俾 launchd 直接叫嘅排程入口。
 SCHEDULER_WRAPPERS = (
     ".agents/skills/au_racing/au_daily_auto/run_au_daily_schedule.sh",

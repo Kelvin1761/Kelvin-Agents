@@ -657,3 +657,75 @@ def test_a_stuck_index_lock_is_named_in_the_failure_and_left_alone(release_setup
     with pytest.raises(ReleaseError, match="fast-forward failed.*index.lock"):
         _sync_checkout(production, release["commit"])
     assert lock.exists()
+
+
+def test_activation_refuses_empty_runtime_targets(tmp_path, monkeypatch):
+    manifest = {"release_id": "empty", "commit": "a" * 40, "status": "pushed",
+                "policy": {"risk": "code"}, "activation_plan": {"production_sync_domains": []}}
+    monkeypatch.setattr(release_activation, "_load_release", lambda *args: (None, manifest))
+    store = ReleaseEventStore(tmp_path / "release-events")
+    store.append(release_id="empty", commit=manifest["commit"], event_type="merged", actor="test")
+    with pytest.raises(ReleaseError, match="no production"):
+        activate_release(tmp_path, tmp_path, selector=manifest["commit"], actor="test", production_roots={}, notify=False, dry_run=True)
+
+
+def test_self_update_does_not_reload_a_rolled_back_release(release_setup, monkeypatch) -> None:
+    """審計第 1 項：76b98cbae 退版後兩分鐘，自動更新又 ff 返同一版。"""
+    repo, production, state, release = release_setup
+    updater = release_activation.self_update
+    monkeypatch.delenv("WC_NO_SELF_UPDATE", raising=False)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(state))
+    monkeypatch.setattr(updater, "should_defer", lambda root: False)    # 只睇退版檢查
+    before = git(production, "rev-parse", "HEAD")
+    monkeypatch.setattr("shared_wong_choi.release_activation.verify_deployment",
+                        lambda _s, _t, domain: {"safe_to_activate": False, "status": "different",
+                                                "target_commit": release["commit"], "domain": domain})
+    with pytest.raises(ReleaseError, match="rollback complete"):
+        activate_release(repo, state, selector=release["commit"][:12], actor="telegram:kelvin",
+                         production_roots={"nba": production}, notify=False)
+    assert git(production, "rev-parse", "HEAD") == before
+
+    warning = updater.self_update(production)
+    assert release["commit"][:12] in warning and "已退版" in warning
+    assert git(production, "rev-parse", "HEAD") == before
+
+    # 之後一個正常發佈（包住失敗嗰版）重新驗證成功，先解除；自動更新恢復正常追 main。
+    wrapper = repo / ".agents/skills/nba/nba_daily_auto/run_nba_daily_schedule.sh"
+    wrapper.write_text("#!/bin/sh\necho fixed\n", encoding="utf-8")
+    fixed = prepare_release(repo, paths=[str(wrapper.relative_to(repo))], message="fix: nba wrapper again",
+                            state_root=state / "releases", notify=False)
+    approve_release(repo, state, selector=fixed["commit"][:12], actor="telegram:kelvin", notify=False)
+    monkeypatch.setattr("shared_wong_choi.release_activation.verify_deployment", _verify)
+    assert activate_release(repo, state, selector=fixed["commit"][:12], actor="telegram:kelvin",
+                            production_roots={"nba": production}, notify=False)["status"] == "activated"
+    (repo / "README.md").write_text("later docs\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "docs: later")
+    git(repo, "push", "origin", "HEAD:main")
+    git(production, "reset", "--hard", "-q", before)    # 生產未包含失敗版：靠後來嘅成功啟用記錄解除
+    assert updater.self_update(production) == ""
+    assert git(production, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+
+
+def test_self_update_ignores_failures_already_in_production_or_off_main(release_setup, monkeypatch) -> None:
+    """舊失敗記錄唔可以阻正常更新：生產已經包含、或者唔喺 origin/main 嘅都唔算。"""
+    repo, production, state, release = release_setup
+    updater = release_activation.self_update
+    monkeypatch.delenv("WC_NO_SELF_UPDATE", raising=False)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(state))
+    monkeypatch.setattr(updater, "should_defer", lambda root: False)
+    base = git(production, "rev-parse", "HEAD")
+    store = ReleaseEventStore(state / "release-events")
+    store.append(release_id=f"wc-release:{base[:12]}:2026-12-20T150757.000000_0000", commit=base,
+                 event_type="activation_failed", actor="central-wong-choi",
+                 detail={"error": "ReleaseError: deployment verifier failed for nba", "rollback_status": "succeeded"})
+    git(repo, "checkout", "-q", "-b", "side", base)
+    (repo / "README.md").write_text("side\n", encoding="utf-8")
+    git(repo, "add", "README.md")
+    git(repo, "commit", "-m", "side")
+    side = git(repo, "rev-parse", "HEAD")
+    store.append(release_id=f"wc-release:{side[:12]}:2026-12-23T020833.000000_0000", commit=side,
+                 event_type="activation_failed", actor="central-wong-choi",
+                 detail={"error": "ReleaseError: deployment verifier failed for nba", "rollback_status": "succeeded"})
+    assert updater.self_update(production) == ""
+    assert git(production, "rev-parse", "HEAD") == release["commit"]

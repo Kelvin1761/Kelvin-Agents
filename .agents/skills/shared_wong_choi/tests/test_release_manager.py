@@ -12,6 +12,7 @@ import pytest
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE_ROOT.parent))
 
+from shared_wong_choi import release_manager  # noqa: E402
 from shared_wong_choi.release_manager import (  # noqa: E402
     ReleaseError,
     changed_paths,
@@ -248,3 +249,33 @@ def test_new_candidate_supersedes_ancestor_pending_release(repo: Path) -> None:
         first["release_id"]
     )
     assert effective_status(old_manifest, old_events)["status"] == "superseded"
+
+
+def test_push_retries_only_network_failures(repo: Path, monkeypatch) -> None:
+    """2026-12-26 22:2x：檢查全過但推送斷網，成個 15 分鐘檢查要重跑（I360）。"""
+    real, waits, calls = release_manager._run, [], []
+    monkeypatch.setattr(release_manager.time, "sleep", waits.append)
+    errors = ["fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com", subprocess.TimeoutExpired("git", 300)]
+
+    def flaky(root, *args, **kwargs):
+        if args[:2] == ("git", "push"):
+            calls.append(args)
+            if errors:
+                error = errors.pop(0)
+                if isinstance(error, Exception):
+                    raise error
+                return subprocess.CompletedProcess(args, 128, "", error)
+        return real(root, *args, **kwargs)
+    monkeypatch.setattr(release_manager, "_run", flaky)
+    git(repo, "checkout", "-q", "-b", "candidate")
+    assert release_manager.push(repo, "-u", "origin", "candidate").returncode == 0
+    assert len(calls) == 3 and waits == [30, 60]
+
+    errors[:] = [" ! [rejected] HEAD -> main (non-fast-forward)"]
+    calls.clear()
+    assert release_manager.push(repo, "origin", "HEAD:main").returncode == 128
+    assert len(calls) == 1 and waits == [30, 60]          # 被拒唔係網絡問題，唔重推
+
+    errors[:] = ["fatal: Could not resolve host: github.com"] * 9
+    assert release_manager.push(repo, "origin", "candidate").returncode == 128
+    assert waits[2:] == list(release_manager.PUSH_RETRY_SECONDS)
