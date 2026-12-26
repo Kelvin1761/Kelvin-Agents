@@ -3220,6 +3220,118 @@ test("晨操格退出排名：冇假分數，顯示晨操類型 (Kelvin 2026-11-
   assert.doesNotMatch(html, /56\.1/);
 });
 
+// 簡化 CSS 層疊（I210）：冇瀏覽器，喺度計某個元素喺某個闊度最終用邊個值。
+// 只認 class／tag、空格同 >；:hover、::before、+、[attr] 唔會套落靜止嘅行，直接跳過。
+function templateCssRules() {
+  const html = fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
+  // hkjc-insights 個 <style> 冇收尾，下一個 <style> 開頭變咗 CSS 文字；剷走佢先拆
+  const css = [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)]
+    .map((m) => m[1].replace(/<style[^>]*>/g, "")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [];
+  const walk = (text, media) => {
+    for (let i = 0; i < text.length;) {
+      const open = text.indexOf("{", i);
+      if (open < 0) break;
+      const prelude = text.slice(i, open).trim();
+      let depth = 1, j = open + 1;
+      for (; depth && j < text.length; j++) depth += text[j] === "{" ? 1 : text[j] === "}" ? -1 : 0;
+      const body = text.slice(open + 1, j - 1);
+      if (prelude.startsWith("@media")) walk(body, [...media, prelude.slice(6)]);
+      else if (prelude.startsWith("@supports")) walk(body, media);
+      else if (!prelude.startsWith("@")) rules.push({ selectors: prelude.split(","), body, media });
+      i = j;
+    }
+  };
+  walk(css, []);
+  return rules;
+}
+const mediaApplies = (query, width) => query.split(",").some((part) => !/\bprint\b/.test(part)
+  && [...part.matchAll(/\(([^)]+)\)/g)].map((m) => m[1].replace(/\s+/g, "")).every((f) => {
+    const m = f.match(/^(max|min)-width:([\d.]+)px$/);
+    if (m) return m[1] === "max" ? width <= Number(m[2]) : width >= Number(m[2]);
+    if (f === "pointer:coarse" || f === "hover:none") return width <= 768;
+    if (f === "pointer:fine" || f === "hover:hover") return width > 768;
+    return false;   // reduced-motion 之類同版面無關
+  }));
+function parseSelector(text) {
+  if (/[:()[\]+~*#]/.test(text)) return null;
+  const seq = [];
+  let comb = " ";
+  for (const part of text.trim().replace(/\s*>\s*/g, " > ").split(/\s+/)) {
+    if (part === ">") { comb = ">"; continue; }
+    const m = part.match(/^([a-z][a-z0-9]*)?((?:\.[\w-]+)*)$/i);
+    if (!m || (!m[1] && !m[2])) return null;
+    seq.push({ comb, tag: m[1] || null, cls: m[2].split(".").filter(Boolean) });
+    comb = " ";
+  }
+  return seq.length ? seq : null;
+}
+function selectorMatches(seq, chain, si = seq.length - 1, ei = chain.length - 1) {
+  const c = seq[si], el = chain[ei];
+  if ((c.tag && c.tag !== el.tag) || !c.cls.every((k) => el.cls.includes(k))) return false;
+  if (si === 0) return true;
+  if (c.comb === ">") return ei > 0 && selectorMatches(seq, chain, si - 1, ei - 1);
+  for (let k = ei - 1; k >= 0; k--) if (selectorMatches(seq, chain, si - 1, k)) return true;
+  return false;
+}
+function computedStyle(rules, chain, width, prop) {
+  let best = null;
+  rules.forEach((rule, order) => {
+    if (!rule.media.every((q) => mediaApplies(q, width))) return;
+    const spec = Math.max(-1, ...rule.selectors.map(parseSelector).filter((s) => s && selectorMatches(s, chain))
+      .map((s) => s.reduce((acc, c) => acc + c.cls.length * 100 + (c.tag ? 1 : 0), 0)));
+    if (spec < 0) return;
+    for (const decl of rule.body.split(";")) {
+      const k = decl.indexOf(":");
+      if (k < 0) continue;
+      const name = decl.slice(0, k).trim();
+      const raw = decl.slice(k + 1).trim();
+      const important = /!important$/.test(raw) ? 1 : 0;
+      const value = raw.replace(/\s*!important$/, "");
+      const v = name === prop ? value
+        : prop === "margin-top" && name === "margin" ? value.split(/\s+/)[0]
+        : prop === "grid-row-start" && name === "grid-row" ? value.split("/")[0].trim() : null;
+      if (v == null) continue;
+      const rank = [important, spec, order];
+      const wins = !best || rank[0] > best.rank[0] || (rank[0] === best.rank[0]
+        && (rank[1] > best.rank[1] || (rank[1] === best.rank[1] && rank[2] >= best.rank[2])));
+      if (wins) best = { v, rank };
+    }
+  });
+  return best ? best.v : null;
+}
+
+test("維度行 390px／1440px：「參考 · 不入排名」同下面一句分開兩行，唔疊字（I210）", () => {
+  const { renderHorseCard } = loadTemplateFunctions();
+  const html = renderHorseCard({
+    horse_number: 1, horse_name: "禾道威", raw_text: "#### 📝 重點\n**第1／12｜87.6 A+**",
+    dimension_details: [
+      { name: "騎練訊號", score: 86.3, weight_pct: 33, impact: 4.1, ranking_weighted: true, symbol: "✅✅" },
+      { name: "晨操狀態", score: 56.1, ranking_weighted: false, symbol: "➖" },
+    ],
+    analysis_summary: { dims: [{ key: "trackwork", label: "晨操狀態", text: "近21日快操3課；操練放緩" }] },
+  }, 1, {}, null);
+  // 下面個祖先鏈要同 render 出嚟嘅 markup 一致（香港、澳洲馬卡共用 renderDimensionStrip）
+  assert.match(html, /<div class="dim-strip">[\s\S]*<div class="dim-item dim-item--neu"><div class="dim-row dim-row--toggle" data-dim="晨操狀態"[^>]*><span class="dim-row__name"[^>]*>晨操狀態<\/span><span class="dim-row__score"[^>]*>56\.1<\/span><span class="dim-row__track dim-row__track--ref">參考 · 不入排名<\/span><span class="dim-row__meta"><\/span><span class="dim-row__tone dim-row__tone--neu">中性<span class="dim-row__chevron"[^>]*>⌄<\/span><\/span><span class="dim-row__brief">近21日快操3課；操練放緩<\/span><\/div>/);
+  assert.match(html, /^<div class="horse-card[ "][\s\S]*<div class="horse-card__body"><div class="horse-card__details">[\s\S]*<div class="dim-strip">/);
+
+  const rules = templateCssRules();
+  const up = [["div", "horse-card"], ["div", "horse-card__body"], ["div", "horse-card__details"], ["div", "dim-strip"],
+    ["div", "dim-item dim-item--neu"], ["div", "dim-row dim-row--toggle"]];
+  const el = (cls) => [...up, ["span", cls]].map(([tag, c]) => ({ tag, cls: c.split(" ") }));
+  const ref = el("dim-row__track dim-row__track--ref"), bar = el("dim-row__track"), brief = el("dim-row__brief");
+  // 手機：名＋分一行、條／參考字一行、一句自己一行；電腦：五欄一行、一句喺下一行（null = 自動排第 1 行）
+  const rows = { 390: ["2", "2", "3"], 1440: [null, null, "2"] };
+  for (const width of [390, 1440]) {
+    const at = (chain, prop) => computedStyle(rules, chain, width, prop);
+    assert.equal(at(ref, "height"), "auto", `${width}px：參考字唔准塞入固定高度條，否則會溢出壓住下面一句`);
+    assert.deepEqual([at(ref, "grid-row-start"), at(bar, "grid-row-start"), at(brief, "grid-row-start")], rows[width], `${width}px 行位`);
+    assert.doesNotMatch(String(at(brief, "margin-top")), /^-/, `${width}px：一句唔准用負 margin 向上縮`);
+    assert.doesNotMatch(String(at(ref, "position")), /absolute|fixed/, `${width}px：參考字唔准脫離排版`);
+  }
+  assert.equal(computedStyle(rules, brief, 390, "grid-column"), "1 / -1");
+});
+
 test("9維排名矩陣 drops the verdict, keeps a one-liner under each bar, and opens each dimension in place (Kelvin 2026-11-18)", () => {
   const { renderHorseCard } = loadTemplateFunctions();
   const raw = [
