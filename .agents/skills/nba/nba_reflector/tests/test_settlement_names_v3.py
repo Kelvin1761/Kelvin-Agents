@@ -77,7 +77,7 @@ class SettlementNamesV3Tests(unittest.TestCase):
             {"player": "Duncan Robinson", "stat": "3PM", "line": 4},
             {"player": "Chris Lanier", "stat": "PTS", "line": 5},
         ]
-        out = verify_legs(legs, {"players": self.players, "final_score": "x"})
+        out = verify_legs(legs, {"players": self.players, "final_score": "x", "status": "Final"})
         self.assertEqual([r["status"] for r in out], ["✅ HIT", "❌ MISS", "↩️ VOID_DNP"])
         self.assertEqual(out[0]["actual"], 7)
 

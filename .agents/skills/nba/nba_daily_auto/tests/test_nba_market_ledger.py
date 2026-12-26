@@ -100,7 +100,7 @@ def _brief(path: Path) -> Path:
             "status": "Final", "away": {"team": "BOS"}, "home": {"team": "LAL"},
             "players": [
                 {"name": "Jayson Tatum", "minutes": "PT36M", "pts": 27, "reb": 9, "ast": 5, "fg3m": 3},
-                {"name": "Bench Guy", "minutes": "PT00M00.00S", "pts": 0, "reb": 0, "ast": 0, "fg3m": 0},
+                {"name": "Bench Guy", "minutes": "PT00M00.00S", "comment": "DNP", "pts": 0, "reb": 0, "ast": 0, "fg3m": 0},
             ],
         }],
     }), encoding="utf-8")
