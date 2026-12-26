@@ -103,3 +103,14 @@ def settlement_conflict(events, prefix=''):
         elif kind == prefix + 'result':
             last_result = i
     return last_error >= 0 and last_result <= last_error
+
+
+def validate_horse_identities(rows, horses):
+    sealed = {str(n): h.get('horse_name') for n, h in horses.items()}
+    if reserve_substitution_field(rows, sealed):
+        raise ValueError('reserve substitution')
+    for row in rows:
+        n = str(row.get('horse_no', ''))
+        if n in sealed and (not sealed[n] or not row.get('horse_name') or
+                            normalize_horse_name(sealed[n]) != normalize_horse_name(row['horse_name'])):
+            raise ValueError('horse identity mismatch')

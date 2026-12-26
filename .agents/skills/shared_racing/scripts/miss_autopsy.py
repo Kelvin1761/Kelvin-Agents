@@ -346,6 +346,8 @@ def autopsy_meeting(platform: str, meeting_dir: Path) -> dict:
         scratched = core.scratched_numbers(results[race_num], prediction_list)
         active = _active_predictions(prediction_list, scratched)
         label = core.performance_label_from_rows(active[:4], core.placed_rows(actual_rows))
+        if label is None:
+            continue
         labels[label] += 1
         if label in SUCCESS_LABELS:
             continue

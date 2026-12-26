@@ -67,11 +67,11 @@ def _outcome(logic, result):
     positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in result['results']}
     withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
     starters = set(positions) - withdrawn
-    numeric = {n: int(positions[n]) for n in starters if positions[n].isdigit() and int(positions[n]) > 0}
+    numeric = {n: p for n in starters if (p := forward.result_position(positions[n])) is not None}
     picks = sorted(starters, key=lambda n: (-float(logic['horses'][n]['python_auto']['model_blend_p']), _number(n)))
     m = forward.race_metrics(picks, [n for n, pos in numeric.items() if pos <= 3], actual_pos=numeric)
     # Reuse _race's NLL definition: its uniform old arm has NLL log(field size).
-    uniform = {'horses': {n: {'python_auto': {'ability_score_raw': h['python_auto']['ability_score_raw'],
+    uniform = {'horses': {n: {'horse_name': h['horse_name'], 'python_auto': {'ability_score_raw': h['python_auto']['ability_score_raw'],
                                                'model_blend_delta': h['python_auto']['ability_score_raw']}}
                           for n, h in logic['horses'].items()}}
     blend_nll = math.log(len(starters)) - forward._race(uniform, result)['delta']

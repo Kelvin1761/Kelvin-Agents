@@ -134,7 +134,7 @@ def test_reflected_summary_replaces_pre_race_zero_kpis(tmp_path) -> None:
     )
     race = core.RacePerformance(
         race_num=1, label="Gold",
-        model_top3=[{"horse_no": 4}], model_top5=[], actual_top3=[{"horse_no": 4}],
+        model_top3=[{"horse_no": 4}], model_top5=[], actual_top3=[{"horse_no": 4, "placing": 1}],
         actual_rows=[], prediction_rows=[], top5_actual_top3_hits=3,
         top5_actual_top3_covered=[], top5_actual_top3_missed=[], winner_in_model_top5=True,
         missed_actual_top3=[], incident_analysis={},

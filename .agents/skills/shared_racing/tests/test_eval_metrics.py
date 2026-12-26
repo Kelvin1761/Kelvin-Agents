@@ -218,7 +218,7 @@ class AuParityTests(unittest.TestCase):
             ([7, 8, 9], "Miss"),
         ]
         for actual, expected in cases:
-            actual_rows = [{"horse_no": horse} for horse in actual]
+            actual_rows = [{"horse_no": horse, "placing": pos} for pos, horse in enumerate(actual, 1)]
             self.assertEqual(performance_label_from_rows(model_top4, actual_rows), expected)
             canonical = race_metrics([1, 2, 3, 4], actual, winner=actual[0])
             self.assertEqual(canonical["exclusive_label"], expected)

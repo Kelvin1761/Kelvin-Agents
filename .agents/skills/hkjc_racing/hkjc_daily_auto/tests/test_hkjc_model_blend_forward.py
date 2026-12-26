@@ -14,7 +14,7 @@ def _snapshot(meeting, applied=True, scores=None, created='2026-12-23T10:00:00+0
     snap.mkdir(parents=True)
     scores = scores or {'1': (11, 1), '2': (10, 0), '3': (9, 0), '4': (100, 0)}
     docs = {'Race_Start_Times.sealed.json': {'decision_at': created, 'missing': [], 'races': {'1': '2026-12-23T11:00:00+08:00'}},
-            'Race_1_Logic.json': {'python_auto_model_blend': {'applied': applied, 'reason': 'test'}, 'horses': {n: {'python_auto': {'ability_score_raw': raw, 'model_blend_delta': delta}} for n, (raw, delta) in scores.items()}}}
+            'Race_1_Logic.json': {'python_auto_model_blend': {'applied': applied, 'reason': 'test'}, 'horses': {n: {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw, 'model_blend_delta': delta}} for n, (raw, delta) in scores.items()}}}
     (meeting / '12-23 Race 1 排位表.md').write_text('時間: 11:00\n')
     (snap / 'Race_1_Auto_Scoring.csv').write_text('x')
     entries = []
@@ -27,7 +27,7 @@ def _snapshot(meeting, applied=True, scores=None, created='2026-12-23T10:00:00+0
 
 
 def _result(meeting, positions=('1', '2', '3', '退出')):
-    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [{'horse_no': n, 'pos': pos} for n, pos in enumerate(positions, 1)]}}))
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [{'horse_no': n, 'horse_name': f'Horse{n}', 'pos': pos} for n, pos in enumerate(positions, 1)]}}))
 
 
 def test_collect_direction_withdrawal_and_latest(tmp_path):
@@ -58,8 +58,8 @@ def test_false_and_missing_results(tmp_path):
 
 
 def test_dead_heat_uses_mean_nll():
-    logic = {'horses': {str(n): {'python_auto': {'ability_score_raw': score, 'model_blend_delta': delta}} for n, score, delta in [(1, 10, 2), (2, 9, 0), (3, 8, 0)]}}
-    result = {'results': [{'horse_no': n, 'pos': p} for n, p in [(1, '1'), (2, '1'), (3, '3')]]}
+    logic = {'horses': {str(n): {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': score, 'model_blend_delta': delta}} for n, score, delta in [(1, 10, 2), (2, 9, 0), (3, 8, 0)]}}
+    result = {'results': [{'horse_no': n, 'horse_name': f'Horse{n}', 'pos': p} for n, p in [(1, '1'), (2, '1'), (3, '3')]]}
     dead = model._race(logic, result)['delta']
     result['results'][1]['pos'] = '2'
     first = model._race(logic, result)['delta']

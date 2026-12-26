@@ -4,7 +4,8 @@ import math
 from pathlib import Path
 
 from hkjc_model_blend_forward import _candidates, is_excluded
-from eval_metrics import race_metrics
+from eval_metrics import race_metrics, complete_top_three
+from hkjc_result_position import result_position, validate_horse_identities
 
 
 def collect(root, since, delta_key, info_key):
@@ -25,6 +26,7 @@ def collect(root, since, delta_key, info_key):
                 logic = json.loads(latest[2])
                 horses = logic['horses']
                 results = result['results']
+                validate_horse_identities(results, horses)
                 positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in results}
                 if len(positions) != len(results):
                     raise ValueError('duplicate result')
@@ -32,8 +34,8 @@ def collect(root, since, delta_key, info_key):
                 starters = set(positions) - withdrawn
                 if not starters or starters != set(map(str, horses)) - withdrawn or any(not positions[n] for n in starters):
                     raise ValueError('incomplete field')
-                numeric = {int(n): int(positions[n]) for n in starters if positions[n].isdigit() and int(positions[n]) > 0}
-                if 1 not in numeric.values() or sum(p <= 3 for p in numeric.values()) < 3:
+                numeric = {int(n): p for n in starters if (p := result_position(positions[n])) is not None}
+                if not complete_top_three([{'horse_no': n, 'placing': p} for n, p in numeric.items()]):
                     raise ValueError('incomplete placing')
                 scores = {}
                 for n in starters:

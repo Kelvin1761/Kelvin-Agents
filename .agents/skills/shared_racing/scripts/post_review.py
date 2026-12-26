@@ -486,8 +486,11 @@ def _meetings(platform: str, root: Path, day: str, by_race: dict, detail: dict) 
                 continue
             a = autopsy.get(race) or {}
             picks = [{"horse_no": x["n"]} for x in sorted((y for y in rr if y.get("rank")), key=lambda y: y["rank"])]
-            actual = [{"horse_no": x["n"]} for x in rr if x["pos"] <= 3]
-            label = a.get("label") or _label(picks, actual)
+            actual = [{"horse_no": x["n"], "placing": x["pos"]} for x in rr if x["pos"] <= 3]
+            computed_label = _label(picks, actual)
+            if computed_label is None:
+                continue
+            label = a.get("label") or computed_label
             under = [x for x in rr if x.get("rank") and x["pos"] <= 3 and x["rank"] >= 4]
             over = [x for x in rr if x.get("rank") and x["rank"] <= 3 and x["pos"] > 3]
             fmt = lambda x, ov: {"n": x["n"], "name": x.get("name"), "rank": x.get("rank"), "pos": x["pos"],  # noqa: E731

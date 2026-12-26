@@ -397,3 +397,19 @@ def build_manifest(
     if extra:
         manifest.update(extra)
     return manifest
+
+
+def complete_top_three(rows):
+    """Require distinct runners and competition ranks covering the first three places."""
+    try:
+        placed = [(row["horse_no"], int(row["placing"])) for row in rows if 1 <= int(row["placing"]) <= 3]
+        if len({n for n, _ in placed}) != len(placed) or any(n in (None, "", 0) for n, _ in placed):
+            return False
+        expected = 1
+        for rank in sorted({p for _, p in placed}):
+            if rank != expected:
+                return False
+            expected += sum(p == rank for _, p in placed)
+        return expected > 3
+    except (KeyError, TypeError, ValueError):
+        return False

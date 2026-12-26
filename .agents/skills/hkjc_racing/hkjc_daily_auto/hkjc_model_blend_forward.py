@@ -16,6 +16,7 @@ for path in (ROOT, ROOT / '.agents/skills/shared_racing', ROOT / '.agents/skills
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 from eval_metrics import race_metrics
+from hkjc_result_position import result_position, validate_horse_identities
 from live_record_exclusions import is_excluded
 from learning_racing_time import sealed_race_times
 from unified_reflector_core import select_prerace_snapshot
@@ -57,6 +58,7 @@ def _candidates(meeting):
 def _race(logic, result):
     horses = logic['horses']
     rows = result['results']
+    validate_horse_identities(rows, horses)
     positions = {str(row['horse_no']): str(row['pos']).strip().upper() for row in rows}
     if len(positions) != len(rows):
         raise ValueError('duplicate result')
@@ -66,9 +68,10 @@ def _race(logic, result):
         raise ValueError('incomplete field')
     if any(not positions[n] for n in starters):
         raise ValueError('missing result')
-    numeric = {n: int(positions[n]) for n in starters if positions[n].isdigit() and int(positions[n]) > 0}
+    numeric = {n: p for n in starters if (p := result_position(positions[n])) is not None}
     winners = [n for n, pos in numeric.items() if pos == 1]
-    if not winners or len([n for n, pos in numeric.items() if pos <= 3]) < 3:
+    from eval_metrics import complete_top_three
+    if not complete_top_three([{'horse_no': n, 'placing': p} for n, p in numeric.items()]):
         raise ValueError('incomplete placing')
     scores = {'old': {}, 'new': {}}
     for n in starters:

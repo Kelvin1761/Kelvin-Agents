@@ -17,6 +17,7 @@ import json
 import sys
 from datetime import date
 from pathlib import Path
+from hkjc_result_position import result_position, validate_horse_identities
 
 ROOT = Path(__file__).resolve().parents[4]
 AUTO_SCRIPTS = ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
@@ -53,10 +54,16 @@ def race_rows(meeting_dir: Path) -> list[dict]:
              for num, h in (logic.get("horses") or {}).items() if isinstance(h, dict)),
         )
         race = results.get(race_no) or {}
+        try:
+            validate_horse_identities(race.get('results') or [], logic.get('horses') or {})
+        except (ValueError, TypeError):
+            continue
         board = {}
         for item in race.get("results") or []:
             try:
-                board[int(item["horse_no"])] = (int(item["pos"]), float(item["win_odds"]))
+                pos = result_position(item["pos"])
+                if pos is not None:
+                    board[int(item["horse_no"])] = (pos, float(item["win_odds"]))
             except (KeyError, TypeError, ValueError):
                 continue
         if not ranked or ranked[0][0] == 999 or len(board) < 4:

@@ -10,7 +10,7 @@ from test_hkjc_model_blend_forward import _snapshot, _result
 
 def logic():
     return {'python_auto_model_blend': {'applied': True}, 'horses': {
-        str(n): {'horse_name': f'馬{n}', 'python_auto': {'ability_score_raw': raw,
+        str(n): {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw,
                   'model_blend_delta': delta, 'model_blend_p': p}}
         for n, raw, delta, p in [(1, 10, 2, .4), (2, 10, 0, .4), (3, 9, 0, .2), (4, 100, 0, .9)]}}
 
@@ -63,3 +63,14 @@ def test_today_uses_current_and_empty(tmp_path):
     (meeting / 'Race_1_Logic.json').write_text(json.dumps(data))
     assert feed.meeting_feed(meeting, '2026-12-23')['races'][0]['top4']['new'][0] == '1'
     assert feed.meeting_feed(meeting, '2026-12-24')['races'][0]['top4']['new'][0] == '4'
+
+
+def test_outcome_counts_dead_heat_in_gold():
+    data = logic()
+    data['horses']['5'] = {'horse_name': 'Horse5', 'python_auto': {'ability_score_raw': 8, 'model_blend_delta': 0, 'model_blend_p': .8}}
+    rows = [{'horse_no': n, 'horse_name': f'Horse{n}', 'pos': p} for n, p in
+            [(1, '1 平頭馬'), (2, '1 平頭馬'), (3, '3'), (4, '4'), (5, '5')]]
+    data['horses']['1']['python_auto']['model_blend_p'] = 0
+    data['horses']['2']['python_auto']['model_blend_p'] = 3
+    result = feed._outcome(data, {'results': rows})['new']
+    assert result['champion'] and not result['gold']

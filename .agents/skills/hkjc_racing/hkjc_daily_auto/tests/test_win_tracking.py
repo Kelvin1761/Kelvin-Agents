@@ -13,7 +13,7 @@ def _meeting(root: Path, name: str, ranks: dict, board: list) -> Path:
     meeting = root / name
     snap = meeting / "Prediction_Snapshots" / "20261111T100000+1100"
     snap.mkdir(parents=True)
-    logic = {"horses": {str(n): {"python_auto": {"rank": r}} for n, r in ranks.items()}}
+    logic = {"horses": {str(n): {"horse_name": f"Horse{n}", "python_auto": {"rank": r}} for n, r in ranks.items()}}
     path = snap / "Race_1_Logic.json"
     path.write_text(json.dumps(logic), encoding="utf-8")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -21,7 +21,7 @@ def _meeting(root: Path, name: str, ranks: dict, board: list) -> Path:
         "immutable_prediction_snapshot": True, "created_at": f"{name[:10]}T10:00:00+08:00",
         "files": [{"name": "Race_1_Logic.json", "sha256": digest}]}), encoding="utf-8")
     (meeting / "Race 1 排位表.md").write_text("時間: 18:30\n", encoding="utf-8")
-    results = {"1": {"results": [{"horse_no": str(n), "pos": str(p), "win_odds": str(o)} for n, p, o in board]}}
+    results = {"1": {"results": [{"horse_no": str(n), "horse_name": f"Horse{n}", "pos": str(p), "win_odds": str(o)} for n, p, o in board]}}
     (meeting / f"{name}_全日賽果.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
     return meeting
 
@@ -42,3 +42,19 @@ def test_meetings_before_start_and_without_snapshot_are_skipped(tmp_path):
     (tmp_path / "2026-11-15_ShaTin").mkdir()
     assert tracking.collect(tmp_path, date(2026, 11, 11)) == []
     assert "未有完成場次" in tracking.section(tmp_path, date(2026, 11, 11))
+
+
+def test_dead_heat_winner_counted(tmp_path):
+    meeting = _meeting(tmp_path, '2026-11-12_ShaTin', {2: 1, 1: 2, 3: 3, 4: 4},
+                       [(1, '1 平頭馬', 3), (2, '1 平頭馬', 2), (3, 3, 4), (4, 4, 5)])
+    assert tracking.race_rows(meeting)[0]['top_won']
+
+
+def test_reused_number_rejected(tmp_path):
+    meeting = _meeting(tmp_path, '2026-11-12_ShaTin', {1: 1, 2: 2, 3: 3, 4: 4},
+                       [(1, 1, 2), (2, 2, 3), (3, 3, 4), (4, 4, 5)])
+    path = next(meeting.glob('*全日賽果.json'))
+    result = json.loads(path.read_text())
+    result['1']['results'][0]['horse_name'] = 'Reserve'
+    path.write_text(json.dumps(result))
+    assert tracking.race_rows(meeting) == []
