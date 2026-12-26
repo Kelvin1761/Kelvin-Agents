@@ -162,7 +162,8 @@ def _shadow_arms(c, log_dir=None):
                         ",".join("?" for _ in dates)), dates) if dates else []
         perf = featured.performance(shadow)
         old_baseline = featured_shadow.real_arm_same_dates(c, shadow, arm.name) if arm.name in {"cap3", "no_game_hcp", "max_disagree20"} else None
-        verdict = featured.forward_verdict(perf)
+        from tennis_wc.publish.telegram import load_forward_state
+        verdict = featured.frozen_arm_verdict(load_forward_state(log_dir), arm.name).get("verdict") or featured.forward_verdict(perf)
         target = featured.FORWARD_FIRST_VERDICT
         progress = None
         if arm.name == "pre_max20":

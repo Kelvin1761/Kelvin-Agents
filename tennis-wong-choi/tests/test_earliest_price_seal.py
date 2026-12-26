@@ -68,16 +68,29 @@ def test_milestone_freezes_once_and_does_not_retry_notification(tmp_path, monkey
                'overall': {'mean': 0.0, 'ci_low': -0.1, 'ci_high': 0.1}}
     monkeypatch.setattr(earliest_price_eval, 'evaluate', lambda rows: calls.append(1) or verdict)
     sent = []
-    def failed_send(msg, audience):
-        assert 'earliest_price:1540' in json.loads((tmp_path / telegram.FORWARD_STATE).read_text())
-        sent.append(audience)
-        return False
-    monkeypatch.setattr(telegram, 'notify', failed_send)
+    def flaky_send(msg, audience):
+        assert json.loads((tmp_path / telegram.FORWARD_STATE).read_text())['earliest_price:1540']['notification_pending']
+        sent.append((msg, audience))
+        return len(sent) > 1
+    monkeypatch.setattr(telegram, 'notify', flaky_send)
+    assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
+    state = json.loads((tmp_path / telegram.FORWARD_STATE).read_text())
+    assert 'sent_at' not in state['earliest_price:1540']
+    assert '通知失敗' in telegram._earliest_price_note(1, 2, state)
+    verdict['verdict'] = 'KEEP'
     assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
     assert telegram.earliest_price_milestone(tmp_path) is None
-    assert telegram.earliest_price_milestone(tmp_path) is None
     assert calls == [1]
-    assert sent == ['primary']
+    assert len(sent) == 2 and sent[0] == sent[1] and sent[0][1] == 'primary'
+
+    # 舊 state：發失敗嘅由凍結檔砌返訊息重發一次；發成功嘅唔郁。
+    path = tmp_path / telegram.FORWARD_STATE
+    path.write_text(json.dumps({'earliest_price:1540': {'verdict': 'REJECT', 'sent_at': 'x', 'notify_failed': True}}))
+    assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
+    assert telegram.earliest_price_milestone(tmp_path) is None
+    assert len(sent) == 3 and sent[2] == sent[0] and 'notify_failed' not in path.read_text()
+    path.write_text(json.dumps({'earliest_price:1540': {'verdict': 'REJECT', 'sent_at': 'x'}}))
+    assert telegram.earliest_price_milestone(tmp_path) is None and len(sent) == 3 and calls == [1]
 
 
 def test_retired_without_sets_is_void(tmp_path):
@@ -165,13 +178,14 @@ def test_corrupt_verdict_rejudged_and_atomic(tmp_path, monkeypatch, caplog):
     calls = []
     def replace(src, dst):
         calls.append((src, dst))
-        assert json.loads(__import__('pathlib').Path(src).read_text()) == result
+        if str(dst).endswith('earliest-price-verdict.json'):
+            assert json.loads(__import__('pathlib').Path(src).read_text()) == result
         real_replace(src, dst)
     monkeypatch.setattr(telegram.os, 'replace', replace)
     assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
     assert calls and 'corrupt' in caplog.text.lower()
     state = json.loads((tmp_path / telegram.FORWARD_STATE).read_text())
-    assert state['earliest_price:1540']['notify_failed'] is True
+    assert state['earliest_price:1540']['notification_pending'] is True
 
 
 def test_forward_board_note_displays_notification_failure():

@@ -602,6 +602,15 @@ def forward_verdict(perf: dict) -> str | None:
     return "CONTINUE_TO_600"
 
 
+def frozen_arm_verdict(state: dict | None, arm: str) -> dict:
+    """shadow arm 已凍結嘅最新里程碑（600 先過 250）；冇就空 dict。總板同 dashboard 共用。"""
+    for milestone in (FORWARD_FINAL_VERDICT, FORWARD_FIRST_VERDICT):
+        frozen = (state or {}).get(f"{arm}:{milestone}")
+        if isinstance(frozen, dict) and frozen.get("verdict"):
+            return frozen
+    return {}
+
+
 def display_verdict(perf: dict, state: dict | None) -> str | None:
     """Card／總板顯示嘅判決：已凍結嘅里程碑一律用 state 入面嗰個（唔重算），未凍結先用即時重算。
 
