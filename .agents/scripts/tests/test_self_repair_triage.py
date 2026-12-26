@@ -209,6 +209,7 @@ def test_verify_pending_does_not_treat_terminated_run_as_benign_verified(tmp_pat
     now = datetime.fromisoformat("2026-12-04T09:53:00+11:00").timestamp()
 
     class StubSys:
+        def missing_plists(self): return []
         def installed_plists(self):
             return {}
 
@@ -322,6 +323,7 @@ def test_self_repair_does_not_resolve_sigkill_running_leftover(tmp_path, monkeyp
     manifest.write_text(json.dumps({"started_at": "2026-12-04T04:00:00+11:00", "completed_at": None}), encoding="utf-8")
 
     class StubSys:
+        def missing_plists(self): return []
         def installed_plists(self):
             return {label: plist}
 
@@ -414,6 +416,7 @@ def test_sigkill_without_last_exit_does_not_resolve_running_leftover(tmp_path, m
     manifest.write_text(json.dumps({"started_at": "2026-12-04T04:00:00+11:00", "completed_at": None}), encoding="utf-8")
 
     class StubSys:
+        def missing_plists(self): return []
         def installed_plists(self):
             return {label: plist}
 
@@ -677,6 +680,7 @@ def test_running_job_with_previous_exit_and_unmatched_stderr_is_not_alarmed(tmp_
         def __init__(self, running: bool):
             self.running = running
 
+        def missing_plists(self): return []
         def installed_plists(self):
             return {label: plist}
 
