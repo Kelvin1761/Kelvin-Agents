@@ -154,10 +154,18 @@ def baseline(root):
 def remind(root, judges, send):
     """完成但冇登記判決嘅研究單：提一次。第一次行只記低舊單，唔補發。"""
     seen_file = judges / 'unjudged-seen.json'
+    covered = set()                       # 一組單只喺主單登記判決：其他俾 {result:單號} 指住嘅單唔算漏
+    for state in judges.glob('*/state.json'):
+        if state.parent.name.startswith('.'):
+            continue
+        try:
+            covered.update(REF.findall(' '.join(json.loads(state.read_text(encoding='utf-8'))['args'])))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f'followup {state.parent.name}: 讀唔到登記：{type(exc).__name__}')
     done = {}
     for path in (root / 'done').glob('*.json'):
         job = json.loads(path.read_text(encoding='utf-8'))
-        if not (judges / path.stem).exists() and not OWN_JUDGE.match(path.stem) and not job.get('args', {}).get('job_category'):
+        if path.stem not in covered and not (judges / path.stem).exists() and not OWN_JUDGE.match(path.stem) and not job.get('args', {}).get('job_category'):
             done[path.stem] = job.get('title', path.stem)
     if not seen_file.exists():
         write(seen_file, sorted(done))

@@ -144,3 +144,26 @@ def test_unjudged_job_is_flagged_once(root, tmp_path):
     cf.run(root, lambda t: sent.append(t) or True)
     cf.run(root, lambda t: sent.append(t) or True)
     assert len(sent) == 1 and 'orphan' in sent[0] and 'dim-' not in sent[0] and 'live' not in sent[0]
+
+
+def test_group_members_named_by_a_registered_judge_are_not_flagged(root, tmp_path):
+    """一組單只喺主單登記；對照單跑完唔可以報「冇人登記判決」（2026-12-27 誤報）。"""
+    cf.baseline(root)
+    cf.register(root, 'main', judge(tmp_path), ['{result:null00}/x.txt'])
+    finish(root, 'null00')
+    finish(root, 'stray')
+    sent = []
+    cf.run(root, lambda text: sent.append(text) or True)
+    assert len(sent) == 1 and 'stray' in sent[0] and 'null00' not in sent[0]
+
+
+def test_draft_judge_does_not_cover_finished_job(root):
+    cf.baseline(root)
+    draft = root / 'judges/.main.123'
+    draft.mkdir(parents=True)
+    (draft / 'state.json').write_text(json.dumps({'args': ['{result:orphan}']}))
+    finish(root, 'orphan')
+    sent = []
+    cf.remind(root, root / 'judges', lambda text: sent.append(text) or True)
+    cf.remind(root, root / 'judges', lambda text: sent.append(text) or True)
+    assert len(sent) == 1 and 'orphan' in sent[0]

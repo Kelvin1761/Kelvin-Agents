@@ -165,6 +165,10 @@ def step(q, control, cfg, send, now=None):
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return '另一個派工行緊'
+        sealed = read(home / '_round.json')
+        order = json.loads(sealed['cfg'])['order'] if sealed else {}
+        if order and all((read(home / f'{d}.json') or {}).get('notified') for d in order):
+            return '行完一轉'                       # 做完兼報完：之後改程式唔關呢轉事，唔好日日當出錯
         seal(home, cfg)
         return _step(q, home, cfg, send, now or datetime.now(ZoneInfo('Australia/Sydney')))
 

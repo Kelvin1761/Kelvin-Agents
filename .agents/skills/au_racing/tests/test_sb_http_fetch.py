@@ -440,6 +440,20 @@ def test_discovery_plan_supplies_first_fetch_before_mapping(tmp_path):
     assert fetcher.api_odds(RACE, PAGE) == ({}, None)
 
 
+def test_paper_source_preserves_place_price_and_selection_status():
+    event = {'id': 111, 'raceNumber': 1, 'markets': [
+        {'name': 'Win or Place', 'selections': [
+            {'runnerNumber': 1, 'name': 'Horse', 'statusCode': 'A',
+             'isSuspended': True, 'prices': [{'priceCode': 'L', 'winPrice': 4.0, 'placePrice': 2.0}]},
+            {'runnerNumber': 2, 'name': 'Other', 'prices': []}]}]}
+    source = H.fixed_win_source(event, '2026-11-17', 'Scone', 111, 1, '2026-11-17T00:00:00+00:00')
+    first, second = source['event']['markets'][0]['selections']
+    assert first['prices'][0]['placePrice'] == 2.0
+    assert first['isSuspended'] is True
+    assert second['prices'] == []
+    assert source == H.fixed_win_source(event, '2026-11-17', 'Scone', 111, 1, '2026-11-17T00:00:00+00:00')
+
+
 def test_future_paper_source_keeps_event_identity_and_capture(tmp_path, monkeypatch):
     import copy
     import hashlib
@@ -504,3 +518,31 @@ def test_conflicting_duplicate_mapping_days_are_never_guessed(tmp_path):
     }))
     fetcher = H.HttpFetcher(session=FakeSession(api=API_OK), mapping_path=mapping)
     assert fetcher.api_odds(RACE, PAGE) == ({}, None)
+
+
+def test_allracing_failure_keeps_legacy_cache_for_other_races():
+    class Recovering:
+        def __init__(self):
+            self.calls = 0
+        def get(self, url, timeout=None):
+            self.calls += 1
+            return Resp(503) if self.calls == 1 else Resp(200, data=ALLRACING)
+    session = Recovering()
+    fetcher = H.HttpFetcher(session=session)
+    assert fetcher._all_racing('2026-11-17') == {}
+    assert fetcher._all_racing('2026-11-17') == {}
+    assert session.calls == 1
+
+
+def test_cancelled_without_start_gives_no_price():
+    """取消兼 startTime=0：照基準唔揀到任何場（唔加正式價表放行路徑）。"""
+    import copy
+    api = copy.deepcopy(API_OK)
+    api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][0]['events'][0].update(
+        statusCode='B', startTime=0)
+    api['Events/111/RacecardWithContext']['racecardEvent'].pop('startTime')
+    mapping_plan = dict(venue='Scone', slug='scone', meetingId='456227', races=['3475113'])
+    from au_horse_meetings import race_page_plan
+    fetcher = H.HttpFetcher(session=FakeSession(api=api))
+    with race_page_plan('2026-11-17', mapping_plan):
+        assert fetcher.api_odds(RACE, PAGE) == ({}, None)

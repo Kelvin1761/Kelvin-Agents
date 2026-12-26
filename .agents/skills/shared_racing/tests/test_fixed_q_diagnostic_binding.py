@@ -109,6 +109,28 @@ def test_duplicate_win_markets_and_suspended_event_cannot_verify():
             validate(e,race,row,day='2026-12-19',venue='Test',race_number=2)
 
 
+@pytest.mark.parametrize('level,key,value', [
+    ('event', 'isOpen', False), ('event', 'isClosed', True),
+    ('selection', 'isOpen', False), ('selection', 'isClosed', True),
+    ('selection', 'isSuspended', True), ('selection', 'status', 'CLOSED'),
+])
+def test_explicit_closed_flags_survive_projection_and_reject(level, key, value):
+    from fixed_q_evidence import _digest, validate
+    race, row = sample()
+    evidence = race['fixed_q_evidence']
+    event = evidence['source']['event']
+    target = event if level == 'event' else event['markets'][0]['selections'][0]
+    target[key] = value
+    projected = fixed_win_source(event, '2026-12-19', 'Test', 123, 2,
+                                 evidence['source']['captured_at'])
+    assert (projected['event'] if level == 'event' else
+            projected['event']['markets'][0]['selections'][0])[key] is value
+    evidence['source'] = projected
+    evidence['sha256'] = _digest({k: v for k, v in evidence.items() if k != 'sha256'})
+    with pytest.raises(ValueError):
+        validate(evidence, race, row, day='2026-12-19', venue='Test', race_number=2)
+
+
 @pytest.mark.parametrize('pool', ['Q', 'Duet', 'QP', 'Exacta', 'Trifecta', 'First4'])
 def test_any_pool_key_requires_unique_q_binding(pool):
     import copy
