@@ -63,10 +63,18 @@ for src in "${SOURCES[@]}"; do
   # --delete keeps the backup an accurate mirror rather than an ever-growing
   # pile; without it a file you deliberately removed lives on forever and the
   # backup slowly stops resembling what you actually have.
-  if rsync -a --delete "${EXCLUDES[@]}" "$src/" "$DEST/$name/" 2>&1 | tail -3; then
+  out=$(rsync -a --delete "${EXCLUDES[@]}" "$src/" "$DEST/$name/" 2>&1); rc=$?
+  # rsync 24 = 只係有檔喺點算之後、複製之前消失（例如排程寫緊嘅暫存檔），其他照抄齊。
+  # 只放過呢一種；23（部分失敗）同其他錯誤照樣算失敗。
+  vanished=$(printf '%s\n' "$out" | grep -F 'file has vanished: ' || true)
+  printf '%s\n' "$out" | grep -vF 'file has vanished: ' | tail -3
+  if [ "$rc" -eq 0 ]; then
     echo "  ✅ $(du -sh "$DEST/$name" 2>/dev/null | cut -f1)"
+  elif [ "$rc" -eq 24 ]; then
+    echo "  ✅ $(du -sh "$DEST/$name" 2>/dev/null | cut -f1)（⚠️ $(printf '%s\n' "$vanished" | grep -c .) 個檔中途消失，已跳過）："
+    printf '%s\n' "$vanished" | sed 's/.*file has vanished: /      /'
   else
-    echo "  ❌ 失敗"; STATUS=1
+    echo "  ❌ 失敗（rsync exit $rc）"; STATUS=1
   fi
 done
 
