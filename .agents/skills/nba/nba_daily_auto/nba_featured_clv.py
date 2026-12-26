@@ -6,6 +6,7 @@ checked against: our side's proportional de-vigged probability at the last pre-t
 O/U line captured after publication, minus `p_fair` at the pick; if that line is gone, where the most
 balanced line closed."""
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -66,7 +67,13 @@ def quotes(ledger_root, days, cache_dir):
             signature = None
         entry = cache.get(day)
         if not isinstance(entry, dict) or entry.get('signature') != signature or 'quotes' not in entry:
-            entry = {'signature': signature, 'quotes': day_quotes(path)}
+            try:
+                entry = {'signature': signature, 'quotes': day_quotes(path)}
+            except UnicodeDecodeError:
+                logging.warning('Invalid UTF-8 in NBA CLV ledger: %s', path)
+                result[day] = {}
+                fresh.pop(day, None)
+                continue
         fresh[day] = entry
         result[day] = entry['quotes']
     if fresh != cache:

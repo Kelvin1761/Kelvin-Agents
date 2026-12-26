@@ -1026,3 +1026,85 @@ def test_featured_single_never_guesses_a_ladbrokes_price(tmp_path, book, leg):
     _single_book(tmp_path, **book)
     row = _single_row(**leg)
     assert nba_tracking._with_ladbrokes_single([row], [tmp_path, tmp_path / 'missing']) == [row]
+
+
+def test_truncated_ledger_row_does_not_hide_later_exclusion(tmp_path):
+    publication(tmp_path)
+    results(tmp_path)
+    path = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    path.write_bytes(path.read_bytes() + b'{"row_type":"price_obs", "player":"\xe4\xb8\n' +
+                     (json.dumps({'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': TAG}) + '\n').encode())
+    result = build(tmp_path)
+    assert result['records'] == []
+    assert 'settlement_corrupt_row:' + DAY in result['warnings']
+
+
+def test_unidentifiable_broken_row_blocks_day_even_with_later_exclusion(tmp_path):
+    publication(tmp_path)
+    results(tmp_path)
+    path = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    path.write_bytes(path.read_bytes() + b'{"row_typ\n' +
+                     (json.dumps({'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': TAG}) + '\n').encode())
+    result = build(tmp_path)
+    assert result['records'] == []
+    assert 'settlement_unavailable:' + DAY in result['warnings']
+
+
+@pytest.mark.parametrize('broken', [True, False])
+def test_merge_never_restores_excluded_or_unavailable_day(tmp_path, broken):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from generate_static import _merge_sports_feed
+    publication(tmp_path)
+    results(tmp_path)
+    path = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    path.write_bytes(path.read_bytes() + (b'{"row_typ\n' if broken else b'') +
+                     (json.dumps({'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': None}) + '\n').encode())
+    fresh = build(tmp_path)
+    old = {'status': 'valid', 'records': [{'id': 'sgm', 'day': DAY, 'game_tag': TAG}],
+           'featured_records': [{'id': 'featured', 'day': DAY, 'game_tag': TAG}],
+           'ladbrokes_records': [{'id': 'lb', 'day': DAY, 'game_tag': TAG, 'profit': 1}], 'ladbrokes_activity': []}
+    merged = _merge_sports_feed({'sports': {'nba': {'tracking': old}}},
+                                {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
+    assert not merged['records'] and not merged['featured_records'] and not merged['ladbrokes_records']
+
+
+def test_merge_removes_only_excluded_game_from_cached_day(tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from generate_static import _merge_sports_feed
+    publication(tmp_path)
+    results(tmp_path)
+    path = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    with path.open('a') as stream:
+        stream.write(json.dumps({'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': TAG}) + '\n')
+    fresh = build(tmp_path)
+    old = {'status': 'valid', 'records': [{'id': 'excluded', 'day': DAY, 'game_tag': TAG},
+                                          {'id': 'other', 'day': DAY, 'game_tag': 'OTHER_GAME'}],
+           'featured_records': [{'id': 'f', 'day': DAY, 'game_tag': TAG}],
+           'ladbrokes_records': [{'id': 'l', 'day': DAY, 'game_tag': TAG, 'profit': 1}]}
+    merged = _merge_sports_feed({'sports': {'nba': {'tracking': old}}},
+                                {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
+    assert [r['id'] for r in merged['records']] == ['other']
+    assert not merged['featured_records'] and not merged['ladbrokes_records']
+
+@pytest.mark.parametrize('mode', ['broken', 'date', 'game'])
+def test_bet_return_does_not_revive_excluded_or_blocked_picks(tmp_path, monkeypatch, mode):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.agents' / 'skills' / 'nba'))
+    from nba_daily_auto import nba_bonus_sgm
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from generate_static import _merge_sports_feed
+    monkeypatch.setattr(sys.modules[__name__], 'DAY', '2026-12-23')
+    publication(tmp_path, day=DAY)
+    results(tmp_path)
+    pick = {'rule': 'bet_return_sgm_v1', 'platform': 'Sportsbet', 'leg_count': 3, 'game_tag': TAG,
+            'odds': 3, 'p_win': .5, 'p_one_miss': .2, 'ev_bonus': .5,
+            'legs': [{'player': 'A', 'market': 'pts', 'line': 15., 'price': 1.25, 'p_final': .78}] * 3}
+    monkeypatch.setattr(nba_bonus_sgm, 'records', lambda: [{'target_date': DAY, 'picks': [pick]}])
+    monkeypatch.setattr(nba_bonus_sgm, 'settle_pick', lambda *a: 'won')
+    path = tmp_path / 'ledger' / f'{DAY}.jsonl'
+    with path.open('ab') as f:
+        f.write(b'{"row_typ\n' if mode == 'broken' else (json.dumps({'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': None if mode == 'date' else TAG}) + '\n').encode())
+    fresh = build(tmp_path)
+    old = {'status': 'valid', 'records': [], 'featured_records': [], 'bet_return_days': [{'target_date': DAY, 'picks': [pick]}]}
+    merged = _merge_sports_feed({'sports': {'nba': {'tracking': old}}}, {'sports': {'nba': {'tracking': fresh}}})['sports']['nba']['tracking']
+    assert not fresh['bet_return_picks']
+    assert not merged['bet_return_picks']

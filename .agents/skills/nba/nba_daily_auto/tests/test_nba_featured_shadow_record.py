@@ -236,3 +236,20 @@ def test_stopped_strategy_arms_keep_the_v2_rollback_monitor_fed(tmp_path, monkey
     result = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.results.json').read_text())
     assert set(decision['arms']) == {'v1_shadow'}
     assert set(result['arms']) == {'baseline', 'v1_shadow'}
+
+
+def test_shadow_settlement_skips_truncated_non_exclusion_and_honours_later_exclusion(tmp_path, monkeypatch):
+    folder, snapshot, report, odds = prepare_day(tmp_path, monkeypatch)
+    day = '2026-12-15'
+    base = tmp_path / 'research' / 'featured_shadow'
+    base.mkdir(parents=True)
+    pick = {'game_tag': 'A_B', 'player': 'P', 'market': 'pts', 'ou_line': 9.5, 'side': 'over', 'price': 2.0}
+    (base / f'{day}.json').write_text(json.dumps({'snapshot': str(snapshot), 'manifest_sha256': hashlib.sha256((snapshot / 'manifest.json').read_bytes()).hexdigest(), 'baseline': [pick], 'arms': {}, 'created_at': day}))
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    rows = [{'target_date': day, 'row_type': 'settlement', 'game_tag': 'A_B', 'player': 'P', 'market': 'pts', 'outcome': 'hit', 'actual': 12}, {'target_date': day, 'row_type': 'no_prediction', 'game_tag': 'A_B'}]
+    (ledger / f'{day}.jsonl').write_bytes((json.dumps(rows[0]) + '\n').encode() + b'{"row_type":"price_obs", "player":"\xe4\xb8\n' + (json.dumps(rows[1]) + '\n').encode())
+    monkeypatch.setattr('services.nba_tracking._verified_settlement', lambda row: True)
+    assert shadow.settle(day, tmp_path, ledger, [folder]) == 'settled'
+    result = json.loads((base / f'{day}.results.json').read_text())
+    assert result['arms']['baseline'] == []

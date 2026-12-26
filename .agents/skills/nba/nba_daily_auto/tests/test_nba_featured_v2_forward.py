@@ -116,3 +116,14 @@ def test_rest_day_archive_skips_gap_and_unconfirmed_blocks(tmp_path, monkeypatch
     assert forward.status(analysis=tmp_path)[forward.TEST]['ready']
     monkeypatch.setitem(sys.modules, 'nba_schedule', SimpleNamespace(load_espn_schedule=lambda day: (_ for _ in ()).throw(AssertionError())))
     assert forward.status(analysis=tmp_path)[forward.TEST]['ready']
+
+
+def test_excluded_frozen_game_currently_blocks_v2_evaluation(tmp_path):
+    write_day(tmp_path, '2026-12-22', 2)
+    path = tmp_path / 'research/featured_shadow/2026-12-22.results.json'
+    data = json.loads(path.read_text())
+    for rows in data['arms'].values():
+        rows[:] = [row for row in rows if row['game_tag'] != 'G0']
+    path.write_text(json.dumps(data))
+    state = forward.status(analysis=tmp_path)[forward.TEST]
+    assert state['missing']['reason'] == 'missing_or_mismatched_settlement'

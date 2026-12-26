@@ -138,3 +138,14 @@ def test_equal_profit_is_not_a_rollback(tmp_path):
     for day in ('2026-12-24', '2026-12-25'):
         write_day(tmp_path, day, 80, .1, .1)
     assert forward.evaluate(analysis=tmp_path, out_dir=tmp_path)[forward.TEST]['verdict'] == 'continue'
+
+
+def test_excluded_frozen_game_currently_blocks_v3_evaluation(tmp_path):
+    write_day(tmp_path, '2026-12-24', 2)
+    path = tmp_path / 'research/featured_shadow/2026-12-24.results.json'
+    data = json.loads(path.read_text())
+    for rows in data['arms'].values():
+        rows[:] = [row for row in rows if row['game_tag'] != 'G0']
+    path.write_text(json.dumps(data))
+    state = forward.status(analysis=tmp_path)[forward.TEST]
+    assert state['missing']['reason'] == 'missing_or_mismatched_settlement'

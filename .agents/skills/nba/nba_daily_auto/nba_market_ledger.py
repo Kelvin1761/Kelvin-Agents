@@ -170,7 +170,7 @@ def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
         if strict and path.exists():
             raise OSError("ledger is not a regular file")
         return
-    with path.open(encoding="utf-8") as handle:
+    with path.open("rb") as handle:
         if strict:
             before = os.fstat(handle.fileno())
         for line in handle:
@@ -178,8 +178,8 @@ def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
             if not line:
                 continue
             try:
-                value = json.loads(line)
-            except json.JSONDecodeError:
+                value = json.loads(line.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
                 if strict:
                     raise
                 continue
@@ -195,6 +195,70 @@ def _iter_rows(root: Path, target_date: str, *, strict: bool = False):
                     or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
                 raise OSError("ledger changed during health scan")
 
+
+
+def settlement_rows(path, on_corrupt):
+    """Read rows without risking a hidden no_prediction exclusion."""
+    def safe_prefix(line):
+        # Parse complete top-level fields, never search inside string values.
+        text = line.decode('utf-8', errors='replace')
+        decoder = json.JSONDecoder()
+        pos = len(text) - len(text.lstrip())
+        if text[pos:pos + 1] != '{':
+            return False
+        pos += 1
+        keys = []
+        try:
+            while True:
+                pos += len(text[pos:]) - len(text[pos:].lstrip())
+                key, pos = decoder.raw_decode(text, pos)
+                if not isinstance(key, str) or key in keys:
+                    return False
+                keys.append(key)
+                pos += len(text[pos:]) - len(text[pos:].lstrip())
+                if text[pos:pos + 1] != ':':
+                    return False
+                pos += 1
+                pos += len(text[pos:]) - len(text[pos:].lstrip())
+                value, pos = decoder.raw_decode(text, pos)
+                pos += len(text[pos:]) - len(text[pos:].lstrip())
+                if text[pos:pos + 1] != ',':
+                    return False
+                if key == 'row_type':
+                    return (keys == sorted(keys) or len(keys) == 1) and isinstance(value, str) and value in {
+                        'price_obs', 'model_obs', 'sgm_obs', 'model_missing',
+                        'sgm_price_obs', 'settlement', 'ou_model_obs', 'availability_obs',
+                        'selection_obs', 'banker_shadow_obs', 'sgm_value_obs', 'sgm_value_settlement'}
+                pos += 1
+        except (ValueError, IndexError):
+            return False
+    with Path(path).open('rb') as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line.decode('utf-8'))
+                if not isinstance(row, dict):
+                    raise ValueError('invalid ledger row')
+            except (UnicodeDecodeError, ValueError):
+                # A legacy append could join a second complete row to a torn one.
+                # Fail closed if any embedded object could be an exclusion.
+                text = line.decode('utf-8', errors='replace')
+                decoder = json.JSONDecoder()
+                for pos, char in enumerate(text[1:], 1):
+                    if char != '{':
+                        continue
+                    try:
+                        embedded, _ = decoder.raw_decode(text, pos)
+                    except ValueError:
+                        continue
+                    if isinstance(embedded, dict) and embedded.get('row_type') == 'no_prediction':
+                        raise ValueError('ledger row may contain an exclusion')
+                if not safe_prefix(line):
+                    raise ValueError('ledger row may contain an exclusion')
+                on_corrupt()
+                continue
+            yield row
 
 def read_rows(root: Path, target_date: str) -> list[dict]:
     return list(_iter_rows(root, target_date))
@@ -257,7 +321,7 @@ def append_rows(root: Path, target_date: str, rows: Iterable[dict]) -> int:
                     handle.write("\n")
                 for row in fresh:
                     # 純 ASCII（預設）：斷喺邊個 byte 都仲係合法文字，讀取先可以淨係跳過嗰行。
-                    handle.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
+                    handle.write(json.dumps({"row_type": row["row_type"], **{k: row[k] for k in sorted(row) if k != "row_type"}}, allow_nan=False) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
     return len(fresh)

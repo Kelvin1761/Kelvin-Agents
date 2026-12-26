@@ -340,11 +340,26 @@ def _bet_return_days(ledger_root, reports=None):
     days = nba_bonus_sgm.records()
     result = []
     for day in days:
-        rows = nba_bonus_sgm.verified_rows(Path(ledger_root), day['target_date'])
+        ledger_file = Path(ledger_root) / 'ledger' / (day['target_date'] + '.jsonl')
+        rows, excluded = [], set()
+        try:
+            for row in nba_market_ledger.settlement_rows(ledger_file, lambda: None):
+                if row.get('target_date') != day['target_date']:
+                    continue
+                if row.get('row_type') == 'no_prediction':
+                    excluded.add(row.get('game_tag'))
+                elif nba_bonus_sgm.verified_settlement(row):
+                    rows.append(row)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            continue
+        if None in excluded:
+            continue
         result.append({**day, 'picks': [{**p, 'state': nba_bonus_sgm.settle_pick(p, rows),
                                          'legs': _bet_return_leg_why(p, _bet_return_leg_results(p, rows, nba_market_ledger._leg_key),
                                                                      (reports or {}).get((day['target_date'], p.get('game_tag')), []))}
-                                        for p in day.get('picks', [])]})
+                                        for p in day.get('picks', []) if p.get('game_tag') not in excluded]})
     return result
 
 
@@ -726,27 +741,31 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
     ladbrokes_seen, ladbrokes_scanned_days, ladbrokes_failed_days = set(), set(), set()
     ladbrokes_read_ids, ladbrokes_failed_ids, ladbrokes_excluded_ids, ladbrokes_cleared_days = set(), set(), set(), set()
+    settlement_blocked_days, settlement_excluded_games = set(), {}
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
         try:
             # Stream large all-market ledgers; only small settlement rows survive.
-            with path.open(encoding='utf-8') as stream:
-                for line in stream:
-                    row = json.loads(line)
-                    if row.get('target_date') != day:
-                        continue
-                    if row.get('row_type') == 'no_prediction':
-                        excluded.add(row.get('game_tag'))
-                    elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit','miss','void'}
-                          and _verified_settlement(row)):
-                        settlements.setdefault(_key(row.get('game_tag'), row), row)
-                        actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
+            from nba_daily_auto.nba_market_ledger import settlement_rows
+            for row in settlement_rows(path, lambda: warnings.append(f'settlement_corrupt_row:{day}')):
+                if row.get('target_date') != day:
+                    continue
+                if row.get('row_type') == 'no_prediction':
+                    excluded.add(row.get('game_tag'))
+                elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit','miss','void'}
+                      and _verified_settlement(row)):
+                    settlements.setdefault(_key(row.get('game_tag'), row), row)
+                    actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, AttributeError):
             warnings.append(f'settlement_unavailable:{day}')
-            settlements, actuals = {}, {}
+            settlement_blocked_days.add(day)
+            continue
+        settlement_excluded_games[day] = sorted(tag for tag in excluded if tag is not None)
+        if None in excluded:
+            settlement_blocked_days.add(day)
         ladbrokes_excluded_ids.update(f'nba:{day}:{tag}:ladbrokes_sgm' for tag in excluded if tag is not None)
         if None in excluded:
             if day >= '2026-12-04':
@@ -1003,6 +1022,8 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result = {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
             'status':'valid' if folders else 'unavailable', 'generated_at':datetime.now(timezone.utc).isoformat(),
             'covered_dates':sorted(folders), 'records':records,
+            'settlement_blocked_days': sorted(settlement_blocked_days),
+            'settlement_excluded_games': settlement_excluded_games,
             # EXP-20261110-01 大細盤精選 paper bets: kept apart so the ROI board, the steady
             # stop-loss and the SGM views (which all read `records`) never see them.
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
@@ -1030,7 +1051,9 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result['sgm_buffer_records'] = _sgm_buffer_records(roots)
     result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
     result['ou_sgm_buffer_records'] = _with_ladbrokes_price(_ou_sgm_records(roots, 'ou_sgm_buffer_v2.jsonl'), roots)
-    over = _ou_sgm_records(roots, 'ou_sgm_over_v1.jsonl')
+    over = [r for r in _ou_sgm_records(roots, 'ou_sgm_over_v1.jsonl')
+            if r.get('day') not in settlement_blocked_days
+            and r.get('game_tag') not in settlement_excluded_games.get(r.get('day'), [])]
     result['bet_return_picks'] = _bet_return_picks(over, result['bet_return_days'])
     result['ou_sgm_over_records'] = _mark_bet_return_pick(over, result['bet_return_picks'])
     result['ou_sgm_ladbrokes_records'] = [{**r, 'book': 'ladbrokes'} for r in _ou_sgm_records(roots, 'ou_sgm_buffer_ladbrokes_v1.jsonl')]

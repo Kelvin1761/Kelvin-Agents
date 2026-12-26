@@ -1083,3 +1083,57 @@ def test_a_write_cut_at_any_byte_never_blocks_later_rows(root):
         path.write_bytes(whole[:cut])
         assert ledger.append_rows(root, DAY, [_settlement("Luka Dončić")]) == 1
         assert _players(root)[-1] == "Luka Dončić"
+
+
+def test_legacy_torn_utf8_does_not_block_append(root):
+    path = ledger.ledger_path(root, DAY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torn = b'{"row_type":"settlement","player":"Joki\xc4'
+    path.write_bytes(torn)
+    assert ledger.append_rows(root, DAY, [_settlement("New")]) == 1
+    assert path.read_bytes().startswith(torn + b"\n")
+    assert _players(root) == ["New"]
+    with pytest.raises(UnicodeDecodeError):
+        list(ledger._iter_rows(root, DAY, strict=True))
+
+
+def test_settlement_reads_torn_formal_sorted_row_before_later_exclusion(tmp_path):
+    odds = _odds(tmp_path, TIP.isoformat(), {'20': '1.8'})
+    row = ledger.price_rows_from_odds(odds, DAY, event_starts=None, recorded_at=TIP, context='test')[0]
+    encoded = json.dumps(row, sort_keys=True).encode()
+    cut = encoded.index(b'"target_date"') + 5
+    path = tmp_path / 'ledger.jsonl'
+    exclusion = {'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': TAG}
+    path.write_bytes(encoded[:cut] + b'\n' + json.dumps(exclusion).encode() + b'\n')
+    corrupt = []
+    assert list(ledger.settlement_rows(path, lambda: corrupt.append(True))) == [exclusion]
+    assert corrupt == [True]
+
+
+def test_new_rows_write_type_first_and_recover_before_other_fields(tmp_path):
+    ledger.append_rows(tmp_path, DAY, [_settlement("A")])
+    data = ledger.ledger_path(tmp_path, DAY).read_bytes()
+    assert data.startswith(b'{"row_type": "settlement",')
+    path = tmp_path / 'torn.jsonl'
+    path.write_bytes(data[:data.index(b',') + 4] + b'\n')
+    corrupt = []
+    assert list(ledger.settlement_rows(path, lambda: corrupt.append(True))) == []
+    assert corrupt == [True]
+
+@pytest.mark.parametrize('kind', ['ou_model_obs', 'availability_obs', 'selection_obs', 'banker_shadow_obs', 'sgm_value_obs', 'sgm_value_settlement'])
+def test_all_formal_types_recover_after_type_is_read(tmp_path, kind):
+    ledger.append_rows(tmp_path, DAY, [{'row_type': kind, 'target_date': DAY, 'game_tag': TAG}])
+    path = ledger.ledger_path(tmp_path, DAY)
+    data = path.read_bytes()
+    path.write_bytes(data[:data.index(b',') + 3] + b'\n')
+    corrupt = []
+    assert list(ledger.settlement_rows(path, lambda: corrupt.append(True))) == []
+    assert corrupt == [True]
+
+
+def test_glued_exclusion_is_never_silently_skipped(tmp_path):
+    path = tmp_path / 'ledger.jsonl'
+    exclusion = {'row_type': 'no_prediction', 'target_date': DAY, 'game_tag': TAG}
+    path.write_bytes(b'{"row_type":"price_obs", "player":"incomplete' + json.dumps(exclusion).encode() + b'\n')
+    with pytest.raises(ValueError):
+        list(ledger.settlement_rows(path, lambda: None))

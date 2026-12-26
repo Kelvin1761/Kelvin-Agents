@@ -206,11 +206,24 @@ def _settle_locked(day, root, ledger, sources):
     actuals = {}
     ledger_file = Path(ledger) / f'{day}.jsonl'
     if ledger_file.exists():
-        for line in ledger_file.read_text().splitlines():
-            row = json.loads(line)
-            if (row.get('target_date') == day and row.get('row_type') == 'settlement'
-                    and row.get('outcome') in {'hit', 'miss', 'void'} and _verified_settlement(row)):
+        import logging
+        from nba_daily_auto.nba_market_ledger import settlement_rows
+        excluded = set()
+        for row in settlement_rows(ledger_file, lambda: logging.warning('Corrupt NBA ledger row: %s', ledger_file)):
+            if row.get('target_date') != day:
+                continue
+            if row.get('row_type') == 'no_prediction':
+                excluded.add(row.get('game_tag'))
+            elif (row.get('row_type') == 'settlement' and row.get('outcome') in {'hit', 'miss', 'void'}
+                    and _verified_settlement(row)):
                 actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
+        if None in excluded:
+            payload['baseline'] = []
+            payload['arms'] = {arm: [] for arm in payload['arms']}
+        else:
+            payload['baseline'] = [pick for pick in payload['baseline'] if pick['game_tag'] not in excluded]
+            payload['arms'] = {arm: [pick for pick in picks if pick['game_tag'] not in excluded]
+                               for arm, picks in payload['arms'].items()}
     result = {'date': day, 'decision_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'arms': {}}
     for arm, picks in {'baseline': payload['baseline'], **payload['arms']}.items():
         rows = []

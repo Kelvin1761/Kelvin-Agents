@@ -50,3 +50,15 @@ def test_a_line_pulled_after_publication_is_not_a_zero_clv():
             "start_time_utc": "2026-11-21T00:00:00+00:00", "published_at": "2026-11-20T10:03:00+00:00"}
     out = clv.clv_for(pick, day_q, "2026-11-21T03:00:00+00:00")
     assert out["status"] == "line_moved" and out["close_line"] == 6.5 and out["our_way"] is False
+
+
+def test_corrupt_utf8_day_does_not_remove_other_days_clv(tmp_path, caplog):
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    (ledger / '2026-11-24.jsonl').write_text(json.dumps(row()) + '\n')
+    (ledger / '2026-11-23.jsonl').write_bytes(b'{"player":"\xe4\xb8\n')
+    records = [{'day': day, 'legs': [dict(PICK)]} for day in ('2026-11-24', '2026-11-23')]
+    clv.annotate(records, ledger, tmp_path / 'cache', NOW)
+    assert records[0]['clv']['status'] == 'same_line'
+    assert records[1]['clv']['status'] == 'unavailable'
+    assert '2026-11-23' in caplog.text
