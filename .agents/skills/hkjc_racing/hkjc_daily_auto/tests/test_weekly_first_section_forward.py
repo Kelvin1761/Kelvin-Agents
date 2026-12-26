@@ -152,3 +152,11 @@ def test_weekly_interrupted_before_review_leaves_recovery_marker(tmp_path, monke
     state = schedule.load_state(path)
     assert state["weekly_forward_pending"]
     assert "last_weekly_review" not in state
+
+
+def test_forward_meeting_count_skips_excluded_live_records(tmp_path, monkeypatch):
+    for name in ("2026-10-07_HappyValley", "2026-10-11_ShaTin"):   # 前者 Kelvin 已定剔出統計
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "HKJC_Reflection_Report.md").write_text("ok")
+    monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
+    assert schedule.forward_meeting_count(start=schedule.date(2026, 10, 1)) == 1

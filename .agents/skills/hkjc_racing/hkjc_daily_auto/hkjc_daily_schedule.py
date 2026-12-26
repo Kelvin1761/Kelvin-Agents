@@ -54,6 +54,7 @@ for item in (PROJECT_ROOT, SHARED_RACING, SHARED_WC):
         sys.path.insert(0, str(item))
 
 from racing_telegram import send_message  # noqa: E402
+from shared_racing.live_record_exclusions import is_excluded  # noqa: E402
 import hkjc_shadow_timing as shadow_timer  # noqa: E402
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
@@ -2546,6 +2547,7 @@ def forward_meeting_count(*, start: date | None = None) -> int:
         if path.is_dir()
         and (meeting_date := meeting_date_from_dir(path)) is not None
         and meeting_date >= start
+        and not is_excluded("hkjc", path)
         and is_materialized_file(path / "HKJC_Reflection_Report.md")
     )
 
