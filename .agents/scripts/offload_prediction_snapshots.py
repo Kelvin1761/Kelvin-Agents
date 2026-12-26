@@ -123,11 +123,11 @@ def offload(meeting: Path, archive_root: Path, plat: Platform = AU) -> dict:
     source = tree_digest(local)
     marker = snapshot_offload_marker(meeting, plat.name)
     if dest.exists():
-        # A previous run copied but stopped before the marker: reuse only an exact copy.
+        # `dest` only ever appears by renaming a verified staging copy, so it is complete even
+        # without a marker (`restore` removes the marker but keeps the archive copy). Reuse an
+        # exact match; never delete a differing one, it may be the only complete copy left.
         if tree_digest(dest) != source:
-            if marker.exists():
-                raise RuntimeError(f"{meeting.name}: archive copy differs from local snapshot; left both in place")
-            shutil.rmtree(dest)
+            raise RuntimeError(f"{meeting.name}: archive copy differs from local snapshot; left both in place")
     if not dest.exists():
         staging = dest.with_name(f".{plat.name}.partial-{os.getpid()}")
         if staging.exists():

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -77,12 +78,35 @@ class OffloadTest(unittest.TestCase):
         self.assertEqual(prediction_snapshot_dir(self.meeting, archive_root=self.archive),
                          self.meeting / "_prediction_snapshots")
 
-    def test_stale_partial_copy_is_replaced(self) -> None:
-        dest = self.archive / "au" / self.meeting.name / "_prediction_snapshots" / SNAP
-        dest.mkdir(parents=True)
-        (dest / "manifest.json").write_text("truncated")
+    def test_unmarked_differing_archive_copy_is_never_deleted(self) -> None:
+        """Restore keeps the archive copy but drops the marker; a damaged local copy must not replace it."""
         self._offload()
+        ops.restore(self.meeting, self.archive)
+        local = self.meeting / "_prediction_snapshots"
+        (local / SNAP / "Race_1_Auto_Scoring.csv").unlink()
+        damaged = ops.tree_digest(local)
+        dest = self.archive / "au" / self.meeting.name / "_prediction_snapshots"
+        with self.assertRaisesRegex(RuntimeError, "left both in place"):
+            self._offload()
+        self.assertEqual(ops.tree_digest(dest), self.before)
+        self.assertEqual(ops.tree_digest(local), damaged)
+        self.assertFalse(wongchoi_paths.snapshot_offload_marker(self.meeting).exists())
+
+    def test_intact_restored_meeting_offloads_again(self) -> None:
+        self._offload()
+        ops.restore(self.meeting, self.archive)
+        self._offload()
+        self.assertFalse((self.meeting / "_prediction_snapshots").exists())
         self.assertEqual(ops.verify(self.au, self.archive, deep=True), [])
+
+    def test_abandoned_staging_copy_does_not_block_or_leak_into_the_archive(self) -> None:
+        dest = self.archive / "au" / self.meeting.name / "_prediction_snapshots"
+        partial = dest.with_name(f".{dest.name}.partial-{os.getpid()}")
+        partial.mkdir(parents=True)
+        (partial / "manifest.json").write_text("truncated")
+        self._offload()
+        self.assertFalse(partial.exists())
+        self.assertEqual(ops.tree_digest(dest), self.before)
 
     def test_rebuilt_local_snapshot_does_not_replace_marked_archive(self) -> None:
         self._offload()
