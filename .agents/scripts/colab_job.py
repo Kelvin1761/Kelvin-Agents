@@ -868,6 +868,27 @@ GPU_CHOICES = ('none', 'T4', 'L4', 'A100', 'G4')
 GPU_FALLBACK_CHOICES = GPU_CHOICES[1:]
 
 
+def done_wrapper(script, nonce, result_path):
+    """研究單包裝：腳本成功、拋錯、SystemExit 都一定印 `WC_DONE <nonce> <退出碼>`，再寫遠端結果檔。"""
+    return ("import json\n_wc_code = 1\ntry:\n"
+            f"    _ = runpy.run_path({script!r}, run_name='__main__')\n"
+            "    _wc_code = 0\n"
+            "except SystemExit as _wc_exit:\n"
+            "    _wc_code = 0 if _wc_exit.code is None else int(_wc_exit.code) if isinstance(_wc_exit.code, int) else 1\n"
+            "    raise\n"
+            "finally:\n"
+            f"    print('\\nWC_DONE {nonce}', _wc_code, flush=True)\n"
+            f"    with open({result_path!r}, 'w') as _wc_file:\n"
+            f"        json.dump({{'nonce': {nonce!r}, 'exit_code': _wc_code}}, _wc_file)\n")
+
+
+def research_outcome(error, done, infra):
+    """研究單只有三類：ok／research（見標記而退出碼非零；認證、守門、用量不足都歸呢類，照計次數）／infra（冇標記或者 colab 指令失敗）。"""
+    if error is None:
+        return 'ok'
+    return 'infra' if infra and not done else 'research'
+
+
 def run_job(args, runner=None):
     with tempfile.TemporaryDirectory(prefix='wc-colab-') as temp:
         return _run_job(args, Path(temp), runner)
@@ -1043,6 +1064,8 @@ def _run_job(args, temp, runner):
     if args.pip:
         commands.append(['colab', 'install', '-s', session] + args.pip)
     wrapper = temp / 'wc-run.py'
+    research = not cat                   # 正式 TabICL 單照行原有包裝同判法
+    nonce = uuid.uuid4().hex
     pythonpaths = ['/content/repo'] + ['/content/repo/' + p for p in args.repo_bundle]
     upload_manifest = [(('/content/' + Path(item['path']).name),
                         ['/content/' + p.name for p in parts], item['sha256'])
@@ -1067,7 +1090,8 @@ def _run_job(args, temp, runner):
         f"\nos.makedirs({args.workdir!r}, exist_ok=True)\nos.chdir({args.workdir!r})\n" +
         f"sys.path[:0] = {pythonpaths!r}\nos.environ['PYTHONPATH'] = os.pathsep.join({pythonpaths!r} + [os.environ.get('PYTHONPATH', '')])\n" +
         # 一定要接住回傳值：否則 notebook 會印晒腳本 globals，撞到 regex 之類會炸，計成功都當失敗。
-        f"_ = runpy.run_path({('/content/' + Path(script['path']).name)!r}, run_name='__main__')\n")
+        (done_wrapper('/content/' + Path(script['path']).name, nonce, f'/content/wc_done-{nonce}.json') if research else
+         f"_ = runpy.run_path({('/content/' + Path(script['path']).name)!r}, run_name='__main__')\n"))
     commands.append(['colab', 'exec', '-s', session, '-f', str(wrapper), '--timeout', str(args.timeout)])
     commands.extend([['colab', 'download', '-s', session, remote, local] for remote, local in outputs])
     stop = ['colab', 'stop', '-s', session]
@@ -1089,6 +1113,8 @@ def _run_job(args, temp, runner):
     owned = False
     unverified = False
     stage = 'new'
+    done, infra, finished = None, False, False
+    quota_ok = bool(before) and before.get('balance', 0) > 0      # 讀唔到用量（未登入）或者冇點數：開機失敗唔當基建錯
     try:
         for cmd in commands:
             stage = cmd[1]
@@ -1132,6 +1158,17 @@ def _run_job(args, temp, runner):
                         gpu_503.append(gpu)
                     if not is_503:
                         break
+            elif research and cmd[1] == 'exec':
+                try:
+                    proc = call(cmd, capture_output=True, text=True, timeout=args.timeout + 60)
+                    out = (proc.stdout or '') + (proc.stderr or '')
+                except subprocess.TimeoutExpired as exc:      # CLI 卡死：已收到嘅輸出（可能係 bytes）照搵標記
+                    out = ''.join(x.decode(errors='replace') if isinstance(x, bytes) else x or '' for x in (exc.output, exc.stderr))
+                found = re.search(rf'WC_DONE {nonce} (-?\d+)\b', out)
+                done = int(found.group(1)) if found else None     # 只信標記，唔睇退出碼同錯誤文字
+                if done != 0:
+                    raise RuntimeError(('exec 冇完成標記' if done is None else f'研究腳本退出碼 {done}') + '：' + out[-500:])
+                continue
             else:
                 # 上載係覆寫同一個遠端檔，重試安全；全部傳完仲會對 SHA-256
                 for attempt in range(UPLOAD_ATTEMPTS if cmd[1] == 'upload' else 1):
@@ -1149,18 +1186,28 @@ def _run_job(args, temp, runner):
                 raise RuntimeError(f"{cmd[1]} 失敗：{(proc.stderr or proc.stdout or '')[-500:]}")
         for _, local in outputs:
             results.append(inspect_result(local, getattr(args, 'result_dir', None)))
+        finished = True
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
         error = str(exc)
         if stage == 'new' and not owned and isinstance(exc, (OSError, subprocess.SubprocessError)):
             unverified = True
+        # colab 指令失敗或者冇標記＝基建錯；ValueError 係我哋自己守門，唔算
+        infra = research and not isinstance(exc, ValueError) and (stage != 'new' or quota_ok)
     finally:
+        if research and error is None and not finished:   # 未捕捉例外照樣會停機：提早交出嘅結果唔准寫成功
+            error = '執行中斷（未捕捉例外）'
         execution_ok = error is None
+        if research:                     # 執行結果一有就先交出去，之後先停機同查用量
+            args.result_record = {'session_name': session, 'owned': owned, 'unverified': unverified, 'error_stage': stage if error else None,
+                                  'execution_ok': execution_ok, 'error': error, 'outputs': results, 'outcome': research_outcome(error, done, infra)}
+            executed_error = error
         try:
             proc = call(stop, capture_output=True, text=True, timeout=60) if owned else None
             if proc is not None and proc.returncode:
                 error = (error + '；' if error else '') + '停機失敗（詳情已隱藏）'
         except (OSError, subprocess.SubprocessError) as exc:
             error = (error + '；' if error else '') + f'停機失敗：{type(exc).__name__}'
+    infra = infra or (research and error != executed_error)      # 停機失敗＝基建錯
     after = delegate.read_colab_usage(runner=runner)
     record = {'session_name': session, 'owned': owned, 'unverified': unverified, 'error_stage': stage if error else None, 'ts': started, 'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
               'repo_bundle': args.repo_bundle, 'bundle_sanitized': bundle_sanitized, 'inputs': inputs, 'input_dirs': input_dirs, 'archives': [x[0] for x in archives],
@@ -1168,6 +1215,8 @@ def _run_job(args, temp, runner):
               'gpu_requested': gpu_requested, 'gpu': selected_gpu, 'gpu_503': gpu_503,
               'seconds': round(time.time() - started, 1), 'execution_ok': execution_ok, 'cu_before': before,
               'cu_after': after, 'ok': error is None, 'error': error, 'outputs': results}
+    if research:
+        record['outcome'] = research_outcome(error, done, infra)
     args.result_record = record
     try:
         ledger = delegate.control_root() / 'colab_jobs.jsonl'
