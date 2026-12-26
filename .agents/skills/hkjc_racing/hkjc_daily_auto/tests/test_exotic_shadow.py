@@ -11,6 +11,14 @@ import hkjc_exotic_shadow as shadow
 from hkjc_scratch_status import classify
 
 
+@pytest.fixture(autouse=True)
+def before_receipt_cutover(monkeypatch):
+    """呢批舊測試用 2099 年假賽日；收據規則另外有測試。"""
+    from datetime import date
+    from model_probability import _core
+    monkeypatch.setattr(_core().publication, 'RECEIPT_CUTOVER', date.max)
+
+
 def test_scratch_status_normalization_properties():
     # 只 strip()+upper()；唔刪標點（Opus 2026-12-16：實際只見 WV／WV-A）
     for code in ('WV', 'WV-A', 'WX', 'WX-A', 'SCR'):
@@ -719,3 +727,11 @@ def test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatc
     note = json.loads((meeting / shadow.SKIPPED_NAME).read_text())
     assert note['meeting'] == meeting.name and note['status'] == status
     assert note.get('n_days') == (0 if status == 'insufficient_calibration' else None)
+
+
+def test_unpublished_snapshot_is_never_sealed_after_the_cutover(tmp_path, monkeypatch):
+    from datetime import date
+    from model_probability import _core
+    monkeypatch.setattr(_core().publication, 'RECEIPT_CUTOVER', date(2027, 1, 1))
+    with pytest.raises(AssertionError, match='no_published_snapshot'):
+        test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, {1, 2}, 'insufficient_calibration')

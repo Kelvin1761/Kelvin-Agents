@@ -688,6 +688,13 @@ def run_for_meeting(meeting_dir):
                         continue
                 if not candidates:
                     return {'status': 'no_verified_snapshot'}
+                core = mp._core()
+                if core.publication.requires_receipt(meeting):
+                    # 切換日起只封真係上過板嗰份；較新但發佈失敗嘅快照唔算。
+                    published = core.select_prerace_snapshot(meeting, names=('Prediction_Snapshots',))[0]
+                    candidates = [c for c in candidates if c[1].parent == published]
+                    if not candidates:
+                        return {'status': 'no_published_snapshot'}
                 created, manifest_path, raw, entries, starts = max(candidates, key=lambda x: x[0])
                 if datetime.now(timezone.utc) >= min(starts.values()):
                     return {'status': 'too_late_to_seal'}

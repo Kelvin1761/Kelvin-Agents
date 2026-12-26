@@ -986,6 +986,16 @@ def capture_exotic_shadow_odds(meeting_dir: Path, meeting: dict) -> None:
         log(f"⚠️ HKJC exotic odds capture {meeting_dir.name}: {type(exc).__name__}: {exc}")
 
 
+def seal_prerace_shadows(meeting_dir: Path, snapshot: Path) -> None:
+    """組合同 L200C 對照：只觀察，唔可以阻住評分或者發佈。"""
+    step_exotic_shadow(meeting_dir, "prerace")
+    try:
+        if any(t.kind == "l200c" and not t.decided for t in forward_tracker.FORWARD_TESTS):
+            write_l200c_shadow(meeting_dir, snapshot)
+    except Exception as exc:  # shadow is observational and must not block scoring
+        log(f"⚠️ L200C shadow 寫入失敗：{type(exc).__name__}: {exc}")
+
+
 def step_exotic_shadow(meeting_dir: Path, phase: str) -> None:
     """Best-effort observational seal or settlement; never block the run."""
     try:
@@ -1802,12 +1812,9 @@ def _run_prerace_impl(
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, exc)
         set_control_outcome("failed", reason="prediction_snapshot_failed")
         return EXIT_FAILED
-    step_exotic_shadow(meeting_dir, "prerace")
-    try:
-        if any(t.kind == "l200c" and not t.decided for t in forward_tracker.FORWARD_TESTS):
-            write_l200c_shadow(meeting_dir, snapshot)
-    except Exception as exc:  # shadow is observational and must not block scoring
-        log(f"⚠️ L200C shadow 寫入失敗：{type(exc).__name__}: {exc}")
+    # 發佈收據切換日起，兩個 shadow 要上板成功先封印；之前嘅賽日照舊次序，唔追溯改。
+    if not publication.requires_receipt(meeting_dir):
+        seal_prerace_shadows(meeting_dir, snapshot)
     try:
         with timed_prerace_step("evidence"):
             evidence = record_prediction_decision_if_configured(
@@ -1854,6 +1861,8 @@ def _run_prerace_impl(
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_TEMPORARY, unverified)
         set_control_outcome("partial", reason="publication_receipt_unverified")
         return EXIT_TEMPORARY
+    if publication.requires_receipt(meeting_dir):
+        seal_prerace_shadows(meeting_dir, snapshot)
     with timed_prerace_step("mirror"):
         mirror = mirror_meeting(meeting_dir)
 

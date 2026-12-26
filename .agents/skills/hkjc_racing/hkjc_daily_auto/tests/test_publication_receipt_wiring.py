@@ -26,7 +26,7 @@ def run(tmp_path, monkeypatch):
     folder.mkdir()
     for race in (1, 2):
         (folder / f"01-03 Race {race} 排位表.md").write_text(f"時間: {12 + race}:00\n", encoding="utf-8")
-    now, fail, sent = {}, set(), []
+    now, fail, sent, sealed = {}, set(), [], []
     monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
     monkeypatch.setattr(schedule, "now_local", lambda: now["at"])
     monkeypatch.setattr(schedule, "hk_today", lambda: date(2027, 1, 3))
@@ -34,8 +34,8 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "capture_prerace_odds", lambda *a: {})
     monkeypatch.setattr(schedule, "apply_model_blend", lambda *a: "off")
     monkeypatch.setattr(schedule, "_shadow_deadline", lambda *a: 0)
-    monkeypatch.setattr(schedule, "step_exotic_shadow", lambda *a: None)
-    monkeypatch.setattr(schedule, "write_l200c_shadow", lambda *a: None)
+    monkeypatch.setattr(schedule, "step_exotic_shadow", lambda *a: sealed.append("exotic"))
+    monkeypatch.setattr(schedule, "write_l200c_shadow", lambda _m, snap: sealed.append(snap.name))
     monkeypatch.setattr(schedule, "remind_foreign_horses", lambda *a: None)
     monkeypatch.setattr(schedule, "mirror_meeting", lambda *a: {"status": "ok", "copied": 0})
     monkeypatch.setattr(schedule, "notify", lambda text, **k: sent.append(text) or True)
@@ -53,6 +53,7 @@ def run(tmp_path, monkeypatch):
         return 0, "ok"
 
     def deploy(*_dirs):
+        sealed.append("deploy")
         if "deploy" in fail:
             return 1, "failed"
         payload = {"meta": {"generated_at": "x"}, "races": {"2027-01-03|ShaTin": {"races_by_analyst": {
@@ -82,7 +83,7 @@ def run(tmp_path, monkeypatch):
         fail.update(steps)
         return schedule._run_prerace_impl(state, tmp_path / "state.json", meeting=MEETING, force=True, collect_speedpro=False)
 
-    go.folder, go.state, go.sent, go.now = folder, state, sent, now
+    go.folder, go.state, go.sent, go.now, go.sealed = folder, state, sent, now, sealed
     return go
 
 
@@ -113,6 +114,28 @@ def test_before_the_cutover_a_missing_receipt_only_logs(run, monkeypatch):
     monkeypatch.setattr(schedule.publication, "RECEIPT_CUTOVER", date(2027, 2, 1))
     assert run("11:00", "digest") == schedule.EXIT_OK
     assert not any("收據" in text for text in run.sent)
+
+
+def _open_l200c(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(schedule.forward_tracker, "FORWARD_TESTS", [SimpleNamespace(kind="l200c", decided="")])
+
+
+@pytest.mark.parametrize("step", ["contract", "evidence", "deploy", "digest"])
+def test_shadows_are_sealed_only_after_a_proven_publication(run, monkeypatch, step):
+    _open_l200c(monkeypatch)
+    assert run("11:00", step) != schedule.EXIT_OK
+    assert set(run.sealed) <= {"deploy"}
+    run.sealed.clear()
+    assert run("12:00") == schedule.EXIT_OK
+    assert run.sealed == ["deploy", "exotic", core.select_prerace_snapshot(run.folder)[0].name]
+
+
+def test_before_the_cutover_shadows_keep_their_old_place(run, monkeypatch):
+    _open_l200c(monkeypatch)
+    monkeypatch.setattr(schedule.publication, "RECEIPT_CUTOVER", date(2027, 2, 1))
+    assert run("11:00") == schedule.EXIT_OK
+    assert run.sealed[0] == "exotic" and run.sealed[2] == "deploy"
 
 
 def test_deploy_is_asked_for_the_exact_payload_and_old_copies_are_removed(tmp_path, monkeypatch):

@@ -56,6 +56,20 @@ Benter WIN v2、PLA v2 嘅封印、係數同 evaluator **一個字都冇改**，
 - 人手直接行 orchestrator 或者 `cloudflare_deploy_hook.py` 發佈，唔會有收據（排程入面呢條路本身關咗）。
 - 未做歷史對照索引：要讀本機 run 記錄，雲端冇。10-11、10-28、11-22 三日 31 場維持舊口徑，冇剔除。
 
+## 三、第二位獨立審查必改項：逐項處理
+
+| 必改項 | 結果 |
+|---|---|
+| 1 舊 Benter 帳連校準口徑凍結 | `current_model_races` 保留舊讀法（只睇基礎版本），WIN v2、PLA 舊帳重驗照用；新口徑係另一個 function。測試用改動前 `b2bdccfdc` 喺同一批假檔計出嚟嘅 `f` 對數，相差 ≤1e-9。**今次冇切換 Benter 新 ID**：真係要換，新 ID、`code_version`、`since` 要喺同一個改動一齊換，等本機／Kelvin 拍板 |
+| 2 收據同 immutable 檢查放喺共用揀法 | 喺 `select_prerace_snapshot` 本身，HKJC 限定兼有切換日；所有點名嘅 caller（DSL forward、覆盤、pair autopsy、調查員、健康巡查、fix1213、L200C、shadow monitor）一齊轉。測試跨切換日核對 L200C 一日都冇跌 |
+| 3 冇合資格快照要停 | 切換日起 `SystemExit`，唔再用場次目錄現行檔；切換日之前照舊，避免追溯改 |
+| 4 `walk_forward` | **維持現狀，唔改**：純引擎同混合照舊一齊計，fix1213 同 L200C 每次由頭重算都係同一個口徑。要分開就要另開切換點 |
+| 5 兩個 shadow 封印時間 | 切換日（香港 2027-01-01）起，組合同 L200C shadow 要部署成功兼收據寫好先封；組合 shadow 只封有收據嗰份。之前嘅賽日照舊次序 |
+| 6 測試 | `test_frozen_forward_reading.py`、`test_publication_receipt_wiring.py`、`test_exotic_shadow.py` |
+
+注意：`hkjc_registered_forward.collect_snapshot` 指明 `snapshot_sha256` 時（重驗已封記錄）唔行共用揀法，所以唔查收據；
+Benter 封印（`hkjc_benter_stage2.py:441`）自己按報價截點揀快照，亦冇查收據。兩樣都係已登記口徑，今次冇郁。
+
 ## 上線次序（本機）
 
 1. 獨立 B 級覆核。
