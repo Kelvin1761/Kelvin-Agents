@@ -30,6 +30,10 @@ class ReleaseError(RuntimeError):
     """Raised when a scoped release cannot safely continue."""
 
 
+class StaleReleaseBase(ReleaseError):
+    """The release was stopped before any release-side mutation."""
+
+
 @dataclass(frozen=True)
 class GitStatus:
     repo: str
@@ -321,7 +325,7 @@ def prepare_release(
         ).returncode
         != 0
     ):
-        raise ReleaseError("release branch does not descend from fresh origin/main")
+        raise StaleReleaseBase("release branch does not descend from fresh origin/main")
     stacked = _nul_paths(
         _git(repo, "diff", "--name-only", "-z", f"{rollback_target}...HEAD")
     )
@@ -558,6 +562,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
     except ReleaseError as exc:
         result = {"status": "blocked", "error": str(exc)}
+        if isinstance(exc, StaleReleaseBase):
+            result["error_code"] = "stale_release_base"
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
