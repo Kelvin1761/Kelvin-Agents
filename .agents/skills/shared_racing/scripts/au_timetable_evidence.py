@@ -1,4 +1,5 @@
-"""Read-only AU schedule evidence for diagnostics. No effects on scoring or settlement."""
+"""Read-only AU schedule evidence. No effects on scoring.
+`confirmed_abandoned` 亦係 au_betting 封存注單結算認「逐場取消」嘅唯一證據（AU-2）。"""
 from contextlib import ExitStack
 from datetime import date, datetime
 import json
