@@ -211,6 +211,27 @@ def model_id(platform: str) -> str:
     raise RuntimeError("搵唔到 SCORING_CONTRACT_VERSION")
 
 
+def _model_blend():
+    if str(HKJC_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(HKJC_SCRIPTS))
+    from hkjc_racing_engine import model_blend
+    return model_blend
+
+
+def effective_model_id(logic: dict) -> str:
+    """HKJC 呢場真正出分嘅模型 ID（純引擎／混合）；定義只有 `model_blend.effective_model_id`。矛盾 → ValueError。"""
+    return _model_blend().effective_model_id(logic)
+
+
+def blended_model_id() -> str:
+    return _model_blend().blended_model_id(model_id("hkjc"))
+
+
+def known_model_ids(platform: str) -> set[str]:
+    """而家可以出機率嘅模型 ID。"""
+    return {model_id(platform), blended_model_id()} if platform == "hkjc" else {model_id(platform)}
+
+
 def au_model_epoch() -> str | None:
     """AU golden 最後一次改動嘅 commit 時間（ISO）。冇 git = None。"""
     try:
@@ -221,7 +242,25 @@ def au_model_epoch() -> str | None:
         return None
 
 
+# 校準參數入面嘅記號：純引擎同混合分開 fit。冇記號 = 分拆之前嘅舊檔，兩個模型混埋計，唔可以再用。
+SPLIT_CALIBRATION = "effective_model"
+
+
+def is_split_calibration(params) -> bool:
+    """HKJC 校準（正式檔、封印、已發佈機率）用之前一律問呢度。"""
+    return isinstance(params, dict) and params.get("calibration") == SPLIT_CALIBRATION
+
+
+def effective_model_races(races: list[dict], effective_id: str | None) -> list[dict]:
+    """HKJC 校準用：成場都係同一個有效模型先計，純引擎同混合永遠唔混埋。"""
+    if not effective_id:
+        return []  # 版本記錄矛盾嘅場唔可以互相當同一個模型
+    return [r for r in races if {x.get("effective_id") for x in r["rows"]} == {effective_id}]
+
+
 def current_model_races(races: list[dict], platform: str, mid: str, epoch: str | None) -> list[dict]:
+    """HKJC 呢度只睇基礎版本（純引擎同混合一齊計）：已登記嘅 Benter 帳靠呢個口徑重驗，唔好改。
+    校準同顯示用 `effective_model_races`。"""
     if platform == "hkjc":
         return [r for r in races if r.get("model_ids") == {mid}]
     if not epoch:
@@ -261,7 +300,12 @@ def _hkjc_logic_rows(analysis_dir: Path, race_num: int, *, verified_bytes: bytes
         text = path.read_text(encoding="utf-8")  # 舊 caller 行為不變（Astra 12-17）
     else:
         text = verified_bytes.decode("utf-8")  # 同樣只收 UTF-8（BOM 會令 json 失敗，同 read_text 一致）
-    horses = (json.loads(text).get("horses") or {})
+    logic = json.loads(text)
+    horses = (logic.get("horses") or {})
+    try:
+        effective = effective_model_id(logic)
+    except ValueError:
+        effective = None  # 版本記錄矛盾：唔入任何一套校準
     out = {}
     for key, horse in horses.items():
         auto = (horse or {}).get("python_auto") or {}
@@ -272,11 +316,11 @@ def _hkjc_logic_rows(analysis_dir: Path, race_num: int, *, verified_bytes: bytes
         if auto.get("ability_score_raw") is None:
             continue
         out[n] = {"ability": float(auto["ability_score_raw"]), "model_id": auto.get("scoring_contract_id"),
-                  "name": horse.get("horse_name")}
+                  "effective_id": effective, "name": horse.get("horse_name")}
     return out
 
 
-def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[dict], str]:
+def collect_meeting(platform: str, meeting_dir: Path, core=None, *, legacy_snapshot: bool = False) -> tuple[list[dict], str]:
     """→ (場次 list, 來源標籤)。來源：snapshot / offline / no_results / excluded / unverified_cutoff / no_prerace_snapshot。"""
     from live_record_exclusions import is_excluded
     from wongchoi_paths import SnapshotArchiveOffline
@@ -289,13 +333,22 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     if not results_file:
         return [], "no_results"
     try:
-        snapshot, created, _post = core.select_prerace_snapshot(meeting_dir, platform)
+        snapshot, created, _post = core.select_prerace_snapshot(meeting_dir, platform, legacy_snapshot=True) if legacy_snapshot else core.select_prerace_snapshot(meeting_dir, platform)
     except SnapshotArchiveOffline:
         return [], "offline"
     if _post is None:
         return [], "unverified_cutoff"
     if snapshot is None:
         return [], "no_prerace_snapshot"
+    # 切換日之前冇收據：`published_at` 照舊等於封存時間，唔扮有真發佈時間。
+    published, evidence = created, "created_at"
+    if platform == "hkjc" and not legacy_snapshot and core.publication.requires_receipt(meeting_dir):
+        # 快照同發佈時間要嚟自同一次選擇：分兩次讀，中間多咗張收據就會甲份分數配乙份時間。
+        found = core.published_snapshot(meeting_dir, _post)
+        if found is None:
+            return [], "no_prerace_snapshot"
+        snapshot, created, published = found
+        evidence = "receipt"
     analysis_dir = snapshot
     manifest = Path(snapshot) / "manifest.json"
     snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
@@ -313,26 +366,29 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         else:
             scored = _hkjc_logic_rows(analysis_dir, race_num)
         rows = [{"n": n, "name": s["name"], "ability": float(s["ability"]), "pos": int(actual[n]["placing"]),
-                 "sp": _float(actual[n].get("odds")), "model_id": s["model_id"]}
+                 "sp": _float(actual[n].get("odds")), "model_id": s["model_id"],
+                 "effective_id": s.get("effective_id")}
                 for n, s in sorted(scored.items()) if n in actual]
         # 有結果但冇預測嘅馬 = 預測唔齊，成場唔要（唔好靜靜令 N 細咗）
         if len(rows) < 2 or len(rows) != len(actual):
             continue
         races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
-                      "published_at": created.isoformat() if created else None,
+                      "created_at": created.isoformat() if created else None,
+                      "published_at": published.isoformat() if published else None,
+                      "publication_evidence": evidence,
                       "snapshot_path": str(Path(snapshot).resolve()),
                       "snapshot_manifest_sha256": snapshot_sha256,
                       "model_ids": {x["model_id"] for x in rows}})
     return races, ("snapshot" if snapshot else "meeting_dir")
 
 
-def collect(platform: str, root: Path, until: str | None = None, *, fail_offline: bool = False) -> tuple[list[dict], dict]:
+def collect(platform: str, root: Path, until: str | None = None, *, fail_offline: bool = False, legacy_snapshot: bool = False) -> tuple[list[dict], dict]:
     core = _core()
     races, sources = [], defaultdict(int)
     for m in meeting_list(platform, root):
         if until and m.name[:10] >= until:
             continue
-        got, src = collect_meeting(platform, m, core)
+        got, src = collect_meeting(platform, m, core, legacy_snapshot=True) if legacy_snapshot else collect_meeting(platform, m, core)
         if fail_offline and src == "offline":
             from wongchoi_paths import SnapshotArchiveOffline
             raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
@@ -368,7 +424,7 @@ def _optional_top2(cur, target, platform):
 
 def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str | None, previous: dict | None = None,
           sources: dict | None = None) -> dict:
-    cur = current_model_races(races, platform, mid, epoch)
+    cur = effective_model_races(races, mid) if platform == "hkjc" else current_model_races(races, platform, mid, epoch)
     p = params_before(cur, target, platform)
     ref = params_before(races, target, platform)
     out = {
@@ -390,6 +446,13 @@ def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str
     }
     if p["status"] == "insufficient":
         out["reason"] = "current_model_days_below_warmup" if cur or races else "no_data"
+    if platform == "hkjc":
+        # 頂層 = 純引擎；混合自己一套。未夠暖身就照報 insufficient，唔准借純引擎或者 reference_all_models。
+        blended = blended_model_id()
+        mixed = effective_model_races(races, blended)
+        out["calibration"] = SPLIT_CALIBRATION
+        out["blended"] = {"model_id": blended, "calibration": SPLIT_CALIBRATION, **params_before(mixed, target, platform),
+                          "top2": _optional_top2(mixed, target, platform)}
     if previous and previous.get("model_id") not in (None, mid):
         out["model_changed_from"] = previous.get("model_id")
     return out

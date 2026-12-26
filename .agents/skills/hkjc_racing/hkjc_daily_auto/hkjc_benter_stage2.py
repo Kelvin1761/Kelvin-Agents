@@ -506,7 +506,7 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
             history = json.loads((meeting / 'HKJC_Odds_History.json').read_text(encoding='utf-8'))
             validate_history(history, day, venue)
             model_version = model.model_id('hkjc')
-            prior, _ = model.collect('hkjc', model.default_root('hkjc') if data_root is None else Path(data_root), until=day, fail_offline=True)
+            prior, _ = model.collect('hkjc', model.default_root('hkjc') if data_root is None else Path(data_root), until=day, fail_offline=True, legacy_snapshot=True)
             prior = [r for r in prior if r['date'] < day]
             coef = fit_alpha_beta(records, day, model_version, output.parent)
         except (OSError, ValueError, KeyError, TypeError, SnapshotArchiveOffline) as exc:

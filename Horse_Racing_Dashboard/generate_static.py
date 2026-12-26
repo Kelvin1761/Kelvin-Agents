@@ -49,7 +49,7 @@ from services.au_display_policy import apply_au_display_policy
 from services.au_benter_display import attach_benter
 from services.hkjc_benter_display import attach_hkjc_benter
 from config import AU_ANALYSIS_ROOT, HKJC_ANALYSIS_ROOT
-from services.nba_tracking import TRACKING_START_DATE, _bet_return_picks, _mark_bet_return_pick, ladbrokes_summary
+from services.nba_tracking import TRACKING_START_DATE, _bet_return_picks, _mark_bet_return_pick, _was_written_off, _mark_written_off_days, featured_clv_summary, ladbrokes_summary
 from services.hkjc_insights import (
     export_insights as export_hkjc_insights,
     select_insights as select_hkjc_insights,
@@ -547,7 +547,7 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
         from hkjc_shadow_monitor import _prerace_snapshot
         for analyst, folder in (getattr(meeting, "folder_paths", None) or {}).items():
             try:
-                snapshot, manifest = _prerace_snapshot(Path(folder))
+                snapshot, manifest = _prerace_snapshot(Path(folder), for_board=True)
                 hk_snapshots[analyst] = (snapshot, manifest)
                 shadow = json.loads((Path(folder) / "L200C_Shadow" / snapshot.name / "L200C_Shadow.json").read_text(encoding="utf-8"))
                 if shadow.get("snapshot") != snapshot.name:
@@ -609,8 +609,13 @@ def _upgrade_open_projections(data, *, now=None):
     identities, and never copy ranks, prices on horses, race times or results.
     Already started races and complete fresh projections are immutable here.
     """
-    from services.model_prob_display import race_probabilities
+    from services.model_prob_display import race_probabilities, stale_hkjc_probability
     instant = datetime.now().timestamp() if now is None else now
+
+    def stale(race, region):
+        return region == "hkjc" and any(
+            isinstance(h, dict) and h.get("model_probability") and stale_hkjc_probability(h["model_probability"])
+            for h in race.get("horses") or [])
 
     def upcoming(race):
         start = race.get("start_time")
@@ -648,7 +653,7 @@ def _upgrade_open_projections(data, *, now=None):
             legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "roving_two" or not ticket.get("hk_field")
                                                 or str(ticket.get("hk_race", "")) != str(race.get("race_number", ""))))
         return (upcoming(race) and not race.get("abandoned") and race.get("horses")
-                and (legacy or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
+                and (legacy or stale(race, region) or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
 
     def region_key(value):
         region = str(value or "").lower()
@@ -671,9 +676,16 @@ def _upgrade_open_projections(data, *, now=None):
             for race in races:
                 if upcoming(race) and (meta_bad or race.get("abandoned")
                                        or not race.get("horses") or needs(race, region)):
+                    if region == "hkjc":
+                        item.pop("parlay_preview", None)
+                        if isinstance(meta, dict):
+                            meta.pop("parlay_preview", None)
                     race.pop("exotic_shadow", None)
                     race.pop("au_exotic_shadow", None)
                     race.pop("ticket_preview", None)
+                    if stale(race, region):
+                        for horse in race["horses"]:
+                            horse.pop("model_probability", None)
         if meta_bad:
             continue
         unfinished = {a: [r for r in races if needs(r, region)]
@@ -719,7 +731,20 @@ def _upgrade_open_projections(data, *, now=None):
                                 for n, horse in field.items()):
                             for n, horse in field.items():
                                 horse["model_probability"] = probs[n]
-            _attach_meeting_context(meeting, dict(item), {"races_by_analyst": fresh})
+            fresh_meta = dict(item)
+            _attach_meeting_context(meeting, fresh_meta, {"races_by_analyst": fresh})
+            parlay = fresh_meta.get("parlay_preview")
+            analyst = parlay.get("analyst") if isinstance(parlay, dict) else None
+            all_races = (data.get("races") or {}).get(f"{day}|{venue}", {}).get("races_by_analyst", {}).get(analyst, [])
+            selected = old.get(analyst, [])
+            rebuilt = fresh.get(analyst, [])
+            if (region == "hkjc" and parlay and all_races and len(selected) == len(all_races) == len(rebuilt)
+                    and all(new.get("race_number") == before.get("race_number")
+                            and new.get("start_time") == before.get("start_time")
+                            and not new.get("abandoned") and unchanged_field(before, new)
+                            and not needs(new, region) for before, new in zip(selected, rebuilt))):
+                item["parlay_preview"] = parlay
+                data["races"][f"{day}|{venue}"]["meeting"]["parlay_preview"] = copy.deepcopy(parlay)
             for analyst, races in old.items():
                 for original, new in zip(races, fresh[analyst]):
                     if (new.get("race_number") != original.get("race_number") or new.get("abandoned")
@@ -737,6 +762,11 @@ def _upgrade_open_projections(data, *, now=None):
                         for k in ("exotic_shadow", "au_exotic_shadow"):
                             if k in new:
                                 original[k] = new[k]
+                    if new.get("ticket_preview", {}).get("notice") == "insufficient_calibration":
+                        # 舊版用另一個模型嘅校準計出嚟嘅機率，唔可以繼續掛住。
+                        original.pop("exotic_shadow", None)
+                        for before in original["horses"]:
+                            before.pop("model_probability", None)
                     for before, after in zip(original["horses"], new["horses"]):
                         if after.get("model_probability"):
                             before["model_probability"] = after["model_probability"]
@@ -1138,7 +1168,7 @@ def _merge_sports_feed(cached, fresh, today=None):
     already-published domain snapshot.
     """
     if not isinstance(cached, dict):
-        return fresh
+        cached = {}
     merged = copy.deepcopy(fresh) if isinstance(fresh, dict) else {}
     merged.setdefault("schema_version", cached.get("schema_version", 2))
     merged.setdefault("sports", {})
@@ -1178,11 +1208,28 @@ def _merge_sports_feed(cached, fresh, today=None):
             and "no_validated_nba_combos" in [str(w) for w in (new.get("warnings") or [])]
             and _run_date(new) >= _run_date(old)
         )
+        # Any game this checkout did judge makes its view the authority. Only games it
+        # could not judge keep their already-published BET (2026-12-26: one broken
+        # report hid the "no combo" verdicts and revived the whole day's old BETs).
+        game_status = (new.get("game_status") or {}) if sport == "nba" else {}
+        judged = (any(v in {"recommended", "no_combo", "rejected"} for v in game_status.values())
+                  and _run_date(new) >= _run_date(old))
+        if judged and old_is_good and not expired and _run_date(new) == _run_date(old):
+            unjudged = {tag for tag, v in game_status.items() if v in {"source_missing", "unverified"}}
+            # Row ids are ``nba:<date>:<GAME_TAG>:combo:<n>``.
+            kept_rows = [row for row in old.get("recommendations") or []
+                         if (str(row.get("id") or "").split(":") + ["", "", ""])[2] in unjudged]
+            if kept_rows:
+                new = copy.deepcopy(new)
+                new["recommendations"] = (new.get("recommendations") or []) + copy.deepcopy(kept_rows)
+                new["validation_status"] = "partial"
+                new["warnings"] = (new.get("warnings") or []) + ["preserved_from_live_snapshot:game_not_judged_locally"]
+                merged["sports"][sport] = new
         old_latest = old.get("latest_analysis") or {}
         new_latest = new.get("latest_analysis") or {}
         # A domain-less checkout may publish racing; preserve already verified
         # NBA analysis without restoring any formal BET recommendations.
-        if (sport == "nba" and old_latest.get("games") and not expired
+        if (sport == "nba" and old_latest.get("games") and not expired and not judged
                 and (not new_latest.get("games")
                      or str(old_latest.get("event_date", "")) > str(new_latest.get("event_date", "")))):
             new = copy.deepcopy(new)
@@ -1201,7 +1248,7 @@ def _merge_sports_feed(cached, fresh, today=None):
                 older_report = (game.get("status") == "analysed"
                                 and str(saved.get("analysis_time", "")) > str(game.get("analysis_time", "")))
                 missing_report = game.get("status") in {"awaiting_analysis", "waiting_player_markets", "data_insufficient"}
-                games.append(copy.deepcopy(saved if saved.get("status") == "analysed"
+                games.append(copy.deepcopy(saved if game_status.get(game.get("game_tag")) != "rejected" and saved.get("status") == "analysed"
                                            and (older_report or missing_report) else game))
             if games != new_latest.get("games", []):
                 new = copy.deepcopy(new)
@@ -1228,7 +1275,7 @@ def _merge_sports_feed(cached, fresh, today=None):
                 new["analysis_run_id"] = old["analysis_run_id"]
             merged["sports"][sport] = new
         if (old_is_good and not expired and not firewall_blocked
-                and not no_validated_combos and (not new_is_good or older)):
+                and not no_validated_combos and not judged and (not new_is_good or older)):
             kept = copy.deepcopy(old)
             warnings = list(kept.get("warnings") or [])
             marker = "preserved_from_live_snapshot:local_domain_unavailable_or_older"
@@ -1242,43 +1289,69 @@ def _merge_sports_feed(cached, fresh, today=None):
     old_tracking = (cached_sports.get('nba') or {}).get('tracking')
     fresh_tracking = ((fresh or {}).get('sports', {}).get('nba') or {}).get('tracking')
     nba = merged['sports'].setdefault('nba', {})
-    if fresh_tracking and fresh_tracking.get('status') == 'valid':
+    ledger_only = bool(fresh_tracking and fresh_tracking.get('status') != 'valid' and fresh_tracking.get('no_prediction'))
+    if ledger_only:
+        fresh_tracking = {**copy.deepcopy(old_tracking or fresh_tracking), 'no_prediction': fresh_tracking['no_prediction']}
+    if fresh_tracking and (fresh_tracking.get('status') == 'valid' or ledger_only):
         nba['tracking'] = copy.deepcopy(fresh_tracking)
+        # A formal write-off beats the "keep what was published" rule below.
+        written_off = {tuple(item) for tracking in (old_tracking or {}, fresh_tracking)
+                       for item in tracking.get('no_prediction', [])}
+        nba['tracking']['no_prediction'] = [list(item) for item in sorted(written_off, key=lambda item: (item[0], str(item[1])))]
+
+        def was_written_off(row):
+            return _was_written_off(row, written_off)
+
+        if ledger_only and old_tracking:
+            fresh_tracking = {**fresh_tracking, 'records': [], 'featured_records': [],
+                              'ladbrokes_records': [], 'ladbrokes_activity': [],
+                              'ladbrokes_scanned_days': [], 'ladbrokes_read_ids': [],
+                              'ladbrokes_failed_ids': [], 'ladbrokes_excluded_ids': [],
+                              'ladbrokes_cleared_days': []}
+            nba['tracking']['status'] = 'stale'
+        elif ledger_only:
+            nba['tracking']['status'] = 'partial'
+
         # A different domain's checkout, or later cold archival, must not erase
         # already-published history. Replace a day only when local records exist.
-        record_days = {r.get('day') for r in fresh_tracking.get('records', [])}
+        record_days = {r.get('day') for r in fresh_tracking.get('records', []) if not was_written_off(r)}
         retained = [r for r in (old_tracking or {}).get('records', [])
-                    if r.get('day') not in record_days]
+                    if r.get('day') not in record_days and not was_written_off(r)]
         by_id = {r['id']: r for r in retained}
-        by_id.update({r['id']: r for r in fresh_tracking.get('records', [])})
+        by_id.update({r['id']: r for r in fresh_tracking.get('records', []) if not was_written_off(r)})
         nba['tracking']['records'] = list(by_id.values())
         if retained:
             nba['tracking']['retained_dates'] = sorted({r['day'] for r in retained})
         # EXP-20261110-01 精選 paper bets follow the same non-empty-day rule.
-        featured_days = {r.get('day') for r in fresh_tracking.get('featured_records', [])}
+        featured_days = {r.get('day') for r in fresh_tracking.get('featured_records', []) if not was_written_off(r)}
         featured = {r['id']: r for r in (old_tracking or {}).get('featured_records', [])
-                    if r.get('day') not in featured_days}
-        featured.update({r['id']: r for r in fresh_tracking.get('featured_records', [])})
+                    if r.get('day') not in featured_days and not was_written_off(r)}
+        featured.update({r['id']: r for r in fresh_tracking.get('featured_records', []) if not was_written_off(r)})
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
+        nba['tracking']['featured_clv'] = featured_clv_summary(nba['tracking']['featured_records'])
         bonus_days = {r.get('target_date'): r for r in (old_tracking or {}).get('bet_return_days', [])}
         bonus_days.update({r.get('target_date'): r for r in fresh_tracking.get('bet_return_days', [])})
-        nba['tracking']['bet_return_days'] = sorted(bonus_days.values(), key=lambda r: r.get('target_date', ''))
+        nba['tracking']['bet_return_days'] = _mark_written_off_days(
+            sorted(bonus_days.values(), key=lambda r: r.get('target_date', '')), written_off)
         if 'bet_return_picks' in fresh_tracking:
             # 兩邊候選都合併完先揀，否則舊 feed 補返嘅里程碑單會漏比（EXP-20261222-13）
             def merged_ou(key):
-                fresh_rows = fresh_tracking.get(key) or []
+                fresh_rows = [r for r in fresh_tracking.get(key) or [] if not was_written_off(r)]
                 fresh_ou_days = {r.get('day') for r in fresh_rows}
                 kept = [r for r in (old_tracking or {}).get(key) or [] if r.get('day') not in fresh_ou_days]
-                return sorted(copy.deepcopy(kept + fresh_rows), key=lambda r: r.get('day', ''))
+                return sorted(copy.deepcopy([r for r in kept + fresh_rows if not was_written_off(r)]), key=lambda r: r.get('day', ''))
             over_rows = merged_ou('ou_sgm_over_records')
-            picks = _bet_return_picks(over_rows, nba['tracking']['bet_return_days'])
+            eligible_days = [{**item, 'picks': [p for p in item.get('picks') or []
+                              if not was_written_off({'day': item.get('target_date'), 'game_tag': p.get('game_tag')})]}
+                             for item in nba['tracking']['bet_return_days']]
+            picks = _bet_return_picks(over_rows, eligible_days)
             nba['tracking']['bet_return_picks'] = picks
             nba['tracking']['ou_sgm_over_records'] = _mark_bet_return_pick(over_rows, picks)
             nba['tracking']['ou_sgm_buffer_records'] = merged_ou('ou_sgm_buffer_records')
         lb_fresh_days = (
             set(fresh_tracking.get('ladbrokes_scanned_days', []))
-            | {r.get('day') for r in fresh_tracking.get('ladbrokes_records', [])}
-            | {r.get('day') for r in fresh_tracking.get('ladbrokes_activity', [])}
+            | {r.get('day') for r in fresh_tracking.get('ladbrokes_records', []) if not was_written_off(r)}
+            | {r.get('day') for r in fresh_tracking.get('ladbrokes_activity', []) if not was_written_off(r)}
         )
         if 'ladbrokes_failed_ids' not in fresh_tracking:
             lb_fresh_days -= set(fresh_tracking.get('ladbrokes_failed_days', []))
@@ -1289,29 +1362,36 @@ def _merge_sports_feed(cached, fresh, today=None):
         lb_failed_ids -= set(fresh_tracking.get('ladbrokes_read_ids', []))
         lb_failed_ids = {i for i in lb_failed_ids if not any(i.startswith(f'nba:{day}:') for day in fresh_tracking.get('ladbrokes_cleared_days', []))}
         lb_fresh_ids = (set(fresh_tracking.get('ladbrokes_read_ids', []))
-                        | {r['id'] for r in fresh_tracking.get('ladbrokes_records', [])}
+                        | {r['id'] for r in fresh_tracking.get('ladbrokes_records', []) if not was_written_off(r)}
                         | {r['id'] for r in fresh_tracking.get('ladbrokes_activity', [])})
         lb = {
             r['id']: r for r in (old_tracking or {}).get('ladbrokes_records', [])
             if (r.get('day') not in lb_fresh_days or r.get('id') in lb_failed_ids) and r.get('id') not in lb_fresh_ids
-            and r.get('id') not in fresh_tracking.get('ladbrokes_excluded_ids', [])
+            and r.get('id') not in fresh_tracking.get('ladbrokes_excluded_ids', []) and not was_written_off(r)
         }
-        lb.update({r['id']: r for r in fresh_tracking.get('ladbrokes_records', [])})
+        lb.update({r['id']: r for r in fresh_tracking.get('ladbrokes_records', []) if not was_written_off(r)})
         nba['tracking']['ladbrokes_records'] = sorted(lb.values(), key=lambda r: (r.get('day', ''), r['id']))
         nba['tracking']['ladbrokes_summary'] = ladbrokes_summary(nba['tracking']['ladbrokes_records'])
         lb_record_ids = {r['id'] for r in nba['tracking']['ladbrokes_records']}
         lb_act = {
             r['id']: r for r in (old_tracking or {}).get('ladbrokes_activity', [])
             if (r.get('day') not in lb_fresh_days or r.get('id') in lb_failed_ids) and r.get('id') not in lb_fresh_ids
-            and r.get('id') not in fresh_tracking.get('ladbrokes_excluded_ids', [])
+            and r.get('id') not in fresh_tracking.get('ladbrokes_excluded_ids', []) and not was_written_off(r)
             and (r.get('decision') != 'BET' or r.get('id') in lb_record_ids)
         }
-        lb_act.update({r['id']: r for r in fresh_tracking.get('ladbrokes_activity', [])})
+        lb_act.update({r['id']: r for r in fresh_tracking.get('ladbrokes_activity', []) if not was_written_off(r)})
         nba['tracking']['ladbrokes_activity'] = sorted(lb_act.values(), key=lambda r: (r.get('day', ''), r['id']))
     elif old_tracking:
         nba['tracking'] = copy.deepcopy(old_tracking)
         nba['tracking']['status'] = 'stale'
     if nba.get('tracking'):
+        writeoffs = nba['tracking'].get('no_prediction', [])
+        nba['recommendations'] = [r for r in nba.get('recommendations', [])
+                                  if not _was_written_off(dict(zip(('sport', 'day', 'game_tag'),
+                                      (str(r.get('id') or '').split(':') + ['', '', ''])[:3])), writeoffs)]
+        run_day = _run_date(nba)
+        nba['game_status'] = {tag: ('written_off' if _was_written_off({'day': run_day, 'game_tag': tag}, writeoffs) else state)
+                              for tag, state in (nba.get('game_status') or {}).items()}
         nba['tracking']['inception_date'] = TRACKING_START_DATE
         nba['tracking']['records'] = [r for r in nba['tracking'].get('records', [])
                                       if isinstance(r.get('day'), str) and r['day'] >= TRACKING_START_DATE]

@@ -439,41 +439,90 @@ def export_nba_snapshot(
         )
 
     sportsbet_by_tag = {}
+    invalid_sportsbet_tags = set()
     all_source_files = []
     for path in sorted(analysis_dir.glob("Sportsbet_Odds_*.json")):
         payload = _read_json(path)
-        if _valid_sportsbet_payload(payload, analysis_date):
+        if (_valid_sportsbet_payload(payload, analysis_date)
+                and _sportsbet_tag(path, payload) == path.stem.removeprefix("Sportsbet_Odds_")):
             sportsbet_by_tag[_sportsbet_tag(path, payload)] = path
             all_source_files.append(path.name)
+        else:
+            invalid_sportsbet_tags.add(path.stem.replace("Sportsbet_Odds_", ""))
 
     reports = sorted(analysis_dir.glob("Game_*_Full_Analysis.md"))
     warnings = [] if reports else ["nba_full_analysis_not_found"]
     recommendations = []
+    # One verdict per game, so one game's problem cannot decide the others when this
+    # view is merged with the live one: recommended / no_combo / rejected are answers;
+    # source_missing / unverified mean this checkout could not judge the game.
+    game_status = {tag: "source_missing" for tag in sportsbet_by_tag}
+    game_status.update({tag: "rejected" for tag in invalid_sportsbet_tags})
     for report in reports:
         match = NBA_REPORT_RE.match(report.name)
         if not match:
             continue
         game_tag = match.group(1)
-        sportsbet_path = sportsbet_by_tag.get(game_tag)
-        if not sportsbet_path:
-            warnings.append("missing_matching_sportsbet_json")
-            continue
         sidecar = nba_report_sidecar(report)
         if sidecar.get("schema_version") != NBA_SIDECAR_SCHEMA:
+            if game_tag not in sportsbet_by_tag and game_tag not in invalid_sportsbet_tags:
+                warnings.append("missing_matching_sportsbet_json")
             warnings.append(f"nba_report_validation_failed:{game_tag}")
+            game_status[game_tag] = "rejected"
+            continue
+        sportsbet_path = sportsbet_by_tag.get(game_tag)
+        if not sportsbet_path:
+            invalid = game_tag in invalid_sportsbet_tags
+            if not invalid and sidecar.get("combos") == []:
+                passed, blocks = firewall(report, None)
+                if (passed is True or (passed is None and blocks == ["validator_not_found"])) and nba_report_sidecar(report) == sidecar:
+                    game_status[game_tag] = "no_combo"
+                    all_source_files.append(report.name)
+                    continue
+                if nba_report_sidecar(report) != sidecar or passed is not None or blocks != ["validator_not_found"]:
+                    game_status[game_tag] = "rejected"
+                    warnings.append(f"nba_firewall_blocked:{game_tag}")
+                    continue
+            warnings.append("invalid_matching_sportsbet_json" if invalid else "missing_matching_sportsbet_json")
+            game_status[game_tag] = "rejected" if invalid else "source_missing"
+            continue
+        odds_before = _read_json(sportsbet_path)
+        if (not _valid_sportsbet_payload(odds_before, analysis_date)
+                or _sportsbet_tag(sportsbet_path, odds_before) != game_tag):
+            warnings.append(f"nba_odds_changed_during_validation:{game_tag}")
+            game_status[game_tag] = "rejected"
             continue
         passed, blocks = firewall(report, sportsbet_path)
+        if passed is None and blocks == ["validator_not_found"] and sidecar.get("combos") == []:
+            if _read_json(sportsbet_path) == odds_before and nba_report_sidecar(report) == sidecar:
+                game_status[game_tag] = "no_combo"
+                all_source_files.extend([sportsbet_path.name, report.name])
+                continue
+            game_status[game_tag] = "rejected"
+            warnings.append(f"nba_report_changed_during_validation:{game_tag}")
+            continue
         if passed is None:
             warnings.append(f"nba_firewall_unavailable:{game_tag}")
+            game_status[game_tag] = "unverified" if blocks == ["validator_not_found"] else "rejected"
             continue
         if not passed:
             warnings.append(f"nba_firewall_blocked:{game_tag}")
+            game_status[game_tag] = "rejected"
+            continue
+        if _read_json(sportsbet_path) != odds_before:
+            warnings.append(f"nba_odds_changed_during_validation:{game_tag}")
+            game_status[game_tag] = "rejected"
+            continue
+        if nba_report_sidecar(report) != sidecar:
+            warnings.append(f"nba_report_changed_during_validation:{game_tag}")
+            game_status[game_tag] = "rejected"
             continue
         source_files = [sportsbet_path.name, report.name]
         combos = nba_combos(sidecar, analysis_date, game_tag, source_files)
         # New formal publications are banker-only; older strategies stay available for history.
         if not include_legacy_strategies:
             combos = [row for row in combos if row["id"].endswith(":combo:1")]
+        game_status[game_tag] = "recommended" if combos else "no_combo"
         # Banker-only means one SGM ticket, not an extra single-leg BET.
         game_recs = combos + (_build_nba_bankers(combos) if include_legacy_strategies else [])
         # The page can only tell "today" from "yesterday" by date.  The tip-off
@@ -527,6 +576,7 @@ def export_nba_snapshot(
         "recommendations": recommendations,
         "analysis_cards": analysis_cards,
         "latest_analysis": latest_analysis,
+        "game_status": game_status,
         "source_files": sorted(set(all_source_files)),
         "warnings": list(dict.fromkeys(warnings)),
     }

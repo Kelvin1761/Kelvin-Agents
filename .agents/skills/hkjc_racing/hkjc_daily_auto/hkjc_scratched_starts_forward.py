@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import hashlib
 import json
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -14,6 +15,12 @@ def collect(root, since, today, *, excluded=None):
     """Pair sealed pre-race shadows with official starters; fail closed on gaps."""
     from hkjc_forward_tracker import _meetings, _results_races
     from hkjc_shadow_monitor import _prerace_snapshot
+    core_dir = Path(__file__).resolve().parents[2] / 'shared_racing' / 'race_reflector' / 'scripts'
+    if str(core_dir) not in sys.path:
+        sys.path.insert(0, str(core_dir))
+    from unified_reflector_core import publication
+    from wongchoi_paths import SnapshotArchiveOffline
+    requires_receipt = publication.requires_receipt
 
     days = {}
     for meeting in _meetings(Path(root), since):
@@ -23,7 +30,16 @@ def collect(root, since, today, *, excluded=None):
         results = _results_races(meeting)
         if not results:
             continue
-        snapshot, manifest = _prerace_snapshot(meeting)
+        try:
+            snapshot, manifest = _prerace_snapshot(meeting)
+        except SnapshotArchiveOffline:
+            raise
+        except publication.PublicationUnverified:
+            if not requires_receipt(meeting):
+                raise
+            if excluded is not None:   # 收據補唔返；剔走呢日，唔好令之後每次評估都撞同一日
+                excluded[meeting.name] = 'publication_unverified'
+            continue
         filename = 'HKJC_Scratched_Starts_Shadow.json'
         path = snapshot / filename
         expected = {row['name']: row['sha256'] for row in manifest['files']}

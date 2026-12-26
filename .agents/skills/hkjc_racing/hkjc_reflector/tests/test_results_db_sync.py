@@ -100,3 +100,36 @@ def test_a_meeting_with_no_results_is_reported_not_crashed(tmp_path, monkeypatch
     folder = tmp_path / "meetings" / "2026-09-06_ShaTin"
     folder.mkdir(parents=True)
     assert db.sync_meeting_results(folder)["status"] == "no_results"
+
+
+def test_corrupt_local_result_is_not_reported_as_stored(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: tmp_path / 'db')
+    folder = _meeting(tmp_path, '2026-09-06_ShaTin')
+    next(folder.glob('*全日賽果.json')).write_text('{')
+    with pytest.raises(ValueError):
+        db.sync_meeting_results(folder)
+
+
+def test_canonical_result_without_local_copy_is_already_present(tmp_path, monkeypatch):
+    root = tmp_path / 'db'
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: root)
+    folder = tmp_path / 'meetings' / '2026-09-06_ShaTin'
+    folder.mkdir(parents=True)
+    target = root / 'hkjc results 2026 27' / '2026-09-06' / 'full_day_results.json'
+    target.parent.mkdir(parents=True)
+    target.write_text('{"1":{"results":[]}}')
+    assert db.sync_meeting_results(folder)['status'] == 'already_present'
+    target.write_text('{')
+    with pytest.raises(ValueError):
+        db.sync_meeting_results(folder)
+
+
+def test_local_canonical_copy_must_be_imported(tmp_path, monkeypatch):
+    root = tmp_path / 'db'
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: root)
+    meeting = tmp_path / '2026-09-06_ShaTin'
+    meeting.mkdir()
+    (meeting / 'full_day_results.json').write_text('{"1":{"results":[]}}')
+    assert db.sync_meeting_results(meeting)['status'] == 'ok'
+    assert (root / 'hkjc results 2026 27' / '2026-09-06' / 'full_day_results.json').exists()
+    assert db.sync_meeting_results(meeting)['status'] == 'already_present'

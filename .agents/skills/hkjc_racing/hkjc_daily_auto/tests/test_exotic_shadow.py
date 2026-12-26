@@ -11,6 +11,14 @@ import hkjc_exotic_shadow as shadow
 from hkjc_scratch_status import classify
 
 
+@pytest.fixture(autouse=True)
+def before_receipt_cutover(monkeypatch):
+    """呢批舊測試用 2099 年假賽日；收據規則另外有測試。"""
+    from datetime import date
+    from model_probability import _core
+    monkeypatch.setattr(_core().publication, 'RECEIPT_CUTOVER', date.max)
+
+
 def test_scratch_status_normalization_properties():
     # 只 strip()+upper()；唔刪標點（Opus 2026-12-16：實際只見 WV／WV-A）
     for code in ('WV', 'WV-A', 'WX', 'WX-A', 'SCR'):
@@ -701,3 +709,216 @@ def test_rejected_new_prices_identify_each_race(monkeypatch):
     for _ in range(2):
         shadow.refresh_prices(doc, [snap], datetime.fromisoformat('2026-12-16T14:50:00+08:00'), '2026-12-16')
     assert doc['rejected_new_prices'] == {'1': {'Q': 'invalid_new_price'}, '2': {'Q': 'invalid_new_price'}}
+
+@pytest.mark.parametrize('blended,status', [({1, 2}, 'insufficient_calibration'), ({1}, 'mixed_model_versions')])
+def test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, blended, status):
+    import hashlib
+    import json
+    import model_probability as mp
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    root = meeting / 'Prediction_Snapshots' / 'snapshot'
+    root.mkdir(parents=True)
+    base = mp.model_id('hkjc')
+    def logic(on):
+        traces = {'model_blend_delta': 0.0, 'model_blend_p': .3} if on else {}
+        return {'horses': {str(i): {'horse_name': f'Horse {i}', 'python_auto': {
+                    'scoring_contract_id': base, 'ability_score_raw': 8 - i, **traces}} for i in range(1, 6)},
+                'python_auto_model_blend': {'applied': on}}
+    files = {'Race_Start_Times.sealed.json': {'decision_at': '2099-09-01T04:00:00+00:00', 'races': {
+                 '1': '2099-09-01T15:00:00+08:00', '2': '2099-09-01T15:30:00+08:00'}},
+             **{f'Race_{n}_Logic.json': logic(n in blended) for n in (1, 2)}}
+    entries = []
+    for name, content in files.items():
+        raw = json.dumps(content).encode()
+        (root / name).write_bytes(raw)
+        entries.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
+    (root / 'manifest.json').write_text(json.dumps({'created_at': '2099-09-01T04:00:00+00:00',
+        'immutable_prediction_snapshot': True, 'files': entries}))
+    engine = [{'date': f'2099-08-{d:02d}', 'meeting': 'm', 'race': 1, 'model_ids': {base}, 'rows': [
+        {'ability': 9. - p, 'pos': p, 'effective_id': base} for p in range(1, 6)]} for d in range(1, 26)]
+    monkeypatch.setattr(mp, 'collect', lambda *a, **k: (engine, None))
+    assert shadow.run_for_meeting(meeting)['status'] == status
+    assert not (meeting / 'HKJC_Exotic_Shadow.json').exists()
+    note = json.loads((meeting / shadow.SKIPPED_NAME).read_text())
+    assert note['meeting'] == meeting.name and note['status'] == status
+    assert note.get('n_days') == (0 if status == 'insufficient_calibration' else None)
+
+
+def test_unpublished_snapshot_is_never_sealed_after_the_cutover(tmp_path, monkeypatch):
+    from datetime import date
+    from model_probability import _core
+    monkeypatch.setattr(_core().publication, 'RECEIPT_CUTOVER', date(2027, 1, 1))
+    with pytest.raises(AssertionError, match='no_published_snapshot'):
+        test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, {1, 2}, 'insufficient_calibration')
+
+
+@pytest.mark.parametrize('minutes,status,search_minutes', [(1, 'sealed', 0), (60, 'too_late_to_seal', 0), (1, 'too_late_to_seal', 59)])
+def test_first_race_starting_during_the_fit_stops_the_seal(tmp_path, monkeypatch, minutes, status, search_minutes):
+    """擬合要成分鐘；開始計嗰陣未開跑，計完先開咗跑，就唔可以當賽前封印。"""
+    import datetime as real
+    import model_probability as mp
+    clock = {'now': real.datetime(2099, 9, 1, 6, 0, tzinfo=real.timezone.utc)}      # 首場 = 香港 15:00 = 07:00 UTC
+
+    class Clock(real.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock['now'].astimezone(tz)
+    monkeypatch.setattr(real, 'datetime', Clock)
+    monkeypatch.setattr(mp, 'params_before', lambda *a: {
+        'status': 'ok', 'fit_until': '2099-08-25', 'n_days': 25, 'a': 0., 'alpha': .08, 'gamma': 1., 'beta_win': .08})
+
+    def slow(training, day, params, model):
+        clock['now'] += real.timedelta(minutes=minutes)
+        return {'model_id': model, 'fit_until': params['fit_until'], 'lambda2': 1., 'lambda3': 1.}
+    monkeypatch.setattr(shadow, 'fit_before', slow)
+    import hkjc_results_db
+    def search(meeting):
+        clock['now'] += real.timedelta(minutes=search_minutes)
+        return None
+    monkeypatch.setattr(hkjc_results_db, 'find_meeting_results_file', search)
+    results = []
+    run = shadow.run_for_meeting
+    monkeypatch.setattr(shadow, 'run_for_meeting', lambda m: results.append(run(m)) or results[-1])
+    with pytest.raises(AssertionError):        # 借用佢砌場次；佢預期係「唔夠樣本」，呢度唔係
+        test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, set(), 'insufficient_calibration')
+    assert results[0]['status'] == status
+    assert bool(list(tmp_path.glob('*/HKJC_Exotic_Shadow.json'))) is (status == 'sealed')
+
+
+def test_incomplete_sealed_timetable_cannot_omit_an_earlier_race(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import model_probability as mp
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    root = meeting / 'Prediction_Snapshots' / 'snapshot'
+    root.mkdir(parents=True)
+    files = {
+        'Race_Start_Times.sealed.json': {'decision_at': '2099-09-01T04:00:00+00:00',
+            'races': {'2': '2099-09-01T15:30:00+08:00'}, 'missing': ['1']},
+        'Race_2_Logic.json': {'horses': {'1': {'python_auto': {'scoring_contract_id': mp.model_id('hkjc')}}}},
+    }
+    entries = []
+    for name, content in files.items():
+        raw = json.dumps(content).encode()
+        (root / name).write_bytes(raw)
+        entries.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
+    (root / 'manifest.json').write_text(json.dumps({'created_at': '2099-09-01T04:00:00+00:00',
+        'immutable_prediction_snapshot': True, 'files': entries}))
+    monkeypatch.setattr(mp, 'collect', lambda *a, **k: ([], {}))
+    monkeypatch.setattr(mp._core().publication, 'requires_receipt', lambda meeting: False)
+    assert shadow.run_for_meeting(meeting)['status'] == 'no_verified_snapshot'
+
+
+def test_old_skip_reason_does_not_hide_new_missing_snapshot(tmp_path):
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    meeting.mkdir()
+    old = meeting / shadow.SKIPPED_NAME
+    old.write_text('{"status": "insufficient_calibration"}')
+    assert shadow.run_for_meeting(meeting)['status'] == 'no_verified_snapshot'
+    assert not old.exists()
+
+
+def test_postrace_retry_keeps_calibration_skip_reason(tmp_path, monkeypatch):
+    import datetime as real
+    test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, {1, 2}, 'insufficient_calibration')
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    base = real.datetime
+    class Clock(base):
+        @classmethod
+        def now(cls, tz=None):
+            return base(2099, 9, 1, 9, tzinfo=real.timezone.utc).astimezone(tz)
+    monkeypatch.setattr(real, 'datetime', Clock)
+    assert shadow.run_for_meeting(meeting)['status'] == 'too_late_to_seal'
+    assert (meeting / shadow.SKIPPED_NAME).exists()
+
+
+def test_snapshot_io_error_preserves_skip_reason(tmp_path, monkeypatch):
+    import json
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    snapshot = meeting / 'Prediction_Snapshots' / 'snapshot'
+    snapshot.mkdir(parents=True)
+    (meeting / shadow.SKIPPED_NAME).write_text('{"status":"insufficient_calibration"}')
+    (snapshot / 'manifest.json').write_text(json.dumps({'created_at': '2099-09-01T04:00:00+00:00', 'immutable_prediction_snapshot': True, 'files': []}))
+    original = Path.read_bytes
+    def read(path):
+        if path.name == 'Race_Start_Times.sealed.json':
+            raise OSError('temporary I/O failure')
+        return original(path)
+    monkeypatch.setattr(Path, 'read_bytes', read)
+    with pytest.raises(OSError):
+        shadow.run_for_meeting(meeting)
+    assert (meeting / shadow.SKIPPED_NAME).exists()
+
+
+def test_fit_rejects_retired_model_even_if_caller_supplies_it():
+    params = {'status': 'ok', 'model_id': 'retired-id', 'fit_until': '2026-12-15'}
+    with pytest.raises(ValueError, match='model version'):
+        shadow.fit_before([], '2026-12-16', params, 'retired-id')
+
+
+def test_first_post_read_error_is_not_missing(tmp_path, monkeypatch):
+    import model_probability as mp
+    meeting = tmp_path / '2026-12-23_ST'
+    meeting.mkdir()
+    card = meeting / 'Race_1_排位表.md'
+    card.write_text('時間：15:00')
+    core = mp._core()
+    assert core.first_post_time(meeting) is not None
+    original = Path.read_text
+    def broken(path, *args, **kwargs):
+        if path == card:
+            raise OSError('EIO')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', broken)
+    with pytest.raises(OSError):
+        core.first_post_time(meeting)
+
+
+def test_mixed_retired_model_fails_closed(tmp_path, monkeypatch):
+    blended = {1}
+    import hashlib
+    import json
+    import model_probability as mp
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    root = meeting / 'Prediction_Snapshots' / 'snapshot'
+    root.mkdir(parents=True)
+    base = mp.model_id('hkjc')
+    def logic(on):
+        traces = {'model_blend_delta': 0.0, 'model_blend_p': .3} if on else {}
+        return {'horses': {str(i): {'horse_name': f'Horse {i}', 'python_auto': {
+                    'scoring_contract_id': base, 'ability_score_raw': 8 - i, **traces}} for i in range(1, 6)},
+                'python_auto_model_blend': {'applied': on}}
+    files = {'Race_Start_Times.sealed.json': {'decision_at': '2099-09-01T04:00:00+00:00', 'races': {
+                 '1': '2099-09-01T15:00:00+08:00', '2': '2099-09-01T15:30:00+08:00'}},
+             **{f'Race_{n}_Logic.json': logic(n in blended) for n in (1, 2)}}
+    entries = []
+    for name, content in files.items():
+        raw = json.dumps(content).encode()
+        (root / name).write_bytes(raw)
+        entries.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
+    (root / 'manifest.json').write_text(json.dumps({'created_at': '2099-09-01T04:00:00+00:00',
+        'immutable_prediction_snapshot': True, 'files': entries}))
+    engine = [{'date': f'2099-08-{d:02d}', 'meeting': 'm', 'race': 1, 'model_ids': {base}, 'rows': [
+        {'ability': 9. - p, 'pos': p, 'effective_id': base} for p in range(1, 6)]} for d in range(1, 26)]
+    monkeypatch.setattr(mp, 'collect', lambda *a, **k: (engine, None))
+    calls = iter([base, 'retired-id'])
+    monkeypatch.setattr(mp, 'effective_model_id', lambda logic: next(calls))
+    with pytest.raises(ValueError, match='unknown model version'):
+        shadow.run_for_meeting(meeting)
+    assert not (meeting / 'HKJC_Exotic_Shadow.json').exists()
+    assert not (meeting / shadow.SKIPPED_NAME).exists()
+
+
+def test_exotic_settles_with_results_database_fallback(tmp_path, monkeypatch):
+    import json
+    import hkjc_results_db as db
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [{'combination': [1, 4], 'model_probability': .1}], 'QP': [], 'TRIO': []})
+    result = tmp_path / 'db' / 'season' / '2026-12-16' / 'full_day_results.json'
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps({'1': {'results': [{'horse_no': str(i), 'horse_name': f'Horse {i}', 'pos': str(i)} for i in (1, 2, 3, 4)]}}))
+    monkeypatch.setattr(db, 'get_season_results_roots', lambda: [tmp_path / 'db'])
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'
+    assert shadow.run_for_meeting(meeting)['status'] == 'settled'

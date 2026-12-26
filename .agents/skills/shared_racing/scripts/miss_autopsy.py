@@ -330,6 +330,8 @@ def autopsy_meeting(platform: str, meeting_dir: Path) -> dict:
     snapshot, _created, _post = core.select_prerace_snapshot(meeting_dir, platform)
     if platform == "hkjc" and _post is None:
         return {**base, "status": "unverifiable", "reason": "缺少首場開跑時間", "races": [], "summary": {}}
+    if platform == "hkjc" and snapshot is None and core.publication.requires_receipt(meeting_dir):
+        return {**base, "status": "unverifiable", "reason": "冇已核實嘅賽前發佈版本", "races": [], "summary": {}}
     analysis_dir = snapshot or meeting_dir
     base["evaluated"] = _evaluated_label(snapshot, meeting_dir)
     results = core.load_structured_results(platform, Path(results_file))

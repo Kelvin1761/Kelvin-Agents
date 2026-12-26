@@ -1242,3 +1242,15 @@ def test_au_run_style_reads_engine_readout_only(tmp_path):
     horses[0].run_style_outlook = None
     _attach_au_run_style(horses, path)
     assert horses[0].run_style_outlook is None
+
+
+def test_older_unreviewed_card_does_not_hide_newer_reviewed_card(monkeypatch):
+    drop = _drop_rule()
+    import services.meeting_detector as md
+    monkeypatch.setattr(md, '_hkjc_has_analysis', lambda paths: True)
+    old = ('2027-01-03', 'ShaTin')
+    new = ('2027-01-06', 'HappyValley')
+    groups = {old: {}, new: {}}
+    assert drop(groups, {new}) == {old}
+    assert drop(groups, {old}) == {old}
+    assert drop(groups, {old, new}) == {old}

@@ -607,7 +607,7 @@ def test_l200c_export_matches_verified_snapshot(tmp_path, monkeypatch):
                                      'last200': {'sub200': [12.4, 12.1], 'd': 0.7}},
                                '2': {'has_value': False, 'l200c_delta': 0}}}}
     target.write_text(json.dumps(payload))
-    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (snapshot, {}))
+    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _, **_kw: (snapshot, {}))
     monkeypatch.setattr(generate_static, '_read_race_start_times', lambda _: ({}, set()))
     monkeypatch.setattr(generate_static, '_read_race_watch', lambda _: {})
     horses = [{'horse_number': 1}, {'horse_number': 2}]

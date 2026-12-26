@@ -211,3 +211,59 @@ def test_changed_field_cannot_carry_any_open_card_data(board, monkeypatch, chang
     generator._upgrade_open_projections(data, now=start-1)
     assert race["horses"] == before
     assert not {"ticket_preview","leader_gap","au_exotic_shadow"} & race.keys()
+
+
+def test_borrowed_probabilities_are_removed_when_the_blend_is_uncalibrated(board, monkeypatch):
+    data, race, t = board
+    meta = data['meetings'][0]
+    meta['venue'], meta['region'] = 'ShaTin', 'hkjc'
+    data["races"]["2026-12-20|ShaTin"] = data["races"].pop("2026-12-20|Bunbury")
+    meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
+    monkeypatch.setattr(generator, "discover_meetings", lambda: [meeting])
+    race["exotic_shadow"] = {"old": True}
+    for horse in race["horses"]:
+        horse["model_probability"] = {"win": .25, "model_id": "engine"}
+    def attach(m, item, payload):
+        for new in payload["races_by_analyst"]["Kelvin"]:
+            new["ticket_preview"] = {"unavailable": True, "notice": "insufficient_calibration"}
+            for horse in new["horses"]:
+                horse.pop("model_probability", None)
+    monkeypatch.setattr(generator, "_attach_meeting_context", attach)
+    generator._upgrade_open_projections(data, now=t - 90)
+    assert race["ticket_preview"]["notice"] == "insufficient_calibration"
+    assert "exotic_shadow" not in race and all("model_probability" not in h for h in race["horses"])
+
+
+@pytest.mark.parametrize("folder_found", [True, False])
+def test_complete_hk_card_with_a_pre_split_probability_is_never_left_on_the_board(board, monkeypatch, folder_found):
+    """舊版投注卡齊晒，但機率係兩個模型混埋 fit：要重砌；本機搵唔到場次都唔可以照掛。"""
+    data, race, t = board
+    meta = data['meetings'][0]
+    meta['venue'], meta['region'] = 'ShaTin', 'hkjc'
+    data["races"]["2026-12-20|ShaTin"] = data["races"].pop("2026-12-20|Bunbury")
+    meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
+    monkeypatch.setattr(generator, "discover_meetings", lambda: [meeting] if folder_found else [])
+    mp = SimpleNamespace(is_split_calibration=lambda p: p.get("calibration") == "effective_model",
+                         known_model_ids=lambda _: ("engine", "blend"))
+    monkeypatch.setattr(model_prob_display, "_mp", lambda: mp)
+    complete = {"pools": {k: {"rows": [1]} for k in ("Q", "QP")}, "fixed": False,
+                "start_at": datetime.fromtimestamp(t, timezone.utc).isoformat()}
+    good = {"win": .25, "model_id": "engine", "calibration": "effective_model"}
+
+    def attach(m, item, payload):
+        for new in payload["races_by_analyst"]["Kelvin"]:
+            new["ticket_preview"] = {"unavailable": True}
+    monkeypatch.setattr(generator, "_attach_meeting_context", attach)
+    race["ticket_preview"] = dict(complete)
+    for horse in race["horses"]:
+        horse["model_probability"] = dict(good)
+    before = deepcopy(race)
+    generator._upgrade_open_projections(data, now=t - 90)
+    assert race == before                                                    # 新校準：唔郁
+    for bad in ({"win": .25, "model_id": "engine"}, {**good, "model_id": "retired"}):
+        race["ticket_preview"] = dict(complete)
+        for horse in race["horses"]:
+            horse["model_probability"] = dict(bad)
+        generator._upgrade_open_projections(data, now=t - 90)
+        assert all("model_probability" not in h for h in race["horses"])
+        assert race.get("ticket_preview") == ({"unavailable": True} if folder_found else None)

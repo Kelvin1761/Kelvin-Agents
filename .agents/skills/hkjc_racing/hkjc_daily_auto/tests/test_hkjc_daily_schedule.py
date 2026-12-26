@@ -1271,3 +1271,105 @@ def test_dashboard_retry_alerts_once_then_finishes_owed_followup(tmp_path, monke
     assert schedule.run_postrace(schedule.load_state(state_path), state_path) == schedule.EXIT_OK
     assert updates == ["pit", "cal"] * 2
     assert "postrace_followup" not in schedule.load_state(state_path)
+
+
+def test_unknown_deploy_failure_is_not_marked_unpublished(tmp_path, monkeypatch):
+    marked = []
+    monkeypatch.setattr(schedule.publication, 'mark_not_published', lambda *args: marked.append(args))
+    schedule.record_not_published(tmp_path, 'attempt', 1, 'connection lost while waiting')
+    assert not marked
+
+
+def test_startup_preserves_prerace_publication_id(tmp_path, monkeypatch):
+    def prerace(*args):
+        schedule.set_control_outcome('succeeded', publication_run_id='published-1')
+        return schedule.EXIT_OK
+    def postrace(*args):
+        schedule.set_control_outcome('dormant')
+        return schedule.EXIT_OK
+    monkeypatch.setattr(schedule, 'run_prerace', prerace)
+    monkeypatch.setattr(schedule, 'run_postrace', postrace)
+    assert schedule.run_startup({}, tmp_path / 'state') == schedule.EXIT_OK
+    assert schedule._CONTROL_OUTCOME['publication_run_id'] == 'published-1'
+
+
+def test_recovery_preserves_catchup_publication_id(tmp_path, monkeypatch):
+    def catchup(*args):
+        schedule.set_control_outcome('succeeded', publication_run_id='catchup-1')
+        return []
+    def recovery(*args):
+        schedule.set_control_outcome('dormant')
+        return schedule.EXIT_OK
+    monkeypatch.setattr(schedule, '_catch_up_fixed', catchup)
+    monkeypatch.setattr(schedule, 'run_recovery', recovery)
+    monkeypatch.setattr(schedule, 'LOCK_WAIT_SECONDS', 0)
+    assert schedule.main(['--mode', 'recovery', '--state-file', str(tmp_path / 'state.json')]) == schedule.EXIT_OK
+    assert schedule._CONTROL_OUTCOME['publication_run_id'] == 'catchup-1'
+
+
+def test_publication_snapshot_exception_is_not_submitted(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'build_dashboard_snapshot', lambda *a: (_ for _ in ()).throw(OSError('disk')))
+    result = schedule._publish_dashboard_meetings_locked(tmp_path)
+    assert result.outcome == 'not_submitted'
+
+
+def test_unverified_settlement_requires_settled_status(tmp_path, monkeypatch):
+    root = tmp_path / 'Prediction_Snapshots' / 'Reverse_Bias'
+    root.mkdir(parents=True)
+    (root / 'reverse_bias_after_R1.json').write_text('{}')
+    monkeypatch.setattr(schedule, 'prediction_snapshot_dir', lambda *a: root.parent)
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (0, '{"status":"no_results"}'))
+    assert not schedule.settle_unverified_shadows(tmp_path, tmp_path / 'state.json')
+
+
+def test_publication_deploy_exception_is_unknown(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, 'build_dashboard_snapshot', lambda *a: tmp_path / 'snapshot')
+    monkeypatch.setattr(schedule, 'deployed_payload_path', lambda *a: tmp_path / 'payload')
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (_ for _ in ()).throw(OSError('connection lost')))
+    assert schedule._publish_dashboard_meetings_locked(tmp_path).outcome == 'unknown'
+
+
+def test_unverified_settlement_retries_scan_error_and_accepts_settled(tmp_path, monkeypatch):
+    root = tmp_path / 'Prediction_Snapshots' / 'Reverse_Bias'
+    root.mkdir(parents=True)
+    (root / 'reverse_bias_after_R1.json').write_text('{}')
+    monkeypatch.setattr(schedule, 'prediction_snapshot_dir', lambda *a: root.parent)
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (0, '{"status":"settled"}'))
+    original = Path.iterdir
+    with monkeypatch.context() as scoped:
+        def broken(path):
+            if path == root:
+                raise OSError('temporary failure')
+            return original(path)
+        scoped.setattr(Path, 'iterdir', broken)
+        assert not schedule.settle_unverified_shadows(tmp_path, tmp_path / 'state.json')
+    assert schedule.settle_unverified_shadows(tmp_path, tmp_path / 'state.json')
+
+
+def test_publication_lock_exception_is_not_submitted(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    @contextmanager
+    def broken():
+        raise OSError('lock unavailable')
+        yield
+    monkeypatch.setattr(schedule, 'publication_lock', broken)
+    assert schedule.publish_dashboard_meetings(tmp_path).outcome == 'not_submitted'
+
+
+def test_failed_reflector_with_existing_report_is_retried(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    (meeting / 'Race_1_Logic.json').write_text('{}')
+    state = {'meetings': {}}
+    state_path = tmp_path / 'state.json'
+    monkeypatch.setattr(schedule, 'HK_RACING', tmp_path)
+    monkeypatch.setattr(schedule, 'hk_today', lambda: date(2026, 12, 23))
+    monkeypatch.setattr(schedule, '_retry_unverified_notices', lambda *a: None)
+    monkeypatch.setattr(schedule, 'benter_retry_meetings', lambda: [])
+    monkeypatch.setattr(schedule, 'step_benter_stage2', lambda *a: None)
+    def failed_reflector(*args, **kwargs):
+        (meeting / 'HKJC_Reflection_Report.md').write_text('old report')
+        return 1, 'EIO'
+    monkeypatch.setattr(schedule, 'run_cmd', failed_reflector)
+    assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
+    assert schedule.pending_postrace_meetings(today=date(2026, 12, 23), state=state) == [meeting]
