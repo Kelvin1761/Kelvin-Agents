@@ -1143,13 +1143,21 @@ def _load_health() -> dict:
 
 
 def _save_health(d: dict) -> None:
-    """原子寫入（tmp＋rename），兩個委派同時寫都唔會寫爛個檔。"""
+    """鎖住合併同寫入，避免較舊嘅模型狀態覆蓋新狀態。"""
+    import fcntl
     path = health_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        with path.with_suffix('.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = _load_health()
+            models = d.setdefault('models', {})
+            for model, value in current.get('models', {}).items():
+                if model not in models or value.get('since', 0) > models[model].get('since', 0):
+                    models[model] = value
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
     except OSError:
         pass
 
@@ -1195,10 +1203,13 @@ def note_run_health(model: str, ok: bool, error: str | None, entries: list[dict]
     if not ok and (caller_fault(error) if fault is None else fault):
         return
     entries = _ledger_entries() if entries is None else entries
-    runs = [e for e in entries if e.get("type") != "grade" and e.get("model") == model
-            and not (not e.get("ok") and e.get("caller_fault", caller_fault(e.get("error"))))]
     state = _load_health()
     models = state.setdefault("models", {})
+    previous = models.get(model, {})
+    recovered_at = previous.get("since", 0) if previous.get("status") == "ok" else 0
+    runs = [e for e in entries if e.get("type") != "grade" and e.get("model") == model
+            and (not recovered_at or (e.get("ts") or 0) > recovered_at)
+            and not (not e.get("ok") and (e.get("caller_fault") or caller_fault(e.get("error"))))]
     was_bad = models.get(model, {}).get("status") == "bad"
     recent = runs[-HEALTH_FAIL_STREAK:]
     if not ok and len(recent) >= HEALTH_FAIL_STREAK and not any(e.get("ok") for e in recent):
@@ -1363,8 +1374,10 @@ def cmd_health(args) -> int:
         if r["status"] == "failed":
             models[model] = {"status": "bad", "since": time.time(), "error": r["detail"][:300], "alerted": True}
         elif r["status"] == "ok":
-            same = [m for m, v in models.items() if v.get("status") == "bad" and _model_base(m) == _model_base(model)]
-            models.update({m: {"status": "ok", "since": time.time()} for m in same})
+            finished_at = r.get("finished_at", time.time())
+            same = [m for m, v in models.items() if v.get("status") == "bad" and _model_base(m) == _model_base(model)
+                    and v.get("since", 0) <= finished_at]
+            models.update({m: {"status": "ok", "since": finished_at} for m in same})
             if same:
                 recovered.append(r["model"])
     _save_health(state)
@@ -1446,7 +1459,8 @@ def _probe_once() -> list[dict]:
                 slug = _probe_slug(argv)
             except Exception:
                 slug = None
-            results.append({"model": label, "slug": slug, "status": status, "detail": "" if rc == 0 else err})
+            results.append({"model": label, "slug": slug, "status": status, "detail": "" if rc == 0 else err,
+                            "finished_at": time.time()})
             print(f"  {label:<9} {status}" + (f"：{err}" if rc else ""))
     return results
 
@@ -1898,6 +1912,7 @@ def cmd_run_gemini(args) -> int:
         return 2
     args._gemini_task = task
     args._quota_tier = None
+    args._quota_failure = False
     cwd = _resolved(Path(args.cd or os.getcwd()))
     if not cwd.is_dir():
         print(f"⛔ --cd 唔存在：{cwd}", file=sys.stderr)
@@ -2012,6 +2027,8 @@ def cmd_run_gemini(args) -> int:
         except OSError as exc:
             print(f"⚠️ 寫唔到輸出檔：{exc}", file=sys.stderr)
     if error and _gemini_quota_error(raw_error or error):
+        args._quota_tier = model_tier
+        args._quota_failure = True
         until = time.time() + max(GEMINI_COOLDOWN, gemini_reset_seconds(raw_error or error) or 0.0)
         try:
             gemini_quota_file(pool).parent.mkdir(parents=True, exist_ok=True)
@@ -2098,7 +2115,7 @@ def _cmd_run(args) -> int:
         if why_not is None:
             result = cmd_run_gemini(args)
             if os.environ.get("WC_MODEL_PROBE") == "1":
-                return result
+                return 3 if getattr(args, "_quota_failure", False) and not getattr(args, "_timed_out", False) else result
             if getattr(args, "_quota_tier", None) == "helium" and role != "b_review" and not getattr(args, "_timed_out", False):
                 hydrogen = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == "hydrogen"]
                 if hydrogen:
@@ -2108,7 +2125,7 @@ def _cmd_run(args) -> int:
                     args._quota_tier = "hydrogen"
             if getattr(args, "_quota_tier", None) != "hydrogen" or getattr(args, "_timed_out", False):      # 逾時唔換人
                 # Neon 跑到一半 429：--no-fallback 講明用唔到就係 3，同開工前冇額度一樣
-                return 3 if getattr(args, "no_fallback", False) and getattr(args, "_quota_tier", None) else result
+                return 3 if getattr(args, "_quota_tier", None) and not getattr(args, "_timed_out", False) else result
             why_not = "Hydrogen 額度暫停"
         fallback = GEMINI_FALLBACK_ROLE.get(role)
         if (fallback is None or getattr(args, "no_fallback", False)

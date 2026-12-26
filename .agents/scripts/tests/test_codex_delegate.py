@@ -1190,6 +1190,17 @@ class HealthTest(unittest.TestCase):
             self.assertEqual(bool(cd.model_is_bad(m)), expected)
             entries += [{"ts": 9, "model": m, "ok": False, "error": "429"}]
 
+    def test_legacy_quota_record_with_false_caller_fault_does_not_count(self):
+        m = "gemini-4-neon-xhigh"
+        entries = [{"ts": 1, "model": m, "ok": False, "caller_fault": False,
+                    "error": "RESOURCE_EXHAUSTED (code 429): Individual quota reached"},
+                   {"ts": 2, "model": m, "ok": False, "error": "crash"}]
+        cd.note_run_health(m, False, "crash", entries)
+        self.assertIsNone(cd.model_is_bad(m))
+        entries.append({"ts": 3, "model": m, "ok": False, "error": "crash"})
+        cd.note_run_health(m, False, "crash", entries)
+        self.assertIsNotNone(cd.model_is_bad(m))
+
     def test_probe_recovers_every_effort_and_never_counts_quota(self):
         """真 cmd_health＋_probe_once，淨係假子程序。"""
         catalog = [f"gemini-{t}-{e}" for t in ("helium", "4-hydrogen", "4-neon") for e in ("low", "medium", "high", "xhigh")]
@@ -1669,6 +1680,7 @@ def test_no_fallback_never_switches_company(tmp_path, monkeypatch, role, tiers, 
 
 def _run_with_agy(tmp_path, monkeypatch, role, agy, *flags):
     """真 cmd_run_gemini，淨係假 agy。回 (退出碼, 試過邊啲模型)。"""
+    monkeypatch.setattr(cd, 'alert', lambda *a: True)
     monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'state'))
     brief = tmp_path / 'brief'
     brief.write_text('task')
@@ -1730,3 +1742,52 @@ def test_route_lists_everyone_usable_and_skips_a_paused_neon(monkeypatch):
     assert (found['role'], found['skipped']) == ('review', [])
     monkeypatch.setattr(cd, 'gemini_paused_until', lambda *a, tier=None, **k: 9e9 if tier == 'neon' else None)
     assert ['b_review', 'gemini'] not in cd.route('review', None, 'normal', None)['available']
+
+
+def test_probe_long_quota_survives_actual_error_truncation(tmp_path, monkeypatch):
+    monkeypatch.setenv('WC_MODEL_PROBE', '1')
+    quota = lambda: (1, json.dumps({'status': 'ERROR', 'error': '429 quota exceeded ' + 'x' * 400}))
+    assert _run_with_agy(tmp_path, monkeypatch, 'third', quota, '--model', 'gemini-4-neon-high')[0] == 3
+
+
+def test_recovery_resets_other_effort_failure_streak(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, 'alert', lambda *a: True)
+    model = 'gemini-4-neon-xhigh'
+    cd._save_health({'models': {model: {'status': 'ok', 'since': 100}}})
+    entries = [{'ts': 1, 'model': model, 'ok': False}, {'ts': 2, 'model': model, 'ok': False},
+               {'ts': 101, 'model': model, 'ok': False}]
+    cd.note_run_health(model, False, 'crash', entries)
+    assert cd.model_is_bad(model) is None
+    entries.append({'ts': 102, 'model': model, 'ok': False})
+    cd.note_run_health(model, False, 'crash', entries)
+    assert cd.model_is_bad(model) is not None
+
+
+def test_probe_does_not_recover_newer_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, 'alert', lambda *a: True)
+    monkeypatch.setattr(cd, 'check_claude_login', lambda: None)
+    monkeypatch.setattr(cd, 'check_model_versions', lambda **kw: [])
+    monkeypatch.setattr(cd, 'nudge_codex_surplus', lambda: None)
+    model = 'gemini-4-neon-xhigh'
+    cd._save_health({'models': {model: {'status': 'bad', 'since': 101, 'error': 'new crash'}}})
+    monkeypatch.setattr(cd, '_probe_once', lambda: [{'model': 'Neon', 'slug': 'gemini-4-neon-low', 'status': 'ok', 'detail': '', 'finished_at': 100}])
+    assert cd.main(['health', '--probe']) == 0
+    assert cd.model_is_bad(model) is not None
+
+
+def test_neon_quota_without_fallback_flag(tmp_path, monkeypatch):
+    quota = lambda: (1, '{"status": "ERROR", "error": "429 quota exceeded"}')
+    assert _run_with_agy(tmp_path, monkeypatch, 'third', quota, '--model', 'gemini-4-neon-high') == (3, ['gemini-4-neon-high'])
+
+
+def test_stale_probe_write_does_not_overwrite_concurrent_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    model = 'gemini-4-neon-xhigh'
+    cd._save_health({'models': {model: {'status': 'bad', 'since': 10}}})
+    stale = cd._load_health()
+    cd._save_health({'models': {model: {'status': 'bad', 'since': 30, 'error': 'new crash'}}})
+    stale['models'][model] = {'status': 'ok', 'since': 20}
+    cd._save_health(stale)
+    assert cd.model_is_bad(model) is not None
