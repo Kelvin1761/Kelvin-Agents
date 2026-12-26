@@ -4765,6 +4765,9 @@ test('NBA 12-23 次序：精選、Bet Return、舊版 SGM、大細 SGM；逐腳�
   const uApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,status:'unavailable'}}}}});
   uApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const uHtml=uApi.renderSportsWorkspace('nba');assert.match(uHtml.slice(uHtml.indexOf('大細高緩衝 SGM · 只揀大（紙上）')),/BOS @ LAL/);
+  const pApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,status:'partial',bet_return_picks:[{...mile,provisional:false}]}}}}});
+  pApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
+  const pHtml=pApi.renderSportsWorkspace('nba');assert.match(pHtml,/當晚最高/);assert.doesNotMatch(pHtml,/顯示上次已保存紀錄/);assert.match(pHtml,/部分資料來源未能讀取/);
   const sApi=loadTemplateFunctions({...data,sports_feed:{sports:{nba:{tracking:{...data.sports_feed.sports.nba.tracking,bet_return_picks:[{...mile,provisional:false,quoted_at:null,compared:['milestone']}]}}}}});
   sApi.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
   const sHtml=sApi.renderSportsWorkspace('nba');assert.match(sHtml,/報價時間待核實/);assert.match(sHtml,/只得一邊有合資格單/);
@@ -5073,4 +5076,25 @@ test('HKJC odds clock identifies its timezone', () => {
   const api = loadTemplateFunctions();
   api.HKJC_RANKING_CACHE['clock'] = {horses: [{horse_number: 1, horse_name: '甲', ability_score: 80, market_win_odds: 3.5, market_odds_captured_at: '2026-11-18T11:15:00+11:00'}], analysis: {}};
   assert.match(api.renderHkjcRanking('clock'), /08:15.*香港/);
+});
+
+test('NBA 核銷 Bet Return 精選顯示核銷並排除統計及連結', () => {
+ const leg={player:'Tester',team:'BOS',market:'pts',ou_line:25.5,side:'over',price:2,p_model:.6,p_fair:.5};
+ for (const state of ['pending','won']) {
+  const pick={day:'2026-12-23',game_tag:'BOS_LAL',state,written_off:true,profit:4,price:5,p_win:.2,p_one_miss:.4,ev:0,ev_return:.2,source:'ou',legs:[leg]};
+  const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking:{status:'valid',records:[],featured_records:[],bet_return_picks:[pick]}}}}});
+  api.setNowForTest(Date.parse('2026-12-22T13:00:00Z'));
+  const html=api.renderSportsWorkspace('nba');
+  const section=html.slice(html.indexOf('🎁 Bet Return 精選（紙上）'),html.indexOf('舊版 SGM（里程碑）'));
+  assert.match(section,/已核銷/); assert.match(section,/0 注已結算/); assert.doesNotMatch(section,/WON|sportsbet\.com\.au/);
+ }
+});
+
+test('Bet Return 舊紀錄已核銷時不提供投注連結',()=>{
+ const pick={platform:'Sportsbet',leg_count:3,game_tag:'A_B',state:'pending',written_off:true,legs:[]};
+ const tracking={status:'valid',records:[],featured_records:[],bet_return_days:[{target_date:'2026-01-01',picks:[pick]}]};
+ const api=loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,sports_feed:{sports:{nba:{tracking}}}});
+ const html=api.renderSportsWorkspace('nba');
+ const section=html.slice(html.indexOf('Bet Return SGM（紙上盤）'),html.indexOf('Bet Return SGM（紙上盤）')+15000);
+ assert.match(section,/已核銷/); assert.doesNotMatch(section,/sportsbet\.com\.au|ladbrokes\.com\.au/);
 });

@@ -5,6 +5,7 @@ script docs/experiments/patches/nba_featured_clv/clv.py (EXP-20261124-71) is the
 checked against: our side's proportional de-vigged probability at the last pre-tip quote of the same
 O/U line captured after publication, minus `p_fair` at the pick; if that line is gone, where the most
 balanced line closed."""
+import math
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -150,9 +151,9 @@ def annotate(records, ledger_root, cache_dir, now_utc=None):
 
 
 def summary(records):
-    items = [r.get('clv') or {} for r in records]
-    same = [c['pp'] for c in items if c.get('status') == 'same_line']
-    moved = [c for c in items if c.get('status') == 'line_moved']
+    items = [r.get('clv') if isinstance(r.get('clv'), dict) else {} for r in records]
+    same = [c['pp'] for c in items if c.get('status') == 'same_line' and isinstance(c.get('pp'), (int, float)) and not isinstance(c['pp'], bool) and math.isfinite(c['pp'])]
+    moved = [c for c in items if c.get('status') == 'line_moved' and isinstance(c.get('our_way'), bool)]
     return {'n': len(same), 'mean_pp': sum(same) / len(same) if same else None,
             'our_way': sum(bool(c['our_way']) for c in moved),
             'against': sum(not c['our_way'] for c in moved),

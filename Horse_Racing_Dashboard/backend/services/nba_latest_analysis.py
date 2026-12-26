@@ -55,7 +55,9 @@ def build_latest_analysis(folder, target_date, firewall, saved_reports=()):
         if (odds.get('target_analysis_date') or odds.get('event_local_date')) != target_date:
             continue
         tag = odds_path.stem.removeprefix('Sportsbet_Odds_')
-        props = odds.get('player_props') or {}
+        props = odds.get('player_props')
+        if not isinstance(props, dict):
+            props = {}
         names = {name for players in props.values() if isinstance(players, dict) for name in players}
         game = {'game_tag': tag, 'event_name': tag.replace('_', ' @ '),
                 'start_time_utc': odds.get('event_start_time'), 'status': 'awaiting_analysis',
@@ -67,8 +69,11 @@ def build_latest_analysis(folder, target_date, firewall, saved_reports=()):
             game.update(status='data_insufficient', status_reason='只有少於三名球員盤口，資料未達完整分析要求。')
         report = folder/f'Game_{tag}_Full_Analysis.md'
         accepted = False
-        if report.is_file():
+        from .multisport_exporter import _sportsbet_tag
+        if report.is_file() and _sportsbet_tag(odds_path, odds) == tag:
             accepted, _ = firewall(report, odds_path)
+            if _read(odds_path) != odds:
+                accepted = False
         if accepted is not True and tag in saved:
             _, report, odds_path, _ = saved[tag]
             odds = _read(odds_path)
@@ -77,7 +82,7 @@ def build_latest_analysis(folder, target_date, firewall, saved_reports=()):
             content = report.read_text(encoding='utf-8')
             sidecar = _read(Path(str(report)+'.market_legs.json'))
             if sidecar.get('report_sha256') == hashlib.sha256(content.encode()).hexdigest():
-                legs = [row for row in sidecar.get('legs', []) if isinstance(row, dict)
+                legs = [row for row in (sidecar.get('legs') or []) if isinstance(row, dict)
                         and _number(row.get('p_final')) and _number(row.get('price'))
                         and 0 <= row['p_final'] <= 1 and row['price'] > 1]
                 markets = [{'player': row.get('player'), 'market': row.get('market'), 'line': row.get('line'),
@@ -86,7 +91,7 @@ def build_latest_analysis(folder, target_date, firewall, saved_reports=()):
                             'expected_value': expected_value(row['p_final'], row['price'])} for row in legs]
                 markets.sort(key=lambda row: (-row['expected_value'], str(row['player']), str(row['market']), row['line']))
                 reviews = []
-                for item in sidecar.get('review_candidates', [])[:3]:
+                for item in (sidecar.get('review_candidates') or [])[:3]:
                     if not isinstance(item, dict) or item.get('analysis_only') is not True or item.get('decision') != 'OBSERVE':
                         continue
                     candidate_legs = item.get('legs')
@@ -105,7 +110,7 @@ def build_latest_analysis(folder, target_date, firewall, saved_reports=()):
                             analysis_time=((sidecar.get('availability') or {}).get('meta', {}).get('availability', {}).get('captured_at')
                                            or sidecar.get('odds_extraction_time')),
                             market_count=len(markets), positive_ev_count=sum(row['expected_value'] > 0 for row in markets),
-                            formal_sgm_count=len(sidecar.get('combos', [])),
+                            formal_sgm_count=len(sidecar.get('combos') or []),
                             diagnostics={k: v for k, v in (sidecar.get('selection_diagnostics') or {}).items() if k not in {'research_shadow', 'research_shadow_error'}}, review_candidates=reviews,
                             player_markets=markets, report_markdown=content[:100000],
                             injuries=(sidecar.get('availability') or {}).get('injuries', {}),

@@ -580,6 +580,25 @@ def _milestone_ticket(day, pick):
             'leg_outcomes': [{'outcome': leg.get('state'), 'actual': leg.get('actual')} for leg in legs]}
 
 
+def _was_written_off(row, no_prediction):
+    return any(day == row.get('day') and (tag is None or tag == row.get('game_tag'))
+               for day, tag in no_prediction)
+
+
+def _mark_written_off_days(days, no_prediction):
+    return [{**d, 'picks': [{**p, 'written_off': True} if _was_written_off(
+        {'day': d.get('target_date'), 'game_tag': p.get('game_tag')}, no_prediction) else p
+        for p in d.get('picks') or []]} for d in days]
+
+
+def featured_clv_summary(records):
+    auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
+    if str(auto) not in sys.path:
+        sys.path.insert(0, str(auto))
+    import nba_featured_clv
+    return nba_featured_clv.summary(records)
+
+
 def _bet_return_picks(records, days):
     """每個賽日一張 Bet Return 精選：大細高緩衝「只揀大」（Kelvin 12-22：大先，細觀望）同里程碑三腳之中，連退款 EV 最高、真報價 ≥2 倍
     （EXP-20261222-13，Kelvin 12-22 批；唯一定義，只睇賽前欄位）。"""
@@ -777,7 +796,18 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
     ladbrokes_seen, ladbrokes_scanned_days, ladbrokes_failed_days = set(), set(), set()
     ladbrokes_read_ids, ladbrokes_failed_ids, ladbrokes_excluded_ids, ladbrokes_cleared_days = set(), set(), set(), set()
-    for day, sources in sorted(folders.items()):
+    no_prediction = []      # 正式核銷：[賽日, 場]；場係 None 即全日
+    ledger_days = set()
+    for path in (ledger_root / 'ledger').glob('????-??-??.jsonl'):
+        day = path.stem
+        try:
+            canonical = datetime.strptime(day, '%Y-%m-%d').date().isoformat() == day
+        except ValueError:
+            continue
+        if canonical and day >= TRACKING_START_DATE and (target_date is None or day == target_date):
+            ledger_days.add(day)
+    for day in sorted(set(folders) | ledger_days):
+        sources = folders.get(day, [])
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
         try:
@@ -792,6 +822,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         except (OSError, ValueError, TypeError, AttributeError):
             warnings.append(f'settlement_unavailable:{day}')
             settlements, actuals = {}, {}
+        no_prediction.extend([day, tag] for tag in sorted(excluded, key=str))
         ladbrokes_excluded_ids.update(f'nba:{day}:{tag}:ladbrokes_sgm' for tag in excluded if tag is not None)
         if None in excluded:
             if day >= '2026-12-04':
@@ -804,7 +835,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         if not cards_only:
             for tag, report, _o, _p in publications:
                 bet_return_reports.setdefault((day, tag), []).append(report)
-        if day >= '2026-12-04':
+        if sources and day >= '2026-12-04':
             ladbrokes_scanned_days.add(day)
             # 「點解揀」用返 Sportsbet production sidecar（同一個模型、同一條腿）—— 同 SGM 卡共用 _why
             reports = {(report.parent.name, tag): report for tag, report, _o, _p in publications}
@@ -1047,7 +1078,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         pass
     result = {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
             'status':'valid' if folders else 'unavailable', 'generated_at':datetime.now(timezone.utc).isoformat(),
-            'covered_dates':sorted(folders), 'records':records,
+            'covered_dates':sorted(folders), 'records':records, 'no_prediction': no_prediction,
             # EXP-20261110-01 大細盤精選 paper bets: kept apart so the ROI board, the steady
             # stop-loss and the SGM views (which all read `records`) never see them.
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',
@@ -1076,8 +1107,13 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     result['sgm_buffer_baseline'] = _sgm_buffer_baseline(roots, ledger_root, result['sgm_buffer_records'])
     result['ou_sgm_buffer_records'] = _with_ladbrokes_price(_ou_sgm_records(roots, 'ou_sgm_buffer_v2.jsonl'), roots)
     over = _ou_sgm_records(roots, 'ou_sgm_over_v1.jsonl')
-    result['bet_return_picks'] = _bet_return_picks(over, result['bet_return_days'])
-    result['ou_sgm_over_records'] = _mark_bet_return_pick(over, result['bet_return_picks'])
+    eligible_over = [r for r in over if not _was_written_off(r, no_prediction)]
+    eligible_days = [{**d, 'picks': [p for p in d.get('picks') or [] if not _was_written_off(
+        {'day': d.get('target_date'), 'game_tag': p.get('game_tag')}, no_prediction)]}
+        for d in result['bet_return_days']]
+    result['bet_return_days'] = _mark_written_off_days(result['bet_return_days'], no_prediction)
+    result['bet_return_picks'] = _bet_return_picks(eligible_over, eligible_days)
+    result['ou_sgm_over_records'] = _mark_bet_return_pick(eligible_over, result['bet_return_picks'])
     result['ou_sgm_ladbrokes_records'] = [{**r, 'book': 'ladbrokes'} for r in _ou_sgm_records(roots, 'ou_sgm_buffer_ladbrokes_v1.jsonl')]
     # Kelvin 2026-12-22：Bet Return 同大細 SGM 每隻腳都要有「點解揀」（只顯示）
     for name in ('bet_return_picks', 'ou_sgm_over_records', 'ou_sgm_buffer_records', 'ou_sgm_ladbrokes_records'):
