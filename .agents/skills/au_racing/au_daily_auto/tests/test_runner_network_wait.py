@@ -196,3 +196,11 @@ def test_finished_wait_leaves_no_record(tmp_path):
     finally:
         N.wait_until_resolvable = original
     assert len(seen) == 1 and not list(tmp_path.iterdir())
+
+
+def test_scheduled_runs_write_blend_receipts(run, tmp_path):
+    """D11：正式排程入口開咗混合收據；程式要真係收到 1。"""
+    plane = tmp_path / "repo/.agents/skills/shared_wong_choi/control_plane.py"
+    plane.write_text("import json, os\nprint('PLANE' + json.dumps(os.environ.get('WC_AU_MODEL_BLEND_LIVE')))\n")
+    for mode in ("morning", "midday", "evening", "evening-analyse"):
+        assert run(mode)[1] == "1"
