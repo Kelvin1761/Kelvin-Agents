@@ -484,6 +484,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
         else:
             settled[key] = r
     days = {}
+    evidence = {}
     seen = set()
     rejected_evidence = 0
     settle_errors = 0
@@ -604,15 +605,30 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
             continue
         seen.add(key)
         days.setdefault(key[0], []).append(delta)
+        evidence.setdefault(key[0], []).append(["/".join(map(str, key)), hashlib.sha256(json.dumps(
+            [r, result], sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()])
     for day in unverifiable_days:
         days.pop(day, None)
     count = len(days)
     path = work_dir / f"au-benter-stage2-{arm}{'-v2' if arm == 'sb_early' else ''}-verdict.json"
     evaluation = None
+    frozen_verdict, broken, late_issues = None, False, 0
     if path.exists():
         evaluation = json.loads(path.read_text(encoding="utf-8"))
-        if rejected_evidence or unverifiable_days or settle_errors:
-            evaluation = None
+        saved = evaluation.get("evidence")
+        if isinstance(saved, dict) and saved:
+            # 只核對當日入選嗰批；截點之後嘅壞資料另外報，唔會推翻已凍結判決。
+            offline = any(day in unverifiable_days for day in saved)
+            broken = any(day not in unverifiable_days and any(row not in evidence.get(day, []) for row in kept)
+                         for day, kept in saved.items())
+            valid = not offline and not broken
+            if valid:
+                late_issues, settle_errors = max(rejected_evidence, settle_errors), 0
+        else:  # 舊凍結檔冇摘要：入選日要齊，其餘照舊口徑
+            broken = not set(evaluation.get("days") or ()) <= set(days) | unverifiable_days
+            valid = not (broken or rejected_evidence or unverifiable_days or settle_errors)
+        if not valid:
+            frozen_verdict, evaluation = evaluation.get("verdict"), None
     elif count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors:
         chosen = sorted(days)[:minimum]
         groups = [days[d] for d in chosen]
@@ -625,16 +641,20 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
         lower = samples[49]
         evaluation = {"verdict": "PASS" if lower > 0 else "FAIL", "lower_95": lower,
                       "mean": statistics.mean(x for group in groups for x in group),
-                      "days": chosen, "bootstrap": 2000, "seed": 20261216}
+                      "days": chosen, "bootstrap": 2000, "seed": 20261216,
+                      "evidence": {d: sorted(evidence[d]) for d in chosen}}
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
             with path.open("x", encoding="utf-8") as f_out:
                 json.dump(evaluation, f_out, ensure_ascii=False, indent=2, allow_nan=False)
         except FileExistsError:
             evaluation = json.loads(path.read_text(encoding="utf-8"))
-    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors,
+    error = "settle_error" if settle_errors else "evidence_missing" if broken else ""
+    ready = evaluation is not None or (count >= minimum and not (rejected_evidence or unverifiable_days or error))
+    return {"count": count, "minimum": minimum, "ready": ready,
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
-            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": "settle_error" if settle_errors else ""}
+            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error,
+            "frozen_verdict": frozen_verdict, "evidence_broken": broken, "late_issues": late_issues}
 
 
 def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
@@ -840,8 +860,12 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
 
 
 def _board_note(test, item):
+    if item.get("frozen_verdict"):
+        return "，".join(filter(None, [item["error"], f"原判決 {item['frozen_verdict']}，證據而家不可核實"]))
     if item["error"]:
         return item["error"]
+    if item.get("late_issues"):
+        return f"判決後新資料異常 {item['late_issues']} 行，唔影響已凍結判決"
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
     verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper") and item.get("verdict") else ""
@@ -874,7 +898,7 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                     "error": f"{test.status_file or test.kind}: {type(exc).__name__}"}
         report[test.key] = item
         alerts = state.setdefault("evidence_alerts", {})
-        if item.get("error") == "evidence_missing":
+        if item.get("error") == "evidence_missing" or item.get("evidence_broken"):
             if test.key not in alerts and push(f"⚠️ Forward 證據缺失：{test.label}（{test.experiment}），凍結判決暫停顯示。") is True:
                 alerts[test.key] = True
         else:

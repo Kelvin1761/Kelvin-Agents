@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
@@ -328,6 +330,52 @@ def test_benter_sb_sixty_warmup_days_zero_delta(tmp_path, monkeypatch):
     assert got['count'] == 60 and got['ready'] and got['verdict'] == 'FAIL' and not got['error']
     verdict = json.loads((tmp_path / 'au-benter-stage2-sb_early-v2-verdict.json').read_text())
     assert verdict['mean'] == verdict['lower_95'] == 0
+
+
+@pytest.mark.parametrize("arm", ["bf_t10", "sb_early"])
+def test_benter_frozen_verdict_keeps_its_own_evidence(tmp_path, monkeypatch, arm):
+    """第九輪 3-forward 第 7 項：入選證據唔見要報警；判決後嘅壞資料唔推翻判決。"""
+    import datetime
+    rows, write = _benter_sb_days(tmp_path, monkeypatch, 4)
+    if arm == "bf_t10":
+        for r in rows:
+            odds = r["source"]
+            r.update(arm=arm, source={
+                "snapshots_path": odds["odds_path"], "snapshots_bytes": 8, "snapshots_sha256": odds["odds_sha256"],
+                "catalogue_path": odds["odds_path"], "catalogue_bytes": 8, "catalogue_sha256": odds["odds_sha256"],
+                "start": r["day"] + "T14:00:00+11:00",
+                "ts": datetime.datetime.fromisoformat(r["day"] + "T13:50:00+11:00").timestamp() * 1000})
+    write()
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    import dataclasses
+    test = dataclasses.replace(_static("benter_stage2" if arm == "bf_t10" else "benter_stage2_sb_early_v2"), minimum=3)
+    pushed = []
+    def check():
+        item = tracker.check(work_dir=tmp_path, push=lambda m: (pushed.append(m), True)[1], tests=(test,))[test.key]
+        return item, json.loads((tmp_path / "board" / "au.json").read_text())["tests"][0]
+    first, _ = check()
+    assert first["done"] and first["verdict"] == "PASS" and len(pushed) == 1
+    frozen = next(tmp_path.glob("au-benter-stage2-*-verdict.json"))
+    content = frozen.read_bytes()
+
+    rows[3]["snapshot_sha256"] = {"manifest.json": "a" * 64}  # 第四日唔喺凍結樣本入面
+    write()
+    late, board = check()
+    assert late["done"] and late["verdict"] == "PASS" and board["status"] == "decided" and "判決後新資料異常 1 行" in board["note"]
+
+    (tmp_path / "AU_Benter_Stage2.jsonl").write_text("")
+    for _ in range(2):
+        gone, board = check()
+    assert gone["error"] == "evidence_missing" and not gone["done"] and gone["frozen_verdict"] == "PASS"
+    assert board["status"] == "error" and "原判決 PASS" in board["note"]
+    assert len(pushed) == 2 and "證據缺失" in pushed[1] and frozen.read_bytes() == content
+
+    old = {k: v for k, v in json.loads(content).items() if k != "evidence"}  # 舊凍結檔冇摘要
+    frozen.write_text(json.dumps(old))
+    assert check()[0]["error"] == "evidence_missing"
+    rows[3]["snapshot_sha256"] = rows[0]["snapshot_sha256"]
+    write()
+    assert check()[0]["done"]
 
 
 def _static(key):
