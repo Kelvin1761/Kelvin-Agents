@@ -75,6 +75,21 @@ def test_parallel_and_budget(env):
     assert q.total() < 1
 
 
+def test_failed_confirmation_batch_cancels_legacy_pending_jobs(env):
+    q, _, _, add = env
+    first = 'dim-confirm-nba-123456789abc-1'
+    second = 'dim-confirm-nba-123456789abc-2'
+    add(first)
+    add(second)
+    path, job = next((p, j) for p, j in q.items('pending') if j['id'] == first)
+    job['error'] = 'remote failure'
+    q.move(path, 'failed', job)
+    assert q.run_once() == 0
+    assert not q.items('pending')
+    cancelled = next(j for _, j in q.items('failed') if j['id'] == second)
+    assert cancelled['cancelled'] and 'batch' in cancelled['error']
+
+
 def test_gates_and_sha(env):
     q, fake, script, add = env
     add('one')

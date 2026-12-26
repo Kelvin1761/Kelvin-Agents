@@ -22,6 +22,7 @@ NAME = {'au': '澳洲馬', 'hkjc': '香港馬', 'nba': 'NBA', 'tennis': '網球'
 NEXT = {
     'confirm': '值得跟：總指揮設計確認實驗（用引擎重跑全部歷史），過咗先問你',
     'more': '未分到：等多啲新賽事或者新資料先再試',
+    'fdr': '批內有線索，只係候選；總指揮決定是否用正式引擎重跑，再問 Kelvin',
     'drop': '呢個做法放低，唔再行同一條路',
     'read': '純分析，冇過關判決：總指揮睇完先決定要唔要開新實驗',
     'fix': '結果判唔到：總指揮要查原因再補跑',
@@ -62,6 +63,10 @@ def verdict(text):
     line = found[-1].upper()
     if re.search(r'REJECT|FAIL|BLOCK|[唔未冇無不]\s*(?:有)?(?:通)?過', line):      # 有任何否定就唔當值得跟
         return 'drop'
+    if 'LORD' in line and '未核' in line:
+        return 'fdr'
+    if '批內 HOLM' in line and '候選' in line:
+        return 'fdr'
     if re.search(r'NEEDS|未分到|分唔到|功效', line):
         return 'more'
     # 淨係「正面字（逐條護欄）」先算；後面仲有其他說明就交人睇
@@ -74,7 +79,9 @@ def collect(root, learning):
     for path in sorted((root / 'judges').glob('*/state.json')):
         d = read(path)
         if isinstance(d, dict) and isinstance(d.get('id'), str) and d.get('status') in ('judged', 'error'):
-            items.append(dict(id=d['id'], key=f"{d['id']}:{d['status']}", domain=DOMAIN.get(d['id'].split('-')[0], 'hkjc'), title=str(d.get('title') or d['id']), text=str(d.get('text', ''))[-2500:],
+            parts = d['id'].split('-')
+            domain = parts[2] if len(parts) > 2 and parts[:2] == ['dim', 'confirm'] else parts[0]
+            items.append(dict(id=d['id'], key=f"{d['id']}:{d['status']}", domain=DOMAIN.get(domain, 'hkjc'), title=str(d.get('title') or d['id']), text=str(d.get('text', ''))[-2500:],
                               next='fix' if d['status'] == 'error' else verdict(str(d.get('text', ''))), step='', at=path.stat().st_mtime))
     for path in sorted((learning / 'dimension_checks').glob('*_daily/*/[!_.]*.json')):
         d = read(path)
@@ -115,7 +122,7 @@ def ask(items, folder):
 
 
 def template(item):
-    meaning = {'confirm': '舊賽事入面見到線索，但未確認，有機會係撞彩。', 'more': '今次量唔到分別，唔等於冇用。', 'drop': '過唔到預先定好嘅標準。',
+    meaning = {'fdr': '批內見到線索，只係候選，仍要由總指揮判斷。', 'confirm': '舊賽事入面見到線索，但未確認，有機會係撞彩。', 'more': '今次量唔到分別，唔等於冇用。', 'drop': '過唔到預先定好嘅標準。',
                'read': '分析已經跑完，冇預設過關標準。', 'fix': '跑完但出唔到可靠判決。'}[item['next']]
     return {'meaning': meaning, 'by': 'python'}
 
@@ -124,8 +131,8 @@ def message(rows, left):
     lines = ['🧭 Colab 結果：即係點、下一步（評分冇改）']
     for r in rows:
         lines += ['', f"▪️ {r['title']}", r['meaning'], f"➡️ {r['next_text']}" + (f"\n　做法：{r['step']}" if r['step'] else '')]
-    waiting = sum(r['next'] in ('confirm', 'fix', 'read') for r in rows)
-    lines += ['', f'要總指揮跟進：{waiting} 項。新實驗唔會自動開，上唔上線由你決定。' + (f'仲有 {left} 項下一條講。' if left else '')]
+    waiting = sum(r['next'] in ('confirm', 'fix', 'read', 'fdr') for r in rows)
+    lines += ['', f'要總指揮跟進：{waiting} 項。合資格維度線索可自動開確認實驗，上唔上線由你決定。' + (f'仲有 {left} 項下一條講。' if left else '')]
     return '\n'.join(lines)
 
 

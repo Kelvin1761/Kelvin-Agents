@@ -473,12 +473,14 @@ class Queue:
             atomic(path, {**item, 'move_to': state})     # 寫完未搬就死機：recover 照搬，唔再計一次數
             os.replace(path, self.root / state / path.name)
 
-    def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
+    def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None, expected_hashes=None):
         args = with_defaults(args)
         pin_head = ''
         if args['repo_bundle'] and not args['repo_commit']:
             pin_head = colab_job.git(Path.cwd(), 'rev-parse', 'HEAD').decode().strip()
         before = hashes(args)
+        if expected_hashes is not None and {x['path']: x['sha256'] for x in before if 'input_dir' not in x} != expected_hashes:
+            raise ValueError('input differs from preregistered hashes')
         if expected_members is not None and [x for x in before if 'input_dir' in x] != expected_members:
             raise ValueError('corpus changed since replay validation')
         args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
@@ -659,6 +661,18 @@ class Queue:
                             break
                         path, job = pending[0]
                         attempted.add(job['id'])
+                        # 舊版供應器可能已同時排入同一批多張；有失敗或同批執行中就唔再開。
+                        match = re.fullmatch(r'(dim-confirm-(?:au|hkjc|nba|tennis)-[0-9a-f]{12})-\d+', job['id'])
+                        if match:
+                            prefix = match.group(1) + '-'
+                            if any((self.root / 'failed').glob(prefix + '*.json')):
+                                job['status'] = 'cancelled'
+                                job['cancelled'] = True
+                                job['error'] = 'cancelled: confirmation batch failed'
+                                self.move(path, 'failed', job)
+                                continue
+                            if any(running['id'].startswith(prefix) for running in futures.values()):
+                                continue
                         now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
                         # Google 實際上只畀我哋同時開一部 T4（2026-12-24 四次拒開）：研究單唔准喺正式時段佔住，亦唔好自己撞自己
                         if uses_gpu(job) and job['args'].get('job_category') not in PRERACE_CATEGORIES and (
