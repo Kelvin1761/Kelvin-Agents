@@ -745,7 +745,9 @@ if not fresh:
     bad = True
 print(f"  {mark} {s.get('backend')}：上次成功 {s.get('last_success')}（{s.get('age_hours')} 鐘前），保留 {s.get('generations')} 代")
 d = s.get("last_drill_ok")
-print(f"  {'✅' if d else '⚠️ '} 還原演練：{'通過' if d else '未做過／失敗'}（{s.get('last_drill_at')}）")
+overdue = s.get("drill_overdue")
+print(f"  {'✅' if d and not overdue else '⚠️ '} 還原演練：{('通過' if d else '未做過／失敗') + ('，但上個星期日之後未做過' if d and overdue else '')}（{s.get('last_drill_at')}）")
+warn = warn or overdue or not d
 if bad:
     raise SystemExit(20)
 if warn:
@@ -754,7 +756,7 @@ PYOFF
   OFF_RC=$?
   case "$OFF_RC" in
     0) ;;
-    10) warn "異地備份未有完成紀錄（睇上面）" ;;
+    10) warn "異地備份或者還原演練未完成（睇上面）" ;;
     20) note_bad "異地加密備份狀態異常（睇上面）" ;;
     *) note_bad "異地加密備份狀態檢查失敗／崩潰（rc=${OFF_RC}）" ;;
   esac

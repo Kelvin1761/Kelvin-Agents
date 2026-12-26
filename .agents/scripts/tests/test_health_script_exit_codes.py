@@ -1,7 +1,9 @@
 """健康.sh: Python crashes (exit 1) must count as note_bad, never warn."""
+import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import pytest
 
@@ -44,3 +46,15 @@ def test_health_script_python_snippets_avoid_exit_code_1(label, body):
     match = body.search(SCRIPT.read_text(encoding="utf-8"))
     assert match, f"missing heredoc {label}"
     assert "SystemExit(1)" not in match.group(1)
+
+
+@pytest.mark.parametrize("extra,rc,mark", [
+    ({"last_drill_ok": True, "drill_overdue": False}, 0, "✅ 還原演練"),
+    ({"last_drill_ok": True, "drill_overdue": True}, 10, "未做過"),
+    ({"last_drill_ok": False, "drill_overdue": False}, 10, "失敗"),
+])
+def test_overdue_restore_drill_is_not_green(extra, rc, mark):
+    body = re.search(r"<<'PYOFF'\n(.*?)\nPYOFF", SCRIPT.read_text(encoding="utf-8"), re.S).group(1)
+    status = {"configured": True, "fresh": True, "last_drill_at": "2026-12-12T18:23:00+00:00"} | extra
+    proc = subprocess.run([sys.executable, "-", json.dumps(status)], input=body, capture_output=True, text=True)
+    assert proc.returncode == rc and mark in proc.stdout, proc.stdout + proc.stderr

@@ -46,8 +46,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HOME = Path.home()
 REPO = Path(__file__).resolve().parents[2]
@@ -692,7 +693,7 @@ def _latest_key(key_file: str | Path) -> str:
 
 def _run_locked(dry_run, cfg, be, sources):
     stored = read_state()
-    identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+    identity = _profile_id(cfg)
     profiles = dict(stored.get("profiles") or {})
     # Legacy state has no key fingerprint: retain it for inspection but do not
     # reuse objects whose encryption key cannot be established.
@@ -884,9 +885,57 @@ def _run_locked(dry_run, cfg, be, sources):
 
 # ---------------------------------------------------------------- drill
 
+def _profile_id(cfg: dict) -> str:
+    return json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+
+
+def drill_overdue(prof: dict, now: datetime | None = None, grace_days: int = 0) -> bool:
+    """最近一個星期日（悉尼）之後有冇成功演練過。健康檢查用 grace_days=1，俾星期日當朝有時間做。"""
+    local = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Australia/Sydney")) - timedelta(days=grace_days)
+    sunday = (local - timedelta(days=local.isoweekday() % 7)).replace(hour=0, minute=0, second=0, microsecond=0)
+    last = prof.get("last_drill") or {}
+    done = prof.get("last_drill_ok_at") or (last.get("at") if last.get("ok") else None)   # 舊紀錄冇 last_drill_ok_at
+    return not done or datetime.fromisoformat(done) < sunday
+
+
+def _record_drill(cfg: dict, report: dict) -> None:
+    # 收尾要同備份用同一把鎖，並重新讀取狀態再合併；唔係演練期間成功提交嘅世代會被舊狀態蓋走。
+    identity = _profile_id(cfg)
+    lock = _lock(wait=True)
+    try:
+        state = read_state()
+        profiles = dict(state.get("profiles") or {})
+        prof = dict(profiles.get(identity) or {})
+        last = prof.get("last_drill") or {}
+        if last.get("ok"):
+            prof.setdefault("last_drill_ok_at", last.get("at"))
+        prof["last_drill"] = report
+        if report["ok"]:
+            prof["last_drill_ok_at"] = report["at"]
+        profiles[identity] = prof
+        merged = {**state, "profiles": profiles}
+        if state.get("profile_id") == identity:      # 頂層只鏡像目前 profile
+            merged |= {k: prof[k] for k in ("last_drill", "last_drill_ok_at") if k in prof}
+        write_state(merged)
+    finally:
+        lock.close()
+
+
 def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = None, sources=None) -> dict:
-    """還原演練：攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。"""
+    """還原演練。中途出錯都要記低呢次嘗試，唔係健康檢查會一直睇住上次嗰個 ✅。"""
     cfg = cfg or load_config()
+    try:
+        report = _drill(n_groups, cfg, seed, sources)
+    except Exception as exc:
+        _record_drill(cfg, {"generation": None, "ok": False, "groups": [], "error": f"{type(exc).__name__}: {exc}"[:300],
+                            "at": datetime.now(timezone.utc).isoformat()})
+        raise
+    _record_drill(cfg, report)
+    return report
+
+
+def _drill(n_groups: int, cfg: dict, seed: int | None, sources) -> dict:
+    """攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。"""
     be = backend_for(cfg["backend"])
     work = Path(tempfile.mkdtemp(prefix="offsite-drill-", dir=_workroot()))
     try:
@@ -933,23 +982,7 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
             shutil.rmtree(out)
         ok = bool(results) and all(r["missing"] == 0 and r["size_mismatch"] == 0 and r["content_mismatch"] == 0
                                    for r in results)
-        report = {"generation": gen, "ok": ok, "groups": results, "at": datetime.now(timezone.utc).isoformat()}
-        identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
-        # 收尾要同備份用同一把鎖，並重新讀取狀態再合併；唔係演練期間成功提交嘅世代會被舊狀態蓋走。
-        lock = _lock(wait=True)
-        try:
-            state = read_state()
-            profiles = dict(state.get("profiles") or {})
-            prof = dict(profiles.get(identity) or {})
-            prof["last_drill"] = report
-            profiles[identity] = prof
-            merged = {**state, "profiles": profiles}
-            if state.get("profile_id") == identity:
-                merged["last_drill"] = report      # 頂層只鏡像目前 profile
-            write_state(merged)
-        finally:
-            lock.close()
-        return report
+        return {"generation": gen, "ok": ok, "groups": results, "at": datetime.now(timezone.utc).isoformat()}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1097,8 +1130,7 @@ def status(now: datetime | None = None) -> dict:
     prof = None
     try:
         cfg = load_config()
-        ident = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
-        prof = (state.get("profiles") or {}).get(ident)
+        prof = (state.get("profiles") or {}).get(_profile_id(cfg))
     except Exception:
         pass
     # 只信目前配置（目的地＋鑰匙）對應嘅 profile；其他 profile／頂層舊狀態一律唔算
@@ -1107,7 +1139,8 @@ def status(now: datetime | None = None) -> dict:
     out = {"configured": CONFIG.exists(), "backend": prof.get("backend"),
            "last_success": prof.get("last_success"), "generations": len(prof.get("generations") or []),
            "last_drill_ok": (drill or {}).get("ok"),
-           "last_drill_at": (drill or {}).get("at")}
+           "last_drill_at": (drill or {}).get("at"),
+           "drill_overdue": drill_overdue(prof, now, grace_days=1)}
     if out["last_success"]:
         age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
         out["age_hours"] = round(age, 1)
@@ -1137,6 +1170,7 @@ def main(argv=None) -> int:
     r.add_argument("--notify", action="store_true", help="失敗推 Telegram（排程用）")
     d = sub.add_parser("drill")
     d.add_argument("--groups", type=int, default=3)
+    d.add_argument("--if-due", action="store_true", help="今個星期（由星期日計）做過就跳過（排程用）")
     d.add_argument("--notify", action="store_true")
     rs = sub.add_parser("restore")
     rs.add_argument("--dest", required=True)
@@ -1163,6 +1197,9 @@ def main(argv=None) -> int:
                     _notify(f"⚠️ 異地備份部分失敗：{len(res['failed_groups'])} 組（{names}）")
                 return 2
         elif a.cmd == "drill":
+            if a.if_due and not drill_overdue((read_state().get("profiles") or {}).get(_profile_id(load_config())) or {}):
+                print("今個星期嘅還原演練已經通過，跳過")
+                return 0
             rep = cmd_drill(a.groups)
             print(json.dumps(rep, ensure_ascii=False, indent=1))
             if not rep["ok"]:

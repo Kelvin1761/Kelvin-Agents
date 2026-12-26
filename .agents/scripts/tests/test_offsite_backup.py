@@ -1083,3 +1083,34 @@ def test_restore_script_blocks_partial_and_reports_failed_health(tmp_path, monke
     (sched / "rc").write_text("0")
     p = run()
     assert p.returncode == 0 and "✅ 還原完成" in p.stdout, p.stdout + p.stderr
+
+
+def test_missed_sunday_drill_is_overdue_until_done(tmp_path, monkeypatch):
+    """12-20 星期日漏做：之後要顯示逾期、下次備份補做；演練中途出錯都要入帳，唔可以繼續睇住舊 ✅。"""
+    import pytest
+    from datetime import datetime, timezone
+    cfg, src = _backup_three_groups(tmp_path, monkeypatch)
+    monkeypatch.setattr(ob, "load_config", lambda: cfg)
+    state = ob.read_state()
+    prof = state["profiles"][state["profile_id"]]
+    prof["last_drill"] = {"ok": True, "at": "2026-12-12T18:23:00+00:00"}      # 悉尼 12-13 星期日 05:23
+    ob.write_state(state)
+    at = lambda d, h=0: datetime(2026, 12, d, h, tzinfo=timezone.utc)  # noqa: E731
+    assert not ob.status(at(19, 22))["drill_overdue"]                         # 星期日當朝，未到期
+    assert ob.drill_overdue(prof, at(19, 22))                                 # 但排程嗰刻要做
+    assert ob.status(at(26))["drill_overdue"]
+    real_get = ob.LocalBackend.get
+
+    def down(self, key, path):
+        raise ob.BackupError("network down")
+    monkeypatch.setattr(ob.LocalBackend, "get", down)
+    with pytest.raises(ob.BackupError):
+        ob.cmd_drill(1, cfg=cfg, sources=[("data", src)])
+    st = ob.status()
+    assert st["last_drill_ok"] is False and st["drill_overdue"]
+    monkeypatch.setattr(ob.LocalBackend, "get", real_get)
+    ob.cmd_drill(1, cfg=cfg, sources=[("data", src)])
+    assert not ob.status()["drill_overdue"]
+    ob.cmd_run(cfg=cfg, sources=[("data", src)])                              # 之後備份唔可以洗走紀錄
+    monkeypatch.setattr(ob, "cmd_drill", lambda *a, **k: pytest.fail("今個星期做過就唔使再做"))
+    assert ob.main(["drill", "--if-due"]) == 0
