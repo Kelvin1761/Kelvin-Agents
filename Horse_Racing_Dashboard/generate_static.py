@@ -36,7 +36,6 @@ from services.meeting_detector import (
     load_meeting_races,
 )
 from services.consensus import find_consensus_horses, find_rating_disagreements, get_betting_suggestions
-from services.summary_importer import compute_side_roi, get_summary_roi
 from services.race_display_metadata import (
     enrich_au_display_metadata as _enrich_au_silks,
     enrich_hkjc_display_metadata as _enrich_hkjc_silks,
@@ -999,19 +998,35 @@ def drop_au_meetings(base_snapshot_path, keys):
     return data
 
 
-def _ensure_region_side_roi(data: dict) -> dict:
-    """HKJC and AU are separate tabs (2026-10-10); each needs its own side
-    breakdowns. Recomputed from the snapshot's own bets so every build mode
-    (full rescan, incremental merge, --from-snapshot) carries them — the
-    incremental paths never re-read the ROI workbooks."""
+# 公開快照嘅 `roi` 只准有公開賽事資料。逐筆投注、本金、派彩同盈虧屬於私人帳本，
+# 只可以經 `/api/roi` 讀（Kelvin 2026-12-26）。白名單：新欄位預設唔公開。
+PUBLIC_ROI_FIELDS = ("hkjc_race_meta",)
+
+
+# 實注紀錄同統計無論藏喺邊一層，都唔可以出公開快照。
+PRIVATE_SNAPSHOT_FIELDS = frozenset({"actual_bets", "actual_stats", "prop_live_bets", "live_stakes_placed"})
+
+
+def _public_roi(payload, top=True):
+    """拆走私人帳本。最頂層 `roi` = 投注帳，只留白名單；其他地方嘅 `roi` 係紙上回報數字，照留。"""
+    if isinstance(payload, list):
+        return [_public_roi(item, False) for item in payload]
+    if not isinstance(payload, dict):
+        return payload
+    result = {}
+    for key, value in payload.items():
+        if key in PRIVATE_SNAPSHOT_FIELDS:
+            continue
+        if key == "roi" and (top or (isinstance(value, dict) and isinstance(value.get("bets"), list))):
+            value = {k: value[k] for k in PUBLIC_ROI_FIELDS if k in value} if isinstance(value, dict) else {}
+        result[key] = _public_roi(value, False)
+    return result
+
+
+def _attach_roi_race_meta(data: dict) -> dict:
     roi = data.get("roi")
     if not isinstance(roi, dict):
         return data
-    bets = [b for b in roi.get("bets") or [] if isinstance(b, dict)]
-    roi["side_roi_by_region"] = {
-        region: compute_side_roi([b for b in bets if b.get("region") == region])
-        for region in ("hkjc", "au")
-    }
     # App 記錄嘅注單冇路程／班次／賽道／騎練；ROI 頁用呢份賽事資料喺瀏覽器配對
     # （2026-11-05）。資料根讀唔到就保留舊嗰份，唔好令 build 失敗。
     try:
@@ -1052,13 +1067,6 @@ def collect_all_data(cache_path=DEFAULT_CACHE_PATH):
         result["meetings"].append(_attach_track_geometry(entry["meeting"]))
         result["races"][entry["meeting_key"]] = entry["races_data"]
         result["consensus"].update(entry["consensus"])
-
-    # Collect ROI data from .numbers summary files
-    try:
-        result["roi"] = get_summary_roi(region=None)
-    except Exception as e:
-        print(f"   ⚠️ ROI data not available: {e}")
-        result["roi"] = {}
 
     result["meta"] = _build_snapshot_meta(result)
     _write_cache(cache_path, updated_entries)
@@ -1758,6 +1766,7 @@ JSON_ONLY_MAX_BYTES = 20 * 1024 * 1024
 
 def pack_for_transport(payload):
     """Packed copy of a snapshot for the JSON file or the page; input untouched."""
+    payload = _public_roi(payload)
     if not isinstance(payload, dict) or "races" not in payload:
         return payload
     packed = dict(_pack_tennis_tracking(payload), races=copy.deepcopy(payload["races"]))
@@ -1906,7 +1915,7 @@ def main():
     apply_au_display_policy(data)
     attach_benter(data, AU_ANALYSIS_ROOT)
     attach_hkjc_benter(data, HKJC_ANALYSIS_ROOT)
-    _ensure_region_side_roi(data)
+    _attach_roi_race_meta(data)
     _ensure_au_venue_profiles(data)
     meeting_count = len(data["meetings"])
     race_count = sum(

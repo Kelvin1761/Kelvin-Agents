@@ -23,6 +23,7 @@ fi
 TIMING_STAGE=""
 TIMING_START=""
 WC_TIMING_WRANGLER_OUTPUT=""
+WC_SNAPSHOT_TMP=""
 timing_start() {
     TIMING_STAGE="$1"
     TIMING_START="$(python3 -c 'import time; print(time.monotonic())' 2>/dev/null || true)"
@@ -41,6 +42,7 @@ timing_exit() {
     local rc=$?
     if [ "$rc" -eq 0 ]; then timing_end ok; else timing_end failed; fi
     if [ -n "$WC_TIMING_WRANGLER_OUTPUT" ]; then rm -f "$WC_TIMING_WRANGLER_OUTPUT" || true; fi
+    if [ -n "$WC_SNAPSHOT_TMP" ]; then rm -rf "$WC_SNAPSHOT_TMP" || true; fi
 }
 trap timing_exit EXIT
 
@@ -190,6 +192,7 @@ fi
 
 rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
+WC_SNAPSHOT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/wc-snapshot.XXXXXX")"
 
 # ⚠️ 排程已經砌好一份 snapshot（剪走已歸檔場次、瘦身、驗證過），會經
 # WC_DASHBOARD_BASE_SNAPSHOT 傳入。以前呢個變數**由頭到尾冇人用**，於是 deploy
@@ -220,7 +223,7 @@ else
     # 226 MiB HTML file this way and correctly tripped the 25 MiB Pages gate.
     # Download + validate the live projection first; failure is safer than an
     # empty, stale or oversized replacement.
-    LIVE_SNAPSHOT="$DIST_DIR/live-dashboard-data.json"
+    LIVE_SNAPSHOT="$WC_SNAPSHOT_TMP/live-dashboard-data.json"
     echo "   🌐 冇指定 scheduler snapshot；保留現時 live dashboard projection"
     "$PYTHON_BIN" scripts/fetch_live_snapshot.py \
         --url "$LIVE_SNAPSHOT_URL" \
@@ -236,7 +239,7 @@ timing_end ok
 # Re-read under the publication lock: reject stale scheduler projections even
 # if they came from a caller that built its snapshot outside the transaction.
 if [ "$BUILD_ONLY" -eq 0 ]; then
-    GUARD_LIVE="$DIST_DIR/guard-live.json"
+    GUARD_LIVE="$WC_SNAPSHOT_TMP/guard-live.json"
     "$PYTHON_BIN" scripts/fetch_live_snapshot.py --url "${LIVE_SNAPSHOT_URL}?cb=$(date +%s)$$" --output "$GUARD_LIVE"
     GUARD_ARGS=()
     if [ "${WC_DASHBOARD_HKJC_REPLACEMENT:-0}" = "1" ]; then
@@ -368,6 +371,8 @@ if [ -d "$SCRIPT_DIR/functions" ]; then
 else
     echo "   ⚠️ 未發現 functions/，Cloudflare sync API 會缺席"
 fi
+
+"$PYTHON_BIN" scripts/check_dist_privacy.py "$DIST_DIR"
 
 if [ "$BUILD_ONLY" -eq 1 ]; then
     echo "🧪 已完成 build-only；未推送到 Cloudflare"

@@ -1,4 +1,6 @@
+import copy
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -525,29 +527,31 @@ class TrackGeometryPayloadTests(unittest.TestCase):
         self.assertNotIn("track_geometry", generate_static._attach_track_geometry(stale))
 
 
-class RegionRoiTests(unittest.TestCase):
-    """HKJC and AU are separate tabs; each needs its own side breakdowns,
-    in every build mode (incremental merges never re-read the workbooks)."""
+class PublicRoiTests(unittest.TestCase):
+    """公開快照同頁面唔准帶任何投注金額（Kelvin 2026-12-26）。"""
 
-    def test_side_roi_is_recomputed_per_region_from_bets(self):
-        def bet(region, venue, profit):
-            return {"region": region, "venue": venue, "distance": "1200", "race_class": "C4",
-                    "track_type": "草地", "jockey": "J", "trainer": "T",
-                    "status": "won" if profit > 0 else "lost", "stake": 1.0,
-                    "payout": 1.0 + profit if profit > 0 else 0.0, "net_profit": profit}
-        data = {"roi": {"bets": [bet("hkjc", "Sha Tin", 2.0), bet("au", "Randwick", -1.0),
-                                 bet("hkjc", "Happy Valley", -1.0)]}}
-        generate_static._ensure_region_side_roi(data)
-        by_region = data["roi"]["side_roi_by_region"]
-        hk_venues = json.dumps(by_region["hkjc"]["by_venue"], ensure_ascii=False)
-        au_venues = json.dumps(by_region["au"]["by_venue"], ensure_ascii=False)
-        self.assertIn("Sha Tin", hk_venues)
-        self.assertNotIn("Randwick", hk_venues)
-        self.assertIn("Randwick", au_venues)
-        self.assertNotIn("Sha Tin", au_venues)
+    ROI = {"bets": [{"horse_name": "私人馬", "stake": 987.65, "net_profit": -987.65}],
+           "running_profit": [{"profit": -987.65}], "daily_breakdown": [{"stake": 987.65}],
+           "total_stake": 987.65, "side_roi_by_region": {"au": {}}, "新欄位": 987.65,
+           "hkjc_race_meta": {"2026-12-26|shatin|1": {"d": 1200}}}
 
-    def test_missing_roi_is_left_alone(self):
-        self.assertEqual(generate_static._ensure_region_side_roi({"roi": {}})["roi"]["side_roi_by_region"]["hkjc"]["by_venue"], [])
+    def test_snapshot_file_drops_private_bets_carried_by_an_old_snapshot(self):
+        for extra in ({}, {"meetings": [], "races": {}, "consensus": {}}):
+            with self.subTest(extra=bool(extra)), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "d.json"
+                payload = dict(extra, roi=copy.deepcopy(self.ROI))
+                generate_static._write_json(path, payload)
+                body = path.read_text(encoding="utf-8")
+                self.assertNotIn("987.65", body)
+                self.assertNotIn("私人馬", body)
+                self.assertEqual(json.loads(body)["roi"], {"hkjc_race_meta": self.ROI["hkjc_race_meta"]})
+                self.assertEqual(payload["roi"], self.ROI)
+
+    def test_no_numbers_workbook_is_tracked(self):
+        root = Path(generate_static.__file__).resolve().parents[1]
+        tracked = subprocess.run(["git", "ls-files", "--", "*.numbers"], cwd=root,
+                                 capture_output=True, text=True, check=True).stdout
+        self.assertEqual(tracked, "")
 
 
 if __name__ == "__main__":

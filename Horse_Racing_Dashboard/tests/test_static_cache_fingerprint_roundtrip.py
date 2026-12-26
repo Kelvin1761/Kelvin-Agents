@@ -44,7 +44,6 @@ def test_actual_collector_reuses_unchanged_and_refreshes_changed_inputs(tmp_path
     with patch.object(G,'discover_meetings',return_value=[meeting]), \
          patch.object(G,'_collect_meeting',side_effect=collect), \
          patch.object(G,'_attach_track_geometry',side_effect=lambda m:m), \
-         patch.object(G,'get_summary_roi',return_value={}) as roi, \
          patch.object(G,'datetime',Clock):
         cold=G.collect_all_data(cache)
         warm=G.collect_all_data(cache)
@@ -54,5 +53,4 @@ def test_actual_collector_reuses_unchanged_and_refreshes_changed_inputs(tmp_path
         changed=G.collect_all_data(cache)
         assert calls==['MAIDEN','GROUP 2 CHANGED']
         assert changed['races']['2026-08-05|Fixture']['races_by_analyst']['Kelvin'][0]['race_class']=='GROUP 2 CHANGED'
-        assert roi.call_count==3
     assert copy.deepcopy(cold)==warm

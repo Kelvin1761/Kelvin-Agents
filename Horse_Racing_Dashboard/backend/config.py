@@ -48,9 +48,10 @@ if hkjc_racing_is_relocated():
 HKJC_SKILLS = ANTIGRAVITY_ROOT / ".agents" / "skills" / "hkjc_racing"
 AU_SKILLS = ANTIGRAVITY_ROOT / ".agents" / "skills" / "au_racing"
 
-# ROI files
-HKJC_ROI_PATH = HKJC_SKILLS / "HK Horse Race Summary.numbers"
-AU_ROI_PATH = AU_SKILLS / "AU Horse Race Summary.numbers"
+# 私人投注表：只留本機，唔准入 Git（repo 係公開）或者公開快照（Kelvin 2026-12-26）
+PRIVATE_SUMMARY_DIR = Path.home() / "WongChoiData" / "private" / "summary"
+HKJC_ROI_PATH = PRIVATE_SUMMARY_DIR / "HK Horse Race Summary.numbers"
+AU_ROI_PATH = PRIVATE_SUMMARY_DIR / "AU Horse Race Summary.numbers"
 
 # Database
 DB_PATH = Path(__file__).parent / "db" / "dashboard.db"

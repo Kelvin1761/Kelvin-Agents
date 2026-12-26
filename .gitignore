@@ -174,3 +174,6 @@ au_refit_argmax.json
 au_refit_consensus.json
 .video_env/
 mahjong_edit/
+
+# 私人投注表（Kelvin 2026-12-26）
+*.numbers

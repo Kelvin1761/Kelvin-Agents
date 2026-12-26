@@ -31,7 +31,8 @@
  */
 
 // v3: added the /analysis/ runtime cache (rule 2b).
-const CACHE_VERSION = "wongchoi-v3";
+// v4: purge every previously cached shell once.
+const CACHE_VERSION = "wongchoi-v4";
 const PRECACHE = [
   "./",
   "./manifest.webmanifest",

@@ -18,8 +18,9 @@ from numbers_parser import Document
 # Paths
 SCRIPT_DIR = Path(__file__).resolve().parent
 ANTIGRAVITY_ROOT = SCRIPT_DIR.parent
-AU_ROI_PATH = ANTIGRAVITY_ROOT / ".agents" / "skills" / "au_racing" / "AU Horse Race Summary.numbers"
-HK_ROI_PATH = ANTIGRAVITY_ROOT / ".agents" / "skills" / "hkjc_racing" / "HK Horse Race Summary.numbers"
+PRIVATE_SUMMARY_DIR = Path.home() / "WongChoiData" / "private" / "summary"  # 唔准入 Git
+AU_ROI_PATH = PRIVATE_SUMMARY_DIR / "AU Horse Race Summary.numbers"
+HK_ROI_PATH = PRIVATE_SUMMARY_DIR / "HK Horse Race Summary.numbers"
 
 # AU ROI columns: Date(0), 馬場(1), 賽事編號(2), Class(3), Range(4), Horse Number(5), 馬匹名稱(6), 投注本金(7), 位置賠率(8), Final Result(9), 總派彩回報(10), 單場淨利潤(11)
 AU_COLS = {
