@@ -403,10 +403,10 @@ def finite(x):
         return False
 
 
-def job_problem(path):
+def job_problem(path, item=None):
     """pending 單有冇壞到隊列排唔到位；None = 冇問題。內容合唔合規矩照由 validate_job 判。"""
     try:
-        j = json.loads(path.read_text(encoding='utf-8'))
+        j = json.loads(path.read_text(encoding='utf-8')) if item is None else item
         json.dumps(j, ensure_ascii=False).encode('utf-8')      # 寫唔返落盤嘅字元，之後搬單會爆
     except (ValueError, RecursionError) as exc:
         return f'讀唔到內容（{type(exc).__name__}）'
@@ -430,7 +430,7 @@ def input_signature(args):
         return None
     try:
         stats = [os.stat(Path(p).expanduser()) for p in [args['script'], *args['input']]]
-    except (OSError, KeyError, TypeError):
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError):
         return None
     return tuple((x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns) for x in stats)
 
@@ -476,12 +476,15 @@ class Queue:
         result = []
         for p in sorted((self.root / state).glob('*.json')):
             try:
-                if state == 'pending' and job_problem(p):      # quarantine() 會搬走；喺度唔好拖冧成轉
+                item = json.loads(p.read_text(encoding='utf-8'))
+                if state == 'pending' and job_problem(p, item):
                     continue
-                result.append((p, json.loads(p.read_text())))
+                result.append((p, item))
             except FileNotFoundError:
                 continue
             except (ValueError, RecursionError) as exc:        # 其他狀態壞咗照停隊列（可能仲有機開緊），但要講明邊個檔
+                if state == 'pending':
+                    continue
                 raise ValueError(f'{state}/{p.name} 讀唔到（{type(exc).__name__}）') from exc
         return result
 
@@ -502,23 +505,39 @@ class Queue:
                 old = old if isinstance(old, dict) else {}
                 charges = old.get('charges') if isinstance(old.get('charges'), list) else []
                 name, prior = p.stem, self.root / 'failed' / p.name
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                previous = next((x for x in (self.root / 'failed').glob(p.stem + '-bad-*.json')
+                                 if (weekly_scorecard.read(x) or {}).get('quarantine_hash') == digest
+                                 and (weekly_scorecard.read(x) or {}).get('original_id') == p.stem
+                                 and not (self.root / 'quarantine' / x.name).exists()), None)
                 # 上次寫完記錄未搬檔就死機：沿用嗰張記錄，唔好通知同計數兩次
-                halfway = (weekly_scorecard.read(prior) or {}).get('quarantined') is True and not (self.root / 'quarantine' / p.name).exists()
-                if prior.exists() and not halfway:
+                record = weekly_scorecard.read(prior) or {}
+                halfway = (record.get('quarantined') is True and record.get('original_id') == p.stem
+                           and record.get('quarantine_hash') == digest and not (self.root / 'quarantine' / p.name).exists())
+                if previous:
+                    name = previous.stem
+                elif prior.exists() and not halfway:
                     name = f'{p.stem}-bad-{uuid.uuid4().hex[:8]}'
                 atomic(self.root / 'failed' / f'{name}.json', {
-                    'id': name, 'title': str(old.get('title') or p.stem).encode('utf-8', 'replace').decode(), 'args': {}, 'quarantined': True,
+                    'id': name, 'original_id': p.stem, 'quarantine_hash': digest, 'finished_at': ((weekly_scorecard.read(self.root / 'failed' / f'{name}.json') or {}).get('finished_at') or time.time()), 'title': str(old.get('title') or p.stem).encode('utf-8', 'replace').decode(), 'args': {}, 'quarantined': True,
                     'error': f'壞單，已隔離：{problem}',
-                    'charges': [c for c in charges if isinstance(c, dict) and finite(c.get('cu')) and re.fullmatch(r'\d{4}-\d\d-\d\d', str(c.get('day')))]})
+                    'charges': [{'day': c['day'], 'cu': c['cu']} for c in charges if isinstance(c, dict) and finite(c.get('cu')) and isinstance(c.get('day'), str) and re.fullmatch(r'\d{4}-\d\d-\d\d', c['day'])]})
                 (self.root / 'quarantine').mkdir(exist_ok=True)
                 os.replace(p, self.root / 'quarantine' / f'{name}.json')
                 moved.append(name)
         return moved
 
-    def move(self, path, state, item):
+    def move(self, path, state, item, expected=None):
         with self.add_lock():
-            atomic(path, {**item, 'move_to': state})     # 寫完未搬就死機：recover 照搬，唔再計一次數
+            if expected is not None:
+                try:
+                    if json.dumps(json.loads(path.read_text()), sort_keys=True) != expected:
+                        return False
+                except (OSError, ValueError):
+                    return False
+            atomic(path, {**item, **({'finished_at': item.get('finished_at') or time.time()} if state in ('done', 'failed') else {}), 'move_to': state})     # 寫完未搬就死機：recover 照搬，唔再計一次數
             os.replace(path, self.root / state / path.name)
+            return True
 
     def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
         args = with_defaults(args)
@@ -703,7 +722,7 @@ class Queue:
                     while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
                         moved = self.quarantine()
                         # 指定淨跑一張（正式單）：隔籬張單壞咗照記錄，但唔可以令呢張當失敗
-                        if any(only is None or n == only or n.startswith(only + '-bad-') for n in moved):
+                        if any(only is None or (weekly_scorecard.read(self.root / 'failed' / f'{n}.json') or {}).get('original_id') == only for n in moved):
                             result = 1
                         day = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))().date()
                         pending = sorted(self.items('pending'), key=lambda x: weekly_scorecard.queue_order(x[1], day))
@@ -740,8 +759,8 @@ class Queue:
                             if code_version() != version:      # 可能只係舊規則唔識新單，留返下一轉
                                 break
                             job['error'] = f'invalid job: {type(exc).__name__}: {exc}'
-                            self.move(path, 'failed', job)
-                            result = 1
+                            if self.move(path, 'failed', job, expected=before):
+                                result = 1
                             continue
                         try:
                             valid = not fresh or hashes(job['args']) == self.expected_hashes(job)
@@ -751,8 +770,8 @@ class Queue:
                             reason = f'input or directory manifest unavailable: {exc}'
                         if not valid:
                             job['error'] = reason
-                            self.move(path, 'failed', job)
-                            result = 1
+                            if self.move(path, 'failed', job, expected=before):
+                                result = 1
                             continue
                         checked[job['id']] = (signature, before, job['args'], job['est_cu'])
                         names = self.sessions() if futures else []
@@ -800,7 +819,8 @@ class Queue:
                         dest = self.root / 'results' / job['id'] / f'attempt-{serial}'
                         job['session_reserved'] = False
                         job['attempt_outputs'] = [remote + ':' + str(dest / Path(remote).name) for remote in job['args']['output']]
-                        self.move(path, 'running', job)
+                        if not self.move(path, 'running', job, expected=before):
+                            continue
                         try:
                             if dest.resolve() != dest:
                                 raise ValueError('result directory contains a symlink')

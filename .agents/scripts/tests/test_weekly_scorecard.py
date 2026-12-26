@@ -27,6 +27,9 @@ def fresh_backup(monkeypatch):
 
 
 def put(path, doc, day=None):
+    if isinstance(doc, dict) and 'summary' in doc and path.parent.name in ws.DOMAINS:
+        domain = path.parent.name
+        doc = {'date': path.stem, ('platform' if domain in ('au', 'hkjc') else 'domain'): domain, **doc}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc))
     if day:
@@ -131,7 +134,7 @@ def test_failed_checks_are_problems(tmp_path, extra, word):
 
 
 def review(root, day, model, market, races, sub='reviews/hkjc'):
-    put(root / sub / f'{day}.json', dict(summary=dict(races=races, market_races=races, market_horses=races * 10, model_logloss_top3=model, market_logloss_top3=market),
+    put(root / sub / f'{day}.json', dict(date=day, platform='hkjc', summary=dict(races=races, market_races=races, market_horses=races * 10, model_logloss_top3=model, market_logloss_top3=market),
                                              reconciliation=dict(ok=True)))
 
 
@@ -557,3 +560,72 @@ def test_nesting_check_does_not_depend_on_the_python_version(tmp_path):
         deep = [deep]
     put(path, {**card(tmp_path, MON), 'extra': deep})
     assert ws.valid(path) is None
+
+
+@pytest.mark.parametrize('field,value', [('date', '2026-12-19'), ('platform', 'au')])
+def test_review_requires_correct_domain_and_date(tmp_path, field, value):
+    review(tmp_path, '2026-12-20', .45, .50, 10)
+    p = tmp_path / 'reviews/hkjc/2026-12-20.json'
+    doc = json.loads(p.read_text())
+    doc[field] = value
+    p.write_text(json.dumps(doc))
+    result = ws.losses(tmp_path, 'hkjc', date(2026, 12, 20), date(2026, 12, 20))
+    assert result['n'] == 0 and result['unreadable'] == 1
+
+
+def test_colab_duplicate_state_is_counted_once(tmp_path):
+    for state in ('running', 'done'):
+        put(tmp_path / f'colab_queue/{state}/same.json', {'id': 'same', 'title': 'same'}, NOW.date())
+    c = ws.colab(tmp_path, NOW)
+    assert c['done'] == ['same'] and c['jobs'] == []
+
+
+def test_lock_open_failure_alerts(tmp_path, monkeypatch):
+    original = Path.open
+    def denied(path, *args, **kwargs):
+        if path.name == '.lock':
+            raise OSError('lock denied')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'open', denied)
+    alerts = []
+    with pytest.raises(OSError):
+        ws.step(tmp_path, lambda x: 'sent', lambda x: alerts.append(x) or 'sent', NOW)
+    assert alerts
+
+
+def test_dashboard_template_displays_weekly_scorecards():
+    template = Path(__file__).resolve().parents[3] / 'Horse_Racing_Dashboard/static_template.html'
+    assert 'lb.weekly_scorecards' in template.read_text()
+
+
+def test_future_dated_finished_job_not_in_recent_results(tmp_path):
+    p = tmp_path / 'colab_queue/done/future.json'
+    put(p, {'id': 'future', 'title': 'future'})
+    t = NOW.timestamp() + 3600
+    os.utime(p, (t, t))
+    assert ws.colab(tmp_path, NOW)['done'] == []
+
+
+def test_bad_pending_jobs_counted_without_breaking_card(tmp_path):
+    for ident, changes in [('badpriority', {'priority': 'bad'}), ('badid', {'id': ['bad']}), ('badtitle', {'title': '\ud800'})]:
+        doc = {'id': ident, 'title': ident, 'args': {}, 'priority': 0, 'est_cu': 1, 'charges': [], 'attempts': 0, 'max_attempts': 1, 'capacity_retries': 0}
+        doc.update(changes)
+        put(tmp_path / 'colab_queue/pending' / f'{ident}.json', doc)
+    result = ws.colab(tmp_path, NOW)
+    assert result['broken'] == 3 and result['jobs'] == []
+
+
+def test_alert_when_warning_marker_cannot_be_written(tmp_path, monkeypatch):
+    alerts = []
+    monkeypatch.setattr(ws, 'atomic', lambda *a, **kw: (_ for _ in ()).throw(OSError('disk full')))
+    with pytest.raises(OSError):
+        ws.step(tmp_path, lambda _: 'sent', lambda text: alerts.append(text) or 'sent', NOW)
+    assert len(alerts) == 1 and 'disk full' in alerts[0]
+
+
+def test_colab_uses_finished_time_and_marks_legacy_estimate(tmp_path):
+    path = tmp_path / 'colab_queue/done/one.json'
+    put(path, {'id': 'one', 'title': 'old', 'finished_at': (NOW - timedelta(days=8)).timestamp()}, MON)
+    put(tmp_path / 'colab_queue/done/two.json', {'id': 'two', 'title': 'legacy'}, MON)
+    c = ws.colab(tmp_path, NOW)
+    assert c['done'] == ['legacy'] and c['estimated'] is True

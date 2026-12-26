@@ -5451,11 +5451,13 @@ function renderLearningBoard(section = null) {
   const gapPanel = (gapHtml || dcCard || nsCard) ? `<section class="pf-panel"><h2 class="pf-h2">改善空間 <small>${esc(gr?.date || '')} · 缺資料嘅欄位同值得重測嘅方法</small></h2>${lbFollow('gaps')}<div class="calib-grid">${repairHtml}${nsCard}${dcCard}${gapHtml}</div></section>` : '';
   const generated = Date.parse(lb.generated_at || "");
   const stale = lb.status === "stale" || !Number.isFinite(generated) || Date.now() - generated > 36 * 60 * 60 * 1000;
+  const cards = (lb.weekly_scorecards || []).map(c => `<details><summary>${esc(c.day)} ${esc(c.name)} ${c.ok ? '✅' : '⚠️'}</summary>${(c.todo || []).map(x => `<p>${esc(x)}</p>`).join('')}${(c.sections || []).map(([title, lines]) => `<h4>${esc(title)}</h4><ul class="lb-list">${lines.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')}</details>`).join('');
   const review = `<section class="pf-panel">
       ${stale ? '<p class="lb-tag lb-tag--bad">過期</p>' : ''}
       <h2 class="pf-h2">每日覆盤 <small>賽果、預測偏差同已核實嘅賽前線索</small></h2>
       <p class="calib-card__meta">🤖 捉到嘅資料錯漏會自動入每日問題板跟進</p>
       ${weekly}
+      ${cards ? `<h3>每週輪值成績單</h3>${cards}` : ''}
       <div class="lb-tabs" role="group" aria-label="範疇">${tabs}</div>
       ${dayHtml}
     </section>`;

@@ -124,7 +124,7 @@ def losses(control, domain, first, last):
         if old:
             s = {**s, count: s[base], 'market_horses': s[base] * FIELD[domain]}
         size = 'market_horses' if domain in FIELD else count
-        if not isinstance(s, dict) or doc.get('date', name) != name or not all(number(s.get(k)) for k in (count, base, size)):
+        if not isinstance(s, dict) or doc.get('date') != name or doc.get('platform' if domain in ('au', 'hkjc') else 'domain') != domain or not all(number(s.get(k)) for k in (count, base, size)):
             out['unreadable'] += 1
             continue
         if not isinstance(check, dict) or check.get('ok') is not True:
@@ -199,20 +199,43 @@ def redone(control, ident):
 
 
 def colab(control, now, domain=None):
+    root = control / 'colab_queue'
+    if not root.exists():
+        return dict(jobs=[], done=[], failed=[], broken=0, estimated=False)
+    # 隊列所有狀態搬遷同入隊都用呢把鎖，掃描期間保持一致。
+    import colab_queue
+    queue = colab_queue.Queue.__new__(colab_queue.Queue)
+    queue.root = root
+    with queue.add_lock():
+        return _colab_snapshot(control, now, domain)
+
+
+def _colab_snapshot(control, now, domain=None):
     """→ 跑緊排緊、近 168 小時完成同失敗嘅單。取消咗或者已重做嘅唔當失敗；讀唔到嘅要數出嚟。"""
-    since, out = now.timestamp() - WEEK * 86400, dict(jobs=[], done=[], failed=[], broken=0)
-    for state in ('running', 'pending', 'done', 'failed'):
+    since, out = now.timestamp() - WEEK * 86400, dict(jobs=[], done=[], failed=[], broken=0, estimated=False)
+    seen = set()
+    for state in ('done', 'failed', 'running', 'pending'):
         for path in sorted((control / 'colab_queue' / state).glob('*.json')):
             try:
-                old = path.stat().st_mtime < since
+                stamp = path.stat().st_mtime
             except FileNotFoundError:            # 隊列啱啱搬走咗
                 continue
-            if old and state in ('done', 'failed'):
-                continue
             item = read(path)
-            if not isinstance(item, dict) or not item.get('id'):
+            import colab_queue
+            if (not isinstance(item, dict) or not isinstance(item.get('id'), str) or not item['id']
+                    or (state == 'pending' and colab_queue.job_problem(path, item))):
                 out['broken'] += path.exists()
                 continue
+            if state in ('done', 'failed'):
+                finished = item.get('finished_at')
+                estimated = not (type(finished) in (int, float) and math.isfinite(finished))
+                stamp = stamp if estimated else finished
+                if not since <= stamp <= now.timestamp():
+                    continue
+                out['estimated'] |= estimated
+            if item['id'] in seen:
+                continue
+            seen.add(item['id'])
             if domain not in (None, job_domain(item)):
                 continue
             title = str(item.get('title') or item.get('id'))
@@ -264,7 +287,7 @@ def domain_card(control, domain, now):
         ['資料健康', (issues or ['冇發現問題']) + info],
         ['同市場差距', gap_lines],
         ['線索', clue_lines],
-        ['Colab', [f"近 7 日完成 {len(c['done'])} 張、失敗 {len(c['failed'])} 張",
+        ['Colab', [f"近 7 日完成 {len(c['done'])} 張、失敗 {len(c['failed'])} 張" + ('（舊紀錄時間估算）' if c['estimated'] else ''),
                    *c['jobs'][:5], *([f"另外仲有 {len(c['jobs']) - 5} 張"] if len(c['jobs']) > 5 else [])]],
         ['改善有冇效', checks]], todo=todo)
 
@@ -310,7 +333,7 @@ def system_card(control, now):
     todo += (['異地備份要處理'] if stale else []) + colab_todo(c)
     return dict(ok=not todo, sections=[
         ['排程', jobs or ['冇發現問題']], ['問題板', board], ['異地備份', copies],
-        ['Colab', [f"近 7 日完成 {len(c['done'])} 張、失敗 {len(c['failed'])} 張、未跑完 {len(c['jobs'])} 張"]]], todo=todo)
+        ['Colab', [f"近 7 日完成 {len(c['done'])} 張、失敗 {len(c['failed'])} 張、未跑完 {len(c['jobs'])} 張" + ('（舊紀錄時間估算）' if c['estimated'] else '')]]], todo=todo)
 
 
 def catchup_card(control, now):
@@ -416,8 +439,13 @@ def step(control, send, alert, now=None):
     if now.hour < START_HOUR:
         return '未到時間'
     home = folder(control)
-    home.mkdir(parents=True, exist_ok=True)
-    with (home / '.lock').open('a') as f:
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        lock = (home / '.lock').open('a')
+    except OSError as exc:
+        alert(f'⚠️ 每週輪值成績單出唔到\n{type(exc).__name__}: {str(exc)[:200]}')
+        raise
+    with lock as f:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -445,7 +473,11 @@ def warn(path, alert, day, text):
     last = read(path)
     if isinstance(last, dict) and last.get('day') == day:
         return
-    atomic(path, dict(day=day, error=text))                 # 先記低：寧願漏一次，唔好每半個鐘嗌一次
+    try:
+        atomic(path, dict(day=day, error=text))             # 先記低，避免重複通知
+    except OSError:
+        alert('⚠️ 每週輪值成績單出唔到\n' + text)
+        raise
     if alert('⚠️ 每週輪值成績單出唔到\n' + text) == 'pending':
         path.unlink()                                       # 確定冇送到先下一轉再試；結果不明就當今日已經講過
 

@@ -1741,3 +1741,128 @@ def test_broken_finished_record_names_the_file(env):
     (q.root / 'done' / 'odd.json').write_text('{')
     rc, sent, _ = _tick(q)
     assert rc == 1 and 'done/odd.json' in sent[0]
+
+@pytest.mark.parametrize('path', ['bad\x00path', '~nonexistent_user_xyz/file'])
+def test_signature_bad_path_does_not_crash(path):
+    assert cq.input_signature({'script': path, 'input': []}) is None
+
+
+def test_quarantine_collision_resume_and_unsafe_charge(env, monkeypatch):
+    q, _, _, add = env
+    add('bad')
+    p = q.root / 'pending/bad.json'
+    item = json.loads(p.read_text())
+    cq.atomic(q.root / 'failed/bad.json', {**item, 'error': 'old'})
+    item.update(priority='x', charges=[{'day': cq.today(), 'cu': 2.5, 'gpu': '\ud800'}])
+    p.write_text(json.dumps(item))
+    real = cq.os.replace
+    def crash(src, dst):
+        if Path(src) == p:
+            raise OSError('interrupted')
+        return real(src, dst)
+    monkeypatch.setattr(cq.os, 'replace', crash)
+    with pytest.raises(OSError):
+        q.quarantine()
+    monkeypatch.setattr(cq.os, 'replace', real)
+    q.quarantine()
+    assert q.total() == 2.5 and len(q.items('failed')) == 2
+
+
+def test_validation_failure_does_not_overwrite_changed_job(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    p = q.root / 'pending/one.json'
+    def changed(*args, **kwargs):
+        item = json.loads(p.read_text())
+        item['title'] = 'corrected'
+        cq.atomic(p, item)
+        raise ValueError('old invalid')
+    monkeypatch.setattr(cq, 'validate_job', changed)
+    q.run_once()
+    assert json.loads(p.read_text())['title'] == 'corrected'
+    assert not list((q.root / 'failed').glob('*.json'))
+
+
+def test_other_bad_id_does_not_fail_only_job(env):
+    q, _, _, add = env
+    add('prod')
+    add('prod-bad-test')
+    p = q.root / 'pending/prod-bad-test.json'
+    item = json.loads(p.read_text())
+    item['priority'] = 'bad'
+    p.write_text(json.dumps(item))
+    q.job_runner = lambda args: 0
+    assert q.run_once(only='prod') == 0
+    assert (q.root / 'done/prod.json').exists()
+
+
+def test_move_rejects_json_type_changed_since_validation(env):
+    q, _, _, add = env
+    add('one')
+    p = q.root / 'pending/one.json'
+    item = json.loads(p.read_text())
+    item['args']['timeout'] = 120.0
+    before = json.dumps(item, sort_keys=True)
+    item['args']['timeout'] = 120
+    cq.atomic(p, item)
+    assert not q.move(p, 'failed', item, expected=before)
+    assert p.exists()
+
+
+def test_quarantine_same_name_recovery_checks_hash(env):
+    q, _, _, add = env
+    add('bad')
+    p = q.root / 'pending/bad.json'
+    item = json.loads(p.read_text())
+    item.update(priority='x', charges=[{'day': cq.today(), 'cu': 0.1}])
+    cq.atomic(p, item)
+    cq.atomic(q.root / 'failed/bad.json', {'id': 'bad', 'quarantined': True, 'original_id': 'bad', 'quarantine_hash': 'old', 'charges': [{'day': cq.today(), 'cu': 2.5}]})
+    q.quarantine()
+    assert len(q.items('failed')) == 2
+    assert q.total() == 2.6
+
+
+def test_pending_items_use_the_validated_read(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    original = Path.read_text
+    reads = []
+    def changing(path, *args, **kwargs):
+        if path.name == 'one.json' and path.parent.name == 'pending':
+            reads.append(1)
+            if len(reads) > 1:
+                return '{"id":"one"}'
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', changing)
+    items = q.items('pending')
+    assert len(reads) == 1 and items[0][1]['priority'] == 0
+
+
+def test_tick_first_run_notifies_new_collision_not_old(env):
+    q, _, _, add = env
+    add('bad')
+    p = q.root / 'pending/bad.json'
+    item = json.loads(p.read_text())
+    cq.atomic(q.root / 'failed/bad.json', {**item, 'title': 'old failure'})
+    item.update(priority='bad', title='new broken')
+    cq.atomic(p, item)
+    rc, sent, _ = _tick(q)
+    assert rc == 1 and any('new broken' in msg for msg in sent)
+    assert all('old failure' not in msg for msg in sent)
+
+
+def test_move_records_terminal_time(env):
+    q, _, _, add = env
+    add('one')
+    p = q.root / 'pending/one.json'
+    item = json.loads(p.read_text())
+    before = time.time()
+    assert q.move(p, 'done', item)
+    assert before <= json.loads((q.root / 'done/one.json').read_text())['finished_at'] <= time.time()
+
+
+def test_pending_items_skip_unparseable_json(env):
+    q, _, _, add = env
+    add('good')
+    (q.root / 'pending/bad.json').write_text('{')
+    assert [item['id'] for _, item in q.items('pending')] == ['good']
