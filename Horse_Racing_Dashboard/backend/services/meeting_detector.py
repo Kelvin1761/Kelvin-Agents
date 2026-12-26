@@ -6,6 +6,7 @@ from typing import Optional
 from models.race import Meeting, Region, AnalystName, RaceAnalysis
 from services.parser_hkjc import parse_hkjc_analysis
 from services.parser_au import parse_au_analysis, parse_mc_results_json
+from services.au_refund_export import _latest_scratched
 import config
 
 
@@ -317,9 +318,20 @@ def load_meeting_races(meeting: Meeting) -> dict[str, list[RaceAnalysis]]:
             search_dirs.append(folder)  # Always also check root folder
             
             seen_files = set()
+            official = {}
+            official_paths = set()
+            for fpath in sorted(folder.glob('Race_*_Auto_Analysis.md')):
+                official_paths.add(fpath)
+                race = parse_au_analysis(str(fpath), race_date=meeting.date)
+                if race:
+                    if not race.horses:
+                        raise ValueError(f'Empty AU official analysis: {fpath}')
+                    official[race.race_number] = race
             for search_dir in search_dirs:
                 for ext in ["*Analysis*.md", "*Analysis*.txt"]:
                     for fpath in sorted(search_dir.glob(ext)):
+                        if fpath in official_paths:
+                            continue
                         if fpath.name not in seen_files:
                             seen_files.add(fpath.name)
                             race = parse_au_analysis(str(fpath), race_date=meeting.date)
@@ -333,7 +345,20 @@ def load_meeting_races(meeting: Meeting) -> dict[str, list[RaceAnalysis]]:
                 rn = race.race_number
                 if rn not in seen or len(race.horses) > len(seen[rn].horses):
                     seen[rn] = race
+            seen.update(official)
             races = list(seen.values())
+            # 退出馬唔可以做首選：只剔走首選，排名同分數照舊。
+            scratched = _latest_scratched(folder)
+            for race in races:
+                out = scratched.get(str(race.race_number))
+                if not out:
+                    continue
+                def keep(picks):
+                    return [p for p in picks if str(p.horse_number) not in out]
+                if getattr(race, 'top_picks', None):
+                    race.top_picks = keep(race.top_picks)
+                if getattr(race, 'scenario_top_picks', None):
+                    race.scenario_top_picks = {k: keep(v) for k, v in race.scenario_top_picks.items()}
         
         # ── Load standalone MC Results JSON files (Race_N_MC_Results.json) ──
         # These are produced by mc_simulator.py and apply to BOTH AU and HKJC meetings
@@ -375,16 +400,22 @@ def load_meeting_races(meeting: Meeting) -> dict[str, list[RaceAnalysis]]:
                                 new_picks = []
                                 for rank, entry in enumerate(top4[:4], 1):
                                     horse_num = int(entry.get('horse_number', 0))
+                                    matching = next((h for h in target_race.horses if h.horse_number == horse_num), None)
+                                    pick_name = (entry.get('horse_name') or '').strip()
+                                    if matching is None or (pick_name and pick_name != matching.horse_name.strip()):
+                                        raise ValueError(f'HKJC identity mismatch in {logic_file}: #{horse_num}')
                                     horse_logic = logic_data.get('horses', {}).get(str(horse_num), {})
                                     auto = horse_logic.get('python_auto', {}) if isinstance(horse_logic.get('python_auto'), dict) else {}
                                     new_picks.append(TopPick(
                                         rank=rank,
                                         horse_number=horse_num,
-                                        horse_name=entry.get('horse_name', ''),
+                                        horse_name=pick_name or matching.horse_name,
                                         grade=entry.get('grade') or auto.get('grade'),
                                     ))
                                 if new_picks:
                                     target_race.top_picks = new_picks
+                    except ValueError:
+                        raise
                     except Exception:
                         pass
 

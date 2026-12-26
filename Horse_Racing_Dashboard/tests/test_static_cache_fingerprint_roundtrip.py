@@ -56,3 +56,12 @@ def test_actual_collector_reuses_unchanged_and_refreshes_changed_inputs(tmp_path
         assert changed['races']['2026-08-05|Fixture']['races_by_analyst']['Kelvin'][0]['race_class']=='GROUP 2 CHANGED'
         assert roi.call_count==3
     assert copy.deepcopy(cold)==warm
+
+
+def test_hkjc_csv_change_invalidates_fingerprint(tmp_path):
+    from types import SimpleNamespace
+    meeting = SimpleNamespace(region=G.Region.HKJC, folder_paths={'Kelvin': str(tmp_path)})
+    csv = tmp_path / 'Race_1_Auto_Scoring.csv'
+    before = G._source_fingerprint(meeting)
+    csv.write_text('horse_number,horse_name\n1,新星\n')
+    assert G._source_fingerprint(meeting) != before

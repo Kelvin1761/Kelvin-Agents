@@ -98,3 +98,52 @@ def test_guest_jockey_logic_parser(tmp_path):
     guest = {'low_record': True, 'class': 'strong', 'rides_365': 8, 'past_rides': 10, 'top3_rate': 20.0}
     (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {'python_auto': {'ability_score': 60, 'guest_jockey': guest}}}}))
     assert _load_logic_scoring_map(analysis)[1]['guest_jockey'] == guest
+
+
+def test_conflicting_scoring_identity_is_rejected(tmp_path):
+    import pytest
+    analysis = tmp_path / 'Race_1_Auto_Analysis.md'
+    analysis.write_text('## 第1場\n\n**【No.1】 新星** | 騎師:潘頓 | 練馬師:蔡約翰 | 負磅:126 | 檔位:2\n\n內容。\n\n**【No.2】 馬乙** | 騎師:田泰安 | 練馬師:告東尼 | 負磅:124 | 檔位:5\n', encoding='utf-8')
+    (tmp_path / 'Race_1_Auto_Scoring.csv').write_text(
+        'horse_number,horse_name,rank,ability_score\n1,舊星,1,95\n', encoding='utf-8')
+    with pytest.raises(ValueError, match='identity'):
+        parse_hkjc_analysis(str(analysis))
+
+
+def test_logic_identity_mismatch_rejected(tmp_path):
+    import pytest
+    analysis = tmp_path / 'Race_1_Auto_Analysis.md'
+    analysis.write_text('## 第1場\n\n**【No.1】 新星** | 騎師:潘頓 | 練馬師:蔡約翰 | 負磅:126 | 檔位:2\n\n內容。\n\n---\n\n**【No.2】 馬乙** | 騎師:田泰安 | 練馬師:告東尼 | 負磅:124 | 檔位:5\n', encoding='utf-8')
+    (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {'horse_name': '舊星', 'python_auto': {'official_ranking_score': 94}}}}, ensure_ascii=False), encoding='utf-8')
+    with pytest.raises(ValueError, match='identity mismatch'):
+        parse_hkjc_analysis(str(analysis))
+
+
+def test_logic_picks_must_match_report(tmp_path):
+    import pytest
+    from types import SimpleNamespace
+    from models.race import Region
+    from services.meeting_detector import load_meeting_races
+    analysis = tmp_path / 'Race_1_Auto_Analysis.md'
+    analysis.write_text('## 第1場\n\n**【No.1】 新星** | 騎師:潘頓 | 練馬師:蔡約翰 | 負磅:126 | 檔位:2\n\n內容。\n\n---\n\n**【No.2】 馬乙** | 騎師:田泰安 | 練馬師:告東尼 | 負磅:124 | 檔位:5\n', encoding='utf-8')
+    (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {'horse_name': '新星'}}, 'python_auto_verdict': {'top4': [{'horse_number': 8, 'horse_name': '不存在'}]}}, ensure_ascii=False), encoding='utf-8')
+    meeting = SimpleNamespace(region=Region.HKJC, venue='沙田', folder_paths={'Kelvin': str(tmp_path)})
+    with pytest.raises(ValueError, match='identity mismatch'):
+        load_meeting_races(meeting)
+
+
+def test_conflicting_logic_score_rejected_blank_legacy_name_allowed(tmp_path):
+    import pytest
+    analysis = tmp_path / 'Race_1_Auto_Analysis.md'
+    analysis.write_text('## 第1場\n\n**【No.1】 新星** | 騎師:潘頓 | 練馬師:蔡約翰 | 負磅:126 | 檔位:2\n\n內容。\n\n---\n\n**【No.2】 馬乙** | 騎師:田泰安 | 練馬師:告東尼 | 負磅:124 | 檔位:5\n', encoding='utf-8')
+    csv_path = tmp_path / 'Race_1_Auto_Scoring.csv'
+    logic_path = tmp_path / 'Race_1_Logic.json'
+    csv_path.write_text('horse_number,horse_name,rank,ability_score\n1,新星,1,72\n', encoding='utf-8')
+    logic_path.write_text(json.dumps({'horses': {'01': {'horse_name': '新星', 'python_auto': {'rank': 2, 'ability_score': 94}}}}, ensure_ascii=False), encoding='utf-8')
+    with pytest.raises(ValueError):
+        parse_hkjc_analysis(str(analysis))
+    # 舊格式 Logic 冇 horse_name：分數一致就照讀，唔誤拒
+    logic_path.write_text(json.dumps({'horses': {'1': {'python_auto': {'rank': 1, 'ability_score': 72}}}}), encoding='utf-8')
+    assert parse_hkjc_analysis(str(analysis)).horses[0].ability_score == 72
+    logic_path.write_text(json.dumps({'horses': {'1': {'horse_name': '新星', 'python_auto': {'rank': 1, 'ability_score': 72}}}}, ensure_ascii=False), encoding='utf-8')
+    assert parse_hkjc_analysis(str(analysis)).horses[0].ability_score == 72

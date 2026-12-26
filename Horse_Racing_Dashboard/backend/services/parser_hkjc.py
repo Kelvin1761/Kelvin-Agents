@@ -1297,6 +1297,31 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
 
     is_auto = path.name.endswith("_Auto_Analysis.md")
     auto_scoring = _load_auto_scoring_map(path) if is_auto else {}
+    if is_auto:
+        logic_path = path.with_name(path.name.replace('_Auto_Analysis.md', '_Logic.json'))
+        if logic_path.exists():
+            logic = json.loads(logic_path.read_text(encoding='utf-8'))
+            names = {h.horse_number: h.horse_name.strip() for h in horses}
+            for number, entry in (logic.get('horses') or {}).items():
+                try:
+                    number = int(number)
+                except (TypeError, ValueError):
+                    raise ValueError(f'HKJC invalid horse number in {logic_path}: {number}')
+                name = (entry.get('horse_name') or '').strip()
+                # 舊 Logic 冇 horse_name 係正常格式；有名先核對。
+                if number in names and name and name != names[number]:
+                    raise ValueError(f'HKJC identity mismatch in {logic_path}: #{number}')
+                row = auto_scoring.get(number) or {}
+                auto = entry.get('python_auto') or {}
+                for field in ('rank', 'ability_score'):
+                    if row.get(field) not in (None, '') and auto.get(field) not in (None, ''):
+                        if float(row[field]) != float(auto[field]):
+                            raise ValueError(f'HKJC scoring mismatch in {logic_path}: #{number} {field}')
+    for horse in horses:
+        row = auto_scoring.get(horse.horse_number) or {}
+        name = (row.get('horse_name') or '').strip()
+        if name and name != horse.horse_name.strip():
+            raise ValueError(f'HKJC identity mismatch in {path}: #{horse.horse_number}')
     logic_scoring = _load_logic_scoring_map(path) if is_auto else {}
     run_styles = _load_run_style_map(path) if is_auto else {}
     for horse in horses:
