@@ -5484,6 +5484,8 @@ const FB_STATUS_META = {
   decided:    { icon: '✅', label: '已判',     cls: 'lb-tag--good' },
 };
 
+function fbIsClosed(t) { return t.status === 'decided' || (t.status === 'stop' && !t.verdict); }
+
 function fbFmtPct(v) {
   const n = 100 * Number(v);
   return `${n > 0 ? '+' : ''}${n.toFixed(1)}%`;
@@ -5492,7 +5494,7 @@ function fbFmtPct(v) {
 function fbCardHtml(t) {
   const stage = t.status === 'ready' && typeof t.review_stage === 'string' ? t.review_stage : '';
   const stageLabel = new Map([['awaiting_choice','等你決定'],['verification','等核實數據'],['monitoring','持續監察'],['retry','等系統重試']]).get(stage);
-  const st = stageLabel ? { ...FB_STATUS_META.ready, label:stageLabel } : FB_STATUS_META[t.status] || { icon: '', label: t.status || '—', cls: '' };
+  const st = t.status === 'stop' && !t.verdict ? { ...FB_STATUS_META.stop, label: '已停' } : stageLabel ? { ...FB_STATUS_META.ready, label:stageLabel } : FB_STATUS_META[t.status] || { icon: '', label: t.status || '—', cls: '' };
   const hasCount = t.count != null;
   const hasMin = t.minimum != null && Number(t.minimum) > 0;
   const countTxt = hasCount ? String(t.count) : '—';
@@ -5529,7 +5531,7 @@ function renderForwardBoard() {
   const keys = FB_DOMAINS.map(([k]) => k).filter(k => fb.domains[k]);
   if (!keys.length) return '';
   if (!fbDomain || !fb.domains[fbDomain]) {
-    fbDomain = keys.find(k => (fb.domains[k].tests || []).some(t => t.status !== 'decided'))
+    fbDomain = keys.find(k => (fb.domains[k].tests || []).some(t => !fbIsClosed(t)))
       || keys.find(k => (fb.domains[k].tests || []).length)
       || keys[0];
   }
@@ -5537,7 +5539,7 @@ function renderForwardBoard() {
   const sumHtml = (fb.statuses || FB_STATUSES).filter(s => FB_STATUS_META[s]).map(s => `${esc(FB_STATUS_META[s].icon)} ${lbN(sum[s] ?? 0)}`).join('・');
   const tabs = keys.map(k => {
     const label = (FB_DOMAINS.find(([dk]) => dk === k) || [k, k])[1];
-    const activeCount = (fb.domains[k].tests || []).filter(t => t.status !== 'decided').length;
+    const activeCount = (fb.domains[k].tests || []).filter(t => !fbIsClosed(t)).length;
     return `<button type="button" class="pf-seg${k === fbDomain ? ' is-active' : ''}" aria-pressed="${k === fbDomain}" onclick="fbSetDomain('${esc(k)}')">${esc(label)} <small>${lbN(activeCount)}</small></button>`;
   }).join('');
   const dom = fb.domains[fbDomain] || {};
@@ -5546,8 +5548,8 @@ function renderForwardBoard() {
     : `<div class="fb-meta"><span>${lbN(dom.age_hours)} 鐘前更新</span>${dom.stale ? '<span class="lb-tag lb-tag--warn">tracker 好耐冇更新，可能停咗</span>' : ''}</div>`;
   const order = Object.fromEntries((fb.statuses || FB_STATUSES).map((s, i) => [s, i]));
   const allTests = [...(dom.tests || [])].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
-  const activeTests = allTests.filter(t => t.status !== 'decided');
-  const decidedTests = allTests.filter(t => t.status === 'decided');
+  const activeTests = allTests.filter(t => !fbIsClosed(t));
+  const decidedTests = allTests.filter(t => fbIsClosed(t));
   let bodyHtml = '';
   if (!dom.missing && !allTests.length) {
     bodyHtml = '<p class="calib-card__meta">暫時未有 forward 測試</p>';
@@ -5556,7 +5558,7 @@ function renderForwardBoard() {
       ? `<div class="fb-grid">${activeTests.map(fbCardHtml).join('')}</div>`
       : (dom.missing ? '' : '<p class="calib-card__meta">暫無進行中測試</p>');
     const decidedHtml = decidedTests.length
-      ? `<details class="lb-more"><summary>已判 ${lbN(decidedTests.length)} 個</summary><div class="fb-grid fb-grid--decided">${decidedTests.map(fbCardHtml).join('')}</div></details>`
+      ? `<details class="lb-more"><summary>已判／已停 ${lbN(decidedTests.length)} 個</summary><div class="fb-grid fb-grid--decided">${decidedTests.map(fbCardHtml).join('')}</div></details>`
       : '';
     bodyHtml = activeHtml + decidedHtml;
   }

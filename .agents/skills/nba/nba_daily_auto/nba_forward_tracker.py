@@ -762,6 +762,22 @@ def _less_gc(fn):
     return run
 
 
+def _validate_stopped_result(test, result):
+    """Validate the existing frozen evidence before displaying its numbers."""
+    if not isinstance(result, dict) or result.get("experiment") != test.experiment.split()[0] or result.get("test") != test.test:
+        raise ValueError("frozen result identity mismatch")
+    if (test.test == "3PM_BB" and result.get("verdict") != "REJECT") or (test.test in ("M", "T") and result.get("pass") is not False):
+        raise ValueError("frozen result verdict mismatch")
+    progress = result.get("progress")
+    if not isinstance(progress, dict) or not isinstance(progress.get("checkpoint"), dict) or progress.get("ready") is not True:
+        raise ValueError("invalid frozen progress")
+    expected = {"M": {"days": 21, "flagged_legs": 800}, "T": {"events": 60, "event_legs": 200}, "3PM_BB": {"bets": 2000}}.get(test.test)
+    if not expected or any(type(progress["checkpoint"].get(k)) is not int or progress["checkpoint"][k] != v
+                           or type(progress.get(k)) is not int or progress[k] < v for k, v in expected.items()):
+        raise ValueError("invalid frozen checkpoint or count")
+    return progress
+
+
 @_less_gc
 def check(*, ledger: Path, analysis: Path, reports: Path,
           notify: Callable[[str, str], object],
@@ -782,7 +798,8 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
             path = reports / f"{test.experiment.split()[0]}-{test.test}-result.json"
             try:
                 result = json.loads(path.read_text())
-                report[test.key] = {**result.get("progress", {}), "frozen_result": result, "stopped": True}
+                progress = _validate_stopped_result(test, result)
+                report[test.key] = {**progress, "frozen_result": result, "stopped": True}
             except (OSError, ValueError) as exc:
                 report[test.key] = {"stopped": True, "frozen_error": str(exc)}
             continue

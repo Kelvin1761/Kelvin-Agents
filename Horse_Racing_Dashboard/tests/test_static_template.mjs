@@ -112,6 +112,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       applyBenterProjection: typeof applyBenterProjection === 'function' ? applyBenterProjection : null,
       refreshBenter: typeof refreshBenter === 'function' ? refreshBenter : null, renderBenterRates,
       fbCardHtml: typeof fbCardHtml === 'function' ? fbCardHtml : null,
+      renderForwardBoard: typeof renderForwardBoard === 'function' ? renderForwardBoard : null,
       renderDecisionCenter: typeof renderDecisionCenter === 'function' ? renderDecisionCenter : null,
       wcFoldContent: typeof wcFoldContent === 'function' ? wcFoldContent : null,
       wcReports: typeof wcReports === 'function' ? wcReports : null,
@@ -4938,4 +4939,17 @@ test('dimension check card lists each dimension, escapes text, and disappears wh
   learning_board.dimension_check = null;
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   assert.doesNotMatch(html, /維度體檢/);
+});
+
+
+test('forward board separates stopped tests from stop recommendations', () => {
+  const tests = [{key:'closed', label:'已停測試', status:'stop'},
+                 {key:'advice', label:'建議測試', status:'stop', verdict:'REJECT'}];
+  const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, forward_board:{domains:{nba:{tests}}, summary:{}}});
+  const html = api.renderForwardBoard();
+  assert.match(api.fbCardHtml(tests[0]), /已停/);
+  assert.match(api.fbCardHtml(tests[1]), /建議停/);
+  assert.match(html, /NBA <small>1<\/small>/);
+  assert.ok(html.indexOf('建議測試') < html.indexOf('已判／已停'));
+  assert.ok(html.indexOf('已停測試') > html.indexOf('已判／已停'));
 });
