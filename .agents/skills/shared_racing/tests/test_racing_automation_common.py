@@ -500,7 +500,7 @@ def test_telegram_document_is_sent_to_primary_only_by_default(
         racing_telegram.urllib.request, "urlopen", return_value=response
     ) as request:
         result = send_document(report, caption="monthly")
-    assert result == {"ok": True, "status": "sent", "sent_targets": 1}
+    assert result == {"ok": True, "status": "sent", "sent_targets": 1, "sent_parts": 1, "total_parts": 1}
     assert request.call_count == 1
     sent_request = request.call_args.args[0]
     assert sent_request.full_url.endswith("/sendDocument")

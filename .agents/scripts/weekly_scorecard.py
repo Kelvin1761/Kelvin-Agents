@@ -434,7 +434,7 @@ def post(text, sender=CARD_SENDER):
         telegram.NOTICE_SENDER, telegram.SEND_ATTEMPTS = keep
     if r.get('status') == 'sent' and r.get('ok'):
         return 'sent'
-    if r.get('status') in ('not_configured', 'disabled') or (r.get('sent_parts') == 0 and (r.get('connect_timeout') or UNSENT.search(str(r.get('error'))))):
+    if r.get('status') in ('not_configured', 'disabled', 'config_error', 'rejected') or (r.get('sent_parts') == 0 and (r.get('connect_timeout') or UNSENT.search(str(r.get('error'))))):
         return 'pending'
     return 'unknown'
 

@@ -1142,16 +1142,42 @@ def _load_health() -> dict:
         return {}
 
 
-def _save_health(d: dict) -> None:
-    """原子寫入（tmp＋rename），兩個委派同時寫都唔會寫爛個檔。"""
+def update_health(mutate) -> dict:
+    """健康狀態唯一寫入口：攞鎖 → 重讀 → mutate 只改自己嘅鍵 → 原子寫（唯一 tmp＋fsync＋rename）。
+
+    唔再「讀咗成份 → 等通知 → 寫返成份」：嗰樣會蓋走其他程序喺中間加嘅模型（K221 覆核甲 2）。
+    寫唔到唔會令委派失敗，但會印警告，唔再靜靜吞。回傳寫入後嘅狀態。"""
+    import fcntl
+    import tempfile
     path = health_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError:
-        pass
+        with open(path.with_name(path.name + ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                state = json.loads(path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                state = {}
+            if not isinstance(state, dict):
+                raise ValueError("健康帳格式錯誤")
+            mutate(state)
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(state, fh, ensure_ascii=False, indent=2)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            return state
+    except (OSError, ValueError) as exc:
+        print(f"⚠️ 模型健康狀態寫唔到：{exc}", file=sys.stderr)
+        return _load_health()
 
 
 class BadModel(str):
@@ -1163,19 +1189,67 @@ def model_is_bad(model: str) -> str | None:
     return BadModel(f"{model} 標咗唔正常（{v.get('error', '')[:60]}）") if v.get("status") == "bad" else None
 
 
+def _alerts_disabled() -> bool:
+    return os.environ.get("WC_DELEGATE_ALERTS") == "0" or "PYTEST_CURRENT_TEST" in os.environ
+
+
+def _telegram():
+    path = str(REPO_ROOT / ".agents" / "skills" / "shared_racing" / "scripts")
+    if path not in sys.path:
+        sys.path.insert(0, path)
+    import racing_telegram
+    return racing_telegram
+
+
 def alert(text: str) -> bool:
-    """Telegram primary（只畀 Kelvin）。測試同 WC_DELEGATE_ALERTS=0 唔發；發唔到唔會令委派失敗。"""
-    if os.environ.get("WC_DELEGATE_ALERTS") == "0" or "PYTEST_CURRENT_TEST" in os.environ:
+    """一次性 Telegram primary（只畀 Kelvin），冇防重。要防重嘅一律用 _notify(key, …)。
+    測試同 WC_DELEGATE_ALERTS=0 唔發；發唔到唔會令委派失敗。"""
+    if _alerts_disabled():
         print(f"[alert 未發] {text}", file=sys.stderr)
         return False
-    sys.path.insert(0, str(REPO_ROOT / ".agents" / "skills" / "shared_racing" / "scripts"))
     try:
-        from racing_telegram import send_message
-        result = send_message(text, audience="primary")
-        return bool(isinstance(result, dict) and result.get("ok"))
+        T = _telegram()
+        return T.confirmed_sent(T.send_message(text, audience="primary"))
     except Exception as exc:
         print(f"⚠️ Telegram 發唔到：{exc}", file=sys.stderr)
         return False
+
+
+def _notify(key: str, text: str, *, legacy_sent: bool = False) -> str:
+    """防重通知：經共用 notify_once，回傳 sent／pending／unsent。
+    停用（測試、WC_DELEGATE_ALERTS=0）當 unsent：唔寫狀態，下次照補。"""
+    if _alerts_disabled():
+        print(f"[alert 未發] {text}", file=sys.stderr)
+        return "unsent"
+    try:
+        return _telegram().notify_once(key, text, audience="primary", state_dir=control_root() / "notify_once",
+                                       legacy_sent=legacy_sent)
+    except Exception as exc:  # 狀態檔都寫唔到：唔知有冇發，當 pending 唔好即刻重試
+        print(f"⚠️ Telegram 通知狀態出錯：{exc}", file=sys.stderr)
+        return "pending"
+
+
+def _incident_key(model: str, record: dict) -> str:
+    """一次故障一個通知 key；舊紀錄冇 alert_key 就用 since 補返（同一次故障 key 唔變）。"""
+    return record.get("alert_key") or f"delegate-model-bad:{model}:{int(float(record.get('since') or 0))}"
+
+
+def _legacy_sent(record: dict) -> bool:
+    """舊版 alerted 欄：True（已發）或者 "unconfirmed"（上一版待核對）一律當已發，避免重發。"""
+    return record.get("alerted") is True or record.get("alerted") == "unconfirmed"
+
+
+def _record_alert(model: str, key: str, status: str) -> None:
+    """通知完先寫結果；只改返同一次故障（alert_key 對得上）嘅 alerted，其他鍵唔郁。"""
+    def mutate(state):
+        rec = state.get("models", {}).get(model)
+        if isinstance(rec, dict) and rec.get("status") == "bad" and _incident_key(model, rec) == key:
+            rec["alert_key"] = key
+            # 舊版「已發」標記要等共用通知帳確認 sent 先換走；遷移時停用／寫帳失敗就保留，
+            # 否則舊標記冇咗，下次會當未發再發一次
+            if status == "sent" or not _legacy_sent(rec):
+                rec["alerted"] = status
+    update_health(mutate)
 
 
 _CALLER_FAULT = ("headless mode cannot prompt", "被拒動作", "auto-denied")
@@ -1197,20 +1271,45 @@ def note_run_health(model: str, ok: bool, error: str | None, entries: list[dict]
     entries = _ledger_entries() if entries is None else entries
     runs = [e for e in entries if e.get("type") != "grade" and e.get("model") == model
             and not (not e.get("ok") and e.get("caller_fault", caller_fault(e.get("error"))))]
-    state = _load_health()
-    models = state.setdefault("models", {})
-    was_bad = models.get(model, {}).get("status") == "bad"
     recent = runs[-HEALTH_FAIL_STREAK:]
     if not ok and len(recent) >= HEALTH_FAIL_STREAK and not any(e.get("ok") for e in recent):
-        if not was_bad or not models[model].get("alerted"):  # 上次發唔到就下次再試
-            sent = False if suppress_notification else alert(f"⚠️ 委派模型唔正常：{model} 連續 {HEALTH_FAIL_STREAK} 次失敗\n最後錯誤：{(error or '冇輸出')[:300]}\n"
-                         "Claude 派工會跳過佢、改派後備或者自己做；每朝探測會再試。")
-            models[model] = {"status": "bad", "since": time.time(), "error": (error or "")[:300], "alerted": sent}
-            _save_health(state)
-    elif ok and was_bad:
-        models[model] = {"status": "ok", "since": time.time()}
-        _save_health(state)
-        alert(f"✅ 委派模型已恢復：{model}")
+        incident: dict = {}
+
+        def mark_bad(state):
+            # 鎖內重讀：已經係 bad 就沿用同一次故障（同一個 key），唔會兩個程序各開一次
+            models = state.setdefault("models", {})
+            rec = models.get(model)
+            if not (isinstance(rec, dict) and rec.get("status") == "bad"):
+                now = time.time()
+                rec = {"status": "bad", "since": now, "error": (error or "")[:300],
+                       "alert_key": f"delegate-model-bad:{model}:{int(now)}", "alerted": "unsent"}
+                models[model] = rec
+            incident.update(key=_incident_key(model, rec), alerted=rec.get("alerted"),
+                            legacy=_legacy_sent(rec))
+        saved = update_health(mark_bad).get("models", {}).get(model)
+        written = (bool(incident) and isinstance(saved, dict) and saved.get("status") == "bad"
+                   and _incident_key(model, saved) == incident["key"])
+        if not written or suppress_notification or incident.get("alerted") == "sent":
+            return   # 健康帳寫唔到（incident 冇落帳）就唔發：冇得記結果，下次新 key 會重發
+        status = _notify(incident["key"],
+                         f"⚠️ 委派模型唔正常：{model} 連續 {HEALTH_FAIL_STREAK} 次失敗\n最後錯誤：{(error or '冇輸出')[:300]}\n"
+                         "Claude 派工會跳過佢、改派後備或者自己做；每朝探測會再試。",
+                         legacy_sent=incident["legacy"])
+        _record_alert(model, incident["key"], status)
+    elif ok:
+        recovered: dict = {}
+
+        def mark_ok(state):
+            models = state.setdefault("models", {})
+            rec = models.get(model)
+            if isinstance(rec, dict) and rec.get("status") == "bad":
+                recovered["key"] = _incident_key(model, rec)
+                models[model] = {"status": "ok", "since": time.time()}
+        if _load_health().get("models", {}).get(model, {}).get("status") == "bad":
+            update_health(mark_ok)
+        if recovered:
+            # 恢復通知用返故障 key 做身份：同一次故障只報一次恢復
+            _notify(f"delegate-model-ok:{model}:{recovered['key']}", f"✅ 委派模型已恢復：{model}")
 
 
 VERSION_CHECK_EVERY = 6 * 3600
@@ -1225,17 +1324,10 @@ def check_model_versions(today: str | None = None, force: bool = False) -> list[
     state = _load_health()
     if not force and time.time() - float(state.get("version_checked_at") or 0) < VERSION_CHECK_EVERY:
         return []
-    state["version_checked_at"] = time.time()
-    seen = state.setdefault("latest", {})
-    msgs = []
+    update_health(lambda s: s.__setitem__("version_checked_at", time.time()))
     current = {fam: latest_model(fam) for fam in FALLBACK_MODELS}
     if gemini_unavailable() is None or gemini_catalog():
         current["gemini"] = latest_gemini("high").rsplit("-", 1)[0]
-    for fam, slug in current.items():
-        old = seen.get(fam)
-        if old and old != slug:
-            msgs.append(f"🔄 {fam.title()}：{old} → {slug}（已自動轉用）")
-        seen[fam] = slug
     missing = []
     if not model_catalog():
         missing.append("Codex（`codex debug models` 同 cache 都讀唔到）")
@@ -1245,13 +1337,73 @@ def check_model_versions(today: str | None = None, force: bool = False) -> list[
             missing.append("Gemini（`agy models` 讀唔到）")
         elif not eligible_gemini(cat):
             missing.append("Gemini（目錄得 Flash／Lite，冇合格型號）")
-    if missing and state.get("catalog_alert_day") != today:
-        state["catalog_alert_day"] = today
-        msgs.append("⚠️ 讀唔到型號目錄，用緊寫死嘅後備型號（可能過時）：" + "；".join(missing))
-    _save_health(state)
-    if msgs:
-        alert("委派模型更新\n" + "\n".join(msgs))
+    msgs = []
+
+    def record_versions(s):
+        # 實際型號、世代同待發通知一次寫入，斷電後仍沿用同一個 key。
+        # 待發通知只記「由邊個型號轉走」同發現時間；「轉咗去邊個」發送時先由 latest 攞，
+        # 補發舊通知都唔會報一個已經被取代嘅型號（覆核甲 2：6.3→6.2 補發時其實已經返 6.3）。
+        latest = s.setdefault("latest", {})
+        changed = {fam: (latest.get(fam), slug) for fam, slug in current.items()
+                   if latest.get(fam) != slug}
+        reported = {fam: pair for fam, pair in changed.items() if pair[0]}
+        if reported:
+            generation = int(s.get("version_generation", 0)) + 1
+            key = f"delegate-version:{generation}:" + "|".join(
+                f"{fam}:{old}>{slug}" for fam, (old, slug) in sorted(reported.items()))
+            s.setdefault("version_notices", {})[key] = {
+                "from": {fam: old for fam, (old, _slug) in reported.items()}, "at": time.time()}
+            s["version_generation"] = generation
+            msgs.extend(f"🔄 {fam.title()}：{old} → {slug}（已自動轉用）"
+                        for fam, (old, slug) in sorted(reported.items()))
+        latest.update({fam: slug for fam, (_old, slug) in changed.items()})
+
+    saved = update_health(record_versions)
+    for key, notice in list(saved.get("version_notices", {}).items()):
+        text = _version_notice_text(notice, saved.get("latest", {}))
+        if text is None or _notify(key, text) == "sent":
+            # text 係 None＝轉咗返原本型號，冇嘢要報；直接清走
+            def clear_notice(s, key=key):
+                s.get("version_notices", {}).pop(key, None)
+            update_health(clear_notice)
+    # 讀唔到目錄：每日一個 key；已發／待核對先唔再出，確定未送出同日會再試
+    if missing:
+        key = f"delegate-catalog:{today}"
+        text = "⚠️ 讀唔到型號目錄，用緊寫死嘅後備型號（可能過時）：" + "；".join(missing)
+        status = _telegram_status(key)
+        if status is None and state.get("catalog_alert_day") == today:
+            _notify(key, "委派模型更新\n" + text, legacy_sent=True)   # 舊版防重日期＝當已發，只登記唔發
+        elif status not in ("sent", "pending"):
+            msgs.append(text)
+            _notify(key, "委派模型更新\n" + text)
     return msgs
+
+
+def _version_notice_text(notice, latest: dict) -> str | None:
+    """待發型號通知嘅文字：舊型號 → 目前型號（latest）。全部已經轉返原本型號＝None（唔使報）。
+    補發（發現時間同而家唔同日）會註明原本發現時間，免得當成新事。"""
+    if isinstance(notice, list):   # 上一版未 commit 嘅格式：只有文字行，冇得重算，附上目前型號
+        current = "、".join(f"{fam.title()} {slug}" for fam, slug in sorted(latest.items()))
+        return "委派模型更新\n" + "\n".join(map(str, notice)) + (f"\n目前使用：{current}" if current else "")
+    if not isinstance(notice, dict) or not isinstance(notice.get("from"), dict):
+        return None
+    lines = [f"🔄 {fam.title()}：{old} → {latest[fam]}（已自動轉用）"
+             for fam, old in sorted(notice["from"].items()) if latest.get(fam) and latest[fam] != old]
+    if not lines:
+        return None
+    try:
+        found = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(notice.get("at"))))
+    except (TypeError, ValueError):
+        found = ""
+    head = "委派模型更新" + (f"（{found} 發現）" if found and found[:10] != time.strftime("%Y-%m-%d") else "")
+    return head + "\n" + "\n".join(lines)
+
+
+def _telegram_status(key: str) -> str | None:
+    try:
+        return _telegram().notice_status(key, state_dir=control_root() / "notify_once")
+    except Exception:
+        return None
 
 
 def shutil_which(name: str) -> str | None:
@@ -1355,27 +1507,61 @@ def cmd_health(args) -> int:
               "\n如果持續，Claude 派工都會失敗 —— 請睇吓部 Mac 有冇瞓咗或者斷網。")
         return 1
     # 個別模型：探測自己標記壞／恢復（子程序唔經 note_run_health，免得探測＋重試當連續失敗洗版）
-    state = _load_health()
-    models = state.setdefault("models", {})
-    recovered = []
-    for r in results:
-        model = r.get("slug")
-        if not model:
-            continue
-        if r["status"] == "failed":
-            models[model] = {"status": "bad", "since": time.time(), "error": r["detail"][:300], "alerted": True}
-        elif r["status"] == "ok":
-            same = [m for m, v in models.items() if v.get("status") == "bad" and _model_base(m) == _model_base(model)]
-            models.update({m: {"status": "ok", "since": time.time()} for m in same})
-            if same:
-                recovered.append(r["model"])
-    _save_health(state)
-    if failed:
-        alert("⚠️ 每日模型探測：" + "、".join(r["model"] for r in failed) + " 唔正常\n"
-              + "\n".join(f"• {r['model']}：{r['detail'][:150]}" for r in failed)
-              + "\nClaude 派工會自動跳過／改派後備。")
+    today = time.strftime("%Y-%m-%d")
+    probe_identity = {}
+    recovered: list[tuple[str, str]] = []   # (標籤, 故障 key)
+
+    def apply_probe(state):
+        # 鎖內重讀，只改今次探測到嘅模型；已經 bad 嘅保留原本故障身份（alert_key／alerted）。
+        # 探測通知 key＝今日＋每個故障模型嘅開始時間：同一班故障同日重跑 key 唔變（唔重發）；
+        # 中間任何入口（探測或者一般委派）將模型標返 ok，再壞就係新 since＝新 key，會再報（覆核甲 4）。
+        models = state.setdefault("models", {})
+        now = time.time()
+        new_bad = []
+        for r in results:
+            model = r.get("slug")
+            if not model:
+                continue
+            rec = models.get(model)
+            was_bad = isinstance(rec, dict) and rec.get("status") == "bad"
+            if r["status"] == "failed":
+                if was_bad:
+                    rec["error"] = r["detail"][:300]
+                else:
+                    models[model] = {"status": "bad", "since": now, "error": r["detail"][:300], "alerted": "unsent"}
+                    new_bad.append(model)
+            elif r["status"] == "ok":
+                # 探測只用最平 effort：同一個模型其他 effort 嘅故障一齊當恢復
+                same = [m for m, v in models.items() if isinstance(v, dict) and v.get("status") == "bad"
+                        and _model_base(m) == _model_base(model)]
+                if same:
+                    recovered.append((r["model"], "|".join(m + ":" + _incident_key(m, models[m]) for m in sorted(same))))
+                    models.update({m: {"status": "ok", "since": now} for m in same})
+        parts = []
+        for r in failed:
+            rec = models.get(r.get("slug") or "", {})
+            # since 用微秒：同一秒內恢復再壞都分得開
+            parts.append(f"{r.get('slug') or r['model']}@{int(float(rec.get('since') or 0) * 1_000_000)}")
+        probe_key = f"delegate-probe:{today}:" + ",".join(sorted(parts))
+        for model in new_bad:
+            models[model]["alert_key"] = probe_key
+        probe_identity.update(key=probe_key, new_bad=new_bad)
+    saved_probe = update_health(apply_probe)
+    probe_key = probe_identity.get("key")
+    # 健康帳寫唔到（update_health 回返舊帳）就唔發：新 key 冇記低，下次會變，發咗會重發
+    saved_models = saved_probe.get("models", {})
+    written = all(saved_models.get(m, {}).get("alert_key") == probe_key for m in probe_identity.get("new_bad", []))
+    if failed and probe_key and written:
+        # 每日探測報告每日一個 key：同一日重跑唔會重發；確定未送出就下次再試
+        status = _notify(probe_key, "⚠️ 每日模型探測：" + "、".join(r["model"] for r in failed) + " 唔正常\n"
+                         + "\n".join(f"• {r['model']}：{r['detail'][:150]}" for r in failed)
+                         + "\nClaude 派工會自動跳過／改派後備。")
+        for r in failed:
+            if r.get("slug"):
+                _record_alert(r["slug"], probe_key, status)
     if recovered:
-        alert("✅ 每日模型探測：" + "、".join(recovered) + " 已恢復")
+        _notify("delegate-probe-ok:" + "|".join(sorted(k for _, k in recovered)),
+                "✅ 每日模型探測：" + "、".join(label for label, _ in recovered) + " 已恢復")
     try:
         nudge_codex_surplus()
     except Exception as exc:  # 提醒出錯唔可以令探測報失敗
@@ -1389,23 +1575,19 @@ def nudge_codex_surplus(limits: Limits | None = None, now: float | None = None) 
     x = codex_surplus(limits, now)
     if not x or budget_state(limits, now)[0] not in ("normal", "unknown"):
         return False
-    path = control_root() / "quota_nudge.json"
+    window = str(int(limits.weekly.resets_at))
+    key = f"delegate-quota-nudge:codex:{window}"
+    if _telegram_status(key) in ("sent", "pending"):
+        return False
+    # 舊版 quota_nudge.json 記住嘅窗＝當已發（只讀，唔再寫）
     try:
-        seen = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        seen = {}
-    key = str(int(limits.weekly.resets_at))
-    if seen.get("codex") == key:
-        return False
-    if not alert(f"💡 {x.describe()}。\nClaude 開工時會自動將日常工作先派 Codex、放寬系列預算。"
-                 f"\n有排緊嘅大工程，而家係好時機。可以加做：{SURPLUS_IDEAS['codex']}"):
-        return False
-    seen["codex"] = key
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(seen), encoding="utf-8")
-    tmp.replace(path)
-    return True
+        legacy = json.loads((control_root() / "quota_nudge.json").read_text(encoding="utf-8")).get("codex") == window
+    except (OSError, ValueError, AttributeError):
+        legacy = False
+    status = _notify(key, f"💡 {x.describe()}。\nClaude 開工時會自動將日常工作先派 Codex、放寬系列預算。"
+                          f"\n有排緊嘅大工程，而家係好時機。可以加做：{SURPLUS_IDEAS['codex']}",
+                     legacy_sent=legacy)
+    return status == "sent" and not legacy
 
 
 PROBE_RETRY_WAIT = 600

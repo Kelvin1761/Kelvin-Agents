@@ -8,6 +8,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import nba_bet_return_job as job
 
+# 傳輸確認全部送達（notify_once 只認呢種先當 sent）
+CONFIRMED = {'ok': True, 'status': 'sent', 'sent_parts': 1, 'total_parts': 1, 'sent_targets': 1}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_notice_state(tmp_path, monkeypatch):
+    """每個測試自己一個 notify_once 狀態資料夾，唔會互相影響。"""
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'control'))
+
 
 @pytest.fixture(autouse=True)
 def isolated_logs(tmp_path, monkeypatch):
@@ -35,7 +44,7 @@ def setup_job(tmp_path, monkeypatch):
     monkeypatch.setattr(job.bonus, 'freeze', freeze)
     monkeypatch.setattr(job.bonus, 'card', lambda day, picks: 'card' if picks else '今日冇合資格組合')
     monkeypatch.setattr(job.schedule, 'STATE_DIR', tmp_path)
-    monkeypatch.setattr(job.schedule, 'send_message', lambda *a, **kw: calls.append(('notify', a, kw)) or {'ok': True, 'status': 'sent'})
+    monkeypatch.setattr(job.schedule, 'send_message', lambda *a, **kw: calls.append(('notify', a, kw)) or dict(CONFIRMED))
     monkeypatch.setattr(job.schedule, '_deploy', lambda *a: calls.append(('deploy', a)) or 'ok')
     return calls, frozen
 
@@ -87,7 +96,7 @@ def test_settlement_catches_up_archived_and_skips_pending(monkeypatch):
         seen.append(day)
         return None if day.endswith('7') else 'settled'
     monkeypatch.setattr(job.bonus, 'postgame_text', message)
-    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: sent.append((a, kw)) or {'ok': True})
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: sent.append((a, kw)) or 'sent')
     job.settle_recent('2026-12-08')
     assert seen == ['2026-12-08', '2026-12-07', '2026-12-06', '2026-12-05', '2026-12-04']
     assert [s[0][0] for s in sent] == ['bet-return:2026-12-08:settled', 'bet-return:2026-12-06:settled', 'bet-return:2026-12-05:settled', 'bet-return:2026-12-04:settled']
@@ -114,7 +123,7 @@ def test_main_timeout_reports_primary_and_uses_own_lock(tmp_path, monkeypatch):
 def test_notification_failure_still_deploys_and_surfaces_error(setup_job, monkeypatch):
     calls, frozen = setup_job
     monkeypatch.setattr(job.bonus, 'select_day', lambda *a, **kw: {'picks': [{'leg_count': 3}], 'game_reasons': {}})
-    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: {'ok': False})
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: 'unsent')
     with pytest.raises(RuntimeError, match='notification failed'):
         job.run_day('2026-12-08')
     assert frozen
@@ -128,7 +137,7 @@ def test_notification_retries_once_without_redeploy(setup_job, monkeypatch):
     attempts = []
     def send(*args, **kwargs):
         attempts.append(args)
-        return {'ok': len(attempts) > 1, 'status': 'sent' if len(attempts) > 1 else 'failed'}
+        return dict(CONFIRMED) if len(attempts) > 1 else {'ok': False, 'status': 'rejected'}
     monkeypatch.setattr(job.schedule, 'send_message', send)
     with pytest.raises(RuntimeError, match='notification failed'):
         job.run_day('2026-12-08')
@@ -165,7 +174,7 @@ def test_settlement_notification_retry(tmp_path, monkeypatch):
     attempts = []
     def send(*args, **kwargs):
         attempts.append(args)
-        return {'ok': len(attempts) > 1, 'status': 'sent' if len(attempts) > 1 else 'failed'}
+        return dict(CONFIRMED) if len(attempts) > 1 else {'ok': False, 'status': 'rejected'}
     monkeypatch.setattr(job.schedule, 'send_message', send)
     with pytest.raises(RuntimeError, match='settlement notification failed'):
         job.settle_recent('2026-12-08')
@@ -224,9 +233,123 @@ def test_settlement_seven_calendar_days_ignores_empty_cards(monkeypatch):
     monkeypatch.setattr(job.bonus, 'records', lambda: rows)
     seen = []
     monkeypatch.setattr(job.bonus, 'postgame_text', lambda day: seen.append(day) or 'settled')
-    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: {'ok': True})
+    monkeypatch.setattr(job, 'notify_once', lambda *a, **kw: 'sent')
     job.settle_recent('2026-12-08')
     assert seen == ['2026-12-05', '2026-12-04', '2026-12-03', '2026-12-02']
+
+
+# ── K221 三態：卡同結算通知經共用 notify_once ──
+@pytest.mark.parametrize('first, expected_sends, error', [
+    ({'ok': True, 'status': 'disabled', 'sent_parts': 0}, 2, 'not sent'),          # 停用＝未送出 → 下次補
+    ({'ok': False, 'status': 'request_failed', 'error': 'timed out'}, 1, 'unconfirmed'),  # 不明 → 唔重發
+])
+def test_card_notification_three_states(setup_job, monkeypatch, first, expected_sends, error):
+    calls, frozen = setup_job
+    replies = [first]
+    attempts = []
+    def send(*args, **kwargs):
+        attempts.append(args)
+        return replies.pop(0) if replies else dict(CONFIRMED)
+    monkeypatch.setattr(job.schedule, 'send_message', send)
+    with pytest.raises(RuntimeError, match=error):       # 停用／不明都唔可以回 complete
+        job.run_day('2026-12-08')
+    second = None
+    try:
+        second = job.run_day('2026-12-08')
+    except RuntimeError as exc:
+        assert 'unconfirmed' in str(exc)
+    assert len(attempts) == expected_sends and len(frozen) == 1
+    assert second == ('complete' if expected_sends == 2 else None)
+    state = job.racing_telegram.notice_status('bet-return:2026-12-08:empty')
+    assert state == ('sent' if expected_sends == 2 else 'pending')
+
+
+def test_card_notification_sent_once(setup_job):
+    calls, _ = setup_job
+    assert job.run_day('2026-12-08') == 'complete'
+    assert job.run_day('2026-12-08') == 'complete'
+    assert [c[0] for c in calls] == ['notify']
+
+
+def test_legacy_notification_file_counts_as_sent(setup_job, tmp_path):
+    calls, _ = setup_job
+    (tmp_path / 'bet_return_notifications.json').write_text(json.dumps(
+        {'bet-return:2026-12-08:empty': {'audience': 'content', 'status': 'sent'}}))
+    assert job.run_day('2026-12-08') == 'complete'
+    assert calls == []
+
+
+def _pre_send_failures():
+    """覆核甲 1 三個情境：設定檔讀唔到、TLS 憑證驗唔到、網絡介面停用 —— 都未送出任何內容。"""
+    import errno
+    import ssl
+    import urllib.error
+    return [
+        ('config_permission', None),
+        ('tls_cert', urllib.error.URLError(ssl.SSLCertVerificationError(1, 'certificate verify failed'))),
+        ('enetdown', urllib.error.URLError(OSError(errno.ENETDOWN, 'Network is down'))),
+    ]
+
+
+@pytest.mark.parametrize('name, failure', _pre_send_failures())
+def test_pre_send_failure_is_unsent_and_rerun_completes(setup_job, monkeypatch, name, failure):
+    """真傳輸（racing_telegram.send_message＋假 urlopen）：首次發送前失敗＝unsent，重跑照補，回 complete。"""
+    from datetime import date
+    rt = job.racing_telegram
+    day = date.today().isoformat()
+    monkeypatch.setattr(job.schedule, 'send_message', rt.send_message)
+    monkeypatch.setattr(rt, 'telegram_credentials', lambda: ('tok', 'chat'))
+    monkeypatch.setattr(rt, 'telegram_targets', lambda audience='primary': ['chat'])
+    monkeypatch.setattr(rt, '_record_notice', lambda *a: None)
+    monkeypatch.setattr(rt.time, 'sleep', lambda s: None)
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
+    broken = [True]
+    posts = []
+
+    def load_env(path=None):
+        if name == 'config_permission' and broken[0]:
+            raise PermissionError(13, 'Permission denied', str(rt.USER_NOTIFY_ENV))
+    monkeypatch.setattr(rt, 'load_env', load_env)
+
+    class Resp:
+        def read(self):
+            return json.dumps({'ok': True, 'result': {}}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(request, timeout=0):
+        posts.append(request)
+        if broken[0] and failure is not None:
+            raise failure
+        return Resp()
+    monkeypatch.setattr(rt.urllib.request, 'urlopen', urlopen)
+    with pytest.raises(RuntimeError, match='not sent'):
+        job.publish_frozen(day, {'picks': []}, None)
+    assert rt.notice_status(f'bet-return:{day}:empty') == 'unsent'
+    if name == 'config_permission':
+        assert posts == []                       # 設定都未讀到，一個 POST 都冇
+    broken[0] = False
+    assert job.publish_frozen(day, {'picks': []}, None) == 'complete'
+    assert rt.notice_status(f'bet-return:{day}:empty') == 'sent'
+
+
+def test_main_returns_failure_when_telegram_disabled(setup_job, monkeypatch):
+    """停用通知唔可以令外層回 complete（覆核甲 3）。"""
+    calls, _ = setup_job
+    monkeypatch.setattr(job.schedule, 'send_message',
+                        lambda *a, **kw: calls.append(('notify', a, kw)) or {'ok': True, 'status': 'disabled', 'sent_parts': 0})
+    finished = []
+    monkeypatch.setattr(job.schedule, 'now_sydney', lambda: datetime(2026, 12, 8, 21))
+    monkeypatch.setattr(job.schedule, 'RunLog', lambda *a: type('Log', (), {
+        'finish': lambda self, status, **kw: finished.append(status), 'step': lambda self, *a, **kw: None})())
+    monkeypatch.setattr(job, 'settle_recent', lambda today: None)
+    monkeypatch.setattr(sys, 'argv', ['job', '--date', '2026-12-08'])
+    assert job.main() == 1
+    assert finished == ['failed']
 
 
 def test_standard_launchd_template_runs_after_production_retry():
