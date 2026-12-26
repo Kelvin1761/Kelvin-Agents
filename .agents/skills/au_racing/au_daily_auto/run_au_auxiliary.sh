@@ -31,14 +31,16 @@ NOTIFY_ENV="$HOME/.wongchoi_notify.env"
 [ -f "$NOTIFY_ENV" ] && source "$NOTIFY_ENV"
 
 cd "$PROJECT_ROOT" || exit 1
+# 名單 python312.lanes 有 au-aux 先用 3.12，刪走嗰行＝即刻退回 3.9。
+PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" au-aux 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
 # Separate launchd invocations in both streams; traceback lines inherit this time.
 if [[ "$TASK" == healthcheck || "$TASK" == boot-recovery || "$TASK" == betfair-snapshot ]]; then
   print -r -- "[$(date '+%Y-%m-%dT%H:%M:%S')] $TASK start"
   print -r -- "[$(date '+%Y-%m-%dT%H:%M:%S')] $TASK start" >&2
 fi
 case "$TASK" in
-  healthcheck)   exec /usr/bin/python3 "$SCRIPT_DIR/au_healthcheck.py" ;;
-  boot-recovery) exec /usr/bin/python3 "$SCRIPT_DIR/au_healthcheck.py" --recover-killed-evening-only ;;
+  healthcheck)   exec "$PY" "$SCRIPT_DIR/au_healthcheck.py" ;;
+  boot-recovery) exec "$PY" "$SCRIPT_DIR/au_healthcheck.py" --recover-killed-evening-only ;;
   # EXP-20261106-02 Betfair 市場走勢記錄（只讀，唔落注）。credentials 喺 repo 外 ~/.wongchoi_betfair.env。
   betfair-snapshot|betfair-settle)
     BF_ENV="$HOME/.wongchoi_betfair.env"
@@ -46,19 +48,19 @@ case "$TASK" in
     set -a; source "$BF_ENV"; set +a
     BF="$SCRIPT_DIR/../au_betfair/au_betfair_logger.py"
     if [ "$TASK" = "betfair-snapshot" ]; then
-      exec /usr/bin/python3 "$BF" snapshot
+      exec "$PY" "$BF" snapshot
     fi
-    /usr/bin/python3 "$BF" settle
-    exec /usr/bin/python3 "$BF" status --output "$SCRIPT_DIR/work/au-betfair-log-status.json"
+    "$PY" "$BF" settle
+    exec "$PY" "$BF" status --output "$SCRIPT_DIR/work/au-betfair-log-status.json"
     ;;
-  bot)         exec /usr/bin/python3 "$SCRIPT_DIR/au_telegram_bot.py" ;;
+  bot)         exec "$PY" "$SCRIPT_DIR/au_telegram_bot.py" ;;
   # EXP-20261116-20：sportsbetform 手機逐駒分段，每日 04:30 抓前一至八日（隔 25 秒、非 200 即停、唔重試）。
   # 腳本自己只喺 03:00–09:00 開工，避開 22:00 evening job 同 10:00–16:00 refresh。
   # EXP-20261120-87 歷史回填已停（EXP-20261124-21）：Sportsbet AllRacing API 只回溯約 11 日，
   # 08-05 → 11-05 每晚第一個請求就 HTTP 400「Invalid Date」，結構上做唔到。Lpos 只靠上面 forward。
   mobile-sectionals)
     MS="$SCRIPT_DIR/../au_wong_choi_auto/scripts"
-    exec /usr/bin/caffeinate -ims /usr/bin/python3 "$MS/au_mobile_sectionals.py" fetch --status "$SCRIPT_DIR/work/au-mobile-sectionals-fetch.json" ;;
+    exec /usr/bin/caffeinate -ims "$PY" "$MS/au_mobile_sectionals.py" fetch --status "$SCRIPT_DIR/work/au-mobile-sectionals-fetch.json" ;;
   *)
     print -r -- "用法：$0 healthcheck|boot-recovery|bot|betfair-snapshot|betfair-settle|mobile-sectionals" >&2
     exit 2

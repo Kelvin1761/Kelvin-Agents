@@ -34,6 +34,7 @@ class ForwardTest:
     cohort: tuple[str, ...] = ()
     direction: str = ""
     stopped: bool = False
+    stop_note: str = "REJECT，Kelvin 2026-12-08"   # 停咗先用：判決同邊日決定
 
 
 # Checkpoint units are fixed by the individual experiment, not by its first letter.
@@ -73,7 +74,8 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("hyp_midband", "40–60% 模型機率殘差（紙上、未入分）", "EXP-20261216-04",
                 "docs/experiments/patches/nba_hyp_midband_forward/evaluate.py", "H_MIDBAND",
                 "紙上假設驗證，由 Kelvin 決定下一步", cohort=("40–60%",), direction="model_under"),
-    ForwardTest("3pm_bb", "三分 beta-binomial shadow", "EXP-20261212-02", "docs/experiments/patches/nba_3pm_bb/evaluate.py", "3PM_BB", "建議上線或交 Kelvin 決定時，另開 2,000 腿撤回 forward；CI 下界 > 0 即撤回"),
+    ForwardTest("3pm_bb", "三分 beta-binomial shadow", "EXP-20261212-02", "docs/experiments/patches/nba_3pm_bb/evaluate.py", "3PM_BB", "建議上線或交 Kelvin 決定時，另開 2,000 腿撤回 forward；CI 下界 > 0 即撤回",
+                stopped=True, stop_note="REJECT，Kelvin 2026-12-26"),
     ForwardTest("hyp_gap", "模型低過市場隱含 ≥5pp 嘅腿（紙上、未入分）", "EXP-20261208-01", "docs/experiments/patches/nba_hyp_gap_forward/evaluate.py", "H_GAP", "紙上假設驗證；由 Kelvin 決定下一步", cohort=("gap:模型低過模型時隱含 ≥5pp",), direction="model_under"),
     ForwardTest("minutes_risk", "上場時間風險（大比數／上場時間波動／傷患標籤／背靠背）有冇令 p_final 高估",
                 "EXP-20261109-04 M", "docs/experiments/patches/nba_forward_mt/evaluate.py", "M",
@@ -777,7 +779,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     for test in tests:
         if test.stopped:
             # 唯讀既有凍結結果；缺檔都唔重新評估或者推送。
-            path = reports / f"EXP-20261109-04-{test.test}-result.json"
+            path = reports / f"{test.experiment.split()[0]}-{test.test}-result.json"
             try:
                 result = json.loads(path.read_text())
                 report[test.key] = {**result.get("progress", {}), "frozen_result": result, "stopped": True}
@@ -900,8 +902,8 @@ def _board_row(fb, test: ForwardTest, item: dict) -> dict:
     if test.stopped:
         progress = item.get("frozen_result", {}).get("progress", {})
         cp = progress.get("checkpoint", {})
-        field, unit = ("days", "日") if test.test == "M" else ("events", "宗")
-        note = "REJECT，Kelvin 2026-12-08"
+        field, unit = {"M": ("days", "日"), "3PM_BB": ("bets", "腿")}.get(test.test, ("events", "宗"))
+        note = test.stop_note
         if item.get("frozen_error"):
             note += "；凍結結果讀取失敗"
         return fb.row(test.key, test.label, test.experiment, count=progress.get(field),
@@ -942,7 +944,7 @@ def summary_line(report: dict) -> str:
     for test in FORWARD_TESTS:
         item = report.get(test.key) or {}
         if test.stopped:
-            parts.append(f"{test.experiment} 已停（REJECT，Kelvin 2026-12-08）")
+            parts.append(f"{test.experiment} 已停（{test.stop_note}）")
         elif item.get("error") or not item.get("checkpoint"):
             parts.append(f"{test.experiment} ⚠️")
         elif test.test in ("BUF500", "BUF2500", "BAL500", "BAL2500"):

@@ -39,7 +39,7 @@ def test_missing_list_or_broken_environment_falls_back(tmp_path):
 
 def test_every_converted_wrapper_sets_a_safe_default_before_use():
     scripts = [p for p in ROOT.glob('.agents/skills/**/run_*.sh') if 'wc_python.sh' in p.read_text()]
-    assert len(scripts) == 13
+    assert len(scripts) == 16
     lanes = set()
     for path in scripts:
         text = path.read_text()
@@ -48,4 +48,4 @@ def test_every_converted_wrapper_sets_a_safe_default_before_use():
         assert text.index('wc_python.sh') < text.index('"$PY" "' if '"$PY" "' in text else '"$PY" .agents')
         live = [line for line in text.splitlines() if not line.lstrip().startswith('#') and 'PY=' not in line]
         assert not any('/usr/bin/python3' in line for line in live), path
-    assert len(lanes) == 12
+    assert len(lanes) == 15

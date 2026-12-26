@@ -53,6 +53,8 @@ NOTIFY_ENV="$HOME/.wongchoi_notify.env"
 [ -f "$NOTIFY_ENV" ] && source "$NOTIFY_ENV"
 
 cd "$PROJECT_ROOT" || exit 1
+# 名單 python312.lanes 有 au 先用 3.12，刪走嗰行＝即刻退回 3.9。
+PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" au 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
 
 # launchd 會喺 Mac 剛睡醒、Wi-Fi/DNS 仲未 ready 嗰刻準時開 job。2026-09-11
 # 22:00 實測：GitHub、Cloudflare dashboard 同 Sportsbet 三個獨立 host 一齊
@@ -80,7 +82,7 @@ if (( ${#NETWORK_UNTIL} )); then
   done
   NETWORK_UNTIL+=(--waiting-dir "$SCRIPT_DIR/logs" --mode "$MODE" --review-day "$REVIEW_DAY")
 fi
-if ! /usr/bin/python3 "$NETWORK_READINESS" "${NETWORK_UNTIL[@]}" \
+if ! "$PY" "$NETWORK_READINESS" "${NETWORK_UNTIL[@]}" \
     --host github.com \
     --host wongchoi-dashboard.pages.dev \
     --host www.sportsbet.com.au; then
@@ -101,7 +103,7 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
   export WC_AU_CODE_UPDATE_WARNING
   if ! git diff --quiet -- "$MAPPING" 2>/dev/null; then
     MAP_SEED="$(mktemp -t wc_mapping_seed)"
-    if ! git show "HEAD:$MAPPING" > "$MAP_SEED" || ! /usr/bin/python3 "$SCRIPT_DIR/merge_mapping.py" --migrate "$MAP_SEED" "$MAPPING"; then
+    if ! git show "HEAD:$MAPPING" > "$MAP_SEED" || ! "$PY" "$SCRIPT_DIR/merge_mapping.py" --migrate "$MAP_SEED" "$MAPPING"; then
       rm -f "$MAP_SEED"
       print -r -- "FATAL: 舊 meeting-ID mapping 遷移失敗，今次唔開工" >&2
       exit 1
@@ -111,10 +113,10 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
     print -r -- "⚠️ $WC_AU_CODE_UPDATE_WARNING" >&2
   else
     # 同其他 wrapper 共用一套更新：一次揸鎖做晒。警告會自己印去 stderr，呢度攞埋交畀排程。
-    WC_AU_CODE_UPDATE_WARNING="$(/usr/bin/python3 "$SELF_UPDATE" --print-warning "$PROJECT_ROOT")" \
+    WC_AU_CODE_UPDATE_WARNING="$("$PY" "$SELF_UPDATE" --print-warning "$PROJECT_ROOT")" \
       || WC_AU_CODE_UPDATE_WARNING="自動更新程式行唔到 —— 未能核實 production code 係咪最新，今次用現有版本"
   fi
   print -r -- "▶ 版本 $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD))"
 fi
 
-exec /usr/bin/python3 "$CONTROL_PLANE" --domain au --mode "$MODE" "${RUN_DAY[@]}" "$@"
+exec "$PY" "$CONTROL_PLANE" --domain au --mode "$MODE" "${RUN_DAY[@]}" "$@"
