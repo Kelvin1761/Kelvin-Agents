@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -97,7 +98,33 @@ def _manifest(snapshot: Path) -> tuple[Path, dict[str, Any]]:
     return manifest, payload
 
 
-def scoring_recommendations(snapshot: Path, *, limit: int = 5) -> list[dict[str, Any]]:
+def scoring_recommendations(
+    snapshot: Path, *, limit: int = 5, race: int | None = None
+) -> list[dict[str, Any]]:
+    """每場只取一套：有逐場 CSV 就用逐場，冇先用全日 CSV。
+
+    兩套都有嘅場次要一致，否則拋錯（唔估邊份啱）。`race` = 逐場封存，只讀嗰場嘅 CSV。
+    """
+    single: dict[str, list] = {}
+    meeting: dict[str, list] = {}
+    for row in legacy_scoring_recommendations(snapshot, limit=limit):
+        match = re.match(r"Race_(\d+)_", row["source"])
+        side, number = (single, match.group(1)) if match else (meeting, str(row["race"]).strip())
+        side.setdefault(number, []).append(row)
+    if race is not None:
+        return single.get(str(race), [])
+    for number in single.keys() & meeting.keys():
+        pair = [sorted(str({**row, "source": None}) for row in side[number]) for side in (single, meeting)]
+        if pair[0] != pair[1]:
+            raise ValueError(f"scoring CSVs disagree for race {number}: {snapshot}")
+    return [row for number, rows in {**meeting, **single}.items() for row in rows]
+
+
+def legacy_scoring_recommendations(snapshot: Path, *, limit: int = 5) -> list[dict[str, Any]]:
+    """2026-12-26 之前嘅口徑：全日同逐場 CSV 一齊讀，所以每條推薦重複一次。
+
+    只用嚟核對舊封存；新紀錄一律用 `scoring_recommendations`。
+    """
     candidates = sorted(
         {
             path
@@ -213,6 +240,12 @@ def record_prediction_decision(
     )
     signature = _sha256(manifest_path)
     prediction_id = f"wc:{domain.value}:prediction:{signature[:24]}"
+    if (recommendations is None and domain in {Domain.AU, Domain.HKJC}
+            and store.find(prediction_id) is not None):
+        # 同一份舊快照重跑：已入帳嘅係舊口徑（重複一次），照認返，唔改寫亦唔當衝突
+        recorded = store.load(prediction_id)["body"]["recommendations"]
+        if recorded == legacy_scoring_recommendations(snapshot_root):
+            selected = recorded
     prediction = store.append(
         EvidenceRecord(
             record_id=prediction_id,

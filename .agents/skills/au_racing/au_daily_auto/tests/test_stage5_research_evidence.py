@@ -171,3 +171,22 @@ def test_invalid_void_marker_fails_closed(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="event/folder mismatch"):
         resolve_settlement_evidence(folder, event_id=event)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_sealed_ranking_is_accepted_in_both_old_and_new_form(tmp_path, legacy):
+    """舊封存嘅推薦重複一次（全日＋逐場 CSV），仍然要驗得過；改過嘅就唔得。"""
+    from au_research_evidence import PROJECTION_NAME, validate_snapshot_projection
+    from shared_wong_choi.domain_evidence import legacy_scoring_recommendations, scoring_recommendations
+
+    folder = _meeting(tmp_path)
+    for name in ("Meeting_Auto_Scoring.csv", "Race_1_Auto_Scoring.csv"):
+        (folder / name).write_text("race_number,rank,horse_number,horse_name,grade\n1,1,7,Fast Horse,A\n")
+    (folder / PROJECTION_NAME).write_bytes(build_feature_projection(folder, captured_at=CUTOFF))
+    (folder / "manifest.json").write_text(json.dumps(
+        {"files": [{"name": path.name, "sha256": _sha(path)} for path in folder.iterdir()]}))
+    rows = (legacy_scoring_recommendations if legacy else scoring_recommendations)(folder)
+    assert len(rows) == (2 if legacy else 1)
+    assert validate_snapshot_projection(folder, rows) == [1]
+    with pytest.raises(ValueError, match="ranking differs"):
+        validate_snapshot_projection(folder, [{**row, "selection_id": "9"} for row in rows])

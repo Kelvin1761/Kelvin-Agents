@@ -234,3 +234,46 @@ def test_event_settlement_can_record_void(tmp_path: Path) -> None:
 
     payload = EvidenceStore(evidence).load(result["settlement_id"])
     assert payload["body"]["settlement_state"] == "void"
+
+
+def _two_csv_snapshot(tmp_path):
+    snapshot = tmp_path / "2026-12-26_ShaTin" / "Prediction_Snapshots" / "s"
+    snapshot.mkdir(parents=True)
+    (snapshot / "manifest.json").write_text(json.dumps({"created_at": "2026-12-26T02:00:00+00:00"}))
+    head = "race_number,rank,horse_number,horse_name,grade\n"
+    rows = {1: "1,1,4,A,A\n1,2,8,B,B\n", 2: "2,1,3,C,A\n"}
+    (snapshot / "HKJC_Auto_Scoring.csv").write_text(head + "".join(rows.values()))
+    for race, text in rows.items():
+        (snapshot / f"Race_{race}_Auto_Scoring.csv").write_text(head + text)
+    return snapshot
+
+
+def test_meeting_and_race_csvs_count_each_recommendation_once(tmp_path):
+    from shared_wong_choi.domain_evidence import scoring_recommendations
+    snapshot = _two_csv_snapshot(tmp_path)
+    rows = scoring_recommendations(snapshot)
+    assert [(r["race"], r["selection_id"], r["source"]) for r in rows] == [
+        ("1", "4", "Race_1_Auto_Scoring.csv"), ("1", "8", "Race_1_Auto_Scoring.csv"),
+        ("2", "3", "Race_2_Auto_Scoring.csv")]
+    assert scoring_recommendations(snapshot, race=2) == rows[2:]
+    (snapshot / "Race_2_Auto_Scoring.csv").unlink()                 # 冇逐場 CSV 嗰場先用全日
+    assert sorted(r["race"] for r in scoring_recommendations(snapshot)) == ["1", "1", "2"]
+    (snapshot / "Race_1_Auto_Scoring.csv").write_text(
+        "race_number,rank,horse_number,horse_name,grade\n1,1,9,Z,A\n")
+    with pytest.raises(ValueError, match="race 1"):
+        scoring_recommendations(snapshot)
+
+
+def test_rerun_of_a_snapshot_recorded_with_duplicates_stays_idempotent(tmp_path, monkeypatch):
+    """升級前已入帳（重複一次）嘅快照再跑：唔准衝突、唔准改寫舊紀錄。"""
+    from shared_wong_choi import domain_evidence as module
+    snapshot, evidence = _two_csv_snapshot(tmp_path), tmp_path / "evidence"
+    args = dict(domain=Domain.HKJC, event_id="2026-12-26|ShaTin", snapshot=snapshot, evidence_root=evidence,
+                decision_state=DecisionState.SHADOW, model_release_id=register_model(evidence, Domain.HKJC))
+    with monkeypatch.context() as old:
+        old.setattr(module, "scoring_recommendations", module.legacy_scoring_recommendations)
+        assert record_prediction_decision(**args)["recommendation_count"] == 6
+    before = {p: p.read_bytes() for p in evidence.rglob("*.json")}
+    again = record_prediction_decision(**args)
+    assert (again["status"], again["recommendation_count"]) == ("duplicate", 6)
+    assert {p: p.read_bytes() for p in evidence.rglob("*.json")} == before

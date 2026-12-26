@@ -3724,11 +3724,7 @@ def _au_race_evidence_patterns(race_no: int) -> tuple[str, ...]:
 def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
                             evidence_root: Path) -> dict | None:
     """Seal a single refreshed race into its own immutable snapshot without touching prior snapshots."""
-    race_source = f"Race_{race_no}_Auto_Scoring.csv"
-    recommendations = [
-        item for item in scoring_recommendations(folder)
-        if item.get("source") == race_source
-    ]
+    recommendations = scoring_recommendations(folder, race=race_no)
     captured_at = (
         datetime.now(ZoneInfo(TIMEZONE))
         if ZoneInfo is not None
@@ -3846,8 +3842,7 @@ def _unchanged_refresh_seal(runlog: RunLog, folder: Path, race: int) -> bool:
     if any(hashlib.sha256(bounded_regular_read(path)).hexdigest() != hashes[name]
            for name, path in files.items() if name not in ("odds_history.json", RACE_START_TIMES_FILE)):
         return False
-    recommendations = [r for r in scoring_recommendations(folder)
-                       if r.get("source") == f"Race_{race}_Auto_Scoring.csv"]
+    recommendations = scoring_recommendations(folder, race=race)
     if recommendations != manifest["recommendations"]:
         return False
     at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
