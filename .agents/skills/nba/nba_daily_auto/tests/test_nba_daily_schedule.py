@@ -1296,3 +1296,30 @@ def test_production_empty_records_strict_confirmation(strict, confirmed):
         assert schedule.run_pregame('2026-12-25', log, schedule_events=({}, True)) == 'dormant'
     fetch.assert_called_once_with('2026-12-25', confirm_empty=True)
     assert log.steps[-1][2]['empty_confirmed'] is confirmed
+@pytest.mark.parametrize('bad', [
+    {'date': '2026-12-06T23:30:00Z', 'competitions': []},
+    {'date': '2026-12-06T23:30:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'home', 'team': {}}]}]},
+    {'competitions': []},
+])
+def test_espn_bad_event_is_not_a_successful_schedule(monkeypatch, bad):
+    import nba_schedule
+    import io
+    import json
+    good = {'date': '2026-12-06T23:30:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'home', 'team': {'abbreviation': 'LAL'}}]}]}
+    for events in ([bad], [good, bad]):
+        monkeypatch.setattr(nba_schedule.request, 'urlopen', lambda *a, **kw: io.BytesIO(json.dumps({'events': events}).encode()))
+        assert nba_schedule.load_espn_events('2026-12-07')[1] is False
+
+
+def test_espn_non_string_abbreviation_is_incomplete(monkeypatch):
+    import nba_schedule
+    import io
+    event = {'date': '2026-12-06T23:30:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'home', 'team': {'abbreviation': {'bad': 1}}}]}]}
+    monkeypatch.setattr(nba_schedule.request, 'urlopen', lambda *a, **kw: io.BytesIO(json.dumps({'events': [event]}).encode()))
+    assert nba_schedule.load_espn_events('2026-12-07')[1] is False

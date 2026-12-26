@@ -182,3 +182,41 @@ def test_header_only_and_runner_slices_preserve_dated_runs():
     assert header['track_condition'] == full['meta']['track_condition'] == 'Soft 5'
     assert len(blocks) == 1 and blocks[0]['runs'] == full['runs']
     assert blocks[0]['runs'][0]['pos'] == '3'
+
+
+def test_final_save_preserves_meetings_outside_date_window(tmp_path):
+    ids, fetcher = _setup(tmp_path)
+    calls = []
+    _run(tmp_path, ids, fetcher, calls)
+    old = sb_results_csv.load_memo(tmp_path / 'memo.json', sb_results_csv.code_fingerprint())
+    assert old
+    with patch.object(sb_results_csv, 'meeting_items', return_value=[]):
+        with patch.object(sys, 'argv', ['sb_results_csv.py', '--out', str(tmp_path / 'out.csv'), '--memo', str(tmp_path / 'memo.json')]), \
+             patch('claw_sportsbet_form.SportsbetFormFetcher', return_value=fetcher), \
+             patch('sb_backfill_archive.load_meeting_ids', return_value=ids):
+            assert sb_results_csv.main() == 1
+    assert sb_results_csv.load_memo(tmp_path / 'memo.json', sb_results_csv.code_fingerprint()) == old
+    _run(tmp_path, ids, fetcher, calls)
+    assert calls == ['m1']
+
+
+def test_concurrent_stale_memo_updates_preserve_both_meetings(tmp_path):
+    path = tmp_path / 'memo.json'
+    first = sb_results_csv.load_memo(path, 'fingerprint')
+    second = sb_results_csv.load_memo(path, 'fingerprint')
+    sb_results_csv.save_memo(path, 'fingerprint', {**first, 'A': {'sig': 'a'}})
+    sb_results_csv.save_memo(path, 'fingerprint', {**second, 'B': {'sig': 'b'}})
+    assert set(sb_results_csv.load_memo(path, 'fingerprint')) == {'A', 'B'}
+
+
+def test_concurrent_stale_writer_does_not_replace_newer_entry(tmp_path):
+    path = tmp_path / 'memo.json'
+    old = {'sig': 'old', 'rows': []}
+    newer = {'sig': 'new', 'rows': [1]}
+    sb_results_csv.save_memo(path, 'fp', {'A': old})
+    baseline = sb_results_csv.load_memo(path, 'fp')
+    sb_results_csv.save_memo(path, 'fp', {'A': newer})
+    sb_results_csv.save_memo(path, 'fp', {'A': old}, baseline=baseline)
+    assert sb_results_csv.load_memo(path, 'fp')['A'] == newer
+    sb_results_csv.save_memo(path, 'fp', {'A': old}, baseline=baseline)
+    assert sb_results_csv.load_memo(path, 'fp')['A'] == newer

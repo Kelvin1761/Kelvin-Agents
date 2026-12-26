@@ -105,6 +105,11 @@ def test_elo_builder_records_the_pre_match_rating(tmp_path, monkeypatch):
     assert second > first
     # The loser moved the other way.
     assert elo_history.rating_as_of(conn, 2, "2026-02-02") < 1500.0
+    # Simulate corrected history followed by the ordinary daily rebuild.
+    conn.execute("DELETE FROM player_match_history WHERE match_date = ?", ("2026-01-01",))
+    conn.commit()
+    build_sackmann_elo()
+    assert elo_history.rating_as_of(conn, 1, "2026-02-02") == second
 
 
 def test_elo_opponent_updates_are_scoped_to_the_source_provider(tmp_path, monkeypatch):

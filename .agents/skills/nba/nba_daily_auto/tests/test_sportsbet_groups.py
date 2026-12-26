@@ -330,3 +330,16 @@ def test_invalid_group_id_keeps_valid_tab_and_warns():
     assert len(urls) == 3
     assert result["two_way_capture"]["group_api"] == "partial"
     assert result["two_way_capture"]["ou_pairs"] == 1
+
+
+def test_audit_started_during_group_fetch_still_produces_snapshot():
+    tip = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    before = tip - timedelta(seconds=1)
+    with patch.object(claw, "datetime", wraps=datetime) as clock:
+        clock.now.side_effect = [before, before, before, tip, tip, tip]
+        result, urls = run(page(True), {"marketGrouping": [POINTS]}, [[OU]],
+                           match={**MATCH, "event_start_time": tip.isoformat()})
+    assert len(urls) == 3
+    assert result["two_way_capture"]["group_api"] == "skipped_live"
+    assert result["player_props_two_way"]
+    assert result["captured_at_utc"] == tip.isoformat()

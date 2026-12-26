@@ -280,6 +280,8 @@ class MarketMoveTests(unittest.TestCase):
             f"RACE 1\n[2] Magic Merlin (3)\n"
             f"SpeedPos:  -               WinOdds:   {pre_win}"
             f"            PlcOdds:   1.3\n", encoding="utf-8")
+        (d / "odds_history.json").write_text(json.dumps({"1": {"2026-08-09T10:00:00+00:00": {"2": [pre_win, "1.3"]}}}))
+        (d / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": "2026-08-09T12:00:00+00:00"}}))
         (d / "Race_Results_Reflector.md").write_text(
             RESULTS.replace("1st: #2 Magic Merlin SP$2.50",
                             f"1st: #2 Magic Merlin SP${sp_val}"),
@@ -363,3 +365,95 @@ class OddsCaptureTimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             text, _ = R.meeting_lines(meeting(tmp))
         self.assertNotIn("賠率捕捉於", text)
+
+
+def test_missing_label_does_not_shift_race_blocks(tmp_path):
+    d = meeting(tmp_path)
+    report = next(d.glob('*_Reflector_Report.md'))
+    report.write_text(REPORT.replace('- Performance label: **Gold**\n', ''))
+    text, counts = R.meeting_lines(d)
+    assert 'R2 ①Nowhere Man' in text
+    assert 'R2 ①Magic Merlin' not in text
+    assert counts['races'] == 1
+
+
+def test_market_requires_capture_not_formguide(tmp_path):
+    d = meeting(tmp_path)
+    counts = R.meeting_lines(d)[1]
+    assert sum(counts[f'mk_{k}_0'] for k in ('firm', 'flat', 'drift')) == 0
+
+
+def test_build_orders_using_returned_counts(tmp_path, monkeypatch):
+    import wongchoi_paths
+    archive = tmp_path / 'Archive'
+    archive.mkdir()
+    for name in ('2026-08-09 A', '2026-08-09 B'):
+        (archive / name).mkdir()
+    monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
+    monkeypatch.setattr(R, 'meeting_lines', lambda p: (p.name, {'races': 2, 'gold_races': int(p.name.endswith('B')), 'good_races': 0, 'top2_hit': int(p.name.endswith('A')), 'top2_tot': 1}))
+    text = R.build('2026-08-09')
+    assert text.index('2026-08-09 B') < text.index('2026-08-09 A')
+
+
+def test_wrong_field_snapshot_is_skipped(tmp_path):
+    d = meeting(tmp_path)
+    (d / '08-09 Race 1 Racecard.md').write_text('2. Magic Merlin\n5. Maremoto\n')
+    (d / 'odds_history.json').write_text(json.dumps({'1': {
+        '2026-08-09T09:00:00|analysis': {'10': ['3', '2'], '11': ['4', '2'], '12': ['5', '2']},
+        '2026-08-09T10:00:00|analysis': {'2': ['2.6', '1.3']}}}))
+    (d / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': '2026-08-09T12:00:00+00:00'}}))
+    hist = json.loads((d / 'odds_history.json').read_text())
+    hist['1'] = {k.replace('|', '+00:00|'): v for k, v in hist['1'].items()}
+    (d / 'odds_history.json').write_text(json.dumps(hist))
+    snap = R.earliest_odds(d, 1)
+    assert snap[0].startswith('2026-08-09T10:00')
+    assert 2 in snap[1]
+
+
+def test_market_snapshot_must_precede_known_start(tmp_path):
+    d = meeting(tmp_path)
+    (d / '08-09 Race 1 Racecard.md').write_text('2. Magic Merlin\n5. Maremoto\n')
+    (d / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': '2026-08-09T12:00:00+00:00'}}))
+    (d / 'odds_history.json').write_text(json.dumps({'1': {
+        '2026-08-09T09:00:00+00:00|analysis': {'10': ['3', '2'], '11': ['4', '2'], '12': ['5', '2']},
+        '2026-08-09T12:30:00+00:00|analysis': {'2': ['5', '2']}}}))
+    assert not R.market_snapshot_is_pre_race(d, 1, R.earliest_odds(d, 1))
+
+
+def test_snapshot_start_boundary_missing_and_rerun(tmp_path):
+    d = meeting(tmp_path)
+    history = d / 'odds_history.json'
+    times = d / 'Race_Start_Times.json'
+    def capture(stamp):
+        history.write_text(json.dumps({'1': {stamp + '|analysis': {'2': ['5', '2']}}}))
+    capture('2026-08-09T11:59:59+00:00')
+    assert not R.market_snapshot_is_pre_race(d, 1, R.earliest_odds(d, 1))
+    times.write_text(json.dumps({'races': {'1': '2026-08-09T12:00:00+00:00'}}))
+    assert R.market_snapshot_is_pre_race(d, 1, R.earliest_odds(d, 1))
+    assert R.market_snapshot_is_pre_race(d, 1, R.earliest_odds(d, 1))
+    for stamp in ('2026-08-09T12:00:00+00:00', '2026-08-10T00:00:00+00:00'):
+        capture(stamp)
+        assert not R.market_snapshot_is_pre_race(d, 1, R.earliest_odds(d, 1))
+
+
+def test_sydney_naive_snapshot_and_invalid_start(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    d = meeting(tmp_path)
+    times = d / 'Race_Start_Times.json'
+    start = datetime(2026, 8, 9, 12, tzinfo=ZoneInfo('Australia/Sydney')).timestamp()
+    times.write_text(json.dumps({'races': {'1': start}}))
+    for tag in ('analysis', 'morning-refresh', 'morning-rebuild'):
+        assert R.market_snapshot_is_pre_race(d, 1, ('2026-08-09T10:00:00|' + tag, {}))
+    assert not R.market_snapshot_is_pre_race(d, 1, ('2026-08-09T12:00:00|analysis', {}))
+    times.write_text(json.dumps({'races': {'1': None}}))
+    assert not R.market_snapshot_is_pre_race(d, 1, ('2026-08-09T10:00:00+10:00|analysis', {}))
+
+
+def test_clean_process_can_validate_snapshot(tmp_path):
+    import subprocess
+    d = meeting(tmp_path)
+    (d / 'Race_Start_Times.json').write_text(json.dumps({'races': {'1': 1786233600}}))
+    script = "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import au_reflect_notify as r; print(r.market_snapshot_is_pre_race(Path(sys.argv[2]), 1, ('2026-08-09T10:00:00+10:00|analysis', {})))"
+    result = subprocess.run([sys.executable, '-I', '-c', script, str(Path(R.__file__).parent), str(d)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

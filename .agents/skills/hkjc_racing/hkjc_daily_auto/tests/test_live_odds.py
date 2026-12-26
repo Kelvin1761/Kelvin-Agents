@@ -38,8 +38,8 @@ def test_live_result_does_not_wait_for_sixty_second_capture(tmp_path, monkeypatc
     monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
     meeting = tmp_path / '2026-12-16_HappyValley'
     meeting.mkdir()
-    (meeting / '2026-12-16 Race 1 排位表.md').write_text('時間: 19:00')
-    (meeting / '2026-12-16 Race 2 排位表.md').write_text('時間: 19:40')
+    (meeting / '2026-12-16 Race 1 排位表.md').write_text('場次: 第1場\n日期: 2026-12-16\n地點: 跑馬地\n時間: 19:00\n')
+    (meeting / '2026-12-16 Race 2 排位表.md').write_text('場次: 第2場\n日期: 2026-12-16\n地點: 跑馬地\n時間: 19:40\n')
     monkeypatch.setattr(live, 'HK_RACING', tmp_path)
     monkeypatch.setattr(live, 'LOG', tmp_path / 'live.log')
     real_popen = subprocess.Popen
@@ -173,7 +173,7 @@ def test_blocked_publication_still_dispatches_t10_and_joins(tmp_path, monkeypatc
     import threading
     meeting = tmp_path / '2026-12-16_HappyValley'
     meeting.mkdir()
-    (meeting / '12-16 Race 5 排位表.md').write_text('時間: 20:40')
+    (meeting / '12-16 Race 5 排位表.md').write_text('場次: 第5場\n日期: 2026-12-16\n地點: 跑馬地\n時間: 20:40\n')
     monkeypatch.setattr(live, 'HK_RACING', tmp_path)
     monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
     start = datetime(2026, 12, 16, 20, 26, 49, tzinfo=live.HK)
@@ -202,7 +202,7 @@ def test_final_odds_window_check_on_deploy_failure(tmp_path, monkeypatch):
     import pytest
     meeting = tmp_path / '2026-12-20_ShaTin'
     meeting.mkdir()
-    (meeting / '12-20 Race 1 排位表.md').write_text('時間: 12:30')
+    (meeting / '12-20 Race 1 排位表.md').write_text('場次: 第1場\n日期: 2026-12-20\n地點: 沙田\n時間: 12:30\n')
     monkeypatch.setattr(live, 'HK_RACING', tmp_path)
     monkeypatch.delenv('WC_HKJC_ODDS_CAPTURE', raising=False)
     start = datetime(2026, 12, 20, 12, 28, 35, tzinfo=live.HK)

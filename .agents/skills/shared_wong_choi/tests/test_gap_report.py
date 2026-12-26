@@ -236,7 +236,7 @@ def test_gap_marks_missing_applicable_days_and_does_not_compare_denominators():
     assert "跌到" not in gap["why"]
     rows[0]["scope"] = "fg3m"
     gap, = G.field_gaps(rows, today="2026-12-20")["gaps"]
-    assert "跌到" in gap["why"]
+    assert "跌到" not in gap["why"]
     rows[-1].update(fill_rate=None, n=0)
     gap, = G.field_gaps(rows, today="2026-12-20")["gaps"]
     assert gap["fill_rate"] is None and "三分球" in gap["why"]
@@ -247,5 +247,20 @@ def test_first_same_scope_week_can_report_drops_before_eight_weeks():
     for r in rows[1:]:
         r["scope"] = "fg3m"
     gap, = G.field_gaps(rows[::-1], today="2026-12-20")["gaps"]
-    assert "由 2026-W42 99% 跌到 60%" in gap["why"]
+    assert "跌到" not in gap["why"]
     assert "2026-W40" not in gap["why"]
+
+
+def test_drop_uses_exact_eight_week_baseline_and_matching_scope():
+    rows = [dict(week=w, field='f', source='s', fill_rate=v, weak_rate=0, n=100, scope=s)
+            for w, v, s in [('2026-W36', .99, 'a'), ('2026-W43', .90, 'a'), ('2026-W51', .72, 'a')]]
+    result = G.field_gaps(rows, today='2026-12-26')
+    gap, = result['gaps']
+    assert '填充率' in gap['why'] and '跌到' not in gap['why']
+    rows[1]['fill_rate'] = .95
+    assert '2026-W43' in G.field_gaps(rows, today='2026-12-26')['gaps'][0]['why']
+    rows[1]['scope'] = 'b'
+    gap, = G.field_gaps(rows, today='2026-12-26')['gaps']
+    assert '跌到' not in gap['why']
+    assert G.field_gaps(rows, today='2026-12-26')['baseline_missing']['s:f'] == '2026-W43'
+    assert G.field_gaps(rows[::-1], today='2026-12-26') == G.field_gaps(rows, today='2026-12-26')

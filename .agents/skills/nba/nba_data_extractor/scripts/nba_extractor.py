@@ -29,7 +29,7 @@ from pathlib import Path
 
 NBA_SKILL_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(NBA_SKILL_DIR))
-from nba_schedule import canonical_team_abbr, canonical_game_tag, event_sydney_date
+from nba_schedule import SYDNEY, TEAM_ALIASES, canonical_team_abbr, canonical_game_tag, event_sydney_date
 from nba_data_contract import NBA_STATISTICS_CONTRACT, TRACKING_UNAVAILABLE, stat_source
 import nba_opportunities
 import nba_team_context
@@ -55,14 +55,7 @@ atexit.register(lambda: print(nba_espn_http.summary()))
 # ==========================================
 # 配置
 # ==========================================
-TEAM_ABBR_ESPN_MAP = {
-    "GSW": "GS",
-    "NOP": "NO",
-    "NYK": "NY",
-    "SAS": "SA",
-    "UTA": "UTAH",
-    "WAS": "WSH"
-}
+TEAM_ABBR_ESPN_MAP = {standard: espn for espn, standard in TEAM_ALIASES.items()}
 
 # The Odds API (免費 500 次/月)
 # 註冊: https://the-odds-api.com → 免費帳號 → 複製 API Key
@@ -601,7 +594,7 @@ def extract_single_game(game_info, adv_stats, defender_data, team_dvp, team_stat
             "fallback_used": any(v.get("fallback_used") for v in (data_sources or {}).values()),
             "away": {"name": away_name, "abbr": away_abbr},
             "home": {"name": home_name, "abbr": home_abbr},
-            "extracted_at": datetime.now().isoformat(),
+            "extracted_at": datetime.now(SYDNEY).isoformat(),
         },
         "team_stats": {
             away_abbr: team_stats.get(away_abbr, {}),

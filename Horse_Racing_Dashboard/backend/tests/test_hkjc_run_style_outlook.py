@@ -62,12 +62,12 @@ def test_prerace_odds_use_last_snapshot_still_selling(tmp_path: Path):
     assert _load_prerace_odds(tmp_path / "Race_3_Auto_Analysis.md", 4) == ({}, None)
 
 
-def test_parser_does_not_attach_logic_summary_without_csv(tmp_path: Path):
+def test_parser_attaches_logic_summary_without_csv(tmp_path: Path):
     summary = {"plus": [{"label": "騎練訊號", "impact": 4.5, "why": "組合表現"}]}
     guest = {"low_record": True, "class": "strong"}
     analysis = _race(tmp_path, {"1": {"python_auto": {"summary": summary, "guest_jockey": guest}}})
     horse = parse_hkjc_analysis(str(analysis)).horses[0]
-    assert horse.analysis_summary is None
+    assert horse.analysis_summary["plus"] == summary["plus"]
     assert horse.guest_jockey == guest
 
 
@@ -99,5 +99,45 @@ def test_no_csv_rankings_match_origin_main(tmp_path: Path):
         rows = [line.strip("| ").split("|") for line in race["battlefield_overview"].splitlines() if line.startswith("|")]
         return {int(c[1]): (int(c[0]), float(c[3]), c[4].strip()) for c in rows if c[0].strip().isdigit()}
     assert ranking_rows(before) == ranking_rows(after) == {2: (1, 75.9, "A"), 1: (2, 71.4, "B") }
-    assert all(h["analysis_summary"] is None for h in after["horses"])
+    assert all(h["analysis_summary"] for h in after["horses"])
     assert len(after["horses"]) == 2
+
+
+def test_malformed_csv_does_not_break_logic_fallback(tmp_path):
+    analysis = _race(tmp_path, {"1": {"python_auto": {"official_ranking_score": 72}}})
+    (tmp_path / "Race_1_Auto_Scoring.csv").write_text("horse_number,rank\n1,1,extra\n", encoding="utf-8")
+    race = parse_hkjc_analysis(str(analysis))
+    assert race.horses[0].official_ranking_score == 72
+
+
+def test_missing_score_does_not_trigger_rich_ranking():
+    import subprocess
+    template = (BACKEND.parent / 'static_template.html').read_text(encoding='utf-8')
+    start = template.index('  const richRanking = analysis && horses.some(')
+    line = template[start:template.index('\n', start)]
+    js = "const analysis = {}; let horses = [{analysis_summary: {}, ability_score: null}];\n" + line + "\nconsole.log(Boolean(richRanking));"
+    assert subprocess.check_output(['node', '-e', js], text=True).strip() == 'false'
+
+
+def test_no_csv_rejects_contradictory_logic_horse_name(tmp_path):
+    analysis = _race(tmp_path, {"1": {"horse_name": "另一匹", "python_auto": {"official_ranking_score": 72, "summary": {"plus": [{"label": "訊號"}]}}}})
+    horse = parse_hkjc_analysis(str(analysis)).horses[0]
+    assert horse.official_ranking_score is None
+    assert horse.analysis_summary is None
+
+
+def test_nonfinite_csv_distance_does_not_abort_logic(tmp_path):
+    analysis = _race(tmp_path, {"1": {"horse_name": "馬甲", "python_auto": {"official_ranking_score": 72}}})
+    csv = tmp_path / "Race_1_Auto_Scoring.csv"
+    for value in ("NaN", "inf", "-inf"):
+        csv.write_text(f"horse_number,same_distance_starts\n1,{value}\n", encoding="utf-8")
+        assert parse_hkjc_analysis(str(analysis)).horses[0].official_ranking_score == 72
+
+
+def test_future_dated_odds_snapshot_is_ignored(tmp_path):
+    from services.parser_hkjc import _load_prerace_odds
+    snaps = [{'captured_at': at, 'races': {'1': {'pre_race': True, 'runners': {'1': {'win': price}}}}}
+             for at, price in [('2026-01-02T12:00:00+08:00', 2), ('2099-01-01T12:00:00+08:00', 9)]]
+    (tmp_path / 'HKJC_Odds_History.json').write_text(json.dumps({'snapshots': snaps}), encoding='utf-8')
+    odds, at = _load_prerace_odds(tmp_path / 'Race_1_Auto_Analysis.md', 1)
+    assert odds[1][0] == 2 and at.startswith('2026-01-02')

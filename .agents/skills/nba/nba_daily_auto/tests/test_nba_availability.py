@@ -190,3 +190,157 @@ def test_full_defender_reference_allows_filter_before_top_eight_limit():
     updated=a.apply_availability(original,maps())
     assert [d['name'] for d in updated['key_defenders']['BOS']]==[NAMES[1]]
     assert len(updated['key_defenders_reference']['BOS'])==10
+
+
+def test_audit_injury_name_and_status_definitions_disagree():
+    from nba_identity import availability_name_key, player_name_key
+    assert availability_name_key("Smith Jr., John") == availability_name_key("John Smith")
+    assert player_name_key("Smith Jr., John") != player_name_key("John Smith")
+    import importlib.util
+    research = NBA / "research" / "colab_boxscore_context.py"
+    spec = importlib.util.spec_from_file_location("audit_boxscore_context", research)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert a.classify_injury_status("Suspended") == "out"
+    assert not module.is_injury_out_status("Suspended")
+
+
+def test_audit_scoreboard_failure_is_indistinguishable_from_empty(monkeypatch):
+    get = mock.Mock(side_effect=TimeoutError("offline"))
+    monkeypatch.setattr(extractor.requests, "get", get)
+    assert extractor.fetch_espn_scoreboard("20261226") == []
+    assert get.call_count == 1
+    response = mock.Mock()
+    response.json.return_value = {"events": []}
+    get.side_effect = None
+    get.return_value = response
+    assert extractor.fetch_espn_scoreboard("20261226") == []
+
+
+def test_audit_roster_change_between_responses_marks_old_player_unverified():
+    initial = package()
+    revised = maps()
+    revised["BOS"].roster_names = [a.player_name_key(n) for n in NAMES[1:]] + ["new player"]
+    result = a.apply_availability(initial, revised)
+    assert result["players"]["BOS"][0]["status"] == "Not On Verified Roster"
+    assert result["players"]["LAL"][0]["status"] == "Out"
+
+
+def test_audit_game_filter_accepts_partial_tag():
+    import ast
+    import inspect
+    tree = ast.parse(inspect.getsource(extractor))
+    matches = [node.test for node in ast.walk(tree) if isinstance(node, ast.If)
+               and ast.unparse(node.test) == "g['tag'] == mt or mt in g['tag'] or mt in g['name']"]
+    assert len(matches) == 1
+    predicate = compile(ast.Expression(matches[0]), "<game filter>", "eval")
+    game = {"tag": "BOS_LAL", "name": "Boston at Los Angeles"}
+    assert eval(predicate, {"g": game, "mt": "BOS"})
+    assert not eval(predicate, {"g": game, "mt": "MIA"})
+
+
+def test_audit_open_breaker_does_not_stop_scoreboard_paths(monkeypatch):
+    import io
+    import nba_schedule
+    import nba_espn_http
+    blocked = mock.Mock(return_value=9999999999)
+    monkeypatch.setattr(nba_espn_http, "blocked_until", blocked)
+    urlopen = mock.Mock(side_effect=lambda *a, **k: io.BytesIO(b'{"events":[]}'))
+    get = mock.Mock()
+    get.return_value.json.return_value = {"events": []}
+    monkeypatch.setattr(nba_schedule.request, "urlopen", urlopen)
+    monkeypatch.setattr(extractor.requests, "get", get)
+    assert nba_schedule.load_espn_schedule("2026-12-26") == (set(), True)
+    assert extractor.fetch_espn_scoreboard("20261226") == []
+    assert (urlopen.call_count, get.call_count, blocked.call_count) == (2, 1, 0)
+
+
+def test_audit_clock_boundary_changes_default_date_and_season(monkeypatch):
+    from datetime import datetime as real_datetime
+    from zoneinfo import ZoneInfo
+    instant = real_datetime(2026, 6, 30, 14, 30, tzinfo=timezone.utc)
+    class Clock(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+    monkeypatch.setattr(extractor, "datetime", Clock)
+    calls = []
+    monkeypatch.setattr(extractor, "fetch_espn_scoreboard", lambda day: calls.append(day) or [])
+    monkeypatch.setattr(sys, "argv", ["extractor", "--game", "BOS_LAL"])
+    with pytest.raises(SystemExit):
+        extractor.main()
+    assert calls == ["20260629", "20260630"]
+    assert instant.astimezone(ZoneInfo("Australia/Sydney")).date().isoformat() == "2026-07-01"
+    assert extractor.nba_season_for_date("invalid") == "2025-26"
+
+
+@pytest.mark.parametrize("instant", [datetime(2026, 6, 30, 14, 30, tzinfo=timezone.utc),
+                                      datetime(2026, 12, 31, 13, 30, tzinfo=timezone.utc)])
+def test_extracted_at_records_sydney_offset(monkeypatch, instant):
+    from datetime import datetime as real_datetime
+    class Clock(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+    monkeypatch.setattr(extractor, "datetime", Clock)
+    game = {"name": "Boston at LA", "date": "2026-12-26T15:00:00Z",
+            "away": {"abbreviation": "BOS", "name": "Boston"},
+            "home": {"abbreviation": "LAL", "name": "LA"}}
+    monkeypatch.setattr(extractor, "fetch_team_roster", lambda *a: [])
+    monkeypatch.setattr(extractor, "fetch_team_injuries", lambda *a: {})
+    monkeypatch.setattr(extractor, "apply_availability", lambda package, maps: package)
+    import nba_minutes
+    monkeypatch.setattr(nba_minutes, "game_context", lambda *a: {})
+    result = extractor.extract_single_game(game, {}, {}, {}, {})
+    captured = datetime.fromisoformat(result["meta"]["extracted_at"])
+    assert captured == instant
+    assert captured.utcoffset() == instant.astimezone(extractor.SYDNEY).utcoffset()
+
+
+def test_audit_cli_partial_game_depends_on_schedule_order(monkeypatch):
+    games = [{"tag": tag, "name": name, "date": "2026-12-26T01:00:00Z"}
+             for tag, name in [("LAC_MIA", "LA Clippers at Miami"), ("BOS_LAL", "Boston at LA Lakers")]]
+    monkeypatch.setattr(extractor, "fetch_espn_scoreboard", lambda day: games if day == "20261225" else [])
+    monkeypatch.setattr(extractor, "event_sydney_date", lambda event: datetime(2026, 12, 26).date())
+    monkeypatch.setattr(extractor, "parse_espn_events", lambda events: events)
+    def league(_season, _date, sources):
+        sources.update(team_stats={}, player_advanced={})
+        return {"x": 1}, {"x": 1}
+    monkeypatch.setattr(extractor, "espn_league_tables", league)
+    monkeypatch.setattr(extractor, "fetch_with_season_fallback", lambda *a, **k: ({"x": 1}, {}))
+    monkeypatch.setattr(extractor.nba_opportunities, "fetch_sources", lambda *a: {})
+    monkeypatch.setattr(extractor.nba_team_context, "fetch_bundle", lambda *a: {})
+    monkeypatch.setattr(sys, "argv", ["extractor", "--date", "20261226", "--game", "LA"])
+    selected = []
+    def capture(game, *args, **kwargs):
+        selected.append(game["tag"])
+        raise RuntimeError("captured")
+    monkeypatch.setattr(extractor, "extract_single_game", capture)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="captured"):
+            extractor.main()
+        games.reverse()
+    assert selected == ["LAC_MIA", "BOS_LAL"]
+
+
+def test_audit_extraction_uses_two_contradictory_roster_responses(monkeypatch):
+    game = {"name": "Boston at LA", "date": "2026-12-26T15:00:00Z",
+            "away": {"abbreviation": "BOS", "name": "Boston"},
+            "home": {"abbreviation": "LAL", "name": "LA"}}
+    roster = mock.Mock(side_effect=lambda *a: [{"player_id": "1", "name": NAMES[0]}])
+    availability = mock.Mock(side_effect=lambda *a: a_map())
+    def a_map():
+        return a.InjuryMap({}, [a.player_name_key(n) for n in NAMES[1:]] + ["new player"], NOW.isoformat())
+    monkeypatch.setattr(extractor, "fetch_team_roster", roster)
+    monkeypatch.setattr(extractor, "fetch_team_injuries", availability)
+    monkeypatch.setattr(extractor, "fetch_player_gamelog", lambda *a, **k: {})
+    import nba_minutes
+    monkeypatch.setattr(nba_minutes, "game_context", lambda *a: {})
+    result = extractor.extract_single_game(game, {}, {}, {}, {})
+    assert roster.call_count == availability.call_count == 2
+    assert result["players"]["BOS"][0]["status"] == "Not On Verified Roster"
+
+
+def test_extractor_espn_alias_map_preserves_existing_values():
+    assert extractor.TEAM_ABBR_ESPN_MAP == {"GSW": "GS", "NOP": "NO", "NYK": "NY",
+                                           "SAS": "SA", "UTA": "UTAH", "WAS": "WSH"}

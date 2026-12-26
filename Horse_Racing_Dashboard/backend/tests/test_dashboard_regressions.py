@@ -254,3 +254,29 @@ def test_local_test_api_uses_same_antigravity_silk_enrichment(tmp_path, monkeypa
 
     assert horse.horse_name_en == "EMERGING STAR"
     assert horse.silk_url.endswith("/K390.gif")
+
+
+@__import__("pytest").mark.xfail(reason="跨年分組影響待核實", strict=True)
+def test_hkjc_filename_date_cross_year(tmp_path):
+    from services.meeting_detector import _extract_meeting_date_from_files
+    assert _extract_meeting_date_from_files(tmp_path, '2026-12-31') == '2026-12-31'
+    (tmp_path / '01-01_Race_1_Analysis.md').touch()
+    assert _extract_meeting_date_from_files(tmp_path, '2026-12-31') == '2027-01-01'
+    assert _extract_meeting_date_from_files(tmp_path, '2026-12-31') == '2027-01-01'
+
+
+@__import__('pytest').mark.xfail(reason='矛盾檔名處理政策待核實', strict=True)
+def test_hkjc_filename_date_conflict(tmp_path):
+    from services.meeting_detector import _extract_meeting_date_from_files
+    (tmp_path / '01-01_Race_1_Analysis.md').touch()
+    (tmp_path / '12-30_Race_2_Analysis.md').touch()
+    assert _extract_meeting_date_from_files(tmp_path, '2026-12-31') == '2026-12-31'
+
+
+def test_audit_numbers_date_and_venue_reproduction():
+    from services.summary_importer import _normalize_date, compute_side_roi
+    assert _normalize_date('2026-12-03') == '2025-12-03'
+    assert _normalize_date('1.10') == '2026-01-01'
+    bets = [{'venue': v, 'status': 'lost', 'stake': 1, 'net_profit': -1}
+            for v in ('Sandown', 'Sandown Lakeside')]
+    assert {row['name'] for row in compute_side_roi(bets)['by_venue']} == {'Sandown', 'Sandown Lakeside'}

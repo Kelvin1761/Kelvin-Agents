@@ -54,3 +54,18 @@ def test_actual_collector_reuses_unchanged_and_refreshes_changed_inputs(tmp_path
         assert calls==['MAIDEN','GROUP 2 CHANGED']
         assert changed['races']['2026-08-05|Fixture']['races_by_analyst']['Kelvin'][0]['race_class']=='GROUP 2 CHANGED'
     assert copy.deepcopy(cold)==warm
+
+def test_hkjc_scoring_csv_changes_invalidate_fingerprint_and_old_version(tmp_path):
+    from types import SimpleNamespace
+    meeting = SimpleNamespace(folder_paths={'Kelvin': str(tmp_path)}, region=G.Region.HKJC)
+    before = G._source_fingerprint(meeting)
+    csv = tmp_path / 'Race_1_Auto_Scoring.csv'
+    csv.write_text('horse_number,rank\n1,1\n')
+    after = G._source_fingerprint(meeting)
+    assert after != before
+    assert G._source_fingerprint(meeting) == after
+    csv.unlink()
+    assert G._source_fingerprint(meeting) == before
+    cache = tmp_path / 'cache.json'
+    cache.write_text('{"version": 15, "entries": {"old": {}}}')
+    assert G._load_cache(cache)['entries'] == {}

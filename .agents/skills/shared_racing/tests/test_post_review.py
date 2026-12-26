@@ -80,7 +80,7 @@ def test_cohort_trail_excludes_today_and_reads_direction():
     (c,) = out
     assert c["today_n"] == 5 and c["trail_n"] == 100          # 今日唔入跨日
     assert c["trail_model_resid_pp"] == 30.0 and c["trail_model_ci_pp"][0] > 0
-    assert "跨日同方向" in c["reading"] and "市場冇顯著偏差" in c["reading"]
+    assert "跨日同方向" in c["reading"] and "配對 log-loss 市場較佳" in c["reading"]
 
 
 def test_bootstrap_assigns_stable_order_to_simultaneous_cohorts(monkeypatch):
@@ -521,3 +521,17 @@ def test_au_detail_rank_follows_official_rows_and_keeps_engine_rank(tmp_path):
     assert detail[(1, 1)]['rank'] == 2 and detail[(1, 1)]['engine_rank'] == 1
     assert detail[(1, 3)]['rank'] == 1 and detail[(1, 3)]['engine_rank'] == 2
     assert 'engine_rank' not in detail[(2, 2)]          # 冇收據嘅場次：同以前一樣冇 engine_rank
+def test_cohort_market_claim_requires_paired_logloss_evidence():
+    rows = []
+    for day in range(4):
+        for i in range(100):
+            rows.append({'date': f'2026-01-0{day + 1}', 'cohorts': ['x'], 'tags': [],
+                         'hit3': i % 2, 'p_top3': .5, 'm_top3': .25})
+    rows.extend(dict(rows[0], date='2026-01-05') for _ in range(P.TODAY_MIN_N))
+    entry = P._cohorts(rows, '2026-01-05', [], np.random.default_rng(7))[0]
+    assert entry['trail_paired_n'] == 400
+    assert entry['trail_paired_ll_ci'][0] > 0
+    assert '市場啱、模型錯' not in entry['reading']
+    reading = P._reading({'today_resid_pp': 1, 'trail_model_ci_pp': [1, 5],
+                          'trail_market_ci_pp': [-30, 30], 'trail_paired_ll_ci': [.1, .2]})
+    assert '模型較佳' in reading and '市場啱、模型錯' not in reading

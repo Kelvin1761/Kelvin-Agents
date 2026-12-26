@@ -45,6 +45,8 @@ for path in (PROJECT_ROOT, PROJECT_ROOT / ".agents/skills", PROJECT_ROOT / ".age
 
 from wongchoi_paths import HK_RACING  # noqa: E402
 from hkjc_live_windows import WINDOWS, next_short_delay  # noqa: E402
+from shared_wong_choi.immutable_snapshot import bounded_regular_read  # noqa: E402
+from shared_wong_choi.learning_racing_time import parse_hkjc_card  # noqa: E402
 
 HK = ZoneInfo("Asia/Hong_Kong")
 FIRST_TRY = timedelta(minutes=5)
@@ -86,14 +88,24 @@ _CARD_RACE = re.compile(r"Race ([1-9][0-9]?) 排位表\.md$")
 
 def race_starts(meeting_dir: Path) -> dict[int, datetime]:
     """Race number -> start time (HK) from each race's 排位表."""
-    day = date.fromisoformat(meeting_dir.name[:10])
-    starts = {}
-    for card in meeting_dir.glob("* Race * 排位表.md"):
+    date.fromisoformat(meeting_dir.name[:10])
+    starts: dict[int, datetime] = {}
+    seen: set[int] = set()
+    for card in sorted(meeting_dir.glob("* Race * 排位表.md")):
         number = _CARD_RACE.search(card.name)
-        clock = re.search(r"^時間:\s*(\d{1,2}):(\d{2})", card.read_text(encoding="utf-8", errors="ignore"), re.M)
-        if number and clock:
-            starts[int(number.group(1))] = datetime(day.year, day.month, day.day,
-                                                    int(clock.group(1)), int(clock.group(2)), tzinfo=HK)
+        if not number:
+            continue
+        race = int(number.group(1))
+        if race in seen:
+            starts.pop(race, None)
+            print(f"{meeting_dir.name} R{race} 排位表重複，略過開跑時間", file=sys.stderr)
+            continue
+        seen.add(race)
+        try:
+            raw = bounded_regular_read(card)
+            starts[race] = parse_hkjc_card(raw, meeting_dir.name, race).astimezone(HK)
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(f"{meeting_dir.name} R{race} 排位表時間解析失敗：{exc}", file=sys.stderr)
     return dict(sorted(starts.items()))
 
 

@@ -71,3 +71,44 @@ def test_builder_handles_extractor_lines_and_bad_records(tmp_path):
     assert s2['audit']['unparseable_run_rows'] >= 1
     assert len(s2['events']) == len(wt['rows']) == 1
     assert wt['rows'][0]['track'] == 'Track'
+
+
+def test_invalid_winning_time_does_not_mutate_s2(monkeypatch):
+    import au_first_seen_builders as builder
+    row = {'horse': 'A', 'observed_at_utc': '2026-12-01T00:00:00+00:00'}
+    line = 'Track R1 2026-11-01 3000m cond:Good4 $10000 J (1) 58kg margin:1L RaceClass:[BM64] WinningTime:260'
+    monkeypatch.setattr(builder, '_visible_lines', lambda *args: iter([(row, line)]))
+    s2, wt = builder.build_tables('unused', '2026-12-02', datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert not s2['events'] and not wt['rows']
+    assert s2['audit']['unparseable_run_rows'] == 1
+
+
+def test_trials_with_valid_time_are_excluded(monkeypatch):
+    import au_first_seen_builders as builder
+    row = {'horse': 'A', 'observed_at_utc': '2026-12-01T00:00:00+00:00'}
+    base = 'Track R1 2026-11-01 1200m cond:Good4 $10000 J (1) 58kg margin:1L RaceClass:[BM64] WinningTime:70'
+    for line in (base.replace('$10000', '$0'), base + ' JUMP OUT', base + ' ResultStatus:NON_STANDARD'):
+        monkeypatch.setattr(builder, '_visible_lines', lambda *args: iter([(row, line)]))
+        s2, wt = builder.build_tables('unused', '2026-12-02', datetime(2026, 12, 1, tzinfo=timezone.utc))
+        assert not s2['events'] and not wt['rows']
+    monkeypatch.setattr(builder, '_visible_lines', lambda *args: iter([(row, base)]))
+    s2, wt = builder.build_tables('unused', '2026-12-02', datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert len(s2['events']) == len(wt['rows']) == 1
+
+
+def test_bad_margin_does_not_leave_empty_s2_event(monkeypatch):
+    import au_first_seen_builders as builder
+    row = {'horse': 'A', 'observed_at_utc': '2026-12-01T00:00:00+00:00'}
+    line = 'Track R1 2026-11-01 1200m cond:Good4 $10000 J (1) 58kg margin:1..1L RaceClass:[BM64] WinningTime:70'
+    monkeypatch.setattr(builder, '_visible_lines', lambda *args: iter([(row, line)]))
+    s2, wt = builder.build_tables('unused', '2026-12-02', datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert not s2['events'] and not wt['rows']
+
+
+def test_bad_spaced_margin_does_not_leave_empty_event(monkeypatch):
+    import au_first_seen_builders as builder
+    row = {'horse': 'A', 'observed_at_utc': '2026-12-01T00:00:00+00:00'}
+    line = 'Track R1 2026-11-01 1200m cond:Good4 $10000 J (1) 58kg margin: 1..1L RaceClass:[BM64] WinningTime:70'
+    monkeypatch.setattr(builder, '_visible_lines', lambda *args: iter([(row, line)]))
+    s2, wt = builder.build_tables('unused', '2026-12-02', datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert not s2['events'] and not wt['rows']

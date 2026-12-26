@@ -123,7 +123,7 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
     # 成熟週 = 最新完結週往前 LAG_WEEKS 週（全域週曆，唔睇個別欄有冇紀錄）；嗰週全域都冇資料就退去之前最近嘅全域週
     older_weeks = [w for w in weeks if w <= lag_cut]
     mature = max(older_weeks) if older_weeks else None
-    gaps, hidden, information, measured = [], [], [], {}
+    gaps, hidden, information, measured, baseline_missing = [], [], [], {}, {}
     for (src, field), wk in by.items():
         if field in IGNORED_FIELDS:  # 舊記錄以賽事開始日計，不可當抓取 lag
             continue
@@ -164,11 +164,10 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
         fill, weak = now.get("fill_rate"), now.get("weak_rate")
         if fill is not None:
             measured[f"{src}:{field}"] = lat
-        # After a denominator change, compare from the earliest observed week
-        # using the same denominator. An absent scoped value isn't a baseline.
-        first = next((week for week in earlier if wk.get(week, {}).get("fill_rate") is not None
-                      and wk[week].get("scope") == now.get("scope")), None)
+        first = _iso_week(_week_start(lat) - timedelta(weeks=8))
         old = wk.get(first) or {}
+        if old.get("fill_rate") is None or old.get("scope") != now.get("scope"):
+            baseline_missing[f"{src}:{field}"] = first
         if now.get("scope") == "fg3m" and now.get("scope_missing_dates"):
             missing = "、".join(d[5:] for d in now["scope_missing_dates"])
             reasons.append(f"{missing} 有其他預測但冇三分球專用統計，請核對當日開盤及資料")
@@ -191,7 +190,8 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
     short = {f"{g['source']}:{g['field']}" for g in gaps}
     healthy = sorted(set(measured) - short)                  # 連埋每欄實際量度邊個星期：上線後核實「真係好返」用
     return {"week": latest, "healthy": healthy, "measured_weeks": measured, "gaps": gaps[:MAX_PER_DOMAIN], "gaps_total": len(gaps),
-            "known_retired_hidden": sorted(hidden), "known_retired_total": len(hidden), "information": information}
+            "known_retired_hidden": sorted(hidden), "known_retired_total": len(hidden), "information": information,
+            "baseline_missing": baseline_missing}
 
 
 def tml_freshness(today: str, root: Path | None = None, db: Path | None = None) -> dict:

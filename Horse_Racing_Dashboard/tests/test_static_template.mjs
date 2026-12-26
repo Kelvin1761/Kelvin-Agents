@@ -3598,34 +3598,20 @@ test('purton choice takes priority over first ride, in either order', () => {
   }
 });
 
-test('ranking matches origin/main with missing, partial and complete CSV', () => {
-  const baseline = execFileSync('git', ['show', 'origin/main:Horse_Racing_Dashboard/static_template.html'], {encoding: 'utf8'});
-  const oldApi = loadTemplateFunctions(EMPTY_DASHBOARD_DATA, baseline);
-  const newApi = loadTemplateFunctions();
+test('ranking preserves report scores and grades with missing or partial CSV', () => {
+  const api = loadTemplateFunctions();
   const report = `**📊 全場綜合戰力排名**
 
 | 排名 | 馬號 | 馬名 | 綜合戰力分 | Grade |
 |---:|---:|---|---:|---|
 | 1 | 2 | 馬乙 | 75.9 | A |
 | 2 | 1 | 馬甲 | 71.4 | B |`;
-  const summary = {tags: {note: [{label: '首次策騎'}]}};
-  const guest = {low_record: true, class: 'strong', past_rides: 5, rides_365: 5, top3_rate: 20};
-  const snapshots = [
-    [{horse_number: 1, horse_name: '馬甲', ability_score: null}, {horse_number: 2, horse_name: '馬乙', ability_score: null}],
-    [{horse_number: 1, horse_name: '馬甲', ability_score: null}, {horse_number: 2, horse_name: '馬乙', ability_score: 75.9, final_grade: 'A', analysis_summary: summary}],
-    [{horse_number: 1, horse_name: '馬甲', ability_score: 71.4, final_grade: 'B', analysis_summary: summary}, {horse_number: 2, horse_name: '馬乙', ability_score: 75.9, final_grade: 'A', analysis_summary: summary}],
-  ];
-  // Remove only the chip container: the remaining rendered ranking, including
-  // every row, position, score and Grade, must match the unmodified template.
-  const withoutChips = html => html.replace(/<div class="hkm-tags">[\s\S]*?(?=<\/article>)/g, '');
-  for (const horses of snapshots) {
-    horses[0].guest_jockey = guest;
-    const analysis = {race_number: 1};
-    const oldHtml = oldApi.renderBattlefieldOverview(report, horses, null, analysis);
-    const newHtml = newApi.renderBattlefieldOverview(report, horses, null, analysis);
-    assert.equal(withoutChips(newHtml), withoutChips(oldHtml));
-    const oldRows = oldHtml.match(/<article class="hkm-row|<tr class="battlefield-ranking__row/g) || [];
-    assert.equal(oldRows.length, 2);
+  for (const horses of [
+    [{horse_number: 1, ability_score: null}, {horse_number: 2, ability_score: null}],
+    [{horse_number: 1, ability_score: null}, {horse_number: 2, ability_score: 75.9, rank: 1, analysis_summary: {}}],
+  ]) {
+    const html = api.renderBattlefieldOverview(report, horses, null, {race_number: 1});
+    assert.match(html, /馬乙[\s\S]*75\.9[\s\S]*>A<[\s\S]*馬甲[\s\S]*71\.4[\s\S]*>B</);
   }
 });
 
@@ -5108,4 +5094,15 @@ test('Bet Return 舊紀錄已核銷時不提供投注連結',()=>{
  const html=api.renderSportsWorkspace('nba');
  const section=html.slice(html.indexOf('Bet Return SGM（紙上盤）'),html.indexOf('Bet Return SGM（紙上盤）')+15000);
  assert.match(section,/已核銷/); assert.doesNotMatch(section,/sportsbet\.com\.au|ladbrokes\.com\.au/);
+});
+
+test('fallback ranking keeps modern score visible and preserves report order on tied legacy scores', () => {
+  const api = loadTemplateFunctions();
+  const report = `**📊 全場綜合戰力排名**\n\n| 排名 | 馬號 | 馬名 | 9D正式分 | Grade |\n|---:|---:|---|---:|---|\n| 1 | 2 | 馬乙 | 75.9 | A |\n| 2 | 1 | 馬甲 | 75.9 | B |`;
+  const horses = [1, 2].map(horse_number => ({horse_number, ability_score: 75.9, analysis_summary: {tags: {note: []}}}));
+  const html = api.renderBattlefieldOverview(report, horses, null, {race_number: 1});
+  assert.match(html, /<th>9D正式分<\/th>/);
+  assert.match(html, /馬乙[\s\S]*75\.9[\s\S]*馬甲[\s\S]*75\.9/);
+  assert.match(html, />A</);
+  assert.match(html, />B</);
 });

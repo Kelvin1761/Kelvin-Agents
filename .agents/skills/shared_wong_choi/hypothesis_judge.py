@@ -260,7 +260,7 @@ def judge(h: dict, rows: list[dict], seed: int = 11) -> dict:
     else:
         verdict = "undecided"
     return {"state": verdict, "progress": progress,
-            "result": {"directional_resid_pp": round(100 * mean, 2), "ci_pp": [round(100 * lo, 2), round(100 * hi, 2)],
+            "result": {"directional_resid_pp": round(100 * mean, 2), "ci_pp": [float(100 * lo), float(100 * hi)],
                        "effect_pp": round(100 * EFFECT, 1), "rule": "CI 全部 > 3pp 支持；全部 < 3pp 否決；跨 3pp 未定（判一次就鎖）"}}
 
 

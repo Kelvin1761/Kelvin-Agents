@@ -93,3 +93,68 @@ def test_tennismylife_rows_are_matched_on_the_tournament_week():
     assert _in_tournament_window(boundary.isoformat(), wanted)
     assert not _in_tournament_window((boundary - timedelta(days=1)).isoformat(), wanted)
     assert not _in_tournament_window(None, wanted)
+
+
+def test_tml_pair_scoring_enforces_threshold_and_consistent_orientation():
+    from tennis_wc.sources.ingest_tennismylife import _match_by_names_for_dates
+    from tennis_wc.sources.name_matching import match_pair_score, same_player_name
+    fixtures = [dict(id=1, player_a_name='Matteo Arnaldi', player_b_name='Rafael Jodar')]
+    for a, b in [('Unknown Person', 'Rafael Jodar'), (None, None)]:
+        assert _match_by_names_for_dates(None, {'2026-01-01'}, a, b, fixtures=fixtures) is None
+    for a, b, direction in [('M. Arnaldi', 'R. Jodar', 'direct'), ('R. Jodar', 'M. Arnaldi', 'swapped')]:
+        score, actual = match_pair_score(a, b, fixtures[0]['player_a_name'], fixtures[0]['player_b_name'])
+        assert score >= 1.84 and actual == direction
+        assert same_player_name(a, fixtures[0]['player_a_name']) == (direction == 'direct')
+        assert _match_by_names_for_dates(None, {'2026-01-01'}, a, b, fixtures=fixtures) == fixtures[0]
+    assert _match_by_names_for_dates(None, {'2026-01-01'}, 'M. Arnaldi', 'R. Jodar', fixtures=fixtures * 2) is None
+
+
+def test_tml_fixture_query_includes_disputed_fixture():
+    import sqlite3
+    from tennis_wc.sources.ingest_tennismylife import _match_by_names_for_dates
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.executescript('''
+        CREATE TABLE players (id INTEGER, name TEXT);
+        CREATE TABLE matches (id INTEGER, player_a_id INTEGER, player_b_id INTEGER,
+                              match_date TEXT, tour TEXT, fixture_status TEXT);
+        INSERT INTO players VALUES (1, 'Matteo Arnaldi'), (2, 'Rafael Jodar');
+        INSERT INTO matches VALUES (1, 1, 2, '2026-01-01', 'ATP', 'DISPUTED');
+    ''')
+    result = _match_by_names_for_dates(conn, {'2026-01-01'}, 'M. Arnaldi', 'R. Jodar')
+    assert result['id'] == 1
+    conn.close()
+
+
+def test_tml_same_initial_swapped_winner_is_stored_on_wrong_side(monkeypatch):
+    """Characterise the known settlement-risk bug without changing live results."""
+    import json
+    import sqlite3
+
+    from tennis_wc.sources import ingest_tennismylife as tml
+    from tennis_wc.sources.name_matching import match_pair_score
+
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    conn.executescript('''
+        CREATE TABLE players (id INTEGER, name TEXT);
+        CREATE TABLE matches (id INTEGER, player_a_id INTEGER, player_b_id INTEGER,
+                              match_date TEXT);
+        CREATE TABLE match_results (match_id INTEGER, winner_player_id INTEGER,
+            score_json TEXT, source_provider TEXT, raw_response_id INTEGER,
+            created_at TEXT, UNIQUE(match_id, source_provider));
+        INSERT INTO players VALUES (1, 'Alex Smith'), (2, 'Aaron Smith');
+        INSERT INTO matches VALUES (1, 1, 2, '2026-01-01');
+    ''')
+    monkeypatch.setattr(tml, 'get_connection', lambda: conn)
+    row = {'tourney_date': '20260101', 'winner_name': 'Aaron Smith',
+           'loser_name': 'Alex Smith', 'score': '6-1 6-2', 'w_ace': '9', 'l_ace': '1'}
+    assert match_pair_score('Aaron Smith', 'Alex Smith', 'Alex Smith', 'Aaron Smith') == (2.0, 'swapped')
+    for _ in range(2):  # The upsert reproduces the same wrong result on rerun.
+        assert tml._store_rows([row], {'2026-01-01'}) == (1, 0, 1, 0)
+        stored = conn.execute('SELECT winner_player_id, score_json FROM match_results').fetchone()
+        score = json.loads(stored['score_json'])
+        assert stored['winner_player_id'] == 1  # Incorrect: Aaron is player B.
+        assert (score['player_a_sets'], score['player_b_sets']) == (2, 0)
+        assert (score['player_a_aces'], score['player_b_aces']) == (9, 1)
+    conn.close()

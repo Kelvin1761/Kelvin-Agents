@@ -16,7 +16,14 @@ from __future__ import annotations
 import json
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
+
+from odds_quality import SYDNEY
+
+_SHARED = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
 
 RE_LABEL = re.compile(r"^## Race (\d+)\s*$\n- Performance label: \*\*(.+?)\*\*", re.M)
 RE_TOP3 = re.compile(r"^- Model Top 3: (.+)$", re.M)
@@ -73,15 +80,35 @@ def earliest_odds(folder: Path, race_no: int) -> tuple[str, dict] | None:
     嘅價其實係「最後一次重建時」。2026-08-12 實測：三個場次嘅 Formguide 分別喺
     19:09、19:13、20:53 寫（賽後），而覆盤當時標住「分析時賠率」。
     """
+    from au_betting import odds_at
+    when, prices = odds_at(folder, race_no, which="first")
+    return (when, prices) if when else None
+
+
+def market_snapshot_is_pre_race(folder: Path, race_no: int, snap) -> bool:
+    if not snap:
+        return False
+    when = snap[0]
     try:
-        hist = json.loads((folder / ODDS_HISTORY).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    snaps = hist.get(str(race_no)) or {}
-    if not snaps:
-        return None
-    when = sorted(snaps)[0]
-    return when, {int(k): tuple(v) for k, v in snaps[when].items()}
+        from sportsbet_race_times import RACE_START_TIMES_FILE
+        starts = json.loads((folder / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))["races"]
+        start = starts[str(race_no)]
+        captured = datetime.fromisoformat(when.split("|", 1)[0].replace("Z", "+00:00"))
+        if captured.utcoffset() is None:
+            captured = captured.replace(tzinfo=SYDNEY)
+        if isinstance(start, bool):
+            return False
+        if isinstance(start, (int, float)):
+            start = datetime.fromtimestamp(start, timezone.utc)
+        elif isinstance(start, str):
+            start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        else:
+            return False
+        if start.utcoffset() is None or captured >= start:
+            return False
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return False
+    return True
 
 
 def place_odds(folder: Path, race_no: int) -> dict[int, tuple[str, str]]:
@@ -124,8 +151,7 @@ def meeting_lines(folder: Path) -> tuple[str, dict] | None:
     for i in range(1, len(parts), 2):
         sp[int(parts[i])] = {int(n): p for _, n, p in RE_SP.findall(parts[i + 1])}
 
-    blocks = re.split(r"^## Race \d+\s*$", body, flags=re.M)[1:]
-    nums = [int(n) for n, _ in RE_LABEL.findall(body)]
+    parts = re.split(r"^## Race (\d+)\s*$", body, flags=re.M)
     # 市場對照：賽前捕捉嘅贏賠 → 開跑 SP。⚠️ 用嘅係**負面**訊號 —— 實測 430 匹
     # 頭兩選，控制賽前賠率之後，「飛起 >10%」喺四個賠率段全部係最差嗰組
     # （≤$3 67% vs 持平 88%；$3–6 42% vs 67%；$6–12 29% vs 53%；>$12 28% vs 43%），
@@ -141,7 +167,10 @@ def meeting_lines(folder: Path) -> tuple[str, dict] | None:
     # 冇第三個位。改用逐匹入位率（可比）同全走空場次（人真正在意嗰件事）。
     top3_hit = top3_tot = 0
     blank: list[int] = []
-    for rno, blk in zip(nums, blocks):
+    for i in range(1, len(parts), 2):
+        rno, blk = int(parts[i]), parts[i + 1]
+        if rno not in labels:
+            continue
         counts[labels[rno]] = counts.get(labels[rno], 0) + 1
         m3, ma = RE_TOP3.search(blk), RE_ACTUAL.search(blk)
         if not m3 or not ma:
@@ -180,8 +209,9 @@ def meeting_lines(folder: Path) -> tuple[str, dict] | None:
         top3_tot += len(all3)
         if n_hit == 0:
             blank.append(rno)
+        market_snap = snap if market_snapshot_is_pre_race(folder, rno, snap) else None
         for num, _nm in picks:
-            pre, s = po.get(num), sp.get(rno, {}).get(num)
+            pre, s = (market_snap[1].get(num) if market_snap else None), sp.get(rno, {}).get(num)
             if not pre or not s:
                 continue
             try:
@@ -267,7 +297,7 @@ def build(day: str) -> str | None:
             continue
         text, c = got
         # 好嘅馬場排前面 —— 手機上一眼就見到今日邊度準、邊度唔準。
-        rate = (c.get("Gold", 0) + c.get("Good", 0)) / max(c.get("races", 1), 1)
+        rate = (c.get("gold_races", 0) + c.get("good_races", 0)) / max(c.get("races", 1), 1)
         scored.append((rate, c.get("top2_hit", 0) / max(c.get("top2_tot", 1), 1), text))
         for k, v in c.items():
             tot[k] = tot.get(k, 0) + v

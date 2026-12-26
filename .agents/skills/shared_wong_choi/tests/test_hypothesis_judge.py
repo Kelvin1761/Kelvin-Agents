@@ -277,3 +277,16 @@ def test_supported_judgment_seals_snapshot_and_writes_draft_not_telegram(tmp_pat
     assert len(sent_calls) == 1 and "study_digest" not in sent_calls[0][1]
     drafts = [json.loads(line) for line in (tmp_path / "learning" / "study_notification_drafts.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(drafts) == 1 and drafts[0]["id"] == "H-snap-1" and drafts[0]["status"] == "draft_not_sent"
+
+
+def test_legacy_cohort_names_do_not_match_new_sealed_labels():
+    rows = _rows(1, 1, 1, cohort='venue:同場未上過名')
+    legacy = dict(H, cohort=['tag:同場未上過名'])
+    assert J.judge(legacy, rows)['progress']['n'] == 0
+    assert J.judge(dict(H, cohort=['venue:同場未上過名']), rows)['progress']['n'] == 1
+    assert J.judge(dict(H, cohort=['純文字假設']), rows)['progress']['n'] == 0
+def test_supported_ci_keeps_precision_at_decision_boundary(monkeypatch):
+    monkeypatch.setattr(J.np, 'quantile', lambda *a, **k: np.array([.03004, .04]))
+    result = J.judge(H, _rows(30, 120, .4))
+    assert result['state'] == 'supported'
+    assert result['result']['ci_pp'][0] > result['result']['effect_pp']

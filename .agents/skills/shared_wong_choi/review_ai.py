@@ -699,18 +699,28 @@ def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[di
     rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.exists() else []
     ids = {r.get("id") for r in rows}
     n = 0
+    changed = False
     for h in hyps:
         rv = h.get("review") or {}
         if rv.get("leak") is not False or rv.get("worth") is not True:
             continue
         key = mechanism_key(domain, h["cohort"], h["direction"])
-        existing = next((r for r in rows if r.get("domain") == domain and effective_state(r) in {"watching", "covered"}
+        existing = next((r for r in rows if r.get("domain") == domain and effective_state(r) in {"watching", "covered", "forward"}
                          and not r.get("merged_into") and mechanism_key(domain, r.get("cohort", []), r.get("direction")) == key), None)
         if existing is not None:
             entry = {"date": day, "why": h.get("why"), "cohort": h["cohort"], "direction": h["direction"]}
-            evidence = existing.setdefault("evidence", [])
-            if entry not in evidence:
-                evidence.append(entry)
+            if effective_state(existing) == "forward":
+                evidence_path = path.parent / "hypothesis_evidence.jsonl"
+                record = {"hypothesis_id": existing.get("id"), **entry}
+                prior = [json.loads(line) for line in evidence_path.read_text(encoding="utf-8").splitlines() if line.strip()] if evidence_path.exists() else []
+                if record not in prior:
+                    with evidence_path.open("a", encoding="utf-8") as out:
+                        out.write(json.dumps(record, ensure_ascii=False) + "\n")
+            else:
+                evidence = existing.setdefault("evidence", [])
+                if entry not in evidence:
+                    evidence.append(entry)
+                    changed = True
             continue
         k = 1
         while f"H-{domain}-{day}-{k}" in ids:
@@ -726,6 +736,9 @@ def _register_locked(path: Path, domain: str, day: str, born: str, hyps: list[di
                      "state": "covered" if arm else "watching",
                      "note": "只係登記；驗證用 born 之後嘅新數據（L3），上線由 Kelvin 決定"})
         n += 1
+        changed = True
+    if not changed:
+        return n
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".hypotheses.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

@@ -370,6 +370,8 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
                 writer_result = {'_error': str(exc)}
         else:
             writer_result = {'_error': writer_error}
+    leads = [c for c in candidates if c.get('source', {}).get('kind') in ('gap_report', 'hypothesis_ledger')]
+    candidates = [c for c in candidates if c not in leads]
     valid, rejected = [], []
     miss_counts = specificity.miss_field_counts(misses)
     for candidate in candidates:
@@ -417,6 +419,16 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
     created = []
     with (learning / 'hypothesis_queue.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        lead_path = learning / 'hypothesis_leads.jsonl'
+        prior_leads = [json.loads(line) for line in lead_path.read_text(encoding='utf-8').splitlines() if line.strip()] if lead_path.exists() else []
+        identities = {r['id'] for r in prior_leads}
+        with lead_path.open('a', encoding='utf-8') as out:
+            for lead in leads:
+                identity = hashlib.sha256(canonical([domain, lead]).encode()).hexdigest()[:20]
+                if 'HL-' + identity not in identities:
+                    out.write(json.dumps({**lead, 'id': 'HL-' + identity, 'domain': domain,
+                                          'state': 'needs_definition_review'}, ensure_ascii=False) + '\n')
+                    identities.add('HL-' + identity)
         rows = [json.loads(line) for line in queue.read_text(encoding='utf-8').splitlines() if line.strip()] if queue.exists() else []
         recent_mechanisms = set()
         recent_knowledge = set()

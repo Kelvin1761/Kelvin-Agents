@@ -211,3 +211,12 @@ def test_fill_time_cli_dry_run_and_apply(tmp_path, monkeypatch, capsys):
         saved = next(csv.DictReader(f))
         assert saved['Time'] == '70.0' and saved['Time_Source'] == 'official'
     assert len(list(tmp_path.glob('*.bak_*'))) == 1
+
+
+def test_current_ingest_accepts_zero_position_for_audit(tmp_path):
+    from collections import defaultdict
+    from au_results_ingest import load_sb_csv
+    path = tmp_path / 'sb.csv'
+    path.write_text('Date,Track,Race,Horse,Pos\n2026-01-01,Moe,1,A,0\n2026-01-01,Moe,1,B,1\n2026-01-01,Moe,1,C,-1\n')
+    rows = load_sb_csv(path, defaultdict(int))
+    assert [row['Pos'] for row in rows] == [0, 1]

@@ -20,9 +20,31 @@ def test_raw_impact_and_adjustments_are_parsed(tmp_path):
             "ability_score_raw": 69.96,
             "impact_baseline": 63.2,
         }}}}}), encoding="utf-8")
-    details = parser_hkjc._load_matrix_details(analysis)[3]
+    details_map, extras_map = parser_hkjc._load_matrix_details(analysis)
+    details = details_map[3]
     assert details[0].score_raw == 66.13 and details[0].impact == 1.6779
-    extras = parser_hkjc.matrix_extras(analysis, 3)
+    extras = extras_map[3]
     assert extras["raw_total"] == 69.96
     assert extras["adjustments"][0]["raw"] == 1.0
     assert extras["impact_baseline"] == 63.2
+
+
+def test_matrix_extras_cleared_on_reparse_missing_or_changed_logic(tmp_path):
+    analysis = tmp_path / 'Race_1_Auto_Analysis.md'
+    logic = tmp_path / 'Race_1_Logic.json'
+    payload = {'horses': {'3': {'python_auto': {'grade_transparency': {
+        'rows': [{'label': 'form', 'score': 60, 'weight': 1, 'contribution': 60}],
+        'adjustments': [{'raw': 2}]}}}}}
+    logic.write_text(json.dumps(payload))
+    _, old_extras = parser_hkjc._load_matrix_details(analysis)
+    assert old_extras[3]['adjustments']
+    logic.write_text(json.dumps({'horses': {}}))
+    _, new_extras = parser_hkjc._load_matrix_details(analysis)
+    assert new_extras == {}
+    assert old_extras[3]['adjustments']
+    logic.write_text(json.dumps(payload))
+    parser_hkjc._load_matrix_details(analysis)
+    logic.unlink()
+    _, new_extras = parser_hkjc._load_matrix_details(analysis)
+    assert new_extras == {}
+    assert old_extras[3]['adjustments']

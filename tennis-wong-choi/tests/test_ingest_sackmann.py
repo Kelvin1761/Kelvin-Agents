@@ -116,3 +116,14 @@ def test_held_details_bounded_and_summary_reaches_source_errors(monkeypatch):
     summary = next(w for w in captured["payload"]["warnings"] if w["warning"] == "identity_conflicts_summary")
     assert summary["held_identity_conflicts"] == 100
     assert summary["held_by_identity"] == result["held_by_identity"]
+
+
+def test_audit_score_helpers_current_edge_cases():
+    from tennis_wc.sources.ingest_sackmann import _tiebreak_won, _deciding_set_won
+    assert _tiebreak_won('6-4 6-3', True) is None
+    assert _tiebreak_won('7-6(5) 6-4', True) is True
+    assert _tiebreak_won('7-5 6-4', True) is True  # regular set counted as tiebreak
+    assert _tiebreak_won('10-8', True) is True
+    assert _deciding_set_won('6-4 6-3', True) is None
+    assert _deciding_set_won('6-4 3-6 6-3', True) is True
+    assert _deciding_set_won('6-4 6-4 6-4', True) is True  # BO5 straight sets

@@ -57,8 +57,12 @@ def build_tables(db_path, target_date, cutoff):
     for row, line in _visible_lines(db_path, target_date, cutoff, audit):
         body = f"[1] {row['horse']} (1)\n{line}"
         try:
-            run = wt.parse_run(line)
-            s2.block_runs(body, target_date, raw=raw, first_seen=row['observed_at_utc'])
+            run = None if (s2.TRIAL_RE.search(line) or "ResultStatus:NON_STANDARD" in line) else wt.parse_run(line)
+            margin = s2.MARGIN_RE.search(line)
+            if margin is not None:
+                float(margin[1])  # validate before block_runs mutates raw
+            if run is not None:
+                s2.block_runs(body, target_date, raw=raw, first_seen=row['observed_at_utc'])
         except (ValueError, TypeError, OverflowError):
             audit['unparseable_run_rows'] += 1
             continue

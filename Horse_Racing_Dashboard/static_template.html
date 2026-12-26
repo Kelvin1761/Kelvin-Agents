@@ -8311,7 +8311,7 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
     notes = '';
   }
   if (notes) html += `<div class="battlefield__notes battlefield__notes--refined">${formatRichSection(notes)}</div>`;
-  const richRanking = analysis && horses.some(h => h?.analysis_summary);
+  const richRanking = analysis && horses.some(h => h?.analysis_summary) && horses.every(h => h.rank != null && h.ability_score != null && h.ability_score !== "" && Number.isFinite(Number(h.ability_score)));
   if (richRanking) {
     const raceKey = String(analysis.race_number || '') + '-' + String((analysis.race_summary && analysis.race_summary.battlefield && analysis.race_summary.battlefield.date) || '');
     HKJC_RANKING_CACHE[raceKey] = { horses, analysis, region };
@@ -8323,7 +8323,7 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
     // optional and hidden under 768px, so the table fits the screen instead of
     // scrolling sideways. Driven by header NAME, because AU and HKJC print
     // different extra columns.
-    const RANKING_CORE = ['排名', '馬號', '馬名', '綜合戰力分', 'Grade'];
+    const RANKING_CORE = ['排名', '馬號', '馬名', '綜合戰力分', '9D正式分', 'Grade'];
     const optionalCell = header => RANKING_CORE.some(c => c.toLowerCase() === String(header).toLowerCase())
       ? '' : ' class="battlefield-ranking__cell--optional"';
     html += `<div class="battlefield-ranking__scroll"><table class="battlefield-ranking__table"><thead><tr>${overview.ranking.headers.map(header => `<th${optionalCell(header)}>${esc(header)}</th>`).join('')}</tr></thead><tbody>`;
@@ -8340,7 +8340,7 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
           html += `<td${optionalCell(header)}><span class="battlefield-ranking__horse-number">${esc(value)}</span></td>`;
         } else if (header === '馬名') {
           html += `<td${optionalCell(header)}><div class="battlefield-ranking__runner">${renderSilk(horse || {}, 'sm')}<div><strong class="battlefield-ranking__horse-name">${esc(value)}</strong>${horse?.horse_name_en ? `<span>${esc(horse.horse_name_en)}</span>` : ''}${renderBenterRates(horse)}</div></div></td>`;
-        } else if (header === '綜合戰力分') {
+        } else if ((header === '綜合戰力分' || header === '9D正式分')) {
           const numericScore = Math.max(0, Math.min(100, Number(value) || 0));
           html += `<td${optionalCell(header)}><div class="battlefield-ranking__score"><strong>${esc(value)}</strong><span aria-hidden="true"><i style="width:${numericScore}%"></i></span></div></td>`;
         } else if (/^Grade$/i.test(header)) {

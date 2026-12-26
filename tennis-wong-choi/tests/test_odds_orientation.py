@@ -136,3 +136,13 @@ def _db_with_one_match(tmp_path):
         """
     )
     return conn
+
+
+def test_audit_requested_date_uses_utc_prefix_for_datetime():
+    from tennis_wc.sources.ingest_odds import _row_matches_requested_date, _row_local_date
+    row = {'match_date': '2026-12-26T15:00:00Z'}
+    assert _row_local_date(row) == '2026-12-27'
+    assert _row_matches_requested_date(row, '2026-12-26')
+    assert not _row_matches_requested_date(row, '2026-12-27')
+    assert _row_matches_requested_date({'local_date': '2026-12-27', **row}, '2026-12-27')
+    assert _row_matches_requested_date({}, '2026-12-27')

@@ -529,7 +529,7 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
         for t in x.get("tags") or []:
             labels.setdefault(_cohort_key(t), _generic(t["label"]))
     today_c = defaultdict(list)
-    trail_c = defaultdict(lambda: {"model": defaultdict(list), "market": defaultdict(list), "n": 0})
+    trail_c = defaultdict(lambda: {"model": defaultdict(list), "market": defaultdict(list), "paired": defaultdict(list), "n": 0})
     for x in rows:
         # Iterating an unordered set gave cohorts different bootstrap draws
         # in different Python processes even for a fixed seed and sealed data.
@@ -543,6 +543,7 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
                 t["model"][x["date"]].append(x["hit3"] - x["p_top3"])
                 if x.get("m_top3") is not None:
                     t["market"][x["date"]].append(x["hit3"] - x["m_top3"])
+                    t["paired"][x["date"]].append(_ll(x["m_top3"], x["hit3"]) - _ll(x["p_top3"], x["hit3"]))
                 t["n"] += 1
     # New atoms get their own stream without advancing the legacy bootstrap.
     state = json.dumps(rng.bit_generator.state, sort_keys=True, default=str).encode()
@@ -567,6 +568,10 @@ def _cohorts(rows: list[dict], day: str, window: list[str], rng) -> list[dict]:
                          trail_market_resid_pp=round(100 * float(np.mean(km)), 1) if km else None,
                          trail_market_ci_pp=([round(100 * v, 1) for v in (_boot_ci(t["market"], cohort_rng) or [])] or None)
                          if len(km) >= MIN_COHORT_N else None)
+            paired = [v for values in t["paired"].values() for v in values]
+            entry["trail_paired_n"] = len(paired)
+            entry["trail_paired_ll_ci"] = (_boot_ci(t["paired"], np.random.default_rng(7))
+                                          if len(paired) >= MIN_COHORT_N else None)
             entry["reading"] = _reading(entry)
         else:
             entry["reading"] = "跨日樣本唔夠，唔講"
@@ -582,9 +587,10 @@ def _reading(e: dict) -> str:
     today_up = e["today_resid_pp"] > 0
     if ci[0] > 0 or ci[1] < 0:
         same = (ci[0] > 0) == today_up
-        mk = e.get("trail_market_ci_pp")
-        mkt = ("；市場價樣本唔夠" if not mk else
-               "；市場都偏差" if (mk[0] > 0 or mk[1] < 0) else "；市場冇顯著偏差（市場啱、模型錯）")
+        paired = e.get("trail_paired_ll_ci")
+        mkt = ("；配對市場價樣本唔夠" if not paired else
+               "；配對 log-loss 市場較佳" if paired[1] < 0 else
+               "；配對 log-loss 模型較佳" if paired[0] > 0 else "；配對 log-loss 未分出高低")
         return ("跨日同方向" if same else "跨日方向相反（今晚係反常）") + mkt + "（描述，唔係判決）"
     return "今晚現象：跨日 CI 包 0"
 

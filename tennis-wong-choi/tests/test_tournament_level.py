@@ -74,3 +74,13 @@ def test_the_tier_rail_reads_the_level_not_the_display_name():
     assert _tier_of("888-2026", None) == "UNKNOWN"
     assert _tier_of("888-2026", "UNKNOWN") == "UNKNOWN"
     assert _tier_bettable("888-2026", None) is False
+
+
+def test_audit_missing_tiebreak_rows_are_included_in_denominator(monkeypatch):
+    from tennis_wc.model.features import tournament_level as tl
+    monkeypatch.setattr(tl, 'get_opponent_rank_at_match_date', lambda *a: None)
+    rows = [dict(won=1, opponent_id=2, match_date='2026-01-01', tiebreak_won=1, deciding_set_won=1),
+            dict(won=0, opponent_id=3, match_date='2026-01-02', tiebreak_won=None, deciding_set_won=None)]
+    result = tl._summarise(rows)
+    assert result['tiebreak_win_rate'] == result['deciding_set_win_rate'] == .5
+    assert tl._summarise(rows[:1])['tiebreak_win_rate'] == 1

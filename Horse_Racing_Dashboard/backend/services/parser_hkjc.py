@@ -6,6 +6,8 @@ import re
 import csv
 import io
 import json
+import logging
+import math
 from pathlib import Path
 from typing import Optional
 
@@ -15,6 +17,8 @@ from models.race import (
 from services.parser_au import _parse_monte_carlo_table
 from services.hkjc_summary_text import enrich_summary
 from services.hkjc_rating_manage import load_rating_manage
+
+logger = logging.getLogger(__name__)
 
 
 # ──────────────────────────────────────────────
@@ -806,9 +810,6 @@ def _matrix_detail_from_line(line):
         return None
 
 
-_MATRIX_EXTRAS: dict[tuple[str, int], dict] = {}
-
-
 def _optional_float(value):
     try:
         return None if value is None or value == "" else float(value)
@@ -816,26 +817,22 @@ def _optional_float(value):
         return None
 
 
-def matrix_extras(analysis_path: Path, horse_num: int) -> dict:
-    logic_path = analysis_path.with_name(analysis_path.name.replace("_Auto_Analysis.md", "_Logic.json"))
-    return _MATRIX_EXTRAS.get((str(logic_path), horse_num), {})
-
-
-def _load_matrix_details(analysis_path: Path) -> dict[int, list]:
-    """Per-horse dimension breakdown from the meeting's Race_N_Logic.json."""
+def _load_matrix_details(analysis_path: Path) -> tuple[dict[int, list], dict[int, dict]]:
+    """Read details and extras together, scoped to this parse."""
     logic_path = analysis_path.with_name(
         analysis_path.name.replace("_Auto_Analysis.md", "_Logic.json"))
     if not logic_path.exists():
-        return {}
+        return {}, {}
     try:
         payload = json.loads(logic_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
+        return {}, {}
     horses = payload.get("horses")
     if not isinstance(horses, dict):
-        return {}
+        return {}, {}
 
     mapping: dict[int, list] = {}
+    extras: dict[int, dict] = {}
     for key, horse in horses.items():
         try:
             horse_num = int(key)
@@ -868,7 +865,7 @@ def _load_matrix_details(analysis_path: Path) -> dict[int, list]:
             if details:
                 mapping[horse_num] = details
                 timeline = ((horse or {}).get("python_auto") or {}).get("trackwork_timeline")
-                _MATRIX_EXTRAS[(str(logic_path), horse_num)] = {
+                extras[horse_num] = {
                     "adjustments": [a for a in transparency.get("adjustments") or [] if isinstance(a, dict)],
                     "raw_total": _optional_float(transparency.get("ability_score_raw")),
                     "impact_baseline": _optional_float(transparency.get("impact_baseline")),
@@ -881,7 +878,7 @@ def _load_matrix_details(analysis_path: Path) -> dict[int, list]:
         details = [d for d in (_matrix_detail_from_line(line) for line in lines) if d]
         if details:
             mapping[horse_num] = details
-    return mapping
+    return mapping, extras
 
 
 def _load_auto_scoring_map(analysis_path: Path) -> dict[int, dict]:
@@ -893,6 +890,9 @@ def _load_auto_scoring_map(analysis_path: Path) -> dict[int, dict]:
         with csv_path.open(encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle)
             for row in reader:
+                if None in row:
+                    logger.warning("Malformed HKJC scoring CSV row in %s", csv_path)
+                    continue
                 try:
                     horse_num = int(row.get("horse_number") or 0)
                 except ValueError:
@@ -900,7 +900,8 @@ def _load_auto_scoring_map(analysis_path: Path) -> dict[int, dict]:
                 if horse_num <= 0:
                     continue
                 mapping[horse_num] = row
-    except Exception:
+    except (OSError, csv.Error, UnicodeError) as exc:
+        logger.warning("Failed to read HKJC scoring CSV %s: %s", csv_path, exc)
         return {}
     return mapping
 
@@ -927,7 +928,7 @@ def _number_or_none(value):
 
 def _int_or_none(value):
     number = _number_or_none(value)
-    return int(number) if number is not None else None
+    return int(number) if number is not None and math.isfinite(number) else None
 
 
 def _numeric_map(source: dict, keys) -> dict:
@@ -1101,6 +1102,7 @@ def _load_logic_scoring_map(analysis_path: Path) -> dict[int, dict]:
         }
         ranking = {key: value for key, value in ranking.items() if value is not None}
         mapping[horse_number] = {
+            "horse_name": horse.get("horse_name"),
             "guest_jockey": auto.get("guest_jockey"),
             "ranking": ranking,
             "feature_scores": dict(auto.get("feature_scores") or {}),
@@ -1348,7 +1350,7 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
         if win or place:
             horse.market_win_odds, horse.market_place_odds = win, place
             horse.market_odds_captured_at = odds_at
-    matrix_details = _load_matrix_details(path) if is_auto else {}
+    matrix_details, matrix_extras = _load_matrix_details(path) if is_auto else ({}, {})
     for horse in horses:
         details = matrix_details.get(horse.horse_number)
         if not details and is_auto:
@@ -1360,7 +1362,7 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
             ) if d]
         if details:
             horse.dimension_details = details
-            extras = matrix_extras(path, horse.horse_number)
+            extras = matrix_extras.get(horse.horse_number, {})
             if extras:
                 horse.score_adjustments = extras.get("adjustments") or None
                 horse.score_raw_total = extras.get("raw_total")
@@ -1368,25 +1370,32 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
                 horse.trackwork_timeline = extras.get("trackwork_timeline")
     if is_auto:
         for horse in horses:
-            row = auto_scoring.get(horse.horse_number)
+            row = auto_scoring.get(horse.horse_number) or {}
             if not row:
-                continue
-            try:
-                horse.rank = int(row.get("rank") or 0) or None
-            except ValueError:
-                horse.rank = None
-            try:
-                horse.ability_score = float(row.get("ability_score") or 0) or horse.ability_score
-            except ValueError:
-                pass
-            try:
-                horse.confidence_score = float(row.get("confidence_score") or 0) or horse.confidence_score
-            except ValueError:
-                pass
-            try:
-                horse.risk_score = float(row.get("risk_score") or 0) or horse.risk_score
-            except ValueError:
-                pass
+                logic = logic_scoring.get(horse.horse_number)
+                if not logic:
+                    continue
+                name = logic.get("horse_name")
+                if name and str(name).strip() != horse.horse_name.strip():
+                    logger.warning("HKJC Logic horse name mismatch for %s horse %s", path, horse.horse_number)
+                    continue
+            if row:
+                try:
+                    horse.rank = int(row.get("rank") or 0) or None
+                except ValueError:
+                    horse.rank = None
+                try:
+                    horse.ability_score = float(row.get("ability_score") or 0) or horse.ability_score
+                except ValueError:
+                    pass
+                try:
+                    horse.confidence_score = float(row.get("confidence_score") or 0) or horse.confidence_score
+                except ValueError:
+                    pass
+                try:
+                    horse.risk_score = float(row.get("risk_score") or 0) or horse.risk_score
+                except ValueError:
+                    pass
             csv_payload = _csv_scoring_payload(row)
             score_payload = logic_scoring.get(horse.horse_number) or csv_payload
             # Logic JSON is canonical and richer, but a newly-added CSV field
@@ -1413,7 +1422,7 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
             horse.same_distance_starts = _int_or_none(distance.get("same_distance_starts"))
             horse.same_distance_places = _int_or_none(distance.get("same_distance_places"))
             horse.analysis_summary = (logic_scoring.get(horse.horse_number) or {}).get("summary")
-            horse.scoring_breakdown = {k: v for k, v in score_payload.items() if k != "summary"} or None
+            horse.scoring_breakdown = {k: v for k, v in score_payload.items() if k not in ("summary", "horse_name")} or None
             horse.model_pick_status = row.get("model_pick_status") or None
             if row.get("grade"):
                 horse.final_grade = row.get("grade")

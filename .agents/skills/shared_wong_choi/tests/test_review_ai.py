@@ -655,3 +655,19 @@ def test_weekly_prompt_defers_retired_fields_to_gap_report():
     rendered = R.OPUS_WEEKLY.format(reviews_dir="r", since="2026-12-07", until="2026-12-14",
                                     ledger="l", sweep_dir="s", gap_report="g")
     assert "唔准當異常重報" in rendered
+
+
+def test_forward_dedup_keeps_ledger_and_appends_evidence_once(tmp_path, monkeypatch):
+    path = tmp_path / 'ledger.jsonl'
+    monkeypatch.setattr(R, 'ledger_path', lambda: path)
+    row = {'id': 'H-1', 'domain': 'au', 'state': 'forward', 'cohort': ['tag:a'], 'direction': 'model_over'}
+    original = json.dumps(row) + '\n'
+    path.write_text(original)
+    h = {'cohort': ['tag:a'], 'direction': 'model_over', 'why': 'observation',
+         'review': {'leak': False, 'worth': True}}
+    assert R.register('au', '2026-12-20', [h], today='2026-12-20') == 0
+    assert R.register('au', '2026-12-20', [h], today='2026-12-20') == 0
+    assert path.read_text() == original
+    evidence = [json.loads(x) for x in (tmp_path / 'hypothesis_evidence.jsonl').read_text().splitlines()]
+    assert len(evidence) == 1 and evidence[0]['hypothesis_id'] == 'H-1'
+    assert R.register('au', '2026-12-20', [dict(h, direction='model_under')], today='2026-12-20') == 1

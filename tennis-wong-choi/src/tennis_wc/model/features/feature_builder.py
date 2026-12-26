@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from datetime import date, datetime
 from typing import Any
 
@@ -442,7 +443,7 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
     """
     # Same decision cut-off as props: metadata first known after it is not visible.
     as_of = as_of or utc_now()
-    with get_connection() as conn:
+    with closing(get_connection()) as conn:
         match = conn.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchone()
         if not match:
             raise ValueError(f"Match not found: {match_id}")
@@ -462,11 +463,11 @@ def assemble_match_feature_snapshot(match_id: int, *, persist_derived: bool = Fa
             """,
             (match["tournament_id"], match["tour"]),
         ).fetchone()
-    if tournament is None or tournament_level is None:
-        raise ValueError(f"Tournament metadata missing for match {match_id}")
+        if tournament is None or tournament_level is None:
+            raise ValueError(f"Tournament metadata missing for match {match_id}")
 
-    match_dict = dict(match)
-    context = _match_context(match_dict, dict(tournament), dict(tournament_level), conn, as_of)
+        match_dict = dict(match)
+        context = _match_context(match_dict, dict(tournament), dict(tournament_level), conn, as_of)
     as_of_date = date.fromisoformat(match["match_date"])
     snapshot = {
         "match_id": datapoint(match_id, _raw_meta(match["raw_response_id"])),

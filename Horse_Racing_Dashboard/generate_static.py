@@ -74,7 +74,7 @@ from models.race import AnalystName, Meeting, Region
 # report bytes must not reuse a cache made before the parser carried the spec.
 # 7: AU modern panorama class is parsed from its third component; invalidate
 # unchanged-report cache entries carrying the old "Race N" class value.
-CACHE_VERSION = 15  # 每匹勝率、按派位數計入位率同賽前組合
+CACHE_VERSION = 16  # 每匹勝率、按派位數計入位率同賽前組合
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent / ".cache" / "meeting-snapshot-cache.json"
 AU_MEETING_DIR_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+(.+?)(?:\s+Race\s+\d+-\d+)?$")
 
@@ -301,6 +301,7 @@ def _analysis_files(meeting):
                 files.extend(search_dir.glob(pattern))
         if meeting.region == Region.HKJC:
             files.extend(folder.glob("Race_*_Logic.json"))
+            files.extend(folder.glob("Race_*_Auto_Scoring.csv"))
             files.extend(folder.glob("*Race * 排位表.md"))
             files.extend(folder.glob("*全日出賽馬匹資料*.md"))
             files.extend(folder.glob("HKJC_Odds_History.json"))      # 獨贏／位置價

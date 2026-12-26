@@ -54,13 +54,14 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None, 
            "WHERE utc_timestamp(v.observed_at_utc) <= ?")
     params = [cutoff]
     if horse is not None:
-        sql += " AND h.horse = ?"
-        params.append(horse)
+        sql += " AND normalized_horse(h.horse) = ?"
+        params.append(str(horse).strip().casefold())
     if key is not None:
         if len(key) != 4:
             raise ValueError("key must have four fields")
-        sql += " AND h.track = ? AND h.race_number = ? AND h.distance = ?"
-        params.extend(str(value) for value in (key[0], key[2], key[3]))
+        from claw_sportsbet_form import clean_run_track
+        sql += " AND normalized_track(h.track) = ? AND h.race_number = ? AND h.distance = ?"
+        params.extend((clean_run_track(str(key[0])).strip().casefold(), str(key[2]), str(key[3])))
     sql += " ORDER BY utc_timestamp(v.observed_at_utc), v.id, h.ordinal"
     with sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True) as db:
         def utc_timestamp(value):
@@ -70,6 +71,9 @@ def first_seen_query(db_path, target_date, cutoff_utc, *, horse=None, key=None, 
             return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
 
         db.create_function("utc_timestamp", 1, utc_timestamp, deterministic=True)
+        db.create_function("normalized_horse", 1, lambda value: str(value or "").strip().casefold(), deterministic=True)
+        if key is not None:
+            db.create_function("normalized_track", 1, lambda value: clean_run_track(str(value or "")).strip().casefold(), deterministic=True)
         db.row_factory = sqlite3.Row
         result = []
         contents = {}

@@ -222,7 +222,8 @@ class SportsbetNBAExtractor:
     def _allowed_tags_from_espn(self):
         if not self.target_date:
             return set()
-        return load_espn_schedule(self.target_date)[0]
+        tags, reachable = load_espn_schedule(self.target_date)
+        return tags if reachable else None
 
     def _group_json(self, url):
         response = self.session.get(url, timeout=5)
@@ -1029,6 +1030,9 @@ class SportsbetNBAExtractor:
 
         allowed_tags = (self._allowed_tags_from_espn() if self.required_tags is None
                         else self.required_tags)
+        if allowed_tags is None:
+            print("❌ ESPN 賽程不完整，停止抓盤並重試。")
+            return 75
         if allowed_tags:
             print(f"📅 目標日期白名單: {len(allowed_tags)} 個 ESPN tags — {sorted(allowed_tags)}")
         if self.required_tags is not None:

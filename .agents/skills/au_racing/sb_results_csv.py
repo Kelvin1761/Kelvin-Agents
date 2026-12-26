@@ -137,16 +137,25 @@ def load_memo(path: Path | None, fingerprint: str) -> dict:
     return meetings if isinstance(meetings, dict) else {}
 
 
-def save_memo(path: Path | None, fingerprint: str, meetings: dict) -> None:
+def save_memo(path: Path | None, fingerprint: str, meetings: dict, baseline=None) -> None:
     if not path:
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps({"fingerprint": fingerprint, "meetings": meetings},
-                                  ensure_ascii=False, separators=(",", ":")),
-                       encoding="utf-8")
-        os.replace(tmp, path)
+        import fcntl
+        with path.with_name(path.name + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            merged = load_memo(path, fingerprint)
+            for name, entry in meetings.items():
+                if baseline is None or merged.get(name) == baseline.get(name) or merged.get(name) == entry:
+                    merged[name] = entry
+                    if baseline is not None:
+                        baseline[name] = entry
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps({"fingerprint": fingerprint, "meetings": merged},
+                                      ensure_ascii=False, separators=(",", ":")),
+                           encoding="utf-8")
+            os.replace(tmp, path)
     except OSError as exc:
         # memo 只係加速；寫唔到唔可以令 ingest 失敗。
         print(f"⚠️ memo 寫唔到（下次照全部重新 parse）：{exc}", file=sys.stderr)
@@ -224,6 +233,7 @@ def main():
     ids = load_meeting_ids(args.mapping) if args.mapping else load_meeting_ids()
     fingerprint = code_fingerprint() if args.memo else ""
     memo = load_memo(args.memo, fingerprint)
+    baseline = dict(memo)
     new_memo: dict = {}
     reused = parsed = 0
     rows, meetings = [], 0
@@ -251,12 +261,12 @@ def main():
             # 以前 memo 只喺最尾寫，所以永遠寫唔落、每晚由零開始（11-22 起連續超時）。
             # 合併舊 memo（sig 照驗，過期嘅唔會被用）令截停之後下一晚可以接住做。
             if not reused_entry and parsed % MEMO_CHECKPOINT_EVERY == 0:
-                save_memo(args.memo, fingerprint, {**memo, **new_memo})
+                save_memo(args.memo, fingerprint, new_memo, baseline=baseline)
         if got:
             meetings += 1
             rows += got
     if args.memo:
-        save_memo(args.memo, fingerprint, new_memo)
+        save_memo(args.memo, fingerprint, new_memo, baseline=baseline)
         print(f"memo：重用 {reused} 個場次、重新 parse {parsed} 個")
     if not rows:
         print("❌ cache 冇任何賽果 —— 先跑抽取")

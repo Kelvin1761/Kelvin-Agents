@@ -130,3 +130,15 @@ def test_content_shared_across_history_rows(tmp_path):
         INSERT INTO formguide_history VALUES (1,1,'2025-02-01');''')
     rows = first_seen_query(path, '2026-01-02', datetime(2026, 1, 2, tzinfo=timezone.utc))
     assert len(rows) == 2 and rows[0]['content'] is rows[1]['content']
+
+
+def test_key_and_horse_match_rendered_normalized_values(tmp_path):
+    path = tmp_path / 'seen.sqlite'
+    with sqlite3.connect(path) as db:
+        db.executescript('''CREATE TABLE formguide_versions (id INTEGER, observed_at_utc TEXT, meeting_date TEXT, venue TEXT, race_number TEXT, sha256 TEXT, content BLOB);
+        CREATE TABLE formguide_history (version_id INTEGER, ordinal INTEGER, track TEXT, race_date TEXT, race_number TEXT, distance TEXT, horse TEXT, winning_time TEXT, margin TEXT, going TEXT, race_class TEXT);
+        INSERT INTO formguide_versions VALUES (1,'2026-01-01T00:00:00+00:00','2026-01-02','T','1','a',X'61');
+        INSERT INTO formguide_history VALUES (1,0,'First Start Moe','2025-12-01','1','1200',' Horse A ','70','0','Good','BM64');''')
+    cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert len(first_seen_query(path, '2026-01-02', cutoff, horse='horse a', key=('Moe', '2025-12-01', 1, 1200))) == 1
+    assert first_seen_query(path, '2026-01-02', cutoff, key=('Other', '2025-12-01', 1, 1200)) == []

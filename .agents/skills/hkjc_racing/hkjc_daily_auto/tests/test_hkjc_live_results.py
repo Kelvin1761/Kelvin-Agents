@@ -23,7 +23,7 @@ def _meeting(root: Path) -> Path:
     meeting.mkdir(parents=True)
     for race, clock in ((1, "18:40"), (2, "19:10")):
         (meeting / f"11-04 Race {race} 排位表.md").write_text(
-            f"場次: 第{race}場\n日期: 2026-11-04\n時間: {clock}\n", encoding="utf-8")
+            f"場次: 第{race}場\n日期: 2026-11-04\n地點: 跑馬地\n時間: {clock}\n", encoding="utf-8")
     return meeting
 
 
@@ -241,3 +241,56 @@ def test_successful_dashboard_publication_logs_odds_warnings():
             mock.patch.object(live.subprocess, 'run', return_value=result), mock.patch.object(live, 'log') as log:
         assert live.deploy_dashboard() == 0
     assert any('賠率快照無效' in call.args[0] for call in log.call_args_list)
+
+
+def test_race_starts_matches_parse_hkjc_card_for_complete_cards(tmp_path):
+    from shared_wong_choi.learning_racing_time import parse_hkjc_card
+
+    meeting = tmp_path / "2026-11-04_HappyValley"
+    meeting.mkdir()
+    r1 = "場次: 第1場\n日期: 2026-11-04\n地點: 跑馬地\n時間: 18:40\n".encode("utf-8")
+    r2 = "場次: 第2場\n日期: 2026-11-04\n地點: 跑馬地\n開跑時間：19:10\n".encode("utf-8")
+    (meeting / "11-04 Race 1 排位表.md").write_bytes(r1)
+    (meeting / "11-04 Race 2 排位表.md").write_bytes(r2)
+    starts = live.race_starts(meeting)
+    assert starts == {
+        1: parse_hkjc_card(r1, meeting.name, 1).astimezone(HK),
+        2: parse_hkjc_card(r2, meeting.name, 2).astimezone(HK),
+    }
+    assert starts[1] == datetime(2026, 11, 4, 18, 40, tzinfo=HK)
+    assert starts[2] == datetime(2026, 11, 4, 19, 10, tzinfo=HK)
+
+
+@pytest.mark.parametrize("bad_card", [
+    "場次: 第1場\n日期: 2026-11-04\n時間: 18:40\n",
+    "場次: 第1場\n日期: 2026-11-05\n地點: 跑馬地\n時間: 18:40\n",
+    "場次: 第1場\n日期: 2026-11-04\n地點: 沙田\n時間: 18:40\n",
+    "場次: 第2場\n日期: 2026-11-04\n地點: 跑馬地\n時間: 18:40\n",
+    "場次: 第1場\n日期: 2026-11-04\n地點: 跑馬地\n時間: 待定\n",
+    "場次: 第1場\n日期: 2026-11-04\n地點: 跑馬地\n時間: 18:40\n開跑時間: 19:00\n",
+    "場次: 第1場\n日期: 2026-11-04\n地點: 跑馬地\n時間:\n18:40\n",
+])
+def test_race_starts_rejects_incomplete_or_contradictory_card(tmp_path, capsys, bad_card):
+    meeting = tmp_path / "2026-11-04_HappyValley"
+    meeting.mkdir()
+    (meeting / "11-04 Race 1 排位表.md").write_text(bad_card, encoding="utf-8")
+    (meeting / "11-04 Race 2 排位表.md").write_text(
+        "場次: 第2場\n日期: 2026-11-04\n地點: 跑馬地\n時間: 19:10\n", encoding="utf-8")
+    assert live.race_starts(meeting) == {2: datetime(2026, 11, 4, 19, 10, tzinfo=HK)}
+    assert "R1" in capsys.readouterr().err
+
+
+def test_race_starts_rejects_duplicate_corrupt_or_symlink_cards(tmp_path, capsys):
+    meeting = tmp_path / "2026-11-04_HappyValley"
+    meeting.mkdir()
+    valid = "場次: 第{n}場\n日期: 2026-11-04\n地點: 跑馬地\n時間: 18:40\n"
+    (meeting / "11-04 Race 1 排位表.md").write_text(valid.format(n=1), encoding="utf-8")
+    (meeting / "copy Race 1 排位表.md").write_text(valid.format(n=1), encoding="utf-8")
+    (meeting / "11-04 Race 2 排位表.md").write_bytes(b"\xff\xfe\x00")
+    target = tmp_path / "outside.md"
+    target.write_text(valid.format(n=3), encoding="utf-8")
+    (meeting / "11-04 Race 3 排位表.md").symlink_to(target)
+    (meeting / "11-04 Race 4 排位表.md").write_text(valid.format(n=4), encoding="utf-8")
+    assert live.race_starts(meeting) == {4: datetime(2026, 11, 4, 18, 40, tzinfo=HK)}
+    err = capsys.readouterr().err
+    assert "R1" in err and "R2" in err and "R3" in err

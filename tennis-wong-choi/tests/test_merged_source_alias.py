@@ -163,6 +163,8 @@ def test_real_history_ingress_uses_canonical_pair_or_holds_it(tmp_path, monkeypa
     with get_connection() as c:
         saved = [tuple(r) for r in c.execute('SELECT player_id,opponent_id,won,hold_rate FROM player_match_history ORDER BY player_id')]
         assert saved == ([(1, 3, 1, .75), (3, 1, 0, .55)] if has_receipt else [])
+        flags = [tuple(r) for r in c.execute('SELECT tiebreak_won,deciding_set_won,lost_first_set,comeback_after_losing_first_set FROM player_match_history')]
+        assert flags == ([(0, 0, 0, 0)] * 2 if has_receipt else [])  # omitted fields became losses
         assert c.execute('SELECT tour FROM players WHERE id=2').fetchone()[0] == 'ATP'
         assert c.execute("SELECT internal_entity_id FROM provider_entities WHERE provider_entity_id='espn-actor'").fetchone()[0] == (1 if has_receipt else 2)
 

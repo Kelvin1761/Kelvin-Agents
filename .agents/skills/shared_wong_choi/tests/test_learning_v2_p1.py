@@ -122,7 +122,9 @@ def test_queue_sources_dedup_and_writer(tmp_path, monkeypatch):
     monkeypatch.setattr(factory.review_ai, 'run_gemini', writer)
     result = factory.build_queue(tmp_path, 'nba', {'items': [item], 'errors': [{'url': 'x', 'error': '403'}]}, as_of=now, use_writer=True, fitted=fitted_nba())
     assert result['created'] and result['skipped_sources'][0]['error'] == '403'
-    assert len(result['rejected']) == 2
+    assert result['rejected'] == []                      # 缺口同舊假設唔係正式候選：另放線索檔，唔再日日當拒絕
+    leads = [json.loads(x) for x in (learning / 'hypothesis_leads.jsonl').read_text().splitlines()]
+    assert len(leads) == 2 and {x['state'] for x in leads} == {'needs_definition_review'}
     assert '_error' in result['writer']
     assert all(r['dev_window'].startswith('全歷史 dev') and r['decision_rule'] for r in result['created'])
     assert malicious not in (learning / 'hypothesis_queue.jsonl').read_text()

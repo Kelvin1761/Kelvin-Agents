@@ -98,3 +98,24 @@ def test_guest_jockey_logic_parser(tmp_path):
     guest = {'low_record': True, 'class': 'strong', 'rides_365': 8, 'past_rides': 10, 'top3_rate': 20.0}
     (tmp_path / 'Race_1_Logic.json').write_text(json.dumps({'horses': {'1': {'python_auto': {'ability_score': 60, 'guest_jockey': guest}}}}))
     assert _load_logic_scoring_map(analysis)[1]['guest_jockey'] == guest
+
+
+def test_logic_score_survives_missing_csv_and_reparse(tmp_path):
+    analysis = tmp_path / 'Race_1_Auto_Analysis.md'
+    analysis.write_text('## 第1場\n\n**【No.1】 馬甲** | 騎師:潘頓 | 練馬師:蔡約翰 | 負磅:126 | 檔位:2\n\n#### 🧮 7D 評分矩陣逐項拆解\n\n內容。\n\n---\n\n**【No.2】 馬乙** | 騎師:田泰安 | 練馬師:告東尼 | 負磅:124 | 檔位:5\n\n#### 🧮 7D 評分矩陣逐項拆解\n\n內容。\n', encoding='utf-8')
+    logic = tmp_path / 'Race_1_Logic.json'
+    logic.write_text(json.dumps({'horses': {'1': {'python_auto': {
+        'official_ranking_score': 72, 'feature_scores': {'distance_score': 68}}}}}))
+    horse = parse_hkjc_analysis(str(analysis)).horses[0]
+    assert horse.official_ranking_score == 72
+    assert horse.distance_score == 68
+    (tmp_path / 'Race_1_Auto_Scoring.csv').write_text('horse_number,rank\n2,1\n')
+    horse = parse_hkjc_analysis(str(analysis)).horses[0]
+    assert horse.official_ranking_score == 72
+
+
+def test_unreadable_scoring_csv_warns(tmp_path, caplog):
+    from services.parser_hkjc import _load_auto_scoring_map
+    (tmp_path / 'Race_1_Auto_Scoring.csv').mkdir()
+    assert _load_auto_scoring_map(tmp_path / 'Race_1_Auto_Analysis.md') == {}
+    assert 'Failed to read HKJC scoring CSV' in caplog.text

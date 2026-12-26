@@ -331,3 +331,21 @@ with patch('urllib.request.urlopen', side_effect=lambda *a, **k: io.BytesIO(b'{"
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_partial_espn_schedule_is_not_treated_as_the_full_card(monkeypatch):
+    extractor = claw.SportsbetNBAExtractor(target_date="2026-12-26")
+    monkeypatch.setattr(claw, "load_espn_schedule", lambda day: ({"BOS_LAL"}, False))
+    assert extractor._allowed_tags_from_espn() is None
+
+
+def test_run_asks_for_retry_when_schedule_is_partial_or_missing(tmp_path, monkeypatch):
+    import nba_schedule
+    matches = [{"tag": tag, "event_local_date": "2026-10-08"} for tag in ("BOS_LAL", "GSW_NOP")]
+    for tags in ({"BOS_LAL"}, set()):
+        folder = tmp_path / str(len(tags))
+        extractor = claw.SportsbetNBAExtractor(outdir=str(folder), target_date="2026-10-08")
+        monkeypatch.setattr(claw, "load_espn_schedule", lambda *a, **k: (tags, False))
+        monkeypatch.setattr(extractor, "fetch_daily_matches", lambda: matches)
+        monkeypatch.setattr(extractor, "traverse_and_extract", lambda games: {m["tag"]: {} for m in games})
+        assert extractor.run() == 75                     # 賽程唔齊：交返排程重試，唔當成功

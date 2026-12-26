@@ -453,3 +453,18 @@ def test_corrupt_warning_does_not_abort_other_domains(tmp_path, monkeypatch):
     monkeypatch.setattr(D.colab_queue, 'notify', lambda text: True)
     assert D.main() == 1
     assert seen == [1]
+def test_tennis_preprocessing_uses_first_training_fold_only():
+    space, t = tennis_rows(6000)
+    t['y'] = np.arange(len(t)) % 2
+    t = space['prepare'](t)
+    day = t.date.rank(method='dense').astype(int).to_numpy() - 1
+    expected = space['folds_of'](day)[0][0]
+    class Captured(Exception):
+        pass
+    def capture(name, own, raw, d, unit):
+        assert np.array_equal(d['early'], expected)
+        raise Captured()
+    space['columns'] = capture
+    space['QUESTIONS'] = ('weight',)
+    with pytest.raises(Captured):
+        space['run']('serve', t, 0)

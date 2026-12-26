@@ -98,3 +98,11 @@ def test_scheduler_featured_check_skips_started_or_post_tip_capture(tmp_path, mo
         event_starts={"GSW_NOP": T2}, now=T1,
     )
     assert "GSW_NOP" in fa.withdrawn([tmp_path]) and len(deploys) == 1
+
+
+def test_audit_name_variant_can_make_withdrawal_sticky(tmp_path):
+    _odds(tmp_path, {"HERBERT JONES": {"1.5": {"over": "1.8", "under": "1.96"}}})
+    assert fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T1)
+    _odds(tmp_path, {"Herbert Jones": {"1.5": {"over": "1.8", "under": "1.96"}}})
+    assert not fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T2)
+    assert fa.withdrawn([tmp_path])["GSW_NOP"]["withdrawn_at"] == T1.isoformat()

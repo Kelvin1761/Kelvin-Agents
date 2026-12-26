@@ -130,7 +130,7 @@ def run(dim, table, nulls=NULLS):
     z0 = np.full(len(y), np.nan)
     for (_, te), b in zip(folds, base_fits):
         z0[te] = B[te] @ b
-    ok, early = np.isfinite(z0), day < day[folds[0][1]].min()
+    ok, early = np.isfinite(z0), folds[0][0]
     own = table[[f'm_{dim}', *leaves]].astype(float)
     coverage = {c: dict(fill=float(own[c].notna().mean()), neutral=float((own[c] == 60).mean()), sd=float(own[c].std())) for c in own}
     own = own.fillna(own[early].median()).fillna(60.).to_numpy()

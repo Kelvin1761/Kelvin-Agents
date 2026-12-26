@@ -311,3 +311,54 @@ def test_sportsbet_match_can_start_while_features_are_built(tmp_path, monkeypatc
     skipped = []
     assert fb.build_sportsbet_feature_snapshots_for_date("2026-07-25", skipped) == []
     assert skipped[0]["reason"] == "match_started_during_feature_build"
+
+
+def test_assembly_closes_metadata_connection_after_context(tmp_path, monkeypatch):
+    import sqlite3
+    import pytest
+    from tennis_wc.store.migrations import init_db
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.model.features import feature_builder as fb
+
+    configure_test_db(tmp_path, monkeypatch)
+    init_db()
+    with get_connection() as conn:
+        _seed_priced_match(conn, 9901, "Open", 7901)
+        conn.execute("INSERT INTO tournament_levels (tournament_id,tour,level,source_provider,raw_response_id,created_at,updated_at) VALUES (7901,'ATP','ATP_250','test',0,'now','now')")
+    opened = []
+    real = fb.get_connection
+    def track():
+        conn = real()
+        opened.append(conn)
+        return conn
+    monkeypatch.setattr(fb, 'get_connection', track)
+    def context(match, tournament, level, conn, as_of):
+        assert conn.execute('SELECT 1').fetchone()[0] == 1
+        return {}
+    monkeypatch.setattr(fb, '_match_context', context)
+    monkeypatch.setattr(fb, '_player_payload', lambda *a, **kw: {})
+    monkeypatch.setattr(fb, '_market', lambda *a: {})
+    monkeypatch.setattr(fb, '_shadow_backbone', lambda *a: None)
+    monkeypatch.setattr(fb, '_raw_meta', lambda *a: {})
+    monkeypatch.setattr(fb, 'canonical_rank_references', lambda x: x)
+    for _ in range(2):
+        fb.assemble_match_feature_snapshot(9901, as_of='2026-07-25T00:00:00Z')
+        with pytest.raises(sqlite3.ProgrammingError):
+            opened[-1].execute('SELECT 1')
+    with pytest.raises(ValueError, match='Match not found'):
+        fb.assemble_match_feature_snapshot(-1)
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[-1].execute('SELECT 1')
+
+
+def test_audit_current_rank_fallback_uses_host_date(monkeypatch):
+    from datetime import date
+    from tennis_wc.model.features import feature_builder as fb
+    class SydneyDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 27)
+    monkeypatch.setattr(fb, 'date', SydneyDate)
+    assert not fb._is_effectively_now('2026-12-26T15:00:00Z')
+    assert fb._is_effectively_now('2026-12-27')
+    assert not fb._is_effectively_now('bad')

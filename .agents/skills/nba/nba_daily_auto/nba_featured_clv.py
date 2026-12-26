@@ -10,6 +10,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from nba_market_ledger import _pre_tip
+
 
 def _time(value):
     dt = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
@@ -18,17 +20,22 @@ def _time(value):
 
 def day_quotes(path):
     latest = {}
+    captures = {}
     try:
         with Path(path).open(encoding='utf-8') as stream:
             for line in stream:
-                if '"ou_two_way"' not in line:
-                    continue
                 try:
                     row = json.loads(line)
-                    if row.get('post_tip') or row.get('tip_unknown') or not row.get('tip_off'):
+                    if row.get('row_type') not in ('price_obs', 'ou_two_way') or not _pre_tip(row) or not row.get('tip_off'):
                         continue
                     captured = _time(row['captured_at'])
                     if captured >= _time(row['tip_off']):
+                        continue
+                    game = row['game_tag']
+                    if not isinstance(game, str) or not game:
+                        continue
+                    captures[game] = max(captures.get(game, captured), captured)
+                    if row.get('price_source') != 'ou_two_way' and row.get('row_type') != 'ou_two_way':
                         continue
                     side = row['side']
                     if side not in ('over', 'under'):
@@ -45,7 +52,10 @@ def day_quotes(path):
                     continue
     except OSError:
         pass
-    return {json.dumps(key): [value[0].isoformat(), value[1], value[2]] for key, value in latest.items()}
+    result = {json.dumps(key): [value[0].isoformat(), value[1], value[2]] for key, value in latest.items()}
+    for game, captured in captures.items():
+        result[json.dumps((game, '', '', None))] = [captured.isoformat(), None, None]
+    return result
 
 
 def quotes(ledger_root, days, cache_dir):
@@ -66,8 +76,8 @@ def quotes(ledger_root, days, cache_dir):
         except OSError:
             signature = None
         entry = cache.get(day)
-        if not isinstance(entry, dict) or entry.get('signature') != signature or 'quotes' not in entry:
-            entry = {'signature': signature, 'quotes': day_quotes(path)}
+        if not isinstance(entry, dict) or entry.get('signature') != signature or entry.get('version') != 2 or 'quotes' not in entry:
+            entry = {'signature': signature, 'version': 2, 'quotes': day_quotes(path)}
         fresh[day] = entry
         result[day] = entry['quotes']
     if fresh != cache:
@@ -86,9 +96,23 @@ def clv_for(pick, day_q, now_utc):
     # Only quotes captured after the pick was published can be its close: when a line is pulled
     # after 21:00, its last pre-tip quote is the 21:00 one itself, which would read as a 0pp CLV.
     after = _time(pick['published_at']) if pick.get('published_at') else None
-    matches = [json.loads(k) + v for k, v in day_q.items()
-               if json.loads(k)[:3] == [pick['game_tag'], pick['player'], pick['market']]
-               and (after is None or _time(v[0]) > after)]
+    game_quotes = []
+    for key, value in day_q.items():
+        decoded = None
+        try:
+            decoded = json.loads(key)
+            if decoded[0] != pick['game_tag']:
+                continue
+            captured = _time(value[0])
+            if after is None or captured > after:
+                game_quotes.append((decoded, value, captured))
+        except (ValueError, TypeError, IndexError, KeyError):
+            if isinstance(decoded, list) and decoded[1:3] == [pick['player'], pick['market']]:
+                raise
+            continue
+    latest_capture = max((q[2] for q in game_quotes), default=None)
+    matches = [key + value for key, value, captured in game_quotes
+               if key[1:3] == [pick['player'], pick['market']] and captured == latest_capture]
     same = next((q for q in matches if q[3] == line), None)
     if same:
         over, under = same[5:7]
@@ -118,7 +142,7 @@ def _day_index(day_q):
             if (type(decoded) is not list or len(decoded) != 4
                     or any(type(part) is not str for part in decoded[:3])):
                 return None
-            index.setdefault(tuple(decoded[:3]), {})[key] = value
+            index.setdefault(decoded[0], {})[key] = value
     except Exception:
         # A malformed key must still fail in clv_for at its original position.
         return None
@@ -135,8 +159,8 @@ def annotate(records, ledger_root, cache_dir, now_utc=None):
                 pick = {**record, **record['legs'][0]}
                 day = record['day']
                 day_q = by_day.get(day, {})
-                group = tuple(pick.get(k) for k in ('game_tag', 'player', 'market'))
-                if all(type(part) is str for part in group):
+                group = pick.get('game_tag')
+                if type(group) is str:
                     cached = indexes.get(day)
                     if cached is None or cached[0] is not day_q:
                         cached = (day_q, _day_index(day_q))

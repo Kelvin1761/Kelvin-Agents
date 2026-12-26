@@ -64,12 +64,18 @@ def events_for_sydney_date(payload: dict, target_date: str) -> dict[str, datetim
         if starts_at is None or starts_at.date() != target:
             continue
         competitions = event.get("competitions") or []
-        if not competitions or not isinstance(competitions[0], dict):
+        if not isinstance(competitions, list) or not competitions or not isinstance(competitions[0], dict):
             continue
         away = home = ""
-        for competitor in competitions[0].get("competitors") or []:
+        competitors = competitions[0].get("competitors") or []
+        if not isinstance(competitors, list):
+            continue
+        for competitor in competitors:
+            if not isinstance(competitor, dict) or not isinstance(competitor.get("team"), dict):
+                continue
             team = competitor.get("team") or {}
-            abbreviation = canonical_team_abbr(team.get("abbreviation"))
+            raw_abbreviation = team.get("abbreviation")
+            abbreviation = canonical_team_abbr(raw_abbreviation) if isinstance(raw_abbreviation, str) else ""
             if competitor.get("homeAway") == "home":
                 home = abbreviation
             elif competitor.get("homeAway") == "away":
@@ -122,7 +128,11 @@ def load_espn_events(
                 payload = json.loads(response.read().decode("utf-8"))
         except Exception:
             continue
-        if not isinstance(payload, dict) or "error" in payload or not isinstance(payload.get("events"), list):
+        if not isinstance(payload, dict) or "error" in payload or payload.get("errors") or not isinstance(payload.get("events"), list):
+            continue
+        if any(not isinstance(event, dict) or event_sydney_date(event) is None
+               or (event_sydney_date(event) == target and not events_for_sydney_date({'events': [event]}, target_date))
+               for event in payload['events']):
             continue
         if confirm_empty and not _every_event_is_another_day(payload, target_date):
             continue
