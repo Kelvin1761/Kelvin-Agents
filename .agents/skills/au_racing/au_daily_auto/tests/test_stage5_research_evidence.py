@@ -10,7 +10,7 @@ import pytest
 
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys.path[:0] = [str(HERE.parent), str(HERE.parents[2])]
 
 from au_research_evidence import (  # noqa: E402
     SETTLEMENT_STATUS_NAME,
