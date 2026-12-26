@@ -79,7 +79,7 @@ def fixed_win_source(event, day, venue, event_id, race_no, response_at):
                           separators=(",", ":"), allow_nan=False).encode("utf-8")
     event_hash = hashlib.sha256(encode(event)).hexdigest()
     projection = {key: event.get(key) for key in ("id", "raceNumber", "startTime")}
-    for key in ("statusCode", "status", "isOut", "isSuspended"):
+    for key in ("statusCode", "status", "isOut", "isSuspended", "isOpen", "isClosed"):
         if key in event:
             projection[key] = event[key]
     projection["markets"] = []
@@ -88,8 +88,8 @@ def fixed_win_source(event, day, venue, event_id, race_no, response_at):
             continue
         entries = []
         for selection in market.get("selections") or []:
-            item = {key: selection[key] for key in ("runnerNumber", "name", "isOut", "statusCode") if key in selection}
-            item["prices"] = [{key: price[key] for key in ("priceCode", "winPrice") if key in price}
+            item = {key: selection[key] for key in ("runnerNumber", "name", "isOut", "statusCode", "status", "isSuspended", "isOpen", "isClosed") if key in selection}
+            item["prices"] = [{key: price[key] for key in ("priceCode", "winPrice", "placePrice") if key in price}
                               for price in (selection.get("prices") or []) if price.get("priceCode") == "L"]
             entries.append(item)
         market_projection = {"name": market.get("name"), "selections": entries}
@@ -300,7 +300,10 @@ class HttpFetcher:
         if hit and time.time() - hit[0] < 300:
             return hit[1]
         resp = self.api_session.get(API + f"AllRacing/{day}", timeout=30)
-        data = resp.json() if resp.status_code == 200 else {}
+        if resp.status_code != 200:
+            self._allracing[day] = (time.time(), {})
+            return {}
+        data = resp.json()
         self._allracing[day] = (time.time(), data)
         return data
 
@@ -391,8 +394,7 @@ class HttpFetcher:
         event = resp.json().get("racecardEvent") or {}
         response_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         try:
-            if (str(event.get('id')) != str(event_id)
-                    or int(event.get('raceNumber') or 0) != race_no
+            if (str(event.get('id')) != str(event_id) or int(event.get('raceNumber') or 0) != race_no
                     or int(event.get('startTime') or 0) != int(selected['startTime'])):
                 return {}, None
         except (ValueError, TypeError, OverflowError):

@@ -50,8 +50,13 @@ case "$TASK" in
     if [ "$TASK" = "betfair-snapshot" ]; then
       exec "$PY" "$BF" snapshot
     fi
-    "$PY" "$BF" settle
-    exec "$PY" "$BF" status --output "$SCRIPT_DIR/work/au-betfair-log-status.json"
+    # 結算失敗（結束碼非 0）就唔刷新 status，免健康時間扮正常；照交返真結束碼，通知由 logger 按日講
+    settle_rc=0
+    "$PY" "$BF" settle || settle_rc=$?
+    if [ "$settle_rc" -eq 0 ]; then
+      "$PY" "$BF" status --output "$SCRIPT_DIR/work/au-betfair-log-status.json"
+    fi
+    exit $settle_rc
     ;;
   bot)         exec "$PY" "$SCRIPT_DIR/au_telegram_bot.py" ;;
   # EXP-20261116-20：sportsbetform 手機逐駒分段，每日 04:30 抓前一至八日（隔 25 秒、非 200 即停、唔重試）。

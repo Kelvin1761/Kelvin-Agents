@@ -143,8 +143,8 @@ def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=QU
         for key in ('statusCode', 'status'):
             if key in event and event[key] not in ('A', 'OPEN', 'ACTIVE'):
                 raise ValueError('event not open')
-        for key in ('isOut', 'isSuspended'):
-            if key in event and event[key] is not False:
+        for key, good in (('isOut', False), ('isSuspended', False), ('isOpen', True), ('isClosed', False)):
+            if key in event and event[key] is not good:
                 raise ValueError('event not open')
         book, seen, seen_names = {}, set(), set()
         for selection in markets[0]['selections']:
@@ -158,6 +158,11 @@ def validate(evidence, race, row, *, day, venue, race_number, max_age_seconds=QU
                 raise ValueError('unknown runner status')
             if out or status == 'S':
                 continue
+            if 'status' in selection and selection['status'] not in ('A', 'OPEN', 'ACTIVE'):
+                raise ValueError('runner not open')
+            for key, good in (('isOpen', True), ('isSuspended', False), ('isClosed', False)):
+                if key in selection and selection[key] is not good:
+                    raise ValueError('runner not open')
             prices = selection['prices']
             if len(prices) != 1 or prices[0].get('priceCode') != 'L':
                 raise ValueError('missing fixed price')

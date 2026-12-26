@@ -128,7 +128,7 @@ def test_retain_fixed_q_book_from_same_discovery_without_extra_requests(card):
     evidence = sb.fixed_q_evidence(raw, ['2', '1'], q, sealed=now, start=start)
     assert evidence["combo"] == [1, 2] and len(evidence["sha256"]) == 64
     m = evidence['source']['event']['markets'][0]
-    assert m['selections'][0]['prices'] == [{'priceCode': 'L', 'winPrice': 2.9}]
+    assert m['selections'][0]['prices'] == [{'priceCode': 'L', 'winPrice': 2.9, 'placePrice': 1.3}]
     assert len(calls) == 2
     for at in [now - timedelta(seconds=1), start, start.replace(tzinfo=None)]:
         invalid = {**q, "price_captured_at": at.isoformat()}
