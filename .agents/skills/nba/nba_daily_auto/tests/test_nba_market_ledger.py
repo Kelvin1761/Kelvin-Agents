@@ -894,6 +894,16 @@ def test_3pm_shadow_is_recorded_in_ledger(root, tmp_path):
     assert (row["p_final"], row["p_3pm_bb"], row["p_3pm_bb_reason"]) == (.6, .55, None)
 
 
+def test_stopped_3pm_shadow_is_not_written_for_new_snapshots(root, tmp_path):
+    legs = [{"player": "Jayson Tatum", "team": "BOS", "market": "fg3m", "line": 2,
+             "side": "over", "price": 1.8, "p_final": .6}]
+    snap = _snapshot(tmp_path / "live", role="production", created=TIP - timedelta(hours=10),
+                     extraction="2026-10-22 00:30:00", legs=legs)
+    ledger.record_snapshot(snap, DAY, now=TIP - timedelta(hours=9))
+    row = next(r for r in ledger.read_rows(root, DAY) if r["row_type"] == "model_obs")
+    assert row["p_final"] == .6 and not any(k.startswith("p_3pm_bb") for k in row)
+
+
 def test_evaluation_compaction_preserves_full_report(root, tmp_path, monkeypatch):
     _full_day(root, tmp_path)
     rows = ledger.read_rows(root, DAY)

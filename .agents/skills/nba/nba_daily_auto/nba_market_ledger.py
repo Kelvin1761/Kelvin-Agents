@@ -524,9 +524,11 @@ def record_snapshot(
                 "market": leg.get("market"), "line": line, "side": leg.get("side") or "over",
                 "price_at_model": price, "odds_captured_at": _iso(model_captured),
                 "p_final": _float(leg.get("p_final")),
-                "p_3pm_bb": _float(leg.get("p_3pm_bb")),
-                "p_3pm_bb_reason": leg.get("p_3pm_bb_reason"),
-                "p_3pm_bb_formula": leg.get("p_3pm_bb_formula"),
+                # 3PM_BB 已停（D13）：只有舊快照有呢組欄先照抄，新快照唔再寫
+                **({"p_3pm_bb": _float(leg.get("p_3pm_bb")),
+                    "p_3pm_bb_reason": leg.get("p_3pm_bb_reason"),
+                    "p_3pm_bb_formula": leg.get("p_3pm_bb_formula")}
+                   if any(k in leg for k in ("p_3pm_bb", "p_3pm_bb_reason", "p_3pm_bb_formula")) else {}),
                 "p_l10_base_rate": _float(leg.get("p_l10_base_rate")),
                 "engine": leg.get("engine"),
                 # nba_engine (EXP-20261103-15) components, from the sidecar's own names.
