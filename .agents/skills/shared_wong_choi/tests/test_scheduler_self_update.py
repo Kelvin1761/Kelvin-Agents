@@ -660,3 +660,24 @@ def test_missing_git_does_not_crash_the_index_lock_report(tmp_path: Path, monkey
         raise FileNotFoundError(2, "No such file", "git")
     monkeypatch.setattr(M, "_rev_parse", no_git)
     assert M.index_lock_report(tmp_path) == ""
+
+
+def test_busy_schedule_never_forces_update_after_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(M, "busy_domains", lambda root: ["au"])
+    monkeypatch.setattr(M, "_deferred_since", lambda root: M.time.time() - M.MAX_DEFER_SECONDS - 1)
+    assert M.should_defer(tmp_path)
+
+
+def test_unknown_schedule_state_defers_update(tmp_path, monkeypatch):
+    def broken(root):
+        raise OSError("unreadable lock")
+    monkeypatch.setattr(M, "busy_domains", broken)
+    assert M.should_defer(tmp_path)
+
+
+def test_unknown_individual_lock_is_treated_as_busy(tmp_path, monkeypatch):
+    from shared_wong_choi import release_automation
+
+    monkeypatch.setattr(M, "DOMAINS", ("au",))
+    monkeypatch.setattr(release_automation, "_schedule_lock", lambda domain, root: None)
+    assert M.busy_domains(tmp_path) == ["au"]

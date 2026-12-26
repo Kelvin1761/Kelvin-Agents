@@ -95,11 +95,13 @@ def busy_domains(root: Path) -> list[str]:
         try:  # 逐把鎖獨立：一把讀唔到，唔可以令已知跑緊嗰班都唔算
             path = _schedule_lock(domain, root)
             if path is None:
-                _warn(f"搵唔到 {domain} 個資料根，唔知佢有冇跑緊 —— 當佢冇跑")
+                _warn(f"搵唔到 {domain} 個資料根，唔知佢有冇跑緊 —— 延後換版")
+                busy.append(domain)
             elif _lock_is_held(path):
                 busy.append(domain)
         except Exception as exc:  # noqa: BLE001
-            _warn(f"睇唔到 {domain} 有冇跑緊（{type(exc).__name__}: {exc}）—— 當佢冇跑")
+            _warn(f"睇唔到 {domain} 有冇跑緊（{type(exc).__name__}: {exc}）—— 延後換版")
+            busy.append(domain)
     return busy
 
 
@@ -169,12 +171,12 @@ def _forget_deferral(root: Path) -> None:
 
 
 def should_defer(root: Path) -> bool:
-    """有班跑緊，而未等夠最長延遲，今次就唔換 code。"""
+    """有班跑緊或狀態不明，今次就唔換 code。"""
     try:
         busy = busy_domains(root)
-    except Exception as exc:  # noqa: BLE001 - 睇唔到就照追，同以前一樣
-        _warn(f"睇唔到有冇排程跑緊（{type(exc).__name__}: {exc}）—— 照追最新版本")
-        return False
+    except Exception as exc:  # noqa: BLE001
+        _warn(f"睇唔到有冇排程跑緊（{type(exc).__name__}: {exc}）—— 延後換版")
+        return True
     if not busy:
         return False
     names = ", ".join(busy)
@@ -185,8 +187,8 @@ def should_defer(root: Path) -> bool:
         _warn(f"{names} 跑緊，但計唔到等咗幾耐（{type(exc).__name__}: {exc}）—— 今次唔換，下次再計")
         return True
     if waited >= MAX_DEFER_SECONDS:
-        _warn(f"{names} 仲跑緊，但新版本等咗 {waited / 3600:.0f} 個鐘，今次照追")
-        return False
+        _warn(f"{names} 仲跑緊，新版本已等咗 {waited / 3600:.0f} 個鐘，繼續延後")
+        return True
     print(f"ℹ️ {names} 跑緊，今次用現有版本，費事中途換 code", file=sys.stderr)
     return True
 
