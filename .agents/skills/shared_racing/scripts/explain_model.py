@@ -621,7 +621,7 @@ def render_markdown(platform: str, model: dict, stats: dict | None, engine_dir: 
         A("收據式：引擎檔（Logic、報告、評分 CSV）永遠係原有模型；混合結果每場一份 `Race_N_Blend_Receipt.json`，"
           "正式排名由 `blend_receipt.official()` 用純引擎檔＋收據計出嚟。報告內文（判語、觀察名單）係原有模型分析；"
           "dashboard 名次、分數、評級跟混合，並標「試上線・forward 監察中」。")
-        A("排程開關 `WC_AU_MODEL_BLEND_LIVE=1` 先會寫新收據（預設關；改返 0 唔會撤回已寫嘅收據，撤回用 "
+        A("排程開關 `WC_AU_MODEL_BLEND_LIVE=1` 先會寫新收據（正式排程已開；人手直接行程式預設關；改返 0 唔會撤回已寫嘅收據，撤回用 "
           "`au_model_blend_live.py <場次> --withdraw N`）。回放同紙上測試一律係純引擎分。")
         A("")
         A("證據 EXP-20261224-61（1,600 場、36 日）：頭馬 log-lik +0.0193 [+0.0091, +0.0291]；首選贏 +1.69 個百分點 [+0.24, +3.16]。未贏到市場。")
