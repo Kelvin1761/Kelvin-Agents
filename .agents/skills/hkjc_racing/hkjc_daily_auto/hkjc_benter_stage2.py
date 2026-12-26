@@ -9,21 +9,20 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from hkjc_result_position import result_position, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, settlement_conflict
+from hkjc_result_position import (result_position, normalize_horse_name, is_confirmed_race,
+                                  is_unsealed_withdrawal, runner_status, settlement_conflict)
+from hkjc_verified_results import load_verified_results
 
 HK = ZoneInfo("Asia/Hong_Kong")
 WIN_CODE_VERSION = 'hkjc-win-code-v2'
 HKJC_WIN_V2_SWITCH_DAY = '2026-12-20'
-SCRATCH_CODES = frozenset({'WV', 'WV-A', 'WX', 'WX-A', 'SCR'})
 
 
 def result_status(pos: str) -> str:
-    code = str(pos).strip().upper()
-    if code in SCRATCH_CODES:
-        return 'scratched'
-    if str(pos).strip().isdigit() and int(str(pos).strip()) > 0:
-        return 'finished'
-    return 'unknown'
+    """只憑名次碼（leader_paper 用）；空白名次冇五欄證據，一律 unknown。碼表同 runner_status 共用。"""
+    if not str(pos or '').strip():
+        return 'unknown'
+    return runner_status({'pos': pos}) or 'unknown'
 
 
 class UnsettledRace(ValueError):
@@ -202,7 +201,7 @@ def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     matched = {}
     for row in results:
         number, name, status = str(row.get('number', '')), row.get('name'), row.get('status')
-        if status not in ('finished', 'scratched'):
+        if status not in ('finished', 'scratched', 'nonfinisher'):
             raise ValueError('unknown runner status')
         if number in matched or number not in runners or not isinstance(name, str) or normalize_horse_name(name) != normalize_horse_name(runners[number]):
             raise ValueError('runner identity mismatch')
@@ -221,16 +220,31 @@ def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     return winners[0]
 
 
-def official_result_file(root, day, venue):
-    """Select exactly one official result file for a valid meeting identity."""
+def _meeting_identity(day, venue):
     if (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day
             or not isinstance(venue, str) or not venue or '/' in venue
             or '\\' in venue or '..' in venue):
         raise ValueError('settle_error: invalid meeting identity')
+
+
+def official_result_file(root, day, venue):
+    """Select exactly one official result file for a valid meeting identity.
+
+    只剩 exotic shadow 用（未搬入統一入口）；Benter 結算一律用 official_results()。"""
+    _meeting_identity(day, venue)
     files = sorted((Path(root) / f'{day}_{venue}').glob('*全日賽果.json'))
     if len(files) != 1:
         raise ValueError('settle_error: missing or ambiguous official results')
     return files[0]
+
+
+def official_results(root, day, venue):
+    """Benter 只經統一入口攞賽果；未齊或者衝突都唔准結算。資料夾只係搵檔位置。"""
+    _meeting_identity(day, venue)
+    verified = load_verified_results(day, venue, meeting_dir=Path(root) / f'{day}_{venue}')
+    if not verified.complete:
+        raise ValueError(f'settle_error: official results {verified.status}')
+    return verified.races
 
 
 def official_rows(race, sealed_names):
@@ -241,9 +255,10 @@ def official_rows(race, sealed_names):
             continue
         pos = str(row.get('pos', '')).strip()
         placing = result_position(pos)
+        # 同統一入口同一口徑：帶號空白退出（五欄空白）、WXNR、UR、FE 等唔再變 unknown
         normalized.append({'number': str(row.get('horse_no', '')).strip(),
                            'name': row.get('horse_name'),
-                           'status': 'finished' if placing is not None else result_status(pos),
+                           'status': runner_status(row) or 'unknown',
                            'placing': placing,
                            'dead_heat': placing is not None and pos.endswith('平頭馬')})
     return normalized
@@ -251,9 +266,9 @@ def official_rows(race, sealed_names):
 
 def verify_dead_heat(root, seal):
     """True only if the official file still proves a full-field dead heat for first."""
-    race = json.loads(official_result_file(root, seal['date'], seal['venue'])
-                      .read_text(encoding='utf-8')).get(str(seal['race']))
-    if not is_confirmed_race(race, seal['date'], seal['venue'], seal['race']):
+    try:
+        race = official_results(root, seal['date'], seal['venue']).get(str(seal['race'])) or {}
+    except ValueError:
         return False
     try:
         names = {str(x['no']): x['name'] for x in seal['runners']}
@@ -269,11 +284,9 @@ def verify_dead_heat(root, seal):
 
 def verify_win_settlement(root, seal, result):
     """Re-read the official meeting and reject ambiguous or inconsistent wins."""
-    day, venue = seal['date'], seal['venue']
-    result_file = official_result_file(root, day, venue)
-    race = json.loads(result_file.read_text(encoding='utf-8')).get(str(seal['race']))
-    if not is_confirmed_race(race, day, venue, seal['race']):
-        raise ValueError('settle_error: unconfirmed official race')
+    race = official_results(root, seal['date'], seal['venue']).get(str(seal['race']))
+    if not race:
+        raise ValueError('settle_error: missing official race')
     normalized = official_rows(race, [x['name'] for x in seal['runners']])
     if sum(row['placing'] == 1 for row in normalized) > 1:
         raise ValueError('settle_error: dead_heat_winner')
@@ -535,17 +548,22 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
             report['skipped'].append({'race': int(number), 'arm': 'hkjc_win_t10', 'reason': str(exc)})
     records = _read_records(output)
-    result_files = sorted(meeting.glob('*全日賽果.json'))
-    if result_files:
+    verified = load_verified_results(day, venue, meeting_dir=meeting)
+    if not verified.complete and verified.reason != '未有賽果':
+        report['skipped'].append({'reason': 'invalid_results' if verified.status == 'conflict' else 'results_incomplete',
+                                  'detail': verified.reason})
+    # 資料來源衝突只報告，唔可以污染已封存嘅結算帳。
+    if verified.complete:
         try:
-            results = json.loads(result_files[0].read_text(encoding='utf-8'))
+            results = verified.races
             for seal in records:
                 if seal.get('kind') != 'seal' or seal.get('date') != day or seal.get('venue') != venue:
                     continue
                 number = str(seal['race'])
                 race = results.get(number)
                 if not race:
-                    _append_event(output, {'kind': 'settle_error', 'date': day, 'venue': venue, 'race': int(number), 'reason': 'missing_race'})
+                    _append_event(output, {'kind': 'settle_error', 'date': day, 'venue': venue, 'race': int(number),
+                                           'reason': 'missing_race'})
                     report['skipped'].append({'race': int(number), 'reason': 'settle_error'})
                     continue
                 event = {'date': day, 'venue': venue, 'race': int(number)}
@@ -564,12 +582,9 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
                         continue
                     winner_name = next(x['name'] for x in normalized if x['number'] == winner_no)
                 except DeadHeatWinner as exc:
-                    if is_confirmed_race(race, day, venue, number):
-                        _append_event(output, {'kind': 'void', **event, 'reason': str(exc)})
-                        report['skipped'].append({'race': int(number), 'reason': str(exc)})
-                    else:
-                        _append_event(output, {'kind': 'settle_error', **event, 'reason': 'missing or ambiguous winner'})
-                        report['skipped'].append({'race': int(number), 'reason': 'settle_error'})
+                    # 統一入口已確認身份、非 provisional、平頭標記同名次一致
+                    _append_event(output, {'kind': 'void', **event, 'reason': str(exc)})
+                    report['skipped'].append({'race': int(number), 'reason': str(exc)})
                     continue
                 except UnsettledRace:
                     report['skipped'].append({'race': int(number), 'reason': 'unsettled'})

@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
-import shutil
 import re
+import os
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -145,6 +146,54 @@ MEETING_RESULTS_GLOB = "*全日賽果.json"
 CANONICAL_RESULTS_NAME = "full_day_results.json"
 
 
+def _link_new(raw: bytes, target: Path) -> bool:
+    """原子寫入新檔；目標已存在回 False，永不覆寫。"""
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+            try:
+                os.link(temp, target)
+                return True
+            except FileExistsError:
+                return False
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def copy_results_exclusive(source: Path, target: Path) -> bool:
+    """Publish complete bytes without replacing any existing historical file."""
+    raw = source.read_bytes()
+    if _link_new(raw, target):
+        return True
+    if target.read_bytes() != raw:
+        raise RuntimeError(f'賽果資料庫已有不同歷史檔，拒絕覆寫: {target}')
+    return False
+
+
+def publish_verified(verified, target_dir: Path) -> bool:
+    """寫入已驗證原文（唔再由來源重讀）。舊檔唔同：驗證器已確認冇衝突，即係舊檔未齊，
+    另存 `full_day_results.補抓N.json`，舊檔原封不動。"""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target, n = target_dir / CANONICAL_RESULTS_NAME, 0
+    while not _link_new(verified.raw, target):
+        if target.read_bytes() == verified.raw:
+            return False
+        n += 1
+        target = target_dir / f"full_day_results.補抓{n}.json"
+    return True
+
+
+def _verifier():
+    daily = ROOT / '.agents/skills/hkjc_racing/hkjc_daily_auto'
+    if str(daily) not in _sys.path:
+        _sys.path.insert(0, str(daily))
+    import hkjc_verified_results
+    return hkjc_verified_results
+
+
 def sync_meeting_results(meeting_dir: Path, *, overwrite: bool = False) -> dict:
     """Copy one meeting's extracted results into the canonical results database.
 
@@ -157,25 +206,21 @@ def sync_meeting_results(meeting_dir: Path, *, overwrite: bool = False) -> dict:
     been rebuilt since 2026-07-14.
     """
     meeting_dir = Path(meeting_dir)
-    sources = sorted(meeting_dir.glob(MEETING_RESULTS_GLOB))
-    if not sources:
-        return {"status": "no_results", "meeting": meeting_dir.name, "copied": 0}
-    source = sources[0]
-    meeting_date = source.name[:10]
-    try:
-        date.fromisoformat(meeting_date)
-    except ValueError:
+    check = _verifier()
+    meeting_date, venue = check.folder_request(meeting_dir)
+    if not meeting_date:
         return {"status": "unparsable_date", "meeting": meeting_dir.name, "copied": 0}
+    # 驗證時連埋資料庫現有版本一齊核對：入庫衝突要喺寫入之前發現
+    verified = check.load_verified_results(meeting_date, venue, meeting_dir=meeting_dir,
+                                           db_roots=get_season_results_roots())
+    if not verified.complete:
+        status = "no_results" if verified.reason == check.NO_RESULTS else verified.status
+        return {"status": status, "meeting": meeting_dir.name, "copied": 0, "reason": verified.reason}
     target_dir = get_results_database_root() / season_folder_name(meeting_date) / meeting_date
-    target_dir.mkdir(parents=True, exist_ok=True)
     # Only the canonical name. Writing the dated name as well left two identical
     # copies per day, and any `*/*.json` reader counted every race twice
     # (EXP-20261110-07: 350 races, 2026-05 onward).
-    copied = 0
-    target = target_dir / CANONICAL_RESULTS_NAME
-    if overwrite or not target.exists():
-        shutil.copy2(source, target)
-        copied = 1
+    copied = int(publish_verified(verified, target_dir))
     return {"status": "ok" if copied else "already_present",
             "meeting": meeting_dir.name, "date": meeting_date,
             "season": season_folder_name(meeting_date),

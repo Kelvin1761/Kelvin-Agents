@@ -28,7 +28,8 @@ from .immutable_settlement_artifacts import is_hkjc_support_artifact
 SCHEMA = "wong-choi-hkjc-settlement-candidates/v1"
 MAX_RECORDS = 10000
 MAX_SETTLEMENTS = 1000
-RESULT_NAME = re.compile(r"(?:\d{4}-\d{2}-\d{2}_.+_全日賽果|full_day_results)\.json")
+# 封存只放統一入口揀中嗰一份；可能係補抓版本（…全日賽果.補抓N.json），一樣係賽果證據
+RESULT_NAME = re.compile(r"(?:\d{4}-\d{2}-\d{2}_.+_全日賽果(?:\.補抓\d+)?|full_day_results)\.json")
 LOGIC_NAME = re.compile(r"Race_(\d+)_Logic\.json")
 BLOCKER_ORDER = (
     "prediction_bundle_unverified",

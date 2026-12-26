@@ -11,6 +11,8 @@ sys.path.insert(0, str(path.parent))
 spec = importlib.util.spec_from_file_location('hkjc_benter_stage2', path)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verified_fixture import official_meeting, write_card  # noqa: E402
 
 
 def test_cutoff_and_evidence(tmp_path):
@@ -190,12 +192,13 @@ def _integration_meeting(tmp_path, monkeypatch, result_name=None):
     (meeting / 'HKJC_Odds_History.json').write_text(json.dumps({'platform': 'hkjc', 'source': 'bet.hkjc.com GraphQL sp4e_racing_pmPool (WIN, PLA)', 'date': '2026-12-16', 'venue': 'HappyValley', 'snapshots': [
         {'captured_at': '2026-12-16T10:50:00+08:00', 'races': {'1': pool}}]}))
     if result_name is not None:
-        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': [
-            {'horse_no': '1', 'horse_name': result_name, 'pos': '1'}, {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]}}, ensure_ascii=False))
+        official_meeting(meeting, {1: [{'horse_no': '1', 'horse_name': result_name, 'pos': '1'},
+                                       {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]},
+                         cards={1: {'1': '甲', '2': '乙'}})
     return meeting
 
 
-@pytest.mark.parametrize('result_name,kind', [('甲', 'result'), (None, None), ('丙', 'settle_error')])
+@pytest.mark.parametrize('result_name,kind', [('甲', 'result'), (None, None), ('丙', None)])
 def test_meeting_end_to_end(tmp_path, monkeypatch, result_name, kind):
     meeting = _integration_meeting(tmp_path, monkeypatch, result_name)
     first = m.run_for_meeting(meeting, data_root=tmp_path)
@@ -212,11 +215,9 @@ def test_fit_uses_only_settled_prior_same_version(tmp_path):
     rows = []
     for i in range(20):
         day = f'2026-11-{i + 1:02d}'
-        meeting = tmp_path / f'{day}_HV'
-        meeting.mkdir()
-        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': day, 'venue': 'HV', 'race_no': 1, 'results': [
+        official_meeting(tmp_path / f'{day}_HV', {1: [
             {'horse_no': '1', 'horse_name': '甲', 'pos': '1'},
-            {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]}}))
+            {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]}, venue='HV')
         rows.extend([{'kind': 'seal', 'date': day, 'venue': 'HV', 'race': 1, 'model_version': 'old',
                       'runners': [{'no': '1', 'name': '甲', 'f': .5, 'pi': .5}, {'no': '2', 'name': '乙', 'f': .5, 'pi': .5}]},
                      {'kind': 'result', 'date': day, 'venue': 'HV', 'race': 1, 'winner_no': '1', 'winner_name': '甲'}])
@@ -314,8 +315,10 @@ def test_full_field_required(tmp_path, monkeypatch, change):
     else:
         doc['1']['results'][1]['pos'] = 'WV' if change == 'withdrawn' else '???'
     file.write_text(json.dumps(doc))
-    m.run_for_meeting(meeting, data_root=tmp_path)
-    assert [x['kind'] for x in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')] == ['seal', 'settle_error']
+    report = m.run_for_meeting(meeting, data_root=tmp_path)
+    # 少咗排位表上嘅馬或者名次唔齊＝未齊：唔寫任何結算事件，等下次補抓
+    assert [x['kind'] for x in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')] == ['seal']
+    assert any(x['reason'] == 'results_incomplete' for x in report['skipped'])
 
 
 def test_normalized_name_settles(tmp_path, monkeypatch):
@@ -367,20 +370,25 @@ def test_scratch_does_not_hide_identity_error(tmp_path, monkeypatch):
     doc = json.loads(file.read_text())
     doc['1']['results'][1].update(pos='SCR', horse_name='錯')
     file.write_text(json.dumps(doc))
-    m.run_for_meeting(meeting, data_root=tmp_path)
-    assert m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[-1]['kind'] == 'settle_error'
+    report = m.run_for_meeting(meeting, data_root=tmp_path)
+    assert m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[-1]['kind'] == 'seal'
+    assert any(row['reason'] == 'invalid_results' for row in report['skipped'])
 
 
 def test_scratch_code_property():
     import random
     import string
     rng = random.Random(20261216)
-    samples = ['S...C.R...', '退出', 'WVA', 'WXA', ' W . V - A '] + [
+    samples = ['S...C.R...', '退出', 'WXNR', 'WVA', 'WXA', ' W . V - A '] + [
         ''.join(rng.choices(string.ascii_letters + '.- \t', k=rng.randrange(1, 15)))
         for _ in range(5000)]
+    codes = {'WV', 'WV-A', 'WX', 'WX-A', 'WXNR', 'SCR', '退出', '---'}  # 同 hkjc_result_position.SCRATCH_CODES
     for value in samples:
         normalized = value.strip().upper()
-        assert (m.result_status(value) == 'scratched') == (normalized in {'WV', 'WV-A', 'WX', 'WX-A', 'SCR'})
+        assert (m.result_status(value) == 'scratched') == (normalized in codes)
+    for code in ('UR', 'FE', 'DNF', 'PU', 'DISQ'):
+        assert m.result_status(code) == 'nonfinisher'
+    assert m.result_status('') == 'unknown'  # 空白名次唔睇五欄就唔當退出
 
 
 def test_scratch_without_winner_retries(tmp_path, monkeypatch):
@@ -390,8 +398,8 @@ def test_scratch_without_winner_retries(tmp_path, monkeypatch):
     doc['1']['results'][0]['pos'] = 'SCR'
     file.write_text(json.dumps(doc))
     report = m.run_for_meeting(meeting, data_root=tmp_path)
-    assert [x['kind'] for x in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')] == ['seal', 'settle_error']
-    assert any(x['reason'] == 'settle_error' for x in report['skipped'])
+    assert [x['kind'] for x in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')] == ['seal']
+    assert any(x['reason'] == 'results_incomplete' for x in report['skipped'])
 
 
 def test_forward_rejects_conflicting_result_void_error(tmp_path, monkeypatch):
@@ -468,7 +476,8 @@ def test_punctuated_or_unlisted_status_is_settlement_error(tmp_path, monkeypatch
     doc['1']['results'][1]['pos'] = marker
     file.write_text(json.dumps(doc))
     m.run_for_meeting(meeting, data_root=tmp_path)
-    assert m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[-1]['kind'] == 'settle_error'
+    # 未知狀態唔可當正式退出；等賽果核實，唔寫入結算錯誤。
+    assert m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[-1]['kind'] == 'seal'
 
 
 def test_forward_sixty_days_uses_recomputed_probabilities(tmp_path, monkeypatch):
@@ -501,7 +510,9 @@ def test_forward_sixty_days_uses_recomputed_probabilities(tmp_path, monkeypatch)
         (snap / 'manifest.json').write_bytes(raw_manifest)
         history = json.loads(original_history.replace('2026-12-16', day))
         (directory / 'HKJC_Odds_History.json').write_text(json.dumps(history))
+        # 每日賽果要自己寫返嗰日，唔可以抄 12-16 嘅身份
         (directory / '全日賽果.json').write_text(original_result.replace('2026-12-16', day))
+        write_card(directory, 1, {'1': '甲', '2': '乙'})
         rows.extend([dict(seal, date=day, snapshot_path=str(snap),
                           snapshot_sha256=hashlib.sha256(raw_manifest).hexdigest(),
                           snapshot_ts=seal['snapshot_ts'].replace('2026-12-16', day),
@@ -690,22 +701,21 @@ def test_official_dead_heat_is_excluded_not_an_error(tmp_path, monkeypatch):
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
     official = meeting / '全日賽果.json'
     output = tmp_path / 'HKJC_Benter_Stage2.jsonl'
-    # 兩隻都要官方寫明平頭；淨係撞咗兩個第一仍然係錯誤。
+    # 兩隻都要官方寫明平頭；淨係撞咗兩個第一＝名次唔一致＝未齊，唔准剔出亦唔結算。
     official.write_text(json.dumps(_dead_heat_rows('1'), ensure_ascii=False))
     m.run_for_meeting(meeting, data_root=tmp_path)
-    assert [r['kind'] for r in m._read_records(output)] == ['seal', 'settle_error']
-    # 未確認賽果唔准剔出。
+    assert [r['kind'] for r in m._read_records(output)] == ['seal']
+    # 未確認（provisional）賽果都係未齊。
     provisional = _dead_heat_rows()
     provisional['1']['provisional'] = True
     official.write_text(json.dumps(provisional, ensure_ascii=False))
     m.run_for_meeting(meeting, data_root=tmp_path)
-    assert [r['kind'] for r in m._read_records(output)] == ['seal', 'settle_error']
+    assert [r['kind'] for r in m._read_records(output)] == ['seal']
     official.write_text(json.dumps(_dead_heat_rows(), ensure_ascii=False))
     for _ in range(2):
         assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 0
     rows = m._read_records(output)
-    assert [(r['kind'], r.get('reason')) for r in rows[1:]] == [
-        ('settle_error', 'unconfirmed official race'), ('void', 'dead_heat_winner')]
+    assert [(r['kind'], r.get('reason')) for r in rows[1:]] == [('void', 'dead_heat_winner')]
     assert m.verify_dead_heat(tmp_path, rows[0])
     changed = _dead_heat_rows()
     changed['1']['results'][1]['horse_name'] = '丙'
@@ -728,14 +738,19 @@ def test_official_dead_heat_is_excluded_not_an_error(tmp_path, monkeypatch):
     assert output.stat().st_size == size  # 重跑唔會愈寫愈長
 
 
-def test_provisional_dead_heat_after_result_stays_an_error(tmp_path, monkeypatch):
+def test_provisional_dead_heat_after_result_is_not_used(tmp_path, monkeypatch):
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
     assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 1
     rows = _dead_heat_rows()
     rows['1']['provisional'] = True
     (meeting / '全日賽果.json').write_text(json.dumps(rows, ensure_ascii=False))
-    m.run_for_meeting(meeting, data_root=tmp_path)
-    assert m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[-1]['kind'] == 'settle_error'
+    report = m.run_for_meeting(meeting, data_root=tmp_path)
+    # provisional＝未齊：唔寫新事件，亦唔再驗證得到舊結算
+    assert m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')[-1]['kind'] == 'result'
+    assert any(x['reason'] == 'results_incomplete' for x in report['skipped'])
+    seal, result = m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
+    with pytest.raises(ValueError):
+        m.verify_win_settlement(tmp_path, seal, result)
 
 
 def test_correction_with_scratching_after_dead_heat_is_recorded(tmp_path, monkeypatch):
@@ -753,3 +768,47 @@ def test_correction_with_scratching_after_dead_heat_is_recorded(tmp_path, monkey
     assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 0
     last = m._read_records(output)[-1]
     assert (last['kind'], last['reason']) == ('settle_error', 'official_result_changed_after_dead_heat')
+
+
+def test_conflicting_copy_does_not_append_settlement_error(tmp_path, monkeypatch):
+    """真實壞副本：資料庫季度夾入面同日檔寫錯場地，唔 mock 統一入口。"""
+    meeting = _integration_meeting(tmp_path, monkeypatch, None)
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    before = ledger.read_bytes()
+    official_meeting(meeting, {1: [{'horse_no': '1', 'horse_name': '甲', 'pos': '1'},
+                                   {'horse_no': '2', 'horse_name': '乙', 'pos': '2'}]},
+                     cards={1: {'1': '甲', '2': '乙'}})
+    db = tmp_path / 'HKJC_Race_Results_Database' / 'hkjc results 2026 27' / '2026-12-16'
+    db.mkdir(parents=True)
+    bad = json.loads((meeting / '全日賽果.json').read_text())
+    bad['1']['venue'] = 'ShaTin'
+    (db / 'full_day_results.json').write_text(json.dumps(bad, ensure_ascii=False))
+    report = m.run_for_meeting(meeting, data_root=tmp_path)
+    assert ledger.read_bytes() == before
+    assert any(x.get('reason') == 'invalid_results' for x in report['skipped'])
+
+
+def test_numbered_blank_withdrawal_voids_instead_of_settle_error(tmp_path, monkeypatch):
+    """抽取器真實退出列：有馬號、名次空白、五欄空白 → 統一入口完整，Benter 記 void 唔記 settle_error。"""
+    meeting = _integration_meeting(tmp_path, monkeypatch, None)
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    blank = {'jockey': '', 'trainer': '', 'actual_wt': '', 'horse_wt': '', 'draw': '', 'lbw': '',
+             'running_positions': '', 'finish_time': '', 'win_odds': ''}
+    official_meeting(meeting, {1: [{'horse_no': '1', 'horse_name': '甲', 'pos': '1'},
+                                   {'horse_no': '2', 'horse_name': '乙', 'pos': '', **blank}]},
+                     cards={1: {'1': '甲', '2': '乙'}})
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    rows = m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
+    assert [(r['kind'], r.get('reason')) for r in rows][1:] == [('void', 'scratched_after_seal')]
+
+
+def test_nonfinisher_is_not_a_withdrawal():
+    import hkjc_benter_place as place
+    runners = {'1': '甲', '2': '乙', '3': '丙', '4': '丁'}
+    result = [{'number': '1', 'name': '甲', 'status': 'finished', 'placing': 1},
+              {'number': '2', 'name': '乙', 'status': 'finished', 'placing': 2},
+              {'number': '3', 'name': '丙', 'status': m.result_status('DNF'), 'placing': None},
+              {'number': '4', 'name': '丁', 'status': m.result_status('PU'), 'placing': None}]
+    assert m.match_result(runners, result) == '1'
+    assert place.match_result(runners, result, 2) == ['1', '2']

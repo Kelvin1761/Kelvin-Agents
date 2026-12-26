@@ -54,20 +54,14 @@ def _fixture(tmp_path: Path) -> Path:
         ],
     }
     (snapshot / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-    results = {
-        "1": {
-            "results": [
-                {"pos": 1, "horse_no": 1},
-                {"pos": 2, "horse_no": 2},
-                {"pos": 3, "horse_no": 5},
-                {"pos": 4, "horse_no": 3},
-                {"pos": 5, "horse_no": 4},
-                {"pos": 6, "horse_no": 6},
-            ]
-        }
-    }
-    (meeting / "2026-10-01_HV_全日賽果.json").write_text(json.dumps(results), encoding="utf-8")
-    (meeting / "10-01 Race 1 排位表.md").write_text("時間: 18:40\n", encoding="utf-8")
+    # 賽果經統一入口：要自帶身份、對得上排位表
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hkjc_daily_auto" / "tests"))
+    from verified_fixture import official_meeting
+    order = [1, 2, 5, 3, 4, 6]
+    official_meeting(meeting, {1: [{"pos": str(pos), "horse_no": str(no), "horse_name": f"馬{no}"}
+                                   for pos, no in enumerate(order, 1)]}, name="2026-10-01_HV_全日賽果.json")
+    card = meeting / "10-01 Race 1 排位表.md"
+    card.write_text("時間: 18:40\n" + card.read_text(encoding="utf-8"), encoding="utf-8")
     return meeting
 
 
@@ -142,7 +136,9 @@ def _add_snapshot(meeting: Path, name: str, created_at: str) -> Path:
 
 
 def _racecard(meeting: Path, hhmm: str) -> None:
-    (meeting / "10-01 Race 1 排位表.md").write_text(f"# R1\n時間: {hhmm}\n", encoding="utf-8")
+    card = meeting / "10-01 Race 1 排位表.md"
+    horses = card.read_text(encoding="utf-8").split("馬號:", 1)[1]
+    card.write_text(f"# R1\n時間: {hhmm}\n馬號:{horses}", encoding="utf-8")
 
 
 def test_monitor_grades_the_last_snapshot_before_first_post(tmp_path: Path) -> None:
