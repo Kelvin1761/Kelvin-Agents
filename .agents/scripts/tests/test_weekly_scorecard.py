@@ -789,11 +789,11 @@ def test_socket_connect_timeout_retries_but_read_timeout_is_unknown(tmp_path, mo
     monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
     def connect(*args, **kwargs):
         raise urllib.error.URLError(socket.timeout('timed out'))
-    monkeypatch.setattr(telegram, '_post_with_retry', connect)
+    monkeypatch.setattr(telegram.urllib.request, 'urlopen', connect)
     assert ws.post('test') == 'pending'
     def read(*args, **kwargs):
         raise socket.timeout('timed out')
-    monkeypatch.setattr(telegram, '_post_with_retry', read)
+    monkeypatch.setattr(telegram.urllib.request, 'urlopen', read)
     assert ws.post('test') == 'unknown'
 
 
