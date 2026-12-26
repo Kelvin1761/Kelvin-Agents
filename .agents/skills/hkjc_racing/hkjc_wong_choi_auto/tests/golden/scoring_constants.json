@@ -38,7 +38,7 @@
  "_shadows.py:_WEIGHT_SHADOW_PROFILES": "{'weight_refit_t02', 'race_shape_legacy_unbounded'}",
  "barrier_trial.py:(MIN_DAYS, MAX_DAYS)": "(3, 45)",
  "barrier_trial.py:(MIN_SAMPLE, WINDOW, SLOW_CAP)": "(30, 600, 3.0)",
- "barrier_trial.py:<骨架>": "c5daf163be529065",
+ "barrier_trial.py:<骨架>": "9be03c2b7635b405",
  "barrier_trial.py:DEBUT_POINTS": "(-6.498718, 3.797977, 0.472107)",
  "barrier_trial.py:ENABLED": "True",
  "barrier_trial.py:POINTS": "(-3.941901, 0.236503, 2.443285)",

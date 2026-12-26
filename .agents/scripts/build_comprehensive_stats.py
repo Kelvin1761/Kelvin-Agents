@@ -55,6 +55,14 @@ BASE_COLUMNS = (
 )
 TRAINER_RECENCY_HALF_LIFE_DAYS = 90
 TRAINER_RECENCY_RELATIVE_PATH = Path("experimental") / "trainer_recency_90d_stats.csv"
+# 每季統計最後一個賽果日。live_priors 用佢擋「同日賽後重評食到自己場賽果」。
+STATS_META_NAME = "stats_meta.json"
+
+
+class BuiltStats(dict):
+    """{相對路徑: DataFrame}，另帶 ``latest_result_date``（冇賽果時係 None）。"""
+
+    latest_result_date: str | None = None
 
 
 def season_key_from_results_dir(name: str) -> str | None:
@@ -423,7 +431,10 @@ def build_all(season_key: str, extend: bool = True):
         dist_rows = dist_rows[dist_rows["Distance"].notna()]
         dist_rows["Distance"] = dist_rows["Distance"].round().astype(int)
 
-    out = {}
+    out = BuiltStats()
+    dates = pd.to_datetime(base["Date"].astype(str).str[:10], errors="coerce") if not base.empty else None
+    if dates is not None and dates.notna().any():
+        out.latest_result_date = dates.max().date().isoformat()
     m = agg(base, ["Jockey"], with_profit=True)
     out["jockey_master_stats.csv"] = m[["Jockey", "Wins", "Starts", "Places", "Profit", "WinRate", "PlaceRate", "ROI"]]
     t = agg(base, ["Trainer"], with_profit=True)
@@ -573,6 +584,10 @@ def check_against_existing(season_key: str, built: dict) -> None:
 
 def write_out(season_key: str, built: dict) -> None:
     root = STATS_ROOT / season_key
+    root.mkdir(parents=True, exist_ok=True)
+    # 先寫 meta：中途失敗時 meta 只會偏新（評分當唔安全），唔會偏舊放行漏料。
+    meta = {"latest_result_date": getattr(built, "latest_result_date", None)}
+    (root / STATS_META_NAME).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     for rel, new_df in built.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
