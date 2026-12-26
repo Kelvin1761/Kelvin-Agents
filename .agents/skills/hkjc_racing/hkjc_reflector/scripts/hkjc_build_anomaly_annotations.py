@@ -25,6 +25,7 @@ from typing import Any
 
 from hkjc_results_db import (
     build_results_index,
+    find_meeting_results_file,
     get_analysis_archive_root,
     get_season_results_roots,
 )
@@ -149,8 +150,7 @@ def result_file_for_race(
     if indexed is not None:
         return indexed
     meeting_dir = get_analysis_archive_root() / meeting
-    local = sorted(meeting_dir.glob("*全日賽果.json"))
-    return local[0] if local else None
+    return find_meeting_results_file(meeting_dir, results_roots=[])
 
 
 def build_annotations(
