@@ -72,7 +72,8 @@ import au_logloss_ruler as L
 FIT_PROGRAM_FILES = (F.SKILLS / "shared_racing" / "scripts" / "engine_score.py", Path(__file__).resolve(), Path(F.__file__).resolve(), Path(L.__file__).resolve(),
                      Path(F.H1.__file__).resolve(),
                      # the reflector core H1._core() loads (snapshot selection, CSV/Logic readers)
-                     F.SKILLS / "shared_racing" / "race_reflector" / "scripts" / "unified_reflector_core.py")
+                     F.SKILLS / "shared_racing" / "race_reflector" / "scripts" / "unified_reflector_core.py",
+                     F.SKILLS / "shared_racing" / "scripts" / "sealed_snapshot.py")
 FIT_SHAPE = "logit P(top3) = a + α·(ability−場均) + γ·log(3/max(N−3,1e-9)) + Σ β_k·term_k"
 
 

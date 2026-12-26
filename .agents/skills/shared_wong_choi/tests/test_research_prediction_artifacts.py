@@ -197,3 +197,70 @@ def test_symlinked_relocation_root_is_rejected(tmp_path):
     link.symlink_to(real, target_is_directory=True)
     with pytest.raises((ValueError, RuntimeError)):
         inspect(evidence, link)
+
+
+@pytest.mark.parametrize(("folder", "manifest_event", "ok"), [
+    ("2026-12-26_ShaTin", "2026-12-26_ShaTin", True),
+    ("2026-12-26_ShaTin", "2026-12-26_HappyValley", False),
+    ("2026-12-26_ShaTin", "2026-12-26_shatin", False),
+    ("2026-12-20_ShaTin", "2026-12-26_ShaTin", False),
+])
+def test_hkjc_ledger_and_snapshot_event_names_must_correspond_exactly(
+        tmp_path, folder, manifest_event, ok):
+    evidence = tmp_path / "evidence"
+    EvidenceStore(evidence).append(EvidenceRecord(
+        "wc:hkjc:model-release:test", RecordKind.MODEL_RELEASE, Domain.HKJC,
+        "2026-08-29T00:00:00+00:00",
+        {"release_stage": "shadow", "code_commit": "a" * 40, "evaluation_contract_version": "hkjc-v2"}))
+    snapshot = tmp_path / folder / "Prediction_Snapshots" / "20260831T000000Z-test"
+    snapshot.mkdir(parents=True)
+    logic = snapshot / "Race_1_Logic.json"
+    logic.write_text("{}")
+    (snapshot / "manifest.json").write_text(json.dumps({
+        "append_only": True, "created_at": "2026-08-31T00:00:00+00:00", "domain": "hkjc",
+        "event_id": manifest_event, "files": [{"name": logic.name, "bytes": 2,
+                                               "sha256": hashlib.sha256(b"{}").hexdigest()}]}))
+    record_prediction_decision(
+        domain=Domain.HKJC, event_id="2026-12-26|ShaTin", snapshot=snapshot, evidence_root=evidence,
+        decision_state=DecisionState.SHADOW, model_release_id="wc:hkjc:model-release:test",
+        created_at=NOW, source_cutoff_at="2026-08-31T00:00:00+00:00")
+    report = inspect_prediction_artifacts(root=evidence, domain=Domain.HKJC, as_of=NOW)
+    assert report["records"][0]["manifest_consistent"] is ok
+    assert report["records"][0]["snapshot_bundle_verified"] is ok
+
+
+@pytest.mark.parametrize("fault", [None, "tampered", "offline"])
+def test_archived_then_offloaded_bundle_is_found_through_the_second_marker(tmp_path, monkeypatch, fault):
+    import wongchoi_paths
+    evidence, meeting, snapshot, _ = fixture(tmp_path)
+    disk, archive = tmp_path / "disk", tmp_path / "Archive"
+    monkeypatch.setattr(wongchoi_paths, "SNAPSHOT_ARCHIVE_ROOT", disk)
+    offloaded = disk / "au" / EVENT
+    offloaded.parent.mkdir(parents=True)
+    snapshot.parent.rename(offloaded)
+    archive.mkdir()
+    meeting.rename(archive / EVENT)
+    wongchoi_paths.snapshot_offload_marker(archive / EVENT).write_text(
+        json.dumps({"archive_relpath": f"au/{EVENT}"}))
+    if fault == "tampered":
+        (offloaded / snapshot.name / "Race_1_Logic.json").write_text("changed")
+    elif fault == "offline":
+        disk.rename(tmp_path / "unplugged")
+    record = inspect(evidence, archive)["records"][0]
+    assert record["snapshot_bundle_verified"] is (fault is None)
+    assert record["relocated_verified"] == {None: 3, "tampered": 2, "offline": 0}[fault]
+
+
+def test_relocated_meeting_symlink_is_rejected_before_marker_resolution(tmp_path, monkeypatch):
+    from shared_wong_choi import research_prediction_artifacts as artifacts
+    from shared_wong_choi.research_index import ResearchIndexError
+    event = '2026-08-31 Test Track Race 1-1'
+    archive = tmp_path / 'archive'
+    archive.mkdir()
+    target = tmp_path / 'actual'
+    target.mkdir()
+    (archive / event).symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(artifacts, 'prediction_snapshot_dir', lambda *args: tmp_path / 'external')
+    original = tmp_path / 'old' / event / '_prediction_snapshots' / 'version' / 'manifest.json'
+    with pytest.raises(ResearchIndexError):
+        artifacts._relative_candidate(original, event, archive)

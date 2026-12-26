@@ -1,7 +1,8 @@
 """Read-only resolution of immutable prediction bundles after meeting relocation.
 
 An explicit relocation root may recover an artifact only at
-``ROOT / event_id / <original path below the event folder>``, and a snapshot
+``ROOT / event_id / <original path below the event folder>`` (following that
+meeting's own offload marker when present), and a snapshot
 folder moved to the archive disk is found only through the offload marker
 left in its meeting (``wongchoi_paths.prediction_snapshot_dir``). There is no
 basename/hash search and no source repair. Bundle integrity is a prerequisite,
@@ -22,6 +23,7 @@ from urllib.parse import quote, unquote
 
 from .contracts import Domain
 from .evidence import ArtifactRef, EvidenceRecord, RecordKind
+from .immutable_settlement_artifacts import settlement_event_folder
 from .research_index import _Reader, _at, _encoded, _hash, _hashed, _safe
 
 _REPO = Path(__file__).resolve().parents[3]
@@ -133,7 +135,13 @@ def _relative_candidate(original: Path, event_id: str, relocation_root: Path) ->
     suffix = original.parts[positions[0] + 1:]
     if len(suffix) < 3 or suffix[0] != "_prediction_snapshots":
         return None
-    return _safe(relocation_root / event_id / Path(*suffix))
+    # 歸檔後 7 日會再搬去外置碟：跟搬遷後場次入面嗰個 marker 再行一步
+    try:
+        meeting = _safe(relocation_root / event_id)
+        folder = prediction_snapshot_dir(meeting, suffix[0])
+    except SnapshotArchiveOffline:
+        return None
+    return _safe(folder / Path(*suffix[1:]))
 
 
 def _offloaded_candidate(original: Path) -> Path | None:
@@ -200,6 +208,20 @@ def _resolve_bundle(refs: tuple[ArtifactRef, ...], event_id: str,
     return best, direct_invalid
 
 
+def _manifest_event_matches(record: EvidenceRecord, manifest_event: object, original: Path) -> bool:
+    """HKJC 帳用 `日期|場地`、快照用資料夾名 `日期_場地`；只認官方 ID 對應嗰個名，而且封存路徑都要係嗰個資料夾。"""
+    event_id = record.body["event_id"]
+    if manifest_event == event_id:
+        return True
+    if record.domain is not Domain.HKJC:
+        return False
+    try:
+        folder = settlement_event_folder("hkjc", event_id)
+    except ValueError:
+        return False
+    return manifest_event == folder and len(original.parts) > 3 and original.parts[-4] == folder
+
+
 def _manifest_consistent(record: EvidenceRecord, resolved: list[tuple]) -> tuple[bool, str | None]:
     manifests = [item for item in resolved if Path(item[0].path).name == "manifest.json"]
     if len(manifests) != 1 or manifests[0][3] is None:
@@ -212,7 +234,7 @@ def _manifest_consistent(record: EvidenceRecord, resolved: list[tuple]) -> tuple
     required = {"append_only", "created_at", "domain", "event_id", "files"}
     if (not isinstance(manifest, dict) or not required <= set(manifest)
             or manifest["append_only"] is not True or manifest["domain"] != record.domain.value
-            or manifest["event_id"] != record.body["event_id"]
+            or not _manifest_event_matches(record, manifest["event_id"], Path(ref.path))
             or _at(manifest["created_at"]) != _at(record.body["source_cutoff_at"])
             or record.body.get("snapshot_manifest_sha256") != ref.sha256
             or not isinstance(manifest["files"], list)):
