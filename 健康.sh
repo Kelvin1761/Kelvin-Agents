@@ -698,10 +698,10 @@ fi
 hdr "研究證據完整性"
 if EVI=$("$PY" .agents/scripts/evidence_integrity.py --sample 100 2>&1); then
   printf '%s\n' "$EVI" | sed 's/^/  /'
-  ok "證據 artifact 全部搵到（或者係已知）"
+  ok "證據記錄冇少、冇壞，artifact 全部搵到（或者係已知）"
 else
-  printf '%s\n' "$EVI" | sed 's/^/  /' | head -12
-  note_bad "有新嘅證據 artifact 搵唔到 —— 有 step 搬咗／刪咗預測快照（搬嘢要抄、原位留低）"
+  printf '%s\n' "$EVI" | sed 's/^/  /' | head -40
+  note_bad "研究證據有問題（睇上面：artifact 搵唔到／改咗、記錄壞咗或者少咗）—— 有 step 搬咗／刪咗證據（搬嘢要抄、原位留低）"
 fi
 
 # ── 自動覆盤（自學循環 L1，2026-11-26）──────────────────────────────────────
