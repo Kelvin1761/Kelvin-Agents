@@ -130,27 +130,63 @@ def test_throttle_limits_repeat_requests(live, monkeypatch) -> None:
     assert run.call_count == 1
 
 
-def test_warns_once_only_after_repeated_race_day_failures(live) -> None:
-    state = {"meetings": {}}
-    with (
-        mock.patch.object(sched.subprocess, "run", return_value=_completed(1, err="HTTP 500")),
-        mock.patch.object(sched, "notify") as notify,
-    ):
-        for _ in range(sched.SPEEDPRO_WARN_AFTER + 3):
+CONFIRMED = {"ok": True, "status": "sent", "sent_parts": 1, "total_parts": 1, "sent_targets": 1}
+
+
+@pytest.fixture
+def transport(live, monkeypatch):
+    """真 notify_once＋假傳輸；狀態檔放 tmp。replies 逐次決定結果，用完就一律確認送達。"""
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(live / "control"))
+    sent, replies = [], []
+
+    def send(text, **kw):
+        sent.append(text)
+        return replies.pop(0) if replies else dict(CONFIRMED)
+    monkeypatch.setattr(sched.racing_telegram, "send_message", send)
+    return sent, replies
+
+
+def _fail_many(state, live, n):
+    with mock.patch.object(sched.subprocess, "run", return_value=_completed(1, err="HTTP 500")):
+        for _ in range(n):
             sched.collect_speedpro_best_effort(state, live / "s.json", MEETING)
-    notify.assert_called_once()
-    assert "SpeedPro" in notify.call_args.args[0]
 
 
-def test_no_warning_once_a_snapshot_exists(live) -> None:
+def test_warns_once_only_after_repeated_race_day_failures(live, transport) -> None:
+    sent, _ = transport
+    _fail_many({"meetings": {}}, live, sched.SPEEDPRO_WARN_AFTER + 3)
+    assert len(sent) == 1 and "SpeedPro" in sent[0]
+
+
+def test_speedpro_warning_unsent_is_retried(live, transport) -> None:
+    # 確定未送出（通知停用）→ 唔當已發，下一次失敗再補
+    sent, replies = transport
+    replies.append({"ok": True, "status": "disabled", "sent_parts": 0})
+    _fail_many({"meetings": {}}, live, sched.SPEEDPRO_WARN_AFTER + 2)
+    assert len(sent) == 2
+
+
+def test_speedpro_warning_pending_is_not_resent(live, transport) -> None:
+    # 結果不明（逾時）→ pending，唔重發，健康檢查列出
+    sent, replies = transport
+    replies.append({"ok": False, "status": "request_failed", "error": "timed out"})
+    _fail_many({"meetings": {}}, live, sched.SPEEDPRO_WARN_AFTER + 2)
+    assert len(sent) == 1
+    assert [p["key"] for p in sched.racing_telegram.pending_notices()] == ["hkjc-speedpro-missing:2026-10-14|HappyValley"]
+
+
+def test_speedpro_legacy_warned_counts_as_sent(live, transport) -> None:
+    sent, _ = transport
+    state = {"meetings": {"2026-10-14|HappyValley": {"speedpro": {"warned": "earlier"}}}}
+    _fail_many(state, live, sched.SPEEDPRO_WARN_AFTER + 2)
+    assert sent == []
+
+
+def test_no_warning_once_a_snapshot_exists(live, transport) -> None:
+    sent, _ = transport
     state = {"meetings": {"2026-10-14|HappyValley": {"speedpro": {"last_success": "earlier"}}}}
-    with (
-        mock.patch.object(sched.subprocess, "run", return_value=_completed(1, err="HTTP 500")),
-        mock.patch.object(sched, "notify") as notify,
-    ):
-        for _ in range(sched.SPEEDPRO_WARN_AFTER + 2):
-            sched.collect_speedpro_best_effort(state, live / "s.json", MEETING)
-    notify.assert_not_called()
+    _fail_many(state, live, sched.SPEEDPRO_WARN_AFTER + 2)
+    assert sent == []
 
 
 def test_disabled_by_default_in_tests(monkeypatch, tmp_path) -> None:

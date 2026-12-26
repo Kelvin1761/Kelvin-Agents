@@ -70,19 +70,95 @@ def test_discovery_deduplicates_and_ignores_past_meetings() -> None:
     ]
 
 
-def test_watch_notifies_once(tmp_path: Path) -> None:
+CONFIRMED = {"ok": True, "status": "sent", "sent_parts": 1, "total_parts": 1, "sent_targets": 1}
+WATCH_MEETING = {"date": "2026-09-06", "venue": "ShaTin", "course": "ST", "url": "fixture"}
+
+
+@pytest.fixture
+def k221_transport(tmp_path, monkeypatch):
+    """真 notify_once＋假傳輸（狀態檔放 tmp）；replies 逐次決定結果，用完一律確認送達。"""
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    sent, replies = [], []
+
+    def send(text, **kw):
+        sent.append(text)
+        return replies.pop(0) if replies else dict(CONFIRMED)
+    monkeypatch.setattr(schedule.racing_telegram, "send_message", send)
+    return sent, replies
+
+
+def _watch_twice(tmp_path):
     state_path = tmp_path / "state.json"
     state = schedule.load_state(state_path)
-    meeting = {
-        "date": "2026-09-06",
-        "venue": "ShaTin",
-        "course": "ST",
-        "url": "fixture",
-    }
-    with mock.patch.object(schedule, "notify") as notify:
-        assert schedule.run_watch(state, state_path, meeting=meeting) == 0
-        assert schedule.run_watch(state, state_path, meeting=meeting) == 0
-    notify.assert_called_once()
+    assert schedule.run_watch(state, state_path, meeting=WATCH_MEETING) == 0
+    assert schedule.run_watch(state, state_path, meeting=WATCH_MEETING) == 0
+    return state
+
+
+def test_watch_notifies_once(tmp_path: Path, k221_transport) -> None:
+    sent, _ = k221_transport
+    state = _watch_twice(tmp_path)
+    assert len(sent) == 1
+    # racecard_available 仍然寫：data_health_daily 靠佢認賽日
+    assert state["notifications"]["racecard_available"] == "2026-09-06|ShaTin"
+
+
+def test_watch_unsent_is_retried(tmp_path: Path, k221_transport) -> None:
+    # 確定未送出（被拒／停用）→ 唔當已發，下一輪補
+    sent, replies = k221_transport
+    replies.append({"ok": False, "status": "rejected"})
+    _watch_twice(tmp_path)
+    assert len(sent) == 2
+
+
+def test_watch_pending_is_not_resent(tmp_path: Path, k221_transport) -> None:
+    sent, replies = k221_transport
+    replies.append({"ok": False, "status": "partial_failure", "sent_parts": 1, "total_parts": 2})
+    _watch_twice(tmp_path)
+    assert len(sent) == 1
+    assert schedule.racing_telegram.notice_status("hkjc-racecard:2026-09-06|ShaTin") == "pending"
+
+
+def test_watch_legacy_marker_counts_as_sent(tmp_path: Path, k221_transport) -> None:
+    sent, _ = k221_transport
+    state_path = tmp_path / "state.json"
+    state = schedule.load_state(state_path)
+    state["notifications"]["racecard_available"] = "2026-09-06|ShaTin"
+    assert schedule.run_watch(state, state_path, meeting=WATCH_MEETING) == 0
+    assert sent == []
+
+
+def _foreign_meeting(tmp_path):
+    folder = tmp_path / "meeting"
+    folder.mkdir()
+    (folder / "Race_1_Logic.json").write_text(json.dumps(
+        {"horses": {"3": {"horse_name": "外隊馬", "import_category": "VIS"}}}), encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("first, expected_sends, final", [
+    (dict(CONFIRMED), 1, "sent"),
+    ({"ok": True, "status": "disabled", "sent_parts": 0}, 2, "sent"),        # 未送出 → 補
+    ({"ok": False, "status": "request_failed", "error": "timed out"}, 1, "pending"),  # 不明 → 唔重發
+])
+def test_foreign_reminder_three_states(tmp_path, k221_transport, first, expected_sends, final) -> None:
+    sent, replies = k221_transport
+    replies.append(first)
+    folder = _foreign_meeting(tmp_path)
+    state = {"meetings": {}}
+    for _ in range(2):
+        schedule.remind_foreign_horses(state, tmp_path / "state.json", "2026-09-06|ShaTin", folder)
+    assert len(sent) == expected_sends
+    assert schedule.racing_telegram.notice_status("hkjc-foreign-horses:2026-09-06|ShaTin") == final
+    assert "foreign_reminded" not in state["meetings"].get("2026-09-06|ShaTin", {})   # 自己嘅標記已刪
+
+
+def test_foreign_reminder_legacy_marker_counts_as_sent(tmp_path, k221_transport) -> None:
+    sent, _ = k221_transport
+    state = {"meetings": {"2026-09-06|ShaTin": {"foreign_reminded": True}}}
+    schedule.remind_foreign_horses(state, tmp_path / "state.json", "2026-09-06|ShaTin", _foreign_meeting(tmp_path))
+    assert sent == []
+    assert schedule.racing_telegram.notice_status("hkjc-foreign-horses:2026-09-06|ShaTin") == "sent"
 
 
 @pytest.mark.parametrize("mode", ["postrace", "watch"])
@@ -1271,3 +1347,40 @@ def test_dashboard_retry_alerts_once_then_finishes_owed_followup(tmp_path, monke
     assert schedule.run_postrace(schedule.load_state(state_path), state_path) == schedule.EXIT_OK
     assert updates == ["pit", "cal"] * 2
     assert "postrace_followup" not in schedule.load_state(state_path)
+
+
+def test_watch_state_write_failure_does_not_create_legacy_sent(tmp_path, k221_transport, monkeypatch):
+    sent, _ = k221_transport
+    original = schedule.racing_telegram._write_notice
+    def fail(*args, **kwargs):
+        raise PermissionError('test')
+    monkeypatch.setattr(schedule.racing_telegram, '_write_notice', fail)
+    state_path = tmp_path / 'state.json'
+    state = schedule.load_state(state_path)
+    schedule.run_watch(state, state_path, meeting=WATCH_MEETING)
+    monkeypatch.setattr(schedule.racing_telegram, '_write_notice', original)
+    state = schedule.load_state(state_path)
+    schedule.run_watch(state, state_path, meeting=WATCH_MEETING)
+    assert len(sent) == 1
+
+
+def test_watch_legacy_marker_survives_failed_migration(tmp_path, k221_transport, monkeypatch):
+    """覆核甲 3：舊 racecard_available 等於賽日，首次登記共用通知帳失敗 → 唔可以標已遷移；恢復後都唔重發。"""
+    sent, _ = k221_transport
+    key = f"{WATCH_MEETING['date']}|{WATCH_MEETING['venue']}"
+    state_path = tmp_path / 'state.json'
+    state = schedule.load_state(state_path)
+    state["notifications"]["racecard_available"] = key          # 舊版通知標記（真實帳本格式）
+    schedule.save_state(state_path, state)
+    original = schedule.racing_telegram._write_notice
+    def fail(*args, **kwargs):
+        raise PermissionError('test')
+    monkeypatch.setattr(schedule.racing_telegram, '_write_notice', fail)
+    schedule.run_watch(schedule.load_state(state_path), state_path, meeting=WATCH_MEETING)
+    assert not schedule.load_state(state_path)["notifications"].get("racecard_notice_migrated")
+    monkeypatch.setattr(schedule.racing_telegram, '_write_notice', original)
+    schedule.run_watch(schedule.load_state(state_path), state_path, meeting=WATCH_MEETING)
+    schedule.run_watch(schedule.load_state(state_path), state_path, meeting=WATCH_MEETING)
+    assert sent == []
+    assert schedule.load_state(state_path)["notifications"]["racecard_notice_migrated"] is True
+    assert schedule.racing_telegram.notice_status(f"hkjc-racecard:{key}") == "sent"

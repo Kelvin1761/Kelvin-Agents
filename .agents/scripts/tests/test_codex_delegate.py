@@ -974,9 +974,9 @@ class SurplusTest(unittest.TestCase):
 
     def test_nudge_once_per_window(self):
         sent = []
+        on, transport = fake_transport(sent)
         with tempfile.TemporaryDirectory() as tmp, \
-             mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}), \
-             mock.patch.object(cd, "alert", side_effect=lambda t: sent.append(t) or True):
+             mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": tmp}), on, transport:
             lim = self.lim(30, 1)
             self.assertTrue(REAL_NUDGE(lim, self.NOW))
             self.assertFalse(REAL_NUDGE(lim, self.NOW))
@@ -985,17 +985,40 @@ class SurplusTest(unittest.TestCase):
         self.assertIn("唔用就嘥", sent[0])
 
 
+CONFIRMED = {"ok": True, "status": "sent", "sent_parts": 1, "total_parts": 1, "sent_targets": 1}
+
+
+def fake_transport(sent, replies=None):
+    """開通知＋假傳輸：經真 notify_once，只換最底層 send_message。replies＝逐次回覆（iterator）。"""
+    T = cd._telegram()
+
+    def send(text, **kw):
+        sent.append(text)
+        return next(replies) if replies is not None else dict(CONFIRMED)
+    return [mock.patch.object(cd, "_alerts_disabled", return_value=False),
+            mock.patch.object(T, "send_message", side_effect=send)]
+
+
 class HealthTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(os.environ, {"WONGCHOI_CONTROL_STATE_ROOT": self.tmp.name})
         self.env.start()
         self.sent = []
-        self.alert = mock.patch.object(cd, "alert", side_effect=lambda t: self.sent.append(t) or True)
-        self.alert.start()
+        self.replies = None      # 個別測試設成 iterator，逐次決定傳輸結果
+        T = cd._telegram()
+
+        def send(text, **kw):
+            self.sent.append(text)
+            return next(self.replies) if self.replies is not None else dict(CONFIRMED)
+        self.patches = [mock.patch.object(cd, "_alerts_disabled", return_value=False),
+                        mock.patch.object(T, "send_message", side_effect=send)]
+        for p in self.patches:
+            p.start()
 
     def tearDown(self):
-        self.alert.stop()
+        for p in reversed(self.patches):
+            p.stop()
         self.env.stop()
         self.tmp.cleanup()
 
@@ -1103,26 +1126,133 @@ class HealthTest(unittest.TestCase):
             msgs = REAL_CHECK_VERSIONS(force=True)
         self.assertTrue(any("冇合格型號" in m for m in msgs))
 
-    def test_failed_alert_is_retried(self):
-        self.alert.stop()
-        results = iter([False, True])
-        with mock.patch.object(cd, "alert", side_effect=lambda t: next(results)) as al:
-            m = "gpt-6.2-sol"
+    def _bad_twice_then_again(self, m="gpt-6.2-sol"):
+        entries = [{"ts": 1, "model": m, "ok": False}, {"ts": 2, "model": m, "ok": False}]
+        cd.note_run_health(m, False, "x", entries)
+        entries.append({"ts": 3, "model": m, "ok": False})
+        cd.note_run_health(m, False, "x", entries)
+        entries.append({"ts": 4, "model": m, "ok": False})
+        cd.note_run_health(m, False, "x", entries)
+        return cd._load_health()["models"][m]
+
+    # ── 三態：模型故障提醒 ──
+    def test_model_alert_unsent_is_retried(self):
+        # 確定未送出（被拒）→ 下次補；補到之後唔再發
+        self.replies = iter([{"ok": False, "status": "rejected"}, dict(CONFIRMED)])
+        rec = self._bad_twice_then_again()
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(rec["alerted"], "sent")
+
+    def test_model_alert_disabled_is_unsent_and_retried(self):
+        self.replies = iter([{"ok": True, "status": "disabled", "sent_parts": 0}, dict(CONFIRMED)])
+        rec = self._bad_twice_then_again()
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(rec["alerted"], "sent")
+
+    def test_model_alert_timeout_stays_pending_without_resend(self):
+        # 結果不明（逾時）→ 保留 pending，唔自動重發，健康檢查列出
+        self.replies = iter([{"ok": False, "status": "request_failed", "error": "timed out"}])
+        rec = self._bad_twice_then_again()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(rec["alerted"], "pending")
+        pend = cd._telegram().pending_notices(state_dir=Path(self.tmp.name) / "notify_once")
+        self.assertEqual([p["key"] for p in pend], [rec["alert_key"]])
+
+    def test_model_alert_sent_once(self):
+        rec = self._bad_twice_then_again()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(rec["alerted"], "sent")
+
+    def test_legacy_alerted_true_is_not_resent(self):
+        m = "gpt-6.2-sol"
+        cd.update_health(lambda s: s.setdefault("models", {}).__setitem__(
+            m, {"status": "bad", "since": 100.0, "error": "x", "alerted": True}))
+        entries = [{"ts": 1, "model": m, "ok": False}, {"ts": 2, "model": m, "ok": False}]
+        cd.note_run_health(m, False, "x", entries)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(cd._load_health()["models"][m]["alerted"], "sent")
+
+    def test_save_keeps_other_process_models(self):
+        # 模型 A 等通知期間，另一程序加咗 B：A 寫結果時唔可以蓋走 B（K221 覆核甲 2）
+        m = "gpt-6.2-sol"
+        T = cd._telegram()
+
+        def send(text, **kw):
+            cd.update_health(lambda s: s.setdefault("models", {}).__setitem__(
+                "other-model", {"status": "bad", "since": 1.0, "alerted": "sent"}))
+            self.sent.append(text)
+            return dict(CONFIRMED)
+        with mock.patch.object(T, "send_message", side_effect=send):
             entries = [{"ts": 1, "model": m, "ok": False}, {"ts": 2, "model": m, "ok": False}]
             cd.note_run_health(m, False, "x", entries)
-            entries.append({"ts": 3, "model": m, "ok": False})
-            cd.note_run_health(m, False, "x", entries)
-            entries.append({"ts": 4, "model": m, "ok": False})
-            cd.note_run_health(m, False, "x", entries)
-            self.assertEqual(al.call_count, 2)  # 第一次發唔到 → 再試；發到之後唔再發
-        self.alert.start()
+        models = cd._load_health()["models"]
+        self.assertEqual(set(models), {m, "other-model"})
+        self.assertEqual(models[m]["alerted"], "sent")
 
     def test_alert_suppressed_in_tests(self):
-        self.alert.stop()
+        for p in self.patches:
+            p.stop()
         try:
             self.assertFalse(cd.alert("x"))
+            self.assertEqual(cd._notify("k", "x"), "unsent")
         finally:
-            self.alert.start()
+            for p in self.patches:
+                p.start()
+
+    # ── 三態：型號目錄提醒 ──
+    def _catalog_missing(self, day="2026-11-26"):
+        with mock.patch.object(cd, "latest_model", side_effect=lambda f: cd.FALLBACK_MODELS[f]), \
+             mock.patch.object(cd, "model_catalog", return_value=[]), \
+             mock.patch.object(cd, "gemini_unavailable", return_value="agy 唔喺 PATH"), \
+             mock.patch.object(cd, "gemini_catalog", return_value=[]), \
+             mock.patch.object(cd, "shutil_which", return_value=None):
+            return REAL_CHECK_VERSIONS(today=day, force=True)
+
+    def test_catalog_disabled_is_not_recorded_as_sent(self):
+        # 通知停用 → 唔當已發，同日再查照出（覆核甲 5）
+        self.replies = iter([{"ok": True, "status": "disabled", "sent_parts": 0}, dict(CONFIRMED)])
+        self.assertTrue(self._catalog_missing())
+        self.assertTrue(self._catalog_missing())
+        self.assertEqual(self._catalog_missing(), [])
+        self.assertEqual(len(self.sent), 2)
+
+    def test_catalog_timeout_pending_not_resent(self):
+        self.replies = iter([{"ok": False, "status": "request_failed"}])
+        self.assertTrue(self._catalog_missing())
+        self.assertEqual(self._catalog_missing(), [])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_catalog_legacy_day_counts_as_sent(self):
+        cd.update_health(lambda s: s.__setitem__("catalog_alert_day", "2026-11-26"))
+        self.assertEqual(self._catalog_missing(), [])
+        self.assertEqual(self.sent, [])
+
+    # ── 三態：Codex 額度提醒 ──
+    def _nudge(self):
+        lim = cd.Limits(cd.Window(30, 300, 1_800_000_000.0 + 86400), cd.Window(30, 10080, 1_800_000_000.0 + 86400),
+                        1_800_000_000.0)
+        with mock.patch.object(cd, "codex_surplus", return_value=mock.Mock(describe=lambda: "Codex 唔用就嘥")), \
+             mock.patch.object(cd, "budget_state", return_value=("normal", "")):
+            return REAL_NUDGE(lim, 1_800_000_000.0)
+
+    def test_nudge_three_states(self):
+        self.replies = iter([{"ok": False, "status": "rejected"},          # 未送出 → 下次補
+                             {"ok": False, "status": "partial_failure"}])  # 結果不明 → pending
+        self.assertFalse(self._nudge())
+        self.assertFalse(self._nudge())
+        self.assertFalse(self._nudge())                                    # pending：唔再發
+        self.assertEqual(len(self.sent), 2)
+
+    def test_nudge_sent_once_and_legacy_file(self):
+        self.assertTrue(self._nudge())
+        self.assertFalse(self._nudge())
+        self.assertEqual(len(self.sent), 1)
+
+    def test_nudge_legacy_marker_counts_as_sent(self):
+        window = str(int(1_800_000_000.0 + 86400))
+        (Path(self.tmp.name) / "quota_nudge.json").write_text(json.dumps({"codex": window}))
+        self.assertFalse(self._nudge())
+        self.assertEqual(self.sent, [])
 
     def test_probe_missing_cli_is_failure(self):
         rcs = iter([0, 0, 0, 0, 0, 3])
@@ -1603,3 +1733,193 @@ def test_helium_429_without_hydrogen_goes_to_codex(tmp_path, monkeypatch):
     assert cd.main(['run', 'quick', '--prompt-file', str(brief)]) == 3
     assert attempts == [None]
     assert cd.latest_gemini('low', ['gemini-helium-low'], tier='hydrogen') == 'gemini-4-hydrogen-low'
+
+
+def test_k221_uncertain_model_notice_does_not_resend(tmp_path, monkeypatch):
+    """真 alert 路徑：逾時（結果不明）連續兩次呼叫只傳輸一次，狀態停喺 pending。"""
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    T = cd._telegram()
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: False)
+    monkeypatch.setattr(T, 'telegram_credentials', lambda: ('tok', 'chat'))
+    monkeypatch.setattr(T, 'telegram_targets', lambda audience='primary': ['chat'])
+    monkeypatch.setattr(T, '_record_notice', lambda *a: None)
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
+    calls = []
+
+    def timeout(*a, **k):
+        calls.append(1)
+        raise TimeoutError('timed out')
+    monkeypatch.setattr(T.urllib.request, 'urlopen', timeout)
+    entries = [{'model': 'm', 'ok': False}, {'model': 'm', 'ok': False}]
+    cd.note_run_health('m', False, 'x', entries)
+    cd.note_run_health('m', False, 'x', entries)
+    assert len(calls) == 1
+    assert cd._load_health()['models']['m']['alerted'] == 'pending'
+
+
+def test_health_read_error_does_not_overwrite_other_models(tmp_path, monkeypatch):
+    path = tmp_path / 'model_health.json'
+    path.write_text('{"models": {"other": {"status": "bad"}}}')
+    monkeypatch.setattr(cd, 'health_file', lambda: path)
+    original = Path.read_text
+    def fail_read(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError('blocked')
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', fail_read)
+    cd.update_health(lambda state: state.update({'test': True}))
+    assert original(path) == '{"models": {"other": {"status": "bad"}}}'
+
+
+def test_version_changes_during_pending_have_distinct_notices(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: False)
+    current = dict(cd.FALLBACK_MODELS)
+    monkeypatch.setattr(cd, 'latest_model', lambda fam: current[fam])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [{'slug': 'x'}])
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: 'missing')
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'shutil_which', lambda _: None)
+    sent = []
+    def send(text, **kwargs):
+        sent.append(text)
+        return {'status': 'request_failed'} if len(sent) == 1 else dict(CONFIRMED)
+    monkeypatch.setattr(cd._telegram(), 'send_message', send)
+    REAL_CHECK_VERSIONS(force=True)
+    old = current['sol']
+    current['sol'] = 'gpt-6.3-sol'
+    REAL_CHECK_VERSIONS(force=True)
+    pending = cd._telegram().pending_notices(state_dir=tmp_path / 'notify_once')
+    cd._telegram().resolve_notice(pending[0]['key'], 'sent', state_dir=tmp_path / 'notify_once')
+    current['sol'] = old
+    REAL_CHECK_VERSIONS(force=True)
+    current['sol'] = 'gpt-6.3-sol'
+    REAL_CHECK_VERSIONS(force=True)
+    assert len(sent) == 3
+
+
+def test_probe_second_incident_same_day_not_suppressed(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: False)
+    monkeypatch.setattr(cd, '_probe_once', lambda: [{'model': 'A', 'slug': 'a', 'status': result[0], 'detail': 'failure'}])
+    monkeypatch.setattr(cd._telegram(), 'send_message', lambda text, **kw: sent.append(text) or dict(CONFIRMED))
+    result, sent = ['failed'], []
+    for value in ['failed', 'ok', 'failed', 'ok']:
+        result[0] = value
+        cd.cmd_health(SimpleNamespace(probe=True))
+    assert len(sent) == 4
+
+
+def test_version_notification_cleanup_write_failure_does_not_resend(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: False)
+    current = dict(cd.FALLBACK_MODELS)
+    monkeypatch.setattr(cd, 'latest_model', lambda fam: current[fam])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [{'slug': 'x'}])
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: 'missing')
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'shutil_which', lambda _: None)
+    sent = []
+    monkeypatch.setattr(cd._telegram(), 'send_message', lambda text, **kw: sent.append(text) or dict(CONFIRMED))
+    REAL_CHECK_VERSIONS(force=True)
+    current['sol'] = 'gpt-6.3-sol'
+    real_update = cd.update_health
+    count = [0]
+    def update(mutate):
+        count[0] += 1
+        if count[0] == 3:
+            return cd._load_health()
+        return real_update(mutate)
+    monkeypatch.setattr(cd, 'update_health', update)
+    REAL_CHECK_VERSIONS(force=True)
+    monkeypatch.setattr(cd, 'update_health', real_update)
+    REAL_CHECK_VERSIONS(force=True)
+    assert len(sent) == 1
+
+
+def _version_env(tmp_path, monkeypatch, current):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: False)
+    monkeypatch.setattr(cd, 'latest_model', lambda fam: current[fam])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [{'slug': 'x'}])
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: 'missing')
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'shutil_which', lambda _: None)
+
+
+def test_stale_version_notice_never_reports_superseded_model(tmp_path, monkeypatch):
+    """覆核甲 2：6.3→6.2 逾時 pending；之後返 6.3；人手改 unsent；再查都唔可以報「已轉用 6.2」。"""
+    current = dict(cd.FALLBACK_MODELS, astra='gpt-6.3-astra')   # 健康帳真實型號；後備係 6.2
+    _version_env(tmp_path, monkeypatch, current)
+    sent = []
+    def send(text, **kw):
+        sent.append(text)
+        return {'ok': False, 'status': 'request_failed'} if len(sent) == 1 else dict(CONFIRMED)
+    monkeypatch.setattr(cd._telegram(), 'send_message', send)
+    T, notices_dir = cd._telegram(), tmp_path / 'notify_once'
+    REAL_CHECK_VERSIONS(force=True)                     # 只記低 6.3
+    current['astra'] = 'gpt-6.2-astra'
+    REAL_CHECK_VERSIONS(force=True)                     # 1：6.3 → 6.2，逾時
+    stale_key = T.pending_notices(state_dir=notices_dir)[0]['key']
+    current['astra'] = 'gpt-6.3-astra'
+    REAL_CHECK_VERSIONS(force=True)                     # 2：6.2 → 6.3，正常
+    T.resolve_notice(stale_key, 'unsent', state_dir=notices_dir)   # 3：人手確認第一條冇收到
+    REAL_CHECK_VERSIONS(force=True)                     # 4：仍然 6.3
+    assert cd._load_health()['latest']['astra'] == 'gpt-6.3-astra'
+    assert 'gpt-6.3-astra（已自動轉用）' in sent[-1]
+    assert not any('→ gpt-6.2-astra' in text for text in sent[1:])
+    assert cd._load_health().get('version_notices') == {}
+
+
+def test_unsent_version_notice_retries_with_current_model(tmp_path, monkeypatch):
+    """確定未送出嘅舊通知補發：按目前型號報，唔係原文。"""
+    current = dict(cd.FALLBACK_MODELS)
+    _version_env(tmp_path, monkeypatch, current)
+    replies = [{'ok': False, 'status': 'rejected'}]
+    sent = []
+    monkeypatch.setattr(cd._telegram(), 'send_message',
+                        lambda text, **kw: sent.append(text) or (replies.pop(0) if replies else dict(CONFIRMED)))
+    REAL_CHECK_VERSIONS(force=True)
+    current['sol'] = 'gpt-6.3-sol'
+    REAL_CHECK_VERSIONS(force=True)                     # 被拒 → unsent
+    REAL_CHECK_VERSIONS(force=True)                     # 補發
+    REAL_CHECK_VERSIONS(force=True)                     # 已 sent，唔再發
+    assert len(sent) == 2 and 'gpt-6.2-sol → gpt-6.3-sol' in sent[-1]
+
+
+def test_legacy_alerted_survives_disabled_migration(tmp_path, monkeypatch):
+    """覆核甲 3：舊 alerted=True，遷移嗰次通知停用 → 唔可以蓋成 unsent；之後正常執行都唔重發。"""
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    m = 'gpt-6.2-sol'
+    cd.update_health(lambda s: s.setdefault('models', {}).__setitem__(
+        m, {'status': 'bad', 'since': 100.0, 'error': 'x', 'alerted': True}))
+    entries = [{'model': m, 'ok': False}, {'model': m, 'ok': False}]
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: True)
+    cd.note_run_health(m, False, 'x', entries)
+    assert cd._load_health()['models'][m]['alerted'] is True
+    sent = []
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: False)
+    monkeypatch.setattr(cd._telegram(), 'send_message', lambda text, **kw: sent.append(text) or dict(CONFIRMED))
+    cd.note_run_health(m, False, 'x', entries)
+    assert sent == [] and cd._load_health()['models'][m]['alerted'] == 'sent'
+
+
+def test_probe_and_delegate_alternating_each_incident_notified(tmp_path, monkeypatch):
+    """覆核甲 4：探測壞 → 一般委派恢復 → 再探測壞 → 再委派恢復，同日四次都要真傳輸。"""
+    from types import SimpleNamespace
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, '_alerts_disabled', lambda: False)
+    slug = 'gpt-6.2-sol'
+    monkeypatch.setattr(cd, '_probe_once', lambda: [{'model': 'Sol', 'slug': slug, 'status': 'failed', 'detail': 'boom'}])
+    sent = []
+    monkeypatch.setattr(cd._telegram(), 'send_message', lambda text, **kw: sent.append(text) or dict(CONFIRMED))
+    for step in range(2):
+        cd.cmd_health(SimpleNamespace(probe=True))
+        assert len(sent) == 2 * step + 1 and '唔正常' in sent[-1]
+        assert cd._load_health()['models'][slug]['alerted'] == 'sent'
+        cd.note_run_health(slug, True, None, [])
+        assert len(sent) == 2 * step + 2 and '已恢復' in sent[-1]
+    cd.cmd_health(SimpleNamespace(probe=True))          # 第三次壞
+    cd.cmd_health(SimpleNamespace(probe=True))          # 同一次故障同日重跑：唔重發
+    assert len(sent) == 5

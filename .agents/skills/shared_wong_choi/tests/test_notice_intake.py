@@ -116,7 +116,13 @@ def test_real_senders_record_primary_only(tmp_path, monkeypatch):
     monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
     monkeypatch.setattr(racing_telegram, 'telegram_credentials', lambda: ('t', 'c'))
     monkeypatch.setattr(racing_telegram, 'telegram_targets', lambda audience='primary': ['1'])
-    monkeypatch.setattr(racing_telegram, '_post_with_retry', lambda *a: {'ok': True})
+    import io
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.close()
+    monkeypatch.setattr(racing_telegram.urllib.request, 'urlopen', lambda *a, **kw: Response(b'{"ok":true}'))
     assert racing_telegram.send_message('❌ 出事', audience='primary')['ok']
     assert racing_telegram.send_message('賽事分析', audience='content')['ok']
     rows = [json.loads(line) for p in (tmp_path / 'notices').glob('*.jsonl') for line in p.read_text().splitlines()]

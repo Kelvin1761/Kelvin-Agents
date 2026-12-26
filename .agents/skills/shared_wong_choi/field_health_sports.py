@@ -337,6 +337,48 @@ def _alert_key(row: dict) -> str:
     return f"{key}|{row.get('reason', 'unknown')}" if row['kind'] == 'unreadable' else key
 
 
+def _telegram():
+    if str(RACING) not in sys.path:
+        sys.path.insert(0, str(RACING))
+    import racing_telegram
+    return racing_telegram
+
+
+def _notice_prefix(domain: str) -> str:
+    return f"field-health:{domain}:"
+
+
+def _batch_digest(day: str, alerts: list[dict]) -> str:
+    import hashlib
+    identity = json.dumps([day, sorted(_alert_key(a) for a in alerts)], ensure_ascii=False)
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def _legacy_alert_marker(domain: str, alert: dict) -> Path:
+    """上一版逐個警報嘅 .alert-pending 檔（只讀，唔再寫）。"""
+    import hashlib
+    digest = hashlib.sha256(_alert_key(alert).encode("utf-8")).hexdigest()
+    return _state_path(domain).with_suffix(f".{digest}.alert-pending")
+
+
+def _legacy_batch_marked(domain: str, day: str, due: list[dict]) -> bool:
+    """舊版批次標記（同一日同一批嘅 .telegram-pending／.batch-pending）存在＝當已發。
+    舊批次檔只有雜湊：只認得出「同一日同一批」，認唔出嘅唔會再封鎖成個 domain（覆核甲 6）。"""
+    state = _state_path(domain)
+    digest = _batch_digest(day, due)
+    return any(state.with_suffix(f".{digest}.{suffix}").exists() for suffix in ("telegram-pending", "batch-pending"))
+
+
+def _unresolved_alerts(records: list[dict], found: list[dict]) -> list[dict]:
+    """排走仲喺 pending（結果不明）批次入面嘅警報：唔自動重發，等人核實；其他照發。
+    records 要同補冷卻用同一份快照（notices(state=None)），唔好分兩次掃描。"""
+    blocked = set()
+    for notice in records:
+        if notice.get("state") == "pending":
+            blocked.update((notice.get("meta") or {}).get("alerts") or [])
+    return [alert for alert in found if _alert_key(alert) not in blocked]
+
+
 def due_alerts(domain: str, day: str, found: list[dict]) -> list[dict]:
     """讀取失敗每個原因每日一次，欄位趨勢同一類維持 7 日。成功先 mark_sent。"""
     state = _load_state(domain)
@@ -477,19 +519,46 @@ def run_day(domain: str, day: str, telegram: bool = False) -> dict:
             if prof and (domain != "nba" or rows):
                 write_day(domain, day, prof)
             found = alerts(domain, day)          # 冇數據都要判（「成日冇數據」）
-        due = due_alerts(domain, day, found) if telegram else []
+        # 一次讀晒呢個 domain 嘅通知（sent＋pending 同一份快照）：逐個檔只讀一次，
+        # 人手喺掃描途中核實，嗰個檔一係仲係 pending（封鎖）一係已經 sent（補冷卻），唔會兩邊都漏。
+        records = _telegram().notices(prefix=_notice_prefix(domain), state=None) if telegram else []
+        if telegram:
+            # 人手確認送達後，以原通知日期補回冷卻帳。
+            for record in records:
+                if record.get("state") != "sent":
+                    continue
+                meta = record.get("meta") or {}
+                notice_day = meta.get("day", "")
+                if notice_day and notice_day <= day:
+                    matched = [a for a in found if _alert_key(a) in (meta.get("alerts") or [])]
+                    if matched:
+                        mark_sent(domain, notice_day, matched)
+        due = _unresolved_alerts(records, due_alerts(domain, day, found)) if telegram else []
         sent = 0
+        notice = None
         if telegram and due:
-            sys.path.insert(0, str(RACING))
-            import racing_telegram as T
-            res = T.send_message(telegram_text(domain, day, due), audience="primary")
-            if isinstance(res, dict) and res.get("ok"):
-                mark_sent(domain, day, due)
+            # 上一版逐個 .alert-pending 標記＝當已發：記入冷卻，唔再發
+            legacy = [a for a in due if _legacy_alert_marker(domain, a).exists()]
+            if legacy:
+                mark_sent(domain, day, legacy)
+                due = [a for a in due if a not in legacy]
+        if telegram and due:
+            # 一批一個 key；meta 記低批次成員，pending 時只封鎖呢幾個警報（唔封成個 domain）
+            key = f"{_notice_prefix(domain)}{day}:{_batch_digest(day, due)}"
+            legacy_batch = _legacy_batch_marked(domain, day, due)
+            notice = _telegram().notify_once(
+                key, telegram_text(domain, day, due), audience="primary", legacy_sent=legacy_batch,
+                meta={"domain": domain, "day": day, "alerts": sorted(_alert_key(a) for a in due)})
+            if notice == "sent" and not legacy_batch:
                 sent = len(due)
+            if notice == "sent":
+                # pending 由狀態帳擋住，核實未送出後可以即時補發
+                mark_sent(domain, day, due)
     finally:
         lock.close()
     return {"version": VERSION, "domain": domain, "date": day, "rows": len(rows), "fields": len(prof),
-            "alerts": found, "sent": sent, **({"read_error": read_error} if read_error else {})}
+            "alerts": found, "sent": sent, **({"notice": notice} if notice else {}),
+            **({"read_error": read_error} if read_error else {})}
 
 
 def main(argv=None) -> int:
