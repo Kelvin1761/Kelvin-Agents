@@ -14,7 +14,37 @@ import hkjc_benter_place as place
 PASS_MARGIN = 1e-9  # 下界要實質大過 0；浮點噪音唔算優勢（Astra r4）
 
 
-def evaluate(root, since='2026-12-16', minimum=60):
+def _readable(path):
+    rows = []
+    for line in path.read_text(encoding='utf-8', errors='replace').splitlines() if path.exists() else ():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def recheck(root, saved, since, minimum):
+    """已判決之後點核對：(原證據結果, 原證據離線, 截點後異常)。原證據完整就唔受之後嘅壞資料影響。"""
+    # 壞行唔跳出：如果壞嘅係原證據，佢嘅摘要會唔見，一樣捉到。
+    frozen = evaluate(root, since, minimum, saved.__contains__)
+    now = frozen.get('evidence', {})
+    lost = {day for day, hashes in saved.items() if not set(hashes) <= set(now.get(day, []))}
+    if len(saved) < minimum or lost - set(frozen.get('offline_days', [])):
+        return {**frozen, 'error': frozen.get('error') or 'evidence_missing'}, False, ''
+    try:
+        late = evaluate(root, since, minimum, lambda day: day not in saved)
+        rejected = late.get('rejected_evidence') or []
+        issue = late.get('error') or (f'拒絕 {len(rejected)} 場' if rejected else '')
+    except Exception as exc:  # noqa: BLE001 - 新資料讀唔到唔可以推翻舊判決
+        issue = f'評估失敗：{type(exc).__name__}'
+    frozen.pop('error', None)
+    return frozen, bool(lost), issue
+
+
+def evaluate(root, since='2026-12-16', minimum=60, include=None):
     from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
     _shared = str(Path(__file__).resolve().parents[2] / 'shared_wong_choi')
     if _shared not in sys.path:
@@ -22,19 +52,21 @@ def evaluate(root, since='2026-12-16', minimum=60):
     from learning_racing_time import sealed_race_times
     since = max(since, place.PLACE_V2_SWITCH_DAY)
     path = Path(root) / 'HKJC_Benter_Stage2.jsonl'
-    rows = stage._read_records(path)
+    rows = stage._read_records(path) if include is None else _readable(path)
+    include = include or (lambda _day: True)
     sys.path.insert(0, str(Path(__file__).resolve().parents[4] / '.agents/skills/shared_racing/scripts'))
     import model_probability as model
-    versions = {(r.get('protocol'), r.get('code_version'), r.get('model_version')) for r in rows if r.get('kind') == 'place_seal' and r.get('arm') == 'hkjc_pla_t10' and r.get('date', '') >= since}
+    versions = {(r.get('protocol'), r.get('code_version'), r.get('model_version')) for r in rows if include(r.get('date')) and r.get('kind') == 'place_seal' and r.get('arm') == 'hkjc_pla_t10' and r.get('date', '') >= since}
     evidence = defaultdict(list)
     settle_errors = 0
     prior_cache = {}
     grouped = defaultdict(list)
     for row in rows:
-        if row.get('arm') == 'hkjc_pla_t10' and row.get('kind') in ('place_seal', 'place_result', 'place_void', 'place_settle_error'):
+        if include(row.get('date')) and row.get('arm') == 'hkjc_pla_t10' and row.get('kind') in ('place_seal', 'place_result', 'place_void', 'place_settle_error'):
             grouped[(row.get('date'), row.get('venue'), str(row.get('race')))].append(row)
     days = defaultdict(list)
     rejected = []
+    offline = set()
     for key, events in sorted(grouped.items(), key=lambda x: str(x[0])):
         seals = [x for x in events if x.get('kind') == 'place_seal']
         results = [x for x in events if x.get('kind') == 'place_result']
@@ -122,8 +154,12 @@ def evaluate(root, since='2026-12-16', minimum=60):
             days[day].append(delta)
             evidence[day].append(hashlib.sha256(json.dumps([seal, result], sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()).hexdigest())
         except (SnapshotArchiveOffline, OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError) as exc:
+            if isinstance(exc, SnapshotArchiveOffline):
+                offline.add(key[0])
             rejected.append({'date': key[0], 'venue': key[1], 'race': key[2], 'reason': str(exc)})
     output = {'count': len(days), 'rejected_evidence': rejected, 'evidence': {d: sorted(v) for d, v in evidence.items()}}
+    if offline:
+        output['offline_days'] = sorted(offline)
     if settle_errors:
         output['error'] = 'settle_error'
     elif len(versions) > 1:

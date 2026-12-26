@@ -841,6 +841,9 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
             note = "維持試上線（gate 判定）"
         elif test.kind == "shadow_profile" and judged.get("verdict") == "recommend_rollback":
             note = "建議退回（等你拍板）"
+        late = (tracker.get("benter_progress") or {}).get(test.key, {}).get("late_issue")
+        if late:
+            note += f"；{late}"
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
                 "note": note, "verdict": judged.get("verdict"),
                 "needs_decision": judged.get("needs_decision", any(x in judged.get("line", "") for x in ("建議", "等 Kelvin", "等你"))),
@@ -1309,21 +1312,27 @@ def _judge_benter_place(test, tracker, root, stamp, notify, persist):
     revoked = tracker.setdefault("benter_place_revoked", {})
     try:
         from hkjc_benter_place_forward import evaluate
-        result = evaluate(root, test.since, test.minimum)
         previous = judged.get(test.key)
+        offline = late = ""
         if previous:
-            evidence = result.get("evidence", {})
-            saved = previous.get("evidence", {})
-            if (result.get("error") or result.get("rejected_evidence") or len(saved) < test.minimum or
-                    any(evidence.get(day) != hashes for day, hashes in saved.items())):
+            # 只核對當時入選嘅證據；截點後嘅異常另外報，唔撤回判決。
+            from hkjc_benter_place_forward import recheck
+            result, offline, late = recheck(root, previous.get("evidence", {}), test.since, test.minimum)
+            if result.get("error"):
                 revoked[test.key] = previous
                 judged.pop(test.key, None)
-                result["error"] = result.get("error") or "evidence_missing"
                 result.pop("verdict", None)
+        else:
+            result = evaluate(root, test.since, test.minimum)
         if test.key in revoked:
             result["error"] = result.get("error") or "evidence_missing"
             result.pop("verdict", None)
         progress[test.key] = result
+        if offline or late:
+            code, result["late_issue"] = (("evidence_offline", "原證據喺外置碟，而家核對唔到") if offline
+                                          else ("late_evidence", f"判決後新資料異常：{late}"))
+            _alert_once(tracker, test.key, code, f"⚠️ {test.label}：{result['late_issue']}；已凍結判決保留，請檢查。", notify, persist)
+            return
         error = result.get("error")
         _alert_once(tracker, test.key, error or None, f"⚠️ {test.label} 證據異常：{error}；{'判決已撤回' if test.key in revoked else '暫時未有判決'}，請檢查。",
                     notify, persist)

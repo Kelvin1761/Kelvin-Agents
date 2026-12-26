@@ -130,6 +130,8 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in without_place_result))
         assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records))
+    if scenario == 'normal':
+        _late_evidence_keeps_frozen_verdict(tmp_path, ledger, records, snap)
     before_forward = forward.evaluate(tmp_path, minimum=1)
     before_health = freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16))
     if scenario == 'recovered':
@@ -139,6 +141,49 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records if not r['kind'].startswith('place_')))
     assert forward.evaluate(tmp_path, minimum=1) == before_forward
     assert freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16)) == before_health
+
+
+def _late_evidence_keeps_frozen_verdict(root, ledger, records, snap):
+    """第九輪 3-forward 第 8 項：截點後壞資料只報警；原證據損毀先撤回；撤回咗唔自動復判。"""
+    import dataclasses
+    import hkjc_forward_tracker as tracker
+    from wongchoi_paths import SnapshotArchiveOffline
+    import wongchoi_paths
+    test = dataclasses.replace(next(t for t in tracker.FORWARD_TESTS if t.key == 'benter_place'), minimum=1, since='')
+    state, sent = {}, []
+
+    def judge():
+        tracker._judge_benter_place(test, state, root, lambda: 'now', lambda m: sent.append(m) or True, None)
+        return state['judged'].get(test.key)
+
+    def write(extra, tail=''):
+        ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in [*records, *extra]) + tail)
+    first = judge()
+    assert first['verdict'] == 'FAIL' and not sent
+    late = [dict(r, date='2026-12-20', snapshot_sha256='0' * 64) if r['kind'] == 'place_seal' else dict(r, date='2026-12-20')
+            for r in records if r['kind'] in ('place_seal', 'place_result')]
+    write(late)
+    assert judge() == first and judge() == first
+    assert len(sent) == 1 and '判決保留' in sent[0] and not state['benter_place_revoked']
+    assert '判決後新資料異常' in tracker.progress(test, root=root, ledger={}, state={tracker.STATE_KEY: state})['note']
+    write([], '{"kind": "place_se')   # 寫到一半斷電嘅新行
+    assert judge() == first
+    write([])
+    assert judge() == first and not state['benter_place_alerts']
+
+    real = wongchoi_paths.prediction_snapshot_dir
+    wongchoi_paths.prediction_snapshot_dir = lambda *a, **k: (_ for _ in ()).throw(SnapshotArchiveOffline('x'))
+    try:
+        assert judge() == first and '外置碟' in sent[-1]
+    finally:
+        wongchoi_paths.prediction_snapshot_dir = real
+
+    manifest = snap / 'manifest.json'
+    original = manifest.read_bytes()
+    manifest.write_bytes(original + b' ')
+    assert judge() is None and state['benter_place_revoked'][test.key] == first and '判決已撤回' in sent[-1]
+    manifest.write_bytes(original)
+    assert judge() is None and state['benter_progress'][test.key]['error'] == 'evidence_missing'
 
 
 @pytest.mark.parametrize('change,valid', [(None, True), ('sealed', False), ('pos', False), ('time', False),
