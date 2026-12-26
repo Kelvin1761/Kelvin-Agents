@@ -19,11 +19,6 @@ cd "$(dirname "$0")"
 DISK="/Volumes/Kelvin Hardisk 1"
 DEST="$DISK/Antigravity-Backup"
 
-if [ ! -d "$DISK" ]; then
-  echo "❌ 外置碟未掛載 —— 插返個掣先" >&2
-  exit 1
-fi
-
 EXCLUDES=(
   --exclude '.venv/' --exclude '.venv-*/' --exclude 'node_modules/'
   --exclude '__pycache__/' --exclude '.pytest_cache/'
@@ -36,6 +31,22 @@ SOURCES=(
   "/Users/imac/Antigravity-repo"
   "/Users/imac/WongChoiData"
 )
+
+# 拔咗碟之後可以剩返一個同名資料夾，淨係睇資料夾存在就會「備份」返落內置碟。
+# 同歸檔、健康檢查共用一個判斷：真係掛載點，而且同來源唔同裝置。
+check_disk() {
+  python3 - "$DISK" "$@" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, ".agents/skills")
+from shared_wong_choi.artifact_archive import volume_error
+error = volume_error(Path(sys.argv[1]), *[p for p in map(Path, sys.argv[2:]) if p.exists()])
+if error:
+    print(f"❌ 外置碟用唔到（{error}）—— 插返好隻碟先", file=sys.stderr)
+    raise SystemExit(1)
+PY
+}
+check_disk "${SOURCES[@]}" || exit 1
 
 if [ "${1:-}" = "--verify" ]; then
   echo "── 核對上次備份 ──"
@@ -60,6 +71,7 @@ for src in "${SOURCES[@]}"; do
   echo ""
   echo "── $name ──"
   if [ ! -d "$src" ]; then echo "  ⚠️  來源唔存在，跳過"; continue; fi
+  check_disk "$src" || { echo "❌ 備份中途外置碟唔見咗，停手" >&2; exit 1; }
   # --delete keeps the backup an accurate mirror rather than an ever-growing
   # pile; without it a file you deliberately removed lives on forever and the
   # backup slowly stops resembling what you actually have.
@@ -70,6 +82,7 @@ for src in "${SOURCES[@]}"; do
   fi
 done
 
+check_disk "${SOURCES[@]}" || { echo "❌ 備份中途外置碟唔見咗，唔寫完成時間" >&2; exit 1; }
 date '+%Y-%m-%d %H:%M:%S %Z' > "$DEST/.last_backup"
 
 # launchd can verify the D1 export locally but macOS TCC may deny removable

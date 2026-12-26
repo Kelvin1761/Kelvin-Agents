@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -394,3 +395,107 @@ def test_cold_mirror_rejects_warm_root_as_destination(tmp_path: Path) -> None:
     with pytest.raises(ArtifactArchiveError):
         mirror_artifact(Path(result["manifest"]), cold_root=warm)
     assert not (tmp_path / "catalog" / "events").exists() or not list((tmp_path / "catalog" / "events").glob("*.json"))
+
+
+@pytest.fixture
+def fake_volume(tmp_path, monkeypatch):
+    """`/Volumes/<碟>` 由 tmp 資料夾扮，可以揀係咪真掛載、係邊隻裝置。"""
+    import types
+    import shared_wong_choi.artifact_archive as module
+
+    disk = tmp_path / "Volumes" / "Disk"
+    disk.mkdir(parents=True)
+    state = types.SimpleNamespace(root=disk, mounted=True, device=None)
+    monkeypatch.setattr(module, "volume_root", lambda path: disk if path.is_relative_to(disk) else None)
+    real_stat = os.stat
+    monkeypatch.setattr(module.os.path, "ismount", lambda path: state.mounted)
+
+    def stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if state.device is not None and Path(path) == disk:
+            return types.SimpleNamespace(st_dev=state.device, st_mode=result.st_mode)
+        return result
+    monkeypatch.setattr(module.os, "stat", stat)
+    return state
+
+
+def _archive(tmp_path, warm):
+    source = tmp_path / "hot" / "a.db"
+    source.parent.mkdir(exist_ok=True)
+    source.write_bytes(b"data")
+    return archive_copy(source, warm_root=warm / "archive", catalog_root=tmp_path / "catalog",
+                        domain="central", artifact_class="backup", allowed_roots=[tmp_path / "hot"])
+
+
+def test_leftover_folder_with_the_disk_name_is_not_a_backup_target(tmp_path, fake_volume):
+    fake_volume.mounted = False
+    with pytest.raises(ArtifactArchiveError, match="not mounted"):
+        _archive(tmp_path, fake_volume.root)
+    fake_volume.mounted = True              # 掛載點但同來源同一隻碟：唔算第二份
+    with pytest.raises(ArtifactArchiveError, match="same device"):
+        _archive(tmp_path, fake_volume.root)
+    assert not list(fake_volume.root.iterdir()) and not (tmp_path / "catalog").exists()
+    fake_volume.device = -1                 # 真正外置碟照做
+    assert _archive(tmp_path, fake_volume.root)["status"] == "copied_verified"
+
+
+def test_disk_removed_during_copy_is_never_published(tmp_path, fake_volume, monkeypatch):
+    import shared_wong_choi.artifact_archive as module
+
+    fake_volume.device = -1
+    copy = module._copy
+
+    def unplugged(source, temporary):
+        copy(source, temporary)
+        fake_volume.mounted = False
+    monkeypatch.setattr(module, "_copy", unplugged)
+    with pytest.raises(ArtifactArchiveError, match="not mounted"):
+        _archive(tmp_path, fake_volume.root)
+    assert not [p for p in fake_volume.root.rglob("*") if p.is_file()] and not (tmp_path / "catalog").exists()
+
+
+def test_status_does_not_trust_an_unmounted_warm_disk(tmp_path, fake_volume, monkeypatch):
+    from shared_wong_choi import storage_status
+    from shared_wong_choi.dashboard_backup import collect_d1_backup_status
+
+    snapshot = tmp_path / "state" / "dashboard_d1" / "snapshots" / "s1"
+    snapshot.mkdir(parents=True)
+    (snapshot / "manifest.json").write_text('{"snapshot_at": "2026-12-26T00:00:00+00:00"}')
+    fake_volume.device = -1
+    archive_copy(snapshot, warm_root=fake_volume.root / "archive", catalog_root=tmp_path / "state" / "storage" / "catalog",
+                 domain="central", artifact_class="d1", allowed_roots=[tmp_path / "state"])
+    monkeypatch.setattr(storage_status, "volume_root", lambda path: fake_volume.root)
+    assert collect_d1_backup_status(tmp_path / "state")["warm_verified"] is True
+    assert storage_status._probe(fake_volume.root / "archive") == (True, None)
+    fake_volume.mounted = False
+    assert collect_d1_backup_status(tmp_path / "state")["warm_verified"] is False
+    assert storage_status._probe(fake_volume.root / "archive") == (False, "not_mounted")
+
+
+@pytest.mark.parametrize("fail_at,rsyncs", [(1, 0), (3, 1)])
+def test_backup_script_stops_when_the_disk_is_not_real(tmp_path, fail_at, rsyncs):
+    """真跑 備份.sh（路徑換做 tmp、rsync 用假檔）：開頭或者中途碟唔見咗，都唔准再寫、唔准寫完成時間。"""
+    import subprocess
+
+    disk = tmp_path / "Disk"
+    disk.mkdir()
+    for name in ("one", "two"):
+        (tmp_path / "src" / name).mkdir(parents=True)
+    script = (PACKAGE_ROOT.parents[2] / "備份.sh").read_text(encoding="utf-8")
+    for old, new in (("/Volumes/Kelvin Hardisk 1", str(disk)), ("/Users/imac/Antigravity-repo", str(tmp_path / "src/one")),
+                     ("/Users/imac/WongChoiData", str(tmp_path / "src/two"))):
+        script = script.replace(old, new)
+    (tmp_path / "備份.sh").write_text(script, encoding="utf-8")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "rsync").write_text(f"#!/bin/sh\necho x >> {tmp_path}/rsync.log\n")
+    # 第 fail_at 次問就答「未掛載」
+    (fake / "python3").write_text(f"#!/bin/sh\necho x >> {tmp_path}/n\n[ $(wc -l < {tmp_path}/n) -lt {fail_at} ]\n")
+    for path in fake.iterdir():
+        path.chmod(0o755)
+    done = subprocess.run(["bash", str(tmp_path / "備份.sh")], capture_output=True, text=True,
+                          env={**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"})
+    log = tmp_path / "rsync.log"
+    assert done.returncode == 1, done.stdout
+    assert (len(log.read_text().split()) if log.exists() else 0) == rsyncs
+    assert not (disk / "Antigravity-Backup" / ".last_backup").exists()

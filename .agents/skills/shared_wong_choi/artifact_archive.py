@@ -20,6 +20,30 @@ class ArtifactArchiveError(RuntimeError):
     """Archive safety or integrity gate failed."""
 
 
+def volume_root(path: Path) -> Path | None:
+    """`/Volumes/<碟>/…` → `/Volumes/<碟>`；唔係外置碟路徑就 None。"""
+    parts = path.parts
+    return Path("/Volumes") / parts[2] if len(parts) > 2 and parts[1] == "Volumes" else None
+
+
+def volume_error(path: Path, *sources: Path) -> str | None:
+    """外置碟路徑而家用唔用得：None = 得，否則係原因。唔係 /Volumes 嘅路徑唔理。
+
+    拔咗碟之後 `/Volumes/<碟>` 可以剩返一個同名空資料夾，淨係睇資料夾存在就會將「備份」寫返落
+    內置碟。所以要真係掛載點，而且同每個來源唔同裝置（同一隻碟唔算第二份）。
+    """
+    mount = volume_root(path)
+    if mount is None:
+        return None
+    if not mount.is_dir() or not os.path.ismount(mount):
+        return f"volume is not mounted: {mount}"
+    device = os.stat(mount).st_dev
+    for source in sources:
+        if os.stat(source).st_dev == device:
+            return f"volume is on the same device as the source: {mount}"
+    return None
+
+
 def _is_relative_to(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -107,13 +131,15 @@ def archive_copy(
     """Copy an artifact to WARM and append a manifest; never mutate the source."""
     source = _validate_source(source, allowed_roots)
     warm_root = warm_root.expanduser().resolve()
-    mount = (
-        Path("/Volumes") / warm_root.parts[2]
-        if len(warm_root.parts) > 2 and warm_root.parts[1] == "Volumes"
-        else warm_root
-    )
-    if not mount.is_dir():
-        raise ArtifactArchiveError(f"warm volume is not mounted: {mount}")
+
+    def check_warm() -> None:
+        error = volume_error(warm_root, source)
+        if error is None and volume_root(warm_root) is None and not warm_root.is_dir():
+            error = f"volume is not mounted: {warm_root}"
+        if error:
+            raise ArtifactArchiveError(f"warm {error}")
+
+    check_warm()
     source_digest = artifact_digest(source)
     identity = "|".join((domain, artifact_class, str(source), source_digest["sha256"]))
     artifact_id = "wc-artifact:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
@@ -152,6 +178,7 @@ def archive_copy(
             copied_digest = artifact_digest(temporary)
             if copied_digest != source_digest:
                 raise ArtifactArchiveError("copied artifact hash mismatch")
+            check_warm()      # 抄嘅途中拔碟：唔准發布、唔准入目錄
             os.replace(temporary, destination)
         except Exception:
             if temporary.is_dir():
@@ -255,8 +282,8 @@ def mirror_artifact(
     if not archived.exists() or artifact_digest(archived) != expected:
         raise ArtifactArchiveError("warm artifact is missing or corrupt")
     cold_root = cold_root.expanduser().absolute()
-    if len(cold_root.parts) > 2 and cold_root.parts[1] == "Volumes":
-        mount = Path("/Volumes") / cold_root.parts[2]
+    mount = volume_root(cold_root)
+    if mount is not None:
         if not os.path.ismount(mount):
             raise ArtifactArchiveError(f"cold volume is not mounted: {mount}")
         cold_root = cold_root.resolve()
