@@ -92,7 +92,8 @@ class OffsiteBackupTests(unittest.TestCase):
         state.pop("profiles")
         state.pop("profile_id")
         ob.write_state(state)
-        self.assertEqual(self.run_backup()["uploaded_groups"], 3)
+        # 重用只信遠端 manifest（用目前鑰匙解得開 = 鑰匙已確認），唔睇本機舊 state
+        self.assertEqual(self.run_backup()["reused_groups"], 3)
         self.assertIn("legacy_unverified", ob.read_state()["profiles"])
 
     def test_tampered_object_fails_drill(self) -> None:
@@ -326,12 +327,19 @@ class UploadRobustnessTests(unittest.TestCase):
         for key in self.manifest_keys():
             self.assertTrue((self.remote / key).exists(), key)
 
+    def _change_a_and_b(self):
+        (self.src / "A" / "one.json").write_text('{"a": 5}')
+        (self.src / "B" / "2026-10-01 X" / "g.csv").write_text("n\n")
+
     def test_resume_after_crash_skips_uploaded_groups(self) -> None:
         class Crash(FlakyBackend):
             def put(self, key, path):
                 if key.startswith("objects/data/B/") and not key.endswith(".enc"):
                     raise KeyboardInterrupt()            # 非 BackupError = 整個 run 死（斷電／被殺）
                 super().put(key, path)
+        # 續傳只信「本機最後一代 = 遠端最新」嘅 journal，所以要先有一代成功
+        self.run_with(FlakyBackend(self.remote))
+        self._change_a_and_b()
         be1 = Crash(self.remote)
         with self.assertRaises(KeyboardInterrupt):
             self.run_with(be1)
@@ -358,6 +366,8 @@ class UploadRobustnessTests(unittest.TestCase):
         return [k for k in be.puts if k.startswith("objects/")]
 
     def test_pending_journal_from_other_profile_not_reused(self) -> None:
+        self.run_with(FlakyBackend(self.remote))
+        self._change_a_and_b()
         self._crash_midway()
         st = ob.read_state()
         self.assertTrue(st["profiles"][st["profile_id"]]["pending"])   # journal 喺目前 profile
@@ -366,6 +376,7 @@ class UploadRobustnessTests(unittest.TestCase):
         res = ob.cmd_run(cfg=cfg2, sources=self.sources)
         self.assertEqual(res["resumed_groups"], 0)
         self.assertEqual(res["uploaded_groups"], 3)
+        self.assertEqual(res["reused_groups"], 0)
         # 原本 profile 嘅 journal 唔受影響，返去原目的地照樣可以續傳
         res = self.run_with(FlakyBackend(self.remote))
         self.assertGreaterEqual(res["resumed_groups"], 1)
@@ -374,8 +385,7 @@ class UploadRobustnessTests(unittest.TestCase):
         """origin/main 舊碼寫嘅 state：頂層 pending、冇 profiles／profile_id。新碼第一次跑唔可以沿用（鑰匙未能確認）、
         唔可以爆，要保留落 legacy_unverified，之後成功並清走 pending。"""
         self.run_with(FlakyBackend(self.remote))                        # 先有一代成功
-        (self.src / "A" / "one.json").write_text('{"a": 5}')
-        (self.src / "B" / "2026-10-01 X" / "g.csv").write_text("n\n")
+        self._change_a_and_b()
         self._crash_midway()
         st = ob.read_state()
         legacy = {k: v for k, v in st["profiles"][st["profile_id"]].items()}
@@ -383,8 +393,9 @@ class UploadRobustnessTests(unittest.TestCase):
         ob.write_state(legacy)                                          # 模擬舊碼嘅 state 形狀
         self.assertNotIn("profiles", ob.read_state())
         res = self.run_with(FlakyBackend(self.remote))
-        self.assertEqual(res["resumed_groups"], 0)                      # 未驗證 → 唔沿用
-        self.assertEqual(res["uploaded_groups"], 3)                     # 冇驗證 → 全部重傳
+        self.assertEqual(res["resumed_groups"], 0)                      # 未驗證 journal → 唔沿用
+        self.assertEqual(res["uploaded_groups"], 2)                     # 變咗嘅 A、B 重傳
+        self.assertEqual(res["reused_groups"], 1)                       # 冇變嘅照重用遠端最新一代
         new = ob.read_state()
         self.assertIn("legacy_unverified", new["profiles"])
         self.assertTrue(new["profiles"]["legacy_unverified"]["pending"])  # 舊 journal 保留俾人查
@@ -538,7 +549,7 @@ def test_missing_source_after_key_switch_uses_matching_generation(tmp_path, monk
     ob.cmd_run(cfg=cfg, sources=sources)
     src.rename(tmp_path / 'unplugged')
     import pytest
-    with pytest.raises(ob.BackupError, match='新備份組合缺少來源'):
+    with pytest.raises(ob.BackupError, match='缺少來源而讀唔到遠端最新一代'):
         ob.cmd_run(cfg=cfg | {'key_file': str(key2)}, sources=sources)
     (tmp_path / 'unplugged').rename(src)
     ob.cmd_run(cfg=cfg | {'key_file': str(key2)}, sources=sources)
@@ -868,3 +879,178 @@ def test_cmd_run_writes_banner_before_started_at_with_microseconds(monkeypatch, 
     assert seen_banner == [[]]
     assert len(running_docs) == 1
     assert datetime.fromisoformat(running_docs[0]['started_at']).microsecond == 543210
+
+
+# ---------------------------------------------------------------- 換機／斷網（2026-12-27 重寫）
+
+def _three_groups(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    (src / "A").mkdir(parents=True)
+    (src / "B").mkdir()
+    (src / "A" / "one.json").write_text('{"a": 1}')
+    (src / "B" / "f.csv").write_text("x\n")
+    (src / "top.txt").write_text("v0")
+    key = tmp_path / "k.key"
+    key.write_text("secret\n")
+    cfg = {"backend": f"local:{tmp_path / 'remote'}", "key_file": str(key)}
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(ob, "_workroot", lambda *args: tmp_path)
+    monkeypatch.setattr(ob, "load_config", lambda: cfg)
+    return cfg, src, tmp_path / "remote", [("data", src)]
+
+
+def _object_files(remote):
+    return {p for p in (remote / "objects").rglob("*") if p.is_file()}
+
+
+def test_restored_state_with_journal_only_never_deletes_published_objects(tmp_path, monkeypatch):
+    """覆核甲1：換機還原咗 G1 打包入面嘅 state（得 journal、冇世代紀錄）；下一代唔准刪 G1 嘅 object，
+    亦唔准拎嗰份 journal 續傳（佢指住 G1 舊內容）。"""
+    cfg, src, remote, sources = _three_groups(tmp_path, monkeypatch)
+    g1 = ob.cmd_run(cfg=cfg, sources=sources)["generation"]
+    _, m1 = ob._remote_manifest(ob.backend_for(cfg["backend"]), cfg, tmp_path, g1)
+    g1_keys = {o["key"] for g in m1["groups"] for o in g["objects"]}
+    a_objects = next(g for g in m1["groups"] if g["name"] == "data/A")["objects"]
+    (src / "A" / "one.json").write_text('{"a": 2}')
+    group_a = next(g for g in ob.plan_groups(sources) if g["name"] == "data/A")
+    fp_now = ob.fingerprint(ob.file_list(group_a))           # journal 指紋啱晒，信咗就會用錯內容
+    pid = ob._profile_id(cfg)
+    ob.write_state({"profile_id": pid, "profiles": {pid: {"pending": {
+        "data/A": {"fingerprint": fp_now, "objects": a_objects}}}}})
+    res = ob.cmd_run(cfg=cfg, sources=sources)
+    assert (res["resumed_groups"], res["uploaded_groups"], res["reused_groups"]) == (0, 1, 2)
+    assert res["cleanup_skipped"] is None                    # 遠端鏈讀得晒，正常清理但冇嘢要刪
+    assert all((remote / k).exists() for k in g1_keys)
+    out = tmp_path / "g1"
+    assert ob.cmd_restore(out, generation=g1, cfg=cfg)["generation"] == g1
+    assert (out / "data" / "A" / "one.json").read_text() == '{"a": 1}'
+
+
+def test_unreadable_latest_reuploads_all_and_skips_cleanup_only_that_run(tmp_path, monkeypatch):
+    """要求 1＋2：最新 manifest 壞咗 → 照發布（全部重傳、唔重用）、今次一件都唔刪、status 有警告；
+    下一次讀得返就照清，冇永久停用。"""
+    cfg, src, remote, sources = _three_groups(tmp_path, monkeypatch)
+    monkeypatch.setattr(ob, "KEEP_GENERATIONS", 1)
+    ob.cmd_run(cfg=cfg, sources=sources)
+    (src / "top.txt").write_text("v1")
+    g2 = ob.cmd_run(cfg=cfg, sources=sources)["generation"]
+    (remote / "manifests" / f"{g2}.enc").write_bytes(b"corrupt")
+    before = _object_files(remote)
+    res = ob.cmd_run(cfg=cfg, sources=sources)
+    assert (res["uploaded_groups"], res["reused_groups"]) == (3, 0)
+    assert res["cleanup_skipped"]
+    assert before <= _object_files(remote)                   # 一件都冇刪
+    assert ob.status()["warnings"] and ob.status()["fresh"]
+    res = ob.cmd_run(cfg=cfg, sources=sources)
+    assert res["reused_groups"] == 3 and res["cleanup_skipped"] is None
+    assert not ob.status()["warnings"]
+    assert len(_object_files(remote)) == 3                   # 只剩最新一代引用嘅
+    out = tmp_path / "out"
+    assert ob.cmd_restore(out, cfg=cfg)["groups"] == 3
+
+
+def test_unreadable_latest_with_missing_source_still_stops(tmp_path, monkeypatch):
+    """缺來源＋讀唔到上一代：唔可以發布一代漏咗嗰啲組（保留期後會被刪）→ 照舊成次停。"""
+    cfg, src, remote, sources = _three_groups(tmp_path, monkeypatch)
+    g1 = ob.cmd_run(cfg=cfg, sources=sources)["generation"]
+    (remote / "manifests" / f"{g1}.enc").write_bytes(b"corrupt")
+    import pytest
+    with pytest.raises(ob.BackupError, match="缺少來源"):
+        ob.cmd_run(cfg=cfg, sources=sources + [("disk", tmp_path / "unplugged")])
+
+
+def test_transient_old_manifest_failure_blocks_delete_once(tmp_path, monkeypatch):
+    """要求 1：保留鏈上任何一代讀唔到 → 今次唔刪；下次讀得晒就照清（唔記永久停用）。"""
+    cfg, src, remote, sources = _three_groups(tmp_path, monkeypatch)
+    monkeypatch.setattr(ob, "KEEP_GENERATIONS", 2)
+    gens = []
+    for i in range(3):
+        (src / "top.txt").write_text(f"v{i}")
+        gens.append(ob.cmd_run(cfg=cfg, sources=sources)["generation"])
+    real_get = ob.LocalBackend.get
+    flaky = {"on": True}
+
+    def get(self, key, path):
+        if flaky["on"] and key == f"manifests/{gens[1]}.enc":
+            raise ob.BackupError("模擬斷網")
+        return real_get(self, key, path)
+    monkeypatch.setattr(ob.LocalBackend, "get", get)
+    (src / "top.txt").write_text("v3")
+    before = _object_files(remote)
+    res = ob.cmd_run(cfg=cfg, sources=sources)
+    assert gens[1] in res["cleanup_skipped"]
+    assert before <= _object_files(remote)
+    assert (remote / "manifests" / f"{gens[1]}.enc").exists()
+    assert ob.status()["warnings"]
+    flaky["on"] = False
+    (src / "top.txt").write_text("v4")
+    res = ob.cmd_run(cfg=cfg, sources=sources)
+    assert res["cleanup_skipped"] is None and not ob.status()["warnings"]
+    assert len(list((remote / "objects" / "data" / "top.txt").glob("*"))) == 2   # 保留兩代規則照舊
+
+
+def test_drill_failure_at_any_step_sticks_until_real_pass(tmp_path, monkeypatch):
+    """要求 3：解包、下載失敗都記失敗；下次一定重抽失敗嗰組，真正通過先清。"""
+    import pytest
+    cfg, src, remote, sources = _three_groups(tmp_path, monkeypatch)
+    ob.cmd_run(cfg=cfg, sources=sources)
+    ob.cmd_run(cfg=cfg, sources=sources)     # 第一次備份冇遠端最新一代，會有「今次冇清」警告；第二次先乾淨
+    pid = ob._profile_id(cfg)
+
+    def last():
+        return ob.read_state()["profiles"][pid]["last_drill"]
+    real_unpack = ob.unpack
+    monkeypatch.setattr(ob, "unpack", lambda *a, **k: (_ for _ in ()).throw(ob.BackupError("解包失敗：模擬")))
+    with pytest.raises(ob.BackupError):
+        ob.cmd_drill(1, cfg=cfg, seed=0, sources=sources)
+    assert last()["ok"] is False and last()["failed_group"] and "解包" in last()["error"]
+    assert ob.status()["last_drill_ok"] is False and ob.status()["warnings"]
+    monkeypatch.setattr(ob, "unpack", real_unpack)
+    obj = sorted(_object_files(remote))[0]
+    data = obj.read_bytes()
+    obj.unlink()                                             # 下載失敗
+    with pytest.raises(ob.BackupError):
+        ob.cmd_drill(3, cfg=cfg, seed=0, sources=sources)
+    failed = last()["failed_group"]
+    assert last()["ok"] is False and failed
+    obj.write_bytes(data)
+    rep = ob.cmd_drill(1, cfg=cfg, seed=0, sources=sources)
+    assert rep["ok"] and rep["groups"][0]["group"] == failed  # 唔係隨機避開咗佢
+    assert last()["ok"] and not ob.status()["warnings"]
+
+
+def test_drill_manifest_read_failure_is_recorded(tmp_path, monkeypatch):
+    import pytest
+    cfg, src, remote, sources = _three_groups(tmp_path, monkeypatch)
+    ob.cmd_run(cfg=cfg, sources=sources)
+    assert ob.cmd_drill(1, cfg=cfg, seed=0, sources=sources)["ok"]
+    for p in (remote / "manifests").glob("*.enc"):
+        p.write_bytes(b"corrupt")
+    with pytest.raises(ob.BackupError):
+        ob.cmd_drill(1, cfg=cfg, seed=0, sources=sources)
+    assert ob.status()["last_drill_ok"] is False              # 舊嘅 ✅ 唔會留低
+
+
+def test_partial_rescue_picks_other_generation_into_new_folder(tmp_path, monkeypatch):
+    """要求 4：讀唔到某件 object → 錯誤指路去另一代；新目錄還原舊代；舊救援目錄唔會被郁。"""
+    import pytest
+    cfg, src, remote, sources = _three_groups(tmp_path, monkeypatch)
+    g1 = ob.cmd_run(cfg=cfg, sources=sources)["generation"]
+    (src / "A" / "one.json").write_text('{"a": 2}')
+    g2 = ob.cmd_run(cfg=cfg, sources=sources)["generation"]
+    _, m2 = ob._remote_manifest(ob.backend_for(cfg["backend"]), cfg, tmp_path, g2)
+    a2 = next(g for g in m2["groups"] if g["name"] == "data/A")
+    (remote / a2["objects"][0]["key"]).unlink()
+    old_rescue = tmp_path / "rescue-1"
+    old_rescue.mkdir()
+    (old_rescue / "keep.txt").write_text("old rescue")
+    with pytest.raises(ob.BackupError, match="唔係空資料夾"):
+        ob.cmd_restore(old_rescue, group="data/A", generation=g1, cfg=cfg)
+    with pytest.raises(ob.BackupError) as caught:
+        ob.cmd_restore(tmp_path / "rescue-2", group="data/A", cfg=cfg)
+    assert "--generation" in str(caught.value) and g1 in str(caught.value)
+    new = tmp_path / "rescue-3"
+    assert ob.cmd_restore(new, group="data/A", generation=g1, cfg=cfg)["generation"] == g1
+    assert (new / "data" / "A" / "one.json").read_text() == '{"a": 1}'
+    assert (old_rescue / "keep.txt").read_text() == "old rescue"
+    assert [p.name for p in old_rescue.iterdir()] == ["keep.txt"]

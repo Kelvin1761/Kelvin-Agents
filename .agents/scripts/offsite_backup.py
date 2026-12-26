@@ -28,6 +28,12 @@
   * `flock` 鎖：兩個 run 唔可以同時跑（同時清理會刪咗對方仲用緊嘅 object）。
   * 每代上傳 `manifests/LATEST`（明文代號），還原／演練由遠端讀，唔靠本機 state —— 部 Mac 冇咗都還原到。
   * 分段 sha256 記喺加密 manifest 入面，下載後先核對先解密（CBC 本身冇驗證，靠呢個）。
+
+換機／斷網（2026-12-27 重寫）：一把鎖（上面 flock）、一個真源（遠端最新 manifest，入面記住世代鏈 `generations`）。
+  * 重用、沿用缺席組只信遠端最新一代；讀唔到 → 全部重新上載、唔重用（缺來源就照舊成次停）。
+  * 刪任何 object／manifest 之前要讀晒鏈上每一代；讀唔晒 = 今次唔刪，status 出 warnings，下次照試（冇永久停用旗）。
+  * 還原演練任何一步出事都記失敗，下次一定重抽嗰組，真正通過先清。
+  * restore 讀唔到某件 object → 指路 `--generation <另一代> --dest <新空資料夾>`；非空資料夾一律唔寫。
 """
 from __future__ import annotations
 
@@ -664,16 +670,23 @@ def _latest_key(key_file: str | Path) -> str:
     return f"manifests/LATEST.{_key_fingerprint(key_file)}"
 
 
+def _profile_id(cfg: dict) -> str:
+    return json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+
+
 def _run_locked(dry_run, cfg, be, sources):
     stored = read_state()
-    identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
+    identity = _profile_id(cfg)
     profiles = dict(stored.get("profiles") or {})
-    # Legacy state has no key fingerprint: retain it for inspection but do not
-    # reuse objects whose encryption key cannot be established.
+    # 舊版 state 冇鑰匙指紋：原封保留俾人查，唔沿用佢嘅 journal／刪除候選；重用只信遠端（目前鑰匙解得開嘅）manifest。
     if not profiles and (stored.get("generations") or stored.get("pending")) and not stored.get("profile_id"):
         profiles["legacy_unverified"] = {k: v for k, v in stored.items() if k != "profiles"}
     state = dict(profiles.get(identity) or {})
-    prev = {g["name"]: g for g in (state.get("last_manifest_groups") or [])}
+    state_gens = list(state.get("generations") or [])
+    # 舊 journal 嘅 object 一律先撥入刪除候選：真係續傳用到就會喺 manifest 變返 live，唔會錯刪；
+    # 唔信嘅 journal（換機還原嘅舊 state）就淨係等「讀晒遠端世代」之後先判生死。
+    state["all_objects"] = sorted(set(state.get("all_objects") or [])
+                                  | {o["key"] for e in (state.get("pending") or {}).values() for o in e["objects"]})
     gen = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)   # 同一秒兩次唔撞名
     # Optional allow_empty is retained for caller-supplied sources; production sources require files.
     srcs = [(item[0], item[1], item[2] if len(item) > 2 else False)
@@ -692,6 +705,11 @@ def _run_locked(dry_run, cfg, be, sources):
             pass
     work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot(estimate)))
     try:
+        # 真源 = 遠端最新一代（唔係本機 state）：重用、沿用缺席組都只信佢；讀唔到就全部重傳、唔重用。
+        latest, remote = _read_latest(be, cfg, work)
+        prev = {g["name"]: g for g in (remote or {}).get("groups", [])}
+        # journal 只喺「本機紀錄最後一代 = 遠端最新」先信；換機還原嘅舊 state 唔信，寧願重傳。
+        trusted = remote is not None and state_gens[-1:] == [latest]
         tdb = _tennis_snapshot(work) if sources is None else None
         if tdb:
             srcs.append(("tennis", tdb.parent, False))
@@ -710,14 +728,11 @@ def _run_locked(dry_run, cfg, be, sources):
         if sources is None and not tdb:
             absent.add("tennis")
         carried = []
-        if absent and not state.get("generations") and profiles:
-            raise BackupError("新備份組合缺少來源，不能安全沿用其他鑰匙的備份：" + ", ".join(sorted(absent)))
-        if absent and state.get("generations"):
-            # LATEST is shared across keys; read this profile’s own last generation.
-            previous = work / "previous-manifest.enc"
-            be.get(f"manifests/{state['generations'][-1]}.enc", previous)
-            prev_manifest = _decrypt_json(previous, cfg["key_file"])
-            carried = [g for g in prev_manifest["groups"] if g["name"].split("/", 1)[0] in absent]
+        if absent and remote is None:
+            # 缺來源又攞唔到上一代：唔可以帶舊組落新一代，發布咗佢哋就會喺保留期後被刪 → 成次停
+            raise BackupError("缺少來源而讀唔到遠端最新一代，唔可以安全沿用：" + ", ".join(sorted(absent)))
+        if absent:
+            carried = [g for g in remote["groups"] if g["name"].split("/", 1)[0] in absent]
         staged_names = {"tennis", "system"} if sources is None else set()
         staged_groups = plan_groups([(p, root) for p, (root, _, dev) in snapshot.items()
                                      if p in staged_names and dev is not None])
@@ -748,7 +763,7 @@ def _run_locked(dry_run, cfg, be, sources):
         manifest = {"generation": gen, "created_at": datetime.now(timezone.utc).isoformat(), "groups": []}
         uploaded = reused = resumed = up_bytes = 0
         failed: list[dict] = []
-        pend = dict(state.get("pending") or {})
+        pend = dict(state.get("pending") or {}) if trusted else {}
         for g, files in group_files:
             _validate_with_relisting(g, files)
             fp = g.get("content_hash") or fingerprint(files)
@@ -792,7 +807,7 @@ def _run_locked(dry_run, cfg, be, sources):
                             pass
                     if old and old.get("objects"):
                         manifest["groups"].append({"name": g["name"], "fingerprint": old["fingerprint"],
-                                                   "files": _previous_files(be, cfg, old, files),
+                                                   "files": old["files"],      # 舊包配舊清單（遠端 manifest 本身有）
                                                    "objects": old["objects"], "stale": True})
                     continue
                 shutil.rmtree(gdir)
@@ -815,36 +830,57 @@ def _run_locked(dry_run, cfg, be, sources):
                    "files": sum(len(g["files"]) for g in manifest["groups"])}
         if dry_run:
             return summary | {"dry_run": True}
+        # 保留代數規則照舊（最近 KEEP_GENERATIONS 代）；世代鏈以遠端最新 manifest 為準，舊版 manifest 冇鏈先用本機。
+        chain = state_gens if remote is None else (
+            remote.get("generations") or state_gens + ([latest] if latest not in state_gens else []))
+        gens = [g for g in chain if g != gen] + [gen]
+        keep = gens[-KEEP_GENERATIONS:]
+        refs = {gen: {o["key"] for g in manifest["groups"] for o in g["objects"]}}
+        if remote is not None:
+            refs[latest] = {o["key"] for g in remote["groups"] for o in g["objects"]}
+        unread = []
+        for old_gen in gens:      # 刪任何嘢之前，鏈上每一代 manifest 都要讀得到
+            if old_gen in refs:
+                continue
+            try:
+                be.get(f"manifests/{old_gen}.enc", work / "old-manifest.enc")
+                old_manifest = _decrypt_json(work / "old-manifest.enc", cfg["key_file"])
+                refs[old_gen] = {o["key"] for g in old_manifest["groups"] for o in g["objects"]}
+            except (BackupError, OSError, KeyError, TypeError) as exc:
+                unread.append(old_gen)
+                print(f"⚠️ 讀唔到 manifests/{old_gen}.enc：{exc}", file=sys.stderr)
+        skipped = ("讀唔到遠端最新一代（第一次備份都會咁）" if remote is None else
+                   f"讀唔到 {len(unread)} 代 manifest：{', '.join(unread)}" if unread else None)
+        # 讀唔晒：今次一件都唔刪，鏈照記（下次再試，唔記永久停用）。保留窗外又讀唔到嘅世代唔再追 ——
+        # 佢已過保留期，最多漏刪佢自己嘅 manifest，唔會令保留代嘅 object 被刪。
+        gens = [g for g in gens if g in keep or g not in unread] if skipped else keep
+        manifest["generations"] = gens
+        summary["cleanup_skipped"] = skipped
         mpath = work / "manifest.enc"
         _encrypt_json(manifest, cfg["key_file"], mpath)
         be.put(f"manifests/{gen}.enc", mpath)
-        latest = work / "LATEST"
-        latest.write_text(gen + "\n", encoding="utf-8")
-        be.put(_latest_key(cfg["key_file"]), latest)
-        be.put("manifests/LATEST", latest)
-        gens = (state.get("generations") or []) + [gen]
-        # 保留最近幾代；其餘 manifest 同冇被保留代引用嘅 object 刪走
-        keep, drop = gens[-KEEP_GENERATIONS:], gens[:-KEEP_GENERATIONS]
-        gen_objects = dict(state.get("gen_objects") or {})
-        gen_objects[gen] = sorted({o["key"] for g in manifest["groups"] for o in g["objects"]})
-        gen_objects = {k: v for k, v in gen_objects.items() if k in keep}
-        live = {key for keys in gen_objects.values() for key in keys}
-        for old_gen in drop:
-            be.delete(f"manifests/{old_gen}.enc")
-        for key in sorted(set(state.get("all_objects") or []) - live):   # 冇保留代引用 = 刪
-            be.delete(key)
-        # journal 入面今次冇用到嘅（內容已經變咗／組已消失）= 孤兒 object，刪走；失敗組嘅唔會喺度（冇寫 journal）
-        for ent in pend.values():
-            for o in ent["objects"]:
-                if o["key"] not in live:
-                    be.delete(o["key"])
+        latest_file = work / "LATEST"
+        latest_file.write_text(gen + "\n", encoding="utf-8")
+        be.put(_latest_key(cfg["key_file"]), latest_file)
+        be.put("manifests/LATEST", latest_file)
+        live = set().union(*(refs[g] for g in gens if g in refs))
+        doomed = (set(state["all_objects"]) | set().union(*(refs[g] for g in refs if g not in gens))) - live
+        if skipped:
+            print(f"⚠️ 今次唔清舊物件（{skipped}）", file=sys.stderr, flush=True)
+            live |= doomed                       # 留低做下次候選
+        else:
+            for old_gen in [g for g in refs if g not in gens]:
+                be.delete(f"manifests/{old_gen}.enc")
+            for key in sorted(doomed):           # 冇保留代引用 = 刪（包括唔信／用唔著嘅 journal 孤兒）
+                be.delete(key)
+        state.pop("gen_objects", None)
         state.update({
-            "backend": cfg["backend"], "generations": keep,
+            "backend": cfg["backend"], "generations": gens,
             # 有組失敗 = 唔更新 last_success，健康檢查 30 鐘後照嗌（manifest 仍然一致、可還原）
             "last_success": state.get("last_success") if failed else manifest["created_at"],
             "last_summary": summary, "pending": {},
             "last_manifest_groups": [{k: v for k, v in g.items() if k != "files"} for g in manifest["groups"]],
-            "gen_objects": gen_objects, "all_objects": sorted(live),
+            "all_objects": sorted(live),
         })
         profiles[identity] = dict(state)
         write_state({**state, "profile_id": identity, "profiles": profiles})
@@ -856,20 +892,32 @@ def _run_locked(dry_run, cfg, be, sources):
 # ---------------------------------------------------------------- drill
 
 def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = None, sources=None) -> dict:
-    """還原演練：攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。"""
+    """還原演練：攞最新 manifest，隨機 n 組下載、核 sha256、解密解壓，同來源比對（冇郁過嘅檔要內容一樣）。
+
+    任何一步（讀 manifest、下載、sha256、解包、對檔）出事都記做失敗（last_drill.ok=False），要下一次演練
+    真正通過先清；上次失敗嗰組（仲喺最新一代嘅話）今次一定再抽，唔靠隨機避開佢就當過咗。"""
     cfg = cfg or load_config()
-    be = backend_for(cfg["backend"])
-    work = Path(tempfile.mkdtemp(prefix="offsite-drill-", dir=_workroot()))
+    identity = _profile_id(cfg)
+    last = ((read_state().get("profiles") or {}).get(identity) or {}).get("last_drill") or {}
+    again = last.get("failed_group") if last.get("ok") is False else None
+    report = {"generation": None, "ok": False, "groups": [], "failed_group": None}
+    results = report["groups"]
+    work = None
     try:
+        be = backend_for(cfg["backend"])
+        work = Path(tempfile.mkdtemp(prefix="offsite-drill-", dir=_workroot()))
         gen, manifest = _remote_manifest(be, cfg, work)
+        report["generation"] = gen
         rng = random.Random(seed)
         groups = [g for g in manifest["groups"] if g["objects"]]
         if not groups:
             raise BackupError("最新一代冇任何組可以還原")
-        picked = rng.sample(groups, min(n_groups, len(groups)))
+        picked = [g for g in groups if g["name"] == again]
+        rest = [g for g in groups if g["name"] != again]
+        picked += rng.sample(rest, min(max(n_groups - len(picked), 0), len(rest)))
         base_of = {g["name"]: g["base"] for g in plan_groups([(item[0], item[1]) for item in (SOURCES if sources is None else sources)])}
-        results = []
         for g in picked:
+            report["failed_group"] = g["name"]          # 呢組做唔完就係佢失敗
             gdir = work / "dl"
             gdir.mkdir()
             parts = []
@@ -902,11 +950,17 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
                             "content_mismatch": content_bad})
             shutil.rmtree(gdir)
             shutil.rmtree(out)
-        ok = bool(results) and all(r["missing"] == 0 and r["size_mismatch"] == 0 and r["content_mismatch"] == 0
-                                   for r in results)
-        report = {"generation": gen, "ok": ok, "groups": results, "at": datetime.now(timezone.utc).isoformat()}
-        identity = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
-        # 收尾要同備份用同一把鎖，並重新讀取狀態再合併；唔係演練期間成功提交嘅世代會被舊狀態蓋走。
+        bad = [r["group"] for r in results if r["missing"] or r["size_mismatch"] or r["content_mismatch"]]
+        report.update(ok=not bad, failed_group=bad[0] if bad else None)
+        return report
+    except Exception as exc:
+        report.update(ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+        raise
+    finally:
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+        report["at"] = datetime.now(timezone.utc).isoformat()
+        # 收尾（成功定失敗都寫）要同備份用同一把鎖，並重新讀取狀態再合併；唔係演練期間成功提交嘅世代會被舊狀態蓋走。
         lock = _lock(wait=True)
         try:
             state = read_state()
@@ -920,22 +974,18 @@ def cmd_drill(n_groups: int = 3, cfg: dict | None = None, seed: int | None = Non
             write_state(merged)
         finally:
             lock.close()
-        return report
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
-def _previous_files(be, cfg, old: dict, current: list[list]) -> list[list]:
-    """沿用舊包就要配返舊清單，否則還原演練會搵一啲從來冇打包過嘅檔。讀唔到上一代 → 用而家清單（舊行為）。"""
+def _read_latest(be, cfg, work: Path) -> tuple[str | None, dict | None]:
+    """遠端最新一代（備份嘅唯一真源）。讀唔到 → (None, None)，由用者保守處理（唔重用、唔刪、缺來源就停）。"""
     try:
-        with tempfile.TemporaryDirectory(prefix="offsite-prev-") as tmp:
-            _, manifest = _remote_manifest(be, cfg, Path(tmp))
-        for group in manifest.get("groups") or []:
-            if group.get("name") == old.get("name") and group.get("objects") == old.get("objects"):
-                return group["files"]
-    except (BackupError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        print(f"⚠️ 讀唔到上一代清單（{old.get('name')}）：{exc}", file=sys.stderr)
-    return current
+        gen, manifest = _remote_manifest(be, cfg, work)
+        if not isinstance(manifest.get("groups"), list):
+            raise BackupError("manifest 冇 groups")
+        return gen, manifest
+    except (BackupError, OSError, ValueError) as exc:
+        print(f"⚠️ 讀唔到遠端最新一代，今次全部重新上載、唔重用、唔刪：{exc}", file=sys.stderr, flush=True)
+        return None, None
 
 
 def _remote_manifest(be, cfg, work: Path, generation: str | None = None) -> tuple[str, dict]:
@@ -971,14 +1021,22 @@ def cmd_restore(dest: Path, group: str | None = None, generation: str | None = N
             gdir = work / "dl"
             gdir.mkdir()
             parts = []
-            for i, o in enumerate(g["objects"]):
-                p = gdir / f"part.{i:03d}"
-                be.get(o["key"], p)
-                if _sha256(p) != o["sha256"]:
-                    raise BackupError(f"{o['key']} sha256 對唔上")
-                parts.append(p)
-            prefix = g["name"].split("/", 1)[0]
-            unpack(parts, cfg["key_file"], dest / prefix)
+            try:
+                for i, o in enumerate(g["objects"]):
+                    p = gdir / f"part.{i:03d}"
+                    be.get(o["key"], p)
+                    if _sha256(p) != o["sha256"]:
+                        raise BackupError(f"{o['key']} sha256 對唔上")
+                    parts.append(p)
+                prefix = g["name"].split("/", 1)[0]
+                unpack(parts, cfg["key_file"], dest / prefix)
+            except (BackupError, OSError) as exc:
+                # 部分救援：唔郁已還原嘅嘢，指路去另一代＋新空資料夾（舊救援唔會被覆蓋，非空資料夾一律拒絕）
+                others = [x for x in manifest.get("generations") or [] if x != gen]
+                raise BackupError(
+                    f"{g['name']}（{gen}）還原唔到：{exc}。{dest} 入面已還原嘅嘢原封不動；揀另一代放入新資料夾：restore"
+                    f" --group {shlex.quote(g['name'])} --generation <代號> --dest <新空資料夾>"
+                    f"（遠端仲有：{', '.join(others) or '未知'}；共用同一件 object 嘅世代會一樣讀唔到）") from exc
             files += len(g["files"])
             shutil.rmtree(gdir)
         return {"generation": gen, "groups": len(groups), "files": files, "dest": str(dest)}
@@ -995,17 +1053,20 @@ def status(now: datetime | None = None) -> dict:
     prof = None
     try:
         cfg = load_config()
-        ident = json.dumps([cfg["backend"], _key_fingerprint(cfg["key_file"])], separators=(",", ":"))
-        prof = (state.get("profiles") or {}).get(ident)
+        prof = (state.get("profiles") or {}).get(_profile_id(cfg))
     except Exception:
         pass
     # 只信目前配置（目的地＋鑰匙）對應嘅 profile；其他 profile／頂層舊狀態一律唔算
     prof = prof or {}
     drill = prof.get("last_drill")
+    skipped = (prof.get("last_summary") or {}).get("cleanup_skipped")
+    warnings = [f"上次備份冇清舊物件（{skipped}）；下次讀得晒遠端 manifest 就會照清"] if skipped else []
+    if (drill or {}).get("ok") is False:
+        warnings.append(f"還原演練失敗（{drill.get('failed_group') or drill.get('error')}），要下次演練真正通過先清")
     out = {"configured": CONFIG.exists(), "backend": prof.get("backend"),
            "last_success": prof.get("last_success"), "generations": len(prof.get("generations") or []),
            "last_drill_ok": (drill or {}).get("ok"),
-           "last_drill_at": (drill or {}).get("at")}
+           "last_drill_at": (drill or {}).get("at"), "warnings": warnings}
     if out["last_success"]:
         age = (now - datetime.fromisoformat(out["last_success"])).total_seconds() / 3600
         out["age_hours"] = round(age, 1)
@@ -1055,6 +1116,8 @@ def main(argv=None) -> int:
         elif a.cmd == "run":
             res = cmd_run(a.dry_run)
             print(json.dumps(res, ensure_ascii=False, indent=1))
+            if res.get("cleanup_skipped") and a.notify:
+                _notify(f"⚠️ 異地備份今次冇清舊物件：{res['cleanup_skipped']}（備份本身已發布）")
             if res.get("failed_groups"):
                 names = ", ".join(f["name"] for f in res["failed_groups"][:5])
                 if a.notify:
