@@ -96,3 +96,10 @@ class ValidationAgreesWithEngineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_nonfinite_blend_delta_fails_score_validation():
+    logic = _scored_logic()
+    auto = next(iter(logic['horses'].values()))['python_auto']
+    auto['model_blend_delta'] = float('nan')
+    assert any('SCORE-004' in error for error in validate_logic_data(logic))

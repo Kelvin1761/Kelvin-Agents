@@ -27,11 +27,24 @@ def is_blended(rows) -> bool:
 
 def engine_ranks(rows: dict, key: str = "ability_score") -> dict:
     """{馬號: 純引擎排名}；同引擎 `ensure_verdict` 一樣，同分細馬號行先。"""
+    require_complete_delta(rows.values())
     return {n: i for i, n in enumerate(sorted(rows, key=lambda n: (-engine_score(rows[n], key), int(n))), 1)}
+
+
+def require_complete_delta(rows) -> None:
+    rows = list(rows)
+    if is_blended(rows) and any(row.get(DELTA_KEY) in (None, "") for row in rows):
+        raise ValueError("混合場次 model_blend_delta 不完整")
+    for row in rows:
+        delta = row.get(DELTA_KEY)
+        if delta not in (None, "") and not math.isfinite(float(delta)):
+            raise ValueError("model_blend_delta 唔係有效數字")
 
 
 def engine_races(races: list[dict]) -> list[dict]:
     """`model_probability.collect*` 嘅場次 → 每匹 `ability` 換返純引擎分（冇混合嘅場次原封不動）。"""
+    for race in races:
+        require_complete_delta(race.get("rows") or ())
     return [race if not any(DELTA_KEY in x for x in race.get("rows") or ()) else
             {**race, "rows": [{**{k: v for k, v in x.items() if k != DELTA_KEY}, "ability": engine_score(x, "ability")}
                               for x in race["rows"]]} for race in races]

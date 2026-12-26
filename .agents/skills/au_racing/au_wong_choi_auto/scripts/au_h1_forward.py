@@ -50,7 +50,7 @@ for _p in (str(SCRIPT_DIR), str(SKILLS / "shared_racing"), str(SKILLS / "shared_
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from engine_score import engine_score  # noqa: E402
+from engine_score import engine_score, require_complete_delta  # noqa: E402
 
 EXPERIMENT_ID = "EXP-20261125-11"
 SOURCE_EXPERIMENT = "EXP-20261125-06"
@@ -187,6 +187,11 @@ def collect_meeting(meeting_dir: Path, core, weights: dict) -> tuple[list[dict],
     date_s = meeting_dir.name[:10]
     races = []
     for race_num in sorted(results):
+        try:
+            require_complete_delta(preds.get(race_num, []))
+        except (ValueError, TypeError):
+            info["skipped_races"] += 1
+            continue
         scratched = set(results[race_num].get("scratched_horse_numbers") or [])
         actual = {r["horse_no"]: r for r in results[race_num].get("results") or []
                   if r.get("horse_no") and r["horse_no"] not in scratched and 0 < int(r.get("placing") or 0) < 90}

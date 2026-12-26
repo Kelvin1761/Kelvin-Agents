@@ -100,8 +100,22 @@ def _result(queue, job: dict, manifest: dict) -> dict:
 
 
 def _recover(queue) -> None:
-    if queue.recover(unblock=True):
+    try:
+        failed = queue.recover(unblock=True) or bool(queue.items("running"))
+    except Exception as exc:
+        raise StopUnverified("無法核實雲端機已停") from exc
+    if failed:
         raise StopUnverified("上次雲端機未核實已停")
+
+
+def _check_queue_stopped(queue):
+    try:
+        needs_recovery = (queue.root / "blocked.json").exists() or bool(queue.items("running"))
+    except Exception:
+        _recover(queue)
+        return
+    if needs_recovery:
+        _recover(queue)
 
 
 def refresh(meeting: Path, root: Path, *, races=None, queue=None, clock=paper.now_utc, train_dir=paper.DEFAULT_TRAIN) -> str:
@@ -117,22 +131,24 @@ def refresh(meeting: Path, root: Path, *, races=None, queue=None, clock=paper.no
         raise LocalProblem("too close to the next race")
     if len(keep) < len(manifest["races"]):
         manifest = _prepare(meeting, root, clock, keep)
+    queue = queue or colab_queue.Queue(root / "queue")
+    _check_queue_stopped(queue)
     if _is_current(target, manifest, meeting):
         return "unchanged"
     try:       # 開雲端之前先知寫唔寫得出：全部場次排位未齊就唔好嘥
         build(manifest, {rid: {n: {"p_win": .5} for n in i["engine_raw"]} for rid, i in manifest["races"].items()}, meeting, clock())
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise LocalProblem(str(exc)) from exc
-    queue = queue or colab_queue.Queue(root / "queue")
-    if (queue.root / "blocked.json").exists() or queue.items("running"):
-        _recover(queue)                # 上次中途斷咗：核實機已停先開新工
     try:
         ident = paper.submit([meeting], root, train_dir=train_dir, queue=queue, clock=clock, timeout=JOB_TIMEOUT, races=keep)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise LocalProblem(f"{type(exc).__name__}: {exc}") from exc
-    rc = colab_queue.run_job(queue, ident, CAPACITY_WAIT)
-    if (queue.root / "blocked.json").exists():
-        _recover(queue)                # 收尾停機未核實：再核實一次，仍然唔得就要出聲
+    try:
+        rc = colab_queue.run_job(queue, ident, CAPACITY_WAIT)
+    except Exception:
+        _recover(queue)
+        raise
+    _check_queue_stopped(queue)        # 回傳失敗亦要確認機已停
     job = next((j for _, j in queue.items("done") if j["id"] == ident), None)
     if job is None:
         failed = next((j for _, j in queue.items("failed") if j["id"] == ident), None)

@@ -57,28 +57,32 @@ def _valid_fit(params, model, *, win=False):
             and all(type(params.get(k)) in (int, float) and math.isfinite(params[k]) for k in fields))
 
 
-def _abilities(csv_path: Path, expected=None, *, engine=False) -> dict[int, float]:
+def _abilities(rows, expected=None, *, engine=False) -> dict[int, float]:
     """`engine=True` = 扣返新模型混合分嘅純引擎分；冇混合就同已發佈分一樣。"""
     _mp()                                        # 放好共用 scripts 路徑
-    from engine_score import engine_score
+    from engine_score import engine_score, require_complete_delta
     out: dict[int, float] = {}
-    with csv_path.open(encoding="utf-8-sig", newline="") as fh:
-        for row in csv.DictReader(fh):
-            try:
-                number = float(row["horse_number"])
-                score = float(row["ability_score"])
-                if not number.is_integer() or number <= 0 or int(number) in out or not math.isfinite(score):
-                    return {}
-                if expected is not None:
-                    horse = expected.get(int(number))
-                    if not horse or str(horse["horse_name"]).casefold().strip() != row["horse_name"].casefold().strip():
-                        return {}
-                    if (abs(float(horse["ability_score"]) - score) > .050001
-                            or int(horse["rank"]) != int(row["rank"])):
-                        return {}
-                out[int(number)] = engine_score(row) if engine else score
-            except (TypeError, ValueError, KeyError):
+    try:
+        if engine:
+            require_complete_delta(rows)
+    except (ValueError, TypeError):
+        return {}
+    for row in rows:
+        try:
+            number = float(row["horse_number"])
+            score = float(row["ability_score"])
+            if not number.is_integer() or number <= 0 or int(number) in out or not math.isfinite(score):
                 return {}
+            if expected is not None:
+                horse = expected.get(int(number))
+                if not horse or str(horse["horse_name"]).casefold().strip() != row["horse_name"].casefold().strip():
+                    return {}
+                if (abs(float(horse["ability_score"]) - score) > .050001
+                        or int(horse["rank"]) != int(row["rank"])):
+                    return {}
+            out[int(number)] = engine_score(row) if engine else score
+        except (TypeError, ValueError, KeyError):
+            return {}
     return out
 
 
@@ -93,8 +97,11 @@ def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional
     except (TypeError, ValueError):
         return {}
     try:
-        ab = _abilities(Path(csv_path), expected=expected)
-        blended = platform == "au" and _blended(Path(csv_path))
+        from engine_score import is_blended
+        with Path(csv_path).open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        ab = _abilities(rows, expected=expected)
+        blended = platform == "au" and is_blended(rows)
     except (ValueError, OSError, TypeError, csv.Error, OverflowError):
         return {}
     if expected is not None and set(ab) != set(expected):
@@ -106,20 +113,13 @@ def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional
         return calibrated(nums, [ab[n] for n in nums], params, platform, race_date)
     # 混合排名：已發佈分用混合自己嗰套校準，「原有」用純引擎嗰套，兩套唔會撈埋。
     out = _blend_probabilities(nums, [ab[n] for n in nums], params, platform, race_date)
-    engine = _abilities(Path(csv_path), expected=expected, engine=True)
+    engine = _abilities(rows, expected=expected, engine=True)
     pure = calibrated(nums, [engine[n] for n in nums], params, platform, race_date) if set(engine) == set(ab) else {}
     for n, p in out.items():
         # 計唔到「原有」就寫明唔可用；頁面唔准攞混合機率頂上
         p.update(engine_status="ok" if pure else "unavailable",
                  engine_win=pure[n]["win"] if pure else None, engine_place=pure[n]["place"] if pure else None)
     return out
-
-
-def _blended(csv_path: Path) -> bool:
-    _mp()
-    from engine_score import is_blended
-    with csv_path.open(encoding="utf-8-sig", newline="") as fh:
-        return is_blended(csv.DictReader(fh))
 
 
 def _blend_probabilities(nums, raws, params, platform, race_date):

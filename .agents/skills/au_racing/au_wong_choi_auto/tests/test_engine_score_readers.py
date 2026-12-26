@@ -118,7 +118,7 @@ def test_broken_delta_is_never_read_as_an_engine_score(tmp_path):
     assert engine_score(rows[2]) == RAW["2"]
 
 
-def _hyp_rows(tmp_path, blended):
+def _hyp_rows(tmp_path, blended, broken=None):
     """真 `collect_meeting`＋真評分表：登記 arm（`au_registered_arm`）都係行呢條路。"""
     import json
     import au_hypothesis_forward as F
@@ -126,6 +126,8 @@ def _hyp_rows(tmp_path, blended):
     snap = tmp_path / f"snap{blended}"
     snap.mkdir()
     doc = logic(blended)
+    if broken is not None:
+        doc["horses"]["2"]["python_auto"]["model_blend_delta"] = broken
     for i, h in enumerate(doc["horses"].values(), 1):
         h["python_auto"]["feature_scores"].update(jockey_score=50 + i, trainer_score=55 - i, trial_score=60 + i, preparation_score=61)
     from au_racing_engine.renderer import render_race_csv
@@ -250,3 +252,31 @@ def test_reader_uses_shared_helper(name):
     for bad in ('float(auto["ability_score"])', "float(auto['ability_score'])", '["ability_score"])', "['ability_score'])",
                 'float(score_row["final_rank_score"])', 'float(row["final_rank_score"])'):
         assert bad not in text
+
+
+def test_missing_delta_in_blended_race_is_rejected(tmp_path):
+    import csv
+    import unified_reflector_core as core
+    from engine_score import engine_ranks
+    from au_racing_engine.renderer import render_race_csv
+    path = tmp_path / 'Race_1_Auto_Scoring.csv'
+    path.write_text(render_race_csv(logic(True)), encoding='utf-8')
+    with path.open(encoding='utf-8', newline='') as f:
+        reader = csv.DictReader(f)
+        fields, rows = reader.fieldnames, list(reader)
+    rows[0]['model_blend_delta'] = ''
+    with path.open('w', encoding='utf-8', newline='') as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    parsed = {r['horse_no']: r for r in core.prediction_rows_from_csvs([path])[1]}
+    with pytest.raises(ValueError):
+        engine_ranks(parsed)
+
+
+@pytest.mark.parametrize("broken", ["", "abc"])
+def test_hypothesis_skips_incomplete_or_invalid_blended_race(tmp_path, monkeypatch, broken):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import au_hypothesis_forward as F
+    monkeypatch.setattr(F.learning_sealed_extract, "validate_sealed_extract", lambda *a, **k: (True, None, {"observed_at": "x"}))
+    assert not any(_hyp_rows(tmp_path, True, broken).values())

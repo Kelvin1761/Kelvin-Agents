@@ -98,14 +98,25 @@ def betfair_pair(bf_history: dict, sb_key: str) -> tuple[str, dict] | None:
 def top_two(folder: Path, race: int) -> list[tuple[int, str]]:
     """純引擎頭兩選：呢個測試喺混合排名之前開始，中途唔可以換揀馬方法。冇混合 = 照讀分析檔排名表。"""
     try:
-        horses = json.loads((folder / f"Race_{race}_Logic.json").read_text(encoding="utf-8"))["horses"]
+        doc = json.loads((folder / f"Race_{race}_Logic.json").read_text(encoding="utf-8"))
+        horses = doc["horses"]
         rows = {int(n): h["python_auto"] for n, h in horses.items() if isinstance(h, dict) and isinstance(h.get("python_auto"), dict)}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):      # 冇得睇有冇混合：同以前一樣讀分析檔
-        return B.top_two(folder, race)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []  # 無法核實排名來源，唔可以凍結
+    if len(rows) != len(horses) or not rows:
+        return []
     if not is_blended(rows.values()):
+        if (doc.get("python_auto_model_blend") or {}).get("applied"):
+            return []
         return B.top_two(folder, race)
-    ranks = engine_ranks(rows)
-    return [(n, str(horses[str(n)]["horse_name"]).strip()) for n in sorted(ranks, key=ranks.get)[:2]]
+    try:
+        ranks = engine_ranks(rows)
+    except (ValueError, TypeError, KeyError):
+        return []
+    try:
+        return [(n, str(horses[str(n)]["horse_name"]).strip()) for n in sorted(ranks, key=ranks.get)[:2]]
+    except (KeyError, TypeError):
+        return []
 
 
 def picks_for_meeting(folder: Path, day: str) -> list[dict]:
@@ -160,16 +171,15 @@ def freeze(picks_path: Path, *, until: str) -> int:
     if picks_path.exists():
         for line in picks_path.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
-            seen.add((r["meeting"], r["race"], r["num"]))
+            seen.add((r["meeting"], r["race"]))
     from wongchoi_paths import AU_RACING  # noqa: PLC0415
     root = Path(AU_RACING)
     added = []
     for folder in _meeting_dirs(root, until):
-        for r in picks_for_meeting(folder, folder.name[:10]):
-            k = (r["meeting"], r["race"], r["num"])
-            if k not in seen:
-                seen.add(k)
-                added.append(r)
+        rows = picks_for_meeting(folder, folder.name[:10])
+        fresh = {(r["meeting"], r["race"]) for r in rows} - seen
+        added.extend(r for r in rows if (r["meeting"], r["race"]) in fresh)
+        seen.update(fresh)
     if added:
         picks_path.parent.mkdir(parents=True, exist_ok=True)
         with picks_path.open("a", encoding="utf-8") as fh:

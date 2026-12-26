@@ -501,3 +501,20 @@ def test_au_prefilter_uncertainty_requires_all_verification(monkeypatch, tmp_pat
     with pytest.raises(P.WitnessOffline):
         P._au_sealed_atoms(tmp_path, 'meeting', 1, 1, candidates)
     assert calls == [P.AU_NEW_ATOMS]
+
+
+def test_au_detail_skips_bad_blend_race(tmp_path):
+    meeting = tmp_path / 'meeting'
+    meeting.mkdir()
+    result = meeting / 'results.json'
+    result.write_text('{}')
+    class Core:
+        def find_existing_results_file(self, *args): return result
+        def load_structured_results(self, *args): return {1: {'results': []}, 2: {'results': []}}
+        def select_prerace_snapshot(self, *args): return meeting, 'published', 'cutoff'
+        def load_prediction_rows(self, *args):
+            return {1: [{'horse_no': 1, 'ability_score': 60, 'model_blend_delta': float('nan')}],
+                    2: [{'horse_no': 2, 'ability_score': 61}]}
+    detail, recon = P.meeting_detail('au', meeting, Core())
+    assert (2, 2) in detail and (1, 1) not in detail
+    assert '1' in recon['engine_score_errors']

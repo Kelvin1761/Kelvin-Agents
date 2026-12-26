@@ -59,7 +59,7 @@ import learning_sealed_extract  # noqa: E402
 import learning_snapshot_observer as observer  # noqa: E402
 from immutable_snapshot import bounded_regular_read  # noqa: E402
 
-from engine_score import engine_score  # noqa: E402  （混合排名：紙上測試一律用純引擎分）
+from engine_score import engine_score, require_complete_delta  # noqa: E402  （混合排名：紙上測試一律用純引擎分）
 import au_h1_forward as H1  # noqa: E402  （共用：race_z、_core、_float、meeting_list、_atomic_write）
 
 CALIBRATION_SINCE = H1.CALIBRATION_SINCE
@@ -571,6 +571,11 @@ def collect_meeting(arm: Arm, meeting_dir: Path, core, weights: dict) -> tuple[l
     starts = snapshot_start_times(Path(snapshot), meeting_dir) if arm.drop_started else {}
     races = []
     for race_num in sorted(results):
+        try:
+            require_complete_delta(preds.get(race_num, []))
+        except (ValueError, TypeError):
+            info["skipped_races"] += 1
+            continue
         if int(race_num) in starts and ready >= starts[int(race_num)]:
             info["skipped_races"] += 1
             continue

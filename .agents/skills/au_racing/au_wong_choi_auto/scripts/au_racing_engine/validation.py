@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from .matrix_mapper import MATRIX_KEYS
@@ -91,7 +92,14 @@ def _validate_auto_namespace(horse_num: str, auto: dict) -> list[str]:
         time_feat += float(auto.get("people_prize_feature", 0) or 0)
         time_feat += float(auto.get("winning_time_speed_feature", 0) or 0)   # EXP-20261124-40
         time_feat += float(auto.get("lpos_adj", 0) or 0)
-        time_feat += float(auto.get("model_blend_delta", 0) or 0)   # 新模型混合試上線（D11）
+        try:
+            delta = float(auto.get("model_blend_delta", 0) or 0)
+        except (ValueError, TypeError):
+            delta = float("nan")
+        if not math.isfinite(delta):
+            errors.append(f"SCORE-004 horse {horse_num} invalid model_blend_delta")
+            delta = 0
+        time_feat += delta
         if abs(float(ability) - (expected + wet_feat + class_feat + time_feat)) > 0.06:
             errors.append(
                 f"SCORE-004 horse {horse_num} ability != clean matrix + wet_form "

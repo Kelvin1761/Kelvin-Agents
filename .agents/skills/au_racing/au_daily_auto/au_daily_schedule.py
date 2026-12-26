@@ -3078,7 +3078,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                 analysed.append(folder)
             if complete and folder is not None:
                 blended = step_model_blend(runlog, folder)      # 一定要喺封存／發佈之前
-                if blended and on_complete is None:             # 早更冇即場封存嗰步，改寫咗就要即刻補
+                if blended and runlog.data.get("mode") == "morning" and on_complete is None:  # 只有早更補逐場封存
                     seal_blended_races(runlog, folder)
             if complete and folder is not None and on_complete is not None:
                 # Publication errors must not reclassify a successful analysis.
@@ -3917,6 +3917,8 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
         per_race = per_race_map.get(folder.name)
         if per_race:
             for race_no in sorted({int(r) for r in per_race}):
+                if early:
+                    runlog._refresh_attempts.add((folder, race_no))
                 if not _race_is_future(folder, race_no):
                     continue
                 try:
@@ -4851,7 +4853,9 @@ def add_blended_races(runlog: RunLog) -> None:
 
 def seal_blended_races(runlog: RunLog, folder: Path) -> None:
     """早更補混合之後即刻封存；最後發佈前 `_check_refresh_cutoffs` 仍然會逐場核對，封唔到就唔發佈。"""
-    runlog.data.setdefault("per_race_refreshed", {}).setdefault(folder.name, race_numbers(folder))
+    per_race = runlog.data.setdefault("per_race_refreshed", {})
+    if folder.name not in per_race:
+        per_race[folder.name] = [r for r in race_numbers(folder) if _race_is_future(folder, r)]
     add_blended_races(runlog)
     try:
         step_prediction_evidence(runlog, [folder], early=True)
@@ -4890,6 +4894,8 @@ def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = Non
         result = "error"          # `used` 淨低嘅只可能係已開跑、唔准還原嗰啲
         runlog.warn(f"{folder.name}: 新模型混合出錯，照現有模型（{type(exc).__name__}: {exc}）")
     if used:
+        if runlog.data.get("mode") == "morning":
+            runlog._refresh_attempts.update((folder, r) for r in used)
         rewritten = book.setdefault("rewritten", {})
         rewritten[folder.name] = sorted(set(rewritten.get(folder.name) or ()) | set(used))
     book["seconds"] = round(book["seconds"] + time.monotonic() - started, 1)
@@ -7485,7 +7491,8 @@ def run_evening_analyse(runlog: RunLog, args, review_day: date) -> int:
 def _seal_evening_paper(runlog: RunLog, args, analysed: list[Path]) -> None:
     """紙上封存跟分析同預測證據，唔跟網站發佈成敗（2026-12-22：發佈排隊超時，55 場封存一齊冇咗）。
     預設唔封：只封今轉有成功證據收據、又冇被拒發佈嘅場次。"""
-    if (not analysed or args.skip_deploy or args.skip_analysis
+    if ((runlog.data.get("model_blend") or {}).get("cloud_unverified")
+            or not analysed or args.skip_deploy or args.skip_analysis
             or getattr(args, "skip_speed_shadow", False)):
         return
     verified = {m.get("meeting") for step in runlog.data.get("steps", [])

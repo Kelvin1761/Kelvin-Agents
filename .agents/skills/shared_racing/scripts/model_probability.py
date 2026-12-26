@@ -54,7 +54,7 @@ for _p in (str(AU_SCRIPTS), str(SHARED), str(HERE), str(REPO)):
         sys.path.insert(0, _p)
 
 import au_logloss_ruler as L  # noqa: E402
-from engine_score import engine_races, engine_ranks, is_blended  # noqa: E402,F401  （覆盤同假設判決經呢度攞）
+from engine_score import engine_races, engine_ranks, is_blended, require_complete_delta  # noqa: E402,F401
 
 WARMUP_DAYS = L.WARMUP_DAYS          # 20：同判決尺
 AU_BLEND_FROZEN = AU_SCRIPTS.parents[1] / "au_daily_auto/resources/au_tabicl_frozen.json"      # = au_racing_engine.model_blend.FROZEN_PATH
@@ -317,6 +317,10 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     date_s = meeting_dir.name[:10]
     races = []
     for race_num in sorted(results):
+        try:
+            require_complete_delta((preds or {}).get(race_num, []))
+        except ValueError:
+            continue
         scratched = set(results[race_num].get("scratched_horse_numbers") or [])
         actual = {r["horse_no"]: r for r in results[race_num].get("results") or []
                   if r.get("horse_no") and r["horse_no"] not in scratched and 0 < int(r.get("placing") or 0) < 90}
@@ -329,7 +333,7 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         rows = [{"n": n, "name": s["name"], "ability": float(s["ability"]), "pos": int(actual[n]["placing"]),
                  "sp": _float(actual[n].get("odds")), "model_id": s["model_id"],
                  # `ability` = 已發佈分；紙上測試要用 `engine_score.engine_races` 扣返混合分
-                 **({"model_blend_delta": s["model_blend_delta"]} if s.get("model_blend_delta") else {})}
+                 **({"model_blend_delta": s["model_blend_delta"]} if s.get("model_blend_delta") is not None else {})}
                 for n, s in sorted(scored.items()) if n in actual]
         # 混合分壞咗 = 分唔返純引擎，成場唔要
         if not all(math.isfinite(x.get("model_blend_delta", 0)) for x in rows):

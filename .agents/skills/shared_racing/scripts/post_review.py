@@ -232,8 +232,12 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
         ranks = {p["horse_no"]: p for p in preds.get(race_num, [])}
         if not ranks:
             continue
+        try:
+            engine = M.engine_ranks(ranks) if platform == "au" and M.is_blended(ranks.values()) else {}
+        except (ValueError, TypeError, KeyError) as exc:
+            recon.setdefault("engine_score_errors", {})[str(race_num)] = str(exc)
+            continue
         recon["detail_races"] += 1
-        engine = M.engine_ranks(ranks) if platform == "au" and M.is_blended(ranks.values()) else {}
         for n, p in ranks.items():
             horse = logic.get(n, {})
             pa = horse.get("python_auto") if isinstance(horse.get("python_auto"), dict) else {}

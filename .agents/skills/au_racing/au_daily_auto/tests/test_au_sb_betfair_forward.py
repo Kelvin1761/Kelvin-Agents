@@ -19,6 +19,8 @@ def _meeting(tmp_path, sb, bf):
     folder = tmp_path / "2026-11-21 Kembla Grange Race 1-10"
     folder.mkdir()
     (folder / "Race_5_Auto_Analysis.md").write_text(RANK)
+    (folder / "Race_5_Logic.json").write_text(json.dumps({"horses": {
+        str(n): {"python_auto": {"ability_score": score}} for n, score in [(8, 70), (3, 60), (5, 50)]}}))
     (folder / "odds_history.json").write_text(json.dumps({"5": sb}))
     (folder / "betfair_odds_history.json").write_text(json.dumps(bf))
     return folder
@@ -198,3 +200,17 @@ def test_blended_race_still_uses_the_engine_top_two(tmp_path):
     write({"8": -5.0, "3": -4.0, "5": 9.0})
     (folder / "Race_5_Auto_Analysis.md").write_text(RANK.replace("| 1 | 8 | Graffiti Tycoon |", "| 1 | 5 | Nobody |"))
     assert F.B.top_two(folder, 5)[0] == (5, "Nobody") and F.top_two(folder, 5) == [(8, "Graffiti Tycoon"), (3, "Iron Rebel")]
+
+
+def test_missing_logic_does_not_freeze_unverified_markdown(tmp_path):
+    (tmp_path / 'Race_5_Auto_Analysis.md').write_text(RANK)
+    assert F.top_two(tmp_path, 5) == []
+
+
+def test_applied_blend_with_no_deltas_cannot_fallback_to_markdown(tmp_path):
+    folder = _meeting(tmp_path, {}, {})
+    path = folder / 'Race_5_Logic.json'
+    doc = json.loads(path.read_text())
+    doc['python_auto_model_blend'] = {'applied': True}
+    path.write_text(json.dumps(doc))
+    assert F.top_two(folder, 5) == []

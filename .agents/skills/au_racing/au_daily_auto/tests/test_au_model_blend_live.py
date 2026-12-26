@@ -27,6 +27,7 @@ START = int(dt.datetime.fromisoformat(f"{DAY}T03:00:00+00:00").timestamp())
 class Log:
     def __init__(self, mode="evening"):
         self.data, self.steps, self.warnings = {"mode": mode}, [], []
+        self._refresh_attempts = set()
 
     def step(self, name, status, **detail):
         self.steps.append((name, status, detail))
@@ -550,8 +551,8 @@ def test_race_about_to_start_is_never_rewritten_again(morning, monkeypatch, seal
     assert log.steps[-1][2]["result"] == "too_close"
 
 
-@pytest.mark.parametrize("mode", ["morning", "evening"])
-def test_analyse_step_seals_blended_races_itself_only_without_a_publisher(morning, monkeypatch, mode):
+@pytest.mark.parametrize("mode,publisher", [("morning", False), ("evening", True), ("evening", False)])
+def test_analyse_step_seals_blended_races_itself_only_without_a_publisher(morning, monkeypatch, mode, publisher):
     """真排程迴圈：場次昨晚已分析好，早更補混合；晚更由 on_complete 封存。"""
     board, log = morning.board, morning.log
     log.data["mode"] = mode
@@ -561,11 +562,12 @@ def test_analyse_step_seals_blended_races_itself_only_without_a_publisher(mornin
     monkeypatch.setattr(S, "record_race_start_times", lambda *a, **k: None)
     real = S.step_model_blend
     monkeypatch.setattr(S, "step_model_blend", lambda *a, **k: order.append("blend") or real(*a, **k))
-    got = S.step_analyse_next_day(log, dt.date.fromisoformat(DAY), on_complete=(lambda _f: order.append("publish")) if mode == "evening" else None,
+    got = S.step_analyse_next_day(log, dt.date.fromisoformat(DAY), on_complete=(lambda _f: order.append("publish")) if publisher else None,
                                   discovered={"target": DAY, "planned": [{"venue": "Randwick"}], "first_starts": {}, "race_starts": {}})
     assert got == [board.folder]
     if mode == "evening":
-        assert order == ["blend", "publish"] and board.sealed == []
+        assert order == (["blend", "publish"] if publisher else ["blend"]) and board.sealed == []
+        assert not log.data.get("per_race_refreshed")
     else:
         assert order == ["blend"] and board.sealed == [(1, True), (2, True)]
 
@@ -612,3 +614,58 @@ def test_real_engine_end_to_end(tmp_path, monkeypatch):
     assert abs(sum(h["python_auto"]["model_blend_delta"] for h in after["horses"].values())) < 1e-3
     assert model_blend.LABEL in (folder / "Race_1_Auto_Analysis.md").read_text()
     assert "model_blend_delta" in (folder / "Meeting_Auto_Scoring.csv").read_text().splitlines()[0]
+
+
+def test_recover_requires_no_running_jobs():
+    queue = SimpleNamespace(recover=lambda **kw: 0, items=lambda state: [(None, {})])
+    with pytest.raises(live.StopUnverified):
+        live._recover(queue)
+
+
+def test_recover_io_error_is_unverified():
+    def broken(**kw):
+        raise OSError('cannot inspect cloud')
+    with pytest.raises(live.StopUnverified):
+        live._recover(SimpleNamespace(recover=broken))
+
+
+def test_started_rewritten_race_requires_evidence(tmp_path, monkeypatch):
+    folder = tmp_path / 'meeting'
+    log = Log('early')
+    log.data['per_race_refreshed'] = {folder.name: [1]}
+    log._refresh_attempts, log._refresh_seals, log._pending_refresh_seals = set(), {}, {}
+    log.error = lambda *args: None
+    monkeypatch.setattr(S, '_race_is_future', lambda *args: False)
+    monkeypatch.setattr(S, '_race_start_status', lambda *args, **kwargs: 'started')
+    S.step_prediction_evidence(log, [folder], early=True)
+    assert not S._check_refresh_cutoffs(log)
+
+
+def test_unverified_cloud_skips_evening_paper(monkeypatch):
+    log = Log()
+    log.data['model_blend'] = {'cloud_unverified': True}
+    log.data['steps'] = [{'step': 'prediction-evidence', 'status': 'ok', 'meetings': [{'meeting': 'm', 'prediction_id': 'x'}]}]
+    called = []
+    monkeypatch.setattr(S, 'step_au_tabicl_paper', lambda *args: called.append(True))
+    S._seal_evening_paper(log, SimpleNamespace(skip_deploy=False, skip_analysis=False), [Path('m')])
+    assert not called
+
+
+def test_existing_prediction_still_checks_unverified_cloud(card, monkeypatch):
+    assert _refresh(card) == 'updated'
+    queue = colab_queue.Queue(card.root / 'queue')
+    monkeypatch.setattr(queue, 'items', lambda state: (_ for _ in ()).throw(ValueError('bad queue')) if state == 'running' else [])
+    monkeypatch.setattr(queue, 'recover', lambda **kwargs: (_ for _ in ()).throw(ValueError('bad queue')))
+    with pytest.raises(live.StopUnverified):
+        live.refresh(card.meeting, card.root, train_dir=card.train, clock=lambda: NOW, queue=queue)
+
+
+def test_blend_seal_only_marks_rewritten_races(tmp_path, monkeypatch):
+    log = Log('morning')
+    log.data['model_blend'] = {'rewritten': {tmp_path.name: [2]}}
+    monkeypatch.setattr(S, 'race_numbers', lambda folder: [1, 2])
+    monkeypatch.setattr(S, '_race_is_future', lambda folder, race: race == 2)
+    seen = []
+    monkeypatch.setattr(S, 'step_prediction_evidence', lambda log, folders, early: seen.extend(log.data['per_race_refreshed'][tmp_path.name]))
+    S.seal_blended_races(log, tmp_path)
+    assert seen == [2]

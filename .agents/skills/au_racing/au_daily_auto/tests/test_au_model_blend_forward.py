@@ -104,6 +104,26 @@ def test_collect_reads_only_applied_races_from_prerace_snapshot(tmp_path, monkey
     assert races[0]["rows"][0] == {"n": 1, "name": "H1", "old": 59.5, "new": 61.0}
 
 
+def test_snapshot_scope_is_whole_meeting_before_sydney_cutoff(tmp_path, monkeypatch):
+    import unified_reflector_core as core
+    meeting = tmp_path / "2026-12-27 Randwick"
+    root = tmp_path / "snapshots"
+    for name, created, scope in (
+        ("evening", "2026-12-26T22:00:00+11:00", "meeting"),
+        ("morning", "2026-12-27T10:00:00+11:00", "per_race"),
+        ("late", "2026-12-27T11:31:00+11:00", "meeting"),
+    ):
+        folder = root / name
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps({"created_at": created}))
+        (folder / "Race_Snapshot_Scope.json").write_text(json.dumps({"scope": scope}))
+        (folder / "Race_1_Logic.json").write_text("{}")
+    monkeypatch.setattr(core, "prediction_snapshot_dir", lambda meeting, name: root)
+    selected, _, cutoff = core.select_prerace_snapshot(meeting, "au", required_glob="Race_*_Logic.json")
+    assert selected == root / "evening"
+    assert (cutoff.hour, cutoff.minute) == (11, 30)
+
+
 def test_tracker_registers_and_reports(tmp_path):
     test = next(t for t in tracker.FORWARD_TESTS if t.key == "model_blend_live")
     assert test.minimum == F.TARGET_RACES and test.experiment == F.EXPERIMENT_ID

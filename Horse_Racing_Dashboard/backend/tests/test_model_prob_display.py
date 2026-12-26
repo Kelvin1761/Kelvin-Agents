@@ -158,3 +158,26 @@ def test_blend_columns_with_no_change_add_nothing(tmp_path):
     lines = csv.read_text(encoding="utf-8").splitlines()
     csv.write_text("\n".join([lines[0] + ",model_blend_delta", *(x + "," for x in lines[1:])]) + "\n", encoding="utf-8")
     assert json.dumps(D.race_probabilities(csv, **kw)) == plain
+
+
+def test_missing_delta_makes_engine_probabilities_unavailable(tmp_path):
+    _, _, csv = _setup(tmp_path)
+    csv.write_text(BLENDED.replace('63.5,1,5.0,', '63.5,1,,'), encoding='utf-8')
+    got = D.race_probabilities(csv, 'au', str(tmp_path), '2026-11-26')
+    assert got and all(p['engine_status'] == 'unavailable' for p in got.values())
+
+
+def test_blended_probabilities_read_one_csv_version(tmp_path, monkeypatch):
+    _, _, csv = _setup(tmp_path)
+    csv.write_text(BLENDED, encoding='utf-8')
+    original = Path.open
+    reads = []
+    def once(path, *args, **kwargs):
+        if path == csv:
+            reads.append(path)
+            if len(reads) > 1:
+                raise FileNotFoundError('file replaced')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'open', once)
+    assert D.race_probabilities(csv, 'au', str(tmp_path), '2026-11-26')
+    assert len(reads) == 1
