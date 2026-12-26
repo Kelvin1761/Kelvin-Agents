@@ -11,8 +11,6 @@
        點解要有：2026-09-09→10-08 實測 145/1,200 場（12%）喺 10:00 早更之後先有馬退出，
        58 次係模型頭四；165 匹全部係早更之後先退出（唔係重建 bug），dashboard 一直掛住佢哋。
        同場升級（Soft 5 → Good 4）亦有 229 場喺早更之後先發生。
-       ⚠️ 唔喺 install_macos_launchd.sh 預設 LABELS —— 要人手批准先裝：
-         sed -e "s#__SCRIPT_DIR__#…#g" -e "s#__PROJECT_ROOT__#…#g" 呢個檔 > ~/Library/LaunchAgents/…plist
        用獨立 slot（12:00），唔會食咗 10:00 morning 嗰格。同 morning/evening 共用一把 flock。 -->
   <key>StartCalendarInterval</key>
   <dict>
