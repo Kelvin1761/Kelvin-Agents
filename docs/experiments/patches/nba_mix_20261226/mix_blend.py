@@ -9,7 +9,7 @@ CANDIDATES = {"market_s4": "市場＋p_s4", "market_new": "市場＋新模型",
               "market_s4_new": "市場＋p_s4＋新模型", "by_stat": "三樣一齊，逐項數各自係數"}
 # 對照：同一個結構但冇新模型。贏 p_ms4 可能只係因為重新校準，要再贏呢個先可以話係新模型嘅功勞。
 REFERENCE = {"market_new": "market_s4", "market_s4_new": "market_s4", "by_stat": "by_stat_no_new"}
-WARM_DAYS, MIN_DAYS = 10, 15
+WARM_DAYS, MIN_DAYS = 6, 15
 CLIP = (.02, .98)      # 同正式 ms2_layer 一樣
 
 
@@ -115,6 +115,10 @@ def judge(data, start=None, only=None, min_days=MIN_DAYS):
             row["reading"] = "冇新模型、只係重新校準都好過正式機率" if beats else "未見好過正式機率"
         out["candidates"][n] = row
     days = len(set(day))
+    if days < min_days:
+        for row in out["candidates"].values():
+            row["passes"] = None
+            row["reading"] = "樣本唔夠，唔判；區間只作診斷"
     winners = [n for n in names if out["candidates"][n]["passes"]] if days >= min_days else []
     out["chosen"] = min(winners, key=lambda n: out["candidates"][n]["vs_p_ms4"]["delta"]) if winners else None
     out["verdict"] = ("過關" if winners else f"樣本唔夠（得 {days} 日，要 {min_days} 日），唔判" if days < min_days else "唔過")

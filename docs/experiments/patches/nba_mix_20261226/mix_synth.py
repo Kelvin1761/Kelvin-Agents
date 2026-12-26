@@ -7,12 +7,22 @@ import numpy as np
 from scipy.special import ndtri
 
 from mix_blend import logit, sigmoid
-from mix_data import STATS, model
+from mix_data import STATS, InputError, model
 
 
 def draw(d, signal, rng, shift=0.0):
     """抽假賽果：真機率 = 正式機率 + signal ×（新模型同 p_s4 嘅分歧）。同球員、同場相關；同項多條線用同一個隨機數。"""
-    truth = sigmoid(logit(d["p_ms4"]) + shift + signal * (logit(d["p_new"]) - logit(d["p_s4"])))
+    if not 0 <= signal <= 1:
+        raise InputError("signal 必須介乎 0 同 1")
+    replacement = np.array([model.ms2_prob(s, p, n) for s, p, n in zip(d["stat"], d["price"], d["p_new"])])
+    truth = sigmoid((1 - signal) * logit(d["p_ms4"]) + signal * logit(replacement) + shift)
+    groups = {}
+    for i, key in enumerate(zip(d["date"], d["game"], d["player"], d["stat"])):
+        groups.setdefault(key, []).append(i)
+    for indices in groups.values():
+        idx = sorted(indices, key=lambda i: d["line"][i])
+        if np.any(np.diff(truth[idx]) > 1e-12):
+            raise InputError("模擬機率隨里程碑線升高而增加，唔可以模擬")
 
     def shared(*columns):
         _, inv = np.unique(np.array(["\x1f".join(x) for x in zip(*(d[c] for c in columns))]), return_inverse=True)
@@ -20,7 +30,7 @@ def draw(d, signal, rng, shift=0.0):
     minutes = shared("date", "game", "player")
     z = np.sqrt(.2) * minutes + np.sqrt(.05) * shared("date", "game") + np.sqrt(.75) * shared("date", "game", "player", "stat")
     out = dict(d, y=(z < ndtri(truth)).astype(float), truth=truth)
-    out["outcome"] = np.where(out["y"] == 1, "hit", "miss")
+    out["outcome"] = np.where(d.get("outcome", np.full(len(truth), "")) == "void", "void", np.where(out["y"] == 1, "hit", "miss"))
     if "minutes_pred" in d:
         out["minutes_actual"] = d["minutes_pred"] * np.exp(-.2 * minutes)
     return out
@@ -48,7 +58,7 @@ def legs(seed, days=30, games=6, players=14, lines=(1.1, 0.0, -1.1), signal=0.0,
 
 
 def quotes(d, probabilities, legs_per_ticket=3, margin=.88):
-    """幫兩種揀法嘅單造假「莊家 SGM 報價」。莊家只識正式機率（唔識新訊號），所以冇信號時兩邊期望一樣。"""
+    """幫兩種揀法嘅單造假「莊家 SGM 報價」。用單腳獨立乘積造價；同場相關下不保證兩組零假設期望相同，只供診斷。"""
     import mix_sgm
     book = {}
     for day in sorted(set(d["date"])):

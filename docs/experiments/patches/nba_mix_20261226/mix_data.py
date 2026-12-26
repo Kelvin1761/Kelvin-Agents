@@ -97,6 +97,8 @@ def read_csv(path, required, window="dev", columns=None):
 
 def load_legs(paths, *, sgm=False, columns=None, tolerance=1e-3):
     """[(檔案, 模式)] -> (逐欄 numpy 陣列, 計數)。任何缺值、重複、時間次序錯都會停。"""
+    if not math.isfinite(tolerance) or tolerance != 1e-3:
+        raise InputError("機率核對容差固定為 0.001")
     required = LEGS + (SGM_EXTRA if sgm else ())
     raw = [r for path, window in paths for r in read_csv(path, required, window, columns)]
     seen, kept, excluded, bad = set(), [], {}, {}
@@ -189,7 +191,7 @@ def sha(path):
 def code_sha():
     """判決程式同正式係數嘅指紋：dev 過關之後改過任何一個字，就唔准開 12 月。"""
     files = [Path(__file__).with_name(f) for f in ("mix_data.py", "mix_blend.py", "mix_sgm.py", "run.py")]
-    return hashlib.sha256("".join(map(sha, files + [NBA / "nba_engine" / f for f in ("config.json", "model.py", "banker.py", "slips/selection.py", "slips/payout.py")])).encode()).hexdigest()
+    return hashlib.sha256("".join(map(sha, files + [NBA / "nba_daily_auto/nba_bonus_sgm.py"] + [NBA / "nba_engine" / f for f in ("config.json", "model.py", "banker.py", "books.py", "slips/selection.py", "slips/payout.py", "slips/joint.py")])).encode()).hexdigest()
 
 
 def record_path():

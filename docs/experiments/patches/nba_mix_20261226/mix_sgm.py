@@ -156,6 +156,9 @@ def _report(pairs):
            "same_ticket": sum(x["current"]["id"] == x["new"]["id"] for x in pairs), "arms": {}, "new_minus_current": {}}
     if not pairs:
         return out
+    changed = [x for x in pairs if x["current"]["id"] != x["new"]["id"]]
+    informative = [x for x in changed if x["new"]["money"]["plain"] != x["current"]["money"]["plain"]]
+    out.update(changed_pairs=len(changed), informative_days=len({x["date"] for x in informative}))
     day = np.array([x["date"] for x in pairs])
     for arm in ARMS:
         t = [x[arm] for x in pairs]
@@ -170,6 +173,11 @@ def _report(pairs):
     for m in FORMULAS:     # 每張 1 注；作廢當 0，唔會因為賽後先知嘅作廢而掉走配對
         out["new_minus_current"][m] = boot(day, np.array([x["new"]["money"][m] - x["current"]["money"][m] for x in pairs]))
     return out
+
+
+def has_evidence(report):
+    # 稀疏差值檢驗及門檻未預先登記，禁止作改善判決。
+    return False
 
 
 def compare(d, new_p, book, *, start=None, legs=3, within_minutes=90, min_pairs=MIN_PAIRS, min_days=MIN_DAYS):
@@ -227,11 +235,12 @@ def compare(d, new_p, book, *, start=None, legs=3, within_minutes=90, min_pairs=
     nightly = []
     for day in sorted({x["date"] for x in pairs}):      # 退款推廣通常一日一張：各自揀自己計連退款 EV 最高嗰場
         tonight = [x for x in pairs if x["date"] == day]
-        nightly.append({"date": day, **{a: max((x[a] for x in tonight), key=lambda t: t["ev_refund"]) for a in ARMS}})
+        # 各場報價沒有共用決定截點，不能用事後已知價格比較全晚。
+        # 等共同截點及正式資格預先登記後先恢復。
     out = {"formulas": FORMULAS, "counts": dict(sorted(counts.items())), "unquoted": unquoted,
            "every_game": _report(pairs), "one_a_night": _report(nightly)}
     main = out["every_game"]
     enough = main["pairs"] >= min_pairs and main["days"] >= min_days
     out["verdict"] = ("樣本唔夠，唔判" if not enough else "有改善訊號（只可以支持開紙上測試）"
-                      if main["new_minus_current"]["plain"]["ci95"][0] > 0 else "未見改善")
+                      if has_evidence(main) and main["new_minus_current"]["plain"]["ci95"][0] > 0 else "未判：稀疏差值檢驗及門檻未登記")
     return out

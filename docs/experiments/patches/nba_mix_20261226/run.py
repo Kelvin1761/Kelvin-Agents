@@ -44,30 +44,7 @@ def power(args, columns):
 
 
 def confirm(args, columns):
-    if not args.open_december_once:
-        raise data.DecemberLocked("未加 --open-december-once：唔會讀 12 月檔")
-    dev = json.loads(Path(args.dev_result).read_text(encoding="utf-8"))
-    if dev.get("command") != "blend" or not dev.get("chosen"):
-        raise data.DecemberLocked("dev 未過關：唔准開 12 月")
-    if dev["legs_sha"] != data.sha(args.legs) or dev["code_sha"] != data.code_sha() or dev["columns"] != columns:
-        raise data.DecemberLocked("dev 檔、程式或者欄位設定喺過關之後改過：唔准開 12 月")
-    sgm = bool(args.quotes_dec)
-    required = data.LEGS + (data.SGM_EXTRA if sgm else ())
-    data.load_legs([(args.legs, "dev")], sgm=sgm, columns=columns, tolerance=args.tolerance)
-    data.header(args.legs_dec, required, columns)      # 只睇欄名，唔睇內容
-    files = [args.legs_dec]
-    if sgm:
-        data.header(args.quotes_dec, data.QUOTES)
-        files.append(args.quotes_dec)
-    record = data.open_december(args.approval, files)      # 由呢行起 12 月當已經用咗
-    d, counts = data.load_legs([(args.legs, "dev"), (args.legs_dec, "confirm")], sgm=sgm, columns=columns, tolerance=args.tolerance)
-    out, _ = blend.judge(d, data.DEC, only=dev["chosen"])
-    out.update(counts=counts, record=str(record))
-    if sgm:
-        import mix_sgm
-        book = mix_sgm.load_quotes([(args.quotes_dec, "confirm")])
-        out["sgm"] = run_sgm(d, book, dev["chosen"], args, data.DEC)
-    return out
+    raise data.DecemberLocked("確認流程暫停：待獨立覆核凍結設定、授權同開封完整性")
 
 
 def clean(x):
@@ -119,7 +96,13 @@ def main(argv=None):
         elif args.command == "confirm":
             out = confirm(args, columns)
         else:
+            if args.eval_from != "2026-11-11":
+                raise data.InputError("正式開發計分日固定為 2026-11-11")
+            if args.command == "sgm" and (args.legs_per_ticket != 3 or args.quote_within_minutes != 90):
+                raise data.InputError("SGM 固定三腳同 90 分鐘")
             d, counts = data.load_legs([(args.legs, "dev")], sgm=args.command == "sgm", columns=columns, tolerance=args.tolerance)
+            if min(d["date"]) < "2026-10-21":
+                raise data.InputError("開發期下界固定為 2026-10-21")
             if args.command == "blend":
                 out, _ = blend.judge(d, args.eval_from)
             else:
