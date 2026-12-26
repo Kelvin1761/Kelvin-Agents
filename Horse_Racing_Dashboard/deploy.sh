@@ -212,7 +212,9 @@ if [ -n "${WC_DASHBOARD_BASE_SNAPSHOT:-}" ] && [ -f "${WC_DASHBOARD_BASE_SNAPSHO
         --output-manifest "$MANIFEST_OUT"
 elif [ "${WC_ALLOW_DASHBOARD_FULL_RESCAN:-0}" = "1" ]; then
     echo "   ⚠️ 已明確允許 full corpus rescan；只應用於首次建站／人工重建"
+    # 有上一份發佈就帶埋入嚟，開跑前判過嘅精選唔會因為重建而消失
     "$PYTHON_BIN" generate_static.py \
+        ${WC_DASHBOARD_PREVIOUS_SNAPSHOT:+--previous-snapshot "$WC_DASHBOARD_PREVIOUS_SNAPSHOT"} \
         --output-html "$HTML_OUT" \
         --output-json "$JSON_OUT" \
         --output-manifest "$MANIFEST_OUT"

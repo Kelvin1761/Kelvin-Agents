@@ -835,13 +835,16 @@ def _load_matrix_details(analysis_path: Path) -> dict[int, list]:
     if not isinstance(horses, dict):
         return {}
 
+    blend = payload.get("python_auto_model_blend")
+    blended = isinstance(blend, dict) and blend.get("applied") is True
     mapping: dict[int, list] = {}
     for key, horse in horses.items():
         try:
             horse_num = int(key)
         except (TypeError, ValueError):
             continue
-        transparency = ((horse or {}).get("python_auto") or {}).get("grade_transparency") or {}
+        python_auto = (horse or {}).get("python_auto") or {}
+        transparency = python_auto.get("grade_transparency") or {}
         structured = transparency.get("rows")
         if isinstance(structured, list) and structured:
             details = []
@@ -871,6 +874,8 @@ def _load_matrix_details(analysis_path: Path) -> dict[int, list]:
                 _MATRIX_EXTRAS[(str(logic_path), horse_num)] = {
                     "adjustments": [a for a in transparency.get("adjustments") or [] if isinstance(a, dict)],
                     "raw_total": _optional_float(transparency.get("ability_score_raw")),
+                    # 版本身份：評分檔自己嘅原始分、頁面分同混合狀態，一齊讀一齊用
+                    "identity": (python_auto.get("ability_score_raw"), python_auto.get("ability_score"), blended),
                     "impact_baseline": _optional_float(transparency.get("impact_baseline")),
                     "trackwork_timeline": timeline if isinstance(timeline, dict) else None,
                 }
@@ -1455,7 +1460,14 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
     # Monte Carlo simulation table (HKJC format uses #### 📊 Monte Carlo 概率模擬)
     monte_carlo = _parse_monte_carlo_table(text)
 
+    score_version = None
+    if is_auto:
+        from services.race_snapshot import card_scores_version
+        read = [(h, matrix_extras(path, h.horse_number).get("identity") or (None, None, None)) for h in horses]
+        score_version = card_scores_version([(h.horse_number, (h.ability_score, shown), raw) for h, (raw, shown, _) in read],
+                                            "hkjc", blend_applied=all(b for _, (_, _, b) in read))
     return RaceAnalysis(
+        score_version=score_version,
         race_number=race_number,
         distance=header_info.get('distance'),
         race_class=header_info.get('race_class'),

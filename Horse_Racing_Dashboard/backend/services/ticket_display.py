@@ -6,11 +6,12 @@ import json
 import math
 import os
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .model_prob_display import REPO, SHARED, _mp, calibrated, load_params
+from .race_snapshot import card_version, score_key, score_source
 
 _ERRORS = (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError,
            ImportError, ArithmeticError, IndexError, StopIteration)
@@ -83,15 +84,38 @@ def _gap(field, region):
             "leader": first, "second": second}
 
 
+FIT_MAX_AGE_DAYS = 4
+
+
+def _not_converged(path, key):
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        return saved["status"] == "not_converged" and saved["key"] == list(key)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
 def au_fit(folder, day):
+    """今日嘅校準；朝早未計好就借最近一份（最多四日前），`borrowed_day` 寫明日期。
+
+    重計一次要兩分幾鐘，而逐日校準數幾乎唔變。只作顯示：唔寫檔，封存同紙上紀錄照舊只用當日嗰份。
+    """
     root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData/WongChoiControl")
     _au_scripts()
     from au_exotic_probability import _cache_key, _stored_fit
-    fit = _stored_fit(root / "au_exotic_lambda" / (day + ".json"),
-                      _cache_key(day, Path(folder).parent))
-    if fit is None:
-        raise ValueError("incompatible fit")
-    return fit
+    home, key = root / "au_exotic_lambda", _cache_key(day, Path(folder).parent)
+    fit = _stored_fit(home / (day + ".json"), key)
+    if fit is not None:
+        return fit
+    if _not_converged(home / (day + ".json"), key):
+        raise ValueError("fit did not converge")      # 計過但唔收斂：唔好靜靜借舊日嗰份扮冇事
+    for back in range(1, FIT_MAX_AGE_DAYS + 1):
+        old = (date.fromisoformat(day) - timedelta(days=back)).isoformat()
+        # 只係日子可以唔同；資料根同 code 指紋一定要同今日一樣
+        fit = _stored_fit(home / (old + ".json"), (old, *key[1:]))
+        if fit is not None:
+            return {**fit, "borrowed_day": old}
+    raise ValueError("incompatible fit")
 
 
 def _au_dist(field, fit, day, mid):
@@ -138,6 +162,9 @@ def _hk_dist(race, field, snap, day, start, params, fit):
                and math.isclose(float(h["ability_score"]), float(field[i]["ability_score"]), abs_tol=.005)
                for i, h in zip(ids, auto)):
         raise ValueError("model or scores differ")
+    version = card_version(race)
+    if version and score_key(dict(zip(ids, (h["ability_score_raw"] for h in auto)))) != version["key"]:
+        raise ValueError("card and snapshot come from different scoring runs")
     scores = [float(h["ability_score_raw"]) for h in auto]
     probs = calibrated(ids, scores, params, "hkjc", day)
     if set(probs) != set(ids):
@@ -326,15 +353,18 @@ def _attach_prices(race, field, dist, start, region, doc, model_time=None, *, me
     return preview(dist, quotes={}, start=start, sealed=None, fixed=fixed, hk_ranked=hk_ranked)
 
 
+QP_MIN_RUNNERS = 7      # 少過七匹馬會唔開位置 Q；歷史核對（qp_live.py）亦冇計
+
+
 def _parlay_leg(race, field, dist, order, start):
-    """The model's first pick with the chances its win and place tickets settle on."""
-    top = order[0]
-    places = 3 if len(field) >= 7 else 2
-    podium = dist["Trifecta"].items()
-    return {"race": int(race["race_number"]), "number": top, "name": field[top]["horse_name"],
+    """位置 Q 一膽兩腳，連中彩機率（同一份頭三分佈計）。"""
+    from ticket_preview import qp_banker
+    banker, legs = qp_banker(dist["QP"], sorted(field))
+    return {"race": int(race["race_number"]), "banker": banker, "legs": legs,
+            "score_source": score_source(race),
             "start_at": start.isoformat(), "field": [[n, field[n]["horse_name"]] for n in order],
-            "win": math.fsum(p for k, p in podium if k[0] == top),
-            "place": math.fsum(p for k, p in podium if top in k[:places])}
+            "qp": [dist["QP"][tuple(sorted((banker, n)))] for n in legs],
+            "any": math.fsum(p for k, p in dist["Trifecta"].items() if banker in k and set(legs) & set(k))}
 
 
 def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, card_races=None):
@@ -348,7 +378,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
     meta.pop("parlay_preview", None)
     if region not in ("au", "hkjc"):
         return
-    fit, params, mid = None, None, None
+    fit, params, mid, no_fit = None, None, None, "awaiting_fit"
     try:
         mid = _mp().model_id(region)
         if region == "hkjc":
@@ -368,10 +398,12 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
             fit = (hk_doc or {}).get("fit")
         else:
             fit = au_fit(next(iter(folders.values())), day)
-    except _ERRORS:
+    except _ERRORS as exc:
         fit = None
+        if "did not converge" in str(exc):
+            no_fit = "not_converged"
     for analyst, races in analysts.items():
-        leaders = []
+        leaders, checked = [], 0
         for race in races:
             race.pop("ticket_preview", None)
             race.pop("leader_gap", None)
@@ -420,11 +452,16 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                                 race["ticket_preview"] = {"unavailable": True, "notice": "archived"}
                                 continue
                         race.pop("au_exotic_shadow", None)
-                        race["ticket_preview"] = {"unavailable": True, "notice": "awaiting_fit"}
+                        race["ticket_preview"] = {"unavailable": True, "notice": no_fit}
                         continue
                     dist = _au_dist(field, fit, day, mid)
                 race["ticket_preview"] = _attach_prices(
                     race, field, dist, start, region, hk_doc, model_time, meta=meta, hk_ranked=hk_ranked)
+                if region == "au" and fit.get("borrowed_day"):
+                    race["ticket_preview"]["borrowed_fit_day"] = fit["borrowed_day"]
+                if region == "hkjc":
+                    # 頁面只可以照實際評分來源寫：混合冇套用就係原有模型
+                    race["ticket_preview"]["score_source"] = score_source(race)
                 if region == "hkjc" and hk_ranked:
                     # A number can be reused for a reserve. Bind the client-side
                     # six-line comparison to the entire verified field in order.
@@ -432,18 +469,23 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                         [n, field[n]["horse_name"]] for n in hk_ranked
                     ]
                     race["ticket_preview"]["hk_race"] = str(race["race_number"])
-                    leaders.append(_parlay_leg(race, field, dist, hk_ranked, start))
+                    checked += 1
+                    if len(field) >= QP_MIN_RUNNERS:
+                        leaders.append(_parlay_leg(race, field, dist, hk_ranked, start))
             except _ERRORS:
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)
                 race["ticket_preview"] = {"unavailable": True}
         # Three legs from one complete card; a partial card would silently swap picks.
+        # 小馬場照計入「核對咗」，只係冇位置 Q 可以買，唔會入選。
         runnable = [r for r in races if not r.get("abandoned")]
         numbers = {str(r.get("race_number")) for r in races}
-        if (region == "hkjc" and "parlay_preview" not in meta and leaders and len(leaders) == len(runnable)
+        if (region == "hkjc" and "parlay_preview" not in meta and leaders and checked == len(runnable)
                 and numbers == {str(n) for n in range(1, len(races) + 1)}
                 and numbers >= {str(n) for n in card_races or ()}):
-            from ticket_preview import parlay
-            ticket = parlay(leaders)
+            from ticket_preview import qp_parlay
+            ticket = qp_parlay(leaders)
             if ticket:
-                meta["parlay_preview"] = {**ticket, "analyst": analyst}
+                sources = {leg.get("score_source") for leg in ticket["legs"]}
+                meta["parlay_preview"] = {**ticket, "analyst": analyst,
+                                          "score_source": sources.pop() if len(sources) == 1 else None}

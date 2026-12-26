@@ -1,10 +1,12 @@
 """Read-only trial model display, based on the sealed forward-monitoring inputs."""
 import argparse
 from datetime import date, datetime
+from decimal import Decimal
 import json
 import math
 import os
 from pathlib import Path
+import sys
 import tempfile
 from zoneinfo import ZoneInfo
 
@@ -12,6 +14,12 @@ import hkjc_model_blend_forward as forward
 from hkjc_result_position import normalize_horse_name
 from hkjc_forward_tracker import _meetings, _results_races
 from wongchoi_paths import HK_RACING, SnapshotArchiveOffline, control_state_root
+
+_SHARED = Path(__file__).resolve().parents[2] / 'shared_racing/scripts'
+if str(_SHARED) not in sys.path:
+    sys.path.insert(0, str(_SHARED))
+
+from score_identity import score_key  # noqa: E402
 
 KEYS = ('gold', 'good_positional', 'top2_any_hit', 'champion')
 ARMS = ('new', 'current', 'blend')
@@ -29,11 +37,13 @@ def rankings(logic):
         rows = []
         for no, horse in logic['horses'].items():
             auto = horse['python_auto']
+            if any(isinstance(auto[k], bool) for k in ('ability_score_raw', 'model_blend_delta', 'model_blend_p')):
+                return None
             raw, delta, p = (float(auto[k]) for k in ('ability_score_raw', 'model_blend_delta', 'model_blend_p'))
             if not all(math.isfinite(x) for x in (raw, delta, p)) or not 0 <= p <= 1:
                 return None
             rows.append(dict(no=str(no), name=str(horse.get('horse_name') or ''), p=p,
-                             current_raw=raw-delta, blend_raw=raw))
+                             current_raw=float(Decimal(str(auto['ability_score_raw'])) - Decimal(str(auto['model_blend_delta']))), blend_raw=raw))
         if not rows:
             return None
         top = {}
@@ -62,12 +72,16 @@ def _sealed(candidates, number):
         return None
 
 
+def _positions_and_starters(result):
+    positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in result['results']}
+    withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
+    return positions, set(positions) - withdrawn
+
+
 def _outcome(logic, result):
     # _race owns completeness, withdrawal, dead heat and scoring definitions.
     paired = forward._race(logic, result)
-    positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in result['results']}
-    withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
-    starters = set(positions) - withdrawn
+    positions, starters = _positions_and_starters(result)
     numeric = {n: int(positions[n]) for n in starters if positions[n].isdigit() and int(positions[n]) > 0}
     picks = sorted(starters, key=lambda n: (-float(logic['horses'][n]['python_auto']['model_blend_p']), _number(n)))
     m = forward.race_metrics(picks, [n for n, pos in numeric.items() if pos <= 3], actual_pos=numeric)
@@ -94,15 +108,28 @@ def meeting_feed(meeting, today=None):
         for number in sorted(numbers, key=_number):
             sealed = _sealed(candidates, number)
             try:
-                logic = sealed if day < today else json.loads(current[number].read_text(encoding='utf-8'))
+                if day < today:
+                    logic = sealed
+                else:
+                    logic = json.loads(current[number].read_text(encoding='utf-8'))
                 rank = rankings(logic)
                 if rank is None:
                     continue
-                row = {'race': number, **rank}
+                # dashboard 只認原始分一樣嘅賽卡做同一版（唔出街）；舊賽日讀封存，唔同賽卡並排
+                key = score_key({h['no']: h['blend_raw'] for h in rank['horses']}) if day >= today else None
+                row = {'race': number, **rank, **({'score_key': key} if key else {})}
                 # Results always evaluated against the sealed pre-race prediction.
-                if day <= today and number in results and rankings(sealed) is not None:
+                sealed_rank = rankings(sealed)
+                if day <= today and number in results and sealed_rank is not None:
                     try:
-                        row['metrics'] = _outcome(sealed, results[number])
+                        metrics = _outcome(sealed, results[number])
+                        # 場次顯示必須同賽果採用同一個完整排名；累計仍計封存結果。
+                        row['_sealed_metrics'] = metrics
+                        _, starters = _positions_and_starters(results[number])
+                        if (starters == {h['no'] for h in rank['horses']} and all([(h['no'], h['name']) for h in sorted(rank['horses'], key=lambda h: h['rank_' + arm])]
+                               == [(h['no'], h['name']) for h in sorted(sealed_rank['horses'], key=lambda h: h['rank_' + arm])]
+                               for arm in ARMS)):
+                            row['metrics'] = metrics
                         result_rows = {str(r['horse_no']): r for r in results[number]['results']}
                         sealed_horses = sealed['horses']
                         for horse in row['horses']:
@@ -138,7 +165,7 @@ def build(root, today):
             if len(meetings) < 6:
                 meetings.append(feed)
             if forward.SINCE <= feed['date'] <= today:
-                evaluated.extend(r['metrics'] for r in feed['races'] if 'metrics' in r)
+                evaluated.extend(r['_sealed_metrics'] for r in feed['races'] if '_sealed_metrics' in r)
     except (OSError, ValueError, TypeError):
         pass
     n = len(evaluated)

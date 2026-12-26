@@ -306,6 +306,9 @@ def _analysis_files(meeting):
             files.extend(folder.glob("HKJC_Odds_History.json"))      # 獨贏／位置價
         else:
             files.extend(folder.glob("*Racecard.md"))
+            for search_dir in search_dirs:
+                files.extend(search_dir.glob("Race_*_Logic.json"))
+                files.extend(search_dir.glob("Race_*_Auto_Scoring.csv"))
             files.extend(folder.glob("odds_history.json"))
             files.extend(folder.glob("betfair_odds_history.json"))   # 落注格底 Betfair 細灰字
             if receipts := list(folder.glob("Race_*_Blend_Receipt.json")):   # 混合排名：收據同純 Logic 一齊決定名次
@@ -493,7 +496,9 @@ def _read_race_start_times(meeting):
     for folder in (getattr(meeting, "folder_paths", None) or {}).values():
         try:
             body = json.loads((Path(folder) / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))
-            starts = {str(k): int(v) for k, v in (body.get("races") or {}).items()}
+            # 一場未有時間，唔可以令全個馬場嘅時間同取消名單一齊唔見。
+            starts = {str(k): int(v) for k, v in (body.get("races") or {}).items()
+                      if type(v) in (int, float) and 0 < v < 32_503_680_000}  # 離譜時間會令頁面出唔到
             return starts, {str(n) for n in body.get("abandoned") or []}
         except (OSError, ValueError, TypeError, AttributeError):
             continue
@@ -652,6 +657,8 @@ def _upgrade_open_projections(data, *, now=None):
                 legacy = stamp.utcoffset() is None or stamp.timestamp() != start
             except (ValueError, TypeError, OverflowError, OSError):
                 legacy = True
+        if isinstance(ticket, dict) and ticket.get("borrowed_fit_day"):
+            legacy = True                   # 借用舊校準：當日嗰份計好就要換
         if region == "hkjc" and isinstance(ticket, dict) and isinstance(ticket.get("pools"), dict):
             tri = ticket["pools"].get("Trifecta")
             legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "roving_two" or not ticket.get("hk_field")
@@ -896,7 +903,16 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
                 raise ValueError(f"{meeting_key}: duplicate AU race {number}")
             seen.add(number)
             if number in locked and number in old:
-                current[index] = old[number]
+                retained = dict(old[number])
+                new_start, old_start = row.get("start_time"), retained.get("start_time")
+                if type(new_start) not in (int, float) or not math.isfinite(new_start):
+                    if type(old_start) not in (int, float) or not math.isfinite(old_start) or old_start > now:
+                        retained.pop("start_time", None)
+                elif type(old_start) not in (int, float) or not math.isfinite(old_start) or new_start < old_start:
+                    retained["start_time"] = new_start
+                if retained.get("start_time") != old_start:
+                    retained.pop("ticket_preview", None)
+                current[index] = retained
         for number, row in old.items():
             if number in locked and number not in seen:
                 current.append(row)
@@ -910,7 +926,7 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
                 if str(row["race_number"]) in cancelled:
                     fixed = dict(row, abandoned=True)
                     for field in ("watch", "start_time", "ticket_preview", "exotic_shadow",
-                                  "au_exotic_shadow", "leader_gap"):
+                                  "au_exotic_shadow", "leader_gap", "featured_pick"):
                         fixed.pop(field, None)
                     current[index] = fixed
     for number in locked:
@@ -919,6 +935,30 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
             consensus[key] = data["consensus"][key]
         elif any(str(r["race_number"]) == number for races in previous.values() for r in races):
             consensus.pop(key, None)
+
+
+def _carry_featured_back(data, html_payload):
+    """開跑後唔可以再判，所以快照要記住開跑前嘅精選結果。"""
+    for key, rendered in html_payload["races"].items():
+        for analyst, rows in rendered["races_by_analyst"].items():
+            for race, shown in zip(data["races"][key]["races_by_analyst"][analyst], rows):
+                race.pop("featured_pick", None)
+                if "featured_pick" in shown:
+                    race["featured_pick"] = shown["featured_pick"]
+
+
+def _carry_prestart_featured(previous, meeting_key, races_data):
+    """開跑前判過嘅精選（連判嗰陣嘅顯示數字）要跟住場次走；仲未開跑嘅出版時會重新判。
+
+    增量合併同人工全量重建都經呢度，`featured_picks` 再按開跑時間同首選身份決定留唔留。
+    """
+    known = {(a, str(r.get("race_number"))): r["featured_pick"]
+             for a, rows in (((previous or {}).get("races") or {}).get(meeting_key, {}).get("races_by_analyst") or {}).items()
+             for r in rows if isinstance(r, dict) and r.get("featured_pick")}
+    for analyst, rows in (races_data.get("races_by_analyst") or {}).items():
+        for race in rows:
+            if (analyst, str(race.get("race_number"))) in known:
+                race["featured_pick"] = known[analyst, str(race.get("race_number"))]
 
 
 def _merge_incremental_meeting(data, meeting_dir):
@@ -969,6 +1009,7 @@ def _merge_incremental_meeting(data, meeting_dir):
                             saved = by_number[horse["horse_number"]]
                             for field in ("market_win_odds", "market_place_odds", "market_odds_captured_at"):
                                 horse[field] = saved.get(field)
+    _carry_prestart_featured(data, meeting_key, races_data)
 
     if meeting.region == Region.AU:
         _retain_published_au_races(data, meeting_key, races_data, consensus, datetime.now().timestamp())
@@ -1439,16 +1480,31 @@ def generate_html(data):
     except (ImportError, OSError, ValueError, TypeError, RuntimeError) as exc:
         print(f"   ⚠️ 未能核對精選帳本 ({type(exc).__name__})")
         data["leader_paper"] = {domain: {"status": "unavailable"} for domain in ("au", "hkjc")}
+    # 臨場退出名單：同一次生成只讀一次 Odds.json，退款同精選用同一份，唔會一邊有一邊冇。
+    late = None
+    try:
+        from services.au_refund_export import late_scratched, refund_days
+        from wongchoi_paths import AU_RACING
+        scratch_errors = []
+        days = refund_days(AU_RACING) | {str(m.get("date")) for m in data.get("meetings") or [] if str(m.get("region", "")).lower() != "hkjc"}
+        late = late_scratched(AU_RACING, days, errors=scratch_errors)
+        if scratch_errors:
+            print(f"   ⚠️ 未能讀取退出名單：{'、'.join(scratch_errors)}")
+    except Exception as exc:  # noqa: BLE001 - optional display must not block build
+        print(f"   ⚠️ 未能讀取最新退出名單，退款同澳洲精選今次唔判 ({type(exc).__name__}: {exc})")
     # 退款優惠精選：直接由場次資料夾重建，唔經逐場 merge；失敗就標讀唔到，唔用舊日資料。
     try:
+        if late is None:
+            raise OSError("scratching list unavailable")
         from services.au_refund_export import build as export_refund
         from wongchoi_paths import AU_RACING, control_state_root
         data["au_refund"] = export_refund(AU_RACING, control_state_root() / "au_refund_pick_status.json",
-                                          tier=lambda venue: au_venue_profile(venue)["tier"])
+                                          tier=lambda venue: au_venue_profile(venue)["tier"], scratched=late)
     except Exception as exc:  # noqa: BLE001 - 紙上顯示唔可以攔發佈
         print(f"   ⚠️ 未能讀取退款優惠精選 ({type(exc).__name__}: {exc})")
         data["au_refund"] = {"status": "unavailable"}
     # Trial feed is display-only; never let its failure block the dashboard.
+    trial = au_trial = None
     try:
         daily = str(Path(__file__).resolve().parent.parent / ".agents/skills/hkjc_racing/hkjc_daily_auto")
         if daily not in sys.path:
@@ -1463,7 +1519,7 @@ def generate_html(data):
         data["hkjc_trial_model"] = {
             "totals": {"races": totals["races"], **{a: {k: totals[a][k] for k in fields} for a in arms}},
             "meetings": [{"date": m["date"], "meeting": m["meeting"], "races": [
-                {"race": r["race"], "horses": [{**{k: h[k] for k in ("no", "name", "p", "rank_new", "rank_current", "rank_blend")}, **({"result_pos": h["result_pos"]} if "result_pos" in h else {})} for h in r["horses"]],
+                {"race": r["race"], "horses": [{**{k: h.get(k) for k in ("no", "name", "p", "rank_new", "rank_current", "rank_blend")}, **({"result_pos": h["result_pos"]} if "result_pos" in h else {})} for h in r["horses"]],
                  **({"metrics": {a: {k: r["metrics"][a][k] for k in fields} for a in arms}} if "metrics" in r else {})}
                 for r in m["races"]]} for m in trial["meetings"][:6]],
         }
@@ -1500,6 +1556,25 @@ def generate_html(data):
     except Exception as exc:  # noqa: BLE001 - optional display must not block build
         print(f"   ⚠️ 未能讀取 AU 試驗模型 ({type(exc).__name__}: {exc})")
         data["au_trial_model"] = {"status": "unavailable"}
+    # 本日精選三關：用未剪裁嘅試驗資料計，頁面只收結果（原始分唔出街）。
+    try:
+        from services.featured_picks import attach as attach_featured
+        broken = attach_featured(data, hk_trial=trial, au_trial=au_trial, scratched=late)
+        if broken:
+            print(f"   ⚠️ {len(broken)} 場資料壞咗，精選判唔到：{'、'.join(broken[:5])}")
+    except Exception as exc:  # noqa: BLE001 - optional display must not block build
+        print(f"   ⚠️ 本日精選砌唔到，清走未核實結果 ({type(exc).__name__}: {exc})")
+        try:
+            from services.featured_picks import clear_unverified
+            clear_unverified(data)
+        except Exception as again:  # noqa: BLE001
+            print(f"   ⚠️ 清走精選失敗 ({type(again).__name__})")
+            for rows in ((r.get("races_by_analyst") or {}).values() for r in (data.get("races") or {}).values()):
+                for races in rows:
+                    for race in races if isinstance(races, list) else ():
+                        if isinstance(race, dict):
+                            for key in ("featured_pick", "late_scratched", "win_covers_field", "trial_same_version"):
+                                race.pop(key, None)
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.
     try:
@@ -1976,6 +2051,12 @@ def parse_args():
              "`analysis/` directory beside the HTML).",
     )
     parser.add_argument(
+        "--previous-snapshot",
+        default="",
+        help="Full rescan only: the last published dashboard-data.json, so "
+             "pre-race featured verdicts of started races are kept.",
+    )
+    parser.add_argument(
         "--drop-meeting",
         action="append",
         default=[],
@@ -2005,6 +2086,8 @@ def main():
     if args.base_snapshot and args.au_meeting_dir and args.drop_meeting:
         parser.error("--drop-meeting and --au-meeting-dir are separate passes; "
                      "run the drop first, then merge from its output")
+    if args.previous_snapshot and (args.from_snapshot or args.base_snapshot):
+        parser.error("--previous-snapshot is for a full rescan; the snapshot modes already carry verdicts")
     if args.json_only and not (args.output_json and args.base_snapshot):
         parser.error("--json-only is for incremental steps: it needs --base-snapshot and --output-json")
     if args.from_snapshot:
@@ -2019,7 +2102,12 @@ def main():
         data = collect_incremental_meetings(args.base_snapshot, args.au_meeting_dir)
     else:
         data = collect_all_data(args.cache_path)
-    
+        if args.previous_snapshot:
+            # 人工全量重建：賽卡重新收集，但開跑前判過嘅精選要由上一份發佈搬返（I11）
+            previous = load_snapshot(args.previous_snapshot)
+            for key, races_data in (data.get("races") or {}).items():
+                _carry_prestart_featured(previous, key, races_data)
+
     if args.from_snapshot or args.base_snapshot:
         _upgrade_open_projections(data)
         from services.hkjc_jackpot_display import refresh_jackpots
@@ -2072,6 +2160,7 @@ def main():
     # `races` is the one deliberate difference: the page's copy has no raw_text. A
     # hand-kept list of names here once missed hkjc_insights and lost results.
     data.update((key, value) for key, value in html_payload.items() if key != "races")
+    _carry_featured_back(data, html_payload)
 
     output_path = Path(args.output_html)
     output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -268,6 +268,7 @@ class RaceAnalysis(BaseModel):
     confidence_notice: Optional[dict] = None  # AU 可信度提示（純顯示）：大爛地「預測可信度較低」
     # AU 混合排名 chip：{label, tooltip, experiment}；冇有效收據 = None（generate_static 唔輸出）
     model_blend: Optional[dict] = None
+    score_version: Optional[dict] = None  # 逐匹原始分嘅版本身份（race_snapshot.py）
     verdict_text: Optional[str] = None  # 第三部分
     blind_spots: Optional[str] = None  # 第四部分
     analysis_type: Optional[str] = None  # classic / auto

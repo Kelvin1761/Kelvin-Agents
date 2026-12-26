@@ -15,6 +15,8 @@ for directory in (Path(__file__).resolve().parents[2], Path(__file__).resolve().
 import generate_static as generator
 from services import ticket_display, model_prob_display
 
+REAL_AU_FIT = ticket_display.au_fit      # `board` 會換走佢
+
 
 @pytest.fixture
 def board(monkeypatch, tmp_path):
@@ -211,3 +213,69 @@ def test_changed_field_cannot_carry_any_open_card_data(board, monkeypatch, chang
     generator._upgrade_open_projections(data, now=start-1)
     assert race["horses"] == before
     assert not {"ticket_preview","leader_gap","au_exotic_shadow"} & race.keys()
+
+
+def _saved(tmp_path, monkeypatch, day, code="active", **change):
+    ticket_display._au_scripts()
+    import au_exotic_probability as engine
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    monkeypatch.setattr(engine, "_cache_key", lambda d, root: (d, str(root), "active"))
+    cache = tmp_path / "au_exotic_lambda" / f"{day}.json"
+    cache.parent.mkdir(exist_ok=True)
+    record = {"key": [day, str(tmp_path), code], "status": "ok", "fit_until": "2026-12-15",
+              "lambda2": .8, "lambda3": .7, "lambda4": .6, **change}
+    cache.write_text(json.dumps(record))
+    return record
+
+
+def test_morning_borrows_the_latest_valid_calibration(tmp_path, monkeypatch):
+    older = _saved(tmp_path, monkeypatch, "2026-12-17")
+    _saved(tmp_path, monkeypatch, "2026-12-18", lambda2=None)                       # 壞咗
+    _saved(tmp_path, monkeypatch, "2026-12-19", key=["2026-12-19", "/other", "active"])  # 另一個資料根
+    before = sorted((tmp_path / "au_exotic_lambda").iterdir())
+    assert ticket_display.au_fit(tmp_path / "meeting", "2026-12-20") == {**older, "borrowed_day": "2026-12-17"}
+    assert sorted((tmp_path / "au_exotic_lambda").iterdir()) == before              # 只讀，唔寫檔
+    with pytest.raises(ValueError, match="incompatible fit"):
+        ticket_display.au_fit(tmp_path / "meeting", "2026-12-22")                   # 超過四日
+
+
+def test_calibration_from_other_code_is_never_borrowed(tmp_path, monkeypatch):
+    older = _saved(tmp_path, monkeypatch, "2026-12-17")
+    _saved(tmp_path, monkeypatch, "2026-12-19", code="old-code")
+    assert ticket_display.au_fit(tmp_path / "meeting", "2026-12-20")["borrowed_day"] == "2026-12-17" and older
+    _saved(tmp_path, monkeypatch, "2026-12-17", code="old-code")
+    with pytest.raises(ValueError, match="incompatible fit"):
+        ticket_display.au_fit(tmp_path / "meeting", "2026-12-20")
+
+
+def test_failed_calibration_is_said_out_loud_not_hidden_by_an_old_one(tmp_path, monkeypatch, board):
+    au_fit = REAL_AU_FIT
+    _saved(tmp_path, monkeypatch, "2026-12-19")
+    _saved(tmp_path, monkeypatch, "2026-12-20", status="not_converged")
+    with pytest.raises(ValueError, match="did not converge"):
+        au_fit(tmp_path / "meeting", "2026-12-20")
+    _saved(tmp_path, monkeypatch, "2026-12-20", status="not_converged", code="old-code")   # 舊 code 嘅失敗唔關今日事
+    assert au_fit(tmp_path / "meeting", "2026-12-20")["borrowed_day"] == "2026-12-19"
+    data, race, start = board
+    _saved(tmp_path, monkeypatch, "2026-12-20", status="not_converged")
+    monkeypatch.setattr(ticket_display, "au_fit", lambda *a: au_fit(tmp_path / "meeting", "2026-12-20"))
+    generator._upgrade_open_projections(data, now=start - 90)
+    assert race["ticket_preview"] == {"unavailable": True, "notice": "not_converged"}
+
+
+def test_todays_calibration_always_wins(tmp_path, monkeypatch):
+    _saved(tmp_path, monkeypatch, "2026-12-19")
+    today = _saved(tmp_path, monkeypatch, "2026-12-20", key=["2026-12-20", str(tmp_path), "active"])
+    assert ticket_display.au_fit(tmp_path / "meeting", "2026-12-20") == today
+
+
+def test_borrowed_ticket_is_labelled_then_replaced(board, monkeypatch):
+    data, race, start = board
+    fit = {"lambda2": .8, "lambda3": .7, "fit_until": "2026-12-18"}
+    monkeypatch.setattr(ticket_display, "au_fit", lambda *a: {**fit, "borrowed_day": "2026-12-19"})
+    generator._upgrade_open_projections(data, now=start - 90)
+    assert race["ticket_preview"]["borrowed_fit_day"] == "2026-12-19"
+    assert set(race["ticket_preview"]["pools"]) == {"Q", "QP", "Trifecta"}
+    monkeypatch.setattr(ticket_display, "au_fit", lambda *a: fit)
+    generator._upgrade_open_projections(data, now=start - 45)
+    assert race["ticket_preview"]["pools"] and "borrowed_fit_day" not in race["ticket_preview"]

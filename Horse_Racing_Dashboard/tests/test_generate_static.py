@@ -16,6 +16,20 @@ if str(DASHBOARD_DIR) not in sys.path:
 import generate_static  # noqa: E402
 
 
+def test_au_source_fingerprint_tracks_scoring_inputs(tmp_path):
+    meeting = SimpleNamespace(region=generate_static.Region.AU, folder_paths={"Kelvin": str(tmp_path)})
+    before = generate_static._source_fingerprint(meeting)
+    logic = tmp_path / "Race_1_Logic.json"
+    logic.write_text('{}')
+    after_logic = generate_static._source_fingerprint(meeting)
+    assert after_logic != before
+    scoring = tmp_path / "Race_1_Auto_Scoring.csv"
+    scoring.write_text('ability_score\n70\n')
+    after_scoring = generate_static._source_fingerprint(meeting)
+    assert after_scoring != after_logic
+    assert generate_static._source_fingerprint(meeting) == after_scoring
+
+
 class DropAuMeetingTests(unittest.TestCase):
     """Archiving a meeting has to be able to take it off the dashboard.
 
@@ -680,8 +694,10 @@ class PublishedAuTests(unittest.TestCase):
             generate_static._retain_published_au_races(data, "M", fresh, consensus, 100)
             self.assertEqual(consensus, {})
             got = fresh["races_by_analyst"]["K"][0]
-            self.assertEqual(got, old if start is not None else
-                             {"race_number": 1, "abandoned": True})
+            expected = {"race_number": 1, "abandoned": True} if start is None else {"race_number": 1, "watch": {"url": "prior"}}
+            if type(start) in (int, float) and start == start:
+                expected["start_time"] = start
+            self.assertEqual(got, expected)
 
     def test_cancellation_closes_all_previews_without_updating_published_picks(self):
         old = {"race_number": 1, "start_time": 200, "watch": {"url": "prior"},
@@ -764,3 +780,139 @@ def test_au_trial_feed_is_whitelisted_and_failure_is_isolated():
     def fail(root, status_file):
         raise RuntimeError('test')
     assert run(fail)[0] == {'status': 'unavailable'}
+
+
+def test_one_missing_start_time_keeps_the_rest_of_the_meeting(tmp_path):
+    (tmp_path / generate_static.RACE_START_TIMES_FILE).write_text(
+        json.dumps({"races": {"1": None, "2": 4070908800, "3": "x"}, "abandoned": [3]}))
+    meeting = SimpleNamespace(folder_paths={"Kelvin": tmp_path}, region="au")
+    assert generate_static._read_race_start_times(meeting) == ({"2": 4070908800}, {"3"})
+
+
+def _au_page_race(**extra):
+    return {"race_number": 1, "start_time": 4070908800, "horses": [{"horse_number": 1, "horse_name": "A"}], **extra}
+
+
+def _au_page(**extra):
+    race = _au_page_race(**extra)
+    data = {"meetings": [{"date": "2099-01-01", "venue": "Test", "region": "au"}], "consensus": {}, "roi": {},
+            "races": {"2099-01-01|Test": {"meeting": {}, "races_by_analyst": {"Kelvin": [race]}}}}
+    return data, race
+
+
+def test_featured_failure_is_loud_and_never_blocks_the_page(monkeypatch, capsys):
+    from services import au_refund_export, featured_picks
+    def page(**extra):
+        data, race = _au_page(**extra)
+        return generate_static.generate_html(data), capsys.readouterr().out, data, race
+    seen = {}
+    real = featured_picks.attach
+    monkeypatch.setattr(featured_picks, "attach", lambda data, **k: seen.update(k) or real(data, **k))
+    def broken(*a, **k):          # 收 keyword 先證明到係 OSError 呢條路，唔係 TypeError
+        raise OSError("x")
+    monkeypatch.setattr(au_refund_export, "late_scratched", broken)
+    html, out, data, _ = page()
+    assert html and seen["scratched"] is None and "退款同澳洲精選今次唔判" in out
+    assert data["au_refund"] == {"status": "unavailable"}          # 名單讀唔到：退款都唔用另一份
+    # 整個精選拋錯：上次發佈、未開跑嘅舊 pass 同試驗頁標記一律清走，唔可以照舊顯示
+    monkeypatch.setattr(featured_picks, "attach", broken)
+    old = {"status": "pass", "leader": 1, "leader_name": "A", "judged_at": 1, "win": .5, "gap": 4.0, "ratio": 2.0}
+    html, out, _, race = page(featured_pick=old, win_covers_field=True, trial_same_version=True)
+    assert html and "本日精選砌唔到" in out and "OSError" in out
+    assert not {"featured_pick", "win_covers_field", "trial_same_version"} & set(race)
+    # 已開跑而開跑前判過嘅紀錄照留
+    html, out, _, race = page(featured_pick=old, start_time=900)
+    assert race["featured_pick"] == old
+    monkeypatch.setattr(featured_picks, "attach", lambda *a, **k: ["2099-01-01 Test R1（TypeError）"])
+    assert "Test R1" in page()[1]
+
+
+def test_one_scratching_read_feeds_refund_and_featured(monkeypatch):
+    """同一次生成只讀一次 Odds.json；退款同精選攞同一份，唔會一邊推薦一邊剔走同一匹馬。"""
+    from services import au_refund_export, featured_picks
+    calls, seen = [], {}
+    latest = {("2099-01-01", "Test", "1"): {"1"}}
+    def read(root, days, errors=None):
+        calls.append(set(days))
+        return latest
+    def refund(*a, **k):
+        seen["refund"] = k["scratched"]
+        return {"status": "ok", "meetings": [], "board": None}
+    monkeypatch.setattr(au_refund_export, "late_scratched", read)
+    monkeypatch.setattr(au_refund_export, "build", refund)
+    monkeypatch.setattr(featured_picks, "attach", lambda data, **k: seen.setdefault("featured", k["scratched"]) and [])
+    data, _ = _au_page()
+    generate_static.generate_html(data)
+    assert len(calls) == 1 and "2099-01-01" in calls[0]
+    assert seen["refund"] is latest and seen["featured"] is latest
+
+
+def test_full_rebuild_carries_prestart_verdicts_from_the_previous_snapshot():
+    pick = {"status": "pass", "leader": 1, "leader_name": "A", "judged_at": 800}
+    previous, _ = _au_page(featured_pick=pick)
+    fresh = {"races_by_analyst": {"Kelvin": [_au_page_race(start_time=900)]}}
+    generate_static._carry_prestart_featured(previous, "2099-01-01|Test", fresh)
+    race = fresh["races_by_analyst"]["Kelvin"][0]
+    assert race["featured_pick"] == pick
+    from services.featured_picks import attach
+    attach({"meetings": previous["meetings"], "races": {"2099-01-01|Test": fresh}}, now=1000)
+    assert race["featured_pick"] == pick                  # 開跑前判過：全量重建之後照留
+
+
+def test_cancelled_race_drops_its_featured_pick():
+    pick = {"status": "pass", "leader": 1, "judged_at": 1}
+    key = "2099-01-01|Test"
+    data = {"races": {key: {"races_by_analyst": {"Kelvin": [_au_page_race(featured_pick=pick)]}}}, "consensus": {}}
+    fresh = {"races_by_analyst": {"Kelvin": [_au_page_race(abandoned=True)]}}
+    generate_static._retain_published_au_races(data, key, fresh, {}, 1000)
+    row = fresh["races_by_analyst"]["Kelvin"][0]
+    assert row["abandoned"] is True and "featured_pick" not in row
+    assert data["races"][key]["races_by_analyst"]["Kelvin"][0]["featured_pick"] == pick
+
+
+def test_featured_picks_are_carried_back_into_the_snapshot():
+    pick = {"status": "pass", "leader": 1, "judged_at": 1}
+    table = lambda *rows: {"races": {"k": {"races_by_analyst": {"Kelvin": list(rows)}}}}
+    data = table(_au_page_race(), _au_page_race(featured_pick={"status": "waiting"}))
+    generate_static._carry_featured_back(data, table(_au_page_race(featured_pick=pick), _au_page_race()))
+    one, two = data["races"]["k"]["races_by_analyst"]["Kelvin"]
+    assert one["featured_pick"] == pick and "featured_pick" not in two
+
+
+def test_au_retention_preserves_new_past_or_missing_start():
+    for new_start in (900, None):
+        old = _au_page_race(start_time=1100, featured_pick={'status': 'no', 'judged_at': 800}, ticket_preview={'start_at': 1100, 'fixed': {'price': 3}})
+        fresh_race = _au_page_race(start_time=new_start)
+        data = {'races': {'M': {'races_by_analyst': {'Kelvin': [old]}}}, 'consensus': {}}
+        fresh = {'races_by_analyst': {'Kelvin': [fresh_race]}}
+        generate_static._retain_published_au_races(data, 'M', fresh, {}, 1000)
+        row = fresh['races_by_analyst']['Kelvin'][0]
+        assert row.get('start_time') == new_start
+        assert row['featured_pick']['status'] == 'no'
+        assert 'ticket_preview' not in row
+
+
+def test_unreadable_odds_rejects_scratch_list(tmp_path, monkeypatch):
+    from services import au_refund_export
+    folder = tmp_path / '2099-01-01 Test Race 1-8'
+    folder.mkdir()
+    original = Path.read_text
+    def read(path, *args, **kwargs):
+        if path.name == 'Odds.json':
+            raise PermissionError('denied')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', read)
+    errors = []
+    assert au_refund_export.late_scratched(tmp_path, {'2099-01-01'}, errors=errors) == {}
+    assert len(errors) == 1 and str(folder) in errors[0]
+
+
+def test_au_two_start_time_anomalies_keep_known_past_start():
+    old = _au_page_race(start_time=900, featured_pick={'status': 'no', 'judged_at': 800})
+    for start in (None, 1100):
+        data = {'races': {'M': {'races_by_analyst': {'Kelvin': [old]}}}, 'consensus': {}}
+        fresh = {'races_by_analyst': {'Kelvin': [_au_page_race(start_time=start)]}}
+        generate_static._retain_published_au_races(data, 'M', fresh, {}, 1000)
+        old = fresh['races_by_analyst']['Kelvin'][0]
+    assert old['start_time'] == 900
+    assert old['featured_pick']['status'] == 'no'

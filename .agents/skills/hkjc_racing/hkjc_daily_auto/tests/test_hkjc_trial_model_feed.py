@@ -47,13 +47,29 @@ def test_rankings_ties_and_unapplied():
     assert feed.rankings(data) is None
 
 
+def test_rankings_restores_exact_decimal_gap():
+    data = logic()
+    data['horses']['1']['python_auto'].update(ability_score_raw=68.0679, model_blend_delta=2.0679)
+    data['horses']['2']['python_auto'].update(ability_score_raw=65.1872, model_blend_delta=2.1872)
+    rows = {r['no']: r for r in feed.rankings(data)['horses']}
+    assert rows['1']['current_raw'] - rows['2']['current_raw'] == 3.0
+
+
+def test_rankings_rejects_boolean_numeric_fields_without_crashing():
+    for key in ('ability_score_raw', 'model_blend_delta', 'model_blend_p'):
+        data = logic()
+        data['horses']['1']['python_auto'][key] = True
+        assert feed.rankings(data) is None
+    assert feed.rankings(logic()) is not None
+
+
 def test_past_snapshot_results_and_withdrawal(tmp_path):
     meeting = tmp_path / '2026-12-23_ShaTin'
     setup(meeting)
     before = feed.meeting_feed(meeting, '2026-12-24')['races'][0]
     assert 'metrics' not in before
     assert all('result_pos' not in h for h in before['horses'])
-    _result(meeting)
+    _result(meeting, ('2', '3', '4', '1'))
     race = feed.meeting_feed(meeting, '2026-12-24')['races'][0]
     assert race['metrics']['new']['champion']
     assert 'nll' not in race['metrics']['new']
@@ -65,6 +81,21 @@ def test_past_snapshot_results_and_withdrawal(tmp_path):
     _result(meeting, ('1', '', '3', '退出'))
     assert feed.build(tmp_path, '2026-12-24')['totals']['races'] == 0
     assert all('result_pos' not in h for h in feed.meeting_feed(meeting, '2026-12-24')['races'][0]['horses'])
+
+
+def test_today_feed_records_the_scores_it_read(tmp_path):
+    """dashboard 只認原始分一樣嘅賽卡做同一版；重寫檔案但分數冇變係同一版。"""
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    setup(meeting)
+    race = feed.meeting_feed(meeting, '2026-12-23')['races'][0]
+    data = logic()
+    assert race['score_key'] == feed.score_key({n: h['python_auto']['ability_score_raw'] for n, h in data['horses'].items()})
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps({**data, 'note': 'rewritten'}))
+    assert feed.meeting_feed(meeting, '2026-12-23')['races'][0]['score_key'] == race['score_key']
+    data['horses']['1']['python_auto']['ability_score_raw'] += 0.0001     # 改一個原始分：就係另一版
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps(data))
+    assert feed.meeting_feed(meeting, '2026-12-23')['races'][0]['score_key'] != race['score_key']
+    assert 'score_key' not in feed.meeting_feed(meeting, '2026-12-24')['races'][0]   # 舊賽日用封存，唔同賽卡並排
 
 
 def test_today_uses_current_and_empty(tmp_path):
@@ -105,3 +136,26 @@ def test_null_result_position_is_not_displayed(tmp_path):
     _result(meeting, ('1', '2', '3', None))
     horses = {h['no']: h for h in feed.meeting_feed(meeting, '2026-12-24')['races'][0]['horses']}
     assert 'result_pos' not in horses['4']
+def test_today_outcome_is_not_attached_to_a_different_ranking(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    current = setup(meeting)
+    _result(meeting, ('1', '2', '3', '4'))
+    assert 'metrics' in feed.meeting_feed(meeting, '2026-12-23')['races'][0]
+    current['horses']['1']['python_auto']['ability_score_raw'] = 200
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps(current))
+    race = feed.meeting_feed(meeting, '2026-12-23')['races'][0]
+    assert race['top4']['blend'][0] == '1'
+    assert 'metrics' not in race
+    assert feed.build(tmp_path, '2026-12-23')['totals']['races'] == 1
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps(logic()))
+    assert 'metrics' in feed.meeting_feed(meeting, '2026-12-23')['races'][0]
+
+
+def test_withdrawn_leader_cannot_be_shown_as_winner(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    setup(meeting)
+    _result(meeting, ('1', '2', '3', 'WV-A'))
+    race = feed.meeting_feed(meeting, '2026-12-23')['races'][0]
+    assert race['top4']['blend'][0] == '4'
+    assert 'metrics' not in race
+    assert feed.build(tmp_path, '2026-12-23')['totals']['races'] == 1
