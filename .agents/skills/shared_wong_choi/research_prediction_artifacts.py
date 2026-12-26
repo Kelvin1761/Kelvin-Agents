@@ -22,6 +22,7 @@ from urllib.parse import quote, unquote
 
 from .contracts import Domain
 from .evidence import ArtifactRef, EvidenceRecord, RecordKind
+from .immutable_settlement_artifacts import settlement_event_folder
 from .research_index import _Reader, _at, _encoded, _hash, _hashed, _safe
 
 _REPO = Path(__file__).resolve().parents[3]
@@ -200,6 +201,20 @@ def _resolve_bundle(refs: tuple[ArtifactRef, ...], event_id: str,
     return best, direct_invalid
 
 
+def _manifest_event_matches(record: EvidenceRecord, manifest_event: object, original: Path) -> bool:
+    """HKJC 帳用 `日期|場地`、快照用資料夾名 `日期_場地`；只認官方 ID 對應嗰個名，而且封存路徑都要係嗰個資料夾。"""
+    event_id = record.body["event_id"]
+    if manifest_event == event_id:
+        return True
+    if record.domain is not Domain.HKJC:
+        return False
+    try:
+        folder = settlement_event_folder("hkjc", event_id)
+    except ValueError:
+        return False
+    return manifest_event == folder and len(original.parts) > 3 and original.parts[-4] == folder
+
+
 def _manifest_consistent(record: EvidenceRecord, resolved: list[tuple]) -> tuple[bool, str | None]:
     manifests = [item for item in resolved if Path(item[0].path).name == "manifest.json"]
     if len(manifests) != 1 or manifests[0][3] is None:
@@ -212,7 +227,7 @@ def _manifest_consistent(record: EvidenceRecord, resolved: list[tuple]) -> tuple
     required = {"append_only", "created_at", "domain", "event_id", "files"}
     if (not isinstance(manifest, dict) or not required <= set(manifest)
             or manifest["append_only"] is not True or manifest["domain"] != record.domain.value
-            or manifest["event_id"] != record.body["event_id"]
+            or not _manifest_event_matches(record, manifest["event_id"], Path(ref.path))
             or _at(manifest["created_at"]) != _at(record.body["source_cutoff_at"])
             or record.body.get("snapshot_manifest_sha256") != ref.sha256
             or not isinstance(manifest["files"], list)):

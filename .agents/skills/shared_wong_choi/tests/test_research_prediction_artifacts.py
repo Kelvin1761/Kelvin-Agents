@@ -197,3 +197,33 @@ def test_symlinked_relocation_root_is_rejected(tmp_path):
     link.symlink_to(real, target_is_directory=True)
     with pytest.raises((ValueError, RuntimeError)):
         inspect(evidence, link)
+
+
+@pytest.mark.parametrize(("folder", "manifest_event", "ok"), [
+    ("2026-12-26_ShaTin", "2026-12-26_ShaTin", True),
+    ("2026-12-26_ShaTin", "2026-12-26_HappyValley", False),
+    ("2026-12-26_ShaTin", "2026-12-26_shatin", False),
+    ("2026-12-20_ShaTin", "2026-12-26_ShaTin", False),
+])
+def test_hkjc_ledger_and_snapshot_event_names_must_correspond_exactly(
+        tmp_path, folder, manifest_event, ok):
+    evidence = tmp_path / "evidence"
+    EvidenceStore(evidence).append(EvidenceRecord(
+        "wc:hkjc:model-release:test", RecordKind.MODEL_RELEASE, Domain.HKJC,
+        "2026-08-29T00:00:00+00:00",
+        {"release_stage": "shadow", "code_commit": "a" * 40, "evaluation_contract_version": "hkjc-v2"}))
+    snapshot = tmp_path / folder / "Prediction_Snapshots" / "20260831T000000Z-test"
+    snapshot.mkdir(parents=True)
+    logic = snapshot / "Race_1_Logic.json"
+    logic.write_text("{}")
+    (snapshot / "manifest.json").write_text(json.dumps({
+        "append_only": True, "created_at": "2026-08-31T00:00:00+00:00", "domain": "hkjc",
+        "event_id": manifest_event, "files": [{"name": logic.name, "bytes": 2,
+                                               "sha256": hashlib.sha256(b"{}").hexdigest()}]}))
+    record_prediction_decision(
+        domain=Domain.HKJC, event_id="2026-12-26|ShaTin", snapshot=snapshot, evidence_root=evidence,
+        decision_state=DecisionState.SHADOW, model_release_id="wc:hkjc:model-release:test",
+        created_at=NOW, source_cutoff_at="2026-08-31T00:00:00+00:00")
+    report = inspect_prediction_artifacts(root=evidence, domain=Domain.HKJC, as_of=NOW)
+    assert report["records"][0]["manifest_consistent"] is ok
+    assert report["records"][0]["snapshot_bundle_verified"] is ok
