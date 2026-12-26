@@ -141,3 +141,64 @@ EXP-20261226-01 草稿另外記錄，SGM 合成資料約 150 對、真差 +0.10u
 4. 任何正式換腳、改機率或者真錢決定，另交 Kelvin。
 
 **本次只讀，冇改任何檔案，冇開 holdout、冇跑真賽果比較或功效模擬，冇啟動紙上測試、排程或發訊息。** 上述數字來自已有紀錄，程式問題係靜態核對所得，未經執行驗證。
+# 必讀：第二位獨立審查嘅必改項（資料）
+
+審查完。核對咗 `AGENTS.md`、`nba_bonus_sgm.py`、`nba_bet_return_job.py`、`banker.py`、`legs.py` 同 `slips/`。設計入面講嘅草稿 `mix_sgm.py`、`build_legs.py`、外置碟 `join.py` 都唔喺呢個 worktree，所以佢哋嘅行號我冇核到，下面亦冇寫。
+
+## 設計引述核對
+
+- **對：** 正式流程低過 2 倍就跳過（`nba_bonus_sgm.py:122-125`，門檻見 `books.py:15`）。
+- **對：** `build27.py:28` 先篩實際上陣分鐘 >0，而且係逐行行當日 box score 砌嘢（`:63`）。`:82` 嘅註解寫「唔用賽後分鐘篩」，但係同 `:28` 自相矛盾。
+- **對：** `allowed()` 只限同一球員唔重複、同隊得分最多兩腳、助攻最多一腳（`banker.py:88-93`）。
+
+## 發現（按嚴重度）
+
+**P1-1｜正式 A 嘅三腳候選會受 Ladbrokes 影響**
+- 觸發條件一：某場 Ladbrokes 抓價失敗或者配唔到。`nba_bet_return_job.py:98-100` 會將嗰場傳入 `excluded_tags`，`nba_bonus_sgm.py:68-70` 就連 Sportsbet 三腳都一齊跳埋。
+- 觸發條件二：四腳搵唔到 Ladbrokes 嘅組合，`:110` 會記成 `ladbrokes_unavailable`，然後 `:139-143` 用 `exclude_failed_games` 剷走同場嘅三腳。
+- 後果：設計話「唔混入 Ladbrokes」，但「完整正式 A」嘅候選池其實由 Ladbrokes 有冇價決定。
+
+**P1-2｜B 缺值時會靜靜用返 A 嘅機率**
+- `selection.py:39`：`frozen.get(..., leg.p_final)`。B 嗰份機率表冇某條腳，就自動用 A 嘅 `p_final` 頂上。
+- 後果：B 變成新舊模型混埋，「共同候選池」同「新模型缺值令候選消失」都量唔到。B 一定要用冇 fallback 嘅版本。
+
+**P1-3｜「Bonus」喺 code 同設計入面意思唔同**
+- Code 嘅 `ev_bonus` 同 `roi()['bonus']` 係「退款當 0.7 計」，`'cash'` 係「退款當 1 計」（`nba_bonus_sgm.py:32-33`、`:223-225`）。
+- 設計嘅 Bonus Bet 係「贈注、唔退本金」，即 \((O-1)P_3\)。`payout.py:4-21` 根本冇呢個計法。
+- 後果：評估器如果直接沿用 `roi()`，「Bonus Bet」一欄其實係 Bet Return，另外仲多咗一個未登記嘅 `cash` 指標。
+
+**P1-4｜正式紀錄冇逐場候選，主判嘅 A 冇得由舊紀錄重建**
+- `return_day` 每晚只揀一張 `ev_bonus` 最高嘅單（`selection.py:56-57`）。`freeze` 只存 `picks`（`nba_bonus_sgm.py:145-147`、`:160`），逐場嘅 `candidates` 冇存低。
+- 後果：主判係「每場一張 B−A」，A 都要新開 shadow 逐場封存，唔可以用 `bet_return_sgm_records.jsonl`。
+
+**P2-1｜A 實際用嘅機率唔一定係 `p_ms4`**
+- `legs.py:77-88`：某條腳冇 `p_ms4`，就逐條跌落 `p_ms3`、`p_ms2`、`p_ms`，最後用 `p_c`。
+- 後果：I240 用「贏 `p_ms4`」做開工條件，但 K168 嘅 A 係幾套公式混用，I240 嘅結論未必搬得過嚟。要另報 A 入面非 m3 腳嘅比例。
+
+**P2-2｜「只換機率」其實只係換排序**
+- 入唔入候選池仍然由 A 嘅欄位決定：要有 `p_c`、命中率過關（`banker.py:68-79`），助攻門檻仲用舊 `p_s − market`（`:52`）。
+- 後果：A 冇 `p_c` 嘅腳，B 有值都用唔到。設計要明寫 K168 只量「排序貢獻」。
+
+**P2-3｜「低過 2 倍」同「報價失敗」喺 `reasons` 撈埋一齊**
+- 低過 2 倍係喺 `try` 入面 raise（`:125`），被 `:133-135` 接住，再加 `quote_failed`。
+- 後果：逐場嘅 `game_reasons` 仲分得開，但每晚嘅 `reasons` 分唔開，同設計要求「分開記錄」唔夾。
+
+**P2-4｜「決策後 90 分鐘內第一個有效報價」現有 code 冇做**
+- `validate_quote` 只檢查係咪開賽前收到（`pricing.py:66-67`）。
+- 而且每場只問一次價、逐場順序問（`nba_bonus_sgm.py:104-135`），做唔到「A、B 同時問價」。要另寫。
+
+**P2-5｜功效預估冇用指定工具**
+- `AGENTS.md:412` 規定開實驗前用 `shared_racing/scripts/power_precheck.py`（合約 §6）。設計只講自己做模擬，冇講用呢個工具，亦冇講夠唔夠 PASS ≥50% 呢條線。
+
+## 必改項
+
+1. A、B 都由獨立嘅 Sportsbet 三腳 shadow 產生，同 Ladbrokes 抓價脫鈎（P1-1）。
+2. B 用唔准 fallback 去 `leg.p_final` 嘅揀腳函數，缺值就排除兼記錄（P1-2）。
+3. 寫死三種回報嘅欄位名同公式，唔沿用 `roi()` 嘅 `bonus`／`cash` 命名，另外加 \((O-1)P_3\) 嘅實作（P1-3）。
+4. 兩邊逐場封存候選、組合同報價，主判唔准用現有每晚一張嘅紀錄（P1-4）。
+5. 登記 A 嘅機率公式組成，同埋「只量排序貢獻」嘅範圍（P2-1、P2-2）。
+6. 原因碼分開記低過 2 倍同報價失敗；實作 90 分鐘報價窗同兩邊同時問價（P2-3、P2-4）。
+7. 用 `power_precheck.py` 定 N，訊號理想都 PASS <50% 就唔開（P2-5）。
+8. 登記前另外核對冇喺呢度驗到嘅 `join.py:19-23`、`build_legs.py:56`、`mix_sgm.py`。
+
+全程只讀，冇改任何檔案，冇跑任何嘢。
