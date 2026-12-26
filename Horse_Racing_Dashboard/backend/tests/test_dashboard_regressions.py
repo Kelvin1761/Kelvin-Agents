@@ -31,7 +31,7 @@ def test_nba_dnp_player_prop_settles_as_void():
     leg = _settle_nba_leg(
         {
             "players": [
-                {"name": "Player A", "minutes": "PT0M", "pts": 0}
+                {"name": "Player A", "minutes": "PT0M", "pts": 0, "comment": "DNP"}
             ]
         },
         {"player": "Player A", "stat": "PTS", "line": 10, "odds": 1.7},
@@ -280,3 +280,11 @@ def test_audit_numbers_date_and_venue_reproduction():
     bets = [{'venue': v, 'status': 'lost', 'stake': 1, 'net_profit': -1}
             for v in ('Sandown', 'Sandown Lakeside')]
     assert {row['name'] for row in compute_side_roi(bets)['by_venue']} == {'Sandown', 'Sandown Lakeside'}
+
+
+def test_nba_zero_minutes_with_activity_is_not_void():
+    player = {"name": "Player A", "minutes": "0:00", "ast": 0, "stl": 1}
+    leg = {"player": "Player A", "stat": "AST", "line": 4.5}
+    assert _settle_nba_leg({"players": [player]}, leg, "results.json")["status"] == "lost"
+    player.pop("stl")
+    assert _settle_nba_leg({"players": [player]}, leg, "results.json") is None

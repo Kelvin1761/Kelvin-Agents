@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents" / "skills
 from nba_game_void import combo_outcome, game_void_reason
 from nba_results_brief import EVIDENCE_ARCHIVE_FROM, results_brief_bytes_by_sha
 from nba_daily_auto import nba_market_ledger
+from nba_reflector.scripts.verify_props_hits import participation
 
 
 SETTLED_MAP = {
@@ -293,24 +294,6 @@ def _canonical_nba_team(value: Any) -> str:
     return aliases.get(abbreviation, abbreviation)
 
 
-def _nba_minutes(value: Any) -> Optional[float]:
-    if value in (None, ""):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value).strip().upper()
-    iso = re.fullmatch(r"PT(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?", text)
-    if iso:
-        return float(iso.group(1) or 0) + float(iso.group(2) or 0) / 60
-    clock = re.fullmatch(r"(\d+):(\d+(?:\.\d+)?)", text)
-    if clock:
-        return float(clock.group(1)) + float(clock.group(2)) / 60
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
 def _settle_nba_leg(game: Dict[str, Any], leg: Dict[str, Any], results_name: str) -> Optional[Dict[str, Any]]:
     player_name = str(leg.get("player") or "")
     stat = str(leg.get("stat") or "")
@@ -326,8 +309,10 @@ def _settle_nba_leg(game: Dict[str, Any], leg: Dict[str, Any], results_name: str
     )
     if not player:
         return None
-    minutes = _nba_minutes(player.get("minutes"))
-    if minutes is not None and minutes <= 0:
+    played, _void_reason = participation(player, game)
+    if played == "unconfirmed":
+        return None
+    if played == "dnp":
         return {
             "selection": leg.get("selection") or "",
             "market": leg.get("market") or f"Player {stat}",

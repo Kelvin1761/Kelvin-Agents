@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -70,7 +71,7 @@ def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
     pending = [
         str(game.get("game_id") or "?")
         for game in games
-        if "final" not in str(game.get("status") or "").lower() and not game_void_reason(game)
+        if not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", str(game.get("status") or "").strip(), re.I) and not game_void_reason(game)
     ]
     if pending:
         return False, "games_not_final:" + ",".join(pending)
@@ -166,6 +167,13 @@ def main() -> int:
             "Missing results-backed training artifacts; keeping the live folder in place.",
         )
 
+    report_names = [p.name for pattern in ("Game_*_Full_Analysis.md", "Game_*_Full_Analysis.txt")
+                    for p in source.glob(pattern)]
+    results_ready, results_reason = results_are_final(results_path, report_names=report_names)
+    if not results_ready:
+        return emit("archive_skipped", analysis_date,
+                    f"Results not final ({results_reason}); keeping the live folder.")
+
     verification_complete, verification_reason = verification_is_complete(
         verification_path,
         allow_empty=valid_no_bet,
@@ -176,6 +184,11 @@ def main() -> int:
             analysis_date,
             f"Verification incomplete ({verification_reason}); keeping the live folder in place.",
         )
+
+    # Only formal combos (verification above) gate the archive.  Observation legs
+    # (model_obs / ou_model_obs / sgm_obs ...) can stay unresolvable forever (name
+    # aliases, G-League stints), so they are reported, never allowed to block.
+    warnings = ledger_pending_warnings(analysis_date, results_path)
 
     settlement_output = source / f"Dashboard_Settlement_Proposal_{analysis_date}.json"
     try:
@@ -198,7 +211,17 @@ def main() -> int:
             f"Settlement proposal exited with code {exc.returncode}; keeping live folder.",
         )
 
-    return _archive(source, destination, analysis_date)
+    return _archive(source, destination, analysis_date, **({"warnings": warnings} if warnings else {}))
+
+
+def ledger_pending_warnings(analysis_date: str, results_path: Path) -> list[str]:
+    try:
+        from nba_daily_auto import nba_market_ledger
+        preview = nba_market_ledger.settle(analysis_date, results_path, dry_run=True)
+    except Exception as exc:  # diagnostics only; never blocks the post-game chain
+        return [f"market_ledger_preview_failed:{type(exc).__name__}"]
+    pending = int(preview.get("pending") or 0)
+    return [f"market_ledger_observation_legs_pending:{pending}"] if pending else []
 
 
 EVIDENCE_DIR = "_prediction_snapshots"
@@ -215,7 +238,7 @@ def _is_live(folder: Path) -> bool:
     return not (shell and any(NBA_ANALYSIS.glob(f"{folder.name}*")))
 
 
-def _archive(source: Path, destination: Path, analysis_date: str, **extra: str) -> int:
+def _archive(source: Path, destination: Path, analysis_date: str, **extra: object) -> int:
     NBA_ANALYSIS.mkdir(parents=True, exist_ok=True)
     final_destination = destination
     if final_destination.exists():
@@ -244,7 +267,7 @@ def _archive(source: Path, destination: Path, analysis_date: str, **extra: str) 
     )
 
 
-def emit(status: str, analysis_date: str, message: str, **extra: str) -> int:
+def emit(status: str, analysis_date: str, message: str, **extra: object) -> int:
     print(json.dumps({"status": status, "analysis_date": analysis_date, "message": message, **extra}, ensure_ascii=False))
     return 0 if status in {"skipped", "archived", "archive_skipped"} else 1
 

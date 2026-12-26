@@ -8,7 +8,7 @@ import re
 from nba_game_void import game_void_reason
 from nba_daily_auto.nba_bonus_sgm import REFUND
 from nba_schedule import canonical_team_abbr
-from nba_reflector.scripts.verify_props_hits import get_player_actual, parse_minutes, compute_actual_value, normalize_stat
+from nba_reflector.scripts.verify_props_hits import get_player_actual, compute_actual_value, normalize_stat, participation, NO_STATS_VOID_REASON
 
 from .ledger import evidence_hash
 from .payout import profit
@@ -169,10 +169,11 @@ def settle(decision, evidence, as_of):
                     player = None
                     pending_reason = 'player_team_mismatch_or_missing'
                 if player:
-                    minutes = parse_minutes(player.get('minutes'))
-                    if minutes is not None and minutes <= 0:
+                    played, void_reason = participation(player, game, now=as_of)
+                    if played == 'dnp':
                         state = 'void'
-                    elif minutes is None or not math.isfinite(minutes):
+                        pending_reason = void_reason
+                    elif played == 'unconfirmed':
                         pending_reason = 'minutes_missing_or_invalid'
                     else:
                         market = leg.get('stat') or leg.get('market') or ''
@@ -204,7 +205,7 @@ def settle(decision, evidence, as_of):
         results.append({'player': leg.get('player'), 'market': leg.get('stat') or leg.get('market'),
                         'line': leg.get('ou_line') if kind == 'featured' else leg.get('line'),
                         'side': leg.get('side') or 'over', 'state': state, 'actual': actual,
-                        **({'reason': pending_reason} if state == 'pending' else {})})
+                        **({'reason': pending_reason} if state == 'pending' or (state == 'void' and pending_reason == NO_STATS_VOID_REASON) else {})})
     states = [r['state'] for r in results]
     if not states:
         state = 'pending'

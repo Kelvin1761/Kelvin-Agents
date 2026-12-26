@@ -26,7 +26,10 @@ import json
 import re
 import io
 import glob
+import math
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 NBA_SKILL_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(NBA_SKILL_DIR))
@@ -118,29 +121,18 @@ def compute_actual_value(player_stats, stat_key):
     """Compute actual value for a given stat key from box score."""
     stat = normalize_stat(stat_key)
 
-    direct_stats = {
-        'pts': player_stats.get('pts', 0),
-        'reb': player_stats.get('reb', 0),
-        'ast': player_stats.get('ast', 0),
-        'fg3m': player_stats.get('fg3m', 0),
-        'stl': player_stats.get('stl', 0),
-        'blk': player_stats.get('blk', 0),
-        'tov': player_stats.get('tov', 0),
-    }
-
-    combo_stats = {
-        'pra': direct_stats['pts'] + direct_stats['reb'] + direct_stats['ast'],
-        'pr': direct_stats['pts'] + direct_stats['reb'],
-        'pa': direct_stats['pts'] + direct_stats['ast'],
-        'ra': direct_stats['reb'] + direct_stats['ast'],
-        'sb': direct_stats['stl'] + direct_stats['blk'],
-    }
-
-    if stat in direct_stats:
-        return direct_stats[stat]
-    if stat in combo_stats:
-        return combo_stats[stat]
-    return None
+    fields = {
+        'pts': ('pts',), 'reb': ('reb',), 'ast': ('ast',), 'fg3m': ('fg3m',),
+        'stl': ('stl',), 'blk': ('blk',), 'tov': ('tov',),
+        'pra': ('pts', 'reb', 'ast'), 'pr': ('pts', 'reb'),
+        'pa': ('pts', 'ast'), 'ra': ('reb', 'ast'), 'sb': ('stl', 'blk'),
+    }.get(stat)
+    if not fields:
+        return None
+    values = [player_stats.get(field) for field in fields]
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) for value in values):
+        return None
+    return sum(values)
 
 
 SIDECAR_SUFFIX = '.market_legs.json'
@@ -200,7 +192,52 @@ def extract_legs_from_report(report_path):
     return legs
 
 
-def verify_legs(legs, game_result):
+def player_has_activity(player):
+    return any(isinstance(player.get(key), (int, float)) and not isinstance(player[key], bool) and player[key] != 0
+               for key in ("pts", "reb", "ast", "fg3m", "fgm", "fga", "ftm", "fta", "stl", "blk", "tov", "pf", "plus_minus"))
+
+
+# A listed player with zero/unknown minutes, no stats and no DNP comment may be a
+# late box score or a real 0:00 cameo.  Wait this long after tip-off for ESPN to
+# fill it in, then void (refund) with a recorded reason instead of pending forever.
+NO_STATS_VOID_REASON = 'zero_minutes_no_stats_48h'
+NO_STATS_GRACE = timedelta(hours=48)
+
+
+def _no_stats_deadline_passed(game, now=None):
+    game = game or {}
+    tip = None
+    try:
+        tip = datetime.fromisoformat(str(game.get('original_start_time') or '').replace('Z', '+00:00'))
+        if tip.tzinfo is None:
+            tip = None
+    except ValueError:
+        tip = None
+    if tip is None:
+        try:  # no sealed tip: the end of the Sydney game day is a safe upper bound
+            day = date.fromisoformat(str(game.get('sydney_date') or ''))
+        except ValueError:
+            return False
+        tip = datetime.combine(day + timedelta(days=1), datetime.min.time(), ZoneInfo('Australia/Sydney'))
+    return (now or datetime.now(timezone.utc)) >= tip + NO_STATS_GRACE
+
+
+def participation(player, game=None, *, now=None):
+    """('played' | 'dnp' | 'unconfirmed', void_reason) — the one DNP rule for every settler."""
+    minutes = parse_minutes(player.get('minutes'))
+    if minutes is not None and not math.isfinite(minutes):
+        minutes = None
+    activity = player_has_activity(player)
+    if (minutes is None or minutes <= 0) and not activity and not player.get('comment'):
+        if _no_stats_deadline_passed(game, now):
+            return 'dnp', NO_STATS_VOID_REASON
+        return 'unconfirmed', None
+    if minutes is not None and minutes <= 0 and not activity:
+        return 'dnp', None
+    return 'played', None
+
+
+def verify_legs(legs, game_result, *, now=None):
     """Verify each leg against actual game results."""
     from nba_game_void import game_void_reason
     verified = []
@@ -209,6 +246,10 @@ def verify_legs(legs, game_result):
         return [{**leg, 'game': game_result.get('final_score', '?'), 'status': '↩️ VOID_GAME',
                  'actual': None, 'margin': None, 'cleared': None, 'outcome': 'void',
                  'void_reason': reason} for leg in legs]
+    status = str(game_result.get('status') or '').strip()
+    if not re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', status, re.I):
+        return [{**leg, 'status': '⚠️ GAME_NOT_FINAL', 'actual': None,
+                 'margin': None, 'cleared': None} for leg in legs]
     players = game_result.get('players', [])
 
     for leg in legs:
@@ -227,14 +268,20 @@ def verify_legs(legs, game_result):
             verified.append(result)
             continue
 
-        minutes = parse_minutes(player_stats.get('minutes'))
-        if minutes is not None and minutes <= 0:
+        played, void_reason = participation(player_stats, game_result, now=now)
+        if played == 'unconfirmed':
+            result.update(status='⚠️ MINUTES_UNCONFIRMED', actual=None, margin=None, cleared=None)
+            verified.append(result)
+            continue
+        if played == 'dnp':
             result['status'] = '↩️ VOID_DNP'
             result['actual'] = None
             result['minutes'] = player_stats.get('minutes')
             result['margin'] = None
             result['cleared'] = None
             result['outcome'] = 'void'
+            if void_reason:
+                result['void_reason'] = void_reason
             verified.append(result)
             continue
 
