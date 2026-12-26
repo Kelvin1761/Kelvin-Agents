@@ -133,7 +133,7 @@ def run(control, repo, dry_run=False):
                 worker.mark_saved(incident, sha, control=control, allow_saving=True)
                 try:
                     notify(f"🔧 自動維修完成（唔使你跟進）\n問題：{record.get('label')}\n修正後：{expected[:300]}\n"
-                           f"已通過測試同兩重覆核並上線；之後 24 小時會自動驗證，重現先再搵你。版本 {sha[:8]}")
+                           f"已通過測試同兩重覆核並{'merge，等自動更新' if release.get('activation') == 'awaiting_self_update' else '上線'}；之後 24 小時會自動驗證，重現先再搵你。版本 {sha[:8]}")
                 except Exception as exc:  # noqa: BLE001 — 已經上線，通知失敗唔可以當保存失敗
                     print('notify failed: ' + str(exc), file=sys.stderr)
                 return {'status': 'saved', 'incident_id': incident, 'commit': sha}

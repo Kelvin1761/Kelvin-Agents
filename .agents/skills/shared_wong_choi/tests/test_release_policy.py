@@ -247,3 +247,7 @@ def test_dashboard_only_release_updates_all_automatic_publishers() -> None:
     assert plan["dashboard_deploy"] is True
     assert plan["production_sync_domains"] == ["au", "hkjc", "nba", "tennis"]
     assert plan["manual_required"] is False
+
+@pytest.mark.parametrize("path", ["job_freshness.py", "self_repair.py", "wongchoi_self_update.py"])
+def test_core_runtime_scripts_have_production_targets(path):
+    assert set(activation_plan([f".agents/scripts/{path}"])["production_sync_domains"]) == {"au", "hkjc", "nba", "tennis"}

@@ -14,7 +14,11 @@ from shared_wong_choi.release_manager import ReleaseError, prepare_release
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> Path:
+def repo(tmp_path: Path, monkeypatch) -> Path:
+    # 唔好讀本機真 launchd／真排程鎖：生產根指去臨時位，等排程嘅邏輯另有測試。
+    monkeypatch.setattr(release_automation, "production_roots", lambda: {"nba": tmp_path / "production"})
+    monkeypatch.setattr(release_automation, "_wait_for_schedules", lambda domains, roots: {
+        "waited_seconds": 0.0, "still_running": [], "unknown_locks": []})
     return repo_fixture.__wrapped__(tmp_path)
 
 
@@ -27,10 +31,12 @@ def enable(repo: Path) -> None:
     git(repo, "push", "origin", "main")
 
 
-def release(repo: Path, *, notify: bool = False) -> dict:
-    (repo / "engine.py").write_text("VALUE = 1\n")
+def release(repo: Path, *, notify: bool = False,
+            path: str = ".agents/skills/nba/scripts/nba_engine.py") -> dict:
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("VALUE = 1\n")
     return prepare_release(
-        repo, paths=["engine.py"], message="fix: engine",
+        repo, paths=[path], message="fix: engine",
         expected_results=["Avoid missing runner history"],
         state_root=repo.parent / "state" / "releases", notify=notify,
     )
@@ -92,6 +98,90 @@ def test_missing_production_roots_blocks_before_merge(repo, monkeypatch):
     assert result["automation_status"] == "blocked"
     assert "nba" in result["error"]
     assert git(repo.parent / "remote.git", "rev-parse", "main") == base
+
+
+def test_release_without_sync_targets_merges_but_never_claims_activation(repo, monkeypatch):
+    """覆核甲項：只改 colab_queue.py 冇同步目標，照舊 merge，靠自動更新追上，但唔可以報已啟用。"""
+    from shared_wong_choi import release_manager
+    enable(repo)
+    messages = []
+    monkeypatch.setattr(release_manager, "_notify",
+                        lambda repo, message, **kwargs: messages.append(message) or {"ok": True})
+    def must_not_activate(*args, **kwargs):
+        raise AssertionError("no sync target must not run activation")
+    monkeypatch.setattr(release_activation, "activate_release", must_not_activate)
+    result = release(repo, notify=True, path=".agents/scripts/colab_queue.py")
+    assert result["status"] == "merged" and result["automation_status"] == "completed"
+    assert result["activation"] == "awaiting_self_update" and "等自動更新" in result["activation_note"]
+    assert git(repo.parent / "remote.git", "rev-parse", "main") == result["commit"]
+    assert "等自動更新" in messages[-1] and "發佈完成" not in messages[-1] and "succeeded" not in messages[-1]
+    events = ReleaseEventStore(repo.parent / "state" / "release-events").list(result["release_id"])
+    assert not any(e["event_type"].startswith("activation_") for e in events)
+
+
+@pytest.mark.parametrize("when", ["queued", "gate"])
+def test_rejection_during_auto_approval_stops_the_push(repo, monkeypatch, when):
+    """審計第 2 項：排隊或跑閘期間拒絕，唔可以之後照批准兼 push main。"""
+    from shared_wong_choi.release_approval import reject_release
+    enable(repo)
+    base = git(repo, "rev-parse", "origin/main")
+    state = repo.parent / "state"
+    if when == "queued":
+        from contextlib import contextmanager
+        real_lock = release_automation._queued_release_lock
+
+        @contextmanager
+        def lock_then_reject(state_root, *, manifest):
+            reject_release(repo, state_root, selector=manifest["commit"], actor="telegram:kelvin",
+                           reason="排隊期間拒絕", notify=False)
+            with real_lock(state_root, manifest=manifest) as waited:
+                yield waited
+        monkeypatch.setattr(release_automation, "_queued_release_lock", lock_then_reject)
+    else:
+        real_gate = release_approval._run_gate_in_clean_clone
+
+        def gate_then_reject(source, commit, check):
+            receipt = real_gate(source, commit, check)
+            reject_release(repo, state, selector=commit, actor="telegram:kelvin", reason="跑閘期間拒絕", notify=False)
+            return receipt
+        monkeypatch.setattr(release_approval, "_run_gate_in_clean_clone", gate_then_reject)
+    result = release(repo)
+    assert result["automation_status"] == "blocked" and result["status"] == "rejected"
+    assert git(repo.parent / "remote.git", "rev-parse", "main") == base
+    events = ReleaseEventStore(state / "release-events").list(result["release_id"])
+    assert "approval_granted" not in [e["event_type"] for e in events]
+
+
+def test_rejection_waits_for_an_approval_already_pushing(repo, monkeypatch):
+    """拒絕撞正批准 push 緊：要等 push 記錄完先睇狀態，唔可以喺已 merge 嘅版本記拒絕。"""
+    import threading
+    from shared_wong_choi.release_approval import reject_release
+    enable(repo)
+    state = repo.parent / "state"
+    real_run, outcome = release_approval._run, {}
+
+    def push_slowly(root, *args, **kwargs):
+        if args[:2] == ("git", "push") and str(args[-1]).endswith(":main"):
+            commit = str(args[-1]).split(":")[0]
+            def reject():
+                try:
+                    reject_release(repo, state, selector=commit, actor="telegram:kelvin", notify=False)
+                except ReleaseError as exc:
+                    outcome["error"] = str(exc)
+            worker = threading.Thread(target=reject)
+            worker.start()
+            worker.join(0.5)
+            assert worker.is_alive()        # 揸住決定鎖，拒絕要等
+            outcome["worker"] = worker
+        return real_run(root, *args, **kwargs)
+    monkeypatch.setattr(release_approval, "_run", push_slowly)
+    monkeypatch.setattr(release_activation, "activate_release", lambda *a, **k: {"status": "activated"})
+    result = release(repo)
+    outcome["worker"].join(10)
+    assert result["status"] == "merged"
+    assert "already merged" in outcome["error"]
+    events = ReleaseEventStore(state / "release-events").list(result["release_id"])
+    assert "approval_rejected" not in [e["event_type"] for e in events]
 
 
 def test_invalid_automation_config_cannot_silently_enable(repo):
@@ -295,3 +385,22 @@ def test_an_unreadable_platform_marker_falls_back_to_the_shared_root(tmp_path, m
     (tmp_path / ".wongchoi_data_root").write_text(f"{tmp_path}/all\n", encoding="utf-8")
     assert release_automation._schedule_lock("au", tmp_path) == (
         tmp_path / "all/Wong Choi Horse Race Analysis/AU_Racing/.au_daily_schedule.lock")
+
+@pytest.mark.parametrize("secondary", ["nba_bet_return", "hkjc_live", "tennis_preclose"])
+def test_activation_checks_secondary_locks_on_shared_checkout(tmp_path, monkeypatch, secondary):
+    monkeypatch.setattr(release_automation, "SCHEDULE_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(release_automation, "_schedule_lock", lambda domain, root: root / domain)
+    with hold(tmp_path / secondary):
+        result = release_automation._wait_for_schedules(["nba"], {"nba": tmp_path, "hkjc": tmp_path, "tennis": tmp_path})
+    assert secondary in result["still_running"]
+
+
+def test_schedule_wait_checks_only_updated_checkout_and_repeated_calls(tmp_path, monkeypatch):
+    first, other = tmp_path / "first", tmp_path / "other"
+    monkeypatch.setattr(release_automation, "SCHEDULE_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(release_automation, "_schedule_lock", lambda domain, root: root / domain)
+    roots = {"nba": first, "hkjc": other}
+    with hold(other / "hkjc_live"):
+        assert release_automation._wait_for_schedules(["nba"], roots)["still_running"] == []
+        assert release_automation._wait_for_schedules(["nba"], roots)["still_running"] == []
+        assert "hkjc_live" in release_automation._wait_for_schedules(["hkjc"], roots)["still_running"]

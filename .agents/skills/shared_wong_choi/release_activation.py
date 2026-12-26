@@ -334,6 +334,8 @@ def activate_release(
             + ", ".join(plan.get("manual_reasons") or [])
         )
     domains = list(plan.get("production_sync_domains") or [])
+    if not domains:
+        raise ReleaseError("activation has no production sync targets")
     missing = [domain for domain in domains if domain not in production_roots]
     if missing:
         raise ReleaseError(f"production roots not configured for: {missing}")

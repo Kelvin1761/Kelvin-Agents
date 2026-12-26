@@ -85,6 +85,11 @@ _HKJC_ROOT_RUNTIME_PATHS = frozenset(
 # NBA-only, so a prefix is safe here (unlike the HKJC files above, which sit
 # beside shared tooling).  Release b84d747c touched only this directory and
 # activated nothing, leaving the NBA scheduler on old code.
+_SHARED_ROOT_RUNTIME_PATHS = frozenset(
+    f".agents/scripts/{name}" for name in
+    ("job_freshness.py", "self_repair.py", "wongchoi_self_update.py")
+)
+
 _NBA_ROOT_RUNTIME_PREFIXES = (".agents/scripts/nba_ml/",)
 
 
@@ -177,6 +182,8 @@ def activation_plan(paths: Iterable[str]) -> dict:
             domains.add("au")
         if ".agents/skills/hkjc_racing/" in lowered:
             domains.add("hkjc")
+        if lowered in _SHARED_ROOT_RUNTIME_PATHS:
+            domains.update(("au", "hkjc", "tennis", "nba"))
         if lowered in _HKJC_ROOT_RUNTIME_PATHS:
             domains.add("hkjc")
         if lowered.startswith("tennis-wong-choi/"):

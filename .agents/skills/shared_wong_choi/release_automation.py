@@ -224,15 +224,19 @@ def _lock_is_held(path: Path) -> bool:
 
 def _wait_for_schedules(domains, roots) -> dict:
     """等相關旺財嘅長班跑完先換程式；逾時都會返回，由結果講明邊個仲跑緊。"""
-    locks = {domain: _schedule_lock(domain, Path(roots[domain])) for domain in domains}
+    from .release_activation import self_update
+
+    targets = {Path(roots[domain]).expanduser().resolve() for domain in domains}
+    locks = {(domain, root): _schedule_lock(domain, root)
+             for root in targets for domain in self_update.DOMAINS}
     started = time.monotonic()
     next_update = 0.0
     while True:
-        busy = [domain for domain, path in locks.items() if path and _lock_is_held(path)]
+        busy = [domain for (domain, _root), path in locks.items() if path and _lock_is_held(path)]
         waited = time.monotonic() - started
         if not busy or not waited < SCHEDULE_WAIT_SECONDS:
             return {"waited_seconds": round(waited, 1), "still_running": busy,
-                    "unknown_locks": [domain for domain, path in locks.items() if path is None]}
+                    "unknown_locks": [domain for (domain, _root), path in locks.items() if path is None]}
         if waited >= next_update:       # 定時出聲：看門狗見冇輸出冇 CPU 會當死咗
             print(f"⏳ 已等 {waited:.0f} 秒：{', '.join(busy)} 排程跑完先換生產版（最多 {SCHEDULE_WAIT_SECONDS / 60:.0f} 分鐘）",
                   file=sys.stderr, flush=True)
@@ -362,9 +366,13 @@ def auto_approve_release(
             if replayed:
                 result["replayed_from"] = replayed
             # Docs/tests still have no production activation side effects.
-            if manifest["policy"]["risk"] != "docs_tests":
-                result["schedule_wait"] = _wait_for_schedules(
-                    manifest.get("activation_plan", {}).get("production_sync_domains") or [], roots)
+            sync_domains = (manifest.get("activation_plan") or {}).get("production_sync_domains") or []
+            if manifest["policy"]["risk"] != "docs_tests" and not sync_domains:
+                # 冇同步目標：merge 照做，生產靠排程開工前自動更新追上；冇驗證過，唔可以報已啟用。
+                result["activation"] = "awaiting_self_update"
+                result["activation_note"] = "已 merge，等自動更新；未經 activation 驗證"
+            elif manifest["policy"]["risk"] != "docs_tests":
+                result["schedule_wait"] = _wait_for_schedules(sync_domains, roots)
                 activation = activate_release(
                     repo, state_root, selector=selector, actor=actor,
                     production_roots=roots, notify=False,
@@ -383,7 +391,9 @@ def auto_approve_release(
         done = result["automation_status"] == "completed"
         result["telegram"] = _notify(
             repo,
-            ("✅ 自動發佈完成" if done else "⚠️ 自動發佈未完成")
+            ("⚠️ 自動發佈未完成" if not done else
+             "✅ 已 merge，等自動更新（未啟用驗證）" if result["activation"] == "awaiting_self_update"
+             else "✅ 自動發佈完成")
             + f"\n{manifest.get('message') or ''}\ncommit：{manifest['commit'][:12]}"
             + f"\nmerge：{result['status']} · activation：{result['activation']}"
             + "\n預期結果（非已量度改善）：\n" + "\n".join(expected)
