@@ -126,7 +126,9 @@ class _HistoryCore:
             self.snapshots[key] = self.core.select_prerace_snapshot(meeting, platform)
         return self.snapshots[key]
 
-    def load_prediction_rows(self, path, platform):
+    def load_prediction_rows(self, path, platform, *, sealed=None):
+        if sealed is not None:
+            return self.core.load_prediction_rows(path, platform, sealed=sealed)
         key = (Path(path), platform)
         if key not in self.rows:
             self.rows[key] = self.core.load_prediction_rows(path, platform)
@@ -155,6 +157,8 @@ def historical_races(root, day, coverage=None):
         if source == 'offline':
             from wongchoi_paths import SnapshotArchiveOffline
             raise SnapshotArchiveOffline(f'snapshot offline: {meeting.name}')
+        if source == 'corrupt':
+            raise model_probability.SnapshotCorrupt(f'snapshot corrupt: {meeting.name}')
         prior.extend(engine_races(got))
         result_file = core.find_existing_results_file('au', meeting)
         if not result_file:
@@ -307,7 +311,7 @@ def _odds_evidence(path):
 def _cache_key(day, root):
     files = (Path(__file__), Path(stage2.__file__), Path(model_probability.__file__),
              Path(early.__file__), Path(model_probability.L.__file__),
-             _SHARED / 'exotic_probability.py', _SHARED / 'devig.py', _SHARED / 'engine_score.py',
+             _SHARED / 'exotic_probability.py', _SHARED / 'devig.py', _SHARED / 'engine_score.py', _SHARED / 'sealed_snapshot.py',
              _SHARED.parent / 'race_reflector/scripts/unified_reflector_core.py',
              model_probability.REPO / 'wongchoi_paths.py', model_probability.AU_GOLDEN,
              Path(__file__).with_name('au_bsp.py'), _SHARED / 'corpus_paths.py',
@@ -363,6 +367,8 @@ def _history_for_existing_fit(root, day, epoch):
         got, source = model_probability.collect_meeting('au', meeting, core)
         if source == 'offline':
             raise SnapshotArchiveOffline(f'snapshot offline: {meeting.name}')
+        if source == 'corrupt':
+            raise model_probability.SnapshotCorrupt(f'snapshot corrupt: {meeting.name}')
         history.extend(engine_races(got))
     return history
 

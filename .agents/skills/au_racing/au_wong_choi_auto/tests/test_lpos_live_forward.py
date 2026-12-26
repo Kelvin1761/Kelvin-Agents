@@ -125,3 +125,28 @@ def test_explicit_dnf_and_dead_heat_are_included(tmp_path, monkeypatch):
     rows = [{'n': n, 'name': str(n)} for n in range(1, 6)]
     result = live.join_results([{'meeting_path': tmp_path, 'race': 1, 'rows': rows}])[0]
     assert 'excluded_reason' not in result and result['rows'][-1]['pos'] == 99
+
+
+def test_collect_rejects_tampered_snapshot(tmp_path, monkeypatch):
+    import hashlib
+    import pytest
+    from datetime import datetime, timezone, timedelta
+    import corpus_paths
+    import unified_reflector_core as core
+    from sealed_snapshot import SnapshotCorrupt
+    meeting = tmp_path / '2026-12-16 Track'
+    snapshot = meeting / 'snapshot'
+    snapshot.mkdir(parents=True)
+    logic = snapshot / 'Race_1_Logic.json'
+    doc = {'horses': {'1': {'horse_number': 1, 'python_auto': {'ability_score': 80, 'score_pre_lpos': 70, 'lpos_status': 'ok'}}}}
+    logic.write_text(json.dumps(doc))
+    raw = logic.read_bytes()
+    (snapshot / 'manifest.json').write_text(json.dumps({'files': [{'name': logic.name, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}]}))
+    now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    monkeypatch.setattr(corpus_paths, 'meeting_dirs', lambda root: [meeting])
+    monkeypatch.setattr(core, 'select_prerace_snapshot', lambda *args, **kwargs: (snapshot, now, now + timedelta(hours=1)))
+    assert live.collect(tmp_path)[0]['rows'][0]['cand'] == 80
+    doc['horses']['1']['python_auto']['ability_score'] = 30
+    logic.write_text(json.dumps(doc))
+    with pytest.raises(SnapshotCorrupt):
+        live.collect(tmp_path)
