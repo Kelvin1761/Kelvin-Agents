@@ -238,6 +238,17 @@ class DataQualityTests(unittest.TestCase):
             self.assertEqual(H.local_quality_issues(
                 DAY, root=Path(tmp), require_morning=True), [])
 
+    def test_unopened_market_is_not_a_local_odds_failure(self):
+        """2026-12-27 Newcastle：run 判未開盤，02:30 健康檢查卻報故障。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._meeting(Path(tmp))
+            (folder / "odds_history.json").write_text("{}", encoding="utf-8")
+            key = f"{DAY}|" + folder.name[len(DAY) + 1:].split(" Race ")[0]
+            check = lambda **kw: "\n".join(H.local_quality_issues(DAY, root=Path(tmp), require_morning=True, **kw))
+            self.assertIn("未有可用 win/place odds", check())
+            self.assertNotIn("odds", check(unopened=[key]))
+            self.assertIn("未有可用 win/place odds", check(unopened=[f"{DAY}|Elsewhere"]))
+
     def test_same_day_initial_analysis_counts_as_current_day_odds(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = self._meeting(Path(tmp), morning=False)
@@ -766,7 +777,7 @@ class MorningOddsGapTests(unittest.TestCase):
     def test_it_rides_as_an_advisory_never_as_a_blocker(self):
         # 嗰日已經完咗，補唔到 —— 報做 blocking 就等於叫 ./健康.sh 永遠紅燈。
         with unittest.mock.patch.multiple(
-                H, local_quality_issues=lambda day: [], live_odds_issues=lambda day: [],
+                H, local_quality_issues=lambda day, **_: [], live_odds_issues=lambda day: [],
                 latest_step_issue=lambda step: None,
                 mirror_issue=lambda day: None,
                 # 其餘 advisory 都要 patch：佢哋會讀 AU 資料根，release gate 嘅臨時 worktree 冇 → SystemExit（2026-11-25）
