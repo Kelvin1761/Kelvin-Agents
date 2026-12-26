@@ -235,11 +235,11 @@ def test_unchanged_meeting_still_records_going_audit(tmp_path):
          patch.object(S, 'market_drift'), \
          patch.object(S, 'record_odds_from_cache', return_value=2), \
          patch.object(S, 'run_cmd') as commands, \
-         patch.object(S, 'live_race_state', return_value=({1: {}}, 'Soft 5')):
+         patch.object(S, 'live_race_state', return_value=({1: {}, 2: {}}, 'Soft 5')):
         assert S.refresh_one_meeting(log, folder, {}) is False
     commands.assert_not_called()
     audit = json.loads((folder / 'Race_1_Logic.json').read_text())['race_analysis']['going_refresh']
-    assert log.data['display_odds'] == {str(folder): [1]}
+    assert log.data['display_odds'] == {str(folder): [1, 2]}
     assert audit['applied'] == 'Soft 5' and audit['changed'] is False and audit['rescored'] is False
     # 存檔場地同核實值唔一樣嘅場次唔准靜靜蓋，要留俾重評分路徑。
     assert 'going_refresh' not in json.loads((folder / 'Race_2_Logic.json').read_text())['race_analysis']
@@ -315,6 +315,7 @@ def test_mixed_meeting_per_race_refresh_preserves_started_sha256_merges_csv_and_
     old_snap_before = {p.name: _sha(p) for p in old_snap.iterdir()}
 
     log = S.RunLog('morning', date(2026, 8, 5), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1]}
     live = {
         1: {'going': 'Good 4', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
         2: {'going': 'Good 4', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
@@ -346,7 +347,7 @@ def test_mixed_meeting_per_race_refresh_preserves_started_sha256_merges_csv_and_
     ]
     # 4. Pure started skip is NOT partial -> finish_run returns EXIT_OK
     assert not any(m.get('status') == 'refresh_deferred' for m in log.data['meetings_processed'])
-    assert log.data['per_race_refreshed'][folder.name] == [2]
+    assert log.data['per_race_refreshed'][folder.name] == [1, 2]
     with patch.object(S, 'close_browser'):
         assert S.finish_run(log, dashboard_ok=True, hard_temporary=False) == S.EXIT_OK
 
@@ -656,3 +657,43 @@ def test_mixed_refresh_audits_only_unchanged_future_races(tmp_path, trigger):
     assert 'going_refresh' not in json.loads((folder / 'Race_1_Logic.json').read_text())['race_analysis']
     assert 'going_refresh' in json.loads((folder / 'Race_2_Logic.json').read_text())['race_analysis']
     assert (folder / 'Race_3_Logic.json').read_bytes() == protected
+
+
+@pytest.mark.parametrize("missing_side", ["live", "stored"])
+def test_incomplete_meeting_still_processes_available_races(tmp_path, missing_side):
+    folder = tmp_path / '2026-08-05 Fixture Race 1-2'
+    folder.mkdir()
+    for n in (1, 2):
+        (folder / f'08-05 Race {n} Racecard.md').write_text('fixture')
+    both = {1: _state(['1'])[1], 2: _state(['2'])[1]}
+    stored = {2: both[2]} if missing_side == 'stored' else both
+    live = {2: both[2]} if missing_side == 'live' else both
+    log = RunLog()
+    with patch.object(S, 'stored_race_state', return_value=stored), \
+         patch.object(S, 'live_race_state', return_value=(live, 'Good 4')), \
+         patch.object(S, '_race_start_status', return_value='future'), \
+         patch.object(S, 'market_drift', side_effect=RuntimeError('processed')):
+        with pytest.raises(RuntimeError, match='processed'):
+            S.refresh_one_meeting(log, folder, {})
+    assert log._refresh_completeness[folder] is False
+
+
+@pytest.mark.parametrize('status,complete', [('future', False), ('unknown', False),
+                                               ('started', True), ('abandoned', True)])
+def test_completeness_boundary_and_retry(tmp_path, status, complete):
+    folder = tmp_path / '2026-08-05 Fixture Race 1-2'
+    folder.mkdir()
+    for n in (1, 2):
+        (folder / f'08-05 Race {n} Racecard.md').write_text('fixture')
+    both = {1: _state(['1'])[1], 2: _state(['2'])[1]}
+    log = RunLog()
+    with patch.object(S, 'stored_race_state', return_value=both), \
+         patch.object(S, 'live_race_state', side_effect=[({2: both[2]}, 'Good 4'), (both, 'Good 4')]), \
+         patch.object(S, '_race_start_status', return_value=status), \
+         patch.object(S, 'market_drift', side_effect=RuntimeError('processed')):
+        with pytest.raises(RuntimeError, match='processed'):
+            S.refresh_one_meeting(log, folder, {})
+        assert log._refresh_completeness[folder] is complete
+        with pytest.raises(RuntimeError, match='processed'):
+            S.refresh_one_meeting(log, folder, {})
+        assert log._refresh_completeness[folder] is True

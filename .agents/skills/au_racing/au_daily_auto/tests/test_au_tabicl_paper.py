@@ -586,7 +586,7 @@ def test_failed_submission_retries(tmp_path, monkeypatch):
             if state == "done" and self.attempt >= 2:
                 return [(None, {"id": "b"})]
             return []
-        def run_once(self, limit, only=None):
+        def run_once(self, limit, only=None, deadline=None):
             self.attempt += 1
     q = Queue()
     submit = mock.Mock(side_effect=["a", "b"])

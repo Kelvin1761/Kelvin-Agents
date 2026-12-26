@@ -392,3 +392,14 @@ def test_scan_delivery_deduplicates_by_cause_and_day_but_preserves_weekly_trends
     assert F.due_alerts("nba", day, [scan, changed, trend]) == [changed]
     assert F.due_alerts("nba", "2026-12-17", [scan, trend]) == [scan]
     assert F.due_alerts("nba", "2026-12-23", [scan, trend]) == [scan, trend]
+
+
+def test_low_volume_day_is_one_line_not_every_field():
+    """2026-12-25 網球：場數少，71 個欄由 114 跌到 26，逐個欄當壞咁報。"""
+    small = [{"field": f"f{i}", "kind": "shrunk", "detail": "n 114 → 26"} for i in range(71)]
+    text = F.telegram_text("tennis", "2026-12-25", small)
+    assert "71 個欄位一齊縮" in text and "n 114 → 26" in text and "f0" not in text
+    mixed = F.telegram_text("tennis", "2026-12-25", small + [{"field": "round", "kind": "dead", "detail": "填充 1 → 0"}])
+    assert "1 個欄位突然唔妥" in mixed and "round：死咗" in mixed and "71 個欄位一齊縮" in mixed
+    few = F.telegram_text("tennis", "2026-12-25", small[:3])
+    assert "3 個欄位突然唔妥" in few and "f2：成批少咗" in few

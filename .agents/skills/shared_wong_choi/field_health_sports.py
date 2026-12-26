@@ -367,9 +367,25 @@ def mark_sent(domain: str, day: str, sent: list[dict]) -> None:
     os.replace(tmp, p)
 
 
+VOLUME_GROUP_MIN = 10          # 咁多欄由同一個數跌到同一個數 = 場數少咗，唔係逐欄壞
+
+
 def telegram_text(domain: str, day: str, due: list[dict]) -> str:
     zh = {"unreadable": "今次讀取唔完整", "dead": "死咗", "constant": "變常數", "shrunk": "成批少咗", "empty": "成日冇數據", "stale": "來源停咗更新"}
-    lines = [f"🩺 {'NBA' if domain == 'nba' else '網球'} 欄位健康 {day}：{len(due)} 個欄位突然唔妥（同之前 {BASELINE_DAYS} 日比）"]
+    name = "NBA" if domain == "nba" else "網球"
+    # 一日場數少，每個欄都會一齊縮水：同一組「之前 → 今日」數字夾埋一行，唔好當幾十個欄壞咗。
+    # 照樣報（抓少咗場次都係呢個樣），但講清楚要對場數，唔係逐欄查。
+    by_detail: dict[str, list[dict]] = {}
+    for a in due:
+        if a["kind"] == "shrunk" and a["detail"].startswith("n "):
+            by_detail.setdefault(a["detail"], []).append(a)
+    volume = {d: v for d, v in by_detail.items() if len(v) >= VOLUME_GROUP_MIN}
+    grouped = {id(a) for v in volume.values() for a in v}
+    due = [a for a in due if id(a) not in grouped]
+    note = [f"・紀錄數量少咗（{d}），{len(v)} 個欄位一齊縮。多數係當日賽事少；如果應該有多啲場，先查抓取。" for d, v in volume.items()]
+    if not due:
+        return "\n".join([f"🩺 {name} {day}：紀錄數量明顯少咗，未見個別欄位獨自壞（同之前 {BASELINE_DAYS} 日比）", *note])
+    lines = [f"🩺 {name} 欄位健康 {day}：{len(due)} 個欄位突然唔妥（同之前 {BASELINE_DAYS} 日比）", *note]
     lines += [f"・{a['field']}：{zh[a['kind']]}（{a['detail']}）" for a in due[:10]]
     if len(due) > 10:
         lines.append(f"・另外 {len(due) - 10} 個（全文：<WongChoiControl>/field_health/{domain}.jsonl）")

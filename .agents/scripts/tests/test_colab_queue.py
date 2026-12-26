@@ -920,7 +920,8 @@ def test_tick_reports_corrupt_queue_file(env):
     q, _, _, _ = env
     (q.root / 'pending' / 'bad.json').write_text('{')
     rc, sent, doc = _tick(q)
-    assert rc == 1 and doc['state'] == 'failed' and '隊列出錯' in sent[0]
+    assert rc == 1 and doc['state'] == 'failed' and '壞單，已隔離' in sent[0]
+    assert (q.root / 'quarantine' / 'bad.json').read_text() == '{' and not (q.root / 'pending' / 'bad.json').exists()
 
 
 def test_tick_unreadable_usage_is_failed(env, monkeypatch):
@@ -1591,3 +1592,456 @@ def test_queued_gpu_job_that_can_never_run_fails_with_the_reason(env, hour):
 
 def test_prerace_jobs_are_not_limited_by_the_research_window():
     assert cq.gpu_limit_problem({'gpu': 'T4', 'timeout': 12 * 3600, 'job_category': cq.PRERACE_CATEGORIES[0]}) == ''
+
+
+@pytest.mark.parametrize('change', [{'priority': '5'}, {'priority': None}, {'next_try_at': None}, {'args': ['invalid']}, {'charges': 'x'},
+                                    {'id': 'other'}, {'est_cu': float('nan')}, 'drop-priority', 'drop-id', 'text', 'list', 'bytes'])
+def test_bad_pending_job_is_quarantined_and_others_run(env, change):
+    q, _, _, add = env
+    add('bad')
+    add('good')
+    path = q.root / 'pending' / 'bad.json'
+    item = json.loads(path.read_text())
+    if isinstance(change, dict):
+        path.write_text(json.dumps({**item, **change}))
+    elif change.startswith('drop-'):
+        item.pop(change[5:])
+        path.write_text(json.dumps(item))
+    else:
+        path.write_bytes({'text': b'{', 'list': b'[]', 'bytes': b'\xff\xfe'}[change])
+    raw = path.read_bytes()
+    q.job_runner = lambda args: 0
+    rc, sent, doc = _tick(q)
+    assert [j['id'] for _, j in q.items('done')] == ['good'] and not q.items('pending')
+    assert [j['id'] for _, j in q.items('failed')] == ['bad'] and (q.root / 'quarantine' / 'bad.json').read_bytes() == raw
+    assert rc == 1 and doc['state'] == 'failed' and '壞單' in sent[0] and 'good' in sent[0]
+    assert _tick(q)[1] == []                       # 只通知一次
+
+
+def test_quarantine_keeps_spent_cu_and_never_overwrites_old_failure(env):
+    q, _, _, add = env
+    add('bad')
+    path = q.root / 'pending' / 'bad.json'
+    item = json.loads(path.read_text())
+    cq.atomic(q.root / 'failed' / 'bad.json', {**item, 'error': 'old'})
+    item.update(priority='x', charges=[{'day': cq.today(), 'cu': 2.5}])
+    path.write_text(json.dumps(item))
+    assert len(q.quarantine()) == 1
+    assert json.loads((q.root / 'failed' / 'bad.json').read_text())['error'] == 'old'
+    assert len(q.items('failed')) == 2 and q.total() == 2.5
+
+
+def test_unreadable_usage_retries_while_another_job_runs(env, monkeypatch, capsys):
+    q, _, _, add = env
+    add('one')
+    add('two')
+    real, answers = q.usage, []
+    def usage():
+        answers.append(1)
+        return None if len(answers) == 2 else real()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: 0
+    q.run_once()
+    assert len(q.items('done')) == 2 and '讀唔到 Colab 用量' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('how', ['cancel', 'edit'])
+def test_job_changed_while_checking_is_not_started_as_was(env, monkeypatch, how):
+    q, _, _, add = env
+    add('one')
+    path, real, ran, hits = q.root / 'pending' / 'one.json', cq.hashes, [], []
+    def slow(args):
+        if not hits:
+            hits.append(1)
+            if how == 'cancel':
+                path.unlink()
+            else:
+                cq.atomic(path, {**json.loads(path.read_text()), 'title': 'new'})
+        return real(args)
+    monkeypatch.setattr(cq, 'hashes', slow)
+    q.job_runner = lambda args: ran.append(args.session_name) or 0
+    q.run_once()
+    assert len(ran) == (how == 'edit') and not q.items('running')
+    assert [j['title'] for _, j in q.items('done')] == (['new'] if how == 'edit' else [])
+
+
+def test_input_is_scanned_once_per_round_but_again_after_it_changes(env, monkeypatch):
+    q, _, script, add = env
+    add('one')
+    add('two')
+    real_hashes, real_usage, scans, asked = cq.hashes, q.usage, [], []
+    monkeypatch.setattr(cq, 'hashes', lambda args: scans.append(1) or real_hashes(args))
+    def usage():
+        asked.append(1)
+        return None if len(asked) == 2 else real_usage()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: 0
+    q.run_once()
+    assert len(scans) == 2 and len(q.items('done')) == 2
+    add('three')
+    add('four')
+    asked.clear()
+    def tamper():
+        asked.append(1)
+        if len(asked) == 2:
+            script.write_text('print(22)')
+            return None
+        return real_usage()
+    monkeypatch.setattr(q, 'usage', tamper)
+    q.run_once()
+    assert len(q.items('failed')) == 1 and 'sha256' in q.items('failed')[0][1]['error']
+
+
+@pytest.mark.parametrize('change', [{'attempt_serial': '1'}, {'disconnect_retries': 'x'}, {'title': '\ud800'}, {'est_cu': 10 ** 400}, {'deep': 1}])
+def test_more_shapes_of_bad_job_do_not_block_the_round(env, change):
+    q, _, _, add = env
+    add('bad')
+    add('good')
+    path = q.root / 'pending' / 'bad.json'
+    text = json.dumps({**json.loads(path.read_text()), **change})
+    path.write_text(text.replace('"deep": 1', '"deep": ' + '[' * 900 + ']' * 900))
+    q.job_runner = lambda args: 0
+    rc, sent, doc = _tick(q)
+    assert [j['id'] for _, j in q.items('done')] == ['good'] and [j['id'] for _, j in q.items('failed')] == ['bad']
+    assert not q.items('pending') and doc['state'] == 'failed' and 'good' in sent[0]
+
+
+@pytest.mark.parametrize('timeout', [float('nan'), float('inf'), 10 ** 400])
+def test_broken_gpu_timeout_does_not_block_others(env, timeout):
+    q, _, script, add = env
+    q.add({'script': str(script), 'gpu': 'T4'}, 'bad', 9, 1, 2, 'bad')
+    add('good')
+    path = q.root / 'pending' / 'bad.json'
+    item = json.loads(path.read_text())
+    item['args']['timeout'] = timeout
+    path.write_text(json.dumps(item))
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 1
+    assert [j['id'] for _, j in q.items('done')] == ['good'] and [j['id'] for _, j in q.items('failed')] == ['bad']
+
+
+def test_someone_elses_bad_job_does_not_fail_the_production_job(env):
+    q, _, _, add = env
+    add('prod')
+    (q.root / 'pending' / 'research.json').write_text('{')
+    q.job_runner = lambda args: 0
+    assert cq.run_job(q, 'prod', 60) == 0 and len(q.items('done')) == 1
+    assert [j['id'] for _, j in q.items('failed')] == ['research']
+    (q.root / 'pending' / 'prod2.json').write_text('{')
+    assert cq.run_job(q, 'prod2', 60) == 1                  # 自己張單壞咗就一定要報失敗
+    (q.root / 'pending' / 'prod2.json').write_text('{')     # 同名舊失敗記錄喺度，都一樣要報
+    assert cq.run_job(q, 'prod2', 60) == 1
+
+
+def test_killed_between_record_and_move_is_not_reported_or_charged_twice(env, monkeypatch):
+    q, _, _, add = env
+    add('bad')
+    path = q.root / 'pending' / 'bad.json'
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'priority': 'x', 'charges': [{'day': cq.today(), 'cu': 2.5}]}))
+    real = cq.os.replace
+    def die(a, b):
+        if Path(b).parent.name == 'quarantine':
+            raise KeyboardInterrupt
+        return real(a, b)
+    monkeypatch.setattr(cq.os, 'replace', die)
+    with pytest.raises(KeyboardInterrupt):
+        q.quarantine()
+    monkeypatch.setattr(cq.os, 'replace', real)
+    assert q.quarantine() == ['bad']
+    assert [j['id'] for _, j in q.items('failed')] == ['bad'] and q.total() == 2.5
+    assert (q.root / 'quarantine' / 'bad.json').exists() and not path.exists()
+
+
+def test_low_balance_does_not_rescan_the_same_job_every_minute(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    add('two')
+    real_hashes, real_wait, scans, release, rounds = cq.hashes, cq.wait, [], threading.Event(), []
+    monkeypatch.setattr(cq, 'input_signature', lambda args: None)            # 資料夾輸入每次都要重新掃
+    monkeypatch.setattr(cq, 'hashes', lambda args: scans.append(1) or real_hashes(args))
+    def wait(futures, timeout, return_when):
+        fake.balance = 5
+        rounds.append(1)
+        if len(rounds) > 5:
+            release.set()
+        return real_wait(futures, timeout=.05 if len(rounds) <= 5 else 10, return_when=return_when)
+    monkeypatch.setattr(cq, 'wait', wait)
+    def usage(real=q.usage):
+        fake.balance = 5 if len(scans) > 1 else 100
+        return real()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: 0 if release.wait(10) else 1
+    q.run_once()
+    assert len(scans) == 2 and len(q.items('done')) == 1 and len(q.items('pending')) == 1
+
+
+def test_production_job_is_always_checked_again(env):
+    _, _, script, _ = env
+    assert cq.input_signature({'script': str(script), 'input': []})
+    assert cq.input_signature({'script': str(script), 'input': [], 'job_category': 'tabicl_prerace'}) is None
+
+
+def test_broken_finished_record_names_the_file(env):
+    q, _, _, _ = env
+    (q.root / 'done' / 'odd.json').write_text('{')
+    rc, sent, _ = _tick(q)
+    assert rc == 1 and 'done/odd.json' in sent[0]
+
+
+@pytest.mark.parametrize('path', ['bad\x00path', '~nonexistent_user_xyz/file'])
+def test_signature_bad_path_does_not_crash(path):
+    assert cq.input_signature({'script': path, 'input': []}) is None
+
+
+def test_quarantine_collision_resume_and_unsafe_charge(env, monkeypatch):
+    q, _, _, add = env
+    add('bad')
+    p = q.root / 'pending/bad.json'
+    item = json.loads(p.read_text())
+    cq.atomic(q.root / 'failed/bad.json', {**item, 'error': 'old'})
+    item.update(priority='x', charges=[{'day': cq.today(), 'cu': 2.5, 'gpu': '\ud800'}])
+    p.write_text(json.dumps(item))
+    real = cq.os.replace
+    def crash(src, dst):
+        if Path(src) == p:
+            raise OSError('interrupted')
+        return real(src, dst)
+    monkeypatch.setattr(cq.os, 'replace', crash)
+    with pytest.raises(OSError):
+        q.quarantine()
+    monkeypatch.setattr(cq.os, 'replace', real)
+    q.quarantine()
+    assert q.total() == 2.5 and len(q.items('failed')) == 2
+
+
+def test_validation_failure_does_not_overwrite_changed_job(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    p = q.root / 'pending/one.json'
+    def changed(*args, **kwargs):
+        item = json.loads(p.read_text())
+        item['title'] = 'corrected'
+        cq.atomic(p, item)
+        raise ValueError('old invalid')
+    monkeypatch.setattr(cq, 'validate_job', changed)
+    q.run_once()
+    assert json.loads(p.read_text())['title'] == 'corrected'
+    assert not list((q.root / 'failed').glob('*.json'))
+
+
+def test_other_bad_id_does_not_fail_only_job(env):
+    q, _, _, add = env
+    add('prod')
+    add('prod-bad-test')
+    p = q.root / 'pending/prod-bad-test.json'
+    item = json.loads(p.read_text())
+    item['priority'] = 'bad'
+    p.write_text(json.dumps(item))
+    q.job_runner = lambda args: 0
+    assert q.run_once(only='prod') == 0
+    assert (q.root / 'done/prod.json').exists()
+
+
+def test_move_rejects_json_type_changed_since_validation(env):
+    q, _, _, add = env
+    add('one')
+    p = q.root / 'pending/one.json'
+    item = json.loads(p.read_text())
+    item['args']['timeout'] = 120.0
+    before = json.dumps(item, sort_keys=True)
+    item['args']['timeout'] = 120
+    cq.atomic(p, item)
+    assert not q.move(p, 'failed', item, expected=before)
+    assert p.exists()
+
+
+def test_quarantine_same_name_recovery_checks_hash(env):
+    q, _, _, add = env
+    add('bad')
+    p = q.root / 'pending/bad.json'
+    item = json.loads(p.read_text())
+    item.update(priority='x', charges=[{'day': cq.today(), 'cu': 0.1}])
+    cq.atomic(p, item)
+    cq.atomic(q.root / 'failed/bad.json', {'id': 'bad', 'quarantined': True, 'original_id': 'bad', 'quarantine_hash': 'old', 'charges': [{'day': cq.today(), 'cu': 2.5}]})
+    q.quarantine()
+    assert len(q.items('failed')) == 2
+    assert q.total() == 2.6
+
+
+def test_pending_items_use_the_validated_read(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    original = Path.read_text
+    reads = []
+    def changing(path, *args, **kwargs):
+        if path.name == 'one.json' and path.parent.name == 'pending':
+            reads.append(1)
+            if len(reads) > 1:
+                return '{"id":"one"}'
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', changing)
+    items = q.items('pending')
+    assert len(reads) == 1 and items[0][1]['priority'] == 0
+
+
+def test_tick_first_run_notifies_new_collision_not_old(env):
+    q, _, _, add = env
+    add('bad')
+    p = q.root / 'pending/bad.json'
+    item = json.loads(p.read_text())
+    cq.atomic(q.root / 'failed/bad.json', {**item, 'title': 'old failure'})
+    item.update(priority='bad', title='new broken')
+    cq.atomic(p, item)
+    rc, sent, _ = _tick(q)
+    assert rc == 1 and any('new broken' in msg for msg in sent)
+    assert all('old failure' not in msg for msg in sent)
+
+
+def test_move_records_terminal_time(env):
+    q, _, _, add = env
+    add('one')
+    p = q.root / 'pending/one.json'
+    item = json.loads(p.read_text())
+    before = time.time()
+    assert q.move(p, 'done', item)
+    assert before <= json.loads((q.root / 'done/one.json').read_text())['finished_at'] <= time.time()
+
+
+def test_pending_items_skip_unparseable_json(env):
+    q, _, _, add = env
+    add('good')
+    (q.root / 'pending/bad.json').write_text('{')
+    assert [item['id'] for _, item in q.items('pending')] == ['good']
+
+
+def test_idle_usage_transient_failure_retries_and_starts(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    real, calls = q.usage, []
+    def usage():
+        calls.append(1)
+        return None if len(calls) == 1 else real()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 0
+    assert len(calls) >= 2 and len(q.items('done')) == 1
+
+
+def test_exhausted_usage_retries_cannot_report_ok_after_recovery(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    real, calls = q.usage, []
+    def usage():
+        calls.append(1)
+        return None if len(calls) <= 3 else real()
+    monkeypatch.setattr(q, 'usage', usage)
+    rc, _, doc = _tick(q)
+    assert rc == 1 and doc['state'] == 'failed' and '用量' in doc['problem']
+    assert len(calls) <= 4 and len(q.items('pending')) == 1
+
+
+def test_formal_job_waits_after_usage_temporarily_unavailable(monkeypatch):
+    class Queue:
+        usage_unavailable = False
+        calls = 0
+        def run_once(self, *args, **kwargs):
+            self.calls += 1
+            self.usage_unavailable = self.calls == 1
+            return 1 if self.calls == 1 else 0
+        def items(self, state):
+            return [(None, {'id': 'prod'})] if self.calls == 1 else []
+    q = Queue()
+    assert cq.run_job(q, 'prod', 600, sleep=lambda _: None) == 0
+    assert q.calls == 2
+
+
+def test_formal_deadline_includes_usage_retry(env, monkeypatch):
+    q, fake, _, add = env
+    add('deadline')
+    clock = [0.0]
+    monkeypatch.setattr(cq.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(cq.time, 'sleep', lambda n: clock.__setitem__(0, clock[0] + n))
+    real = q.usage
+    def usage():
+        clock[0] += 15
+        return None if clock[0] < 30 else real()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: pytest.fail('started after deadline')
+    cq.run_job(q, 'deadline', 25, sleep=lambda _: None)
+    assert q.items('pending') and not q.items('running')
+
+
+def test_usage_delay_rechecks_reserved_capacity(env, monkeypatch):
+    q, fake, _, add = env
+    add('one')
+    fake.names.add('external')
+    moment = [datetime(2026, 6, 1, 19, 54, 40, tzinfo=ZoneInfo('Australia/Sydney'))]
+    q.clock = lambda: moment[0]
+    real = q.usage
+    def usage():
+        moment[0] = moment[0].replace(minute=55, second=11)
+        return real()
+    monkeypatch.setattr(q, 'usage', usage)
+    q.job_runner = lambda args: pytest.fail('started in reserved period')
+    q.run_once()
+    assert q.items('pending')
+
+
+def test_deadline_checked_after_acquiring_move_lock(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    clock = [0.0]
+    monkeypatch.setattr(cq.time, 'monotonic', lambda: clock[0])
+    from contextlib import contextmanager
+    original = q.add_lock
+    @contextmanager
+    def lock():
+        with original():
+            clock[0] = 34.0
+            yield
+    # Delay only the running transition, not quarantine.
+    orig_move = q.move
+    def move(path, state, item, **kwargs):
+        if state == 'running':
+            monkeypatch.setattr(q, 'add_lock', lock)
+        return orig_move(path, state, item, **kwargs)
+    monkeypatch.setattr(q, 'move', move)
+    q.job_runner = lambda args: pytest.fail('started after deadline')
+    q.run_once(deadline=33.0)
+    assert q.items('pending')
+
+
+def test_offline_stages_leave_queue_and_notifications_recoverable(env, tmp_path, monkeypatch):
+    import weekly_scorecard as ws
+    sys.path.insert(0, str(Path(cq.__file__).parents[1] / 'skills/shared_wong_choi'))
+    import dimension_daily as dimension
+    q, _, _, add = env
+    add('one')
+    control = tmp_path / 'control'
+    cfg = tmp_path / 'round.json'
+    cfg.write_text('{}')
+    online = [False]
+    monkeypatch.setattr(dimension.colab_queue, 'Queue', lambda: q)
+    monkeypatch.setattr(dimension.colab_queue, 'notify', lambda text: online[0])
+    monkeypatch.setattr(dimension, 'step', lambda *args: 'ok' if online[0] else (_ for _ in ()).throw(RuntimeError('dimension offline')))
+    original_card = ws.domain_card
+    monkeypatch.setattr(ws, 'domain_card', lambda *args: original_card(*args) if online[0] else (_ for _ in ()).throw(RuntimeError('card offline')))
+    monkeypatch.setattr(ws, 'backup', lambda now: ([], False))
+    now = datetime(2026, 12, 21, 11, tzinfo=ZoneInfo('Australia/Sydney'))
+    real_usage = q.usage
+    monkeypatch.setattr(q, 'usage', lambda: real_usage() if online[0] else None)
+    monkeypatch.setattr(cq.time, 'sleep', lambda _: None)
+    q.job_runner = lambda args: 0
+    assert dimension.one(cfg, control) == 1
+    with pytest.raises(RuntimeError):
+        ws.step(control, lambda _: 'pending', lambda _: 'pending', now)
+    assert cq.tick(q, send=lambda _: False) == 1
+    assert q.items('pending')
+    online[0] = True
+    alerts, cards, queue_messages = [], [], []
+    monkeypatch.setattr(dimension.colab_queue, 'notify', lambda text: alerts.append(text) or True)
+    assert dimension.one(cfg, control) == 0
+    ws.step(control, lambda text: cards.append(text) or 'sent', lambda text: alerts.append(text) or 'sent', now)
+    assert cq.tick(q, send=lambda text: queue_messages.append(text) or True) == 0
+    assert q.items('done') and not q.items('pending')
+    assert len(cards) == 1 and len(alerts) == 2 and queue_messages

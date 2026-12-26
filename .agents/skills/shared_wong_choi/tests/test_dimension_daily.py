@@ -424,3 +424,32 @@ def test_tennis_checks_only_flag_what_was_planted():
     assert tennis_checks(lambda t: .6 * t.z_form_edge) == set()                                       # 其他維度嘅作用唔入發球數
     assert 'weight' in tennis_checks(lambda t: .8 * t.z_serve_edge)
     assert 'venue' in tennis_checks(lambda t: 1.5 * t.z_serve_edge * np.where(t.tour == 'WTA', 1, -.43))
+
+
+def test_failed_error_alert_retries_when_dimension_recovers(tmp_path, monkeypatch):
+    cfg = tmp_path / 'round.json'
+    cfg.write_text('{}')
+    control = tmp_path / 'control'
+    monkeypatch.setattr(D, 'step', lambda *args: (_ for _ in ()).throw(RuntimeError('offline')))
+    monkeypatch.setattr(D.colab_queue, 'notify', lambda _: False)
+    assert D.one(cfg, control) == 1
+    monkeypatch.setattr(D, 'step', lambda *args: 'recovered')
+    sent = []
+    monkeypatch.setattr(D.colab_queue, 'notify', lambda text: sent.append(text) or True)
+    assert D.one(cfg, control) == 0
+    assert len(sent) == 1 and 'offline' in sent[0]
+
+
+def test_corrupt_warning_does_not_abort_other_domains(tmp_path, monkeypatch):
+    a, b = tmp_path / 'a.json', tmp_path / 'b.json'
+    a.write_text('{}'); b.write_text('{}')
+    warned = tmp_path / 'learning/dimension_checks/_warned_a.json'
+    warned.parent.mkdir(parents=True)
+    warned.write_text('{broken')
+    seen = []
+    monkeypatch.setattr(D, 'ROUNDS', [a, b])
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(D, 'step', lambda q, c, cfg, n: seen.append(1) or 'ok')
+    monkeypatch.setattr(D.colab_queue, 'notify', lambda text: True)
+    assert D.main() == 1
+    assert seen == [1]

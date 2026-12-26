@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import json
+import math
 import os
 import sys
 import tempfile
@@ -62,6 +64,14 @@ def ledger_path() -> Path:
 
 def make_row(bets: Any = 0, hits: Any = 0, stake: Any = None, pnl: Any = 0.0) -> dict:
     """一格數字。`stake` 冇俾就當平注（每注 1u）。"""
+    for key, value in (("bets", bets), ("hits", hits), ("stake", stake), ("pnl", pnl)):
+        if value is not None:
+            try:
+                number = float(value)
+                if not math.isfinite(number) or (key in ("bets", "hits") and not number.is_integer()):
+                    raise ValueError(f"invalid ROI {key}: {value}")
+            except (TypeError, OverflowError) as exc:
+                raise ValueError(f"invalid ROI {key}: {value}") from exc
     bets = int(bets or 0)
     return {
         "bets": bets,
@@ -74,6 +84,7 @@ def make_row(bets: Any = 0, hits: Any = 0, stake: Any = None, pnl: Any = 0.0) ->
 def add_rows(rows: Iterable[Mapping[str, Any]]) -> dict:
     total = make_row()
     for row in rows:
+        row = make_row(**{k: row.get(k) for k in ("bets", "hits", "stake", "pnl")})
         total["bets"] += int(row.get("bets") or 0)
         total["hits"] += int(row.get("hits") or 0)
         total["stake"] = round(total["stake"] + float(row.get("stake") or 0.0), 4)
@@ -83,15 +94,77 @@ def add_rows(rows: Iterable[Mapping[str, Any]]) -> dict:
 
 # ── ledger ──────────────────────────────────────────────────────────────
 
-def load(path: Path | None = None) -> dict:
+def load_board(path: Path | None = None) -> dict:
     path = Path(path or ledger_path())
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"domains": {}}
-    if not isinstance(data, dict) or not isinstance(data.get("domains"), dict):
-        return {"domains": {}}
+        before = path.stat()
+    except FileNotFoundError as exc:
+        if not path.is_symlink():
+            return {"domains": {}}
+        raise ValueError(f"ROI ledger {path}: {exc}") from exc
+    except OSError as exc:
+        raise ValueError(f"ROI ledger {path}: {exc}") from exc
+    try:
+        content = path.read_text(encoding="utf-8")
+        after = path.stat()
+        if (before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError(f"ROI ledger {path}: changed during read")
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(f"duplicate key: {key}")
+                result[key] = value
+            return result
+        data = json.loads(content, object_pairs_hook=unique)
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise ValueError(f"ROI ledger {path}: {exc}") from exc
+    _validate(data, path)
+    if not data["domains"]:
+        raise ValueError(f"ROI ledger {path}: empty domains")
     return data
+
+
+# Backwards-compatible public name.
+load = load_board
+
+
+def _validate(data: dict, path: Path) -> None:
+    def valid_row(row):
+        return isinstance(row, dict) and all(k in row and isinstance(row[k], (int, float))
+                                             and not isinstance(row[k], bool)
+                                             and math.isfinite(row[k])
+                                             and (k not in ("bets", "hits") or row[k] == int(row[k]))
+                                             for k in ("bets", "hits", "stake", "pnl"))
+
+    if not isinstance(data, dict) or not isinstance(data.get("domains"), dict):
+        raise ValueError(f"ROI ledger {path}: missing or invalid domains")
+    for domain, entry in data["domains"].items():
+        if (not isinstance(entry, dict) or not isinstance(entry.get("day"), str)
+                or not entry["day"] or "since" not in entry
+                or not (entry["since"] is None or isinstance(entry["since"], str))
+                or not isinstance(entry.get("updated_at"), str) or not entry["updated_at"]
+                or not valid_row(entry.get("latest"))
+                or not valid_row(entry.get("cumulative"))
+                or ("days" in entry and (not isinstance(entry["days"], dict)
+                    or any(not isinstance(k, str) or not valid_row(v)
+                           for k, v in entry["days"].items())))):
+            raise ValueError(f"ROI ledger {path}: missing or invalid fields for {domain}")
+        try:
+            _date(entry["day"], "day")
+            if entry["since"] is not None:
+                _date(entry["since"], "since")
+            for day in entry.get("days", {}):
+                _date(day, "day")
+        except ValueError as exc:
+            raise ValueError(f"ROI ledger {path}: {domain}: {exc}") from exc
+        if "days" in entry:
+            scoped = {d: row for d, row in entry["days"].items()
+                      if (entry["since"] or "") <= d <= entry["day"]}
+            if (entry["cumulative"] != add_rows(scoped.values())
+                    or entry["latest"] != scoped.get(entry["day"], make_row())):
+                raise ValueError(f"ROI ledger {path}: inconsistent {domain} history")
 
 
 @contextlib.contextmanager
@@ -108,11 +181,14 @@ def _locked(path: Path):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _write(path: Path, data: dict) -> None:
+def _write(path: Path, data: dict, expected: dict) -> None:
+    _validate(data, path)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".roi_board.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            json.dump(data, handle, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+        if load_board(path) != expected:
+            raise ValueError(f"ROI ledger {path}: changed before write")
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -120,70 +196,134 @@ def _write(path: Path, data: dict) -> None:
         raise
 
 
+def _date(value: str, name: str) -> str:
+    try:
+        if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+            raise ValueError()
+    except ValueError as exc:
+        raise ValueError(f"invalid ROI {name}: {value}") from exc
+    return value
+
+
+def _row(row: Mapping[str, Any], *, complete: bool = False) -> dict:
+    fields = {"bets", "hits", "stake", "pnl"}
+    if (not isinstance(row, Mapping) or set(row) - fields
+            or (complete and any(k not in row or row[k] is None for k in ("bets", "hits", "pnl")))):
+        raise ValueError("invalid or incomplete ROI row")
+    return make_row(**row)
+
+
+def _days(days: Mapping[str, Mapping[str, Any]]) -> dict:
+    if not isinstance(days, Mapping):
+        raise ValueError("invalid ROI history")
+    return {_date(day, "day"): _row(row, complete=True) for day, row in days.items()}
+
+
+def write_row(path: Path, update):
+    """One locked read-modify-write transaction for every board update."""
+    with _locked(path):
+        data = load_board(path)
+        expected = copy.deepcopy(data)
+        result, changed = update(data)
+        if changed:
+            _write(path, data, expected)
+        return result
+
+
 def record(domain: str, *, day: str, latest: Mapping[str, Any],
            cumulative: Mapping[str, Any], since: str | None = None,
            days: Mapping[str, Mapping[str, Any]] | None = None,
-           path: Path | None = None) -> dict:
-    """寫入一個旺財最新嘅結算日同累計。同一個旺財重寫 = 覆蓋（idempotent）。"""
+           path: Path | None = None, allow_history_change: bool = False) -> dict:
+    path = Path(path or ledger_path())
     if domain not in DOMAIN_LABELS:
         raise ValueError(f"unknown ROI domain: {domain}")
-    path = Path(path or ledger_path())
-    entry = {
-        "day": str(day),
-        "latest": make_row(**{k: latest.get(k) for k in ("bets", "hits", "stake", "pnl")}),
-        "cumulative": make_row(**{k: cumulative.get(k) for k in ("bets", "hits", "stake", "pnl")}),
-        "since": since,
-        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    }
-    with _locked(path):
-        data = load(path)
-        old = data["domains"].get(domain) or {}
+    _date(day, "day")
+    if since is not None:
+        _date(since, "since")
+    latest, cumulative = _row(latest), _row(cumulative)
+    days = _days(days) if days is not None else None
+
+    def update(data):
+        old = data["domains"].get(domain, {})
+        effective_since = since if since is not None else old.get("since")
+        if old and day < old["day"] and not allow_history_change:
+            raise ValueError(f"ROI ledger {path}: {domain} history would regress")
+        if not allow_history_change:
+            if days is not None and set(old.get("days", {})) - set(days):
+                raise ValueError(f"ROI ledger {path}: {domain} history would lose days")
+            if "days" not in old and old and cumulative["bets"] < old["cumulative"]["bets"]:
+                raise ValueError(f"ROI ledger {path}: {domain} history would shrink")
+        entry = {"day": day, "latest": latest, "cumulative": cumulative,
+                 "since": effective_since, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         if days is not None:
-            entry["days"] = {k: make_row(**{f: v.get(f) for f in ("bets", "hits", "stake", "pnl")})
-                             for k, v in sorted(days.items())}
+            entry["days"] = days
         elif "days" in old:
             entry["days"] = old["days"]
+        if since is None and old.get("_since_inferred"):
+            entry["_since_inferred"] = True
         data["domains"][domain] = entry
-        _write(path, data)
-    return entry
+        return entry, True
+    return write_row(path, update)
 
 
 def record_days(domain: str, days: Mapping[str, Mapping[str, Any]], *, day: str,
                 since: str | None = None, path: Path | None = None,
-                merge: bool = False) -> dict:
-    """由逐日數字寫入：最新 = `day` 嗰日，累計 = 全部日子加埋（只計到 `day`）。
-
-    `merge=True` 會保留 ledger 入面已經有、今次冇俾嘅日子（AU 逐日補數用）。
-    """
+                merge: bool = False, allow_history_change: bool = False) -> dict:
     path = Path(path or ledger_path())
-    merged = dict(days)
-    if merge:
-        old = (load(path)["domains"].get(domain) or {}).get("days") or {}
-        merged = {**old, **days}
-    upto = {k: v for k, v in merged.items() if k <= day}
-    if since:
-        upto = {k: v for k, v in upto.items() if k >= since}
-    return record(domain, day=day, latest=upto.get(day) or make_row(),
-                  cumulative=add_rows(upto.values()), since=since or (min(upto) if upto else None),
-                  days=merged, path=path)
+    if domain not in DOMAIN_LABELS:
+        raise ValueError(f"unknown ROI domain: {domain}")
+    _date(day, "day")
+    if since is not None:
+        _date(since, "since")
+    days = _days(days)
+
+    def update(data):
+        entry = data["domains"].get(domain)
+        if merge and entry is not None and "days" not in entry:
+            raise ValueError(f"ROI ledger {path}: {domain} history unavailable")
+        old = (entry or {}).get("days", {})
+        if not merge and not allow_history_change and set(old) - set(days):
+            raise ValueError(f"ROI ledger {path}: {domain} history would lose days")
+        merged = {**old, **days} if merge else dict(days)
+        final_day = max(day, entry["day"]) if entry else day
+        inferred = since is None and (entry is None or entry.get("_since_inferred", False))
+        start = since if since is not None else (None if inferred else (entry or {}).get("since"))
+        upto = {k: v for k, v in merged.items() if (start or "") <= k <= final_day}
+        cumulative = add_rows(upto.values())
+        if (entry and "days" not in entry and not allow_history_change
+                and cumulative["bets"] < entry["cumulative"]["bets"]):
+            raise ValueError(f"ROI ledger {path}: {domain} history would shrink")
+        result = {"day": final_day, "latest": upto.get(final_day, make_row()),
+                  "cumulative": cumulative, "since": start or (min(upto) if upto else None),
+                  "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  "days": dict(sorted(merged.items()))}
+        if inferred:
+            result["_since_inferred"] = True
+        data["domains"][domain] = result
+        returned = result if day == final_day else {**result, "day": day, "latest": merged.get(day, make_row())}
+        return returned, True
+    return write_row(path, update)
 
 
 def recover_missing_day(day: str, verified: Mapping[str, Mapping[str, Mapping[str, Any]]], *,
                         path: Path | None = None) -> list[str]:
-    """Fill one gap under the board lock. Never replace history or regress a later day."""
+    """Fill one verified gap atomically without replacing history."""
     path = Path(path or ledger_path())
-    written = []
-    with _locked(path):
-        data = load(path)
+    _date(day, "day")
+    verified = {domain: _days(rows) for domain, rows in verified.items()}
+    if any(domain not in DOMAIN_LABELS for domain in verified):
+        raise ValueError("unknown ROI domain")
+
+    def update(data):
+        written = []
         for domain, raw in verified.items():
             old = data["domains"].get(domain)
-            if domain not in DOMAIN_LABELS or not old or not old.get("day") or old["day"] > day:
+            if not old or old["day"] > day:
                 raise ValueError(f"unavailable or newer {domain} board")
             previous = old.get("days")
             if not isinstance(previous, dict) or any(d > old["day"] for d in previous):
                 raise ValueError(f"unverified {domain} history")
-            source = {d: make_row(**row) for d, row in raw.items()
-                      if (old.get("since") or "") <= d <= day}
+            source = {d: row for d, row in raw.items() if (old.get("since") or "") <= d <= day}
             scoped = {d: row for d, row in previous.items() if d >= (old.get("since") or "")}
             if (old["cumulative"] != add_rows(scoped.values())
                     or old["latest"] != scoped.get(old["day"], make_row())
@@ -193,20 +333,20 @@ def recover_missing_day(day: str, verified: Mapping[str, Mapping[str, Mapping[st
                 continue
             if set(source) - set(previous) - {day}:
                 raise ValueError(f"additional gaps in {domain} history")
-            data["domains"][domain] = {
-                **old, "day": day, "latest": source.get(day, make_row()), "days": {**previous, **source},
-                "since": old.get("since") or min(source, default=None),
+            data["domains"][domain] = {**old, "day": day, "latest": source.get(day, make_row()),
+                "days": {**previous, **source}, "since": old.get("since") or min(source, default=None),
                 "cumulative": add_rows(source.values()),
-                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            }
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             written.append(domain)
-        if written:
-            _write(path, data)
-    return written
+        return written, bool(written)
+    return write_row(path, update)
 
 
 def known_days(domain: str, path: Path | None = None) -> set[str]:
-    return set(((load(path)["domains"].get(domain) or {}).get("days") or {}).keys())
+    entry = load_board(path)["domains"].get(domain)
+    if entry is not None and "days" not in entry:
+        raise ValueError(f"ROI ledger {path or ledger_path()}: {domain} history unavailable")
+    return set((entry or {}).get("days", {}))
 
 
 # ── 出訊息 ──────────────────────────────────────────────────────────────
@@ -249,7 +389,7 @@ def _day_word(day: str, today: str) -> str:
 
 def render(*, updated: str | None = None, today: str | None = None,
            path: Path | None = None, title: str = "📊 旺財 ROI") -> str:
-    data = load(path)
+    data = load_board(path)
     today = today or date.today().isoformat()
     lines = [f"{title}｜{today}"]
     if updated in DOMAIN_LABELS:

@@ -14,6 +14,7 @@ import re
 import os
 import sys
 import time
+import socket
 import urllib.error
 import urllib.request
 import uuid
@@ -161,6 +162,7 @@ def send_message(
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     sent = 0
     failures: list[str] = []
+    connect_timeouts = 0
     sent_targets = 0
     for chat_id in targets:
         target_ok = True
@@ -179,6 +181,8 @@ def send_message(
                 body = _post_with_retry(request, timeout)
             except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
                 failures.append(f"{type(exc).__name__}: {exc}")
+                if isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError) and isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                    connect_timeouts += 1
                 target_ok = False
                 break
             if not body.get("ok"):
@@ -199,6 +203,7 @@ def send_message(
             "sent_targets": sent_targets,
             "failed_targets": len(failures),
             "error": failures[0],
+            "connect_timeout": connect_timeouts == len(failures),
             "errors": failures,
         }
     return {

@@ -210,7 +210,11 @@ def main():
 
 def one(path, control):
     who = path.stem
+    warned = control / 'learning/dimension_checks' / f'_warned_{path.stem}.json'
     try:
+        pending = read(warned) or {}
+        if pending.get('pending') and colab_queue.notify(pending['message']):
+            colab_queue.atomic(warned, {**pending, 'pending': False})
         cfg = json.loads(path.read_text(encoding='utf-8'))
         who = name(cfg)
         print('每日維度', who, step(colab_queue.Queue(), control, cfg, colab_queue.notify))
@@ -220,11 +224,19 @@ def one(path, control):
         return 0
     except Exception as exc:  # noqa: BLE001 - 唔可以阻住隊列開工，但一定要有人知
         text, day = f'{type(exc).__name__}: {str(exc)[:200]}', colab_queue.today()
-        warned = control / 'learning/dimension_checks' / f'_warned_{path.stem}.json'
         print('每日維度出錯：', who, text)
-        if (read(warned) or {}).get('day') != day and colab_queue.notify(f'⚠️ {who}每日維度深入查出錯，今日未入到隊\n' + text):
+        try:
+            previous = read(warned) or {}
+            if not isinstance(previous, dict):
+                previous = {}
+        except (ValueError, OSError):
+            previous = {}
+        if previous.get('day') != day:
             warned.parent.mkdir(parents=True, exist_ok=True)
-            colab_queue.atomic(warned, dict(day=day))
+            record = dict(day=day, pending=True, message=f'⚠️ {who}每日維度深入查出錯，今日未入到隊\n' + text)
+            colab_queue.atomic(warned, record)
+            if colab_queue.notify(record['message']):
+                colab_queue.atomic(warned, {**record, 'pending': False})
         return 1
 
 

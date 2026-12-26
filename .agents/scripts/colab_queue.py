@@ -27,6 +27,7 @@ if str(Path(__file__).resolve().parent) != sys.path[0]:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import colab_job
 import codex_delegate
+import weekly_scorecard
 
 # L4 and CPU measured 2026-12-22; remaining rates are conservative estimates.
 RATES = {'none': .08, 'T4': 1.5, 'L4': 2.8, 'G4': 5., 'A100': 8.}
@@ -134,7 +135,7 @@ TICK_SECONDS = 3 * 3600      # 一輪最多接單 3 個鐘：每日維度單（d
 def code_version():
     here = Path(__file__).resolve()
     try:
-        return tuple(hashlib.sha256((here.parent / n).read_bytes()).hexdigest() for n in ('colab_queue.py', 'colab_job.py', 'colab_followup.py'))
+        return tuple(hashlib.sha256((here.parent / n).read_bytes()).hexdigest() for n in ('colab_queue.py', 'colab_job.py', 'colab_followup.py', 'weekly_scorecard.py'))
     except OSError:                    # 更新緊讀唔到：當已經變咗，收手
         return time.monotonic_ns()
 
@@ -208,11 +209,13 @@ def uses_gpu(job):
 
 
 def gpu_reserved(now, job):
+    timeout = job['args'].get('timeout', DEFAULTS['timeout'])
+    if type(timeout) is not int:               # 壞單：放行畀 validate_job 移去 failed，唔好阻住成條隊
+        return False
     try:
-        if gpu_limit_problem(job['args']):     # 永遠排唔到：唔好靜靜等，放行畀 validate_job 連原因移去 failed
-            return False
-        return touches_reserved(now, job['args'].get('timeout', DEFAULTS['timeout']))
-    except TypeError:                          # 壞單：放行畀 validate_job 移去 failed，唔好阻住成條隊
+        # 永遠排唔到嘅單唔好靜靜等：放行畀 validate_job 連原因移去 failed
+        return not gpu_limit_problem(job['args']) and touches_reserved(now, timeout)
+    except (TypeError, OverflowError):         # 壞單：validate_job 一樣會拒，唔好阻住成條隊
         return False
 
 
@@ -220,15 +223,15 @@ def run_job(queue, ident, wait_seconds, sleep=time.sleep):
     """正式單專用：淨係跑 ident 呢張；暫時開唔到機就等位再試，最多等 wait_seconds。"""
     limit = time.monotonic() + wait_seconds
     while time.monotonic() < limit:            # 過咗時限就一次都唔准再開機
-        rc = queue.run_once(1, only=ident)
+        rc = queue.run_once(1, only=ident, deadline=limit)
         job = next((j for _, j in queue.items('pending') if j['id'] == ident), None)
-        if rc or job is None:
+        if job is None or (rc and not getattr(queue, 'usage_unavailable', False)):
             return rc
         pause = min(CAPACITY_POLL, max(1, job.get('next_try_at', 0) - time.time()) if job.get('next_try_at') else CAPACITY_POLL)
         if time.monotonic() + pause >= limit:
             break
         sleep(pause)
-    return 0
+    return 1 if getattr(queue, 'usage_unavailable', False) else 0
 
 
 # 每個旺財只准呢啲欄；唔喺名單 = 唔收，所以賠率欄改咩名都入唔到。實驗欄一律 `z_<因素組>_<名>`，
@@ -422,6 +425,45 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
     return args, est_cu
 
 
+def finite(x):
+    try:
+        return type(x) in (int, float) and math.isfinite(x)
+    except OverflowError:                      # 幾百位嘅整數
+        return False
+
+
+def job_problem(path, item=None):
+    """pending 單有冇壞到隊列排唔到位；None = 冇問題。內容合唔合規矩照由 validate_job 判。"""
+    try:
+        j = json.loads(path.read_text(encoding='utf-8')) if item is None else item
+        json.dumps(j, ensure_ascii=False).encode('utf-8')      # 寫唔返落盤嘅字元，之後搬單會爆
+    except (ValueError, RecursionError) as exc:
+        return f'讀唔到內容（{type(exc).__name__}）'
+    if not isinstance(j, dict):
+        return '內容唔係一張單'
+    if not weekly_scorecard.shallow(j):
+        return '內容疊得太深'
+    ok = {'id': j.get('id') == path.stem, 'title': isinstance(j.get('title'), str), 'args': isinstance(j.get('args'), dict),
+          'priority': type(j.get('priority')) is int, 'est_cu': finite(j.get('est_cu')),
+          'next_try_at': finite(j.get('next_try_at', 0)),
+          'charges': isinstance(j.get('charges'), list) and all(isinstance(c, dict) and finite(c.get('cu')) and 'day' in c for c in j['charges']),
+          **{k: type(j.get(k)) is int for k in ('attempts', 'max_attempts', 'capacity_retries')},
+          **{k: type(j.get(k, 0)) is int for k in ('attempt_serial', 'disconnect_retries')}}
+    bad = [k for k, good in ok.items() if not good]
+    return '欄位壞咗：' + '、'.join(bad) if bad else None
+
+
+def input_signature(args):
+    """輸入檔冇郁過就唔使同一轉重新掃（70MB 要幾分鐘）；資料夾輸入照舊每次掃；正式單有開跑前時限，每次都要重新驗。"""
+    if args.get('input_dir') or args.get('job_category'):
+        return None
+    try:
+        stats = [os.stat(Path(p).expanduser()) for p in [args['script'], *args['input']]]
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError):
+        return None
+    return tuple((x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns) for x in stats)
+
+
 class Queue:
     def __init__(self, root=None, runner=None, job_runner=None, clock=None):
         self.root = (Path(root) if root else codex_delegate.control_root() / 'colab_queue').resolve()
@@ -463,15 +505,70 @@ class Queue:
         result = []
         for p in sorted((self.root / state).glob('*.json')):
             try:
-                result.append((p, json.loads(p.read_text())))
+                item = json.loads(p.read_text(encoding='utf-8'))
+                if state == 'pending' and job_problem(p, item):
+                    continue
+                result.append((p, item))
             except FileNotFoundError:
                 continue
+            except (ValueError, RecursionError) as exc:        # 其他狀態壞咗照停隊列（可能仲有機開緊），但要講明邊個檔
+                if state == 'pending':
+                    continue
+                raise ValueError(f'{state}/{p.name} 讀唔到（{type(exc).__name__}）') from exc
         return result
 
-    def move(self, path, state, item):
+    def quarantine(self):
+        """壞單原檔搬去 quarantine/，failed 留一張寫明原因嘅記錄（會通知）；其他單照跑。回搬走咗嘅編號。"""
+        moved = []
+        for p in sorted((self.root / 'pending').glob('*.json')):
+            with self.add_lock():
+                try:
+                    problem = job_problem(p)
+                    if not problem:
+                        continue
+                    old = json.loads(p.read_text(encoding='utf-8'))
+                except FileNotFoundError:
+                    continue
+                except (ValueError, RecursionError):
+                    old = {}
+                old = old if isinstance(old, dict) else {}
+                charges = old.get('charges') if isinstance(old.get('charges'), list) else []
+                name, prior = p.stem, self.root / 'failed' / p.name
+                digest = hashlib.sha256(p.read_bytes()).hexdigest()
+                previous = next((x for x in (self.root / 'failed').glob(p.stem + '-bad-*.json')
+                                 if (weekly_scorecard.read(x) or {}).get('quarantine_hash') == digest
+                                 and (weekly_scorecard.read(x) or {}).get('original_id') == p.stem
+                                 and not (self.root / 'quarantine' / x.name).exists()), None)
+                # 上次寫完記錄未搬檔就死機：沿用嗰張記錄，唔好通知同計數兩次
+                record = weekly_scorecard.read(prior) or {}
+                halfway = (record.get('quarantined') is True and record.get('original_id') == p.stem
+                           and record.get('quarantine_hash') == digest and not (self.root / 'quarantine' / p.name).exists())
+                if previous:
+                    name = previous.stem
+                elif prior.exists() and not halfway:
+                    name = f'{p.stem}-bad-{uuid.uuid4().hex[:8]}'
+                atomic(self.root / 'failed' / f'{name}.json', {
+                    'id': name, 'original_id': p.stem, 'quarantine_hash': digest, 'finished_at': ((weekly_scorecard.read(self.root / 'failed' / f'{name}.json') or {}).get('finished_at') or time.time()), 'title': str(old.get('title') or p.stem).encode('utf-8', 'replace').decode(), 'args': {}, 'quarantined': True,
+                    'error': f'壞單，已隔離：{problem}',
+                    'charges': [{'day': c['day'], 'cu': c['cu']} for c in charges if isinstance(c, dict) and finite(c.get('cu')) and isinstance(c.get('day'), str) and re.fullmatch(r'\d{4}-\d\d-\d\d', c['day'])]})
+                (self.root / 'quarantine').mkdir(exist_ok=True)
+                os.replace(p, self.root / 'quarantine' / f'{name}.json')
+                moved.append(name)
+        return moved
+
+    def move(self, path, state, item, expected=None, allowed=None):
         with self.add_lock():
-            atomic(path, {**item, 'move_to': state})     # 寫完未搬就死機：recover 照搬，唔再計一次數
+            if allowed is not None and not allowed():
+                return False
+            if expected is not None:
+                try:
+                    if json.dumps(json.loads(path.read_text()), sort_keys=True) != expected:
+                        return False
+                except (OSError, ValueError):
+                    return False
+            atomic(path, {**item, **({'finished_at': item.get('finished_at') or time.time()} if state in ('done', 'failed') else {}), 'move_to': state})     # 寫完未搬就死機：recover 照搬，唔再計一次數
             os.replace(path, self.root / state / path.name)
+            return True
 
     def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
         args = with_defaults(args)
@@ -637,9 +734,10 @@ class Queue:
             code, error = 1, f'{type(exc).__name__}: {exc}'
         return code, error, time.monotonic() - start, args.gpu, getattr(args, 'result_record', {})
 
-    def run_once(self, limit=2, only=None):
+    def run_once(self, limit=2, only=None, deadline=None):
         if not 1 <= limit <= 2:
             raise ValueError('limit must be 1 or 2')
+        self.usage_unavailable = False
         with self.lock():
             if (self.root / 'blocked.json').exists() or self.items('running'):
                 return 3
@@ -647,13 +745,19 @@ class Queue:
             attempted = set()
             waiting_gpu = set()
             version = code_version()
-            stop_taking = time.monotonic() + TICK_SECONDS
+            stop_taking = min(time.monotonic() + TICK_SECONDS, deadline if deadline is not None else float('inf'))
             result = 0
+            checked = {}
             with ThreadPoolExecutor(max_workers=limit) as pool:
                 while True:
                     # 跑緊期間 code 更新咗：唔好用舊規則驗新單，做完手上嘅就收手，下一轉用新版
                     while len(futures) < limit and not (self.root / 'blocked.json').exists() and code_version() == version and time.monotonic() < stop_taking:
-                        pending = sorted(self.items('pending'), key=lambda x: (-x[1]['priority'], x[1]['id']))
+                        moved = self.quarantine()
+                        # 指定淨跑一張（正式單）：隔籬張單壞咗照記錄，但唔可以令呢張當失敗
+                        if any(only is None or (weekly_scorecard.read(self.root / 'failed' / f'{n}.json') or {}).get('original_id') == only for n in moved):
+                            result = 1
+                        day = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))().date()
+                        pending = sorted(self.items('pending'), key=lambda x: weekly_scorecard.queue_order(x[1], day))
                         pending = [(p, j) for p, j in pending if j['id'] not in attempted and only in (None, j['id']) and j.get('next_try_at', 0) <= time.time()]
                         if not pending:
                             break
@@ -677,40 +781,68 @@ class Queue:
                             self.move(path, 'failed', job)
                             result = 1
                             continue
+                        signature = input_signature(job['args'])
+                        seen = checked.get(job['id'])
+                        fresh = not (signature and seen and seen[:2] == (signature, json.dumps(job, sort_keys=True)))
+                        before = json.dumps(job, sort_keys=True)
                         try:
-                            job['args'], job['est_cu'] = validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
+                            job['args'], job['est_cu'] = seen[2:] if not fresh else validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
                         except Exception as exc:
                             if code_version() != version:      # 可能只係舊規則唔識新單，留返下一轉
                                 break
                             job['error'] = f'invalid job: {type(exc).__name__}: {exc}'
-                            self.move(path, 'failed', job)
-                            result = 1
+                            if self.move(path, 'failed', job, expected=before):
+                                result = 1
                             continue
                         try:
-                            valid = hashes(job['args']) == self.expected_hashes(job)
+                            valid = not fresh or hashes(job['args']) == self.expected_hashes(job)
                             reason = 'input sha256 changed or unavailable'
                         except Exception as exc:
                             valid = False
                             reason = f'input or directory manifest unavailable: {exc}'
                         if not valid:
                             job['error'] = reason
-                            self.move(path, 'failed', job)
-                            result = 1
+                            if self.move(path, 'failed', job, expected=before):
+                                result = 1
                             continue
+                        checked[job['id']] = (signature, before, job['args'], job['est_cu'])
                         names = self.sessions() if futures else []
                         if names is None:
                             attempted.discard(job['id'])       # 有工跑緊先會問；讀唔到就等一陣再試
                             break
                         usage = self.usage()
+                        if usage is None and not futures:
+                            for _ in range(2):
+                                if time.monotonic() + 1 >= stop_taking:
+                                    break
+                                time.sleep(1)
+                                if time.monotonic() >= stop_taking:
+                                    break
+                                usage = self.usage()
+                                if usage is not None:
+                                    break
+                            if usage is None:
+                                self.usage_unavailable = True
+                                result = 1
+                        now = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
+                        if uses_gpu(job) and job['args'].get('job_category') not in PRERACE_CATEGORIES and gpu_reserved(now, job):
+                            waiting_gpu.add(job['id'])
+                            continue
                         reserved_futures = sum(1 for running in futures.values() if running['session_name'] not in names)
                         occupied = (usage['active'] if usage else 0) + reserved_futures
                         cap = MACHINE_CAP
                         if job['args'].get('job_category') not in PRERACE_CATEGORIES:
                             cap -= touches_reserved(now, job['args']['timeout'])
-                        if futures and usage and usage['balance'] >= MIN_BALANCE and occupied >= cap:
-                            attempted.discard(job['id'])       # 只係暫時冇機位：等手上嗰部完，唔好成批留到下一轉
-                            break
-                        if not usage or usage['balance'] < MIN_BALANCE or occupied >= cap:
+                        why = ('讀唔到 Colab 用量' if not usage else f"餘額 {usage['balance']:.0f} 點，少過 {MIN_BALANCE}" if usage['balance'] < MIN_BALANCE
+                               else f'冇機位（用緊 {occupied}，上限 {cap}）' if occupied >= cap else None)
+                        if why:
+                            print(f"⏳ {job['id']} 未開：{why}", flush=True)
+                            low = usage and usage['balance'] < MIN_BALANCE
+                            if futures and not low:
+                                attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
+                                break
+                            if low or not usage:
+                                break                          # 逐張試都一樣，下一轉再嚟；點數唔會自己返嚟，唔好每分鐘重掃
                             continue
                         if code_version() != version or time.monotonic() >= stop_taking:
                             break
@@ -718,6 +850,15 @@ class Queue:
                         if not start:
                             result = 1
                             break
+                        try:                                   # 掃檔要幾分鐘：期間取消咗或者改咗就唔好照舊開
+                            if json.loads(path.read_text()) != json.loads(before):
+                                attempted.discard(job['id'])
+                                continue
+                        except FileNotFoundError:              # 期間取消咗
+                            continue
+                        except (OSError, ValueError):          # 讀唔到唔等於取消：今轉報失敗，下轉再試
+                            result = 1
+                            continue
                         # 上次寫完 pending 未搬去 running 就死機：嗰次未開工但已扣咗一次，唔再扣。
                         counted = job.get('move_to') == 'running'
                         for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected'):
@@ -730,7 +871,16 @@ class Queue:
                         dest = self.root / 'results' / job['id'] / f'attempt-{serial}'
                         job['session_reserved'] = False
                         job['attempt_outputs'] = [remote + ':' + str(dest / Path(remote).name) for remote in job['args']['output']]
-                        self.move(path, 'running', job)
+                        if time.monotonic() >= stop_taking:
+                            break
+                        def allowed():
+                            current = (self.clock or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
+                            research = job['args'].get('job_category') not in PRERACE_CATEGORIES
+                            return (time.monotonic() < stop_taking
+                                    and (not research or (not (uses_gpu(job) and gpu_reserved(current, job))
+                                         and occupied < MACHINE_CAP - touches_reserved(current, job['args']['timeout']))))
+                        if not self.move(path, 'running', job, expected=before, allowed=allowed):
+                            continue
                         try:
                             if dest.resolve() != dest:
                                 raise ValueError('result directory contains a symlink')
@@ -930,8 +1080,11 @@ def tick(q, send=notify):
         atomic(latest, doc)
         return rc
 
+    broken = []
+
     def snapshot():
         with q.lock():
+            broken.extend(q.quarantine())
             return {**{s: {j['id']: j for _, j in q.items(s)} for s in STATES}, 'cu': q.total()}
 
     stop = threading.Event()
@@ -942,7 +1095,7 @@ def tick(q, send=notify):
 
     try:
         before = snapshot()
-        doc.setdefault('reported', [*before['done'], *before['failed']])     # 第一次：舊單唔補發
+        doc.setdefault('reported', [i for i in (*before['done'], *before['failed']) if i not in broken])     # 第一次：舊單唔補發
         rc, after = 0, before
         if before['pending'] or before['running'] or (q.root / 'blocked.json').exists():
             atomic(latest, doc)
@@ -962,9 +1115,11 @@ def tick(q, send=notify):
         doc['pending'] = len(after['pending'])
         if (q.root / 'blocked.json').exists():
             return finish('blocked', 3, ('blocked', '隊列停咗：核實唔到上一部 Colab 機已經停。下次會自動再核實；未核實之前唔會開新工。'))
-        if set(after['failed']) - set(before['failed']):
+        if broken or set(after['failed']) - set(before['failed']):
             return finish('failed', rc or 1)
         if after['pending']:
+            if getattr(q, 'usage_unavailable', False):
+                return finish('failed', 1, ('usage', '有工排隊，但重試後仍讀唔到 Colab 用量，可能要重新登入；下一轉會再試。'))
             usage = q.usage()
             if usage is None:
                 return finish('failed', 1, ('usage', '有工排隊，但讀唔到 Colab 額度，可能要重新登入。'))
