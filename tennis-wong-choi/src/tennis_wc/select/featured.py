@@ -314,6 +314,7 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
         (match_date, 1 if pending_only else 0),
     ).fetchall()
     out: list[Candidate] = []
+    has_captures = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_captures'").fetchone()
     for r in rows:
         if pending_only:
             start, fixture_status = _utc(r["start_time_utc"]), r["fixture_status"]
@@ -330,8 +331,22 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             continue
         if start is None or priced is None or not (priced < start) or now >= start:
             continue
-        if fixture_status == "DISPUTED" or r["source_provider"] == "mock":
+        if (fixture_status != "ACTIVE" if pending_only else fixture_status == "DISPUTED") or r["source_provider"] == "mock":
             continue
+        if pending_only and has_captures:
+            cap = conn.execute("""SELECT * FROM market_captures WHERE match_id=?
+                AND source_provider IN ('sportsbet','sportsbet_scrape')
+                AND target_table='market_odds_snapshots' ORDER BY id DESC LIMIT 1""", (r["match_id"],)).fetchone()
+            if cap and (not cap["listed"] or _utc(cap["captured_at"]) is None
+                        or _utc(cap["captured_at"]) > priced):
+                continue
+            if cap and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_odds_snapshots'").fetchone():
+                quotes = conn.execute("""SELECT odds FROM market_odds_snapshots WHERE match_id=?
+                    AND raw_response_id=? AND source_provider=? AND lower(trim(bookmaker))=lower(trim(?))
+                    AND market_name=? AND selection_name=?""", (r["match_id"], cap["raw_response_id"],
+                    cap["source_provider"], cap["bookmaker"], r["feed_market_name"], r["feed_selection_name"])).fetchall()
+                if len(quotes) != 1 or quotes[0][0] != r["decimal_odds"]:
+                    continue
         if family_for_market(r["market_key"] or "") not in FAMILIES:
             continue
         if not meets_formal_profile(

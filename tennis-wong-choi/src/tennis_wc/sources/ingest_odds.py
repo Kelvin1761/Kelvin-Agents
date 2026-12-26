@@ -676,8 +676,8 @@ def _sportsbet_in_play(provider_name: str, row: dict) -> bool:
     if provider_name not in {'sportsbet', 'sportsbet_scrape'}:
         return False
     raw = row.get('raw')
-    event = raw.get('event') if isinstance(raw, dict) else None
-    return isinstance(event, dict) and str(event.get('status') or '').casefold() == 'live'
+    from tennis_wc.sources.market_status import raw_event_is_live
+    return raw_event_is_live(row)
 
 
 def _validate_sportsbet_event_response(provider_name: str, event_ref: str, row: dict) -> None:

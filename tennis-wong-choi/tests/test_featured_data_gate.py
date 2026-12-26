@@ -43,7 +43,7 @@ def _db():
 
 
 def _seed(conn, day, complete):
-    conn.execute("INSERT INTO matches VALUES (1, ?, 'SCHEDULED', 'composite', 11, 12)", (f"{day}T10:00:00Z",))
+    conn.execute("INSERT INTO matches VALUES (1, ?, 'ACTIVE', 'composite', 11, 12)", (f"{day}T10:00:00Z",))
     profiles = {"11": prof(20), "12": prof(20 if complete else 2)}
     conn.execute("""INSERT INTO prop_tracker VALUES (1, 1, ?, 'first_set_winner', 'A', 'A v B', '', '', 1.9, 0.08, 0.1,
                     0.6, 0.6, ?, ?, ?, 1, 'PENDING', NULL)""", (day, ev(profiles), f"{day}T01:00:00Z", f"{day}T01:00:00Z"))
@@ -674,3 +674,45 @@ def test_gate_switches_to_uncapped_gated_arm_and_its_run_log():
     assert inp['paired_days'] == ['2026-12-13', '2026-12-14']
     assert [r['prop_id'] for r in inp['live']] == [10, 22]
     assert [r['prop_id'] for r in inp['shadow']] == [11, 21]
+
+
+def test_inactive_or_delisted_fixture_cannot_create_new_pick(monkeypatch):
+    from tennis_wc.store.markets import record_market_capture
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    c = _db()
+    day = '2026-12-02'
+    _seed(c, day, True)
+    c.execute("UPDATE matches SET fixture_status='ACTIVE'")
+    assert len(featured.candidates(c, day, _now(day))) == 1
+    record_market_capture(c, 1, {'event_id': '1', 'listed': False}, 'sportsbet', 1, day, 'market_odds_snapshots')
+    assert featured.candidates(c, day, _now(day)) == []
+    c.execute("UPDATE matches SET fixture_status='NOT_LISTED'")
+    assert featured.candidates(c, day, _now(day)) == []
+
+
+def test_latest_capture_quote_must_match_priced_selection(monkeypatch):
+    from tennis_wc.store.markets import record_market_capture
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    c = _db()
+    day = '2026-12-02'
+    _seed(c, day, True)
+    c.execute("UPDATE prop_tracker SET feed_market_name='Winner', feed_selection_name='A'")
+    c.execute('CREATE TABLE market_odds_snapshots (match_id INT, raw_response_id INT, source_provider TEXT, bookmaker TEXT, market_name TEXT, selection_name TEXT, odds REAL)')
+    row = {'event_id': '1', 'bookmaker': 'Sportsbet'}
+    record_market_capture(c, 1, row, 'sportsbet_scrape', 1, f'{day}T00:59:00Z', 'market_odds_snapshots')
+    c.execute("INSERT INTO market_odds_snapshots VALUES (1,1,'sportsbet_scrape','Sportsbet','Winner','A',1.9)")
+    assert len(featured.candidates(c, day, _now(day))) == 1
+    c.execute("UPDATE market_captures SET captured_at=? WHERE raw_response_id=1", (f'{day}T01:01:00Z',))
+    assert featured.candidates(c, day, _now(day)) == []
+    c.execute("UPDATE market_captures SET captured_at=? WHERE raw_response_id=1", (f'{day}T00:59:00Z',))
+    record_market_capture(c, 1, row, 'sportsbet_scrape', 2, f'{day}T00:59:30Z', 'market_odds_snapshots')
+    assert featured.candidates(c, day, _now(day)) == []
+    c.execute("INSERT INTO market_odds_snapshots VALUES (1,2,'sportsbet_scrape','Sportsbet','Winner','A',1.48)")
+    assert featured.candidates(c, day, _now(day)) == []
+    c.execute("UPDATE prop_tracker SET decimal_odds=1.48")
+    assert len(featured.candidates(c, day, _now(day))) == 1
+    c.execute("INSERT INTO market_odds_snapshots VALUES (1,2,'sportsbet_scrape','Sportsbet','Winner','A',1.9)")
+    assert featured.candidates(c, day, _now(day)) == []
+    assert featured.candidates(c, day, datetime(2026,12,2,10,0,tzinfo=timezone.utc)) == []

@@ -20,7 +20,7 @@ def test_value_is_raw_minus_fair_not_the_blend():
     side = _Side(0.62, 1.95, 1.95, 0.10, PROFILE)
     assert side.value == "a"
     rows = side.rows({}, {"x": "a"}, {"x": "b"})
-    assert len(rows) == 1
+    assert len(rows) == 2 and not rows[1]["is_value"]
     row = rows[0]
     assert row["edge"] == pytest.approx(0.12) and row["ev"] == pytest.approx(round(0.62 * 1.95 - 1, 4))
     assert row["blended_prob"] == pytest.approx(round(market.blend(0.62, 0.5, 0.10), 4))
@@ -94,3 +94,10 @@ def test_first_set_and_match_only_stakes_a_won_first_set():
 ])
 def test_family_classification(key, name, family):
     assert family_for_market(key, name) == family
+
+
+def test_reprice_emits_nonvalue_b_to_clear_previous_value():
+    old = _Side(0.38, 1.95, 1.95, 0.1, PROFILE).rows({}, {'selection': 'A'}, {'selection': 'B'})
+    new = _Side(0.38, 1.95, 1.48, 0.1, PROFILE).rows({}, {'selection': 'A'}, {'selection': 'B'})
+    assert old[1]['is_value']
+    assert len(new) == 2 and not new[1]['is_value'] and new[1]['decimal_odds'] == 1.48

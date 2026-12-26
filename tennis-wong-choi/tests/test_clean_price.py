@@ -188,3 +188,17 @@ def test_other_id_of_the_same_match_counts_even_days_apart(conn):
     assert clean_prematch_prices(conn, '2026-12-01', '2026-12-01') == ({}, {'in_play': 1})
     conn.execute('UPDATE match_results SET winner_player_id=2 WHERE match_id=2')
     assert clean_prematch_prices(conn, '2026-12-01', '2026-12-01') == ({}, {'disputed': 1})
+
+
+@pytest.mark.parametrize('source', ['event', 'fixture'])
+def test_explicit_live_is_not_prematch(conn, source):
+    add(conn, 1, fetched='2026-12-01T09:58:00Z')
+    page = json.loads(conn.execute('SELECT response_json FROM raw_api_responses').fetchone()[0])
+    page[0]['raw'] = {source: {'status': 'LIVE'}}
+    conn.execute('UPDATE raw_api_responses SET response_json=?', (json.dumps(page),))
+    assert only(conn) == ({}, {'in_play': 1})
+
+
+def test_ingest_live_fixture_status_is_detected():
+    from tennis_wc.sources.ingest_odds import _sportsbet_in_play
+    assert _sportsbet_in_play('sportsbet', {'raw': {'fixture': {'status': 'LIVE'}}})

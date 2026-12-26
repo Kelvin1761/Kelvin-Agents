@@ -272,7 +272,7 @@ class _Side:
         self.value = None
 
     def rows(self, base: dict, a: dict, b: dict) -> list[dict]:
-        """``a`` is always written (the scorecard row); ``b`` only when it is the value side."""
+        """Both sides are written so repricing can clear an earlier value flag."""
         raw_a, fair_a = round(self.raw_a, 4), round(self.fair_a, 4)
         blended_a = round(self.blended_a, 4)
         common = {"temper_strength": round(self.strength, 4)}
@@ -283,15 +283,16 @@ class _Side:
                 "edge": round(self.raw_a - self.fair_a, 4) if a_value else 0.0,
                 "ev": round(self.raw_a * self.odds_a - 1, 4) if a_value else 0.0,
                 "stake_units": 1.0 if a_value else 0.0, "is_value": a_value}]
-        if self.value == "b":
+        if b:
             raw_b, fair_b = 1 - self.raw_a, 1 - self.fair_a
             out.append({**base, **common, **b, "decimal_odds": round(self.odds_b, 3),
                         "model_prob": round(1 - blended_a, 4),
                         "model_prob_raw": round(1 - raw_a, 4),
                         "market_prob_fair": round(1 - fair_a, 4),
                         "blended_prob": round(1 - self.blended_a, 4),
-                        "edge": round(raw_b - fair_b, 4), "ev": round(raw_b * self.odds_b - 1, 4),
-                        "stake_units": 1.0, "is_value": True})
+                        "edge": round(raw_b - fair_b, 4) if self.value == "b" else 0.0,
+                        "ev": round(raw_b * self.odds_b - 1, 4) if self.value == "b" else 0.0,
+                        "stake_units": 1.0 if self.value == "b" else 0.0, "is_value": self.value == "b"})
         return out
 
 

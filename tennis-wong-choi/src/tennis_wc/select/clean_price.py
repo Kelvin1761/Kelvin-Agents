@@ -20,6 +20,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from tennis_wc.sources.name_matching import normalise_player_name
+from tennis_wc.sources.market_status import raw_event_is_live
 from tennis_wc.store.results import conflicting_result_matches
 
 
@@ -103,6 +104,8 @@ def _check(row, raw, min_lead, aliases):
         return 'in_play', start, None, None
     if raw is None:
         return 'no_raw', start, None, None
+    if raw_event_is_live(raw):
+        return 'in_play', start, None, None
     if not _open_market(raw):
         return 'suspended', start, None, None
     selections = _raw_sides(raw)
