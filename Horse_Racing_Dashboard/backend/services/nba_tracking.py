@@ -788,7 +788,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     settlements.setdefault(_key(row.get('game_tag'), row), row)
                     actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
         except FileNotFoundError:
-            pass
+            warnings.append(f'settlement_unavailable:{day}')
         except (OSError, ValueError, TypeError, AttributeError):
             warnings.append(f'settlement_unavailable:{day}')
             settlements, actuals = {}, {}

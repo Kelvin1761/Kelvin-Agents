@@ -235,9 +235,23 @@ def require_board_coverage(tracking: Mapping[str, Any], day: str) -> None:
             or not isinstance(tracking.get("records"), list)
             or not isinstance(tracking.get("featured_records"), list)
             or day not in (tracking.get("covered_dates") or [])
-            or any(str(w).split(":", 1)[0] in {"settlement_unavailable", "publication_unavailable"}
-                   for w in (tracking.get("warnings") or []))):
+            or any(parts[0] in {"settlement_unavailable", "publication_unavailable"}
+                   and (len(parts) < 2 or parts[1] <= day)
+                   for parts in (str(w).split(":") for w in (tracking.get("warnings") or [])))):
         raise ValueError("NBA tracking coverage incomplete, preserve ROI board")
+    settled = {"won", "lost", "void"}
+    for key in ("records", "featured_records"):
+        for row in tracking[key]:
+            if not row.get("day"):
+                raise ValueError("NBA tracking record missing day")
+            if row["day"] > day:
+                continue
+            if row.get("state") in settled:
+                continue
+            if (key == "records" and row.get("state") == "unpriced" and row.get("legs")
+                    and all(leg.get("state") in settled for leg in row["legs"])):
+                continue
+            raise ValueError("NBA tracking settlement incomplete, preserve ROI board")
 
 
 def tracking_days(tracking: Mapping[str, Any]) -> dict[str, dict]:

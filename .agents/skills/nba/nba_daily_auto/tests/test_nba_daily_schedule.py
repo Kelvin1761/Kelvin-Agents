@@ -790,15 +790,13 @@ class NbaDailyScheduleTests(unittest.TestCase):
         with mock.patch("services.nba_tracking.export_tracking", return_value=tracking), \
                 mock.patch.object(schedule.nba_combo_roi, "write_reports",
                                   return_value={"daily": {"total": {"combos": 0, "settled": 0}}}), \
-                mock.patch("wongchoi_roi.record_days", return_value={"latest": {"bets": 1}}) as record:
+                mock.patch("wongchoi_roi.record_days_batch", return_value={
+                    "nba": {"latest": {"bets": 1}}, "nba_featured": {"latest": {"bets": 1}}}) as record:
             self.assertTrue(schedule._record_roi_board("2026-11-11", _Log()))
-        calls = {c.args[0]: c for c in record.call_args_list}
-        self.assertEqual(set(calls), {"nba", "nba_featured"})
-        self.assertEqual(calls["nba"].args[1], {"2026-11-11": {"bets": 1, "hits": 0, "stake": 1.0, "pnl": -1.0}})
-        self.assertEqual(calls["nba"].kwargs["since"], "2026-10-25")
-        self.assertEqual(calls["nba_featured"].args[1],
-                         {"2026-11-11": {"bets": 1, "hits": 1, "stake": 1.0, "pnl": 0.9}})
-        self.assertEqual(calls["nba_featured"].kwargs["since"], "2026-11-11")
+        entries = record.call_args.args[0]
+        self.assertEqual(entries["nba"], ({"2026-11-11": {"bets": 1, "hits": 0, "stake": 1.0, "pnl": -1.0}}, "2026-10-25"))
+        self.assertEqual(entries["nba_featured"], ({"2026-11-11": {"bets": 1, "hits": 1, "stake": 1.0, "pnl": 0.9}}, "2026-11-11"))
+        self.assertEqual(record.call_args.kwargs["day"], "2026-11-11")
 
 
 if __name__ == "__main__":
@@ -1286,3 +1284,47 @@ def test_health_warns_about_incomplete_sportsbet_groups_without_retry(tmp_path, 
     assert code == 0 and payload["status"] == ("archived" if archived else "ok")
     assert payload["warnings"] == ["existing", "sportsbet_group_api:BOS_LAL:failed",
                                    "sportsbet_group_api:DEN_LAC:no_tabs", "sportsbet_group_api:GSW_NOP:partial"]
+
+
+def test_board_coverage_rejects_pending_through_target():
+    card = {'status': 'valid', 'covered_dates': ['2026-12-24'],
+            'records': [], 'featured_records': [{'day': '2026-12-24', 'state': 'pending'}]}
+    with pytest.raises(ValueError):
+        schedule.nba_combo_roi.require_board_coverage(card, '2026-12-24')
+
+
+def test_roi_board_is_atomic_on_history_mismatch(tmp_path, monkeypatch):
+    import wongchoi_roi as board
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    old, day = '2026-12-24', '2026-12-26'
+    for domain in ('nba', 'nba_featured'):
+        board.record_days(domain, {old: board.make_row(1)}, day=old)
+    before = board.load()
+    card = {'status': 'valid', 'inception_date': old, 'covered_dates': [day],
+            'records': [{'day': old, 'state': 'lost', 'profit': 0}, {'day': day, 'state': 'won', 'profit': 1}],
+            'featured_records': [{'day': day, 'state': 'won', 'profit': 1}]}
+    with mock.patch('services.nba_tracking.export_tracking', return_value=card), \
+            mock.patch.object(schedule.nba_combo_roi, 'write_reports'):
+        assert not schedule._record_roi_board(day, _Log())
+    assert board.load() == before
+
+
+def test_board_coverage_settlement_boundaries():
+    check = schedule.nba_combo_roi.require_board_coverage
+    card = {'status': 'valid', 'covered_dates': ['2026-12-24'], 'records': [],
+            'featured_records': [{'day': '2026-12-25', 'state': 'pending'},
+                                 {'day': '2026-12-24', 'state': 'won'}]}
+    check(card, '2026-12-24')
+    check(card, '2026-12-24')
+    card['featured_records'][1]['state'] = 'pending'
+    with pytest.raises(ValueError):
+        check(card, '2026-12-24')
+    card['featured_records'][1].pop('day')
+    with pytest.raises(ValueError):
+        check(card, '2026-12-24')
+    card['featured_records'] = []
+    card['records'] = [{'day': '2026-12-24', 'state': 'unpriced', 'legs': [{'state': 'won'}]}]
+    check(card, '2026-12-24')
+    card['records'][0]['legs'][0]['state'] = 'pending'
+    with pytest.raises(ValueError):
+        check(card, '2026-12-24')
