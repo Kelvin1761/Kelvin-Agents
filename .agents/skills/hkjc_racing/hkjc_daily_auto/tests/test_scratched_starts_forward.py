@@ -81,3 +81,51 @@ def test_only_affected_runner_withdrawn_excludes_day(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, 'hkjc_forward_tracker', types.SimpleNamespace(_meetings=lambda *a: [meeting], _results_races=lambda *a: {'1': {'results': [{'horse_no': 1, 'pos': 'WV'}, {'horse_no': 2, 'pos': '1'}]}}))
     monkeypatch.setitem(sys.modules, 'hkjc_shadow_monitor', types.SimpleNamespace(_prerace_snapshot=lambda *a: (meeting, {'files': [{'name': filename, 'sha256': hashlib.sha256(raw).hexdigest()}]})))
     assert collect(tmp_path, '2026-12-17', '2026-12-17') == {}
+
+
+def test_day_without_a_proven_publication_is_excluded_but_an_offline_disk_still_stops(tmp_path, monkeypatch):
+    from wongchoi_paths import SnapshotArchiveOffline
+    meetings = [tmp_path / name for name in ('2027-01-03_ShaTin', '2026-12-17_ShaTin')]
+    for meeting in meetings:
+        meeting.mkdir()
+    from unified_reflector_core import publication
+    error = [publication.PublicationUnverified('no receipt')]
+
+    def unproven(*_args):
+        raise error[0]
+    monkeypatch.setitem(sys.modules, 'hkjc_forward_tracker', types.SimpleNamespace(
+        _meetings=lambda *args: meetings[:1], _results_races=lambda *args: {'1': {'results': [{'horse_no': 1, 'pos': '1'}]}}))
+    monkeypatch.setitem(sys.modules, 'hkjc_shadow_monitor', types.SimpleNamespace(_prerace_snapshot=unproven))
+    excluded = {}
+    assert collect(tmp_path, '2026-12-17', '2027-01-03', excluded=excluded) == {}
+    assert excluded == {meetings[0].name: 'publication_unverified'}
+    error[0] = SnapshotArchiveOffline('disk')
+    with pytest.raises(SnapshotArchiveOffline):
+        collect(tmp_path, '2026-12-17', '2027-01-03')
+    # 切換日之前照舊：讀唔到就出聲
+    error[0] = RuntimeError('broken')
+    monkeypatch.setitem(sys.modules, 'hkjc_forward_tracker', types.SimpleNamespace(
+        _meetings=lambda *args: meetings[1:], _results_races=lambda *args: {'1': {'results': [{'horse_no': 1, 'pos': '1'}]}}))
+    with pytest.raises(RuntimeError):
+        collect(tmp_path, '2026-12-17', '2027-01-03')
+
+
+def test_collect_does_not_depend_on_core_import_order(tmp_path, monkeypatch):
+    monkeypatch.delitem(sys.modules, 'unified_reflector_core', raising=False)
+    monkeypatch.setattr(sys, 'path', [p for p in sys.path if 'race_reflector/scripts' not in p])
+    monkeypatch.setitem(sys.modules, 'hkjc_forward_tracker', types.SimpleNamespace(
+        _meetings=lambda *a: [], _results_races=lambda *a: {}))
+    monkeypatch.setitem(sys.modules, 'hkjc_shadow_monitor', types.SimpleNamespace(_prerace_snapshot=lambda *a: None))
+    assert collect(tmp_path, '2026-12-17', '2027-01-03') == {}
+
+
+def test_forward_retries_other_runtime_failures(tmp_path, monkeypatch):
+    meeting = tmp_path / '2027-01-03_ShaTin'
+    meeting.mkdir()
+    monkeypatch.setitem(sys.modules, 'hkjc_forward_tracker', types.SimpleNamespace(
+        _meetings=lambda *a: [meeting], _results_races=lambda *a: {'1': {'results': []}}))
+    def broken(*args):
+        raise RuntimeError('card temporarily unreadable')
+    monkeypatch.setitem(sys.modules, 'hkjc_shadow_monitor', types.SimpleNamespace(_prerace_snapshot=broken))
+    with pytest.raises(RuntimeError, match='temporarily unreadable'):
+        collect(tmp_path, '2026-12-17', '2027-01-03')

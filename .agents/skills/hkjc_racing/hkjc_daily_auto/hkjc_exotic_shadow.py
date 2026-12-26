@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -19,6 +20,11 @@ if str(_SHARED) not in sys.path:
 from hkjc_scratch_status import classify
 from hkjc_result_position import result_position, is_confirmed_race, reserve_substitution_field, is_unsealed_withdrawal  # noqa: E402
 from hkjc_benter_stage2 import normalize_horse_name, official_result_file
+_RESULTS_SCRIPTS = Path(__file__).resolve().parents[1] / 'hkjc_reflector' / 'scripts'
+if str(_RESULTS_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_RESULTS_SCRIPTS))
+
+SKIPPED_NAME = 'HKJC_Exotic_Shadow_Skipped.json'
 
 
 def probabilities(horse_numbers, win, top3, fit, meeting_date):
@@ -92,7 +98,7 @@ def priced_top_five(distribution, odds, pool):
     return rows
 
 
-def fit_before(races, meeting_date, params):
+def fit_before(races, meeting_date, params, model_id=None):
     """Fit research lambdas on prior races of the current scoring version only.
 
     Each race has date, model_id, x, n and order in the research format. A
@@ -102,8 +108,8 @@ def fit_before(races, meeting_date, params):
     from hkjc_exotic_probability import fit_lambdas
 
     day = date.fromisoformat(meeting_date)
-    model_id = mp.model_id('hkjc')
-    if params.get('status') != 'ok' or params.get('model_id') != model_id:
+    model_id = model_id or mp.model_id('hkjc')
+    if model_id not in mp.known_model_ids('hkjc') or params.get('status') != 'ok' or params.get('model_id') != model_id:
         raise ValueError('invalid calibration status or model version')
     if date.fromisoformat(params['fit_until']) >= day:
         raise ValueError('calibration fit must be strictly before meeting date')
@@ -632,16 +638,29 @@ def run_for_meeting(meeting_dir):
     meeting = Path(meeting_dir)
     day = date.fromisoformat(meeting.name[:10]).isoformat()
     output = meeting / 'HKJC_Exotic_Shadow.json'
+    deadline = None  # 今次新封先有；落盤前要再核對仲未開跑
     def write(doc):
         fd, tmp = tempfile.mkstemp(dir=meeting, prefix='.exotic-', suffix='.tmp')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 json.dump(doc, f, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
                 f.write('\n')
+            if deadline is not None and datetime.now(timezone.utc) >= deadline:
+                return False
             os.replace(tmp, output)
+            return True
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+
+    def skip(reason, **detail):
+        """合理嘅未封印（例如混合模型未夠 20 個賽日）要留低原因，健康檢查先分得出係咪壞咗。"""
+        path = meeting / SKIPPED_NAME
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps({'meeting': meeting.name, 'status': reason, **detail}, ensure_ascii=False) + '\n',
+                       encoding='utf-8')
+        os.replace(tmp, path)
+        return {'status': reason, **detail}
 
     with (meeting / '.hkjc_exotic_shadow.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -666,6 +685,9 @@ def run_for_meeting(meeting_dir):
                             return data
                         times = json.loads(checked('Race_Start_Times.sealed.json'))
                         starts = {k: datetime.fromisoformat(v.replace('Z', '+00:00')) for k, v in times['races'].items()}
+                        logic_races = {m.group(1) for name in entries if (m := re.fullmatch(r'Race_(\d+)_Logic\.json', name))}
+                        if times.get('missing') or set(starts) != logic_races:
+                            continue
                         if not starts or any(t.utcoffset() is None for t in starts.values()):
                             continue
                         if datetime.fromisoformat(times['decision_at'].replace('Z', '+00:00')) != created:
@@ -673,19 +695,51 @@ def run_for_meeting(meeting_dir):
                         if created >= min(starts.values()):
                             continue
                         candidates.append((created, manifest_path, raw, entries, starts))
-                    except (OSError, ValueError, KeyError, TypeError):
+                    except FileNotFoundError:
+                        continue
+                    except (ValueError, KeyError, TypeError):
                         continue
                 if not candidates:
+                    (meeting / SKIPPED_NAME).unlink(missing_ok=True)
                     return {'status': 'no_verified_snapshot'}
+                core = mp._core()
+                if core.publication.requires_receipt(meeting):
+                    # 切換日起只封真係上過板嗰份；較新但發佈失敗嘅快照唔算。
+                    published, _, first_post = core.select_prerace_snapshot(meeting, names=('Prediction_Snapshots',))
+                    candidates = [c for c in candidates if c[1].parent == published
+                                  and first_post is not None and min(c[4].values()) == first_post]
+                    if not candidates:
+                        (meeting / SKIPPED_NAME).unlink(missing_ok=True)
+                        return {'status': 'no_published_snapshot'}
                 created, manifest_path, raw, entries, starts = max(candidates, key=lambda x: x[0])
                 if datetime.now(timezone.utc) >= min(starts.values()):
                     return {'status': 'too_late_to_seal'}
+                (meeting / SKIPPED_NAME).unlink(missing_ok=True)
                 history, _ = mp.collect('hkjc', meeting.parent, until=day, fail_offline=True)
-                mid = mp.model_id('hkjc')
-                history = mp.current_model_races(history, 'hkjc', mid, None)
+                # 有效模型：純引擎同混合各自校準；成個賽日要同一個模型先封。
+                models = set()
+                for number in starts:
+                    name = f'Race_{int(number)}_Logic.json'
+                    try:
+                        logic = (manifest_path.parent / name).read_bytes()
+                        if hashlib.sha256(logic).hexdigest() != entries[name]:
+                            raise ValueError('snapshot digest mismatch')
+                        models.add(mp.effective_model_id(json.loads(logic)))
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                        return {'status': 'no_valid_races'}
+                if not models <= set(mp.known_model_ids('hkjc')):
+                    raise ValueError('unknown model version')
+                if len(models) != 1:
+                    return skip('mixed_model_versions', models=sorted(models))
+                mid = models.pop()
+                if mid not in mp.known_model_ids('hkjc'):
+                    raise ValueError('unknown model version')
+                history = mp.effective_model_races(history, mid)
                 history = mp.eligible(history, 'hkjc')
                 params = mp.params_before(history, day, 'hkjc')
-                params['model_id'] = mid
+                if params.get('status') == 'insufficient':
+                    return skip('insufficient_calibration', models=[mid], n_days=params['n_days'])
+                params.update(model_id=mid, calibration=mp.SPLIT_CALIBRATION)
                 training = []
                 for race in history:
                     rows = race['rows']
@@ -695,7 +749,7 @@ def run_for_meeting(meeting_dir):
                     training.append({'date': race['date'], 'model_id': mid,
                                      'x': np.array([r['ability'] for r in rows]),
                                      'n': len(rows), 'order': [positions.index(p) for p in (1, 2, 3)]})
-                fit = fit_before(training, day, params)
+                fit = fit_before(training, day, params, mid)
                 races = {}
                 for number, start in sorted(starts.items(), key=lambda x: int(x[0])):
                     name = f'Race_{int(number)}_Logic.json'
@@ -709,8 +763,6 @@ def run_for_meeting(meeting_dir):
                         if any(not isinstance(name, str) or not normalize_horse_name(name) for name in names.values()):
                             continue
                         records = sorted((int(k), v['python_auto']) for k, v in horses.items())
-                        if any(v.get('scoring_contract_id') != mid for _, v in records):
-                            continue
                         numbers = [n for n, _ in records]
                         ability = [float(v['ability_score_raw']) for _, v in records]
                         dist = probabilities(numbers, mp.win_probs(ability, params['beta_win']),
@@ -729,6 +781,7 @@ def run_for_meeting(meeting_dir):
                        'params': params, 'fit': fit,
                        'prediction': {'races': races}, 'price_seals': {}}
                 doc['prediction_sha256'] = _digest(doc['prediction'])
+                deadline = min(starts.values())
             except SnapshotArchiveOffline:
                 return {'status': 'snapshot_offline'}
         try:
@@ -761,12 +814,16 @@ def run_for_meeting(meeting_dir):
         info = {'path': str(output), 'quote_vetoes': vetoes}
         if history_status:
             info["history"] = history_status
-        if not any(meeting.glob('*全日賽果.json')):
-            write(doc)
+        from hkjc_results_db import find_meeting_results_file
+        result_file = find_meeting_results_file(meeting)
+        if result_file is None:
+            if not write(doc):
+                return {'status': 'too_late_to_seal'}
             if doc.get('excluded_races'):
                 # 剔出要有官方檔撐住；檔案唔見咗就報錯，檔案返嚟會重新結算。
                 doc.setdefault('settlement', {'rows': []})['status'] = 'settle_error'
-                write(doc)
+                if not write(doc):
+                    return {'status': 'too_late_to_seal'}
             status = 'sealed' if 'settlement' not in doc else 'settled'
             if (doc.get('settlement') or {}).get('status') == 'settle_error':
                 status = 'settle_error'
@@ -776,11 +833,13 @@ def run_for_meeting(meeting_dir):
         try:
             if meeting.name != f'{day}_{meeting.name[11:]}':
                 raise ValueError('invalid meeting identity')
-            result_file = official_result_file(meeting.parent, day, meeting.name[11:])
+            if result_file.parent == meeting and result_file.name != 'full_day_results.json':
+                result_file = official_result_file(meeting.parent, day, meeting.name[11:])
             results = json.loads(result_file.read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError):
             doc['settlement'] = {'status': 'settle_error', 'rows': []}
-            write(doc)
+            if not write(doc):
+                return {'status': 'too_late_to_seal'}
             return {'status': 'settle_error', **info}
         dividends = _dividends(meeting, day, result_file)
         settled = []
@@ -857,13 +916,15 @@ def run_for_meeting(meeting_dir):
             doc['settlement'] = {'status': 'settle_error', 'rows': settled}
             if settled:
                 doc['settlement'].update(source=result_file.name, dividend_unit_hkd=10)
-            write(doc)
+            if not write(doc):
+                return {'status': 'too_late_to_seal'}
             return {'status': 'settle_error', 'failed_races': invalid, **info}
         if settled:
             doc['settlement'] = {'source': result_file.name, 'dividend_unit_hkd': 10, 'rows': settled}
         elif 'settlement' in doc:
             del doc['settlement']
-        write(doc)
+        if not write(doc):
+            return {'status': 'too_late_to_seal'}
         return {'status': 'settled' if settled else 'sealed', **info}
 
 

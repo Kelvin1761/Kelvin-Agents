@@ -6,7 +6,9 @@
 
 顯示條件（任何一個唔符合 = 唔顯示，唔扮有）：
   * 參數 `status == "ok"`（現行模型夠 20 個賽日先 fit）；
-  * 參數 `model_id` == 而家嘅 `model_probability.model_id(platform)`（模型改咗而參數未重 fit = 唔顯示）；
+  * 參數 `model_id` == 而家嘅模型（`model_probability.known_model_ids`；模型改咗而參數未重 fit = 唔顯示）；
+    HKJC 純引擎同混合模型各有一套，逐場用返出分嗰個模型嗰套；混合未夠 20 個賽日 = `frozen_hk_probabilities`
+    （凍結權重獨贏＋Harville 推入位／組合，basis="frozen_weights"，唔借純引擎 β），凍結檔讀唔到先寫樣本不足；
   * 嗰場 `Race_N_Auto_Scoring.csv` 讀到每匹馬嘅 `ability_score`（N = 發佈時評分嘅馬數）。
 HKJC 用 ticket_display 驗賽前快照，再用 Logic 嘅 `ability_score_raw` 同同一套校準。
 
@@ -46,18 +48,49 @@ def load_document(platform: str, data_root: Optional[str] = None) -> Optional[di
         return None
 
 
-@lru_cache(maxsize=4)
-def load_params(platform: str, data_root: Optional[str] = None) -> Optional[dict]:
-    """→ 可以用嘅純引擎參數，或者 None。"""
+@lru_cache(maxsize=8)
+def load_params(platform: str, data_root: Optional[str] = None, model_id: Optional[str] = None) -> Optional[dict]:
+    """→ 可以用嘅參數，或者 None。AU = 純引擎（混合嗰格 `blend` 由 `load_document` 攞）；
+    HKJC 混合模型要傳 `model_id`，只攞佢自己嗰套，唔會借純引擎。"""
     try:
         M = _mp()
         params = load_document(platform, data_root)
-        if not params or params.get("status") != "ok" or params.get("model_id") != M.model_id(platform):
+        if not params:
+            return None
+        if platform == "hkjc" and not M.is_split_calibration(params):
+            return None  # 分開純引擎／混合之前嘅舊檔：兩個模型混埋 fit，等重 fit
+        wanted = model_id or M.model_id(platform)
+        if platform == "hkjc" and wanted != params.get("model_id"):
+            params = params["blended"]
+        if platform == "hkjc" and not M.is_split_calibration(params):
+            return None
+        if params.get("status") != "ok" or params.get("model_id") != wanted or wanted not in M.known_model_ids(platform):
             return None
         if not _valid_fit(params, M, win=True):
             return None
         return params
     except Exception:  # noqa: BLE001 — 顯示層：讀唔到就唔顯示，唔可以令 deploy 死
+        return None
+
+
+def stale_hkjc_probability(prob) -> bool:
+    """已發佈嘅香港機率仲可唔可以留：舊模型，或者分拆之前兩個模型混埋 fit 嘅，都唔得。讀唔到定義當唔得。"""
+    try:
+        M = _mp()
+        return not M.is_split_calibration(prob) or prob.get("model_id") not in M.known_model_ids("hkjc")
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def calibration_days(model_id: str, data_root: Optional[str] = None) -> Optional[int]:
+    """HKJC 呢個有效模型而家有幾多個校準賽日；讀唔到或者唔係同一個模型 = None。"""
+    try:
+        M = _mp()
+        root = Path(data_root) if data_root else M.default_root("hkjc")
+        params = json.loads((root / M.OUTPUT_NAMES["hkjc"]).read_text(encoding="utf-8"))
+        row = next(r for r in (params, params["blended"]) if r["model_id"] == model_id)
+        return row["n_days"] if type(row["n_days"]) is int else None
+    except Exception:  # noqa: BLE001 — 只係提示文字
         return None
 
 
@@ -179,6 +212,69 @@ def _blend_probabilities(nums, raws, params, platform, race_date):
         return {}
 
 
+FROZEN_NOTE = "未為新模型校準，暫用凍結權重推算"
+
+
+def frozen_hk_probabilities(nums, raws, race_date, *, days, fit=None):
+    """HKJC 混合模型未夠暖身日數：獨贏用凍結混合本身嘅定義（`model_probability.hkjc_blend_win_probs`），
+    入頭三／入位由呢個獨贏經現有折扣 Harville（`exotic_probability.joint`）推；純引擎嘅獨贏 β 一律唔借。
+
+    `fit` = 名次折扣 λ2／λ3：混合模型自己嘅擬合優先，未有就沿用純引擎多季擬合（原裝 Harville 會高估熱門入位；
+    折扣講嘅係「贏率點推到二三名」，唔係邊匹馬好）；兩樣都冇先用 λ = 1。頁面照標未校準。
+    → ({馬號: 機率}, 組合用嘅 fit)。凍結檔讀唔到 → 拋錯，由 caller 照報校準不足。
+    """
+    import numpy as np
+    M = _mp()
+    blended = M.blended_model_id()
+    if (any(type(v) is not int or v <= 0 for v in nums) or len(set(nums)) != len(nums) or len(nums) < 2
+            or len(nums) != len(raws) or any(isinstance(v, bool) for v in raws)
+            or not all(math.isfinite(float(s)) for s in raws)):
+        raise ValueError("invalid field")
+    win = np.asarray(M.hkjc_blend_win_probs([float(s) for s in raws]), float)
+    if not (np.isfinite(win).all() and np.all(win > 0) and math.isclose(float(win.sum()), 1., abs_tol=1e-9)):
+        raise ValueError("invalid frozen win probabilities")
+    day = date.fromisoformat(race_date)
+    try:
+        own = (isinstance(fit, dict) and fit.get("model_id") in (blended, M.model_id("hkjc"))
+               and date.fromisoformat(fit["fit_until"]) < day
+               and all(type(fit.get(k)) in (int, float) and 0 <= fit[k] <= 2 for k in ("lambda2", "lambda3")))
+    except (KeyError, TypeError, ValueError):
+        own = False
+    joint_fit = ({**fit, "model_id": blended, "basis": "frozen_weights"} if own else
+                 {"model_id": blended, "basis": "frozen_weights", "lambda2": 1.0, "lambda3": 1.0,
+                  "fit_until": date.fromordinal(day.toordinal() - 1).isoformat()})
+    daily = str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+    if daily not in sys.path:
+        sys.path.insert(0, daily)
+    from hkjc_benter_place import places
+    from exotic_probability import joint, project_top2, project_top3
+    n = len(nums)
+    paid = places(n) if n >= 4 else 0
+    top3, place = [None] * n, [None] * n
+    if n >= 4:
+        g2, g3 = float(joint_fit["lambda2"]), float(joint_fit["lambda3"])
+        order, base = joint(win, g2, g3)
+        top3 = np.bincount(order.ravel(), weights=np.repeat(base, 3), minlength=n)
+        try:
+            if paid == 3:
+                place = project_top3(top3, win)
+            elif paid == 2:
+                order2, base2 = joint(win, g2)
+                place = project_top2(np.bincount(order2.ravel(), weights=np.repeat(base2, 2), minlength=n), win)
+        except (ValueError, ArithmeticError):
+            place = [None] * n
+        top3 = [float(v) for v in top3]
+    if not all(0 <= p <= 1 for seq in (top3, place) for p in seq if p is not None):
+        raise ValueError("invalid frozen projection")
+    meta = {"basis": "frozen_weights", "basis_note": FROZEN_NOTE, "fit_until": None, "n_days": days,
+            "model_id": blended, "calibration": M.SPLIT_CALIBRATION, "field_n": n,
+            "joint_lambda": ("fit" if fit["model_id"] == blended else "engine") if own else "harville_1", "experiment": "EXP-20261222-38"}
+    out = {k: {"top3": _published(t) if t is not None else None, "win": _published(w),
+               "place": _published(p) if p is not None and p >= w else None, "places_paid": paid, **meta}
+           for k, t, w, p in zip(nums, top3, [float(v) for v in win], place)}
+    return out, joint_fit, win, top3
+
+
 def _published(value):
     value = float(value)
     rounded = round(value, 4)
@@ -195,10 +291,20 @@ def calibrated(nums, raws, params, platform, race_date):
         return {}
 
 
+def _id_ok(mid, M, platform, expected_id) -> bool:
+    """`expected_id`（指定咗嗰套）同 `known_model_ids`（而家仲用緊）兩樣都要守。
+    AU 混合（`blend_model_id`）只會經 `expected_id` 入嚟；冇指定 = AU 純引擎／HKJC 任何現行模型。"""
+    if expected_id is not None and mid != expected_id:
+        return False
+    if platform == "au":
+        return mid == M.model_id("au") or (expected_id is not None and mid == M.blend_model_id())
+    return mid in M.known_model_ids(platform)
+
+
 def _calibrated(nums, raws, params, platform, race_date, expected_id=None):
     M = _mp()
     if (platform not in ("au", "hkjc") or not _valid_fit(params, M, win=True)
-            or params.get("model_id") != (expected_id or M.model_id(platform))
+            or not _id_ok(params.get("model_id"), M, platform, expected_id)
             or any(type(v) is not int or v <= 0 for v in nums)
             or any(isinstance(v, bool) for v in raws)):
         return {}
@@ -221,6 +327,8 @@ def _calibrated(nums, raws, params, platform, race_date, expected_id=None):
     win = M.win_probs(raws, params["beta_win"])
     meta = {"fit_until": params.get("fit_until"), "n_days": params.get("n_days"), "n_races": params.get("n_races"),
             "model_id": params.get("model_id"), "field_n": len(nums), "experiment": "EXP-20261125-07"}
+    if platform == "hkjc":
+        meta["calibration"] = params.get("calibration")
     if not all(math.isfinite(v) and 0 <= v <= 1 for seq in (win, top3) for v in seq):
         return {}
     top2 = params.get("top2") or {}

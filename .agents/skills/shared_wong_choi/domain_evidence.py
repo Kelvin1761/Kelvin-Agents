@@ -279,7 +279,7 @@ def record_prediction_decision_if_configured(
 
 
 def _latest_decision_for_event(
-    store: EvidenceStore, domain: Domain, event_id: str
+    store: EvidenceStore, domain: Domain, event_id: str, snapshot_manifest_sha256: str | None = None
 ) -> str | None:
     prediction_folder = store.root / "records" / RecordKind.PREDICTION.value
     matching_predictions: set[str] = set()
@@ -291,6 +291,8 @@ def _latest_decision_for_event(
         if (
             payload.get("domain") == domain.value
             and str((payload.get("body") or {}).get("event_id")) == event_id
+            and (snapshot_manifest_sha256 is None or
+                 (payload.get("body") or {}).get("snapshot_manifest_sha256") == snapshot_manifest_sha256)
         ):
             matching_predictions.add(str(payload.get("record_id")))
     if not matching_predictions:
@@ -306,6 +308,8 @@ def _latest_decision_for_event(
             decisions.append(payload)
     if not decisions:
         return None
+    if snapshot_manifest_sha256 is not None and len(decisions) != 1:
+        raise RuntimeError("ambiguous snapshot decision evidence")
     latest = max(decisions, key=lambda item: str(item.get("created_at") or ""))
     return str(latest["record_id"])
 
@@ -321,6 +325,7 @@ def record_settlement_for_event(
     settlement_state: SettlementState = SettlementState.SETTLED,
     required: bool | None = None,
     expected_decision_id: str | None = None,
+    snapshot_manifest_sha256: str | None = None,
     expected_artifact_hashes: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Append an aggregate event settlement linked to its latest decision."""
@@ -331,7 +336,9 @@ def record_settlement_for_event(
         else os.environ.get("WC_REQUIRE_EVIDENCE", "").strip().lower()
         in {"1", "true", "yes", "on"}
     )
-    decision_id = _latest_decision_for_event(store, domain, event_id)
+    decision_id = _latest_decision_for_event(store, domain, event_id, snapshot_manifest_sha256)
+    if snapshot_manifest_sha256 is not None and decision_id is None:
+        raise RuntimeError("no decision evidence for verified snapshot")
     if expected_decision_id is not None and decision_id != expected_decision_id:
         raise RuntimeError("settlement decision changed since source capture")
     if decision_id is None:
