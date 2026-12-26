@@ -124,11 +124,17 @@ def observations(control, now):
     return [_bundle(*row) for row in rows], complete
 
 
+def waiting_quota(outcome):
+    """所有模型都冇額度而停低：額度返嚟會再試。寫手答覆入面自己講 no quota 唔算。"""
+    return outcome.get('status') == 'no_quota' or (
+        outcome.get('status') == 'needs_opus' and (outcome.get('waiting_quota') is True or str(outcome.get('reason')).startswith(('no quota', 'no reviewer quota'))))
+
+
 def retryable(outcome):
     """未真正有結果：冇額度、工具失蹤、超時或者派工中斷，唔可以當修唔到。"""
     reason = str(outcome.get('reason'))
     return outcome.get('status') == 'needs_opus' and (
-        outcome.get('interrupted') is True or '唔喺 PATH' in reason or reason.startswith(('no quota', 'no reviewer quota')))
+        outcome.get('interrupted') is True or outcome.get('waiting_quota') is True or '唔喺 PATH' in reason or reason.startswith(('no quota', 'no reviewer quota')))
 
 
 def done_marker(triage_path):

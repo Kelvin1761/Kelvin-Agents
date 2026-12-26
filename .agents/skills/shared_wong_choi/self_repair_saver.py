@@ -97,6 +97,8 @@ def run(control, repo, dry_run=False):
                 files, diff = worker.Worker(repo=repo, control=control).changes(wt, base)
                 if files != record['changed_files'] or diff != record['diff']:
                     raise ValueError('candidate changed')
+                if not worker.independent(record):
+                    raise ValueError('寫手同覆核唔係兩個家族，或者冇記低')
                 waiting(record, repo, control)
                 expected = record['expected_result']
                 if not isinstance(expected, str) or not expected.strip():

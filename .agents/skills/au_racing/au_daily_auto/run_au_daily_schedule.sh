@@ -77,8 +77,9 @@ if (( ${#NETWORK_UNTIL} )); then
   RUN_DAY=(--date "$(TZ=Australia/Sydney date +%F)")
   # 長等期間留低記錄，重開機或者重裝排程殺咗呢班，補跑檢查先會知。
   REVIEW_DAY="${RUN_DAY[2]}"
-  for (( i = 1; i < $#; i++ )); do
-    [[ "${argv[i]}" == --(today|date) ]] && REVIEW_DAY="${argv[i+1]}"
+  for (( i = 1; i <= $#; i++ )); do
+    [[ "${argv[i]}" == --(today|date) && i -lt $# ]] && REVIEW_DAY="${argv[i+1]}"
+    [[ "${argv[i]}" == --(today|date)=* ]] && REVIEW_DAY="${argv[i]#*=}"
   done
   NETWORK_UNTIL+=(--waiting-dir "$SCRIPT_DIR/logs" --mode "$MODE" --review-day "$REVIEW_DAY")
 fi

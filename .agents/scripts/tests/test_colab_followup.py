@@ -14,11 +14,11 @@ def root(tmp_path):
     return tmp_path
 
 
-def finish(root, ident, category=''):
-    out = root / 'results' / ident / 'attempt-1'
+def finish(root, ident, category='', attempt=1, value='42'):
+    out = root / 'results' / ident / f'attempt-{attempt}'
     out.mkdir(parents=True)
-    (out / 'x.txt').write_text('42')
-    (root / 'done' / f'{ident}.json').write_text(json.dumps({'title': ident, 'attempt_serial': 1, 'args': {'job_category': category}}))
+    (out / 'x.txt').write_text(value)
+    (root / 'done' / f'{ident}.json').write_text(json.dumps({'title': ident, 'attempt_serial': attempt, 'args': {'job_category': category}}))
 
 
 def judge(tmp_path, body='import sys; print("判決", open(sys.argv[1] + "/x.txt").read())'):
@@ -68,6 +68,40 @@ def test_changed_dependency_or_argument_stops_judging(root, tmp_path):
     finish(root, 'arg')
     cf.run(root, lambda t: True)
     assert {state(root, i)['status'] for i in ('dep', 'arg')} == {'error'}
+
+
+def test_result_of_other_job_by_id_waits_for_it(root, tmp_path):
+    body = 'import sys; print("判決", open(sys.argv[1] + "/x.txt").read(), open(sys.argv[2] + "/x.txt").read())'
+    cf.register(root, 'b', judge(tmp_path, body), ['{result}', '{result:a}'])
+    finish(root, 'b')
+    assert cf.run(root, lambda t: True) == 0 and state(root, 'b')['status'] == 'waiting'   # a 未完成，唔判
+    assert state(root, 'b')['tries'] == 0
+    finish(root, 'a', attempt=3, value='107')
+    assert cf.run(root, lambda t: True) == 1
+    assert '判決 42 107' in state(root, 'b')['text']
+
+
+def test_failed_reference_reports_affected_judgment(root, tmp_path):
+    cf.register(root, 'b', judge(tmp_path), ['{result:a}'], 'B 判決')
+    finish(root, 'b')
+    (root / 'failed').mkdir()
+    (root / 'failed/a.json').write_text('{}')
+    sent = []
+    assert cf.run(root, lambda t: sent.append(t) or True) == 1
+    assert state(root, 'b')['status'] == 'error'
+    assert state(root, 'b')['tries'] == 0
+    assert len(sent) == 1 and 'B 判決' in sent[0] and 'a' in sent[0]
+
+
+def test_changed_arguments_are_detected_before_waiting_for_reference(root, tmp_path):
+    cf.register(root, 'b', judge(tmp_path), ['{result}'])
+    path = root / 'judges/b/state.json'
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'args': ['{result:typo}']}))
+    finish(root, 'b')
+    sent = []
+    assert cf.run(root, lambda t: sent.append(t) or True) == 1
+    assert state(root, 'b')['status'] == 'error'
+    assert len(sent) == 1 and '變咗' in sent[0]
 
 
 def test_job_finished_in_first_tick_is_not_swallowed(root):

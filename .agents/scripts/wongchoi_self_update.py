@@ -327,6 +327,9 @@ def _fast_forward(root: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["--index-lock"]:         # 健康檢查用：只報告
+        if len(args) < 2:                    # 漏路徑：報用法，唔好 IndexError（I269）
+            print("用法：wongchoi_self_update.py --index-lock <工作區路徑>", file=sys.stderr)
+            return 2
         print(index_lock_report(Path(args[1]).resolve()))
         return 0
     show = args[:1] == ["--print-warning"]  # 澳洲 wrapper 要將警告交畀排程，由 stdout 攞

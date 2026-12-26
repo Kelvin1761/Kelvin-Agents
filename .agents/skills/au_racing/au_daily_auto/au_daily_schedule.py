@@ -7073,6 +7073,7 @@ def find_killed_evening_run(
     oldest = now.timestamp() - KILLED_RUN_MAX_AGE_HOURS * 3600
     ok_evening_days: set[str] = set()
     ok_analyse_days: set[str] = set()
+    newer_seen: set[tuple[str, str]] = set()
     for _ts, name, path, data in entries:
         mode = str(data.get("mode") or "")
         day = str(data.get("review_day") or "")
@@ -7088,6 +7089,11 @@ def find_killed_evening_run(
         # 太舊嘅被殺紀錄唔再處理；entries 由新到舊排，之後嘅只會更舊。
         if _ts < oldest:
             break
+        # 同一晚同一班已經有更新嘅記錄（仲等緊、處理過、人手再開）：舊死記錄唔再補（I254）。
+        if day and (mode, day) in newer_seen:
+            continue
+        if day:
+            newer_seen.add((mode, day))
         # 放鎖後先開跑嘅新 run 唔可以當成被殺。
         if _runlog_started_after(path, data, now):
             continue

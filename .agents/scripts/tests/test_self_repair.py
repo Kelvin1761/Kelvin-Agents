@@ -1461,6 +1461,113 @@ class Round5Tests(Round3Tests):
         self.assertEqual(bundle['cause']['error'], 'OSError')
         self.assertNotIn('ValueError', bundle['stdout_tail'])
 
+    def test_tennis_night_bundle_uses_status_file_and_only_that_runs_log(self):
+        """夜班失敗：共用 log 之後有第二班寫過，診斷包都要攞到真錯誤同嗰次 run 自己嘅輸出。"""
+        from unittest.mock import patch
+        label = 'tennis-wong-choi.night'
+        status, log, out = (self.tmp / n for n in ('tennis_night_status.json', 'tennis_daily_schedule.log', 'out.log'))
+        log.write_text(f'[{sr._iso(NOW - 3600)}] Starting NIGHT 23:00 for x.\n[{sr._iso(NOW)}] Starting daily for x.\n')
+        out.write_text(f'[{sr._iso(NOW - 90000)}] KeyError: 上一晚\n[{sr._iso(NOW - 3500)}] NIGHT 23:00: sportsbet down\n')
+        row = {'state': 'failed', 'started_at': sr._iso(NOW - 3600),
+               'completed_at': sr._iso(NOW - 3400), 'exit_code': 1, 'errors': ['RuntimeError: sportsbet down'], 'pid': 1}
+
+        def bundle(name):
+            fake = FakeSystem(self.tmp, {label: _info(last_exit=1)})
+            fake.plists[label].write_bytes(plistlib.dumps({'StandardOutPath': str(out)}))
+            fake.tail, fake.read_json = (lambda *a: sr.System.tail(fake, *a)), (lambda p: sr.System.read_json(fake, p))
+            self.fresh[label] = sr.job_freshness.check(label, NOW, self.tmp)
+            self.control = self.tmp / name
+            self.control.mkdir()
+            return json.loads(Path(self.make(fake).run().unknown[0]['bundle']).read_text())
+        with patch.dict(sr.job_freshness.REGISTRY, {label: ([str(status), str(log)], 26)}):
+            status.write_text(json.dumps(row))
+            failed = bundle('failed')
+            status.write_text(json.dumps({**row, 'state': 'running', 'completed_at': None, 'errors': [], 'pid': 2 ** 22 + 5}))
+            killed = bundle('killed')
+        self.assertEqual((failed['cause']['state'], failed['cause']['message']), ('failed', 'RuntimeError: sportsbet down'))
+        self.assertEqual(failed['manifest']['path'], str(status))
+        self.assertIn('sportsbet down', failed['stdout_tail'])
+        self.assertNotIn('上一晚', failed['stdout_tail'])
+        self.assertEqual(killed['cause']['state'], 'interrupted')
+        self.assertIn('冇完成紀錄', killed['reason'])
+
+    def test_stuck_tennis_night_alerts_once_not_every_half_hour(self):
+        """卡死嘅夜班：鐘數每轉都變，但同一件事只發一次；訊息照寫鐘數。"""
+        import os
+        from unittest.mock import patch
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        label = 'tennis-wong-choi.night'
+        status, log = self.tmp / 'tennis_night_status.json', self.tmp / 'tennis_daily_schedule.log'
+        log.write_text(f'[{sr._iso(NOW)}] Starting NIGHT 23:00 for x.\n')
+        status.write_text(json.dumps({'state': 'running', 'started_at': sr._iso(NOW), 'completed_at': None, 'errors': [],
+                                      'pid': os.getpid(), 'process_start_token': probe_process_start_token(os.getpid())}))
+        fake = FakeSystem(self.tmp, {label: _info(running=True)})
+        fake.read_json = lambda p: sr.System.read_json(fake, p)
+        reasons = []
+        with patch.dict(sr.job_freshness.REGISTRY, {label: ([str(status), str(log)], 26)}):
+            for hours in (4.1, 4.6, 5.1, 12):
+                now = NOW + hours * 3600
+                self.fresh[label] = sr.job_freshness.check(label, now, self.tmp)
+                item, = self.make(fake, now=now).run().unknown
+                reasons.append(item['reason'])
+                self.assertEqual(item['cause']['state'], 'interrupted')
+        self.assertIn('4.1 個鐘', reasons[0])
+        self.assertEqual(len(set(reasons)), 4)
+        self.assertEqual(len(fake.telegrams), 1, fake.telegrams)
+
+    def test_tennis_stuck_then_dead_is_one_alert(self):
+        label = "tennis-wong-choi.night"
+        def fp(message):
+            return sr.SelfRepair._alert_details({"label": label, "cause": {"state": "interrupted", "message": message}})[1]
+        self.assertEqual(fp("夜班開始咗 5.0 個鐘都冇完成紀錄，當中斷或者卡死"),
+                         fp("夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷"))
+
+    def test_extreme_date_does_not_crash_self_repair_parser(self):
+        from unittest.mock import patch
+        class BrokenDate:
+            tzinfo = None
+            def astimezone(self):
+                raise ValueError("year 0 is out of range")
+        with patch.object(sr, "datetime") as dt:
+            dt.fromisoformat.return_value = BrokenDate()
+            self.assertIsNone(sr._parse_iso_ts("0001-01-01T00:00:00"))
+
+    def test_interrupted_alert_is_as_severe_as_failed(self):
+        severity = lambda state: sr.SelfRepair._alert_details(      # noqa: E731
+            {'label': 'x', 'reason': 'y', 'cause': {'state': state, 'message': 'y'}})[2]
+        self.assertEqual(severity('interrupted'), severity('failed'))
+
+    def test_manual_tennis_night_still_running_is_not_an_incident(self):
+        """人手喺 launchd 外面跑夜班：狀態檔由真寫檔 code 寫，自動維修要認得行程仲生。"""
+        import importlib.util
+        from unittest.mock import patch
+        label = 'tennis-wong-choi.night'
+        root = Path(sr.__file__).resolve().parents[2]
+        spec = importlib.util.spec_from_file_location('tennis_schedule_status', root / 'tennis-wong-choi/scripts/tennis_daily_schedule.py')
+        night = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(night)
+        night.LOG_DIR = self.tmp
+        fake = FakeSystem(self.tmp, {label: _info(last_exit=0)})
+        fake.read_json = lambda p: sr.System.read_json(fake, p)
+        fake.pid_alive, fake.process_start_token = (lambda pid: sr.System.pid_alive(fake, pid)), (lambda pid: sr.System.process_start_token(fake, pid))
+        fake.file_in_use = lambda p: False
+        reports = []
+
+        def running(today, slot):
+            status = self.tmp / night.NIGHT_STATUS_NAME
+            with patch.dict(sr.job_freshness.REGISTRY, {label: ([str(status), str(self.tmp / 'tennis_daily_schedule.log')], 26)}):
+                import time
+                now = time.time()
+                self.fresh[label] = sr.job_freshness.check(label, now, self.tmp)
+            self.assertEqual(self.fresh[label]['state'], 'running')
+            with patch.object(sr.self_repair_triage, 'boot_time', lambda: 1.0):
+                reports.append(self.make(fake).run())
+            return 0
+        with patch.object(night, 'night', running):
+            self.assertEqual(night.main(['--night', '23:00', '--today', '2026-11-06']), 0)
+        self.assertEqual(reports[0].unknown, [])
+        self.assertTrue(any('pid_alive' in row['reason'] for row in reports[0].skipped))
+
     def test_nba_control_result_clears_incident_and_verifies_pending(self):
         import os
         label = 'nba-wong-choi.production'
@@ -2115,3 +2222,10 @@ def test_saved_candidate_is_checked_from_live_sweep(tmp_path):
     assert record['status'] == 'regressed' and record['regression_notified']
     repair.check_saved_candidates()
     assert len(system.telegrams) == 1
+
+
+def test_tennis_interrupted_exit_changes_do_not_repeat_alert():
+    label = 'tennis-wong-choi.night'
+    def fp(message, exit_code):
+        return sr.SelfRepair._alert_details({'label': label, 'cause': {'state': 'interrupted', 'message': message, 'exit': exit_code}})[1]
+    assert fp('夜班開始咗 5.0 個鐘都冇完成紀錄，當中斷或者卡死', 0) == fp('夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷', 1) == fp('夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷', None)

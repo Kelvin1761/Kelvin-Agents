@@ -11,6 +11,7 @@ from pathlib import Path
 
 import nba_daily_schedule as schedule
 from nba_daily_auto import nba_bonus_sgm as bonus, nba_ladbrokes as ladbrokes
+from nba_daily_auto.nba_production_context import PRODUCTION_SLOTS
 
 
 class CaptureTimeout(BaseException):
@@ -61,6 +62,30 @@ def settle_recent(today):
         raise RuntimeError(f'settlement notification failed: {failures}')
 
 
+def production_dormant(day):
+    """今晚（賽日前一晚 21:00 起）最新一次正式班，係咪已經寫低呢個比賽日冇賽事。"""
+    eve = date.fromisoformat(day) - timedelta(days=1)
+    first = f"run-{eve:%Y%m%d}-{PRODUCTION_SLOTS[0].replace(':', '')}00"
+    for path in sorted(schedule.LOG_DIR.glob('run-*-pregame.json'), reverse=True):
+        if path.name < first:
+            break
+        run = schedule._read_json(path, None)
+        if not isinstance(run, dict):
+            return False
+        if run.get('target_date') != day:
+            continue
+        steps = run.get('steps')
+        if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+            return False
+        role = next((s.get('freshness_role') for s in steps if s.get('step') == 'schedule'), None)
+        if role in ('warmup', 'final_refresh'):
+            continue
+        # 未寫到角色（啱開工或者一早死咗）唔估，當未確認
+        return (role == 'production' and run.get('status') == 'dormant'
+                and any(s.get('step') == 'pregame' and s.get('reason') == 'no_nba_games' and s.get('empty_confirmed') is True for s in steps))
+    return False
+
+
 def run_day(day):
     row = next((r for r in bonus.records()
                 if r.get('target_date') == day and r.get('rule') == bonus.RULE), None)
@@ -69,12 +94,14 @@ def run_day(day):
         return publish_frozen(day, row, folder)
     snapshot = schedule.latest_snapshot(folder, role=schedule.FreshnessRole.PRODUCTION, include_partial=True)
     starts, reachable = schedule.load_espn_events(day)
-    if not reachable:
+    dormant = snapshot is None and not starts and production_dormant(day)
+    if not reachable and not dormant:
         raise RuntimeError('official schedule unavailable')
     if snapshot is None and not starts:
         # 21:00 班冇波打就唔會抓價，冇快照係正常（I226）；但要官方賽程逐場判斷得到，
         # 而且快照資料夾真係空（壞咗、讀唔到都唔算）先當冇賽事。
-        if schedule.load_espn_events(day, confirm_empty=True) != ({}, True):
+        # 賽程源斷咗先用正式班嘅紀錄頂住；讀得到就照樣要逐場確認。
+        if reachable and schedule.load_espn_events(day, confirm_empty=True) != ({}, True):
             raise RuntimeError('official schedule unavailable')
         root = schedule.prediction_snapshot_dir(folder)
         moved = os.path.lexists(schedule.snapshot_offload_marker(folder, root.name))   # 已搬去外置碟＝開過
@@ -82,10 +109,10 @@ def run_day(day):
             os.lstat(root)
         except FileNotFoundError:
             if not moved:
-                return 'no_games'
+                return 'dormant' if dormant else 'no_games'
         else:
-            if not moved and root.parent == folder and not any(root.iterdir()):
-                return 'no_games'
+            if not moved and root.parent == folder and not root.is_symlink() and not any(root.iterdir()):
+                return 'dormant' if dormant else 'no_games'
     if snapshot is None or schedule.snapshot_is_partial(snapshot):
         raise RuntimeError('complete production snapshot unavailable')
     tags = [p.stem.removeprefix('Sportsbet_Odds_') for p in snapshot.glob('Sportsbet_Odds_*.json')]
@@ -170,7 +197,7 @@ def main():
     day = date.fromisoformat(args.date).isoformat() if args.date else schedule.pregame_target(now).isoformat()
     schedule.STATE_DIR.mkdir(parents=True, exist_ok=True)
     log = schedule.RunLog('bet-return', day)
-    error = None
+    error, status = None, 'complete'
     with (schedule.STATE_DIR / 'nba_bet_return.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -189,8 +216,8 @@ def main():
                 settle_recent(now.date().isoformat())
             except Exception as exc:
                 settlement_error = exc
-            if not args.settle:
-                run_day(day)
+            if not args.settle and run_day(day) == 'dormant':
+                status = 'dormant'      # 同正式班一樣講法：冇賽事
             if settlement_error is not None:
                 raise settlement_error
         except CaptureTimeout:
@@ -215,7 +242,7 @@ def main():
         log.finish('failed', error=error)
         notify_once(f'bet-return:{day}:error:{error}', f'⚠️ NBA Bet Return 失敗：{error}', audience='primary')
         return 1
-    log.finish('complete')
+    log.finish(status)
     return 0
 
 

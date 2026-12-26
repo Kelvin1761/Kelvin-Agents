@@ -137,10 +137,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ok, missing, attempts = wait_until_resolvable(
             args.host, delays=delays, max_wait=max_wait,
             on_long_wait=(lambda: write_waiting_record(record, args.mode, args.review_day)) if record else (lambda: None))
-        if record:
-            record.unlink(missing_ok=True)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    if record:
+        try:
+            record.unlink(missing_ok=True)
+        except OSError as exc:  # 刪唔到都唔可以阻住開工；留低嘅記錄補跑檢查會當死 run 處理
+            print(f"waiting record not removed: {exc}", flush=True)
     if ok:
         print(f"network ready after {attempts} DNS attempt(s)")
         return 0

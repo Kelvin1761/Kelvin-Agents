@@ -154,6 +154,25 @@ def test_role_conflict_or_unknown_role_is_refused_before_any_manifest(tmp_path, 
     assert not list(tmp_path.rglob("*.json"))
 
 
+@pytest.mark.parametrize("slot, role, expected", [
+    ("manual-1", " production ", "production"),
+    ("19:00", "\twarmup\n", "warmup"),
+    ("19:00", "", "warmup"),
+    ("19:00", "   ", "warmup"),
+])
+def test_role_whitespace_is_trimmed_and_blank_means_unset(tmp_path, slot, role, expected):
+    """I269：角色前後空格唔應該變 unknown；空白當冇指定、跟時段。"""
+    request = RunRequest(identity=RunIdentity(Domain.NBA, "pregame", date(2026, 12, 26), slot, 1),
+                         operation=Operation.PREDICT, dry_run=True, metadata={"freshness_role": role})
+    assert NBAAdapter(REPO_ROOT, tmp_path).execute(request).detail["command"][-2:] == ["--freshness-role", expected]
+
+
+def test_blank_role_on_a_custom_slot_adds_no_role(tmp_path):
+    request = RunRequest(identity=RunIdentity(Domain.NBA, "pregame", date(2026, 12, 26), "manual-1", 1),
+                         operation=Operation.PREDICT, dry_run=True, metadata={"freshness_role": "  "})
+    assert "--freshness-role" not in NBAAdapter(REPO_ROOT, tmp_path).execute(request).detail["command"]
+
+
 def test_missing_role_falls_back_to_the_slot(tmp_path):
     request = RunRequest(identity=RunIdentity(Domain.NBA, "pregame", date(2026, 12, 26), "19:00", 1),
                          operation=Operation.PREDICT, dry_run=True, metadata={"freshness_role": None})

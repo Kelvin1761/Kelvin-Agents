@@ -619,6 +619,11 @@ def test_a_leftover_index_lock_is_reported_and_never_deleted(tmp_path: Path, mon
     assert lock.exists()
 
 
+def test_index_lock_flag_without_a_path_is_a_usage_error_not_a_crash(capsys) -> None:
+    assert M.main(["--index-lock"]) == 2      # I269：以前 IndexError
+    assert "用法" in capsys.readouterr().err
+
+
 def test_a_fresh_index_lock_is_normal_work(tmp_path: Path) -> None:
     work = _clone(_repo(tmp_path / "origin"), tmp_path / "work")
     _old_index_lock(work, minutes=2)

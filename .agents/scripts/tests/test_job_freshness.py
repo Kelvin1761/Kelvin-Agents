@@ -67,6 +67,161 @@ class JobFreshnessTests(unittest.TestCase):
         path.write_text(json.dumps({'status': 'succeeded'}))
         self.assertFalse(jf.check(label, now)['fresh'])
 
+    def _night(self, now, log_start=None, **status):
+        """寫網球夜班狀態檔＋共用 log；時間用「幾多個鐘前」。"""
+        label = "tennis-wong-choi.night"
+        iso = lambda hours: datetime.fromtimestamp(now - hours * 3600).astimezone().isoformat()
+        path, log = self.t / "tennis_night_status.json", self.t / "tennis_daily_schedule.log"
+        jf.REGISTRY[label] = ([str(path), str(log)], 26)
+        for key in ("started_at", "completed_at"):
+            if isinstance(status.get(key), (int, float)):
+                status[key] = iso(status[key])
+        path.write_text(json.dumps(status))
+        lines = [f"[{iso(log_start)}] Starting NIGHT 23:00 for x. run_source=launchd mode=night"] if log_start is not None else []
+        log.write_text("\n".join([*lines, f"[{iso(0)}] Starting daily for x. run_source=launchd mode=daily"]) + "\n")
+        return label, path
+
+    def test_tennis_night_failure_is_not_hidden_by_the_shared_log(self):
+        now = time.time()
+        label, path = self._night(now, 10, state="failed", started_at=10, completed_at=9.9)
+        result = jf.check(label, now)
+        self.assertEqual((result["state"], result["manifest_path"], result["current_run_evidence"]), ("failed", str(path), True))
+        self.assertAlmostEqual(result["age_hours"], 9.9, places=1)
+        self.assertEqual(jf.classify(label, 1, now)[0], "bad")
+        self.assertEqual(jf.classify(label, 0, now)[0], "bad")
+
+    def test_tennis_night_success_heals_old_exit_code_but_goes_stale(self):
+        now = time.time()
+        label, _ = self._night(now, 10, state="succeeded", started_at=10, completed_at=9.9)
+        self.assertEqual(jf.classify(label, 1, now)[0], "ok")
+        # 夜班停咗兩日，共用 log 日日有第二班寫：以前永遠當新鮮
+        label, _ = self._night(now, 50, state="succeeded", started_at=50, completed_at=49.9)
+        self.assertEqual(jf.classify(label, 0, now)[0], "bad")
+
+    def test_tennis_night_stale_status_never_hides_a_newer_log(self):
+        now = time.time()
+        old = dict(state="succeeded", started_at=26, completed_at=25.9)
+        label, path = self._night(now, 2, **old)
+        result = jf.check(label, now)
+        self.assertIsNone(result["state"])
+        self.assertIsNone(result["manifest_path"])
+        for code in (0, 1):
+            level, msg = jf.classify(label, code, now)
+            self.assertEqual(level, "warn")
+            self.assertIn("舊過共用 log", msg)
+        # 夜班嗰行已經轉咗去 .1
+        log = self.t / "tennis_daily_schedule.log"
+        log.rename(self.t / "tennis_daily_schedule.log.1")
+        log.write_text("x\n")
+        self.assertIsNone(jf.check(label, now)["state"])
+        done, start = (f'"{k}": "{datetime.fromtimestamp(now - 60).astimezone().isoformat()}"' for k in ("completed_at", "started_at"))
+        odd = [f'{{"state": {state}, {start}, {done}}}' for state in ('""', '"RUNNING"', '"running"', '"ok"', "null", "[]")]
+        odd.append(f'{{"state": "succeeded", {start}}}')            # 話成功但冇完成時間
+        early = datetime.fromtimestamp(now - 90).astimezone().isoformat()
+        odd += [f'{{"state": "{s}", {done}}}' for s in ("succeeded", "failed")]                         # 冇開始時間
+        odd += [f'{{"state": "succeeded", "started_at": "{bad}", {done}}}' for bad in ("x", "2999-01-01T00:00:00+00:00")]
+        odd.append(f'{{"state": "succeeded", {start}, "completed_at": "{early}"}}')                     # 完成早過開始
+        for broken in (*odd, "{", "[]", "{}", '{"state": "succeeded"}', '{"state": "succeeded", "completed_at": "2999-01-01T00:00:00+00:00"}'):
+            path.write_text(broken)
+            self.assertEqual(jf.classify(label, 0, now)[0], "warn", broken)
+
+    def test_tennis_night_giving_up_during_another_run_is_not_hidden_by_its_success(self):
+        """人手班 22:50 開、23:45 成功；23:00 主卡等唔到鎖，23:40 放棄。"""
+        now = time.time()
+        def night(gave_up, **status):
+            label, _ = self._night(now, status["started_at"], **status)
+            with (self.t / "tennis_daily_schedule.log").open("a") as log:
+                stamp = datetime.fromtimestamp(now - gave_up * 3600).astimezone().isoformat(timespec="seconds")
+                log.write(f"[{stamp}] NIGHT 23:00: scheduler busy for 40 min; giving up.\n")
+            return label
+        overlap = dict(started_at=2, completed_at=1)
+        label = night(1.1, state="succeeded", **overlap)
+        self.assertIsNone(jf.check(label, now)["state"])
+        self.assertEqual(jf.classify(label, 75, now)[0], "warn")
+        self.assertEqual(jf.classify(night(2.1, state="succeeded", **overlap), 75, now)[0], "ok")      # 之後嗰班補返
+        # 揸住鎖嗰班自己失敗或者卡死：放棄嗰行唔可以將紅燈變黃燈
+        for status in (dict(state="failed", **overlap), dict(state="partial", **overlap), dict(state="running", started_at=5)):
+            self.assertEqual(jf.classify(night(1.1, **status), 75, now)[0], "bad", status)
+
+    def test_giving_up_does_not_borrow_daily_log_freshness(self):
+        now = time.time()
+        label, _ = self._night(now, 50, state="succeeded", started_at=50, completed_at=49)
+        with (self.t / "tennis_daily_schedule.log").open("a") as log:
+            stamp = datetime.fromtimestamp(now - 49.5 * 3600).astimezone().isoformat()
+            log.write(f"[{stamp}] NIGHT 23:00: scheduler busy; giving up.\n")
+        self.assertEqual(jf.classify(label, 75, now)[0], "bad")
+
+    def test_giving_up_in_same_second_is_not_hidden(self):
+        now = int(time.time()) + 1
+        label, _ = self._night(now, 0.5, state="succeeded", started_at=0.5, completed_at=0.1)
+        stamp = datetime.fromtimestamp(int(now - 1800)).astimezone().isoformat(timespec="seconds")
+        # 舊 log 只有秒，開始時間係同一秒嘅微秒。
+        path = self.t / "tennis_night_status.json"
+        data = json.loads(path.read_text())
+        data["started_at"] = datetime.fromtimestamp(now - 1800 + 0.1).astimezone().isoformat()
+        path.write_text(json.dumps(data))
+        with (self.t / "tennis_daily_schedule.log").open("a") as log:
+            log.write(f"[{stamp}] NIGHT 23:00: scheduler busy; giving up.\n")
+        self.assertEqual(jf.classify(label, 75, now)[0], "warn")
+
+    def test_extreme_naive_date_does_not_crash(self):
+        # 模擬本機 astimezone 對極端日期拋錯。
+        class BrokenDate:
+            tzinfo = None
+            def astimezone(self):
+                raise ValueError("year 0 is out of range")
+        with patch.object(jf, "datetime") as dt:
+            dt.fromisoformat.return_value = BrokenDate()
+            self.assertIsNone(jf._parse_iso_ts("0001-01-01T00:00:00"))
+
+    def test_tennis_night_without_status_file_keeps_old_behaviour(self):
+        now = time.time()
+        label, path = self._night(now, 2, state="succeeded", started_at=2)
+        path.unlink()
+        self.assertEqual(jf.classify(label, 0, now)[0], "ok")
+        self.assertEqual(jf.classify(label, 1, now)[0], "warn")
+
+    def test_tennis_night_running_needs_a_live_recent_process(self):
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        now = time.time()
+        me = dict(state="running", pid=os.getpid(), process_start_token=probe_process_start_token(os.getpid()))
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        cases = [(0.5, me, "running"),
+                 (0.5, {**me, "pid": dead.pid}, "interrupted"),                  # 行程死咗
+                 (0.5, {**me, "process_start_token": "linux:1"}, "interrupted"),       # PID 俾人重用
+                 (0.5, {**me, "process_start_token": None}, "running"),                # 核對唔到，未夠鐘
+                 (5, me, "interrupted"),                                          # 太耐
+                 (5, {"state": "running"}, "interrupted")]
+        for hours, status, want in cases:
+            label, _ = self._night(now, hours, started_at=hours, **status)
+            self.assertEqual(jf.check(label, now)["state"], want, status)
+            if want == "interrupted":
+                for code in (0, 1, None):
+                    self.assertEqual(jf.classify(label, code, now)[0], "bad")
+
+    def test_tennis_night_traceback_belongs_to_the_run_only_for_a_short_while(self):
+        now = time.time()
+        err = self.t / "err.log"
+        err.write_text("x")
+        with (jf.PLIST_DIR / "com.antigravity.tennis-wong-choi.night.plist").open("wb") as f:
+            plistlib.dump({"StandardErrorPath": str(err)}, f)
+        done, killed = dict(started_at=3, completed_at=2.5), dict(started_at=3, pid=2 ** 22 + 5)
+        cases = [("failed", done, 2.5 * 3600 - 5, True),            # 失敗：寫完狀態檔先印 traceback
+                 ("failed", done, 0, False),                        # 之後啟動即死
+                 ("succeeded", done, 2.5 * 3600 - 5, False),        # 成功之後五秒重跑死咗
+                 ("partial", done, 2.5 * 3600 - 5, False),
+                 ("running", killed, 3 * 3600 - 600, True),         # 行到一半俾人殺咗
+                 ("running", killed, 3600, False)]                  # 兩個鐘後嗰班啟動即死
+        for state, stamps, err_age, current in cases:
+            label, _ = self._night(now, 3, state=state, **stamps)
+            os.utime(err, (now - err_age,) * 2)
+            result = jf.check(label, now)
+            self.assertEqual(result["current_run_evidence"], current, (state, err_age))
+            self.assertEqual(result["state"], "interrupted" if state == "running" else state)
+            if state == "succeeded":
+                self.assertEqual(jf.classify(label, 1, now)[0], "warn")
+
     def test_snapshot_observer_succeeded_recovers_old_exit_code(self):
         label = 'central-wong-choi.snapshot-observer'
         status = self.t / 'snapshot_observer_status.json'
@@ -1056,3 +1211,13 @@ def test_launchctl_problems_never_count_as_not_loaded(monkeypatch):
             return subprocess.CompletedProcess([], outcome)
         monkeypatch.setattr(jf.subprocess, 'run', run)
         assert jf._not_loaded('x') is expected
+
+
+def test_aware_extreme_date_safe_local_conversion():
+    from datetime import datetime as real_datetime
+    class LocalBroken(real_datetime):
+        @classmethod
+        def fromtimestamp(cls, timestamp, tz=None):
+            raise ValueError('year 0 is out of range')
+    with patch.object(jf, 'datetime', LocalBroken):
+        assert jf._parse_iso_ts('0001-01-01T00:00:00+00:00') is None

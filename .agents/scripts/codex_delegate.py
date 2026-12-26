@@ -349,6 +349,11 @@ def _gemini_quota_error(text: str) -> bool:
         "resource_exhausted", "resource has been exhausted", "quota exceeded", "exceeded your", "rate limit"))
 
 
+def quota_failure(error: str | None) -> bool:
+    """撞額度（Gemini 429、Codex usage limit）唔等於模型壞。"""
+    return bool(error) and (_gemini_quota_error(error) or "usage limit" in error.lower())
+
+
 # ── 額度 ────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -1149,9 +1154,13 @@ def _save_health(d: dict) -> None:
         pass
 
 
+class BadModel(str):
+    """用唔得嘅原因係模型壞咗，唔係冇額度。"""
+
+
 def model_is_bad(model: str) -> str | None:
     v = _load_health().get("models", {}).get(model, {})
-    return f"{model} 標咗唔正常（{v.get('error', '')[:60]}）" if v.get("status") == "bad" else None
+    return BadModel(f"{model} 標咗唔正常（{v.get('error', '')[:60]}）") if v.get("status") == "bad" else None
 
 
 def alert(text: str) -> bool:
@@ -1173,14 +1182,14 @@ _CALLER_FAULT = ("headless mode cannot prompt", "被拒動作", "auto-denied")
 
 
 def caller_fault(error: str | None) -> bool:
-    """brief 叫模型做佢冇權做嘅嘢（讀 workspace 以外、行命令）＝ 派工嗰邊錯，唔係模型壞（2026-11-26 誤報）。"""
-    return bool(error) and any(k in error for k in _CALLER_FAULT)
+    """唔關模型事嘅失敗：brief 叫佢做冇權做嘅嘢（2026-11-26 誤報），或者撞額度。"""
+    return quota_failure(error) or (bool(error) and any(k in error for k in _CALLER_FAULT))
 
 
 def note_run_health(model: str, ok: bool, error: str | None, entries: list[dict] | None = None,
                     fault: bool | None = None, suppress_notification: bool = False) -> None:
     """每次委派之後：同一個模型連續 HEALTH_FAIL_STREAK 次失敗 → 報一次；之後成功 → 報恢復。
-    權限被拒（caller_fault）唔計：唔當失敗、亦唔打斷連續失敗。"""
+    權限被拒同撞額度（caller_fault）唔計：唔當失敗、亦唔打斷連續失敗。"""
     if os.environ.get("WC_SKIP_RUN_HEALTH") == "1":  # 健康探測自己處理結果
         return
     if not ok and (caller_fault(error) if fault is None else fault):
@@ -1257,7 +1266,16 @@ PROBES = [  # (標籤, run 參數)：每日一次，最平設定
     ("Astra", ["design", "--effort", "low"]),
     ("Hydrogen", ["quick", "--provider", "gemini", "--effort", "low"]),
     ("Helium", ["quick", "--provider", "gemini", "--effort", "low"]),
+    ("Neon", ["quick", "--provider", "gemini", "--effort", "low"]),
+    ("agy Opus", ["agy_opus", "--provider", "agy"]),
+    ("agy Sonnet", ["agy_sonnet", "--provider", "agy"]),
 ]
+
+
+def _model_base(model: str) -> str:
+    """Gemini slug 去走 effort；探測只用最平 effort，恢復就要認返同一個模型嘅其他 effort。"""
+    m = _GEMINI_SLUG.match(model)
+    return model[:m.start(3)] if m else model
 
 
 CLAUDE_LOGIN_WARN_DAYS = 7
@@ -1346,9 +1364,11 @@ def cmd_health(args) -> int:
             continue
         if r["status"] == "failed":
             models[model] = {"status": "bad", "since": time.time(), "error": r["detail"][:300], "alerted": True}
-        elif r["status"] == "ok" and models.get(model, {}).get("status") == "bad":
-            models[model] = {"status": "ok", "since": time.time()}
-            recovered.append(r["model"])
+        elif r["status"] == "ok":
+            same = [m for m, v in models.items() if v.get("status") == "bad" and _model_base(m) == _model_base(model)]
+            models.update({m: {"status": "ok", "since": time.time()} for m in same})
+            if same:
+                recovered.append(r["model"])
     _save_health(state)
     if failed:
         alert("⚠️ 每日模型探測：" + "、".join(r["model"] for r in failed) + " 唔正常\n"
@@ -1393,6 +1413,8 @@ PROBE_RETRY_WAIT = 600
 
 def _probe_slug(argv: list[str]) -> str | None:
     role = argv[0]
+    if role in AGY_ROLES:
+        return argv[argv.index("--model") + 1] if "--model" in argv else latest_agy_claude(role)
     if "gemini" in argv:
         return argv[argv.index("--model") + 1] if "--model" in argv else role_gemini_model(role, GEMINI_ROLES[role][0])
     return latest_model(ROLES[role][0]) if role in ROLES else None
@@ -1409,7 +1431,9 @@ def _probe_once() -> list[dict]:
         repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=repo, capture_output=True)
         for label, argv in PROBES:
-            if label in ("Hydrogen", "Helium"):
+            if argv[0] in AGY_ROLES:
+                argv = [*argv, "--model", latest_agy_claude(argv[0])]
+            if "gemini" in argv:
                 tier = label.lower()
                 slugs = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == tier]
                 argv = [*argv, "--model", latest_gemini("low", slugs=slugs, tier=tier)]
@@ -1418,11 +1442,12 @@ def _probe_once() -> list[dict]:
                    "--title", f"健康探測 {label}", "--out", str(Path(tmp) / f"{label}.md")]
             try:
                 proc = subprocess.run(cmd, capture_output=True, text=True, timeout=420, env=child_env)
-                rc, err = proc.returncode, (proc.stderr or proc.stdout).strip()[-200:]
+                rc, full = proc.returncode, (proc.stderr or proc.stdout).strip()
             except subprocess.TimeoutExpired:
-                rc, err = 1, "探測逾時"
-            # rc 3 = 額度唔准派（跳過）；但 CLI 唔喺 PATH 係壞咗，唔係額度
-            status = "ok" if rc == 0 else ("skipped" if rc == 3 and "唔喺 PATH" not in err else "failed")
+                rc, full = 1, "探測逾時"
+            err = full[-200:]
+            # rc 3 = 額度唔准派、或者跑到一半撞額度（跳過）；但 CLI 唔喺 PATH 係壞咗，唔係額度
+            status = "ok" if rc == 0 else ("skipped" if (rc == 3 or quota_failure(full)) and "唔喺 PATH" not in err else "failed")
             try:
                 slug = _probe_slug(argv)
             except Exception:
@@ -1499,7 +1524,12 @@ def candidate_problem(role: str, provider: str, codex: Limits | None, codex_stat
             return f"Claude 本週 {claude_used:.0f}% ≥ {CLAUDE_EXHAUSTED:.0f}%"
         return None
     if provider == "gemini":
-        return gemini_problem or model_is_bad(role_gemini_model(role, GEMINI_ROLES[role][0]))
+        if gemini_problem:
+            return gemini_problem
+        model = role_gemini_model(role, GEMINI_ROLES[role][0])
+        tier = _GEMINI_SLUG.match(model)
+        paused = gemini_paused_until(tier=tier.group(2)) if tier else None      # run 時一樣會拒，揀人嗰陣就要講
+        return f"{tier.group(2)} 額度暫停至 {_fmt_reset(paused)}" if paused else model_is_bad(model)
     if codex_state == "stop":
         return "Codex 停派"
     if not role_allowed(role, codex_state):
@@ -1624,6 +1654,8 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
     if tight_5h:
         chain = sorted(chain, key=lambda c: 2 if c == ("opus", "") else 1 if c[1] == "claude" and c[0] in CLAUDE_SUBAGENTS else 0)
     skipped = []
+    usable = []      # 全部而家用得嘅人選，照次序；自動維修要自己夾「寫手＋另一家族覆核」
+    unhealthy = []   # 有額度，淨係因為模型壞咗而用唔得
     stop_5h = claude_5h is not None and claude_5h >= CLAUDE_5H_STOP
     other_available = stop_5h and any(
         candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
@@ -1638,14 +1670,22 @@ def route(task: str, codex: Limits | None, codex_state: str, gemini_problem: str
         problem = candidate_problem(role, provider, codex, codex_state, gemini_problem, claude_used,
                                     colab_available=colab_available)
         if problem is None:
-            pool = _pool(role, provider)
-            return {"task": task, "risk": risk, "role": role, "provider": provider or "claude",
-                    "orchestrator": orchestrator, "skipped": skipped,
-                    **({"notice": "Claude 5 小時窗緊，Sonnet／Haiku 押後"} if tight_5h else {}),
-                    "surplus": extra[pool].describe() if pool in extra and task in DAILY_TASKS else None}
-        skipped.append(f"{role}（{provider or 'claude'}）：{problem}")
+            usable.append((role, provider))
+            continue
+        if isinstance(problem, BadModel):
+            unhealthy.append([role, provider])
+        if not usable:
+            skipped.append(f"{role}（{provider or 'claude'}）：{problem}")
+    available = [[role, provider or "claude"] for role, provider in usable]
+    if usable:
+        role, provider = usable[0]
+        pool = _pool(role, provider)
+        return {"task": task, "risk": risk, "role": role, "provider": provider or "claude",
+                "orchestrator": orchestrator, "skipped": skipped, "available": available, "unhealthy": unhealthy,
+                **({"notice": "Claude 5 小時窗緊，Sonnet／Haiku 押後"} if tight_5h else {}),
+                "surplus": extra[pool].describe() if pool in extra and task in DAILY_TASKS else None}
     return {"task": task, "risk": risk, "role": None, "provider": None, "orchestrator": orchestrator,
-            "skipped": skipped, "surplus": None}
+            "skipped": skipped, "available": available, "unhealthy": unhealthy, "surplus": None}
 
 
 def _route_label(r: dict) -> str:
@@ -1845,6 +1885,23 @@ def stage_agy_refs(task: str, cwd: Path) -> str:
     return task + ("\n\n" + "\n".join(copied) if copied else "")
 
 
+def _writer_tree_state(cwd: Path):
+    """比較本輪寫手前後內容；無法核實就禁止轉派。"""
+    try:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True).stdout
+        head = git("status", "--porcelain=v1", "--branch")
+        diff = (git("diff", "--binary"), git("diff", "--binary", "--cached"))
+        names = git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
+        files = []
+        for name in filter(None, names):
+            path = cwd / os.fsdecode(name)
+            files.append((name, os.readlink(path) if path.is_symlink() else path.read_bytes()))
+        return head, diff, files
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def cmd_run_gemini(args) -> int:
     role = args.role
     pool = "agy3p" if role in AGY_ROLES else "gemini"
@@ -1921,7 +1978,8 @@ def cmd_run_gemini(args) -> int:
         return 2
     tool = stage_hydrogen_ro(ro_dir, ro_roots)
     cmd += ["--settings", gemini_settings(tool)]
-    started = time.time()
+    before = _writer_tree_state(cwd) if write and getattr(args, "no_fallback", False) else None
+    started, clock = time.time(), time.monotonic()
     data: dict = {}
     error = None
     raw_error = ""
@@ -1968,7 +2026,12 @@ def cmd_run_gemini(args) -> int:
         shutil.rmtree(ro_dir, ignore_errors=True)
     reply = str(data.get("response") or "").strip()
     ok = error is None and bool(reply)
+    if not ok and time.monotonic() - clock >= args.timeout:      # agy 自己到 --print-timeout 收工，一樣係逾時
+        args._timed_out = True
     changes = changed_files(cwd) if write else []
+    if write and getattr(args, "no_fallback", False):
+        after = _writer_tree_state(cwd)
+        args._writer_changed = before is None or after is None or before != after
     if reply:
         try:
             out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1977,13 +2040,13 @@ def cmd_run_gemini(args) -> int:
             print(f"⚠️ 寫唔到輸出檔：{exc}", file=sys.stderr)
     if error and _gemini_quota_error(raw_error or error):
         until = time.time() + max(GEMINI_COOLDOWN, gemini_reset_seconds(raw_error or error) or 0.0)
+        args._quota_tier = model_tier
         try:
             gemini_quota_file(pool).parent.mkdir(parents=True, exist_ok=True)
             quota_path = gemini_quota_file(pool)
             if pool == "gemini" and model_tier:
                 quota_path = quota_path.with_name(f"{quota_path.stem}_{model_tier}{quota_path.suffix}")
             quota_path.write_text(json.dumps({"exhausted_until": until, "error": error, "tier": model_tier} if pool == "gemini" else {"exhausted_until": until, "error": error}, ensure_ascii=False))
-            args._quota_tier = model_tier
             error += f"（已停派 Gemini 到 {_fmt_reset(until)}）"
             if pool == "gemini":
                 alert(f"⚠️ Gemini {model} 撞到額度上限，到 {_fmt_reset(until)}；Helium 先試 Hydrogen，兩者是否共用額度未知。")
@@ -2013,7 +2076,7 @@ def cmd_run_gemini(args) -> int:
     if reply:
         print("-----")
         print(reply)
-    return 0 if ok else 1
+    return 0 if ok else (3 if os.environ.get("WC_MODEL_PROBE") == "1" and _gemini_quota_error(raw_error or error or "") else 1)
 
 
 def gemini_unavailable() -> str | None:
@@ -2063,20 +2126,22 @@ def _cmd_run(args) -> int:
             result = cmd_run_gemini(args)
             if os.environ.get("WC_MODEL_PROBE") == "1":
                 return result
-            if getattr(args, "_quota_tier", None) == "helium" and role != "b_review":
+            if getattr(args, "_quota_tier", None) and getattr(args, "_writer_changed", False):
+                return 3
+            if getattr(args, "_quota_tier", None) == "helium" and role != "b_review" and not getattr(args, "_timed_out", False):
                 hydrogen = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == "hydrogen"]
                 if hydrogen:
                     args.model = latest_gemini(GEMINI_ROLES[role][0] if args.effort not in GEMINI_EFFORTS else args.effort, slugs=hydrogen, tier="hydrogen")
                     result = cmd_run_gemini(args)
                 else:
                     args._quota_tier = "hydrogen"
-            if getattr(args, "_quota_tier", None) != "hydrogen":
-                return result
+            if getattr(args, "_quota_tier", None) != "hydrogen" or getattr(args, "_timed_out", False):      # 逾時唔換人
+                # Neon 跑到一半 429：--no-fallback 講明用唔到就係 3，同開工前冇額度一樣
+                return 3 if getattr(args, "no_fallback", False) and getattr(args, "_quota_tier", None) else result
             why_not = "Hydrogen 額度暫停"
         fallback = GEMINI_FALLBACK_ROLE.get(role)
-        if fallback is None and getattr(args, "_quota_tier", None):
-            return result
-        if fallback is None or (args.provider == "gemini" and not getattr(args, "_quota_tier", None)):
+        if (fallback is None or getattr(args, "no_fallback", False)
+                or (args.provider == "gemini" and not getattr(args, "_quota_tier", None))):
             print(f"⛔ 唔派：{why_not}。", file=sys.stderr)
             return 3
         print(f"↪ {why_not}，{role} 改派 Codex {fallback}", file=sys.stderr)
@@ -2142,6 +2207,7 @@ def _cmd_run(args) -> int:
     thread_id = None
     completed = False
     errors: list[str] = []
+    quota_error = False
     returncode = None
     gate_warning = warn_release_gates()
     try:
@@ -2160,8 +2226,10 @@ def _cmd_run(args) -> int:
                 usage = event.get("usage") or {}
             elif kind in ("error", "turn.failed"):
                 # 中途可重試嘅 error 唔等於失敗；最後有冇 turn.completed 先算
+                quota_error = quota_error or quota_failure(json.dumps(event, ensure_ascii=False))
                 errors.append(json.dumps(event, ensure_ascii=False)[:300])
         if returncode != 0 and proc.stderr:
+            quota_error = quota_error or quota_failure(proc.stderr)
             errors.append(proc.stderr.strip()[-300:])
     except subprocess.TimeoutExpired:
         args._timed_out = True
@@ -2193,11 +2261,12 @@ def _cmd_run(args) -> int:
         "output_tokens": usage.get("output_tokens"), "changed_files": len(changes),
         "weekly_pp": weekly_pp, "weekly_observation": observation,
         "title": args.title, "error": None if ok else (" | ".join(errors) or (f"returncode {returncode}" if returncode else "冇輸出")),
+        "caller_fault": not ok and (quota_error or caller_fault(" | ".join(errors))),
         "release_gate_warning": gate_warning,
     }
     if append_ledger(entry) is None:
         print("⚠️ 記帳失敗（codex_delegations.jsonl 寫唔到）", file=sys.stderr)
-    note_run_health(model, ok, entry["error"], suppress_notification=getattr(args, "_timed_out", False))
+    note_run_health(model, ok, entry["error"], fault=entry["caller_fault"], suppress_notification=getattr(args, "_timed_out", False))
 
     print(f"Codex {role}（{model}）{'完成' if ok else '失敗'}，{entry['seconds']}s，"
           f"output {usage.get('output_tokens', '?')} tokens → {out_file}")
@@ -2228,6 +2297,9 @@ def warn_release_gates() -> str | None:
     return None
 
 
+EXIT_TIMEOUT = 124      # 同 `timeout` 指令一樣；叫方靠佢知道舊程序可能仲喺背景改檔
+
+
 def cmd_run(args) -> int:
     started = time.time()
     original_role = args.role
@@ -2252,6 +2324,8 @@ def cmd_run(args) -> int:
     except Exception as exc:
         rc = 1
         print(f"⛔ 例外：{type(exc).__name__}: {exc}", file=err)
+    if rc and getattr(args, "_timed_out", False) and not (rc == 3 and os.environ.get("WC_MODEL_PROBE") == "1"):
+        rc = EXIT_TIMEOUT
     if rc:
         elapsed = time.time() - started
         cwd = _resolved(Path(args.cd or os.getcwd()))
@@ -2271,6 +2345,8 @@ def cmd_run(args) -> int:
             retry += ["--add-dir", value]
         if getattr(args, "no_agy_refs", False):
             retry += ["--no-agy-refs"]
+        if getattr(args, "no_fallback", False):
+            retry += ["--no-fallback"]
         for name in ("force", "read_only"):
             if getattr(args, name, False):
                 retry.append("--" + name.replace("_", "-"))
@@ -2317,6 +2393,8 @@ def main(argv: list[str] | None = None) -> int:
     rn.add_argument("--read-only", action="store_true", help="強制 Codex 唯讀 sandbox")
     rn.add_argument("--no-agy-refs", action="store_true",
                     help="唔好將 brief 提到嘅外部檔抄入 worktree（brief 夾住 log 等不可信文字就要用）")
+    rn.add_argument("--no-fallback", action="store_true",
+                    help="唔准靜靜轉去另一間公司嘅模型（寫手／覆核要跨家族時用）；用唔到就退出碼 3")
     rn.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     rn.add_argument("--reply-limit", type=int, default=300)
     rn.add_argument("--timeout", type=int, default=None)

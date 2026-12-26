@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -111,6 +111,73 @@ def test_reused_pid_after_reboot_does_not_hide_the_lost_run(tmp_path):
     finally:
         other.kill()
         other.wait()
+
+
+def test_equals_form_day_is_pinned_too(run):
+    """I254-③：`--today=日期` 等號寫法一樣要入 --review-day。"""
+    net, _ = run("evening", "--today=2026-12-20")
+    assert net[net.index("--review-day") + 1] == "2026-12-20"
+
+
+SYDNEY = timezone(timedelta(hours=11))
+
+
+def _waiting(path, started, **extra):
+    path.write_text(json.dumps({
+        "mode": "evening", "review_day": "2026-12-25", "status": "running", "completed_at": None,
+        "started_at": started, **extra}))
+
+
+def test_later_successful_run_supersedes_the_old_record(tmp_path):
+    """I254-④：之後有成功班就唔好再補舊死記錄。"""
+    _waiting(tmp_path / "waiting-evening-20261225T223545.json", "2026-12-25T22:35:45+11:00")
+    (tmp_path / "run-evening-20261225T233000.json").write_text(json.dumps({
+        "mode": "evening", "review_day": "2026-12-25", "status": "ok",
+        "started_at": "2026-12-25T23:30:00+11:00", "completed_at": "2026-12-26T00:10:00+11:00"}))
+    assert S.find_killed_evening_run(datetime(2026, 12, 26, 0, 30, tzinfo=SYDNEY), log_dir=tmp_path) is None
+
+
+def test_past_the_cutoff_alerts_instead_of_rerunning(tmp_path):
+    """I254-④：過咗 02:00 窗口出警報，唔補跑。"""
+    _waiting(tmp_path / "waiting-evening-20261225T223545.json", "2026-12-25T22:35:45+11:00")
+    found = S.classify_killed_evening_recovery(datetime(2026, 12, 26, 3, 0, tzinfo=SYDNEY), log_dir=tmp_path)
+    assert found["action"] == "alert"
+
+
+def test_ps_failure_is_treated_as_still_waiting(tmp_path, monkeypatch):
+    """I254-④：查唔到 pid 就寧願遲補，唔好撞班。"""
+    _waiting(tmp_path / "waiting-evening-20261225T223545.json", "2026-12-25T22:35:45+11:00", waiting_pid=4242)
+
+    def broken(*_args, **_kwargs):
+        raise OSError("ps unavailable")
+
+    monkeypatch.setattr(S.subprocess, "run", broken)
+    assert S.find_killed_evening_run(datetime(2026, 12, 25, 23, 0, tzinfo=SYDNEY), log_dir=tmp_path) is None
+
+
+def test_old_dead_record_is_not_rerun_while_a_newer_manual_run_waits(tmp_path, monkeypatch):
+    """I254-②：人手再開一班（仲等緊）而舊死記錄未標記，唔可以補多一班。"""
+    _waiting(tmp_path / "waiting-evening-20261225T223545.json", "2026-12-25T22:35:45+11:00")
+    _waiting(tmp_path / "waiting-evening-20261225T231000.json", "2026-12-25T23:10:00+11:00", waiting_pid=4242)
+    monkeypatch.setattr(S, "_still_waiting_for_network", lambda run: run.get("waiting_pid") == 4242)
+    assert S.find_killed_evening_run(datetime(2026, 12, 25, 23, 30, tzinfo=SYDNEY), log_dir=tmp_path) is None
+
+
+def test_unlink_permission_error_does_not_block_the_run(tmp_path, monkeypatch):
+    """I254-①：刪等候記錄遇權限錯，守候程式照樣正常收尾。"""
+    sys.path.insert(0, str(READINESS.parents[1]))
+    from shared_wong_choi import network_readiness as N
+
+    def fake_wait(hosts, *, on_long_wait, **_kwargs):
+        on_long_wait()
+        return True, [], 5
+
+    def denied(self, *args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(N, "wait_until_resolvable", fake_wait)
+    monkeypatch.setattr(N.Path, "unlink", denied)
+    assert N.main(["--host", "x", "--waiting-dir", str(tmp_path), "--mode", "evening"]) == 0
 
 
 def test_finished_wait_leaves_no_record(tmp_path):

@@ -185,7 +185,8 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
     else:
         return added
     if os.environ.get("TENNIS_NOTIFY_BETS") == "1":
-        notify(message, audience="content")
+        if not notify(message, audience="content"):
+            raise RuntimeError("featured Telegram send failed")
     return added
 
 

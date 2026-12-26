@@ -322,7 +322,7 @@ def _sha256(path: Path) -> str:
 def _read_json(path: Path, default: Any) -> Any:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return default
 
 
@@ -1820,7 +1820,8 @@ def run_pregame(
     if not reachable:
         raise TemporaryFailure("ESPN schedule source unavailable")
     if not schedule_tags:
-        log.step("pregame", "dormant", reason="no_nba_games")
+        log.step("pregame", "dormant", reason="no_nba_games",
+                 empty_confirmed=load_espn_events(target_date, confirm_empty=True) == ({}, True))
         return "dormant"
     if season_context["season_phase"] == "OFF_SEASON":
         raise TemporaryFailure("official_games_found_during_configured_off_season")

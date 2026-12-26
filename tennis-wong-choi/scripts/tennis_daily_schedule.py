@@ -10,7 +10,8 @@
 The night job runs outside the control plane; the 09:00/18:00 jobs run through
 it (``--control-json`` prints the outcome it reads). One lock serialises them.
 Log lines ``run_source=… mode=…`` and ``HEALTH_JSON {…}`` are read by
-tennis_card_recovery.py / verify_scheduled_runs.py.
+tennis_card_recovery.py / verify_scheduled_runs.py. The night job also writes
+``tennis_night_status.json`` for job_freshness.py, because the log is shared.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -34,6 +36,7 @@ if str(PROJECT_DIR / "src") not in sys.path:
 
 LOG_DIR = Path(os.environ.get("TENNIS_LOG_DIR") or (PROJECT_DIR / "data" / "logs"))
 LOCK_NAME = "tennis_daily_schedule.lock"
+NIGHT_STATUS_NAME = "tennis_night_status.json"
 TIMEZONE = "Australia/Sydney"
 MAX_LOG_BYTES = 8 * 1024 * 1024
 LOG_BACKUPS = 5
@@ -79,6 +82,65 @@ def log(message: str) -> None:
     _rotate(path)
     with path.open("a", encoding="utf-8") as handle:
         handle.write(line + "\n")
+
+
+# --------------------------------------------------------------------------- night status
+
+_NIGHT_ERRORS: list[dict] = []
+
+
+def _night_error(message: str, exc: BaseException | None = None) -> None:
+    """Remember a failure for the status file. Text only: a kept exception would pin DB handles."""
+    _NIGHT_ERRORS.append({"message": message, "traceback": "".join(
+        traceback.format_exception(type(exc), exc, exc.__traceback__)) if exc else ""})
+
+
+def _shared_skills() -> None:
+    skills = str(PROJECT_DIR.parent / ".agents" / "skills")
+    if skills not in sys.path:
+        sys.path.insert(0, skills)
+
+
+def _process_start() -> str | None:
+    """Tells a live run from a reused PID; without it the reader falls back to the run's age."""
+    try:
+        _shared_skills()
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        return probe_process_start_token(os.getpid())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write_night_status(row: dict) -> None:
+    """Call it holding the scheduler lock. Atomic; a failed write is logged and never changes the run's outcome.
+
+    job_freshness.py ignores a status older than the last night line in the log,
+    so a missed write cannot pass an earlier success off as this run's.
+    """
+    try:
+        _shared_skills()
+        from shared_wong_choi import run_log
+        # Only this text can hold a secret; masking the whole row would also blank process_start_token.
+        text = run_log.redact_all({
+            "errors": [e["message"] for e in _NIGHT_ERRORS],
+            "traceback": run_log.clip("\n".join(e["traceback"] for e in _NIGHT_ERRORS if e["traceback"]), 4000)})
+        out = {**row, **text, "errors": [e[:500] for e in text["errors"]]}        # mask first, then cut
+        path = LOG_DIR / NIGHT_STATUS_NAME
+        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        with temp.open("w", encoding="utf-8") as handle:
+            json.dump(out, handle, ensure_ascii=False, indent=1)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.replace(path)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            log(f"NIGHT status file not written: {type(exc).__name__}: {exc}")
+        except Exception:  # noqa: BLE001 - e.g. disk full; log() has already printed the line
+            pass
+
+
+def _night_now() -> str:
+    return datetime.now(ZoneInfo(TIMEZONE)).isoformat()
 
 
 def notify(text: str, *, audience: str = "primary") -> bool:
@@ -260,6 +322,7 @@ def publish(match_date: str, label: str, *, main: bool, payload: dict | None = N
         return publish_featured(match_date, label, main=main, before_send=deploy, send=send)
     except Exception as exc:  # noqa: BLE001 - never mask the run outcome
         log(f"精選 {label} failed: {exc}")
+        _night_error(f"精選 {label} failed: {type(exc).__name__}: {exc}", exc)
         return []
     finally:
         if not deployed:
@@ -278,9 +341,11 @@ def publish_dashboard(match_date: str, payload: dict | None) -> None:
         result = out.get("cloudflare_deploy") or {}
         log(f"Dashboard deploy: {json.dumps(result, ensure_ascii=False)}")
         if result.get("status") == "failed":
+            _night_error(f"Dashboard deploy failed: {result}")
             notify(f"⚠️ Tennis dashboard 發佈失敗（{match_date}）：{result}", audience="primary")
     except Exception as exc:  # noqa: BLE001 - a dashboard failure never fails the run
         log(f"Dashboard deploy failed: {type(exc).__name__}: {exc}")
+        _night_error(f"Dashboard deploy failed: {type(exc).__name__}: {exc}", exc)
         notify(f"⚠️ Tennis dashboard 發佈失敗（{match_date}）：{type(exc).__name__}: {exc}", audience="primary")
 
 
@@ -304,6 +369,7 @@ def night(today: date, label: str) -> int:
     except Exception as exc:  # noqa: BLE001 - still publish what was priced
         failure = f"{type(exc).__name__}: {exc}"
         log(f"NIGHT {label}: analysis failed: {failure}")
+        _night_error(failure, exc)
     if main:
         # The main card goes out even after a failed pass: it lists the picks
         # frozen at 21:00, which are still good.
@@ -493,6 +559,36 @@ def _lock(path: Path, wait_seconds: int):
             time.sleep(30)
 
 
+def _night_run(today: date, label: str, source: str) -> int:
+    """Run night() and leave its outcome in the status file; exit code and exception pass through."""
+    lock = _lock(LOG_DIR / LOCK_NAME, NIGHT_LOCK_WAIT_SECONDS)
+    if lock is None:
+        # The status file belongs to the lock holder; job_freshness reads this line from the log instead.
+        log(f"NIGHT {label}: scheduler busy for 40 min; giving up.")
+        notify(f"⚠️ Tennis {label} 精選未能開始：排程塞住 40 分鐘。")
+        return 75
+    with lock:
+        log(f"Starting NIGHT {label} for {today + timedelta(days=1)}. run_source={source} mode=night")
+        _NIGHT_ERRORS.clear()
+        row = {"job": "tennis-night", "state": "running", "label": label, "source": source,
+               "target_date": (today + timedelta(days=1)).isoformat(), "pid": os.getpid(),
+               "process_start_token": _process_start(), "started_at": _night_now(),
+               "completed_at": None, "exit_code": None}
+        _write_night_status(row)
+        try:
+            code = night(today, label)
+            # Exit 0 with a swallowed publish error is not a clean success.
+            row.update(state="failed" if code else "partial" if _NIGHT_ERRORS else "succeeded", exit_code=code)
+            return code
+        except BaseException as exc:
+            _night_error(f"{type(exc).__name__}: {exc}", exc)
+            row["state"] = "failed" if isinstance(exc, Exception) else "interrupted"
+            raise
+        finally:
+            row["completed_at"] = _night_now()
+            _write_night_status(row)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--today", help="Override today's Sydney date (YYYY-MM-DD).")
@@ -511,14 +607,7 @@ def main(argv: list[str] | None = None) -> int:
         label = args.night
         if label == "auto":
             label = "21:00" if datetime.now(ZoneInfo(TIMEZONE)).hour < 22 else "23:00"
-        lock = _lock(LOG_DIR / LOCK_NAME, NIGHT_LOCK_WAIT_SECONDS)
-        if lock is None:
-            log(f"NIGHT {label}: scheduler busy for 40 min; giving up.")
-            notify(f"⚠️ Tennis {label} 精選未能開始：排程塞住 40 分鐘。")
-            return 75
-        with lock:
-            log(f"Starting NIGHT {label} for {today + timedelta(days=1)}. run_source={args.source} mode=night")
-            return night(today, label)
+        return _night_run(today, label, args.source)
 
     mode = "card" if args.refresh_today else "daily"
     target = (today if args.refresh_today else today + timedelta(days=1)).isoformat()

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import sqlite3
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -16,6 +17,7 @@ DRAWS = 1000
 SEED = 20261212
 LEDGER = Path.home() / 'WongChoiData' / 'NBA_Market_Eval' / 'ledger'
 REPORTS = Path.home() / 'WongChoiData' / 'NBA_Market_Eval' / 'reports'
+_JSON = sqlite3.connect(':memory:')      # 只用嚟驗 JSON，唔掂任何檔；冇加鎖，只准單線程用
 
 
 def _key(row):
@@ -37,11 +39,12 @@ def _prob(value):
 
 
 def _looks_complete(line):
-    """唔解讀都認得出截斷：引號成對，字串以外嘅大括號夾得返，而且以 } 收尾。有反斜線就唔估。"""
-    parts = line.split('"')
-    outside = ''.join(parts[::2]).rstrip()
-    return ('\\' not in line and len(parts) % 2 == 1 and outside.endswith('}')
-            and outside.count('{') == outside.count('}'))
+    """跳過之前先核對成行真係一個完整 JSON 物件。用 sqlite 驗，唔使砌 dict，快過 json.loads。
+
+    以前只數引號同括號，夾得返但內容壞咗嘅行會靜靜跳過。有反斜線或者 NUL（sqlite 睇到 NUL 就當完）就唔估。
+    """
+    return ('\\' not in line and '\0' not in line and line.lstrip().startswith('{')
+            and _JSON.execute('SELECT json_valid(?)', (line,)).fetchone()[0] == 1)
 
 
 def load(ledger=None):
@@ -50,7 +53,7 @@ def load(ledger=None):
         if path.stem < START:
             continue
         with path.open(encoding='utf-8') as handle:
-            # 只解讀下面用到嘅行；其他市場佔八成（I208，結果逐項一樣）。唔似完整嘅行照解讀，等佢照樣報錯。
+            # 只解讀下面用到嘅行；其他市場佔八成（I208，結果逐項一樣）。唔係完整 JSON 嘅行照解讀，等佢照樣報錯。
             rows.extend(json.loads(line) for line in handle if line.strip() and (
                 '"fg3m"' in line or '"no_prediction"' in line or not _looks_complete(line)))
     exclusions = {(r.get('target_date'), r.get('game_tag')) for r in rows if r.get('row_type') == 'no_prediction'}

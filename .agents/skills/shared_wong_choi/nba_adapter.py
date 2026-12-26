@@ -36,6 +36,8 @@ class NBAAdapter(ManifestCommandAdapter):
             }
             # 有明示角色就跟佢：手動補跑用自訂時段唔會喺表入面，以前會靜靜當咗臨場更新、唔出投注卡（I250）。
             explicit, by_slot = request.metadata.get("freshness_role"), role_by_slot.get(identity.scheduled_slot)
+            if isinstance(explicit, str):   # 前後空格當冇打錯；純空白／空字串當冇指定（I269）
+                explicit = explicit.strip() or None
             if explicit and explicit not in role_by_slot.values():
                 raise ValueError(f"unknown NBA freshness role: {explicit}")
             if explicit and by_slot and explicit != by_slot:   # 唔准霸住另一班嘅時段：真嗰班會當已跑而跳過

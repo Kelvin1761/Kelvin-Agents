@@ -9,6 +9,8 @@
   * 冇登記（冇可靠每次都寫嘅檔，例如 hkjc live、開機 job）→ 照舊睇退出碼。
   * 從未寫過輸出、而 plist 裝咗未夠最大年齡 → ✅「新裝、未到第一次排程」（2026-11-26：astra-audit
     11-25 裝、每週一先跑，被報 ❌）。一有輸出、或者 plist 舊過最大年齡，就照舊判。
+  * 網球夜班唔經 control plane，log 又同其他班共用 → 優先睇佢自己嘅狀態檔；狀態檔舊過 log 最後一次夜班就唔信，改睇 log。
+    寫住 running 但行程已死或者跑得太耐 = interrupted，當失敗。
   * 最新 manifest 係 blocked、而 run 自己報 skipped_locked（或 HKJC 嘅 scheduler_locked＋有效計數、連續 <5 次）→ ⚠️「撞鎖跳過」（下一轉會做返）；
     其他 failed／partial／blocked 照舊 ❌。
 對照表由逐個 plist 追到 Python 入口查出嚟（2026-11-25），每項嘅最大年齡 = 排程最長間隔＋run 時間＋餘量。
@@ -109,7 +111,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     # 所有 slot：復原 run 寫喺其他 slot，最新一個 attempt 先反映到復原咗未（取代舊 Tennis 復原特例）
     "tennis-wong-choi.card": ([f"{CP}/tennis/*/card/*/attempt-*.json"], 28),
     "tennis-wong-choi.daily": ([f"{CP}/tennis/*/daily/*/attempt-*.json"], 28),
-    "tennis-wong-choi.night": ([f"{TLOG}/tennis_daily_schedule.log"], 26),
+    "tennis-wong-choi.night": ([f"{TLOG}/tennis_night_status.json", f"{TLOG}/tennis_daily_schedule.log"], 26),
     "tennis-wong-choi.recovery": ([f"{TLOG}/tennis_card_recovery_state.json"], 26),
     "central-wong-choi.durability": ([f"{CWS}/logs/central-durability.out"], 28),
     "central-wong-choi.research-review": ([f"{CP}/central/*/research-review/*.json"], 28),
@@ -152,7 +154,7 @@ UNREGISTERED_REASON = {
 EXIT_1_BY_DESIGN = {"au-wong-choi.healthcheck", "wongchoi.health", "central-wong-choi.data-health"}
 
 
-FAILED_STATES = {"failed", "partial", "blocked", "error"}
+FAILED_STATES = {"failed", "partial", "blocked", "error", "interrupted"}
 HEALTHY_STATES = {"succeeded", "dormant", "complete", "completed", "ok", "running"}
 COMPLETED_HEALTHY_STATES = HEALTHY_STATES - {"running"}
 SUPERSEDED_WINDOW_SECONDS = 6 * 3600
@@ -182,11 +184,13 @@ def _parse_iso_ts(val: str | None) -> float | None:
         return None
     try:
         dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        ts = dt.timestamp()
+        datetime.fromtimestamp(ts).astimezone()  # 確保之後顯示本地時間都安全
+        return ts
+    except (ValueError, OverflowError, OSError):
         return None
-    if dt.tzinfo is None:
-        dt = dt.astimezone()
-    return dt.timestamp()
 
 
 def _run_timestamp(data: dict | None, fallback_ts: float | None = None) -> float | None:
@@ -568,6 +572,70 @@ def quarterly_last_slot(label: str, now: float) -> float:
     return max(slot.timestamp() for slot in slots if slot.timestamp() <= now)
 
 
+TENNIS_NIGHT = "tennis-wong-choi.night"
+NIGHT_STATES = ("running", "succeeded", "partial", "failed", "interrupted")
+NIGHT_MAX_HOURS = 4      # 21:00 同 23:00 相隔兩個鐘，等鎖上限 40 分鐘；四個鐘仲未完就唔係正常跑緊
+_NIGHT_START = re.compile(rb"^\[([^\]\n]+)\] (Starting NIGHT |NIGHT [^\n]*giving up)", re.M)
+
+
+def _run_process_alive(data: dict) -> bool | None:
+    """寫狀態檔嗰個行程仲喺唔喺度。PID 會俾人重用，所以對埋行程開始時間；核對唔到就 None。"""
+    pid = data.get("pid")
+    if type(pid) is not int or pid <= 1:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OverflowError:
+        return None
+    except OSError:
+        pass
+    try:
+        skills = str(Path(__file__).resolve().parents[1] / "skills")
+        if skills not in sys.path:
+            sys.path.insert(0, skills)
+        from shared_wong_choi.research_liveness import probe_process_start_token
+        current = probe_process_start_token(pid)
+    except Exception:  # noqa: BLE001 — 核對工具用唔到，靠時間上限把關
+        return None
+    recorded = data.get("process_start_token")
+    return current == recorded if current and recorded else None
+
+
+def tennis_night_status(patterns: list[str], now: float) -> tuple[dict | None, float | None, str | None]:
+    """→ (可信狀態, 時間, 提示)。狀態 None＝唔用得狀態檔，提示講原因（未有狀態檔就冇提示）。"""
+    path = Path(next(p for p in patterns if p.endswith(".json")))
+    if not path.exists():
+        return None, None, None
+    data = _read_json(str(path)) or {}
+    state, done, note = data.get("state"), _parse_iso_ts(data.get("completed_at")), None
+    started = _parse_iso_ts(data.get("started_at"))
+    at = started if state == "running" else done
+    if (state not in NIGHT_STATES or started is None or at is None or not started <= at <= now + 300
+            or (state == "running" and done is not None)):
+        return None, None, "夜班狀態檔讀唔到或者內容唔啱，改睇共用 log"
+    if state == "running":
+        hours = (now - at) / 3600
+        if _run_process_alive(data) is False:
+            state, note = "interrupted", "夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷"
+        elif hours > NIGHT_MAX_HOURS:
+            state, note = "interrupted", f"夜班開始咗 {hours:.1f} 個鐘都冇完成紀錄，當中斷或者卡死"
+    log = Path(next(p for p in patterns if not p.endswith(".json")))
+    try:
+        found = [(_parse_iso_ts(stamp.decode("utf-8", "replace")), what) for file in (log, log.with_name(log.name + ".1"))
+                 if file.exists() for stamp, what in _NIGHT_START.findall(file.read_bytes())]
+    except OSError:
+        return None, None, "共用 log 讀唔到，核對唔到夜班狀態檔係咪最新"
+    # 同開始時間比：呢班行緊嗰陣，另一班可以等唔到鎖放棄，之後呢班先成功。呢班自己失敗嘅話，放棄嗰行唔可以遮住佢。
+    newer = [ts for ts, what in found if ts is not None and ts <= now + 300 and
+             ((what.startswith(b"Starting") and ts > started) or
+              (not what.startswith(b"Starting") and state in HEALTHY_STATES and int(ts) >= int(started)))]
+    if newer:
+        return None, max(at, *newer), "夜班狀態檔舊過共用 log 最後一次夜班（狀態寫唔到，或者有一班等唔到鎖放棄咗），改睇共用 log"
+    return {**data, "state": state}, at, note
+
+
 def check(label: str, now: float | None = None, plist_dir: Path | None = None) -> dict:
     now = time.time() if now is None else now
     if label not in REGISTRY:
@@ -578,6 +646,10 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
         if slot is None:
             return {"label": label, "registered": True, "slot_error": "plist 未能讀取、損毀或 slot 格式無效"}
         patterns = [_slot_glob("au", "morning", slot)]
+    night = note = None
+    if label == TENNIS_NIGHT:
+        night, night_at, note = tennis_night_status(patterns, now)
+        patterns = [p for p in patterns if p.endswith(".json") == (night is not None)]
     quarterly = label in ("central-wong-choi.quarterly-screen", "central-wong-choi.quarterly-seal")
     expected_quarter = quarterly_due_quarter(label, now) if quarterly else None
     if quarterly:
@@ -603,6 +675,8 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                     hit = (ts.timestamp(), old[1])
                 except (KeyError, TypeError, ValueError, OverflowError, OSError):
                     return {"label": label, "registered": True, "slot_error": "舊版備份最後成功時間無法核實"}
+    elif label == TENNIS_NIGHT and night_at is not None:
+        hit = (night_at, patterns[0])      # 用內容入面嘅時間；檔案時間可以俾還原或者抄寫改到
     else:
         hit = newest(patterns)
     if hit and label == "central-wong-choi.problem-board":
@@ -624,7 +698,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
     mhit = hit
     if hit and not hit[1].endswith(".json"):
         mhit = newest([p for pat in patterns for p in glob.glob(pat) if p.endswith(".json")]) or hit
-    data = _read_json(mhit[1]) if mhit else None
+    data = night or (_read_json(mhit[1]) if mhit else None)
     if backup and (not isinstance(data, dict) or data.get("state") != backup["state"]):
         return {"label": label, "registered": True, "slot_error": "備份狀態更新中或無法核實"}
     invalid_quarterly = quarterly and mhit and (not isinstance(data, dict) or data.get("quarter") != expected_quarter
@@ -646,7 +720,10 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
         try:
             with plist.open('rb') as f:
                 stderr = plistlib.load(f).get('StandardErrorPath')
-            if stderr and Path(stderr).stat().st_mtime > (hit[0] if matched_result else mhit[0]):
+            # 夜班失敗係寫完狀態檔先印 traceback；未寫完成嘅 run 行緊時亦會印嘢。成功就唔寬限，免得遮住下一次啟動崩潰。
+            grace = (0 if not night or night["state"] in ("succeeded", "partial")
+                     else 60 if night.get("completed_at") else 3600)
+            if stderr and Path(stderr).stat().st_mtime > (hit[0] if matched_result else mhit[0]) + grace:
                 current_evidence = False
         except (OSError, ValueError, plistlib.InvalidFileException, AttributeError, ExpatError):
             pass
@@ -668,7 +745,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "sleep_data_available": sleep_data_available if age is not None and age > max_age else None,
             "pending_first_run": pending,
             "state": (backup["state"] if backup else
-                      "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None)),
+                      "failed" if invalid_quarterly else night["state"] if night and sdata is not None else (run_state(mhit[1]) if mhit and sdata is not None else None)),
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
             "fresh_manifest": manifest_ok,
@@ -676,6 +753,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "manifest_path": mhit[1] if (mhit and mhit[1].endswith(".json")) else None,
             "benign": benign,
             "lock_streak": lock_streak(label, sdata, _run_ts=mhit[0]) if lock_blocked else 0,
+            "note": note,
             "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
             "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
@@ -1080,6 +1158,8 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         detail = (f"過期 {c['effective_age_hours']:.1f} 小時（{sleep_note}）"
                   if c['age_hours'] is not None else "從未寫過")
         return "bad", f"{label} 輸出過期：{detail}（上限 {c['max_age_hours']:g} 鐘；退出碼 {exit_code}）"
+    if c.get("note") and not c.get("state"):
+        return "warn", f"{label} {c['note']}（{age}；退出碼 {exit_code}）"
     if label == "nba-wong-choi.warmup-retry" and exit_code == 75:
         return "bad", f"{label} 補跑失敗或過咗截止（退出碼 75）"
     if (label == "nba-wong-choi.warmup" and (c.get("state") or "").lower() == "blocked"
@@ -1100,7 +1180,8 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         return "warn", f"{label} 最新 run 撞鎖跳過（{age}；另一個 run 揸住鎖，下一轉會做返）"
     if (c.get("state") or "").lower() in FAILED_STATES:
         # 新鮮但最新一次 run 自己寫住失敗 —— 有跑唔等於有做到（例：research-review 11-21 起每日 failed）
-        return "bad", f"{label} 最新 run 狀態 {c['state']}（{age}；退出碼 {exit_code}）"
+        reason = f"：{c['note']}" if c.get("note") else ""
+        return "bad", f"{label} 最新 run 狀態 {c['state']}（{age}；退出碼 {exit_code}）{reason}"
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
         if label == 'au-wong-choi.benter-stage2' and output_health:
             return output_health
@@ -1154,11 +1235,12 @@ def main(argv=None) -> int:
                 print(f"❌ {r['label']:38s} {r['slot_error']}")
                 continue
             mark = ("🆕" if r.get("pending_first_run") else
+                    "⚠️" if r["fresh"] and r.get("note") and not r["state"] else
                     "✅" if r["fresh"] and r.get("benign") else
                     "⚠️" if r["fresh"] and (r["state"] or "").lower() == "blocked" and r.get("skipped_locked") else
                     "✅" if r["fresh"] and (r["state"] or "").lower() not in FAILED_STATES else "❌")
             note = (f"扣除睡眠 {r['sleep_hours']:.1f} 小時，計算年齡 {r['effective_age_hours']:.1f} 小時"
-                    if r['sleep_data_available'] else "冇睡眠資料" if r['sleep_data_available'] is False else "")
+                    if r['sleep_data_available'] else "冇睡眠資料" if r['sleep_data_available'] is False else "") or r.get("note") or ""
             print(f"{mark} {r['label']:38s} {r['age_hours']} / {r['max_age_hours']} 鐘  {r['state'] or ''} {note}")
     return 0
 

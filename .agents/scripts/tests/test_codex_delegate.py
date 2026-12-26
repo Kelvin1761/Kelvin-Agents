@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["WC_DELEGATE_ALERTS"] = "0"  # 測試永遠唔發 Telegram
@@ -1125,7 +1128,7 @@ class HealthTest(unittest.TestCase):
             self.alert.start()
 
     def test_probe_missing_cli_is_failure(self):
-        rcs = iter([0, 0, 0, 0, 0, 3])
+        rcs = iter([0, 0, 0, 0, 0, 0, 3, 0, 0])
         fake = lambda cmd, **kw: mock.Mock(returncode=0 if cmd[0] == "git" else next(rcs),
                                            stderr="⛔ 唔派：agy 唔喺 PATH。", stdout="")
         with mock.patch.object(cd.subprocess, "run", side_effect=fake), \
@@ -1133,7 +1136,7 @@ class HealthTest(unittest.TestCase):
              mock.patch.object(cd, "_probe_slug", side_effect=lambda a: f"m-{a[0]}"):
             self.assertEqual(cd.main(["health", "--probe"]), 1)
         state = json.loads((Path(self.tmp.name) / "model_probe" / "latest.json").read_text())
-        self.assertEqual(state["results"][-1]["status"], "failed")
+        self.assertEqual(state["results"][6]["status"], "failed")
 
     def test_probe_all_fail_retries_then_environment_alert(self):
         fake = lambda cmd, **kw: mock.Mock(returncode=0 if cmd[0] == "git" else 1, stderr="timeout after 300s", stdout="")
@@ -1168,11 +1171,46 @@ class HealthTest(unittest.TestCase):
                  mock.patch.object(cd, "check_model_versions", return_value=[]), \
                  mock.patch.object(cd, "_probe_slug", side_effect=lambda a: f"m-{a[0]}"):
                 return cd.main(["health", "--probe"])
-        self.assertEqual(go([0, 0, 1, 0, 0, 0]), 1)
+        self.assertEqual(go([0, 0, 1, 0, 0, 0, 0, 0, 0]), 1)
         self.assertEqual(cd.model_is_bad("m-review_sol") is not None, True)
-        self.assertEqual(go([0, 0, 0, 0, 0, 0]), 0)
+        self.assertEqual(go([0, 0, 0, 0, 0, 0, 0, 0, 0]), 0)
         self.assertIsNone(cd.model_is_bad("m-review_sol"))
         self.assertIn("已恢復", self.sent[-1])
+
+    def test_running_out_of_quota_is_not_a_broken_model(self):
+        m = "gemini-4-neon-xhigh"
+        entries = []
+        for error in ("429 quota exceeded", "Resource has been exhausted", "You've hit your usage limit."):
+            entries.append({"ts": len(entries), "model": m, "ok": False, "error": error})
+            cd.note_run_health(m, False, error, entries)
+        self.assertIsNone(cd.model_is_bad(m))
+        for expected in (False, True):      # 之後真崩潰兩次照記，中間撞額度唔打斷
+            entries += [{"ts": 8, "model": m, "ok": False, "error": "crash"}]
+            cd.note_run_health(m, False, "crash", entries)
+            self.assertEqual(bool(cd.model_is_bad(m)), expected)
+            entries += [{"ts": 9, "model": m, "ok": False, "error": "429"}]
+
+    def test_probe_recovers_every_effort_and_never_counts_quota(self):
+        """真 cmd_health＋_probe_once，淨係假子程序。"""
+        catalog = [f"gemini-{t}-{e}" for t in ("helium", "4-hydrogen", "4-neon") for e in ("low", "medium", "high", "xhigh")]
+        bad = ("gemini-helium-high", "gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-3-neon-high")
+        cd._save_health({"models": {m: {"status": "bad", "error": "crash"} for m in bad}})
+        probed = []
+        def fake(cmd, **kw):
+            if cmd[0] == "git":
+                return mock.Mock(returncode=0)
+            slug = cmd[cmd.index("--model") + 1] if "--model" in cmd else cmd[3]
+            probed.append(slug)
+            quota = slug == "gemini-helium-low"
+            return mock.Mock(returncode=int(quota), stdout="", stderr="錯誤：429 quota exceeded\n" + "x" * 300 if quota else "")
+        with mock.patch.object(cd.subprocess, "run", side_effect=fake), \
+             mock.patch.object(cd, "check_model_versions", return_value=[]), \
+             mock.patch.object(cd, "gemini_catalog", return_value=catalog), \
+             mock.patch.object(cd, "model_catalog", return_value=[]):
+            self.assertEqual(cd.main(["health", "--probe"]), 0)
+        self.assertIn("gemini-4-neon-low", probed)
+        self.assertEqual([bool(cd.model_is_bad(m)) for m in bad], [True, False, False, True])      # Helium 冇額度、舊版 Neon 冇探過
+        self.assertIsNone(cd.model_is_bad("gemini-helium-low"))
 
     def test_skip_run_health_env(self):
         with mock.patch.dict(os.environ, {"WC_SKIP_RUN_HEALTH": "1"}):
@@ -1181,7 +1219,7 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(self.sent, [])
 
     def test_probe_writes_state_and_alerts_failures(self):
-        rcs = iter([0, 0, 1, 3, 0, 0])
+        rcs = iter([0, 0, 1, 3, 0, 0, 0, 0, 0])
         fake = lambda cmd, **kw: mock.Mock(returncode=0 if cmd[0] == "git" else next(rcs), stderr="boom", stdout="")
         with mock.patch.object(cd.subprocess, "run", side_effect=fake), \
              mock.patch.object(cd, "check_model_versions", return_value=[]), \
@@ -1189,7 +1227,7 @@ class HealthTest(unittest.TestCase):
             rc = cd.main(["health", "--probe"])
         self.assertEqual(rc, 1)
         state = json.loads((Path(self.tmp.name) / "model_probe" / "latest.json").read_text())
-        self.assertEqual([r["status"] for r in state["results"]], ["ok", "ok", "failed", "skipped", "ok", "ok"])
+        self.assertEqual([r["status"] for r in state["results"]], ["ok", "ok", "failed", "skipped", "ok", "ok", "ok", "ok", "ok"])
         self.assertIn("Sol", self.sent[-1])
 
 if __name__ == "__main__":
@@ -1452,7 +1490,7 @@ def test_failure_summary_and_timeout_alert(tmp_path):
     with mock.patch.object(cd, '_cmd_run', side_effect=fail), \
          mock.patch.object(cd, 'changed_files', return_value=['a.py', 'b.py']), \
          mock.patch.object(cd, 'alert') as alert:
-        assert cd.main(['run', 'grunt', '--cd', str(tmp_path), '--prompt-file', str(brief), '--out', str(out)]) == 1
+        assert cd.main(['run', 'grunt', '--cd', str(tmp_path), '--prompt-file', str(brief), '--out', str(out)]) == cd.EXIT_TIMEOUT
     result = out.read_text()
     assert all(x in result for x in ('## ❌ 派工失敗', 'timeout', '用時', 'a.py', 'b.py', '建議重派命令'))
     alert.assert_called_once()
@@ -1505,7 +1543,7 @@ def test_codex_timeout_records_gate_and_writes_summary(tmp_path):
          mock.patch.object(cd, 'note_run_health'), mock.patch.object(cd, 'alert') as alert, \
          mock.patch.object(cd.subprocess, 'run', side_effect=run):
         assert cd.main(['run', 'grunt', '--provider', 'codex', '--cd', str(tmp_path),
-                        '--prompt-file', str(brief), '--out', str(out), '--timeout', '10']) == 1
+                        '--prompt-file', str(brief), '--out', str(out), '--timeout', '10']) == cd.EXIT_TIMEOUT
     assert ledger[0]['release_gate_warning'] == '2 gates'
     assert 'timeout after 10s' in out.read_text()
     alert.assert_called_once()
@@ -1603,3 +1641,177 @@ def test_helium_429_without_hydrogen_goes_to_codex(tmp_path, monkeypatch):
     assert cd.main(['run', 'quick', '--prompt-file', str(brief)]) == 3
     assert attempts == [None]
     assert cd.latest_gemini('low', ['gemini-helium-low'], tier='hydrogen') == 'gemini-4-hydrogen-low'
+
+
+@pytest.mark.parametrize('role, tiers', [('work', ['helium', 'hydrogen']), ('b_review', ['neon'])])
+@pytest.mark.parametrize('down', [True, False])
+def test_no_fallback_never_switches_company(tmp_path, monkeypatch, role, tiers, down):
+    """自動維修要知真正邊個家族寫過：Gemini 開工前唔得、或者跑到一半 429，都唔准轉 Codex，退出碼一律 3。"""
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'state'))
+    brief = tmp_path / 'brief'
+    brief.write_text('task')
+    models, real_run = [], subprocess.run
+    def run(cmd, **kwargs):      # 真 cmd_run_gemini，淨係假 agy 答 429
+        if cmd[0] != 'agy':
+            return real_run(cmd, **kwargs)
+        models.append(cmd[cmd.index('--model') + 1].split('-')[-2])
+        return subprocess.CompletedProcess(cmd, 1, '{"status": "ERROR", "error": "429 quota exceeded"}', '')
+    monkeypatch.setattr(cd.subprocess, 'run', run)
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: ['gemini-helium-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high'])
+    monkeypatch.setattr(cd, 'write_target_problem', lambda cwd: None)
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: '429' if down else None)
+    monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
+    monkeypatch.setattr(cd, 'read_limits', lambda: (_ for _ in ()).throw(AssertionError('went to Codex')))
+    assert cd.main(['run', role, '--provider', 'gemini', '--no-fallback', '--cd', str(tmp_path), '--prompt-file', str(brief),
+                    '--out', str(tmp_path / 'out')]) == 3
+    assert models == ([] if down else tiers)
+
+
+def _run_with_agy(tmp_path, monkeypatch, role, agy, *flags):
+    """真 cmd_run_gemini，淨係假 agy。回 (退出碼, 試過邊啲模型)。"""
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path / 'state'))
+    brief = tmp_path / 'brief'
+    brief.write_text('task')
+    models, real_run = [], subprocess.run
+    def run(cmd, **kwargs):
+        if cmd[0] != 'agy':
+            return real_run(cmd, **kwargs)
+        models.append(cmd[cmd.index('--model') + 1])
+        return subprocess.CompletedProcess(cmd, *agy(), '')
+    monkeypatch.setattr(cd.subprocess, 'run', run)
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: ['gemini-helium-high', 'gemini-4-hydrogen-high', 'gemini-4-neon-high'])
+    monkeypatch.setattr(cd, 'write_target_problem', lambda cwd: None)
+    monkeypatch.setattr(cd, 'gemini_unavailable', lambda: None)
+    monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
+    monkeypatch.setattr(cd, 'read_limits', lambda: (_ for _ in ()).throw(AssertionError('went to Codex')))
+    rc = cd.main(['run', role, '--provider', 'gemini', '--cd', str(tmp_path), '--prompt-file', str(brief),
+                  '--out', str(tmp_path / 'out'), '--timeout', '100', *flags])
+    return rc, models
+
+
+@pytest.mark.parametrize('reply', [(1, '{"status": "ERROR", "error": "429 quota exceeded"}'), (0, '{"status": "SUCCESS", "response": ""}')])
+def test_gemini_timeout_uses_a_steady_clock_and_never_starts_another_model(tmp_path, monkeypatch, reply):
+    """時鐘中途調慢一個鐘都要認到逾時；逾時夾 429、或者扮成功但冇答覆，都唔准換人。"""
+    offset = {'wall': 0, 'steady': 0}
+    wall, steady = time.time, time.monotonic
+    monkeypatch.setattr(cd.time, 'time', lambda: wall() + offset['wall'])
+    monkeypatch.setattr(cd.time, 'monotonic', lambda: steady() + offset['steady'])
+    def agy():
+        offset.update(wall=-3600, steady=101)
+        return reply
+    assert _run_with_agy(tmp_path, monkeypatch, 'work', agy) == (cd.EXIT_TIMEOUT, ['gemini-helium-high'])
+
+
+def test_quota_midway_is_exit_3_even_for_a_role_without_a_fallback(tmp_path, monkeypatch):
+    quota = lambda: (1, '{"status": "ERROR", "error": "429 quota exceeded"}')      # noqa: E731
+    assert _run_with_agy(tmp_path, monkeypatch, 'third', quota, '--no-fallback') == (3, ['gemini-helium-high', 'gemini-4-hydrogen-high'])
+
+
+def test_agy_claude_daily_probe_recovers_bad_models(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, 'check_claude_login', lambda: 'ok')
+    monkeypatch.setattr(cd, 'check_model_versions', lambda **kw: [])
+    monkeypatch.setattr(cd, 'latest_agy_claude', lambda role: {'agy_opus': 'claude-opus-6-1-high', 'agy_sonnet': 'claude-sonnet-6-1-medium'}[role])
+    monkeypatch.setattr(cd, 'alert', lambda *a: True)
+    monkeypatch.setattr(cd.subprocess, 'run', lambda *a, **kw: mock.Mock(returncode=0, stdout='', stderr=''))
+    slugs = [cd.latest_agy_claude(role) for role in ('agy_opus', 'agy_sonnet')]
+    cd._save_health({'models': {slug: {'status': 'bad', 'error': 'crash'} for slug in slugs}})
+    assert cd.main(['health', '--probe']) == 0
+    results = json.loads((tmp_path / 'model_probe' / 'latest.json').read_text())['results']
+    assert all(any(r['slug'] == slug and r['status'] == 'ok' for r in results) for slug in slugs)
+    assert all(cd.model_is_bad(slug) is None for slug in slugs)
+
+
+def test_neon_quota_write_failure_still_returns_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'gemini_quota_file', lambda pool='gemini': tmp_path / 'not-a-directory' / 'quota.json')
+    (tmp_path / 'not-a-directory').write_text('blocks directory creation')
+    quota = lambda: (1, '{"status": "ERROR", "error": "429 quota exceeded"}')
+    assert _run_with_agy(tmp_path, monkeypatch, 'b_review', quota, '--no-fallback') == (3, ['gemini-4-neon-high'])
+
+
+def test_route_tells_a_broken_model_from_missing_quota(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [])
+    cd._save_health({'models': {cd.latest_model('astra'): {'status': 'bad', 'error': 'crash'}}})
+    assert cd.route('review', None, 'normal', '429')['unhealthy'] == [['review', 'codex']]
+    assert cd.route('review', None, 'stop', '429')['unhealthy'] == []
+
+
+def test_route_lists_everyone_usable_and_skips_a_paused_neon(monkeypatch):
+    monkeypatch.setattr(cd, 'read_agy_usage', lambda: None)
+    monkeypatch.setattr(cd, 'read_colab_usage', lambda *a: None)
+    monkeypatch.setattr(cd, 'agy_unavailable', lambda pool='gemini': 'off')
+    monkeypatch.setattr(cd, 'gemini_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_catalog', lambda: [])
+    monkeypatch.setattr(cd, 'model_is_bad', lambda model: None)
+    monkeypatch.setattr(cd, 'over_budget', lambda *a: None)
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda *a, tier=None, **k: None)
+    found = cd.route('review', None, 'normal', None)
+    assert found['available'] == [['review', 'codex'], ['review_sol', 'codex'], ['b_review', 'gemini'], ['opus', 'claude']]
+    assert (found['role'], found['skipped']) == ('review', [])
+    monkeypatch.setattr(cd, 'gemini_paused_until', lambda *a, tier=None, **k: 9e9 if tier == 'neon' else None)
+    assert ['b_review', 'gemini'] not in cd.route('review', None, 'normal', None)['available']
+
+@pytest.mark.parametrize('role', ['b_review', 'agy_opus', 'agy_sonnet'])
+def test_probe_long_quota_returns_explicit_skip(tmp_path, monkeypatch, role):
+    monkeypatch.setenv('WC_MODEL_PROBE', '1')
+    if role in cd.AGY_ROLES:
+        monkeypatch.setattr(cd, 'agy_unavailable', lambda *a: None)
+    quota = lambda: (1, json.dumps({'status': 'ERROR', 'error': '429 quota exceeded ' + 'x' * 400}))
+    if role in cd.AGY_ROLES:
+        monkeypatch.setattr(cd, 'gemini_unavailable', lambda: None)
+        # Helper specifies Gemini provider; exercise agy directly with its actual provider.
+        orig = cd.main
+        monkeypatch.setattr(cd, 'main', lambda args: orig([('agy' if x == 'gemini' and i and args[i-1] == '--provider' else x) for i, x in enumerate(args)]))
+    assert _run_with_agy(tmp_path, monkeypatch, role, quota)[0] == 3
+
+
+def test_probe_pins_agy_model(monkeypatch):
+    monkeypatch.setattr(cd, 'PROBES', [('Opus', ['agy_opus'])])
+    monkeypatch.setattr(cd, 'latest_agy_claude', lambda role: 'claude-opus-6-1-high')
+    commands = []
+    def run(cmd, **kwargs):
+        commands.append(cmd)
+        return mock.Mock(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(cd.subprocess, 'run', run)
+    result = cd._probe_once()
+    cmd = commands[-1]
+    assert cmd[cmd.index('--model') + 1] == result[0]['slug'] == 'claude-opus-6-1-high'
+
+
+def test_no_fallback_does_not_replace_writer_after_edit(tmp_path, monkeypatch):
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    def quota():
+        (tmp_path / 'partial.py').write_text('partial')
+        return 1, json.dumps({'status': 'ERROR', 'error': '429 quota exceeded'})
+    rc, models = _run_with_agy(tmp_path, monkeypatch, 'work', quota, '--no-fallback')
+    assert rc == 3 and models == ['gemini-helium-high']
+
+
+def test_probe_long_quota_at_timeout_is_skipped(tmp_path, monkeypatch):
+    monkeypatch.setenv('WC_MODEL_PROBE', '1')
+    steady = time.monotonic
+    offset = {'value': 0}
+    monkeypatch.setattr(cd.time, 'monotonic', lambda: steady() + offset['value'])
+    def quota():
+        offset['value'] = 101
+        return 1, json.dumps({'status': 'ERROR', 'error': '429 quota exceeded ' + 'x' * 400})
+    assert _run_with_agy(tmp_path, monkeypatch, 'b_review', quota)[0] == 3
+
+
+def test_codex_long_quota_does_not_count_as_crash(tmp_path, monkeypatch):
+    brief = tmp_path / 'brief'
+    brief.write_text('任務')
+    health, ledger = [], []
+    monkeypatch.setattr(cd, 'check_model_versions', lambda: None)
+    monkeypatch.setattr(cd, 'read_limits', lambda: None)
+    monkeypatch.setattr(cd, 'warn_release_gates', lambda: None)
+    monkeypatch.setattr(cd, 'append_ledger', lambda entry: ledger.append(entry) or True)
+    monkeypatch.setattr(cd, 'note_run_health', lambda *args, **kwargs: health.append((args, kwargs)))
+    monkeypatch.setattr(cd.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', "You've hit your usage limit. " + 'x' * 400))
+    assert cd.main(['run', 'review', '--provider', 'codex', '--cd', str(tmp_path), '--prompt-file', str(brief)]) != 0
+    args, kwargs = health[-1]
+    assert cd.quota_failure(args[2]) or kwargs.get('fault') is True
+    assert ledger[-1]['caller_fault'] is True

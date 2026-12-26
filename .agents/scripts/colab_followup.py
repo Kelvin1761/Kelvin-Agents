@@ -5,7 +5,8 @@
   colab_followup.py register --id <單號> --judge <judge.py> [--arg ...] [--dep <判決要讀嘅檔>] [--title T]
 判決程式同參數即刻抄入 `colab_queue/judges/<單號>/` 封存；程式、參數同 `--dep` 一齊記雜湊，之後任何一樣變咗就唔判。
 `--dep repo:<相對路徑>` ＝ repo 入面嘅檔（例如比較器），用生產 checkout 嗰份對。
-參數可以用 `{result}`（結果資料夾）同 `{out}`（輸出資料夾）。隊列每次 tick 之後會行 `run`：
+參數可以用 `{result}`（結果資料夾）、`{out}`（輸出資料夾）同 `{result:<另一張單號>}`（嗰張單最新 attempt 資料夾，
+兩張單都完成先判；唔好人手打 attempt-N，打漏就判唔到，I262）。隊列每次 tick 之後會行 `run`：
 完成 → 本機判 → 寫 verdict.json → Telegram（送唔到下次補）。冇登記判決嘅單會列出嚟提醒一次。
 只出研究結果，**永遠唔改入分、唔發佈**。一張單判決出錯唔影響其他單，亦唔會停隊列。
 """
@@ -64,6 +65,20 @@ def register(root, ident, judge, args=(), title='', deps=()):
     return doc
 
 
+REF = re.compile(r'\{result:([A-Za-z0-9_-]{1,80})\}')
+
+
+def result_dir(root, ident):
+    """單號 → 最新 attempt 資料夾；嗰張單未完成就 None。"""
+    path = root / 'done' / f'{ident}.json'
+    return root / 'results' / ident / f"attempt-{json.loads(path.read_text(encoding='utf-8'))['attempt_serial']}" if path.is_file() else None
+
+
+def refs_ready(root, doc):
+    """`{result:<單號>}` 指住嘅單全部完成先判（唔使人手打 attempt 資料夾）。"""
+    return all(result_dir(root, i) for a in doc['args'] for i in REF.findall(a))
+
+
 def judge_one(root, folder, doc):
     ident, sealed = doc['id'], folder / 'judge.py'
     job = json.loads((root / 'done' / f'{ident}.json').read_text(encoding='utf-8'))
@@ -73,10 +88,16 @@ def judge_one(root, folder, doc):
         return {**doc, 'tries': doc['tries'] + 1, 'status': 'error' if doc['tries'] + 1 >= MAX_TRIES else 'waiting', 'text': f'讀唔到判決要用嘅檔：{exc}'[:300]}
     if not same:
         return {**doc, 'status': 'error', 'tries': MAX_TRIES, 'text': '判決程式、參數或者佢用嘅檔登記之後變咗，唔自動判，要總指揮睇'}
+    refs = {i for a in doc['args'] for i in REF.findall(a)}
+    failed = sorted(i for i in refs if not result_dir(root, i) and (root / 'failed' / f'{i}.json').is_file())
+    if failed:
+        return {**doc, 'status': 'error', 'text': '依賴單最終失敗，判唔到：' + '、'.join(failed)}
+    if not refs_ready(root, doc):
+        return doc                         # 依賴未完成唔消耗判決次數
     result = root / 'results' / ident / f"attempt-{job['attempt_serial']}"
     out = folder / 'out'
     out.mkdir(exist_ok=True)
-    argv = [a.replace('{result}', str(result)).replace('{out}', str(out)) for a in doc['args']]
+    argv = [REF.sub(lambda m: str(result_dir(root, m[1])), a).replace('{result}', str(result)).replace('{out}', str(out)) for a in doc['args']]
     env = {**os.environ, 'WC_REPO_ROOT': str(REPO), 'PYTHONDONTWRITEBYTECODE': '1'}
     proc = subprocess.Popen([sys.executable, '-W', 'ignore', str(sealed), *argv], cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, start_new_session=True)
@@ -108,9 +129,11 @@ def run(root, send):
             try:
                 doc = json.loads(state.read_text(encoding='utf-8'))
                 if doc['status'] == 'waiting' and (root / 'done' / f"{doc['id']}.json").is_file() and time.monotonic() - start < BUDGET:
-                    doc = judge_one(root, state.parent, doc)
-                    write(state, doc)             # 先寫低，再通知
-                    count += 1
+                    updated = judge_one(root, state.parent, doc)
+                    if updated != doc:
+                        doc = updated
+                        write(state, doc)         # 先寫低，再通知
+                        count += 1
                 if doc['status'] in ('judged', 'error') and not doc['sent']:
                     head = '🔬 Colab 實驗有結果（只係研究，評分冇改）' if doc['status'] == 'judged' else '⚠️ Colab 實驗跑完但判唔到'
                     if send(f"{head}\n{doc['title']}\n\n{doc['text'][-1500:]}"):
