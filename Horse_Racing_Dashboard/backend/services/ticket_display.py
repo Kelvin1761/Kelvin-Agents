@@ -371,6 +371,8 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
             if hk_doc and hk_doc["meeting"][:10] != day:
                 hk_doc = None
             stored = (hk_doc or {}).get("params") or {}
+            if not _mp().is_split_calibration(stored):
+                stored = {}  # 分拆之前封嘅：校準同聯合擬合都混住兩個模型
             for model in _mp().known_model_ids(region):
                 live = load_params(region, model_id=model) or {}
                 params = stored if stored.get("model_id") == model else live
@@ -380,7 +382,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                 if live.get("fit_until") == params["fit_until"] and live.get("top2"):
                     params = {**params, "top2": live["top2"]}
                 calibrations[model] = params
-            fit = (hk_doc or {}).get("fit")
+            fit = (hk_doc or {}).get("fit") if stored else None
         else:
             fit = au_fit(next(iter(folders.values())), day)
     except _ERRORS:

@@ -242,6 +242,15 @@ def au_model_epoch() -> str | None:
         return None
 
 
+# 校準參數入面嘅記號：純引擎同混合分開 fit。冇記號 = 分拆之前嘅舊檔，兩個模型混埋計，唔可以再用。
+SPLIT_CALIBRATION = "effective_model"
+
+
+def is_split_calibration(params) -> bool:
+    """HKJC 校準（正式檔、封印、已發佈機率）用之前一律問呢度。"""
+    return isinstance(params, dict) and params.get("calibration") == SPLIT_CALIBRATION
+
+
 def effective_model_races(races: list[dict], effective_id: str | None) -> list[dict]:
     """HKJC 校準用：成場都係同一個有效模型先計，純引擎同混合永遠唔混埋。"""
     if not effective_id:
@@ -333,12 +342,13 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         return [], "no_prerace_snapshot"
     # 切換日之前冇收據：`published_at` 照舊等於封存時間，唔扮有真發佈時間。
     published, evidence = created, "created_at"
-    if platform == "hkjc":
-        _core()  # 確保 reflector 目錄喺 import 路徑
-        import hkjc_publication_receipt as publication
-        if publication.requires_receipt(meeting_dir):
-            _snap, _made, published = publication.last_published(meeting_dir, Path(snapshot).parent, _post)
-            evidence = "receipt"
+    if platform == "hkjc" and core.publication.requires_receipt(meeting_dir):
+        # 快照同發佈時間要嚟自同一次選擇：分兩次讀，中間多咗張收據就會甲份分數配乙份時間。
+        found = core.published_snapshot(meeting_dir, _post)
+        if found is None:
+            return [], "no_prerace_snapshot"
+        snapshot, created, published = found
+        evidence = "receipt"
     analysis_dir = snapshot
     manifest = Path(snapshot) / "manifest.json"
     snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
@@ -440,7 +450,8 @@ def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str
         # 頂層 = 純引擎；混合自己一套。未夠暖身就照報 insufficient，唔准借純引擎或者 reference_all_models。
         blended = blended_model_id()
         mixed = effective_model_races(races, blended)
-        out["blended"] = {"model_id": blended, **params_before(mixed, target, platform),
+        out["calibration"] = SPLIT_CALIBRATION
+        out["blended"] = {"model_id": blended, "calibration": SPLIT_CALIBRATION, **params_before(mixed, target, platform),
                           "top2": _optional_top2(mixed, target, platform)}
     if previous and previous.get("model_id") not in (None, mid):
         out["model_changed_from"] = previous.get("model_id")

@@ -634,6 +634,7 @@ def run_for_meeting(meeting_dir):
     meeting = Path(meeting_dir)
     day = date.fromisoformat(meeting.name[:10]).isoformat()
     output = meeting / 'HKJC_Exotic_Shadow.json'
+    deadline = None  # 今次新封先有；落盤前要再核對仲未開跑
     def write(doc):
         fd, tmp = tempfile.mkstemp(dir=meeting, prefix='.exotic-', suffix='.tmp')
         try:
@@ -718,7 +719,7 @@ def run_for_meeting(meeting_dir):
                 params = mp.params_before(history, day, 'hkjc')
                 if params.get('status') == 'insufficient':
                     return skip('insufficient_calibration', models=[mid], n_days=params['n_days'])
-                params['model_id'] = mid
+                params.update(model_id=mid, calibration=mp.SPLIT_CALIBRATION)
                 training = []
                 for race in history:
                     rows = race['rows']
@@ -760,6 +761,7 @@ def run_for_meeting(meeting_dir):
                        'params': params, 'fit': fit,
                        'prediction': {'races': races}, 'price_seals': {}}
                 doc['prediction_sha256'] = _digest(doc['prediction'])
+                deadline = min(starts.values())
             except SnapshotArchiveOffline:
                 return {'status': 'snapshot_offline'}
         try:
@@ -792,6 +794,8 @@ def run_for_meeting(meeting_dir):
         info = {'path': str(output), 'quote_vetoes': vetoes}
         if history_status:
             info["history"] = history_status
+        if deadline is not None and datetime.now(timezone.utc) >= deadline:
+            return {'status': 'too_late_to_seal'}  # 擬合或者讀價期間開咗跑
         if not any(meeting.glob('*全日賽果.json')):
             write(doc)
             if doc.get('excluded_races'):

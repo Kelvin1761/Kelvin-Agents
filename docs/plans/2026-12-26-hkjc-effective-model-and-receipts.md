@@ -9,7 +9,7 @@
 - 新評分會喺 `python_auto_model_blend.version` 寫低混合版本；之前嘅封存檔冇呢欄，當首個上線版本，唔回寫。
 - 旗標、逐匹 delta／p、基礎版本有矛盾 = 成場唔入任何一套校準。
 - `HKJC_Prob_Calibration.json`：頂層 = 純引擎，`blended` = 混合。兩套各自計 20 個賽日暖身。混合未夠就係
-  `insufficient`，頁面寫「校準樣本不足」，唔會用純引擎參數頂上。
+  `insufficient`，頁面寫「校準樣本不足」，唔會用純引擎參數頂上。兩套都有 `calibration: effective_model` 記號；冇記號 = 分拆之前嘅舊檔，全部地方拒用。
 - 組合對照（`HKJC_Exotic_Shadow.json`）：成個賽日同一個模型兼夠校準先封；否則寫
   `HKJC_Exotic_Shadow_Skipped.json` 講原因，`健康.sh` 照讀。舊封印唔重封。
 - 退出馬對照：比較前核對有效版本。佢本身喺混合之前行，所以用純引擎校準。
@@ -35,9 +35,9 @@ Benter WIN v2、PLA v2 嘅封印、係數同 evaluator **一個字都冇改**，
 
 - 模組：`shared_racing/race_reflector/scripts/hkjc_publication_receipt.py`。
 - **寫**：`hkjc_daily_schedule.py` 部署成功之後、mirror 之前，喺 `<場次>/HKJC_Publication_Receipts/` 加一個新檔
-  （賽日、場地、快照名、manifest hash、部署成功時間、run ID、dashboard 內容 hash）。只加唔改；同一快照重發就多一張。
+  （賽日、場地、快照名、manifest hash、部署成功時間、準備記錄 ID、run ID、dashboard 內容 hash）。只加唔改；同一快照重發就多一張。
 - **寫之前核對**：評分檔部署前後都同封存版本逐檔同 hash；`deploy.sh` 報嘅 hash 同今次真正部署嗰份 JSON 一致；
-  入面有齊呢個賽日所有場次。為此 `deploy.sh` 多咗一句：有 `WC_DASHBOARD_JSON_COPY` 就抄一份部署內容出嚟，核對完即刪。
+  入面有齊呢個賽日所有場次，而且逐匹馬號、馬名、分數（容差 .005）、排名同封存 Logic 一樣。為此 `deploy.sh` 多咗一句：有 `WC_DASHBOARD_JSON_COPY` 就抄一份部署內容出嚟，核對完即刪。
 - **揀**：`select_prerace_snapshot` 由切換日起只認收據，要完整全日、immutable、hash 吻合、
   `封存 ≤ 發佈 < 首場`，揀最後成功發佈嗰份。最後嗰張驗唔到、時間矛盾或者同時有兩份，就成日唔評，**唔會退去再早一張**。
 - **冇合資格版本**：正式覆盤停止計分，唔再用場次目錄現行檔。賽果照入庫，Telegram（primary）報一次，唔會日日重試。失手體檢標 `unverifiable`。
@@ -52,7 +52,7 @@ Benter WIN v2、PLA v2 嘅封印、係數同 evaluator **一個字都冇改**，
 
 ### 已知限制
 
-- 部署成功但收據寫唔到、之後重試又一直失敗：最後一張收據可能係再早嗰份。run 會標未完成並報 Telegram，但揀法睇唔出中間漏咗一次。
+- 部署成功但收據寫唔到、之後重試又一直失敗：嗰日成日唔入正式覆盤、校準同 forward（見第四節 H1），賽果照入庫。
 - 人手直接行 orchestrator 或者 `cloudflare_deploy_hook.py` 發佈，唔會有收據（排程入面呢條路本身關咗）。
 - 未做歷史對照索引：要讀本機 run 記錄，雲端冇。10-11、10-28、11-22 三日 31 場維持舊口徑，冇剔除。
 
@@ -64,11 +64,28 @@ Benter WIN v2、PLA v2 嘅封印、係數同 evaluator **一個字都冇改**，
 | 2 收據同 immutable 檢查放喺共用揀法 | 喺 `select_prerace_snapshot` 本身，HKJC 限定兼有切換日；所有點名嘅 caller（DSL forward、覆盤、pair autopsy、調查員、健康巡查、fix1213、L200C、shadow monitor）一齊轉。測試跨切換日核對 L200C 一日都冇跌 |
 | 3 冇合資格快照要停 | 切換日起 `SystemExit`，唔再用場次目錄現行檔；切換日之前照舊，避免追溯改 |
 | 4 `walk_forward` | **維持現狀，唔改**：純引擎同混合照舊一齊計，fix1213 同 L200C 每次由頭重算都係同一個口徑。要分開就要另開切換點 |
-| 5 兩個 shadow 封印時間 | 切換日（香港 2027-01-01）起，組合同 L200C shadow 要部署成功兼收據寫好先封；組合 shadow 只封有收據嗰份。之前嘅賽日照舊次序 |
+| 5 兩個 shadow 封印時間 | 切換日（香港 2027-01-01）起，組合 shadow 要部署成功兼收據寫好先封，只封有收據嗰份。L200C 第九輪改返部署前封（見第四節 H2）。之前嘅賽日照舊次序 |
 | 6 測試 | `test_frozen_forward_reading.py`、`test_publication_receipt_wiring.py`、`test_exotic_shadow.py` |
 
 注意：`hkjc_registered_forward.collect_snapshot` 指明 `snapshot_sha256` 時（重驗已封記錄）唔行共用揀法，所以唔查收據；
 Benter 封印（`hkjc_benter_stage2.py:441`）自己按報價截點揀快照，亦冇查收據。兩樣都係已登記口徑，今次冇郁。
+
+## 四、第二輪獨立覆核（第九輪）：逐項處理
+
+| 項 | 結果 |
+|---|---|
+| H1 收據寫唔到，覆盤當舊版係最後版本 | 部署前先寫 `HKJC_Publication_Receipts/attempts/<ID>.json`；成功嘅收據帶返呢個 ID。部署清楚失敗先寫 `<ID>.failed`；過鐘、俾人停、或者輸出已經有「Deployment complete」都當未核實。最後收據之後（首場前）仲有未核實嘅部署 = 成日拒絕判定，直到重發成功。準備記錄寫唔到：切換日起唔部署、會再試；之前只記 log |
+| H2 砌板讀唔到今次快照 | 砌板用 `for_board=True` 讀今次準備發佈嗰份；正式覆盤照要收據。L200C 每份快照各自一份、forward 只讀已發佈嗰份，所以改返部署前封，今次塊板即刻有。組合對照成日得一份，照舊部署後先封，所以**要下一次部署先會上板** |
+| H3 舊快取留低跨版本機率 | 機率帶校準記號；未開跑嘅香港場只要有冇記號或者已退役模型嘅機率，就清走並重砌，本機搵唔到場次都照清。舊組合封印冇記號，佢嘅校準同聯合擬合都唔再用 |
+| H4 收據冇綁內容 | 見上面「寫之前核對」 |
+| M1 一日冇收據卡死退出馬 forward | 切換日起嗰日記入 `excluded`（`publication_unverified`），其他日照計；外置碟離線照停。切換日前照舊 |
+| M2 入庫失敗仍報成功 | 未入庫就唔標、唔通知，回 `EXIT_TEMPORARY` 再試。入咗庫先標記，並照做網站、段速、重 fit 收尾；唔會報「覆盤完成」 |
+| M3 開跑後先封印 | 落盤前再核對一次，過咗首場回 `too_late_to_seal` |
+| M4 退出馬對照收舊校準 | 同頁面共用 `is_split_calibration`；舊檔即停，要先重 fit |
+| L1 run ID 對唔返 | 收據嘅 `run_id` 同時寫入中央 run 結果嘅 `publication_run_id`。冇改 control plane |
+| L2 分數同時間分兩次讀 | 改用同一次選擇回傳嘅快照、封存時間同發佈時間 |
+
+Benter 正式協議、已封印記錄同已登記判決冇改。重現測試喺第九輪改動前嘅 code 全部紅。
 
 ## 上線次序（本機）
 

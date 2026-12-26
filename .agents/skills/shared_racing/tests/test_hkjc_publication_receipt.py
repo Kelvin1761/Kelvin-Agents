@@ -45,7 +45,7 @@ def seal(meeting, clock, score=60.0, races=(1, 2), day=DAY):
     files = []
     for race in races:
         logic = {"horses": {str(n): {"horse_name": f"馬{n}", "python_auto": {
-            "ability_score": score - n, "ability_score_raw": score - n, "scoring_contract_id": "v1"}} for n in (1, 2, 3)}}
+            "ability_score": score - n, "ability_score_raw": score - n, "rank": n, "scoring_contract_id": "v1"}} for n in (1, 2, 3)}}
         for name, raw in ((f"Race_{race}_Logic.json", json.dumps(logic).encode()),
                           (f"Race_{race}_Auto_Scoring.csv", f"race_number\n{race}\n{score}\n".encode())):
             for folder in (meeting, snap):
@@ -56,9 +56,17 @@ def seal(meeting, clock, score=60.0, races=(1, 2), day=DAY):
     return snap
 
 
-def deployed(meeting, races=(1, 2)):
+def deployed(meeting, races=(1, 2), edit=None):
+    """真部署一樣：由場次目錄現行評分砌出嚟。"""
+    def horses(race):
+        rows = json.loads((meeting / f"Race_{race}_Logic.json").read_text())["horses"]
+        return [{"horse_number": int(n), "horse_name": h["horse_name"], "ability_score": h["python_auto"]["ability_score"],
+                 "rank": h["python_auto"]["rank"]} for n, h in rows.items()]
+    cards = {r: horses(r) for r in races}
+    if edit:
+        edit(cards)
     payload = {"meta": {"generated_at": "x"}, "races": {meeting.name.replace("_", "|"): {"races_by_analyst": {
-        "Kelvin": [{"race_number": r, "horses": [{"horse_number": 1}]} for r in races]}}}}
+        "Kelvin": [{"race_number": r, "horses": cards[r]} for r in races]}}}}
     path = meeting / "deployed.json"
     path.write_text(json.dumps(payload))
     return path, f"noise\nWC_DASHBOARD_JSON_SHA256_V1: {payload_digest(payload)}\nok"
@@ -68,7 +76,11 @@ def publish(meeting, snap, clock, **kwargs):
     if "payload_path" not in kwargs:
         kwargs["payload_path"], kwargs["deploy_output"] = deployed(meeting)
     return receipts.write_receipt(meeting, snap, **{
-        "published_at": at(clock), "run_id": "run", **kwargs})
+        "published_at": at(clock), "run_id": "run", "attempt": begin(meeting, snap, clock), **kwargs})
+
+
+def begin(meeting, snap, clock):
+    return receipts.begin_publication(meeting, snap, started_at=at(clock) - timedelta(seconds=30))
 
 
 def result_file(meeting):
@@ -172,7 +184,70 @@ def test_receipt_is_refused_when_the_deploy_cannot_be_tied_to_the_seal(tmp_path,
         kwargs["published_at"] = at("10:59")
     with pytest.raises(receipts.ReceiptError):
         publish(meeting, snap, "11:05", **kwargs)
-    assert not list((meeting / receipts.FOLDER).glob("*")) if (meeting / receipts.FOLDER).exists() else True
+    assert not list((meeting / receipts.FOLDER).glob("*.json"))
+
+
+@pytest.mark.parametrize("field,value", [("ability_score", -99), ("rank", 2), ("horse_name", "另一匹"),
+                                         ("horse_number", 9)])
+def test_receipt_binds_every_horse_not_just_the_race_numbers(tmp_path, field, value):
+    meeting = meeting_dir(tmp_path)
+    snap = seal(meeting, "11:00")
+    path, output = deployed(meeting, edit=lambda cards: cards[2][0].update({field: value}))
+    with pytest.raises(receipts.ReceiptError, match="分數或者排名"):
+        publish(meeting, snap, "11:05", payload_path=path, deploy_output=output)
+
+
+def test_later_deploy_without_a_receipt_blocks_the_day_until_it_is_settled(tmp_path):
+    """11 點 A 有收據；12 點 B 上咗板但收據寫唔到。板上係 B，唔可以當 A 係最後版本。"""
+    meeting = meeting_dir(tmp_path)
+    eleven = seal(meeting, "11:00")
+    publish(meeting, eleven, "11:05")
+    noon = seal(meeting, "12:00", score=70)
+    attempt = begin(meeting, noon, "12:05")
+    assert core.select_prerace_snapshot(meeting) == (None, None, at("13:00"))
+    receipts.mark_not_published(meeting, attempt)  # 證實冇上到板先可以用返 A
+    assert core.select_prerace_snapshot(meeting)[0] == eleven
+    begin(meeting, noon, "12:10")
+    publish(meeting, noon, "12:20")                # 重試成功，之前嗰次未核實就唔再重要
+    assert core.select_prerace_snapshot(meeting)[0] == noon
+    begin(meeting, noon, "13:30")                  # 開跑後先部署，同賽前版本無關
+    assert core.select_prerace_snapshot(meeting)[0] == noon
+
+
+def test_board_being_built_reads_the_snapshot_it_is_about_to_publish(tmp_path):
+    meeting = meeting_dir(tmp_path)
+    eleven = seal(meeting, "11:00")
+    first = begin(meeting, eleven, "11:05")
+    assert shadow._prerace_snapshot(meeting, for_board=True)[0] == eleven   # 首次部署都攞到
+    with pytest.raises(RuntimeError):
+        shadow._prerace_snapshot(meeting)                                   # 正式覆盤照要收據
+    receipts.mark_not_published(meeting, first)
+    publish(meeting, eleven, "11:10")
+    noon = seal(meeting, "12:00", score=70)
+    attempt = begin(meeting, noon, "12:05")
+    assert shadow._prerace_snapshot(meeting, for_board=True)[0] == noon     # 重評讀新嗰份，唔係上一版
+    receipts.mark_not_published(meeting, attempt)
+    assert shadow._prerace_snapshot(meeting, for_board=True)[0] == eleven
+
+
+def test_probability_takes_scores_and_time_from_one_selection(tmp_path, monkeypatch):
+    meeting = meeting_dir(tmp_path)
+    publish(meeting, seal(meeting, "11:00"), "11:05")
+    result_file(meeting)
+    noon = seal(meeting, "12:00", score=70)
+    real, calls = receipts.last_published, []
+
+    def racing(*args):
+        found = real(*args)
+        calls.append(1)
+        if len(calls) == 1:
+            publish(meeting, noon, "12:05")  # 揀完先嚟多張新收據
+        return found
+
+    monkeypatch.setattr(receipts, "last_published", racing)
+    race = probability.collect_meeting("hkjc", meeting)[0][0]
+    pair = (race["rows"][0]["ability"], datetime.fromisoformat(race["published_at"]))
+    assert pair in {(59.0, at("11:05")), (69.0, at("12:05"))}
 
 
 def test_per_race_snapshot_is_not_a_full_day(tmp_path):

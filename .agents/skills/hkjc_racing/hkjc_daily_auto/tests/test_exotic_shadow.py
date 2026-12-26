@@ -735,3 +735,31 @@ def test_unpublished_snapshot_is_never_sealed_after_the_cutover(tmp_path, monkey
     monkeypatch.setattr(_core().publication, 'RECEIPT_CUTOVER', date(2027, 1, 1))
     with pytest.raises(AssertionError, match='no_published_snapshot'):
         test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, {1, 2}, 'insufficient_calibration')
+
+
+@pytest.mark.parametrize('minutes,status', [(1, 'sealed'), (60, 'too_late_to_seal')])
+def test_first_race_starting_during_the_fit_stops_the_seal(tmp_path, monkeypatch, minutes, status):
+    """擬合要成分鐘；開始計嗰陣未開跑，計完先開咗跑，就唔可以當賽前封印。"""
+    import datetime as real
+    import model_probability as mp
+    clock = {'now': real.datetime(2099, 9, 1, 6, 0, tzinfo=real.timezone.utc)}      # 首場 = 香港 15:00 = 07:00 UTC
+
+    class Clock(real.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock['now'].astimezone(tz)
+    monkeypatch.setattr(real, 'datetime', Clock)
+    monkeypatch.setattr(mp, 'params_before', lambda *a: {
+        'status': 'ok', 'fit_until': '2099-08-25', 'n_days': 25, 'a': 0., 'alpha': .08, 'gamma': 1., 'beta_win': .08})
+
+    def slow(training, day, params, model):
+        clock['now'] += real.timedelta(minutes=minutes)
+        return {'model_id': model, 'fit_until': params['fit_until'], 'lambda2': 1., 'lambda3': 1.}
+    monkeypatch.setattr(shadow, 'fit_before', slow)
+    results = []
+    run = shadow.run_for_meeting
+    monkeypatch.setattr(shadow, 'run_for_meeting', lambda m: results.append(run(m)) or results[-1])
+    with pytest.raises(AssertionError):        # 借用佢砌場次；佢預期係「唔夠樣本」，呢度唔係
+        test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, set(), 'insufficient_calibration')
+    assert results[0]['status'] == status
+    assert bool(list(tmp_path.glob('*/HKJC_Exotic_Shadow.json'))) is (status == 'sealed')

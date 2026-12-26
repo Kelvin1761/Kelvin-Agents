@@ -986,9 +986,8 @@ def capture_exotic_shadow_odds(meeting_dir: Path, meeting: dict) -> None:
         log(f"⚠️ HKJC exotic odds capture {meeting_dir.name}: {type(exc).__name__}: {exc}")
 
 
-def seal_prerace_shadows(meeting_dir: Path, snapshot: Path) -> None:
-    """組合同 L200C 對照：只觀察，唔可以阻住評分或者發佈。"""
-    step_exotic_shadow(meeting_dir, "prerace")
+def seal_l200c_shadow(meeting_dir: Path, snapshot: Path) -> None:
+    """每份快照各有自己一份，forward 只讀真係發佈過嗰份，所以部署前封都得，今次塊板先讀到。唔可以阻住發佈。"""
     try:
         if any(t.kind == "l200c" and not t.decided for t in forward_tracker.FORWARD_TESTS):
             write_l200c_shadow(meeting_dir, snapshot)
@@ -1812,9 +1811,10 @@ def _run_prerace_impl(
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_FAILED, exc)
         set_control_outcome("failed", reason="prediction_snapshot_failed")
         return EXIT_FAILED
-    # 發佈收據切換日起，兩個 shadow 要上板成功先封印；之前嘅賽日照舊次序，唔追溯改。
+    # 組合對照成個賽日得一份，所以切換日起要上板成功先封；之前嘅賽日照舊次序，唔追溯改。
     if not publication.requires_receipt(meeting_dir):
-        seal_prerace_shadows(meeting_dir, snapshot)
+        step_exotic_shadow(meeting_dir, "prerace")
+    seal_l200c_shadow(meeting_dir, snapshot)
     try:
         with timed_prerace_step("evidence"):
             evidence = record_prediction_decision_if_configured(
@@ -1846,15 +1846,28 @@ def _run_prerace_impl(
                             meeting=f"{meeting['date']}|{meeting['venue']}")
         return EXIT_FAILED
     input_problem = publication_input_problem(meeting_dir, snapshot)  # 部署前後各核對一次
+    try:
+        attempt = publication.begin_publication(meeting_dir, snapshot, started_at=datetime.now(timezone.utc))
+    except Exception as exc:  # noqa: BLE001
+        log(f"⚠️ HKJC 發佈準備記錄寫唔到：{type(exc).__name__}: {exc}")
+        attempt = ""
+        if publication.requires_receipt(meeting_dir):  # 照部署就會有一次冇人知嘅發佈，覆盤會評錯版本
+            notify(f"⚠️ HKJC 未上板：發佈準備記錄寫唔到，會自動再試｜{meeting['date']} {meeting['venue']}")
+            _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_TEMPORARY, exc)
+            set_control_outcome("partial", reason="publication_attempt_unrecorded")
+            return EXIT_TEMPORARY
     with timed_prerace_step("deploy"):
         deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir)
     published_at = datetime.now(timezone.utc)
     if deploy_code != 0:
+        record_not_published(meeting_dir, attempt, deploy_code, deploy_output)
         notify(f"⏳ HKJC evidence 已保存但 Dashboard deploy 失敗：{deploy_output[-1200:]}")
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_TEMPORARY, deploy_output)
         set_control_outcome("partial", reason="dashboard_deploy_failed")
         return EXIT_TEMPORARY
-    unverified = record_publication(meeting_dir, snapshot, deploy_output, before=input_problem, published_at=published_at)
+    run_id = uuid.uuid4().hex  # 收據同中央 run 記錄都寫低呢個，兩邊對得返
+    unverified = record_publication(meeting_dir, snapshot, deploy_output, before=input_problem,
+                                    published_at=published_at, attempt=attempt, run_id=run_id)
     # 切換日之前未靠收據，寫唔到只記 log；之後冇收據 = 覆盤認唔到，要當未完成再試。
     if unverified and publication.requires_receipt(meeting_dir):
         notify(f"⚠️ HKJC 已上板，但發佈收據未核實，會自動再試｜{meeting['date']} {meeting['venue']}\n{unverified[:300]}")
@@ -1862,7 +1875,7 @@ def _run_prerace_impl(
         set_control_outcome("partial", reason="publication_receipt_unverified")
         return EXIT_TEMPORARY
     if publication.requires_receipt(meeting_dir):
-        seal_prerace_shadows(meeting_dir, snapshot)
+        step_exotic_shadow(meeting_dir, "prerace")
     with timed_prerace_step("mirror"):
         mirror = mirror_meeting(meeting_dir)
 
@@ -1904,6 +1917,7 @@ def _run_prerace_impl(
         snapshot=str(snapshot),
         evidence=evidence,
         recovered=recovered,
+        publication_run_id=run_id,
     )
     return EXIT_OK
 
@@ -2259,14 +2273,15 @@ def deployed_payload_path(meeting_dir: Path) -> Path:
     return Path(meeting_dir) / "Dashboard_Snapshot" / "deployed-dashboard-data.json"
 
 
-def record_publication(meeting_dir: Path, snapshot: Path, output: str, *, before: str, published_at: datetime) -> str:
+def record_publication(meeting_dir: Path, snapshot: Path, output: str, *, before: str, published_at: datetime,
+                       attempt: str, run_id: str) -> str:
     """部署成功之後寫發佈收據。→ 空字串 = 已核實；否則係原因（永遠唔拋）。"""
     payload = deployed_payload_path(meeting_dir)
     try:
         if before:
             raise publication.ReceiptError(before)
         path = publication.write_receipt(meeting_dir, snapshot, deploy_output=output, payload_path=payload,
-                                         published_at=published_at, run_id=uuid.uuid4().hex)
+                                         published_at=published_at, attempt=attempt, run_id=run_id)
         log(f"HKJC 發佈收據：{path.name}")
         return ""
     except Exception as exc:  # noqa: BLE001 — 板已經上咗，收據問題要報但唔可以炸走 state
@@ -2277,6 +2292,16 @@ def record_publication(meeting_dir: Path, snapshot: Path, output: str, *, before
             payload.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def record_not_published(meeting_dir: Path, attempt: str, code: int, output: str) -> None:
+    """部署清楚失敗先寫。過鐘、俾人停、或者 Cloudflare 已經話完成，都可能上咗板，留返做未核實。"""
+    if not attempt or code == 124 or code < 0 or "Deployment complete" in output:
+        return
+    try:
+        publication.mark_not_published(meeting_dir, attempt)
+    except Exception as exc:  # noqa: BLE001 — 寫唔到就當未核實
+        log(f"⚠️ HKJC 部署失敗記錄寫唔到：{type(exc).__name__}: {exc}")
 
 
 def publication_input_problem(meeting_dir: Path, snapshot: Path) -> str:
@@ -2374,6 +2399,7 @@ def run_postrace(state: dict, state_path: Path) -> int:
         return EXIT_OK
     overall = EXIT_OK
     completed: list[Path] = []
+    unreviewed: list[Path] = []   # 覆盤評唔到，但賽果入咗庫：網站同段速表照收尾
     for meeting_dir in pending:
         meeting_date = meeting_date_from_dir(meeting_dir)
         if meeting_date is None:
@@ -2391,11 +2417,15 @@ def run_postrace(state: dict, state_path: Path) -> int:
         key = meeting_dir.name
         if code != 0 and publication.UNVERIFIED in output:
             # 收據唔可以事後補，再試都冇用：賽果照入庫，表現就唔計，只報一次。
-            record = state["meetings"].setdefault(key, {})
-            record["review_unverified"] = stamp()
-            log(f"results-db {key}: {store_meeting_results(meeting_dir)['stored']}")
+            stored = store_meeting_results(meeting_dir)["stored"] or {}
+            log(f"results-db {key}: {stored}")
+            if stored.get("status") not in {"ok", "already_present"}:
+                overall = max(overall, EXIT_TEMPORARY)  # 未入庫就唔好標完成，下次再試
+                continue
+            state["meetings"].setdefault(key, {})["review_unverified"] = stamp()
             save_state(state_path, state)
             notify(f"⚠️ HKJC {key} 唔計入正式覆盤：搵唔到已核實嘅賽前發佈版本。賽果已照入庫。")
+            unreviewed.append(meeting_dir)
             continue
         if code != 0:
             # Results not published yet is expected on the first morning poll.
@@ -2524,9 +2554,9 @@ def run_postrace(state: dict, state_path: Path) -> int:
         step_benter_stage2(completed)
         forward_tracker_remind(state, state_path)
 
-    dashboard_targets = sorted({*retry_dirs, *completed}, key=lambda path: str(path))
+    dashboard_targets = sorted({*retry_dirs, *completed, *unreviewed}, key=lambda path: str(path))
     # 網站未更新成功就欠住收尾（完成通知、段速表、校準）；下次重試成功嗰刻先一次過補。
-    owed = sorted({*state.get("postrace_followup", []), *(str(path) for path in completed)})
+    owed = sorted({*state.get("postrace_followup", []), *(str(path) for path in [*completed, *unreviewed])})
     state["postrace_followup"] = owed
     save_state(state_path, state)
     if dashboard_targets or owed:
@@ -2548,6 +2578,8 @@ def run_postrace(state: dict, state_path: Path) -> int:
             set_control_outcome("partial", reason="dashboard_refresh_pending")
             return max(overall, EXIT_TEMPORARY)
         for meeting_dir in map(Path, owed):
+            if (state["meetings"].get(meeting_dir.name) or {}).get("review_unverified"):
+                continue  # 冇做過覆盤，唔可以報「覆盤完成」
             # 覆盤完成係內容 —— Kelvin + Heison（2026-11-05 Kelvin 定）。
             notify(
                 f"🏁 HKJC 覆盤完成｜{meeting_dir.name}\n"
@@ -2566,6 +2598,7 @@ def run_postrace(state: dict, state_path: Path) -> int:
         set_control_outcome(
             "succeeded",
             meetings=[path.name for path in completed],
+            **({"unreviewed": [path.name for path in unreviewed]} if unreviewed else {}),
         )
     return overall
 

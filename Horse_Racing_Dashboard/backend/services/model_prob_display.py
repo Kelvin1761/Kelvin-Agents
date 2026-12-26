@@ -42,7 +42,7 @@ def load_params(platform: str, data_root: Optional[str] = None, model_id: Option
         M = _mp()
         root = Path(data_root) if data_root else M.default_root(platform)
         params = json.loads((root / M.OUTPUT_NAMES[platform]).read_text(encoding="utf-8"))
-        if platform == "hkjc" and "blended" not in params:
+        if platform == "hkjc" and not M.is_split_calibration(params):
             return None  # 分開純引擎／混合之前嘅舊檔：兩個模型混埋 fit，等重 fit
         wanted = model_id or M.model_id(platform)
         if platform == "hkjc" and wanted != params.get("model_id"):
@@ -54,6 +54,15 @@ def load_params(platform: str, data_root: Optional[str] = None, model_id: Option
         return params
     except Exception:  # noqa: BLE001 — 顯示層：讀唔到就唔顯示，唔可以令 deploy 死
         return None
+
+
+def stale_hkjc_probability(prob) -> bool:
+    """已發佈嘅香港機率仲可唔可以留：舊模型，或者分拆之前兩個模型混埋 fit 嘅，都唔得。讀唔到定義當唔得。"""
+    try:
+        M = _mp()
+        return not M.is_split_calibration(prob) or prob.get("model_id") not in M.known_model_ids("hkjc")
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def calibration_days(model_id: str, data_root: Optional[str] = None) -> Optional[int]:
@@ -154,6 +163,8 @@ def _calibrated(nums, raws, params, platform, race_date):
     win = M.win_probs(raws, params["beta_win"])
     meta = {"fit_until": params.get("fit_until"), "n_days": params.get("n_days"), "n_races": params.get("n_races"),
             "model_id": params.get("model_id"), "field_n": len(nums), "experiment": "EXP-20261125-07"}
+    if platform == "hkjc":
+        meta["calibration"] = params.get("calibration")
     if not all(math.isfinite(v) and 0 <= v <= 1 for seq in (win, top3) for v in seq):
         return {}
     top2 = params.get("top2") or {}

@@ -90,3 +90,23 @@ def test_card_says_insufficient_calibration(tmp_path, monkeypatch):
     assert race['ticket_preview'] == {'unavailable': True, 'notice': 'insufficient_calibration',
                                       'calibration_days': 1, 'calibration_days_needed': 20}
     assert 'exotic_shadow' not in race and all('model_probability' not in h for h in race['horses'])
+
+
+@pytest.mark.parametrize('marked', [False, True])
+def test_seal_from_before_the_split_cannot_supply_the_calibration(tmp_path, monkeypatch, marked):
+    mp = display._mp()
+    monkeypatch.setattr(display, 'load_params', lambda *a, **k: None)     # 今次只剩封印入面嗰份
+    monkeypatch.setattr(display, 'calibration_days', lambda mid: 1)
+    params = {'status': 'ok', 'model_id': mp.model_id('hkjc'), 'fit_until': '2026-12-20', 'n_days': 21,
+              'a': 0., 'alpha': .08, 'gamma': 1., 'beta_win': .08,
+              **({'calibration': mp.SPLIT_CALIBRATION} if marked else {})}
+    doc = {'meeting': '2026-12-26_ShaTin', 'params': params,
+           'fit': {'model_id': params['model_id'], 'fit_until': '2026-12-20', 'lambda2': 1., 'lambda3': 1.}}
+    _, field, snap = _hk_race(tmp_path, blended=False)
+    start = datetime(2026, 12, 26, 5, tzinfo=timezone.utc)
+    race = {'race_number': 1, 'start_time': int(start.timestamp()),
+            'horses': [{'horse_number': n, **h} for n, h in field.items()]}
+    display.attach_tickets(SimpleNamespace(folder_paths={'K': '/x/2026-12-26_ShaTin'}),
+                           {'region': 'hkjc', 'date': '2026-12-26'}, {'races_by_analyst': {'K': [race]}},
+                           hk_doc=doc, hk_snapshots={'K': snap})
+    assert all(('model_probability' in h) is marked for h in race['horses'])

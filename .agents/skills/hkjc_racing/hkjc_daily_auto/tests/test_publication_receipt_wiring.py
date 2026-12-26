@@ -48,7 +48,8 @@ def run(tmp_path, monkeypatch):
 
     def score(cmd, **_kwargs):
         for race in (1, 2):
-            (folder / f"Race_{race}_Logic.json").write_text(json.dumps({"horses": {}, "run": now["at"].isoformat()}))
+            (folder / f"Race_{race}_Logic.json").write_text(json.dumps({"horses": {"1": {
+                "horse_name": "馬", "python_auto": {"ability_score": 60 + now["at"].minute / 10, "rank": 1}}}, "run": now["at"].isoformat()}))
             (folder / f"Race_{race}_Auto_Scoring.csv").write_text(f"race_number\n{race}\n")
         return 0, "ok"
 
@@ -56,8 +57,11 @@ def run(tmp_path, monkeypatch):
         sealed.append("deploy")
         if "deploy" in fail:
             return 1, "failed"
+        if "timeout" in fail:
+            return 124, "TIMEOUT"
         payload = {"meta": {"generated_at": "x"}, "races": {"2027-01-03|ShaTin": {"races_by_analyst": {
-            "Kelvin": [{"race_number": r, "horses": [{}]} for r in (1, 2)]}}}}
+            "Kelvin": [{"race_number": r, "horses": [{"horse_number": 1, "horse_name": "馬", "rank": 1,
+                                                      "ability_score": 60 + now["at"].minute / 10}]} for r in (1, 2)]}}}}
         path = schedule.deployed_payload_path(folder)
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(payload))
@@ -110,6 +114,26 @@ def test_board_without_a_provable_receipt_is_not_a_success(run, problem):
     assert not schedule.deployed_payload_path(run.folder).exists()
 
 
+@pytest.mark.parametrize("problem", ["digest", "timeout"])
+def test_noon_board_that_cannot_be_proved_never_falls_back_to_eleven(run, problem):
+    assert run("11:00") == schedule.EXIT_OK
+    assert run("12:00", problem) == schedule.EXIT_TEMPORARY
+    assert core.select_prerace_snapshot(run.folder)[0] is None
+    assert run("12:30") == schedule.EXIT_OK
+    receipt = json.loads(sorted((run.folder / "HKJC_Publication_Receipts").glob("*.json"))[-1].read_text())
+    assert schedule._CONTROL_OUTCOME["publication_run_id"] == receipt["run_id"]
+    assert core.select_prerace_snapshot(run.folder)[0].name == receipt["snapshot"]
+
+
+def test_no_deploy_when_the_attempt_cannot_be_recorded(run, monkeypatch):
+    def full(*_a, **_k):
+        raise OSError("disk full")
+    monkeypatch.setattr(schedule.publication, "begin_publication", full)
+    assert run("11:00") == schedule.EXIT_TEMPORARY and "deploy" not in run.sealed
+    monkeypatch.setattr(schedule.publication, "RECEIPT_CUTOVER", date(2027, 2, 1))
+    assert run("11:10") == schedule.EXIT_OK and "deploy" in run.sealed
+
+
 def test_before_the_cutover_a_missing_receipt_only_logs(run, monkeypatch):
     monkeypatch.setattr(schedule.publication, "RECEIPT_CUTOVER", date(2027, 2, 1))
     assert run("11:00", "digest") == schedule.EXIT_OK
@@ -122,13 +146,14 @@ def _open_l200c(monkeypatch):
 
 
 @pytest.mark.parametrize("step", ["contract", "evidence", "deploy", "digest"])
-def test_shadows_are_sealed_only_after_a_proven_publication(run, monkeypatch, step):
+def test_exotic_waits_for_a_proven_board_but_l200c_is_ready_for_it(run, monkeypatch, step):
+    """組合對照成日得一份，要等上板；L200C 逐份快照各自封，部署前封今次塊板先讀到，forward 只讀已發佈嗰份。"""
     _open_l200c(monkeypatch)
     assert run("11:00", step) != schedule.EXIT_OK
-    assert set(run.sealed) <= {"deploy"}
+    assert "exotic" not in run.sealed
     run.sealed.clear()
     assert run("12:00") == schedule.EXIT_OK
-    assert run.sealed == ["deploy", "exotic", core.select_prerace_snapshot(run.folder)[0].name]
+    assert run.sealed == [core.select_prerace_snapshot(run.folder)[0].name, "deploy", "exotic"]
 
 
 def test_before_the_cutover_shadows_keep_their_old_place(run, monkeypatch):
@@ -150,20 +175,27 @@ def test_deploy_is_asked_for_the_exact_payload_and_old_copies_are_removed(tmp_pa
     assert 'cp "$JSON_OUT" "$WC_DASHBOARD_JSON_COPY"' in (ROOT / "Horse_Racing_Dashboard/deploy.sh").read_text()
 
 
-def test_unverified_day_stores_results_reports_once_and_stops_retrying(tmp_path, monkeypatch):
+def test_unverified_day_waits_for_results_then_closes_once(tmp_path, monkeypatch):
     folder = tmp_path / "2027-01-03_ShaTin"
     folder.mkdir()
     (folder / "Race_1_Logic.json").write_text("{}")
-    sent, stored = [], []
+    sent, stored, boards, sections = [], [], [], []
+    outcomes = iter([{"status": "failed", "error": "disk"}, {"status": "ok", "copied": 1}])
     monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
     monkeypatch.setattr(schedule, "hk_today", lambda: date(2027, 1, 4))
     monkeypatch.setattr(schedule, "step_benter_stage2", lambda *a: None)
     monkeypatch.setattr(schedule, "benter_retry_meetings", lambda: [])
     monkeypatch.setattr(schedule, "run_cmd", lambda *a, **k: (1, f"❌ {schedule.publication.UNVERIFIED}：x"))
-    monkeypatch.setattr(schedule, "store_meeting_results", lambda m: stored.append(m) or {"stored": "ok"})
+    monkeypatch.setattr(schedule, "store_meeting_results", lambda m: stored.append(m) or {"stored": next(outcomes)})
+    monkeypatch.setattr(schedule, "refresh_dashboard_after_results", lambda *a, **k: boards.append(k["meeting_dirs"]) or True)
+    monkeypatch.setattr(schedule, "update_pit_sections_async", lambda: sections.append("pit"))
+    monkeypatch.setattr(schedule, "update_calibration_shadow_async", lambda: sections.append("fit"))
     monkeypatch.setattr(schedule, "notify", lambda text, **k: sent.append(text) or True)
     state = {"meetings": {}}
+    assert schedule.run_postrace(state, tmp_path / "state.json") == schedule.EXIT_TEMPORARY   # 賽果未入庫
+    assert not sent and schedule.pending_postrace_meetings(state=state) == [folder]
+    assert schedule.run_postrace(state, tmp_path / "state.json") == schedule.EXIT_OK
     schedule.run_postrace(state, tmp_path / "state.json")
-    schedule.run_postrace(state, tmp_path / "state.json")
-    assert stored == [folder] and len(sent) == 1 and "唔計入正式覆盤" in sent[0]
+    assert stored == [folder, folder] and len(sent) == 1 and "唔計入正式覆盤" in sent[0]   # 冇「覆盤完成」
+    assert boards == [[folder]] and sections == ["pit", "fit"]
     assert schedule.pending_postrace_meetings(state=state) == []

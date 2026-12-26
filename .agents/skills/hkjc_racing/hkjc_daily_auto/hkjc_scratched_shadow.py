@@ -121,6 +121,8 @@ def run(meeting_dir, calibration_path, timeout=900):
     if (calibration.get('status') != 'ok' or not calibration.get('fit_until')
             or calibration['fit_until'] >= date):
         raise ValueError('calibration unavailable or not fitted before meeting')
+    if not probability.is_split_calibration(calibration):
+        raise ValueError('calibration predates the engine/blend split; refit first')
     beta = float(calibration['beta_win'])
     if not math.isfinite(beta):
         raise ValueError('invalid calibration beta')

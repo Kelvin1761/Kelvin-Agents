@@ -60,7 +60,7 @@ def root(tmp_path):
             receipt = meeting / "HKJC_Publication_Receipts" / "a.json"
             receipt.parent.mkdir()
             receipt.write_text(json.dumps({"version": 1, "date": day, "venue": "ShaTin", "snapshot": snaps[0][0].name,
-                                           "manifest_sha256": snaps[0][1], "published_at": f"{day}T12:05:00+08:00", "run_id": "r",
+                                           "manifest_sha256": snaps[0][1], "published_at": f"{day}T12:05:00+08:00", "run_id": "r", "attempt": "a",
                                            "dashboard_sha256": "0" * 64}))
         for snap, digest in snaps:
             shadow = meeting / "L200C_Shadow" / snap.name / "L200C_Shadow.json"

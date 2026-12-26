@@ -25,7 +25,7 @@ def test_end_to_end_mock_rerun_isolated(tmp_path, monkeypatch):
     (meeting / 'Race 1 Facts.md').write_text('production facts')
     calibration = tmp_path / 'cal.json'
     calibration.write_text(json.dumps({'status': 'ok', 'fit_until': '2026-12-16',
-                                       'beta_win': .1, 'model_id': 'v1'}))
+                                       'beta_win': .1, 'model_id': 'v1', 'calibration': 'effective_model'}))
     copied = []
     def rerun(folder, timeout, legacy):
         copied.append(folder)
@@ -52,7 +52,7 @@ def test_failure_cleans_copy_without_writing_output(tmp_path, monkeypatch):
     (meeting / 'Race_1_Logic.json').write_text(json.dumps(_logic(3)))
     calibration = tmp_path / 'cal.json'
     calibration.write_text(json.dumps({'status': 'ok', 'fit_until': '2026-12-16',
-                                       'beta_win': .1, 'model_id': 'v1'}))
+                                       'beta_win': .1, 'model_id': 'v1', 'calibration': 'effective_model'}))
     copied = []
     def fail(folder, timeout, legacy):
         copied.append(folder)
@@ -126,7 +126,7 @@ def test_control_mismatch_warns_even_without_changed_counts(tmp_path, monkeypatc
     (meeting / 'Race_1_Logic.json').write_text(json.dumps(_logic(3)))
     calibration = tmp_path / 'cal.json'
     calibration.write_text(json.dumps({'status': 'ok', 'fit_until': '2026-12-16',
-                                       'beta_win': .1, 'model_id': 'v1'}))
+                                       'beta_win': .1, 'model_id': 'v1', 'calibration': 'effective_model'}))
     def rerun(folder, timeout, legacy):
         (folder / 'Race_1_Logic.json').write_text(json.dumps(_logic(3, 11)))
     monkeypatch.setattr(shadow, '_run_copy', rerun)
@@ -194,3 +194,14 @@ def test_frozen_stats_do_not_modify_production(tmp_path):
     assert (frozen / '26_27' / stats.name).read_bytes() == before[0]
     assert (stats.read_bytes(), stats.stat().st_mtime_ns) == before
     assert (frozen / '.complete').is_file()
+
+
+def test_calibration_from_before_the_engine_blend_split_is_refused(tmp_path, monkeypatch):
+    meeting = tmp_path / '2026-12-17_ShaTin'
+    meeting.mkdir()
+    (meeting / 'Race_1_Logic.json').write_text(json.dumps(_logic(3)))
+    calibration = tmp_path / 'cal.json'
+    calibration.write_text(json.dumps({'status': 'ok', 'fit_until': '2026-12-16', 'beta_win': .1, 'model_id': 'v1'}))
+    monkeypatch.setattr(shadow, '_run_copy', lambda *a: pytest.fail('should stop before any rerun'))
+    with pytest.raises(ValueError, match='refit'):
+        shadow.run(meeting, calibration)

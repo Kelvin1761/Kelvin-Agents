@@ -546,7 +546,7 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
         from hkjc_shadow_monitor import _prerace_snapshot
         for analyst, folder in (getattr(meeting, "folder_paths", None) or {}).items():
             try:
-                snapshot, manifest = _prerace_snapshot(Path(folder))
+                snapshot, manifest = _prerace_snapshot(Path(folder), for_board=True)
                 hk_snapshots[analyst] = (snapshot, manifest)
                 shadow = json.loads((Path(folder) / "L200C_Shadow" / snapshot.name / "L200C_Shadow.json").read_text(encoding="utf-8"))
                 if shadow.get("snapshot") != snapshot.name:
@@ -608,8 +608,13 @@ def _upgrade_open_projections(data, *, now=None):
     identities, and never copy ranks, prices on horses, race times or results.
     Already started races and complete fresh projections are immutable here.
     """
-    from services.model_prob_display import race_probabilities
+    from services.model_prob_display import race_probabilities, stale_hkjc_probability
     instant = datetime.now().timestamp() if now is None else now
+
+    def stale(race, region):
+        return region == "hkjc" and any(
+            isinstance(h, dict) and h.get("model_probability") and stale_hkjc_probability(h["model_probability"])
+            for h in race.get("horses") or [])
 
     def upcoming(race):
         start = race.get("start_time")
@@ -647,7 +652,7 @@ def _upgrade_open_projections(data, *, now=None):
             legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "roving_two" or not ticket.get("hk_field")
                                                 or str(ticket.get("hk_race", "")) != str(race.get("race_number", ""))))
         return (upcoming(race) and not race.get("abandoned") and race.get("horses")
-                and (legacy or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
+                and (legacy or stale(race, region) or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
 
     def region_key(value):
         region = str(value or "").lower()
@@ -673,6 +678,9 @@ def _upgrade_open_projections(data, *, now=None):
                     race.pop("exotic_shadow", None)
                     race.pop("au_exotic_shadow", None)
                     race.pop("ticket_preview", None)
+                    if stale(race, region):
+                        for horse in race["horses"]:
+                            horse.pop("model_probability", None)
         if meta_bad:
             continue
         unfinished = {a: [r for r in races if needs(r, region)]

@@ -1,7 +1,8 @@
 """HKJC 發佈收據（I278）：證明邊份賽前快照真係部署成功過，同幾時成功。
 
 快照係發佈之前封存，`created_at` 早過開跑唔等於上過板：後面嘅 evidence、欄位合約或者部署可以失敗。
-收據喺部署成功之後先寫，一次部署一個新檔，只加唔改；同一份快照重發就有多張收據。
+每次部署之前先寫低「準備發佈」（`attempts/`），部署成功兼核實咗先有收據；兩樣都只加唔改，同一份快照重發就有多張。
+準備咗但冇收據、又未證實冇上到板 = 板上可能係佢，揀法會拒絕判定，唔會當再早嗰份係最後版本。
 
 `RECEIPT_CUTOVER` 或之後嘅香港賽日，正式覆盤只認收據；之前嘅賽日照舊用 `created_at`，唔補造收據。
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -18,6 +20,7 @@ from pathlib import Path
 
 RECEIPT_CUTOVER = date(2027, 1, 1)
 FOLDER = "HKJC_Publication_Receipts"
+ATTEMPTS = "attempts"  # 喺 FOLDER 入面
 SNAPSHOT_FOLDER = "Prediction_Snapshots"
 VERSION = 1
 UNVERIFIED = "HKJC_PUBLICATION_UNVERIFIED"  # 排程靠呢個字分開「未有賽果」同「永遠核實唔到」
@@ -90,7 +93,62 @@ def verify_inputs(meeting_dir, snapshot) -> dict:
     return sealed
 
 
-def _deployed_digest(output: str, payload_path: Path, meeting_dir: Path, races: set[int]) -> str:
+def _add_file(target: Path, record: dict) -> None:
+    """原子新增；已存在就失敗，永遠唔會覆寫舊記錄。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".receipt-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(record, out, ensure_ascii=False, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(tmp, target)
+    finally:
+        os.unlink(tmp)
+
+
+def _identity(meeting_dir: Path, snapshot: Path, manifest_sha256: str) -> dict:
+    day, venue = meeting_dir.name.split("_", 1)
+    return {"version": VERSION, "date": day, "venue": venue, "snapshot": snapshot.name,
+            "manifest_sha256": manifest_sha256}
+
+
+def begin_publication(meeting_dir, snapshot, *, started_at: datetime) -> str:
+    """部署之前叫 → attempt ID。寫唔到就拋錯，caller 唔應該照部署。"""
+    meeting_dir, snapshot = Path(meeting_dir), Path(snapshot)
+    started = started_at.astimezone(timezone.utc)
+    attempt = f"{started:%Y%m%dT%H%M%S%fZ}-{uuid.uuid4().hex[:8]}"
+    digest = hashlib.sha256((snapshot / "manifest.json").read_bytes()).hexdigest()
+    _add_file(meeting_dir / FOLDER / ATTEMPTS / f"{attempt}.json",
+              {**_identity(meeting_dir, snapshot, digest), "started_at": started.isoformat()})
+    return attempt
+
+
+def mark_not_published(meeting_dir, attempt: str) -> None:
+    """只可以喺確定冇上到板嗰陣叫；唔肯定就乜都唔寫。"""
+    _add_file(Path(meeting_dir) / FOLDER / ATTEMPTS / f"{attempt}.failed", {"attempt": attempt})
+
+
+def _same_card(card, snapshot: Path, races: set[int]) -> bool:
+    """部署嗰份逐場、逐匹：馬號、馬名、分數、排名都要同封存 Logic 一樣（分數容差同頁面顯示一致）。"""
+    shown = {int(r["race_number"]): r["horses"] for r in card if r.get("horses")}
+    if shown.keys() != races:
+        return False
+    for number, horses in shown.items():
+        sealed = json.loads((snapshot / f"Race_{number}_Logic.json").read_text(encoding="utf-8"))["horses"]
+        if len(horses) != len(sealed) or {str(h["horse_number"]) for h in horses} != sealed.keys():
+            return False
+        for horse in horses:
+            source = sealed[str(horse["horse_number"])]
+            auto = source["python_auto"]
+            if (" ".join(horse["horse_name"].casefold().split()) != " ".join(source["horse_name"].casefold().split())
+                    or not math.isclose(float(horse["ability_score"]), float(auto["ability_score"]), abs_tol=.005)
+                    or int(horse["rank"]) != int(auto["rank"])):
+                return False
+    return True
+
+
+def _deployed_digest(output: str, payload_path: Path, meeting_dir: Path, snapshot: Path, races: set[int]) -> str:
     from shared_wong_choi.dashboard_payload_digest import payload_digest
 
     lines = [line for line in (output or "").splitlines() if line.startswith(_DIGEST_PREFIX)]
@@ -103,8 +161,8 @@ def _deployed_digest(output: str, payload_path: Path, meeting_dir: Path, races: 
             raise ReceiptError("部署內容同 hash 唔夾")
         day, venue = meeting_dir.name.split("_", 1)
         cards = payload["races"][f"{day}|{venue}"]["races_by_analyst"].values()
-        if not any({int(r["race_number"]) for r in card if r.get("horses")} == races for card in cards):
-            raise ReceiptError("部署內容冇齊呢個賽日嘅場次")
+        if not any(_same_card(card, snapshot, races) for card in cards):
+            raise ReceiptError("部署內容嘅場次、馬匹、分數或者排名同封存快照唔同")
     except ReceiptError:
         raise
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -113,56 +171,69 @@ def _deployed_digest(output: str, payload_path: Path, meeting_dir: Path, races: 
 
 
 def write_receipt(meeting_dir, snapshot, *, deploy_output: str, payload_path, published_at: datetime,
-                  run_id: str) -> Path:
+                  attempt: str, run_id: str) -> Path:
     """部署成功之後先叫。核對唔到就拋錯，唔寫任何嘢。"""
     meeting_dir, snapshot = Path(meeting_dir), Path(snapshot)
     if published_at.utcoffset() is None:
         raise ReceiptError("發佈時間冇時區")
     sealed = verify_inputs(meeting_dir, snapshot)
+    if not attempt:
+        raise ReceiptError("部署之前冇發佈準備記錄")
     if sealed["created_at"] > published_at:
         raise ReceiptError("封存時間遲過發佈時間")
-    digest = _deployed_digest(deploy_output, Path(payload_path), meeting_dir, sealed["races"])
-    day, venue = meeting_dir.name.split("_", 1)
+    digest = _deployed_digest(deploy_output, Path(payload_path), meeting_dir, snapshot, sealed["races"])
     published = published_at.astimezone(timezone.utc)
-    record = {"version": VERSION, "date": day, "venue": venue, "snapshot": snapshot.name,
-              "manifest_sha256": sealed["manifest_sha256"], "published_at": published.isoformat(),
-              "run_id": run_id, "dashboard_sha256": digest}
-    folder = meeting_dir / FOLDER
-    folder.mkdir(exist_ok=True)
-    target = folder / f"{published:%Y%m%dT%H%M%S%fZ}-{uuid.uuid4().hex[:8]}.json"
-    fd, tmp = tempfile.mkstemp(prefix=".receipt-", dir=folder)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as out:
-            json.dump(record, out, ensure_ascii=False, sort_keys=True)
-            out.flush()
-            os.fsync(out.fileno())
-        os.link(tmp, target)  # 已存在就失敗，永遠唔會覆寫舊收據
-    finally:
-        os.unlink(tmp)
+    target = meeting_dir / FOLDER / f"{published:%Y%m%dT%H%M%S%fZ}-{uuid.uuid4().hex[:8]}.json"
+    _add_file(target, {**_identity(meeting_dir, snapshot, sealed["manifest_sha256"]), "attempt": attempt,
+                       "published_at": published.isoformat(), "run_id": run_id, "dashboard_sha256": digest})
     return target
 
 
-def _load(path: Path, meeting_dir: Path) -> dict:
+def _load(path: Path, meeting_dir: Path, clock="published_at", hashes=("manifest_sha256", "dashboard_sha256"),
+          ids=("run_id", "attempt")) -> dict:
     try:
         row = json.loads(path.read_text(encoding="utf-8"))
         day, venue = meeting_dir.name.split("_", 1)
         if (row["version"] != VERSION or row["date"] != day or row["venue"] != venue
                 or Path(row["snapshot"]).name != row["snapshot"] or not row["snapshot"].strip(".")
-                or not row["run_id"]
-                or any(not _SHA.fullmatch(row[k]) for k in ("manifest_sha256", "dashboard_sha256"))):
+                or any(not _SHA.fullmatch(row[k]) for k in hashes) or any(not row[k] for k in ids)):
             raise ReceiptError("欄位唔啱")
-        return {**row, "published_at": _time(row["published_at"])}
+        return {**row, clock: _time(row[clock])}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ReceiptError(f"收據壞咗：{path.name}: {exc}") from exc
+
+
+def _attempts(meeting_dir: Path) -> tuple[dict[str, dict], set[str]]:
+    """→（全部準備過嘅發佈、當中確定冇上板嗰啲 ID）"""
+    folder = meeting_dir / FOLDER / ATTEMPTS
+    return ({p.stem: _load(p, meeting_dir, "started_at", ("manifest_sha256",), ()) for p in folder.glob("*.json")},
+            {p.stem for p in folder.glob("*.failed")})
+
+
+def board_snapshot(meeting_dir, snapshot_root, post: datetime) -> Path | None:
+    """**只供砌板**：今次準備上板（或者而家喺板上）嗰份快照。砌板嗰刻未有收據，所以唔可以用收據揀；
+    正式覆盤一定要用 `last_published`。冇準備記錄（舊賽日）= None。"""
+    attempts, failed = _attempts(Path(meeting_dir))
+    rows = [row for key, row in attempts.items() if key not in failed and row["started_at"] < post]
+    if not rows:
+        return None
+    row = max(rows, key=lambda r: r["started_at"])
+    snapshot = Path(snapshot_root) / row["snapshot"]
+    if hashlib.sha256((snapshot / "manifest.json").read_bytes()).hexdigest() != row["manifest_sha256"]:
+        raise ReceiptError("manifest 同發佈準備記錄唔夾")
+    return snapshot
 
 
 def last_published(meeting_dir, snapshot_root, post: datetime) -> tuple[Path, datetime, datetime]:
     """→（快照、封存時間、發佈時間）＝開跑前最後一次成功部署嗰份。
 
-    最後嗰張驗唔到就拋錯，唔會退去再早一張：嗰張先係觀眾最後見到嘅版本，靜靜換另一份評係錯答案。
+    最後嗰張驗唔到、或者之後有一次部署未核實，就拋錯，唔會退去再早一張：嗰張先係觀眾最後見到嘅版本，
+    靜靜換另一份評係錯答案。
     """
     meeting_dir = Path(meeting_dir)
     rows = [_load(p, meeting_dir) for p in sorted((meeting_dir / FOLDER).glob("*.json"))]
+    attempts, failed = _attempts(meeting_dir)
+    settled = {r["attempt"] for r in rows} | failed
     rows = [r for r in rows if r["published_at"] < post]
     if not rows:
         raise ReceiptError("開跑前冇成功發佈收據")
@@ -170,6 +241,9 @@ def last_published(meeting_dir, snapshot_root, post: datetime) -> tuple[Path, da
     chosen = {(r["snapshot"], r["manifest_sha256"]) for r in rows if r["published_at"] == latest}
     if len(chosen) != 1:
         raise ReceiptError("同一時間有兩份唔同嘅發佈")
+    began = min(attempts[r["attempt"]]["started_at"] if r["attempt"] in attempts else latest for r in rows if r["published_at"] == latest)
+    if any(began < row["started_at"] < post for key, row in attempts.items() if key not in settled):
+        raise ReceiptError("之後仲有一次部署未核實，唔知最後上板係邊份")
     name, digest = chosen.pop()
     snapshot = Path(snapshot_root) / name
     created = verify_snapshot(meeting_dir, snapshot, digest)["created_at"]

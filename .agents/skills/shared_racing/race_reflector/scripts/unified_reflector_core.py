@@ -193,16 +193,21 @@ def au_prerace_cutoff(meeting_dir: Path) -> datetime | None:
     return day.replace(hour=AU_PRERACE_CUTOFF[0], minute=AU_PRERACE_CUTOFF[1], tzinfo=ZoneInfo("Australia/Sydney"))
 
 
-def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path | None, datetime | None, datetime | None]:
+def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv", for_board: bool = False) -> tuple[Path | None, datetime | None, datetime | None]:
     """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies.
 
     HKJC 由 `publication.RECEIPT_CUTOVER` 起只認發佈收據（最後一次成功部署嗰份）；
-    之前嘅賽日同 AU 照舊用 `created_at`。
+    之前嘅賽日同 AU 照舊用 `created_at`。`for_board` 只供砌 HKJC 板（今次部署仲未有收據）。
     """
     post = first_post_time(meeting_dir) if platform == "hkjc" else au_prerace_cutoff(meeting_dir)
     if post is None:
         return (None, None, None)
-    if platform == "hkjc" and publication.requires_receipt(meeting_dir):
+    if platform == "hkjc" and for_board:
+        root = prediction_snapshot_dir(meeting_dir, publication.SNAPSHOT_FOLDER)
+        board = publication.board_snapshot(meeting_dir, root, post)
+        if board is not None:
+            return board, publication.verify_snapshot(meeting_dir, board)["created_at"], post
+    elif platform == "hkjc" and publication.requires_receipt(meeting_dir):
         found = published_snapshot(meeting_dir, post, names=names, required_glob=required_glob)
         return (*found[:2], post) if found else (None, None, post)
     candidates = []
