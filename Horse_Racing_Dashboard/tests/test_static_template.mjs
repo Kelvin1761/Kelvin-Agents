@@ -2029,6 +2029,17 @@ test("bet summary floats only with confirmed bets and separates pending from set
 
 
 
+test('blended AU chances never claim result calibration and never guess a place chance', () => {
+  const {renderRunnerChances, renderModelProbChip} = loadTemplateFunctions();
+  const horse = (n, basis) => ({horse_number: n, horse_name: `H${n}`, rank: n, model_probability: {win: .5, top3: basis ? null : .8,
+    place: basis ? null : .7, places_paid: 3, field_n: 8, fit_until: '2026-12-25', n_days: 30, n_races: 900, ...(basis ? {basis} : {})}});
+  const mixed = [1, 2].map(n => horse(n, 'frozen_weights')), old = [1, 2].map(n => horse(n));
+  assert.match(renderRunnerChances(mixed), /未有賽果校準/);
+  assert.match(renderModelProbChip(mixed[0]), /入位 <b>—<\/b>/);
+  assert.doesNotMatch(renderModelProbChip(mixed[0]), /場賽果校準/);
+  assert.match(renderRunnerChances(old), /列出，用過往賽果校準。未計今場賠率。/);
+});
+
 test("region switches load that meeting's confirmed bets", () => {
   const hk = {date:"2026-10-14",venue:"HappyValley",region:"hkjc",analysts:["Kelvin"]};
   const au = {date:"2026-10-14",venue:"Ascot",region:"au",analysts:["Kelvin"]};

@@ -280,6 +280,9 @@ def _validate_au_tabicl(script, inputs, first_start, *, manifest_path=None, cloc
         if any(dt_v.tzinfo is None or dt_v.utcoffset() is None for dt_v in race_starts):
             raise ValueError('race start missing timezone')
         earliest = min(race_starts).astimezone(syd)
+        only = manifest.get('only_races')      # 混合排名只交幾場；冇呢欄 = 全場，同以前一樣
+        if 'only_races' in manifest and (not isinstance(only, list) or not only or any(type(n) is not int or n < 1 for n in only)):
+            raise ValueError('invalid only_races')
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError('invalid AU TabICL prepare manifest') from exc
 
@@ -297,7 +300,7 @@ def _validate_au_tabicl(script, inputs, first_start, *, manifest_path=None, cloc
         sys.path.insert(0, str(paper_dir))
     import au_tabicl_paper as au_paper
     with tempfile.TemporaryDirectory(prefix='au-tabicl-verify-') as verify_dir:
-        fresh = au_paper.prepare(meeting_paths, Path(verify_dir) / 'prepared', clock=lambda: now)
+        fresh = au_paper.prepare(meeting_paths, Path(verify_dir) / 'prepared', clock=lambda: now, races=set(only) if only else None)
     if fresh != manifest:
         raise ValueError('AU TabICL prepare manifest does not match source')
     if start != earliest:

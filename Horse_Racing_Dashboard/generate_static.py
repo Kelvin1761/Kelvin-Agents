@@ -99,9 +99,16 @@ def _resolve_tennis_db_path():
     return Path(pointed).expanduser() if pointed else None
 
 
+_BLEND_ONLY_KEYS = ("engine_ability_score", "engine_rank")
+
+
 def _serialize_race(race):
     payload = race.model_dump()
-    payload["horses"] = [h.model_dump() for h in race.horses]
+    # 混合排名專用欄：冇收據（= None）就唔輸出，關掣時 dashboard JSON 逐位元組不變
+    if payload.get("model_blend") is None:
+        payload.pop("model_blend", None)
+    payload["horses"] = [{k: v for k, v in h.model_dump().items() if not (k in _BLEND_ONLY_KEYS and v is None)}
+                         for h in race.horses]
     payload["top_picks"] = [p.model_dump() for p in race.top_picks]
     if race.scenario_top_picks:
         payload["scenario_top_picks"] = {
@@ -301,6 +308,8 @@ def _analysis_files(meeting):
             files.extend(folder.glob("*Racecard.md"))
             files.extend(folder.glob("odds_history.json"))
             files.extend(folder.glob("betfair_odds_history.json"))   # 落注格底 Betfair 細灰字
+            if receipts := list(folder.glob("Race_*_Blend_Receipt.json")):   # 混合排名：收據同純 Logic 一齊決定名次
+                files.extend([*receipts, *folder.glob("Race_*_Logic.json")])
         files.extend(folder.glob("Race_*_Auto_Scoring.csv"))         # 排名、分數、勝率
         files.extend(folder.glob("Race_*_MC_Results.json"))
     return sorted(set(files), key=lambda path: str(path))

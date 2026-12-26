@@ -211,7 +211,8 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
         return {}, recon
     if snapshot_out is not None:
         snapshot_out[meeting_dir.name] = Path(snapshot)
-    preds = core.load_prediction_rows(Path(snapshot), platform)
+    # rank 跟正式（已發佈）排名；有混合收據嘅場次另帶 engine_rank（純引擎，組別用）
+    preds = getattr(core, "official_prediction_rows", core.load_prediction_rows)(Path(snapshot), platform)
     incidents = {}
     if platform == "hkjc":
         try:
@@ -232,6 +233,7 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
         ranks = {p["horse_no"]: p for p in preds.get(race_num, [])}
         if not ranks:
             continue
+        engine = {n: p["engine_rank"] for n, p in ranks.items() if "engine_rank" in p}
         recon["detail_races"] += 1
         for n, p in ranks.items():
             horse = logic.get(n, {})
@@ -258,6 +260,7 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
                 "tags": _tags(pa), "cohorts": cohorts,
                 "placing": int(r.get("placing") or 0), "sp": M._float(r.get("odds")),
                 "incident": (incidents.get(int(race_num)) or {}).get(n),
+                **({"engine_rank": engine[n]} if engine else {}),
             }
     return out, recon
 
@@ -319,6 +322,9 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
     trail_days = trail_days or TRAIL_DAYS[platform]
     core = _core()
     races, sources = M.collect(platform, root, until=_next_day(day))
+    # 機率、校準、組別偏差一律用純引擎分（引擎檔永遠純引擎；engine_races 只確認冇混合欄位）；
+    # `rank` 係已發佈（正式）排名，即係用戶見到嗰個（meeting_detail 讀收據）。
+    races = M.engine_races(races)
     # 只計有賽前快照嘅場（Sol 2026-11-26）：model_probability 冇快照會退返讀場次目錄（可能係賽後重評）
     no_snapshot = Counter(r["meeting"] for r in races if not r.get("published_at"))
     meeting_paths = {m.name: m for m in M.meeting_list(platform, root)}
@@ -356,7 +362,7 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
                 d = d or {}
             rows.append(dict(x, date=r["date"], meeting=r["meeting"], race=r["race"],
                              rank=d.get("rank"), tags=d.get("tags") or [], cohorts=list(d.get("cohorts") or []),
-                incident=d.get("incident")))
+                incident=d.get("incident"), **({"engine_rank": d["engine_rank"]} if "engine_rank" in d else {})))
     # 模型獨家睇好：模型頭三、市場（SP）第 6 或之後 —— 用 SP 分組只係賽後評估
     by_race = defaultdict(list)
     for x in rows:
@@ -365,7 +371,8 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
         sp_rank = {x["n"]: i + 1 for i, x in enumerate(sorted((y for y in rr if y.get("sp")), key=lambda y: y["sp"]))}
         for x in rr:
             x["sp_rank"] = sp_rank.get(x["n"])
-            if x.get("rank") and x["rank"] <= 3 and (sp_rank.get(x["n"]) or 0) >= 6:
+            rank = x.get("engine_rank") or x.get("rank")      # 組別定義跟純引擎，唔跟混合排名
+            if rank and rank <= 3 and (sp_rank.get(x["n"]) or 0) >= 6:
                 x["cohorts"].append("model:模型獨家睇好（模型頭三、SP 第 6+；用賽後 SP 分組，只做評估）")
 
     today = [x for x in rows if x["date"] == day]

@@ -27,6 +27,7 @@ from exotic_probability import fit_lambdas, ipf, joint, project_top2, project_to
 import au_early_prices as early
 import au_benter_stage2 as stage2
 import model_probability
+from engine_score import engine_races
 
 
 def early_market(path, day, race, numbers, race_start, venue=None):
@@ -154,7 +155,7 @@ def historical_races(root, day, coverage=None):
         if source == 'offline':
             from wongchoi_paths import SnapshotArchiveOffline
             raise SnapshotArchiveOffline(f'snapshot offline: {meeting.name}')
-        prior.extend(got)
+        prior.extend(engine_races(got))
         result_file = core.find_existing_results_file('au', meeting)
         if not result_file:
             coverage['meetings_no_results'] = coverage.get('meetings_no_results', 0) + 1
@@ -306,7 +307,7 @@ def _odds_evidence(path):
 def _cache_key(day, root):
     files = (Path(__file__), Path(stage2.__file__), Path(model_probability.__file__),
              Path(early.__file__), Path(model_probability.L.__file__),
-             _SHARED / 'exotic_probability.py', _SHARED / 'devig.py',
+             _SHARED / 'exotic_probability.py', _SHARED / 'devig.py', _SHARED / 'engine_score.py',
              _SHARED.parent / 'race_reflector/scripts/unified_reflector_core.py',
              model_probability.REPO / 'wongchoi_paths.py', model_probability.AU_GOLDEN,
              Path(__file__).with_name('au_bsp.py'), _SHARED / 'corpus_paths.py',
@@ -362,7 +363,7 @@ def _history_for_existing_fit(root, day, epoch):
         got, source = model_probability.collect_meeting('au', meeting, core)
         if source == 'offline':
             raise SnapshotArchiveOffline(f'snapshot offline: {meeting.name}')
-        history.extend(got)
+        history.extend(engine_races(got))
     return history
 
 
@@ -378,7 +379,7 @@ def _daily_context(day, root, log_root):
             history = _history_for_existing_fit(root, day, epoch)
         else:
             historical_races(root, day)
-            history = _HISTORY[key][1] if key in _HISTORY else model_probability.collect('au', root, until=day, fail_offline=True)[0]
+            history = _HISTORY[key][1] if key in _HISTORY else engine_races(model_probability.collect('au', root, until=day, fail_offline=True)[0])
         model = model_probability.model_id('au')
         prior = model_probability.current_model_races(history, 'au', model, epoch)
         _DAILY[key] = {'day': day, 'prior': prior,

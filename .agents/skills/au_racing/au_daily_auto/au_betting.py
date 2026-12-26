@@ -75,6 +75,19 @@ def top_two(folder: Path, race_no: int) -> list[tuple[int, str]]:
     return [(int(n), nm.strip()) for _r, n, nm in rows]
 
 
+def official_top_two(folder: Path, race_no: int) -> list[tuple[int, str]]:
+    """正式排名頭兩選（落注用）：有效混合收據 → 收據名次；冇 → 照 `top_two`（分析檔，純引擎）。
+    紙上／前向測試要純引擎，繼續叫 `top_two`。"""
+    shared = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import blend_receipt  # noqa: PLC0415
+    if not blend_receipt.has_receipts(folder):
+        return top_two(folder, race_no)
+    picks = blend_receipt.official_picks(folder, race_no, 2)
+    return top_two(folder, race_no) if picks is None else [(n, name) for _r, n, name in picks]
+
+
 def odds_at(folder: Path, race_no: int, which: str = "first") -> tuple[str, dict]:
     """`first` = 最早捕捉（晚更分析時）；`last` = 最新捕捉（早更）。"""
     try:
@@ -104,7 +117,7 @@ def race_bets(folder: Path, race_no: int, which: str = "first"):
     when, prices = odds_at(folder, race_no, which)
     idx = 0 if MODE == "win" else 1
     picks = []
-    for num, name in top_two(folder, race_no):
+    for num, name in official_top_two(folder, race_no):
         p = prices.get(num)
         try:
             odds = float(p[idx]) if p else None

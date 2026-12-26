@@ -50,7 +50,7 @@ def test_sports_existing_keys_and_market(monkeypatch):
 def test_racing_existing_top3_market_and_identity(monkeypatch):
     race = {'date': '2026-12-01', 'meeting': 'meeting', 'race': 2, 'published_at': 'yes'}
     model = SimpleNamespace(default_root=lambda p: None, collect=lambda *a, **kw: ([race], None),
-                            walk_forward=lambda *a: {'2026-12-01': {}},
+                            walk_forward=lambda *a: {'2026-12-01': {}}, engine_races=lambda r: r,
                             meeting_list=lambda *a: [SimpleNamespace(name='meeting')])
     review = SimpleNamespace(_core=lambda: None,
                              meeting_detail=lambda *a: ({(2, 3): {'rank': 1, 'cohorts': ['tag:A']}}, None),
