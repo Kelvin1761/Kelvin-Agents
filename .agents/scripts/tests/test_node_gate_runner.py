@@ -32,6 +32,9 @@ def test_node_suite_gate_uses_exit_status_and_requires_runtime(tmp_path, case):
         "import assert from 'node:assert/strict';\n"
         f"test('runner status contract', () => assert.equal({str(case != 'fail').lower()}, true));\n"
     )
+    heavy = tmp_path / ".agents/skills/shared_wong_choi/tests"
+    heavy.mkdir(parents=True)
+    (heavy / "test_research_stub.py").touch()          # 搵唔到 heavy 測試檔 = 當失敗
     tools = tmp_path / "tools"
     tools.mkdir()
     for command in ("dirname", "uname", "find", "mktemp", "rm", "grep"):
