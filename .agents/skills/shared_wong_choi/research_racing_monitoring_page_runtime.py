@@ -131,13 +131,16 @@ def verify_racing_monitoring_page_receipt(*, payload, runtime, report_path, rece
                  "label_source_unverified": not native["label_source_verified"],
                  "feature_record_missing": f is None,
                  "feature_availability_unverified": f is not None and not f["feature_availability_verified"]}
-        blockers = [key for key in BLOCKER_ORDER if flags[key]]
+        blockers = [key for key in BLOCKER_ORDER if flags.get(key)]
+        # 賽果同已驗證 Logic 一場都對唔上：只會喺其他關全部過咗之後先出現
+        if not blockers and candidate["blockers"] == ["settled_race_logic_missing"]:
+            blockers = candidate["blockers"]
         if (candidate["blockers"] != blockers or any(candidate[key] != native[key]
                 for key in ("settlement_id", "prediction_id", "event_id"))):
             raise ValueError("monitoring eligibility or parent identity mismatch")
         blocked += bool(blockers)
         if not blockers:
-            if len(candidate["race_numbers"]) != native["parsed_result_races"]:
+            if len(candidate["race_numbers"]) > min(native["parsed_result_races"], f["logic_files"]):
                 raise ValueError("monitoring race coverage differs from verified label")
             for number in candidate["race_numbers"]:
                 expected_units.append({"unit_id": f"{native['prediction_id']}:race:{number}",

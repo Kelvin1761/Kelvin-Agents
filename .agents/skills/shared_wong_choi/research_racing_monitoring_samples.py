@@ -8,6 +8,8 @@ model/promotion authority.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -25,6 +27,7 @@ BLOCKER_ORDER = (
     "label_source_unverified",
     "feature_record_missing",
     "feature_availability_unverified",
+    "settled_race_logic_missing",
 )
 
 
@@ -48,6 +51,13 @@ def _sources(domain: Domain):
 
 def _file_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _predicted_races(snapshot_root: str) -> set[int]:
+    """已驗證快照真係有 Logic 嘅場號；全日賽果入面其他場唔屬於呢個 prediction。"""
+    raw = _safe(Path(snapshot_root) / "manifest.json").read_bytes()
+    matches = (re.fullmatch(r"Race_(\d+)_Logic\.json", item["name"]) for item in json.loads(raw)["files"])
+    return {int(match.group(1)) for match in matches if match}
 
 
 def _build_report(*, root: Path, domain: Domain, as_of: datetime,
@@ -105,7 +115,12 @@ def _join_reports(*, settlements, features, root, domain, as_of,
             if (not race_numbers or any(type(value) is not int or value <= 0 for value in race_numbers)
                     or len(race_numbers) != candidate["parsed_result_races"]):
                 raise ValueError("qualified race identities do not match label inventory")
-            result_digest = _file_digest(result_path)
+            predicted = _predicted_races(feature["snapshot_root"])
+            race_numbers = [number for number in race_numbers if number in predicted]
+            if race_numbers:
+                result_digest = _file_digest(result_path)
+            else:
+                blockers.append("settled_race_logic_missing")
             for race_number in race_numbers:
                 units.append({
                     "unit_id": f"{candidate['prediction_id']}:race:{race_number}",

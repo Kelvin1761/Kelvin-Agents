@@ -167,3 +167,28 @@ def test_only_au_and_hkjc_are_accepted(tmp_path):
             root=tmp_path, domain=Domain.TENNIS,
             as_of=AU_PREDICTED_AT,
         )
+
+
+@pytest.mark.parametrize(("logic_race", "expected"), [(1, [1]), (9, [])])
+def test_full_day_results_only_count_races_with_verified_logic(
+        tmp_path, monkeypatch, logic_race, expected):
+    """全日賽果連住逐場封存：得有 Logic 嗰場先係樣本，唔可以一場當八場。"""
+    import test_research_au_feature_provenance as au
+    event = "2026-08-31 Feature Track Race 1-8"
+    monkeypatch.setattr(au, "EVENT", event)
+    evidence = au.fixture(tmp_path, "valid", logic_race=logic_race)
+    meeting = tmp_path / "hot" / event
+    result = meeting / "Race_Results_Reflector.md"
+    result.write_text("# Results\n" + "".join(
+        f"\n## Race {n}\n1st: #7 Fast Horse SP$3.00\n2nd: #4 Second Horse (0.20L) SP$4.00\n"
+        "3rd: #2 Third Horse (0.50L) SP$5.00\n" for n in range(1, 9)), encoding="utf-8")
+    record_settlement_for_event(
+        domain=Domain.AU, event_id=event, evidence_root=evidence, summary={"meeting": event},
+        artifacts=[result], settled_at=AU_PREDICTED_AT + timedelta(hours=1), required=True)
+
+    report = inspect_racing_monitoring_samples(
+        root=evidence, domain=Domain.AU, as_of=AU_PREDICTED_AT + timedelta(hours=2))
+
+    assert [item["race_number"] for item in report["units"]] == expected
+    assert report["verified_monitoring_samples"] == len(expected)
+    assert report["candidates"][0]["blockers"] == ([] if expected else ["settled_race_logic_missing"])
