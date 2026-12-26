@@ -1,0 +1,49 @@
+{
+ "note": "研究供應已開帳種子：EXP-20261226-10 人手開嘅 17 條。身份 = 旺財＋維度＋問題＋輸入資料指紋（該輪輸入表 sha256 排序後再 sha256），唔用輪名。",
+ "batches": [
+  {
+   "experiment": "EXP-20261226-10",
+   "domain": "hkjc",
+   "input_sha256": [
+    "18e609074d625efbfbbf14d2783f9f464b74abde03ae188482b370c64ec7739c",
+    "1a7dee5e0d01bef69ebafa9440c19b7a1b2573ef050616f570b584da6b67ead2",
+    "2da870d4e076bd426d270fc6cea8cf24c3d881920f5c98a6d5b195f4e8423857",
+    "818756d264a08fcee1334351e2de9db990345057ffc5fc19f4cdb3687cc0f0b6",
+    "84838da0cbcbb2c158dd0aca0ec34eb313d7abf5ca579f82968c2f44bef20a13"
+   ],
+   "clues": [["race_shape", "unused"], ["trainer_signal", "unused"]]
+  },
+  {
+   "experiment": "EXP-20261226-10",
+   "domain": "au",
+   "input_sha256": [
+    "30fdd3712833695171ad61bd094b0f7ceef4550887e0b0bcc5ad24c853a71622",
+    "3f73ed88edc2471ae6886a535ab693e3f207fe771d9bb4924b77aef738f0262f",
+    "7d43cb7727e7c7880024099b4e3d547aae82bd34b95840d5774b8597c85b06cb",
+    "92c2114a3ef236643f1344ce98d274c79e62f11fa287c9ac0c91fee16ade2534"
+   ],
+   "clues": [["preparation", "shape"], ["preparation", "unused"], ["stability", "unused"], ["pace_perf", "unused"]]
+  },
+  {
+   "experiment": "EXP-20261226-10",
+   "domain": "nba",
+   "input_sha256": [
+    "008fe2a61f6c649a69ceba6bb10bdd34afff0f9158260d9cc73f7fe3e8d9be25",
+    "4adfd4e0f4fa313dc67c7483f957b1eb3075fb3e3f73ef35ff0644ca940776dd",
+    "74db3ff94c4a455264a14c5f4d4a8a9ff40bf7914ded5dd598ebba9e55ca9e17",
+    "ba7c28945b0dc0703e60b4d18367ceb10fb22f44359f529bd513a7f5d3635794"
+   ],
+   "clues": [["rate", "unused"], ["pace", "weight"], ["minutes", "shape"], ["usage", "unused"]]
+  },
+  {
+   "experiment": "EXP-20261226-10",
+   "domain": "tennis",
+   "input_sha256": [
+    "28126722da54d033862c715488dd7885bbee81e8447e5c0a904c1a1542cafb00",
+    "2a12c2c22eb03b9524a8f48c78fb938dcf7833dca8714c9f98f66cdf9ac5e362",
+    "a1a5ee051ae7f6d0ec5120d16d0665ff94cf4600d651ac1d3c127507b050d324"
+   ],
+   "clues": [["form", "unused"], ["round", "unused"], ["level", "unused"], ["rating", "unused"], ["rank", "unused"], ["serve", "weight"], ["rating", "weight"]]
+  }
+ ]
+}
