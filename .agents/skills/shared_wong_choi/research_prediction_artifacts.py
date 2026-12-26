@@ -137,7 +137,8 @@ def _relative_candidate(original: Path, event_id: str, relocation_root: Path) ->
         return None
     # 歸檔後 7 日會再搬去外置碟：跟搬遷後場次入面嗰個 marker 再行一步
     try:
-        folder = prediction_snapshot_dir(relocation_root / event_id, suffix[0])
+        meeting = _safe(relocation_root / event_id)
+        folder = prediction_snapshot_dir(meeting, suffix[0])
     except SnapshotArchiveOffline:
         return None
     return _safe(folder / Path(*suffix[1:]))

@@ -207,9 +207,11 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
                 continue
             try:
                 created = datetime.fromisoformat(load_manifest(manifest)[0]["created_at"])
-            except (ValueError, KeyError, TypeError):
-                continue
-            if created.tzinfo is not None and created < post:
+            except (ValueError, KeyError, TypeError) as exc:
+                raise SnapshotCorrupt(f"{manifest}：建立時間壞咗") from exc
+            if created.tzinfo is None:
+                raise SnapshotCorrupt(f"{manifest}：建立時間冇時區")
+            if created < post:
                 candidates.append((created, manifest.parent))
 
     # Stable timestamp order preserves the original first match on ties.
@@ -217,14 +219,18 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
     candidates.sort(key=lambda item: item[0], reverse=True)
     for created, directory in candidates:
         scope_path = directory / "Race_Snapshot_Scope.json"
-        if scope_path.is_file():
+        sealed = SealedSnapshot(directory)
+        if sealed.names(scope_path.name):
             try:
-                scope = json.loads(SealedSnapshot(directory).read(scope_path.name))
+                scope = json.loads(sealed.read(scope_path.name))
             except ValueError as exc:
                 raise SnapshotCorrupt(f"{scope_path}：scope 壞咗") from exc
             if not isinstance(scope, dict) or scope.get("scope") == "per_race":
                 continue
-        if SealedSnapshot(directory).names(required_glob):
+        required = sealed.names(required_glob)
+        if required:
+            for filename in required:
+                sealed.read(filename)
             return directory, created, post
     return None, None, post
 
@@ -684,13 +690,13 @@ def scratched_numbers(race_result: dict[str, Any], prediction_list: list[dict[st
     return numbers
 
 
-def load_prediction_rows(meeting_dir: Path, platform: str) -> dict[int, list[dict[str, Any]]]:
+def load_prediction_rows(meeting_dir: Path, platform: str, *, sealed=None) -> dict[int, list[dict[str, Any]]]:
     meeting_csv = {
         "au": meeting_dir / "Meeting_Auto_Scoring.csv",
         "hkjc": meeting_dir / "HKJC_Auto_Scoring.csv",
     }[platform]
     # 快照 = 只解析核實過嘅 bytes；場次目錄冇 manifest，照讀
-    sealed = SealedSnapshot(meeting_dir)
+    sealed = sealed or SealedSnapshot(meeting_dir)
     names = sealed.names(meeting_csv.name) or sealed.names("Race_*_Auto_Scoring.csv")
     return _prediction_rows(io.StringIO(sealed.read(name).decode("utf-8-sig"), newline="") for name in names)
 

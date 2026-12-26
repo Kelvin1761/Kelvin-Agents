@@ -13,7 +13,7 @@ from .research_racing_feature_page_runtime import run_racing_feature_page_reques
 from .research_racing_monitoring_pages import (
     COVERAGE_SCHEMA, SCHEMA, _coverage_projection, aggregate_racing_monitoring_pages, _inspect_racing_monitoring_page_once,
 )
-from .research_racing_monitoring_samples import BLOCKER_ORDER, _verify_shape
+from .research_racing_monitoring_samples import _verify_join_projection, _verify_shape
 from .research_racing_settlement_page_runtime import (
     _label_inputs, run_racing_settlement_page_request, verify_racing_settlement_page_receipt,
 )
@@ -120,38 +120,9 @@ def verify_racing_monitoring_page_receipt(*, payload, runtime, report_path, rece
             or monitoring["feature_report_hash"] != feature["feature_report"]["content_hash"]
             or monitoring["settlement_report_hash"] != label["settlement_report"]["content_hash"]):
         raise ValueError("monitoring native companion hash mismatch")
-    features = {item["record_id"]: item for item in feature["feature_report"]["records"]}
-    labels = label["settlement_report"]["candidates"]
-    if [item["settlement_id"] for item in monitoring["candidates"]] != [item["settlement_id"] for item in labels]:
-        raise ValueError("monitoring settlement coverage mismatch")
-    expected_units, blocked = [], 0
-    for candidate, native in zip(monitoring["candidates"], labels):
-        f = features.get(native["prediction_id"])
-        flags = {"prediction_bundle_unverified": not native["prediction_bundle_verified"],
-                 "label_source_unverified": not native["label_source_verified"],
-                 "feature_record_missing": f is None,
-                 "feature_availability_unverified": f is not None and not f["feature_availability_verified"]}
-        blockers = [key for key in BLOCKER_ORDER if flags.get(key)]
-        # 賽果同已驗證 Logic 一場都對唔上：只會喺其他關全部過咗之後先出現
-        if not blockers and candidate["blockers"] == ["settled_race_logic_missing"]:
-            blockers = candidate["blockers"]
-        if (candidate["blockers"] != blockers or any(candidate[key] != native[key]
-                for key in ("settlement_id", "prediction_id", "event_id"))):
-            raise ValueError("monitoring eligibility or parent identity mismatch")
-        blocked += bool(blockers)
-        if not blockers:
-            if len(candidate["race_numbers"]) > min(native["parsed_result_races"], f["logic_files"]):
-                raise ValueError("monitoring race coverage differs from verified label")
-            for number in candidate["race_numbers"]:
-                expected_units.append({"unit_id": f"{native['prediction_id']}:race:{number}",
-                                       "prediction_id": native["prediction_id"], "settlement_id": native["settlement_id"],
-                                       "event_id": native["event_id"], "race_number": number,
-                                       "settled_at": _at(native["created_at"]).isoformat(),
-                                       "result_artifact_sha256": candidate["result_artifact_sha256"]})
-    if (monitoring["units"] != sorted(expected_units, key=lambda item: item["unit_id"])
-            or monitoring["blocked_settlements"] != blocked
-            or monitoring["qualified_settlements"] != len(labels) - blocked):
-        raise ValueError("monitoring units differ from verified parent identities")
+    # 有限核對：父程序已冇逾時／搶佔監督，唔可以重讀來源（外置碟停頓會拖死）。
+    _verify_join_projection(monitoring, settlements=label["settlement_report"],
+                            features=feature["feature_report"])
     reader.recheck()
 
 

@@ -120,9 +120,9 @@ class StartTimeTest(unittest.TestCase):
                     (snap / f"Race_{n}_Logic.json").write_text("{}")
                 if len(races) == 1:
                     (snap / "Race_Snapshot_Scope.json").write_text(json.dumps({"scope": "per_race", "race": 2}))
-            picked = {}
             starts = {n: w.datetime(2026, 12, 24, 13, n, tzinfo=w.SYD) for n in (1, 2)}
             for has_start in (True, False):
+                picked = {}
                 with (mock.patch.object(w, "meeting_dirs", lambda root: [meeting]),
                       mock.patch.object(w, "load_results_csv", lambda *a: {}),
                       mock.patch.object(w, "build_race", lambda m, snap, n, *a: picked.update({n: snap.name[-4:]}))):
@@ -133,3 +133,110 @@ class StartTimeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_snapshot_races_rejects_missing_sealed_scope(tmp_path):
+    import hashlib
+    import json
+    import pytest
+    scope = b'{"scope":"per_race","race":2}'
+    (tmp_path / 'Race_2_Logic.json').write_bytes(b'{}')
+    files = [{'name': 'Race_2_Logic.json', 'bytes': 2, 'sha256': hashlib.sha256(b'{}').hexdigest()},
+             {'name': 'Race_Snapshot_Scope.json', 'bytes': len(scope), 'sha256': hashlib.sha256(scope).hexdigest()}]
+    (tmp_path / 'manifest.json').write_text(json.dumps({'files': files}))
+    with pytest.raises(w.SnapshotCorrupt):
+        w.snapshot_races(tmp_path)
+
+
+def test_snapshot_races_accepts_numeric_string_scope(tmp_path):
+    import json
+    (tmp_path / 'Race_1_Logic.json').write_text('{}')
+    (tmp_path / 'Race_Snapshot_Scope.json').write_text(json.dumps({'scope': 'per_race', 'race': '1'}))
+    assert w.snapshot_races(tmp_path) == {1}
+
+
+def test_missing_external_start_uses_sealed_start_to_reject_post_race(tmp_path):
+    import hashlib
+    import json
+    meeting = tmp_path / '2026-12-24 Werribee Race 1-2'
+    for stamp, races in [('20261224T100000.000000+1100-a', (2,)), ('20261224T140000.000000+1100-b', (1, 2))]:
+        snap = meeting / '_prediction_snapshots' / stamp
+        snap.mkdir(parents=True)
+        files = {'Race_Start_Times.sealed.json': json.dumps({'races': {'1': '2026-12-24T13:00:00+11:00', '2': '2026-12-24T15:00:00+11:00'}}).encode()}
+        files.update({f'Race_{n}_Logic.json': b'{}' for n in races})
+        for name, raw in files.items():
+            (snap / name).write_bytes(raw)
+        (snap / 'manifest.json').write_text(json.dumps({'files': [{'name': n, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()} for n, raw in files.items()]}))
+    picked = []
+    with (mock.patch.object(w, 'meeting_dirs', lambda root: [meeting]),
+          mock.patch.object(w, 'load_results_csv', lambda *a: {}),
+          mock.patch.object(w, 'build_race', lambda m, snap, n, *a: picked.append(n))):
+        w.build_dataset(tmp_path, '2026-12-24', '2026-12-24')
+    assert picked == [2]
+
+
+def test_missing_start_never_accepts_late_snapshot(tmp_path):
+    meeting = tmp_path / '2026-10-03 Meeting'
+    snap = meeting / '_prediction_snapshots' / '20261003T140000.000000+1000-aaaa'
+    snap.mkdir(parents=True)
+    assert w.pick_for_race(w.stamped_snapshots(meeting), None, meeting, '2026-10-03')[0] is None
+
+
+def test_raw_sealed_start_prevents_post_race_fallback(tmp_path):
+    import hashlib
+    import json
+    meeting = tmp_path / '2026-12-24 Werribee Race 1-2'
+    snap = meeting / '_prediction_snapshots' / '20261224T103000.000000+1100-a'
+    snap.mkdir(parents=True)
+    files = {'Race_Start_Times.sealed.json': json.dumps({'status': 'unavailable', 'races': {}}).encode(),
+             'Race_Start_Times.json': json.dumps({'venue': 'Werribee', 'races': {'1': int(w.datetime.fromisoformat('2026-12-24T10:15:00+11:00').timestamp())}}).encode(),
+             'Race_1_Logic.json': b'{}'}
+    for name, raw in files.items():
+        (snap / name).write_bytes(raw)
+    (snap / 'manifest.json').write_text(json.dumps({'files': [{'name': n, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()} for n, raw in files.items()]}))
+    with (mock.patch.object(w, 'meeting_dirs', lambda root: [meeting]),
+          mock.patch.object(w, 'load_results_csv', lambda *a: {}),
+          mock.patch.object(w, 'build_race', side_effect=AssertionError('post-race snapshot used'))):
+        report = w.build_dataset(tmp_path, '2026-12-24', '2026-12-24')
+    assert report['skipped'][0]['skip'] == 'no_pre_race_snapshot'
+
+
+def test_rejected_raw_time_does_not_override_sealed_missing(tmp_path):
+    import hashlib
+    import json
+    meeting = tmp_path / '2026-12-24 Werribee Race 1-1'
+    for stamp in ('20261224T103000.000000+1100-a', '20261224T163000.000000+1100-b'):
+        snap = meeting / '_prediction_snapshots' / stamp
+        snap.mkdir(parents=True)
+        files = {'Race_Start_Times.sealed.json': json.dumps({'races': {}, 'missing': ['1']}).encode(),
+                 'Race_Start_Times.json': json.dumps({'venue': 'Werribee', 'races': {'1': '2026-12-25T13:30:00+11:00'}}).encode(),
+                 'Race_1_Logic.json': b'{}'}
+        for name, raw in files.items():
+            (snap / name).write_bytes(raw)
+        (snap / 'manifest.json').write_text(json.dumps({'files': [{'name': n, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()} for n, raw in files.items()]}))
+    picked = []
+    with (mock.patch.object(w, 'meeting_dirs', return_value=[meeting]),
+          mock.patch.object(w, 'load_results_csv', return_value={}),
+          mock.patch.object(w, 'build_race', side_effect=lambda m, s, *a: picked.append(s.name))):
+        w.build_dataset(tmp_path, '2026-12-24', '2026-12-24')
+    assert picked == ['20261224T103000.000000+1100-a']
+
+
+def test_raw_only_time_formats_use_sealer_validation(tmp_path):
+    import hashlib
+    import json
+    meeting = tmp_path / '2026-12-24 Werribee Race 1-1'
+    snap = meeting / '_prediction_snapshots' / '20261224T103000.000000+1100-a'
+    snap.mkdir(parents=True)
+    for value in (w.datetime.fromisoformat('2026-12-24T10:15:00+11:00').timestamp() + .5,
+                  '2026-12-24T10:15:00'):
+        files = {'Race_Start_Times.json': json.dumps({'venue': 'Werribee', 'races': {'1': value}}).encode(),
+                 'Race_1_Logic.json': b'{}'}
+        for name, raw in files.items():
+            (snap / name).write_bytes(raw)
+        (snap / 'manifest.json').write_text(json.dumps({'files': [{'name': n, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()} for n, raw in files.items()]}))
+        with (mock.patch.object(w, 'meeting_dirs', return_value=[meeting]),
+              mock.patch.object(w, 'load_results_csv', return_value={}),
+              mock.patch.object(w, 'build_race', side_effect=AssertionError('post-race snapshot used'))):
+            report = w.build_dataset(tmp_path, '2026-12-24', '2026-12-24')
+        assert report['skipped'][0]['skip'] == 'no_pre_race_snapshot'

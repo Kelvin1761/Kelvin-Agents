@@ -31,6 +31,7 @@ def collect(root, start=START_DATE):
     from corpus_paths import meeting_dirs
     from live_record_exclusions import is_excluded
     from unified_reflector_core import select_prerace_snapshot
+    from sealed_snapshot import SealedSnapshot
 
     races = []
     for meeting in meeting_dirs(root):
@@ -40,8 +41,9 @@ def collect(root, start=START_DATE):
         snapshot, created, cutoff = select_prerace_snapshot(meeting, 'au', required_glob='Race_*_Logic.json')
         if not snapshot or not created or not cutoff or created >= cutoff:
             continue
-        files = sorted(snapshot.glob('Race_*_Logic.json'))
-        docs = [(path, json.loads(path.read_text(encoding='utf-8'))) for path in files]
+        sealed = SealedSnapshot(snapshot)
+        docs = [(snapshot / name, json.loads(sealed.read(name)))
+                for name in sealed.names('Race_*_Logic.json')]
         # Snapshots before the live implementation are outside the forward period.
         if not any('lpos_status' in (h.get('python_auto') or {})
                    for _, doc in docs for h in (doc.get('horses') or {}).values() if isinstance(h, dict)):

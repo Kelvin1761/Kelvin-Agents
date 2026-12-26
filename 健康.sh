@@ -698,7 +698,11 @@ fi
 hdr "研究證據完整性"
 if EVI=$("$PY" .agents/scripts/evidence_integrity.py --sample 100 2>&1); then
   printf '%s\n' "$EVI" | sed 's/^/  /'
-  ok "證據記錄冇少、冇壞，artifact 全部搵到（或者係已知）"
+  if printf '%s\n' "$EVI" | grep -q '首次建立已見名單'; then
+    ok "證據記錄已建立基準（首次，只核對咗舊版記錄數，未能逐 ID 比較歷史）；冇壞，artifact 全部搵到（或者係已知）"
+  else
+    ok "證據記錄冇少、冇壞，artifact 全部搵到（或者係已知）"
+  fi
 else
   printf '%s\n' "$EVI" | sed 's/^/  /' | head -40
   note_bad "研究證據有問題（睇上面：artifact 搵唔到／改咗、記錄壞咗或者少咗）—— 有 step 搬咗／刪咗證據（搬嘢要抄、原位留低）"

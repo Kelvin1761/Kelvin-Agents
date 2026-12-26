@@ -277,3 +277,16 @@ def test_rerun_of_a_snapshot_recorded_with_duplicates_stays_idempotent(tmp_path,
     again = record_prediction_decision(**args)
     assert (again["status"], again["recommendation_count"]) == ("duplicate", 6)
     assert {p: p.read_bytes() for p in evidence.rglob("*.json")} == before
+
+
+def test_rerun_of_legacy_conflicting_csv_stays_idempotent(tmp_path, monkeypatch):
+    from shared_wong_choi import domain_evidence as module
+    snapshot, evidence = _two_csv_snapshot(tmp_path), tmp_path / "evidence"
+    (snapshot / "Race_1_Auto_Scoring.csv").write_text(
+        "race_number,rank,horse_number,horse_name,grade\n1,1,9,Z,A\n")
+    args = dict(domain=Domain.HKJC, event_id="2026-12-26|ShaTin", snapshot=snapshot, evidence_root=evidence,
+                decision_state=DecisionState.SHADOW, model_release_id=register_model(evidence, Domain.HKJC))
+    with monkeypatch.context() as old:
+        old.setattr(module, "scoring_recommendations", module.legacy_scoring_recommendations)
+        record_prediction_decision(**args)
+    assert record_prediction_decision(**args)["status"] == "duplicate"

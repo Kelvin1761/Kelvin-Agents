@@ -308,7 +308,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     results = core.load_structured_results(platform, Path(results_file))
     try:
         sealed = SealedSnapshot(snapshot)
-        preds = core.load_prediction_rows(analysis_dir, platform) if platform == "au" else None
+        sealed.verify()
+        preds = core.load_prediction_rows(analysis_dir, platform, sealed=sealed) if platform == "au" else None
         logic = {name: sealed.read(name) for name in sealed.names("Race_*_Logic.json")} if platform == "hkjc" else {}
     except SnapshotCorrupt as exc:
         return _corrupt(meeting_dir, exc)
@@ -348,6 +349,8 @@ def collect(platform: str, root: Path, until: str | None = None, *, fail_offline
         got, src = collect_meeting(platform, m, core)
         if fail_offline and src == "offline":
             raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
+        if fail_offline and src == "corrupt":
+            raise SnapshotCorrupt(f"snapshot corrupt: {m.name}")
         sources[src] += 1
         races.extend(got)
     return races, dict(sources)
@@ -407,6 +410,19 @@ def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str
     return out
 
 
+def load_previous(path: Path) -> dict | None:
+    """上一份校準參數；冇檔、讀唔到或者唔係 JSON object 都當冇（唔可以聲稱已保留）。"""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def kept_note(previous: dict | None) -> str:
+    return "保留上一份校準參數" if previous is not None else "冇可用嘅上一份校準參數（首次或已遺失），今次冇參數可用"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--platform", choices=("au", "hkjc"), required=True)
@@ -418,16 +434,17 @@ def main(argv=None) -> int:
     root = Path(args.data_root) if args.data_root else default_root(args.platform)
     target = args.target_date or default_target(args.platform)
     out = Path(args.output) if args.output else root / OUTPUT_NAMES[args.platform]
-    previous = None
-    if out.is_file():
-        try:
-            previous = json.loads(out.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            previous = None
+    previous = load_previous(out)
     try:
         races, sources = collect(args.platform, root, until=target, fail_offline=not args.dry_run)
     except SnapshotArchiveOffline as exc:
-        print(f"❌ 封存快照離線，保留上一份校準參數，今次唔寫：{exc}", file=sys.stderr)
+        print(f"❌ 封存快照離線，{kept_note(previous)}，今次唔寫：{exc}", file=sys.stderr)
+        return 1
+    except SnapshotCorrupt as exc:
+        print(f"❌ 封存快照壞咗，{kept_note(previous)}，今次唔寫：{exc}", file=sys.stderr)
+        return 1
+    if not args.dry_run and sources.get("corrupt"):
+        print(f"❌ 封存快照壞咗，{kept_note(previous)}，今次唔寫", file=sys.stderr)
         return 1
     payload = build(args.platform, races, target, mid=model_id(args.platform),
                     epoch=au_model_epoch() if args.platform == "au" else None, previous=previous, sources=sources)

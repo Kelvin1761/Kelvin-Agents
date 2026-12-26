@@ -9,8 +9,7 @@
 
 做法：
 1. 每場揀**包含嗰場嘅賽前快照**（`_prediction_snapshots/`；逐場重評嘅快照只評自己嗰場）。賽事開跑時間冇存落場次
-   資料夾，所以用「悉尼時間 11:00 前最後一個快照」；冇就退返「當日 17:00 前最早
-   一個快照」並標記 `late`；再冇就剔走。兩個規則各用咗幾多場會印出嚟。
+   資料夾時，用「悉尼時間 11:00 前最後一個快照」；冇就剔走。
 2. 賽果：場次資料夾 `Race_Results_Reflector.md`（有馬號 + SP）為主，canonical
    results CSV 用 (日期, 馬名) 補位同攞實際場地狀況。快照入面但賽果冇嘅馬當退出，
    由排名剔走（照 eval 慣例），並記低佢原本係咪模型頭四。
@@ -418,15 +417,19 @@ def stamped_snapshots(meeting: Path) -> list[tuple[datetime, Path]]:
 
 def snapshot_races(snap: Path) -> set[int]:
     """快照封咗邊幾場（manifest 清單）。逐場重評嘅快照只得一場，唔可以攞嚟評其他場。"""
+    sealed = SealedSnapshot(snap)
+    names = sealed.names("Race_*_Logic.json")
     try:
-        names = SealedSnapshot(snap).names("Race_*_Logic.json")
-        scope = (json.loads(SealedSnapshot(snap).read("Race_Snapshot_Scope.json"))
-                 if (snap / "Race_Snapshot_Scope.json").is_file() else {})
-    except (SnapshotCorrupt, ValueError):
-        # 照計入候選：揀中就會報 snapshot_corrupt，唔會靜靜退用舊版
-        names, scope = [p.name for p in snap.glob("Race_*_Logic.json")], {}
+        scope = json.loads(sealed.read("Race_Snapshot_Scope.json")) if sealed.names("Race_Snapshot_Scope.json") else {}
+    except ValueError as exc:
+        raise SnapshotCorrupt(f"{snap}: scope 壞咗") from exc
     races = {int(m.group(1)) for name in names if (m := re.match(r"Race_(\d+)_Logic", name))}
-    return races & {scope.get("race")} if isinstance(scope, dict) and scope.get("scope") == "per_race" else races
+    if isinstance(scope, dict) and scope.get("scope") == "per_race":
+        value = scope.get("race")
+        if isinstance(value, bool) or not str(value).isdigit() or int(value) < 1:
+            raise SnapshotCorrupt(f"{snap}: scope 場號壞咗")
+        return races & {int(value)}
+    return races
 
 
 def pick_for_race(stamped, start: datetime | None, meeting: Path, day: str):
@@ -437,7 +440,8 @@ def pick_for_race(stamped, start: datetime | None, meeting: Path, day: str):
             t, p = pre[-1]
             return p, "pre_start", t.astimezone(SYD).strftime("%Y-%m-%d %H:%M")
         return None, "none", ""
-    return pick_snapshot(meeting, day, stamped)
+    snap, rule, local = pick_snapshot(meeting, day, stamped)
+    return (None, "none", "") if rule == "late" else (snap, rule, local)
 
 
 def build_dataset(root: Path, since: str, until: str, start_lookup=None) -> dict:
@@ -449,7 +453,31 @@ def build_dataset(root: Path, since: str, until: str, start_lookup=None) -> dict
         if not (since <= day <= until):
             continue
         stamped = stamped_snapshots(meeting)
-        starts = start_lookup(meeting.name)
+        starts = dict(start_lookup(meeting.name))
+        # 封存時間只用作收緊截止；多份資料不一致時用較早時間，避免引入賽後快照。
+        for captured_at, snap in stamped:
+            sealed = SealedSnapshot(snap)
+            name = "Race_Start_Times.sealed.json"
+            if not sealed.verified:
+                continue
+            try:
+                raw_name = "Race_Start_Times.json"
+                table = json.loads(sealed.read(name)) if name in sealed.names(name) else {}
+                if (not table or table.get("status") == "unavailable") and raw_name in sealed.names(raw_name):
+                    # 用封存器同一套場地、賽日、取消及時間格式驗證舊快照。
+                    daily_dir = str(SKILLS / "au_racing" / "au_daily_auto")
+                    if daily_dir not in sys.path:
+                        sys.path.insert(0, daily_dir)
+                    from au_daily_schedule import _sealed_race_start_times
+                    table = json.loads(_sealed_race_start_times(meeting, captured_at, sealed.read(raw_name)))
+                for number, value in table.get("races", {}).items():
+                    start = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if start.tzinfo is None:
+                        raise ValueError("start time has no timezone")
+                    number = int(number)
+                    starts[number] = min(starts.get(number, start), start)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise SnapshotCorrupt(f"{snap}: 開跑時間壞咗") from exc
         covered = {snap: snapshot_races(snap) for _, snap in stamped}
         numbers = sorted(set().union(*covered.values()))
         results = parse_reflector_results(meeting / "Race_Results_Reflector.md")

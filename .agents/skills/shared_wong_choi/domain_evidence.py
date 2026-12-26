@@ -217,11 +217,17 @@ def record_prediction_decision(
         decision_state = DecisionState.SHADOW
     elif release_stage is ReleaseStage.RETIRED:
         decision_state = DecisionState.BLOCKED
-    selected = (
-        [dict(item) for item in recommendations]
-        if recommendations is not None
-        else infer_recommendations(domain, snapshot_root, manifest)
-    )
+    signature = _sha256(manifest_path)
+    prediction_id = f"wc:{domain.value}:prediction:{signature[:24]}"
+    recorded = None
+    if (recommendations is None and domain in {Domain.AU, Domain.HKJC}
+            and store.find(prediction_id) is not None):
+        old = store.load(prediction_id)["body"]["recommendations"]
+        if old == legacy_scoring_recommendations(snapshot_root):
+            recorded = old
+    selected = ([dict(item) for item in recommendations] if recommendations is not None
+                else recorded if recorded is not None
+                else infer_recommendations(domain, snapshot_root, manifest))
     files = [manifest_path]
     if snapshot_root.is_dir():
         files.extend(
@@ -238,14 +244,6 @@ def record_prediction_decision(
         )
         for path in files
     )
-    signature = _sha256(manifest_path)
-    prediction_id = f"wc:{domain.value}:prediction:{signature[:24]}"
-    if (recommendations is None and domain in {Domain.AU, Domain.HKJC}
-            and store.find(prediction_id) is not None):
-        # 同一份舊快照重跑：已入帳嘅係舊口徑（重複一次），照認返，唔改寫亦唔當衝突
-        recorded = store.load(prediction_id)["body"]["recommendations"]
-        if recorded == legacy_scoring_recommendations(snapshot_root):
-            selected = recorded
     prediction = store.append(
         EvidenceRecord(
             record_id=prediction_id,

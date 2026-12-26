@@ -40,11 +40,17 @@ class SealedSnapshot:
             manifest, raw = load_manifest(path)
             self.manifest_sha256 = hashlib.sha256(raw).hexdigest()
             entries = manifest.get("files")
-            entries = [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+            formal = bool(manifest.get("append_only") or manifest.get("immutable_prediction_snapshot"))
+            if formal and (not isinstance(entries, list) or not entries or
+                           any(not isinstance(e, dict) or "sha256" not in e for e in entries)):
+                raise SnapshotCorrupt(f"{path}：正式封存檔案清單壞咗")
+            if isinstance(entries, list) and any(not isinstance(e, dict) for e in entries):
+                raise SnapshotCorrupt(f"{path}：檔案清單格式唔啱")
+            entries = entries if isinstance(entries, list) else []
             if any("sha256" in e for e in entries):
                 for entry in entries:
                     name = entry.get("name")
-                    if (not isinstance(name, str) or Path(name).name != name or name in self._files
+                    if (not isinstance(name, str) or Path(name).name != name or name in ("", ".", "..", "manifest.json") or name in self._files
                             or not _SHA256.fullmatch(str(entry.get("sha256")))):
                         raise SnapshotCorrupt(f"{path}：檔案清單格式唔啱")
                     self._files[name] = entry
@@ -72,7 +78,7 @@ class SealedSnapshot:
 
     def verify(self) -> bool:
         """單場次用：評分 CSV 同 Logic 全部核實一次。→ 有冇得核實。"""
-        for pattern in ("*Auto_Scoring.csv", "Race_*_Logic.json"):
+        for pattern in ("*Auto_Scoring.csv", "Race_*_Logic.json", "Race_Snapshot_Scope.json"):
             for name in self.names(pattern):
                 self.read(name)
         return self.verified

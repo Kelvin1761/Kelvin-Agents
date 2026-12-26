@@ -249,3 +249,18 @@ def test_archived_then_offloaded_bundle_is_found_through_the_second_marker(tmp_p
     record = inspect(evidence, archive)["records"][0]
     assert record["snapshot_bundle_verified"] is (fault is None)
     assert record["relocated_verified"] == {None: 3, "tampered": 2, "offline": 0}[fault]
+
+
+def test_relocated_meeting_symlink_is_rejected_before_marker_resolution(tmp_path, monkeypatch):
+    from shared_wong_choi import research_prediction_artifacts as artifacts
+    from shared_wong_choi.research_index import ResearchIndexError
+    event = '2026-08-31 Test Track Race 1-1'
+    archive = tmp_path / 'archive'
+    archive.mkdir()
+    target = tmp_path / 'actual'
+    target.mkdir()
+    (archive / event).symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(artifacts, 'prediction_snapshot_dir', lambda *args: tmp_path / 'external')
+    original = tmp_path / 'old' / event / '_prediction_snapshots' / 'version' / 'manifest.json'
+    with pytest.raises(ResearchIndexError):
+        artifacts._relative_candidate(original, event, archive)
