@@ -24,6 +24,7 @@ def _setup(tmp_path, **override):
     csv.write_text("race_number,horse_number,horse_name,ability_score,rank\n"
                    "1,1,A,62.0,1\n1,2,B,58.5,3\n1,3,C,60.0,2\n1,4,D,50.0,4\n", encoding="utf-8")
     D.load_params.cache_clear()
+    D.load_document.cache_clear()
     return M, params, csv
 
 
@@ -107,3 +108,94 @@ def test_tiny_legitimate_win_probability_is_not_a_structural_zero(tmp_path):
     assert 0 < x[4]['win'] < .00005
     assert 0 < x[4]['top3'] < .00005
     assert all(isinstance(i['win'], float) for i in x.values())
+
+
+def _receipt_race(tmp_path, **override):
+    """收據式（K187）：純引擎評分 CSV＋有效收據（收據將 4 號推上首選）。→ (M, csv, official)。"""
+    import datetime as dt
+    sys.path.insert(0, str(BACKEND.parents[1] / ".agents/skills/shared_racing/tests"))
+    import blend_fixture as BF
+    M, _, _ = _setup(tmp_path, **override)
+    folder = tmp_path / "2026-11-26 Randwick Race 1-1"
+    now = dt.datetime(2026, 11, 25, 22, tzinfo=dt.timezone.utc)
+    BF.blended_meeting(folder, now=now, start=now + dt.timedelta(hours=3))
+    return M, folder / "Race_1_Auto_Scoring.csv", BF.R.official(folder, 1)
+
+
+KW = dict(platform="au", race_date="2026-11-26")
+
+
+def test_receipt_race_without_blend_calibration_uses_frozen_win_only(tmp_path):
+    """混合未夠數擬合：獨贏用凍結公式（食收據分），頭三／入位留空；「原有」仍然係純引擎嗰套校準。"""
+    M, csv, official = _receipt_race(tmp_path)
+    scores = [official.score[str(n)] for n in (1, 2, 3, 4)]
+    got = D.race_probabilities(csv, data_root=str(tmp_path), **KW)
+    assert [got[n]["win"] for n in (1, 2, 3, 4)] == pytest.approx(M.blend_win_probs(scores), abs=1e-4)
+    assert all(p["top3"] is None and p["place"] is None and p["basis"] == "frozen_weights" for p in got.values())
+    (csv.parent / "Race_1_Blend_Receipt.json").unlink()
+    plain = D.race_probabilities(csv, data_root=str(tmp_path), **KW)
+    assert not any(k.startswith("engine_") or k == "basis" for p in plain.values() for k in p)
+    assert {n: (p["engine_win"], p["engine_place"]) for n, p in got.items()} == {n: (p["win"], p["place"]) for n, p in plain.items()}
+    assert {p["engine_status"] for p in got.values()} == {"ok"}
+    json.dumps(got, allow_nan=False)
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_blend_calibration_is_used_only_with_its_own_id(tmp_path, ready):
+    M = D._mp()
+    blend = {"status": "ok", "model_id": M.blend_model_id() if ready else M.model_id("au"), "a": .1, "alpha": .05, "gamma": 1.0,
+             "beta_win": .05, "fit_until": "2026-11-20", "n_days": 20, "n_races": 400}
+    M, csv, official = _receipt_race(tmp_path, blend=blend)
+    scores = [official.score[str(n)] for n in (1, 2, 3, 4)]
+    got = D.race_probabilities(csv, data_root=str(tmp_path), **KW)
+    want = M.win_probs(scores, .05) if ready else M.blend_win_probs(scores)
+    assert [got[n]["win"] for n in (1, 2, 3, 4)] == pytest.approx(want, abs=1e-4)
+    assert (got[1]["top3"] is not None) == ready and got[1]["model_id"] == M.blend_model_id()
+
+
+def test_receipt_race_still_shown_when_pure_params_are_missing(tmp_path):
+    """純引擎參數唔可用：混合嗰路照出（凍結獨贏），「原有」寫明 unavailable，唔會攞混合頂上。"""
+    _M, csv, _official = _receipt_race(tmp_path, status="insufficient")
+    got = D.race_probabilities(csv, data_root=str(tmp_path), **KW)
+    assert len(got) == 4
+    assert all(p["engine_status"] == "unavailable" and p["engine_win"] is None and p["engine_place"] is None for p in got.values())
+
+
+@pytest.mark.parametrize("tamper", ["seal", "csv"])
+def test_broken_receipt_falls_back_to_pure_engine(tmp_path, tamper):
+    _M, csv, _official = _receipt_race(tmp_path)
+    receipt = csv.parent / "Race_1_Blend_Receipt.json"
+    if tamper == "seal":
+        doc = json.loads(receipt.read_text(encoding="utf-8"))
+        doc["horses"]["4"]["score"] += 1
+        receipt.write_text(json.dumps(doc), encoding="utf-8")
+    else:                                   # CSV 同收據唔夾（overlay 拒絕）
+        csv.write_text(csv.read_text(encoding="utf-8").replace("62.5", "62.9"), encoding="utf-8")
+    got = D.race_probabilities(csv, data_root=str(tmp_path), **KW)
+    receipt.unlink()
+    assert got and got == D.race_probabilities(csv, data_root=str(tmp_path), **KW)
+    assert not any(k.startswith("engine_") or k == "basis" for p in got.values() for k in p)
+
+
+def test_empty_legacy_blend_columns_add_nothing(tmp_path):
+    _, _, csv = _setup(tmp_path)
+    kw = dict(platform="au", data_root=str(tmp_path), race_date="2026-11-26")
+    plain = json.dumps(D.race_probabilities(csv, **kw))
+    lines = csv.read_text(encoding="utf-8").splitlines()
+    csv.write_text("\n".join([lines[0] + ",model_blend_delta", *(x + "," for x in lines[1:])]) + "\n", encoding="utf-8")
+    assert json.dumps(D.race_probabilities(csv, **kw)) == plain
+
+
+def test_blended_probabilities_read_one_csv_version(tmp_path, monkeypatch):
+    _M, csv, _official = _receipt_race(tmp_path)
+    original = Path.open
+    reads = []
+    def once(path, *args, **kwargs):
+        if path == csv:
+            reads.append(path)
+            if len(reads) > 1:
+                raise FileNotFoundError('file replaced')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'open', once)
+    assert D.race_probabilities(csv, 'au', str(tmp_path), '2026-11-26')[1]['basis'] == 'frozen_weights'
+    assert len(reads) == 1

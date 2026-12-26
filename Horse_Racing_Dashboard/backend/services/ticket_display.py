@@ -99,6 +99,8 @@ def _au_dist(field, fit, day, mid):
 
     ids = sorted(field)
     probs = [field[i]["model_probability"] for i in ids]
+    if any(p["top3"] is None for p in probs):
+        raise ValueError("blend calibration not ready")
     if not all(p["model_id"] == mid and p["field_n"] == len(ids)
                and date.fromisoformat(p["fit_until"]) < date.fromisoformat(day) for p in probs):
         raise ValueError("model or field changed")
@@ -406,6 +408,12 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                                 continue
                         race.pop("au_exotic_shadow", None)
                         race["ticket_preview"] = {"unavailable": True, "notice": "awaiting_fit"}
+                        continue
+                    if race.get("model_blend"):
+                        # 組合折扣參數用純引擎機率擬合，唔可以直接套混合機率：預覽暫停，獨立封存嘅紙上組合照留
+                        if race.get("au_exotic_shadow"):
+                            _au_quotes(race["au_exotic_shadow"], field)
+                        race["ticket_preview"] = {"unavailable": True, "notice": "blend_uncalibrated"}
                         continue
                     dist = _au_dist(field, fit, day, mid)
                 race["ticket_preview"] = _attach_prices(

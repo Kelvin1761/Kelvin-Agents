@@ -35,13 +35,24 @@ def _mp():
 
 
 @lru_cache(maxsize=4)
-def load_params(platform: str, data_root: Optional[str] = None) -> Optional[dict]:
-    """→ 可以用嘅參數，或者 None（附原因喺 `last_reason`）。"""
+def load_document(platform: str, data_root: Optional[str] = None) -> Optional[dict]:
+    """成份校準檔（唔理純引擎 status）；讀唔到 = None。混合嗰格（`blend`）由呢度攞。"""
     try:
         M = _mp()
         root = Path(data_root) if data_root else M.default_root(platform)
-        params = json.loads((root / M.OUTPUT_NAMES[platform]).read_text(encoding="utf-8"))
-        if params.get("status") != "ok" or params.get("model_id") != M.model_id(platform):
+        doc = json.loads((root / M.OUTPUT_NAMES[platform]).read_text(encoding="utf-8"))
+        return doc if isinstance(doc, dict) else None
+    except Exception:  # noqa: BLE001 — 顯示層：讀唔到就唔顯示，唔可以令 deploy 死
+        return None
+
+
+@lru_cache(maxsize=4)
+def load_params(platform: str, data_root: Optional[str] = None) -> Optional[dict]:
+    """→ 可以用嘅純引擎參數，或者 None。"""
+    try:
+        M = _mp()
+        params = load_document(platform, data_root)
+        if not params or params.get("status") != "ok" or params.get("model_id") != M.model_id(platform):
             return None
         if not _valid_fit(params, M, win=True):
             return None
@@ -57,40 +68,75 @@ def _valid_fit(params, model, *, win=False):
             and all(type(params.get(k)) in (int, float) and math.isfinite(params[k]) for k in fields))
 
 
-def _abilities(csv_path: Path, expected=None) -> dict[int, float]:
+def _abilities(rows, expected=None) -> dict[int, float]:
+    """{馬號: 分}；`expected`（頁面已解析嘅馬）唔夾就 {}。"""
     out: dict[int, float] = {}
-    with csv_path.open(encoding="utf-8-sig", newline="") as fh:
-        for row in csv.DictReader(fh):
-            try:
-                number = float(row["horse_number"])
-                score = float(row["ability_score"])
-                if not number.is_integer() or number <= 0 or int(number) in out or not math.isfinite(score):
-                    return {}
-                if expected is not None:
-                    horse = expected.get(int(number))
-                    if not horse or str(horse["horse_name"]).casefold().strip() != row["horse_name"].casefold().strip():
-                        return {}
-                    if (abs(float(horse["ability_score"]) - score) > .050001
-                            or int(horse["rank"]) != int(row["rank"])):
-                        return {}
-                out[int(number)] = score
-            except (TypeError, ValueError, KeyError):
+    for row in rows:
+        try:
+            number = float(row["horse_number"])
+            score = float(row["ability_score"])
+            if not number.is_integer() or number <= 0 or int(number) in out or not math.isfinite(score):
                 return {}
+            if expected is not None:
+                horse = expected.get(int(number))
+                if not horse or str(horse["horse_name"]).casefold().strip() != row["horse_name"].casefold().strip():
+                    return {}
+                if (abs(float(horse["ability_score"]) - score) > .050001
+                        or int(horse["rank"]) != int(row["rank"])):
+                    return {}
+            out[int(number)] = score
+        except (TypeError, ValueError, KeyError):
+            return {}
     return out
 
 
-def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional[str] = None, race_date: Optional[str] = None, *, expected=None) -> dict[int, dict]:
-    """→ {馬號: {top3, win, fit_until, n_days, model_id}}；唔符合條件 = {}。"""
-    params = load_params(platform, data_root)
-    if not params or not Path(csv_path).exists():
-        return {}
+def _official(csv_path: Path, platform: str):
+    """呢場有冇有效混合收據（`blend_receipt.official`）；冇 / HKJC = None。"""
+    import re
+    m = re.fullmatch(r"Race_(\d+)_Auto_Scoring\.csv", Path(csv_path).name)
+    if platform != "au" or not m:
+        return None
+    _mp()                                        # 放好共用 scripts 路徑
+    import blend_receipt
+    folder = Path(csv_path).parent
+    return blend_receipt.official(folder, int(m.group(1))) if blend_receipt.has_receipts(folder) else None
+
+
+def _pure_ok(params, race_date) -> bool:
     try:
-        if date.fromisoformat(params.get("fit_until") or "") >= date.fromisoformat(race_date or ""):
-            return {}
+        return bool(params) and date.fromisoformat(params.get("fit_until") or "") < date.fromisoformat(race_date or "")
     except (TypeError, ValueError):
+        return False
+
+
+def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional[str] = None, race_date: Optional[str] = None, *, expected=None) -> dict[int, dict]:
+    """→ {馬號: {top3, win, fit_until, n_days, model_id}}；唔符合條件 = {}。
+
+    先由 `official()` 決定有冇混合：有 = 混合嗰路（唔經純引擎參數 status）；純引擎參數缺失只令
+    `engine_win`／`engine_place` 變 unavailable。冇收據 = 原有純引擎路，結果同以前一樣。"""
+    if not Path(csv_path).exists():
         return {}
     try:
-        ab = _abilities(Path(csv_path), expected=expected)
+        official = _official(csv_path, platform)
+    except Exception:  # noqa: BLE001 — 顯示層：收據讀唔到 = 照純引擎
+        official = None
+    params = load_params(platform, data_root)
+    if official is None and not _pure_ok(params, race_date):
+        return {}
+    try:
+        with Path(csv_path).open(encoding="utf-8-sig", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        if official is not None:
+            import blend_receipt
+            try:
+                published = blend_receipt.overlay(rows, official)
+            except ValueError:
+                official, published = None, rows       # CSV 同收據唔夾 = 照純引擎
+                if not _pure_ok(params, race_date):
+                    return {}
+        else:
+            published = rows
+        ab = _abilities(published, expected=expected)
     except (ValueError, OSError, TypeError, csv.Error, OverflowError):
         return {}
     if expected is not None and set(ab) != set(expected):
@@ -98,8 +144,47 @@ def race_probabilities(csv_path: Path, platform: str = "au", data_root: Optional
     if len(ab) < 2:
         return {}
     nums = sorted(ab)
-    raws = [ab[n] for n in nums]
-    return calibrated(nums, raws, params, platform, race_date)
+    if official is None:
+        return calibrated(nums, [ab[n] for n in nums], params, platform, race_date)
+    # 混合排名：已發佈分用混合自己嗰套校準，「原有」用純引擎嗰套，兩套唔會撈埋。
+    out = _blend_probabilities(nums, [ab[n] for n in nums], load_document(platform, data_root) or {}, platform, race_date)
+    engine = _abilities(rows)
+    pure = (calibrated(nums, [engine[n] for n in nums], params, platform, race_date)
+            if _pure_ok(params, race_date) and set(engine) == set(ab) else {})
+    for n, p in out.items():
+        # 計唔到「原有」就寫明唔可用；頁面唔准攞混合機率頂上
+        p.update(engine_status="ok" if pure else "unavailable",
+                 engine_win=pure[n]["win"] if pure else None, engine_place=pure[n]["place"] if pure else None)
+    return out
+
+
+def _blend_probabilities(nums, raws, params, platform, race_date):
+    """有得用嘅混合校準就用；未夠賽日 = 獨贏用凍結公式，頭三同入位留空（冇校準唔估）。"""
+    M = _mp()
+    try:
+        blend = params.get("blend") or {}
+        if blend.get("model_id") == M.blend_model_id():
+            out = _calibrated(nums, raws, blend, platform, race_date, expected_id=blend["model_id"])
+            if out:
+                return out
+        from au_racing_engine.market_reference import places_paid
+        win = [float(v) for v in M.blend_win_probs(raws)]
+        if not all(math.isfinite(v) and 0 <= v <= 1 for v in win):
+            return {}
+        return {n: {"top3": None, "win": _published(w), "place": None, "places_paid": places_paid(len(nums)),
+                    "basis": "frozen_weights", "fit_until": None, "n_days": blend.get("n_days") or 0,
+                    "n_races": blend.get("n_races") or 0, "model_id": M.blend_model_id(), "field_n": len(nums),
+                    "experiment": "EXP-20261224-61"} for n, w in zip(nums, win)}
+    except (OSError, KeyError, TypeError, AttributeError, ValueError, ArithmeticError, ImportError):
+        return {}
+
+
+def _published(value):
+    value = float(value)
+    rounded = round(value, 4)
+    # The joint distribution needs a strictly positive mass. Do not
+    # manufacture a zero or a guaranteed winner at the rounding boundary.
+    return value if rounded in (0, 1) else rounded
 
 
 def calibrated(nums, raws, params, platform, race_date):
@@ -110,10 +195,10 @@ def calibrated(nums, raws, params, platform, race_date):
         return {}
 
 
-def _calibrated(nums, raws, params, platform, race_date):
+def _calibrated(nums, raws, params, platform, race_date, expected_id=None):
     M = _mp()
     if (platform not in ("au", "hkjc") or not _valid_fit(params, M, win=True)
-            or params.get("model_id") != M.model_id(platform)
+            or params.get("model_id") != (expected_id or M.model_id(platform))
             or any(type(v) is not int or v <= 0 for v in nums)
             or any(isinstance(v, bool) for v in raws)):
         return {}
@@ -156,15 +241,8 @@ def _calibrated(nums, raws, params, platform, race_date):
         pass
     if not all(0 <= p <= 1 for seq in (win, top3, place) for p in seq if p is not None):
         return {}
-    def published(value):
-        value = float(value)
-        rounded = round(value, 4)
-        # The joint distribution needs a strictly positive mass. Do not
-        # manufacture a zero or a guaranteed winner at the rounding boundary.
-        return value if rounded in (0, 1) else rounded
-
-    return {n: {"top3": published(t), "win": published(w),
-                "place": published(p) if p is not None and p >= w else None,
+    return {n: {"top3": _published(t), "win": _published(w),
+                "place": _published(p) if p is not None and p >= w else None,
                 "places_paid": paid, **meta}
             for n, t, w, p in zip(nums, top3, win, place)}
 

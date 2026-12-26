@@ -1636,7 +1636,7 @@ def autopsy_meeting(platform: str, meeting_dir: Path | str) -> dict[str, Any]:
         }
 
     core = _core()
-    preds = core.load_prediction_rows(snapshot_dir, platform)
+    preds = core.official_prediction_rows(snapshot_dir, platform)   # 賽後剖析跟已發佈排名
     labels = _labels(platform)
 
     logic_cache: dict[int, dict[str, Any] | None] = {}
