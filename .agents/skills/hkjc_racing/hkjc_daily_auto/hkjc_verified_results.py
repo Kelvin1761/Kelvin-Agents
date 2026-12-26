@@ -6,7 +6,7 @@
 - 逐場：檔案自己寫嘅日期／場地／場號、provisional、平頭馬次序、頭三名齊、
   全場馬號馬名同排位表一致（退出馬除外）。
 - 全日：場數以排位表為準（有 Extraction_Readiness.json 就要對得上），每場都要過。
-- 多份檔（原件、補抓版本、資料庫）：已過驗證嘅同一場，名次一定要一樣；
+- 多份檔（原件、補抓版本、資料庫；本機冇原件先加賽日資料夾內 full_day_results.json）：已過驗證嘅同一場，名次一定要一樣；
   幾份都完整就用最新本地補抓版，本地冇完整版先用資料庫。
 
 資料夾名只用嚟「搵檔」，唔當賽果身份；身份只認檔案自己寫嘅。
@@ -226,7 +226,11 @@ def load_verified_results(day, venue, *, root=None, meeting_dir=None, db_roots=N
         originals = sorted(meeting_dir.glob(RESULTS_GLOB))
         if len(originals) > 1:
             return result(CONFLICT, f"資料夾有多份原件：{[p.name for p in originals]}")
-        files = [*originals, *_versions(meeting_dir.glob(VERSION_GLOB)), *_db_files(meeting_dir, day, db_roots)]
+        # 本機冇原件、只得 full_day_results.json（舊流程直接寫喺賽日資料夾）：當資料庫檔一樣核對；
+        # 有原件就唔理佢（原件先係正式來源）
+        local_db = [meeting_dir / DB_NAME] if not originals and (meeting_dir / DB_NAME).is_file() else []
+        files = [*originals, *_versions(meeting_dir.glob(VERSION_GLOB)), *local_db,
+                 *_db_files(meeting_dir, day, db_roots)]
     if not files:
         return result(INCOMPLETE, NO_RESULTS)
     try:

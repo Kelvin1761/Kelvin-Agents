@@ -152,3 +152,41 @@ def test_database_rejects_multiple_sources(tmp_path, monkeypatch):
     (folder / '2026-09-05_ShaTin_全日賽果.json').write_text('{}')
     out = db.sync_meeting_results(folder)
     assert out['status'] == 'conflict' and '多份' in out['reason']
+
+
+def test_corrupt_local_result_is_not_reported_as_stored(tmp_path, monkeypatch):
+    # 新規則：讀唔到嘅賽果回 conflict status，唔拋錯，亦唔入庫。
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: tmp_path / 'db')
+    folder = _meeting(tmp_path, '2026-09-06_ShaTin')
+    next(folder.glob('*全日賽果.json')).write_text('{')
+    out = db.sync_meeting_results(folder)
+    assert out['status'] == 'conflict' and out['copied'] == 0
+    assert not (tmp_path / 'db').exists()
+
+
+def test_canonical_result_without_local_copy_is_already_present(tmp_path, monkeypatch):
+    root = tmp_path / 'db'
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: root)
+    folder = _meeting(tmp_path, '2026-09-06_ShaTin')
+    local = folder / '2026-09-06_ShaTin_全日賽果.json'
+    target = root / 'hkjc results 2026 27' / '2026-09-06' / 'full_day_results.json'
+    target.parent.mkdir(parents=True)
+    target.write_bytes(local.read_bytes())
+    local.unlink()
+    assert db.sync_meeting_results(folder)['status'] == 'already_present'
+    # 新規則：資料庫檔損壞回 conflict status，唔拋錯，亦唔另存。
+    target.write_text('{')
+    out = db.sync_meeting_results(folder)
+    assert out['status'] == 'conflict' and out['copied'] == 0
+    assert sorted(p.name for p in target.parent.iterdir()) == ['full_day_results.json']
+
+
+def test_local_canonical_copy_must_be_imported(tmp_path, monkeypatch):
+    root = tmp_path / 'db'
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: root)
+    meeting = tmp_path / '2026-09-06_ShaTin'
+    local = official_meeting(meeting, {2: ROWS}, name='full_day_results.json')
+    assert db.sync_meeting_results(meeting)['status'] == 'ok'
+    stored = root / 'hkjc results 2026 27' / '2026-09-06' / 'full_day_results.json'
+    assert stored.read_bytes() == local.read_bytes()
+    assert db.sync_meeting_results(meeting)['status'] == 'already_present'
