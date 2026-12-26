@@ -555,3 +555,24 @@ def test_failed_prediction_blocks_mirror_and_betting_in_both_batches(tmp_path, m
     assert finish.call_args.args[2] and dashboard.call_args.kwargs["skip_deploy"]
     mirror.assert_not_called()
     bets.assert_not_called()
+
+
+def test_partial_rescore_reuses_existing_receipt_and_seals_new_race(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    for number in (2, 3):
+        for path in list(folder.glob('*Race*1*')):
+            if path.is_file():
+                (folder / path.name.replace('Race_1', f'Race_{number}').replace('Race 1', f'Race {number}')).write_bytes(path.read_bytes())
+    (folder / schedule.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': 2100000000, '2': 2100000001, '3': 2100000002}}))
+    log.data['per_race_refreshed'][folder.name] = [2]
+    assert schedule.step_prediction_evidence(log, [folder], early=True)
+    original = log._refresh_seals[(folder, 2)]
+    log.data['per_race_refreshed'][folder.name] = [2, 3]
+    assert schedule.step_prediction_evidence(log, [folder])
+    receipts = log.data['steps'][-1]['meetings']
+    assert receipts[0] == {**original, 'reused': True}
+    assert len(receipts) == 2 and record.call_count == 2
+    snapshots = [call.kwargs['snapshot'] for call in record.call_args_list]
+    assert all(not (snapshot / 'Race_1_Auto_Scoring.csv').exists() for snapshot in snapshots)
+    assert (snapshots[0] / 'Race_2_Auto_Scoring.csv').exists()
+    assert (snapshots[1] / 'Race_3_Auto_Scoring.csv').exists()

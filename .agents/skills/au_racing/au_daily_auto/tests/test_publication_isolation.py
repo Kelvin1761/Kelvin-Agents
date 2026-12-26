@@ -888,3 +888,147 @@ def test_progressive_shadow_publish_uses_separate_evidence_dir_and_isolates_miss
     assert missing_log.data['cloudflare_deployment']['verified']['ok'] is True
     assert missing_log.data['au_race_versions_shadow']['errors'] == 1
     assert au_race_versions.RaceVersions(missing_db).get_published(meeting.name, 1) is None
+
+
+def test_morning_new_meeting_keeps_all_races_after_odds_rescore(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    monkeypatch.setattr(S, 'step_refresh_active', lambda *a, **k: [])
+    monkeypatch.setattr(S, 'step_race_start_times', lambda *a: None)
+    monkeypatch.setattr(S, 'step_analyse_next_day', lambda *a, **k: [folder])
+    def fill(log, folders, today):
+        log.data['per_race_refreshed'] = {folder.name: [3]}
+        return True
+    monkeypatch.setattr(S, 'refresh_fill_today_odds', fill)
+    monkeypatch.setattr(S, 'race_numbers', lambda f: [1, 2, 3])
+    monkeypatch.setattr(S, '_race_is_future', lambda *a: True)
+    evidence = Mock(return_value=True)
+    monkeypatch.setattr(S, 'step_prediction_evidence', evidence)
+    monkeypatch.setattr(S, 'step_dashboard', lambda *a, **k: True)
+    for name in ('step_exotic_shadow', 'step_mirror_reports', 'push_run_summary', 'push_betting'):
+        monkeypatch.setattr(S, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=False,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    S.run_morning(log, args, S.date(2026, 10, 24))
+    assert log.data['per_race_refreshed'][folder.name] == [1, 2, 3]
+    assert evidence.call_args.args[1] == [folder]
+
+
+def test_morning_existing_meeting_keeps_only_rescored_races(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    def refresh(log, *args, **kwargs):
+        log.data['per_race_refreshed'] = {folder.name: [2]}
+        return [folder]
+    def analyse(log, *args, **kwargs):
+        log.meeting(folder.name, 'skipped_already_analysed')
+        return [folder]
+    def fill(log, *args):
+        log.data['per_race_refreshed'][folder.name].append(3)
+        return True
+    monkeypatch.setattr(S, 'step_refresh_active', refresh)
+    monkeypatch.setattr(S, 'step_analyse_next_day', analyse)
+    monkeypatch.setattr(S, 'refresh_fill_today_odds', fill)
+    monkeypatch.setattr(S, 'race_numbers', lambda f: [1, 2, 3])
+    monkeypatch.setattr(S, '_race_is_future', lambda *a: True)
+    monkeypatch.setattr(S, 'step_prediction_evidence', lambda *a, **k: True)
+    monkeypatch.setattr(S, 'step_dashboard', lambda *a, **k: True)
+    for name in ('step_race_start_times', 'step_exotic_shadow', 'step_mirror_reports', 'push_run_summary', 'push_betting'):
+        monkeypatch.setattr(S, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=False,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    S.run_morning(log, args, S.date(2026, 10, 24))
+    assert log.data['per_race_refreshed'][folder.name] == [2, 3]
+
+
+def test_morning_existing_unpublished_without_refresh_seals_all_races(tmp_path, monkeypatch):
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    monkeypatch.setattr(S, 'step_refresh_active', lambda *a, **k: [])
+    def analyse(log, *args, **kwargs):
+        log.meeting(folder.name, 'skipped_already_analysed')
+        return [folder]
+    monkeypatch.setattr(S, 'step_analyse_next_day', analyse)
+    monkeypatch.setattr(S, 'refresh_fill_today_odds', lambda *a: True)
+    monkeypatch.setattr(S, 'race_numbers', lambda f: [1, 2, 3])
+    monkeypatch.setattr(S, '_race_is_future', lambda *a: True)
+    evidence = Mock(return_value=True)
+    monkeypatch.setattr(S, 'step_prediction_evidence', evidence)
+    monkeypatch.setattr(S, 'step_dashboard', lambda *a, **k: True)
+    for name in ('step_race_start_times', 'step_exotic_shadow', 'step_mirror_reports', 'push_run_summary', 'push_betting'):
+        monkeypatch.setattr(S, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=False,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    S.run_morning(log, args, S.date(2026, 10, 24))
+    assert log.data['per_race_refreshed'][folder.name] == [1, 2, 3]
+    assert evidence.call_args.args[1] == [folder]
+
+
+def test_refresh_calls_early_publish_after_earliest_venue(tmp_path, monkeypatch):
+    first, earliest, later = folders(tmp_path, 'Alpha', 'Beta', 'Gamma')
+    for folder, hour in [(first, 14), (earliest, 12), (later, 15)]:
+        (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': f'2099-10-24T{hour}:00:00+11:00'}}))
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    monkeypatch.setattr(S, 'dashboard_au_meetings', lambda *a: [dict(date='2026-10-24', venue=f.name, key=f.name) for f in (first, earliest, later)])
+    monkeypatch.setattr(S, 'find_meeting_dir', lambda day, venue: tmp_path / venue)
+    monkeypatch.setattr(S, 'api_next_events', lambda *a: [])
+    monkeypatch.setattr(S, 'events_by_day', lambda *a: {})
+    def refresh(log, folder, api):
+        log.data.setdefault('per_race_refreshed', {})[folder.name] = [1]
+        return True
+    monkeypatch.setattr(S, 'refresh_one_meeting', refresh)
+    monkeypatch.setattr(S, 'step_prediction_evidence', lambda *a, **k: True)
+    seen = []
+    S.step_refresh_active(log, S.date(2026, 10, 24), early_publish=lambda fs: seen.append(list(fs)))
+    assert seen == [[first, earliest]]
+
+
+def test_early_publication_isolates_validation_and_deployment(tmp_path, monkeypatch):
+    import contextlib
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1]}
+    log.data['races_updated'] = [{'meeting': folder.name}]
+    log._refresh_seals[(folder, 1)] = {'snapshot': 'sealed'}
+    monkeypatch.setattr(S, '_check_refresh_cutoffs', lambda log: True)
+    monkeypatch.setattr(S, 'publication_lock', contextlib.nullcontext)
+    def publish(early, meetings, archived, **kwargs):
+        assert early is not log and early._early_publication is True
+        assert kwargs == {'recover_unpublished': False, 'isolate_failures': True}
+        early.data['dashboard_validation'] = {'odds_not_open': [folder.name]}
+        early.data['cloudflare_deployment'] = {'ok': True}
+        return True
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    S._early_morning_publish(log, [folder], S.date(2026, 10, 24))
+    assert log.data['dashboard_validation'] is None
+    assert log.data['cloudflare_deployment'] is None
+    assert json.loads((tmp_path / 'run-early.json').read_text())['cloudflare_deployment']['ok']
+
+
+def test_early_publication_skips_if_lock_busy(tmp_path, monkeypatch):
+    import contextlib
+    folder = folders(tmp_path, 'Alpha')[0]
+    log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1]}
+    log._refresh_seals[(folder, 1)] = {'snapshot': 'sealed'}
+    monkeypatch.setattr(S, '_check_refresh_cutoffs', lambda log: True)
+    @contextlib.contextmanager
+    def busy():
+        raise TimeoutError('busy')
+        yield
+    monkeypatch.setattr(S, 'publication_lock', busy)
+    publish = Mock()
+    monkeypatch.setattr(S, 'step_dashboard', publish)
+    S._early_morning_publish(log, [folder], S.date(2026, 10, 24))
+    publish.assert_not_called()
+    assert json.loads((tmp_path / 'run-early.json').read_text())['errors']
+    assert not log.data['errors']
+
+
+def test_early_dashboard_does_not_freeze_refund_pick(snapshot_fixture, tmp_path, monkeypatch):
+    log, _ = snapshot_fixture
+    log._early_publication = True
+    refund = Mock()
+    monkeypatch.setattr(S, 'step_refund_pick', refund)
+    assert S.step_dashboard(log, folders(tmp_path, 'Alpha'), [], recover_unpublished=False, isolate_failures=True)
+    refund.assert_not_called()

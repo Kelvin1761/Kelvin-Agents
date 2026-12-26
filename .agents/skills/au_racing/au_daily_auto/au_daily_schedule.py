@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import csv
 import fcntl
 import hashlib
@@ -84,7 +85,7 @@ if str(SHARED_RACING_SCRIPTS) not in sys.path:
 from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
-from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
+from shared_wong_choi.dashboard_publish_lock import publication_lock, serialized_publication  # noqa: E402
 from shared_wong_choi.dashboard_payload_digest import dashboard_digest, payload_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
@@ -4015,7 +4016,7 @@ MATERIAL_FIELDS = ("going", "scratchings", "jockeys", "barriers", "field_size")
 
 
 def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
-                        rounds: int = 1, round_gap: int = 420) -> list[Path]:
+                        rounds: int = 1, round_gap: int = 420, early_publish=None) -> list[Path]:
     """重新確認 live dashboard 上每個場次嘅最新資料，有實質變動先重新評分。"""
     runlog.step("refresh-active", "start")
     # 同 review 一樣，準則係「而家掛喺 dashboard」而唔係 folder 日期 ——
@@ -4045,6 +4046,24 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
     if not folders:
         runlog.step("refresh-active", "nothing-to-do")
         return []
+
+    starts = []
+    if early_publish is not None:
+        for folder in folders:
+            if not folder.name.startswith(today.isoformat()):
+                continue
+            try:
+                table = json.loads((folder / RACE_START_TIMES_FILE).read_text(encoding="utf-8"))
+                abandoned = {str(n) for n in table.get("abandoned", [])}
+                for number, raw in table["races"].items():
+                    start = _parse_start_timestamp(raw)
+                    if str(number) not in abandoned and start and _race_start_status(folder, int(number)) == "future":
+                        starts.append((start, folder))
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+    earliest = min(starts, key=lambda item: item[0])[1] if starts else None
+    earliest_done = False
+    early_attempted = False
 
     events = api_next_events(runlog)
     api = events_by_day(events)
@@ -4086,6 +4105,14 @@ def step_refresh_active(runlog: RunLog, today: date, *, max_meetings: int = 0,
                         step_prediction_evidence(runlog, [folder], early=True)
                     except Exception as exc:  # Final publication gate remains mandatory.
                         runlog.warn(f"{folder.name} 即時留證未完成，發佈前再核對（{type(exc).__name__}）")
+            if folder == earliest:
+                earliest_done = True
+            if earliest_done and updated and not early_attempted:
+                early_attempted = True
+                try:
+                    early_publish(list(updated))
+                except Exception as exc:  # Early publication must never stop the normal run.
+                    runlog.warn(f"中途發佈失敗：{type(exc).__name__}: {exc}")
         if len(still) == len(remaining):
             dry_rounds += 1
             gap = min(int(gap * 1.6), 1800)
@@ -5501,7 +5528,8 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         return False
 
     _merge_meeting_scoring_csv(folder, updated_races=set(updated_races))
-    runlog.data.setdefault("per_race_refreshed", {})[folder.name] = list(updated_races)
+    per_race = runlog.data.setdefault("per_race_refreshed", {})
+    per_race[folder.name] = sorted(set(per_race.get(folder.name, ())) | set(updated_races))
 
     if field_rebuilt and rescore_races:
         reason = f"field-level change: {', '.join(field_changed)} + rescore"
@@ -6130,11 +6158,21 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
 def deploy_dashboard(runlog: RunLog, snapshot: Path, archived: list[str] | None = None) -> dict:
     """發佈。retry 3 次（build / wrangler 都會有暫時性失敗）。"""
     last = ""
-    for attempt in range(1, 4):
+    attempts = 1 if getattr(runlog, "_early_publication", False) is True else 3
+    for attempt in range(1, attempts + 1):
         rc, out = run_cmd(["/bin/bash", str(DEPLOY_SH)], cwd=DASHBOARD_DIR,
                           timeout=3600,
                           env={"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot),
                                "WC_DASHBOARD_ARCHIVED_AU": json.dumps(archived or [])})
+        if getattr(runlog, "_early_publication", False) is True:
+            for line in (out or "").splitlines():
+                try:
+                    timing = json.loads(line)
+                    if isinstance(timing, dict) and timing.get("stage") in {"snapshot_generation", "wrangler"}:
+                        runlog.step("early-deploy-timing", str(timing.get("status")),
+                                    stage=timing["stage"], elapsed_s=timing.get("elapsed_s"))
+                except (ValueError, TypeError):
+                    pass
         active = re.search(r"Active meetings only:\s*(\d+)", out or "")
         url = re.search(r"(https://[0-9a-f]+\.wongchoi-dashboard\.pages\.dev)", out or "")
         commit = re.search(r"Commit Hash:\s*(\S+)", out or "")
@@ -6155,8 +6193,9 @@ def deploy_dashboard(runlog: RunLog, snapshot: Path, archived: list[str] | None 
         if rc == 77:
             return {"ok": False, "attempts": attempt, "detail": last, "error_class": "auth"}
         runlog.retry("deploy", attempt, last)
-        time.sleep(20 * attempt)
-    return {"ok": False, "attempts": 3, "detail": last}
+        if attempt < attempts:
+            time.sleep(20 * attempt)
+    return {"ok": False, "attempts": attempts, "detail": last}
 
 
 def verify_live(runlog: RunLog, expect_present: list[str],
@@ -6313,7 +6352,8 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
     runlog.step("dashboard", "start", merge=len(meeting_dirs),
                 archived=len(archived_names))
     expect_absent = [archive_dashboard_key(name) for name in archived_names]
-    step_refund_pick(runlog)   # 每條出版路徑都經呢度；輸出由 au_refund_export 直接讀場次資料夾
+    if getattr(runlog, "_early_publication", False) is not True:
+        step_refund_pick(runlog)
 
     # `build_snapshot` 會主動補入本機已分析但未發佈嘅場次，所以 gate 一定要食佢
     # 最終實際合併嘅名單。以前 skip-refresh 傳入 []，gate 就檢查 0 個場次並通過，
@@ -6375,8 +6415,11 @@ def step_dashboard(runlog: RunLog, meeting_dirs: list[Path],
 
     payload = json.loads(snapshot.read_text(encoding="utf-8"))
     expect_present = [f"{m['date']}|{m['venue']}" for m in payload.get("meetings") or []]
+    verify_started = time.monotonic()
     verified = verify_live(runlog, expect_present, expect_absent,
                            min_generated_at=runlog.data["started_at"])
+    if getattr(runlog, "_early_publication", False) is True:
+        runlog.step("early-verify-timing", "done", elapsed_s=round(time.monotonic() - verify_started, 3))
     if SHADOW_ONLY and verified.get("ok"):
         try:
             if _shadow_live_matches_deployment(result.get("shadow_payload_sha256")):
@@ -7439,11 +7482,49 @@ def run_evening(runlog: RunLog, args, review_day: date) -> int:
     return finish_run(runlog, ok, temporary)
 
 
+def _early_morning_publish(runlog: RunLog, meetings: list[Path], today: date) -> None:
+    """Attempt a separate, non-blocking publication without changing the final run."""
+    early = RunLog("morning-early", today,
+                   runlog.path.with_name(runlog.path.stem + "-early.json"), notify=False)
+    early._early_publication = True
+    early._refresh_attempts = set(runlog._refresh_attempts)
+    early._refresh_seals = copy.deepcopy(runlog._refresh_seals)
+    early._pending_refresh_seals = copy.deepcopy(runlog._pending_refresh_seals)
+    for key in ("per_race_refreshed", "au_shadow_receipts", "races_updated"):
+        early.data[key] = copy.deepcopy(runlog.data.get(key, {} if key == "per_race_refreshed" else []))
+    try:
+        for folder in meetings:
+            races = early.data["per_race_refreshed"].get(folder.name) or []
+            if not races or any((folder, int(race)) not in early._refresh_seals for race in races):
+                early.error("early-publication", f"{folder.name}: 逐場封印未齊")
+                return
+        if not _check_refresh_cutoffs(early):
+            return
+        previous = os.environ.get("WC_DASHBOARD_PUBLICATION_LOCK_TIMEOUT")
+        os.environ["WC_DASHBOARD_PUBLICATION_LOCK_TIMEOUT"] = "0"
+        started = time.monotonic()
+        try:
+            with publication_lock():
+                early.step("early-lock", "acquired", wait_seconds=round(time.monotonic() - started, 3))
+                ok = step_dashboard(early, meetings, [], recover_unpublished=False, isolate_failures=True)
+                early.step("early-publication", "ok" if ok else "failed")
+        finally:
+            if previous is None:
+                os.environ.pop("WC_DASHBOARD_PUBLICATION_LOCK_TIMEOUT", None)
+            else:
+                os.environ["WC_DASHBOARD_PUBLICATION_LOCK_TIMEOUT"] = previous
+    except Exception as exc:  # Independent record; final run still has its own gates.
+        early.error("early-publication", f"{type(exc).__name__}: {exc}")
+    finally:
+        runlog.step("early-publication", "attempted", record=str(early.path))
+
+
 def run_morning(runlog: RunLog, args, today: date) -> int:
     temporary = False
     updated: list[Path] = []
     archived: list[str] = []
     filled: list[Path] = []
+    already_analysed: set[str] = set()
 
     step_au_tabicl_paper_health(runlog)
 
@@ -7480,10 +7561,13 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
                     rebuilding=[f.name for f in updated])
     else:
         try:
+            early_kwargs = {}
+            if not args.skip_analysis and not args.skip_deploy:
+                early_kwargs["early_publish"] = lambda meetings: _early_morning_publish(runlog, meetings, today)
             updated = step_refresh_active(runlog, today,
                                           max_meetings=args.max_meetings,
                                           rounds=args.rounds,
-                                          round_gap=args.round_gap)
+                                          round_gap=args.round_gap, **early_kwargs)
         except TemporaryFailure as exc:
             runlog.error("refresh-active", f"暫時性：{exc}")
             temporary = True
@@ -7492,11 +7576,14 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
     # 會即刻 `skipped_already_analysed`，所以冇新嘢做嗰陣成本近乎零。
     if not args.skip_analysis and not args.skip_refresh:
         try:
+            meeting_log_start = len(runlog.data["meetings_processed"])
             filled = step_analyse_next_day(runlog, today,
                                            max_meetings=args.max_meetings,
                                            rounds=args.rounds,
                                            round_gap=args.round_gap,
                                            target_day=today.isoformat())
+            already_analysed = {entry["meeting"] for entry in runlog.data["meetings_processed"][meeting_log_start:]
+                                if entry["status"] == "skipped_already_analysed"}
             for folder in filled:
                 if folder not in updated:
                     updated.append(folder)
@@ -7512,7 +7599,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
 
     per_race = runlog.data.setdefault("per_race_refreshed", {})
     for folder in filled:
-        per_race.setdefault(folder.name, race_numbers(folder))
+        if folder.name not in already_analysed or not per_race.get(folder.name):
+            per_race[folder.name] = sorted(set(per_race.get(folder.name, ())) | set(race_numbers(folder)))
     evidence_meetings = []
     for folder in updated:
         races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]

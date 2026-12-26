@@ -315,6 +315,7 @@ def test_mixed_meeting_per_race_refresh_preserves_started_sha256_merges_csv_and_
     old_snap_before = {p.name: _sha(p) for p in old_snap.iterdir()}
 
     log = S.RunLog('morning', date(2026, 8, 5), tmp_path / 'run.json', notify=False)
+    log.data['per_race_refreshed'] = {folder.name: [1]}
     live = {
         1: {'going': 'Good 4', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
         2: {'going': 'Good 4', 'field': ['1'], 'jockeys': {'1': 'Fixture Rider'}, 'barriers': {'1': '1'}},
@@ -346,7 +347,7 @@ def test_mixed_meeting_per_race_refresh_preserves_started_sha256_merges_csv_and_
     ]
     # 4. Pure started skip is NOT partial -> finish_run returns EXIT_OK
     assert not any(m.get('status') == 'refresh_deferred' for m in log.data['meetings_processed'])
-    assert log.data['per_race_refreshed'][folder.name] == [2]
+    assert log.data['per_race_refreshed'][folder.name] == [1, 2]
     with patch.object(S, 'close_browser'):
         assert S.finish_run(log, dashboard_ok=True, hard_temporary=False) == S.EXIT_OK
 
