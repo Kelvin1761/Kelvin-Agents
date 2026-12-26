@@ -8,6 +8,7 @@ import math
 import gzip
 import zlib
 import tempfile
+from html.parser import HTMLParser
 from itertools import combinations
 from datetime import date as _date
 from pathlib import Path
@@ -123,6 +124,29 @@ def _retain_result_page(folder, raw, digest):
             tmp.unlink(missing_ok=True)
 
 
+class _ResultTableClosure(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+        self.found = False
+        self.closed = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag != 'table':
+            return
+        if self.depth:
+            self.depth += 1
+        elif not self.found and 'f_tac' in dict(attrs).get('class', '').split():
+            self.found = True
+            self.depth = 1
+
+    def handle_endtag(self, tag):
+        if tag == 'table' and self.depth:
+            self.depth -= 1
+            if not self.depth:
+                self.closed = True
+
+
 def extract_race_data(racedate, race_no, venue, *, evidence_dir=None):
     # Construct URL for individual race
     # Format: https://racing.hkjc.com/racing/information/Chinese/Racing/LocalResults.aspx?RaceDate=2024/09/01&RaceNo=1
@@ -133,6 +157,10 @@ def extract_race_data(racedate, race_no, venue, *, evidence_dir=None):
     try:
         resp = cffi_requests.get(url, impersonate="chrome120", timeout=30)
         if resp.status_code != 200: return None
+        closure = _ResultTableClosure()
+        closure.feed(resp.text)
+        if not closure.closed:
+            raise ValueError('賽果表未完整結束')
         soup = BeautifulSoup(resp.text, 'html.parser')
 
         observed = _page_identity(soup, racedate, race_no, venue)
@@ -161,6 +189,8 @@ def extract_race_data(racedate, race_no, venue, *, evidence_dir=None):
                                     "jockey": "", "trainer": "", "actual_wt": "", "horse_wt": "",
                                     "draw": "", "lbw": "", "running_positions": "",
                                     "finish_time": "", "win_odds": ""})
+                elif cells and cells[0].get_text(strip=True).isdigit():
+                    raise ValueError(f'R{race_no} 名次列不完整')
                 continue
 
             # Running Positions (走位) - Use separator to preserve logic
@@ -276,43 +306,144 @@ def extract_race_data(racedate, race_no, venue, *, evidence_dir=None):
         print(f"Error extracting Race {race_no}: {e}", flush=True)
         return None
 
-def extract_meeting(date, venue, fetch=None, max_races=12, pause=0.5):
-    """逐場抓到冇呢場為止。
+def _verifier():
+    daily = Path(__file__).resolve().parents[2] / 'hkjc_daily_auto'
+    if str(daily) not in sys.path:
+        sys.path.insert(0, str(daily))
+    import hkjc_verified_results
+    return hkjc_verified_results
 
-    `fetch` 回 None = 頁面冇呢場（全日完咗）→ 停；回咗場但 `results` 係空 = 呢場取消／冇賽果
-    → 跳過、繼續抓下一場。以前一見空就 break：2026-11-14 沙田 R6 取消，R7–R11 有跑但全部冇抓，
-    覆盤、賽果庫、forward 測試全部少咗五場（2026-11-20 發現）。"""
+
+def meeting_race_count(meeting_dir, date):
+    """抽取前要有 Readiness；場數同排位表、Logic 嘅核對統一喺 hkjc_verified_results。"""
+    if not (Path(meeting_dir) / 'Extraction_Readiness.json').exists():
+        raise ValueError('缺 Extraction_Readiness.json，無法確認官方賽事清單')
+    check = _verifier()
+    return len(check.expected_races(meeting_dir, check.canonical_date(date)))
+
+
+def extract_meeting(date, venue, fetch=None, max_races=12, pause=0.5, cards=None):
+    """抓已知場數；每場都經統一驗證。失敗都繼續試其餘場次，但唔交付部分賽果。"""
     fetch = fetch or extract_race_data
-    all_races = {}
+    check = _verifier()
+    date = check.canonical_date(date) or date
+    want = check.canonical_venue(venue)
+    all_races, failed = {}, []
     for i in range(1, max_races + 1):
         print(f"Extracting Race {i}...", flush=True)
         data = fetch(date, i, venue)
-        if data is None:
-            break
-        if data.get('results'):
-            all_races[str(i)] = data
-        else:
-            print(f"⚠️ Race {i} 冇賽果（取消？），跳過繼續抓下一場", flush=True)
+        # 冇講場地（Unknown）就跟第一場頁面自己寫嘅場地，之後每場都要一樣
+        want = want or check.canonical_venue((data or {}).get('venue'))
+        status, why = check.check_race(data, date, want, i, (cards or {}).get(i))
+        if status != check.COMPLETE:
+            print(f"R{i} 未通過賽果驗證：{why}", flush=True)
+            failed.append(i)
+            continue
+        all_races[str(i)] = data
         if pause:
             time.sleep(pause)
+    if failed:
+        raise RuntimeError(f"賽果未齊，抽取失敗場次: {failed}")
     return all_races
 
 
-if __name__ == '__main__':
-    # Handle both 2 and 3 argument calls for backward compatibility during batch
-    if len(sys.argv) < 3:
-        print("Usage: python fast_extract_results.py <racedate> <output_path> [optional: venue]")
-        sys.exit(1)
+def extract_partial(date, venue, fetch=None, max_races=12, *, cards=None, starts=None, now=None):
+    """賽中：只交付由 R1 起連續、逐場驗證通過嘅前段。
 
-    date = sys.argv[1]
-    out = sys.argv[2]
-    ven = sys.argv[3] if len(sys.argv) > 3 else "Unknown"
+    未開跑嘅場次唔抓（正常停低）；R1 已開跑都未有一場過關就當暫時失敗，唔當「冇賽果」。
+    """
+    fetch = fetch or extract_race_data
+    check = _verifier()
+    date = check.canonical_date(date) or date
+    want = check.canonical_venue(venue)
+    starts = starts or {}
+    prefix = {}
+    for number in range(1, max_races + 1):
+        if number in starts and now is not None and now < starts[number]:
+            break
+        race = fetch(date, number, venue)
+        status, why = check.check_race(race, date, want, number, (cards or {}).get(number))
+        if status == check.CONFLICT:
+            raise RuntimeError(f'賽中 R{number} 賽果衝突：{why}')
+        if status != check.COMPLETE:
+            break
+        prefix[str(number)] = race
+    if not prefix and not (1 in starts and now is not None and now < starts[1]):
+        raise RuntimeError('賽中 R1 已開跑但未能確認賽果')
+    return prefix
+
+
+def _write_new(out, races):
+    """原子寫入；目標已存在就失敗，永不覆寫。"""
+    folder = Path(out).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=folder, delete=False) as f:
+        temp = Path(f.name)
+        try:
+            json.dump(races, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+            os.link(temp, out)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def meeting_folder(out, date, venue, root=None):
+    """賽前資料（Readiness、排位表）喺邊：輸出檔所在嘅賽日資料夾；唔係嘅話（例如輸出去 /tmp）
+    就去正式資料根搵同日資料夾，場地冇講就要剛好得一個。搵唔到就照用輸出位，之後會清楚報錯。"""
+    parent = Path(out).parent
+    if (parent / 'Extraction_Readiness.json').exists():
+        return parent
+    check = _verifier()
+    base = Path(root) if root else check.default_root()
+    want = check.canonical_venue(venue)
+    found = [p for p in base.glob(f'{date}_*') if p.is_dir()
+             and check.folder_request(p)[0] == date and (want is None or check.folder_request(p)[1] == want)]
+    return found[0] if len(found) == 1 else parent
+
+
+def main(argv):
+    # 位置參數：<日期> <輸出檔> [場地]；--partial 可以放任何位置（場地可省略）
+    partial_mode = '--partial' in argv
+    args = [a for a in argv if a != '--partial']
+    if len(args) < 2:
+        print("Usage: python fast_extract_results.py <racedate> <output_path> [optional: venue] [--partial]")
+        return 1
+    check = _verifier()
+    date = check.canonical_date(args[0])
+    if not date:
+        raise SystemExit(f"❌ 賽日日期無效: {args[0]}")
+    out = args[1]
+    ven = args[2] if len(args) > 2 else "Unknown"
+    if Path(out).exists():
+        raise SystemExit("❌ 賽果檔已存在，拒絕覆寫歷史紀錄")
+    meeting_dir = meeting_folder(out, date, ven)
 
     from functools import partial
-    all_races = extract_meeting(date, ven, fetch=partial(extract_race_data, evidence_dir=Path(out).parent))
+    if partial_mode:
+        from datetime import datetime, timezone
+        from hkjc_live_results import race_starts
+        folder = meeting_dir
+        cards = check.racecard_fields(folder) if folder.is_dir() else {}
+        races = extract_partial(date, ven, max_races=len(cards) or 12, cards=cards,
+                                starts=race_starts(folder) if folder.is_dir() else {},
+                                now=datetime.now(timezone.utc))
+        if races:
+            _write_new(out, races)
+        print(f"✅ 賽中已確認 {len(races)} 場")
+        return 0
+    try:
+        count = meeting_race_count(meeting_dir, date)
+        cards = check.racecard_fields(meeting_dir)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"❌ 無法確認全日場數，拒絕寫入不完整賽果: {exc}")
+    # 派彩原頁照舊存喺輸出檔旁邊，唔會因為賽前資料喺正式資料根而寫去第二度
+    all_races = extract_meeting(date, ven, fetch=partial(extract_race_data, evidence_dir=Path(out).parent),
+                                max_races=count, cards=cards)
+    _write_new(out, all_races)
+    print(f"✅ Extracted {len(all_races)} races to {out}")
+    return 0
 
-    if all_races:
-        if os.path.dirname(out): os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out, 'w', encoding='utf-8') as f:
-            json.dump(all_races, f, ensure_ascii=False, indent=2)
-        print(f"✅ Extracted {len(all_races)} races to {out}")
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

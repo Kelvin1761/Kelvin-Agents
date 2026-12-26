@@ -106,6 +106,15 @@ def inspect(evidence):
     return inspect_hkjc_settlement_candidates(root=evidence, as_of=END)
 
 
+def test_supplement_version_name_counts_as_result_artifact():
+    """統一入口可能揀中補抓版本；封存保留原檔名，研究讀者要認得。"""
+    from shared_wong_choi.research_hkjc_settlement_source import RESULT_NAME
+    for name in ("2026-09-13_ShaTin_全日賽果.json", "2026-09-13_ShaTin_全日賽果.補抓2.json", "full_day_results.json"):
+        assert RESULT_NAME.fullmatch(name)
+    for name in ("2026-09-13_ShaTin_全日賽果.md", "HKJC_Reflection_Report.md", "全日賽果.補抓.json"):
+        assert not RESULT_NAME.fullmatch(name)
+
+
 def test_hash_pinned_full_day_results_prove_labels_only(tmp_path):
     report = inspect(settled_fixture(tmp_path)[0])
     candidate = report["candidates"][0]

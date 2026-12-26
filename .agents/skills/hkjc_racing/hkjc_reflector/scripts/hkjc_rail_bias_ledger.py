@@ -57,8 +57,12 @@ def _rail_from_racecards(meeting_dir: Path) -> dict[int, str]:
 
 
 def _results_file(meeting_dir: Path) -> Path | None:
-    files = sorted(meeting_dir.glob("*全日賽果.json"))
-    return files[0] if files else None
+    import sys
+    core = Path(__file__).resolve().parents[3] / 'shared_racing/race_reflector/scripts'
+    if str(core) not in sys.path:
+        sys.path.insert(0, str(core))
+    from unified_reflector_core import find_existing_results_file
+    return find_existing_results_file('hkjc', meeting_dir)
 
 
 def _pct_rank(values: list[int]) -> dict[int, float]:
@@ -67,8 +71,8 @@ def _pct_rank(values: list[int]) -> dict[int, float]:
     return {v: order.index(v) / (n - 1) for v in values} if n > 1 else {}
 
 
-def race_rows(meeting_dir: Path) -> list[dict]:
-    results = _results_file(meeting_dir)
+def race_rows(meeting_dir: Path, results_file: Path | None = None) -> list[dict]:
+    results = results_file or _results_file(meeting_dir)
     if results is None:
         return []
     data = json.loads(results.read_text(encoding="utf-8"))
@@ -108,8 +112,8 @@ def write(ledger: Path, meeting: str, rows: list[dict]) -> None:
     ledger.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
 
 
-def record(meeting_dir: Path, ledger: Path | None = None) -> int:
-    rows = race_rows(meeting_dir)
+def record(meeting_dir: Path, ledger: Path | None = None, results_file: Path | None = None) -> int:
+    rows = race_rows(meeting_dir, results_file=results_file)
     if rows:
         write(ledger or meeting_dir.parent / LEDGER_NAME, meeting_dir.name, rows)
     return len(rows)

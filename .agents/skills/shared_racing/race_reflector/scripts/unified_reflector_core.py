@@ -423,7 +423,14 @@ def resolve_meeting_dir(platform: str, meeting_ref: str | None = None, meeting_d
 def infer_hkjc_date_and_venue(meeting_dir: Path, results_url: str | None) -> tuple[str, str]:
     parsed = urlparse(results_url or "")
     query = parse_qs(parsed.query)
-    race_date = query.get("RaceDate", [""])[0].replace("/", "-")
+    dates = [value.replace("/", "-") for key, values in query.items()
+             if key.casefold() == "racedate" for value in values]
+    if len(set(dates)) > 1:
+        raise SystemExit("❌ URL 包含互相矛盾的賽事日期")
+    race_date = dates[0] if dates else ""
+    folder_date = meeting_dir.name[:10]
+    if race_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", folder_date) and race_date != folder_date:
+        raise SystemExit(f"❌ URL 日期 {race_date} 與資料夾日期 {folder_date} 不符")
     if not race_date and len(meeting_dir.name) >= 10:
         race_date = meeting_dir.name[:10]
 
@@ -448,63 +455,97 @@ def find_existing_results_file(platform: str, meeting_dir: Path) -> Path | None:
         md_candidates = sorted(meeting_dir.glob("Race_Results_Reflector.md"))
         return md_candidates[0] if md_candidates else None
 
-    local_candidates = sorted(meeting_dir.glob("*全日賽果.json"))
-    if local_candidates:
-        return local_candidates[0]
+    verified = verified_hkjc_results(meeting_dir)
+    if verified.status == "conflict":
+        raise RuntimeError(f"HKJC 賽果衝突，停手等人核實：{verified.reason}")
+    return verified.path if verified.complete else None
 
-    hkjc = _import_hkjc_review()
-    return hkjc["find_meeting_results_file"](meeting_dir, hkjc["get_season_results_roots"]())
+
+def _hkjc_verifier():
+    _add_sys_path(PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_daily_auto")
+    import hkjc_verified_results
+    return hkjc_verified_results
+
+
+def verified_hkjc_results(meeting_dir: Path, results_url: str | None = None, files=None):
+    """香港賽果只經 hkjc_verified_results；資料夾／URL 只決定搵邊日邊場。"""
+    race_date, venue = infer_hkjc_date_and_venue(Path(meeting_dir), results_url)
+    return _hkjc_verifier().load_verified_results(race_date, venue, meeting_dir=meeting_dir, files=files)
+
+
+def validate_hkjc_results_date(meeting_dir: Path, path: Path) -> None:
+    # 只剩 reverse-bias 賽中前段仍用（未搬入統一入口）。
+    expected = meeting_dir.name[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expected):
+        return
+    filename_date = re.match(r"\d{4}-\d{2}-\d{2}", path.name)
+    if filename_date and filename_date.group() != expected:
+        raise RuntimeError(f"賽果檔日期與資料夾不符: {path}")
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for race in payload.values():
+            if isinstance(race, dict) and race.get("racedate") and str(race["racedate"]).replace("/", "-") != expected:
+                raise RuntimeError(f"賽果內容日期與資料夾不符: {path}")
+
+
+def _ensure_hkjc_results(meeting_dir: Path, results_url: str | None, force_extract: bool) -> Path:
+    """完整就直接用；未齊就補抓，另存新版本（原件唔郁）；衝突即停。"""
+    verifier = _hkjc_verifier()
+    verified = verified_hkjc_results(meeting_dir, results_url)
+    if verified.status == "conflict":
+        raise SystemExit(f"❌ HKJC 賽果衝突，停手等人核實：{verified.reason}")
+    if verified.complete and not force_extract:
+        # 只有資料庫有：另存本地版本，封存／入庫／覆盤詳情都用本地檔
+        return verifier.keep_local_copy(verified, meeting_dir).path.resolve()
+    if not results_url:
+        why = "要求強制補抓" if verified.complete else f"賽果未齊（{verified.reason}）"
+        raise SystemExit(f"❌ HKJC {why}，而且未提供 results URL。")
+    output = verifier.next_results_path(meeting_dir, verified.date, verified.venue)
+    run_logged_command(
+        [sys.executable, str(HKJC_RESULTS_EXTRACTOR), verified.date, str(output), verified.venue],
+        "Extract HKJC Results",
+    )
+    # 統一入口自己揀最新完整本地版；入庫、封存、Benter、下次覆盤都會揀同一份
+    verified = verified_hkjc_results(meeting_dir, results_url)
+    if not verified.complete:
+        raise SystemExit(f"❌ HKJC 賽果補抓後仍然{'衝突' if verified.status == 'conflict' else '未齊'}：{verified.reason}")
+    if verified.path.resolve() != Path(output).resolve():
+        raise SystemExit(f"❌ HKJC 補抓版本未能使用（統一入口揀咗 {verified.path.name}）")
+    copies = _import_hkjc_sync()(meeting_dir)
+    print(f"✅ HKJC results sync completed: {len(copies)} file copies")
+    return verified.path.resolve()
 
 
 def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | None, force_extract: bool = False) -> Path:
+    if platform == "hkjc":
+        return _ensure_hkjc_results(meeting_dir, results_url, force_extract)
     if not force_extract:
         existing = find_existing_results_file(platform, meeting_dir)
         if existing and existing.exists():
             return existing.resolve()
 
-    if platform == "au":
-        # AU 賽果由 Sportsbet cache 生成，零網絡請求，所以**唔需要** results URL。
-        # 舊路係 Racenet（全封），而且 flag 都對唔上：`sb_results.py` 收
-        # `--meeting-dir`，唔收 `--url / --output_dir / --json`。
-        if results_url:
-            print("⚠️ AU 唔再用 results URL（Racenet 已全封）；今次由 Sportsbet cache 生成，--results-url 略過。")
-        run_logged_command(
-            [
-                sys.executable,
-                str(AU_RESULTS_EXTRACTOR),
-                "--meeting-dir",
-                str(meeting_dir),
-            ],
-            "Generate AU Results From Sportsbet Cache",
-            ok_codes=(0, 1),
-        )
-    else:
-        if not results_url:
-            raise SystemExit(f"❌ {DOMAIN_LABELS[platform]} 未找到現成賽果，而且未提供 results URL。")
-        race_date, venue = infer_hkjc_date_and_venue(meeting_dir, results_url)
-        output_json = meeting_dir / f"{race_date}_{venue}_全日賽果.json"
-        run_logged_command(
-            [
-                sys.executable,
-                str(HKJC_RESULTS_EXTRACTOR),
-                race_date,
-                str(output_json),
-                venue,
-            ],
-            "Extract HKJC Results",
-        )
-        sync_meeting_results = _import_hkjc_sync()
-        copies = sync_meeting_results(meeting_dir)
-        print(f"✅ HKJC results sync completed: {len(copies)} file copies")
+    # AU 賽果由 Sportsbet cache 生成，零網絡請求，所以**唔需要** results URL。
+    # 舊路係 Racenet（全封），而且 flag 都對唔上：`sb_results.py` 收
+    # `--meeting-dir`，唔收 `--url / --output_dir / --json`。
+    if results_url:
+        print("⚠️ AU 唔再用 results URL（Racenet 已全封）；今次由 Sportsbet cache 生成，--results-url 略過。")
+    run_logged_command(
+        [
+            sys.executable,
+            str(AU_RESULTS_EXTRACTOR),
+            "--meeting-dir",
+            str(meeting_dir),
+        ],
+        "Generate AU Results From Sportsbet Cache",
+        ok_codes=(0, 1),
+    )
 
     extracted = find_existing_results_file(platform, meeting_dir)
     if not extracted:
-        if platform == "au":
-            raise SystemExit(
-                "❌ AU: Sportsbet cache 生成唔到賽果 —— 呢個場次未抽過，或者仲未跑。\n"
-                "   先跑 `.agents/skills/au_racing/sb_backfill_archive.py` 補 cache，再重試。"
-            )
-        raise SystemExit(f"❌ {DOMAIN_LABELS[platform]} 賽果擷取完成後仍然找不到輸出檔。")
+        raise SystemExit(
+            "❌ AU: Sportsbet cache 生成唔到賽果 —— 呢個場次未抽過，或者仲未跑。\n"
+            "   先跑 `.agents/skills/au_racing/sb_backfill_archive.py` 補 cache，再重試。"
+        )
     return extracted.resolve()
 
 
@@ -1623,13 +1664,13 @@ def _hkjc_dimension_attribution(meeting_dir: Path, analysis_dir: Path,
         return ["", "## 逐維度歸因（邊個維度令模型錯）", f"- ⚠️ 歸因失敗：{type(exc).__name__}: {exc}"]
 
 
-def _hkjc_record_rail_bias(meeting_dir: Path) -> None:
+def _hkjc_record_rail_bias(meeting_dir: Path, results_file: Path) -> None:
     """賽道配置 → 當日偏差 ledger（EXP-20261010-14）。失敗只印警告。"""
     try:
         sys.path.insert(0, str(HKJC_REFLECTOR_SCRIPTS))
         import hkjc_rail_bias_ledger as rail_ledger
 
-        print(f"✅ Rail-bias ledger: {rail_ledger.record(meeting_dir)} races")
+        print(f"✅ Rail-bias ledger: {rail_ledger.record(meeting_dir, results_file=results_file)} races")
     except Exception as exc:  # noqa: BLE001
         print(f"⚠️ Rail-bias ledger 失敗：{type(exc).__name__}: {exc}")
 
@@ -1696,6 +1737,10 @@ def run_unified_reflector(
         results_url,
         force_extract=force_extract,
     )
+    if platform == "hkjc" and results_file:
+        verified = verified_hkjc_results(resolved_meeting_dir, results_url, files=[resolved_results_file])
+        if not verified.complete:
+            raise SystemExit(f"❌ 指定賽果檔未通過驗證（{verified.status}）：{verified.reason}")
 
     print(f"✅ Using meeting dir: {resolved_meeting_dir}")
     print(f"✅ Using results file: {resolved_results_file}")
@@ -1748,7 +1793,7 @@ def run_unified_reflector(
             resolved_meeting_dir, analysis_dir, structured_results, race_filter,
             record_ledger=has_prerace_snapshot,
         )
-        _hkjc_record_rail_bias(resolved_meeting_dir)
+        _hkjc_record_rail_bias(resolved_meeting_dir, resolved_results_file)
     backtests = [] if skip_backtest else (run_au_backtests(resolved_meeting_dir) if platform == "au" else run_hkjc_backtests(resolved_meeting_dir))
 
     final_report_path = Path(report_path).resolve() if report_path else default_report_path(platform, resolved_meeting_dir)
