@@ -51,3 +51,19 @@ def test_ledger_and_gap_leads_retained_for_review_without_inventing_pit(tmp_path
     assert all(x['source']['kind'] not in {'gap_report', 'hypothesis_ledger'} for x in result['created'])
     factory.build_queue(tmp_path, 'au', {'items': []}, as_of=now, limit=20)
     assert len((learning / 'hypothesis_leads.jsonl').read_text().splitlines()) == 2
+
+
+def test_ledger_born_compared_with_domain_local_date_not_utc(tmp_path, monkeypatch):
+    """悉尼朝早 09:30 = UTC 前一日 22:30：當日 born 嘅假設唔可以因為 UTC 日期靜靜跳過。"""
+    import json
+    monkeypatch.setattr(factory.specificity, 'load_dev_misses', lambda *a, **k: [])
+    learning = tmp_path / 'learning'
+    learning.mkdir()
+    as_of = datetime(2026, 12, 1, 22, 30, tzinfo=timezone.utc)                  # 悉尼 12-02 09:30
+    rows = [{'id': f'H{i}', 'domain': 'au', 'state': 'watching', 'born': born, 'cohort': [f'tag:{i}'], 'direction': 'model_over'}
+            for i, born in enumerate(('2026-12-02', '2026-12-03'))]
+    (learning / 'hypotheses.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
+    factory.build_queue(tmp_path, 'au', {'items': []}, as_of=as_of, limit=20)
+    leads = [json.loads(x) for x in (learning / 'hypothesis_leads.jsonl').read_text().splitlines()]
+    assert [x['source']['id'] for x in leads if x['source']['kind'] == 'hypothesis_ledger'] == ['H0']   # 將來 born 照跳
+    assert str(factory._local_date('hkjc', datetime(2026, 12, 1, 17, tzinfo=timezone.utc))) == '2026-12-02'  # 香港 01:00
