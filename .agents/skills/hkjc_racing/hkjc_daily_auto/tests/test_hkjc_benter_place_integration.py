@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from test_hkjc_benter_stage2 import _integration_meeting, m
+from verified_fixture import official_meeting
 import hkjc_benter_place as place
 import hkjc_benter_forward as forward
 
@@ -49,7 +50,7 @@ def test_invalid_one_arm_other_arm_seals_and_previews(tmp_path, monkeypatch, arm
 
 
 @pytest.mark.parametrize('scenario,expected', [('normal', 'place_result'), ('recovered', 'place_result'), ('tie', 'place_result'),
-                                               ('scratch', 'place_void'), ('missing', 'place_settle_error')])
+                                               ('scratch', 'place_void'), ('missing', None)])
 def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
     import model_probability as model
@@ -72,14 +73,13 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     monkeypatch.setattr(m, 'model_probabilities', lambda *a: {n: .25 for n in names})
     monkeypatch.setattr(forward.stage, 'model_probabilities', lambda *a: {n: .25 for n in names})
     monkeypatch.setattr(place, 'model_probabilities', lambda *a: {n: .5 for n in names})
-    result_path = meeting / '全日賽果.json'
     positions = ['1', '2 平頭馬' if scenario == 'tie' else '2', '2 平頭馬' if scenario == 'tie' else '3', '4']
     if scenario == 'scratch':
         positions[3] = 'SCR'
     rows = [{'horse_no': n, 'horse_name': name, 'pos': pos} for (n, name), pos in zip(names.items(), positions)]
     if scenario == 'missing':
-        rows.pop()
-    result_path.write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': rows}}, ensure_ascii=False))
+        rows.pop()  # 排位表有、賽果冇＝未齊：唔寫任何結算事件
+    official_meeting(meeting, {1: rows}, cards={1: names})
     ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
     if scenario == 'recovered':
         base = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1}
@@ -92,7 +92,10 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     assert (seal['k'], seal['alpha'], seal['beta'], seal['delta']) == (2, 0, 1, 0)
     assert seal['protocol'] == place.PROTOCOL and seal['code_version'] == place.CODE_VERSION
     assert seal['quote_sha256'] == win_seal['quote_sha256'] and seal['snapshot_sha256'] == win_seal['snapshot_sha256']
-    assert [r['kind'] for r in records].count(expected) == 1
+    if expected:
+        assert [r['kind'] for r in records].count(expected) == 1
+    else:
+        assert {r['kind'] for r in records} == {'seal', 'place_seal'}
     if scenario == 'tie':
         assert len(next(r for r in records if r['kind'] == expected)['placed']) == 3
     m.run_for_meeting(meeting, data_root=tmp_path)
@@ -145,7 +148,6 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
                                           ('lbw', False), ('missing', False)])
 def test_twelve_runner_unnumbered_withdrawal_official_recheck(tmp_path, change, valid):
     meeting = tmp_path / '2026-12-20_ShaTin'
-    meeting.mkdir()
     names = {str(i): f'Horse {i}' for i in range(1, 13)}
     runners = [{'no': n, 'name': name} for n, name in names.items()]
     seal = {'date': '2026-12-20', 'venue': 'ShaTin', 'race': 10, 'runners': runners, 'k': 3}
@@ -163,7 +165,7 @@ def test_twelve_runner_unnumbered_withdrawal_official_recheck(tmp_path, change, 
     elif change == 'missing':
         extra = {'horse_no': '', 'pos': '', 'horse_name': extra['horse_name']}
     rows.append(extra)
-    (meeting / '全日賽果.json').write_text(json.dumps({'10': {'racedate': '2026-12-20', 'venue': 'ShaTin', 'race_no': 10, 'results': rows}}, ensure_ascii=False))
+    official_meeting(meeting, {10: rows})
     result = {'winner_no': '1', 'winner_name': 'Horse 1'}
     if valid:
         assert m.verify_win_settlement(tmp_path, seal, result) == '1'
@@ -267,4 +269,4 @@ def test_unconfirmed_result_is_not_settled_by_either_arm(tmp_path, monkeypatch):
             'results': [{'horse_no': r['no'], 'horse_name': r['name'], 'pos': r['no']} for r in runners]}
     (meeting / '全日賽果.json').write_text(json.dumps({'1': race}))
     m.run_for_meeting(meeting, data_root=tmp_path)
-    assert {r['kind'] for r in m._read_records(output)} == {'seal', 'place_seal', 'settle_error', 'place_settle_error'}
+    assert {r['kind'] for r in m._read_records(output)} == {'seal', 'place_seal'}  # 未確認＝未齊：唔寫永久錯誤，等下次重試

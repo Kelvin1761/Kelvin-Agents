@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import sys
 from pathlib import Path
 
 from hkjc_results_db import (
-    ROOT,
+    SEASON_DIR_RE,
+    _verifier,
     ensure_results_database_dirs,
     get_analysis_archive_root,
     get_results_database_root,
     season_folder_name,
+    copy_results_exclusive,
+    publish_verified,
 )
 
 
@@ -21,30 +25,43 @@ def sync_meeting_results(meeting_dir: Path, dry_run: bool = False) -> list[tuple
     copied: list[tuple[Path, Path]] = []
     if not meeting_dir.exists():
         return copied
-    date_text = meeting_dir.name[:10]
-    if len(date_text) != 10:
+    check = _verifier()
+    date_text, venue = check.folder_request(meeting_dir)
+    if not date_text:
         return copied
-
     db_dirs = ensure_results_database_dirs()
     season_dir = db_dirs["root"] / season_folder_name(date_text) / date_text
-    season_dir.mkdir(parents=True, exist_ok=True)
+    root = Path(db_dirs["root"])
+    roots = [p for p in root.iterdir() if p.is_dir() and SEASON_DIR_RE.match(p.name)] if root.is_dir() else []
+    verified = check.load_verified_results(date_text, venue, meeting_dir=meeting_dir, db_roots=roots)
+    if not verified.complete:
+        if verified.reason == check.NO_RESULTS:
+            return copied
+        raise RuntimeError(f"HKJC 賽果{'衝突' if verified.status == check.CONFLICT else '未齊'}，唔入庫：{verified.reason}")
 
     # .json / .md go in under the canonical name only. Also writing the dated
     # name left two identical copies per day, and `*/*.json` readers counted
     # every race twice (EXP-20261110-07: 350 races, 2026-05 onward).
+    # JSON 只寫已驗證嗰份原文；其他附件照舊複製。
+    copied.append((verified.path, season_dir / "full_day_results.json"))
+    if not dry_run:
+        publish_verified(verified, season_dir)
     for source in sorted(meeting_dir.glob("*全日賽果.*")):
         suffix = source.suffix.lower()
-        if suffix in (".json", ".md"):
-            dest = season_dir / f"full_day_results{suffix}"
+        if suffix == ".json":
+            continue
+        if suffix == ".md":
+            dest = season_dir / "full_day_results.md"
         else:
             dest = season_dir / source.name.replace("沙田", "ShaTin").replace("跑馬地", "HappyValley")
         copied.append((source, dest))
         if not dry_run:
-            shutil.copy2(source, dest)
+            season_dir.mkdir(parents=True, exist_ok=True)
+            copy_results_exclusive(source, dest)
     return copied
 
 
-def sync_all_hkjc_meetings(dry_run: bool = False) -> list[tuple[Path, Path]]:
+def sync_all_hkjc_meetings(dry_run: bool = False, skipped: list | None = None) -> list[tuple[Path, Path]]:
     archive_root = get_analysis_archive_root()
     copied: list[tuple[Path, Path]] = []
     if not archive_root.exists():
@@ -55,7 +72,13 @@ def sync_all_hkjc_meetings(dry_run: bool = False) -> list[tuple[Path, Path]]:
         name = meeting_dir.name
         if "ShaTin" not in name and "HappyValley" not in name and "Sha_Tin" not in name:
             continue
-        copied.extend(sync_meeting_results(meeting_dir, dry_run=dry_run))
+        try:
+            copied.extend(sync_meeting_results(meeting_dir, dry_run=dry_run))
+        except RuntimeError as exc:
+            # 一日唔過關唔阻其他日；列出嚟，唔靜靜略過
+            if skipped is None:
+                raise
+            skipped.append((meeting_dir.name, str(exc)))
     return copied
 
 
@@ -66,10 +89,11 @@ def main() -> int:
     args = parser.parse_args()
 
     get_results_database_root()
+    skipped: list = []
     if args.meeting_dir:
         copies = sync_meeting_results(Path(args.meeting_dir), dry_run=args.dry_run)
     else:
-        copies = sync_all_hkjc_meetings(dry_run=args.dry_run)
+        copies = sync_all_hkjc_meetings(dry_run=args.dry_run, skipped=skipped)
 
     print(f"HKJC results database root: {ensure_results_database_dirs()['root']}")
     print(f"Copied files: {len(copies)}")
@@ -77,7 +101,9 @@ def main() -> int:
         print(f"- {src} -> {dst}")
     if len(copies) > 20:
         print(f"... and {len(copies) - 20} more")
-    return 0
+    for name, reason in skipped:
+        print(f"⚠️ 未入庫 {name}: {reason}", file=sys.stderr)
+    return 1 if skipped else 0
 
 
 if __name__ == "__main__":

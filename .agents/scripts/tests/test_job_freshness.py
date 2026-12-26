@@ -1154,8 +1154,12 @@ def test_au_benter_wrong_meeting_venue_fails_even_when_count_matches(tmp_path):
 
 def test_hkjc_benter_dead_heat_needs_official_proof(tmp_path):
     from datetime import date
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'skills/hkjc_racing/hkjc_daily_auto/tests'))
+    from verified_fixture import write_card
     meeting = tmp_path / '2026-12-23_HappyValley'
     meeting.mkdir()
+    write_card(meeting, 1, {'1': '甲', '2': '乙'})  # 平頭證明經統一入口，要有排位表
     official = meeting / '全日賽果.json'
     def results(second='1 平頭馬'):
         official.write_text(json.dumps({'1': {'racedate': '2026-12-23', 'venue': 'HappyValley', 'race_no': 1, 'results': [

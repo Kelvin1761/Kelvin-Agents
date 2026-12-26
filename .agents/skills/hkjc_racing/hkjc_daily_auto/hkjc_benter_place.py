@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import math
-import json
 import sys
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
 import hkjc_benter_stage2 as win
-from hkjc_result_position import result_position, is_unsealed_withdrawal, settlement_conflict
+from hkjc_result_position import settlement_conflict
 
 _SHARED = Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'
 if str(_SHARED) not in sys.path:
@@ -99,7 +98,7 @@ def match_result(runners, results, k):
     matched = {}
     for row in results:
         number, name, status = str(row.get('number', '')), row.get('name'), row.get('status')
-        if status not in ('finished', 'scratched'):
+        if status not in ('finished', 'scratched', 'nonfinisher'):
             raise ValueError('unknown runner status')
         if (number in matched or number not in runners or not isinstance(name, str)
                 or win.normalize_horse_name(name) != win.normalize_horse_name(runners[number])):
@@ -121,24 +120,11 @@ def match_result(runners, results, k):
 
 def official_placed(root, seal):
     """Recompute the placed identities from this meeting's official results."""
-    day, venue = seal['date'], seal['venue']
-    if date.fromisoformat(day).isoformat() != day or not isinstance(venue, str) or not venue or '/' in venue or '\\' in venue or '..' in venue:
-        raise ValueError('invalid meeting identity')
-    meeting = Path(root) / f'{day}_{venue}'
-    files = sorted(meeting.glob('*全日賽果.json'))
-    if len(files) != 1:
-        raise ValueError('missing or ambiguous official results')
-    race = json.loads(files[0].read_text(encoding='utf-8')).get(str(seal['race']))
-    if not win.is_confirmed_race(race, day, venue, seal['race']):
-        raise ValueError('unconfirmed official race')
-    normalized = []
-    for row in race.get('results', []):
-        if is_unsealed_withdrawal(row, [x['name'] for x in seal['runners']]):
-            continue
-        pos = str(row.get('pos', '')).strip()
-        placing = result_position(pos)
-        normalized.append({'number': str(row.get('horse_no', '')).strip(), 'name': row.get('horse_name'),
-                           'status': 'finished' if placing is not None else win.result_status(pos), 'placing': placing})
+    race = win.official_results(root, seal['date'], seal['venue']).get(str(seal['race']))
+    if not race:
+        raise ValueError('missing official race')
+    # 同獨贏共用 official_rows()：狀態分類只得一個口徑
+    normalized = win.official_rows(race, [x['name'] for x in seal['runners']])
     names = {str(x['no']): x['name'] for x in seal['runners']}
     if len(names) != len(seal['runners']):
         raise ValueError('duplicate sealed runners')
@@ -269,29 +255,19 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
             if report is not None:
                 report['skipped'].append({'race': int(number), 'arm': 'hkjc_pla_t10', 'reason': str(exc)})
             continue
-    result_files = sorted(meeting.glob('*全日賽果.json'))
-    if not result_files:
-        return
-    try:
-        results = __import__('json').loads(result_files[0].read_text(encoding='utf-8'))
-    except (OSError, ValueError, TypeError):
-        return
+    verified = win.load_verified_results(day, venue, meeting_dir=meeting)
+    if not verified.complete:
+        return  # 未齊或者衝突都唔寫結算事件
+    results = verified.races
     for seal in win._read_records(output):
         if seal.get('kind') != 'place_seal' or seal.get('arm') != 'hkjc_pla_t10' or seal.get('date') != day or seal.get('venue') != venue:
             continue
         event = {'arm': 'hkjc_pla_t10', 'date': day, 'venue': venue, 'race': int(seal['race'])}
         try:
             race = results.get(str(seal['race']))
-            if not win.is_confirmed_race(race, day, venue, seal['race']):
-                raise ValueError('unconfirmed official race')
-            normalized = []
-            for x in race.get('results', []):
-                if is_unsealed_withdrawal(x, [r['name'] for r in seal['runners']]):
-                    continue
-                pos = str(x.get('pos', '')).strip()
-                placing = result_position(pos)
-                normalized.append({'number': str(x.get('horse_no', '')).strip(), 'name': x.get('horse_name'),
-                                   'status': 'finished' if placing is not None else win.result_status(pos), 'placing': placing})
+            if not race:
+                raise ValueError('missing_race')
+            normalized = win.official_rows(race, [r['name'] for r in seal['runners']])
             placed = match_result({str(x['no']): x['name'] for x in seal['runners']}, normalized, seal['k'])
             if placed is None:
                 win._append_event(output, {'kind': 'place_void', **event, 'reason': 'scratched_after_seal'})
@@ -306,7 +282,7 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
 
 def coefficients(history, prior_days, target_day):
     """Fit race-mean binary loss from prior settled days, refitting every seven."""
-    from datetime import date, timedelta
+    from datetime import timedelta
     target = date.fromisoformat(target_day)
     days = sorted(set(prior_days))
     if any(date.fromisoformat(d) >= target for d in days):

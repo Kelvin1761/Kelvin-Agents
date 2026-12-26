@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hkjc_win_tracking as tracking  # noqa: E402
+from verified_fixture import official_meeting  # noqa: E402
 
 
 def _meeting(root: Path, name: str, ranks: dict, board: list) -> Path:
@@ -20,9 +21,10 @@ def _meeting(root: Path, name: str, ranks: dict, board: list) -> Path:
     (snap / "manifest.json").write_text(json.dumps({
         "immutable_prediction_snapshot": True, "created_at": f"{name[:10]}T10:00:00+08:00",
         "files": [{"name": "Race_1_Logic.json", "sha256": digest}]}), encoding="utf-8")
-    (meeting / "Race 1 排位表.md").write_text("時間: 18:30\n", encoding="utf-8")
-    results = {"1": {"results": [{"horse_no": str(n), "horse_name": f"Horse{n}", "pos": str(p), "win_odds": str(o)} for n, p, o in board]}}
-    (meeting / f"{name}_全日賽果.json").write_text(json.dumps(results, ensure_ascii=False), encoding="utf-8")
+    official_meeting(meeting, {1: [{"horse_no": str(n), "horse_name": f"Horse{n}", "pos": str(p), "win_odds": str(o)}
+                                   for n, p, o in board]}, name=f"{name}_全日賽果.json")
+    card = next(meeting.glob("* Race 1 排位表.md"))
+    card.write_text("時間: 18:30\n" + card.read_text(encoding="utf-8"), encoding="utf-8")
     return meeting
 
 
@@ -57,10 +59,10 @@ def test_reused_number_rejected(tmp_path):
     result = json.loads(path.read_text())
     result['1']['results'][0]['horse_name'] = 'Reserve'
     path.write_text(json.dumps(result))
-    assert tracking.race_rows(meeting) == []
+    assert tracking.collect(tmp_path) == []
 
 
 def test_missing_winner_does_not_count(tmp_path):
     meeting = _meeting(tmp_path, '2026-11-12_ShaTin', {n: n for n in range(1, 6)},
                        [(1, '2 平頭馬', 2), (2, '2 平頭馬', 3), (3, 4, 4), (4, 5, 5), (5, 6, 6)])
-    assert tracking.race_rows(meeting) == []
+    assert meeting.exists() and tracking.collect(tmp_path) == []

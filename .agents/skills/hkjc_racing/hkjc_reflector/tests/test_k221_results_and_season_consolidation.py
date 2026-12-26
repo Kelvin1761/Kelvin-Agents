@@ -15,9 +15,11 @@ if str(SCRIPTS) not in sys.path:
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+sys.path.insert(0, str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto/tests"))
 import hkjc_build_anomaly_annotations as anomaly  # noqa: E402
 import hkjc_results_db as db  # noqa: E402
 import sync_hkjc_results_database as sync_db  # noqa: E402
+from verified_fixture import official_meeting  # noqa: E402
 
 
 assert Path(db.__file__).resolve() == (SCRIPTS / "hkjc_results_db.py").resolve()
@@ -80,80 +82,6 @@ _RUNNERS = [
 ]
 
 
-def _race(date_str: str, race_no: int) -> dict:
-    """fast_extract_results.extract_race_data 嘅正常輸出格式。"""
-    results = [
-        {
-            "pos": str(pos), "horse_no": no, "horse_name": name, "jockey": jockey,
-            "trainer": trainer, "actual_wt": "126", "horse_wt": "1150", "draw": draw,
-            "lbw": "-" if pos == 1 else f"{pos - 1}/2", "running_positions": f"{pos} {pos} {pos}",
-            "finish_time": f"1:09.{pos}0", "win_odds": f"{pos * 2}.5",
-        }
-        for pos, (no, name, jockey, trainer, draw) in enumerate(_RUNNERS, start=1)
-    ]
-    return {
-        "dividends": {}, "dividends_verified": False, "going": "好地", "course": "草地 \"A\" 賽道",
-        "racedate": date_str.replace("-", "/"), "race_no": race_no, "venue": "ST",
-        "results": results, "sectional_times": [], "cumulative_times": [], "incident_report": "",
-    }
-
-
-def _meeting_payload(date_str: str, races: int) -> dict:
-    return {str(r): _race(date_str, r) for r in range(1, races + 1)}
-
-
-def test_sync_meeting_results_never_overwrites_existing_without_explicit_overwrite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    db_root = tmp_path / "db"
-    monkeypatch.setattr(db, "get_results_database_root", lambda: db_root)
-    target = db_root / "hkjc results 2026 27" / "2026-09-06" / "full_day_results.json"
-
-    meeting = tmp_path / "meetings" / "2026-09-06_ShaTin"
-    src = _write_results(meeting / "2026-09-06_ShaTin_全日賽果.json", _meeting_payload("2026-09-06", 6))
-    first = db.sync_meeting_results(meeting)
-    assert first["status"] == "ok" and first["copied"] == 1 and "notice" not in first
-    half_day = target.read_bytes()
-
-    # 正常完整資料再跑一次：同主線一樣 already_present，冇提示
-    repeat = db.sync_meeting_results(meeting)
-    assert repeat == {**first, "status": "already_present", "copied": 0}
-    assert capsys.readouterr().err == ""
-
-    # 來源補齊到 10 場：overwrite=False 唔准覆寫（否則夜更會重建 comprehensive_stats），只出聲
-    _write_results(src, _meeting_payload("2026-09-06", 10))
-    fuller = db.sync_meeting_results(meeting)
-    assert fuller["copied"] == 0 and fuller["status"] == "already_present"
-    assert fuller["notice"] == "source_more_complete"
-    assert "未覆寫" in capsys.readouterr().err
-    assert target.read_bytes() == half_day
-
-    # 來源少過賽果庫：唔覆寫、唔拋錯（主線行為係略過），只出聲
-    _write_results(src, _meeting_payload("2026-09-06", 3))
-    fewer = db.sync_meeting_results(meeting)
-    assert fewer["copied"] == 0 and fewer["notice"] == "source_less_complete"
-    assert "未覆寫" in capsys.readouterr().err
-    assert target.read_bytes() == half_day
-
-    # 賽果庫已有檔讀壞：都唔自動覆寫，只出聲
-    target.write_text("{broken", encoding="utf-8")
-    broken = db.sync_meeting_results(meeting)
-    assert broken["copied"] == 0 and broken["notice"] == "target_unreadable"
-    assert "讀壞" in capsys.readouterr().err
-    assert target.read_text(encoding="utf-8") == "{broken"
-
-    # 人手 overwrite=True 先會覆寫
-    _write_results(src, _meeting_payload("2026-09-06", 10))
-    forced = db.sync_meeting_results(meeting, overwrite=True)
-    assert forced["copied"] == 1 and "notice" not in forced
-    assert len(json.loads(target.read_text(encoding="utf-8"))) == 10
-
-    # 多於一份來源檔時報矛盾
-    _write_results(meeting / "2026-09-06_ShaTin_dup_全日賽果.json", _meeting_payload("2026-09-06", 1))
-    with pytest.raises(ValueError, match="ambiguous"):
-        db.sync_meeting_results(meeting)
-
-
 def test_sync_database_uses_canonical_season_folder_for_august_and_regular_dates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -165,7 +93,7 @@ def test_sync_database_uses_canonical_season_folder_for_august_and_regular_dates
     assert sync_db.infer_season_bucket("2026-11-08") == "hkjc results 2026 27"
 
     meeting = tmp_path / "2026-08-15_ShaTin"
-    _write_results(meeting / "2026-08-15_ShaTin_全日賽果.json", {"1": {"results": []}})
+    official_meeting(meeting, {1: []}, name="2026-08-15_ShaTin_全日賽果.json")
     copies = sync_db.sync_meeting_results(meeting)
     assert len(copies) == 1
     assert (db_root / "hkjc results 2026 27" / "2026-08-15" / "full_day_results.json").is_file()

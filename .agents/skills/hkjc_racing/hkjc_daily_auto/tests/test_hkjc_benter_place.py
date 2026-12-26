@@ -1,5 +1,5 @@
-import sys
 import json
+import sys
 from datetime import date, timedelta
 from datetime import datetime
 from pathlib import Path
@@ -9,6 +9,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'shared_wong_choi'))
 import hkjc_benter_place as place
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verified_fixture import official_meeting  # noqa: E402
 
 
 def test_market_and_warmup():
@@ -79,13 +81,11 @@ def test_full_field_and_places():
 
 
 def test_official_dead_heat_crosses_top_three(tmp_path):
-    meeting = tmp_path / '2026-12-16_HappyValley'
-    meeting.mkdir()
     names = {str(i): f'Horse {i}' for i in range(1, 8)}
     positions = ['1', '2', '3 平頭馬', '3 平頭馬', '5', '6', '7']
     rows = [{'horse_no': n, 'horse_name': name, 'pos': pos}
             for (n, name), pos in zip(names.items(), positions)]
-    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': rows}}, ensure_ascii=False))
+    official_meeting(tmp_path / '2026-12-16_HappyValley', {1: rows})
     seal = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1, 'k': 3,
             'arm': 'hkjc_pla_t10', 'runners': [{'no': n, 'name': name} for n, name in names.items()]}
     result = {'arm': 'hkjc_pla_t10', 'placed': [{'no': n, 'name': names[n]} for n in ('1', '2', '3', '4')]}
@@ -102,10 +102,8 @@ def test_sixty_forged_days_excluded_from_fit_and_forward(tmp_path, monkeypatch):
     records = []
     for offset in range(60):
         day = (date(2026, 1, 1) + timedelta(days=offset)).isoformat()
-        meeting = tmp_path / f'{day}_HV'
-        meeting.mkdir()
         official = [{'horse_no': n, 'horse_name': name, 'pos': n} for n, name in names.items()]
-        (meeting / '全日賽果.json').write_text(json.dumps({'1': {'racedate': day, 'venue': 'HV', 'race_no': 1, 'results': official}}))
+        official_meeting(tmp_path / f'{day}_HV', {1: official}, venue='HV')
         seal = {'kind': 'place_seal', 'arm': 'wrong', 'date': day, 'venue': 'HV', 'race': 1,
                 'protocol': place.PROTOCOL, 'code_version': place.CODE_VERSION, 'model_version': 'v1', 'k': 2,
                 'runners': [{'no': n, 'name': name, 'f': .5, 'pi': .5} for n, name in names.items()]}
