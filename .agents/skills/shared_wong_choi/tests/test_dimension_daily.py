@@ -74,6 +74,7 @@ def test_one_per_day_then_reports_and_stops_after_the_round(env):
     assert '已入隊 stability' in D.step(q, control, cfg, send, NEXT)
     finish(q, 'dim-r1-stability', dim='stability')
     assert D.step(q, control, cfg, send, NEXT) == '行完一轉'
+    assert D.step(q, control, {**cfg, 'files': {}}, send, NEXT) == '行完一轉'     # 做完兼報完：之後改程式唔再日日報錯
     rows = [D.read(D.folder(control, cfg) / f'{d}.json') for d in cfg['order']]
     assert '有線索' in rows[0]['conclusion'] and '未證實' in rows[1]['conclusion'] and rows[0]['total'] == 2
     assert '自動停低' in sent[1] and '未證實有得改善' in sent[1]
