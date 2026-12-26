@@ -408,11 +408,11 @@ def _parse_iso_ts(val: str | None) -> float | None:
         return None
     try:
         dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        return dt.timestamp()
+    except (ValueError, OverflowError, OSError):
         return None
-    if dt.tzinfo is None:
-        dt = dt.astimezone()
-    return dt.timestamp()
 
 
 def _fresh_run_ts(fresh: dict | None, now: float) -> float | None:
@@ -1381,6 +1381,10 @@ class SelfRepair:
         cause = u.get("cause") or {}
         key = u["label"] + ":lock_starvation" if "連續 " in u.get("reason", "") and "撞鎖" in u.get("reason", "") else u["label"]
         message = cause.get("message") or u.get("reason") or ""
+        interrupted_night = (key == "tennis-wong-choi.night" and cause.get("state") == "interrupted"
+                and str(message).startswith("夜班開始咗") and "冇完成紀錄" in str(message))
+        if interrupted_night:
+            message = "夜班開始咗但冇完成紀錄，當中斷"
         message = re.sub(r"連續\s+\d+\s+輪撞鎖", "連續撞鎖", str(message))
         message = re.sub(r"(開始咗|跑咗)\s*\d+(?:\.\d+)?\s*個鐘", r"\1 <n> 個鐘", message)      # 卡死嘅 run 每轉都會加
         message = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?", "<time>", message)
@@ -1393,7 +1397,7 @@ class SelfRepair:
         if key == "disk":
             # 低磁碟：餘量只供顯示，唔入指紋（其他告警嘅數值照計）。
             message = re.sub(r"\d+(?:\.\d+)?\s*(?:GB|MB|%)", "<n>", message)
-        fp = hashlib.sha256(json.dumps([key, cause.get("error"), message, cause.get("exit"), cause.get("failed_step")], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        fp = hashlib.sha256(json.dumps([key, cause.get("error"), message, None if interrupted_night else cause.get("exit"), cause.get("failed_step")], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         severity = {"none": 0, "unknown": 0, "stale": 1, "partial": 2, "blocked": 2, "failed": 3, "interrupted": 3}.get(cause.get("state"), 0)
         return key, fp, severity
 

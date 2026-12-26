@@ -403,9 +403,9 @@ def production(setup_job, monkeypatch, tmp_path):
         monkeypatch.setattr(job.schedule, 'load_espn_events', lambda day, confirm_empty=False:
                             (starts, reachable and (confirmed or not confirm_empty)))
 
-    def log(stamp, status='dormant', role='production', reason='no_nba_games', day=DAY):
+    def log(stamp, status='dormant', role='production', reason='no_nba_games', day=DAY, confirmed=True):
         steps = [{'step': 'schedule', 'freshness_role': role}] if role else []
-        steps.append({'step': 'pregame', 'status': status, 'reason': reason})
+        steps.append({'step': 'pregame', 'status': status, 'reason': reason, 'empty_confirmed': confirmed})
         (logs / f'run-{stamp}-pregame.json').write_text(json.dumps({'target_date': day, 'status': status, 'steps': steps}))
 
     def run():
@@ -481,3 +481,15 @@ def test_dormant_does_not_hide_a_settlement_failure(production, monkeypatch):
     production.log('20261224-210005')
     monkeypatch.setattr(job, 'settle_recent', lambda today: (_ for _ in ()).throw(RuntimeError('settlement broke')))
     assert production()[0] == 1
+
+
+def test_unconfirmed_production_empty_is_not_trusted_offline(production):
+    production.log('20261224-210005', confirmed=False)
+    production.espn({}, reachable=False)
+    with pytest.raises(RuntimeError, match='official schedule unavailable'):
+        job.run_day(DAY)
+
+
+def test_invalid_utf8_production_log_does_not_block_confirmed_empty(production):
+    (production.dir / 'run-20261224-210005-pregame.json').write_bytes(b'\xff')
+    assert job.run_day(DAY) == 'no_games'

@@ -107,6 +107,7 @@ class NbaDailyScheduleTests(unittest.TestCase):
     def test_offseason_pregame_is_dormant_without_orchestrator(self) -> None:
         log = _Log()
         with mock.patch.object(schedule, "load_espn_schedule", return_value=(set(), True)), mock.patch.object(
+            schedule, "load_espn_events", return_value=({}, True)), mock.patch.object(
             schedule, "_run"
         ) as run:
             status = schedule.run_pregame("2026-08-25", log)
@@ -1286,3 +1287,12 @@ def test_health_warns_about_incomplete_sportsbet_groups_without_retry(tmp_path, 
     assert code == 0 and payload["status"] == ("archived" if archived else "ok")
     assert payload["warnings"] == ["existing", "sportsbet_group_api:BOS_LAL:failed",
                                    "sportsbet_group_api:DEN_LAC:no_tabs", "sportsbet_group_api:GSW_NOP:partial"]
+
+
+@pytest.mark.parametrize("strict, confirmed", [(({}, True), True), (({}, False), False)])
+def test_production_empty_records_strict_confirmation(strict, confirmed):
+    log = _Log()
+    with mock.patch.object(schedule, 'load_espn_events', return_value=strict) as fetch:
+        assert schedule.run_pregame('2026-12-25', log, schedule_events=({}, True)) == 'dormant'
+    fetch.assert_called_once_with('2026-12-25', confirm_empty=True)
+    assert log.steps[-1][2]['empty_confirmed'] is confirmed

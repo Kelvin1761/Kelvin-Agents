@@ -82,7 +82,7 @@ def production_dormant(day):
             continue
         # 未寫到角色（啱開工或者一早死咗）唔估，當未確認
         return (role == 'production' and run.get('status') == 'dormant'
-                and any(s.get('step') == 'pregame' and s.get('reason') == 'no_nba_games' for s in steps))
+                and any(s.get('step') == 'pregame' and s.get('reason') == 'no_nba_games' and s.get('empty_confirmed') is True for s in steps))
     return False
 
 

@@ -143,6 +143,37 @@ class JobFreshnessTests(unittest.TestCase):
         for status in (dict(state="failed", **overlap), dict(state="partial", **overlap), dict(state="running", started_at=5)):
             self.assertEqual(jf.classify(night(1.1, **status), 75, now)[0], "bad", status)
 
+    def test_giving_up_does_not_borrow_daily_log_freshness(self):
+        now = time.time()
+        label, _ = self._night(now, 50, state="succeeded", started_at=50, completed_at=49)
+        with (self.t / "tennis_daily_schedule.log").open("a") as log:
+            stamp = datetime.fromtimestamp(now - 49.5 * 3600).astimezone().isoformat()
+            log.write(f"[{stamp}] NIGHT 23:00: scheduler busy; giving up.\n")
+        self.assertEqual(jf.classify(label, 75, now)[0], "bad")
+
+    def test_giving_up_in_same_second_is_not_hidden(self):
+        now = int(time.time()) + 1
+        label, _ = self._night(now, 0.5, state="succeeded", started_at=0.5, completed_at=0.1)
+        stamp = datetime.fromtimestamp(int(now - 1800)).astimezone().isoformat(timespec="seconds")
+        # 舊 log 只有秒，開始時間係同一秒嘅微秒。
+        path = self.t / "tennis_night_status.json"
+        data = json.loads(path.read_text())
+        data["started_at"] = datetime.fromtimestamp(now - 1800 + 0.1).astimezone().isoformat()
+        path.write_text(json.dumps(data))
+        with (self.t / "tennis_daily_schedule.log").open("a") as log:
+            log.write(f"[{stamp}] NIGHT 23:00: scheduler busy; giving up.\n")
+        self.assertEqual(jf.classify(label, 75, now)[0], "warn")
+
+    def test_extreme_naive_date_does_not_crash(self):
+        # 模擬本機 astimezone 對極端日期拋錯。
+        class BrokenDate:
+            tzinfo = None
+            def astimezone(self):
+                raise ValueError("year 0 is out of range")
+        with patch.object(jf, "datetime") as dt:
+            dt.fromisoformat.return_value = BrokenDate()
+            self.assertIsNone(jf._parse_iso_ts("0001-01-01T00:00:00"))
+
     def test_tennis_night_without_status_file_keeps_old_behaviour(self):
         now = time.time()
         label, path = self._night(now, 2, state="succeeded", started_at=2)
@@ -1180,3 +1211,13 @@ def test_launchctl_problems_never_count_as_not_loaded(monkeypatch):
             return subprocess.CompletedProcess([], outcome)
         monkeypatch.setattr(jf.subprocess, 'run', run)
         assert jf._not_loaded('x') is expected
+
+
+def test_aware_extreme_date_safe_local_conversion():
+    from datetime import datetime as real_datetime
+    class LocalBroken(real_datetime):
+        @classmethod
+        def fromtimestamp(cls, timestamp, tz=None):
+            raise ValueError('year 0 is out of range')
+    with patch.object(jf, 'datetime', LocalBroken):
+        assert jf._parse_iso_ts('0001-01-01T00:00:00+00:00') is None

@@ -184,11 +184,13 @@ def _parse_iso_ts(val: str | None) -> float | None:
         return None
     try:
         dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.astimezone()
+        ts = dt.timestamp()
+        datetime.fromtimestamp(ts).astimezone()  # 確保之後顯示本地時間都安全
+        return ts
+    except (ValueError, OverflowError, OSError):
         return None
-    if dt.tzinfo is None:
-        dt = dt.astimezone()
-    return dt.timestamp()
 
 
 def _run_timestamp(data: dict | None, fallback_ts: float | None = None) -> float | None:
@@ -626,9 +628,11 @@ def tennis_night_status(patterns: list[str], now: float) -> tuple[dict | None, f
     except OSError:
         return None, None, "共用 log 讀唔到，核對唔到夜班狀態檔係咪最新"
     # 同開始時間比：呢班行緊嗰陣，另一班可以等唔到鎖放棄，之後呢班先成功。呢班自己失敗嘅話，放棄嗰行唔可以遮住佢。
-    if any(ts is not None and ts > started and (what.startswith(b"Starting") or state in HEALTHY_STATES)
-           for ts, what in found):
-        return None, None, "夜班狀態檔舊過共用 log 最後一次夜班（狀態寫唔到，或者有一班等唔到鎖放棄咗），改睇共用 log"
+    newer = [ts for ts, what in found if ts is not None and ts <= now + 300 and
+             ((what.startswith(b"Starting") and ts > started) or
+              (not what.startswith(b"Starting") and state in HEALTHY_STATES and int(ts) >= int(started)))]
+    if newer:
+        return None, max(at, *newer), "夜班狀態檔舊過共用 log 最後一次夜班（狀態寫唔到，或者有一班等唔到鎖放棄咗），改睇共用 log"
     return {**data, "state": state}, at, note
 
 
@@ -671,7 +675,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                     hit = (ts.timestamp(), old[1])
                 except (KeyError, TypeError, ValueError, OverflowError, OSError):
                     return {"label": label, "registered": True, "slot_error": "舊版備份最後成功時間無法核實"}
-    elif night:
+    elif label == TENNIS_NIGHT and night_at is not None:
         hit = (night_at, patterns[0])      # 用內容入面嘅時間；檔案時間可以俾還原或者抄寫改到
     else:
         hit = newest(patterns)

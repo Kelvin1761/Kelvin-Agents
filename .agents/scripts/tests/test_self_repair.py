@@ -1515,6 +1515,23 @@ class Round5Tests(Round3Tests):
         self.assertEqual(len(set(reasons)), 4)
         self.assertEqual(len(fake.telegrams), 1, fake.telegrams)
 
+    def test_tennis_stuck_then_dead_is_one_alert(self):
+        label = "tennis-wong-choi.night"
+        def fp(message):
+            return sr.SelfRepair._alert_details({"label": label, "cause": {"state": "interrupted", "message": message}})[1]
+        self.assertEqual(fp("夜班開始咗 5.0 個鐘都冇完成紀錄，當中斷或者卡死"),
+                         fp("夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷"))
+
+    def test_extreme_date_does_not_crash_self_repair_parser(self):
+        from unittest.mock import patch
+        class BrokenDate:
+            tzinfo = None
+            def astimezone(self):
+                raise ValueError("year 0 is out of range")
+        with patch.object(sr, "datetime") as dt:
+            dt.fromisoformat.return_value = BrokenDate()
+            self.assertIsNone(sr._parse_iso_ts("0001-01-01T00:00:00"))
+
     def test_interrupted_alert_is_as_severe_as_failed(self):
         severity = lambda state: sr.SelfRepair._alert_details(      # noqa: E731
             {'label': 'x', 'reason': 'y', 'cause': {'state': state, 'message': 'y'}})[2]
@@ -2205,3 +2222,10 @@ def test_saved_candidate_is_checked_from_live_sweep(tmp_path):
     assert record['status'] == 'regressed' and record['regression_notified']
     repair.check_saved_candidates()
     assert len(system.telegrams) == 1
+
+
+def test_tennis_interrupted_exit_changes_do_not_repeat_alert():
+    label = 'tennis-wong-choi.night'
+    def fp(message, exit_code):
+        return sr.SelfRepair._alert_details({'label': label, 'cause': {'state': 'interrupted', 'message': message, 'exit': exit_code}})[1]
+    assert fp('夜班開始咗 5.0 個鐘都冇完成紀錄，當中斷或者卡死', 0) == fp('夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷', 1) == fp('夜班開始咗但冇完成紀錄，行程已經唔喺度，當中斷', None)

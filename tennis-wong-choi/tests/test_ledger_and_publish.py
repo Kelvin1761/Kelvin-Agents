@@ -108,7 +108,7 @@ def test_main_card_is_sent_even_with_no_picks(conn, monkeypatch):
 
     sent = []
     monkeypatch.setenv("TENNIS_NOTIFY_BETS", "1")
-    monkeypatch.setattr(telegram, "notify", lambda text, audience="primary": sent.append((audience, text)))
+    monkeypatch.setattr(telegram, "notify", lambda text, audience="primary": (sent.append((audience, text)), True)[1])
     assert telegram.publish_featured("2026-11-07", "23:00", main=True) == []
     assert sent and sent[0][0] == "content" and "暫時無精選" in sent[0][1]
 
@@ -197,3 +197,11 @@ def test_a_priced_family_going_silent_is_flagged_but_paused_ones_are_not(conn):
                  "VALUES ('alive',1,'2026-10-14','x','player_set_handicap_1.5',0.5,'s',2.0,0,0,'PENDING','now','now')")
     alerts = silent_prop_families(conn, "2026-10-14")
     assert [a["family"] for a in alerts] == ["first_set_winner"]
+
+
+def test_main_card_send_failure_is_reported(conn, monkeypatch):
+    from tennis_wc.publish import telegram
+    monkeypatch.setenv('TENNIS_NOTIFY_BETS', '1')
+    monkeypatch.setattr(telegram, 'notify', lambda *a, **kw: False)
+    with pytest.raises(RuntimeError, match='send failed'):
+        telegram.publish_featured('2026-11-07', '23:00', main=True)
