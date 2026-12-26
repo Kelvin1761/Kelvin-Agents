@@ -73,6 +73,37 @@ class RetryGuardTests(unittest.TestCase):
         self.assertTrue(str(started["cmd"][1]).endswith("run_au_daily_schedule.sh"))
         self.assertIn("evening", started["cmd"])
 
+    def _retry_cmd(self, history):
+        import au_healthcheck
+        started = {}
+
+        class _P:
+            def __init__(self, cmd, **kw):
+                started["cmd"] = cmd
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             unittest.mock.patch.object(B, "RETRY_LOG", Path(tmp) / "retry.out"), \
+             unittest.mock.patch.object(B, "runs", lambda n=4: history), \
+             unittest.mock.patch.object(au_healthcheck, "run_in_progress",
+                                        lambda: False), \
+             unittest.mock.patch("subprocess.Popen", _P):
+            B.cmd_retry()
+        return started["cmd"]
+
+    def test_retry_after_midnight_keeps_failed_runs_race_day(self):
+        # 過咗午夜 runner 會用「今日」；要沿用失敗嗰個 evening run 嘅 review_day。
+        cmd = self._retry_cmd([
+            {"mode": "morning", "status": "ok", "review_day": "2031-05-07"},
+            {"mode": "evening", "status": "partial", "review_day": "2031-05-06"},
+        ])
+        self.assertEqual(cmd[cmd.index("--date") + 1], "2031-05-06")
+
+    def test_retry_without_failed_evening_lets_runner_pick_day(self):
+        for history in ([], [{"mode": "evening", "status": "ok", "review_day": "2031-05-06"},
+                             {"mode": "evening", "status": "failed", "review_day": "2031-05-05"}],
+                        [{"mode": "evening", "status": "failed", "review_day": "bad"}]):
+            self.assertNotIn("--date", self._retry_cmd(history))
+
     def test_retry_is_on_the_whitelist(self):
         self.assertIn("/retry", B.COMMANDS)
 

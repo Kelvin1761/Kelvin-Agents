@@ -333,7 +333,7 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     if snapshot is None:
         return [], "no_prerace_snapshot"
     analysis_dir = snapshot
-    raw_results = json.loads(Path(results_file).read_text(encoding="utf-8")) if platform == "hkjc" else None
+    raw_results = json.loads(verified.raw) if platform == "hkjc" else None   # 用驗證過嗰份原文，唔再重讀
     results = core.load_structured_results(platform, Path(results_file), **({"data": raw_results} if platform == "hkjc" else {}))
     try:
         sealed = SealedSnapshot(snapshot)

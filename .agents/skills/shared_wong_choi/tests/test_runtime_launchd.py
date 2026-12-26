@@ -197,6 +197,40 @@ def test_missing_unpaused_label_still_needs_attention(tmp_path: Path) -> None:
     assert result["central"]["status"] == "attention"
 
 
+def test_required_auxiliary_jobs_report_missing_invalid_and_paused(tmp_path: Path) -> None:
+    agents = tmp_path / "LaunchAgents"
+    labels = runtime_launchd.REQUIRED_AUXILIARY_LABELS
+    for name in ("offsite-backup", "self-repair", "data-health"):
+        assert f"com.antigravity.central-wong-choi.{name}" in labels
+    for name in ("betfair-snapshot", "betfair-settle"):
+        assert f"com.antigravity.au-wong-choi.{name}" in labels
+    offsite, self_repair, data_health, snapshot, settle = labels
+    _write_plist(agents / f"{offsite}.plist", ["/bin/zsh", "x.sh"])
+    (agents / f"{self_repair}.plist").write_text("<plist><broken&></plist>")
+    status = {
+        item["label"]: item["status"]
+        for item in runtime_launchd.required_auxiliary_status(
+            agents, paused_labels=frozenset({settle})
+        )
+    }
+    assert status == {offsite: "installed", self_repair: "invalid",
+                      data_health: "missing", snapshot: "missing", settle: "paused"}
+
+
+def test_required_auxiliary_jobs_stay_out_of_cutover_gate(tmp_path: Path) -> None:
+    # 獨立安裝嘅 job 唔可以令 install_production_runtime.sh 嘅 status_runtime 失敗。
+    gated = {label for labels in (*DOMAIN_LABELS.values(), CENTRAL_LABELS) for label in labels}
+    assert gated.isdisjoint(runtime_launchd.REQUIRED_AUXILIARY_LABELS)
+    root = tmp_path / "production"
+    agents = tmp_path / "LaunchAgents"
+    _aligned_fixture(agents, root)
+    result = collect_runtime_alignment(
+        {name: root for name in DOMAIN_LABELS},
+        control_root=root, launch_agents_root=agents, probe_loaded=False,
+    )
+    assert result["status"] == "aligned"
+
+
 def test_warmup_retry_is_registered_for_runtime_and_rollback():
     from shared_wong_choi.runtime_launchd import DOMAIN_LABELS
     label = 'com.antigravity.nba-wong-choi.warmup-retry'

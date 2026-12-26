@@ -38,6 +38,10 @@ sys.path.insert(0, str(REPO / ".agents" / "skills"))
 from shared_wong_choi.evidence import _SHA256, _hash_payload
 
 
+class ArchiveOffline(Exception):
+    """artifact 所屬場次有 offload marker，但外置碟（archive root）讀唔到：未核對，唔係冇咗。"""
+
+
 def _resolver():
     """覆核用嘅 offload resolver ＋ 已知嘅 AU 歸檔搬遷（`AU_Racing/<場次>` → `AU_Racing/Archive/<場次>`，再可能 offload 去外置碟）。
 
@@ -46,14 +50,23 @@ def _resolver():
     """
     sys.path.insert(0, str(REPO / ".agents" / "skills"))
     sys.path.insert(0, str(REPO / ".agents" / "scripts"))
-    from shared_wong_choi.research_prediction_artifacts import _offloaded_candidate
+    from shared_wong_choi.research_prediction_artifacts import SNAPSHOT_FOLDERS, _offloaded_candidate
     import wongchoi_paths
 
+    def offline(meeting: Path, name: str) -> bool:
+        # 只認「本機冇 folder、有 marker、archive root 本身唔存在」；marker 壞／碟上冇呢個場次照算 missing。
+        return (not (meeting / name).is_dir()
+                and wongchoi_paths.snapshot_offload_marker(meeting, name).is_file()
+                and not Path(wongchoi_paths.SNAPSHOT_ARCHIVE_ROOT).is_dir())
+
     def resolve(path: Path):
+        parts = path.parts
+        hits = [i for i, part in enumerate(parts) if part in SNAPSHOT_FOLDERS]
+        if len(hits) == 1 and offline(Path(*parts[:hits[0]]), parts[hits[0]]):
+            raise ArchiveOffline(str(path))
         alt = _offloaded_candidate(path)
         if alt is not None and Path(alt).is_file():
             return alt
-        parts = path.parts
         if "_results_brief_versions" in parts:
             i = parts.index("_results_brief_versions")
             meeting = Path(*parts[:i])
@@ -68,6 +81,8 @@ def _resolver():
             meeting = Path(*parts[:i])
             archived = meeting.parent / "Archive" / meeting.name
             if archived.is_dir():
+                if offline(archived, "_prediction_snapshots"):
+                    raise ArchiveOffline(str(path))
                 try:
                     folder = wongchoi_paths.prediction_snapshot_dir(archived, "_prediction_snapshots")
                 except Exception:  # noqa: BLE001 — 外置碟冇插
@@ -108,6 +123,7 @@ def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None
     offloaded = offloaded or _resolver()
     counts: dict[str, Counter] = {}
     missing: list[str] = []
+    offline: list[str] = []
     ok_refs: list[tuple[str, str]] = []
     files = sorted(records_dir.glob("*.json"))
     errors: list[str] = [] if files else [f"{records_dir}：一份預測證據都冇"]
@@ -139,6 +155,10 @@ def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None
             alt = None
             try:
                 alt = offloaded(p)
+            except ArchiveOffline:
+                c["offline"] += 1
+                offline.append(f"{domain}:{p}")
+                continue
             except Exception:  # noqa: BLE001 — resolver 拋錯 = 搵唔到
                 alt = None
             if alt is not None and Path(alt).is_file():
@@ -160,6 +180,7 @@ def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None
             "domains": {d: dict(c) for d, c in sorted(counts.items())},
             "record_errors": errors, "record_ids": _record_ids(records_dir),
             "missing_total": len(missing), "missing": sorted(missing),
+            "offline_total": len(offline), "offline": sorted(offline),
             "sha_checked": min(sample, len(ok_refs)), "sha_mismatch": bad_sha}
 
 
@@ -181,10 +202,11 @@ def compare(report: dict, previous: dict | None) -> dict:
                 shrunk.append(f"{domain}：預測記錄 {old['records']} → {now}")
     bad = new or report["sha_mismatch"] or report["record_errors"] or lost or shrunk
     # 首次建立名單 = 未證明歷史冇少，唔可以報 ok
-    level = "bad" if bad else ("warn" if report["missing_total"] or report["record_errors"] or first else "ok")
+    # 外置碟離線 = 未核對：唔當通過（offline），但亦唔會遮住真 missing／壞記錄（bad 優先）
+    level = "bad" if bad else ("offline" if report.get("offline_total") else "warn" if report["missing_total"] or report["record_errors"] or first else "ok")
     return {"level": level, "new_missing": new, "known_missing": report["missing_total"] - len(new),
             "new_record_errors": new_errors, "lost_records": lost, "shrunk_domains": shrunk,
-            "first_inventory": first}
+            "first_inventory": first, "offline_unverified": report.get("offline_total", 0)}
 
 
 def _write_state(value: dict) -> None:
@@ -216,11 +238,12 @@ def _main(argv=None) -> int:
         previous = None
     report = scan(sample=a.sample)
     verdict = compare(report, previous)
-    if not a.no_state and (verdict["level"] != "bad" or a.accept_current):
+    if not a.no_state and (verdict["level"] not in ("bad", "offline") or a.accept_current):
         # 有新 missing 唔會寫入 —— 下次照樣報，直到有人處理（還原或者記錄原因）
         _write_state(report)
-    elif not a.no_state and not verdict["shrunk_domains"]:
+    elif not a.no_state and not verdict["shrunk_domains"] and not (verdict["level"] == "offline" and verdict["first_inventory"]):
         # 紅燈期間新入帳嘅 ID 都要記低（只加唔減），唔係之後唔見咗冇人知。
+        # 外置碟離線：只加 ID，missing／sha 基準唔郁；未有名單就唔由未核對嘅報告起頭。
         # 首次建立名單就見到記錄數縮減：唔寫名單，否則下次會當縮減後嘅數做基準、紅燈自己消失。
         previous = previous or {}
         _write_state(previous | {"record_ids": sorted({*(previous.get("record_ids") or []), *report["record_ids"]})})
@@ -229,7 +252,7 @@ def _main(argv=None) -> int:
     else:
         for d, c in report["domains"].items():
             print(f"{d}: {c.get('records', 0)} 記錄、{c.get('refs', 0)} artifact —— 原位 {c.get('direct', 0)}、"
-                  f"offload {c.get('relocated', 0)}、冇咗 {c.get('missing', 0)}")
+                  f"offload {c.get('relocated', 0)}、冇咗 {c.get('missing', 0)}、外置碟離線未核對 {c.get('offline', 0)}")
         print(f"sha256 抽查 {report['sha_checked']} 個，對唔上 {len(report['sha_mismatch'])}")
         print(f"證據帳 {len(report['record_ids'])} 份記錄"
               + ("（首次建立已見名單：已建立基準，未能逐 ID 比較歷史，只核對咗舊版記錄數）" if verdict["first_inventory"] else "")
@@ -241,9 +264,11 @@ def _main(argv=None) -> int:
             print("  壞記錄：" + e)
         for i in verdict["lost_records"][:10]:
             print("  記錄唔見咗：" + i)
+        if report["offline_total"]:
+            print(f"⚠️ 外置碟離線，未核對 {report['offline_total']} 個 offload artifact（唔係通過）")
         for m in verdict["new_missing"][:10]:
             print("  新冇咗：" + m)
-    return {"ok": 0, "warn": 0, "bad": 1}[verdict["level"]]
+    return {"ok": 0, "warn": 0, "offline": 10, "bad": 1}[verdict["level"]]
 
 
 def main(argv=None) -> int:

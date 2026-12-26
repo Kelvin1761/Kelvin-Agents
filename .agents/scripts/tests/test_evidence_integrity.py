@@ -211,3 +211,55 @@ def test_record_check_does_not_grow_import_path(tmp_path):
     integrity._record_problem({}, tmp_path / 'x.json')
     integrity._record_problem({}, tmp_path / 'x.json')
     assert len(sys.path) == before
+
+
+def _offloaded_meeting(tmp_path):
+    meeting = tmp_path / 'AU' / '2026-01-01 Dubbo'
+    meeting.mkdir(parents=True)
+    (meeting / '_prediction_snapshots.offloaded.json').write_text(
+        json.dumps({'archive_relpath': 'AU/2026-01-01 Dubbo'}))
+    return meeting
+
+
+def test_archive_offline_is_unverified_not_missing_or_pass(tmp_path, monkeypatch):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, 'SNAPSHOT_ARCHIVE_ROOT', tmp_path / 'unplugged')
+    meeting = _offloaded_meeting(tmp_path)
+    rec = tmp_path / 'records'
+    rec.mkdir()
+    arts = [{'path': str(meeting / '_prediction_snapshots' / 'R1.json'), 'sha256': '0' * 64},
+            {'path': str(tmp_path / 'AU' / 'no-marker' / '_prediction_snapshots' / 'R1.json'), 'sha256': '0' * 64}]
+    _seal(rec, arts)
+    r = ei.scan(rec, sample=5, seed=0)
+    assert r['offline_total'] == 1 and r['missing_total'] == 1     # 冇 marker 嘅照算真 missing
+    assert ei.compare(r, None)['level'] == 'bad'                    # offline 唔會遮住新 missing
+    assert ei.compare(r, r)['level'] == 'offline'                   # 已知 missing + 離線 = 未核對，唔係 warn/ok
+
+
+def test_archive_online_but_file_absent_stays_missing(tmp_path, monkeypatch):
+    import wongchoi_paths
+    root = tmp_path / 'mounted'
+    (root / 'AU' / '2026-01-01 Dubbo').mkdir(parents=True)
+    monkeypatch.setattr(wongchoi_paths, 'SNAPSHOT_ARCHIVE_ROOT', root)
+    meeting = _offloaded_meeting(tmp_path)
+    rec = tmp_path / 'records'
+    rec.mkdir()
+    arts = [{'path': str(meeting / '_prediction_snapshots' / 'R1.json'), 'sha256': '0' * 64}]
+    _seal(rec, arts)
+    r = ei.scan(rec, sample=5, seed=0)
+    assert r['offline_total'] == 0 and r['missing_total'] == 1
+
+
+def test_main_offline_exit_code_and_no_state_write(tmp_path, monkeypatch):
+    report = {'domains': {}, 'record_ids': [], 'record_errors': [], 'missing_total': 0, 'missing': [], 'offline_total': 2,
+              'offline': ['au:a', 'au:b'], 'sha_checked': 0, 'sha_mismatch': []}
+    monkeypatch.setattr(ei, 'scan', lambda **_kw: report)
+    monkeypatch.setattr(ei, 'STATE', tmp_path / 'state.json')
+    assert ei.main([]) == 10
+    assert not (tmp_path / 'state.json').exists()
+    # 已有名單：離線期間新入帳嘅 ID 照記（只加），但唔郁 missing 基準
+    old = {'record_ids': ['A'], 'record_errors': [], 'missing': ['k'], 'domains': {}}
+    ei.STATE.write_text(json.dumps(old))
+    report['record_ids'] = ['A', 'B']
+    assert ei.main([]) == 10
+    assert json.loads(ei.STATE.read_text()) == old | {'record_ids': ['A', 'B']}

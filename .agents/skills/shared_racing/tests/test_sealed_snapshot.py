@@ -10,18 +10,20 @@ SHARED = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SHARED / "scripts"))
 sys.path.insert(0, str(SHARED / "race_reflector" / "scripts"))
 
+sys.path.insert(0, str(SHARED.parent / "hkjc_racing" / "hkjc_daily_auto" / "tests"))
 import model_probability as MP  # noqa: E402
 import unified_reflector_core as core  # noqa: E402
+from verified_fixture import official_meeting  # noqa: E402
 
 SHA = lambda raw: hashlib.sha256(raw).hexdigest()  # noqa: E731
 
 
 def _meeting(tmp_path):
     meeting = tmp_path / "2026-11-01_ShaTin"
-    meeting.mkdir()
-    (meeting / "11-01 Race 1 排位表.md").write_text("時間: 13:00\n", encoding="utf-8")
-    (meeting / "11-01 全日賽果.json").write_text(json.dumps({"1": {"venue": "ST", "results": [
-        {"pos": str(i), "horse_no": i, "horse_name": f"馬{i}", "win_odds": 3.0} for i in range(1, 5)]}}), encoding="utf-8")
+    official_meeting(meeting, {1: [{"pos": str(i), "horse_no": i, "horse_name": f"馬{i}", "win_odds": 3.0}
+                                   for i in range(1, 5)]}, name="11-01 全日賽果.json")
+    card = meeting / "11-01 Race 1 排位表.md"
+    card.write_text("時間: 13:00\n" + card.read_text(encoding="utf-8"), encoding="utf-8")
     return meeting
 
 
