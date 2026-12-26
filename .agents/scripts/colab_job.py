@@ -1032,6 +1032,7 @@ def _run_job(args, temp, runner):
         if any(part.name in names for parts in upload_parts if len(parts) > 1 for part in parts):
             raise ValueError('上傳分塊名稱同原檔重複')
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+        args.result_record = {'error_stage': 'preflight', 'error': f'{type(exc).__name__}: {exc}'}
         print(f'⛔ {exc}', file=sys.stderr)
         return 2
     session = getattr(args, 'session_name', None) or 'wc-' + uuid.uuid4().hex

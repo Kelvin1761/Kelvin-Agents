@@ -1036,3 +1036,16 @@ assert len(before) > 1 and {k: strip(v) for k, v in before.items()} == after
     scripts = repo / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'
     result = subprocess.run([sys.executable, str(probe), str(scripts), str(clean)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_preflight_failure_records_stage_and_error(tmp_path, monkeypatch):
+    """I248：開機前失敗都要留低原因，隊列先寫得入 latest.json。"""
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    def no_space(*a, **kw):
+        raise OSError('disk full')
+    monkeypatch.setattr(job, 'copy_and_hash', no_space)
+    a = args(script)
+    assert job.run_job(a) == 2
+    assert a.result_record['error_stage'] == 'preflight'
+    assert 'OSError' in a.result_record['error'] and 'disk full' in a.result_record['error']

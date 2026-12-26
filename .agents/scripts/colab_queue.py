@@ -1115,8 +1115,16 @@ def tick(q, send=notify):
         doc['pending'] = len(after['pending'])
         if (q.root / 'blocked.json').exists():
             return finish('blocked', 3, ('blocked', '隊列停咗：核實唔到上一部 Colab 機已經停。下次會自動再核實；未核實之前唔會開新工。'))
-        if broken or set(after['failed']) - set(before['failed']):
+        new_failed = [j for i, j in after['failed'].items() if i not in before['failed']]
+        retried = [j for i, j in after['pending'].items()
+                   if j.get('attempts', 0) > before['pending'].get(i, {}).get('attempts', 0) and j.get('error')]
+        # I248：失敗原因寫入 latest.json（只計今轉新失敗／新重試，唔混舊單）
+        reasons = '; '.join(f"{j.get('title') or j.get('id')}: {str(j.get('error') or '輸出未齊')}" for j in new_failed + retried)
+        if broken or new_failed:
+            doc['error'] = reasons or '壞單已隔離'
             return finish('failed', rc or 1)
+        if rc:
+            doc['error'] = reasons or f'隊列執行失敗（退出碼 {rc}），未有更詳細原因'
         if after['pending']:
             if getattr(q, 'usage_unavailable', False):
                 return finish('failed', 1, ('usage', '有工排隊，但重試後仍讀唔到 Colab 用量，可能要重新登入；下一轉會再試。'))

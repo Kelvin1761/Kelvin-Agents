@@ -1054,6 +1054,15 @@ def test_collect_rejects_future_and_accepts_dev(tmp_path, monkeypatch):
 
 def test_enqueue_passes_structured_queue_job(tmp_path, monkeypatch):
     import colab_queue
+    # I218：用固定路徑嘅 script 副本，工作區名有「token」都唔受上傳守門影響（守門本身照擋）
+    script = tmp_path / 'replay.py'
+    script.write_bytes(Path(colab_replay.__file__).read_bytes())
+    blocked = tmp_path / 'ui-tokens' / 'replay.py'
+    blocked.parent.mkdir()
+    blocked.write_bytes(script.read_bytes())
+    with pytest.raises(ValueError):
+        colab_queue.hashes({'script': str(blocked)})
+    monkeypatch.setattr(colab_replay, '__file__', str(script))
     pack = tmp_path / 'pack'
     pack.mkdir()
     corpus = tmp_path / 'corpus'
