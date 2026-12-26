@@ -7,6 +7,7 @@ import pytest
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 from zoneinfo import ZoneInfo
 
@@ -280,8 +281,16 @@ def test_pending_postrace_excludes_current_day_and_completed(tmp_path: Path) -> 
     current = tmp_path / "2026-09-13_ShaTin"
     current.mkdir()
     (current / "Race_1_Logic.json").write_text("{}", encoding="utf-8")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from verified_fixture import official_meeting
+    official_meeting(complete, {1: [{"pos": str(n), "horse_no": str(n), "horse_name": f"馬{n}"} for n in (1, 2, 3)]},
+                     name="2026-09-09_HappyValley_全日賽果.json")
     with mock.patch.object(schedule, "HK_RACING", tmp_path):
         assert schedule.pending_postrace_meetings(today=date(2026, 9, 13)) == [pending]
+        # 已有報告、冇 settlement_retry：就算賽果殘缺都唔重排，唔改寫歷史報告
+        (complete / "2026-09-09_HappyValley_全日賽果.json").write_text('{"1": {"results": []}}', encoding="utf-8")
+        assert schedule.pending_postrace_meetings(today=date(2026, 9, 13)) == [pending]
+        assert schedule.pending_postrace_meetings(today=date(2026, 10, 13)) == [pending, current]
 
 
 def test_local_primary_meeting_is_mirrored_best_effort(tmp_path: Path) -> None:

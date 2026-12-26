@@ -52,11 +52,17 @@ def test_season_roots_are_discovered_not_hardcoded(tmp_path, monkeypatch):
         "hkjc results 2024 25", "hkjc results 2025 26", "hkjc results 2026 27"]
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hkjc_daily_auto" / "tests"))
+from verified_fixture import official_meeting  # noqa: E402
+
+ROWS = [{"pos": str(n), "horse_no": str(n), "horse_name": f"馬{n}"} for n in (1, 2, 3)]
+
+
 def _meeting(tmp_path, name, payload=None):
-    folder = tmp_path / "meetings" / name.rsplit("_", 1)[0]
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{name}_全日賽果.json").write_text(
-        json.dumps(payload or {"1": {"results": []}}), encoding="utf-8")
+    folder = tmp_path / "meetings" / name
+    official_meeting(folder, {2: ROWS}, name=f"{name}_全日賽果.json")
+    if payload is not None:
+        (folder / f"{name}_全日賽果.json").write_text(json.dumps(payload), encoding="utf-8")
     return folder
 
 
@@ -80,19 +86,46 @@ def test_running_twice_does_not_duplicate_or_overwrite(tmp_path, monkeypatch):
     assert again["status"] == "already_present" and again["copied"] == 0
 
 
-def test_overwrite_refreshes_a_corrected_result(tmp_path, monkeypatch):
+def test_changed_placings_against_database_are_a_conflict_not_overwrite(tmp_path, monkeypatch):
     db_root = tmp_path / "db"
     monkeypatch.setattr(db, "get_results_database_root", lambda: db_root)
     folder = _meeting(tmp_path, "2026-09-06_ShaTin")
     db.sync_meeting_results(folder)
-    (folder / "2026-09-06_ShaTin_全日賽果.json").write_text(
-        json.dumps({"1": {"results": [{"pos": 1}]}}), encoding="utf-8")
+    stored_path = db_root / "hkjc results 2026 27" / "2026-09-06" / "full_day_results.json"
+    before = stored_path.read_bytes()
+    local = folder / "2026-09-06_ShaTin_全日賽果.json"
+    payload = json.loads(local.read_text())
+    payload["2"]["results"][0]["pos"], payload["2"]["results"][1]["pos"] = "2", "1"
+    local.write_text(json.dumps(payload, ensure_ascii=False))
     out = db.sync_meeting_results(folder, overwrite=True)
-    assert out["copied"] == 1
-    stored = json.loads(
-        (db_root / "hkjc results 2026 27" / "2026-09-06" / "full_day_results.json")
-        .read_text(encoding="utf-8"))
-    assert stored["1"]["results"] == [{"pos": 1}]
+    assert out["status"] == "conflict" and out["copied"] == 0
+    assert stored_path.read_bytes() == before
+
+
+def test_partial_database_copy_is_kept_and_complete_version_added(tmp_path, monkeypatch):
+    """資料庫舊檔未齊（冇 R2）：唔覆寫，另存補抓版本。"""
+    db_root = tmp_path / "db"
+    monkeypatch.setattr(db, "get_results_database_root", lambda: db_root)
+    folder = _meeting(tmp_path, "2026-09-06_ShaTin")
+    target = db_root / "hkjc results 2026 27" / "2026-09-06"
+    target.mkdir(parents=True)
+    partial = json.loads((folder / "2026-09-06_ShaTin_全日賽果.json").read_text())
+    del partial["2"]
+    (target / "full_day_results.json").write_text(json.dumps(partial, ensure_ascii=False))
+    before = (target / "full_day_results.json").read_bytes()
+    out = db.sync_meeting_results(folder)
+    assert out["status"] == "ok" and out["copied"] == 1
+    assert (target / "full_day_results.json").read_bytes() == before
+    assert (target / "full_day_results.補抓1.json").read_bytes() == (folder / "2026-09-06_ShaTin_全日賽果.json").read_bytes()
+    assert db.sync_meeting_results(folder)["status"] == "already_present"
+
+
+def test_incomplete_local_results_are_not_stored(tmp_path, monkeypatch):
+    db_root = tmp_path / "db"
+    monkeypatch.setattr(db, "get_results_database_root", lambda: db_root)
+    folder = _meeting(tmp_path, "2026-09-06_ShaTin", {"1": {"results": []}})
+    out = db.sync_meeting_results(folder)
+    assert out["status"] == "incomplete" and not db_root.exists()
 
 
 def test_a_meeting_with_no_results_is_reported_not_crashed(tmp_path, monkeypatch):
@@ -100,3 +133,22 @@ def test_a_meeting_with_no_results_is_reported_not_crashed(tmp_path, monkeypatch
     folder = tmp_path / "meetings" / "2026-09-06_ShaTin"
     folder.mkdir(parents=True)
     assert db.sync_meeting_results(folder)["status"] == "no_results"
+
+
+def test_database_rejects_wrong_content_date(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: tmp_path / 'db')
+    folder = _meeting(tmp_path, '2026-09-06_ShaTin')
+    local = folder / '2026-09-06_ShaTin_全日賽果.json'
+    payload = json.loads(local.read_text())
+    payload['1']['racedate'] = '2026-09-05'
+    local.write_text(json.dumps(payload, ensure_ascii=False))
+    out = db.sync_meeting_results(folder)
+    assert out['status'] == 'conflict' and '日期' in out['reason']
+
+
+def test_database_rejects_multiple_sources(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: tmp_path / 'db')
+    folder = _meeting(tmp_path, '2026-09-06_ShaTin')
+    (folder / '2026-09-05_ShaTin_全日賽果.json').write_text('{}')
+    out = db.sync_meeting_results(folder)
+    assert out['status'] == 'conflict' and '多份' in out['reason']

@@ -290,6 +290,14 @@ def _hkjc_logic_rows(analysis_dir: Path, race_num: int, *, verified_bytes: bytes
     return out
 
 
+def _hkjc_verified(meeting_dir: Path):
+    daily = str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+    if daily not in sys.path:
+        sys.path.insert(0, daily)
+    from hkjc_verified_results import folder_request, load_verified_results
+    return load_verified_results(*folder_request(meeting_dir), meeting_dir=meeting_dir)
+
+
 def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[dict], str]:
     """→ (場次 list, 來源標籤)。來源：snapshot / offline / no_results / excluded / unverified_cutoff / no_prerace_snapshot。"""
     from live_record_exclusions import is_excluded
@@ -298,8 +306,14 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     core = core or _core()
     if is_excluded(platform, meeting_dir.name):
         return [], "excluded"
-    results_file = (sorted(meeting_dir.glob("*全日賽果.json")) or [None])[0] if platform == "hkjc" \
-        else core.find_existing_results_file(platform, meeting_dir)
+    if platform == "hkjc":
+        # 香港只收統一入口驗證過嘅賽果：錯日期、未齊、衝突一律唔入校準
+        verified = _hkjc_verified(meeting_dir)
+        if not verified.complete:
+            return [], "no_results" if verified.reason == "未有賽果" else f"{verified.status}_results"
+        results_file = verified.path
+    else:
+        results_file = core.find_existing_results_file(platform, meeting_dir)
     if not results_file:
         return [], "no_results"
     try:
@@ -313,7 +327,7 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     analysis_dir = snapshot
     manifest = Path(snapshot) / "manifest.json"
     snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
-    raw_results = json.loads(Path(results_file).read_text(encoding="utf-8")) if platform == "hkjc" else None
+    raw_results = json.loads(verified.raw) if platform == "hkjc" else None   # 用驗證過嗰份原文，唔再重讀
     results = core.load_structured_results(platform, Path(results_file), data=raw_results) if platform == "hkjc" else core.load_structured_results(platform, Path(results_file))
     preds = core.load_prediction_rows(analysis_dir, platform) if platform == "au" else None
     date_s = meeting_dir.name[:10]

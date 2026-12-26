@@ -36,6 +36,8 @@ def test_probability_rejects_substitute(tmp_path, monkeypatch):
         def load_structured_results(self, *_, **kwargs):
             return {1: {'results': [{'horse_no': 1, 'horse_name': '後備', 'placing': 1}, {'horse_no': 2, 'horse_name': '乙', 'placing': 2}, {'horse_no': 3, 'horse_name': '丙', 'placing': 3}]}}
     monkeypatch.setattr(mp, '_hkjc_logic_rows', lambda *_: {1: {'name': '甲', 'ability': 10, 'model_id': None}, 2: {'name': '乙', 'ability': 9, 'model_id': None}, 3: {'name': '丙', 'ability': 8, 'model_id': None}})
+    from types import SimpleNamespace
+    monkeypatch.setattr(mp, '_hkjc_verified', lambda *_: SimpleNamespace(complete=True, path=meeting / '全日賽果.json', raw=b'{}'))
     core_instance = Core()
     assert mp.collect_meeting('hkjc', meeting, core=core_instance)[0] == []
     original = core_instance.load_structured_results
@@ -175,6 +177,8 @@ def test_calibration_uses_one_result_version(tmp_path, monkeypatch):
     path = meeting / '全日賽果.json'
     raw = {'1': {'results': [{'horse_no': n, 'horse_name': str(n), 'pos': str(n)} for n in range(1, 4)]}}
     path.write_text(json.dumps(raw))
+    from types import SimpleNamespace
+    monkeypatch.setattr(mp, '_hkjc_verified', lambda *_: SimpleNamespace(complete=True, path=path, raw=json.dumps(raw).encode()))
     class Core:
         def select_prerace_snapshot(self, *_):
             return meeting, None, True
