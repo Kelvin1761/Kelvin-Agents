@@ -60,24 +60,32 @@ def _result_identity(row):
 
 
 def _days(analysis):
+    """(逐日盈虧, 停喺邊, 跳過嘅日子)。
+
+    完全冇賽前決定檔嘅賽日跳過兼列出（EXP-20261220-01 修訂 1，Kelvin 2026-12-26）：只睇賽前檔，同賽果無關。
+    有決定但欠結算、或者有賽果但決定檔唔見咗，照舊停喺嗰度。
+    """
     base = Path(analysis) / 'research' / 'featured_shadow'
-    result = []
+    result, skipped = [], []
     root = Path(analysis)
     dates = {p.stem for p in base.glob('????-??-??.json') if p.stem >= START}
     dates |= {p.name[:10] for p in root.glob('????-??-?? NBA Analysis*') if p.is_dir() and p.name[:10] >= START}
     dates |= {p.name[:10] for p in base.glob('????-??-??.results.json') if p.name[:10] >= START}
     if not dates:
-        return result, None
+        return result, None, skipped
     current, last = date.fromisoformat(START), date.fromisoformat(max(dates))
     while current <= last:
         day = current.isoformat()
         current += timedelta(days=1)
         decision, path = base / f'{day}.json', base / f'{day}.results.json'
-        if not decision.is_file() and not path.is_file() and _rest_day(base, day):
+        if not decision.is_file() and not path.is_file():
+            # 今日或者之後嘅決定檔可能未出，唔好當跳過；過咗去嘅唔准事後補
+            if day < datetime.now(ZoneInfo('Australia/Sydney')).date().isoformat() and not _rest_day(base, day):
+                skipped.append(day)
             continue
         if not decision.is_file() or not path.is_file():
             return result, {'date': day, 'reason': 'missing_decision_or_result',
-                            'has_decision': decision.is_file(), 'has_result': path.is_file()}
+                            'has_decision': decision.is_file(), 'has_result': path.is_file()}, skipped
         raw = decision.read_bytes()
         decision_data = json.loads(raw)
         data = json.loads(path.read_text())
@@ -88,12 +96,12 @@ def _days(analysis):
         if (not isinstance(baseline, list) or not isinstance(shadow, list)
                 or not isinstance(arms.get('baseline'), list) or not isinstance(arms.get('v1_shadow'), list)
                 or decision_data.get('missing')):
-            return result, {'date': day, 'reason': 'missing_decisions'}
+            return result, {'date': day, 'reason': 'missing_decisions'}, skipped
         # v2 只會喺 v1 揀咗嘅注入面再篩（唔換注），所以每注 v2 都一定要有同場 v1 shadow 注；
         # 「v1 冇出」嘅場唔可能有 v2 注，唔接受任何豁免。
         v1_games = {p.get('game_tag') for p in shadow if isinstance(p, dict)}
         if any(not isinstance(p, dict) or not p.get('game_tag') or p['game_tag'] not in v1_games for p in baseline):
-            return result, {'date': day, 'reason': 'missing_v1_game'}
+            return result, {'date': day, 'reason': 'missing_v1_game'}, skipped
         a, b = arms['baseline'], arms['v1_shadow']
         for arm, picks, rows in (('baseline', baseline, a), ('v1_shadow', shadow, b)):
             if (any(not isinstance(p, dict) or any(x is None for x in _identity(p)) for p in picks)
@@ -105,9 +113,9 @@ def _days(analysis):
                     actual = Counter(map(_result_identity, rows))
                     missing = [list(identity) for identity in (expected - actual).elements()]
                 return result, {'date': day, 'reason': 'missing_or_mismatched_settlement',
-                                'arm': arm, 'missing_picks': missing}
+                                'arm': arm, 'missing_picks': missing}, skipped
         if any(r.get('state') not in ('won', 'lost', 'void') for r in a + b):
-            return result, {'date': day, 'reason': 'pending_settlement'}
+            return result, {'date': day, 'reason': 'pending_settlement'}, skipped
         def profits(rows):
             out = []
             for row in rows:
@@ -119,14 +127,14 @@ def _days(analysis):
                 out.append(float(value))
             return out
         result.append((day, profits(a), profits(b)))
-    return result, None
+    return result, None, skipped
 
 
 def status(ledger=None, analysis=None):
-    days, missing = _days(analysis)
+    days, missing, skipped = _days(analysis)
     n = sum(len(a) for _, a, _ in days)
     return {TEST: {'bets': n, 'days': len(days), 'checkpoint': {'bets': NEED},
-                   'ready': n >= NEED, 'missing': missing}}
+                   'ready': n >= NEED, 'missing': missing, 'skipped_days': skipped}}
 
 
 def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None):
@@ -136,7 +144,8 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None):
     if path.is_file():
         return {TEST: json.loads(path.read_text())}
     days, n = [], 0
-    for day in _days(analysis)[0]:
+    found, _, skipped = _days(analysis)
+    for day in found:
         days.append(day)
         n += len(day[1])
         if n >= NEED:
@@ -162,6 +171,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None):
     lo, hi = samples[int(.025 * len(samples))], samples[int(.975 * len(samples))]
     result = {'test': TEST, 'n_bets': n, 'baseline_bets': sum(len(b) for _, _, b in days),
               'days': len(days), 'through': days[-1][0], 'primary_delta': delta,
+              'skipped_days': [d for d in skipped if d < days[-1][0]],
               'ci95': [lo, hi], 'verdict': 'recommend_rollback' if lo < -.05 else 'continue'}
     path.parent.mkdir(parents=True, exist_ok=True)
     try:

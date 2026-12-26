@@ -31,3 +31,7 @@
 - **中期**：每個 arm 第一次滿 60 注嗰刻凍結（唔係之後幾時跑就報幾多注），只報，另外照報逐 stat。
 - **資料閘**：只用開波時間已知（唔係 `tip_unknown`）而且早過開波嘅 production `model_obs`／availability；開波時間未知 = 該注該 arm 標 unknown。
 - **H4** 照 EXP-20261202-02 H4 原定義，唔加額外場數門檻。
+
+## 修訂 5（2026-12-26）：SGM_AV 按模型版本分開
+
+SGM_AV 跟 EXP-20261202-01 修訂 1，一樣按 `probability_model_id` 分開計、分開凍結。Kelvin 2026-12-26 喺雲端對話答「五件事全部照建議做」。四個精選 arm（DS、AV_H1、AV_H3、AV_H4）同 Holm 規則冇改。

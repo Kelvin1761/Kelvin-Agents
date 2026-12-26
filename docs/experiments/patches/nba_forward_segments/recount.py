@@ -1,4 +1,4 @@
-"""只讀重算：NBA SC／MP forward 每個模型版本有幾多注、幾多日（EXP-20261202-06 分段）。
+"""只讀重算：NBA SC／SR／MP forward 每個模型版本有幾多注、幾多日（EXP-20261202-06 分段）。
 
 唔判決、唔寫檔、唔睇 ROI；只數樣本同列異常。
 用法：python3 docs/experiments/patches/nba_forward_segments/recount.py [--ledger 目錄] [--analysis 目錄]
@@ -21,12 +21,13 @@ def _load(name):
 
 def recount(ledger=None, analysis=None):
     out = {}
-    for name, test in (('nba_sgm_c', 'SC'), ('nba_ms2_profit', 'MP')):
+    for name, test in (('nba_sgm_c', 'SC'), ('nba_sgm_return', 'SR'), ('nba_ms2_profit', 'MP')):
         module, details = _load(name), {}
-        days = module.load(ledger, analysis, diagnostics=details)
+        days = module._days(ledger, analysis, details) if test == 'SR' else module.load(ledger, analysis, diagnostics=details)
+        split = module.base.split if test == 'SR' else module.split
         out[test] = {'pooled': {k: module.progress(days)[k] for k in ('days', 'bets')},
                      'versions': {v: {'days': len(part), 'bets': sum(len(d['live']) for d in part), 'from': part[0]['day'], 'to': part[-1]['day']}
-                                  for v, part in module.split(days) if part},
+                                  for v, part in split(days) if part},
                      'checkpoint': module.CHECKPOINT, 'anomalies': details['anomalies'], 'pending': details['pending'], 'skipped': details['skipped']}
     return out
 

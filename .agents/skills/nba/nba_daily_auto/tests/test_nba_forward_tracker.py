@@ -891,3 +891,36 @@ def test_frozen_file_names_match_the_scripts():
     for test in tracker.FORWARD_TESTS:
         source = (REPO / test.script).read_text(encoding='utf-8')
         assert test.experiment.split()[0] in source and '-result.json' in source, test.key
+
+
+def test_sgm_av_versions_notify_separately_through_the_grouped_script(tmp_path, monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'SGM_AV')
+    old, new, cp = 'nba_engine:ms2:a', 'nba_engine:ms2m3:c', {'days': 30, 'bets': 100}
+    versions = {v: {'days': d, 'bets': b, 'checkpoint': cp, 'ready': d >= 30, 'probability_model_id': v} for v, d, b in ((old, 31, 120), (new, 2, 9))}
+    judged = []
+    class Module:
+        def _cache(self): return {}
+        def load_ledger(self, ledger): return {}
+        def featured_records(self): return []
+        def build_rows(self, data, records): return []
+        def _sgm_days(self, *args): return []
+        def status(self, *args, **kwargs): return {'SGM_AV': {**versions[new], 'versions': versions}}
+        def evaluate(self, *args, only=None, version=None, **kwargs):
+            judged.append((only, version))
+            return {'SGM_AV': {'test': 'SGM_AV', 'verdict': 'no_rule_change', 'probability_model_id': version, 'progress': versions.get(version, {})}}
+    loader = lambda _: Module()
+    monkeypatch.setattr(tracker, '_load', loader)
+    sent, published, fb = [], [], tracker._forward_board()
+    class Board:
+        row = staticmethod(fb.row)
+        def publish(self, domain, rows, **kwargs): published[:] = rows
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,), loader=loader, notify=lambda k, m: sent.append((k, m)))
+    assert judged == [(None, None), ('SGM_AV', old)]
+    assert [k for k, _ in sent] == [f'forward-ready:{test.key}:{old}'] and '模型 ms2' in sent[0][1]
+    assert [(r['key'], r['status'], r['count']) for r in published] == [(test.key, 'collecting', 9), (f'{test.key}@{old}', 'decided', 120)]
+
+
+def test_skipped_days_are_named_on_the_board():
+    row = tracker._annotate({'note': '', 'status': 'collecting'}, {'skipped_days': ['2026-12-26']})
+    assert '跳過：2026-12-26' in row['note'] and row['status'] == 'collecting'

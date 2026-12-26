@@ -551,6 +551,11 @@ def _verdict(result: dict) -> str:
     return "✅ PASS（訊號成立）" if result.get("pass") else "❌ 未過（冇證據）"
 
 
+def _model_note(result: dict) -> str:
+    model = result.get("probability_model_id")
+    return f"；模型 {_short_version(model)}" if model else "；⚠️ 舊凍結檔冇分模型版本"
+
+
 def _numbers(test: ForwardTest, result: dict) -> str:
     ci = result.get("ci95") or [None, None]
     fmt = lambda v: "N/A" if v is None else f"{v * 100:+.1f}pp"  # noqa: E731
@@ -583,7 +588,8 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         a, c = result.get("avoid") or {}, result.get("clean") or {}
         return (f"含避開腿 {a.get('n_bets')} 注 ROI {pct(a.get('roi'))} [{pct((a.get('ci95') or [None])[0])}, {pct((a.get('ci95') or [None, None])[1])}]；"
-                f"乾淨 {c.get('n_bets')} 注 ROI {pct(c.get('roi'))}；未能標記 {result.get('unknown_slips')} 張")
+                f"乾淨 {c.get('n_bets')} 注 ROI {pct(c.get('roi'))}；未能標記 {result.get('unknown_slips')} 張"
+                + _model_note(result))
     if test.test in ("DS", "AV_H1", "AV_H3", "AV_H4", "DS_I", "AV_H1_I", "AV_H3_I", "AV_H4_I"):
         pct = lambda v: "N/A" if v is None else f"{v * 100:+.1f}%"  # noqa: E731
         holm = result.get("holm_p")
@@ -593,7 +599,7 @@ def _numbers(test: ForwardTest, result: dict) -> str:
     if test.test in ("SR", "BR3", "BR4", "SGM_EDGE"):
         line = (f"{result.get('n_bets')} 注、{result.get('days')} 日；ROI {fmt(result.get('roi'))} "
                 f"[{fmt(ci[0])}, {fmt(ci[1])}]")
-        return line + (f"；命中 {fmt(result.get('hit_rate'))}" if test.test == "SR" else (f"；{result.get('power_limit')}" if test.test == "SGM_EDGE" else ""))
+        return line + (f"；命中 {fmt(result.get('hit_rate'))}" + _model_note(result) if test.test == "SR" else (f"；{result.get('power_limit')}" if test.test == "SGM_EDGE" else ""))
     if test.test in ("LS", "BP", "GAP", "LBE", "SBE"):
         ci = result.get("ci") or [None, None]
         unit = {"LS": "注", "BP": "注", "GAP": "腿", "LBE": "腿", "SBE": "腿"}[test.test]
@@ -623,9 +629,8 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         return (f"{result.get('n_bets')} 注、{result.get('days')} 日；命中 {'N/A' if hit is None else f'{hit * 100:.1f}%'}；"
                 f"平注 ROI {pct(result.get('roi'))} [{pct(ci[0])}, {pct(ci[1])}]")
     if test.test in ("MP", "SC"):
-        model = result.get("probability_model_id")
-        return (f"{result.get('days')} 日、{result.get('n_bets')} 注；ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]；"
-                + (f"模型 {_short_version(model)}" if model else "⚠️ 舊凍結檔冇分模型版本"))
+        return (f"{result.get('days')} 日、{result.get('n_bets')} 注；ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]"
+                + _model_note(result))
     if test.test == "RC":
         loss = result.get("logloss") or {}
         num = lambda v: "N/A" if v is None else f"{v:+.4f}"  # noqa: E731
@@ -747,7 +752,7 @@ def _tracking_receipt(tests, report, registered, rows, board_published, *, async
     return result
 
 
-_SEGMENTED = ("MP", "SC")   # EXP-20261202-06：呢兩個 forward 要按 probability_model_id 分開計同判
+_SEGMENTED = ("MP", "SC", "SR", "SGM_AV")   # EXP-20261202-06；SR／SGM_AV 係 Kelvin 2026-12-26 加：呢啲 forward 要按 probability_model_id 分開計同判
 
 
 def _frozen_file(test, reports, version=None):
@@ -821,6 +826,8 @@ def _annotate(row, item):
         notes.append(item["blocked_reason"])
         if row.get("status") == "collecting":
             row["status"] = "stalled"
+    if item.get("skipped_days"):
+        notes.append("冇賽前決定檔或者資料唔齊，跳過：" + "、".join(item["skipped_days"]))
     if item.get("latest_error"):
         notes.append(f"⚠️ 最新證據讀唔到，判決照舊保留：{item['latest_error']}")
     for field, now in (item.get("latest") or {}).items():
@@ -908,7 +915,7 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                             states["SGM_AV"] = {"error": sgm_error, "ready": False}
                         results = module.evaluate(ledger, analysis, reports, rows=rows, sgm_days=days, data=data,
                                                   stopped=getattr(module, "STOPPED", ()))
-                        grouped = (states, results)
+                        grouped = (states, results, functools.partial(module.evaluate, ledger, analysis, reports, rows=rows, sgm_days=days, data=data))
                     except TimeoutError:
                         group_error = {"status": "skipped: timeout", "error": "export_tracking timeout"}
                         print("WARNING: NBA disagree tracker skipped: export_tracking timeout")
@@ -960,7 +967,8 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         try:
             if latest_error:
                 raise RuntimeError(latest_error)
-            result = (grouped[1][test.test] if test.script == disagree_script and loader is _load
+            result = (grouped[2](only=test.test, version=version)[test.test] if version and test.script == disagree_script and loader is _load
+                      else grouped[1][test.test] if test.script == disagree_script and loader is _load
                       else module.evaluate(ledger, analysis, reports, only=test.test,
                                            **({"version": version} if version and test.test in _SEGMENTED else {}))[test.test])
         except Exception as exc:  # noqa: BLE001 — isolate one failed evaluation

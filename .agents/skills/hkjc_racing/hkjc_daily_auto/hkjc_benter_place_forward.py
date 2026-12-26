@@ -44,6 +44,17 @@ def recheck(root, saved, since, minimum):
     return frozen, bool(lost), issue
 
 
+def lower_bound(groups):
+    """按日 bootstrap 嘅單側 95% 下界（登記 EXP-20261217-01；Kelvin 2026-12-26 批准由雙側改返）。"""
+    rng = random.Random(20261216)
+    samples = []
+    for _ in range(2000):
+        sample = [groups[rng.randrange(len(groups))] for _ in groups]
+        samples.append(sum(map(sum, sample)) / sum(map(len, sample)))
+    samples.sort()
+    return samples[99]
+
+
 def evaluate(root, since='2026-12-16', minimum=60, include=None):
     from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
     _shared = str(Path(__file__).resolve().parents[2] / 'shared_wong_choi')
@@ -167,13 +178,7 @@ def evaluate(root, since='2026-12-16', minimum=60, include=None):
     if len(days) >= minimum and not rejected and not output.get('error'):
         selected = sorted(days)[:minimum]
         groups = [days[d] for d in selected]
-        rng = random.Random(20261216)
-        samples = []
-        for _ in range(2000):
-            sample = [groups[rng.randrange(len(groups))] for _ in groups]
-            samples.append(sum(map(sum, sample)) / sum(map(len, sample)))
-        samples.sort()
-        lower = samples[49]
+        lower = lower_bound(groups)
         output.update(days=selected, mean=sum(map(sum, groups))/sum(map(len, groups)), lower_95=lower,
                       bootstrap=2000, seed=20261216, verdict='PASS' if lower > PASS_MARGIN else 'FAIL')
     return output

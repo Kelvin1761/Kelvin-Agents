@@ -184,4 +184,56 @@ def test_mixed_model_slip_is_an_anomaly_and_versions_count_apart(tmp_path, monke
     state = ev.status(ledger, root)['SC']
     assert {v.split(':')[1]: s['bets'] for v, s in state['versions'].items()} == {'ms2': 1, 'ms2m2': 1, 'ms2m3': 0}
     assert [(a['day'], a['model_ids']) for a in state['anomalies']] == [('2026-12-05', sorted(ids['2026-12-05']))]
-    assert len([r for d in ev.load(ledger, root) for r in d['live']]) == 3   # SR／SGM_AV 照讀全部
+    assert len([r for d in ev.load(ledger, root) for r in d['live']]) == 3   # 載入照讀全部，分版本喺計數同判決嗰步
+
+
+def _script(name):
+    spec = importlib.util.spec_from_file_location(name + '_test', REPO / f'docs/experiments/patches/{name}/evaluate.py')
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module
+
+
+def _two_model_days():
+    old, new = 'nba_engine:ms2:a', 'nba_engine:ms2m3:c'
+    bet = lambda v, pnl: {'version': v, 'pnl': pnl, 'win': pnl > 0, 'tag': 'X', 'legs': []}  # noqa: E731
+    day = lambda d, *bets: {'day': d, 'live': list(bets), 'shadow': [], 'attempts': {}, 'versions': {b['version'] for b in bets if b['version']}}  # noqa: E731
+    return old, new, [day('2026-12-01', bet(old, 1)), day('2026-12-02', bet(old, 1), bet(new, -1)),
+                      day('2026-12-03', bet(new, -1), bet(None, 9))]
+
+
+def test_sr_counts_judges_and_freezes_each_model_apart(tmp_path, monkeypatch):
+    sr = _script('nba_sgm_return')
+    monkeypatch.setattr(sr, 'CHECKPOINT', {'days': 2, 'bets': 2})
+    old, new, days = _two_model_days()
+    state = sr.status(days=days)['SR']
+    assert (state['probability_model_id'], state['bets'], state['days']) == (new, 2, 2)
+    assert {v: s['bets'] for v, s in state['versions'].items()} == {old: 2, new: 2}      # 冇版本嗰注兩邊都唔計
+    assert sr.evaluate(out_dir=tmp_path, days=days, version=old)['SR']['roi'] == 1
+    assert sr.evaluate(out_dir=tmp_path, days=days)['SR']['roi'] == -1
+    assert len(list(tmp_path.glob('EXP-20261202-01-SR-*-result.json'))) == 2
+    legacy = tmp_path / 'EXP-20261202-01-SR-result.json'
+    legacy.write_text('{"test": "SR", "verdict": "undecided"}')
+    assert sr.evaluate(out_dir=tmp_path, days=days)['SR'] == {'test': 'SR', 'verdict': 'undecided'}   # 舊凍結檔照讀唔重判
+
+
+def test_sgm_av_freezes_each_model_apart(tmp_path, monkeypatch):
+    ev = _script('nba_featured_disagree')
+    sr = ev._sgm_return()
+    monkeypatch.setattr(sr, 'CHECKPOINT', {'days': 2, 'bets': 2})
+    monkeypatch.setattr(ev, '_sgm_return', lambda: sr)
+    old, new, days = _two_model_days()
+    run = lambda **kw: ev.evaluate(out_dir=tmp_path, only='SGM_AV', rows=[], data={}, sgm_days=days, **kw)['SGM_AV']  # noqa: E731
+    first, current = run(version=old), run()
+    assert (first['probability_model_id'], first['clean']['roi']) == (old, 1)
+    assert (current['probability_model_id'], current['clean']['roi'], current['progress']['bets']) == (new, -1, 2)
+    assert run(version=old) == first and not (tmp_path / f'{ev.EXPERIMENT}-SGM_AV-result.json').exists()
+
+
+def test_sgm_av_mixed_last_day_does_not_judge_the_other_model(tmp_path, monkeypatch):
+    ev = _script('nba_featured_disagree')
+    sr = ev._sgm_return()
+    monkeypatch.setattr(sr, 'CHECKPOINT', {'days': 2, 'bets': 2})
+    monkeypatch.setattr(ev, '_sgm_return', lambda: sr)
+    old, new, days = _two_model_days()
+    out = ev.evaluate(out_dir=tmp_path, only='SGM_AV', rows=[], data={}, sgm_days=days[:2], version=new)['SGM_AV']
+    assert out['status'] == 'not_ready' and out['progress']['bets'] == 1 and not list(tmp_path.iterdir())

@@ -5,6 +5,7 @@ grace 3 日核實結算。只取 `live`（C）臂嘅絕對 ROI，唔同 B2 比�
   夠數 = ≥30 個有注比賽日而且 ≥100 注（整日截）；
   按日 bootstrap 2,000 次（seed 20261202）ROI 95% CI：下限 > 0 = bring_back（建議復出，Kelvin 決定）；
   上限 < 0 = stay_track_only；跨零 = undecided（繼續追蹤，唔准提早停）。
+修訂 1（Kelvin 2026-12-26）：按 `probability_model_id` 分開計、分開判，做法同 SC 一樣；混合版本嘅注報異常，唔計入任何一個版本。
 """
 import argparse
 import importlib.util
@@ -70,20 +71,31 @@ def judge(days):
 def status(ledger=None, analysis=None, *, days=None):
     details = {}
     days = _days(ledger, analysis, details) if days is None else days
-    return {TEST: {**progress(days), 'pending': details.get('pending', []), 'start': START}}
+    return {TEST: {**base.helpers.segment_status(base.split(days), progress, details), 'start': START}}
 
 
-def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, days=None):
+def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, days=None, version=None):
+    """version 冇畀 = 現役模型版本。舊嘅唔分版本凍結檔如果存在就照讀，唔會重判。"""
     if only and only != TEST:
         return {}
     path = Path(out_dir or base.REPORTS) / f'{EXPERIMENT}-{TEST}-result.json'
     if path.is_file() and not force:
         return {TEST: json.loads(path.read_text())}
-    days = _days(ledger, analysis) if days is None else days
+    parts = None
+    if version is None:
+        parts = base.split(_days(ledger, analysis) if days is None else days)
+        version = parts[-1][0] if parts else None
+    if version:
+        path = base.helpers.segment_path(path.parent, EXPERIMENT, TEST, version)
+        if path.is_file() and not force:
+            return {TEST: json.loads(path.read_text())}
+    if parts is None:
+        parts = base.split(_days(ledger, analysis) if days is None else days)
+    days = dict(parts).get(version, [])
     state = progress(days)
     if not state['ready']:
         return {TEST: {'status': 'not_ready', 'progress': state}}
-    result = {'experiment': EXPERIMENT, 'test': TEST, 'evaluated_at': datetime.now(timezone.utc).isoformat(),
+    result = {'experiment': EXPERIMENT, 'test': TEST, 'probability_model_id': version, 'evaluated_at': datetime.now(timezone.utc).isoformat(),
               'start': START, 'progress': state, **judge(days)}
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix('.tmp')

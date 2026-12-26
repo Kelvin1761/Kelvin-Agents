@@ -1,6 +1,7 @@
-"""只讀重算：HKJC Benter 入位 forward 嘅 95% 下界，現行分位對登記分位（第九輪 3-forward 第 2 項）。
+"""只讀重算：HKJC Benter 入位 forward 嘅 95% 下界，舊分位對登記分位（第九輪 3-forward 第 2 項）。
 
-EXP-20261217-01 登記「單側 95% 下界」；現行程式攞排序後第 50 個（2.5%），登記講嘅係第 100 個（5%）。
+EXP-20261217-01 登記「單側 95% 下界」；舊程式攞排序後第 50 個（2.5%），登記講嘅係第 100 個（5%）；
+Kelvin 2026-12-26 批准，正式程式已改用第 100 個。
 唔判決、唔寫檔。未夠 60 日只報日數，唔印下界，免得提早偷睇。
 用法：python3 docs/experiments/patches/hkjc_benter_place_ci/recompute.py [--root HKJC 資料夾]
 """
@@ -18,7 +19,7 @@ SINCE, MINIMUM = '2026-12-26', 60
 
 
 def bounds(groups):
-    """同正式程式一樣嘅 seed、抽法；→ (現行 samples[49], 登記單側 samples[99])。"""
+    """同正式程式一樣嘅 seed、抽法；→ (舊 samples[49], 登記單側 samples[99])。"""
     rng = random.Random(20261216)
     samples = []
     for _ in range(2000):
@@ -57,7 +58,7 @@ def main(argv=None):
     from_root = argparse.ArgumentParser(description=__doc__)
     from_root.add_argument('--root', type=Path)
     args = from_root.parse_args(argv)
-    print('合成例：現行 %+.8f，登記單側 %+.8f' % bounds(synthetic()))
+    print('合成例：舊 %+.8f，登記單側 %+.8f' % bounds(synthetic()))
     if args.root is None:
         sys.path.insert(0, str(REPO))
         from wongchoi_paths import HK_RACING
@@ -65,7 +66,7 @@ def main(argv=None):
     got, days = verified_days(args.root)
     print(f"正式帳：{got['count']}/{MINIMUM} 日，{sum(map(len, days.values()))} 場，拒絕 {len(got['rejected_evidence'])} 場 {got.get('error', '')}")
     if len(days) >= MINIMUM and not got['rejected_evidence'] and not got.get('error'):
-        print('首 60 日：現行 %+.8f，登記單側 %+.8f' % bounds([days[d] for d in sorted(days)[:MINIMUM]]))
+        print('首 60 日：舊 %+.8f，登記單側 %+.8f' % bounds([days[d] for d in sorted(days)[:MINIMUM]]))
     else:
         print('未夠數或者證據有異常，唔計下界')
 

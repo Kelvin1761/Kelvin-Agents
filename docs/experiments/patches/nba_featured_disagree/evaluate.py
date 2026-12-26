@@ -412,8 +412,8 @@ def _sgm_status(ledger, analysis, days):
     try:
         sr = _sgm_return()
         days = _sgm_days(ledger, analysis) if days is None else days
-        p = sr.progress(days)
-        return {'days': p['days'], 'bets': p['bets'], 'checkpoint': dict(p['checkpoint']), 'ready': p['ready']}
+        counts = lambda part: {k: v for k, v in sr.progress(part).items() if k in ('days', 'bets', 'checkpoint', 'ready')}  # noqa: E731
+        return sr.base.helpers.segment_status(sr.base.split(days), counts, {})
     except Exception as exc:  # noqa: BLE001 — secondary report must not hide the main arms
         return {'error': f'{type(exc).__name__}: {exc}', 'ready': False, 'checkpoint': {'days': 30, 'bets': 100}}
 
@@ -500,7 +500,8 @@ def _verdict(holm_p, lo, hi):
     return 'undecided'
 
 
-def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, rows=None, sgm_days=None, data=None, stopped=()):
+def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, rows=None, sgm_days=None, data=None, stopped=(), version=None):
+    """version 只係 SGM_AV 用（冇畀 = 現役模型版本）；其他 arm 唔關模型版本事。"""
     out_dir = Path(out_dir or REPORTS)
     names = list(ARMS) + [a + '_I' for a in ARMS] + ['SGM_AV']
     wanted = [n for n in names if not only or n == only]
@@ -531,10 +532,19 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None
             if name == 'SGM_AV':
                 days = _sgm_days(ledger, analysis) if sgm_days is None else sgm_days
                 state = _sgm_status(ledger, analysis, days)
+                model = version or state.get('probability_model_id')
+                days = dict(_sgm_return().base.split(days)).get(model, [])
+                path = _sgm_return().base.helpers.segment_path(out_dir, EXPERIMENT, name, model) if model else None
+                if path is not None and path.is_file():
+                    results[name] = json.loads(path.read_text(encoding='utf-8'))
+                    continue
+                state = (state.get('versions') or {}).get(model) or state
                 if not state.get('ready'):
                     results[name] = {'status': 'not_ready', 'progress': state}
                     continue
-                results[name] = {'experiment': EXPERIMENT, 'test': name, 'evaluated_at': now, 'progress': state, **sgm_av(data, days)}
+                results[name] = {'experiment': EXPERIMENT, 'test': name, 'probability_model_id': model, 'evaluated_at': now, 'progress': state, **sgm_av(data, days)}
+                _write(path, results[name])
+                continue
             elif name.endswith('_I'):
                 arm = name[:-2]
                 if sum(r['tags'][arm] is True for r in rows if r['state'] != 'pending') < INTERIM:

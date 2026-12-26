@@ -73,7 +73,7 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 since="2026-12-24", direction="OFF − ON",
                 history="dev Δlog-loss −0.00181、未見過兩季 −0.00308 PASS；第五班頭二入位 −8 要分開睇",
                 action="退回版三項點估計非負，Good 或 NDCG CI 下界大於零先建議退回；否則維持現狀", extra={"pass_verdict": "建議退回（等你決定）", "delta_key": "trial_score_delta", "info_key": "trial_score"}),
-    ForwardTest("benter_place", "Benter HKJC 入位 shadow", "EXP-20261217-01", "benter_place", 60, since="2026-12-26", action="v2（收 1.0 賠率）由 12-26 起計；賽日 bootstrap 2,000 次，95% 下界 > 1e-9；上線由 Kelvin 決定"),
+    ForwardTest("benter_place", "Benter HKJC 入位 shadow", "EXP-20261217-01", "benter_place", 60, since="2026-12-26", action="v2（收 1.0 賠率）由 12-26 起計；賽日 bootstrap 2,000 次，單側 95% 下界 > 1e-9；上線由 Kelvin 決定"),
     ForwardTest("benter_stage2_v2", "Benter 第二階段 HKJC WIN v2 shadow", "EXP-20261216-17", "benter_stage2", 60, since="2026-12-20", action="賽日 bootstrap 2,000 次，95% 下界 > 0；上線由 Kelvin 決定"),
     ForwardTest("scratched_starts_fix", "出賽數退出修正撤回監察", "EXP-20261216-18", "scratched_starts", 30,
                 since="2026-12-17", action="勝出馬 Δlog-loss 95% 下界大於零建議撤回；由 Kelvin 決定"),

@@ -62,12 +62,22 @@ def test_incomplete_day_blocks_later_results(tmp_path, missing):
     assert forward.evaluate(analysis=tmp_path, out_dir=tmp_path)[forward.TEST]['status'] == 'not_ready'
 
 
-def test_missing_entire_date_blocks_later_days(tmp_path, monkeypatch):
+def at(monkeypatch, *ymd):
+    import datetime as dt
+    monkeypatch.setattr(forward, 'datetime', type('Clock', (), {'now': staticmethod(lambda tz: dt.datetime(*ymd, tzinfo=tz))}))
+
+
+def test_day_without_any_decision_is_skipped_and_listed(tmp_path, monkeypatch):
+    """EXP-20261220-01 修訂 1（Kelvin 2026-12-26）：冇賽前決定檔嘅賽日跳過；今日未出唔算跳過。"""
     monkeypatch.setattr(forward, "_rest_day", lambda *args: False)
+    at(monkeypatch, 2026, 12, 25)
     write_day(tmp_path, '2026-12-22', 75)
     write_day(tmp_path, '2026-12-24', 100)
+    (tmp_path / '2026-12-25 NBA Analysis').mkdir()
     state = forward.status(analysis=tmp_path)[forward.TEST]
-    assert state['bets'] == 75 and not state['ready']
+    assert state['bets'] == 175 and state['ready'] and state['missing'] is None and state['skipped_days'] == ['2026-12-23']
+    result = forward.evaluate(analysis=tmp_path, out_dir=tmp_path)[forward.TEST]
+    assert result['skipped_days'] == ['2026-12-23'] and result['days'] == 2
 
 
 def test_missing_shadow_settlement_blocks_checkpoint(tmp_path):
@@ -103,16 +113,16 @@ def test_v1_game_missing_blocks_even_with_matching_settlements(tmp_path):
     assert forward.status(analysis=tmp_path)[forward.TEST]['missing']['reason'] == 'missing_v1_game'
 
 
-def test_rest_day_archive_skips_gap_and_unconfirmed_blocks(tmp_path, monkeypatch):
+def test_confirmed_rest_day_is_not_listed_as_skipped(tmp_path, monkeypatch):
     import sys
     from types import SimpleNamespace
     write_day(tmp_path, '2026-12-22', 75)
     write_day(tmp_path, '2026-12-24', 75)
-    monkeypatch.setattr(forward, 'datetime', type('Clock', (), {'now': staticmethod(lambda tz: __import__('datetime').datetime(2027, 1, 1, tzinfo=tz))}))
+    at(monkeypatch, 2027, 1, 1)
     monkeypatch.setitem(sys.modules, 'nba_schedule', SimpleNamespace(load_espn_schedule=lambda day: (set(), False)))
     state = forward.status(analysis=tmp_path)[forward.TEST]
-    assert not state['ready'] and state['missing']['date'] == '2026-12-23'
+    assert state['skipped_days'] == ['2026-12-23']      # 核實唔到係休息日，就照列出嚟
     monkeypatch.setitem(sys.modules, 'nba_schedule', SimpleNamespace(load_espn_schedule=lambda day: (set(), True)))
-    assert forward.status(analysis=tmp_path)[forward.TEST]['ready']
+    assert forward.status(analysis=tmp_path)[forward.TEST]['skipped_days'] == []
     monkeypatch.setitem(sys.modules, 'nba_schedule', SimpleNamespace(load_espn_schedule=lambda day: (_ for _ in ()).throw(AssertionError())))
     assert forward.status(analysis=tmp_path)[forward.TEST]['ready']
