@@ -116,7 +116,7 @@ def test_monitoring_page_preserves_resource_and_input_guards(tmp_path, fault):
     assert not registry.root.exists()
 
 
-@pytest.mark.parametrize("fault", ["promotion", "feature_hash", "unit_event", "missing_label"])
+@pytest.mark.parametrize("fault", ["promotion", "feature_hash", "unit_event", "missing_label", "wrong_race", "zero_races"])
 def test_monitoring_parent_rejects_rehashed_join_or_missing_companion(tmp_path, fault):
     from shared_wong_choi.research_racing_monitoring_page_runtime import (
         RacingMonitoringPageInspectionRunner, verify_racing_monitoring_page_receipt)
@@ -131,6 +131,20 @@ def test_monitoring_parent_rejects_rehashed_join_or_missing_companion(tmp_path, 
     elif fault == "unit_event":
         nested = report["monitoring_report"]
         nested["units"][0]["event_id"] = "forged"
+        nested["content_hash"] = _hash({k: v for k, v in nested.items() if k != "content_hash"})
+    elif fault in {"wrong_race", "zero_races"}:
+        nested = report["monitoring_report"]
+        candidate = nested["candidates"][0]
+        if fault == "wrong_race":
+            candidate["race_numbers"] = [99]
+            unit = nested["units"][0]
+            unit["race_number"] = 99
+            unit["unit_id"] = f"{unit['prediction_id']}:race:99"
+        else:
+            candidate.update(race_numbers=[], result_artifact_sha256=None,
+                             blockers=["settled_race_logic_missing"])
+            nested.update(units=[], qualified_races=0, verified_monitoring_samples=0,
+                          qualified_settlements=0, blocked_settlements=1, source_coverage_complete=False)
         nested["content_hash"] = _hash({k: v for k, v in nested.items() if k != "content_hash"})
     else:
         next(result.report_path.parent.glob("racing-settlement-page-*.json")).unlink()
@@ -487,3 +501,53 @@ def test_large_monitoring_corpus_above_legacy_reference_limit_keeps_one_real_fix
     assert summary["sample_growth_observed"] is False
     assert summary["model_promotion_allowed"] is False
     assert {path.name: path.read_bytes() for path in result.report_path.parent.iterdir() if path.is_file()} == before
+
+
+@pytest.mark.parametrize("domain", [Domain.AU, Domain.HKJC])
+def test_parent_verification_does_not_replay_sources(tmp_path, monkeypatch, domain):
+    """覆核情境：父程序冇監督，唔可以重開 prediction record、manifest 或賽果。"""
+    import shared_wong_choi.research_racing_monitoring_page_runtime as worker
+    import shared_wong_choi.research_racing_monitoring_samples as samples
+    runtime, registry, options, _ = setup(tmp_path, domain)
+    result = worker.RacingMonitoringPageInspectionRunner(runtime, registry).run(**options)
+    assert result.disposition is ResearchDisposition.SUCCEEDED, result.status
+    report = json.loads(result.report_path.read_text())
+    candidate = report["monitoring_report"]["candidates"][0]
+    assert len(candidate["race_numbers"]) == 1
+    assert set(candidate["race_numbers"]) <= set(candidate["result_races"]) & set(candidate["logic_races"])
+    def unexpected(*args, **kwargs):
+        raise AssertionError('parent replayed raw sources')
+    for name in ('_join_reports', '_predicted_races', '_file_digest', '_sources'):
+        monkeypatch.setattr(samples, name, unexpected)
+    monkeypatch.setattr(worker, '_join_reports', unexpected, raising=False)
+    worker.verify_racing_monitoring_page_receipt(payload=payload(options), runtime=runtime,
+        report_path=result.report_path, receipt={'content_hash': report['content_hash']})
+
+
+@pytest.mark.parametrize("fault", ["result_count", "logic_count", "hidden_missing"])
+def test_monitoring_parent_rejects_forged_race_identities(tmp_path, fault):
+    from shared_wong_choi.research_racing_monitoring_page_runtime import (
+        RacingMonitoringPageInspectionRunner, verify_racing_monitoring_page_receipt)
+    runtime, registry, options, _ = setup(tmp_path, Domain.AU)
+    result = RacingMonitoringPageInspectionRunner(runtime, registry).run(**options)
+    assert result.disposition is ResearchDisposition.SUCCEEDED, result.status
+    report = json.loads(result.report_path.read_text())
+    nested = report["monitoring_report"]
+    candidate = nested["candidates"][0]
+    if fault == "result_count":
+        # 全日賽果偽裝成八場：同 label companion 嘅場數唔夾。
+        candidate["result_races"] = sorted(set(candidate["result_races"]) | set(range(1, 9)))
+        candidate["blockers"] = ["settled_race_logic_missing"]
+    elif fault == "logic_count":
+        candidate["logic_races"] = candidate["logic_races"] + [max(candidate["logic_races"]) + 1]
+    else:
+        candidate["result_races"] = [max(candidate["logic_races"]) + 1]
+        candidate["race_numbers"] = []
+        candidate["result_artifact_sha256"] = None
+        nested.update(units=[], qualified_races=0, verified_monitoring_samples=0)
+    nested["content_hash"] = _hash({k: v for k, v in nested.items() if k != "content_hash"})
+    report["content_hash"] = _hash({k: v for k, v in report.items() if k != "content_hash"})
+    result.report_path.write_text(json.dumps(report))
+    with pytest.raises((ValueError, OSError, ResearchIndexError)):
+        verify_racing_monitoring_page_receipt(payload=payload(options), runtime=runtime,
+                                              report_path=result.report_path, receipt={"content_hash": report["content_hash"]})

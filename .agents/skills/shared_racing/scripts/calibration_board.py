@@ -230,15 +230,16 @@ def build_board(domains, *, refit=(), roots=None, write_params=True) -> dict:
                 races, sources = MP.collect(d, root)
                 # 淨係校準純引擎：混合排名嘅表現由撤回監察盲測，夠數判決之前呢塊板唔准露出嚟
                 board["domains"][d] = {**racing_domain(d, MP.engine_races(races)), "sources": sources}
-                if d in refit:
+                params_path = root / MP.OUTPUT_NAMES[d]
+                if d in refit and (sources.get("offline") or sources.get("corrupt")):
+                    # 斷碟 = 樣本唔齊：唔寫參數，唔准用空／縮水樣本覆蓋。只讀嘅板照出；
+                    # kept_previous 只喺真係有可讀嘅上一份時先係 True。
+                    board["domains"][d]["params"] = {"status": "corrupt" if sources.get("corrupt") else "offline",
+                                                     "kept_previous": MP.load_previous(params_path) is not None,
+                                                     "offline_meetings": sources.get("offline", 0)}
+                elif d in refit:
                     target = MP.default_target(d)
-                    params_path = root / MP.OUTPUT_NAMES[d]
-                    prev = None
-                    if params_path.is_file():
-                        try:
-                            prev = json.loads(params_path.read_text(encoding="utf-8"))
-                        except (OSError, ValueError):
-                            prev = None
+                    prev = MP.load_previous(params_path)
                     payload = MP.build(d, [r for r in races if r["date"] < target], target,
                                        mid=MP.model_id(d), epoch=MP.au_model_epoch() if d == "au" else None,
                                        previous=prev, sources=sources)
@@ -285,6 +286,18 @@ def main(argv=None) -> int:
         else:
             brief[d] = v.get("status")
     print(json.dumps({"output": str(out), **brief}, ensure_ascii=False))
+    offline = [d for d in args.refit if (board["domains"].get(d, {}).get("params") or {}).get("status") == "offline"]
+    corrupt = [d for d in args.refit if (board["domains"].get(d, {}).get("params") or {}).get("status") == "corrupt" or board["domains"].get(d, {}).get("status") == "error"]
+    def kept(names):
+        # 只有確認有可讀嘅上一份先講「保留」；否則照實講冇參數可用。
+        return "；".join(f"{d} " + ("保留上一份校準參數" if (board["domains"].get(d, {}).get("params") or {}).get("kept_previous")
+                                   else "冇確認到可用嘅上一份校準參數") for d in names)
+    if corrupt:
+        print(f"❌ 封存快照壞咗或校準失敗，今次冇寫新參數：{kept(corrupt)}", file=sys.stderr)
+        return 1
+    if offline:
+        print(f"❌ 封存快照離線，今次冇重新擬合：{kept(offline)}", file=sys.stderr)
+        return 1
     return 0
 
 

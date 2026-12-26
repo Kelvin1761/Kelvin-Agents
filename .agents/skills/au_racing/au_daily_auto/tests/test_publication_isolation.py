@@ -272,7 +272,7 @@ def test_shadow_faults_match_baseline_publication(snapshot_fixture, tmp_path, mo
         (folder / f'Race_1_{suffix}').write_text(data)
     (folder / 'manifest.json').write_text('{}')
     (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': 2000000000}}))
-    monkeypatch.setattr(S, 'scoring_recommendations', lambda *a: [])
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *a, **k: [])
     monkeypatch.setattr(S, 'build_feature_projection', lambda *a, **k: {})
     monkeypatch.setattr(S, 'create_immutable_snapshot', lambda *a, **k: folder)
     monkeypatch.setattr(S, 'validate_snapshot_projection', lambda *a: [1])
@@ -446,7 +446,7 @@ def test_each_race_rechecked_immediately_before_sealing(tmp_path, monkeypatch):
 def test_race_start_during_projection_does_not_create_snapshot(tmp_path, monkeypatch):
     folder = folders(tmp_path, 'Alpha')[0]
     log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
-    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args: [])
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args, **kwargs: [])
     monkeypatch.setattr(S, 'build_feature_projection', lambda *args, **kwargs: b'{}')
     monkeypatch.setattr(S, '_race_is_future', lambda *args: False)
     create = Mock()
@@ -464,7 +464,7 @@ def test_race_start_during_snapshot_copy_rejects_evidence(tmp_path, monkeypatch)
     start = datetime.now(timezone.utc) + timedelta(hours=1)
     (folder / S.RACE_START_TIMES_FILE).write_text(json.dumps({'races': {'1': start.isoformat()}}))
     (folder / 'Race_1_Auto_Scoring.csv').write_text('horse,score\nA,1\n')
-    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args: [])
+    monkeypatch.setattr(S, 'scoring_recommendations', lambda *args, **kwargs: [])
     monkeypatch.setattr(S, 'build_feature_projection', lambda *args, **kwargs: b'{}')
     original_copy = snapshots._copy_bound_source
     class Clock(datetime):

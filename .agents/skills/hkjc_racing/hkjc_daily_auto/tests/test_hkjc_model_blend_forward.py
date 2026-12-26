@@ -17,7 +17,7 @@ def _snapshot(meeting, applied=True, scores=None, created='2026-12-23T10:00:00+0
             'Race_1_Logic.json': {'python_auto_model_blend': {'applied': applied, 'reason': 'test'}, 'horses': {n: {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw, 'model_blend_delta': delta}} for n, (raw, delta) in scores.items()}}}
     (meeting / '12-23 Race 1 排位表.md').write_text('時間: 11:00\n')
     (snap / 'Race_1_Auto_Scoring.csv').write_text('x')
-    entries = []
+    entries = [{'name': 'Race_1_Auto_Scoring.csv', 'sha256': hashlib.sha256(b'x').hexdigest()}]
     for name, value in docs.items():
         raw = json.dumps(value).encode()
         (snap / name).write_bytes(raw)

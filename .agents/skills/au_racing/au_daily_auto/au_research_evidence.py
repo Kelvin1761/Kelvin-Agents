@@ -198,6 +198,7 @@ def validate_snapshot_projection(snapshot: Path, recommendations: list[dict]) ->
     if shared not in sys.path:
         sys.path.insert(0, shared)
     from blend_receipt import scoring_recommendations   # AU：快照有收據就用正式名次（冇 = 原函數）
+    from shared_wong_choi.domain_evidence import legacy_scoring_recommendations
 
     snapshot = Path(snapshot)
     manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
@@ -217,7 +218,9 @@ def validate_snapshot_projection(snapshot: Path, recommendations: list[dict]) ->
     market = projection["market"]
     if market["artifact"] and files.get(market["artifact"]) != market["sha256"]:
         raise ValueError("projection odds differ from snapshot")
-    if scoring_recommendations(snapshot) != recommendations:
+    # 舊封存嘅 manifest 係重複口徑，照認；新封存用唯一口徑
+    if (recommendations != legacy_scoring_recommendations(snapshot)
+            and recommendations != scoring_recommendations(snapshot)):
         raise ValueError("ranking differs from snapshot CSV")
     return sorted(int(_LOGIC.fullmatch(item["name"]).group(1)) for item in projection["logic_files"])
 

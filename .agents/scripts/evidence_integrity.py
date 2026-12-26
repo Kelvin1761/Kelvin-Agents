@@ -10,6 +10,10 @@
   * 原路徑有 → ok；冇但官方 offload 位置有（AU／HKJC 舊快照搬去外置碟）→ ok（relocated）；兩個都冇 → missing。
   * sha256 抽查：每次隨機抽 `--sample` 個 ok 嘅 artifact 讀 bytes 核對（全部讀要幾 GB）。
 狀態寫 `<WongChoiControl>/evidence_integrity_state.json`；**missing 比上次多 = ❌**（舊嘅已知 missing 只報數）。
+  * 記錄本身都要驗（2026-12-26）：JSON 壞、content hash 唔啱、冇 artifact、冇 sha256 = ❌（以前只加統計，照報綠燈）。
+  * 帳係 append-only：狀態檔記住見過嘅 record ID，之後少咗任何一個 = ❌。首次執行建立名單＝warn（未能逐 ID 比較歷史），
+    但會用舊狀態逐 domain 預測記錄數捉縮減（縮減 = ❌，唔寫名單，直到人手處理）。
+    名單淨係寫喺狀態檔，證據帳本身永遠唯讀。
 
     python3 evidence_integrity.py [--sample 200] [--json]
 """
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import fcntl
 import json
 import os
 import random
@@ -24,10 +29,13 @@ import sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 REPO = Path(__file__).resolve().parents[2]
 CONTROL = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData" / "WongChoiControl")
 STATE = CONTROL / "evidence_integrity_state.json"
+sys.path.insert(0, str(REPO / ".agents" / "skills"))
+from shared_wong_choi.evidence import _SHA256, _hash_payload
 
 
 def _resolver():
@@ -70,6 +78,30 @@ def _resolver():
     return resolve
 
 
+def _record_problem(rec, path: Path, *, prediction: bool = True) -> str | None:
+    """同寫入端（`evidence.EvidenceStore`）一致嘅封印檢查；啱就回 None。"""
+    if not isinstance(rec, dict):
+        return "唔係 JSON object"
+    if rec.get("content_hash") != _hash_payload({k: v for k, v in rec.items() if k != "content_hash"}):
+        return "content hash 唔啱"
+    if quote(str(rec.get("record_id")), safe="._-") + ".json" != path.name:
+        return "record ID 同檔名唔啱"
+    if not prediction:
+        return None
+    refs = rec.get("artifacts")
+    if not isinstance(refs, list) or not refs:
+        return "冇 artifact"
+    if any(not isinstance(a, dict) or not isinstance(a.get("path"), str) or not a.get("path") or not _SHA256.fullmatch(str(a.get("sha256"))) for a in refs):
+        return "artifact 冇路徑或者 sha256 格式唔啱"
+    return None
+
+
+def _record_ids(records_dir: Path) -> list[str]:
+    """全本帳（四種記錄）嘅 ID，淨係睇檔名。"""
+    return sorted({f"{folder.name}/{unquote(f.stem)}"
+                   for folder in {records_dir, *records_dir.parent.glob("*")} for f in folder.glob("*.json")})
+
+
 def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None = None,
          offloaded=None) -> dict:
     records_dir = records_dir or CONTROL / "evidence" / "records" / "prediction"
@@ -77,22 +109,32 @@ def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None
     counts: dict[str, Counter] = {}
     missing: list[str] = []
     ok_refs: list[tuple[str, str]] = []
-    for f in sorted(records_dir.glob("*.json")):
+    files = sorted(records_dir.glob("*.json"))
+    errors: list[str] = [] if files else [f"{records_dir}：一份預測證據都冇"]
+    other_files = [f for kind in ("model_release", "decision", "settlement")
+                   for f in sorted((records_dir.parent / kind).glob("*.json"))]
+    for f in files + other_files:
         try:
             rec = json.loads(f.read_text(encoding="utf-8"))
+            problem = _record_problem(rec, f, prediction=f.parent == records_dir)
         except (OSError, ValueError):
+            problem = "讀唔到／JSON 壞"
+        if problem:
             counts.setdefault("unreadable", Counter())["records"] += 1
+            errors.append(f"{f.parent.name}/{f.name}：{problem}")
+            continue
+        if f.parent != records_dir:
             continue
         domain = str(rec.get("domain") or (rec.get("body") or {}).get("domain") or f.name.split("%3A")[1:2] or "?")
         domain = domain.strip("[]'\"") or "?"
         c = counts.setdefault(domain, Counter())
         c["records"] += 1
-        for a in rec.get("artifacts") or []:
+        for a in rec["artifacts"]:
             c["refs"] += 1
-            p = Path(a.get("path") or "")
+            p = Path(a["path"])
             if p.is_file():
                 c["direct"] += 1
-                ok_refs.append((str(p), a.get("sha256") or ""))
+                ok_refs.append((str(p), a["sha256"]))
                 continue
             alt = None
             try:
@@ -101,7 +143,7 @@ def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None
                 alt = None
             if alt is not None and Path(alt).is_file():
                 c["relocated"] += 1
-                ok_refs.append((str(alt), a.get("sha256") or ""))
+                ok_refs.append((str(alt), a["sha256"]))
             else:
                 c["missing"] += 1
                 missing.append(f"{domain}:{p}")
@@ -112,10 +154,11 @@ def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None
         with open(path, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
-        if want and h.hexdigest() != want:
+        if h.hexdigest() != want:
             bad_sha.append(path)
     return {"at": datetime.now(timezone.utc).isoformat(),
             "domains": {d: dict(c) for d, c in sorted(counts.items())},
+            "record_errors": errors, "record_ids": _record_ids(records_dir),
             "missing_total": len(missing), "missing": sorted(missing),
             "sha_checked": min(sample, len(ok_refs)), "sha_mismatch": bad_sha}
 
@@ -123,27 +166,64 @@ def scan(records_dir: Path | None = None, *, sample: int = 200, seed: int | None
 def compare(report: dict, previous: dict | None) -> dict:
     prev = set((previous or {}).get("missing") or [])
     new = [m for m in report["missing"] if m not in prev]
-    level = "bad" if new or report["sha_mismatch"] else ("warn" if report["missing_total"] else "ok")
-    return {"level": level, "new_missing": new, "known_missing": report["missing_total"] - len(new)}
+    known = set((previous or {}).get("record_errors") or [])
+    new_errors = [e for e in report["record_errors"] if e not in known]
+    lost = sorted(set((previous or {}).get("record_ids") or []) - set(report["record_ids"]))
+    first = "record_ids" not in (previous or {})
+    shrunk = []
+    if first:
+        # 舊版狀態冇 ID 名單：逐 ID 比較唔到，至少用舊版逐 domain 預測記錄數捉明顯縮減
+        for domain, old in sorted(((previous or {}).get("domains") or {}).items()):
+            if domain == "unreadable" or not isinstance(old, dict):
+                continue
+            now = (report["domains"].get(domain) or {}).get("records", 0)
+            if isinstance(old.get("records"), int) and now < old["records"]:
+                shrunk.append(f"{domain}：預測記錄 {old['records']} → {now}")
+    bad = new or report["sha_mismatch"] or report["record_errors"] or lost or shrunk
+    # 首次建立名單 = 未證明歷史冇少，唔可以報 ok
+    level = "bad" if bad else ("warn" if report["missing_total"] or report["record_errors"] or first else "ok")
+    return {"level": level, "new_missing": new, "known_missing": report["missing_total"] - len(new),
+            "new_record_errors": new_errors, "lost_records": lost, "shrunk_domains": shrunk,
+            "first_inventory": first}
 
 
-def main(argv=None) -> int:
+def _write_state(value: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_name(f".{STATE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, STATE)
+
+
+def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sample", type=int, default=200)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--no-state", action="store_true", help="唔寫狀態（試跑）")
     ap.add_argument("--accept-current", action="store_true",
-                    help="將而家嘅 missing 記做已知（只喺人手核實過冇得還原之後用；例：指去系統 tmp 嘅舊測試殘留）")
+                    help="將而家嘅 missing／壞記錄／少咗嘅 ID 記做已知（只喺人手核實過冇得還原之後用；例：指去系統 tmp 嘅舊測試殘留）")
     a = ap.parse_args(argv)
     try:
         previous = json.loads(STATE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if not isinstance(previous, dict):
+            raise ValueError("expected dict")
+    except FileNotFoundError:
+        previous = None
+    except (OSError, ValueError) as exc:
+        if not a.accept_current:   # 當冇狀態就會靜靜忘記見過嘅 record ID
+            print(f"❌ 狀態檔讀唔到，唔知以前見過邊啲證據記錄：{STATE}（{type(exc).__name__}）；"
+                  "核實過證據帳冇少嘢先用 --accept-current 重建")
+            return 1
         previous = None
     report = scan(sample=a.sample)
     verdict = compare(report, previous)
     if not a.no_state and (verdict["level"] != "bad" or a.accept_current):
         # 有新 missing 唔會寫入 —— 下次照樣報，直到有人處理（還原或者記錄原因）
-        STATE.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+        _write_state(report)
+    elif not a.no_state and not verdict["shrunk_domains"]:
+        # 紅燈期間新入帳嘅 ID 都要記低（只加唔減），唔係之後唔見咗冇人知。
+        # 首次建立名單就見到記錄數縮減：唔寫名單，否則下次會當縮減後嘅數做基準、紅燈自己消失。
+        previous = previous or {}
+        _write_state(previous | {"record_ids": sorted({*(previous.get("record_ids") or []), *report["record_ids"]})})
     if a.json:
         print(json.dumps(report | {"verdict": verdict}, ensure_ascii=False, indent=1))
     else:
@@ -151,10 +231,29 @@ def main(argv=None) -> int:
             print(f"{d}: {c.get('records', 0)} 記錄、{c.get('refs', 0)} artifact —— 原位 {c.get('direct', 0)}、"
                   f"offload {c.get('relocated', 0)}、冇咗 {c.get('missing', 0)}")
         print(f"sha256 抽查 {report['sha_checked']} 個，對唔上 {len(report['sha_mismatch'])}")
+        print(f"證據帳 {len(report['record_ids'])} 份記錄"
+              + ("（首次建立已見名單：已建立基準，未能逐 ID 比較歷史，只核對咗舊版記錄數）" if verdict["first_inventory"] else "")
+              + f"、壞記錄 {len(report['record_errors'])}、比以前少咗 {len(verdict['lost_records'])}")
+        for s in verdict["shrunk_domains"]:
+            print("  記錄數比舊版少：" + s)
         print(f"判斷：{verdict['level']}（新冇咗 {len(verdict['new_missing'])}、已知 {verdict['known_missing']}）")
+        for e in verdict["new_record_errors"][:10]:
+            print("  壞記錄：" + e)
+        for i in verdict["lost_records"][:10]:
+            print("  記錄唔見咗：" + i)
         for m in verdict["new_missing"][:10]:
             print("  新冇咗：" + m)
     return {"ok": 0, "warn": 0, "bad": 1}[verdict["level"]]
+
+
+def main(argv=None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if "--no-state" in args:
+        return _main(argv)
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    with STATE.with_name(STATE.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _main(argv)
 
 
 if __name__ == "__main__":
