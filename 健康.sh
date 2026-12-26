@@ -828,6 +828,21 @@ if [ -e "$SCHED_ROOT/.git" ]; then
   fi
 fi
 
+# ── 通知待核對（K221 notify_once）──────────────────────────────────────────
+# 結果不明嘅通知唔會自動重發（怕重複），所以要喺度列出嚟畀人核實。
+# 核實後：racing_telegram.py --resolve-notice <key> --as sent|unsent
+hdr "通知待核對"
+NOTICE_PENDING="$("$PY" .agents/skills/shared_racing/scripts/racing_telegram.py --pending-notices 2>&1)"
+NOTICE_RC=$?
+case "$NOTICE_RC" in
+  0) ok "冇結果不明嘅通知" ;;
+  10)
+    printf '%s\n' "$NOTICE_PENDING" | cut -f2,3,4 | head -10 | sed 's/^/  /'
+    warn "有 $(printf '%s\n' "$NOTICE_PENDING" | grep -c '^PENDING') 條通知結果不明（唔會自動重發）；核實後用 racing_telegram.py --resolve-notice <key> --as sent|unsent"
+    ;;
+  *) warn "通知待核對查唔到（rc=${NOTICE_RC}）" ;;
+esac
+
 # ── 總結 ─────────────────────────────────────────────────────────────────
 printf '\n\033[1m════════ 總結 ════════\033[0m\n'
 if [ "$PROBLEMS" -gt 0 ]; then

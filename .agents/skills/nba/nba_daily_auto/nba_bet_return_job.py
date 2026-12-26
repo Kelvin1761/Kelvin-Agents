@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import nba_daily_schedule as schedule
+import racing_telegram  # nba_daily_schedule 已經將 shared_racing/scripts 放入 sys.path
 from nba_daily_auto import nba_bonus_sgm as bonus, nba_ladbrokes as ladbrokes
 from nba_daily_auto.nba_production_context import PRODUCTION_SLOTS
 
@@ -22,24 +23,27 @@ def _alarm(_signum, _frame):
     raise CaptureTimeout()
 
 
-def notify_once(key, message, *, audience):
-    """Keep H2 dedup state separate from concurrent NBA scheduler writes.
+def _legacy_sent(key):
+    """舊版 bet_return_notifications.json 有呢個 key＝當已發（只讀，唔再寫）。"""
+    state = schedule._read_json(schedule.STATE_DIR / 'bet_return_notifications.json', {})
+    return isinstance(state, dict) and key in state
 
-    全程持有獨立鎖：21:00 鏈同 21:50 launchd 可以重疊，錯誤通知又喺主鎖外發，
-    唔鎖就會讀舊狀態覆蓋人哋啱寫嘅成功紀錄、之後重發（Astra 2026-12-13）。"""
-    path = schedule.STATE_DIR / 'bet_return_notifications.json'
-    with (schedule.STATE_DIR / 'bet_return_notifications.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = schedule._read_json(path, {})
-        if not isinstance(state, dict):
-            state = {}
-        if key in state:
-            return {'ok': True, 'status': 'duplicate_skipped'}
-        result = schedule.send_message(message, audience=audience)
-        if isinstance(result, dict) and result.get('ok') and result.get('status') == 'sent':
-            state[key] = {'audience': audience, 'status': 'sent'}
-            schedule._write_json(path, state)
-        return result
+
+def notify_once(key, message, *, audience):
+    """經共用 racing_telegram.notify_once：佢自己攞每個 key 嘅鎖、讀寫三態狀態。
+    回傳 sent／pending／unsent；傳輸用 schedule.send_message（同 NBA 排程同一個出口）。"""
+    return racing_telegram.notify_once(
+        key, message, audience=audience, legacy_sent=_legacy_sent(key),
+        sender=lambda text, **kw: schedule.send_message(text, **kw))
+
+
+def _require_sent(status, what):
+    """sent 先算完成；unsent 下次會補；pending 唔會自動重發，要人核實（健康檢查有列）。"""
+    if status == 'sent':
+        return None
+    if status == 'pending':
+        return f'{what} notification unconfirmed (pending; not resent automatically)'
+    return f'{what} notification failed (not sent; will retry)'
 
 
 def settle_recent(today):
@@ -53,8 +57,7 @@ def settle_recent(today):
         message = bonus.postgame_text(day)
         if message:
             try:
-                result = notify_once(f'bet-return:{day}:settled', message, audience='content')
-                if not isinstance(result, dict) or not result.get('ok'):
+                if _require_sent(notify_once(f'bet-return:{day}:settled', message, audience='content'), 'settlement'):
                     failures.append(day)
             except Exception:
                 failures.append(day)
@@ -145,9 +148,10 @@ def publish_frozen(day, row, folder):
     key = 'card' if picks else 'empty'
     failures = []
     try:
-        sent = notify_once(f'bet-return:{day}:{key}', bonus.card(day, picks), audience='content')
-        if not isinstance(sent, dict) or not sent.get('ok'):
-            failures.append('content notification failed')
+        problem = _require_sent(notify_once(f'bet-return:{day}:{key}', bonus.card(day, picks), audience='content'),
+                                'content')
+        if problem:
+            failures.append(problem)
     except Exception as exc:
         failures.append(f'content notification failed: {exc}')
 
