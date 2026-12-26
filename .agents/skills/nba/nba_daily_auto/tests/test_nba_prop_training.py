@@ -191,3 +191,13 @@ def test_normal_record_snapshot_wiring_and_c_metrics_parity(tmp_path, monkeypatc
     assert before['by_probability_model'] == after['by_probability_model']
     assert before['prop_training_evidence']['feature_rows'] == 1
     assert after['prop_training_evidence']['feature_rows'] == 0
+
+
+def test_alias_training_uses_matching_team_and_espn_id(tmp_path):
+    source, _ = setup_snapshot(tmp_path/'snap')
+    p = source['game']['players']['BOS'][0]
+    p.update(name='Ronald Holland II', player_id='4683771')
+    leg = dict(LEG, player='Ron Holland II')
+    assert training.observation(source, leg)['status'] in ('base_only', 'opportunity_captured')
+    p['player_id'] = '1'
+    assert training.observation(source, leg)['status'] == 'player_identity_missing_or_ambiguous'

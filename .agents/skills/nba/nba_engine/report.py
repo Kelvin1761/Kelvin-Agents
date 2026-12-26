@@ -134,7 +134,7 @@ def research_record(proposal, quote, verified, paused=None) -> dict:
             "analysis_only": True, "decision": "OBSERVE", "odds": price, "sgm_quote": quote or {},
             "quote_verified_at_generation": bool(verified), "model_probability": round(p, 6),
             "expected_value": ev, "reasons": reasons,
-            "legs": [{"player": l.player, "team": l.team, "market": MARKET[l.stat], "category": l.label,
+            "legs": [{"player": l.player, "team": l.team, "roster_name": l.roster_name, "player_id": l.player_id, "market": MARKET[l.stat], "category": l.label,
                       "line": l.line, "side": "over", "price": l.price, "odds": l.price, "selection": l.desc,
                       "model_probability": round(l.p_final, 4), "l10_hit_rate": l.hit_l10} for l in proposal]}
 
@@ -160,7 +160,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         combos.append({
             "combo_id": "1", "selection_rule": diagnostics.get("rule"),
             "heading": heading(combo, quote["decimal_odds"]),
-            "legs": [{"market_type": "PLAYER_MILESTONE", "player": l.player, "team": l.team,
+            "legs": [{"market_type": "PLAYER_MILESTONE", "player": l.player, "team": l.team, "roster_name": l.roster_name, "player_id": l.player_id,
                       "market": MARKET[l.stat], "line": l.line, "side": "over", "price": l.price,
                       "p_final": round(l.p_final, 4), "desc": l.desc} for l in combo],
             "product_of_leg_prices": round(math.prod(l.price for l in combo), 4),
@@ -173,7 +173,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "report_sha256": hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
         "odds_extraction_time": odds.get("extraction_time"),
         "captured_at_utc": odds.get("captured_at_utc"),
-        "two_way_legs": [{"player": c["player"], "team": c["team"], "market": c["market"],
+        "two_way_legs": [{"player": c["player"], "team": c["team"], "roster_name": c.get("roster_name"), "player_id": c.get("player_id"), "market": c["market"],
                           "line": c["ou_line"], "side": c["side"], "price": c["price"],
                           "p_final": c["p_model"], "engine": ENGINE_ID,
                           **_shadow_ou(c, legs),
@@ -184,7 +184,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "game_date": meta.get("date"), "away": odds["away_team"], "home": odds["home_team"],
         "season_phase": meta.get("season_phase"), "strategy_profile": STRATEGY_PROFILE,
         "sgm_rule": diagnostics.get("sgm_rule"),
-        "legs": [{"player": l.player, "team": l.team, "market": MARKET[l.stat], "line": l.line, "side": "over",
+        "legs": [{"player": l.player, "team": l.team, "roster_name": l.roster_name, "player_id": l.player_id, "market": MARKET[l.stat], "line": l.line, "side": "over",
                   "price": l.price, "p_final": _round(l.p_final), "p_3pm_bb": _round(l.p_3pm_bb), "p_3pm_bb_reason": l.p_3pm_bb_reason, "p_3pm_bb_formula": l.p_3pm_bb_formula, "p_market": _round(l.market),
                   "p_c": _round(l.p_c), "p_s": _round(l.p_s), "p_ms": _round(l.p_ms),
                   "p_s2": _round(l.p_s2), "p_ms2": _round(l.p_ms2), "p_legacy": _round(l.p_legacy), "minutes_ratio": l.minutes_ratio,

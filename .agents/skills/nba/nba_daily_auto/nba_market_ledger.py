@@ -521,6 +521,7 @@ def record_snapshot(
             rows.append({
                 "row_type": row_type, **base, **flags,
                 "player": leg.get("player"), "team": leg.get("team"),
+                "roster_name": leg.get("roster_name"), "player_id": leg.get("player_id"),
                 "market": leg.get("market"), "line": line, "side": leg.get("side") or "over",
                 "price_at_model": price, "odds_captured_at": _iso(model_captured),
                 "p_final": _float(leg.get("p_final")),
@@ -929,7 +930,7 @@ def settle(
         reason = game_void_reason(game, now=now)
         if not reason and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", status):
             continue
-        verified = verify_legs([{"player": player, "stat": market, "line": line}], game)[0]
+        verified = verify_legs([{**_leg, "player": player, "stat": market, "line": line}], game)[0]
         if reason:
             verified = {"outcome": "void", "status": "↩️ VOID_GAME", "actual": None}
         cleared = verified.get("cleared")

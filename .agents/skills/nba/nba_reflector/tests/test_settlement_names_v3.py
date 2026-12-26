@@ -98,3 +98,12 @@ class SettlementNamesV3Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_verified_alias_settles_only_on_matching_team():
+    from nba_reflector.scripts.verify_props_hits import verify_legs
+    leg = {'player': 'Jabari Smith', 'roster_name': 'Jabari Smith Jr.', 'player_id': '4432639', 'team': 'HOU', 'stat': 'pts', 'line': 10}
+    game = {'players': [{'name': 'Jabari Smith Jr.', 'team': 'HOU', 'minutes': '30', 'pts': 15}]}
+    assert verify_legs([leg], game)[0]['actual'] == 15
+    game['players'][0]['team'] = 'CHI'
+    assert verify_legs([leg], game)[0]['actual'] is None

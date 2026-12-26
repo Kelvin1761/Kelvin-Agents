@@ -761,3 +761,68 @@ def test_featured_v2_activation_uses_sidecar_game_date(monkeypatch):
     package['meta']['date'] = '2026-12-22'
     _, _, _, new = analyse(odds, package, paused='test')
     assert new['featured'] == v2 and new['featured_v1_shadow'] == v1 and len(calls) == 1
+
+
+def test_provider_alias_requires_matching_roster_id():
+    from nba_engine.legs import _find
+    for alias, name, pid in [("Cam Johnson", "Cameron Johnson", "3138196"),
+                             ("Jabari Smith", "Jabari Smith Jr.", "4432639"),
+                             ("Ron Holland II", "Ronald Holland II", "4683771")]:
+        assert _find([{"name": name, "player_id": pid}], alias)["player_id"] == pid
+        assert _find([{"name": name, "player_id": "wrong"}], alias) is None
+        assert _find([{"name": name}], alias) is None
+
+
+def test_alias_real_espn_ids_and_downstream_roster_verification():
+    from nba_engine.legs import _find
+    from nba_identity import verified_roster_name
+    for alias, name, pid in [('Cam Johnson', 'Cameron Johnson', '3138196'),
+                             ('Jabari Smith', 'Jabari Smith Jr.', '4432639'),
+                             ('Ron Holland II', 'Ronald Holland II', '4683771')]:
+        player = {'name': name, 'player_id': pid}
+        assert _find([player], alias) == player
+        assert verified_roster_name(alias, name, pid) == name
+        assert verified_roster_name(alias, name, 'wrong') is None
+
+
+def test_alias_build_legs_cross_team_and_injury_guard():
+    from copy import deepcopy
+    odds, package = game()
+    original = package['players']['AAA'][0]
+    original.update(name='Jabari Smith Jr.', player_id='4432639')
+    odds['player_props']['rebounds'] = {'Jabari Smith': {'lines': {'6': '1.45'}}}
+    legs, _ = build_legs(odds, package)
+    assert len(legs) == 1 and legs[0].roster_name == 'Jabari Smith Jr.' and legs[0].player_id == '4432639'
+    package['players']['BBB'].append(deepcopy(original))
+    assert not build_legs(odds, package)[0]
+    package['players']['BBB'].pop()
+    package['injuries']['AAA'] = {'Jabari Smith Jr.': 'Out'}
+    assert not build_legs(odds, package)[0]
+
+
+def test_firewall_checks_alias_id_and_team_roster(tmp_path, monkeypatch):
+    odds, package = game()
+    package['players']['AAA'][0].update(name='Jabari Smith Jr.', player_id='4432639')
+    odds['player_props']['rebounds'] = {'Jabari Smith': {'lines': {'6': '1.45'}}}
+    legs, _ = build_legs(odds, package)
+    leg = legs[0]
+    package['meta']['availability'] = {'rosters': {'AAA': ['Jabari Smith Jr.'], 'BBB': []}}
+    quote = {'status': 'ok', 'decimal_odds': 2.1}
+    payload = report.sidecar('report', odds, package, legs, [leg], quote, {})
+    report_path = tmp_path / 'report.md'
+    report_path.write_text('report')
+    sidecar_path = tmp_path / 'report.md.market_legs.json'
+    odds_path = tmp_path / 'odds.json'
+    odds_path.write_text(json.dumps(odds))
+    monkeypatch.setattr(publish, 'quote_valid', lambda *a, **k: True)
+    monkeypatch.setattr(publish, 'availability_current', lambda *a, **k: True)
+    monkeypatch.setattr(publish, 'statistics_current', lambda *a, **k: True)
+    sidecar_path.write_text(json.dumps(payload))
+    assert publish.validate(report_path, odds_path) == (True, [])
+    payload['combos'][0]['legs'][0]['player_id'] = 'wrong'
+    sidecar_path.write_text(json.dumps(payload))
+    assert not publish.validate(report_path, odds_path)[0]
+    payload['combos'][0]['legs'][0]['player_id'] = '4432639'
+    payload['combos'][0]['legs'][0]['team'] = 'BBB'
+    sidecar_path.write_text(json.dumps(payload))
+    assert not publish.validate(report_path, odds_path)[0]

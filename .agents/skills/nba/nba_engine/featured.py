@@ -67,7 +67,7 @@ def candidates(odds: dict, legs: list, prob: str = "p_final") -> list[dict]:
                 for side, price, p_model, fair in (("over", over, p, fair_over),
                                                    ("under", under, side_probability(p, "under"), 1 - fair_over)):
                     out.append({
-                        "rule": RULE, "player": player, "team": leg.team, "market": MARKET[stat],
+                        "rule": RULE, "player": player, "team": leg.team, "roster_name": getattr(leg, "roster_name", None), "player_id": getattr(leg, "player_id", None), "market": MARKET[stat],
                         "stat": LABEL[stat], "ou_line": ou, "side": side, "price": price,
                         "other_price": under if side == "over" else over,
                         "p_model": round(p_model, 4), "p_fair": round(fair, 4),

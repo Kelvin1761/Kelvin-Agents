@@ -30,7 +30,7 @@ from pathlib import Path
 
 NBA_SKILL_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(NBA_SKILL_DIR))
-from nba_identity import player_name_key
+from nba_identity import player_name_key, verified_roster_name, ROSTER_ALIASES
 from nba_schedule import canonical_team_abbr
 
 if sys.stdout.encoding != 'utf-8':
@@ -187,6 +187,7 @@ def extract_legs_from_report(report_path):
                 continue
             item = {
                 'player': str(leg['player']).strip(),
+                'roster_name': leg.get('roster_name'), 'player_id': leg.get('player_id'), 'team': leg.get('team'),
                 'stat': STAT_LABELS.get(market, market.upper()),
                 'stat_normalized': normalize_stat(market),
                 'line': line,
@@ -212,7 +213,16 @@ def verify_legs(legs, game_result):
     players = game_result.get('players', [])
 
     for leg in legs:
-        player_stats = get_player_actual(players, leg['player'])
+        roster_name = verified_roster_name(leg['player'], leg.get('roster_name') or '', leg.get('player_id'))
+        if roster_name:
+            team = canonical_team_abbr(str(leg.get('team') or ''))
+            matches = [p for p in players if team and canonical_team_abbr(str(p.get('team') or '')) == team
+                       and player_name_key(p.get('name', '')) == player_name_key(roster_name)]
+            player_stats = matches[0] if len(matches) == 1 else None
+        elif player_name_key(leg['player']) in ROSTER_ALIASES and (leg.get('roster_name') or leg.get('player_id')):
+            player_stats = None
+        else:
+            player_stats = get_player_actual(players, leg['player'])
 
         result = {
             **leg,

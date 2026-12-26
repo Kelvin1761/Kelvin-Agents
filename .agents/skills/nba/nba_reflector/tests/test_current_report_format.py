@@ -105,3 +105,15 @@ def test_rows_persist_to_db_and_training_snapshot(tmp_path):
     assert conn.execute("select count(*) from reflector_legs where raw_l10_json is null").fetchone()[0] == 36
     snap = r.write_training_snapshot(rows, str(tmp_path), "2026-10-21")
     assert len(Path(snap).read_text(encoding="utf-8").splitlines()) == 37
+
+
+def test_sidecar_l10_fields_feed_training_features():
+    sidecar = {"legs": [{"player": "Mikal Bridges", "market": "pts", "line": 10,
+                         "p_l10_base_rate": .8, "explain": {"l10": [14, 18, 5, 30, 16, 20, 11, 16, 22, 6], "avg": 15.8, "median": 16}}],
+               "combos": [{"combo_id": 1, "legs": [{"player": "Mikal Bridges", "market": "pts", "line": 10}]}]}
+    row = r.sidecar_rows(sidecar, "report", "2026-12-24", "2026-12-23", "A_B")[0]
+    assert row['l10_avg'] == 15.8 and row['l10_med'] == 16
+    assert row['l10_hits'] == 8 and row['l10_total'] == 10
+    assert row['l10_sd'] == pytest.approx(7.0823724834)
+    assert r.build_feature_vector(row)[6:8] == pytest.approx([5.8, 6.0])
+    assert json.loads(row['raw_l10_json']) == sidecar['legs'][0]['explain']['l10']

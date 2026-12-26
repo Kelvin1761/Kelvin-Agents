@@ -13,7 +13,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from nba_identity import player_name_key
+from nba_identity import player_name_key, roster_player_matches
 from nba_schedule import canonical_team_abbr
 
 CONTRACT = 'nba-prop-training/v1'
@@ -85,7 +85,7 @@ def _observation(source, leg):
     matches = [p for key, players in source['game'].get('players', {}).items()
                if canonical_team_abbr(key) == team and isinstance(players, list)
                for p in players if isinstance(p, dict)
-               and player_name_key(p.get('name', '')) == player_name_key(leg.get('player', ''))]
+               and roster_player_matches(leg.get('player', ''), p)]
     if len(matches) != 1:
         return dict(result, status='player_identity_missing_or_ambiguous')
     player = matches[0]
