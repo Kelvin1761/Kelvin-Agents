@@ -71,5 +71,138 @@ class EmbeddedComboPriorTest(unittest.TestCase):
         self.assertIsNone(self._prior({}))
 
 
+def _load_stats_builder():
+    import importlib.util
+    path = Path(__file__).resolve().parents[4] / "scripts" / "build_comprehensive_stats.py"
+    spec = importlib.util.spec_from_file_location("bcs_same_day_guard_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _meeting(race_no: int, rows: list[tuple[str, str, str, str]]) -> dict:
+    """One race in the official ``full_day_results.json`` shape."""
+    return {
+        f"Race_{race_no}": {
+            "venue": "HV",
+            "race_no": race_no,
+            "sectional_times": [
+                ["第四班 - 1200米 - (60-40)", "場地狀況 :", "好地"],
+                ["煙花讓賽", "賽道 :", '草地 - "C" 賽道'],
+            ],
+            "results": [
+                {"pos": pos, "horse_name": horse, "jockey": jockey, "trainer": "沈集成",
+                 "win_odds": "5.2", "draw": "3", "actual_wt": "126",
+                 "finish_time": "1:09.85", "running_positions": "2 2 1"}
+                for pos, horse, jockey, _ in rows
+            ],
+        }
+    }
+
+
+class SameDayResultGuardTest(unittest.TestCase):
+    """2026-12-23 賽後重建統計後同日重評，唔可以食返當晚自己場賽果。"""
+
+    PRE = ("2026-12-20", [("1", "快樂寶寶 (K123)", "潘明輝", ""), ("2", "金鑽貴人 (J456)", "布文", "")])
+    SAME = ("2026-12-23", [("1", "金鑽貴人 (J456)", "潘明輝", ""), ("2", "快樂寶寶 (K123)", "布文", "")])
+
+    def setUp(self) -> None:
+        import json
+        import os
+        import tempfile
+        from datetime import date
+
+        self.bcs = _load_stats_builder()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_root = Path(self._tmp.name) / "HKJC_Race_Results_Database"
+        self.stats_root = self.db_root / "comprehensive_stats"
+        self.results_dir = self.db_root / "hkjc results 2026 27"
+        self.json = json
+        self.old_ratings = live_priors._JT_RATINGS
+        season = self.stats_root / "26_27"
+        files = {
+            "jockey": [(season / "jockey_master_stats.csv", "26_27")],
+            "trainer": [(season / "trainer_master_stats.csv", "26_27")],
+        }
+        general = {
+            "combo": [season / "general_pre_race_priors/jockey_trainer_combo_priors.csv"],
+            "jockey_distance": [season / "jockey_distance_stats.csv"],
+            "trainer_distance": [season / "trainer_distance_stats.csv"],
+            "jockey_change": [season / "general_pre_race_priors/jockey_change_priors.csv"],
+            "jockey_draw": [season / "jockey_draw_performance.csv"],
+        }
+        env = {k: v for k, v in os.environ.items() if k != live_priors.LIVE_CARD_ENV}
+        self._patches = [
+            patch.object(live_priors, "MASTER_STATS_FILES", files),
+            patch.object(live_priors, "GENERAL_PRIOR_FILES", general),
+            patch.object(live_priors, "hk_today", lambda: date(2026, 12, 23)),
+            patch.dict(os.environ, env, clear=True),
+        ]
+        for item in self._patches:
+            item.start()
+
+    def tearDown(self) -> None:
+        for item in reversed(self._patches):
+            item.stop()
+        live_priors._JT_RATINGS = self.old_ratings
+        self._tmp.cleanup()
+
+    def _rebuild(self, *meetings) -> None:
+        for day, rows in meetings:
+            folder = self.results_dir / day
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "full_day_results.json").write_text(
+                self.json.dumps(_meeting(1, rows), ensure_ascii=False), encoding="utf-8")
+        seasons = {"26_27": {"csv": "race_results_26_27.csv",
+                             "results_dir": self.results_dir.name, "base_required": False}}
+        with (patch.object(self.bcs, "DB_ROOT", self.db_root),
+              patch.object(self.bcs, "STATS_ROOT", self.stats_root),
+              patch.object(self.bcs, "SEASONS", seasons)):
+            built, _added = self.bcs.build_all("26_27")
+            self.bcs.write_out("26_27", built)
+        live_priors._JT_RATINGS = None
+
+    def test_builder_records_latest_result_date(self) -> None:
+        self._rebuild(self.PRE, self.SAME)
+        meta = self.json.loads((self.stats_root / "26_27" / "stats_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta, {"latest_result_date": "2026-12-23"})
+
+    def test_same_day_rebuild_is_not_used_for_that_day(self) -> None:
+        self._rebuild(self.PRE, self.SAME)
+        ratings = live_priors.get_jt_ratings("2026-12-23")
+        self.assertIsNone(ratings.lookup("jockey", "潘明輝"))
+        priors = live_priors.TrainerSignalPriors()
+        self.assertEqual(priors.latest_result_date, "2026-12-23")
+        self.assertFalse(live_priors.temporal_source_is_safe(priors, "2026-12-23"))
+
+    def test_same_day_live_card_fails_loudly(self) -> None:
+        import os
+        self._rebuild(self.PRE, self.SAME)
+        with patch.dict(os.environ, {live_priors.LIVE_CARD_ENV: "1"}):
+            with self.assertRaises(live_priors.LiveCardDateMismatch):
+                live_priors.get_jt_ratings("2026-12-23")
+
+    def test_pre_race_live_is_unchanged(self) -> None:
+        """賽前（最後賽果 12-20 < 12-23）：同冇 meta 嘅舊行為逐位一樣。"""
+        self._rebuild(self.PRE)
+        with_meta = live_priors.get_jt_ratings("2026-12-23")
+        self.assertEqual(with_meta.latest_result_date, "2026-12-20")
+        hit = with_meta.lookup("jockey", "潘明輝")
+        self.assertEqual((hit["starts"], hit["win_rate"]), (1.0, 100.0))
+
+        (self.stats_root / "26_27" / "stats_meta.json").unlink()
+        live_priors._JT_RATINGS = None
+        legacy = live_priors.get_jt_ratings("2026-12-23")
+        self.assertIsNone(legacy.latest_result_date)
+        self.assertEqual(with_meta.jockey, legacy.jockey)
+        self.assertEqual(with_meta.trainer, legacy.trainer)
+        self.assertTrue(live_priors.temporal_source_is_safe(live_priors.TrainerSignalPriors(), "2026-12-23"))
+
+    def test_next_card_may_use_same_day_rebuild(self) -> None:
+        self._rebuild(self.PRE, self.SAME)
+        ratings = live_priors.get_jt_ratings("2026-12-27")
+        self.assertEqual(ratings.lookup("jockey", "潘明輝")["starts"], 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -719,8 +719,35 @@ def load_trackwork_for_horse(facts_path, race_num, horse_num, horse_name=None):
                 },
                 "flags": [],
             }
-        # Cached source objects must remain immutable between runners/callers.
-        return copy.deepcopy(horse_payload)
+        # 舊檔可能喺賽後抓取；只喺發現越過截點時重建摘要，正常檔保持原樣。
+        result = copy.deepcopy(horse_payload)
+        entries = result.get("entries")
+        if isinstance(entries, list) and entries:
+            from datetime import date
+            try:
+                race_date = date.fromisoformat(str(payload.get("racedate", "")).replace("/", "-")[:10])
+                window = int(payload.get("window_days", 21))
+                def in_window(entry):
+                    day = date.fromisoformat(str(entry.get("date", "")))
+                    return 0 < (race_date - day).days <= window
+                clean = [entry for entry in entries if in_window(entry)]
+            except (ValueError, TypeError, AttributeError):
+                raise ValueError("晨操日期不明，不能驗證賽前截點")
+            if len(clean) != len(entries):
+                extractor = ROOT / '.agents/skills/hkjc_racing/hkjc_race_extractor/scripts'
+                if str(extractor) not in sys.path:
+                    sys.path.insert(0, str(extractor))
+                from extract_trackwork import make_digest, summarize_trackwork
+                digest = make_digest(result, clean, window, result.get("jockey", ""))
+                result.update(entries=clean, stability_digest=digest,
+                              summary=summarize_trackwork(result, clean, digest),
+                              status="ok" if clean else "missing",
+                              mode=digest["career_category"], confidence="中" if clean else "低")
+                result["flags"] = ([{"code": code, "level": "positive", "reason": code}
+                                    for code in digest["stability_positive_flags"]] +
+                                   [{"code": code, "level": "caution", "reason": code}
+                                    for code in digest["stability_risk_flags"]])
+        return result
     except Exception as exc:
         return {
             "status": "failed",

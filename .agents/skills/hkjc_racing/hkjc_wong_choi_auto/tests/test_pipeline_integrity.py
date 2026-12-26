@@ -973,3 +973,32 @@ class PipelineIntegrityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_legacy_trackwork_does_not_expose_race_day(tmp_path):
+    facts = tmp_path / '10-01 Race 1 Facts.md'
+    facts.write_text('facts')
+    payload = {'racedate': '2026/10/01', 'horses': {'1': {'horse_name': '馬一', 'entries': [
+        {'date': '2026-10-01', 'type_raw': '出賽', 'type': 'other', 'details': '(3/14)'}
+    ], 'summary': {}, 'stability_digest': {}}}}
+    (tmp_path / '10-01 Race 1 晨操.json').write_text(json.dumps(payload, ensure_ascii=False))
+    result = skeleton.load_trackwork_for_horse(facts, 1, 1, '馬一')
+    assert '(3/14)' not in json.dumps(result, ensure_ascii=False)
+
+
+def test_trackwork_boundary_and_repeat_leave_normal_data_unchanged(tmp_path):
+    facts = tmp_path / '10-01 Race 1 Facts.md'
+    facts.write_text('facts')
+    horse = {'horse_name': '馬一', 'entries': [
+        {'date': '2026-09-10', 'type': 'trotting', 'type_raw': '踱步', 'gear': '', 'details': ''},
+        {'date': '2026-09-30', 'type': 'trotting', 'type_raw': '踱步', 'gear': '', 'details': ''},
+    ], 'summary': {'marker': 'unchanged'}, 'stability_digest': {}}
+    path = tmp_path / '10-01 Race 1 晨操.json'
+    path.write_text(json.dumps({'racedate': '2026/10/01', 'window_days': 21, 'horses': {'1': horse}}))
+    assert skeleton.load_trackwork_for_horse(facts, 1, 1, '馬一') == horse
+    assert skeleton.load_trackwork_for_horse(facts, 1, 1, '馬一') == horse
+    horse['entries'].append({'date': '2026-10-01', 'type': 'other', 'type_raw': '出賽', 'details': '(3/14)'})
+    path.write_text(json.dumps({'racedate': '2026/10/01', 'window_days': 21, 'horses': {'1': horse}}))
+    result = skeleton.load_trackwork_for_horse(facts, 1, 1, '馬一')
+    assert [e['date'] for e in result['entries']] == ['2026-09-10', '2026-09-30']
+    assert result['stability_digest']['workout_load_21d']['active_days'] == 2

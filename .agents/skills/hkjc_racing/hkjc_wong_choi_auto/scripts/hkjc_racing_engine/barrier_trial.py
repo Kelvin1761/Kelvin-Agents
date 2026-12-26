@@ -134,15 +134,39 @@ def load_table(path=None):
     return table
 
 
-def trial_figures(table):
+def _as_of_row(row, race_date):
+    """Return the last observation strictly before the registered noon cutoff."""
+    if not isinstance(row, list):
+        return None
+    cutoff = datetime.fromisoformat(f'{race_date}T12:00:00+08:00')
+    versions = (row[12] if len(row) > 12 and isinstance(row[12], list) else []) + [row[:12]]
+    eligible = []
+    for version in versions:
+        if not isinstance(version, list) or not _clean(version):
+            continue
+        seen = version[9] if len(version) > 9 else None
+        try:
+            if seen is None:
+                eligible.append((datetime.min.replace(tzinfo=cutoff.tzinfo), version))
+            else:
+                observed = datetime.fromisoformat(seen)
+                if observed.tzinfo is not None and observed < cutoff:
+                    eligible.append((observed, version))
+        except (TypeError, ValueError):
+            continue
+    return max(eligible, key=lambda item: item[0])[1] if eligible else None
+
+
+def trial_figures(table, race_date=None):
     """{(烙號, 日期): 每公里快過標準幾多秒}。同日先計晒先加入歷史。"""
     global _CACHE
-    if _CACHE is not None and _CACHE[0] is table:
-        return _CACHE[1]
+    if _CACHE is not None and _CACHE[0] is table and _CACHE[1] == race_date:
+        return _CACHE[2]
     days = defaultdict(list)
     for code, rows in ((table or {}).get('trials') or {}).items():
         for row in rows:
-            if len(row) >= 6 and row[5] and row[5] > 0 and row[3]:
+            row = _as_of_row(row, race_date) if race_date else row
+            if row and len(row) >= 6 and row[5] and row[5] > 0 and row[3]:
                 days[row[0]].append((code, row[5], (row[2], row[3], row[4])))
     pools, out = defaultdict(list), {}
     for day in sorted(days):
@@ -155,7 +179,7 @@ def trial_figures(table):
         for _, seconds, key in today:
             pools[key].append(seconds)
             pools[key[:2]].append(seconds)
-    _CACHE = (table, out)
+    _CACHE = (table, race_date, out)
     return out
 
 
@@ -164,6 +188,9 @@ def choose(code, race_date, last_start, table):
     race = date.fromisoformat(race_date)
     valid = []
     for row in ((table or {}).get('trials') or {}).get(code) or []:
+        row = _as_of_row(row, race_date)
+        if row is None:
+            continue
         try:
             day = date.fromisoformat(row[0])
         except (TypeError, ValueError, IndexError):
@@ -213,7 +240,7 @@ def evaluate(horse, race_date, table):
     row = choose(code, race_date, None if debut else _last_start(horse, race_date), table) if code else None
     if row is None:
         return None
-    figure = trial_figures(table).get((code, row[0]))
+    figure = trial_figures(table, race_date).get((code, row[0]))
     delta, parts = score(row, figure, debut)
     return round(delta, 4), {'date': row[0], 'track': row[2], 'dist': row[3], 'going': row[4], 'time': row[5],
                              'tf': figure, 'order': row[6], 'field': row[7], 'debut': debut,

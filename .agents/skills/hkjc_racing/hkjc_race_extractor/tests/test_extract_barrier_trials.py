@@ -139,3 +139,20 @@ def test_comment_seen_is_when_the_comment_first_appeared(monkeypatch):
     assert row[8] == '走勢不俗' and row[11]
     m.add_day(table, '2026-01-01', dated('2026-01-01', GROUP))
     assert table['trials']['A123'][0] == row
+
+
+def test_correction_does_not_rewrite_past_observation(monkeypatch):
+    class Clock(dt.datetime):
+        now_value = dt.datetime(2026, 12, 21, 10, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_value
+    monkeypatch.setattr(m.dt, 'datetime', Clock)
+    table = {'trials': {}, 'scraped': [], 'empty': []}
+    m.add_day(table, '2026-12-20', dated('2026-12-20', GROUP))
+    Clock.now_value = dt.datetime(2026, 12, 24, 10, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+    first = GROUP[GROUP.index('<tr><td>甲'):GROUP.index('<tr><td>乙')]
+    second = GROUP[GROUP.index('<tr><td>乙'):GROUP.index('</table>')]
+    m.add_day(table, '2026-12-20', dated('2026-12-20', GROUP.replace(first + second, second + first)))
+    row = m.barrier_trial.choose('A123', '2026-12-23', None, table)
+    assert row and row[6] == 1

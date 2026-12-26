@@ -118,7 +118,28 @@ def temporal_source_is_safe(source, as_of_date=None) -> bool:
         _live_card_tripwire(as_of_date)
         return False
     if requested >= hk_today():
-        return True
+        # 同日賽後重評：統計已經重建到當日賽果，即係包含呢場自己嘅結果。
+        # 來源冇記錄最後賽果日（舊檔、embedded）照舊放行；賽前正常 live
+        # （最後賽果日 < 賽日）完全不變。
+        latest = _parse_as_of_date(getattr(source, "latest_result_date", None))
+        if latest is None or latest < requested:
+            return True
+        if not getattr(source, "_same_day_warned", False):
+            try:
+                source._same_day_warned = True
+            except AttributeError:
+                pass
+            print(
+                f"⚠️ temporal guard：{type(source).__name__} 最後賽果日 {latest.isoformat()}"
+                f" ≥ 賽日 {requested.isoformat()}（已含當日賽果）—— 呢個來源當中性。",
+                file=sys.stderr,
+            )
+        if os.environ.get(LIVE_CARD_ENV) == "1":
+            raise LiveCardDateMismatch(
+                f"{LIVE_CARD_ENV}=1 但 race_date={as_of_date!r} 嘅騎練統計已含"
+                f" {latest.isoformat()} 賽果 —— 拒絕用賽後統計評 live 場次"
+            )
+        return False
     _live_card_tripwire(as_of_date)
     mode = str(getattr(source, "temporal_mode", "") or "")
     source_date = _parse_as_of_date(getattr(source, "as_of_date", None))
@@ -343,6 +364,21 @@ class JockeyTrainerRatings:
         self.as_of_date = None
         self.jockey = self._build("jockey")
         self.trainer = self._build("trainer")
+        # build_comprehensive_stats 每季寫 stats_meta.json；取最遲嗰季。
+        self.latest_result_date = None
+        season_dirs = {path.parent for group in MASTER_STATS_FILES.values() for path, _tag in group}
+        for season_dir in sorted(season_dirs):
+            meta_path = season_dir / "stats_meta.json"
+            if not _is_materialized_file(meta_path):
+                continue
+            try:
+                import json
+                value = json.loads(meta_path.read_text(encoding="utf-8")).get("latest_result_date")
+            except (OSError, ValueError, AttributeError):
+                continue
+            parsed = _parse_as_of_date(value)
+            if parsed and (self.latest_result_date is None or parsed.isoformat() > self.latest_result_date):
+                self.latest_result_date = parsed.isoformat()
 
     def _build(self, group: str) -> dict[str, dict]:
         p = JT_RATING_PARAMS
@@ -501,6 +537,27 @@ class TrainerSignalPriors:
         self.jockey_distance = self._load_grouped(GENERAL_PRIOR_FILES["jockey_distance"], ["Jockey", "Distance"])
         self.trainer_distance = self._load_grouped(GENERAL_PRIOR_FILES["trainer_distance"], ["Trainer", "Distance"])
         self.jockey_change = self._load_jockey_change()
+        # 同 JockeyTrainerRatings：同一次 build 寫出，讀同一份 stats_meta.json。
+        self.latest_result_date = None
+        season_dirs = {
+            parent
+            for paths in GENERAL_PRIOR_FILES.values()
+            for path in paths
+            for parent in path.parents
+            if _SEASON_STATS_RE.fullmatch(parent.name)
+        }
+        for season_dir in sorted(season_dirs):
+            meta_path = season_dir / "stats_meta.json"
+            if not _is_materialized_file(meta_path):
+                continue
+            try:
+                import json
+                value = json.loads(meta_path.read_text(encoding="utf-8")).get("latest_result_date")
+            except (OSError, ValueError, AttributeError):
+                continue
+            parsed = _parse_as_of_date(value)
+            if parsed and (self.latest_result_date is None or parsed.isoformat() > self.latest_result_date):
+                self.latest_result_date = parsed.isoformat()
 
     def _load_grouped(self, paths: list[Path], keys: list[str]) -> dict[tuple[str, ...], dict]:
         required = tuple(keys) + ("Wins", "Starts", "Places")

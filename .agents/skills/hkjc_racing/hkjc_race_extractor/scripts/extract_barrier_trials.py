@@ -60,7 +60,16 @@ def add_day(table, day, html, live=True):
                           group['going'], row['time'], row['order'], row['field'], comment,
                           old[9] if same and len(same[0]) >= 11 else now, group['group'], comment_seen]
                 if same:
-                    entries[entries.index(same[0])] = record
+                    previous = same[0]
+                    history = list(previous[12]) if len(previous) > 12 else []
+                    if len(previous) >= 11 and previous[:8] != record[:8]:
+                        if not live:  # 匯入封存頁不覆蓋已觀察版本
+                            continue
+                        history.append(previous[:12])
+                        record[9] = now
+                    if history:
+                        record.append(history)
+                    entries[entries.index(previous)] = record
                 else:
                     entries.append(record)
     if day not in table['scraped']:
