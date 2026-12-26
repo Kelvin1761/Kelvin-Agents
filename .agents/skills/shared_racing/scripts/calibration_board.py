@@ -229,7 +229,11 @@ def build_board(domains, *, refit=(), roots=None, write_params=True) -> dict:
                 root = (roots or {}).get(d) or MP.default_root(d)
                 races, sources = MP.collect(d, root)
                 board["domains"][d] = {**racing_domain(d, races), "sources": sources}
-                if d in refit:
+                if d in refit and sources.get("offline"):
+                    # 斷碟 = 樣本唔齊：保留上一份參數，唔准用空／縮水樣本覆蓋。只讀嘅板照出
+                    board["domains"][d]["params"] = {"status": "offline", "kept_previous": True,
+                                                     "offline_meetings": sources["offline"]}
+                elif d in refit:
                     target = MP.default_target(d)
                     params_path = root / MP.OUTPUT_NAMES[d]
                     prev = None
@@ -284,6 +288,10 @@ def main(argv=None) -> int:
         else:
             brief[d] = v.get("status")
     print(json.dumps({"output": str(out), **brief}, ensure_ascii=False))
+    offline = [d for d in args.refit if (board["domains"].get(d, {}).get("params") or {}).get("status") == "offline"]
+    if offline:
+        print(f"❌ 封存快照離線，{'、'.join(offline)} 保留上一份校準參數，今次冇重新擬合", file=sys.stderr)
+        return 1
     return 0
 
 

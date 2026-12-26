@@ -55,6 +55,7 @@ for _p in (str(AU_SCRIPTS), str(SHARED), str(HERE), str(REPO)):
 
 import au_logloss_ruler as L  # noqa: E402
 from sealed_snapshot import SealedSnapshot, SnapshotCorrupt  # noqa: E402
+from wongchoi_paths import SnapshotArchiveOffline  # noqa: E402
 
 WARMUP_DAYS = L.WARMUP_DAYS          # 20：同判決尺
 AU_GOLDEN = REPO / ".agents/skills/au_racing/au_wong_choi_auto/tests/golden/scoring_golden.json"
@@ -285,7 +286,6 @@ def _corrupt(meeting_dir: Path, exc: Exception) -> tuple[list[dict], str]:
 def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[dict], str]:
     """→ (場次 list, 來源標籤)。來源：snapshot / offline / corrupt / no_results / excluded / unverified_cutoff / no_prerace_snapshot。"""
     from live_record_exclusions import is_excluded
-    from wongchoi_paths import SnapshotArchiveOffline
 
     core = core or _core()
     if is_excluded(platform, meeting_dir.name):
@@ -347,7 +347,6 @@ def collect(platform: str, root: Path, until: str | None = None, *, fail_offline
             continue
         got, src = collect_meeting(platform, m, core)
         if fail_offline and src == "offline":
-            from wongchoi_paths import SnapshotArchiveOffline
             raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
         sources[src] += 1
         races.extend(got)
@@ -425,7 +424,11 @@ def main(argv=None) -> int:
             previous = json.loads(out.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             previous = None
-    races, sources = collect(args.platform, root, until=target)
+    try:
+        races, sources = collect(args.platform, root, until=target, fail_offline=not args.dry_run)
+    except SnapshotArchiveOffline as exc:
+        print(f"❌ 封存快照離線，保留上一份校準參數，今次唔寫：{exc}", file=sys.stderr)
+        return 1
     payload = build(args.platform, races, target, mid=model_id(args.platform),
                     epoch=au_model_epoch() if args.platform == "au" else None, previous=previous, sources=sources)
     text = json.dumps(payload, ensure_ascii=False, indent=1)

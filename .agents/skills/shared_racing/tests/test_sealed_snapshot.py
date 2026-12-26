@@ -80,3 +80,24 @@ def test_scoring_csv_parsing_uses_verified_bytes(tmp_path, damage):
     _edit(path) if damage == "edited" else path.unlink()
     with pytest.raises(RuntimeError, match="Race_1_Auto_Scoring.csv"):
         core.load_prediction_rows(folder, "hkjc")
+
+
+@pytest.mark.parametrize("entry", ["model_probability", "calibration_board"])
+def test_offline_archive_keeps_previous_calibration(tmp_path, monkeypatch, capsys, entry):
+    import calibration_board as CB
+    meeting = _meeting(tmp_path)
+    (meeting / "Prediction_Snapshots.offloaded.json").write_text('{"archive_relpath": "hkjc/x"}')
+    monkeypatch.setattr("wongchoi_paths.SNAPSHOT_ARCHIVE_ROOT", tmp_path / "unplugged")
+    params = tmp_path / MP.OUTPUT_NAMES["hkjc"]
+    params.write_text('{"status": "ok", "a": 1.0}')
+    if entry == "model_probability":
+        rc = MP.main(["--platform", "hkjc", "--data-root", str(tmp_path), "--target-date", "2026-11-02"])
+    else:
+        monkeypatch.setattr(MP, "default_root", lambda platform: tmp_path)
+        board = tmp_path / "board.json"
+        rc = CB.main(["--domains", "hkjc", "--refit", "hkjc", "--output", str(board)])
+        shown = json.loads(board.read_text())["domains"]["hkjc"]                 # 只讀板照出
+        assert shown["sources"] == {"offline": 1} and shown["params"]["status"] == "offline"
+    assert rc == 1
+    assert "離線" in capsys.readouterr().err
+    assert params.read_text() == '{"status": "ok", "a": 1.0}'
