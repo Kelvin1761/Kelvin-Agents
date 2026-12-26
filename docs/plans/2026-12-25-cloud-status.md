@@ -240,6 +240,23 @@
 6. 12-26 嗰五個 job 上一份診斷包如果已經寫咗 `None`，今次修正追唔返之前嘅 `75`／`1`，但亦唔會再變多次。
 7. `test_self_repair_worker.py` 有兩條喺 UTC 機會紅（main 一樣），悉尼時區全過。值得釘死時區，今次冇改。
 
+## 第九輪（獨立審計後續修）
+
+| 份 | 分支／SHA | 狀態 |
+|---|---|---|
+| 1 hkrec-fix | `claude-cloud-hk-receipt-20261226` `b3b6eb2dc`（續推返原分支） | 完成：4 高 4 中 2 低全部修好 |
+| 2 ops | `claude-cloud-2-ops-20261226` | 做緊 |
+| 3 forward | `claude-cloud-3-forward-20261226` | 做緊 |
+| 4 snaps | `claude-cloud-4-snaps-20261226` | 做緊 |
+| 5 sgm-fix | `claude-cloud-nba-sgm-legs-20261226`（續推返原分支） | 做緊 |
+
+### 1 hkrec-fix
+- 逐項結果喺分支 `docs/plans/2026-12-26-hkjc-effective-model-and-receipts.md` 第四節。
+- 測試：收據＋校準 46、港馬排程 712（跳過 2）、自動評分 650、dashboard 後端 319（跳過 18）、網頁 306 全過；新測試喺改動前嘅 code 紅。
+- `檢查.sh --quick` 得一項紅：HKJC golden 常數（`model_blend.py` 新 helper，第七輪已知；120 匹分數一致），要本機覆核後先重錄。
+- 本機要留意：組合對照要部署成功先封，所以下一次部署先會上板；全部只用合成資料試過，切換日前要揀一個真賽日核對 `HKJC_Publication_Receipts/` 同 `attempts/`。
+- 覆核重點：部署過鐘或者收據寫唔到而之後重試又唔成功，嗰日會成日唔入正式覆盤（賽果照入庫）。
+
 ## 等 Kelvin 決定
 - NBA 22:15／22:45 加正式班：**理由唔成立，建議唔加。**Kelvin 12-25 話等對完真 log 先決定；本機對咗 12-24 晚，失敗係因為冇賽事，唔係遲開盤。請本機將結果話返畀佢知。
 - NBA 換底：有真結果先問（唔換／只顯示／影子單／試上線），選擇寫喺嗰條分支嘅 `docs/plans/2026-12-25-nba-model-swap-decision.md`。
