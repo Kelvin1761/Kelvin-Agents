@@ -37,9 +37,11 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 GRAPHQL_GET_URL = "https://info.cld.hkjc.com/graphql/base-get/"
 ODDS_HISTORY = "HKJC_Odds_History.json"
@@ -147,7 +149,10 @@ def fetch_pools(race_date: str, venue_code: str, *,
     except Exception as exc:  # noqa: BLE001 — 網絡層任何錯都係「抓唔到」
         raise OddsCaptureError(f"HTTP 失敗：{type(exc).__name__}: {exc}") from exc
     if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, ValueError, zlib.error) as exc:
+            raise OddsCaptureError(f"gzip 回應損壞：{type(exc).__name__}") from exc
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -228,7 +233,7 @@ def _write_snapshot_unlocked(meeting_dir: Path, *, race_date: str, venue: str, v
         doc = None
     except (OSError, ValueError) as exc:
         # 壞檔唔可以默默覆蓋 —— 嗰度可能有幾日嘅歷史。改名留證，再開新檔。
-        backup = path.with_name(f"{path.name}.corrupt-{datetime.now():%Y%m%dT%H%M%S}")
+        backup = path.with_name(f"{path.name}.corrupt-{datetime.now(ZoneInfo('Asia/Hong_Kong')):%Y%m%dT%H%M%S}")
         os.replace(path, backup)
         print(f"⚠️ {path.name} 讀唔到（{exc}），已移去 {backup.name}", file=sys.stderr)
         doc = None

@@ -293,3 +293,20 @@ def test_digest_uses_the_problem_title(tmp_path, monkeypatch):
         send_message=lambda text, audience: sent.append(text) or {'ok': True, 'status': 'sent'}))
     assert notice_intake.daily_digest(tmp_path, NOW + timedelta(hours=6))
     assert 'au・repeat：唔會再重複' in sent[0] and '📋 每日資料健康' in sent[0]
+
+
+def test_candidate_last_seen_uses_collect_identity_fallback(tmp_path):
+    from shared_wong_choi.problem_board_triage import normalize
+    item = {'board': 'problem_board', 'domain': 'au', 'identity': 'candidate:' + normalize('Broken field')}
+    put(tmp_path, 'bugs/daily/2026-12-23.json', {'candidates': [{'domain': 'au', 'example': 'Broken field'}]})
+    assert board_intake._last_seen(tmp_path, item, NOW) == board_intake._race_day(NOW.date())
+
+
+def test_triage_verification_never_calls_freshness_when_completion_disabled(tmp_path):
+    empty(tmp_path)
+    saved_incident(tmp_path, NOW)
+    calls = []
+    result = self_repair_worker.verify_saved(tmp_path, [], lambda label: calls.append(label),
+                                             lambda text: None, NOW + timedelta(days=10), allow_completion=False)
+    assert calls == []
+    assert result[0]['status'] == 'saved'

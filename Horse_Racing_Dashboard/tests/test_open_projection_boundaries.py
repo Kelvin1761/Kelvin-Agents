@@ -120,3 +120,13 @@ def test_complete_ticket_binds_meeting_and_clock_even_without_folder(upgrade, re
             expected.pop(key)
     upgrade['_upgrade_open_projections'](data, now=1000 if condition == 'started' else 999)
     assert race == expected
+
+
+def test_discovery_failure_does_not_abort_publication(upgrade, capsys):
+    data, race = sample()
+    def broken():
+        raise PermissionError('unreadable')
+    upgrade['discover_meetings'] = broken
+    upgrade['_upgrade_open_projections'](data, now=0)
+    assert 'ticket_preview' not in race
+    assert '⚠️' in capsys.readouterr().out

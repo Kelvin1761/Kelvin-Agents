@@ -158,7 +158,7 @@ def test_later_success_any_mode(tmp_path):
     path = tmp_path / "au/2026-12-03/evening/18%3A00/attempt-1.json"
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps({"domain": "au", "state": "succeeded", "completed_at": "2026-12-03T08:00:00+00:00"}))
-    assert T.later_success(partial, tmp_path)
+    assert not T.later_success(partial, tmp_path)
     path.write_text(json.dumps({"domain": "au", "state": "failed", "completed_at": "2026-12-03T08:00:00+00:00"}))
     assert not T.later_success(partial, tmp_path)
 
@@ -743,3 +743,22 @@ def test_running_job_with_previous_exit_and_unmatched_stderr_is_not_alarmed(tmp_
         monkeypatch.setattr(late, "freshness", lambda *_a, s=state: {**fresh, "fresh": False, "state": s, "age_hours": 31, "max_age_hours": 30})
         late.check_jobs()
         assert any(u["label"] == label for u in late.report.unknown) is expected
+
+
+def test_later_success_requires_scope_and_matching_slot(tmp_path):
+    p = tmp_path / 'au/2026-12-03/evening/slot/attempt-1.json'
+    p.parent.mkdir(parents=True)
+    success = {'domain': 'au', 'mode': 'evening', 'target_date': '2026-12-03', 'scheduled_slot': '19:00', 'state': 'succeeded', 'completed_at': '2026-12-03T02:00:00+00:00'}
+    p.write_text(json.dumps(success))
+    partial = dict(success, state='partial', completed_at='2026-12-03T01:00:00+00:00')
+    assert T.later_success(partial, tmp_path)
+    assert not T.later_success(dict(partial, scheduled_slot='18:00'), tmp_path)
+    assert not T.later_success({k:v for k,v in partial.items() if k != 'mode'}, tmp_path)
+    assert not T.later_success({k:v for k,v in partial.items() if k != 'target_date'}, tmp_path)
+    assert not T.later_success(dict(partial, target_date='2026-12-04'), tmp_path)
+    assert T.later_success(partial, tmp_path)  # rechecking is stable
+
+
+def test_manifest_timestamp_alone_is_not_race_day():
+    assert T._manifest_day({'completed_at': '2026-12-03T23:30:00Z'}) is None
+    assert T._manifest_day({'target_date': '2026-12-03', 'completed_at': '2026-12-04T01:00:00Z'}) == '2026-12-03'

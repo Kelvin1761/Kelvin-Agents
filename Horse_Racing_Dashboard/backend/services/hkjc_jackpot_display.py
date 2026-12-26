@@ -6,7 +6,7 @@ import sys
 from zoneinfo import ZoneInfo
 
 HK = ZoneInfo('Asia/Hong_Kong')
-VENUES = {'ShaTin': '沙田', 'Sha Tin': '沙田', '沙田': '沙田',
+VENUES = {'ShaTin': '沙田', 'Sha Tin': '沙田', '沙田': '沙田', '沙田AWT': '沙田',
           'HappyValley': '跑馬地', 'Happy Valley': '跑馬地', '跑馬地': '跑馬地'}
 
 

@@ -392,7 +392,7 @@ def refresh_prices(doc, snapshots, now, day, *, quote_races=None):
                                          timestamp(doc['sealed_at']))
                     except ValueError:
                         # 單場新價唔合格（開跑後／歧義）：只係呢場唔封，唔可以拖死全日已封價嘅結算。
-                        doc.setdefault('rejected_new_prices', {})[label] = 'invalid_new_price'
+                        doc.setdefault('rejected_new_prices', {}).setdefault(number, {})[label] = 'invalid_new_price'
                         seal = None
                     else:
                         seals[label] = seal

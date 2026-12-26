@@ -296,10 +296,12 @@ def _analysis_files(meeting):
             files.extend(folder.glob("Race_*_Logic.json"))
             files.extend(folder.glob("*Race * 排位表.md"))
             files.extend(folder.glob("*全日出賽馬匹資料*.md"))
+            files.extend(folder.glob("HKJC_Odds_History.json"))      # 獨贏／位置價
         else:
             files.extend(folder.glob("*Racecard.md"))
             files.extend(folder.glob("odds_history.json"))
             files.extend(folder.glob("betfair_odds_history.json"))   # 落注格底 Betfair 細灰字
+        files.extend(folder.glob("Race_*_Auto_Scoring.csv"))         # 排名、分數、勝率
         files.extend(folder.glob("Race_*_MC_Results.json"))
     return sorted(set(files), key=lambda path: str(path))
 
@@ -681,7 +683,12 @@ def _upgrade_open_projections(data, *, now=None):
     if not jobs:
         return
     local = {}
-    for candidate in discover_meetings():
+    try:
+        candidates = list(discover_meetings())
+    except OSError as exc:
+        print(f"   ⚠️ 預覽冇更新（搜尋場次失敗：{exc}）")
+        return
+    for candidate in candidates:
         key = candidate.date, candidate.venue, region_key(candidate.region.value)
         if key in jobs:
             local[key] = None if key in local else candidate
@@ -912,6 +919,46 @@ def _merge_incremental_meeting(data, meeting_dir):
     meeting = _meeting_from_directory(meeting_dir)
     meeting_data, meeting_key, races_data, consensus = _collect_meeting(meeting)
     _attach_meeting_context(meeting, meeting_data, races_data)
+
+    if meeting.region == Region.HKJC:
+        # Keep newer published prices only when the complete race field still
+        # identifies the same horses; the subsequent refresh compares timestamps.
+        from services.hkjc_jackpot_display import _instant, _same_venue
+        old = data.get("races", {}).get(meeting_key, {})
+        old_meeting = old.get("meeting") or {}
+        if (old_meeting.get("date") == meeting.date
+                and _same_venue(old_meeting.get("venue"), meeting.venue)
+                and str(old_meeting.get("region", "")).lower() == "hkjc"):
+            for analyst, races in (races_data.get("races_by_analyst") or {}).items():
+                previous = (old.get("races_by_analyst") or {}).get(analyst, [])
+                for race in races:
+                    matches = [r for r in previous if r.get("race_number") == race.get("race_number")]
+                    if len(matches) != 1:
+                        continue
+                    prior = matches[0]
+                    if any(r.get("venue") and not _same_venue(r["venue"], meeting.venue) for r in (race, prior)):
+                        continue
+                    horses, old_horses = race.get("horses", []), prior.get("horses", [])
+                    by_number = {h.get("horse_number"): h for h in old_horses}
+                    if (len(by_number) != len(old_horses) or len(horses) != len(old_horses)
+                            or len({h.get("horse_number") for h in horses}) != len(horses)
+                            or any(h.get("horse_number") not in by_number or not h.get("horse_name")
+                                   or h["horse_name"] != by_number[h["horse_number"]].get("horse_name") for h in horses)):
+                        continue
+                    def latest(items):
+                        times = []
+                        for h in items:
+                            try:
+                                times.append(_instant(h.get("market_odds_captured_at")))
+                            except (ValueError, TypeError):
+                                pass
+                        return max(times) if times else None
+                    saved_at, fresh_at = latest(old_horses), latest(horses)
+                    if saved_at is not None and (fresh_at is None or saved_at > fresh_at):
+                        for horse in horses:
+                            saved = by_number[horse["horse_number"]]
+                            for field in ("market_win_odds", "market_place_odds", "market_odds_captured_at"):
+                                horse[field] = saved.get(field)
 
     if meeting.region == Region.AU:
         _retain_published_au_races(data, meeting_key, races_data, consensus, datetime.now().timestamp())
@@ -1469,8 +1516,10 @@ def extract_analysis_bundles(payload):
     on one horse. Inlining it meant every visitor downloaded six meetings of
     full analysis text to look at one race.
 
-    Returns (payload_without_raw_text, {slug: {"race|horse": text}}). The caller
-    writes the bundles beside the HTML; the page fetches one on first expand.
+    Returns (payload_without_raw_text, {file stem: {"analyst|race|number|name": text}}).
+    The caller writes the bundles beside the HTML; the page fetches one on first expand.
+    The stem carries a digest of the content and is recorded on the meeting entry, and
+    the key carries the horse's name, so a page can never show another version's text.
 
     IMPORTANT: only the HTML-inlined copy is stripped. `dashboard-data.json`
     stays complete, because it is the base snapshot that incremental merges
@@ -1486,9 +1535,12 @@ def extract_analysis_bundles(payload):
                     raw = horse.pop("raw_text", None)
                     if not raw:
                         continue
-                    bundle[f"{analyst}|{race.get('race_number')}|{horse.get('horse_number')}"] = raw
+                    bundle[f"{analyst}|{race.get('race_number')}|{horse.get('horse_number')}|{horse.get('horse_name') or ''}"] = raw
+        entry.pop("analysis_file", None)
         if bundle:
-            bundles[meeting_slug(key)] = bundle
+            digest = hashlib.sha256(json.dumps(bundle, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+            entry["analysis_file"] = f"{meeting_slug(key)}.{digest}"
+            bundles[entry["analysis_file"]] = bundle
     return payload, bundles
 
 
@@ -1912,6 +1964,8 @@ def main():
         _upgrade_open_projections(data)
         from services.hkjc_jackpot_display import refresh_jackpots
         refresh_jackpots(data, discover_meetings)
+    from services.hkjc_live_odds import refresh_odds
+    refresh_odds(data, discover_meetings)
     apply_au_display_policy(data)
     attach_benter(data, AU_ANALYSIS_ROOT)
     attach_hkjc_benter(data, HKJC_ANALYSIS_ROOT)
@@ -1953,12 +2007,12 @@ def main():
     html_payload = copy.deepcopy(data)
     html_payload, analysis_bundles = extract_analysis_bundles(html_payload)
     html = generate_html(html_payload)
-    # generate_html rebuilds the live sports feed on the copy it is handed;
-    # carry that back so the snapshot JSON does not ship yesterday's feed.
-    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund", "hkjc_trial_model", "au_trial_model"):
-        if key in html_payload:
-            data[key] = html_payload[key]
-    
+    # generate_html rebuilds every live board on the copy it is handed; carry all of
+    # them back so the snapshot JSON (the next run's base) equals what the page shows.
+    # `races` is the one deliberate difference: the page's copy has no raw_text. A
+    # hand-kept list of names here once missed hkjc_insights and lost results.
+    data.update((key, value) for key, value in html_payload.items() if key != "races")
+
     output_path = Path(args.output_html)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(html, encoding="utf-8")
