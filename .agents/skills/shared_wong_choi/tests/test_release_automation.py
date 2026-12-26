@@ -159,10 +159,10 @@ def test_rejection_waits_for_an_approval_already_pushing(repo, monkeypatch):
     from shared_wong_choi.release_approval import reject_release
     enable(repo)
     state = repo.parent / "state"
-    real_run, outcome = release_approval._run, {}
+    real_push, outcome = release_approval.push, {}
 
     def push_slowly(root, *args, **kwargs):
-        if args[:2] == ("git", "push") and str(args[-1]).endswith(":main"):
+        if str(args[-1]).endswith(":main"):
             commit = str(args[-1]).split(":")[0]
             def reject():
                 try:
@@ -174,8 +174,8 @@ def test_rejection_waits_for_an_approval_already_pushing(repo, monkeypatch):
             worker.join(0.5)
             assert worker.is_alive()        # 揸住決定鎖，拒絕要等
             outcome["worker"] = worker
-        return real_run(root, *args, **kwargs)
-    monkeypatch.setattr(release_approval, "_run", push_slowly)
+        return real_push(root, *args, **kwargs)
+    monkeypatch.setattr(release_approval, "push", push_slowly)
     monkeypatch.setattr(release_activation, "activate_release", lambda *a, **k: {"status": "activated"})
     result = release(repo)
     outcome["worker"].join(10)

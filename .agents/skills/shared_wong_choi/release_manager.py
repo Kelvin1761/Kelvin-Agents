@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,6 +69,24 @@ def _run(
         detail = completed.stderr.strip() or completed.stdout.strip()
         raise ReleaseError(f"command failed ({' '.join(args)}): {detail}")
     return completed
+
+
+PUSH_RETRY_SECONDS = (30, 60, 120, 240)      # 斷網嗰陣等一等再推，唔使成個檢查重跑（I360）
+_NETWORK_ERROR = re.compile(r"could not resolve|failed to connect|couldn't connect|timed out|connection (?:reset|refused|closed)"
+                            r"|network is (?:down|unreachable)|unexpected disconnect|early eof|returned error: 5\d\d", re.I)
+
+
+def push(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """`git push`，只喺網絡錯誤先重試同一句；被拒（main 郁咗、冇權限）即刻返。"""
+    for delay in (*PUSH_RETRY_SECONDS, None):
+        try:
+            done = _run(repo, "git", "push", *args, check=False, timeout=300)
+        except subprocess.TimeoutExpired:
+            done = subprocess.CompletedProcess(["git", "push", *args], 124, "", "push timed out")
+        if done.returncode == 0 or delay is None or not _NETWORK_ERROR.search(done.stderr or ""):
+            return done
+        print(f"⏳ 推送斷網，{delay} 秒後再試：{(done.stderr or '').strip()[-160:]}", file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> str:
@@ -445,7 +465,7 @@ def prepare_release(
             raise ReleaseError(f"staged diff check failed: {diff_check.stdout.strip()}")
         _git(repo, "commit", "-m", message)
     commit = _git(repo, "rev-parse", "HEAD")
-    pushed = _run(repo, "git", "push", "-u", "origin", branch, check=False, timeout=300)
+    pushed = push(repo, "-u", "origin", branch)
     push_ok = pushed.returncode == 0
 
     merged = False
@@ -456,15 +476,7 @@ def prepare_release(
         history_policy: ReleasePolicy = classify_release(diff_paths)
         if history_policy.auto_merge:
             merged = (
-                _run(
-                    repo,
-                    "git",
-                    "push",
-                    "origin",
-                    "HEAD:main",
-                    check=False,
-                    timeout=300,
-                ).returncode
+                push(repo, "origin", "HEAD:main").returncode
                 == 0
             )
 

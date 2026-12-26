@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .release_events import ReleaseEventStore, effective_status
-from .release_manager import ReleaseError, _notify, _run
+from .release_manager import ReleaseError, _notify, _run, push
 
 
 COMMIT_SELECTOR = re.compile(r"^[0-9a-f]{12,64}$")
@@ -19,7 +19,7 @@ COMMIT_SELECTOR = re.compile(r"^[0-9a-f]{12,64}$")
 
 @contextmanager
 def _decision_lock(state_root: Path):
-    """批准（最後核實→push→記 merged）同拒絕共用嘅短鎖；唔包住跑閘，所以拒絕最多等一次 push。"""
+    """批准（最後核實→push→記 merged）同拒絕共用嘅短鎖；唔包住跑閘，所以拒絕最多等一次 push（斷網會連埋重推，最多約八分鐘）。"""
     state_root.mkdir(parents=True, exist_ok=True)
     with (state_root / "release-decision.lock").open("a", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -172,15 +172,7 @@ def approve_release(
                     "gate_log": getattr(checked, "log", None),
                     **({"authorization": authorization} if authorization else {})},
         )
-        pushed = _run(
-            repo,
-            "git",
-            "push",
-            "origin",
-            f"{manifest['commit']}:main",
-            check=False,
-            timeout=300,
-        )
+        pushed = push(repo, "origin", f"{manifest['commit']}:main")
         if pushed.returncode != 0:
             raise ReleaseError("approved commit could not fast-forward main")
         merged = events.append(

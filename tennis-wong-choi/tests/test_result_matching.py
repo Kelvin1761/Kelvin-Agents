@@ -117,17 +117,18 @@ def test_tml_fixture_query_includes_disputed_fixture():
     conn.executescript('''
         CREATE TABLE players (id INTEGER, name TEXT);
         CREATE TABLE matches (id INTEGER, player_a_id INTEGER, player_b_id INTEGER,
-                              match_date TEXT, tour TEXT, fixture_status TEXT);
+                              match_date TEXT, tour TEXT, fixture_status TEXT, tournament_id INTEGER, round TEXT);
+        CREATE TABLE tournaments (id INTEGER, name TEXT);
         INSERT INTO players VALUES (1, 'Matteo Arnaldi'), (2, 'Rafael Jodar');
-        INSERT INTO matches VALUES (1, 1, 2, '2026-01-01', 'ATP', 'DISPUTED');
+        INSERT INTO matches VALUES (1, 1, 2, '2026-01-01', 'ATP', 'DISPUTED', NULL, NULL);
     ''')
     result = _match_by_names_for_dates(conn, {'2026-01-01'}, 'M. Arnaldi', 'R. Jodar')
     assert result['id'] == 1
     conn.close()
 
 
-def test_tml_same_initial_swapped_winner_is_stored_on_wrong_side(monkeypatch):
-    """Characterise the known settlement-risk bug without changing live results."""
+def test_tml_same_initial_winner_is_stored_on_the_right_side(monkeypatch):
+    """同姓同首字母：名稱分數打和，都要用全名認返贏家（以前會寫錯邊）。"""
     import json
     import sqlite3
 
@@ -139,22 +140,23 @@ def test_tml_same_initial_swapped_winner_is_stored_on_wrong_side(monkeypatch):
     conn.executescript('''
         CREATE TABLE players (id INTEGER, name TEXT);
         CREATE TABLE matches (id INTEGER, player_a_id INTEGER, player_b_id INTEGER,
-                              match_date TEXT);
+                              match_date TEXT, tournament_id INTEGER, round TEXT, tour TEXT);
+        CREATE TABLE tournaments (id INTEGER, name TEXT);
         CREATE TABLE match_results (match_id INTEGER, winner_player_id INTEGER,
             score_json TEXT, source_provider TEXT, raw_response_id INTEGER,
             created_at TEXT, UNIQUE(match_id, source_provider));
         INSERT INTO players VALUES (1, 'Alex Smith'), (2, 'Aaron Smith');
-        INSERT INTO matches VALUES (1, 1, 2, '2026-01-01');
+        INSERT INTO matches VALUES (1, 1, 2, '2026-01-01', NULL, NULL, 'ATP');
     ''')
     monkeypatch.setattr(tml, 'get_connection', lambda: conn)
     row = {'tourney_date': '20260101', 'winner_name': 'Aaron Smith',
            'loser_name': 'Alex Smith', 'score': '6-1 6-2', 'w_ace': '9', 'l_ace': '1'}
     assert match_pair_score('Aaron Smith', 'Alex Smith', 'Alex Smith', 'Aaron Smith') == (2.0, 'swapped')
-    for _ in range(2):  # The upsert reproduces the same wrong result on rerun.
+    for _ in range(2):  # 重跑結果一樣
         assert tml._store_rows([row], {'2026-01-01'}) == (1, 0, 1, 0)
         stored = conn.execute('SELECT winner_player_id, score_json FROM match_results').fetchone()
         score = json.loads(stored['score_json'])
-        assert stored['winner_player_id'] == 1  # Incorrect: Aaron is player B.
-        assert (score['player_a_sets'], score['player_b_sets']) == (2, 0)
-        assert (score['player_a_aces'], score['player_b_aces']) == (9, 1)
+        assert stored['winner_player_id'] == 2  # Aaron 係 player B
+        assert (score['player_a_sets'], score['player_b_sets']) == (0, 2)
+        assert (score['player_a_aces'], score['player_b_aces']) == (1, 9)
     conn.close()
