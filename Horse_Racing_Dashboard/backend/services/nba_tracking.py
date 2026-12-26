@@ -777,6 +777,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
     records, featured_records, ladbrokes_records, ladbrokes_activity = [], [], [], {}
     ladbrokes_seen, ladbrokes_scanned_days, ladbrokes_failed_days = set(), set(), set()
     ladbrokes_read_ids, ladbrokes_failed_ids, ladbrokes_excluded_ids, ladbrokes_cleared_days = set(), set(), set(), set()
+    no_prediction = []      # 正式核銷：[賽日, 場]；場係 None 即全日
     for day, sources in sorted(folders.items()):
         settlements, actuals, excluded = {}, {}, set()
         path = ledger_root / 'ledger' / f'{day}.jsonl'
@@ -792,6 +793,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         except (OSError, ValueError, TypeError, AttributeError):
             warnings.append(f'settlement_unavailable:{day}')
             settlements, actuals = {}, {}
+        no_prediction.extend([day, tag] for tag in sorted(excluded, key=str))
         ladbrokes_excluded_ids.update(f'nba:{day}:{tag}:ladbrokes_sgm' for tag in excluded if tag is not None)
         if None in excluded:
             if day >= '2026-12-04':
@@ -1047,7 +1049,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
         pass
     result = {'schema_version':2, 'inception_date':TRACKING_START_DATE, 'basis':'first_verified_formal_or_steady_research', 'stake_dollars':1,
             'status':'valid' if folders else 'unavailable', 'generated_at':datetime.now(timezone.utc).isoformat(),
-            'covered_dates':sorted(folders), 'records':records,
+            'covered_dates':sorted(folders), 'records':records, 'no_prediction': no_prediction,
             # EXP-20261110-01 大細盤精選 paper bets: kept apart so the ROI board, the steady
             # stop-loss and the SGM views (which all read `records`) never see them.
             'model_label':'模型：MS2（市場＋S2，2026-11-29 起；舊 MS 做對照）',

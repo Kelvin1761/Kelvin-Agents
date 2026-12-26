@@ -1123,6 +1123,23 @@ def _merge_sports_feed(cached, fresh, today=None):
             and "no_validated_nba_combos" in [str(w) for w in (new.get("warnings") or [])]
             and _run_date(new) >= _run_date(old)
         )
+        # Any game this checkout did judge makes its view the authority. Only games it
+        # could not judge keep their already-published BET (2026-12-26: one broken
+        # report hid the "no combo" verdicts and revived the whole day's old BETs).
+        game_status = (new.get("game_status") or {}) if sport == "nba" else {}
+        judged = (any(v in {"recommended", "no_combo", "rejected"} for v in game_status.values())
+                  and _run_date(new) >= _run_date(old))
+        if judged and old_is_good and not expired and _run_date(new) == _run_date(old):
+            unjudged = {tag for tag, v in game_status.items() if v in {"source_missing", "unverified"}}
+            # Row ids are ``nba:<date>:<GAME_TAG>:combo:<n>``.
+            kept_rows = [row for row in old.get("recommendations") or []
+                         if (str(row.get("id") or "").split(":") + ["", "", ""])[2] in unjudged]
+            if kept_rows:
+                new = copy.deepcopy(new)
+                new["recommendations"] = (new.get("recommendations") or []) + copy.deepcopy(kept_rows)
+                new["validation_status"] = "partial"
+                new["warnings"] = (new.get("warnings") or []) + ["preserved_from_live_snapshot:game_not_judged_locally"]
+                merged["sports"][sport] = new
         old_latest = old.get("latest_analysis") or {}
         new_latest = new.get("latest_analysis") or {}
         # A domain-less checkout may publish racing; preserve already verified
@@ -1173,7 +1190,7 @@ def _merge_sports_feed(cached, fresh, today=None):
                 new["analysis_run_id"] = old["analysis_run_id"]
             merged["sports"][sport] = new
         if (old_is_good and not expired and not firewall_blocked
-                and not no_validated_combos and (not new_is_good or older)):
+                and not no_validated_combos and not judged and (not new_is_good or older)):
             kept = copy.deepcopy(old)
             warnings = list(kept.get("warnings") or [])
             marker = "preserved_from_live_snapshot:local_domain_unavailable_or_older"
@@ -1189,11 +1206,17 @@ def _merge_sports_feed(cached, fresh, today=None):
     nba = merged['sports'].setdefault('nba', {})
     if fresh_tracking and fresh_tracking.get('status') == 'valid':
         nba['tracking'] = copy.deepcopy(fresh_tracking)
+        # A formal write-off beats the "keep what was published" rule below.
+        written_off = {tuple(item) for item in fresh_tracking.get('no_prediction', [])}
+
+        def was_written_off(row):
+            return (row.get('day'), None) in written_off or (row.get('day'), row.get('game_tag')) in written_off
+
         # A different domain's checkout, or later cold archival, must not erase
         # already-published history. Replace a day only when local records exist.
         record_days = {r.get('day') for r in fresh_tracking.get('records', [])}
         retained = [r for r in (old_tracking or {}).get('records', [])
-                    if r.get('day') not in record_days]
+                    if r.get('day') not in record_days and not was_written_off(r)]
         by_id = {r['id']: r for r in retained}
         by_id.update({r['id']: r for r in fresh_tracking.get('records', [])})
         nba['tracking']['records'] = list(by_id.values())
@@ -1202,7 +1225,7 @@ def _merge_sports_feed(cached, fresh, today=None):
         # EXP-20261110-01 精選 paper bets follow the same non-empty-day rule.
         featured_days = {r.get('day') for r in fresh_tracking.get('featured_records', [])}
         featured = {r['id']: r for r in (old_tracking or {}).get('featured_records', [])
-                    if r.get('day') not in featured_days}
+                    if r.get('day') not in featured_days and not was_written_off(r)}
         featured.update({r['id']: r for r in fresh_tracking.get('featured_records', [])})
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
         bonus_days = {r.get('target_date'): r for r in (old_tracking or {}).get('bet_return_days', [])}

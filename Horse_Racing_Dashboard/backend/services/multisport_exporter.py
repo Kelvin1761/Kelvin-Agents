@@ -449,6 +449,10 @@ def export_nba_snapshot(
     reports = sorted(analysis_dir.glob("Game_*_Full_Analysis.md"))
     warnings = [] if reports else ["nba_full_analysis_not_found"]
     recommendations = []
+    # One verdict per game, so one game's problem cannot decide the others when this
+    # view is merged with the live one: recommended / no_combo / rejected are answers;
+    # source_missing / unverified mean this checkout could not judge the game.
+    game_status = {}
     for report in reports:
         match = NBA_REPORT_RE.match(report.name)
         if not match:
@@ -457,23 +461,28 @@ def export_nba_snapshot(
         sportsbet_path = sportsbet_by_tag.get(game_tag)
         if not sportsbet_path:
             warnings.append("missing_matching_sportsbet_json")
+            game_status[game_tag] = "source_missing"
             continue
         sidecar = nba_report_sidecar(report)
         if sidecar.get("schema_version") != NBA_SIDECAR_SCHEMA:
             warnings.append(f"nba_report_validation_failed:{game_tag}")
+            game_status[game_tag] = "rejected"
             continue
         passed, blocks = firewall(report, sportsbet_path)
         if passed is None:
             warnings.append(f"nba_firewall_unavailable:{game_tag}")
+            game_status[game_tag] = "unverified"
             continue
         if not passed:
             warnings.append(f"nba_firewall_blocked:{game_tag}")
+            game_status[game_tag] = "rejected"
             continue
         source_files = [sportsbet_path.name, report.name]
         combos = nba_combos(sidecar, analysis_date, game_tag, source_files)
         # New formal publications are banker-only; older strategies stay available for history.
         if not include_legacy_strategies:
             combos = [row for row in combos if row["id"].endswith(":combo:1")]
+        game_status[game_tag] = "recommended" if combos else "no_combo"
         # Banker-only means one SGM ticket, not an extra single-leg BET.
         game_recs = combos + (_build_nba_bankers(combos) if include_legacy_strategies else [])
         # The page can only tell "today" from "yesterday" by date.  The tip-off
@@ -527,6 +536,7 @@ def export_nba_snapshot(
         "recommendations": recommendations,
         "analysis_cards": analysis_cards,
         "latest_analysis": latest_analysis,
+        "game_status": game_status,
         "source_files": sorted(set(all_source_files)),
         "warnings": list(dict.fromkeys(warnings)),
     }
