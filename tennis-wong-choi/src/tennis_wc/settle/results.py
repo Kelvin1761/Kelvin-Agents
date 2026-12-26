@@ -491,17 +491,27 @@ def _score_from_espn_raw(raw: dict, match: dict) -> dict | None:
     competitors = raw.get("competitors")
     if not isinstance(competitors, list) or len(competitors) < 2:
         return None
-    player_a = _espn_competitor_for_name(competitors, match.get("player_a_name"))
-    player_b = _espn_competitor_for_name(competitors, match.get("player_b_name"))
-    if not player_a or not player_b:
+    first, second = competitors[:2]
+    first_athlete, second_athlete = first.get("athlete") or {}, second.get("athlete") or {}
+    _, direction = match_pair_score(
+        first_athlete.get("displayName") or first_athlete.get("shortName"),
+        second_athlete.get("displayName") or second_athlete.get("shortName"),
+        match.get("player_a_name"), match.get("player_b_name"),
+    )
+    if direction is None:
         return None
+    player_a, player_b = (first, second) if direction == "direct" else (second, first)
     a_lines = _espn_linescores(player_a)
     b_lines = _espn_linescores(player_b)
     sets = []
     if a_lines and b_lines and len(a_lines) == len(b_lines):
         sets = [{"player_a_games": int(a), "player_b_games": int(b)} for a, b in zip(a_lines, b_lines)]
+    status = (raw.get("status") or {}).get("type") or {}
+    retired = "retir" in str(status.get("name") or "").lower()
     if sets:
         payload = _score_summary(sets, "espn_linescores")
+        if retired:
+            payload["retired"] = True
         payload.update(_espn_stat_payload(player_a, player_b))
         return payload
     player_a_sets = _float_or_none(player_a.get("score"))
@@ -518,6 +528,8 @@ def _score_from_espn_raw(raw: dict, match: dict) -> dict | None:
         "source": "espn_set_score",
     }
     payload.update(_espn_stat_payload(player_a, player_b))
+    if retired:
+        payload["retired"] = True
     return payload
 
 

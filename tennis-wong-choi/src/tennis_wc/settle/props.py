@@ -502,22 +502,42 @@ def settle_props(conn, today: str | None = None) -> dict:
     graded = 0
     voided = 0
     held_out = 0
-    # Self-heal rows graded before a void reason was recognised. 22 props had
-    # been settled against a scoreline that cannot have happened; leaving them
-    # WON/LOST keeps fiction in the evidence base that the gate then reads.
+    # Preserve the previous judgement and its replacement in one transaction.
+    conn.execute("""CREATE TABLE IF NOT EXISTS prop_settlement_audit (
+        id INTEGER PRIMARY KEY, prop_id INTEGER NOT NULL, changed_at TEXT NOT NULL,
+        old_status TEXT, old_actual REAL, old_profit REAL, old_settled_at TEXT,
+        new_status TEXT NOT NULL, reason TEXT NOT NULL, results_json TEXT NOT NULL
+    )""")
     regraded = 0
-    for row in conn.execute(
-        "SELECT id, match_id FROM prop_tracker WHERE result_status IN ('WON', 'LOST')"
-    ).fetchall():
-        if int(row["match_id"]) in conflicts:
-            continue
-        if _match_void_reason(conn, int(row["match_id"])):
-            conn.execute(
-                "UPDATE prop_tracker SET result_status='VOID', actual_value=NULL, "
-                "profit_loss_units=0, settled_at=?, updated_at=? WHERE id=?",
-                (utc_now(), utc_now(), row["id"]),
-            )
-            regraded += 1
+    for row in conn.execute("SELECT * FROM prop_tracker WHERE result_status IN ('WON', 'LOST')").fetchall():
+        match_id = int(row["match_id"])
+        actual = profit = None
+        if match_id in conflicts:
+            status, reason = "PENDING", "conflicting_results"
+        elif _match_void_reason(conn, match_id):
+            status, profit, reason = "VOID", 0, "void_result"
+        else:
+            actual = _actual_for(conn, row)
+            if actual is None:
+                status, reason = "PENDING", "missing_result_details"
+            else:
+                won = actual >= row["line"] if (row["side"] or "over") == "over" else actual < row["line"]
+                status = "WON" if won else "LOST"
+                stake = row["stake_units"] or 0.0
+                profit = round(stake * (row["decimal_odds"] - 1.0) if won else -stake, 4)
+                if (status, actual, profit) == (row["result_status"], row["actual_value"], row["profit_loss_units"]):
+                    continue
+                reason = "corrected_result"
+        now = utc_now()
+        results = [dict(r) for r in conn.execute(
+            "SELECT source_provider, winner_player_id, score_json, created_at FROM match_results WHERE match_id=? ORDER BY source_provider", (match_id,)
+        ).fetchall()]
+        conn.execute("INSERT INTO prop_settlement_audit (prop_id,changed_at,old_status,old_actual,old_profit,old_settled_at,new_status,reason,results_json) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (row["id"], now, row["result_status"], row["actual_value"], row["profit_loss_units"], row["settled_at"], status, reason, json.dumps(results, sort_keys=True)))
+        conn.execute("UPDATE prop_tracker SET result_status=?, actual_value=?, profit_loss_units=?, settled_at=?, updated_at=? WHERE id=?",
+                     (status, actual, profit, None if status == "PENDING" else now, now, row["id"]))
+        regraded += int(status == "VOID")
+    pending = conn.execute("SELECT * FROM prop_tracker WHERE result_status = 'PENDING'").fetchall()
     # And the reverse, so an abandonment void is a judgement that can be taken
     # back rather than a one-way door. A result arriving on day 25 for a prop
     # voided on day 21 puts it back in the queue to be graded properly. Checked
@@ -526,7 +546,7 @@ def settle_props(conn, today: str | None = None) -> dict:
     # was voided for a real reason.
     revived = 0
     for row in conn.execute(
-        "SELECT id, match_id FROM prop_tracker WHERE result_status = 'VOID'"
+        "SELECT * FROM prop_tracker WHERE result_status = 'VOID'"
     ).fetchall():
         match_id = int(row["match_id"])
         if match_id in conflicts:
@@ -537,6 +557,12 @@ def settle_props(conn, today: str | None = None) -> dict:
             "SELECT 1 FROM match_results WHERE match_id = ? LIMIT 1", (match_id,)
         ).fetchone():
             continue
+        now = utc_now()
+        results = [dict(r) for r in conn.execute(
+            "SELECT source_provider, winner_player_id, score_json, created_at FROM match_results WHERE match_id=? ORDER BY source_provider", (match_id,)
+        ).fetchall()]
+        conn.execute("INSERT INTO prop_settlement_audit (prop_id,changed_at,old_status,old_actual,old_profit,old_settled_at,new_status,reason,results_json) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (row["id"], now, row["result_status"], row["actual_value"], row["profit_loss_units"], row["settled_at"], "PENDING", "result_after_void", json.dumps(results, sort_keys=True)))
         conn.execute(
             "UPDATE prop_tracker SET result_status='PENDING', settled_at=NULL, "
             "updated_at=? WHERE id=?", (utc_now(), row["id"]),
@@ -549,15 +575,7 @@ def settle_props(conn, today: str | None = None) -> dict:
     abandoned = 0
     for p in pending:
         if int(p["match_id"]) in conflicts:
-            # Sources still disagree 21 days on: no consensus is coming, so the
-            # prop is excluded explicitly (VOID) instead of pending forever
-            # (plan 2026-11-05 stage 5; 115 such rows on 2026-11-06).
-            if _days_since_match(conn, int(p["match_id"]), today) >= ABANDONED_AFTER_DAYS:
-                conn.execute("UPDATE prop_tracker SET result_status='VOID', actual_value=NULL, "
-                             "profit_loss_units=0, settled_at=?, updated_at=? WHERE id=?",
-                             (utc_now(), utc_now(), p["id"]))
-                voided += 1
-                held_out += 1
+            # A dispute requires review even after the abandonment threshold.
             continue
         void_reason = _match_void_reason(conn, int(p["match_id"]))
         if not void_reason:
@@ -578,14 +596,30 @@ def settle_props(conn, today: str | None = None) -> dict:
         won = actual >= p["line"] if (p["side"] or "over") == "over" else actual < p["line"]
         stake = p["stake_units"] or 0.0
         pl = stake * (p["decimal_odds"] - 1.0) if won else -stake
+        now = utc_now()
+        results = [dict(r) for r in conn.execute(
+            "SELECT source_provider, winner_player_id, score_json, created_at FROM match_results WHERE match_id=? ORDER BY source_provider", (int(p["match_id"]),)
+        ).fetchall()]
+        conn.execute("INSERT INTO prop_settlement_audit (prop_id,changed_at,old_status,old_actual,old_profit,old_settled_at,new_status,reason,results_json) VALUES (?,?,?,?,?,?,?,?,?)",
+                     (p["id"], now, p["result_status"], p["actual_value"], p["profit_loss_units"], p["settled_at"], "WON" if won else "LOST", "settled", json.dumps(results, sort_keys=True)))
         conn.execute(
             "UPDATE prop_tracker SET result_status=?, actual_value=?, profit_loss_units=?, "
             "settled_at=?, updated_at=? WHERE id=?",
             ("WON" if won else "LOST", actual, round(pl, 4), utc_now(), utc_now(), p["id"]),
         )
         graded += 1
+    # 待覆核: bets that WERE settled and are now held because sources disagree.
+    # Their old outcome is in prop_settlement_audit; list them so a human looks.
+    needs_review = sorted({
+        int(r["id"]) for r in conn.execute(
+            "SELECT p.id, p.match_id FROM prop_tracker p WHERE p.result_status = 'PENDING' "
+            "AND EXISTS (SELECT 1 FROM prop_settlement_audit a WHERE a.prop_id = p.id "
+            "AND a.reason = 'conflicting_results' AND a.old_status IN ('WON', 'LOST'))"
+        ).fetchall() if int(r["match_id"]) in conflicts
+    })
     conn.commit()
     return {
+        "needs_review_prop_ids": needs_review,
         "graded": graded,
         "voided": voided,
         # Broken out rather than folded into `voided`: a retirement void and a
