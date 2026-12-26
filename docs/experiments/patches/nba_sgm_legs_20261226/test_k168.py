@@ -2,10 +2,12 @@
 import copy
 import hashlib
 import json
+import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
@@ -17,12 +19,19 @@ from nba_daily_auto import nba_bonus_sgm
 STATS = ("PTS", "REB", "AST", "FG3M")
 COEF = {s: [0.0, 0.0, 1.0] for s in STATS}
 A, B, F = "current", "new", "formal"
+SYDNEY = ZoneInfo("Australia/Sydney")
+
+
+@pytest.fixture(autouse=True)
+def legs_from_the_odds_file(monkeypatch):
+    """假賠率檔直接寫低每條腳；其他核對（manifest、hash、時間、名單）全部行真程式。"""
+    monkeypatch.setattr(k168, "build_legs", lambda odds, package: ([SimpleNamespace(**x) for x in odds["legs"]], None))
 
 
 @pytest.fixture
 def freeze():
     return {"candidate": "market_new", "coef": {"all": [0, 0, 0, 0, 0.0, 1.0]}, "model_version": "m1", "training_cutoff": "2026-11-30",
-            "i240_evidence": "合成", "registered_on": "2027-01-10", "n_pairs": 6, "min_days": 60, "minimum_effect": .1,
+            "i240_evidence": "合成", "registered_at": "2027-01-10T10:00:00+11:00", "n_pairs": 6, "min_days": 60, "minimum_effect": .1,
             "code_sha": k168.code_sha()}
 
 
@@ -42,15 +51,63 @@ def tip_of(day):
     return datetime.fromisoformat(f"{day}T00:00:00+00:00")       # 悉尼當日 11:00
 
 
-def inputs(day="2027-01-12", game="G1", now=(.90, .85, .80, .70, .60), new=(.60, .70, .80, .85, .90), **kw):
+def inputs(day="2027-01-12", game="G1", now=(.90, .85, .80, .70, .60), new=(.60, .70, .80, .85, .90)):
     names = [f"P{i}" for i in range(len(now))]
-    legs = [leg(n, team="A" if i % 2 else "B") for i, n in enumerate(names)]
-    tip = tip_of(day)
-    decision = tip - timedelta(hours=14)
-    return {**dict(day=day, game=game, legs=legs, phase=None, frozen={(n, "pts", 10.0): p for n, p in zip(names, now)},
-                   player_ids={n: f"id{n}" for n in names}, minutes={f"id{n}": 30 for n in names},
-                   distributions={f"id{n}": {"PTS": pmf(p)} for n, p in zip(names, new)}, decision_at=decision.isoformat(), tip_at=tip.isoformat(),
-                   sources={s: {"asof": (decision - timedelta(minutes=5)).isoformat(), "sha256": "a" * 64} for s in k168.SOURCES}), **kw}
+    created = datetime.fromisoformat(f"{day}T21:05:00").replace(tzinfo=SYDNEY) - timedelta(days=1)
+    asof = {n: (created - timedelta(minutes=5)).isoformat() for n in k168.INPUTS}
+    return dict(day=day, game=game, tip=tip_of(day), created=created, decision=created + timedelta(minutes=5), role="production", target=day,
+                legs=[leg(n, team="A" if i % 2 else "B", p_final=p) for i, (n, p) in enumerate(zip(names, now))],
+                ids={n: f"10{i}" for i, n in enumerate(names)}, odds_at=created - timedelta(minutes=3), listed=created - timedelta(minutes=4),
+                predicted=created + timedelta(minutes=2), history=created - timedelta(hours=5), model_version="m1",
+                forecast=[{"player_id": f"10{i}", "player": n, "minutes": 30.0, "distributions": {"PTS": pmf(p)}, "inputs_asof": dict(asof)}
+                          for i, (n, p) in enumerate(zip(names, new))])
+
+
+def write(folder, games):
+    """寫一份假 21:00 快照同預測檔（同一晚所有場次）。"""
+    folder.mkdir(parents=True)
+    kw, files = games[0], []
+    for g in games:
+        report = f"Game_{g['game']}_Full_Analysis.md"
+        players = {}
+        for l in g["legs"]:
+            players.setdefault(l.team, []).append({"name": l.player, "player_id": g["ids"].get(l.player)})
+        for name, value in (
+                (f"Sportsbet_Odds_{g['game']}.json", {"extraction_time": f"{g['odds_at']:%Y-%m-%d %H:%M:%S}", "event_start_time": g["tip"].isoformat(),
+                                                       "legs": [vars(l) for l in g["legs"]]}),
+                (f"nba_game_data_{g['game']}.json", {"players": players, "meta": {"season_phase": None, "availability": {
+                    "status": "verified", "captured_at": g["listed"].isoformat()}}}),
+                (report, "x"),
+                (report + ".market_legs.json", {"report_sha256": hashlib.sha256(b"x").hexdigest(), "legs": [
+                    {"player": l.player, "market": k168.MARKET[l.stat], "line": l.line, "p_final": l.p_final} for l in g["legs"]]})):
+            raw = value.encode() if isinstance(value, str) else json.dumps(value).encode()
+            (folder / name).write_bytes(raw)
+            files.append({"name": name, "sha256": hashlib.sha256(raw).hexdigest()})
+    manifest = json.dumps({"snapshot_role": kw["role"], "target_date": kw["target"], "created_at": kw["created"].isoformat(),
+                           "game_tags": [g["game"] for g in games], "blocked_game_tags": [], "files": files}).encode()
+    (folder / "manifest.json").write_bytes(manifest)
+    (folder / "history.csv").write_text("h")
+    (folder / "pred.json").write_text(json.dumps({
+        "model_version": kw["model_version"], "training_cutoff": "2026-11-30", "target_date": kw["target"], "created_at": kw["predicted"].isoformat(),
+        "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "games": {g["game"]: g["forecast"] for g in games},
+        "history": {"path": "history.csv", "sha256": hashlib.sha256(b"h").hexdigest(), "asof": kw["history"].isoformat()}}))
+    return folder
+
+
+def night(freeze, *games, spoil=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = write(Path(tmp) / "snap", games)
+        if spoil:
+            spoil(folder)
+        return k168.seal_day(freeze, folder, folder / "pred.json", Path(tmp) / "out", lambda: games[0]["decision"])
+
+
+def seal(freeze, kw=None, **change):
+    kw = {**(kw or inputs()), **change}
+    game = night(freeze, kw)["games"][kw["game"]]
+    if "skipped" in game:
+        raise k168.K168Error(game["skipped"])
+    return game["seal"]
 
 
 def keys(ticket):
@@ -63,91 +120,156 @@ def quote(seal, role, price, minutes=5):
 
 
 def result(seal, missed=(), void=(), minutes=30.0):
+    legs = seal["candidates"] + seal["dropped"]
     return {"seal_sha": seal["sha"], "settled_at": (datetime.fromisoformat(seal["tip_at"]) + timedelta(hours=4)).isoformat(),
-            "outcomes": {c["key"]: "void" if c["player"] in void else "miss" if c["player"] in missed else "hit" for c in seal["candidates"]},
-            "minutes": {c["player_id"]: minutes for c in seal["candidates"]}}
+            "outcomes": {c["key"]: "void" if c["player"] in void else "miss" if c["player"] in missed else "hit" for c in legs},
+            "minutes": {c["player_id"]: 0 if c["player"] in void else minutes for c in legs if c["player_id"]}}
 
 
 # --- 封印 ---
 def test_only_the_probability_changes_between_the_arms(freeze):
-    s = k168.seal_game(freeze, **inputs())
+    s = seal(freeze)
     assert keys(s["tickets"][A]) == keys(s["tickets"][F]) == ["P0", "P1", "P2"]
     assert keys(s["tickets"][B]) == ["P4", "P3", "P2"]
     assert [x["p"] for x in s["tickets"][B]["legs"]] == [.9, .85, .8]
-    same = k168.seal_game(freeze, **inputs(new=(.90, .85, .80, .70, .60)))
+    same = seal(freeze, inputs(new=(.90, .85, .80, .70, .60)))
     assert same["tickets"][A] == same["tickets"][B]
 
 
 def test_a_missing_probability_never_borrows_the_other_arm(freeze, monkeypatch):
-    kw = inputs()
-    del kw["frozen"][("P3", "pts", 10.0)]            # 正式表缺一條：唔准靜靜用 leg.p_final
+    read = k168.load_snapshot
+
+    def one_short(*args):
+        snap = read(*args)
+        del snap["frozen"]["P3", "pts", 10.0]     # 正式表缺一條：唔准靜靜用 leg.p_final
+        return snap
+    monkeypatch.setattr(k168, "load_snapshot", one_short)
     with pytest.raises(k168.K168Error, match="頂上"):
-        k168.seal_game(freeze, **kw)
+        seal(freeze)
 
 
 def test_the_live_formula_behind_every_leg_is_kept(freeze):
     rows = season(freeze, 60)
     kw = inputs()
     kw["legs"][1].live_formula = "v2"
-    assert {c["player"]: c["a_formula"] for c in k168.seal_game(freeze, **kw)["candidates"]}["P1"] == "v2"
+    assert {c["player"]: c["a_formula"] for c in seal(freeze, kw)["candidates"]}["P1"] == "v2"
     assert k168.evaluate(freeze, rows)["report_only"]["a_formula_of_chosen_legs"] == {"m3": 180}
 
 
 def test_ties_and_rounding_are_the_same_for_both(freeze):
-    s = k168.seal_game(freeze, **inputs(now=(.8,) * 5, new=(.80001, .80002, .80003, .80004, .79996)))
+    s = seal(freeze, inputs(now=(.8,) * 5, new=(.80001, .80002, .80003, .80004, .79996)))
     assert s["tickets"][A]["id"] == s["tickets"][B]["id"]
 
 
 def test_missing_new_model_leaves_both_shared_arms_but_not_the_formal_one(freeze):
     kw = inputs()
-    del kw["distributions"]["idP0"]
-    del kw["player_ids"]["P1"]
-    s = k168.seal_game(freeze, **kw)
+    kw["forecast"][0] = {"player_id": "100", "player": "P0", "no_prediction_reason": "新球員"}
+    kw["ids"]["P1"] = None
+    del kw["forecast"][1]
+    s = seal(freeze, kw)
     assert keys(s["tickets"][F]) == ["P0", "P1", "P2"] and keys(s["tickets"][A]) == ["P2", "P3", "P4"]
     assert {(d["player"], d["reason"]) for d in s["dropped"]} == {("P0", "冇新模型預測"), ("P1", "冇球員 ID")}
+
+
+def test_market_new_does_not_need_the_old_model_but_the_others_do(freeze):
+    kw = inputs()
+    kw["legs"][4].p_s4 = None
+    assert "P4" in keys(seal(freeze, kw)["tickets"][B])
+    s = seal({**freeze, "candidate": "market_s4_new", "coef": {"all": [0, 0, 0, 0, 0.0, 0.0, 1.0]}}, kw)
+    assert [(d["player"], d["reason"]) for d in s["dropped"]] == [("P4", "冇 p_s4")]
+
+
+def test_a_player_with_odds_cannot_silently_vanish_from_the_forecast(freeze):
+    """舊砌檔程式先篩實際有上陣，臨場 DNP 就無聲消失；呢度要成場停。"""
+    kw = inputs()
+    del kw["forecast"][4]
+    with pytest.raises(k168.K168Error, match="漏咗賽前有盤嘅球員：P4"):
+        seal(freeze, kw)
 
 
 def test_production_pool_and_limits_still_apply(freeze):
     kw = inputs()
     kw["legs"][4].cov = .9          # B 最想要嗰隻，但正式波動限制唔准
-    assert "P4" not in keys(k168.seal_game(freeze, **kw)["tickets"][B])
+    assert "P4" not in keys(seal(freeze, kw)["tickets"][B])
     kw = inputs()
     for l in kw["legs"]:
         l.team = "A"
-    assert k168.seal_game(freeze, **kw)["tickets"] == {F: None, A: None, B: None}      # 同隊得分最多兩腳
+    assert seal(freeze, kw)["tickets"] == {F: None, A: None, B: None}      # 同隊得分最多兩腳
 
 
-@pytest.mark.parametrize("change", [
-    lambda k: k["sources"].pop("roster"),
-    lambda k: k["sources"]["injuries"].update(asof=k["tip_at"]),
-    lambda k: k["sources"]["injuries"].update(asof="2027-01-11T10:00:00"),
-    lambda k: k.update(decision_at=k["tip_at"]),
-    lambda k: k.update(day="2027-01-13"),
-    lambda k: k["player_ids"].update(P1="idP0"),
-    lambda k: k["distributions"]["idP0"].update(PTS=[.5, .6]),
+HOUR = timedelta(hours=1)
+
+
+@pytest.mark.parametrize("change,message", [
+    (lambda k: k.update(role="final_refresh"), "正式快照"),
+    (lambda k: k.update(created=k["created"] - HOUR), "正式快照"),
+    (lambda k: k.update(target="2027-01-13"), "正式快照"),
+    (lambda k: k.update(decision=k["created"] - timedelta(minutes=1)), "正式快照"),
+    (lambda k: k.update(decision=k["created"] + HOUR), "21:00 時段"),
+    (lambda k: k.update(tip=k["decision"] - timedelta(minutes=1)), "開賽時間"),
+    (lambda k: k.update(tip=k["tip"] + 24 * HOUR), "悉尼日期"),
+    (lambda k: k.update(listed=k["decision"]), "遲過快照"),
+    (lambda k: k.update(odds_at=k["decision"]), "遲過快照"),
+    (lambda k: k.update(predicted=k["decision"] + HOUR), "預測要喺快照之後"),
+    (lambda k: k.update(history=k["tip"]), "歷史檔要再早"),
+    (lambda k: k.update(model_version="m2"), "登記嗰個模型"),
+    (lambda k: k["forecast"][0]["inputs_asof"].update(injuries=k["tip"].isoformat()), "輸入遲過預測"),
+    (lambda k: k["forecast"][0]["inputs_asof"].pop("roster"), "帶時區"),
+    (lambda k: k["forecast"][0].update(player_id=100), "字串"),
+    (lambda k: k["ids"].update(P1="100"), "同一個 ID"),
+    (lambda k: k["forecast"][0]["distributions"].update(PTS=[.5, .6]), "分佈"),
 ])
-def test_late_or_ambiguous_inputs_stop_the_seal(freeze, change):
+def test_late_or_ambiguous_inputs_stop_the_seal(freeze, change, message):
     kw = inputs()
     change(kw)
-    with pytest.raises(k168.K168Error):
-        k168.seal_game(freeze, **kw)
+    with pytest.raises(k168.K168Error, match=message):
+        seal(freeze, kw)
+
+
+@pytest.mark.parametrize("name", ["Sportsbet_Odds_G1.json", "nba_game_data_G1.json", "Game_G1_Full_Analysis.md",
+                                  "Game_G1_Full_Analysis.md.market_legs.json"])
+def test_every_source_file_must_match_the_manifest(freeze, name):
+    game = night(freeze, inputs(), spoil=lambda f: (f / name).write_bytes((f / name).read_bytes() + b" "))["games"]["G1"]
+    assert game == {"skipped": f"{name} 同快照 manifest 唔夾"}
+
+
+def test_forecast_is_bound_to_this_snapshot_and_its_history_file(freeze):
+    with pytest.raises(k168.K168Error, match="歷史檔 hash"):
+        night(freeze, inputs(), spoil=lambda f: (f / "history.csv").write_text("改過"))
+
+    def other(folder):
+        p = json.loads((folder / "pred.json").read_text())
+        (folder / "pred.json").write_text(json.dumps({**p, "manifest_sha256": "0" * 64}))
+    with pytest.raises(k168.K168Error, match="唔屬於呢份快照"):
+        night(freeze, inputs(), spoil=other)
+
+
+def test_ticket_chosen_before_registration_is_refused_even_if_the_game_is_later(freeze):
+    seal(freeze, inputs("2027-01-11"))                                      # 10 日朝早登記，10 日 21:00 先揀
+    with pytest.raises(k168.K168Error, match="登記之後先決定"):
+        seal({**freeze, "registered_at": "2027-01-10T21:02:00+11:00"}, inputs("2027-01-11"))
+
+
+def test_one_bad_game_is_listed_not_lost(freeze):
+    bad = inputs(game="G2")
+    del bad["forecast"][0]
+    games = night(freeze, inputs(), bad)["games"]
+    assert "seal" in games["G1"] and "漏咗" in games["G2"]["skipped"]
 
 
 def test_latest_source_time_is_recorded_not_just_the_odds_time(freeze):
     kw = inputs()
-    late = datetime.fromisoformat(kw["decision_at"]) - timedelta(minutes=1)
-    kw["sources"]["new_model_history"]["asof"] = late.isoformat()
-    assert k168.seal_game(freeze, **kw)["inputs_asof"] == late.isoformat()
+    assert seal(freeze, kw)["inputs_asof"] == kw["predicted"].isoformat()
 
 
 @pytest.mark.parametrize("day", ["2026-12-15", "2026-12-31", "2027-01-10"])
 def test_december_and_pre_registration_games_are_refused(freeze, day):
     with pytest.raises(k168.K168Error, match="新賽事"):
-        k168.seal_game(freeze, **inputs(day))
+        seal(freeze, inputs(day))
 
 
 @pytest.mark.parametrize("change", [{"n_pairs": None}, {"candidate": "market_s4"}, {"i240_evidence": ""}, {"min_days": 15},
-                                    {"registered_on": "2026-12-20"}, {"code_sha": "x"}, {"training_cutoff": "2027-02-01"}])
+                                    {"registered_at": "2026-12-20T10:00:00+11:00"}, {"registered_at": "2027-01-10"}, {"pilot": True}, {"code_sha": "x"}, {"training_cutoff": "2027-02-01"}])
 def test_unfinished_or_changed_registration_cannot_run(freeze, change):
     with pytest.raises(k168.K168Error):
         k168.check_freeze({**freeze, **change})
@@ -167,24 +289,22 @@ def test_tail_counts_the_line_itself():
     assert k168.tail([.1, .2, .3, .4], 2) == pytest.approx(.7)
 
 
-def test_snapshot_reader_matches_the_production_checks(tmp_path, monkeypatch):
-    legs = [leg("P0")]
-    monkeypatch.setattr(k168, "build_legs", lambda *a: (legs, None))
-    report = tmp_path / "Game_G_Full_Analysis.md"
-    report.write_text("x")
-    side = {"report_sha256": hashlib.sha256(b"x").hexdigest(), "legs": [{"player": "P0", "market": "pts", "line": 10.0, "p_final": .8}]}
-    for name, value in (("manifest.json", {"snapshot_role": "production"}), ("Sportsbet_Odds_G.json", {}),
-                        ("nba_game_data_G.json", {"meta": {"season_phase": "REG"}}), (report.name + ".market_legs.json", side)):
-        (tmp_path / name).write_text(json.dumps(value))
-    assert k168.load_snapshot(tmp_path, "G") == (legs, {("P0", "pts", 10.0): .8}, "REG")
-    legs[0].p_final = .7
-    with pytest.raises(k168.K168Error, match="對唔上"):
-        k168.load_snapshot(tmp_path, "G")
+def test_snapshot_legs_must_match_the_published_ones(freeze):
+    def change(folder):
+        side = folder / "Game_G1_Full_Analysis.md.market_legs.json"
+        side.write_text(side.read_text().replace('"p_final": 0.9', '"p_final": 0.91'))
+        m = json.loads((folder / "manifest.json").read_text())
+        next(x for x in m["files"] if x["name"] == side.name)["sha256"] = hashlib.sha256(side.read_bytes()).hexdigest()
+        raw = json.dumps(m).encode()
+        (folder / "manifest.json").write_bytes(raw)
+        p = json.loads((folder / "pred.json").read_text())
+        (folder / "pred.json").write_text(json.dumps({**p, "manifest_sha256": hashlib.sha256(raw).hexdigest()}))
+    assert "對唔上" in night(freeze, inputs(), spoil=change)["games"]["G1"]["skipped"]
 
 
 # --- 報價 ---
 def test_same_ticket_is_asked_once_and_failures_do_not_block_the_other(freeze, tmp_path):
-    s = k168.seal_game(freeze, **inputs())
+    s = seal(freeze)
     now, asked = datetime.fromisoformat(s["decision_at"]), []
     both = threading.Barrier(2, timeout=10)          # 唔係同時問就會等到爆
 
@@ -208,7 +328,7 @@ def test_same_ticket_is_asked_once_and_failures_do_not_block_the_other(freeze, t
 
 
 def test_first_valid_price_counts_even_when_a_better_one_comes_later(freeze):
-    s = k168.seal_game(freeze, **inputs())
+    s = seal(freeze)
     t = s["tickets"][A]
     assert k168.first_quote(s, [quote(s, A, 9.0, 20), quote(s, A, 2.1, 5), quote(s, A, None, 1)], t)[:2] == ("ok", 2.1)
     assert k168.first_quote(s, [quote(s, A, 1.99, 5), quote(s, A, 2.4, 20)], t)[0] == "below_2"
@@ -219,7 +339,7 @@ def test_first_valid_price_counts_even_when_a_better_one_comes_later(freeze):
 
 
 def test_no_question_is_asked_after_the_window(freeze, tmp_path):
-    s = k168.seal_game(freeze, **inputs())
+    s = seal(freeze)
     late = datetime.fromisoformat(s["decision_at"]) + timedelta(minutes=91)
     assert k168.quote_open(s, tmp_path / "q", lambda legs: pytest.fail("過時"), lambda: late) == []
 
@@ -246,12 +366,25 @@ def test_state_matches_the_production_settlement(outcomes, monkeypatch):
 
 # --- 判決 ---
 def season(freeze, days, missed=("P0",), price=2.5, games=1, **kw):
-    rows, start = [], datetime(2027, 1, 11)
+    out, start = [], datetime(2027, 1, 11)
     for i in range(days):
-        for g in range(games):
-            s = k168.seal_game(freeze, **inputs(f"{start + timedelta(days=i):%Y-%m-%d}", f"G{g}", **kw))
-            rows.append({"seal": s, "quotes": [quote(s, a, price) for a in (A, B)], "result": result(s, missed)})
-    return rows
+        record = night(freeze, *[inputs(f"{start + timedelta(days=i):%Y-%m-%d}", f"G{g}", **kw) for g in range(games)])
+        seals = {tag: g["seal"] for tag, g in record["games"].items()}
+        out.append(close({"day": record, "quotes": {t: [quote(s, a, price) for a in (A, B)] for t, s in seals.items()},
+                          "results": {t: result(s, missed) for t, s in seals.items()}}))
+    return out
+
+
+def close(day):
+    """收數：鎖住嗰刻嘅報價。"""
+    sealed = {t: g["seal"] for t, g in day["day"]["games"].items() if "seal" in g}
+    day["closed"] = {"day_sha": day["day"]["sha"], "quotes": {t: k168._sha(day["quotes"].get(t, [])) for t in sealed},
+                     "closed_at": (datetime.fromisoformat(day["day"]["decision_at"]) + timedelta(minutes=91)).isoformat()}
+    return day
+
+
+def seal_of(day, tag="G0"):
+    return day["day"]["games"][tag]["seal"]
 
 
 def test_verdict_needs_both_counts_and_ignores_later_games(freeze):
@@ -259,40 +392,88 @@ def test_verdict_needs_both_counts_and_ignores_later_games(freeze):
     early = k168.evaluate(freeze, rows[:59])
     assert early["verdict"] is None and set(early) == {"verdict", "why", "progress"} and early["progress"]["pairs"] == 59
     out = k168.evaluate(freeze, rows)
-    assert out["judged_to"] == rows[59]["seal"]["date"] and out["verdict"] == "支持新揀法"
+    assert out["judged_to"] == rows[59]["day"]["date"] and out["verdict"] == "支持新揀法"
     assert out["primary_plain_new_minus_current"] == {"mean": 2.5, "ci95": [2.5, 2.5], "days": 60, "n": 60}
-    assert k168.evaluate({**freeze, "n_pairs": 61}, [{**r, "seal": reseal(r["seal"], {**freeze, "n_pairs": 61})} | rebind(r, {**freeze, "n_pairs": 61}) for r in rows])["judged_to"] == rows[60]["seal"]["date"]
+    more = {**freeze, "n_pairs": 61}
+    rows = season(more, 62)
+    assert k168.evaluate(more, rows)["judged_to"] == rows[60]["day"]["date"]
     assert k168.evaluate(freeze, season(freeze, 60, missed=("P4",)))["verdict"] == "支持現行"
     assert k168.evaluate(freeze, season(freeze, 60, missed=()))["verdict"] == "未分到，維持現行"
 
 
-def reseal(seal, freeze):
-    body = {**{k: v for k, v in seal.items() if k != "sha"}, "freeze_sha": k168._sha(freeze)}
-    return {**body, "sha": k168._sha(body)}
-
-
-def rebind(row, freeze):
-    sha = reseal(row["seal"], freeze)["sha"]
-    return {"quotes": [{**q, "seal_sha": sha} for q in row["quotes"]], "result": {**row["result"], "seal_sha": sha}}
-
-
 def test_pending_result_inside_the_sample_blocks_the_verdict(freeze):
     rows = season(freeze, 61)
-    rows[60]["result"] = None                       # 判決日之後：唔理
+    rows[60]["results"] = {}                       # 判決日之後：唔理
     assert k168.evaluate(freeze, rows)["verdict"]
-    rows[3]["result"] = None
+    rows[3]["results"] = {}
     out = k168.evaluate(freeze, rows)
     assert out["verdict"] is None and out["why"] == "判決樣本未結算齊" and "report_only" not in out
 
 
+def test_unclosed_or_missing_day_stops_the_count_there(freeze):
+    rows = season(freeze, 61)
+    held = rows[59].pop("closed")
+    rows[59]["closed"] = None
+    out = k168.evaluate(freeze, rows)               # 第 61 日夠數都唔可以跳過第 60 日
+    assert out["verdict"] is None and out["why"] == f"{rows[59]['day']['date']} 未收數" and out["progress"]["pairs"] == 59
+    rows[59]["closed"] = held
+    gone = k168.evaluate(freeze, rows[:30] + rows[31:])
+    assert gone["verdict"] is None and "冇封存紀錄" in gone["why"] and gone["progress"]["pairs"] == 30
+    with tempfile.TemporaryDirectory() as tmp:
+        off = k168.skip_day(freeze, tmp, rows[30]["day"]["date"], "全明星假期")
+    out = k168.evaluate(freeze, rows[:30] + [{"day": off, "closed": None, "quotes": {}, "results": {}}] + rows[31:])
+    assert out["verdict"] and out["report_only"]["not_sealed"]["days"] == {"全明星假期": 1}
+
+
+def test_quote_added_after_closing_stops_the_judge(freeze):
+    rows = season(freeze, 60)
+    s, kept = seal_of(rows[59]), rows[59]["quotes"]["G0"]
+    rows[59]["quotes"] = {}
+    assert k168.evaluate(freeze, rows[:59] + [close(rows[59])])["verdict"] is None      # 收數時缺價：少一對
+    rows[59]["quotes"] = {"G0": kept}
+    with pytest.raises(k168.K168Error, match="收數之後報價改過"):
+        k168.evaluate(freeze, rows)
+    assert s["game"] == "G0"
+
+
+def test_formal_leg_outside_the_shared_pool_is_settled_and_never_blocks_the_main_verdict(freeze):
+    rows = season(freeze, 60)
+    kw = inputs(rows[0]["day"]["date"], "G0")
+    kw["ids"]["P0"] = None
+    del kw["forecast"][0]
+    record = night(freeze, kw)
+    s = seal_of({"day": record})
+    legs = [c["key"] for c in s["dropped"]]
+    assert legs == ["?P0~PTS~10"] and legs[0] in [x["key"] for x in s["tickets"][F]["legs"]]
+    rows[0] = close({"day": record, "quotes": {"G0": [quote(s, a, 2.5) for a in (F, A, B)]}, "results": {"G0": result(s, ("P4",))}})
+    assert k168.evaluate(freeze, rows)["report_only"]["formal_pool_minus_shared_pool"]["formal_unresolved"] == 0
+    rows[0]["results"]["G0"]["outcomes"][legs[0]] = "unresolved"
+    out = k168.evaluate(freeze, rows)
+    assert out["verdict"] and out["report_only"]["formal_pool_minus_shared_pool"]["formal_unresolved"] == 1
+
+
+@pytest.mark.parametrize("change,message", [
+    (lambda s, r: r.update(settled_at=s["tip_at"]), "早過開賽"),
+    (lambda s, r: r["outcomes"].pop(s["candidates"][4]["key"]), "唔齊"),             # DNP 唔可以靜靜剔走
+    (lambda s, r: r.update(minutes={int(k): v for k, v in r["minutes"].items()}), "字串"),
+    (lambda s, r: r["outcomes"].update({s["candidates"][0]["key"]: "void"}), "有上陣"),
+])
+def test_bad_results_stop_the_judge(freeze, change, message):
+    rows = season(freeze, 1)
+    change(seal_of(rows[0]), rows[0]["results"]["G0"])
+    with pytest.raises(k168.K168Error, match=message):
+        k168.evaluate(freeze, rows)
+
+
 def test_void_stays_in_the_pair_and_one_sided_games_do_not(freeze):
     rows = season(freeze, 61)
-    rows[0]["result"] = result(rows[0]["seal"], missed=("P1",), void=("P0",))   # A 作廢 0；B 冇呢兩腳，全中 +1.5
-    rows[1]["quotes"] = rows[1]["quotes"][:1]
+    rows[0]["results"]["G0"] = result(seal_of(rows[0]), missed=("P1",), void=("P0",))   # A 作廢 0；B 冇呢兩腳，全中 +1.5
+    rows[1]["quotes"]["G0"] = rows[1]["quotes"]["G0"][:1]
+    close(rows[1])
     out = k168.evaluate(freeze, rows)
     assert out["primary_plain_new_minus_current"]["mean"] == pytest.approx((59 * 2.5 + 1.5) / 60)
     r = out["report_only"]
-    assert r["one_sided"] == 1 and r["status"][B] == {"ok": 60, "quote_failed": 1}
+    assert r["one_sided"] == 1 and r["status"][B] == {"ok": 60, "quote_failed": 1} and r["candidate_legs_void"] == 1
     assert r["every_pair"]["arms"][A]["void"] == 1
     assert r["every_game_no_ticket_is_zero"]["plain"]["mean"] == pytest.approx((59 * 2.5 + 1.5 + 1) / 61)   # 得 A 有單而且輸
 
@@ -306,52 +487,57 @@ def test_same_ticket_is_kept_as_zero(freeze):
 def test_beating_the_old_way_while_losing_is_not_called_profit(freeze):
     rows = season(freeze, 60, missed=("P0",))
     for i, r in enumerate(rows):
-        r["result"] = result(r["seal"], missed=("P0",) if i % 3 == 0 else ("P0", "P4"))
+        r["results"]["G0"] = result(seal_of(r), missed=("P0",) if i % 3 == 0 else ("P0", "P4"))
     out = k168.evaluate(freeze, rows)
     assert out["verdict"] == "支持新揀法" and "唔係盈利" in out["note"]
 
 
 def test_nightly_uses_one_cutoff_and_each_arm_has_its_own_menu(freeze):
     rows = season(freeze, 60, games=2)
-    for r in rows[::2]:
-        r["quotes"] = [quote(r["seal"], A, 9.0)]           # 得 A 有價嘅場，A 照樣揀得
+    for r in rows:
+        r["quotes"]["G0"] = [quote(seal_of(r), A, 9.0)]    # 得 A 有價嘅場，A 照樣揀得
+        close(r)
     out = k168.evaluate({**freeze}, rows)["report_only"]["one_a_night_if_always_promo"]
     assert out["nights"] == 60 and out["arms"][A]["price"] == 9.0 and out["arms"][B]["price"] == 2.5
-    late = season(freeze, 60, games=2)
-    kw = inputs(late[1]["seal"]["date"], "G1")
-    kw["tip_at"] = (datetime.fromisoformat(kw["decision_at"]) + timedelta(minutes=80)).isoformat()
-    kw["decision_at"], kw["tip_at"] = kw["decision_at"], kw["tip_at"]
-    games = [dict(date="d", seal={**r["seal"]}, tickets={a: {"status": "ok", "state": "win", "price": 2.5, "joint": (.4, .4), "ticket": r["seal"]["tickets"][a]} for a in (A, B)}) for r in late[:2]]
-    games[1]["seal"]["tip_at"] = kw["tip_at"]
+    seals = [g["seal"] for g in rows[0]["day"]["games"].values()]
+    games = [dict(date="d", seal={**s}, tickets={a: {"status": "ok", "state": "win", "price": 2.5, "joint": (.4, .4), "ticket": s["tickets"][a]} for a in (A, B)}) for s in seals]
+    games[1]["seal"]["tip_at"] = (datetime.fromisoformat(seals[1]["decision_at"]) + timedelta(minutes=80)).isoformat()
     assert k168._nightly(games, None)["skipped"] == {"共同截止之前已有開賽": 1}
     assert k168._nightly(games, set())["skipped"] == {"當日冇退款推廣": 1}
 
 
-@pytest.mark.parametrize("spoil", ["seal", "freeze", "duplicate", "result"])
+@pytest.mark.parametrize("spoil", ["seal", "game", "freeze", "duplicate", "result"])
 def test_tampered_records_stop_the_judge(freeze, spoil):
     rows = season(freeze, 2)
     if spoil == "seal":
-        rows[0]["seal"]["tickets"][B]["legs"][0]["p"] = .99
+        seal_of(rows[0])["tickets"][B]["legs"][0]["p"] = .99
+    elif spoil == "game":                          # 由清單剔走一場
+        del rows[0]["day"]["games"]["G0"]
     elif spoil == "freeze":
         freeze = {**freeze, "minimum_effect": .2}
     elif spoil == "duplicate":
         rows.append(copy.deepcopy(rows[0]))
     else:
-        rows[0]["result"]["seal_sha"] = "x"
+        rows[0]["results"]["G0"]["seal_sha"] = "x"
     with pytest.raises(k168.K168Error):
         k168.evaluate(freeze, rows)
 
 
-def test_verdict_is_written_once_and_seals_are_never_overwritten(freeze, tmp_path):
-    for i, r in enumerate(season(freeze, 60)):
-        k168.write_once(tmp_path / f"{i:03}.seal.json", r["seal"])
-        (tmp_path / f"{i:03}.quotes.jsonl").write_text("\n".join(map(json.dumps, r["quotes"])))
-        k168.write_once(tmp_path / f"{i:03}.result.json", r["result"])
+def test_files_round_trip_and_the_verdict_is_written_once(freeze, tmp_path):
+    for r in season(freeze, 60):
+        day, s = r["day"]["date"], seal_of(r)
+        k168.write_once(tmp_path / f"{day}.day.json", r["day"])
+        (tmp_path / f"{day}.G0.quotes.jsonl").write_text("\n".join(map(json.dumps, r["quotes"]["G0"])))
+        decided = datetime.fromisoformat(s["decision_at"])
+        with pytest.raises(k168.K168Error, match="窗未完"):
+            k168.close_day(tmp_path, day, lambda: decided + timedelta(minutes=90))
+        k168.close_day(tmp_path, day, lambda: decided + timedelta(minutes=91))
+        k168.write_once(tmp_path / f"{day}.G0.result.json", r["results"]["G0"])
     first = k168.judge(tmp_path, freeze)
     for path in tmp_path.glob("*.result.json"):
         path.unlink()
     assert k168.judge(tmp_path, freeze) == first and first["verdict"] == "支持新揀法"
-    assert k168.write_once(tmp_path / "000.seal.json", {"other": 1}) != {"other": 1}
+    assert k168.write_once(tmp_path / f"{day}.day.json", {"other": 1}) != {"other": 1}
 
 
 # --- 相關 ---
@@ -390,25 +576,50 @@ def test_correlation_uses_only_settled_past_and_falls_back_when_thin(freeze):
 
 
 # --- 功效 ---
-def test_simulated_effect_is_the_effect_that_was_asked_for():
-    for effect in (0.0, .05, .10):
-        d = simulate.pairs(simulate.ASSUMED, effect, 1_500_000, np.random.default_rng(5))
-        assert d.mean() == pytest.approx(effect, abs=.006)
+@pytest.mark.parametrize("shared", [simulate.ASSUMED["shared_legs"], [0, 0, .3, .7]])
+def test_simulated_effect_is_the_effect_that_was_asked_for(shared):
+    s = simulate.assumed_structure({**simulate.ASSUMED, "shared_legs": shared, "days": 3000})
+    for effect in (0.0, .05, .07):
+        m = simulate.prepare(s, effect)
+        got = np.mean([simulate.draw(m, np.arange(len(m["oa"])), np.random.default_rng(i)).mean() for i in range(120)])
+        assert m["true_diff"] == pytest.approx(effect, abs=.001) and got == pytest.approx(effect, abs=.006)
+
+
+def test_effect_lost_to_the_probability_cap_is_refused():
+    s = simulate.assumed_structure({**simulate.ASSUMED, "shared_legs": [0, 0, .2, .8]})
+    with pytest.raises(k168.K168Error, match="截頂後最多"):
+        simulate.prepare(s, .10)
+
+
+def table(*rows, assumed=False, seeds=1000, days=30):
+    return {"assumed": assumed, "seeds": seeds, "days_with_pairs": days, "rows": [{"pairs_rule": n, "effect": .1, "says_new": p} for n, p in rows]}
 
 
 def test_sample_size_rule():
-    row = lambda n, p: {"pairs_rule": n, "effect": .1, "says_new": p}  # noqa: E731
-    assert simulate.choose_n([row(200, .3), row(400, .81), row(800, .95)], .1)["n_pairs"] == 400
-    assert simulate.choose_n([row(200, .1), row(1600, .49)], .1) == {"n_pairs": None, "advice": "唔好開"}
-    assert simulate.choose_n([row(200, .1), row(1600, .7)], .1)["n_pairs"] is None
+    assert simulate.choose_n(table((200, .3), (400, .81), (800, .95)), .1)["n_pairs"] == 400
+    assert simulate.choose_n(table((200, .1), (1600, .49)), .1) == {"n_pairs": None, "advice": "唔好開"}
+    assert simulate.choose_n(table((200, .1), (1600, .7)), .1)["n_pairs"] is None
 
 
-def test_structure_reports_shape_only(freeze):
-    rows = season(freeze, 5, games=2)
-    s = simulate.structure(freeze, rows, .9)
-    flipped = [{**r, "result": result(r["seal"], missed=("P1", "P2", "P3"))} for r in rows]
-    assert s == simulate.structure(freeze, flipped, .9)
-    assert s["games_per_day"] == 2 and s["pair_rate"] == 1 and s["shared_legs"] == [0, 1, 0, 0]
+@pytest.mark.parametrize("short", [{"assumed": True}, {"seeds": 999}, {"days": 19}])
+def test_trial_runs_never_give_a_sample_size(short):
+    out = simulate.choose_n(table((200, .95), **short), .1)
+    assert out["n_pairs"] is None and "只供試行" in out["advice"]
+
+
+def test_structure_keeps_each_night_together_and_reads_no_wins(freeze):
+    pilot = {**{k: v for k, v in freeze.items() if k not in ("n_pairs", "min_days", "minimum_effect")}, "pilot": True}
+    rows = season(pilot, 4, games=2)
+    rows[1]["quotes"]["G1"] = []
+    close(rows[1])
+    s = simulate.structure(pilot, rows, .9)
+    assert [[g is not None for g in day] for day in s["days"]] == [[True, True], [True, False], [True, True], [True, True]] and not s["assumed"]
+    for r in rows:
+        r["results"] = {t: result(seal_of(r, t), missed=("P1", "P2", "P3")) for t in r["results"]}
+    assert s == simulate.structure(pilot, rows, .9) and json.loads(json.dumps(s)) == s
+    assert simulate.prepare(s, .05)["true_diff"] == pytest.approx(.05, abs=.001)
+    with pytest.raises(k168.K168Error, match="試行"):
+        k168.evaluate(pilot, rows)
 
 
 def test_nothing_in_the_live_system_imports_this_draft():

@@ -1,7 +1,8 @@
 """K168：同一份 21:00 候選池，只換揀腳機率（A 現行／B I240 混合），比里程碑三腳 SGM。
 
 草稿工具。冇接排程、冇改正式推介；凍結檔未填齊（I240 贏家、樣本數、登記日）就唔會封印、唔會判。
-流程：seal_game → quote_open（同時問價）→ 賽後 result → judge。每一步只加檔，唔改舊檔。
+流程：seal_day（21:00 整晚一次過封）→ quote_open（同時問價）→ close_day（報價窗完，鎖報價）→ 賽後 result → judge。
+每一步只加檔，唔改舊檔。日期、時間、場次、來源 hash 全部由實際快照同預測檔讀出嚟，唔收呼叫方自己報。
 """
 from __future__ import annotations
 
@@ -11,12 +12,11 @@ import hashlib
 import json
 import math
 import os
-import re
 import sys
 import tempfile
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -31,8 +31,9 @@ for folder in (NBA, MIX):
 import mix_blend  # noqa: E402
 import mix_sgm  # noqa: E402
 from nba_daily_auto.nba_bonus_sgm import REFUND, choose  # noqa: E402
+from nba_daily_auto.nba_market_ledger import _aware  # noqa: E402
 from nba_engine.books import MIN_SGM_PRICE  # noqa: E402
-from nba_engine.legs import MARKET, build_legs  # noqa: E402
+from nba_engine.legs import MARKET, _find, build_legs  # noqa: E402
 from nba_engine.slips.joint import outcomes as independent  # noqa: E402
 from nba_engine.slips.payout import expected_value, profit  # noqa: E402
 
@@ -40,7 +41,7 @@ LEGS, PRECISION = 3, 4                      # 正式快照嘅 p_final 係四位�
 WINDOW = timedelta(minutes=90)
 ROLES = ("formal", "current", "new")        # formal = 正式全池 A；current／new = 共同候選池
 MONEY = ("plain", "refund", "bonus_bet")
-SOURCES = ("odds", "production_snapshot", "roster", "injuries", "new_model_history")
+INPUTS = ("history", "roster", "injuries")   # 新模型每個球員逐項資料時間
 DRAWS, SEED, MIN_DAYS = 10_000, 20261226, 60
 CORR_DAYS, CORR_PAIRS, CORR_SHRINK = 10, 500, 500      # 建議值；登記時一齊凍結
 LAST_SEALED_DAY = date(2026, 12, 31)        # 12 月係 I240 確認期，呢個程式永遠唔讀
@@ -68,34 +69,59 @@ def _sha(value):
 def code_sha():
     files = [HERE / "k168.py", MIX / "mix_sgm.py", MIX / "mix_blend.py", MIX / "mix_data.py",
              NBA / "nba_daily_auto/nba_bonus_sgm.py",
+             NBA / "nba_availability.py", NBA / "nba_identity.py",
              *(NBA / "nba_engine" / f for f in ("banker.py", "books.py", "legs.py", "model.py", "config.json",
                                                  "slips/selection.py", "slips/payout.py", "slips/joint.py"))]
     return hashlib.sha256("".join(hashlib.sha256(f.read_bytes()).hexdigest() for f in files).encode()).hexdigest()
 
 
 # --- 凍結檔 -------------------------------------------------------------------
-def check_freeze(f):
-    """I240 贏家、樣本數同登記日缺一樣都唔開。"""
-    names = ("candidate", "coef", "model_version", "training_cutoff", "i240_evidence", "registered_on", "n_pairs",
-             "min_days", "minimum_effect", "code_sha")
+def check_freeze(f, pilot=False):
+    """I240 贏家、樣本數同登記時間缺一樣都唔開。
+
+    試行（`"pilot": true`）只畀 `power_k168.structure()` 量單嘅形狀：可以未有樣本數，但永遠判唔到，亦入唔到正式樣本（封印 hash 唔同）。
+    """
+    names = ("candidate", "coef", "model_version", "training_cutoff", "i240_evidence", "registered_at", "code_sha")
+    if f.get("pilot"):
+        if not pilot:
+            raise K168Error("試行封印唔准入判決")
+    else:
+        names += ("n_pairs", "min_days", "minimum_effect")
     missing = [n for n in names if f.get(n) in (None, "", {}, [])]
     if missing:
         raise K168Error("凍結檔未填齊：" + "、".join(missing))
     if f["candidate"] not in mix_blend.REFERENCE:
         raise K168Error("候選要係 I240 有新模型嗰三個之一")
-    registered, cutoff = date.fromisoformat(f["registered_on"]), date.fromisoformat(f["training_cutoff"])
+    registered, cutoff = _time(f["registered_at"], "registered_at").astimezone(SYDNEY).date(), date.fromisoformat(f["training_cutoff"])
     if registered < LAST_SEALED_DAY or cutoff >= registered:
         raise K168Error("登記日唔可以早過 2026-12-31，訓練截止要早過登記日")
-    if type(f["n_pairs"]) is not int or f["n_pairs"] < 1 or type(f["min_days"]) is not int or f["min_days"] < MIN_DAYS:
+    if not f.get("pilot") and (type(f["n_pairs"]) is not int or f["n_pairs"] < 1 or type(f["min_days"]) is not int or f["min_days"] < MIN_DAYS):
         raise K168Error(f"樣本數要係正整數，比賽日最少 {MIN_DAYS}")
     if f["code_sha"] != code_sha():
         raise K168Error("程式同登記嗰陣唔同")
     return f
 
 
+def _window(day):
+    """正式快照同封印嘅時段：比賽日前一晚悉尼 21:00–22:00（同 `nba_sgm_edge.record` 一樣）。"""
+    start = datetime.combine(date.fromisoformat(day) - timedelta(days=1), time(21), tzinfo=SYDNEY)
+    return start, start + timedelta(hours=1)
+
+
 def _after_registration(day, freeze):
-    if date.fromisoformat(day) <= max(LAST_SEALED_DAY, date.fromisoformat(freeze["registered_on"])):
-        raise K168Error(f"{day} 唔係登記之後嘅新賽事")
+    """成個 21:00 時段都要喺登記之後；淨係比賽日遲過登記日唔夠，嗰張單可能登記前一晚已經揀好。"""
+    if date.fromisoformat(day) <= LAST_SEALED_DAY or _window(day)[0] < _time(freeze["registered_at"], "registered_at"):
+        raise K168Error(f"{day} 唔係登記之後先決定嘅新賽事")
+
+
+def _check_times(day, latest, decision, tip):
+    start, end = _window(day)
+    if not start <= decision < end:
+        raise K168Error("決定時間唔喺比賽日前一晚 21:00 時段")
+    if not latest <= decision < tip:
+        raise K168Error("要 最遲輸入時間 ≤ 決定時間 < 開賽時間")
+    if tip.astimezone(SYDNEY).date().isoformat() != day:
+        raise K168Error("日期同開賽嘅悉尼日期唔夾")
 
 
 # --- 機率 ---------------------------------------------------------------------
@@ -124,62 +150,141 @@ def blend(freeze, stat, price, p_s4, p_new):
 
 
 # --- 封印 ---------------------------------------------------------------------
-def load_snapshot(folder, tag):
-    """讀 21:00 production 快照，同正式 Bet Return 單一樣核對；唔掂任何賽後資料。"""
-    folder = Path(folder)
-    if json.loads((folder / "manifest.json").read_text())["snapshot_role"] != "production":
-        raise K168Error("要正式快照")
-    odds = json.loads((folder / f"Sportsbet_Odds_{tag}.json").read_text())
-    package = json.loads((folder / f"nba_game_data_{tag}.json").read_text())
-    report = folder / f"Game_{tag}_Full_Analysis.md"
-    side = json.loads(Path(f"{report}.market_legs.json").read_text())
-    if hashlib.sha256(report.read_bytes()).hexdigest() != side.get("report_sha256"):
+def _read(folder, entries, name):
+    """只收 manifest 有登記、hash 對得上嘅位元組。"""
+    raw = (Path(folder) / name).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != (entries.get(name) or {}).get("sha256"):
+        raise K168Error(f"{name} 同快照 manifest 唔夾")
+    return raw
+
+
+def load_manifest(folder, now):
+    """21:00 production 快照身份：角色、比賽日、建立時間、時段。時間由 manifest 讀，唔由呼叫方講。"""
+    raw = (Path(folder) / "manifest.json").read_bytes()
+    m = json.loads(raw)
+    day, created = str(m.get("target_date")), _time(m.get("created_at"), "manifest created_at")
+    start, end = _window(day)
+    if m.get("snapshot_role") != "production" or not start <= created <= now or created >= end:
+        raise K168Error("要比賽日前一晚 21:00 時段嘅正式快照")
+    names = [x["name"] for x in m["files"]]
+    if len(set(names)) != len(names) or not isinstance(m.get("game_tags"), list):
+        raise K168Error("manifest 檔案清單唔啱")
+    return {"day": day, "created": created, "tags": sorted(m["game_tags"]), "blocked": sorted(m.get("blocked_game_tags") or []),
+            "entries": {x["name"]: x for x in m["files"]}, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def load_snapshot(folder, manifest, tag):
+    """讀一場嘅賽前檔，同正式 Bet Return 單一樣核對；唔掂任何賽後資料。球員 ID 只來自呢份賽前名單。"""
+    if tag not in manifest["tags"]:
+        raise K168Error("呢場唔喺快照清單")
+    read = lambda name: _read(folder, manifest["entries"], name)  # noqa: E731
+    odds_name, game_name, report = f"Sportsbet_Odds_{tag}.json", f"nba_game_data_{tag}.json", f"Game_{tag}_Full_Analysis.md"
+    odds, package, side = (json.loads(read(n)) for n in (odds_name, game_name, f"{report}.market_legs.json"))
+    if hashlib.sha256(read(report)).hexdigest() != side.get("report_sha256"):
         raise K168Error("報告同快照唔夾")
     legs, _ = build_legs(odds, package)
     frozen = {(x["player"], x["market"], x["line"]): x["p_final"] for x in side["legs"]}
     built = {(l.player, MARKET[l.stat], l.line): None if l.p_final is None else round(l.p_final, PRECISION) for l in legs}
     if built != frozen or len(frozen) != len(side["legs"]) or len(built) != len(legs):
         raise K168Error("快照入面嘅腳對唔上")
-    return legs, frozen, (package.get("meta") or {}).get("season_phase")
+    meta = package.get("meta") or {}
+    seen = meta.get("availability") or {}
+    if seen.get("status") != "verified":
+        raise K168Error("名單同傷病來源未核實")
+    listed = _time(seen.get("captured_at_max") or seen.get("captured_at"), "名單時間")
+    ids = {}
+    for l in legs:
+        found = _find((package.get("players") or {}).get(l.team) or [], l.player) or {}
+        ids[l.player] = str(found.get("player_id") or "") or None
+    files = manifest["entries"]
+    source = lambda at, name: {"asof": at.isoformat(), "sha256": files[name]["sha256"]}  # noqa: E731
+    odds_at = _aware(odds.get("extraction_time"), naive_tz=SYDNEY)      # 抽取器寫悉尼本地時間，冇時區
+    if odds_at is None or max(odds_at, listed) > manifest["created"]:
+        raise K168Error("賠率或者名單時間缺失，或者遲過快照")
+    return {"legs": legs, "frozen": frozen, "phase": meta.get("season_phase"), "player_ids": ids,
+            "tip": _time(odds.get("event_start_time"), "event_start_time"),
+            "sources": {"odds": source(odds_at, odds_name), "roster": source(listed, game_name), "injuries": source(listed, game_name),
+                        "production_snapshot": {"asof": manifest["created"].isoformat(), "sha256": manifest["sha256"]}}}
+
+
+def load_predictions(path, freeze, manifest, now):
+    """新模型賽前預測檔（格式見協議「接駁規格」）。綁死呢份快照、模型版本同歷史檔。"""
+    path = Path(path)
+    raw = path.read_bytes()
+    p = json.loads(raw)
+    if (p.get("model_version"), p.get("training_cutoff")) != (freeze["model_version"], freeze["training_cutoff"]):
+        raise K168Error("預測唔係登記嗰個模型")
+    if p.get("manifest_sha256") != manifest["sha256"] or p.get("target_date") != manifest["day"]:
+        raise K168Error("預測唔屬於呢份快照")
+    created, asof = _time(p.get("created_at"), "預測 created_at"), _time(p["history"]["asof"], "歷史檔 asof")
+    digest = hashlib.sha256((path.parent / p["history"]["path"]).read_bytes()).hexdigest()
+    if digest != p["history"]["sha256"]:
+        raise K168Error("歷史檔 hash 唔夾")
+    if not asof <= created or not manifest["created"] <= created <= now:
+        raise K168Error("預測要喺快照之後、決定之前出，歷史檔要再早")
+    return {"games": p["games"], "sources": {"new_model": {"asof": created.isoformat(), "sha256": hashlib.sha256(raw).hexdigest()},
+                                             "new_model_history": {"asof": asof.isoformat(), "sha256": digest}}, "created": created}
+
+
+def _forecasts(rows, ids, created):
+    """→ ID → 預測。賽前有盤嘅球員個個都要喺名單度；預測唔到要寫原因，唔准靜靜唔見咗。
+
+    呢條係防賽後選樣：舊砌檔程式先篩「實際有上陣」先出預測，臨場冇上陣嗰啲會無聲消失。
+    """
+    out = {}
+    for r in rows:
+        pid = r["player_id"]
+        if not isinstance(pid, str) or not pid or pid in out:
+            raise K168Error("預測名單嘅球員 ID 要係字串兼唔重複")
+        if not r.get("no_prediction_reason"):
+            asof = [_time(r["inputs_asof"].get(n), f"{pid} {n} asof") for n in INPUTS]
+            if max(asof) > created:
+                raise K168Error(f"{pid} 有輸入遲過預測")
+        out[pid] = r
+    gone = sorted(p for p, pid in ids.items() if pid and pid not in out)
+    if gone:
+        raise K168Error("預測名單漏咗賽前有盤嘅球員：" + "、".join(gone))
+    return out
 
 
 def _key(player_id, stat, line):
     return f"{player_id}~{stat}~{float(line):g}"
 
 
-def seal_game(freeze, *, day, game, legs, frozen, phase, player_ids, distributions, minutes, sources, decision_at, tip_at):
-    """一場三張單：正式全池 A、共同池 A、共同池 B。
+def seal_game(freeze, manifest, tag, snap, predictions, decision):
+    """一場三張單：正式全池 A、共同池 A、共同池 B。由 `seal_day` 叫。
 
-    player_ids 要來自賽前名單；冇 ID、冇新模型分佈嘅腳兩邊都唔入共同池，並寫低原因。冇上陣嘅腳留低，賽後先算作廢。
+    冇 ID、冇新模型分佈嘅腳兩邊都唔入共同池，但照留喺 `dropped`、照結算。冇上陣嘅腳一樣留低，賽後先算作廢。
     """
-    check_freeze(freeze)
+    day, tip, legs, frozen, player_ids = manifest["day"], snap["tip"], snap["legs"], snap["frozen"], snap["player_ids"]
     _after_registration(day, freeze)
-    decision, tip = _time(decision_at, "decision_at"), _time(tip_at, "tip_at")
-    if set(sources) != set(SOURCES) or any(not re.fullmatch(r"[0-9a-f]{64}", str(s.get("sha256"))) for s in sources.values()):
-        raise K168Error("每個資料來源都要有時間同 hash：" + "、".join(SOURCES))
+    sources = {**snap["sources"], **predictions["sources"]}
     latest = max(_time(s["asof"], f"{n} asof") for n, s in sources.items())
-    if not latest <= decision < tip:
-        raise K168Error("要 最遲輸入時間 ≤ 決定時間 < 開賽時間")
-    if tip.astimezone(SYDNEY).date().isoformat() != day:
-        raise K168Error("日期同開賽嘅悉尼日期唔夾")
-    ids = [player_ids[p] for p in {l.player for l in legs} if player_ids.get(p)]
+    _check_times(day, latest, decision, tip)
+    ids = [v for v in player_ids.values() if v]
     if len(set(ids)) != len(ids):
         raise K168Error("兩個球員用同一個 ID")
+    if tag not in predictions["games"]:
+        raise K168Error("預測檔冇呢場")
+    forecast = _forecasts(predictions["games"][tag], player_ids, predictions["created"])
+    needs_s4 = freeze["candidate"] != "market_new"         # 市場＋新模型根本唔用 p_s4
     candidates, dropped, new = [], [], {}
     for l in legs:
         frozen_key, pid = (l.player, MARKET[l.stat], l.line), player_ids.get(l.player)
-        p, pmf = frozen.get(frozen_key), (distributions.get(pid) or {}).get(l.stat)
+        row = forecast.get(pid) or {}
+        p, pmf = frozen.get(frozen_key), (row.get("distributions") or {}).get(l.stat)
         # 正式 return_selection 冇機率嗰啲腳本身都唔會用，所以唔當「新模型令佢消失」
-        why = ("冇正式機率" if p is None else "冇球員 ID" if not pid else "冇新模型預測" if pmf is None or l.p_s4 is None
-               else "冇預計上陣時間" if not minutes.get(pid) else None)
+        why = ("冇正式機率" if p is None else "冇球員 ID" if not pid else "冇新模型預測" if row.get("no_prediction_reason") or pmf is None
+               else "冇 p_s4" if needs_s4 and l.p_s4 is None else "冇預計上陣時間" if not row.get("minutes") else None)
+        base = {"key": _key(pid or "?" + l.player, l.stat, l.line), "player_id": pid, "player": l.player, "team": l.team,
+                "stat": l.stat, "line": l.line}
         if why:
-            dropped.append({"player": l.player, "stat": l.stat, "line": l.line, "reason": why})
+            dropped.append({**base, "reason": why})
             continue
         new[frozen_key] = round(blend(freeze, l.stat, l.price, l.p_s4, tail(pmf, l.line)), PRECISION)
-        candidates.append({"key": _key(pid, l.stat, l.line), "player_id": pid, "player": l.player, "team": l.team,
-                           "stat": l.stat, "line": l.line, "price": l.price, "p_current": p, "p_new": new[frozen_key],
-                           "a_formula": l.live_formula, "minutes_pred": float(minutes[pid])})
-    if len({c["key"] for c in candidates}) != len(candidates):
+        candidates.append({**base, "price": l.price, "p_current": p, "p_new": new[frozen_key],
+                           "a_formula": l.live_formula, "minutes_pred": float(row["minutes"])})
+    if len({c["key"] for c in candidates + dropped}) != len(legs):
         raise K168Error("候選腳重複")
     shared = [l for l in legs if (l.player, MARKET[l.stat], l.line) in new]
 
@@ -187,7 +292,7 @@ def seal_game(freeze, *, day, game, legs, frozen, phase, player_ids, distributio
         # 正式 return_selection 缺值會靜靜用返 leg.p_final；呢度要求每條腳都有自己嗰邊嘅機率
         if any((l.player, MARKET[l.stat], l.line) not in probability for l in pool):
             raise K168Error("有腳冇呢一邊嘅機率，唔准用另一邊頂上")
-        combo = choose(pool, LEGS, phase, probability)
+        combo = choose(pool, LEGS, snap["phase"], probability)
         if not combo:
             return None
         out = [{"key": _key(player_ids.get(l.player) or "?" + l.player, l.stat, l.line), "player": l.player, "team": l.team,
@@ -195,11 +300,39 @@ def seal_game(freeze, *, day, game, legs, frozen, phase, player_ids, distributio
                 "p": probability[l.player, MARKET[l.stat], l.line]} for l in combo]
         return {"id": "|".join(sorted(x["key"] for x in out)), "legs": out}
 
-    body = {"rule": "k168", "date": day, "game": game, "phase": phase, "decision_at": decision.isoformat(),
+    body = {"rule": "k168", "date": day, "game": tag, "phase": snap["phase"], "decision_at": decision.isoformat(),
             "tip_at": tip.isoformat(), "inputs_asof": latest.isoformat(), "sources": sources, "freeze_sha": _sha(freeze),
             "model_version": freeze["model_version"], "candidates": candidates, "dropped": dropped,
             "tickets": {"formal": ticket(legs, frozen), "current": ticket(shared, frozen), "new": ticket(shared, new)}}
     return {**body, "sha": _sha(body)}
+
+
+def seal_day(freeze, folder, predictions, root, clock=lambda: datetime.now(timezone.utc)):
+    """整晚一次過封入同一個檔：快照清單每一場都有封印或者封唔到嘅原因，之後少一場都會見到。第一次寫咗就算。"""
+    check_freeze(freeze, pilot=True)
+    now = clock()
+    manifest = load_manifest(folder, now)
+    _after_registration(manifest["day"], freeze)
+    forecast = load_predictions(predictions, freeze, manifest, now)
+    games = {tag: {"skipped": "快照已封鎖呢場"} for tag in manifest["blocked"]}
+    for tag in manifest["tags"]:
+        try:
+            games[tag] = {"seal": seal_game(freeze, manifest, tag, load_snapshot(folder, manifest, tag), forecast, now)}
+        except (K168Error, OSError, KeyError, TypeError, AttributeError, ValueError) as exc:
+            games[tag] = {"skipped": str(exc) if isinstance(exc, K168Error) else type(exc).__name__}
+    return _write_day(root, freeze, manifest["day"], games, decision_at=now.isoformat(), manifest_sha256=manifest["sha256"])
+
+
+def skip_day(freeze, root, day, reason, clock=lambda: datetime.now(timezone.utc)):
+    """冇賽事或者嗰晚封唔到，都要留低一日；唔可以靜靜跳過。"""
+    if not str(reason).strip():
+        raise K168Error("要寫原因")
+    return _write_day(root, freeze, day, {}, reason=reason, written_at=clock().isoformat())
+
+
+def _write_day(root, freeze, day, games, **extra):
+    body = {"date": day, "freeze_sha": _sha(freeze), "games": games, **extra}
+    return write_once(Path(root) / f"{day}.day.json", {**body, "sha": _sha(body)})
 
 
 def write_once(path, value):
@@ -282,7 +415,44 @@ def quote_open(seal, path, ask, clock=lambda: datetime.now(timezone.utc)):
     return quotes + rows
 
 
+def close_day(root, day, clock=lambda: datetime.now(timezone.utc)):
+    """報價窗完咗先收數，逐場鎖住報價內容。之後再補嘅報價會令判決停。"""
+    root = Path(root)
+    record = json.loads((root / f"{day}.day.json").read_text(encoding="utf-8"))
+    now, sealed = clock(), {tag: g for tag, g in record["games"].items() if "seal" in g}
+    if sealed and now <= _time(record["decision_at"], "decision_at") + WINDOW:
+        raise K168Error("報價窗未完，唔可以收數")
+    quotes = {}
+    for tag in sealed:
+        path = root / f"{day}.{tag}.quotes.jsonl"
+        with path.open("a+", encoding="utf-8") as log:       # 等埋仲問緊價嗰個寫完
+            fcntl.flock(log, fcntl.LOCK_EX)
+            log.seek(0)
+            quotes[tag] = _sha([json.loads(line) for line in log if line.strip()])
+    return write_once(root / f"{day}.closed.json", {"day_sha": record["sha"], "closed_at": now.isoformat(), "quotes": quotes})
+
+
 # --- 結算同回報 ----------------------------------------------------------------
+def check_result(seal, result):
+    """賽果要遲過開賽，兼夾齊封印入面每一條腳（包括共同池剔走嗰啲）。冇上陣要寫 void，漏咗唔會當冇事。"""
+    if result["seal_sha"] != seal["sha"]:
+        raise K168Error("賽果唔屬於呢份封印")
+    if _time(result["settled_at"], "settled_at") <= _time(seal["tip_at"], "tip_at"):
+        raise K168Error("結算時間早過開賽")
+    legs = {c["key"]: c for c in seal["candidates"] + seal["dropped"]}
+    if set(result["outcomes"]) != set(legs):
+        raise K168Error("賽果同封印嘅腳唔齊；冇上陣都要寫 void")
+    for key, out in result["outcomes"].items():
+        pid = legs[key]["player_id"]
+        played = result["minutes"].get(pid) if pid else None
+        if out not in ("hit", "miss", "void", "unresolved"):
+            raise K168Error("賽果唔認得")
+        if out in ("hit", "miss") and pid and played is None:
+            raise K168Error(f"{pid} 有賽果但冇上陣時間（ID 要用字串）")
+        if out == "void" and played:
+            raise K168Error(f"{pid} 有上陣但寫咗作廢")
+
+
 def state(ticket, result):
     """同正式 `nba_bonus_sgm.settle_pick` 一樣：有腳冇上陣 = 成張退回。"""
     got = [((result or {}).get("outcomes") or {}).get(x["key"]) for x in ticket["legs"]]
@@ -356,27 +526,59 @@ def joint(ticket, corr):
 
 
 # --- 評估 ---------------------------------------------------------------------
-def _expand(freeze, rows):
-    out, seen = [], set()
-    for r in sorted(rows, key=lambda r: (r["seal"]["date"], r["seal"]["game"])):
-        s = r["seal"]
-        _after_registration(s["date"], freeze)
-        if s["sha"] != _sha({k: v for k, v in s.items() if k != "sha"}) or s["freeze_sha"] != _sha(freeze):
+def _expand(freeze, days, pilot=False):
+    """→ (已收數場次, 停喺邊)。由登記後第一晚起逐日連續計，中間缺日或者未收數就停喺嗰度，唔會跳過去判。"""
+    check_freeze(freeze, pilot)
+    by_day = {}
+    for d in days:
+        r = d["day"]
+        if r["sha"] != _sha({k: v for k, v in r.items() if k != "sha"}) or r["freeze_sha"] != _sha(freeze):
             raise K168Error("封印改過，或者唔係呢份登記")
-        if r["result"] and r["result"]["seal_sha"] != s["sha"]:
-            raise K168Error("賽果唔屬於呢份封印")
-        if (s["date"], s["game"]) in seen:
-            raise K168Error("同一場有兩份封印")
-        seen.add((s["date"], s["game"]))
-        tickets = {}
-        for role in ROLES:
-            t = s["tickets"][role]
-            status, price, at = first_quote(s, r["quotes"], t)
-            tickets[role] = {"status": status, "price": price, "quoted_at": at, "ticket": t}
-            if status == "ok":
-                tickets[role]["state"] = state(t, r["result"])
-        out.append({**r, "date": s["date"], "tickets": tickets})
-    return out
+        if r["date"] in by_day:
+            raise K168Error("同一日有兩份封印")
+        _after_registration(r["date"], freeze)
+        by_day[r["date"]] = d
+    out, day = [], _time(freeze["registered_at"], "registered_at").astimezone(SYDNEY).date()
+    while True:
+        day += timedelta(days=1)
+        name = day.isoformat()
+        try:
+            _after_registration(name, freeze)
+        except K168Error:
+            continue
+        if name not in by_day:
+            later = [x for x in by_day if x > name]
+            return out, f"{name} 冇封存紀錄，之後 {len(later)} 日唔計" if later else None
+        d = by_day[name]
+        record, closed = d["day"], d["closed"]
+        sealed = {tag: g["seal"] for tag, g in record["games"].items() if "seal" in g}
+        if set(d["quotes"]) - set(sealed) or set(d["results"]) - set(sealed):
+            raise K168Error("有報價或者賽果唔屬於封存清單")
+        if not sealed:          # 冇賽事或者成晚封唔到：冇報價好收，原因已經喺紀錄
+            continue
+        if closed is None:
+            return out, f"{name} 未收數"
+        if closed["day_sha"] != record["sha"] or closed["quotes"] != {t: _sha(d["quotes"].get(t, [])) for t in sealed}:
+            raise K168Error(f"{name} 收數之後報價改過")
+        if _time(closed["closed_at"], "closed_at") <= _time(record["decision_at"], "decision_at") + WINDOW:
+            raise K168Error("報價窗未完就收數")
+        for tag, s in sorted(sealed.items()):
+            if s["sha"] != _sha({k: v for k, v in s.items() if k != "sha"}) or s["freeze_sha"] != record["freeze_sha"]:
+                raise K168Error("封印改過，或者唔係呢份登記")
+            if (s["date"], s["game"], s["decision_at"]) != (name, tag, record["decision_at"]):
+                raise K168Error("封印同當日清單唔夾")
+            _check_times(name, *(_time(s[n], n) for n in ("inputs_asof", "decision_at", "tip_at")))
+            result = d["results"].get(tag)
+            if result:
+                check_result(s, result)
+            tickets = {}
+            for role in ROLES:
+                t = s["tickets"][role]
+                status, price, at = first_quote(s, d["quotes"].get(tag, []), t)
+                tickets[role] = {"status": status, "price": price, "quoted_at": at, "ticket": t}
+                if status == "ok":
+                    tickets[role]["state"] = state(t, result)
+            out.append({"date": name, "seal": s, "result": result, "tickets": tickets})
 
 
 def is_pair(g, a="current", b="new"):
@@ -462,20 +664,20 @@ def _nightly(games, promo_days):
             "arms": {a: _arm([g["tickets"][a] for g in out], [g["date"] for g in out]) for a in ("current", "new")}}
 
 
-def evaluate(freeze, rows, promo_days=None):
+def evaluate(freeze, days, promo_days=None):
     """未夠數或者未結算只報進度，唔出任何賺蝕數字，避免邊睇邊等。"""
-    check_freeze(freeze)
-    games = _expand(freeze, rows)
+    games, held = _expand(freeze, days)
     pairs = [g for g in games if is_pair(g)]
     progress = {"pairs": len(pairs), "need_pairs": freeze["n_pairs"], "days": len({g["date"] for g in pairs}), "need_days": freeze["min_days"]}
     stop = judgment_day(games, freeze["n_pairs"], freeze["min_days"])
     if stop is None:
-        return {"verdict": None, "why": "未夠數", "progress": progress}
+        return {"verdict": None, "why": held or "未夠數", "progress": progress}
     games = [g for g in games if g["date"] <= stop]
-    if any(t.get("state") == "pending" for g in games for t in g["tickets"].values()):
+    # 正式全池只係旁報：佢有腳查唔到賽果，唔可以拖住主判
+    if any(g["result"] is None or g["tickets"][a].get("state") == "pending" for g in games for a in ("current", "new")):
         return {"verdict": None, "why": "判決樣本未結算齊", "progress": progress}
     for g in games:
-        corr = history_correlation(rows, _time(g["seal"]["decision_at"], "decision_at"))
+        corr = history_correlation(games, _time(g["seal"]["decision_at"], "decision_at"))
         for t in g["tickets"].values():
             if t["status"] == "ok":
                 t["joint"], t["correlated"] = joint(t["ticket"], corr), corr is not None
@@ -484,10 +686,12 @@ def evaluate(freeze, rows, promo_days=None):
     main = _difference(pairs, kinds=("plain",))["plain"]
     lo, hi = main["ci95"]
     verdict = "支持新揀法" if lo > 0 else "支持現行" if hi < 0 else "未分到，維持現行"
-    days = [g["date"] for g in pairs]
-    arms = {a: _arm([g["tickets"][a] for g in pairs], days) for a in ("current", "new")}
+    pair_days = [g["date"] for g in pairs]
+    arms = {a: _arm([g["tickets"][a] for g in pairs], pair_days) for a in ("current", "new")}
     own = (arms["new"].get("returns") or {}).get("plain")
     formal = [g for g in games if is_pair(g, "formal", "current")]
+    settled = [g for g in formal if g["tickets"]["formal"]["state"] != "pending"]
+    records = [d["day"] for d in days if d["day"]["date"] <= stop]
     return {
         "verdict": verdict, "judged_to": stop, "progress": progress, "primary_plain_new_minus_current": main,
         "note": "新揀法自己仍然蝕：只係減少虧損，唔係盈利" if verdict == "支持新揀法" and own and own["mean"] <= 0 else None,
@@ -498,25 +702,31 @@ def evaluate(freeze, rows, promo_days=None):
             "formal_pool_minus_shared_pool": {
                 "games_formal_only": sum(g["tickets"]["formal"]["ticket"] is not None and g["tickets"]["current"]["ticket"] is None for g in games),
                 "changed": sum((g["tickets"]["formal"]["ticket"] or {}).get("id") != (g["tickets"]["current"]["ticket"] or {}).get("id") for g in games),
-                "difference": _difference(formal, "current", "formal"),
+                "difference": _difference(settled, "current", "formal"), "formal_unresolved": len(formal) - len(settled),
                 "dropped_legs": dict(Counter(x["reason"] for g in games for x in g["seal"]["dropped"]))},
             "one_a_night_if_always_promo": _nightly(games, None),
             "one_a_night_real_promo": _nightly(games, promo_days) if promo_days is not None else "未有可靠推廣紀錄，唔報",
             "status": {a: dict(Counter(g["tickets"][a]["status"] for g in games)) for a in ROLES},
             "a_formula_of_chosen_legs": dict(Counter(f for g in games if g["tickets"]["current"]["ticket"] for f in _formulas(g["seal"]))),
+            "not_sealed": {"games": dict(Counter(g["skipped"] for r in records for g in r["games"].values() if "skipped" in g)),
+                           "days": dict(Counter(r["reason"] for r in records if "reason" in r))},
+            # 成段一條作廢都冇 = 好可能有人賽後剔走咗冇上陣嘅球員
+            "candidate_legs_void": sum(v == "void" for g in games for v in g["result"]["outcomes"].values()),
             "one_sided": sum((g["tickets"]["current"]["status"] == "ok") != (g["tickets"]["new"]["status"] == "ok") for g in games),
             "calibration": {a: _calibration([g["tickets"][a] for g in games if g["tickets"][a]["status"] == "ok"]) for a in ("current", "new")}}}
 
 
 def load(root):
-    rows = []
-    for path in sorted(Path(root).glob("*.seal.json")):
-        base = str(path)[:-len(".seal.json")]
-        quotes, result = Path(base + ".quotes.jsonl"), Path(base + ".result.json")
-        rows.append({"seal": json.loads(path.read_text(encoding="utf-8")),
-                     "quotes": [json.loads(x) for x in quotes.read_text(encoding="utf-8").splitlines() if x.strip()] if quotes.exists() else [],
-                     "result": json.loads(result.read_text(encoding="utf-8")) if result.exists() else None})
-    return rows
+    root = Path(root)
+    read = lambda path: json.loads(path.read_text(encoding="utf-8")) if path.exists() else None  # noqa: E731
+    out = []
+    for path in sorted(root.glob("*.day.json")):
+        day = path.name[:-len(".day.json")]
+        quotes = {p.name[len(day) + 1:-len(".quotes.jsonl")]: [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+                  for p in root.glob(f"{day}.*.quotes.jsonl")}
+        results = {p.name[len(day) + 1:-len(".result.json")]: read(p) for p in root.glob(f"{day}.*.result.json")}
+        out.append({"day": read(path), "closed": read(root / f"{day}.closed.json"), "quotes": quotes, "results": results})
+    return out
 
 
 def judge(root, freeze, promo_days=None):
