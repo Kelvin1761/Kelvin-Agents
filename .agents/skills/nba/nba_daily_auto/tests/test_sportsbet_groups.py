@@ -81,14 +81,14 @@ def test_group_only_pair_milestone_and_both_external_ids():
     rows = {r["outcome_id"]: r for r in receipt["source_rows"]}
     assert set(rows) == {"11", "12", "13", "15"}
     assert rows["11"]["source_price"] == {"num": 85, "den": 100}
-    assert rows["12"]["selection"] == "Synthetic Player Under +22.5"
+    assert rows["12"]["selection"] == "Under +22.5"
     assert receipt["response_completed_at_utc"] >= result["research_markets"]["captured_at"]
     normalized = {k: result[k] for k in ("game_lines", "player_props", "player_props_two_way")}
     raw = json.dumps(normalized, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     assert receipt["normalized_odds_sha256"] == hashlib.sha256(raw).hexdigest()
 
 
-def test_complete_html_wins_but_missing_side_uses_whole_api_pair():
+def test_group_pair_replaces_complete_or_incomplete_html():
     for missing in (False, True):
         data = page(True)
         if missing:
@@ -96,7 +96,7 @@ def test_complete_html_wins_but_missing_side_uses_whole_api_pair():
         result, _ = run(data, {"marketGrouping": [POINTS]}, [[OU, OU, LADDER, LADDER]])
         assert result["two_way_capture"]["ou_pairs"] == 1
         assert result["player_props_two_way"]["points"]["Synthetic Player"]["22.5"] == {
-            "over": "1.85" if missing else "1.9", "under": "1.98" if missing else "2.0"}
+            "over": "1.85", "under": "1.98"}
         receipt = result["research_source_capture"]
         assert len(receipt["source_rows"]) == 4 and not receipt["ambiguous_rows_omitted"]
         assert result["sgm_pricing"]["outcomes_under"]["points"]["Synthetic Player"]["22.5"] == {
@@ -143,27 +143,26 @@ def test_suspended_wrong_event_and_unpriced_selections_never_make_pairs():
         assert not result["player_props"]["points"]
 
 
-def test_reissued_ids_cannot_replace_duplicate_html_leg_or_revive_suspension():
+def test_new_group_reissued_ids_replace_older_suspension():
     reissued = copy.deepcopy(OU)
     for selection in reissued["selections"]:
         selection["id"] += 100
     data = page(True)
     data["outcomes"]["12"]["active"] = False
     result, _ = run(data, {"marketGrouping": [POINTS]}, [[reissued]])
-    assert not result["player_props_two_way"]
-    assert result["player_props"]["points"]["Synthetic Player"]["lines"] == {"22.5": "1.9"}
+    assert result["player_props_two_way"]["points"]["Synthetic Player"]["22.5"] == {"over": "1.85", "under": "1.98"}
     rows = result["research_source_capture"]["source_rows"]
-    assert {r["outcome_id"] for r in rows} == {"11", "13"}
+    assert {r["outcome_id"] for r in rows} == {"111", "112", "13"}
 
 
-def test_group_fills_missing_pricing_metadata_and_preserves_html_prices():
+def test_group_fills_missing_pricing_metadata_and_updates_prices():
     data = page(True)
     data["markets"]["42"].pop("externalId")
     data["outcomes"]["12"].pop("externalId")
     result, _ = run(data, {"marketGrouping": [POINTS]}, [[OU]])
     assert result["sgm_pricing"]["outcomes_under"]["points"]["Synthetic Player"]["22.5"] == {
         "market_external_id": 420, "outcome_external_id": 120}
-    assert result["player_props_two_way"]["points"]["Synthetic Player"]["22.5"]["under"] == "2.0"
+    assert result["player_props_two_way"]["points"]["Synthetic Player"]["22.5"]["under"] == "1.98"
 
 
 @pytest.mark.parametrize("flag", [
@@ -204,7 +203,10 @@ def test_unavailable_groups_html_markets_and_rest_legs_do_not_revive(flag):
     data = page(True)
     data["markets"]["42"].update(flag)
     result, _ = run(data, {"marketGrouping": [POINTS]}, [[OU]])
-    assert not result["player_props"]["points"]
+    if flag.get("inPlay"):
+        assert not result["player_props"]["points"]
+    else:
+        assert result["player_props_two_way"]
     market = copy.deepcopy(OU)
     market["selections"][1].update(flag)
     result, _ = run(page(), {"marketGrouping": [POINTS]}, [[market]])
@@ -291,8 +293,6 @@ def test_group_output_supports_receipt_sgm_and_availability():
     day = tip.astimezone(claw.AU_TZ).date().isoformat()
     match = dict(MATCH, event_start_time=tip.isoformat())
     market = copy.deepcopy(OU)
-    for selection in market["selections"]:
-        selection["name"] = selection["name"].split()[-1]
     odds, _ = run(data, {"marketGrouping": [POINTS]}, [[market, LADDER]], match=match, day=day)
     raw = json.dumps(odds).encode()
     now = datetime.now(timezone.utc)
@@ -314,14 +314,14 @@ def test_group_output_supports_receipt_sgm_and_availability():
     assert availability.classify(partial, missing) == "unknown"
 
 
-def test_milestone_reissued_with_suffix_keeps_html_price_and_adds_other_players():
+def test_milestone_reissued_with_suffix_updates_price_and_adds_other_players():
     data = page()
     data["markets"]["43"] = {"id": 43, "eventId": 123, "name": LADDER["name"], "outcomeIds": [16]}
     data["outcomes"]["16"] = {"name": " Synthetic Player Over +19.50 ", "winPrice": 1.6}
     another = {"name": "Another Player", "id": 17, "price": {"winPrice": 2.1}}
     ladder = dict(LADDER, selections=[*LADDER["selections"], another])
     result, _ = run(data, {"marketGrouping": [POINTS]}, [[ladder]])
-    assert result["player_props"]["points"] == {"Synthetic Player": {"lines": {"20": "1.6"}},
+    assert result["player_props"]["points"] == {"Synthetic Player": {"lines": {"20": "1.55"}},
                                                 "Another Player": {"lines": {"20": "2.1"}}}
 
 
@@ -330,3 +330,84 @@ def test_invalid_group_id_keeps_valid_tab_and_warns():
     assert len(urls) == 3
     assert result["two_way_capture"]["group_api"] == "partial"
     assert result["two_way_capture"]["ou_pairs"] == 1
+
+
+def test_new_group_prices_and_suspended_market_replace_html():
+    changed = copy.deepcopy(OU)
+    changed['selections'][0]['price'] = {'winPrice': 2.25, 'handicap': 22.5}
+    result, _ = run(page(True), {'marketGrouping': [POINTS]}, [[changed]])
+    assert result['player_props_two_way']['points']['Synthetic Player']['22.5']['over'] == '2.25'
+    result, _ = run(page(True), {'marketGrouping': [POINTS]}, [[dict(OU, statusCode='S')]])
+    assert not result['player_props_two_way']
+    assert not result['player_props']['points']
+
+
+def test_one_sided_group_does_not_void_open_pick():
+    from nba_daily_auto import nba_featured_availability as availability
+    market = copy.deepcopy(OU)
+    market['selections'][1]['statusCode'] = 'S'
+    other = copy.deepcopy(OU)
+    other.update(id=55, name='Other Player - Points')
+    for selection in other['selections']:
+        selection['id'] += 100
+        selection['name'] = selection['name'].replace('Synthetic Player', 'Other Player')
+    result, _ = run(page(), {'marketGrouping': [POINTS]}, [[market, other]])
+    pick = {'player': 'Synthetic Player', 'market': 'pts', 'ou_line': 22.5, 'side': 'over'}
+    assert availability.classify(result, pick) == 'open'
+    assert availability.classify(result, dict(pick, side='under')) != 'withdrawn'
+
+
+def test_api_update_preserves_known_external_ids():
+    market = copy.deepcopy(OU)
+    market.pop("externalId")
+    for selection in market["selections"]:
+        selection.pop("externalId")
+    result, _ = run(page(True), {"marketGrouping": [POINTS]}, [[market]])
+    assert result["sgm_pricing"]["outcomes"]["points"]["Synthetic Player"]["22.5"] == {"market_external_id": 420, "outcome_external_id": 110}
+
+
+@pytest.mark.parametrize("new_id", [43, 55])
+def test_milestone_snapshot_removes_suspended_player_and_replaces_market(new_id):
+    data = page()
+    data["markets"]["43"] = {"id": 43, "eventId": 123, "name": LADDER["name"], "outcomeIds": [15, 16]}
+    data["outcomes"].update({"15": {"name": "Synthetic Player", "winPrice": 1.6}, "16": {"name": "Other Player", "winPrice": 1.7}})
+    market = dict(LADDER, id=new_id, selections=[dict(LADDER["selections"][0], statusCode="S"), {"name": "Other Player", "id": 16, "price": {"winPrice": 2.0}}])
+    result, _ = run(data, {"marketGrouping": [POINTS]}, [[market]])
+    assert result["player_props"]["points"] == {"Other Player": {"lines": {"20": "2.0"}}}
+
+
+def test_wrong_selection_identity_marks_partial():
+    market = copy.deepcopy(OU)
+    for selection in market["selections"]:
+        selection["marketId"] = 999
+    result, _ = run(page(True), {"marketGrouping": [POINTS]}, [[market]])
+    assert result["two_way_capture"]["group_api"] == "partial"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reissued_open_market_wins_over_old_suspended_market(reverse):
+    new = copy.deepcopy(OU)
+    new["id"] = 55
+    for selection in new["selections"]:
+        selection["id"] += 100
+    rows = [new, dict(OU, statusCode="S")]
+    if reverse:
+        rows.reverse()
+    result, _ = run(page(True), {"marketGrouping": [POINTS]}, [rows])
+    assert result["player_props_two_way"]["points"]["Synthetic Player"]["22.5"]["over"] == "1.85"
+
+
+def test_milestone_reissued_market_updates_price():
+    data = page()
+    data["markets"]["43"] = {"id": 43, "eventId": 123, "name": LADDER["name"], "outcomeIds": [15]}
+    data["outcomes"]["15"] = {"name": "Synthetic Player", "winPrice": 1.6}
+    result, _ = run(data, {"marketGrouping": [POINTS]}, [[dict(LADDER, id=55)]])
+    assert result["player_props"]["points"]["Synthetic Player"]["lines"]["20"] == "1.55"
+
+
+def test_milestone_preserves_external_ids_when_api_omits_them():
+    data = page()
+    data["markets"]["43"] = {"id": 43, "externalId": 430, "eventId": 123, "name": LADDER["name"], "outcomeIds": [15]}
+    data["outcomes"]["15"] = {"name": "Synthetic Player", "externalId": 150, "winPrice": 1.6}
+    result, _ = run(data, {"marketGrouping": [POINTS]}, [[LADDER]])
+    assert result["sgm_pricing"]["outcomes"]["points"]["Synthetic Player"]["20"] == {"market_external_id": 430, "outcome_external_id": 150}

@@ -41,7 +41,13 @@ def _line(lines: dict, target: float) -> dict | None:
 
 def classify(odds: dict, pick: dict) -> str:
     """One pick against one freshly scraped ``Sportsbet_Odds_<tag>.json``."""
-    by_player = (odds.get("player_props_two_way") or {}).get(CATEGORY.get(pick.get("market"), ""))
+    category = CATEGORY.get(pick.get("market"), "")
+    available = (odds.get("player_props_available_sides") or {}).get(category, {})
+    player_lines = available.get(pick.get("player"))
+    if player_lines:
+        sides = _line(player_lines, float(pick["ou_line"]))
+        return "open" if sides and sides.get(pick.get("side")) else "line_moved"
+    by_player = (odds.get("player_props_two_way") or {}).get(category)
     if not by_player:
         return "unknown"
     lines = by_player.get(pick.get("player"))

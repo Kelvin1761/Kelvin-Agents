@@ -301,9 +301,11 @@ class SportsbetNBAExtractor:
         incomplete = False
         for selection in row["selections"]:
             try:
-                if (self._unavailable(selection)
-                        or str(selection.get("eventId", event_id)) != str(event_id)
+                if (str(selection.get("eventId", event_id)) != str(event_id)
                         or str(selection.get("marketId", row["id"])) != str(row["id"])):
+                    incomplete = True
+                    continue
+                if self._unavailable(selection):
                     continue
                 oid = self._group_id(selection)
                 if oid in outcomes and oid not in existing:
@@ -329,57 +331,52 @@ class SportsbetNBAExtractor:
         if not name:
             raise ValueError("missing market name")
         if (self._classify_market(name) not in {"points", "rebounds", "assists", "threes_made"}
-                or self._unavailable(row) or str(row.get("eventId", event_id)) != str(event_id)):
+                or str(row.get("eventId", event_id)) != str(event_id)):
             return False
         mid = self._group_id(row)
+        key = self._market_key(name)
+        if self._unavailable(row):
+            old_id = names.pop(key, None)
+            if old_id is not None:
+                markets.pop(old_id, None)
+            return False
         if not isinstance(row["selections"], list):
             raise ValueError("missing selections")
-        key = self._market_key(name)
         individual = "+" not in name
         old_id = names.get(key, mid)
         old = markets.get(old_id, {})
-        if (self._unavailable(old) or self._market_key(old.get("name", name)) != key
+        if (any(old.get(flag) is True for flag in ("hasBIRStarted", "isLive", "inPlay", "isInPlay"))
+                or self._market_key(old.get("name", name)) != key
                 or (old.get("eventId") is not None and str(old["eventId"]) != str(event_id))
-                or (old_id != mid and (mid in markets or not individual))):
-            return False
+                or (old_id != mid and mid in markets)):
+            return True
 
         existing = {str(i) for i in old.get("outcomeIds", [])}
         legs, incomplete = self._group_selections(row, event_id, individual, outcomes, existing)
+        if individual and len({line for _, line in legs}) > 1:
+            raise ValueError("conflicting O/U lines")
+        # Preserve known external identifiers only when the internal identity matches.
+        for outcome in legs.values():
+            oid = str(outcome["id"])
+            prior = outcomes.get(oid, {}) if oid in existing and old_id == mid else {}
+            if outcome.get("externalId") == outcome["id"] and prior.get("externalId"):
+                outcome["externalId"] = prior["externalId"]
+            if individual:
+                player = self._INDIVIDUAL.fullmatch(name).group(1).strip()
+                prefix = player + " "
+                if outcome["name"].startswith(prefix):
+                    outcome["name"] = outcome["name"][len(prefix):]
+        markets.pop(old_id, None)
+        names.pop(key, None)
         if not legs:
             return incomplete
-        previous = {self._leg_key(outcomes[i], individual): i for i in existing if i in outcomes}
-        if individual:
-            # Even reissued ids must not revive suspended HTML selections.
-            if any(self._unavailable(outcomes[i]) for i in existing if i in outcomes):
-                return incomplete
-            lines = {line for _, line in legs}
-            if len(lines) != 1:
-                raise ValueError("conflicting O/U lines")
-            moved = lines != {line for _, line in previous}
-            if moved or (len(previous) < 2 and len(legs) == 2):
-                # Replace the entire O/U market, never join sides across responses.
-                previous = {}
-                existing.clear()
-                old = {}
-            elif old_id != mid:
-                return incomplete
-
-        market = old or {"id": row["id"], "eventId": event_id, "name": name,
-                         "sameGameMultiEnabled": row.get("sameGameMultiEnabled", False)}
-        market.setdefault("externalId", row.get("externalId") or row["id"])
-        market.setdefault("outcomeIds", [])
-        for leg, outcome in legs.items():
-            oid = str(outcome["id"])
-            if previous.get(leg) == oid:
-                outcomes[oid].setdefault("externalId", outcome["externalId"])
-                continue
-            if leg in previous or (individual and previous) or (oid in existing and oid in outcomes):
-                continue
-            outcomes[oid] = outcome
-            if oid not in existing:
-                market["outcomeIds"].append(outcome["id"])
-        if old_id != mid:
-            del markets[old_id]
+        external = row.get("externalId") or (old.get("externalId") if old_id == mid else None) or row["id"]
+        market = {"id": row["id"], "eventId": event_id, "name": name,
+                  "sameGameMultiEnabled": row.get("sameGameMultiEnabled", old.get("sameGameMultiEnabled", False)),
+                  "externalId": external, "outcomeIds": []}
+        for outcome in legs.values():
+            outcomes[str(outcome["id"])] = outcome
+            market["outcomeIds"].append(outcome["id"])
         markets[mid] = market
         names[key] = mid
         return incomplete
@@ -390,7 +387,8 @@ class SportsbetNBAExtractor:
         names = {self._market_key(m.get("name", "")): key for key, m in markets.items()
                  if m.get("eventId") is None or str(m["eventId"]) == str(event_id)}
         incomplete = False
-        for row in rows:
+        # Process suspended rows first so a reissued open market wins regardless of order.
+        for row in sorted(rows, key=lambda r: 0 if isinstance(r, dict) and self._unavailable(r) else 1):
             try:
                 incomplete |= self._merge_group_row(row, event_id, markets, outcomes, names)
             except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
@@ -920,6 +918,7 @@ class SportsbetNBAExtractor:
         # ── Player Props ─────────────────────────────────────────────
         pp = {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}}
         two_way = {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}}
+        available_sides = {"points": {}, "rebounds": {}, "assists": {}, "threes_made": {}}
         sgm_ctx = getattr(self, "_sgm_context", None) or {"event": {}, "outcomes": {}}
         sgm_ids = {}
         under_ids = {}
@@ -980,6 +979,7 @@ class SportsbetNBAExtractor:
                             pp[mapped_cat][player_name]["lines"][str(line_val)] = str(odds)
                             _remember_ids(mapped_cat, player_name, line_val, market_name, sel_name)
                     for line_val, pair in sides.items():
+                        available_sides[mapped_cat].setdefault(player_name, {})[line_val] = pair
                         if "over" in pair and "under" in pair:
                             two_way[mapped_cat].setdefault(player_name, {})[line_val] = pair
 
@@ -1003,6 +1003,7 @@ class SportsbetNBAExtractor:
         # the milestone "X+0.5+".  The "To Score N+" milestone ladders list
         # player names only (no Under / "No" side), so a milestone price can
         # never be de-vigged per line.
+        formatted["player_props_available_sides"] = {category: players for category, players in available_sides.items() if players}
         formatted["player_props_two_way"] = {
             category: players for category, players in two_way.items() if players
         }
