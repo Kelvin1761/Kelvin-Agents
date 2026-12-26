@@ -69,7 +69,7 @@ import numpy as np
 import au_hypothesis_forward as F
 import au_logloss_ruler as L
 
-FIT_PROGRAM_FILES = (Path(__file__).resolve(), Path(F.__file__).resolve(), Path(L.__file__).resolve(),
+FIT_PROGRAM_FILES = (F.SKILLS / "shared_racing" / "scripts" / "engine_score.py", Path(__file__).resolve(), Path(F.__file__).resolve(), Path(L.__file__).resolve(),
                      Path(F.H1.__file__).resolve(),
                      # the reflector core H1._core() loads (snapshot selection, CSV/Logic readers)
                      F.SKILLS / "shared_racing" / "race_reflector" / "scripts" / "unified_reflector_core.py")

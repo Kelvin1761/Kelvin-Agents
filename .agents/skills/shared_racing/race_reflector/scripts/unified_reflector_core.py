@@ -687,6 +687,21 @@ def load_prediction_rows(meeting_dir: Path, platform: str) -> dict[int, list[dic
     return prediction_rows_from_csvs(csv_paths)
 
 
+def official_prediction_rows(meeting_dir: Path, platform: str) -> dict[int, list[dict[str, Any]]]:
+    """正式（已發佈）排名：`load_prediction_rows`（純引擎）＋ 逐場混合收據 `blend_receipt.overlay`。
+
+    AU 有效收據嘅場次：rank／分數／grade 跟混合，另帶 `engine_ability_score`、`engine_rank`（純引擎）。
+    冇收據（或者 HKJC）= 同 `load_prediction_rows` 一模一樣（同一份 dict）。
+    紙上／前向測試要純引擎，繼續用 `load_prediction_rows`。
+    """
+    rows = load_prediction_rows(meeting_dir, platform)
+    if platform != "au":
+        return rows
+    _add_sys_path(SHARED_ROOT.parent.parent / "scripts")   # shared_racing/scripts
+    import blend_receipt
+    return blend_receipt.overlay_races(meeting_dir, rows, platform)
+
+
 def prediction_rows_from_csvs(csv_paths) -> dict[int, list[dict[str, Any]]]:
     """Parse already-chosen scoring CSVs (callers that verified a snapshot pass its exact file list)."""
     by_race: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -721,6 +736,9 @@ def prediction_rows_from_csvs(csv_paths) -> dict[int, list[dict[str, Any]]]:
                         "ability_score": _to_float(row.get("ability_score")),
                         "rank_score": _to_float(row.get("rank_score")),
                         "factor_scores": factor_scores,
+                        # 新模型混合分（AU 試上線）：有先帶出，紙上測試用 engine_score 扣返
+                        **({"model_blend_p": row["model_blend_p"]} if row.get("model_blend_p") else {}),
+                        **({"model_blend_delta": _delta if (_delta := _to_float(row["model_blend_delta"])) is not None else float("nan")} if row.get("model_blend_delta") else {}),
                     }
                 )
 
@@ -1682,7 +1700,7 @@ def run_unified_reflector(
         raise SystemExit(f"❌ reflector_auto_stats 失敗: {meeting_stats['error']}")
 
     structured_results = load_structured_results(platform, resolved_results_file)
-    prediction_rows = load_prediction_rows(analysis_dir, platform)
+    prediction_rows = official_prediction_rows(analysis_dir, platform)   # 覆盤跟已發佈（正式）排名
     race_filter = set(target_races) if target_races else None
     races = build_race_performances(
         platform,
