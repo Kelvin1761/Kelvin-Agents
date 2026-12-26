@@ -1318,6 +1318,7 @@ def _iter_day_meetings(platform: str, day: str, root: Path | str | None = None) 
 
 
 def _open_meeting_prerace(platform: str, meeting_dir: Path) -> tuple[str | None, dict[Any, Any] | None, Path | None]:
+    from sealed_snapshot import SealedSnapshot, SnapshotCorrupt
     from wongchoi_paths import SnapshotArchiveOffline
 
     core = _core()
@@ -1332,8 +1333,12 @@ def _open_meeting_prerace(platform: str, meeting_dir: Path) -> tuple[str | None,
     results = core.load_structured_results(platform, Path(results_file))
     try:
         snapshot, _created, cutoff = core.select_prerace_snapshot(meeting_dir, platform)
+        if snapshot is not None:
+            SealedSnapshot(snapshot).verify()
     except SnapshotArchiveOffline:
         return "offline", results, None
+    except SnapshotCorrupt as exc:
+        return f"封存快照壞咗：{exc}", results, None
     if cutoff is None:
         return "缺開跑時間", results, None
     if snapshot is None:

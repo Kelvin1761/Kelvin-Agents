@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import importlib
 import re
@@ -20,6 +21,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[5]
 import sys as _sys; _sys.path.insert(0, str(PROJECT_ROOT))
 from wongchoi_paths import AU_RACING, HK_RACING, prediction_snapshot_dir
 SHARED_ROOT = Path(__file__).resolve().parent
+_sys.path.insert(0, str(SHARED_ROOT.parent.parent / "scripts"))
+from sealed_snapshot import SealedSnapshot, SnapshotCorrupt, load_manifest  # noqa: E402
 _sys.path.insert(0, str(SHARED_ROOT.parent.parent))
 AU_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "au_racing" / "au_reflector" / "scripts"
 HKJC_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_reflector" / "scripts"
@@ -197,11 +200,14 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
     candidates = []
     # Resolve every directory first. An offline archive is an error even if
     # a different tree contains an otherwise valid candidate.
+    # 壞咗嘅 manifest／scope 一律拋 SnapshotCorrupt：跳過 = 靜靜用咗舊版。
     for name in names:
         for manifest in prediction_snapshot_dir(meeting_dir, name).glob("*/manifest.json"):
+            if manifest.parent.name.startswith("."):  # 封存緊嘅臨時資料夾，未係正式快照
+                continue
             try:
-                created = datetime.fromisoformat(json.loads(manifest.read_text(encoding="utf-8"))["created_at"])
-            except (OSError, ValueError, KeyError, TypeError):
+                created = datetime.fromisoformat(load_manifest(manifest)[0]["created_at"])
+            except (ValueError, KeyError, TypeError):
                 continue
             if created.tzinfo is not None and created < post:
                 candidates.append((created, manifest.parent))
@@ -213,12 +219,12 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
         scope_path = directory / "Race_Snapshot_Scope.json"
         if scope_path.is_file():
             try:
-                scope = json.loads(scope_path.read_text(encoding="utf-8"))
-                if not isinstance(scope, dict) or scope.get("scope") == "per_race":
-                    continue
-            except (OSError, ValueError, TypeError):
+                scope = json.loads(SealedSnapshot(directory).read(scope_path.name))
+            except ValueError as exc:
+                raise SnapshotCorrupt(f"{scope_path}：scope 壞咗") from exc
+            if not isinstance(scope, dict) or scope.get("scope") == "per_race":
                 continue
-        if next(directory.glob(required_glob), None) is not None:
+        if SealedSnapshot(directory).names(required_glob):
             return directory, created, post
     return None, None, post
 
@@ -683,17 +689,23 @@ def load_prediction_rows(meeting_dir: Path, platform: str) -> dict[int, list[dic
         "au": meeting_dir / "Meeting_Auto_Scoring.csv",
         "hkjc": meeting_dir / "HKJC_Auto_Scoring.csv",
     }[platform]
-    csv_paths = [meeting_csv] if meeting_csv.exists() else sorted(meeting_dir.glob("Race_*_Auto_Scoring.csv"))
-    return prediction_rows_from_csvs(csv_paths)
+    # 快照 = 只解析核實過嘅 bytes；場次目錄冇 manifest，照讀
+    sealed = SealedSnapshot(meeting_dir)
+    names = sealed.names(meeting_csv.name) or sealed.names("Race_*_Auto_Scoring.csv")
+    return _prediction_rows(io.StringIO(sealed.read(name).decode("utf-8-sig"), newline="") for name in names)
 
 
 def prediction_rows_from_csvs(csv_paths) -> dict[int, list[dict[str, Any]]]:
     """Parse already-chosen scoring CSVs (callers that verified a snapshot pass its exact file list)."""
+    return _prediction_rows(path.open(encoding="utf-8-sig", newline="") for path in csv_paths)
+
+
+def _prediction_rows(handles) -> dict[int, list[dict[str, Any]]]:
     by_race: dict[int, list[dict[str, Any]]] = defaultdict(list)
     score_key = "ability_score"
 
-    for csv_path in csv_paths:
-        with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+    for opened in handles:
+        with opened as handle:
             reader = csv.DictReader(handle)
             for row in reader:
                 try:
@@ -1663,6 +1675,7 @@ def run_unified_reflector(
             raise SystemExit("❌ 無法核實賽前快照：缺少首場開跑時間，跳過評分")
         if snapshot is not None:
             has_prerace_snapshot = True
+            sealed_ok = SealedSnapshot(snapshot).verify()  # 下面幾個 reader 都讀呢個資料夾
             analysis_dir = snapshot
             if platform == "au":
                 evaluated_version = (f"賽前快照 `{snapshot.parent.name}/{snapshot.name}`（建立 "
@@ -1674,6 +1687,9 @@ def run_unified_reflector(
         else:
             evaluated_version = ("⚠️ 搵唔到開跑前嘅快照 —— 評緊目錄現行版本，可能係開跑後重評，"
                                  "唔可以當賽前表現")
+            sealed_ok = True
+        if not sealed_ok:
+            evaluated_version += "；舊快照冇 SHA，未能核實內容"
         print(f"✅ Evaluated version: {evaluated_version}")
 
     run_stats = _import_reflector_auto_stats()

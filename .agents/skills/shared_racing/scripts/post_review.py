@@ -42,6 +42,7 @@ for _p in (str(HERE), str(SHARED), str(REPO), str(SHARED.parent / "shared_wong_c
         sys.path.insert(0, _p)
 
 import model_probability as M  # noqa: E402
+from sealed_snapshot import SealedSnapshot, SnapshotCorrupt  # noqa: E402
 from cohort_defs import days_bin, hkjc_days_from_logic  # noqa: E402
 from au_learning_atoms import ATOMS as AU_NEW_ATOMS, atom_value as au_atom_value  # noqa: E402
 from learning_snapshot_observer import WitnessChanged, WitnessOffline  # noqa: E402
@@ -200,8 +201,13 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
     recon["results_races"] = len(results)
     try:
         snapshot, _created, _cut = core.select_prerace_snapshot(meeting_dir, platform)
+        if snapshot is not None:
+            SealedSnapshot(snapshot).verify()
     except SnapshotArchiveOffline:
         recon["reason"] = "offline"
+        return {}, recon
+    except SnapshotCorrupt as exc:
+        recon["reason"] = f"封存快照壞咗：{exc}"
         return {}, recon
     if _cut is None:
         recon["reason"] = "缺開跑時間"

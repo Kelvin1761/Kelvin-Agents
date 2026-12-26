@@ -54,6 +54,7 @@ for _p in (str(AU_SCRIPTS), str(SHARED), str(HERE), str(REPO)):
         sys.path.insert(0, _p)
 
 import au_logloss_ruler as L  # noqa: E402
+from sealed_snapshot import SealedSnapshot, SnapshotCorrupt  # noqa: E402
 
 WARMUP_DAYS = L.WARMUP_DAYS          # 20：同判決尺
 AU_GOLDEN = REPO / ".agents/skills/au_racing/au_wong_choi_auto/tests/golden/scoring_golden.json"
@@ -276,8 +277,13 @@ def _hkjc_logic_rows(analysis_dir: Path, race_num: int, *, verified_bytes: bytes
     return out
 
 
+def _corrupt(meeting_dir: Path, exc: Exception) -> tuple[list[dict], str]:
+    print(f"❌ {meeting_dir.name} 封存快照壞咗，成個場次唔入校準：{exc}", file=sys.stderr)
+    return [], "corrupt"
+
+
 def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[dict], str]:
-    """→ (場次 list, 來源標籤)。來源：snapshot / offline / no_results / excluded / unverified_cutoff / no_prerace_snapshot。"""
+    """→ (場次 list, 來源標籤)。來源：snapshot / offline / corrupt / no_results / excluded / unverified_cutoff / no_prerace_snapshot。"""
     from live_record_exclusions import is_excluded
     from wongchoi_paths import SnapshotArchiveOffline
 
@@ -292,15 +298,20 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         snapshot, created, _post = core.select_prerace_snapshot(meeting_dir, platform)
     except SnapshotArchiveOffline:
         return [], "offline"
+    except SnapshotCorrupt as exc:
+        return _corrupt(meeting_dir, exc)
     if _post is None:
         return [], "unverified_cutoff"
     if snapshot is None:
         return [], "no_prerace_snapshot"
     analysis_dir = snapshot
-    manifest = Path(snapshot) / "manifest.json"
-    snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
     results = core.load_structured_results(platform, Path(results_file))
-    preds = core.load_prediction_rows(analysis_dir, platform) if platform == "au" else None
+    try:
+        sealed = SealedSnapshot(snapshot)
+        preds = core.load_prediction_rows(analysis_dir, platform) if platform == "au" else None
+        logic = {name: sealed.read(name) for name in sealed.names("Race_*_Logic.json")} if platform == "hkjc" else {}
+    except SnapshotCorrupt as exc:
+        return _corrupt(meeting_dir, exc)
     date_s = meeting_dir.name[:10]
     races = []
     for race_num in sorted(results):
@@ -311,7 +322,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
             scored = {p["horse_no"]: {"ability": p["ability_score"], "name": p["horse_name"], "model_id": None}
                       for p in (preds or {}).get(race_num, []) if p.get("ability_score") is not None}
         else:
-            scored = _hkjc_logic_rows(analysis_dir, race_num)
+            raw = logic.get(f"Race_{race_num}_Logic.json")
+            scored = _hkjc_logic_rows(analysis_dir, race_num, verified_bytes=raw) if raw is not None else {}
         rows = [{"n": n, "name": s["name"], "ability": float(s["ability"]), "pos": int(actual[n]["placing"]),
                  "sp": _float(actual[n].get("odds")), "model_id": s["model_id"]}
                 for n, s in sorted(scored.items()) if n in actual]
@@ -321,7 +333,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
                       "published_at": created.isoformat() if created else None,
                       "snapshot_path": str(Path(snapshot).resolve()),
-                      "snapshot_manifest_sha256": snapshot_sha256,
+                      "snapshot_manifest_sha256": sealed.manifest_sha256,
+                      "snapshot_verified": sealed.verified,  # False = 舊快照冇 SHA，照用但未核實
                       "model_ids": {x["model_id"] for x in rows}})
     return races, ("snapshot" if snapshot else "meeting_dir")
 

@@ -56,6 +56,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "race_reflector" / "scripts"))
 import unified_reflector_core as core  # noqa: E402
+from sealed_snapshot import SealedSnapshot, SnapshotCorrupt  # noqa: E402
 
 BUCKETS = ("input_anomaly", "crowded", "market_wrong", "model_wrong")
 MARKET_CHAOS_MAX = 1   # 市場（SP 頭三熱門）最多中幾多隻頭三先算「市場都估唔中」；預先定，冇用賽果調
@@ -327,7 +328,12 @@ def autopsy_meeting(platform: str, meeting_dir: Path) -> dict:
         return {**base, "status": "no_results", "races": [], "summary": {}}
     # 同 reflector 一樣評「開跑之前」嗰個版本。meeting 目錄嘅 CSV／Logic 可能係
     # 開跑後重評（2026-10-07 跑馬地 21:05 HKT 重評，第一場 18:35）。
-    snapshot, _created, _post = core.select_prerace_snapshot(meeting_dir, platform)
+    try:
+        snapshot, _created, _post = core.select_prerace_snapshot(meeting_dir, platform)
+        if snapshot is not None:
+            SealedSnapshot(snapshot).verify()
+    except SnapshotCorrupt as exc:
+        return {**base, "status": "unverifiable", "reason": f"封存快照壞咗：{exc}", "races": [], "summary": {}}
     if platform == "hkjc" and _post is None:
         return {**base, "status": "unverifiable", "reason": "缺少首場開跑時間", "races": [], "summary": {}}
     analysis_dir = snapshot or meeting_dir

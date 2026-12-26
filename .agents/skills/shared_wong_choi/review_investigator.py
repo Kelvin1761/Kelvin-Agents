@@ -727,10 +727,15 @@ def build_packet(
     from wongchoi_paths import SnapshotArchiveOffline
 
     core = PA._core()
+    from sealed_snapshot import SealedSnapshot, SnapshotCorrupt
     try:
         snapshot, _created, cutoff = core.select_prerace_snapshot(meeting_path, platform)
+        if snapshot is not None:
+            SealedSnapshot(snapshot).verify()
     except SnapshotArchiveOffline as exc:
         raise PacketBuildError(f"快照外置碟離線：{exc}") from exc
+    except SnapshotCorrupt as exc:
+        raise PacketBuildError(f"封存快照壞咗：{exc}") from exc
     if cutoff is None:
         raise PacketBuildError("缺開跑時間")
     if snapshot is None:
