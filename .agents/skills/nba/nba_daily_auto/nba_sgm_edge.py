@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 from nba_identity import player_name_key as _norm
 from nba_availability import classify_injury_status, aware_time
 
+_SYDNEY = ZoneInfo('Australia/Sydney')
+
 
 def select(sidecar, package, snapshot_at):
     """Select milestone legs using only the inputs available at snapshot time."""
@@ -67,6 +69,88 @@ def select(sidecar, package, snapshot_at):
     return chosen if len(chosen) >= 2 else []
 
 
+def _acquire_lock(lock, timeout=2.0):
+    import fcntl
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+
+
+def _eligible_21_snapshot(day, snapshot, *, now=None, start_day=None, require_current_in_window=True):
+    """Verify a sealed 21:00 Sydney production snapshot for `day`, returning context or None."""
+    import json
+    from datetime import timedelta, timezone
+    from pathlib import Path
+
+    current = now if now is not None else datetime.now(timezone.utc)
+    manifest = json.loads((Path(snapshot) / 'manifest.json').read_text(encoding='utf-8'))
+    created = datetime.fromisoformat(manifest['created_at'].replace('Z', '+00:00'))
+    if created.utcoffset() is None or current.utcoffset() is None:
+        raise ValueError('snapshot_time_not_aware')
+    local = created.astimezone(_SYDNEY)
+    target = datetime.strptime(day, '%Y-%m-%d').date()
+    window_start = datetime.combine(target - timedelta(days=1), datetime.min.time(), tzinfo=_SYDNEY).replace(hour=21)
+    window_end = window_start + timedelta(hours=1)
+    if (start_day is not None and day < start_day
+            or manifest.get('snapshot_role') != 'production'
+            or manifest.get('target_date') != day
+            or local.date() != target - timedelta(days=1)
+            or local.hour != 21
+            or current < created):
+        return None
+    if require_current_in_window:
+        current_local = current.astimezone(_SYDNEY)
+        if current_local.date() != local.date() or current_local.hour != 21:
+            return None
+    return manifest, created, window_start, window_end
+
+
+# record 原本係阻塞式等鎖（settle 揸住鎖讀帳都會等）；而家有上限，但上限遠高過 settle 正常持鎖時間，
+# 亦低過排程 subprocess 嘅 600 秒上限。超時一定 raise，唔准回字串當「ok」，否則當日 forward 紀錄會靜靜漏咗。
+RECORD_LOCK_WAIT_S = 300
+
+
+class RecordLockTimeout(TimeoutError):
+    """record 等唔到 forward 檔鎖：當失敗處理，等排程重試。"""
+
+
+def _record_day_jsonl(path, lock_name, day, build_rows, *, allow_blank_lines=True):
+    """Wait for `lock_name`, skip if `day` already has a snapshot row, else append `build_rows()` atomically.
+
+    `allow_blank_lines=False` keeps the stricter arms' original rule: a blank line is a corrupt file, not a gap.
+    """
+    import json
+    from pathlib import Path
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with (path.parent / lock_name).open('a') as lock:
+        if not _acquire_lock(lock, timeout=RECORD_LOCK_WAIT_S):
+            raise RecordLockTimeout(f'record_lock_timeout:{lock_name}:{RECORD_LOCK_WAIT_S}s')
+        existing = []
+        if path.exists():
+            for line in path.read_text(encoding='utf-8').splitlines():
+                if not line.strip() and allow_blank_lines:
+                    continue
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError('invalid_jsonl_row')
+                existing.append(row)
+        if any(row.get('row_type') == 'snapshot' and row.get('day') == day for row in existing):
+            return 'already_recorded'
+        rows, outcome = build_rows()
+        _atomic_rows(path, existing + rows)
+        return outcome
+
+
 def _atomic_rows(path, rows):
     import json
     import os
@@ -121,9 +205,9 @@ def _reference(folder, tag, legs):
 
 def record(day, snapshot, root, *, now=None, quote=None, reference_folder=None, clock=None):
     """Record one paper decision per game from a 21:00 production snapshot."""
-    import fcntl
+    import hashlib
     import json
-    from datetime import timedelta, timezone
+    from datetime import timezone
     from pathlib import Path
     from nba_sgm_quote import quote_combo, quote_valid
 
@@ -131,33 +215,18 @@ def record(day, snapshot, root, *, now=None, quote=None, reference_folder=None, 
         clock = (lambda: now) if quote is not None and now is not None else (lambda: datetime.now(timezone.utc))
     now = now or clock()
     snapshot, root = Path(snapshot), Path(root)
-    manifest = json.loads((snapshot / 'manifest.json').read_text())
-    created = datetime.fromisoformat(manifest['created_at'].replace('Z', '+00:00'))
-    if created.utcoffset() is None or now.utcoffset() is None:
-        raise ValueError('snapshot_time_not_aware')
-    local = created.astimezone(ZoneInfo('Australia/Sydney'))
-    day_date = datetime.strptime(day, '%Y-%m-%d').date()
-    window_start = datetime.combine(day_date - timedelta(days=1), datetime.min.time(),
-                                    tzinfo=ZoneInfo('Australia/Sydney')).replace(hour=21)
-    window_end = window_start + timedelta(hours=1)
-    if (manifest.get('snapshot_role') != 'production' or manifest.get('target_date') != day
-            or local.date() != day_date - timedelta(days=1) or local.hour != 21
-            or now < created):
+    eligible = _eligible_21_snapshot(day, snapshot, now=now, require_current_in_window=False)
+    if eligible is None:
         return 'ineligible_snapshot'
-    import hashlib
+    manifest, created, window_start, window_end = eligible
     entries = {x['name']: x for x in manifest.get('files', [])}
     for tag in manifest.get('game_tags') or []:
         for name in (f'Game_{tag}_Full_Analysis.md.market_legs.json', f'nba_game_data_{tag}.json', f'Sportsbet_Odds_{tag}.json'):
             source = snapshot / name
             if source.exists() and (name not in entries or hashlib.sha256(source.read_bytes()).hexdigest() != entries[name].get('sha256')):
                 raise ValueError(f'snapshot_integrity_failed:{name}')
-    path = root / 'forward' / 'sgm_edge_v1.jsonl'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / '.sgm_edge_v1.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        existing = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
-        if any(x.get('row_type') == 'snapshot' and x.get('day') == day for x in existing):
-            return 'already_recorded'
+
+    def build_rows():
         rows = [{'row_type': 'snapshot', 'day': day, 'snapshot_id': snapshot.name,
                  'snapshot_at': created.isoformat()}]
         for tag in manifest.get('game_tags') or []:
@@ -199,8 +268,10 @@ def record(day, snapshot, root, *, now=None, quote=None, reference_folder=None, 
             rows.append({'row_type': 'decision', 'day': day, 'game_tag': tag, 'snapshot_id': snapshot.name,
                          'legs': legs, 'status': 'late_quote' if late else 'quoted' if valid else 'no_quote', 'quote': q,
                          'ladbrokes_sgm_reference': reference})
-        _atomic_rows(path, existing + rows)
-    return 'recorded'
+        return rows, 'recorded'
+
+    return _record_day_jsonl(root / 'forward' / 'sgm_edge_v1.jsonl', '.sgm_edge_v1.lock', day, build_rows,
+                             allow_blank_lines=False)
 
 
 def settle(day, root, ledger):
