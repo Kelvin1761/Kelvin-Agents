@@ -39,6 +39,10 @@ def _add_sys_path(path: Path) -> None:
         sys.path.insert(0, path_text)
 
 
+_add_sys_path(SHARED_ROOT)
+import hkjc_publication_receipt as publication  # noqa: E402
+
+
 def _import_reflector_auto_stats():
     _add_sys_path(HKJC_REFLECTOR_SCRIPTS)
     from reflector_auto_stats import run_stats
@@ -190,10 +194,17 @@ def au_prerace_cutoff(meeting_dir: Path) -> datetime | None:
 
 
 def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path | None, datetime | None, datetime | None]:
-    """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies."""
+    """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies.
+
+    HKJC 由 `publication.RECEIPT_CUTOVER` 起只認發佈收據（最後一次成功部署嗰份）；
+    之前嘅賽日同 AU 照舊用 `created_at`。
+    """
     post = first_post_time(meeting_dir) if platform == "hkjc" else au_prerace_cutoff(meeting_dir)
     if post is None:
         return (None, None, None)
+    if platform == "hkjc" and publication.requires_receipt(meeting_dir):
+        found = published_snapshot(meeting_dir, post, names=names, required_glob=required_glob)
+        return (*found[:2], post) if found else (None, None, post)
     candidates = []
     # Resolve every directory first. An offline archive is an error even if
     # a different tree contains an otherwise valid candidate.
@@ -221,6 +232,22 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
         if next(directory.glob(required_glob), None) is not None:
             return directory, created, post
     return None, None, post
+
+
+def published_snapshot(meeting_dir: Path, post: datetime, *, names=SNAPSHOT_DIRS,
+                       required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path, datetime, datetime] | None:
+    """→ (快照, 封存時間, 發佈時間)；切換日之後 HKJC 專用。冇合資格就 None，並講明原因。"""
+    roots = {name: prediction_snapshot_dir(meeting_dir, name) for name in names}  # 外置碟離線照拋
+    try:
+        if publication.SNAPSHOT_FOLDER not in roots:
+            raise publication.ReceiptError("冇搵正式快照資料夾")
+        found = publication.last_published(meeting_dir, roots[publication.SNAPSHOT_FOLDER], post)
+        if next(found[0].glob(required_glob), None) is None:
+            raise publication.ReceiptError(f"快照冇 {required_glob}")
+        return found
+    except publication.ReceiptError as exc:
+        print(f"⚠️ {meeting_dir.name} 冇已核實嘅賽前發佈版本：{exc}", file=sys.stderr)
+        return None
 
 
 def _strip_score_suffix(label: str) -> str:
@@ -1661,6 +1688,8 @@ def run_unified_reflector(
         snapshot, created, post = select_prerace_snapshot(resolved_meeting_dir, platform)
         if platform == "hkjc" and post is None:
             raise SystemExit("❌ 無法核實賽前快照：缺少首場開跑時間，跳過評分")
+        if platform == "hkjc" and snapshot is None and publication.requires_receipt(resolved_meeting_dir):
+            raise SystemExit(f"❌ {publication.UNVERIFIED}：搵唔到已核實嘅賽前發佈版本，唔會用目錄現行版本計分")
         if snapshot is not None:
             has_prerace_snapshot = True
             analysis_dir = snapshot

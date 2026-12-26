@@ -407,6 +407,8 @@ echo "   - Commit Hash: $COMMIT_HASH"
 # deploy so wongchoi-dashboard.pages.dev updates.
 # Shadow receipt is observational: a digest failure must not block deployment.
 DASHBOARD_RECEIPT="$("$PYTHON_BIN" "$REPO_ROOT/.agents/skills/shared_wong_choi/dashboard_payload_digest.py" "$JSON_OUT" 2>/dev/null || true)"
+# Exact deployed JSON for a caller that must prove what it published (HKJC receipt).
+if [ -n "${WC_DASHBOARD_JSON_COPY:-}" ]; then cp "$JSON_OUT" "$WC_DASHBOARD_JSON_COPY" || true; fi
 wrangler_output="$(mktemp "${TMPDIR:-/tmp}/wc-wrangler.XXXXXX")"
 WC_TIMING_WRANGLER_OUTPUT="$wrangler_output"
 timing_start wrangler

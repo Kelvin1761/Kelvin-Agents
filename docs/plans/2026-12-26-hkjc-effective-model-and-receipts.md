@@ -31,7 +31,30 @@ Benter WIN v2、PLA v2 嘅封印、係數同 evaluator **一個字都冇改**，
 
 ## 二、發佈收據
 
-見下一個 commit。
+問題：快照係部署之前封存。12 點封咗但合約／證據／部署失敗，舊揀法都會當 12 點嗰份係「賽前版本」，但板上其實係 11 點嗰份。
+
+- 模組：`shared_racing/race_reflector/scripts/hkjc_publication_receipt.py`。
+- **寫**：`hkjc_daily_schedule.py` 部署成功之後、mirror 之前，喺 `<場次>/HKJC_Publication_Receipts/` 加一個新檔
+  （賽日、場地、快照名、manifest hash、部署成功時間、run ID、dashboard 內容 hash）。只加唔改；同一快照重發就多一張。
+- **寫之前核對**：評分檔部署前後都同封存版本逐檔同 hash；`deploy.sh` 報嘅 hash 同今次真正部署嗰份 JSON 一致；
+  入面有齊呢個賽日所有場次。為此 `deploy.sh` 多咗一句：有 `WC_DASHBOARD_JSON_COPY` 就抄一份部署內容出嚟，核對完即刪。
+- **揀**：`select_prerace_snapshot` 由切換日起只認收據，要完整全日、immutable、hash 吻合、
+  `封存 ≤ 發佈 < 首場`，揀最後成功發佈嗰份。最後嗰張驗唔到、時間矛盾或者同時有兩份，就成日唔評，**唔會退去再早一張**。
+- **冇合資格版本**：正式覆盤停止計分，唔再用場次目錄現行檔。賽果照入庫，Telegram（primary）報一次，唔會日日重試。失手體檢標 `unverifiable`。
+- `model_probability` 分開 `created_at` 同 `published_at`，並標 `publication_evidence`（`receipt`／`created_at`）。
+- AU、外置碟離線報錯、`required_glob`、10-07 排除、逐場快照規則冇變；Benter 逐場報價截點冇變。
+
+### 切換日：香港 2027-01-01（`RECEIPT_CUTOVER`）
+
+之前嘅賽日全部照舊規則，歷史判決唔變，亦冇補造收據。切換日前收據已經會寫，寫唔到只記 log，方便先睇幾日。
+**上線要早過切換日；如果遲咗，發佈前要將日期推後**，唔係嗰幾日會因為冇收據而唔計入覆盤。
+混合撤回監察嘅場數、CI 同公式冇改，但切換日之後嘅新場次要有收據先收到入去。
+
+### 已知限制
+
+- 部署成功但收據寫唔到、之後重試又一直失敗：最後一張收據可能係再早嗰份。run 會標未完成並報 Telegram，但揀法睇唔出中間漏咗一次。
+- 人手直接行 orchestrator 或者 `cloudflare_deploy_hook.py` 發佈，唔會有收據（排程入面呢條路本身關咗）。
+- 未做歷史對照索引：要讀本機 run 記錄，雲端冇。10-11、10-28、11-22 三日 31 場維持舊口徑，冇剔除。
 
 ## 上線次序（本機）
 
@@ -39,4 +62,5 @@ Benter WIN v2、PLA v2 嘅封印、係數同 evaluator **一個字都冇改**，
 2. `golden_scoring.py --platform hkjc` 會報 5 個 `model_blend.py` 常數／骨架變咗（加咗版本 helper）；120 匹分數一致。
    覆核後先行 `--record-constants`。雲端冇代你記錄，所以 `檢查.sh --quick` 呢一項暫時係紅。
 3. 上線後即刻跑 `model_probability.py --platform hkjc` 重 fit。舊校準檔係兩個模型混住計，新 code 會拒用，重 fit 之前香港機率會暫時唔顯示。
-4. 預期：純引擎 208 場／21 日 `ok`；混合 9 場／1 日 `insufficient`（12-23 之前點算，之後有新賽果會多）。
+4. 切換日前揀一個真賽日，核對場次目錄有收據，而且 log 冇「發佈收據未核實」。
+5. 預期：純引擎 208 場／21 日 `ok`；混合 9 場／1 日 `insufficient`（12-23 之前點算，之後有新賽果會多）。

@@ -331,6 +331,14 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         return [], "unverified_cutoff"
     if snapshot is None:
         return [], "no_prerace_snapshot"
+    # 切換日之前冇收據：`published_at` 照舊等於封存時間，唔扮有真發佈時間。
+    published, evidence = created, "created_at"
+    if platform == "hkjc":
+        _core()  # 確保 reflector 目錄喺 import 路徑
+        import hkjc_publication_receipt as publication
+        if publication.requires_receipt(meeting_dir):
+            _snap, _made, published = publication.last_published(meeting_dir, Path(snapshot).parent, _post)
+            evidence = "receipt"
     analysis_dir = snapshot
     manifest = Path(snapshot) / "manifest.json"
     snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
@@ -355,7 +363,9 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         if len(rows) < 2 or len(rows) != len(actual):
             continue
         races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
-                      "published_at": created.isoformat() if created else None,
+                      "created_at": created.isoformat() if created else None,
+                      "published_at": published.isoformat() if published else None,
+                      "publication_evidence": evidence,
                       "snapshot_path": str(Path(snapshot).resolve()),
                       "snapshot_manifest_sha256": snapshot_sha256,
                       "model_ids": {x["model_id"] for x in rows}})

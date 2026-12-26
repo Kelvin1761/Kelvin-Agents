@@ -59,6 +59,8 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
 from shared_wong_choi.contracts import Domain  # noqa: E402
+sys.path.insert(0, str(PROJECT_ROOT / ".agents/skills/shared_racing/race_reflector/scripts"))
+import hkjc_publication_receipt as publication  # noqa: E402
 from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES, bounded_regular_read  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
@@ -1836,12 +1838,21 @@ def _run_prerace_impl(
         set_control_outcome("failed", reason="data_contract_dead_field",
                             meeting=f"{meeting['date']}|{meeting['venue']}")
         return EXIT_FAILED
+    input_problem = publication_input_problem(meeting_dir, snapshot)  # 部署前後各核對一次
     with timed_prerace_step("deploy"):
         deploy_code, deploy_output = publish_dashboard_meetings(meeting_dir)
+    published_at = datetime.now(timezone.utc)
     if deploy_code != 0:
         notify(f"⏳ HKJC evidence 已保存但 Dashboard deploy 失敗：{deploy_output[-1200:]}")
         _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_TEMPORARY, deploy_output)
         set_control_outcome("partial", reason="dashboard_deploy_failed")
+        return EXIT_TEMPORARY
+    unverified = record_publication(meeting_dir, snapshot, deploy_output, before=input_problem, published_at=published_at)
+    # 切換日之前未靠收據，寫唔到只記 log；之後冇收據 = 覆盤認唔到，要當未完成再試。
+    if unverified and publication.requires_receipt(meeting_dir):
+        notify(f"⚠️ HKJC 已上板，但發佈收據未核實，會自動再試｜{meeting['date']} {meeting['venue']}\n{unverified[:300]}")
+        _record_prerace_failure(state, state_path, meeting, meeting_dir, EXIT_TEMPORARY, unverified)
+        set_control_outcome("partial", reason="publication_receipt_unverified")
         return EXIT_TEMPORARY
     with timed_prerace_step("mirror"):
         mirror = mirror_meeting(meeting_dir)
@@ -2218,6 +2229,8 @@ def pending_postrace_meetings(*, today: date | None = None, state: dict | None =
             continue
         if not list(path.glob("Race_*_Logic.json")):
             continue
+        if (meetings.get(path.name) or {}).get("review_unverified"):
+            continue
         if is_materialized_file(path / "HKJC_Reflection_Report.md") and not (
             meetings.get(path.name) or {}
         ).get("settlement_retry"):
@@ -2233,12 +2246,47 @@ def venue_from_meeting_dir(path: Path) -> str:
     raise ValueError(f"cannot infer HKJC venue from meeting folder: {path.name}")
 
 
+def deployed_payload_path(meeting_dir: Path) -> Path:
+    return Path(meeting_dir) / "Dashboard_Snapshot" / "deployed-dashboard-data.json"
+
+
+def record_publication(meeting_dir: Path, snapshot: Path, output: str, *, before: str, published_at: datetime) -> str:
+    """部署成功之後寫發佈收據。→ 空字串 = 已核實；否則係原因（永遠唔拋）。"""
+    payload = deployed_payload_path(meeting_dir)
+    try:
+        if before:
+            raise publication.ReceiptError(before)
+        path = publication.write_receipt(meeting_dir, snapshot, deploy_output=output, payload_path=payload,
+                                         published_at=published_at, run_id=uuid.uuid4().hex)
+        log(f"HKJC 發佈收據：{path.name}")
+        return ""
+    except Exception as exc:  # noqa: BLE001 — 板已經上咗，收據問題要報但唔可以炸走 state
+        log(f"⚠️ HKJC 發佈收據未核實：{type(exc).__name__}: {exc}")
+        return str(exc) or type(exc).__name__
+    finally:
+        try:
+            payload.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def publication_input_problem(meeting_dir: Path, snapshot: Path) -> str:
+    try:
+        publication.verify_inputs(meeting_dir, snapshot)
+        return ""
+    except Exception as exc:  # noqa: BLE001
+        return str(exc) or type(exc).__name__
+
+
 @serialized_publication
 def publish_dashboard_meetings(*meeting_dirs: Path) -> tuple[int, str]:
     snapshot = build_dashboard_snapshot(*meeting_dirs)
     if snapshot is None:
         return 1, "dashboard: live fetch or snapshot merge failed; deploy skipped"
+    copy = deployed_payload_path(meeting_dirs[-1])
+    copy.unlink(missing_ok=True)  # 舊一次嘅內容唔可以當今次嘅證據
     env = {"WC_DASHBOARD_BASE_SNAPSHOT": str(snapshot),
+           "WC_DASHBOARD_JSON_COPY": str(copy),
            "WC_DASHBOARD_HKJC_REPLACEMENT": "1"}
     return run_cmd([str(DASHBOARD_DEPLOY)], timeout=1800, env_overlay=env)
 
@@ -2332,6 +2380,14 @@ def run_postrace(state: dict, state_path: Path) -> int:
             ]
         )
         key = meeting_dir.name
+        if code != 0 and publication.UNVERIFIED in output:
+            # 收據唔可以事後補，再試都冇用：賽果照入庫，表現就唔計，只報一次。
+            record = state["meetings"].setdefault(key, {})
+            record["review_unverified"] = stamp()
+            log(f"results-db {key}: {store_meeting_results(meeting_dir)['stored']}")
+            save_state(state_path, state)
+            notify(f"⚠️ HKJC {key} 唔計入正式覆盤：搵唔到已核實嘅賽前發佈版本。賽果已照入庫。")
+            continue
         if code != 0:
             # Results not published yet is expected on the first morning poll.
             log(f"post-race pending {key}: exit={code}")

@@ -1,0 +1,146 @@
+"""I278：排程部署成功先有收據；後面一次失敗唔可以頂走已上板嗰份。"""
+from __future__ import annotations
+
+import json
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[5]
+sys.path.insert(0, str(ROOT / ".agents/skills/hkjc_racing/hkjc_daily_auto"))
+sys.path.insert(0, str(ROOT / ".agents/skills/shared_racing/race_reflector/scripts"))
+
+import hkjc_daily_schedule as schedule  # noqa: E402
+import unified_reflector_core as core  # noqa: E402
+from shared_wong_choi.dashboard_payload_digest import payload_digest  # noqa: E402
+
+MEETING = {"date": "2027-01-03", "venue": "ShaTin", "course": "ST", "url": "fixture"}
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    """真 `_run_prerace_impl`＋真封存；只有評分、部署同外部服務係假。`fail` 揀邊步失敗。"""
+    folder = tmp_path / "2027-01-03_ShaTin"
+    folder.mkdir()
+    for race in (1, 2):
+        (folder / f"01-03 Race {race} 排位表.md").write_text(f"時間: {12 + race}:00\n", encoding="utf-8")
+    now, fail, sent = {}, set(), []
+    monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
+    monkeypatch.setattr(schedule, "now_local", lambda: now["at"])
+    monkeypatch.setattr(schedule, "hk_today", lambda: date(2027, 1, 3))
+    monkeypatch.setattr(schedule, "meeting_dir_for", lambda *a, **k: folder)
+    monkeypatch.setattr(schedule, "capture_prerace_odds", lambda *a: {})
+    monkeypatch.setattr(schedule, "apply_model_blend", lambda *a: "off")
+    monkeypatch.setattr(schedule, "_shadow_deadline", lambda *a: 0)
+    monkeypatch.setattr(schedule, "step_exotic_shadow", lambda *a: None)
+    monkeypatch.setattr(schedule, "write_l200c_shadow", lambda *a: None)
+    monkeypatch.setattr(schedule, "remind_foreign_horses", lambda *a: None)
+    monkeypatch.setattr(schedule, "mirror_meeting", lambda *a: {"status": "ok", "copied": 0})
+    monkeypatch.setattr(schedule, "notify", lambda text, **k: sent.append(text) or True)
+    monkeypatch.setattr(schedule, "check_data_contract", lambda *a: ["dead-field"] if "contract" in fail else [])
+
+    def evidence(**_kwargs):
+        if "evidence" in fail:
+            raise ValueError("evidence")
+        return {}
+
+    def score(cmd, **_kwargs):
+        for race in (1, 2):
+            (folder / f"Race_{race}_Logic.json").write_text(json.dumps({"horses": {}, "run": now["at"].isoformat()}))
+            (folder / f"Race_{race}_Auto_Scoring.csv").write_text(f"race_number\n{race}\n")
+        return 0, "ok"
+
+    def deploy(*_dirs):
+        if "deploy" in fail:
+            return 1, "failed"
+        payload = {"meta": {"generated_at": "x"}, "races": {"2027-01-03|ShaTin": {"races_by_analyst": {
+            "Kelvin": [{"race_number": r, "horses": [{}]} for r in (1, 2)]}}}}
+        path = schedule.deployed_payload_path(folder)
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(payload))
+        if "rescored" in fail:
+            (folder / "Race_1_Logic.json").write_text("{}")
+        return 0, "" if "digest" in fail else f"WC_DASHBOARD_JSON_SHA256_V1: {payload_digest(payload)}"
+
+    monkeypatch.setattr(schedule, "record_prediction_decision_if_configured", evidence)
+    monkeypatch.setattr(schedule, "run_cmd", score)
+    monkeypatch.setattr(schedule, "publish_dashboard_meetings", deploy)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now["at"].astimezone(tz)
+
+    monkeypatch.setattr(schedule, "datetime", Clock)
+    state = {}
+
+    def go(clock, *steps):
+        now["at"] = datetime.fromisoformat(f"2027-01-03T{clock}:00+08:00")
+        fail.clear()
+        fail.update(steps)
+        return schedule._run_prerace_impl(state, tmp_path / "state.json", meeting=MEETING, force=True, collect_speedpro=False)
+
+    go.folder, go.state, go.sent, go.now = folder, state, sent, now
+    return go
+
+
+@pytest.mark.parametrize("step", ["contract", "evidence", "deploy"])
+def test_eleven_oclock_board_is_graded_when_noon_fails(run, step):
+    assert run("11:00") == schedule.EXIT_OK
+    board = core.select_prerace_snapshot(run.folder)[0]
+    assert run("12:00", step) != schedule.EXIT_OK
+    sealed = sorted(p.name for p in (run.folder / "Prediction_Snapshots").iterdir())
+    assert len(sealed) == 2 and board.name == sealed[0]
+    assert core.select_prerace_snapshot(run.folder)[0] == board
+    assert run("12:30") == schedule.EXIT_OK
+    assert core.select_prerace_snapshot(run.folder)[0] != board
+
+
+@pytest.mark.parametrize("problem", ["digest", "rescored"])
+def test_board_without_a_provable_receipt_is_not_a_success(run, problem):
+    assert run("11:00", problem) == schedule.EXIT_TEMPORARY
+    assert schedule._CONTROL_OUTCOME["reason"] == "publication_receipt_unverified"
+    record = run.state["meetings"]["2027-01-03|ShaTin"]
+    assert record["recovery_pending"] and "last_prerace_success" not in record
+    assert "收據未核實" in run.sent[-1]
+    assert core.select_prerace_snapshot(run.folder)[0] is None
+    assert not schedule.deployed_payload_path(run.folder).exists()
+
+
+def test_before_the_cutover_a_missing_receipt_only_logs(run, monkeypatch):
+    monkeypatch.setattr(schedule.publication, "RECEIPT_CUTOVER", date(2027, 2, 1))
+    assert run("11:00", "digest") == schedule.EXIT_OK
+    assert not any("收據" in text for text in run.sent)
+
+
+def test_deploy_is_asked_for_the_exact_payload_and_old_copies_are_removed(tmp_path, monkeypatch):
+    stale = schedule.deployed_payload_path(tmp_path)
+    stale.parent.mkdir()
+    stale.write_text("old")
+    monkeypatch.setattr(schedule, "build_dashboard_snapshot", lambda *a: tmp_path / "merged.json")
+    seen = []
+    monkeypatch.setattr(schedule, "run_cmd", lambda cmd, **k: seen.append((stale.exists(), k["env_overlay"])) or (0, ""))
+    assert schedule.publish_dashboard_meetings(tmp_path)[0] == 0
+    assert seen[0][0] is False and seen[0][1]["WC_DASHBOARD_JSON_COPY"] == str(stale)
+    assert 'cp "$JSON_OUT" "$WC_DASHBOARD_JSON_COPY"' in (ROOT / "Horse_Racing_Dashboard/deploy.sh").read_text()
+
+
+def test_unverified_day_stores_results_reports_once_and_stops_retrying(tmp_path, monkeypatch):
+    folder = tmp_path / "2027-01-03_ShaTin"
+    folder.mkdir()
+    (folder / "Race_1_Logic.json").write_text("{}")
+    sent, stored = [], []
+    monkeypatch.setattr(schedule, "HK_RACING", tmp_path)
+    monkeypatch.setattr(schedule, "hk_today", lambda: date(2027, 1, 4))
+    monkeypatch.setattr(schedule, "step_benter_stage2", lambda *a: None)
+    monkeypatch.setattr(schedule, "benter_retry_meetings", lambda: [])
+    monkeypatch.setattr(schedule, "run_cmd", lambda *a, **k: (1, f"❌ {schedule.publication.UNVERIFIED}：x"))
+    monkeypatch.setattr(schedule, "store_meeting_results", lambda m: stored.append(m) or {"stored": "ok"})
+    monkeypatch.setattr(schedule, "notify", lambda text, **k: sent.append(text) or True)
+    state = {"meetings": {}}
+    schedule.run_postrace(state, tmp_path / "state.json")
+    schedule.run_postrace(state, tmp_path / "state.json")
+    assert stored == [folder] and len(sent) == 1 and "唔計入正式覆盤" in sent[0]
+    assert schedule.pending_postrace_meetings(state=state) == []
