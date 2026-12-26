@@ -12,12 +12,12 @@ import hkjc_sealed_delta_forward as sealed
 def setup_race(tmp_path, monkeypatch, *, info=True, invalid=False):
     meeting = tmp_path / '2026-12-24_ShaTin'
     meeting.mkdir()
-    horses = {str(n): {'python_auto': {'ability_score_raw': raw, 'trial_score_delta': delta}}
+    horses = {str(n): {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw, 'trial_score_delta': delta}}
               for n, raw, delta in [(1, 60, 0), (2, 63, 2), (3, 55, 0), (4, 100, 0)]}
     if info:
         horses['2']['python_auto']['trial_score'] = 1
     logic = {'race_analysis': {'race_class': '第五班'}, 'horses': horses}
-    result = {'results': [{'horse_no': n, 'pos': p} for n, p in [(1, '2'), (2, '1'), (3, '3'), (4, '退出')]]}
+    result = {'results': [{'horse_no': n, 'horse_name': f'Horse{n}', 'pos': p} for n, p in [(1, '2'), (2, '1'), (3, '3'), (4, '退出')]]}
     monkeypatch.setattr(tracker, '_meetings', lambda *a: [meeting])
     monkeypatch.setattr(tracker, '_results_races', lambda *a: {'1': result})
     monkeypatch.setattr(sealed, 'is_excluded', lambda *a: False)

@@ -3,7 +3,7 @@ import re
 
 
 def result_position(pos):
-    match = re.fullmatch(r"(\d+)(?:\s+平頭馬)?", str(pos or "").strip())
+    match = re.fullmatch(r"(\d+)(?:\s+平頭馬|\s*DH)?", str(pos or "").strip(), re.IGNORECASE)
     return int(match.group(1)) if match and int(match.group(1)) >= 1 else None
 
 
@@ -103,3 +103,17 @@ def settlement_conflict(events, prefix=''):
         elif kind == prefix + 'result':
             last_result = i
     return last_error >= 0 and last_result <= last_error
+
+
+def validate_horse_identities(rows, horses):
+    def number(value):
+        text = str(value or '').strip()
+        return str(int(text)) if text.isdigit() else text
+    sealed = {number(n): h.get('horse_name') for n, h in horses.items()}
+    if reserve_substitution_field(rows, sealed):
+        raise ValueError('reserve substitution')
+    for row in rows:
+        n = number(row.get('horse_no', ''))
+        if n in sealed and (not sealed[n] or not row.get('horse_name') or
+                            normalize_horse_name(sealed[n]) != normalize_horse_name(row['horse_name'])):
+            raise ValueError('horse identity mismatch')

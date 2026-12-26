@@ -340,13 +340,13 @@ def compute_race_stats(picks: list, results: list, grades: dict) -> RaceStats:
     """Compute all hit rate metrics for a single race."""
     stats = RaceStats(race_num=0)
     stats.top_picks = picks
-    stats.actual_top3 = results[:3]
+    stats.actual_top3 = [r for r in results if 1 <= r[0] <= 3]
     stats.horse_grades = grades
     
     if not picks or not results:
         return stats
     
-    actual_top3_nums = {r[1] for r in results[:3]}
+    actual_top3_nums = {r[1] for r in stats.actual_top3}
     actual_1st = results[0][1] if results else None
     
     pick_nums = [p[1] for p in picks]
@@ -391,7 +391,7 @@ def compute_race_stats(picks: list, results: list, grades: dict) -> RaceStats:
             })
     
     # False Negatives: B or below but in top 3
-    for pos, num, name in results[:3]:
+    for pos, num, name in stats.actual_top3:
         grade = grades.get(num, '')
         if grade and grade not in ('S', 'S-', 'A+', 'A', 'A-'):
             if num not in set(p[1] for p in picks[:3]):

@@ -13,13 +13,13 @@ def _result(meeting, positions=('1', '2', '3', '退出')):
     path = meeting / '全日賽果.json'
     data = json.loads(path.read_text())
     for row in data['1']['results']:
-        row['horse_name'] = f"馬{row['horse_no']}"
+        row['horse_name'] = f"Horse{row['horse_no']}"
     path.write_text(json.dumps(data))
 
 
 def logic():
     return {'python_auto_model_blend': {'applied': True}, 'horses': {
-        str(n): {'horse_name': f'馬{n}', 'python_auto': {'ability_score_raw': raw,
+        str(n): {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw,
                   'model_blend_delta': delta, 'model_blend_p': p}}
         for n, raw, delta, p in [(1, 10, 2, .4), (2, 10, 0, .4), (3, 9, 0, .2), (4, 100, 0, .9)]}}
 
@@ -105,3 +105,20 @@ def test_null_result_position_is_not_displayed(tmp_path):
     _result(meeting, ('1', '2', '3', None))
     horses = {h['no']: h for h in feed.meeting_feed(meeting, '2026-12-24')['races'][0]['horses']}
     assert 'result_pos' not in horses['4']
+
+
+def test_outcome_counts_dead_heat_in_gold(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    data = setup(meeting)
+    data['horses']['5'] = {'horse_name': 'Horse5', 'python_auto': {'ability_score_raw': 8, 'model_blend_delta': 0, 'model_blend_p': .8}}
+    data['horses']['1']['python_auto']['model_blend_p'] = 0
+    data['horses']['2']['python_auto']['model_blend_p'] = .99
+    snap = next((meeting / 'Prediction_Snapshots').iterdir())
+    raw = json.dumps(data).encode()
+    (snap / 'Race_1_Logic.json').write_bytes(raw)
+    manifest = json.loads((snap / 'manifest.json').read_text())
+    next(f for f in manifest['files'] if f['name'] == 'Race_1_Logic.json')['sha256'] = hashlib.sha256(raw).hexdigest()
+    (snap / 'manifest.json').write_text(json.dumps(manifest))
+    _result(meeting, ('1 平頭馬', '1 平頭馬', '3', '4', '5'))
+    result = feed.meeting_feed(meeting, '2026-12-24')['races'][0]['metrics']['new']
+    assert result['champion'] and not result['gold']

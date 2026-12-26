@@ -508,9 +508,9 @@ def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | Non
     return extracted.resolve()
 
 
-def load_structured_results(platform: str, results_file: Path) -> dict[int, dict[str, Any]]:
+def load_structured_results(platform: str, results_file: Path, data=None) -> dict[int, dict[str, Any]]:
     if results_file.suffix.lower() == ".json":
-        data = json.loads(results_file.read_text(encoding="utf-8"))
+        data = data if data is not None else json.loads(results_file.read_text(encoding="utf-8"))
         if platform == "au":
             results: dict[int, dict[str, Any]] = {}
             event_meta = data.get("events") or {}
@@ -589,6 +589,7 @@ def load_structured_results(platform: str, results_file: Path) -> dict[int, dict
                 rows.append(
                     {
                         "placing": placing,
+                        "pos_text": pos_text,
                         "horse_no": horse_no,
                         "horse_name": str(row.get("horse_name") or "").strip(),
                         "margin": row.get("lbw"),
@@ -660,9 +661,9 @@ def placed_rows(actual_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """實際入位（名次 1–3）嘅馬，平頭全部計：並列第三有兩匹就係四匹。
 
     以前用 `actual_rows[:3]`，平頭第三會被任意截走一匹（2026-06-24 跑馬地 R8 由 Good 變 Pass 先發現）。
-    冇有效名次（全部 99）就退返頭三行。"""
+    冇有效名次就返回空列表。"""
     placed = [row for row in actual_rows if 1 <= int(row.get("placing") or 99) <= 3]
-    return placed if placed else actual_rows[:3]
+    return placed
 
 
 def scratched_numbers(race_result: dict[str, Any], prediction_list: list[dict[str, Any]]) -> set[int]:
@@ -753,8 +754,10 @@ def performance_label_from_rows(model_picks: list[dict[str, Any]], actual_top3: 
     # Delegates to the canonical shared ruler so reflector labels can never
     # drift from backtest/calibration labels.
     _add_sys_path(SHARED_ROOT.parents[1])
-    from eval_metrics import exclusive_label
+    from eval_metrics import exclusive_label, complete_top_three
 
+    if not complete_top_three(actual_top3):
+        return None
     actual_set = {row["horse_no"] for row in actual_top3}
     pick_nums = [row["horse_no"] for row in model_picks]
     top3_hits = sum(1 for horse_no in pick_nums[:3] if horse_no in actual_set)
@@ -987,6 +990,18 @@ def analyse_race_incidents(
     }
 
 
+def result_identities_match(platform, actual_rows, prediction_rows):
+    if platform != "hkjc":
+        return True
+    _add_sys_path(PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_daily_auto")
+    from hkjc_result_position import validate_horse_identities
+    try:
+        validate_horse_identities(actual_rows, {str(p["horse_no"]): p for p in prediction_rows})
+        return True
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
 def build_race_performances(
     platform: str,
     meeting_stats: dict[str, Any],
@@ -1006,7 +1021,13 @@ def build_race_performances(
             # 2026-10-23 Ballarat 得 2 場有賽果，報告就話 7 場 Miss。
             continue
         actual_top3 = placed_rows(actual_rows)
+        from eval_metrics import complete_top_three
+        if not complete_top_three(actual_top3):
+            continue
         prediction_list = prediction_rows.get(race_num, [])
+        identity_picks = prediction_list or [{'horse_no': n, 'horse_name': name} for _, n, name in race.get('top_picks', [])[:3]]
+        if not result_identities_match(platform, actual_rows, identity_picks):
+            continue
         prediction_map = {row["horse_no"]: row for row in prediction_list}
         scratched_horse_numbers = scratched_numbers(structured_results.get(race_num, {}), prediction_list)
         if scratched_horse_numbers and prediction_list:
@@ -1078,6 +1099,10 @@ def build_race_performances(
             for row in actual_top3
             if row["horse_no"] not in {pick["horse_no"] for pick in model_top3}
         ]
+        from eval_metrics import race_metrics
+        race_kpis = race_metrics([row["horse_no"] for row in model_top5],
+                                 [row["horse_no"] for row in actual_top3_view],
+                                 actual_pos={row["horse_no"]: row["placing"] for row in actual_top3_view})
         performances.append(
             RacePerformance(
                 race_num=race_num,
@@ -1090,7 +1115,7 @@ def build_race_performances(
                 top5_actual_top3_hits=len(top5_actual_top3_covered),
                 top5_actual_top3_covered=top5_actual_top3_covered,
                 top5_actual_top3_missed=top5_actual_top3_missed,
-                winner_in_model_top5=bool(actual_top3_view and actual_top3_view[0]["horse_no"] in top5_nums),
+                winner_in_model_top5=race_kpis["winner_in_top5"],
                 missed_actual_top3=missed_horses,
                 incident_analysis=incident_analysis,
             )
@@ -1174,7 +1199,7 @@ def extract_au_race_labels(details: list[dict[str, Any]]) -> dict[str, str]:
             key = f"{meeting_name} / R{race.get('race_num')}"
             label = performance_label_from_rows(
                 [{"horse_no": pick[1]} for pick in race.get("top_picks", [])[:4]],
-                [{"horse_no": row[1]} for row in race.get("actual_top3", [])[:3]],
+                [{"horse_no": row[1], "placing": row[0]} for row in race.get("actual_top3", [])],
             )
             labels[key] = label
     return labels
@@ -1187,7 +1212,7 @@ def extract_hkjc_race_labels(race_records: list[dict[str, Any]], model_name: str
         if not model:
             continue
         top4 = [{"horse_no": horse_no} for horse_no in model.get("picks", [])[:4]]
-        actual_top3 = [{"horse_no": horse_no} for horse_no, _pos in sorted((record.get("actual_pos") or {}).items(), key=lambda item: item[1])[:3]]
+        actual_top3 = [{"horse_no": horse_no, "placing": pos} for horse_no, pos in (record.get("actual_pos") or {}).items() if 1 <= pos <= 3]
         label = performance_label_from_rows(top4, actual_top3)
         labels[f"{Path(record.get('meeting', '')).name} / R{record.get('race')}"] = label
     return labels
@@ -1417,7 +1442,7 @@ def render_markdown_report(
         f"- Meeting: `{meeting_dir.name}`",
         f"- 評估版本: {evaluated_version or '目錄現行版本（未揀賽前快照）'}",
         f"- Reflected races: `{reflected_races}`",
-        *([f"- 未有賽果、唔計入表現: `{', '.join(str(r) for r in unresulted)}`"] if unresulted else []),
+        *([f"- 未能評估（賽果缺失、殘缺或身份不符）、唔計入表現: `{', '.join(str(r) for r in unresulted)}`"] if unresulted else []),
         f"- Results file: `{results_file.name}`",
         f"- Approval gate: **任何 improvement suggestion 只供審批，不會自動改 code / matrix。**",
         "",
@@ -1623,6 +1648,7 @@ def write_reflected_evaluation_summary(meeting_dir: Path, races: list[RacePerfor
         summary = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except (OSError, json.JSONDecodeError):
         summary = {}
+    from eval_metrics import race_metrics
     distribution = summarize_label_distribution(races)
     summary.update({
         "status": "reflected",
@@ -1638,7 +1664,9 @@ def write_reflected_evaluation_summary(meeting_dir: Path, races: list[RacePerfor
             "champion": sum(
                 1 for race in races
                 if race.model_top3 and race.actual_top3
-                and race.model_top3[0]["horse_no"] == race.actual_top3[0]["horse_no"]
+                and race_metrics([row["horse_no"] for row in race.model_top3],
+                                 [row["horse_no"] for row in race.actual_top3],
+                                 actual_pos={row["horse_no"]: row["placing"] for row in race.actual_top3})["champion"]
             ),
         },
         "race_labels": {str(race.race_num): race.label for race in races},

@@ -49,7 +49,7 @@ REPO = HERE.parents[3]
 SHARED = HERE.parent
 AU_SCRIPTS = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts"
 HKJC_SCRIPTS = REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
-for _p in (str(AU_SCRIPTS), str(SHARED), str(HERE), str(REPO)):
+for _p in (str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto"), str(AU_SCRIPTS), str(SHARED), str(HERE), str(REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -88,7 +88,8 @@ def eligible(races: list[dict], platform: str) -> list[dict]:
     """AU = `au_logloss_ruler.eligible`（乾淨語料起點 2026-08-05）；HKJC 同一套條件但冇起點。"""
     if platform == "au":
         return L.eligible(races)
-    out = [r for r in races if sum(x["pos"] <= 3 for x in r["rows"]) >= 3 and any(x["pos"] == 1 for x in r["rows"])]
+    from eval_metrics import complete_top_three
+    out = [r for r in races if complete_top_three([{'horse_no': x.get('n', i), 'placing': x['pos']} for i, x in enumerate(r['rows'], 1)])]
     return sorted(out, key=lambda r: (r["date"], r["meeting"], r["race"]))
 
 
@@ -312,7 +313,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     analysis_dir = snapshot
     manifest = Path(snapshot) / "manifest.json"
     snapshot_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest() if manifest.is_file() else None
-    results = core.load_structured_results(platform, Path(results_file))
+    raw_results = json.loads(Path(results_file).read_text(encoding="utf-8")) if platform == "hkjc" else None
+    results = core.load_structured_results(platform, Path(results_file), data=raw_results) if platform == "hkjc" else core.load_structured_results(platform, Path(results_file))
     preds = core.load_prediction_rows(analysis_dir, platform) if platform == "au" else None
     date_s = meeting_dir.name[:10]
     races = []
@@ -330,11 +332,26 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         else:
             scored = _hkjc_logic_rows(analysis_dir, race_num)
         # `ability` = 純引擎分（混合分只喺快照收據，見 `_blend_races`）
+        if platform == "hkjc":
+            from hkjc_result_position import normalize_horse_name, reserve_substitution_field
+            raw_rows = (raw_results.get(str(race_num)) or {}).get("results", [])
+            if reserve_substitution_field(raw_rows, {str(n): s["name"] for n, s in scored.items()}):
+                continue
+            try:
+                if any(not scored[n]["name"] or not actual[n].get("horse_name") or
+                       normalize_horse_name(scored[n]["name"]) != normalize_horse_name(actual[n]["horse_name"])
+                       for n in actual if n in scored):
+                    continue
+            except (TypeError, ValueError):
+                continue
         rows = [{"n": n, "name": s["name"], "ability": float(s["ability"]), "pos": int(actual[n]["placing"]),
                  "sp": _float(actual[n].get("odds")), "model_id": s["model_id"]}
                 for n, s in sorted(scored.items()) if n in actual]
         # 有結果但冇預測嘅馬 = 預測唔齊，成場唔要（唔好靜靜令 N 細咗）
         if len(rows) < 2 or len(rows) != len(actual):
+            continue
+        from eval_metrics import complete_top_three
+        if platform == "hkjc" and not complete_top_three(list(actual.values())):   # AU 會少 30 場、郁勝率：另外量完先套
             continue
         races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
                       "published_at": created.isoformat() if created else None,
