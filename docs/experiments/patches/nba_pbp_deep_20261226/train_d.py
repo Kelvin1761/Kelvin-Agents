@@ -1,5 +1,6 @@
-"""NBA 逐球深入（K207，未登記）。base＝底；shotq／rot／mate＝底加一組。讀 /content/nba.*.csv.gz，寫 /content/pred.csv.gz 同 /content/model.json。
-由 EXP-20261226-03 嘅 train_c.py 改成，淨係換咗特徵分組。
+"""NBA 逐球深入（K207，未登記）。base＝底；shotq／rot／mate＝底加一組。讀 /content/nba.*.csv.gz，寫 /content/pred.<組>.csv.gz 同 /content/model.<組>.json。
+由 EXP-20261226-03 嘅 train_c.py 改成，淨係換咗特徵分組。上載檔放唔落全部三組，分兩單（pack_d.py：shotq＋mate、rot）；
+呢度睇欄名認返今單有邊幾組，每組要齊欄。兩單各自練底（GPU 可能有尾差），judge5.py 只對確定性鍵，每組同自己嗰單嘅底比。
 逐季向前：測試季 t 用 t-2 或之前訓練、t-1 揀樹數同校準，再用 t-1 或之前重訓。冇賠率。"""
 import glob, json, os, time
 import numpy as np, pandas as pd, xgboost as xgb
@@ -7,7 +8,7 @@ from scipy.optimize import minimize
 from scipy.stats import nbinom
 
 T0, STATS = time.time(), ('PTS', 'REB', 'AST', 'FG3M')
-BASE_SET = 'keep'                    # 底用邊份舊逐球名單：keep（12 個）／full（23 個）／old（冇）。登記前照 EXP-20261226-03 判決定死
+BASE_SET = 'full'                    # EXP-20261226-03：底保留全部 23 個逐球特徵
 SMOKE, DEV = bool(os.environ.get('SMOKE')), os.environ.get('XDEV', 'cuda')
 ROOT = os.environ.get('NBA_ROOT', '/content')
 TESTS = [2026] if SMOKE else [2022, 2023, 2024, 2025, 2026]
@@ -15,7 +16,10 @@ EDGES = np.array([0, 6, 10, 14, 18, 21, 24, 27, 30, 33, 36, 39, 100])           
 YMAX = {'PTS': 90, 'REB': 40, 'AST': 32, 'FG3M': 18}
 
 t = pd.concat([pd.read_csv(f) for f in sorted(glob.glob(f'{ROOT}/nba.*.csv*'))], ignore_index=True)
-if not SMOKE and (len(t), t.shape[1], t.date.min(), t.date.max()) != (281354, 150, '2012-11-05', '2026-06-13'):      # 打包清單
+SIZE, CODE = dict(shotq=6, rot=9, mate=4), dict(shotq='_sq_', rot='_ro_', mate='_mt_')
+ARMS = [a for a in SIZE if any(CODE[a] in c for c in t)]
+TAG = '_'.join(ARMS)
+if not SMOKE and (len(t), t.shape[1], t.date.min(), t.date.max()) != (281354, 130 + sum(SIZE[a] for a in ARMS), '2012-11-05', '2026-06-13'):  # 打包清單
     raise ValueError(f'上載檔唔齊：{t.shape}')
 if t.isna().any().any():
     raise ValueError('有缺值，或者某個檔欄名唔同')
@@ -30,12 +34,12 @@ G = {'shot': ['z_rate_pb_' + k for k in ('rim', 'mid', 'three', 'asd', 'trans', 
      'chance': ['z_rate_pb_' + k for k in ('ast', 'tmpct', 'drc', 'orc', 'dchm')] + ['z_usage_pb_load'],           # 助攻／籃板機會、球權
      'rotation': [c for c in F if c.startswith('z_minutes_pb_')], 'opp': [c for c in F if c.startswith('z_opp_pb_')]}
 assert sorted(sum(G.values(), [])) == sorted(c for c in F if '_pb_' in c) and [len(v) for v in G.values()] == [6, 6, 6, 5]
-D3 = {'shotq': [c for c in F if '_sq_' in c], 'rot': [c for c in F if '_ro_' in c], 'mate': [c for c in F if '_mt_' in c]}      # 今次三組
-assert [len(v) for v in D3.values()] == [6, 9, 4]
+D3 = {a: [c for c in F if CODE[a] in c] for a in ARMS}                                                       # 今單有嘅組
+assert ARMS and all(len(D3[a]) == SIZE[a] for a in ARMS), {a: len(v) for a, v in D3.items()}
 DROP = {'full': [], 'keep': G['chance'] + G['opp'], 'old': sum(G.values(), [])}[BASE_SET] + sum(D3.values(), [])
 XX = {k: t[[c for c in F if c not in DROP or c in add]].astype('float32').copy() for k, add in {'base': [], **D3}.items()}
 X, season = None, t.season.to_numpy()                                              # X = 而家行緊嗰邊嘅特徵表
-assert [x.shape[1] - 102 - {'full': 23, 'keep': 12, 'old': 0}[BASE_SET] for x in XX.values()] == [0, 6, 9, 4]
+assert [x.shape[1] - 102 - {'full': 23, 'keep': 12, 'old': 0}[BASE_SET] for x in XX.values()] == [0, *(SIZE[a] for a in ARMS)]
 print(len(t), '行', len(F), '欄', sorted(set(season)), flush=True)
 BASE = dict(tree_method='hist', device=DEV, eta=.04, max_depth=6, min_child_weight=60, subsample=.7, colsample_bytree=.5, reg_lambda=5., seed=47, max_bin=128)
 
@@ -69,7 +73,10 @@ def calibrate(yv, mu, single=True):
         m = np.exp(q[0] + q[1] * lm)
         k = np.exp(np.clip(q[2] + q[3] * np.log(m), -3, 7))
         return -nbinom.logpmf(yv, k, k / (k + m)).mean() + 1e-4 * (q[3] ** 2)
-    return minimize(nll, [0., 1., 1.5, .3], method='Nelder-Mead', options=dict(maxiter=1500, xatol=1e-4, fatol=1e-7)).x
+    result = minimize(nll, [0., 1., 1.5, .3], method='Nelder-Mead', options=dict(maxiter=1500, xatol=1e-4, fatol=1e-7))
+    if not result.success or not np.isfinite(result.x).all() or not np.isfinite(result.fun):
+        raise ValueError(f'校準失敗: {result.message}')
+    return result.x
 
 
 def apply(q, mu):
@@ -144,5 +151,5 @@ for T in TESTS:
         rows.append(g)
         print(T, s, {k: round(float(g[f'nll_{k}'].mean()), 4) for k in D}, f'{time.time() - T0:.0f}s', flush=True)
     info[T] = note
-pd.concat(rows).to_csv(f'{ROOT}/pred.csv.gz', index=False, float_format='%.5g')
-json.dump(dict(info=info, base_set=BASE_SET, rows=len(t), columns=F, seconds=time.time() - T0), open(f'{ROOT}/model.json', 'w'), indent=1)
+pd.concat(rows).to_csv(f'{ROOT}/pred.{TAG}.csv.gz', index=False, float_format='%.5g')
+json.dump(dict(info=info, base_set=BASE_SET, arms=ARMS, rows=len(t), columns=F, seconds=time.time() - T0), open(f'{ROOT}/model.{TAG}.json', 'w'), indent=1)

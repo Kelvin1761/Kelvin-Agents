@@ -37,12 +37,13 @@ def ratio(prior, a, b):
     return prior[a].sum() / prior[b].sum()
 
 
-def rolling(d, key, spec, prior):
+def rolling(d, key, spec, prior, targets=None):
     d = order(d, key)
     out = {key: d[key], 'date': d.date}
     for name, (a, b, k, half) in spec.items():
         v = decay(d, key, [a, b], half)
-        out[name] = (v[:, 0] + k * ratio(prior, a, b)) / (v[:, 1] + k)
+        target = targets[name] if targets and name in targets else ratio(prior, a, b)
+        out[name] = (v[:, 0] + k * target) / (v[:, 1] + k)
     return pd.DataFrame(out)
 
 
@@ -55,8 +56,8 @@ def asof(g, state, key):
 
 def with_star(a, pairs, prior):
     """每場過往賽事：邊個係球權最高嘅隊友（只睇嗰場之前嘅球權），同佢同場同唔同場各有幾多分鐘、出手、助攻。"""
-    use = asof(a[['player_id', 'date', 'game_id', 'team_id']], rolling(a, 'player_id', {'use': ('load', 'tload', 200, 10)}, prior), 'player_id')
-    use['use'] = use.use.fillna(ratio(prior, 'load', 'tload'))
+    use = asof(a[['player_id', 'date', 'game_id', 'team_id']], rolling(a, 'player_id', {'use': ('load', 'tload', 200, 10)}, prior, {'use': .2}), 'player_id')
+    use['use'] = use.use.fillna(.2)
     m = a[['game_id', 'team_id', 'player_id']].merge(use[['game_id', 'team_id', 'player_id', 'use']].rename(columns={'player_id': 'mate_id'}), on=['game_id', 'team_id'])
     m = m[m.player_id != m.mate_id].sort_values(['game_id', 'player_id', 'use', 'mate_id'], ascending=[True, True, False, True], kind='stable')
     m = m.drop_duplicates(['game_id', 'player_id']).merge(pairs[['game_id', 'player_id', 'mate_id', 'sec', 'fga', 'ast']], on=['game_id', 'player_id', 'mate_id'], how='left')
@@ -67,14 +68,27 @@ def with_star(a, pairs, prior):
     return m.assign(off_fga=m.fga - m.on_fga, off_ast=m.ast - m.on_ast)
 
 
-def off_change(m, prior):
-    """嗰個隊友離場時每分鐘出手／助攻 減 在場時。"""
-    m = order(m, 'player_id')
-    out, base = {'player_id': m.player_id, 'date': m.date}, {}
+def validate_pairs(a, pairs):
+    if set(a.game_id) != set(pairs.game_id) or pairs.duplicated(['game_id', 'player_id', 'mate_id']).any():
+        raise ValueError('配搭場次遺失或者重複')
+    rev = pairs.rename(columns={'player_id': 'mate_id', 'mate_id': 'player_id', 'sec': 'reverse_sec'})
+    check = pairs.merge(rev[['game_id', 'player_id', 'mate_id', 'reverse_sec']], on=['game_id', 'player_id', 'mate_id'], how='left')
+    if check.reverse_sec.isna().any() or not np.allclose(check.sec, check.reverse_sec):
+        raise ValueError('配搭同場秒數唔對稱')
+    totals = pairs.groupby(['game_id', 'player_id'])[['sec', 'fga', 'ast']].sum()
+    expected = a.set_index(['game_id', 'player_id'])[['min', 'fga', 'ast']] * 4
+    if not np.allclose(totals.reindex(expected.index, fill_value=0).to_numpy(), expected.to_numpy()):
+        raise ValueError('配搭同場秒數、出手或助攻唔完整')
+
+
+def off_change(m, prior, key='pt'):
+    """嗰個隊友離場時每分鐘出手／助攻 減 在場時。按（球員, 球隊）分開衰減：換隊由零計起。"""
+    m = order(m, key)
+    out, base = {key: m[key], 'date': m.date}, {}
     for s in ('fga', 'ast'):
         on0 = ratio(prior, 'on_' + s, 'smin')
         gap = ratio(prior, 'off_' + s, 'off_min') - on0
-        v = decay(m, 'player_id', ['on_' + s, 'smin', 'off_' + s, 'off_min'], OFF_HALF)
+        v = decay(m, key, ['on_' + s, 'smin', 'off_' + s, 'off_min'], OFF_HALF)
         on = (v[:, 0] + 100 * on0) / (v[:, 1] + 100)
         out['z_rate_mt_d' + s] = (v[:, 2] + OFF_K * (on + gap)) / (v[:, 3] + OFF_K) - on
         base['z_rate_mt_d' + s] = gap
@@ -114,9 +128,11 @@ def same_position(a, g):
 
 
 def build(a, pairs, prior_season, rows, cut=None):
-    """rows = 要計特徵嘅 (date, player_id, team_id)；回傳同樣次序嘅特徵表同缺舊紀錄比例。"""
+    """rows = 要計特徵嘅 (date, player_id, team_id)；回傳同樣次序嘅特徵表、缺舊紀錄比例、喺今隊未有往績比例。
+    配搭三欄（star、dfga、dast）用 pt =（球員, 球隊）做 key：換隊後只睇新隊往績，未有就補上一季聯盟中性值。"""
     assert allowed(a.date).all() and allowed(rows.date).all(), '有唔准入表嘅日子'
-    a = a.assign(date=pd.to_datetime(a.date), one=1., mins=a['min'] / 60, extra=a.pts - a.xp, fom=a.fo / 60, q2m=a.q2 / 60, q3m=a.q3 / 60, q4m=a.q4 / 60)
+    a = a.assign(date=pd.to_datetime(a.date), one=1., mins=a['min'] / 60, extra=a.pts - a.xp, fom=a.fo / 60, q2m=a.q2 / 60, q3m=a.q3 / 60, q4m=a.q4 / 60,
+                 pt=a.player_id * 100 + a.team_id)                                   # 正式球隊編號 1–30
     if cut:
         a = a[a.date < cut]
     prior = a[a.yr == prior_season]
@@ -125,22 +141,25 @@ def build(a, pairs, prior_season, rows, cut=None):
     t = a.assign(deep=(a.box_min >= 10) * 1.).groupby(['game_id', 'team_id', 'date', 'yr'], as_index=False).deep.sum().assign(one=1.)
     tp = t[t.yr == prior_season]
     change, gap = off_change(m, mp)
-    g = rows[['date', 'player_id', 'team_id']].assign(date=pd.to_datetime(rows.date))
+    g = rows[['date', 'player_id', 'team_id']].assign(date=pd.to_datetime(rows.date), pt=rows.player_id * 100 + rows.team_id)
     f = pd.concat([asof(g, rolling(a, 'player_id', {**SHOT, **ROT}, prior), 'player_id')[[*SHOT, *ROT]], asof(g, trend(a), 'player_id')[['z_minutes_ro_trend']],
-                   asof(g, rolling(t, 'team_id', DEPTH, tp), 'team_id')[[*DEPTH]], asof(g, rolling(m, 'player_id', STAR, mp), 'player_id')[[*STAR]],
-                   asof(g, change, 'player_id')[[*gap]]], axis=1)
+                   asof(g, rolling(t, 'team_id', DEPTH, tp), 'team_id')[[*DEPTH]], asof(g, rolling(m, 'pt', STAR, mp), 'pt')[[*STAR]],
+                   asof(g, change, 'pt')[[*gap]]], axis=1)
     f['z_minutes_mt_samepos'] = same_position(a, g)
-    miss = f[[c for c in NEW if c != 'z_minutes_mt_samepos']].isna().any(axis=1).mean()
+    miss = f[[*SHOT, *ROT, 'z_minutes_ro_trend', *DEPTH]].isna().any(axis=1).mean()          # 按球員／球隊嘅欄：缺 = 冇舊逐球
+    fresh = f[[*STAR, *gap]].isna().any(axis=1).mean()                                      # 按（球員, 球隊）：缺 = 喺今隊未打過
     fill = {**{n: ratio(prior, v[0], v[1]) for n, v in {**SHOT, **ROT}.items()}, **{n: ratio(tp, v[0], v[1]) for n, v in DEPTH.items()},
             **{n: ratio(mp, v[0], v[1]) for n, v in STAR.items()}, **gap, 'z_minutes_ro_trend': 0., 'z_minutes_mt_samepos': np.nanmean(same_position(prior, prior))}
     f = f.fillna(fill)
     f['z_rate_sq_catch3'] -= fill['z_rate_sq_catch3']                                     # 急停標籤逐年多咗，要對上一季聯盟先跨季比得
-    return f[NEW], miss
+    return f[NEW], miss, fresh
 
 
 def load(agg, y):
     a = pd.concat([pd.read_parquet(agg / f'deep.{k}.parquet').assign(yr=k) for k in (y - 1, y)], ignore_index=True)
-    return a, pd.concat([pd.read_parquet(agg / f'pair.{k}.parquet') for k in (y - 1, y)], ignore_index=True)
+    pairs = pd.concat([pd.read_parquet(agg / f'pair.{k}.parquet') for k in (y - 1, y)], ignore_index=True)
+    validate_pairs(a, pairs)
+    return a, pairs
 
 
 if __name__ == '__main__':
@@ -149,13 +168,13 @@ if __name__ == '__main__':
     assert Y <= 2026
     a, pairs = load(AGG, Y)
     f = pd.read_csv(OLD / f'feat.{Y}.csv')
-    z, miss = build(a, pairs, Y - 1, f)
+    z, miss, fresh = build(a, pairs, Y - 1, f)
     if CHECK:
         for day in sys.argv[5:]:
             now = f[f.date == day]
             if now.empty:
                 raise SystemExit(f'{day} 冇賽事，核對唔到')
-            cut, _ = build(a, pairs, Y - 1, now, cut=day)
+            cut, _, _ = build(a, pairs, Y - 1, now, cut=day)
             bad = [c for c in NEW if not np.array_equal(cut[c].to_numpy(), z.loc[now.index, c].to_numpy())]
             print(day, len(now), '行', '逐格一樣' if not bad else f'唔同：{bad}', flush=True)
             if bad:
@@ -168,4 +187,4 @@ if __name__ == '__main__':
     dst = Path(sys.argv[3]); dst.mkdir(parents=True, exist_ok=True)
     out.to_csv(dst / f'feat.{Y}.csv', index=False, float_format='%.5g')
     shutil.copy(OLD / f'label.{Y}.csv', dst / f'label.{Y}.csv')
-    print(Y, len(out), out.shape[1], f'補中性 {miss:.4%}', '；最高同最低', {c: (round(z[c].min(), 3), round(z[c].max(), 3)) for c in NEW}, flush=True)
+    print(Y, len(out), out.shape[1], f'補中性 {miss:.4%}', f'；喺今隊未有往績（配搭補中性） {fresh:.4%}', '；最高同最低', {c: (round(z[c].min(), 3), round(z[c].max(), 3)) for c in NEW}, flush=True)

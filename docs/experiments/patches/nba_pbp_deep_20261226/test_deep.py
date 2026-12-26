@@ -113,22 +113,141 @@ def test_壞座標同壞距離唔會變特徵():
     assert q['距離缺值'] == .2 and q['距離壞值'] == pytest.approx(.6) and q['零呎跳投'] == .2 and q['座標壞值'] == .4
 
 
+# ---- 場次核對表：三張表聯集，每場 ok／excluded，唔靜靜消失、唔中止成季 ----
+def tables(gid, events=(), st=2, date='2024-01-10', home=H, ends=(1, 2, 3, 4), mins=None, names=None, starters=None, official=None):
+    """一場三張表。主隊 1–6、客隊 11–16；正選 1–5／11–15，官方預設正選 48 分鐘、後備 0。official = {球員: (出手, 入)}（多咗嘅舊第三格唔用）。"""
+    ids = [*range(1, 7), *range(11, 17)]
+    team = {p: home if p < 10 else A for p in ids}
+    rows = sorted([*events, *(ev(p, 0) for p in ends)], key=lambda x: (x['period'], -x['start_quarter_seconds_remaining']))
+    p = pd.DataFrame(rows).assign(game_id=gid, game_date=date, season_type=st)
+    p['game_play_number'] = range(len(p))
+    first = set(starters or [q for q in ids if q % 10 <= 5])
+    b = pd.DataFrame([dict(game_id=gid, season_type=st, athlete_id=q, athlete_display_name=(names or {}).get(q, f'P{q}'), team_id=team[q], starter=q in first,
+                           minutes=(mins or {}).get(q, 48. if q % 10 <= 5 else 0.), home_away='home' if q < 10 else 'away', game_date=date, athlete_position_abbreviation='PG',
+                           **dict(zip(deep.OFFICIAL, (official or {}).get(q, (0, 0, 0))))) for q in ids])
+    c = pd.DataFrame([dict(game_id=gid, season_type=st, team_id=t, game_date=date) for t in (home, A)])
+    return p, b, c
+
+
+def season_of(*games):
+    return [pd.concat(x, ignore_index=True) for x in zip(*games)]
+
+
+HEAVE = dict(dist=60., family='jump_shot', is_end_period_heave=True)
+
+
+def test_每種異常只剔嗰場_其他照入():
+    p1, b1, c1 = tables(1, [shot(1, 700, 1, True)], official={1: (1, 1, 0)})
+    p2, _, _ = tables(2)                                                                # 球員表同球隊表一齊缺（覆核第 1 項）
+    _, b3, c3 = tables(3)                                                               # 缺逐球
+    _, b4, _ = tables(4)                                                                # 球隊表缺、球員表有
+    games = [(p1, b1, c1), (p2, b1.iloc[:0], c1.iloc[:0]), (p1.iloc[:0], b3, c3), (tables(4)[0], b4, c1.iloc[:0]),
+             tables(5, st=deep.PLAYIN), tables(6, [sub(2, 600, 0, 6)]), tables(7, [sub(1, 600, 1, 6), sub(1, 500, 1, 6)]), tables(8, names={6: 'P1'}),
+             tables(9, [shot(1, 700, 1)]), tables(10, ends=(1, 2, 3)), tables(11, mins={6: 40., 1: 8.}), tables(12, home=31),
+             tables(13, [ev(4, 63)], ends=(1, 2, 3)), tables(14, mins={q: 53. for q in (1, 2, 3, 4, 5)}), tables(15, starters=[1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15])]
+    t, pairs, L, s = deep.run(*season_of(*games))
+    why = dict(zip(L.game_id, L.reason))
+    assert len(L) == 15 and L.game_id.is_unique                                         # 冇一場靜靜消失
+    assert why == {1: '', 2: '缺表', 3: '缺表', 4: '缺表', 5: '附加賽', 6: '換人ID0', 7: '陣容衝突', 8: '同場重複身份', 9: '官方出手對唔上',
+                   10: '缺節', 11: '官方分鐘對唔上', 12: '表演賽', 13: '截斷', 14: '缺節', 15: '正選唔係五人'}
+    assert L.set_index('game_id').detail[2] == '球員表、球隊表' and L.set_index('game_id').detail[3] == '逐球'
+    assert set(t.game_id) == set(pairs.game_id) == set(s.game_id) == {1} and (L.status == 'ok').sum() == 1
+    deepfeat.validate_pairs(t, pairs)
+
+
+def test_官方零分鐘但逐球有上陣仍保留():
+    t, _, L, _ = deep.run(*tables(1, [sub(4, 10, 1, 6)]))                               # 6 官方 0 分鐘、最後 10 秒先入
+    assert L.status.tolist() == ['ok'] and 6 in set(t.player_id) and 16 not in set(t.player_id)
+
+
+def test_個人出手以官方為準_超遠投():
+    one = [shot(1, 1, 1, **HEAVE)]
+    t, _, L, s = deep.run(*tables(1, one))                                              # 官方冇計：唔當出手（覆核第 4 項）
+    assert L.status.tolist() == ['ok'] and t.set_index('player_id').fga[1] == 0 and s.empty
+    t, _, L, s = deep.run(*tables(1, one, official={1: (1, 0, 1)}))                     # 官方有計：照計
+    assert L.status.tolist() == ['ok'] and t.set_index('player_id').fga[1] == 1 and len(s) == 1
+    _, _, L, _ = deep.run(*tables(1, [*one, shot(2, 1, 1, **HEAVE)], official={1: (1, 0, 1)}))   # 計一個唔計一個：解釋唔到，剔
+    assert L.reason.tolist() == ['官方出手對唔上']
+
+
 def test_期望表只睇上一季():
-    prev = frame([dict(shot_distance=2., is_made_shot=True, score_value=2)] * 3)
-    d = pd.DataFrame([shot(1, 700, 1), ev(1, 0), ev(4, 0)])
-    d['game_date'], d['game_play_number'] = pd.Timestamp('2024-01-10'), range(3)
-    box = pd.DataFrame([dict(game_id=1, athlete_id=p, team_id=H if p < 10 else A, starter=p % 10 < 6, minutes=20., home_away='home' if p < 10 else 'away',
-                             game_date=pd.Timestamp('2024-01-10'), athlete_position_abbreviation='PG') for p in (*range(1, 7), *range(11, 17))])
-    t, _ = deep.aggregate(d, box, prev)
-    assert t.set_index('player_id').xp[1] == 2. and t.pos.eq('G').all() and t.date.eq('2024-01-10').all()
+    prev = deep.shots(frame([dict(shot_distance=2., is_made_shot=True, score_value=2)] * 3))[deep.SHOT[2:]]
+    t, _, L, s = deep.run(*tables(1, [shot(1, 700, 1)], official={1: (1, 0, 0)}))
+    t = deep.with_xp(t, s, prev)
+    assert t.set_index('player_id').xp[1] == 2. and t.pos.eq('G').all() and t.date.eq('2024-01-10').all() and (t.box_min[t.player_id == 1] == 48).all()
 
 
-def test_全明星賽唔入往績(tmp_path, monkeypatch):
-    d = pd.DataFrame([{**BASE, 'team_id': t} for t in (0, 30, 31, 111353)])
-    assert deep.clean(d).team_id.tolist() == [0, 30]
-    box = pd.DataFrame([dict(game_id=1, athlete_id=t, team_id=t, minutes=20., game_date='2024-02-18') for t in (30, 31)])
-    monkeypatch.setattr(deep.pd, 'read_parquet', lambda path, columns: box if 'player_box' in str(path) else d)
-    assert deep.read_season(tmp_path, 2024)[1].team_id.tolist() == [30]
+def test_剔場上限只計常規賽():
+    row = lambda gid, st, status, reason: dict(game_id=gid, date='2024-01-10', season_type=st, status=status, reason=reason, detail='')    # noqa: E731
+    ok = [row(i, 2, 'ok', '') for i in range(97)]
+    side = [row(200 + i, 5, 'excluded', '附加賽') for i in range(10)] + [row(300 + i, 2, 'excluded', '表演賽') for i in range(5)] + [row(400 + i, 3, 'excluded', '缺節') for i in range(5)]
+    deep.cap(pd.DataFrame(ok + [row(100 + i, 2, 'excluded', '缺表') for i in range(3)] + side), 2024)           # 3/100：過
+    with pytest.raises(SystemExit, match='缺表'):
+        deep.cap(pd.DataFrame(ok[1:] + [row(100 + i, 2, 'excluded', '缺表') for i in range(4)] + side), 2024)   # 4/100：成季停並列原因
+
+
+def test_禁日唔入核對表(monkeypatch, tmp_path):
+    p, b, c = season_of(tables(1, date='2026-10-28'), tables(2, date='2026-11-02'), tables(3, date='2026-12-01'))
+    monkeypatch.setattr(deep, 'read', lambda path, cols: p if 'play_by_play' in str(path) else b if 'player_box' in str(path) else c)
+    assert deep.run(*deep.tables(tmp_path, 2027))[2].date.tolist() == ['2026-10-28']
+
+
+def test_舊季冇超遠投欄當冇(tmp_path):
+    pd.DataFrame(dict(game_id=[1])).to_parquet(tmp_path / 'x.parquet')
+    assert deep.read(tmp_path / 'x.parquet', ['game_id', 'is_end_period_heave']).is_end_period_heave.tolist() == [False]
+
+
+def test_單場空值只剔嗰場_唔中止成季():
+    ok = tables(1, [shot(1, 700, 1)], official={1: (1, 0)})
+    p2 = tables(2)[0]
+    p2.loc[0, 'period'] = np.nan                                                        # 覆核第 2 項：以前 replay() int(NaN) 中止成季
+    b3 = tables(3)[1].astype({'team_id': float})
+    b3.loc[0, 'team_id'] = np.nan
+    b4 = tables(4)[1].astype({'athlete_id': float})
+    b4.loc[0, 'athlete_id'] = np.nan
+    p5 = tables(5)[0]
+    p5['game_date'] = None                                                              # 逐球冇日期：留低入核對表，剔場
+    games = [ok, (p2, *tables(2)[1:]), (tables(3)[0], b3, tables(3)[2]), (tables(4)[0], b4, tables(4)[2]), (p5, *tables(5)[1:])]
+    x = season_of(*games)
+    t, _, L, _ = deep.run(deep.clean(x[0]), *x[1:])
+    assert dict(zip(L.game_id, L.reason)) == {1: '', 2: '缺值', 3: '缺值', 4: '缺值', 5: '缺值'}
+    assert set(t.game_id) == {1}
+    again = deep.run(deep.clean(x[0]), *x[1:])[2]                                       # 重跑：核對表一模一樣
+    pd.testing.assert_frame_equal(L, again)
+
+
+def test_表演賽缺表都係表演賽_唔計常規賽剔場():
+    p, b, c = tables(1, home=31)
+    L = deep.run(*season_of((p, b, c.iloc[:0]), tables(2)))[2]
+    assert dict(zip(L.game_id, L.reason)) == {1: '表演賽', 2: ''}                      # 覆核第 3 項：以前先報缺表
+    deep.cap(pd.concat([L] + [L[L.game_id == 2].assign(game_id=i) for i in range(3, 30)]), 2024)     # 1 場表演賽唔計：0% 過
+
+
+def test_同名球員只喺同隊先當重複身份():
+    _, _, L, _ = deep.run(*season_of(tables(1, names={11: 'P1'}), tables(2, names={2: 'P1'}), tables(3, names={16: 'P11'})))
+    assert dict(zip(L.game_id, L.reason)) == {1: '', 2: '同場重複身份', 3: '同場重複身份'}   # 覆核第 4 項：兩隊同名真人唔誤剔；同隊後備同名照剔
+    assert L.set_index('game_id').detail[2] == '[1, 2]'
+
+
+def test_接球三分分子分母同一套認法():
+    miss3 = shot(1, 700, 1, dist=26., family='jump_shot', text='misses 26-foot jumper')      # 射失三分文字冇寫：逐球靠距離認
+    t, _, L, s = deep.run(*tables(1, [miss3], official={1: (1, 0)}))
+    assert L.status.tolist() == ['ok']
+    t = deep.with_xp(t, s, s[deep.SHOT[2:]]).set_index('player_id')
+    assert t.three[1] == t.cs3[1] == 1 and (t.cs3 <= t.three).all()                       # 覆核第 5 項：唔再一邊官方一邊逐球
+
+
+def test_位置對照同底表一樣():
+    import ast
+    tree = ast.parse((HERE.parent / 'nba_player_distribution_20261224/build.py').read_text())
+    pos = next(n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'POS' for t in n.targets))
+    assert ast.literal_eval(pos.value) == deep.POS
+
+
+def test_剔場上限照印季後賽剔場(capsys):
+    row = lambda gid, st, status: dict(game_id=gid, date='2024-05-01', season_type=st, status=status, reason='' if status == 'ok' else '缺節', detail='')   # noqa: E731
+    deep.cap(pd.DataFrame([row(i, 2, 'ok') for i in range(10)] + [row(100 + i, 3, 'excluded') for i in range(4)] + [row(200, 3, 'ok')]), 2024)
+    assert '季後賽剔 4/5' in capsys.readouterr().out                                   # 覆核第 6 項：唔計上限（任務字面），但唔會靜靜
 
 
 # ---- 賽前特徵 ----
@@ -170,31 +289,31 @@ def corrupt(a, pairs, hit):
 
 def test_同日同未來唔入(data):
     a, pairs, rows = data
-    z, _ = deepfeat.build(a, pairs, 2023, rows)
+    z, *_ = deepfeat.build(a, pairs, 2023, rows)
     day = sorted(rows.date.unique())[12]
     now = rows.date == day
-    changed, _ = deepfeat.build(*corrupt(a, pairs, lambda x: x.date >= day), 2023, rows[now])
+    changed, *_ = deepfeat.build(*corrupt(a, pairs, lambda x: x.date >= day), 2023, rows[now])
     pd.testing.assert_frame_equal(changed, z[now], check_exact=True)              # 今場同之後點改都冇影響
-    before, _ = deepfeat.build(*corrupt(a, pairs, lambda x: (x.date < day) & (x.yr == 2024)), 2023, rows[now])
+    before, *_ = deepfeat.build(*corrupt(a, pairs, lambda x: (x.date < day) & (x.yr == 2024)), 2023, rows[now])
     assert (before.to_numpy() != z[now].to_numpy()).any(axis=0).all()              # 反證：改往績，每個特徵都郁
 
 
 def test_截止日重算逐項一樣(data):
     a, pairs, rows = data
-    z, _ = deepfeat.build(a, pairs, 2023, rows)
+    z, *_ = deepfeat.build(a, pairs, 2023, rows)
     for day in sorted(rows.date.unique())[1::6]:
         now = rows[rows.date == day]
-        cut, _ = deepfeat.build(a, pairs, 2023, now, cut=day)
+        cut, *_ = deepfeat.build(a, pairs, 2023, now, cut=day)
         pd.testing.assert_frame_equal(cut, z.loc[now.index], check_exact=True)
 
 
 def test_收縮目標同補值只用上一季(data):
     a, pairs, _ = data
     new = pd.DataFrame([dict(date='2024-02-01', player_id=99, team_id=99)])                        # 未見過嘅人同球隊
-    x, miss = deepfeat.build(a, pairs, 2023, new)
-    y, _ = deepfeat.build(*corrupt(a, pairs, lambda t: t.yr == 2024), 2023, new)
+    x, miss, fresh = deepfeat.build(a, pairs, 2023, new)
+    y, *_ = deepfeat.build(*corrupt(a, pairs, lambda t: t.yr == 2024), 2023, new)
     pd.testing.assert_frame_equal(x, y, check_exact=True)
-    assert miss == 1 and x.notna().all().all() and x.z_rate_sq_catch3[0] == 0
+    assert miss == fresh == 1 and x.notna().all().all() and x.z_rate_sq_catch3[0] == 0
 
 
 def test_最高球權隊友唔偷睇嗰場(data):
@@ -242,21 +361,30 @@ def test_禁日同禁欄(data):
 
 
 # ---- 判決 ----
-def preds(edge, seed=0, days=120):
-    """edge = {組: 每季每項嘅改善量（正 = 好咗）}。"""
+def raw(edge, seed=0, days=120):
+    """train_d.py 齊三組時嘅輸出格式（base、三組、s）。edge = {組: 每季每項嘅改善量（正 = 好咗）}。"""
     rng, rows = np.random.default_rng(seed), []
     for s in judge5.ROWS:
         for k in judge5.STATS:
             n = days * 5
             y, q = rng.integers(0, 2, n), rng.normal(0, .3, n)
             r = dict(game_id=s * 10000 + np.arange(n), player_id=1, stat=k, season=s, date=[f'{s}-{1 + d // 28:02d}-{1 + d % 28:02d}' for d in np.arange(n) // 5], y=y, MIN=20, em=20.)
-            for n_ in judge5.NAMES:
+            for n_ in ('base', *judge5.ARMS, 's'):
                 e = edge.get(n_, 0.)
                 e = e.get(s, e.get(k, 0.)) if isinstance(e, dict) else e
                 p = 1 / (1 + np.exp(-(q + (2 * y - 1) * e)))
-                r |= {f'p{j}_{n_}': p for j in range(3)} | {f'nll_{n_}': -np.log(np.where(y, p, 1 - p)), f'em_{n_}': 20.}
+                r |= {f'p{j}_{n_}': p for j in range(3)} | {f'nll_{n_}': -np.log(np.where(y, p, 1 - p))} | ({f'em_{n_}': 20.} if n_ in judge5.ARMS else {})
             rows.append(pd.DataFrame(r | {f'l{j}': 1 for j in range(3)}))
     return pd.concat(rows, ignore_index=True)
+
+
+def split(g):
+    """拆返兩單：up_a（shotq＋mate）、up_b（rot），第二單打亂次序。"""
+    return g.drop(columns=[c for c in g if c.endswith('_rot')]), g.drop(columns=[c for c in g if c.endswith(('_shotq', '_mate'))]).sample(frac=1, random_state=0)
+
+
+def preds(edge, seed=0, days=120):
+    return judge5.merge(split(raw(edge, seed, days)))
 
 
 def verdict(edge):
@@ -287,3 +415,161 @@ def test_唔齊就唔判():
     for bad in (g, pd.concat([g, g[:1]]), g.assign(p0_rot=np.nan), g.assign(p1_mate=1.5)):
         with pytest.raises(SystemExit):
             judge5.check(bad, smoke=bad is not g)
+
+
+def test_入球得分優先於文字():
+    s = deep.shots(frame([dict(shot_distance=25., is_made_shot=True, score_value=2, text='makes three point jumper')]))
+    assert not s.three.iloc[0] and s.pts.iloc[0] == 2
+
+
+def test_換人衝突必須拒絕():
+    with pytest.raises(ValueError):
+        play([sub(1, 600, 1, 6), sub(1, 500, 1, 6), ev(1, 0)])
+
+
+def test_判決同一球員場次四項一致():
+    g = preds({}, days=2)
+    g.loc[g.index[0], 'player_id'] = 999
+    with pytest.raises(SystemExit):
+        judge5.check(g, smoke=True)
+
+
+def test_校準失敗唔可用參數():
+    import ast
+    from types import SimpleNamespace
+    path = HERE / 'train_d.py'
+    node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'calibrate')
+    scope = {'np': np, 'minimize': lambda *a, **k: SimpleNamespace(success=False, x=np.array([0., 1., 1.5, .3]), fun=1., message='failed')}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), scope)
+    with pytest.raises(ValueError):
+        scope['calibrate'](np.array([1]), np.array([1.]))
+
+
+def test_判決共用分鐘必須一致():
+    g = preds({}, days=2)
+    g.loc[g.index[0], 'em_rot'] += 1
+    with pytest.raises(SystemExit):
+        judge5.check(g, smoke=True)
+
+
+def test_名單外出手或助攻必須拒絕():
+    for event in (shot(1, 700, 77), shot(1, 700, 1, True, assist=77)):
+        with pytest.raises(ValueError):
+            play([event, ev(1, 0)])
+
+
+def test_配搭出手助攻同場次完整性():
+    S, pairs, _ = play([shot(1, 700, 1, True, assist=2), ev(1, 0)])
+    a = pd.DataFrame([dict(game_id=1, player_id=p, **q) for p, q in S.items()])
+    pp = pd.DataFrame([dict(game_id=1, player_id=p, mate_id=m, sec=v[0], fga=v[1], ast=v[2]) for (p, m), v in pairs.items()])
+    deepfeat.validate_pairs(a, pp)
+    for col, player in [('fga', 1), ('ast', 2)]:
+        bad = pp.copy()
+        bad.loc[bad.player_id == player, col] = 0
+        with pytest.raises(ValueError):
+            deepfeat.validate_pairs(a, bad)
+    with pytest.raises(ValueError):
+        deepfeat.validate_pairs(a, pp.iloc[0:0])
+
+
+def test_零秒換人出手配搭對稱():
+    S, pairs, _ = play([ev(1, 0), ev(2, 0), ev(3, 0), sub(4, 0, 1, 6), shot(4, 0, 6)])
+    a = pd.DataFrame([dict(game_id=1, player_id=p, **q) for p, q in S.items()])
+    pp = pd.DataFrame([dict(game_id=1, player_id=p, mate_id=m, sec=v[0], fga=v[1], ast=v[2]) for (p, m), v in pairs.items()])
+    deepfeat.validate_pairs(a, pp)
+
+
+def test_底固定全部二十三項():
+    import ast
+    tree = ast.parse((HERE / 'train_d.py').read_text())
+    base = next(n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'BASE_SET' for t in n.targets))
+    assert ast.literal_eval(base.value) == 'full'
+
+
+def test_球權理論平手唔受聯盟浮點尾差影響():
+    rows = pd.DataFrame([dict(player_id=1, date=pd.Timestamp('2024-01-01'), game_id=1, load=20., tload=100.),
+                         dict(player_id=2, date=pd.Timestamp('2024-01-01'), game_id=1, load=2., tload=10.)])
+    prior = pd.DataFrame([dict(load=20.000000000000004, tload=100.)])
+    result = deepfeat.rolling(rows, 'player_id', {'use': ('load', 'tload', 200, 10)}, prior, {'use': .2})
+    assert result.use.iloc[0] == result.use.iloc[1]
+
+
+def test_主差改善但其他門檻失敗唔應顯示樣本分唔到():
+    assert judge5.verdict_label(False, (-.01, -.02, -.005, .001)) == '未過其他門檻'
+
+
+def test_第一節後備冇換入不能取代官方正選():
+    with pytest.raises(ValueError, match='正選'):
+        play([shot(1, 700, 6), ev(1, 0)])
+    assert play([shot(1, 700, 1), sub(1, 600, 1, 6), shot(1, 500, 6), ev(1, 0)])[0][6]['fga'] == 1
+
+
+def test_犯規離場只計指定犯數同時間邊界():
+    events = [foul(1, 600, 1), foul(1, 550, 1), foul(1, 500, 1), sub(1, 490, 1, 6), ev(1, 0)]
+    assert play(events)[0][1]['fo'] == 0
+    events = [foul(1, 600, 1), foul(1, 500, 1), sub(1, 470, 1, 6), ev(1, 0)]
+    assert play(events)[0][1]['fo'] == 470
+
+
+def test_上節犯規唔觸發因犯規離場():
+    events = [foul(1, 500, 1), foul(1, 300, 1), foul(1, 2, 1), ev(1, 0), sub(2, 710, 1, 6), ev(2, 0)]
+    S, _, _ = play(events)
+    assert S[1]['fo'] == 0
+
+
+# ---- 換隊、分包、合併 ----
+def test_換隊後配搭重計(data):
+    a, pairs, rows = data
+    r = rows[rows.player_id == 1].tail(1)
+    x, _, f0 = deepfeat.build(a, pairs, 2023, r)
+    y, _, f1 = deepfeat.build(a, pairs, 2023, r.assign(team_id=A))
+    assert f0 == 0 and f1 == 1                                                          # 新隊未有往績
+    for c in ('z_minutes_mt_star', 'z_rate_mt_dfga', 'z_rate_mt_dast', 'z_minutes_mt_samepos'):
+        assert x[c].iloc[0] != y[c].iloc[0], c
+    pd.testing.assert_frame_equal(x[[*deepfeat.SHOT, *deepfeat.ROT]], y[[*deepfeat.SHOT, *deepfeat.ROT]])     # 個人往績唔跟隊
+
+
+def small_table(path, years=(2023, 2024)):
+    for y in years:
+        f = pd.DataFrame([dict(game_id=y * 10 + i, date=f'{y}-01-1{i}', player_id=i, team_id=1, z_minutes_s=20.123456, z_rate_s_pts=.512341, **{c: .1234567 for c in deepfeat.NEW})
+                          for i in range(3)])
+        f.to_csv(path / f'feat.{y}.csv', index=False)
+        pd.DataFrame([dict(game_id=g, player_id=p, stat=s, y=k) for g, p in zip(f.game_id, f.player_id)
+                      for k, s in enumerate(['MIN', 'PTS', 'REB', 'AST', 'FG3M'])]).to_csv(path / f'label.{y}.csv', index=False)
+
+
+def test_分包有齊底同指定組_唔截季(tmp_path, monkeypatch):
+    import gzip, pack_d
+    small_table(tmp_path)
+    pack_d.pack(tmp_path, tmp_path / 'a', ['shotq', 'mate'])
+    with gzip.open(tmp_path / 'a/nba.00.csv.gz', 'rt') as s:
+        got = pd.read_csv(s)
+    assert len(got) == 6 and 'stat' not in got and got.y.eq('0|1|2|3|4').all() and sorted(got.date)[0] == '2023-01-10'
+    assert {c for c in got if c.startswith('z_')} == {'z_minutes_s', 'z_rate_s_pts', *deepfeat.GROUPS['shotq'], *deepfeat.GROUPS['mate']}
+    assert got.z_rate_s_pts.eq(.51234).all() and got.z_rate_sq_xpts.eq(.123).all()       # 格式照舊 pack.py
+    monkeypatch.setattr(pack_d, 'FILES', 1)
+    monkeypatch.setattr(pack_d, 'CAP', 300)
+    with pytest.raises(SystemExit, match='唔截季'):
+        pack_d.pack(tmp_path, tmp_path / 'b', ['rot'])
+    assert not (tmp_path / 'b').exists()
+
+
+def test_判決合併分單預測_每組同自己嗰單嘅底比():
+    g = raw({})
+    one, two = split(g)
+    m = judge5.merge([one, two])
+    judge5.check(m, smoke=True)
+    want = g.sort_values(['game_id', 'player_id', 'stat'], kind='stable').reset_index(drop=True)
+    for a in judge5.ARMS:                                                               # 正常：每組帶住自己嗰單嘅底，數一格唔變
+        assert np.array_equal(m[f'p0_{a}'], want[f'p0_{a}']) and np.array_equal(m[f'nll_base_{a}'], want.nll_base) and np.array_equal(m[f'em_base_{a}'], want.em)
+    # GPU 尾差（覆核第 1 項）：rot 單嘅底同 up_a 單差 1e-5，照合併，rot 用自己嗰單嘅底
+    two = two.assign(p0_base=two.p0_base + 1e-5, em=two.em + 1e-5)
+    m = judge5.merge([one, two])
+    judge5.check(m, smoke=True)
+    assert np.allclose(m.p0_base_rot - m.p0_base_shotq, 1e-5) and m.p0_base_mate.equals(m.p0_base_shotq)
+    for bad in ([one, one], [one, two.assign(p0_shotq=.5)], [one]):                    # 組重疊、同一組兩單都有、三組唔齊
+        with pytest.raises(SystemExit):
+            judge5.merge(bad)
+    for bad in (two.assign(l0=two.l0 + (two.index == two.index[0])), two.iloc[1:], pd.concat([two, two.iloc[:1]])):   # 線唔同、少行、重複行
+        with pytest.raises(SystemExit):
+            judge5.merge([one, bad])

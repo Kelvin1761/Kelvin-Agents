@@ -1,7 +1,11 @@
-"""NBA 逐球深入：逐球記錄 → 每個球員每場一行＋每對隊友每場一行（賽後數，只准用嚟計之後日子嘅特徵）。
-deep.py <公開檔資料夾> <輸出夾> <季>          寫 deep.<季>.parquet、pair.<季>.parquet
+"""NBA 逐球深入：三張公開表（逐球、球員、球隊）→ 場次核對表 → 只用 ok 場砌每個球員每場一行＋每對隊友每場一行（賽後數，只准用嚟計之後日子嘅特徵）。
+deep.py <公開檔資料夾> <輸出夾> <季>          寫 games.<季>.csv、shot.<季>.parquet；唔係第一季（2011）再寫 deep.<季>.parquet、pair.<季>.parquet
+                                              （期望表讀上一季 ok 場嘅 shot.<季-1>.parquet，所以要由 2011 順住跑）
 deep.py --quality <公開檔資料夾> <季> [<季>…]  逐季報出手距離缺值同壞值
-由 EXP-20261225-01 嘅 pbp.py 改成：落場重砌方法一樣，加出手質素、輪換形狀、同隊配搭。唔讀任何讓分／賠率欄。"""
+run() 係唯一入口：每季只行一次，上一季聯盟期望表用返佢自己行 run() 留低嘅 ok 場出手。三張表用場次 ID 聯集，每場一行 ok／excluded 同原因；
+單場出事只剔嗰場，常規賽剔場多過 3% 先成季停。個人出手、命中以官方 box score 為準，逐球只提供位置、時間同配搭；
+「三分入面接球比例」分子分母都用逐球（同一套三分認法），唔會一邊官方一邊逐球。
+由 EXP-20261225-01 嘅 pbp.py 改成；唔讀任何讓分／賠率欄。"""
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -10,18 +14,34 @@ import numpy as np, pandas as pd
 BANNED = {'game_spread', 'home_team_spread', 'home_favorite', 'game_spread_available'}
 HOLDOUT, LAST = ('2026-10-29', '2026-11-01', '2026-11-02', '2026-11-03'), '2026-11-30'       # 四日同 LAST 之後都唔准入表（同 dev_inventory 一樣，有測試核對）
 FLAGS = ['is_field_goal', 'is_made_shot', 'is_free_throw', 'is_substitution', 'is_technical', 'is_pullup', 'is_step_back', 'is_fadeaway', 'is_turnaround',
-         'is_driving', 'is_floater', 'is_running', 'is_cutting', 'is_putback', 'is_tip', 'is_blocked', 'is_and_one']
+         'is_driving', 'is_floater', 'is_running', 'is_cutting', 'is_putback', 'is_tip', 'is_blocked', 'is_and_one', 'is_end_period_heave']
 IDS = ['team_id', 'athlete_id_1', 'athlete_id_2', 'sub_in_player_id', 'sub_out_player_id', 'shooter_player_id', 'assist_player_id', 'rebound_player_id', 'turnover_player_id', 'foul_player_id']
-COLS = ['game_id', 'game_date', 'game_play_number', 'period', 'start_quarter_seconds_remaining', 'home_score', 'away_score', 'shot_distance', 'coordinate_y', 'shot_family', 'score_value',
-        'ft_number', 'ft_trip_kind', 'foul_class', 'text', *FLAGS, *IDS]
-BOX = ['game_id', 'athlete_id', 'team_id', 'starter', 'minutes', 'home_away', 'game_date', 'athlete_position_abbreviation']
-assert not BANNED & {*COLS, *BOX}
+COLS = ['game_id', 'game_date', 'season_type', 'game_play_number', 'period', 'start_quarter_seconds_remaining', 'home_score', 'away_score', 'shot_distance', 'coordinate_y',
+        'shot_family', 'score_value', 'ft_number', 'ft_trip_kind', 'foul_class', 'text', *FLAGS, *IDS]
+OPTIONAL = {'is_end_period_heave'}                           # 舊季冇呢欄就當冇超遠投；對唔上官方嘅場照剔，唔會靜靜計錯
+OFFICIAL = ['field_goals_attempted', 'field_goals_made']
+BOX = ['game_id', 'season_type', 'athlete_id', 'athlete_display_name', 'team_id', 'starter', 'minutes', 'home_away', 'game_date', 'athlete_position_abbreviation', *OFFICIAL]
+TEAM = ['game_id', 'season_type', 'team_id', 'game_date']
+assert not BANNED & {*COLS, *BOX, *TEAM}
 PERSONAL = {'shooting', 'shooting_block', 'personal', 'blocking', 'offensive', 'charge', 'loose_ball', 'take', 'transition_take', 'flagrant_1', 'flagrant_2',
             'away_from_play', 'inbound', 'clear_path', 'double_personal'}                      # 技術犯規唔計落個人犯規
-CLUBS = 30                                                   # 正式球隊編號 1–30（2012–2026 季逐季核對過）；其餘係全明星／新秀表演賽，唔入往績
+CLUBS = 30                                                   # 正式球隊編號 1–30；其餘係全明星／新秀表演賽
+REGULAR, PLAYOFF, PLAYIN = 2, 3, 5                           # ESPN season_type：常規賽、季後賽、附加賽
+CAP = .03                                                    # 每季常規賽剔場上限
+NONREG = {'附加賽', '非常規賽', '表演賽'}                      # 呢啲原因唔計入常規賽剔場率（缺表、缺值照計）
+MINGAP = 12                                                  # 重砌分鐘同官方差多過一節 = 節內事件遺失或者身份錯，剔場
+FIRST = 2011                                                 # 最早一季：只做下一季期望表，冇上一季可比
+SHOT = ['game_id', 'who', 'three', 'bin', 'kind', 'pts']
 BIG, QUICK = 15, 30                                          # 大比數分差；犯規後幾多秒內被換出先當「因犯規離場」
-KEY = ('min', 'q1', 'q2', 'q3', 'q4', 'up', 'dn', 'fo', 'pf', 'fga', 'made', 'pts', 'xp', 'three', 'cs3', 'blk', 'a1', 'fd', 'ast', 'load', 'tload')
-POS = dict(PG='G', SG='G', G='G', SF='F', PF='F', F='F', GF='F', FC='F', C='C')
+KEY = ('min', 'q1', 'q2', 'q3', 'q4', 'up', 'dn', 'fo', 'pf', 'fga', 'made', 'blk', 'a1', 'fd', 'ast', 'load', 'tload')
+POS = dict(PG='G', SG='G', G='G', SF='F', PF='F', F='F', GF='F', FC='C', C='C')      # 同底表 build.py 一樣（有測試核對）；唔知位置 = 缺
+
+
+class Bad(ValueError):
+    """單場異常：只剔嗰場同記原因，唔中止成季。其他錯誤（程式錯）照樣中止。"""
+    def __init__(self, reason, detail=''):
+        super().__init__(f'{reason}：{detail}')
+        self.reason, self.detail = reason, str(detail)
 
 
 def allowed(dates):
@@ -29,29 +49,39 @@ def allowed(dates):
     return ~d.isin(pd.to_datetime(list(HOLDOUT))) & (d <= pd.Timestamp(LAST))
 
 
+def read(path, cols):
+    import pyarrow.parquet as pq
+    have = set(pq.read_schema(path).names)
+    d = pd.read_parquet(path, columns=[c for c in cols if c in have or c not in OPTIONAL])
+    return d.assign(**{c: False for c in OPTIONAL & (set(cols) - have)})
+
+
 def clean(d):
-    d = d[allowed(d.game_date)].copy()
+    d = d[allowed(d.game_date) | d.game_date.isna()].copy()                    # 冇日期嘅行留低，喺 game() 剔場，唔會靜靜少一行
     d[FLAGS] = d[FLAGS].astype('boolean').fillna(False).astype(bool)
     d[IDS] = d[IDS].fillna(0).astype('int64')
-    return d[d.team_id <= CLUBS]
+    return d
 
 
-def read_season(src, y):
-    d = clean(pd.read_parquet(Path(src) / f'pbp/play_by_play_{y}.parquet', columns=COLS))
-    b = pd.read_parquet(Path(src) / f'player/player_box_{y}.parquet', columns=BOX)
-    b = b[(b.minutes.fillna(0) > 0) & (b.team_id <= CLUBS) & allowed(b.game_date)].drop_duplicates(['game_id', 'athlete_id'])
-    return d, b
+def tables(src, y):
+    """讀三張表；任何一張表有一行落喺禁日，成場三張表喺呢度先去走（唔准入任何表，包括核對表）。"""
+    src = Path(src)
+    x = [read(src / f'pbp/play_by_play_{y}.parquet', COLS), read(src / f'player/player_box_{y}.parquet', BOX), read(src / f'team/team_box_{y}.parquet', TEAM)]
+    ban = pd.concat([d.game_id[d.game_date.notna() & ~allowed(d.game_date)] for d in x])
+    p, b, c = (d[~d.game_id.isin(ban)] for d in x)
+    return clean(p), b, c
 
 
 def shots(d):
     """每次出手：係咪三分、點樣出手、距離格。壞距離（缺值、負數、長過場、「0 呎跳投」）自成一格，唔估。
     三分：射入有得分做準；射失好多只寫「27-foot step back jumpshot」，所以要用距離同底角位置補認，唔係射失三分會當咗中距離。"""
     f = d[d.is_field_goal].copy()
+    f['who'] = f.shooter_player_id.where(f.shooter_player_id != 0, f.athlete_id_1)
     text = f.text.fillna('')
     dist = f.shot_distance.where(f.shot_distance.between(0, 94))
     f['bad'] = dist.isna() | ((dist == 0) & (f.shot_family == 'jump_shot'))
     far = (dist >= 24) | ((dist >= 22) & f.coordinate_y.abs().between(22, 25))                 # 座標壞值（正負 2 億）過唔到 between
-    says3 = text.str.contains('three point|3-pt|3pt', case=False) | (f.score_value == 3)
+    says3 = (f.score_value == 3) | (~f.is_made_shot & text.str.contains('three point|3-pt|3pt', case=False))
     says2 = ~says3 & (f.is_made_shot | text.str.contains('two point', case=False))
     f['three'] = says3 | (~says2 & far)
     f['kind'] = np.select([f.is_putback | f.is_tip | (f.shot_family == 'tip'), f.is_pullup | f.is_step_back | f.is_fadeaway | f.is_turnaround,
@@ -79,7 +109,7 @@ def expected(s, table):
 
 def replay(rows, team, starters, home):
     """一場。rows = 逐球（次序已排好）；team = {球員: 球隊}；starters = {球隊: [正選]}；home = 主隊。
-    回傳 (球員數, 每對隊友 [同場秒, 出手, 助攻], 每隊 [大比數領先秒, 落後秒])。"""
+    回傳 (球員數, 每對隊友 [同場秒, 出手, 助攻], 每隊 [大比數領先秒, 落後秒])。陣容矛盾 raise Bad。"""
     S, pair, game = {p: dict.fromkeys(KEY, 0.) for p in team}, defaultdict(lambda: [0., 0., 0.]), {t: [0., 0.] for t in starters}
     prev, fouls, last, sitting = dict(starters), defaultdict(int), {}, set()
     on = {}
@@ -107,6 +137,7 @@ def replay(rows, team, starters, home):
         for b in on[team[a]]:
             if a != b:
                 pair[a, b][j] += 1
+                pair[b, a]  # 零秒出手都要有反方向紀錄
 
     byper = defaultdict(list)
     for x in rows:
@@ -127,8 +158,12 @@ def replay(rows, team, starters, home):
                         start.append(a)
         on = {}
         for t in prev:
-            mine = [a for a in start if team[a] == t][:5]
-            on[t] = set(mine + [a for a in prev[t] if a not in mine and a not in came][:5 - len(mine)])
+            mine = [a for a in start if team[a] == t]
+            if per == 1 and not set(mine) <= set(prev[t]):
+                raise Bad('正選矛盾', '第一節動作同官方正選矛盾')
+            on[t] = set(prev[t]) if per == 1 else set(mine + [a for a in prev[t] if a not in mine and a not in came][:5 - len(mine)])
+            if len(on[t]) != 5 or len(mine) > 5:
+                raise Bad('陣容衝突', f'第 {per} 節開節陣容唔足五人')
             sitting -= on[t]
         if per > 2:
             sitting = set()
@@ -142,23 +177,28 @@ def replay(rows, team, starters, home):
             at = (per - 1) * 720 + L - clock
             if x['is_substitution']:
                 o, i = x['sub_out_player_id'], x['sub_in_player_id']
-                if o in team:
-                    on[team[o]].discard(o)
-                    if per <= 2 and fouls[o] > per and at - last[o] <= QUICK:   # 第一節兩犯、第二節三犯
-                        sitting.add(o)
-                if i in team:
-                    on[team[i]].add(i); sitting.discard(i)
+                if not o or not i:
+                    raise Bad('換人ID0', f'第 {per} 節 {o} -> {i}')
+                if o not in team or i not in team or team[o] != team[i] or o not in on[team[o]] or i in on[team[i]]:
+                    raise Bad('陣容衝突', f'第 {per} 節換人 {o} -> {i}')
+                on[team[o]].discard(o)
+                if per <= 2 and fouls[o] == per + 1 and last[o][0] == per and at - last[o][1] <= QUICK:   # 第一節兩犯、第二節三犯
+                    sitting.add(o)
+                on[team[i]].add(i); sitting.discard(i)
                 continue
             if x['foul_class'] in PERSONAL:
                 for a in {x['foul_player_id'], x['athlete_id_2'] if x['foul_class'] == 'double_personal' else 0}:
                     if a in team:
-                        S[a]['pf'] += 1; fouls[a] += 1; last[a] = at
+                        S[a]['pf'] += 1; fouls[a] += 1; last[a] = (per, at)
             p = x['shooter_player_id'] or x['athlete_id_1']
-            if x['is_field_goal'] and p in team:
+            if x['is_field_goal'] and (p not in team or (x['assist_player_id'] and x['assist_player_id'] not in team)):
+                raise Bad('名單外球員', f'第 {per} 節出手 {p}／助攻 {x["assist_player_id"]}')
+            if x['is_field_goal']:
+                if p not in on[team[p]] or (x['is_made_shot'] and x['assist_player_id'] in team and x['assist_player_id'] not in on[team[p]]):
+                    raise Bad('陣容衝突', f'第 {per} 節出手或助攻球員唔在場')
                 q, made = S[p], x['is_made_shot']
                 count(p, 'fga', 1)
-                q['load'] += 1; q['made'] += made; q['pts'] += x['pts']; q['xp'] += x['xp']; q['three'] += x['three']
-                q['cs3'] += x['three'] and x['kind'] == 'catch'; q['blk'] += x['is_blocked']; q['a1'] += made and x['is_and_one']
+                q['load'] += 1; q['made'] += made; q['blk'] += x['is_blocked']; q['a1'] += made and x['is_and_one']
                 a = x['assist_player_id']
                 if made and a in team and team[a] == team[p]:
                     count(a, 'ast', 2)
@@ -180,25 +220,118 @@ def replay(rows, team, starters, home):
     return S, pair, game
 
 
-def aggregate(d, box, prev):
-    """d、box = 今季；prev = 上一季逐球（只用嚟砌聯盟表）。"""
-    s = shots(d)
-    s['xp'] = expected(s, league_table(shots(prev)))
-    d = d.join(s[['three', 'kind', 'pts', 'xp']])
-    boxes, out, pairs = dict(tuple(box.groupby('game_id'))), [], []
-    for gid, g in d.sort_values(['game_id', 'period', 'game_play_number'], kind='stable').groupby('game_id', sort=False):
-        b = boxes.get(gid)
-        if b is None or b.team_id.nunique() != 2:
-            continue
-        team = dict(zip(b.athlete_id.astype(int), b.team_id.astype(int)))
-        first = b[b.starter.astype('boolean').fillna(False).astype(bool)]
-        starters = {int(t): first.athlete_id[first.team_id == t].astype(int).tolist() for t in b.team_id.unique()}
-        S, pr, big = replay(g.to_dict('records'), team, starters, int(b.team_id[b.home_away == 'home'].iloc[0]))
-        info = {int(a): (float(m), POS.get(p, '')) for a, m, p in zip(b.athlete_id, b.minutes, b.athlete_position_abbreviation)}
-        head = dict(game_id=int(gid), date=str(pd.Timestamp(b.game_date.iloc[0]).date()))
-        out += [dict(head, player_id=a, team_id=team[a], pos=info[a][1], box_min=info[a][0], **q, g_up=big[team[a]][0], g_dn=big[team[a]][1]) for a, q in S.items()]
-        pairs += [dict(head, player_id=a, mate_id=m, sec=v[0], fga=v[1], ast=v[2]) for (a, m), v in pr.items()]
-    return pd.DataFrame(out), pd.DataFrame(pairs)
+def coverage(g, box):
+    """缺節、截斷、官方分鐘顯示有加時但逐球冇。"""
+    periods = sorted(g.period.dropna().astype(int).unique())
+    if not periods or periods != list(range(1, max(4, periods[-1]) + 1)):
+        raise Bad('缺節', periods)
+    # 官方分鐘四捨五入，兩隊每人誤差合計通常遠少過半節。
+    if (box.groupby('team_id').minutes.sum() > 240 + 25 * (periods[-1] - 4) + 12.5).any():
+        raise Bad('缺節', '官方分鐘顯示有加時')
+    ends = g.groupby('period').start_quarter_seconds_remaining.min()
+    if ends.isna().any() or (ends > 0).any():
+        raise Bad('截斷', ends[ends.isna() | (ends > 0)].to_dict())
+
+
+def reconcile(g, b):
+    """個人出手同命中以官方為準。逐球多咗嘅出手只接受一個解釋：嗰個人射失嘅節尾超遠投官方冇計（佢全部射失超遠投一齊唔計）。
+    其他差異（包括節內事件大量遺失）一律剔場。回傳將唔計嘅超遠投改成非出手嘅逐球。"""
+    f = g[g.is_field_goal]
+    who = f.shooter_player_id.where(f.shooter_player_id != 0, f.athlete_id_1)
+    off = b.set_index(b.athlete_id.astype(int))
+    if not who.isin(off.index).all():
+        raise Bad('名單外球員', sorted(set(who) - set(off.index)))
+    n, made, heave = (who[m].value_counts().reindex(off.index, fill_value=0) for m in (f.is_field_goal, f.is_made_shot, f.is_end_period_heave & ~f.is_made_shot))
+    gap = n - off.field_goals_attempted
+    bad = ~((gap == 0) | (gap == heave)) | (made != off.field_goals_made)
+    if bad.any():
+        raise Bad('官方出手對唔上', '；'.join(f'{a} 逐球 {n[a]}/{made[a]} 官方 {off.field_goals_attempted[a]:g}/{off.field_goals_made[a]:g}' for a in off.index[bad]))
+    drop = f.index[f.is_end_period_heave & ~f.is_made_shot & who.map(gap > 0).astype(bool)]
+    return g.assign(is_field_goal=g.is_field_goal & ~g.index.isin(drop))
+
+
+def game(gid, st, g, b, c):
+    """一場：全部單場檢查都喺度，唔啱就 raise Bad；啱就回傳 (球員行, 配搭行, 出手)。"""
+    if st == PLAYIN:
+        raise Bad('附加賽')
+    if st == st and st not in (REGULAR, PLAYOFF):
+        raise Bad('非常規賽', f'season_type {st}')
+    here = [x.team_id for x in (b, c) if x is not None] + ([g.team_id[g.team_id != 0]] if g is not None else [])
+    seen = set(pd.concat(here).dropna().astype(int).tolist()) if here else set()
+    if not seen <= set(range(1, CLUBS + 1)):                                   # 表演賽先認，缺表都唔會計入常規賽
+        raise Bad('表演賽', sorted(seen))
+    lost = [n for n, x in (('逐球', g), ('球員表', b), ('球隊表', c)) if x is None]
+    if lost:
+        raise Bad('缺表', '、'.join(lost))
+    hole = [f'{n}.{k}' for n, x, ks in (('逐球', g, ('period', 'game_date')), ('球員表', b, ('athlete_id', 'team_id', 'game_date')), ('球隊表', c, ('team_id', 'game_date')))
+            for k in ks if x[k].isna().any()]
+    if hole:                                                                    # 單場空值只剔嗰場，唔會喺後面 int() 中止成季
+        raise Bad('缺值', '、'.join(hole))
+    clubs, named = set(c.team_id.astype(int)), set(b.team_id.astype(int))
+    if len(clubs) != 2 or named != clubs or b.team_id[b.home_away == 'home'].nunique() != 1:
+        raise Bad('球隊不足', f'球隊表 {sorted(clubs)} 球員表 {sorted(named)}')
+    twin = b.athlete_id.duplicated(keep=False) | (b.athlete_display_name.notna() & b[['team_id', 'athlete_display_name']].duplicated(keep=False))
+    if twin.any():                                                              # 同人唔會同場打兩隊：名只喺同隊入面比，兩隊同名真人唔會誤剔
+        raise Bad('同場重複身份', sorted(b.athlete_id[twin].astype(int).tolist()))
+    g = g.sort_values(['period', 'game_play_number'], kind='stable')
+    coverage(g, b)
+    b = b.assign(starter=b.starter.astype('boolean').fillna(False).astype(bool), **{k: b[k].fillna(0) for k in [*OFFICIAL, 'minutes']})
+    b = b[(b.minutes.fillna(0) > 0) | b.athlete_id.isin(set(g[IDS[1:]].to_numpy().ravel())) | b.starter]
+    starters = {t: b.athlete_id[b.starter & (b.team_id == t)].astype(int).tolist() for t in clubs}
+    if any(len(v) != 5 for v in starters.values()):
+        raise Bad('正選唔係五人', {t: len(v) for t, v in starters.items()})
+    g = reconcile(g, b)
+    team = dict(zip(b.athlete_id.astype(int), b.team_id.astype(int)))
+    S, pr, big = replay(g.to_dict('records'), team, starters, int(b.team_id[b.home_away == 'home'].iloc[0]))
+    off, head, rows = b.set_index(b.athlete_id.astype(int)), dict(game_id=int(gid), date=str(pd.Timestamp(b.game_date.iloc[0]).date())), []
+    far = {a: round(q['min'] / 60 - off.minutes[a], 1) for a, q in S.items() if abs(q['min'] / 60 - off.minutes[a]) > MINGAP}
+    if far:
+        raise Bad('官方分鐘對唔上', far)
+    sh = shots(g).assign(game_id=int(gid))
+    three = sh.groupby('who').three.sum()                                       # 同 cs3 一樣用逐球三分認法，分子唔會大過分母
+    for a, q in S.items():
+        o = off.loc[a]
+        assert (q['fga'], q['made']) == (o.field_goals_attempted, o.field_goals_made), '對過官方之後重砌出手唔應該再唔同'
+        rows.append(dict(head, player_id=a, team_id=team[a], pos=POS.get(o.athlete_position_abbreviation, ''), box_min=float(o.minutes), **q,
+                         three=float(three.get(a, 0)), g_up=big[team[a]][0], g_dn=big[team[a]][1]))
+    return rows, [dict(head, player_id=a, mate_id=m, sec=v[0], fga=v[1], ast=v[2]) for (a, m), v in pr.items()], sh
+
+
+def run(p, b, c):
+    """唯一入口：三張表用場次 ID 聯集，每場一行核對。回傳 (球員行, 配搭行, 核對表, ok 場出手)。"""
+    meta = pd.concat([x[['game_id', 'game_date', 'season_type']] for x in (p, b, c)]).groupby('game_id').first()
+    P, B, C = (dict(tuple(x.groupby('game_id'))) for x in (p, b, c))
+    out, pairs, kept, ledger = [], [], [shots(p.iloc[:0]).assign(game_id=0)], []
+    for gid, (day, st) in meta[['game_date', 'season_type']].iterrows():
+        try:
+            r, pr, s = game(gid, st, P.get(gid), B.get(gid), C.get(gid))
+            out += r; pairs += pr; kept.append(s)
+            why = ('ok', '', '')
+        except Bad as e:
+            why = ('excluded', e.reason, e.detail)
+        ledger.append(dict(zip(('game_id', 'date', 'season_type', 'status', 'reason', 'detail'), (int(gid), str(pd.Timestamp(day).date()), st, *why))))
+    return pd.DataFrame(out), pd.DataFrame(pairs), pd.DataFrame(ledger), pd.concat(kept, ignore_index=True)
+
+
+def cap(ledger, y):
+    """常規賽（season_type 2；唔知當常規）剔場多過 3% 成季停並列原因；未過上限都照印晒剔咗邊啲場。"""
+    reg = ledger[(ledger.season_type.isna() | (ledger.season_type == REGULAR)) & ~ledger.reason.isin(NONREG)]
+    bad = reg[reg.status != 'ok']
+    rate = len(bad) / len(reg) if len(reg) else 1.
+    why = '；'.join(f'{r} {len(x)} 場 {x.game_id.tolist()}' for r, x in ledger[ledger.status != 'ok'].groupby('reason'))
+    po = ledger[ledger.season_type == PLAYOFF]                                  # 季後賽唔計上限（任務：扣除非常規賽），但照印比例
+    print(y, f'核對 {len(ledger)} 場，ok {(ledger.status == "ok").sum()}，常規賽剔 {len(bad)}/{len(reg)}（{rate:.2%}），季後賽剔 {(po.status != "ok").sum()}/{len(po)}',
+          why, flush=True)
+    if rate > CAP:
+        raise SystemExit(f'{y} 季常規賽剔場 {rate:.2%} 超過 {CAP:.0%}，成季停：{why}')
+
+
+def with_xp(t, s, prev):
+    """出手質素：今季 ok 場出手對上一季 ok 場聯盟表；pts、xp、接球三分由逐球出手位置計。"""
+    s = s.assign(xp=expected(s, league_table(prev)), cs3=s.three & (s.kind == 'catch'))
+    x = s.groupby(['game_id', 'who'])[['pts', 'xp', 'cs3']].sum().rename_axis(['game_id', 'player_id']).reset_index()
+    t = t.merge(x, on=['game_id', 'player_id'], how='left', validate='1:1')
+    return t.assign(**{k: t[k].fillna(0.).astype(float) for k in ('pts', 'xp', 'cs3')})
 
 
 def quality(d):
@@ -212,14 +345,18 @@ def quality(d):
 if __name__ == '__main__':
     if sys.argv[1] == '--quality':
         for y in sys.argv[3:]:
-            q = quality(clean(pd.read_parquet(Path(sys.argv[2]) / f'pbp/play_by_play_{y}.parquet', columns=COLS)))
+            q = quality(clean(read(Path(sys.argv[2]) / f'pbp/play_by_play_{y}.parquet', COLS)))
             print(y, ' '.join(f'{k} {v:.4%}' if k != '出手' else f'{k} {v}' for k, v in q.items()), flush=True)
         raise SystemExit
     SRC, OUT, Y = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
-    d, b = read_season(SRC, Y)
-    before = clean(pd.read_parquet(SRC / f'pbp/play_by_play_{Y - 1}.parquet', columns=COLS))
-    t, p = aggregate(d, b, before)
     OUT.mkdir(parents=True, exist_ok=True)
+    t, p, L, s = run(*tables(SRC, Y))
+    L.to_csv(OUT / f'games.{Y}.csv', index=False)                             # 先寫低再判上限，停咗都睇到原因
+    cap(L, Y)
+    s[SHOT].to_parquet(OUT / f'shot.{Y}.parquet', index=False)
+    if Y == FIRST:
+        raise SystemExit(print(Y, '第一季：只留 ok 場出手畀下一季做期望表', flush=True))
+    t = with_xp(t, s, pd.read_parquet(OUT / f'shot.{Y - 1}.parquet'))          # 冇上一季檔就報錯，唔會靜靜用今季
     t.to_parquet(OUT / f'deep.{Y}.parquet', index=False); p.to_parquet(OUT / f'pair.{Y}.parquet', index=False)
     e = (t['min'] / 60 - t.box_min).abs()
     print(Y, len(t), '行', t.game_id.nunique(), '場；分鐘差中位', round(e.median(), 2), '九成內', round(e.quantile(.9), 2), '差多過 3 分鐘', round((e > 3).mean(), 4),
