@@ -39,7 +39,7 @@ def _run(date, pos="3", field="11"):
         "pos": pos, "field": field, "margin": "0.42",
         "jockey": "E Pozman", "barrier": "10", "weight": "61.5",
         "prize": "130,000", "sp": "7.50", "l600": None,
-        "opponents": [{"name": "Stage 'n' Screen", "wt": "58", "mgn": None}],
+        "opponents": [{"ord": "1st", "name": "Stage 'n' Screen", "wt": "58", "mgn": None}],
     }
 
 

@@ -36,3 +36,14 @@ def test_investigator_examples(monkeypatch, name, runs, expected):
     assert expected in result['table_lines'][0]
     assert all(r['finish'] > 0 and 'trial' not in r['venue'].lower()
                for r in result['evidence']['rows'][0]['followups'])
+
+
+def test_empty_opponent_positions_do_not_borrow_next_name(monkeypatch):
+    looked_up = []
+    monkeypatch.setattr(facts, '_sb_index_lookup', lambda names, as_of: looked_up.extend(names) or {})
+    monkeypatch.setattr(facts, '_AS_OF', '2026-12-10')
+    facts.compute_form_lines_via_api([{
+        'is_trial': False, 'result_line': '1-, 2-, 3-Money Bags (57.0kg)',
+        'finish_pos': 4, 'date_dt': datetime(2026, 1, 1),
+    }])
+    assert looked_up == ['Money Bags']

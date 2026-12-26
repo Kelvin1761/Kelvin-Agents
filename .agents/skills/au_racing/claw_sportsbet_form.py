@@ -178,7 +178,10 @@ RE_RUN = re.compile(
     r"Finished\s+(?P<pos>-?\d+)\s*/\s*(?:"
     r"(?P<field>\d+)(?![\d.])(?:\s+(?P<margin>[\d.]+)L)?"
     r"|(?P<margin_without_field>[\d.]+)L)"
-    r".*?Jockey\s+(?P<jockey>[^,]+?)"
+    # ⚠️ 去 `Jockey` 之前唔准跨過下一個 `Finished x/` —— 本仗冇 `Weight …kg`
+    # （例如 `Weight N/A`）時，`.*?` 會一路食到下一仗，砌出「第一仗場地名次 +
+    # 第二仗騎師負磅時間」嘅混合仗。寧可呢仗唔出，都唔好拼。
+    r"(?:(?!Finished\s+-?\d+\s*/).)*?Jockey\s*(?P<jockey>[^,]*?)"
     r"(?:,\s*Barrier\s+(?P<barrier>\d+))?"
     # ⚠️ SP 後面唔可以跟字母。負磅冇數字嘅時候，下一個 token 係 `1st Kyle …`，
     # 而 `[\d.]+` 會食咗個 "1" 當 SP —— 試閘變咗 `Flucs:$- $1`。
@@ -220,8 +223,10 @@ RE_WINNING_TIME = re.compile(
 # 有證據，而現有數據源有 54%。呢個係同 `Settled`、`L600 Delta` 一模一樣嘅
 # 失敗模式 —— **regex 收得太緊，靜靜咁掉走一整類數據**，第三次。
 RE_HDR = re.compile(
-    r"(?P<track>[A-Z][A-Za-z' \-]+?)\s*\(\s*(?P<going>[A-Za-z]*(?:\s*\d+)?)\s*\)\s*"
-    r"(?P<date>\d{2}/\d{2}/\d{4})\s*Race\s*(?P<race>\d+)\s*(?P<dist>\d{3,4})m\s*(?P<cls>[^|]{0,40})")
+    r"(?<![A-Za-z/\d.])(?P<track>[A-Z][A-Za-z' \-]+?)\s*\(\s*(?P<going>[A-Za-z]*(?:\s*-?\s*\d+)?)\s*\)\s*"
+    r"(?P<date>\d{2}/\d{2}/\d{4})\s*Race\s*(?P<race>\d+)\s*(?P<dist>\d{3,4})\s*m\s*(?P<cls>[^|]{0,40})")
+# 日期獨立於地況格式：未知地況仍然可以識別賽後頁，亦可截斷上一仗。
+RE_HISTORY_DATE = re.compile(r"(?P<date>\d{2}/\d{2}/\d{4})\s*Race\s*\d+\s*\d{3,4}\s*m")
 # 下游用 `**(TRIAL)**` 認試閘（`inject_fact_anchors.TRIAL_MARKER`），
 # 認到就唔會計入 PI／近績趨勢，但仍然入到試閘分。
 TRIAL_MARKER = "**(TRIAL)**"
@@ -424,7 +429,10 @@ def parse_people(html):
     for kind, pid, raw in RE_PERSON.findall(html):
         name = re.sub(r"\s*\([^)]*\)\s*$", "", raw).strip().rstrip(".").strip()
         if name:
-            out.setdefault((kind, _people_key(name)), pid)
+            key = (kind, _people_key(name))
+            # 兩個唔同 ID 截短成同一個名（`William & Jane...` = 101 同 102）：
+            # 唔可以留第一個 —— 標 None 做歧義，`_match_person` 見到就唔配。
+            out[key] = pid if out.get(key, pid) == pid else None
     return out
 
 
@@ -448,9 +456,8 @@ def _match_person(people, kind, name, min_len=6):
     key = _people_key(name)
     if not key:
         return None
-    hit = people.get((kind, key))
-    if hit:
-        return hit
+    if (kind, key) in people:
+        return people[(kind, key)]     # None = 連結文字本身已經撞名（見 parse_people）
     # ⚠️ 前綴比對**兩邊**都要夠長。只限制候選長度嘅話，一個 "C" 之類嘅殘缺名
     # 會前綴配中 "ciaronmaher" —— 配錯人比冇數據更差，因為佢會靜靜咁畀
     # 另一個練馬師嘅往績當咗自己嘅。
@@ -459,7 +466,7 @@ def _match_person(people, kind, name, min_len=6):
     matches = {pid for (k, cand), pid in people.items()
                if k == kind and len(cand) >= min_len
                and (key.startswith(cand) or cand.startswith(key))}
-    # 撞正多過一個就唔猜 —— 寧可冇數據
+    # 撞正多過一個、或者候選本身係歧義（None）就唔猜 —— 寧可冇數據
     return matches.pop() if len(matches) == 1 else None
 
 
@@ -598,7 +605,7 @@ def parse_race(html, *, result_header_only=False):
             r'href="/(Jockey|Trainer)/(\d+)/"\s+title="([^"]*?)\s*-\s*Career Statistics"', html)
     }
 
-    runs = _parse_flat_runs(flat)
+    runs = _parse_flat_runs(txt)
     # ── 配備變更（2026-08-26）─────────────────────────────────────────────
     # 賽事頁有一段配備公告，例如
     #   <a class="anchorlink" href="#02">Chef's Kiss</a> Blinkers OFF FIRST TIME.
@@ -622,31 +629,59 @@ def parse_race(html, *, result_header_only=False):
 
 
 def _parse_flat_runs(flat):
-    # 逐場往績：由 "Finished x/y" 錨定，向後掃同一段落
+    # 先以場地 header 切仗；無日期或無有效 Finished 的段落亦要切開，
+    # 防止向相鄰往績借欄位。原始換行保留至切段後才壓平。
+    boundary = re.compile(
+        r"(?<![A-Za-z/\d.])[A-Z][A-Za-z' \-\n]*?\s*"
+        r"(?:(?:\((?:[^()]|\([^()]*\))*\)\s*)+(?:[^\s()]+\s*)?"
+        r"|\d{2}/\d{2}/\d{4}\s*)Race\s*\d+\s*[\d,]{3,5}\s*m")
+    headers = []
+    for match in boundary.finditer(flat):
+        start = match.start()
+        # A missing weight is written literally as "Weight kg"; it is not
+        # part of the following venue, even across a line break.
+        prefix = match.group()
+        skip = list(re.finditer(r"(?:\bWeight\s*kg\b|\bFinished\s+DNF\b|\bJockey[^\n]*|(?m:^T$))\s*", prefix))
+        if skip:
+            start += skip[-1].end()
+        headers.append(start)
     runs = []
-    starts = [m.start() for m in RE_RUN.finditer(flat)]
-    for i, m in enumerate(RE_RUN.finditer(flat)):
-        # ⚠️ 每段一定要**截到下一仗開始為止**。之前寫死 +900 字元，於是隔籬仗嘅
-        # 獎金／走位／段速／對手會漏過嚟：試閘（獎金應該係 `(of 0)`）攞咗隔籬
-        # 正式賽嘅 $175,000，而 `Barrier Trial` 四個字漏過嚟仲會令一場 14 匹嘅
-        # 正式賽被標成試閘。呢個同 `Settled`、`L600 Delta`、試閘 header 係
-        # 同一個病：**掃描範圍冇界，就會靜靜咁撈錯數據**。
-        nxt = starts[i + 1] if i + 1 < len(starts) else len(flat)
-        seg = flat[m.start(): min(nxt, m.start() + 900)]
-        hdr = None
-        back = flat[max(0, m.start() - 260): m.start()]
-        hm = None
-        for hm in RE_HDR.finditer(back):
-            pass                      # 取最接近 Finished 嗰個 header
-        if hm:
-            hdr = hm.groupdict()
+    for i, header in enumerate(headers):
+        end = headers[i + 1] if i + 1 < len(headers) else len(flat)
+        chunk = re.sub(r"\s+", " ", flat[header:end]).strip()
+        # A second valid date starts another race, even without a Race marker.
+        dates = [m for m in re.finditer(r"\d{2}/\d{2}/\d{4}", chunk)
+                 if run_date({'header': {'date': m.group()}})]
+        if len(dates) > 1:
+            chunk = chunk[:dates[1].start()]
+        # Even an unrecognised next header must stop this run borrowing fields.
+        race_markers = list(re.finditer(r"\bRace\s*\d+\b", chunk, re.I))
+        if len(race_markers) > 1:
+            chunk = chunk[:race_markers[1].start()]
+        finished = re.search(r"\bFinished\b", chunk)
+        if not finished:
+            continue
+        hdr_match = RE_HDR.match(chunk[:finished.start()])
+        if not hdr_match:
+            continue
+        hdr = hdr_match.groupdict()
+        if not run_date({'header': hdr}):
+            continue
+        hdr['cls'] = re.sub(r'\s+', ' ', hdr['cls'])
+        seg = chunk[finished.start():finished.start() + 900]
+        next_finished = re.search(r"\bFinished\b", seg[len("Finished"):])
+        if next_finished:
+            seg = seg[:len("Finished") + next_finished.start()]
+        m = RE_RUN.match(seg)
+        if not m:
+            continue
         in_running = _parse_in_running(seg)
         sc = RE_SECT.search(seg)
         winning_time = RE_WINNING_TIME.search(seg)
         opps = [o.groupdict() for o in RE_OPP.finditer(seg)][:3]
         # 獎金一定喺 `Finished x/y … (of $N), Jockey …` 之間，即係 RE_RUN
         # 個 match 範圍以內。掃闊過呢個範圍就會撈到下一仗嘅獎金。
-        pz = RE_PRIZE.search(flat[m.start():m.end()])
+        pz = RE_PRIZE.search(seg[:m.end()])
         # 試閘**只**睇 header 個 class 欄（例如 `OPEN-BT Barrier Trial`）。
         # ⚠️ 唔好掃成段文字 —— 試過掃 seg[:320]，結果隔籬段嘅 "Barrier Trial"
         # 漏過嚟，把一場 14 匹、負 15.85L 嘅正式 Caulfield 賽事標成試閘。
@@ -808,7 +843,13 @@ def run_date(run):
     """
     d = ((run.get("header") or {}).get("date") or "").strip()
     m = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", d)
-    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else d
+    if not m:
+        return d
+    from datetime import date
+    try:
+        return date(int(m.group(3)), int(m.group(2)), int(m.group(1))).isoformat()
+    except ValueError:
+        return ""
 
 
 def clean_run_track(track):
@@ -824,7 +865,9 @@ def run_line(run):
     # 嗰句 "Barrier Trial" 一齊食咗，落到賽事名度就變咗個唔存在嘅馬場。
     track = clean_run_track(h.get("track"))
     dist = h.get("dist")
-    cond = (h.get("going") or "").strip()
+    # `( Soft 5 )` 會抽成 `Soft 5`；寫成 `cond:Soft 5` 會令下游 `cond:\S+ \$` 對唔到、
+    # 成條往績消失。統一寫 `Soft5`（同 `Good4` 現有寫法一致）。
+    cond = re.sub(r"\s+", "", h.get("going") or "")
     # ⚠️ 下游 `inject_fact_anchors.race_simple` 要
     #     `^場地 R\d+ YYYY-MM-DD \d+m cond:\S+ \$[0-9,]+`
     # Sportsbet 出 DD/MM/YYYY，而且賽事獎金唔喺同一行。兩者任何一樣唔啱，
@@ -909,14 +952,14 @@ def run_line(run):
         # the legacy `L600 Delta` key.
         tail += f" PF[Source: sportsbet_race_context L600 Delta: {delta}]"
     line = " ".join(parts) + " " + tail
-    opp = run.get("opponents") or []
-    def fmt(o, i):
-        if i >= len(opp):
+    opp = {o['ord']: o for o in (run.get("opponents") or [])}
+    def fmt(i):
+        x = opp.get(("1st", "2nd", "3rd")[i])
+        if not x:
             return f"{i+1}-"
-        x = opp[i]
         s = f"{i+1}-{x['name']} ({x['wt']}kg)"
         return s + (f" {x['mgn']}L" if x.get("mgn") else "")
-    return line, ", ".join(fmt(opp, i) for i in range(3))
+    return line, ", ".join(fmt(i) for i in range(3))
 
 
 _STAT_KEYS = ("Prizemoney", "Ave $", "Win Range", "Win", "Place", "Career", "12 months",
@@ -999,7 +1042,19 @@ def parse_runner_blocks(html, *, include_runs=True):
         e = offsets[min(b.get("_end", len(lines) - 1) + 1, len(lines) - 1)]
         # The runner slice only needs its history. Keep the same second
         # text normalization as parse_race, without parsing page metadata.
-        b["runs"] = _parse_flat_runs(_race_text(full[s:e])[1]) if e > s else []
+        history = full[s:e] if e > s else ""
+        b["runs"] = _parse_flat_runs(history)
+        # Keep dates even when an otherwise valid history row has no parseable
+        # weight. They are evidence for the point-in-time safety check only.
+        b["history_dates"] = []
+        previous = 0
+        for finished in re.finditer(r"Finished\s+-?\d+\s*/", history):
+            dates = list(RE_HISTORY_DATE.finditer(history[max(previous, finished.start() - 260):finished.start()]))
+            if dates:
+                date = run_date({"header": dates[-1].groupdict()})
+                if date:
+                    b["history_dates"].append(date)
+            previous = finished.start()
     return blocks
 
 
@@ -1032,7 +1087,8 @@ def _going_family(run):
     track = str((run.get("header") or {}).get("track") or "")
     if re.search(r"synthetic|poly|tapeta", going + " " + track, re.I):
         return "Synthetic"
-    word = going.split(" ")[0].title() if going else ""
+    # `Soft5` 冇空格，舊寫法 split(" ") 會得 `Soft5`，歸唔到 Soft。只攞開頭嘅字母。
+    word = re.match(r"[A-Za-z]*", going).group(0).title()
     return word if word in _GOING_FAMILIES else ""
 
 
@@ -1143,7 +1199,7 @@ def pit_runner_stats(runs, date_str, venue, distance, jockey, spell_days=None):
 
 def _race_is_post_race_page(blocks, date_str):
     """頁面出現 D 當日或之後嘅往績行 = 賽後先抓 = 累積統計已經計埋 D。"""
-    return any(run_date(run) >= date_str
+    return any(d and d >= date_str for b in blocks or [] for d in b.get("history_dates", [])) or any(run_date(run) >= date_str
                for b in blocks or [] for run in (b.get("runs") or [])
                if run_date(run))
 
@@ -1251,7 +1307,7 @@ def write_meeting(races, out_dir, date_str, venue, verbose=True,
     if sb_people_stats is not None and "historical" in race_modes.values():
         keys = {f"{kind.lower()}|{pid}"
                 for race_no, p, _b in races if race_modes[race_no] == "historical"
-                for (kind, _k), pid in (p["meta"].get("people_by_name") or {}).items()}
+                for (kind, _k), pid in (p["meta"].get("people_by_name") or {}).items() if pid}
         try:
             _people_as_of = sb_people_stats.load_as_of(date_str, keys=keys, cache=_people_cache)
         except Exception as exc:  # noqa: BLE001 — 讀唔到快照 = 中性，唔係 current cache

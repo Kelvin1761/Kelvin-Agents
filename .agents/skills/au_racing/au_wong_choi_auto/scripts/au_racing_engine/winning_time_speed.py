@@ -121,6 +121,10 @@ def runner_speed_best3(block: str, standards: tuple[dict, dict, int], target_dat
         run = parse_run(line)
         if run is None or run["date"] >= target_date:
             continue
+        # 非標準賽果（`Finished -3/7`）抽取時已剷走輸距；頭馬時間仍然啱（參考表照用），
+        # 但本駒時間計唔到 —— 唔可以當 0 輸距、同頭馬同時間。
+        if "ResultStatus:NON_STANDARD" in line:
+            continue
         standard = base.get((run["track"], run["distance"]))
         if standard is None:
             continue
