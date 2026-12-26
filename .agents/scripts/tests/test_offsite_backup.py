@@ -428,6 +428,10 @@ class OffsiteSafetyTests(OffsiteBackupTests):
         res = ob.cmd_restore(dest, cfg=self.cfg)
         self.assertEqual(res["groups"], 3)
         self.assertEqual((dest / "data" / "A" / "one.json").read_text(), '{"a": 1}')
+        (dest / "data" / "A" / "one.json").write_text("mine")
+        self.assertTrue(ob.cmd_restore(dest, cfg=self.cfg)["already_complete"])   # 做完再跑：唔下載、唔覆蓋
+        self.assertEqual((dest / "data" / "A" / "one.json").read_text(), "mine")
+        (dest / ob.RESTORE_RECEIPT).unlink()
         with self.assertRaises(ob.BackupError):                            # 唔覆蓋非空資料夾
             ob.cmd_restore(dest, cfg=self.cfg)
 
@@ -976,3 +980,106 @@ def test_deleted_directory_during_scan_is_not_an_error(tmp_path, monkeypatch):
         return scandir(path)
     monkeypatch.setattr(os, "scandir", vanish)
     assert [p.name for p in ob._walk(tmp_path)] == ["a"]
+
+
+def _backup_three_groups(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    for name in ("A", "B", "C"):
+        (src / name).mkdir(parents=True)
+        (src / name / "f.txt").write_text(name * 50)
+    key = tmp_path / "k.key"
+    key.write_text("secret\n")
+    cfg = {"backend": f"local:{tmp_path / 'remote'}", "key_file": str(key)}
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(ob, "_workroot", lambda *a: tmp_path)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    ob.cmd_run(cfg=cfg, sources=[("data", src)])
+    return cfg, src
+
+
+def test_interrupted_restore_resumes_same_generation(tmp_path, monkeypatch):
+    """第二組斷網：冇收據、唔准放；再跑鎖住同一代，只下載未完嘅組，齊晒先有收據。"""
+    import pytest
+    cfg, src = _backup_three_groups(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    real_get, calls = ob.LocalBackend.get, []
+
+    def flaky(self, key, path):
+        calls.append(key)
+        if "/B/" in key:
+            raise ob.BackupError("network down")
+        real_get(self, key, path)
+    monkeypatch.setattr(ob.LocalBackend, "get", flaky)
+    with pytest.raises(ob.BackupError):
+        ob.cmd_restore(out, cfg=cfg)
+    with pytest.raises(ob.BackupError, match="收據"):
+        ob.restore_receipt(out)
+    assert ob.main(["place", "--from", str(out)]) == 2
+    first_gen = ob.read_state()["generations"][-1]
+    (src / "A" / "f.txt").write_text("newer")
+    monkeypatch.setattr(ob.LocalBackend, "get", real_get)
+    ob.cmd_run(cfg=cfg, sources=[("data", src)])          # 續傳期間出咗新一代，唔可以混埋
+    calls.clear()
+    monkeypatch.setattr(ob.LocalBackend, "get", lambda self, k, p: (calls.append(k), real_get(self, k, p))[1])
+    res = ob.cmd_restore(out, cfg=cfg)
+    assert res["generation"] == first_gen == ob.restore_receipt(out)["generation"]
+    assert not [k for k in calls if "/A/" in k]
+    assert (out / "data" / "A" / "f.txt").read_text() == "A" * 50
+    (out / "data" / "C" / "f.txt").unlink()
+    with pytest.raises(ob.BackupError, match="少咗檔案"):
+        ob.restore_receipt(out)
+
+
+def test_restore_script_blocks_partial_and_reports_failed_health(tmp_path, monkeypatch):
+    """真跑 還原.sh（假 HOME、假指令）：半份還原唔入正式位置；健康未過要非零兼唔寫「還原完成」。"""
+    import shutil
+    import subprocess
+    import pytest
+    if not (shutil.which("zsh") and shutil.which("rsync")):
+        pytest.skip("要 zsh 同 rsync")
+    cfg = _production_like(tmp_path, monkeypatch)
+    ob.cmd_run(cfg=cfg)
+    home = tmp_path / "home"
+    repo, sched = home / "Antigravity-repo", home / "wongchoi-scheduler"
+    root = Path(ob.__file__).resolve().parents[2]
+    for d in (repo / ".git", repo / ".agents" / "scripts", repo / "Horse_Racing_Dashboard",
+              repo / "tennis-wong-choi" / ".venv" / "bin", sched):
+        d.mkdir(parents=True)
+    shutil.copy2(ob.__file__, repo / ".agents" / "scripts" / "offsite_backup.py")
+    shutil.copy2(root / "還原.sh", repo / "還原.sh")
+    (repo / "requirements.txt").write_text("")
+    py = repo / "tennis-wong-choi" / ".venv" / "bin" / "python"
+    py.write_text("")
+    py.chmod(0o755)
+    health = sched / "健康.sh"
+    health.write_text("#!/bin/sh\nexit $(cat rc)\n")
+    health.chmod(0o755)
+    (sched / "rc").write_text("1")
+    (home / ".wongchoi_offsite.key").write_text((tmp_path / "k.key").read_text())
+    (home / ".wongchoi_offsite.json").write_text(ob.json.dumps(cfg))
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    for name in ("brew", "git", "gh", "rclone", "node", "npm", "mount", "launchctl"):
+        (fake / name).write_text("#!/bin/sh\nexit 0\n")
+        (fake / name).chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WC_")}
+    env |= {"HOME": str(home), "PATH": f"{fake}:{os.environ['PATH']}"}
+
+    def run():
+        return subprocess.run(["zsh", str(repo / "還原.sh")], env=env, capture_output=True, text=True, timeout=120)
+    blob = next(p for p in (tmp_path / "remote" / "objects" / "system").rglob("*") if p.is_file())
+    hidden = blob.with_name("hidden")
+    blob.rename(hidden)
+    for _ in range(2):                     # 重跑都唔可以當半份係做完
+        p = run()
+        assert p.returncode != 0 and "還原完成" not in p.stdout, p.stdout + p.stderr
+        assert not list((home / "WongChoiData").rglob("*.json"))
+    hidden.rename(blob)
+    p = run()
+    assert p.returncode == 1 and "健康檢查未過" in p.stdout and "✅ 還原完成" not in p.stdout, p.stdout + p.stderr
+    assert (home / "WongChoiData" / "A" / "f.json").is_file()
+    assert (home / ".wongchoi_notify.env").read_text() == "TOKEN=x"
+    assert (repo / "tennis-wong-choi" / "tennis_wc.db").stat().st_size > 0
+    (sched / "rc").write_text("0")
+    p = run()
+    assert p.returncode == 0 and "✅ 還原完成" in p.stdout, p.stdout + p.stderr

@@ -19,7 +19,7 @@
     python3 offsite_backup.py init --backend r2:wongchoi-offsite     # 開鑰匙＋設定（唔會自己開 bucket）
     python3 offsite_backup.py run [--dry-run]
     python3 offsite_backup.py drill [--groups 3]
-    python3 offsite_backup.py restore --dest <空資料夾> [--group <組名>] [--generation G]   # 新機都用得：只要 backend＋鑰匙
+    python3 offsite_backup.py restore --dest <空資料夾> [--group <組名>] [--generation G]   # 新機都用得：只要 backend＋鑰匙；斷咗對住同一個資料夾再跑就續傳
     python3 offsite_backup.py status
 
 安全（Sol 覆核 2026-11-25）：
@@ -981,14 +981,63 @@ def _remote_manifest(be, cfg, work: Path, generation: str | None = None) -> tupl
     return generation, _decrypt_json(mpath, cfg["key_file"])
 
 
+RESTORE_PROGRESS = ".wc-restore-progress.json"      # 未完成：已還原嘅組，續傳用
+RESTORE_RECEIPT = ".wc-restore-complete.json"       # 全部組核對完先有；冇呢份就唔准放返原位
+
+
+def _write_json_atomic(path: Path, obj: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(obj, fh, ensure_ascii=False, indent=1)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def _restored_files(dest: Path) -> int:
+    return sum(1 for p in _walk(dest) if p.name not in (RESTORE_PROGRESS, RESTORE_RECEIPT))
+
+
+def restore_receipt(dest: Path) -> dict:
+    """有效嘅完成收據（全部組、有代號、檔案仲齊）；唔係就 BackupError。"""
+    try:
+        receipt = json.loads((dest / RESTORE_RECEIPT).read_text(encoding="utf-8"))
+        generation, expected = receipt["generation"], int(receipt["files_on_disk"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise BackupError(f"{dest} 冇有效嘅還原完成收據，唔可以放返原位") from exc
+    if not isinstance(generation, str) or not generation:
+        raise BackupError(f"{dest} 嘅還原完成收據冇備份代號，唔可以放返原位")
+    found = _restored_files(dest)
+    if found < expected:
+        raise BackupError(f"{dest} 還原完成後少咗檔案（{found}/{expected}），唔可以放返原位")
+    return receipt
+
+
 def cmd_restore(dest: Path, group: str | None = None, generation: str | None = None,
                 cfg: dict | None = None) -> dict:
-    """還原去一個空資料夾（新機都用得：只需要 config／鑰匙同 backend）。唔會覆蓋現有資料。"""
+    """還原去一個空資料夾（新機都用得：只需要 config／鑰匙同 backend）。唔會覆蓋現有資料。
+
+    全套還原（冇 --group）中途斷咗可以對住同一個資料夾再跑：鎖定同一代，做完嘅組唔再下載；全部核對完先寫完成收據。"""
     cfg = cfg or load_config()
     be = backend_for(cfg["backend"])
     dest = dest.expanduser()
+    done: list[str] = []
     if dest.exists() and any(dest.iterdir()):
-        raise BackupError(f"{dest} 唔係空資料夾 —— 還原唔會覆蓋現有檔案")
+        if group is None and (dest / RESTORE_RECEIPT).exists():
+            receipt = restore_receipt(dest)
+            if generation not in (None, receipt["generation"]):
+                raise BackupError(f"{dest} 係另一代備份（{receipt['generation']}）")
+            return receipt | {"already_complete": True}
+        try:
+            if group is not None:
+                raise ValueError("single group")
+            progress = json.loads((dest / RESTORE_PROGRESS).read_text(encoding="utf-8"))
+            pinned, done = progress["generation"], list(progress["groups_done"])
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise BackupError(f"{dest} 唔係空資料夾 —— 還原唔會覆蓋現有檔案") from exc
+        if generation not in (None, pinned):
+            raise BackupError(f"{dest} 還原緊另一代備份（{pinned}），唔可以混埋")
+        generation = pinned
     work = Path(tempfile.mkdtemp(prefix="offsite-restore-", dir=_workroot()))
     try:
         gen, manifest = _remote_manifest(be, cfg, work, generation)
@@ -996,7 +1045,13 @@ def cmd_restore(dest: Path, group: str | None = None, generation: str | None = N
         if not groups:
             raise BackupError(f"冇組可以還原（group={group}）")
         files = 0
+        dest.mkdir(parents=True, exist_ok=True)
+        if group is None:
+            _write_json_atomic(dest / RESTORE_PROGRESS, {"generation": gen, "groups_done": done})
         for g in groups:
+            files += len(g["files"])
+            if g["name"] in done:
+                continue
             gdir = work / "dl"
             gdir.mkdir()
             parts = []
@@ -1008,9 +1063,27 @@ def cmd_restore(dest: Path, group: str | None = None, generation: str | None = N
                 parts.append(p)
             prefix = g["name"].split("/", 1)[0]
             unpack(parts, cfg["key_file"], dest / prefix)
-            files += len(g["files"])
             shutil.rmtree(gdir)
-        return {"generation": gen, "groups": len(groups), "files": files, "dest": str(dest)}
+            if group is None:
+                done.append(g["name"])
+                _write_json_atomic(dest / RESTORE_PROGRESS, {"generation": gen, "groups_done": done})
+        result = {"generation": gen, "groups": len(groups), "files": files, "dest": str(dest)}
+        if group is not None:
+            return result
+        # 續傳都要由頭點一次：之前做完嘅組可能中途俾人刪過。
+        # stale 組沿用舊包，清單未必對得上，只報唔攔；大細唔同係打包途中寫緊，object 已核 sha256。
+        missing = {g["name"]: n for g in groups
+                   if (n := sum(not (dest / g["name"].split("/", 1)[0] / f[0]).is_file() for f in g["files"]))}
+        lost = [name for name in missing if not next(g for g in groups if g["name"] == name).get("stale")]
+        if lost:
+            _write_json_atomic(dest / RESTORE_PROGRESS,
+                               {"generation": gen, "groups_done": [n for n in done if n not in lost]})
+            raise BackupError(f"還原後有組缺檔，未完成：{', '.join(lost[:5])}（再跑會重新下載呢啲組）")
+        result |= {"missing_in_stale_groups": missing, "files_on_disk": _restored_files(dest),
+                   "completed_at": datetime.now(timezone.utc).isoformat()}
+        _write_json_atomic(dest / RESTORE_RECEIPT, result)
+        (dest / RESTORE_PROGRESS).unlink(missing_ok=True)
+        return result
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1097,13 +1170,14 @@ def main(argv=None) -> int:
                     _notify(f"⚠️ 異地備份還原演練失敗（{rep['generation']}）：{rep['groups']}")
                 return 1
         elif a.cmd == "place":
-            print(json.dumps(place_system(Path(a.src), overwrite=a.overwrite, dry_run=a.dry_run),
+            restore_receipt(Path(a.src).expanduser())      # 半份還原唔准入正式位置
+            print(json.dumps(place_system(Path(a.src).expanduser(), overwrite=a.overwrite, dry_run=a.dry_run),
                              ensure_ascii=False, indent=1))
         elif a.cmd == "restore":
             print(json.dumps(cmd_restore(Path(a.dest), a.group, a.generation), ensure_ascii=False, indent=1))
         else:
             print(json.dumps(status(), ensure_ascii=False, indent=1))
-    except BackupError as exc:
+    except (BackupError, OSError) as exc:       # 讀寫錯誤都要通知，唔可以淨係留低 traceback
         if a.cmd != "run":
             print(f"❌ {exc}", file=sys.stderr)
         if getattr(a, "notify", False):

@@ -40,6 +40,7 @@
    cd ~/Antigravity-repo && ./還原.sh --check
    ```
 5. **跑還原**：`./還原.sh`。佢會叫你貼鑰匙（Apple「密碼」app → `wongchoi-offsite` → 複製）。
+   斷網或者爆碟就再跑一次，會由未完嗰組繼續；全部組核對完、有完成收據先會放返原位。最後健康檢查未過會非零退出，唔會寫「還原完成」。
 6. **人手做嘅兩樣**：
    - 系統設定 → 私隱與安全性 → **完整磁碟取用**：加 `/bin/zsh` 同 `/usr/bin/python3`（launchd 先讀得到外置碟）。
    - Cloudflare：`cd ~/Antigravity-repo/Horse_Racing_Dashboard && npx wrangler login`（dashboard 發佈用；備份入面嘅登入通常仍然有效，呢步係後備）。
