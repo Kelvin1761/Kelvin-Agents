@@ -88,6 +88,14 @@ def live_odds_issues(day: str, *, payload=None) -> list[str]:
 
 
 
+def unopened_markets(day: str, payload) -> list[str]:
+    """成個場次未開盤而其他場次抓價正常（同 run、live_odds_issues 同一個判斷）。"""
+    if payload is None:
+        return []
+    import au_daily_schedule as S
+    return split_unopened_markets(payload, day, started=S.dashboard_odds_unobtainable)[1]
+
+
 def au_venues_today(day: str, *, observation=None) -> set[str] | None:
     """今日應該有邊幾個澳洲馬場（Sportsbet API，curl 得到，唔使瀏覽器）。"""
     try:
@@ -157,7 +165,7 @@ def is_current_day_odds_snapshot(key: str, day: str) -> bool:
 
 
 def local_quality_issues(day: str, *, root: Path | None = None,
-                         require_morning: bool | None = None) -> list[str]:
+                         require_morning: bool | None = None, unopened=()) -> list[str]:
     """Verify real per-race artifacts, provenance and time-appropriate odds freshness."""
     if root is None:
         from wongchoi_paths import AU_RACING
@@ -230,6 +238,7 @@ def local_quality_issues(day: str, *, root: Path | None = None,
         if missing_artifacts:
             issues.append(f"{folder.name}：輸出唔齊（{', '.join(missing_artifacts[:8])}"
                           + ("…" if len(missing_artifacts) > 8 else "") + "）")
+        # 空歷史同抓價失敗無法區分；直到有來源成功嘅證據先可以豁免。
         if missing_odds:
             issues.append(f"{folder.name}：未有可用 win/place odds "
                           f"R{','.join(map(str, missing_odds))}（來源未提供或抽取未完成）")
@@ -723,7 +732,8 @@ def quality_issues(day: str, *, payload=None) -> tuple[list[str], list[str]]:
     都會令人開始唔信呢條通知。
     """
     odds = live_odds_issues(day) if payload is None else live_odds_issues(day, payload=payload)
-    blocking = local_quality_issues(day) + odds
+    unopened = unopened_markets(day, payload)
+    blocking = local_quality_issues(day, unopened=unopened) + odds
     for critical_step in ("data-contract", "ingest-results"):
         issue = latest_step_issue(critical_step)
         if issue:
@@ -1336,6 +1346,10 @@ def check(day: str, *, review_withdrawals=False) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    known = lambda a: a == "--recover-killed-evening-only" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", a)
+    if not all(map(known, args)):      # 打錯參數唔好當成正式體檢照跑照發訊息
+        print("用法：au_healthcheck.py [YYYY-MM-DD] [--recover-killed-evening-only]（會真跑體檢、發 Telegram）")
+        return 0 if {"-h", "--help"} & set(args) else 2
 
     def notify(text: str):
         try:

@@ -1417,6 +1417,7 @@
 .hkjc-insights .ins-lists,.hkjc-insights .ins-races{grid-template-columns:1fr}
 .hkjc-insights .ins-bias-cols{grid-template-columns:1fr;gap:4px}
 }
+</style>
 <style id="wc-premium">
 /* ═══ Premium layer (2026-11-11) ═══
    Loaded LAST on purpose. The five page families (racing, NBA/Tennis, Portfolio,
@@ -1431,7 +1432,7 @@
        keeps its original active style, because the overrides hang off .wc-seg */
 
 /* ─── Shell ─── */
-body { background: var(--color-bg); font-feature-settings: "cv11", "ss01"; }
+body { background: var(--color-bg); }
 .app-header { border-bottom: 0; }
 @media (min-width: 769px) {
   .app-header {
@@ -1975,7 +1976,7 @@ dialog.roi-modal-dialog::backdrop { background: rgba(11,18,32,.42); -webkit-back
 .dim-row__tone--neu { color: var(--wc-ink-3); }
 .dim-row__chevron { color: var(--wc-ink-3); font-size: var(--text-md); line-height: 1; transition: transform .2s ease; }
 .dim-row--toggle.is-open .dim-row__chevron { transform: rotate(180deg); }
-.dim-row__track--ref { background: transparent; height: auto; font-size: var(--text-3xs); color: var(--wc-ink-3); }
+.horse-card .dim-row__track--ref { background: transparent; height: auto; font-size: var(--text-3xs); color: var(--wc-ink-3); }
 .dim-row__track--ref::before { display: none; }
 /* 一句話跟喺條下面：同條同一欄開始（Kelvin「the bar follows the text at the below」）。 */
 .dim-row__brief { grid-column: 3 / -1; grid-row: 2; margin: -1px 0 6px; font-size: var(--text-2xs); line-height: 1.55; color: var(--color-text-secondary); white-space: normal; }

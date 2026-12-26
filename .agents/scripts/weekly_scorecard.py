@@ -568,7 +568,10 @@ def atomic(path, obj):
     colab_queue.atomic(path, obj)
 
 
-def main():
+def main(args=()):
+    if args:                            # 冇任何參數；唔好當冇事照跑照發訊息
+        print('用法：weekly_scorecard.py（冇參數；一行就會真跑，可能發 Telegram）。唔識：', ' '.join(args))
+        return 0 if args[0] in ('-h', '--help') else 2
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(TIME_LIMIT)            # 用系統預設動作（即刻結束），通知卡住都阻唔到隊列
     import colab_queue
@@ -583,4 +586,4 @@ def main():
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

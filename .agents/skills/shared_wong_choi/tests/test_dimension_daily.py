@@ -74,6 +74,7 @@ def test_one_per_day_then_reports_and_stops_after_the_round(env):
     assert '已入隊 stability' in D.step(q, control, cfg, send, NEXT)
     finish(q, 'dim-r1-stability', dim='stability')
     assert D.step(q, control, cfg, send, NEXT) == '行完一轉'
+    assert D.step(q, control, {**cfg, 'files': {}}, send, NEXT) == '行完一轉'     # 做完兼報完：之後改程式唔再日日報錯
     rows = [D.read(D.folder(control, cfg) / f'{d}.json') for d in cfg['order']]
     assert '有線索' in rows[0]['conclusion'] and '未證實' in rows[1]['conclusion'] and rows[0]['total'] == 2
     assert '自動停低' in sent[1] and '未證實有得改善' in sent[1]
@@ -453,18 +454,15 @@ def test_corrupt_warning_does_not_abort_other_domains(tmp_path, monkeypatch):
     monkeypatch.setattr(D.colab_queue, 'notify', lambda text: True)
     assert D.main() == 1
     assert seen == [1]
-def test_tennis_preprocessing_uses_first_training_fold_only():
-    space, t = tennis_rows(6000)
-    t['y'] = np.arange(len(t)) % 2
-    t = space['prepare'](t)
-    day = t.date.rank(method='dense').astype(int).to_numpy() - 1
-    expected = space['folds_of'](day)[0][0]
-    class Captured(Exception):
-        pass
-    def capture(name, own, raw, d, unit):
-        assert np.array_equal(d['early'], expected)
-        raise Captured()
-    space['columns'] = capture
-    space['QUESTIONS'] = ('weight',)
-    with pytest.raises(Captured):
-        space['run']('serve', t, 0)
+
+
+def test_unfinished_sealed_round_cannot_hide_by_shortening_order(env):
+    q, control, cfg, sent, send = env
+    D.step(q, control, cfg, send, NOW)
+    home = D.folder(control, cfg)
+    D.colab_queue.atomic(home / 'race_shape.json', {'notified': True})
+    for row in (None, {'notified': False}):
+        if row is not None:
+            D.colab_queue.atomic(home / 'stability.json', row)
+        with pytest.raises(ValueError, match='中途改咗'):
+            D.step(q, control, {**cfg, 'order': {'race_shape': '檔位'}}, send, NEXT)

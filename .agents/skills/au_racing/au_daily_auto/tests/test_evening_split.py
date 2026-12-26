@@ -31,6 +31,29 @@ def test_evening_race_pages_refresh_while_morning_uses_cache(tmp_path, monkeypat
     calls.clear()
     assert S.warm_race_pages(morning, "meeting", ["1"], "test") == ["1"]
     assert calls == []
+
+
+def test_timed_records_seconds_and_never_breaks_the_run(monkeypatch):
+    lines = []
+    monkeypatch.setattr(S, "log", lines.append)
+    ticks = iter([100.0, 102.5, 200.0, 201.0])
+    monkeypatch.setattr(S.time, "monotonic", lambda: next(ticks))
+    runlog = SimpleNamespace(data={}, flush=lambda: None)
+    with S._timed(runlog, "2026-12-28 Randwick", "people"):
+        pass
+    with pytest.raises(ValueError):       # 步驟本身嘅錯照拋，唔俾計時食咗
+        with S._timed(runlog, "2026-12-28 Randwick", "total", emit=True):
+            raise ValueError("step failed")
+    assert runlog.data["meeting_timings"] == {"2026-12-28 Randwick": {"people": 2.5, "total": 1.0}}
+    assert lines == ["[timing] 2026-12-28 Randwick people=2.5s total=1.0s"]
+    # 計時本身壞咗（冇 data、flush 爆）都唔可以影響 run。
+    monkeypatch.setattr(S.time, "monotonic", lambda: 0.0)
+    with S._timed(SimpleNamespace(), "x", "total", emit=True):
+        pass
+    def boom():
+        raise OSError("disk full")
+    with S._timed(SimpleNamespace(data={}, flush=boom), "x", "total", emit=True):
+        pass
 from unittest import mock
 from zoneinfo import ZoneInfo
 

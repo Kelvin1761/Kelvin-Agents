@@ -238,6 +238,60 @@ class DataQualityTests(unittest.TestCase):
             self.assertEqual(H.local_quality_issues(
                 DAY, root=Path(tmp), require_morning=True), [])
 
+    def test_empty_history_does_not_prove_market_unopened(self):
+        """空歷史可以由 API 失敗造成，不能證明市場未開。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._meeting(Path(tmp))
+            (folder / "odds_history.json").write_text("{}", encoding="utf-8")
+            key = f"{DAY}|" + folder.name[len(DAY) + 1:].split(" Race ")[0]
+            check = lambda **kw: "\n".join(H.local_quality_issues(DAY, root=Path(tmp), require_morning=True, **kw))
+            self.assertIn("未有可用 win/place odds", check())
+            self.assertIn("未有可用 win/place odds", check(unopened=[key]))
+            self.assertIn("未有可用 win/place odds", check(unopened=[f"{DAY}|Elsewhere"]))
+
+    def test_unopened_does_not_hide_partial_or_unreadable_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._meeting(Path(tmp))
+            history = folder / "odds_history.json"
+            key = f"{DAY}|Dubbo"
+            def check():
+                return "\n".join(H.local_quality_issues(DAY, root=Path(tmp), require_morning=True, unopened=[key]))
+            history.write_text('{"1":{"2026-08-10T10:05:00|morning-refresh":{"1":["3.2","-"]}}}')
+            self.assertIn("未有可用 win/place odds", check())
+            history.write_text('{broken')
+            self.assertIn("未有可用 win/place odds", check())
+            history.unlink()
+            self.assertIn("未有可用 win/place odds", check())
+            history.mkdir()
+            self.assertIn("未有可用 win/place odds", check())
+
+    def test_unopened_dashboard_cannot_hide_missing_capture_after_api_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._meeting(Path(tmp))
+            (folder / "odds_history.json").unlink()
+            issues = H.local_quality_issues(DAY, root=Path(tmp), require_morning=True,
+                                            unopened=[f"{DAY}|Dubbo"])
+            self.assertTrue(any("未有可用 win/place odds" in issue for issue in issues))
+
+    def test_unopened_hint_is_not_shown_for_partial_local_capture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._meeting(Path(tmp))
+            (folder / "odds_history.json").write_text(
+                '{"1":{"2026-08-10T10:05:00|morning-refresh":{"1":["3.2","-"]}}}')
+            local = H.local_quality_issues(DAY, root=Path(tmp), require_morning=True,
+                                           unopened=[f"{DAY}|Dubbo"])
+            with unittest.mock.patch.multiple(
+                    H, unopened_markets=lambda *a: [f"{DAY}|Dubbo"],
+                    live_odds_issues=lambda *a, **kw: [],
+                    local_quality_issues=lambda *a, **kw: local,
+                    latest_step_issue=lambda *a: None, mirror_issue=lambda *a: None,
+                    yesterday_odds_advisories=lambda *a: [], snapshot_headroom_advisories=lambda: [],
+                    mobile_sectionals_advisories=lambda *a: [], mobile_coverage_advisories=lambda *a: [],
+                    lpos_coverage_advisories=lambda *a: [], current_sectional_advisories=lambda *a: []):
+                blocking, advisories = H.quality_issues(DAY, payload={})
+            self.assertTrue(any("未有可用" in issue for issue in blocking))
+            self.assertFalse(any("Sportsbet 未開盤" in issue for issue in advisories))
+
     def test_same_day_initial_analysis_counts_as_current_day_odds(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = self._meeting(Path(tmp), morning=False)
@@ -766,7 +820,7 @@ class MorningOddsGapTests(unittest.TestCase):
     def test_it_rides_as_an_advisory_never_as_a_blocker(self):
         # 嗰日已經完咗，補唔到 —— 報做 blocking 就等於叫 ./健康.sh 永遠紅燈。
         with unittest.mock.patch.multiple(
-                H, local_quality_issues=lambda day: [], live_odds_issues=lambda day: [],
+                H, local_quality_issues=lambda day, **_: [], live_odds_issues=lambda day: [],
                 latest_step_issue=lambda step: None,
                 mirror_issue=lambda day: None,
                 # 其餘 advisory 都要 patch：佢哋會讀 AU 資料根，release gate 嘅臨時 worktree 冇 → SystemExit（2026-11-25）

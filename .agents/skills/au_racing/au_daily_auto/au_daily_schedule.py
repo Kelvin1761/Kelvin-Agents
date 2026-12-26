@@ -3046,9 +3046,10 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         progress = False
         for plan in remaining:
             try:
-                folder, complete, gained = analyse_one_meeting(
-                    runlog, target, {**plan, "_race_starts": race_starts},
-                    force_reanalyse=force_reanalyse)
+                with _timed(runlog, f"{target} {plan['venue']}", "total", emit=True):
+                    folder, complete, gained = analyse_one_meeting(
+                        runlog, target, {**plan, "_race_starts": race_starts},
+                        force_reanalyse=force_reanalyse)
             except TemporaryFailure as exc:
                 runlog.meeting(f"{target} {plan['venue']}", "pending_extraction",
                                detail=str(exc), round_no=round_no)
@@ -3159,6 +3160,23 @@ def _cached_page_exists(path) -> bool:
         return False
     from wongchoi_paths import cold_file
     return cold_file(path, "sportsbetform").exists()
+
+
+@contextlib.contextmanager
+def _timed(runlog, label: str, key: str, *, emit: bool = False):
+    """逐場次逐步計秒，寫入 run 記錄 `meeting_timings`；`emit` 就 log 一行。計時出錯一律吞，唔影響 run。"""
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        try:
+            table = runlog.data.setdefault("meeting_timings", {}).setdefault(label, {})
+            table[key] = round(table.get(key, 0) + time.monotonic() - start, 1)
+            if emit:
+                log(f"[timing] {label} " + " ".join(f"{k}={v}s" for k, v in table.items()))
+                runlog.flush()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def warm_race_pages(runlog: RunLog, meeting_id: str, race_ids: list[str],
@@ -3492,7 +3510,7 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     else:
         folder = existing if existing is not None \
             else AU_RACING / meeting_key(day, venue, expected)
-        with race_page_plan(day, plan):
+        with _timed(runlog, f"{day} {venue}", "race_pages"), race_page_plan(day, plan):
             ready = warm_race_pages(runlog, plan["meetingId"], races, f"{day} {venue}",
                                     **({"force": True} if stale_prewarm else {}))
         if not ready:
@@ -3509,23 +3527,26 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
         # ⚠️ 晚更 `force=True`：每個場次都重抽騎練統計（Kelvin 2026-08-05 決定）。
         # 晚更有十二個鐘，一個場次 90–100 個人物 × 25 秒 ≈ 40 分鐘，做得到；
         # 早更（10:00 → 最早一場 11:44）唔得，所以早更路徑唔會 force。
-        warm_people_pages(runlog, ready, plan["meetingId"], f"{day} {venue}",
-                          force=True)
+        with _timed(runlog, f"{day} {venue}", "people"):
+            warm_people_pages(runlog, ready, plan["meetingId"], f"{day} {venue}",
+                              force=True)
         # Speedmap 一定要喺 claw 之前落 cache（同個人頁一樣的理由）。
         # 失敗唔會 raise —— 佢係對照資料，唔係主線。
         try:
-            warm_speedmap_pages(runlog, plan["meetingId"], ready, f"{day} {venue}")
+            with _timed(runlog, f"{day} {venue}", "speedmap"):
+                warm_speedmap_pages(runlog, plan["meetingId"], ready, f"{day} {venue}")
         except Exception as exc:  # noqa: BLE001 — Speedmap 失敗唔可以炸咗抽取
             runlog.warn(f"{day} {venue}: Speedmap 暖 cache 略過（"
                         f"{type(exc).__name__}: {exc}）")
-        rc, out = run_cmd([sys.executable, CLAW,
-                           "--meeting-url", f"https://www.sportsbetform.com.au/"
-                                            f"{plan['meetingId']}/{ready[0]}/",
-                           "--races", ",".join(ready),
-                           "--out-dir", str(folder),
-                           "--date", day, "--venue", venue,
-                           "--delay", str(fetch_delay())],
-                          cwd=AU_SKILL, timeout=7200)
+        with _timed(runlog, f"{day} {venue}", "claw"):
+            rc, out = run_cmd([sys.executable, CLAW,
+                               "--meeting-url", f"https://www.sportsbetform.com.au/"
+                                                f"{plan['meetingId']}/{ready[0]}/",
+                               "--races", ",".join(ready),
+                               "--out-dir", str(folder),
+                               "--date", day, "--venue", venue,
+                               "--delay", str(fetch_delay())],
+                              cwd=AU_SKILL, timeout=7200)
         if rc != 0 or not (folder / "Meeting_Summary.md").exists():
             raise TemporaryFailure(
                 f"抽取未完成（rc={rc}）：{error_excerpt(out, rc)}")
@@ -3544,7 +3565,8 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
                 folder, venue, find_venue(plan["_race_starts"], venue, key=_venue_key),
                 warn=runlog.warn):
             raise TemporaryFailure("當次官方開跑時間未能寫入；暫停 RA 並等待重試")
-        apply_ra_ratings(runlog, folder, day, venue, allowed_races=updated)
+        with _timed(runlog, f"{day} {venue}", "ra"):
+            apply_ra_ratings(runlog, folder, day, venue, allowed_races=updated)
         if _has_unupdated_races(folder, updated):
             raise TemporaryFailure("部分場次受保護；停止全場後續重建，避免改寫受保護場次")
 
@@ -3572,7 +3594,8 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
         (folder / PREWARM_ONLY).write_text(f"{PREWARM_PENDING}\n", encoding="utf-8")
     pending.write_text("AU analysis has not completed validation. Retry before publishing.\n",
                        encoding="utf-8")
-    rc, out = run_cmd(cmd, timeout=10800)
+    with _timed(runlog, f"{day} {venue}", "scoring"):
+        rc, out = run_cmd(cmd, timeout=10800)
     scored = sorted(int(re.search(r"Race_(\d+)_", p.name).group(1))
                     for p in folder.glob("Race_*_Auto_Analysis.md"))
     if rc != 0:

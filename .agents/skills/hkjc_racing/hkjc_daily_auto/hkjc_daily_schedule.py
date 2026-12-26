@@ -450,6 +450,7 @@ def _run_group(cmd, *, timeout: float, env_overlay: dict, hold_lock: bool = Fals
 
 _PROCESS_STARTED = time.monotonic()
 CONTROL_PLANE_SECONDS = 7200     # shared_wong_choi DEFAULT_RUN_TIMEOUT_SECONDS：夠鐘會斬走成個 run
+SHADOW_LEAD_SECONDS = 1800       # 首場前半個鐘起唔再做退出對照
 AFTER_BLEND_RESERVE = 2700       # 留畀快照、合約同 deploy（deploy 自己上限 1800 秒）
 
 
@@ -536,9 +537,29 @@ def apply_model_blend(meeting_dir: Path, gate_mode: str, stats_root: str) -> str
     if problem:
         log(f"⚠️ 新模型混合重評失敗，已還原現有模型輸出：{problem}")
         return "failed_restored"
+    return _blend_summary(meeting_dir, "預測已更新" if refreshed else "預測未更新，沿用排位冇變嘅上一份")
+
+
+def _blend_in_one_pass(meeting_dir: Path, now: datetime) -> bool:
+    """首場前半個鐘內或者已開跑：新預測攞唔到，退出對照亦收咗工，主程式直接帶住上一份預測評分一次。
+
+    2026-12-26 沙田：返網補跑喺賽事中途做「先純引擎、再重評」，重評只剩 83 秒而超時，網站跌返舊模型排名（I371）。
+    排位有變嘅場次由 `model_blend._load` 逐場擋，照用現有模型。
+    """
+    if not (meeting_dir / "Model_Blend.json").is_file():
+        return False
+    try:
+        sealed = json.loads(_sealed_race_start_times(meeting_dir, now))
+        first = min(datetime.fromisoformat(t) for t in sealed["races"].values())
+        return not sealed["missing"] and now >= first - timedelta(seconds=SHADOW_LEAD_SECONDS)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _blend_summary(meeting_dir: Path, how: str) -> str:
     states = [json.loads(p.read_text(encoding="utf-8")).get("python_auto_model_blend") or {} for p in sorted(meeting_dir.glob("Race_*_Logic.json"))]
     used = sum(bool(s.get("applied")) for s in states)
-    log(f"新模型混合：{used}/{len(states)} 場用咗（預測{'已更新' if refreshed else '未更新，沿用排位冇變嘅上一份'}）")
+    log(f"新模型混合：{used}/{len(states)} 場用咗（{how}）")
     return f"applied_{used}_of_{len(states)}"
 
 
@@ -566,7 +587,7 @@ def _shadow_deadline(meeting_dir: Path, now: datetime) -> float:
     if sealed.get("missing") or "1" not in sealed.get("races", {}):
         return 0.0
     start = datetime.fromisoformat(sealed["races"]["1"])
-    return max(0.0, min(900.0, (start - now).total_seconds() - 1800))
+    return max(0.0, min(900.0, (start - now).total_seconds() - SHADOW_LEAD_SECONDS))
 
 
 def _run_shadow(cmd, timeout, env_overlay):
@@ -1707,6 +1728,7 @@ def _run_prerace_impl(
     # 佢以前只鬆 starter PDF 一格；2026-11-03 起 PDF 已經唔入閘，兩個模式嘅
     # 閘一樣（排位表同賽績照樣要 fresh），呢個值只係照記低。
     frozen_stats = tempfile.TemporaryDirectory(prefix="hkjc-prerace-stats-")
+    one_pass = _blend_in_one_pass(meeting_dir, datetime.now(timezone.utc))
     with timed_prerace_step("pipeline"):
         code, output = run_cmd(
             [
@@ -1720,7 +1742,8 @@ def _run_prerace_impl(
             # Live card by construction: the engine refuses to fall back to
             # replay-mode (neutral J/T) scoring if its date check ever disagrees.
             env_overlay={"WC_HKJC_GATE": gate_mode, "WC_HKJC_LIVE_CARD": "1",
-                         "WC_HKJC_FREEZE_STATS_TO": frozen_stats.name},
+                         "WC_HKJC_FREEZE_STATS_TO": frozen_stats.name,
+                         **({"WC_HKJC_MODEL_BLEND": "1"} if one_pass else {})},
         )
     collect_pipeline_timings(output)
     if code != 0:
@@ -1758,7 +1781,8 @@ def _run_prerace_impl(
         (meeting_dir / "HKJC_Scratched_Starts_Shadow.json").unlink(missing_ok=True)
         with timed_prerace_step("scratched_shadow") as step:
             step["result"] = "failed"
-            timeout = _shadow_deadline(meeting_dir, datetime.now(timezone.utc))
+            # 對照要同純引擎輸出逐位比；直接混合嗰次一定唔做
+            timeout = 0 if one_pass else _shadow_deadline(meeting_dir, datetime.now(timezone.utc))
             if timeout <= 0:
                 step["result"] = "outside_window"
                 shadow_code, shadow_output = 124, "shadow_window_closed"
@@ -1788,7 +1812,8 @@ def _run_prerace_impl(
     try:   # 一定要喺退出對照之後（佢同純引擎輸出逐位比較）、快照之前
         with timed_prerace_step("model_blend") as step:
             step["result"] = "failed"
-            step["result"] = blend_result = apply_model_blend(meeting_dir, gate_mode, frozen_stats.name)
+            step["result"] = blend_result = (_blend_summary(meeting_dir, "臨近或已開跑，沿用上一份預測") if one_pass
+                                             else apply_model_blend(meeting_dir, gate_mode, frozen_stats.name))
     except Exception as exc:  # noqa: BLE001 — 混合永遠唔可以阻住現有模型發佈
         log(f"⚠️ 新模型混合失敗：{type(exc).__name__}: {exc}")
     finally:
