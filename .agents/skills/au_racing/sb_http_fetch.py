@@ -170,6 +170,8 @@ class HttpFetcher:
         self.timeout_streak = 0
         self.odds_written = 0
         self.odds_missed: list[str] = []
+        self.identity_missed: list[str] = []   # "日期|場地"：場名身份配唔到（唔係未開盤）
+        self._api_identity_miss: tuple[str, str] | None = None
         self._last_request = 0.0
         self._allracing: dict[str, tuple[float, dict]] = {}
 
@@ -264,10 +266,17 @@ class HttpFetcher:
             self._api_topn = {}
             self._api_topn_errors = []
             self._api_paper_source = None
+            self._api_identity_miss = None
             odds, event_id = self.api_odds(url, html)
         except Exception as exc:  # noqa: BLE001
             odds, event_id = None, f"{type(exc).__name__}: {exc}"
         if not odds:
+            miss = getattr(self, "_api_identity_miss", None)
+            if miss:
+                # 要出聲：呢個場次 0 價係我哋配唔到，唔可以畀 split_unopened_markets 當未開盤
+                self.identity_missed.append(miss[0])
+                self.log(f"❌ {miss[1]} —— 唔係未開盤：{url}")
+                event_id = event_id or miss[1]
             self.odds_missed.append(f"{url}（{event_id or '搵唔到對應賽事'}）")
             # ⚠️ 頁面已經係新嘅，舊 sidecar 嘅價就唔屬於呢個回應（claw `_attach_cached_markets`
             # 要求價同頁同一個回應）。唔剷就會將上一次（例如 19:00 預熱）嘅舊價當今次價讀入
@@ -357,7 +366,11 @@ class HttpFetcher:
         if not m or not t:
             return {}, None
         venue, race_no = _norm(t.group(1)), int(t.group(2))
-        aliases = {('sandownhillside', 'sandown'), ('sandownlakeside', 'sandown'), ('murraybdge', 'murraybridge')}
+        scripts = str(Path(__file__).resolve().parent / "au_wong_choi_auto" / "scripts")
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        # 場名別名只准經呢個入口判（I353）；用咗別名就一定要過下面嘅出賽名單佐證
+        from au_result_identity import venue_alias
         found = []
         meta = self._race_mapping(*m.groups())
         if not meta:
@@ -365,8 +378,8 @@ class HttpFetcher:
         day = meta["date"]
         for meeting in _au_horse_meetings(self._all_racing(day)):
             api_venue = _norm(meeting.get('name'))
-            alias = (venue, api_venue) in aliases
-            if api_venue != venue and not alias:
+            alias = api_venue != venue
+            if alias and not venue_alias(venue, api_venue):
                 continue
             for candidate in meeting.get('events') or []:
                 try:
@@ -382,11 +395,23 @@ class HttpFetcher:
             return {}, (f'{len(found)} 個候選賽事' if found else None)
         selected, alias, api_venue = found[0]
         event_id = selected['id']
-        if (meta.get("venue") and _norm(meta["venue"]) != api_venue
-                and not (alias and _norm(meta["venue"]) == venue)):
+        plan_venue = _norm(meta.get("venue"))
+
+        def identity_miss(why):
+            # 搵到 AllRacing 同日同場號嘅賽事但場名對唔上 = 身份配唔到，唔係未開盤（I353）
+            self._api_identity_miss = (
+                f"{day}|{meta.get('venue') or t.group(1).strip()}",
+                f"場名身份配唔到（{why}）：頁面 {venue}／AllRacing {api_venue}／時間表 {plan_venue or '-'} R{race_no}")
             return {}, None
+
+        if plan_venue and plan_venue not in (api_venue, venue):
+            # 2026-12-26：時間表 Morphettville／Esperance，頁面同 AllRacing 叫
+            # Morphettville Parks／Esperance Bay。審核過嘅別名先可以過，而且要過名單佐證。
+            if not venue_alias(plan_venue, venue):
+                return identity_miss("時間表場名唔係審核別名")
+            alias = True
         if alias and (not meta.get('races') or _norm(meta.get('slug')) != venue):
-            return {}, None
+            return identity_miss("別名冇場次 ID 或 slug 佐證")
         resp = self.api_session.get(API + f"Events/{event_id}/RacecardWithContext", timeout=30)
         if resp.status_code != 200:
             return {}, f"API {resp.status_code}"
@@ -403,9 +428,6 @@ class HttpFetcher:
         if alias:
             # Share the established race identity normalisation, which removes
             # only a trailing two/three-letter origin suffix such as (NZ).
-            scripts = str(Path(__file__).resolve().parent / "au_wong_choi_auto" / "scripts")
-            if scripts not in sys.path:
-                sys.path.insert(0, scripts)
             from au_racing_engine.source_alignment import normalize_horse_name
             def normalise_name(value):
                 text = str(value or '')
@@ -424,9 +446,9 @@ class HttpFetcher:
                         or len(set(names.values())) != len(names)
                         or any(number not in overview or normalise_name(overview[number].get('name') or '') != name
                                for number, name in names.items())):
-                    return {}, None
+                    return identity_miss("別名出賽名單對唔上")
             except (ValueError, TypeError, KeyError):
-                return {}, None
+                return identity_miss("別名出賽名單讀唔到")
         # Keep only identity and fixed-win evidence; never duplicate the full
         # response into every Odds.json snapshot.  Both hashes are canonical
         # JSON hashes, not hashes of HTTP wire bytes.

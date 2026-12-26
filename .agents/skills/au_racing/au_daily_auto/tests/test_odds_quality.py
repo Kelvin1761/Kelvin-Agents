@@ -182,6 +182,22 @@ def test_abandoned_venue_is_exempted_while_other_venues_still_checked():
     assert split_unopened_markets(all_zero_abandoned, abandoned=["Grafton"]) == ([], [])
 
 
+def test_identity_miss_is_never_reported_as_unopened():
+    """I353（2026-12-26 Morphettville／Esperance）：抓價時場名身份配唔到嘅場次 0 價，唔可以當未開盤。"""
+    from odds_quality import split_unopened_markets
+    wyong = [[(3.0, 1.5), (5.0, 2.0), (6.0, 2.2), (8.0, 2.6), (11.0, 3.0)]]
+    p = _payload({"Wyong": wyong, "Morphettville": [[(None, None)], [(None, None)]],
+                  "Geelong": [[(None, None)]]})
+    assert split_unopened_markets(p)[1] == ["2026-11-25|Geelong", "2026-11-25|Morphettville"]
+    real, unopened = split_unopened_markets(p, identity_missed=["2026-11-25|Morphettville"])
+    assert unopened == ["2026-11-25|Geelong"]                        # 真未開盤照豁免
+    assert real[0] == "2026-11-25|Morphettville: Sportsbet 場名身份配唔到（唔係未開盤）"
+    assert sum(r.startswith("2026-11-25|Morphettville R") for r in real) == 2
+    # 另一日嘅身份記錄唔影響今日
+    assert split_unopened_markets(p, identity_missed=["2026-11-24|Morphettville"])[1] == \
+        ["2026-11-25|Geelong", "2026-11-25|Morphettville"]
+
+
 def test_dated_abandoned_only_exempts_that_day():
     """"日期|venue" 只豁免嗰日；同名馬場另一日照驗（排程傳嘅係呢個格式）。"""
     from odds_quality import split_unopened_markets

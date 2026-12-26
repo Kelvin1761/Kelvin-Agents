@@ -803,6 +803,8 @@ def close_browser(runlog: RunLog) -> None:
                 http_fallback=getattr(session, "fallback_reason", None),
                 odds_sidecars=getattr(getattr(session, "http", None), "odds_written", None),
                 odds_missed=len(getattr(getattr(session, "http", None), "odds_missed", []) or []),
+                odds_identity_missed=sorted(set(
+                    getattr(getattr(session, "http", None), "identity_missed", []) or [])),
                 stop_reason=session.stop_reason,
                 network_reason=getattr(session, "network_reason", None),
                 launch_reason=getattr(session, "launch_reason", None))
@@ -6428,7 +6430,12 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
     from odds_quality import split_unopened_markets
     abandoned_venues: list[str] = []
     seen_abandoned: set[str] = set()
+    # 場名身份配唔到（I353）：fetcher 仲開住就讀佢，已關就讀 close_browser 記低嗰份
+    identity_missed = set(getattr(getattr(getattr(runlog, "browser_session", None), "http", None),
+                                  "identity_missed", None) or [])
     for step_entry in runlog.data.get("steps") or []:
+        if step_entry.get("step") == "browser":
+            identity_missed.update(step_entry.get("odds_identity_missed") or [])
         if (step_entry.get("step") == "discover"
                 and step_entry.get("status") == "allracing-abandoned"):
             day_text = str(step_entry.get("day") or "").strip()
@@ -6439,7 +6446,8 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
                     seen_abandoned.add(norm)
                     abandoned_venues.append(f"{day_text}|{name}" if day_text else name)
     odds_issues, odds_not_open = split_unopened_markets(
-        payload, abandoned=abandoned_venues, started=dashboard_odds_unobtainable)
+        payload, abandoned=abandoned_venues, started=dashboard_odds_unobtainable,
+        identity_missed=sorted(identity_missed))
     snapshot_au = {
         (str(m.get("date") or ""), normalise(m.get("venue") or ""))
         for m in meetings

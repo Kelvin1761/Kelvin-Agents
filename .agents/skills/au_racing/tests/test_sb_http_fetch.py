@@ -545,3 +545,76 @@ def test_cancelled_without_start_gives_no_price():
     fetcher = H.HttpFetcher(session=FakeSession(api=api))
     with race_page_plan('2026-11-17', mapping_plan):
         assert fetcher.api_odds(RACE, PAGE) == ({}, None)
+
+
+# ---- I353：時間表短名、頁面／AllRacing 全名（2026-12-26 Morphettville R7–9、Esperance R2–7）----
+def _named_case(title, api_name, plan_venue, slug, html_names=('First Horse', 'Second Horse')):
+    import copy
+    payload, card = copy.deepcopy(ALLRACING), copy.deepcopy(RACECARD)
+    payload['dates'][0]['sections'][0]['meetings'][0]['name'] = api_name
+    card['racecardEvent']['markets'][0]['selections'][1]['name'] = 'First Horse'
+    card['racecardEvent']['markets'][0]['selections'][2]['name'] = 'Second Horse'
+    html = f'<title>{title} Race 1</title><table>' + ''.join(
+        f'<tr><td>{n}</td><td>{name}</td>' + '<td>x</td>' * 6 + '</tr>'
+        for n, name in zip((2, 3), html_names)) + '</table>'
+    plan = dict(venue=plan_venue, slug=slug, meetingId='456227', races=['3475113'])
+    api = {'AllRacing/2026-11-17': payload, 'Events/111/RacecardWithContext': card}
+    return H.HttpFetcher(session=FakeSession(api=api)), plan, html
+
+
+@pytest.mark.parametrize('title,plan_venue,slug', [
+    ('Morphettville Parks', 'Morphettville', 'morphettville_parks'),
+    ('Esperance Bay', 'Esperance', 'esperance_bay')])
+def test_i353_audited_alias_with_runner_evidence_gets_odds(title, plan_venue, slug):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case(title, title, plan_venue, slug)
+    with race_page_plan('2026-11-17', plan):
+        odds, event_id = fetcher.api_odds(RACE, html)
+    assert event_id == '111' and odds and fetcher._api_identity_miss is None
+
+
+@pytest.mark.parametrize('title,plan_venue,slug', [
+    ('Morphettville Parks', 'Morphettville', 'morphettville_parks'),
+    ('Esperance Bay', 'Esperance', 'esperance_bay')])
+def test_i353_alias_without_runner_evidence_is_identity_miss(title, plan_venue, slug):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case(title, title, plan_venue, slug, ('First Horse', 'Wrong Horse'))
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss[0] == f'2026-11-17|{plan_venue}'
+
+
+@pytest.mark.parametrize('title,plan_venue,slug', [
+    ('Gold Coast Poly', 'Gold Coast', 'gold_coast_poly'),
+    ('Gold Coast', 'Gold Coast Poly', 'gold_coast'),
+    ('Sandown Hillside', 'Sandown Lakeside', 'sandown_hillside'),
+    ('Sandown Lakeside', 'Sandown Hillside', 'sandown_lakeside')])
+def test_i353_non_alias_venues_never_mix_and_are_reported(title, plan_venue, slug):
+    """名單一樣都唔得：唔係審核別名就唔當同一場，而且記做身份配唔到（唔係未開盤）。"""
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case(title, title, plan_venue, slug)
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss[0] == f'2026-11-17|{plan_venue}'
+
+
+@pytest.mark.parametrize('title,api_name', [('Sandown Hillside', 'Sandown Lakeside'),
+                                            ('Gold Coast Poly', 'Gold Coast')])
+def test_i353_page_and_allracing_different_tracks_never_matched(title, api_name):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case(title, api_name, '', title.lower().replace(' ', '_'))
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+
+
+def test_i353_identity_miss_is_loud_and_recorded(tmp_path, monkeypatch):
+    from au_horse_meetings import race_page_plan
+    logs = []
+    fetcher, plan, html = _named_case('Gold Coast Poly', 'Gold Coast Poly', 'Gold Coast', 'gold_coast_poly')
+    fetcher.log = logs.append
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'race.odds.json')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+    assert fetcher.identity_missed == ['2026-11-17|Gold Coast']
+    assert any('場名身份配唔到' in line and '唔係未開盤' in line for line in logs)
+    assert '場名身份配唔到' in fetcher.odds_missed[0]
