@@ -1336,6 +1336,9 @@ def check(day: str, *, review_withdrawals=False) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args != ["--recover-killed-evening-only"]:      # 打錯參數唔好當成正式體檢照跑照發訊息
+        print("用法：au_healthcheck.py [--recover-killed-evening-only]（冇參數 = 真跑體檢，會發 Telegram）")
+        return 0 if args[0] in ("-h", "--help") else 2
 
     def notify(text: str):
         try:

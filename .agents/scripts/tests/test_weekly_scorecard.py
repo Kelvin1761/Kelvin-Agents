@@ -808,3 +808,8 @@ def test_saturday_card_survives_one_broken_domain(tmp_path, monkeypatch):
     titles = [title for title, _ in made['sections']]
     assert f"補返{ws.NAMES['hkjc']}" not in titles and f"補返{ws.NAMES['au']}" in titles
     assert any(ws.NAMES['hkjc'] in x and '出唔到' in x for x in made['todo']) and not made['ok']
+
+
+def test_unknown_arguments_never_run_the_real_thing(monkeypatch, capsys):
+    monkeypatch.setattr(ws, 'step', lambda *a: pytest.fail('真跑咗'))
+    assert ws.main(['--help']) == 0 and ws.main(['--dry-run']) == 2
