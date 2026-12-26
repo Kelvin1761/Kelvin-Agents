@@ -500,6 +500,7 @@ def test_hkjc_pack_covers_every_table_the_engine_reads():
 
 
 def test_build_job_and_mock_colab_execution(tmp_path, monkeypatch):
+    from test_colab_job import finished
     au_root, te_dir = _build_au_fixture(tmp_path)
     pack_dir = tmp_path / "pack_au"
     job_dir = tmp_path / "job_au"
@@ -524,7 +525,7 @@ def test_build_job_and_mock_colab_execution(tmp_path, monkeypatch):
         gpu="none",
         allow_dirty=True,
         run=True,
-        runner=fake_runner,
+        runner=finished(fake_runner),
     )
     assert Path(spec["remote_runner"]).is_file()
     compile(Path(spec["remote_runner"]).read_text(encoding="utf-8"), spec["remote_runner"], "exec")
