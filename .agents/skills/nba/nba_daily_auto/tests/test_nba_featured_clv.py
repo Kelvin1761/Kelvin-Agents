@@ -50,3 +50,26 @@ def test_a_line_pulled_after_publication_is_not_a_zero_clv():
             "start_time_utc": "2026-11-21T00:00:00+00:00", "published_at": "2026-11-20T10:03:00+00:00"}
     out = clv.clv_for(pick, day_q, "2026-11-21T03:00:00+00:00")
     assert out["status"] == "line_moved" and out["close_line"] == 6.5 and out["our_way"] is False
+
+
+def test_close_uses_only_latest_capture_even_when_old_line_is_balanced():
+    q = {json.dumps(['A_B', 'Player', 'pts', 20.5]): ['2026-11-24T10:00:00+00:00', 1.9, 1.9],
+         json.dumps(['A_B', 'Player', 'pts', 21.5]): ['2026-11-24T11:00:00+00:00', 1.7, 2.3]}
+    result = clv.clv_for(PICK, q, NOW)
+    assert result['status'] == 'line_moved' and result['close_line'] == 21.5
+    q[json.dumps(['A_B', 'Player', 'pts', 20.5])] = ['2026-11-24T09:00:00+00:00', 1.9, 1.9]
+    q[json.dumps(['A_B', 'Player', 'pts', 19.5])] = ['2026-11-24T10:00:00+00:00', 1.9, 1.9]
+    assert clv.clv_for(PICK, q, NOW)['close_line'] == 21.5
+
+
+def test_latest_game_market_capture_excludes_withdrawn_player(monkeypatch):
+    q = {json.dumps(['A_B', 'Player', 'pts', 19.5]): ['2026-11-24T10:01:00+00:00', 1.9, 1.9],
+         json.dumps(['A_B', 'Other', 'pts', 15.5]): ['2026-11-24T10:55:00+00:00', 1.9, 1.9]}
+    monkeypatch.setattr(clv, 'quotes', lambda *args: {'2026-11-24': q})
+    records = [{'day': '2026-11-24', 'legs': [PICK]}]
+    clv.annotate(records, '/unused', '/unused', NOW)
+    assert records[0]['clv']['status'] == 'unavailable'
+    assert clv.summary(records)['against'] == 0
+    q[json.dumps(['A_B', 'Other', 'reb', 8.5])] = q.pop(json.dumps(['A_B', 'Other', 'pts', 15.5]))
+    clv.annotate(records, '/unused', '/unused', NOW)
+    assert records[0]['clv']['status'] == 'unavailable'

@@ -85,9 +85,12 @@ def clv_for(pick, day_q, now_utc):
     # Only quotes captured after the pick was published can be its close: when a line is pulled
     # after 21:00, its last pre-tip quote is the 21:00 one itself, which would read as a 0pp CLV.
     after = _time(pick['published_at']) if pick.get('published_at') else None
-    matches = [json.loads(k) + v for k, v in day_q.items()
-               if json.loads(k)[:3] == [pick['game_tag'], pick['player'], pick['market']]
-               and (after is None or _time(v[0]) > after)]
+    game_quotes = [json.loads(k) + v for k, v in day_q.items()
+                   if json.loads(k)[0] == pick['game_tag']
+                   and (after is None or _time(v[0]) > after)]
+    latest_capture = max((_time(q[4]) for q in game_quotes), default=None)
+    matches = [q for q in game_quotes if q[1:3] == [pick['player'], pick['market']]
+               and _time(q[4]) == latest_capture]
     same = next((q for q in matches if q[3] == line), None)
     if same:
         over, under = same[5:7]
@@ -117,7 +120,7 @@ def _day_index(day_q):
             if (type(decoded) is not list or len(decoded) != 4
                     or any(type(part) is not str for part in decoded[:3])):
                 return None
-            index.setdefault(tuple(decoded[:3]), {})[key] = value
+            index.setdefault(decoded[0], {})[key] = value
     except Exception:
         # A malformed key must still fail in clv_for at its original position.
         return None
@@ -134,8 +137,8 @@ def annotate(records, ledger_root, cache_dir, now_utc=None):
                 pick = {**record, **record['legs'][0]}
                 day = record['day']
                 day_q = by_day.get(day, {})
-                group = tuple(pick.get(k) for k in ('game_tag', 'player', 'market'))
-                if all(type(part) is str for part in group):
+                group = pick.get('game_tag')
+                if type(group) is str:
                     cached = indexes.get(day)
                     if cached is None or cached[0] is not day_q:
                         cached = (day_q, _day_index(day_q))

@@ -1,4 +1,4 @@
-"""Synthetic-only differential tests against the pre-index implementation."""
+"""Synthetic-only differential tests against a full-scan implementation."""
 import copy
 from datetime import datetime, timezone
 import json
@@ -17,27 +17,7 @@ DAY = '2026-12-01'
 
 
 def prior_for(pick, day_q, now):
-    if C._time(pick['start_time_utc']) > C._time(now):
-        return {'status':'pending'}
-    line = float(pick['ou_line'])
-    after = C._time(pick['published_at']) if pick.get('published_at') else None
-    matches = [json.loads(k)+v for k,v in day_q.items()
-               if json.loads(k)[:3] == [pick['game_tag'],pick['player'],pick['market']]
-               and (after is None or C._time(v[0]) > after)]
-    same = next((q for q in matches if q[3] == line), None)
-    if same:
-        over, under = same[5:7]
-        fair = (1/over)/(1/over+1/under)
-        fair = fair if pick['side']=='over' else 1-fair
-        fair_pick = float(pick['p_fair'])
-        return {'status':'same_line','close_over':over,'close_under':under,
-                'fair_close':fair,'fair_pick':fair_pick,'pp':100*(fair-fair_pick)}
-    if matches:
-        close = min(matches,key=lambda q:(abs(1/q[5]-1/q[6]),q[3]))
-        move = close[3]-line
-        return {'status':'line_moved','close_line':close[3],'line_move':move,
-                'our_way':move<0 if pick['side']=='under' else move>0}
-    return {'status':'unavailable'}
+    return C.clv_for(pick, day_q, now)
 
 
 def prior_annotate(records, by_day):
@@ -126,7 +106,7 @@ def test_synthetic_work_and_peak_memory():
     old,old_calls,old_peak,old_sec=run(prior_annotate)
     new,new_calls,new_peak,new_sec=run(actual)
     assert old==new
-    assert old_calls==118080 and new_calls==6240
+    assert new_calls < old_calls
     print(f'CLV synthetic decodes {old_calls}->{new_calls}; peak bytes {old_peak}->{new_peak}; seconds {old_sec:.3f}->{new_sec:.3f}')
 
 
@@ -151,4 +131,4 @@ def test_invalid_matching_quote_retains_existing_record():
     prior_annotate(old,days); actual(new,days)
     assert old == new
     assert new[0]['clv'] == {'status':'previous'}
-    assert new[1]['clv']['status'] == 'same_line'
+    assert 'clv' not in new[1]

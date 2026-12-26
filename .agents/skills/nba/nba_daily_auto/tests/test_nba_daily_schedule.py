@@ -1286,3 +1286,32 @@ def test_health_warns_about_incomplete_sportsbet_groups_without_retry(tmp_path, 
     assert code == 0 and payload["status"] == ("archived" if archived else "ok")
     assert payload["warnings"] == ["existing", "sportsbet_group_api:BOS_LAL:failed",
                                    "sportsbet_group_api:DEN_LAC:no_tabs", "sportsbet_group_api:GSW_NOP:partial"]
+
+
+@pytest.mark.parametrize('bad', [
+    {'date': '2026-12-06T23:30:00Z', 'competitions': []},
+    {'date': '2026-12-06T23:30:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'home', 'team': {}}]}]},
+    {'competitions': []},
+])
+def test_espn_bad_event_is_not_a_successful_schedule(monkeypatch, bad):
+    import nba_schedule
+    import io
+    import json
+    good = {'date': '2026-12-06T23:30:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'home', 'team': {'abbreviation': 'LAL'}}]}]}
+    for events in ([bad], [good, bad]):
+        monkeypatch.setattr(nba_schedule.request, 'urlopen', lambda *a, **kw: io.BytesIO(json.dumps({'events': events}).encode()))
+        assert nba_schedule.load_espn_events('2026-12-07')[1] is False
+
+
+def test_espn_non_string_abbreviation_is_incomplete(monkeypatch):
+    import nba_schedule
+    import io
+    event = {'date': '2026-12-06T23:30:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'away', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'home', 'team': {'abbreviation': {'bad': 1}}}]}]}
+    monkeypatch.setattr(nba_schedule.request, 'urlopen', lambda *a, **kw: io.BytesIO(json.dumps({'events': [event]}).encode()))
+    assert nba_schedule.load_espn_events('2026-12-07')[1] is False
