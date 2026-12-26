@@ -341,3 +341,11 @@ def test_real_card_real_queue_and_retry(tmp_path, monkeypatch):
     with q.lock():
         result = paper.collect(root, q, lambda: now)
     assert result
+
+
+def test_prepare_ignores_explicit_withdrawal(tmp_path):
+    meeting, card, _ = meeting_fixture(tmp_path)
+    with card.open('a') as f:
+        f.write('\n馬號: 3\n馬名: 退出馬 (退出)\n')
+    assert set(paper.card_data(card, meeting, 1)[1]) == {1}
+    assert paper.prepare(meeting, tmp_path / 'out')['races']['1']['engine_raw'] == {'1': 60.0}

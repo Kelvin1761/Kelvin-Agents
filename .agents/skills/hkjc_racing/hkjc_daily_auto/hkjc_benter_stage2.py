@@ -272,8 +272,8 @@ def verify_win_settlement(root, seal, result):
     day, venue = seal['date'], seal['venue']
     result_file = official_result_file(root, day, venue)
     race = json.loads(result_file.read_text(encoding='utf-8')).get(str(seal['race']))
-    if not race:
-        raise ValueError('settle_error: missing official race')
+    if not is_confirmed_race(race, day, venue, seal['race']):
+        raise ValueError('settle_error: unconfirmed official race')
     normalized = official_rows(race, [x['name'] for x in seal['runners']])
     if sum(row['placing'] == 1 for row in normalized) > 1:
         raise ValueError('settle_error: dead_heat_winner')
@@ -492,10 +492,11 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
         report['skipped'].append({'reason': 'snapshot_offline'})
     all_candidates = scoring_candidates(snapshot_root, reject_conflicts=False)
     snapshot_candidates = unambiguous_candidates(all_candidates)
+    for number in all_candidates.keys() - snapshot_candidates.keys():
+        report['skipped'].append({'race': number, 'reason': 'conflicting_post_times'})
     races = {str(number): max(rows, key=lambda row: row[0])
              for number, rows in snapshot_candidates.items()}
-    place_races = {str(number): max(rows, key=lambda row: row[0])[:4]
-                   for number, rows in all_candidates.items()}
+    place_races = {str(number): rows for number, rows in snapshot_candidates.items()}
     if not races and snapshot_root is not None:
         report['skipped'].append({'reason': 'no_post_time'})
     existing = {(r.get('date'), r.get('venue'), str(r.get('race'))) for r in records if r.get('kind') == 'seal'}
@@ -549,6 +550,8 @@ def run_for_meeting(meeting_dir: Path, *, data_root: Path | None = None) -> dict
                     continue
                 event = {'date': day, 'venue': venue, 'race': int(number)}
                 try:
+                    if not is_confirmed_race(race, day, venue, number):
+                        raise ValueError('unconfirmed official race')
                     names = {str(x['no']): x['name'] for x in seal['runners']}
                     normalized = official_rows(race, list(names.values()))
                     winner_no = match_result(names, normalized)

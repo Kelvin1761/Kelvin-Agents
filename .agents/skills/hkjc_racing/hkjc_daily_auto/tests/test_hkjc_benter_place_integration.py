@@ -79,7 +79,7 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     rows = [{'horse_no': n, 'horse_name': name, 'pos': pos} for (n, name), pos in zip(names.items(), positions)]
     if scenario == 'missing':
         rows.pop()
-    result_path.write_text(json.dumps({'1': {'results': rows}}, ensure_ascii=False))
+    result_path.write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': rows}}, ensure_ascii=False))
     ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
     if scenario == 'recovered':
         base = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1}
@@ -163,7 +163,7 @@ def test_twelve_runner_unnumbered_withdrawal_official_recheck(tmp_path, change, 
     elif change == 'missing':
         extra = {'horse_no': '', 'pos': '', 'horse_name': extra['horse_name']}
     rows.append(extra)
-    (meeting / '全日賽果.json').write_text(json.dumps({'10': {'results': rows}}, ensure_ascii=False))
+    (meeting / '全日賽果.json').write_text(json.dumps({'10': {'racedate': '2026-12-20', 'venue': 'ShaTin', 'race_no': 10, 'results': rows}}, ensure_ascii=False))
     result = {'winner_no': '1', 'winner_name': 'Horse 1'}
     if valid:
         assert m.verify_win_settlement(tmp_path, seal, result) == '1'
@@ -198,3 +198,73 @@ def test_error_after_recovery_is_really_written(tmp_path, prefix):
     assert add('result', race=2)
     assert add('settle_error') and not add('settle_error')
     assert m.settlement_conflict([r for r in m._read_records(path) if r['race'] == 1], prefix)
+
+
+@pytest.mark.parametrize('field,value', [('racedate', '2026-12-19'), ('venue', 'HappyValley'),
+                                         ('race_no', 9), ('provisional', True)])
+@pytest.mark.parametrize('arm', ['win', 'place'])
+def test_rechecks_reject_unconfirmed_race(tmp_path, field, value, arm):
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    runners = [{'no': str(n), 'name': f'Horse {n}'} for n in range(1, 5)]
+    seal = {'date': '2026-12-20', 'venue': 'ShaTin', 'race': 10, 'runners': runners, 'k': 2}
+    race = {'racedate': seal['date'], 'venue': seal['venue'], 'race_no': 10,
+            'results': [{'horse_no': r['no'], 'horse_name': r['name'], 'pos': r['no']} for r in runners]}
+    race[field] = value
+    (meeting / '全日賽果.json').write_text(json.dumps({'10': race}))
+    with pytest.raises(ValueError):
+        if arm == 'win':
+            m.verify_win_settlement(tmp_path, seal, {'winner_no': '1', 'winner_name': 'Horse 1'})
+        else:
+            place.official_placed(tmp_path, seal)
+
+
+def test_place_seals_snapshot_before_quote(tmp_path, monkeypatch):
+    import shutil
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    snap = meeting / 'Prediction_Snapshots/one'
+    logic_path = snap / 'Race_1_Logic.json'
+    logic = json.loads(logic_path.read_text())
+    for n, name in [('3', '丙'), ('4', '丁')]:
+        logic['horses'][n] = {'horse_name': name, 'python_auto': {'ability_score_raw': int(n), 'scoring_contract_id': 'v1'}}
+    logic_path.write_text(json.dumps(logic))
+    original_manifest = json.loads((snap / 'manifest.json').read_text())
+    next(x for x in original_manifest['files'] if x['name'] == logic_path.name)['sha256'] = hashlib.sha256(logic_path.read_bytes()).hexdigest()
+    (snap / 'manifest.json').write_text(json.dumps(original_manifest))
+    later = snap.parent / 'later'
+    shutil.copytree(snap, later)
+    manifest = json.loads((later / 'manifest.json').read_text())
+    manifest['created_at'] = '2026-12-16T10:49:00+08:00'
+    times_path = later / 'Race_Start_Times.sealed.json'
+    times = json.loads(times_path.read_text())
+    times['decision_at'] = manifest['created_at']
+    times_path.write_text(json.dumps(times))
+    next(x for x in manifest['files'] if x['name'] == times_path.name)['sha256'] = hashlib.sha256(times_path.read_bytes()).hexdigest()
+    (later / 'manifest.json').write_text(json.dumps(manifest))
+    history_path = meeting / 'HKJC_Odds_History.json'
+    history = json.loads(history_path.read_text())
+    history['snapshots'][0]['captured_at'] = '2026-12-16T10:48:00+08:00'
+    pool = history['snapshots'][0]['races']['1']
+    pool['place_status'] = 'START_SELL'
+    pool['runners'].update({'3': {'win': 4}, '4': {'win': 4}})
+    for runner in pool['runners'].values(): runner['place'] = 2
+    history_path.write_text(json.dumps(history))
+    monkeypatch.setattr(m, 'model_probabilities', lambda *a: {str(n): .25 for n in range(1, 5)})
+    monkeypatch.setattr(place, 'model_probabilities', lambda *a: {str(n): .5 for n in range(1, 5)})
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    rows = m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')
+    assert next(r for r in rows if r['kind'] == 'place_seal')['snapshot_path'] == str(snap.resolve())
+
+
+def test_unconfirmed_result_is_not_settled_by_either_arm(tmp_path, monkeypatch):
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    runners = [{'no': str(n), 'name': f'Horse {n}'} for n in range(1, 5)]
+    base = {'date': '2026-12-16', 'venue': 'HappyValley', 'race': 1, 'runners': runners}
+    output = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    m._append_event(output, {**base, 'kind': 'seal'})
+    m._append_event(output, {**base, 'kind': 'place_seal', 'arm': 'hkjc_pla_t10', 'k': 2})
+    race = {'racedate': base['date'], 'venue': base['venue'], 'race_no': 1, 'provisional': True,
+            'results': [{'horse_no': r['no'], 'horse_name': r['name'], 'pos': r['no']} for r in runners]}
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': race}))
+    m.run_for_meeting(meeting, data_root=tmp_path)
+    assert {r['kind'] for r in m._read_records(output)} == {'seal', 'place_seal', 'settle_error', 'place_settle_error'}

@@ -129,8 +129,8 @@ def official_placed(root, seal):
     if len(files) != 1:
         raise ValueError('missing or ambiguous official results')
     race = json.loads(files[0].read_text(encoding='utf-8')).get(str(seal['race']))
-    if not race:
-        raise ValueError('missing official race')
+    if not win.is_confirmed_race(race, day, venue, seal['race']):
+        raise ValueError('unconfirmed official race')
     normalized = []
     for row in race.get('results', []):
         if is_unsealed_withdrawal(row, [x['name'] for x in seal['runners']]):
@@ -241,9 +241,15 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
             coef = fit_records(records, day, model_version, data_root if data_root is not None else model.default_root('hkjc'))
         except (OSError, ValueError, KeyError, TypeError, SnapshotArchiveOffline):
             todo = []
-    for number, (created, post, logic, manifest_path) in todo:
+    for number, snapshots in todo:
         try:
-            scored = model._hkjc_logic_rows(logic.parent, int(number))
+            post = snapshots[0][1]
+            quote = select_quote(history, int(number), post)
+            selected = win.select_scoring_snapshot(snapshots, quote)
+            if selected is None:
+                raise ValueError('no scoring snapshot before quote')
+            created, post, logic, manifest_path, logic_bytes = selected
+            scored = model._hkjc_logic_rows(logic.parent, int(number), verified_bytes=logic_bytes)
             from datetime import timedelta
             computed = compute_stage2('hkjc_pla_t10',
                 {'model': model, 'model_version': model_version, 'prior': prior, 'day': day,
@@ -260,7 +266,7 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
                    'runners': [{'no': n, 'name': names[n], 'f': f[n], 'pi': pi[n], 'p': p[n]} for n in names]}
             win._append_event(output, row)
         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
-            if report is not None and str(exc) == 'missing_or_invalid_pla_price':
+            if report is not None:
                 report['skipped'].append({'race': int(number), 'arm': 'hkjc_pla_t10', 'reason': str(exc)})
             continue
     result_files = sorted(meeting.glob('*全日賽果.json'))
@@ -276,8 +282,8 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
         event = {'arm': 'hkjc_pla_t10', 'date': day, 'venue': venue, 'race': int(seal['race'])}
         try:
             race = results.get(str(seal['race']))
-            if not race:
-                raise ValueError('missing_race')
+            if not win.is_confirmed_race(race, day, venue, seal['race']):
+                raise ValueError('unconfirmed official race')
             normalized = []
             for x in race.get('results', []):
                 if is_unsealed_withdrawal(x, [r['name'] for r in seal['runners']]):

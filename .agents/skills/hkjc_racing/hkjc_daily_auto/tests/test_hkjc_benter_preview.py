@@ -94,7 +94,7 @@ def test_seals_match_pre_refactor_bytes(tmp_path, monkeypatch, scenario):
     pool['runners'] = {n: {'win': 4, 'place': 999 if scenario == 'placeholder' and n == '4' else 2} for n in names}
     path.write_text(json.dumps(history))
     result = meeting / '全日賽果.json'
-    result.write_text(json.dumps({'1': {'results': [{'horse_no': n, 'horse_name': name,
+    result.write_text(json.dumps({'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1, 'results': [{'horse_no': n, 'horse_name': name,
         'pos': 'SCR' if scenario == 'scratch' and n == '4' else n} for n, name in names.items()]}}))
     monkeypatch.setattr(win, 'model_probabilities', lambda *a: {n: .25 for n in names})
     monkeypatch.setattr(place, 'model_probabilities', lambda *a: {n: .5 for n in names})
