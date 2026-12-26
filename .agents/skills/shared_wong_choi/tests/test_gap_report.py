@@ -81,7 +81,8 @@ def test_old_rejects_hides_recently_reevaluated(tmp_path):
 def test_build_handles_domain_errors(monkeypatch, tmp_path):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
     monkeypatch.setattr(G, "_racing_rows", lambda p: (_ for _ in ()).throw(OSError("no disk")))
-    monkeypatch.setattr(G, "_sports_rows", lambda d: _rows("x", [0.3] * 3))
+    seen = []
+    monkeypatch.setattr(G, "_sports_rows", lambda d, t: seen.append(t) or _rows("x", [0.3] * 3))
     (tmp_path / "learning").mkdir()
     (tmp_path / "learning" / "hypotheses.jsonl").write_text(json.dumps({"id": "H1", "state": "watching", "domain": "au"}) + "\n"
                                                            + json.dumps({"id": "H2", "state": "covered"}) + "\n")
@@ -89,6 +90,16 @@ def test_build_handles_domain_errors(monkeypatch, tmp_path):
     assert "error" in r["domains"]["au"] and r["domains"]["nba"]["gaps_total"] == 1
     assert [h["id"] for h in r["watching_hypotheses"]] == ["H1"]
     assert "唔准講" in r["rule"]
+    assert seen == ["2026-11-26", "2026-11-26"] and r["date"] == "2026-11-26"   # 補跑舊日期：sports 都用同一個 today
+
+
+def test_old_rejects_ignores_reevaluation_after_today(tmp_path):
+    idx = tmp_path / "INDEX.md"
+    idx.write_text("\n".join([
+        "| [EXP-20261127-30](a.md) | 2026-11-27 | AU | 重評 EXP-20260801-01 | **REJECT** |",
+        "| [EXP-20260801-01](x.md) | 2026-08-01 | AU | 甲 | **REJECT** |"]), encoding="utf-8")
+    assert [x["id"] for x in G.old_rejects("2026-11-26", idx)["au"]] == ["EXP-20260801-01"]   # 重評喺 today 之後
+    assert "au" not in G.old_rejects("2026-11-27", idx)
 
 
 def test_source_lag_is_gap():
@@ -111,9 +122,10 @@ def test_current_unfinished_week_is_ignored():
 
 
 def test_lagged_time_only_judged_three_weeks_back():
-    rows = [_wk(w, "Time", 1.0 if w <= "2026-W45" else 0.2) for w in ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
+    # 2026-11-30 週一：field_health 成熟週 = 今週一往前 3 週 = W46
+    rows = [_wk(w, "Time", 1.0 if w <= "2026-W46" else 0.2) for w in ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
     rows += [_wk(w, "Pos", 1.0) for w in ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
-    assert G.field_gaps(rows, today="2026-11-30")["gaps"] == []                    # 最近 W46–48 未補齊唔算
+    assert G.field_gaps(rows, today="2026-11-30")["gaps"] == []                    # 最近 W47–48 未補齊唔算
     rows2 = [_wk(w, "Time", 0.2) for w in ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")]
     assert [x["field"] for x in G.field_gaps(rows2, today="2026-11-30")["gaps"]] == ["Time"]   # ≥3 週前仍低 = 真缺口
 
@@ -134,16 +146,27 @@ def test_event_and_conditional_fields_not_gaps():
 
 
 def test_lagged_time_disappearing_in_mature_week_is_reported_not_masked_by_older_week():
-    """Sol：成熟週 W45 整欄 Time 消失，以前會退返 W44（欄仍在）報 0 缺口；而家先定成熟週再判。"""
+    """Sol：成熟週 W46（同 field_health.trend 一樣計）整欄 Time 消失，唔准退返舊週當健康 → 列未判。"""
     weeks = ("2026-W43", "2026-W44", "2026-W45", "2026-W46", "2026-W47", "2026-W48")
-    rows = [_wk(w, "Time", 1.0) for w in ("2026-W43", "2026-W44")]           # W45 起 Time 完全冇紀錄
+    rows = [_wk(w, "Time", 1.0) for w in ("2026-W43", "2026-W44", "2026-W45")]   # W46 起 Time 完全冇紀錄
     rows += [_wk(w, "Pos", 1.0) for w in weeks]
     g = G.field_gaps(rows, today="2026-11-30")
-    assert [x["field"] for x in g["gaps"]] == ["Time"] and "2026-W45 冇咗" in g["gaps"][0]["why"]
+    assert [x["field"] for x in g["gaps"]] == ["Time"] and "未判（缺 2026-W46 資料）" in g["gaps"][0]["why"]
+    assert "results_csv:Time" not in g["healthy"]
     # 成熟週有 Time 就照舊唔報；從來冇過 Time 都唔當消失
-    ok = rows + [_wk("2026-W45", "Time", 0.95)]
+    ok = rows + [_wk("2026-W46", "Time", 0.95)]
     assert G.field_gaps(ok, today="2026-11-30")["gaps"] == []
     assert G.field_gaps([r for r in rows if r["field"] != "Time"], today="2026-11-30")["gaps"] == []
+
+
+def test_lagged_mature_week_wholly_missing_is_unjudged_not_older_week():
+    """成熟週 W46 全域冇資料（所有欄都冇）：以前會退去 W45 當健康；而家同 field_health 一樣判 W46 → 未判。"""
+    weeks = ("2026-W43", "2026-W44", "2026-W45", "2026-W47", "2026-W48")
+    rows = [_wk(w, f, 1.0) for w in weeks for f in ("Time", "Pos")]
+    gap, = G.field_gaps(rows, today="2026-11-30")["gaps"]
+    assert gap["field"] == "Time" and "未判（缺 2026-W46 資料）" in gap["why"]
+    import field_health as FH
+    assert FH._expected_check_week("2026-W48", "results_csv", "Time", G.Date(2026, 11, 30)) == "2026-W46"
 
 
 def test_related_experiments_require_field_and_ongoing_overrides_reject(tmp_path):

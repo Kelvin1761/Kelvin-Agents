@@ -60,6 +60,11 @@ def collect_sources(domain, sources, *, as_of, kinds=SOURCE_KINDS):
     return result
 
 
+def _local_date(domain, instant):
+    """born 係本地日期（HKJC 香港、其他悉尼）：比較前要將 aware 時間轉同一個時區，唔可以用 UTC 日期。"""
+    return instant.astimezone(ZoneInfo('Asia/Hong_Kong' if domain == 'hkjc' else 'Australia/Sydney')).date()
+
+
 def preregister(root, domain, proposal, sources, *, as_of, born=None, ledger_path=None):
     """Store a fully specified draft; no L3 judgment or L4 registration occurs.
 
@@ -71,7 +76,7 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None, ledger_pat
     now = datetime.now(timezone.utc)
     if as_of > now:
         raise ValueError('future as-of')
-    local_today = now.astimezone(ZoneInfo('Asia/Hong_Kong' if domain == 'hkjc' else 'Australia/Sydney')).date()
+    local_today = _local_date(domain, now)
     birth = born or local_today
     if not isinstance(birth, date) or isinstance(birth, datetime) or birth != local_today:
         raise ValueError('invalid birth date')
@@ -299,7 +304,7 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
             born = date.fromisoformat(row['born'])
         except (KeyError, TypeError, ValueError):
             continue
-        if born > as_of.date():
+        if born > _local_date(domain, as_of):
             continue
         candidates.append({'hypothesis': row.get('title') or '既有觀察假設', 'fields': fields,
                            'direction': row['direction'], 'baseline': '現有凍結模型',
