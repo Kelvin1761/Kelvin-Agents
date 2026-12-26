@@ -106,6 +106,9 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
     ForwardTest("lpos_live_forward", "Lpos 試上線撤回監察", "EXP-20261216-08",
                 "lpos_live", 2500, "場", "v3 fixed_rule 判一次並凍結；撤回與否由 Kelvin 決定",
                 status_file="au-lpos-live-forward-status.json"),
+    ForwardTest("model_blend_live", "新模型混合排名試上線撤回監察", "EXP-20261224-61",
+                "model_blend", 1000, "場", "要同時夠 1,000 場同 10 個賽日；頭馬 log-loss 差（混合 vs 純引擎）判一次並凍結：95% 上界 < 0 建議撤回、下界 > 0 留低、"
+                "跨零維持現狀；撤唔撤由 Kelvin 決定", status_file="au-model-blend-forward-status.json", ready_from_status=True),
     ForwardTest("sb_over_betfair", "頭兩選 Sportsbet 位賠明顯高過 Betfair（≥1.10 倍）紙上位注（盲測，只計數量）",
                 "EXP-20261121-31", "status_file", 1000, "注",
                 "scheduler 夠數會自動判一次（高價組 ROI CI 下限 >0 同高過其餘）並凍結；睇 au-sb-betfair-forward-status.json，"
@@ -283,15 +286,18 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         import au_cohort_residual_forward as wet
         root = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData" / "WongChoiControl")
         wet.update(root / "reviews" / "au", work_dir / test.status_file)
-    if test.kind == "lpos_live":
-        script = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_lpos_live_forward.py"
+    if test.kind in ("lpos_live", "model_blend"):
+        name, script = {
+            "lpos_live": ("lpos live", REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_lpos_live_forward.py"),
+            "model_blend": ("model blend", Path(__file__).with_name("au_model_blend_forward.py")),
+        }[test.kind]
         try:
             rc, output = run([sys.executable, str(script), "--output", str(work_dir / test.status_file)])
         except (subprocess.TimeoutExpired, OSError) as exc:
-            out["error"] = f"lpos live {type(exc).__name__}"
+            out["error"] = f"{name} {type(exc).__name__}"
             return out
         if rc:
-            out["error"] = f"lpos live rc={rc}: {output[-300:]}"
+            out["error"] = f"{name} rc={rc}: {output[-300:]}"
             return out
     if test.kind == "fit_calibration":
         script = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts/au_fit_calibration_forward.py"
@@ -304,7 +310,7 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
         if rc:
             out["error"] = f"fit calibration rc={rc}: {output[-300:]}"
             return out
-    if test.kind in ("status_file", "fit_calibration", "lpos_live", "wet_cohort"):
+    if test.kind in ("status_file", "fit_calibration", "lpos_live", "model_blend", "wet_cohort"):
         path = work_dir / test.status_file
         try:
             status = json.loads(path.read_text(encoding="utf-8"))
@@ -844,7 +850,7 @@ def _board_note(test, item):
         return item["error"]
     if item.get("rejected_evidence"):
         return f"拒絕來源證據 {item['rejected_evidence']} 行"
-    verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper") and item.get("verdict") else ""
+    verdict = f"判決：{item['verdict']}" if test.key in ("refund_fav_v1", "au_tabicl_paper", "model_blend_live") and item.get("verdict") else ""
     parts = [item.get("day_note"), verdict,
              test.action if item["ready"] and item.get("verdict") != "STOP" else ""]
     return "，".join(filter(None, parts))

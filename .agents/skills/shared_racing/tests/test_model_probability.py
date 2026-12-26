@@ -71,6 +71,80 @@ class ModelProbabilityTests(unittest.TestCase):
         b = MP.params_before([r for r in races if r["date"] < target], target, "au")
         self.assertEqual(a, b)
 
+    def _receipted(self, races, since, root):
+        """收據式（K187）：since 起每場賽前快照有純引擎檔＋有效收據；`ability` 永遠純引擎。"""
+        import datetime as dt
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import blend_fixture as BF
+        out = []
+        for r in races:
+            rows = [{**x, "n": i, "ability": round(x["ability"], 4)} for i, x in enumerate(r["rows"], 1)]
+            r = {**r, "published_at": f"{r['date']}T01:00:00+00:00", "rows": rows}
+            if r["date"] >= since:
+                snap = Path(root) / f"{r['date']}-R{r['race']}" / r["meeting"]
+                snap.mkdir(parents=True)
+                lg = BF.logic(r["race"], scores=tuple(x["ability"] for x in rows))
+                now = dt.datetime.fromisoformat(f"{r['date']}T00:00:00+00:00")
+                probs = {str(x["n"]): 0.02 + 0.9 * ((x["n"] * 7) % len(rows)) / len(rows) for x in rows}
+                pred = BF.prediction(r["meeting"], {r["race"]: lg}, generated=now - dt.timedelta(minutes=5),
+                                     start=now + dt.timedelta(hours=3), probs=probs)
+                BF.write_race(snap, lg)
+                BF.R.write_atomic(snap, BF.R.build(lg, pred, r["race"], now, meeting=r["meeting"]))
+                r["snapshot_path"] = str(snap)
+            out.append(r)
+        return out
+
+    def test_engine_and_blend_calibration_never_mix(self):
+        import tempfile
+        kw = dict(mid="m", epoch="2026-08-01T00:00:00+00:00")
+        stamp = lambda p: {k: v for k, v in p.items() if k != "built_at"}  # noqa: E731
+        with tempfile.TemporaryDirectory() as root:
+            plain = self._receipted(fixture(days=50), "2099-01-01", root)
+            mixed = self._receipted(fixture(days=50), "2026-08-30", root)
+            self.assertEqual([r["rows"] for r in plain], [r["rows"] for r in mixed])     # 收據唔改純引擎分
+            a, b = MP.build("au", plain, "2026-12-01", **kw), MP.build("au", mixed, "2026-12-01", **kw)
+        self.assertNotIn("blend", a)                       # 冇收據：輸出同以前一樣
+        blend = b.pop("blend")
+        self.assertEqual(stamp(a), stamp(b))               # 純引擎嗰套完全唔受混合影響
+        self.assertNotEqual(blend["model_id"], MP.model_id("au"))
+
+    def test_blend_calibration_uses_only_receipt_days_and_waits_for_warmup(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            mixed = self._receipted(fixture(days=50), "2026-08-30", root)
+            with patch.object(MP, "au_model_epoch", return_value="2026-08-01T00:00:00+00:00"):
+                early = MP.build("au", [r for r in mixed if r["date"] < "2026-09-10"], "2026-09-10", mid="m", epoch="2026-08-01T00:00:00+00:00")
+                full = MP.build("au", mixed, "2026-12-01", mid="m", epoch="2026-08-01T00:00:00+00:00")
+            blended = MP._blend_races(mixed)
+            self.assertEqual({r["date"] for r in blended}, {r["date"] for r in mixed if r["date"] >= "2026-08-30"})
+            self.assertTrue(any(x["ability"] != y["ability"] for r, s in zip(blended, mixed[-len(blended):])
+                                for x, y in zip(r["rows"], s["rows"])))
+        self.assertEqual((early["blend"]["status"], early["blend"]["n_days"], early["status"]), ("insufficient", 11, "ok"))
+        only = MP.params_before(blended, "2026-12-01", "au")
+        self.assertEqual({k: full["blend"][k] for k in only}, only)
+
+    def test_broken_receipt_race_is_left_out_of_blend_calibration(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            mixed = self._receipted(fixture(days=3, races_per_day=2), "2026-08-10", root)
+            snap = Path(mixed[0]["snapshot_path"])
+            path = snap / f"Race_{mixed[0]['race']}_Blend_Receipt.json"
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc["horses"]["1"]["score"] += 5                                  # 冇重新封印
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            got = MP._blend_races(mixed)
+        self.assertEqual(len(got), len(mixed) - 1)
+        self.assertNotIn((mixed[0]["date"], mixed[0]["race"]), {(r["date"], r["race"]) for r in got})
+
+    def test_blend_id_and_frozen_formula(self):
+        import blend_receipt
+        self.assertEqual(MP.AU_BLEND_FROZEN.resolve(), blend_receipt.FROZEN_PATH.resolve())
+        ab, w = [60.0, 63.5, 48.0], blend_receipt.frozen()["engine_weight"]
+        z = np.exp(w * np.array(ab) / 10 - 40)
+        np.testing.assert_allclose(MP.blend_win_probs(ab), z / z.sum())
+
     def test_warmup_insufficient(self):
         races = fixture(days=10)
         p = MP.params_before(races, "2099-01-01", "au")

@@ -85,7 +85,8 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
     nxt = (Date.fromisoformat(until) + timedelta(days=1)).isoformat()
     kwargs = {"fail_offline": True} if platform == "au" or (platform == "hkjc" and sealed_hkjc_atoms) else {}
     races, _ = M.collect(platform, root, until=nxt, **kwargs)
-    races = [r for r in races if r.get("published_at")]
+    # 假設量緊純引擎嘅偏差：混合排名開咗之後要扣返，唔可以中途換模型（機率同校準都一樣）
+    races = M.engine_races([r for r in races if r.get("published_at")])
     wf = M.walk_forward(races, platform)
     want = [r for r in races if since < r["date"] <= until and r["date"] in wf]
     meetings = {r["meeting"] for r in want}

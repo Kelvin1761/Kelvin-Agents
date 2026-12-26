@@ -27,6 +27,8 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing"))
+sys.path.insert(0, str(SCRIPT_DIR.parents[2] / "shared_racing" / "scripts"))
+from engine_score import engine_score  # noqa: E402
 
 from au_feature_ab import MEETING_RE, _historical_results  # noqa: E402
 from au_leaf_power import norm  # noqa: E402
@@ -145,7 +147,7 @@ def load_terminal(root: Path) -> list[dict]:
                     continue
                 runners.append({
                     "number": int(score_row["horse_number"]),
-                    "score": float(score_row["final_rank_score"]),
+                    "score": engine_score(score_row, "final_rank_score"),
                     "pace_figure": float(score_row["pace_figure_score"]),
                     "speed": recency_speed(text[match.start():end], standards, date),
                     "position": int(position),

@@ -333,7 +333,7 @@ def autopsy_meeting(platform: str, meeting_dir: Path) -> dict:
     analysis_dir = snapshot or meeting_dir
     base["evaluated"] = _evaluated_label(snapshot, meeting_dir)
     results = core.load_structured_results(platform, Path(results_file))
-    predictions = core.load_prediction_rows(analysis_dir, platform)
+    predictions = core.official_prediction_rows(analysis_dir, platform)   # 賽後剖析跟已發佈排名
     health = _data_health_issues(analysis_dir if (analysis_dir / "Data_Health.json").exists() else meeting_dir)
     dropped = _dropped_result_rows(Path(results_file))
 

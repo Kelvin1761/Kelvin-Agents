@@ -114,6 +114,19 @@ def _check_projection(current, folder, race, entry, *, evidence_dir=None):
         name = f'Race_{race}_{suffix}'
         if (folder / name).is_symlink() or hashlib.sha256((folder / name).read_bytes()).hexdigest() != files[name]:
             raise ValueError('current race differs from prior published snapshot')
+    # 混合排名收據（K187）：有就要同快照逐位元組一樣；冇就兩邊都冇
+    receipt_name = f'Race_{race}_Blend_Receipt.json'
+    live_receipt = folder / receipt_name
+    if live_receipt.is_symlink() or (
+            hashlib.sha256(live_receipt.read_bytes()).hexdigest() if live_receipt.exists() else None) != files.get(receipt_name):
+        raise ValueError('current blend receipt differs from prior published snapshot')
+    board = None
+    if receipt_name in files:
+        shared = str(Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts')
+        if shared not in sys.path:
+            sys.path.insert(0, shared)
+        import blend_receipt
+        board = blend_receipt.board(snapshot, race)     # 快照收據有效 → 已發佈名次同分數跟 official
     times = 'Race_Start_Times.sealed.json'
     clock = (snapshot / times).read_bytes()
     pair = sealed_race_times(clock, captured, race)
@@ -138,8 +151,11 @@ def _check_projection(current, folder, race, entry, *, evidence_dir=None):
         horse = roster[str(number)]
         auto = horse['python_auto']
         score = auto['ability_score']
+        rank = auto['rank']
+        if board is not None and str(number) in board:
+            score, rank = board[str(number)]['score'], board[str(number)]['rank']
         if (_runner_name(horse['horse_name']) != _runner_name(runner['horse_name'])
-                or _number(auto['rank']) != _number(runner['rank'])
+                or _number(rank) != _number(runner['rank'])
                 or type(score) not in (float, int) or not math.isfinite(score)
                 or type(runner['ability_score']) not in (float, int)
                 or round(score, 1) != runner['ability_score']):
