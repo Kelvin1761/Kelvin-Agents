@@ -214,7 +214,8 @@ def validate_snapshot_projection(snapshot: Path, recommendations: list[dict]) ->
     if market["artifact"] and files.get(market["artifact"]) != market["sha256"]:
         raise ValueError("projection odds differ from snapshot")
     # 舊封存嘅 manifest 係重複口徑，照認；新封存用唯一口徑
-    if recommendations not in (scoring_recommendations(snapshot), legacy_scoring_recommendations(snapshot)):
+    if (recommendations != legacy_scoring_recommendations(snapshot)
+            and recommendations != scoring_recommendations(snapshot)):
         raise ValueError("ranking differs from snapshot CSV")
     return sorted(int(_LOGIC.fullmatch(item["name"]).group(1)) for item in projection["logic_files"])
 
