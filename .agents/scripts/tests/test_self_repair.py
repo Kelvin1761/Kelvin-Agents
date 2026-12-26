@@ -370,6 +370,18 @@ class SelfRepairTests(unittest.TestCase):
         self.assertEqual(len(report.skipped), 2)
         self.assertEqual(report.unknown, [])
 
+    def test_stale_running_manifest_escalates_only_with_current_evidence(self):
+        label = "au-wong-choi.bot"
+        fake = FakeSystem(self.tmp, {label: loaded(running=True)})
+        self.stale(label)
+        self.fresh[label].update(raw_state="running", current_run_evidence=True)
+        report = self.make(fake, dry_run=True).run()
+        self.assertTrue(any("可能卡死" in row["reason"] for row in report.unknown))
+        self.fresh[label]["current_run_evidence"] = False
+        report = self.make(fake, dry_run=True).run()
+        self.assertFalse(report.unknown)
+        self.assertTrue(any("等佢完" in row["reason"] for row in report.skipped))
+
     def test_manual_control_plane_lock_avoids_launchd_false_alarm(self):
         import hashlib
         label = "au-wong-choi.evening"
@@ -758,6 +770,19 @@ class Round3Tests(unittest.TestCase):
         self.assertNotIn("OldError", bundle["stderr_tail"])
         self.assertEqual(bundle["cause"]["error"], "ZeroDivisionError")
         self.assertEqual(bundle["cause"]["state"], "failed")
+        self.assertIsNone(bundle["log_mtime"])                  # 冇 log 寫入時間就留空，唔亂填
+
+    def test_a_bundle_records_log_write_time_as_fault_time(self):
+        fake = FakeSystem(self.tmp, {SLOT: loaded()})
+        err, out = self.tmp / "err.log", self.tmp / "out.log"
+        fake.plists[SLOT].write_bytes(plistlib.dumps({"Label": sr.PREFIX + SLOT, "StandardErrorPath": str(err),
+                                                      "StandardOutPath": str(out)}))
+        fake.outputs = (NOW - 300, str(self.tmp / "postgame.log"))     # 純 log job
+        fake.mtimes[str(err)], fake.mtimes[str(out)] = NOW - 120, NOW - 60
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "run_at": sr._iso(NOW)}
+        bundle = json.loads(Path(self.make(fake).run().unknown[0]["bundle"]).read_text())
+        self.assertEqual(bundle["log_mtime"], NOW - 60)
+        self.assertEqual(bundle["manifest"]["approx_end"], NOW - 300)
 
     # ── (b) 指紋 ──
     def test_b_fingerprint_is_structured_and_resets_on_resolution(self):

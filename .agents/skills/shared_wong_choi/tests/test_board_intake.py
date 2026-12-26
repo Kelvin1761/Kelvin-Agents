@@ -293,3 +293,20 @@ def test_digest_uses_the_problem_title(tmp_path, monkeypatch):
         send_message=lambda text, audience: sent.append(text) or {'ok': True, 'status': 'sent'}))
     assert notice_intake.daily_digest(tmp_path, NOW + timedelta(hours=6))
     assert 'au・repeat：唔會再重複' in sent[0] and '📋 每日資料健康' in sent[0]
+
+
+def test_gap_absence_does_not_clear_until_measured_healthy(tmp_path):
+    empty(tmp_path)
+    report = {'date': '2026-12-21', 'domains': {'au': {'week': '2026-W51', 'gaps': [
+        {'field': 'gone', 'source': 'x', 'why': '2026-W51 冇咗呢欄（2026-W50 仲有）'}]}}}
+    put(tmp_path, 'learning/gap_report.json', report)
+    paths = board_intake.intake(tmp_path, NOW)
+    assert len(paths) == 1
+    report['domains']['au']['gaps'] = []
+    put(tmp_path, 'learning/gap_report.json', report)
+    board_intake.intake(tmp_path, NOW + timedelta(days=1))
+    assert not notice_intake.done_marker(Path(paths[0]).with_suffix('.triage.json')).exists()
+    report['domains']['au'].update(healthy=['x:gone'], measured_weeks={'x:gone': '2026-W51'})
+    put(tmp_path, 'learning/gap_report.json', report)
+    board_intake.intake(tmp_path, NOW + timedelta(days=1))
+    assert notice_intake.done_marker(Path(paths[0]).with_suffix('.triage.json')).exists()

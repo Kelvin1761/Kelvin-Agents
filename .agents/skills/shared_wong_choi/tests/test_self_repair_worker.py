@@ -1265,3 +1265,60 @@ def test_duplicate_first_case_lets_the_next_rescue_run(env, monkeypatch):
     outcomes = iter([{'status': 'duplicate'}, {'status': 'ready'}])
     monkeypatch.setattr(w, 'process', lambda *args, **kwargs: next(outcomes))
     assert w.rescue()['status'] == 'ready'
+
+
+@pytest.mark.parametrize('offset, expected', [(-65, 'saved'), (0, 'saved'), (1, 'regressed'), (31, 'saved'), (None, 'saved')])
+def test_old_scheduler_failure_is_not_post_release_recurrence(env, offset, expected):
+    packet, make, control, _ = env
+    result = make(FakeRunner()).process(*packet())
+    saved = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    worker.mark_saved(result['incident_id'], 'a' * 40, saved, control=control)
+    observation = {'cause': {'label': 'job', 'state': 'failed', 'exit': 1, 'error': 'ValueError'},
+                   'at': (saved + timedelta(minutes=30)).isoformat(),
+                   'launchctl': {}, 'manifest': {'started_at': (saved + timedelta(minutes=offset)).isoformat() if offset is not None else None}}
+    row = worker.verify_saved(control, [observation], lambda job: {}, lambda msg: {'ok': True},
+                              saved + timedelta(hours=1))[0]
+    assert row['status'] == expected
+
+
+SYD = timezone(timedelta(hours=11))
+_AT = lambda h, m: datetime(2026, 12, 15, h, m, tzinfo=SYD)  # noqa: E731
+
+
+@pytest.mark.parametrize('manifest, log_mtime, expected', [
+    # 純 log job：manifest 只有 approx_end（log 最後寫入 epoch）
+    ({'path': '/Users/x/WongChoiData/logs/nba_postgame.log', 'approx_end': _AT(10, 20).timestamp()},
+     _AT(10, 20).timestamp(), 'regressed'),
+    ({'path': '/Users/x/WongChoiData/logs/nba_postgame.log', 'approx_end': _AT(8, 55).timestamp()},
+     _AT(8, 55).timestamp(), 'saved'),
+    # 新 run 寫 manifest 之前就死：沿用 08:55 舊 manifest，但 log 喺上線後再寫過
+    ({'path': '/Users/x/WongChoiData/runs/au_evening/attempt-3.json', 'started_at': _AT(8, 50).isoformat(),
+      'completed_at': _AT(8, 55).isoformat()}, _AT(10, 20).timestamp(), 'regressed'),
+    # 冇新 run：同一份 08:55 manifest、log 冇再寫
+    ({'path': '/Users/x/WongChoiData/runs/au_evening/attempt-3.json', 'started_at': _AT(8, 50).isoformat(),
+      'completed_at': _AT(8, 55).isoformat()}, _AT(8, 55).timestamp(), 'saved'),
+    # 上線前開始、未完成嘅舊 run 喺上線後繼續寫 log：唔當復發
+    ({'path': '/Users/x/WongChoiData/runs/au_evening/attempt-3.json', 'started_at': _AT(9, 50).isoformat(),
+      'completed_at': None}, _AT(10, 20).timestamp(), 'saved'),
+])
+def test_scheduled_recurrence_uses_actual_fault_time(env, manifest, log_mtime, expected):
+    packet, make, control, _ = env
+    result = make(FakeRunner()).process(*packet())
+    saved = _AT(10, 0)
+    worker.mark_saved(result['incident_id'], 'a' * 40, saved, control=control)
+    observation = {'cause': {'label': 'job', 'state': 'failed', 'exit': 1, 'error': 'ValueError'},
+                   'at': _AT(10, 30).isoformat(), 'launchctl': {'loaded': True, 'last_exit': 1},
+                   'manifest': manifest, 'log_mtime': log_mtime}
+    row = worker.verify_saved(control, [observation], lambda job: {}, lambda msg: {'ok': True}, _AT(10, 31))[0]
+    assert row['status'] == expected
+
+
+def test_known_pre_release_block_can_retry_next_day(env):
+    path, _ = _fail_once(env)
+    record = json.loads(path.read_text())
+    record['reason'] = 'release base advanced before release; retry repair on current main'
+    path.write_text(json.dumps(record))
+    assert _tomorrow(env, FakeRunner()).rescuable(path) is not None
+    result = _tomorrow(env, FakeRunner()).rescue()
+    assert result['status'] == 'ready'
+    assert result['rescue_of'] == path.stem

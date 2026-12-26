@@ -671,6 +671,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                       "failed" if invalid_quarterly else (run_state(mhit[1]) if mhit and sdata is not None else None)),
             "skipped_locked": bool(mhit) and manifest_ok and skipped_locked(mhit[1]),
             "lock_blocked": lock_blocked,
+            "raw_state": run_state(mhit[1]) if mhit and isinstance(data, dict) else None,
             "fresh_manifest": manifest_ok,
             "current_run_evidence": current_evidence,
             "manifest_path": mhit[1] if (mhit and mhit[1].endswith(".json")) else None,

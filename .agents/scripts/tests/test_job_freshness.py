@@ -1056,3 +1056,15 @@ def test_launchctl_problems_never_count_as_not_loaded(monkeypatch):
             return subprocess.CompletedProcess([], outcome)
         monkeypatch.setattr(jf.subprocess, 'run', run)
         assert jf._not_loaded('x') is expected
+
+
+def test_stale_running_manifest_retains_raw_state(tmp_path, monkeypatch):
+    path = tmp_path / 'attempt.json'
+    path.write_text(json.dumps({'state': 'running'}))
+    now = time.time()
+    os.utime(path, (now - 3 * 3600, now - 3 * 3600))
+    monkeypatch.setitem(jf.REGISTRY, 'x.stuck', ([str(path)], 1))
+    result = jf.check('x.stuck', now, plist_dir=tmp_path)
+    assert result['state'] is None
+    assert result['raw_state'] == 'running'
+    assert not result['fresh_manifest']

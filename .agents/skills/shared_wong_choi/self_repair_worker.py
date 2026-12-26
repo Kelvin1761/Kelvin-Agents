@@ -1030,6 +1030,42 @@ def mark_saved(incident_id, commit_sha, saved_at=None, *, control=CONTROL, allow
         return record
 
 
+RUN_TAIL_GRACE = timedelta(minutes=2)     # 舊 run 寫完 manifest 之後仲可能補幾行 log
+
+
+def _epoch_time(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return datetime.fromtimestamp(value, timezone.utc)
+    return None
+
+
+def _scheduled_run_after(bundle, saved, seen):
+    """排程診斷包：有冇證據顯示呢次故障屬於修補上線之後先開始嘅 run。
+    1. manifest.started_at 喺上線後 → 係。
+    2. 否則用實際故障時間做後備（log 檔最後寫入 `log_mtime`／純 log job 嘅 `approx_end`）：
+       要喺上線後；如果 manifest 記住咗舊 run 嘅完成時間，仲要喺佢之後（即係另一次 run，
+       例如新 run 喺寫 manifest 之前就死）。舊 run 未完成（冇 completed_at）就唔靠 log 時間猜。"""
+    manifest = bundle.get('manifest') or {}
+    try:
+        started = _time(manifest['started_at'])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        started = None
+    if started is not None and saved < started <= seen:
+        return True
+    try:
+        completed = _time(manifest['completed_at'])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        completed = None
+    if started is not None and completed is None:
+        return False
+    floor = max(saved, completed + RUN_TAIL_GRACE) if completed is not None else saved
+    for value in (bundle.get('log_mtime'), manifest.get('approx_end')):
+        fault = _epoch_time(value)
+        if fault is not None and floor < fault <= seen:
+            return True
+    return False
+
+
 UNCONFIRMED_AFTER = timedelta(days=8)      # 每週 job 都會有一次
 WEEKLY_REPORT_AFTER = timedelta(days=15)   # 改善空間報告講上一個完整星期，要等兩份
 
@@ -1069,6 +1105,9 @@ def verify_saved(control, observations, freshness, notify, now=None, *, allow_co
                 for bundle in observations:
                     try:
                         seen = _time(bundle['at'])
+                        # 診斷時間唔代表排程實際執行時間：要有上線後先跑嘅證據（見 _scheduled_run_after）。
+                        if 'launchctl' in bundle and not _scheduled_run_after(bundle, saved, seen):
+                            continue
                         if saved < seen <= now and fingerprint(bundle) == verify['fingerprint']:
                             record.update(status='regressed', needs_opus=True, regressed_at=seen.isoformat())
                             break

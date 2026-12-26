@@ -216,3 +216,25 @@ def test_scoring_evidence_in_a_later_packet_of_the_same_incident_stops_the_save(
     (today / 'job.json').write_text(json.dumps(data))
     monkeypatch.setattr(saver.subprocess, 'run', Mock(side_effect=AssertionError('must not save')))
     assert saver.run(tmp_path, tmp_path)['status'] == 'failed'
+
+
+def test_known_pre_release_main_advance_can_be_rescued(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    output = json.dumps({'status': 'blocked', 'error': 'release branch does not descend from fresh origin/main',
+                         'error_code': 'stale_release_base'})
+    monkeypatch.setattr(saver.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, output, ''))
+    saver.run(tmp_path, tmp_path)
+    record = json.loads(path.read_text())
+    assert record['status'] == 'needs_opus'
+    assert not record.get('saving_at') and not record.get('saving_pid')
+    assert not record['reason'].startswith('save ')
+
+
+def test_release_base_error_is_exposed_as_structured_pre_release_block(monkeypatch, capsys):
+    from shared_wong_choi import release_manager
+    def blocked(*args, **kwargs):
+        raise release_manager.StaleReleaseBase('release branch does not descend from fresh origin/main')
+    monkeypatch.setattr(release_manager, 'prepare_release', blocked)
+    assert release_manager.main(['release', '--path', 'x', '--message', 'x']) == 1
+    assert json.loads(capsys.readouterr().out)['error_code'] == 'stale_release_base'

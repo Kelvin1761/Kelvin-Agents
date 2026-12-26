@@ -253,10 +253,12 @@ def intake(control, now):
         live = {item['key']: item for item in found['items'] if item['route'] == 'repair'}
         # 排緊隊而板上已經冇咗（好返，或者前向測試已夠數改由 Kelvin 決定）就收單；嗰份板讀唔到就唔好當好返
         for key, entry in list(pending.items()):
-            if key not in live and _readable(found, entry['item']):
+            if (key not in live and _readable(found, entry['item'])
+                    and (entry['item']['board'] != 'gaps' or _clean_since(control, entry['item'], now) is not None)):
                 del pending[key]
         for path, item in _unfinished(root):
-            if item['key'] not in live and _readable(found, item):
+            if (item['key'] not in live and _readable(found, item)
+                    and (item['board'] != 'gaps' or _clean_since(control, item, now) is not None)):
                 notice_intake._atomic(notice_intake.done_marker(path), {'status': 'cleared_on_board'})
                 handled.pop(item['key'], None)
         busy = {item['key'] for _, item in _unfinished(root)}
