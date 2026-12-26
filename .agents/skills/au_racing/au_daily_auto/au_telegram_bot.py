@@ -22,7 +22,7 @@ import plistlib
 import re
 import sys
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -660,6 +660,15 @@ def cmd_retry() -> str:
     if not runner.exists():
         return "搵唔到 runner"
     out = RETRY_LOG
+    # 過咗悉尼午夜，runner 會釘「今日」做賽日 —— 即係失敗嗰晚嘅下一日。
+    # 最近一個 evening run 失敗／部分完成就沿用佢嘅 review_day；冇就照舊由 runner 定。
+    day_args: list[str] = []
+    last_evening = next((r for r in runs(12) if r.get("mode") == "evening"), None)
+    if last_evening and last_evening.get("status") in ("failed", "partial"):
+        try:
+            day_args = ["--date", date.fromisoformat(str(last_evening.get("review_day"))).isoformat()]
+        except ValueError:
+            day_args = []
     try:
         # 新 worktree／剛重裝時未必跑過 daily job，logs/ 仍然可以唔存在。
         # `/retry` 唔應該因為純粹欠一個可安全建立嘅目錄而失敗。
@@ -669,7 +678,7 @@ def cmd_retry() -> str:
             subprocess.Popen(
                 ["/bin/zsh", str(runner), "evening", "--skip-review",
                  "--slot", f"telegram-retry-{datetime.now():%H:%M:%S}",
-                 "--rounds", "3", "--round-gap", "420"],
+                 "--rounds", "3", "--round-gap", "420", *day_args],
                 stdout=fh, stderr=fh, start_new_session=True)
     except Exception as exc:  # noqa: BLE001
         return f"開唔到：{type(exc).__name__}: {exc}"

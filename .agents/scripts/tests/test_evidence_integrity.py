@@ -65,3 +65,49 @@ def test_nba_results_archive_relocation(tmp_path, monkeypatch):
     rerun.parent.mkdir(parents=True)
     target.rename(rerun)
     assert ei._resolver()(original) == rerun
+
+
+def _offloaded_meeting(tmp_path):
+    meeting = tmp_path / 'AU' / '2026-01-01 Dubbo'
+    meeting.mkdir(parents=True)
+    (meeting / '_prediction_snapshots.offloaded.json').write_text(
+        json.dumps({'archive_relpath': 'AU/2026-01-01 Dubbo'}))
+    return meeting
+
+
+def test_archive_offline_is_unverified_not_missing_or_pass(tmp_path, monkeypatch):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, 'SNAPSHOT_ARCHIVE_ROOT', tmp_path / 'unplugged')
+    meeting = _offloaded_meeting(tmp_path)
+    rec = tmp_path / 'records'
+    rec.mkdir()
+    arts = [{'path': str(meeting / '_prediction_snapshots' / 'R1.json'), 'sha256': '0' * 64},
+            {'path': str(tmp_path / 'AU' / 'no-marker' / '_prediction_snapshots' / 'R1.json'), 'sha256': '0' * 64}]
+    (rec / 'wc%3Aau%3Aprediction%3Ax.json').write_text(json.dumps({'domain': 'au', 'artifacts': arts}))
+    r = ei.scan(rec, sample=5, seed=0)
+    assert r['offline_total'] == 1 and r['missing_total'] == 1     # 冇 marker 嘅照算真 missing
+    assert ei.compare(r, None)['level'] == 'bad'                    # offline 唔會遮住新 missing
+    assert ei.compare(r, r)['level'] == 'offline'                   # 已知 missing + 離線 = 未核對，唔係 warn/ok
+
+
+def test_archive_online_but_file_absent_stays_missing(tmp_path, monkeypatch):
+    import wongchoi_paths
+    root = tmp_path / 'mounted'
+    (root / 'AU' / '2026-01-01 Dubbo').mkdir(parents=True)
+    monkeypatch.setattr(wongchoi_paths, 'SNAPSHOT_ARCHIVE_ROOT', root)
+    meeting = _offloaded_meeting(tmp_path)
+    rec = tmp_path / 'records'
+    rec.mkdir()
+    arts = [{'path': str(meeting / '_prediction_snapshots' / 'R1.json'), 'sha256': '0' * 64}]
+    (rec / 'wc%3Aau%3Aprediction%3Ax.json').write_text(json.dumps({'domain': 'au', 'artifacts': arts}))
+    r = ei.scan(rec, sample=5, seed=0)
+    assert r['offline_total'] == 0 and r['missing_total'] == 1
+
+
+def test_main_offline_exit_code_and_no_state_write(tmp_path, monkeypatch):
+    report = {'domains': {}, 'missing_total': 0, 'missing': [], 'offline_total': 2,
+              'offline': ['au:a', 'au:b'], 'sha_checked': 0, 'sha_mismatch': []}
+    monkeypatch.setattr(ei, 'scan', lambda **_kw: report)
+    monkeypatch.setattr(ei, 'STATE', tmp_path / 'state.json')
+    assert ei.main([]) == 10
+    assert not (tmp_path / 'state.json').exists()
