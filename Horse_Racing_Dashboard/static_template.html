@@ -12050,7 +12050,7 @@ function renderTrialModel() {
   const totals = feed.totals || {}, count = Number(totals.races) || 0;
   const cols = ['champion', 'top2_any_hit', 'good_positional', 'gold'];
   const table = count ? `<div class="trial-table"><table><thead><tr><th>模型</th><th>首選贏</th><th>頭二有中</th><th>Good</th><th>Gold</th><th>場數</th></tr></thead><tbody>${[['new','新模型'],['current','現有'],['blend','混合']].map(([key,label]) => `<tr><th scope="row">${label}</th>${cols.map(k => `<td>${pct(totals[key]?.[k])}</td>`).join('')}<td>${count}</td></tr>`).join('')}</tbody></table></div>` : '<p>等第一個賽日賽果</p>';
-  const row = h => `<li><span><strong>${esc(h.no)} ${esc(h.name)}</strong><small>現有第 ${esc(h.rank_current)}・混合第 ${esc(h.rank_blend)}</small></span><span class="trial-number"><strong>${pct(h.p)}</strong><small>入位機率</small></span></li>`;
+  const row = h => `<li><span><strong>${esc(h.no)} ${esc(h.name)}</strong><small>現有第 ${esc(h.rank_current)}・混合第 ${esc(h.rank_blend)}${h.result_pos ? `・${/^\d+$/.test(h.result_pos) ? `賽果第 ${esc(h.result_pos)} 名` : `賽果 ${esc(h.result_pos)}`}` : ''}</small></span><span class="trial-number"><strong>${pct(h.p)}</strong><small>入位機率</small></span></li>`;
   const grid = renderTrialMeetingCards(meetings, row, {
     isDifferent: horses => horses[0] && Number(horses[0].rank_blend) !== 1,
     resultText: r => {

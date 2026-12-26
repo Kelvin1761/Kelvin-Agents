@@ -5,7 +5,16 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import hkjc_trial_model_feed as feed
-from test_hkjc_model_blend_forward import _snapshot, _result
+from test_hkjc_model_blend_forward import _snapshot, _result as _base_result
+
+
+def _result(meeting, positions=('1', '2', '3', '退出')):
+    _base_result(meeting, positions)
+    path = meeting / '全日賽果.json'
+    data = json.loads(path.read_text())
+    for row in data['1']['results']:
+        row['horse_name'] = f"馬{row['horse_no']}"
+    path.write_text(json.dumps(data))
 
 
 def logic():
@@ -41,7 +50,9 @@ def test_rankings_ties_and_unapplied():
 def test_past_snapshot_results_and_withdrawal(tmp_path):
     meeting = tmp_path / '2026-12-23_ShaTin'
     setup(meeting)
-    assert 'metrics' not in feed.meeting_feed(meeting, '2026-12-24')['races'][0]
+    before = feed.meeting_feed(meeting, '2026-12-24')['races'][0]
+    assert 'metrics' not in before
+    assert all('result_pos' not in h for h in before['horses'])
     _result(meeting)
     race = feed.meeting_feed(meeting, '2026-12-24')['races'][0]
     assert race['metrics']['new']['champion']
@@ -53,6 +64,7 @@ def test_past_snapshot_results_and_withdrawal(tmp_path):
     assert 'odds' not in json.dumps(payload)
     _result(meeting, ('1', '', '3', '退出'))
     assert feed.build(tmp_path, '2026-12-24')['totals']['races'] == 0
+    assert all('result_pos' not in h for h in feed.meeting_feed(meeting, '2026-12-24')['races'][0]['horses'])
 
 
 def test_today_uses_current_and_empty(tmp_path):
@@ -63,3 +75,33 @@ def test_today_uses_current_and_empty(tmp_path):
     (meeting / 'Race_1_Logic.json').write_text(json.dumps(data))
     assert feed.meeting_feed(meeting, '2026-12-23')['races'][0]['top4']['new'][0] == '1'
     assert feed.meeting_feed(meeting, '2026-12-24')['races'][0]['top4']['new'][0] == '4'
+
+
+def test_verified_results_show_each_horse_position(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    setup(meeting)
+    _result(meeting)
+    race = feed.meeting_feed(meeting, '2026-12-24')['races'][0]
+    assert {h['no']: h['result_pos'] for h in race['horses']} == {'1': '1', '2': '2', '3': '3', '4': '退出'}
+
+
+def test_result_names_and_null_position_are_not_displayed(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    setup(meeting)
+    _result(meeting, ('1', '2', '3', None))
+    path = meeting / '全日賽果.json'
+    data = json.loads(path.read_text())
+    data['1']['results'][0]['horse_name'] = '另一匹馬'
+    path.write_text(json.dumps(data))
+    horses = {h['no']: h for h in feed.meeting_feed(meeting, '2026-12-24')['races'][0]['horses']}
+    assert 'result_pos' not in horses['1']
+    assert 'result_pos' not in horses['4']
+    assert horses['2']['result_pos'] == '2'
+
+
+def test_null_result_position_is_not_displayed(tmp_path):
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    setup(meeting)
+    _result(meeting, ('1', '2', '3', None))
+    horses = {h['no']: h for h in feed.meeting_feed(meeting, '2026-12-24')['races'][0]['horses']}
+    assert 'result_pos' not in horses['4']

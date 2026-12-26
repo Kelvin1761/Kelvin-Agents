@@ -4847,11 +4847,11 @@ test('Refund picks sit above the featured picks, AU only, metro first', () => {
 
 
 test('trial model renders results, empty states, escapes names and switches tabs', () => {
-  const horse = {no:'1',name:'<img src=x>',p:.42,rank_new:1,rank_current:2,rank_blend:2};
+  const horse = {no:'1',name:'<img src=x>',result_pos:'2',p:.42,rank_new:1,rank_current:2,rank_blend:2};
   const totals = {races:1,new:{champion:1,top2_any_hit:1,good_positional:0,gold:0},current:{},blend:{}};
   const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{totals,meetings:[{date:'2026-12-23',races:[{race:'1',horses:[horse],metrics:{new:{champion:true,top2_any_hit:true}}}]}]}});
   const html = api.renderTrialModel();
-  assert.match(html,/42\.0%/); assert.match(html,/首選唔同/); assert.match(html,/首選贏/);
+  assert.match(html,/賽果第 2 名/); assert.match(html,/42\.0%/); assert.match(html,/首選唔同/); assert.match(html,/首選贏/);
   assert.match(html,/&lt;img src=x&gt;/); assert.doesNotMatch(html,/<img src=x>/);
   api.showSport('au'); api.showTrial(); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','trial']);
   api.showSport('hkjc'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','dashboard']);
