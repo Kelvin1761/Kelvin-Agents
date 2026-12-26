@@ -7,7 +7,6 @@ OVER = v1（EXP-20261222-22，Kelvin 2026-12-22 批）：BUFFER 合資格腳只�
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import heapq
 import itertools
@@ -16,12 +15,12 @@ import math
 import os
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
 from nba_daily_auto.nba_bonus_sgm import REFUND
+from nba_daily_auto.nba_sgm_edge import _acquire_lock, _eligible_21_snapshot, _record_day_jsonl
 from nba_engine import featured
 from nba_engine.featured_strategy_shadow import signed_buffer
 from nba_engine.legs import MARKET
@@ -50,7 +49,6 @@ LOCKS = {
 }
 QUOTE_BUDGET_SECONDS = 60
 QUOTE_TIMEOUT_SECONDS = 15
-_SYDNEY = ZoneInfo('Australia/Sydney')
 
 
 def legs_for_arm(odds, sidecar, arm):
@@ -219,18 +217,6 @@ def quote_ranked(odds, legs, arm, *, quote=None, clock=time.monotonic, window_en
     return results
 
 
-def _acquire_lock(lock, timeout=2.0):
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
-
-
 def _event_id(odds):
     raw = odds.get('sportsbet_event_id')
     if raw is None:
@@ -245,30 +231,16 @@ def record(day, snapshot, root, arm, *, now=None, quote=None):
     """Record paper O/U SGM selections for one arm from a sealed 21:00 production snapshot."""
     if arm not in ARMS:
         raise ValueError('unknown arm')
-    from nba_daily_auto.nba_sgm_edge import _atomic_rows
     from nba_sgm_quote import legs_identity
 
     snapshot, root = Path(snapshot), Path(root)
-    manifest = json.loads((snapshot / 'manifest.json').read_text(encoding='utf-8'))
-    created = datetime.fromisoformat(manifest['created_at'].replace('Z', '+00:00'))
-    current = now or datetime.now(timezone.utc)
-    local = created.astimezone(_SYDNEY)
-    target = datetime.strptime(day, '%Y-%m-%d').date()
-    if (day < START or created.utcoffset() is None or current.utcoffset() is None
-            or manifest.get('snapshot_role') != 'production' or manifest.get('target_date') != day
-            or local.date() != target - timedelta(days=1) or local.hour != 21
-            or current < created or current.astimezone(_SYDNEY).date() != local.date()
-            or current.astimezone(_SYDNEY).hour != 21):
+    eligible = _eligible_21_snapshot(day, snapshot, now=now, start_day=START)
+    if eligible is None:
         return 'ineligible_snapshot'
+    manifest, created, _, window_end = eligible
     entries = {entry['name']: entry for entry in manifest.get('files', [])}
-    path = root / 'forward' / FILES[arm]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / LOCKS[arm]).open('a') as lock:
-        if not _acquire_lock(lock):
-            return 'lock_timeout'
-        existing = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()] if path.exists() else []
-        if any(row.get('row_type') == 'snapshot' and row.get('day') == day for row in existing):
-            return 'already_recorded'
+
+    def build_rows():
         rows = [{
             'row_type': 'snapshot',
             'arm': arm,
@@ -297,7 +269,6 @@ def record(day, snapshot, root, arm, *, now=None, quote=None):
                 if tip.utcoffset() is None or tip <= created:
                     raise ValueError('invalid_tip')
                 legs = legs_for_arm(odds, sidecar, arm)
-                window_end = local.replace(hour=22, minute=0, second=0, microsecond=0)
                 quoted = quote_ranked(odds, legs, arm, quote=quote, window_end=window_end)
                 event_id = _event_id(odds)
                 start_time = odds.get('event_start_time')
@@ -321,8 +292,9 @@ def record(day, snapshot, root, arm, *, now=None, quote=None):
         selected = select_quoted(candidates, arm)
         for item in selected:
             rows.append({'row_type': 'decision', **item, 'status': 'selected'})
-        _atomic_rows(path, existing + rows)
-    return 'recorded' if selected else 'no_selections'
+        return rows, ('recorded' if selected else 'no_selections')
+
+    return _record_day_jsonl(root / 'forward' / FILES[arm], LOCKS[arm], day, build_rows)
 
 
 def _verified_actuals_by_stat(results, day, is_verified):

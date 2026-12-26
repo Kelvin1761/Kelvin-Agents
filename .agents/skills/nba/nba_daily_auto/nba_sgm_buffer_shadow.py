@@ -14,6 +14,11 @@ from nba_engine.model import nb_median
 from nba_engine.slips.joint import all_hit
 from nba_identity import player_name_key
 
+try:
+    from nba_daily_auto.nba_sgm_edge import _acquire_lock, _eligible_21_snapshot, _record_day_jsonl
+except ImportError:
+    from nba_sgm_edge import _acquire_lock, _eligible_21_snapshot, _record_day_jsonl
+
 RULE = 'nba-sgm-buffer-shadow-v1'
 START = '2026-12-22'
 # 2026-11-11 through 2026-12-20; cumulative thresholds >=1, >=2, >=3.
@@ -175,51 +180,22 @@ def combinations(legs):
                 yield list(group)
 
 
-def _acquire_lock(lock, timeout=2.0):
-    import fcntl
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
-
-
 def record(day, snapshot, root, *, now=None, quote=None):
     """Record paper selections from one sealed previous-evening production snapshot."""
-    import fcntl
     import hashlib
     import json
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime
     from pathlib import Path
-    from zoneinfo import ZoneInfo
-    from nba_sgm_edge import _atomic_rows
     from nba_sgm_quote import legs_identity
 
     snapshot, root = Path(snapshot), Path(root)
-    manifest = json.loads((snapshot / 'manifest.json').read_text())
-    created = datetime.fromisoformat(manifest['created_at'].replace('Z', '+00:00'))
-    current = now or datetime.now(timezone.utc)
-    local = created.astimezone(ZoneInfo('Australia/Sydney'))
-    target = datetime.strptime(day, '%Y-%m-%d').date()
-    if (day < START or created.utcoffset() is None or current.utcoffset() is None
-            or manifest.get('snapshot_role') != 'production' or manifest.get('target_date') != day
-            or local.date() != target - timedelta(days=1) or local.hour != 21
-            or current < created or current.astimezone(ZoneInfo('Australia/Sydney')).date() != local.date()
-            or current.astimezone(ZoneInfo('Australia/Sydney')).hour != 21):
+    eligible = _eligible_21_snapshot(day, snapshot, now=now, start_day=START)
+    if eligible is None:
         return 'ineligible_snapshot'
+    manifest, created, _, window_end = eligible
     entries = {entry['name']: entry for entry in manifest.get('files', [])}
-    path = root / 'forward' / 'sgm_buffer_v1.jsonl'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / '.sgm_buffer_v1.lock').open('a') as lock:
-        if not _acquire_lock(lock):
-            return 'lock_timeout'
-        existing = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-        if any(row.get('row_type') == 'snapshot' and row.get('day') == day for row in existing):
-            return 'already_recorded'
+
+    def build_rows():
         rows = [{'row_type': 'snapshot', 'day': day, 'snapshot_id': snapshot.name, 'snapshot_at': created.isoformat()}]
         candidates = []
         for tag in manifest.get('game_tags') or []:
@@ -241,7 +217,6 @@ def record(day, snapshot, root, *, now=None, quote=None):
                 if tip.utcoffset() is None or tip <= created:
                     raise ValueError('invalid_tip')
                 legs = select_legs(sidecar)
-                window_end = local.replace(hour=22, minute=0, second=0, microsecond=0)
                 quoted = quote_ranked(odds, legs, CALIBRATION, quote=quote, window_end=window_end)
             except (OSError, KeyError, TypeError, ValueError) as exc:
                 rows.append({'row_type': 'skipped', 'day': day, 'game_tag': tag, 'reason': str(exc)})
@@ -255,8 +230,10 @@ def record(day, snapshot, root, *, now=None, quote=None):
         selected = select_quoted(candidates, CALIBRATION)
         for item in selected:
             rows.append({'row_type': 'decision', **item, 'status': 'selected'})
-        _atomic_rows(path, existing + rows)
-    return 'recorded' if selected else 'no_selections'
+        return rows, ('recorded' if selected else 'no_selections')
+
+    return _record_day_jsonl(root / 'forward' / 'sgm_buffer_v1.jsonl', '.sgm_buffer_v1.lock', day, build_rows,
+                             allow_blank_lines=False)
 
 
 def settle(day, root, ledger):
