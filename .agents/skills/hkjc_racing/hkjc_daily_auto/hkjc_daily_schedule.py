@@ -2137,6 +2137,7 @@ def run_intraday(
                     meeting_date.isoformat(),
                     str(results_path),
                     venue_zh,
+                    "--partial",
                 ],
                 timeout=600,
             )
@@ -2201,8 +2202,49 @@ def run_intraday(
     return EXIT_OK
 
 
+RESULT_RECHECK_DAYS = 14  # 同 Benter 補跑一樣嘅回望日數；更舊嘅歷史只列清單，唔自動重跑
+
+
+def verified_meeting_results(meeting_dir: Path):
+    """排程只經統一入口判斷賽果狀態；資料夾名只係搵檔。"""
+    from hkjc_verified_results import folder_request, load_verified_results
+    return load_verified_results(*folder_request(meeting_dir), meeting_dir=meeting_dir)
+
+
+def results_conflict_stop(state: dict, state_path: Path, meeting_dir: Path) -> bool:
+    """賽果衝突就停低呢個賽日；同一個原因只提示一次。"""
+    verified = verified_meeting_results(meeting_dir)
+    record = state["meetings"].get(meeting_dir.name) or {}
+    if verified.status != "conflict":
+        if record.pop("results_conflict", None) is not None:
+            save_state(state_path, state)
+        return False
+    log(f"post-race stopped {meeting_dir.name}: 賽果衝突：{verified.reason}")
+    if record.get("results_conflict") != verified.reason:
+        if notify(f"⛔ HKJC 賽果衝突｜{meeting_dir.name}\n{verified.reason}\n覆盤、封存、入庫已停，等人手核實。"):
+            state["meetings"].setdefault(meeting_dir.name, {})["results_conflict"] = verified.reason
+            save_state(state_path, state)
+    return True
+
+
+def results_retry_timed_out(state: dict, state_path: Path, meeting_dir: Path, reason: str) -> bool:
+    """賽果超過回望日數仍未齊（例如官方取消一場，而家冇取消狀態）：提示一次、停自動重試，
+    唔可以令排程永遠重試。人手核實後刪走 `results_timeout` 就會再排。"""
+    meeting_date = meeting_date_from_dir(meeting_dir)
+    if meeting_date is None or (hk_today() - meeting_date).days <= RESULT_RECHECK_DAYS:
+        return False
+    if notify(f"⚠️ HKJC 賽果 {RESULT_RECHECK_DAYS} 日後仍未齊｜{meeting_dir.name}\n{reason}\n"
+              "已停自動重試（覆盤、封存、入庫），請人手核實；刪走 state 入面 results_timeout 會再排。"):
+        state["meetings"].setdefault(meeting_dir.name, {})["results_timeout"] = {
+            "reason": reason[-600:], "at": stamp()}
+        save_state(state_path, state)
+    return True
+
+
 def pending_postrace_meetings(*, today: date | None = None, state: dict | None = None) -> list[Path]:
-    """未有覆盤報告，或者有報告但賽果證據未入帳（`settlement_retry`）嘅賽日。"""
+    """未有覆盤報告；或者有報告但賽果證據未入帳（`settlement_retry`）；
+    已有報告只會按原有重試標記重跑，唔會因重查而改寫歷史報告。
+    逾時未齊已提示（`results_timeout`）嘅賽日唔再自動排。"""
     meetings = (state or {}).get("meetings") or {}
     today = today or hk_today()
     pending = []
@@ -2219,6 +2261,8 @@ def pending_postrace_meetings(*, today: date | None = None, state: dict | None =
         if meeting_date is None or meeting_date >= today:
             continue
         if not list(path.glob("Race_*_Logic.json")):
+            continue
+        if (meetings.get(path.name) or {}).get("results_timeout"):
             continue
         if is_materialized_file(path / "HKJC_Reflection_Report.md") and not (
             meetings.get(path.name) or {}
@@ -2289,7 +2333,7 @@ def refresh_dashboard_after_results(
     return True
 
 
-def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path],
+def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path], results_file: Path,
                                event_id: str, warm_root: Path) -> tuple[Path, ...]:
     from shared_wong_choi.immutable_settlement_artifacts import capture_settlement_artifacts
 
@@ -2302,8 +2346,8 @@ def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path],
             raise ValueError("HKJC settlement WARM root is unavailable or unmounted")
 
     mounted()
-    artifacts = [meeting_dir / "HKJC_Reflection_Report.md",
-                 meeting_dir / f"{meeting_dir.name}_全日賽果.json"]
+    # 封存統一入口驗證過嗰份（可能係補抓版本或者資料庫檔），唔再假設本地原件名
+    artifacts = [meeting_dir / "HKJC_Reflection_Report.md", Path(results_file)]
     artifacts.extend(path for path in ledgers if is_materialized_file(path))
     return capture_settlement_artifacts(
         artifacts=artifacts, event_id=event_id, domain="hkjc", root=warm,
@@ -2326,6 +2370,11 @@ def run_postrace(state: dict, state_path: Path) -> int:
         meeting_date = meeting_date_from_dir(meeting_dir)
         if meeting_date is None:
             continue
+        if results_conflict_stop(state, state_path, meeting_dir):
+            overall = max(overall, EXIT_TEMPORARY)
+            continue
+        state["meetings"].setdefault(meeting_dir.name, {})["settlement_retry"] = True
+        save_state(state_path, state)
         code, output = run_cmd(
             [
                 sys.executable,
@@ -2337,10 +2386,14 @@ def run_postrace(state: dict, state_path: Path) -> int:
             ]
         )
         key = meeting_dir.name
-        if code != 0:
+        # 覆盤之後、shadow／封存／入庫之前再過一次統一入口：唔完整就唔准封存，留低重試
+        verified = verified_meeting_results(meeting_dir)
+        if code != 0 or not verified.complete:
             # Results not published yet is expected on the first morning poll.
-            log(f"post-race pending {key}: exit={code}")
+            log(f"post-race pending {key}: exit={code} results={verified.status} {verified.reason}")
             overall = max(overall, EXIT_TEMPORARY)
+            if not verified.complete:
+                results_retry_timed_out(state, state_path, meeting_dir, verified.reason or output[-600:])
             continue
         # 失手體檢：只做診斷，唔准餵返落權重；失敗唔影響 post-race 狀態。
         autopsy_code, autopsy_output = run_cmd(
@@ -2418,6 +2471,7 @@ def run_postrace(state: dict, state_path: Path) -> int:
             event_id = f"{meeting_date.isoformat()}|{venue_from_meeting_dir(meeting_dir)}"
             settlement_artifacts = capture_postrace_artifacts(
                 meeting_dir, ledgers=[shadow_ledger, reverse_bias_ledger], event_id=event_id,
+                results_file=verified.path,
                 warm_root=Path(os.environ.get(
                     "WC_WARM_ARCHIVE_ROOT", "/Volumes/Kelvin Hardisk 1/WongChoi-Archive",
                 )),
@@ -2449,10 +2503,16 @@ def run_postrace(state: dict, state_path: Path) -> int:
                 "settlement_evidence": settlement,
             }
         )
-        state["meetings"][key].pop("settlement_retry", None)
         mirror = mirror_meeting(meeting_dir)
         results = store_meeting_results(meeting_dir)
         log(f"results-db {meeting_dir.name}: {results['stored']}")
+        stored = results['stored']
+        if isinstance(stored, dict) and stored.get('status') != 'ok' and stored.get('status') != 'already_present':
+            state["meetings"][key]["settlement_retry"] = True
+            save_state(state_path, state)
+            overall = max(overall, EXIT_TEMPORARY)
+            continue
+        state["meetings"][key].pop("settlement_retry", None)
         state["meetings"][key]["last_mirror"] = mirror
         save_state(state_path, state)
         step_exotic_shadow(meeting_dir, "postrace")
@@ -2843,7 +2903,7 @@ def benter_retry_meetings(today=None):
             day = date.fromisoformat(meeting.name[:10])
         except ValueError:
             continue
-        if 0 <= (today - day).days <= 14 and any(meeting.glob("*全日賽果.json")):
+        if 0 <= (today - day).days <= RESULT_RECHECK_DAYS and any(meeting.glob("*全日賽果.json")):
             meetings.append(meeting)
     return sorted(meetings)
 

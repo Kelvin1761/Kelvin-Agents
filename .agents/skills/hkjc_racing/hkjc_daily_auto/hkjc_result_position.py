@@ -7,6 +7,33 @@ def result_position(pos):
     return int(match.group(1)) if match and int(match.group(1)) >= 1 else None
 
 
+# 香港賽果每匹馬狀態嘅唯一口徑（統一入口同 Benter 獨贏／入位共用）。
+# 碼表跟 crawl_hkjc_jockey_trainer.py（2026/27 季逐人核對）：退出冇出閘；PU／UR／FE／DNF／DISQ 有出閘、唔入名次。
+SCRATCH_CODES = frozenset({'WV', 'WV-A', 'WX', 'WX-A', 'WXNR', 'SCR', '退出', '---'})
+NONFINISH_CODES = frozenset({'PU', 'UR', 'FE', 'DNF', 'DISQ'})
+EVIDENCE = ('draw', 'lbw', 'running_positions', 'finish_time', 'win_odds')
+
+
+def runner_status(row):
+    """回 'finished'／'scratched'／'nonfinisher'；其他（未知碼、空白名次但欠退出證據）回 None。
+
+    空白名次只有五欄（檔位、頭馬距離、走位、時間、獨贏）齊而且明確空白先當退出。"""
+    if not isinstance(row, dict):
+        return None
+    pos = str(row.get('pos') or '').strip()
+    if result_position(pos) is not None:
+        return 'finished'
+    code = pos.upper()
+    if code in SCRATCH_CODES:
+        return 'scratched'
+    if code in NONFINISH_CODES:
+        return 'nonfinisher'
+    blank = lambda v: v is None or (isinstance(v, str) and v.strip() in ('', '---'))
+    if not code and all(k in row and blank(row[k]) for k in EVIDENCE):
+        return 'scratched'
+    return None
+
+
 def normalize_horse_name(name):
     if not isinstance(name, str):
         raise ValueError('invalid horse name')
@@ -21,13 +48,10 @@ def is_unsealed_withdrawal(row, sealed_names):
     if not isinstance(name, str) or not normalize_horse_name(name):
         return False
     empty = lambda value: value is None or (isinstance(value, str) and not value.strip())
-    blank = lambda value: empty(value) or (isinstance(value, str) and value.strip() == '---')
-    evidence = ('draw', 'lbw', 'running_positions', 'finish_time', 'win_odds')
     # 欄位要齊而且明確空白；缺欄係損壞資料，唔可以當退出馬。
-    if any(key not in row for key in ('horse_no', 'pos', *evidence)):
+    if 'horse_no' not in row or 'pos' not in row:
         return False
-    return (empty(row['horse_no']) and empty(row['pos'])
-            and all(blank(row[key]) for key in evidence)
+    return (empty(row['horse_no']) and empty(row['pos']) and runner_status(row) == 'scratched'
             and normalize_horse_name(name) not in {normalize_horse_name(n) for n in sealed_names})
 
 
@@ -70,7 +94,8 @@ def reserve_substitution_field(rows, sealed):
         withdrawn, actual, shown = set(), {}, {}
         for row in rows:
             name = normalize_horse_name(row.get('horse_name'))
-            if is_unsealed_withdrawal(row, ()):
+            # 無號退出列有兩種寫法：名次空白，或者 WV／WX 等退出碼（2026-05 至 07 實檔）
+            if not str(row.get('horse_no') or '').strip() and runner_status(row) == 'scratched':
                 if name in withdrawn:
                     return None
                 withdrawn.add(name)

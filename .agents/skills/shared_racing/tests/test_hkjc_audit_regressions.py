@@ -108,11 +108,34 @@ def test_missing_race1_time_ignores_race2_time(tmp_path):
     assert core.select_prerace_snapshot(meeting) == (None, None, None)
 
 
-def test_model_probability_skips_unverified_cutoff(tmp_path):
+def _complete(monkeypatch, mp, meeting):
+    from types import SimpleNamespace
+    path = meeting / '2026-12-03_全日賽果.json'
+    path.write_text('{}', encoding='utf-8')
+    monkeypatch.setattr(mp, '_hkjc_verified', lambda folder: SimpleNamespace(complete=True, path=path, status='complete', reason=''))
+
+
+def test_model_probability_rejects_future_results_in_past_folder(tmp_path):
+    """20 日資料夾放咗 26 日賽果：唔准當 20 日樣本入校準（覆核甲組第 1 點）。"""
+    import model_probability as mp
+    sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_daily_auto/tests'))
+    from verified_fixture import official_meeting
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    official_meeting(meeting, {1: [{'pos': str(n), 'horse_no': str(n), 'horse_name': f'馬{n}'} for n in (1, 2, 3)]},
+                     day='2026-12-26')
+
+    class DummyCore:
+        def select_prerace_snapshot(self, *_args, **_kwargs):
+            raise AssertionError('衝突賽果唔准再行落去')
+
+    assert mp.collect_meeting('hkjc', meeting, core=DummyCore()) == ([], 'conflict_results')
+
+
+def test_model_probability_skips_unverified_cutoff(tmp_path, monkeypatch):
     import model_probability as mp
     meeting = tmp_path / '2026-12-03_HappyValley'
     meeting.mkdir()
-    (meeting / '2026-12-03_全日賽果.json').write_text('{}', encoding='utf-8')
+    _complete(monkeypatch, mp, meeting)
 
     class DummyCore:
         def select_prerace_snapshot(self, *_args, **_kwargs):
@@ -134,12 +157,12 @@ def test_extract_timestamp_not_treated_as_first_post(tmp_path):
     assert core.first_post_time(meeting) is None
 
 
-def test_model_probability_skips_when_only_postrace_snapshot_exists(tmp_path):
+def test_model_probability_skips_when_only_postrace_snapshot_exists(tmp_path, monkeypatch):
     from datetime import datetime, timezone
     import model_probability as mp
     meeting = tmp_path / '2026-12-03_HappyValley'
     meeting.mkdir()
-    (meeting / '2026-12-03_全日賽果.json').write_text('{}', encoding='utf-8')
+    _complete(monkeypatch, mp, meeting)
 
     class DummyCore:
         def select_prerace_snapshot(self, *_args, **_kwargs):
@@ -173,8 +196,11 @@ def test_hkjc_dimension_attribution_skips_ledger_without_prerace_snapshot(tmp_pa
     assert any('唔會寫入跨賽日假設佇列' in line for line in lines)
     assert ledger.read_text(encoding='utf-8') == existing
 
-    (meeting / '12-03 Race 1 排位表.md').write_text('時間: 18:35\n', encoding='utf-8')
-    (meeting / '2026-12-03_全日賽果.json').write_text('{}', encoding='utf-8')
+    # 指定賽果檔都要過統一入口：寫一份身份齊、對得上排位表嘅賽果
+    sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_daily_auto/tests'))
+    from verified_fixture import official_meeting
+    official_meeting(meeting, {1: [{'pos': str(n), 'horse_no': str(n), 'horse_name': f'馬{n}'} for n in (1, 2, 3)]},
+                     name='2026-12-03_全日賽果.json')
     seen = {}
     orig_select = core.select_prerace_snapshot
     orig_stats = core._import_reflector_auto_stats
@@ -210,3 +236,45 @@ def test_hkjc_dimension_attribution_skips_ledger_without_prerace_snapshot(tmp_pa
         core._hkjc_record_rail_bias = orig_rail
         core.run_hkjc_backtests = orig_bt
         core.write_reflected_evaluation_summary = orig_sum
+
+
+def test_forced_extraction_uses_new_verified_version(tmp_path, monkeypatch):
+    """原件已完整；強制補抓寫出同名次、新 metadata 嘅補抓1。覆盤、入庫同之後所有讀者都要用補抓1（唔 mock 統一入口）。"""
+    sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_daily_auto/tests'))
+    from verified_fixture import official_meeting
+    meeting = tmp_path / '2026-12-26_ShaTin'
+    original = official_meeting(meeting, {1: [{'pos': str(n), 'horse_no': str(n), 'horse_name': f'馬{n}'} for n in (1, 2, 3)]},
+                                name='2026-12-26_ShaTin_全日賽果.json')
+    before = original.read_bytes()
+
+    def extract(cmd, *_a, **_kw):
+        payload = json.loads(before)
+        payload['1']['going'] = '好地（修訂）'
+        Path(cmd[3]).write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+
+    synced = []
+    verifier = core._hkjc_verifier()
+    monkeypatch.setattr(core, 'run_logged_command', extract)
+    monkeypatch.setattr(core, '_import_hkjc_sync', lambda: lambda m: synced.append(
+        verifier.load_verified_results('2026-12-26', 'ShaTin', meeting_dir=m).path) or [])
+    fresh = meeting / '2026-12-26_ShaTin_全日賽果.補抓1.json'
+    assert core._ensure_hkjc_results(meeting, 'url', True) == fresh.resolve()
+    assert synced == [fresh]  # 入庫見到嘅係新版
+    assert verifier.load_verified_results('2026-12-26', 'ShaTin', meeting_dir=meeting).path == fresh
+    assert original.read_bytes() == before  # 原件唔郁
+
+
+def test_database_only_result_gets_local_copy_for_archive(tmp_path, monkeypatch):
+    """只有資料庫 full_day_results.json：另存本地檔，封存唔會因父目錄名唔係賽日而永遠失敗。"""
+    sys.path.insert(0, str(ROOT / '.agents/skills/hkjc_racing/hkjc_daily_auto/tests'))
+    from verified_fixture import official_meeting
+    meeting = tmp_path / '2026-12-26_ShaTin'
+    local = official_meeting(meeting, {1: [{'pos': str(n), 'horse_no': str(n), 'horse_name': f'馬{n}'} for n in (1, 2, 3)]})
+    db = tmp_path / 'HKJC_Race_Results_Database' / 'hkjc results 2026 27' / '2026-12-26'
+    db.mkdir(parents=True)
+    (db / 'full_day_results.json').write_bytes(local.read_bytes())
+    raw = local.read_bytes()
+    local.unlink()
+    got = core._ensure_hkjc_results(meeting, None, False)
+    assert got.parent == meeting.resolve() and got.read_bytes() == raw
+    assert (db / 'full_day_results.json').read_bytes() == raw
