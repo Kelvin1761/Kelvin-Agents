@@ -17,8 +17,8 @@
  *      first, so that reload is a genuine network fetch — without that step
  *      cache-first would hand back the very copy the user is trying to replace.
  *   2b. /analysis/*.json (the 完整分析 text, lifted out of the shell so it is
- *      no longer 70% of the download) is network-first with a cache fallback:
- *      fresh while online, still readable underground once seen.
+ *      no longer 70% of the download) is cache-first: the file name carries a
+ *      content digest, so a cached copy is always the version the page asked for.
  *   3. Same-origin static assets (icons, manifest), the Google Fonts CDN and the
  *      silk image CDN are cache-first — they are immutable enough that
  *      revalidating costs more than it saves, and the silks are what make an
@@ -32,7 +32,8 @@
 
 // v3: added the /analysis/ runtime cache (rule 2b).
 // v4: purge every previously cached shell once.
-const CACHE_VERSION = "wongchoi-v4";
+// v5: rule 2b became cache-first with content-addressed names (2026-12-26).
+const CACHE_VERSION = "wongchoi-v5";
 const PRECACHE = [
   "./",
   "./manifest.webmanifest",
@@ -73,6 +74,8 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+const analysisWrites = new Map();
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
@@ -107,25 +110,42 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Rule 2b — 完整分析 bundles: network first, cache as fallback.
+  // Rule 2b — 完整分析 bundles: cache first, then network.
   //
-  // raw_text moved out of the shell on 2026-09-02 (HTML 9.97 -> 3.18 MiB), so
-  // without this the analysis text is the one part of the app that needs a
-  // network -- in a racecourse basement, which is the whole reason this worker
-  // exists. Network first rather than cache first because these files change
-  // with every deploy and a stale one would show yesterday's analysis under
-  // today's card; the cache is only reached when the network fails.
+  // The file name carries a digest of its content (generate_static), so a cached
+  // copy can never be a different version. Only JSON is stored: after a deploy
+  // removes a file, Pages can answer its URL with the HTML shell and status 200.
   if (sameOrigin && /^\/analysis\/.+\.json$/.test(url.pathname)) {
     event.respondWith(
       (async () => {
-        const cache = await caches.open(CACHE_VERSION);
+        let cache;
         try {
-          const response = await fetch(request);
-          if (response.ok) cache.put(request, response.clone());
-          return response;
-        } catch {
+          cache = await caches.open(CACHE_VERSION);
           const hit = await cache.match(request);
           if (hit) return hit;
+        } catch (err) { console.warn("analysis cache unavailable", err); }
+        try {
+          const response = await fetch(request);
+          if (cache && response.ok && (response.headers.get("content-type") || "").includes("json")) {
+            try {
+            // Serialize replacement for the same meeting so concurrent versions
+            // cannot each delete the other after both writes have completed.
+            const meeting = url.pathname.replace(/\.[0-9a-f]+\.json$/, ".");
+            const previous = analysisWrites.get(meeting) || Promise.resolve();
+            const write = previous.catch(() => {}).then(async () => {
+              await cache.put(request, response.clone());
+              for (const old of await cache.keys()) {
+                if (old.url !== request.url && new URL(old.url).pathname.startsWith(meeting)) await cache.delete(old);
+              }
+            });
+            analysisWrites.set(meeting, write);
+            try { await write; } finally {
+              if (analysisWrites.get(meeting) === write) analysisWrites.delete(meeting);
+            }
+            } catch (err) { console.warn("analysis cache failed", err); }
+          }
+          return response;
+        } catch {
           // A 504 lets the page show its own "載入唔到" message rather than
           // hanging or rendering an empty document.
           return new Response('{}', {

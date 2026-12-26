@@ -476,3 +476,21 @@ def test_exotic_live_dedupe_keeps_a_b_a(tmp_path):
         oc.append_exotic_snapshot(tmp_path, identity, snap(odds))
     doc = json.loads((tmp_path / oc.EXOTIC_HISTORY).read_text())
     assert [s["races"]["1"]["QIN"]["odds"]["01,02"] for s in doc["snapshots"]] == [5.0, 6.0, 5.0]
+
+
+def test_invalid_gzip_has_standard_error():
+    with pytest.raises(oc.OddsCaptureError):
+        oc.fetch_pools('2026-10-14', 'HV', getter=lambda url: b'\x1f\x8b\x00')
+
+
+def test_corrupt_backup_uses_hong_kong_time(tmp_path, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = datetime(2026, 12, 16, 14, 30, tzinfo=timezone.utc)
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+    monkeypatch.setattr(oc, 'datetime', Clock)
+    (tmp_path / oc.ODDS_HISTORY).write_text('{')
+    oc._write_snapshot_unlocked(tmp_path, race_date='2026-12-16', venue='HappyValley',
+                                venue_code='HV', races={}, label='manual', captured_at=AT)
+    assert (tmp_path / (oc.ODDS_HISTORY + '.corrupt-20261216T223000')).exists()

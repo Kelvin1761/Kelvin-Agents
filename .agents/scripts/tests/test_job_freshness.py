@@ -1221,3 +1221,25 @@ def test_aware_extreme_date_safe_local_conversion():
             raise ValueError('year 0 is out of range')
     with patch.object(jf, 'datetime', LocalBroken):
         assert jf._parse_iso_ts('0001-01-01T00:00:00+00:00') is None
+
+
+def test_control_registry_uses_configured_root(tmp_path):
+    env = dict(os.environ, WONGCHOI_CONTROL_STATE_ROOT=str(tmp_path))
+    code = "import sys; sys.path.insert(0, '.agents/scripts'); import job_freshness as j; print(j.CP)"
+    proc = subprocess.run([sys.executable, '-c', code], env=env, text=True, capture_output=True, check=True)
+    assert proc.stdout.strip() == str(tmp_path / 'runs')
+    root = str(jf.CP.parent)
+    for label in ('central-wong-choi.model-probe', 'central-wong-choi.astra-audit', 'central-wong-choi.review-weekly', 'central-wong-choi.health-sweep', 'central-wong-choi.self-repair', 'central-wong-choi.data-health', 'central-wong-choi.offsite-backup'):
+        assert all(p.startswith(root + '/') for p in jf.REGISTRY[label][0])
+
+
+def test_midday_supersession_uses_current_plist(tmp_path, monkeypatch):
+    label = 'au-wong-choi.midday'
+    monkeypatch.setattr(jf, 'CP', tmp_path / 'runs')
+    monkeypatch.setattr(jf, 'PLIST_DIR', tmp_path)
+    (tmp_path / 'com.antigravity.au-wong-choi.midday.plist').write_bytes(plistlib.dumps({'ProgramArguments': ['run', '--slot', '12:45']}))
+    out = jf.CP / 'au/2026-12-03/morning/12%3A45/attempt-2.json'
+    out.parent.mkdir(parents=True)
+    run = {'mode': 'morning', 'target_date': '2026-12-03', 'scheduled_slot': '12:45', 'state': 'blocked', 'status': 'blocked', 'reason': 'scheduler_locked', 'completed_at': '2026-12-03T01:00:00+00:00'}
+    out.write_text(json.dumps(dict(run, state='succeeded', status='succeeded', completed_at='2026-12-03T02:00:00+00:00')))
+    assert jf.benign_failure(label, run) == 'superseded_blocked'

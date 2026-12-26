@@ -231,3 +231,13 @@ def test_non_bool_provisional_flag_still_refetches_and_blocks_prefix(tmp_path, f
     assert done["captured"] == ["2026-11-04 R1"]
     assert "provisional" not in json.loads(path.read_text())["1"]
     assert json.loads((live_dir / "2026-11-04.state.json").read_text())["1"]["captured_at"]
+
+
+def test_successful_dashboard_publication_logs_odds_warnings():
+    from contextlib import nullcontext
+    from shared_wong_choi import dashboard_publish_lock
+    result = mock.Mock(returncode=0, stdout='⚠️ R1 賠率快照無效\n', stderr='')
+    with mock.patch.object(dashboard_publish_lock, 'publication_lock', return_value=nullcontext()), \
+            mock.patch.object(live.subprocess, 'run', return_value=result), mock.patch.object(live, 'log') as log:
+        assert live.deploy_dashboard() == 0
+    assert any('賠率快照無效' in call.args[0] for call in log.call_args_list)

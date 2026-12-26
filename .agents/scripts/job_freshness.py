@@ -47,7 +47,7 @@ from wongchoi_paths import AU_RACING
 
 HOME = Path.home()
 PLIST_DIR = HOME / "Library" / "LaunchAgents"
-CP = HOME / "WongChoiData" / "WongChoiControl" / "runs"
+CP = control_root() / "runs"
 SCHED = Path(os.environ.get("WC_SCHEDULER_ROOT", "/Users/imac/wongchoi-scheduler"))
 AUD = SCHED / ".agents/skills/au_racing/au_daily_auto"
 HKD = SCHED / ".agents/skills/hkjc_racing/hkjc_daily_auto"
@@ -119,26 +119,26 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     "wongchoi.health": ([f"{AUD}/logs/health.out"], 172),
     # 每週一次；latest.json 每次都寫（succeeded／no_changes／skipped_quota／failed）
     # 每日一次；latest.json 每次探測都寫（全部正常都寫）
-    "central-wong-choi.model-probe": ([f"{HOME}/WongChoiData/WongChoiControl/model_probe/latest.json"], 28),
+    "central-wong-choi.model-probe": ([f"{CP.parent}/model_probe/latest.json"], 28),
     # 每 30 分鐘；冇工即走；跑緊長工每 10 分鐘寫心跳
     "central-wong-choi.colab-queue": ([f"{control_root()}/colab_queue/latest.json"], 2),
-    "central-wong-choi.astra-audit": ([f"{HOME}/WongChoiData/WongChoiControl/astra_audit/latest.json"], 172),
+    "central-wong-choi.astra-audit": ([f"{CP.parent}/astra_audit/latest.json"], 172),
     # 每週 AI 覆盤總結（2026-11-26）：review_ai.py weekly 寫 reviews/weekly/<日>.json
     "central-wong-choi.snapshot-observer": ([f"{control_root()}/learning/snapshot_observer_status.json"], 2),
     "central-wong-choi.quarterly-screen": ([f"{control_root()}/learning/screens/*/manifest.json"], 2400),
     "central-wong-choi.quarterly-seal": ([f"{control_root()}/learning/seal_runs/*/manifest.json"], 2400),
-    "central-wong-choi.review-weekly": ([f"{HOME}/WongChoiData/WongChoiControl/reviews/weekly/*.json"], 172),
+    "central-wong-choi.review-weekly": ([f"{CP.parent}/reviews/weekly/*.json"], 172),
     # 每週健康巡查（2026-11-26）：health_sweep.py 寫 health_sweep/<日>.json（AI 失敗唔寫 .json）
-    "central-wong-choi.health-sweep": ([f"{HOME}/WongChoiData/WongChoiControl/health_sweep/*.json"], 172),
+    "central-wong-choi.health-sweep": ([f"{CP.parent}/health_sweep/*.json"], 172),
     # 每 30 分鐘；live 寫 latest.json、dry-run 寫 latest-dryrun.json（任何一個新就算）。未安裝前唔會喺 LaunchAgents。
-    "central-wong-choi.self-repair": ([f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest.json",
-                                       f"{HOME}/WongChoiData/WongChoiControl/self_repair/latest-dryrun.json"], 1.5),
+    "central-wong-choi.self-repair": ([f"{CP.parent}/self_repair/latest.json",
+                                       f"{CP.parent}/self_repair/latest-dryrun.json"], 1.5),
     "central-wong-choi.self-repair-worker": ([f"{control_root()}/self_repair/worker-latest.json"], 1.5),
     "central-wong-choi.self-repair-saver": ([f"{control_root()}/self_repair/saver-latest.json"], 2.5),
     # 每日數據健康總檢（2026-11-30）：data_health_daily.py --write 每次都寫 latest.json
     "central-wong-choi.problem-board": ([f"{control_root()}/bugs/last_run.json"], 28),
-    "central-wong-choi.data-health": ([f"{HOME}/WongChoiData/WongChoiControl/data_health/latest.json"], 28),
-    "central-wong-choi.offsite-backup": ([f"{HOME}/WongChoiData/WongChoiControl/runs/central/*/offsite-backup/attempt-*.json", f"{HOME}/WongChoiData/WongChoiControl/offsite_backup_state.json"], 30),
+    "central-wong-choi.data-health": ([f"{CP.parent}/data_health/latest.json"], 28),
+    "central-wong-choi.offsite-backup": ([f"{CP.parent}/runs/central/*/offsite-backup/attempt-*.json", f"{CP.parent}/offsite_backup_state.json"], 30),
 }
 
 # 由其他 job 內部行嘅 step（冇自己 plist），健康檢查唔准當「未安裝」跳過（Astra 12-17 審計）。
@@ -320,11 +320,18 @@ def _same_scope(a: tuple, b: tuple) -> bool:
     return a[0] == b[0] and a[1] == b[1] and (a[2] is None or b[2] is None or a[2] == b[2])
 
 
-def _blocked_streak(label: str, scope: tuple, t0: float) -> int:
+def _patterns_for(label: str, plist_dir: Path | None = None) -> list[str]:
+    if label == "au-wong-choi.midday":
+        slot = _midday_slot(plist_dir)
+        return [_slot_glob("au", "morning", slot)] if slot else []
+    return REGISTRY.get(label, ([], 0))[0]
+
+
+def _blocked_streak(label: str, scope: tuple, t0: float, plist_dir: Path | None = None) -> int:
     """同一 label＋mode＋target_date、到 t0 為止，連續撞鎖嘅 run 數（中間有非撞鎖 run 就斷）。
     **唔睇 slot**：NBA postgame 呢類 job 每輪 slot 都唔同，按 slot 計永遠 =1（Sol 覆核 2026-11-30）。"""
     runs = []
-    for pat in REGISTRY.get(label, ([], 0))[0]:
+    for pat in _patterns_for(label, plist_dir):
         for path in glob.iglob(pat):
             other = _read_json(path)
             sc = _scope(other) if other else None
@@ -342,7 +349,7 @@ def _blocked_streak(label: str, scope: tuple, t0: float) -> int:
     return streak
 
 
-def lock_streak(label: str, run_json: dict | None, *, _run_ts: float | None = None) -> int:
+def lock_streak(label: str, run_json: dict | None, *, _run_ts: float | None = None, plist_dir: Path | None = None) -> int:
     """撞鎖連續次數嘅**唯一**定義（job_freshness.benign_failure 同 self_repair 共用）：
     取 manifest 自己寫嘅 consecutive_skips 同磁碟上同範圍連續撞鎖 run 數嘅較大者。"""
     if not isinstance(run_json, dict):
@@ -351,7 +358,7 @@ def lock_streak(label: str, run_json: dict | None, *, _run_ts: float | None = No
     t0 = _run_timestamp(run_json, fallback_ts=_run_ts)
     scope = _scope(run_json)
     if t0 is not None and scope is not None:
-        n = max(n, _blocked_streak(label, scope, t0))
+        n = max(n, _blocked_streak(label, scope, t0, plist_dir))
     return n
 
 
@@ -366,7 +373,7 @@ def _payload_skips(run_json: dict) -> int:
     return best
 
 
-def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None = None) -> str | None:
+def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None = None, plist_dir: Path | None = None) -> str | None:
     """窄版可忽略失敗：(a) 撞鎖後 6 個鐘內、**同一工作範圍**（mode＋target_date＋slot）有 ok/succeeded，
     而且未連續撞鎖 ≥5 次；(b) AU partial 嘅原因（producer 明寫）淨係 odds 且部署驗證成功。"""
     if not isinstance(run_json, dict):
@@ -377,9 +384,9 @@ def benign_failure(label: str, run_json: dict | None, *, _run_ts: float | None =
         scope = _scope(run_json)
         if t0 is None or scope is None:
             return None
-        if lock_streak(label, run_json, _run_ts=_run_ts) >= LOCK_STARVATION_STREAK:
+        if lock_streak(label, run_json, _run_ts=_run_ts, plist_dir=plist_dir) >= LOCK_STARVATION_STREAK:
             return None
-        for pat in REGISTRY.get(label, ([], 0))[0]:
+        for pat in _patterns_for(label, plist_dir):
             for path in glob.iglob(pat):
                 other = _read_json(path)
                 if not other:
@@ -645,7 +652,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
         slot = _midday_slot(plist_dir)
         if slot is None:
             return {"label": label, "registered": True, "slot_error": "plist 未能讀取、損毀或 slot 格式無效"}
-        patterns = [_slot_glob("au", "morning", slot)]
+        patterns = _patterns_for(label, plist_dir)
     night = note = None
     if label == TENNIS_NIGHT:
         night, night_at, note = tennis_night_status(patterns, now)
@@ -734,7 +741,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
                         and effective_age <= max_age and old_failure)
     sdata = data if isinstance(data, dict) and (manifest_ok or adjusted_failure) else None
     run_ts = _run_timestamp(data, fallback_ts=mhit[0]) if mhit else None
-    benign = benign_failure(label, sdata, _run_ts=mhit[0]) if (mhit and sdata) else None
+    benign = benign_failure(label, sdata, _run_ts=mhit[0], plist_dir=plist_dir) if (mhit and sdata) else None
     sstate = str((sdata or {}).get("state") or (sdata or {}).get("status") or "").lower()
     lock_blocked = bool(sdata) and sstate == "blocked" and _is_lock_blocked(sdata)
     return {"label": label, "registered": True, "max_age_hours": max_age,
@@ -752,7 +759,7 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "current_run_evidence": current_evidence,
             "manifest_path": mhit[1] if (mhit and mhit[1].endswith(".json")) else None,
             "benign": benign,
-            "lock_streak": lock_streak(label, sdata, _run_ts=mhit[0]) if lock_blocked else 0,
+            "lock_streak": lock_streak(label, sdata, _run_ts=mhit[0], plist_dir=plist_dir) if lock_blocked else 0,
             "note": note,
             "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
             "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,

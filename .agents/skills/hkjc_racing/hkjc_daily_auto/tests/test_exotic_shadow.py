@@ -585,7 +585,7 @@ def test_backfill_rejects_invalid_new_price(problem):
     # 單場新價唔合格：唔封呢場、記原因，但唔拋錯（唔可以拖死全日已封價嘅結算）
     shadow.refresh_prices(doc, snapshots, datetime.fromisoformat("2026-12-16T16:00:00+08:00"), "2026-12-16")
     assert not doc["price_seals"]["1"]
-    assert set(doc["rejected_new_prices"].values()) == {"invalid_new_price"}
+    assert doc["rejected_new_prices"]["1"] == {"Q": "invalid_new_price"}
 
 
 @pytest.mark.parametrize('change,expected', [(None, 'settled'), ('sealed', 'settle_error'),
@@ -685,3 +685,19 @@ def test_only_proven_reserve_substitution_is_excluded(tmp_path, change, excluded
     else:
         assert out["status"] == "settle_error"
         assert doc["failed_races"] == ["2"] and "excluded_races" not in doc
+
+
+def test_rejected_new_prices_identify_each_race(monkeypatch):
+    from datetime import datetime
+    forecast = {'start_at': '2026-12-16T15:00:00+08:00',
+                'horse_numbers': [1, 2], 'pools': {'Q': [], 'QP': [], 'TRIO': []}}
+    prediction = {'races': {'1': forecast, '2': forecast}}
+    doc = {'prediction': prediction, 'prediction_sha256': shadow._digest(prediction),
+           'sealed_at': '2026-12-16T14:30:00+08:00'}
+    pool = {'status': 'START_SELL', 'odds': {'1,2': 5}}
+    snap = {'captured_at': '2026-12-16T14:50:00+08:00',
+            'races': {n: {'QIN': pool} for n in ('1', '2')}}
+    monkeypatch.setattr(shadow, '_check_new_price', lambda *a: (_ for _ in ()).throw(ValueError()))
+    for _ in range(2):
+        shadow.refresh_prices(doc, [snap], datetime.fromisoformat('2026-12-16T14:50:00+08:00'), '2026-12-16')
+    assert doc['rejected_new_prices'] == {'1': {'Q': 'invalid_new_price'}, '2': {'Q': 'invalid_new_price'}}

@@ -1025,20 +1025,45 @@ def _load_prerace_odds(analysis_path: Path, race_number: int) -> tuple[dict[int,
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}, None
+    return prerace_odds(payload, race_number)
+
+
+def prerace_odds(payload: dict, race_number: int, *, now=None) -> tuple[dict[int, tuple], Optional[str]]:
+    from services.hkjc_jackpot_display import _instant
+    import math
+    from datetime import datetime, timezone
+    now = now or datetime.now(timezone.utc)
     best = None
     for snap in payload.get("snapshots") or []:
-        race = (snap.get("races") or {}).get(str(race_number)) or {}
-        if race.get("pre_race") and race.get("runners"):
-            best = (snap.get("captured_at"), race)
-    if not best:
-        return {}, None
-    out = {}
-    for no, odds in (best[1].get("runners") or {}).items():
         try:
-            out[int(no)] = (odds.get("win"), odds.get("place"))
-        except (TypeError, ValueError):
+            at = _instant(snap.get("captured_at"))
+            race = (snap.get("races") or {}).get(str(race_number)) or {}
+            if at > now or not race:
+                continue
+            if type(race.get("pre_race")) is not bool:
+                raise ValueError("invalid pre_race")
+            if not race["pre_race"]:
+                continue
+            if not isinstance(race.get("runners"), dict):
+                raise ValueError("invalid runners")
+            out = {}
+            for no, odds in race["runners"].items():
+                if not isinstance(odds, dict) or not {'win', 'place'} & odds.keys():
+                    raise ValueError("missing odds fields")
+                values = (odds.get("win"), odds.get("place"))
+                if any(v is not None and (type(v) not in (int, float) or not math.isfinite(v) or v <= 0) for v in values):
+                    raise ValueError("invalid odds")
+                out[int(no)] = values
+            if not any(win is not None or place is not None for win, place in out.values()):
+                continue
+            if best is None or at > best[0]:
+                best = (at, out, snap["captured_at"])
+        except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
+            print(f"   ⚠️ R{race_number} 賠率快照無效（{type(exc).__name__}: {exc}）")
             continue
-    return out, best[0]
+    return (best[1], best[2]) if best else ({}, None)
+
+
 
 
 def _load_logic_scoring_map(analysis_path: Path) -> dict[int, dict]:
@@ -1150,7 +1175,7 @@ def _parse_race_header(text: str) -> dict:
             break
 
     # Race number
-    race_m = re.search(r'第(\d+)場', header_slice)
+    race_m = re.search(r'第\s*(\d+)\s*場', header_slice)
     if race_m:
         info['race_number'] = int(race_m.group(1))
 
@@ -1197,7 +1222,7 @@ def _parse_race_header(text: str) -> dict:
                 if race_name and not re.match(r'^第\d+場$', race_name):
                     info['race_name'] = race_name
     if 'venue' not in info:
-        venue_m = re.search(r'(?:^|[|｜/\s])(沙田|跑馬地)(?:$|[|｜/\s])', header_slice, re.MULTILINE)
+        venue_m = re.search(r'(?:^|[|｜/\s])(沙田|跑馬地)(?=$|[|｜/\s]|草地|全天候|泥地)', header_slice, re.MULTILINE)
         if venue_m:
             info['venue'] = venue_m.group(1)
 
@@ -1313,7 +1338,11 @@ def parse_hkjc_analysis(filepath: str) -> Optional[RaceAnalysis]:
     ages = _load_logic_ages(path) if is_auto else {}
     for horse in horses:
         horse.age = ages.get(horse.horse_number)
-    odds, odds_at = _load_prerace_odds(path, race_number) if is_auto else ({}, None)
+    odds, odds_at = ({}, None)
+    if is_auto:
+        # The same identity checks apply to initial parsing and snapshot refresh.
+        from services.hkjc_live_odds import validated_odds_for_folder
+        odds, odds_at = validated_odds_for_folder(path.parent, race_number, [{"horse_number": h.horse_number, "horse_name": h.horse_name} for h in horses])
     for horse in horses:
         win, place = odds.get(horse.horse_number, (None, None))
         if win or place:

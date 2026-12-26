@@ -275,3 +275,19 @@ def test_live_sealer_after_capture_outside_state_lock_and_errors_do_not_retry(tm
     assert 'live_t5_R1' in calls[0][1] and 'live_t2_R2' in calls[1][1]
     assert set(json.loads(state.read_text())['live_odds_done']) == {
         'live_t30_R1', 'live_t5_R1', 'live_t2_R2', 'manual'}
+
+
+def test_audit_meeting_dirs_includes_suffix_and_sydney_date_skips_refresh(tmp_path, monkeypatch):
+    hk = tmp_path / '2026-12-16_HappyValley'
+    backup = tmp_path / '2026-12-16_HappyValley_backup'
+    hk.mkdir()
+    backup.mkdir()
+    monkeypatch.setattr(live, 'HK_RACING', tmp_path)
+    hk_time = datetime(2026, 12, 16, 22, 0, tzinfo=live.HK)
+    assert set(live.meeting_dirs(hk_time)) == {hk, backup}
+    calls = []
+    monkeypatch.setattr(live, 'capture_live_odds', lambda *args, **kwargs: calls.append(args))
+    sydney = hk_time.astimezone(ZoneInfo('Australia/Sydney'))
+    assert sydney.day == 17
+    assert not live._refresh_live_odds(sydney, {})
+    assert calls == []

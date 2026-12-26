@@ -414,6 +414,10 @@ def deploy_dashboard() -> int:
         log(f"dashboard deploy 失敗：{exc}")
         return 1
     log(f"dashboard deploy exit={run.returncode}" + ("" if run.returncode == 0 else f"：{(run.stdout + run.stderr)[-600:]}"))
+    if run.returncode == 0:
+        for line in (run.stdout + "\n" + run.stderr).splitlines():
+            if "賠率" in line and "⚠️" in line:
+                log(line.strip())
     return run.returncode
 
 

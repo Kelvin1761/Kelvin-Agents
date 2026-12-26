@@ -119,7 +119,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       wcCopyStudy: typeof wcCopyStudy === 'function' ? wcCopyStudy : null,
       featuredRows: typeof featuredRows === 'function' ? featuredRows : null,
       renderRunnerChances: typeof renderRunnerChances === 'function' ? renderRunnerChances : null,
-      getRacesDataForTest: getRacesData,
+      getRacesDataForTest: getRacesData, analysisRefFor, loadAnalysisBundle, toggleCard, toggleDimRow, setLazyForTest: (id, ctx) => LAZY_ANALYSIS_CTX.set(id, ctx), setElementForTest: (el) => { document.getElementById = () => el; }, setMeetingForTest: (m) => { selectedMeeting = m; },
       wcEvidence: typeof wcEvidence === 'function' ? wcEvidence : null,
       renderFeatured: typeof renderFeatured === 'function' ? renderFeatured : null,
       showFeatured: typeof showFeatured === 'function' ? showFeatured : null,
@@ -4952,4 +4952,125 @@ test('forward board separates stopped tests from stop recommendations', () => {
   assert.match(html, /NBA <small>1<\/small>/);
   assert.ok(html.indexOf('建議測試') < html.indexOf('已判／已停'));
   assert.ok(html.indexOf('已停測試') > html.indexOf('已判／已停'));
+});
+
+test("完整分析: a card only looks up its own version and its own horse", async () => {
+  const meeting = { date: "2026-12-26", venue: "ShaTin", region: "hkjc" };
+  const horse = { horse_number: 1, horse_name: "馬甲" };
+  const api = loadTemplateFunctions({ ...EMPTY_DASHBOARD_DATA, meetings: [meeting],
+    races: { "2026-12-26|ShaTin": { analysis_file: "2026-12-26-shatin.aaaa", races_by_analyst: { Kelvin: [{ race_number: 1, horses: [horse] }] } } } });
+  api.setMeetingForTest(meeting);
+  const ref = api.analysisRefFor("Kelvin", 1, horse);
+  assert.equal(ref.key, "Kelvin|1|1|馬甲");
+  const urls = [];
+  api.setFetchForTest(async (url) => { urls.push(url); return new Response(JSON.stringify({ "Kelvin|1|1|馬乙": "乙" })); });
+  const bundle = await api.loadAnalysisBundle(ref.file);
+  assert.deepEqual(urls, ["analysis/2026-12-26-shatin.aaaa.json"]);
+  assert.equal(bundle[ref.key], undefined);
+  // 冇 bundle 名（舊快照、測試資料）就冇得載入，唔可以靠場次名估。
+  const old = loadTemplateFunctions({ ...EMPTY_DASHBOARD_DATA, meetings: [meeting], races: { "2026-12-26|ShaTin": { races_by_analyst: {} } } });
+  old.setMeetingForTest(meeting);
+  assert.equal(old.analysisRefFor("Kelvin", 1, horse), null);
+});
+
+function loadServiceWorker(network, failPut = false) {
+  const store = new Map();
+  const key = (req) => new URL(typeof req === "string" ? req : req.url, "https://site.test/").href;
+  const cache = {
+    match: async (req) => store.get(key(req))?.clone(),
+    put: async (req, res) => { if (failPut) throw new Error("quota"); store.set(key(req), res); },
+    delete: async (req) => store.delete(key(req)),
+    keys: async () => [...store.keys()].map((url) => ({ url })),
+  };
+  const handlers = {};
+  vm.runInNewContext(fs.readFileSync(new URL("../pwa/sw.js", import.meta.url), "utf8"), {
+    URL, Response, Promise, fetch: async (req) => network(key(req)),
+    caches: { open: async () => cache, match: cache.match },
+    self: { location: { origin: "https://site.test" }, addEventListener: (type, fn) => { handlers[type] = fn; } },
+  });
+  return { store, get: async (path) => {
+    let answer;
+    handlers.fetch({ request: { url: `https://site.test${path}`, method: "GET", mode: "cors" }, respondWith: (p) => { answer = p; }, waitUntil: () => {} });
+    return answer;
+  } };
+}
+
+test("service worker never answers one analysis version with another", async () => {
+  let online = true;
+  const files = { "/analysis/2026-12-26-shatin.aaaa.json": "甲", "/analysis/2026-12-26-shatin.bbbb.json": "乙", "/analysis/2026-12-26-other.cccc.json": "丙" };
+  const sw = loadServiceWorker((url) => {
+    if (!online) throw new Error("offline");
+    const body = files[new URL(url).pathname];
+    return body ? new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })
+      : new Response("<html></html>", { headers: { "content-type": "text/html" } });      // Pages 對唔存在檔案會回首頁
+  });
+  assert.equal(await (await sw.get("/analysis/2026-12-26-shatin.aaaa.json")).json(), "甲");
+  await sw.get("/analysis/2026-12-26-other.cccc.json");
+  online = false;
+  assert.equal(await (await sw.get("/analysis/2026-12-26-shatin.aaaa.json")).json(), "甲");
+  assert.equal((await sw.get("/analysis/2026-12-26-shatin.bbbb.json")).status, 504);
+  online = true;
+  assert.equal(await (await sw.get("/analysis/2026-12-26-shatin.bbbb.json")).json(), "乙");
+  await sw.get("/analysis/2026-12-26-shatin.dddd.json");
+  // 每個場次只留最新一份；首頁 HTML 唔可以當分析存低；其他場次唔受影響。
+  assert.deepEqual([...sw.store.keys()].map((u) => new URL(u).pathname).sort(),
+    ["/analysis/2026-12-26-other.cccc.json", "/analysis/2026-12-26-shatin.bbbb.json"]);
+});
+
+
+test("analysis failure opens a message and waits for a manual retry", async () => {
+  const api = loadTemplateFunctions();
+  let count = 0;
+  api.setFetchForTest(async () => { count++; return new Response('{}', {status: 404}); });
+  const classes = new Set(['expand-animate--collapsed']);
+  const panel = {innerHTML: '', scrollHeight: 100, style: {}, classList: {contains: x => classes.has(x), remove: x => classes.delete(x), add: x => classes.add(x)}};
+  const btn = {dataset: {analysisLazy: '1'}, classList: {add() {}, remove() {}}, setAttribute() {}, querySelector: () => null};
+  api.setElementForTest(panel);
+  api.setLazyForTest('card', {file: 'test', key: 'horse', rows: []});
+  api.toggleCard('card', btn);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(count, 1);
+  assert.match(panel.innerHTML, /載入唔到/);
+  assert.equal(classes.has('expand-animate--collapsed'), false);
+});
+
+test("service worker returns successful network response when cache put fails", async () => {
+  const sw = loadServiceWorker(() => new Response('{"ok":true}', {headers: {'content-type': 'application/json'}}), true);
+  const response = await sw.get('/analysis/card.aaaa.json');
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+});
+
+test('concurrent analysis versions retain an offline copy', async () => {
+  let online = true;
+  const sw = loadServiceWorker((url) => {
+    if (!online) throw new Error('offline');
+    return new Response(JSON.stringify(new URL(url).pathname), {headers: {'content-type': 'application/json'}});
+  });
+  const paths = ['/analysis/card.aaaa.json', '/analysis/card.bbbb.json'];
+  assert.deepEqual((await Promise.all(paths.map(p => sw.get(p)))).map(r => r.status), [200, 200]);
+  online = false;
+  const statuses = (await Promise.all(paths.map(p => sw.get(p)))).map(r => r.status);
+  assert.ok(statuses.includes(200));
+});
+
+
+test('dimension load can retry after an offline failure', async () => {
+  const api = loadTemplateFunctions();
+  let calls = 0;
+  api.setFetchForTest(async () => { calls++; return calls === 1 ? new Response('{}', {status: 404}) : new Response(JSON.stringify({horse: '分析'})); });
+  api.setLazyForTest('card', {file: 'retry', key: 'horse', rows: []});
+  const body = {hidden: true, dataset: {}, innerHTML: ''};
+  const row = {dataset: {dim: '狀態'}, setAttribute() {}, classList: {add() {}, remove() {}}, closest: () => null};
+  api.setElementForTest(body);
+  await api.toggleDimRow('card', 'body', row);
+  await api.toggleDimRow('card', 'body', row);
+  await api.toggleDimRow('card', 'body', row);
+  assert.equal(calls, 2);
+});
+
+test('HKJC odds clock identifies its timezone', () => {
+  const api = loadTemplateFunctions();
+  api.HKJC_RANKING_CACHE['clock'] = {horses: [{horse_number: 1, horse_name: '甲', ability_score: 80, market_win_odds: 3.5, market_odds_captured_at: '2026-11-18T11:15:00+11:00'}], analysis: {}};
+  assert.match(api.renderHkjcRanking('clock'), /08:15.*香港/);
 });

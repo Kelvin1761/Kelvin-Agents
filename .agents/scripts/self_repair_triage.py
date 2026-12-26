@@ -154,10 +154,6 @@ def _manifest_day(data: dict, path: Path | None = None, root: Path | None = None
                 return first
         except (ValueError, IndexError):
             pass
-    for key in ("completed_at", "started_at"):
-        val = data.get(key)
-        if isinstance(val, str) and re.match(r"\d{4}-\d{2}-\d{2}", val):
-            return val[:10]
     return None
 
 
@@ -182,6 +178,7 @@ def known_cause(manifest: dict | None, stderr: str = "", stdout: str = "") -> tu
 
 def later_success(manifest: dict, runs_root: Path, manifest_path: Path | str | None = None) -> bool:
     """A later successful run in the same domain, day, and mode supersedes a partial run."""
+    from job_freshness import _same_scope
     try:
         if _has_publication_rejected(manifest):
             return False
@@ -197,15 +194,17 @@ def later_success(manifest: dict, runs_root: Path, manifest_path: Path | str | N
             Path(manifest["path"]) if isinstance(manifest.get("path"), str) else None
         )
         day = _manifest_day(manifest, src_path, domain_root)
+        if day is None or mode is None:
+            return False
         before = datetime.fromisoformat(completed.replace("Z", "+00:00")).timestamp()
         for path in domain_root.glob("*/*/*/attempt-*.json"):
             try:
                 other = json.loads(path.read_text(encoding="utf-8"))
                 if not isinstance(other, dict) or other.get("domain") != domain:
                     continue
-                if day is not None and _manifest_day(other, path, domain_root) != day:
-                    continue
-                if mode is not None and _manifest_mode(other) != mode:
+                other_scope = (_manifest_mode(other), _manifest_day(other, path, domain_root),
+                               other.get("scheduled_slot"))
+                if not _same_scope((mode, day, manifest.get("scheduled_slot")), other_scope):
                     continue
                 other_completed = other.get("completed_at")
                 if not isinstance(other_completed, str) or not other_completed:

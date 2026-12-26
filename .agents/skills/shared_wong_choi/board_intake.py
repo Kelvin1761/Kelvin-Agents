@@ -25,6 +25,11 @@ def _key(board, *parts):
     return board + '.' + hashlib.sha256(raw).hexdigest()
 
 
+def _candidate_identity(row):
+    from .problem_board_triage import normalize
+    return row.get('normalized') or normalize(row.get('example') or '')
+
+
 def collect(control, now):
     """Return items, per-board errors, source dates and watch-only counts; no writes."""
     root = Path(control)
@@ -137,7 +142,7 @@ def collect(control, now):
             if domain not in DOMAINS:
                 result['errors']['problem_board'].append(f'{path.relative_to(root)}: invalid domain')
                 continue
-            ident = row.get('normalized') or normalize(row['example'])
+            ident = _candidate_identity(row)
             investigation = root / 'reviews' / domain / f'{day}.investigate.json'
             if not investigation.exists():
                 result['watch_only']['problem_board'] += 1
@@ -424,7 +429,7 @@ def _last_seen(control, item, now):
                     rows = _load(control, f'bugs/daily/{day}.json')['candidates']
                 except FileNotFoundError:
                     continue
-                if any(r.get('domain') == item['domain'] and 'candidate:' + str(r.get('normalized')) == item['identity'] for r in rows):
+                if any(r.get('domain') == item['domain'] and 'candidate:' + str(_candidate_identity(r)) == item['identity'] for r in rows):
                     hits.append(day)
         return _race_day(max(hits)) if hits else None
     if item['key'] not in {x['key'] for x in collect(control, now)['items'] if x['route'] == 'repair'}:

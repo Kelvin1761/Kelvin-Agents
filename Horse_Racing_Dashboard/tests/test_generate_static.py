@@ -436,7 +436,7 @@ class CompressedSnapshotTests(unittest.TestCase):
                 restored = payload["races"]["AU"]["races_by_analyst"]["K"][0]["horses"][0]
                 self.assertEqual(restored["raw_text"], raw)
             _, bundles = generate_static.extract_analysis_bundles(payload)
-            self.assertEqual(next(iter(bundles.values()))["K|1|1"], raw)
+            self.assertEqual(next(iter(bundles.values()))["K|1|1|"], raw)
 
     def test_legacy_snapshot_remains_readable(self):
         payload = {"races": {"HK": {"races_by_analyst": {"K": [

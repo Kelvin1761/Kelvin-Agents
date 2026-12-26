@@ -51,7 +51,8 @@ def discover_meetings(root_dir: Optional[str] = None) -> list[Meeting]:
     for root in roots:
         try:
             items.extend(root.iterdir())
-        except OSError:
+        except OSError as exc:
+            print(f"   ⚠️ 無法掃描場次目錄 {root}: {exc}")
             continue
     for item in sorted(items, key=lambda item: str(item)):
         if not item.is_dir() or item.name.startswith('.'):

@@ -451,7 +451,7 @@ def test_data_readout_is_not_rendered_twice():
 
 # ── 完整分析 lazy loading ──────────────────────────────────────────────────
 # raw_text was 6.79 MiB of a 9.62 MiB snapshot (70.5%) and is only read when a
-# card is expanded, so it moved into analysis/<slug>.json. Everything here
+# card is expanded, so it moved into analysis/<slug>.<digest>.json. Everything here
 # guards the seam between the writer (Python) and the reader (JS): if the key
 # format or the slug rule drifts apart, every card silently says "載入唔到"
 # while the page still loads and nothing logs an error.
@@ -461,31 +461,38 @@ def test_analysis_bundle_key_matches_between_writer_and_reader():
     from generate_static import extract_analysis_bundles, meeting_slug
 
     payload = {"races": {"2026-09-02|Murray Bridge": {"races_by_analyst": {"Kelvin": [
-        {"race_number": 3, "horses": [{"horse_number": 7, "raw_text": "#### 核心分析\ntext"}]},
+        {"race_number": 3, "horses": [{"horse_number": 7, "horse_name": "Fixture", "raw_text": "#### 核心分析\ntext"}]},
     ]}}}}
     stripped, bundles = extract_analysis_bundles(payload)
 
     slug = meeting_slug("2026-09-02|Murray Bridge")
     assert slug == "2026-09-02-murray-bridge", f"slug rule changed: {slug}"
-    assert list(bundles) == [slug]
-    assert list(bundles[slug]) == ["Kelvin|3|7"], \
-        "the bundle key no longer matches analysisRefFor()'s `analyst|race|horse`"
+    stem = stripped["races"]["2026-09-02|Murray Bridge"]["analysis_file"]
+    assert re.fullmatch(re.escape(slug) + r"\.[0-9a-f]{16}", stem)
+    assert list(bundles) == [stem]
+    assert list(bundles[stem]) == ["Kelvin|3|7|Fixture"], \
+        "the bundle key no longer matches analysisRefFor()'s `analyst|race|number|name`"
 
     horse = stripped["races"]["2026-09-02|Murray Bridge"]["races_by_analyst"]["Kelvin"][0]["horses"][0]
     assert "raw_text" not in horse, "raw_text was left in the inlined payload"
 
 
-def test_reader_builds_the_same_slug_as_the_writer():
-    """The JS slug rule is a separate implementation of the Python one; drift
-    between them makes every fetch 404."""
+def test_another_version_never_reuses_an_analysis_file_name():
+    """Same day, race and saddlecloth but another horse: a page built with one
+    version must not be able to fetch or look up the other version's text."""
     sys.path.insert(0, str(GENERATOR.parent))
-    from generate_static import meeting_slug
+    from generate_static import extract_analysis_bundles
 
-    text = _template_text()
-    assert "function analysisSlug(meetingKey)" in text, "the reader-side slug helper is gone"
-    assert "replace(/[^A-Za-z0-9_-]+/g, '-')" in text, \
-        "the JS slug rule changed; it must still match meeting_slug()"
-    assert meeting_slug("2026-09-02|Happy Valley") == "2026-09-02-happy-valley"
+    def build(name, text):
+        _, bundles = extract_analysis_bundles({"races": {"2026-09-02|Happy Valley": {
+            "analysis_file": "left-over", "races_by_analyst": {"Kelvin": [
+                {"race_number": 1, "horses": [{"horse_number": 1, "horse_name": name, "raw_text": text}]}]}}}})
+        return next(iter(bundles.items()))
+
+    old, new = build("馬甲", "甲"), build("馬乙", "乙")
+    assert old[0] != new[0] and set(old[1]).isdisjoint(new[1])
+    assert build("馬甲", "甲")[0] == old[0], "unchanged text must keep its file name (and its offline copy)"
+    assert build("馬甲", "甲改")[0] != old[0]
 
 
 def test_lazy_analysis_is_wired_end_to_end():
