@@ -808,12 +808,19 @@ def main() -> None:
 
     if not args.skip_fetch or not os.path.exists(results_path):
         run_script(FETCH_RESULTS, ["--date", us_game_date, "--sydney-date", analysis_date, "--dir", target_dir], "Fetch Results")
-    if not args.skip_fetch or not os.path.exists(verification_path):
-        run_script(
-            VERIFY_PROPS,
-            ["--results", results_path, "--predictions", target_dir, "--output", verification_path],
-            "Verify Props",
-        )
+    # Check even cached briefs before verification or any DB/training writes.
+    from nba_daily_review_archive import results_are_final
+    report_names = [p.name for p in Path(target_dir).glob("Game_*_Full_Analysis.*")
+                    if p.suffix in (".md", ".txt")]
+    ready, reason = results_are_final(Path(results_path), report_names=report_names)
+    if not ready:
+        raise SystemExit(f"❌ Results not final: {reason}")
+    # Verification must match the current results, including --skip-fetch.
+    run_script(
+        VERIFY_PROPS,
+        ["--results", results_path, "--predictions", target_dir, "--output", verification_path],
+        "Verify Props",
+    )
     if not args.skip_pbp and (not os.path.exists(pbp_path) or not args.skip_fetch):
         if should_fetch_pbp(results_path, verification_path):
             # PBP (ESPN play-by-play) is optional (pbp_path is None without it);
@@ -832,6 +839,9 @@ def main() -> None:
         raise SystemExit("❌ No analysable NBA reports found in target directory.")
     verification_index = load_verification_index(verification_path)
     rows = attach_verification(rows, verification_index)
+    if not args.no_record and any(row.get("cleared") is None
+                                  and "VOID" not in str(row.get("status") or "") for row in rows):
+        raise SystemExit("❌ Unverified player stats; retry when results are complete.")
 
     if args.no_record or no_combos:
         # no_prediction day: reports were never frozen pre-tip, so they are not
