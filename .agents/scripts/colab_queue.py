@@ -932,8 +932,15 @@ def tick(q, send=notify):
         doc['pending'] = len(after['pending'])
         if (q.root / 'blocked.json').exists():
             return finish('blocked', 3, ('blocked', '隊列停咗：核實唔到上一部 Colab 機已經停。下次會自動再核實；未核實之前唔會開新工。'))
-        if set(after['failed']) - set(before['failed']):
+        new_failed = [j for i, j in after['failed'].items() if i not in before['failed']]
+        retried = [j for i, j in after['pending'].items()
+                   if j.get('attempts', 0) > before['pending'].get(i, {}).get('attempts', 0) and j.get('error')]
+        if new_failed:
+            doc['error'] = '; '.join(f"{j['title']}: {str(j.get('error') or '輸出未齊')[:160]}" for j in new_failed + retried)
             return finish('failed', rc or 1)
+        if rc:
+            doc['error'] = '; '.join(f"{j['title']}: {str(j['error'])[:160]}" for j in retried) or f'隊列執行失敗（退出碼 {rc}），未有更詳細原因'
+            return finish('failed', rc)
         if after['pending']:
             usage = q.usage()
             if usage is None:

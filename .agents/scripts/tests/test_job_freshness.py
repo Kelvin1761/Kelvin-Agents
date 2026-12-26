@@ -54,6 +54,17 @@ class JobFreshnessTests(unittest.TestCase):
         self.assertEqual(jf.classify(retry, 75)[0], "bad")
         self.assertEqual(jf.classify(retry, 0)[0], "ok")
 
+    def test_night_lock_timeout_supersedes_older_success(self):
+        label = 'tennis-wong-choi.night'
+        self.assertEqual(len(self._reg[label][0]), 2)
+        success, timeout = self.t / 'success.json', self.t / 'timeout.json'
+        jf.REGISTRY[label] = ([str(success), str(timeout)], 26)
+        now = time.time()
+        success.write_text(json.dumps({'status': 'succeeded'}))
+        os.utime(success, (now - 9700, now - 9700))
+        timeout.write_text(json.dumps({'status': 'failed', 'exit_code': 75}))
+        self.assertEqual(jf.classify(label, 75, now + 1)[0], 'bad')
+
     def test_problem_board_uses_heartbeat_timestamp_and_status(self):
         label = 'central-wong-choi.problem-board'
         self.assertTrue(self._reg[label][0][0].endswith('/bugs/last_run.json'))

@@ -498,14 +498,41 @@ def main(argv: list[str] | None = None) -> int:
         label = args.night
         if label == "auto":
             label = "21:00" if datetime.now(ZoneInfo(TIMEZONE)).hour < 22 else "23:00"
+        started_at = datetime.now().astimezone().isoformat(timespec="seconds")
         lock = _lock(LOG_DIR / LOCK_NAME, NIGHT_LOCK_WAIT_SECONDS)
         if lock is None:
+            state_path = LOG_DIR / "tennis_night_lock_state.json"
+            state = {"status": "failed", "exit_code": 75, "started_at": started_at,
+                     "completed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                     "mode": "night", "label": label, "errors": ["scheduler busy for 40 min"]}
+            tmp = state_path.with_name(f"{state_path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(state_path)
             log(f"NIGHT {label}: scheduler busy for 40 min; giving up.")
             notify(f"⚠️ Tennis {label} 精選未能開始：排程塞住 40 分鐘。")
             return 75
         with lock:
-            log(f"Starting NIGHT {label} for {today + timedelta(days=1)}. run_source={args.source} mode=night")
-            return night(today, label)
+            state_path = LOG_DIR / "tennis_night_state.json"
+            state = {"status": "running", "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                     "mode": "night", "label": label}
+
+            def write_state():
+                tmp = state_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+                tmp.replace(state_path)
+
+            write_state()
+            try:
+                log(f"Starting NIGHT {label} for {today + timedelta(days=1)}. run_source={args.source} mode=night")
+                code = night(today, label)
+                state.update(status="succeeded" if code == 0 else "failed", exit_code=code)
+                return code
+            except Exception as exc:
+                state.update(status="failed", exit_code=1, errors=[f"{type(exc).__name__}: {exc}"])
+                raise
+            finally:
+                state["completed_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+                write_state()
 
     mode = "card" if args.refresh_today else "daily"
     target = (today if args.refresh_today else today + timedelta(days=1)).isoformat()

@@ -866,10 +866,27 @@ def test_tick_runs_pending_and_reports_once(env):
     q.job_runner = job
     rc, sent, doc = _tick(q)
     assert doc['reported'] == ['good'] and doc['pending'] == 1       # bad 仲有一次機會
+    assert rc == 1 and 'boom' in doc['error']
     assert len(sent) == 1 and '✅ good' in sent[0]
     rc, sent, doc = _tick(q)
     assert doc['state'] == 'failed' and len(sent) == 1 and '❌ bad：boom' in sent[0]
+    assert 'boom' in doc['error']
     assert _tick(q)[1] == []
+
+
+def test_tick_error_excludes_old_unreported_failure(env):
+    q, _, _, add = env
+    _tick(q)
+    add('old')
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': 'stale'}) or 1
+    cq.tick(q, lambda text: False)
+    cq.tick(q, lambda text: False)
+    add('bad')
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': 'boom'}) or 1
+    cq.tick(q, lambda text: False)
+    rc, sent, doc = _tick(q)
+    assert rc == 1 and 'boom' in doc['error'] and 'stale' not in doc['error']
+    assert 'stale' in sent[0] and 'boom' in sent[0]
 
 
 def test_tick_unreadable_or_low_balance_warns_once_a_day(env):
