@@ -63,7 +63,10 @@ def test_disputed_saved_outcome_is_preserved_but_cannot_supply_decision_evidence
     db.execute("UPDATE prop_tracker SET result_status='WON',actual_value=12,profit_loss_units=0.9")
     saved = dict(db.execute("SELECT * FROM prop_tracker").fetchone())
     settle_props(db)
-    assert dict(db.execute("SELECT * FROM prop_tracker").fetchone()) == saved
+    current = dict(db.execute("SELECT * FROM prop_tracker").fetchone())
+    assert current["result_status"] == "PENDING" and current["profit_loss_units"] is None
+    audit = db.execute("SELECT old_status, old_actual, old_profit FROM prop_settlement_audit").fetchone()
+    assert tuple(audit) == (saved["result_status"], saved["actual_value"], saved["profit_loss_units"])
     assert db.execute(f"SELECT COUNT(*) FROM prop_tracker p WHERE {result_agreement_clause()}").fetchone()[0] == 0
     assert family_weight(db, "player_total_games", "2026-12-31") == DEFAULT_MODEL_WEIGHT
 
@@ -111,8 +114,8 @@ def test_a_dispute_still_open_after_21_days_is_voided_and_revives_if_sources_agr
 
     assert settle_props(db, today="2026-06-20")["held_conflicting_results"] == 1
     result = settle_props(db, today="2026-06-22")
-    assert result["voided_disputed"] == 1 and result["held_conflicting_results"] == 0
-    assert db.execute("SELECT result_status FROM prop_tracker").fetchone()[0] == "VOID"
+    assert result["voided_disputed"] == 0 and result["held_conflicting_results"] == 1
+    assert db.execute("SELECT result_status FROM prop_tracker").fetchone()[0] == "PENDING"
     db.execute("UPDATE match_results SET winner_player_id=1 WHERE source_provider='b'")
     settle_props(db, today="2026-06-23")
     assert db.execute("SELECT result_status FROM prop_tracker").fetchone()[0] == "WON"

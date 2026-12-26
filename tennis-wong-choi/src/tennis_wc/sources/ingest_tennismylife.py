@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.features.common import utc_now
-from tennis_wc.sources.name_matching import match_pair_score, same_player_name
+from tennis_wc.sources.name_matching import match_pair_score
 
 
 PROVIDER_NAME = "tennismylife"
@@ -21,19 +21,26 @@ def ingest_tennismylife_results(start_date: str, end_date: str | None = None) ->
     manifest = _download_json(MANIFEST_URL)
     files = _candidate_files(manifest.get("files", []), wanted_dates)
     summary = {"files": 0, "rows_seen": 0, "results_imported": 0, "unmatched_rows": 0, "errors": []}
+    # All files are matched together: the same pair can appear once in the
+    # ongoing file and once in the yearly file (two different events inside
+    # one tournament window), and that clash is only visible across files.
+    all_rows: list[dict] = []
     for file_info in files:
         try:
-            rows = _download_csv(file_info["url"])
+            all_rows.extend(_download_csv(file_info["url"]))
         except Exception as exc:
             summary["errors"].append({"file": file_info.get("name"), "error": str(exc)})
             continue
-        imported, unmatched, seen, adjacent_seen = _store_rows(rows, wanted_dates)
         summary["files"] += 1
-        summary["rows_seen"] += seen
-        summary["lookup_rows_seen"] = summary.get("lookup_rows_seen", 0) + seen + adjacent_seen
-        summary["adjacent_rows_seen"] = summary.get("adjacent_rows_seen", 0) + adjacent_seen
-        summary["results_imported"] += imported
-        summary["unmatched_rows"] += unmatched
+    report: dict = {}
+    imported, unmatched, seen, adjacent_seen = _store_rows(all_rows, wanted_dates, report)
+    summary["rows_seen"] = seen
+    summary["lookup_rows_seen"] = seen + adjacent_seen
+    summary["adjacent_rows_seen"] = adjacent_seen
+    summary["results_imported"] = imported
+    summary["unmatched_rows"] = unmatched
+    summary["conflicting_fixtures"] = report.get("conflicts", [])
+    summary["tournament_name_warnings"] = report.get("tournament_name_warnings", [])
     return summary
 
 
@@ -85,12 +92,17 @@ def _is_year_candidate(name: str, year: str) -> bool:
     )
 
 
-def _store_rows(rows: list[dict], wanted_dates: set[str]) -> tuple[int, int, int, int]:
+def _store_rows(rows: list[dict], wanted_dates: set[str], report: dict | None = None) -> tuple[int, int, int, int]:
     now = utc_now()
     imported = 0
     unmatched = 0
     seen = 0
     adjacent_seen = 0
+    report = report if report is not None else {}
+    conflicts = report.setdefault("conflicts", [])
+    warnings = report.setdefault("tournament_name_warnings", [])
+    # fixture id -> {source row identity -> (row, fixture, direction)}
+    claims: dict[int, dict[tuple, tuple]] = {}
     with get_connection() as conn:
         _ensure_score_column(conn)
         fixtures = _fixtures_for_dates(conn, wanted_dates)
@@ -104,12 +116,48 @@ def _store_rows(rows: list[dict], wanted_dates: set[str]) -> tuple[int, int, int
                 adjacent_seen += 1
             match = _match_by_names_for_dates(
                 conn, wanted_dates, row.get("winner_name"), row.get("loser_name"),
-                fixtures=fixtures,
+                fixtures=fixtures, source_row=row,
             )
             if not match:
                 unmatched += 1
                 continue
-            winner_player_id = match["player_a_id"] if same_player_name(row.get("winner_name"), match["player_a_name"]) else match["player_b_id"]
+            _, direction = match_pair_score(row.get("winner_name"), row.get("loser_name"), match["player_a_name"], match["player_b_name"])
+            if direction is None:
+                unmatched += 1
+                continue
+            claims.setdefault(match["id"], {})[_row_identity(row)] = (row, match, direction)
+        for match_id, by_identity in claims.items():
+            candidates = list(by_identity.values())
+            if len(candidates) > 1:
+                # Two different source matches for the same pair inside one
+                # tournament window (a rematch, or the same match with two
+                # scores). Only a confirmed tournament alias may break the tie;
+                # otherwise refuse rather than settle on the wrong one.
+                aliased = [item for item in candidates if _tournament_alias_agrees(item[0], item[1]) is True]
+                if len(aliased) != 1:
+                    unmatched += len(candidates)
+                    conflicts.append({
+                        "match_id": match_id,
+                        "source_rows": [
+                            {key: item[0].get(key) for key in ("tourney_date", "tourney_name", "round", "winner_name", "loser_name", "score")}
+                            for item in candidates
+                        ],
+                    })
+                    continue
+                unmatched += len(candidates) - 1
+                candidates = aliased
+            row, match, direction = candidates[0]
+            if not _tournament_names_look_alike(row, match):
+                # Sportsbet labels ("ATP Halle", sponsor titles) and TML names
+                # ("Halle") differ routinely and no complete alias table
+                # exists; date window + both players + round already placed
+                # this row, so a name mismatch is reported, never blocking.
+                warnings.append({
+                    "match_id": match["id"],
+                    "fixture_tournament": match["tournament_name"],
+                    "source_tournament": row.get("tourney_name"),
+                })
+            winner_player_id = match["player_a_id"] if direction == "direct" else match["player_b_id"]
             score_json = json.dumps(_score_payload(row, match), sort_keys=True)
             conn.execute(
                 """
@@ -155,8 +203,11 @@ def _in_tournament_window(csv_date: str | None, wanted_dates: set[str]) -> bool:
 
 
 def _score_payload(row: dict, match: dict) -> dict:
-    winner_is_a = same_player_name(row.get("winner_name"), match["player_a_name"])
-    loser_is_a = same_player_name(row.get("loser_name"), match["player_a_name"])
+    _, direction = match_pair_score(row.get("winner_name"), row.get("loser_name"), match["player_a_name"], match["player_b_name"])
+    if direction is None:
+        raise ValueError("Cannot orient unmatched player pair")
+    winner_is_a = direction == "direct"
+    loser_is_a = direction == "swapped"
     sets = _sets(row.get("score"), winner_is_a)
     payload = _score_summary(sets)
     payload.update(
@@ -252,15 +303,16 @@ def _fixtures_for_dates(conn, match_dates: set[str]) -> list:
 
 def _match_by_names_for_dates(conn, match_dates: set[str], player_name: str | None,
                               opponent_name: str | None, fixtures_only: bool = False,
-                              fixtures: list | None = None):
+                              fixtures: list | None = None, source_row: dict | None = None):
     if fixtures is not None:
         rows = fixtures
     else:
         placeholders = ",".join("?" for _ in match_dates)
         rows = conn.execute(
             f"""
-        SELECT m.id, m.player_a_id, m.player_b_id, pa.name AS player_a_name, pb.name AS player_b_name
+        SELECT m.id, m.match_date, m.round, m.tour, t.name AS tournament_name, m.player_a_id, m.player_b_id, pa.name AS player_a_name, pb.name AS player_b_name
         FROM matches m
+        LEFT JOIN tournaments t ON t.id = m.tournament_id
         JOIN players pa ON pa.id = m.player_a_id
         JOIN players pb ON pb.id = m.player_b_id
         WHERE m.match_date IN ({placeholders})
@@ -273,6 +325,19 @@ def _match_by_names_for_dates(conn, match_dates: set[str], player_name: str | No
     best_score = 0.0
     runner_up = 0.0
     for row in rows:
+        if source_row is not None:
+            # Tournament names are NOT compared here: see _tournament_names_look_alike.
+            if not _in_tournament_window(_csv_date(source_row.get("tourney_date")), {row["match_date"]}):
+                continue
+            from tennis_wc.model.features.round_labels import normalise_round
+            source_round = normalise_round(source_row.get("round"))
+            fixture_round = normalise_round(row["round"])
+            if source_round == "UNKNOWN" and str(source_row.get("round") or "").upper() in {"R1", "R2", "R3", "Q1", "Q2", "Q3"}:
+                source_round = str(source_row["round"]).upper()
+            if fixture_round == "UNKNOWN" and str(row["round"] or "").upper() in {"R1", "R2", "R3", "Q1", "Q2", "Q3"}:
+                fixture_round = str(row["round"]).upper()
+            if source_round != "UNKNOWN" and fixture_round != "UNKNOWN" and source_round != fixture_round:
+                continue
         score, _direction = match_pair_score(player_name, opponent_name, row["player_a_name"], row["player_b_name"])
         if score > best_score:
             runner_up = best_score
@@ -287,6 +352,55 @@ def _match_by_names_for_dates(conn, match_dates: set[str], player_name: str | No
     if best_score - runner_up < 0.02:
         return None
     return best_row
+
+
+def _row_identity(row: dict) -> tuple:
+    """One source match; the same row in the ongoing and yearly files is one claim."""
+    return tuple(
+        " ".join(str(row.get(key) or "").split()).casefold()
+        for key in ("tourney_date", "tourney_name", "round", "winner_name", "loser_name", "score")
+    )
+
+
+def _tournament_alias_agrees(source_row: dict, fixture) -> bool | None:
+    """True/False when the repo's confirmed alias table places both names; None if it cannot."""
+    from tennis_wc.sources.confirmed_metadata import confirmed_competition_meta
+    keys = fixture.keys() if hasattr(fixture, "keys") else ()
+    tour = fixture["tour"] if "tour" in keys else None
+    tour = tour if str(tour or "").upper() in {"ATP", "WTA"} else None
+    match_date = fixture["match_date"] if "match_date" in keys else None
+    source = confirmed_competition_meta(source_row.get("tourney_name"), tour, match_date=match_date)
+    target = confirmed_competition_meta(fixture["tournament_name"], tour, match_date=match_date)
+    if source is None or target is None:
+        return None
+    return source == target
+
+
+_GENERIC_TOURNAMENT_WORDS = {
+    "atp", "wta", "itf", "challenger", "open", "masters", "championships", "championship",
+    "international", "tennis", "tournament", "cup", "men", "mens", "women", "womens",
+    "ladies", "singles", "qualifying", "qualifiers", "the", "de", "of",
+}
+
+
+def _tournament_name_tokens(value: str | None) -> set[str]:
+    import re
+    import unicodedata
+    text = unicodedata.normalize("NFKD", str(value or "").casefold())
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return {
+        token for token in re.findall(r"[a-z]+", text)
+        if token not in _GENERIC_TOURNAMENT_WORDS and len(token) > 1
+    }
+
+
+def _tournament_names_look_alike(source_row: dict, fixture) -> bool:
+    """Warning-only check: alias table first, then a shared place/title word."""
+    agrees = _tournament_alias_agrees(source_row, fixture)
+    if agrees is not None:
+        return agrees
+    return bool(_tournament_name_tokens(source_row.get("tourney_name"))
+                & _tournament_name_tokens(fixture["tournament_name"]))
 
 
 def _date_range(start_date: str, end_date: str) -> set[str]:
