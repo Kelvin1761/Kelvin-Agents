@@ -27,7 +27,7 @@ LEDGER = Path.home() / 'WongChoiData/NBA_Market_Eval/ledger'
 
 def load(ledger=None, analysis=None, *, diagnostics=None, start=None):
     diagnostics = diagnostics if diagnostics is not None else {}
-    diagnostics.update(skipped=[], pending=[], start=None)
+    diagnostics.update(skipped=[], pending=[], anomalies=[], start=None)
     ledger = Path(ledger or LEDGER)
     folders = helpers.day_folders(analysis)
     days = []
@@ -60,6 +60,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None, start=None):
                         continue
         arms = {'live': [], 'shadow': []}
         attempts = {'live': [], 'shadow': []}
+        versions = set()
         waiting = False
         for tag, sc, odds_path, published in sidecars:
             try:
@@ -68,10 +69,12 @@ def load(ledger=None, analysis=None, *, diagnostics=None, start=None):
                 diagnostics['skipped'].append({'day': day, 'reason': f'missing odds: {tag}'})
                 continue
             candidates = sc.get('review_candidates') or []
+            ids = {_key(tag, leg): leg.get('probability_model_id') for leg in sc.get('legs') or []}
+            versions |= helpers.model_versions(ids.values())
             for arm, candidate in (('live', candidates[0] if candidates else None),
                                    ('shadow', (sc.get('selection_diagnostics') or {}).get('research_shadow'))):
                 if not isinstance(candidate, dict):
-                    attempts[arm].append({'quoted': False})
+                    attempts[arm].append({'quoted': False, 'version': helpers.ticket_version(ids.values(), ids.values())})
                     continue
                 price, _ = _review_price(candidate, odds)
                 try:
@@ -81,12 +84,14 @@ def load(ledger=None, analysis=None, *, diagnostics=None, start=None):
                 except (TypeError, ValueError, KeyError):
                     price = None
                 legs = candidate.get('legs') or []
+                keys = [_key(tag, {**leg, 'stat': leg.get('category') or leg.get('market')}) for leg in legs]
+                version = helpers.ticket_version([ids.get(key) for key in keys], ids.values())
                 eligible = price is not None and price >= 2 and 2 <= len(legs) <= 4
                 product = math.prod(l.get('price', 0) for l in legs)
-                attempts[arm].append({'quoted': eligible, 'price': price, 'ratio': price / product if price and product else None})
+                attempts[arm].append({'version': version, 'quoted': eligible, 'price': price, 'ratio': price / product if price and product else None})
                 if not eligible:
                     continue
-                rows = [outcomes.get(_key(tag, {**leg, 'stat': leg.get('category') or leg.get('market')}), {}) for leg in legs]
+                rows = [outcomes.get(key, {}) for key in keys]
                 timely_rows = [row if helpers.grace_state(row, day, GRACE) == 'timely' else {} for row in rows]
                 states = [{'hit': 'won', 'miss': 'lost', 'void': 'void'}.get(row.get('outcome'), 'pending') for row in timely_rows]
                 state, profit = ('pending', None) if 'pending' in states else settle_sgm(price, states)
@@ -97,14 +102,17 @@ def load(ledger=None, analysis=None, *, diagnostics=None, start=None):
                         waiting = True
                     continue
                 if state in ('won', 'lost'):
+                    if version is None:   # 混合版本或者冇 ID：報異常，唔計入任何一個版本
+                        diagnostics['anomalies'].append({'day': day, 'game_tag': tag, 'arm': arm, 'reason': '一張注混合模型版本或者冇模型 ID',
+                                                         'model_ids': sorted({str(ids.get(key)) for key in keys})})
                     arms[arm].append({'pnl': profit, 'win': state == 'won', 'leg_hits': states.count('won'), 'leg_n': len(states),
-                                      'tag': tag, 'legs': legs})   # tag/legs: additive keys for EXP-20261202-03 SGM_AV
+                                      'version': version, 'tag': tag, 'legs': legs})   # tag/legs: additive keys for EXP-20261202-03 SGM_AV
         if waiting and helpers.grace_state({}, day, GRACE) == 'pending':
             diagnostics['pending'].append(day)
             break
         if waiting:
             diagnostics['skipped'].append({'day': day, 'reason': 'unsettled slips dropped after grace'})
-        days.append({'day': day, **arms, 'attempts': attempts})
+        days.append({'day': day, **arms, 'attempts': attempts, 'versions': versions})
     return days
 
 
@@ -161,22 +169,37 @@ def judge(days):
             'ci95': bounds, 'verdict': verdict, 'secondary': secondary}
 
 
+def split(days):
+    """模型版本 → 嗰個版本嘅日子（SC 判決同計數都只可以用呢個，唔可以用未分段嘅 days）。"""
+    return [(v, [{**d, 'attempts': {arm: [r for r in rows if r.get('version') == v] for arm, rows in d['attempts'].items()}}
+                 for d in part]) for v, part in helpers.segments(days, ('live', 'shadow'))]
+
+
 def status(ledger=None, analysis=None, *, days=None):
     details = {}
     loaded = load(ledger, analysis, diagnostics=details) if days is None else days
-    return {'SC': {**progress(loaded), **details}}
+    return {'SC': helpers.segment_status(split(loaded), progress, details)}
 
 
-def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, days=None):
+def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, days=None, version=None):
+    """version 冇畀 = 現役模型版本。舊嘅唔分版本凍結檔如果存在就照讀，唔會重判。"""
     if only and only != 'SC': return {}
     path = Path(out_dir or REPORTS) / f'{EXPERIMENT}-SC-result.json'
     if path.is_file() and not force: return {'SC': json.loads(path.read_text())}
-    details = {}
-    days = load(ledger, analysis, diagnostics=details) if days is None else days
+    parts = None
+    if version is None:
+        parts = split(load(ledger, analysis) if days is None else days)
+        version = parts[-1][0] if parts else None
+    if version:
+        path = helpers.segment_path(path.parent, EXPERIMENT, 'SC', version)
+        if path.is_file() and not force: return {'SC': json.loads(path.read_text())}
+    if parts is None:
+        parts = split(load(ledger, analysis) if days is None else days)
+    days = dict(parts).get(version, [])
     state = progress(days)
     if not state['ready']: return {'SC': {'status': 'not_ready', 'progress': state}}
-    result = {'experiment': EXPERIMENT, 'test': 'SC', 'evaluated_at': datetime.now(timezone.utc).isoformat(),
-              'start': details.get('start'), 'progress': state, **judge(days)}
+    result = {'experiment': EXPERIMENT, 'test': 'SC', 'probability_model_id': version, 'evaluated_at': datetime.now(timezone.utc).isoformat(),
+              'start': days[0]['day'], 'progress': state, **judge(days)}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, ensure_ascii=False, indent=1))
     return {'SC': result}

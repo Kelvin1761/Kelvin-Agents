@@ -26,12 +26,13 @@ def test_window_and_empty_arm(tmp_path, monkeypatch):
     ev = module()
     monkeypatch.setattr(ev, 'CHECKPOINT', {'days': 2, 'bets': 2})
     row = {'pnl': 1, 'win': True, 'leg_hits': 2, 'leg_n': 2}
-    day = {'live': [row], 'shadow': [], 'attempts': {'live': [], 'shadow': []}}
+    row['version'] = 'v'
+    day = {'versions': {'v'}, 'live': [row], 'shadow': [], 'attempts': {'live': [], 'shadow': []}}
     days = [dict(day, day=f'2026-11-{i:02d}') for i in range(1, 4)]
     assert ev.progress(days)['days'] == 2
     result = ev.evaluate(out_dir=tmp_path, days=days)['SC']
     assert result['verdict'] == 'insufficient' and result['n_bets'] == 2
-    assert ev.evaluate(out_dir=tmp_path, days=[])['SC'] == result
+    assert ev.evaluate(out_dir=tmp_path, days=[], version='v')['SC'] == result
 
 
 def test_production_start_settlement_and_void(tmp_path, monkeypatch):
@@ -159,3 +160,28 @@ def test_sr_counts_and_judges_only_bet_days(monkeypatch):
     assert ev.progress(days)['days'] == 2 and ev.progress(days)['bets'] == 2
     result = ev.judge(days)
     assert result['days'] == 2 and result['n_bets'] == 2 and result['roi'] == 0
+
+
+def test_mixed_model_slip_is_an_anomaly_and_versions_count_apart(tmp_path, monkeypatch):
+    ev = module()
+    monkeypatch.setattr(ev.helpers, 'production_games', fixture_games)
+    monkeypatch.setattr(ev, '_review_price', lambda *args: (2.5, 'current'))
+    root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
+    ledger.mkdir()
+    ids = {'2026-12-02': ('nba_engine:ms2:a', 'nba_engine:ms2:a'), '2026-12-04': ('nba_engine:ms2m2:b', 'nba_engine:ms:z'),
+           '2026-12-05': ('nba_engine:ms2m2:b', 'nba_engine:ms2m3:c')}
+    for day, pair in ids.items():
+        snap = root / f'{day} NBA Analysis' / '_prediction_snapshots' / 'prod'
+        snap.mkdir(parents=True)
+        (snap / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production', 'created_at': day + 'T00:00:00+00:00'}))
+        legs = [{'player': p, 'market': 'pts', 'line': 10, 'price': 1.5} for p in 'AB']
+        candidate = {'legs': legs, 'sgm_quote': {'captured_at': day + 'T00:00:00+00:00'}}
+        (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'sgm_rule': ev.RULE, 'review_candidates': [candidate],
+            'legs': [{**leg, 'side': 'over', 'probability_model_id': i} for leg, i in zip(legs, pair)]}))
+        (snap / 'Sportsbet_Odds_X.json').write_text('{}')
+        (ledger / f'{day}.jsonl').write_text(''.join(json.dumps({'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', **leg, 'outcome': 'hit',
+            'actual': 11, 'settled_at': day + 'T01:00:00+00:00', 'results_sha256': 'a' * 64}) + '\n' for leg in legs))
+    state = ev.status(ledger, root)['SC']
+    assert {v.split(':')[1]: s['bets'] for v, s in state['versions'].items()} == {'ms2': 1, 'ms2m2': 1, 'ms2m3': 0}
+    assert [(a['day'], a['model_ids']) for a in state['anomalies']] == [('2026-12-05', sorted(ids['2026-12-05']))]
+    assert len([r for d in ev.load(ledger, root) for r in d['live']]) == 3   # SR／SGM_AV 照讀全部

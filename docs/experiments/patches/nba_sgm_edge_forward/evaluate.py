@@ -16,10 +16,34 @@ def load(analysis):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def _paired(rows):
+    """[(日, 場次, 結算行或者 None)]：每張已報價決定唯一配一張結算；重複或者冇決定嘅結算即刻報錯，唔計數。"""
+    decisions, settlements = {}, {}
+    for row in rows:
+        quoted = row.get('row_type') == 'decision' and row.get('status') == 'quoted'
+        if not quoted and row.get('row_type') != 'settlement':
+            continue
+        target, key = decisions if quoted else settlements, (row['day'], row['game_tag'])
+        if key in target:
+            raise ValueError(f"重複{'決定' if quoted else '結算'}：{key}")
+        target[key] = row
+    if orphans := settlements.keys() - decisions.keys():
+        raise ValueError(f'結算冇對應嘅已報價決定：{sorted(orphans)[0]}')
+    return [(*key, settlements.get(key)) for key in sorted(decisions)]
+
+
+def _settled(rows):
+    return [r for _, _, r in _paired(rows) if r and r.get('outcome') in ('hit', 'miss')]
+
+
 def progress(rows):
-    settled = [r for r in rows if r.get('row_type') == 'settlement' and r.get('outcome') in ('hit', 'miss')]
+    settled = _settled(rows)
+    cutoff = settled[599]['day'] if len(settled) >= 600 else None
+    # 截點日及之前仲有決定未有終態（贏／輸／作廢）就唔凍結，否則遲返嘅賽果會永久跌出樣本
+    waiting = next((day for day, _, r in _paired(rows) if not r or r.get('outcome') not in ('hit', 'miss', 'void')), None)
     return {'bets': len(settled), 'days': len({r['day'] for r in settled}),
-            'checkpoint': {'bets': 600}, 'ready': len(settled) >= 600,
+            'checkpoint': {'bets': 600}, 'ready': cutoff is not None and (waiting is None or waiting > cutoff),
+            'missing': {'date': waiting, 'reason': 'pending_settlement'} if waiting else None,
             'power_limit': '600 張未保證足夠功效；有效獨立樣本取決於賽日數同賠率波動。'}
 
 
@@ -48,8 +72,7 @@ def evaluate(ledger=None, analysis=None, out_dir=None, *, only=None, rows=None):
     state = progress(rows)
     if not state['ready']:
         return {TEST: {'status': 'not_ready', 'progress': state}}
-    settled = sorted((r for r in rows if r.get('row_type') == 'settlement' and r.get('outcome') in ('hit', 'miss')),
-                     key=lambda r: (r['day'], r['game_tag']))
+    settled = _settled(rows)
     # Include the full day on which 600 is first reached.
     cutoff = settled[599]['day']
     settled = [r for r in settled if r['day'] <= cutoff]

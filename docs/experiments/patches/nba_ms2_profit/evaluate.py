@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -108,6 +109,38 @@ def grace_state(row, day, grace=SETTLE_GRACE_DAYS):
     return 'late' if datetime.now(SYDNEY) >= deadline else 'pending'
 
 
+# EXP-20261202-06 解讀口徑：SC／MP 按 probability_model_id 分段。`ms:`／`c:` 係 EXP-20261127-41 登記嘅逐腿後備，
+# 屬於嗰份報告發佈緊嘅版本，唔係另一代模型。
+FALLBACK_IDS = ('nba_engine:ms:', 'nba_engine:c:')
+
+
+def model_versions(ids):
+    return {i for i in ids if i and not str(i).startswith(FALLBACK_IDS)}
+
+
+def ticket_version(ids, report_ids):
+    """一張注屬邊個模型版本；冇記錄 ID、混合或者分唔到就 None（報異常，唔計入任何一邊）。"""
+    ids = list(ids)
+    if not ids or any(not i for i in ids):
+        return None
+    versions = model_versions(ids) or model_versions(report_ids)
+    return next(iter(versions)) if len(versions) == 1 else None
+
+
+def segments(days, arms):
+    """[(版本, 只剩嗰個版本嘅日子)]，按版本第一次出現排；最後嗰個係現役。"""
+    order = list(dict.fromkeys(v for day in days for v in sorted(day['versions'])))
+    current = next((v for v in reversed(order) if v in days[-1]['versions']), None)
+    order.sort(key=lambda v: v == current)   # stable：現役排最後
+    return [(v, [{**d, **{arm: [r for r in d[arm] if r.get('version') == v] for arm in arms}}
+                 for d in days if v in d['versions']]) for v in order]
+
+
+def segment_path(out_dir, experiment, test, version):
+    """每個版本一個凍結檔（同 M3F 一樣嘅命名）；舊嘅唔分版本凍結檔唔改寫、唔再產生。"""
+    return Path(out_dir) / f'{experiment}-{test}-{hashlib.sha256(version.encode()).hexdigest()[:12]}-result.json'
+
+
 def availability_for(root, day, legacy=False):
     backend = REPO / 'Horse_Racing_Dashboard/backend'
     if str(backend) not in sys.path:
@@ -168,6 +201,7 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
     diagnostics = diagnostics if diagnostics is not None else {}
     diagnostics.setdefault('skipped', [])
     diagnostics.setdefault('pending', [])
+    diagnostics.setdefault('anomalies', [])
     directories = {day: folders for day, folders in day_folders(analysis).items() if day >= START}
     if not directories:
         return days
@@ -198,15 +232,18 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
         settled = settlements(ledger, day)
         live_avail, live_pulled = availability_for(root, day)
         legacy_avail, legacy_pulled = availability_for(root, day, legacy=True)
+        versions = set()
         arms = {'live': [], 'shadow': []}
         cards = {'live': [], 'shadow': []}
         losses = []
+        version_of = {}
         for tag, side, odds_path in sidecars:
             if not odds_path.exists():   # permanent gap in a frozen snapshot: skip the game, don't stall
                 diagnostics['skipped'].append({'day': day, 'reason': f'missing odds {tag}'})
                 continue
             sc, odds = json.loads(side.read_text()), json.loads(odds_path.read_text())
             leg_objs = []
+            model_ids = {}
             for leg in sc.get('legs', []):
                 try:
                     stat, line = STATK[leg['market']], float(leg['line'])
@@ -216,13 +253,17 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                                       availability=leg.get('availability'), p_final=leg.get('p_final'),
                                       p_legacy=leg.get('p_legacy'))
                 leg_objs.append(obj)
+                model_ids[(obj.player, leg['market'], line)] = leg.get('probability_model_id')
                 row = settled.get((tag, obj.player, leg['market'], line), {})
                 y = row.get('y')
                 if grace_state(row, day) == 'timely' and row.get('outcome') != 'void' and y in (0, 1) and leg.get('p_ms2') is not None and obj.p_final is not None and obj.p_legacy is not None:
                     def loss(p):
                         p = min(max(float(p), 1e-15), 1 - 1e-15)
                         return -math.log(p if y else 1-p)
-                    losses.append({'stat': stat, 'live': loss(obj.p_final), 'shadow': loss(obj.p_legacy)})
+                    losses.append({'key': (tag, obj.player, leg['market'], line), 'stat': stat, 'live': loss(obj.p_final), 'shadow': loss(obj.p_legacy)})
+            versions |= model_versions(model_ids.values())
+            for key, model_id in model_ids.items():
+                version_of[(tag, *key)] = ticket_version([model_id], model_ids.values())
             # Sidecar probabilities are rounded to 4 dp for both primary arms.
             for arm, prob in (('live', 'p_final'), ('shadow', 'p_legacy')):
                 picks = [dict(p, game_tag=tag) for p in featured.candidates(odds, leg_objs, prob)
@@ -252,10 +293,15 @@ def load(ledger=None, analysis=None, *, diagnostics=None):
                 if grace_state(row, day) != 'timely' or row.get('outcome') == 'void' or y not in (0, 1):
                     continue
                 win = y == (1 if p['side'] == 'over' else 0)
-                out.append({'pnl': p['price'] - 1 if win else -1.0, 'stat': p['market']})
+                key = (p['game_tag'], p['player'], p['market'], float(p['milestone_line']))
+                out.append({'pnl': p['price'] - 1 if win else -1.0, 'stat': p['market'], 'version': version_of.get(key)})
             return out
         entry = {'day': day, 'live': settle(arms['live']), 'shadow': settle(arms['shadow']),
-                 'card_live': settle(cards['live']), 'card_shadow': settle(cards['shadow']), 'losses': losses}
+                 'card_live': settle(cards['live']), 'card_shadow': settle(cards['shadow']), 'versions': versions,
+                 'losses': [{**r, 'version': version_of.get(r['key'])} for r in losses]}
+        unknown = sum(r['version'] is None for arm in ('live', 'shadow') for r in entry[arm])
+        if unknown:   # 唔計入任何一個版本，但一定要講
+            diagnostics['anomalies'].append({'day': day, 'bets': unknown, 'reason': '冇模型 ID 或者分唔到版本'})
         if not entry['live'] and not entry['shadow']:
             diagnostics['skipped'].append({'day': day, 'reason': 'no bets'})
             continue
@@ -315,20 +361,41 @@ def judge(days):
                                           'roi': {arm: roi([{arm: [r for r in d[arm] if r['stat'] == MARKET[s]]} for d in used], arm) for arm in ('live', 'shadow')}} for s in sorted(STATK.values())}}}
 
 
+def split(days):
+    """模型版本 → 嗰個版本嘅日子（判決同計數都只可以用呢個，唔可以用未分段嘅 days）。"""
+    return [(v, [d for d in part if d['live'] or d['shadow']])
+            for v, part in segments(days, ('live', 'shadow', 'card_live', 'card_shadow', 'losses'))]
+
+
 def status(ledger=None, analysis=None, *, days=None):
     details = {}
     loaded = load(ledger, analysis, diagnostics=details) if days is None else days
-    return {'MP': {**progress(loaded), **details}}
+    return {'MP': segment_status(split(loaded), progress, details)}
 
 
-def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, days=None):
+def segment_status(parts, progress, details):
+    versions = {v: {**progress(part), 'probability_model_id': v} for v, part in parts}
+    return {**(versions[parts[-1][0]] if parts else progress([])), 'versions': versions, **details}
+
+
+def evaluate(ledger=None, analysis=None, out_dir=None, *, force=False, only=None, days=None, version=None):
+    """version 冇畀 = 現役模型版本。舊嘅唔分版本凍結檔如果存在就照讀，唔會重判。"""
     if only and only != 'MP': return {}
     path = Path(out_dir or REPORTS) / f'{EXPERIMENT}-MP-result.json'
     if path.is_file() and not force: return {'MP': json.loads(path.read_text())}
-    days = load(ledger, analysis) if days is None else days
+    parts = None
+    if version is None:
+        parts = split(load(ledger, analysis) if days is None else days)
+        version = parts[-1][0] if parts else None
+    if version:
+        path = segment_path(path.parent, EXPERIMENT, 'MP', version)
+        if path.is_file() and not force: return {'MP': json.loads(path.read_text())}
+    if parts is None:
+        parts = split(load(ledger, analysis) if days is None else days)
+    days = dict(parts).get(version, [])
     state = progress(days)
     if not state['ready']: return {'MP': {'status': 'not_ready', 'progress': state}}
-    result = {'experiment': EXPERIMENT, 'test': 'MP', 'evaluated_at': datetime.now(timezone.utc).isoformat(),
+    result = {'experiment': EXPERIMENT, 'test': 'MP', 'probability_model_id': version, 'evaluated_at': datetime.now(timezone.utc).isoformat(),
               'start': START, 'progress': state, **judge(days)}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(result, ensure_ascii=False, indent=1))

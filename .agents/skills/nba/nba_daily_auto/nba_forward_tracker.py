@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import functools
 import gc
+import hashlib
 import importlib.util
 import json
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -622,7 +623,9 @@ def _numbers(test: ForwardTest, result: dict) -> str:
         return (f"{result.get('n_bets')} 注、{result.get('days')} 日；命中 {'N/A' if hit is None else f'{hit * 100:.1f}%'}；"
                 f"平注 ROI {pct(result.get('roi'))} [{pct(ci[0])}, {pct(ci[1])}]")
     if test.test in ("MP", "SC"):
-        return f"{result.get('days')} 日、{result.get('n_bets')} 注；ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]"
+        model = result.get("probability_model_id")
+        return (f"{result.get('days')} 日、{result.get('n_bets')} 注；ROI 差 {fmt(result.get('primary_delta'))} [{fmt(ci[0])}, {fmt(ci[1])}]；"
+                + (f"模型 {_short_version(model)}" if model else "⚠️ 舊凍結檔冇分模型版本"))
     if test.test == "RC":
         loss = result.get("logloss") or {}
         num = lambda v: "N/A" if v is None else f"{v:+.4f}"  # noqa: E731
@@ -744,6 +747,100 @@ def _tracking_receipt(tests, report, registered, rows, board_published, *, async
     return result
 
 
+_SEGMENTED = ("MP", "SC")   # EXP-20261202-06：呢兩個 forward 要按 probability_model_id 分開計同判
+
+
+def _frozen_file(test, reports, version=None):
+    """所有凍結腳本共用嘅檔名；分版本嘅加版本 hash（同 M3F 一樣）。"""
+    suffix = f"-{hashlib.sha256(version.encode()).hexdigest()[:12]}" if version else ""
+    return Path(reports) / f"{test.experiment.split()[0]}-{test.test}{suffix}-result.json"
+
+
+def _frozen_result(test, reports, version=None):
+    path = _frozen_file(test, reports, version)
+    if not path.is_file():
+        return None
+    result = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(result, dict) or not result or result.get("test", test.test) != test.test:
+        raise ValueError(f"凍結檔格式唔啱：{path.name}")
+    return result
+
+
+def _frozen_versions(test, reports):
+    """已經凍結咗嘅模型版本；帳入面再搵唔到嗰個版本都仲要顯示佢嘅判決。"""
+    out = []
+    for path in sorted(Path(reports).glob(f"{test.experiment.split()[0]}-{test.test}-*-result.json")):
+        try:
+            version = json.loads(path.read_text(encoding="utf-8")).get("probability_model_id")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if version:
+            out.append(version)
+    return out
+
+
+_COUNT_FIELDS = (("days", "days"), ("bets", "n_bets"), ("flagged_legs", "n_legs"))
+
+
+def _frozen_progress(result, latest, error=None):
+    """判決嗰刻嘅樣本數做主；而家收集到幾多另外放 latest，唔可以左右判決有冇。"""
+    done = result.get("progress") if isinstance(result.get("progress"), dict) else {}
+    counts = {field: result[key] for field, key in _COUNT_FIELDS if type(result.get(key)) is int}
+    out = {**latest, **done, **counts, "checkpoint": done.get("checkpoint") or latest.get("checkpoint") or {}, "ready": True,
+           "latest": {field: latest[field] for field, _ in _COUNT_FIELDS if type(latest.get(field)) is int}}
+    out.pop("missing", None)
+    error = out.pop("error", None) or error
+    if error:
+        out["latest_error"] = error
+    return out
+
+
+def _blocked(item):
+    """停喺一個過咗去嘅賽日 = 阻塞（之後嘅日子全部唔會計）；今日或者之後嘅只係等賽果。"""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    missing = item.get("missing") if isinstance(item.get("missing"), dict) else {}
+    day, reason = missing.get("date") or item.get("blocked_day"), missing.get("reason") or item.get("reason")
+    if not day or str(day) >= datetime.now(ZoneInfo("Australia/Sydney")).date().isoformat():
+        return None
+    if missing.get("has_decision") is False:
+        reason = "冇賽前決定檔，唔准事後補"
+    elif missing.get("has_result") is False or reason == "pending_settlement":
+        reason = "欠賽果結算"
+    return f"阻塞：停喺 {day}（{reason}），之後嘅賽日全部未計"
+
+
+def _short_version(version):
+    return ":".join(str(version).split(":")[1:2]) or str(version)
+
+
+def _annotate(row, item):
+    """總板列另外講：阻塞、最新收集數、證據異常、其他模型版本。唔改判決。"""
+    notes = [row["note"]] if row.get("note") else []
+    if item.get("blocked_reason"):
+        notes.append(item["blocked_reason"])
+        if row.get("status") == "collecting":
+            row["status"] = "stalled"
+    if item.get("latest_error"):
+        notes.append(f"⚠️ 最新證據讀唔到，判決照舊保留：{item['latest_error']}")
+    for field, now in (item.get("latest") or {}).items():
+        judged = item.get(field)
+        if type(judged) is int and field in (item.get("checkpoint") or {}):
+            if now < judged:
+                notes.append(f"⚠️ 最新證據得 {now}，少過判決時 {judged}，要核對")
+            elif now > judged:
+                notes.append(f"判決樣本 {judged}，最新收集 {now}")
+    others = [f"{_short_version(v)} {s.get('bets')} 注／{s.get('days')} 日" for v, s in (item.get("versions") or {}).items()
+              if v != item.get("probability_model_id")]
+    if others:
+        notes.append("其他模型版本分開計：" + "、".join(others))
+    if item.get("anomalies"):
+        notes.append(f"⚠️ {len(item['anomalies'])} 項模型版本異常，冇計入任何版本")
+    if notes:
+        row["note"] = "；".join(notes)
+    return row
+
+
 def _less_gc(fn):
     """盤口帳逐行 json.loads 出成千萬個細 dict，預設每 700 個就掃一次垃圾，用咗一半時間（I208）。
 
@@ -774,7 +871,9 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     grouped = None
     group_error = None
     disagree_script = "docs/experiments/patches/nba_featured_disagree/evaluate.py"
-    for test in tests:
+    queue = [(test, None) for test in tests]
+    for test, pinned in queue:   # 分版本嘅測試會喺後面加返其他已夠數／已凍結嘅版本
+        key = test.key + (f"@{pinned}" if pinned else "")
         if test.stopped:
             # 唯讀既有凍結結果；缺檔都唔重新評估或者推送。
             path = reports / f"EXP-20261109-04-{test.test}-result.json"
@@ -783,6 +882,12 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                 report[test.key] = {**result.get("progress", {}), "frozen_result": result, "stopped": True}
             except (OSError, ValueError) as exc:
                 report[test.key] = {"stopped": True, "frozen_error": str(exc)}
+            continue
+        version, latest_error = pinned, None
+        try:
+            frozen = None if test.test == "M3F" else _frozen_result(test, reports)   # M3F 一開始就只有分版本檔
+        except (OSError, ValueError) as exc:
+            report[key] = {"error": f"{type(exc).__name__}: {exc}"}
             continue
         try:
             if test.script == disagree_script and loader is _load:
@@ -809,9 +914,11 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                         print("WARNING: NBA disagree tracker skipped: export_tracking timeout")
                     except Exception as exc:
                         group_error = {"error": f"{type(exc).__name__}: {exc}"}
-                if group_error is not None:
+                if group_error is not None and frozen is None:
                     report[test.key] = dict(group_error)
                     continue
+                if group_error is not None:
+                    raise RuntimeError(group_error["error"])
                 progress = grouped[0][test.test]
             else:
                 if test.script not in status_for_script:
@@ -823,26 +930,57 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
                 module, statuses = status_for_script[test.script]
                 progress = dict(statuses[test.test])
         except Exception as exc:  # noqa: BLE001 — a tracker failure must never block postgame
-            report[test.key] = {"error": f"{type(exc).__name__}: {exc}"}
+            progress, latest_error = {}, f"{type(exc).__name__}: {exc}"
+        try:
+            if test.test in _SEGMENTED and frozen is None:   # 舊嘅唔分版本凍結檔照讀，唔重判
+                versions = progress.get("versions") or {}
+                if pinned is None:
+                    version = progress.get("probability_model_id")
+                    others = [v for v, s in versions.items() if s.get("ready")] + _frozen_versions(test, reports)
+                    queue.extend((test, v) for v in dict.fromkeys(others) if v != version)
+                else:
+                    progress = dict(versions.get(pinned) or {}, probability_model_id=pinned)
+            elif test.test == "M3F":
+                version = progress.get("coefficient_version")
+            if version and frozen is None:
+                frozen = _frozen_result(test, reports, version)
+        except (OSError, ValueError) as exc:
+            report[key] = {"error": f"{type(exc).__name__}: {exc}"}
             continue
-        report[test.key] = progress
+        if frozen is not None:
+            progress = _frozen_progress(frozen, progress, latest_error)
+        elif latest_error:
+            report[key] = {"error": latest_error}
+            continue
+        report[key] = progress
         if not progress.get("ready"):
+            if blocked := _blocked(progress):
+                progress["blocked_reason"] = blocked
             continue
         try:
+            if latest_error:
+                raise RuntimeError(latest_error)
             result = (grouped[1][test.test] if test.script == disagree_script and loader is _load
-                      else module.evaluate(ledger, analysis, reports, only=test.test)[test.test])
+                      else module.evaluate(ledger, analysis, reports, only=test.test,
+                                           **({"version": version} if version and test.test in _SEGMENTED else {}))[test.test])
         except Exception as exc:  # noqa: BLE001 — isolate one failed evaluation
-            report[test.key] = {**progress, "error": f"{type(exc).__name__}: {exc}"}
-            continue
+            if frozen is None:
+                report[key] = {**progress, "error": f"{type(exc).__name__}: {exc}"}
+                continue
+            result = frozen
+            progress.setdefault("latest_error", f"{type(exc).__name__}: {exc}")
+            if test.script == disagree_script:   # Holm 家族判決未核到：照顯示，唔好用未定嘅判決推送
+                progress["verdict"] = _verdict(result)
+                continue
         if result.get("error"):
-            report[test.key] = {**progress, "error": result["error"]}
+            report[key] = {**progress, "error": result["error"]}
             continue
         if result.get("status") == "not_ready":
-            report[test.key] = {**progress, "ready": False, "evaluation": result}
+            report[key] = {**progress, "ready": False, "evaluation": result}
             continue
         progress["verdict"] = _verdict(result)   # forward 總板：判決點嘅預先登記判決（STOP／REJECT → ⛔）
         suffix = ":holm" if result.get("holm_p") is not None else ""
-        version = progress.get("coefficient_version") if test.test == "M3F" else None
+        version = version if test.test in ("M3F", *_SEGMENTED) else None
         notify(f"forward-ready:{test.key}{suffix}" + (f":{version}" if version else ""),
                f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
                f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
@@ -853,7 +991,11 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
     board_published, rows = False, []
     try:   # 共用總板（系統升級第 5 項）；壞咗都唔阻判決同推送
         fb = _forward_board()
-        rows = [_board_row(fb, t, report.get(t.key) or {}) for t in tests]
+        rows = [_annotate(_board_row(fb, t, report.get(t.key) or {}), report.get(t.key) or {}) for t in tests]
+        for t, v in queue[len(tests):]:
+            item = report.get(f"{t.key}@{v}") or {}
+            older = replace(t, key=f"{t.key}@{v}", label=f"{t.label}（模型 {_short_version(v)}）")
+            rows.append(_annotate(_board_row(fb, older, item), item))
         _append_registered_rows(fb, rows, registered)
         start_error = next((state.get('error') for _, _, state in registered
                             if str(state.get('error', '')).startswith('背景 worker 起唔到：')), None)
@@ -939,6 +1081,8 @@ def summary_line(report: dict) -> str:
     errors = dict.fromkeys(str(item['error']) for key, item in report.items()
                            if key.startswith('learn_') and item.get('error'))
     parts.extend(f'NBA 自學登記 ⚠️ {error}' for error in errors)
+    parts.extend(f"{key} {item.get('blocked_reason') or '⚠️ 最新證據：' + item['latest_error']}" for key, item in report.items()
+                 if item.get("latest_error") or str(item.get("blocked_reason") or "").startswith("阻塞："))
     for test in FORWARD_TESTS:
         item = report.get(test.key) or {}
         if test.stopped:

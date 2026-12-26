@@ -36,7 +36,7 @@ def test_profit_and_legacy_fixture(tmp_path, monkeypatch):
         snap.mkdir(parents=True)
         (snap / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production', 'target_date': day, 'completeness': 'complete', 'created_at': day + 'T00:00:00+00:00'}))
         pick = {'player': 'A', 'market': 'pts', 'milestone_line': 10, 'ou_line': 9.5, 'side': 'over', 'price': 2.0, 'edge': .2}
-        leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7}
+        leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7, 'probability_model_id': 'nba_engine:ms2:a'}
         (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'legs': [leg], 'featured_legacy': [pick]}))
         (snap / 'Sportsbet_Odds_X.json').write_text(json.dumps({'player_props_two_way': {'points': {'A': {'9.5': {'over': 2, 'under': 2}}}}}))
         (ledger / f'{day}.jsonl').write_text(json.dumps({'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'settled_at': '2026-11-29T01:00:00+00:00', 'y': 1, 'actual': 12, 'results_sha256': 'a'*64, 'outcome': 'hit'})+'\n')
@@ -87,7 +87,7 @@ def test_partial_settlement_and_frozen_result(tmp_path, monkeypatch):
         snap.mkdir(parents=True)
         (snap / 'manifest.json').write_text(json.dumps({'target_date': day, 'snapshot_role': 'production',
             'completeness': 'complete', 'created_at': day + 'T00:00:00+00:00'}))
-        leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7}
+        leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7, 'probability_model_id': 'nba_engine:ms2:a'}
         pick = {'player': 'A', 'market': 'pts', 'milestone_line': 10, 'ou_line': 9.5, 'side': 'over', 'price': 2., 'edge': .2}
         (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'legs': [leg], 'featured': [pick], 'featured_legacy': [pick]}))
         (snap / 'Sportsbet_Odds_X.json').write_text(json.dumps({'player_props_two_way': {'points': {'A': {'9.5': {'over': 2, 'under': 2}}}}}))
@@ -121,7 +121,7 @@ def test_roots_partial_and_legacy(tmp_path, monkeypatch):
     (later / 'manifest.json').write_text(json.dumps({'target_date': day, 'snapshot_role': 'production', 'completeness': 'complete', 'created_at': day + 'T01:00:00+00:00'}))
     (snap / 'manifest.json').write_text(json.dumps({'target_date': day, 'snapshot_role': 'production', 'completeness': 'partial', 'created_at': day + 'T00:00:00+00:00'}))
     pick = {'player': 'A', 'market': 'pts', 'milestone_line': 10, 'ou_line': 9.5, 'side': 'over', 'price': 2., 'edge': .2}
-    leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7}
+    leg = {'player': 'A', 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7, 'probability_model_id': 'nba_engine:ms2:a'}
     (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'legs': [leg], 'featured_legacy': [pick]}))
     (snap / 'Sportsbet_Odds_X.json').write_text(json.dumps({'player_props_two_way': {'points': {'A': {'9.5': {'over': 2, 'under': 2}}}}}))
     (ledger / f'{day}.jsonl').write_text(json.dumps({'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'A', 'market': 'pts', 'line': 10, 'settled_at': '2026-11-29T01:00:00+00:00', 'y': 1, 'actual': 12, 'results_sha256': 'a'*64}) + '\n')
@@ -227,3 +227,41 @@ def test_malformed_or_future_settlement_ignored(tmp_path):
             {**base, 'y': 0, 'actual': 3, 'results_sha256': 'abc'}, {**base, 'y': 1, 'actual': 12}]
     (tmp_path / f'{day}.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows))
     assert ev.settlements(tmp_path, day)[('X', 'A', 'pts', 10.0)]['y'] == 1
+
+
+def test_model_versions_never_pool_to_a_verdict(tmp_path, monkeypatch):
+    """EXP-20261202-06：三代模型各計各；舊 code 會湊埋夠 3 日 3 注就判。"""
+    ev = module('mp_segments', 'docs/experiments/patches/nba_ms2_profit/evaluate.py')
+    monkeypatch.setattr(ev, 'production_games', fixture_games)
+    monkeypatch.setattr(ev, 'CHECKPOINT', {'days': 3, 'bets': 3})
+    root, ledger = tmp_path / 'analysis', tmp_path / 'ledger'
+    ledger.mkdir()
+    # 逐腿後備 ms: 跟返嗰份報告嘅版本；第四日嗰注完全冇 ID = 異常
+    ids = {'2026-12-02': ['nba_engine:ms2:a', 'nba_engine:ms:z'], '2026-12-04': ['nba_engine:ms2m2:b'] * 2,
+           '2026-12-05': ['nba_engine:ms2m3:c'] * 2, '2026-12-06': ['nba_engine:ms2m3:c', None]}
+    for day, pair in ids.items():
+        snap = root / f'{day} NBA Analysis' / '_prediction_snapshots' / 'production'
+        snap.mkdir(parents=True)
+        (snap / 'manifest.json').write_text(json.dumps({'target_date': day, 'snapshot_role': 'production', 'created_at': day + 'T00:00:00+00:00'}))
+        legs = [{'player': n, 'market': 'pts', 'line': 10, 'availability': 'ok', 'p_final': .7, 'p_legacy': .7,
+                 'probability_model_id': i} for n, i in zip('AB', pair)]
+        (snap / 'Game_X_Full_Analysis.market_legs.json').write_text(json.dumps({'legs': legs}))
+        (snap / 'Sportsbet_Odds_X.json').write_text(json.dumps({'player_props_two_way': {'points': {'B': {'9.5': {'over': 2, 'under': 2}}}}}))
+        (ledger / f'{day}.jsonl').write_text(json.dumps({'row_type': 'settlement', 'target_date': day, 'game_tag': 'X', 'player': 'B', 'market': 'pts',
+            'line': 10, 'settled_at': day + 'T01:00:00+00:00', 'y': 1, 'actual': 12, 'results_sha256': 'a' * 64}) + '\n')
+    state = ev.status(ledger, root)['MP']
+    assert {v: (s['days'], s['bets']) for v, s in state['versions'].items()} == {
+        'nba_engine:ms2:a': (1, 1), 'nba_engine:ms2m2:b': (1, 1), 'nba_engine:ms2m3:c': (1, 1)}
+    assert not state['ready'] and state['probability_model_id'] == 'nba_engine:ms2m3:c'
+    assert [a['day'] for a in state['anomalies']] == ['2026-12-06']
+    assert ev.evaluate(ledger, root, tmp_path / 'out')['MP']['status'] == 'not_ready'
+    monkeypatch.setattr(ev, 'CHECKPOINT', {'days': 1, 'bets': 1})
+    for version in ids['2026-12-04'][0], ids['2026-12-05'][0]:
+        assert ev.evaluate(ledger, root, tmp_path / 'out', version=version)['MP']['probability_model_id'] == version
+    assert len(list((tmp_path / 'out').iterdir())) == 2
+    before = sorted(p for p in tmp_path.rglob('*'))
+    tool = module('mp_recount', 'docs/experiments/patches/nba_forward_segments/recount.py')
+    monkeypatch.setattr(tool, '_load', lambda name: ev if name == 'nba_ms2_profit' else module('sc_recount', f'docs/experiments/patches/{name}/evaluate.py'))
+    counted = tool.recount(ledger, root)['MP']
+    assert counted['pooled']['bets'] == 1 and {v: s['bets'] for v, s in counted['versions'].items()} == dict.fromkeys(state['versions'], 1)
+    assert sorted(p for p in tmp_path.rglob('*')) == before

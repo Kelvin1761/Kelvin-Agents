@@ -829,3 +829,65 @@ def test_enough_bets_but_not_days_explains_wait():
     row = tracker._board_row(fb, t, item)
     assert "21/30" in row["note"] or row["unit"] == "日"
     assert "仲要等賽日" not in tracker._board_row(fb, t, {**item, "days": 30, "ready": True})["note"]
+
+
+def test_segmented_versions_judge_and_notify_separately(tmp_path, monkeypatch):
+    """EXP-20261202-06：每個模型版本自己夠數、自己凍結、自己通知；舊嘅唔分版本凍結檔照讀唔重判。"""
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'MP')
+    fb, published, sent, judged = tracker._forward_board(), [], [], []
+    class Board:
+        row = staticmethod(fb.row)
+        def publish(self, domain, rows, **kwargs): published[:] = rows
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    cp = {'days': 28, 'bets': 600}
+    old, new = 'nba_engine:ms2:a', 'nba_engine:ms2m3:c'
+    versions = {old: {'days': 28, 'bets': 610, 'checkpoint': cp, 'ready': True, 'probability_model_id': old},
+                new: {'days': 3, 'bets': 40, 'checkpoint': cp, 'ready': False, 'probability_model_id': new}}
+    class Script:
+        def status(self, *args):
+            return {'MP': {**versions[new], 'versions': versions, 'anomalies': [{'day': 'x'}]}}
+        def evaluate(self, ledger, analysis, reports, only=None, version=None):
+            judged.append(version)
+            return {'MP': {'test': 'MP', 'verdict': 'worse', 'n_bets': 610, 'days': 28, 'probability_model_id': version}}
+    run = lambda: tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,), loader=lambda _: Script(),
+                                notify=lambda k, m: sent.append((k, m)))
+    run()
+    assert judged == [old] and [k for k, _ in sent] == [f'forward-ready:ms2_profit:{old}'] and '模型 ms2' in sent[0][1]
+    assert [(r['key'], r['status'], r['count']) for r in published] == [
+        ('ms2_profit', 'collecting', 3), (f'ms2_profit@{old}', 'decided', 28)]
+    assert 'ms2 610 注／28 日' in published[0]['note'] and '1 項模型版本異常' in published[0]['note']
+    # 舊凍結檔：通知 key 同檔案都唔變
+    path = tmp_path / 'EXP-20261127-41-MP-result.json'
+    path.write_text(json.dumps({'test': 'MP', 'verdict': 'no_difference', 'n_bets': 600, 'days': 30}))
+    before = path.read_bytes()
+    Script.evaluate = lambda self, *a, only=None: {'MP': json.loads(path.read_text())}
+    sent.clear()
+    run()
+    assert [k for k, _ in sent] == ['forward-ready:ms2_profit'] and '冇分模型版本' in sent[0][1] and path.read_bytes() == before
+
+
+def test_past_missing_day_shows_as_blocked(monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'FEATURED_V2_ROLLBACK')
+    base = {'bets': 8, 'days': 3, 'checkpoint': {'bets': 150}, 'ready': False}
+    class Script:
+        def status(self, *args): return {test.test: {**base, 'missing': missing}}
+    published = []
+    fb = tracker._forward_board()
+    class Board:
+        row = staticmethod(fb.row)
+        def publish(self, domain, rows, **kwargs): published[:] = rows
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    run = lambda: tracker.check(ledger=Path('/x'), analysis=Path('/x'), reports=Path('/x'), tests=(test,), loader=lambda _: Script(), notify=None)
+    missing = {'date': '2026-12-20', 'reason': 'missing_decision_or_result', 'has_decision': False, 'has_result': False}
+    report = run()
+    assert published[0]['status'] == 'stalled' and '2026-12-20（冇賽前決定檔' in published[0]['note']
+    assert '阻塞：停喺 2026-12-20' in tracker.summary_line(report)
+    missing = {**missing, 'date': '2099-01-01'}   # 今日／之後未齊係正常等賽果
+    run()
+    assert published[0]['status'] == 'collecting'
+
+
+def test_frozen_file_names_match_the_scripts():
+    for test in tracker.FORWARD_TESTS:
+        source = (REPO / test.script).read_text(encoding='utf-8')
+        assert test.experiment.split()[0] in source and '-result.json' in source, test.key
