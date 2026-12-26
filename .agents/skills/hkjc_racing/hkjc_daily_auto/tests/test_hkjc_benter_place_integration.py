@@ -160,6 +160,13 @@ def _late_evidence_keeps_frozen_verdict(root, ledger, records, snap):
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in [*records, *extra]) + tail)
     first = judge()
     assert first['verdict'] == 'FAIL' and not sent
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/hkjc_benter_place_ci/recompute.py'
+    spec = importlib.util.spec_from_file_location('hkjc_place_ci', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    tool.SINCE = ''
+    before = ledger.read_bytes()
+    assert tool.verified_days(root)[1] == {'2026-12-16': [0]} and ledger.read_bytes() == before
     late = [dict(r, date='2026-12-20', snapshot_sha256='0' * 64) if r['kind'] == 'place_seal' else dict(r, date='2026-12-20')
             for r in records if r['kind'] in ('place_seal', 'place_result')]
     write(late)
