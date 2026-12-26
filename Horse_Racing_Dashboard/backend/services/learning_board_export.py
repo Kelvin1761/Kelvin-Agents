@@ -47,12 +47,45 @@ def dimension_check(root: Path) -> dict | None:
     return {**{k: d.get(k) for k in ("generated_at", "date_from", "date_to", "races")}, "dimensions": rows, "daily": daily}
 
 
+def colab_db(root: Path) -> dict:
+    """Read the experiment index without creating or changing it."""
+    scripts = str(Path(__file__).resolve().parents[3] / '.agents/scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    try:
+        import colab_db as module
+        return module.export(root / 'learning/colab_experiments.db')
+    except (OSError, ValueError, ImportError, __import__('sqlite3').DatabaseError):
+        return {"rows": [], "counts": {}}
+
+
 def colab_next_steps(root: Path) -> list[dict]:
     """Colab 結果嘅人話同建議下一步（colab_next_steps.py 寫），最新 12 項。"""
     d = _read(root / "learning" / "colab_next_steps.json")
     rows = d.get("items") if isinstance(d, dict) else None
-    return [{k: r.get(k) for k in ("title", "meaning", "next", "next_text", "step", "at")}
-            for r in (rows if isinstance(rows, list) else [])[:12] if isinstance(r, dict)]
+    items = [{k: r.get(k) for k in ("id", "title", "meaning", "next", "next_text", "step", "at")}
+             for r in (rows if isinstance(rows, list) else [])[:12] if isinstance(r, dict)]
+    scripts = str(Path(__file__).resolve().parents[3] / '.agents/scripts')
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    try:
+        import colab_db as module
+        records = module.rows(root / 'learning/colab_experiments.db')
+        indexed = {r['id']: r for r in records}
+        for row in records:
+            alias = module.dimension_alias(row.get('dimension'))
+            if alias:
+                indexed[alias] = row
+        for item in items:
+            row = indexed.get(item.get('id'))
+            if row:
+                verdict, stale = module.verdict_and_stale({**row, 'step_kind': item.get('next'),
+                    'next_step': '；'.join(str(item.get(k) or '') for k in ('next_text', 'step', 'meaning'))})
+                if stale:
+                    item.update(next_text=module.clean(verdict or row.get('judge_text') or row.get('followup')), meaning='', step='')
+    except (OSError, ValueError, ImportError, __import__('sqlite3').DatabaseError):
+        pass
+    return items
 
 
 DAILY_PLATFORMS = (("hkjc", "香港馬"), ("au", "澳洲馬"), ("nba", "NBA"), ("tennis", "網球"))
@@ -524,4 +557,4 @@ def export_learning_board(root: Path | None = None) -> dict:
             "hypotheses_error": "假設帳讀取失敗" if ledger_error else None,
             "domains": domains, "daily_problem_board": {"domains": problem_domains}, "hypotheses": hyps[-40:][::-1], "health_sweep": sweep, "weekly": weekly, "gap_report": gap, "auto_follow": _optional_dict(root / "self_repair" / "boards.json"),
             "dimension_check": dimension_check(root),
-            "colab_next_steps": colab_next_steps(root)}
+            "colab_next_steps": colab_next_steps(root), "colab_db": colab_db(root)}

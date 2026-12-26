@@ -40,3 +40,7 @@ Colab 只計新模型機率，本機混合同發佈；失敗就沿用排位冇�
 - **係數用過同一段數據擬合**嘅 arm，直接開／關只係樣本內篩選；要支持入分就逐季重擬合。
 
 詳細命令、傳檔同開放權重模型示例見 [SETUP.md](../../SETUP.md#colab-研究運算)。
+
+### 實驗資料庫
+
+`python3 .agents/scripts/colab_db.py update` 更新索引（`update --rebuild` 會先保留舊庫已消失原檔嘅紀錄再重建）；`list [--domain au] [--todo]`、`show <單號或EXP>`、`search <字>` 同 `export-json` 查詢。原始檔仍係真源；已消失嘅隊列檔會保留舊紀錄並標示。

@@ -1022,6 +1022,18 @@ def main(argv=None):
                 colab_next_steps.run(q.root, codex_delegate.control_root() / 'learning', notify)
             except Exception as exc:  # noqa: BLE001
                 print(f'next steps failed: {type(exc).__name__}: {exc}')
+            try:
+                import colab_db
+                colab_db.update(codex_delegate.control_root())
+            except Exception as exc:  # noqa: BLE001
+                print(f'colab database update failed: {type(exc).__name__}: {exc}')
+                try:
+                    latest = q.root / 'latest.json'
+                    doc = json.loads(latest.read_text())
+                    doc['colab_db_error'] = f'{type(exc).__name__}: {exc}'
+                    atomic(latest, doc)
+                except (OSError, ValueError, TypeError) as latest_exc:
+                    print(f'colab database error reporting failed: {latest_exc}')
             return rc
         elif a.command == 'run-once':
             return q.run_once(a.limit)

@@ -564,7 +564,7 @@ def refresh_if_stale(limits: Limits | None, state: str, *, now: float | None = N
         model = latest_model(ROLES["quick"][0])
     except Exception:
         model = None
-    cmd = ["codex", "exec", *(["-m", model] if model else []), "-s", "read-only",
+    cmd = ["codex", "exec", *NO_GUI_ARGS, *(["-m", model] if model else []), "-s", "read-only",
            "--skip-git-repo-check", "reply ok"]
     print("↻ Codex 讀數係舊 session 檔（停派中）—— 行一次最平探測刷新額度", file=sys.stderr)
     try:
@@ -1735,6 +1735,18 @@ def cmd_route(args) -> int:
     return 0
 
 
+# 背景派工唔准控制 Kelvin 部機嘅畫面、滑鼠、瀏覽器或者已連結嘅帳戶工具。
+# 2026-12-26：Gemini 冇額度轉派 Codex，brief 寫住唔准行指令，Codex 就改用電腦操作開 Finder。
+# 單靠 --disable 停唔到 cua_repl（實測），要連 MCP 伺服器一齊閂。
+NO_GUI_ARGS = [
+    *(x for name in ("computer_use", "browser_use", "browser_use_external", "in_app_browser", "apps")
+      for x in ("--disable", name)),
+    *(x for name in ("cua_repl", "node_repl", "computer-use", "codex_app")
+      for x in ("-c", f'mcp_servers.{name}={{command="/usr/bin/false",enabled=false}}')),
+    "-c", 'plugins."unified-computer-use@openai-bundled".enabled=false',
+]
+
+
 def build_command(role: str, cwd: Path, out_file: Path,
                   model: str | None = None, effort: str | None = None, read_only: bool = False) -> list[str]:
     """prompt 經 stdin 傳（`-`），長 brief 唔會撞 argv 上限。"""
@@ -1742,7 +1754,7 @@ def build_command(role: str, cwd: Path, out_file: Path,
     if read_only:
         sandbox = "read-only"
     cmd = [
-        "codex", "exec", "--json",
+        "codex", "exec", *NO_GUI_ARGS, "--json",
         "-m", model or latest_model(family),
         "-c", f'model_reasoning_effort="{effort or default_effort}"',
         "-c", 'approval_policy="never"',

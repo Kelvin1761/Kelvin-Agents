@@ -239,6 +239,16 @@ class RunGuardTest(unittest.TestCase):
             self.assertEqual(rc, 1)  # 冇 turn.completed、舊輸出已刪
             self.assertIn("## ❌ 派工失敗", out.read_text())
 
+    def test_every_background_command_blocks_screen_control(self):
+        """2026-12-26：背景 Codex 用電腦操作開咗 Kelvin 部機嘅 Finder。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            for role, read_only in (("grunt", False), ("review", True), ("analyze", True)):
+                line = " ".join(cd.build_command(role, Path(tmp), Path(tmp) / "o", model="m", read_only=read_only))
+                for part in (*(f"--disable {n}" for n in ("computer_use", "browser_use", "browser_use_external", "in_app_browser", "apps")),
+                             *(f'mcp_servers.{n}={{command="/usr/bin/false",enabled=false}}' for n in ("cua_repl", "node_repl", "computer-use", "codex_app")),
+                             'plugins."unified-computer-use@openai-bundled".enabled=false'):
+                    self.assertIn(part, line)
+
     def test_write_command_opens_dot_dirs_but_never_ephemeral(self):
         with tempfile.TemporaryDirectory() as tmp:
             w = Path(tmp)
@@ -1248,7 +1258,9 @@ class StaleRefreshTest(unittest.TestCase):
                 mock.patch.object(cd, "read_limits", return_value=fresh):
             got = REAL_REFRESH(stale, "stop", now=now, runner=lambda cmd, **k: calls.append(cmd))
             self.assertIs(got, fresh)
-            self.assertEqual(calls[0][:4], ["codex", "exec", "-m", "gpt-6-luna"])
+            self.assertEqual(calls[0][:2], ["codex", "exec"])
+            self.assertEqual(calls[0][calls[0].index("-m") + 1], "gpt-6-luna")
+            self.assertIn("computer_use", calls[0])
             self.assertIn("read-only", calls[0])
             # 冷卻期內唔再探測
             self.assertIs(REAL_REFRESH(stale, "stop", now=now + 60, runner=lambda cmd, **k: calls.append(cmd)), stale)
