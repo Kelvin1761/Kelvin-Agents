@@ -15,6 +15,9 @@ Sportsbet 快照凍結一次，配 ±30 分鐘內最近嘅 Betfair 早更快照�
   - `sb_place_next`：凍結之後下一張 Sportsbet 早更快照嘅位賠；仲係 ≥ OVERLAY_RATIO 先算「價維持到」。
   - `bf_place_winners` vs `sb_places_paid`：Betfair 位置盤派幾多個位（記錄器 numberOfWinners）同 Sportsbet 一唔一樣。
   判決時另報「落得到子集」（高價組 ∩ 價維持 ∩ 位置規則一樣）ROI＋CI。冇數據嘅唔計入子集（唔當係落到）。
+* **排名同價對時（I363，2026-12-27 起新紀錄）**：頭兩選要係凍結價出現嗰刻用緊嘅排名 —— 經封存快照
+  （manifest `created_at` ≤ 價時間）證明。證明唔到就照舊讀現行分析檔，但 `rank_verified=False` 標明未核實，唔剔走。
+  已凍結紀錄、判決規則同門檻唔郁。
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -45,6 +49,7 @@ PERSIST_MINUTES = 20          # 「價維持到」：凍結之後最少 20 分�
 BOOT = 2000
 SEED = 20261121
 MORNING = B.MORNING_TAGS
+SYD = ZoneInfo("Australia/Sydney")
 
 
 def bf_name(value) -> str:
@@ -93,6 +98,59 @@ def betfair_pair(bf_history: dict, sb_key: str) -> tuple[str, dict] | None:
     return (best[1], best[2]) if best else None
 
 
+def ranking_at(folder: Path, race: int, sb_key: str) -> tuple[list | None, str]:
+    """I363：凍結價出現嗰刻用緊嘅頭兩選。→ (頭兩選, 快照名)；證明唔到 → (None, 原因)。
+
+    揀 manifest `created_at` ≤ 價時間、有封呢場嘅最後一份快照，經 manifest SHA 核實分析檔先讀。
+    唔用檔案 mtime：分析檔之後會重寫，真資料用 mtime 會 202 場變 0。
+    任何一份快照讀唔到時間 = 可能就係嗰刻用緊嗰份，唔准跳過去揀更早嗰份。
+    """
+    from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir  # noqa: PLC0415
+
+    when, _ = _ts(sb_key)
+    if when is None:
+        return None, "price_time_unknown"
+    if when.tzinfo is None:                       # odds_history 時間係悉尼本地、冇時區
+        when = when.replace(tzinfo=SYD)
+    try:
+        base = prediction_snapshot_dir(folder)
+    except SnapshotArchiveOffline:
+        return None, "snapshot_offline"
+    if not base.is_dir():
+        return None, "no_snapshot"
+    for sub in ("shared_racing/scripts", "au_racing/au_wong_choi_auto/scripts"):
+        path = str(HERE.parents[1] / sub)
+        if path not in sys.path:
+            sys.path.insert(0, path)
+    from sealed_snapshot import SealedSnapshot, SnapshotCorrupt, load_manifest  # noqa: PLC0415
+    from au_window_review import snapshot_races  # noqa: PLC0415 — 逐場快照只認自己嗰場（同一個定義）
+    earlier = []
+    for snap in base.iterdir():
+        if not snap.is_dir():
+            continue
+        try:
+            created = datetime.fromisoformat(load_manifest(snap / "manifest.json")[0]["created_at"])
+        except (SnapshotCorrupt, KeyError, TypeError, ValueError):
+            return None, f"manifest_time_unreadable:{snap.name}"
+        if created.tzinfo is None:
+            return None, f"manifest_time_naive:{snap.name}"
+        if created <= when:
+            earlier.append((created, snap))
+    for _created, snap in sorted(earlier, reverse=True):
+        try:
+            if race not in snapshot_races(snap):
+                continue
+            sealed = SealedSnapshot(snap)
+            if not sealed.verified:
+                return None, f"snapshot_unverified:{snap.name}"
+            sealed.read(f"Race_{race}_Auto_Analysis.md")     # SHA 對唔上就拋
+        except (SnapshotCorrupt, OSError):
+            return None, f"snapshot_corrupt:{snap.name}"
+        picks = B.top_two(snap, race)
+        return (picks, snap.name) if picks else (None, f"no_ranking:{snap.name}")
+    return None, "no_snapshot_before_price"
+
+
 def picks_for_meeting(folder: Path, day: str) -> list[dict]:
     try:
         sb = json.loads((folder / "odds_history.json").read_text(encoding="utf-8"))
@@ -109,9 +167,14 @@ def picks_for_meeting(folder: Path, day: str) -> list[dict]:
             continue
         sb_key, sb_prices = point
         pair = betfair_pair(bf, sb_key)
-        for rank, (num, name) in enumerate(B.top_two(folder, race), 1):
+        ranked, rank_check = ranking_at(folder, race, sb_key)
+        verified = ranked is not None
+        if not verified:          # 證明唔到：照原有做法讀現行分析檔，標明未核實，唔剔走
+            ranked = B.top_two(folder, race)
+        for rank, (num, name) in enumerate(ranked, 1):
             row = {"meeting": folder.name, "day": day, "race": race, "num": num, "name": name,
-                   "rank": rank, "sb_key": sb_key, "bf_key": pair[0] if pair else None}
+                   "rank": rank, "sb_key": sb_key, "bf_key": pair[0] if pair else None,
+                   "rank_verified": verified, "rank_check": rank_check}
             p = sb_prices.get(str(num)) or []
             row["sb_win"], row["sb_place"] = (_price(p[0]), _price(p[1])) if len(p) == 2 else (None, None)
             q = (pair[1].get(bf_name(name)) if pair else None) or []
@@ -332,6 +395,8 @@ def status(picks_path: Path, status_path: Path) -> dict:
           "interim": {"frozen_picks": len(rows),
                       "paired_with_betfair": sum(1 for r in rows if r.get("sb_place") and r.get("bf_place")),
                       "betfair_place_bad": sum(1 for r in rows if r.get("bf_bad")),
+                      # I363：排名同價時間證明唔到（12-27 前嘅舊紀錄冇呢欄，唔計）
+                      "rank_unverified": sum(1 for r in rows if r.get("rank_verified") is False),
                       "settled": len(settled), "overlay_settled": over,
                       "rest_settled": len(settled) - over,
                       # 落唔落到注（只係數量，唔報 ROI —— 照樣盲測）
