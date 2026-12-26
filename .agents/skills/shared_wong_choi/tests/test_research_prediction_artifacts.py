@@ -227,3 +227,25 @@ def test_hkjc_ledger_and_snapshot_event_names_must_correspond_exactly(
     report = inspect_prediction_artifacts(root=evidence, domain=Domain.HKJC, as_of=NOW)
     assert report["records"][0]["manifest_consistent"] is ok
     assert report["records"][0]["snapshot_bundle_verified"] is ok
+
+
+@pytest.mark.parametrize("fault", [None, "tampered", "offline"])
+def test_archived_then_offloaded_bundle_is_found_through_the_second_marker(tmp_path, monkeypatch, fault):
+    import wongchoi_paths
+    evidence, meeting, snapshot, _ = fixture(tmp_path)
+    disk, archive = tmp_path / "disk", tmp_path / "Archive"
+    monkeypatch.setattr(wongchoi_paths, "SNAPSHOT_ARCHIVE_ROOT", disk)
+    offloaded = disk / "au" / EVENT
+    offloaded.parent.mkdir(parents=True)
+    snapshot.parent.rename(offloaded)
+    archive.mkdir()
+    meeting.rename(archive / EVENT)
+    wongchoi_paths.snapshot_offload_marker(archive / EVENT).write_text(
+        json.dumps({"archive_relpath": f"au/{EVENT}"}))
+    if fault == "tampered":
+        (offloaded / snapshot.name / "Race_1_Logic.json").write_text("changed")
+    elif fault == "offline":
+        disk.rename(tmp_path / "unplugged")
+    record = inspect(evidence, archive)["records"][0]
+    assert record["snapshot_bundle_verified"] is (fault is None)
+    assert record["relocated_verified"] == {None: 3, "tampered": 2, "offline": 0}[fault]

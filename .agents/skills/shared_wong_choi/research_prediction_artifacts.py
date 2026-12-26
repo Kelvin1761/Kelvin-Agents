@@ -1,7 +1,8 @@
 """Read-only resolution of immutable prediction bundles after meeting relocation.
 
 An explicit relocation root may recover an artifact only at
-``ROOT / event_id / <original path below the event folder>``, and a snapshot
+``ROOT / event_id / <original path below the event folder>`` (following that
+meeting's own offload marker when present), and a snapshot
 folder moved to the archive disk is found only through the offload marker
 left in its meeting (``wongchoi_paths.prediction_snapshot_dir``). There is no
 basename/hash search and no source repair. Bundle integrity is a prerequisite,
@@ -134,7 +135,12 @@ def _relative_candidate(original: Path, event_id: str, relocation_root: Path) ->
     suffix = original.parts[positions[0] + 1:]
     if len(suffix) < 3 or suffix[0] != "_prediction_snapshots":
         return None
-    return _safe(relocation_root / event_id / Path(*suffix))
+    # 歸檔後 7 日會再搬去外置碟：跟搬遷後場次入面嗰個 marker 再行一步
+    try:
+        folder = prediction_snapshot_dir(relocation_root / event_id, suffix[0])
+    except SnapshotArchiveOffline:
+        return None
+    return _safe(folder / Path(*suffix[1:]))
 
 
 def _offloaded_candidate(original: Path) -> Path | None:
