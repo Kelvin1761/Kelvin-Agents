@@ -24,6 +24,7 @@ TIMING_STAGE=""
 TIMING_START=""
 WC_TIMING_WRANGLER_OUTPUT=""
 WC_SNAPSHOT_TMP=""
+WC_DEPLOY_SUBMISSION_STARTED=0
 timing_start() {
     TIMING_STAGE="$1"
     TIMING_START="$(python3 -c 'import time; print(time.monotonic())' 2>/dev/null || true)"
@@ -43,6 +44,9 @@ timing_exit() {
     if [ "$rc" -eq 0 ]; then timing_end ok; else timing_end failed; fi
     if [ -n "$WC_TIMING_WRANGLER_OUTPUT" ]; then rm -f "$WC_TIMING_WRANGLER_OUTPUT" || true; fi
     if [ -n "$WC_SNAPSHOT_TMP" ]; then rm -rf "$WC_SNAPSHOT_TMP" || true; fi
+    if [ "$rc" -ne 0 ] && [ "$WC_DEPLOY_SUBMISSION_STARTED" -eq 0 ]; then
+        echo 'WC_DEPLOY_OUTCOME_V1: not_submitted'
+    fi
 }
 trap timing_exit EXIT
 
@@ -414,9 +418,12 @@ echo "   - Commit Hash: $COMMIT_HASH"
 # deploy so wongchoi-dashboard.pages.dev updates.
 # Shadow receipt is observational: a digest failure must not block deployment.
 DASHBOARD_RECEIPT="$("$PYTHON_BIN" "$REPO_ROOT/.agents/skills/shared_wong_choi/dashboard_payload_digest.py" "$JSON_OUT" 2>/dev/null || true)"
+# Exact deployed JSON for a caller that must prove what it published (HKJC receipt).
+if [ -n "${WC_DASHBOARD_JSON_COPY:-}" ]; then cp "$JSON_OUT" "$WC_DASHBOARD_JSON_COPY" || true; fi
 wrangler_output="$(mktemp "${TMPDIR:-/tmp}/wc-wrangler.XXXXXX")"
 WC_TIMING_WRANGLER_OUTPUT="$wrangler_output"
 timing_start wrangler
+WC_DEPLOY_SUBMISSION_STARTED=1
 if (
     cd "$SCRIPT_DIR"
     env CI=1 CF_PAGES_BRANCH=main WRANGLER_VERSION="$WRANGLER_VERSION" CLOUDFLARE_ACCOUNT_ID="$RESOLVED_ACCOUNT_ID" npx "wrangler@${WRANGLER_VERSION}" pages deploy "$DIST_DIR" \

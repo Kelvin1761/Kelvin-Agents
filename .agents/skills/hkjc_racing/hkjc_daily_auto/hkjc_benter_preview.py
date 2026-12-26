@@ -52,10 +52,14 @@ def build_preview(meeting, now, *, data_root):
                 continue
             created, _, logic, _, logic_bytes = selected
             scored = model._hkjc_logic_rows(logic.parent, number, verified_bytes=logic_bytes)
+            if not scored:
+                continue
+            # 係數同封印一樣用已登記口徑；基本面機率就只准用同一個有效模型嘅往績，未夠日數照報冇。
+            same_model = model.effective_model_races(prior, next(iter(scored.values()))['effective_id'])
             for arm, module in (('hkjc_win_t10', win), ('hkjc_pla_t10', place)):
                 try:
                     result = module.compute_stage2(arm, {'model': model, 'model_version': version,
-                        'prior': prior, 'day': day, 'history': history, 'coef': coefficients[arm],
+                        'prior': same_model, 'day': day, 'history': history, 'coef': coefficients[arm],
                         'allow_uncalibrated': True},
                         {'scored': scored, 'number': number, 'post': post, 'created': created}, cutoff)
                     output.append({'meeting': meeting.name, 'race': number, 'arm': arm,

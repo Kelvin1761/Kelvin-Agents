@@ -561,7 +561,7 @@ def _attach_meeting_context(meeting, meeting_data, races_data):
         from hkjc_shadow_monitor import _prerace_snapshot
         for analyst, folder in (getattr(meeting, "folder_paths", None) or {}).items():
             try:
-                snapshot, manifest = _prerace_snapshot(Path(folder))
+                snapshot, manifest = _prerace_snapshot(Path(folder), for_board=True)
                 hk_snapshots[analyst] = (snapshot, manifest)
                 shadow = json.loads((Path(folder) / "L200C_Shadow" / snapshot.name / "L200C_Shadow.json").read_text(encoding="utf-8"))
                 if shadow.get("snapshot") != snapshot.name:
@@ -623,8 +623,13 @@ def _upgrade_open_projections(data, *, now=None):
     identities, and never copy ranks, prices on horses, race times or results.
     Already started races and complete fresh projections are immutable here.
     """
-    from services.model_prob_display import race_probabilities
+    from services.model_prob_display import race_probabilities, stale_hkjc_probability
     instant = datetime.now().timestamp() if now is None else now
+
+    def stale(race, region):
+        return region == "hkjc" and any(
+            isinstance(h, dict) and h.get("model_probability") and stale_hkjc_probability(h["model_probability"])
+            for h in race.get("horses") or [])
 
     def upcoming(race):
         start = race.get("start_time")
@@ -664,7 +669,7 @@ def _upgrade_open_projections(data, *, now=None):
             legacy = legacy or (isinstance(tri, dict) and (tri.get("method") != "roving_two" or not ticket.get("hk_field")
                                                 or str(ticket.get("hk_race", "")) != str(race.get("race_number", ""))))
         return (upcoming(race) and not race.get("abandoned") and race.get("horses")
-                and (legacy or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
+                and (legacy or stale(race, region) or ticket is None or isinstance(ticket, dict) and ticket.get("unavailable") is True))
 
     def region_key(value):
         region = str(value or "").lower()
@@ -687,9 +692,16 @@ def _upgrade_open_projections(data, *, now=None):
             for race in races:
                 if upcoming(race) and (meta_bad or race.get("abandoned")
                                        or not race.get("horses") or needs(race, region)):
+                    if region == "hkjc":
+                        item.pop("parlay_preview", None)
+                        if isinstance(meta, dict):
+                            meta.pop("parlay_preview", None)
                     race.pop("exotic_shadow", None)
                     race.pop("au_exotic_shadow", None)
                     race.pop("ticket_preview", None)
+                    if stale(race, region):
+                        for horse in race["horses"]:
+                            horse.pop("model_probability", None)
         if meta_bad:
             continue
         unfinished = {a: [r for r in races if needs(r, region)]
@@ -735,7 +747,20 @@ def _upgrade_open_projections(data, *, now=None):
                                 for n, horse in field.items()):
                             for n, horse in field.items():
                                 horse["model_probability"] = probs[n]
-            _attach_meeting_context(meeting, dict(item), {"races_by_analyst": fresh})
+            fresh_meta = dict(item)
+            _attach_meeting_context(meeting, fresh_meta, {"races_by_analyst": fresh})
+            parlay = fresh_meta.get("parlay_preview")
+            analyst = parlay.get("analyst") if isinstance(parlay, dict) else None
+            all_races = (data.get("races") or {}).get(f"{day}|{venue}", {}).get("races_by_analyst", {}).get(analyst, [])
+            selected = old.get(analyst, [])
+            rebuilt = fresh.get(analyst, [])
+            if (region == "hkjc" and parlay and all_races and len(selected) == len(all_races) == len(rebuilt)
+                    and all(new.get("race_number") == before.get("race_number")
+                            and new.get("start_time") == before.get("start_time")
+                            and not new.get("abandoned") and unchanged_field(before, new)
+                            and not needs(new, region) for before, new in zip(selected, rebuilt))):
+                item["parlay_preview"] = parlay
+                data["races"][f"{day}|{venue}"]["meeting"]["parlay_preview"] = copy.deepcopy(parlay)
             for analyst, races in old.items():
                 for original, new in zip(races, fresh[analyst]):
                     if (new.get("race_number") != original.get("race_number") or new.get("abandoned")
@@ -754,6 +779,11 @@ def _upgrade_open_projections(data, *, now=None):
                         for k in ("exotic_shadow", "au_exotic_shadow"):
                             if k in new:
                                 original[k] = new[k]
+                    if new.get("ticket_preview", {}).get("notice") == "insufficient_calibration":
+                        # 舊版用另一個模型嘅校準計出嚟嘅機率，唔可以繼續掛住。
+                        original.pop("exotic_shadow", None)
+                        for before in original["horses"]:
+                            before.pop("model_probability", None)
                     for before, after in zip(original["horses"], new["horses"]):
                         if after.get("model_probability"):
                             before["model_probability"] = after["model_probability"]

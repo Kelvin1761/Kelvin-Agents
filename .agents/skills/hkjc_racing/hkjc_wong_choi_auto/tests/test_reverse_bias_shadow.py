@@ -160,3 +160,23 @@ def test_cancelled_race_is_skipped_and_later_finished_races_are_not_targets():
     results = {r: {} for r in (1, 2, 3, 4, 5, 7)}
     prefix = shadow.completed_prefix(results, logic)
     assert prefix == [1, 2, 3, 4, 5, 7] and shadow.last_completed(prefix) == 7
+
+
+def test_result_lookup_uses_official_database_when_local_missing(tmp_path, monkeypatch):
+    import sys
+    scripts = SCRIPT.parents[2] / 'hkjc_reflector' / 'scripts'
+    monkeypatch.syspath_prepend(str(scripts))
+    import hkjc_results_db as db
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    meeting.mkdir()
+    result = tmp_path / 'database' / 'season' / '2026-12-23' / 'full_day_results.json'
+    result.parent.mkdir(parents=True)
+    result.write_text('{}')
+    monkeypatch.setattr(db, 'get_season_results_roots', lambda: [tmp_path / 'database'])
+    assert shadow._find_results(meeting) == result
+    local = meeting / 'full_day_results.json'
+    local.write_text('{}')
+    assert shadow._find_results(meeting) == local
+    local.unlink()
+    result.unlink()
+    assert shadow._find_results(meeting) is None

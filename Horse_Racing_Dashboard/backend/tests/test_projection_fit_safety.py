@@ -257,14 +257,15 @@ def test_hk_probabilities_only_attach_to_the_same_scores(tmp_path, monkeypatch):
     manifest = {'immutable_prediction_snapshot': True, 'created_at': '2026-01-01T00:00:00+00:00',
                 'files': [{'name': 'Race_1_Logic.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}
     field = {n: {'horse_name': f'H{n}', 'ability_score': 50, 'rank': 3-n} for n in (1, 2)}
-    monkeypatch.setattr(d, '_mp', lambda: SimpleNamespace(win_probs=lambda *a: {}, top3_probs=lambda *a: {}))
+    monkeypatch.setattr(d, '_mp', lambda: SimpleNamespace(
+        effective_model_id=lambda logic: 'm', win_probs=lambda *a: {}, top3_probs=lambda *a: {}))
     monkeypatch.setattr(d, 'calibrated', lambda ids, *a: {n: {'win': .5} for n in ids})
     monkeypatch.setitem(sys.modules, 'ticket_preview', types.SimpleNamespace(distribution=lambda *a: {}))
     monkeypatch.setattr(d, '_rank_order', lambda *a: (_ for _ in ()).throw(ValueError('rank mismatch')))
     from services.race_snapshot import score_key
     def run(race):
         d._hk_dist(race, field, (tmp_path, manifest), '2026-01-01',
-                   datetime(2026, 1, 1, 1, tzinfo=timezone.utc), {'model_id': 'm', 'beta_win': 1}, {'model_id': 'm'})
+                   datetime(2026, 1, 1, 1, tzinfo=timezone.utc), {'m': {'model_id': 'm', 'beta_win': 1}}, {'model_id': 'm'})
     run({'race_number': 1, 'score_version': {'key': score_key({1: 50, 2: 50}), 'blend_applied': True}})
     assert field[1].pop('model_probability') == {'win': .5}
     # 原始分差 0.0002：頁面分一樣，但唔係同一次評分，機率唔可以掛上去

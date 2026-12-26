@@ -4920,6 +4920,9 @@ function wcChance(value) {
   return `${(100 * value).toFixed(1)}%`;
 }
 
+// 香港混合模型未夠 20 個賽日賽果：獨贏用凍結權重，組合／入位由佢推，唔借原有模型嘅校準。
+const WC_FROZEN_TIP = '新模型賽果未夠 20 個賽日，未能獨立校準；呢段時間唔會借用原有模型嘅校準，夠數之後自動轉用正式校準。紙上帳照原有規則，唔用呢個數。';
+
 function renderModelProbChip(horse) {
   const p = horse?.model_probability;
   if (!p || !Number.isFinite(p.win) || p.win < 0 || p.win > 1) return '';
@@ -4928,7 +4931,9 @@ function renderModelProbChip(horse) {
     ? `入位 <b>${wcChance(p.place)}</b> <small>頭${count === 2 ? '二' : '三'}</small>`
     : `頭三 <b>${wcChance(p.top3)}</b>`;
   const why = count === 2 && p.place == null ? '頭二未有可靠校準。' : '';
-  const tip = p.basis === 'frozen_weights'
+  const tip = p.basis === 'frozen_weights' && Number.isFinite(p.top3)
+    ? `新模型混合（試上線）：未為新模型校準，暫用凍結權重推算。獨贏率按評分時全場 ${p.field_n} 匹馬用凍結權重直接計；入位同頭三由呢個獨贏率按 Harville 推算。${WC_FROZEN_TIP}未計今場賠率。臨場退出要再核對。`
+    : p.basis === 'frozen_weights'
     ? `新模型混合（試上線）：獨贏率按評分時全場 ${p.field_n} 匹馬，用凍結權重直接計，未有賽果校準。入位機率要儲夠賽日先有。未計今場賠率。臨場退出要再核對。`
     : `${why}按評分時全場 ${p.field_n} 匹馬估算。用截至 ${p.fit_until} 嘅 ${p.n_days} 個賽日、${p.n_races} 場賽果校準。未計今場賠率，唔會改排名。臨場退出要再核對派位數。`;
   return `<span class="wc-model" title="${esc(tip)}"><small>模型</small> 獨贏 <b>${wcChance(p.win)}</b> <i></i> ${place}</span>`;
@@ -4965,7 +4970,10 @@ function renderRunnerChances(horses) {
   const label = legacy ? '頭三機率' : count === 2 ? '入前二' : count === 3 ? '入前三' : count === 0 ? '不設位置' : '入位';
   const placeValue = p => legacy ? wcChance(p?.top3)
     : !p || ![2,3].includes(count) || count !== p.places_paid ? '—' : wcChance(p.place);
-  const basis = rows.some(h => h.model_probability?.basis === 'frozen_weights') ? '新模型混合（試上線），未有賽果校準。' : '用過往賽果校準。';
+  const frozenRows = rows.filter(h => h.model_probability?.basis === 'frozen_weights');
+  const basis = !frozenRows.length ? '用過往賽果校準。'
+    : frozenRows.some(h => Number.isFinite(h.model_probability?.top3)) ? '新模型混合（試上線），未為新模型校準，暫用凍結權重推算（入位由獨贏率推）。'
+    : '新模型混合（試上線），未有賽果校準。';
   const fallback = count !== 0 && rows.some(h => placeValue(h.model_probability) === '—');
   return `<details class="wc-fold wc-probs"><summary>逐匹模型機率 <small>獨贏 · ${label}</small></summary>
     <div class="wc-small">按綜合戰力排名列出，${basis}未計今場賠率。${fallback ? '資料不足嘅位置留空。' : ''}</div>
@@ -5062,6 +5070,8 @@ function renderTicketPreview(analysis, now = Date.now()) {
     return '<div class="wc-empty">今日嘅連贏、位置 Q 同三重彩仲未校準好，暫時唔列組合。</div>';
   if (ticket.unavailable && ticket.notice === 'not_converged')
     return '<div class="wc-empty">今日嘅校準計唔到穩定結果，今日唔列連贏、位置 Q 同三重彩組合。</div>';
+  if (ticket.unavailable && ticket.notice === 'insufficient_calibration')
+    return `<div class="wc-empty">校準樣本不足：今場出分嘅模型暫時得 ${esc(ticket.calibration_days)} 個賽日賽果，要有 ${esc(ticket.calibration_days_needed)} 個先會列機率同組合。評分同排名照常。</div>`;
   if (!ticket.pools || ticket.unavailable) return '<div class="wc-empty">組合所需嘅名單或機率未齊，暫時唔列組合。</div>';
   const start = Math.floor(receiptMicros(ticket.start_at)/1000);
   const unknownTime = !Number.isFinite(start) || !Number.isFinite(now);
@@ -5194,9 +5204,10 @@ function renderTicketPreview(analysis, now = Date.now()) {
   const how = `${ticket.pools.Trifecta?.method === 'roving_two' && !ticket.fixed ? '連贏同位置 Q 按模型命中率排。三重彩用排名頭兩匹做膽，拖第三至第六匹。' : '各玩法按模型命中率排，有共同馬匹先列膽。'}唔用賠率揀馬。${ticket.fixed ? '' : ticket.score_source === 'blend' ? '機率跟正式排名分計，而正式分已合併試驗模型。' : ticket.score_source === 'engine' ? '機率跟正式排名分計；今場正式分係原有模型，未合併試驗模型。' : '機率跟正式排名分計。'}`;
   const [, borrowedMonth, borrowedDay] = /^\d{4}-(\d{2})-(\d{2})$/.exec(ticket.borrowed_fit_day) || [];
   const borrowed = borrowedMonth ? `<p class="wc-small">今日嘅校準未計好，暫用 ${Number(borrowedMonth)} 月 ${Number(borrowedDay)} 日嗰份，計好會自動更新。</p>` : '';
+  const frozen = ticket.basis === 'frozen_weights' ? `<p class="wc-small" title="${esc(WC_FROZEN_TIP)}">未為新模型校準，暫用凍結權重推算：組合由新模型凍結權重嘅獨贏率按 Harville 推出，夠 20 個賽日賽果會自動轉用正式校準。</p>` : '';
   return `<section class="wc-tickets" aria-label="模型組合">
     <div class="wc-head"><h3>模型組合</h3><span>${unknownTime ? '開跑時間未核實' : ended ? '已開跑 · 回看' : '紙上比較 · 未入分'}</span></div>
-    ${notice ? `<p class="wc-small">${notice}</p>` : ''}${borrowed}${tabs}
+    ${notice ? `<p class="wc-small">${notice}</p>` : ''}${borrowed}${frozen}${tabs}
     <div class="wc-pools">${cards.map(([k,html]) => `<div class="wc-pool${k === open ? ' wc-pool--on' : ''}" data-pool="${k}">${html}</div>`).join('')}</div>
     <details class="wc-note"><summary>點樣揀、點樣睇</summary><div class="wc-small">${how}百分比係模型估計。「至少中一注」只計上面列出嘅組合，中咗都可能未回本。報價旁正負數係按當時價格估算嘅現金回報率，唔代表實收。位置 Q 可以同時中幾注，命中率唔可以直接相加。${ticket.fixed ? '' : '馬會派彩以最終結果為準。'}</div></details>
     ${bonus}</section>`;
@@ -5236,6 +5247,7 @@ function renderParlayPreview(meeting, races, now = dashboardNow()) {
         ${leg.legs.map((n,i) => `<div><small>腳</small>${wcRunners([n],false,race.horses)}<span class="wc-chance"><b>${wcChance(leg.qp[i])}</b><small>同膽一齊入前三</small></span></div>`).join('')}</div>
       <div class="wc-small">呢場預計命中 <b>${wcChance(leg.any)}</b>（最少中一組）</div></li>`).join('')}</ol>
     <div class="wc-small">${ticket.score_source === 'blend' ? '機率用已合併試驗模型嘅數' : ticket.score_source === 'engine' ? '機率用原有模型嘅數（今日未合併試驗模型）' : '機率用正式排名分計'}，揀全日兩組加埋機會最高嘅三場。「有中」即係膽同最少一隻腳一齊入前三。每注 $1 即共 $20，有收回唔代表回本。</div>
+    ${ticket.basis === 'frozen_weights' ? `<div class="wc-small" title="${esc(WC_FROZEN_TIP)}">未為新模型校準，暫用凍結權重推算：位置 Q 機率由新模型凍結權重嘅獨贏率按 Harville 推出。</div>` : ''}
     <details class="wc-fold"><summary>預計準唔準</summary>
       <p>舊版回放曾經喺揀場前剔除部分賽事；修正揀場次序後尚未重新驗證，暫不展示命中率及回報。</p></details>
     <div class="wc-small">歷史照買係蝕，唔係投注建議。未核實馬會收唔收位置 Q 過關，落注前自己睇清楚。</div></section>`;
@@ -12213,7 +12225,7 @@ function renderTrialModel() {
       return m ? `合併模型賽果：${m.champion ? '首選贏' : '首選未贏'}・${m.top2_any_hit ? '頭二有中' : '頭二未中'}${m.gold ? '・Gold' : m.good_positional ? '・Good' : ''}` : '';
     },
   });
-  return `<section class="trial-page"><h1>試驗模型</h1><span class="trial-tag">試驗・唔係正式排名</span><p>另一個用歷史賽事訓練嘅模型，單獨排名。正式排名有套用混合時先用混合分，否則用原有模型；呢頁只作追蹤。</p><section class="trial-card"><h2>成績</h2>${feed.status === 'unavailable' ? '<p>暫時讀唔到資料。</p>' : table}</section><section><h2>賽日排名</h2>${grid}</section><section class="trial-card"><h2>點解要睇</h2><p>有套用混合時，名次同「合併獨贏」跟正式排名；舊賽日冇保留獨贏率，或者有馬退出未重評，會寫「—」。入位機率：試驗模型自己估計馬匹跑入前三名嘅機會。Good：首兩選都跑入前三。Gold：頭四選包含實際前三名。</p><p>歷史 2,488 場：混合估得準啲，命中率改善未確認。</p></section></section>`;
+  return `<section class="trial-page"><h1>試驗模型</h1><span class="trial-tag">試驗・唔係正式排名</span><p>另一個用歷史賽事訓練嘅模型，單獨排名。正式排名有套用混合時先用混合分，否則用原有模型；呢頁只作追蹤。</p><section class="trial-card"><h2>成績</h2>${feed.status === 'unavailable' ? '<p>暫時讀唔到資料。</p>' : table}</section><section><h2>賽日排名</h2>${grid}</section><section class="trial-card"><h2>點解要睇</h2><p>有套用混合時，名次同「合併獨贏」跟正式排名；舊賽日冇保留獨贏率，或者有馬退出未重評，會寫「—」。混合模型未夠 20 個賽日賽果期間，「合併獨贏」未為新模型校準，暫用凍結權重推算（唔借原有模型嘅校準），夠數後自動轉用正式校準。入位機率：試驗模型自己估計馬匹跑入前三名嘅機會。Good：首兩選都跑入前三。Gold：頭四選包含實際前三名。</p><p>歷史 2,488 場：混合估得準啲，命中率改善未確認。</p></section></section>`;
 }
 
 // HKJC 即場形勢 (display only: counts of placings on ONE race day, never odds or returns)

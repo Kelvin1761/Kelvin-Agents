@@ -234,3 +234,26 @@ def test_event_settlement_can_record_void(tmp_path: Path) -> None:
 
     payload = EvidenceStore(evidence).load(result["settlement_id"])
     assert payload["body"]["settlement_state"] == "void"
+
+
+def test_settlement_uses_verified_snapshot_not_later_decision(tmp_path):
+    root = tmp_path / 'evidence'
+    model = register_model(root, Domain.HKJC)
+    decisions = []
+    for hour in (10, 11):
+        snapshot = tmp_path / str(hour)
+        snapshot.mkdir()
+        manifest = snapshot / 'manifest.json'
+        manifest.write_text(json.dumps({'created_at': f'2026-08-26T{hour}:00:00+00:00'}))
+        result = record_prediction_decision(domain=Domain.HKJC, event_id='2026-08-26|ShaTin',
+            snapshot=snapshot, evidence_root=root, model_release_id=model, decision_state=DecisionState.RECOMMEND)
+        decisions.append((result['decision_id'], hashlib.sha256(manifest.read_bytes()).hexdigest()))
+    first = record_settlement_for_event(domain=Domain.HKJC, event_id='2026-08-26|ShaTin',
+        evidence_root=root, summary={}, snapshot_manifest_sha256=decisions[0][1], required=True)
+    assert first['decision_id'] == decisions[0][0]
+    again = record_settlement_for_event(domain=Domain.HKJC, event_id='2026-08-26|ShaTin',
+        evidence_root=root, summary={}, snapshot_manifest_sha256=decisions[0][1], required=True)
+    assert again['settlement_id'] == first['settlement_id']
+    with pytest.raises(RuntimeError):
+        record_settlement_for_event(domain=Domain.HKJC, event_id='2026-08-26|ShaTin',
+            evidence_root=root, summary={}, snapshot_manifest_sha256='0' * 64, required=True)

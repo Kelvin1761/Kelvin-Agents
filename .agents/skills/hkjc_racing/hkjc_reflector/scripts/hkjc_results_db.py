@@ -115,6 +115,8 @@ def build_results_index(results_roots: list[Path] | None = None) -> dict[str, Pa
 
 def find_meeting_results_file(meeting_dir: Path, results_roots: list[Path] | None = None) -> Path | None:
     local_candidates = sorted(meeting_dir.glob("*全日賽果.json"))
+    if not local_candidates and (meeting_dir / "full_day_results.json").is_file():
+        return meeting_dir / "full_day_results.json"
     if local_candidates:
         return local_candidates[0]
 
@@ -158,15 +160,25 @@ def sync_meeting_results(meeting_dir: Path, *, overwrite: bool = False) -> dict:
     """
     meeting_dir = Path(meeting_dir)
     sources = sorted(meeting_dir.glob(MEETING_RESULTS_GLOB))
-    if not sources:
-        return {"status": "no_results", "meeting": meeting_dir.name, "copied": 0}
-    source = sources[0]
-    meeting_date = source.name[:10]
+    local_canonical = meeting_dir / CANONICAL_RESULTS_NAME
+    source = sources[0] if sources else (local_canonical if local_canonical.is_file() else None)
+    meeting_date = (source.name if sources else meeting_dir.name)[:10]
     try:
         date.fromisoformat(meeting_date)
     except ValueError:
         return {"status": "unparsable_date", "meeting": meeting_dir.name, "copied": 0}
     target_dir = get_results_database_root() / season_folder_name(meeting_date) / meeting_date
+    target = target_dir / CANONICAL_RESULTS_NAME
+    if source is None:
+        existing = find_meeting_results_file(meeting_dir)
+        if existing is None:
+            return {"status": "no_results", "meeting": meeting_dir.name, "copied": 0}
+        load_full_day_results(existing)
+        return {"status": "already_present", "meeting": meeting_dir.name, "date": meeting_date,
+                "season": existing.parent.parent.name, "target": str(existing.parent), "copied": 0}
+    load_full_day_results(source)
+    if target.exists() and not overwrite:
+        load_full_day_results(target)
     target_dir.mkdir(parents=True, exist_ok=True)
     # Only the canonical name. Writing the dated name as well left two identical
     # copies per day, and any `*/*.json` reader counted every race twice

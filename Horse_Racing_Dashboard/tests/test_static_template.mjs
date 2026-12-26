@@ -5362,3 +5362,31 @@ test('NBA impossible dates do not roll over', () => {
   const api = loadTemplateFunctions();
   assert.equal(api.nbaShortDate('2026-02-30'), '日期待核實');
 });
+
+test("A blended race without its own calibration says so instead of showing nothing", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const html = renderTicketPreview({ticket_preview: {unavailable: true, notice: "insufficient_calibration",
+    calibration_days: 1, calibration_days_needed: 20}});
+  assert.match(html, /校準樣本不足/);
+  assert.match(html, /暫時得 1 個賽日賽果，要有 20 個/);
+});
+
+test("HK blended frozen-weight chances say their basis on the chip, table and combinations", () => {
+  const {renderRunnerChances, renderModelProbChip, renderTicketPreview} = loadTemplateFunctions();
+  const horse = n => ({horse_number: n, horse_name: `H${n}`, rank: n, model_probability: {win: n === 1 ? .6 : .4,
+    top3: n === 1 ? .9 : .8, place: n === 1 ? .9 : .8, places_paid: 3, field_n: 8, fit_until: null, n_days: 2,
+    basis: 'frozen_weights'}});
+  const rows = [1, 2].map(horse);
+  const chip = renderModelProbChip(rows[0]);
+  assert.match(chip, /入位 <b>90\.0%<\/b>/);
+  assert.match(chip, /未為新模型校準，暫用凍結權重推算/);
+  assert.match(chip, /唔會借用原有模型嘅校準/);
+  assert.doesNotMatch(chip, /入位機率要儲夠賽日先有/);
+  assert.match(renderRunnerChances(rows), /暫用凍結權重推算/);
+  const html = renderTicketPreview({ticket_preview: {basis: 'frozen_weights', fixed: false,
+    start_at: '2099-01-01T08:00:00+00:00', pools: {Q: {rows: [{numbers: [1, 2], p: .3, fair: 3.33}]}}}}, Date.parse('2099-01-01T07:00:00Z'));
+  assert.match(html, /未為新模型校準，暫用凍結權重推算/);
+  const plain = renderTicketPreview({ticket_preview: {fixed: false, start_at: '2099-01-01T08:00:00+00:00',
+    pools: {Q: {rows: [{numbers: [1, 2], p: .3, fair: 3.33}]}}}}, Date.parse('2099-01-01T07:00:00Z'));
+  assert.doesNotMatch(plain, /凍結權重/);
+});

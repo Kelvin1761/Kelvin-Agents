@@ -39,6 +39,10 @@ def _add_sys_path(path: Path) -> None:
         sys.path.insert(0, path_text)
 
 
+_add_sys_path(SHARED_ROOT)
+import hkjc_publication_receipt as publication  # noqa: E402
+
+
 def _import_reflector_auto_stats():
     _add_sys_path(HKJC_REFLECTOR_SCRIPTS)
     from reflector_auto_stats import run_stats
@@ -148,19 +152,15 @@ def first_post_time(meeting_dir: Path) -> datetime | None:
     times: list[datetime] = []
     numbered: dict[int, datetime | None] = {}
     for card in cards:
+        text = card.read_text(encoding="utf-8")
+        match = re.search(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})", text, re.M)
         try:
-            text = card.read_text(encoding="utf-8")
-        except OSError:
+            parsed = (
+                datetime.fromisoformat(f"{day}T{int(match.group(1)):02d}:{match.group(2)}:00").replace(tzinfo=HKT)
+                if match else None
+            )
+        except ValueError:
             parsed = None
-        else:
-            match = re.search(r"^(?:開跑)?時間[:：]\s*(\d{1,2}):(\d{2})", text, re.M)
-            try:
-                parsed = (
-                    datetime.fromisoformat(f"{day}T{int(match.group(1)):02d}:{match.group(2)}:00").replace(tzinfo=HKT)
-                    if match else None
-                )
-            except ValueError:
-                parsed = None
         race_match = re.search(r"Race\s*(\d+)", card.name, re.I)
         if race_match:
             numbered[int(race_match.group(1))] = parsed
@@ -189,11 +189,23 @@ def au_prerace_cutoff(meeting_dir: Path) -> datetime | None:
     return day.replace(hour=AU_PRERACE_CUTOFF[0], minute=AU_PRERACE_CUTOFF[1], tzinfo=ZoneInfo("Australia/Sydney"))
 
 
-def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path | None, datetime | None, datetime | None]:
-    """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies."""
+def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=SNAPSHOT_DIRS, required_glob="Race_*_Auto_Scoring.csv", for_board: bool = False, legacy_snapshot: bool = False) -> tuple[Path | None, datetime | None, datetime | None]:
+    """→ (snapshot dir, its created_at, first post time / cutoff). None when none qualifies.
+
+    HKJC 由 `publication.RECEIPT_CUTOVER` 起只認發佈收據（最後一次成功部署嗰份）；
+    之前嘅賽日同 AU 照舊用 `created_at`。`for_board` 只供砌 HKJC 板（今次部署仲未有收據）。
+    """
     post = first_post_time(meeting_dir) if platform == "hkjc" else au_prerace_cutoff(meeting_dir)
     if post is None:
         return (None, None, None)
+    if platform == "hkjc" and for_board:
+        root = prediction_snapshot_dir(meeting_dir, publication.SNAPSHOT_FOLDER)
+        board = publication.board_snapshot(meeting_dir, root, post)
+        if board is not None:
+            return board, publication.verify_snapshot(meeting_dir, board)["created_at"], post
+    elif platform == "hkjc" and not legacy_snapshot and publication.requires_receipt(meeting_dir):
+        found = published_snapshot(meeting_dir, post, names=names, required_glob=required_glob)
+        return (*found[:2], post) if found else (None, None, post)
     candidates = []
     # Resolve every directory first. An offline archive is an error even if
     # a different tree contains an otherwise valid candidate.
@@ -221,6 +233,22 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
         if next(directory.glob(required_glob), None) is not None:
             return directory, created, post
     return None, None, post
+
+
+def published_snapshot(meeting_dir: Path, post: datetime, *, names=SNAPSHOT_DIRS,
+                       required_glob="Race_*_Auto_Scoring.csv") -> tuple[Path, datetime, datetime] | None:
+    """→ (快照, 封存時間, 發佈時間)；切換日之後 HKJC 專用。冇合資格就 None，並講明原因。"""
+    roots = {name: prediction_snapshot_dir(meeting_dir, name) for name in names}  # 外置碟離線照拋
+    try:
+        if publication.SNAPSHOT_FOLDER not in roots:
+            raise publication.ReceiptError("冇搵正式快照資料夾")
+        found = publication.last_published(meeting_dir, roots[publication.SNAPSHOT_FOLDER], post)
+        if not publication.scan(found[0], required_glob):
+            raise publication.ReceiptError(f"快照冇 {required_glob}")
+        return found
+    except publication.ReceiptError as exc:
+        print(f"⚠️ {meeting_dir.name} 冇已核實嘅賽前發佈版本：{exc}", file=sys.stderr)
+        return None
 
 
 def _strip_score_suffix(label: str) -> str:
@@ -1675,13 +1703,19 @@ def run_unified_reflector(
     analysis_dir = resolved_meeting_dir
     evaluated_version = None
     has_prerace_snapshot = False
+    verified_review_sha = None
     if platform in {"hkjc", "au"}:
         snapshot, created, post = select_prerace_snapshot(resolved_meeting_dir, platform)
         if platform == "hkjc" and post is None:
             raise SystemExit("❌ 無法核實賽前快照：缺少首場開跑時間，跳過評分")
+        if platform == "hkjc" and snapshot is None and publication.requires_receipt(resolved_meeting_dir):
+            _hkjc_record_rail_bias(resolved_meeting_dir)
+            raise SystemExit(f"❌ {publication.UNVERIFIED}：搵唔到已核實嘅賽前發佈版本，唔會用目錄現行版本計分")
         if snapshot is not None:
             has_prerace_snapshot = True
             analysis_dir = snapshot
+            if platform == "hkjc" and publication.requires_receipt(resolved_meeting_dir):
+                verified_review_sha = publication.verify_snapshot(resolved_meeting_dir, snapshot)["manifest_sha256"]
             if platform == "au":
                 evaluated_version = (f"賽前快照 `{snapshot.parent.name}/{snapshot.name}`（建立 "
                                      f"{created.astimezone(post.tzinfo):%m-%d %H:%M} 悉尼；截止 11:30 悉尼）")
@@ -1725,6 +1759,9 @@ def run_unified_reflector(
 
     final_report_path = Path(report_path).resolve() if report_path else default_report_path(platform, resolved_meeting_dir)
     final_report_path.parent.mkdir(parents=True, exist_ok=True)
+    if verified_review_sha is not None:
+        publication.verify_snapshot(resolved_meeting_dir, analysis_dir, verified_review_sha)
+        print(f"HKJC_REVIEW_SNAPSHOT_SHA256={verified_review_sha}")
     final_report_path.write_text(
         render_markdown_report(platform, resolved_meeting_dir, resolved_results_file, races, backtests,
                                evaluated_version=evaluated_version, attribution_lines=attribution_lines,

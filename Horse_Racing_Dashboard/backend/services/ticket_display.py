@@ -10,11 +10,19 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .model_prob_display import REPO, SHARED, _mp, calibrated, load_params
+from .model_prob_display import REPO, SHARED, _mp, calibrated, calibration_days, frozen_hk_probabilities, load_params
 from .race_snapshot import card_version, score_key, score_source
 
 _ERRORS = (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError,
            ImportError, ArithmeticError, IndexError, StopIteration)
+
+
+class UncalibratedModel(ValueError):
+    """呢場出分嘅模型未有自己嘅校準；唔准借另一個模型嘅參數補位。"""
+
+    def __init__(self, days, needed):
+        super().__init__("insufficient calibration")
+        self.days, self.needed = days, needed
 
 
 def _stamp(value):
@@ -138,7 +146,7 @@ def _au_dist(field, fit, day, mid):
     return distribution(ids, [p / total for p in win], [p["top3"] for p in probs], fit, day)
 
 
-def _hk_dist(race, field, snap, day, start, params, fit):
+def _hk_dist(race, field, snap, day, start, calibrations, fit):
     """Read current immutable pre-race logic even if a previous ticket seal went stale."""
     mp = _mp()
     from ticket_preview import distribution
@@ -152,20 +160,29 @@ def _hk_dist(race, field, snap, day, start, params, fit):
     raw = (folder / filename).read_bytes()
     if hashes != [hashlib.sha256(raw).hexdigest()]:
         raise ValueError("logic digest mismatch")
-    horses = json.loads(raw)["horses"]
+    logic = json.loads(raw)
+    horses = logic["horses"]
     ids = sorted(field)
     if set(horses) != set(map(str, ids)) or any(
             _name(horses[str(i)]["horse_name"]) != _name(field[i]["horse_name"]) for i in ids):
         raise ValueError("verified snapshot differs from current runners")
     auto = [horses[str(i)]["python_auto"] for i in ids]
-    if not all(h["scoring_contract_id"] == params["model_id"]
-               and math.isclose(float(h["ability_score"]), float(field[i]["ability_score"]), abs_tol=.005)
+    if not all(math.isclose(float(h["ability_score"]), float(field[i]["ability_score"]), abs_tol=.005)
                for i, h in zip(ids, auto)):
         raise ValueError("model or scores differ")
     version = card_version(race)
     if version and score_key(dict(zip(ids, (h["ability_score_raw"] for h in auto)))) != version["key"]:
         raise ValueError("card and snapshot come from different scoring runs")
+    effective = mp.effective_model_id(logic)
+    params = calibrations.get(effective)
     scores = [float(h["ability_score_raw"]) for h in auto]
+    if params is None:
+        days = calibration_days(effective)
+        if days is not None and days < mp.WARMUP_DAYS:
+            if effective == mp.blended_model_id():
+                return _hk_frozen_dist(field, horses, ids, scores, day, days, fit)
+            raise UncalibratedModel(days, mp.WARMUP_DAYS)
+        raise ValueError("no usable calibration for this model")
     probs = calibrated(ids, scores, params, "hkjc", day)
     if set(probs) != set(ids):
         raise ValueError("model probabilities unavailable")
@@ -179,6 +196,22 @@ def _hk_dist(race, field, snap, day, start, params, fit):
         order = []  # Preserve valid Q/QP probabilities when the triplet ranks cannot be bound.
     return distribution(ids, mp.win_probs(scores, params["beta_win"]),
                         mp.top3_probs(scores, params, "hkjc"), fit, day), order
+
+
+def _hk_frozen_dist(field, horses, ids, scores, day, days, fit):
+    """混合模型未夠暖身：凍結權重獨贏＋折扣 Harville 推組合（唔借純引擎 β）。凍結檔讀唔到 = 校準不足。"""
+    from ticket_preview import distribution
+    try:
+        probs, joint_fit, win, top3 = frozen_hk_probabilities(ids, scores, day, days=days, fit=fit)
+    except _ERRORS:
+        raise UncalibratedModel(days, _mp().WARMUP_DAYS) from None
+    for i in ids:
+        field[i]["model_probability"] = probs[i]
+    try:
+        order = _rank_order(field, horses)
+    except _ERRORS:
+        order = []
+    return distribution(ids, win, top3, joint_fit, day), order
 
 
 def _hk_quotes(doc, number, dist, field):
@@ -360,8 +393,9 @@ def _parlay_leg(race, field, dist, order, start):
     """位置 Q 一膽兩腳，連中彩機率（同一份頭三分佈計）。"""
     from ticket_preview import qp_banker
     banker, legs = qp_banker(dist["QP"], sorted(field))
+    frozen = any((field[n].get("model_probability") or {}).get("basis") == "frozen_weights" for n in field)
     return {"race": int(race["race_number"]), "banker": banker, "legs": legs,
-            "score_source": score_source(race),
+            "score_source": score_source(race), **({"basis": "frozen_weights"} if frozen else {}),
             "start_at": start.isoformat(), "field": [[n, field[n]["horse_name"]] for n in order],
             "qp": [dist["QP"][tuple(sorted((banker, n)))] for n in legs],
             "any": math.fsum(p for k, p in dist["Trifecta"].items() if banker in k and set(legs) & set(k))}
@@ -378,7 +412,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
     meta.pop("parlay_preview", None)
     if region not in ("au", "hkjc"):
         return
-    fit, params, mid, no_fit = None, None, None, "awaiting_fit"
+    fit, calibrations, mid, no_fit = None, {}, None, "awaiting_fit"
     try:
         mid = _mp().model_id(region)
         if region == "hkjc":
@@ -388,14 +422,18 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
             if hk_doc and hk_doc["meeting"][:10] != day:
                 hk_doc = None
             stored = (hk_doc or {}).get("params") or {}
-            live = load_params(region) or {}
-            params = stored or live
-            if (params.get("status") != "ok" or params.get("model_id") != mid
-                    or date.fromisoformat(params["fit_until"]) >= date.fromisoformat(day)):
-                params = None
-            elif live.get("fit_until") == params["fit_until"] and live.get("top2"):
-                params = {**params, "top2": live["top2"]}
-            fit = (hk_doc or {}).get("fit")
+            if not _mp().is_split_calibration(stored):
+                stored = {}  # 分拆之前封嘅：校準同聯合擬合都混住兩個模型
+            for model in _mp().known_model_ids(region):
+                live = load_params(region, model_id=model) or {}
+                params = stored if stored.get("model_id") == model else live
+                if (params.get("status") != "ok" or params.get("model_id") != model
+                        or date.fromisoformat(params["fit_until"]) >= date.fromisoformat(day)):
+                    continue
+                if live.get("fit_until") == params["fit_until"] and live.get("top2"):
+                    params = {**params, "top2": live["top2"]}
+                calibrations[model] = params
+            fit = (hk_doc or {}).get("fit") if stored else None
         else:
             fit = au_fit(next(iter(folders.values())), day)
     except _ERRORS as exc:
@@ -427,7 +465,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                     if Path(folders[analyst]).name[:10] != day:
                         raise ValueError("wrong meeting")
                     model_time = _stamp(snap[1]["created_at"])
-                    dist, hk_ranked = _hk_dist(race, field, snap, day, start, params, fit)
+                    dist, hk_ranked = _hk_dist(race, field, snap, day, start, calibrations, fit)
                 else:
                     if race.get("model_blend"):
                         # 組合折扣參數用純引擎機率擬合，唔可以直接套混合機率：預覽暫停，獨立封存嘅紙上組合照留
@@ -462,6 +500,10 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                 if region == "hkjc":
                     # 頁面只可以照實際評分來源寫：混合冇套用就係原有模型
                     race["ticket_preview"]["score_source"] = score_source(race)
+                    if any((h.get("model_probability") or {}).get("basis") == "frozen_weights"
+                           for h in race["horses"]):
+                        # 組合由凍結權重獨贏推，未為新模型校準：頁面要寫明
+                        race["ticket_preview"]["basis"] = "frozen_weights"
                 if region == "hkjc" and hk_ranked:
                     # A number can be reused for a reserve. Bind the client-side
                     # six-line comparison to the entire verified field in order.
@@ -472,6 +514,11 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                     checked += 1
                     if len(field) >= QP_MIN_RUNNERS:
                         leaders.append(_parlay_leg(race, field, dist, hk_ranked, start))
+            except UncalibratedModel as exc:
+                race.pop("exotic_shadow", None)
+                race["ticket_preview"] = {"unavailable": True, "notice": "insufficient_calibration",
+                                          "calibration_days": exc.days,
+                                          "calibration_days_needed": exc.needed}
             except _ERRORS:
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)
@@ -489,3 +536,5 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                 sources = {leg.get("score_source") for leg in ticket["legs"]}
                 meta["parlay_preview"] = {**ticket, "analyst": analyst,
                                           "score_source": sources.pop() if len(sources) == 1 else None}
+                if any(leg.get("basis") == "frozen_weights" for leg in ticket["legs"]):
+                    meta["parlay_preview"]["basis"] = "frozen_weights"

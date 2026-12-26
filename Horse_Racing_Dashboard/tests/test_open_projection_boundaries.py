@@ -17,6 +17,7 @@ def upgrade(monkeypatch):
     func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_upgrade_open_projections')
     module = types.ModuleType('services.model_prob_display')
     module.race_probabilities = lambda *a, **k: {}
+    module.stale_hkjc_probability = lambda probability: True
     monkeypatch.setitem(sys.modules, 'services.model_prob_display', module)
     ns = {'datetime': datetime, 'math': math, 'copy': copy, 'Path': Path,
           'discover_meetings': lambda: []}
@@ -146,3 +147,40 @@ def test_discovery_failure_does_not_abort_publication(upgrade, capsys):
     upgrade['_upgrade_open_projections'](data, now=0)
     assert 'ticket_preview' not in race
     assert '⚠️' in capsys.readouterr().out
+
+def test_stale_open_race_clears_both_meeting_parlays_on_retry(upgrade):
+    data, race = sample()
+    data['meetings'][0]['parlay_preview'] = {'old': True}
+    data['races']['2099-01-01|Example']['meeting']['parlay_preview'] = {'old': True}
+    upgrade['_upgrade_open_projections'](data, now=0)
+    assert 'parlay_preview' not in data['meetings'][0]
+    assert 'parlay_preview' not in data['races']['2099-01-01|Example']['meeting']
+
+
+def test_revalidated_complete_card_restores_meeting_parlay(upgrade):
+    data, race = sample()
+    candidate = types.SimpleNamespace(date='2099-01-01', venue='Example', region=types.SimpleNamespace(value='hkjc'))
+    upgrade['discover_meetings'] = lambda: [candidate]
+    def attach(_meeting, meta, payload):
+        payload['races_by_analyst']['a'][0]['ticket_preview'] = {
+            'pools': {'Q': {'rows': [{}]}, 'QP': {'rows': [{}]}}, 'fixed': False,
+            'start_at': '1970-01-01T00:16:40+00:00'}
+        meta['parlay_preview'] = {'analyst': 'a', 'verified': True}
+    upgrade['_attach_meeting_context'] = attach
+    upgrade['_upgrade_open_projections'](data, now=0)
+    assert data['meetings'][0]['parlay_preview']['verified']
+    assert data['races']['2099-01-01|Example']['meeting']['parlay_preview']['verified']
+
+
+def test_parlay_not_restored_when_rebuilt_field_changes(upgrade):
+    data, race = sample()
+    candidate = types.SimpleNamespace(date='2099-01-01', venue='Example', region=types.SimpleNamespace(value='hkjc'))
+    upgrade['discover_meetings'] = lambda: [candidate]
+    def attach(_meeting, meta, payload):
+        payload['races_by_analyst']['a'][0]['horses'][0]['rank'] = 2
+        meta['parlay_preview'] = {'analyst': 'a'}
+    upgrade['_attach_meeting_context'] = attach
+    upgrade['_upgrade_open_projections'](data, now=0)
+    assert 'parlay_preview' not in data['meetings'][0]
+    assert 'parlay_preview' not in data['races']['2099-01-01|Example']['meeting']
+    assert race['horses'][0]['rank'] == 1

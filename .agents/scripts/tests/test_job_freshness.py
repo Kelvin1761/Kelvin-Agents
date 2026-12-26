@@ -987,6 +987,26 @@ def test_exotic_shadow_only_expected_after_meeting_and_grace(tmp_path, monkeypat
     assert jf.exotic_shadow_health(now(19), tmp_path)[0] == 'bad'
 
 
+def test_exotic_uncalibrated_model_is_explained_not_hidden(tmp_path, monkeypatch):
+    from zoneinfo import ZoneInfo
+    monkeypatch.setitem(jf.REGISTRY, 'hkjc-wong-choi.prerace', ([], 24))
+    now = datetime(2027, 1, 7, 12, tzinfo=ZoneInfo('Asia/Hong_Kong')).timestamp()
+    meeting = tmp_path / '2027-01-06_HappyValley'
+    meeting.mkdir()
+    note = meeting / jf.EXOTIC_SHADOW_SKIPPED
+    def write(**change):
+        note.write_text(json.dumps({'meeting': meeting.name, 'status': 'insufficient_calibration', 'n_days': 3, **change}))
+        return jf.exotic_shadow_health(now, tmp_path)
+    assert jf.exotic_shadow_health(now, tmp_path)[0] == 'bad'
+    level, text = write()
+    assert level == 'ok' and '3/20' in text
+    for change in ({'n_days': 20}, {'n_days': None}, {'meeting': 'other'}, {'status': 'no_valid_races'}):
+        assert write(**change)[0] == 'bad'
+    write()
+    (meeting / jf.EXOTIC_SHADOW_OUTPUT).write_text('broken')      # 有封印檔就一定要驗，唔可以用原因檔遮住
+    assert jf.exotic_shadow_health(now, tmp_path)[0] == 'bad'
+
+
 def test_exotic_missing_meeting_with_scheduled_run_is_bad(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
     monkeypatch.setattr(jf, 'EXOTIC_ROLLOUT', date(2026, 12, 16))  # 邏輯測試用固定日期
