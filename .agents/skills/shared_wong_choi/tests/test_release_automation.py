@@ -263,7 +263,26 @@ def test_release_waits_for_schedules_before_activation_starts(repo, monkeypatch)
     monkeypatch.setattr(release_activation, "activate_release",
                         lambda *args, **kwargs: order.append("activate") or {"status": "activated"})
     assert release(repo)["schedule_wait"]["still_running"] == []
-    assert order == ["wait", "activate"]
+    assert order == ["wait", "wait", "activate"]
+
+
+def test_a_schedule_starting_during_merge_defers_activation_and_can_resume(repo, monkeypatch):
+    """merge 期間先開工嘅班：唔硬換、唔當失敗，留「已 merge 未啟用」；空咗再跑同一句補做。"""
+    enable(repo)
+    waits = iter([[], ["nba"], [], []])     # merge 前空、merge 後 NBA 開咗工；補跑嗰次前後都空
+    monkeypatch.setattr(release_automation, "_wait_for_schedules", lambda domains, roots: {
+        "waited_seconds": 3600.0, "still_running": next(waits), "unknown_locks": []})
+    calls = []
+    monkeypatch.setattr(release_activation, "activate_release",
+                        lambda *args, **kwargs: calls.append(kwargs["selector"]) or {"status": "activated"})
+    result = release(repo)
+    assert result["status"] == "merged" and result["automation_status"] == "deferred"
+    assert result["activation"] == "deferred" and calls == []
+    assert "nba" in result["error"] and f"--commit {result['commit']}" in result["error"]
+    assert git(repo.parent / "remote.git", "rev-parse", "main") == result["commit"]
+    resumed = release_automation.auto_approve_release(
+        repo, repo.parent / "state", selector=result["commit"], notify=False)
+    assert resumed["automation_status"] == "completed" and calls == [result["commit"]]
 
 
 def test_tennis_price_jobs_have_their_own_locks(tmp_path, monkeypatch):
@@ -295,3 +314,14 @@ def test_an_unreadable_platform_marker_falls_back_to_the_shared_root(tmp_path, m
     (tmp_path / ".wongchoi_data_root").write_text(f"{tmp_path}/all\n", encoding="utf-8")
     assert release_automation._schedule_lock("au", tmp_path) == (
         tmp_path / "all/Wong Choi Horse Race Analysis/AU_Racing/.au_daily_schedule.lock")
+
+
+def test_other_domain_running_defers_activation(tmp_path, monkeypatch):
+    roots = {name: tmp_path for name in ("au", "hkjc", "nba", "tennis")}
+    (tmp_path / ".wongchoi_au_data_root").write_text(str(tmp_path))
+    monkeypatch.setattr(release_automation, "SCHEDULE_WAIT_SECONDS", 0.0)
+    with hold(release_automation._schedule_lock("nba", tmp_path)):
+        result = release_automation._wait_for_schedules(["au"], roots)
+        assert result["still_running"] == ["nba"]
+        with pytest.raises(ReleaseError, match="nba"):
+            release_automation._require_idle(["au"], roots)

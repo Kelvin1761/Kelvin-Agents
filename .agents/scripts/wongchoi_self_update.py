@@ -29,8 +29,9 @@ Telegram 報咗上線，但生產跑緊嘅仍然係舊 code。
   判斷要唔要延後、merge 全部喺同一次揸鎖入面做晒，澳洲 wrapper 都係叫呢度。
 * **其他旺財跑緊班就今次唔換 code（I227）。** 中途 ff，跑緊嗰班之後開嘅
   subprocess 會食到新 code（2026-12-25 澳洲夜班實測撞過）。所以四個旺財（連香港即場賽果班同 NBA Bet Return 班）有任何一個
-  揸住 run 鎖就跳過，用現有版本開工。由第一次跳過計，過咗 12 個鐘就照追，
-  唔會永遠跑舊 code。睇唔到邊把鎖就出聲兼當嗰個旺財冇跑，全部睇唔到就照追，同以前一樣。
+  揸住 run 鎖就跳過，用現有版本開工。最多延後 12 個鐘，之後照換，唔可以無限期
+  跑舊 code（自動發佈 merge 咗但等唔到空檔，就係靠呢度接手換碼）。搵唔到或者讀唔到
+  某把鎖只會出聲、唔計嗰把，唔會令自動更新停咗。
   呢個係減少撞中，唔係完全隔離：查完鎖到換完碼之間先開工嘅班、同埋冇 run 鎖嘅
   中央工作（備份、覆盤），仍然可能遇到換碼。
 
@@ -95,11 +96,11 @@ def busy_domains(root: Path) -> list[str]:
         try:  # 逐把鎖獨立：一把讀唔到，唔可以令已知跑緊嗰班都唔算
             path = _schedule_lock(domain, root)
             if path is None:
-                _warn(f"搵唔到 {domain} 個資料根，唔知佢有冇跑緊 —— 當佢冇跑")
+                _warn(f"搵唔到 {domain} 個資料根，睇唔到佢有冇跑緊")
             elif _lock_is_held(path):
                 busy.append(domain)
         except Exception as exc:  # noqa: BLE001
-            _warn(f"睇唔到 {domain} 有冇跑緊（{type(exc).__name__}: {exc}）—— 當佢冇跑")
+            _warn(f"睇唔到 {domain} 有冇跑緊（{type(exc).__name__}: {exc}）—— 唔計佢")
     return busy
 
 
@@ -169,11 +170,11 @@ def _forget_deferral(root: Path) -> None:
 
 
 def should_defer(root: Path) -> bool:
-    """有班跑緊，而未等夠最長延遲，今次就唔換 code。"""
+    """已知有班跑緊，今次就唔換 code；最多延後 MAX_DEFER_SECONDS，之後照換，唔可以無限期跑舊 code。"""
     try:
         busy = busy_domains(root)
-    except Exception as exc:  # noqa: BLE001 - 睇唔到就照追，同以前一樣
-        _warn(f"睇唔到有冇排程跑緊（{type(exc).__name__}: {exc}）—— 照追最新版本")
+    except Exception as exc:  # noqa: BLE001 - 查唔到就照舊換，唔可以令自動更新停咗
+        _warn(f"睇唔到有冇排程跑緊（{type(exc).__name__}: {exc}）—— 照舊換版")
         return False
     if not busy:
         return False
@@ -185,7 +186,7 @@ def should_defer(root: Path) -> bool:
         _warn(f"{names} 跑緊，但計唔到等咗幾耐（{type(exc).__name__}: {exc}）—— 今次唔換，下次再計")
         return True
     if waited >= MAX_DEFER_SECONDS:
-        _warn(f"{names} 仲跑緊，但新版本等咗 {waited / 3600:.0f} 個鐘，今次照追")
+        _warn(f"{names} 仲跑緊，但新版本已延後咗 {waited / 3600:.0f} 個鐘 —— 照換")
         return False
     print(f"ℹ️ {names} 跑緊，今次用現有版本，費事中途換 code", file=sys.stderr)
     return True
