@@ -1029,3 +1029,57 @@ def test_strict_health_scan_never_treats_symlink_as_empty_or_verified(root, miss
     with pytest.raises(OSError, match="symlink"):
         list(ledger._iter_rows(root, DAY, strict=True))
     assert len(ledger.read_rows(root, DAY)) == int(not missing)
+
+
+def _settlement(player: str, **extra) -> dict:
+    return {"row_type": "settlement", "game_tag": TAG, "player": player, "market": "points",
+            "line": 20, "side": "over", **extra}
+
+
+def _players(root: Path) -> list[str]:
+    return [row["player"] for row in ledger.read_rows(root, DAY)]
+
+
+def test_append_after_a_torn_line_keeps_the_new_row_readable(root):
+    """上次寫到一半死機：半截行自成一行照當壞行，新行要讀得返，舊內容一個 byte 都唔准郁。"""
+    ledger.append_rows(root, DAY, [_settlement("Old")])
+    path = ledger.ledger_path(root, DAY)
+    with path.open("ab") as handle:
+        handle.write(b'{"row_type": "settlement", "pla')
+    before = path.read_bytes()
+    assert ledger.append_rows(root, DAY, [_settlement("New")]) == 1
+    assert path.read_bytes().startswith(before + b"\n")
+    assert _players(root) == ["Old", "New"]
+    with pytest.raises(json.JSONDecodeError):            # 健康檢查照樣報壞行
+        list(ledger._iter_rows(root, DAY, strict=True))
+    after = path.read_bytes()
+    assert ledger.append_rows(root, DAY, [_settlement("New")]) == 0 and path.read_bytes() == after
+
+
+def test_append_after_a_complete_row_without_newline_keeps_both(root):
+    ledger.append_rows(root, DAY, [_settlement("Old")])
+    path = ledger.ledger_path(root, DAY)
+    path.write_bytes(path.read_bytes().rstrip(b"\n"))
+    assert ledger.append_rows(root, DAY, [_settlement("New")]) == 1
+    assert _players(root) == ["Old", "New"]
+    assert len(list(ledger._iter_rows(root, DAY, strict=True))) == 2
+
+
+def test_normal_and_empty_files_get_no_blank_line(root):
+    path = ledger.ledger_path(root, DAY)
+    path.parent.mkdir(parents=True)
+    path.touch()
+    ledger.append_rows(root, DAY, [_settlement("A")])
+    ledger.append_rows(root, DAY, [_settlement("B")])
+    assert path.read_bytes().count(b"\n") == 2 and b"\n\n" not in path.read_bytes()
+
+
+def test_a_write_cut_at_any_byte_never_blocks_later_rows(root):
+    """名有特別字母都一樣：斷喺邊個位，之後照寫照讀得返。"""
+    path = ledger.ledger_path(root, DAY)
+    ledger.append_rows(root, DAY, [_settlement("Nikola Jokić", note="測試")])
+    whole = path.read_bytes()
+    for cut in range(1, len(whole)):
+        path.write_bytes(whole[:cut])
+        assert ledger.append_rows(root, DAY, [_settlement("Luka Dončić")]) == 1
+        assert _players(root)[-1] == "Luka Dončić"
