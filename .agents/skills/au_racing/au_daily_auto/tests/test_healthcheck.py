@@ -238,6 +238,17 @@ class DataQualityTests(unittest.TestCase):
             self.assertEqual(H.local_quality_issues(
                 DAY, root=Path(tmp), require_morning=True), [])
 
+    def test_unopened_market_is_not_a_local_odds_failure(self):
+        """2026-12-27 Newcastle：run 判未開盤，02:30 健康檢查卻報故障。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self._meeting(Path(tmp))
+            (folder / "odds_history.json").write_text("{}", encoding="utf-8")
+            key = f"{DAY}|" + folder.name[len(DAY) + 1:].split(" Race ")[0]
+            check = lambda **kw: "\n".join(H.local_quality_issues(DAY, root=Path(tmp), require_morning=True, **kw))
+            self.assertIn("未有可用 win/place odds", check())
+            self.assertNotIn("odds", check(unopened=[key]))
+            self.assertIn("未有可用 win/place odds", check(unopened=[f"{DAY}|Elsewhere"]))
+
     def test_same_day_initial_analysis_counts_as_current_day_odds(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = self._meeting(Path(tmp), morning=False)

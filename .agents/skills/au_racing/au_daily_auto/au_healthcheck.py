@@ -88,6 +88,14 @@ def live_odds_issues(day: str, *, payload=None) -> list[str]:
 
 
 
+def unopened_markets(day: str, payload) -> list[str]:
+    """成個場次未開盤而其他場次抓價正常（同 run、live_odds_issues 同一個判斷）。"""
+    if payload is None:
+        return []
+    import au_daily_schedule as S
+    return split_unopened_markets(payload, day, started=S.dashboard_odds_unobtainable)[1]
+
+
 def au_venues_today(day: str, *, observation=None) -> set[str] | None:
     """今日應該有邊幾個澳洲馬場（Sportsbet API，curl 得到，唔使瀏覽器）。"""
     try:
@@ -157,7 +165,7 @@ def is_current_day_odds_snapshot(key: str, day: str) -> bool:
 
 
 def local_quality_issues(day: str, *, root: Path | None = None,
-                         require_morning: bool | None = None) -> list[str]:
+                         require_morning: bool | None = None, unopened=()) -> list[str]:
     """Verify real per-race artifacts, provenance and time-appropriate odds freshness."""
     if root is None:
         from wongchoi_paths import AU_RACING
@@ -230,10 +238,13 @@ def local_quality_issues(day: str, *, root: Path | None = None,
         if missing_artifacts:
             issues.append(f"{folder.name}：輸出唔齊（{', '.join(missing_artifacts[:8])}"
                           + ("…" if len(missing_artifacts) > 8 else "") + "）")
-        if missing_odds:
+        # 成個場次未開盤（同 run 共用 odds_quality 判斷）唔當故障，由 quality_issues 出提示
+        not_open = (f"{day}|{re.sub(r' Race .*$', '', folder.name[len(day) + 1:])}" in unopened
+                    and len(missing_odds) == expected)
+        if missing_odds and not not_open:
             issues.append(f"{folder.name}：未有可用 win/place odds "
                           f"R{','.join(map(str, missing_odds))}（來源未提供或抽取未完成）")
-        if stale_odds:
+        if stale_odds and not not_open:
             issues.append(f"{folder.name}：11:00 後仍冇 morning odds "
                           f"R{','.join(map(str, stale_odds))}")
         if missing_going_audit:
@@ -723,13 +734,14 @@ def quality_issues(day: str, *, payload=None) -> tuple[list[str], list[str]]:
     都會令人開始唔信呢條通知。
     """
     odds = live_odds_issues(day) if payload is None else live_odds_issues(day, payload=payload)
-    blocking = local_quality_issues(day) + odds
+    unopened = unopened_markets(day, payload)
+    blocking = local_quality_issues(day, unopened=unopened) + odds
     for critical_step in ("data-contract", "ingest-results"):
         issue = latest_step_issue(critical_step)
         if issue:
             blocking.append(issue)
 
-    advisories: list[str] = []
+    advisories: list[str] = [f"ℹ️ {key.split('|', 1)[-1]}：Sportsbet 未開盤，未有賠率" for key in unopened]
     issue = mirror_issue(day)
     if issue:
         advisories.append(issue)
@@ -1336,6 +1348,9 @@ def check(day: str, *, review_withdrawals=False) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args != ["--recover-killed-evening-only"]:      # 打錯參數唔好當成正式體檢照跑照發訊息
+        print("用法：au_healthcheck.py [--recover-killed-evening-only]（冇參數 = 真跑體檢，會發 Telegram）")
+        return 0 if args[0] in ("-h", "--help") else 2
 
     def notify(text: str):
         try:
