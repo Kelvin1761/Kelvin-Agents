@@ -11,7 +11,7 @@ import warnings
 from dataclasses import asdict, dataclass, field
 
 from nba_availability import classify_injury_status
-from nba_identity import player_name_key
+from nba_identity import player_name_key, roster_player_matches
 from nba_minutes import minutes_ratio, minutes_ratio_m2, minutes_ratio_m3
 from nba_schedule import canonical_team_abbr
 
@@ -59,6 +59,9 @@ class Leg:
     p_ms3: float | None = None   # MS2 formula on p_s3 —— published (Kelvin 2026-12-02)
     minutes_ratio_m2: float | None = None
     pool_persist: float | None = None   # minutes of regulars out last game AND Out at 21:00
+
+    roster_name: str | None = None
+    player_id: str | None = None
 
     p_3pm_bb: float | None = None
     p_3pm_bb_reason: str | None = None
@@ -129,8 +132,7 @@ def _stats(values):
 
 
 def _find(players, name):
-    key = player_name_key(name)
-    matches = [p for p in players if player_name_key(p.get("name", "")) == key]
+    matches = [p for p in players if roster_player_matches(name, p)]
     return matches[0] if len(matches) == 1 else None
 
 
@@ -287,12 +289,13 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
         if stat is None:
             continue
         for name, entry in by_player.items():
-            team = next((t for t in (away, home) if _find(players.get(t, []), name)), None)
+            matching_teams = [t for t in (away, home) if _find(players.get(t, []), name)]
+            team = matching_teams[0] if len(matching_teams) == 1 else None
             if team is None:
                 skipped["unmatched_roster"] = skipped.get("unmatched_roster", 0) + 1
                 continue
             p = _find(players[team], name)
-            level = classify_injury_status(_injury(package.get("injuries"), team, name) or p.get("status"))
+            level = classify_injury_status(_injury(package.get("injuries"), team, p.get("name", "")) or _injury(package.get("injuries"), team, name) or p.get("status"))
             if level == "out":
                 skipped["out"] = skipped.get("out", 0) + 1
                 continue
@@ -346,6 +349,7 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                     gamelog.get("season_log"), stat, line, opp_ctx, season, team, ratio_m3)
                 leg = Leg(
                     player=name, team=team, opponent=opponent, stat=stat, line=line, price=price,
+                    roster_name=p.get("name"), player_id=str(p.get("player_id") or ""),
                     l10=l10, minutes_l10=round(minutes, 1), hit_l10=hit10, hit_l5=_rate(l10[:5], line),
                     hit_l3=_rate(l3, line), avg=round(avg, 2), median=median, l3_avg=round(sum(l3) / len(l3), 2),
                     cov=round(cov, 3), market=1.0 / price,

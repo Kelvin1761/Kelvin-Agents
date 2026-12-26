@@ -17,7 +17,7 @@ from pathlib import Path
 
 from nba_availability import availability_current
 from nba_data_contract import statistics_current
-from nba_identity import player_name_key
+from nba_identity import player_name_key, verified_roster_name, ROSTER_ALIASES
 from nba_sgm_quote import quote_valid
 
 CATEGORY = {"pts": "points", "reb": "rebounds", "ast": "assists", "fg3m": "threes_made"}
@@ -68,7 +68,9 @@ def validate(report_path, odds_path, *, now=None) -> tuple[bool, list[str]]:
             rosters = meta["availability"]["rosters"]
             for combo in combos:
                 for leg in combo["legs"]:
-                    if player_name_key(leg["player"]) not in {player_name_key(n) for n in rosters[leg["team"]]}:
+                    roster_name = (verified_roster_name(leg["player"], leg.get("roster_name", ""), leg.get("player_id"))
+                                   if player_name_key(leg["player"]) in ROSTER_ALIASES else leg["player"])
+                    if not roster_name or player_name_key(roster_name) not in {player_name_key(n) for n in rosters[leg["team"]]}:
                         blocks.append(f"{leg['player']} not on the verified {leg['team']} roster")
     except (KeyError, TypeError, AttributeError) as exc:
         blocks.append(f"availability packet malformed: {type(exc).__name__}")

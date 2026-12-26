@@ -30,7 +30,7 @@ from pathlib import Path
 
 NBA_SKILL_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(NBA_SKILL_DIR))
-from nba_identity import player_name_key
+from nba_identity import player_name_key, leg_box_name, ROSTER_ALIASES
 from nba_schedule import canonical_team_abbr
 
 if sys.stdout.encoding != 'utf-8':
@@ -93,6 +93,30 @@ def get_player_actual(players_list, player_name):
         if other[0].startswith(first) or first.startswith(other[0]):
             surname_matches.append(p)
     return surname_matches[0] if len(surname_matches) == 1 else None
+
+
+
+def get_leg_player_actual(players, leg):
+    """Resolve registered aliases only with their verified roster identity and team.
+
+    Legs without any identity fields (written before identity existed) keep the
+    old name matching (narrowed to the leg's team when it has one), so
+    historical slips settle instead of staying pending forever.
+    """
+    name = leg.get('player')
+    roster_name = leg_box_name(leg)
+    if roster_name is None:
+        return None
+    team = canonical_team_abbr(str(leg.get('team') or ''))
+    if roster_name == name:
+        if player_name_key(name) in ROSTER_ALIASES and team:
+            players = [p for p in players if canonical_team_abbr(str(p.get('team') or '')) == team]
+        return get_player_actual(players, name)
+    if not roster_name or not team:
+        return None
+    matches = [p for p in players if canonical_team_abbr(str(p.get('team') or '')) == team
+               and player_name_key(p.get('name', '')) == player_name_key(roster_name)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def parse_minutes(value):
@@ -187,6 +211,7 @@ def extract_legs_from_report(report_path):
                 continue
             item = {
                 'player': str(leg['player']).strip(),
+                'roster_name': leg.get('roster_name'), 'player_id': leg.get('player_id'), 'team': leg.get('team'),
                 'stat': STAT_LABELS.get(market, market.upper()),
                 'stat_normalized': normalize_stat(market),
                 'line': line,
@@ -212,7 +237,7 @@ def verify_legs(legs, game_result):
     players = game_result.get('players', [])
 
     for leg in legs:
-        player_stats = get_player_actual(players, leg['player'])
+        player_stats = get_leg_player_actual(players, leg)
 
         result = {
             **leg,

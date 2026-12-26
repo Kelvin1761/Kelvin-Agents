@@ -88,6 +88,23 @@ def test_unmatched_leg_never_uses_sportsbet_price():
     assert row['price_book'] == 'Ladbrokes'
 
 
+def test_alias_payload_carries_identity_and_return_slip_settles():
+    """覆核情境：Ron Holland II 入 return 單，要帶身份，否則條腿永遠 pending。"""
+    from nba_engine.slips.settlement import settle
+    l = SimpleNamespace(player='Ron Holland II', team='DET', stat='PTS', line=10, price=1.5,
+                        p_final=.8, roster_name='Ronald Holland II', player_id='4683771')
+    row = bonus._payload([l], {(l.player, 'pts', l.line): .8}, 'Sportsbet', lambda x: x.price)[0]
+    assert (row['roster_name'], row['player_id']) == ('Ronald Holland II', '4683771')
+    raw = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': '2026-12-06', 'games': [{
+        'away': {'team': 'DET'}, 'home': {'team': 'NYK'}, 'status': 'Final',
+        'players': [{'name': 'Ronald Holland II', 'team': 'DET', 'minutes': '22', 'pts': 12}]}]}).encode()
+    evidence = {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest(),
+                'observed_at': '2026-12-07T12:00:00Z'}
+    decision = {'day': '2026-12-07', 'slip_id': 'r', 'kind': 'return',
+                'source': {'game_tag': 'DET_NYK', 'odds': 3.0, 'legs': [row]}}
+    assert settle(decision, evidence, datetime(2026, 12, 8, tzinfo=timezone.utc))['source']['state'] == 'won'
+
+
 def test_three_when_four_impossible_and_missing_prices(tmp_path, monkeypatch):
     snap, lb = fixture_snapshot(tmp_path, monkeypatch, 3)
     result = bonus.select_day('2026-12-07', snap, lb, event_starts={'A_B': datetime(2099, 1, 1, tzinfo=timezone.utc)}, sb_quote=lambda o, l: SimpleNamespace(quote={'status': 'ok', 'decimal_odds': 2.5, 'captured_at': 'now'}), lb_quote=lambda e, c: [None])

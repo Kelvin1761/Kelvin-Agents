@@ -521,6 +521,7 @@ def record_snapshot(
             rows.append({
                 "row_type": row_type, **base, **flags,
                 "player": leg.get("player"), "team": leg.get("team"),
+                "roster_name": leg.get("roster_name"), "player_id": leg.get("player_id"),
                 "market": leg.get("market"), "line": line, "side": leg.get("side") or "over",
                 "price_at_model": price, "odds_captured_at": _iso(model_captured),
                 "p_final": _float(leg.get("p_final")),
@@ -897,7 +898,15 @@ def settle(
     if (target_date, None) in exclusions:
         return {"status": "no_prediction", "candidates": 0, "appended": 0}
     settled = {_row_key(row)[1:] for row in rows if row.get("row_type") == "settlement"}
+    from nba_identity import verified_roster_name
+    from nba_schedule import canonical_team_abbr
+
+    def has_identity(leg):
+        return bool(leg.get("team") and verified_roster_name(
+            leg.get("player") or "", leg.get("roster_name") or "", leg.get("player_id")))
+
     wanted: dict[tuple, dict] = {}
+    identity_conflicts = set()
     for row in rows:
         if _excluded(row, exclusions):
             continue
@@ -911,8 +920,16 @@ def settle(
             if leg.get("market") not in MARKET_KEYS.values() or _float(leg.get("line")) is None:
                 continue
             key = (row.get("game_tag"), leg.get("player"), leg.get("market"), float(leg["line"]), leg.get("side") or "over")
-            if key not in settled:
+            if key in settled:
+                continue
+            previous = wanted.get(key)
+            if previous and has_identity(previous) and has_identity(leg):
+                if canonical_team_abbr(str(previous['team'])) != canonical_team_abbr(str(leg['team'])):
+                    identity_conflicts.add(key)
+            if previous is None or has_identity(leg) or not has_identity(previous):
                 wanted[key] = leg
+    for key in identity_conflicts:
+        wanted[key] = {**wanted[key], 'team': None}
     games = brief.get("games") or []
     if brief.get("index_partial") is True:
         games = []  # An incomplete scoreboard cannot authorize new settlements.
@@ -929,7 +946,7 @@ def settle(
         reason = game_void_reason(game, now=now)
         if not reason and not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", status):
             continue
-        verified = verify_legs([{"player": player, "stat": market, "line": line}], game)[0]
+        verified = verify_legs([{**_leg, "player": player, "stat": market, "line": line}], game)[0]
         if reason:
             verified = {"outcome": "void", "status": "↩️ VOID_GAME", "actual": None}
         cleared = verified.get("cleared")

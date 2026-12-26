@@ -204,10 +204,10 @@ def sidecar_rows(sidecar: dict, report_file: str, analysis_date: str, us_game_da
 
     Field provenance (a field the sidecar does not carry stays None -- never a default):
       combo leg : combo_id, player, team, stat, line, odds (price), predicted_prob (p_final)
-      leg entry : l10_hit_rate (p_l10_base_rate)
+      leg entry : l10_hit_rate and explain L10 statistics
       derived   : implied_prob = 100/odds, edge_pct = predicted - implied (2 dp, as the
                   old reports printed them)
-      NOT in any sidecar (None): l10 hits/total, l10 avg/med/sd, cov_label, raw L10 values
+      Missing or malformed L10 data stays None; cov_label is not supplied.
     """
     references = {(l.get("player"), l.get("market"), _num(l.get("line"))): l
                   for l in sidecar.get("legs") or [] if isinstance(l, dict)}
@@ -223,7 +223,18 @@ def sidecar_rows(sidecar: dict, report_file: str, analysis_date: str, us_game_da
             if line is None:
                 continue
             odds, p_final = _num(leg.get("price")), _num(leg.get("p_final"))
-            l10 = _num(references.get((leg.get("player"), leg.get("market"), line), {}).get("p_l10_base_rate"))
+            reference = references.get((leg.get("player"), leg.get("market"), line), {})
+            l10 = _num(reference.get("p_l10_base_rate"))
+            explain = reference.get("explain") or {}
+            raw = explain.get("l10") if isinstance(explain, dict) else None
+            values = [_num(v) for v in raw] if isinstance(raw, list) and raw else None
+            if values is not None and any(v is None or not math.isfinite(v) for v in values):
+                values = None
+            avg = _num(explain.get("avg")) if isinstance(explain, dict) else None
+            median = _num(explain.get("median")) if isinstance(explain, dict) else None
+            avg = avg if avg is not None and math.isfinite(avg) else None
+            median = median if median is not None and math.isfinite(median) else None
+            sd = math.sqrt(sum((v - sum(values) / len(values)) ** 2 for v in values) / len(values)) if values else None
             implied = round(100 / odds, 2) if odds else None
             predicted = round(p_final * 100, 2) if p_final is not None else None
             rows.append({
@@ -241,13 +252,13 @@ def sidecar_rows(sidecar: dict, report_file: str, analysis_date: str, us_game_da
                 "predicted_prob": predicted,
                 "edge_pct": round(predicted - implied, 2) if predicted is not None and implied is not None else None,
                 "l10_hit_rate": round(l10 * 100, 2) if l10 is not None else None,
-                "l10_hits": None,
-                "l10_total": None,
-                "l10_avg": None,
-                "l10_med": None,
-                "l10_sd": None,
+                "l10_hits": sum(v >= line for v in values) if values else None,
+                "l10_total": len(values) if values else None,
+                "l10_avg": avg,
+                "l10_med": median,
+                "l10_sd": sd,
                 "cov_label": None,
-                "raw_l10_json": None,
+                "raw_l10_json": json.dumps(values) if values else None,
                 "odds_source": odds_source,
                 "model_version": model_version,
                 "source_run_key": analysis_date,

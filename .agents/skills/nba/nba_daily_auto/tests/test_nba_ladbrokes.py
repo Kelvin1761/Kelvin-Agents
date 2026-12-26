@@ -121,6 +121,59 @@ def test_paper_arm_selection_and_write_once(tmp_path):
     assert run()['existing'] == ['WAS_MIA']
 
 
+def test_paper_arm_alias_leg_carries_identity_and_settles(tmp_path):
+    """覆核情境：別名球員入 Ladbrokes BET 單，要帶 roster_name／player_id，結算先對得上。"""
+    import hashlib
+    from dataclasses import dataclass
+    from datetime import datetime, timezone
+    from nba_ladbrokes import paper_arm
+    from nba_engine.slips.settlement import settle
+
+    @dataclass
+    class Leg:
+        player: str
+        team: str
+        stat: str
+        line: float
+        price: float
+        p_final: float
+        roster_name: object = None
+        player_id: object = None
+
+    snapshot = tmp_path / 'snapshot'
+    snapshot.mkdir()
+    def write(path, value):
+        path.write_text(json.dumps(value))
+    write(snapshot / 'manifest.json', {'snapshot_role': 'production'})
+    write(snapshot / 'Sportsbet_Odds_BKN_HOU.json', {'event_start_time': '2026-12-04T01:00:00Z'})
+    write(snapshot / 'nba_game_data_BKN_HOU.json', {'meta': {'season_phase': 'REGULAR'}})
+    rows = [Leg('Cam Johnson', 'BKN', 'PTS', 15, 1.5, .8, 'Cameron Johnson', '3138196'),
+            Leg('Jabari Smith', 'HOU', 'REB', 5, 1.4, .7, 'Jabari Smith Jr.', '4432639')]
+    sidelegs = [{'player': l.player, 'market': {'PTS': 'pts', 'REB': 'reb'}[l.stat], 'line': l.line, 'p_final': l.p_final} for l in rows]
+    write(snapshot / 'Game_BKN_HOU_Full_Analysis.md.market_legs.json', {'legs': sidelegs, 'combos': []})
+    write(tmp_path / 'Ladbrokes_Odds_BKN_HOU.json', {'ladbrokes_event_id': 'event', 'milestones': {
+        'points': {'Cam Johnson': {'15': {'price': 1.7, 'market_id': 'm1', 'entrant_id': 'e1'}}},
+        'rebounds': {'Jabari Smith': {'5': {'price': 1.6, 'market_id': 'm2', 'entrant_id': 'e2'}}}}})
+    result = paper_arm(tmp_path, '2026-12-04', snapshot, build=lambda *_: (rows, {}),
+                       select=lambda legs, phase: (legs, 'c'), quote=lambda event, combos: [2.4])
+    assert result['written'] == ['BKN_HOU']
+    record = json.loads((tmp_path / 'Ladbrokes_SGM_BKN_HOU.json').read_text())
+    assert [(l['roster_name'], l['player_id']) for l in record['legs']] == [
+        ('Cameron Johnson', '3138196'), ('Jabari Smith Jr.', '4432639')]
+
+    brief = {'_version': 'RESULTS_BRIEF_V1', 'date': '2026-12-03', 'games': [{
+        'away': {'team': 'BKN'}, 'home': {'team': 'HOU'}, 'status': 'Final', 'players': [
+            {'name': 'Cameron Johnson', 'team': 'BKN', 'minutes': '31', 'pts': 18},
+            {'name': 'Jabari Smith Jr.', 'team': 'HOU', 'minutes': '30', 'reb': 7}]}]}
+    raw = json.dumps(brief).encode()
+    evidence = {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest(),
+                'observed_at': '2026-12-04T12:00:00Z'}
+    decision = {'day': '2026-12-04', 'slip_id': 'lb', 'kind': 'sgm',
+                'source': {'game_tag': 'BKN_HOU', 'odds': record['odds'], 'legs': record['legs']}}
+    out = settle(decision, evidence, datetime(2026, 12, 5, tzinfo=timezone.utc))['source']
+    assert out['state'] == 'won' and [l['actual'] for l in out['legs']] == [18, 7]
+
+
 def test_scheduler_ladbrokes_failure_is_isolated(tmp_path, monkeypatch):
     import nba_daily_schedule as schedule
     monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)   # 呢度測真 launch 路徑（Popen 已 mock）

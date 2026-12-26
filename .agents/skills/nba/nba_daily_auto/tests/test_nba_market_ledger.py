@@ -1029,3 +1029,48 @@ def test_strict_health_scan_never_treats_symlink_as_empty_or_verified(root, miss
     with pytest.raises(OSError, match="symlink"):
         list(ledger._iter_rows(root, DAY, strict=True))
     assert len(ledger.read_rows(root, DAY)) == int(not missing)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_alias_identity_survives_duplicate_research_rows(root, tmp_path, reverse):
+    leg = {'player': 'Jabari Smith', 'team': 'BOS', 'roster_name': 'Jabari Smith Jr.',
+           'player_id': '4432639', 'market': 'pts', 'line': 10, 'side': 'over'}
+    incomplete = {k: v for k, v in leg.items() if k not in ('roster_name', 'player_id')}
+    base = {'target_date': DAY, 'game_tag': TAG}
+    rows = [{**base, **leg, 'row_type': 'model_obs'},
+            {**base, 'row_type': 'sgm_value_obs', 'pair_id': 'p', 'legs': [incomplete]}]
+    ledger.append_rows(root, DAY, rows[::-1] if reverse else rows)
+    path = _brief(tmp_path / 'brief.json')
+    brief = json.loads(path.read_text())
+    brief['games'][0]['players'] = [{'name': 'Jabari Smith Jr.', 'team': 'BOS', 'minutes': '30', 'pts': 20}]
+    path.write_text(json.dumps(brief))
+    assert ledger.settle(DAY, path, root=root)['appended'] >= 1
+    assert any(r.get('player') == 'Jabari Smith' and r.get('outcome') == 'hit'
+               for r in ledger.read_rows(root, DAY) if r['row_type'] == 'settlement')
+    assert ledger.settle(DAY, path, root=root)['appended'] == 0
+
+
+def test_sgm_value_preserves_player_identity(monkeypatch):
+    from types import SimpleNamespace
+    import nba_sgm_value
+    legs = [SimpleNamespace(player=p, team='HOU', stat='PTS', line=10, p_final=.7,
+             probability_model_id='test', roster_name=n, player_id=i)
+            for p, n, i in [('Jabari Smith', 'Jabari Smith Jr.', '4432639'), ('Other Player', 'Other Player', '2')]]
+    monkeypatch.setattr(nba_sgm_value, 'c_selection_and_pool', lambda *_: (legs, 'test', legs))
+    rows = nba_sgm_value.pair_rows({}, legs, target_date=DAY, game_tag=TAG, snapshot_id='s',
+                                   model_commit='m', quote=lambda *_: SimpleNamespace(quote={'status': 'ok'}))
+    assert rows[0]['legs'][0]['roster_name'] == 'Jabari Smith Jr.'
+    assert rows[0]['legs'][0]['player_id'] == '4432639'
+
+
+def test_conflicting_verified_alias_teams_stay_unsettled(root, tmp_path):
+    leg = {'player': 'Jabari Smith', 'team': 'BOS', 'roster_name': 'Jabari Smith Jr.',
+           'player_id': '4432639', 'market': 'pts', 'line': 10, 'side': 'over'}
+    base = {'target_date': DAY, 'game_tag': TAG}
+    ledger.append_rows(root, DAY, [{**base, **leg, 'row_type': 'model_obs'},
+        {**base, 'row_type': 'sgm_value_obs', 'pair_id': 'p', 'legs': [{**leg, 'team': 'LAL'}]}])
+    path = _brief(tmp_path / 'brief.json')
+    brief = json.loads(path.read_text())
+    brief['games'][0]['players'] = [{'name': 'Jabari Smith Jr.', 'team': 'BOS', 'minutes': '30', 'pts': 20}]
+    path.write_text(json.dumps(brief))
+    assert ledger.settle(DAY, path, root=root)['appended'] == 0
