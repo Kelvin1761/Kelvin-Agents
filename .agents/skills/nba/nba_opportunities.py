@@ -5,10 +5,9 @@ import json
 import math
 import os
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
-from nba_schedule import canonical_team_abbr
+from nba_schedule import canonical_team_abbr, history_cutoff_day
 
 CONTRACT = 'nba-opportunities/v2'   # v2: no stats.nba.com capture (EXP-20261101-60)
 CACHE_SECONDS = 1800
@@ -93,7 +92,7 @@ def verified_row(bundle, name, *, tip, season, cutoff, player_id=None, team_id=N
     captured, start = at(source.get('captured_at')), at(tip)
     try:
         historical_day = datetime.strptime(cutoff, '%m/%d/%Y').date()
-        prior = bool(start and historical_day < start.astimezone(ZoneInfo('America/New_York')).date())
+        prior = bool(start and historical_day < history_cutoff_day(start))
     except (ValueError, TypeError):
         prior = False
     reason = ('history_not_prior_to_event' if not prior else
@@ -155,7 +154,7 @@ def build_features(player, team, opponent_id, bundle, *, tip, season, cutoff, op
         except (ValueError, TypeError):
             dates.append(None)
     event = at(tip)
-    event_day = event.astimezone(ZoneInfo('America/New_York')).date() if event else None
+    event_day = history_cutoff_day(event) if event else None
     history_verified = (bool(dates) and len(dates) == len(gl.get('MIN') or []) and event_day
                         and all(day is not None and day < event_day for day in dates))
     stats = {}
