@@ -68,6 +68,9 @@ def test_full_gate_runs_central_tests_and_propagates_failure(tmp_path, central_f
     root = tmp_path / "gate"
     root.mkdir()
     (root / "tennis-wong-choi").mkdir()
+    heavy = root / ".agents/skills/shared_wong_choi/tests"
+    heavy.mkdir(parents=True)
+    (heavy / "test_research_stub.py").touch()          # 搵唔到 heavy 測試檔 = 當失敗
     runner = root / "run_tests.sh"
     runner.write_bytes((REPO_ROOT / "run_tests.sh").read_bytes())
     calls = root / "calls.jsonl"

@@ -74,7 +74,7 @@ for src in "${SOURCES[@]}"; do
     echo "  ✅ $(du -sh "$DEST/$name" 2>/dev/null | cut -f1)（⚠️ $(printf '%s\n' "$vanished" | grep -c .) 個檔中途消失，已跳過）："
     printf '%s\n' "$vanished" | sed 's/.*file has vanished: /      /'
   else
-    echo "  ❌ 失敗（rsync exit $rc）"; STATUS=1
+    echo "  ❌ 失敗（rsync exit ${rc}）"; STATUS=1
   fi
 done
 

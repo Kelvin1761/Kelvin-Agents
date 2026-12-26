@@ -1,3 +1,4 @@
+# ruff: noqa: F811 — pytest 共用夾具要同名參數
 import json
 
 from test_result_consensus import db  # noqa: F401 — 共用夾具
