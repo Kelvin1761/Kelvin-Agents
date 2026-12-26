@@ -703,7 +703,7 @@ def parse_formguide_for_horse(fg_text: str, horse_num: int, horse_name: str,
         # Determine finish position
         finish_from_result = None
         if result_line and hn_clean:
-            for pos_m in re.finditer(r'(\d+)-(.+?)\s*\(', result_line):
+            for pos_m in re.finditer(r'(\d+)-([^,()]+?)\s*\(', result_line):
                 name_in_result = pos_m.group(2).strip()
                 if hn_clean.lower()[:6] in name_in_result.lower() or \
                    name_in_result.lower()[:6] in hn_clean.lower():
@@ -1000,7 +1000,7 @@ def compute_form_lines_via_api(entries: list[dict], max_races: int = 5) -> dict:
             
         # Parse '1-Perfect Night (57kg), 2-Angling Angel...'
         pos_map = {}
-        for pos_m in re.finditer(r'(\d+)-([^(]+)\s*\(', result_line):
+        for pos_m in re.finditer(r'(\d+)-([^,(]+)\s*\(', result_line):
             pos_int = int(pos_m.group(1))
             horse_name = pos_m.group(2).strip()
             pos_map[pos_int] = horse_name

@@ -170,7 +170,8 @@ def test_checkpoint_only_on_new_parse_not_each_subsequent_hit(tmp_path):
 
 def test_header_only_and_runner_slices_preserve_dated_runs():
     import claw_sportsbet_form as form
-    run = ('Finished 3/11 0.42L $11,700 (of $130,000), Jockey E Pozman, '
+    run = ('Coffs Harbour ( Soft 5 ) 07/08/2026 Race 6 1200m BM72 '
+           'Finished 3/11 0.42L $11,700 (of $130,000), Jockey E Pozman, '
            'Barrier 6, Weight 57kg 4.50')
     page = 'Coffs Harbour Race 6\nTrack: Soft 5\nExample\n(3)\nT\n' + run + '\nEnd'
     full = form.parse_race(page)
