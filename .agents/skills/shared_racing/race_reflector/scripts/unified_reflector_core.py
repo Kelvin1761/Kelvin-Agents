@@ -423,7 +423,14 @@ def resolve_meeting_dir(platform: str, meeting_ref: str | None = None, meeting_d
 def infer_hkjc_date_and_venue(meeting_dir: Path, results_url: str | None) -> tuple[str, str]:
     parsed = urlparse(results_url or "")
     query = parse_qs(parsed.query)
-    race_date = query.get("RaceDate", [""])[0].replace("/", "-")
+    dates = [value.replace("/", "-") for key, values in query.items()
+             if key.casefold() == "racedate" for value in values]
+    if len(set(dates)) > 1:
+        raise SystemExit("❌ URL 包含互相矛盾的賽事日期")
+    race_date = dates[0] if dates else ""
+    folder_date = meeting_dir.name[:10]
+    if race_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", folder_date) and race_date != folder_date:
+        raise SystemExit(f"❌ URL 日期 {race_date} 與資料夾日期 {folder_date} 不符")
     if not race_date and len(meeting_dir.name) >= 10:
         race_date = meeting_dir.name[:10]
 
@@ -449,14 +456,36 @@ def find_existing_results_file(platform: str, meeting_dir: Path) -> Path | None:
         return md_candidates[0] if md_candidates else None
 
     local_candidates = sorted(meeting_dir.glob("*全日賽果.json"))
+    if len(local_candidates) > 1:
+        raise RuntimeError(f"多份 HKJC 賽果，拒絕選擇: {local_candidates}")
     if local_candidates:
+        validate_hkjc_results_date(meeting_dir, local_candidates[0])
         return local_candidates[0]
 
     hkjc = _import_hkjc_review()
-    return hkjc["find_meeting_results_file"](meeting_dir, hkjc["get_season_results_roots"]())
+    result = hkjc["find_meeting_results_file"](meeting_dir, hkjc["get_season_results_roots"]())
+    if result:
+        validate_hkjc_results_date(meeting_dir, result)
+    return result
+
+
+def validate_hkjc_results_date(meeting_dir: Path, path: Path) -> None:
+    expected = meeting_dir.name[:10]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", expected):
+        return
+    filename_date = re.match(r"\d{4}-\d{2}-\d{2}", path.name)
+    if filename_date and filename_date.group() != expected:
+        raise RuntimeError(f"賽果檔日期與資料夾不符: {path}")
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for race in payload.values():
+            if isinstance(race, dict) and race.get("racedate") and str(race["racedate"]).replace("/", "-") != expected:
+                raise RuntimeError(f"賽果內容日期與資料夾不符: {path}")
 
 
 def ensure_results_file(platform: str, meeting_dir: Path, results_url: str | None, force_extract: bool = False) -> Path:
+    if platform == "hkjc" and results_url:
+        infer_hkjc_date_and_venue(meeting_dir, results_url)
     if not force_extract:
         existing = find_existing_results_file(platform, meeting_dir)
         if existing and existing.exists():
@@ -1650,6 +1679,10 @@ def run_unified_reflector(
         results_url,
         force_extract=force_extract,
     )
+    if platform == "hkjc":
+        if results_url:
+            infer_hkjc_date_and_venue(resolved_meeting_dir, results_url)
+        validate_hkjc_results_date(resolved_meeting_dir, resolved_results_file)
 
     print(f"✅ Using meeting dir: {resolved_meeting_dir}")
     print(f"✅ Using results file: {resolved_results_file}")

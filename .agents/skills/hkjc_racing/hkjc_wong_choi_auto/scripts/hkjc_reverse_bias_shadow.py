@@ -70,6 +70,14 @@ def _atomic_json(path: Path, payload: dict) -> None:
     os.replace(temp, path)
 
 
+def _race_starts(meeting_dir: Path) -> dict:
+    daily = PROJECT_ROOT / '.agents/skills/hkjc_racing/hkjc_daily_auto'
+    if str(daily) not in sys.path:
+        sys.path.insert(0, str(daily))
+    from hkjc_live_results import race_starts
+    return race_starts(meeting_dir)
+
+
 def _surface_key(context: dict) -> str:
     venue = " ".join(
         str(context.get(key) or "")
@@ -286,8 +294,12 @@ def build_snapshot(meeting_dir: Path, results_path: Path) -> dict:
         raise ValueError(f"no scored Race_*_Logic.json in {meeting_dir}")
     results = load_results(results_path)
     prefix = completed_prefix(results, logic)
+    starts = _race_starts(meeting_dir)
+    now = datetime.now().astimezone()
     targets = []
     for race_no in sorted(logic):
+        if race_no not in starts or now >= starts[race_no]:
+            continue
         if race_no <= last_completed(prefix):      # 已跑或已取消，唔做目標
             continue
         bias = prior_bias(
@@ -348,12 +360,11 @@ def persist_snapshot(snapshot: dict, snapshot_dir: Path) -> tuple[Path | None, b
 
 
 def _find_results(meeting_dir: Path) -> Path | None:
-    candidates = sorted(
-        [*meeting_dir.glob("*全日賽果.json"), *meeting_dir.glob("full_day_results.json")],
-        key=lambda path: (path.stat().st_mtime, path.name),
-        reverse=True,
-    )
-    return candidates[0] if candidates else None
+    core_dir = PROJECT_ROOT / '.agents/skills/shared_racing/race_reflector/scripts'
+    if str(core_dir) not in sys.path:
+        sys.path.insert(0, str(core_dir))
+    from unified_reflector_core import find_existing_results_file
+    return find_existing_results_file('hkjc', meeting_dir)
 
 
 def _metric(top4: list[int], actual: dict[int, int]) -> dict:
@@ -365,7 +376,13 @@ def _metric(top4: list[int], actual: dict[int, int]) -> dict:
 
 
 def settle(meeting_dir: Path, results_path: Path, snapshot_dir: Path) -> dict:
+    core_dir = PROJECT_ROOT / '.agents/skills/shared_racing/race_reflector/scripts'
+    if str(core_dir) not in sys.path:
+        sys.path.insert(0, str(core_dir))
+    from unified_reflector_core import validate_hkjc_results_date
+    validate_hkjc_results_date(meeting_dir, results_path)
     results = load_results(results_path)
+    starts = _race_starts(meeting_dir)
     snapshots = []
     for path in sorted(snapshot_dir.glob("reverse_bias_after_R*.json")):
         try:
@@ -374,10 +391,16 @@ def settle(meeting_dir: Path, results_path: Path, snapshot_dir: Path) -> dict:
             continue
         if payload.get("contract_version") != CONTRACT_VERSION:
             continue
+        try:
+            created = datetime.fromisoformat(payload['created_at'])
+            if created.tzinfo is None or created.utcoffset() is None:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
         completed = max(payload.get("completed_prefix") or [0])
         for target in payload.get("targets") or []:
             race_no = _int(target.get("race_number"))
-            if race_no and race_no > completed:
+            if race_no and race_no > completed and race_no in starts and created < starts[race_no]:
                 snapshots.append((race_no, completed, payload, target, path))
     latest: dict[int, tuple] = {}
     for item in snapshots:

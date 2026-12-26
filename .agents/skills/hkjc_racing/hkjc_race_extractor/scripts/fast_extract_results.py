@@ -276,26 +276,52 @@ def extract_race_data(racedate, race_no, venue, *, evidence_dir=None):
         print(f"Error extracting Race {race_no}: {e}", flush=True)
         return None
 
-def extract_meeting(date, venue, fetch=None, max_races=12, pause=0.5):
-    """逐場抓到冇呢場為止。
+def meeting_race_count(meeting_dir, date):
+    readiness = json.loads((meeting_dir / 'Extraction_Readiness.json').read_text(encoding='utf-8'))
+    numbers = [int(row['race']) for row in readiness['races']]
+    if (readiness.get('meeting_date', '').replace('/', '-') != date.replace('/', '-')
+            or not 1 <= len(numbers) <= 14 or len(numbers) != readiness['expected_races']
+            or sorted(numbers) != list(range(1, len(numbers) + 1))):
+        raise ValueError('無法確認官方賽事清單')
+    for path in meeting_dir.glob('Race_*_Logic.json'):
+        match = re.fullmatch(r'Race_(\d+)_Logic\.json', path.name)
+        if match and int(match.group(1)) not in numbers:
+            raise ValueError(f'賽事清單缺少 {path.name}')
+    return len(numbers)
 
-    `fetch` 回 None = 頁面冇呢場（全日完咗）→ 停；回咗場但 `results` 係空 = 呢場取消／冇賽果
-    → 跳過、繼續抓下一場。以前一見空就 break：2026-11-14 沙田 R6 取消，R7–R11 有跑但全部冇抓，
-    覆盤、賽果庫、forward 測試全部少咗五場（2026-11-20 發現）。"""
+
+def extract_meeting(date, venue, fetch=None, max_races=12, pause=0.5):
+    """抓已知場數；失敗時繼續嘗試其餘場次，但不交付部分賽果。"""
     fetch = fetch or extract_race_data
+    daily = Path(__file__).resolve().parents[2] / 'hkjc_daily_auto'
+    if str(daily) not in sys.path:
+        sys.path.insert(0, str(daily))
+    from hkjc_result_position import result_position
     all_races = {}
+    failed = []
     for i in range(1, max_races + 1):
         print(f"Extracting Race {i}...", flush=True)
         data = fetch(date, i, venue)
-        if data is None:
-            break
+        if data is None or not any(result_position(row.get('pos')) for row in data.get('results', [])):
+            failed.append(i)
+            continue
         if data.get('results'):
             all_races[str(i)] = data
-        else:
-            print(f"⚠️ Race {i} 冇賽果（取消？），跳過繼續抓下一場", flush=True)
         if pause:
             time.sleep(pause)
+    if failed:
+        raise RuntimeError(f"賽果未齊，抽取失敗場次: {failed}")
     return all_races
+
+
+def extract_partial(date, venue, fetch=None, max_races=12):
+    """Cannot safely infer a completed prefix from an unverified missing page."""
+    fetch = fetch or extract_race_data
+    for number in range(1, max_races + 1):
+        race = fetch(date, number, venue)
+        if race is None or not race.get('results'):
+            raise RuntimeError(f'賽中 R{number} 未能確認狀態，拒絕交付部分賽果')
+    raise RuntimeError('賽中賽果缺少可信場數及開跑時間，拒絕交付')
 
 
 if __name__ == '__main__':
@@ -309,10 +335,27 @@ if __name__ == '__main__':
     ven = sys.argv[3] if len(sys.argv) > 3 else "Unknown"
 
     from functools import partial
-    all_races = extract_meeting(date, ven, fetch=partial(extract_race_data, evidence_dir=Path(out).parent))
+    if len(sys.argv) > 4 and sys.argv[4] == "--partial":
+        extract_partial(date, ven)
+    meeting_dir = Path(out).parent
+    try:
+        count = meeting_race_count(meeting_dir, date)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"❌ 無法確認全日場數，拒絕寫入不完整賽果: {exc}")
+    if Path(out).exists():
+        raise SystemExit("❌ 賽果檔已存在，拒絕覆寫歷史紀錄")
+    all_races = extract_meeting(date, ven, fetch=partial(extract_race_data, evidence_dir=meeting_dir),
+                                max_races=count)
 
     if all_races:
         if os.path.dirname(out): os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out, 'w', encoding='utf-8') as f:
-            json.dump(all_races, f, ensure_ascii=False, indent=2)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=meeting_dir, delete=False) as f:
+            temp = Path(f.name)
+            try:
+                json.dump(all_races, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+                os.link(temp, out)
+            finally:
+                temp.unlink(missing_ok=True)
         print(f"✅ Extracted {len(all_races)} races to {out}")

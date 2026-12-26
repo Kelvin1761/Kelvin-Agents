@@ -105,10 +105,14 @@ def _prerace_snapshot(meeting_dir: Path) -> tuple[Path, dict[str, Any]]:
 
 
 def _results_file(meeting_dir: Path) -> Path:
-    files = sorted(meeting_dir.glob("*全日賽果.json"))
-    if not files:
+    core_dir = SHARED_RACING / "race_reflector" / "scripts"
+    if str(core_dir) not in sys.path:
+        sys.path.insert(0, str(core_dir))
+    import unified_reflector_core as core
+    result = core.find_existing_results_file("hkjc", meeting_dir)
+    if result is None:
         raise RuntimeError("official results file missing")
-    return files[-1]
+    return result
 
 
 def _load_results(path: Path) -> dict[str, dict[int, int]]:

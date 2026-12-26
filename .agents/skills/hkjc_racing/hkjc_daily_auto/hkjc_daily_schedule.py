@@ -2135,6 +2135,7 @@ def run_intraday(
                     meeting_date.isoformat(),
                     str(results_path),
                     venue_zh,
+                    "--partial",
                 ],
                 timeout=600,
             )

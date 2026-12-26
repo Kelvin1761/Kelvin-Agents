@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import pytest
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -7,6 +9,13 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "hkjc_reverse_bias_sh
 SPEC = importlib.util.spec_from_file_location("hkjc_reverse_bias_shadow", SCRIPT)
 shadow = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(shadow)
+
+
+@pytest.fixture(autouse=True)
+def future_starts(monkeypatch):
+    monkeypatch.setattr(shadow, '_race_starts', lambda _: {
+        n: datetime(2099, 1, 1, tzinfo=timezone.utc) for n in range(1, 5)
+    })
 
 
 def _logic(race_no: int) -> dict:
@@ -160,3 +169,47 @@ def test_cancelled_race_is_skipped_and_later_finished_races_are_not_targets():
     results = {r: {} for r in (1, 2, 3, 4, 5, 7)}
     prefix = shadow.completed_prefix(results, logic)
     assert prefix == [1, 2, 3, 4, 5, 7] and shadow.last_completed(prefix) == 7
+
+
+def test_find_results_matches_formal_resolver(tmp_path):
+    import os
+    meeting = tmp_path / '2026-12-26_ShaTin'
+    meeting.mkdir()
+    correct = meeting / '2026-12-26_ShaTin_全日賽果.json'
+    correct.write_text('{"1":{"racedate":"2026-12-26"}}')
+    wrong = meeting / 'full_day_results.json'
+    wrong.write_text('{"1":{"racedate":"2026-12-20"}}')
+    os.utime(wrong, (correct.stat().st_mtime + 10, correct.stat().st_mtime + 10))
+    assert shadow._find_results(meeting) == correct
+
+
+def test_explicit_results_date_mismatch_rejected(tmp_path):
+    import pytest
+    meeting = _meeting(tmp_path)
+    results = tmp_path / 'full.json'
+    results.write_text(json.dumps({'1': {**_race(1, (1, 2, 3)), 'racedate': '2026-10-06'}}))
+    with pytest.raises(RuntimeError, match='日期'):
+        shadow.settle(meeting, results, tmp_path / 'snapshots')
+
+
+def test_late_snapshot_not_settled(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    meeting = _meeting(tmp_path)
+    results = tmp_path / 'full.json'
+    results.write_text(json.dumps({'3': _race(3, (1, 2, 3))}))
+    snapshots = tmp_path / 'snapshots'
+    snapshots.mkdir()
+    (snapshots / 'reverse_bias_after_R2_test.json').write_text(json.dumps({
+        'contract_version': shadow.CONTRACT_VERSION, 'snapshot_id': 'late',
+        'created_at': '2026-10-08T00:00:00+00:00', 'completed_prefix': [1, 2],
+        'targets': [{'race_number': 3, 'candidate_applied': True}]}))
+    monkeypatch.setattr(shadow, '_race_starts', lambda _: {3: datetime(2026, 10, 7, tzinfo=timezone.utc)}, raising=False)
+    assert not shadow.settle(meeting, results, snapshots)['active_records']
+
+
+def test_started_races_are_not_snapshot_targets(tmp_path, monkeypatch):
+    meeting = _meeting(tmp_path)
+    results = tmp_path / 'partial.json'
+    results.write_text(json.dumps({'1': _race(1, (8, 7, 6)), '2': _race(2, (8, 7, 6))}))
+    monkeypatch.setattr(shadow, '_race_starts', lambda _: {n: datetime(2000, 1, 1, tzinfo=timezone.utc) for n in range(1, 5)})
+    assert shadow.build_snapshot(meeting, results)['targets'] == []

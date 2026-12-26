@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import sys
 from pathlib import Path
 
 from hkjc_results_db import (
@@ -10,6 +11,7 @@ from hkjc_results_db import (
     ensure_results_database_dirs,
     get_analysis_archive_root,
     get_results_database_root,
+    copy_results_exclusive,
 )
 
 
@@ -29,6 +31,15 @@ def sync_meeting_results(meeting_dir: Path, dry_run: bool = False) -> list[tuple
     if len(date_text) != 10:
         return copied
 
+    core_dir = Path(__file__).resolve().parents[3] / "shared_racing" / "race_reflector" / "scripts"
+    if str(core_dir) not in sys.path:
+        sys.path.insert(0, str(core_dir))
+    from unified_reflector_core import find_existing_results_file, validate_hkjc_results_date
+    if list(meeting_dir.glob("*全日賽果.json")):
+        find_existing_results_file("hkjc", meeting_dir)
+    for source in meeting_dir.glob("*全日賽果.*"):
+        validate_hkjc_results_date(meeting_dir, source)
+
     db_dirs = ensure_results_database_dirs()
     season_dir = db_dirs["root"] / infer_season_bucket(date_text) / date_text
     season_dir.mkdir(parents=True, exist_ok=True)
@@ -44,7 +55,7 @@ def sync_meeting_results(meeting_dir: Path, dry_run: bool = False) -> list[tuple
             dest = season_dir / source.name.replace("沙田", "ShaTin").replace("跑馬地", "HappyValley")
         copied.append((source, dest))
         if not dry_run:
-            shutil.copy2(source, dest)
+            copy_results_exclusive(source, dest)
     return copied
 
 

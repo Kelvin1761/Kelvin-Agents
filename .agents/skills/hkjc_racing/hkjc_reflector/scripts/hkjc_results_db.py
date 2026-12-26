@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import shutil
 import re
+import os
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -145,6 +147,26 @@ MEETING_RESULTS_GLOB = "*全日賽果.json"
 CANONICAL_RESULTS_NAME = "full_day_results.json"
 
 
+def copy_results_exclusive(source: Path, target: Path) -> bool:
+    """Publish complete bytes without replacing any existing historical file."""
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            with source.open('rb') as input_file:
+                shutil.copyfileobj(input_file, output)
+            output.flush()
+            os.fsync(output.fileno())
+            try:
+                os.link(temp, target)
+                return True
+            except FileExistsError:
+                if temp.read_bytes() != target.read_bytes():
+                    raise RuntimeError(f'賽果資料庫已有不同歷史檔，拒絕覆寫: {target}')
+                return False
+        finally:
+            temp.unlink(missing_ok=True)
+
+
 def sync_meeting_results(meeting_dir: Path, *, overwrite: bool = False) -> dict:
     """Copy one meeting's extracted results into the canonical results database.
 
@@ -173,9 +195,7 @@ def sync_meeting_results(meeting_dir: Path, *, overwrite: bool = False) -> dict:
     # (EXP-20261110-07: 350 races, 2026-05 onward).
     copied = 0
     target = target_dir / CANONICAL_RESULTS_NAME
-    if overwrite or not target.exists():
-        shutil.copy2(source, target)
-        copied = 1
+    copied = int(copy_results_exclusive(source, target))
     return {"status": "ok" if copied else "already_present",
             "meeting": meeting_dir.name, "date": meeting_date,
             "season": season_folder_name(meeting_date),
