@@ -16,6 +16,7 @@ import unicodedata
 import io
 import math
 import re
+import fcntl
 import json
 import subprocess
 import sys
@@ -884,7 +885,7 @@ def open_machine(args, call, session, gpu_list, gpu_503, runner):
             if gpu != 'T4':
                 high_attempts += 1
             proc = call(new_cmd, capture_output=True, text=True, timeout=new_timeout)
-            is_503 = bool(proc.returncode and '503' in ((proc.stderr or '') + (proc.stdout or '')))
+            is_503 = bool(proc.returncode and re.search(r'\bHTTP\s+503\b', (proc.stderr or '') + (proc.stdout or ''), re.I))
             if not is_503:
                 break
             if attempt < max_tries - 1 and runner is None:
@@ -1129,7 +1130,7 @@ def _run_job(args, temp, runner):
         return colab_detached.start(
             args, runner, session=session, gpu_list=gpu_list, wrapper=wrapper, outputs=outputs,
             steps=[cmd for cmd in commands if cmd[1] in ('upload', 'install')],
-            content={'script': script['sha256'], 'inputs': [[Path(x['path']).name, x['sha256']] for x in direct_inputs],
+            content={'script': [Path(script['path']).name, script['sha256']], 'inputs': [[Path(x['path']).name, x['sha256']] for x in direct_inputs],
                      'archives': [[Path(x[0]['path']).name, x[1], colab_detached.archive_digest(x[0]['path'])] for x in archives],
                      'pip': args.pip, 'workdir': args.workdir},
             record={'title': args.title, 'script': script, 'git_sha': git_sha, 'dirty': dirty,
@@ -1209,8 +1210,22 @@ def append_ledger(record):
     ledger = delegate.control_root() / 'colab_jobs.jsonl'
     ledger.parent.mkdir(parents=True, exist_ok=True)
     record = {**record, **store_inputs(ledger.parent, record['session_name'], record['inputs'])}
-    with ledger.open('a', encoding='utf-8') as f:
+    with ledger.open('a+', encoding='utf-8') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if record.get('detached_attempt'):
+            f.seek(0)
+            for number, line in enumerate(f, 1):
+                try:
+                    entry = json.loads(line)
+                    if not isinstance(entry, dict):
+                        raise ValueError('not an object')
+                except ValueError as exc:
+                    raise OSError(f'帳簿第 {number} 行損壞，請先修復') from exc
+                if entry.get('detached_attempt') == record['detached_attempt']:
+                    return
         f.write(json.dumps(record, ensure_ascii=False) + '\n')
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def store_inputs(control, session, inputs):

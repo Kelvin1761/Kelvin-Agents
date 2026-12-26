@@ -282,6 +282,8 @@ def test_offline_is_not_failure(tmp_path, cloud, capsys):
 def test_reclaimed_machine_fails_without_relaunch(tmp_path, cloud):
     assert job.run_job(make(tmp_path, SLOW, wait_seconds=0), cloud) == cd.PENDING
     cloud.reclaim()
+    assert resume(cloud, 0) == cd.PENDING
+    time.sleep(FAST['CONFIRM_SECONDS'])
     assert resume(cloud, 0) == cd.FAILED
     assert '收返' in ledger(tmp_path)[0]['error']
     assert len(cloud.calls('new')) == 1 and state(tmp_path)['phase'] == 'closed'
@@ -432,6 +434,8 @@ def test_results_already_verified_survive_a_reclaimed_machine(tmp_path, cloud):
     path, = (tmp_path / 'control' / 'colab_detached').glob('*/state.json')
     path.write_text(json.dumps({**state(tmp_path), 'phase': 'running', 'outcome': None}))   # 攞齊之後、寫低之前死機
     cloud.reclaim()
+    assert resume(cloud, 0) == cd.PENDING
+    time.sleep(FAST['CONFIRM_SECONDS'])
     assert resume(cloud, 0) == cd.OK
 
 
@@ -574,3 +578,306 @@ def test_flag_off_never_enters_detached(tmp_path, cloud, monkeypatch):
     a = make(tmp_path, detached=False)
     job.run_job(a, cloud)
     assert [c[0] for c in cloud.calls()] == ['usage', 'new', 'upload', 'exec', 'download', 'stop', 'usage']
+
+
+def test_timeout_session_with_503_is_not_retried():
+    calls = []
+    def call(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stdout='session wc-a503b timed out', stderr='')
+    args = argparse.Namespace(timeout=30, gpu='T4')
+    job.open_machine(args, call, 'wc-a503b', ['T4'], [], call)
+    assert len(calls) == 1
+
+
+def test_detached_rejects_scan_overrides(tmp_path):
+    for override in ('allow_unscanned', 'allow_post_holdout'):
+        args = make(tmp_path, **{override: True})
+        with pytest.raises(ValueError):
+            cd.validate_options(args)
+
+
+def test_watch_deadline_even_when_machine_listed(tmp_path, monkeypatch):
+    class Remote:
+        def status(self): return None
+        def locate(self): return 'listed'
+    monkeypatch.setattr(cd, '_mono', lambda: 1)
+    monkeypatch.setattr(cd, '_sleep', lambda _: pytest.fail('deadline ignored'))
+    st = dict(phase='running', key='123', session='s')
+    assert cd.watch(tmp_path, st, Remote(), 0, 10) == cd.PENDING
+
+
+def test_closed_failed_job_returns_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path)
+    folder = tmp_path / ('a' * 16)
+    folder.mkdir()
+    (folder / 'state.json').write_text(json.dumps(dict(key=folder.name, run_id='r', session='s', record={}, error=None, outputs=[['/x', '/y']], phase='closed', outcome='failed')))
+    args = argparse.Namespace(job='a' * 16, command='resume')
+    assert cd.command(args) == cd.FAILED
+
+
+def test_fuse_lock_without_process_is_not_armed(tmp_path):
+    st = dict(run_id='test', timeout=30, hold=1, outputs=[])
+    wrapper = tmp_path / 'wrapper'; wrapper.write_text('pass')
+    cd.write_remote_code(tmp_path, st, wrapper)
+    base = tmp_path / 'vm' / 'wc-detached-test'
+    (base / 'fuse').mkdir(parents=True)
+    code = (tmp_path / 'arm.py').read_text().replace('/content', str(tmp_path / 'vm'))
+    p = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert p.returncode != 0 or 'WC-ARMED' not in p.stdout
+
+
+def test_close_requires_two_confirmations(tmp_path, monkeypatch):
+    class Remote:
+        runner = None
+        def locate(self, **kw): return 'gone'
+        def call(self, *args): return (0, '')
+    monkeypatch.setattr(cd, '_sleep', lambda _: None)
+    calls = []
+    def settle(*args): calls.append(True); return 0
+    monkeypatch.setattr(cd, 'settle', settle)
+    remote = Remote()
+    count = []
+    def locate(**kw): count.append(kw); return 'gone'
+    remote.locate = locate
+    st = dict(phase='running', key='x', session='s', endpoint=None)
+    cd.close(tmp_path, st, remote)
+    assert len(count) >= 2
+
+
+def test_corrupt_first_job_does_not_block_next(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path)
+    for name, content in [('a' * 16, '{'), ('b' * 16, json.dumps(dict(phase='closed', outcome='ok')))]:
+        folder = tmp_path / name; folder.mkdir(); (folder / 'state.json').write_text(content)
+    args = argparse.Namespace(job='', command='resume')
+    assert cd.command(args) != cd.OK
+
+
+def test_gpu_reservation_accounts_for_fuse(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    args = make(tmp_path, gpu='T4', timeout=3600, hold_seconds=7200,
+                clock=lambda: datetime(2026, 12, 26, 17, 50, tzinfo=ZoneInfo('Australia/Sydney')))
+    assert cd.gpu_window_clash(args)
+
+
+def test_settle_rechecks_local_results(tmp_path, monkeypatch):
+    result = tmp_path / 'result'; result.write_text('changed')
+    st = dict(run_id='r', outcome='ok', result={'outputs': [dict(remote='/x', bytes=1, sha256='0' * 64)]},
+              outputs=[['/x', str(result)]], session='s', endpoint='e', key='x', error=None, record={'ts': 0})
+    monkeypatch.setattr(cd.job, 'append_ledger', lambda _: None)
+    monkeypatch.setattr(cd.delegate, 'read_colab_usage', lambda **kw: None)
+    assert cd.settle(tmp_path, st, None) != cd.OK
+
+
+def test_collect_does_not_replace_first_when_second_fails(tmp_path):
+    first = tmp_path / 'a'; first.write_bytes(b'old')
+    second = tmp_path / 'b'; second.write_bytes(b'old')
+    class Remote:
+        def download(self, name, dest, **kwargs):
+            if name == '/a': dest.write_bytes(b'new'); return True
+            return False
+        def locate(self): return 'listed'
+    digest = __import__('hashlib').sha256(b'new').hexdigest()
+    doc = dict(exit_code=0, outputs=[dict(remote=n, bytes=3, sha256=digest) for n in ('/a', '/b')])
+    st = dict(outputs=[['/a', str(first)], ['/b', str(second)]], fetch_fails=0)
+    assert not cd.collect(tmp_path, st, Remote(), doc)
+    assert first.read_bytes() == b'old'
+
+
+def test_ledger_detached_attempt_is_idempotent(tmp_path, monkeypatch):
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    record = dict(session_name='s', inputs=[], detached_attempt='unique')
+    job.append_ledger(record)
+    job.append_ledger(record)
+    assert len((tmp_path / 'colab_jobs.jsonl').read_text().splitlines()) == 1
+
+
+def test_empty_abandon_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path)
+    assert cd.command(argparse.Namespace(command='abandon', job='', confirm_stopped=True)) == cd.REFUSED
+
+
+def test_batch_skips_closed_failed(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path)
+    folder = tmp_path / ('a' * 16); folder.mkdir()
+    (folder / 'state.json').write_text(json.dumps(dict(key=folder.name, run_id='r', session='s', record={}, error=None, outputs=[['/x', '/y']], phase='closed', outcome='failed')))
+    assert cd.command(argparse.Namespace(job='', command='resume')) == cd.OK
+
+
+def test_gone_confirmed_across_zero_wait_calls(tmp_path, monkeypatch):
+    class Remote:
+        def status(self): return None
+        def locate(self): return 'gone'
+    now = [1000]
+    monkeypatch.setattr(cd, '_mono', lambda: now[0])
+    st = dict(phase='running', key='x', session='s')
+    assert cd.watch(tmp_path, st, Remote(), 0, 10) == cd.PENDING
+    now[0] += cd.CONFIRM_SECONDS
+    st = json.loads((tmp_path / 'state.json').read_text())
+    with pytest.raises(cd.Failed): cd.watch(tmp_path, st, Remote(), 0, 10)
+
+
+def test_frozen_beat_across_zero_wait_calls(tmp_path, monkeypatch):
+    class Remote:
+        probes = 0
+        def status(self): return dict(phase='running', beat=1)
+        def probe(self): self.probes += 1; return 'alive'
+    now = [1000]; remote = Remote()
+    monkeypatch.setattr(cd, '_mono', lambda: now[0])
+    st = dict(phase='running', key='x', session='s', beat=None, timeout=30)
+    assert cd.watch(tmp_path, st, remote, 0, 10) == cd.PENDING
+    now[0] += cd.STALE_SECONDS
+    st = json.loads((tmp_path / 'state.json').read_text())
+    assert cd.watch(tmp_path, st, remote, 0, 10) == cd.PENDING
+    assert remote.probes == 1
+
+
+def test_directory_destination_preserves_previous_result(tmp_path):
+    first = tmp_path / 'a'; first.write_bytes(b'old')
+    second = tmp_path / 'b'; second.mkdir()
+    class Remote:
+        def download(self, name, dest, **kwargs): dest.write_bytes(b'new'); return True
+        def locate(self): return 'listed'
+    digest = __import__('hashlib').sha256(b'new').hexdigest()
+    doc = dict(exit_code=0, outputs=[dict(remote=n, bytes=3, sha256=digest) for n in ('/a', '/b')])
+    st = dict(outputs=[['/a', str(first)], ['/b', str(second)]], fetch_fails=0)
+    with pytest.raises(cd.Failed): cd.collect(tmp_path, st, Remote(), doc)
+    assert first.read_bytes() == b'old'
+
+
+def test_corrupt_ledger_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    (tmp_path / 'colab_jobs.jsonl').write_text('{broken\n')
+    with pytest.raises(OSError, match='帳簿'):
+        job.append_ledger(dict(session_name='s', inputs=[], detached_attempt='x'))
+
+
+def test_stop_retries_leave_room_for_confirmations(tmp_path, monkeypatch):
+    class Remote:
+        runner = None
+        def __init__(self): self.states = iter(['listed', 'listed', 'gone', 'gone'])
+        def locate(self): return next(self.states)
+        def call(self, *args): return (0, '')
+    monkeypatch.setattr(cd, '_sleep', lambda _: None)
+    monkeypatch.setattr(cd, 'settle', lambda *args: cd.OK)
+    st = dict(phase='running', key='x', session='s', endpoint=None, suspects=[])
+    assert cd.close(tmp_path, st, Remote()) == cd.OK
+
+
+def test_invalid_running_state_does_not_block_valid_next(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path)
+    seen = []
+    monkeypatch.setattr(cd, 'follow', lambda folder, st, runner, args: seen.append(st['key']) or cd.OK)
+    for char in 'ab':
+        folder = tmp_path / (char * 16); folder.mkdir()
+        st = dict(key=folder.name, run_id='r', session='s', record={'ts': 0}, error=None, outputs=[['/x', '/y']], phase='running', outcome=None, endpoint=None, suspects=[], before=[], timeout=30, launch_tries=0, fetch_fails=0)
+        if char == 'b': st['beat'] = None
+        (folder / 'state.json').write_text(json.dumps(st))
+    assert cd.command(argparse.Namespace(job='', command='resume')) == cd.LEAK
+    assert seen == ['b' * 16]
+
+
+def test_replace_failure_rolls_back_first(tmp_path, monkeypatch):
+    first = tmp_path / 'a'; first.write_bytes(b'old')
+    second = tmp_path / 'b'; second.write_bytes(b'old')
+    class Remote:
+        def download(self, name, dest, **kwargs): dest.write_bytes(b'new'); return True
+        def locate(self): return 'listed'
+    digest = __import__('hashlib').sha256(b'new').hexdigest()
+    doc = dict(exit_code=0, outputs=[dict(remote=n, bytes=3, sha256=digest) for n in ('/a', '/b')])
+    st = dict(outputs=[['/a', str(first)], ['/b', str(second)]], fetch_fails=0)
+    original = cd.os.replace
+    def replace(src, dest):
+        if Path(dest) == second: raise OSError('simulated failure')
+        return original(src, dest)
+    monkeypatch.setattr(cd.os, 'replace', replace)
+    with pytest.raises(cd.Failed): cd.collect(tmp_path, st, Remote(), doc)
+    assert first.read_bytes() == second.read_bytes() == b'old'
+    assert not list(tmp_path.glob('*.staged')) and not list(tmp_path.glob('.*.staged'))
+
+
+def test_bad_ledger_does_not_prevent_next_machine_stopping(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path / 'jobs')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(cd.delegate, 'read_colab_usage', lambda **kw: None)
+    (tmp_path / 'colab_jobs.jsonl').write_text('{broken\n')
+    stopped = []
+    def follow(folder, st, runner, args):
+        stopped.append(st['key'])
+        return cd.settle(folder, st, runner)
+    monkeypatch.setattr(cd, 'follow', follow)
+    for char in 'ab':
+        folder = tmp_path / 'jobs' / (char * 16); folder.mkdir(parents=True)
+        st = dict(key=folder.name, run_id=char, session='s', record={'ts': 0, 'inputs': []}, error='failed', outputs=[['/x', '/y']], phase='stopping', outcome='failed', endpoint=None, suspects=[], before=[], timeout=30, beat=None, launch_tries=0, fetch_fails=0)
+        (folder / 'state.json').write_text(json.dumps(st))
+    assert cd.command(argparse.Namespace(job='', command='resume')) == cd.FAILED
+    assert stopped == ['a' * 16, 'b' * 16]
+
+
+def test_reboot_resets_heartbeat_clock(tmp_path, monkeypatch):
+    class Remote:
+        probes = 0
+        def status(self): return dict(phase='running', beat=1)
+        def probe(self): self.probes += 1; return 'alive'
+    now = [100]; remote = Remote()
+    monkeypatch.setattr(cd, '_mono', lambda: now[0])
+    st = dict(phase='running', key='x', session='s', beat=1, beat_at=604800, timeout=30)
+    cd.watch(tmp_path, st, remote, 0, 10)
+    now[0] += cd.STALE_SECONDS
+    cd.watch(tmp_path, st, remote, 0, 10)
+    assert remote.probes == 1
+
+
+def test_wait_sleep_respects_deadline(tmp_path, monkeypatch):
+    class Remote:
+        def status(self): return dict(phase='running', beat=1)
+    now = [100]; sleeps = []
+    monkeypatch.setattr(cd, '_mono', lambda: now[0])
+    def sleep(n): sleeps.append(n); now[0] += n
+    monkeypatch.setattr(cd, '_sleep', sleep)
+    st = dict(phase='running', key='x', session='s', beat=1, timeout=30)
+    assert cd.watch(tmp_path, st, Remote(), 101, 120) == cd.PENDING
+    assert sleeps == [1]
+
+
+def test_list_missing_title_does_not_block_next(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path)
+    for char in 'ab':
+        folder = tmp_path / (char * 16); folder.mkdir()
+        st = dict(key=folder.name, run_id='r', session='s', record={}, error=None, outputs=[['/x', '/y']], phase='closed', outcome='ok')
+        if char == 'b': st['title'] = 'valid'
+        (folder / 'state.json').write_text(json.dumps(st))
+    assert cd.command(argparse.Namespace(job='', command='detached')) == cd.LEAK
+    assert 'valid' in capsys.readouterr().out
+
+
+def test_script_basename_part_of_identity(tmp_path, cloud, monkeypatch):
+    captured = []
+    monkeypatch.setattr(cd, 'start', lambda *a, **kw: captured.append(kw['content']) or cd.PENDING)
+    args = make(tmp_path)
+    alpha = tmp_path / 'alpha.py'; beta = tmp_path / 'beta.py'
+    alpha.write_text('print(__file__)\n'); beta.write_text(alpha.read_text())
+    args.script = str(alpha)
+    assert job.run_job(args, cloud) == cd.PENDING
+    args.script = str(beta)
+    assert job.run_job(args, cloud) == cd.PENDING
+    assert captured[0] != captured[1]
+
+
+def test_other_job_cannot_overwrite_completed_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(cd, 'root', lambda: tmp_path / 'jobs')
+    result = tmp_path / 'pred.csv'; result.write_bytes(b'first')
+    for char in 'ab':
+        folder = cd.root() / (char * 16); folder.mkdir(parents=True)
+        st = dict(key=folder.name, run_id=char, session='s', record={'ts': 0}, error=None,
+                  outputs=[['/pred', str(result)]], phase='closed' if char == 'a' else 'running', outcome='ok' if char == 'a' else None,
+                  endpoint=None, suspects=[], before=[], timeout=30, beat=None, launch_tries=0, fetch_fails=0)
+        cd.save(folder, st)
+    class Remote:
+        def download(self, name, dest, **kw): dest.write_bytes(b'second'); return True
+        def locate(self): return 'listed'
+    folder = cd.root() / ('b' * 16); st = cd.load(folder)
+    doc = dict(exit_code=0, outputs=[dict(remote='/pred', bytes=6, sha256=__import__('hashlib').sha256(b'second').hexdigest())])
+    with pytest.raises(cd.Failed): cd.collect(folder, st, Remote(), doc)
+    assert result.read_bytes() == b'first'

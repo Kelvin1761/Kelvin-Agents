@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -96,7 +97,20 @@ def save(folder, st):
 
 def load(folder):
     path = folder / 'state.json'
-    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
+    if not path.exists():
+        return None
+    st = json.loads(path.read_text(encoding='utf-8'))
+    if (not isinstance(st, dict) or st.get('key') != folder.name
+            or st.get('phase') not in ('creating', 'preparing', 'launching', 'running', 'stopping', 'closed')
+            or not isinstance(st.get('outputs'), list) or not st['outputs']
+            or any(not isinstance(x, list) or len(x) != 2 or not all(isinstance(y, str) and y for y in x) for x in st['outputs'])
+            or not all(k in st for k in ('run_id', 'session', 'record', 'outcome', 'error'))):
+        raise ValueError('invalid state')
+    if st['phase'] != 'closed':
+        required = ('endpoint', 'suspects', 'before', 'timeout', 'beat', 'launch_tries', 'fetch_fails')
+        if any(k not in st for k in required) or not isinstance(st['record'], dict) or 'ts' not in st['record']:
+            raise ValueError('invalid active state')
+    return st
 
 
 def say(text, loud=False):
@@ -113,6 +127,10 @@ def hold_seconds(args):
 
 
 def validate_options(args):
+    if getattr(args, 'allow_unscanned', False) or getattr(args, 'allow_post_holdout', False):
+        raise ValueError('斷線續跑唔准放寬輸入掃描')
+    if not args.output:
+        raise ValueError('斷線續跑最少要指定一個結果')
     if getattr(args, 'job_category', ''):
         raise ValueError('正式賽前評分唔准用斷線續跑')
     if not 0 < args.timeout <= 86400 or not 0 <= hold_seconds(args) <= HOLD_MAX:
@@ -131,7 +149,7 @@ def gpu_window_clash(args):
         return False
     import colab_queue
     now = (getattr(args, 'clock', None) or (lambda: datetime.now(ZoneInfo('Australia/Sydney'))))()
-    return colab_queue.touches_reserved(now, args.timeout + hold_seconds(args))
+    return colab_queue.touches_reserved(now, PRELAUNCH_SECONDS + args.timeout + 900 + hold_seconds(args) + 12 * 600)
 
 
 # ── Colab 嗰邊 ────────────────────────────────────────────
@@ -226,7 +244,7 @@ def write_remote_code(folder, st, wrapper):
     files = {'supervisor.py': SUPERVISOR.read_text(encoding='utf-8'), 'wrapper.py': Path(wrapper).read_text(encoding='utf-8'),
              'run.json': json.dumps(config)}
     # mkdir 係原子操作：指令重覆送到，第二次只會見到「已經有」，唔會行兩次。
-    once = """import os, subprocess, sys
+    once = """import os, subprocess, sys, time
 base = {base!r}
 def once(lock, mode):
     try:
@@ -244,6 +262,17 @@ for name, text in {files!r}.items():
             f.write(text)
         os.replace(base + '/' + name + '.tmp', base + '/' + name)
 once('fuse', 'fuse')
+for _ in range(100):
+    try:
+        pid = int(open(base + '/fuse.pid').read())
+        os.kill(pid, 0)
+        if os.path.isdir('/proc/self') and base.encode() not in open('/proc/%d/cmdline' % pid, 'rb').read():
+            raise RuntimeError('fuse process mismatch')
+        break
+    except (OSError, ValueError):
+        time.sleep(.1)
+else:
+    raise RuntimeError('fuse not confirmed')
 print('WC-ARMED')
 """, encoding='utf-8')
     (folder / 'launch.py').write_text(once + """for name in ('supervisor.py', 'wrapper.py', 'run.json', 'fuse'):
@@ -279,11 +308,22 @@ def start(args, runner, *, session, gpu_list, wrapper, outputs, steps, content, 
     content = {**content, 'outputs': [remote for remote, _ in outputs]}
     key = hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
     folder = root() / key
+    # 舊版單號冇檔名；唔能夠安全區分，先叫人用原單號續跑。
+    if isinstance(content.get('script'), list):
+        legacy = {**content, 'script': content['script'][1]}
+        old_key = hashlib.sha256(json.dumps(legacy, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+        if (root() / old_key / 'state.json').exists():
+            say(f'⛔ 舊版單 {old_key} 無法安全辨認腳本檔名，請先用原單號處理', loud=True)
+            return REFUSED
     with locked(folder) as mine:
         if not mine:
             say(f'⛔ 單 {key} 有另一個程序跟緊，唔會開多部機', loud=True)
             return PENDING
-        st = load(folder)
+        try:
+            st = load(folder)
+        except (OSError, ValueError) as exc:
+            say(f'⛔ 單 {key} 狀態損壞，唔會重新開機：{exc}', loud=True)
+            return LEAK
         if st and st['phase'] != 'closed':
             say(f'單 {key} 之前已經開咗，認返部機（{st["session"]}），唔會重跑')
             if st['phase'] != 'stopping':       # 已經收咗貨就唔好改口話喺第二度
@@ -332,7 +372,7 @@ def prepare(folder, st, remote, args, gpu_list, steps, runner):
         text = (proc.stderr or '') + (proc.stdout or '')
         if proc.returncode:
             # 明確拒絕（冇位、唔准開）先當冇開到；其他（尤其逾時）部機可能遲少少先出現
-            st['refused'] = bool(re.search(r'\b503\b|Allocation refused|Backend rejected|unsupported value', text))
+            st['refused'] = bool(re.search(r'\bHTTP\s+503\b|Allocation refused|Backend rejected|unsupported value', text, re.I))
             raise RuntimeError(text[-500:])
         st['phase'] = 'preparing'
         save(folder, st)
@@ -381,11 +421,17 @@ def follow(folder, st, runner, args):
 def watch(folder, st, remote, limit, poll):
     if st['phase'] == 'launching':
         launch(st, remote)
-    beat_at, stale, missed, gone = _mono(), 0, 0, 0
+    beat_at = st.get('beat_at', _mono())
+    if _mono() < beat_at:
+        beat_at = _mono()
+    stale, missed = st.get('stale', 0), st.get('missed', 0)
+    gone_at = st.get('gone_at')
+    gone = 0
     while True:
         doc, doubt = remote.status(), False
         if doc is not None:
             missed = gone = 0
+            gone_at = None
             if st['phase'] == 'launching':
                 st['phase'] = 'running'
                 save(folder, st)
@@ -397,7 +443,7 @@ def watch(folder, st, remote, limit, poll):
                 save(folder, st)
                 if doc.get('elapsed', 0) > st['timeout'] + 900:
                     raise Failed('逾時都未停到程式，直接停機')
-            elif _mono() - beat_at < STALE_SECONDS:
+            elif not 0 <= _mono() - beat_at or _mono() - beat_at < STALE_SECONDS:
                 doubt = True
             else:
                 state = remote.probe()
@@ -411,7 +457,13 @@ def watch(folder, st, remote, limit, poll):
         else:
             where = remote.locate()
             missed = missed + 1 if where == 'listed' else 0
-            gone = gone + 1 if where == 'gone' else 0
+            now = _mono()
+            if where == 'gone':
+                if gone_at is None or now < gone_at:
+                    gone_at = now
+                gone = 2 if now - gone_at >= CONFIRM_SECONDS else 1
+            else:
+                gone, gone_at = 0, None
             doubt = bool(gone) or where == 'listed'
             if gone >= 2:
                 # 上次已經攞齊、未寫低就死機：本機檔對得上指紋就唔使部機
@@ -430,12 +482,14 @@ def watch(folder, st, remote, limit, poll):
                         raise Failed(LOST[state])
                 else:
                     doubt = False
-        if _mono() >= limit and not doubt:
+        st.update(beat_at=beat_at, stale=stale, missed=missed, gone_at=gone_at)
+        save(folder, st)
+        if _mono() >= limit:
             tail = (doc or {}).get('tail', '').strip().splitlines()[-1:]
             say(f"⏳ 單 {st['key']} 未收尾，部機（{st['session']}）" + ('仲開緊' if doc else '而家讀唔到，多數係斷線，唔當失敗') + (f'；最後輸出：{tail[0][:200]}' if tail else '')
                 + f"。之後行：python3 .agents/scripts/colab_job.py resume --job {st['key']}")
             return PENDING
-        _sleep(min(poll, CONFIRM_SECONDS) if doubt else poll)
+        _sleep(max(0, min(limit - _mono(), CONFIRM_SECONDS if gone else (min(poll, CONFIRM_SECONDS) if doubt else poll))))
 
 
 def launch(st, remote):
@@ -462,13 +516,61 @@ def collect(folder, st, remote, doc):
     absent = [name for name, _ in st['outputs'] if not manifest.get(name, {}).get('sha256')]
     if absent:
         raise Failed('程式話成功，但冇寫到結果：' + '、'.join(absent))
-    for name, local in st['outputs']:
-        if not fetch(remote, manifest[name], Path(local)):
-            st['fetch_fails'] += remote.locate() == 'listed'       # 斷線唔計
-            save(folder, st)
-            if st['fetch_fails'] >= FETCH_LIMIT:
-                raise Failed(f'結果一直攞唔齊或者對唔上指紋：{name}')
-            return False
+    staged = []
+    for _, local in st['outputs']:
+        dest = Path(local)
+        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+            raise Failed(f'結果目的地唔係普通檔案：{dest}')
+    try:
+        for name, local in st['outputs']:
+            dest = Path(local)
+            part = dest.with_name(f'.{dest.name}.{st.get("run_id", "result")}.staged')
+            try:
+                existing = job.inspect_result(dest)
+                if (existing['bytes'], existing['sha256']) == (manifest[name]['bytes'], manifest[name]['sha256']):
+                    shutil.copyfile(dest, part)
+            except (OSError, ValueError):
+                pass
+            if not fetch(remote, manifest[name], part):
+                st['fetch_fails'] += remote.locate() == 'listed'       # 斷線唔計
+                save(folder, st)
+                if st['fetch_fails'] >= FETCH_LIMIT:
+                    raise Failed(f'結果一直攞唔齊或者對唔上指紋：{name}')
+                return False
+            staged.append((part, dest))
+        backups, replaced = [], []
+        try:
+            for _, dest in staged:
+                backup = dest.with_name(f'.{dest.name}.{uuid.uuid4().hex}.backup') if dest.exists() else None
+                if backup is not None:
+                    shutil.copy2(dest, backup)
+                backups.append((dest, backup))
+            for part, dest in staged:
+                os.replace(part, dest)
+                replaced.append(dest)
+        except OSError as exc:
+            errors = []
+            for dest, backup in reversed(backups):
+                if dest in replaced:
+                    try:
+                        if backup is None:
+                            dest.unlink(missing_ok=True)
+                        else:
+                            os.replace(backup, dest)
+                    except OSError as rollback_error:
+                        errors.append(f'{dest}: {rollback_error}，備份 {backup}')
+            raise Failed(f'寫入結果失敗：{exc}' + ('；復原失敗：' + '；'.join(errors) if errors else '')) from exc
+        finally:
+            for dest, backup in backups:
+                if backup is not None and backup.exists() and dest not in replaced:
+                    backup.unlink(missing_ok=True)
+        for _, backup in backups:
+            if backup is not None:
+                backup.unlink(missing_ok=True)
+    finally:
+        for _, local in st['outputs']:
+            dest = Path(local)
+            dest.with_name(f'.{dest.name}.{st.get("run_id", "result")}.staged').unlink(missing_ok=True)
     st['outcome'] = 'ok'
     return True
 
@@ -518,7 +620,7 @@ def fail(folder, st, remote, error):
             return LEAK
         if where == 'gone':
             st['outcome'] = 'failed'
-            return settle(folder, st, remote.runner)
+            return close(folder, st, remote)
     st['outcome'] = 'failed'
     return close(folder, st, remote)
 
@@ -532,18 +634,24 @@ def close(folder, st, remote):
     """停機兼核實；核實到先收單同記帳。"""
     st['phase'] = 'stopping'
     save(folder, st)
-    for attempt in range(3):
+    confirmations = 0
+    stops = 0
+    for attempt in range(5):
         if attempt:
-            _sleep(15)
+            _sleep(CONFIRM_SECONDS)
         where = remote.locate()
         if where == 'gone':
+            confirmations += 1
+            if confirmations >= 2:
+                break
+            continue
+        confirmations = 0
+        if stops >= 3:
             break
+        stops += 1
         target = st['endpoint'] if where == 'orphan' else st['session']
-        rc, _ = remote.call('stop', '-s', target)
-        where = remote.locate(stop_ok=rc == 0)
-        if where == 'gone':
-            break
-    else:
+        remote.call('stop', '-s', target)
+    if confirmations < 2:
         say(f"🚨 停機未核實：單 {st['key']}，部機 {st['session']}（{st.get('endpoint') or '編號不明'}）可能仲開緊、燒緊額度。", loud=True)
         say(f"網絡返嚟即刻行：python3 .agents/scripts/colab_job.py resume --job {st['key']}；或者 colab sessions／colab stop -s {st['session']}", loud=True)
         warn_suspects(st)
@@ -555,9 +663,17 @@ def settle(folder, st, runner):
     outputs = []
     if st['outcome'] == 'ok':
         done = {item['remote']: item for item in st['result']['outputs']}
+        for name, local in st['outputs']:
+            try:
+                found = job.inspect_result(Path(local))
+                if (found['bytes'], found['sha256']) != (done[name]['bytes'], done[name]['sha256']):
+                    raise ValueError('result mismatch')
+            except (OSError, ValueError, KeyError):
+                say(f'⛔ 本機結果遺失或者已改動：{local}', loud=True)
+                return FAILED
         outputs = [{'path': local, 'bytes': done[name]['bytes'], 'sha256': done[name]['sha256']} for name, local in st['outputs']]
     ok = st['outcome'] == 'ok'
-    record = {'session_name': st['session'], 'owned': st['endpoint'] is not None, 'unverified': False, 'detached': st['key'], 'error_stage': None if ok else 'exec', 'gpu': None, 'gpu_503': [],
+    record = {'session_name': st['session'], 'owned': st['endpoint'] is not None, 'unverified': False, 'detached': st['key'], 'detached_attempt': st['run_id'], 'error_stage': None if ok else 'exec', 'gpu': None, 'gpu_503': [],
               **st['record'], 'seconds': round(time.time() - st['record']['ts'], 1), 'execution_ok': ok,
               'cu_after': delegate.read_colab_usage(runner=runner), 'ok': ok, 'error': st['error'], 'outputs': outputs}
     st['record'] = record
@@ -575,6 +691,9 @@ def settle(folder, st, runner):
 # ── 指令 ──────────────────────────────────────────────────
 
 def command(args, runner=None):
+    if args.command == 'abandon' and not getattr(args, 'job', ''):
+        say('⛔ 放棄必須指定單號', loud=True)
+        return REFUSED
     if getattr(args, 'job', '') and not re.fullmatch(r'[0-9a-f]{16}', args.job):
         say('⛔ 單號唔啱格式', loud=True)
         return REFUSED
@@ -583,10 +702,18 @@ def command(args, runner=None):
         say(f'⛔ 冇呢張單：{args.job}', loud=True)
         return REFUSED
     if args.command == 'detached':
+        worst = OK
         for folder in folders:
-            st = load(folder)
+            try:
+                st = load(folder)
+                if not isinstance(st, dict) or 'title' not in st or st.get('phase') not in ('creating', 'preparing', 'launching', 'running', 'stopping', 'closed'):
+                    raise ValueError('invalid state')
+            except (OSError, ValueError) as exc:
+                say(f'⛔ 單 {folder.name} 狀態損壞：{exc}', loud=True)
+                worst = max(worst, LEAK)
+                continue
             say(f"{st['key']}  {st['phase']}/{st['outcome'] or '-'}  {st['session']}  {st['title']}  {st['error'] or ''}")
-        return OK
+        return worst
     worst = OK
     for folder in folders:
         with locked(folder) as mine:
@@ -594,13 +721,24 @@ def command(args, runner=None):
                 say(f'單 {folder.name} 有另一個程序跟緊')
                 worst = max(worst, PENDING)
                 continue
-            st = load(folder)
-            if st['phase'] == 'closed':
+            try:
+                st = load(folder)
+            except (OSError, ValueError) as exc:
+                say(f'⛔ 單 {folder.name} 狀態損壞：{exc}', loud=True)
+                worst = max(worst, LEAK)
                 continue
-            if args.command == 'abandon':
-                st.update(outcome='failed', error=st['error'] or '人手放棄')
-                rc = settle(folder, st, runner) if args.confirm_stopped else fail(folder, st, Remote(folder, st, runner), st['error'])
-            else:
-                rc = follow(folder, st, runner, args)
+            if st['phase'] == 'closed':
+                if getattr(args, 'job', '') and st['outcome'] != 'ok':
+                    worst = max(worst, FAILED)
+                continue
+            try:
+                if args.command == 'abandon':
+                    st.update(outcome='failed', error=st['error'] or '人手放棄')
+                    rc = settle(folder, st, runner) if args.confirm_stopped else fail(folder, st, Remote(folder, st, runner), st['error'])
+                else:
+                    rc = follow(folder, st, runner, args)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                say(f'🚨 單 {folder.name} 處理失敗，部機狀態未核實：{exc}', loud=True)
+                rc = LEAK
             worst = max(worst, rc)
     return worst

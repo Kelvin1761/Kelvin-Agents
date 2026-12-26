@@ -140,6 +140,8 @@ def release():
 
 def fuse(base, cfg):
     armed = time.monotonic()
+    with open(f'{base}/fuse.pid', 'w', encoding='utf-8') as stream:
+        stream.write(str(os.getpid()))
     launched = finished = None
     while True:
         now = time.monotonic()
