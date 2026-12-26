@@ -3217,6 +3217,8 @@ test("9維排名矩陣 drops the verdict, keeps a one-liner under each bar, and 
   assert.match(html, /dim-row__brief">潘頓（強）配大衛希斯（有支持）/);
   assert.match(html, /data-dim="騎練訊號"[^>]*onclick="toggleDimRow\(/);
   assert.match(html, /dim-row__tone--up">極強/);
+  // The horse-card track rule must not force reference text into a 6px bar.
+  assert.match(fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8"), /\.horse-card \.dim-row__track--ref\s*\{[^}]*height:\s*auto/);
   // reference dimension is a row too (no bar), and opens the same way
   assert.match(html, /data-dim="晨操狀態"[\s\S]*?參考 · 不入排名[\s\S]*?近21日快操3課/);
   // 有總評就冇「完整分析」掣同面板（Kelvin 2026-11-18：重點同總評重覆）
@@ -4317,6 +4319,8 @@ test("Featured page shows three biggest cards, links the race and says when the 
   assert.match(html, /5\.svg/); assert.match(html, /23\.0%/); assert.match(html, /原有入位 · 頭二/); assert.match(html, /入位只有原有模型/); assert.match(html, /未證明有賺/);
   assert.match(html, /<b>23\.0%<\/b><small>合併獨贏[\s\S]*?<b>25\.0%<\/b><small>原有獨贏[\s\S]*?<b>45\.0%<\/b><small>原有入位 · 頭二/);   // 入位率旁邊一定有同一模型嘅獨贏率
   assert.match(make([r=>r.featured_pick={status:'no'}]), /今日冇精選/);
+  assert.doesNotMatch(make([r=>r.late_scratched=['5']]), /今日冇精選：冇馬過晒三關/);
+  assert.doesNotMatch(make([r=>delete r.featured_pick.ratio]), /今日冇精選：冇馬過晒三關/);
   assert.doesNotMatch(make([r=>r.late_scratched=['5']]), /大步/);   // 判完先退出
   assert.match(make([r=>r.late_scratched=['2']]), /大步[\s\S]*<b>20\.0%<\/b><small>合併獨贏[\s\S]*<b>—<\/b><small>原有獨贏[\s\S]*<b>—<\/b><small>原有入位</);   // 原有機率仲包住退出馬
   const wait = make([r=>r.featured_pick={status:'waiting'}, r=>r.featured_pick={status:'changed'}]);
@@ -4911,6 +4915,12 @@ test('Refund picks sit above the featured picks, AU only, metro first', () => {
   assert.match(html, /全日得一張就揀呢匹/);
   assert.ok(html.indexOf('Test R1') < html.indexOf('各馬場其餘選擇 · 2 場可以落'));   // 最好一張唔使撳開
   assert.match(html, /\+11\.5%/); assert.match(html, /唔係呢匹馬嘅預計/);
+  const invalid = structuredClone(feed); invalid.meetings[1].races[0].result = 'void'; invalid.meetings[1].races[1].price = null;
+  invalid.meetings[0].races[0].third_refund = null;
+  const invalidHtml = load(invalid);
+  assert.doesNotMatch(invalidHtml, /獨贏 0\.00/);
+  assert.doesNotMatch(invalidHtml, /<b>\+11\.5%<\/b>/);
+  assert.doesNotMatch(invalidHtml, /各馬場其餘選擇 · [1-9] 場可以落/);
   const gone = structuredClone(feed); Object.assign(gone.meetings[1].races[1], {scratched:true,number:'14',name:''});
   assert.match(load(gone), /14 號（已退出）/); assert.equal(load(gone).match(/嗰場有優惠先落/g).length, html.match(/嗰場有優惠先落/g).length - 1); assert.match(load(gone), /各馬場其餘選擇 · 1 場可以落/);
   const noTime = structuredClone(feed); noTime.meetings[1].races.forEach(r => delete r.start_time); noTime.meetings.push({date:day,venue:'Empty',races:[]});
@@ -4932,7 +4942,7 @@ test('trial model renders results, empty states, escapes names and switches tabs
   const totals = {races:1,new:{champion:1,top2_any_hit:1,good_positional:0,gold:0},current:{},blend:{}};
   const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{totals,meetings:[{date:'2026-12-23',races:[{race:'1',horses:[horse],metrics:{new:{champion:true,top2_any_hit:true}}}]}]}});
   const html = api.renderTrialModel();
-  assert.match(html,/42\.0%/); assert.match(html,/首選唔同/); assert.match(html,/首選贏/);
+  assert.match(html,/42\.0%/); assert.doesNotMatch(html,/首選唔同/); assert.match(html,/首選贏/);
   assert.match(html,/&lt;img src=x&gt;/); assert.doesNotMatch(html,/<img src=x>/);
   api.showSport('au'); api.showTrial(); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','trial']);
   api.showSport('hkjc'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','dashboard']);
@@ -4951,7 +4961,7 @@ test('Trial page ranks the merged order, drops withdrawn runners and shows silks
   const html = load();
   assert.match(html, /trial-rank">1<\/span><span class="trial-silk"><span[^>]*><img src="https:\/\/x\.test\/2\.svg"/);
   assert.match(html, /2 馬2<\/strong><small>原有第 2・試驗第 1</);
-  assert.match(html, /60\.0%<\/strong><small>合併獨贏/); assert.match(html, /40\.0%/);
+  assert.equal((html.match(/<strong>—<\/strong><small>合併獨贏/g) || []).length, 2);
   assert.match(html, /已退出：1 馬1/); assert.match(html, /首選唔同/);
   assert.doesNotMatch(html, /冇呢場賽卡/);
   race.horses.push({horse_number:1,horse_name:'改咗名'});
@@ -5001,8 +5011,12 @@ test('AU trial model renders sealed rankings, probabilities, progress, empty sta
   const html = api.renderTrialModel();
   assert.match(html,/試驗・唔入分・未證實/);
   assert.match(html,/25\.0%/); assert.match(html,/61\.0%/);
+  assert.doesNotMatch(html, /100\.0%<\/strong><small>合併獨贏/);
   assert.match(html,/贏機率/); assert.match(html,/入位機率/);
-  assert.match(html,/首選唔同/);
+  assert.doesNotMatch(html,/首選唔同/);
+  const noOld = structuredClone(horse); noOld.rank_engine = null;
+  const noOldApi = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,au_trial_model:{meetings:[{date:'2026-12-23',meeting:'Randwick',races:[{race:'1',horses:[noOld]}]}]}});
+  noOldApi.showTrial('au'); assert.doesNotMatch(noOldApi.renderTrialModel(), /首選唔同/);
   assert.match(html,/0\/2000/); assert.match(html,/漏 <strong>2<\/strong> 場/);
   assert.match(html,/&lt;script&gt;bad&lt;\/script&gt;/); assert.doesNotMatch(html,/<script>bad<\/script>/);
   const emptyApi = loadTemplateFunctions();
@@ -5044,6 +5058,10 @@ test('QP banker parlay binds every leg to the current field', () => {
     const bad = structuredClone(meeting); edit(bad.parlay_preview.legs[0]);
     assert.equal(renderParlayPreview(bad, races, now), '');
   }
+  const late = structuredClone(races); late[0].late_scratched = ['2'];
+  assert.doesNotMatch(renderParlayPreview(meeting, late, now), /共 \$20/);
+  const malformed = structuredClone(meeting); malformed.parlay_preview.legs[0].field[0] = null;
+  assert.doesNotThrow(() => renderParlayPreview(malformed, races, now));
   const old = structuredClone(meeting); delete old.parlay_preview.p_one;
   assert.equal(renderParlayPreview(old, races, now), '');
   const stranger = structuredClone(meeting); stranger.parlay_preview.legs[0].legs[1] = 12;
@@ -5108,10 +5126,17 @@ test('NBA 今日表現（K178）：每類注只計自己，未結就補上個比
   s=text(api.nbaDayStrip([{day,state:'one_miss',profit:-0.3},{day,state:'lost',profit:-1}],day));
   assert.match(s,/已結 2 中 0 盈虧 −\$1\.30/);
   assert.match(text(api.nbaDayStrip([],day)),/注數 0 已結 0/);
+  assert.match(text(api.nbaDayStrip([{day,state:'lost',profit:null}],day)), /已結 0/);
+  assert.doesNotThrow(() => api.nbaDayStrip([{day:'2026-13-40',state:'won',profit:1}],day));
   assert.match(load({status:'missing'}).nbaDayStrip([],day),/資料未能讀取/);
   // 聽日嘅單唔可以叫「今日」；舊資料要講明，唔可以當今日冇注
   const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney'}).format(new Date());
   assert.match(text(api.nbaDayStrip([],today)),/^ ?今日表現/);assert.doesNotMatch(text(api.nbaDayStrip([],today)),/資料未更新/);
   assert.match(text(api.nbaDayStrip([],day)),/^ ?下個比賽日表現/);
   assert.match(text(load({status:'stale'}).nbaDayStrip([],today)),/資料未更新，呢度係上次已保存嘅紀錄/);
+});
+
+test('NBA impossible dates do not roll over', () => {
+  const api = loadTemplateFunctions();
+  assert.equal(api.nbaShortDate('2026-02-30'), '日期待核實');
 });

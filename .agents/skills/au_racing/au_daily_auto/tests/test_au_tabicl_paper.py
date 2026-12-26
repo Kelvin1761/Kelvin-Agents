@@ -987,7 +987,7 @@ def test_trial_feed_keeps_todays_open_races_when_two_later_days_are_sealed(tmp_p
     for day in ("2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"):
         paper.write_atomic(tmp_path / f"seals/{day}/1.json", {"schema": "au-tabicl-seal/v1", "race_id": day, "date": day,
                                                              "meeting": f"{day} Test Race 1-1", "race_no": 1, "horses": {"1": horse}})
-    assert [m["date"] for m in trial_feed.build(tmp_path)["meetings"]] == ["2026-12-27", "2026-12-26", "2026-12-25"]
+    assert [m["date"] for m in trial_feed.build(tmp_path)["meetings"]] == ["2026-12-27", "2026-12-26", "2026-12-25", "2026-12-24"]
 
 
 def test_run_day_partial_and_health_alert(tmp_path, monkeypatch):

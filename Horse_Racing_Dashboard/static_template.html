@@ -1975,7 +1975,7 @@ dialog.roi-modal-dialog::backdrop { background: rgba(11,18,32,.42); -webkit-back
 .dim-row__tone--neu { color: var(--wc-ink-3); }
 .dim-row__chevron { color: var(--wc-ink-3); font-size: var(--text-md); line-height: 1; transition: transform .2s ease; }
 .dim-row--toggle.is-open .dim-row__chevron { transform: rotate(180deg); }
-.dim-row__track--ref { background: transparent; height: auto; font-size: var(--text-xs); color: var(--wc-ink-3); }
+.horse-card .dim-row__track--ref { background: transparent; height: auto; font-size: var(--text-xs); color: var(--wc-ink-3); }
 .dim-row__track--ref::before { display: none; }
 /* 一句話跟喺條下面：同條同一欄開始（Kelvin「the bar follows the text at the below」）。 */
 .dim-row__brief { grid-column: 3 / -1; grid-row: 2; margin: -1px 0 6px; font-size: var(--text-xs); line-height: 1.55; color: var(--color-text-secondary); white-space: normal; }
@@ -4450,7 +4450,7 @@ function nbaThreeLineDay(){
 }
 // 一套口徑：累計行同「今日表現」都用呢度。featured＝用賠率計盈虧；其他紙上單用已結算嘅 profit（失一腳退注照計）。
 function nbaPaperTotals(rows,featured=false){
- const live=rows.filter(r=>r.state!=='void'),done=live.filter(r=>['won','lost',...(featured?[]:['one_miss'])].includes(r.state)),wins=done.filter(r=>r.state==='won').length;
+ const live=rows.filter(r=>r.state!=='void'),done=live.filter(r=>['won','lost',...(featured?[]:['one_miss'])].includes(r.state) && (featured ? nbaPnl(r)!==null : Number.isFinite(r.profit))),wins=done.filter(r=>r.state==='won').length;
  const profit=done.reduce((n,r)=>n+(featured?nbaPnl(r)??0:(Number.isFinite(r.profit)?r.profit:0)),0);
  return {n:live.length,done:done.length,wins,profit,open:live.length-done.length,voids:rows.length-live.length};
 }
@@ -4461,7 +4461,7 @@ function nbaThreeLineStats(rows,featured=false){
 // Kelvin 2026-12-24（K178）：每一類注頂都有同一條「今日表現」，只計自己嗰類；未打完就補埋上一個有結算嘅比賽日。
 function nbaDayStrip(rows,day,featured=false){
  if(!['valid','stale'].includes(nbaTrackingFeed().status))return '<p class="nba-day-strip nba-day-strip--missing">今日表現：資料未能讀取</p>';
- const list=(rows||[]).filter(r=>r&&typeof r.day==='string'),money=v=>nbaSigned(Math.round(v*100)/100),tone=v=>v>0?'pos':v<0?'neg':'';
+ const list=(rows||[]).filter(r=>r&&typeof r.day==='string'&&nbaShortDate(r.day)!=='日期待核實'),money=v=>nbaSigned(Math.round(v*100)/100),tone=v=>v>0?'pos':v<0?'neg':'';
  const s=nbaPaperTotals(list.filter(r=>r.day===day),featured);
  const before=list.filter(r=>r.day<day&&nbaPaperTotals([r],featured).done).map(r=>r.day).sort().at(-1),p=before?nbaPaperTotals(list.filter(r=>r.day===before),featured):null;
  const cell=(label,value,cls='')=>`<div><dt>${label}</dt><dd class="${cls}">${value}</dd></div>`;
@@ -4507,7 +4507,7 @@ function sportsStatusBar(items,total){const sum=Math.max(1,total);return `<div c
 const nbaNumber=new Intl.NumberFormat('zh-HK',{maximumFractionDigits:1});
 const nbaMoney=new Intl.NumberFormat('zh-HK',{minimumFractionDigits:2,maximumFractionDigits:2});
 const nbaDateFormat=new Intl.DateTimeFormat('zh-HK',{month:'numeric',day:'numeric',timeZone:'Australia/Sydney'});
-const nbaShortDate=day=>nbaDateFormat.format(new Date(day+'T00:00:00Z'));
+const nbaShortDate=day=>{const d=new Date(day+'T00:00:00Z');return Number.isFinite(d.getTime()) && d.toISOString().slice(0,10) === day ? nbaDateFormat.format(d) : '日期待核實';};
 function nbaPnl(r){return r.state==='won'&&Number.isFinite(r.odds)?Math.round((r.odds-1)*100)/100:r.state==='lost'&&Number.isFinite(r.odds)?-1:null}
 const nbaSigned=v=>(v>0?'+':v<0?'−':'')+'$'+nbaMoney.format(Math.abs(v));
 function nbaStats(all){const voids=all.filter(r=>r.state==='void').length,rows=all.filter(r=>r.state!=='void'),decided=rows.filter(r=>nbaPnl(r)!==null),wins=decided.filter(r=>r.state==='won').length,legs=rows.flatMap(r=>r.legs).filter(l=>['won','lost'].includes(l.state)),legWins=legs.filter(l=>l.state==='won').length,profit=Math.round(decided.reduce((s,r)=>s+nbaPnl(r),0)*100)/100;const sgmDone=rows.filter(r=>r.state==='won'||r.state==='lost'||r.legs.length&&!r.legs.some(l=>l.state==='void')&&(r.legs.some(l=>l.state==='lost')||r.legs.every(l=>l.state==='won'))),sgmWins=sgmDone.filter(r=>r.state==='won'||r.legs.every(l=>l.state==='won')).length;return {n:rows.length,voids,sgmN:sgmDone.length,sgmWins,decided:decided.length,wins,legN:legs.length,legWins,profit,roi:decided.length?profit/decided.length*100:null,sgm:sgmDone.length?sgmWins/sgmDone.length*100:null,legRate:legs.length?legWins/legs.length*100:null};}
@@ -5202,12 +5202,12 @@ function renderParlayPreview(meeting, races, now = dashboardNow()) {
   const p = v => Number.isFinite(v) && v > 0 && v <= 1;
   if (!p(ticket.p_one) || !p(ticket.p_return) || !p(ticket.p_three) || new Set(ticket.legs.map(l => l?.race)).size !== 3 ||
       ticket.legs.some(l => !p(l?.any) || !Number.isSafeInteger(l.race) || l.race < 1 || !Array.isArray(l.field) ||
-      !Array.isArray(l.legs) || !Array.isArray(l.qp) || l.legs.length !== 2 || l.qp.length !== 2 || !l.qp.every(p) || new Set([l.banker, ...l.legs]).size !== 3)) return '';
+      !l.field.every(row => Array.isArray(row) && row.length >= 2 && Number.isSafeInteger(row[0]) && row[0] > 0 && typeof row[1] === 'string') || !Array.isArray(l.legs) || ![l.banker,...l.legs].every(n => Number.isSafeInteger(n) && n > 0) || !Array.isArray(l.qp) || l.legs.length !== 2 || l.qp.length !== 2 || !l.qp.every(p) || new Set([l.banker, ...l.legs]).size !== 3)) return '';
   const bound = ticket.legs.map(leg => {
     const race = (races || []).find(r => r.race_number === leg.race);
     // 成場名單同排名逐匹對，開跑時間都要一樣；換咗後備或者改咗時間就收起。
     const same = race && !race.abandoned && Array.isArray(race.horses) && race.horses.length === leg.field.length &&
-      race.horses.every(wcActiveRunner) && [leg.banker, ...leg.legs].every(x => leg.field.some(([n]) => String(n) === String(x))) &&
+      race.horses.every(h => wcActiveRunner(h) && !(race.late_scratched || []).map(String).includes(String(h.horse_number))) && [leg.banker, ...leg.legs].every(x => leg.field.some(([n]) => String(n) === String(x))) &&
       leg.field.every(([n, name], i) => race.horses.some(h => String(h.horse_number) === String(n) &&
         h.horse_name === name && String(h.rank) === String(i + 1))) &&
       Number.isFinite(race.start_time) && Math.floor(race.start_time*1000) === Math.floor(receiptMicros(leg.start_at)/1000);
@@ -6980,7 +6980,7 @@ function featuredRows(meetings, day) {
   }
   return available.sort((a,b) => b.pick.win - a.pick.win || a.r.start_time - b.r.start_time);
 }
-const REFUND_WHY = {no_prices:'未有 Sportsbet 獨贏價',missing_price:'有馬未開價',fewer_than_five_runners:'少過 5 匹',joint_favourite:'兩匹同價熱門',price_not_below_four:'熱門 4 倍或以上',abandoned:'取消',not_sealed:'開跑前未封存，不計',unreadable:'記錄讀唔到'};
+const REFUND_WHY = {no_prices:'未有 Sportsbet 獨贏價',missing_price:'有馬未開價',fewer_than_five_runners:'少過 5 匹',joint_favourite:'兩匹同價熱門',price_not_below_four:'熱門 4 倍或以上',abandoned:'取消',not_sealed:'開跑前未封存，不計',unreadable:'記錄讀唔到',unverified_scratches:'退出名單未能核實'};
 /* 退款優惠精選（EXP-20261222-23）：紙上、未入分。揀法同封存喺 au_refund_pick.py，呢度只顯示。 */
 function renderRefundPicks(day, now) {
   const feed = DASHBOARD_DATA.au_refund;
@@ -6992,7 +6992,7 @@ function renderRefundPicks(day, now) {
   const saturday = new Date(day + 'T12:00:00Z').getUTCDay() === 6;
   const timed = wcTimed;
   const over = r => timed(r) && r.start_time*1000 <= now;
-  const playable = r => r.number && !r.scratched && timed(r) && !over(r);
+  const playable = r => r.number && !r.scratched && !['void','excluded'].includes(r.result) && Number.isFinite(r.price) && r.price > 1 && typeof r.third_refund === 'boolean' && timed(r) && !over(r);
   const list = (feed.meetings || []).filter(x => x.date === day && Array.isArray(x.races) && x.races.length).map(x => ({...x, open:x.races.some(r => !over(r))}))
     .sort((a,c) => (c.open - a.open) || ((c.tier === 'metro') - (a.tier === 'metro')) || a.races[0].start_time - c.races[0].start_time);
   const clock = t => new Intl.DateTimeFormat('en-AU',{timeZone:'Australia/Sydney',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t));
@@ -7009,8 +7009,8 @@ function renderRefundPicks(day, now) {
     return `<article class="wc-summary wc-pick"><div class="wc-head"><span>${timed(r) ? esc(clock(r.start_time*1000)) : '時間待定'} · ${esc(formatVenueDisplay(x.venue))} R${Number(r.race)}</span><small>${state}</small></div>
       <h3>${renderSilk(horse,'sm')}${r.scratched ? `${esc(r.number)} 號（已退出）${r.name ? ` <small>${esc(r.name)}</small>` : ''}` : `<span class="wc-number">${esc(r.number)}</span> ${esc(r.name) || `${esc(r.number)} 號（馬名待核對）`}`}</h3>
       ${best ? '<div class="wc-pick__stat"><b>+11.5%</b><small>同類舊數據連退款回報，唔係呢匹馬嘅預計</small></div>' : ''}
-      <div class="wc-small"><b>獨贏 ${Number(r.price).toFixed(2)}</b>${Number.isFinite(Date.parse(r.price_at)) ? ` · Sportsbet ${esc(stamp(Date.parse(r.price_at)))} 記錄` : ''} · ${Number(r.runners)} 匹</div>
-      ${r.scratched ? '' : `<div class="wc-small"><b>嗰場有優惠先落</b></div>
+      <div class="wc-small"><b>獨贏 ${Number.isFinite(r.price) && r.price > 1 ? r.price.toFixed(2) : '—'}</b>${Number.isFinite(Date.parse(r.price_at)) ? ` · Sportsbet ${esc(stamp(Date.parse(r.price_at)))} 記錄` : ''} · ${Number(r.runners)} 匹</div>
+      ${!playable(r) ? '' : `<div class="wc-small"><b>嗰場有優惠先落</b></div>
       <div class="wc-small">${big ? '跑第 2／3 退' : '只跑第 2 退 · 舊數據未證實有著數，可以跳過'}${r.third_refund_edge === true ? ' · 再有一匹退出就只退第 2' : ''}</div>`}
       ${saturday && r.race <= 6 ? '<div class="wc-small">頭六場 · 可能有優惠</div>' : ''}
       <div class="wc-pick__links">${sportsbetRaceLink(race)}${i >= 0 ? `<button type="button" class="btn btn--ghost btn--sm" onclick="openFeaturedRace(${i},${Number(r.race)})">睇全場分析 →</button>` : ''}</div></article>`;
@@ -7075,18 +7075,29 @@ function renderFeatured() {
   const place = p => !p ? '—' : [2,3].includes(p.places_paid) ? wcChance(p.place) : p.places_paid === 0 ? '不設' : '—';
   const waiting = {waiting:0, changed:0, scratched:0};
   let untimed = 0, unjudged = 0;
-  for (const m of meetings) if (m.date === day) for (const r of getRacesData(m)?.races_by_analyst?.Kelvin || [])
-    if (!r.abandoned && !wcTimed(r)) untimed += 1;
-    else if (!r.abandoned && r.start_time*1000 > now) { const k = r.featured_pick?.status || 'waiting'; if (k in waiting) waiting[k] += 1; }
-    else if (!r.abandoned && r.featured_pick?.status !== 'pass' && r.featured_pick?.status !== 'no') unjudged += 1;
+  for (const m of meetings) if (m.date === day) {
+    const races = getRacesData(m)?.races_by_analyst?.Kelvin;
+    if (!Array.isArray(races) || !races.length) { waiting.changed += 1; continue; }
+    for (const r of races) {
+      if (!r.abandoned && !wcTimed(r)) untimed += 1;
+      else if (!r.abandoned && r.start_time*1000 > now) {
+        const k = r.featured_pick?.status || 'waiting';
+        if (k in waiting) waiting[k] += 1;
+        else if (k === 'pass' && !all.some(x => x.m === m && x.r === r)) {
+          const out = (r.late_scratched || []).map(String).includes(String(r.featured_pick.leader));
+          waiting[out ? 'scratched' : 'changed'] += 1;
+        }
+      } else if (!r.abandoned && r.featured_pick?.status !== 'pass' && r.featured_pick?.status !== 'no') unjudged += 1;
+    }
+  }
   const pendingNote = [waiting.waiting ? `${waiting.waiting} 場等緊試驗模型` : '', waiting.scratched ? `${waiting.scratched} 場有馬退出，等重評` : '', waiting.changed ? `${waiting.changed} 場資料更新緊，馬匹、分數或者機率未對得上` : '', untimed ? `${untimed} 場未有開跑時間` : '', unjudged ? `${unjudged} 場已開跑，冇賽前判斷紀錄` : ''].filter(Boolean).join(' · ');
   return `<div class="tl wc-featured"><header class="tl-head"><div><h2 class="tl-head__title">本日精選</h2><p class="tl-head__sub">${hk?'香港時間':'悉尼時間'} · ${esc(day)}${day > today ? ' · 下個賽日預覽' : ''}</p></div>
     <div class="tl-days" role="group" aria-label="賽日">${switcher}</div></header>
     ${hk ? meetings.filter(m => m.date === day).map(m => renderParlayPreview(m, (getRacesData(m)?.races_by_analyst || {})[m.parlay_preview?.analyst], now)).join('') : renderRefundPicks(day, now)}
     <div class="wc-head wc-section"><h3>${hk?'港馬':'澳馬'}精選</h3><span>${upcoming.length} 匹突出</span></div>
     <div class="wc-small">三樣都要啱先上榜：原有模型分數領先第二名 ${hk ? '約 6.8' : '3'} 分或以上、原有同試驗模型都排第一、勝率係次高嗰匹 1.5 倍或以上。${hk
-      ? '歷史呢類馬贏 31.2%、入前三 63.1%；照買獨贏每 $100 約收返 $80。'
-      : '歷史呢類馬贏 38.6%、入前三 69.4%；照買獨贏每 $100 約收返 $94。'}命中較高，但未證明有賺，唔係投注建議${notStarted ? '，冇計回報' : ''}。${hk ? '「合併」即係原有同試驗模型合埋，獨贏同入位都係。' : '「合併」係兩個模型合埋，得獨贏；入位只有原有模型，所以旁邊並列返佢自己嘅獨贏。'}</div>
+      ? '歷史近似規則下贏 31.2%、入前三 63.1%；照買獨贏每 $100 約收返 $80，未驗證適用現行規則。'
+      : '歷史近似規則下贏 38.6%、入前三 69.4%；照買獨贏每 $100 約收返 $94，未驗證適用現行規則。 '}未證明有賺，唔係投注建議${notStarted ? '，冇計回報' : ''}。${hk ? '「合併」即係原有同試驗模型合埋，獨贏同入位都係。' : '「合併」係兩個模型合埋，得獨贏；入位只有原有模型，所以旁邊並列返佢自己嘅獨贏。'}</div>
     ${pendingNote ? `<div class="wc-small"><b>${pendingNote}</b></div>` : ''}
     ${notStarted ? '' : `<details class="wc-fold"><summary>獨贏紙上帳 · 累計 ${roi}　${net}</summary><p>${score}</p><div class="wc-small">呢本帳只按分差記錄首選，同上面三關名單唔同。只計賽前已公開、身份同時間核實嘅首選，每場 1u。${hk?'按馬會正式派彩結算。':'要有賽前固定價，遇到退出或扣減未明就等核實。'}未證明有盈利，獨立於實際注單同獎金。</div></details>`}
     ${upcoming.length ? `<div class="wc-tiles wc-tiles--best">${upcoming.slice(0,3).map(card).join('')}</div>` : `<div class="wc-empty">${pendingNote ? '暫時未有精選。' : all.length ? '呢日精選場次已經全部開跑。' : `${day === today ? '今日' : '呢日'}冇精選：冇馬過晒三關。`}</div>`}
@@ -12111,7 +12122,7 @@ function renderTrialMeetingCards(meetings, region, opts) {
     const place = (x,k) => !Number.isFinite(x.h[k]) ? '—' : active.length === all.length ? Number(x.h[k]) : 1 + active.filter(y => Number.isFinite(y.h[k]) && y.h[k] < x.h[k]).length;   // 退出馬剔走再排
     const total = active.every(x => Number.isFinite(opts.winOf(x))) ? active.reduce((n,x) => n + opts.winOf(x), 0) : NaN;   // 有一匹冇數，成場都唔計
     const rows = active.map(x => ({...x, rank:place(x,opts.mix), old:place(x,opts.old), trial:place(x,opts.trial), win:opts.win(x,total)}));
-    const different = rows.some(x => x.trial === 1 && x.old !== 1);
+    const different = rows.some(x => x.trial === 1) && rows.some(x => x.old === 1) && rows.some(x => x.trial === 1 && x.old !== 1);
     const result = opts.resultText ? opts.resultText(r) : '';
     const named = x => esc(x.h.name || x.same?.horse_name) || '（馬名待核對）';
     const row = x => `<li><span class="trial-rank">${x.rank}</span><span class="trial-silk">${renderSilk(x.runner,'sm')}</span>
@@ -12139,7 +12150,7 @@ function renderTrialModel() {
     const grid = renderTrialMeetingCards(meetings, 'au', {
       mix:'rank_mix', old:'rank_engine', trial:'rank_tabicl',
       winOf: x => x.h.mix_p,
-      win: (x,total) => total > 0 ? pct(Number(x.h.mix_p) / total) : '—',
+      win: (x,total) => x.covers && total > 0 ? pct(Number(x.h.mix_p) / total) : '—',
       trialText: h => `試驗：贏機率 ${pct(h.p_win)}・入位機率 ${pct(h.p_top3)}`,
       labelFn: m => m.meeting ? `${m.date} ${m.meeting.replace(/^\d{4}-\d{2}-\d{2}\s+/, '').replace(/\s+Race\s+\d+-\d+$/, '')}` : m.date,
       emptyRaces: '等第一個賽日封存',

@@ -676,8 +676,10 @@ class PublishedAuTests(unittest.TestCase):
             generate_static._retain_published_au_races(data, "M", fresh, consensus, 100)
             self.assertEqual(consensus, {})
             got = fresh["races_by_analyst"]["K"][0]
-            self.assertEqual(got, old if start is not None else
-                             {"race_number": 1, "abandoned": True})
+            expected = {"race_number": 1, "abandoned": True} if start is None else {"race_number": 1, "watch": {"url": "prior"}}
+            if type(start) in (int, float) and start == start:
+                expected["start_time"] = start
+            self.assertEqual(got, expected)
 
     def test_cancellation_closes_all_previews_without_updating_published_picks(self):
         old = {"race_number": 1, "start_time": 200, "watch": {"url": "prior"},
@@ -809,3 +811,42 @@ def test_featured_picks_are_carried_back_into_the_snapshot():
     generate_static._carry_featured_back(data, table(_au_page_race(featured_pick=pick), _au_page_race()))
     one, two = data["races"]["k"]["races_by_analyst"]["Kelvin"]
     assert one["featured_pick"] == pick and "featured_pick" not in two
+
+
+def test_au_retention_preserves_new_past_or_missing_start():
+    for new_start in (900, None):
+        old = _au_page_race(start_time=1100, featured_pick={'status': 'no', 'judged_at': 800})
+        fresh_race = _au_page_race(start_time=new_start)
+        data = {'races': {'M': {'races_by_analyst': {'Kelvin': [old]}}}, 'consensus': {}}
+        fresh = {'races_by_analyst': {'Kelvin': [fresh_race]}}
+        generate_static._retain_published_au_races(data, 'M', fresh, {}, 1000)
+        row = fresh['races_by_analyst']['Kelvin'][0]
+        assert row.get('start_time') == new_start
+        assert row['featured_pick']['status'] == 'no'
+
+
+def test_unreadable_odds_rejects_scratch_list(tmp_path, monkeypatch):
+    import pytest
+
+    from services import au_refund_export
+    folder = tmp_path / '2099-01-01 Test Race 1-8'
+    folder.mkdir()
+    original = Path.read_text
+    def read(path, *args, **kwargs):
+        if path.name == 'Odds.json':
+            raise PermissionError('denied')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', read)
+    with pytest.raises(OSError):
+        au_refund_export.late_scratched(tmp_path, {'2099-01-01'})
+
+
+def test_au_two_start_time_anomalies_keep_known_past_start():
+    old = _au_page_race(start_time=900, featured_pick={'status': 'no', 'judged_at': 800})
+    for start in (None, 1100):
+        data = {'races': {'M': {'races_by_analyst': {'Kelvin': [old]}}}, 'consensus': {}}
+        fresh = {'races_by_analyst': {'Kelvin': [_au_page_race(start_time=start)]}}
+        generate_static._retain_published_au_races(data, 'M', fresh, {}, 1000)
+        old = fresh['races_by_analyst']['Kelvin'][0]
+    assert old['start_time'] == 900
+    assert old['featured_pick']['status'] == 'no'

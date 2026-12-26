@@ -36,16 +36,21 @@ def _captured(snap):
         return None
 
 
-def _latest_scratched(folder):
+def _latest_scratched(folder, *, strict=False):
     """每場各自最近一張有名單嘅快照：{場次: (記錄時間, {馬號})}。壞咗嘅快照略過，唔影響其他。"""
     out = {}
-    snaps = _read(folder / "Odds.json").get("snapshots")
+    doc = _read(folder / "Odds.json")
+    if strict and (doc.get("unreadable") or not isinstance(doc.get("snapshots"), list)):
+        raise OSError(f"Cannot read odds: {folder}")
+    snaps = doc.get("snapshots")
     timed = [(at, s) for s in (snaps if isinstance(snaps, list) else []) if isinstance(s, dict) and (at := _captured(s)) is not None]
     for at, snap in sorted(timed, key=lambda x: x[0]):
         fields = snap.get("field")
         for no, field in fields.items() if isinstance(fields, dict) else ():
             if isinstance(field, dict) and isinstance(field.get("scratched"), list):
                 out[str(no)] = (at, {str(n) for n in field["scratched"]})
+    if strict and not out:
+        raise OSError(f"No verified scratching list: {folder}")
     return out
 
 
@@ -67,11 +72,11 @@ def late_scratched(root, days):
             match = re.match(r"(\d{4}-\d{2}-\d{2}) (.+) Race \d+-\d+$", folder.name)
             if match and match[1] in days:
                 # 同一場有兩份資料就用較新嗰張；新嘅寫明冇退出，都要蓋過舊名單。
-                for no, seen in _latest_scratched(folder).items():
+                for no, seen in _latest_scratched(folder, strict=True).items():
                     key = (match[1], match[2], no)
                     if key not in out or seen[0] >= out[key][0]:
                         out[key] = seen
-    return {key: nums for key, (_, nums) in out.items() if nums}
+    return {key: nums for key, (_, nums) in out.items()}
 
 
 def build(root, status_file, *, tier=lambda venue: "country", now=None):
@@ -103,6 +108,8 @@ def build(root, status_file, *, tier=lambda venue: "country", now=None):
                     row["reason"] = "unreadable"
                 elif no not in sealed and start is not None and start <= now.timestamp():
                     row["reason"] = "not_sealed"
+                elif item.get("horse_number") and no not in scratched and no not in settled:
+                    row["reason"] = "unverified_scratches"
                 elif item.get("horse_number") and not _is_price(item.get("price")):
                     row["reason"] = "missing_price"
                 elif item.get("horse_number"):

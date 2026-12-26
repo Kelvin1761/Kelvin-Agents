@@ -884,7 +884,14 @@ def _retain_published_au_races(data, meeting_key, fresh, consensus, now):
                 raise ValueError(f"{meeting_key}: duplicate AU race {number}")
             seen.add(number)
             if number in locked and number in old:
-                current[index] = old[number]
+                retained = dict(old[number])
+                new_start, old_start = row.get("start_time"), retained.get("start_time")
+                if type(new_start) not in (int, float) or not math.isfinite(new_start):
+                    if type(old_start) not in (int, float) or not math.isfinite(old_start) or old_start > now:
+                        retained.pop("start_time", None)
+                elif type(old_start) not in (int, float) or not math.isfinite(old_start) or new_start < old_start:
+                    retained["start_time"] = new_start
+                current[index] = retained
         for number, row in old.items():
             if number in locked and number not in seen:
                 current.append(row)

@@ -84,11 +84,13 @@ def same_hk_version(horses, trial):
             return False
         show = _hk_display().to_display_scale
         score = {n: round(show(_num(by_no[n]["blend_raw"])), 2) for n in cards}     # 正式名次都係用呢個兩位小數排
-        if any(abs(score[n] - _num(h["ability_score"])) > .011 for n, h in cards.items()):
+        if any(abs(score[n] - _num(h["ability_score"])) > 1e-8
+               or not _name(h.get("horse_name")) or _name(h.get("horse_name")) != _name(by_no[n].get("name"))
+               for n, h in cards.items()):
             return False
         order = sorted(cards, key=lambda n: int(cards[n]["rank"]))
-        scores = [score[n] for n in order]
-        return [int(cards[n]["rank"]) for n in order] == list(range(1, len(order) + 1)) and scores == sorted(scores, reverse=True)
+        expected = sorted(cards, key=lambda n: (-_num(by_no[n]["blend_raw"]), -_num(by_no[n]["current_raw"]), int(n)))
+        return [int(cards[n]["rank"]) for n in order] == list(range(1, len(order) + 1)) and order == expected
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return False
 
@@ -143,6 +145,16 @@ def judge(horses, trial, region, scratched=()):
         raise ValueError("probabilities cover another field")
     if region == "hkjc" and not same_hk_version(horses, trial):
         raise ValueError("card and trial come from different scoring runs")
+    if region == "au":
+        cards = {str(h["horse_number"]): h for h in horses}
+        if len(cards) != len(horses) or cards.keys() != by_no.keys():
+            raise ValueError("card and trial fields differ")
+        scores = {n: _num(h["ability_score"]) for n, h in cards.items()}
+        peak = max(scores.values())
+        weights = {n: math.exp(_au_engine_weight() * (score - peak) / 10) for n, score in scores.items()}
+        total_weight = sum(weights.values())
+        if any(abs(weights[n] / total_weight - _num(by_no[n]["engine_p"])) > 0.0000011 for n in cards):
+            raise ValueError("card and trial scores differ")
     rows, sealed = [], {}
     for horse in active:
         no = str(horse["horse_number"])
@@ -167,8 +179,8 @@ def judge(horses, trial, region, scratched=()):
     order = sorted(rows, key=lambda r: (-r["score"], -sealed.get(r["no"], 0), int(r["no"])))
     first, second = order[:2]
     if region == "hkjc":
-        raw = round(first["score"] - second["score"], 1)
-        clear, gap = raw >= HK_RAW_GAP, round(raw * _hk_display().DISPLAY_SLOPE, 1)
+        raw = first["score"] - second["score"]
+        clear, gap = raw >= HK_RAW_GAP or math.isclose(raw, HK_RAW_GAP, rel_tol=0, abs_tol=1e-10), round(raw * _hk_display().DISPLAY_SLOPE, 1)
     else:
         one = classify_gap(first["score"], second["score"], region)
         clear, gap = one["category"] == "clear", one["gap"]
@@ -204,10 +216,13 @@ def _start(race):
     return start if type(start) in (int, float) and math.isfinite(start) and start > 0 else None
 
 
-def _kept(old, start):
+def _kept(old, start, horses):
     """開跑前判過先留；冇時間證明就唔留。"""
     stamp = old.get("judged_at") if isinstance(old, dict) else None
-    return type(stamp) in (int, float) and stamp < start and old.get("status") in ("pass", "no")
+    return (type(stamp) in (int, float) and stamp < start and old.get("status") in ("pass", "no")
+            and bool(_name(old.get("leader_name")))
+            and len([h for h in horses if str(h.get("horse_number")) == str(old.get("leader"))
+                     and _name(h.get("horse_name")) == _name(old.get("leader_name"))]) == 1)
 
 
 def _attach_race(race, trial, region, out, now):
@@ -230,7 +245,7 @@ def _attach_race(race, trial, region, out, now):
             race["featured_pick"] = old
         return
     if start <= now:
-        if _kept(old, start):
+        if _kept(old, start, horses):
             race["featured_pick"] = old
         return
     if region == "hkjc" and awaiting_rescore(horses):
@@ -241,7 +256,9 @@ def _attach_race(race, trial, region, out, now):
         race["featured_pick"] = {"status": "changed"}
     else:
         try:
-            race["featured_pick"] = {**judge(horses, trial, region, out), "judged_at": int(now)}
+            pick = judge(horses, trial, region, out)
+            pick["leader_name"] = next(h["horse_name"] for h in horses if str(h.get("horse_number")) == str(pick["leader"]))
+            race["featured_pick"] = {**pick, "judged_at": int(now)}
         except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError):
             race["featured_pick"] = {"status": "changed"}
 
@@ -265,7 +282,7 @@ def attach(data, *, hk_trial=None, au_trial=None, scratched=(), now=None):
                 if not isinstance(race, dict):
                     continue
                 key = (day, _name(venue), str(race.get("race_number")))
-                out = [] if region == "hkjc" else None if scratched is None else late.get(key, [])
+                out = [] if region == "hkjc" else None if scratched is None else late.get(key) if isinstance(scratched, dict) else []
                 try:
                     _attach_race(race, feeds[region].get(key), region, out, now)
                 except Exception as exc:  # noqa: BLE001 — 一場壞資料唔可以整冧成個發佈
