@@ -1850,6 +1850,10 @@ class TestPeopleWarmup(unittest.TestCase):
     def test_prewarm_spends_its_slots_on_the_stalest_people(self):
         self.assertEqual(self._warm("evening-analyse", {1: 20, 2: 90, 3: 50, 4: 2}, limit=2), [2, 3])
 
+    def test_1900_skips_people_fresh_within_12h_and_fetches_never_seen(self):
+        # 19:00 同 22:30 同一條 12 小時規則：3 個鐘前抓過唔再抓，未抓過照抓，過期照補。
+        self.assertEqual(self._warm("evening-analyse", {1: 3, 2: 30}, missing=(5,)), [5, 2])
+
 
 class TestAtomicMirrorCopy(unittest.TestCase):
     def test_existing_destination_is_atomically_replaced(self):
