@@ -353,7 +353,13 @@ def _find_results(meeting_dir: Path) -> Path | None:
         key=lambda path: (path.stat().st_mtime, path.name),
         reverse=True,
     )
-    return candidates[0] if candidates else None
+    if candidates:
+        return candidates[0]
+    scripts = Path(__file__).resolve().parents[2] / "hkjc_reflector" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    from hkjc_results_db import find_meeting_results_file
+    return find_meeting_results_file(meeting_dir)
 
 
 def _metric(top4: list[int], actual: dict[int, int]) -> dict:

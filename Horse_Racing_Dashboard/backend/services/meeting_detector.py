@@ -212,15 +212,17 @@ def _hkjc_settled_keys_to_drop(hkjc_groups: dict, reflected_keys: set) -> set:
     # reaching this point were in that state, including four from April.
     unanalysed = set(hkjc_groups) - analysed
 
-    unsettled_ready = sorted(analysed - reflected_keys)
-    if unsettled_ready:
-        # A newer card is ready; every settled meeting can go.
-        return set(reflected_keys) | unanalysed
     settled_ready = sorted(analysed & reflected_keys)
     if not settled_ready:
         return set(reflected_keys) | unanalysed
-    keep = settled_ready[-1]          # most recent by (date, venue)
-    return ({key for key in reflected_keys if key != keep}) | unanalysed
+    latest_settled = settled_ready[-1]
+    # 舊卡即使冇覆盤報告，都唔應該壓過已分析嘅較新已結算卡。
+    newer_unsettled = {key for key in analysed - reflected_keys if key > latest_settled}
+    keep_settled = set() if newer_unsettled else {latest_settled}
+    return (set(reflected_keys) - keep_settled) | unanalysed | {
+        key for key in analysed - reflected_keys if key < latest_settled
+    }
+
 
 
 def _has_hkjc_reflection(folder: Path) -> bool:

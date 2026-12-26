@@ -236,7 +236,7 @@ def run_for_meeting(meeting, day, venue, output, races, model, data_root, *, rep
             history = __import__('json').loads((meeting / 'HKJC_Odds_History.json').read_text(encoding='utf-8'))
             win.validate_history(history, day, venue)
             model_version = model.model_id('hkjc')
-            prior, _ = model.collect('hkjc', model.default_root('hkjc') if data_root is None else Path(data_root), until=day, fail_offline=True)
+            prior, _ = model.collect('hkjc', model.default_root('hkjc') if data_root is None else Path(data_root), until=day, fail_offline=True, legacy_snapshot=True)
             prior = [r for r in prior if r['date'] < day]
             coef = fit_records(records, day, model_version, data_root if data_root is not None else model.default_root('hkjc'))
         except (OSError, ValueError, KeyError, TypeError, SnapshotArchiveOffline):

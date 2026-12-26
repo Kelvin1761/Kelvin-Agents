@@ -1259,3 +1259,15 @@ def test_negative_blended_score_from_the_real_report_is_parsed():
     report = render_race_markdown({"race_analysis": {"race_number": 1}, "horses": horses})
     got = {n: _parse_au_scoreline(block) for n, _name, block in _split_au_horse_blocks(report)}
     assert got[3] == (-7.3, 3) and got[1][1] == 1
+
+
+def test_older_unreviewed_card_does_not_hide_newer_reviewed_card(monkeypatch):
+    drop = _drop_rule()
+    import services.meeting_detector as md
+    monkeypatch.setattr(md, '_hkjc_has_analysis', lambda paths: True)
+    old = ('2027-01-03', 'ShaTin')
+    new = ('2027-01-06', 'HappyValley')
+    groups = {old: {}, new: {}}
+    assert drop(groups, {new}) == {old}
+    assert drop(groups, {old}) == {old}
+    assert drop(groups, {old, new}) == {old}

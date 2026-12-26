@@ -30,7 +30,10 @@ def test_probability_rejects_substitute(tmp_path, monkeypatch):
     meeting = tmp_path / '2026-12-23_ShaTin'
     meeting.mkdir()
     (meeting / '全日賽果.json').write_text('{}')
+    import hkjc_publication_receipt
     class Core:
+        publication = hkjc_publication_receipt
+
         def select_prerace_snapshot(self, *_):
             return meeting, None, True
         def load_structured_results(self, *_, **kwargs):
@@ -175,7 +178,10 @@ def test_calibration_uses_one_result_version(tmp_path, monkeypatch):
     path = meeting / '全日賽果.json'
     raw = {'1': {'results': [{'horse_no': n, 'horse_name': str(n), 'pos': str(n)} for n in range(1, 4)]}}
     path.write_text(json.dumps(raw))
+    import hkjc_publication_receipt
     class Core:
+        publication = hkjc_publication_receipt
+
         def select_prerace_snapshot(self, *_):
             return meeting, None, True
         def load_structured_results(self, platform, filename, data=None):

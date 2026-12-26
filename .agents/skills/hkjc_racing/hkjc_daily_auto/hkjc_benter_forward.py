@@ -87,7 +87,7 @@ def evaluate(root, since='2026-12-16', minimum=60, code_version=stage.WIN_CODE_V
                     for n, x in scored.items())):
                 raise ValueError('snapshot model version or runner mismatch')
             if day not in prior_cache:
-                prior_cache[day], _ = model.collect('hkjc', Path(root), until=day, fail_offline=True)
+                prior_cache[day], _ = model.collect('hkjc', Path(root), until=day, fail_offline=True, legacy_snapshot=True)
             f = stage.model_probabilities(model, [r for r in prior_cache[day] if r['date'] < day],
                                           day, seal['model_version'],
                                           {str(n): x['ability'] for n, x in scored.items()})
