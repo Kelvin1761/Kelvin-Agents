@@ -83,13 +83,19 @@ def add_rows(rows: Iterable[Mapping[str, Any]]) -> dict:
 
 # ── ledger ──────────────────────────────────────────────────────────────
 
-def load(path: Path | None = None) -> dict:
+def load(path: Path | None = None, *, strict: bool = False) -> dict:
     path = Path(path or ledger_path())
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"domains": {}}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {"domains": {}}
     if not isinstance(data, dict) or not isinstance(data.get("domains"), dict):
+        if strict:
+            raise ValueError("invalid ROI board structure")
         return {"domains": {}}
     return data
 
@@ -123,7 +129,7 @@ def _write(path: Path, data: dict) -> None:
 def record(domain: str, *, day: str, latest: Mapping[str, Any],
            cumulative: Mapping[str, Any], since: str | None = None,
            days: Mapping[str, Mapping[str, Any]] | None = None,
-           path: Path | None = None) -> dict:
+           path: Path | None = None, _data: dict | None = None) -> dict:
     """寫入一個旺財最新嘅結算日同累計。同一個旺財重寫 = 覆蓋（idempotent）。"""
     if domain not in DOMAIN_LABELS:
         raise ValueError(f"unknown ROI domain: {domain}")
@@ -135,9 +141,11 @@ def record(domain: str, *, day: str, latest: Mapping[str, Any],
         "since": since,
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    with _locked(path):
-        data = load(path)
+    with (_locked(path) if _data is None else contextlib.nullcontext()):
+        data = load(path, strict=True) if _data is None else _data
         old = data["domains"].get(domain) or {}
+        if old.get("day") and old["day"] > entry["day"]:
+            raise ValueError(f"newer ROI board exists for {domain}: {old['day']}")
         if days is not None:
             entry["days"] = {k: make_row(**{f: v.get(f) for f in ("bets", "hits", "stake", "pnl")})
                              for k, v in sorted(days.items())}
@@ -156,16 +164,22 @@ def record_days(domain: str, days: Mapping[str, Mapping[str, Any]], *, day: str,
     `merge=True` 會保留 ledger 入面已經有、今次冇俾嘅日子（AU 逐日補數用）。
     """
     path = Path(path or ledger_path())
-    merged = dict(days)
-    if merge:
-        old = (load(path)["domains"].get(domain) or {}).get("days") or {}
-        merged = {**old, **days}
-    upto = {k: v for k, v in merged.items() if k <= day}
-    if since:
-        upto = {k: v for k, v in upto.items() if k >= since}
-    return record(domain, day=day, latest=upto.get(day) or make_row(),
-                  cumulative=add_rows(upto.values()), since=since or (min(upto) if upto else None),
-                  days=merged, path=path)
+    with _locked(path):
+        data = load(path, strict=True)
+        old = data["domains"].get(domain) or {}
+        previous = old.get("days") or {}
+        merged = {**previous, **days} if merge else dict(days)
+        if domain in {"nba", "nba_featured"}:
+            for date_key, row in previous.items():
+                if date_key <= day and (date_key not in merged or
+                        make_row(**{f: merged[date_key].get(f) for f in ("bets", "hits", "stake", "pnl")}) != row):
+                    raise ValueError(f"changed {domain} history: {date_key}")
+        upto = {k: v for k, v in merged.items() if k <= day}
+        if since:
+            upto = {k: v for k, v in upto.items() if k >= since}
+        return record(domain, day=day, latest=upto.get(day) or make_row(),
+                      cumulative=add_rows(upto.values()), since=since or (min(upto) if upto else None),
+                      days=merged, path=path, _data=data)
 
 
 def recover_missing_day(day: str, verified: Mapping[str, Mapping[str, Mapping[str, Any]]], *,
@@ -174,7 +188,7 @@ def recover_missing_day(day: str, verified: Mapping[str, Mapping[str, Mapping[st
     path = Path(path or ledger_path())
     written = []
     with _locked(path):
-        data = load(path)
+        data = load(path, strict=True)
         for domain, raw in verified.items():
             old = data["domains"].get(domain)
             if domain not in DOMAIN_LABELS or not old or not old.get("day") or old["day"] > day:

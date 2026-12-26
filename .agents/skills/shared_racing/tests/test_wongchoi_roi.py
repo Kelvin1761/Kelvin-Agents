@@ -155,3 +155,69 @@ def test_recover_first_settled_day_after_empty_board(tmp_path):
     roi.record_days("nba", {}, day="2026-11-11", path=path)
     roi.recover_missing_day(day, {"nba": {day: roi.make_row(1, 0, pnl=-1)}}, path=path)
     assert roi.load(path)["domains"]["nba"]["since"] == day
+
+
+def test_old_day_cannot_overwrite_any_domain(tmp_path):
+    import pytest
+    path = tmp_path / 'board.json'
+    _seed(path)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match='newer'):
+        roi.record_days('au', {'2026-11-03': roi.make_row(1)}, day='2026-11-03', path=path)
+    assert path.read_bytes() == before
+    with pytest.raises(ValueError, match='newer'):
+        roi.record('tennis', day='2026-11-03', latest={}, cumulative={}, path=path)
+    assert path.read_bytes() == before
+
+
+def test_write_rejects_unreadable_or_corrupt_board(tmp_path, monkeypatch):
+    import pytest
+    path = tmp_path / 'board.json'
+    path.write_text('{bad')
+    with pytest.raises(ValueError):
+        roi.record_days('nba', {}, day='2026-12-24', path=path)
+    assert path.read_text() == '{bad'
+    original = Path.read_text
+    def denied(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError('denied')
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', denied)
+    with pytest.raises(PermissionError):
+        roi.record_days('nba', {}, day='2026-12-24', path=path)
+
+
+def test_nba_history_cannot_disappear_or_change(tmp_path):
+    import pytest
+    path = tmp_path / 'board.json'
+    rows = {'2026-12-23': roi.make_row(1, 1, pnl=.9), '2026-12-24': roi.make_row(1, 1, pnl=.9)}
+    roi.record_days('nba_featured', rows, day='2026-12-24', path=path)
+    before = path.read_bytes()
+    for modified in ({'2026-12-24': rows['2026-12-24']},
+                     {**rows, '2026-12-23': roi.make_row(1, 0, pnl=-1)}):
+        with pytest.raises(ValueError, match='2026-12-23'):
+            roi.record_days('nba_featured', modified, day='2026-12-24', path=path)
+        assert path.read_bytes() == before
+
+
+def test_merge_reads_board_under_lock(tmp_path, monkeypatch):
+    import contextlib
+    path = tmp_path / 'board.json'
+    roi.record_days('au', {'2026-12-23': roi.make_row(1)}, day='2026-12-23', path=path)
+    locked = False
+    original_lock, original_load = roi._locked, roi.load
+    @contextlib.contextmanager
+    def lock(p):
+        nonlocal locked
+        with original_lock(p):
+            locked = True
+            try:
+                yield
+            finally:
+                locked = False
+    def load(p=None, **kwargs):
+        assert locked
+        return original_load(p, **kwargs)
+    monkeypatch.setattr(roi, '_locked', lock)
+    monkeypatch.setattr(roi, 'load', load)
+    roi.record_days('au', {'2026-12-24': roi.make_row(1)}, day='2026-12-24', path=path, merge=True)
