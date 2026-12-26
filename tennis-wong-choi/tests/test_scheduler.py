@@ -89,6 +89,17 @@ def test_low_disk_refuses_to_start(monkeypatch):
     assert scheduler.main(["--today", "2026-11-07"]) == 75
 
 
+def test_night_lock_timeout_records_failure_without_overwriting_active_state(monkeypatch):
+    scheduler.LOG_DIR.mkdir(parents=True)
+    active = scheduler.LOG_DIR / 'tennis_night_state.json'
+    active.write_text('{"status":"running"}')
+    monkeypatch.setattr(scheduler, '_lock', lambda *args: None)
+    assert scheduler.main(['--night', '23:00', '--today', '2026-11-07']) == 75
+    assert json.loads(active.read_text())['status'] == 'running'
+    state = json.loads((scheduler.LOG_DIR / 'tennis_night_lock_state.json').read_text())
+    assert state['status'] == 'failed' and state['exit_code'] == 75
+
+
 def test_night_23_prices_tomorrow_and_sends_the_main_card(monkeypatch):
     seen = {}
     monkeypatch.setattr(scheduler, "preflight", lambda: None)
@@ -118,6 +129,8 @@ def test_night_failure_still_records_picks_and_alerts_primary(monkeypatch, isola
     monkeypatch.setattr(scheduler, "analyse", broken)
     monkeypatch.setattr(scheduler, "publish", lambda d, label, main, payload=None, send=True: calls.append(main) or [])
     assert scheduler.main(["--night", "23:00", "--today", "2026-11-06"]) == 1
+    state = json.loads((scheduler.LOG_DIR / "tennis_night_state.json").read_text())
+    assert state["status"] == "failed" and state["started_at"] and state["completed_at"]
     assert calls == [True], "the main card still lists the picks frozen at 21:00"
     assert isolated[0][0] == "primary" and "抓盤失敗" in isolated[0][1]
 

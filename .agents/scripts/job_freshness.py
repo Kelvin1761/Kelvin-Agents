@@ -109,7 +109,7 @@ REGISTRY: dict[str, tuple[list[str], float]] = {
     # 所有 slot：復原 run 寫喺其他 slot，最新一個 attempt 先反映到復原咗未（取代舊 Tennis 復原特例）
     "tennis-wong-choi.card": ([f"{CP}/tennis/*/card/*/attempt-*.json"], 28),
     "tennis-wong-choi.daily": ([f"{CP}/tennis/*/daily/*/attempt-*.json"], 28),
-    "tennis-wong-choi.night": ([f"{TLOG}/tennis_daily_schedule.log"], 26),
+    "tennis-wong-choi.night": ([f"{TLOG}/tennis_night_state.json", f"{TLOG}/tennis_night_lock_state.json"], 26),
     "tennis-wong-choi.recovery": ([f"{TLOG}/tennis_card_recovery_state.json"], 26),
     "central-wong-choi.durability": ([f"{CWS}/logs/central-durability.out"], 28),
     "central-wong-choi.research-review": ([f"{CP}/central/*/research-review/*.json"], 28),

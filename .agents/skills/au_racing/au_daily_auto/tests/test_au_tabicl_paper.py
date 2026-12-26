@@ -48,6 +48,17 @@ NOW = datetime(2026, 12, 22, 22, 45, tzinfo=SYD)
 START_EPOCH = int(datetime(2026, 12, 23, 13, 0, tzinfo=SYD).timestamp())
 
 
+def test_fixture_uses_safe_script_path_even_when_workspace_contains_token(tmp_path, monkeypatch):
+    blocked = tmp_path / "ui-tokens" / "cloud.py"
+    blocked.parent.mkdir()
+    blocked.write_bytes(paper.CLOUD.read_bytes())
+    monkeypatch.setattr(paper, "CLOUD", blocked)
+    with pytest.raises(ValueError):
+        colab_job.validate_file(blocked)
+    _make_frozen_env(tmp_path, monkeypatch)
+    colab_job.validate_file(paper.CLOUD)
+
+
 def _load_research_module(name: str):
     path = REPO / "docs/experiments/patches/au_tabicl_20261222" / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"research_{name}", path)
@@ -98,6 +109,9 @@ def _make_au_meeting(base: Path, day: str = "2026-12-23", venue: str = "Randwick
 
 
 def _make_frozen_env(tmp_path: Path, monkeypatch):
+    cloud = tmp_path / "cloud.py"
+    cloud.write_bytes(paper.CLOUD.read_bytes())
+    monkeypatch.setattr(paper, "CLOUD", cloud)
     train_dir = tmp_path / "train"
     train_dir.mkdir(parents=True, exist_ok=True)
     cols = feat.feature_columns(MATRIX_KEYS, FEATURE_KEYS)

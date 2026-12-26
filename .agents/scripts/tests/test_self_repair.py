@@ -635,6 +635,14 @@ class SelfRepairTests(unittest.TestCase):
 
 
 class RepairNewBehaviorTests(unittest.TestCase):
+    def test_night_state_window_keeps_actual_failure_without_old_runs(self):
+        manifest = {"started_at": "2026-12-25T23:00:00+11:00", "completed_at": "2026-12-25T23:45:00+11:00"}
+        log = "[2026-12-25T21:00:00+11:00] old\n[2026-12-25T23:05:00+11:00] RuntimeError: night failed"
+        old_window = {"approx_end": datetime.fromisoformat(manifest["completed_at"]).timestamp()}
+        self.assertNotIn("night failed", sr.recent_log(log, old_window))
+        self.assertIn("RuntimeError: night failed", sr.recent_log(log, manifest))
+        self.assertNotIn("old", sr.recent_log(log, manifest))
+
     def test_recent_log_excludes_older_and_untimed_lines(self):
         manifest = {"text": json.dumps({"started_at": "2026-11-30T10:00:00+00:00"})}
         log = "2026-11-29T10:00:00+00:00 old\nold untimed\n2026-11-30T10:01:00+00:00 current"
@@ -1446,6 +1454,44 @@ class Round5Tests(Round3Tests):
         self.assertEqual(bundle['cause']['state'], 'unknown')
         self.assertEqual(bundle['cause']['error'], 'OSError')
         self.assertIn('current failure', bundle['stderr_tail'])
+
+    def test_night_freshness_to_bundle_keeps_same_run_error(self):
+        label = 'tennis-wong-choi.night'
+        fake = FakeSystem(self.tmp, {label: _info(last_exit=1)})
+        out, state = self.tmp / 'night.log', self.tmp / 'tennis_night_state.json'
+        fake.plists[label].write_bytes(plistlib.dumps({'StandardOutPath': str(out)}))
+        data = {'status': 'failed', 'started_at': sr._iso(NOW), 'completed_at': sr._iso(NOW + 2700)}
+        state.write_text(json.dumps(data))
+        os.utime(state, (NOW + 2700, NOW + 2700))
+        fake.jsons[str(state)] = data
+        fake.tails[str(out)] = '\n'.join([f'{sr._iso(NOW - 3600)} old',
+            f'{sr._iso(NOW)} starting', f'{sr._iso(NOW + 2)} TemporaryDataUnavailable: night failed'])
+        with mock.patch.dict(job_freshness.REGISTRY, {label: ([str(state)], 26)}):
+            fresh = job_freshness.check(label, now=NOW + 2701, plist_dir=self.tmp)
+        self.assertEqual(fresh['state'], 'failed')
+        self.assertTrue(fresh['current_run_evidence'])
+        repair = self.make(fake, now=NOW + 2701)
+        repair._unknown(label, fake.plists[label], {'last_exit': 1}, fresh, 'failed')
+        bundle = json.loads(Path(repair.report.unknown[0]['bundle']).read_text())
+        self.assertIn('TemporaryDataUnavailable', bundle['stdout_tail'])
+        self.assertNotIn('old', bundle['stdout_tail'])
+        self.assertNotIn('TemporaryDataUnavailable', sr.recent_log(fake.tails[str(out)], {'approx_end': NOW + 2700}))
+
+    def test_historical_night_bundle_keeps_four_second_current_run(self):
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
+        out, manifest = (str(self.tmp / n) for n in ('night.log', 'old.json'))
+        fake.plists[SLOT].write_bytes(plistlib.dumps({'StandardOutPath': out}))
+        fake.jsons[manifest] = {'started_at': sr._iso(NOW - 86400), 'completed_at': sr._iso(NOW - 86300)}
+        fake.tails[out] = '\n'.join([f'{sr._iso(NOW - 86400)} old',
+                                    f'{sr._iso(NOW)} starting',
+                                    f'{sr._iso(NOW + 4)} TemporaryDataUnavailable: night failed'])
+        self.fresh[SLOT] = {'fresh': True, 'state': 'succeeded', 'current_run_evidence': False,
+                            'manifest_path': manifest}
+        report = self.make(fake).run()
+        bundle = json.loads(Path(report.unknown[0]['bundle']).read_text())
+        self.assertTrue(bundle['manifest']['historical'])
+        self.assertIn('TemporaryDataUnavailable', bundle['stdout_tail'])
+        self.assertNotIn('old', bundle['stdout_tail'])
 
     def test_historical_bundle_fingerprint_excludes_old_stdout_error(self):
         fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})

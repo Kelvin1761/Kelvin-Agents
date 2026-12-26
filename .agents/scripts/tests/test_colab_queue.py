@@ -866,10 +866,27 @@ def test_tick_runs_pending_and_reports_once(env):
     q.job_runner = job
     rc, sent, doc = _tick(q)
     assert doc['reported'] == ['good'] and doc['pending'] == 1       # bad 仲有一次機會
+    assert rc == 1 and 'boom' in doc['error']
     assert len(sent) == 1 and '✅ good' in sent[0]
     rc, sent, doc = _tick(q)
     assert doc['state'] == 'failed' and len(sent) == 1 and '❌ bad：boom' in sent[0]
+    assert 'boom' in doc['error']
     assert _tick(q)[1] == []
+
+
+def test_tick_error_excludes_old_unreported_failure(env):
+    q, _, _, add = env
+    _tick(q)
+    add('old')
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': 'stale'}) or 1
+    cq.tick(q, lambda text: False)
+    cq.tick(q, lambda text: False)
+    add('bad')
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': 'boom'}) or 1
+    cq.tick(q, lambda text: False)
+    rc, sent, doc = _tick(q)
+    assert rc == 1 and 'boom' in doc['error'] and 'stale' not in doc['error']
+    assert 'stale' in sent[0] and 'boom' in sent[0]
 
 
 def test_tick_unreadable_or_low_balance_warns_once_a_day(env):
@@ -1546,3 +1563,13 @@ def test_worker_death_after_disconnect_does_not_use_attempt(env, monkeypatch):
     assert q.recover() == 0
     job = q.items('pending')[0][1]
     assert (job['attempts'], job['disconnect_retries']) == (0, 1) and job['next_try_at'] > now
+
+
+def test_tick_retains_long_error_on_retry_and_failure(env):
+    q, _, _, add = env
+    add('long')
+    message = 'command ' + 'x' * 200 + ' timed out after 5460 seconds'
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': message}) or 1
+    for _ in range(2):
+        rc, _, doc = _tick(q)
+        assert rc == 1 and message in doc['error']
