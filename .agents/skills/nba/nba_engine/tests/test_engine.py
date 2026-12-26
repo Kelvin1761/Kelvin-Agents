@@ -681,8 +681,9 @@ def test_c_selection_pool_preserves_fallback():
     assert rule == 'banker_c_fallback' and candidates == legs
 
 
-def test_3pm_shadow_sidecar_does_not_change_existing_probabilities(monkeypatch):
-    from nba_engine import legs as leg_module, featured
+def test_stopped_3pm_shadow_is_not_computed_or_written(monkeypatch):
+    """EXP-20261212-02 REJECT，Kelvin 停（D13）：唔再計 p_3pm_bb，sidecar 唔再有呢組欄，現役機率照舊。"""
+    from nba_engine import legs as leg_module
     odds, package = game()
     package["meta"]["date"] = "2026-11-05T00:00:00Z"
     for team, roster in package["players"].items():
@@ -691,22 +692,22 @@ def test_3pm_shadow_sidecar_does_not_change_existing_probabilities(monkeypatch):
             player["position"] = "SG"
     odds["player_props"]["threes_made"] = {"AAA Star0": {"lines": {"2": "1.5"}}}
     odds["player_props_two_way"] = {"threes_made": {"AAA Star0": {"1.5": {"over": 1.9, "under": 1.9}}}}
-    original, _ = build_legs(odds, package)
-    shadow_leg = next(l for l in original if l.stat == "FG3M")
-    assert 0 < shadow_leg.p_3pm_bb < 1
-    side = report.sidecar("fixture", odds, package, original, [], None, {})
-    assert next(l for l in side["legs"] if l["market"] == "fg3m")["p_3pm_bb"] is not None
-    over, under = side["two_way_legs"]
-    assert over["p_3pm_bb"] + under["p_3pm_bb"] == pytest.approx(1)
-    with monkeypatch.context() as patch:
-        patch.setattr(leg_module, "_shadow_distribution", lambda *args: (None, "disabled"))
-        baseline, _ = build_legs(odds, package)
-    assert [l.p_final for l in original] == [l.p_final for l in baseline]
-    assert featured.game_pick(odds, original) == featured.game_pick(odds, baseline)
-    assert report.render(odds, package, original, [], None, {}) == report.render(odds, package, baseline, [], None, {})
+    def boom(*args):
+        raise AssertionError("3PM_BB shadow 已停，唔准再計")
+    monkeypatch.setattr(leg_module, "_shadow_distribution", boom)
+    legs, _ = build_legs(odds, package)
+    fg3m = next(l for l in legs if l.stat == "FG3M")
+    assert fg3m.p_final is not None
+    side = report.sidecar("fixture", odds, package, legs, [], None, {})
+    rows = side["legs"] + side["two_way_legs"]
+    assert any(r["market"] == "fg3m" for r in side["two_way_legs"])
+    assert not any(k.startswith("p_3pm_bb") for r in rows for k in r)
+    # 研究／凍結評估用嘅 helper 照 import 得
+    from nba_engine import three_point_shadow  # noqa: F401
+    assert callable(leg_module._shadow_role)
 
 
-def test_3pm_shadow_uses_live_m3_mean(monkeypatch):
+def test_fg3m_live_m3_probability_unchanged_after_shadow_stop(monkeypatch):
     from nba_engine import legs as leg_module
     monkeypatch.setenv('WC_NBA_MINUTES_MODEL', 'm3')
     odds, package = game()
@@ -723,24 +724,11 @@ def test_3pm_shadow_uses_live_m3_mean(monkeypatch):
             captured.append((ratio, result))
         return result
     monkeypatch.setattr(model, 's2_prob', capture_s2)
-    shadow_means = []
-    def capture_shadow(player, players, tip, fit, ratio):
-        shadow_means.append(fit['mu'] * ratio)
-        return [0.1, 0.1, 0.8], 'ok'
-    monkeypatch.setattr(leg_module, '_shadow_distribution', capture_shadow)
     legs, _ = build_legs(odds, package)
     leg = next(l for l in legs if l.stat == 'FG3M')
-    player = next(p for p in package['players']['AAA'] if p['name'] == 'AAA Star0')
-    fit = model.season_fit(player['gamelog']['season_log'], 'FG3M',
-                           (package.get('opponent_context') or {}).get('AAA'),
-                           package['meta'].get('roster_season'), 'AAA')
     assert leg.minutes_ratio_m2 != leg.minutes_ratio_m3
     assert captured[-1][0] == 1.2 and leg.p_s4 == captured[-1][1]
-    assert leg.p_final == leg.p_ms4
-    assert shadow_means == [fit['mu'] * captured[-1][0]]
-    assert leg.p_3pm_bb_formula == 'm3'
-    side = report.sidecar('', odds, package, legs, [], None, {})
-    assert next(row for row in side['legs'] if row['market'] == 'fg3m')['p_3pm_bb_formula'] == 'm3'
+    assert leg.p_final == leg.p_ms4 and leg.live_formula == 'm3'
 
 
 def test_featured_v2_activation_uses_sidecar_game_date(monkeypatch):

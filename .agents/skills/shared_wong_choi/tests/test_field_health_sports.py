@@ -289,15 +289,33 @@ def test_nba_three_point_health_preserves_all_market_rates_and_tracks_missing(tm
     assert stats["fg3m.p_3pm_bb_reason"]["fill_rate"] == .25
 
 
-def test_scoped_alert_uses_its_own_history_and_keeps_count_alarm():
+def test_scoped_alert_uses_its_own_history_and_keeps_count_alarm(monkeypatch):
     day = "2026-11-15"
     hist = (_hist("p_3pm_bb", 14, n=400, fill_rate=.25)
             + _hist("fg3m.p_3pm_bb", 14, n=100, fill_rate=1))
     hist += [dict(field="p_3pm_bb", date=day, n=100, fill_rate=0, distinct=0),
              dict(field="fg3m.p_3pm_bb", date=day, n=100, fill_rate=0, distinct=0)]
+    # 3PM_BB 已退役（D13）：真清單之下唔報
+    assert not [a for a in F.alerts("nba", day, hist) if "p_3pm_bb" in a["field"]]
+    monkeypatch.setattr(F, "_known", lambda domain: [])   # 機制本身照測
     found = {(a["field"], a["kind"]) for a in F.alerts("nba", day, hist)}
     assert ("p_3pm_bb", "shrunk") in found
     assert ("fg3m.p_3pm_bb", "dead") in found
+
+
+def test_retired_3pm_bb_fields_stay_silent_after_writer_stops():
+    """D13：停寫之後 raw 欄消失、fg3m 適用分母變 0%，兩樣都唔可以報警；其他欄照報。"""
+    day = (date.today() - timedelta(days=1)).isoformat()
+    d0 = date.fromisoformat(day) - timedelta(days=14)
+    hist = []
+    for field, fill in (("p_3pm_bb", .25), ("p_3pm_bb_reason", .25), ("fg3m.p_3pm_bb", 1.0),
+                        ("fg3m.p_3pm_bb_formula", 1.0), ("other", 1.0)):
+        hist += [{"date": (d0 + timedelta(days=i)).isoformat(), "field": field, "n": 100,
+                  "fill_rate": fill, "distinct": 20, "mean": .5} for i in range(14)]
+    hist += [{"date": day, "field": f, "n": 100, "fill_rate": 0, "distinct": 0, "mean": None}
+             for f in ("fg3m.p_3pm_bb", "fg3m.p_3pm_bb_formula", "other")]
+    found = {a["field"] for a in F.alerts("nba", day, hist)}
+    assert found == {"other"}
 
 
 def test_nba_weekly_does_not_mix_old_denominator_or_hide_failure(monkeypatch):

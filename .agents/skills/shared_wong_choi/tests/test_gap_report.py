@@ -39,6 +39,9 @@ def test_known_list_wildcard_and_file():
     assert G._is_known("prop_training.source_refs.player_base.status", G.known_retired("nba"))
     assert not G._is_known("prop_training.opportunity_status", G.known_retired("nba"))
     assert not G._is_known("prop_training.source.artifact", G.known_retired("nba"))
+    for field in ("p_3pm_bb", "p_3pm_bb_reason", "p_3pm_bb_formula", "fg3m.p_3pm_bb", "fg3m.p_3pm_bb_formula"):
+        assert G._is_known(field, G.known_retired("nba"))                        # EXP-20261212-02 停（D13）
+    assert not G._is_known("p_final", G.known_retired("nba"))
     for dom in ("au", "hkjc", "nba", "tennis"):
         known = G.known_retired(dom)
         assert known and all(k.get("reason") and k.get("exp") for k in known)   # 讀唔到唔可以 all([]) 過關
