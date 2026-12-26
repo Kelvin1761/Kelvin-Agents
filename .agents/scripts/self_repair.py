@@ -1111,6 +1111,8 @@ class SelfRepair:
                    "run_log_tail": own_log or "(呢次 run 冇獨立 log)"}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         payload = run_log.redact_all(payload)               # 診斷包會貼俾 AI：寫出之前成份再遮一次
+        if cause["exit"] is None and not (isinstance(info, dict) and info.get("last_signal")):
+            cause["exit"] = payload["cause"]["exit"] = self._last_known_exit(label, payload)
         bundle.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         known = self_repair_triage.known_cause(
             data if hit and not historical else None,
@@ -1119,6 +1121,29 @@ class SelfRepair:
         )
         bucket, detail = known if known else ("opus", reason)
         self.report.unknown.append({"label": label, "reason": detail, "bundle": str(bundle), "cause": cause, "bucket": bucket})
+
+    def _last_known_exit(self, label: str, payload: dict) -> int | None:
+        """launchctl 會忘記退出碼（重新載入之後變未知）。最近七日上一份診斷包係同一次 run、其他故障證據一樣，
+        就沿用當時嘅退出碼：告警、診斷同維修三個指紋都唔會當係新事故。`launchctl` 欄照寫今次真係讀到嘅。"""
+        def run_key(manifest):
+            return [(manifest or {}).get(k) for k in ("path", "started_at", "completed_at")]
+
+        def evidence(cause):
+            return {k: v for k, v in (cause or {}).items() if k != "exit"}
+
+        today = datetime.fromtimestamp(self.now).date()
+        for days in range(8):
+            path = self.control / "self_repair" / (today - timedelta(days=days)).isoformat() / f"{label}.json"
+            try:
+                old = json.loads(path.read_text(encoding="utf-8"))
+                same = (all(run_key(payload["manifest"])[:2]) and run_key(old["manifest"]) == run_key(payload["manifest"])
+                        and evidence(old["cause"]) == evidence(payload["cause"]))
+                return old["cause"].get("exit") if same else None
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                return None
+        return None
 
     # ── 通知 + 可選 LLM（唯讀） ──
     def diagnosis_command(self, label: str, bundle: str, worktree: Path | None = None) -> list[str]:

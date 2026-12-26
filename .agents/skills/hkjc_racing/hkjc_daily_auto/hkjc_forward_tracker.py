@@ -1149,7 +1149,7 @@ def remind(state: dict, *, root: Path, ledger_path: Path | None,
         if paired_notification and version is None:
             message = pending.get(test.key, {}).get("message", message)
         try:
-            if notify(message):
+            if notify(message if item["status"] == "stalled" else _result_notice(message)):
                 if paired_notification:
                     pending.pop(test.key, None)
                     paired_sent[test.key] = True
@@ -1757,6 +1757,14 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
 
 _SAFE_KEY = re.compile(r"^[a-z0-9_]+$")
 assert all(_SAFE_KEY.match(t.key) for t in FORWARD_TESTS)
+
+
+def _result_notice(message: str) -> str:
+    """標明係 forward 結果，自動維修唔會當故障收；總板壞咗就照發普通文字，唔阻通知。"""
+    try:
+        return _forward_board().ForwardResult(message)
+    except Exception:  # noqa: BLE001
+        return message
 
 
 def _forward_board():

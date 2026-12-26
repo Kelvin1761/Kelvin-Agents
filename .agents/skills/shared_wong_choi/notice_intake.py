@@ -49,8 +49,10 @@ def record(text, *, sender, status):
                     clean = clean.replace(secret.strip(), '[redacted]')
         with path.open('a', encoding='utf-8') as f:
             fcntl.flock(f, fcntl.LOCK_EX)
-            f.write(json.dumps({'at': now.isoformat(), 'sender': str(sender), 'status': str(status),
-                                'text': clean[:4000]}, ensure_ascii=False) + '\n')
+            row = {'at': now.isoformat(), 'sender': str(sender), 'status': str(status), 'text': clean[:4000]}
+            if getattr(text, 'notice_kind', None):      # 發送者正式標記嘅類型，見 forward_board.ForwardResult
+                row['kind'] = str(text.notice_kind)
+            f.write(json.dumps(row, ensure_ascii=False) + '\n')
     except Exception:
         pass
 
@@ -104,7 +106,8 @@ def _rows(control, now):
             except (ValueError, KeyError, TypeError, AttributeError):
                 complete = False
                 continue
-            if (now - timedelta(days=2) <= at <= now and is_error(message)
+            # 研究判決唔係故障：「❌ 未過」只係結果；評估失敗、證據異常由發送者照發冇標記嘅通知。
+            if (now - timedelta(days=2) <= at <= now and row.get('kind') != 'forward_result' and is_error(message)
                     and not any(name in sender.lower() for name in EXCLUDED_SENDERS)):
                 rows.append((at, sender, message, fingerprint(sender, message)))
     return sorted(rows, key=lambda row: row[0]), complete

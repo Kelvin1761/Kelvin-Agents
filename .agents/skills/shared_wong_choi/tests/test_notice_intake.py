@@ -287,3 +287,24 @@ def test_unreported_kelvin_case_never_expires_and_beats_other_folders(tmp_path):
     found = n._incidents(tmp_path, NOW)
     assert set(found) == {'2026-11-01-aaaa', 'needs_kelvin'}
     assert found['2026-11-01-aaaa']['status'] == 'needs_kelvin'
+
+
+def test_forward_result_is_recorded_as_a_result_and_never_queued_for_repair(tmp_path, monkeypatch):
+    """實例 2026-12-25 notice-508796a28fdc：「❌ 未過（冇證據）」係判決，唔係系統故障。"""
+    import racing_telegram as rt
+    from shared_wong_choi import forward_board
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setenv('WC_TELEGRAM_DISABLE', '0')
+    monkeypatch.setattr(rt, 'telegram_credentials', lambda: ('token', 'chat'))
+    monkeypatch.setattr(rt, 'telegram_targets', lambda audience: ['chat'])
+    monkeypatch.setattr(rt, '_post_with_retry', lambda request, timeout: {'ok': True})
+    monkeypatch.setattr(rt, 'NOTICE_SENDER', 'nba_daily_schedule')
+    verdict = '🧪 NBA forward 測試夠數：甲\n判決：❌ 未過（冇證據）'
+    assert rt.send_message(forward_board.ForwardResult(verdict))['ok']
+    assert n.intake(tmp_path, datetime.now(n.SYDNEY)) == []
+    rows = [json.loads(line) for path in (tmp_path / 'notices').glob('*.jsonl') for line in path.read_text().splitlines()]
+    assert [(r['text'], r.get('kind')) for r in rows] == [(verdict, 'forward_result')]
+    # 真正執行失敗冇標記，照收；同一段字冇標記亦照舊收（唔靠字眼估）。
+    rt.send_message('❌ NBA forward 評估失敗：ValueError')
+    rt.send_message(verdict)
+    assert len(n.intake(tmp_path, datetime.now(n.SYDNEY))) == 2

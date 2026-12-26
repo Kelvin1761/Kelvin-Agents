@@ -181,6 +181,7 @@ def test_ready_evaluates_once_and_notifies(tmp_path):
     assert fake.evaluated == ["M"]
     assert [k for k, _ in sent] == ["forward-ready:minutes_risk"]
     assert "未過" in sent[0][1] and "上唔上線係你決定" in sent[0][1]
+    assert sent[0][1].notice_kind == "forward_result"
     assert report["minutes_risk"]["checkpoint"]["days"] == 21
 
 

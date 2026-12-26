@@ -1447,6 +1447,46 @@ class Round5Tests(Round3Tests):
         self.assertEqual(bundle['cause']['error'], 'OSError')
         self.assertIn('current failure', bundle['stderr_tail'])
 
+    def _same_run_twice(self, *, first=75, second=None, later=None, signal=None):
+        """兩日對住同一份 manifest 巡查；第二次 launchctl 嘅退出碼變咗。"""
+        sys.path.insert(0, str(sr.REPO / ".agents/skills/shared_wong_choi"))
+        import self_repair_worker as worker
+        run = {"state": "failed", "started_at": sr._iso(NOW - 3600), "completed_at": sr._iso(NOW - 3500),
+               "errors": ["ValueError: 抽取失敗"], "failed_step": "extract"}
+        manifest = str(self.tmp / "run.json")
+        fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=first)})
+        fake.jsons[manifest] = run
+        self.fresh[SLOT] = {"fresh": True, "state": "failed", "manifest_path": manifest, **span(NOW - 3600, NOW - 3500)}
+        reports = [self.make(fake).run()]
+        bundles = [json.loads(Path(reports[0].unknown[0]["bundle"]).read_text())]
+        fake.info[SLOT] = _info(last_exit=second)
+        fake.info[SLOT][1]["last_signal"] = signal
+        fake.jsons[manifest] = {**run, **(later or {})}
+        for days in (1, 2):
+            report = self.make(fake, now=NOW + days * 86400).run()
+            bundles.append(json.loads(Path(report.unknown[0]["bundle"]).read_text()))
+        return fake, bundles, {worker.fingerprint(b) for b in bundles} | {sr.cause_fingerprint(b["cause"]) for b in bundles}
+
+    def test_exit_code_becoming_unknown_is_not_a_new_incident(self):
+        """實例 2026-12-26：同一份 manifest，退出碼 75／1 變 None，五個 job 重覆告警。"""
+        for code in (75, 1):
+            with self.subTest(code=code):
+                fake, bundles, fingerprints = self._same_run_twice(first=code)
+                self.assertEqual(len(fake.telegrams), 1)
+                self.assertEqual(len(fingerprints), 1)
+                self.assertEqual([b["cause"]["exit"] for b in bundles], [code] * 3)
+                self.assertIsNone(bundles[1]["launchctl"]["last_exit"])       # 真係讀到嘅照寫，冇扮知
+                self.tearDown(); self.setUp()
+
+    def test_new_failure_evidence_with_unknown_exit_still_alerts(self):
+        for change in ({"later": {"started_at": sr._iso(NOW - 60)}}, {"later": {"errors": ["KeyError: 另一個錯"]}},
+                       {"later": {"failed_step": "publish"}}, {"second": 2}, {"signal": "SIGKILL"}):
+            with self.subTest(change=change):
+                fake, _, fingerprints = self._same_run_twice(**change)
+                self.assertEqual(len(fake.telegrams), 2)
+                self.assertGreaterEqual(len(fingerprints), 1 if "failed_step" in str(change) else 2)
+                self.tearDown(); self.setUp()
+
     def test_historical_bundle_fingerprint_excludes_old_stdout_error(self):
         fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
         err, out, manifest = (str(self.tmp / n) for n in ('err.log', 'out.log', 'old.json'))

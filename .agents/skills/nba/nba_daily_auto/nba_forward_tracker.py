@@ -844,9 +844,10 @@ def check(*, ledger: Path, analysis: Path, reports: Path,
         suffix = ":holm" if result.get("holm_p") is not None else ""
         version = progress.get("coefficient_version") if test.test == "M3F" else None
         notify(f"forward-ready:{test.key}{suffix}" + (f":{version}" if version else ""),
-               f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
-               f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
-               f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）")
+               _result_notice(
+                   f"🧪 NBA forward 測試夠數：{test.label}（{test.experiment}）\n"
+                   f"判決：{_verdict(result)}\n{_numbers(test, result)}\n"
+                   f"下一步：{test.action}\n（live 唔會自動改，上唔上線係你決定）"))
     registered = _registered_cached_and_start() if tests is FORWARD_TESTS and loader is _load else []
     for aid, arm, state in registered:
         report[f"learn_{aid}_{arm['sha'][:12]}"] = state
@@ -979,6 +980,14 @@ def summary_line(report: dict) -> str:
                          f"{item.get('event_legs')}/{item['checkpoint']['event_legs']} 腿"
                          + (" ✅" if item.get("ready") else ""))
     return "；".join(parts)
+
+
+def _result_notice(message: str) -> str:
+    """標明係 forward 結果，自動維修唔會當故障收；總板壞咗就照發普通文字，唔阻通知。"""
+    try:
+        return _forward_board().ForwardResult(message)
+    except Exception:  # noqa: BLE001
+        return message
 
 
 def _forward_board():

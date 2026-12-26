@@ -29,6 +29,12 @@ STALE_HOURS = {"au": 36, "hkjc": 24 * 8, "nba": 36, "tennis": 36}   # HKJC 賽�
 ICON = {"stop": "⛔", "ready": "⏰", "stalled": "⚠️", "error": "❌", "collecting": "⏳", "decided": "✅"}
 
 
+class ForwardResult(str):
+    """「夠數／有判決」通知。照當普通文字發送，但通知紀錄會記低類型，令自動維修唔會當判決係系統故障。
+    評估失敗、證據異常嗰啲通知唔好用呢個。"""
+    notice_kind = "forward_result"
+
+
 def board_dir(root: Path | None = None) -> Path:
     if root is not None:
         return Path(root)

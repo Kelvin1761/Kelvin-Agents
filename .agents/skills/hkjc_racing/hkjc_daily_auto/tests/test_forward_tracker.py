@@ -163,6 +163,7 @@ def test_remind_sends_once_per_status(tmp_path):
     state: dict = {}
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
     assert len(sent) == 1 and "夠數" in sent[0] and "EXP-20261008-03" in sent[0]
+    assert sent[0].notice_kind == "forward_result"        # 自動維修唔會當「要人手」係故障
     tracker.remind(state, root=tmp_path, ledger_path=ledger_path, notify=lambda m: sent.append(m) or True)
     assert len(sent) == 1
 
