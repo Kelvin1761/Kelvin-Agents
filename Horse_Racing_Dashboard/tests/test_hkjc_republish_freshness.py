@@ -185,8 +185,8 @@ def test_parser_rejects_mismatched_horse_and_meeting(tmp_path):
     folder = _card(tmp_path, [_snap(*NEW)], names={1: '丙', 2: '乙'})
     path = folder / 'Race_1_Auto_Analysis.md'
     path.write_text('## 第1場\n\n**【No.1】 甲** | 騎師:潘頓 | 練馬師:蔡約翰 | 負磅:126 | 檔位:2\n\n內容。\n\n---\n\n**【No.2】 乙** | 騎師:田泰安 | 練馬師:告東尼 | 負磅:124 | 檔位:5\n\n內容。\n')
-    race = parse_hkjc_analysis(str(path))
-    assert race.horses[0].market_win_odds is None
+    with pytest.raises(ValueError, match='identity mismatch'):   # 分數檔同報告唔係同一匹馬：成場拒讀，唔出錯分
+        parse_hkjc_analysis(str(path))
 
 
 def test_conflicting_outer_meeting_does_not_refresh(tmp_path):
@@ -233,7 +233,11 @@ def test_incremental_merge_does_not_attach_unverified_prices(tmp_path, mismatch)
     (folder / 'Race_1_Auto_Analysis.md').write_text('## 第1場\n\n**【No.1】 甲** | 騎師:潘頓 | 練馬師:蔡約翰 | 負磅:126 | 檔位:2\n\n內容。\n\n---\n\n**【No.2】 乙** | 騎師:田泰安 | 練馬師:告東尼 | 負磅:124 | 檔位:5\n\n內容。\n')
     data = _published()
     with patch.object(G, '_attach_meeting_context'), patch.object(G, 'enrich_race_display_metadata'):
-        G._merge_incremental_meeting(data, folder)
+        if mismatch == 'horse':      # 拒讀會令今次發佈失敗，板上保留上一版
+            with pytest.raises(ValueError, match='identity mismatch'):
+                G._merge_incremental_meeting(data, folder)
+        else:
+            G._merge_incremental_meeting(data, folder)
     live.refresh_odds(data, lambda: [G._hkjc_meeting_from_directory(folder)])
     assert _horses(data)[0]['market_win_odds'] == 3.5  # 保留原有已發佈價格，唔接錯誤來源
 
