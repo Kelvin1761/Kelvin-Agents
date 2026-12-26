@@ -16,7 +16,7 @@ for path in (ROOT, ROOT / '.agents/skills/shared_racing', ROOT / '.agents/skills
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 from eval_metrics import race_metrics
-from hkjc_result_position import result_position, validate_horse_identities
+from hkjc_result_position import normalize_horse_name, result_position, runner_status, validate_horse_identities
 from live_record_exclusions import is_excluded
 from learning_racing_time import sealed_race_times
 from unified_reflector_core import select_prerace_snapshot
@@ -55,13 +55,32 @@ def _candidates(meeting):
     return candidates
 
 
+def _positions(rows, horses):
+    """馬號 → 名次碼。冇馬號嘅退出行（包括封盤後先退出）用現成 runner_status 證實係退出，
+    再按馬名對返封盤馬；對唔到名就係封盤外嘅退出馬，唔入場。證實唔到嘅照舊入表，之後整場被拒。"""
+    positions = {}
+    for row in rows:
+        if not str(row['horse_no'] or '').strip() and runner_status(row) == 'scratched':
+            name = normalize_horse_name(row['horse_name'])
+            numbers = [str(n) for n, horse in horses.items() if normalize_horse_name(horse.get('horse_name')) == name]
+            if len(numbers) > 1:
+                raise ValueError('duplicate result')
+            key, pos = (numbers[0], '退出') if numbers else (None, None)
+        else:
+            key, pos = str(row['horse_no']), str(row['pos']).strip().upper()
+        if key is None:
+            continue
+        if key in positions:
+            raise ValueError('duplicate result')
+        positions[key] = pos
+    return positions
+
+
 def _race(logic, result):
     horses = logic['horses']
     rows = result['results']
     validate_horse_identities(rows, horses)
-    positions = {str(row['horse_no']): str(row['pos']).strip().upper() for row in rows}
-    if len(positions) != len(rows):
-        raise ValueError('duplicate result')
+    positions = _positions(rows, horses)
     withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
     starters = set(positions) - withdrawn
     if not starters or starters != set(map(str, horses)) - withdrawn:
