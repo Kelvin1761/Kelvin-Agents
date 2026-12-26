@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[5]
 SCRIPTS = ROOT / ".agents" / "skills" / "au_racing" / "au_wong_choi_auto" / "scripts"
@@ -105,6 +106,29 @@ class StartTimeTest(unittest.TestCase):
             self.assertEqual(rule, "pre_start")
             early = w.datetime(2026, 10, 3, 2, 0, tzinfo=w.SYD)
             self.assertIsNone(w.pick_for_race(stamped, early, meeting, "2026-10-03")[0])
+
+    def test_race_never_uses_a_snapshot_sealed_for_another_race(self):
+        """逐場重評後，最後一份快照只得 R2；R1 要用返包含 R1 嗰份，有冇開跑時間都一樣。"""
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            meeting = Path(tmp) / "2026-12-24 Werribee Race 1-2"
+            for stamp, races in (("20261224T090000.000000+1100-aaaa", (1, 2)),
+                                 ("20261224T105205.000000+1100-bbbb", (2,))):
+                snap = meeting / "_prediction_snapshots" / stamp
+                snap.mkdir(parents=True)
+                for n in races:
+                    (snap / f"Race_{n}_Logic.json").write_text("{}")
+                if len(races) == 1:
+                    (snap / "Race_Snapshot_Scope.json").write_text(json.dumps({"scope": "per_race", "race": 2}))
+            picked = {}
+            starts = {n: w.datetime(2026, 12, 24, 13, n, tzinfo=w.SYD) for n in (1, 2)}
+            for has_start in (True, False):
+                with (mock.patch.object(w, "meeting_dirs", lambda root: [meeting]),
+                      mock.patch.object(w, "load_results_csv", lambda *a: {}),
+                      mock.patch.object(w, "build_race", lambda m, snap, n, *a: picked.update({n: snap.name[-4:]}))):
+                    w.build_dataset(Path(tmp), "2026-12-24", "2026-12-24",
+                                    lambda name: starts if has_start else {})
+                self.assertEqual(picked, {1: "aaaa", 2: "bbbb"})
 
 
 if __name__ == "__main__":

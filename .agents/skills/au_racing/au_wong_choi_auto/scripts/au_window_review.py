@@ -8,7 +8,7 @@
 - 冇一個現成工具識得按日期窗切。
 
 做法：
-1. 每個場次揀**賽前快照**（`_prediction_snapshots/`）。賽事開跑時間冇存落場次
+1. 每場揀**包含嗰場嘅賽前快照**（`_prediction_snapshots/`；逐場重評嘅快照只評自己嗰場）。賽事開跑時間冇存落場次
    資料夾，所以用「悉尼時間 11:00 前最後一個快照」；冇就退返「當日 17:00 前最早
    一個快照」並標記 `late`；再冇就剔走。兩個規則各用咗幾多場會印出嚟。
 2. 賽果：場次資料夾 `Race_Results_Reflector.md`（有馬號 + SP）為主，canonical
@@ -47,6 +47,7 @@ sys.path.insert(0, str(REPO))
 
 from corpus_paths import meeting_dirs  # noqa: E402
 from eval_metrics import race_metrics  # noqa: E402
+from sealed_snapshot import SealedSnapshot, SnapshotCorrupt  # noqa: E402
 from wongchoi_paths import (  # noqa: E402
     AU_RACING,
     au_historical_results_csv,
@@ -90,17 +91,10 @@ def snapshot_time(name: str) -> datetime | None:
         return None
 
 
-def pick_snapshot(meeting: Path, day: str) -> tuple[Path | None, str, str]:
+def pick_snapshot(meeting: Path, day: str, stamped=None) -> tuple[Path | None, str, str]:
     """→ (snapshot_dir, rule, local_time)。rule ∈ pre_cutoff / late / none。"""
-    base = prediction_snapshot_dir(meeting)
-    if not base.is_dir():
-        return None, "none", ""
-    stamped = []
-    for child in base.iterdir():
-        t = snapshot_time(child.name)
-        if t and child.is_dir():
-            stamped.append((t.astimezone(SYD), child))
-    stamped.sort()
+    stamped = sorted((t.astimezone(SYD), p) for t, p in
+                     (stamped_snapshots(meeting) if stamped is None else stamped))
     pre = [(t, p) for t, p in stamped
            if t.date().isoformat() < day or (t.date().isoformat() == day and t.hour < CUTOFF_HOUR)]
     if pre:
@@ -267,9 +261,10 @@ def tier_name(classification: str) -> str:
 
 def build_race(meeting: Path, snap: Path, race_no: int, day: str, results: dict,
                csv_idx: dict) -> dict | None:
-    logic_path = snap / f"Race_{race_no}_Logic.json"
     try:
-        logic = json.loads(logic_path.read_text(encoding="utf-8"))
+        logic = json.loads(SealedSnapshot(snap).read(f"Race_{race_no}_Logic.json"))
+    except SnapshotCorrupt as exc:
+        return {"skip": "snapshot_corrupt", "meeting": meeting.name, "race": race_no, "detail": str(exc)}
     except (OSError, ValueError):
         return None
     ra = logic.get("race_analysis") or {}
@@ -421,15 +416,28 @@ def stamped_snapshots(meeting: Path) -> list[tuple[datetime, Path]]:
     return sorted(out)
 
 
+def snapshot_races(snap: Path) -> set[int]:
+    """快照封咗邊幾場（manifest 清單）。逐場重評嘅快照只得一場，唔可以攞嚟評其他場。"""
+    try:
+        names = SealedSnapshot(snap).names("Race_*_Logic.json")
+        scope = (json.loads(SealedSnapshot(snap).read("Race_Snapshot_Scope.json"))
+                 if (snap / "Race_Snapshot_Scope.json").is_file() else {})
+    except (SnapshotCorrupt, ValueError):
+        # 照計入候選：揀中就會報 snapshot_corrupt，唔會靜靜退用舊版
+        names, scope = [p.name for p in snap.glob("Race_*_Logic.json")], {}
+    races = {int(m.group(1)) for name in names if (m := re.match(r"Race_(\d+)_Logic", name))}
+    return races & {scope.get("race")} if isinstance(scope, dict) and scope.get("scope") == "per_race" else races
+
+
 def pick_for_race(stamped, start: datetime | None, meeting: Path, day: str):
-    """有開跑時間：該場開跑前最後一個快照（rule=pre_start）。冇：退返固定截止。"""
+    """`stamped` 只可以係包含呢場嘅快照。有開跑時間：該場開跑前最後一個（rule=pre_start）。冇：退返固定截止。"""
     if start is not None:
         pre = [(t, p) for t, p in stamped if t < start]
         if pre:
             t, p = pre[-1]
             return p, "pre_start", t.astimezone(SYD).strftime("%Y-%m-%d %H:%M")
         return None, "none", ""
-    return pick_snapshot(meeting, day)
+    return pick_snapshot(meeting, day, stamped)
 
 
 def build_dataset(root: Path, since: str, until: str, start_lookup=None) -> dict:
@@ -442,12 +450,13 @@ def build_dataset(root: Path, since: str, until: str, start_lookup=None) -> dict
             continue
         stamped = stamped_snapshots(meeting)
         starts = start_lookup(meeting.name)
-        numbers = sorted({int(m.group(1)) for _, snap in stamped for q in snap.glob("Race_*_Logic.json")
-                          if (m := re.match(r"Race_(\d+)_Logic", q.name))})
+        covered = {snap: snapshot_races(snap) for _, snap in stamped}
+        numbers = sorted(set().union(*covered.values()))
         results = parse_reflector_results(meeting / "Race_Results_Reflector.md")
         rules = Counter()
         for race_no in numbers:
-            snap, rule, local = pick_for_race(stamped, starts.get(race_no), meeting, day)
+            snap, rule, local = pick_for_race([(t, p) for t, p in stamped if race_no in covered[p]],
+                                              starts.get(race_no), meeting, day)
             rules[rule] += 1
             if snap is None:
                 skipped.append({"meeting": meeting.name, "race": race_no, "skip": "no_pre_race_snapshot"})
