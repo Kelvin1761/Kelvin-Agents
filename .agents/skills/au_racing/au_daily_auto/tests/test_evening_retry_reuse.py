@@ -39,6 +39,7 @@ class Night:
                 rows = "".join(f"{n}. {h} ({b})\n" for n, (h, _, b) in FIELD.items())
                 (folder / f"12-27 Race {race} Racecard.md").write_text(rows)
                 (folder / f"Race_{race}_Auto_Analysis.md").write_text("# ok")
+                (folder / f"Race_{race}_Auto_Scoring.csv").write_text("horse,score\nAlpha,1\n")
                 (folder / f"Race_{race}_Logic.json").write_text(json.dumps({
                     "race_analysis": {"going": "Good 4"},
                     "horses": {n: {"horse_name": h, "jockey": j, "barrier": b} for n, (h, j, b) in FIELD.items()}}))
@@ -54,7 +55,7 @@ class Night:
         for name, value in {
                 "AU_RACING": self.root, "ARCHIVE_ROOT": self.root / "Archive",
                 "ensure_mapping": lambda *_a: None, "mapping_key_for": lambda f: f.name,
-                "record_race_start_times": lambda *_a: False, "alert_now": lambda *_a: None,
+                "record_race_start_times": lambda *_a: True, "alert_now": lambda *_a: None,
                 "record_betfair_prices": lambda *_a: 0, "lpos_races_needing_rescore": lambda _f: [],
                 "odds_unobtainable": lambda *_a: False,
                 "live_race_state": self._live, "record_odds_from_cache": self._odds,
@@ -157,7 +158,7 @@ def test_without_official_going_the_page_decides(night):
     assert sorted(night.run()) == ["Flemington", "Randwick"]
 
 
-@pytest.mark.parametrize("official, redone", [("Good 4", []), ("Synthetic", []), ("Heavy 8", ["Randwick"])])
+@pytest.mark.parametrize("official, redone", [("Good 4", ["Randwick"]), ("Synthetic", []), ("Heavy 8", ["Randwick"])])
 def test_synthetic_track_is_compared_the_way_scoring_stores_it(night, official, redone):
     for race in (1, 2):
         path = night.folders["Randwick"] / f"Race_{race}_Logic.json"
@@ -215,12 +216,34 @@ def test_unproven_night_redoes_everything(night, damage):
     assert sorted(night.run()) == sorted(VENUES)
 
 
-def test_third_attempt_still_trusts_the_original_analysis(night):
+def test_third_attempt_with_empty_middle_log_redoes(night):
     second = {**night.previous, "started_at": (night.first + timedelta(hours=1)).isoformat(), "steps": [],
               "meetings_processed": [{"meeting": f.name, "status": S._REUSED} for f in night.folders.values()]}
     (night.logs / "run-evening-20261226T233100.json").write_text(json.dumps(second))
     night.patch.setenv("WC_AU_EVENING_ATTEMPT", "3")
+    assert sorted(night.run()) == sorted(VENUES)
+
+
+def test_third_attempt_with_completed_middle_ingest_can_reuse(night):
+    second = {**night.previous, "started_at": (night.first + timedelta(hours=1)).isoformat(),
+              "steps": [{"step": "ingest-results", "status": "ok"}],
+              "meetings_processed": [{"meeting": f.name, "status": S._REUSED} for f in night.folders.values()]}
+    (night.logs / "run-evening-20261226T233100.json").write_text(json.dumps(second))
+    night.patch.setenv("WC_AU_EVENING_ATTEMPT", "3")
     assert night.run() == []
+
+
+def test_missing_middle_attempt_cannot_reuse(night):
+    night.patch.setenv("WC_AU_EVENING_ATTEMPT", "3")
+    assert sorted(night.run()) == sorted(VENUES)
+
+
+def test_interrupted_middle_ingest_cannot_reuse(night):
+    second = {**night.previous, "started_at": (night.first + timedelta(hours=1)).isoformat(),
+              "steps": [{"step": "ingest-results", "status": "start"}], "meetings_processed": []}
+    (night.logs / "run-evening-20261226T233100.json").write_text(json.dumps(second))
+    night.patch.setenv("WC_AU_EVENING_ATTEMPT", "3")
+    assert sorted(night.run()) == sorted(VENUES)
 
 
 TABLE_CHANGES = [{"step": "ingest-results", "status": "ok", "rows_added": 120},
@@ -236,7 +259,8 @@ def test_scoring_tables_changed_by_this_retry_redo_everything(night, step):
 @pytest.mark.parametrize("step", TABLE_CHANGES)
 def test_scoring_tables_changed_by_a_middle_attempt_redo_everything(night, step):
     middle = {**night.previous, "started_at": (night.first + timedelta(hours=1)).isoformat(),
-              "steps": [step], "meetings_processed": []}
+              "steps": [{"step": "ingest-results", "status": "ok"}, step], "meetings_processed": []}
+    night.patch.setenv("WC_AU_EVENING_ATTEMPT", "3")
     (night.logs / "run-evening-20261226T233100.json").write_text(json.dumps(middle))
     assert sorted(night.run()) == sorted(VENUES)
 
@@ -253,3 +277,57 @@ def test_price_error_does_not_lose_a_checked_meeting(night):
     assert night.run() == []
     assert not any((f / S.ANALYSIS_PENDING).exists() for f in night.folders.values())
     assert S.finish_run(night.log, True, False) == S.EXIT_TEMPORARY
+
+
+def test_first_log_same_second_as_manifest_is_found(night):
+    night.previous["started_at"] = night.first.replace(microsecond=0).isoformat()
+    assert night.run() == []
+
+
+def test_malformed_meeting_log_falls_back_to_rescoring(night):
+    night.previous["meetings_processed"].append("bad entry")
+    assert sorted(night.run()) == sorted(VENUES)
+
+
+def test_code_version_preserves_porcelain_leading_space(monkeypatch):
+    import subprocess
+    def git(command, **_kwargs):
+        output = " M .agents/skills/au_racing/example.py\n" if "status" in command else "abc\n"
+        return subprocess.CompletedProcess(command, 0, output, "")
+    monkeypatch.setattr(subprocess, "run", git)
+    assert S.code_version()["engine_dirty"] == [".agents/skills/au_racing/example.py"]
+
+
+def test_code_version_status_failure_is_unknown(monkeypatch):
+    import subprocess
+    def git(command, **_kwargs):
+        return subprocess.CompletedProcess(command, 1 if "status" in command else 0, "abc\n", "")
+    monkeypatch.setattr(subprocess, "run", git)
+    assert S.code_version()["engine_dirty"]
+
+
+def test_timetable_write_failure_cannot_reuse(night):
+    night.patch.setattr(S, "record_race_start_times", lambda *_args: False)
+    assert sorted(night.run()) == sorted(VENUES)
+    assert not night.odds_calls
+
+
+def test_malformed_publication_rejected_redoes_instead_of_crashing(night):
+    night.previous["publication_rejected"] = True
+    assert sorted(night.run()) == sorted(VENUES)
+
+
+def test_missing_scoring_csv_requires_redo(night):
+    for folder in night.folders.values():
+        for race in (1, 2):
+            (folder / f"Race_{race}_Auto_Scoring.csv").write_text("horse,score\nAlpha,1\n")
+    (night.folders["Randwick"] / "Race_2_Auto_Scoring.csv").unlink()
+    assert night.run() == ["Randwick"]
+
+
+def test_future_log_cannot_replace_missing_middle_attempt(night):
+    future = {**night.previous, "started_at": (datetime.now().astimezone() + timedelta(hours=1)).isoformat(),
+              "steps": [{"step": "ingest-results", "status": "ok"}], "meetings_processed": []}
+    (night.logs / "run-evening-future.json").write_text(json.dumps(future))
+    night.patch.setenv("WC_AU_EVENING_ATTEMPT", "3")
+    assert sorted(night.run()) == sorted(VENUES)

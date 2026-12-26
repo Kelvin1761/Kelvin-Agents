@@ -196,8 +196,21 @@ def test_old_sidecar_does_not_become_new_quote(tmp_path, monkeypatch):
     side.write_text(json.dumps(data))
     folder = tmp_path / "2026-12-18 Cranbourne Race 1-1"
     folder.mkdir()
-    assert S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh") == 1
+    assert S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh") == 0
+    assert not (folder / S.ODDS_HISTORY).exists()
     assert not (folder / "Odds.json").exists()
+
+
+def test_malformed_sidecar_time_cannot_write_history(tmp_path, monkeypatch):
+    _pages(tmp_path, monkeypatch, order=[1])
+    side = tmp_path / "cache" / "r1.odds.json"
+    data = json.loads(side.read_text())
+    data["captured_at"] = "bad"
+    side.write_text(json.dumps(data))
+    folder = tmp_path / "2026-12-18 Cranbourne Race 1-1"
+    folder.mkdir()
+    assert S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh") == 0
+    assert not (folder / S.ODDS_HISTORY).exists()
 
 
 def test_cache_reader_does_not_check_sidecar_capture_time(tmp_path):
@@ -245,3 +258,19 @@ def test_later_sidecar_time_is_used(tmp_path, monkeypatch):
     S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh")
     (snap,) = json.loads((folder / "Odds.json").read_text())["snapshots"]
     assert datetime.fromisoformat(snap["captured_at"]) == datetime.fromisoformat("2026-12-18T10:35:00+11:00")
+
+
+def test_analysis_snapshot_preserves_cached_topn(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    _pages(tmp_path, monkeypatch, order=[1])
+    side = tmp_path / 'cache' / 'r1.odds.json'
+    data = json.loads(side.read_text())
+    data.update({'captured_at': datetime.now(timezone.utc).isoformat(),
+                 'topn': {'1': {'top2': 2.2}}})
+    side.write_text(json.dumps(data))
+    folder = tmp_path / '2026-12-18 Cranbourne Race 1-1'
+    folder.mkdir()
+    assert S.record_odds_from_cache(_Log(), folder, 'K', 'analysis') == 1
+    snap = json.loads((folder / 'Odds.json').read_text())['snapshots'][0]
+    assert snap['topn']['1']['1']['top2'] == 2.2
+    assert snap['topn_captured_at']['1'] == data['captured_at']

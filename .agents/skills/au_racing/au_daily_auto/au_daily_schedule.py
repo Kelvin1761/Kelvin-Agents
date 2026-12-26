@@ -1864,13 +1864,14 @@ def step_ingest_results(runlog: RunLog, *, from_date: str) -> bool:
         if match:
             added = int(match.group(1))
     time_rc, time_out = run_cmd([sys.executable, str(RESULTS_INGEST.parent / "au_result_times.py"), "--apply"], timeout=900)
-    time_fields = {}
+    ingest_fills = re.search(r"^time fills:\s*(\d+)", out or "", re.M)
+    time_fields = {"times_filled": int(ingest_fills.group(1))} if ingest_fills else {}
     if time_rc != 0:
         runlog.warn(f"賽果時間補填失敗：{error_excerpt(time_out, time_rc)}")
     else:
         match = re.search(r"^times filled: (\d+)\s*$", time_out or "", re.M)
         if match:
-            time_fields["times_filled"] = int(match.group(1))
+            time_fields["times_filled"] = time_fields.get("times_filled", 0) + int(match.group(1))
     runlog.step("ingest-results", "ok" if full_field_ok else "partial",
                 rows_added=added, full_field=full_field_ok, **time_fields,
                 detail=None if full_field_ok else "reflector fallback only")
@@ -2995,10 +2996,25 @@ def _tonight_analyses(runlog: RunLog) -> tuple[datetime, dict[tuple[str, str], l
             started = _parse_iso_aware(data["started_at"])
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if (started and started >= first and data.get("mode") == "evening"
+        if (started and first.replace(microsecond=0) <= started <= now and data.get("mode") == "evening"
                 and data.get("review_day") == runlog.data["review_day"]):
+            if not isinstance(data.get("publication_rejected", {}), dict):
+                return None
+            if not isinstance(data.get("meetings_processed", []), list) or any(
+                    not isinstance(entry, dict) for entry in data.get("meetings_processed", [])):
+                return None
             runs.append((started, data))
     logs = [data for _, data in sorted(runs, key=lambda row: row[0])]
+    # 無法證明每一次重試都有留下紀錄，就唔能夠假設中間冇改過資料。
+    if len(logs) != int(attempt) - 1:
+        return None
+    for data in logs[1:]:
+        steps = data.get("steps")
+        if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
+            return None
+        ingest = [step.get("status") for step in steps if step.get("step") == "ingest-results"]
+        if not ingest or ingest[-1] != "ok":
+            return None
     done: dict[tuple[str, str], list[dict]] = {}
     for index, data in enumerate(logs):
         latest = {ident: entry.get("status") for entry in data.get("meetings_processed") or []
@@ -3027,6 +3043,10 @@ def _redo_reason(runlog: RunLog, folder: Path | None, day: str, plan: dict,
                if (m := re.match(r"Race_(\d+)_", p.name))}
     if not expected or set(race_numbers(folder)) != expected or set(reports) != expected:
         return "場數未齊"
+    scoring = {int(m.group(1)) for p in folder.glob("Race_*_Auto_Scoring.csv")
+               if p.is_file() and not p.is_symlink() and (m := re.fullmatch(r"Race_(\d+)_Auto_Scoring\.csv", p.name))}
+    if scoring != expected:
+        return "評分表未齊"
     if any(p.stat().st_mtime < first.timestamp() for p in reports.values()):
         return "有分析檔早過今晚第一次開工"
     earlier, runs = since[0], [*since, runlog.data]
@@ -3074,10 +3094,10 @@ def _reuse_tonights_analysis(runlog: RunLog, day: str, plan: dict,
                 # 掛牌 Good／Firm 改寫做 Synthetic，所以同一個函式轉咗先比，唔係次次都當有變。
                 official = normalise_going(plan.get("going"))
                 live = {race: {**state, "going": official or state["going"]} for race, state in live.items()}
-                if synthetic := [r for r, state in stored.items() if state["going"].startswith("Synthetic")]:
-                    from au_racing_engine.engine_core import normalise_synthetic_going
-                    for race in synthetic:
-                        live[race]["going"] = normalise_synthetic_going("synthetic", live[race]["going"])
+                from au_racing_engine.engine_core import normalise_synthetic_going
+                for state in live.values():
+                    if state["going"]:
+                        state["going"] = normalise_synthetic_going(plan["venue"], state["going"])
                 if any(state["going"] and not live[race]["going"] for race, state in stored.items()):
                     reason = "最新頁面冇場地狀況"
                 elif any(was and now[field].get(number) == "" for race, now in live.items()
@@ -3185,7 +3205,8 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         progress = False
         for plan in remaining:
             try:
-                folder = _reuse_tonights_analysis(runlog, target, plan, tonight) if tonight and round_no == 1 else None
+                folder = (_reuse_tonights_analysis(runlog, target, plan, tonight)
+                          if tonight and round_no == 1 and plan["venue"] in timed else None)
                 if folder is not None:
                     complete = gained = True
                 else:
@@ -5075,13 +5096,12 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                 # 唔寫：入錯場嘅價會直接去到落注單（2026-11-21 Cranbourne）。
                 runlog.warn(f"{folder.name} R{i}：早更賠率{wrong}，疑似入錯場，冇寫入")
                 continue
-            hist.setdefault(str(i), {})[stamp_label] = prices
-            added += 1
             try:
                 # A stale API sidecar must not inherit a newer HTML timestamp.
                 from claw_sportsbet_form import parse_odds_html, _odds_sidecar, cached_page_data
                 page_time = cache.stat().st_mtime
-                if not parse_odds_html(cache.read_text(encoding="utf-8", errors="replace")):
+                html_odds = parse_odds_html(cache.read_text(encoding="utf-8", errors="replace"))
+                if not html_odds:
                     side = _odds_sidecar(cache)
                     if side.get("captured_at"):
                         side_time = datetime.fromisoformat(side["captured_at"].replace("Z", "+00:00")).timestamp()
@@ -5091,12 +5111,17 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                     # The API quote is cached separately after the HTML page.
                     page_time = max(page_time, cache.with_suffix(".odds.json").stat().st_mtime)
                 _, status = cached_page_data(cache)
-                page_meta = {"odds": live}
+                page_meta = {"odds": live if html_odds else {}}
+                from claw_sportsbet_form import _attach_cached_markets
+                _attach_cached_markets(page_meta, cache)
                 if status is not None:
                     page_meta["sb_status"] = status
                 snapshot_pages.append((page_time, i, {"meta": page_meta}, None))
             except Exception as exc:  # snapshot is advisory
                 runlog.warn(f"{folder.name} R{i}：賠率快照時間無效：{exc}")
+                continue
+            hist.setdefault(str(i), {})[stamp_label] = prices
+            added += 1
         elif coverage is not None:
             # Racecard lookup here is diagnostics-only; any failure is ignored.
             try:
@@ -7820,18 +7845,18 @@ def code_version() -> dict:
             out = subprocess.run(["git", *args], cwd=str(PROJECT_ROOT), timeout=30,
                                  capture_output=True,
                                  encoding="utf-8", errors="replace")
-            return out.stdout.strip() if out.returncode == 0 else None
+            return out.stdout.rstrip("\r\n") if out.returncode == 0 else None
         except Exception:  # noqa: BLE001
             return None
 
-    dirty = git("status", "--porcelain") or ""
+    dirty = git("status", "--porcelain")
     # ⚠️ 只計**已追蹤而且相對 commit 改咗**嘅檔（`??` 係未追蹤，唔計）。一個未
     # 追蹤、冇人 import 嘅新 script 唔會改變評分；cache 目錄更加唔會。冇呢個收窄
     # 嘅話每晚都會報「引擎 dirty」，警告就冇人再信。
-    engine_dirty = engine_dirty_from_status(dirty)
+    engine_dirty = engine_dirty_from_status(dirty) if dirty is not None else ["git status unavailable"]
     return {"commit": (git("rev-parse", "--short", "HEAD") or "?"),
             "branch": (git("rev-parse", "--abbrev-ref", "HEAD") or "?"),
-            "dirty_files": len(dirty.splitlines()),
+            "dirty_files": len(dirty.splitlines()) if dirty is not None else None,
             "engine_dirty": engine_dirty or None,
             "update_warning": os.environ.get("WC_AU_CODE_UPDATE_WARNING") or None}
 

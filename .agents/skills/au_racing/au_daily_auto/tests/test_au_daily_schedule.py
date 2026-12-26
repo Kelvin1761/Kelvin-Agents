@@ -2017,6 +2017,10 @@ class TestResultsIngestStep(unittest.TestCase):
                  if s.get("step") == "ingest-results"]
         return ok, calls, steps
 
+    def test_both_ingesters_time_fills_are_counted(self):
+        _, _, steps = self._run([(0, 'ok'), (0, 'new rows to add : 0\ntime fills: 3; conflicts: 0'), (0, 'times filled: 0')])
+        self.assertEqual(steps[-1]['times_filled'], 3)
+
     def test_uses_the_full_field_source_when_it_builds(self):
         ok, calls, steps = self._run([(0, "ok"), (0, "new rows to add : 42\n")])
         self.assertTrue(ok)
