@@ -28,8 +28,9 @@ def report(folder):
 
 def test_zero_combo_reflector_writes_artifacts_without_db_or_ml(tmp_path, monkeypatch):
     report(tmp_path)
-    (tmp_path / 'Results_Brief_2026-10-24.json').write_text('{}')
+    (tmp_path / 'Results_Brief_2026-10-24.json').write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': [{'status': 'Final', 'away': {'team': 'BKN'}, 'home': {'team': 'CLE'}}]}))
     (tmp_path / 'Props_Verification_2026-10-24.json').write_text('{"games":[]}')
+    monkeypatch.setattr(reflector, 'run_script', lambda *args: None)
     monkeypatch.setattr(reflector, 'open_reflector_db', lambda: pytest.fail('must not open DB for zero legs'))
     monkeypatch.setattr(sys, 'argv', ['reflector', '--date', DAY, '--dir', str(tmp_path), '--skip-fetch', '--skip-pbp'])
     reflector.main()
@@ -78,6 +79,7 @@ def test_zero_combo_archive_waits_for_final_results(tmp_path, monkeypatch, final
         'training_snapshot': str(training), 'results_path': str(results),
         'verification_path': str(verification), 'rows_recorded': 0,
     }))
+    monkeypatch.setenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', str(tmp_path / 'ledger'))
     monkeypatch.setattr(archive, 'WORKSPACE_ROOT', tmp_path)
     monkeypatch.setattr(archive, 'NBA_ANALYSIS', tmp_path / 'archive')
     monkeypatch.setattr(archive, 'is_valid_no_bet', lambda day: True)
@@ -105,3 +107,33 @@ def test_postponed_or_cancelled_results_allow_archive(tmp_path, status):
         {'game_id': '123', 'status': status,
          'away': {'team': 'BKN'}, 'home': {'team': 'CLE'}}]}))
     assert archive.results_are_final(path) == (True, 'final')
+
+
+def test_archive_waits_for_unsettled_market_observation(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_market_ledger as ledger
+    source = tmp_path / f'{DAY} NBA Analysis'
+    report(source)
+    results = source / 'results.json'
+    game = {'status': 'Final', 'away': {'team': 'BKN'}, 'home': {'team': 'CLE'},
+            'players': [{'name': 'Test Player', 'minutes': '30:00', 'pts': 10, 'ast': None}]}
+    results.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': [game]}))
+    verification = source / 'verification.json'
+    verification.write_text(json.dumps({'summary': {'total_legs': 0}}))
+    training = source / 'training.csv'
+    training.write_text('header\n')
+    (source / f'Reflector_Run_Summary_{DAY}.json').write_text(json.dumps({
+        'training_snapshot': str(training), 'results_path': str(results),
+        'verification_path': str(verification), 'rows_recorded': 0}))
+    root = tmp_path / 'ledger'
+    ledger.append_rows(root, DAY, [{'row_type': 'ou_model_obs', 'target_date': DAY, 'game_tag': 'BKN_CLE',
+                                   'player': 'Test Player', 'market': 'ast', 'line': 4.5, 'side': 'over'}])
+    monkeypatch.setenv('WONGCHOI_NBA_MARKET_LEDGER_ROOT', str(root))
+    monkeypatch.setattr(archive, 'WORKSPACE_ROOT', tmp_path)
+    monkeypatch.setattr(archive, 'NBA_ANALYSIS', tmp_path / 'archive')
+    monkeypatch.setattr(archive, 'is_valid_no_bet', lambda day: True)
+    monkeypatch.setattr(archive.subprocess, 'run', lambda *args, **kwargs: None)
+    monkeypatch.setattr(sys, 'argv', ['review', '--date', DAY])
+    assert archive.main() == 0 and source.exists()
+    game['players'][0]['ast'] = 6
+    results.write_text(json.dumps({'_version': 'RESULTS_BRIEF_V1', 'games': [game]}))
+    assert archive.main() == 0 and not source.exists()

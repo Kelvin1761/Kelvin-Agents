@@ -118,29 +118,18 @@ def compute_actual_value(player_stats, stat_key):
     """Compute actual value for a given stat key from box score."""
     stat = normalize_stat(stat_key)
 
-    direct_stats = {
-        'pts': player_stats.get('pts', 0),
-        'reb': player_stats.get('reb', 0),
-        'ast': player_stats.get('ast', 0),
-        'fg3m': player_stats.get('fg3m', 0),
-        'stl': player_stats.get('stl', 0),
-        'blk': player_stats.get('blk', 0),
-        'tov': player_stats.get('tov', 0),
-    }
-
-    combo_stats = {
-        'pra': direct_stats['pts'] + direct_stats['reb'] + direct_stats['ast'],
-        'pr': direct_stats['pts'] + direct_stats['reb'],
-        'pa': direct_stats['pts'] + direct_stats['ast'],
-        'ra': direct_stats['reb'] + direct_stats['ast'],
-        'sb': direct_stats['stl'] + direct_stats['blk'],
-    }
-
-    if stat in direct_stats:
-        return direct_stats[stat]
-    if stat in combo_stats:
-        return combo_stats[stat]
-    return None
+    fields = {
+        'pts': ('pts',), 'reb': ('reb',), 'ast': ('ast',), 'fg3m': ('fg3m',),
+        'stl': ('stl',), 'blk': ('blk',), 'tov': ('tov',),
+        'pra': ('pts', 'reb', 'ast'), 'pr': ('pts', 'reb'),
+        'pa': ('pts', 'ast'), 'ra': ('reb', 'ast'), 'sb': ('stl', 'blk'),
+    }.get(stat)
+    if not fields:
+        return None
+    values = [player_stats.get(field) for field in fields]
+    if any(not isinstance(value, (int, float)) or isinstance(value, bool) for value in values):
+        return None
+    return sum(values)
 
 
 SIDECAR_SUFFIX = '.market_legs.json'
@@ -200,6 +189,11 @@ def extract_legs_from_report(report_path):
     return legs
 
 
+def player_has_activity(player):
+    return any(isinstance(player.get(key), (int, float)) and not isinstance(player[key], bool) and player[key] != 0
+               for key in ("pts", "reb", "ast", "fg3m", "fgm", "fga", "ftm", "fta", "stl", "blk", "tov", "pf", "plus_minus"))
+
+
 def verify_legs(legs, game_result):
     """Verify each leg against actual game results."""
     from nba_game_void import game_void_reason
@@ -209,6 +203,10 @@ def verify_legs(legs, game_result):
         return [{**leg, 'game': game_result.get('final_score', '?'), 'status': '↩️ VOID_GAME',
                  'actual': None, 'margin': None, 'cleared': None, 'outcome': 'void',
                  'void_reason': reason} for leg in legs]
+    status = str(game_result.get('status') or '').strip()
+    if not re.fullmatch(r'final(?:/\d*ot|\s+\([^()]+\))?', status, re.I):
+        return [{**leg, 'status': '⚠️ GAME_NOT_FINAL', 'actual': None,
+                 'margin': None, 'cleared': None} for leg in legs]
     players = game_result.get('players', [])
 
     for leg in legs:
@@ -228,7 +226,12 @@ def verify_legs(legs, game_result):
             continue
 
         minutes = parse_minutes(player_stats.get('minutes'))
-        if minutes is not None and minutes <= 0:
+        activity = player_has_activity(player_stats)
+        if (minutes is None or minutes <= 0) and not activity and not player_stats.get('comment'):
+            result.update(status='⚠️ MINUTES_UNCONFIRMED', actual=None, margin=None, cleared=None)
+            verified.append(result)
+            continue
+        if minutes is not None and minutes <= 0 and not activity:
             result['status'] = '↩️ VOID_DNP'
             result['actual'] = None
             result['minutes'] = player_stats.get('minutes')

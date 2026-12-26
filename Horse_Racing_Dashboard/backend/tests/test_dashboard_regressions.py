@@ -31,7 +31,7 @@ def test_nba_dnp_player_prop_settles_as_void():
     leg = _settle_nba_leg(
         {
             "players": [
-                {"name": "Player A", "minutes": "PT0M", "pts": 0}
+                {"name": "Player A", "minutes": "PT0M", "pts": 0, "comment": "DNP"}
             ]
         },
         {"player": "Player A", "stat": "PTS", "line": 10, "odds": 1.7},
@@ -254,3 +254,11 @@ def test_local_test_api_uses_same_antigravity_silk_enrichment(tmp_path, monkeypa
 
     assert horse.horse_name_en == "EMERGING STAR"
     assert horse.silk_url.endswith("/K390.gif")
+
+
+def test_nba_zero_minutes_with_activity_is_not_void():
+    player = {"name": "Player A", "minutes": "0:00", "ast": 0, "stl": 1}
+    leg = {"player": "Player A", "stat": "AST", "line": 4.5}
+    assert _settle_nba_leg({"players": [player]}, leg, "results.json")["status"] == "lost"
+    player.pop("stl")
+    assert _settle_nba_leg({"players": [player]}, leg, "results.json") is None

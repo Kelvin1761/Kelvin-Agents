@@ -35,7 +35,8 @@ class NbaReflectorSafetyTests(unittest.TestCase):
             [{"player": "Player A", "stat": "PTS", "line": 10.0}],
             {
                 "final_score": "BOS 100 - 90 LAL",
-                "players": [{"name": "Player A", "minutes": "PT0M", "pts": 0}],
+                "status": "Final",
+                "players": [{"name": "Player A", "minutes": "PT0M", "pts": 0, "comment": "DNP"}],
             },
         )
         self.assertEqual(verified[0]["status"], "↩️ VOID_DNP")

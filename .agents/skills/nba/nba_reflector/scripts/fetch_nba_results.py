@@ -130,8 +130,20 @@ def espn_scoreboard_games(events):
 def fetch_espn_summary(event_id, day=None):
     """The raw ESPN summary (cached for good once ``day`` has closed), or None."""
     try:
-        return nba_espn_lineups.fetch_summary(str(event_id), day) if day else \
+        summary = nba_espn_lineups.fetch_summary(str(event_id), day) if day else \
             nba_espn_http.get_json(f"{SITE}/summary?event={event_id}", timeout=20)
+        # Closed-day responses can be cached permanently; incomplete player rows
+        # must be fetched again so a later correction can be settled.
+        if day and summary:
+            box = espn_boxscore(summary)
+            from nba_reflector.scripts.verify_props_hits import parse_minutes, player_has_activity
+            players = extract_player_stats(box) if box else []
+            if any(not p.get("comment") and (
+                    any(p.get(k) is None for k in ("pts", "reb", "ast", "fg3m", "stl", "blk", "tov"))
+                    or ((parse_minutes(p.get("minutes")) or 0) <= 0 and not player_has_activity(p)))
+                   for p in players):
+                summary = nba_espn_http.get_json(f"{SITE}/summary?event={event_id}", timeout=20)
+        return summary
     except Exception as exc:
         print(f"    ⚠️ ESPN box score 擷取失敗 ({event_id}): {exc}")
         return None
@@ -151,14 +163,14 @@ def _made_attempted(text):
     try:
         return int(made), int(attempted)
     except ValueError:
-        return 0, 0
+        return None, None
 
 
 def _int_stat(text):
     try:
         return int(float(str(text).replace("+", "")))
     except (TypeError, ValueError):
-        return 0
+        return None
 
 
 def espn_boxscore(summary):
@@ -184,13 +196,15 @@ def espn_boxscore(summary):
             for athlete in stats.get("athletes") or []:
                 info = athlete.get("athlete") or {}
                 row = dict(zip(keys, athlete.get("stats") or []))
-                dnp = bool(athlete.get("didNotPlay")) or not row
+                dnp = athlete.get("didNotPlay") is True
                 fgm, fga = _made_attempted(row.get("fieldGoalsMade-fieldGoalsAttempted"))
                 tpm, tpa = _made_attempted(row.get("threePointFieldGoalsMade-threePointFieldGoalsAttempted"))
                 ftm, fta = _made_attempted(row.get("freeThrowsMade-freeThrowsAttempted"))
                 points = _int_stat(row.get("points"))
-                points_total += points
-                minutes = "" if dnp else f"{_int_stat(row.get('minutes'))}:00"
+                if not dnp:
+                    points_total = points_total + points if points_total is not None and points is not None else None
+                raw_minutes = str(row.get("minutes") or "")
+                minutes = "" if dnp else (raw_minutes + ":00" if raw_minutes.isdigit() else raw_minutes)
                 players.append({
                     "name": info.get("displayName") or "?",
                     "position": ((info.get("position") or {}).get("abbreviation") or "")
@@ -223,7 +237,7 @@ def espn_boxscore(summary):
                         listed.add(name)
                         players.append({"name": name, "position": "", "starter": "",
                                         "comment": "Inactive (ESPN injuries: Out)",
-                                        "statistics": {"minutes": "", "points": 0}})
+                                        "statistics": {"minutes": "", **{k: 0 for k in ("points", "reboundsTotal", "assists", "threePointersMade", "steals", "blocks", "turnovers")}}})
             out[f"{side}Team"] = {
                 "teamTricode": canonical_team_abbr(team.get("abbreviation")),
                 "teamName": team.get("name") or team.get("displayName") or "?",
@@ -345,19 +359,19 @@ def extract_player_stats(boxscore_data):
                 'starter': player.get('starter', '') == '1' or bool(str(player.get('position') or '').strip()),
                 'comment': comment,
                 'minutes': minutes,
-                'pts': stats.get('points', 0),
-                'reb': stats.get('reboundsTotal', 0),
-                'ast': stats.get('assists', 0),
-                'fg3m': stats.get('threePointersMade', 0),
-                'fgm': stats.get('fieldGoalsMade', 0),
-                'fga': stats.get('fieldGoalsAttempted', 0),
-                'ftm': stats.get('freeThrowsMade', 0),
-                'fta': stats.get('freeThrowsAttempted', 0),
-                'stl': stats.get('steals', 0),
-                'blk': stats.get('blocks', 0),
-                'tov': stats.get('turnovers', 0),
-                'pf': stats.get('foulsPersonal', 0),
-                'plus_minus': stats.get('plusMinusPoints', 0),
+                'pts': stats.get('points'),
+                'reb': stats.get('reboundsTotal'),
+                'ast': stats.get('assists'),
+                'fg3m': stats.get('threePointersMade'),
+                'fgm': stats.get('fieldGoalsMade'),
+                'fga': stats.get('fieldGoalsAttempted'),
+                'ftm': stats.get('freeThrowsMade'),
+                'fta': stats.get('freeThrowsAttempted'),
+                'stl': stats.get('steals'),
+                'blk': stats.get('blocks'),
+                'tov': stats.get('turnovers'),
+                'pf': stats.get('foulsPersonal'),
+                'plus_minus': stats.get('plusMinusPoints'),
             })
     
     return players
@@ -568,7 +582,6 @@ def main():
     index_days = {}
     valid_ids = None
     failed_dates = []
-    frozen_tags = set()
     starts = _frozen_starts(target_dir, args.sydney_date) if args.sydney_date else {}
     old_voids = {}
     old_finals = {}
@@ -737,10 +750,6 @@ def main():
             final_tags.add(tag)
             if reason == 'no_result_48h':
                 print(f'⚠️ {tag}: no_result_48h — 作廢不計')
-    if frozen_tags:
-        if not frozen_tags.issubset(final_tags):
-            print(f"❌ 凍結賽程未全部完場: {sorted(frozen_tags - final_tags)}")
-            sys.exit(1)
 
     if requested and not results:
         print("❌ 冇搵到指定賽事")

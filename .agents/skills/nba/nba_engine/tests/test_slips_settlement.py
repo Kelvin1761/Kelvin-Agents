@@ -24,7 +24,7 @@ def test_precedence_and_later_void():
     missing = evidence([{'name': 'A One', 'minutes': '25', 'pts': 5}])
     assert state(decision(), missing)['state'] == 'lost'
     assert state(decision('return'), missing)['state'] == 'pending'
-    void = evidence([{'name': 'A One', 'minutes': '0'}])
+    void = evidence([{'name': 'A One', 'minutes': '0', 'comment': 'DNP'}])
     assert state(decision(), void)['state'] == 'void'
     assert state(decision('return'), void)['state'] == 'void_refund'
     assert state(decision(), {})['state'] == 'pending'
@@ -286,3 +286,11 @@ def test_broken_team_identity_does_not_raise_or_void():
         game = dict(old['games'][0], home=malformed)
         assert settlement._archived_inactive(
             game, {'player':'A One'}, ev, '2026-12-15', '2026-12-14', NOW) is None
+
+
+def test_zero_minutes_with_activity_settles_and_without_evidence_waits():
+    leg = {'player': 'A One', 'market': 'ast', 'line': 4.5}
+    player = {'name': 'A One', 'minutes': '0:00', 'ast': 0, 'stl': 1}
+    assert state(decision(legs=[leg]), evidence([player]))['legs'][0]['state'] == 'lost'
+    player.pop('stl')
+    assert state(decision(legs=[leg]), evidence([player]))['legs'][0]['state'] == 'pending'

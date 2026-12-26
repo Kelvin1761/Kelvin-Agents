@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -70,7 +71,7 @@ def results_are_final(path: Path, *, report_names=()) -> tuple[bool, str]:
     pending = [
         str(game.get("game_id") or "?")
         for game in games
-        if "final" not in str(game.get("status") or "").lower() and not game_void_reason(game)
+        if not re.fullmatch(r"final(?:/\d*ot|\s+\([^()]+\))?", str(game.get("status") or "").strip(), re.I) and not game_void_reason(game)
     ]
     if pending:
         return False, "games_not_final:" + ",".join(pending)
@@ -166,6 +167,13 @@ def main() -> int:
             "Missing results-backed training artifacts; keeping the live folder in place.",
         )
 
+    report_names = [p.name for pattern in ("Game_*_Full_Analysis.md", "Game_*_Full_Analysis.txt")
+                    for p in source.glob(pattern)]
+    results_ready, results_reason = results_are_final(results_path, report_names=report_names)
+    if not results_ready:
+        return emit("archive_skipped", analysis_date,
+                    f"Results not final ({results_reason}); keeping the live folder.")
+
     verification_complete, verification_reason = verification_is_complete(
         verification_path,
         allow_empty=valid_no_bet,
@@ -176,6 +184,12 @@ def main() -> int:
             analysis_date,
             f"Verification incomplete ({verification_reason}); keeping the live folder in place.",
         )
+
+    from nba_daily_auto import nba_market_ledger
+    preview = nba_market_ledger.settle(analysis_date, results_path, dry_run=True)
+    if preview["pending"]:
+        return emit("archive_skipped", analysis_date,
+                    f"Market ledger has {preview['pending']} pending legs; keeping the live folder.")
 
     settlement_output = source / f"Dashboard_Settlement_Proposal_{analysis_date}.json"
     try:

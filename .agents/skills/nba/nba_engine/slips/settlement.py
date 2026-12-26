@@ -8,7 +8,7 @@ import re
 from nba_game_void import game_void_reason
 from nba_daily_auto.nba_bonus_sgm import REFUND
 from nba_schedule import canonical_team_abbr
-from nba_reflector.scripts.verify_props_hits import get_player_actual, parse_minutes, compute_actual_value, normalize_stat
+from nba_reflector.scripts.verify_props_hits import get_player_actual, parse_minutes, compute_actual_value, normalize_stat, player_has_activity
 
 from .ledger import evidence_hash
 from .payout import profit
@@ -170,9 +170,10 @@ def settle(decision, evidence, as_of):
                     pending_reason = 'player_team_mismatch_or_missing'
                 if player:
                     minutes = parse_minutes(player.get('minutes'))
-                    if minutes is not None and minutes <= 0:
+                    activity = player_has_activity(player)
+                    if minutes is not None and minutes <= 0 and not activity and player.get("comment"):
                         state = 'void'
-                    elif minutes is None or not math.isfinite(minutes):
+                    elif minutes is None or not math.isfinite(minutes) or (minutes <= 0 and not activity):
                         pending_reason = 'minutes_missing_or_invalid'
                     else:
                         market = leg.get('stat') or leg.get('market') or ''

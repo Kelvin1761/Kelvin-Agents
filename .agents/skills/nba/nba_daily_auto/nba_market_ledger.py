@@ -880,13 +880,14 @@ def settle(
     *,
     now: datetime | None = None,
     root: Path | None = None,
+    dry_run: bool = False,
 ) -> dict:
     """Settle every leg the ledger knows about from the reflector's box scores."""
     sys.path.insert(0, str(NBA_SKILL))
     from nba_reflector.scripts.verify_props_hits import verify_legs
     from nba_game_void import game_void_reason
 
-    root = root or ledger_root()
+    root = root or (read_root() if dry_run else ledger_root())
     now = now or datetime.now(timezone.utc)
     raw = Path(results_path).read_bytes()
     brief = json.loads(raw)
@@ -895,7 +896,7 @@ def settle(
     rows = read_rows(root, target_date)
     exclusions = no_prediction_exclusions(rows)
     if (target_date, None) in exclusions:
-        return {"status": "no_prediction", "candidates": 0, "appended": 0}
+        return {"status": "no_prediction", "candidates": 0, "appended": 0, "pending": 0}
     settled = {_row_key(row)[1:] for row in rows if row.get("row_type") == "settlement"}
     wanted: dict[tuple, dict] = {}
     for row in rows:
@@ -956,6 +957,9 @@ def settle(
             "results_path": Path(results_path).name, "results_sha256": sha,
             "settled_at": _iso(now),
         })
+    pending = len(wanted) - len(out)
+    if dry_run:
+        return {"candidates": len(wanted), "appended": 0, "pending": pending}
     # Derive pair results from the same immutable leg settlements, including newly
     # verified legs in this run. A void takes precedence over a miss.
     leg_results = {_leg_key(r): r for r in [*rows, *out] if r.get("row_type") == "settlement"}

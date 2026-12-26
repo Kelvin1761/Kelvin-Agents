@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".agents" / "skills
 from nba_game_void import combo_outcome, game_void_reason
 from nba_results_brief import EVIDENCE_ARCHIVE_FROM, results_brief_bytes_by_sha
 from nba_daily_auto import nba_market_ledger
+from nba_reflector.scripts.verify_props_hits import player_has_activity
 
 
 SETTLED_MAP = {
@@ -327,7 +328,9 @@ def _settle_nba_leg(game: Dict[str, Any], leg: Dict[str, Any], results_name: str
     if not player:
         return None
     minutes = _nba_minutes(player.get("minutes"))
-    if minutes is not None and minutes <= 0:
+    if (minutes is None or minutes <= 0) and not player_has_activity(player) and not player.get("comment"):
+        return None
+    if minutes is not None and minutes <= 0 and not player_has_activity(player):
         return {
             "selection": leg.get("selection") or "",
             "market": leg.get("market") or f"Player {stat}",
