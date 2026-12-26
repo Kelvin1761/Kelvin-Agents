@@ -121,6 +121,7 @@ def split_unopened_markets(
     *,
     abandoned: Iterable[str] = (),
     started: Callable[[str, object], bool] = lambda key, number: False,
+    identity_missed: Iterable[str] = (),
 ) -> tuple[list[str], list[str]]:
     """→ (真問題, 市場未開嘅場次)。系統升級第二輪第 4 項（2026-11-25）。
 
@@ -129,8 +130,16 @@ def split_unopened_markets(
     以前每次都令 run 變 partial、AU 30 日 SLO 跌到 61%。其他（部分有價、或者冇一個場次有價）照舊係真問題。
 
     `started(key, 場次)`：已證實開跑嘅場次唔計 —— 開跑後唔會再有賽前價，重做成個 run 都補唔到（2026-12-23 Wangaratta R2）。
+
+    `identity_missed`（"日期|場地"，由 `sb_http_fetch.HttpFetcher.identity_missed` 嚟）：抓價嗰陣
+    AllRacing 有同日同場號但場名身份配唔到。呢啲 0 價係我哋配唔到，**永遠唔當未開盤**，照報真問題（I353）。
     """
     per_meeting = _au_meeting_race_counts(payload, day, abandoned)
+    missed = {(d.strip(), _venue_norm(v)) for d, _, v in (str(i).partition("|") for i in identity_missed)}
+
+    def identity_miss(key):
+        d, _, v = key.partition("|")
+        return (d, _venue_norm(v)) in missed
     issues = [
         f"{key} R{number}: dashboard win/place odds {priced}/{total} runners"
         for key, races in per_meeting.items()
@@ -155,10 +164,13 @@ def split_unopened_markets(
 
     unopened = (
         sorted(k for k, races in per_meeting.items()
-               if races and all(priced == 0 for _, priced, _ in races) and no_prices(k))
+               if races and all(priced == 0 for _, priced, _ in races) and no_prices(k)
+               and not identity_miss(k))
         if fully_priced else []
     )
-    real = [i for i in issues if i.split(" R", 1)[0] not in unopened]
+    real = [f"{k}: Sportsbet 場名身份配唔到（唔係未開盤）" for k in sorted(per_meeting)
+            if identity_miss(k) and any(i.startswith(f"{k} R") for i in issues)]
+    real += [i for i in issues if i.split(" R", 1)[0] not in unopened]
     return real, unopened
 
 
