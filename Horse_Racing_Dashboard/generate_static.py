@@ -297,10 +297,12 @@ def _analysis_files(meeting):
             files.extend(folder.glob("Race_*_Logic.json"))
             files.extend(folder.glob("*Race * 排位表.md"))
             files.extend(folder.glob("*全日出賽馬匹資料*.md"))
+            files.extend(folder.glob("HKJC_Odds_History.json"))      # 獨贏／位置價
         else:
             files.extend(folder.glob("*Racecard.md"))
             files.extend(folder.glob("odds_history.json"))
             files.extend(folder.glob("betfair_odds_history.json"))   # 落注格底 Betfair 細灰字
+        files.extend(folder.glob("Race_*_Auto_Scoring.csv"))         # 排名、分數、勝率
         files.extend(folder.glob("Race_*_MC_Results.json"))
     return sorted(set(files), key=lambda path: str(path))
 
@@ -1461,8 +1463,10 @@ def extract_analysis_bundles(payload):
     on one horse. Inlining it meant every visitor downloaded six meetings of
     full analysis text to look at one race.
 
-    Returns (payload_without_raw_text, {slug: {"race|horse": text}}). The caller
-    writes the bundles beside the HTML; the page fetches one on first expand.
+    Returns (payload_without_raw_text, {file stem: {"analyst|race|number|name": text}}).
+    The caller writes the bundles beside the HTML; the page fetches one on first expand.
+    The stem carries a digest of the content and is recorded on the meeting entry, and
+    the key carries the horse's name, so a page can never show another version's text.
 
     IMPORTANT: only the HTML-inlined copy is stripped. `dashboard-data.json`
     stays complete, because it is the base snapshot that incremental merges
@@ -1478,9 +1482,12 @@ def extract_analysis_bundles(payload):
                     raw = horse.pop("raw_text", None)
                     if not raw:
                         continue
-                    bundle[f"{analyst}|{race.get('race_number')}|{horse.get('horse_number')}"] = raw
+                    bundle[f"{analyst}|{race.get('race_number')}|{horse.get('horse_number')}|{horse.get('horse_name') or ''}"] = raw
+        entry.pop("analysis_file", None)
         if bundle:
-            bundles[meeting_slug(key)] = bundle
+            digest = hashlib.sha256(json.dumps(bundle, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+            entry["analysis_file"] = f"{meeting_slug(key)}.{digest}"
+            bundles[entry["analysis_file"]] = bundle
     return payload, bundles
 
 
@@ -1903,6 +1910,8 @@ def main():
         _upgrade_open_projections(data)
         from services.hkjc_jackpot_display import refresh_jackpots
         refresh_jackpots(data, discover_meetings)
+        from services.hkjc_live_odds import refresh_odds
+        refresh_odds(data, discover_meetings)
     apply_au_display_policy(data)
     attach_benter(data, AU_ANALYSIS_ROOT)
     attach_hkjc_benter(data, HKJC_ANALYSIS_ROOT)
@@ -1944,12 +1953,12 @@ def main():
     html_payload = copy.deepcopy(data)
     html_payload, analysis_bundles = extract_analysis_bundles(html_payload)
     html = generate_html(html_payload)
-    # generate_html rebuilds the live sports feed on the copy it is handed;
-    # carry that back so the snapshot JSON does not ship yesterday's feed.
-    for key in ("sports_feed", "sports_history", "meta", "roi_board", "calibration_board", "learning_board", "forward_board", "leader_paper", "au_refund", "hkjc_trial_model", "au_trial_model"):
-        if key in html_payload:
-            data[key] = html_payload[key]
-    
+    # generate_html rebuilds every live board on the copy it is handed; carry all of
+    # them back so the snapshot JSON (the next run's base) equals what the page shows.
+    # `races` is the one deliberate difference: the page's copy has no raw_text. A
+    # hand-kept list of names here once missed hkjc_insights and lost results.
+    data.update((key, value) for key, value in html_payload.items() if key != "races")
+
     output_path = Path(args.output_html)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(html, encoding="utf-8")

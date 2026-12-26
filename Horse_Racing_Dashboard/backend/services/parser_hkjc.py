@@ -1025,6 +1025,10 @@ def _load_prerace_odds(analysis_path: Path, race_number: int) -> tuple[dict[int,
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}, None
+    return prerace_odds(payload, race_number)
+
+
+def prerace_odds(payload: dict, race_number: int) -> tuple[dict[int, tuple], Optional[str]]:
     best = None
     for snap in payload.get("snapshots") or []:
         race = (snap.get("races") or {}).get(str(race_number)) or {}

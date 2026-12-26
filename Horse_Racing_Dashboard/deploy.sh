@@ -316,7 +316,7 @@ for pwa_file in "${REQUIRED_PWA_FILES[@]}"; do
 done
 
 # 完整分析 bundles：raw_text 由 2026-09-02 起唔再 inline（HTML 9.97 → 3.18 MiB），
-# 改為 analysis/<meeting-slug>.json 喺撳開嗰陣先抓。呢個同 PWA 資源一樣係「靜靜
+# 改為 analysis/<meeting-slug>.<內容摘要>.json 喺撳開嗰陣先抓。呢個同 PWA 資源一樣係「靜靜
 # 壞」嘅形狀 —— 檔案唔見咗，頁面照樣載入、排名照樣顯示，只係每張卡撳開都話
 # 「載入唔到」，而 log 一個錯都冇。所以一定要喺推之前喺呢度捉。
 if grep -q "data-analysis-lazy" "$HTML_OUT"; then

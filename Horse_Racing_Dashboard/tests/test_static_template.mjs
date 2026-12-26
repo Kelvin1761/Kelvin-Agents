@@ -118,7 +118,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       wcCopyStudy: typeof wcCopyStudy === 'function' ? wcCopyStudy : null,
       featuredRows: typeof featuredRows === 'function' ? featuredRows : null,
       renderRunnerChances: typeof renderRunnerChances === 'function' ? renderRunnerChances : null,
-      getRacesDataForTest: getRacesData,
+      getRacesDataForTest: getRacesData, analysisRefFor, loadAnalysisBundle, setMeetingForTest: (m) => { selectedMeeting = m; },
       wcEvidence: typeof wcEvidence === 'function' ? wcEvidence : null,
       renderFeatured: typeof renderFeatured === 'function' ? renderFeatured : null,
       showFeatured: typeof showFeatured === 'function' ? showFeatured : null,
@@ -4938,4 +4938,67 @@ test('dimension check card lists each dimension, escapes text, and disappears wh
   learning_board.dimension_check = null;
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   assert.doesNotMatch(html, /維度體檢/);
+});
+
+test("完整分析: a card only looks up its own version and its own horse", async () => {
+  const meeting = { date: "2026-12-26", venue: "ShaTin", region: "hkjc" };
+  const horse = { horse_number: 1, horse_name: "馬甲" };
+  const api = loadTemplateFunctions({ ...EMPTY_DASHBOARD_DATA, meetings: [meeting],
+    races: { "2026-12-26|ShaTin": { analysis_file: "2026-12-26-shatin.aaaa", races_by_analyst: { Kelvin: [{ race_number: 1, horses: [horse] }] } } } });
+  api.setMeetingForTest(meeting);
+  const ref = api.analysisRefFor("Kelvin", 1, horse);
+  assert.equal(ref.key, "Kelvin|1|1|馬甲");
+  const urls = [];
+  api.setFetchForTest(async (url) => { urls.push(url); return new Response(JSON.stringify({ "Kelvin|1|1|馬乙": "乙" })); });
+  const bundle = await api.loadAnalysisBundle(ref.file);
+  assert.deepEqual(urls, ["analysis/2026-12-26-shatin.aaaa.json"]);
+  assert.equal(bundle[ref.key], undefined);
+  // 冇 bundle 名（舊快照、測試資料）就冇得載入，唔可以靠場次名估。
+  const old = loadTemplateFunctions({ ...EMPTY_DASHBOARD_DATA, meetings: [meeting], races: { "2026-12-26|ShaTin": { races_by_analyst: {} } } });
+  old.setMeetingForTest(meeting);
+  assert.equal(old.analysisRefFor("Kelvin", 1, horse), null);
+});
+
+function loadServiceWorker(network) {
+  const store = new Map();
+  const key = (req) => new URL(typeof req === "string" ? req : req.url, "https://site.test/").href;
+  const cache = {
+    match: async (req) => store.get(key(req))?.clone(),
+    put: async (req, res) => { store.set(key(req), res); },
+    delete: async (req) => store.delete(key(req)),
+    keys: async () => [...store.keys()].map((url) => ({ url })),
+  };
+  const handlers = {};
+  vm.runInNewContext(fs.readFileSync(new URL("../pwa/sw.js", import.meta.url), "utf8"), {
+    URL, Response, Promise, fetch: async (req) => network(key(req)),
+    caches: { open: async () => cache, match: cache.match },
+    self: { location: { origin: "https://site.test" }, addEventListener: (type, fn) => { handlers[type] = fn; } },
+  });
+  return { store, get: async (path) => {
+    let answer;
+    handlers.fetch({ request: { url: `https://site.test${path}`, method: "GET", mode: "cors" }, respondWith: (p) => { answer = p; }, waitUntil: () => {} });
+    return answer;
+  } };
+}
+
+test("service worker never answers one analysis version with another", async () => {
+  let online = true;
+  const files = { "/analysis/2026-12-26-shatin.aaaa.json": "甲", "/analysis/2026-12-26-shatin.bbbb.json": "乙", "/analysis/2026-12-26-other.cccc.json": "丙" };
+  const sw = loadServiceWorker((url) => {
+    if (!online) throw new Error("offline");
+    const body = files[new URL(url).pathname];
+    return body ? new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } })
+      : new Response("<html></html>", { headers: { "content-type": "text/html" } });      // Pages 對唔存在檔案會回首頁
+  });
+  assert.equal(await (await sw.get("/analysis/2026-12-26-shatin.aaaa.json")).json(), "甲");
+  await sw.get("/analysis/2026-12-26-other.cccc.json");
+  online = false;
+  assert.equal(await (await sw.get("/analysis/2026-12-26-shatin.aaaa.json")).json(), "甲");
+  assert.equal((await sw.get("/analysis/2026-12-26-shatin.bbbb.json")).status, 504);
+  online = true;
+  assert.equal(await (await sw.get("/analysis/2026-12-26-shatin.bbbb.json")).json(), "乙");
+  await sw.get("/analysis/2026-12-26-shatin.dddd.json");
+  // 每個場次只留最新一份；首頁 HTML 唔可以當分析存低；其他場次唔受影響。
+  assert.deepEqual([...sw.store.keys()].map((u) => new URL(u).pathname).sort(),
+    ["/analysis/2026-12-26-other.cccc.json", "/analysis/2026-12-26-shatin.bbbb.json"]);
 });

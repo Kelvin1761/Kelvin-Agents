@@ -9246,7 +9246,7 @@ function cardSections(cardId) {
   if (CARD_SECTIONS.has(cardId)) return CARD_SECTIONS.get(cardId);
   const ctx = LAZY_ANALYSIS_CTX.get(cardId);
   const p = ctx
-    ? loadAnalysisBundle(ctx.slug).then(bundle => {
+    ? loadAnalysisBundle(ctx.file).then(bundle => {
         const raw = bundle ? bundle[ctx.key] : null;
         return raw ? buildHorseAnalysisSections({ raw_text: raw, data_readout: ctx.rows }) : [];
       })
@@ -9502,42 +9502,38 @@ function renderBenterRates(row) {
 // raw_text was 6.79 MiB of a 9.62 MiB snapshot (70.5%), inlined into the HTML
 // so that every visitor downloaded six meetings of full analysis text in order
 // to read one race. It is only needed when a card is expanded, so it now lives
-// in analysis/<meeting-slug>.json and is fetched on first expand. The HTML
+// in analysis/<meeting-slug>.<content digest>.json and is fetched on first expand. The HTML
 // went from 9.97 MiB to 3.18 MiB.
 // ═══════════════════════════════════════════════
 
-// cardId -> {slug, key, rows}. A Map rather than data-* attributes so the
+// cardId -> {file, key, rows}. A Map rather than data-* attributes so the
 // 數據判讀 rows travel as objects instead of JSON escaped into markup.
 const LAZY_ANALYSIS_CTX = new Map();
-const ANALYSIS_BUNDLES = new Map();   // slug -> {"analyst|race|horse": text}
-const ANALYSIS_PENDING = new Map();   // slug -> in-flight promise
+const ANALYSIS_BUNDLES = new Map();   // file -> {"analyst|race|number|name": text}
+const ANALYSIS_PENDING = new Map();   // file -> in-flight promise
 
-function analysisRefFor(analyst, raceNumber, horseNumber) {
-  // Key must match the one generate_static writes: "analyst|race|horse".
-  if (!selectedMeeting || !analyst || raceNumber == null || horseNumber == null) return null;
-  return {
-    slug: analysisSlug(getMeetingKey(selectedMeeting)),
-    key: `${analyst}|${raceNumber}|${horseNumber}`,
-  };
+function analysisRefFor(analyst, raceNumber, horse) {
+  // Key must match the one generate_static writes: "analyst|race|number|name".
+  // The file name carries the content digest this page was built with, so a page
+  // from another deploy gets "載入唔到" rather than another version's text.
+  const file = selectedMeeting && (getRacesData(selectedMeeting) || {}).analysis_file;
+  if (!file || !analyst || raceNumber == null || !horse || horse.horse_number == null) return null;
+  return { file, key: `${analyst}|${raceNumber}|${horse.horse_number}|${horse.horse_name || ''}` };
 }
 
-function analysisSlug(meetingKey) {
-  return String(meetingKey || '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase();
-}
-
-async function loadAnalysisBundle(slug) {
-  if (!slug) return null;
-  if (ANALYSIS_BUNDLES.has(slug)) return ANALYSIS_BUNDLES.get(slug);
-  if (ANALYSIS_PENDING.has(slug)) return ANALYSIS_PENDING.get(slug);
+async function loadAnalysisBundle(file) {
+  if (!file) return null;
+  if (ANALYSIS_BUNDLES.has(file)) return ANALYSIS_BUNDLES.get(file);
+  if (ANALYSIS_PENDING.has(file)) return ANALYSIS_PENDING.get(file);
   // file:// has no fetch; the double-clickable local copy simply has no
   // 完整分析 rather than failing in a way that looks like missing data.
   if (window.location.protocol === 'file:') return null;
-  const promise = fetch(`analysis/${slug}.json`, { cache: 'no-cache' })
+  const promise = fetch(`analysis/${file}.json`)
     .then(res => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
-    .then(bundle => { ANALYSIS_BUNDLES.set(slug, bundle); return bundle; })
-    .catch(err => { console.warn('analysis bundle failed', slug, err); return null; })
-    .finally(() => ANALYSIS_PENDING.delete(slug));
-  ANALYSIS_PENDING.set(slug, promise);
+    .then(bundle => { ANALYSIS_BUNDLES.set(file, bundle); return bundle; })
+    .catch(err => { console.warn('analysis bundle failed', file, err); return null; })
+    .finally(() => ANALYSIS_PENDING.delete(file));
+  ANALYSIS_PENDING.set(file, promise);
   return promise;
 }
 
@@ -9550,7 +9546,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   // data_readout but no raw_text and no bundle (fixtures, older archived
   // snapshots) still has a 數據判讀 chapter to show, and gating on raw_text
   // dropped it silently.
-  const lazyAnalysis = !horse.raw_text && !!(analysisRef && analysisRef.slug && analysisRef.key);
+  const lazyAnalysis = !horse.raw_text && !!(analysisRef && analysisRef.file && analysisRef.key);
   const analysisSections = lazyAnalysis ? [] : buildHorseAnalysisSections(horse);
   const topicCount = analysisSections.length;
   const hasAnalysis = topicCount > 0 || lazyAnalysis;
@@ -9646,7 +9642,7 @@ function renderHorseCard(horse, topPickRank, marketRanks, analysisRef) {
   // 矩陣撳行要用同一份 bundle，所以 lazy ctx 一律登記（就算冇「完整分析」掣）。
   if (lazyAnalysis) {
     LAZY_ANALYSIS_CTX.set(cardId, {
-      slug: analysisRef.slug,
+      file: analysisRef.file,
       key: analysisRef.key,
       rows: Array.isArray(horse.data_readout) ? horse.data_readout.filter(Boolean) : [],
     });
@@ -10638,9 +10634,9 @@ function renderAnalysisDetail(sections, cardId) {
 async function fillLazyAnalysis(panel, btn, cardId) {
   const ctx = LAZY_ANALYSIS_CTX.get(cardId);
   if (!ctx) return false;
-  const { slug, key } = ctx;
+  const { file, key } = ctx;
   panel.innerHTML = '<div class="analysis-detail"><div class="analysis-detail__hint">載入緊完整分析…</div></div>';
-  const bundle = await loadAnalysisBundle(slug);
+  const bundle = await loadAnalysisBundle(file);
   const raw = bundle ? bundle[key] : null;
   if (!raw) {
     // Say so rather than showing an empty document: "no chapters" and "the
@@ -10795,7 +10791,7 @@ function renderComparisonView(analyses, analysts) {
       const col = i<4?'#fff':'var(--color-text-soft)';
       html += `<div class="rank-card-row">
         <div class="rank-badge" style="color:${col};background:${bg}">#${i+1}<span class="rank-analyst"> | ${esc(analystName)}</span></div>
-        <div class="rank-card-content">${renderHorseCard(horse, list.picks.find(p => p.horse_number === horse.horse_number)?.rank, list.marketRanks, analysisRefFor(list.analyst, list.raceNumber, horse.horse_number))}</div>
+        <div class="rank-card-content">${renderHorseCard(horse, list.picks.find(p => p.horse_number === horse.horse_number)?.rank, list.marketRanks, analysisRefFor(list.analyst, list.raceNumber, horse))}</div>
       </div>`;
     });
     html += '</div>';
@@ -11008,7 +11004,7 @@ function renderSingleAnalystView(analysis, analystName) {
     const col = idx<4?'#fff':'var(--color-text-soft)';
     html += `<div class="rank-card-row">
       <div class="rank-badge" style="color:${col};background:${bg}">#${idx+1}</div>
-      <div class="rank-card-content">${renderHorseCard(horse, picks.find(p => p.horse_number === horse.horse_number)?.rank, fieldMarketRanks, analysisRefFor(analystName, analysis.race_number, horse.horse_number))}</div>
+      <div class="rank-card-content">${renderHorseCard(horse, picks.find(p => p.horse_number === horse.horse_number)?.rank, fieldMarketRanks, analysisRefFor(analystName, analysis.race_number, horse))}</div>
     </div>`;
   });
   html += '</div></div></div>';
