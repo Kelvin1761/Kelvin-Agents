@@ -95,7 +95,7 @@ def write_race_start_times(folder: Path | None, venue: str, found: dict | None,
     if folder is None or not found or not (found.get("races") or found.get("abandoned")):
         return False
     body = {"source": "sportsbet-allracing", "venue": venue,
-            "fetched_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "fetched_at": datetime.now().astimezone().isoformat(timespec="microseconds"),
             "races": dict(sorted(found["races"].items(), key=lambda kv: int(kv[0]))),
             "abandoned": sorted(found.get("abandoned") or []),
             "events": dict(sorted((found.get("events") or {}).items(),

@@ -5,7 +5,8 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from unittest.mock import patch
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1] / "au_betfair"
@@ -115,7 +116,7 @@ class SettleWeightTests(unittest.TestCase):
 
         self.assertEqual(lg.cmd_settle("2026-11-14", rpc), 102)
         self.assertLessEqual(max(sizes) * 7, 200)
-        self.assertEqual(lg.cmd_settle("2026-11-14", rpc), 0)                 # 已結算唔再問
+        self.assertEqual(lg.cmd_settle("2026-11-14", rpc), 102)               # 冇名單要重試
 
 
 class BspBackfillTests(unittest.TestCase):
@@ -190,3 +191,226 @@ class ClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_removed_only_is_not_bsp_and_does_not_hide_missing_bsp(tmp_path):
+    folder = tmp_path / '2026-11-07'
+    folder.mkdir()
+    removed = {'market': 'cancelled', 'status': 'CLOSED', 'runners': [
+        {'id': 1, 'status': 'REMOVED', 'bsp': None}]}
+    missing = {'market': 'normal', 'status': 'CLOSED', 'runners': [
+        {'id': 2, 'status': 'WINNER', 'bsp': None}]}
+    lg.append(folder / 'settle.jsonl', [removed, missing])
+    assert lg.collect_counts(tmp_path)['settled_markets_with_bsp'] == 0
+    assert lg.market_settlement_evidence(removed)['cancelled'] is True
+    valid = {'status': 'CLOSED', 'runners': [
+        {'id': 1, 'status': 'REMOVED', 'bsp': None}, {'id': 2, 'status': 'WINNER', 'bsp': 3.0}]}
+    assert lg.market_settlement_evidence(valid) == {'cancelled': False, 'has_bsp': True}
+
+
+def test_vacant_removed_does_not_cause_bsp_retry():
+    assert not lg.bsp_missing({'runners': [
+        {'status': 'REMOVED_VACANT', 'bsp': None}]})
+
+
+def test_invalid_bsp_retries():
+    no_bsp = {'status': 'CLOSED', 'runners': [
+        {'status': 'LOSER', 'bsp': 'NaN'}, {'status': 'LOSER', 'bsp': None}]}
+    assert lg.bsp_missing(no_bsp)
+    winner = {'status': 'CLOSED', 'runners': [
+        {'id': 1, 'status': 'WINNER', 'bsp': 2.5}, {'id': 2, 'status': 'REMOVED', 'bsp': None}]}
+    assert not lg.bsp_missing(winner)
+
+
+def test_read_distinguishes_missing_from_truncated_and_unreadable(tmp_path):
+    assert lg.read(tmp_path / 'absent.jsonl') == []
+    broken = tmp_path / 'broken.jsonl'
+    broken.write_text('{"market":"1"}\n{"market":', encoding='utf-8')
+    with __import__('pytest').raises(ValueError):
+        lg.read(broken)
+    with __import__('pytest').raises(OSError):
+        lg.read(tmp_path)
+
+
+# ── AU-1／A7：舊日壞檔唔准阻住其他日期結算 ──────────────────────────────────
+def _days(root, names):
+    for name in names:
+        (root / name).mkdir()
+        lg.append(root / name / 'catalogue.jsonl', [{'market': '1.1', 'type': 'WIN'}])
+
+
+def test_bad_old_day_does_not_block_later_days(tmp_path, monkeypatch):
+    monkeypatch.setattr(lg, 'LOG_ROOT', tmp_path)
+    _days(tmp_path, ['2026-12-19', '2026-12-20', '2026-12-26'])
+    (tmp_path / '2026-12-19' / 'settle.jsonl').write_text('{"market":', encoding='utf-8')   # 截斷
+    failed = lg.settle_days(['2026-12-19', '2026-12-20', '2026-12-26'], fake_rpc)
+    assert failed == ['2026-12-19 JSONDecodeError']
+    for good in ('2026-12-20', '2026-12-26'):
+        assert lg.latest_settle(tmp_path / good)['1.1']['runners'][0]['bsp'] == 3.4
+    counts = lg.collect_counts(tmp_path)          # status 照計其他日，壞日列出嚟
+    assert counts['unreadable_days'] == ['2026-12-19: JSONDecodeError'] and counts['settled_markets'] == 2
+
+
+def test_main_settle_reports_bad_day_after_finishing_others(tmp_path, monkeypatch):
+    monkeypatch.setattr(lg, 'LOG_ROOT', tmp_path)
+    _days(tmp_path, ['2026-12-25', '2026-12-26'])
+    (tmp_path / '2026-12-25' / 'snapshots.jsonl').write_text('', encoding='utf-8')
+    (tmp_path / '2026-12-25' / 'catalogue.jsonl').write_text('{"market":"1.1"', encoding='utf-8')
+    pushed = []
+    monkeypatch.setattr(lg, 'notify_settle_failed', pushed.append)
+    monkeypatch.setattr(lg, 'check_bsp_present', lambda d: True)
+    monkeypatch.setattr(lg, 'cmd_settle', lambda d, rpc=None: lg.read(tmp_path / d / 'catalogue.jsonl') and 1)
+    monkeypatch.setattr(sys, 'argv', ['x', 'settle', '--date', '2026-12-25'])
+    assert lg.main() == 4 and '2026-12-25' in pushed[0]
+    monkeypatch.setattr(sys, 'argv', ['x', 'settle', '--date', '2026-12-26'])
+    assert lg.main() == 0
+
+
+def test_append_after_torn_write_keeps_lines_apart(tmp_path):
+    path = tmp_path / 'snapshots.jsonl'
+    path.write_text('{"market": "1.1", "ts": 1}', encoding='utf-8')  # 完整 JSON 但欠換行
+    lg.append(path, [{'market': '1.2', 'ts': 2}])
+    assert [r['market'] for r in lg.read(path)] == ['1.1', '1.2']
+
+
+def test_open_all_removed_is_not_cancelled():
+    assert not lg.market_settlement_evidence({'status': 'OPEN', 'runners': [
+        {'id': 1, 'status': 'REMOVED'}]})['cancelled']
+
+
+def test_check_bsp_present_mixed_cancelled_and_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(lg, 'LOG_ROOT', tmp_path)
+    folder = tmp_path / '2026-12-26'
+    folder.mkdir()
+    lg.append(folder / 'settle.jsonl', [
+        {'market': 'c', 'status': 'CLOSED', 'runners': [{'id': 1, 'status': 'REMOVED', 'bsp': None}]},
+        {'market': 'n', 'status': 'CLOSED', 'runners': [{'id': 2, 'status': 'WINNER', 'bsp': None}]}])
+    fake = type(sys)('au_notify')
+    fake.push = lambda *a, **k: None
+    monkeypatch.setitem(sys.modules, 'au_notify', fake)
+    assert lg.check_bsp_present('2026-12-26') is False       # 有一場取消唔可以遮住另一場冇 BSP
+
+
+def test_bad_structure_day_isolated_and_retry(tmp_path, monkeypatch):
+    monkeypatch.setattr(lg, 'LOG_ROOT', tmp_path)
+    days = ['2026-12-19', '2026-12-20']
+    _days(tmp_path, days)
+    bad = tmp_path / days[0] / 'settle.jsonl'
+    for content in ('null\n', '{"status":"CLOSED"}\n'):
+        bad.write_text(content, encoding='utf-8')
+        assert lg.settle_days(days, fake_rpc)
+        assert lg.latest_settle(tmp_path / days[1])['1.1']['status'] == 'CLOSED'
+    bad.write_text('', encoding='utf-8')
+    assert lg.settle_days(days, fake_rpc) == []
+
+
+def test_nested_bad_day_does_not_stop_next_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(lg, 'LOG_ROOT', tmp_path)
+    days = ['2026-12-19', '2026-12-20']
+    _days(tmp_path, days)
+    bad = tmp_path / days[0]
+    (bad / 'settle.jsonl').write_text('{"market":"1.1","status":"CLOSED","runners":[null]}\n')
+    assert lg.settle_days(days, fake_rpc)
+    assert lg.latest_settle(tmp_path / days[1])['1.1']['status'] == 'CLOSED'
+    (bad / 'settle.jsonl').write_text('')
+    (bad / 'catalogue.jsonl').write_text('{}\n')
+    assert lg.settle_days(days, fake_rpc)
+    assert lg.latest_settle(tmp_path / days[1])['1.1']['status'] == 'CLOSED'
+
+
+def test_status_isolates_missing_snapshot_time(tmp_path):
+    _days(tmp_path, ['2026-12-19', '2026-12-20'])
+    bad = tmp_path / '2026-12-19'
+    lg.append(bad / 'catalogue.jsonl', [{'market': '1.1', 'start': START}])
+    lg.append(bad / 'settle.jsonl', [{'market': '1.1', 'status': 'CLOSED', 'runners': []}])
+    lg.append(bad / 'snapshots.jsonl', [{'market': '1.1', 'status': 'OPEN'}])
+    assert lg.collect_counts(tmp_path)['unreadable_days']
+
+
+def test_invalid_runner_status_does_not_abort_other_days(tmp_path, monkeypatch):
+    calls = []
+    def settle(day, rpc):
+        calls.append(day)
+        if day == 'bad':
+            lg.bsp_missing({'runners': [{'status': []}]})
+        return 0
+    monkeypatch.setattr(lg, 'cmd_settle', settle)
+    assert len(lg.settle_days(['bad', 'good'])) == 1
+    assert calls == ['bad', 'good']
+
+
+def test_bad_runner_status_isolated_in_counts(tmp_path):
+    folder = tmp_path / '2026-12-26'
+    folder.mkdir()
+    (folder / 'settle.jsonl').write_text(json.dumps({'market': '1', 'status': 'CLOSED', 'runners': [{'id': [], 'status': []}]}) + '\n')
+    result = lg.collect_counts(tmp_path)
+    assert result['unreadable_days']
+
+
+def test_bad_bsp_classification_does_not_remove_formal_count(tmp_path):
+    folder = tmp_path / '2026-12-26'
+    folder.mkdir()
+    lg.append(folder / 'catalogue.jsonl', [{'market': '1', 'start': START}])
+    lg.append(folder / 'settle.jsonl', [{'market': '1', 'status': 'CLOSED', 'runners': [{'id': 1, 'status': []}]}])
+    t0 = datetime(2026, 11, 7, 5, 0, tzinfo=timezone.utc).timestamp() * 1000      # = START
+    lg.append(folder / 'snapshots.jsonl', [{'market': '1', 'ts': t0 - m * 60000, 'status': 'OPEN'}
+                                          for m in (65, 16, 6)])
+    result = lg.collect_counts(tmp_path)
+    assert result['races'] == 1
+    assert result['unreadable_days']
+
+
+def test_snapshot_preserves_truncated_catalogue_and_continues(tmp_path, monkeypatch):
+    monkeypatch.setattr(lg, 'LOG_ROOT', tmp_path)
+    folder = tmp_path / '2026-11-07'
+    folder.mkdir()
+    damaged = b'{"market":'
+    (folder / 'catalogue.jsonl').write_bytes(damaged)
+    assert lg.cmd_snapshot(NOW, fake_rpc) == 2
+    assert len(lg.read(folder / 'catalogue.jsonl')) == 2
+    assert len(lg.read(folder / 'snapshots.jsonl')) == 2
+    assert [p.read_bytes() for p in folder.glob('catalogue.jsonl.corrupt.*')] == [damaged]
+    assert lg.cmd_snapshot(NOW, fake_rpc) == 2
+    assert len(lg.read(folder / 'catalogue.jsonl')) == 2
+
+
+def test_snapshot_quarantines_only_incomplete_tail(tmp_path, monkeypatch):
+    monkeypatch.setattr(lg, 'LOG_ROOT', tmp_path)
+    folder = tmp_path / '2026-11-07'
+    folder.mkdir()
+    path = folder / 'snapshots.jsonl'
+    path.write_bytes(b'{"market":"old","ts":1}\n{"market":')
+    assert lg.cmd_snapshot(NOW, fake_rpc) == 2
+    assert len(lg.read(path)) == 3
+    assert [p.read_bytes() for p in folder.glob('snapshots.jsonl.corrupt.*')] == [b'{"market":']
+    assert lg.cmd_snapshot(NOW, fake_rpc) == 2
+    assert len(lg.read(path)) == 5
+
+
+def test_settle_days_keeps_all_failures_with_api_error(monkeypatch):
+    def settle(day, rpc):
+        if day == 'bad':
+            raise ValueError('壞檔')
+        if day == 'api':
+            raise bf.BetfairError('HTTP 503')
+        return 1
+    monkeypatch.setattr(lg, 'cmd_settle', settle)
+    failures = lg.settle_days(['bad', 'good', 'api'])
+    assert len(failures) == 2
+    assert 'bad' in failures[0] and 'api' in failures[1]
+
+
+def test_mixed_incomplete_read_does_not_hide_other_days(monkeypatch):
+    from http.client import IncompleteRead
+    calls = []
+    def settle(day, rpc):
+        calls.append(day)
+        if day == 'api':
+            raise bf.BetfairError('HTTP 503')
+        if day == 'broken':
+            raise IncompleteRead(b'partial')
+        return 1
+    monkeypatch.setattr(lg, 'cmd_settle', settle)
+    failures = lg.settle_days(['api', 'broken', 'good'])
+    assert calls == ['api', 'broken', 'good']
+    assert len(failures) == 2
