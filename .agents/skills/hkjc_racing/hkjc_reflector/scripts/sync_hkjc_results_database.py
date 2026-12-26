@@ -10,15 +10,11 @@ from hkjc_results_db import (
     ensure_results_database_dirs,
     get_analysis_archive_root,
     get_results_database_root,
+    season_folder_name,
 )
 
 
-def infer_season_bucket(date_text: str) -> str:
-    year = int(date_text[:4])
-    month = int(date_text[5:7])
-    if month >= 9:
-        return f"hkjc results {year} {str(year + 1)[-2:]}"
-    return f"hkjc results {year - 1} {str(year)[-2:]}"
+infer_season_bucket = season_folder_name
 
 
 def sync_meeting_results(meeting_dir: Path, dry_run: bool = False) -> list[tuple[Path, Path]]:
@@ -30,7 +26,7 @@ def sync_meeting_results(meeting_dir: Path, dry_run: bool = False) -> list[tuple
         return copied
 
     db_dirs = ensure_results_database_dirs()
-    season_dir = db_dirs["root"] / infer_season_bucket(date_text) / date_text
+    season_dir = db_dirs["root"] / season_folder_name(date_text) / date_text
     season_dir.mkdir(parents=True, exist_ok=True)
 
     # .json / .md go in under the canonical name only. Also writing the dated
