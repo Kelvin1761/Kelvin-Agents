@@ -1267,6 +1267,8 @@ PROBES = [  # (標籤, run 參數)：每日一次，最平設定
     ("Hydrogen", ["quick", "--provider", "gemini", "--effort", "low"]),
     ("Helium", ["quick", "--provider", "gemini", "--effort", "low"]),
     ("Neon", ["quick", "--provider", "gemini", "--effort", "low"]),
+    ("agy Opus", ["agy_opus", "--provider", "agy"]),
+    ("agy Sonnet", ["agy_sonnet", "--provider", "agy"]),
 ]
 
 
@@ -1411,6 +1413,8 @@ PROBE_RETRY_WAIT = 600
 
 def _probe_slug(argv: list[str]) -> str | None:
     role = argv[0]
+    if role in AGY_ROLES:
+        return argv[argv.index("--model") + 1] if "--model" in argv else latest_agy_claude(role)
     if "gemini" in argv:
         return argv[argv.index("--model") + 1] if "--model" in argv else role_gemini_model(role, GEMINI_ROLES[role][0])
     return latest_model(ROLES[role][0]) if role in ROLES else None
@@ -1427,6 +1431,8 @@ def _probe_once() -> list[dict]:
         repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=repo, capture_output=True)
         for label, argv in PROBES:
+            if argv[0] in AGY_ROLES:
+                argv = [*argv, "--model", latest_agy_claude(argv[0])]
             if "gemini" in argv:
                 tier = label.lower()
                 slugs = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == tier]
@@ -1879,6 +1885,23 @@ def stage_agy_refs(task: str, cwd: Path) -> str:
     return task + ("\n\n" + "\n".join(copied) if copied else "")
 
 
+def _writer_tree_state(cwd: Path):
+    """比較本輪寫手前後內容；無法核實就禁止轉派。"""
+    try:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True).stdout
+        head = git("status", "--porcelain=v1", "--branch")
+        diff = (git("diff", "--binary"), git("diff", "--binary", "--cached"))
+        names = git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
+        files = []
+        for name in filter(None, names):
+            path = cwd / os.fsdecode(name)
+            files.append((name, os.readlink(path) if path.is_symlink() else path.read_bytes()))
+        return head, diff, files
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def cmd_run_gemini(args) -> int:
     role = args.role
     pool = "agy3p" if role in AGY_ROLES else "gemini"
@@ -1955,6 +1978,7 @@ def cmd_run_gemini(args) -> int:
         return 2
     tool = stage_hydrogen_ro(ro_dir, ro_roots)
     cmd += ["--settings", gemini_settings(tool)]
+    before = _writer_tree_state(cwd) if write and getattr(args, "no_fallback", False) else None
     started, clock = time.time(), time.monotonic()
     data: dict = {}
     error = None
@@ -2005,6 +2029,9 @@ def cmd_run_gemini(args) -> int:
     if not ok and time.monotonic() - clock >= args.timeout:      # agy 自己到 --print-timeout 收工，一樣係逾時
         args._timed_out = True
     changes = changed_files(cwd) if write else []
+    if write and getattr(args, "no_fallback", False):
+        after = _writer_tree_state(cwd)
+        args._writer_changed = before is None or after is None or before != after
     if reply:
         try:
             out_file.parent.mkdir(parents=True, exist_ok=True)
@@ -2013,13 +2040,13 @@ def cmd_run_gemini(args) -> int:
             print(f"⚠️ 寫唔到輸出檔：{exc}", file=sys.stderr)
     if error and _gemini_quota_error(raw_error or error):
         until = time.time() + max(GEMINI_COOLDOWN, gemini_reset_seconds(raw_error or error) or 0.0)
+        args._quota_tier = model_tier
         try:
             gemini_quota_file(pool).parent.mkdir(parents=True, exist_ok=True)
             quota_path = gemini_quota_file(pool)
             if pool == "gemini" and model_tier:
                 quota_path = quota_path.with_name(f"{quota_path.stem}_{model_tier}{quota_path.suffix}")
             quota_path.write_text(json.dumps({"exhausted_until": until, "error": error, "tier": model_tier} if pool == "gemini" else {"exhausted_until": until, "error": error}, ensure_ascii=False))
-            args._quota_tier = model_tier
             error += f"（已停派 Gemini 到 {_fmt_reset(until)}）"
             if pool == "gemini":
                 alert(f"⚠️ Gemini {model} 撞到額度上限，到 {_fmt_reset(until)}；Helium 先試 Hydrogen，兩者是否共用額度未知。")
@@ -2049,7 +2076,7 @@ def cmd_run_gemini(args) -> int:
     if reply:
         print("-----")
         print(reply)
-    return 0 if ok else 1
+    return 0 if ok else (3 if os.environ.get("WC_MODEL_PROBE") == "1" and _gemini_quota_error(raw_error or error or "") else 1)
 
 
 def gemini_unavailable() -> str | None:
@@ -2099,6 +2126,8 @@ def _cmd_run(args) -> int:
             result = cmd_run_gemini(args)
             if os.environ.get("WC_MODEL_PROBE") == "1":
                 return result
+            if getattr(args, "_quota_tier", None) and getattr(args, "_writer_changed", False):
+                return 3
             if getattr(args, "_quota_tier", None) == "helium" and role != "b_review" and not getattr(args, "_timed_out", False):
                 hydrogen = [s for s in eligible_gemini(gemini_catalog()) if _GEMINI_SLUG.match(s).group(2) == "hydrogen"]
                 if hydrogen:
@@ -2178,6 +2207,7 @@ def _cmd_run(args) -> int:
     thread_id = None
     completed = False
     errors: list[str] = []
+    quota_error = False
     returncode = None
     gate_warning = warn_release_gates()
     try:
@@ -2196,8 +2226,10 @@ def _cmd_run(args) -> int:
                 usage = event.get("usage") or {}
             elif kind in ("error", "turn.failed"):
                 # 中途可重試嘅 error 唔等於失敗；最後有冇 turn.completed 先算
+                quota_error = quota_error or quota_failure(json.dumps(event, ensure_ascii=False))
                 errors.append(json.dumps(event, ensure_ascii=False)[:300])
         if returncode != 0 and proc.stderr:
+            quota_error = quota_error or quota_failure(proc.stderr)
             errors.append(proc.stderr.strip()[-300:])
     except subprocess.TimeoutExpired:
         args._timed_out = True
@@ -2229,11 +2261,12 @@ def _cmd_run(args) -> int:
         "output_tokens": usage.get("output_tokens"), "changed_files": len(changes),
         "weekly_pp": weekly_pp, "weekly_observation": observation,
         "title": args.title, "error": None if ok else (" | ".join(errors) or (f"returncode {returncode}" if returncode else "冇輸出")),
+        "caller_fault": not ok and (quota_error or caller_fault(" | ".join(errors))),
         "release_gate_warning": gate_warning,
     }
     if append_ledger(entry) is None:
         print("⚠️ 記帳失敗（codex_delegations.jsonl 寫唔到）", file=sys.stderr)
-    note_run_health(model, ok, entry["error"], suppress_notification=getattr(args, "_timed_out", False))
+    note_run_health(model, ok, entry["error"], fault=entry["caller_fault"], suppress_notification=getattr(args, "_timed_out", False))
 
     print(f"Codex {role}（{model}）{'完成' if ok else '失敗'}，{entry['seconds']}s，"
           f"output {usage.get('output_tokens', '?')} tokens → {out_file}")
@@ -2291,7 +2324,7 @@ def cmd_run(args) -> int:
     except Exception as exc:
         rc = 1
         print(f"⛔ 例外：{type(exc).__name__}: {exc}", file=err)
-    if rc and getattr(args, "_timed_out", False):
+    if rc and getattr(args, "_timed_out", False) and not (rc == 3 and os.environ.get("WC_MODEL_PROBE") == "1"):
         rc = EXIT_TIMEOUT
     if rc:
         elapsed = time.time() - started

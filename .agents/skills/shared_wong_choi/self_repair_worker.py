@@ -707,9 +707,10 @@ class Worker:
                 return self.finish(result, 'needs_kelvin', reason=str(exc))
             except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
                 # 超時或者派工指令失敗（多數係中途冇額度）隔日再試，最多三次。
-                broken = isinstance(exc, subprocess.TimeoutExpired) or str(exc).startswith('command failed')
+                broken = isinstance(exc, subprocess.TimeoutExpired) or (str(exc).startswith('command failed') and not refused(exc))
                 again = broken and self.interruptions(str(bundle_path)) < 2
-                return self.finish(result, 'needs_opus', reason=str(exc), interrupted=again)
+                return self.finish(result, 'needs_opus', reason=str(exc), interrupted=again,
+                                   waiting_quota=refused(exc))
 
     def asked_kelvin(self, fp, days=7):
         """同一故障近七日已經列咗「等 Kelvin」；發佈前用 days=None，等幾耐都唔過期。"""

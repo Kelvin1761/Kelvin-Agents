@@ -1631,3 +1631,25 @@ def test_independence_needs_a_known_family_list():
     for reviewer in (['b_review'], {}, None):
         assert not worker.independent({'writer_families': ['codex'], 'reviewer': reviewer})
     assert worker.independent({'writer_families': ['codex'], 'reviewer': 'b_review'})
+
+
+def test_partial_writer_quota_is_not_an_interruption(env):
+    fake = Routes(heavy=[HELIUM, TERRA], review=[ASTRA, NEON], fail={'work': (3, '429 quota exceeded', True)})
+    result = _repair(env, fake)
+    assert fake.ran() == ['work']
+    assert result.get('interrupted') is not True
+    assert '429' in result['reason']
+
+
+def test_partial_quota_notice_remains_retryable_next_day(env):
+    from shared_wong_choi import notice_intake
+    packet, make, control, day = env
+    paths = packet('notice-partial')
+    fake = Routes(heavy=[HELIUM, TERRA], review=[ASTRA, NEON], fail={'work': (3, '429 quota exceeded', True)})
+    w = make(fake)
+    result = w.run_day()[0]
+    assert notice_intake.waiting_quota(result) and notice_intake.retryable(result)
+    assert '429' in result['reason'] and not notice_intake.done_marker(paths[0]).exists()
+    w.today = day + timedelta(days=1)
+    assert w.process(*paths)['status'] == 'ready'
+    assert fake.ran().count('work') == 2
