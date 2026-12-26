@@ -18,6 +18,7 @@ class LaunchdInstallationTests(unittest.TestCase):
             "com.antigravity.au-wong-choi.evening-analyse",
             "com.antigravity.au-wong-choi.evening",
             "com.antigravity.au-wong-choi.morning",
+            "com.antigravity.au-wong-choi.midday",
             "com.antigravity.au-wong-choi.healthcheck",
             "com.antigravity.au-wong-choi.boot-recovery",
             "com.antigravity.au-wong-choi.bot",
@@ -25,7 +26,8 @@ class LaunchdInstallationTests(unittest.TestCase):
         installer = (HERE / "install_macos_launchd.sh").read_text(encoding="utf-8")
         for label in labels:
             self.assertEqual(self._plist(label)["Label"], label)
-            self.assertIn(label, installer)
+            labels_block = installer.split("LABELS=(", 1)[1].split(")", 1)[0]
+            self.assertIn(label, labels_block.split())
 
     def test_evening_split_schedule_times_and_modes(self):
         analyse = self._plist("com.antigravity.au-wong-choi.evening-analyse")

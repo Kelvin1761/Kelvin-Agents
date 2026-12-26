@@ -37,7 +37,7 @@ const contrast = (a, b) => {
 
 test("字體大細只用共用字級", () => {
   assert.deepEqual(offenders(/font-size:([^;}"'`]+)/g,
-    /^(?:var\(--text-(?:xs|sm|base|md|lg|xl|2xl|3xl|hero)\)|inherit)(?: ?!important)?$/), []);
+    /^(?:var\(--text-(?:3xs|2xs|xs|sm|base|md|lg|xl|2xl|3xl|hero)\)|inherit)(?: ?!important)?$/), []);
   assert.deepEqual(offenders(/(?<![-\w])font:([^;}"`]+)/g, /^(?:inherit|var\(--text-)/), []);
 });
 
@@ -46,9 +46,10 @@ test("粗幼只用三級", () => {
     /^(?:var\(--weight-(?:regular|label|strong)\)|inherit)(?: ?!important)?$/), []);
 });
 
-test("最細字級係 12px", () => {
-  const sizes = ["xs", "sm", "base", "md", "lg", "xl", "2xl", "3xl", "hero"].map((n) => parseFloat(token(`text-${n}`)) * 16);
-  assert.deepEqual(sizes, [12, 13, 14, 15, 16, 18, 22, 28, 36]);
+// Kelvin 2026-12-26：一律升到 12px 太大太粗，標籤同副資料還原 10／11px
+test("最細字級係 10px", () => {
+  const sizes = ["3xs", "2xs", "xs", "sm", "base", "md", "lg", "xl", "2xl", "3xl", "hero"].map((n) => parseFloat(token(`text-${n}`)) * 16);
+  assert.deepEqual(sizes, [10, 11, 12, 13, 14, 15, 16, 18, 22, 28, 36]);
   assert.deepEqual(["regular", "label", "strong"].map((n) => token(`weight-${n}`)), ["400", "600", "700"]);
 });
 

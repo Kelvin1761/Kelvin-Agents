@@ -1348,7 +1348,7 @@ def generate_html(data):
         data["hkjc_trial_model"] = {
             "totals": {"races": totals["races"], **{a: {k: totals[a][k] for k in fields} for a in arms}},
             "meetings": [{"date": m["date"], "meeting": m["meeting"], "races": [
-                {"race": r["race"], "horses": [{k: h[k] for k in ("no", "name", "p", "rank_new", "rank_current", "rank_blend")} for h in r["horses"]],
+                {"race": r["race"], "horses": [{**{k: h[k] for k in ("no", "name", "p", "rank_new", "rank_current", "rank_blend")}, **({"result_pos": h["result_pos"]} if "result_pos" in h else {})} for h in r["horses"]],
                  **({"metrics": {a: {k: r["metrics"][a][k] for k in fields} for a in arms}} if "metrics" in r else {})}
                 for r in m["races"]]} for m in trial["meetings"][:6]],
         }

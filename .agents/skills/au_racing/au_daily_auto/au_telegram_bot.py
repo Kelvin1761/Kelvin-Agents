@@ -872,7 +872,7 @@ def cmd_recover(arg: str = "", *, actor: str) -> str:
 def cmd_health() -> str:
     import subprocess
     try:
-        r = subprocess.run(["/usr/bin/python3", str(HERE / "au_healthcheck.py")],
+        r = subprocess.run([sys.executable, str(HERE / "au_healthcheck.py")],
                            capture_output=True, text=True, timeout=900)
         d = json.loads(r.stdout.split("\n通知")[0])
     except Exception as exc:  # noqa: BLE001

@@ -706,7 +706,9 @@ def test_trial_feed_is_whitelisted_and_failure_is_isolated():
         {'date': '2026-12-23', 'meeting': 'test', 'races': [
             {'race': '1', 'horses': [{'no': '1', 'name': '<horse>', 'p': .5,
              'rank_new': 1, 'rank_current': 1, 'rank_blend': 1, 'odds': 99,
-             'current_raw': 42}], 'metrics': {a: {**values, 'nll': 123} for a in arms}}]}]}
+             'current_raw': 42, 'result_pos': '1'},
+             {'no': '2', 'name': 'withdrawn', 'p': .2, 'rank_new': 2, 'rank_current': 2, 'rank_blend': 2, 'result_pos': '退出'},
+             {'no': '3', 'name': 'pending', 'p': .1, 'rank_new': 3, 'rank_current': 3, 'rank_blend': 3}], 'metrics': {a: {**values, 'nll': 123} for a in arms}}]}]}
     def run(build):
         data = {'meetings': [], 'races': {}, 'consensus': {}, 'roi': {}}
         with patch.dict(sys.modules, {'hkjc_trial_model_feed': SimpleNamespace(build=build)}):
@@ -714,7 +716,9 @@ def test_trial_feed_is_whitelisted_and_failure_is_isolated():
         return data['hkjc_trial_model'], html
     result, html = run(lambda root, today: trial)
     assert result['totals']['races'] == 1
-    assert 'odds' not in result['meetings'][0]['races'][0]['horses'][0]
+    horses = result['meetings'][0]['races'][0]['horses']
+    assert [h.get('result_pos') for h in horses] == ['1', '退出', None]
+    assert 'odds' not in horses[0]
     assert 'nll' not in result['meetings'][0]['races'][0]['metrics']['new']
     assert '\\u003chorse>' in html
     def fail(root, today):

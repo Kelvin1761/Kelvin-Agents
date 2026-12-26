@@ -112,6 +112,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       applyBenterProjection: typeof applyBenterProjection === 'function' ? applyBenterProjection : null,
       refreshBenter: typeof refreshBenter === 'function' ? refreshBenter : null, renderBenterRates,
       fbCardHtml: typeof fbCardHtml === 'function' ? fbCardHtml : null,
+      renderForwardBoard: typeof renderForwardBoard === 'function' ? renderForwardBoard : null,
       renderDecisionCenter: typeof renderDecisionCenter === 'function' ? renderDecisionCenter : null,
       wcFoldContent: typeof wcFoldContent === 'function' ? wcFoldContent : null,
       wcReports: typeof wcReports === 'function' ? wcReports : null,
@@ -3483,7 +3484,7 @@ test('tennis header date box prevents YYYY-MM-DD wrapping at 375px without affec
   const template = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
   assert.match(template, /^\.sports-shell--tennis \.page-head>div:first-child\{min-width:0\}$/m);
   assert.match(template, /^\.sports-shell--tennis \.date\{white-space:nowrap;flex-shrink:0;max-width:none\}$/m);
-  assert.match(template, /@media \(max-width:480px\)\{[\s\S]*?\.sports-shell--tennis \.date\{padding:6px 10px;font-size:var\(--text-xs\)\}[\s\S]*?\.sports-shell--tennis \.date strong\{font-size:var\(--text-sm\)\}/);
+  assert.match(template, /@media \(max-width:480px\)\{[\s\S]*?\.sports-shell--tennis \.date\{padding:6px 10px;font-size:var\(--text-(?:2xs|3xs)\)\}[\s\S]*?\.sports-shell--tennis \.date strong\{font-size:var\(--text-sm\)\}/);
 });
 
 test('learning board renders hypothesis context safely', () => {
@@ -4847,11 +4848,11 @@ test('Refund picks sit above the featured picks, AU only, metro first', () => {
 
 
 test('trial model renders results, empty states, escapes names and switches tabs', () => {
-  const horse = {no:'1',name:'<img src=x>',p:.42,rank_new:1,rank_current:2,rank_blend:2};
+  const horse = {no:'1',name:'<img src=x>',result_pos:'2',p:.42,rank_new:1,rank_current:2,rank_blend:2};
   const totals = {races:1,new:{champion:1,top2_any_hit:1,good_positional:0,gold:0},current:{},blend:{}};
   const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA,hkjc_trial_model:{totals,meetings:[{date:'2026-12-23',races:[{race:'1',horses:[horse],metrics:{new:{champion:true,top2_any_hit:true}}}]}]}});
   const html = api.renderTrialModel();
-  assert.match(html,/42\.0%/); assert.match(html,/首選唔同/); assert.match(html,/首選贏/);
+  assert.match(html,/賽果第 2 名/); assert.match(html,/42\.0%/); assert.match(html,/首選唔同/); assert.match(html,/首選贏/);
   assert.match(html,/&lt;img src=x&gt;/); assert.doesNotMatch(html,/<img src=x>/);
   api.showSport('au'); api.showTrial(); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','trial']);
   api.showSport('hkjc'); assert.deepEqual(Array.from(api.getTrialStateForTest()), ['horses','dashboard']);
@@ -4938,4 +4939,17 @@ test('dimension check card lists each dimension, escapes text, and disappears wh
   learning_board.dimension_check = null;
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   assert.doesNotMatch(html, /維度體檢/);
+});
+
+
+test('forward board separates stopped tests from stop recommendations', () => {
+  const tests = [{key:'closed', label:'已停測試', status:'stop'},
+                 {key:'advice', label:'建議測試', status:'stop', verdict:'REJECT'}];
+  const api = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, forward_board:{domains:{nba:{tests}}, summary:{}}});
+  const html = api.renderForwardBoard();
+  assert.match(api.fbCardHtml(tests[0]), /已停/);
+  assert.match(api.fbCardHtml(tests[1]), /建議停/);
+  assert.match(html, /NBA <small>1<\/small>/);
+  assert.ok(html.indexOf('建議測試') < html.indexOf('已判／已停'));
+  assert.ok(html.indexOf('已停測試') > html.indexOf('已判／已停'));
 });

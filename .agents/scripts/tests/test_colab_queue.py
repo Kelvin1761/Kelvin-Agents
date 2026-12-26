@@ -1546,3 +1546,48 @@ def test_worker_death_after_disconnect_does_not_use_attempt(env, monkeypatch):
     assert q.recover() == 0
     job = q.items('pending')[0][1]
     assert (job['attempts'], job['disconnect_retries']) == (0, 1) and job['next_try_at'] > now
+
+
+LONGEST_GPU = 9 * 3600 + 1800 - 1200          # 11:45 至 21:15，扣 20 分鐘開機收機
+
+
+def test_longest_gpu_timeout_agrees_with_the_reserved_check():
+    """上限同真正嘅時段判斷要一致：最多嗰個秒數有位開得到，再多一秒就全日冇位。"""
+    zone = ZoneInfo('Australia/Sydney')
+    assert cq.longest_gpu_window() == 9.5 * 3600
+    for month in (1, 6):
+        starts = [datetime(2026, month, 5, h, m, tzinfo=zone) for h in range(24) for m in range(60)]
+        assert any(not cq.touches_reserved(t, LONGEST_GPU - 1) for t in starts)
+        assert all(cq.touches_reserved(t, LONGEST_GPU) for t in starts)
+    assert not cq.gpu_limit_problem({'gpu': 'T4', 'timeout': LONGEST_GPU - 1})
+    assert cq.gpu_limit_problem({'gpu': 'T4', 'timeout': LONGEST_GPU})
+
+
+def test_add_refuses_a_gpu_job_that_can_never_run(env):
+    q, _, script, _ = env
+    for extra in ({'gpu': 'T4'}, {'gpu': 'none', 'gpu_fallbacks': ['L4']}):
+        with pytest.raises(ValueError, match='32999'):
+            q.add({'script': str(script), 'timeout': LONGEST_GPU, **extra}, 'long', 0, 1, 2)
+    assert q.items('pending') == []
+    q.add({'script': str(script), 'gpu': 'T4', 'timeout': LONGEST_GPU - 1}, 'fits', 0, 1, 2)
+    q.add({'script': str(script), 'timeout': 12 * 3600}, 'cpu', 0, 1, 2)       # CPU 單唔使避時段
+
+
+@pytest.mark.parametrize('hour', [12, 22])
+def test_queued_gpu_job_that_can_never_run_fails_with_the_reason(env, hour):
+    q, _, script, add = env
+    q.clock = lambda: datetime(2026, 6, 1, hour, tzinfo=ZoneInfo('Australia/Sydney'))
+    q.add({'script': str(script), 'gpu': 'T4'}, 'long', 9, 1, 2, 'long')
+    add('good')
+    path, item = next((p, j) for p, j in q.items('pending') if j['id'] == 'long')
+    item['args']['timeout'] = LONGEST_GPU
+    cq.atomic(path, item)
+    q.job_runner = lambda args: 0
+    assert q.run_once() == 1
+    [(_, failed)] = q.items('failed')
+    assert failed['id'] == 'long' and '永遠排唔到' in failed['error'] and failed['attempts'] == 0
+    assert [j['id'] for _, j in q.items('done')] == ['good']
+
+
+def test_prerace_jobs_are_not_limited_by_the_research_window():
+    assert cq.gpu_limit_problem({'gpu': 'T4', 'timeout': 12 * 3600, 'job_category': cq.PRERACE_CATEGORIES[0]}) == ''

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -72,6 +72,46 @@ def test_health_json_line_keeps_the_recovery_contract(monkeypatch):
     assert runs[-1]["mode"] == "card" and runs[-1]["source"] == "launchd"
     assert runs[-1]["health"]["priced"] == 10 and runs[-1]["health"]["severity"] == "ok"
 
+
+def test_ranking_cache_health_warns_with_age_without_failing_card(monkeypatch):
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 26, 12, 0, tzinfo=tz)
+
+    monkeypatch.setattr(scheduler, "datetime", FrozenDatetime)
+    payload = _payload()
+    payload["source_warnings"] = [{"source": "rankings_atp", "warning": "rankings_cache_fallback",
+                                   "cached_latest_ranking_date": "2026-12-15"}]
+    _stub_analysis(monkeypatch, payload)
+    monkeypatch.setattr(scheduler, "publish", lambda *a, **k: [])
+    assert scheduler.main(["--refresh-today", "--today", "2026-12-26", "--source", "launchd"]) == 0
+    from scripts.verify_scheduled_runs import read_runs
+    from scripts.tennis_card_recovery import successful_card_for_day
+
+    log = scheduler.LOG_DIR / "tennis_daily_schedule.log"
+    health = read_runs(log)[-1]["health"]
+    assert health["severity"] == "warning"
+    assert health["ranking_fallbacks"] == [{"source": "rankings_atp", "ranking_date": "2026-12-15", "age_days": 11}]
+    assert successful_card_for_day(log, "2026-12-26") is not None
+
+
+
+def test_night_unopened_market_ranking_fallback_warns(monkeypatch):
+    payload = _payload(severity="expected_empty", priced=0)
+    payload["readiness"]["horizon"] = "tomorrow"
+    payload["source_warnings"] = [{"source": "rankings_atp", "warning": "rankings_cache_fallback",
+                                   "cached_latest_ranking_date": "2026-12-15"}]
+    _stub_analysis(monkeypatch, payload)
+    monkeypatch.setattr(scheduler, "publish", lambda *a, **k: [])
+    assert scheduler.main(["--night", "21:00", "--today", "2026-12-26", "--source", "launchd"]) == 0
+    from scripts.verify_scheduled_runs import read_runs
+
+    health = read_runs(scheduler.LOG_DIR / "tennis_daily_schedule.log")[-1]["health"]
+    assert health["date"] == "2026-12-27"
+    assert health["priced"] == 0 and health["severity"] == "warning"
+    assert health["ranking_fallbacks"][0]["age_days"] == 11
+    assert payload["readiness"]["severity"] == "expected_empty"
 
 def test_a_locked_scheduler_is_blocked_not_failed(monkeypatch, capsys):
     import fcntl

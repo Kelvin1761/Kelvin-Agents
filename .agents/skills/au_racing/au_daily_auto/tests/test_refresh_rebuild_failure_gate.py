@@ -577,3 +577,82 @@ def test_process_death_journal_restores_on_next_start(tmp_path, monkeypatch):
     monkeypatch.setattr(S.os, 'replace', real)
     S._recover_meeting_journals(tmp_path)
     assert [(tmp_path / n).read_text() for n in ('a', 'b')] == ['old', 'old']
+
+
+def test_synthetic_refresh_does_not_rescore_equivalent_going(tmp_path):
+    folder = tmp_path / '2026-08-05 Devonport Race 1-1'
+    folder.mkdir()
+    stored, live = _state(['1']), _state(['1'])
+    stored[1]['going'] = 'Synthetic'
+    live[1]['going'] = 'Good 3'
+    log = RunLog()
+    with patch.object(S, 'stored_race_state', return_value=stored), \
+         patch.object(S, 'live_race_state', return_value=(live, 'Good 3')), \
+         patch.object(S, 'mapping_key_for', return_value='fixture'), \
+         patch.object(S, 'market_drift'), \
+         patch.object(S, 'record_odds_from_cache', return_value=1), \
+         patch.object(S, 'record_betfair_prices'), \
+         patch.object(S, '_odds_stamps', return_value={}), \
+         patch.object(S, 'lpos_races_needing_rescore', return_value=[]), \
+         patch.object(S, 'confirm_unchanged_going', return_value=[1]) as confirm, \
+         patch.object(S, '_rescore_races_isolated') as rescore:
+        assert S.refresh_one_meeting(log, folder, {'2026-08-05': {'Devonport': {'going': 'Good 3'}}}) is False
+    confirm.assert_called_once_with(folder, 'Synthetic')
+    rescore.assert_not_called()
+    assert not log.data['track_changes_detected']
+
+
+def test_synthetic_unchanged_audit_and_real_going_change(tmp_path):
+    folder = tmp_path / '2026-08-05 Devonport Race 1-1'
+    folder.mkdir()
+    path = folder / 'Race_1_Logic.json'
+    path.write_text(json.dumps({'race_analysis': {'going': 'Synthetic'}}))
+    with patch.object(S, '_race_is_future', return_value=True):
+        assert S.confirm_unchanged_going(folder, 'Good 3') == [1]
+        assert S.confirm_unchanged_going(folder, 'Soft 5') == []
+    audit = json.loads(path.read_text())['race_analysis']['going_refresh']
+    assert audit['applied'] == 'Synthetic' and not audit['rescored']
+    assert S.normalise_synthetic_going('Randwick', 'Good 3') == 'Good 3'
+    assert S.normalise_synthetic_going('Devonport', 'Soft 5') == 'Soft 5'
+
+
+def test_synthetic_unknown_previous_is_not_confirmed(tmp_path):
+    folder = tmp_path / '2026-08-05 Devonport Race 1-1'
+    folder.mkdir()
+    path = folder / 'Race_1_Logic.json'
+    path.write_text(json.dumps({'race_analysis': {'going': 'Unknown'}}))
+    before = path.read_bytes()
+    with patch.object(S, '_race_is_future', return_value=True):
+        assert S.confirm_unchanged_going(folder, 'Good 3') == []
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('trigger', ['field', 'lpos'])
+def test_mixed_refresh_audits_only_unchanged_future_races(tmp_path, trigger):
+    folder = tmp_path / '2026-08-05 Devonport Race 1-3'
+    folder.mkdir()
+    (folder / 'Race_Start_Times.json').write_text(json.dumps({'races': {
+        '1': '2999-01-01T00:00:00+00:00', '2': '2999-01-01T00:00:00+00:00',
+        '3': '2000-01-01T00:00:00+00:00'}}))
+    for n in (1, 2, 3):
+        _write_race_bundle(folder, n, tag='old', going='Synthetic')
+    protected = (folder / 'Race_3_Logic.json').read_bytes()
+    stored = {n: {'going': 'Synthetic', 'field': ['1', '2'], 'jockeys': {}, 'barriers': {}} for n in (1, 2, 3)}
+    live = {n: {'going': 'Good 3', 'field': ['1', '2'], 'jockeys': {}, 'barriers': {}} for n in (1, 2, 3)}
+    if trigger == 'field':
+        live[1]['field'] = ['1']
+    report = {'updated': [], 'skipped_started': [], 'crossed_start': [], 'unknown': [], 'failed': [1]}
+    with patch.object(S, 'stored_race_state', return_value=stored), \
+         patch.object(S, 'live_race_state', return_value=(live, 'Good 3')), \
+         patch.object(S, 'mapping_key_for', return_value='fixture'), \
+         patch.object(S, 'market_drift'), patch.object(S, 'record_odds_from_cache', return_value=3), \
+         patch.object(S, 'record_betfair_prices'), patch.object(S, '_odds_stamps', return_value={}), \
+         patch.object(S, 'lpos_races_needing_rescore', return_value=[1] if trigger == 'lpos' else []), \
+         patch.object(S, 'top_picks_snapshot', return_value={}), \
+         patch.object(S, 'rebuild_meeting_from_cache', return_value=False), \
+         patch.object(S, '_rescore_races_isolated', return_value=report):
+        with pytest.raises(S.TemporaryFailure):
+            S.refresh_one_meeting(RunLog(), folder, {})
+    assert 'going_refresh' not in json.loads((folder / 'Race_1_Logic.json').read_text())['race_analysis']
+    assert 'going_refresh' in json.loads((folder / 'Race_2_Logic.json').read_text())['race_analysis']
+    assert (folder / 'Race_3_Logic.json').read_bytes() == protected

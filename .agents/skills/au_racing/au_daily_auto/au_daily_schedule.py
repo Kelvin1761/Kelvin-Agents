@@ -72,6 +72,7 @@ from wongchoi_paths import (  # noqa: E402
 AU_AUTO_SCRIPTS = AU_SKILL / "au_wong_choi_auto" / "scripts"
 if str(AU_AUTO_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(AU_AUTO_SCRIPTS))
+from au_racing_engine.data_prep import normalise_synthetic_going  # noqa: E402
 from au_venue_state import STATE_TIMEZONES, venue_state_exact  # noqa: E402
 from au_horse_meetings import _au_horse_meetings, race_page_plan  # noqa: E402
 
@@ -5256,7 +5257,7 @@ def _race_is_future(folder: Path, race: int) -> bool:
     return _race_start_status(folder, race) == "future"
 
 
-def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
+def confirm_unchanged_going(folder: Path, going: str, races: set[int] | None = None) -> list[int]:
     """早更核實咗場地冇變 → 照樣喺 Logic 寫 `going_refresh` audit，唔重評分。
 
     2026-11-01 Albany：早更重抓七場全部 Soft 5、同晚更一樣，行咗「unchanged」
@@ -5274,11 +5275,14 @@ def confirm_unchanged_going(folder: Path, going: str) -> list[int]:
         except (OSError, ValueError):
             continue
         race = data.get("race_analysis")
-        if not m or not isinstance(race, dict) or not _race_is_future(folder, int(m.group(1))):
+        if not m or not isinstance(race, dict) or (races is not None and int(m.group(1)) not in races) or not _race_is_future(folder, int(m.group(1))):
             continue
         previous = str(race.get("going") or "").strip()
         # 只核實「一樣」嘅場次；唔同嘅一定要經重評分路徑，唔可以喺度靜靜改。
-        if normalise_going(previous) != going:
+        venue = venue_from_folder(folder.name)
+        previous_normalised = normalise_going(previous)
+        going_normalised = normalise_going(going)
+        if not previous_normalised or not going_normalised or normalise_synthetic_going(venue, previous_normalised) != normalise_synthetic_going(venue, going_normalised):
             continue
         race["going_refresh"] = {
             "previous": previous, "applied": previous,
@@ -5379,6 +5383,14 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
             official = normalise_going(slot.get("going"))
             break
     going = official or page_going
+    venue = venue_from_folder(folder.name)
+    # 缺值仍然表示未知，唔可以由場地名憑空補成 Synthetic。
+    for states in (stored, live):
+        for state in states.values():
+            if state.get("going"):
+                state["going"] = normalise_synthetic_going(venue, state["going"])
+    if going:
+        going = normalise_synthetic_going(venue, going)
 
     # ⚠️ 喺任何重建之前做 —— 分析時嘅賠率只存喺 Formguide，一重建就沖走。
     _key = mapping_key_for(folder) or ""
@@ -5442,6 +5454,10 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
         or "going" in (changes.get(rno) or {})
     )
     rescore_races = sorted((set(going_races) | set(lpos_races)) - set(field_races))
+
+    if going:
+        unchanged_races = set(stored).intersection(live) - set(field_races) - set(rescore_races)
+        confirm_unchanged_going(folder, going, unchanged_races)
 
     updated_races: list[int] = []
     skipped_started: list[int] = []

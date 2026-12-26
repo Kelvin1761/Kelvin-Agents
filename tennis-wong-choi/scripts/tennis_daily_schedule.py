@@ -214,11 +214,24 @@ def analyse(match_date: str, *, today: str) -> dict:
         log(f"Retention step skipped: {exc}")
     ready = payload["readiness"]
     coverage = payload.get("odds_coverage") or {}
+    ranking_fallbacks = []
+    for warning in warnings:
+        if warning.get("warning") != "rankings_cache_fallback":
+            continue
+        ranking_date = warning.get("cached_latest_ranking_date")
+        try:
+            age_days = (date.fromisoformat(today) - date.fromisoformat(ranking_date)).days
+        except (TypeError, ValueError):
+            age_days = None
+        ranking_fallbacks.append({"source": warning.get("source"), "ranking_date": ranking_date,
+                                  "age_days": age_days})
+    health_severity = "warning" if ready["severity"] in ("ok", "expected_empty") and ranking_fallbacks else ready["severity"]
     log("HEALTH_JSON " + json.dumps({
-        "date": match_date, "horizon": ready["horizon"], "severity": ready["severity"],
+        "date": match_date, "horizon": ready["horizon"], "severity": health_severity,
         "fixtures": coverage.get("fixtures"), "priced": coverage.get("priced_matches"),
         "analysed": payload["matches_analysed"], "props": payload["props_priced"],
-        "source_errors": len(errors), "source_warnings": len(warnings)}, ensure_ascii=False))
+        "source_errors": len(errors), "source_warnings": len(warnings),
+        "ranking_fallbacks": ranking_fallbacks}, ensure_ascii=False))
     observed = "; ".join(ready["observed"]) or "none"
     if ready["severity"] == "error":
         raise AnalysisBoardMissing(f"analysis for {match_date} is BROKEN, not merely early: {observed}")

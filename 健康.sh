@@ -779,6 +779,15 @@ else
   warn "重測監察跑唔到（rc=${RETEST_RC}）"
 fi
 
+# 只比較本機已知遠端 refs；唔 fetch，避免每日健康依賴網絡。
+hdr "分支實驗記錄"
+EXP_AUDIT=$("$PY" .agents/scripts/experiment_branch_audit.py 2>&1); EXP_RC=$?
+case "$EXP_RC" in
+  0) ok "$EXP_AUDIT" ;;
+  10) printf '%s\n' "$EXP_AUDIT" | sed 's/^/  /'; warn "有實驗記錄未見於 origin/main，請覆核（遠端 refs 可能過期）" ;;
+  *) warn "實驗記錄分支檢查失敗（rc=${EXP_RC}）：${EXP_AUDIT}" ;;
+esac
+
 # ── 未保存工作 ────────────────────────────────────────────────────────────
 # 2026-10-14：主 checkout 停喺 09-05 嘅 release 分支、落後 117 commit，224 個檔
 # 嘅工作從來冇 commit；同時仲有 30 個 worktree 有放低咗嘅改動。Claude Code 同
