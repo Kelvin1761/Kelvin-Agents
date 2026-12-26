@@ -31,7 +31,10 @@ def test_probability_rejects_substitute(tmp_path, monkeypatch):
     meeting.mkdir()
     (meeting / '全日賽果.json').write_text('{}')
     (meeting / 'Race_1_Logic.json').write_text('{}')
+    import hkjc_publication_receipt
     class Core:
+        publication = hkjc_publication_receipt
+
         def select_prerace_snapshot(self, *_):
             return meeting, None, True
         def load_structured_results(self, *_, **kwargs):
@@ -181,7 +184,10 @@ def test_calibration_uses_one_result_version(tmp_path, monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setattr(mp, '_hkjc_verified', lambda *_: SimpleNamespace(complete=True, path=path, raw=json.dumps(raw).encode()))
     (meeting / 'Race_1_Logic.json').write_text('{}')
+    import hkjc_publication_receipt
     class Core:
+        publication = hkjc_publication_receipt
+
         def select_prerace_snapshot(self, *_):
             return meeting, None, True
         def load_structured_results(self, platform, filename, data=None):

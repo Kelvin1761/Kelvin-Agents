@@ -251,3 +251,25 @@ def test_settlement_rejects_snapshot_other_meeting(tmp_path):
         'snapshot_id': 's', 'created_at': '2026-10-07T00:00:00+00:00',
         'completed_prefix': [1, 2], 'targets': [{'race_number': 3, 'candidate_applied': True}]}))
     assert not shadow.settle(meeting, results, snapshots)['active_records']
+
+
+def test_result_lookup_uses_official_database_when_local_missing(tmp_path):
+    # 夾具改用官方格式（排位表＋自帶日期場地）；資料庫放喺統一入口預設搵嘅位置。
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'hkjc_daily_auto' / 'tests'))
+    from verified_fixture import official_meeting
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    source = official_meeting(meeting, {1: [{'pos': str(n), 'horse_no': str(n), 'horse_name': f'馬{n}'} for n in (1, 2, 3)]},
+                              name='2026-12-23_ShaTin_全日賽果.json')
+    raw = source.read_bytes()
+    source.unlink()
+    result = tmp_path / 'HKJC_Race_Results_Database' / 'hkjc results 2026 27' / '2026-12-23' / 'full_day_results.json'
+    result.parent.mkdir(parents=True)
+    result.write_bytes(raw)
+    assert shadow._find_results(meeting) == result
+    local = meeting / 'full_day_results.json'
+    local.write_bytes(raw)
+    assert shadow._find_results(meeting) == local
+    local.unlink()
+    result.unlink()
+    assert shadow._find_results(meeting) is None

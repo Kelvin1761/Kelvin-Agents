@@ -69,7 +69,7 @@ def _first_post_time(meeting_dir: Path) -> datetime | None:
     return core.first_post_time(meeting_dir)
 
 
-def _prerace_snapshot(meeting_dir: Path) -> tuple[Path, dict[str, Any]]:
+def _prerace_snapshot(meeting_dir: Path, *, for_board: bool = False) -> tuple[Path, dict[str, Any]]:
     """Latest immutable snapshot created before the first race's post time.
 
     Not simply the latest: HKJC keeps snapshotting after the card starts (a
@@ -78,16 +78,22 @@ def _prerace_snapshot(meeting_dir: Path) -> tuple[Path, dict[str, Any]]:
     shadow ledger for 12 of 15 meetings (2026-09-06 → 11-11) while the
     reflector graded the same meetings on a pre-race snapshot.  Both now use
     the reflector's cutoff. Missing post time makes the snapshot unverifiable.
+
+    `for_board` is for building the dashboard only: that deploy has no receipt yet, so it
+    reads the snapshot being published. Grading never passes it.
     """
     core_dir = SHARED_RACING / "race_reflector" / "scripts"
     if str(core_dir) not in sys.path:
         sys.path.insert(0, str(core_dir))
     import unified_reflector_core as core
     snapshot, _created, post = core.select_prerace_snapshot(
-        meeting_dir, "hkjc", names=("Prediction_Snapshots",), required_glob="Race_*_Logic.json")
+        meeting_dir, "hkjc", names=("Prediction_Snapshots",), required_glob="Race_*_Logic.json",
+        for_board=for_board)
     if post is None:
         raise RuntimeError("無法核實賽前快照：缺少首場開跑時間")
     if snapshot is None:
+        if not for_board and core.publication.requires_receipt(meeting_dir):
+            raise core.publication.PublicationUnverified(f"no prediction snapshot before first post {post}")
         raise RuntimeError(f"no prediction snapshot before first post {post}")
     manifest_path = snapshot / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

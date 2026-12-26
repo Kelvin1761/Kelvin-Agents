@@ -199,3 +199,119 @@ def test_blended_probabilities_read_one_csv_version(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'open', once)
     assert D.race_probabilities(csv, 'au', str(tmp_path), '2026-11-26')[1]['basis'] == 'frozen_weights'
     assert len(reads) == 1
+
+
+def _clear():
+    D.load_params.cache_clear()
+    D.load_document.cache_clear()
+
+
+def test_hkjc_engine_and_blended_params_never_cross(tmp_path):
+    M = D._mp()
+    base, blended = M.model_id("hkjc"), M.blended_model_id()
+    fit = {"status": "ok", "a": 0.0, "alpha": 0.08, "gamma": 1.0, "beta_win": 0.08, "fit_until": "2026-12-20", "n_days": 21, "calibration": M.SPLIT_CALIBRATION}
+    path = tmp_path / "HKJC_Prob_Calibration.json"
+
+    def write(payload):
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        _clear()
+
+    short = {"model_id": blended, "status": "insufficient", "n_days": 1, "beta_win": None}
+    write({"model_id": base, **fit, "blended": short, "reference_all_models": fit})
+    assert D.load_params("hkjc", str(tmp_path))["model_id"] == base
+    assert D.load_params("hkjc", str(tmp_path), blended) is None
+    assert D.calibration_days(blended, str(tmp_path)) == 1 and D.calibration_days("other", str(tmp_path)) is None
+    write({"model_id": base, **fit, "blended": {**fit, "model_id": blended, "beta_win": 0.2}})
+    assert D.load_params("hkjc", str(tmp_path), blended)["beta_win"] == 0.2
+    assert D.load_params("hkjc", str(tmp_path), base + "+older") is None
+    fit.pop("calibration")
+    write({"model_id": base, **fit})                      # 分開之前嘅舊檔：兩個模型混埋 fit
+    assert D.load_params("hkjc", str(tmp_path)) is None and D.calibration_days(base, str(tmp_path)) is None
+    _clear()
+
+
+def test_blended_fit_requires_its_own_split_marker(tmp_path):
+    M = D._mp()
+    base, blended = M.model_id('hkjc'), M.blended_model_id()
+    fit = {'status': 'ok', 'a': 0., 'alpha': .08, 'gamma': 1., 'beta_win': .08,
+           'fit_until': '2026-12-20', 'n_days': 21}
+    path = tmp_path / 'HKJC_Prob_Calibration.json'
+    def load(marker):
+        child = {**fit, 'model_id': blended}
+        if marker is not None:
+            child['calibration'] = marker
+        path.write_text(json.dumps({**fit, 'model_id': base, 'calibration': M.SPLIT_CALIBRATION, 'blended': child}))
+        _clear()
+        return D.load_params('hkjc', str(tmp_path), blended)
+    assert load(M.SPLIT_CALIBRATION) is not None
+    assert load(None) is None
+    assert load('wrong') is None
+    assert load(M.SPLIT_CALIBRATION) is not None
+    _clear()
+
+
+# ---------------------------------------------------------------- HKJC 混合未夠數：凍結權重
+RAWS = [71.2, 68.4, 66.9, 64.0, 63.5, 60.1, 58.8, 55.0, 52.3, 50.0, 47.7, 45.2]   # 12 匹（沙田常見場面）
+
+
+def test_shared_frozen_win_is_softmax_beta0_over_ten():
+    import numpy as np
+    M = D._mp()
+    beta0 = float(M._model_blend().frozen()["beta0"])
+    z = beta0 * np.asarray(RAWS) / 10
+    want = np.exp(z - z.max()) / np.exp(z - z.max()).sum()
+    got = M.hkjc_blend_win_probs(RAWS)
+    assert got == pytest.approx(want, abs=1e-12) and float(got.sum()) == pytest.approx(1, abs=1e-12)
+    # AU 同一條共用公式
+    assert M.blend_win_probs(RAWS) == pytest.approx(M.frozen_weight_win_probs(
+        RAWS, json.loads(M.AU_BLEND_FROZEN.read_text(encoding="utf-8"))["engine_weight"]), abs=1e-15)
+    with pytest.raises(ValueError):
+        M.frozen_weight_win_probs(RAWS, 0)
+
+
+@pytest.mark.parametrize("n", [12, 6, 4])
+def test_frozen_hk_probabilities_sum_and_shape(n):
+    M = D._mp()
+    nums = list(range(1, n + 1))
+    probs, fit, win, top3 = D.frozen_hk_probabilities(nums, RAWS[:n], "2026-12-27", days=2)
+    assert sum(p["win"] for p in probs.values()) == pytest.approx(1, abs=n * 5e-5)
+    assert float(win.sum()) == pytest.approx(1, abs=1e-12)
+    assert sum(top3) == pytest.approx(3, abs=1e-9)
+    assert all(p["basis"] == "frozen_weights" and p["basis_note"] == D.FROZEN_NOTE and p["n_days"] == 2
+               and p["model_id"] == M.blended_model_id() and p["calibration"] == M.SPLIT_CALIBRATION
+               for p in probs.values())
+    assert fit["lambda2"] == fit["lambda3"] == 1.0 and fit["fit_until"] == "2026-12-26"
+    paid = probs[1]["places_paid"]
+    assert all((p["place"] is not None) == (paid in (2, 3)) for p in probs.values())
+    if paid == 2:
+        assert sum(p["place"] for p in probs.values()) == pytest.approx(2, abs=n * 5e-5)
+    # 同一個 distribution 函數：Q 加總 = 1，QP 加總 = 3
+    from ticket_preview import distribution
+    dist = distribution(nums, win, top3, fit, "2026-12-27")
+    assert sum(dist["Q"].values()) == pytest.approx(1, abs=1e-8)
+    assert sum(dist["QP"].values()) == pytest.approx(3, abs=1e-8)
+    assert sum(dist["Trifecta"].values()) == pytest.approx(1, abs=1e-8)
+
+
+def test_frozen_order_discount_prefers_own_then_engine_fit_but_never_a_foreign_or_late_one():
+    M = D._mp()
+    nums = list(range(1, 9))
+    engine_fit = {"model_id": M.model_id("hkjc"), "fit_until": "2026-12-20", "lambda2": .7, "lambda3": .6}
+    own_fit = {**engine_fit, "model_id": M.blended_model_id()}
+    probs, fit, win, _ = D.frozen_hk_probabilities(nums, RAWS[:8], "2026-12-27", days=2, fit=engine_fit)
+    assert (fit["lambda2"], fit["lambda3"], fit["model_id"]) == (.7, .6, M.blended_model_id())
+    assert probs[1]["joint_lambda"] == "engine"                        # 只借名次折扣
+    assert list(win) == list(D.frozen_hk_probabilities(nums, RAWS[:8], "2026-12-27", days=2)[2])   # 獨贏唔受影響
+    for bad in ({**engine_fit, "model_id": "x"}, {**engine_fit, "fit_until": "2026-12-27"}):
+        assert D.frozen_hk_probabilities(nums, RAWS[:8], "2026-12-27", days=2, fit=bad)[1]["lambda2"] == 1.0
+    probs, fit, _, _ = D.frozen_hk_probabilities(nums, RAWS[:8], "2026-12-27", days=2, fit=own_fit)
+    assert (fit["lambda2"], fit["lambda3"]) == (.7, .6) and probs[1]["joint_lambda"] == "fit"
+
+
+def test_frozen_hk_probabilities_raise_when_frozen_file_unreadable(monkeypatch):
+    M = D._mp()
+    blended = M.blended_model_id()
+    monkeypatch.setattr(M, "blended_model_id", lambda: blended)
+    monkeypatch.setattr(M._model_blend(), "FROZEN_PATH", Path("/nonexistent/hkjc_model_blend.json"))
+    with pytest.raises(OSError):
+        D.frozen_hk_probabilities(list(range(1, 9)), RAWS[:8], "2026-12-27", days=2)
