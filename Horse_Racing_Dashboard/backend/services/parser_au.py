@@ -1504,6 +1504,9 @@ def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optiona
             if captured and isinstance(tags, dict) and clean_name(captured.get("name")) == clean_name(horse.horse_name):
                 horse.analysis_summary = {**(horse.analysis_summary or {}), "tags": tags}
     # 混合排名（D11 試上線；收據式 K187）：有效收據 → 名次／分數／grade／chip 跟混合；內文照純引擎
+    from services.race_snapshot import card_scores_version
+    score_version = card_scores_version(        # 混合套用之前計：版本身份係原有模型原始分
+        [(h.horse_number, h.ability_score, (h.score_overlays or {}).get("ability_score")) for h in horses], "au")
     model_blend = None
     try:
         model_blend, top_picks = _apply_au_model_blend(horses, top_picks, path.parent, race_number)
@@ -1534,5 +1537,6 @@ def parse_au_analysis(filepath: str, race_date: Optional[str] = None) -> Optiona
         market_divergence=market_divergence,
         confidence_notice=confidence_notice(header_info.get('going')),
         model_blend=model_blend,
+        score_version=score_version,
         analysis_type='auto' if path.name.endswith("_Auto_Analysis.md") else 'classic',
     )
