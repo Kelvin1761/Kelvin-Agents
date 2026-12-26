@@ -99,9 +99,16 @@ def _resolve_tennis_db_path():
     return Path(pointed).expanduser() if pointed else None
 
 
+_BLEND_ONLY_KEYS = ("engine_ability_score", "engine_rank")
+
+
 def _serialize_race(race):
     payload = race.model_dump()
-    payload["horses"] = [h.model_dump() for h in race.horses]
+    # 混合排名專用欄：冇收據（= None）就唔輸出，關掣時 dashboard JSON 逐位元組不變
+    if payload.get("model_blend") is None:
+        payload.pop("model_blend", None)
+    payload["horses"] = [{k: v for k, v in h.model_dump().items() if not (k in _BLEND_ONLY_KEYS and v is None)}
+                         for h in race.horses]
     payload["top_picks"] = [p.model_dump() for p in race.top_picks]
     if race.scenario_top_picks:
         payload["scenario_top_picks"] = {

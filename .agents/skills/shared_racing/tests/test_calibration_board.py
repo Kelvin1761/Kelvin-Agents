@@ -48,6 +48,16 @@ class CalibrationBoardTests(unittest.TestCase):
     def test_logloss(self):
         self.assertAlmostEqual(CB.logloss([(0.5, 1), (0.5, 0)]), 0.69315, places=4)
 
+    def test_board_refuses_rows_carrying_blend_fields(self):
+        """收據式（K187）：collect 嘅分永遠純引擎；混合欄位一入到呢塊板 = 讀錯來源，即刻拋錯唔靜靜食。"""
+        from unittest.mock import patch
+        mixed = fixture()
+        mixed[61]["rows"][0]["model_blend_delta"] = 1.0
+        with patch.object(CB.MP, "collect", return_value=(mixed, {})):
+            board = CB.build_board(["au"], roots={"au": Path(tempfile.gettempdir())}, write_params=False)
+        self.assertEqual(board["domains"]["au"]["status"], "error")
+        self.assertIn("ValueError", board["domains"]["au"]["detail"])
+
     def test_racing_domain_with_market(self):
         races = fixture()
         for r in races:

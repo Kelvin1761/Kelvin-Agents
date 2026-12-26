@@ -501,3 +501,23 @@ def test_au_prefilter_uncertainty_requires_all_verification(monkeypatch, tmp_pat
     with pytest.raises(P.WitnessOffline):
         P._au_sealed_atoms(tmp_path, 'meeting', 1, 1, candidates)
     assert calls == [P.AU_NEW_ATOMS]
+
+
+def test_au_detail_rank_follows_official_rows_and_keeps_engine_rank(tmp_path):
+    """收據式（K187）：rank 跟正式排名（official_prediction_rows），組別用 engine_rank（純引擎）。"""
+    meeting = tmp_path / 'meeting'
+    meeting.mkdir()
+    result = meeting / 'results.json'
+    result.write_text('{}')
+    class Core:
+        def find_existing_results_file(self, *args): return result
+        def load_structured_results(self, *args): return {1: {'results': []}, 2: {'results': []}}
+        def select_prerace_snapshot(self, *args): return meeting, 'published', 'cutoff'
+        def load_prediction_rows(self, *args): raise AssertionError('must read official rows')
+        def official_prediction_rows(self, *args):
+            return {1: [{'horse_no': 1, 'rank': 2, 'engine_rank': 1}, {'horse_no': 3, 'rank': 1, 'engine_rank': 2}],
+                    2: [{'horse_no': 2, 'rank': 1}]}
+    detail, _recon = P.meeting_detail('au', meeting, Core())
+    assert detail[(1, 1)]['rank'] == 2 and detail[(1, 1)]['engine_rank'] == 1
+    assert detail[(1, 3)]['rank'] == 1 and detail[(1, 3)]['engine_rank'] == 2
+    assert 'engine_rank' not in detail[(2, 2)]          # 冇收據嘅場次：同以前一樣冇 engine_rank

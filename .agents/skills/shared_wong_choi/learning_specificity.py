@@ -72,6 +72,23 @@ def miss_field_counts(reports):
     return counts
 
 
+def _official_rows(folder, race, rows):
+    """AU 評分 CSV 一場 → 正式名次（有效混合收據就套 `blend_receipt.overlay`）；冇 = 原 rows。
+    值保持字串（同 csv.DictReader 一樣），下游 `.strip()` 唔使改。"""
+    import sys
+    shared = str(Path(__file__).resolve().parents[1] / 'shared_racing' / 'scripts')
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import blend_receipt
+    if not blend_receipt.has_receipts(folder):
+        return rows
+    try:
+        got = blend_receipt.overlay(rows, blend_receipt.official(folder, race))
+    except ValueError:
+        return rows
+    return [{k: v if isinstance(v, str) or v is None else str(v) for k, v in row.items()} for row in got]
+
+
 def load_dev_misses(root, domain, *, as_of):
     """Read only meetings identified by the sealed dev export; unavailable data is skipped."""
     if domain not in ('au', 'hkjc'):
@@ -119,7 +136,9 @@ def load_dev_misses(root, domain, *, as_of):
                             rows = list(csv.DictReader(f))
                     except OSError:
                         continue
-                    top = next((r for r in rows if r.get('rank') == '1'), None)
+                    if domain == 'au':
+                        rows = _official_rows(scoring_dir, number, rows)   # 「跟發佈」：有混合收據就用正式名次
+                    top = next((r for r in rows if str(r.get('rank')) == '1'), None)
                     if not top:
                         continue
                     deviations = []

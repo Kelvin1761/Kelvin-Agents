@@ -45,6 +45,7 @@ for _p in (REPO, REPO / ".agents/scripts", SKILLS, SKILLS / "shared_racing",
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from engine_score import engine_score, require_complete_delta  # noqa: E402
 from au_tabicl_features import (  # noqa: E402
     DEFAULT_SEED,
     EXPERIMENT_ID,
@@ -241,6 +242,7 @@ def prepare(
     *,
     allow_paper_root: bool = False,
     clock=now_utc,
+    races: set[int] | None = None,
 ) -> dict[str, Any]:
     """Deterministically build `prerace.csv` + `manifest.json` from scored Logic & start times."""
     meeting_dirs = _meeting_list(meetings)
@@ -258,7 +260,7 @@ def prepare(
     exclusions = _load_exclusions()
 
     rows: list[dict[str, Any]] = []
-    races: dict[str, dict[str, Any]] = {}
+    races_only, races = races, {}
     skipped_races: list[dict[str, str]] = []
     source_paths: list[Path] = [FROZEN]
     dates_seen: set[str] = set()
@@ -305,7 +307,9 @@ def prepare(
             continue
 
         present = {p.stem.split("_")[1] for p in logic_files}
-        for race_no in sorted(set(map(str, tt_races)) - present - abandoned):
+        if races_only is not None:      # 混合排名只重評幾場：唔好畀其他場次嘅時間或者資料卡住
+            logic_files = [p for p in logic_files if int(p.stem.split("_")[1]) in races_only]
+        for race_no in sorted(set(map(str, tt_races)) - present - abandoned if races_only is None else ()):
             skipped_races.append({"meeting": meeting.name, "race": race_no, "reason": "not_scored"})
         seen_race_nos: set[int] = set()
         for logic_path in logic_files:
@@ -345,6 +349,7 @@ def prepare(
                 horses = raw_logic.get("horses")
                 if not isinstance(horses, dict) or not horses:
                     raise ValueError(f"{meeting.name} R{race_no}: missing horses")
+                require_complete_delta([h.get("python_auto") or {} for h in horses.values() if isinstance(h, dict)])
                 parsed_nums = [parse_int(n) for n in horses]
                 if (any(not isinstance(h, dict) for h in horses.values())
                         or any(n is None or n <= 0 for n in parsed_nums)
@@ -379,7 +384,7 @@ def prepare(
                     ability = pa.get("ability_score")
                     if ability is None or isinstance(ability, bool):
                         raise ValueError(f"{meeting.name} R{race_no} #{parsed_hnum}: missing ability_score")
-                    ability_f = float(ability)
+                    ability_f = engine_score(pa)   # 模型輸入同紙上對照都要純引擎分，唔可以餵返混合分
                     if not math.isfinite(ability_f):
                         raise ValueError(f"{meeting.name} R{race_no} #{parsed_hnum}: non-finite ability_score")
                     ms = pa.get("matrix_scores")
@@ -459,6 +464,8 @@ def prepare(
         "skipped_races": skipped_races,
         "prerace_sha256": digest(csv_path),
         "source_sha256": dict(unique_sources),
+        # 只交幾場先有呢欄：上載閘會照同一個範圍由來源重砌，再逐項比
+        **({} if races_only is None else {"only_races": sorted(races_only)}),
     }
     with manifest_path.open("x", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
@@ -595,6 +602,7 @@ def submit(
     clock=now_utc,
     upload_dir: Path | None = None,
     timeout: int = DEFAULT_JOB_TIMEOUT,
+    races: set[int] | None = None,
 ) -> str:
     import colab_queue
 
@@ -617,7 +625,7 @@ def submit(
     root.mkdir(parents=True, exist_ok=True)
     temp = Path(tempfile.mkdtemp(prefix=".prepare-", dir=root))
     try:
-        manifest = prepare(meeting_dirs, temp, allow_paper_root=True, clock=clock)
+        manifest = prepare(meeting_dirs, temp, allow_paper_root=True, clock=clock, races=races)
         _record_missed(root, manifest["date"], _skip_entries_to_missed(manifest["date"], manifest["skipped_races"]), clock=clock)
         key = manifest["prerace_sha256"]
         manifest_key = digest(temp / "manifest.json")

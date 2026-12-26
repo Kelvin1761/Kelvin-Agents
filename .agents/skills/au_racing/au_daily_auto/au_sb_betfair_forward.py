@@ -25,10 +25,12 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[3]))  # repo root：wongchoi_paths
+sys.path.insert(0, str(HERE.parents[1] / "shared_racing/scripts"))
 import au_betting as B  # noqa: E402
 
 try:  # 入錯場守衛（同落注單／dashboard 同一份）
@@ -108,8 +110,18 @@ def picks_for_meeting(folder: Path, day: str) -> list[dict]:
         if not point:
             continue
         sb_key, sb_prices = point
+        when, _ = _ts(sb_key)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=ZoneInfo("Australia/Sydney"))
+        try:
+            # mtime is a necessary (not sufficient) provenance check. Unknown or
+            # later files cannot establish which ranking existed at the quote.
+            if (folder / f"Race_{race}_Auto_Analysis.md").stat().st_mtime >= when.timestamp():
+                continue
+        except OSError:
+            continue
         pair = betfair_pair(bf, sb_key)
-        for rank, (num, name) in enumerate(B.top_two(folder, race), 1):
+        for rank, (num, name) in enumerate(B.top_two(folder, race), 1):   # 分析檔＝純引擎（收據唔影響）
             row = {"meeting": folder.name, "day": day, "race": race, "num": num, "name": name,
                    "rank": rank, "sb_key": sb_key, "bf_key": pair[0] if pair else None}
             p = sb_prices.get(str(num)) or []
@@ -145,16 +157,15 @@ def freeze(picks_path: Path, *, until: str) -> int:
     if picks_path.exists():
         for line in picks_path.read_text(encoding="utf-8").splitlines():
             r = json.loads(line)
-            seen.add((r["meeting"], r["race"], r["num"]))
+            seen.add((r["meeting"], r["race"]))
     from wongchoi_paths import AU_RACING  # noqa: PLC0415
     root = Path(AU_RACING)
     added = []
     for folder in _meeting_dirs(root, until):
-        for r in picks_for_meeting(folder, folder.name[:10]):
-            k = (r["meeting"], r["race"], r["num"])
-            if k not in seen:
-                seen.add(k)
-                added.append(r)
+        rows = picks_for_meeting(folder, folder.name[:10])
+        fresh = {(r["meeting"], r["race"]) for r in rows} - seen
+        added.extend(r for r in rows if (r["meeting"], r["race"]) in fresh)
+        seen.update(fresh)
     if added:
         picks_path.parent.mkdir(parents=True, exist_ok=True)
         with picks_path.open("a", encoding="utf-8") as fh:

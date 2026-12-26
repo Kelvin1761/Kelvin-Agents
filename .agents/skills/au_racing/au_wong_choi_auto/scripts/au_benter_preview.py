@@ -20,7 +20,8 @@ SYD = ZoneInfo('Australia/Sydney')
 
 def cache_key(day):
     # Hash the actual calculation code as well as the published arm versions.
-    files = (Path(__file__), Path(b.__file__), Path(b.model_probability.__file__))
+    files = (Path(__file__), Path(b.__file__), Path(b.model_probability.__file__),
+             Path(b.model_probability.__file__).with_name('engine_score.py'))
     digest = hashlib.sha256()
     for path in files:
         digest.update(path.read_bytes())
@@ -33,7 +34,7 @@ def cache_key(day):
 
 def collect_prior(root, day):
     history, _ = b.model_probability.collect('au', root, until=day, fail_offline=True)
-    prior = [r for r in history if r['date'] < day]
+    prior = [r for r in b.engine_races(history) if r['date'] < day]
     return b.model_probability.current_model_races(prior, 'au', b.model_probability.model_id('au'),
                                                     b.model_probability.au_model_epoch())
 
@@ -213,7 +214,11 @@ def build_preview(now, *, data_root=None, log_root=None, prior=None):
                 valid = bool(pi)
                 f = computed.get('f')
                 if f is None and not pi:
-                    abilities = {x['horse_name']: float(x['ability_score']) for x in arm_rows}
+                    try:
+                        b.require_complete_delta(arm_rows)
+                    except (ValueError, TypeError):
+                        continue
+                    abilities = {x['horse_name']: b.engine_score(x) for x in arm_rows}
                     if arm in ('bf_t10', 'sb_early'):
                         f = b.fundamental_probs(abilities, context['params'], day)
                     elif k in (2, 3):

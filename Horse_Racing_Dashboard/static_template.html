@@ -4908,7 +4908,9 @@ function renderModelProbChip(horse) {
     ? `入位 <b>${wcChance(p.place)}</b> <small>頭${count === 2 ? '二' : '三'}</small>`
     : `頭三 <b>${wcChance(p.top3)}</b>`;
   const why = count === 2 && p.place == null ? '頭二未有可靠校準。' : '';
-  const tip = `${why}按評分時全場 ${p.field_n} 匹馬估算。用截至 ${p.fit_until} 嘅 ${p.n_days} 個賽日、${p.n_races} 場賽果校準。未計今場賠率，唔會改排名。臨場退出要再核對派位數。`;
+  const tip = p.basis === 'frozen_weights'
+    ? `新模型混合（試上線）：獨贏率按評分時全場 ${p.field_n} 匹馬，用凍結權重直接計，未有賽果校準。入位機率要儲夠賽日先有。未計今場賠率。臨場退出要再核對。`
+    : `${why}按評分時全場 ${p.field_n} 匹馬估算。用截至 ${p.fit_until} 嘅 ${p.n_days} 個賽日、${p.n_races} 場賽果校準。未計今場賠率，唔會改排名。臨場退出要再核對派位數。`;
   return `<span class="wc-model" title="${esc(tip)}"><small>模型</small> 獨贏 <b>${wcChance(p.win)}</b> <i></i> ${place}</span>`;
 }
 
@@ -4943,9 +4945,10 @@ function renderRunnerChances(horses) {
   const label = legacy ? '頭三機率' : count === 2 ? '入前二' : count === 3 ? '入前三' : count === 0 ? '不設位置' : '入位';
   const placeValue = p => legacy ? wcChance(p?.top3)
     : !p || ![2,3].includes(count) || count !== p.places_paid ? '—' : wcChance(p.place);
+  const basis = rows.some(h => h.model_probability?.basis === 'frozen_weights') ? '新模型混合（試上線），未有賽果校準。' : '用過往賽果校準。';
   const fallback = count !== 0 && rows.some(h => placeValue(h.model_probability) === '—');
   return `<details class="wc-fold wc-probs"><summary>逐匹模型機率 <small>獨贏 · ${label}</small></summary>
-    <div class="wc-small">按綜合戰力排名列出，用過往賽果校準。未計今場賠率。${fallback ? '資料不足嘅位置留空。' : ''}</div>
+    <div class="wc-small">按綜合戰力排名列出，${basis}未計今場賠率。${fallback ? '資料不足嘅位置留空。' : ''}</div>
     <table aria-label="逐匹模型機率"><thead><tr><th scope="col">馬匹</th><th scope="col">獨贏</th><th scope="col">${label}</th></tr></thead><tbody>${rows.map(h =>
       `<tr><th scope="row"><span>${esc(h.horse_number)}</span> ${esc(h.horse_name)}</th><td>${wcChance(h.model_probability?.win)}</td><td>${placeValue(h.model_probability)}</td></tr>`
     ).join('')}</tbody></table></details>`;
@@ -10989,6 +10992,13 @@ function renderConfidenceNotice(n) {
     + `<strong>⚠️ ${esc(n.label)}</strong><span style="opacity:.8">${esc(n.detail || '')}</span></div>`;
 }
 
+// AU 混合排名（D11 試上線；收據式 K187）：名次、分數、評級跟混合；報告內文係原有模型分析
+function renderModelBlendChip(b) {
+  if (!b || !b.label) return '';
+  return `<div class="model-blend-chip" title="${esc(b.tooltip || '')}" style="display:inline-flex;gap:6px;align-items:center;margin:0 0 12px;padding:4px 10px;border-radius:999px;background:var(--color-info-bg, rgba(59,130,246,.14));color:var(--color-text);font-size:var(--text-sm, 13px)">`
+    + `<strong>🧪 ${esc(b.label)}</strong></div>`;
+}
+
 function renderSingleAnalystView(analysis, analystName) {
   if (!analysis) return '';
   const picks = analysis.top_picks || [];
@@ -11014,6 +11024,7 @@ function renderSingleAnalystView(analysis, analystName) {
   // AU 首選早盤分歧（純顯示信心提示；引擎 market_reference.divergence_lines，唔入評分）
   html += renderMarketDivergenceBadge(analysis.market_divergence);
   html += renderConfidenceNotice(analysis.confidence_notice);
+  html += renderModelBlendChip(analysis.model_blend);
   // HKJC 全場重點（engine summary.race_summary）：首選有幾清楚，附歷史上名率
   // 全場重點只喺戰場全景卡入面出一次（Kelvin 2026-11-17：下面嗰個盒同棒形圖剷走）
 
