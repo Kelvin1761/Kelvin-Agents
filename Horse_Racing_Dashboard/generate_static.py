@@ -731,6 +731,11 @@ def _upgrade_open_projections(data, *, now=None):
                         for k in ("exotic_shadow", "au_exotic_shadow"):
                             if k in new:
                                 original[k] = new[k]
+                    if new.get("ticket_preview", {}).get("notice") == "insufficient_calibration":
+                        # 舊版用另一個模型嘅校準計出嚟嘅機率，唔可以繼續掛住。
+                        original.pop("exotic_shadow", None)
+                        for before in original["horses"]:
+                            before.pop("model_probability", None)
                     for before, after in zip(original["horses"], new["horses"]):
                         if after.get("model_probability"):
                             before["model_probability"] = after["model_probability"]

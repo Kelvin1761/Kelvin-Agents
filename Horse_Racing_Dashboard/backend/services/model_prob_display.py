@@ -6,7 +6,8 @@
 
 顯示條件（任何一個唔符合 = 唔顯示，唔扮有）：
   * 參數 `status == "ok"`（現行模型夠 20 個賽日先 fit）；
-  * 參數 `model_id` == 而家嘅 `model_probability.model_id(platform)`（模型改咗而參數未重 fit = 唔顯示）；
+  * 參數 `model_id` == 而家嘅模型（`model_probability.known_model_ids`；模型改咗而參數未重 fit = 唔顯示）；
+    HKJC 純引擎同混合模型各有一套，逐場用返出分嗰個模型嗰套，混合未夠 20 個賽日就寫明樣本不足；
   * 嗰場 `Race_N_Auto_Scoring.csv` 讀到每匹馬嘅 `ability_score`（N = 發佈時評分嘅馬數）。
 HKJC 用 ticket_display 驗賽前快照，再用 Logic 嘅 `ability_score_raw` 同同一套校準。
 
@@ -35,18 +36,35 @@ def _mp():
 
 
 @lru_cache(maxsize=4)
-def load_params(platform: str, data_root: Optional[str] = None) -> Optional[dict]:
-    """→ 可以用嘅參數，或者 None（附原因喺 `last_reason`）。"""
+def load_params(platform: str, data_root: Optional[str] = None, model_id: Optional[str] = None) -> Optional[dict]:
+    """→ 可以用嘅參數，或者 None。HKJC 混合模型要傳 `model_id`，只攞佢自己嗰套，唔會借純引擎。"""
     try:
         M = _mp()
         root = Path(data_root) if data_root else M.default_root(platform)
         params = json.loads((root / M.OUTPUT_NAMES[platform]).read_text(encoding="utf-8"))
-        if params.get("status") != "ok" or params.get("model_id") != M.model_id(platform):
+        if platform == "hkjc" and "blended" not in params:
+            return None  # 分開純引擎／混合之前嘅舊檔：兩個模型混埋 fit，等重 fit
+        wanted = model_id or M.model_id(platform)
+        if platform == "hkjc" and wanted != params.get("model_id"):
+            params = params["blended"]
+        if params.get("status") != "ok" or params.get("model_id") != wanted or wanted not in M.known_model_ids(platform):
             return None
         if not _valid_fit(params, M, win=True):
             return None
         return params
     except Exception:  # noqa: BLE001 — 顯示層：讀唔到就唔顯示，唔可以令 deploy 死
+        return None
+
+
+def calibration_days(model_id: str, data_root: Optional[str] = None) -> Optional[int]:
+    """HKJC 呢個有效模型而家有幾多個校準賽日；讀唔到或者唔係同一個模型 = None。"""
+    try:
+        M = _mp()
+        root = Path(data_root) if data_root else M.default_root("hkjc")
+        params = json.loads((root / M.OUTPUT_NAMES["hkjc"]).read_text(encoding="utf-8"))
+        row = next(r for r in (params, params["blended"]) if r["model_id"] == model_id)
+        return row["n_days"] if type(row["n_days"]) is int else None
+    except Exception:  # noqa: BLE001 — 只係提示文字
         return None
 
 
@@ -113,7 +131,7 @@ def calibrated(nums, raws, params, platform, race_date):
 def _calibrated(nums, raws, params, platform, race_date):
     M = _mp()
     if (platform not in ("au", "hkjc") or not _valid_fit(params, M, win=True)
-            or params.get("model_id") != M.model_id(platform)
+            or params.get("model_id") not in M.known_model_ids(platform)
             or any(type(v) is not int or v <= 0 for v in nums)
             or any(isinstance(v, bool) for v in raws)):
         return {}

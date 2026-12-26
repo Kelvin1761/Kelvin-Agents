@@ -109,5 +109,62 @@ class ModelBlendTest(unittest.TestCase):
             self.assertEqual(tags._model_blend_tag({"model_blend_delta": 3}), [])
 
 
+class EffectiveModelIdTest(unittest.TestCase):
+    """邊個模型出分：純引擎同混合要分得開，矛盾記錄成場唔用。"""
+
+    def scored(self, blended=True, **status):
+        data = logic()
+        for h in data["horses"].values():
+            h["python_auto"]["scoring_contract_id"] = "BASE"
+            if blended:
+                h["python_auto"].update(model_blend_delta=0.0, model_blend_p=.3)
+        if blended:
+            data["python_auto_model_blend"] = {"applied": True, "reason": "", **status}
+        return data
+
+    def test_real_apply_records_version_and_fallback_is_engine(self):
+        data = self.scored(blended=False)
+        self.assertEqual(mb.effective_model_id(data), "BASE")
+        self.assertTrue(ModelBlendTest.run_apply(self, data, seal(data))["applied"])
+        self.assertEqual(data["python_auto_model_blend"]["version"], mb.version())
+        self.assertEqual(mb.effective_model_id(data), mb.blended_model_id("BASE"))
+        failed = self.scored(blended=False)
+        self.assertFalse(ModelBlendTest.run_apply(self, failed, None)["applied"])
+        self.assertEqual(mb.effective_model_id(failed), "BASE")
+
+    def test_old_archive_without_version_and_zero_delta_is_still_blended(self):
+        self.assertEqual(mb.effective_model_id(self.scored()), "BASE+" + mb.FIRST_VERSION)
+
+    def test_first_version_is_the_formula_that_went_live(self):
+        params = {"a": 0.18444966, "b": 0.76332454, "beta0": 1.2664890248583673, "clip": 0.0001}
+        with patch.object(mb, "frozen", return_value={**params, "fit": "文字唔影響版本"}):
+            self.assertEqual(mb.version(), mb.FIRST_VERSION)
+        with patch.object(mb, "frozen", return_value={**params, "a": 0.2}):
+            self.assertNotEqual(mb.version(), mb.FIRST_VERSION)
+            # 參數改咗之後，舊封存檔嘅版本唔可以跟住變
+            self.assertEqual(mb.effective_model_id(self.scored()), "BASE+" + mb.FIRST_VERSION)
+
+    def test_contradictions_are_rejected(self):
+        def broken(change, blended=True):
+            data = self.scored(blended)
+            change(data, data["horses"]["2"]["python_auto"])
+            return data
+        cases = [broken(lambda d, a: d.pop("python_auto_model_blend")),
+                 broken(lambda d, a: d["python_auto_model_blend"].update(applied=False)),
+                 broken(lambda d, a: d["python_auto_model_blend"].update(applied="yes")),
+                 broken(lambda d, a: d["python_auto_model_blend"].update(version=None)),
+                 broken(lambda d, a: a.pop("model_blend_delta")),
+                 broken(lambda d, a: a.pop("model_blend_p")),
+                 broken(lambda d, a: a.update(model_blend_p=1.5)),
+                 broken(lambda d, a: a.update(model_blend_delta=float("nan"))),
+                 broken(lambda d, a: a.update(scoring_contract_id="OTHER")),
+                 broken(lambda d, a: a.pop("scoring_contract_id")),
+                 broken(lambda d, a: d.update(python_auto_model_blend={"applied": True}), blended=False),
+                 {"horses": {}}]
+        for data in cases:
+            with self.assertRaises(ValueError):
+                mb.effective_model_id(data)
+
+
 if __name__ == "__main__":
     unittest.main()

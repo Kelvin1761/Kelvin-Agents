@@ -138,6 +138,8 @@ def test_optional_top2_singular_fit_does_not_break_existing_calibration(monkeypa
     rows = fixture()
     for r in rows:
         r['model_ids'] = {'current'}
+        for x in r['rows']:
+            x['effective_id'] = 'current'
     target = '2026-11-01'
     control = MP.params_before(rows, target, 'hkjc')
     assert control['status'] == 'ok'
@@ -149,3 +151,57 @@ def test_optional_top2_singular_fit_does_not_break_existing_calibration(monkeypa
     assert all(built[key] == value for key, value in control.items())
     monkeypatch.setattr(MP, 'top2_params_before', lambda *a: {'status': 'ok', 'a': float('nan')})
     assert MP.build('hkjc', rows, target, mid='current', epoch=None)['top2']['status'] == 'fit_failed'
+
+
+def _mixed_history(engine_days, blended_days):
+    """純引擎賽日之後接混合賽日；基礎版本一樣，得有效 ID 唔同。"""
+    base, blended = MP.model_id('hkjc'), MP.blended_model_id()
+    rows = fixture(days=engine_days + blended_days)
+    days = sorted({r['date'] for r in rows})
+    for r in rows:
+        r['model_ids'] = {base}
+        for x in r['rows']:
+            x['effective_id'] = base if r['date'] in days[:engine_days] else blended
+    return rows, base, blended, days
+
+
+def test_engine_and_blended_calibrations_never_share_races():
+    rows, base, blended, days = _mixed_history(21, 1)
+    built = MP.build('hkjc', rows, '2099-01-01', mid=base, epoch=None)
+    engine_only = [r for r in rows if r['date'] in days[:21]]
+    control = MP.params_before(engine_only, '2099-01-01', 'hkjc')
+    assert built['status'] == 'ok' and all(built[k] == v for k, v in control.items())
+    assert built['top2'] == MP.top2_params_before(engine_only, '2099-01-01', 'hkjc')
+    mixed = built['blended']
+    assert mixed['model_id'] == blended != base
+    # 得一日：照報不足，冇任何參數借用
+    assert (mixed['status'], mixed['n_days'], mixed['beta_win']) == ('insufficient', 1, None)
+    assert mixed['top2']['status'] == 'insufficient' and 'a' not in mixed['top2']
+    # 已登記 Benter 帳用嘅口徑冇變：只睇基礎版本
+    assert MP.current_model_races(rows, 'hkjc', base, None) == rows
+
+
+def test_blended_warmup_boundary_and_strictly_earlier_days():
+    rows, base, _, days = _mixed_history(0, 20)
+    assert MP.build('hkjc', rows, '2099-01-01', mid=base, epoch=None)['blended']['status'] == 'ok'
+    # 目標日係第 20 日：當日唔計，得 19 日
+    early = MP.build('hkjc', rows, days[-1], mid=base, epoch=None)['blended']
+    assert (early['status'], early['n_days']) == ('insufficient', 19)
+
+
+def test_logic_rows_expose_effective_model_and_contradictions(tmp_path):
+    import json
+    base = MP.model_id('hkjc')
+    def write(flag, traced):
+        horses = {str(n): {'horse_name': str(n), 'python_auto': {'ability_score_raw': 60 + n, 'scoring_contract_id': base,
+                  **({'model_blend_delta': 0.0, 'model_blend_p': .3} if traced else {})}} for n in (1, 2)}
+        (tmp_path / 'Race_1_Logic.json').write_text(json.dumps(
+            {'horses': horses, **({'python_auto_model_blend': {'applied': flag}} if flag is not None else {})}))
+        rows = MP._hkjc_logic_rows(tmp_path, 1)
+        assert {r['model_id'] for r in rows.values()} == {base}   # 基礎版本照舊
+        return {r['effective_id'] for r in rows.values()}
+    assert write(None, False) == write(False, False) == {base}
+    assert write(True, True) == {MP.blended_model_id()}
+    assert write(None, True) == write(False, True) == write(True, False) == {None}
+    race = {'rows': [{'effective_id': None}]}
+    assert MP.effective_model_races([race], base) == MP.effective_model_races([race], None) == []

@@ -10,10 +10,18 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .model_prob_display import REPO, SHARED, _mp, calibrated, load_params
+from .model_prob_display import REPO, SHARED, _mp, calibrated, calibration_days, load_params
 
 _ERRORS = (OSError, ValueError, TypeError, AttributeError, KeyError, RuntimeError,
            ImportError, ArithmeticError, IndexError, StopIteration)
+
+
+class UncalibratedModel(ValueError):
+    """呢場出分嘅模型未有自己嘅校準；唔准借另一個模型嘅參數補位。"""
+
+    def __init__(self, days, needed):
+        super().__init__("insufficient calibration")
+        self.days, self.needed = days, needed
 
 
 def _stamp(value):
@@ -112,7 +120,7 @@ def _au_dist(field, fit, day, mid):
     return distribution(ids, [p / total for p in win], [p["top3"] for p in probs], fit, day)
 
 
-def _hk_dist(race, field, snap, day, start, params, fit):
+def _hk_dist(race, field, snap, day, start, calibrations, fit):
     """Read current immutable pre-race logic even if a previous ticket seal went stale."""
     mp = _mp()
     from ticket_preview import distribution
@@ -126,16 +134,23 @@ def _hk_dist(race, field, snap, day, start, params, fit):
     raw = (folder / filename).read_bytes()
     if hashes != [hashlib.sha256(raw).hexdigest()]:
         raise ValueError("logic digest mismatch")
-    horses = json.loads(raw)["horses"]
+    logic = json.loads(raw)
+    horses = logic["horses"]
     ids = sorted(field)
     if set(horses) != set(map(str, ids)) or any(
             _name(horses[str(i)]["horse_name"]) != _name(field[i]["horse_name"]) for i in ids):
         raise ValueError("verified snapshot differs from current runners")
     auto = [horses[str(i)]["python_auto"] for i in ids]
-    if not all(h["scoring_contract_id"] == params["model_id"]
-               and math.isclose(float(h["ability_score"]), float(field[i]["ability_score"]), abs_tol=.005)
+    if not all(math.isclose(float(h["ability_score"]), float(field[i]["ability_score"]), abs_tol=.005)
                for i, h in zip(ids, auto)):
-        raise ValueError("model or scores differ")
+        raise ValueError("scores differ")
+    effective = mp.effective_model_id(logic)
+    params = calibrations.get(effective)
+    if params is None:
+        days = calibration_days(effective)
+        if days is not None and days < mp.WARMUP_DAYS:
+            raise UncalibratedModel(days, mp.WARMUP_DAYS)
+        raise ValueError("no usable calibration for this model")
     scores = [float(h["ability_score_raw"]) for h in auto]
     probs = calibrated(ids, scores, params, "hkjc", day)
     if set(probs) != set(ids):
@@ -346,7 +361,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
     meta.pop("parlay_preview", None)
     if region not in ("au", "hkjc"):
         return
-    fit, params, mid = None, None, None
+    fit, calibrations, mid = None, {}, None
     try:
         mid = _mp().model_id(region)
         if region == "hkjc":
@@ -356,13 +371,15 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
             if hk_doc and hk_doc["meeting"][:10] != day:
                 hk_doc = None
             stored = (hk_doc or {}).get("params") or {}
-            live = load_params(region) or {}
-            params = stored or live
-            if (params.get("status") != "ok" or params.get("model_id") != mid
-                    or date.fromisoformat(params["fit_until"]) >= date.fromisoformat(day)):
-                params = None
-            elif live.get("fit_until") == params["fit_until"] and live.get("top2"):
-                params = {**params, "top2": live["top2"]}
+            for model in _mp().known_model_ids(region):
+                live = load_params(region, model_id=model) or {}
+                params = stored if stored.get("model_id") == model else live
+                if (params.get("status") != "ok" or params.get("model_id") != model
+                        or date.fromisoformat(params["fit_until"]) >= date.fromisoformat(day)):
+                    continue
+                if live.get("fit_until") == params["fit_until"] and live.get("top2"):
+                    params = {**params, "top2": live["top2"]}
+                calibrations[model] = params
             fit = (hk_doc or {}).get("fit")
         else:
             fit = au_fit(next(iter(folders.values())), day)
@@ -393,7 +410,7 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                     if Path(folders[analyst]).name[:10] != day:
                         raise ValueError("wrong meeting")
                     model_time = _stamp(snap[1]["created_at"])
-                    dist, hk_ranked = _hk_dist(race, field, snap, day, start, params, fit)
+                    dist, hk_ranked = _hk_dist(race, field, snap, day, start, calibrations, fit)
                 else:
                     if fit is None:
                         shadow = race.get("au_exotic_shadow") or {}
@@ -418,6 +435,11 @@ def attach_tickets(meeting, meta, race_data, *, hk_doc=None, hk_snapshots=None, 
                     ]
                     race["ticket_preview"]["hk_race"] = str(race["race_number"])
                     leaders.append(_parlay_leg(race, field, dist, hk_ranked, start))
+            except UncalibratedModel as exc:
+                race.pop("exotic_shadow", None)
+                race["ticket_preview"] = {"unavailable": True, "notice": "insufficient_calibration",
+                                          "calibration_days": exc.days,
+                                          "calibration_days_needed": exc.needed}
             except _ERRORS:
                 race.pop("exotic_shadow", None)
                 race.pop("au_exotic_shadow", None)

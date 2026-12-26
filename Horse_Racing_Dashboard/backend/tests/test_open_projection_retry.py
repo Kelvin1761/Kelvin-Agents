@@ -211,3 +211,24 @@ def test_changed_field_cannot_carry_any_open_card_data(board, monkeypatch, chang
     generator._upgrade_open_projections(data, now=start-1)
     assert race["horses"] == before
     assert not {"ticket_preview","leader_gap","au_exotic_shadow"} & race.keys()
+
+
+def test_borrowed_probabilities_are_removed_when_the_blend_is_uncalibrated(board, monkeypatch):
+    data, race, t = board
+    meta = data['meetings'][0]
+    meta['venue'], meta['region'] = 'ShaTin', 'hkjc'
+    data["races"]["2026-12-20|ShaTin"] = data["races"].pop("2026-12-20|Bunbury")
+    meeting = SimpleNamespace(date=meta['date'], venue='ShaTin', region=SimpleNamespace(value='hkjc'))
+    monkeypatch.setattr(generator, "discover_meetings", lambda: [meeting])
+    race["exotic_shadow"] = {"old": True}
+    for horse in race["horses"]:
+        horse["model_probability"] = {"win": .25, "model_id": "engine"}
+    def attach(m, item, payload):
+        for new in payload["races_by_analyst"]["Kelvin"]:
+            new["ticket_preview"] = {"unavailable": True, "notice": "insufficient_calibration"}
+            for horse in new["horses"]:
+                horse.pop("model_probability", None)
+    monkeypatch.setattr(generator, "_attach_meeting_context", attach)
+    generator._upgrade_open_projections(data, now=t - 90)
+    assert race["ticket_preview"]["notice"] == "insufficient_calibration"
+    assert "exotic_shadow" not in race and all("model_probability" not in h for h in race["horses"])

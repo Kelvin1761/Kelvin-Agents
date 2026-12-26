@@ -290,3 +290,37 @@ def test_multiple_preview_failures_back_off_and_keep_only_safe_child_summary(tmp
         assert preview.throttled_worker(tmp_path) == "failed"
     text = capsys.readouterr().err
     assert "private debug" not in text and text.count("2026-12-16: ValueError") == 4
+
+
+def test_blended_preview_does_not_borrow_engine_history(tmp_path, monkeypatch):
+    """混合場預覽：已登記封印口徑不變，但畫面嘅基本面機率唔准用純引擎往績估。"""
+    import hashlib
+    import json
+    import hkjc_benter_preview as preview
+    import model_probability as model
+    from test_hkjc_benter_stage2 import _integration_meeting
+
+    meeting = _integration_meeting(tmp_path, monkeypatch)
+    snap = meeting / 'Prediction_Snapshots/one'
+    path = snap / 'Race_1_Logic.json'
+    engine = [{'date': f'2026-11-{d:02d}', 'model_ids': {'v1'}, 'rows': [{'effective_id': 'v1'}]} for d in range(1, 22)]
+    monkeypatch.setattr(model, 'collect', lambda *a, **k: (engine, {}))
+    seen = []
+    def remember(_model, races, *args):
+        seen.append(len(races))
+        raise ValueError('insufficient same-model training days')
+    monkeypatch.setattr(win, 'model_probabilities', remember)
+    now = datetime.fromisoformat('2026-12-16T10:55:00+08:00')
+    preview.build_preview(meeting, now, data_root=tmp_path)
+    logic = json.loads(path.read_text())
+    for horse in logic['horses'].values():
+        horse['python_auto'].update(model_blend_delta=0.0, model_blend_p=.3)
+    logic['python_auto_model_blend'] = {'applied': True}
+    path.write_text(json.dumps(logic))
+    manifest = json.loads((snap / 'manifest.json').read_text())
+    for entry in manifest['files']:
+        entry['sha256'] = hashlib.sha256((snap / entry['name']).read_bytes()).hexdigest()
+    (snap / 'manifest.json').write_text(json.dumps(manifest))
+    row = preview.build_preview(meeting, now, data_root=tmp_path)['races'][0]['runners'][0]
+    assert seen == [21, 0]
+    assert row['f'] is None and row['p'] == row['pi']

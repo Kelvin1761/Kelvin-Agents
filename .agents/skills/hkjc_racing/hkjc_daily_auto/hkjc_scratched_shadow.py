@@ -29,7 +29,8 @@ def _read_races(folder):
         match = re.fullmatch(r'Race_(\d+)_Logic.json', path.name)
         if not match:
             continue
-        horses = json.loads(path.read_text(encoding='utf-8'))['horses']
+        logic = json.loads(path.read_text(encoding='utf-8'))
+        horses, model_id = logic['horses'], probability.effective_model_id(logic)
         rows = {}
         for no, horse in horses.items():
             data, auto = horse.get('_data') or {}, horse.get('python_auto') or {}
@@ -41,7 +42,7 @@ def _read_races(folder):
             if not math.isfinite(raw):
                 raise ValueError(f'{path.name} horse {no}: invalid score')
             rows[str(no)] = {'name': horse['horse_name'], 'count': int(count), 'raw': raw,
-                             'model_id': auto.get('scoring_contract_id')}
+                             'model_id': model_id}
         if not rows:
             raise ValueError(f'{path.name}: empty field')
         races[match.group(1)] = rows

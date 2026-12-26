@@ -107,3 +107,26 @@ def test_tiny_legitimate_win_probability_is_not_a_structural_zero(tmp_path):
     assert 0 < x[4]['win'] < .00005
     assert 0 < x[4]['top3'] < .00005
     assert all(isinstance(i['win'], float) for i in x.values())
+
+
+def test_hkjc_engine_and_blended_params_never_cross(tmp_path):
+    M = D._mp()
+    base, blended = M.model_id("hkjc"), M.blended_model_id()
+    fit = {"status": "ok", "a": 0.0, "alpha": 0.08, "gamma": 1.0, "beta_win": 0.08, "fit_until": "2026-12-20", "n_days": 21}
+    path = tmp_path / "HKJC_Prob_Calibration.json"
+
+    def write(payload):
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        D.load_params.cache_clear()
+
+    short = {"model_id": blended, "status": "insufficient", "n_days": 1, "beta_win": None}
+    write({"model_id": base, **fit, "blended": short, "reference_all_models": fit})
+    assert D.load_params("hkjc", str(tmp_path))["model_id"] == base
+    assert D.load_params("hkjc", str(tmp_path), blended) is None
+    assert D.calibration_days(blended, str(tmp_path)) == 1 and D.calibration_days("other", str(tmp_path)) is None
+    write({"model_id": base, **fit, "blended": {**fit, "model_id": blended, "beta_win": 0.2}})
+    assert D.load_params("hkjc", str(tmp_path), blended)["beta_win"] == 0.2
+    assert D.load_params("hkjc", str(tmp_path), base + "+older") is None
+    write({"model_id": base, **fit})                      # 分開之前嘅舊檔：兩個模型混埋 fit
+    assert D.load_params("hkjc", str(tmp_path)) is None and D.calibration_days(base, str(tmp_path)) is None
+    D.load_params.cache_clear()

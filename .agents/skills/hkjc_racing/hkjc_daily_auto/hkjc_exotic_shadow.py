@@ -20,6 +20,8 @@ from hkjc_scratch_status import classify
 from hkjc_result_position import result_position, is_confirmed_race, reserve_substitution_field, is_unsealed_withdrawal  # noqa: E402
 from hkjc_benter_stage2 import normalize_horse_name, official_result_file
 
+SKIPPED_NAME = 'HKJC_Exotic_Shadow_Skipped.json'
+
 
 def probabilities(horse_numbers, win, top3, fit, meeting_date):
     """Return unordered Q, QP and trio distributions from a pre-day fit.
@@ -92,7 +94,7 @@ def priced_top_five(distribution, odds, pool):
     return rows
 
 
-def fit_before(races, meeting_date, params):
+def fit_before(races, meeting_date, params, model_id=None):
     """Fit research lambdas on prior races of the current scoring version only.
 
     Each race has date, model_id, x, n and order in the research format. A
@@ -102,7 +104,7 @@ def fit_before(races, meeting_date, params):
     from hkjc_exotic_probability import fit_lambdas
 
     day = date.fromisoformat(meeting_date)
-    model_id = mp.model_id('hkjc')
+    model_id = model_id or mp.model_id('hkjc')
     if params.get('status') != 'ok' or params.get('model_id') != model_id:
         raise ValueError('invalid calibration status or model version')
     if date.fromisoformat(params['fit_until']) >= day:
@@ -643,6 +645,15 @@ def run_for_meeting(meeting_dir):
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
+    def skip(reason, **detail):
+        """合理嘅未封印（例如混合模型未夠 20 個賽日）要留低原因，健康檢查先分得出係咪壞咗。"""
+        path = meeting / SKIPPED_NAME
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps({'meeting': meeting.name, 'status': reason, **detail}, ensure_ascii=False) + '\n',
+                       encoding='utf-8')
+        os.replace(tmp, path)
+        return {'status': reason, **detail}
+
     with (meeting / '.hkjc_exotic_shadow.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if output.exists():
@@ -681,10 +692,25 @@ def run_for_meeting(meeting_dir):
                 if datetime.now(timezone.utc) >= min(starts.values()):
                     return {'status': 'too_late_to_seal'}
                 history, _ = mp.collect('hkjc', meeting.parent, until=day, fail_offline=True)
-                mid = mp.model_id('hkjc')
-                history = mp.current_model_races(history, 'hkjc', mid, None)
+                # 有效模型：純引擎同混合各自校準；成個賽日要同一個模型先封。
+                models = set()
+                for number in starts:
+                    name = f'Race_{int(number)}_Logic.json'
+                    try:
+                        logic = (manifest_path.parent / name).read_bytes()
+                        if hashlib.sha256(logic).hexdigest() != entries[name]:
+                            raise ValueError('snapshot digest mismatch')
+                        models.add(mp.effective_model_id(json.loads(logic)))
+                    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                        return {'status': 'no_valid_races'}
+                if len(models) != 1:
+                    return skip('mixed_model_versions', models=sorted(models))
+                mid = models.pop()
+                history = mp.effective_model_races(history, mid)
                 history = mp.eligible(history, 'hkjc')
                 params = mp.params_before(history, day, 'hkjc')
+                if params.get('status') == 'insufficient':
+                    return skip('insufficient_calibration', models=[mid], n_days=params['n_days'])
                 params['model_id'] = mid
                 training = []
                 for race in history:
@@ -695,7 +721,7 @@ def run_for_meeting(meeting_dir):
                     training.append({'date': race['date'], 'model_id': mid,
                                      'x': np.array([r['ability'] for r in rows]),
                                      'n': len(rows), 'order': [positions.index(p) for p in (1, 2, 3)]})
-                fit = fit_before(training, day, params)
+                fit = fit_before(training, day, params, mid)
                 races = {}
                 for number, start in sorted(starts.items(), key=lambda x: int(x[0])):
                     name = f'Race_{int(number)}_Logic.json'
@@ -709,8 +735,6 @@ def run_for_meeting(meeting_dir):
                         if any(not isinstance(name, str) or not normalize_horse_name(name) for name in names.values()):
                             continue
                         records = sorted((int(k), v['python_auto']) for k, v in horses.items())
-                        if any(v.get('scoring_contract_id') != mid for _, v in records):
-                            continue
                         numbers = [n for n, _ in records]
                         ability = [float(v['ability_score_raw']) for _, v in records]
                         dist = probabilities(numbers, mp.win_probs(ability, params['beta_win']),

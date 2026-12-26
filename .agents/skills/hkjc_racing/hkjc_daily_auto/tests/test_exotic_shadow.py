@@ -685,3 +685,37 @@ def test_only_proven_reserve_substitution_is_excluded(tmp_path, change, excluded
     else:
         assert out["status"] == "settle_error"
         assert doc["failed_races"] == ["2"] and "excluded_races" not in doc
+
+
+@pytest.mark.parametrize('blended,status', [({1, 2}, 'insufficient_calibration'), ({1}, 'mixed_model_versions')])
+def test_blended_card_is_not_sealed_with_engine_calibration(tmp_path, monkeypatch, blended, status):
+    import hashlib
+    import json
+    import model_probability as mp
+    meeting = tmp_path / '2099-09-01_ShaTin'
+    root = meeting / 'Prediction_Snapshots' / 'snapshot'
+    root.mkdir(parents=True)
+    base = mp.model_id('hkjc')
+    def logic(on):
+        traces = {'model_blend_delta': 0.0, 'model_blend_p': .3} if on else {}
+        return {'horses': {str(i): {'horse_name': f'Horse {i}', 'python_auto': {
+                    'scoring_contract_id': base, 'ability_score_raw': 8 - i, **traces}} for i in range(1, 6)},
+                'python_auto_model_blend': {'applied': on}}
+    files = {'Race_Start_Times.sealed.json': {'decision_at': '2099-09-01T04:00:00+00:00', 'races': {
+                 '1': '2099-09-01T15:00:00+08:00', '2': '2099-09-01T15:30:00+08:00'}},
+             **{f'Race_{n}_Logic.json': logic(n in blended) for n in (1, 2)}}
+    entries = []
+    for name, content in files.items():
+        raw = json.dumps(content).encode()
+        (root / name).write_bytes(raw)
+        entries.append({'name': name, 'sha256': hashlib.sha256(raw).hexdigest()})
+    (root / 'manifest.json').write_text(json.dumps({'created_at': '2099-09-01T04:00:00+00:00',
+        'immutable_prediction_snapshot': True, 'files': entries}))
+    engine = [{'date': f'2099-08-{d:02d}', 'meeting': 'm', 'race': 1, 'model_ids': {base}, 'rows': [
+        {'ability': 9. - p, 'pos': p, 'effective_id': base} for p in range(1, 6)]} for d in range(1, 26)]
+    monkeypatch.setattr(mp, 'collect', lambda *a, **k: (engine, None))
+    assert shadow.run_for_meeting(meeting)['status'] == status
+    assert not (meeting / 'HKJC_Exotic_Shadow.json').exists()
+    note = json.loads((meeting / shadow.SKIPPED_NAME).read_text())
+    assert note['meeting'] == meeting.name and note['status'] == status
+    assert note.get('n_days') == (0 if status == 'insufficient_calibration' else None)

@@ -4939,3 +4939,11 @@ test('dimension check card lists each dimension, escapes text, and disappears wh
   html = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, learning_board}).renderLearningBoard();
   assert.doesNotMatch(html, /維度體檢/);
 });
+
+test("A blended race without its own calibration says so instead of showing nothing", () => {
+  const {renderTicketPreview} = loadTemplateFunctions();
+  const html = renderTicketPreview({ticket_preview: {unavailable: true, notice: "insufficient_calibration",
+    calibration_days: 1, calibration_days_needed: 20}});
+  assert.match(html, /校準樣本不足/);
+  assert.match(html, /暫時得 1 個賽日賽果，要有 20 個/);
+});

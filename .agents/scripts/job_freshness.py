@@ -947,6 +947,7 @@ def _hkjc_benter_health(root: Path, today: date) -> tuple[str, str]:
 # actual r4 seal format, stored per meeting and updated in place on settlement.
 EXOTIC_SHADOW_OUTPUT = "HKJC_Exotic_Shadow.json"
 DEPENDENT_OUTPUTS = {"hkjc-wong-choi.prerace": [str(HK_RACING / "*" / EXOTIC_SHADOW_OUTPUT)]}
+EXOTIC_SHADOW_SKIPPED = "HKJC_Exotic_Shadow_Skipped.json"
 EXOTIC_ROLLOUT = date(2026, 12, 18)  # ed5671b3 12-17 先上線；12-16 跑馬地冇 shadow（Astra 12-17 審計）
 
 
@@ -1015,7 +1016,17 @@ def exotic_shadow_health(now: float, root: Path = None) -> tuple[str, str]:
                                        for race in races.values())
         except (KeyError, TypeError, ValueError, AttributeError):
             return False
-    invalid = [meeting for meeting in meetings if not valid(meeting)]
+    def skipped(folder):
+        """混合模型未夠校準賽日／同日兩個模型 = 有寫低原因嘅未封印；有封印檔就一定要驗封印。"""
+        data = _read_json(str(folder / EXOTIC_SHADOW_SKIPPED))
+        if (folder / EXOTIC_SHADOW_OUTPUT).exists() or not isinstance(data, dict) or data.get("meeting") != folder.name:
+            return None
+        if data.get("status") == "insufficient_calibration" and type(data.get("n_days")) is int and 0 <= data["n_days"] < 20:
+            return f"校準樣本不足 {data['n_days']}/20 個賽日"
+        return "同日有混合同純引擎" if data.get("status") == "mixed_model_versions" else None
+    invalid = [meeting for meeting in meetings if not valid(meeting) and not skipped(meeting)]
+    if not invalid and skipped(latest):
+        return "ok", f"HKJC exotic shadow：{latest.name} 冇封印（{skipped(latest)}）"
     if not invalid:
         return "ok", f"HKJC exotic shadow：{latest.name} 已封印"
     if today < EXOTIC_ROLLOUT + timedelta(days=14) and len(invalid) == len(meetings):

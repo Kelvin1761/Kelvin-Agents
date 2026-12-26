@@ -5031,6 +5031,8 @@ function renderTicketPreview(analysis, now = Date.now()) {
     return '<div class="wc-empty">本場已開跑。未能重新核對模型機率，只保留賽前封存紀錄。</div>';
   if (ticket.unavailable && ticket.notice === 'awaiting_fit')
     return '<div class="wc-empty">今日嘅連贏、位置 Q 同三重彩仲未校準好，暫時唔列組合。</div>';
+  if (ticket.unavailable && ticket.notice === 'insufficient_calibration')
+    return `<div class="wc-empty">校準樣本不足：今場出分嘅模型暫時得 ${esc(ticket.calibration_days)} 個賽日賽果，要有 ${esc(ticket.calibration_days_needed)} 個先會列機率同組合。評分同排名照常。</div>`;
   if (!ticket.pools || ticket.unavailable) return '<div class="wc-empty">組合所需嘅名單或機率未齊，暫時唔列組合。</div>';
   const start = Math.floor(receiptMicros(ticket.start_at)/1000);
   const unknownTime = !Number.isFinite(start) || !Number.isFinite(now);
