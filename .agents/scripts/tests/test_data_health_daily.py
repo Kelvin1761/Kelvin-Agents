@@ -19,6 +19,13 @@ H = 3600.0
 ACT = {"x": (True, "t")}
 
 
+@pytest.fixture(autouse=True)
+def _no_required_plists(monkeypatch):
+    # 呢度用假 REGISTRY；真嘅應裝清單會令每個假 HOME 都當漏裝。
+    import job_freshness
+    monkeypatch.setattr(job_freshness, "missing_plists", lambda *a, **k: [], raising=False)
+
+
 def src(name, age_h, max_h, domain="x", **kw):
     ts = None if age_h is None else NOW - age_h * H
     return D.Source(domain, name, max_h, lambda: ts, **kw)
@@ -1071,3 +1078,13 @@ def test_source_updated_during_live_read_does_not_override_pinned_time(monkeypat
     assert D.check_sources([s], NOW, ACT)[0]['status'] == 'error'
     future = D.Source('x','sample',1, lambda: NOW + 5)
     assert D.check_sources([future],activity=ACT)[0]['status'] == 'error'
+
+
+def test_missing_required_plist_is_bad_not_removed(tmp_path, monkeypatch):
+    import job_freshness as J
+    monkeypatch.setattr(D, "HOME", tmp_path)
+    monkeypatch.setattr(J, "REGISTRY", {"central-wong-choi.durability": ([], 24), "paused": ([], 24)})
+    monkeypatch.setattr(J, "missing_plists", lambda *a, **k: ["com.antigravity.central-wong-choi.durability"], raising=False)
+    levels = {}
+    assert [r["label"] for r in D.schedule_freshness(levels)] == ["central-wong-choi.durability"]
+    assert levels == {"central-wong-choi.durability": "bad", "paused": "removed"}

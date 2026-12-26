@@ -51,6 +51,9 @@ class FakeSystem(sr.System):
     def installed_plists(self):
         return dict(self.plists)
 
+    def missing_plists(self):
+        return getattr(self, "missing", [])
+
     def launchctl_print(self, label):
         return self.info[label]
 
@@ -168,6 +171,19 @@ class SelfRepairTests(unittest.TestCase):
             report = self.make(fake, now=NOW + i * 3600).run()
         self.assertFalse(self.kinds(fake, "bootstrap"))
         self.assertEqual(report.unknown[0]["label"], SLOT)
+
+    def test_deleted_required_plist_is_reported_but_never_reinstalled(self):
+        agents, label = self.tmp / "LaunchAgents", "central-wong-choi.durability"
+        with mock.patch.object(sr, "LAUNCH_AGENTS", agents):
+            fake = FakeSystem(self.tmp, {}, paused=["central-wong-choi.research-review"])
+            fake.missing_plists = lambda: sr.System.missing_plists(fake)
+            for i in range(3):
+                report = self.make(fake, now=NOW + i * 3600, allow_llm=True).run()
+        labels = {u["label"] for u in report.unknown}
+        self.assertIn(label, labels)
+        self.assertNotIn("central-wong-choi.research-review", labels)      # 刻意暫停
+        self.assertFalse([c for c in fake.calls if c[0] in ("bootstrap", "kickstart", "llm")])
+        self.assertIn(label, "".join(fake.telegrams))
 
     def test_launchctl_error_is_not_treated_as_unloaded(self):
         fake = FakeSystem(self.tmp, {TICK: ("error", "launchctl print rc=5: boom")})

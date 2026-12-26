@@ -130,6 +130,10 @@ class System:
     def installed_plists(self) -> dict[str, Path]:
         return {p.name[len(PREFIX):-len(".plist")]: p for p in sorted(LAUNCH_AGENTS.glob(f"{PREFIX}*.plist"))}
 
+    def missing_plists(self) -> list[str]:
+        paused = frozenset(PREFIX + label for label in self.paused_labels())
+        return [label[len(PREFIX):] for label in job_freshness.missing_plists(LAUNCH_AGENTS, paused=paused)]
+
     def launchctl_print(self, label: str) -> tuple[str, dict | str | None]:
         """→ ("loaded", info) ／ ("missing", None) ／ ("error", 訊息)。只有 exit 113 先算冇 load。"""
         rc, out = self._run(["launchctl", "print", f"gui/{self.uid}/{PREFIX}{label}"])
@@ -774,6 +778,11 @@ class SelfRepair:
         busy = [str(p) for p in PRODUCTION_LOCKS if self.sys.file_in_use(p)]
         seen = self.state["unloaded_seen"]
         pending = self.state.get("pending_verification") or {}
+        # 淨係遍歷現存 plist 會睇唔到俾人刪咗嗰啲。只報，唔裝：唔知係咪有人刻意拆。
+        for label in self.sys.missing_plists():
+            if label not in ignored:
+                self.report.unknown.append({"label": label, "reason":
+                                            "必要排程嘅 plist 唔見咗；唔會自動裝返，要人手核實（刻意停就放入 paused-launchd）"})
         for label, plist in plists.items():
             if label in ignored:
                 self.report.skipped.append({"label": label, "reason": "self_repair_ignore.json"})

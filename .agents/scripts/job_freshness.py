@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "shared_
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from wongchoi_paths import HK_RACING
 from hypothesis_judge import control_root
-from runtime_launchd import paused_launchd_labels
+from runtime_launchd import missing_plists, paused_launchd_labels  # noqa: F401 —— missing_plists 畀 data_health_daily 用
 from control_plane import Domain, FIXED_MODE_SLOTS, NBA_FINAL_REFRESH_SLOTS, NBA_ROLE_SLOTS
 from wongchoi_paths import AU_RACING
 

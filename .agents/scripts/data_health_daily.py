@@ -914,7 +914,15 @@ def schedule_freshness(levels: dict | None = None) -> list[dict]:
         return [{"label": "（job_freshness 讀唔到）", "level": "bad", "message": str(exc)}]
     out = []
     plist_dir = HOME / "Library" / "LaunchAgents"
+    # 必要排程唔見咗 plist = 壞，唔可以同「刻意暫停」撈亂（有啲冇登記輸出，所以要另外列）。
+    missing = [label.removeprefix("com.antigravity.") for label in J.missing_plists(plist_dir)]
+    for label in missing:
+        out.append({"label": label, "level": "bad", "message": "必要排程嘅 plist 唔見咗，唔會自動裝返，要人手核實"})
+        if levels is not None:
+            levels[label] = "bad"
     for label in J.REGISTRY:
+        if label in missing:
+            continue
         if label not in J.STEP_LABELS and not (plist_dir / f"com.antigravity.{label}.plist").exists():
             if levels is not None:
                 levels[label] = "removed"              # 刻意暫停／未安裝（例如 research-review 11-25 暫停）

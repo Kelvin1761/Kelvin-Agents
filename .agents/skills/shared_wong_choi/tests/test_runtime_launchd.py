@@ -205,3 +205,46 @@ def test_warmup_retry_is_registered_for_runtime_and_rollback():
     source = installer.read_text()
     assert label in source.split('LABELS=(', 1)[1].split(')', 1)[0]
     assert 'for label in $LABELS; do' in source.split('restore_runtime()', 1)[1]
+
+
+DURABILITY = "com.antigravity.central-wong-choi.durability"
+
+
+def test_missing_required_plist_is_listed_unless_paused(tmp_path, monkeypatch):
+    agents = tmp_path / "LaunchAgents"
+    _aligned_fixture(agents, tmp_path)
+    assert runtime_launchd.missing_plists(agents) == []
+    (agents / f"{DURABILITY}.plist").unlink()
+    assert runtime_launchd.missing_plists(agents) == [DURABILITY]
+    parked = tmp_path / "control" / "paused-launchd"
+    parked.mkdir(parents=True)
+    (parked / f"{DURABILITY}.plist").write_text("x")
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    assert runtime_launchd.missing_plists(agents) == []
+
+
+def test_health_script_reports_missing_required_plist(tmp_path):
+    """真跑 健康.sh 嘅排程段（假 HOME）：durability 唔見咗要計一個問題。"""
+    import os
+    import subprocess
+
+    root = PACKAGE_ROOT.parents[2]
+    agents = tmp_path / "Library" / "LaunchAgents"
+    _aligned_fixture(agents, tmp_path)
+    (agents / f"{DURABILITY}.plist").unlink()
+    text = (root / "健康.sh").read_text(encoding="utf-8")
+    end = text.index("# Benter is a step inside the AU evening job")
+    loop = text.rindex('for f in "$HOME"/Library/LaunchAgents', 0, end)
+    start = text.rfind("\nPYEOF\n)\n", 0, loop) + len("\nPYEOF\n)\n")
+    script = tmp_path / "part.sh"
+    script.write_text(
+        f'set -uo pipefail\ncd "{root}"\nPY={sys.executable}\nPROBLEMS=0\nTENNIS_RECOVERED_MODES=""\n'
+        'ok(){ :; }; warn(){ :; }; note_bad(){ echo "BAD $1"; PROBLEMS=$((PROBLEMS+1)); }\n'
+        # 其餘 job 全部當「未到首次執行時間」，唔關事
+        'launchctl(){ echo "(never exited)"; }\n'
+        + text[start:end] + '\necho "PROBLEMS=$PROBLEMS"\n', encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WC_")}
+    done = subprocess.run(["bash", str(script)], capture_output=True, text=True, env={
+        **env, "HOME": str(tmp_path), "WONGCHOI_CONTROL_STATE_ROOT": str(tmp_path / "control")})
+    assert "PROBLEMS=1" in done.stdout, done.stdout + done.stderr
+    assert "BAD central-wong-choi.durability" in done.stdout

@@ -126,6 +126,20 @@ def paused_launchd_labels(control_state_root: Path | None = None) -> frozenset[s
     return frozenset(name[: -len(".plist")] for name in names if name.endswith(".plist"))
 
 
+def missing_plists(
+    launch_agents_root: Path | None = None, *, paused: frozenset[str] | None = None
+) -> list[str]:
+    """應裝清單（同 cutover 對數用嗰份）入面，plist 唔見咗而又唔係刻意暫停嘅 label。
+
+    健康檢查以前淨係遍歷「仲喺度」嘅 plist，誤刪或者換機漏裝就冇人知。
+    """
+    agents = launch_agents_root or Path.home() / "Library" / "LaunchAgents"
+    paused = paused_launchd_labels() if paused is None else paused
+    required = [label for labels in (*DOMAIN_LABELS.values(), CENTRAL_LABELS) for label in labels]
+    return [label for label in required
+            if label not in paused and not (agents / f"{label}.plist").exists()]
+
+
 def _load_plist(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
         with path.open("rb") as handle:
@@ -307,12 +321,18 @@ def collect_runtime_alignment(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo-root", type=Path, required=True)
+    parser.add_argument("--repo-root", type=Path)
+    parser.add_argument("--missing", action="store_true", help="淨係列出唔見咗嘅必要 plist（健康.sh 用）")
     parser.add_argument("--production-root", type=Path)
     parser.add_argument("--launch-agents-root", type=Path)
     parser.add_argument("--no-probe", action="store_true")
     parser.add_argument("--allow-unloaded-label", action="append", default=[])
     args = parser.parse_args(argv)
+    if args.missing:
+        print("\n".join(missing_plists(args.launch_agents_root)))
+        return 0
+    if args.repo_root is None:
+        parser.error("--repo-root is required")
     root = (args.production_root or args.repo_root).expanduser().resolve()
     payload = collect_runtime_alignment(
         {name: root for name in DOMAIN_LABELS},
