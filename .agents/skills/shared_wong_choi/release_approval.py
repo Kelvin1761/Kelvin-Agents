@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import re
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,18 @@ from .release_manager import ReleaseError, _notify, _run
 
 
 COMMIT_SELECTOR = re.compile(r"^[0-9a-f]{12,64}$")
+
+
+@contextmanager
+def _decision_lock(state_root: Path):
+    """批准（最後核實→push→記 merged）同拒絕共用嘅短鎖；唔包住跑閘，所以拒絕最多等一次 push。"""
+    state_root.mkdir(parents=True, exist_ok=True)
+    with (state_root / "release-decision.lock").open("a", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _load_release(releases_root: Path, selector: str) -> tuple[Path, dict[str, Any]]:
@@ -101,6 +115,8 @@ def approve_release(
             "release_id": manifest["release_id"],
             "commit": manifest["commit"],
         }
+    if effective["status"] in {"rejected", "superseded"}:
+        raise ReleaseError(f"release is {effective['status']}")
     if manifest.get("status") != "pushed":
         raise ReleaseError(f"release is not approval-ready: {manifest.get('status')}")
     plan = {
@@ -139,35 +155,41 @@ def approve_release(
     if fetch.returncode != 0 or _remote_sha(repo, "origin/main") != manifest["rollback_target"]:
         raise ReleaseError("origin/main changed while approval gate was running")
 
-    approval = events.append(
-        release_id=manifest["release_id"],
-        commit=manifest["commit"],
-        event_type="approval_granted",
-        actor=actor,
-        detail={"selector": selector, "rollback_target": manifest["rollback_target"],
-                "full_gate_reused": reused,
-                "gate_seconds": getattr(checked, "elapsed_seconds", None),
-                "gate_log": getattr(checked, "log", None),
-                **({"authorization": authorization} if authorization else {})},
-    )
-    pushed = _run(
-        repo,
-        "git",
-        "push",
-        "origin",
-        f"{manifest['commit']}:main",
-        check=False,
-        timeout=300,
-    )
-    if pushed.returncode != 0:
-        raise ReleaseError("approved commit could not fast-forward main")
-    merged = events.append(
-        release_id=manifest["release_id"],
-        commit=manifest["commit"],
-        event_type="merged",
-        actor="central-wong-choi",
-        detail={"approval_event": approval["content_hash"]},
-    )
+    # 揸住決定鎖先最後核實：拒絕要等呢段做完，核實到 push 之間冇得插入（覆核乙項）。
+    with _decision_lock(state_root):
+        current = effective_status(manifest, events.list(manifest["release_id"]))
+        if current["status"] != "pushed":
+            raise ReleaseError(f"release is {current['status']}")
+
+        approval = events.append(
+            release_id=manifest["release_id"],
+            commit=manifest["commit"],
+            event_type="approval_granted",
+            actor=actor,
+            detail={"selector": selector, "rollback_target": manifest["rollback_target"],
+                    "full_gate_reused": reused,
+                    "gate_seconds": getattr(checked, "elapsed_seconds", None),
+                    "gate_log": getattr(checked, "log", None),
+                    **({"authorization": authorization} if authorization else {})},
+        )
+        pushed = _run(
+            repo,
+            "git",
+            "push",
+            "origin",
+            f"{manifest['commit']}:main",
+            check=False,
+            timeout=300,
+        )
+        if pushed.returncode != 0:
+            raise ReleaseError("approved commit could not fast-forward main")
+        merged = events.append(
+            release_id=manifest["release_id"],
+            commit=manifest["commit"],
+            event_type="merged",
+            actor="central-wong-choi",
+            detail={"approval_event": approval["content_hash"]},
+        )
     result = {
         "status": "merged",
         "release_id": manifest["release_id"],
@@ -319,13 +341,21 @@ def reject_release(
     }
     if dry_run:
         return plan
-    rejection = events.append(
-        release_id=manifest["release_id"],
-        commit=manifest["commit"],
-        event_type="approval_rejected",
-        actor=actor,
-        detail={"selector": selector, "reason": reason.strip()},
-    )
+    with _decision_lock(state_root):
+        # 等緊鎖期間可能已經批准並 push 咗；揸鎖後重睇，唔好喺已 merge 嘅版本記拒絕。
+        current = effective_status(manifest, events.list(manifest["release_id"]))
+        if current["status"] == "merged":
+            raise ReleaseError("release is already merged; rejection would be misleading")
+        if current["status"] == "rejected":
+            return {"status": "already_rejected", "release_id": manifest["release_id"],
+                    "commit": manifest["commit"]}
+        rejection = events.append(
+            release_id=manifest["release_id"],
+            commit=manifest["commit"],
+            event_type="approval_rejected",
+            actor=actor,
+            detail={"selector": selector, "reason": reason.strip()},
+        )
     result = {
         "status": "rejected",
         "release_id": manifest["release_id"],

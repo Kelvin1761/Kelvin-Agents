@@ -191,3 +191,18 @@ def test_a_release_that_reached_main_is_never_recorded_as_rejected(tmp_path: Pat
     assert pending_releases(state, repo) == []
     with pytest.raises(ReleaseError, match="no release is waiting"):
         resolve_pending_selector(state, "", repo)
+
+
+def test_approval_does_not_reopen_rejected_release_without_git(tmp_path, monkeypatch):
+    from shared_wong_choi import release_approval
+    manifest = {"release_id": "rejected", "commit": "a" * 40, "status": "pushed",
+                "branch": "release", "policy": {"risk": "code", "check": "quick"},
+                "rollback_target": "b" * 40}
+    monkeypatch.setattr(release_approval, "_load_release", lambda *args: (None, manifest))
+    ReleaseEventStore(tmp_path / "release-events").append(
+        release_id="rejected", commit=manifest["commit"], event_type="approval_rejected", actor="test")
+    def no_git(*args, **kwargs):
+        raise AssertionError("rejected release reached git")
+    monkeypatch.setattr(release_approval, "_run", no_git)
+    with pytest.raises(ReleaseError, match="rejected"):
+        approve_release(tmp_path, tmp_path, selector=manifest["commit"], actor="test", notify=False)

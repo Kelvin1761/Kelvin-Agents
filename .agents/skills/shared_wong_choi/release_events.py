@@ -85,7 +85,17 @@ class ReleaseEventStore:
         return {**payload, "path": str(path)}
 
     def list(self, release_id: str) -> list[dict[str, Any]]:
-        folder = self.root / quote(release_id, safe="._-")
+        return self._read(self.root / quote(release_id, safe="._-"))
+
+    def list_all(self) -> list[dict[str, Any]]:
+        """全部 release 嘅事件（自動更新用嚟查退版記錄）；冇事件夾就係空。"""
+        if not self.root.is_dir():
+            return []
+        return [event for folder in sorted(self.root.iterdir()) if folder.is_dir()
+                for event in self._read(folder)]
+
+    @staticmethod
+    def _read(folder: Path) -> list[dict[str, Any]]:
         values: list[dict[str, Any]] = []
         if not folder.exists():
             return values

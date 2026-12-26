@@ -103,6 +103,41 @@ def busy_domains(root: Path) -> list[str]:
     return busy
 
 
+def _is_ancestor(root: Path, older: str, newer: str) -> bool:
+    return _git(root, "merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+def failed_activation_incoming(root: Path) -> list[str]:
+    """origin/main 帶住、但 HEAD 未有嘅「啟用失敗（已退版）」commit。
+
+    用發佈本身嘅 activation 記錄判斷：有 `activation_failed`，而之後冇任何包含佢嘅 commit
+    `activation_succeeded`，就唔准自動更新重新載入（審計第 1 項：76b98cbae 退版後兩分鐘又 ff 返失敗版本）。
+    記錄夾唔存在（唔係生產機）當冇；讀唔到就出聲兼照舊追，同未有呢個檢查時一樣。
+    """
+    control = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT")
+                   or Path.home() / "WongChoiData" / "WongChoiControl")
+    try:
+        skills = str(Path(__file__).resolve().parents[1] / "skills")
+        if skills not in sys.path:
+            sys.path.insert(0, skills)
+        from shared_wong_choi.release_events import ReleaseEventStore
+
+        failed, succeeded = set(), set()
+        for event in ReleaseEventStore(control / "release-events").list_all():
+            commit = str(event.get("commit") or "")
+            if event.get("event_type") == "activation_failed":
+                failed.add(commit)
+            elif event.get("event_type") == "activation_succeeded":
+                succeeded.add(commit)
+        return sorted(
+            commit for commit in failed
+            if commit and _is_ancestor(root, commit, "origin/main") and not _is_ancestor(root, commit, "HEAD")
+            and not any(_is_ancestor(root, commit, good) for good in succeeded if good))
+    except Exception as exc:  # noqa: BLE001 - 失敗永遠唔阻開工
+        _warn(f"讀唔到發佈啟用記錄（{type(exc).__name__}: {exc}）—— 照舊追 origin/main")
+        return []
+
+
 def _rev_parse(root: Path, *args: str) -> str:
     """git 失敗就拋錯：空字串當版本或者路徑用，會寫壞延後記錄，甚至指住 repo 根目錄。"""
     done = _git(root, "rev-parse", *args)
@@ -300,6 +335,11 @@ def _fast_forward(root: Path) -> str:
         warning = _warn(
             f"production branch 已分叉（ahead {ahead} / behind {behind}），"
             "唔會自動 fast-forward；要人手合併 origin/main"
+        )
+    elif failed := failed_activation_incoming(root):
+        warning = _warn(
+            f"origin/main 包含啟用失敗、已退版嘅 {', '.join(c[:12] for c in failed)}；"
+            "要之後有版本重新啟用成功先會自動追上，今次用現有版本"
         )
     elif not should_defer(root):
         try:
