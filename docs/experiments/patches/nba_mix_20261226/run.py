@@ -20,10 +20,15 @@ import mix_blend as blend  # noqa: E402
 import mix_data as data  # noqa: E402
 
 
-def run_sgm(d, book, candidate, args, start):
+# 12 月確認只行呢份設定，命令列改唔到；寫喺程式入面，所以連埋 code_sha 一齊鎖。兩個 None = 未登記，未填之前一定開唔到 12 月。
+REGISTERED = {"eval_from": "2026-11-11", "tolerance": 1e-3, "legs_per_ticket": 3, "quote_within_minutes": 90,
+              "dev_legs_sha256": None, "columns": None}
+
+
+def run_sgm(d, book, candidate, legs, minutes, start):
     import mix_sgm
     pred, _, _ = blend.walk(d, [candidate])      # start 之前嘅向前機率都要，用嚟估腳同腳相關
-    return mix_sgm.compare(d, pred[candidate], book, start=start, legs=args.legs_per_ticket, within_minutes=args.quote_within_minutes)
+    return mix_sgm.compare(d, pred[candidate], book, start=start, legs=legs, within_minutes=minutes)
 
 
 def power(args, columns):
@@ -46,27 +51,36 @@ def power(args, columns):
 def confirm(args, columns):
     if not args.open_december_once:
         raise data.DecemberLocked("未加 --open-december-once：唔會讀 12 月檔")
+    if REGISTERED["dev_legs_sha256"] is None or REGISTERED["columns"] is None:
+        raise data.DecemberLocked("未登記開發檔：唔准開 12 月")
     dev = json.loads(Path(args.dev_result).read_text(encoding="utf-8"))
-    if dev.get("command") != "blend" or not dev.get("chosen"):
-        raise data.DecemberLocked("dev 未過關：唔准開 12 月")
-    if dev["legs_sha"] != data.sha(args.legs) or dev["code_sha"] != data.code_sha() or dev["columns"] != columns:
-        raise data.DecemberLocked("dev 檔、程式或者欄位設定喺過關之後改過：唔准開 12 月")
-    sgm = bool(args.quotes_dec)
+    if data.sha(args.legs) != REGISTERED["dev_legs_sha256"] or columns != REGISTERED["columns"]:
+        raise data.DecemberLocked("開發檔或者欄位設定唔係登記嗰份：唔准開 12 月")
+    if dev.get("command") != "blend" or dev.get("legs_sha") != data.sha(args.legs) or dev.get("code_sha") != data.code_sha():
+        raise data.DecemberLocked("dev 檔或者程式喺過關之後改過：唔准開 12 月")
+    tolerance, sgm = REGISTERED["tolerance"], bool(args.quotes_dec)
     required = data.LEGS + (data.SGM_EXTRA if sgm else ())
-    data.load_legs([(args.legs, "dev")], sgm=sgm, columns=columns, tolerance=args.tolerance)
+    d, _ = data.load_legs([(args.legs, "dev")], sgm=sgm, columns=columns, tolerance=tolerance)
+    # 唔信結果檔寫住邊個過關：由登記設定重算一次，兩條 CI 都要過
+    again, _ = blend.judge(d, REGISTERED["eval_from"])
+    chosen = again["chosen"]
+    if not chosen:
+        raise data.DecemberLocked("用登記設定重算，dev 未過關：唔准開 12 月")
+    if (dev.get("chosen"), dev.get("eval_from_arg"), dev.get("tolerance")) != (chosen, REGISTERED["eval_from"], tolerance):
+        raise data.DecemberLocked("dev 結果同登記設定重算唔同：唔准開 12 月")
     data.header(args.legs_dec, required, columns)      # 只睇欄名，唔睇內容
     files = [args.legs_dec]
     if sgm:
         data.header(args.quotes_dec, data.QUOTES)
         files.append(args.quotes_dec)
     record = data.open_december(args.approval, files)      # 由呢行起 12 月當已經用咗
-    d, counts = data.load_legs([(args.legs, "dev"), (args.legs_dec, "confirm")], sgm=sgm, columns=columns, tolerance=args.tolerance)
-    out, _ = blend.judge(d, data.DEC, only=dev["chosen"])
+    d, counts = data.load_legs([(args.legs, "dev"), (args.legs_dec, "confirm")], sgm=sgm, columns=columns, tolerance=tolerance)
+    out, _ = blend.judge(d, data.DEC, only=chosen)
     out.update(counts=counts, record=str(record))
     if sgm:
         import mix_sgm
         book = mix_sgm.load_quotes([(args.quotes_dec, "confirm")])
-        out["sgm"] = run_sgm(d, book, dev["chosen"], args, data.DEC)
+        out["sgm"] = run_sgm(d, book, chosen, REGISTERED["legs_per_ticket"], REGISTERED["quote_within_minutes"], data.DEC)
     return out
 
 
@@ -86,14 +100,13 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("--legs", required=name != "power")
         p.add_argument("--col", action="append", default=[], metavar="標準欄=檔入面欄名")
-        p.add_argument("--tolerance", type=float, default=1e-3, help="p_ms4 同正式公式容許差（四捨五入）")
         p.add_argument("--out")
         if name != "confirm":
+            p.add_argument("--tolerance", type=float, default=REGISTERED["tolerance"], help="p_ms4 同正式公式容許差（四捨五入）")
             p.add_argument("--eval-from", type=lambda v: date.fromisoformat(v).isoformat(), help="由呢日起計分；之前只擬合")
-        if name in ("sgm", "confirm"):
-            p.add_argument("--legs-per-ticket", type=int, choices=(3, 4), default=3)
-            p.add_argument("--quote-within-minutes", type=float, default=90)
         if name == "sgm":
+            p.add_argument("--legs-per-ticket", type=int, choices=(3, 4), default=REGISTERED["legs_per_ticket"])
+            p.add_argument("--quote-within-minutes", type=float, default=REGISTERED["quote_within_minutes"])
             p.add_argument("--quotes", required=True)
             p.add_argument("--candidate", required=True, choices=list(blend.REFERENCE))
         if name == "power":
@@ -124,8 +137,10 @@ def main(argv=None):
                 out, _ = blend.judge(d, args.eval_from)
             else:
                 import mix_sgm
-                out = run_sgm(d, mix_sgm.load_quotes([(args.quotes, "dev")]), args.candidate, args, args.eval_from)
-            out.update(counts={**counts, **out.get("counts", {})}, legs_sha=data.sha(args.legs), eval_from_arg=args.eval_from)
+                out = run_sgm(d, mix_sgm.load_quotes([(args.quotes, "dev")]), args.candidate,
+                              args.legs_per_ticket, args.quote_within_minutes, args.eval_from)
+            out.update(counts={**counts, **out.get("counts", {})}, legs_sha=data.sha(args.legs), eval_from_arg=args.eval_from,
+                       tolerance=args.tolerance)
     except data.InputError as exc:
         print(f"停：{exc}", file=sys.stderr)
         return 2

@@ -53,7 +53,7 @@ def test_blend_finds_planted_signal():
 
 
 def sgm_run(seed, days=36, **kw):
-    d = synth.legs(seed, days=days, games=6, players=10, lines=(.8,), **kw)
+    d = synth.legs(seed, days=days, games=6, players=10, lines=(0.0,), **kw)
     p = blend.walk(d, ["market_s4_new"])[0]["market_s4_new"]
     return d, p, synth.quotes(d, [d["p_ms4"], p])
 
@@ -164,15 +164,30 @@ def test_quote_must_be_after_decision_before_tip_and_unambiguous():
     assert find([(1200, 9000, "ok", 3.0), (1100, 9000, "ok", 2.5), (900, 9000, "ok", 9.0)]) == (2.5, None)
     for bad in ((900, 9000, "ok", 2.0), (9000, 9000, "ok", 2.0), (6500, 9000, "ok", 2.0), (1100, 9000, "error", np.nan)):
         assert find([bad])[0] is None
+    # 第一個有效價低過 2 倍就定案：唔入配對，亦唔等之後嘅靚價
+    assert find([(1100, 9000, "ok", 1.8), (1200, 9000, "ok", 2.4)]) == (None, "報價低過 2 倍")
     with pytest.raises(data.InputError, match="兩個唔同報價"):
         find([(1100, 9000, "ok", 2.5), (1100, 9000, "ok", 2.6)])
+
+
+def test_nightly_pick_is_not_limited_to_games_both_arms_priced():
+    d, p, book = sgm_run(1, days=24)
+    day = sorted(set(d["date"]))[20]
+    full = sgm.compare(d, p, book)
+    only_new = [u for u in sgm.compare(d, p, {})["unquoted"] if u["date"] == day and u["arm"] == "current"][:-1]
+    cut = {k: v for k, v in book.items() if (k[0], k[2]) not in {(u["date"], u["legs"]) for u in only_new}}
+    r = sgm.compare(d, p, cut)          # 現行嗰邊當晚得返一場有價，新揀法照樣可以揀其他場
+    assert r["one_a_night"]["days"] == full["one_a_night"]["days"] and r["every_game"]["pairs"] < full["every_game"]["pairs"]
+    early = dict(d, tip_at=np.where((d["date"] == day) & (d["game"] == "G0"), d["decision_at"] + 3600, d["tip_at"]))
+    moved = {k: [(q, q + 3000, s, x) for q, _, s, x in v] if k[:2] == (day, "G0") else v for k, v in book.items()}
+    r = sgm.compare(early, p, moved)
+    assert r["counts"]["每晚一張：冇共同截止"] == 1 and r["one_a_night"]["days"] == full["one_a_night"]["days"] - 1
 
 
 def test_three_money_views_are_separate():
     assert sgm._money("win", 3.0) == {"plain": 2.0, "refund": 2.0, "bonus_bet": 2.0}
     assert sgm._money("one_miss", 3.0) == {"plain": -1, "refund": pytest.approx(-.3), "bonus_bet": 0.0}
     assert sgm._money("loss", 3.0) == {"plain": -1, "refund": -1, "bonus_bet": 0.0}
-    assert sgm._money("one_miss", 1.9)["refund"] == -1        # 未夠 2 倍冇退款
     assert set(sgm._money("void", 3.0).values()) == {0.0}
 
 
@@ -227,7 +242,8 @@ def passed(tmp_path, monkeypatch, capsys):
     dev, dec, out = tmp_path / "dev.csv", tmp_path / "dec.csv", tmp_path / "dev.json"
     synth.write_legs(dev, synth.legs(1, days=28, **kw))
     synth.write_legs(dec, synth.legs(2, days=16, start="2026-12-01", **kw))
-    assert run.main(["blend", "--legs", str(dev), "--out", str(out)]) == 0
+    assert run.main(["blend", "--legs", str(dev), "--eval-from", "2026-10-12", "--out", str(out)]) == 0
+    monkeypatch.setattr(run, "REGISTERED", {**run.REGISTERED, "eval_from": "2026-10-12", "dev_legs_sha256": data.sha(dev), "columns": {}})
     assert json.loads(out.read_text())["chosen"]
     base = ["confirm", "--dev-result", str(out), "--legs", str(dev), "--legs-dec", str(dec)]
     return dict(dev=dev, dec=dec, out=out, base=base, record=control / "learning/holdout_opens/nba-2026-12.json")
@@ -253,16 +269,43 @@ def test_crash_after_opening_still_counts_as_opened(passed):
     assert run.main(opened) == 2 and passed["record"].exists()
 
 
-@pytest.mark.parametrize("spoil", ["dev_failed", "dev_changed", "code_changed"])
-def test_december_stays_shut_unless_the_frozen_dev_run_passed(passed, spoil):
+@pytest.mark.parametrize("spoil", ["dev_failed", "dev_changed", "code_changed", "other_winner", "other_start", "other_tolerance", "not_registered"])
+def test_december_stays_shut_unless_the_frozen_dev_run_passed(passed, spoil, monkeypatch):
     r = json.loads(passed["out"].read_text())
     if spoil == "dev_changed":
         with passed["dev"].open("a") as f:
             f.write("\n")
-    r.update({"dev_failed": {"chosen": None}, "code_changed": {"code_sha": "x"}}.get(spoil, {}))
+    r.update({"dev_failed": {"chosen": None}, "code_changed": {"code_sha": "x"},
+              "other_winner": {"chosen": next(n for n in blend.REFERENCE if n != r["chosen"])},
+              "other_start": {"eval_from_arg": "2026-10-15"}, "other_tolerance": {"tolerance": .5}}.get(spoil, {}))
+    if spoil == "not_registered":
+        monkeypatch.setattr(run, "REGISTERED", {**run.REGISTERED, "dev_legs_sha256": None})
     passed["out"].write_text(json.dumps(r))
     assert run.main(passed["base"] + ["--open-december-once", "--approval", "測試"]) == 2
     assert not passed["record"].exists()
+
+
+def test_a_failed_dev_run_cannot_be_edited_into_a_pass(tmp_path, monkeypatch, capsys):
+    """開發段本身唔過，淨係改結果檔嘅 chosen：要由登記設定重算先擋得到。"""
+    control = tmp_path / "control"
+    control.mkdir()
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(control))
+    dev, dec, out = tmp_path / "dev.csv", tmp_path / "dec.csv", tmp_path / "dev.json"
+    synth.write_legs(dev, synth.legs(1, days=28, games=4, players=8, lines=(.8, -.8)))
+    synth.write_legs(dec, synth.legs(2, days=16, games=4, players=8, lines=(.8, -.8), start="2026-12-01"))
+    assert run.main(["blend", "--legs", str(dev), "--eval-from", "2026-10-12", "--out", str(out)]) == 0
+    r = json.loads(out.read_text())
+    assert r["chosen"] is None
+    out.write_text(json.dumps({**r, "chosen": "market_new"}))
+    monkeypatch.setattr(run, "REGISTERED", {"eval_from": "2026-10-12", "tolerance": 1e-3, "legs_per_ticket": 3, "quote_within_minutes": 90,
+                                            "dev_legs_sha256": data.sha(dev), "columns": {}}, raising=False)
+    assert run.main(["confirm", "--dev-result", str(out), "--legs", str(dev), "--legs-dec", str(dec),
+                     "--open-december-once", "--approval", "測試"]) == 2
+    assert not (control / "learning").exists()
+
+
+def test_the_repo_copy_is_not_registered():
+    assert run.REGISTERED["dev_legs_sha256"] is None and run.REGISTERED["eval_from"] == "2026-11-11"
 
 
 def test_sgm_command_end_to_end(tmp_path):

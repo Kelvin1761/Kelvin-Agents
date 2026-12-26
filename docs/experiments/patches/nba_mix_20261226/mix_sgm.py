@@ -21,7 +21,7 @@ RELATIONS = ("same_player", "teammate", "opponent")
 MIN_PAIRS, MIN_DAYS, CORR_DAYS = 100, 15, 5
 FORMULAS = {
     "plain": "普通：全中 = 賠率 − 1；唔中 = −1",
-    "refund": f"連退款：普通 + {REFUND} × [啱啱錯一隻腳]（賠率 ≥ {MIN_SGM_PRICE} 先有；{REFUND} = 1 注 bonus 當值幾多現金，係假設）",
+    "refund": f"連退款：普通 + {REFUND} × [啱啱錯一隻腳]（{REFUND} = 1 注 bonus 當值幾多現金，係假設）",
     "bonus_bet": "Bonus Bet：全中 = 賠率 − 1；唔中 = 0（本金唔係真錢、亦唔會退返；分母係 bonus 面值）",
 }
 _NORMAL = np.random.default_rng(20261225).standard_normal((20000, 4))
@@ -141,6 +141,8 @@ def find_quote(book, key, decision, tip, within_minutes):
         return None, "有報價但無效或者唔喺決定時段"
     if len({r[3] for r in good if r[0] == good[0][0]}) != 1:
         raise InputError("同一張單同一刻有兩個唔同報價")
+    if good[0][3] < MIN_SGM_PRICE:        # 正式 SGM 低過 2 倍唔出單；唔可以等到有靚價，亦唔可以照入配對
+        return None, "報價低過 2 倍"
     return good[0][3], None
 
 
@@ -148,7 +150,7 @@ def _money(state, price):
     if state == "void":
         return dict.fromkeys(FORMULAS, 0.0)      # 有腳冇上陣 = 成張退回，同正式結算一樣
     return {"plain": profit(state, price), "bonus_bet": price - 1 if state == "win" else 0.0,
-            "refund": profit(state, price, REFUND if price >= MIN_SGM_PRICE else 0)}
+            "refund": profit(state, price, REFUND)}
 
 
 def _report(pairs):
@@ -179,8 +181,8 @@ def compare(d, new_p, book, *, start=None, legs=3, within_minutes=90, min_pairs=
     by_day = {x: np.flatnonzero(d["date"] == x) for x in days}
     settled = {x: d["settled_at"][by_day[x]].max() for x in days}
     counts = defaultdict(int)
-    moments = {a: {} for a in ARMS}
-    pairs, unquoted = [], []
+    moments, no_shared_cutoff = {a: {} for a in ARMS}, set()
+    priced, unquoted = [], []
     for day in days:
         rows = by_day[day]
         if day >= (start or "") and np.isfinite(new_p[rows]).all():
@@ -218,16 +220,23 @@ def compare(d, new_p, book, *, start=None, legs=3, within_minutes=90, min_pairs=
                         win, one = joint(combo, corr[a])
                         pair[a] = {"id": identity, "price": price, "state": state, "money": _money(state, price),
                                    "p_win_correlated": win, "p_win_independent": outcomes([l.p_final for l in combo])[0],
-                                   "ev_refund": expected_value(win, price, one, REFUND if price >= MIN_SGM_PRICE else 0)}
-                    if all(a in pair for a in ARMS):
-                        pairs.append(pair)
+                                   "ev_refund": expected_value(win, price, one, REFUND)}
+                    priced.append(pair)
+            cutoff = decision + 60 * within_minutes      # 每晚一張：全晚共同截止，截止前已有開賽就唔計
+            if len(set(d["decision_at"][rows])) != 1 or d["tip_at"][rows].min() <= cutoff:
+                no_shared_cutoff.add(day)
         for a in ARMS:      # 今日結果只會畀之後日子用
             if np.isfinite(probability[a][rows]).all():
                 moments[a][day] = _day_moments(d, probability[a], rows)
-    nightly = []
-    for day in sorted({x["date"] for x in pairs}):      # 退款推廣通常一日一張：各自揀自己計連退款 EV 最高嗰場
-        tonight = [x for x in pairs if x["date"] == day]
-        nightly.append({"date": day, **{a: max((x[a] for x in tonight), key=lambda t: t["ev_refund"]) for a in ARMS}})
+    pairs, nightly = [x for x in priced if all(a in x for a in ARMS)], []
+    for day in sorted({x["date"] for x in priced}):     # 退款推廣通常一日一張：各自由自己有價嘅場揀連退款 EV 最高，唔限雙方都有價
+        menu = {a: [x[a] for x in priced if x["date"] == day and a in x] for a in ARMS}
+        if day in no_shared_cutoff:
+            counts["每晚一張：冇共同截止"] += 1
+        elif not all(menu.values()):
+            counts["每晚一張：有一邊成晚冇單"] += 1
+        else:
+            nightly.append({"date": day, **{a: max(menu[a], key=lambda t: t["ev_refund"]) for a in ARMS}})
     out = {"formulas": FORMULAS, "counts": dict(sorted(counts.items())), "unquoted": unquoted,
            "every_game": _report(pairs), "one_a_night": _report(nightly)}
     main = out["every_game"]

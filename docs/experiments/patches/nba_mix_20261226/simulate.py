@@ -24,7 +24,7 @@ def one_blend(job):
 
 def one_sgm(job):
     seed, kw = job
-    d = synth.legs(seed, days=40, games=6, players=10, lines=(.8,), **kw)
+    d = synth.legs(seed, days=40, games=6, players=10, lines=(0.0,), **kw)
     p = blend.walk(d, ["market_s4_new"])[0]["market_s4_new"]
     r = sgm.compare(d, p, synth.quotes(d, [d["p_ms4"], p]))
     return [r["verdict"].startswith("有"), r["every_game"]["new_minus_current"]["plain"]["delta"]]
