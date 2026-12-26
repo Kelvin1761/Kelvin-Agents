@@ -41,6 +41,7 @@ import secrets
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,14 @@ SYSTEM_ITEMS = [
 SYSTEM_MAX_FILE = 200 * 1024 * 1024     # 大過呢個（例如網球 DB）另外處理
 
 
+def _probe_dir(path: Path) -> None:
+    """glob 會吞權限錯誤，讀唔到要出聲，唔好當冇呢啲設定。"""
+    try:
+        os.listdir(path)
+    except OSError as exc:
+        _walk_error(exc)
+
+
 def stage_system(work: Path, items=None) -> Path | None:
     """將系統狀態抄去 work/system/<標籤>/...，寫 `_manifest.json`。→ 暫存根目錄（冇嘢就 None）。"""
     items = SYSTEM_ITEMS if items is None else items
@@ -115,9 +124,12 @@ def stage_system(work: Path, items=None) -> Path | None:
     for label, base, globs in items:
         if not base.is_dir():
             continue
+        _probe_dir(base)
         seen = set()
         for pattern in globs:
             for src in sorted(base.glob(pattern)):
+                if src.is_dir():
+                    _probe_dir(src)
                 if not src.is_file() or src.is_symlink() or src in seen:
                     continue
                 if src.stat().st_size > SYSTEM_MAX_FILE or src.name.endswith(SKIP_SUFFIXES) or src.name in SKIP_NAMES:
@@ -140,7 +152,9 @@ def stage_system(work: Path, items=None) -> Path | None:
 
 def place_system(restored: Path, *, overwrite: bool = False, dry_run: bool = False) -> dict:
     """`restore` 出嚟嘅 `system/` → 放返原位。舊 home（/Users/<舊>）會換做而家嘅 $HOME。預設唔覆蓋現有檔。"""
-    root = restored / "system" if (restored / "system" / "_manifest.json").exists() else restored
+    # 備份嘅組名同資料夾都叫 system，還原出嚟係 system/system/（現有各代都係咁）
+    root = next((r for r in (restored / "system", restored / "system" / "system")
+                 if (r / "_manifest.json").exists()), restored)
     manifest = json.loads((root / "_manifest.json").read_text(encoding="utf-8"))
     old_home = manifest.get("home") or ""
     placed, skipped = [], []
@@ -155,9 +169,11 @@ def place_system(restored: Path, *, overwrite: bool = False, dry_run: bool = Fal
                 continue
             if not dry_run:
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
+                tmp = dst.with_name(dst.name + ".placing")     # 中途死咗唔可以留低半份，下次會當「已有」跳過
+                shutil.copy2(src, tmp)
                 if label in ("home", "wrangler", "rclone"):
-                    os.chmod(dst, 0o600)
+                    os.chmod(tmp, 0o600)
+                os.replace(tmp, dst)
             placed.append(str(dst))
     return {"placed": len(placed), "skipped_existing": len(skipped), "dry_run": dry_run,
             "placed_files": placed[:50], "skipped_files": skipped[:50]}
@@ -321,16 +337,26 @@ def backend_for(spec: str):
 
 # ---------------------------------------------------------------- 分組
 
+def _walk_error(exc: OSError) -> None:
+    """os.walk 預設吞晒讀取錯誤：讀唔到嘅子目錄會當冇咗，七代後遠端副本俾保留規則刪走。真係刪咗先可以略過。"""
+    if not isinstance(exc, FileNotFoundError):
+        raise SourceChanged(f"來源讀唔到，唔發布呢代：{exc.filename}（{type(exc).__name__}）") from exc
+
+
 def _walk(root: Path):
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_NAMES)
         for name in sorted(filenames):
             if name in SKIP_NAMES or name.endswith(SKIP_SUFFIXES):
                 continue
             p = Path(dirpath) / name
-            if p.is_symlink() or not p.is_file():
+            try:
+                mode = p.lstat().st_mode       # 唔用 is_file()：新版 Python 會吞埋權限錯誤
+            except OSError as exc:
+                _walk_error(exc)
                 continue
-            yield p
+            if stat.S_ISREG(mode):
+                yield p
 
 
 def _size(path: Path) -> int:
@@ -692,10 +718,11 @@ def _run_locked(dry_run, cfg, be, sources):
             pass
     work = Path(tempfile.mkdtemp(prefix="offsite-", dir=_workroot(estimate)))
     try:
-        tdb = _tennis_snapshot(work) if sources is None else None
+        # 兩個暫存來源要各自一個父目錄：plan_groups 會打包父目錄入面所有嘢，共用就各自重複打包對方
+        tdb = _tennis_snapshot(work / "stage-tennis") if sources is None else None
         if tdb:
             srcs.append(("tennis", tdb.parent, False))
-        sysroot = stage_system(work) if sources is None else None
+        sysroot = stage_system(work / "stage-system") if sources is None else None
         if sysroot:
             srcs.append(("system", sysroot.parent, False))
         # 來源唔喺度（外置碟冇插／網球 DB 讀唔到）→ 上一代嗰啲組原封不動帶落新一代。
@@ -709,6 +736,8 @@ def _run_locked(dry_run, cfg, be, sources):
         absent = {prefix for prefix, (_, _, dev) in snapshot.items() if dev is None}
         if sources is None and not tdb:
             absent.add("tennis")
+        if sources is None and not sysroot:
+            absent.add("system")
         carried = []
         if absent and not state.get("generations") and profiles:
             raise BackupError("新備份組合缺少來源，不能安全沿用其他鑰匙的備份：" + ", ".join(sorted(absent)))

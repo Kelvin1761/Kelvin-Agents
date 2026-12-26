@@ -868,3 +868,111 @@ def test_cmd_run_writes_banner_before_started_at_with_microseconds(monkeypatch, 
     assert seen_banner == [[]]
     assert len(running_docs) == 1
     assert datetime.fromisoformat(running_docs[0]['started_at']).microsecond == 543210
+
+
+def _production_like(tmp_path, monkeypatch):
+    """正式來源（sources=None）嘅假環境：一個資料來源＋網球 DB＋系統設定。"""
+    import sqlite3
+    home = tmp_path / "old" / "imac"
+    (home / "data" / "A").mkdir(parents=True)
+    (home / "data" / "A" / "f.json").write_text("{}")
+    (home / ".wongchoi_notify.env").write_text("TOKEN=x")
+    db = home / "tennis_wc.db"
+    con = sqlite3.connect(db)
+    con.execute("create table t(x)")
+    con.commit()
+    con.close()
+    (home / ".wongchoi_tennis_db").write_text(str(db))
+    key = tmp_path / "k.key"
+    key.write_text("secret\n")
+    monkeypatch.setattr(ob, "HOME", home)
+    monkeypatch.setattr(ob, "SOURCES", [("data", home / "data")])
+    monkeypatch.setattr(ob, "SYSTEM_ITEMS", [("home", home, [".wongchoi_notify.env"])])
+    monkeypatch.setattr(ob, "TENNIS_DB_POINTER", home / ".wongchoi_tennis_db")
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(ob, "_workroot", lambda *a: tmp_path)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    return {"backend": f"local:{tmp_path / 'remote'}", "key_file": str(key)}
+
+
+def test_stage_restore_place_whole_chain(tmp_path, monkeypatch):
+    """換機全程：備份 → 還原 → 放返原位；兩個暫存來源唔可以互相重複打包。"""
+    cfg = _production_like(tmp_path, monkeypatch)
+    ob.cmd_run(cfg=cfg)
+    names = {g["name"] for g in ob.read_state()["last_manifest_groups"]}
+    assert names == {"data/A", "tennis/tennis-db", "system/system"}
+    out = tmp_path / "restore"
+    ob.cmd_restore(out, cfg=cfg)
+    assert (out / "tennis" / "tennis-db" / "tennis_wc.db").is_file()
+    new_home = tmp_path / "new" / "kelvin"
+    new_home.mkdir(parents=True)
+    monkeypatch.setattr(ob, "HOME", new_home)
+    assert ob.place_system(out)["placed"] == 1
+    assert (new_home / ".wongchoi_notify.env").read_text() == "TOKEN=x"
+
+
+def test_interrupted_place_leaves_no_partial_file(tmp_path, monkeypatch):
+    """放到一半死咗，重跑唔可以當半份檔係「已有」而跳過。"""
+    import pytest
+    src = tmp_path / "r" / "system" / "system"
+    (src / "home").mkdir(parents=True)
+    (src / "home" / "a.env").write_text("full")
+    (src / "_manifest.json").write_text('{"home": "/x", "items": {"home": "/x"}}')
+    monkeypatch.setattr(ob, "HOME", tmp_path / "h")
+    copy2 = ob.shutil.copy2
+
+    def dies(_src, dst):
+        Path(dst).write_text("fu")
+        raise OSError("disk full")
+    monkeypatch.setattr(ob.shutil, "copy2", dies)
+    with pytest.raises(OSError):
+        ob.place_system(tmp_path / "r")
+    monkeypatch.setattr(ob.shutil, "copy2", copy2)
+    assert ob.place_system(tmp_path / "r")["placed"] == 1
+    assert (tmp_path / "h" / "a.env").read_text() == "full"
+
+
+def test_unreadable_subdirectory_never_publishes_or_prunes(tmp_path, monkeypatch):
+    """子目錄持續讀唔到：唔出新代、唔清舊代。以前七代之後會連遠端副本一齊刪。"""
+    import pytest
+    src = tmp_path / "src"
+    (src / "A" / "sub").mkdir(parents=True)
+    (src / "A" / "keep.txt").write_text("k")
+    (src / "A" / "keep2.txt").write_text("k")
+    (src / "A" / "sub" / "x.txt").write_text("x")
+    key = tmp_path / "k.key"
+    key.write_text("secret\n")
+    cfg = {"backend": f"local:{tmp_path / 'remote'}", "key_file": str(key)}
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(ob, "_workroot", lambda *a: tmp_path)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    ob.cmd_run(cfg=cfg, sources=[("data", src)])
+    before = sorted(p for p in (tmp_path / "remote").rglob("*") if p.is_file())
+    scandir = os.scandir
+
+    def denied(path="."):
+        if str(path).endswith("/sub"):
+            raise PermissionError(13, "denied", str(path))
+        return scandir(path)
+    monkeypatch.setattr(os, "scandir", denied)
+    monkeypatch.setattr(ob, "KEEP_GENERATIONS", 2)
+    for i in range(3):
+        (src / "A" / "keep.txt").write_text(f"k{i}")
+        with pytest.raises(ob.BackupError, match="讀唔到"):
+            ob.cmd_run(cfg=cfg, sources=[("data", src)])
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert sorted(p for p in (tmp_path / "remote").rglob("*") if p.is_file()) == before
+
+
+def test_deleted_directory_during_scan_is_not_an_error(tmp_path, monkeypatch):
+    """掃描途中真係刪咗嘅資料夾係正常，唔可以攔住備份。"""
+    (tmp_path / "gone").mkdir()
+    (tmp_path / "a").write_text("a")
+    scandir = os.scandir
+
+    def vanish(path="."):
+        if str(path).endswith("/gone"):
+            raise FileNotFoundError(2, "gone", str(path))
+        return scandir(path)
+    monkeypatch.setattr(os, "scandir", vanish)
+    assert [p.name for p in ob._walk(tmp_path)] == ["a"]
