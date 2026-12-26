@@ -276,32 +276,61 @@ def record_days(domain: str, days: Mapping[str, Mapping[str, Any]], *, day: str,
     if since is not None:
         _date(since, "since")
     days = _days(days)
+    return write_row(path, lambda data: (_apply_days(data, domain, days, day=day, since=since, path=path,
+                                                     merge=merge, allow_history_change=allow_history_change), True))
+
+
+# NBA 每日數由 dashboard 由頭重計：已入板嘅日子唔准靜靜改數，未到嘅日子唔預先凍結。
+FROZEN_HISTORY = frozenset({"nba", "nba_featured"})
+
+
+def _apply_days(data, domain, days, *, day, since, path, merge, allow_history_change):
+    entry = data["domains"].get(domain)
+    if merge and entry is not None and "days" not in entry:
+        raise ValueError(f"ROI ledger {path}: {domain} history unavailable")
+    old = (entry or {}).get("days", {})
+    if not merge and not allow_history_change and set(old) - set(days):
+        raise ValueError(f"ROI ledger {path}: {domain} history would lose days")
+    merged = {**old, **days} if merge else dict(days)
+    final_day = max(day, entry["day"]) if entry else day
+    if domain in FROZEN_HISTORY and not allow_history_change:
+        for d in sorted(old):
+            if d <= entry["day"] and merged.get(d) != old[d]:
+                raise ValueError(f"ROI ledger {path}: changed {domain} history: {d}")
+        merged = {k: v for k, v in merged.items() if k <= final_day or k in old}
+    inferred = since is None and (entry is None or entry.get("_since_inferred", False))
+    start = since if since is not None else (None if inferred else (entry or {}).get("since"))
+    upto = {k: v for k, v in merged.items() if (start or "") <= k <= final_day}
+    cumulative = add_rows(upto.values())
+    if (entry and "days" not in entry and not allow_history_change
+            and cumulative["bets"] < entry["cumulative"]["bets"]):
+        raise ValueError(f"ROI ledger {path}: {domain} history would shrink")
+    result = {"day": final_day, "latest": upto.get(final_day, make_row()),
+              "cumulative": cumulative, "since": start or (min(upto) if upto else None),
+              "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "days": dict(sorted(merged.items()))}
+    if inferred:
+        result["_since_inferred"] = True
+    data["domains"][domain] = result
+    return result if day == final_day else {**result, "day": day, "latest": merged.get(day, make_row())}
+
+
+def record_days_batch(entries: Mapping[str, tuple], *, day: str, path: Path | None = None) -> dict:
+    """{domain: (days, since)} 一次過驗證同寫入：任何一條唔過，成塊板都唔郁。"""
+    path = Path(path or ledger_path())
+    _date(day, "day")
+    checked = {}
+    for domain, (rows, since) in entries.items():
+        if domain not in DOMAIN_LABELS:
+            raise ValueError(f"unknown ROI domain: {domain}")
+        if since is not None:
+            _date(since, "since")
+        checked[domain] = (_days(rows), since)
 
     def update(data):
-        entry = data["domains"].get(domain)
-        if merge and entry is not None and "days" not in entry:
-            raise ValueError(f"ROI ledger {path}: {domain} history unavailable")
-        old = (entry or {}).get("days", {})
-        if not merge and not allow_history_change and set(old) - set(days):
-            raise ValueError(f"ROI ledger {path}: {domain} history would lose days")
-        merged = {**old, **days} if merge else dict(days)
-        final_day = max(day, entry["day"]) if entry else day
-        inferred = since is None and (entry is None or entry.get("_since_inferred", False))
-        start = since if since is not None else (None if inferred else (entry or {}).get("since"))
-        upto = {k: v for k, v in merged.items() if (start or "") <= k <= final_day}
-        cumulative = add_rows(upto.values())
-        if (entry and "days" not in entry and not allow_history_change
-                and cumulative["bets"] < entry["cumulative"]["bets"]):
-            raise ValueError(f"ROI ledger {path}: {domain} history would shrink")
-        result = {"day": final_day, "latest": upto.get(final_day, make_row()),
-                  "cumulative": cumulative, "since": start or (min(upto) if upto else None),
-                  "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                  "days": dict(sorted(merged.items()))}
-        if inferred:
-            result["_since_inferred"] = True
-        data["domains"][domain] = result
-        returned = result if day == final_day else {**result, "day": day, "latest": merged.get(day, make_row())}
-        return returned, True
+        return {domain: _apply_days(data, domain, rows, day=day, since=since, path=path,
+                                    merge=False, allow_history_change=False)
+                for domain, (rows, since) in checked.items()}, True
     return write_row(path, update)
 
 

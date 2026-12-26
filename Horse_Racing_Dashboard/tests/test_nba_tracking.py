@@ -1143,3 +1143,30 @@ def test_a_cached_settlement_is_still_verified_every_time(tmp_path, monkeypatch)
     assert _state(build(tmp_path))[0] == 'won'
     monkeypatch.setattr(module, '_verified_settlement', lambda row: False)
     assert _state(build(tmp_path))[0] == 'pending'
+
+
+def test_missing_settlement_file_warns_and_blocks_roi(tmp_path):
+    from nba_daily_auto import nba_combo_roi
+    publication(tmp_path)
+    result = build(tmp_path)
+    assert f'settlement_unavailable:{DAY}' in result['warnings']
+    with pytest.raises(ValueError, match='coverage incomplete'):
+        nba_combo_roi.require_board_coverage(result, DAY)
+
+
+def test_future_missing_settlement_does_not_block_earlier_board(tmp_path):
+    from nba_daily_auto import nba_combo_roi
+    publication(tmp_path); results(tmp_path)
+    (tmp_path / '2026-12-26 NBA Analysis').mkdir()
+    tracking = build(tmp_path)
+    assert 'settlement_unavailable:2026-12-26' in tracking['warnings']
+    nba_combo_roi.require_board_coverage(tracking, DAY)
+
+
+def test_featured_retry_card_can_differ_from_first_publication(tmp_path):
+    """第 6 項重現：Telegram 按重試快照揀到精選，正式帳仍跟第一份（冇精選）。只記錄現況，未改口徑。"""
+    from nba_daily_auto import nba_featured_card
+    _featured(tmp_path, pick=None, name='first')
+    retry = _featured(tmp_path, name='retry', created='2026-11-07T11:00:00+00:00')
+    assert len(nba_featured_card.snapshot_picks(retry)) == 1
+    assert build(tmp_path)['featured_records'] == []

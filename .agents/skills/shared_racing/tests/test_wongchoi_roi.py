@@ -454,6 +454,47 @@ def test_full_update_older_day_does_not_regress(tmp_path):
     assert roi.load(path)['domains']['au']['day'] == '2026-11-06'
 
 
+def test_nba_recorded_history_cannot_change_even_on_older_replay(tmp_path):
+    path = tmp_path / 'board.json'
+    rows = {'2026-12-23': roi.make_row(1, 1, pnl=.9), '2026-12-24': roi.make_row(2, 1, pnl=-.1)}
+    roi.record_days('nba_featured', rows, day='2026-12-24', path=path)
+    before = path.read_bytes()
+    for modified, day in (({**rows, '2026-12-23': roi.make_row(1, 0, pnl=-1)}, '2026-12-24'),
+                          ({**rows, '2026-12-24': roi.make_row(1, 0, pnl=-1)}, '2026-12-23')):
+        with pytest.raises(ValueError, match='changed nba_featured history'):
+            roi.record_days('nba_featured', modified, day=day, path=path)
+        assert path.read_bytes() == before
+    roi.record_days('nba_featured', rows, day='2026-12-23', path=path)   # 原樣補跑照行，唔倒退
+    assert roi.load(path)['domains']['nba_featured']['day'] == '2026-12-24'
+    roi.record_days('nba_featured', {**rows, '2026-12-23': roi.make_row(1)}, day='2026-12-24',
+                    path=path, allow_history_change=True)
+
+
+def test_nba_future_days_not_frozen(tmp_path):
+    path = tmp_path / 'board.json'
+    rows = {'2026-12-24': roi.make_row(1, 1, pnl=1), '2026-12-26': roi.make_row(1)}
+    roi.record_days('nba', rows, day='2026-12-24', path=path)
+    assert set(roi.load(path)['domains']['nba']['days']) == {'2026-12-24'}
+    roi.record_days('nba', {**rows, '2026-12-26': roi.make_row(2, 1, pnl=0)}, day='2026-12-26', path=path)
+    assert roi.load(path)['domains']['nba']['cumulative']['bets'] == 3
+
+
+def test_batch_is_all_or_nothing(tmp_path):
+    path = tmp_path / 'board.json'
+    old, day = '2026-12-24', '2026-12-26'
+    for k in ('nba', 'nba_featured'):
+        roi.record_days(k, {old: roi.make_row(1)}, day=old, path=path)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match='nba_featured'):
+        roi.record_days_batch({'nba': ({old: roi.make_row(1), day: roi.make_row(1)}, None),
+                               'nba_featured': ({day: roi.make_row(1)}, None)}, day=day, path=path)
+    assert path.read_bytes() == before
+    result = roi.record_days_batch({k: ({old: roi.make_row(1), day: roi.make_row(1)}, old)
+                                    for k in ('nba', 'nba_featured')}, day=day, path=path)
+    assert {k: v['cumulative']['bets'] for k, v in result.items()} == {'nba': 2, 'nba_featured': 2}
+    assert roi.load(path)['domains']['nba_featured']['day'] == day
+
+
 def test_recovery_rejects_incomplete_row(tmp_path):
     path = tmp_path / 'board.json'
     roi.record_days('nba', {'2026-11-05': roi.make_row(1)}, day='2026-11-05', path=path)

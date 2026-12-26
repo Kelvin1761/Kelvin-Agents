@@ -2245,12 +2245,14 @@ def _record_roi_board(target_date: str, log: RunLog) -> bool:
         tracking = export_tracking(PROJECT_ROOT, cards_only=True)
         log.step("bet_tracking", str(tracking.get("status")), records=len(tracking.get("records") or []))
         nba_combo_roi.require_board_coverage(tracking, target_date)
-        entry = wongchoi_roi.record_days("nba", nba_combo_roi.tracking_days(tracking), day=target_date,
-                                         since=tracking.get("inception_date"))
         # 大細盤精選 paper bets get their own board line; never mixed into the SGM line.
-        featured = wongchoi_roi.record_days(
-            "nba_featured", nba_combo_roi.tracking_days({"records": tracking.get("featured_records") or []}),
-            day=target_date, since=FEATURED_START_DATE)
+        # Both lines are written in one transaction so a rejected line cannot leave the other half-updated.
+        entries = wongchoi_roi.record_days_batch({
+            "nba": (nba_combo_roi.tracking_days(tracking), tracking.get("inception_date")),
+            "nba_featured": (nba_combo_roi.tracking_days({"records": tracking.get("featured_records") or []}),
+                             FEATURED_START_DATE),
+        }, day=target_date)
+        entry, featured = entries["nba"], entries["nba_featured"]
         return bool((entry.get("latest") or {}).get("bets") or (featured.get("latest") or {}).get("bets"))
     except Exception as exc:  # noqa: BLE001 — a reporting add-on must not fail postgame
         log.step("bet_tracking", "failed", error=f"{type(exc).__name__}: {exc}")
