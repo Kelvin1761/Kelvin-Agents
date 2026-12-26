@@ -622,7 +622,7 @@ def test_dashboard_holds_publication_lock_from_live_read_through_verify(snapshot
     assert S.step_dashboard(log, folders(tmp_path, 'Alpha'), [],
                             isolate_failures=True, recover_unpublished=False)
     assert {name for name, _ in seen} == {'download_live_snapshot', 'run_cmd', 'deploy_dashboard', 'verify_live'}
-    assert all(held == '1' for _, held in seen)
+    assert all(held and held.isdigit() for _, held in seen)  # 值係繼承落去嘅鎖 fd 號碼
     assert '_WC_DASHBOARD_PUBLICATION_LOCK_HELD' not in os.environ
 
 

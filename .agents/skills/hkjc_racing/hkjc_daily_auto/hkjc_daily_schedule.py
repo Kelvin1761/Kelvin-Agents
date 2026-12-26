@@ -64,7 +64,7 @@ from shared_wong_choi.contracts import Domain  # noqa: E402
 sys.path.insert(0, str(PROJECT_ROOT / ".agents/skills/shared_racing/race_reflector/scripts"))
 import hkjc_publication_receipt as publication  # noqa: E402
 from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES, bounded_regular_read  # noqa: E402
-from shared_wong_choi.dashboard_publish_lock import publication_lock  # noqa: E402
+from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
     record_settlement_for_event,
@@ -350,6 +350,7 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
             stderr=subprocess.STDOUT,
             timeout=timeout,
             check=False,
+            pass_fds=inherited_fds(),  # 持發佈鎖時 deploy.sh 要繼承同一個鎖 fd
         )
     except subprocess.TimeoutExpired as exc:
         output = exc.stdout or ""

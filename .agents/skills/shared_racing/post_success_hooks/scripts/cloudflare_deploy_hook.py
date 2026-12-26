@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from datetime import datetime
 from dataclasses import dataclass
@@ -17,7 +19,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 sys.path.insert(0, str(PROJECT_ROOT / ".agents/skills"))
-from shared_wong_choi.dashboard_publish_lock import publication_lock  # noqa: E402
+from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock  # noqa: E402
 
 DEPLOY_SCRIPT = PROJECT_ROOT / "deploy.sh"
 DASHBOARD_ROOT = PROJECT_ROOT / "Horse_Racing_Dashboard"
@@ -29,6 +31,7 @@ BATCH_MODE_ENV = "WC_POST_SUCCESS_DEPLOY_MODE"
 TIMEOUT_ENV = "WC_POST_SUCCESS_DEPLOY_TIMEOUT_SEC"
 DEFAULT_TIMEOUT_SEC = 1800
 QUEUE_PATH = PROJECT_ROOT / "_temporary_files" / "post_success_deploy_queue.json"
+GROUP_EXIT_GRACE_SEC = 10  # 逾時後每個訊號（TERM、KILL）等程序組退出嘅時間
 
 
 @dataclass(frozen=True)
@@ -95,17 +98,14 @@ def _deploy_mode() -> str:
 
 
 def queue_post_success_deploy(*, source: str, target_dir: Path | None = None) -> None:
-    queue = _read_queue()
+    # 入隊只加唔改：同一場再入隊都照加一行，唔去郁舊嗰行。
     entry = {
         "source": source,
         "target_dir": str(target_dir) if target_dir else "",
         "queued_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
-    key = (entry["source"], entry["target_dir"])
-    existing = {(item.get("source", ""), item.get("target_dir", "")) for item in queue}
-    if key not in existing:
-        queue.append(entry)
-    _write_queue(queue)
+    with _queue_locked():
+        _write_queue(_read_queue() + [entry])
 
 
 def flush_post_success_cloudflare_deploy(*, source: str = "batch", allow_failure: bool = True) -> bool:
@@ -113,7 +113,8 @@ def flush_post_success_cloudflare_deploy(*, source: str = "batch", allow_failure
 
 
 def _flush_result(*, source: str, allow_failure: bool) -> DeployResult:
-    queue = _read_queue()
+    with _queue_locked():
+        queue = _read_queue()
     if not queue:
         print("📦 Cloudflare deploy queue empty; nothing to flush")
         return DeployResult(False, "queue empty")
@@ -167,6 +168,11 @@ def _run_deploy(
         raise FileNotFoundError(message)
 
     timeout_sec = _deploy_timeout_seconds()
+    # 開始發佈嗰刻讀到嘅隊列；成功之後只清走呢一段。
+    started_queue: list[dict[str, str]] = []
+    if clear_queue_on_success:
+        with _queue_locked():
+            started_queue = _read_queue()
     target_hint = f" [{target_dir}]" if target_dir else ""
     print("=" * 68)
     print(f"☁️ Post-Success Cloudflare Deploy — {source}{target_hint}")
@@ -194,14 +200,7 @@ def _run_deploy(
         print(f"📦 Merged fresh meeting into deploy snapshot: {snapshot}")
 
     try:
-        result = subprocess.run(
-            [str(DEPLOY_SCRIPT)],
-            cwd=PROJECT_ROOT,
-            text=True,
-            capture_output=True,
-            timeout=timeout_sec,
-            env=deploy_env,
-        )
+        result = _run_group([str(DEPLOY_SCRIPT)], timeout=timeout_sec, cwd=PROJECT_ROOT, env=deploy_env)
     except subprocess.TimeoutExpired as exc:
         partial = []
         for stream in (exc.stdout, exc.stderr):
@@ -223,7 +222,7 @@ def _run_deploy(
         print(output, end="" if output.endswith("\n") else "\n")
     if result.returncode == 0:
         if clear_queue_on_success:
-            _clear_queue()
+            _drop_published(started_queue)
         print(f"✅ Cloudflare deploy finished for {source}")
         return DeployResult(True, "deployed")
 
@@ -294,23 +293,86 @@ def _build_target_snapshot(target_dir: Path | None, *, scored: bool | None = Non
         return None
 
 
+def _run_group(command: list[str], *, timeout: int, **kwargs) -> subprocess.CompletedProcess:
+    """deploy.sh 自成一個程序組，繼承發佈鎖 fd。逾時就 TERM→KILL 成組，
+    確認組入面冇晒程序先拋 TimeoutExpired（之後先會放鎖）；確認唔到就拋 RuntimeError。"""
+    proc = subprocess.Popen(command, start_new_session=True, pass_fds=inherited_fds(), text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(command, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        pass
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        deadline = time.monotonic() + GROUP_EXIT_GRACE_SEC
+        while _group_alive(proc.pid) and time.monotonic() < deadline:
+            proc.poll()  # 收咗直屬子程序，唔好留低殭屍令組睇落仲生存
+            time.sleep(0.2)
+        if not _group_alive(proc.pid):
+            break
+    else:
+        raise RuntimeError(f"deploy.sh 程序組 {proc.pid} SIGKILL 之後仍然未退出；唔當逾時已處理")
+    try:
+        out, err = proc.communicate(timeout=GROUP_EXIT_GRACE_SEC)
+    except subprocess.TimeoutExpired:  # 組外有程序仲揸住輸出管道：唔等，照報逾時
+        out, err = "", ""
+    raise subprocess.TimeoutExpired(command, timeout, output=out, stderr=err)
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:      # macOS：組入面只剩未回收嘅殭屍；未確認走清，繼續等
+        return True
+    return True
+
+
+@contextmanager
+def _queue_locked():
+    """隊列讀改寫一律喺呢把短鎖入面做；同發佈鎖分開，入隊唔使等發佈完。"""
+    QUEUE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with QUEUE_PATH.with_name(QUEUE_PATH.name + ".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def _read_queue() -> list[dict[str, str]]:
+    # 讀唔到或者壞咗就拋錯：當空隊列再寫返落去會靜靜食咗啲要求。
     if not QUEUE_PATH.exists():
         return []
-    try:
-        data = json.loads(QUEUE_PATH.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return []
-    return data if isinstance(data, list) else []
+    data = json.loads(QUEUE_PATH.read_text(encoding="utf-8"))
+    if not isinstance(data, list):
+        raise ValueError(f"Cloudflare deploy queue 唔係 list：{QUEUE_PATH}")
+    return data
 
 
 def _write_queue(queue: list[dict[str, str]]) -> None:
-    QUEUE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    QUEUE_PATH.write_text(json.dumps(queue, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not queue:
+        QUEUE_PATH.unlink(missing_ok=True)
+        return
+    tmp = QUEUE_PATH.with_name(QUEUE_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(queue, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, QUEUE_PATH)
+
+
+def _drop_published(started: list[dict[str, str]]) -> None:
+    """只清走開始發佈嗰刻讀到嘅前段；之後先入隊嘅（包括同一場再入隊）全部保留。"""
+    with _queue_locked():
+        current = _read_queue()
+        if current[:len(started)] != started:
+            print("⚠️ 發佈期間隊列前段俾人改過（例如 --clear-batch）；今次唔清隊列，下次 flush 會再發佈",
+                  file=sys.stderr)
+            return
+        _write_queue(current[len(started):])
 
 
 def _clear_queue() -> None:
-    QUEUE_PATH.unlink(missing_ok=True)
+    with _queue_locked():
+        _write_queue([])
 
 
 def _deploy_timeout_seconds() -> int:

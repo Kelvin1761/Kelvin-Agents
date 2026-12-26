@@ -87,7 +87,7 @@ if str(SHARED_RACING_SCRIPTS) not in sys.path:
 from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
-from shared_wong_choi.dashboard_publish_lock import publication_lock, serialized_publication  # noqa: E402
+from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock, serialized_publication  # noqa: E402
 from shared_wong_choi.dashboard_payload_digest import dashboard_digest, payload_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
@@ -749,6 +749,7 @@ def run_cmd(cmd: list[str], *, cwd: Path | None = None, timeout: int = 3600,
                               env=merged, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=timeout,
                               check=False,
+                              pass_fds=inherited_fds(),  # 持發佈鎖時 deploy.sh 要繼承同一個鎖 fd
                               # ⚠️ 一定要 errors="replace"。`text=True` 係嚴格
                               # UTF-8，而 `stderr=STDOUT` 把兩條 stream 合併 ——
                               # 兩個寫入者交錯就可以把一個多位元組字元切開，
