@@ -4,9 +4,10 @@
 set -euo pipefail
 SRC=$1 OLD=$2 W=$3 PY=${4:-python3} HERE=$(cd "$(dirname "$0")" && pwd)
 export PYTHONDONTWRITEBYTECODE=1
+mkdir -p "$W"
 "$PY" "$HERE/deep.py" --quality "$SRC" $(seq 2011 2026) | tee "$W/quality.txt"      # 逐季壞座標報告
 for y in $(seq 2012 2026); do                                                       # 2013 季要用 2012 做上一季，2012 嘅期望表要 2011
-  [ -s "$W/agg/pair.$y.parquet" ] || "$PY" "$HERE/deep.py" "$SRC" "$W/agg" "$y"
+  "$PY" "$HERE/deep.py" "$SRC" "$W/agg" "$y"
 done
 for y in $(seq 2013 2026); do "$PY" "$HERE/deepfeat.py" "$W/agg" "$OLD" "$W/table" "$y"; done
 for y in 2014 2020 2026; do                                                         # 每季抽季頭、季中、季尾

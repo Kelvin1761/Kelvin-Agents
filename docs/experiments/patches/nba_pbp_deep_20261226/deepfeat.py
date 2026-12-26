@@ -67,6 +67,19 @@ def with_star(a, pairs, prior):
     return m.assign(off_fga=m.fga - m.on_fga, off_ast=m.ast - m.on_ast)
 
 
+def validate_pairs(a, pairs):
+    if set(a.game_id) != set(pairs.game_id) or pairs.duplicated(['game_id', 'player_id', 'mate_id']).any():
+        raise ValueError('配搭場次遺失或者重複')
+    rev = pairs.rename(columns={'player_id': 'mate_id', 'mate_id': 'player_id', 'sec': 'reverse_sec'})
+    check = pairs.merge(rev[['game_id', 'player_id', 'mate_id', 'reverse_sec']], on=['game_id', 'player_id', 'mate_id'], how='left')
+    if check.reverse_sec.isna().any() or not np.allclose(check.sec, check.reverse_sec):
+        raise ValueError('配搭同場秒數唔對稱')
+    totals = pairs.groupby(['game_id', 'player_id'])[['sec', 'fga', 'ast']].sum()
+    expected = a.set_index(['game_id', 'player_id'])[['min', 'fga', 'ast']] * 4
+    if not np.allclose(totals.reindex(expected.index, fill_value=0).to_numpy(), expected.to_numpy()):
+        raise ValueError('配搭同場秒數、出手或助攻唔完整')
+
+
 def off_change(m, prior):
     """嗰個隊友離場時每分鐘出手／助攻 減 在場時。"""
     m = order(m, 'player_id')
@@ -140,7 +153,9 @@ def build(a, pairs, prior_season, rows, cut=None):
 
 def load(agg, y):
     a = pd.concat([pd.read_parquet(agg / f'deep.{k}.parquet').assign(yr=k) for k in (y - 1, y)], ignore_index=True)
-    return a, pd.concat([pd.read_parquet(agg / f'pair.{k}.parquet') for k in (y - 1, y)], ignore_index=True)
+    pairs = pd.concat([pd.read_parquet(agg / f'pair.{k}.parquet') for k in (y - 1, y)], ignore_index=True)
+    validate_pairs(a, pairs)
+    return a, pairs
 
 
 if __name__ == '__main__':

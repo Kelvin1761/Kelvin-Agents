@@ -17,6 +17,11 @@ def check(g, smoke=False):
         raise SystemExit('唔齊五季四項每個球員場次，唔判')
     if pd.to_datetime(g.date).isna().any():
         raise SystemExit('日期有空，唔判')
+    grouped = g.groupby(['game_id', 'player_id'], dropna=False)
+    if (g[['game_id', 'player_id']].isna().any().any() or
+            not grouped.stat.agg(lambda x: set(x) == set(STATS) and len(x) == len(STATS)).all() or
+            (grouped[['date', 'season', 'MIN', 'em', *['em_' + n for n in ARMS]]].nunique(dropna=False) != 1).any().any()):
+        raise SystemExit('球員場次四項或者共用資料唔一致，唔判')
     p = g[[c for c in need if c[0] == 'p']].to_numpy()
     if p.min() < -1e-6 or p.max() > 1 + 1e-6:
         raise SystemExit('機率越界，唔判')

@@ -39,7 +39,9 @@ def clean(d):
 def read_season(src, y):
     d = clean(pd.read_parquet(Path(src) / f'pbp/play_by_play_{y}.parquet', columns=COLS))
     b = pd.read_parquet(Path(src) / f'player/player_box_{y}.parquet', columns=BOX)
-    b = b[(b.minutes.fillna(0) > 0) & (b.team_id <= CLUBS) & allowed(b.game_date)].drop_duplicates(['game_id', 'athlete_id'])
+    active = pd.concat([d[['game_id', c]].rename(columns={c: 'athlete_id'}) for c in IDS if c != 'team_id']).drop_duplicates()
+    b = b.merge(active.assign(_active=True), on=['game_id', 'athlete_id'], how='left')
+    b = b[((b.minutes.fillna(0) > 0) | b._active.fillna(False) | b.starter.fillna(False)) & (b.team_id <= CLUBS) & allowed(b.game_date)].drop_duplicates(['game_id', 'athlete_id'])
     return d, b
 
 
@@ -51,7 +53,7 @@ def shots(d):
     dist = f.shot_distance.where(f.shot_distance.between(0, 94))
     f['bad'] = dist.isna() | ((dist == 0) & (f.shot_family == 'jump_shot'))
     far = (dist >= 24) | ((dist >= 22) & f.coordinate_y.abs().between(22, 25))                 # 座標壞值（正負 2 億）過唔到 between
-    says3 = text.str.contains('three point|3-pt|3pt', case=False) | (f.score_value == 3)
+    says3 = (f.score_value == 3) | (~f.is_made_shot & text.str.contains('three point|3-pt|3pt', case=False))
     says2 = ~says3 & (f.is_made_shot | text.str.contains('two point', case=False))
     f['three'] = says3 | (~says2 & far)
     f['kind'] = np.select([f.is_putback | f.is_tip | (f.shot_family == 'tip'), f.is_pullup | f.is_step_back | f.is_fadeaway | f.is_turnaround,
@@ -127,8 +129,10 @@ def replay(rows, team, starters, home):
                         start.append(a)
         on = {}
         for t in prev:
-            mine = [a for a in start if team[a] == t][:5]
+            mine = [a for a in start if team[a] == t]
             on[t] = set(mine + [a for a in prev[t] if a not in mine and a not in came][:5 - len(mine)])
+            if len(on[t]) != 5 or len(mine) > 5:
+                raise ValueError(f'第 {per} 節開節陣容唔足五人')
             sitting -= on[t]
         if per > 2:
             sitting = set()
@@ -142,6 +146,8 @@ def replay(rows, team, starters, home):
             at = (per - 1) * 720 + L - clock
             if x['is_substitution']:
                 o, i = x['sub_out_player_id'], x['sub_in_player_id']
+                if o not in team or i not in team or team[o] != team[i] or o not in on[team[o]] or i in on[team[i]]:
+                    raise ValueError(f'第 {per} 節換人記錄同陣容衝突: {o} -> {i}')
                 if o in team:
                     on[team[o]].discard(o)
                     if per <= 2 and fouls[o] > per and at - last[o] <= QUICK:   # 第一節兩犯、第二節三犯
@@ -154,7 +160,11 @@ def replay(rows, team, starters, home):
                     if a in team:
                         S[a]['pf'] += 1; fouls[a] += 1; last[a] = at
             p = x['shooter_player_id'] or x['athlete_id_1']
+            if x['is_field_goal'] and (p not in team or (x['assist_player_id'] and x['assist_player_id'] not in team)):
+                raise ValueError(f'第 {per} 節出手或助攻球員唔喺名單: {p}, {x["assist_player_id"]}')
             if x['is_field_goal'] and p in team:
+                if p not in on[team[p]] or (x['is_made_shot'] and x['assist_player_id'] in team and x['assist_player_id'] not in on[team[p]]):
+                    raise ValueError(f'第 {per} 節出手或助攻球員唔在場')
                 q, made = S[p], x['is_made_shot']
                 count(p, 'fga', 1)
                 q['load'] += 1; q['made'] += made; q['pts'] += x['pts']; q['xp'] += x['xp']; q['three'] += x['three']

@@ -126,7 +126,7 @@ def test_期望表只睇上一季():
 def test_全明星賽唔入往績(tmp_path, monkeypatch):
     d = pd.DataFrame([{**BASE, 'team_id': t} for t in (0, 30, 31, 111353)])
     assert deep.clean(d).team_id.tolist() == [0, 30]
-    box = pd.DataFrame([dict(game_id=1, athlete_id=t, team_id=t, minutes=20., game_date='2024-02-18') for t in (30, 31)])
+    box = pd.DataFrame([dict(game_id=1, athlete_id=t, team_id=t, minutes=20., starter=False, game_date='2024-02-18') for t in (30, 31)])
     monkeypatch.setattr(deep.pd, 'read_parquet', lambda path, columns: box if 'player_box' in str(path) else d)
     assert deep.read_season(tmp_path, 2024)[1].team_id.tolist() == [30]
 
@@ -287,3 +287,65 @@ def test_唔齊就唔判():
     for bad in (g, pd.concat([g, g[:1]]), g.assign(p0_rot=np.nan), g.assign(p1_mate=1.5)):
         with pytest.raises(SystemExit):
             judge5.check(bad, smoke=bad is not g)
+
+
+def test_入球得分優先於文字():
+    s = deep.shots(frame([dict(shot_distance=25., is_made_shot=True, score_value=2, text='makes three point jumper')]))
+    assert not s.three.iloc[0] and s.pts.iloc[0] == 2
+
+
+def test_換人衝突必須拒絕():
+    with pytest.raises(ValueError):
+        play([sub(1, 600, 1, 6), sub(1, 500, 1, 6), ev(1, 0)])
+
+
+def test_判決同一球員場次四項一致():
+    g = preds({}, days=2)
+    g.loc[g.index[0], 'player_id'] = 999
+    with pytest.raises(SystemExit):
+        judge5.check(g, smoke=True)
+
+
+def test_校準失敗唔可用參數():
+    import ast
+    from types import SimpleNamespace
+    path = HERE / 'train_d.py'
+    node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'calibrate')
+    scope = {'np': np, 'minimize': lambda *a, **k: SimpleNamespace(success=False, x=np.array([0., 1., 1.5, .3]), fun=1., message='failed')}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), 'exec'), scope)
+    with pytest.raises(ValueError):
+        scope['calibrate'](np.array([1]), np.array([1.]))
+
+
+def test_官方零分鐘但逐球有上陣仍保留(tmp_path, monkeypatch):
+    d = pd.DataFrame([{**BASE, 'game_id': 1, 'team_id': 1, 'sub_in_player_id': 6}])
+    b = pd.DataFrame([dict(game_id=1, athlete_id=p, team_id=1, minutes=0., starter=False, game_date='2024-01-10') for p in (6, 7)])
+    monkeypatch.setattr(deep.pd, 'read_parquet', lambda path, columns: b if 'player_box' in str(path) else d)
+    assert deep.read_season(tmp_path, 2024)[1].athlete_id.tolist() == [6]
+
+
+def test_判決共用分鐘必須一致():
+    g = preds({}, days=2)
+    g.loc[g.index[0], 'em_rot'] += 1
+    with pytest.raises(SystemExit):
+        judge5.check(g, smoke=True)
+
+
+def test_名單外出手或助攻必須拒絕():
+    for event in (shot(1, 700, 77), shot(1, 700, 1, True, assist=77)):
+        with pytest.raises(ValueError):
+            play([event, ev(1, 0)])
+
+
+def test_配搭出手助攻同場次完整性():
+    S, pairs, _ = play([shot(1, 700, 1, True, assist=2), ev(1, 0)])
+    a = pd.DataFrame([dict(game_id=1, player_id=p, **q) for p, q in S.items()])
+    pp = pd.DataFrame([dict(game_id=1, player_id=p, mate_id=m, sec=v[0], fga=v[1], ast=v[2]) for (p, m), v in pairs.items()])
+    deepfeat.validate_pairs(a, pp)
+    for col, player in [('fga', 1), ('ast', 2)]:
+        bad = pp.copy()
+        bad.loc[bad.player_id == player, col] = 0
+        with pytest.raises(ValueError):
+            deepfeat.validate_pairs(a, bad)
+    with pytest.raises(ValueError):
+        deepfeat.validate_pairs(a, pp.iloc[0:0])

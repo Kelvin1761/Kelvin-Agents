@@ -69,7 +69,10 @@ def calibrate(yv, mu, single=True):
         m = np.exp(q[0] + q[1] * lm)
         k = np.exp(np.clip(q[2] + q[3] * np.log(m), -3, 7))
         return -nbinom.logpmf(yv, k, k / (k + m)).mean() + 1e-4 * (q[3] ** 2)
-    return minimize(nll, [0., 1., 1.5, .3], method='Nelder-Mead', options=dict(maxiter=1500, xatol=1e-4, fatol=1e-7)).x
+    result = minimize(nll, [0., 1., 1.5, .3], method='Nelder-Mead', options=dict(maxiter=1500, xatol=1e-4, fatol=1e-7))
+    if not result.success or not np.isfinite(result.x).all() or not np.isfinite(result.fun):
+        raise ValueError(f'校準失敗: {result.message}')
+    return result.x
 
 
 def apply(q, mu):
