@@ -97,7 +97,23 @@ def _make_au_meeting(base: Path, day: str = "2026-12-23", venue: str = "Randwick
     return meeting
 
 
+def test_fixture_uses_safe_script_path_even_when_workspace_contains_token(tmp_path, monkeypatch):
+    """I218：工作區名有「token」都唔影響測試；上傳守門本身照擋。"""
+    blocked = tmp_path / "ui-tokens" / "cloud.py"
+    blocked.parent.mkdir()
+    blocked.write_bytes(paper.CLOUD.read_bytes())
+    monkeypatch.setattr(paper, "CLOUD", blocked)
+    with pytest.raises(ValueError):
+        colab_job.validate_file(blocked)
+    _make_frozen_env(tmp_path, monkeypatch)
+    colab_job.validate_file(paper.CLOUD)
+
+
 def _make_frozen_env(tmp_path: Path, monkeypatch):
+    # I218：用 tmp 固定路徑嘅副本，唔受工作資料夾名影響
+    cloud = tmp_path / "cloud.py"
+    cloud.write_bytes(paper.CLOUD.read_bytes())
+    monkeypatch.setattr(paper, "CLOUD", cloud)
     train_dir = tmp_path / "train"
     train_dir.mkdir(parents=True, exist_ok=True)
     cols = feat.feature_columns(MATRIX_KEYS, FEATURE_KEYS)
