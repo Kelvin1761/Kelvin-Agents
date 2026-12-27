@@ -175,12 +175,13 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
                 "start_time_utc": c.start_time_utc, "odds": c.odds, "edge": c.edge, "ev": c.ev,
                 "model_prob": c.model_prob, "featured_at": featured._iso(now),
             }
-            conn.execute(
+            cur = conn.execute(
                 f"INSERT OR IGNORE INTO featured_shadow_picks ({', '.join(row)}) "
                 f"VALUES ({', '.join('?' for _ in row)})",
                 tuple(row.values()),
             )
-            rows.append(row)
+            if cur.rowcount == 1:  # 被 UNIQUE(arm, match_id／prop_id) 擋咗嘅唔算新增
+                rows.append(row)
         added[arm.name] = rows
         conn.execute("INSERT OR IGNORE INTO featured_shadow_runs (arm, match_date, run_label, run_id, ran_at) "
                      "VALUES (?,?,?,?,?)", (arm.name, match_date, run_label, run_id, featured._iso(now)))

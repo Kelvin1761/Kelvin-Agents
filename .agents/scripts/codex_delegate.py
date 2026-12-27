@@ -22,7 +22,7 @@ Kelvin 2026-11-24：佢自己唔再點用 Codex，全部交畀 Claude 決定幾�
 
 分工（Kelvin 2026-11-25；12-01 改）：Opus 總指揮；Terra（＋Claude Sonnet／Haiku subagent）做日常；Astra 把關同做設計難題；Sol 後備。
 Hydrogen 只留畀自動化（覆盤寫手、自動維修診斷），route 唔再派日常（Kelvin 2026-12-01）。
-Codex 每週額度預算：Terra 45pp、Sol 10pp、Astra 35pp（review＋design＋deep 共用），其餘預留。
+Codex 每週額度預算：Terra 45pp、Sol 10pp；Astra 冇每週上限（Kelvin 2026-12-27），只受停派線管。
 每次 Codex run 記低前後 7 日窗讀數，重疊期間按時間分攤；超預算嗰個系列唔准派（`--force` 可越過，喺 `--title` 寫原因）。
 
 Gemini 經 Antigravity CLI（`agy`，Kelvin 嘅 Google 訂閱；舊 Gemini CLI 2026-11-25 已唔再支援個人用戶）。
@@ -73,7 +73,7 @@ ROLES: dict[str, tuple[str, str, str]] = {
     "design": ("astra", "high", "read-only"),
 }
 # Codex 每週額度預算（7 日窗 pp，按模型系列；Luna 唔計）
-FAMILY_BUDGET_PP = {"terra": 45.0, "sol": 10.0, "astra": 35.0}
+FAMILY_BUDGET_PP = {"terra": 45.0, "sol": 10.0}  # Astra 冇每週上限（Kelvin 2026-12-27）；95% 停派線照守
 # 冇 models_cache.json 嗰陣嘅後備（2026-11-24 嘅最新）
 FALLBACK_MODELS = {"terra": "gpt-6.1-terra", "sol": "gpt-6.2-sol",
                    "luna": "gpt-6-luna", "astra": "gpt-6.2-astra"}

@@ -67,7 +67,7 @@ python3 .agents/scripts/codex_delegate.py route --orchestrator gemini
 | **analyze** | Codex Terra 最新（唯讀） | 安全分析不可信數據（自學覆盤、調查、維修診斷，預算 45pp/週） | 改任何檔案 |
 | **review** | Codex Astra 最新（high、唯讀） | **B 級首選把關**：leakage、實驗結論、diff | 代判 KEEP／REJECT |
 | **review_sol** | Codex Sol 最新（high、唯讀） | B 級覆核次選（10pp/週） | 代判 KEEP／REJECT |
-| **design / deep** | Codex Astra 最新（唯讀） | C 級架構／實驗設計、難題、真分歧終審（與 review 共 35pp/週） | 日常細工 |
+| **design / deep** | Codex Astra 最新（唯讀） | C 級架構／實驗設計、難題、真分歧終審 | 日常細工 |
 | **quick / chore** (Codex) | Codex Luna 最新 | 唯讀／簡單機械改動（Gemini 停派時自動兜底） | 複雜邏輯 |
 | **compute** | Google Colab CLI (`colab`) | 200 CU/月：重型回測、消融、ML 訓練、Blender 無頭 GPU 渲染、Plan B-2 開源 LLM（用 `colab run` 跑完即停；高級卡經常 503 要排隊，預設 T4；14B 4-bit 喺 T4 跑） | 長開閒置 VM 燒 CU |
 

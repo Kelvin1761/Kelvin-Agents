@@ -817,41 +817,15 @@ from .visitor import is_foreign, unobserved_trackwork
 
 
 def _foreign_tag(horse: dict, arm: dict | None = None) -> list[dict]:
-    """外隊馬（Kelvin 2026-11-14 決定 4）：冇本地往績嘅維度用中性 60 —— 標明，唔當差。純顯示，唔郁分。"""
-    from .foreign_shadow import is_visitor
-    hk_standard = bool(((horse.get("python_auto") or {}).get("foreign_live") or {}).get("hk_standard"))
-    if not is_visitor(horse) and not hk_standard:
+    """外隊馬／零港績自購馬：一個 chip 講明資料不足（D20，EXP-20261227-06）。純顯示，唔郁分。"""
+    from .foreign_scored import is_zero_hk_pp
+    if not is_foreign(horse) and not is_zero_hk_pp(horse):
         return []
-    info = horse.get("foreign_assessment") or {}
-    components = info.get("components") or {}
-    def fmt(value):
-        return "冇數據" if value is None else f"{value:.1f}"
-    score = fmt(info.get("score")) if info.get("score") is not None else "資料不足"
-    detail = info.get("people_detail") or {}
-    people = "、".join(f"{label} {fmt((detail.get(key) or {}).get('score'))}（{(detail.get(key) or {}).get('starts', 0)}次）" for key, label in (("jockey", "騎師"), ("trainer", "練馬師")))
-    classes = "、".join(str(x or "未知") for x in info.get("overseas_classes", [])) or "冇數據"
-    performance = info.get("performance_rating")
-    performance_text = str(performance) if performance is not None else "冇數據"
-    performance_score = fmt(components.get("performance_rating"))
-    assessment = _tag("foreign_assessment", "外隊馬評估（未入分）", "note",
-        why=f"shadow：{score}；評分差分：{fmt(components.get('rating'))}；表現評分（近 3 仗最高）：{performance_text} → {performance_score}；海外近績：{fmt(components.get('overseas_form'))}；海外級別：{classes}；騎練國際賽入三率%（唔計入 shadow）：{fmt(components.get('people'))}（{people}）；未入分；樣本細，只供參考。")
-    if arm and arm.get('neutral_rank') is not None and arm.get('replaced_dimensions'):
-        # 2026-12-12（Kelvin）：外隊馬當普通香港馬，用海外往績逐維度入分；實驗性上線，forward 追蹤。
-        names = {'stability': '穩定性', 'form_line': '賽績線', 'sectional': '段速', 'distance_fit': '同程表現',
-                 'trainer_signal': '騎練'}
-        dims = info.get('dimensions') or {}
-        parts = [f"{names.get(k, k)} {float((dims.get(k) or {}).get('score', 60)):.0f}（{(dims.get(k) or {}).get('text', '')}）"
-                 for k in arm['replaced_dimensions']]
-        switched = ((horse.get('python_auto') or {}).get('foreign_live') or {}).get('switched_from_debut')
-        assessment['label'] = '外隊馬：試上線・forward 監察中' if hk_standard else '外隊馬：海外往績入分（實驗性）'
-        assessment['scored'] = True
-        assessment['why'] = (('香港標準計法；段速中性、賽績線用級別；試上線・forward 監察中；' if hk_standard else '') + ('唔當初出馬，用普通馬權重；' if switched else '') + '；'.join(parts)) + \
-            f"。第 {arm['official_rank']} 名（用中性分做法係第 {arm['neutral_rank']} 名）。未證實改善，forward 追蹤中；海外賠率唔入模型。"
-    if arm and arm.get('neutral_rank') is not None and arm.get('score') is not None and not arm.get('replaced_dimensions'):
-        assessment['why'] += ' 冇中性維度可換。'
-    if arm and arm.get('arm_rank') is not None and arm.get('official_rank') is not None:
-        assessment['why'] += f" 試計分第 {arm['arm_rank']} 名（正式第 {arm['official_rank']} 名）"
-    return [assessment]
+    rank = (arm or {}).get("paper_rank")
+    paper = (f"紙上海外往績做法會排第 {rank} 名（同一階段中性做法第 {arm['neutral_rank']} 名）。" if rank
+             else "今場冇紙上海外往績名次。")
+    return [_tag("foreign_assessment", "外隊馬・資料不足，排名參考性低", "note",
+                 why=f"冇香港往績嘅維度用中性分。自購馬嘅近績分仍會計海外賽績。{paper}海外往績逐維度計分暫時幫倒忙（52 匹，名次平均差多約 0.8 位），所以未入分；樣本細。")]
 
 
 def _trial_tag(auto: dict) -> list[dict]:
@@ -1080,11 +1054,9 @@ def horse_tags(no: str, horse: dict, auto: dict, *, runs: list[dict], meta: dict
     fix_flags = horse.get("fix_flags") or {}
     fix_tags = [
         _tag(key, label, "note", scored=True,
-             why=("12-13 bug 修正；dev 期無法量度（EXP-20261216-11）；forward 監察中"
-                  if key == "foreign_starts_fixed" else
-                  "12-13 bug 修正；dev 回放中性（EXP-20261216-11）；forward 監察中。此修正影響呢匹馬嘅輸入。"))
-        for key, label in (("samedist_fixed", "同程修正・試上線"),
-                           ("foreign_starts_fixed", "外隊馬港績修正・試上線"))
+             why="12-13 bug 修正；dev 回放中性（EXP-20261216-11）；forward 監察中。此修正影響呢匹馬嘅輸入。")
+        # foreign_starts_fixed 由 D20 起只影響紙上版：唔再出「試上線」chip，旗照記畀 forward 用
+        for key, label in (("samedist_fixed", "同程修正・試上線"),)
         if fix_flags.get(key)
     ]
     special = fix_tags + _trainer_tags(auto) + _jockey_change_tag(horse, auto, runs) + _first_ride_tag(horse) + _distance_venue_tags(horse, auto, runs, meta) + _distance_move_tags(auto)

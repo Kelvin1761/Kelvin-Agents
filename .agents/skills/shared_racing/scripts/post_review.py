@@ -711,10 +711,23 @@ def _atomic(path: Path, text: str) -> None:
 
 def health(today: str | None = None, *, now: datetime | None = None) -> tuple[bool, list[str]]:
     """健康.sh 用：最近一個已完賽賽日（尋日或之前）有冇覆盤；最新覆盤核數有冇缺。未開始過 = 提示唔當錯。"""
+    explicit_today = today is not None
     today = today or Date.today().isoformat()
     cutoff = (Date.fromisoformat(today) - timedelta(days=1)).isoformat()
+    # HKJC 賽日一律用香港日期（AGENTS.md）。部 Mac 喺悉尼，本機日期 21:00 HKT 就轉日，
+    # 跑馬地夜賽未跑完都會當「尋日完賽」。caller 明確畀 `today` 就照用（測試／回溯）。
+    if explicit_today:
+        hk_today = Date.fromisoformat(today)
+    elif now is None:
+        hk_today = Date.fromisoformat(M.default_target("hkjc"))
+    else:
+        sys.path.insert(0, str(M.HKJC_SCRIPTS))
+        from hkjc_racing_engine.live_priors import HKJC_TZ
+        hk_today = now.astimezone(HKJC_TZ).date()
+    hk_cutoff = (hk_today - timedelta(days=1)).isoformat()
     ok, lines = True, []
     for plat in ("au", "hkjc", "nba", "tennis"):
+        plat_cutoff = hk_cutoff if plat == "hkjc" else cutoff
         files = sorted(output_dir(plat).glob("????-??-??.json"))
         last = files[-1].stem if files else None
         try:
@@ -724,7 +737,7 @@ def health(today: str | None = None, *, now: datetime | None = None) -> tuple[bo
                 latest = S.latest_settled(plat, cutoff)
                 days = [latest] if latest else []
             else:
-                days = sorted({m.name[:10] for m in M.meeting_list(plat, M.default_root(plat)) if m.name[:10] <= cutoff})
+                days = sorted({m.name[:10] for m in M.meeting_list(plat, M.default_root(plat)) if m.name[:10] <= plat_cutoff})
         except Exception as exc:  # noqa: BLE001
             ok = False
             lines.append(f"{plat}：讀唔到賽日（{type(exc).__name__}）")
@@ -752,11 +765,19 @@ def health(today: str | None = None, *, now: datetime | None = None) -> tuple[bo
             lines.append(f"{plat}：最近完賽 {want} 未有覆盤（最新 {last}）{note}")
             continue
         rc = json.loads(files[-1].read_text(encoding="utf-8")).get("reconciliation") or {}
-        if plat in ("nba", "tennis"):
-            rc = {"ok": rc.get("ok", True), "missing_races": 0}
+        if rc.get("ok") is False and plat in ("nba", "tennis"):
+            ok = False
+            lines.append(f"{plat}：{last} 覆盤核數未通過，請查看覆盤詳情")
+            continue
         if rc.get("ok") is False:
             ok = False
-            lines.append(f"{plat}：{last} 覆盤核數有 {rc.get('missing_races')} 場用唔到")
+            # `_reconcile`：ok = 冇缺場 *而且* 冇配唔到嘅馬；兩樣都要講，唔係淨係配唔到馬會印「0 場用唔到」。
+            parts = []
+            if rc.get("missing_races") or not rc.get("unjoined_horses"):
+                parts.append(f"{rc.get('missing_races')} 場用唔到")
+            if rc.get("unjoined_horses"):
+                parts.append(f"{rc['unjoined_horses']} 匹馬配唔到排名／tags")
+            lines.append(f"{plat}：{last} 覆盤核數有 " + "、".join(parts))
         else:
             lines.append(f"{plat}：最新覆盤 {last}，核數 OK")
     return ok, lines

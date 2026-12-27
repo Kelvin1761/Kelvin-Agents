@@ -1142,9 +1142,9 @@ def remind_foreign_horses(state: dict, state_path: Path, key: str, meeting_dir: 
                     found.append(f"{lf.stem.split('_')[1]}場 {no}號 {h.get('horse_name', '')}")
         if found:
             notify_key(notice_key,
-                       "🌏 HKJC 國際賽日：有外隊馬（冇本地往績嘅維度用外隊馬評估分入分，EXP-20261211-04）\n"
+                       "🌏 HKJC 國際賽日：有外隊馬（海外往績唔入分，資料不足、排名參考性低；D20，EXP-20261227-06）\n"
                        + "\n".join(found[:20])
-                       + "\n👉 dashboard tooltip 有「評估分入分第 N 名（中性做法第 M 名）」；賽後睇 forward 追蹤")
+                       + "\n👉 dashboard 外隊馬標籤有紙上海外往績做法嘅名次；賽後睇 forward 追蹤")
     except Exception as exc:  # 提示失敗唔可以令賽前流程失敗
         log(f"foreign-horse reminder failed: {exc}")
 

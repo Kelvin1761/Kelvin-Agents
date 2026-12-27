@@ -28,6 +28,8 @@ AUDITED_VENUE_ALIASES = frozenset({
     ("murraybridge", "murraybdge"),
     # I353（2026-12-26）：Sportsbet 頁／AllRacing 用全名，我哋時間表用短名
     ("morphettville", "morphettvilleparks"), ("esperance", "esperancebay"),
+    # 2026-12-08、12-12、12-27：頁面用內圈跑道名 Beaumont，AllRacing 叫 Newcastle，成日冇賠率
+    ("beaumont", "newcastle"),
 })
 
 

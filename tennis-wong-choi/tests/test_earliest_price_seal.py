@@ -165,11 +165,17 @@ def test_corrupt_verdict_rejudged_and_atomic(tmp_path, monkeypatch, caplog):
     calls = []
     def replace(src, dst):
         calls.append((src, dst))
-        assert json.loads(__import__('pathlib').Path(src).read_text()) == result
+        data = json.loads(__import__('pathlib').Path(src).read_text())
+        if dst.name == 'earliest-price-verdict.json':
+            assert data == result
+        else:
+            assert dst.name == telegram.FORWARD_STATE
+            assert data['earliest_price:1540']['verdict'] == 'REJECT'
         real_replace(src, dst)
     monkeypatch.setattr(telegram.os, 'replace', replace)
     assert telegram.earliest_price_milestone(tmp_path) == 'REJECT'
-    assert calls and 'corrupt' in caplog.text.lower()
+    assert {dst.name for _, dst in calls} == {'earliest-price-verdict.json', telegram.FORWARD_STATE}
+    assert 'corrupt' in caplog.text.lower()
     state = json.loads((tmp_path / telegram.FORWARD_STATE).read_text())
     assert state['earliest_price:1540']['notify_failed'] is True
 

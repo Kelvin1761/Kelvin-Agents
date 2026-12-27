@@ -46,7 +46,9 @@ class AdjustmentCoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
             ledger = tmp / "l.jsonl"
-            rows = fh.record(platform, _corpus(tmp, **kw), "2026-07-01", ledger)
+            csv_path = tmp / "results.csv"
+            csv_path.write_text("Date,Time\n2026-07-01,60\n")
+            rows = fh.record(platform, _corpus(tmp, **kw), "2026-07-01", ledger, csv_path=csv_path)
             return rows, fh.trend(fh.read_ledger(ledger), today=TODAY)
 
     def test_records_one_row_per_factor_per_week(self):

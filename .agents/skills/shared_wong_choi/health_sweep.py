@@ -459,7 +459,7 @@ def main(argv=None) -> int:
         except Exception as exc:  # noqa: BLE001
             message += f"\n\n⚠️ 系統成績表計唔到（{type(exc).__name__}）"
         res = T.send_message(message, audience="primary")
-        if isinstance(res, dict) and res.get("ok"):
+        if T.delivered(res):                         # disabled／dry_run 唔算發咗
             marker.write_text(r["generated_at"], encoding="utf-8")
     return 0 if r["status"] == "ok" else 1
 

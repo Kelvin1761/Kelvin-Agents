@@ -44,7 +44,7 @@ def test_tracker_executes_and_publishes_registration(tmp_path, monkeypatch):
         @staticmethod
         def row(*args, **kwargs): return args, kwargs
         @staticmethod
-        def publish(*args): calls.append(args)
+        def publish(*args, **_kw): calls.append(args)
     monkeypatch.setattr(tracker, '_forward_board', lambda: Board)
     messages = []
     report = tracker.check(work_dir=tmp_path, push=lambda s: messages.append(s) or True, run=run, tests=(test,))
