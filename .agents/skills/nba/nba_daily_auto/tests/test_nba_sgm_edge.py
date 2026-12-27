@@ -34,6 +34,55 @@ def test_select_excludes_doubtful_accented_name_and_leg_availability():
     assert [leg['player'] for leg in edge.select(sidecar, package, datetime(2026, 12, 17, 10, tzinfo=timezone.utc))] == ['C', 'D']
 
 
+def _edge_rows(n, unsettled=()):
+    key = lambda i: {'day': '2026-12-18' if i < 598 else '2026-12-19', 'game_tag': f'{i:04d}'}
+    return ([{'row_type': 'decision', 'status': 'quoted', **key(i)} for i in range(n)]
+            + [{'row_type': 'settlement', 'outcome': 'hit', 'pnl': 1, **key(i)} for i in range(n) if i not in unsettled])
+
+
+def test_cutoff_day_must_be_fully_settled_and_rows_unique(tmp_path):
+    import nba_forward_tracker as tracker
+    import pytest
+    module = tracker._load('docs/experiments/patches/nba_sgm_edge_forward/evaluate.py')
+    waiting = _edge_rows(602, unsettled={601})
+    state = module.status(rows=waiting)[module.TEST]
+    assert state['bets'] == 601 and not state['ready'] and state['missing']['date'] == '2026-12-19'
+    assert module.evaluate(out_dir=tmp_path, rows=waiting)[module.TEST]['status'] == 'not_ready' and not list(tmp_path.iterdir())
+    void = waiting + [{'row_type': 'settlement', 'outcome': 'void', 'pnl': 0, 'day': '2026-12-19', 'game_tag': '0601'}]
+    assert module.evaluate(out_dir=tmp_path, rows=void)[module.TEST]['n_bets'] == 601
+    settled = _edge_rows(1)[1:]
+    with pytest.raises(ValueError, match='冇對應'):
+        module.status(rows=settled * 1)
+    with pytest.raises(ValueError, match='重複結算'):
+        module.status(rows=_edge_rows(1) + settled)
+
+
+def test_frozen_verdict_survives_later_shrink_and_ledger_failure(tmp_path, monkeypatch):
+    """第 10 項：凍結咗嘅判決同通知重試唔受最新進度控制。"""
+    import json
+    import nba_forward_tracker as tracker
+    published, sent = [], []
+    class Board:
+        def row(self, key, *args, **kwargs): return {'key': key, **kwargs}
+        def publish(self, domain, rows, **kwargs): published[:] = rows
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'SGM_EDGE')
+    path = tmp_path / 'forward/sgm_edge_v1.jsonl'
+    path.parent.mkdir()
+    def run(rows):
+        path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
+        return tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,), notify=lambda k, m: sent.append((k, m)))[test.key]
+    run(_edge_rows(600))
+    first = sent[-1]
+    assert first[0] == 'forward-ready:sgm_edge'
+    # 凍結之後只用凍結檔：帳縮水、變多、壞咗都唔影響顯示；通知照用同一個 key 重試（notify_once 去重）
+    for rows in (_edge_rows(599), _edge_rows(700), _edge_rows(600) + _edge_rows(1)):
+        item = run(rows)
+        assert item['bets'] == 600 and item['verdict'] and sent[-1] == first
+        assert published[0]['status'] == 'decided' and published[0]['count'] == 600
+        assert '最新' not in (published[0].get('note') or '')
+
+
 def test_evaluation_waits_for_600(tmp_path):
     import importlib.util
     from pathlib import Path
@@ -41,7 +90,7 @@ def test_evaluation_waits_for_600(tmp_path):
     spec = importlib.util.spec_from_file_location('sgm_edge_eval', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    rows = [{'row_type': 'settlement', 'outcome': 'hit', 'day': '2026-12-18', 'game_tag': str(i), 'pnl': 1} for i in range(599)]
+    rows = _edge_rows(599)
     assert not module.status(rows=rows)[module.TEST]['ready']
     assert module.evaluate(out_dir=tmp_path, rows=rows)[module.TEST]['status'] == 'not_ready'
     assert not list(tmp_path.iterdir())
@@ -248,3 +297,26 @@ def test_scheduler_settles_using_real_ledger_path(tmp_path, monkeypatch):
     schedule._sgm_edge_step(day, log)
     log.step.assert_called_with('sgm_edge_settle', 'ok', result=0)
     assert path.read_bytes() == settled
+
+
+def test_incomplete_frozen_result_cannot_become_pass(tmp_path):
+    import json
+    import nba_forward_tracker as tracker
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'SGM_EDGE')
+    path = tracker._frozen_file(test, tmp_path)
+    path.write_text(json.dumps({'test': 'SGM_EDGE', 'pass': True}))
+    reading = tracker._frozen_reading(test, tmp_path)
+    assert reading.state == '殘缺' and not reading.valid and '舊格式，未能重驗' in reading.note()
+
+
+def test_frozen_rc_rejects_incomplete_evidence_and_version_mismatch(tmp_path):
+    import json
+    import nba_forward_tracker as tracker
+    rc = next(t for t in tracker.FORWARD_TESTS if t.test == 'RC')
+    path = tracker._frozen_file(rc, tmp_path)
+    path.write_text(json.dumps({'test': 'RC', 'pass': True, 'ci95': [0]}))
+    assert not tracker._frozen_reading(rc, tmp_path).valid
+    mp = next(t for t in tracker.FORWARD_TESTS if t.test == 'MP')
+    path = tracker._frozen_file(mp, tmp_path, 'model-a')
+    path.write_text(json.dumps({'test': 'MP', 'probability_model_id': 'model-b', 'pass': True}))
+    assert tracker._frozen_reading(mp, tmp_path, 'model-a').state == '版本唔同'

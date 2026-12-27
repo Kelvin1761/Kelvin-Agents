@@ -842,12 +842,23 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         return {"count": None, "minimum": test.minimum, "status": "unknown",
                 "note": "等待確認首個實際啟用賽日；不計舊場"}
     judged = (tracker.get("judged") or {}).get(test.key)
+    if judged and test.kind == "benter_place":
+        try:
+            fv, specs = _frozen_core()
+            note = fv.check(judged, specs.hkjc(test.kind, test.minimum)).note()   # 殘缺／版本唔同：成行錯誤，唔顯示判決、唔改 state
+        except Exception as exc:  # noqa: BLE001
+            note = f"凍結判決核心載入失敗：{type(exc).__name__}"
+        if note:
+            return {"count": None, "minimum": test.minimum, "status": "error", "note": note}
     if judged:
         note = judged.get("line", "")
         if test.kind == "shadow_profile" and judged.get("verdict") == "retain_experimental_live":
             note = "維持試上線（gate 判定）"
         elif test.kind == "shadow_profile" and judged.get("verdict") == "recommend_rollback":
             note = "建議退回（等你拍板）"
+        late = (tracker.get("benter_progress") or {}).get(test.key, {}).get("late_issue")
+        if late:
+            note += f"；{late}"
         return {"count": judged.get("count"), "minimum": test.minimum, "status": "decided",
                 "note": note, "verdict": judged.get("verdict"),
                 "needs_decision": judged.get("needs_decision", any(x in judged.get("line", "") for x in ("建議", "等 Kelvin", "等你"))),
@@ -1315,22 +1326,40 @@ def _judge_benter_place(test, tracker, root, stamp, notify, persist):
     progress = tracker.setdefault("benter_progress", {})
     revoked = tracker.setdefault("benter_place_revoked", {})
     try:
+        fv, specs = _frozen_core()
+        spec = specs.hkjc(test.kind, test.minimum)
+    except Exception as exc:  # noqa: BLE001 — 核心載入唔到唔可以撤回已凍結判決
+        progress[test.key] = {"error": f"凍結判決核心載入失敗：{type(exc).__name__}"}
+        return
+    try:
         from hkjc_benter_place_forward import evaluate
-        result = evaluate(root, test.since, test.minimum)
         previous = judged.get(test.key)
+        offline = late = ""
+        stored = fv.check(previous, spec) if previous else None
+        if stored and not stored.valid:
+            # 凍結判決殘缺（例如舊格式、空摘要）：唔重核、唔撤回、唔重判，淨係報警
+            progress[test.key] = {"error": "frozen_invalid"}
+            _alert_once(tracker, test.key, "frozen_invalid", f"⚠️ {test.label}：{stored.note()}，請檢查。", notify, persist)
+            return
         if previous:
-            evidence = result.get("evidence", {})
-            saved = previous.get("evidence", {})
-            if (result.get("error") or result.get("rejected_evidence") or len(saved) < test.minimum or
-                    any(evidence.get(day) != hashes for day, hashes in saved.items())):
+            # 只核對當時入選嘅證據；截點後嘅異常另外報，唔撤回判決。
+            from hkjc_benter_place_forward import recheck
+            result, offline, late = recheck(root, previous.get("evidence", {}), test.since, test.minimum)
+            if result.get("error"):
                 revoked[test.key] = previous
                 judged.pop(test.key, None)
-                result["error"] = result.get("error") or "evidence_missing"
                 result.pop("verdict", None)
+        else:
+            result = evaluate(root, test.since, test.minimum)
         if test.key in revoked:
             result["error"] = result.get("error") or "evidence_missing"
             result.pop("verdict", None)
         progress[test.key] = result
+        if offline or late:
+            code, result["late_issue"] = (("evidence_offline", "原證據喺外置碟，而家核對唔到") if offline
+                                          else ("late_evidence", f"判決後新資料異常：{late}"))
+            _alert_once(tracker, test.key, code, f"⚠️ {test.label}：{result['late_issue']}；已凍結判決保留，請檢查。", notify, persist)
+            return
         error = result.get("error")
         _alert_once(tracker, test.key, error or None, f"⚠️ {test.label} 證據異常：{error}；{'判決已撤回' if test.key in revoked else '暫時未有判決'}，請檢查。",
                     notify, persist)
@@ -1339,7 +1368,13 @@ def _judge_benter_place(test, tracker, root, stamp, notify, persist):
             result['evidence'] = {d: result['evidence'][d] for d in selected}
             line = (f"{test.label}：{result['count']} 賽日，Δlog-loss {result['mean']:+.6f}，"
                     f"95% 下界 {result['lower_95']:+.6f} → {result['verdict']}")
-            judged[test.key] = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
+            record = {**result, "line": line, "decided_at": stamp(), "first_enough_notify": True}
+            reading = fv.check({**record, fv.STAMP: spec.version}, spec)
+            if not reading.valid:   # 先驗後存：殘缺判決唔入 judged
+                progress[test.key] = {**result, "error": "frozen_invalid"}
+                _alert_once(tracker, test.key, "frozen_invalid", f"⚠️ {test.label}：{reading.note()}，請檢查。", notify, persist)
+                return
+            judged[test.key] = reading.result
     except Exception as exc:
         previous = judged.pop(test.key, None)
         if previous:
@@ -1764,6 +1799,16 @@ def judge_ready(state: dict, *, root: Path, run_cmd: Callable, harness: Path, py
 
 _SAFE_KEY = re.compile(r"^[a-z0-9_]+$")
 assert all(_SAFE_KEY.match(t.key) for t in FORWARD_TESTS)
+
+
+def _frozen_core():
+    """共用凍結判決核心同已登記 spec（shared_wong_choi）。"""
+    shared = str(Path(__file__).resolve().parents[2] / "shared_wong_choi")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import frozen_specs
+    import frozen_verdict
+    return frozen_verdict, frozen_specs
 
 
 def _forward_board():

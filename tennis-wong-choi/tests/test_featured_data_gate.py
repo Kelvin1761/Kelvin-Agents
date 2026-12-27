@@ -674,3 +674,25 @@ def test_gate_switches_to_uncapped_gated_arm_and_its_run_log():
     assert inp['paired_days'] == ['2026-12-13', '2026-12-14']
     assert [r['prop_id'] for r in inp['live']] == [10, 22]
     assert [r['prop_id'] for r in inp['shadow']] == [11, 21]
+
+
+def test_gate_notification_failure_freezes_and_retries(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as telegram
+    import tennis_wc.store.db as db
+    import tennis_wc.select.featured_shadow as shadow
+
+    @contextmanager
+    def connection():
+        yield None
+
+    monkeypatch.setattr(db, 'get_connection', connection)
+    result = {'verdict': 'GATE_HURTS', 'live_settled': 600, 'ci_low': -2., 'ci_high': -1.,
+              'paired_days': 60, 'days': 60, 'total_diff': -3., 'mean_daily_diff': -.05}
+    monkeypatch.setattr(shadow, 'gate_comparison', lambda _: result)
+    sent = []
+    monkeypatch.setattr(telegram, 'notify', lambda msg, audience: sent.append(msg) or len(sent) > 1)
+    assert telegram.gate_forward_milestone(tmp_path) == 'GATE_HURTS'
+    result['verdict'] = 'GATE_HELPS'
+    assert telegram.gate_forward_milestone(tmp_path) == 'GATE_HURTS'
+    assert sent[0] == sent[1]

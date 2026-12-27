@@ -125,3 +125,14 @@ def test_sixty_forged_days_excluded_from_fit_and_forward(tmp_path, monkeypatch):
     (tmp_path / 'HKJC_Benter_Stage2.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in records))
     outcome = forward.evaluate(tmp_path, since='2026-01-01')
     assert outcome['count'] == 0 and outcome['error'] == 'settle_error' and 'verdict' not in outcome
+
+
+def test_registered_one_sided_bound_differs_from_live_quantile():
+    """第九輪 3-forward 第 2 項：只證明兩個分位會反轉判決；改判決 code 要 Kelvin 批。"""
+    import importlib.util
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/hkjc_benter_place_ci/recompute.py'
+    spec = importlib.util.spec_from_file_location('hkjc_place_ci', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    live, registered = tool.bounds(tool.synthetic())
+    assert live == pytest.approx(-0.00002667, abs=1e-8) and registered == pytest.approx(0.00002, abs=1e-8)
