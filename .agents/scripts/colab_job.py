@@ -27,7 +27,12 @@ import codex_delegate as delegate
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import wongchoi_paths
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'skills' / 'shared_wong_choi'))
-from run_log import redact
+from run_log import redact as _redact
+
+
+def redact(text):
+    text = _redact(text)
+    return re.sub(r"(?i)(\b(?:https?_)?proxy[\"']?\s*[=:]\s*[\"']?)(?:https?|socks[45]?)://[^\s\",;<>]+", r"\1[redacted]", text)
 
 BLOCKED = ('holdout', '_prediction_snapshots', 'prediction_snapshots', '.wongchoi_', '.env', '.key', 'credentials', 'token', 'secret', 'betfair', '.ssh', 'wongchoidata', 'wongchoicontrol')
 DEFAULT_HOLDOUT_AFTER = date(2024, 7, 31)
@@ -1056,8 +1061,8 @@ def _run_job(args, temp, runner):
         if any(part.name in names for parts in upload_parts if len(parts) > 1 for part in parts):
             raise ValueError('上傳分塊名稱同原檔重複')
     except (ValueError, OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
-        args.result_record = {'error_stage': 'preflight', 'error': f'{type(exc).__name__}: {exc}'}
-        print(f'⛔ {exc}', file=sys.stderr)
+        args.result_record = {'error_stage': 'preflight', 'error': redact(f'{type(exc).__name__}: {exc}')}
+        print(f'⛔ {redact(str(exc))}', file=sys.stderr)
         return 2
     session = getattr(args, 'session_name', None) or 'wc-' + uuid.uuid4().hex
     gpu_requested = args.gpu
@@ -1190,12 +1195,12 @@ def _run_job(args, temp, runner):
                 if callback:
                     callback(session, time.time())
             if proc.returncode:
-                raise RuntimeError(f"{cmd[1]} 失敗：{(redact(proc.stderr or proc.stdout or '') if research else (proc.stderr or proc.stdout or ''))[-500:]}")
+                raise RuntimeError(f"{cmd[1]} 失敗：{redact(proc.stderr or proc.stdout or '')[-500:]}")
         for _, local in outputs:
             results.append(inspect_result(local, getattr(args, 'result_dir', None)))
         finished = True
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
-        error = redact(str(exc)) if research else str(exc)
+        error = redact(str(exc))
         if stage == 'new' and not owned and isinstance(exc, (OSError, subprocess.SubprocessError)):
             unverified = True
         # colab 指令失敗或者冇標記＝基建錯；ValueError 係我哋自己守門，唔算
@@ -1282,7 +1287,9 @@ def status():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest='command', required=True)
+    parser.add_argument('--redact-existing', action='store_true', help='只讀統計本機帳簿需要遮密嘅舊行')
+    parser.add_argument('--dry-run', action='store_true', help='只讀統計')
+    sub = parser.add_subparsers(dest='command')
     run = sub.add_parser('run')
     run.add_argument('--script', required=True)
     run.add_argument('--job-category', default='')
@@ -1307,9 +1314,27 @@ def main(argv=None):
     run.add_argument('--timeout', type=int, default=3600)
     run.add_argument('--title', default='')
     run.add_argument('--pip', action='append', default=[])
-    run.add_argument('--dry-run', action='store_true')
+    run.add_argument('--dry-run', action='store_true', default=argparse.SUPPRESS)
     sub.add_parser('status')
+    audit = sub.add_parser('redact-existing', help='只統計本機帳簿需要遮密嘅舊行')
+    audit.add_argument('--dry-run', action='store_true', default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.redact_existing or args.command == 'redact-existing':
+        count = 0
+        try:
+            with (delegate.control_root() / 'colab_jobs.jsonl').open(encoding='utf-8') as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    error = row.get('error')
+                    if isinstance(error, str) and redact(error) != error:
+                        count += 1
+        except (OSError, ValueError, AttributeError):
+            print('帳簿讀取失敗', file=sys.stderr)
+            return 1
+        print(f'需要遮密的行數：{count}（只讀）')
+        return 0
+    if not args.command:
+        parser.error('請指定命令或 --redact-existing')
     return run_job(args) if args.command == 'run' else status()
 
 

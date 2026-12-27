@@ -39,6 +39,20 @@ def test_dry_run_and_gpu(tmp_path, capsys):
     assert '--gpu T4' in text and 'colab stop' in text and 'colab exec' in text
 
 
+@pytest.mark.parametrize('flags, expected', [
+    (['--dry-run', 'run', '--script', 'example.py'], True),
+    (['run', '--script', 'example.py', '--dry-run'], True),
+    (['--dry-run', 'run', '--script', 'example.py', '--dry-run'], True),
+    (['run', '--script', 'example.py'], False),
+])
+def test_main_preserves_dry_run_across_parser_boundary(monkeypatch, flags, expected):
+    calls = []
+    monkeypatch.setattr(job, 'run_job', lambda parsed: calls.append(parsed.dry_run) or 0)
+    for _ in range(2):
+        assert job.main(flags) == 0
+    assert calls == [expected, expected]
+
+
 def test_reject_sensitive_and_directories(tmp_path):
     secret = tmp_path / 'HOLDOUT.csv'
     secret.write_text('x')
@@ -1130,3 +1144,53 @@ def test_preflight_failure_records_stage_and_error(tmp_path, monkeypatch):
     assert job.run_job(a) == 2
     assert a.result_record['error_stage'] == 'preflight'
     assert 'OSError' in a.result_record['error'] and 'disk full' in a.result_record['error']
+
+
+def test_nonresearch_error_is_redacted(tmp_path, monkeypatch, capsys):
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: {'balance': 50})
+    secret = 'synthetic_password_123'
+    def fake(cmd, **kwargs):
+        return SimpleNamespace(returncode=int(cmd[1] == 'upload'), stderr='token=' + secret, stdout='')
+    assert job.run_job(args(script), fake) == 1
+    assert secret not in (tmp_path / 'colab_jobs.jsonl').read_text()
+    assert secret not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('message', [
+    'proxy=http://user:proxysecret@host:80,token="tokensecret"',
+    "proxy=http://user'name:proxysecret@host:80",
+    'proxy=http://host:80,token="tokensecret"',
+])
+def test_proxy_error_redaction_preserves_adjacent_secrets(message):
+    for _ in range(2):
+        message = job.redact(message)
+        assert 'proxysecret' not in message
+        assert 'tokensecret' not in message
+        assert 'host:80' not in message
+
+
+def test_redact_existing_only_counts(tmp_path, monkeypatch, capsys):
+    ledger = tmp_path / 'colab_jobs.jsonl'
+    content = json.dumps({'error': 'token=synthetic_password_123'}) + '\n' + json.dumps({'error': 'ordinary'}) + '\n'
+    ledger.write_text(content)
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    for _ in range(2):
+        assert job.main(['--redact-existing', '--dry-run']) == 0
+        output = capsys.readouterr().out
+        assert '1' in output and 'synthetic_password_123' not in output
+        assert ledger.read_text() == content
+
+
+@pytest.mark.parametrize('message', [
+    'proxy=http://user,name:syntheticpass@host:80',
+    'proxy=http://user:syntheticpass,tailsecret@host:80',
+    'proxy=http://host:80;token="synthetictoken"',
+    'proxy=http://host:80;Cookie=session=syntheticcookie',
+])
+def test_proxy_credentials_and_following_fields_redacted(message):
+    for _ in range(2):
+        message = job.redact(message)
+        assert all(secret not in message for secret in ('syntheticpass', 'tailsecret', 'synthetictoken', 'syntheticcookie', 'host:80'))
