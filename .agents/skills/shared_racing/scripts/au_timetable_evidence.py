@@ -1,4 +1,5 @@
-"""Read-only AU schedule evidence for diagnostics. No effects on scoring or settlement."""
+"""Read-only AU schedule evidence. No effects on scoring.
+`confirmed_abandoned` 亦係 au_betting 封存注單結算認「逐場取消」嘅唯一證據（AU-2）。"""
 from contextlib import ExitStack
 from datetime import date, datetime
 import json
@@ -24,17 +25,21 @@ def _unique_keys(items):
     return result
 
 
-def _read_regular(path, *, dir_fd=None):
+def _read_regular(path, *, dir_fd=None, strict=False):
     source = path.name if dir_fd is not None else path
     try:
         fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     except FileNotFoundError:
         return 'board_missing', None
     except OSError:
+        if strict:
+            raise
         return 'board_unreadable', None
     try:
         before = os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_BYTES:
+            if strict:
+                raise OSError('證據檔唔可讀')
             return 'board_unreadable', None
         with os.fdopen(fd, 'rb', closefd=False) as handle:
             raw = handle.read(MAX_BYTES + 1)
@@ -42,11 +47,15 @@ def _read_regular(path, *, dir_fd=None):
         if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) !=
                 (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
                 or (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino)):
+            if strict:
+                raise OSError('證據檔讀取期間改變')
             return 'board_changing', None
         if len(raw) > MAX_BYTES:
             return 'board_unreadable', None
         return "ok", raw
     except OSError:
+        if strict:
+            raise
         return 'board_unreadable', None
     finally:
         os.close(fd)
@@ -119,7 +128,7 @@ def _same_directory(path, fd):
     return stat.S_ISDIR(current.st_mode) and os.path.samestat(current, os.fstat(fd))
 
 
-def confirmed_abandoned(folder, now):
+def confirmed_abandoned(folder, now, *, strict=False):
     """Only unambiguous prior-day cancellations may reduce the expected results."""
     folder = Path(folder)
     identity = meeting_id(folder.name)
@@ -137,21 +146,27 @@ def confirmed_abandoned(folder, now):
             cleanup.callback(os.close, parent)
             fd = os.open(folder.name, flags, dir_fd=parent)
             cleanup.callback(os.close, fd)
-            confirmed = _confirmed(folder, fd, day, venue, count, now)
+            confirmed = _confirmed(folder, fd, day, venue, count, now, strict=strict)
             if _same_directory(folder.parent, parent) and _same_directory(folder, fd):
                 return confirmed
+            if strict:
+                raise OSError("證據目錄讀取期間改變")
     except (OSError, ValueError, NotImplementedError, AttributeError):
-        pass
+        if strict:
+            raise
     return set()
 
 
-def _confirmed(folder, fd, day, venue, count, now):
+def _confirmed(folder, fd, day, venue, count, now, *, strict=False):
     races = range(1, count + 1)
     board = folder / RACE_START_TIMES_FILE
-    state, record = _read_regular(board, dir_fd=fd)
+    state, record = _read_regular(board, dir_fd=fd, strict=strict)
     if state != "ok":
         return set()
-    info = _timetable(_object(record), venue, races, now, day)
+    document = _object(record)
+    if strict and document[0] != "ok":
+        raise ValueError("時間表格式無效")
+    info = _timetable(document, venue, races, now, day)
     if not info:
         return set()
     starts, cancelled, fetched, events = info
@@ -166,7 +181,7 @@ def _confirmed(folder, fd, day, venue, count, now):
                    for row in events.values()) or len({x['id'] for x in events.values()}) != len(events)):
         return set()
     sheet = folder / 'Race_Results_Reflector.md'
-    status, raw = _read_regular(sheet, dir_fd=fd)
+    status, raw = _read_regular(sheet, dir_fd=fd, strict=strict)
     if status not in ("ok", "board_missing"):
         return set()
     if status == "ok":
@@ -178,7 +193,7 @@ def _confirmed(folder, fd, day, venue, count, now):
         except (UnicodeError, ValueError):
             return set()
     # Don't grant an exemption if either file changed across the inventory check.
-    if (_read_regular(board, dir_fd=fd) != (state, record)
-            or _read_regular(sheet, dir_fd=fd) != (status, raw)):
+    if (_read_regular(board, dir_fd=fd, strict=strict) != (state, record)
+            or _read_regular(sheet, dir_fd=fd, strict=strict) != (status, raw)):
         return set()
     return cancelled
