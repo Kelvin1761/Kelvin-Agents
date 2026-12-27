@@ -98,6 +98,10 @@ def _manifest(snapshot: Path) -> tuple[Path, dict[str, Any]]:
     return manifest, payload
 
 
+class ScoringCSVMismatch(ValueError):
+    """逐場同全日評分資料互相矛盾。"""
+
+
 def scoring_recommendations(
     snapshot: Path, *, limit: int = 5, race: int | None = None
 ) -> list[dict[str, Any]]:
@@ -116,7 +120,7 @@ def scoring_recommendations(
     for number in single.keys() & meeting.keys():
         pair = [sorted(str({**row, "source": None}) for row in side[number]) for side in (single, meeting)]
         if pair[0] != pair[1]:
-            raise ValueError(f"scoring CSVs disagree for race {number}: {snapshot}")
+            raise ScoringCSVMismatch(f"scoring CSVs disagree for race {number}: {snapshot}")
     return [row for number, rows in {**meeting, **single}.items() for row in rows]
 
 

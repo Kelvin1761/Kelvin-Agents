@@ -91,6 +91,7 @@ from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock, serialized_publication  # noqa: E402
 from shared_wong_choi.dashboard_payload_digest import dashboard_digest, payload_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
+    ScoringCSVMismatch,
     record_prediction_decision_if_configured,
     record_settlement_for_event,
     scoring_recommendations,
@@ -3115,6 +3116,18 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                                   f"分析失敗，今次唔會再試：\n{type(exc).__name__}: "
                                   f"{str(exc)[:300]}")
                 continue
+            if folder is not None:
+                expected_map, _ = _race_id_map(plan)
+                expected = set(expected_map)
+                scored = {int(m.group(1)) for p in folder.glob("Race_*_Auto_Analysis.md")
+                          if (m := re.fullmatch(r"Race_(\d+)_Auto_Analysis\.md", p.name))}
+                eligible = (complete and len(expected_map) == len(plan["races"])
+                            and expected and expected == set(race_numbers(folder)) == scored)
+                if not hasattr(runlog, "_first_card_expected"):
+                    runlog._first_card_expected = {}
+                runlog._first_card_expected.pop(folder, None)
+                if eligible:
+                    runlog._first_card_expected[folder] = expected
             progress = progress or gained
             record_race_start_times(runlog, folder, plan["venue"], race_starts)
             if folder is not None and folder not in analysed:
@@ -4027,6 +4040,21 @@ def _ensure_blend_receipts_sealed(runlog: RunLog, folders) -> bool:
     return not missing
 
 
+def _has_meeting_seal(folder: Path) -> bool:
+    """呢個場次封過全場快照未（逐場快照帶 `Race_Snapshot_Scope.json`，唔計）。"""
+    return any(not (manifest.parent / "Race_Snapshot_Scope.json").exists()
+               for manifest in prediction_snapshot_dir(folder).glob("*/manifest.json"))
+
+
+def _first_card_complete(runlog: RunLog, folder: Path) -> bool:
+    expected = getattr(runlog, "_first_card_expected", {}).get(folder)
+    return bool(expected) and expected == set(race_numbers(folder))
+
+
+class FirstCardTimingError(ValueError):
+    pass
+
+
 def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early: bool = False) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
@@ -4042,7 +4070,7 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
     written = []
     for folder in meeting_dirs:
         per_race = per_race_map.get(folder.name)
-        if per_race:
+        if per_race and folder not in getattr(runlog, "_first_cards", ()):
             for race_no in sorted({int(r) for r in per_race}):
                 if not _race_is_future(folder, race_no):
                     continue
@@ -4076,7 +4104,16 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
                     return False
             continue
         try:
-            recommendations = blend_receipt.scoring_recommendations(folder)
+            try:
+                recommendations = blend_receipt.scoring_recommendations(folder)
+            except ScoringCSVMismatch as exc:
+                if folder not in getattr(runlog, "_first_cards", ()):
+                    raise
+                runlog.warn(f"{folder.name} 全場評分資料不一致，改逐場封印：{exc}")
+                runlog._first_cards.discard(folder)
+                if not step_prediction_evidence(runlog, [folder], early=early):
+                    return False
+                continue
             captured_at = (
                 datetime.now(ZoneInfo(TIMEZONE))
                 if ZoneInfo is not None
@@ -4090,9 +4127,19 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
             sealed_times = _sealed_race_start_times(folder, captured_at, timetable_raw or b"")
             captured_starts = json.loads(sealed_times).get("races", {})
 
+            first_card = folder in getattr(runlog, "_first_cards", ())
+
             def validate_meeting_seal(completed_at: datetime) -> None:
                 # A race that was still ahead at capture must remain ahead until
                 # the immutable snapshot is complete, including timetable changes.
+                if first_card:
+                    for race in per_race:
+                        start = _parse_start_timestamp(captured_starts.get(str(race)))
+                        if (not start or captured_at >= start or completed_at >= start
+                                or _race_start_status(folder, int(race), now=captured_at) != "future"
+                                or _race_start_status(folder, int(race), now=completed_at) != "future"):
+                            raise FirstCardTimingError(f"{folder.name} R{race}: 全場封印時間不合資格")
+                    return
                 for race, raw_start in captured_starts.items():
                     start = _parse_start_timestamp(raw_start)
                     if start and captured_at < start and (
@@ -4101,6 +4148,8 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
                     ):
                         raise ValueError(f"{folder.name} R{race}: 封印期間開跑或時間無法核實")
 
+            if first_card:
+                validate_meeting_seal(captured_at)
             snapshot = create_immutable_snapshot(
                 folder,
                 domain="au",
@@ -4126,6 +4175,11 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
                 decision_state=DecisionState.RECOMMEND,
                 recommendations=recommendations,
             )
+        except FirstCardTimingError:
+            runlog._first_cards.discard(folder)
+            if not step_prediction_evidence(runlog, [folder], early=early):
+                return False
+            continue
         except Exception as exc:  # noqa: BLE001
             runlog.error(
                 "prediction-evidence",
@@ -8029,6 +8083,15 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         if races:
             per_race[folder.name] = races
             evidence_meetings.append(folder)
+    # 早更先補出單嘅場次（前一晚冇封過）要封全場快照：覆盤、校準同前向測試只認全場快照，
+    # 淨係封逐場就成日冇計（2026-12-21 Tamworth 9 場）。有場次已開跑或者做過即時封印就照逐場封。
+    refreshed = {folder for folder, _ in getattr(runlog, "_refresh_attempts", ())}
+    runlog._first_cards = {
+        folder for folder in filled
+        if folder in evidence_meetings and folder not in refreshed
+        and _first_card_complete(runlog, folder)
+        and set(per_race[folder.name]) == {int(r) for r in race_numbers(folder)}
+        and not _has_meeting_seal(folder)}
     # A new or re-timed timetable only reaches the board when its meeting is
     # merged again, even if nothing in the analysis changed.
     for raw in runlog.data.get("timetables_changed") or []:
