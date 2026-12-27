@@ -166,9 +166,12 @@ def _check_projection(current, folder, race, entry, *, evidence_dir=None):
 
 
 class RaceVersions:
-    def __init__(self, path: Path, *, timeout: float = 30):
+    def __init__(self, path: Path, *, timeout: float = 30, readonly: bool = False):
         self.path = str(path)
         self.timeout = timeout
+        self.readonly = readonly
+        if readonly:
+            return
         with self._connect() as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS candidates (
@@ -187,7 +190,7 @@ class RaceVersions:
             ''')
 
     def _connect(self):
-        db = sqlite3.connect(self.path, timeout=self.timeout)
+        db = sqlite3.connect(Path(self.path).resolve().as_uri() + "?mode=ro", timeout=self.timeout, uri=True) if self.readonly else sqlite3.connect(self.path, timeout=self.timeout)
         db.row_factory = sqlite3.Row
         return db
 
@@ -231,6 +234,8 @@ class RaceVersions:
             row = db.execute('''SELECT c.* FROM published p JOIN candidates c
                 ON c.meeting=p.meeting AND c.race=p.race AND c.prediction_id=p.prediction_id
                 WHERE p.meeting=? AND p.race=?''', (meeting, race)).fetchone()
+            if row is None and db.execute("SELECT 1 FROM published WHERE meeting=? AND race=?", (meeting, race)).fetchone():
+                raise ValueError("published pointer has no candidate")
             return dict(row) if row else None
 
     def publish(self, meeting: str, race: int, prediction_id: str, *, expected_id: str | None,

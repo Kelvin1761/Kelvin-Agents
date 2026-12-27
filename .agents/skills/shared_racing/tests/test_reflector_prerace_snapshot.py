@@ -54,3 +54,12 @@ def test_au_uses_1130_sydney_cutoff(tmp_path):
     snapshot, created, cutoff = core.select_prerace_snapshot(meeting, "au")
     assert snapshot == pre
     assert (cutoff.hour, cutoff.minute) == (11, 30) and created < cutoff
+
+
+def test_timestamp_ties_and_dst_use_absolute_time(tmp_path):
+    from sealed_snapshot import sort_snapshot_candidates
+    from datetime import datetime
+    old = (datetime.fromisoformat('2026-04-05T02:55:00+11:00'), tmp_path / 'z')
+    new = (datetime.fromisoformat('2026-04-05T02:05:00+10:00'), tmp_path / 'a')
+    tied = (new[0], tmp_path / 'b')
+    assert sort_snapshot_candidates([old, new, tied]) == [tied, new, old]

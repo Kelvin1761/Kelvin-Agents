@@ -138,3 +138,124 @@ def test_legacy_snapshot_validation_uses_official_blend(folder):
     assert validate_snapshot_projection(folder, official) == [1]
     with pytest.raises(ValueError, match='ranking differs'):
         validate_snapshot_projection(folder, pure)
+
+
+def test_strict_quote_uses_published_snapshot_ranking(folder, monkeypatch, tmp_path):
+    published = tmp_path / 'published'
+    published.mkdir()
+    (published / 'Race_1_Auto_Analysis.md').write_text((folder / 'Race_1_Auto_Analysis.md').read_text())
+    monkeypatch.setattr(B, '_published_top_two', lambda f, r: B.top_two(published, r))
+    monkeypatch.setattr(B, 'odds_at', lambda *a, **k: ('time', {1: [5, 3], 2: [5, 3], 3: [5, 3], 4: [5, 3]}))
+    assert [p[0] for p in B._race_quote(folder, 1, 'first', strict=True)[2]] == ENGINE[:2]
+    assert [p[0] for p in B._race_quote(folder, 1, 'first')[2]] == OFFICIAL[:2]
+
+
+def test_sealed_official_orders_dst_by_manifest(folder, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    root = folder / '_prediction_snapshots'
+    for name, timestamp, value in [('0255', '2026-04-05T02:55:00+11:00', 'early'),
+                                   ('0205', '2026-04-05T02:05:00+10:00', 'late')]:
+        snap = root / name
+        snap.mkdir(parents=True)
+        (snap / 'Race_1_Blend_Receipt.json').write_text(value)
+        (snap / 'manifest.json').write_text(json.dumps({'created_at': timestamp, 'files': [{'name': 'Race_1_Logic.json'}]}))
+    monkeypatch.setattr(S.blend_receipt, 'official', lambda snapshot, race, **kw: SimpleNamespace(receipt_sha256=(snapshot / 'Race_1_Blend_Receipt.json').read_text()))
+    assert S._sealed_official(folder, 1) == 'late'
+
+
+def test_published_pointer_verified_and_missing_falls_back(folder, monkeypatch, tmp_path):
+    import hashlib
+    import json
+    import au_race_versions as versions
+    index_path = tmp_path / 'index.sqlite'
+    monkeypatch.setattr(versions, 'INDEX_PATH', index_path)
+    assert B._published_top_two(folder, 1) is None
+    index = versions.RaceVersions(index_path)
+    assert B._published_top_two(folder, 1) is None
+    snap = folder / '_prediction_snapshots' / 'published'
+    snap.mkdir(parents=True)
+    name = 'Race_1_Auto_Analysis.md'
+    content = (folder / name).read_bytes()
+    (snap / name).write_bytes(content)
+    manifest = {'append_only': True, 'domain': 'au', 'event_id': folder.name,
+                'files': [{'name': name, 'sha256': hashlib.sha256(content).hexdigest()}]}
+    raw = json.dumps(manifest).encode()
+    (snap / 'manifest.json').write_bytes(raw)
+    sha = hashlib.sha256(raw).hexdigest()
+    with index._connect() as db:
+        db.execute('INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?)', (folder.name, 1, 'id', 'published', sha, NOW.isoformat()))
+        db.execute('INSERT INTO published VALUES (?, ?, ?)', (folder.name, 1, 'id'))
+    assert [n for n, _ in B._published_top_two(folder, 1)] == ENGINE[:2]
+    assert [n for n, _ in B._published_top_two(folder, 1)] == ENGINE[:2]
+    (snap / name).write_text('tampered')
+    with pytest.raises(Exception):
+        B._published_top_two(folder, 1)
+
+
+def test_published_blend_and_invalid_receipt(folder, monkeypatch, tmp_path):
+    import hashlib
+    import json
+    import au_race_versions as versions
+    index_path = tmp_path / 'index.sqlite'
+    monkeypatch.setattr(versions, 'INDEX_PATH', index_path)
+    index = versions.RaceVersions(index_path)
+    snapshot = folder / '_prediction_snapshots' / 'published'
+    snapshot.mkdir(parents=True)
+    files = []
+    for name in ('Race_1_Blend_Receipt.json', 'Race_1_Logic.json'):
+        content = (folder / name).read_bytes()
+        (snapshot / name).write_bytes(content)
+        files.append({'name': name, 'sha256': hashlib.sha256(content).hexdigest()})
+    raw = json.dumps({'append_only': True, 'event_id': folder.name, 'domain': 'au', 'files': files}).encode()
+    (snapshot / 'manifest.json').write_bytes(raw)
+    with index._connect() as db:
+        db.execute('INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?)', (folder.name, 1, 'id', 'published', hashlib.sha256(raw).hexdigest(), NOW.isoformat()))
+        db.execute('INSERT INTO published VALUES (?, ?, ?)', (folder.name, 1, 'id'))
+    assert [n for n, _ in B._published_top_two(folder, 1)] == OFFICIAL[:2]
+    (snapshot / 'Race_1_Blend_Receipt.json').unlink()
+    with pytest.raises(Exception):
+        B._published_top_two(folder, 1)
+
+
+def test_published_stale_receipt_uses_sealed_engine(folder, monkeypatch, tmp_path):
+    import hashlib
+    import json
+    import au_race_versions as versions
+    index_path = tmp_path / 'index.sqlite'
+    monkeypatch.setattr(versions, 'INDEX_PATH', index_path)
+    index = versions.RaceVersions(index_path)
+    snapshot = folder / '_prediction_snapshots' / 'published'
+    snapshot.mkdir(parents=True)
+    logic = json.loads((folder / 'Race_1_Logic.json').read_text())
+    logic['horses']['1']['python_auto']['ability_score'] += 1
+    files = []
+    for name in ('Race_1_Blend_Receipt.json', 'Race_1_Logic.json', 'Race_1_Auto_Analysis.md'):
+        content = (json.dumps(logic).encode() if name.endswith('Logic.json') else (folder / name).read_bytes())
+        (snapshot / name).write_bytes(content)
+        files.append({'name': name, 'sha256': hashlib.sha256(content).hexdigest()})
+    raw = json.dumps({'append_only': True, 'event_id': folder.name, 'domain': 'au', 'files': files}).encode()
+    (snapshot / 'manifest.json').write_bytes(raw)
+    with index._connect() as db:
+        db.execute('INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?)', (folder.name, 1, 'id', 'published', hashlib.sha256(raw).hexdigest(), NOW.isoformat()))
+        db.execute('INSERT INTO published VALUES (?, ?, ?)', (folder.name, 1, 'id'))
+    for _ in range(2):
+        assert [n for n, _ in B._published_top_two(folder, 1)] == ENGINE[:2]
+    (snapshot / 'Race_1_Auto_Analysis.md').write_text('tampered')
+    with pytest.raises(Exception):
+        B._published_top_two(folder, 1)
+
+
+def test_sealed_official_ignores_interrupted_hidden_snapshot(folder, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    root = folder / '_prediction_snapshots'
+    for name, timestamp, receipt in [('official', '2026-12-26T10:00:00+00:00', False),
+                                     ('.snapshot-interrupted.tmp', '2026-12-26T11:00:00+00:00', True)]:
+        snap = root / name
+        snap.mkdir(parents=True)
+        (snap / 'manifest.json').write_text(json.dumps({'created_at': timestamp, 'files': [{'name': 'Race_1_Logic.json'}]}))
+        if receipt:
+            (snap / 'Race_1_Blend_Receipt.json').write_text('unsealed')
+    monkeypatch.setattr(S.blend_receipt, 'official', lambda snapshot, race, **kw: SimpleNamespace(receipt_sha256='unsealed') if snapshot.name.startswith('.') else None)
+    assert S._sealed_official(folder, 1) is None
