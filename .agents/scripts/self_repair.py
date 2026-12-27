@@ -875,7 +875,7 @@ class SelfRepair:
             if fresh.get("fresh"):
                 self._unknown(label, plist, info, fresh, fresh.get("note") or "最新 run 自己寫住失敗（新鮮但 failed）")
                 continue
-            if info["running"] and state == "running":      # 過期嗰個就係而家呢轉 = 卡死，唔係舊輸出等緊新一轉
+            if info["running"] and (state == "running" or (fresh.get("current_run_evidence") and fresh.get("raw_state") == "running")):      # 過期嗰個就係而家呢轉 = 卡死，唔係舊輸出等緊新一轉
                 self._unknown(label, plist, info, fresh, f"跑咗 {fresh.get('age_hours')} 個鐘仲未完（上限 {fresh.get('max_age_hours')}），可能卡死")
                 continue
             if info["running"]:
@@ -1070,7 +1070,8 @@ class SelfRepair:
             hit = self.sys.newest_output(job_freshness.REGISTRY.get(label, ([], 0))[0])
         if hit and hit[1].endswith(".json"):
             data = self.sys.read_json(hit[1]) or {}          # 讀成個 manifest（唔係尾 200 行，會截斷）
-            manifest = {"path": hit[1], "text": diagnostic_manifest_text(data),
+            manifest = {"path": hit[1], "mtime": self.sys.mtime(Path(hit[1])),
+                        "text": diagnostic_manifest_text(data),
                         "started_at": data.get("started_at") or (fresh or {}).get("started_at"),
                         "completed_at": data.get("completed_at") or (fresh or {}).get("completed_at")}
         elif hit:                                            # 純 log job：冇 manifest，用最後寫入時間估算
@@ -1108,6 +1109,9 @@ class SelfRepair:
                    "at": datetime.fromtimestamp(self.now).astimezone().isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
                    "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest,
+                   # 實際故障時間後備：新 run 未寫 manifest 就死，都會留低 log 寫入時間
+                   "log_mtime": max((t for t in (self.sys.mtime(Path(p)) for p in (err_path, out_path) if p)
+                                     if t is not None), default=None),
                    "run_log_tail": own_log or "(呢次 run 冇獨立 log)"}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         payload = run_log.redact_all(payload)               # 診斷包會貼俾 AI：寫出之前成份再遮一次
