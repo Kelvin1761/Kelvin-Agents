@@ -68,32 +68,6 @@ def test_dead_heat_uses_mean_nll():
     assert abs(dead - (first + second) / 2) < 1e-12
 
 
-def _field_logic():
-    return {'horses': {str(n): {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': 10 - n, 'model_blend_delta': 0}} for n in range(1, 5)}}
-
-
-def _rows(*extra):
-    rows = [{'horse_no': str(n), 'horse_name': f'Horse{n}', 'pos': p} for n, p in enumerate(('1', '2', '3'), 1)]
-    return {'results': rows + list(extra)}
-
-
-def test_unnumbered_withdrawal_is_proven_by_name_or_still_rejected():
-    blank = {'draw': '', 'lbw': '', 'running_positions': '', 'finish_time': '', 'win_odds': ''}
-    # 封盤後先退出：官方列冇馬號，退出碼＋馬名對到封盤馬 4 → 當退出
-    assert 'delta' in model._race(_field_logic(), _rows({'horse_no': '', 'horse_name': 'Horse4', 'pos': 'WV'}))
-    # 封盤外嘅退出馬（冇馬號、名次空白、五欄齊空白）→ 唔影響場；封盤馬 4 照舊要有賽果列
-    unsealed = {'horse_no': '', 'horse_name': 'Other', 'pos': '', **blank}
-    assert 'delta' in model._race(_field_logic(), _rows({'horse_no': '4', 'horse_name': 'Horse4', 'pos': '退出'}, unsealed))
-    # 證實唔到（名次空白、欠退出證據）→ 照舊拒場
-    for extra in ({'horse_no': '', 'horse_name': 'Horse4', 'pos': ''},      # 證實唔到
-                  {'horse_no': '', 'horse_name': 'Other', 'pos': 'WV'}):    # 封盤馬 4 冇交代
-        try:
-            model._race(_field_logic(), _rows(extra))
-        except ValueError:
-            continue
-        raise AssertionError('field must still be rejected')
-
-
 def _days(value, n):
     metrics = {arm: {k: False for k in ('gold', 'good_positional', 'top2_any_hit', 'champion')} for arm in ('old', 'new')}
     return {f'2027-01-{i+1:02}': [{'delta': value, 'metrics': metrics} for _ in range(n // 2)] for i in range(2)}

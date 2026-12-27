@@ -62,16 +62,12 @@ def _sealed(candidates, number):
         return None
 
 
-def _positions_and_starters(logic, result):
-    positions = forward._positions(result['results'], logic['horses'])
-    withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
-    return positions, set(positions) - withdrawn
-
-
 def _outcome(logic, result):
     # _race owns completeness, withdrawal, dead heat and scoring definitions.
     paired = forward._race(logic, result)
-    positions, starters = _positions_and_starters(logic, result)
+    positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in result['results']}
+    withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
+    starters = set(positions) - withdrawn
     numeric = {n: p for n in starters if (p := forward.result_position(positions[n])) is not None}
     picks = sorted(starters, key=lambda n: (-float(logic['horses'][n]['python_auto']['model_blend_p']), _number(n)))
     m = forward.race_metrics(picks, [n for n, pos in numeric.items() if pos <= 3], actual_pos=numeric)
@@ -106,14 +102,7 @@ def meeting_feed(meeting, today=None):
                 # Results always evaluated against the sealed pre-race prediction.
                 if day <= today and number in results and rankings(sealed) is not None:
                     try:
-                        metrics = _outcome(sealed, results[number])
-                        # 場次顯示必須同賽果採用同一個完整排名；累計仍計封存結果。
-                        row['_sealed_metrics'] = metrics
-                        _, starters = _positions_and_starters(sealed, results[number])
-                        if (starters == {h['no'] for h in rank['horses']} and all([(h['no'], h['name']) for h in sorted(rank['horses'], key=lambda h: h['rank_' + arm])]
-                               == [(h['no'], h['name']) for h in sorted(sealed_rank['horses'], key=lambda h: h['rank_' + arm])]
-                               for arm in ARMS)):
-                            row['metrics'] = metrics
+                        row['metrics'] = _outcome(sealed, results[number])
                     except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
                         pass   # 名次唔齊或者馬名唔夾 = 唔計分；夾得到嗰啲馬照顯示名次
                     try:

@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import Path
 
-from hkjc_model_blend_forward import _candidates, _positions, is_excluded
+from hkjc_model_blend_forward import _candidates, is_excluded
 from eval_metrics import race_metrics, complete_top_three
 from hkjc_result_position import result_position, validate_horse_identities
 
@@ -27,7 +27,9 @@ def collect(root, since, delta_key, info_key):
                 horses = logic['horses']
                 results = result['results']
                 validate_horse_identities(results, horses)
-                positions = _positions(results, horses)
+                positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in results}
+                if len(positions) != len(results):
+                    raise ValueError('duplicate result')
                 withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
                 starters = set(positions) - withdrawn
                 if not starters or starters != set(map(str, horses)) - withdrawn or any(not positions[n] for n in starters):

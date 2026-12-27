@@ -175,8 +175,7 @@ def test_roi_board_non_sydney_host_uses_sydney_and_is_loud(monkeypatch, host_tz)
 
 def _refresh(monkeypatch, clock, tmp_path):
     ticks = iter(clock)
-    # 耗時用單調鐘；只換 schedule 自己個 _time，唔郁全局 time 模組
-    monkeypatch.setattr(schedule, "_time", types.SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(schedule, "now_sydney", lambda: next(ticks))
     monkeypatch.setattr(schedule, "_run", lambda command, **kw: subprocess.CompletedProcess(command, 0, "", ""))
     log = _Log()
     schedule._run_orchestrator_refresh("2026-12-28", tmp_path, refreshable_tags={"BOS_LAL"},
@@ -185,19 +184,17 @@ def _refresh(monkeypatch, clock, tmp_path):
 
 
 def test_orchestrator_slow_warning_uses_sydney_clock(monkeypatch, tmp_path):
-    start = 1000.0
+    start = datetime(2026, 12, 28, 9, 0, tzinfo=SYDNEY)
     budget = schedule.ORCHESTRATOR_BUDGET_WARN * schedule.RUN_TIMEOUT
-    assert _refresh(monkeypatch, [start, start + budget], tmp_path) == []
-    slow = _refresh(monkeypatch, [start, start + budget + 1], tmp_path)
+    assert _refresh(monkeypatch, [start, start + timedelta(seconds=budget)], tmp_path) == []
+    slow = _refresh(monkeypatch, [start, start + timedelta(seconds=budget + 1)], tmp_path)
     assert slow == [("orchestrator_slow", "warning", {"game": "all", "elapsed_seconds": round(budget + 1),
                                                       "budget_seconds": schedule.RUN_TIMEOUT})]
 
 
-def test_orchestrator_elapsed_is_not_affected_by_dst_change(monkeypatch, tmp_path):
-    """夏令時轉換嗰晚：牆鐘相減會差 0 秒或者一個鐘；單調鐘照實量到真正行咗幾耐。"""
+def test_orchestrator_elapsed_is_wall_clock_like_before_across_dst(monkeypatch, tmp_path):
+    """已知限制照舊（列咗入 K221 文件）：同一 tzinfo 相減係牆鐘差，同舊 naive 主機寫法一樣。"""
     first = datetime(2027, 4, 4, 2, 30, tzinfo=SYDNEY)            # AEDT
     second = datetime(2027, 4, 4, 2, 30, fold=1, tzinfo=SYDNEY)   # AEST，實際過咗 1 個鐘
-    assert (second - first).total_seconds() == 0                  # 牆鐘錯：話冇行過
-    budget = schedule.ORCHESTRATOR_BUDGET_WARN * schedule.RUN_TIMEOUT
-    assert _refresh(monkeypatch, [1000.0, 1000.0 + budget], tmp_path) == []
-    assert len(_refresh(monkeypatch, [1000.0, 1000.0 + budget + 1], tmp_path)) == 1
+    assert (second - first).total_seconds() == 0
+    assert _refresh(monkeypatch, [first, second], tmp_path) == []
