@@ -136,7 +136,16 @@ def _replay_formline_policy(orch, race_file: Path, folder_day: str):
     return bool(day and not mismatch and day < FORMLINE_CUTOFF_PROOF_SINCE), mismatch
 
 
+NO_PIT_REFUSED = (
+    "--no-pit 已停用：現有統計重評舊賽日，live_priors 會將騎練分靜靜退中性"
+    "（舊賽日要逐日統計；同日重評如果 stats_meta.json 已含當日賽果都一樣），"
+    "量到嘅唔係正式模型。用預設 PIT 回放。見 docs/plans/2026-12-28-hkjc-historical-stats-audit.md"
+)
+
+
 def run(args) -> int:
+    if args.no_pit:
+        raise SystemExit(NO_PIT_REFUSED)
     # A replay must never register live activation, even if its parent is a live job.
     os.environ["WC_HKJC_LIVE_CARD"] = "0"
     os.environ.setdefault("WC_DISABLE_HKJC_PROFILE_ENRICH", "1")
@@ -154,15 +163,22 @@ def run(args) -> int:
 
     root = Path(args.meeting_root) if args.meeting_root else _default_root()
     meetings = discover_meetings(root, args.since, args.until)
-    all_rows = None if args.no_pit else pit_backtest.load_all_rows()
+    # Module attribute on purpose: hkjc_history_replay_eval / colab swap in the
+    # extended (old-season) loader; the plain path keeps the baseline seasons.
+    all_rows = pit_backtest.load_all_rows()
     engine_id = engine_fingerprint.local()
     out = open(args.out, "w", encoding="utf-8")
     written = 0
     date_mismatches = 0
     for md in meetings:
         day = MEETING_RE.match(md.name).group(1)
-        if all_rows is not None:
+        try:
             pit_backtest.inject_as_of(all_rows, day)
+            # An arm (or a wrapped inject_as_of) must not leave the current snapshot in place.
+            pit_backtest.require_point_in_time_priors(day)
+        except pit_backtest.PointInTimePriorsMissing as exc:
+            out.close()
+            raise pit_backtest.PointInTimePriorsMissing(f"賽日 {md.name} 停低：{exc}") from exc
         actual = rescore_backtest.load_results(rescore_backtest.find_results_json(md))
         meeting_rows = []
         for race_file in sorted(md.glob("Race_*_Logic.json"), key=rescore_backtest.race_num_from_path):
@@ -365,7 +381,7 @@ def main(argv=None) -> int:
     r.add_argument("--dump-matrix", action="store_true",
                    help="Also write every horse's raw matrix scores (for offline weight studies)")
     r.add_argument("--no-pit", action="store_true",
-                   help="Use live priors (faithfulness check only — has lookahead)")
+                   help="Disabled: current priors make every historical J/T score neutral; exits with an error")
     c = sub.add_parser("compare")
     c.add_argument("baseline")
     c.add_argument("candidate")

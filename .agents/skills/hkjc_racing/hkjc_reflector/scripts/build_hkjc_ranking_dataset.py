@@ -25,6 +25,7 @@ from review_auto_weighting import (
     CURRENT_MATRIX_FORMULAS,
     CURRENT_MATRIX_WEIGHTS,
     RacingEngine,
+    _load_pit_backtest,
     _normalize_distance,
     _normalize_venue,
     build_results_index,
@@ -661,7 +662,25 @@ def _current_live_snapshot(horse: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_rows(meeting_roots: list[Path], results_roots: list[Path]) -> tuple[pd.DataFrame, dict[str, Any]]:
+def build_rows(
+    meeting_roots: list[Path],
+    results_roots: list[Path],
+    pit_rows: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """J/T priors are injected point-in-time per meeting; see review_auto_weighting.run_review."""
+    pit = _load_pit_backtest()
+    if pit_rows is None:
+        try:
+            pit_rows = pit.load_all_rows()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise pit.PointInTimePriorsMissing(
+                f"逐日騎練統計載入失敗，拒絕用現有統計重評舊賽日：{exc}"
+            ) from exc
+    with pit.preserved_priors():
+        return _build_rows(meeting_roots, results_roots, pit, pit_rows)
+
+
+def _build_rows(meeting_roots, results_roots, pit, pit_rows) -> tuple[pd.DataFrame, dict[str, Any]]:
     results_index = build_results_index(results_roots)
     meetings = _dedup_meeting_dirs(hk_meeting_dirs(meeting_roots))
     rows: list[dict[str, Any]] = []
@@ -683,6 +702,8 @@ def build_rows(meeting_roots: list[Path], results_roots: list[Path]) -> tuple[pd
             coverage["skipped_meetings"].append(str(meeting_dir))
             continue
 
+        pit.inject_as_of(pit_rows, date)
+        pit.require_point_in_time_priors(date)
         actual_results = load_results(result_path)
         meeting_had_race = False
         meeting_venue = venue_from_meeting_dir(meeting_dir)

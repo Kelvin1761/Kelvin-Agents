@@ -22,6 +22,7 @@ PIT aggregate rebuilding alone does not prove a leakage-free model.
 """
 from __future__ import annotations
 import argparse
+import contextlib
 from datetime import date
 import importlib.util
 import os
@@ -43,6 +44,7 @@ sys.path.insert(0, str(_ENGINE.parent))
 sys.path.insert(0, str(_REPO))            # repo root (wongchoi_paths)
 
 import rescore_backtest as bt  # noqa: E402 (sibling module)
+from pit_sources import season_tag  # noqa: E402 (sibling module)
 from hkjc_racing_engine import live_priors, engine_core  # noqa: E402
 from hkjc_racing_engine.live_priors import JT_RATING_PARAMS  # noqa: E402
 
@@ -94,10 +96,7 @@ def _eb_score(wins, starts, places, g_win, g_place, neg_scale, floor):
     return max(0.0, min(100.0, score))
 
 
-def _season_tag(day: str) -> str:
-    year, month = int(day[:4]), int(day[5:7])
-    start = year if month >= 8 else year - 1
-    return f"{start % 100:02d}_{(start + 1) % 100:02d}"
+_season_tag = season_tag   # 單一定義喺 pit_sources；舊名保留畀 hkjc_history_replay_pit 等呼叫位
 
 
 def _season_weight_fn(group: str, current_tag: str):
@@ -219,19 +218,68 @@ def inject_as_of(all_rows: pd.DataFrame, meeting_date: str):
                 or date.fromisoformat(source_date).isoformat() != source_date):
             raise ValueError("PIT source dates must be ISO meeting dates")
     sub = all_rows[all_rows["Date"] < meeting_date]
-    live_priors._JT_RATINGS = _Ratings(
-        build_ratings(sub, "jockey", _season_tag(meeting_date)),
-        build_ratings(sub, "trainer", _season_tag(meeting_date)),
-        meeting_date,
-    )
-    engine_core._TRAINER_SIGNAL_PRIORS = _Priors(
+    if sub.empty:
+        raise PointInTimePriorsMissing(f"{meeting_date} 之前冇逐日賽果，拒絕重評")
+    jockey = build_ratings(sub, "jockey", _season_tag(meeting_date))
+    trainer = build_ratings(sub, "trainer", _season_tag(meeting_date))
+    if not jockey or not trainer:
+        raise PointInTimePriorsMissing(f"{meeting_date} 逐日騎師或練馬師評分為空，拒絕重評")
+    ratings = _Ratings(jockey, trainer, meeting_date)
+    priors = _Priors(
         _grouped_priors(sub, ["Jockey", "Trainer"]),
         _grouped_priors(sub, ["Jockey", "Distance"]),
         _grouped_priors(sub, ["Trainer", "Distance"]),
         build_change(sub),
         meeting_date,
     )
+    live_priors._JT_RATINGS, engine_core._TRAINER_SIGNAL_PRIORS = ratings, priors
     return len(sub)
+
+
+class PointInTimePriorsMissing(RuntimeError):
+    """Historical replay would score J/T from the current snapshot.
+
+    ``live_priors`` blocks the current snapshot for any historical race date
+    (and, since 2026-12-27, for same-day re-scores whose ``stats_meta.json``
+    already contains that day).  The engine then silently falls back to
+    neutral J/T scores, so a replay that forgot ``inject_as_of`` measures a
+    different model.  Replay tools call this instead of trusting the guard.
+    """
+
+
+def require_point_in_time_priors(meeting_date: str) -> None:
+    """Raise unless both injected J/T sources are point-in-time for ``meeting_date``."""
+    sources = (
+        ("live_priors._JT_RATINGS（騎練評分）", live_priors._JT_RATINGS),
+        ("engine_core._TRAINER_SIGNAL_PRIORS（騎練組合／同程／換騎先驗）", engine_core._TRAINER_SIGNAL_PRIORS),
+    )
+    for label, source in sources:
+        mode = getattr(source, "temporal_mode", None)
+        as_of = getattr(source, "as_of_date", None)
+        if mode != "point_in_time" or str(as_of or "") != str(meeting_date):
+            raise PointInTimePriorsMissing(
+                f"{label} 唔係 {meeting_date} 嘅逐日統計（temporal_mode={mode!r}, as_of_date={as_of!r}）"
+                " —— 用現有統計重評舊賽日，騎練分會靜靜退中性；先行 pit_backtest.inject_as_of"
+            )
+
+    ratings = live_priors._JT_RATINGS
+    if not getattr(ratings, "jockey", None) or not getattr(ratings, "trainer", None):
+        raise PointInTimePriorsMissing(f"{meeting_date} 逐日騎師或練馬師評分為空，拒絕重評")
+
+
+@contextlib.contextmanager
+def preserved_priors():
+    """Restore the process-wide J/T sources after an in-process PIT replay.
+
+    A PIT source left behind would be served to a later live card in the same
+    process (its ``latest_result_date`` is unknown, so the same-day guard lets
+    it through).
+    """
+    saved = (live_priors._JT_RATINGS, engine_core._TRAINER_SIGNAL_PRIORS)
+    try:
+        yield
+    finally:
+        live_priors._JT_RATINGS, engine_core._TRAINER_SIGNAL_PRIORS = saved
 
 
 def meeting_date_from_dir(md: Path) -> str:
@@ -255,19 +303,21 @@ def main() -> int:
     print(f"raw rows: {len(all_rows)}  date range {all_rows['Date'].min()}→{all_rows['Date'].max()}")
 
     all_races, errors, skipped = [], [], []
-    for d in sorted(args.meeting_dirs):
-        md = Path(d)
-        mdate = meeting_date_from_dir(md)
-        if not mdate:
-            continue
-        n_prior = inject_as_of(all_rows, mdate)
-        # rescore_logic already strips embedded aggregate combo priors. Do not
-        # globally replace an engine method (that contaminates later callers).
-        races, errs = bt.rescore_meeting(md, include_legacy=args.include_legacy)
-        all_races.extend(races)
-        for e in errs:
-            (skipped if e.startswith("SKIP ") else errors).append(e)
-        print(f"  {md.name}: as-of<{mdate} 用 {n_prior} 行先驗，{len(races)} 場")
+    with preserved_priors():
+        for d in sorted(args.meeting_dirs):
+            md = Path(d)
+            mdate = meeting_date_from_dir(md)
+            if not mdate:
+                continue
+            n_prior = inject_as_of(all_rows, mdate)
+            require_point_in_time_priors(mdate)
+            # rescore_logic already strips embedded aggregate combo priors. Do not
+            # globally replace an engine method (that contaminates later callers).
+            races, errs = bt.rescore_meeting(md, include_legacy=args.include_legacy)
+            all_races.extend(races)
+            for e in errs:
+                (skipped if e.startswith("SKIP ") else errors).append(e)
+            print(f"  {md.name}: as-of<{mdate} 用 {n_prior} 行先驗，{len(races)} 場")
 
     agg = bt.evaluate(all_races)
     n = agg["races"] or 1

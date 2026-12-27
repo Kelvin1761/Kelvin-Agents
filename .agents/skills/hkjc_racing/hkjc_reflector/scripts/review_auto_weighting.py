@@ -2015,12 +2015,43 @@ def review_season_trends(csv_paths: list[Path]) -> dict:
     }
 
 
+def _load_pit_backtest():
+    """Lazy import: pit_backtest pulls in the stats builder and the orchestrator."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import pit_backtest  # noqa: PLC0415
+
+    return pit_backtest
+
+
 def run_review(
     meeting_roots: list[Path],
     results_roots: list[Path],
     season_csvs: list[Path],
     include_races: bool = False,
+    pit_rows: pd.DataFrame | None = None,
 ) -> dict:
+    """Replay archived meetings through the live engine.
+
+    J/T priors are injected point-in-time per meeting (2026-12-28 audit): the
+    current snapshot is refused by ``live_priors`` for past race dates, which
+    used to turn every replayed J/T score neutral without a word.  PIT rows
+    that cannot be loaded stop the review instead.
+    """
+    pit = _load_pit_backtest()
+    if pit_rows is None:
+        try:
+            pit_rows = pit.load_all_rows()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise pit.PointInTimePriorsMissing(
+                f"逐日騎練統計載入失敗，拒絕用現有統計重評舊賽日：{exc}"
+            ) from exc
+    with pit.preserved_priors():
+        return _run_review(meeting_roots, results_roots, season_csvs, include_races, pit, pit_rows)
+
+
+def _run_review(meeting_roots, results_roots, season_csvs, include_races, pit, pit_rows) -> dict:
     debut_priors = DebutPriors()
     trainer_signal_priors = TrainerSignalPriors()
     class_distance_weight_priors = ClassDistanceWeightPriors()
@@ -2148,6 +2179,8 @@ def run_review(
         if not result_path:
             coverage["skipped_meetings"].append(str(meeting_dir))
             continue
+        pit.inject_as_of(pit_rows, date)
+        pit.require_point_in_time_priors(date)
         published_predictions = load_published_mainline_predictions(meeting_dir)
         actual_results = load_results(result_path)
         meeting_had_race = False

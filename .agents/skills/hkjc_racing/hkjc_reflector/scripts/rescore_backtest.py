@@ -13,9 +13,13 @@ matrix/feature scores and therefore only tests the matrix-weight layer — this 
 exercises the ENTIRE pipeline. Use it to validate feature-scorer changes (speed,
 draw, form, class, consistency, …), not just weight tweaks.
 
-Important: this diagnostic uses the priors currently available to the live
-engine. It is NOT point-in-time and must not be used alone to promote weights.
-Use pit_backtest.py for no-lookahead promotion evidence.
+J/T priors: the CLI injects point-in-time jockey/trainer priors per meeting
+(`pit_backtest.inject_as_of`).  It used to score with the current snapshot,
+but `live_priors` refuses that snapshot for any past race date (and for a
+same-day re-score once `stats_meta.json` contains that day), so every J/T
+score silently fell back to neutral.  If PIT rows cannot be loaded the CLI
+stops (2026-12-28 audit, docs/plans/2026-12-28-hkjc-historical-stats-audit.md).
+Promotion evidence still comes from pit_backtest.py / hkjc_eval_harness.py.
 
 Metrics (model picks top 4; actual top-3 includes dead-heats, pos<=3):
   gold        all of picks[:3] in actual top3
@@ -266,23 +270,40 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    import pit_backtest  # lazy: pit_backtest imports this module
+
+    try:
+        pit_rows = pit_backtest.load_all_rows()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(
+            f"逐日騎練統計載入失敗，拒絕用現有統計重評舊賽日（騎練分會退中性）：{exc}"
+        ) from exc
+
     all_races, all_errors, skipped = [], [], []
-    for d in sorted(args.meeting_dirs):
-        races, errors = rescore_meeting(
-            Path(d),
-            include_legacy=args.include_legacy,
-            keep_embedded_combo_prior=args.keep_embedded_combo_prior,
-        )
-        all_races.extend(races)
-        for e in errors:
-            (skipped if e.startswith("SKIP ") else all_errors).append(e)
+    with pit_backtest.preserved_priors():
+        for d in sorted(args.meeting_dirs):
+            md = Path(d)
+            try:
+                day = date.fromisoformat(md.name[:10]).isoformat()
+            except ValueError:
+                raise SystemExit(f"{md.name}：資料夾冇 YYYY-MM-DD 賽日，做唔到逐日統計") from None
+            pit_backtest.inject_as_of(pit_rows, day)
+            pit_backtest.require_point_in_time_priors(day)
+            races, errors = rescore_meeting(
+                md,
+                include_legacy=args.include_legacy,
+                keep_embedded_combo_prior=args.keep_embedded_combo_prior,
+            )
+            all_races.extend(races)
+            for e in errors:
+                (skipped if e.startswith("SKIP ") else all_errors).append(e)
 
     agg = evaluate(all_races)
     if args.json:
         print(
             json.dumps(
                 {
-                    "mode": "diagnostic_current_priors_not_point_in_time",
+                    "mode": "diagnostic_point_in_time_jt_priors",
                     "promotion_safe": False,
                     "summary": agg,
                     "errors": all_errors,
@@ -293,7 +314,7 @@ def main() -> int:
             )
         )
     else:
-        print("LIVE ENGINE full-pipeline re-score (diagnostic; NOT point-in-time):")
+        print("LIVE ENGINE full-pipeline re-score (diagnostic; point-in-time J/T priors):")
         print("  ", fmt(agg))
         if skipped:
             print(f"  skipped {len(skipped)} legacy-schema meeting(s): " + ", ".join(s.split(":")[0][5:] for s in skipped))
