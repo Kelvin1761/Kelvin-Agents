@@ -21,4 +21,8 @@ print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') colab queue"
 "$PY" "$PROJECT_ROOT/.agents/skills/shared_wong_choi/dimension_daily.py" || true
 # 每週輪值：10 點後出當日主角嘅成績單（一日一次，K185）
 "$PY" "$PROJECT_ROOT/.agents/scripts/weekly_scorecard.py" || true
-exec "$PY" "$PROJECT_ROOT/.agents/scripts/colab_queue.py" tick
+queue_status=0
+"$PY" "$PROJECT_ROOT/.agents/scripts/colab_queue.py" tick || queue_status=$?
+# 隊列空咗就開 colab_backlog.json 已登記、未開嘅確認題目（K220）；出錯自己通知，唔改隊列退出碼
+"$PY" "$PROJECT_ROOT/.agents/scripts/research_supply.py" || true
+exit $queue_status
