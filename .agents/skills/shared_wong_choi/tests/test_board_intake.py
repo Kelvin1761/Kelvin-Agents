@@ -327,3 +327,16 @@ def test_gap_absence_does_not_clear_until_measured_healthy(tmp_path):
     put(tmp_path, 'learning/gap_report.json', report)
     board_intake.intake(tmp_path, NOW + timedelta(days=1))
     assert notice_intake.done_marker(Path(paths[0]).with_suffix('.triage.json')).exists()
+
+
+def test_confirmed_retired_gap_closes_queued_item_without_counting_as_healed(tmp_path):
+    empty(tmp_path)
+    report = {'date': '2026-12-21', 'domains': {'au': {'week': '2026-W51', 'gaps': [
+        {'field': 'gone', 'source': 'x', 'why': '2026-W51 冇咗呢欄（2026-W50 仲有）'}]}}}
+    put(tmp_path, 'learning/gap_report.json', report)
+    paths = board_intake.intake(tmp_path, NOW)
+    marker = notice_intake.done_marker(Path(paths[0]).with_suffix('.triage.json'))
+    report['domains']['au'].update(gaps=[], healthy=[], known_retired_hidden=['gone'])
+    put(tmp_path, 'learning/gap_report.json', report)
+    board_intake.intake(tmp_path, NOW + timedelta(days=1))
+    assert json.loads(marker.read_text(encoding='utf-8'))['status'] == 'retired_confirmed'

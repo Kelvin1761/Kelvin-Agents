@@ -242,6 +242,18 @@ def test_known_pre_release_main_advance_can_be_rescued(tmp_path, monkeypatch):
     assert not record['reason'].startswith('save ')
 
 
+def test_legacy_workspace_stale_base_reply_without_error_code_can_be_rescued(tmp_path, monkeypatch):
+    path = candidate(tmp_path)
+    setup(monkeypatch)
+    output = json.dumps({'status': 'blocked', 'error': 'release branch does not descend from fresh origin/main'})
+    monkeypatch.setattr(saver.subprocess, 'run', lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, output, ''))
+    saver.run(tmp_path, tmp_path)
+    record = json.loads(path.read_text())
+    assert record['status'] == 'needs_opus'
+    assert not record.get('saving_at') and not record.get('saving_pid')
+    assert not record['reason'].startswith('save ')
+
+
 def test_release_base_error_is_exposed_as_structured_pre_release_block(monkeypatch, capsys):
     from shared_wong_choi import release_manager
     def blocked(*args, **kwargs):

@@ -1272,6 +1272,39 @@ def _record_alert(model: str, key: str, status: str) -> None:
     update_health(mutate)
 
 
+def _flush_recoveries() -> None:
+    """補發／發送恢復通知：健康帳 ok 紀錄帶 recovery_key 就係未確認送達。
+    只有 sent 先清標記；unsent 下次再試，pending 保留等人手核實（共用通知帳唔會重發）。"""
+    pending: dict[str, str] = {}
+    models = _load_health().get("models", {})
+    for rec in models.values():
+        if (isinstance(rec, dict) and rec.get("status") == "ok"
+                and isinstance(rec.get("recovery_key"), str) and isinstance(rec.get("recovery_text"), str)):
+            pending[rec["recovery_key"]] = rec["recovery_text"]
+    for key, text in pending.items():
+        models = _load_health().get("models", {})
+        if not any(isinstance(rec, dict) and rec.get("status") == "ok"
+                   and rec.get("recovery_key") == key and rec.get("recovery_text") == text
+                   for rec in models.values()):
+            continue
+        # 舊版探測將多個故障合併；任何成員已再壞，舊訊息就不能發。
+        if key.startswith("delegate-probe-ok:"):
+            members = key[len("delegate-probe-ok:"):].split("|")
+            if any(not any(part.startswith(m + ":")
+                               and rec.get("status") == "ok" and rec.get("recovery_key") == key
+                               for m, rec in models.items() if isinstance(rec, dict)) for part in members):
+                continue
+        if _notify(key, text) != "sent":
+            continue
+
+        def clear(state, key=key):
+            for rec in state.get("models", {}).values():
+                if isinstance(rec, dict) and rec.get("status") == "ok" and rec.get("recovery_key") == key:
+                    rec.pop("recovery_key", None)
+                    rec.pop("recovery_text", None)
+        update_health(clear)
+
+
 _CALLER_FAULT = ("headless mode cannot prompt", "被拒動作", "auto-denied")
 
 
@@ -1325,12 +1358,13 @@ def note_run_health(model: str, ok: bool, error: str | None, entries: list[dict]
             rec = models.get(model)
             if isinstance(rec, dict) and rec.get("status") == "bad":
                 recovered["key"] = _incident_key(model, rec)
-                models[model] = {"status": "ok", "since": time.time()}
+                # 恢復通知用返故障 key 做身份：同一次故障只報一次恢復；標記留低直至確認 sent
+                models[model] = {"status": "ok", "since": time.time(),
+                                 "recovery_key": f"delegate-model-ok:{model}:{recovered['key']}",
+                                 "recovery_text": f"✅ 委派模型已恢復：{model}"}
         if _load_health().get("models", {}).get(model, {}).get("status") == "bad":
             update_health(mark_ok)
-        if recovered:
-            # 恢復通知用返故障 key 做身份：同一次故障只報一次恢復
-            _notify(f"delegate-model-ok:{model}:{recovered['key']}", f"✅ 委派模型已恢復：{model}")
+        _flush_recoveries()
 
 
 VERSION_CHECK_EVERY = 6 * 3600
@@ -1532,7 +1566,6 @@ def cmd_health(args) -> int:
     # 個別模型：探測自己標記壞／恢復（子程序唔經 note_run_health，免得探測＋重試當連續失敗洗版）
     today = time.strftime("%Y-%m-%d")
     probe_identity = {}
-    recovered: list[tuple[str, str]] = []   # (標籤, 故障 key)
 
     def apply_probe(state):
         # 鎖內重讀，只改今次探測到嘅模型；已經 bad 嘅保留原本故障身份（alert_key／alerted）。
@@ -1557,9 +1590,11 @@ def cmd_health(args) -> int:
                 # 探測只用最平 effort：同一個模型其他 effort 嘅故障一齊當恢復
                 same = [m for m, v in models.items() if isinstance(v, dict) and v.get("status") == "bad"
                         and _model_base(m) == _model_base(model)]
-                if same:
-                    recovered.append((r["model"], "|".join(m + ":" + _incident_key(m, models[m]) for m in sorted(same))))
-                    models.update({m: {"status": "ok", "since": now} for m in same})
+                for m in same:
+                    incident = _incident_key(m, models[m])
+                    models[m] = {"status": "ok", "since": now,
+                                 "recovery_key": f"delegate-model-ok:{m}:{incident}",
+                                 "recovery_text": f"✅ 每日模型探測：{m} 已恢復"}
         parts = []
         for r in failed:
             rec = models.get(r.get("slug") or "", {})
@@ -1606,9 +1641,7 @@ def cmd_health(args) -> int:
                 status = _notify(key, f"⚠️ 每日模型探測：{r['model']} 唔正常\n• {r['model']}：{r['detail'][:150]}\nClaude 派工會自動跳過／改派後備。", legacy_sent=_legacy_sent(rec) and key == incident)
                 if model:
                     _record_alert(model, incident, status)
-    if recovered:
-        _notify("delegate-probe-ok:" + "|".join(sorted(k for _, k in recovered)),
-                "✅ 每日模型探測：" + "、".join(label for label, _ in recovered) + " 已恢復")
+    _flush_recoveries()
     try:
         nudge_codex_surplus()
     except Exception as exc:  # 提醒出錯唔可以令探測報失敗

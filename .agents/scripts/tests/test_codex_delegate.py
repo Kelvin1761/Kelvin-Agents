@@ -1052,6 +1052,29 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.assertIn("已恢復", self.sent[1])
 
+    def test_unsent_recovery_notice_is_retried_on_next_success(self):
+        m = "gpt-6.2-sol"
+        entries = []
+        for ts in (1, 2, 3):
+            entries.append({"ts": ts, "model": m, "ok": False})
+            cd.note_run_health(m, False, "timeout", entries)
+        calls = []
+        real = cd._notify
+
+        def flaky(key, text, **kw):
+            if key.startswith("delegate-model-ok:"):
+                calls.append(key)
+                return "unsent" if len(calls) == 1 else real(key, text, **kw)
+            return real(key, text, **kw)
+        with mock.patch.object(cd, "_notify", side_effect=flaky):
+            cd.note_run_health(m, True, None, entries)      # 通知 unsent
+            self.assertEqual(len(calls), 1)
+            cd.note_run_health(m, True, None, entries)      # 下一轉補發
+            self.assertEqual(len(calls), 2)
+            cd.note_run_health(m, True, None, entries)      # sent 之後唔再發
+            self.assertEqual(len(calls), 2)
+        self.assertEqual(sum("已恢復" in s for s in self.sent), 1)
+
     def test_permission_denials_are_not_model_failures(self):
         m = "gemini-4-hydrogen-low"
         deny = 'no output produced — a tool required the "read_file" permission that headless mode cannot prompt for, so it was auto-denied'
@@ -1303,6 +1326,44 @@ class HealthTest(unittest.TestCase):
              mock.patch.object(cd.time, "sleep"):
             self.assertEqual(cd.main(["health", "--probe"]), 0)
         self.assertEqual(self.sent, [])
+
+    def test_probe_recovery_retry_excludes_model_that_failed_again(self):
+        sol, terra = "gpt-6.2-sol", "gpt-6.2-terra"
+        cd.update_health(lambda s: s.update(models={
+            sol: {"status": "bad", "since": 1}, terra: {"status": "bad", "since": 2}}))
+        rounds = iter([
+            [{"slug": sol, "model": "Sol", "status": "ok"},
+             {"slug": terra, "model": "Terra", "status": "ok"}],
+            [{"slug": sol, "model": "Sol", "status": "failed", "detail": "timeout"},
+             {"slug": terra, "model": "Terra", "status": "ok"}],
+        ])
+        notices = []
+        def notify(key, text, **kw):
+            notices.append((key, text))
+            return "unsent" if len(notices) <= 2 else "sent"
+        with mock.patch.object(cd, "_probe_once", side_effect=lambda: next(rounds)), \
+             mock.patch.object(cd, "check_claude_login"), \
+             mock.patch.object(cd, "check_model_versions", return_value=[]), \
+             mock.patch.object(cd, "nudge_codex_surplus"), \
+             mock.patch.object(cd, "_notify", side_effect=notify):
+            cd.main(["health", "--probe"])
+            cd.main(["health", "--probe"])
+        self.assertEqual(cd._load_health()["models"][sol]["status"], "bad")
+        recovered = [text for _, text in notices[2:] if "已恢復" in text]
+        self.assertTrue(any(terra in text for text in recovered))
+        self.assertTrue(all(sol not in text for text in recovered))
+
+    def test_legacy_grouped_recovery_does_not_report_new_failure(self):
+        sol, terra = "gpt-6.2-sol", "gpt-6.2-terra"
+        key = f"delegate-probe-ok:{sol}:incident1|{terra}:incident2"
+        cd.update_health(lambda s: s.update(models={
+            sol: {"status": "bad"},
+            terra: {"status": "ok", "recovery_key": key,
+                    "recovery_text": "Sol、Terra 已恢復"}}))
+        with mock.patch.object(cd, "_notify") as notify:
+            cd._flush_recoveries()
+            notify.assert_not_called()
+        self.assertEqual(cd._load_health()["models"][terra]["recovery_key"], key)
 
     def test_probe_marks_bad_and_recovered(self):
         def go(rc_list):
@@ -2280,3 +2341,21 @@ def test_probe_interrupted_after_send_reuses_identity(tmp_path, monkeypatch):
     monkeypatch.setattr(cd, '_record_alert', original)
     cd.cmd_health(SimpleNamespace(probe=True))
     assert len(sent) == 1
+
+
+def test_recovery_flush_rechecks_each_notice_after_concurrent_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    def recovered(model):
+        return {'status': 'ok', 'recovery_key': f'delegate-model-ok:{model}:incident',
+                'recovery_text': f'{model} recovered'}
+    cd.update_health(lambda s: s.update(models={'sol': recovered('sol'), 'terra': recovered('terra')}))
+    sent = []
+    def notify(key, text, **kwargs):
+        sent.append(text)
+        if text == 'sol recovered':
+            cd.update_health(lambda s: s['models'].__setitem__('terra', {'status': 'bad', 'alert_key': 'new'}))
+        return 'sent'
+    monkeypatch.setattr(cd, '_notify', notify)
+    cd._flush_recoveries()
+    assert sent == ['sol recovered']
+    assert cd._load_health()['models']['terra']['status'] == 'bad'
