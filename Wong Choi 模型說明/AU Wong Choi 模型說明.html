@@ -362,8 +362,8 @@ ul, ol { padding-left:1.5rem; }
 <p>三個權重喺 EXP-20261222-43 凍結，唔會再調。綜合戰力分係加咗 Lpos 之後、混合之前嗰個分；賠率冇入過呢條式。</p>
 <p>成場先用：預測過期、壞檔、出賽馬名單、騎師、練馬師、檔位、負磅或者引擎分有變，成場加減 0，照原有排名。</p>
 <p>收據式：引擎檔（Logic、報告、評分 CSV）永遠係原有模型；混合結果每場一份 <code>Race_N_Blend_Receipt.json</code>，正式排名由 <code>blend_receipt.official()</code> 用純引擎檔＋收據計出嚟。報告內文（判語、觀察名單）係原有模型分析；dashboard 名次、分數、評級跟混合，並標「試上線・forward 監察中」。</p>
-<p>排程開關 <code>WC_AU_MODEL_BLEND_LIVE=1</code> 先會寫新收據（預設關；改返 0 唔會撤回已寫嘅收據，撤回用 <code>au_model_blend_live.py &lt;場次&gt; --withdraw N</code>）。回放同紙上測試一律係純引擎分。</p>
-<p>證據 EXP-20261224-61（1,600 場、36 日）：頭馬 log-lik +0.0193 [+0.0091, +0.0291]；首選贏 +1.69 個百分點 [+0.24, +3.16]。未贏到市場。</p>
+<p>排程開關 <code>WC_AU_MODEL_BLEND_LIVE=1</code> 先會寫新收據（正式排程已開；人手直接行程式預設關；改返 0 唔會撤回已寫嘅收據，撤回用 <code>au_model_blend_live.py &lt;場次&gt; --withdraw N</code>）。回放同紙上測試一律係純引擎分。</p>
+<p>證據 EXP-20261224-61（1,600 場、36 日）：頭馬 log-lik +0.0193 [+0.0091, +0.0291]；首選贏 +1.69 個百分點 [+0.24, +3.16]。拎走全程速度（S2）同兩項速度加減分重驗（EXP-20261227-05）仍然 +0.0168 [+0.0062, +0.0267]、首選贏 +1.50 [+0.36, +2.67]。未贏到市場。</p>
 <p>撤回監察：晚更全場快照儲夠 1,000 場同 10 個賽日判一次並凍結；95% 上界 &lt; 0 就建議撤回，跨零維持現狀，撤唔撤由 Kelvin 決定。</p>
 <h2>市場參考層（唔入評分）</h2>
 <p>報告入面 <code>💰 市場盤</code> 同 <code>📊 市場參考</code> 兩行係<strong>獨立顯示層</strong>，同模型分開：</p>
@@ -374,8 +374,8 @@ ul, ol { padding-left:1.5rem; }
 <li>推算前三／前四：由市場勝率經 discounted Harville（λ 0.754／0.649／0.549）推出，係<strong>市場推算，唔係模型預測</strong></li></ul>
 <p>去水用共用 <code>shared_racing/scripts/devig.py</code>；實作喺 <code>au_racing_engine/market_reference.py</code>。</p>
 <h2>呢份文件由邊度嚟</h2>
-<ul><li>生成時間：<code>2026-12-27 12:47 AEDT</code></li>
-<li>Git commit：<code>5b8f13ba8</code></li>
+<ul><li>生成時間：<code>2026-12-27 13:28 AEDT</code></li>
+<li>Git commit：<code>abfe7376a</code></li>
 <li>Scoring contract：<code>au/raw-matrix-preparation-v2</code></li>
 <li><code>__init__.py</code> 指紋：<code>7546bcfb74f5</code></li>
 <li><code>class_rating.py</code> 指紋：<code>d9d48a2ab037</code></li>

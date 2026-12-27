@@ -244,7 +244,7 @@ def gemini_catalog() -> list[str]:
     global _GEMINI_CATALOG
     if _GEMINI_CATALOG is None:
         try:
-            out = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=60).stdout
+            out = _run_agy(["agy", "models"], capture_output=True, text=True, timeout=60).stdout
         except (OSError, subprocess.SubprocessError):
             out = ""
         _GEMINI_CATALOG = [line.split("\t", 1)[0].strip() for line in out.splitlines()
@@ -392,6 +392,26 @@ def latest_agy_claude(role: str, slugs=None) -> str:
                if (m := pattern.match(slug)) and m.group(2) == effort]
     return max(matches)[1] if matches else f"claude-{family}-5-5-{effort}"
 
+def _run_agy(cmd, **kwargs):
+    """行 agy 嘅唯一入口。冇網時 agy 續唔到 token 會當未登入，自動開瀏覽器彈 Google 登入頁（2026-12-27 重現）。
+
+    所以：連唔到 Google 就即刻當 OSError；就算中途斷網，背景程式見到嘅 `open` 都係空殼，開唔到瀏覽器。
+    真係要重新登入，由 Kelvin 自己喺 Terminal 行 `agy`。
+    """
+    import socket
+    import tempfile
+    try:
+        socket.create_connection(("oauth2.googleapis.com", 443), 6).close()
+    except OSError as exc:
+        raise OSError(f"連唔到 Google，唔開 agy：{exc}") from exc
+    with tempfile.TemporaryDirectory(prefix="agy_no_browser_") as tmp:
+        stub = Path(tmp) / "open"
+        stub.write_text("#!/bin/sh\nexit 1\n")
+        stub.chmod(0o755)
+        env = {**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ.get('PATH', os.defpath)}"}
+        return subprocess.run(cmd, env=env, **kwargs)
+
+
 def read_agy_usage(runner=None) -> dict | None:
     import tempfile
     if runner is None and "PYTEST_CURRENT_TEST" in os.environ:
@@ -410,7 +430,7 @@ def read_agy_usage(runner=None) -> dict | None:
             return None
         try:
             with tempfile.TemporaryDirectory(prefix="agy_usage_") as tmp:
-                proc = (runner or subprocess.run)(["agy", "-p", "/usage", "--output-format", "json"], cwd=tmp, capture_output=True, text=True, timeout=60)
+                proc = (runner or _run_agy)(["agy", "-p", "/usage", "--output-format", "json"], cwd=tmp, capture_output=True, text=True, timeout=60)
             if proc.returncode:
                 return None
             raw = json.loads(proc.stdout)
@@ -2216,8 +2236,8 @@ def cmd_run_gemini(args) -> int:
             task = stage_agy_refs(task, cwd)
         brief.write_text(preamble + task.strip() + ("\n\n測試由總指揮跑，唔好執行測試。\n" if write else "\n"), encoding="utf-8")
         gate_warning = warn_release_gates()
-        proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, timeout=args.timeout + 60)
+        proc = _run_agy(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                        text=True, timeout=args.timeout + 60)
         for line in reversed(proc.stdout.strip().splitlines()):
             try:
                 parsed = json.loads(line)

@@ -497,3 +497,130 @@ def test_refresh_records_published_picks_before_rescoring_and_blending():
     source = inspect.getsource(S.refresh_one_meeting)
     kept = source.index('"_picks_before"')
     assert kept < source.index("_rescore_races_isolated(") and kept < source.index("step_model_blend(")
+
+
+def test_refresh_blend_respects_other_races_in_same_meeting(board, monkeypatch):
+    original = S._sealed_race_start_times
+    def timetable(folder, now):
+        data = json.loads(original(folder, now))
+        data['races']['2'] = (now + dt.timedelta(minutes=5)).isoformat()
+        return json.dumps(data).encode()
+    monkeypatch.setattr(S, '_sealed_race_start_times', timetable)
+    log = Log('morning')
+    assert S.step_model_blend(log, board.folder, [1]) == []
+    assert not board.cloud
+
+def test_day_timetable_blocks_uncreated_meeting(tmp_path, monkeypatch):
+    today = dt.datetime.now(S.ZoneInfo(S.TIMEZONE)).date().isoformat()
+    folder = tmp_path / f'{today} Randwick Race 1-1'
+    log = Log('morning')
+    log._day_starts = {today: [dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)]}
+    monkeypatch.setattr(S, '_blend_budget', lambda *a: 600)
+    cloud = []
+    monkeypatch.setattr(S, '_blend_fetch', lambda *a: cloud.append(True) or 'no_prediction')
+    assert S._blend_meeting(log, folder, [1], {'seconds': 0, 'cloud_fails': 0}, [1]) == 'no_time'
+    assert not cloud
+
+
+@pytest.mark.parametrize('seconds,expected', [(0, 'no_time'), (300, 'no_time'), (1170, 'no_time'), (1260, 'no_prediction'), (-60, 'no_prediction')])
+def test_day_timetable_boundaries_and_rerun(tmp_path, monkeypatch, seconds, expected):
+    today = dt.datetime.now(S.ZoneInfo(S.TIMEZONE)).date().isoformat()
+    folder = tmp_path / f'{today} Randwick Race 1-1'
+    log = Log('morning')
+    log._day_starts = {today: [dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=seconds)]}
+    monkeypatch.setattr(S, '_blend_budget', lambda *a: 600)
+    monkeypatch.setattr(S, '_blend_fetch', lambda *a: 'no_prediction')
+    book = {'seconds': 0, 'cloud_fails': 0}
+    # Freeze the comparison to avoid elapsed fractions at the exact boundaries.
+    now = dt.datetime.now(dt.timezone.utc)
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+    monkeypatch.setattr(S, 'datetime', Clock)
+    log._day_starts[today] = [now + dt.timedelta(seconds=seconds)]
+    assert S._blend_meeting(log, folder, [1], book, [1]) == expected
+    assert S._blend_meeting(log, folder, [1], book, [1]) == expected
+
+
+def test_timetable_failure_cached_and_tomorrow_skips_it(tmp_path, monkeypatch):
+    today = dt.datetime.now(S.ZoneInfo(S.TIMEZONE)).date()
+    calls = []
+    def failed(log, day):
+        calls.append(day)
+        log._day_starts[day] = None
+    monkeypatch.setattr(S, 'api_day_meetings', failed)
+    monkeypatch.setattr(S, '_blend_budget', lambda *a: 600)
+    monkeypatch.setattr(S, '_blend_fetch', lambda *a: 'no_prediction')
+    log = Log('morning')
+    book = {'seconds': 0, 'cloud_fails': 0}
+    folder = tmp_path / f'{today} Randwick Race 1-1'
+    assert S._blend_meeting(log, folder, [1], book, [1]) == 'no_time'
+    assert S._blend_meeting(log, folder, [1], book, [1]) == 'no_time'
+    assert calls == [today.isoformat()]
+    tomorrow = tmp_path / f'{today + dt.timedelta(days=1)} Randwick Race 1-1'
+    assert S._blend_meeting(log, tomorrow, [1], book, [1]) == 'no_prediction'
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('bad', [None, 'bad', 0])
+def test_allracing_invalid_time_invalidates_whole_day(monkeypatch, bad):
+    from claw_sportsbet_form import SportsbetFormFetcher
+    now = dt.datetime.now(dt.timezone.utc)
+    def meeting(name, start):
+        return {'name': name, 'regionName': 'Australia', 'events': [{'startTime': start}]}
+    payload = {'dates': [{'sections': [{'raceType': 'horse', 'meetings': [meeting('Randwick', int(now.timestamp()) + 3600), meeting('Newcastle', bad)]}]}]}
+    monkeypatch.setattr(SportsbetFormFetcher, '__init__', lambda self, **kw: setattr(self, 'session', SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=200, json=lambda: payload))))
+    log = Log('morning')
+    day = now.date().isoformat()
+    assert S.api_day_meetings(log, day) == ['Newcastle', 'Randwick']
+    assert log._day_starts[day] is None
+    payload['dates'][0]['sections'][0]['meetings'][1]['events'][0]['startTime'] = int(now.timestamp()) + 300
+    S.api_day_meetings(log, day)
+    assert len(log._day_starts[day]) == 2
+
+
+@pytest.mark.parametrize('entry', ['refresh', 'fill'])
+def test_both_morning_entries_block_uncreated_meeting(board, tmp_path, monkeypatch, entry):
+    today = dt.datetime.now(S.ZoneInfo(S.TIMEZONE)).date()
+    monkeypatch.setattr(S, 'meeting_day', lambda folder: today)
+    monkeypatch.setattr(S, 'find_meeting_dir', lambda day, venue: board.folder if venue == 'Randwick' else None)
+    monkeypatch.setattr(S, 'record_race_start_times', lambda *a: True)
+    monkeypatch.setattr(S, 'notify_model_blend', lambda *a: None)
+    monkeypatch.setattr(S, 'api_next_events', lambda *a: [])
+    monkeypatch.setattr(S, 'events_by_day', lambda *a: {})
+    def timetable(log, day):
+        log._day_starts[day] = [dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)]
+        return ['Randwick', 'Newcastle']
+    monkeypatch.setattr(S, 'api_day_meetings', timetable)
+    log = S.RunLog('morning', today, tmp_path / 'run.json', notify=False)
+    if entry == 'refresh':
+        monkeypatch.setattr(S, 'dashboard_au_meetings', lambda *a: [dict(date=today.isoformat(), venue='Randwick', key='Randwick')])
+        def refresh(log, folder, api):
+            S.step_model_blend(log, folder)
+            log.meeting(folder.name, 'unchanged')
+            return False
+        monkeypatch.setattr(S, 'refresh_one_meeting', refresh)
+        S.step_refresh_active(log, today)
+    else:
+        monkeypatch.setattr(S, 'analyse_one_meeting', lambda *a, **k: (board.folder, True, True))
+        discovered = {'target': today.isoformat(), 'planned': [{'venue': 'Randwick'}, {'venue': 'Newcastle'}], 'first_starts': {}, 'race_starts': {}}
+        S.step_analyse_next_day(log, today, discovered=discovered, only_venues={'Randwick'})
+    assert not board.cloud
+    assert log.data['model_blend']['meetings'][board.folder.name]['result'] == 'no_time'
+
+
+def test_experiment_judge_skipped_market_is_fail(tmp_path, monkeypatch, capsys):
+    import runpy
+    import pandas as pd
+    metric = {'mean': 0.01, 'ci_low': 0.001, 'ci_high': 0.02}
+    comparison = {key: metric for key in ('delta_ll', 'delta_champion', 'delta_top2_any_hit', 'delta_good_positional', 'delta_gold')}
+    result = {'comparisons': {'mix_vs_engine': comparison}, 'au_v2_guardrail_check': {'auc_guardrail_passed': True, 'gold_pp_gt_threshold': True, 'good_pp_gt_threshold': True, 'all_pairwise_auc_delta': metric}, 'market_sp': {'gap_change_m3_exact': {'skipped': True}}, 'proposal_check': {'proposal_pass': True}, 'scored_races': 1, 'scored_days': 1, 'null_test': {'p_value': 0.1}, 'top3_logloss': {'comparisons_cand_minus_engine': {'mix_top3_cal_vs_engine_cal': metric}}}
+    monkeypatch.setitem(sys.modules, 'evaluate', SimpleNamespace(evaluate_predictions=lambda *a: result))
+    monkeypatch.setitem(sys.modules, 'controls', SimpleNamespace(run_controls=lambda *a: {}))
+    monkeypatch.setattr(pd, 'read_csv', lambda *a: pd.DataFrame(columns=['race_id', 'horse_no', 'finish_pos', 'sp']))
+    monkeypatch.setattr(sys, 'argv', ['judge.py', 'p', 'f', 'l', str(tmp_path)])
+    path = HERE.parents[4] / 'docs/experiments/patches/au_mix_nos2_20261227/judge.py'
+    runpy.run_path(str(path), run_name='__main__')
+    output = capsys.readouterr().out
+    assert '冇合資格樣本' in output and '判決：FAIL' in output

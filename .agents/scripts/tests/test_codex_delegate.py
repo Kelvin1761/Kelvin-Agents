@@ -1406,6 +1406,24 @@ class StaleRefreshTest(unittest.TestCase):
         self.assertIs(REAL_REFRESH(old, "normal", now=now, runner=boom), old)
 
 
+def test_run_agy_offline_never_starts_cli(monkeypatch):
+    import socket
+    def down(*_a, **_k):
+        raise OSError("no such host")
+    monkeypatch.setattr(socket, "create_connection", down)
+    monkeypatch.setattr(cd.subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("開咗 agy")))
+    with __import__("pytest").raises(OSError, match="連唔到 Google"):
+        cd._run_agy(["agy", "models"])
+
+
+def test_run_agy_blocks_browser_open(monkeypatch):
+    import io
+    import socket
+    monkeypatch.setattr(socket, "create_connection", lambda *_a, **_k: io.BytesIO())
+    done = cd._run_agy(["/bin/sh", "-c", "command -v open; open https://example.invalid"], capture_output=True, text=True)
+    assert "agy_no_browser_" in done.stdout and done.returncode == 1
+
+
 def test_agy_usage_two_pools_and_cache(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import json

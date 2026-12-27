@@ -1038,6 +1038,8 @@ def api_day_meetings(runlog: RunLog, day: str,
     Optional observation is cleared even on failure, so a stale day cannot be reused."""
     if observation is not None:
         observation.clear()
+    day_starts = runlog.__dict__.setdefault("_day_starts", {})
+    day_starts[day] = None
     from claw_sportsbet_form import SportsbetFormFetcher
     fetcher = SportsbetFormFetcher(delay=fetch_delay(), use_cache=False,
                                    verbose=False, cache_only=False)
@@ -1058,6 +1060,20 @@ def api_day_meetings(runlog: RunLog, day: str,
     if race_starts is not None:
         race_starts.update(au_race_start_times(payload))
     venues = au_thoroughbred_meetings(payload)
+    meetings = [m for m in _au_horse_meetings(payload) if not meeting_is_abandoned(m)]
+    times = []
+    valid = bool(meetings)
+    for meeting in meetings:
+        events = meeting.get("events") or []
+        if not events:
+            valid = False
+        for event in events:
+            start = _parse_start_timestamp(event.get("startTime"))
+            if start is None:
+                valid = False
+            else:
+                times.append(start)
+    day_starts[day] = times if valid and times else None
     if observation is not None:
         observation.update(payload)
     return venues
@@ -3104,7 +3120,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
             if folder is not None and folder not in analysed:
                 analysed.append(folder)
             if complete and folder is not None:
-                step_model_blend(runlog, folder)      # 一定要喺封存／發佈之前；只寫收據，唔改引擎檔
+                step_model_blend(runlog, folder)  # 封存／發佈之前
             if complete and folder is not None and on_complete is not None:
                 # Publication errors must not reclassify a successful analysis.
                 try:
@@ -5024,7 +5040,9 @@ def step_model_blend(runlog: RunLog, folder: Path, races: list[int] | None = Non
         if runlog.data.get("mode") == "morning":
             runlog.__dict__.setdefault("_picks_before", {}).setdefault(folder, top_picks_snapshot(folder))
         todo = [r for r in wanted if _blend_open(folder, r)]
-        result = _blend_meeting(runlog, folder, todo, book, [r for r in want if _race_is_future(folder, r)]) if todo else "too_close"
+        waiting = [r for r in stored_race_state(folder)
+                   if _race_start_status(folder, r) not in {"started", "abandoned"}]
+        result = _blend_meeting(runlog, folder, todo, book, waiting) if todo else "too_close"
     except Exception as exc:  # noqa: BLE001 — 混合壞咗照出現有模型
         result = "error"
         runlog.warn(f"{folder.name}: 新模型混合出錯，照現有模型（{type(exc).__name__}: {exc}）")
@@ -5074,6 +5092,22 @@ def _blend_fetch(runlog: RunLog, folder: Path, todo: list[int], book: dict) -> s
 def _blend_meeting(runlog: RunLog, folder: Path, todo: list[int], book: dict, waiting: list[int]) -> str:
     """`waiting` = 同一批未開跑、等緊封存嘅全部場次：時間預算要照最早嗰場計，唔可以為後場拖過前場開跑。
     攞預測，然後逐場 `blend_receipt.build` ＋ 原子寫收據。每場幾毫秒，唔使重評。"""
+    today = datetime.now(ZoneInfo(TIMEZONE)).date()
+    if meeting_day(folder) == today:
+        day = today.isoformat()
+        starts = runlog.__dict__.setdefault("_day_starts", {})
+        if day not in starts:
+            starts[day] = None
+            try:
+                api_day_meetings(runlog, day)
+            except Exception as exc:  # noqa: BLE001 — 時間表不明，照純引擎出單
+                runlog.warn(f"{day}: 全日時間表讀唔到（{type(exc).__name__}: {exc}）")
+        times = starts.get(day)
+        if not times:
+            return "no_time"
+        now = datetime.now(timezone.utc)
+        if any(0 <= (start - now).total_seconds() <= 3 * BLEND_CLOUD_SECONDS for start in times):
+            return "no_time"
     if book.get("cloud_unverified"):
         return "cloud_unverified"
     if book["cloud_fails"] >= BLEND_MAX_CLOUD_FAILS:
