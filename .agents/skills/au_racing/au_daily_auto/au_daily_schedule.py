@@ -1297,27 +1297,8 @@ def build_results_file(runlog: RunLog, folder: Path, key: str) -> dict:
     if rc != 0 or not dest.exists():
         return {"ok": False, "detail": error_excerpt(out, rc),
                 "empty_cache": rc == 1 and "cache 冇任何賽果" in out}
-    from au_betting import RE_FINISH
-    from odds_quality import starter_count
-
-    text = dest.read_text(encoding="utf-8")
-    parts = re.split(r"^## Race (\d+)\s*$", text, flags=re.M)
-    found, incomplete = set(), set()
-    for i in range(1, len(parts), 2):
-        race = int(parts[i])
-        rows = RE_FINISH.findall(parts[i + 1])
-        positions = sorted(int(pos) for pos, _ in rows)
-        # 一個標題甚至只得第五名都唔等於已齊。容許平頭，例如 1,1,3。
-        need = min(3, starter_count(folder, race) or 3)
-        if (race in found or len({int(n) for _, n in rows}) != len(rows)
-                or len(positions) < need
-                or any(pos != rank and (rank == 1 or pos != positions[rank - 2])
-                       for rank, pos in enumerate(positions[:need], 1))):
-            incomplete.add(race)
-        else:
-            found.add(race)
-    return {"ok": True, "races_with_results": sorted(found - incomplete),
-            "incomplete_races": sorted(incomplete)}
+    from au_betting import verified_result_races
+    return verified_result_races(folder, dest.read_text(encoding="utf-8"))
 
 
 # ── 步驟 1：覆盤 + 歸檔 ─────────────────────────────────────────────────────
@@ -5319,7 +5300,6 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
         hist = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         hist = {}
-    stamp_label = f"{datetime.now().isoformat(timespec='seconds')}|{label}"
     added = 0
     snapshot_pages = []
     for rid in meta["races"]:
@@ -5353,8 +5333,6 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                 # 唔寫：入錯場嘅價會直接去到落注單（2026-11-21 Cranbourne）。
                 runlog.warn(f"{folder.name} R{i}：早更賠率{wrong}，疑似入錯場，冇寫入")
                 continue
-            hist.setdefault(str(i), {})[stamp_label] = prices
-            added += 1
             try:
                 # A stale API sidecar must not inherit a newer HTML timestamp.
                 from claw_sportsbet_form import parse_odds_html, _odds_sidecar, cached_page_data
@@ -5364,10 +5342,17 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                     if side.get("captured_at"):
                         side_time = datetime.fromisoformat(side["captured_at"].replace("Z", "+00:00")).timestamp()
                         if side_time < page_time - 2:
+                            stamp_label = f"{datetime.fromtimestamp(side_time).isoformat(timespec='seconds')}|{label}"
+                            hist.setdefault(str(i), {})[stamp_label] = prices
+                            added += 1
                             continue
-                        page_time = max(page_time, side_time)
+                        page_time = side_time
                     # The API quote is cached separately after the HTML page.
-                    page_time = max(page_time, cache.with_suffix(".odds.json").stat().st_mtime)
+                    if not side.get("captured_at"):
+                        page_time = cache.with_suffix(".odds.json").stat().st_mtime
+                stamp_label = f"{datetime.fromtimestamp(page_time).isoformat(timespec='seconds')}|{label}"
+                hist.setdefault(str(i), {})[stamp_label] = prices
+                added += 1
                 _, status = cached_page_data(cache)
                 page_meta = {"odds": live}
                 if status is not None:
@@ -5865,7 +5850,8 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
             runlog.data.setdefault("display_odds", {})[str(folder)] = sorted(set(stored).intersection(live))
         confirmed = confirm_unchanged_going(folder, going) if going else []
         runlog.meeting(folder.name, "unchanged", races=len(stored),
-                       going_confirmed=going or None, audited=confirmed)
+                       going_confirmed=going or None, audited=confirmed,
+                       refresh_complete=not missing)
         return False
 
     # ⚠️ 兩條唔同嘅路，逐場按變動層級喺隔離暫存目錄重建未開跑場次：
@@ -5962,8 +5948,6 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     else:
         reason = "new Lpos snapshot" if lpos_races and not going_moved else "going change only"
 
-    # 重建之後再影一次 —— 追加，唔覆寫，所以分析時嗰個價永遠留住。
-    record_odds_snapshot(folder, "morning-rebuild")
     runlog.meeting(folder.name, "rescored", races=updated_races,
                    going=going or None, rebuilt=bool(field_rebuilt),
                    skipped_started=skipped_started or None,
@@ -7224,10 +7208,12 @@ def push_reflection(runlog: RunLog) -> None:
 
 def _seal_morning_day(day: str, args) -> bool:
     """只准真正賽日嘅正式早更封存。"""
-    return not args.skip_deploy and not getattr(args, "today", None) and day == local_today().isoformat()
+    return (not args.skip_deploy and (not getattr(args, "today", None)
+            or getattr(args, "scheduled_date", False) is True) and day == local_today().isoformat())
 
 
-def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False) -> None:
+def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False,
+                 reuse_only: bool = False) -> None:
     """落注相關嘅三條訊息。`mode` = list / update / settle。
 
     `seal=True` 只由早更正式出單傳入（AU-2）：逐場次第一次出單就封存注單，同日再出照封存版；
@@ -7250,7 +7236,7 @@ def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False) -> 
             return
         excluded = (
             _failed_meeting_names(runlog) | set(runlog.data.get("unplanned_excluded_meetings") or ())
-            if mode == "list" else set()
+            if mode in ("list", "update") else set()
         )
         problems: list[str] = []
         if mode == "update" and not seal:
@@ -7261,7 +7247,11 @@ def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False) -> 
         if mode == "list" and excluded:
             text = au_betting.bet_list(day, "first", exclude_meetings=excluded)
         elif mode == "update":
-            text = au_betting.bet_list(day, "last", seal=True, problems=problems)
+            if excluded:
+                runlog.warn(f"AU 注單未包括覆核失敗場次：{', '.join(sorted(excluded))}")
+            text = au_betting.bet_list(day, "last", seal=True, problems=problems,
+                                       **({"exclude_meetings": excluded} if excluded else {}),
+                                       **({"reuse_only": True} if reuse_only else {}))
         else:
             text = {"list": lambda d: au_betting.bet_list(d, "first")}[mode](day)
         for problem in problems:
@@ -7711,7 +7701,13 @@ def _failed_meeting_keys(runlog: RunLog) -> set[tuple[str, str]]:
         ident = _meeting_identity(str(entry["meeting"]))
         if ident is None:
             continue
-        latest[ident] = str(entry.get("status") or "")
+        status = str(entry.get("status") or "")
+        if status == "skipped_already_analysed":
+            continue
+        complete_unchanged = status == "unchanged" and entry.get("refresh_complete") is True
+        if latest.get(ident) == "refresh_deferred" and not complete_unchanged and status not in (_BAD_MEETING_STATUSES | {"rescored", "analysed"}):
+            continue
+        latest[ident] = status
     return {ident for ident, status in latest.items() if status in _BAD_MEETING_STATUSES}
 
 
@@ -7725,12 +7721,22 @@ def _failed_meeting_names(runlog: RunLog) -> set[str]:
         raw = str(entry["meeting"])
         if _meeting_identity(raw) in bad_keys:
             names.add(raw)
+    processed_keys = {_meeting_identity(str(entry["meeting"]))
+                      for entry in (runlog.data.get("meetings_processed") or [])
+                      if isinstance(entry, dict) and entry.get("meeting")
+                      and entry.get("status") not in (None, "", "skipped_already_analysed")}
+    latest_added = {}
     for entry in (runlog.data.get("races_added") or []):
         if not isinstance(entry, dict) or not entry.get("meeting"):
             continue
         raw = str(entry["meeting"])
-        if entry.get("complete") is False or _meeting_identity(raw) in bad_keys:
+        ident = _meeting_identity(raw)
+        latest_added[ident or raw] = entry
+        if ident in bad_keys:
             names.add(raw)
+    for ident, entry in latest_added.items():
+        if ident not in processed_keys and entry.get("complete") is False:
+            names.add(str(entry["meeting"]))
     return names
 
 
@@ -8122,7 +8128,8 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         push_run_summary(runlog, "morning")
     if updated and publishable:
         push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update",
-                     seal=_seal_morning_day(sorted({f.name[:10] for f in updated})[0], args))
+                     seal=_seal_morning_day(sorted({f.name[:10] for f in updated})[0], args),
+                     reuse_only=args.skip_refresh)
     return finish_run(runlog, ok, temporary)
 
 
@@ -8330,6 +8337,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="AU Wong Choi 每日自動排程 runner")
     parser.add_argument("--mode", choices=("evening-analyse", "evening", "morning"), required=True)
+    parser.add_argument("--scheduled-date", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--today", help="覆寫今日日期（YYYY-MM-DD），測試用")
     parser.add_argument("--skip-review", action="store_true",
                         help="evening：唔做覆盤／歸檔")

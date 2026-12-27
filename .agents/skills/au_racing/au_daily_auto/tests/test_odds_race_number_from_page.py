@@ -245,3 +245,19 @@ def test_later_sidecar_time_is_used(tmp_path, monkeypatch):
     S.record_odds_from_cache(_Log(), folder, "K", "morning-refresh")
     (snap,) = json.loads((folder / "Odds.json").read_text())["snapshots"]
     assert datetime.fromisoformat(snap["captured_at"]) == datetime.fromisoformat("2026-12-18T10:35:00+11:00")
+
+
+def test_cached_price_keeps_original_capture_time_on_retry(tmp_path, monkeypatch):
+    import os
+    from datetime import datetime
+    _pages(tmp_path, monkeypatch, order=[1])
+    folder = tmp_path / 'm'
+    folder.mkdir()
+    stamp = datetime(2026, 12, 27, 9, 0).timestamp()
+    for path in (tmp_path / 'cache').iterdir():
+        os.utime(path, (stamp, stamp))
+    S.record_odds_from_cache(_Log(), folder, 'K', 'morning-refresh')
+    hist = json.loads((folder / S.ODDS_HISTORY).read_text())
+    assert list(hist['1']) == ['2026-12-27T09:00:00|morning-refresh']
+    S.record_odds_from_cache(_Log(), folder, 'K', 'morning-refresh')
+    assert len(json.loads((folder / S.ODDS_HISTORY).read_text())['1']) == 1

@@ -383,7 +383,8 @@ def _official_slip(folder: Path, which: str, problems: list[str]) -> dict | None
 
 
 def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | None = None,
-             seal: bool = False, problems: list[str] | None = None) -> str | None:
+             seal: bool = False, problems: list[str] | None = None,
+             reuse_only: bool = False) -> str | None:
     """落注單。`which='last'` = 早更更新版。
 
     `seal=True` 只准排程早更正式出單用（預覽、CLI、晚更觀察名單一律唔封）。
@@ -409,6 +410,8 @@ def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | Non
             if folder.name in excluded or venue_key in excluded_venues:
                 continue
             if seal:
+                if reuse_only and not sealed:
+                    continue
                 slip = _official_slip(folder, which, problems)
                 if slip is None:
                     continue
@@ -571,6 +574,29 @@ def settle_data(day: str, *, folders=None) -> dict | None:
             "hits": sum(len(r["hits"]) for r in rows)}
 
 
+def verified_result_races(folder: Path, text: str) -> dict:
+    """共同核實賽果，歸檔同封存結算共用。"""
+    from odds_quality import starter_count
+
+    parts = re.split(r"^## Race (\d+)\s*$", text, flags=re.M)
+    found, incomplete = set(), set()
+    for i in range(1, len(parts), 2):
+        race = int(parts[i])
+        rows = RE_FINISH.findall(parts[i + 1])
+        positions = sorted(int(pos) for pos, _ in rows)
+        # 一個標題甚至只得第五名都唔等於已齊。容許平頭，例如 1,1,3。
+        need = min(3, starter_count(folder, race) or 3)
+        if (race in found or len({int(n) for _, n in rows}) != len(rows)
+                or len(positions) < need
+                or any(pos != rank and (rank == 1 or pos != positions[rank - 2])
+                       for rank, pos in enumerate(positions[:need], 1))):
+            incomplete.add(race)
+        else:
+            found.add(race)
+    return {"ok": True, "races_with_results": sorted(found - incomplete),
+            "incomplete_races": sorted(incomplete)}
+
+
 def _meeting_state(folder: Path) -> str | None:
     """現有取消證據（`AU_Settlement_Status.json`，覆盤歸檔寫）：void／unverified；冇 = None；壞咗當 unverified。"""
     from au_research_evidence import SETTLEMENT_STATUS_NAME, SETTLEMENT_STATUS_SCHEMA  # noqa: PLC0415
@@ -615,6 +641,7 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
     rows, refunds, deducted, pending, read_errors = [], [], [], [], []
     tot_stake = tot_ret = 0.0
     stale_tags = set()
+    settled_bets = []
     for folder in folders:
         name = folder.name
         if not (folder / SLIP_NAME).exists():
@@ -651,6 +678,16 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
         if res.exists() and (len(parts) < 3 or not text.endswith("\n")):
             read_errors.append((name, None, "全場", "賽果檔空白、格式無效或末行未完成"))
             continue
+        verified = set(verified_result_races(folder, text)["races_with_results"])
+        from au_research_evidence import SETTLEMENT_STATUS_NAME
+        marker = folder / SETTLEMENT_STATUS_NAME
+        if marker.exists() and state == "unverified":
+            try:
+                status = json.loads(marker.read_text(encoding="utf-8"))
+                listed = status.get("races_with_results")
+                verified &= {int(n) for n in listed} if isinstance(listed, list) else set()
+            except (OSError, ValueError, TypeError, AttributeError):
+                verified.clear()
         sections = {int(parts[i]): parts[i + 1] for i in range(1, len(parts), 2)}
         try:
             odds_gone = _odds_scratched(folder)
@@ -675,6 +712,10 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
                 pending.extend((name, rno, nm, odds_error) for _n, nm, _o in race["bets"])
                 continue
             body = sections.get(rno)
+            if body is not None and rno not in verified:
+                reason = "賽果場號未經歸檔核實"
+                pending.extend((name, rno, nm, reason) for _n, nm, _o in race["bets"])
+                continue
             field = set(race.get("field") or ())
             # unverified 標記只講「有場冇賽果」：有賽果嗰幾場照結
             why = (("賽果逾期未核實" if state == "unverified" else "未有賽果") if body is None
@@ -682,6 +723,9 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
             if why is None:
                 found = RE_FINISH.findall(body)
                 finish = {int(n): int(pos) for pos, n in found}
+                nonfinish = {int(n) for n in re.findall(
+                    r"^(?:-\d+(?:st|nd|rd|th)|0(?:st|nd|rd|th)?|FF|PU|LR):\s*#(\d+)\b",
+                    body, re.M | re.I)}
                 try:
                     card, card_gone = _racecard(folder, rno)
                     if card is None:
@@ -692,10 +736,10 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
                     continue
                 proven = (card_gone | odds_gone.get(rno, set())
                           | {int(n) for n in RE_RESULT_SCRATCH.findall(body)})
-                conflict = proven & set(finish)
+                conflict = (proven & (set(finish) | nonfinish)) | (set(finish) & nonfinish)
                 gone = (proven - conflict) & field                       # 封存時仲喺出馬名單、之後證實退出
                 # 賽果可能漏馬：派位數有上下限，名次喺中間先算未定
-                low, places = sorted((_R.places_paid(len(finish)), _R.places_paid(len(field) - len(gone))))
+                low, places = sorted((_R.places_paid(len(set(finish) | nonfinish)), _R.places_paid(len(field) - len(gone))))
                 if re.search(r"^\d+(?:st|nd|rd|th)=", body, re.M):
                     why = "有平頭馬，派彩規則未定"
                 elif len(found) != len(finish):
@@ -715,6 +759,11 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
                 if num in proven:                                 # 有正面退出證據先退注
                     refunds.append((rno, nm))
                     continue
+                if num in nonfinish:
+                    settled_bets.append(json.dumps([name, rno, num], ensure_ascii=False))
+                    m_stake += STAKE
+                    bets.append((rno, nm, odds))
+                    continue
                 fin = finish.get(num)
                 if fin in tied and any(fin <= boundary < fin + sum(int(p) == fin for p, _ in found) - 1
                                        for boundary in (low, places)):
@@ -724,6 +773,7 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
                     pending.append((name, rno, nm, "唔喺賽果又冇退出證據（漏馬唔當退出）" if fin is None
                                     else f"跑第 {fin}，賽果漏馬令派位數未定（{low} 定 {places}）"))
                     continue
+                settled_bets.append(json.dumps([name, rno, num], ensure_ascii=False))
                 m_stake += STAKE
                 bets.append((rno, nm, odds))
                 if (fin == 1) if MODE == "win" else 1 <= fin <= places:
@@ -743,7 +793,8 @@ def _settle_sealed(folders: list[Path]) -> dict | None:
     return {"rows": rows, "stake": tot_stake, "ret": tot_ret, "refunds": refunds,
             "unsettled": [(r, nm) for _m, r, nm, _w in pending], "deducted": deducted,
             "stale_tags": stale_tags, "hits": sum(len(r["hits"]) for r in rows),
-            "pending": pending, "read_errors": read_errors, "sealed": True}
+            "pending": pending, "read_errors": read_errors, "sealed": True,
+            "settled_bets": sorted(settled_bets)}
 
 
 # 統一 ROI 板（wongchoi_roi）：AU 落注策略由 2026-08-12 開始（Kelvin 定規則嗰日）。
@@ -793,8 +844,17 @@ def record_roi(day: str, path=None) -> dict:
                 if data and data.get("pending"):
                     pending[key] = data["pending"]
                 errors = data.get("read_errors", []) if data else []
-                if not (errors and key in old_days) and (key not in pending or data["stake"]):
+                old = old_days.get(key)
+                ids = data.get("settled_bets") if data and data.get("sealed") else None
+                previous = old.get("settled_bets") if old else None
+                missing = (old is not None and key in pending and
+                           (previous is None or ids is None or not set(previous) <= set(ids)))
+                if missing and not errors:
+                    pending[key].append((key, None, "全日", "無法確認舊有已結算注完整，保留舊帳"))
+                if not (old is not None and (errors or missing)) and (key not in pending or data["stake"]):
                     todo[key] = _roi_of(data)
+                    if ids is not None:
+                        todo[key]["settled_bets"] = ids
         except (OSError, ValueError) as exc:
             pending[key] = [(key, None, "全日", f"結算資料讀唔到：{exc}")]
         cur += _td(days=1)

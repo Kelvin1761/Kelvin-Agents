@@ -132,11 +132,15 @@ load = load_board
 
 def _validate(data: dict, path: Path) -> None:
     def valid_row(row):
-        return isinstance(row, dict) and all(k in row and isinstance(row[k], (int, float))
+        return (isinstance(row, dict) and ("settled_bets" not in row or
+                (isinstance(row["settled_bets"], list)
+                 and all(isinstance(x, str) for x in row["settled_bets"])
+                 and len(set(row["settled_bets"])) == len(row["settled_bets"])
+                 and len(row["settled_bets"]) == row.get("bets"))) and all(k in row and isinstance(row[k], (int, float))
                                              and not isinstance(row[k], bool)
                                              and math.isfinite(row[k])
                                              and (k not in ("bets", "hits") or row[k] == int(row[k]))
-                                             for k in ("bets", "hits", "stake", "pnl"))
+                                             for k in ("bets", "hits", "stake", "pnl")))
 
     if not isinstance(data, dict) or not isinstance(data.get("domains"), dict):
         raise ValueError(f"ROI ledger {path}: missing or invalid domains")
@@ -206,11 +210,18 @@ def _date(value: str, name: str) -> str:
 
 
 def _row(row: Mapping[str, Any], *, complete: bool = False) -> dict:
-    fields = {"bets", "hits", "stake", "pnl"}
+    fields = {"bets", "hits", "stake", "pnl", "settled_bets"}
     if (not isinstance(row, Mapping) or set(row) - fields
             or (complete and any(k not in row or row[k] is None for k in ("bets", "hits", "pnl")))):
         raise ValueError("invalid or incomplete ROI row")
-    return make_row(**row)
+    ids = row.get("settled_bets")
+    if ids is not None and (not isinstance(ids, list) or any(not isinstance(x, str) for x in ids)
+                            or len(ids) != len(set(ids)) or len(ids) != row.get("bets")):
+        raise ValueError("invalid settled bet identities")
+    result = make_row(**{k: v for k, v in row.items() if k != "settled_bets"})
+    if ids is not None:
+        result["settled_bets"] = sorted(ids)
+    return result
 
 
 def _days(days: Mapping[str, Mapping[str, Any]]) -> dict:

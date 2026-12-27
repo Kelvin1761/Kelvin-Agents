@@ -87,3 +87,17 @@ def test_au_health_degraded_is_partial_even_with_exit_one(tmp_path: Path) -> Non
     )
     # Non-temporary non-zero exit always wins over source wording.
     assert result.state is RunState.FAILED
+
+
+def test_inferred_morning_date_is_distinguishable_from_replay(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from shared_wong_choi.control_plane import infer_target_date
+    now = datetime(2026, 12, 28, 10, tzinfo=ZoneInfo('Australia/Sydney'))
+    target = infer_target_date(Domain.AU, 'morning', '10:00', now=now)
+    identity = RunIdentity(Domain.AU, 'morning', target, '10:00')
+    adapter = AUAdapter(REPO_ROOT, tmp_path)
+    auto = adapter.command(RunRequest(identity, Operation.PREDICT, metadata={'date_inferred': True}))
+    replay = adapter.command(RunRequest(identity, Operation.PREDICT, metadata={'date_inferred': False}))
+    assert '--scheduled-date' in auto
+    assert '--scheduled-date' not in replay

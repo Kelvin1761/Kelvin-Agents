@@ -604,7 +604,8 @@ class SettleTests(SealTestCase):
         os.unlink(ledger)
         marker.write_text(json.dumps({**doc, "settlement_state": "unverified"}))
         self.assertIn("逾期未核實", B.settle_data(DAY)["pending"][0][3])
-        # unverified 只掛冇賽果嘅場：有賽果照結
+        # unverified 只結歸檔核實嘅場號。
+        marker.write_text(json.dumps({**doc, "settlement_state": "unverified", "races_with_results": [1]}))
         (folder / "Race_Results_Reflector.md").write_text(results(FULL), encoding="utf-8")
         self.assertEqual(B.settle_data(DAY)["pending"], [])
 
@@ -972,3 +973,229 @@ class SchedulePushTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RegressionExtraTests(SealTestCase):
+    def test_missing_complete_race_preserves_ledger_and_retry(self):
+        folder = meeting(self.root, races=2)
+        self.issue()
+        result = folder / 'Race_Results_Reflector.md'
+        complete = results(FULL, race=1) + results(FULL, race=2)
+        result.write_text(complete)
+        ledger = self.root / 'roi.json'
+        before = B.record_roi(DAY, path=ledger)['days'][DAY]
+        result.write_text(results(FULL, race=1))
+        entry = B.record_roi(DAY, path=ledger)
+        self.assertFalse(entry['target_written'])
+        self.assertEqual(entry['days'][DAY], before)
+        self.assertTrue(entry['pending'])
+        result.write_text(complete)
+        self.assertEqual(B.record_roi(DAY, path=ledger)['days'][DAY], before)
+
+    def test_nonfinish_variants_and_contradiction(self):
+        folder = meeting(self.root)
+        self.issue()
+        path = folder / 'Race_Results_Reflector.md'
+        for position in ('-4th', '0', 'FF', 'PU', 'LR'):
+            with self.subTest(position=position):
+                path.write_text(results([4, 1, 2, 3, 5, 6, 8, 9]) + f'{position}: #7 Bravo\n')
+                self.assertEqual((B.settle_data(DAY)['stake'], B.settle_data(DAY)['pending']), (2, []))
+        path.write_text(results(FULL) + 'FF: #7 Bravo\n')
+        self.assertTrue(B.settle_data(DAY)['pending'])
+
+    def test_duplicate_race_headers_are_unverified(self):
+        folder = meeting(self.root)
+        self.issue()
+        (folder / 'Race_Results_Reflector.md').write_text(results(FULL) + results(FULL[::-1]))
+        data = B.settle_data(DAY)
+        self.assertEqual(data['stake'], 0)
+        self.assertTrue(data['pending'])
+
+    def test_nonfinisher_is_started_loser_not_missing(self):
+        folder = meeting(self.root)
+        self.issue()
+        body = results([4, 1, 2, 3, 5, 6, 8, 9]) + '-7rd: #7 Bravo\n'
+        (folder / 'Race_Results_Reflector.md').write_text(body)
+        data = B.settle_data(DAY)
+        self.assertEqual((data['stake'], data['hits'], data['pending']), (2, 1, []))
+
+
+def test_deferred_meeting_is_excluded_from_official_issue():
+    import au_daily_schedule as S
+    runlog = mock.MagicMock()
+    runlog.notify_enabled = True
+    runlog.data = {'meetings_processed': [
+        {'meeting': f'{DAY} Randwick Race 1-1', 'status': 'refresh_deferred'},
+        {'meeting': f'{DAY} Flemington Race 1-1', 'status': 'rescored'}]}
+    fake_bet, fake_notify = mock.MagicMock(), mock.MagicMock()
+    fake_bet.bet_list.return_value = None
+    with mock.patch.dict(sys.modules, {'au_betting': fake_bet, 'au_notify': fake_notify}):
+        S.push_betting(runlog, DAY, 'update', seal=True)
+    assert fake_bet.bet_list.call_args.kwargs['exclude_meetings'] == {f'{DAY} Randwick Race 1-1'}
+    assert runlog.warn.called
+
+
+def test_unverified_archive_race_never_settles():
+    from au_research_evidence import SETTLEMENT_STATUS_NAME, SETTLEMENT_STATUS_SCHEMA
+    with mock.patch.object(B, 'SEALED_SINCE', DAY), mock.patch.object(B, '_now', return_value=SEAL_CLOCK):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = meeting(root)
+            with mock.patch.object(wongchoi_paths, 'AU_RACING', root):
+                B.bet_list(DAY, 'last', seal=True)
+                (folder / 'Race_Results_Reflector.md').write_text('## Race 1\n1st: #4 Alpha\n')
+                (folder / SETTLEMENT_STATUS_NAME).write_text(json.dumps({
+                    'schema_version': SETTLEMENT_STATUS_SCHEMA, 'event_id': folder.name,
+                    'settlement_state': 'unverified', 'races_with_results': []}))
+                data = B.settle_data(DAY)
+                assert data['stake'] == 0
+                assert data['pending']
+
+
+def test_republish_only_reuses_existing_seals():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(B, 'SEALED_SINCE', DAY), mock.patch.object(B, '_now', return_value=SEAL_CLOCK):
+        root = Path(tmp)
+        first = meeting(root, 'Flemington')
+        with mock.patch.object(wongchoi_paths, 'AU_RACING', root):
+            B.bet_list(DAY, 'last', seal=True)
+            second = meeting(root, 'Randwick')
+            text = B.bet_list(DAY, 'last', seal=True, reuse_only=True)
+            assert 'Flemington' in text
+            assert 'Randwick' not in text
+            assert (first / B.SLIP_NAME).exists()
+            assert not (second / B.SLIP_NAME).exists()
+
+
+def test_scheduled_date_is_accepted_only_on_current_day():
+    import au_daily_schedule as S
+    from datetime import date
+    from types import SimpleNamespace
+    args = SimpleNamespace(today='2026-12-28', scheduled_date=True, skip_deploy=False)
+    with mock.patch.object(S, 'local_today', return_value=date(2026, 12, 28)):
+        assert S._seal_morning_day('2026-12-28', args)
+        assert not S._seal_morning_day('2026-12-27', args)
+        args.scheduled_date = False
+        assert not S._seal_morning_day('2026-12-28', args)
+
+
+def test_deferred_survives_skipped_analysis_until_real_retry():
+    import au_daily_schedule as S
+    runlog = mock.MagicMock()
+    name = f"{DAY} Randwick Race 1-1"
+    runlog.data = {"meetings_processed": [
+        {"meeting": name, "status": status} for status in
+        ("rescored", "refresh_deferred", "skipped_already_analysed")]}
+    assert name in S._failed_meeting_names(runlog)
+    runlog.data["meetings_processed"].append({"meeting": name, "status": "rescored"})
+    assert name not in S._failed_meeting_names(runlog)
+
+
+def test_roi_partial_results_progress_without_losing_previous_settlement():
+    with mock.patch.object(B, "SEALED_SINCE", DAY), mock.patch.object(B, "_now", return_value=SEAL_CLOCK):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(wongchoi_paths, "AU_RACING", root):
+                folder = meeting(root, races=3)
+                B.bet_list(DAY, "last", seal=True)
+                result = folder / "Race_Results_Reflector.md"
+                ledger = root / "roi.json"
+                result.write_text(results(FULL, race=1))
+                first = B.record_roi(DAY, path=ledger)
+                assert first["days"][DAY]["bets"] == 2
+                result.write_text(results(FULL, race=1) + results(FULL, race=2))
+                second = B.record_roi(DAY, path=ledger)
+                assert second["target_written"]
+                assert second["days"][DAY]["bets"] == 4
+                result.write_text(results(FULL, race=2) + results(FULL, race=3))
+                third = B.record_roi(DAY, path=ledger)
+                assert not third["target_written"]
+                assert third["days"][DAY] == second["days"][DAY]
+                result.write_text(results(FULL, race=1) + results(FULL, race=2) + results(FULL, race=3))
+                assert B.record_roi(DAY, path=ledger)["days"][DAY]["bets"] == 6
+
+
+def test_unverified_race_allows_verified_new_results_without_losing_old():
+    with mock.patch.object(B, "SEALED_SINCE", DAY), mock.patch.object(B, "_now", return_value=SEAL_CLOCK):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(wongchoi_paths, "AU_RACING", root):
+                folder = meeting(root, races=3)
+                B.bet_list(DAY, "last", seal=True)
+                result = folder / "Race_Results_Reflector.md"
+                ledger = root / "roi.json"
+                r1, r2 = results(FULL, race=1), results(FULL, race=2)
+                result.write_text(r1)
+                first = B.record_roi(DAY, path=ledger)
+                assert first["days"][DAY]["bets"] == 2
+                result.write_text(r1 + r2 + '## Race 3\n1st: #1 Alpha\n')
+                second = B.record_roi(DAY, path=ledger)
+                assert second["target_written"]
+                assert second["days"][DAY]["bets"] == 4
+                assert DAY in second["pending"]
+                result.write_text(r2 + '## Race 3\n1st: #1 Alpha\n')
+                third = B.record_roi(DAY, path=ledger)
+                assert not third["target_written"]
+                assert third["days"][DAY] == second["days"][DAY]
+                result.write_text(r1 + r2 + results(FULL, race=3))
+                assert B.record_roi(DAY, path=ledger)["days"][DAY]["bets"] == 6
+
+
+def test_deferred_only_cleared_by_complete_unchanged_refresh():
+    import au_daily_schedule as S
+    runlog = mock.MagicMock()
+    name = f"{DAY} Randwick Race 1-1"
+    entries = [{"meeting": name, "status": "refresh_deferred"}]
+    runlog.data = {"meetings_processed": entries}
+    for completeness in (None, False):
+        entries.append({"meeting": name, "status": "unchanged", "refresh_complete": completeness})
+        assert name in S._failed_meeting_names(runlog)
+    entries.append({"meeting": name, "status": "unchanged", "refresh_complete": True})
+    assert name not in S._failed_meeting_names(runlog)
+    entries.append({"meeting": name, "status": "refresh_deferred"})
+    assert name in S._failed_meeting_names(runlog)
+
+
+def test_partial_analysis_retry_can_seal_completed_meeting():
+    import au_daily_schedule as S
+    import au_notify
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(B, 'SEALED_SINCE', DAY), \
+            mock.patch.object(B, '_now', return_value=SEAL_CLOCK):
+        root = Path(tmp)
+        folder = meeting(root, 'Dalby')
+        name = folder.name
+        runlog = mock.MagicMock()
+        runlog.notify_enabled = True
+        runlog.data = {
+            'meetings_processed': [{'meeting': name, 'status': 'analysed_partial'},
+                                   {'meeting': name, 'status': 'analysed'}],
+            'races_added': [{'meeting': name, 'complete': False},
+                            {'meeting': name, 'complete': True}],
+        }
+        with mock.patch.object(wongchoi_paths, 'AU_RACING', root), \
+                mock.patch.object(au_notify, 'push', return_value=[]):
+            S.push_betting(runlog, DAY, 'update', seal=True)
+        assert (folder / B.SLIP_NAME).exists()
+        assert name not in S._failed_meeting_names(runlog)
+
+
+def test_partial_retry_exclusion_tracks_latest_state_and_missing_status():
+    import au_daily_schedule as S
+    runlog = mock.MagicMock()
+    name = f'{DAY} Dalby Race 1-8'
+    alias = f'{DAY} Dalby'
+    added = [{'meeting': name, 'complete': False}]
+    entries = [{'meeting': alias, 'status': 'analysed_partial'}]
+    runlog.data = {'meetings_processed': entries, 'races_added': added}
+    assert name in S._failed_meeting_names(runlog)
+    added.append({'meeting': name, 'complete': True})
+    assert name in S._failed_meeting_names(runlog)  # contradictory: status still partial
+    entries.append({'meeting': alias, 'status': 'analysed'})
+    assert name not in S._failed_meeting_names(runlog)
+    entries.append({'meeting': alias, 'status': 'refresh_deferred'})
+    assert name in S._failed_meeting_names(runlog)
+    entries.clear()
+    added.pop()
+    assert name in S._failed_meeting_names(runlog)
+    entries.append({'meeting': alias, 'status': 'skipped_already_analysed'})
+    assert name in S._failed_meeting_names(runlog)
+    added.append({'meeting': name, 'complete': True})
+    assert name not in S._failed_meeting_names(runlog)
