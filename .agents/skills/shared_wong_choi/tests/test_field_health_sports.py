@@ -78,6 +78,26 @@ def test_cooldown_marks_only_after_send(tmp_path, monkeypatch):
     assert "死咗" in F.telegram_text("nba", "2026-11-17", a)
 
 
+def test_disabled_or_dry_run_telegram_does_not_start_cooldown(tmp_path, monkeypatch):
+    """Regression（審計 htele #5）：WC_TELEGRAM_DISABLE／dry_run 回 ok=True 但 0 條發出，唔可以 mark_sent。"""
+    sys.path.insert(0, str(F.RACING))
+    import racing_telegram as T
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    a = [{"field": "x", "kind": "dead", "detail": ""}]
+    monkeypatch.setattr(F, "tennis_rows", lambda day: [])
+    monkeypatch.setattr(F, "alerts", lambda domain, day, history=None: a)
+    for reply in ({"ok": True, "status": "disabled", "sent_parts": 0},
+                  {"ok": True, "status": "dry_run", "sent_parts": 1, "parts": ["x"]}):
+        monkeypatch.setattr(T, "send_message", lambda msg, **kw: reply)
+        out = F.run_day("tennis", "2026-11-10", telegram=True)
+        assert out["sent"] == 0
+        assert F.due_alerts("tennis", "2026-11-11", a) == a      # 重開 Telegram 仲會發
+    monkeypatch.setattr(T, "send_message", lambda msg, **kw: {"ok": True, "status": "sent", "sent_parts": 1,
+                                                              "total_parts": 1, "sent_targets": 1})
+    assert F.run_day("tennis", "2026-11-10", telegram=True)["sent"] == 1
+    assert F.due_alerts("tennis", "2026-11-11", a) == []
+
+
 def test_write_day_replaces_same_date(tmp_path, monkeypatch):
     monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
     F.write_day("tennis", "2026-11-25", [{"field": "a", "n": 1, "fill_rate": 1, "distinct": 1, "mean": None, "sd": None}])

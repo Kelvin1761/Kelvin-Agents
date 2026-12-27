@@ -467,6 +467,13 @@ def send_message(
     }
 
 
+def delivered(result) -> bool:
+    """「今日已發」marker／冷卻只可以喺真係發咗先寫。
+
+    disabled／dry_run 都係 ok=True 但 0 條出咗街；當已發會永久壓走當日通知。"""
+    return isinstance(result, dict) and result.get("ok") is True and result.get("status") == "sent"
+
+
 def _multipart_document(
     chat_id: str,
     document: Path,

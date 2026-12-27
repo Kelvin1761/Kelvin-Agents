@@ -101,7 +101,7 @@ def _artifact_state(path, label, race_no):
         return 'missing'
 
 
-def _keep_valid_candidate(path, content, label, race_no, returncode):
+def _keep_valid_candidate(path, content, label, race_no, returncode, identity_error=None):
     """Validate before replace; failed refreshes never destroy last good data.
 
     Returns ``(fresh_ok, error, state)`` where ``state`` is what the artifact
@@ -123,7 +123,8 @@ def _keep_valid_candidate(path, content, label, race_no, returncode):
     for that one refresh.  Same shape on 09-04 (8/10).  A reader cannot act on
     an alert that says the same thing whether the data is there or gone.
     """
-    error = _content_error(content, label, race_no)
+    # `identity_error`：內容格式啱但唔係今場（`_formguide_identity_error`）—— 當刷新失敗，唔可以蓋過舊檔。
+    error = _content_error(content, label, race_no) or identity_error
     if returncode == 0 and error is None:
         _atomic_write_text(path, content)
         return True, None, 'fresh'
@@ -179,7 +180,46 @@ def _scratched_numbers(racecard_text):
         r'^馬號:\s*(\d+)\s*\n馬名:[^\n]*\(退出\)', racecard_text, re.M)}
 
 
-def _kept_formguide_matches_racecard(rc_path, fg_path, date_raw):
+_FG_HEADER = re.compile(
+    r'賽事日期[^:\n]*:\s*(\d{2}/\d{2}/\d{4}|\d{4}-\d{2}-\d{2})\s*/\s*第\s*(\d+)\s*場\s*/\s*(\S*)')
+_COURSE_VENUES = {'ST': '沙田', 'HV': '跑馬地'}
+
+
+def _formguide_identity_error(fg_text, date_raw, race_no=None, course=None, rc_text=None):
+    """fresh 同 kept 共用嘅賽績檔身份核對；返回 None = 係今場，否則返回原因。
+
+    審計 #1：10-19 沙田 R1/2/3/5/7/8 fresh 抽返嚟嘅賽績檔實際係 10-21 跑馬地，舊 fresh 檢查只睇
+    格式，全部接受；kept 檢查又只睇日期。而家兩條路都對：表頭日期、場次（有畀先對）、場地（有畀先對），
+    同埋有排位表時（剔走「退出」之後）馬號集合同每匹馬名。
+    """
+    head = str(fg_text or '').split('#### 全場馬匹分析')[0]
+    m = _FG_HEADER.search(head)
+    if not m:
+        return "賽績檔冇賽事日期／場次表頭"
+    y, mth, d = date_raw.split('/')
+    if m.group(1) not in (f"{d}/{mth}/{y}", f"{y}-{mth}-{d}"):
+        return f"賽績檔賽事日期唔係今個賽日（{m.group(1)}）"
+    if race_no is not None and int(m.group(2)) != int(race_no):
+        return f"賽績檔場次唔同：第{m.group(2)}場，應為第{race_no}場"
+    want = _COURSE_VENUES.get(str(course or '').strip().upper())
+    if want and not m.group(3).startswith(want):
+        return f"賽績檔場地唔同：{m.group(3) or '（空）'}，應為{want}"
+    if rc_text is None:
+        return None
+    scratched = _scratched_numbers(rc_text)
+    rc = {n: v for n, v in _runner_blocks(rc_text).items() if n not in scratched}
+    fg = {n: v for n, v in _runner_blocks(fg_text).items() if n not in scratched}
+    if not rc:
+        return "排位表冇馬匹"
+    if set(rc) != set(fg):
+        return f"馬號唔同：排位表 {sorted(rc)} vs 賽績 {sorted(fg)}"
+    for num in sorted(rc):
+        if not rc[num].get('馬名') or rc[num].get('馬名') != fg[num].get('馬名'):
+            return f"{num}號 馬名 唔同：排位表 {rc[num].get('馬名')!r} vs 賽績 {fg[num].get('馬名')!r}"
+    return None
+
+
+def _kept_formguide_matches_racecard(rc_path, fg_path, date_raw, race_no=None, course=None):
     """舊賽績檔可唔可以頂替今次失敗嘅刷新：``(ok, reason)``。
 
     2026-11-22 沙田：00:08 已經成功發佈，之後每 ~7 分鐘一個 run 重抽 11 場賽績，
@@ -201,16 +241,13 @@ def _kept_formguide_matches_racecard(rc_path, fg_path, date_raw):
             fg_text = handle.read()
     except OSError as exc:
         return False, f"讀唔到檔：{exc}"
-    y, mth, d = date_raw.split('/')
-    if f"{d}/{mth}/{y}" not in fg_text.split('#### 全場馬匹分析')[0]:
-        return False, "賽績檔賽事日期唔係今個賽日"
+    # 日期／場次／場地／馬號集合／馬名：同 fresh 刷新共用一個核對（審計 #1）。
+    identity = _formguide_identity_error(fg_text, date_raw, race_no, course, rc_text)
+    if identity:
+        return False, identity
     scratched = _scratched_numbers(rc_text)
     rc = {n: v for n, v in _runner_blocks(rc_text).items() if n not in scratched}
     fg = {n: v for n, v in _runner_blocks(fg_text).items() if n not in scratched}
-    if not rc:
-        return False, "排位表冇馬匹"
-    if set(rc) != set(fg):
-        return False, f"馬號唔同：排位表 {sorted(rc)} vs 賽績 {sorted(fg)}"
     for num in sorted(rc):
         for key in _FORMGUIDE_MATCH_FIELDS:
             want, got = rc[num].get(key), fg[num].get(key)
@@ -270,6 +307,10 @@ def _formguide_failure(stderr):
 def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadline=None):
     """Extract racecard + formguide for a single race."""
     racecard_url, formguide_url = derive_urls(base_url, race_no)
+    qs = parse_qs(urlparse(base_url).query)
+    date_raw = qs.get('racedate', [''])[0]
+    course = qs.get('Racecourse', [''])[0]
+    rc_text = None      # 今次 fresh 排位表；fresh 賽績檔要同佢逐匹對馬名
     results = {'race': race_no, 'racecard_ok': False, 'formguide_ok': False,
                'racecard_state': 'missing', 'formguide_state': 'missing', 'errors': []}
 
@@ -288,6 +329,8 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
         ok, error, state = _keep_valid_candidate(
             rc_file, rc_result.stdout or '', 'Racecard', race_no, int(rc_failed)
         )
+        if ok:
+            rc_text = rc_result.stdout or ''
         results['racecard_ok'] = ok
         results['racecard_state'] = state
         results['racecard_extract_failed'] = rc_failed
@@ -298,6 +341,12 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
         results['racecard_state'] = _artifact_state(rc_file, 'Racecard', race_no)
         results['racecard_extract_failed'] = True
         results['errors'].append(f"Racecard R{race_no}: {str(e)}")
+
+    if rc_text is None and results['racecard_state'] == 'kept':
+        try:
+            rc_text = Path(rc_file).read_text(encoding='utf-8')
+        except OSError:
+            pass
 
     # Formguide
     fg_file = os.path.join(output_dir, f"{date_prefix} Race {race_no} 賽績.md")
@@ -336,9 +385,18 @@ def extract_single_race(race_no, base_url, output_dir, date_prefix, retry_deadli
                     time.monotonic() + 33 > deadline):
                 break
             time.sleep(3)
+        identity = None
+        if (fg_result.returncode == 0 and _content_error(content, 'Formguide', race_no) is None
+                and date_raw.count('/') == 2):
+            identity = (_formguide_identity_error(content, date_raw, race_no, course, rc_text)
+                        if rc_text is not None else "未能確認排位表身份")
+            if identity:
+                results['formguide_identity_error'] = identity
         ok, error, state = _keep_valid_candidate(
-            fg_file, content, 'Formguide', race_no, fg_result.returncode
+            fg_file, content, 'Formguide', race_no, fg_result.returncode, identity_error=identity
         )
+        if identity and not ok:
+            error = f"Formguide R{race_no}: 今次抽到嘅賽績檔唔係今場（{identity}）"
         results['formguide_ok'] = ok
         results['formguide_state'] = state
         results['formguide_extract_failed'] = fg_result.returncode != 0
@@ -591,7 +649,7 @@ def main():
             ok, why = _kept_formguide_matches_racecard(
                 os.path.join(output_dir, f"{date_prefix} Race {r} 排位表.md"),
                 os.path.join(output_dir, f"{date_prefix} Race {r} 賽績.md"),
-                date_raw,
+                date_raw, race_no=r, course=qs.get('Racecourse', [''])[0],
             )
             result['formguide_usable'] = ok
             if ok:
@@ -627,7 +685,8 @@ def main():
     def _valid(key):
         return sum(1 for r in all_results
                    if r.get(f'{key}_state', 'missing') in ('fresh', 'kept'))
-    valid_rc, valid_fg = _valid('racecard'), _valid('formguide')
+    valid_rc = _valid('racecard')
+    valid_fg = sum(1 for r in all_results if r.get('formguide_usable'))
     print()
     print(f"📊 Summary: {total_rc}/{len(races)} racecards | {total_fg}/{len(races)} formguides"
           f" (refreshed)")

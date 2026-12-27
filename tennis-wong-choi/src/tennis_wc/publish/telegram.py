@@ -342,7 +342,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                     out[arm.name] = verdict
                     continue
                 state[key] = {"verdict": verdict, "settled": cmp["live_settled"], "sent_at": datetime.now().isoformat()}
-                state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+                _atomic_json(state_path, state)
                 try:
                     if not notify(message, audience="primary"):
                         _LOG.error("no_odds_cap verdict notification failed; state retained")
@@ -378,7 +378,7 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
             if notify(message, audience="primary"):
                 state[key] = {"verdict": verdict, "settled": settled,
                               "sent_at": datetime.now().isoformat()}
-                state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+                _atomic_json(state_path, state)
             out[arm.name] = verdict
     return out
 
@@ -404,7 +404,7 @@ def gate_forward_milestone(log_dir: Path) -> str | None:
     if notify(message, audience="primary"):
         state[key] = {"verdict": cmp["verdict"], "settled": cmp["live_settled"],
                       "sent_at": datetime.now().isoformat()}
-        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+        _atomic_json(state_path, state)
     return cmp["verdict"]
 
 
@@ -439,7 +439,7 @@ def sharp_forward_milestone(log_dir: Path) -> str | None:
                f"{sharp_forward.EXPERIMENT}。紙上測試，唔會自動落真錢，由 Kelvin 決定。")
     if notify(message, audience="primary"):
         state[key] = {"verdict": verdict, "settled": settled, "sent_at": datetime.now().isoformat()}
-        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+        _atomic_json(state_path, state)
     return verdict
 
 
@@ -494,7 +494,7 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
     if os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
         return result["verdict"]
     state[key] = {"verdict": result["verdict"], "sent_at": datetime.now().isoformat()}
-    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+    _atomic_json(state_path, state)
     failed = False
     try:
         if not notify(message, audience="primary"):
@@ -505,7 +505,7 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
         logging.getLogger(__name__).exception("earliest price milestone notification failed; will not retry")
     if failed:
         state[key]["notify_failed"] = True
-        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2))
+        _atomic_json(state_path, state)
     return result["verdict"]
 
 

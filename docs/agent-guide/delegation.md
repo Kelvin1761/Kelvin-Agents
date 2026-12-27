@@ -29,7 +29,7 @@ Claude 額度緊張時 Kelvin 可改用 **Gemini Orchestrator / Neon** 做總指
 - **升級路線**：Hydrogen → Terra／Neon → Astra → Opus；同一類工作失手兩次就升一級。
 - **按風險分級**：A（文件、測試、工具、審計腳本）= Hydrogen／Neon／Terra／Sonnet 做、總指揮收貨；B（入分、模型、leakage、release、排程）=
   Terra、Opus 或 Neon(`b_write`) 寫、**一定要跨家族獨立覆核（Astra 首選、Sol 次選；再選 Neon `b_review` 或 Opus；Gemini 做總指揮時不自我覆核）**，Hydrogen／Sonnet 唔准單獨做 B 級覆核；C（架構、3D、複雜系統）= Astra 先設計、Terra 做（重渲染去 Colab）、總指揮收貨。
-- **Codex 每週預算**：Terra 45pp、Sol 10pp、Astra 35pp（review＋design＋deep 共用），預留 10pp；每次 run 記前後 7 日窗差（`weekly_pp`），超預算 = 唔准派（`--force` 可越過，喺 `--title` 寫原因）。
+- **Codex 每週預算**：Terra 45pp、Sol 10pp；Astra（review＋design＋deep）冇每週上限（Kelvin 2026-12-27），只受 95% 停派線管；每次 run 記前後 7 日窗差（`weekly_pp`），超預算 = 唔准派（`--force` 可越過，喺 `--title` 寫原因）。
 - **派工前先 `route`**：`codex_delegate.py route <工作類型> --claude-weekly <%> --claude-resets <ISO> [--orchestrator claude|gemini]` 按 Claude／Codex（狀態＋系列預算）／Gemini／Colab 額度，
   沿住每類工作嘅優先次序揀第一個有額度嘅人，**Opus／總指揮兜底**（全部都緊就只做必要嘅、拆細、同 Kelvin 講）。
 - **用得慢就多用（Kelvin 2026-11-26）**：額度唔止「快用完要慳」，仲要「用得慢、就嚟重置 = 唔用就嘥」，目標係每個模型同 Colab CU 每週／每月都用得盡。

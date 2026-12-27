@@ -112,12 +112,12 @@ def _evidence(tmp_path):
     return str(snap), str(odds), digest
 
 
-def test_benter_settled_days_and_one_notification(tmp_path, monkeypatch):
+def test_benter_settled_days_and_one_notification(tmp_path, monkeypatch, capsys):
     import datetime
     import wongchoi_paths
     monkeypatch.setattr(wongchoi_paths, 'AU_RACING', tmp_path)
     monkeypatch.setattr(tracker, '_forward_board', lambda: type('Board', (), {
-        'row': staticmethod(lambda *a, **kw: {}), 'publish': staticmethod(lambda *a: None)})())
+        'row': staticmethod(lambda *a, **kw: {}), 'publish': staticmethod(lambda *a, **kw: None)})())
     snapshot, evidence, digest = _evidence(tmp_path)
     pred, res = [], []
     for i in range(60):
@@ -142,6 +142,7 @@ def test_benter_settled_days_and_one_notification(tmp_path, monkeypatch):
     result = tracker.check(work_dir=tmp_path, push=push, tests=(item,))[item.key]
     tracker.check(work_dir=tmp_path, push=push, tests=(item,))
     assert result['count'] == 60 and result['verdict'] == 'PASS' and len(pushed) == 1
+    assert "forward 總板寫唔到" not in capsys.readouterr().err
 
 
 def test_benter_arms_require_evidence_and_are_independent(tmp_path, monkeypatch):
@@ -339,7 +340,7 @@ def test_betfair_log_shows_stopped_on_board(tmp_path, monkeypatch):
     t = _static("betfair_market_log")
     (tmp_path / t.status_file).write_text(json.dumps({"races_collected": 2219, "outcomes_visible": False}))
     tracker.check(work_dir=tmp_path, push=lambda _m: True, tests=(t,))
-    row = json.loads((tmp_path / "board" / "au.json").read_text())["tests"][0]
+    row = json.loads((tmp_path / "forward_tests" / "au.json").read_text())["tests"][0]
     assert row["status"] == "stop" and "EXP-20261221-04" in row["note"] and "夠數就跑" not in row["note"]
 
 

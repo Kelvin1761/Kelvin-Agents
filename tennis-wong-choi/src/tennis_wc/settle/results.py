@@ -17,13 +17,18 @@ from tennis_wc.sources.name_matching import match_pair_score, same_player_name
 from tennis_wc.sources.providers import get_tennis_provider
 
 
+class _LookupRows(list):
+    target_count = 0
+    target_imported = 0
+
+
 def fetch_results_for_date(match_date: str) -> dict:
     provider = get_tennis_provider()
     tennis_my_life = None
     lookup_audit = []
     lookup_dates = []
     lookup_failed = False
-    rows = []
+    rows = _LookupRows()
     target_rows = []
     provider_error = None
     try:
@@ -48,6 +53,7 @@ def fetch_results_for_date(match_date: str) -> dict:
                              "rows": row_count})
         if lookup_date == match_date:
             target_rows = fetched
+            rows.target_count = len(fetched)
         rows.extend(fetched)
     attempted = {entry["date"] for entry in lookup_audit}
     lookup_audit.extend({"date": day, "state": "not_attempted", "rows": None}
@@ -82,7 +88,7 @@ def fetch_results_for_date(match_date: str) -> dict:
         "winners_seen": winners_seen,
         "lookup_winners_seen": lookup_winners_seen,
         "imported": imported,
-        "unmatched": max(0, winners_seen - min(imported, winners_seen)),
+        "unmatched": max(0, winners_seen - rows.target_imported),
         "error": provider_error,
         "resolver": resolver,
         "tennismylife": tennis_my_life,
@@ -168,11 +174,12 @@ MIN_RESULT_MATCH_SCORE = 1.84
 
 
 def _store_result_rows(match_date: str, rows: list[dict], provider_name: str) -> int:
-    winners = [row for row in rows if row.get("won")]
     imported = 0
     now = utc_now()
     with get_connection() as conn:
-        for row in winners:
+        for index, row in enumerate(rows):
+            if not row.get("won"):
+                continue
             match = _match_by_names(conn, match_date, str(row.get("player_name") or ""), str(row.get("opponent_name") or ""))
             if not match:
                 continue
@@ -190,6 +197,8 @@ def _store_result_rows(match_date: str, rows: list[dict], provider_name: str) ->
                 (match["id"], winner_player_id, score_json, provider_name, now),
             )
             imported += 1
+            if isinstance(rows, _LookupRows) and index < rows.target_count:
+                rows.target_imported += 1
     return imported
 
 

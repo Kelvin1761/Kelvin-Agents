@@ -54,6 +54,17 @@ def event_sydney_date(event: dict) -> date | None:
     return start.date() if start is not None else None
 
 
+def history_cutoff_day(date_value):
+    """NBA game logs use US game dates. Exclude the entire event's US day."""
+    # K221：唯一定義。nba_extractor 由呢度 import（佢 import 時會註冊 atexit 印 ESPN 摘要，
+    # 而且 nba_opportunities 被佢 import，反向 import 會循環），所以放喺呢個冇副作用嘅模組。
+    text = str(date_value)
+    parsed = datetime.fromisoformat(text.replace('Z', '+00:00'))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo('Australia/Sydney'))
+    return parsed.astimezone(ZoneInfo('America/New_York')).date()
+
+
 def events_for_sydney_date(payload: dict, target_date: str) -> dict[str, datetime]:
     target = date.fromisoformat(target_date)
     events: dict[str, datetime] = {}

@@ -32,7 +32,9 @@ def _telegram_switch_off_by_default(monkeypatch):
     monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
 
 
-SENT = {"ok": True, "status": "sent", "sent_parts": 1, "sent_targets": 1}
+# 同真 racing_telegram.send_message() 成功回覆一樣（含 total_parts；舊 mock 少咗呢個 key）。
+SENT = {"ok": True, "status": "sent", "sent_parts": 1, "total_parts": 1, "sent_targets": 1}
+LEGACY_FOUR_KEY = {key: SENT[key] for key in ("ok", "status", "sent_parts", "sent_targets")}
 
 
 def route(**changes):
@@ -162,6 +164,8 @@ def test_process_disable_switch_is_respected_before_claim(tmp_path, monkeypatch)
     {"ok": False, "status": "partial_failure", "sent_parts": 1, "sent_targets": 0},
     {**SENT, "sent_targets": 2}, {**SENT, "sent_parts": True},
     {**SENT, "sent_parts": 2}, {**SENT, "ok": 1}, {"ok": True},
+    {**SENT, "total_parts": 2}, {**SENT, "total_parts": True}, {**SENT, "extra": 1},
+    LEGACY_FOUR_KEY,  # 真 helper 唔會咁回；唔可以當成功
 ])
 def test_uncertain_disabled_partial_or_unbound_reply_never_autoretries(tmp_path, reply):
     path, box, calls = fixture(tmp_path, run=lambda args, **k: subprocess.CompletedProcess(args, 0, json.dumps(reply), ""))
@@ -282,6 +286,27 @@ def test_real_local_helper_process_without_network(tmp_path):
     )
     real = ResearchTelegramOutbox(box.root, route(), helper_path=box.helper_path)
     assert real.dispatch(path)["status"] == "sent"
+
+
+def test_real_racing_telegram_success_reply_is_accepted(tmp_path, monkeypatch):
+    """Regression（審計 htele #1）：用真 send_message() 嘅成功回覆，唔再誤判 reconcile_required。"""
+    import importlib.util
+    helper_path = Path(__file__).resolve().parents[2] / "shared_racing/scripts/racing_telegram.py"
+    spec_ = importlib.util.spec_from_file_location("racing_telegram_contract", helper_path)
+    T = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(T)
+    monkeypatch.setattr(T, "telegram_credentials", lambda: ("123456:dummy-secret", "98765"))
+    monkeypatch.setattr(T, "telegram_targets", lambda audience="primary": ["98765"])
+    monkeypatch.setattr(T, "_record_notice", lambda *a, **k: None)
+    monkeypatch.setattr(T, "_open_post", lambda request, timeout: __import__("io").BytesIO(b'{"ok": true}'))
+    real_reply = T.send_message("研究通知", audience="primary")
+    assert real_reply["status"] == "sent" and "total_parts" in real_reply
+
+    path, box, calls = fixture(tmp_path, run=lambda args, **k: subprocess.CompletedProcess(
+        args, 0, json.dumps(real_reply, ensure_ascii=False, indent=2), ""))
+    assert box.dispatch(path)["status"] == "sent"
+    assert box.dispatch(path)["status"] == "already_sent"
+    assert len(calls) == 1
 
 
 def test_duplicate_json_keys_cannot_be_a_success_acknowledgement(tmp_path):

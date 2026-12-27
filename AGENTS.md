@@ -304,6 +304,10 @@ cp .wongchoi_*root <scratch路徑>/      # data-root marker 唔喺 git 入面，
 唔好用「之後會返嚟做」當理由留低未 commit 嘅改動 —— 下一個 session 唔會知。
 保存完冇用嘅 worktree 就 `git worktree remove`。
 
+**做完即刻閂工作區（Kelvin 2026-12-27）**：部 Mac 位少，三日開咗過百個工作區令空位由 32GB 跌到 7.7GB。每張單一上線、取消或者被取代，
+**同一個回覆**就用 `~/WongChoiData/WongChoiControl/handover/tools/close_wt.sh <名>` 閂走（未上線改動會先備份去外置碟，核對唔到就唔刪）。
+開新單前睇返有冇舊嘅可以沿用；內置碟少過 15GB 就先清再開。只閂自己開嘅。
+
 兩道防線：
 - `./健康.sh` 嘅「未保存工作」一節逐個掃 worktree
   （`.agents/scripts/unsaved_work_audit.py`）。主 checkout 唔喺 main 或者有改動

@@ -183,6 +183,7 @@ def test_live_odds_cap_date_switch(conn, monkeypatch):
     monkeypatch.setattr(F, "RULE", F.PRE_MAX20_RULE)
     monkeypatch.setattr(F, "candidates", lambda *a, **kw: [cand(1, 1, 0.4, 3.0), cand(2, 2, 0.3, 2.99)])
     assert len(F.record(conn, "2026-12-13", "21:00", NOW)) == 2
+    conn.execute("DELETE FROM featured_picks")  # isolate the date-switch rule from global uniqueness
     assert [r["prop_id"] for r in F.record(conn, "2026-12-14", "21:00", NOW)] == [2]
     assert S.ARMS["no_odds_cap"].since == F.ODDS_CAP_SINCE
     assert S.ARMS["no_odds_cap"].experiment == "EXP-20261212-03"
@@ -514,3 +515,20 @@ def test_disabled_milestone_retries_after_enable(tmp_path, monkeypatch, conn):
     state = json.loads((tmp_path / T.FORWARD_STATE).read_text())
     assert state['pre_max20:600']['notification_pending'] is False
     assert state['pre_max20:600']['sent_at'] and sent
+
+
+def test_cross_date_unique_conflicts_are_not_reported_as_added(conn, monkeypatch):
+    monkeypatch.setattr(F, "RULE", F.PRE_MAX20_RULE)
+    pool = [cand(1, 1, 0.1), cand(2, 2, 0.1)]
+    monkeypatch.setattr(F, "candidates", lambda *a, **kw: pool)
+    assert len(F.record(conn, "2026-11-07", "21:00", NOW)) == 2
+    shadow = S.record(conn, "2026-11-07", "21:00", NOW, candidates=pool)
+    assert len(shadow["cap3"]) == 2
+    next_pool = [cand(1, 3, 0.1), cand(3, 2, 0.1), cand(4, 4, 0.1)]
+    monkeypatch.setattr(F, "candidates", lambda *a, **kw: next_pool)
+    assert [r["prop_id"] for r in F.record(conn, "2026-11-08", "21:00", NOW)] == [4]
+    new = S.record(conn, "2026-11-08", "21:00", NOW, candidates=next_pool)
+    assert [r["prop_id"] for r in new["cap3"]] == [4]
+    assert all(r["prop_id"] == 4 for rows in new.values() for r in rows)
+    assert F.record(conn, "2026-11-08", "09:00", NOW) == []
+    assert all(not rows for rows in S.record(conn, "2026-11-08", "09:00", NOW, candidates=next_pool).values())

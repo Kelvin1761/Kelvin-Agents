@@ -412,6 +412,13 @@ class HttpFetcher:
                         found.append((candidate, alias, api_venue))
                 except (ValueError, TypeError, OverflowError, OSError):
                     continue
+        # 完全同名優先，別名只做後備：Newcastle 主場同 Beaumont 同日都有賽事時，唔會因為別名而兩邊都拒
+        found = [row for row in found if not row[1]] or found
+        if len(found) > 1 and found[0][1]:
+            self._api_identity_miss = (
+                f"{day}|{meta.get('venue') or t.group(1).strip()}|R{race_no}",
+                f"場名身份配唔到（{len(found)} 個別名候選）：頁面 {venue} R{race_no}")
+            return {}, None
         if len(found) != 1 or not found[0][0].get('id'):
             return {}, (f'{len(found)} 個候選賽事' if found else None)
         selected, alias, api_venue = found[0]

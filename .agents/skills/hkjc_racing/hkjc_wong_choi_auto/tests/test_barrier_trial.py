@@ -178,3 +178,19 @@ def test_explanation_follows_live_constants_and_switch(monkeypatch):
 @pytest.mark.parametrize('text,expected', [('SH', .1), ('NECK', .25), ('1-1/4L', 1.25), ('ML', None)])
 def test_margin_parser(text, expected):
     assert bt.margin_lengths(text) == expected
+
+
+def test_observation_cutoff_applies_to_trial_and_time_pool():
+    # A correction after noon must not leak into either the selected row or the pool.
+    original = ['2026-02-01', 0, '草地', 1000, '', 60.0, 1, 2, '好', '2026-02-02T09:00:00+08:00', '第1組', '2026-02-02T09:00:00+08:00']
+    revised = original.copy()
+    revised[5], revised[6], revised[9] = 50.0, 2, '2026-02-10T12:00:00+08:00'
+    revised.append([original])
+    table = {'trials': {'A123': [revised]}}
+    assert bt.choose('A123', '2026-02-10', None, table)[5:7] == [60.0, 1]
+    assert bt.choose('A123', '2026-02-11', None, table)[5:7] == [50.0, 2]
+    assert bt.choose('A123', '2026-02-10', None, {'trials': {'A123': [revised[:12]]}}) is None
+    # Later observations cannot enter the pool used for an earlier decision.
+    rows = {f'B{i:03}': [['2026-01-01', 0, '草地', 1000, '', 60.0, 1, 1, '好', '2026-02-10T12:00:00+08:00', '第1組', '2026-02-10T12:00:00+08:00']] for i in range(30)}
+    rows['A123'] = [original]
+    assert ('A123', '2026-02-01') not in bt.trial_figures({'trials': rows}, '2026-02-10')

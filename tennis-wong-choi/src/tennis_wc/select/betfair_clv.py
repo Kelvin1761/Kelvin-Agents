@@ -223,6 +223,21 @@ def summary(conn, since: str = "2000-01-01") -> dict:
         except (TypeError, ValueError):
             return "unknown"
     kinds = {r["match_id"]: result_kind(r["match_id"]) for r in rows}
+    # winner_a 只喺第一次見到單一勝方時寫入；之後第二個來源報相反勝方（或比分對唔上），
+    # 呢場就變咗有爭議。同 store.results 嘅規矩一致：有爭議嘅賽果唔入分，當「結果狀態未知」。
+    from tennis_wc.store.results import conflicting_result_matches
+    disputed = conflicting_result_matches(conn) if "score_json" in result_columns else set()  # 冇 score_json 已經全部 unknown
+    for match_id in kinds:
+        if match_id in disputed:
+            kinds[match_id] = "unknown"
+    for r in rows:
+        r["recorded_winner_a"] = r["winner_a"]
+        match = conn.execute("SELECT player_a_id, player_b_id FROM matches WHERE id = ?", (r["match_id"],)).fetchone()
+        if match and kinds[r["match_id"]] == "complete":
+            winners = {w[0] for w in conn.execute("SELECT winner_player_id FROM match_results WHERE match_id = ?", (r["match_id"],))}
+            r["winner_a"] = int(match[0] in winners) if len(winners) == 1 and next(iter(winners)) in (match[0], match[1]) else None
+        else:
+            r["winner_a"] = None
     both = [r for r in rows if r["winner_a"] is not None and r["model_p_a"] is not None
             and kinds[r["match_id"]] == "complete"]
     prediction_columns = {r[1] for r in conn.execute("PRAGMA table_info(predictions)")}
@@ -256,7 +271,7 @@ def summary(conn, since: str = "2000-01-01") -> dict:
         "mean_move": _mean(moves), "pct_positive": (sum(m > 0 for m in moves) / len(moves)) if moves else None,
         "mean_model_minus_close": _mean(gaps), "mean_raw_model_minus_close": _mean(raw_gaps), "n_raw_model": len(raw_gaps), "logloss_raw_model": _mean(raw_scored), "n_raw_scored": len(raw_scored), "n_scored": len(both),
         "n_incomplete": sum(kinds[r["match_id"]] == "incomplete" for r in rows),
-        "n_result_unknown": sum(r["winner_a"] is not None and kinds[r["match_id"]] == "unknown" for r in rows),
+        "n_result_unknown": sum(r["recorded_winner_a"] is not None and kinds[r["match_id"]] == "unknown" for r in rows),
         "n_close_delayed": sum(x is not None and x[0] == 1 for x in delayed),
         "n_close_delay_known": sum(x is not None and x[0] is not None for x in delayed),
         "logloss_model": _mean(ll_model), "logloss_betfair_close": _mean(ll_bf),

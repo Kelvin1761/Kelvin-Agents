@@ -435,12 +435,15 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             "ev": c.ev, "model_prob": c.model_prob, "featured_at": _iso(now),
             "frozen_evidence_json": c.frozen_evidence_json, "rule": RULE,
         }
-        conn.execute(
+        cur = conn.execute(
             f"INSERT OR IGNORE INTO featured_picks ({', '.join(row)}) "
             f"VALUES ({', '.join('?' for _ in row)})",
             tuple(row.values()),
         )
-        added.append(row)
+        # UNIQUE(prop_id)／UNIQUE(match_id) 係全域：同一場已喺另一個賽日凍結過就會被 IGNORE。
+        # 冇寫入嘅唔可以當「新增」報出去（補充精選訊息、log 都用呢個 list）。
+        if cur.rowcount == 1:
+            added.append(row)
     conn.execute("INSERT OR IGNORE INTO featured_run_log (match_date, run_label, run_id, ran_at) VALUES (?,?,?,?)",
                  (match_date, run_label, run_id, _iso(now)))
     conn.execute("INSERT OR IGNORE INTO featured_rule_runs (run_id, rule) VALUES (?,?)", (run_id, RULE))

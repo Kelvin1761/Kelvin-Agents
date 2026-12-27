@@ -10,6 +10,7 @@ from au_result_identity import select_venue_rows, venue_alias  # noqa: E402
 
 @pytest.mark.parametrize('a,b', [('Morphettville', 'Morphettville Parks'),
                                  ('Esperance Bay', 'Esperance'),
+                                 ('Beaumont', 'Newcastle'),
                                  ('Sandown', 'Sandown Hillside'), ('Sandown Lakeside', 'Sandown'),
                                  ('Murray Bdge', 'Murray Bridge')])
 def test_audited_pairs_are_aliases(a, b):

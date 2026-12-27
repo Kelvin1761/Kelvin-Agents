@@ -38,7 +38,7 @@ def main() -> int:
     if len(sys.argv) == 4 and sys.argv[1] == "--migrate":
         root = Path(__file__).resolve().parents[4]
         sys.path.insert(0, str(root))
-        from wongchoi_paths import (_read_sb_mapping, atomic_write_text,
+        from wongchoi_paths import (_read_sb_mapping, atomic_write_text, collapse_postponed_sb_meetings,
                                     sb_archive_meeting_ids_cache_path,
                                     sb_archive_meeting_ids_read_path)
         seed, legacy = Path(sys.argv[2]), Path(sys.argv[3])
@@ -48,7 +48,7 @@ def main() -> int:
             cache = sb_archive_meeting_ids_cache_path()
             if cache.exists():
                 combined.update(_read_sb_mapping(sb_archive_meeting_ids_read_path(seed)))
-            atomic_write_text(cache, json.dumps(combined, ensure_ascii=False, separators=(",", ":")))
+            atomic_write_text(cache, json.dumps(collapse_postponed_sb_meetings(combined), ensure_ascii=False, separators=(",", ":")))
         except (OSError, ValueError) as exc:
             print(f"FATAL: meeting-ID 遷移失敗：{exc}", file=sys.stderr)
             return 1

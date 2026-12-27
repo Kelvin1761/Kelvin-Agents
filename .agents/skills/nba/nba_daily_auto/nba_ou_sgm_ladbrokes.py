@@ -8,18 +8,17 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
 from pathlib import Path
 import sys
 import time
-from zoneinfo import ZoneInfo
 
 from nba_daily_auto import nba_ou_sgm as ou
 from nba_daily_auto import nba_ladbrokes
-from nba_daily_auto.nba_sgm_edge import _atomic_rows
+from nba_daily_auto.nba_sgm_edge import _atomic_rows, _eligible_21_snapshot, _record_day_jsonl
 from nba_engine.featured import CATEGORY
 from nba_engine.legs import MARKET
 from nba_identity import cross_book_key
@@ -29,7 +28,6 @@ ARM = 'nba-ou-sgm-buffer-ladbrokes-v1'
 START = '2026-12-24'
 FILE = 'ou_sgm_buffer_ladbrokes_v1.jsonl'
 LOCK = '.ou_sgm_buffer_ladbrokes_v1.lock'
-SYDNEY = ZoneInfo('Australia/Sydney')
 NO_SGM_MARKETS = ('fg3m',)
 MARKETS = {'pts': 'points', 'reb': 'rebounds', 'ast': 'assists', 'fg3m': 'threes_made'}
 CATEGORIES = {MARKET[stat]: category for category, stat in CATEGORY.items()}
@@ -207,24 +205,13 @@ def _sportsbet_rows(path):
 
 def record(day, snapshot, folder, root, *, now=None, quote=None):
     snapshot, folder, root = Path(snapshot), Path(folder), Path(root)
-    manifest = json.loads((snapshot / 'manifest.json').read_text())
-    created = _instant(manifest['created_at'])
-    current = now or datetime.now(timezone.utc)
-    local = created.astimezone(SYDNEY)
-    if (day < START or manifest.get('snapshot_role') != 'production' or manifest.get('target_date') != day
-        or local.date() != datetime.fromisoformat(day).date() - timedelta(days=1) or local.hour != 21
-        or current.utcoffset() is None or current < created or current.astimezone(SYDNEY).date() != local.date()
-        or current.astimezone(SYDNEY).hour != 21):
+    eligible = _eligible_21_snapshot(day, snapshot, now=now, start_day=START)
+    if eligible is None:
         return 'ineligible_snapshot'
+    manifest, created, _, window_end = eligible
     entries = {e['name']: e for e in manifest.get('files', [])}
-    path = root / 'forward' / FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / LOCK).open('a') as lock:
-        if not ou._acquire_lock(lock):
-            return 'lock_timeout'
-        existing = [json.loads(s) for s in path.read_text().splitlines() if s.strip()] if path.exists() else []
-        if any(r.get('row_type') == 'snapshot' and r.get('day') == day for r in existing):
-            return 'already_recorded'
+
+    def build_rows():
         rows = [dict(row_type='snapshot', arm=ARM, book='ladbrokes', day=day, snapshot_id=snapshot.name, snapshot_at=created.isoformat(), independence_assumption=True)]
         sb_path = root / 'forward' / ou.FILES[ou.BUFFER]
         sb = _sportsbet_rows(sb_path)
@@ -254,7 +241,7 @@ def record(day, snapshot, folder, root, *, now=None, quote=None):
                 legs, counts = own_line_legs(book, sidecar, odds)
                 rows.append(dict(row_type='coverage', **common, counts=dict(counts), total=len(legs)))
                 deadline = time.monotonic() + ou.QUOTE_BUDGET_SECONDS
-                quote_end = min(tip, local.replace(hour=22, minute=0, second=0, microsecond=0))
+                quote_end = min(tip, window_end)
                 attempts = quote_groups(ou.ranked_groups(legs, ou.BUFFER), book['ladbrokes_event_id'], deadline, quote_end, quote=quote)
                 for item in attempts:
                     item.update(common, ticket_id=legs_identity(item['legs']))
@@ -282,8 +269,9 @@ def record(day, snapshot, folder, root, *, now=None, quote=None):
                     rows.append(dict(row_type='cross_quote', **common, ticket_id=decision.get('ticket_id'), sportsbet_price=decision.get('price'), ladbrokes_price=None, status='unmatched', reason=reason))
         selected = ou.select_quoted(selected_pool, ou.BUFFER)
         rows.extend(dict(row_type='decision', **{**item, 'status': 'selected'}) for item in selected)
-        _atomic_rows(path, existing + rows)
-    return 'recorded' if selected else 'no_selections'
+        return rows, ('recorded' if selected else 'no_selections')
+
+    return _record_day_jsonl(root / 'forward' / FILE, LOCK, day, build_rows)
 
 
 def settle(day, root, ledger):

@@ -382,6 +382,30 @@ def test_build_guards_tracking_and_rejects_incomplete_source(monkeypatch):
             S.build("nba", "2026-12-02", nba_exporter=lambda root: bad)
 
 
+def test_disabled_or_dry_run_telegram_does_not_write_sent_marker(tmp_path, monkeypatch):
+    """Regression（審計 htele #3）：disabled／dry_run 係 ok=True 但 0 條發出，唔可以寫 .telegram-sent。"""
+    import types
+    import racing_telegram as T
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    spawned = []
+    monkeypatch.setitem(sys.modules, "review_ai", types.SimpleNamespace(spawn_daily=lambda *a: spawned.append(a)))
+    monkeypatch.setattr(S, "build", lambda domain, day, trail: {"summary": {"props": 2}})
+    monkeypatch.setattr(S, "render_md", lambda rv: "md\n")
+    monkeypatch.setattr(S, "telegram_text", lambda rv: "覆盤")
+    day = "2026-11-25"
+    marker = tmp_path / f".{day}.telegram-sent"
+    args = ["--domain", "tennis", "--date", day, "--output-dir", str(tmp_path), "--telegram"]
+    for reply in ({"ok": True, "status": "disabled", "sent_parts": 0},
+                  {"ok": True, "status": "dry_run", "sent_parts": 1, "parts": ["x"]}):
+        monkeypatch.setattr(T, "send_message", lambda msg, **kw: reply)
+        assert S.main(args) == 0
+        assert not marker.exists()
+    monkeypatch.setattr(T, "send_message", lambda msg, **kw: {"ok": True, "status": "sent", "sent_parts": 1,
+                                                              "total_parts": 1, "sent_targets": 1})
+    assert S.main(args) == 0
+    assert marker.exists()
+
+
 def test_recover_nba_reconciles_archive_without_overwriting_or_telegram(tmp_path, monkeypatch):
     import pytest
     import wongchoi_roi as board

@@ -52,9 +52,9 @@ def test_flags_and_csv_and_tags(monkeypatch):
     row = next(csv.DictReader(io.StringIO(renderer.render_race_csv(logic))))
     assert set(row['fix_flags'].split(',')) == set(horse['fix_flags'])
     chips = tags.horse_tags('1', horse, {}, runs=[], meta={})['note']
-    selected = [t for t in chips if t['key'] in horse['fix_flags']]
-    assert len(selected) == 1
-    assert 'dev 期無法量度' in selected[0]['why']
+    assert not [t for t in chips if t['key'] in horse['fix_flags']]   # D20：港績修正只影響紙上版，唔出「試上線」
+    chips = tags.horse_tags('1', {**horse, 'fix_flags': {'samedist_fixed': True}}, {}, runs=[], meta={})['note']
+    assert [t['label'] for t in chips if t['key'] == 'samedist_fixed'] == ['同程修正・試上線']
 
 
 def test_no_flags_without_local_trigger(monkeypatch):

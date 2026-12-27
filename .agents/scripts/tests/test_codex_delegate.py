@@ -484,7 +484,8 @@ class TeamSplitTest(unittest.TestCase):
         self.assertAlmostEqual(spent["astra"], 46.0)
         self.assertAlmostEqual(spent["terra"], 2.0)
         self.assertNotIn("sol", spent)
-        self.assertIn("Astra", cd.over_budget("astra", lim, entries))
+        self.assertIsNone(cd.over_budget("astra", lim, entries))  # Astra 冇每週上限（Kelvin 2026-12-27）
+        self.assertIn("Terra", cd.over_budget("terra", lim, entries + [{"ts": now - 10, "model": "gpt-6.1-terra", "weekly_pp": 44.0}]))
         self.assertIsNone(cd.over_budget("terra", lim, entries))
         self.assertIsNone(cd.over_budget("luna", lim, entries))
 
@@ -831,7 +832,7 @@ class RouteTest(unittest.TestCase):
     def test_review_mapping_and_fallback(self):
         self.assertEqual(cd.ROLES["review"], ("astra", "high", "read-only"))
         self.assertEqual(cd.ROLES["review_sol"], ("sol", "high", "read-only"))
-        self.assertEqual(cd.FAMILY_BUDGET_PP, {"terra": 45.0, "sol": 10.0, "astra": 35.0})
+        self.assertEqual(cd.FAMILY_BUDGET_PP, {"terra": 45.0, "sol": 10.0})
         for orch in ("claude", "gemini"):
             self.assertEqual(self.r("review", orchestrator=orch)["role"], "review")
             self.assertEqual(self.r("review", orchestrator=orch, budget={"astra": "x"})["role"], "review_sol")

@@ -79,7 +79,7 @@ class ForwardBoardTests(unittest.TestCase):
         test = t.ForwardTest("x", "X 測試", "EXP-9", "status_file", 100, "場", "做嘢", status_file="x.json")
         (work / "x.json").write_text(json.dumps({"races_collected": 120}))
         t.check(work_dir=work, push=lambda m: None, tests=(test,))
-        row = json.loads((self.root / "au.json").read_text())["tests"][0]
+        row = json.loads((work / "forward_tests" / "au.json").read_text())["tests"][0]
         self.assertEqual((row["count"], row["minimum"], row["status"]), (120, 100, "ready"))
 
     def test_nba_tracker_publishes(self):

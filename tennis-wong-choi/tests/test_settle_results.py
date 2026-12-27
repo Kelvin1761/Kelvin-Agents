@@ -385,3 +385,28 @@ def test_espn_settlement_reports_scoreboard_timeout(monkeypatch):
     assert output['error'] == 'TimeoutError'
     assert output['lookup_audit'][0]['state'] == 'error'
     assert output['source_observations'][0]['state'] == 'failed'
+
+
+def test_unmatched_counts_only_target_day_imports(monkeypatch):
+    from contextlib import nullcontext
+    from tennis_wc.settle import results
+    from tennis_wc.sources import ingest_tennismylife, ingest_tennisexplorer
+
+    class Provider:
+        provider_name = 'synthetic'
+        def fetch_historical_matches(self, start, end):
+            return [{'won': True, 'player_name': 'Missing' if start == '2026-01-02' else 'Found', 'opponent_name': 'Other'}] if start != '2026-01-03' else []
+    class Conn:
+        def execute(self, *args):
+            pass
+    monkeypatch.setattr(results, 'get_tennis_provider', lambda: Provider())
+    monkeypatch.setattr(results, 'get_connection', lambda: nullcontext(Conn()))
+    monkeypatch.setattr(results, '_match_by_names', lambda c, d, p, o: None if p == 'Missing' else {'id': 1, 'player_a_id': 1, 'player_b_id': 2, 'player_a_name': 'Found'})
+    monkeypatch.setattr(results, '_result_score_json', lambda *args: None)
+    monkeypatch.setattr(results, '_resolve_pending_match_results', lambda *args: {})
+    monkeypatch.setattr(ingest_tennismylife, 'ingest_tennismylife_results', lambda day: {})
+    monkeypatch.setattr(ingest_tennisexplorer, 'ingest_tennisexplorer_results', lambda day: {})
+    for _ in range(2):
+        out = results.fetch_results_for_date('2026-01-02')
+        assert out['imported'] == 1
+        assert out['unmatched'] == 1
