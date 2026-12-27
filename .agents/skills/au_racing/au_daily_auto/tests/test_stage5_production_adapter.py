@@ -576,3 +576,120 @@ def test_partial_rescore_reuses_existing_receipt_and_seals_new_race(tmp_path, mo
     assert all(not (snapshot / 'Race_1_Auto_Scoring.csv').exists() for snapshot in snapshots)
     assert (snapshots[0] / 'Race_2_Auto_Scoring.csv').exists()
     assert (snapshots[1] / 'Race_3_Auto_Scoring.csv').exists()
+
+
+def _morning_fill(folder, log, monkeypatch, *, analysed=True):
+    """早更補出單：場次未喺 dashboard，由 `step_analyse_next_day` 交返嚟。"""
+    monkeypatch.setattr(schedule, "step_refresh_active", lambda *a, **k: [])
+
+    def analyse(runlog, *a, **k):
+        runlog.meeting(folder.name, "analysed" if analysed else "skipped_already_analysed")
+        runlog._first_card_expected = {folder: set(schedule.race_numbers(folder))}
+        return [folder]
+
+    monkeypatch.setattr(schedule, "step_analyse_next_day", analyse)
+    monkeypatch.setattr(schedule, "refresh_fill_today_odds", lambda *a: True)
+    monkeypatch.setattr(schedule, "step_dashboard", lambda *a, **k: True)
+    for name in ("step_au_tabicl_paper_health", "step_race_start_times", "step_exotic_shadow",
+                 "step_mirror_reports", "push_run_summary", "push_betting"):
+        monkeypatch.setattr(schedule, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=False,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    schedule.run_morning(log, args, date(2026, 9, 19))
+    return sorted((folder / "_prediction_snapshots").glob("*/manifest.json"))
+
+
+@pytest.mark.parametrize("analysed", [True, False])
+def test_morning_first_card_gets_a_meeting_snapshot(tmp_path, monkeypatch, analysed):
+    """2026-12-21 Tamworth：晚更死咗、早更先補分析，淨係有逐場快照 → 覆盤 9 場 no_snapshot。"""
+    monkeypatch.syspath_prepend(str(schedule.SHARED_WC / "shared_racing/race_reflector/scripts"))
+    from unified_reflector_core import select_prerace_snapshot
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    log.data["per_race_refreshed"] = {}
+    monkeypatch.setattr(schedule, "_sealed_race_start_times", lambda *a: json.dumps({"races": {"1": "2099-01-01T00:00:00+00:00"}}).encode())
+    monkeypatch.setattr(schedule, "_race_start_status", lambda *a, **k: "future")
+    manifests = _morning_fill(folder, log, monkeypatch, analysed=analysed)
+    assert len(manifests) == 1 and not log.data["errors"]
+    record.assert_called_once()
+    assert not (manifests[0].parent / "Race_Snapshot_Scope.json").exists()
+    body = json.loads(manifests[0].read_text())
+    body["created_at"] = "2026-09-19T03:20:00+10:00"
+    manifests[0].write_text(json.dumps(body))
+    assert select_prerace_snapshot(folder, "au")[0] == manifests[0].parent
+
+
+def test_morning_card_with_meeting_snapshot_still_seals_per_race(tmp_path, monkeypatch):
+    folder, log, _record = _early_fixture(tmp_path, monkeypatch)
+    log.data["per_race_refreshed"] = {}
+    assert schedule.step_prediction_evidence(log, [folder])
+    manifests = _morning_fill(folder, log, monkeypatch)
+    assert sorted((m.parent / "Race_Snapshot_Scope.json").exists() for m in manifests) == [False, True]
+
+
+def test_morning_first_card_with_started_race_keeps_per_race_guard(tmp_path, monkeypatch):
+    folder, log, _record = _early_fixture(tmp_path, monkeypatch)
+    log.data["per_race_refreshed"] = {}
+    monkeypatch.setattr(schedule, "race_numbers", lambda _f: [1, 2])
+    monkeypatch.setattr(schedule, "_race_is_future", lambda _f, race: race == 1)
+    manifests = _morning_fill(folder, log, monkeypatch)
+    assert [(m.parent / "Race_Snapshot_Scope.json").exists() for m in manifests] == [True]
+
+
+def test_first_card_requires_complete_matching_index(tmp_path, monkeypatch):
+    folder, log, _ = _early_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(schedule, 'race_numbers', lambda f: [1])
+    log._first_card_expected = {folder: {1, 2}}
+    assert not schedule._first_card_complete(log, folder)
+    log._first_card_expected[folder] = {1}
+    assert schedule._first_card_complete(log, folder)
+    log._first_card_expected[folder] = {2}
+    assert not schedule._first_card_complete(log, folder)
+    log._first_card_expected.clear()
+    assert not schedule._first_card_complete(log, folder)
+
+
+def test_first_card_falls_back_if_race_started_before_capture(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    log.data['per_race_refreshed'][folder.name] = [1, 2]
+    log._first_cards = {folder}
+    monkeypatch.setattr(schedule, '_race_is_future', lambda f, r: r == 1)
+    monkeypatch.setattr(schedule, '_race_start_status', lambda f, r, **kw: 'past' if r == 2 else 'future')
+    assert schedule.step_prediction_evidence(log, [folder])
+    assert record.call_count == 1
+    assert (record.call_args.kwargs['snapshot'] / 'Race_Snapshot_Scope.json').exists()
+
+
+def test_first_card_crossing_start_falls_back_and_reruns(tmp_path, monkeypatch):
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    log._first_cards = {folder}
+    monkeypatch.setattr(schedule, '_sealed_race_start_times', lambda *a: json.dumps(
+        {'races': {'1': '2099-01-01T00:00:00+00:00'}}).encode())
+    monkeypatch.setattr(schedule, '_race_start_status', lambda *a, **k: 'future')
+    original = schedule.create_immutable_snapshot
+    calls = []
+
+    def cross_start(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            kwargs['validate_seal'](datetime(2099, 1, 1, tzinfo=timezone.utc))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(schedule, 'create_immutable_snapshot', cross_start)
+    assert schedule.step_prediction_evidence(log, [folder])
+    assert (record.call_args.kwargs['snapshot'] / 'Race_Snapshot_Scope.json').exists()
+    assert folder not in log._first_cards
+
+
+def test_first_card_conflicting_scoring_falls_back_for_every_future_race(tmp_path, monkeypatch):
+    folder, log, _ = _early_fixture(tmp_path, monkeypatch)
+    (folder / 'Meeting_Auto_Scoring.csv').write_text(
+        'race_number,rank,horse_number,horse_name,grade\n1,1,7,Fast Horse,A+\n')
+    log.data['per_race_refreshed'][folder.name] = [1, 2]
+    log._first_cards = {folder}
+    monkeypatch.setattr(schedule, '_race_is_future', lambda *a: True)
+    seal = mock.Mock(side_effect=lambda _log, _folder, race, _root: {'race': race})
+    monkeypatch.setattr(schedule, '_seal_one_race_evidence', seal)
+    assert schedule.step_prediction_evidence(log, [folder])
+    assert [call.args[2] for call in seal.call_args_list] == [1, 2]
+    assert log.data['warnings'] and not log.data['errors']
+    assert folder not in log._first_cards
