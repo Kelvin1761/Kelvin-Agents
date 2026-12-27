@@ -193,6 +193,37 @@ def _parse_iso_ts(val: str | None) -> float | None:
         return None
 
 
+def _epoch_ts(val) -> float | None:
+    """Colab 隊列狀態檔用 Unix 秒數（started／finished）；非正數、布林、壞值當冇。"""
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+        try:
+            datetime.fromtimestamp(val).astimezone()
+            return float(val)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
+def _iso_or_epoch_field(data: dict, iso_key: str, epoch_key: str):
+    """ISO 欄位優先；冇就用 Unix 秒欄位轉成 ISO，畀只識讀 ISO 嘅下游（自動維修驗證）用。"""
+    val = data.get(iso_key)
+    if val:
+        return val
+    ts = _epoch_ts(data.get(epoch_key))
+    return datetime.fromtimestamp(ts).astimezone().isoformat() if ts is not None else None
+
+
+def has_work_evidence(label: str, fresh: dict, after: float | None = None) -> bool:
+    """Colab 空轉唔算實跑；實跑時間須屬於當前 run，同時晚過指定界線。"""
+    if label != "central-wong-choi.colab-queue":
+        return True
+    work = _parse_iso_ts(fresh.get("work_started_at"))
+    start = _parse_iso_ts(fresh.get("started_at"))
+    end = _parse_iso_ts(fresh.get("completed_at"))
+    return bool(work is not None and start is not None and work >= start
+                and (end is None or work <= end) and (after is None or work > after))
+
+
 def _run_timestamp(data: dict | None, fallback_ts: float | None = None) -> float | None:
     if isinstance(data, dict):
         for key in ("completed_at", "started_at"):
@@ -201,6 +232,10 @@ def _run_timestamp(data: dict | None, fallback_ts: float | None = None) -> float
                 ts = _parse_iso_ts(str(val))
                 if ts is not None:
                     return ts
+        for key in ("finished", "started"):
+            ts = _epoch_ts(data.get(key))
+            if ts is not None:
+                return ts
     return fallback_ts
 
 
@@ -764,8 +799,9 @@ def check(label: str, now: float | None = None, plist_dir: Path | None = None) -
             "benign": benign,
             "lock_streak": lock_streak(label, sdata, _run_ts=mhit[0], plist_dir=plist_dir) if lock_blocked else 0,
             "note": note,
-            "started_at": (data or {}).get("started_at") if isinstance(data, dict) else None,
-            "completed_at": (data or {}).get("completed_at") if isinstance(data, dict) else None,
+            "started_at": _iso_or_epoch_field(data, "started_at", "started") if isinstance(data, dict) else None,
+            "completed_at": _iso_or_epoch_field(data, "completed_at", "finished") if isinstance(data, dict) else None,
+            "work_started_at": _iso_or_epoch_field(data, "work_started_at", "work_started") if label == "central-wong-choi.colab-queue" and isinstance(data, dict) else None,
             "run_at": datetime.fromtimestamp(run_ts).astimezone().isoformat() if run_ts is not None else None}
 
 

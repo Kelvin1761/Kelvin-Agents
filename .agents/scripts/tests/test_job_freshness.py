@@ -777,6 +777,21 @@ class JobFreshnessTests(unittest.TestCase):
         self.assertFalse(jf.check("x.production", now)["current_run_evidence"])
 
 
+class ColabEpochTimestampTests(unittest.TestCase):
+    def test_epoch_started_finished_are_understood(self):
+        data = {"started": 1_700_000_000.0, "finished": 1_700_000_500.0}
+        self.assertEqual(jf._run_timestamp(data), 1_700_000_500.0)
+        self.assertEqual(jf._run_timestamp({"started": 1_700_000_000.0}), 1_700_000_000.0)
+        self.assertEqual(jf._parse_iso_ts(jf._iso_or_epoch_field(data, "started_at", "started")), 1_700_000_000.0)
+        self.assertEqual(jf._parse_iso_ts(jf._iso_or_epoch_field(data, "completed_at", "finished")), 1_700_000_500.0)
+
+    def test_iso_wins_and_bad_epoch_ignored(self):
+        self.assertEqual(jf._iso_or_epoch_field({"started_at": "2026-01-01T00:00:00+00:00", "started": 5.0},
+                                                "started_at", "started"), "2026-01-01T00:00:00+00:00")
+        self.assertIsNone(jf._iso_or_epoch_field({"started": True}, "started_at", "started"))
+        self.assertIsNone(jf._run_timestamp({"started": -1}))
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1272,3 +1287,20 @@ def test_raw_state_uses_same_manifest_snapshot(tmp_path, monkeypatch):
     result = jf.check('x.race', now, plist_dir=tmp_path)
     assert result['raw_state'] == 'failed'
     assert result['age_hours'] == 3.0
+
+
+def test_colab_work_evidence_boundaries():
+    label = "central-wong-choi.colab-queue"
+    start = 1795000000.0
+    iso = lambda t: datetime.fromtimestamp(t).astimezone().isoformat()
+    fresh = {"started_at": iso(start), "completed_at": iso(start + 60)}
+    assert not jf.has_work_evidence(label, fresh, start)
+    for timestamp in (start - 1, start, start + 61):
+        fresh["work_started_at"] = iso(timestamp)
+        assert not jf.has_work_evidence(label, fresh, start)
+    fresh["work_started_at"] = "invalid"
+    assert not jf.has_work_evidence(label, fresh, start)
+    fresh["work_started_at"] = iso(start + 1)
+    assert jf.has_work_evidence(label, fresh, start)
+    assert jf.has_work_evidence(label, fresh, start)
+    assert jf.has_work_evidence("other", {}, start)

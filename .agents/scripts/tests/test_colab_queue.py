@@ -887,6 +887,7 @@ def test_tick_idle_does_not_touch_colab(env):
     q, fake, _, _ = env
     rc, sent, doc = _tick(q)
     assert (rc, sent, doc['state'], fake.calls) == (0, [], 'ok', [])
+    assert doc['work_started'] is None
 
 
 def test_tick_runs_pending_and_reports_once(env):
@@ -898,6 +899,7 @@ def test_tick_runs_pending_and_reports_once(env):
         return int('bad' in args.session_name)
     q.job_runner = job
     rc, sent, doc = _tick(q)
+    assert doc['work_started'] > 0
     assert doc['reported'] == ['good'] and doc['pending'] == 1       # bad 仲有一次機會
     assert rc == 1 and 'boom' in doc['error']
     assert len(sent) == 1 and '✅ good' in sent[0]
@@ -2333,6 +2335,33 @@ def test_capacity_recovery_with_ledger_at_limit(env, monkeypatch):
     assert q.items('failed')[0][1]['capacity_retries'] == 20
     assert not q.items('pending')
     assert q.recover() == 0
+
+def test_capacity_recovery_when_interrupted_before_first_save(env, monkeypatch):
+    """worker 已寫 outcome=infra，主程序未退次數就中斷：recover 要同正常路徑一樣當容量處理，且只退一次。"""
+    q, fake, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    path, job = q.items('pending')[0]
+    job.update(attempts=job['max_attempts'] - 1, disconnect_retries=1)
+    cq.atomic(path, job)
+    def run(args):
+        args.result_record = {'error': 'HTTP 503', 'error_stage': 'new', 'outcome': 'infra',
+                              'session_name': args.session_name, 'owned': True}
+        with (q.root / 'colab_jobs.jsonl').open('a') as stream:
+            stream.write(json.dumps(args.result_record) + '\n')
+        return 1
+    q.job_runner = run
+    fake.fail_list = True
+    assert q.run_once() == 3
+    path, job = q.items('running')[0]
+    job.update(attempts=job['max_attempts'], capacity_retries=0)     # 還原成「退次數前」嘅狀態
+    job.pop('outcome', None)
+    cq.atomic(path, job)
+    fake.fail_list = False
+    assert q.recover(unblock=True) == 0
+    job = q.items('pending')[0][1]
+    assert job['attempts'] == job['max_attempts'] - 1 and job['capacity_retries'] == 1
+
 
 def test_recover_legacy_recorded_exec_failure_at_attempt_limit(env, monkeypatch):
     q, _, _, add = env

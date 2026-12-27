@@ -204,6 +204,22 @@ def forgive_disconnect(job):
     return True
 
 
+CAPACITY_ERROR = re.compile(r'too many active sessions|\b503\b|allocation refused|precondition failed', re.I)
+
+
+def capacity_failure(record, error=None):
+    """開機冇機位（run_once 同 recover 共用同一個判斷）。"""
+    text = error if error is not None else record.get('error')
+    return record.get('error_stage') == 'new' and bool(CAPACITY_ERROR.search(text or ''))
+
+
+def refund_capacity(job, longest=7200):
+    """容量失敗唔計嘗試次數，改計容量重試同退避。呼叫方要確保每次失敗只退一次。"""
+    job['attempts'] -= 1
+    job['capacity_retries'] += 1
+    job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+
+
 def research_target(job, ok, infra, capacity):
     """研究單去向（run_once 同 recover 共用）：基建錯只經 forgive_disconnect 豁免，其餘照原有次數規則。"""
     forgiven = not ok and infra and not job.get('disconnect_retries', 0) and forgive_disconnect(job)
@@ -927,13 +943,11 @@ class Queue:
                         job.update(error=error, exit_code=code, outputs=record.get('outputs', []))
                         if disconnected(record):
                             job['disconnected'] = True      # 核實停機期間死機，帳簿又寫唔到，recover 都知係斷線
-                        capacity = record.get('error_stage') == 'new' and bool(re.search(r'too many active sessions|\b503\b|allocation refused|precondition failed', error, re.I))
+                        capacity = capacity_failure(record, error or '')
                         if not job['args'].get('job_category'):
                             job['outcome'] = record.get('outcome')     # 研究單：分類先落盤，核實停機期間死機 recover 都用得
                             if capacity:
-                                job['attempts'] -= 1
-                                job['capacity_retries'] += 1
-                                job['next_try_at'] = time.time() + min(7200, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+                                refund_capacity(job)
                                 job['outcome'] = 'capacity'
                         path = self.root / 'running' / (job['id'] + '.json')
                         atomic(path, job)  # Save charge before checking shutdown.
@@ -944,10 +958,7 @@ class Queue:
                             self.block(status, job['session_name'], record.get('owned', False))
                             result = 3
                         if capacity and job['args'].get('job_category'):
-                            job['attempts'] -= 1
-                            job['capacity_retries'] += 1
-                            longest = CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200
-                            job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+                            refund_capacity(job, CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200)
                         if not job['args'].get('job_category'):
                             # 研究單：只信 colab_job 分好嘅三類，唔睇錯誤文字；冇分類（例如未開工已拋錯）就照退出碼
                             outcome = record.get('outcome')
@@ -1077,6 +1088,10 @@ class Queue:
                     outcome = src.get('outcome')
                     if src is record:
                         job.update(outcome=outcome, error=record.get('error'))
+                        if capacity_failure(record):
+                            # 結果寫咗但主程序未來得及退次數就中斷：補退一次（job.outcome 已係 capacity 就唔會行到呢度）
+                            refund_capacity(job)
+                            outcome = job['outcome'] = 'capacity'
                     ok = (outcome == 'ok' and self.outputs_ok(job, src)) if outcome else outputs_ok
                     legacy_disconnect = job.pop('disconnected', False) if outcome is None else False
                     legacy_exec_error = bool(record and record.get('error_stage') == 'exec'
@@ -1171,6 +1186,9 @@ def tick(q, send=notify):
                 stop.set()
                 thread.join()
             after = snapshot()
+        doc['work_started'] = max((j.get('started', 0) for i, j in after['done'].items()
+                                   if i not in before['done'] and isinstance(j.get('started'), (int, float))
+                                   and not isinstance(j.get('started'), bool)), default=None)
         lines = [f"✅ {j['title']}" for i, j in after['done'].items() if i not in doc['reported']]
         failed = [j for i, j in after['failed'].items() if i not in doc['reported']]
         lines += [f"❌ {j['title']}：{str(j.get('error') or '輸出未齊')[:160]}" for j in failed]

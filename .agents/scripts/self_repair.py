@@ -298,9 +298,12 @@ def _historical_cutoff(manifest: dict | None) -> tuple[str | None, float | None]
     return None, None
 
 
+MANIFEST_ERROR_KEYS = ("errors", "error", "problem", "colab_db_error")   # 後三個係 Colab 隊列狀態檔嘅單數寫法
+
+
 def diagnostic_manifest_text(data: dict) -> str:
     """Keep the important failure fields before the bounded remainder."""
-    keys = ("errors", "warnings", "retries", "cloudflare_deployment", "status", "state", "failed_step")
+    keys = MANIFEST_ERROR_KEYS + ("warnings", "retries", "cloudflare_deployment", "status", "state", "failed_step")
     important = {key: data[key] for key in keys if key in data}
     remaining = {key: value for key, value in data.items() if key not in keys}
     other = json.dumps(remaining, ensure_ascii=False, indent=1).splitlines()
@@ -581,6 +584,9 @@ class SelfRepair:
                     (info.get("last_exit") == 1 and label in job_freshness.EXIT_1_BY_DESIGN))):
             return False
         entries = [v for k, v in self.alert_state.items() if k == label or k == label + ":lock_starvation"]
+        threshold = max((e.get("last_seen", e["first_seen"]) for e in entries), default=None)
+        if not job_freshness.has_work_evidence(label, fresh, threshold):
+            return False
         if not entries:
             return True
         completed = _parse_iso_ts(fresh.get("completed_at"))
@@ -1097,7 +1103,8 @@ class SelfRepair:
                  "state": ("unknown" if historical else ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower()),
                  "exit": info.get("last_exit") if isinstance(info, dict) else None,
                  "failed_step": data.get("failed_step") if not historical else None,
-                 "error": error_class(fingerprint_err, fingerprint_out, json.dumps(data.get("errors", []), ensure_ascii=False))}
+                 "error": error_class(fingerprint_err, fingerprint_out, json.dumps(data.get("errors", []) if not historical else [], ensure_ascii=False),
+                                    *(str(data[k]) for k in MANIFEST_ERROR_KEYS[1:] if not historical and data.get(k)))}
         errors = data.get("errors") or []
         error_lines = [line.strip() for line in ((fingerprint_err or "") + "\n" + (fingerprint_out or "")).splitlines()
                        if _ERR_CLASS_RE.search(line)]
@@ -1258,6 +1265,9 @@ class SelfRepair:
                 _wait("新 run 撞鎖、被取代，唔算實跑")
                 continue
             elif fresh_ok and state in VERIFY_OK_STATES:
+                if not job_freshness.has_work_evidence(label, fresh, deployed_ts):
+                    _wait("未有部署後實際工作嘅證據")
+                    continue
                 if last_exit is None:
                     _wait("退出碼未知")
                     continue

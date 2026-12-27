@@ -687,6 +687,26 @@ class Round3Tests(unittest.TestCase):
         pinfo.update(over)
         (self.control / "self_repair_state.json").write_text(json.dumps({"pending_verification": {label: pinfo}}))
 
+    def test_colab_idle_cannot_resolve_or_verify(self):
+        label = "central-wong-choi.colab-queue"
+        fresh = {"fresh": True, "state": "ok", "current_run_evidence": True,
+                 **span(NOW + 10), "work_started_at": None}
+        fake = FakeSystem(self.tmp, {label: loaded()})
+        repair = self.make(fake, now=NOW + 100)
+        repair.state.setdefault("incident_ledger", {})[label] = {"first_seen": NOW}
+        self.assertFalse(repair._success_after_alert(label, fresh, loaded()[1]))
+        repair.freshness = self.freshness
+        self.fresh[label] = fresh
+        repair.check_jobs()
+        self.assertIn(label, repair.state["incident_ledger"])
+        ledger = self.control / "self_repair_incidents.jsonl"
+        self.assertFalse(ledger.exists() and '"resolved"' in ledger.read_text())
+        self.run_pending(fresh, now=NOW + 100, label=label, fake=fake)
+        self.assertIn(label, self.state()["pending_verification"])
+        fresh["work_started_at"] = sr._iso(NOW + 20)
+        self.run_pending(fresh, now=NOW + 100, label=label, fake=fake)
+        self.assertNotIn(label, self.state()["pending_verification"])
+
     # ── (a) recent_log ──
     def test_a_recent_log_uses_start_and_end_and_keeps_traceback_per_format(self):
         start, end = NOW, NOW + 120
@@ -1472,6 +1492,20 @@ class Round5Tests(Round3Tests):
         self.assertEqual(bundle['cause']['error'], 'OSError')
         self.assertIn('current failure', bundle['stderr_tail'])
 
+    def test_historical_manifest_errors_do_not_override_current_fingerprint(self):
+        for current in ('OSError', 'TimeoutError'):
+            fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
+            err, manifest = (str(self.tmp / n) for n in ('err.log', 'old.json'))
+            fake.plists[SLOT].write_bytes(plistlib.dumps({'StandardErrorPath': err}))
+            fake.jsons[manifest] = {'completed_at': sr._iso(NOW - 100), 'errors': ['FileNotFoundError: old'],
+                                    'error': 'FileNotFoundError: old'}
+            fake.tails[err] = f'{sr._iso(NOW)} {current}: current'
+            self.fresh[SLOT] = {'fresh': True, 'state': 'succeeded', 'current_run_evidence': False,
+                                'manifest_path': manifest}
+            report = self.make(fake).run()
+            bundle = json.loads(Path(report.unknown[0]['bundle']).read_text())
+            self.assertEqual(bundle['cause']['error'], current)
+
     def test_historical_bundle_fingerprint_excludes_old_stdout_error(self):
         fake = FakeSystem(self.tmp, {SLOT: _info(last_exit=1)})
         err, out, manifest = (str(self.tmp / n) for n in ('err.log', 'out.log', 'old.json'))
@@ -1672,6 +1706,14 @@ class Round5Tests(Round3Tests):
         if "zz_large" in text:
             self.assertLess(text.index("auth failed"), text.index("zz_large"))
         self.assertLess(len(text.splitlines()), 220)
+
+    def test_diagnostic_manifest_preserves_colab_singular_error_fields(self):
+        data = {"error": "job: ValueError: bad", "problem": "queue stuck", "colab_db_error": "OSError: db",
+                "reported": [f"id{i}" for i in range(200)]}
+        text = sr.diagnostic_manifest_text(data)
+        for needle in ("ValueError: bad", "queue stuck", "OSError: db"):
+            self.assertIn(needle, text)
+        self.assertEqual(sr.error_class(json.dumps(data["error"])), "ValueError")
 
 
 

@@ -398,6 +398,14 @@ def test_queue_tick_restores_missing_upload(env, monkeypatch):
     assert q.items('done') and not q.items('failed'), (q.items('pending'), q.items('running'), q.items('failed'))
 
 
+@pytest.mark.parametrize('status, expected', [('judged', False), ('error', False), ('superseded', False), ('waiting', True)])
+def test_unfinished_treats_superseded_judge_as_finished(tmp_path, status, expected):
+    judge = tmp_path / 'judges' / 'j1'
+    judge.mkdir(parents=True)
+    (judge / 'state.json').write_text(json.dumps({'status': status}))
+    assert rs.unfinished(tmp_path, {'opened': True, 'judge': {'id': 'j1'}, 'topics': []}) is expected
+
+
 def test_incomplete_csv_does_not_block_another_domain(env):
     bad = env.tables / 'broken.csv'
     bad.write_text('game_id,date,z_rest_x\n"unfinished')

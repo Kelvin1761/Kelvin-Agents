@@ -1173,6 +1173,12 @@ def _healthy_run_after(freshness, job, saved, ran=False):
         check = freshness(job)
         if check.get('registered') is False:
             return 'deadline (job output unregistered)'
+        if job == 'central-wong-choi.colab-queue':
+            if str(REPO / '.agents' / 'scripts') not in sys.path:
+                sys.path.insert(0, str(REPO / '.agents' / 'scripts'))
+            import job_freshness
+            if not job_freshness.has_work_evidence(job, check, saved.timestamp()):
+                return None
         if (check.get('current_run_evidence') is True
                 and str(check.get('state') or '').lower() in (
                     'succeeded', 'success', 'ok', 'complete', 'completed', *(() if ran else ('dormant',)))

@@ -1756,3 +1756,23 @@ def test_completed_only_manifest_recurrence_before_later_success(env):
     observation['freshness']['run_at'] = _AT(8, 55).isoformat()
     observation['log_mtime'] = _AT(8, 55).timestamp() + 0.01
     assert not worker._scheduled_run_after(observation, saved, _AT(10, 30))
+
+
+def test_colab_idle_is_not_successful_work(env, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "scripts"))
+    import job_freshness
+    check = {'state': 'ok', 'registered': True, 'current_run_evidence': True,
+             'started_at': '2026-12-15T12:00:00+11:00', 'work_started_at': None}
+    monkeypatch.setattr(job_freshness, 'check', lambda label: check)
+    bundle = _resolved_job(env, label='central-wong-choi.colab-queue')
+    (env[2] / 'self_repair_incidents.jsonl').write_text('')
+    worker = env[1](FakeRunner())
+    assert not worker.recovered(bundle)
+    for old in ('2026-12-15T08:59:59+11:00', '2026-12-15T09:00:00+11:00', 'invalid'):
+        check['work_started_at'] = old
+        assert not worker.recovered(bundle)
+    check['work_started_at'] = '2026-12-15T12:00:00+11:00'
+    assert worker.recovered(bundle)
+    assert worker.recovered(bundle)
+    check['state'] = 'failed'
+    assert not worker.recovered(bundle)

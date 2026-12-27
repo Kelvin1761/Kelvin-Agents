@@ -21,6 +21,8 @@ OWN_JUDGE = re.compile(r'^dim-')      # 每日維度單有自己嘅判決（dime
 TIMEOUT = 900           # 單張上限
 BUDGET = 900            # 一次 tick 用咗咁耐就唔再開下一張，留返下一轉
 MAX_TRIES = 3
+# 判官終止狀態：followup 唔會再處理。superseded＝已被取代，唔會再判，亦唔通知（通知只發 judged／error）。
+JUDGE_FINISHED = ('judged', 'error', 'superseded')
 
 
 def queue_root():

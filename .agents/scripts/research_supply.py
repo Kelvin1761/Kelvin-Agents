@@ -41,7 +41,7 @@ def unfinished(qroot, r):
     if any(job_state(qroot, t['job']) == 'failed' for t in r['topics']):
         return False                         # 已由 tick／followup 通知，唔另外對帳
     path = qroot / 'judges' / r['judge']['id'] / 'state.json'
-    return not path.exists() or json.loads(path.read_text(encoding='utf-8')).get('status') not in ('judged', 'error')
+    return not path.exists() or json.loads(path.read_text(encoding='utf-8')).get('status') not in followup.JUDGE_FINISHED
 def candidates(control, home, reasons):
     """未開嘅已登記題目：[(item, {CSV: sha256}, key)]，同一 key 只取第一個。"""
     path = control / 'learning/colab_backlog.json'
