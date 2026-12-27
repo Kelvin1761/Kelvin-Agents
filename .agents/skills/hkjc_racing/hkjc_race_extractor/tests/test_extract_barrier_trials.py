@@ -139,3 +139,38 @@ def test_comment_seen_is_when_the_comment_first_appeared(monkeypatch):
     assert row[8] == '走勢不俗' and row[11]
     m.add_day(table, '2026-01-01', dated('2026-01-01', GROUP))
     assert table['trials']['A123'][0] == row
+
+
+def test_correction_does_not_rewrite_past_observation(monkeypatch):
+    class Clock(dt.datetime):
+        now_value = dt.datetime(2026, 12, 21, 10, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_value
+    monkeypatch.setattr(m.dt, 'datetime', Clock)
+    table = {'trials': {}, 'scraped': [], 'empty': []}
+    m.add_day(table, '2026-12-20', dated('2026-12-20', GROUP))
+    Clock.now_value = dt.datetime(2026, 12, 24, 10, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+    first = GROUP[GROUP.index('<tr><td>甲'):GROUP.index('<tr><td>乙')]
+    second = GROUP[GROUP.index('<tr><td>乙'):GROUP.index('</table>')]
+    m.add_day(table, '2026-12-20', dated('2026-12-20', GROUP.replace(first + second, second + first)))
+    row = m.barrier_trial.choose('A123', '2026-12-23', None, table)
+    assert row and row[6] == 1
+
+
+def test_six_column_upgrade_preserves_previous_observation():
+    table = {'trials': {'A123': [['2026-01-10', 0.1, '草地', 1000, '', 59.1]]}, 'scraped': [], 'empty': []}
+    page = PAGE.replace('第 1 組', '第 1 組 - 草地 - 1000米')
+    m.add_day(table, '2026-01-10', dated('2026-01-10', page))
+    row = table['trials']['A123'][0]
+    assert m.barrier_trial._as_of_row(row, '2026-01-11')[:6] == ['2026-01-10', 0.1, '草地', 1000, '', 59.1]
+
+
+def test_six_column_archive_upgrade_uses_enriched_row():
+    table = {'trials': {'A123': [['2026-01-10', 0.1, '草地', 1000, '', 59.1]]}, 'scraped': [], 'empty': []}
+    page = PAGE.replace('第 1 組', '第 1 組 - 草地 - 1000米').replace('<td>x</td></tr>', '<td>x</td><td>走勢不俗</td></tr>')
+    m.add_day(table, '2026-01-10', dated('2026-01-10', page), live=False)
+    row = m.barrier_trial.choose('A123', '2026-01-13', None, table)
+    assert row is not None and row[6] == 1
+    m.add_day(table, '2026-01-10', dated('2026-01-10', page), live=False)
+    assert m.barrier_trial.choose('A123', '2026-01-13', None, table)[6] == 1
