@@ -60,10 +60,6 @@ class Leg:
     minutes_ratio_m2: float | None = None
     pool_persist: float | None = None   # minutes of regulars out last game AND Out at 21:00
 
-    p_3pm_bb: float | None = None
-    p_3pm_bb_reason: str | None = None
-    p_3pm_bb_formula: str | None = None
-
     p_s4: float | None = None
     p_ms2_m2: float | None = None
     p_ms4: float | None = None
@@ -361,16 +357,7 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                         or model.c_prob(stat, price, hit10)),
                     p_ms4=model.ms2_prob(stat, price, p_s4),
                     minutes_ratio_m3=None if ratio_m3 is None else round(ratio_m3, 4), **pools)
-                if stat == "FG3M":
-                    formula = leg.live_formula
-                    leg.p_3pm_bb_formula = formula
-                    shadow_ratio = {"m3": ratio_m3, "m2": ratio_m2, "v2": ratio,
-                                    "legacy": 1.0, "c": None}[formula]
-                    try:
-                        shadow, leg.p_3pm_bb_reason = _shadow_distribution(
-                            p, players, (package.get("meta") or {}).get("date"), fit, shadow_ratio)
-                        leg.p_3pm_bb = sum(shadow[int(line):]) if shadow is not None else None
-                    except Exception as exc:  # shadow must never block live legs
-                        leg.p_3pm_bb_reason = f"error:{type(exc).__name__}"
+                # EXP-20261212-02 3PM_BB shadow：REJECT，Kelvin 2026-12-26 停（D13）→ 唔再每日計／寫 p_3pm_bb。
+                # _shadow_distribution 同 three_point_shadow 保留俾研究／凍結評估用。
                 legs.append(leg)
     return legs, skipped

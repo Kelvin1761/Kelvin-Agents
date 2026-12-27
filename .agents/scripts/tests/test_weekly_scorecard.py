@@ -378,9 +378,11 @@ def test_post_tries_once_and_only_retries_later_when_surely_unsent(tmp_path, mon
     def fake(request, timeout):
         calls.append(1)
         if error:
+            if isinstance(error, urllib.error.URLError) and isinstance(error.reason, OSError):
+                error.reason._telegram_connect_failure = True
             raise error
         return io.BytesIO(b'{"ok": true}')
-    monkeypatch.setattr(racing_telegram.urllib.request, 'urlopen', fake)
+    monkeypatch.setattr(racing_telegram, '_open_post', fake)
     before = racing_telegram.NOTICE_SENDER, racing_telegram.SEND_ATTEMPTS
     assert ws.post('📋 近 7 日完成 3 張、失敗 0 張') == state and len(calls) == 1
     assert (racing_telegram.NOTICE_SENDER, racing_telegram.SEND_ATTEMPTS) == before
@@ -788,12 +790,14 @@ def test_socket_connect_timeout_retries_but_read_timeout_is_unknown(tmp_path, mo
     monkeypatch.setenv('TELEGRAM_CHAT_ID', '1')
     monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
     def connect(*args, **kwargs):
-        raise urllib.error.URLError(socket.timeout('timed out'))
-    monkeypatch.setattr(telegram, '_post_with_retry', connect)
+        error = socket.timeout('timed out')
+        error._telegram_connect_failure = True
+        raise urllib.error.URLError(error)
+    monkeypatch.setattr(telegram, '_open_post', connect)
     assert ws.post('test') == 'pending'
     def read(*args, **kwargs):
         raise socket.timeout('timed out')
-    monkeypatch.setattr(telegram, '_post_with_retry', read)
+    monkeypatch.setattr(telegram, '_open_post', read)
     assert ws.post('test') == 'unknown'
 
 
@@ -813,3 +817,17 @@ def test_saturday_card_survives_one_broken_domain(tmp_path, monkeypatch):
 def test_unknown_arguments_never_run_the_real_thing(monkeypatch, capsys):
     monkeypatch.setattr(ws, 'step', lambda *a: pytest.fail('真跑咗'))
     assert ws.main(['--help']) == 0 and ws.main(['--dry-run']) == 2
+
+
+def test_reply_network_down_is_unknown(tmp_path, monkeypatch):
+    import errno
+    import urllib.error
+    import racing_telegram as telegram
+    monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN', 'x')
+    monkeypatch.setenv('TELEGRAM_CHAT_ID', '1')
+    monkeypatch.delenv('WC_TELEGRAM_DISABLE', raising=False)
+    def lost_reply(*args, **kwargs):
+        raise urllib.error.URLError(OSError(errno.ENETDOWN, 'network down'))
+    monkeypatch.setattr(telegram, '_open_post', lost_reply)
+    assert ws.post('test') == 'unknown'

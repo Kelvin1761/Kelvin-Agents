@@ -58,6 +58,9 @@ SCHEMA_VERSION = 1
 DOMAINS = lord.LEDGER_DOMAINS
 RACING = ('au', 'hkjc')
 SPORTS = ('nba', 'tennis')
+# 正式新預登記用 v1（第 26 次測試起 compute_budget 運算限制仍然存在）。v2 只供研究：
+# 固定 seed MC 有反保守反例，未經獨立覆核，草稿指定 v2 會記 unmapped，正式判決亦會跳過 v2。
+# 注意：同一 ID 一經分流（包括 unmapped）就唔會重新分類，改 rule 要用新草稿 ID。
 RULE = dev_judge.SCORE_RULE
 SEED = 20261215
 COMPARATOR = {'op': 'gt', 'value': '同場賽前中位數'}
@@ -726,8 +729,11 @@ def prereg_proposal(row):
             'title': row.get('hypothesis') or f"{row['field']} {canonical(row['condition'])} {row['direction']}",
             'cohort': list(fields),
             'baseline': 'walk-forward 純模型 softmax(b·z)（market_ruler._win_nll，只用之前賽日）',
-            'metric': RULE + '：子組頭馬 score 統計，按賽日 sign-flip 單側 p',
-            'power': 'NormalDist 近似；最少 20 賽日／100 子組馬次；power ≥0.5（當前 LORD α）',
+            'metric': RULE + ('：子組頭馬 score 統計，按賽日 sign-flip 單側 MC p' if RULE == dev_judge.SCORE_RULE
+                              else '：子組頭馬 score 統計，MC 或次高斯尾界'),
+            'power': ('NormalDist 近似，臨界值 z_{1−α}；' if RULE == dev_judge.SCORE_RULE
+                      else 'NormalDist 近似，臨界值按 MC 或尾界；') +
+                     '最少 20 賽日／100 子組馬次；power ≥0.5（當前 LORD α）',
             'fold': 'walk-forward（WARMUP_DAYS／REFIT_EVERY 沿 market_ruler）；全 dev，唔用 holdout',
             'seed': SEED, 'stopping': '單次判決，四域共用 LORD++ 帳',
             'family': f'learning-v2-{domain}-{RULE}'}
@@ -781,7 +787,8 @@ def seal_batch(paths, staging, entries, factory_sha):
     manifest = {'batch_sha': batch, 'prereg_path': str(final), 'created_at': _now(),
                 'method': {'rule': RULE, 'seed': SEED, 'alpha': lord.ALPHA, 'initial_wealth': lord.INITIAL_WEALTH,
                            'gamma_version': lord.GAMMA_VERSION, 'min_sample': dev_judge.MIN_SAMPLE,
-                           'min_power': lord.MIN_POWER, 'comparator': COMPARATOR},
+                           'min_power': lord.MIN_POWER, 'comparator': COMPARATOR,
+                           **({'score_method': dev_judge.SCORE_V2_METHOD} if RULE == dev_judge.SCORE_RULE_V2 else {})},
                 'factory_queue_sha256': factory_sha, 'code_sha256': code_digest(),
                 'entries': entries}
     paths.manifests.mkdir(parents=True, exist_ok=True)
@@ -883,7 +890,8 @@ def seal_priorities(paths, con, packs, state):
         inputs = []
         for r in rows:
             draft = json.loads(r['draft_json'])
-            item = {**draft, 'id': r['hq_id']}
+            frozen = json.loads(r['frozen_json'])
+            item = {**draft, 'id': r['hq_id'], 'rule': frozen.get('rule', lord.DEFAULT_RULE)}
             if r['status'] == 'ready':
                 item['priority_score'] = r['priority_score']
                 item['diversity_excess'] = bool(r['diversity_excess'])
@@ -933,6 +941,8 @@ def _batch_path(con, batch):
 def commit_decision(con, *, outcome, before, after, row, pack, ineligible, run_id):
     result = outcome['result']
     proposal = json.loads(row['frozen_json'])
+    if proposal.get('rule') == dev_judge.SCORE_RULE_V2:
+        raise IntegrityError('score v2 未驗證，禁止正式判決')
     fp = lord.fingerprint(proposal)
     if fp != row['fingerprint']:
         raise IntegrityError('凍結假設指紋唔對：' + row['hq_id'])
@@ -1031,8 +1041,11 @@ def judge(paths, con, *, packs, sources, max_decisions, deadline, init=False, dr
             expl_ids, expl_keys = exploratory_sets(con)
             cached = {(r['hq_id'], r['data_version']) for r in
                       con.execute('SELECT hq_id, data_version FROM checks WHERE alpha_key=?', (alpha_key,))}
-            rows = []
+            rows, skipped_v2 = [], []
             for r in _queue_rows(con, "status='ready'"):
+                if json.loads(r['frozen_json']).get('rule') == dev_judge.SCORE_RULE_V2:
+                    skipped_v2.append(r['hq_id'])  # v2 只供研究，正式判決攔截；喺報告交代原因
+                    continue
                 pack = packs.get(r['domain'])
                 if not pack or not pack['verified'] or r['fingerprint'] in judged \
                         or (r['semantic_key'] and r['semantic_key'] in judged_semantic):
@@ -1042,13 +1055,18 @@ def judge(paths, con, *, packs, sources, max_decisions, deadline, init=False, dr
                 if (r['hq_id'], pack['data_version']) in cached:
                     continue  # 同一 α、同一資料版本已經確認唔合資格，唔重算
                 rows.append({**r, 'id': r['hq_id']})
+            if skipped_v2:
+                report['skipped_unvalidated_rule'] = sorted(set(report.get('skipped_unvalidated_rule', [])) | set(skipped_v2))
             ineligible = []
 
             def evaluate(row, st):
                 pack = packs[row['domain']]
+                frozen = json.loads(row['frozen_json'])
                 try:
-                    result, new = dev_judge.judge_score(
-                        pack['records'], json.loads(row['frozen_json']), allowed_dates=pack['allowed'],
+                    # 封印嘅 rule 揀判官：舊 v1 登記永遠用 v1，唔會換 v2 再試
+                    judge_fn = dev_judge.judge_for_rule(frozen.get('rule'))
+                    result, new = judge_fn(
+                        pack['records'], frozen, allowed_dates=pack['allowed'],
                         state=st, seed=SEED, preregistration=(_batch_path(con, row['batch_sha']), row['hv2_id']))
                 except ValueError as exc:
                     raise IntegrityError(f"判官拒絕 {row['hq_id']}：{exc}") from exc
@@ -1066,9 +1084,13 @@ def judge(paths, con, *, packs, sources, max_decisions, deadline, init=False, dr
                 if ineligible:
                     with transaction(con):
                         _record_checks(con, ineligible, state)
-                report['blocked'].append({'reason': 'blocked_no_eligible',
-                                          'detail': '掃完成條隊都冇合資格（功效／樣本不足或冇假設）；唔扣 alpha',
-                                          'checked_now': len(ineligible)})
+                entry = {'reason': 'blocked_no_eligible',
+                         'detail': '掃完成條隊都冇合資格（功效／樣本不足或冇假設）；唔扣 alpha',
+                         'checked_now': len(ineligible)}
+                if skipped_v2:
+                    entry['detail'] += f'；另有 {len(skipped_v2)} 條 {dev_judge.SCORE_RULE_V2} 只供研究，未經驗證，正式判決跳過'
+                    entry['skipped_unvalidated_rule'] = skipped_v2
+                report['blocked'].append(entry)
                 break
             row = next(r for r in rows if r['hq_id'] == outcome['id'])
             t = commit_decision(con, outcome=outcome, before=state, after=after, row=row,
@@ -1091,12 +1113,14 @@ def dry_run_preflight(con, packs, state):
             if not pack or not pack['verified']:
                 continue
             fitted = dev_judge.walk_forward_probabilities(pack['records'], allowed_dates=pack['allowed'])
+            frozen = json.loads(r['frozen_json'])
             try:
-                _, pre = dev_judge.score_preflight(fitted, json.loads(r['frozen_json']), alpha)
+                _, pre = dev_judge.preflight_for_rule(frozen.get('rule'))(fitted, frozen, alpha)
             except ValueError as exc:
                 out.append({'hq_id': r['hq_id'], 'error': str(exc)})
                 continue
-            out.append({'hq_id': r['hq_id'], 'domain': r['domain'], 'power': pre['power'],
+            out.append({'hq_id': r['hq_id'], 'domain': r['domain'], 'rule': frozen.get('rule'),
+                        'p_method': pre.get('p_method'), 'power': pre['power'],
                         'n_days': pre['n_days'], 'n_subgroup_runners': pre['n_subgroup_runners'],
                         'min_sample': pre['min_sample'], 'alpha_assumption': alpha})
     return out

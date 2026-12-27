@@ -95,6 +95,18 @@
   },
   {
    "domain": "nba",
+   "field": "p_3pm_bb*",
+   "reason": "3PM_BB shadow REJECT，Kelvin 2026-12-26 停（D13）；引擎唔再計／寫，歷史帳照留",
+   "exp": "EXP-20261212-02"
+  },
+  {
+   "domain": "nba",
+   "field": "fg3m.p_3pm_bb*",
+   "reason": "3PM_BB shadow REJECT，Kelvin 2026-12-26 停（D13）；三分適用分母監察一併退役",
+   "exp": "EXP-20261212-02"
+  },
+  {
+   "domain": "nba",
    "field": "prop_training.source_refs.*",
    "reason": "opportunity 契約由 v1 升至 v2（停用 stats.nba.com 追蹤表，model_input_enabled=False），nba_prop_training 唔再寫入",
    "exp": "EXP-20261101-60"

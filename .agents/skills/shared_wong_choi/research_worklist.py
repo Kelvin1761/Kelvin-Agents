@@ -89,11 +89,11 @@ class TriageCounts:
             group['recorded_underpowered'] += row.get('state') == 'underpowered'
             try:
                 rule = row.get('frozen_rule') or row.get('rule') or lord.DEFAULT_RULE
-                if rule not in (lord.DEFAULT_RULE, 'racing_dev_score_v1'):
+                if rule not in (lord.DEFAULT_RULE, 'racing_dev_score_v1', 'racing_dev_score_v2'):
                     raise ValueError('unknown rule')
                 if row.get('rule') and row['rule'] != rule:
                     raise ValueError('conflicting rule')
-                if rule == 'racing_dev_score_v1' and domain not in ('au', 'hkjc'):
+                if rule in ('racing_dev_score_v1', 'racing_dev_score_v2') and domain not in ('au', 'hkjc'):
                     raise ValueError('rule/domain mismatch')
                 if learning_specificity.validate(row, domain) is not None:
                     raise ValueError('not a comparable draft')
@@ -103,6 +103,13 @@ class TriageCounts:
                             or row.get('frozen_fingerprint') != identity
                             or lord.fingerprint(row['frozen_proposal']) != identity):
                         raise ValueError('unverified frozen proposal')
+                if rule in ('racing_dev_score_v1', 'racing_dev_score_v2'):
+                    # 跨版本 True／1／1.0 當同一個（同 dev_judge._score_duplicate 一致）
+                    cond = row.get('condition')
+                    if isinstance(cond, dict):
+                        cond = {k: (int(v) if type(v) is bool or (type(v) in (int, float) and v in (0, 1)) else v)
+                                for k, v in cond.items()}
+                    identity = lord.fingerprint({**row, 'condition': cond, 'rule': 'racing_dev_score_v1'})
                 self.fingerprints[domain][identity] += 1
                 group['fingerprint_comparable'] += 1
             except (ValueError, TypeError, KeyError, OverflowError):

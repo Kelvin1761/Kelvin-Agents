@@ -511,3 +511,26 @@ def test_status_rejects_rehashed_but_inconsistent_attempt_history(tmp_path, faul
     verified = review_runtime_status(**roots, now=NOW, receipt_path=target)
     assert verified["status"] == "blocked"
     assert "attempt" in verified["receipt_error"]
+
+
+@pytest.mark.parametrize(("dispositions", "expected"), [
+    # 一個 domain crash／失敗 = 失敗，就算其他 domain 成功（2026-12-26 審計 #2）
+    (("blocked", "succeeded", "succeeded", "succeeded"), 1),
+    (("failed", "succeeded", "deferred", "succeeded"), 1),
+    # 讓路畀 production 照舊唔當失敗
+    (("deferred", "succeeded", "succeeded", "succeeded"), 0),
+    (("timed_out", "timed_out", "timed_out", "timed_out"), 0),
+    (("succeeded", "succeeded", "succeeded", "succeeded"), 0),
+])
+def test_main_exit_code_fails_when_any_domain_blocked_or_failed(
+    monkeypatch, dispositions, expected,
+):
+    domains = {
+        name: {"disposition": value, "status": "x"}
+        for name, value in zip(("au", "hkjc", "tennis", "nba"), dispositions)
+    }
+    payload = {"status": review_module._overall_status(domains), "domains": domains}
+    monkeypatch.setattr(review_module, "run_review_pass", lambda **_kwargs: payload)
+    monkeypatch.setattr(sys, "argv", ["central_research_review.py",
+                                      "--production-lock", "/nonexistent/domain.lock"])
+    assert review_module.main() == expected

@@ -68,6 +68,11 @@ def top_two(folder: Path, race_no: int) -> list[tuple[int, str]]:
     if not f.exists():
         return []
     body = f.read_text(errors="replace")
+    return parse_top_two(body)
+
+
+def parse_top_two(body: str) -> list[tuple[int, str]]:
+    """由分析內容讀頭兩選；封存快照可直接用核實過嘅內容。"""
     i = body.find("全場綜合戰力排名")
     if i < 0:
         return []

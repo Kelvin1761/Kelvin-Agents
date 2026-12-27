@@ -36,11 +36,9 @@ for _p in (str(HERE), str(RACING), str(REPO)):
 LOW_FILL, HIGH_WEAK, DROP = 0.80, 0.50, 0.20
 OLD_REJECT_DAYS = 60
 MAX_PER_DOMAIN = 15
-LAG_WEEKS = 3
 
-# 延遲補數欄：results_csv 嘅 Time 由匹馬「下一仗往績」倒推（EXP-20261127-10），最近幾週天然未齊 → 只睇 ≥LAG_WEEKS 週前。
-# 待 learning 分支（claude-learning-fixes-20261130）合併後改用 field_health.mature_week／LAGGED_FIELDS。
-LAGGED_FIELDS = {("results_csv", "Time")}
+# 延遲補數欄（results_csv Time，EXP-20261127-10）嘅成熟週同 field_health.trend() 共用：
+# FH.LAGGED_FIELDS ＋ FH._expected_check_week（按 today 週曆計，唔睇實際存在邊幾週）。
 
 # 事件／條件欄：只喺事件發生（或者條件成立）先有值，填充率天然 <100%，唔係缺口（2026-11-30）。field → 原因。
 EVENT_FIELDS = {
@@ -83,9 +81,9 @@ def _racing_rows(platform: str) -> list[dict]:
     return [json.loads(x) for x in text.splitlines() if x.strip()]
 
 
-def _sports_rows(domain: str) -> list[dict]:
+def _sports_rows(domain: str, today: str) -> list[dict]:
     import field_health_sports as F
-    return F.weekly_table(domain, weeks=9)
+    return F.weekly_table(domain, weeks=9, today=today)
 
 
 KNOWN = HERE / "resources" / "known_retired_fields.json"
@@ -109,20 +107,18 @@ def _is_known(field: str, known: list[dict]) -> bool:
 def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | None = None) -> dict:
     """→ 缺口清單，用最新一週對 8 週前。**只有** `known_retired_fields.json` 列明嘅欄先隱藏（要寫原因＋實驗）；
     其他 0% 欄（一直空、或者近 3 週變 0%）照當缺口 —— 「睇落似停用」唔可以靠估（Kelvin 2026-11-26）。"""
+    import field_health as FH
     known = known or []
-    current = _iso_week(Date.fromisoformat(today) if today else Date.today())
+    as_of = Date.fromisoformat(today) if today else Date.today()
+    current = _iso_week(as_of)
     rows = [r for r in rows if r["week"] < current]          # 未完結嘅週樣本未齊（週一 W49 令 11 欄「冇咗」）
     weeks = sorted({r["week"] for r in rows})
     if not weeks:
         return {"week": None, "gaps": [], "gaps_total": 0, "known_retired_hidden": [], "known_retired_total": 0}
     latest = weeks[-1]
-    lag_cut = _iso_week(_week_start(latest) - timedelta(weeks=LAG_WEEKS))
     by = defaultdict(dict)
     for r in rows:
         by[(r.get("source"), r["field"])][r["week"]] = r
-    # 成熟週 = 最新完結週往前 LAG_WEEKS 週（全域週曆，唔睇個別欄有冇紀錄）；嗰週全域都冇資料就退去之前最近嘅全域週
-    older_weeks = [w for w in weeks if w <= lag_cut]
-    mature = max(older_weeks) if older_weeks else None
     gaps, hidden, information, measured, baseline_missing = [], [], [], {}, {}
     for (src, field), wk in by.items():
         if field in IGNORED_FIELDS:  # 舊記錄以賽事開始日計，不可當抓取 lag
@@ -130,10 +126,12 @@ def field_gaps(rows: list[dict], known: list[dict] | None = None, today: str | N
         if field in EVENT_FIELDS or _numeric_segment(field):
             continue
         lat = latest
-        if (src, field) in LAGGED_FIELDS:                    # 延遲補數欄：先按共用規則定成熟週，再睇欄喺嗰週有冇消失
-            if mature is None:
+        if (src, field) in FH.LAGGED_FIELDS:                 # 延遲補數欄：成熟週同 field_health.trend() 一樣計
+            lat = FH._expected_check_week(latest, src, field, as_of)
+            if lat not in wk and not _is_known(field, known):  # 嗰週冇資料 = 未判，唔准退去舊週當健康
+                gaps.append({"field": field, "source": src, "fill_rate": None, "weak_rate": None, "n": 0,
+                             "why": f"未判（缺 {lat} 資料）"})
                 continue
-            lat = mature
         earlier = [w for w in weeks if w < lat]
         prev = earlier[-1] if earlier else None
         now = wk.get(lat)
@@ -317,7 +315,8 @@ def old_rejects(today: str, index: Path | None = None, limit: int | None = 8) ->
     reevaluated = set()                     # 60 日內有新記錄寫明「重評 EXP-…」就當已重評（Kelvin 2026-11-27）
     for line in lines:
         m = re.search(r"EXP-(\d{4})(\d{2})(\d{2})-[\w-]+", line)
-        if not m or f"{m.group(1)}-{m.group(2)}-{m.group(3)}" <= cutoff or "重評" not in line:
+        if (not m or not cutoff < f"{m.group(1)}-{m.group(2)}-{m.group(3)}" <= today
+                or "重評" not in line):     # 補跑舊日期：today 之後先登記嘅重評唔計
             continue
         span = line.split("重評", 1)[1].split("|", 1)[0]   # 只睇「重評」後面同一格，唔計判決欄提到嘅其他實驗
         reevaluated.update(re.findall(r"EXP-\d{8}-[\w]+", span))
@@ -419,7 +418,7 @@ def build(today: str | None = None) -> dict:
     domains = {}
     for dom in ("au", "hkjc", "nba", "tennis"):
         try:
-            rows = _racing_rows(dom) if dom in ("au", "hkjc") else _sports_rows(dom)
+            rows = _racing_rows(dom) if dom in ("au", "hkjc") else _sports_rows(dom, today)
             domains[dom] = field_gaps(rows, known_retired(dom), today)
             if dom == "tennis":
                 freshness = tml_freshness(today)

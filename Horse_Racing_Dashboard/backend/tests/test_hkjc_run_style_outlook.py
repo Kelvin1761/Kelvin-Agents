@@ -3,6 +3,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -121,9 +123,8 @@ def test_missing_score_does_not_trigger_rich_ranking():
 
 def test_no_csv_rejects_contradictory_logic_horse_name(tmp_path):
     analysis = _race(tmp_path, {"1": {"horse_name": "另一匹", "python_auto": {"official_ranking_score": 72, "summary": {"plus": [{"label": "訊號"}]}}}})
-    horse = parse_hkjc_analysis(str(analysis)).horses[0]
-    assert horse.official_ranking_score is None
-    assert horse.analysis_summary is None
+    with pytest.raises(ValueError, match='identity mismatch'):
+        parse_hkjc_analysis(str(analysis))
 
 
 def test_nonfinite_csv_distance_does_not_abort_logic(tmp_path):

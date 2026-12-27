@@ -69,3 +69,13 @@ def test_hkjc_scoring_csv_changes_invalidate_fingerprint_and_old_version(tmp_pat
     cache = tmp_path / 'cache.json'
     cache.write_text('{"version": 15, "entries": {"old": {}}}')
     assert G._load_cache(cache)['entries'] == {}
+
+
+
+def test_hkjc_csv_change_invalidates_fingerprint(tmp_path):
+    from types import SimpleNamespace
+    meeting = SimpleNamespace(region=G.Region.HKJC, folder_paths={'Kelvin': str(tmp_path)})
+    csv = tmp_path / 'Race_1_Auto_Scoring.csv'
+    before = G._source_fingerprint(meeting)
+    csv.write_text('horse_number,horse_name\n1,新星\n')
+    assert G._source_fingerprint(meeting) != before

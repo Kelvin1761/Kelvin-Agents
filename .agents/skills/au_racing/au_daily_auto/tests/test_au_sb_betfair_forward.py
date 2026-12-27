@@ -40,6 +40,136 @@ def test_freezes_first_morning_price_and_pairs_nearest_betfair(tmp_path):
     assert (rows[3]["sb_place"], rows[3]["bf_place"]) == (2.4, 2.1)
 
 
+OLD_RANK = RANK.replace("| 1 | 8 | Graffiti Tycoon |", "| 1 | 5 | Nobody |") \
+               .replace("| 2 | 3 | Iron Rebel |", "| 2 | 8 | Graffiti Tycoon |")
+LATER_RANK = RANK.replace("| 1 | 8 | Graffiti Tycoon |", "| 1 | 3 | Iron Rebel |") \
+                 .replace("| 2 | 3 | Iron Rebel |", "| 2 | 5 | Nobody |")
+PRICE = {"2026-11-21T10:17:00|morning-refresh": {"8": ["1.6", "1.06"], "3": ["6", "2.4"], "5": ["9", "3"]}}
+
+
+def _seal(folder, name, created_at, analysis, *, tamper=False):
+    """最細嘅封存快照：manifest 列 SHA、created_at 有時區。"""
+    import hashlib
+    snap = folder / "_prediction_snapshots" / name
+    snap.mkdir(parents=True)
+    files = {"Race_5_Logic.json": b"{}", "Race_5_Auto_Analysis.md": analysis.encode()}
+    for fname, raw in files.items():
+        (snap / fname).write_bytes(raw)
+    entries = [{"name": n, "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)} for n, raw in files.items()]
+    (snap / "manifest.json").write_text(json.dumps(
+        {"created_at": created_at, "append_only": True, "domain": "au", "event_id": folder.name, "files": entries}))
+    if tamper:
+        (snap / "Race_5_Auto_Analysis.md").write_text(analysis + "\n改過")
+    return snap
+
+
+def test_i363_uses_ranking_in_force_when_price_appeared(tmp_path):
+    """排名重出之後（現行分析檔 = 8、3），要配價出現嗰刻（10:17）用緊嗰份快照（5、8），唔係之後嗰份。"""
+    folder = _meeting(tmp_path, PRICE, {})
+    _seal(folder, "night", "2026-11-20T21:00:00+11:00", OLD_RANK)
+    _seal(folder, "morning", "2026-11-21T10:05:00+11:00", OLD_RANK)
+    _seal(folder, "midday", "2026-11-21T12:00:00+11:00", LATER_RANK)      # 價之後先重出，唔准用
+    rows = F.picks_for_meeting(folder, "2026-11-21")
+    assert [(r["rank"], r["num"]) for r in rows] == [(1, 5), (2, 8)]
+    assert all(r["rank_verified"] is True and r["rank_check"] == "morning" for r in rows)
+    assert (rows[0]["sb_place"], rows[1]["sb_place"]) == (3.0, 1.06)
+
+
+def test_i363_manifest_time_not_folder_name_or_mtime(tmp_path):
+    """資料夾名／mtime 唔算數：只睇 manifest created_at（UTC 寫法都要識換算）。"""
+    folder = _meeting(tmp_path, PRICE, {})
+    _seal(folder, "20261121T120000+1100", "2026-11-20T23:00:00+00:00", OLD_RANK)   # = 悉尼 10:00，價之前
+    rows = F.picks_for_meeting(folder, "2026-11-21")
+    assert [r["num"] for r in rows] == [5, 8] and rows[0]["rank_verified"] is True
+
+
+def test_i363_unprovable_keeps_old_method_and_flags_it(tmp_path):
+    """證明唔到 → 照舊用現行分析檔（8、3），唔剔走，但標 rank_verified=False 同原因。"""
+    cases = {
+        "no_snapshot": lambda f: None,
+        "no_snapshot_before_price": lambda f: _seal(f, "late", "2026-11-21T12:00:00+11:00", LATER_RANK),
+        "snapshot_corrupt:": lambda f: _seal(f, "bad", "2026-11-21T09:00:00+11:00", OLD_RANK, tamper=True),
+        "manifest_time_unreadable:": lambda f: (f / "_prediction_snapshots" / "nomanifest").mkdir(parents=True),
+    }
+    for i, (reason, build) in enumerate(cases.items()):
+        (tmp_path / str(i)).mkdir()
+        folder = _meeting(tmp_path / str(i), PRICE, {})
+        build(folder)
+        rows = F.picks_for_meeting(folder, "2026-11-21")
+        assert [(r["rank"], r["num"]) for r in rows] == [(1, 8), (2, 3)], reason
+        assert all(r["rank_verified"] is False and r["rank_check"].startswith(reason) for r in rows), reason
+
+
+def test_i363_frozen_races_never_gain_other_picks(tmp_path, monkeypatch):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
+    folder = _meeting(tmp_path, PRICE, {})
+    _seal(folder, "morning", "2026-11-21T10:05:00+11:00", OLD_RANK)
+    saved = tmp_path / "picks.jsonl"
+    for old in ([{"meeting": folder.name, "day": "2026-11-21", "race": 5, "num": 8, "rank": 1}],
+                [{"meeting": folder.name, "day": "2026-11-21", "race": 5, "num": n, "rank": rank}
+                 for rank, n in ((1, 8), (2, 3))]):
+        original = "".join(json.dumps(row) + "\n" for row in old)
+        saved.write_text(original)
+        assert F.freeze(saved, until="2026-11-21") == 0
+        assert F.freeze(saved, until="2026-11-21") == 0
+        assert saved.read_text() == original
+
+
+def test_i363_snapshot_directory_io_failure_falls_back(tmp_path, monkeypatch):
+    folder = _meeting(tmp_path, PRICE, {})
+    _seal(folder, "morning", "2026-11-21T10:05:00+11:00", OLD_RANK)
+    original = Path.iterdir
+    def broken(path):
+        if path.name == "_prediction_snapshots":
+            raise PermissionError("測試")
+        return original(path)
+    monkeypatch.setattr(Path, "iterdir", broken)
+    rows = F.picks_for_meeting(folder, "2026-11-21")
+    assert [r["num"] for r in rows] == [8, 3]
+    assert all(r["rank_verified"] is False for r in rows)
+
+
+def test_i363_parses_verified_bytes_without_second_read(tmp_path, monkeypatch):
+    folder = _meeting(tmp_path, PRICE, {})
+    snap = _seal(folder, "morning", "2026-11-21T10:05:00+11:00", OLD_RANK)
+    original = Path.read_text
+    def changed(path, *args, **kwargs):
+        if path.parent == snap and path.name.endswith("Auto_Analysis.md"):
+            return LATER_RANK
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "read_text", changed)
+    rows = F.picks_for_meeting(folder, "2026-11-21")
+    assert [r["num"] for r in rows] == [5, 8]
+    assert all(r["rank_verified"] is True for r in rows)
+
+
+def test_i363_read_failure_and_equal_time(tmp_path, monkeypatch):
+    folder = _meeting(tmp_path, PRICE, {})
+    snap = _seal(folder, "same", "2026-11-21T10:17:00+11:00", OLD_RANK)
+    assert [r["num"] for r in F.picks_for_meeting(folder, "2026-11-21")] == [5, 8]
+    original = Path.read_bytes
+    def broken(path):
+        if path.parent == snap and path.name.endswith("Auto_Analysis.md"):
+            raise OSError("測試")
+        return original(path)
+    monkeypatch.setattr(Path, "read_bytes", broken)
+    rows = F.picks_for_meeting(folder, "2026-11-21")
+    assert [r["num"] for r in rows] == [8, 3]
+    assert all(not r["rank_verified"] and r["rank_check"].startswith("snapshot_corrupt:") for r in rows)
+
+
+def test_i363_new_race_freezes_both_picks_once(tmp_path, monkeypatch):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
+    folder = _meeting(tmp_path, PRICE, {})
+    _seal(folder, "morning", "2026-11-21T10:05:00+11:00", OLD_RANK)
+    saved = tmp_path / "picks.jsonl"
+    assert F.freeze(saved, until="2026-11-21") == 2
+    assert [(r["rank"], r["num"]) for r in map(json.loads, saved.read_text().splitlines())] == [(1, 5), (2, 8)]
+    assert F.freeze(saved, until="2026-11-21") == 0
+
+
 def test_betfair_place_above_win_is_bad_data(tmp_path):
     folder = _meeting(tmp_path, {"2026-11-21T10:00:00|morning-refresh": {"8": ["1.6", "1.06"], "3": ["6", "2"]}},
                       {"2026-11-21T10:05:00|morning-refresh": {"graffititycoon": [1.12, 2.34]}})
@@ -200,3 +330,75 @@ def test_blend_receipt_does_not_change_this_tests_picks(tmp_path):
     assert F.B.top_two(folder, 1) == [(1, "H1"), (2, "H2")]
     assert [(r["rank"], r["num"]) for r in F.picks_for_meeting(folder, "2026-11-21")] == [(1, 1), (2, 2)]
     assert F.B.official_top_two(folder, 1)[0] == (4, "H4")           # 落注建議跟官方排名；呢個 forward 唔跟
+
+
+def test_i363_interrupted_write_does_not_freeze_half_a_race(tmp_path, monkeypatch):
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
+    folder = _meeting(tmp_path, PRICE, {})
+    saved = tmp_path / "picks.jsonl"
+    original = Path.open
+
+    class Interrupted:
+        def __init__(self, handle):
+            self.handle = handle
+            self.count = 0
+        def __enter__(self):
+            self.handle.__enter__()
+            return self
+        def __exit__(self, *args):
+            return self.handle.__exit__(*args)
+        def write(self, value):
+            self.count += 1
+            if self.count == 2:
+                raise OSError("模擬寫入中斷")
+            return self.handle.write(value)
+
+    def broken(path, *args, **kwargs):
+        handle = original(path, *args, **kwargs)
+        return Interrupted(handle) if path == saved and args and args[0] == "a" else handle
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", broken)
+        try:
+            F.freeze(saved, until="2026-11-21")
+        except OSError:
+            pass
+    F.freeze(saved, until="2026-11-21")
+    assert [r["rank"] for r in map(json.loads, saved.read_text().splitlines())] == [1, 2]
+    assert F.freeze(saved, until="2026-11-21") == 0
+
+
+def test_i363_snapshot_identity_must_match_meeting(tmp_path):
+    folder = _meeting(tmp_path, PRICE, {})
+    snap = _seal(folder, "morning", "2026-11-21T10:05:00+11:00", OLD_RANK)
+    manifest = snap / "manifest.json"
+    original = json.loads(manifest.read_text())
+    for change in ({"event_id": "另一場"}, {"domain": "hkjc"}, {"event_id": None}):
+        manifest.write_text(json.dumps({**original, **change}))
+        rows = F.picks_for_meeting(folder, "2026-11-21")
+        assert [r["num"] for r in rows] == [8, 3]
+        assert all(not r["rank_verified"] for r in rows)
+    manifest.write_text(json.dumps(original))
+    assert all(r["rank_verified"] for r in F.picks_for_meeting(folder, "2026-11-21"))
+
+
+def test_i363_atomic_replace_failure_preserves_old_records(tmp_path, monkeypatch):
+    import pytest
+    import wongchoi_paths
+    monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)
+    _meeting(tmp_path, PRICE, {})
+    saved = tmp_path / "picks.jsonl"
+    old = json.dumps({"meeting": "舊場", "race": 1, "rank": 1}) + "\n"
+    saved.write_text(old)
+    with monkeypatch.context() as patch:
+        def broken(*_args):
+            raise OSError("模擬替換失敗")
+        patch.setattr(F.os, "replace", broken)
+        with pytest.raises(OSError):
+            F.freeze(saved, until="2026-11-21")
+    assert saved.read_text() == old
+    assert not list(tmp_path.glob(".picks.jsonl.*"))
+    assert F.freeze(saved, until="2026-11-21") == 2
+    assert F.freeze(saved, until="2026-11-21") == 0
+    assert saved.read_text().startswith(old)

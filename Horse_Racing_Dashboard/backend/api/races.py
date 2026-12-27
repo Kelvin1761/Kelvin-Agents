@@ -162,7 +162,7 @@ def get_consensus(date: str, venue: str, race_number: int):
         if not race:
             raise HTTPException(status_code=404, detail=f"Race {race_number} not found")
         
-        top2 = race.top_picks[:2]
+        top2 = [pick for pick in race.top_picks[:2] if pick.rank <= 2]
         candidates = []
         for pick in top2:
             # Find horse details for jockey/trainer

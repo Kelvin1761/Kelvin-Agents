@@ -54,7 +54,7 @@ def _inspect_racing_monitoring_page_once(*, inventory, settlement_inventory, pag
     joined = _join_reports(
         features=features["feature_report"], settlements=labels["settlement_report"],
         root=root, domain=domain, as_of=as_of, relocation_roots=relocation_roots,
-        checkpoint=checkpoint)
+        checkpoint=checkpoint, source_files=inventory["source_files"])
     _hashed(joined, MONITORING_SCHEMA)
     body = {"schema_version": SCHEMA, "domain": domain.value,
             "inventory_hash": inventory["content_hash"],

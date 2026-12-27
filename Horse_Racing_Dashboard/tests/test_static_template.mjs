@@ -5229,3 +5229,22 @@ test('static_template 每個 <style> 都有收尾，冇互相套住', () => {
   }
   assert.equal(open, 0);
 });
+
+test('AU confirmed empty candidates stay empty and original ranks remain visible', () => {
+  const meeting = { date: '2026-12-27', venue: 'Kerang', region: 'au', analysts: ['Kelvin'] };
+  const horses = [{horse_number: 2, horse_name: 'Densetsu', final_grade: 'A'}, {horse_number: 3, horse_name: 'Pride Of Galway', final_grade: 'B'}];
+  const race = {race_number: 6, horses, top_picks: [{horse_number: 2, horse_name: 'Densetsu', rank: 3}, {horse_number: 3, horse_name: 'Pride Of Galway', rank: 4}]};
+  const data = {meetings: [meeting], races: {'2026-12-27|Kerang': {meeting, races_by_analyst: {Kelvin: [race]}}}, consensus: {'2026-12-27|Kerang|6': {consensus: {consensus_horses: []}}}, roi: {}};
+  let api = loadTemplateFunctions(data);
+  assert.equal(api.getRaceBettingCandidates(meeting, 6, false).length, 0);
+  const html = api.renderSingleAnalystView(race, 'Kelvin');
+  assert.match(html, /rank-badge[^>]*>#3<\/div>/);
+  assert.match(html, /rank-badge[^>]*>#4<\/div>/);
+  data.consensus['2026-12-27|Kerang|6'].consensus.consensus_horses = [{horse_number: 2, horse_name: 'Densetsu'}];
+  api = loadTemplateFunctions(data);
+  assert.equal(api.getRaceBettingCandidates(meeting, 6, false)[0].horse_number, 2);
+  delete data.consensus['2026-12-27|Kerang|6'];
+  race.top_picks = [{horse_number: 2, horse_name: 'Densetsu', rank: 1}];
+  api = loadTemplateFunctions(data);
+  assert.equal(api.getRaceBettingCandidates(meeting, 6, false)[0].horse_number, 2);
+});

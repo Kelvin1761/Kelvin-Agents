@@ -32,6 +32,23 @@ SOURCE_KINDS = frozenset(('knowledge', 'gap_report', 'field_health', 'investigat
 # 只限 preregister() 接受，唔會令 build_queue／read_json_source 收多一種來源。
 FACTORY_SOURCE_KIND = 'factory_queue'
 REQUIRED = ('title', 'cohort', 'direction', 'baseline', 'metric', 'power', 'fold', 'seed', 'stopping', 'family')
+# 同 dev_judge.SCORE_RULES 一致（唔 import dev_judge，免得工廠拖入判官依賴）；test_dev_score_v2 核對兩邊相同
+SCORE_RULES = ('racing_dev_score_v1', 'racing_dev_score_v2')
+
+
+def _rule_family(rule):
+    """score v1／v2 係同一條假設嘅兩個判法版本：機制去重當同一家，舊假設唔可以換版本再登記。"""
+    return 'racing_dev_score' if rule in SCORE_RULES else rule
+
+
+def _score_equiv(frozen):
+    """跨 score 版本去重用：條件值 True／1／1.0 當同一個（同 dev_judge._score_duplicate 一致）。"""
+    cond = frozen.get('condition')
+    if not isinstance(cond, dict):
+        return frozen
+    norm = {k: (int(v) if type(v) is bool or (type(v) in (int, float) and v in (0, 1)) else v)
+            for k, v in cond.items()}
+    return {**frozen, 'condition': norm}
 
 
 def collect_sources(domain, sources, *, as_of, kinds=SOURCE_KINDS):
@@ -60,6 +77,11 @@ def collect_sources(domain, sources, *, as_of, kinds=SOURCE_KINDS):
     return result
 
 
+def _local_date(domain, instant):
+    """born 係本地日期（HKJC 香港、其他悉尼）：比較前要將 aware 時間轉同一個時區，唔可以用 UTC 日期。"""
+    return instant.astimezone(ZoneInfo('Asia/Hong_Kong' if domain == 'hkjc' else 'Australia/Sydney')).date()
+
+
 def preregister(root, domain, proposal, sources, *, as_of, born=None, ledger_path=None):
     """Store a fully specified draft; no L3 judgment or L4 registration occurs.
 
@@ -71,7 +93,7 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None, ledger_pat
     now = datetime.now(timezone.utc)
     if as_of > now:
         raise ValueError('future as-of')
-    local_today = now.astimezone(ZoneInfo('Asia/Hong_Kong' if domain == 'hkjc' else 'Australia/Sydney')).date()
+    local_today = _local_date(domain, now)
     birth = born or local_today
     if not isinstance(birth, date) or isinstance(birth, datetime) or birth != local_today:
         raise ValueError('invalid birth date')
@@ -92,9 +114,9 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None, ledger_pat
         raise ValueError(reason)
     import lord
     rule = (proposal.get('rule') or lord.DEFAULT_RULE)
-    if rule not in ('racing_fixed_tilt_v1', 'racing_dev_score_v1'):
+    if rule not in ('racing_fixed_tilt_v1', *SCORE_RULES):
         raise ValueError('unknown preregistration rule')
-    if rule == 'racing_dev_score_v1' and domain not in ('au', 'hkjc'):
+    if rule in SCORE_RULES and domain not in ('au', 'hkjc'):
         raise ValueError('score rule requires racing domain')
     frozen = {k: proposal[k] for k in ('domain', 'field', 'condition', 'comparator', 'direction')}
     if frozen['domain'] != domain:
@@ -114,8 +136,14 @@ def preregister(root, domain, proposal, sources, *, as_of, born=None, ledger_pat
         fcntl.flock(lock, fcntl.LOCK_EX)
         rows = [json.loads(line) for line in ledger.read_text(encoding='utf-8').splitlines() if line.strip()] if ledger.exists() else []
         for row in rows:
+            old = row.get('frozen_proposal')
+            if (isinstance(old, dict) and rule in SCORE_RULES
+                    and row.get('frozen_rule') in SCORE_RULES
+                    and 'racing_dev_score_v2' in (rule, row.get('frozen_rule'))
+                    and lord.fingerprint(_score_equiv({**old, 'rule': rule})) == lord.fingerprint(_score_equiv(frozen))):
+                return row, False
             if (row.get('domain') == domain and row.get('state') in ('watching', 'covered', 'pending_review')
-                    and row.get('frozen_rule', lord.DEFAULT_RULE) == rule
+                    and _rule_family(row.get('frozen_rule', lord.DEFAULT_RULE)) == _rule_family(rule)
                     and not row.get('merged_into') and review_ai.mechanism_key(domain, row.get('cohort') or [], row.get('direction')) == identity):
                 return row, False
         key = hashlib.sha256(canonical([domain, list(identity[1]), identity[2], birth.isoformat(), rule]).encode()).hexdigest()[:20]
@@ -299,7 +327,7 @@ def build_queue(root, domain, ingest_result, *, as_of, use_writer=False, externa
             born = date.fromisoformat(row['born'])
         except (KeyError, TypeError, ValueError):
             continue
-        if born > as_of.date():
+        if born > _local_date(domain, as_of):
             continue
         candidates.append({'hypothesis': row.get('title') or '既有觀察假設', 'fields': fields,
                            'direction': row['direction'], 'baseline': '現有凍結模型',

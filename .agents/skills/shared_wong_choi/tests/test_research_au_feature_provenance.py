@@ -23,7 +23,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def fixture(tmp_path, mode="valid"):
+def fixture(tmp_path, mode="valid", logic_race=1):
     evidence = tmp_path / "evidence"
     store = EvidenceStore(evidence)
     store.append(EvidenceRecord(
@@ -56,9 +56,9 @@ def fixture(tmp_path, mode="valid"):
             source_ref.update(artifact=scoring.name, sha256=digest(scoring),
                               field="scoring.rank")
         provenance = {"derivation": "recent_form+class_weighted", "sources": [source_ref]}
-    logic = snapshot / "Race_1_Logic.json"
+    logic = snapshot / f"Race_{logic_race}_Logic.json"
     logic.write_text(json.dumps({
-        "race_analysis": {"race_number": 1},
+        "race_analysis": {"race_number": logic_race},
         "horses": {"7": {"horse_name": "Fast Horse", "python_auto": {
             "score_provenance": {"form_score": provenance},
         }}},

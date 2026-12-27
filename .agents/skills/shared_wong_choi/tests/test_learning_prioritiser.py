@@ -1,4 +1,5 @@
 import sys
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -173,3 +174,36 @@ def test_legacy_ledger_without_last_domain_starts_rotation_at_first_domain():
     new['wealth'] = lord.INITIAL_WEALTH - new['spent']
     with pytest.raises(ValueError):
         P.rotation_start(new)  # 新版帳一定記 last_domain，冇就係壞帳
+
+
+def test_prioritise_uses_each_frozen_rule(monkeypatch):
+    import dev_judge
+    seen = []
+    def fake_preflight(proposal, fitted, *, rule, state):
+        seen.append(rule)
+        return {'power_at_dev': .7 if rule == dev_judge.SCORE_RULE else .5}
+    monkeypatch.setattr(p, 'preflight', fake_preflight)
+    rows = [dict(row(1, 'au'), rule=dev_judge.SCORE_RULE),
+            dict(row(2, 'au'), rule=dev_judge.SCORE_RULE_V2)]
+    ranked, _ = p.prioritise(rows, {'au': []}, rule=dev_judge.SCORE_RULE_V2)
+    assert seen == [dev_judge.SCORE_RULE, dev_judge.SCORE_RULE_V2]
+    assert [x['power_at_dev'] for x in ranked] == [.7, .5]
+
+
+def test_null_rule_uses_caller_rule(monkeypatch):
+    import learning_prioritiser as lp
+    seen = []
+    monkeypatch.setattr(lp, 'preflight', lambda row, fitted, *, rule, state: (seen.append(rule) or {'power_at_dev': 0}))
+    lp.prioritise([{'id': 'x', 'domain': 'au', 'condition': {}, 'rule': None}], {'au': []}, rule='racing_dev_score_v2')
+    assert seen == ['racing_dev_score_v2']
+
+
+def test_unknown_rule_is_unmapped_even_with_data(monkeypatch):
+    import dev_judge
+    monkeypatch.setattr(p.dev_judge, '_judge_fixed', lambda *a, **kw: pytest.fail('unknown rule used fixed judge'))
+    monkeypatch.setattr(p.dev_paired, 'validate_selection', lambda row: None)
+    monkeypatch.setattr(p.dev_paired, 'validate_comparator', lambda row: None)
+    proposal = dict(row(1), rule='racing_dev_score_v3')
+    race = {'date': '2024-01-01', 'rows': [{'speed_score': 55, '_draw_group': 'inner'}]}
+    result, _ = p.prioritise([proposal], {'au': [race]}, rule=dev_judge.SCORE_RULE)
+    assert result[0]['power_preflight']['status'] == 'unmapped'
