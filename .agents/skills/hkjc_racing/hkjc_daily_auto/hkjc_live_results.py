@@ -128,7 +128,7 @@ def parse_provisional(html: str, card: dict) -> list[dict] | None:
     """The 名次・馬號・馬名・騎師 table HKJC shows before the full result, or None."""
     from bs4 import BeautifulSoup
     from hkjc_benter_stage2 import normalize_horse_name
-    from hkjc_result_position import result_position
+    from hkjc_result_position import result_position, is_dead_heat
     from hkjc_scratch_status import classify
 
     if not isinstance(card, dict) or not card:
@@ -177,7 +177,7 @@ def parse_provisional(html: str, card: dict) -> list[dict] | None:
                             "running_positions": ""})
         next_rank = 1
         for rank, labels in sorted(positions.items()):
-            if rank != next_rank or any(bool(re.search(r"平頭馬", label)) != (len(labels) > 1) for label in labels):
+            if rank != next_rank or any(is_dead_heat(label) != (len(labels) > 1) for label in labels):
                 return None
             next_rank += len(labels)
         if next_rank <= 3:

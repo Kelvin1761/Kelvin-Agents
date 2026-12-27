@@ -29,7 +29,7 @@ def _readable(path):
 def recheck(root, saved, since, minimum):
     """已判決之後點核對：(原證據結果, 原證據離線, 截點後異常)。原證據完整就唔受之後嘅壞資料影響。"""
     # 壞行唔跳出：如果壞嘅係原證據，佢嘅摘要會唔見，一樣捉到。
-    frozen = evaluate(root, since, minimum, lambda day: isinstance(day, str) and day in saved)
+    frozen = evaluate(root, since, minimum, lambda day: isinstance(day, str) and day in saved, saved)
     now = frozen.get('evidence', {})
     lost = {day for day, hashes in saved.items() if not set(hashes) <= set(now.get(day, []))}
     non_offline_rejected = [r for r in frozen.get('rejected_evidence', []) if not r.get('offline')]
@@ -41,6 +41,10 @@ def recheck(root, saved, since, minimum):
         late = evaluate(root, since, minimum, lambda day: isinstance(day, str) and day not in saved)
         rejected = late.get('rejected_evidence') or []
         issue = late.get('error') or (f'拒絕 {len(rejected)} 場' if rejected else '')
+        same_day = evaluate(root, since, minimum, lambda day: isinstance(day, str) and day in saved, saved, other_evidence=True)
+        rejected = same_day.get('rejected_evidence') or []
+        if rejected:
+            issue = issue or f'凍結日其他資料異常 {len(rejected)} 場'
         path = Path(root) / 'HKJC_Benter_Stage2.jsonl'
         lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path.exists() else []
         if len(_readable(path)) != len(lines) or any(not isinstance(r.get('date'), str) for r in _readable(path)):
@@ -53,7 +57,7 @@ def recheck(root, saved, since, minimum):
     return frozen, bool(lost), issue
 
 
-def evaluate(root, since='2026-12-16', minimum=60, include=None):
+def evaluate(root, since='2026-12-16', minimum=60, include=None, frozen_evidence=None, other_evidence=False):
     from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
     _shared = str(Path(__file__).resolve().parents[2] / 'shared_wong_choi')
     if _shared not in sys.path:
@@ -75,6 +79,23 @@ def evaluate(root, since='2026-12-16', minimum=60, include=None):
     for row in rows:
         if include(row.get('date')) and row.get('arm') == 'hkjc_pla_t10' and row.get('kind') in ('place_seal', 'place_result', 'place_void', 'place_settle_error'):
             grouped[(row.get('date'), row.get('venue'), str(row.get('race')))].append(row)
+    if frozen_evidence is not None:
+        versions = set()
+        selected_groups = {}
+        for key, events in grouped.items():
+            seals = [r for r in events if r.get('kind') == 'place_seal']
+            results = [r for r in events if r.get('kind') == 'place_result']
+            selected = False
+            if len(seals) == len(results) == 1:
+                try:
+                    raw = json.dumps([seals[0], results[0]], sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+                    selected = hashlib.sha256(raw).hexdigest() in frozen_evidence.get(key[0], [])
+                except (TypeError, ValueError):
+                    pass
+            if selected != other_evidence:
+                versions.update(tuple(seal.get(k) for k in ('protocol', 'code_version', 'model_version')) for seal in seals)
+                selected_groups[key] = events
+        grouped = selected_groups
     days = defaultdict(list)
     rejected = []
     offline = set()

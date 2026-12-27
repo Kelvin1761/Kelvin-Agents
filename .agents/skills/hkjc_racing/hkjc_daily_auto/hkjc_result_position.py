@@ -14,6 +14,10 @@ def result_position(pos):
     return int(match.group(1)) if match and int(match.group(1)) >= 1 else None
 
 
+def is_dead_heat(pos):
+    return result_position(pos) is not None and bool(re.search(r'(?:平頭馬|DH)$', str(pos).strip(), re.I))
+
+
 def normalize_horse_name(name):
     if not isinstance(name, str):
         raise ValueError('invalid horse name')
@@ -53,7 +57,7 @@ def is_confirmed_race(race, day, venue, number):
         for row in race['results']:
             rank = result_position(row.get('pos'))
             if rank is not None:
-                ranks.setdefault(rank, []).append(str(row['pos']).strip().endswith('平頭馬'))
+                ranks.setdefault(rank, []).append(is_dead_heat(row['pos']))
         expected = 1
         for rank, flags in sorted(ranks.items()):
             if rank != expected or any(flag != (len(flags) > 1) for flag in flags):

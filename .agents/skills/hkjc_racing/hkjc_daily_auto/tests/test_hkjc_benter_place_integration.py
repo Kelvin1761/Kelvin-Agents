@@ -160,6 +160,27 @@ def _late_evidence_keeps_frozen_verdict(root, ledger, records, snap):
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in [*records, *extra]) + tail)
     first = judge()
     assert first['verdict'] == 'FAIL' and not sent
+    extra_seal = dict(next(r for r in records if r['kind'] == 'place_seal'), race=2, model_version='later')
+    write([extra_seal])
+    assert judge() == first and not state['benter_place_revoked']
+    same_day = [dict(r, race=2) for r in records if r['kind'] in ('place_seal', 'place_result')]
+    from unittest.mock import patch
+    verify = place.verify_settlement
+    def verify_later(root, seal, result):
+        if seal['race'] == 2:
+            raise OSError('補場讀取失敗')
+        return verify(root, seal, result)
+    write(same_day)
+    with patch.object(place, 'verify_settlement', side_effect=verify_later):
+        assert judge() == first and '判決後新資料異常' in state['benter_progress'][test.key]['late_issue']
+    conflict = dict(same_day[1], kind='place_settle_error')
+    write([*same_day, conflict])
+    assert judge() == first and not state['benter_place_revoked']
+    assert '判決後新資料異常' in state['benter_progress'][test.key]['late_issue']
+    write([])
+    assert judge() == first and not state['benter_place_alerts']
+    sent.clear()
+    write([])
     path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/hkjc_benter_place_ci/recompute.py'
     spec = importlib.util.spec_from_file_location('hkjc_place_ci', path)
     tool = importlib.util.module_from_spec(spec)
@@ -331,7 +352,7 @@ def test_recheck_offline_does_not_hide_same_day_corruption(tmp_path, monkeypatch
     import hkjc_benter_place_forward as forward_place
     day = '2026-12-20'
     saved = {day: ['offline_hash', 'damaged_hash']}
-    def evaluate(root, since, minimum, include):
+    def evaluate(root, since, minimum, include, frozen_evidence=None):
         if include(day):
             return {'evidence': {}, 'offline_days': [day], 'error': 'settle_error',
                     'rejected_evidence': [{'date': day, 'offline': True, 'evidence_hash': 'offline_hash'},

@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from hkjc_result_position import result_position, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, settlement_conflict
+from hkjc_result_position import result_position, is_dead_heat, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, settlement_conflict
 
 HK = ZoneInfo("Asia/Hong_Kong")
 WIN_CODE_VERSION = 'hkjc-win-code-v2'
@@ -210,6 +210,8 @@ def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     if set(matched) != set(runners):
         raise ValueError('runner field changed')
     winners = [n for n, row in matched.items() if row.get('placing') == 1]
+    if len(winners) == 1 and matched[winners[0]].get('dead_heat') is True:
+        raise ValueError('incomplete dead heat')
     if not winners and any(r['status'] == 'scratched' for r in matched.values()):
         raise UnsettledRace('missing winner')
     if len(winners) > 1 and all(matched[n].get('dead_heat') is True for n in winners):
@@ -245,7 +247,7 @@ def official_rows(race, sealed_names):
                            'name': row.get('horse_name'),
                            'status': 'finished' if placing is not None else result_status(pos),
                            'placing': placing,
-                           'dead_heat': placing is not None and pos.endswith('平頭馬')})
+                           'dead_heat': is_dead_heat(pos)})
     return normalized
 
 

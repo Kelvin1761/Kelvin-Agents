@@ -725,6 +725,20 @@ def _dead_heat_rows(second='1 平頭馬'):
                               {'horse_no': '2', 'horse_name': '乙', 'pos': second}]}}
 
 
+def test_english_dead_heat_and_incomplete_marker():
+    from hkjc_result_position import is_confirmed_race
+    race = _dead_heat_rows('1DH')['1']
+    race['results'][0]['pos'] = '1DH'
+    assert is_confirmed_race(race, '2026-12-16', 'HappyValley', 1)
+    normalized = m.official_rows(race, ['甲', '乙'])
+    with pytest.raises(m.DeadHeatWinner):
+        m.match_result({'1': '甲', '2': '乙'}, normalized)
+    race['results'][1]['pos'] = '2'
+    assert not is_confirmed_race(race, '2026-12-16', 'HappyValley', 1)
+    with pytest.raises(ValueError):
+        m.match_result({'1': '甲', '2': '乙'}, m.official_rows(race, ['甲', '乙']))
+
+
 def test_official_dead_heat_is_excluded_not_an_error(tmp_path, monkeypatch):
     meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
     official = meeting / '全日賽果.json'
