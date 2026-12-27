@@ -77,6 +77,10 @@ def read(folder: Path, filename: str = FILE, *, on_unavailable=None, strict: boo
         if on_unavailable:
             on_unavailable()
         return {}
+    if any(not isinstance(entry, dict) for entry in data.values()):
+        if on_unavailable:
+            on_unavailable()
+        return {tag: entry for tag, entry in data.items() if isinstance(entry, dict)}
     return data
 
 

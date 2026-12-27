@@ -181,3 +181,38 @@ def test_legacy_runs_when_formal_tracking_warns(tmp_path, monkeypatch):
     sched._check_featured_availability('2026-11-17', tmp_path, {'GSW_NOP'}, Log(), now=T1)
     assert 'Featured_Availability_Legacy.json' in calls
     assert ('featured_availability', 'failed') in calls
+
+
+def test_malformed_entry_reports_unavailable_and_does_not_overwrite(tmp_path):
+    path = tmp_path / fa.FILE
+    path.write_text(json.dumps({'GSW_NOP': 'corrupt'}))
+    failures = []
+    fa.withdrawn([tmp_path], on_unavailable=lambda: failures.append(True))
+    assert failures == [True]
+    with pytest.raises(OSError, match='availability_unavailable'):
+        fa.check(tmp_path, [PICK], {'GSW_NOP'}, now=T1)
+    assert json.loads(path.read_text()) == {'GSW_NOP': 'corrupt'}
+
+
+def test_mixed_corrupt_entries_preserve_confirmed_void_in_settlement(tmp_path, monkeypatch):
+    sys.path.insert(0, str(HERE.parents[3] / 'Horse_Racing_Dashboard' / 'backend'))
+    from services import nba_tracking
+
+    pick = {'game_tag': 'MIA_BOS', 'player': 'Baylor Scheierman', 'market': 'reb',
+            'ou_line': 3.5, 'side': 'over', 'price': 1.78, 'edge': 0.1}
+    valid = {'pick': ['Baylor Scheierman', 'reb', 3.5, 'over'],
+             'withdrawn_at': '2026-12-26T02:41:34.557335+11:00'}
+    path = tmp_path / fa.FILE
+    path.write_text(json.dumps({'DEN_GSW': 'corrupt', 'MIA_BOS': valid}))
+    monkeypatch.setattr(nba_tracking, '_daily_top', lambda picks: picks)
+    warnings = []
+    rows = nba_tracking._featured_records(
+        '2026-12-26', [(pick, 'MIA_BOS', tmp_path / 'report', {}, '')],
+        {('MIA_BOS', 'Baylor Scheierman', 'reb'): {'actual': 5}}, [tmp_path],
+        on_unavailable=lambda: warnings.append(True))
+    assert warnings == [True]
+    assert rows[0]['state'] == 'void'
+    assert rows[0]['void_reason'] == 'market_withdrawn'
+    with pytest.raises(OSError, match='availability_unavailable'):
+        fa.check(tmp_path, [pick], {'MIA_BOS'}, now=T2)
+    assert json.loads(path.read_text()) == {'DEN_GSW': 'corrupt', 'MIA_BOS': valid}
