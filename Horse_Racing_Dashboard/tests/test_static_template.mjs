@@ -2947,9 +2947,132 @@ test("decorative emoji become line icons; status and identity marks are left alo
   assert.match(html, /document\.createTreeWalker\(root, NodeFilter\.SHOW_TEXT\)/);
 });
 
-test("compact timeline controls keep a 44px tap area", () => {
-  const html = fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
-  assert.match(html, /\.tl-chip::after, \.watch-btn::after, \.tl-past-toggle::after, \.bh-analysis::after \{\s*content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px;/);
+// 手機觸控目標（樣式第二批）：所有細掣嘅 44px 可撳範圍集中喺 Touch targets 一段。
+const TOUCH_HTML = fs.readFileSync(new URL("../static_template.html", import.meta.url), "utf8");
+const TOUCH_BLOCK = (TOUCH_HTML.match(/\/\* ─── Touch targets[\s\S]*?\n@media \(max-width: 768px\) \{\n([\s\S]*?)\n\}\n/)?.[1] ?? "")
+  .replace(/\/\*[\s\S]*?\*\//g, "");
+const LEGACY_TOUCH_BLOCK = TOUCH_HTML.match(/@media \(pointer: coarse\), \(max-width: 768px\) \{\n([\s\S]*?)\n\}/)?.[1] ?? "";
+const touchRule = (selector) => {
+  const esc = selector.replace(/[.*+?^${}()|[\]\\>]/g, "\\$&");
+  return [...(LEGACY_TOUCH_BLOCK + TOUCH_BLOCK).matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, sel]) => sel.split(",").map((s) => s.trim()).some((s) => new RegExp(`^${esc}$`).test(s)))
+    .map(([, , body]) => body).join(";");
+};
+const px = (body, prop) => {
+  const m = body.match(new RegExp(`(?:^|;|\\s)${prop}:\\s*(-?\\d+)px`));
+  return m ? Number(m[1]) : null;
+};
+
+test("legacy touch pads retain their complete positioning", () => {
+  function check(html) {
+    const legacy = html.match(/@media \(pointer: coarse\), \(max-width: 768px\) \{\n([\s\S]*?)\n\}/)?.[1] ?? "";
+    for (const cls of [".tl-chip", ".watch-btn", ".tl-past-toggle", ".bh-analysis"]) {
+      const rules = [...legacy.matchAll(/([^{}]+)\{([^}]*)\}/g)];
+      const body = (selector) => rules.filter(([, sel]) => sel.split(",").some(s => s.trim() === selector)).map(([, , value]) => value).join(";");
+      assert.match(body(cls), /position:\s*relative/, cls);
+      const pad = body(`${cls}::after`);
+      for (const declaration of [/content:\s*""/, /position:\s*absolute/, /left:\s*0(?:;|$)/, /right:\s*0(?:;|$)/, /top:\s*50%/, /height:\s*44px/, /transform:\s*translateY\(-50%\)/]) assert.match(pad, declaration, cls);
+    }
+  }
+  check(TOUCH_HTML);
+  assert.throws(() => check(TOUCH_HTML.replace('left: 0; right: 0; top: 50%;', '')));
+});
+
+test("new touch rules are limited to phone width", () => {
+  assert.ok(TOUCH_BLOCK, "新觸控規則必須限於 ≤768px");
+  const legacy = TOUCH_HTML.match(/@media \(pointer: coarse\), \(max-width: 768px\) \{\n([\s\S]*?)\n\}/)?.[1] ?? "";
+  assert.match(legacy, /\.tl-chip::after/);
+  assert.doesNotMatch(legacy, /\.hkr__control select|\.wc-fold > summary|\.wc-pick > \.wc-pick__links/);
+});
+
+test("phone compact controls get a 44px tap area without a bigger drawing", () => {
+  assert.ok(TOUCH_BLOCK, "搵唔到 Touch targets 一段");
+  // 細掣：透明 ::after 墊（race 頁、時間線、精選、近仗連結）
+  for (const cls of [".tl-chip", ".watch-btn", ".tl-past-toggle", ".bh-analysis", ".btn--sm", ".rrun__replay", ".rrun__link"]) {
+    assert.match(touchRule(cls), /position: relative/, cls);
+    const pad = touchRule(`${cls}::after`);
+    assert.match(pad, /content: ""/, cls);
+    for (const declaration of [/position:\s*absolute/, /left:\s*0(?:;|$)/, /right:\s*0(?:;|$)/, /top:\s*50%/, /transform:\s*translateY\(-50%\)/]) {
+      assert.match(pad, declaration, cls);
+    }
+    assert.equal(px(pad, "height"), 44, cls);
+  }
+  // 場次列會橫向捲、剪走墊，所以粒掣本身 44px；其他地方唔准再寫細過 44 嘅 min-height。
+  assert.equal(px(touchRule(".race-pill"), "min-height"), 44);
+  const smallPill = [...TOUCH_HTML.matchAll(/\.race-pill\s*\{([^}]*)\}/g)]
+    .map((m) => px(m[1], "min-height")).filter((h) => h !== null && h < 44);
+  assert.deepEqual(smallPill, []);
+  // 摺疊標題：summary（~22px）＋上 12＋下 10 ≥ 44
+  const fold = touchRule(".wc-fold > summary::after");
+  assert.match(fold, /content: ""/);
+  assert.ok(22 + -px(fold, "top") + -px(fold, "bottom") >= 44);
+  // 香港下拉：透明上下邊框加大 select 本身，負 margin 抵銷，膠囊高度唔變
+  const select = touchRule(".hkr__control select");
+  assert.match(select, /border-top: 10px solid transparent/);
+  assert.match(select, /border-bottom: 10px solid transparent/);
+  assert.match(select, /background-clip: padding-box/);
+  assert.equal(px(select, "margin-top"), -10);
+  assert.equal(px(select, "margin-bottom"), -10);
+});
+
+// Guard against later rules silently overriding the spacing and bleed fixes.
+function assertNoLaterTouchOverrides(html) {
+  const start = html.indexOf("/* ─── Touch targets");
+  assert.ok(start >= 0);
+  const later = html.slice(start).replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...later.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  for (const [selector, properties] of [
+    [".wc-pick > .wc-pick__links", /(?:^|;)\s*(?:gap|row-gap)\s*:/],
+    [".tl-days", /(?:^|;)\s*(?:gap|row-gap)\s*:/],
+    [".tl-filters", /(?:^|;)\s*(?:gap|row-gap)\s*:/],
+    [".hkr__controls", /(?:^|;)\s*(?:gap|row-gap)\s*:/],
+  ]) {
+    const matching = rules.filter(([, sel, body]) => sel.split(",").some(s => s.trim().replace(/\s*>\s*/g, ">") === selector.replace(/\s*>\s*/g, ">")) && properties.test(body));
+    assert.equal(matching.length, 1, `${selector} 間距可能被後續規則覆蓋`);
+  }
+  const bleed = html.match(/@media \(max-width: 480px\) \{\n  \.race-pills \{[^}]*\}/);
+  assert.ok(bleed, "搵唔到場次列出血修正");
+  const afterBleed = html.slice(bleed.index + bleed[0].length);
+  assert.doesNotMatch(afterBleed, /\.race-pills\s*\{[^}]*(?:margin(?:-left|-right)?\s*:)/);
+}
+
+test("later rules do not override phone spacing and race switcher bleed", () => {
+  assertNoLaterTouchOverrides(TOUCH_HTML);
+  assert.throws(() => assertNoLaterTouchOverrides(TOUCH_HTML.replace("/* Floating controls */", ".wc-pick > .wc-pick__links { gap:6px; }\n/* Floating controls */")));
+  assert.throws(() => assertNoLaterTouchOverrides(TOUCH_HTML.replace("/* Floating controls */", ".race-pills { margin:0 -12px; }\n/* Floating controls */")));
+  assert.throws(() => assertNoLaterTouchOverrides(TOUCH_HTML.replace("/* Floating controls */", ".wc-pick>.wc-pick__links {gap:6px;}\n/* Floating controls */")));
+  assert.throws(() => assertNoLaterTouchOverrides(TOUCH_HTML.replace("/* ─── Touch targets", ".race-pills {margin:0 -12px;}\n/* ─── Touch targets")));
+});
+
+test("touch pads never overlap the next row", () => {
+  // 晶片 36px：行距 + 36 ≥ 44
+  assert.ok(36 + px(touchRule(".tl-days"), "row-gap") >= 44);
+  assert.ok(36 + px(touchRule(".tl-filters"), "row-gap") >= 44);
+  // .btn--sm 約 25px
+  assert.ok(25 + px(touchRule(".wc-pick > .wc-pick__links"), "row-gap") >= 44);
+  // 下拉凸出膠囊 = 透明邊框 − 膠囊上 padding − 膠囊邊框 1px；兩行加埋唔可以大過行距
+  const capsule = TOUCH_HTML.match(/\.hkr__control \{([^}]*)\}/)[1];
+  const capsulePadTop = Number(capsule.match(/padding:(\d+)px/)[1]);
+  const overhang = 10 - capsulePadTop - 1;
+  assert.ok(px(touchRule(".hkr__controls"), "row-gap") >= overhang * 2);
+});
+
+test("touch targets keep Kelvin's small type: no font, weight or colour changes", () => {
+  assert.doesNotMatch(TOUCH_BLOCK, /(?<![-\w])(?:font[\w-]*|color)\s*:/);
+});
+
+test("race switcher bleed matches .app-main padding so 390px has no sideways overflow", () => {
+  const css = fs.readFileSync(new URL("../frontend/src/index.css", import.meta.url), "utf8");
+  const space = (name) => Number(css.match(new RegExp(`--space-${name}: (\\d+)px;`))[1]);
+  // index.css ≤480px：.app-main { padding: var(--space-s) }
+  const phone = css.match(/@media \(max-width: 480px\) \{[\s\S]*?\.app-main \{\s*padding: var\(--space-(\w+)\);/);
+  assert.ok(phone, "index.css ≤480px .app-main padding 搵唔到");
+  const pad = space(phone[1]);
+  const rule = TOUCH_HTML.match(/@media \(max-width: 480px\) \{\n  \.race-pills \{([^}]*)\}/);
+  assert.ok(rule, "≤480px 冇 .race-pills 出血規則（會用返 -12px，每邊多 4px）");
+  assert.equal(px(rule[1], "margin-left"), -pad);
+  assert.equal(px(rule[1], "margin-right"), -pad);
+  assert.equal(px(rule[1], "padding-left"), pad);
 });
 
 test('NBA 大細盤精選 has its own tab and names bets the way Sportsbet lists them',()=>{

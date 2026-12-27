@@ -366,7 +366,7 @@
       .race-pills::-webkit-scrollbar { display: none; }
       .race-pill {
         flex: 0 0 auto;
-        width: auto; height: auto; min-height: 38px;
+        width: auto; height: auto;
         padding: 6px 11px; border-radius: 9px;
         font-size: var(--text-sm);
       }
@@ -1640,7 +1640,12 @@ body { background: var(--color-bg); }
 .race-pills.wc-rise { animation: none; }
 @media (max-width: 768px) {
   .race-pills { width: auto; max-width: none; border-radius: 0; border-bottom: 0; background: var(--color-bg); -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 1px 0 rgba(16,24,40,.06); }
-  .race-pill { width: auto; height: auto; min-height: 40px; padding: 6px 13px; border-radius: 12px; background: var(--color-tray); }
+  .race-pill { width: auto; height: auto; padding: 6px 13px; border-radius: 12px; background: var(--color-tray); }
+}
+/* 出血要等於 .app-main 嘅左右 padding（index.css：≤768 係 12px、≤480 係 8px）。
+   以前一律 -12px，390px 闊時每邊多出 4px。 */
+@media (max-width: 480px) {
+  .race-pills { margin-left: -8px; margin-right: -8px; padding-left: 8px; padding-right: 8px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   #app-main > .race-pills { view-transition-name: wc-race-pills; }
@@ -1674,16 +1679,36 @@ body { background: var(--color-bg); }
   .bp-bar--fixed { border: 0; border-radius: var(--radius-xl); box-shadow: 0 0 0 1px rgba(16,24,40,.05), 0 18px 40px -12px rgba(16,24,40,.28); }
 }
 
-/* ─── Touch targets ───
-   A few compact controls (timeline filters, Sky 1, 查看分析) are drawn 30px tall
-   so a card stays dense. Enlarging the drawing would undo that; an invisible
-   pad makes the TAP area 44px while the control looks the same. */
+/* ─── Touch targets（手機可撳範圍最少 44px，全部喺呢度）───
+   細掣照畫細（Kelvin：字細同精緻，唔准放大字、加粗、改色）；透明墊令可撳範圍
+   夠 44px，個掣睇落一樣。相鄰兩個墊只可以貼住，唔可以重疊。 */
 @media (pointer: coarse), (max-width: 768px) {
   .tl-chip, .watch-btn, .tl-past-toggle { min-height: 36px; }
   .tl-chip, .watch-btn, .tl-past-toggle, .bh-analysis { position: relative; }
   .tl-chip::after, .watch-btn::after, .tl-past-toggle::after, .bh-analysis::after {
     content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%);
   }
+}
+@media (max-width: 768px) {
+  /* 場次列會橫向捲（overflow-y: hidden 會剪走透明墊），所以粒掣本身做 44px。 */
+  .race-pill { min-height: 44px; }
+  .btn--sm, .rrun__replay, .rrun__link { position: relative; }
+  .btn--sm::after, .rrun__replay::after, .rrun__link::after {
+    content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 44px; transform: translateY(-50%);
+  }
+  /* 36px 晶片換行時行距 8px：上下兩個 44px 墊啱啱貼住。 */
+  .tl-days, .tl-filters { row-gap: 8px; }
+  /* 25px 細掣換行時行距 19px，理由同上（下面 .wc-pick__links 有 gap，要高一級先蓋到）。 */
+  .wc-pick > .wc-pick__links { row-gap: 19px; }
+  /* 摺疊標題：墊填滿張卡自己嘅 padding（≤660px 係 12px），伸唔到隔籬張卡；
+     打開時下面嗰 10px 係標題嘅 margin-bottom。 */
+  .wc-fold > summary { position: relative; }
+  .wc-fold > summary::after { content: ""; position: absolute; top: -12px; right: -12px; bottom: -10px; left: -12px; }
+  /* 香港情境下拉：select 冇 ::after；透明邊框屬於 select 本身嘅可撳範圍，
+     白底只畫喺 padding 入面，負 margin 抵銷佢，所以外觀同排版都唔變。 */
+  .hkr__control select { border-top: 10px solid transparent; border-bottom: 10px solid transparent; background-clip: padding-box; margin-top: -10px; margin-bottom: -10px; }
+  /* 下拉凸出膠囊外 6px：兩行之間 12px 先唔會重疊。 */
+  .hkr__controls { row-gap: 12px; }
 }
 
 /* Floating controls */
