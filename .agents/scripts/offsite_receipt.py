@@ -18,7 +18,7 @@ def _unique(pairs):
     return doc
 
 
-def latest(root: Path, now: float) -> dict | None:
+def latest(root: Path, now: float, day: date | None = None) -> dict | None:
     """Latest *start* by scheduler day and numeric attempt. Never return error text."""
     root = Path(root)
     try:
@@ -30,6 +30,8 @@ def latest(root: Path, now: float) -> dict | None:
         for folder in sorted(children, key=lambda p: p.name, reverse=True):
             if not re.fullmatch(r"\d{4}-\d\d-\d\d", folder.name):
                 continue
+            if day is not None and folder.name != day.isoformat():
+                continue
             target = folder / "offsite-backup"
             if folder.is_symlink() or target.is_symlink():
                 raise ValueError("redirected attempt")
@@ -39,7 +41,7 @@ def latest(root: Path, now: float) -> dict | None:
                 continue
             if not paths:
                 continue
-            day = date.fromisoformat(folder.name)
+            receipt_day = date.fromisoformat(folder.name)
             if any(not _ATTEMPT.fullmatch(p.name) for p in paths):
                 raise ValueError("unknown attempt")
             path = max(paths, key=lambda p: int(_ATTEMPT.fullmatch(p.name).group(1)))
@@ -54,7 +56,7 @@ def latest(root: Path, now: float) -> dict | None:
             state = doc["state"]
             started = datetime.fromisoformat(doc["started_at"])
             if (state not in {"ok", "failed", "running"} or doc.get("status", state) != state
-                    or started.tzinfo is None or started.date() != day or started.timestamp() > now):
+                    or started.tzinfo is None or started.date() != receipt_day or started.timestamp() > now):
                 raise ValueError("inconsistent receipt")
             if state == "running":
                 if doc.get("completed_at") is not None:
