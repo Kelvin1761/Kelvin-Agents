@@ -1469,6 +1469,11 @@ def _merge_sports_feed(cached, fresh, today=None):
     # Tennis model history has an independent authority from live BET gating.
     previous = (cached_sports.get('tennis') or {}).get('tracking')
     current = ((fresh or {}).get('sports', {}).get('tennis') or {}).get('tracking')
+    # 每日頁按賽日自己寫明讀唔讀到，唔跟 live BET 狀態：本機有網球庫就用本機最新，唔好留舊快照。
+    daily_views = ((fresh or {}).get('sports', {}).get('tennis') or {}).get('daily_views')
+    daily_views = daily_views or (cached_sports.get('tennis') or {}).get('daily_views')
+    if daily_views:
+        merged['sports'].setdefault('tennis', {})['daily_views'] = copy.deepcopy(daily_views)
     if current or previous:
         tennis = merged['sports'].setdefault('tennis', {})
         if current and current.get('status') == 'valid':

@@ -169,6 +169,9 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
         elo2_perf = featured.performance(
             [r for r in featured.picks_with_results(conn) if r.get("rule") == featured.ELO2_RULE]
         ) if featured.RULE == featured.ELO2_RULE else None
+        # 主卡「今日預測」＋零注原因（K253 第 4 點）；同 dashboard、報告同一份。只讀，讀唔到會寫讀唔到。
+        from tennis_wc.publish import daily_view
+        view = daily_view.build(conn, match_date) if main and send else None
     _LOG.info("精選 %s @ %s: +%d (total %d)", match_date, run_label, len(added), len(today))
     if before_send is not None:
         before_send()
@@ -176,7 +179,7 @@ def publish_featured(match_date: str, run_label: str, *, main: bool, before_send
         return added
     if main:
         message = featured.telegram_message(match_date, today, kind="main", perf=perf, gated_perf=gated_perf, elo2_perf=elo2_perf,
-                                            state=load_forward_state(log_dir))
+                                            state=load_forward_state(log_dir), view=view)
     elif added:
         new_ids = {row["prop_id"] for row in added}
         message = featured.telegram_message(match_date, [r for r in today if r["prop_id"] in new_ids],

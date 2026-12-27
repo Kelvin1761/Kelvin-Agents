@@ -138,6 +138,17 @@ def tier_of(tournament_name: str | None, level: str | None = None) -> str:
     return "TOUR"
 
 
+def match_tier(conn, match_id: int, as_of: str | None = None) -> tuple[str, str | None]:
+    """(級別, 原始 level)：一場賽事嘅級別，同定價 ``quality_ok`` 用同一個解析（``_match_meta``）同同一個分類（``tier_of``）。
+
+    每日頁、報告、Telegram 一律經呢度，唔准自己再寫一套（K253 第 4 點）。主要賽事 = ``tier in BETTABLE_TIERS``。
+    """
+    meta = _match_meta(conn, match_id, as_of)
+    if meta is None:
+        return "UNKNOWN", None
+    return tier_of(meta["tournament_name"], meta["tournament_level"]), meta["tournament_level"]
+
+
 def _is_best_of_three(meta: dict) -> bool:
     tour = meta["tour"]
     if tour == "UNKNOWN" and meta["player_a_tour"] == meta["player_b_tour"]:

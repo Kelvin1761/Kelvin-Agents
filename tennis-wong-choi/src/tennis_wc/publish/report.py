@@ -1,4 +1,6 @@
-"""``Tennis_Daily_Report.txt``: the day's 精選 and every value prop, read from the ledger.
+"""``Tennis_Daily_Report.txt``: 今日預測、值得考慮嘅注（精選，零注寫原因）and every value prop, read from the ledger.
+
+預測同零注原因只由 ``publish.daily_view`` 出（dashboard、Telegram 同一份）。
 
 Written to ``<project>/<date> Tennis Analysis/`` and copied to the Google
 Drive output root when one is configured (TENNIS_ANALYSIS_OUTPUT_ROOT).
@@ -33,9 +35,11 @@ def drive_dir(match_date: str) -> Path:
 
 def render(match_date: str) -> str:
     from tennis_wc.pricing.families import family_for_market
+    from tennis_wc.publish import daily_view
     from tennis_wc.select.featured import FAMILY_LABELS
 
     with get_connection() as conn:
+        view = daily_view.build(conn, match_date)
         featured = conn.execute("""
             SELECT rank, match_label, feed_market_name, feed_selection_name, selection, odds, edge
             FROM featured_picks WHERE match_date = ? ORDER BY rank""", (match_date,)).fetchall() \
@@ -46,12 +50,14 @@ def render(match_date: str) -> str:
             FROM prop_tracker WHERE match_date = ? ORDER BY match_label, market_key, selection""",
             (match_date,)).fetchall()
     lines = [f"Tennis Wong Choi｜{match_date}", ""]
-    lines.append(f"精選 {len(featured)}／10（一場一注，每注 1 單位；紙上前向測試，未證實賺錢）")
+    # K253 第 4 點：先列預測，再列值得考慮嘅注；兩段分開。
+    lines += daily_view.prediction_lines(view) + [""]
+    lines.append(f"值得考慮嘅注：精選 {len(featured)}／10（一場一注，每注 1 單位；{daily_view.PAPER_NOTICE}）")
     for f in featured:
         lines.append(f"  #{f['rank']} {f['match_label']}｜{f['feed_market_name'] or ''} → "
                      f"{f['feed_selection_name'] or f['selection']}｜賠率 {f['odds']:.2f}｜edge {f['edge']:+.3f}")
     if not featured:
-        lines.append("  （暫時無精選）")
+        lines.append(f"  零注：{view.get('no_pick_text') or '原因未能確認'}")
     value = [p for p in props if p["is_value"]]
     lines += ["", f"其他 value props（紙上記錄，唔係建議）：{len(value)} 注；已定價 {len(props)} 行", ""]
     by_match: dict[str, list] = defaultdict(list)

@@ -19,7 +19,7 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -1594,6 +1594,26 @@ def _tennis_verified_record(connection: sqlite3.Connection) -> Dict[str, Any]:
     }
 
 
+def _tennis_daily_views(connection: sqlite3.Connection, analysis_date: str) -> Dict[str, Any]:
+    """K253 第 4 點：「今日預測」＋「值得考慮嘅注」零注原因，按賽日。
+
+    全部由 tennis_wc.publish.daily_view.build 出（報告、Telegram 同一份），呢度唔計任何勝率或門檻。
+    一定出悉尼今日同聽日（23:00 主卡係出聽日；休賽期分析日可以係幾日前），另加分析日。讀唔到就寫讀唔到，唔當冇賽事。
+    """
+    src = Path(__file__).resolve().parents[3] / "tennis-wong-choi" / "src"
+    if str(src) not in sys.path:
+        sys.path.append(str(src))
+    today = date.fromisoformat(sydney_today())
+    days = sorted({analysis_date, today.isoformat(), (today + timedelta(days=1)).isoformat()} - {None, ""})
+    try:
+        from tennis_wc.publish import daily_view
+    except ImportError as exc:
+        return {d: {"match_date": d, "status": "unreadable", "error": f"ImportError: {exc}",
+                    "predictions": [], "funnel": {}, "picks": 0, "no_pick_reason": "unreadable",
+                    "no_pick_text": f"讀唔到 {d} 嘅資料，唔代表冇賽事。"} for d in days}
+    return {d: daily_view.build(connection, d) for d in days}
+
+
 def _export_tennis_recommendations_snapshot(db_path: Path, target_date: Optional[str] = None) -> Dict[str, Any]:
     """Export only evidence-gated Tennis prop recommendations."""
     db_path = Path(db_path)
@@ -1628,6 +1648,7 @@ def _export_tennis_recommendations_snapshot(db_path: Path, target_date: Optional
         reference_picks = _export_tennis_reference_singles(connection, analysis_date)
         coverage = _tennis_coverage(connection, analysis_date)
         verified_record = _tennis_verified_record(connection)
+        daily_views = _tennis_daily_views(connection, analysis_date)
         connection.close()
     except sqlite3.Error as exc:
         return _empty_snapshot("tennis", run_id, "blocked", [f"tennis_database_error:{exc}"])
@@ -1646,6 +1667,7 @@ def _export_tennis_recommendations_snapshot(db_path: Path, target_date: Optional
         "strategy": strategy,
         "coverage": coverage,
         "verified_record": verified_record,
+        "daily_views": daily_views,
         "source_files": [str(db_path)],
         "warnings": [] if recommendations else ["no_eligible_tennis_recommendations"],
     }

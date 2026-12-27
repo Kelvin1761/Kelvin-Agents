@@ -781,17 +781,29 @@ def _progress_line(perf: dict, gated: dict | None = None) -> str:
 
 def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dict,
                      gated_perf: dict | None = None, state: dict | None = None,
-                     elo2_perf: dict | None = None) -> str:
+                     elo2_perf: dict | None = None, view: dict | None = None) -> str:
     """kind: 'main' (23:00, always sent) or 'topup' (09:00, new picks only).
 
     The main card lists every pick frozen for the date so far, the silent
     21:00 pass included (Kelvin 2026-11-20 moved the card from 21:00).
+    ``view``（publish.daily_view.build）：主卡分開「今日預測」同「值得考慮嘅注」，零注寫實數原因（K253 第 4 點）。
     """
+    predictions: list[str] = []
     if kind == "main":
-        head = [f"🎾 Tennis Wong Choi｜精選｜{match_date}",
-                f"聽日精選 {len(picks)}／{MAX_PER_DAY} 注（每注 1 單位，收到就可以落；按開賽時間排）"]
+        head = [f"🎾 Tennis Wong Choi｜精選｜{match_date}"]
+        if view is not None:
+            from tennis_wc.publish.daily_view import telegram_prediction_lines
+            predictions = [""] + telegram_prediction_lines(view) + ["", "值得考慮嘅注"]
+        head_count = f"聽日精選 {len(picks)}／{MAX_PER_DAY} 注（每注 1 單位，收到就可以落；按開賽時間排）"
+        tail = [head_count]
         if not picks:
-            head.append("聽日暫時無精選。明朝 09:00 會再睇，有先通知。")
+            reason = (view or {}).get("no_pick_text")
+            tail.append(f"聽日暫時無精選：{reason}明朝 09:00 會再睇，有先通知。" if reason
+                        else "聽日暫時無精選。明朝 09:00 會再睇，有先通知。")
+        if view is None:
+            head += tail
+        else:
+            predictions += tail
     else:
         head = [f"🎾 Tennis Wong Choi｜補充精選｜{match_date}",
                 f"新增 {len(picks)} 注（之前未開盤）"]
@@ -806,4 +818,4 @@ def telegram_message(match_date: str, picks: list[dict], *, kind: str, perf: dic
     footer = ["", _progress_line(perf, gated_perf), MODEL_EDGE_NOTICE,
               "未證實賺錢，只係紙上前向測試，唔好落真錢。" if verdict is None
               else f"前向判決：{verdict}（落唔落真錢由 Kelvin 決定）"]
-    return "\n".join(head + _pick_lines(picks) + footer)
+    return "\n".join(head + predictions + _pick_lines(picks) + footer)
