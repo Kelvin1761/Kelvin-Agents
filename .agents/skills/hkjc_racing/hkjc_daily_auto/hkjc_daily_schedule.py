@@ -2373,7 +2373,29 @@ def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path],
     )
 
 
+def log_incomplete_results() -> None:
+    if str(RESULTS_DB_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(RESULTS_DB_SCRIPTS))
+    from hkjc_results_db import load_full_day_results, valid_races
+    today = hk_today()
+    for meeting in HK_RACING.glob("????-??-??_*"):
+        day = meeting_date_from_dir(meeting)
+        if day is None or not 0 <= (today - day).days <= 14:
+            continue
+        wanted = {p.stem.split("_")[1] for p in meeting.glob("Race_*_Logic.json")}
+        if not wanted:
+            continue
+        files = sorted(meeting.glob("*全日賽果.json"))
+        try:
+            valid = valid_races(load_full_day_results(files[0])) if len(files) == 1 else set()
+        except (OSError, ValueError, AttributeError):
+            valid = set()
+        if wanted - valid:
+            log(f"賽果未齊 {meeting.name}: {sorted(wanted - valid)}")
+
+
 def run_postrace(state: dict, state_path: Path) -> int:
+    log_incomplete_results()
     step_benter_stage2(benter_retry_meetings())
     pending = pending_postrace_meetings(state=state)
     retry_payload = state.get("pending_dashboard_refresh") or {}

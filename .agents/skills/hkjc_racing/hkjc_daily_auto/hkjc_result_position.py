@@ -1,5 +1,12 @@
 """Official HKJC finishing positions, including Chinese dead heats."""
 import re
+import sys
+from pathlib import Path
+
+_reflector = Path(__file__).resolve().parents[1] / "hkjc_reflector" / "scripts"
+if str(_reflector) not in sys.path:
+    sys.path.insert(0, str(_reflector))
+from pit_sources import strict_venue_key
 
 
 def result_position(pos):
@@ -38,7 +45,8 @@ def is_confirmed_race(race, day, venue, number):
     """
     try:
         if (not isinstance(race, dict) or race.get('provisional', False) is not False
-                or race['racedate'] != day or race['venue'] != venue
+                or race['racedate'] != day or strict_venue_key(venue) not in {'沙田', '跑馬地'}
+                or strict_venue_key(race['venue']) != strict_venue_key(venue)
                 or type(race['race_no']) is not int or str(race['race_no']) != str(number) or not isinstance(race['results'], list)):
             return False
         ranks = {}

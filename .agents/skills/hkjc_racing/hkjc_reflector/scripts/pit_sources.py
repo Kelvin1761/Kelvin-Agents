@@ -25,8 +25,24 @@ def horse_id(value):
     return match[1] if match else ""
 
 
+def strict_venue_key(value):
+    """Resolve a venue field, rather than a free-form meeting folder name."""
+    key = re.sub(r"[\s_]", "", str(value or "")).casefold()
+    return {"沙田": "沙田", "shatin": "沙田", "st": "沙田",
+            "跑馬地": "跑馬地", "happyvalley": "跑馬地", "hv": "跑馬地"}.get(key, "")
+
+
 def venue_key(value):
     value = str(value or "")
+    direct = strict_venue_key(value)
+    if direct:
+        return direct
+    # Meeting folders start with a date; avoid accepting ambiguous venue fields.
+    match = re.match(r"^\d{4}-\d{2}-\d{2}_(.+)$", value)
+    if match:
+        venue = strict_venue_key(match.group(1))
+        if venue:
+            return venue
     if any(s in value for s in ("沙田", "ShaTin", "Sha Tin", "ST")):
         return "沙田"
     if any(s in value for s in ("跑馬地", "HappyValley", "Happy Valley", "HV")):

@@ -98,3 +98,37 @@ def test_official_payload_and_short_rows_are_recheckable(tmp_path, monkeypatch):
     witness.write_bytes(broken)
     assert fer.extract_race_data("2026-12-16", 1, "HappyValley", evidence_dir=tmp_path)["results"]
     assert witness.read_bytes() == broken
+
+
+def test_cli_uses_page_venue_and_normalizes_date(tmp_path, monkeypatch):
+    import json
+    import runpy
+    from types import SimpleNamespace
+    rows = ''.join('<tr>' + ''.join(f'<td>{v}</td>' for v in [str(n), str(n), f'馬{n}(A12{n})'] + ['x'] * 9) + '</tr>' for n in (1, 2, 3))
+    html = ('<div class="raceMeeting_select">賽事日期: 23/12/2026 跑馬地</div>'
+            '<div class="race_tab">第 1 場 (277)</div><table class="f_tac"><tr><th>名次</th></tr>' + rows + '</table>')
+    monkeypatch.setattr(fer.cffi_requests, 'get', lambda *a, **k: SimpleNamespace(status_code=200, text=html))
+    monkeypatch.setattr(fer.time, 'sleep', lambda _: None)
+    target = tmp_path / 'batch' / 'full_day_results.json'
+    monkeypatch.setattr(sys, 'argv', ['fast_extract_results.py', '2026/12/23', str(target)])
+    runpy.run_path(fer.__file__, run_name='__main__')
+    result = json.loads(target.read_text())
+    assert result['1']['venue'] == 'HappyValley'
+    assert result['1']['racedate'] == '2026-12-23'
+
+
+def test_cli_reports_canonical_output_and_empty_is_normal(tmp_path, monkeypatch, capsys):
+    import runpy
+    from types import SimpleNamespace
+    rows = ''.join('<tr>' + ''.join(f'<td>{v}</td>' for v in [str(n), str(n), f'馬{n}(A12{n})'] + ['x'] * 9) + '</tr>' for n in (1, 2, 3))
+    html = ('<div class="raceMeeting_select">賽事日期: 23/12/2026 跑馬地</div>'
+            '<div class="race_tab">第 1 場 (277)</div><table class="f_tac"><tr><th>名次</th></tr>' + rows + '</table>')
+    monkeypatch.setattr(fer.cffi_requests, 'get', lambda *a, **k: SimpleNamespace(status_code=200, text=html))
+    monkeypatch.setattr(fer.time, 'sleep', lambda _: None)
+    target = tmp_path / '全日賽果.json'
+    monkeypatch.setattr(sys, 'argv', ['fast_extract_results.py', '2026-12-23', str(target), 'hv'])
+    runpy.run_path(fer.__file__, run_name='__main__')
+    actual = tmp_path / '2026-12-23_HappyValley_全日賽果.json'
+    assert actual.exists() and str(actual) in capsys.readouterr().out
+    monkeypatch.setattr(fer.cffi_requests, 'get', lambda *a, **k: SimpleNamespace(status_code=200, text=''))
+    runpy.run_path(fer.__file__, run_name='__main__')

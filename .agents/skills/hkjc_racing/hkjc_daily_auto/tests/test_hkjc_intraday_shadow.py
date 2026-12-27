@@ -180,3 +180,18 @@ def test_post_review_starts_when_dashboard_refresh_fails(tmp_path: Path) -> None
     ):
         assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
     review.assert_called_once_with([meeting])
+
+
+def test_incomplete_results_logs_recent_missing_race_without_fetching(tmp_path):
+    from datetime import timedelta
+    day = schedule.hk_today() - timedelta(days=14)
+    meeting = _meeting(tmp_path, f'{day.isoformat()}_ShaTin')
+    (meeting / 'Race_2_Logic.json').write_text('{}')
+    (meeting / f'{meeting.name}_全日賽果.json').write_text(json.dumps({
+        '1': {'results': [{'horse_no': str(n), 'pos': str(n)} for n in (1, 2, 3)]}}))
+    with mock.patch.object(schedule, 'HK_RACING', tmp_path), \
+            mock.patch.object(schedule, 'log') as log, mock.patch.object(schedule, 'run_cmd') as run:
+        schedule.log_incomplete_results()
+    log.assert_called_once()
+    assert meeting.name in log.call_args.args[0] and '2' in log.call_args.args[0]
+    run.assert_not_called()
