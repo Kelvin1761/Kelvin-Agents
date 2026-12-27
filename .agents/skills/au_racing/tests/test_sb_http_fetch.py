@@ -565,7 +565,8 @@ def _named_case(title, api_name, plan_venue, slug, html_names=('First Horse', 'S
 
 @pytest.mark.parametrize('title,plan_venue,slug', [
     ('Morphettville Parks', 'Morphettville', 'morphettville_parks'),
-    ('Esperance Bay', 'Esperance', 'esperance_bay')])
+    ('Esperance Bay', 'Esperance', 'esperance_bay'),
+    ('Beaumont', 'Newcastle', 'beaumont')])
 def test_i353_audited_alias_with_runner_evidence_gets_odds(title, plan_venue, slug):
     from au_horse_meetings import race_page_plan
     fetcher, plan, html = _named_case(title, title, plan_venue, slug)
@@ -576,7 +577,8 @@ def test_i353_audited_alias_with_runner_evidence_gets_odds(title, plan_venue, sl
 
 @pytest.mark.parametrize('title,plan_venue,slug', [
     ('Morphettville Parks', 'Morphettville', 'morphettville_parks'),
-    ('Esperance Bay', 'Esperance', 'esperance_bay')])
+    ('Esperance Bay', 'Esperance', 'esperance_bay'),
+    ('Beaumont', 'Newcastle', 'beaumont')])
 def test_i353_alias_without_runner_evidence_is_identity_miss(title, plan_venue, slug):
     from au_horse_meetings import race_page_plan
     fetcher, plan, html = _named_case(title, title, plan_venue, slug, ('First Horse', 'Wrong Horse'))
@@ -637,6 +639,41 @@ def test_alias_without_market_is_not_identity_miss():
     with race_page_plan('2026-11-17', plan):
         assert fetcher.api_odds(RACE, html)[0] == {}
     assert fetcher._api_identity_miss is None
+
+
+def _add_meeting(fetcher, name, event_id):
+    """同日同場號再加一個賽事（另一條跑道）。"""
+    import copy
+    meetings = fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings']
+    extra = copy.deepcopy(meetings[0])
+    extra['name'] = name
+    for event in extra['events']:
+        event['id'] = event_id
+    meetings.append(extra)
+
+
+@pytest.mark.parametrize('title,api_name,plan_venue,slug,other', [
+    ('Beaumont', 'Newcastle', 'Newcastle', 'beaumont', None),       # 2026-12-27 真實組合
+    ('Newcastle', 'Newcastle', 'Newcastle', 'newcastle', 'Beaumont'),  # 兩條跑道同日：同名嗰個先啱
+    ('Beaumont', 'Beaumont', 'Beaumont', 'beaumont', 'Newcastle'),
+    ('Beaumont', 'Beaumont', 'Newcastle', 'beaumont', 'Newcastle')])
+def test_beaumont_newcastle_prefers_exact_name(title, api_name, plan_venue, slug, other):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case(title, api_name, plan_venue, slug)
+    if other:
+        _add_meeting(fetcher, other, 999)
+    with race_page_plan('2026-11-17', plan):
+        odds, event_id = fetcher.api_odds(RACE, html)
+    assert event_id == '111' and odds and fetcher._api_identity_miss is None
+
+
+def test_two_alias_candidates_are_reported_not_treated_as_unopened():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Sandown', 'Sandown Hillside', 'Sandown', 'sandown')
+    _add_meeting(fetcher, 'Sandown Lakeside', 999)
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss[0] == '2026-11-17|Sandown|R1'
 
 
 def test_alias_requires_complete_active_runner_list():

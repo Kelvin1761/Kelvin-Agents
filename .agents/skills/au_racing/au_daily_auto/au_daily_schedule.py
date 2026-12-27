@@ -4011,6 +4011,12 @@ def _ensure_blend_receipts_sealed(runlog: RunLog, folders) -> bool:
     return not missing
 
 
+def _has_meeting_seal(folder: Path) -> bool:
+    """呢個場次封過全場快照未（逐場快照帶 `Race_Snapshot_Scope.json`，唔計）。"""
+    return any(not (manifest.parent / "Race_Snapshot_Scope.json").exists()
+               for manifest in prediction_snapshot_dir(folder).glob("*/manifest.json"))
+
+
 def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early: bool = False) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
@@ -4026,7 +4032,7 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
     written = []
     for folder in meeting_dirs:
         per_race = per_race_map.get(folder.name)
-        if per_race:
+        if per_race and folder not in getattr(runlog, "_first_cards", ()):
             for race_no in sorted({int(r) for r in per_race}):
                 if not _race_is_future(folder, race_no):
                     continue
@@ -7974,6 +7980,14 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         if races:
             per_race[folder.name] = races
             evidence_meetings.append(folder)
+    # 早更先補出單嘅場次（前一晚冇封過）要封全場快照：覆盤、校準同前向測試只認全場快照，
+    # 淨係封逐場就成日冇計（2026-12-21 Tamworth 9 場）。有場次已開跑或者做過即時封印就照逐場封。
+    refreshed = {folder for folder, _ in getattr(runlog, "_refresh_attempts", ())}
+    runlog._first_cards = {
+        folder for folder in filled
+        if folder in evidence_meetings and folder not in refreshed
+        and set(per_race[folder.name]) == {int(r) for r in race_numbers(folder)}
+        and not _has_meeting_seal(folder)}
     # A new or re-timed timetable only reaches the board when its meeting is
     # merged again, even if nothing in the analysis changed.
     for raw in runlog.data.get("timetables_changed") or []:

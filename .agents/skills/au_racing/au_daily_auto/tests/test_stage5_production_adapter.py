@@ -576,3 +576,57 @@ def test_partial_rescore_reuses_existing_receipt_and_seals_new_race(tmp_path, mo
     assert all(not (snapshot / 'Race_1_Auto_Scoring.csv').exists() for snapshot in snapshots)
     assert (snapshots[0] / 'Race_2_Auto_Scoring.csv').exists()
     assert (snapshots[1] / 'Race_3_Auto_Scoring.csv').exists()
+
+
+def _morning_fill(folder, log, monkeypatch, *, analysed=True):
+    """早更補出單：場次未喺 dashboard，由 `step_analyse_next_day` 交返嚟。"""
+    monkeypatch.setattr(schedule, "step_refresh_active", lambda *a, **k: [])
+
+    def analyse(runlog, *a, **k):
+        runlog.meeting(folder.name, "analysed" if analysed else "skipped_already_analysed")
+        return [folder]
+
+    monkeypatch.setattr(schedule, "step_analyse_next_day", analyse)
+    monkeypatch.setattr(schedule, "refresh_fill_today_odds", lambda *a: True)
+    monkeypatch.setattr(schedule, "step_dashboard", lambda *a, **k: True)
+    for name in ("step_au_tabicl_paper_health", "step_race_start_times", "step_exotic_shadow",
+                 "step_mirror_reports", "push_run_summary", "push_betting"):
+        monkeypatch.setattr(schedule, name, lambda *a, **k: None)
+    args = SimpleNamespace(skip_review=True, skip_refresh=False, skip_analysis=False,
+                           skip_deploy=True, max_meetings=0, rounds=1, round_gap=0)
+    schedule.run_morning(log, args, date(2026, 9, 19))
+    return sorted((folder / "_prediction_snapshots").glob("*/manifest.json"))
+
+
+@pytest.mark.parametrize("analysed", [True, False])
+def test_morning_first_card_gets_a_meeting_snapshot(tmp_path, monkeypatch, analysed):
+    """2026-12-21 Tamworth：晚更死咗、早更先補分析，淨係有逐場快照 → 覆盤 9 場 no_snapshot。"""
+    monkeypatch.syspath_prepend(str(schedule.SHARED_WC / "shared_racing/race_reflector/scripts"))
+    from unified_reflector_core import select_prerace_snapshot
+    folder, log, record = _early_fixture(tmp_path, monkeypatch)
+    log.data["per_race_refreshed"] = {}
+    manifests = _morning_fill(folder, log, monkeypatch, analysed=analysed)
+    assert len(manifests) == 1 and not log.data["errors"]
+    record.assert_called_once()
+    assert not (manifests[0].parent / "Race_Snapshot_Scope.json").exists()
+    body = json.loads(manifests[0].read_text())
+    body["created_at"] = "2026-09-19T03:20:00+10:00"
+    manifests[0].write_text(json.dumps(body))
+    assert select_prerace_snapshot(folder, "au")[0] == manifests[0].parent
+
+
+def test_morning_card_with_meeting_snapshot_still_seals_per_race(tmp_path, monkeypatch):
+    folder, log, _record = _early_fixture(tmp_path, monkeypatch)
+    log.data["per_race_refreshed"] = {}
+    assert schedule.step_prediction_evidence(log, [folder])
+    manifests = _morning_fill(folder, log, monkeypatch)
+    assert sorted((m.parent / "Race_Snapshot_Scope.json").exists() for m in manifests) == [False, True]
+
+
+def test_morning_first_card_with_started_race_keeps_per_race_guard(tmp_path, monkeypatch):
+    folder, log, _record = _early_fixture(tmp_path, monkeypatch)
+    log.data["per_race_refreshed"] = {}
+    monkeypatch.setattr(schedule, "race_numbers", lambda _f: [1, 2])
+    monkeypatch.setattr(schedule, "_race_is_future", lambda _f, race: race == 1)
+    manifests = _morning_fill(folder, log, monkeypatch)
+    assert [(m.parent / "Race_Snapshot_Scope.json").exists() for m in manifests] == [True]
