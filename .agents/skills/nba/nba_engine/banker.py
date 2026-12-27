@@ -24,13 +24,17 @@ from .slips.joint import all_hit
 import itertools
 from collections import Counter
 
+from nba_identity import player_name_key
+
 from .legs import Leg
 
 STRICT = dict(hit=80, l5=80, min_price=1.20, max_cov=0.65, l3_factor=1.0, buffer=0.15, target=(2.0, 3.5))
 FALLBACK = dict(hit=70, l5=70, min_price=1.15, max_cov=0.75, l3_factor=0.85, buffer=None, target=(2.0, 4.0))
 EARLY_FLAGS = {"l10_mostly_previous_season", "new_team"}
 BLOCK_FLAGS = {"bench_minutes", "volatile_3pm"}
-PLAYOFF_PHASES = {"PLAYOFFS", "PLAY_IN"}
+# Callers pass package meta `season_phase`, which nba_season.classify_nba_season writes as
+# "POSTSEASON" (play-in and playoffs alike); "PLAYOFFS"／"PLAY_IN" are its strategy_phase names.
+PLAYOFF_PHASES = {"PLAYOFFS", "PLAY_IN", "POSTSEASON"}
 SEEDS = 20
 TOLERANCE = 1.2
 MIN_LEGS, MAX_LEGS = 2, 4
@@ -85,11 +89,18 @@ def pool(legs, rule, phase=None):
     return out
 
 
+def same_player_key(leg) -> str:
+    """One key per roster player: legs.build_legs matches a Sportsbet name to the roster only
+    when player_name_key is equal, so "Test A" and "Test Á" are the same player (never two
+    independent events)."""
+    return player_name_key(leg.player)
+
+
 def allowed(combo) -> bool:
     teams = Counter(l.team for l in combo)
     pts = Counter(l.team for l in combo if l.stat == "PTS")
     ast = Counter(l.team for l in combo if l.stat == "AST")
-    return (len({l.player for l in combo}) == len(combo) and max(pts.values(), default=0) <= 2
+    return (len({same_player_key(l) for l in combo}) == len(combo) and max(pts.values(), default=0) <= 2
             and max(ast.values(), default=0) <= 1)
 
 
@@ -108,7 +119,7 @@ def build_from(p, seed, lo, hi):
     for cand in p:
         if len(combo) >= MAX_LEGS:
             break
-        if cand.player in {l.player for l in combo}:
+        if same_player_key(cand) in {same_player_key(l) for l in combo}:
             continue
         if cand.stat == "PTS" and sum(l.stat == "PTS" and l.team == cand.team for l in combo) >= 2:
             continue

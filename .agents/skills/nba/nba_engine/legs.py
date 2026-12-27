@@ -293,6 +293,10 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                 skipped["out"] = skipped.get("out", 0) + 1
                 continue
             gamelog = p.get("gamelog") or {}
+            if any(v is None for v in [*(gamelog.get(stat) or []), *(gamelog.get("MIN") or [])]):
+                # ESPN 缺欄（unknown）：呢個統計停用，唔准當 0 計 L10／S
+                skipped["incomplete_history"] = skipped.get("incomplete_history", 0) + 1
+                continue
             l10 = [float(v) for v in gamelog.get(stat) or []]
             if len(l10) < MIN_HISTORY_GAMES:
                 skipped["short_history"] = skipped.get("short_history", 0) + 1
@@ -315,7 +319,9 @@ def build_legs(odds: dict, package: dict) -> tuple[list[Leg], dict]:
                                         minutes_coef_m2, pool_persist) if minutes_coef_m2 else None
             f = (minutes_ctx.get(team) or {}).get(str(p.get("player_id"))) or {}
             pools = m3_by_team[team] or {"first_game_out_pool": 0.0, "returning_pool": 0.0}
-            bench = float(f.get("start_known", 5) >= 3 and f.get("m3_start_share", f.get("start_share", 1.0)) < 0.5)
+            # M3 role counts this team's appearances only (m3_start_known); old packages fall back.
+            bench = float(f.get("m3_start_known", f.get("start_known", 5)) >= 3
+                          and f.get("m3_start_share", f.get("start_share", 1.0)) <= 0.5)
             m3_features = {**pools, "first_x_bench": pools["first_game_out_pool"] * bench, "returning_x_bench": pools["returning_pool"] * bench}
             ratio_m3 = None
             if m3_on and m3_by_team[team] is not None:

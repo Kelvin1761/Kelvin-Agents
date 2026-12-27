@@ -44,6 +44,12 @@ def test_overtime_minutes_come_from_line_scores():
     summary = json.loads(json.dumps(SUMMARY))
     for competitor in summary["header"]["competitions"][0]["competitors"]:
         competitor["linescores"].append({"displayValue": "10"})
+    for side in summary["boxscore"]["players"]:
+        block = side["statistics"][0]
+        index = block["names"].index("MIN")
+        active = [a for a in block["athletes"] if a.get("stats") and a["stats"][index] not in ("", "0")][:5]
+        for athlete in active:
+            athlete["stats"][index] = str(int(athlete["stats"][index]) + 5)
     assert L.parse_summary(summary, DAY)["teams"]["MIA"]["MIN"] == 265
 
 
@@ -154,3 +160,115 @@ def test_team_context_comes_from_espn_box_scores(tmp_path, monkeypatch):
     assert context["status"] == "available"
     assert context["allowed"]["PTS"] == [129.0]  # what ATL allowed = MIA's points
     assert tc.opponent_context(bundle, "ATL", DAY)["allowed"]["PTS"] == []  # strictly before the cutoff day
+
+
+def test_missing_assists_rejects_incomplete_box_but_real_zero_is_valid():
+    summary = json.loads(json.dumps(SUMMARY))
+    block = summary['boxscore']['players'][0]['statistics'][0]
+    index = block['names'].index('AST')
+    block['names'].pop(index)
+    for athlete in block['athletes']:
+        if len(athlete.get('stats') or []) > index:
+            athlete['stats'].pop(index)
+    assert L.parse_summary(summary, DAY) is None
+    assert L.parse_summary(SUMMARY, DAY) is not None
+
+
+def test_invalid_raw_cache_is_refetched(monkeypatch):
+    import nba_espn_lineups
+    bad = json.loads(json.dumps(SUMMARY))
+    bad['boxscore']['players'][0]['statistics'][0]['athletes'] = []
+    calls = []
+    def fetch(event_id, day, *, get=None, refresh=False):
+        calls.append(refresh)
+        return SUMMARY if refresh else bad
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', fetch)
+    assert L._game('123', DAY) is not None
+    assert calls == [False, True]
+    assert L._game('123', DAY) is not None
+    assert calls == [False, True]
+
+
+def test_cached_game_missing_assists_is_invalid():
+    game = L.parse_summary(SUMMARY, DAY)
+    del game['players'][0]['AST']
+    assert not L.valid_game(game)
+
+
+def test_zero_minute_player_stats_count_in_team_totals():
+    summary = json.loads(json.dumps(SUMMARY))
+    block = summary['boxscore']['players'][0]['statistics'][0]
+    template = next(a for a in block['athletes'] if a.get('stats') and not a.get('didNotPlay'))
+    athlete = json.loads(json.dumps(template))
+    athlete['athlete'] = {'id': '999999', 'displayName': 'Zero Minute'}
+    athlete['stats'] = ['0-0' if name in ('FG', '3PT', 'FT') else '0' for name in block['names']]
+    athlete['stats'][block['names'].index('REB')] = '1'
+    block['athletes'].append(athlete)
+    game = L.parse_summary(summary, DAY)
+    assert game is not None and L.valid_game(game)
+    assert any(p['espn_id'] == '999999' and p['REB'] == 1 for p in game['players'])
+    game['teams'][next(iter(game['teams']))]['REB'] += 1
+    assert not L.valid_game(game)
+
+
+def test_inactive_dash_minutes_zero_placeholder_and_contradictions():
+    import copy
+    summary = copy.deepcopy(SUMMARY)
+    block = summary['boxscore']['players'][0]['statistics'][0]
+    names = block['names']
+    stats = ['0-0' if name in ('FG', '3PT', 'FT') else '0' for name in names]
+    stats[names.index('MIN')] = '--'
+    player = {'active': False, 'didNotPlay': False, 'stats': stats,
+              'athlete': {'id': 'placeholder', 'displayName': 'Placeholder'}}
+    block['athletes'].append(player)
+    game = L.parse_summary(summary, DAY)
+    assert game is not None and all(p['espn_id'] != 'placeholder' for p in game['players'])
+    assert L.parse_summary(summary, DAY) == game
+    player['stats'][names.index('PTS')] = '1'
+    assert L.parse_summary(summary, DAY) is None
+    player['stats'][names.index('PTS')] = '0'
+    player['active'] = True
+    assert L.parse_summary(summary, DAY) is None
+
+
+def test_invalid_cached_game_timeout_isolated_and_retried_after_cooldown(monkeypatch):
+    import nba_espn_lineups
+    game = L.parse_summary(SUMMARY, DAY)
+    bad = json.loads(json.dumps(game))
+    bad['players'] = []
+    L._write(L.cache_root() / 'games' / 'bad.json', bad)
+    L._write(L.cache_root() / 'games' / 'good.json', game)
+    monkeypatch.setattr(L, '_scoreboard_events', lambda day, get=None: [
+        {'id': 'bad', 'season_type': 2, 'final': True},
+        {'id': 'good', 'season_type': 2, 'final': True},
+    ] if day == DAY else [])
+    calls = []
+    def fetch(*args, **kwargs):
+        calls.append(1)
+        raise TimeoutError('test timeout')
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', fetch)
+    for _ in range(2):
+        assert [g['event_id'] for g in L.season_games('2026-27', '10/28/2026')] == ['good']
+    assert len(calls) == 1
+    monkeypatch.setattr(L.time, 'monotonic', lambda: float('inf'))
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', lambda *a, **k: SUMMARY)
+    assert {g['event_id'] for g in L.season_games('2026-27', '10/28/2026')} == {'bad', 'good'}
+
+
+def test_incomplete_refresh_is_backed_off_then_recovered(monkeypatch):
+    import nba_espn_lineups
+    bad = json.loads(json.dumps(SUMMARY))
+    bad['boxscore']['players'][0]['statistics'][0]['athletes'] = []
+    calls = []
+    def fetch(*args, **kwargs):
+        calls.append(kwargs.get('refresh', False))
+        return bad
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', fetch)
+    assert L._game('incomplete', DAY) is None
+    assert calls == [False, True]
+    assert L._game('incomplete', DAY) is None
+    assert calls == [False, True]
+    monkeypatch.setattr(L.time, 'monotonic', lambda: float('inf'))
+    monkeypatch.setattr(nba_espn_lineups, 'fetch_summary', lambda *a, **k: SUMMARY)
+    assert L._game('incomplete', DAY) is not None
+    assert L._game('incomplete', DAY) is not None

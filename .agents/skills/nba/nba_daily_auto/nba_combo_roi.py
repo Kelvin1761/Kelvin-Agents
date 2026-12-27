@@ -317,7 +317,11 @@ def banker_shadow(until: str, root: Path | None = None, *, model_id: str | None 
                 models[row.get('game_tag')].append(row)
         chosen = {}
         for tag, observations in models.items():
-            snap = ledger._choose_view_snapshot(observations, version)
+            if version == "bet":
+                # Shadow's historical bet view uses the latest production retry.
+                snap = ledger._choose_snapshot([r for r in observations if r.get("snapshot_role") == ledger.BET_ROLE])
+            else:
+                snap = ledger._choose_view_snapshot(observations, version)
             current = [r for r in observations if snap and r.get('snapshot_id') == snap]
             if current and model_id and all(ledger.probability_model_id(r) == model_id for r in current):
                 chosen[tag] = snap
