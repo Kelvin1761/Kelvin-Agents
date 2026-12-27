@@ -340,6 +340,9 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
     # Keep the full chronological training history. This report only reads
     # predictions for the recent window (including today when available).
     wf = M.walk_forward(races, platform, output_days=trail_days + 1 if trail_days > 0 else None)
+    # 摘要／組別／核數同校準用同一份逐場合資格清單（`M.eligible`）；剔走嘅場另列原因入核數。
+    excluded = M.ineligible(races, platform)
+    races = M.eligible(races, platform)
     live_days = sorted(d for d in wf if d <= day)
     window = live_days[-(trail_days + 1):]            # 今日 + 之前 N 日
     if day not in wf:
@@ -387,7 +390,7 @@ def _build(platform: str, day: str, root: Path | None = None, trail_days: int | 
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "probability": {"source": "model_probability.walk_forward（只用之前賽日 fit）",
                         "available": day in wf, "params": wf.get(day)},
-        "reconciliation": _reconcile(recon, races, day, join_missing, no_snapshot),
+        "reconciliation": _reconcile(recon, races, day, join_missing, no_snapshot, excluded),
         "summary": _summary(today, by_race, day),
         "meetings": _meetings(platform, root, day, by_race, detail),
         "cohorts": _cohorts(rows, day, window, np.random.default_rng(seed)),
@@ -410,20 +413,26 @@ def _pair_autopsy(platform: str, day: str, root: Path | None) -> dict:
 
 
 def _reconcile(recon: list[dict], races: list[dict], day: str, join_missing: Counter | None = None,
-               no_snapshot: Counter | None = None) -> dict:
+               no_snapshot: Counter | None = None, excluded: list[dict] | None = None) -> dict:
     used = Counter(r["meeting"] for r in races if r["date"] == day)
     join_missing, no_snapshot = join_missing or Counter(), no_snapshot or Counter()
+    ineligible = defaultdict(list)
+    for e in excluded or []:
+        if e["date"] == day:
+            ineligible[e["meeting"]].append({"race": e["race"], "reason": e["reason"]})
     rows, missing, unjoined = [], 0, 0
     for rc in recon:
         n_used = used.get(rc["meeting"], 0)
         gap = rc["results_races"] - n_used
         missing += max(gap, 0)
         unjoined += join_missing.get(rc["meeting"], 0)
+        bad = ineligible.get(rc["meeting"], [])
         rows.append(dict(rc, prob_races=n_used, missing=max(gap, 0),
-                         unjoined_horses=join_missing.get(rc["meeting"], 0),
-                         reason=rc["reason"] or ("no_snapshot" if no_snapshot.get(rc["meeting"]) else None)))
+                         unjoined_horses=join_missing.get(rc["meeting"], 0), ineligible_races=bad,
+                         reason=rc["reason"] or ("no_snapshot" if no_snapshot.get(rc["meeting"]) else None)
+                         or ("ineligible:" + "、".join(sorted({b["reason"] for b in bad})) if bad else None)))
     return {"meetings": rows, "missing_races": missing, "unjoined_horses": unjoined, "ok": missing == 0 and unjoined == 0,
-            "note": "missing = 有賽果但機率／配對用唔到嘅場（冇賽前快照、斷碟、預測唔齊）；"
+            "note": "missing = 有賽果但機率／配對用唔到嘅場（冇賽前快照、斷碟、預測唔齊、唔合校準資格，後者逐場列喺 ineligible_races）；"
                     "unjoined = 有機率但搵唔到排名／tags 嘅馬（唔入低估／高估表）。機率只喺完賽馬入面計（同校準板）。"}
 
 

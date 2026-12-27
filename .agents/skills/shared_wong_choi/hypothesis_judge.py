@@ -88,7 +88,8 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
     # 假設量緊純引擎嘅偏差：混合排名開咗之後要扣返，唔可以中途換模型（機率同校準都一樣）
     races = M.engine_races([r for r in races if r.get("published_at")])
     wf = M.walk_forward(races, platform)
-    want = [r for r in races if since < r["date"] <= until and r["date"] in wf]
+    # 同校準／覆盤同一份逐場合資格清單（`M.eligible`）
+    want = [r for r in M.eligible(races, platform) if since < r["date"] <= until and r["date"] in wf]
     meetings = {r["meeting"] for r in want}
     detail = {}
     snapshots = {}

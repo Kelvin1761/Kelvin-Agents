@@ -101,6 +101,19 @@ def eligible(races: list[dict], platform: str) -> list[dict]:
     return sorted(out, key=lambda r: (r["date"], r["meeting"], r["race"]))
 
 
+def ineligible(races: list[dict], platform: str) -> list[dict]:
+    """`eligible` 剔走嘅場次（唯一合資格清單嘅補集）→ [{meeting, date, race, reason}]，俾覆盤核數另列。"""
+    kept = {id(r) for r in eligible(races, platform)}
+    out = []
+    for r in races:
+        if id(r) in kept:
+            continue
+        reason = ("before_clean_since" if platform == "au" and str(r.get("date") or "") < L.CLEAN_SINCE
+                  else "incomplete_top_three")
+        out.append({"meeting": r["meeting"], "date": r["date"], "race": r["race"], "reason": reason})
+    return out
+
+
 def fit_top3(races: list[dict], platform: str):
     """→ (a, α, γ)。冇罰則 logistic Newton（`au_logloss_ruler._fit`）。"""
     X, Y = zip(*(top3_xy(r, platform) for r in races))
