@@ -60,11 +60,29 @@ def classify(odds: dict, pick: dict) -> str:
     return "open" if sides and sides.get(pick.get("side")) else "line_moved"
 
 
+def last_copy(folder: Path, filename: str = FILE) -> Path:
+    """`check` 每次寫完正本之後先寫嘅上次結果副本（同資料夾隱藏檔，歸檔時一齊搬）。"""
+    return Path(folder) / f".{filename}.last"
+
+
 def read(folder: Path, filename: str = FILE, *, on_unavailable=None, strict: bool = False) -> dict[str, dict]:
+    """冇正本：從來未對過盤（冇副本）= 正常，回 {}；對過盤（有副本）而正本唔見咗 = 資料缺失，
+    `strict` 就 raise，否則 `on_unavailable()` 標明，再沿用副本嘅上次結果 —— 唔可以當「從來冇收盤」，
+    否則已作廢嘅注會靜靜變返計數。"""
     try:
         data = json.loads((Path(folder) / filename).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        try:
+            last = json.loads(last_copy(folder, filename).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            last = None
+        if strict:
+            raise OSError(f"availability_missing:{Path(folder) / filename}")
+        if on_unavailable:
+            on_unavailable()
+        return {tag: entry for tag, entry in last.items() if isinstance(entry, dict)} if isinstance(last, dict) else {}
     except (OSError, ValueError):
         if strict:
             raise
@@ -129,9 +147,14 @@ def check(folder: Path, picks: Iterable[dict], tags: set[str], *, now: datetime,
             newly.append({**pick, "withdrawn_at": entry["withdrawn_at"]})
         state[tag] = entry
     if state:
-        temp = folder / (filename + ".tmp")
-        temp.write_text(json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        temp.replace(folder / filename)
+        text = json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        # 先寫正本、後寫副本（都係 tmp＋atomic replace）。兩者之間中斷 = 正本已在、副本舊或冇，
+        # 下次 `read` 照讀正本、`check` 照寫返兩份，自己會好返；正本寫失敗就連副本都唔寫，
+        # 下次同之前一樣重試。只有正本之後真係唔見咗（副本在）先會被 `read` 當資料缺失。
+        for target in (folder / filename, last_copy(folder, filename)):
+            temp = target.with_name(target.name + ".tmp")
+            temp.write_text(text, encoding="utf-8")
+            temp.replace(target)
     return newly
 
 

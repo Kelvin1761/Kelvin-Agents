@@ -160,10 +160,70 @@ class AnalysisGamesBlocked(TemporaryFailure):
     (2026-10-10/11/12: ``live_analysis_has_no_prediction_snapshot``).
     """
 
-    def __init__(self, blocked: list[str], passed: list[str]) -> None:
+    def __init__(self, blocked: list[str], passed: list[str], waiting: list[str] = ()) -> None:
         self.blocked = sorted(set(blocked))
         self.passed = sorted(set(passed))
+        # orchestrator 明確話 player_markets_not_open 嘅場（其餘 blocked 係防火牆／pipeline 失敗）
+        self.waiting = sorted(set(waiting) & set(self.blocked))
         super().__init__("games_blocked:" + ",".join(self.blocked))
+
+
+def _valid_price(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    try:
+        price = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return price > 1 and price != float("inf")
+
+
+def player_markets_unopened(odds: Any, target_date: str) -> bool:
+    """單場 Sportsbet 檔係咪「抓取成功、只係球員盤未開」。
+
+    要齊：檔屬目標日、獨贏兩邊有價（證明頁面抓得到）、`two_way_capture.group_api` 係
+    "no_tabs"（Sportsbet 真係冇球員盤 tab）或 "ok"（tab 正常讀到但係空），而且兩個方向
+    （`player_props` 單邊／里程碑、`player_props_two_way`／`player_props_available_sides` 大細）
+    每個類別都係空 dict。group_api 係 "failed"／"partial"／"skipped_live"／欄位缺失、球員盤有任何球員
+    （就算一條價都解析唔到）、欄位唔係 dict、或者冇獨贏價 = 抓取／解析問題，**唔當未開盤**。
+    只用嚟喺訊息加字，唔影響任何執行狀態。
+    """
+    if not isinstance(odds, dict):
+        return False
+    dates = [value for value in (odds.get("target_analysis_date"), odds.get("event_local_date")) if value]
+    if not dates or any(value != target_date for value in dates):
+        return False
+    capture = odds.get("two_way_capture")
+    if not isinstance(capture, dict) or capture.get("group_api") not in ("no_tabs", "ok"):
+        return False
+    lines = odds.get("game_lines")
+    if not isinstance(lines, dict) or not (_valid_price(lines.get("ml_away")) and _valid_price(lines.get("ml_home"))):
+        return False
+    if "player_props" not in odds:
+        return False
+    for key in ("player_props", "player_props_two_way", "player_props_available_sides"):
+        props = odds.get(key, {})
+        if not isinstance(props, dict) or any(not isinstance(players, dict) or players for players in props.values()):
+            return False
+    return True
+
+
+def split_unopened_games(
+    folder: Path, target_date: str, blocked: Any, frozen_tags: Any,
+) -> tuple[list[str], list[str]]:
+    """→ (其餘場次, 未開盤場次)。只畀 pregame 喺失敗原因加「N 場 Sportsbet 未開球員盤」字句。
+
+    未開盤 = 該場 `Sportsbet_Odds_<tag>.json` 符合 `player_markets_unopened`，而同一日有其他場次
+    已經凍結（`frozen_tags` 非空 = 抓價同分析冇壞）。冇任何場次凍結 → 全部唔標。
+    呼叫者要自己先篩走 orchestrator 冇講 waiting 嘅場（防火牆／管線失敗）。
+    結果唔改任何狀態：partial／temporary_failure、退出碼、21:45 補跑、Bet Return 全部照舊。
+    """
+    blocked = sorted(set(blocked))
+    if not set(frozen_tags or ()) - set(blocked):
+        return blocked, []
+    unopened = [tag for tag in blocked
+                if player_markets_unopened(_read_json(folder / f"Sportsbet_Odds_{tag}.json", None), target_date)]
+    return [tag for tag in blocked if tag not in unopened], unopened
 
 
 def blocked_games_result(result: subprocess.CompletedProcess[str]) -> dict[str, Any] | None:
@@ -1524,7 +1584,7 @@ def _run_orchestrator_refresh(
         raise PlayerMarketsWaiting(sorted(waiting))
     blocked.update(waiting)
     if blocked:
-        raise AnalysisGamesBlocked(sorted(blocked), sorted(passed - blocked))
+        raise AnalysisGamesBlocked(sorted(blocked), sorted(passed - blocked), sorted(waiting))
 
 
 def _freeze_partial_snapshot(
@@ -1756,9 +1816,7 @@ def _captured_before_tipoff(odds_path: Path, starts_at: datetime, check_now: dat
 
 
 def _require_featured_availability(tracking):
-    if any(str(w).startswith('publication_read_warning:') and str(w).endswith(':availability')
-           for w in tracking.get('warnings') or []):
-        raise OSError('featured availability state unavailable')
+    nba_combo_roi.require_featured_availability(tracking)   # 同 post_review_sports.recover_nba_day 共用
 
 
 def _check_featured_availability(
@@ -2101,9 +2159,20 @@ def run_pregame(
                 _record_featured_shadow(target_date, folder, partial, log)
             # Still a failure: no dashboard, and the next run retries the
             # blocked games.  The message is stable so Telegram dedupes it.
+            # 只加字：orchestrator 講 waiting、檔案核實真係冇球員盤（group_api no_tabs／ok 而兩個方向都空）
+            # 嘅場，喺原因後面寫明「N 場 Sportsbet 未開球員盤：…」。狀態照舊 temporary_failure（exit 75），
+            # 21:00 slot 唔會變 succeeded，21:45 補跑同 Bet Return 照舊。
+            note = ""
+            if partial is not None:
+                waiting = [tag for tag in blocked.blocked if tag in blocked.waiting]
+                _, unopened = split_unopened_games(
+                    folder, target_date, waiting, snapshot_manifest(partial).get("game_tags"))
+                if unopened:
+                    note = f"；{len(unopened)} 場 Sportsbet 未開球員盤：{','.join(unopened)}"
             raise TemporaryFailure(
                 f"games_blocked:{','.join(blocked.blocked)}"
                 + (":partial_snapshot_frozen" if partial else ":nothing_frozen")
+                + note
             ) from blocked
         protected_after = _artifact_hashes(folder, protected_tags)
         if protected_after != protected_before:

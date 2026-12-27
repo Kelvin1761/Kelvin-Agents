@@ -230,7 +230,10 @@ def bet_tracking_lines(tracking: Mapping[str, Any], target_date: str) -> list[st
 
 
 def require_board_coverage(tracking: Mapping[str, Any], day: str) -> None:
-    """Do not turn a missing publication or settlement into a day of zero bets."""
+    """Do not turn a missing publication or settlement into a day of zero bets.
+
+    收盤作廢檔（`publication_read_warning:<日>:availability`）唔喺度判：要另外叫
+    `require_featured_availability`（postgame 同 `post_review_sports.recover_nba_day` 都叫）。"""
     if (tracking.get("target_date") is not None or tracking.get("status") != "valid"
             or not isinstance(tracking.get("records"), list)
             or not isinstance(tracking.get("featured_records"), list)
@@ -238,6 +241,18 @@ def require_board_coverage(tracking: Mapping[str, Any], day: str) -> None:
             or any(str(w).split(":", 1)[0] in {"settlement_unavailable", "publication_unavailable"}
                    for w in (tracking.get("warnings") or []))):
         raise ValueError("NBA tracking coverage incomplete, preserve ROI board")
+
+
+def require_featured_availability(tracking: Mapping[str, Any], day: str | None = None) -> None:
+    """收盤作廢檔讀唔到，或者對過盤但檔唔見咗：已作廢嘅精選會靜靜變返計數，唔准照寫，保留上次結果。
+
+    `day` 有值 = 只睇嗰日（單日覆盤，唔畀無關舊日拖冧）；`None` = 全部歷史（寫累計板用）。"""
+    def hit(warning: str) -> bool:
+        if not (warning.startswith("publication_read_warning:") and warning.endswith(":availability")):
+            return False
+        return day is None or warning == f"publication_read_warning:{day}:availability"
+    if any(hit(str(w)) for w in tracking.get("warnings") or []):
+        raise OSError("featured availability state unavailable")
 
 
 def tracking_days(tracking: Mapping[str, Any]) -> dict[str, dict]:

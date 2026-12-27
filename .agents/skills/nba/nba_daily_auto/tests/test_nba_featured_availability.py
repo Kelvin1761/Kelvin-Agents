@@ -194,6 +194,90 @@ def test_malformed_entry_reports_unavailable_and_does_not_overwrite(tmp_path):
     assert json.loads(path.read_text()) == {'GSW_NOP': 'corrupt'}
 
 
+def test_never_checked_day_is_normal_not_missing(tmp_path):
+    """從來未對過盤（冇正本、冇副本）= 正常，唔准誤報。"""
+    failures = []
+    assert fa.read(tmp_path, on_unavailable=lambda: failures.append(True)) == {}
+    assert fa.withdrawn([tmp_path], strict=True) == {}
+    assert not failures
+    assert fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T1) == []       # 冇 odds 檔：唔寫任何嘢
+    assert not (tmp_path / fa.FILE).exists() and not fa.last_copy(tmp_path).exists()
+
+
+@pytest.mark.parametrize("filename", [fa.FILE, "Featured_Availability_Legacy.json",
+                                      "Featured_Shadow_Availability_v2_card.json"])
+def test_lost_file_after_check_is_flagged_and_keeps_last_result(tmp_path, filename):
+    _odds(tmp_path, {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}})
+    assert fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T1, filename=filename)
+    copy = fa.last_copy(tmp_path, filename)
+    assert copy.read_bytes() == (tmp_path / filename).read_bytes()
+    (tmp_path / filename).unlink()                                        # 正本唔見咗，副本證明應該有
+    failures = []
+    kept = fa.withdrawn([tmp_path], filename=filename, on_unavailable=lambda: failures.append(True))
+    assert failures == [True]
+    assert kept["GSW_NOP"]["withdrawn_at"] == T1.isoformat()               # 上次結果照用，唔變返計數
+    with pytest.raises(OSError, match="availability_missing"):
+        fa.withdrawn([tmp_path], filename=filename, strict=True)          # 影子結算：停低，唔寫新結果
+    with pytest.raises(OSError, match="availability_unavailable"):
+        fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T2, filename=filename)  # 唔准由零重寫，抹走作廢
+    assert not (tmp_path / filename).exists()
+    assert json.loads(copy.read_text())["GSW_NOP"]["withdrawn_at"] == T1.isoformat()
+
+
+@pytest.mark.parametrize("fail_on", ["main", "last"])
+def test_interrupted_write_self_heals_next_check(tmp_path, monkeypatch, fail_on):
+    """先寫正本、後寫副本：任何一步中斷，下次 check 都照常寫返，唔會鎖死。"""
+    _odds(tmp_path, {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}})
+    main, copy = tmp_path / fa.FILE, fa.last_copy(tmp_path)
+    target = main if fail_on == "main" else copy
+    replace = Path.replace
+    def interrupted(self, dest):
+        if Path(dest) == target:
+            raise OSError("killed mid-write")
+        return replace(self, dest)
+    monkeypatch.setattr(Path, "replace", interrupted)
+    with pytest.raises(OSError, match="killed"):
+        fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T1)
+    monkeypatch.setattr(Path, "replace", replace)
+    assert not copy.exists()                                              # 副本永遠唔會早過正本
+    assert main.exists() == (fail_on == "last")
+    failures = []
+    assert fa.read(tmp_path, on_unavailable=lambda: failures.append(True)) is not None and not failures
+    fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T2)                       # 下次照常，唔拋 availability_unavailable
+    assert main.read_bytes() == copy.read_bytes()
+    assert fa.withdrawn([tmp_path], strict=True)["GSW_NOP"]["withdrawn_at"] == (
+        T1 if fail_on == "last" else T2).isoformat()
+
+
+def test_lost_file_keeps_void_in_tracking_settlement(tmp_path, monkeypatch):
+    sys.path.insert(0, str(HERE.parents[3] / 'Horse_Racing_Dashboard' / 'backend'))
+    from services import nba_tracking
+    _odds(tmp_path, {"Zion Williamson": {"4.5": {"over": "1.9", "under": "1.9"}}})
+    pick = {**PICK, 'edge': 0.1}
+    assert fa.check(tmp_path, [pick], {"GSW_NOP"}, now=T1)
+    (tmp_path / fa.FILE).unlink()
+    monkeypatch.setattr(nba_tracking, '_daily_top', lambda picks: picks)
+    warnings = []
+    rows = nba_tracking._featured_records(
+        '2026-12-26', [(pick, 'GSW_NOP', tmp_path / 'report', {}, '')],
+        {('GSW_NOP', 'Herbert Jones', 'ast'): {'actual': 0}}, [tmp_path],
+        on_unavailable=lambda: warnings.append(True))
+    assert warnings == [True]
+    assert rows[0]['state'] == 'void' and rows[0]['void_reason'] == 'market_withdrawn'
+
+
+def test_missing_availability_blocks_roi_and_review_gate():
+    import nba_combo_roi
+    nba_combo_roi.require_featured_availability({'warnings': ['settlement_file_missing:2026-12-26']})
+    with pytest.raises(OSError, match='featured availability'):
+        nba_combo_roi.require_featured_availability(
+            {'warnings': ['publication_read_warning:2026-12-26:availability']})
+    old = {'warnings': ['publication_read_warning:2026-11-02:availability']}
+    nba_combo_roi.require_featured_availability(old, '2026-12-26')        # 單日：舊日異常唔拖冧
+    with pytest.raises(OSError, match='featured availability'):
+        nba_combo_roi.require_featured_availability(old)                  # 全歷史（累計板）
+
+
 def test_mixed_corrupt_entries_preserve_confirmed_void_in_settlement(tmp_path, monkeypatch):
     sys.path.insert(0, str(HERE.parents[3] / 'Horse_Racing_Dashboard' / 'backend'))
     from services import nba_tracking

@@ -140,8 +140,10 @@ def _leg_key(game, player, market, line, side) -> tuple:
     return (str(game or ""), str(player or "").strip(), str(market or ""), line, str(side or "over"))
 
 
-def _nba_tracking(exporter=None) -> dict:
-    """Keep both cards on one export. Tests must explicitly supply their source."""
+def _nba_tracking(exporter=None, *, day: str | None = None) -> dict:
+    """Keep both cards on one export. Tests must explicitly supply their source.
+
+    `day`：單日覆盤只查嗰日嘅收盤作廢檔；`None` 先查全部歷史（只有 `recover_nba_day` 寫累計板用）。"""
     if exporter is None:
         if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
             return {"records": [], "featured_records": []}
@@ -155,15 +157,21 @@ def _nba_tracking(exporter=None) -> dict:
     if not isinstance(data, dict) or any(not isinstance(data.get(key), list)
                                          for key in ("records", "featured_records")):
         raise ValueError("invalid NBA tracking export")
+    # 收盤作廢檔讀唔到／對過盤但檔唔見咗：已作廢嘅精選會變返計數。同 postgame ROI 板一樣唔照計，
+    # 停低保留上次輸出（唔寫新檔）。單日覆盤只睇當日，無關舊日異常唔拖冧；--recover-nba 寫累計板查全部。
+    if str(NBA_AUTO) not in sys.path:
+        sys.path.insert(0, str(NBA_AUTO))
+    import nba_combo_roi
+    nba_combo_roi.require_featured_availability(data, day)
     return data
 
 
 def nba_featured(day: str) -> list[dict]:
-    return [r for r in _nba_tracking()["featured_records"] if r.get("day") == day]
+    return [r for r in _nba_tracking(day=day)["featured_records"] if r.get("day") == day]
 
 
-def nba_sgm_records() -> list[dict]:
-    return list(_nba_tracking()["records"])
+def nba_sgm_records(day: str | None = None) -> list[dict]:
+    return list(_nba_tracking(day=day)["records"])
 
 
 _SGM_CODE_ALIASES = {
@@ -511,7 +519,7 @@ def nba_review(day: str, trail: int = TRAIL_DAYS, root: Path | None = None, sgm_
         records = list(tracking.get("records") or [])
         feats = [r for r in tracking.get("featured_records") or [] if r.get("day") == day]
     else:
-        records = list(sgm_loader()) if sgm_loader is not None else nba_sgm_records()
+        records = list(sgm_loader()) if sgm_loader is not None else nba_sgm_records(day)
         feats = nba_featured(day)
     sgm_leg_keys = set()
     for rec in records:
@@ -960,7 +968,7 @@ def build(domain: str, day: str, trail: int = TRAIL_DAYS, *, nba_exporter=None) 
     if domain == "nba":
         # One immutable view of the two cards. An export scans historical
         # publications, CLV and the market ledger and used to run twice.
-        return nba_review(day, trail, tracking=_nba_tracking(nba_exporter))
+        return nba_review(day, trail, tracking=_nba_tracking(nba_exporter, day=day))
     return tennis_review(day, trail)
 
 
@@ -986,7 +994,7 @@ def recover_nba_day(day: str, *, exporter=None) -> None:
 
     out = PR.output_dir("nba")
     js, md = out / f"{day}.json", out / f"{day}.md"
-    card = _nba_tracking(exporter)
+    card = _nba_tracking(exporter)   # 寫累計板：全部歷史都要對得上收盤作廢檔
     nba_combo_roi.require_board_coverage(card, day)
     settled = {"won", "lost", "void"}
     today = [r for r in card["records"] if r.get("day") == day]

@@ -190,15 +190,19 @@ def _raw_evidence(day):
                 errors.append('invalid results brief')
     else:
         errors.append('results brief missing')
+    # 同 nba_tracking 用同一個 `nba_featured_availability.read()`：從未對過盤 = {}；
+    # 讀唔到／壞條目／對過盤但正本唔見咗（.last 在）= 記 error，唔可以當冇收盤。
+    auto = Path(__file__).resolve().parents[2] / 'nba_daily_auto'
+    if str(auto) not in sys.path:
+        sys.path.insert(0, str(auto))
+    import nba_featured_availability
     for folder in folders:
-        path = folder / 'Featured_Availability.json'
-        if path.is_file():
-            try:
-                for tag, entry in json.loads(path.read_text()).items():
-                    if isinstance(entry, dict):
-                        availability.append({**entry, 'game_tag': tag})
-            except (OSError, ValueError, AttributeError):
-                errors.append(f'invalid availability: {path}')
+        path = folder / nba_featured_availability.FILE
+        def unavailable(path=path):
+            errors.append(f'invalid availability: {path}')
+        for tag, entry in nba_featured_availability.read(folder, on_unavailable=unavailable).items():
+            if isinstance(entry, dict):
+                availability.append({**entry, 'game_tag': tag})
     # Independent checks use raw source snapshots only, never ledger decisions.
     versions, observed_versions = {}, {}
     if raw is not None and not errors:

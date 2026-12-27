@@ -71,6 +71,16 @@ overwrite them. Moneyline-only data is not a complete player-prop analysis:
 `player_markets_not_open` exits 75 and produces no report or snapshot. Scheduled
 pregame refreshes retry live extraction; missing markets are not fabricated.
 
+未開盤**只係字句，唔改任何狀態**：有場卡住、其他場凍結咗 partial snapshot 時，run_pregame 照舊
+`temporary_failure`（exit 75）、health 照舊 `partial_prediction`（exit 1）。21:00 slot 唔會變 `succeeded`，
+所以 21:45 補跑、Bet Return 照舊。唯一分別係 pregame 失敗原因後面會加
+`；N 場 Sportsbet 未開球員盤：MIL_ORL,…`，只列同時符合以下條件嘅場（`split_unopened_games`／`player_markets_unopened`）：
+orchestrator 報 `player_markets_not_open`（waiting）、Sportsbet 檔屬目標日、獨贏兩邊有價、
+`two_way_capture.group_api` 係 `no_tabs` 或 `ok`、`player_props`／`player_props_two_way`／`player_props_available_sides`
+每個類別都係空。`group_api` 係 `failed`／`partial`／`skipped_live`／缺欄位、防火牆擋（冇 waiting）、
+球員盤有內容但解析唔到、冇其他場凍結，一律唔標。health 嘅 manifest 冇 waiting 資料，所以 health 唔標未開盤。
+Bet Return 照舊要完整 production snapshot（一日只凍結一張，partial 凍結會永久剔走遲開盤嘅場，即係改揀注）。
+
 ## Market evaluation ledger（forward-only，模型 vs 市場）
 
 NBA 由來冇同市場比過。`nba_market_ledger.py` 只做記錄同結算，**唔改任何預測、選腿或 SGM**。
