@@ -137,7 +137,7 @@ def test_foreign_failure_restores_snapshot_and_skips_build(tmp_path):
 
 
 def test_foreign_neutral_distance_keeps_verdict(tmp_path):
-    from hkjc_racing_engine import foreign_shadow
+    from hkjc_racing_engine import foreign_scored, foreign_shadow   # 入分開關開住時嘅路徑
     path, logic = fixture(tmp_path)
     logic['horses']['1']['horse_code'] = 'J801'
     def assess(horses, *args, **kwargs):
@@ -147,7 +147,49 @@ def test_foreign_neutral_distance_keeps_verdict(tmp_path):
         a['distance_suitability_adjustment']['raw_adjustment'] = 0
         a['matrix_scores']['distance_fit'] = 60
     with patch.object(auto, '_get_profile_scraper', return_value=None), \
+            patch.object(foreign_scored, 'FOREIGN_SCORE_LIVE', True), \
             patch.object(foreign_shadow, 'apply', side_effect=assess):
         result = auto.HKJCAutoOrchestrator(path).score_logic_data(path, logic)
     assert result is not None and result['python_auto_verdict']
     assert result['horses']['1']['python_auto']['matrix_scores']['distance_fit'] == 60
+
+
+def test_foreign_paper_never_changes_official_result(tmp_path, capsys):
+    """D20：正式分 = 完全唔做 apply_live；紙上記錄齊；紙上失敗只係冇記錄。"""
+    from hkjc_racing_engine import foreign_scored
+    path, logic = fixture(tmp_path)
+    logic['horses']['1']['horse_code'] = 'J801'
+    runner = auto.HKJCAutoOrchestrator(path)
+    assert foreign_scored.FOREIGN_SCORE_LIVE is False
+    def official(result):
+        return {n: {k: v for k, v in h['python_auto'].items() if k != 'summary'} for n, h in result['horses'].items()}
+    with patch.object(auto, '_get_profile_scraper', return_value=None):
+        result = runner.score_logic_data(path, logic)
+        with patch.object(foreign_scored, 'apply_live', side_effect=RuntimeError('paper boom')):
+            failed = runner.score_logic_data(path, {**logic, 'foreign_scored': {'horses': {'stale': {}}}})
+    assert official(result) == official(failed)
+    assert result['python_auto_verdict'] == failed['python_auto_verdict']
+    assert 'foreign_scored' not in failed and 'paper boom' in capsys.readouterr().out
+    row = result['foreign_scored']['horses']['1']
+    assert result['foreign_scored']['paper_only'] is True
+    assert row['official_rank'] == result['horses']['1']['python_auto']['rank']
+    assert row['neutral_rank'] and row['paper_rank']
+    assert not any('foreign_live' in h['python_auto'] or '_foreign_neutral_raw' in h['python_auto']
+                   for h in result['horses'].values())
+
+
+def test_foreign_experiment_does_not_claim_stale_blend_is_recomputed():
+    from hkjc_racing_engine import model_blend
+    from pathlib import Path
+
+    raw = {'1': 70., '2': 69., '3': 68.}
+    neutral = {**raw, '1': 60.}
+    prob = {'1': .4, '2': .3, '3': .2}
+    old_delta = model_blend.deltas(raw, prob, model_blend.frozen())
+    new_delta = model_blend.deltas(neutral, prob, model_blend.frozen())
+    order = lambda delta: sorted(neutral, key=lambda k: -(neutral[k] + delta[k]))
+    assert order(old_delta) != order(new_delta)
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'AGENTS.md').is_file())
+    report = (root / 'docs/experiments/EXP-20261227-06-hkjc-foreign-forward-52.md').read_text()
+    assert '+0.83 [+0.12, +1.77]' in report and '重砌現役六場正式混合加減' in report
+    assert '+1.96 [+1.11, +2.72]' not in report

@@ -86,9 +86,10 @@ FORWARD_TESTS: tuple[ForwardTest, ...] = (
                 decided="2026-12-23 Kelvin 停 forward：歷史 dev 已 REJECT（EXP-20261214-02）（EXP-20261223-06）", action="配對 Δlog-loss 同場內 AUC；結果由 Kelvin 決定"),
     # 2026-12-12（Kelvin）：改為「海外往績逐維度入分、唔當初出馬」；12-11 嘅舊版（一個評估分填中性格）唔再混埋計。
     ForwardTest("foreign_scored", "外隊馬海外往績逐維度入分 vs 中性做法", "foreign_scored", "foreign_starts", 40,
-                since="2026-12-13", action="夠 40 匹次後人手評估（逐維度 vs 中性名次對實際名次）；唔自動改模型"),
-    ForwardTest("foreign_hk_standard", "外隊馬香港標準計法（試上線）vs 舊換算 vs 全中性", "EXP-20261214-04", "foreign_hk_standard", 60,
-                since="2026-12-15", action="Spearman 低過舊版超過 0.05，或 Gold／Good 低過舊版 → 建議撤回（等 Kelvin 決定）；否則保留試上線"),
+                since="2026-12-13", action="夠 40 匹次後人手評估（逐維度 vs 中性名次對實際名次）；唔自動改模型",
+                decided="2026-12-27 Kelvin 批准退返中性（D20，EXP-20261227-06）：52 匹，照正式流程重計名次平均差多 0.83 位 [+0.12, +1.77]；正式分停用，紙上續記"),
+    ForwardTest("foreign_hk_standard", "外隊馬香港標準計法（紙上）vs 舊換算 vs 全中性", "EXP-20261214-04", "foreign_hk_standard", 60,
+                since="2026-12-15", action="Spearman 低過舊版超過 0.05，或 Gold／Good 低過舊版 → 建議撤回（等 Kelvin 決定）；否則保留紙上記錄（12-27 D20 起正式分用中性；判決字眼「保留試上線」即係保留紙上）"),
     # 同程全場 300 場；分級賽約 6%、泥地約 10%，各用 1000 場累積足夠目標場次。
     ForwardTest("samedist_figure_shadow", "同程表現數字（shadow）", "EXP-20261124-05", "harness_ab", 300,
                 since="2026-11-26", arm="docs/experiments/patches/hkjc_arm_samedist_figure_shadow.py",
@@ -523,9 +524,14 @@ def _foreign_standard_races(root: Path, since: str):
                              or pos.startswith(('WV', 'WX'))}
                 # A missing result must not silently remove a pre-race runner.
                 starters = (set(horses) | set(results)) - withdrawn
+                scored = logic.get('foreign_scored') or {}
+                paper = scored.get('horses') or {}   # D20 起旗喺紙上記錄；之前喺正式馬匹
                 eligible = {str(n) for n, h in horses.items() if str(n) in positions and isinstance(h, dict)
-                            and ((h.get('python_auto') or {}).get('foreign_live') or {}).get('hk_standard') is True}
-                arm_scores = (logic.get('foreign_scored') or {}).get('arm_scores')
+                            and (((h.get('python_auto') or {}).get('foreign_live') or {}).get('hk_standard') is True
+                                 or (paper.get(str(n)) or {}).get('hk_standard') is True)}
+                arm_scores = scored.get('arm_scores')
+                if scored.get('paper_only') and isinstance(arm_scores, dict):
+                    arm_scores = {**arm_scores, 'paper_only': True}
                 # Older snapshots without complete captured scores cannot be paired.
                 if eligible and isinstance(arm_scores, dict) and all(
                     isinstance(arm_scores.get(arm), dict) and starters <= arm_scores[arm].keys()
@@ -577,7 +583,8 @@ def _foreign_standard_evaluate(root: Path, since: str):
                 # 三臂係混合前嘅引擎分；正式分要扣返新模型混合先可以對（各步四捨五入 4 位）
                 auto = horses[n]['python_auto']
                 live_raw = float(auto['ability_score_raw']) - float(auto.get('model_blend_delta') or 0)
-                if not math.isfinite(live_raw) or abs(field[n]['new'] - live_raw) > 2e-4:
+                # 紙上版「新」臂本身就唔係正式分，冇得對；其他照對
+                if not math.isfinite(live_raw) or (not arm_scores.get('paper_only') and abs(field[n]['new'] - live_raw) > 2e-4):
                     raise ValueError('live score changed after arm capture')
             top = [n for n, pos in positions.items() if pos <= 3]
             if len(top) < 3:

@@ -31,7 +31,6 @@ def test_paper_replacement_and_official_unchanged():
     assert arm['horses']['2']['arm_raw'] == 59
     assert arm['horses']['2']['replaced_dimensions'] == []
     assert '3' not in arm['horses']
-    assert tags._foreign_tag(logic['horses']['1'], arm['horses']['1'])[0]['why'].endswith('試計分第 1 名（正式第 2 名）')
 
 
 def test_replay_identity_matches_name_and_day(tmp_path):
@@ -96,12 +95,8 @@ def test_live_bad_dimension_score_is_ignored():
     assert 'foreign_live' not in horses['2']['python_auto']
 
 
-def test_no_replaced_dimensions_tag_explains_neutral():
+def test_centred_distance_fit_can_be_replaced():
     h = horse('J801', 60, 1, {'distance_fit': 60}, 80)
-    arm = {'neutral_rank': 1, 'official_rank': 1, 'score': 80, 'replaced_dimensions': []}
-    tag = tags._foreign_tag(h, arm)[0]
-    assert tag['label'] == '外隊馬評估（未入分）'
-    assert '冇中性維度可換' in tag['why']
     # 2026-12-12 起同程表現（centred）都可以用海外同程往績補（Kelvin：唔再當初出馬）。
     foreign_scored.apply_live({'1': h})
     assert h['python_auto']['matrix_scores']['distance_fit'] == 80
@@ -1032,14 +1027,30 @@ def test_history_unverified_zero_start_pp_is_not_hk_standard_eligible():
     assert foreign_scored.is_hk_standard_eligible(dict(base, _data={'career_tag': 'HISTORY_UNVERIFIED'})) is False
 
 
-def test_hk_standard_pp_tag_explains_trial_and_is_scored():
-    from hkjc_racing_engine.tags import _foreign_tag
-    horse = {'foreign_assessment': {'import_category': 'PP', 'dimensions': {
-        'stability': {'score': 70, 'text': '香港標準計法（海外近3仗）'}}},
-        'python_auto': {'foreign_live': {'hk_standard': True, 'switched_from_debut': True}}}
-    arm = {'neutral_rank': 3, 'official_rank': 2, 'replaced_dimensions': ['stability']}
-    tag = _foreign_tag(horse, arm)[0]
-    assert tag['scored'] is True
-    assert '試上線・forward 監察中' in tag['label']
-    assert '海外近3仗' in tag['why']
-    assert '段速中性、賽績線用級別' in tag['why']
+def test_paper_leaves_official_untouched_and_records_both_ranks(monkeypatch):
+    from hkjc_racing_engine import barrier_trial
+    horses = {'1': horse('J801', 60.0, 3, {'stability': 60.0}, 80),
+              '2': horse('J101', 61.0, 1, {'stability': 60.0}, None)}
+    before = copy.deepcopy(horses)
+    # 試閘分喺名次記低之後先加：唔可以影響 neutral_rank／paper_rank
+    monkeypatch.setattr(barrier_trial, 'apply', lambda hs, rc: hs['2']['python_auto'].update(
+        ability_score_raw=1.0, _foreign_neutral_raw=1.0))
+    out = foreign_scored.paper(horses, {})
+    assert horses == before
+    assert out['paper_only'] is True and set(out['horses']) == {'1'}
+    row = out['horses']['1']
+    assert (row['neutral_rank'], row['paper_rank']) == (2, 1)
+    assert row['replaced_dimensions'] == ['stability'] and row['score'] == 80
+
+
+def test_paper_hk_standard_record_and_full_field_arms(monkeypatch):
+    from hkjc_racing_engine import barrier_trial
+    monkeypatch.setattr(barrier_trial, 'apply', lambda *_: 0)
+    pp = horse('M186', 60.0, 1, {'stability': 60.0, 'distance_fit': 60.0, 'form_line': 60.0, 'sectional': 60.0}, 80)
+    pp['foreign_assessment'].update(import_category='PP', race_date='2026-12-13', race_distance='1200m', formsheet_rows=[
+        {'date': '2026-10-01', 'finish_position': 1, 'runners': 10, 'distance': 1200, 'rank': '1/10'}])
+    out = foreign_scored.paper({'1': pp, '2': horse('J101', 61.0, 2, {'stability': 60.0}, None)}, {})
+    row = out['horses']['1']
+    assert row['hk_standard'] is True and row['shadow_old'] and row['shadow_neutral']
+    assert all(set(out['arm_scores'][arm]) == {'1', '2'} for arm in ('new', 'old', 'neutral'))
+    assert 'foreign_live' not in pp['python_auto']

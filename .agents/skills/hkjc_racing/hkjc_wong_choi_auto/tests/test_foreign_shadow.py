@@ -109,7 +109,6 @@ def test_real_pdf_ratings_and_shared_mapping():
     a = foreign_shadow.assess(h, 120, {}, '2026-12-13')
     assert a['performance_rating'] == 116
     assert a['components']['performance_rating'] == a['components']['rating'] == foreign_shadow.rating_score(116, 120)
-    assert '116 →' in tags._foreign_tag(dict(h, horse_code='M901'))[0]['why']
 
 
 def test_no_performance_and_same_class_preserves_old_score():

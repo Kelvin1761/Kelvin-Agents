@@ -94,8 +94,10 @@ def test_foreign_scored_counts_only_finished_recorded_visitors(tmp_path, monkeyp
     (meeting / 'Race_1_Logic.json').write_text(json.dumps({'foreign_scored': {
         'horses': {'3': {}}}}))
     monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (snapshot, {}))
+    from dataclasses import replace
     test = _test('foreign_scored')
-    assert test.minimum == 40
+    assert test.minimum == 40 and 'D20' in test.decided   # 已判：總板顯示已判，計數函數照舊
+    test = replace(test, decided='')
     assert tracker.progress(test, root=tmp_path, ledger={}, state={})['count'] == 1
     def invalid_snapshot(_):
         raise RuntimeError('hash mismatch')
@@ -1056,6 +1058,30 @@ def test_foreign_standard_count_snapshot_and_three_arm_verdict(tmp_path, monkeyp
     write()
     assert tracker._foreign_standard_count(tmp_path, test.since) == 0
     assert 'error' in tracker._foreign_standard_evaluate(tmp_path, test.since)
+
+
+def test_foreign_standard_reads_paper_snapshot(tmp_path, monkeypatch):
+    """D20：旗喺 foreign_scored.horses；正式分係中性，唔可以當「live score changed」。"""
+    meeting = tmp_path / '2026-12-30_ShaTin'
+    meeting.mkdir()
+    (meeting / '全日賽果.json').write_text(json.dumps({'1': {'results': [
+        {'horse_no': str(i), 'pos': str(i)} for i in range(1, 6)]}}))
+    arms = {arm: {str(i): 100 - i for i in range(1, 6)} for arm in ('new', 'old', 'neutral')}
+    logic = {'horses': {str(i): {'python_auto': {'ability_score_raw': 50 + i}} for i in range(1, 6)},
+             'foreign_scored': {'paper_only': True, 'arm_scores': arms,
+                                'horses': {'1': {'hk_standard': True}, '2': {'hk_standard': True}, '3': {}}}}
+    file = meeting / 'Race_1_Logic.json'
+    file.write_text(json.dumps(logic))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'hkjc_wong_choi_auto' / 'scripts'))
+    import hkjc_shadow_monitor
+    monkeypatch.setattr(hkjc_shadow_monitor, '_prerace_snapshot', lambda _: (meeting, {}))
+    test = _test('foreign_hk_standard')
+    assert tracker._foreign_standard_count(tmp_path, test.since) == 2
+    result = tracker._foreign_standard_evaluate(tmp_path, test.since)
+    assert 'error' not in result and result['metrics']['new']['gold'] == 1
+    del logic['foreign_scored']['paper_only']
+    file.write_text(json.dumps(logic))
+    assert 'live score changed' in tracker._foreign_standard_evaluate(tmp_path, test.since)['error']
 
 
 def test_foreign_error_retries_and_legacy_error_is_unfrozen(tmp_path, monkeypatch):
