@@ -368,10 +368,7 @@ def settle(meeting_dir: Path, results_path: Path, snapshot_dir: Path) -> dict:
     results = load_results(results_path)
     snapshots = []
     for path in sorted(snapshot_dir.glob("reverse_bias_after_R*.json")):
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        payload = json.loads(path.read_text(encoding="utf-8"))
         if payload.get("contract_version") != CONTRACT_VERSION:
             continue
         completed = max(payload.get("completed_prefix") or [0])
@@ -421,10 +418,7 @@ def settle(meeting_dir: Path, results_path: Path, snapshot_dir: Path) -> dict:
 
 def update_ledger(ledger_path: Path, meeting_report: dict) -> dict:
     if ledger_path.exists():
-        try:
-            ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            ledger = {}
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
     else:
         ledger = {}
     ledger.setdefault("schema_version", 1)

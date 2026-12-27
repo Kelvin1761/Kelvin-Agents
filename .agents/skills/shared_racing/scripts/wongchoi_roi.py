@@ -372,6 +372,7 @@ def known_days(domain: str, path: Path | None = None) -> set[str]:
 CORRECTIONS_PATH = HERE.parent / "resources" / "roi_corrections.json"
 CORRECTIONS_SCHEMA = "roi-corrections/v1"
 _CORRECTION_TOTALS = {"A": (11, 4, -1.41), "B": (3, 0, -3.0)}
+_C_CORRECTION_TOTAL = (6, 3.5971)
 _CORRECTION_KEYS = ("domain", "group", "date", "venue", "race", "horse", "reason",
                     "d_bets", "d_hits", "d_stake", "d_pnl", "evidence")
 
@@ -403,7 +404,7 @@ def load_corrections(path: Path | None = None) -> list[dict]:
         if item["domain"] != "au":
             raise ValueError(f"{where}：未知旺財 {item['domain']}")
         _date(item["date"], "correction date")
-        if item["group"] not in ("A", "B"):
+        if item["group"] not in ("A", "B", "C"):
             raise ValueError(f"{where}：組別無效")
         if (not all(isinstance(item[k], str) and item[k].strip() for k in ("group", "venue", "horse", "reason", "evidence"))
                 or isinstance(item["race"], bool) or not isinstance(item["race"], int)):
@@ -414,7 +415,11 @@ def load_corrections(path: Path | None = None) -> list[dict]:
             if isinstance(item[k], bool) or not isinstance(item[k], (int, float)) or not math.isfinite(item[k]) \
                     or (k in ("d_bets", "d_hits") and not isinstance(item[k], int)):
                 raise ValueError(f"{where}：{k} 無效")
-        if (item["d_bets"] != 1 or item["d_stake"] != 1 or item["d_hits"] not in (0, 1)
+        if item["group"] == "C":
+            if (item["d_bets"] != 0 or item["d_stake"] != 0 or item["d_hits"] != 0
+                    or item["d_pnl"] <= 0):
+                raise ValueError(f"{where}：更正數字無效")
+        elif (item["d_bets"] != 1 or item["d_stake"] != 1 or item["d_hits"] not in (0, 1)
                 or (item["d_hits"] == 0 and item["d_pnl"] != -1)
                 or (item["d_hits"] == 1 and item["d_pnl"] < 0.25)
                 or (item["group"] == "B" and item["d_hits"] != 0)):
@@ -425,6 +430,9 @@ def load_corrections(path: Path | None = None) -> list[dict]:
         seen.add(key)
         out.append(dict(item))
     if out:
+        c_rows = [item for item in out if item["group"] == "C"]
+        if c_rows and ((len(c_rows), round(math.fsum(item["d_pnl"] for item in c_rows), 4)) != _C_CORRECTION_TOTAL):
+            raise ValueError(f"更正清單 {path}：C 組合計唔符已核實數字")
         for group, target in _CORRECTION_TOTALS.items():
             rows = [item for item in out if item["group"] == group]
             actual = (len(rows), sum(item["d_hits"] for item in rows),

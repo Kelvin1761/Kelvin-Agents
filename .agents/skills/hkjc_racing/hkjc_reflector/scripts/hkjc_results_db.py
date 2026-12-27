@@ -211,6 +211,15 @@ def install_results(target: Path, payload: dict, *, day=None, venue=None) -> boo
                 raise ValueError(f"賽果身份不符：{key}")
             race["venue"] = {"沙田": "ShaTin", "跑馬地": "HappyValley"}[venue]
     have, fresh = valid_races(old), valid_races(payload)
+    def positions(race):
+        return {str(row['horse_no']).strip(): result_position(row.get('pos')) or str(row.get('pos') or '').strip().casefold()
+                for row in race['results'] if isinstance(row, dict) and row.get('horse_no') and row.get('pos')}
+    old_by_key = {str(k): v for k, v in old.items()}
+    new_by_key = {str(k): v for k, v in payload.items()}
+    for key in have & fresh:
+        previous, current = positions(old_by_key[key]), positions(new_by_key[key])
+        if any(previous[n] != current[n] for n in previous.keys() & current.keys()):
+            raise ValueError(f"R{key} 賽果名次衝突，保留原件")
     added = {key: race for key, race in payload.items() if str(key) in fresh and str(key) not in have}
     if not added:
         if not have:

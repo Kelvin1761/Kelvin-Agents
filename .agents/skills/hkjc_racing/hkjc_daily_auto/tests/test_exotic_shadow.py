@@ -550,9 +550,10 @@ def test_optional_verifier_failure_can_only_veto_new_quotes(tmp_path, monkeypatc
     result.write_text(json.dumps(results))
     out = shadow.run_for_meeting(meeting)
     assert out["status"] == "settle_error" and out["failed_races"] == ["1"]
+    previous = path.read_bytes()
     result.write_text("{")
     assert shadow.run_for_meeting(meeting)["status"] == "settle_error"
-    assert "failed_races" not in json.loads(path.read_bytes())
+    assert path.read_bytes() == previous
 
 
 def test_declared_scratch_supersedes_stale_logic_for_prices_only(tmp_path):
@@ -701,3 +702,18 @@ def test_rejected_new_prices_identify_each_race(monkeypatch):
     for _ in range(2):
         shadow.refresh_prices(doc, [snap], datetime.fromisoformat('2026-12-16T14:50:00+08:00'), '2026-12-16')
     assert doc['rejected_new_prices'] == {'1': {'Q': 'invalid_new_price'}, '2': {'Q': 'invalid_new_price'}}
+
+
+def test_unreadable_results_preserve_existing_settlement(tmp_path):
+    import json
+    meeting = tmp_path / '2026-12-16_ShaTin'
+    meeting.mkdir()
+    path = meeting / 'HKJC_Exotic_Shadow.json'
+    make_seal(path, {'Q': [], 'QP': [], 'TRIO': []})
+    doc = json.loads(path.read_text())
+    doc['settlement'] = {'rows': [{'existing': True}]}
+    path.write_text(json.dumps(doc))
+    before = path.read_bytes()
+    (meeting / '全日賽果.json').write_text('{broken')
+    assert shadow.run_for_meeting(meeting)['status'] == 'settle_error'
+    assert path.read_bytes() == before

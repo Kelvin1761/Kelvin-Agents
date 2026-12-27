@@ -1,6 +1,6 @@
 {
   "schema": "roi-corrections/v1",
-  "note": "D23（Kelvin 已批）舊帳更正：唔改結算 code、唔改每日原帳。ROI 板累計同 dashboard Portfolio 累計 = 原帳累計 + 呢度 corrections 合計（wongchoi_roi.corrected_cumulative）。最近結算日唔加更正；日期唔喺板上嗰項唔計並警告；清單壞檔顯示原帳加警告。拎走項目即還原。只收已逐注核實嘅項目：每項 domain、group（A／B，對應 expected_totals）、date、venue、race、horse、reason、d_bets、d_hits、d_stake、d_pnl、evidence 全部要有。",
+  "note": "D23（Kelvin 已批）舊帳更正：唔改結算 code、唔改每日原帳。ROI 板累計同 dashboard Portfolio 累計 = 原帳累計 + 呢度 corrections 合計（wongchoi_roi.corrected_cumulative）。最近結算日唔加更正；日期唔喺板上嗰項唔計並警告；清單壞檔顯示原帳加警告。拎走項目即還原。只收已逐注核實嘅項目：每項 domain、group（A／B／C，對應 expected_totals）、date、venue、race、horse、reason、d_bets、d_hits、d_stake、d_pnl、evidence 全部要有。",
   "expected_totals": {
     "A": {
       "desc": "漏馬當退注，其實有跑",
@@ -13,6 +13,12 @@
       "bets": 3,
       "hits": 0,
       "pnl": -3.0
+    },
+    "C": {
+      "desc": "有跑嘅馬被當退出而扣減過重",
+      "bets": 0,
+      "hits": 0,
+      "pnl": 3.5971
     }
   },
   "corrections": [
@@ -211,6 +217,90 @@
       "d_stake": 1,
       "d_pnl": -1,
       "evidence": "賽果檔記 -4th（唔係名次）；Betfair 結算檔判 LOSER"
+    },
+    {
+      "domain": "au",
+      "group": "C",
+      "date": "2026-11-20",
+      "venue": "Gold Coast",
+      "race": 7,
+      "horse": "Blazing Harry",
+      "reason": "賽果漏咗六匹出賽馬，被誤當退出而扣減過重",
+      "d_bets": 0,
+      "d_hits": 0,
+      "d_stake": 0,
+      "d_pnl": 0.9375,
+      "evidence": "位賠 2.25；原扣 75%，九匹均有跑，正確扣 0%，差額 (2.25−1)×0.75=0.9375u。六匹漏馬往績：I Am Artie 12-04 Sunshine Coast R6、Blitzburg 12-05 Gold Coast R5、Shirvington 12-05 Doomben R10、True Amor 12-19 Eagle Farm R6、Money Team 12-26 Eagle Farm R10、Irama 12-12 Toowoomba R2，均見 Formguide 的 Gold Coast R7 2026-11-20 名次；另三匹見原賽果。"
+    },
+    {
+      "domain": "au",
+      "group": "C",
+      "date": "2026-11-22",
+      "venue": "Bunbury",
+      "race": 8,
+      "horse": "Hoya Destroyer",
+      "reason": "賽果漏咗六匹出賽馬，被誤當退出而扣減過重",
+      "d_bets": 0,
+      "d_hits": 0,
+      "d_stake": 0,
+      "d_pnl": 0.8855,
+      "evidence": "位賠 2.20，三個位；舊扣 0.7379101107，正確扣 0，差額 0.8855u。往績 Bunbury R8 2026-11-22：Articole 第5（12-09 Ascot R5）、Showlas 第8（12-02 Belmont R8）、Yamashita's Gold 第7（12-26 Pinjarra R6）、Kat Five 第9（12-17 Pinjarra R6）、Superb Vintage 第2（12-16 Ascot R8）、Caporetto 第6（12-02 Belmont R6）。"
+    },
+    {
+      "domain": "au",
+      "group": "C",
+      "date": "2026-10-02",
+      "venue": "Sunshine Coast",
+      "race": 8,
+      "horse": "Don'tcha Think",
+      "reason": "賽果漏咗一匹出賽馬，被誤當退出而扣減過重",
+      "d_bets": 0,
+      "d_hits": 0,
+      "d_stake": 0,
+      "d_pnl": 0.1733,
+      "evidence": "位賠 2.30，兩個位；舊扣 1/3.75/2 = 0.1333333333，正確扣 0，差額 0.1733u。Techna 往績 10-28 Eagle Farm R5 Formguide：Sunshine Coast R8 2026-10-02 第5／6。"
+    },
+    {
+      "domain": "au",
+      "group": "C",
+      "date": "2026-12-17",
+      "venue": "Pinjarra",
+      "race": 7,
+      "horse": "Agent Remington",
+      "reason": "賽果漏咗兩匹出賽馬，被誤當退出而扣減過重",
+      "d_bets": 0,
+      "d_hits": 0,
+      "d_stake": 0,
+      "d_pnl": 0.7991,
+      "evidence": "位賠 2.70，三個位；漏馬位賠 1.17、1.80，舊扣 (1/1.17+1/1.80)/3 = 0.4700854701，正確扣 0，差額 0.7991u。12-23 Ascot R4 Formguide 往績列 Pinjarra R7 2026-12-17：A Summer Fling 第1、Leetron 第2、Agent Remington 第3；其餘七匹見原賽果。"
+    },
+    {
+      "domain": "au",
+      "group": "C",
+      "date": "2026-10-08",
+      "venue": "Orange",
+      "race": 7,
+      "horse": "Rule Of Faith",
+      "reason": "賽果漏咗兩匹已起步馬，被誤當退出而扣減過重",
+      "d_bets": 0,
+      "d_hits": 0,
+      "d_stake": 0,
+      "d_pnl": 0.4684,
+      "evidence": "位賠 2.70、三個位；漏馬位賠 1.50、6.25，舊扣 (1/1.50+1/6.25)/3=0.2755555556，正確扣 0，差額 0.4684u。Inyun 往績 11-14 Orange R5 Formguide 記 800 米第7；Share The Joy 往績 10-15 Hawkesbury R2 Formguide 記 800 米第10；兩者均記 Orange R7 2026-10-08 非正常名次。"
+    },
+    {
+      "domain": "au",
+      "group": "C",
+      "date": "2026-12-16",
+      "venue": "Port Lincoln",
+      "race": 5,
+      "horse": "Equine Headline",
+      "reason": "賽果漏咗一匹已起步馬，被誤當退出而扣減過重",
+      "d_bets": 0,
+      "d_hits": 0,
+      "d_stake": 0,
+      "d_pnl": 0.3333,
+      "evidence": "位賠 2.88、三個位；漏馬位賠 1.88，舊扣 1/1.88/3=0.1773049645，正確扣 0，差額 0.3333u。Justica's Bonus 往績 12-28 Naracoorte R7 Formguide 記 Port Lincoln R5 2026-12-16 800 米第5、400 米第6，非正常名次。"
     }
   ],
   "unverified": [
@@ -220,7 +310,7 @@
     },
     {
       "item": "C 組扣減（約 21 注，估計合共 +7.59u）",
-      "status": "要逐注固定清單，另單跟進，唔計數"
+      "status": "已核實 Blazing Harry、Hoya Destroyer、Don'tcha Think、Agent Remington、Rule Of Faith、Equine Headline；其餘尚未完成逐注查證，證據未齊唔計數"
     },
     {
       "item": "Perfect Picture（Randwick 12-19 R4）、Next Year（Moe 12-20 R5）",

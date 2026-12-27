@@ -138,7 +138,22 @@ def test_repo_correction_list_is_valid():
         ('2026-09-21', 'Narromine', 2, 'Wootton Please', -1),
         ('2026-10-17', 'Caulfield', 9, 'Half Yours', -1),
         ('2026-12-08', 'Cairns', 2, 'Vouchers', -1),
+        ('2026-11-20', 'Gold Coast', 7, 'Blazing Harry', 0.9375),
+        ('2026-11-22', 'Bunbury', 8, 'Hoya Destroyer', 0.8855),
+        ('2026-10-02', 'Sunshine Coast', 8, "Don'tcha Think", 0.1733),
+        ('2026-12-17', 'Pinjarra', 7, 'Agent Remington', 0.7991),
+        ('2026-10-08', 'Orange', 7, 'Rule Of Faith', 0.4684),
+        ('2026-12-16', 'Port Lincoln', 5, 'Equine Headline', 0.3333),
     ]
+
+
+def test_repo_expected_totals_match_rows():
+    data = json.loads(roi.CORRECTIONS_PATH.read_text(encoding="utf-8"))
+    for group, expected in data["expected_totals"].items():
+        rows = [row for row in data["corrections"] if row["group"] == group]
+        assert sum(row["d_bets"] for row in rows) == expected["bets"]
+        assert sum(row["d_hits"] for row in rows) == expected["hits"]
+        assert round(sum(row["d_pnl"] for row in rows), 4) == expected["pnl"]
 
 
 def test_invalid_corrections_fall_back_without_exposing_path(tmp_path):
@@ -214,3 +229,64 @@ def test_complete_list_and_payout_boundary(tmp_path):
     items[1]["d_pnl"] += 0.0001
     with pytest.raises(ValueError):
         roi.load_corrections(_corrections(tmp_path, items))
+
+
+def test_group_c_corrects_payout_only_and_is_applied_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(roi, "_C_CORRECTION_TOTAL", (1, 0.9375))
+    items = _complete_items() + [{**_item(date='2026-11-03', horse='Blazing Harry', group='C'),
+                                 'd_bets': 0, 'd_hits': 0, 'd_stake': 0, 'd_pnl': 0.9375}]
+    fixes = _corrections(tmp_path, items)
+    board = tmp_path / 'roi_board.json'
+    _seed(board)
+    before = board.read_bytes()
+    first = roi.corrected_cumulative('au', roi.load(board)['domains']['au'], corrections_path=fixes)
+    second = roi.corrected_cumulative('au', roi.load(board)['domains']['au'], corrections_path=fixes)
+    assert first == second
+    assert first['cumulative'] == {'bets': 32, 'hits': 13, 'stake': 32.0, 'pnl': -4.7725}
+    assert board.read_bytes() == before
+
+
+def test_group_c_rejects_invalid_amounts_and_respects_date_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(roi, "_C_CORRECTION_TOTAL", (1, 0.9375))
+    import pytest
+    base = _complete_items()
+    item = {**_item(date='2026-11-03', horse='Blazing Harry', group='C'),
+            'd_bets': 0, 'd_hits': 0, 'd_stake': 0, 'd_pnl': 0.9375}
+    for change in ({'d_bets': 1}, {'d_hits': 1}, {'d_stake': 1}, {'d_pnl': 0},
+                   {'d_pnl': 0.9374}, {'evidence': ''}):
+        with pytest.raises(ValueError):
+            roi.load_corrections(_corrections(tmp_path, base + [{**item, **change}]))
+    for day, since, last, applies in [('2026-11-03', '2026-11-03', '2026-11-03', True),
+                                       ('2026-11-03', '2026-11-04', '2026-11-04', False),
+                                       ('2026-11-04', '2026-11-03', '2026-11-03', False)]:
+        fixes = _corrections(tmp_path, base + [{**item, 'date': day}])
+        entry = {'cumulative': {'bets': 10}, 'days': {day: {}}, 'since': since, 'day': last}
+        result = roi.corrected_cumulative('au', entry, corrections_path=fixes)
+        assert any(x['group'] == 'C' for x in result['applied']) is applies
+    entry = {'cumulative': {'bets': 10}, 'days': {}, 'since': '2026-11-03', 'day': '2026-11-03'}
+    assert not roi.corrected_cumulative('au', entry, corrections_path=_corrections(tmp_path, base + [item]))['applied']
+
+
+def test_verified_group_c_deductions_use_settlement_function():
+    sys.path.insert(0, str(ROOT / ".agents" / "skills" / "au_racing" / "au_daily_auto"))
+    from au_betting import scratch_deduction
+
+    bunbury = {2: [3.0, 1.5], 5: [5.0, 1.88], 7: [21.0, 5.25],
+               10: [8.5, 2.63], 11: [15.0, 3.6], 13: [26.0, 6.0]}
+    sunshine = {9: [9.5, 3.75]}
+    pinjarra = {1: [1.8, 1.17], 4: [6.0, 1.8]}
+    orange = {5: [3.6, 1.5], 6: [31.0, 6.25]}
+    lincoln = {1: [5.0, 1.88]}
+    gold_coast = {2: [23, 4.75], 3: [19, 4.2], 5: [4.8, 1.7],
+                  8: [2.15, 1.2], 9: [21, 4.5], 13: [10, 2.6]}
+    assert scratch_deduction(gold_coast, {}, 3) == 0.75
+    for prices, places, odds, delta in ((orange, 3, 2.7, 0.4684),
+                                        (lincoln, 3, 2.88, 0.3333),
+                                        (gold_coast, 3, 2.25, 0.9375),
+                                        (bunbury, 3, 2.2, 0.8855),
+                                        (sunshine, 2, 2.3, 0.1733),
+                                        (pinjarra, 3, 2.7, 0.7991)):
+        old = scratch_deduction(prices, {}, places)
+        new = scratch_deduction(prices, dict.fromkeys(prices, 1), places)
+        assert new == 0
+        assert round((odds - 1) * (old - new), 4) == delta

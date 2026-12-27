@@ -234,3 +234,67 @@ def test_optional_top2_singular_fit_does_not_break_existing_calibration(monkeypa
     assert all(built[key] == value for key, value in control.items())
     monkeypatch.setattr(MP, 'top2_params_before', lambda *a: {'status': 'ok', 'a': float('nan')})
     assert MP.build('hkjc', rows, target, mid='current', epoch=None)['top2']['status'] == 'fit_failed'
+
+
+def test_missing_hkjc_results_aborts_publishing(tmp_path, monkeypatch, capsys):
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    output = tmp_path / 'calibration.json'
+    output.write_text('{"old": true}')
+    monkeypatch.setattr(MP, 'meeting_list', lambda platform, root: [meeting])
+    monkeypatch.setattr(MP, '_core', lambda: object())
+    import hkjc_results_db
+    monkeypatch.setattr(hkjc_results_db, 'find_meeting_results_file', lambda meeting: None)
+    assert MP.main(['--platform', 'hkjc', '--data-root', str(tmp_path), '--target-date', '2026-12-21', '--output', str(output)]) == 1
+    assert output.read_text() == '{"old": true}'
+    assert meeting.name in capsys.readouterr().err
+
+
+def test_hkjc_database_fallback_and_target_date_boundary(tmp_path, monkeypatch):
+    import hkjc_results_db
+    from types import SimpleNamespace
+    meeting = tmp_path / '2026-12-20_ShaTin'
+    meeting.mkdir()
+    database = tmp_path / 'full_day_results.json'
+    database.write_text('{}')
+    calls = []
+    monkeypatch.setattr(hkjc_results_db, 'find_meeting_results_file', lambda m: database)
+    core = SimpleNamespace(select_prerace_snapshot=lambda *args: (calls.append(args) or (None, None, None)))
+    for _ in range(2):
+        assert MP.collect_meeting('hkjc', meeting, core) == ([], 'unverified_cutoff')
+    assert len(calls) == 2
+    monkeypatch.setattr(MP, '_core', lambda: core)
+    monkeypatch.setattr(MP, 'meeting_list', lambda platform, root: [meeting])
+    assert MP.collect('hkjc', tmp_path, until='2026-12-20', fail_offline=True) == ([], {})
+    assert len(calls) == 2
+
+
+def test_formal_refit_preserves_previous_when_past_results_missing(tmp_path, monkeypatch):
+    import calibration_board as board
+    meeting = tmp_path / '2026-12-26_ShaTin'
+    meeting.mkdir()
+    output = tmp_path / MP.OUTPUT_NAMES['hkjc']
+    output.write_text('{"old": true}')
+    monkeypatch.setattr(MP, 'meeting_list', lambda *args: [meeting])
+    monkeypatch.setattr(MP, '_core', lambda: object())
+    monkeypatch.setattr(MP, 'default_target', lambda platform: '2026-12-29')
+    monkeypatch.setattr(MP, 'collect_meeting', lambda *args: ([], 'no_results'))
+    monkeypatch.setattr(MP, 'model_id', lambda *args: 'current')
+    monkeypatch.setattr(board, 'racing_domain', lambda *args: {})
+    result = board.build_board(['hkjc'], refit=['hkjc'], roots={'hkjc': tmp_path})
+    assert output.read_text() == '{"old": true}'
+    assert 'missing' in str(result['domains']['hkjc']).lower()
+    monkeypatch.setattr(MP, 'collect_meeting', lambda *args: ([], 'snapshot'))
+    board.build_board(['hkjc'], refit=['hkjc'], roots={'hkjc': tmp_path})
+    assert output.read_text() != '{"old": true}'
+
+
+def test_forward_ignores_missing_today_and_future(tmp_path, monkeypatch):
+    meetings = [tmp_path / f'{day}_HappyValley' for day in ('2026-12-29', '2026-12-30')]
+    monkeypatch.setattr(MP, 'meeting_list', lambda *args: meetings)
+    monkeypatch.setattr(MP, '_core', lambda: object())
+    monkeypatch.setattr(MP, 'default_target', lambda platform: '2026-12-29')
+    monkeypatch.setattr(MP, 'collect_meeting', lambda *args: ([], 'no_results'))
+    assert MP.collect('hkjc', tmp_path, until='2026-12-30', fail_offline=True) == ([], {'no_results': 1})
+    meetings.insert(0, tmp_path / '2026-12-26_ShaTin')
+    assert MP.collect('hkjc', tmp_path, until='2026-12-30', fail_offline=True)[1]['missing_results'] == 1

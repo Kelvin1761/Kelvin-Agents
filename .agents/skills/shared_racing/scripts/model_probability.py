@@ -49,7 +49,8 @@ REPO = HERE.parents[3]
 SHARED = HERE.parent
 AU_SCRIPTS = REPO / ".agents/skills/au_racing/au_wong_choi_auto/scripts"
 HKJC_SCRIPTS = REPO / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
-for _p in (str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto"), str(AU_SCRIPTS), str(SHARED), str(HERE), str(REPO)):
+HKJC_RESULTS = REPO / ".agents/skills/hkjc_racing/hkjc_reflector/scripts"
+for _p in (str(REPO / ".agents/skills/hkjc_racing/hkjc_daily_auto"), str(AU_SCRIPTS), str(HKJC_RESULTS), str(SHARED), str(HERE), str(REPO)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -323,8 +324,11 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
     core = core or _core()
     if is_excluded(platform, meeting_dir.name):
         return [], "excluded"
-    results_file = (sorted(meeting_dir.glob("*全日賽果.json")) or [None])[0] if platform == "hkjc" \
-        else core.find_existing_results_file(platform, meeting_dir)
+    if platform == "hkjc":
+        from hkjc_results_db import find_meeting_results_file
+        results_file = find_meeting_results_file(meeting_dir)
+    else:
+        results_file = core.find_existing_results_file(platform, meeting_dir)
     if not results_file:
         return [], "no_results"
     try:
@@ -402,6 +406,9 @@ def collect(platform: str, root: Path, until: str | None = None, *, fail_offline
         if until and m.name[:10] >= until:
             continue
         got, src = collect_meeting(platform, m, core)
+        if platform == "hkjc" and src == "no_results" and m.name[:10] < default_target(platform):
+            print(f"❌ missing HKJC results: {m.name}", file=sys.stderr)
+            sources["missing_results"] += 1
         if fail_offline and src == "offline":
             raise SnapshotArchiveOffline(f"snapshot offline: {m.name}")
         if fail_offline and src == "corrupt":
@@ -456,6 +463,8 @@ def _blend_races(races: list[dict]) -> list[dict]:
 
 def build(platform: str, races: list[dict], target: str, *, mid: str, epoch: str | None, previous: dict | None = None,
           sources: dict | None = None) -> dict:
+    if platform == "hkjc" and (sources or {}).get("missing_results"):
+        raise ValueError(f"missing HKJC results: {sources['missing_results']} meeting(s); previous calibration preserved")
     races = engine_races(races)      # 主參數永遠淨係純引擎；混合另外一套，喺下面 `blend`（讀快照收據）
     cur = current_model_races(races, platform, mid, epoch)
     p = params_before(cur, target, platform)
@@ -524,6 +533,11 @@ def main(argv=None) -> int:
     previous = load_previous(out)
     try:
         races, sources = collect(args.platform, root, until=target, fail_offline=not args.dry_run)
+        if not args.dry_run and sources.get("missing_results"):
+            raise FileNotFoundError(f"missing HKJC results: {sources['missing_results']} meeting(s)")
+    except FileNotFoundError as exc:
+        print(f"❌ 賽果缺失，{kept_note(previous)}，今次唔寫：{exc}", file=sys.stderr)
+        return 1
     except SnapshotArchiveOffline as exc:
         print(f"❌ 封存快照離線，{kept_note(previous)}，今次唔寫：{exc}", file=sys.stderr)
         return 1

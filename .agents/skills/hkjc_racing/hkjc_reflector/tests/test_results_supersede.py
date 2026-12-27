@@ -71,7 +71,7 @@ def test_more_complete_refetch_replaces_and_keeps_old_races(tmp_path):
     original["5"]["extra_only_in_original"] = True
     assert db.install_results(target, original)
     old_bytes = target.read_bytes()
-    refetch = day(1, 4, **{"1": race(1, ("1", "2", "3", "5"))})    # 有 R4；R1 唔同；冇 R2、R3、R5、R6
+    refetch = day(1, 4, **{"1": race(1, extra_only_in_refetch=True)})  # 有 R4；R1 附加資料唔同
     assert db.install_results(target, refetch)
 
     merged = json.loads(target.read_text(encoding="utf-8"))
@@ -276,3 +276,38 @@ def test_case_variant_legacy_name_does_not_remove_replacement(tmp_path):
     assert set(json.loads(standard.read_text())) == {'1', '2'}
     assert not db.install_results(standard, day(2))
     assert len(list((folder / db.SUPERSEDED_DIR).iterdir())) == 1
+
+
+def test_changed_official_placing_raises_and_preserves_original(tmp_path):
+    target = tmp_path / DAY / f'{DAY}_全日賽果.json'
+    assert db.install_results(target, day(1))
+    before = target.read_bytes()
+    changed = day(1, 2, **{'1': race(1, ('2', '1', '3', '4'))})
+    with pytest.raises(ValueError, match='名次.*衝突'):
+        db.install_results(target, changed)
+    assert target.read_bytes() == before
+    assert not (target.parent / db.SUPERSEDED_DIR).exists()
+
+
+def test_unchanged_missing_and_provisional_results_do_not_signal_conflict(tmp_path):
+    target = tmp_path / DAY / f'{DAY}_全日賽果.json'
+    assert db.install_results(target, day(1))
+    before = target.read_bytes()
+    assert not db.install_results(target, day(1))  # rerun
+    partial = day(1)
+    partial['1']['results'] = partial['1']['results'][:3]
+    assert not db.install_results(target, partial)
+    provisional = day(1, **{'1': race(1, ('2', '1', '3'), provisional=True)})
+    assert not db.install_results(target, provisional)
+    assert target.read_bytes() == before
+
+
+def test_conflict_without_new_race_and_dead_heat_equivalence(tmp_path):
+    target = tmp_path / DAY / f'{DAY}_全日賽果.json'
+    original = day(1, **{'1': race(1, ('1', '2 平頭馬', '2 平頭馬', '4'))})
+    assert db.install_results(target, original)
+    same = day(1, **{'1': race(1, ('1', '2 DH', '2 DH', '4'))})
+    assert not db.install_results(target, same)
+    changed = day(1, **{'1': race(1, ('2 平頭馬', '1', '2 平頭馬', '4'))})
+    with pytest.raises(ValueError, match='名次.*衝突'):
+        db.install_results(target, changed)

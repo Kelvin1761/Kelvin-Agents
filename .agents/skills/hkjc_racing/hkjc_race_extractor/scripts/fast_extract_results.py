@@ -278,24 +278,27 @@ def extract_race_data(racedate, race_no, venue, *, evidence_dir=None):
         return None
 
 def extract_meeting(date, venue, fetch=None, max_races=12, pause=0.5):
-    """逐場抓到冇呢場為止。
-
-    `fetch` 回 None = 頁面冇呢場（全日完咗）→ 停；回咗場但 `results` 係空 = 呢場取消／冇賽果
-    → 跳過、繼續抓下一場。以前一見空就 break：2026-11-14 沙田 R6 取消，R7–R11 有跑但全部冇抓，
-    覆盤、賽果庫、forward 測試全部少咗五場（2026-11-20 發現）。"""
+    """逐場抓至上限；空結果或抓取失敗都不能證明後面沒有賽事。"""
     fetch = fetch or extract_race_data
     all_races = {}
+    missing = []
+    unresolved = []
     for i in range(1, max_races + 1):
         print(f"Extracting Race {i}...", flush=True)
         data = fetch(date, i, venue)
         if data is None:
-            break
-        if data.get('results'):
+            missing.append(i)
+        elif missing:
+            unresolved.extend(missing)
+            missing.clear()
+        if data and data.get('results'):
             all_races[str(i)] = data
         else:
             print(f"⚠️ Race {i} 冇賽果（取消？），跳過繼續抓下一場", flush=True)
         if pause:
             time.sleep(pause)
+    if unresolved:
+        raise ValueError(f"未確認賽果：{', '.join(f'R{n}' for n in unresolved)}；稍後重試")
     return all_races
 
 

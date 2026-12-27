@@ -1,5 +1,6 @@
 """賽果抽取：中途一場取消唔可以令之後嘅場次全部冇抓（2026-11-14 沙田 R6 取消，R7–R11 漏抓）。"""
 import sys
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -20,7 +21,7 @@ def test_cancelled_race_is_skipped_not_the_end():
     assert sorted(map(int, races)) == [1, 2, 3, 4, 5, 7, 8, 9, 10, 11]
 
 
-def test_stops_when_race_does_not_exist():
+def test_checks_bounded_range_when_race_does_not_exist():
     calls = []
 
     def fetch(date, race, venue):
@@ -28,7 +29,7 @@ def test_stops_when_race_does_not_exist():
         return fake_fetch(set(), 9)(date, race, venue)
 
     races = fer.extract_meeting("2026-11-18", "HappyValley", fetch=fetch, pause=0)
-    assert len(races) == 9 and calls == list(range(1, 11))
+    assert len(races) == 9 and calls == list(range(1, 13))
 
 
 def test_page_identity_uses_active_header_not_other_dates_in_menu():
@@ -132,3 +133,23 @@ def test_cli_reports_canonical_output_and_empty_is_normal(tmp_path, monkeypatch,
     assert actual.exists() and str(actual) in capsys.readouterr().out
     monkeypatch.setattr(fer.cffi_requests, 'get', lambda *a, **k: SimpleNamespace(status_code=200, text=''))
     runpy.run_path(fer.__file__, run_name='__main__')
+
+
+def test_transient_missing_race_does_not_hide_later_races():
+    calls = []
+    def fetch(date, race, venue):
+        calls.append(race)
+        return None if race == 6 else fake_fetch(set(), 8)(date, race, venue)
+    with pytest.raises(ValueError, match='R6'):
+        fer.extract_meeting('2026-12-20', 'ShaTin', fetch=fetch, max_races=9, pause=0)
+    assert calls == list(range(1, 10))
+
+
+def test_first_race_failure_cannot_publish_partial_day_and_retry_succeeds():
+    def fetch(date, race, venue):
+        return None if race == 1 else fake_fetch(set(), 9)(date, race, venue)
+
+    with pytest.raises(ValueError, match='R1'):
+        fer.extract_meeting('2026-12-23', 'HappyValley', fetch=fetch, pause=0)
+    assert len(fer.extract_meeting('2026-12-23', 'HappyValley',
+                                   fetch=fake_fetch(set(), 9), pause=0)) == 9

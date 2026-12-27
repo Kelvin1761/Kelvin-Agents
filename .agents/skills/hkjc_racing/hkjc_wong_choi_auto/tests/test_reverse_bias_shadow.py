@@ -160,3 +160,20 @@ def test_cancelled_race_is_skipped_and_later_finished_races_are_not_targets():
     results = {r: {} for r in (1, 2, 3, 4, 5, 7)}
     prefix = shadow.completed_prefix(results, logic)
     assert prefix == [1, 2, 3, 4, 5, 7] and shadow.last_completed(prefix) == 7
+
+
+def test_unreadable_shadow_inputs_preserve_ledger(tmp_path):
+    import pytest
+    ledger = tmp_path / 'ledger.json'
+    ledger.write_text('{broken')
+    before = ledger.read_bytes()
+    with pytest.raises((ValueError, OSError)):
+        shadow.update_ledger(ledger, {'meeting': 'test', 'active_records': []})
+    assert ledger.read_bytes() == before
+    snapshots = tmp_path / 'snapshots'
+    snapshots.mkdir()
+    (snapshots / 'reverse_bias_after_R1.json').write_text('{broken')
+    results = tmp_path / 'results.json'
+    results.write_text(json.dumps({'1': _race(1, (1, 2, 3))}))
+    with pytest.raises((ValueError, OSError)):
+        shadow.settle(tmp_path, results, snapshots)

@@ -781,8 +781,6 @@ def run_for_meeting(meeting_dir):
             result_file = official_result_file(meeting.parent, day, meeting.name[11:])
             results = json.loads(result_file.read_text(encoding='utf-8'))
         except (OSError, ValueError, TypeError):
-            doc['settlement'] = {'status': 'settle_error', 'rows': []}
-            write(doc)
             return {'status': 'settle_error', **info}
         dividends = _dividends(meeting, day, result_file)
         settled = []
