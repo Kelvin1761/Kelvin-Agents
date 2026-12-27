@@ -206,10 +206,15 @@ def sports_rows(domain: str, since: str, until: str) -> list[dict]:
     import post_review_sports as S
     trail = (Date.fromisoformat(until) - Date.fromisoformat(since)).days
     rows = S.nba_rows(until, trail)[0] if domain == "nba" else S.tennis_rows(until, trail)
+    if domain == "tennis":
+        rows = S.tennis_cohort_rows(rows)
     result = []
     for x in rows:
         if since < x["date"] <= until:
             row = {"date": x["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(x["cohorts"])}
+            if "featured_cohorts" in x:
+                row["cohorts"] = set(x["featured_cohorts"])
+                row["featured_snapshot"] = True
             if x.get("key") is not None and x["key"] != "":
                 row["event_id"] = f'{domain}|{x["date"]}|{x["key"]}' if domain == "nba" else f'{domain}|{x["key"]}'
             if x.get("m_top3") is not None:
@@ -230,9 +235,14 @@ def rows_for(domain: str, since: str, until: str, needed=None) -> list[dict]:
 
 # ---------------------------------------------------------------- 判
 
+def cohort_row_allowed(row: dict, conditions) -> bool:
+    return not row.get("featured_snapshot") or "featured:精選" in conditions
+
+
 def judge(h: dict, rows: list[dict], seed: int = 11) -> dict:
     cond = set(h.get("cohort") or [])
-    xs = [r for r in rows if cond and cond <= r["cohorts"]]
+    xs = [r for r in rows if cond and cond <= r["cohorts"]
+          and cohort_row_allowed(r, cond)]
     by_day = defaultdict(list)
     for r in xs:
         by_day[r["date"]].append(r["y"] - r["p"])

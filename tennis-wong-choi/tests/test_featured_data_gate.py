@@ -43,7 +43,7 @@ def _db():
 
 
 def _seed(conn, day, complete):
-    conn.execute("INSERT INTO matches VALUES (1, ?, 'SCHEDULED', 'composite', 11, 12)", (f"{day}T10:00:00Z",))
+    conn.execute("INSERT INTO matches VALUES (1, ?, 'ACTIVE', 'composite', 11, 12)", (f"{day}T10:00:00Z",))
     profiles = {"11": prof(20), "12": prof(20 if complete else 2)}
     conn.execute("""INSERT INTO prop_tracker VALUES (1, 1, ?, 'first_set_winner', 'A', 'A v B', '', '', 1.9, 0.08, 0.1,
                     0.6, 0.6, ?, ?, ?, 1, 'PENDING', NULL)""", (day, ev(profiles), f"{day}T01:00:00Z", f"{day}T01:00:00Z"))
@@ -696,3 +696,19 @@ def test_gate_notification_failure_freezes_and_retries(tmp_path, monkeypatch):
     result['verdict'] = 'GATE_HELPS'
     assert telegram.gate_forward_milestone(tmp_path) == 'GATE_HURTS'
     assert sent[0] == sent[1]
+
+
+def test_inactive_or_delisted_fixture_cannot_create_new_pick(monkeypatch):
+    from tennis_wc.store.markets import record_market_capture
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    c = _db()
+    day = '2026-12-02'
+    _seed(c, day, True)
+    c.execute("UPDATE matches SET fixture_status='ACTIVE'")
+    assert len(featured.candidates(c, day, _now(day))) == 1
+    record_market_capture(c, 1, {'event_id': '1', 'listed': False}, 'sportsbet', 1, day, 'market_odds_snapshots')
+    assert featured.candidates(c, day, _now(day)) == []
+    c.execute("DELETE FROM market_captures")
+    c.execute("UPDATE matches SET fixture_status='NOT_LISTED'")
+    assert featured.candidates(c, day, _now(day)) == []

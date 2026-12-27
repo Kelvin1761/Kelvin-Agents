@@ -68,10 +68,19 @@ def test_tennis_rows_use_raw_model_and_featured_frozen_prob(tmp_path):
     rv = S.tennis_review("2026-11-25", 30, db)
     assert rv["summary"]["props"] == 2
     (f,) = rv["featured"]
-    assert f["p_model"] == 0.75 and f["odds"] == 2.2 and f["state"] == "lost" and f["miss"] == "輸入資料薄"
+    assert f["p_model"] == 0.75 and f["odds"] == 2.2 and f["state"] == "lost" and f["miss"] == "資料不足，未能分類"
     assert rv["confident_total"] == 1 and rv["confident_miss_classes"] == {"輸入資料薄": 1}
     md = S.render_md(rv)
     assert "精選（紙上盤）：0/1 中" in md and "ITF" in md
+
+
+def test_tennis_missing_classification_evidence():
+    assert S.tennis_classify(.8, None, None, require_evidence=True) == "資料不足，未能分類"
+    assert S.tennis_classify(.8, .599, None, require_evidence=True) == "資料不足，未能分類"
+    assert S.tennis_classify(.8, None, 40, require_evidence=True) == "資料不足，未能分類"
+    assert S.tennis_classify(.8, .6, None, require_evidence=True) == "市場都估錯"
+    assert S.tennis_classify(.8, .599, 49, require_evidence=True) == "輸入資料薄"
+    assert S.tennis_classify(.8, .599, 50, require_evidence=True) == "模型判錯"
 
 
 def test_nba_review_assembles(monkeypatch):
@@ -447,3 +456,63 @@ def test_recover_nba_reconciles_archive_without_overwriting_or_telegram(tmp_path
     assert text.read_text() == "changed"
     with pytest.raises(SystemExit):
         S.main(["--domain", "nba", "--date", day, "--recover-nba", "--telegram"])
+
+
+def test_tennis_featured_review_uses_sealed_market_after_repricing(tmp_path):
+    db = tmp_path / 'tennis.db'
+    _tennis_db(db)
+    with sqlite3.connect(db) as con:
+        con.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+        con.execute('UPDATE featured_picks SET frozen_evidence_json=? WHERE id=1',
+                    (json.dumps({'prop': {'market_prob_fair': 0.5}}),))
+        con.execute('UPDATE prop_tracker SET market_prob_fair=0.628, pricing_evidence_json=? WHERE id=1',
+                    (json.dumps({'data_quality_score': 70}),))
+    pick = S.tennis_review('2026-11-25', 30, db)['featured'][0]
+    assert pick['p_fair'] == 0.5
+    assert pick['miss'] == '資料不足，未能分類'
+
+
+def test_tennis_featured_missing_or_invalid_sealed_market_is_unknown(tmp_path):
+    db = tmp_path / 'tennis.db'
+    _tennis_db(db)
+    with sqlite3.connect(db) as con:
+        con.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+        for evidence in (None, '{', '{}', json.dumps({'prop': {'market_prob_fair': 1.01}})):
+            con.execute('UPDATE featured_picks SET frozen_evidence_json=? WHERE id=1', (evidence,))
+            con.commit()
+            assert S.tennis_review('2026-11-25', 30, db)['featured'][0]['p_fair'] is None
+        for value in (0, 1):
+            con.execute('UPDATE featured_picks SET frozen_evidence_json=? WHERE id=1',
+                        (json.dumps({'prop': {'market_prob_fair': value}}),))
+            con.commit()
+            assert S.tennis_review('2026-11-25', 30, db)['featured'][0]['p_fair'] == value
+
+
+def test_tennis_featured_cohort_and_miss_use_frozen_values(tmp_path):
+    db = tmp_path / 'frozen.db'
+    _tennis_db(db)
+    with sqlite3.connect(db) as con:
+        con.execute('ALTER TABLE featured_picks ADD COLUMN frozen_evidence_json TEXT')
+        evidence = json.dumps({'prop': {'market_prob_fair': 0.5, 'pricing_evidence_json': json.dumps({'data_quality_score': 80})}})
+        con.execute('UPDATE featured_picks SET frozen_evidence_json=?', (evidence,))
+        con.execute("UPDATE prop_tracker SET market_prob_fair=0.7, pricing_evidence_json=? WHERE id=1", (json.dumps({'data_quality_score': 0}),))
+        for i in range(30):
+            con.execute("INSERT INTO prop_tracker SELECT ?, match_id, '2026-11-24', match_label, market_key, line, selection, decimal_odds, model_prob, model_prob_raw, market_prob_fair, result_status, profit_loss_units, pricing_evidence_json, is_point_in_time FROM prop_tracker WHERE id=1", (100+i,))
+            con.execute('INSERT INTO featured_picks VALUES (?, ?, ?, ?, ?)', (100+i, 100+i, 0.62, 1.9, evidence if i else None))
+        for i in range(3):
+            con.execute("INSERT INTO prop_tracker SELECT ?, match_id, match_date, match_label, market_key, line, selection, decimal_odds, model_prob, model_prob_raw, market_prob_fair, result_status, profit_loss_units, pricing_evidence_json, is_point_in_time FROM prop_tracker WHERE id=1", (200+i,))
+            con.execute('INSERT INTO featured_picks VALUES (?, ?, ?, ?, ?)', (200+i, 200+i, 0.62, 1.9, evidence))
+    review = S.tennis_review('2026-11-25', 30, db)
+    cohort = next(c for c in review['cohorts'] if c['cohort'] == 'featured:精選')
+    assert cohort['trail_market_n'] == 29
+    assert cohort['trail_market_resid_pp'] == -50.0
+    assert cohort['trail_model_resid_pp'] == -62.0
+    assert review['featured'][0]['miss'] == '模型判錯'
+    assert S.tennis_review('2026-11-25', 30, db)['cohorts'] == review['cohorts']
+
+
+def test_tennis_frozen_market_overflow_is_unknown():
+    sys.path.insert(0, str(S.TENNIS_SRC))
+    from tennis_wc.select.featured import frozen_market_probability
+    assert frozen_market_probability('{"prop":{"market_prob_fair":' + '9' * 400 + '}}') is None
+    assert frozen_market_probability('{"prop":{"market_prob_fair":0.5}}') == 0.5

@@ -14,7 +14,7 @@ Domain：
             唔可以用 odds_ratio 去位置水；記低喺 `market.method`。賠率只係對照，唔入模型。
   NBA       直接讀 `~/WongChoiData/NBA_Market_Eval/reports/reliability_latest.json`（唔重計），只補 Wilson CI。
   Tennis    `prop_tracker` 已結算（WON／LOST）：all = 每個定價 prop 嘅 `model_prob_raw`；featured = 精選凍結嗰刻嘅
-            `featured_picks.model_prob`。市場 = 同一行嘅 `market_prob_fair`。
+            `featured_picks.model_prob`。all 市場用帳本；featured 市場用封存證據，缺失則不比較。
 
     python3 calibration_board.py [--refit au|hkjc ...] [--domains au,hkjc,nba,tennis] [--output PATH]
 
@@ -190,11 +190,17 @@ def tennis_domain(db: Path | None = None) -> dict:
     db = db or tennis_db_path()
     if db is None:
         return {"status": "missing"}
+    tennis_src = str(MP.REPO / "tennis-wong-choi" / "src")
+    if tennis_src not in sys.path:
+        sys.path.insert(0, tennis_src)
+    from tennis_wc.select.featured import frozen_market_probability
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
     try:
+        has_frozen = "frozen_evidence_json" in {r[1] for r in conn.execute("PRAGMA table_info(featured_picks)")}
+        frozen_column = "f.frozen_evidence_json" if has_frozen else "NULL"
         q_all = ("SELECT model_prob_raw, market_prob_fair, result_status FROM prop_tracker "
                  "WHERE result_status IN ('WON','LOST') AND model_prob_raw IS NOT NULL")
-        q_feat = ("SELECT f.model_prob, p.market_prob_fair, p.result_status FROM featured_picks f "
+        q_feat = (f"SELECT f.model_prob, {frozen_column}, p.result_status FROM featured_picks f "
                   "JOIN prop_tracker p ON p.id = f.prop_id "
                   "WHERE p.result_status IN ('WON','LOST') AND f.model_prob IS NOT NULL")
         out = {"status": "ok", "source": str(db)}
@@ -204,10 +210,12 @@ def tennis_domain(db: Path | None = None) -> dict:
             except sqlite3.Error as exc:
                 out[name] = {"status": "error", "detail": str(exc)}
                 continue
+            if name == "featured":
+                rows = [(m, frozen_market_probability(f), status) for m, f, status in rows]
             pairs = [(float(m), int(s == "WON")) for m, _f, s in rows]
             both = [(float(m), float(f), int(s == "WON")) for m, f, s in rows if f is not None]
             out[name] = summary(pairs)
-            out[name]["market"] = {"method": "prop_tracker.market_prob_fair", "n": len(both),
+            out[name]["market"] = {"method": "featured_picks.frozen_evidence_json" if name == "featured" else "prop_tracker.market_prob_fair", "n": len(both),
                                    "logloss_model": logloss((m, y) for m, _f, y in both),
                                    "logloss_market": logloss((f, y) for _m, f, y in both)}
         out["all"]["probability"] = "prop_tracker.model_prob_raw"
