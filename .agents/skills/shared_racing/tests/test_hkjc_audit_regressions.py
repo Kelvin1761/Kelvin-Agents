@@ -1,3 +1,4 @@
+from datetime import date
 import json
 import sys
 from pathlib import Path
@@ -65,7 +66,7 @@ def test_profile_enrichment_uses_last_actual_start(monkeypatch):
     ]
     monkeypatch.setattr(orchestrator, '_get_profile_scraper', lambda: lambda _id: {'entries': entries})
     horse = {'hkjc_horse_id': 'HK_2020_A001', 'jockey': '何澤堯', '_data': {}}
-    orchestrator._enrich_profile_history({'1': horse})
+    orchestrator._enrich_profile_history({'1': horse}, as_of_date=date(2026, 12, 4))
     assert horse['_data']['prev_jockey'] == '周俊樂'
     assert horse['_data']['prev_distance'] == 1200
     assert horse['_data']['jockey_prior_rides'] == 0

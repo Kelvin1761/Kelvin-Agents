@@ -563,7 +563,7 @@ def test_new_profile_conflicting_dates_cannot_change_full_score(placing):
     results = []
     for entries in ([valid], [bad, valid]):
         horse = _local_with_overseas([])
-        horse['hkjc_horse_id'] = 'HK_2024_A001'
+        horse['hkjc_horse_id'] = 'HK_2024_K301'
         for _ in range(2):
             orch._enrich_profile_history({'1': horse}, as_of_date=date(2023, 11, 22),
                                          reader=lambda _: {'entries': entries})

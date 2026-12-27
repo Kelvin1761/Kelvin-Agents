@@ -130,7 +130,7 @@ class OrchestratorPathTests(unittest.TestCase):
             logic_path = folder / "Race_1_Logic.json"
             (folder / "10-19 Race 1 排位表.md").write_text(card, encoding="utf-8")
             (folder / "10-19 Race 1 賽績.md").write_text(formguide, encoding="utf-8")
-            horses = {"1": {"horse_name": "舊名", "jockey": "黃智弘", "trainer": "T", "weight": "122",
+            horses = {"1": {"horse_name": "禾道威", "jockey": "黃智弘", "trainer": "T", "weight": "122",
                             "barrier": "3", "_data": {"raw_l400": "23.56"}}}
             ctx = dict(CTX)
             self.auto._align_runner_headers(logic_path, ctx, horses)
