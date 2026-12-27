@@ -23,6 +23,12 @@ Exit codes:
 import sys, io, re, json, os, pathlib, argparse, csv
 from dataclasses import dataclass, field, asdict
 
+# 名次一律用現成口徑（「1 平頭馬」「3 DH」都係有效名次），唔再自己 int()
+_DAILY = str(pathlib.Path(__file__).resolve().parents[2] / "hkjc_daily_auto")
+if _DAILY not in sys.path:
+    sys.path.insert(0, _DAILY)
+from hkjc_result_position import result_position  # noqa: E402
+
 if sys.stdout.encoding != 'utf-8':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
 
@@ -215,12 +221,12 @@ def parse_results_file(results_file: str) -> dict:
                     continue
                 rows = []
                 for item in rows_data:
+                    pos = result_position(item.get("finish_position"))
                     try:
-                        pos = int(item.get("finish_position"))
                         num = int(item.get("competitor_number"))
                     except (TypeError, ValueError):
                         continue
-                    if pos <= 0 or item.get("is_scratched"):
+                    if pos is None or item.get("is_scratched"):
                         continue
                     rows.append((pos, num, str(item.get("horse_name", "")).strip()))
                 rows.sort(key=lambda x: x[0])
@@ -236,10 +242,12 @@ def parse_results_file(results_file: str) -> dict:
                 continue
             rows = []
             for item in race_data.get("results", []):
+                pos = result_position(item.get("pos"))
                 try:
-                    pos = int(item.get("pos"))
                     num = int(item.get("horse_no"))
                 except (TypeError, ValueError):
+                    continue
+                if pos is None:
                     continue
                 rows.append((pos, num, str(item.get("horse_name", "")).strip()))
             rows.sort(key=lambda x: x[0])
@@ -347,8 +355,9 @@ def compute_race_stats(picks: list, results: list, grades: dict) -> RaceStats:
         return stats
     
     actual_top3_nums = {r[1] for r in stats.actual_top3}
-    actual_1st = results[0][1] if results else None
-    
+    # 頭馬可以係平頭馬（多過一匹名次 1），唔好只認第一行
+    winners = {r[1] for r in results if r[0] == 1}
+
     pick_nums = [p[1] for p in picks]
     
     # Count how many of top 3 picks are in actual top 3
@@ -360,8 +369,8 @@ def compute_race_stats(picks: list, results: list, grades: dict) -> RaceStats:
                          pick_nums[1] in actual_top3_nums)
     stats.min_threshold = hits_in_top3 >= 2
     stats.single_hit = hits_in_top3 >= 1
-    stats.champion_hit = (pick_nums[0] == actual_1st) if pick_nums else False
-    stats.top3_has_champ = actual_1st in set(pick_nums[:3])
+    stats.champion_hit = pick_nums[0] in winners
+    stats.top3_has_champ = bool(winners & set(pick_nums[:3]))
     
     # Pick 3/4 beat Pick 1/2 analysis
     if len(picks) >= 3:
