@@ -55,6 +55,17 @@ class ForwardBoardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fb.publish("golf", [])
 
+    def test_nan_or_infinity_rejected_and_old_board_kept(self):
+        path = fb.publish("au", [fb.row("a", "A", "EXP-1", count=5, minimum=10, unit="場", roi=0.1)], now=NOW)
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "NaN／Infinity"):
+            fb.publish("au", [fb.row("a", "A", "EXP-1", count=5, minimum=10, unit="場", roi=float("nan"))], now=NOW)
+        with self.assertRaisesRegex(ValueError, "NaN／Infinity"):
+            fb.replace_rows("au", "b", [fb.row("b", "B", "EXP-2", ci=(float("-inf"), 0.1))])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse(path.with_suffix(".tmp").exists())
+        self.assertFalse(fb.board(now=NOW)["au"]["missing"])
+
     def test_pytest_default_never_touches_real_control_root(self):
         os.environ.pop("WC_FORWARD_BOARD_ROOT")
         os.environ.setdefault("PYTEST_CURRENT_TEST", "x")

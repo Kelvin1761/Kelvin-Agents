@@ -75,6 +75,49 @@ def test_configured_single_slot_blocks_second(tmp_path):
             stop(second)
 
 
+def test_queued_slot_reports_wait_time(tmp_path):
+    first = start(tmp_path, 1)
+    second = None
+    try:
+        assert line_ready(first.stdout) and first.stdout.readline().strip() == 'acquired'
+        second = start(tmp_path, 1)
+        assert line_ready(second.stderr) and 'queued' in second.stderr.readline()
+        first.stdin.write('\n')
+        first.stdin.flush()
+        assert line_ready(second.stdout) and second.stdout.readline().strip() == 'acquired'
+        assert line_ready(second.stderr) and 'gate slot wait:' in second.stderr.readline()
+    finally:
+        stop(first)
+        if second:
+            stop(second)
+
+
+def test_default_slots_allow_two_and_block_third(tmp_path, monkeypatch):
+    monkeypatch.delenv('WC_RELEASE_GATE_SLOTS', raising=False)
+    env = {**os.environ, 'PYTHONPATH': str(SCRIPTS)}
+    processes = []
+    try:
+        processes.append(subprocess.Popen([sys.executable, '-u', '-c', CHILD, str(tmp_path)],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, env=env))
+        assert line_ready(processes[0].stdout) and processes[0].stdout.readline().strip() == 'acquired'
+        processes.append(subprocess.Popen([sys.executable, '-u', '-c', CHILD, str(tmp_path)],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, env=env))
+        assert line_ready(processes[1].stdout) and processes[1].stdout.readline().strip() == 'acquired'
+        processes.append(subprocess.Popen([sys.executable, '-u', '-c', CHILD, str(tmp_path)],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True, env=env))
+        assert line_ready(processes[2].stderr) and 'queued' in processes[2].stderr.readline()
+        assert not line_ready(processes[2].stdout, .3)
+        processes[0].stdin.write('\n')
+        processes[0].stdin.flush()
+        assert line_ready(processes[2].stdout) and processes[2].stdout.readline().strip() == 'acquired'
+    finally:
+        for process in processes:
+            stop(process)
+
+
 def test_invalid_slot_count_fails_closed(tmp_path, monkeypatch):
     from shared_wong_choi import release_gate
     from shared_wong_choi.release_manager import ReleaseError

@@ -1318,7 +1318,7 @@ function SingleAnalystView({ analysis, analystName }) {
                     flexShrink: 0,
                   }}
                 >
-                  #{idx + 1}
+                  #{horse.rank ?? picks.find((p) => p.horse_number === horse.horse_number)?.rank ?? idx + 1}
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <HorseCard

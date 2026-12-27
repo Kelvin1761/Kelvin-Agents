@@ -12,12 +12,13 @@ HTML_OUT="$DIST_DIR/index.html"
 JSON_OUT="$DIST_DIR/dashboard-data.json"
 MANIFEST_OUT="$DIST_DIR/deploy-manifest.json"
 
-# Python producers hold this lock from live-read through verification. Direct
-# deploys acquire it before touching the shared build directory.
-if [ "${_WC_DASHBOARD_PUBLICATION_LOCK_HELD:-}" != "1" ]; then
-    exec /usr/bin/env python3 "$REPO_ROOT/.agents/skills/shared_wong_choi/dashboard_publish_lock.py" \
-        -- /bin/bash "$0" "$@"
+# 發佈鎖：Python 排程由讀 live 揸到驗證完；直接 deploy 喺掂 build 目錄之前先攞。
+# 已經喺鎖入面（繼承咗鎖 fd）就驗一次 fd 係真，唔係就即刻停 —— 唔信淨係個環境變數。
+LOCK_HELPER="$REPO_ROOT/.agents/skills/shared_wong_choi/dashboard_publish_lock.py"
+if [ -z "${_WC_DASHBOARD_PUBLICATION_LOCK_HELD:-}" ]; then
+    exec /usr/bin/env python3 "$LOCK_HELPER" -- /bin/bash "$0" "$@"
 fi
+/usr/bin/env python3 "$LOCK_HELPER" --verify || exit 1
 
 # Diagnostic timings only; never include command arguments or credentials.
 TIMING_STAGE=""

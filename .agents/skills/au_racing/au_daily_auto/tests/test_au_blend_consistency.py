@@ -120,3 +120,21 @@ def test_dashboard_refuses_a_report_from_another_engine_version(folder):
               for n, s in ((2, 62.5), (3, 58.0), (4, 50.0))]
     chip, picks = _apply_au_model_blend([horse, *others], None, folder, 1)
     assert chip is None and picks is None and horse.rank == 1 and horse.ability_score == 67.0
+
+
+def test_legacy_snapshot_validation_uses_official_blend(folder):
+    import hashlib
+    import json
+    from au_research_evidence import PROJECTION_NAME, validate_snapshot_projection
+    from shared_wong_choi.domain_evidence import legacy_scoring_recommendations
+    (folder / 'Meeting_Auto_Scoring.csv').write_bytes((folder / 'Race_1_Auto_Scoring.csv').read_bytes())
+    digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    logic = folder / 'Race_1_Logic.json'
+    (folder / PROJECTION_NAME).write_text(json.dumps({'logic_files': [{'name': logic.name, 'sha256': digest(logic), 'horses': {}}], 'market': {'artifact': None}}))
+    (folder / 'manifest.json').write_text(json.dumps({'files': [{'name': p.name, 'sha256': digest(p)} for p in folder.iterdir()]}))
+    pure = legacy_scoring_recommendations(folder)
+    official = R.scoring_recommendations(folder, legacy=True)
+    assert len(official) == 8 and next(x for x in official if x['rank'] == 1)['selection_id'] == '4'
+    assert validate_snapshot_projection(folder, official) == [1]
+    with pytest.raises(ValueError, match='ranking differs'):
+        validate_snapshot_projection(folder, pure)

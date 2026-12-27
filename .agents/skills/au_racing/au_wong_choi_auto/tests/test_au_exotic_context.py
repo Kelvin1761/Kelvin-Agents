@@ -15,6 +15,27 @@ import wongchoi_paths
 DAY = "2026-12-20"
 
 
+def test_history_core_passes_sealed_reader(tmp_path):
+    core = e.model_probability._core()
+    wrapper = e._HistoryCore(core)
+    sealed = e.model_probability.SealedSnapshot(tmp_path)
+    assert wrapper.load_prediction_rows(tmp_path, 'au', sealed=sealed) == {}
+
+
+def test_existing_fit_rejects_corrupt_history(prepared, tmp_path, monkeypatch):
+    monkeypatch.setattr(e.model_probability, 'collect_meeting', lambda *_: ([], 'corrupt'))
+    with pytest.raises(e.model_probability.SnapshotCorrupt):
+        e._history_for_existing_fit(tmp_path, DAY, '2026-12-18T12:00:00+11:00')
+
+
+def test_first_fit_rejects_corrupt_history_without_caching(prepared, tmp_path, monkeypatch):
+    monkeypatch.setattr(e.model_probability, "collect_meeting", lambda *_: ([], "corrupt"))
+    for _ in range(2):
+        with pytest.raises(e.model_probability.SnapshotCorrupt):
+            e.historical_races(tmp_path, DAY)
+        assert not e._HISTORY
+
+
 @pytest.fixture
 def prepared(monkeypatch, tmp_path):
     core = e.model_probability._core()

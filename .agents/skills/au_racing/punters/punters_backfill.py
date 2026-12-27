@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import re
 import sys
 from pathlib import Path
@@ -52,17 +53,12 @@ def corpus_meetings(since: str, until: str | None, race_counts: dict | None = No
 
 
 def _progress_state() -> dict:
+    """只讀舊版進度標記（last_milestone／done_notified）；而家通知狀態由 notify_once 管，唔再寫呢個檔。"""
     import json
     try:
         return json.loads(PROGRESS_FILE.read_text())
     except Exception:  # noqa: BLE001
         return {}
-
-
-def _save_progress(state: dict) -> None:
-    import json
-    PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    PROGRESS_FILE.write_text(json.dumps(state))
 
 
 # ETA 假設：同 run_punters_backfill.sh／punters_fetch 嘅節奏一致。
@@ -94,18 +90,22 @@ def _eta_text(remaining: int) -> str:
     return f"預計 {day} {when:%H:%M} 左右完成（仲有約 {remaining} 個請求）"
 
 
-def report_progress(done: int, total: int, requests: int, live: bool) -> None:
-    """跨過新一個 20% 先通知；狀態存檔，所以每批由頭數都唔會重複發。"""
+def report_progress(done: int, total: int, requests: int, live: bool, attempted: set | None = None) -> str | None:
+    """跨過新一個 20% 先通知；防重交畀 notify_once（每個里程碑一個 key），所以每批由頭數都唔會重複發。
+    確定未送出（例如通知停用）→ 下次照補；結果不明 → 唔重發，健康檢查列出。"""
     if not live or total <= 0:
-        return
+        return None
     pct = min(99, int(100 * done / total))      # 100% 留畀完成總結
     step = pct // MILESTONE * MILESTONE
-    state = _progress_state()
-    if step >= MILESTONE and step > state.get("last_milestone", 0):
-        notify(f"🏇 Punters 段速補數 {step}%（{done}/{total} 場）\n本批已發 {requests} 個請求，冇被拒。\n"
-               + _eta_text(max(0, total - done)))
-        state["last_milestone"] = step
-        _save_progress(state)
+    if step < MILESTONE:
+        return None
+    if attempted is not None:
+        if step in attempted:
+            return None
+        attempted.add(step)
+    legacy = _progress_state().get("last_milestone", 0) >= step     # 舊版標記：當已發
+    return notify(f"🏇 Punters 段速補數 {step}%（{done}/{total} 場）\n本批已發 {requests} 個請求，冇被拒。\n"
+                  + _eta_text(max(0, total - done)), key=f"punters-milestone:{step}", legacy_sent=legacy)
 
 
 def coverage_summary(con) -> str:
@@ -144,13 +144,22 @@ def match_meetings(payload: dict, venues: set[str]) -> tuple[dict[str, dict], se
     return matched, missing
 
 
-def notify(text: str) -> None:
+# 每次執行一個身份：「本批開始」「被拒停咗」「意外停咗」都係每批一次
+RUN_ID = f"{dt.datetime.now():%Y%m%dT%H%M%S}-{os.getpid()}"
+DONE_KEY = "punters-done"
+
+
+def notify(text: str, *, key: str, legacy_sent: bool = False) -> str:
+    """經共用 notify_once 發 primary；回傳 sent／pending／unsent。通知出錯唔可以蓋過真正結果。"""
     try:
         import racing_telegram
-        racing_telegram.load_env()
-        racing_telegram.send_message(text)
-    except Exception as e:  # noqa: BLE001 — 通知失敗唔可以蓋過真正結果
-        print("   (Telegram 通知失敗)", e)
+        status = racing_telegram.notify_once(key, text, audience="primary", legacy_sent=legacy_sent)
+    except Exception as e:  # noqa: BLE001
+        print("   (Telegram 通知狀態出錯)", e)
+        return "pending"   # 連狀態都寫唔到：唔知發咗未，唔好當未發
+    if status != "sent":
+        print(f"   (Telegram 通知 {key}：{status})")
+    return status
 
 
 def main(argv=None) -> int:
@@ -168,6 +177,8 @@ def main(argv=None) -> int:
     con = store.connect()
     stats = dict(days=0, meetings=0, races=0, races_cached=0, missing=[])
     rc = 0
+    attempted_milestones = set()
+    start_attempted = False
     with PuntersFetcher(max_requests=a.max_requests, cache_only=a.dry_run) as f:
         try:
             for date in sorted(plan):
@@ -190,15 +201,17 @@ def main(argv=None) -> int:
                         if data is None:
                             continue
                         stats["races_cached" if f.requests_made == before else "races"] += 1
-                        if f.requests_made >= 1 and not stats.get("start_notified") and not a.dry_run:
-                            stats["start_notified"] = True
+                        if f.requests_made >= 1 and not a.dry_run and not start_attempted:
+                            start_attempted = True
+                            # 每批一個 key：已發／待核對 notify_once 自己唔再發；確定未送出就下次執行再試
                             done = stats["races"] + stats["races_cached"]
                             notify(f"▶️ Punters 補數本批開始，第一個請求成功。已完成 {done}/{total_races} 場"
-                                   f"（{100 * done // max(total_races, 1)}%）。\n" + _eta_text(max(0, total_races - done)))
+                                   f"（{100 * done // max(total_races, 1)}%）。\n" + _eta_text(max(0, total_races - done)),
+                                   key=f"punters-start:{RUN_ID}")
                         store.ingest_forms(con, data, {i: date for i in ids})
                         con.commit()
                         report_progress(stats["races"] + stats["races_cached"], total_races,
-                                        f.requests_made, live=not a.dry_run)
+                                        f.requests_made, live=not a.dry_run, attempted=attempted_milestones)
                 if f.requests_made:
                     print(f"   {date} 完成｜本 run 請求 {f.requests_made}／cache {f.cache_hits}", flush=True)
         except StopFetching as e:
@@ -207,7 +220,8 @@ def main(argv=None) -> int:
             print(("🛑 被拒，已停：" if refused else "⏸ ") + str(e))
             if refused:
                 rc = 2
-                notify(f"🛑 Punters 段速補數停咗：{e}\n已發 {f.requests_made} 個請求。唔會自動重試，要人睇。")
+                notify(f"🛑 Punters 段速補數停咗：{e}\n已發 {f.requests_made} 個請求。唔會自動重試，要人睇。",
+                       key=f"punters-refused:{RUN_ID}")
             else:
                 rc = 3                            # 到上限：仲有嘢未補，下一批再嚟
         store.check_as_of(con)
@@ -215,20 +229,27 @@ def main(argv=None) -> int:
               f"cache 場 {stats['races_cached']}｜日 {stats['days']}｜場次 {stats['meetings']}")
         if stats["missing"]:
             print(f"⚠️ 對唔到 Punters 場次 {len(stats['missing'])} 個：", stats["missing"][:15])
-        if rc == 0 and not a.dry_run and not _progress_state().get("done_notified"):
+        if rc == 0 and not a.dry_run and _notice_status(DONE_KEY) not in ("sent", "pending"):
             summary = coverage_summary(con)
             print(summary)
             notify("✅ Punters 段速補數完成（100%）\n" + summary +
-                   (f"\n⚠️ 對唔到場次 {len(stats['missing'])} 個" if stats["missing"] else ""))
-            st = _progress_state()
-            st["done_notified"] = True
-            _save_progress(st)
+                   (f"\n⚠️ 對唔到場次 {len(stats['missing'])} 個" if stats["missing"] else ""),
+                   key=DONE_KEY, legacy_sent=bool(_progress_state().get("done_notified")))   # 舊標記＝當已發
     return rc
+
+
+def _notice_status(key: str) -> str | None:
+    try:
+        import racing_telegram
+        return racing_telegram.notice_status(key)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:  # noqa: BLE001 — 任何意外都要通知，唔可以靜靜死（2026-10-13 中過）
-        notify(f"🛑 Punters 段速補數意外停咗：{type(exc).__name__}: {str(exc).splitlines()[0][:200]}")
+        notify(f"🛑 Punters 段速補數意外停咗：{type(exc).__name__}: {(str(exc).splitlines() or [''])[0][:200]}",
+               key=f"punters-crash:{RUN_ID}")
         raise

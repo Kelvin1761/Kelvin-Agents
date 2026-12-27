@@ -423,3 +423,14 @@ def test_saved_fit_valid_legacy_and_malformed_json(tmp_path):
         assert exotic._stored_fit(path, key) is None
     path.write_bytes(b'\xff')
     assert exotic._stored_fit(path, key) is None
+
+
+def test_snapshot_verifier_changes_cache_and_program_fingerprints(tmp_path, monkeypatch):
+    import au_registered_arm as arm
+    original = Path.read_bytes
+    target = exotic._SHARED / 'sealed_snapshot.py'
+    cache_before = exotic._cache_key('2026-11-20', tmp_path)
+    program_before = arm.program_sha256()
+    monkeypatch.setattr(Path, 'read_bytes', lambda p: original(p) + b' changed' if p == target else original(p))
+    assert exotic._cache_key('2026-11-20', tmp_path) != cache_before
+    assert arm.program_sha256() != program_before

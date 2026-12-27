@@ -562,6 +562,29 @@ def test_type_changed_retry_is_already_judged(ctl, powerful):
     assert ledger(ctl)['tested'] == 1
 
 
+def test_sealed_v1_registration_judged_by_v1_and_not_reregistered_as_v2(ctl, powerful, monkeypatch):
+    """舊 v1 封印登記照用 v1 判；同語義假設唔可以換 v2 再登記；新假設用 v2。"""
+    write_queue(ctl, [draft('HQ-old', 'au')])
+    attest(ctl, 'au')
+    monkeypatch.setattr(v2, 'RULE', dev_judge.SCORE_RULE)  # 模擬改版前已封印嘅 v1 批次
+    run(ctl, 'prepare')
+    monkeypatch.setattr(v2, 'RULE', dev_judge.SCORE_RULE_V2)
+    con = db(ctl)
+    assert json.loads(con.execute("SELECT frozen_json FROM queue WHERE hq_id='HQ-old'").fetchone()[0])['rule'] \
+        == dev_judge.SCORE_RULE
+    write_queue(ctl, [draft('HQ-old', 'au'), draft('HQ-same-v2', 'au', as_of='2026-12-05T00:00:00+00:00'),
+                      draft('HQ-new', 'au', 'model_over')])
+    record, code = run(ctl, 'run', '--init-ledger', '--max-decisions', '1')
+    assert code == 0
+    assert record['judge']['skipped_unvalidated_rule'] == ['HQ-new']
+    status = {p['hq_id']: p['status'] for p in record['prepare']['plan']}
+    assert status == {'HQ-same-v2': 'duplicate_fingerprint', 'HQ-new': 'registered'}
+    rules = {r['hq_id']: json.loads(r['result_json'])['rule'] for r in db(ctl).execute('SELECT hq_id, result_json FROM judgements')}
+    assert rules == {'HQ-old': dev_judge.SCORE_RULE}
+    assert ledger(ctl)['tested'] == 1
+    assert v2.verify(v2.Paths(ctl), db(ctl))['status'] == 'ok'
+
+
 def test_same_name_different_content_is_quarantined_before_rewrite(ctl, powerful):
     write_queue(ctl, [draft('HQ-a', 'au')])
     attest(ctl, 'au')
@@ -783,3 +806,10 @@ def test_pr2c_verify_pack_rejects_symlink_parent_on_pack_and_attestation(ctl, tm
     (sym_packs_ctl / 'learning' / 'v2' / 'packs').symlink_to(real_packs_dir)
     res_att = v2.verify_pack(v2.Paths(sym_packs_ctl), 'au')
     assert not res_att['verified'] and res_att['reason'] == 'invalid_verification_evidence'
+
+
+def test_unverified_v2_cannot_commit_formal_decision():
+    row = {'frozen_json': json.dumps({'rule': 'racing_dev_score_v2'}), 'hq_id': 'test'}
+    with pytest.raises(v2.IntegrityError, match='v2'):
+        v2.commit_decision(None, outcome={'result': {}}, before={}, after={}, row=row,
+                           pack={}, ineligible=[], run_id='test')

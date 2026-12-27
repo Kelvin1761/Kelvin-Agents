@@ -53,14 +53,16 @@ for item in (PROJECT_ROOT, SHARED_RACING, SHARED_WC):
     if str(item) not in sys.path:
         sys.path.insert(0, str(item))
 
+import racing_telegram  # noqa: E402
 from racing_telegram import send_message  # noqa: E402
+from shared_racing.live_record_exclusions import is_excluded  # noqa: E402
 import hkjc_shadow_timing as shadow_timer  # noqa: E402
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import hkjc_forward_tracker as forward_tracker  # noqa: E402
 from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.immutable_snapshot import create_immutable_snapshot, _source_record, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES, bounded_regular_read  # noqa: E402
-from shared_wong_choi.dashboard_publish_lock import serialized_publication  # noqa: E402
+from shared_wong_choi.dashboard_publish_lock import inherited_fds, serialized_publication  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
     record_settlement_for_event,
@@ -345,6 +347,7 @@ def run_cmd(cmd: list[str], *, timeout: int = 7200,
             stderr=subprocess.STDOUT,
             timeout=timeout,
             check=False,
+            pass_fds=inherited_fds(),  # 持發佈鎖時 deploy.sh 要繼承同一個鎖 fd
         )
     except subprocess.TimeoutExpired as exc:
         output = exc.stdout or ""
@@ -648,6 +651,19 @@ def notify(message: str, *, audience: str = "primary", require_complete: bool = 
     except Exception as exc:  # noqa: BLE001
         log(f"Telegram warning: {type(exc).__name__}: {exc}")
         return False
+
+
+def notify_key(key: str, message: str, *, audience: str = "primary", legacy_sent: bool = False) -> str:
+    """一次性提醒（新賽日、外隊馬、SpeedPro）：防重交畀共用 notify_once，回傳 sent／pending／unsent。
+    確定未送出（包括通知停用）下次照補；結果不明唔重發，由健康檢查列出。"""
+    try:
+        status = racing_telegram.notify_once(key, message, audience=audience, legacy_sent=legacy_sent)
+    except Exception as exc:  # noqa: BLE001 —— 連狀態都寫唔到：唔知發咗未，當 pending
+        log(f"Telegram warning: {key}: {type(exc).__name__}: {exc}")
+        return "pending"
+    if status != "sent":
+        log(f"Telegram {key}: {status}")
+    return status
 
 
 def mirror_meeting(meeting_dir: Path) -> dict:
@@ -1065,13 +1081,25 @@ def run_watch(state: dict, state_path: Path, *, meeting: dict | None = None) -> 
         set_control_outcome("dormant", reason="no_future_racecard")
         return EXIT_OK
     key = f"{meeting['date']}|{meeting['venue']}"
-    if state["notifications"].get("racecard_available") != key:
-        notify(
-            "🏇 HKJC 新賽季／下一賽日 racecard 已可用\n"
-            f"{meeting['date']} {meeting['venue']}\n"
-            "automation 會開始 pre-race extraction、scoring、data-health 同 snapshot。"
-        )
-        state["notifications"]["racecard_available"] = key
+    notice_key = f"hkjc-racecard:{key}"
+    notes = state["notifications"]
+    # 防重由 notify_once 負責；舊版 racecard_available 等於呢個賽日＝當已發
+    legacy = not notes.get("racecard_notice_migrated") and notes.get("racecard_available") == key
+    notice_result = notify_key(
+        notice_key,
+        "🏇 HKJC 新賽季／下一賽日 racecard 已可用\n"
+        f"{meeting['date']} {meeting['venue']}\n"
+        "automation 會開始 pre-race extraction、scoring、data-health 同 snapshot。",
+        legacy_sent=legacy,
+    )
+    # 舊標記要等共用通知帳真係登記咗先算遷移完；寫帳失敗就保留舊標記，下次再登記，唔會重發。
+    # 唔係舊標記嗰個賽日（新賽日）就冇嘢要遷移。
+    registered = notice_result == "sent"
+    migrated = bool(notes.get("racecard_notice_migrated")) or not legacy or registered
+    # racecard_available 唔再係通知標記，只係「最近見到嘅賽日」：data_health_daily 靠佢認賽日
+    if notes.get("racecard_available") != key or bool(notes.get("racecard_notice_migrated")) != migrated:
+        notes["racecard_available"] = key
+        notes["racecard_notice_migrated"] = migrated
         save_state(state_path, state)
     set_control_outcome("succeeded", meeting=key)
     return EXIT_OK
@@ -1094,8 +1122,13 @@ def remind_foreign_horses(state: dict, state_path: Path, key: str, meeting_dir: 
     """有外隊馬嘅賽日（國際賽日）提一次（Kelvin 2026-11-14 決定 4）：外隊馬冇本地往績、維度用中性；
     要檢查 HKJC formguide／全日出賽 PDF 有冇海外往績，再諗點用（只用 HKJC 數據）。每個賽日只推一次。"""
     try:
-        record = state.setdefault("meetings", {}).setdefault(key, {})
-        if record.get("foreign_reminded"):
+        notice_key = f"hkjc-foreign-horses:{key}"
+        status = racing_telegram.notice_status(notice_key)
+        if status in ("sent", "pending"):          # 已發／待核對：唔再掃、唔再發
+            return
+        if status is None and (state.get("meetings") or {}).get(key, {}).get("foreign_reminded"):
+            # 舊標記＝當已發：只登記，唔發
+            racing_telegram.notify_once(notice_key, "（舊標記：已提醒）", audience="primary", legacy_sent=True)
             return
         found = []
         scripts = PROJECT_ROOT / ".agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts"
@@ -1108,11 +1141,10 @@ def remind_foreign_horses(state: dict, state_path: Path, key: str, meeting_dir: 
                 if isinstance(h, dict) and is_foreign(h):
                     found.append(f"{lf.stem.split('_')[1]}場 {no}號 {h.get('horse_name', '')}")
         if found:
-            notify("🌏 HKJC 國際賽日：有外隊馬（冇本地往績嘅維度用外隊馬評估分入分，EXP-20261211-04）\n"
-                   + "\n".join(found[:20])
-                   + "\n👉 dashboard tooltip 有「評估分入分第 N 名（中性做法第 M 名）」；賽後睇 forward 追蹤")
-            record["foreign_reminded"] = True
-            save_state(state_path, state)
+            notify_key(notice_key,
+                       "🌏 HKJC 國際賽日：有外隊馬（冇本地往績嘅維度用外隊馬評估分入分，EXP-20261211-04）\n"
+                       + "\n".join(found[:20])
+                       + "\n👉 dashboard tooltip 有「評估分入分第 N 名（中性做法第 M 名）」；賽後睇 forward 追蹤")
     except Exception as exc:  # 提示失敗唔可以令賽前流程失敗
         log(f"foreign-horse reminder failed: {exc}")
 
@@ -1479,12 +1511,14 @@ def collect_speedpro_best_effort(state: dict, state_path: Path, meeting: dict) -
         # 只係警告：賽日連續幾次都攞唔到、而且呢個場次一份都未存過，先嗌一次。
         # `not_current` 喺前兩日好正常（HKJC 仲掛住上一場），唔好每次都嗌。
         race_day = meeting["date"] == hk_today().isoformat()
-        if (race_day and not info.get("last_success") and not info.get("warned")
+        # 防重交畀 notify_once（每個場次一個 key）；舊版 warned 標記＝當已發
+        if (race_day and not info.get("last_success")
                 and int(info.get("failure_streak") or 0) >= SPEEDPRO_WARN_AFTER):
-            info["warned"] = stamp()
-            notify(f"⚠️ HKJC SpeedPro 未存到｜{meeting['date']} {meeting['venue']}\n"
-                   f"連續 {info['failure_streak']} 次：{status}｜{detail}\n"
-                   "唔影響分析同發佈；但 HKJC 冇歷史檔，今場錯過就冇得補。")
+            notify_key(f"hkjc-speedpro-missing:{key}",
+                       f"⚠️ HKJC SpeedPro 未存到｜{meeting['date']} {meeting['venue']}\n"
+                       f"連續 {info['failure_streak']} 次：{status}｜{detail}\n"
+                       "唔影響分析同發佈；但 HKJC 冇歷史檔，今場錯過就冇得補。",
+                       legacy_sent=bool(info.get("warned")))
         save_state(state_path, state)
         return status
     except Exception as exc:  # noqa: BLE001 —— 任何意外都唔可以傳上去
@@ -2576,6 +2610,7 @@ def forward_meeting_count(*, start: date | None = None) -> int:
         if path.is_dir()
         and (meeting_date := meeting_date_from_dir(path)) is not None
         and meeting_date >= start
+        and not is_excluded("hkjc", path)
         and is_materialized_file(path / "HKJC_Reflection_Report.md")
     )
 

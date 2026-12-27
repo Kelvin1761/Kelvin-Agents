@@ -134,3 +134,12 @@ def test_cached_inline_rows_must_correspond_to_the_counted_domain(tmp_path, monk
     first['outcomes'][0]['domain'] = 'tennis'
     with pytest.raises(ValueError, match='total mismatch'):
         research_screen._receipt(tmp_path, first, None)
+
+
+def test_cross_version_score_drafts_count_as_duplicate(monkeypatch):
+    monkeypatch.setattr(worklist.learning_specificity, 'validate', lambda *_: None)
+    rows = [dict(row('a', domain='au'), rule='racing_dev_score_v1'),
+            dict(row('b', domain='au'), rule='racing_dev_score_v2')]
+    counts = worklist.TriageCounts()
+    counts.add(rows, [dict(id=r['id'], domain='au', status='ready') for r in rows])
+    assert counts.summary()['au']['duplicate_rows'] == 1

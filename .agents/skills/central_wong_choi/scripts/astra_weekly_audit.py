@@ -15,6 +15,7 @@ Codex 額度唔准（stop／Astra 超預算）就跳過，照樣寫狀態檔同�
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -63,19 +64,38 @@ def weekly_commits(head: str = "origin/main", since: str | None = None) -> list[
     """上次審計過嘅 head 之後入 main 嘅 commit（冇記錄就用最近 7 日）。用 SHA 範圍唔用日期 ——
     舊 commit 今週先 merge 都唔會漏。"""
     rng = [f"{since}..{head}"] if since else [head, f"--since={DAYS}.days"]
+    # NUL 分隔保留真實路徑；Git 偵測到改名時只記新路徑，避免舊路徑佔名額。
+    fmt = ("--no-merges", "--format=%x00%H%x1f%s%x00", "--numstat", "-z")
     try:
-        out = git("log", *rng, "--no-merges", "--format=%H%x1f%s", "--numstat")
+        out = git("log", *rng, *fmt)
     except subprocess.CalledProcessError:  # 舊 head 唔喺歷史（例如 force push）→ 退返日期窗
-        out = git("log", head, f"--since={DAYS}.days", "--no-merges", "--format=%H%x1f%s", "--numstat")
+        out = git("log", head, f"--since={DAYS}.days", *fmt)
     commits: list[dict] = []
-    for line in out.splitlines():
-        if "\x1f" in line:
-            sha, subject = line.split("\x1f", 1)
+    moved: list[str] = []  # 零增刪純改名：排喺實際修改之後，唔好擠走 brief 嘅 15 個名額
+
+    def flush_moved() -> None:
+        if commits:
+            commits[-1]["files"].extend(moved)
+        moved.clear()
+
+    tokens = iter(out.split("\0"))
+    for token in tokens:
+        if re.match(r"^[0-9a-f]{40}\x1f", token):
+            flush_moved()
+            sha, subject = token.split("\x1f", 1)
             commits.append({"sha": sha, "subject": subject, "files": []})
-        elif line.strip() and commits:
-            parts = line.split("\t")
+        elif commits:
+            parts = token.lstrip("\n").split("\t", 2)
             if len(parts) == 3:
-                commits[-1]["files"].append(parts[2])
+                path = parts[2]
+                if not path:  # 改名記錄後面分開兩個 NUL 欄位：舊路徑、新路徑
+                    next(tokens)
+                    path = next(tokens)
+                    if parts[0] == "0" and parts[1] == "0":
+                        moved.append(path)
+                        continue
+                commits[-1]["files"].append(path)
+    flush_moved()
     return commits
 
 
@@ -252,7 +272,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--timeout", type=int, default=3600)
     args = ap.parse_args(argv)
+    if args.dry_run:
+        return _run(args)
+    # 正式跑一次只准一個：queue.json／latest.json／當日報表都係同一份，兩個實例會互相覆蓋
+    lock_path = control_root() / "astra_audit" / ".run.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("另一個 Astra 每週審計跑緊，今次唔再派", file=sys.stderr)
+            return 0
+        return _run(args)
 
+
+def _run(args: argparse.Namespace) -> int:
     today = datetime.now(SYD).strftime("%Y-%m-%d")
     try:
         git("fetch", "-q", "origin")

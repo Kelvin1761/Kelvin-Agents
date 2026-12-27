@@ -141,14 +141,18 @@ def run_maintenance(
             "completed_at": datetime.now(timezone.utc).isoformat(),
             "backup": result,
         }
-    except DashboardBackupError as exc:
+    except Exception as exc:  # any crash still needs a failed receipt and alert
         run = {
             "schema_version": "wong-choi-central-maintenance-run/v1",
             "status": "failed",
             "target_date": target_date,
             "started_at": now.isoformat(),
             "completed_at": datetime.now(timezone.utc).isoformat(),
-            "error": str(exc),
+            "error": (
+                str(exc)
+                if isinstance(exc, DashboardBackupError)
+                else f"{type(exc).__name__}: {exc}"
+            ),
         }
     stamp = now.astimezone(timezone.utc).strftime("%H%M%S.%fZ")
     run_path = state_root / "runs" / "central" / target_date / "durability" / f"{stamp}.json"
