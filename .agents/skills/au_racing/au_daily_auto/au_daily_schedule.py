@@ -3977,7 +3977,19 @@ def _sealed_official(folder: Path, race: int) -> str | None:
     root = prediction_snapshot_dir(folder)
     if not any(not is_snapshot_staging_dir(p.parent) for p in root.glob(f"*/{blend_receipt.receipt_name(race)}")):
         return None
-    for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):
+    from sealed_snapshot import sort_snapshot_candidates
+    candidates = []
+    for manifest_path in root.glob("*/manifest.json"):
+        if manifest_path.parent.name.startswith("."):
+            continue
+        try:
+            created = datetime.fromisoformat(json.loads(bounded_regular_read(manifest_path))["created_at"])
+            if created.utcoffset() is None:
+                continue
+            candidates.append((created, manifest_path))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    for _created, manifest_path in sort_snapshot_candidates(candidates):
         snapshot = manifest_path.parent
         if is_snapshot_staging_dir(snapshot):
             continue

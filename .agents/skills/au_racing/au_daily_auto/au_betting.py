@@ -94,6 +94,47 @@ def official_top_two(folder: Path, race_no: int) -> list[tuple[int, str]]:
     return top_two(folder, race_no) if picks is None else [(n, name) for _r, n, name in picks]
 
 
+
+def _published_top_two(folder: Path, race_no: int):
+    """Return verified published picks, or None only when no pointer exists."""
+    shared = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import au_race_versions as versions
+    if not versions.INDEX_PATH.exists():
+        return None
+    index = versions.RaceVersions(versions.INDEX_PATH, readonly=True)
+    pointer = index.get_published(folder.name, race_no)
+    if pointer is None:
+        return None
+    snapshot = versions.resolve_snapshot(folder, pointer["snapshot_name"], pointer["manifest_sha"])
+    from sealed_snapshot import SealedSnapshot
+    import blend_receipt
+    sealed = SealedSnapshot(snapshot)
+    doc = json.loads((snapshot / "manifest.json").read_bytes())
+    if (not sealed.verified or sealed.manifest_sha256 != pointer["manifest_sha"]
+            or doc.get("event_id") != folder.name or doc.get("domain") != "au"
+            or not doc.get("append_only")):
+        raise ValueError("published snapshot identity invalid")
+    analysis = f"Race_{race_no}_Auto_Analysis.md"
+    receipt = blend_receipt.receipt_name(race_no)
+    board = None
+    if receipt in sealed.names(receipt):
+        # 核對封存內容完整後，跟發佈端一樣：無效收據回落純引擎。
+        sealed.read(receipt)
+        sealed.read(f"Race_{race_no}_Logic.json")
+        official = blend_receipt.official(snapshot, race_no, meeting=folder.name)
+        if official is not None:
+            board = blend_receipt.board(snapshot, race_no, official)
+    if board is None:
+        result = parse_top_two(sealed.read(analysis).decode("utf-8"))
+    else:
+        result = [(int(n), row["name"]) for n, row in sorted(board.items(), key=lambda item: item[1]["rank"])[:2]]
+    if not result or index.get_published(folder.name, race_no) != pointer:
+        raise ValueError("published ranking missing or changed")
+    return result
+
+
 def odds_at(folder: Path, race_no: int, which: str = "first", *, strict: bool = False, history=None) -> tuple[str, dict]:
     """`first` = 最早捕捉（晚更分析時）；`last` = 最新捕捉（早更）。"""
     try:
@@ -135,7 +176,8 @@ def _race_quote(folder: Path, race_no: int, which: str, *, strict: bool = False,
     when, prices = odds_at(folder, race_no, which, strict=True, history=history) if strict else odds_at(folder, race_no, which)
     idx = 0 if MODE == "win" else 1
     picks = []
-    for num, name in official_top_two(folder, race_no):
+    published = _published_top_two(folder, race_no) if strict else None
+    for num, name in (published if published is not None else official_top_two(folder, race_no)):
         p = prices.get(num)
         try:
             odds = float(p[idx]) if p else None
