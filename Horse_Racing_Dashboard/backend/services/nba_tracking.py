@@ -137,7 +137,7 @@ def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None):
     return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE), on_unavailable=on_unavailable)
 
 
-def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None):
+def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None, guard_unavailable=False):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
     Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
@@ -145,8 +145,14 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
     """
     if day < FEATURED_START_DATE or not day_picks:
         return []
-    availability, pulled = (_withdrawn(sources, filename=availability_filename, on_unavailable=on_unavailable)
-                            if availability_filename else _withdrawn(sources, on_unavailable=on_unavailable))
+    unavailable = False
+    def read_failed():
+        nonlocal unavailable
+        unavailable = True
+        if on_unavailable:
+            on_unavailable()
+    availability, pulled = (_withdrawn(sources, filename=availability_filename, on_unavailable=read_failed)
+                            if availability_filename else _withdrawn(sources, on_unavailable=read_failed))
     meta = {id(p): (tag, report, odds, published) for p, tag, report, odds, published in day_picks}
     out = []
     for pick in _daily_top([{**p, 'game_tag': tag} for p, tag, *_ in day_picks]):
@@ -156,6 +162,8 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
         gone = pulled.get(tag) if availability.matches(pulled.get(tag), pick) else None
         if gone or row.get('outcome') == 'void':
             state, actual = 'void', 'void'
+        elif unavailable and guard_unavailable:
+            state, actual = 'pending', None
         elif _number(row.get('actual')):
             actual = row['actual']
             won = actual > pick['ou_line'] if pick['side'] == 'over' else actual < pick['ou_line']
@@ -172,6 +180,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
                     'tracking_kind': 'featured', 'rule': pick.get('rule'),
                     'edge': pick['edge'], 'p_model': pick.get('p_model'), 'p_fair': pick.get('p_fair'),
                     'state': state, 'profit': profit,
+                    **({'availability_unverified': True} if guard_unavailable and unavailable and not gone and state != 'void' else {}),
                     **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else
                        {'void_reason': row['void_reason']} if row.get('void_reason') else {}),
                     'legs': [{'player': pick['player'], 'team': pick.get('team') or '', 'market': pick['market'],
@@ -769,7 +778,7 @@ def _ledger_rows(path, day, cache_dir):
 
 
 def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=None, *,
-                   cards_only=False, target_date=None):
+                   cards_only=False, target_date=None, guard_unavailable=False):
     """Reuse publication and settlement checks for date-local operational readers.
 
     Date-scoped exports are explicitly marked, never a replacement for the full
@@ -1064,11 +1073,13 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                     records[prior] = {**records.pop(), 'morning_update':{'at':published, 'from':first}}
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 warnings.append(f'publication_unavailable:{day}:{tag}')
-        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, on_unavailable=lambda: warnings.append(f"publication_read_warning:{day}:availability")), sources))
+        # 正選同補位各自讀一次收盤檔（同基準一樣）；guard_unavailable 只由 dashboard 出口打開。
+        read_warning = lambda: warnings.append(f"publication_read_warning:{day}:availability")
+        featured_records.extend(_with_ladbrokes_single(_featured_records(day, day_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable), sources))
         # 補位（EXP-20261222-42，Kelvin 2026-12-22 批）：計入正式精選同 ROI 板；tracking_kind 分開，
         # 等凍結咗嘅 v1／v2 forward 評估照舊只讀原本嗰批。
         featured_records.extend({**row, 'id': row['id'] + '-backfill', 'tracking_kind': 'featured_backfill'}
-                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, on_unavailable=lambda: warnings.append(f"publication_read_warning:{day}:availability")), sources))
+                                for row in _with_ladbrokes_single(_featured_records(day, backfill_picks, actuals, sources, on_unavailable=read_warning, guard_unavailable=guard_unavailable), sources))
     featured_clv = None
     try:
         auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
@@ -1145,7 +1156,8 @@ def _tracking_roots(repo_root):
         sys.path.remove(added)
 
 
-def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only=False, target_date=None):
+def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only=False, target_date=None,
+                    guard_unavailable=False):
     """Locate installed runtime and archives, never production data during tests."""
     ledger = os.environ.get('WONGCHOI_NBA_MARKET_LEDGER_ROOT')
     if 'pytest' in sys.modules and not ledger:
@@ -1153,7 +1165,8 @@ def export_tracking(repo_root, clv_cache_dir=None, cache_dir=None, *, cards_only
     roots = [Path(repo_root)] if 'pytest' in sys.modules else _tracking_roots(repo_root)
     return build_tracking(roots, ledger or Path.home()/'WongChoiData'/'NBA_Market_Eval',
                           _firewall(), clv_cache_dir, cache_dir,
-                          cards_only=cards_only, target_date=target_date)
+                          cards_only=cards_only, target_date=target_date,
+                          guard_unavailable=guard_unavailable)
 
 
 def _firewall():

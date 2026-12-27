@@ -1713,7 +1713,8 @@ def build_multisport_feed(
         },
     }
     from .nba_tracking import export_tracking
-    feed["sports"]["nba"]["tracking"] = export_tracking(repo_root)
+    # 只有 dashboard 出口打開收盤檔讀唔到嘅保護（未結注標「未能核對」）；forward 評估器照基準預設。
+    feed["sports"]["nba"]["tracking"] = export_tracking(repo_root, guard_unavailable=True)
     errors = validate_multisport_feed(feed)
     feed["validation_status"] = "valid" if not errors else "blocked"
     feed["validation_errors"] = errors

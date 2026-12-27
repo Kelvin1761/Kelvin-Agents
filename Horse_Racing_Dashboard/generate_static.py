@@ -1383,7 +1383,18 @@ def _merge_sports_feed(cached, fresh, today=None):
         featured_days = {r.get('day') for r in fresh_tracking.get('featured_records', []) if not was_written_off(r)}
         featured = {r['id']: r for r in (old_tracking or {}).get('featured_records', [])
                     if r.get('day') not in featured_days and not was_written_off(r)}
-        featured.update({r['id']: r for r in fresh_tracking.get('featured_records', []) if not was_written_off(r)})
+        old_featured = {r['id']: r for r in (old_tracking or {}).get('featured_records', [])}
+        for r in fresh_tracking.get('featured_records', []):
+            if was_written_off(r):
+                continue
+            previous = old_featured.get(r['id'], {})
+            if (r.get('availability_unverified') and (previous.get('state') in ('won', 'lost')
+                    or (previous.get('state') == 'void' and previous.get('void_reason') == 'market_withdrawn'))
+                    and previous.get('legs') and r.get('legs')
+                    and [(x.get('player'), x.get('market'), x.get('ou_line'), x.get('side')) for x in previous.get('legs', [])]
+                    == [(x.get('player'), x.get('market'), x.get('ou_line'), x.get('side')) for x in r.get('legs', [])]):
+                r = previous
+            featured[r['id']] = r
         nba['tracking']['featured_records'] = sorted(featured.values(), key=lambda r: (r.get('day', ''), r['id']))
         nba['tracking']['featured_clv'] = featured_clv_summary(nba['tracking']['featured_records'])
         bonus_days = {r.get('target_date'): r for r in (old_tracking or {}).get('bet_return_days', [])}
