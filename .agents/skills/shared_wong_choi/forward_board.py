@@ -44,8 +44,11 @@ def board_dir(root: Path | None = None) -> Path:
 
 def row(key: str, label: str, experiment: str, *, count=None, minimum=None, unit: str = "",
         status: str = "collecting", note: str = "", roi=None, ci=None, verdict=None,
-        review_stage: str | None = None) -> dict:
-    """roi／ci（紙上 ROI＋95% CI）同 verdict（預先登記判決）係選填；有 verdict 屬 STOP_VERDICTS → status 自動 stop。"""
+        review_stage: str | None = None, interim: bool = False) -> dict:
+    """roi／ci（紙上 ROI＋95% CI）同 verdict（預先登記判決）係選填；有 verdict 屬 STOP_VERDICTS → status 自動 stop。
+
+    interim=True：中期判決已凍結但未終判（照收集）；健康報告照顯示 note（中期判決＋最新進度）。
+    """
     if verdict in STOP_VERDICTS:
         status = "stop"
     if status not in STATUSES:
@@ -57,6 +60,8 @@ def row(key: str, label: str, experiment: str, *, count=None, minimum=None, unit
         if review_stage not in ("awaiting_choice", "verification", "monitoring", "retry"):
             raise ValueError("unknown forward review stage")
         out["review_stage"] = review_stage
+    if interim:
+        out["interim"] = True
     if roi is not None:
         out["roi"] = float(roi)
     if ci is not None:
@@ -234,7 +239,7 @@ def render(b: dict, *, show_decided: bool = False) -> list[str]:
                 continue
             n = "—" if t["count"] is None else t["count"]
             m = "?" if t["minimum"] is None else t["minimum"]
-            note = f" —— {t['note']}" if t["note"] and t["status"] != "collecting" else ""
+            note = f" —— {t['note']}" if t["note"] and (t["status"] != "collecting" or t.get("interim") is True) else ""
             perf = ""
             if t.get("roi") is not None:
                 ci = t.get("ci")

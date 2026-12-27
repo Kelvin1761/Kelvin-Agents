@@ -624,7 +624,7 @@ def publish_forward_board(log_dir: Path) -> int:
                 continue
             reading = featured.frozen_arm_reading(state, arm.name)
             frozen = reading.result if reading.valid else {}
-            if frozen and (frozen["settled"] >= featured.FORWARD_FINAL_VERDICT or (arm.name == "cap3" and frozen["verdict"] in featured.FIRST_TERMINAL)):
+            if frozen and featured.frozen_is_final(arm.name, frozen):
                 # 終判已凍結：只用凍結內容，唔再讀最新帳
                 rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment, count=frozen["settled"],
                                    minimum=featured.FORWARD_FINAL_VERDICT, unit="注", status="decided",
@@ -639,6 +639,7 @@ def publish_forward_board(log_dir: Path) -> int:
                                status="error" if reading.note() else status(p["settled"], featured.FORWARD_FINAL_VERDICT, None),
                                note=reading.note() or (f"{frozen['settled']} 注中期判決 {frozen['verdict']}；最新 {p['settled']} 注 ROI {latest}（只供參考）"
                                                        if frozen else ""),
+                               interim=bool(frozen) and not reading.note(),   # 健康報告照顯示中期判決＋最新進度
                                **perf_fields(shown, lambda _p: None)))   # 中期結果唔係終判，唔觸發停收
         p = featured.performance(sharp_forward.picks_with_results(conn))
         if sharp_forward.STOPPED:

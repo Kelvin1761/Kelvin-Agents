@@ -442,6 +442,59 @@ def test_shadow_dashboard_uses_frozen_performance(tmp_path, monkeypatch):
     assert arm['shadow']['roi'] == 1.0
 
 
+def _shadow_db():
+    c = sqlite3.connect(':memory:')
+    c.row_factory = sqlite3.Row
+    c.executescript('CREATE TABLE featured_shadow_picks(id INTEGER); CREATE TABLE featured_picks(match_date TEXT, odds REAL, prop_id INTEGER); CREATE TABLE prop_tracker(id INTEGER, result_status TEXT);')
+    return c
+
+
+def test_shadow_interim_reject_is_labelled_interim_with_latest_progress(tmp_path, monkeypatch):
+    # max_disagree20：首 250 注 105 中 → 中期 REJECT；之後收到 380 注。判決照保留，但唔可以扮終判。
+    from services.tennis_tracking import _shadow_arms
+    from tennis_wc.select import featured as F, featured_shadow as S
+    from tennis_wc.publish import telegram as T
+    monkeypatch.setattr(S, 'ARMS', {'max_disagree20': S.ARMS['max_disagree20']})
+    monkeypatch.setattr(S, 'real_arm_same_dates', lambda *args: F.performance([]))
+    first = [{'prop_id': i, 'match_date': '2026-12-01', 'result_status': 'WON' if i < 105 else 'LOST',
+              'unit_profit': 1.0 if i < 105 else -1.0} for i in range(250)]
+    latest = first + [{'prop_id': i, 'match_date': '2026-12-02', 'result_status': 'WON', 'unit_profit': 1.0} for i in range(250, 380)]
+    perf = F.performance(first)
+    payload = {'settled': 250, 'sample': [[r['prop_id'], r['result_status'], r['unit_profit']] for r in first],
+               'performance': perf, 'verdict': F.forward_verdict(perf), 'message': '測試'}
+    assert payload['verdict'] == 'REJECT'
+    monkeypatch.setattr(S, 'picks_with_results', lambda *args, **kwargs: latest)
+    monkeypatch.setattr(T, 'load_forward_state', lambda path: {'max_disagree20:250': payload})
+    arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+    assert arm['verdict'] == 'REJECT' and arm['shadow']['settled'] == 250 and arm['shadow']['roi'] == perf['roi']
+    assert (arm['verdict_stage'], arm['verdict_settled'], arm['latest_settled'], arm['target']) == ('interim', 250, 380, 600)
+
+
+def test_odds_cap_dashboard_uses_same_validator_as_board(tmp_path, monkeypatch):
+    from services.tennis_tracking import _shadow_arms
+    from tennis_wc.select import featured as F, featured_shadow as S
+    from tennis_wc.publish import telegram as T
+    monkeypatch.setattr(S, 'ARMS', {'no_odds_cap': S.ARMS['no_odds_cap']})
+    monkeypatch.setattr(S, 'picks_with_results', lambda *args, **kwargs: [])
+    monkeypatch.setattr(S, 'gate_inputs', lambda *a: {'live': [], 'shadow': [], 'paired_days': []})
+    monkeypatch.setattr(F, 'gate_comparison', lambda *a, **kw: {'verdict': 'GATE_HURTS', 'ci_low': -2.0, 'ci_high': -1.0,
+                                                                'live_settled': 340, 'paired_days': 20, 'days': 18})
+    state = {}
+    monkeypatch.setattr(T, 'load_forward_state', lambda path: state)
+    full = {'verdict': '建議撤回 cap3（等 Kelvin）', 'settled': 300, 'message': 'm',
+            'comparison': {'live_settled': 300, 'ci_low': -2.0, 'ci_high': -1.0}}
+    # 舊格式（得 verdict／settled／sent_at）同「保留」但 CI [-2,-1]：總板判殘缺，dashboard 唔可以照顯示「保留」
+    for bad in ({'verdict': '保留', 'settled': 300, 'sent_at': '2026-12-20T00:00:00Z'}, {**full, 'verdict': '保留'}):
+        state['no_odds_cap:300'] = bad
+        arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+        assert arm['verdict'] is None and '凍結判決' in arm['verdict_note']
+    # 有效凍結：判決用凍結內容，進度係判決時 300 注；最新帳本 340 另列
+    state['no_odds_cap:300'] = full
+    arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+    assert arm['verdict'] == full['verdict'] and arm['verdict_stage'] == 'final'
+    assert (arm['progress']['settled'], arm['verdict_settled'], arm['latest_settled']) == (300, 300, 340)
+
+
 def test_shadow_frozen_comparison_never_uses_latest_baseline(tmp_path, monkeypatch):
     from services.tennis_tracking import _shadow_arms
     from tennis_wc.select import featured as F, featured_shadow as S
@@ -460,3 +513,34 @@ def test_shadow_frozen_comparison_never_uses_latest_baseline(tmp_path, monkeypat
     assert _shadow_arms(c, tmp_path)[0]['real_same_dates']['roi'] == -1.0
     del payload['baseline']
     assert _shadow_arms(c, tmp_path)[0]['real_same_dates']['roi'] is None
+
+
+def test_special_gate_frozen_verdict_has_no_shadow_validation_note(tmp_path, monkeypatch):
+    from services.tennis_tracking import _shadow_arms
+    from tennis_wc.select import featured as F, featured_shadow as S
+    from tennis_wc.publish import telegram as T
+    monkeypatch.setattr(S, 'ARMS', {'no_data_gate': S.ARMS['no_data_gate']})
+    monkeypatch.setattr(S, 'picks_with_results', lambda *a, **kw: [])
+    monkeypatch.setattr(S, 'gate_inputs', lambda *a: {'live': [], 'shadow': [], 'paired_days': []})
+    monkeypatch.setattr(F, 'gate_comparison', lambda *a, **kw: {'verdict': None, 'live_settled': 600, 'paired_days': 0, 'days': 0})
+    state = {'no_data_gate:600': {'verdict': 'UNDECIDED', 'settled': 600, 'comparison': {}, 'message': 'm'}}
+    monkeypatch.setattr(T, 'load_forward_state', lambda path: state)
+    for _ in range(2):
+        arm = _shadow_arms(_shadow_db(), tmp_path)[0]
+        assert arm['verdict'] == 'UNDECIDED'
+        assert not arm['verdict_note']
+
+
+def test_shadow_description_is_independent_of_first_arm_target():
+    import subprocess
+    template = (Path(__file__).resolve().parents[1] / 'static_template.html').read_text()
+    function = template[template.index('function tennisShadowArms()'):template.index('function renderTennisWorkspace()')]
+    script = "const esc=x=>String(x); let arms=[]; const tennisTrackingFeed=()=>({shadow_arms:arms});\n" + function + "\n" + """
+for (const target of [250, 600]) {
+  arms = [{name:'cap3', target, shadow:{settled:250}, verdict:'CONTINUE_TO_600', verdict_stage:'interim', verdict_settled:250, latest_settled:250},
+          {name:'no_game_hcp',target:250,shadow:{settled:192}}];
+  const html = tennisShadowArms();
+  if (!html.includes('250 注中期') || !html.includes('600 注終判') || !html.includes('cap3') || !html.includes('192／250')) process.exit(1);
+}
+"""
+    subprocess.run(['node', '-e', script], check=True)

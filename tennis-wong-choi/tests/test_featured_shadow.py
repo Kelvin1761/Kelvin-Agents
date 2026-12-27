@@ -688,6 +688,9 @@ def test_interim_reject_does_not_stop_nonterminal_arm(tmp_path, monkeypatch, con
     board = json.loads((tmp_path / 'board' / 'tennis.json').read_text())['tests']
     row = next(r for r in board if r['key'] == 'shadow_max_disagree20')
     assert row['count'] == 250 and row['roi'] == perf['roi']
+    # 中期判決唔係終判：row 標 interim，健康報告照顯示中期判決＋最新 380 注
+    assert row['status'] == 'collecting' and row.get('interim') is True
+    assert '250 注中期判決 REJECT' in row['note'] and '最新 380 注' in row['note']
 
 
 def test_rescheduled_match_does_not_consume_new_day_slots(conn):

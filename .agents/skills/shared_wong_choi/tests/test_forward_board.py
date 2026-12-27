@@ -124,6 +124,20 @@ class StopAndPerfTests(unittest.TestCase):
         self.assertIn("已停：Kelvin 決定停止", line)
         self.assertNotIn("判決 None", line)
 
+    def test_interim_collecting_row_shows_interim_verdict_and_latest_progress(self):
+        # 中期判決（250 注 REJECT）照收集：健康報告要見到中期判決同最新進度；普通 collecting 照舊收埋 note
+        note = "250 注中期判決 REJECT；最新 380 注 ROI +18.4%（只供參考）"
+        r = fb.row("m", "Max20", "EXP-M", count=250, minimum=600, unit="注", roi=-0.16, ci=(-0.28, -0.04),
+                   note=note, interim=True)
+        plain = fb.row("p", "Plain", "EXP-P", count=10, minimum=600, unit="注", note="背景說明")
+        self.assertEqual((r["status"], r.get("verdict")), ("collecting", None))   # 唔觸發停收
+        fb.publish("tennis", [r, plain], now=NOW)
+        lines = fb.render(fb.board(now=NOW))
+        line = next(l for l in lines if "Max20" in l)
+        self.assertIn("中期判決 REJECT", line)
+        self.assertIn("最新 380 注", line)
+        self.assertNotIn("背景說明", next(l for l in lines if "Plain" in l))
+
     def test_nba_board_verdict_mapping(self):
         sys.path.insert(0, str(SKILLS / "nba" / "nba_daily_auto"))
         import nba_forward_tracker as t

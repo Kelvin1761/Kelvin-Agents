@@ -694,6 +694,11 @@ def frozen_arm_reading(state: dict | None, arm: str):
     return fv.check(final, shadow_spec(FORWARD_FINAL_VERDICT))
 
 
+def frozen_is_final(arm: str, frozen: dict) -> bool:
+    """總板同 dashboard 共用：有效凍結判決係咪終判（600 注，或者 cap3 250 注 REJECT／ELIGIBLE）；否則係中期判決，照收集。"""
+    return frozen["settled"] >= FORWARD_FINAL_VERDICT or (arm == "cap3" and frozen["verdict"] in FIRST_TERMINAL)
+
+
 def frozen_arm_verdict(state: dict | None, arm: str) -> dict:
     """總板同 dashboard 共用：只回「有效」嘅凍結判決；殘缺／舊格式一律當冇。"""
     reading = frozen_arm_reading(state, arm)
