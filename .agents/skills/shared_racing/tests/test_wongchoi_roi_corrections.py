@@ -41,6 +41,8 @@ def test_cumulative_adds_correction_once_and_latest_day_is_untouched(tmp_path, m
     board = tmp_path / "roi_board.json"
     _seed(board)
     fixes = _corrections(tmp_path, [_item(), _item(horse="Winner", hits=1, pnl=0.8)])
+    roi.record("nba_featured", day="2026-11-04", latest={"bets": 2, "hits": 1, "stake": 2, "pnl": 0.0},
+               cumulative={"bets": 10, "hits": 6, "stake": 10, "pnl": 1.0}, path=board)
     before = board.read_text(encoding="utf-8")
     text = roi.render(today="2026-11-05", path=board, corrections_path=fixes)
     # 原帳 18 注 −1.30u；更正 +2 注、+1 中、−0.20u → 20 注、中 10、−1.50u
@@ -52,8 +54,8 @@ def test_cumulative_adds_correction_once_and_latest_day_is_untouched(tmp_path, m
     detail = roi.correction_lines(roi.corrected_cumulative("au", roi.load(board)["domains"]["au"], corrections_path=fixes))
     assert any("11-03 Ballarat R3 Winner：漏馬當退注，其實跑第 5（+0.80u）" in x for x in detail)
     assert text.count("已更正") == 1
-    # 合共累計用更正後 AU：20 + 57
-    assert "合共累計：77 注" in text
+    # 合共 = 精選 10 + 網球 57；澳洲（連更正）唔計入
+    assert "合共累計：67 注" in text
     # 每日原帳冇改
     assert board.read_text(encoding="utf-8") == before
     raw = roi.load(board)["domains"]["au"]
@@ -108,7 +110,7 @@ def test_other_wong_choi_unaffected_and_dashboard_matches_board(tmp_path, monkey
     empty_dir.mkdir()
     plain = roi.render(today="2026-11-05", path=board, corrections_path=_corrections(empty_dir, []))
     fixed = roi.render(today="2026-11-05", path=board, corrections_path=fixes)
-    tennis = lambda t: t[t.index("🎾 網球"):t.index("🏀 NBA SGM")]  # noqa: E731
+    tennis = lambda t: t[t.index("🎾 網球"):t.index("🇦🇺 AU")]  # noqa: E731
     assert tennis(plain) == tennis(fixed)
     dash = export_roi_board(board, corrections_path=fixes)["domains"]
     assert dash["au"]["cumulative"] == roi.corrected_cumulative(

@@ -24,6 +24,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+_shared_scripts = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+if _shared_scripts not in sys.path:
+    sys.path.insert(0, _shared_scripts)
+from wongchoi_roi import AU_PAPER_LABEL
 
 MIN_ODDS = 2.0      # 位賠低過呢個唔落
 SPREAD_ODDS = 3.0   # 兩隻都落嘅前提：至少一隻位賠高過呢個
@@ -494,12 +498,12 @@ def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | Non
     # 形勢。所以晚更嗰張要明確講「唔好落」，唔可以睇落似一張可以照抄嘅單。
     # Kelvin 2026-11-24：轉做紙上盤（EXP-20261124-23）—— 08-12→11-23 2,379 注 ROI −22.3%，每個賠率段、
     # 每個月、metro／非 metro 實際入位率都低過價錢隱含 7–10pp。照揀照結算照上 ROI 板，但唔再叫人落真錢。
-    tag = "紙上位注（當朝定價）" if which == "last" else "觀察名單"
+    tag = f"位注・{AU_PAPER_LABEL}（當朝定價）" if which == "last" else "觀察名單"
     # 張單自己要講得出啲價幾時捕捉 —— 「當朝定價」呢個標題喺早更冇跑到嗰陣係
     # 錯嘅，而張單上面本身睇唔出分別。
     stale = sorted(x for x in tag_all if x not in MORNING_TAGS)
     if which == "last" and stale:
-        tag = "紙上位注（⚠️ 用緊前一晚嘅價）"
+        tag = f"位注・{AU_PAPER_LABEL}（⚠️ 用緊前一晚嘅價）"
     head = "\n".join([
         f"📝 {tag} {day}",
         f"{n_bets} 注 · 平注 · 只落{'贏' if MODE == 'win' else '位'}"

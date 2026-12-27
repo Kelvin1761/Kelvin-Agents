@@ -24,16 +24,20 @@ def _seed(path):
 def test_board_shows_only_bets_hits_roi_and_pct_for_every_wong_choi(tmp_path):
     path = tmp_path / "roi_board.json"
     _seed(path)
+    # 得一個計入合共嘅旺財就唔出合共行（澳洲位注係紙上對照）
+    assert "合共累計" not in roi.render(today="2026-11-05", path=path)
+    roi.record("nba_featured", day="2026-11-04", latest={"bets": 2, "hits": 1, "stake": 2, "pnl": 0.0},
+               cumulative={"bets": 10, "hits": 6, "stake": 10, "pnl": 1.0}, path=path)
     text = roi.render(updated="tennis", today="2026-11-05", path=path)
     assert text.splitlines()[0] == "📊 旺財 ROI｜2026-11-05"
     assert "🆕 啱啱結算：🎾 網球" in text
-    assert "🇦🇺 AU 賽馬位注（紙上盤）\n  昨日（11-04）：8 注｜中 5｜ROI +1.20u｜+15.0%" in text
+    assert "🇦🇺 AU 賽馬位注（紙上對照，唔計入合共）\n  昨日（11-04）：8 注｜中 5｜ROI +1.20u｜+15.0%" in text
     assert "  累計（2026-08-12 起）：18 注｜中 9｜ROI −1.30u｜−7.2%" in text
     # 冇紀錄嘅旺財照列，等兩個人知佢未有數，唔係漏咗。
     assert "🏀 NBA SGM（只追蹤，唔計入合共）\n  未有紀錄" in text
-    assert "🏀 NBA 大細盤精選（紙上盤）\n  未有紀錄" in text
-    assert "合共累計：75 注｜中 38｜ROI −6.07u｜−8.1%" in text or \
-        "合共累計：75 注｜中 38｜ROI −6.06u｜−8.1%" in text
+    # 精選 10 + 網球 57；澳洲 18 注照列但唔計入合共（K243）
+    assert "合共累計：67 注｜中 35｜ROI −3.77u｜−5.6%" in text or \
+        "合共累計：67 注｜中 35｜ROI −3.76u｜−5.6%" in text
     # HKJC 未有落注定義，唔出現。
     assert "HKJC" not in text
 
@@ -44,10 +48,13 @@ def test_nba_sgm_is_listed_last_and_left_out_of_the_total(tmp_path):
     roi.record("nba", day="2026-11-04",
                latest={"bets": 1, "hits": 0, "stake": 1, "pnl": -1},
                cumulative={"bets": 20, "hits": 5, "stake": 20, "pnl": -9.0}, path=path)
+    roi.record("nba_featured", day="2026-11-04", latest={"bets": 2, "hits": 1, "stake": 2, "pnl": 0.0},
+               cumulative={"bets": 10, "hits": 6, "stake": 10, "pnl": 1.0}, path=path)
     text = roi.render(today="2026-11-05", path=path)
     assert text.index("🎾 網球") < text.index("🏀 NBA SGM（只追蹤，唔計入合共）")
-    # Same total as without SGM: AU 18 + tennis 57.
-    assert "合共累計：75 注" in text
+    assert text.index("🎾 網球") < text.index("🇦🇺 AU 賽馬位注（紙上對照，唔計入合共）")
+    # 精選 10 + 網球 57；SGM 20 同澳洲 18 都唔計。
+    assert "合共累計：67 注" in text
 
 
 def test_record_days_merge_keeps_old_days_and_recomputes_cumulative(tmp_path):
@@ -476,3 +483,7 @@ def test_nba_history_can_be_corrected_without_rewinding_board(tmp_path):
     assert entry['cumulative']['pnl'] == 1.5
     roi.record_days('nba', rows, day=old, path=path)
     assert roi.load(path)['domains']['nba']['cumulative']['pnl'] == 1.5
+
+
+def test_au_is_labelled_paper_comparison_even_without_records(tmp_path):
+    assert "紙上對照" in roi.render(path=tmp_path / "missing.json")
