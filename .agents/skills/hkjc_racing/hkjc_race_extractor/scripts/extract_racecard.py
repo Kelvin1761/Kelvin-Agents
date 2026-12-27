@@ -238,10 +238,16 @@ def extract_racecard(url):
                 print("Could not find racecard table.")
 
     except Exception as e:
+        # stdout 嗰行 `Error:` 係 batch_extract 嘅舊合約（佢逐行搵），要留；
+        # 但 exit 0 會令只睇 returncode 嘅 caller（scan_lineup._fetch）當半截
+        # 排位表係完整名單，誤報退出馬（審計 2026-12-26 第 8 項）。
         print(f"Error: {e}")
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return 0
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        extract_racecard(sys.argv[1])
+        sys.exit(extract_racecard(sys.argv[1]))
     else:
         print("Please provide a URL")
