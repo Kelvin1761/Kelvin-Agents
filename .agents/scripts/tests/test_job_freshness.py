@@ -1243,3 +1243,32 @@ def test_midday_supersession_uses_current_plist(tmp_path, monkeypatch):
     run = {'mode': 'morning', 'target_date': '2026-12-03', 'scheduled_slot': '12:45', 'state': 'blocked', 'status': 'blocked', 'reason': 'scheduler_locked', 'completed_at': '2026-12-03T01:00:00+00:00'}
     out.write_text(json.dumps(dict(run, state='succeeded', status='succeeded', completed_at='2026-12-03T02:00:00+00:00')))
     assert jf.benign_failure(label, run) == 'superseded_blocked'
+
+
+def test_stale_running_manifest_retains_raw_state(tmp_path, monkeypatch):
+    path = tmp_path / 'attempt.json'
+    path.write_text(json.dumps({'state': 'running'}))
+    now = time.time()
+    os.utime(path, (now - 3 * 3600, now - 3 * 3600))
+    monkeypatch.setitem(jf.REGISTRY, 'x.stuck', ([str(path)], 1))
+    result = jf.check('x.stuck', now, plist_dir=tmp_path)
+    assert result['state'] is None
+    assert result['raw_state'] == 'running'
+    assert not result['fresh_manifest']
+
+
+def test_raw_state_uses_same_manifest_snapshot(tmp_path, monkeypatch):
+    path = tmp_path / 'latest.json'
+    path.write_text(json.dumps({'state': 'failed'}))
+    now = time.time()
+    os.utime(path, (now - 3 * 3600, now - 3 * 3600))
+    monkeypatch.setitem(jf.REGISTRY, 'x.race', ([str(path)], 1))
+    original = jf._read_json
+    def read_then_replace(p):
+        data = original(p)
+        path.write_text(json.dumps({'state': 'running'}))
+        return data
+    monkeypatch.setattr(jf, '_read_json', read_then_replace)
+    result = jf.check('x.race', now, plist_dir=tmp_path)
+    assert result['raw_state'] == 'failed'
+    assert result['age_hours'] == 3.0
