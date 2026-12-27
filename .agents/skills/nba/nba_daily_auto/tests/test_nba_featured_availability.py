@@ -1,3 +1,5 @@
+import pytest
+
 import json
 import sys
 from datetime import datetime, timezone
@@ -106,3 +108,76 @@ def test_audit_name_variant_can_make_withdrawal_sticky(tmp_path):
     _odds(tmp_path, {"Herbert Jones": {"1.5": {"over": "1.8", "under": "1.96"}}})
     assert not fa.check(tmp_path, [PICK], {"GSW_NOP"}, now=T2)
     assert fa.withdrawn([tmp_path])["GSW_NOP"]["withdrawn_at"] == T1.isoformat()
+
+
+def test_check_preserves_state_when_read_fails(tmp_path, monkeypatch):
+    import pytest
+    path = tmp_path / fa.FILE
+    original = json.dumps({'OLD_GAME': {'withdrawn_at': T1.isoformat()}})
+    path.write_text(original)
+    _odds(tmp_path, {'Herbert Jones': {'1.5': {'under': '1.9'}}})
+    read_text = Path.read_text
+    def fail_once(self, *args, **kwargs):
+        if self == path:
+            raise OSError('temporary failure')
+        return read_text(self, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', fail_once)
+    with pytest.raises(OSError):
+        fa.check(tmp_path, [PICK], {'GSW_NOP'}, now=T2)
+    assert path.read_bytes().decode() == original
+
+
+def test_scheduler_rejects_unavailable_tracking_state(tmp_path, monkeypatch):
+    import nba_daily_schedule as sched
+    import services.nba_tracking as tracking
+    events = []
+    class Log:
+        def step(self, name, status, **kw):
+            events.append((name, status))
+    monkeypatch.setattr(sched.featured_shadow_record, 'check_availability', lambda *a: 0)
+    monkeypatch.setattr(tracking, 'export_tracking', lambda *a, **kw: {
+        'featured_records': [], 'warnings': ['publication_read_warning:2026-11-17:availability']})
+    calls = []
+    monkeypatch.setattr(fa, 'check', lambda *a, **kw: calls.append(True) or [])
+    sched._check_featured_availability('2026-11-17', tmp_path, {'GSW_NOP'}, Log(), now=T1)
+    assert ('featured_availability', 'failed') in events
+    assert not calls
+
+
+@pytest.mark.parametrize('failure', ['exception', 'warning'])
+def test_shadow_check_runs_when_formal_tracking_unavailable(tmp_path, monkeypatch, failure):
+    import nba_daily_schedule as sched
+    import services.nba_tracking as tracking
+    calls = []
+    class Log:
+        def step(self, name, status, **kw):
+            calls.append((name, status))
+    def export(*a, **kw):
+        if failure == 'exception':
+            raise OSError('unavailable')
+        return {'warnings': ['publication_read_warning:2026-11-17:availability']}
+    monkeypatch.setattr(tracking, 'export_tracking', export)
+    monkeypatch.setattr(sched.featured_shadow_record, 'check_availability', lambda *a: calls.append(('shadow', 'checked')) or 1)
+    sched._check_featured_availability('2026-11-17', tmp_path, {'GSW_NOP'}, Log(), now=T1)
+    assert ('shadow', 'checked') in calls
+    assert ('featured_availability', 'failed') in calls
+
+
+def test_legacy_runs_when_formal_tracking_warns(tmp_path, monkeypatch):
+    import nba_daily_schedule as sched
+    import services.nba_tracking as tracking
+    import importlib.util
+    from types import SimpleNamespace
+    calls = []
+    class Log:
+        def step(self, name, status, **kw):
+            calls.append((name, status))
+    monkeypatch.setattr(sched.featured_shadow_record, 'check_availability', lambda *a: 0)
+    monkeypatch.setattr(tracking, 'export_tracking', lambda *a, **kw: {'warnings': ['publication_read_warning:day:availability']})
+    module = SimpleNamespace(day_folders=lambda *a: {}, snapshot=lambda *a: tmp_path)
+    monkeypatch.setattr(importlib.util, 'spec_from_file_location', lambda *a: SimpleNamespace(loader=SimpleNamespace(exec_module=lambda m: None)))
+    monkeypatch.setattr(importlib.util, 'module_from_spec', lambda *a: module)
+    monkeypatch.setattr(fa, 'check', lambda *a, **kw: calls.append(kw.get('filename')) or [])
+    sched._check_featured_availability('2026-11-17', tmp_path, {'GSW_NOP'}, Log(), now=T1)
+    assert 'Featured_Availability_Legacy.json' in calls
+    assert ('featured_availability', 'failed') in calls

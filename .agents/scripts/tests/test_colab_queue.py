@@ -1,4 +1,6 @@
 import json
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +36,12 @@ class Fake:
         elif cmd[1] == 'stop' and self.stop_works:
             self.names.discard(cmd[3])
         return SimpleNamespace(returncode=rc, stdout=out, stderr='')
+
+
+def marked(cmd, code=0, rc=None, nonce=None):
+    """模擬遠端包裝程式：exec 輸出 `WC_DONE <nonce> <退出碼>`（nonce 由包裝檔讀）。"""
+    nonce = nonce or re.search(r'WC_DONE ([0-9a-f]{32})', Path(cmd[cmd.index('-f') + 1]).read_text()).group(1)
+    return SimpleNamespace(returncode=int(code != 0) if rc is None else rc, stdout=f'log\nWC_DONE {nonce} {code}\n', stderr='')
 
 
 @pytest.fixture
@@ -190,6 +198,28 @@ def test_gpu_job_starts_in_same_round_once_window_ends(env, monkeypatch):
         return 0
     q.job_runner = job
     assert q.run_once() == 0 and len(q.items('done')) == 2
+
+
+def test_long_job_waiting_for_a_slot_does_not_block_a_shorter_one(env, monkeypatch):
+    """2026-12-27：長 CPU 單掂到朝早保留時段只得一部，排喺後面、夠短嘅單要照開到第二部。"""
+    q, _, script, _ = env
+    for ident, timeout, gpu, priority in (('long1', 14000, 'none', 9), ('long2', 14000, 'none', 8), ('short', 3600, 'T4', 0)):
+        q.add({'script': str(script), 'timeout': timeout, 'gpu': gpu}, ident, priority, 1, 2, ident)
+    release, order = threading.Event(), []
+    q.clock = lambda: datetime(2026, 6, 1, 4, tzinfo=ZoneInfo('Australia/Sydney'))
+    real = cq.wait
+    monkeypatch.setattr(cq, 'wait', lambda futures, timeout, return_when: real(futures, timeout=.05, return_when=return_when))
+
+    def job(args):
+        order.append(args.gpu)
+        if len(order) == 1:
+            assert release.wait(10)                            # 第一張長單未完，短單都要開到
+        elif args.gpu == 'T4':
+            release.set()
+        return 0
+    q.job_runner = job
+    assert q.run_once() == 0
+    assert order[1] == 'T4' and len(q.items('done')) == 3
 
 
 def test_production_job_never_starts_after_its_limit(env):
@@ -743,7 +773,8 @@ def test_review_done_blocked_when_shutdown_unverified(env):
         return 1
     q.job_runner = run
     assert q.run_once() == 3
-    assert not q.items('done') and len(q.items('failed')) == 1 and (q.root / 'blocked.json').exists()
+    # 研究單停機未核實：留喺 running 等 recover 核實，唔准即刻當 failed
+    assert not q.items('done') and not q.items('failed') and len(q.items('running')) == 1 and (q.root / 'blocked.json').exists()
 
 
 def test_review_recovery_success_with_unverified_shutdown(env, monkeypatch):
@@ -794,6 +825,8 @@ def test_r6_default_result_path_end_to_end(tmp_path, monkeypatch):
     def runner(cmd, **kwargs):
         if cmd[1] == 'download':
             Path(cmd[-1]).write_text('result')
+        if cmd[1] == 'exec':
+            return marked(cmd)
         return fake(cmd, **kwargs)
     q = cq.Queue(root, runner, lambda args: cq.colab_job.run_job(args, runner))
     q.add({'script': str(script), 'output': ['/content/out.json'], 'gpu': 'none'}, 'test', 0, 1, 2, 'r6')
@@ -854,6 +887,7 @@ def test_tick_idle_does_not_touch_colab(env):
     q, fake, _, _ = env
     rc, sent, doc = _tick(q)
     assert (rc, sent, doc['state'], fake.calls) == (0, [], 'ok', [])
+    assert doc['work_started'] is None
 
 
 def test_tick_runs_pending_and_reports_once(env):
@@ -865,11 +899,41 @@ def test_tick_runs_pending_and_reports_once(env):
         return int('bad' in args.session_name)
     q.job_runner = job
     rc, sent, doc = _tick(q)
+    assert doc['work_started'] > 0
     assert doc['reported'] == ['good'] and doc['pending'] == 1       # bad 仲有一次機會
+    assert rc == 1 and 'boom' in doc['error']
     assert len(sent) == 1 and '✅ good' in sent[0]
     rc, sent, doc = _tick(q)
     assert doc['state'] == 'failed' and len(sent) == 1 and '❌ bad：boom' in sent[0]
+    assert 'boom' in doc['error']
     assert _tick(q)[1] == []
+
+
+def test_tick_error_excludes_old_unreported_failure(env):
+    """I248：latest.json 嘅 error 只寫今轉新失敗，唔混入之前未通知嘅舊單。"""
+    q, _, _, add = env
+    _tick(q)
+    add('old')
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': 'stale'}) or 1
+    cq.tick(q, lambda text: False)
+    cq.tick(q, lambda text: False)
+    add('bad')
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': 'boom'}) or 1
+    cq.tick(q, lambda text: False)
+    rc, sent, doc = _tick(q)
+    assert rc == 1 and 'boom' in doc['error'] and 'stale' not in doc['error']
+    assert 'stale' in sent[0] and 'boom' in sent[0]
+
+
+def test_tick_retains_long_error_on_retry_and_failure(env):
+    """I248：長錯誤（例如 timeout 指令）重試同最終失敗都完整寫入 latest.json。"""
+    q, _, _, add = env
+    add('long')
+    message = 'command ' + 'x' * 200 + ' timed out after 5460 seconds'
+    q.job_runner = lambda args: setattr(args, 'result_record', {'error': message}) or 1
+    for _ in range(2):
+        rc, _, doc = _tick(q)
+        assert rc == 1 and message in doc['error']
 
 
 def test_tick_unreadable_or_low_balance_warns_once_a_day(env):
@@ -978,6 +1042,7 @@ def test_recover_reserved_session_without_ownership_stops_only_exact_match(env, 
 
 def test_recover_unblock_stops_failed_reserved_session_only(env, monkeypatch):
     q, fake, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
     add('two')
     def run(args):
         fake.names.update({args.session_name, 'unrelated-session'})
@@ -985,10 +1050,11 @@ def test_recover_unblock_stops_failed_reserved_session_only(env, monkeypatch):
         return 1
     q.job_runner = run
     assert q.run_once() == 3
-    failed = q.items('failed')[0][1]
-    assert failed['session_reserved'] is True
-    target = failed['session_name']
+    held = q.items('running')[0][1]          # 研究單停機未核實留喺 running
+    assert held['session_reserved'] is True and not q.items('failed')
+    target = held['session_name']
     assert q.recover(unblock=True) == 0
+    assert q.items('pending') and not q.items('running')
     assert [c for c in fake.calls if c[1] == 'stop'] == [['colab', 'stop', '-s', target]]
     assert 'unrelated-session' in fake.names
     assert not (q.root / 'blocked.json').exists()
@@ -1369,9 +1435,10 @@ def test_tick_stops_taking_jobs_after_time_budget(env, monkeypatch):
 LOST = '│ ❱ 305 │ raise RuntimeError("Connection was lost.") │\n╰──────╯\nRuntimeError: Connection was lost.\n'
 
 
-def lose(stage='exec', error=LOST):
+def lose(stage='exec', error=LOST, outcome='infra'):
+    # 研究單淨係信 colab_job 分好嘅 outcome；錯誤文字只係正式單先用
     def run(args):
-        args.result_record = {'error': error, 'error_stage': stage, 'owned': True}
+        args.result_record = {'error': error, 'error_stage': stage, 'owned': True, 'outcome': outcome}
         return 1
     return run
 
@@ -1381,7 +1448,7 @@ def test_disconnect_does_not_use_attempts_but_is_capped(env, stage):
     q, _, _, add = env
     add('one')
     q.job_runner = lose(stage)
-    for n in range(1, cq.DISCONNECT_RETRIES + 1):
+    for n in range(1, 2):
         now = time.time()
         assert q.run_once() == 0
         path, job = q.items('pending')[0]
@@ -1396,15 +1463,17 @@ def test_disconnect_does_not_use_attempts_but_is_capped(env, stage):
     assert q.items('failed')[0][1]['attempts'] == 2
 
 
-@pytest.mark.parametrize('stage,error', [
-    ('exec', 'ValueError: bad data\nRuntimeError: Connection was lost.\n'),
-    ('exec', LOST.replace('Connection was lost', 'Something else')),
-    ('download', LOST),
+@pytest.mark.parametrize('stage,error,outcome', [
+    ('exec', 'ValueError: bad data\nRuntimeError: Connection was lost.\n', 'research'),
+    ('exec', LOST.replace('Connection was lost', 'Something else'), 'research'),
+    ('download', LOST, None),
+    ('exec', LOST, None),          # 研究單：淨係錯誤文字似斷線，唔准當基建錯豁免
+    ('exec', LOST, 'research'),    # 見標記而退出碼非零：研究錯，文字點似斷線都照計次數
 ])
-def test_other_errors_still_use_attempts(env, stage, error):
+def test_other_errors_still_use_attempts(env, stage, error, outcome):
     q, _, _, add = env
     add('one')
-    q.job_runner = lose(stage, error)
+    q.job_runner = lose(stage, error, outcome)
     assert q.run_once() == 1
     job = q.items('pending')[0][1]
     assert job['attempts'] == 1 and 'disconnect_retries' not in job
@@ -1412,7 +1481,8 @@ def test_other_errors_still_use_attempts(env, stage, error):
 
 def write_lost_record(q, job):
     (q.root / 'colab_jobs.jsonl').write_text(json.dumps(
-        {'session_name': job['session_name'], 'ok': False, 'owned': True, 'error': LOST, 'error_stage': 'exec'}) + '\n')
+        {'session_name': job['session_name'], 'ok': False, 'owned': True, 'error': LOST, 'error_stage': 'exec',
+         'outcome': 'infra'}) + '\n')                   # 研究單帳簿一定有 colab_job 分好嘅類
 
 
 @pytest.mark.parametrize('ledger', [True, False])      # 帳簿寫唔到都唔准扣次數
@@ -1495,7 +1565,7 @@ def test_crash_while_checking_shutdown_still_remembers_disconnect(env, monkeypat
     monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
     add('one')
     monkeypatch.setattr(q, 'execute', lambda item: (1, LOST, 60, 'T4', {
-        'error_stage': 'exec', 'error': LOST, 'owned': True, 'execution_ok': False}))
+        'error_stage': 'exec', 'error': LOST, 'owned': True, 'execution_ok': False, 'outcome': 'infra'}))
     real = q.verify
 
     def die(*args, **kwargs):
@@ -2045,3 +2115,346 @@ def test_offline_stages_leave_queue_and_notifications_recoverable(env, tmp_path,
     assert cq.tick(q, send=lambda text: queue_messages.append(text) or True) == 0
     assert q.items('done') and not q.items('pending')
     assert len(cards) == 1 and len(alerts) == 2 and queue_messages
+
+
+# ── Colab 斷網恢復：正式單基準、研究單三類（經正式 colab_job 執行路徑）──
+
+FORMAL_BASELINE = {
+    'lost': ({'error': LOST, 'error_stage': 'exec', 'owned': True}, 'pending'),
+    'reset': ({'error': 'exec 失敗：ConnectionResetError: [Errno 54] Connection reset by peer', 'error_stage': 'exec', 'owned': True}, 'failed'),
+    'error': ({'error': 'exec 失敗：ValueError: bad data', 'error_stage': 'exec', 'owned': True}, 'failed'),
+    'ok-stop-unverified': ({'execution_ok': True, 'owned': True}, 'failed'),
+    '503': ({'error': 'exec 失敗：HTTP 503', 'error_stage': 'exec', 'owned': True}, 'failed'),
+}
+
+
+@pytest.mark.parametrize('category', cq.PRERACE_CATEGORIES)
+@pytest.mark.parametrize('case', list(FORMAL_BASELINE))
+def test_formal_jobs_keep_baseline_outcomes(env, monkeypatch, category, case):
+    """正式 TabICL 單行原有分支：五個基準情境結果固定；混入研究單 outcome 都唔准改判法。"""
+    q, fake, script, _ = env
+    q.add({'script': str(script)}, 'prod', 0, 1, 1, 'prod')
+    path, item = q.items('pending')[0]
+    item['args']['job_category'] = category
+    cq.atomic(path, item)
+    monkeypatch.setattr(cq, 'validate_job', lambda args, title, priority, est, attempts, clock=None, **kwargs: (args, est))
+    record, expected = FORMAL_BASELINE[case]
+    fake.stop_works = case != 'ok-stop-unverified'
+
+    def run(args):
+        fake.names.add(args.session_name)
+        args.result_record = {**record, 'outcome': 'ok'}
+        return 0 if record.get('execution_ok') else 1
+    q.job_runner = run
+    q.run_once()
+    assert [j['id'] for _, j in q.items(expected)] == ['prod'] and not q.items('running')
+
+
+def hang(text):
+    """真 subprocess.TimeoutExpired：子程序印完嘢就卡死（POSIX 下已收到嘅輸出係 bytes）。"""
+    return subprocess.run([sys.executable, '-c', f'import time; print({text!r}, flush=True); time.sleep(30)'],
+                          capture_output=True, text=True, timeout=3)
+
+
+def nonce_of(cmd):
+    return re.search(r'WC_DONE ([0-9a-f]{32})', Path(cmd[cmd.index('-f') + 1]).read_text()).group(1)
+
+
+def real_queue(tmp_path, monkeypatch, steps, outputs=('/content/out.json',), balance=None):
+    """隊列經正式 colab_job.run_job 執行；steps 按 colab 子指令覆寫回應，其餘照 Fake。"""
+    fake = Fake()
+    monkeypatch.setattr(cq, 'process_start', lambda pid: 'test')
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(cq.colab_job.delegate, 'read_colab_usage',
+                        lambda runner=None: None if balance is None else {'balance': balance, 'active': 0})
+
+    def runner(cmd, **kwargs):
+        if cmd[1] in steps:
+            return steps[cmd[1]](cmd)
+        if cmd[1] == 'download':
+            Path(cmd[-1]).write_text('{"ok": 1}')
+        return fake(cmd, **kwargs)
+    script = tmp_path / 'run.py'
+    script.write_text('pass')
+    q = cq.Queue(tmp_path / 'queue', runner, lambda args: cq.colab_job.run_job(args, runner))
+    q.add({'script': str(script), 'output': list(outputs)}, 'x', 0, 1, 2, 'x')
+    return q, fake
+
+
+def assert_outcome(q, expected):
+    (_, job), = q.items('done' if expected == 'ok' else 'pending')
+    if expected == 'research':
+        assert job['attempts'] == 1 and 'disconnect_retries' not in job
+    if expected == 'infra':
+        assert job['attempts'] == 0 and job['disconnect_retries'] == 1 and job['next_try_at'] > time.time()
+    ledger = (q.root.parent / 'colab_jobs.jsonl').read_text().splitlines()
+    assert json.loads(ledger[-1])['outcome'] == expected
+
+
+EXEC_CASES = {
+    'marker-ok': (lambda c: marked(c), 'ok'),
+    'marker-ok-cli-error': (lambda c: marked(c, 0, rc=1), 'ok'),                 # 只信標記，唔睇退出碼
+    'script-error': (lambda c: marked(c, 3), 'research'),
+    'no-marker': (lambda c: SimpleNamespace(returncode=1, stdout='Traceback\nValueError: bad data', stderr=''), 'infra'),
+    'other-nonce': (lambda c: marked(c, 0, nonce='0' * 32), 'infra'),            # 矛盾：唔係今次嘅標記唔算
+    'timeout-after-marker': (lambda c: hang(f'WC_DONE {nonce_of(c)} 0'), 'ok'),
+    'timeout-script-error': (lambda c: hang(f'WC_DONE {nonce_of(c)} 2'), 'research'),
+    'timeout-no-marker': (lambda c: hang('still running'), 'infra'),
+}
+
+
+@pytest.mark.parametrize('case', list(EXEC_CASES))
+def test_research_exec_outcome_through_real_job_path(tmp_path, monkeypatch, case):
+    step, expected = EXEC_CASES[case]
+    q, _ = real_queue(tmp_path, monkeypatch, {'exec': step})
+    q.run_once()
+    assert_outcome(q, expected)
+
+
+@pytest.mark.parametrize('steps,balance,expected', [
+    ({'exec': marked, 'stop': lambda c: SimpleNamespace(returncode=1, stdout='', stderr='')}, None, 'infra'),   # 停機失敗
+    ({'new': lambda c: SimpleNamespace(returncode=1, stdout='', stderr='socket closed')}, 100, 'infra'),
+    ({'new': lambda c: SimpleNamespace(returncode=1, stdout='', stderr='socket closed')}, None, 'research'),    # 讀唔到用量（未登入）
+    ({'new': lambda c: SimpleNamespace(returncode=1, stdout='', stderr='socket closed')}, 0, 'research'),       # 冇點數
+])
+def test_research_stage_failures_through_real_job_path(tmp_path, monkeypatch, steps, balance, expected):
+    q, _ = real_queue(tmp_path, monkeypatch, steps, balance=balance)
+    q.run_once()
+    assert_outcome(q, expected)
+
+
+@pytest.mark.parametrize('how', ['timeout', 'cli-error'])
+def test_truncated_download_is_infra_and_rerun_succeeds(tmp_path, monkeypatch, how):
+    tries = []
+
+    def download(cmd):
+        tries.append(cmd)
+        if len(tries) > 1:
+            Path(cmd[-1]).write_text('{"ok": 1}')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        Path(cmd[-1]).write_bytes(b'{"o')                       # 斷網：只落咗半個檔
+        return hang('') if how == 'timeout' else SimpleNamespace(returncode=1, stdout='', stderr='interrupted')
+    q, _ = real_queue(tmp_path, monkeypatch, {'exec': marked, 'download': download})
+    q.run_once()
+    assert_outcome(q, 'infra')
+    q.run_once()                                                 # 時間邊界：退避未到唔准重跑
+    assert len(tries) == 1
+    path, job = q.items('pending')[0]
+    cq.atomic(path, {**job, 'next_try_at': 0})
+    assert q.run_once() == 0
+    (_, job), = q.items('done')
+    good = q.root / 'results/x/attempt-2/out.json'
+    assert (job['attempts'], job['disconnect_retries']) == (1, 1)
+    assert [o['sha256'] for o in job['outputs']] == [cq.colab_job.inspect_file(good)['sha256']]
+    assert (q.root / 'results/x/attempt-1/out.json').read_bytes() == b'{"o'
+
+
+def test_uncaught_error_is_never_saved_as_success(tmp_path, monkeypatch):
+    """exec 拋未預計例外：照停機，提早交出嘅結果唔准寫成功（以前會入 done）。"""
+    def boom(cmd):
+        raise TypeError('unexpected reply')
+    q, fake = real_queue(tmp_path, monkeypatch, {'exec': boom}, outputs=())
+    q.run_once()
+    assert not q.items('done')
+    (_, job), = q.items('pending')
+    assert job['attempts'] == 1 and 'disconnect_retries' not in job
+    assert any(c[1] == 'stop' for c in fake.calls)
+
+
+def test_guard_error_with_unverified_stop_still_uses_attempt(env, monkeypatch):
+    """未開工已拋錯（冇分類、有退出碼）＋停機未核實：recover 核實後同 run_once 一樣照計次數，唔准當基建錯豁免。"""
+    q, fake, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    q.job_runner = lambda args: 2
+    fake.fail_list = True
+    assert q.run_once() == 3 and q.items('running')
+    fake.fail_list = False
+    assert q.recover(unblock=True) == 0
+    (_, job), = q.items('pending')
+    assert job['attempts'] == 1 and 'disconnect_retries' not in job
+
+
+def test_recover_legacy_disconnect_at_attempt_limit(env, monkeypatch):
+    q, fake, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    fake.fail_list = True
+    q.job_runner = lose()
+    assert q.run_once() == 3
+    path, job = q.items('running')[0]
+    job.update(attempts=job['max_attempts'], disconnected=True)
+    job.pop('outcome', None)
+    cq.atomic(path, job)
+    fake.fail_list = False
+    assert q.recover(unblock=True) == 0
+    assert q.items('pending')[0][1]['disconnect_retries'] == 1
+
+
+def test_capacity_crash_before_shutdown_verification(env, monkeypatch):
+    q, _, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    path, job = q.items('pending')[0]
+    job.update(capacity_retries=19, attempts=job['max_attempts'] - 1)
+    cq.atomic(path, job)
+    def run(args):
+        args.result_record = {'error': 'allocation refused', 'error_stage': 'new', 'outcome': 'infra'}
+        return 1
+    q.job_runner = run
+    verify = q.verify
+    monkeypatch.setattr(q, 'verify', lambda *a, **kw: (_ for _ in ()).throw(RuntimeError('crash')))
+    with pytest.raises(RuntimeError, match='crash'):
+        q.run_once()
+    monkeypatch.setattr(q, 'verify', verify)
+    monkeypatch.setattr(cq, 'process_start', lambda pid: 'worker-gone')
+    assert q.recover() == 0
+    job = q.items('failed')[0][1]
+    assert job['capacity_retries'] == 20 and not job.get('disconnect_retries')
+    assert q.recover() == 0
+
+
+
+def test_capacity_recovery_with_ledger_at_limit(env, monkeypatch):
+    q, fake, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    path, job = q.items('pending')[0]
+    job.update(capacity_retries=19, disconnect_retries=1, attempts=job['max_attempts'] - 1)
+    cq.atomic(path, job)
+    def run(args):
+        args.result_record = {'error': 'allocation refused', 'error_stage': 'new', 'outcome': 'infra'}
+        with (q.root / 'colab_jobs.jsonl').open('a') as stream:
+            stream.write(json.dumps({**args.result_record, 'session_name': args.session_name, 'owned': True}) + '\n')
+        return 1
+    q.job_runner = run
+    fake.fail_list = True
+    assert q.run_once() == 3
+    fake.fail_list = False
+    assert q.recover(unblock=True) == 0
+    assert q.items('failed')[0][1]['capacity_retries'] == 20
+    assert not q.items('pending')
+    assert q.recover() == 0
+
+def test_capacity_recovery_when_interrupted_before_first_save(env, monkeypatch):
+    """worker 已寫 outcome=infra，主程序未退次數就中斷：recover 要同正常路徑一樣當容量處理，且只退一次。"""
+    q, fake, _, add = env
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    add('one')
+    path, job = q.items('pending')[0]
+    job.update(attempts=job['max_attempts'] - 1, disconnect_retries=1)
+    cq.atomic(path, job)
+    def run(args):
+        args.result_record = {'error': 'HTTP 503', 'error_stage': 'new', 'outcome': 'infra',
+                              'session_name': args.session_name, 'owned': True}
+        with (q.root / 'colab_jobs.jsonl').open('a') as stream:
+            stream.write(json.dumps(args.result_record) + '\n')
+        return 1
+    q.job_runner = run
+    fake.fail_list = True
+    assert q.run_once() == 3
+    path, job = q.items('running')[0]
+    job.update(attempts=job['max_attempts'], capacity_retries=0)     # 還原成「退次數前」嘅狀態
+    job.pop('outcome', None)
+    cq.atomic(path, job)
+    fake.fail_list = False
+    assert q.recover(unblock=True) == 0
+    job = q.items('pending')[0][1]
+    assert job['attempts'] == job['max_attempts'] - 1 and job['capacity_retries'] == 1
+
+
+def test_recover_legacy_recorded_exec_failure_at_attempt_limit(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    path, job = q.items('pending')[0]
+    job.update(pid=123, process_start='old', started=time.time(), session_name='wcq-legacy-12345678',
+               attempts=job['max_attempts'], session_reserved=True)
+    q.move(path, 'running', job)
+    monkeypatch.setattr(cq, 'process_start', lambda pid: None)
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    (q.root / 'colab_jobs.jsonl').write_text(json.dumps({'session_name': job['session_name'], 'owned': True,
+        'error_stage': 'exec', 'execution_ok': False, 'error': 'script error'}) + '\n')
+    assert q.recover() == 0
+    assert not q.items('pending')
+    assert not q.items('failed')[0][1].get('disconnect_retries')
+    assert q.recover() == 0
+
+
+def test_research_failure_survives_interruption_during_stop(tmp_path, monkeypatch):
+    def stop(cmd):
+        raise KeyboardInterrupt()
+    q, _ = real_queue(tmp_path, monkeypatch, {'exec': lambda c: marked(c, 1), 'stop': stop}, outputs=(), balance=100)
+    path, item = q.items('pending')[0]
+    item['max_attempts'] = 1
+    cq.atomic(path, item)
+    with pytest.raises(KeyboardInterrupt):
+        q.run_once()
+    monkeypatch.setattr(cq, 'process_start', lambda pid: None)
+    assert q.recover() == 0
+    (_, item), = q.items('failed')
+    assert item['outcome'] == 'research' and not item.get('disconnect_retries')
+
+
+def test_research_infra_forgiveness_lifetime_limit():
+    job = {'attempts': 1, 'max_attempts': 1, 'capacity_retries': 0}
+    assert cq.research_target(job, False, True, False)[0] == 'pending'
+    job['attempts'] += 1
+    assert cq.research_target(job, False, True, False)[0] == 'failed'
+
+
+def test_recovery_prefers_latest_ledger_outcome(env, monkeypatch):
+    q, _, _, add = env
+    add('one')
+    path, job = q.items('pending')[0]
+    job.update(pid=123, process_start='old', started=time.time(), session_name='wcq-one-12345678',
+               attempts=job['max_attempts'], session_reserved=True, outcome='ok', outputs=[])
+    q.move(path, 'running', job)
+    monkeypatch.setattr(cq, 'process_start', lambda pid: None)
+    monkeypatch.setattr(cq.codex_delegate, 'control_root', lambda: q.root)
+    (q.root / 'colab_jobs.jsonl').write_text(json.dumps({'session_name': job['session_name'], 'owned': True,
+        'outcome': 'infra', 'execution_ok': True, 'error': '停機失敗', 'outputs': []}) + '\n')
+    assert q.recover() == 0
+    assert q.items('pending') and not q.items('done')
+    item = q.items('pending')[0][1]
+    assert item['outcome'] == 'infra' and item['error'] == '停機失敗'
+
+
+def test_upload_error_redacted_before_record(tmp_path, monkeypatch):
+    def fail(cmd):
+        return SimpleNamespace(returncode=1, stdout='', stderr='upload --colab-runtime-proxy-token=' + 'supersecret123' * 60 + ' failed')
+    q, _ = real_queue(tmp_path, monkeypatch, {'upload': fail}, outputs=(), balance=100)
+    q.run_once()
+    assert 'supersecret123' not in (tmp_path / 'colab_jobs.jsonl').read_text()
+    assert 'supersecret123' not in json.dumps([item for _, item in q.items('pending')])
+
+
+def test_queue_error_persistence_redacts(tmp_path):
+    path = tmp_path / 'job.json'
+    secret = 'synthetic_password_123'
+    cq.atomic(path, {'error': 'token=' + secret, 'title': 'ordinary'})
+    assert secret not in path.read_text()
+    assert json.loads(path.read_text())['title'] == 'ordinary'
+
+
+def test_output_declaration_detects_provable_extra(env):
+    q, _, script, _ = env
+    script.write_text("open('/content/result.json', 'w').write('{}')\n")
+    with pytest.raises(ValueError, match='output'):
+        q.add({'script': str(script), 'output': ['/content/result.json', '/content/extra.json']}, 'test', 0, 1, 2)
+
+
+def test_output_check_normal_unknown_and_repeat(env, capsys):
+    q, _, script, _ = env
+    script.write_text("open('/content/result.json', 'w').write('{}')\n")
+    for ident in ('first', 'second'):
+        q.add({'script': str(script), 'output': ['/content/result.json']}, 'test', 0, 1, 2, ident)
+    script.write_text("name = '/content/result.json'\nopen(name, 'w').write('{}')\n")
+    q.add({'script': str(script), 'output': ['/content/result.json', '/content/extra.json']}, 'test', 0, 1, 2, 'unknown')
+    assert '未能靜態核實' in capsys.readouterr().err
+
+
+def test_queue_error_redacts_cookie_and_proxy(tmp_path):
+    path = tmp_path / 'job.json'
+    secret = 'synthetic_password_123'
+    cq.atomic(path, {'error': 'Cookie: session=' + secret + '\nproxy=http://user:' + secret + '@host:80'})
+    assert secret not in path.read_text()

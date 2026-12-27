@@ -1,0 +1,230 @@
+{
+  "schema": "roi-corrections/v1",
+  "note": "D23（Kelvin 已批）舊帳更正：唔改結算 code、唔改每日原帳。ROI 板累計同 dashboard Portfolio 累計 = 原帳累計 + 呢度 corrections 合計（wongchoi_roi.corrected_cumulative）。最近結算日唔加更正；日期唔喺板上嗰項唔計並警告；清單壞檔顯示原帳加警告。拎走項目即還原。只收已逐注核實嘅項目：每項 domain、group（A／B，對應 expected_totals）、date、venue、race、horse、reason、d_bets、d_hits、d_stake、d_pnl、evidence 全部要有。",
+  "expected_totals": {
+    "A": {
+      "desc": "漏馬當退注，其實有跑",
+      "bets": 11,
+      "hits": 4,
+      "pnl": -1.41
+    },
+    "B": {
+      "desc": "有起步冇跑完",
+      "bets": 3,
+      "hits": 0,
+      "pnl": -3.0
+    }
+  },
+  "corrections": [
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-10-16",
+      "venue": "Cranbourne",
+      "race": 8,
+      "horse": "Iced Poppy",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 1,
+      "d_stake": 1,
+      "d_pnl": 1.24,
+      "evidence": "位賠 2.40，第 3／10 匹（同場 Simply Steffi 退出，照現有程式扣減 11.6%）；來源：之後場次往績、Breednet 賽果頁"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-10-25",
+      "venue": "Northam",
+      "race": 10,
+      "horse": "Diamond Dancer",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 1,
+      "d_stake": 1,
+      "d_pnl": 1.4,
+      "evidence": "位賠 2.40，第 2／15 匹；來源：之後場次往績、Breednet 賽果頁"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-10-30",
+      "venue": "Pakenham",
+      "race": 8,
+      "horse": "Panda's Spectrum",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "位賠 3.10，第 9／12 匹；來源：之後場次往績、Breednet 賽果頁"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-10-30",
+      "venue": "Pakenham",
+      "race": 8,
+      "horse": "Shidan",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "位賠 2.70，第 8／12 匹；來源：之後場次往績、Breednet 賽果頁"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-11-13",
+      "venue": "Pakenham",
+      "race": 7,
+      "horse": "Some People Callme",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 1,
+      "d_stake": 1,
+      "d_pnl": 1.75,
+      "evidence": "位賠 2.75，第 1／11 匹；來源：之後場次往績、Betfair 結算檔"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-11-27",
+      "venue": "Sunshine Coast",
+      "race": 6,
+      "horse": "Russian Escape",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "位賠 2.38，第 9／14 匹；來源：之後場次往績、Betfair 結算檔"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-12-09",
+      "venue": "Launceston",
+      "race": 7,
+      "horse": "Magnaprime",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "位賠 2.25，第 6／10 匹；來源：之後場次往績、Betfair 結算檔"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-12-10",
+      "venue": "Pinjarra",
+      "race": 7,
+      "horse": "Setagaya",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "位賠 2.10，第 6／13 匹；來源：Betfair 結算檔、Breednet 賽果頁"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-12-11",
+      "venue": "Canterbury",
+      "race": 8,
+      "horse": "Celtic Sin",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "位賠 3.60，第 6／7 匹，派 2 個位；來源：Betfair 結算檔、Breednet 賽果頁"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-12-12",
+      "venue": "Toowoomba",
+      "race": 6,
+      "horse": "Shedrivesabentley",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 1,
+      "d_stake": 1,
+      "d_pnl": 1.2,
+      "evidence": "位賠 2.20，第 1／11 匹；來源：之後場次往績、Betfair 結算檔"
+    },
+    {
+      "domain": "au",
+      "group": "A",
+      "date": "2026-12-12",
+      "venue": "Toowoomba",
+      "race": 7,
+      "horse": "Brilliant Disguise",
+      "reason": "賽果檔漏咗呢匹馬，舊帳當退注；其實有跑",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "位賠 4.33，第 6／13 匹；來源：Betfair 結算檔、Breednet 賽果頁"
+    },
+    {
+      "domain": "au",
+      "group": "B",
+      "date": "2026-09-21",
+      "venue": "Narromine",
+      "race": 2,
+      "horse": "Wootton Please",
+      "reason": "有起步但冇跑完，舊帳當退注；應計輸",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "之後往績：生涯出賽由 11 變 12，近績多一個 0"
+    },
+    {
+      "domain": "au",
+      "group": "B",
+      "date": "2026-10-17",
+      "venue": "Caulfield",
+      "race": 9,
+      "horse": "Half Yours",
+      "reason": "有起步但冇跑完，舊帳當退注；應計輸",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "賽果檔記 -7rd（唔係名次）；賽後新聞報導跌倒"
+    },
+    {
+      "domain": "au",
+      "group": "B",
+      "date": "2026-12-08",
+      "venue": "Cairns",
+      "race": 2,
+      "horse": "Vouchers",
+      "reason": "有起步但冇跑完，舊帳當退注；應計輸",
+      "d_bets": 1,
+      "d_hits": 0,
+      "d_stake": 1,
+      "d_pnl": -1,
+      "evidence": "賽果檔記 -4th（唔係名次）；Betfair 結算檔判 LOSER"
+    }
+  ],
+  "unverified": [
+    {
+      "item": "Thurmond（Ballarat 08-16 R3）、Reddivo（Warrnambool 10-01 R2）",
+      "status": "未完全證實，唔計數"
+    },
+    {
+      "item": "C 組扣減（約 21 注，估計合共 +7.59u）",
+      "status": "要逐注固定清單，另單跟進，唔計數"
+    },
+    {
+      "item": "Perfect Picture（Randwick 12-19 R4）、Next Year（Moe 12-20 R5）",
+      "status": "未有之後往績，唔計數"
+    }
+  ]
+}

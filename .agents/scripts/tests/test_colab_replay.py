@@ -500,6 +500,7 @@ def test_hkjc_pack_covers_every_table_the_engine_reads():
 
 
 def test_build_job_and_mock_colab_execution(tmp_path, monkeypatch):
+    from test_colab_job import finished
     au_root, te_dir = _build_au_fixture(tmp_path)
     pack_dir = tmp_path / "pack_au"
     job_dir = tmp_path / "job_au"
@@ -524,7 +525,7 @@ def test_build_job_and_mock_colab_execution(tmp_path, monkeypatch):
         gpu="none",
         allow_dirty=True,
         run=True,
-        runner=fake_runner,
+        runner=finished(fake_runner),
     )
     assert Path(spec["remote_runner"]).is_file()
     compile(Path(spec["remote_runner"]).read_text(encoding="utf-8"), spec["remote_runner"], "exec")
@@ -1054,6 +1055,15 @@ def test_collect_rejects_future_and_accepts_dev(tmp_path, monkeypatch):
 
 def test_enqueue_passes_structured_queue_job(tmp_path, monkeypatch):
     import colab_queue
+    # I218：用固定路徑嘅 script 副本，工作區名有「token」都唔受上傳守門影響（守門本身照擋）
+    script = tmp_path / 'replay.py'
+    script.write_bytes(Path(colab_replay.__file__).read_bytes())
+    blocked = tmp_path / 'ui-tokens' / 'replay.py'
+    blocked.parent.mkdir()
+    blocked.write_bytes(script.read_bytes())
+    with pytest.raises(ValueError):
+        colab_queue.hashes({'script': str(blocked)})
+    monkeypatch.setattr(colab_replay, '__file__', str(script))
     pack = tmp_path / 'pack'
     pack.mkdir()
     corpus = tmp_path / 'corpus'

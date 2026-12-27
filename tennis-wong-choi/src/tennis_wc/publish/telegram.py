@@ -282,6 +282,42 @@ def forward_milestone(log_dir: Path) -> str | None:
     return verdict
 
 
+def _send_frozen(path: Path, state: dict, key: str, spec=None) -> str | None:
+    """發已凍結嘅判決訊息；失敗留低待發，下次重發同一句。舊紀錄冇待發標記，當已處理。
+    有登記 spec 嘅要經共用核心驗到「有效」先發；殘缺就唔發判決、唔改 state。"""
+    item = state.get(key)
+    if not isinstance(item, dict):
+        return None
+    if not item.get("notification_pending"):
+        return None
+    if spec is not None:
+        from tennis_wc.select import featured
+        reading = featured.frozen_core().check(item, spec)
+        if not reading.valid:
+            _LOG.warning("%s frozen verdict not sent: %s", key, reading.note())
+            return None
+    try:
+        if notify(item["message"], audience="primary"):
+            item["notification_pending"] = False
+            item["sent_at"] = datetime.now().isoformat()
+            _atomic_json(path, state)
+        else:
+            _LOG.warning("%s verdict notification failed; will retry frozen message", key)
+    except Exception:
+        _LOG.exception("%s verdict notification failed; will retry frozen message", key)
+    return item["verdict"]
+
+
+def _send_shadow(path: Path, state: dict, arm: str) -> str | None:
+    """250 同 600 都可能仲未送到，順次序重發。"""
+    from tennis_wc.select import featured
+
+    first = featured.frozen_core().check(state.get(f"{arm}:{featured.FORWARD_FIRST_VERDICT}"), featured.shadow_spec(featured.FORWARD_FIRST_VERDICT))
+    milestones = (featured.FORWARD_FIRST_VERDICT,) if arm == "cap3" and first.valid and first.result["verdict"] in featured.FIRST_TERMINAL else (featured.FORWARD_FIRST_VERDICT, featured.FORWARD_FINAL_VERDICT)
+    sent = [_send_frozen(path, state, f"{arm}:{n}", featured.shadow_spec(n)) for n in milestones]
+    return next((v for v in reversed(sent) if v), None)
+
+
 def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
     """Telegram once per 精選 shadow arm when it first reaches 250, and again at 600."""
     from tennis_wc.store.db import get_connection
@@ -331,39 +367,41 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                 cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
                 key = f"{arm.name}:{featured.ODDS_CAP_VERDICT}"
                 state = json.loads(state_path.read_text()) if state_path.exists() else {}
-                if cmp["verdict"] is None or key in state:
-                    out[arm.name] = None
-                    continue
-                verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
-                message = (f"🎾 Tennis cap3 forward：{cmp['live_settled']} 注，{cmp['days']} 個完整配對日；"
-                           f"live − no_odds_cap 每日盈虧差 95% CI [{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u。"
-                           f"{verdict}（EXP-20261212-03）")
-                if os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
-                    out[arm.name] = verdict
-                    continue
-                state[key] = {"verdict": verdict, "settled": cmp["live_settled"], "sent_at": datetime.now().isoformat()}
-                _atomic_json(state_path, state)
-                try:
-                    if not notify(message, audience="primary"):
-                        _LOG.error("no_odds_cap verdict notification failed; state retained")
-                except Exception:
-                    _LOG.exception("no_odds_cap verdict notification failed; state retained")
-                out[arm.name] = verdict
+                if cmp["verdict"] is not None and key not in state:
+                    verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
+                    message = (f"🎾 Tennis cap3 forward：{cmp['live_settled']} 注，{cmp['days']} 個完整配對日；"
+                               f"live − no_odds_cap 每日盈虧差 95% CI [{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u。"
+                               f"{verdict}（EXP-20261212-03）")
+                    state[key] = {"verdict": verdict, "settled": cmp["live_settled"], "comparison": cmp,
+                                  "message": message, "notification_pending": True}
+                    _atomic_json(state_path, state)
+                out[arm.name] = _send_frozen(state_path, state, key, featured.cap3_spec())
                 continue
             if arm.name == "no_data_gate":
                 continue  # 判法係同日整個 arm 盈虧比較，見 gate_forward_milestone
-            rows = featured_shadow.picks_with_results(conn, arm.name)
+            state = json.loads(state_path.read_text()) if state_path.exists() else {}
+            all_rows = featured_shadow.picks_with_results(conn, arm.name)
+            try:
+                rows, disputed = featured_shadow.without_disputed(conn, all_rows)
+            except featured_shadow.DisputeCheckUnavailable as exc:
+                _LOG.error("%s shadow verdict not frozen: %s", arm.name, exc)   # 唔當冇爭議；已凍結嘅照舊重發
+                out[arm.name] = _send_shadow(state_path, state, arm.name)
+                continue
             perf = featured.performance(rows)
-            settled = perf["settled"]
+            settled = perf["settled"]   # 剔後數字；里程碑、凍結、總板、dashboard 一致
             milestone = (featured.FORWARD_FINAL_VERDICT if settled >= featured.FORWARD_FINAL_VERDICT
                          else featured.FORWARD_FIRST_VERDICT if settled >= featured.FORWARD_FIRST_VERDICT else None)
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
             key = f"{arm.name}:{milestone}"
+            first = featured.frozen_core().check(state.get(f"{arm.name}:{featured.FORWARD_FIRST_VERDICT}"), featured.shadow_spec(featured.FORWARD_FIRST_VERDICT))
+            if arm.name == "cap3" and first.valid and first.result["verdict"] in featured.FIRST_TERMINAL:
+                out[arm.name] = _send_shadow(state_path, state, arm.name)
+                continue
             if milestone is None or key in state:
-                out[arm.name] = None
+                out[arm.name] = _send_shadow(state_path, state, arm.name)
                 continue
             verdict = featured.forward_verdict(perf)
-            real = featured_shadow.real_arm_same_dates(conn, rows, arm.name)
+            real = featured_shadow.real_arm_same_dates(conn, all_rows, arm.name)   # 剔前日子，剔同一批爭議賽果
+            exclusion = featured_shadow.exclusion_record(all_rows, rows, disputed)
 
             def fmt(p):
                 roi = f"{p['roi']:+.1%}" if p["roi"] is not None else "—"
@@ -373,13 +411,18 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
             message = (f"🎾 Tennis 精選 shadow arm「{arm.name}」夠數（{milestone} 注）\n"
                        f"shadow：{fmt(perf)}\n"
                        f"同期舊現役規則：{fmt(real)}\n"
+                       f"剔走有爭議賽果：shadow {len(disputed)} 注（已結算 {exclusion['settled_before']}→{settled}）；"
+                       f"同期 {len(real['disputed_exclusion']['excluded'])} 注\n"
                        f"預先登記判決：{verdict}\n"
                        f"{arm.experiment}。紙上測試，系統唔會自動改精選規則，由 Kelvin 決定。")
-            if notify(message, audience="primary"):
-                state[key] = {"verdict": verdict, "settled": settled,
-                              "sent_at": datetime.now().isoformat()}
-                _atomic_json(state_path, state)
-            out[arm.name] = verdict
+            # 先凍結樣本同判決再發，之後先結算嘅注唔會改到第一次夠數嘅結果。
+            state[key] = {"verdict": verdict, "settled": settled, "performance": perf, "baseline": real,
+                          "sample": [[r.get("prop_id"), r["result_status"], r["unit_profit"]] for r in rows
+                                     if r["unit_profit"] is not None and r["result_status"] != "VOID"],
+                          "disputed_exclusion": exclusion,
+                          "message": message, "notification_pending": True}
+            _atomic_json(state_path, state)
+            out[arm.name] = _send_shadow(state_path, state, arm.name)
     return out
 
 
@@ -388,12 +431,14 @@ def gate_forward_milestone(log_dir: Path) -> str | None:
     from tennis_wc.store.db import get_connection
     from tennis_wc.select import featured, featured_shadow
 
-    with get_connection() as conn:
-        cmp = featured_shadow.gate_comparison(conn)
     key = f"no_data_gate:{featured.GATE_FINAL_VERDICT}"
     state_path = log_dir / FORWARD_STATE
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
-    if cmp["verdict"] is None or key in state:
+    if key in state:
+        return _send_frozen(state_path, state, key)
+    with get_connection() as conn:
+        cmp = featured_shadow.gate_comparison(conn)
+    if cmp["verdict"] is None:
         return None
     ci = f"[{cmp['ci_low']:+.2f}, {cmp['ci_high']:+.2f}]u/日"
     message = (f"🎾 Tennis 精選數據門檻判決夠數（有對照日子嘅門檻後 live {cmp['live_settled']} 注）\n"
@@ -401,11 +446,10 @@ def gate_forward_milestone(log_dir: Path) -> str | None:
                f"平均 {cmp['mean_daily_diff']:+.3f}u/日｜95% CI {ci}\n"
                f"預先登記判決：{cmp['verdict']}（GATE_HURTS＝門檻蝕底；GATE_HELPS＝門檻有幫助）\n"
                f"{featured.GATE_EXPERIMENT}。系統唔會自動改規則，由 Kelvin 決定。")
-    if notify(message, audience="primary"):
-        state[key] = {"verdict": cmp["verdict"], "settled": cmp["live_settled"],
-                      "sent_at": datetime.now().isoformat()}
-        _atomic_json(state_path, state)
-    return cmp["verdict"]
+    state[key] = {"verdict": cmp["verdict"], "settled": cmp["live_settled"],
+                  "comparison": cmp, "message": message, "notification_pending": True}
+    _atomic_json(state_path, state)
+    return _send_frozen(state_path, state, key)
 
 
 def sharp_forward_milestone(log_dir: Path) -> str | None:
@@ -444,7 +488,7 @@ def sharp_forward_milestone(log_dir: Path) -> str | None:
 
 
 def earliest_price_milestone(log_dir: Path) -> str | None:
-    """Freeze the first eligible verdict and attempt its primary notification at most once."""
+    """第一次夠數就凍結判決；通知未送到就下次重發同一句。"""
     from tennis_wc.select import earliest_price, earliest_price_eval
     from tennis_wc.store.db import get_connection
 
@@ -452,8 +496,21 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
     state_path = log_dir / FORWARD_STATE
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     key = "earliest_price:1540"
-    if key in state:
-        return None
+    item = state.get(key)
+    if item and "message" not in item and item.get("notify_failed"):
+        # 舊紀錄冇存訊息：只可以由當時凍結嘅判決檔砌返，檔案唔啱就唔重判。
+        try:
+            result = json.loads(result_path.read_text())
+            if result["verdict"] == item["verdict"]:
+                item.update(message=_earliest_price_message(result), notification_pending=True)
+                _atomic_json(state_path, state)
+        except (OSError, ValueError, KeyError, TypeError):
+            _LOG.warning("earliest price failed notification cannot be rebuilt from frozen verdict")
+    if item:
+        verdict = _send_frozen(state_path, state, key)
+        if item.get("sent_at") and item.get("notification_pending") is False and item.pop("notify_failed", None):
+            _atomic_json(state_path, state)
+        return verdict
     result = None
     if result_path.exists():
         try:
@@ -486,33 +543,25 @@ def earliest_price_milestone(log_dir: Path) -> str | None:
         finally:
             if os.path.exists(name):
                 os.unlink(name)
-    overall = result["overall"]
-    message = (f"🎾 網球最早價研究夠數：{result['evaluable']} 場，未入分\n"
-               f"配對 log-loss 差 {overall['mean']:+.5f}，95% CI "
-               f"[{overall['ci_low']:+.5f}, {overall['ci_high']:+.5f}]；"
-               f"缺失率 {result['missing_rate']:.1%}；判決 {result['verdict']}。")
-    if os.environ.get("WC_TELEGRAM_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
-        return result["verdict"]
-    state[key] = {"verdict": result["verdict"], "sent_at": datetime.now().isoformat()}
+    state[key] = {"verdict": result["verdict"], "message": _earliest_price_message(result),
+                  "notification_pending": True}
     _atomic_json(state_path, state)
-    failed = False
-    try:
-        if not notify(message, audience="primary"):
-            failed = True
-            logging.getLogger(__name__).warning("earliest price milestone notification failed; will not retry")
-    except Exception:
-        failed = True
-        logging.getLogger(__name__).exception("earliest price milestone notification failed; will not retry")
-    if failed:
-        state[key]["notify_failed"] = True
-        _atomic_json(state_path, state)
-    return result["verdict"]
+    return _send_frozen(state_path, state, key)
+
+
+def _earliest_price_message(result: dict) -> str:
+    overall = result["overall"]
+    return (f"🎾 網球最早價研究夠數：{result['evaluable']} 場，未入分\n"
+            f"配對 log-loss 差 {overall['mean']:+.5f}，95% CI "
+            f"[{overall['ci_low']:+.5f}, {overall['ci_high']:+.5f}]；"
+            f"缺失率 {result['missing_rate']:.1%}；判決 {result['verdict']}。")
 
 
 def _earliest_price_note(missing, denominator, state):
     rate = f"{missing / denominator:.1%}" if denominator else "—"
     note = f"缺失率 {rate}（{missing}/{denominator}）"
-    if state.get("earliest_price:1540", {}).get("notify_failed"):
+    item = state.get("earliest_price:1540", {})
+    if item.get("notification_pending") or item.get("notify_failed"):
         note += "；通知失敗"
     return note
 
@@ -529,6 +578,7 @@ def publish_forward_board(log_dir: Path) -> int:
     spec.loader.exec_module(fb)
     state_path = log_dir / FORWARD_STATE
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    fv = featured.frozen_core()
 
     def status(settled, final, decided_key):
         if decided_key in state:
@@ -566,23 +616,48 @@ def publish_forward_board(log_dir: Path) -> int:
                 continue
             if arm.name == "no_data_gate":
                 continue  # 判決已併入 featured_gated（同日整個 arm 比較）
+            label = f"精選 shadow：{arm.label or arm.name}"
             if arm.name == "no_odds_cap":
+                key = f"{arm.name}:{featured.ODDS_CAP_VERDICT}"
+                reading = fv.check(state[key], featured.cap3_spec()) if key in state else fv.Reading(fv.UNJUDGED)
+                if reading.valid:   # 凍結咗：只用凍結內容，唔再讀最新帳
+                    rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment, count=reading.result["settled"],
+                                       minimum=featured.ODDS_CAP_VERDICT, unit="注", status="decided",
+                                       verdict=reading.result["verdict"]))
+                    continue
                 inp = featured_shadow.gate_inputs(conn, arm.name, featured.ODDS_CAP_SINCE)
                 cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
-                key = f"{arm.name}:{featured.ODDS_CAP_VERDICT}"
-                verdict = state.get(key, {}).get("verdict")
-                if verdict is None and cmp["verdict"] is not None:
-                    verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
-                rows.append(fb.row(f"shadow_{arm.name}", f"精選 shadow：{arm.label or arm.name}", arm.experiment,
+                rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment,
                                    count=cmp["live_settled"], minimum=featured.ODDS_CAP_VERDICT, unit="注",
-                                   status=status(cmp["live_settled"], featured.ODDS_CAP_VERDICT, key), verdict=verdict))
+                                   status="error" if reading.note() else status(cmp["live_settled"], featured.ODDS_CAP_VERDICT, None),
+                                   note=reading.note()))
                 continue
-            p = featured.performance(featured_shadow.picks_with_results(conn, arm.name))
-            rows.append(fb.row(f"shadow_{arm.name}", f"精選 shadow：{arm.label or arm.name}", arm.experiment,
-                               count=p["settled"], minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
-                               status=status(p["settled"], featured.FORWARD_FINAL_VERDICT,
-                                             f"{arm.name}:{featured.FORWARD_FINAL_VERDICT}"),
-                               **perf_fields(p, featured.forward_verdict)))
+            reading = featured.frozen_arm_reading(state, arm.name)
+            frozen = reading.result if reading.valid else {}
+            if frozen and featured.frozen_is_final(arm.name, frozen):
+                # 終判已凍結：只用凍結內容，唔再讀最新帳
+                rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment, count=frozen["settled"],
+                                   minimum=featured.FORWARD_FINAL_VERDICT, unit="注", status="decided",
+                                   note=f"判決凍結喺 {frozen['settled']} 注",
+                                   **perf_fields(frozen["performance"], lambda _p: frozen["verdict"])))
+                continue
+            try:   # 同凍結同一個剔後數字
+                p = featured.performance(featured_shadow.without_disputed(
+                    conn, featured_shadow.picks_with_results(conn, arm.name))[0])
+            except featured_shadow.DisputeCheckUnavailable as exc:
+                rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment,
+                                   count=frozen["settled"] if frozen else 0, minimum=featured.FORWARD_FINAL_VERDICT,
+                                   unit="注", status="error", note=f"爭議賽果讀唔到，唔計進度：{exc}"))
+                continue
+            shown = {**p, "roi": None, "ci_low": None, "ci_high": None, **frozen["performance"]} if frozen else p
+            latest = f"{p['roi']:+.1%}" if p["roi"] is not None else "—"
+            rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment,
+                               count=frozen["settled"] if frozen else p["settled"], minimum=featured.FORWARD_FINAL_VERDICT, unit="注",
+                               status="error" if reading.note() else status(p["settled"], featured.FORWARD_FINAL_VERDICT, None),
+                               note=reading.note() or (f"{frozen['settled']} 注中期判決 {frozen['verdict']}；最新 {p['settled']} 注 ROI {latest}（只供參考）"
+                                                       if frozen else ""),
+                               interim=bool(frozen) and not reading.note(),   # 健康報告照顯示中期判決＋最新進度
+                               **perf_fields(shown, lambda _p: None)))   # 中期結果唔係終判，唔觸發停收
         p = featured.performance(sharp_forward.picks_with_results(conn))
         if sharp_forward.STOPPED:
             rows.append(fb.row("sharp", "Sportsbet 對 Betfair 紙上測試", sharp_forward.EXPERIMENT,

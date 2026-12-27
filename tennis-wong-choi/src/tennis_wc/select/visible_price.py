@@ -6,15 +6,17 @@ from tennis_wc.sources.providers.sportsbet_scrape_provider import _SKIP_GROUP
 from tennis_wc.store.payload_archive import read_payload
 
 
-def visible_price(conn, pick):
+def visible_price(conn, pick, *, as_of=None):
     unknown = {"status": "unknown", "odds": None, "captured_at": None}
     market, selection = pick.get("feed_market_name"), pick.get("feed_selection_name")
     if not market or not selection:
         return unknown
     try:
-        cap = conn.execute("""SELECT raw_response_id, captured_at, source_provider, bookmaker, listed
+        captures = conn.execute("""SELECT raw_response_id, captured_at, source_provider, bookmaker, listed
             FROM market_captures WHERE match_id=? AND source_provider IN ('sportsbet','sportsbet_scrape')
-            AND target_table='market_odds_snapshots' ORDER BY id DESC LIMIT 1""", (pick["match_id"],)).fetchone()
+            AND target_table='market_odds_snapshots' ORDER BY id DESC""", (pick["match_id"],)).fetchall()
+        cap = next((row for row in captures if as_of is None or
+                    datetime.fromisoformat(row['captured_at'].replace('Z', '+00:00')) <= as_of), None)
         if not cap:
             return unknown
         cap = dict(cap)

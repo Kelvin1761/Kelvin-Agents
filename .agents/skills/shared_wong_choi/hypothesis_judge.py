@@ -88,7 +88,8 @@ def _racing_rows(platform: str, since: str, until: str, *, sealed_au_atoms=False
     # 假設量緊純引擎嘅偏差：混合排名開咗之後要扣返，唔可以中途換模型（機率同校準都一樣）
     races = M.engine_races([r for r in races if r.get("published_at")])
     wf = M.walk_forward(races, platform)
-    want = [r for r in races if since < r["date"] <= until and r["date"] in wf]
+    # 同校準／覆盤同一份逐場合資格清單（`M.eligible`）
+    want = [r for r in M.eligible(races, platform) if since < r["date"] <= until and r["date"] in wf]
     meetings = {r["meeting"] for r in want}
     detail = {}
     snapshots = {}
@@ -206,10 +207,15 @@ def sports_rows(domain: str, since: str, until: str) -> list[dict]:
     import post_review_sports as S
     trail = (Date.fromisoformat(until) - Date.fromisoformat(since)).days
     rows = S.nba_rows(until, trail)[0] if domain == "nba" else S.tennis_rows(until, trail)
+    if domain == "tennis":
+        rows = S.tennis_cohort_rows(rows)
     result = []
     for x in rows:
         if since < x["date"] <= until:
             row = {"date": x["date"], "y": x["hit3"], "p": x["p_top3"], "cohorts": set(x["cohorts"])}
+            if "featured_cohorts" in x:
+                row["cohorts"] = set(x["featured_cohorts"])
+                row["featured_snapshot"] = True
             if x.get("key") is not None and x["key"] != "":
                 row["event_id"] = f'{domain}|{x["date"]}|{x["key"]}' if domain == "nba" else f'{domain}|{x["key"]}'
             if x.get("m_top3") is not None:
@@ -230,9 +236,14 @@ def rows_for(domain: str, since: str, until: str, needed=None) -> list[dict]:
 
 # ---------------------------------------------------------------- 判
 
+def cohort_row_allowed(row: dict, conditions) -> bool:
+    return not row.get("featured_snapshot") or "featured:精選" in conditions
+
+
 def judge(h: dict, rows: list[dict], seed: int = 11) -> dict:
     cond = set(h.get("cohort") or [])
-    xs = [r for r in rows if cond and cond <= r["cohorts"]]
+    xs = [r for r in rows if cond and cond <= r["cohorts"]
+          and cohort_row_allowed(r, cond)]
     by_day = defaultdict(list)
     for r in xs:
         by_day[r["date"]].append(r["y"] - r["p"])

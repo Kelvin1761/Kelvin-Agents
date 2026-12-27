@@ -286,6 +286,7 @@ def notify_once(key, text, *, audience, state_dir=None, dry_run=False, sender=No
     """同一個 key 最多確認送出一次。回傳 "sent"／"pending"／"unsent"。
 
     legacy_sent=True：呼叫者舊標記顯示已發過，而呢個 key 未有狀態檔 → 直接記 sent，唔再發。
+    亦可傳入無參數函數，僅在鎖內需要遷移時讀取舊標記。
     sender：測試或者特定排程注入嘅傳輸（簽名同 send_message）；預設用 send_message。
     meta：額外資料（例如批次入面有邊啲警報），原樣存入狀態檔，pending_notices() 會帶返出嚟。
     """
@@ -298,7 +299,7 @@ def notify_once(key, text, *, audience, state_dir=None, dry_run=False, sender=No
         if meta is not None:
             base["meta"] = meta
         attempts = int((record or {}).get("attempts") or 0)
-        if record is None and legacy_sent:
+        if record is None and (legacy_sent() if callable(legacy_sent) else legacy_sent):
             _write_notice(path, {**base, "state": NOTICE_SENT, "status": "legacy_marker", "updated_at": _now_text(),
                                  "attempts": 0})
             return NOTICE_SENT

@@ -6,11 +6,16 @@ checked against: our side's proportional de-vigged probability at the last pre-t
 O/U line captured after publication, minus `p_fair` at the pick; if that line is gone, where the most
 balanced line closed."""
 import math
+import logging
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from nba_market_ledger import _pre_tip
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'shared_racing' / 'scripts'))
+from ledger_io import atomic_write_text
 
 
 def _time(value):
@@ -50,22 +55,27 @@ def day_quotes(path):
                         latest[key] = (captured, over, under)
                 except (ValueError, TypeError, KeyError, OverflowError):
                     continue
-    except OSError:
-        pass
+    except FileNotFoundError:
+        return {}
     result = {json.dumps(key): [value[0].isoformat(), value[1], value[2]] for key, value in latest.items()}
     for game, captured in captures.items():
         result[json.dumps((game, '', '', None))] = [captured.isoformat(), None, None]
     return result
 
 
-def quotes(ledger_root, days, cache_dir):
+def quotes(ledger_root, days, cache_dir, *, on_unavailable=None):
     cache_path = Path(cache_dir) / 'nba-featured-clv-cache.json'
+    cache_readable = True
     try:
         cache = json.loads(cache_path.read_text(encoding='utf-8'))
         if not isinstance(cache, dict):
-            cache = {}
-    except (OSError, ValueError):
+            raise ValueError('invalid CLV cache')
+    except FileNotFoundError:
         cache = {}
+    except (OSError, ValueError, UnicodeError) as exc:
+        logging.getLogger(__name__).error('CLV cache unavailable: %s', exc)
+        cache = {}
+        cache_readable = False
     fresh = dict(cache)
     result = {}
     for day in set(days):
@@ -77,15 +87,20 @@ def quotes(ledger_root, days, cache_dir):
             signature = None
         entry = cache.get(day)
         if not isinstance(entry, dict) or entry.get('signature') != signature or entry.get('version') != 2 or 'quotes' not in entry:
-            entry = {'signature': signature, 'version': 2, 'quotes': day_quotes(path)}
+            try:
+                entry = {'signature': signature, 'version': 2, 'quotes': day_quotes(path)}
+            except OSError as exc:
+                if on_unavailable is None:
+                    raise
+                on_unavailable(day, exc)
+                continue
         fresh[day] = entry
         result[day] = entry['quotes']
-    if fresh != cache:
+    if cache_readable and fresh != cache:
         try:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(fresh), encoding='utf-8')
-        except OSError:
-            pass
+            atomic_write_text(cache_path, json.dumps(fresh))
+        except OSError as exc:
+            logging.getLogger(__name__).error('CLV cache write failed: %s', exc)
     return result
 
 
@@ -151,14 +166,19 @@ def _day_index(day_q):
 
 def annotate(records, ledger_root, cache_dir, now_utc=None):
     try:
-        by_day = quotes(ledger_root, [r['day'] for r in records if r.get('day')], cache_dir)
+        def unavailable(day, exc):
+            logging.getLogger(__name__).error('CLV ledger unavailable for %s: %s', day, exc)
+        by_day = quotes(ledger_root, {r['day'] for r in records if r.get('day')},
+                        cache_dir, on_unavailable=unavailable)
         now = now_utc or datetime.now(timezone.utc)
         indexes = {}  # Only this invocation's already-read quotes; never across exports.
         for record in records:
             try:
                 pick = {**record, **record['legs'][0]}
                 day = record['day']
-                day_q = by_day.get(day, {})
+                if day not in by_day:
+                    continue
+                day_q = by_day[day]
                 group = pick.get('game_tag')
                 if type(group) is str:
                     cached = indexes.get(day)
@@ -171,7 +191,7 @@ def annotate(records, ledger_root, cache_dir, now_utc=None):
             except Exception:
                 continue
     except Exception:
-        pass
+        logging.getLogger(__name__).exception("CLV ledger unavailable")
 
 
 def summary(records):

@@ -626,7 +626,7 @@ def run_for_meeting(meeting_dir):
     import os
     import tempfile
     from datetime import datetime, timezone
-    from wongchoi_paths import SnapshotArchiveOffline, prediction_snapshot_dir
+    from wongchoi_paths import SnapshotArchiveOffline, is_snapshot_staging_dir, prediction_snapshot_dir
     import model_probability as mp
 
     meeting = Path(meeting_dir)
@@ -652,6 +652,8 @@ def run_for_meeting(meeting_dir):
                 root = prediction_snapshot_dir(meeting, 'Prediction_Snapshots')
                 candidates = []
                 for manifest_path in root.glob('*/manifest.json'):
+                    if is_snapshot_staging_dir(manifest_path.parent):
+                        continue
                     try:
                         raw = manifest_path.read_bytes()
                         manifest = json.loads(raw)

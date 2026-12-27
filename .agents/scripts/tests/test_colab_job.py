@@ -1,6 +1,8 @@
 import argparse
 import json
 import pytest
+import re
+import subprocess
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -17,12 +19,38 @@ def args(script, **kw):
     return argparse.Namespace(**values)
 
 
+def finished(fake):
+    """假 CLI 行完 exec 冇錯就補返完成標記（真 Colab 係由包裝程式印）。"""
+    def run(cmd, **kwargs):
+        wrapper = Path(cmd[cmd.index('-f') + 1]).read_text() if cmd[1] == 'exec' else ''
+        proc = fake(cmd, **kwargs)
+        found = re.search(r'WC_DONE ([0-9a-f]{32})', wrapper)
+        if found and proc.returncode == 0:
+            proc.stdout = f'{proc.stdout or ""}\nWC_DONE {found[1]} 0\n'
+        return proc
+    return run
+
+
 def test_dry_run_and_gpu(tmp_path, capsys):
     script = tmp_path / 'study.py'
     script.write_text('print(1)')
     assert job.run_job(args(script, dry_run=True)) == 0
     text = capsys.readouterr().out
     assert '--gpu T4' in text and 'colab stop' in text and 'colab exec' in text
+
+
+@pytest.mark.parametrize('flags, expected', [
+    (['--dry-run', 'run', '--script', 'example.py'], True),
+    (['run', '--script', 'example.py', '--dry-run'], True),
+    (['--dry-run', 'run', '--script', 'example.py', '--dry-run'], True),
+    (['run', '--script', 'example.py'], False),
+])
+def test_main_preserves_dry_run_across_parser_boundary(monkeypatch, flags, expected):
+    calls = []
+    monkeypatch.setattr(job, 'run_job', lambda parsed: calls.append(parsed.dry_run) or 0)
+    for _ in range(2):
+        assert job.main(flags) == 0
+    assert calls == [expected, expected]
 
 
 def test_reject_sensitive_and_directories(tmp_path):
@@ -157,7 +185,7 @@ def test_fake_runner_uploads_and_wrapper(tmp_path, monkeypatch):
             assert "sys.path[:0] = ['/content/repo']" in code
             assert "wc-input-0.tar.gz" in code
         return SimpleNamespace(returncode=0, stdout='', stderr='')
-    assert job.run_job(args(script, input_dir=[str(data)]), fake) == 0
+    assert job.run_job(args(script, input_dir=[str(data)]), finished(fake)) == 0
     assert [c[1] for c in calls] == ['new', 'upload', 'upload', 'exec', 'stop']
 
 
@@ -197,7 +225,7 @@ def test_chunk_upload_reassembles_and_rejects_corruption(tmp_path, monkeypatch):
                 else:
                     os.environ['PYTHONPATH'] = pythonpath
         return SimpleNamespace(returncode=0, stdout='', stderr='')
-    assert job.run_job(args(script, input=[str(source)], upload_chunk_bytes=64), fake) == 0
+    assert job.run_job(args(script, input=[str(source)], upload_chunk_bytes=64), finished(fake)) == 0
     assert (remote / 'data.csv').read_bytes() == source.read_bytes()
     assert (remote / 'repo' / 'ran').read_text() == 'yes'
     assert not list(remote.glob('*.part'))
@@ -205,11 +233,11 @@ def test_chunk_upload_reassembles_and_rejects_corruption(tmp_path, monkeypatch):
     remote.mkdir()
     calls.clear()
     corrupt = True
-    assert job.run_job(args(script, input=[str(source)], upload_chunk_bytes=64), fake) == 1
+    assert job.run_job(args(script, input=[str(source)], upload_chunk_bytes=64), finished(fake)) == 1
     assert not (remote / 'repo' / 'ran').exists()
     assert calls[-1] == 'stop'
     assert 'SHA-256 mismatch' in json.loads((tmp_path / 'colab_jobs.jsonl').read_text().splitlines()[-1])['error']
-    assert job.run_job(args(script, upload_chunk_bytes=0), fake) == 2
+    assert job.run_job(args(script, upload_chunk_bytes=0), finished(fake)) == 2
 
 
 def test_check_tar_reads_each_member_once_and_still_runs_both_checks(tmp_path, monkeypatch):
@@ -256,12 +284,12 @@ def test_default_upload_is_small_pieces_and_retries_a_dropped_write(tmp_path, mo
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     failures = 2
-    assert job.run_job(args(script, input=[str(source)]), fake) == 0
+    assert job.run_job(args(script, input=[str(source)]), finished(fake)) == 0
     assert max(size for _, size in sent) <= 1024 ** 2
     assert len({name for name, _ in sent}) >= 4 and sent[0][0] == sent[1][0] == sent[2][0]
     sent.clear()
     failures = 99
-    assert job.run_job(args(script, input=[str(source)]), fake) == 1
+    assert job.run_job(args(script, input=[str(source)]), finished(fake)) == 1
     assert len(sent) == 6
 
 
@@ -284,15 +312,15 @@ def test_split_large_directory_keeps_paths_and_validates_every_part(tmp_path, mo
                 for member in archive:
                     members[member.name] = archive.extractfile(member).read()
         return SimpleNamespace(returncode=0, stdout='', stderr='')
-    assert job.run_job(args(script, input_dir=[str(data)]), fake) == 2
+    assert job.run_job(args(script, input_dir=[str(data)]), finished(fake)) == 2
     assert not calls
-    assert job.run_job(args(script, input_dir=[str(data)], split_input_dirs=True), fake) == 0
+    assert job.run_job(args(script, input_dir=[str(data)], split_input_dirs=True), finished(fake)) == 0
     assert set(members) == {f'data/{name}.csv' for name in ('a', 'b', 'c')}
     assert all(members[f'data/{name}.csv'] == (data / f'{name}.csv').read_bytes() for name in ('a', 'b', 'c'))
     assert sum(c[1] == 'upload' for c in calls) == 4
     (data / 'c.csv').write_text('date\n2025-01-01\n' + 'c' * 1200)
     calls.clear()
-    assert job.run_job(args(script, input_dir=[str(data)], split_input_dirs=True), fake) == 2
+    assert job.run_job(args(script, input_dir=[str(data)], split_input_dirs=True), finished(fake)) == 2
     assert not calls
 
 
@@ -340,7 +368,7 @@ def test_gpu_503_retries_then_fallback(tmp_path, monkeypatch):
         calls.append((cmd, kwargs))
         unavailable = cmd[1] == 'new' and cmd[-1] == 'A100'
         return SimpleNamespace(returncode=int(unavailable), stderr='HTTP 503' if unavailable else '', stdout='')
-    assert job.run_job(args(script, gpu='A100', gpu_fallbacks=['T4']), fake) == 0
+    assert job.run_job(args(script, gpu='A100', gpu_fallbacks=['T4']), finished(fake)) == 0
     assert [c[0][-1] for c in calls if c[0][1] == 'new'] == ['A100', 'T4']
     assert next(kw['timeout'] for cmd, kw in calls if cmd[1] == 'exec') == 90
     entry = json.loads((tmp_path / 'colab_jobs.jsonl').read_text())
@@ -469,7 +497,7 @@ def test_three_high_gpus_503_still_opens_t4(tmp_path, monkeypatch):
                     return SimpleNamespace(returncode=1, stderr='HTTP 503', stdout='')
         return SimpleNamespace(returncode=0, stderr='', stdout='')
     # 未明確俾 T4 fallback 時自動加喺尾，而且 T4 503 重試一次後成功
-    rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['L4', 'G4']), fake)
+    rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['L4', 'G4']), finished(fake))
     assert rc == 0
     assert [cmd[-1] for cmd in calls if cmd[1] == 'new'] == ['A100', 'L4', 'G4', 'T4', 'T4']
     entry = json.loads((tmp_path / 'colab_jobs.jsonl').read_text())
@@ -488,7 +516,7 @@ def test_t4_guaranteed_even_when_high_gpu_cap_exceeded(tmp_path, monkeypatch):
         if cmd[1] == 'new' and cmd[-1] != 'T4':
             return SimpleNamespace(returncode=1, stderr='HTTP 503', stdout='')
         return SimpleNamespace(returncode=0, stderr='', stdout='')
-    rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'T4']), fake)
+    rc = job.run_job(args(script, gpu='A100', gpu_fallbacks=['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7', 'T4']), finished(fake))
     assert rc == 0
     new_gpus = [cmd[-1] for cmd in calls if cmd[1] == 'new']
     assert new_gpus == ['A100', 'H1', 'H2', 'H3', 'H4', 'H5', 'T4']
@@ -633,6 +661,54 @@ def test_timeout_does_not_claim_or_stop_existing_session(tmp_path, monkeypatch):
     assert not any(c[1] == 'stop' for c in calls)
 
 
+@pytest.mark.parametrize('body,code', [
+    ('print("正常")', 0),
+    ('raise ValueError("壞數據")', 1),
+    ('raise SystemExit(3)', 3),
+    ('raise SystemExit', 0),
+    ('raise SystemExit("錯誤訊息")', 1),
+    ('import sys; sys.exit(0)', 0),
+])
+def test_done_wrapper_always_prints_marker_and_result_file(tmp_path, body, code):
+    """真係行包裝程式：成功、拋錯、SystemExit 都一定印 `WC_DONE <nonce> <退出碼>` 兼寫結果檔，退出碼唔准被吞。"""
+    script = tmp_path / 'study.py'
+    script.write_text(body, encoding='utf-8')
+    result = tmp_path / 'done.json'
+    nonce = 'ab' * 16
+    wrapper = tmp_path / 'wrap.py'
+    wrapper.write_text('import runpy\n' + job.done_wrapper(str(script), nonce, str(result)), encoding='utf-8')
+    proc = subprocess.run([sys.executable, str(wrapper)], capture_output=True, text=True, timeout=60)
+    assert re.search(rf'^WC_DONE {nonce} {code}$', proc.stdout, re.M)
+    assert proc.returncode == code
+    assert json.loads(result.read_text()) == {'nonce': nonce, 'exit_code': code}
+
+
+def test_research_result_saved_before_stop_and_usage(tmp_path, monkeypatch):
+    """執行結果先入 result_record，之後先停機、查用量；停機卡死（真 TimeoutExpired 類）＝基建錯。"""
+    script = tmp_path / 'run.py'; script.write_text('pass')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    a = args(script)
+    seen, usage_seen = {}, []
+
+    def usage(runner=None):
+        usage_seen.append(dict(getattr(a, 'result_record', {})))
+        return None
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', usage)
+
+    def fake(cmd, **kwargs):
+        if cmd[1] == 'exec':
+            nonce = re.search(r'WC_DONE ([0-9a-f]{32})', Path(cmd[cmd.index('-f') + 1]).read_text()).group(1)
+            return SimpleNamespace(returncode=0, stdout=f'WC_DONE {nonce} 0\n', stderr='')
+        if cmd[1] == 'stop':
+            seen.update(a.result_record)
+            raise subprocess.TimeoutExpired(cmd, 60)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    assert job.run_job(a, fake) == 1
+    assert seen['execution_ok'] is True and seen['outcome'] == 'ok'
+    assert usage_seen[1]['outcome'] == 'ok'          # 查用量嗰陣已經有結果
+    assert a.result_record['outcome'] == 'infra' and a.result_record['execution_ok'] is True
+
+
 def test_script_upload_scanned_and_python_only(tmp_path):
     script = tmp_path / 'run.py'; script.write_text('API_KEY="synthetic"')
     assert job.run_job(args(script), lambda *a, **k: pytest.fail('unexpected upload')) == 2
@@ -649,7 +725,7 @@ def test_ownership_callback_before_upload(tmp_path, monkeypatch):
         events.append(cmd[1])
         return SimpleNamespace(returncode=0, stdout='', stderr='')
     a = args(script, ownership_callback=lambda name, ts: events.append(('owned', name, ts)))
-    assert job.run_job(a, fake) == 0
+    assert job.run_job(a, finished(fake)) == 0
     assert events[0] == 'new' and events[1][0] == 'owned' and events[2] == 'upload'
 
 
@@ -1036,3 +1112,85 @@ assert len(before) > 1 and {k: strip(v) for k, v in before.items()} == after
     scripts = repo / '.agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts'
     result = subprocess.run([sys.executable, str(probe), str(scripts), str(clean)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_result_file_failure_does_not_print_success(tmp_path):
+    script = tmp_path / 'study.py'
+    script.write_text('pass')
+    wrapper = tmp_path / 'wrap.py'
+    wrapper.write_text('import runpy\n' + job.done_wrapper(str(script), 'abc', str(tmp_path / 'missing' / 'result.json')))
+    proc = subprocess.run([sys.executable, str(wrapper)], capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert 'WC_DONE abc 0' not in proc.stdout
+
+
+def test_research_error_marker_survives_result_file_failure(tmp_path):
+    script = tmp_path / 'study.py'
+    script.write_text("raise ValueError('study failed')")
+    wrapper = tmp_path / 'wrap.py'
+    wrapper.write_text('import runpy\n' + job.done_wrapper(str(script), 'abc', str(tmp_path / 'missing' / 'result.json')))
+    proc = subprocess.run([sys.executable, str(wrapper)], capture_output=True, text=True)
+    assert 'WC_DONE abc 1' in proc.stdout
+
+
+def test_preflight_failure_records_stage_and_error(tmp_path, monkeypatch):
+    """I248：開機前失敗都要留低原因，隊列先寫得入 latest.json。"""
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    def no_space(*a, **kw):
+        raise OSError('disk full')
+    monkeypatch.setattr(job, 'copy_and_hash', no_space)
+    a = args(script)
+    assert job.run_job(a) == 2
+    assert a.result_record['error_stage'] == 'preflight'
+    assert 'OSError' in a.result_record['error'] and 'disk full' in a.result_record['error']
+
+
+def test_nonresearch_error_is_redacted(tmp_path, monkeypatch, capsys):
+    script = tmp_path / 'study.py'
+    script.write_text('print(1)')
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    monkeypatch.setattr(job.delegate, 'read_colab_usage', lambda runner=None: {'balance': 50})
+    secret = 'synthetic_password_123'
+    def fake(cmd, **kwargs):
+        return SimpleNamespace(returncode=int(cmd[1] == 'upload'), stderr='token=' + secret, stdout='')
+    assert job.run_job(args(script), fake) == 1
+    assert secret not in (tmp_path / 'colab_jobs.jsonl').read_text()
+    assert secret not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('message', [
+    'proxy=http://user:proxysecret@host:80,token="tokensecret"',
+    "proxy=http://user'name:proxysecret@host:80",
+    'proxy=http://host:80,token="tokensecret"',
+])
+def test_proxy_error_redaction_preserves_adjacent_secrets(message):
+    for _ in range(2):
+        message = job.redact(message)
+        assert 'proxysecret' not in message
+        assert 'tokensecret' not in message
+        assert 'host:80' not in message
+
+
+def test_redact_existing_only_counts(tmp_path, monkeypatch, capsys):
+    ledger = tmp_path / 'colab_jobs.jsonl'
+    content = json.dumps({'error': 'token=synthetic_password_123'}) + '\n' + json.dumps({'error': 'ordinary'}) + '\n'
+    ledger.write_text(content)
+    monkeypatch.setattr(job.delegate, 'control_root', lambda: tmp_path)
+    for _ in range(2):
+        assert job.main(['--redact-existing', '--dry-run']) == 0
+        output = capsys.readouterr().out
+        assert '1' in output and 'synthetic_password_123' not in output
+        assert ledger.read_text() == content
+
+
+@pytest.mark.parametrize('message', [
+    'proxy=http://user,name:syntheticpass@host:80',
+    'proxy=http://user:syntheticpass,tailsecret@host:80',
+    'proxy=http://host:80;token="synthetictoken"',
+    'proxy=http://host:80;Cookie=session=syntheticcookie',
+])
+def test_proxy_credentials_and_following_fields_redacted(message):
+    for _ in range(2):
+        message = job.redact(message)
+        assert all(secret not in message for secret in ('syntheticpass', 'tailsecret', 'synthetictoken', 'syntheticcookie', 'host:80'))

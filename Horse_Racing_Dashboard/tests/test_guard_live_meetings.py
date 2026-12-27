@@ -163,3 +163,10 @@ def test_hkjc_reserve_can_replace_number():
     def snap(name):
         return {'meetings': [SHA], 'races': {key: {'races_by_analyst': {'Kelvin': [{'race_number': 9, 'horses': [{'horse_number': 8, 'horse_name': name}]}]}}}}
     assert not missing_meetings(snap('禾道豐'), snap('包裝天王'), now=NOW)
+
+
+def test_zero_race_group_cannot_replace_card():
+    newer = dict(SHA, date='2026-12-23', venue='Happy Valley')
+    key = f"{newer['date']}|{newer['venue']}"
+    candidate = {'meetings': [newer], 'races': {key: {'races_by_analyst': {'Kelvin': []}}}}
+    assert missing_meetings({'meetings': [SHA]}, candidate, now=NOW, allow_hkjc_replacement=True)

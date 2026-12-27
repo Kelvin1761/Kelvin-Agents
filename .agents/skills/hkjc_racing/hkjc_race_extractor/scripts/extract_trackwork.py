@@ -9,7 +9,7 @@ extract_trackwork.py — HKJC trackwork extractor (fail-soft MVP)
 Fetches HKJC local trackwork pages and writes per-race JSON/Markdown summaries.
 The output is intentionally a Python pre-digest for Logic.json, not a direct
 rating score. If HKJC pages are unavailable or the DOM changes, the script exits
-non-zero unless --fail-soft is used.
+non-zero for an unexpected extraction failure, including with --fail-soft.
 """
 import argparse
 import datetime as dt
@@ -782,8 +782,27 @@ def write_outputs(output_dir: Path, date_prefix: str, race_no: int,
     output_dir.mkdir(parents=True, exist_ok=True)
     json_path = output_dir / f"{date_prefix} Race {race_no} 晨操.json"
     md_path = output_dir / f"{date_prefix} Race {race_no} 晨操.md"
-    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    md_path.write_text(render_markdown(payload), encoding="utf-8")
+    # 原子寫入（審計 2026-12-26 第 3 項）：`write_text` 一開檔就截斷，寫到一半
+    # 出錯／俾 batch_extract timeout 殺咗，碟上就係半截或者 0 byte。寫入次序同
+    # 內容照舊（先 JSON 後 MD、成功就覆蓋）—— 「新檔差過舊檔唔覆蓋」會改晨操
+    # 輸入，未批，見 docs/plans/2026-12-26-audit-hhkengine.md。
+    _atomic_write_text(json_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    _atomic_write_text(md_path, render_markdown(payload))
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    import tempfile
+    temp_name = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
+                                         prefix=f".{path.name}.", suffix=".tmp",
+                                         delete=False) as handle:
+            temp_name = handle.name
+            handle.write(content)
+        os.replace(temp_name, path)
+    finally:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
 
 
 def render_markdown(payload: dict[str, Any]) -> str:
@@ -928,8 +947,6 @@ def main() -> None:
         raise SystemExit(run(args))
     except Exception as exc:  # noqa: BLE001 - CLI fail-soft
         print(f"⚠️ Trackwork extraction failed: {exc}", file=sys.stderr)
-        if args.fail_soft:
-            raise SystemExit(0)
         raise SystemExit(1)
 
 

@@ -262,6 +262,58 @@ def test_build_joins_and_window(monkeypatch, tmp_path):
     assert rv["window"]["days"] == ["2026-11-24"]                # 跨日唔包今日
 
 
+def _au_mixed_fixture():
+    """20 個暖身賽日 + 目標日兩場六匹：一場頭三齊、一場 [1,3,3,...]（欠第二名）。"""
+    from datetime import date, timedelta
+    rng = np.random.default_rng(3)
+    races, d0 = [], date(2026, 10, 1)
+    for i in range(20):
+        d = (d0 + timedelta(days=i)).isoformat()
+        for k in (1, 2):
+            size = 5 + k
+            pos = rng.permutation(size) + 1
+            races.append({"date": d, "meeting": f"{d} W", "race": k, "published_at": "x",
+                          "rows": [{"n": n, "ability": float(70 - 3 * n + rng.normal(0, 4)), "pos": int(pos[n - 1]),
+                                    "sp": 2.0 + n} for n in range(1, size + 1)]})
+    day = "2026-10-21"
+    for k, pos in ((1, [1, 2, 3, 4, 5, 6]), (2, [1, 3, 3, 4, 5, 6])):
+        races.append({"date": day, "meeting": f"{day} T", "race": k, "published_at": "x",
+                      "rows": [{"n": n, "ability": 70.0 - 3 * n, "pos": p, "sp": 2.0 + n}
+                               for n, p in zip(range(1, 7), pos)]})
+    return races, day
+
+
+def test_ineligible_race_same_sample_as_calibration_and_reconciled(monkeypatch, tmp_path):
+    """I376 後續：校準剔走頭三唔完整嘅場，覆盤摘要／明細／核數要用同一份合資格清單，剔走嘅另列原因。"""
+    races, day = _au_mixed_fixture()
+    for name in {r["meeting"] for r in races}:
+        (tmp_path / name).mkdir(exist_ok=True)
+    monkeypatch.setattr(P.M, "collect", lambda plat, root, until: (races, {}))
+    monkeypatch.setattr(P.M, "meeting_list", lambda plat, root: sorted(tmp_path.iterdir()))
+    real = P.M._core()
+    core = type("Core", (), {"au_prerace_cutoff": staticmethod(lambda m: True),
+                             "performance_label_from_rows": staticmethod(real.performance_label_from_rows)})()
+    monkeypatch.setattr(P, "_core", lambda: core)
+
+    def detail(plat, m, core):
+        mine = [r for r in races if r["meeting"] == m.name]
+        return ({(r["race"], x["n"]): {"name": f"H{x['n']}", "rank": x["n"], "tags": [], "cohorts": ["tag:X"]}
+                 for r in mine for x in r["rows"]},
+                {"meeting": m.name, "results_races": len(mine), "detail_races": len(mine), "reason": None})
+    monkeypatch.setattr(P, "meeting_detail", detail)
+    monkeypatch.setattr(P, "_pair_autopsy", lambda *a: {})
+    assert len([r for r in P.M.eligible(races, "au") if r["date"] == day]) == 1      # 校準 1 場
+    rv = P.build("au", day, root=tmp_path, trail_days=5)
+    assert rv["probability"]["available"]
+    assert rv["summary"]["races"] == 1                                      # 以前 2
+    assert sum(len(m["races"]) for m in rv["meetings"]) == 1
+    rc = rv["reconciliation"]
+    assert not rc["ok"] and rc["missing_races"] == 1                        # 以前 ok=True
+    (m,) = rc["meetings"]
+    assert m["ineligible_races"] == [{"race": 2, "reason": "incomplete_top_three"}]
+    assert m["reason"] == "ineligible:incomplete_top_three"
+
+
 def test_hkjc_incidents_parse_and_flag(tmp_path):
     import json as _json
     raw = {"1": {"race_no": 1, "incident_report":

@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from tennis_wc.select import sharp_forward as sf
 from tennis_wc.sources import betfair_prices as bf
 from tennis_wc.pricing.families import family_for_market
+from tennis_wc.store.results import conflicting_result_matches, result_agreement_clause
 
 MAX_AGE = timedelta(minutes=30)
 
@@ -109,6 +110,11 @@ def clv_math(bf_pick_a: float | None, bf_close_a: float | None, model_a: float |
 
 
 def _winner_a(conn, match_id: int, player_a_id: int) -> int | None:
+    if not conn.execute(
+        f"SELECT 1 FROM matches p WHERE p.id=? AND {result_agreement_clause('p', 'id')}",
+        (match_id,),
+    ).fetchone():
+        return None
     winners = {r[0] for r in conn.execute(
         "SELECT winner_player_id FROM match_results WHERE match_id = ?", (match_id,)).fetchall()}
     if len(winners) != 1:
@@ -225,7 +231,6 @@ def summary(conn, since: str = "2000-01-01") -> dict:
     kinds = {r["match_id"]: result_kind(r["match_id"]) for r in rows}
     # winner_a 只喺第一次見到單一勝方時寫入；之後第二個來源報相反勝方（或比分對唔上），
     # 呢場就變咗有爭議。同 store.results 嘅規矩一致：有爭議嘅賽果唔入分，當「結果狀態未知」。
-    from tennis_wc.store.results import conflicting_result_matches
     disputed = conflicting_result_matches(conn) if "score_json" in result_columns else set()  # 冇 score_json 已經全部 unknown
     for match_id in kinds:
         if match_id in disputed:

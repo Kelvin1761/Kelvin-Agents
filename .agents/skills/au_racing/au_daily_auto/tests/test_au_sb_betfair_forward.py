@@ -100,6 +100,19 @@ def test_i363_unprovable_keeps_old_method_and_flags_it(tmp_path):
         assert all(r["rank_verified"] is False and r["rank_check"].startswith(reason) for r in rows), reason
 
 
+def test_i363_staging_snapshot_dir_is_not_a_snapshot(tmp_path):
+    """封存器先寫 `.snapshot-*.tmp` 再原子改名：途中／中斷遺留嘅暫存目錄唔係快照，唔可以令已核實排名退回現行分析檔。"""
+    folder = _meeting(tmp_path, PRICE, {})
+    _seal(folder, "morning", "2026-11-21T10:05:00+11:00", OLD_RANK)
+    (folder / "_prediction_snapshots" / ".snapshot-sim.tmp").mkdir()            # 未寫 manifest
+    rows = F.picks_for_meeting(folder, "2026-11-21")
+    assert [(r["rank"], r["num"]) for r in rows] == [(1, 5), (2, 8)]
+    assert all(r["rank_verified"] is True and r["rank_check"] == "morning" for r in rows)
+    _seal(folder, ".snapshot-late.tmp", "2026-11-21T10:10:00+11:00", LATER_RANK)  # 已寫 manifest、未改名
+    rows = F.picks_for_meeting(folder, "2026-11-21")
+    assert [r["num"] for r in rows] == [5, 8] and rows[0]["rank_check"] == "morning"
+
+
 def test_i363_frozen_races_never_gain_other_picks(tmp_path, monkeypatch):
     import wongchoi_paths
     monkeypatch.setattr(wongchoi_paths, "AU_RACING", tmp_path)

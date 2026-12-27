@@ -230,6 +230,20 @@ def tick(root, send, now=None):
     return {'status': status, 'sent': True}
 
 
+RANGE = re.compile(r'D(\d+)\s*(?:TO|-|–|—|~|至|到)\s*D(\d+)')
+MAX_RANGE = 20
+
+
+def quote_names(quote, n):
+    """Quote names D<n> itself, or sits inside a clear 'D21 to D23' range (low→high, ≤20 items)."""
+    q = quote.upper()
+    if f'D{n}' in q.replace(' ', ''): return True
+    for m in RANGE.finditer(q):
+        lo, hi = int(m.group(1)), int(m.group(2))
+        if lo <= n <= hi and hi - lo + 1 <= MAX_RANGE: return True
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(); sub = parser.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('propose'); p.add_argument('--json', required=True); p.add_argument('--supersedes', type=int)
@@ -250,7 +264,7 @@ def main():
     elif a.cmd == 'show': result = read(root / 'decisions' / f'D{a.n}.json')
     elif a.cmd == 'shipped': result = mark_shipped(root, a.n, a.commit)
     elif a.cmd == 'record':
-        if f'D{a.n}' not in a.quote.upper().replace(' ', ''): parser.error(f'quote must name D{a.n}')
+        if not quote_names(a.quote, a.n): parser.error(f'quote must name D{a.n}')
         result = decide(root, a.n, a.digest, a.action, 'kelvin-chat: ' + a.quote)
     else: result = pull(root)
     print(json.dumps(result, ensure_ascii=False))

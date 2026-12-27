@@ -171,13 +171,24 @@ class HttpFetcher:
         self.odds_written = 0
         self.odds_missed: list[str] = []
         self._identity_missed: dict[str, str] = {}  # 賽事頁 URL → 日期|場地|場號
+        self._venue_absent: dict[str, str] = {}
+        self._absent_page_venue: dict[str, str] = {}
         self._api_identity_miss: tuple[str, str] | None = None
         self._last_request = 0.0
         self._allracing: dict[str, tuple[float, dict]] = {}
 
     @property
     def identity_missed(self):
-        return list(self._identity_missed.values())
+        return list({**self._venue_absent, **self._identity_missed}.values())
+
+    def _clear_venue_absent(self, day, api_venue):
+        from au_result_identity import venue_alias
+        for url, key in list(self._venue_absent.items()):
+            missing_day, missing_venue, _ = key.split('|', 2)
+            name = self._absent_page_venue.get(url, _norm(missing_venue))
+            if missing_day == day and (name == api_venue or venue_alias(name, api_venue)):
+                self._venue_absent.pop(url, None)
+                self._absent_page_venue.pop(url, None)
 
     def __enter__(self):
         return self
@@ -271,6 +282,7 @@ class HttpFetcher:
             self._api_topn_errors = []
             self._api_paper_source = None
             self._api_identity_miss = None
+            self._api_venue_absent = False
             odds, event_id = self.api_odds(url, html)
         except Exception as exc:  # noqa: BLE001
             odds, event_id = None, f"{type(exc).__name__}: {exc}"
@@ -278,7 +290,10 @@ class HttpFetcher:
             miss = getattr(self, "_api_identity_miss", None)
             if miss:
                 # 要出聲：呢個場次 0 價係我哋配唔到，唔可以畀 split_unopened_markets 當未開盤
-                self._identity_missed[url] = miss[0]
+                target = self._venue_absent if self._api_venue_absent else self._identity_missed
+                target[url] = miss[0]
+                if self._api_venue_absent:
+                    self._absent_page_venue[url] = self._api_absent_page_venue
                 self.log(f"❌ {miss[1]} —— 唔係未開盤：{url}")
                 event_id = event_id or miss[1]
             self.odds_missed.append(f"{url}（{event_id or '搵唔到對應賽事'}）")
@@ -293,6 +308,8 @@ class HttpFetcher:
                 self.log(f"⚠️ 剷唔到舊賠率 sidecar：{exc}")
             return
         self._identity_missed.pop(url, None)
+        self._venue_absent.pop(url, None)
+        self._absent_page_venue.pop(url, None)
         sidecar = {
             "source": "sportsbet_api_racecard", "event_id": event_id,
             "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -397,26 +414,57 @@ class HttpFetcher:
                 self._api_identity_miss = (key.removesuffix("R?") + f"R{race_no}", reason)
             return {}, None
         day = meta["date"]
+        miss_key = f"{day}|{meta.get('venue') or t.group(1).strip()}|R{race_no}"
+
+        api_names, listed, unreadable = [], False, False
         for meeting in _au_horse_meetings(self._all_racing(day)):
             api_venue = _norm(meeting.get('name'))
             alias = api_venue != venue
-            if alias and not venue_alias(venue, api_venue):
+            matches = not alias or venue_alias(venue, api_venue)
+            events = meeting.get('events')
+            if not isinstance(events, list):
+                if matches:
+                    unreadable = True
                 continue
-            for candidate in meeting.get('events') or []:
+            if not events:
+                self._clear_venue_absent(day, api_venue)
+            if not events and matches:
+                listed = True
+            for candidate in events:
                 try:
                     start = int(candidate.get('startTime'))
                     event_day = datetime.fromtimestamp(
                         start / (1000 if start > 10**11 else 1),
                         SYDNEY).date().isoformat()
-                    if int(candidate.get('raceNumber') or 0) == race_no and event_day == day:
+                    if event_day != day:
+                        continue
+                    self._clear_venue_absent(day, api_venue)
+                    api_names.append(str(meeting.get('name')).strip())
+                    if alias and not venue_alias(venue, api_venue):
+                        continue
+                    listed = True
+                    if int(candidate.get('raceNumber') or 0) == race_no:
                         found.append((candidate, alias, api_venue))
-                except (ValueError, TypeError, OverflowError, OSError):
+                except (ValueError, TypeError, OverflowError, OSError, AttributeError):
+                    if matches:
+                        unreadable = True
                     continue
+        if api_names and not listed and not unreadable:
+            # I395：當日 API 有其他澳洲場次，偏偏冇同名或審核別名 = 身份配唔到，唔係未開盤。
+            # 唔自動猜別名：列出 API 當日場名畀人核實，再加入 au_result_identity 審核別名。
+            # API 成日冇場次、或者馬場有列但冇呢場／冇價 = 真未開盤，照舊。
+            self._api_identity_miss = (
+                miss_key,
+                f"場名身份配唔到（Sportsbet 當日澳洲場次冇 {t.group(1).strip()}，要核實別名；"
+                f"API 當日有：{'、'.join(sorted(set(api_names)))}）：頁面 {venue} R{race_no}")
+            self._api_venue_absent = True
+            self._api_absent_page_venue = venue
+            return {}, None
         # 完全同名優先，別名只做後備：Newcastle 主場同 Beaumont 同日都有賽事時，唔會因為別名而兩邊都拒
         found = [row for row in found if not row[1]] or found
         if len(found) > 1 and found[0][1]:
             self._api_identity_miss = (
-                f"{day}|{meta.get('venue') or t.group(1).strip()}|R{race_no}",
+                miss_key,
                 f"場名身份配唔到（{len(found)} 個別名候選）：頁面 {venue} R{race_no}")
             return {}, None
         if len(found) != 1 or not found[0][0].get('id'):
@@ -428,7 +476,7 @@ class HttpFetcher:
         def identity_miss(why):
             # 搵到 AllRacing 同日同場號嘅賽事但場名對唔上 = 身份配唔到，唔係未開盤（I353）
             self._api_identity_miss = (
-                f"{day}|{meta.get('venue') or t.group(1).strip()}|R{race_no}",
+                miss_key,
                 f"場名身份配唔到（{why}）：頁面 {venue}／AllRacing {api_venue}／時間表 {plan_venue or '-'} R{race_no}")
             return {}, None
 
@@ -482,6 +530,8 @@ class HttpFetcher:
                     return identity_miss("別名出賽名單對唔上")
             except (ValueError, TypeError, KeyError):
                 return identity_miss("別名出賽名單讀唔到")
+        # 已核實同一場 Racecard（別名亦已核對出賽名單），無價都唔再係身份錯誤。
+        self._identity_missed.pop(url, None)
         # Keep only identity and fixed-win evidence; never duplicate the full
         # response into every Odds.json snapshot.  Both hashes are canonical
         # JSON hashes, not hashes of HTTP wire bytes.

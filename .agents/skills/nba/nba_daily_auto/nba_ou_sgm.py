@@ -294,7 +294,8 @@ def record(day, snapshot, root, arm, *, now=None, quote=None):
             rows.append({'row_type': 'decision', **item, 'status': 'selected'})
         return rows, ('recorded' if selected else 'no_selections')
 
-    return _record_day_jsonl(root / 'forward' / FILES[arm], LOCKS[arm], day, build_rows)
+    return _record_day_jsonl(root / 'forward' / FILES[arm], LOCKS[arm], day, build_rows, window_end=window_end,
+                             clock=(lambda: now) if now is not None else None)
 
 
 def _verified_actuals_by_stat(results, day, is_verified):

@@ -1323,3 +1323,14 @@ def test_espn_non_string_abbreviation_is_incomplete(monkeypatch):
         {'homeAway': 'home', 'team': {'abbreviation': {'bad': 1}}}]}]}
     monkeypatch.setattr(nba_schedule.request, 'urlopen', lambda *a, **kw: io.BytesIO(json.dumps({'events': [event]}).encode()))
     assert nba_schedule.load_espn_events('2026-12-07')[1] is False
+
+
+def test_paper_sgm_logs_window_missed(monkeypatch, tmp_path):
+    import subprocess
+    job = schedule._PaperSgmJob('2026-12-25', tmp_path, tmp_path)
+    job.ARMS = (("irrelevant", 'arm'),)
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, 'python', stderr='RecordWindowMissed: record_window_missed:.lock\n')
+    monkeypatch.setattr(schedule.subprocess, 'run', fail)
+    job.run()
+    assert job.done == [('arm', 'failed', {'reason': 'record_window_missed'})]

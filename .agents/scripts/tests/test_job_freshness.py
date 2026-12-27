@@ -777,6 +777,21 @@ class JobFreshnessTests(unittest.TestCase):
         self.assertFalse(jf.check("x.production", now)["current_run_evidence"])
 
 
+class ColabEpochTimestampTests(unittest.TestCase):
+    def test_epoch_started_finished_are_understood(self):
+        data = {"started": 1_700_000_000.0, "finished": 1_700_000_500.0}
+        self.assertEqual(jf._run_timestamp(data), 1_700_000_500.0)
+        self.assertEqual(jf._run_timestamp({"started": 1_700_000_000.0}), 1_700_000_000.0)
+        self.assertEqual(jf._parse_iso_ts(jf._iso_or_epoch_field(data, "started_at", "started")), 1_700_000_000.0)
+        self.assertEqual(jf._parse_iso_ts(jf._iso_or_epoch_field(data, "completed_at", "finished")), 1_700_000_500.0)
+
+    def test_iso_wins_and_bad_epoch_ignored(self):
+        self.assertEqual(jf._iso_or_epoch_field({"started_at": "2026-01-01T00:00:00+00:00", "started": 5.0},
+                                                "started_at", "started"), "2026-01-01T00:00:00+00:00")
+        self.assertIsNone(jf._iso_or_epoch_field({"started": True}, "started_at", "started"))
+        self.assertIsNone(jf._run_timestamp({"started": -1}))
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1243,3 +1258,49 @@ def test_midday_supersession_uses_current_plist(tmp_path, monkeypatch):
     run = {'mode': 'morning', 'target_date': '2026-12-03', 'scheduled_slot': '12:45', 'state': 'blocked', 'status': 'blocked', 'reason': 'scheduler_locked', 'completed_at': '2026-12-03T01:00:00+00:00'}
     out.write_text(json.dumps(dict(run, state='succeeded', status='succeeded', completed_at='2026-12-03T02:00:00+00:00')))
     assert jf.benign_failure(label, run) == 'superseded_blocked'
+
+
+def test_stale_running_manifest_retains_raw_state(tmp_path, monkeypatch):
+    path = tmp_path / 'attempt.json'
+    path.write_text(json.dumps({'state': 'running'}))
+    now = time.time()
+    os.utime(path, (now - 3 * 3600, now - 3 * 3600))
+    monkeypatch.setitem(jf.REGISTRY, 'x.stuck', ([str(path)], 1))
+    result = jf.check('x.stuck', now, plist_dir=tmp_path)
+    assert result['state'] is None
+    assert result['raw_state'] == 'running'
+    assert not result['fresh_manifest']
+
+
+def test_raw_state_uses_same_manifest_snapshot(tmp_path, monkeypatch):
+    path = tmp_path / 'latest.json'
+    path.write_text(json.dumps({'state': 'failed'}))
+    now = time.time()
+    os.utime(path, (now - 3 * 3600, now - 3 * 3600))
+    monkeypatch.setitem(jf.REGISTRY, 'x.race', ([str(path)], 1))
+    original = jf._read_json
+    def read_then_replace(p):
+        data = original(p)
+        path.write_text(json.dumps({'state': 'running'}))
+        return data
+    monkeypatch.setattr(jf, '_read_json', read_then_replace)
+    result = jf.check('x.race', now, plist_dir=tmp_path)
+    assert result['raw_state'] == 'failed'
+    assert result['age_hours'] == 3.0
+
+
+def test_colab_work_evidence_boundaries():
+    label = "central-wong-choi.colab-queue"
+    start = 1795000000.0
+    iso = lambda t: datetime.fromtimestamp(t).astimezone().isoformat()
+    fresh = {"started_at": iso(start), "completed_at": iso(start + 60)}
+    assert not jf.has_work_evidence(label, fresh, start)
+    for timestamp in (start - 1, start, start + 61):
+        fresh["work_started_at"] = iso(timestamp)
+        assert not jf.has_work_evidence(label, fresh, start)
+    fresh["work_started_at"] = "invalid"
+    assert not jf.has_work_evidence(label, fresh, start)
+    fresh["work_started_at"] = iso(start + 1)
+    assert jf.has_work_evidence(label, fresh, start)
+    assert jf.has_work_evidence(label, fresh, start)
+    assert jf.has_work_evidence("other", {}, start)

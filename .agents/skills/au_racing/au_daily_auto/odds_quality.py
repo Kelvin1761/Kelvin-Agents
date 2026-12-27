@@ -132,7 +132,7 @@ def split_unopened_markets(
     `started(key, 場次)`：已證實開跑嘅場次唔計 —— 開跑後唔會再有賽前價，重做成個 run 都補唔到（2026-12-23 Wangaratta R2）。
 
     `identity_missed`（"日期|場地"，由 `sb_http_fetch.HttpFetcher.identity_missed` 嚟）：抓價嗰陣
-    AllRacing 有同日同場號但場名身份配唔到。呢啲 0 價係我哋配唔到，**永遠唔當未開盤**，照報真問題（I353）。
+    AllRacing 有同日同場號但場名身份配唔到，或者當日有其他澳洲場次但完全冇呢個馬場（I395）。呢啲 0 價係我哋配唔到，**永遠唔當未開盤**，照報真問題（I353）。
     """
     per_meeting = _au_meeting_race_counts(payload, day, abandoned)
     missed = set()

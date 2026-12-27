@@ -298,9 +298,12 @@ def _historical_cutoff(manifest: dict | None) -> tuple[str | None, float | None]
     return None, None
 
 
+MANIFEST_ERROR_KEYS = ("errors", "error", "problem", "colab_db_error")   # 後三個係 Colab 隊列狀態檔嘅單數寫法
+
+
 def diagnostic_manifest_text(data: dict) -> str:
     """Keep the important failure fields before the bounded remainder."""
-    keys = ("errors", "warnings", "retries", "cloudflare_deployment", "status", "state", "failed_step")
+    keys = MANIFEST_ERROR_KEYS + ("warnings", "retries", "cloudflare_deployment", "status", "state", "failed_step")
     important = {key: data[key] for key in keys if key in data}
     remaining = {key: value for key, value in data.items() if key not in keys}
     other = json.dumps(remaining, ensure_ascii=False, indent=1).splitlines()
@@ -581,6 +584,9 @@ class SelfRepair:
                     (info.get("last_exit") == 1 and label in job_freshness.EXIT_1_BY_DESIGN))):
             return False
         entries = [v for k, v in self.alert_state.items() if k == label or k == label + ":lock_starvation"]
+        threshold = max((e.get("last_seen", e["first_seen"]) for e in entries), default=None)
+        if not job_freshness.has_work_evidence(label, fresh, threshold):
+            return False
         if not entries:
             return True
         completed = _parse_iso_ts(fresh.get("completed_at"))
@@ -875,7 +881,7 @@ class SelfRepair:
             if fresh.get("fresh"):
                 self._unknown(label, plist, info, fresh, fresh.get("note") or "最新 run 自己寫住失敗（新鮮但 failed）")
                 continue
-            if info["running"] and state == "running":      # 過期嗰個就係而家呢轉 = 卡死，唔係舊輸出等緊新一轉
+            if info["running"] and (state == "running" or (fresh.get("current_run_evidence") and fresh.get("raw_state") == "running")):      # 過期嗰個就係而家呢轉 = 卡死，唔係舊輸出等緊新一轉
                 self._unknown(label, plist, info, fresh, f"跑咗 {fresh.get('age_hours')} 個鐘仲未完（上限 {fresh.get('max_age_hours')}），可能卡死")
                 continue
             if info["running"]:
@@ -1070,7 +1076,8 @@ class SelfRepair:
             hit = self.sys.newest_output(job_freshness.REGISTRY.get(label, ([], 0))[0])
         if hit and hit[1].endswith(".json"):
             data = self.sys.read_json(hit[1]) or {}          # 讀成個 manifest（唔係尾 200 行，會截斷）
-            manifest = {"path": hit[1], "text": diagnostic_manifest_text(data),
+            manifest = {"path": hit[1], "mtime": self.sys.mtime(Path(hit[1])),
+                        "text": diagnostic_manifest_text(data),
                         "started_at": data.get("started_at") or (fresh or {}).get("started_at"),
                         "completed_at": data.get("completed_at") or (fresh or {}).get("completed_at")}
         elif hit:                                            # 純 log job：冇 manifest，用最後寫入時間估算
@@ -1096,7 +1103,8 @@ class SelfRepair:
                  "state": ("unknown" if historical else ((fresh or {}).get("state") or ("stale" if fresh and fresh.get("fresh") is False else "none")).lower()),
                  "exit": info.get("last_exit") if isinstance(info, dict) else None,
                  "failed_step": data.get("failed_step") if not historical else None,
-                 "error": error_class(fingerprint_err, fingerprint_out, json.dumps(data.get("errors", []), ensure_ascii=False))}
+                 "error": error_class(fingerprint_err, fingerprint_out, json.dumps(data.get("errors", []) if not historical else [], ensure_ascii=False),
+                                    *(str(data[k]) for k in MANIFEST_ERROR_KEYS[1:] if not historical and data.get(k)))}
         errors = data.get("errors") or []
         error_lines = [line.strip() for line in ((fingerprint_err or "") + "\n" + (fingerprint_out or "")).splitlines()
                        if _ERR_CLASS_RE.search(line)]
@@ -1108,6 +1116,9 @@ class SelfRepair:
                    "at": datetime.fromtimestamp(self.now).astimezone().isoformat(),
                    "launchctl": info, "freshness": fresh, "plist": str(plist),
                    "stderr_tail": err_log, "stdout_tail": out_log, "manifest": manifest,
+                   # 實際故障時間後備：新 run 未寫 manifest 就死，都會留低 log 寫入時間
+                   "log_mtime": max((t for t in (self.sys.mtime(Path(p)) for p in (err_path, out_path) if p)
+                                     if t is not None), default=None),
                    "run_log_tail": own_log or "(呢次 run 冇獨立 log)"}
         bundle.parent.mkdir(parents=True, exist_ok=True)
         payload = run_log.redact_all(payload)               # 診斷包會貼俾 AI：寫出之前成份再遮一次
@@ -1254,6 +1265,9 @@ class SelfRepair:
                 _wait("新 run 撞鎖、被取代，唔算實跑")
                 continue
             elif fresh_ok and state in VERIFY_OK_STATES:
+                if not job_freshness.has_work_evidence(label, fresh, deployed_ts):
+                    _wait("未有部署後實際工作嘅證據")
+                    continue
                 if last_exit is None:
                     _wait("退出碼未知")
                     continue

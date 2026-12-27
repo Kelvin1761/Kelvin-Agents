@@ -102,12 +102,14 @@ def sb_race_start(catalogues, day, venue, race):
 
 def select_sb_scoring_snapshot(core, meeting, quote_at, cutoff):
     """Latest valid pre-race scoring snapshot no later than the selected quote."""
-    from wongchoi_paths import prediction_snapshot_dir
+    from wongchoi_paths import is_snapshot_staging_dir, prediction_snapshot_dir
     candidates = []
     # Names come from the reflector core; the resolver's default covers AU when a core omits them.
     dirs = [prediction_snapshot_dir(meeting, n) for n in getattr(core, 'SNAPSHOT_DIRS', ())] or [prediction_snapshot_dir(meeting)]
     for snap_root in dirs:
         for manifest in snap_root.glob('*/manifest.json'):
+            if is_snapshot_staging_dir(manifest.parent):
+                continue
             try:
                 created = _time(json.loads(manifest.read_text(encoding='utf-8'))['created_at'])
                 if created <= quote_at and created < cutoff and list(manifest.parent.glob('Race_*_Auto_Scoring.csv')):
@@ -124,7 +126,7 @@ def select_sb_scoring_snapshot(core, meeting, quote_at, cutoff):
 
 def _meeting_snapshot_pool(core, meeting: Path, now: datetime):
     """Collect valid non-symlink prediction snapshots created no later than `now`."""
-    from wongchoi_paths import prediction_snapshot_dir
+    from wongchoi_paths import is_snapshot_staging_dir, prediction_snapshot_dir
 
     disk_pool: dict[Path, tuple[datetime, dict]] = {}
     dirs = ([prediction_snapshot_dir(meeting, n) for n in getattr(core, 'SNAPSHOT_DIRS', ())]
@@ -133,7 +135,7 @@ def _meeting_snapshot_pool(core, meeting: Path, now: datetime):
         if snap_root.is_symlink() or not snap_root.is_dir():
             continue
         for manifest in snap_root.glob('*/manifest.json'):
-            if manifest.is_symlink() or manifest.parent.is_symlink():
+            if manifest.is_symlink() or manifest.parent.is_symlink() or is_snapshot_staging_dir(manifest.parent):
                 continue
             try:
                 created = _time(json.loads(manifest.read_text(encoding='utf-8'))['created_at'])

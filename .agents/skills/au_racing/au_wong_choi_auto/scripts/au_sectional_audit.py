@@ -28,7 +28,7 @@ from au_lpos_common import _norm, venue_key  # noqa: E402
 from au_lpos_input_audit import FIELDS, input_summary  # noqa: E402,F401
 from shared_wong_choi.immutable_snapshot import bounded_regular_read  # noqa: E402
 from shared_wong_choi.evidence import EvidenceStore  # noqa: E402
-from wongchoi_paths import DATA_ROOT, prediction_snapshot_dir  # noqa: E402
+from wongchoi_paths import DATA_ROOT, is_snapshot_staging_dir, prediction_snapshot_dir  # noqa: E402
 
 _MEETING = re.compile(r"(\d{4}-\d\d-\d\d) (.+) Race 1-([1-9]\d*)")
 _LOGIC = re.compile(r"Race_([1-9]\d*)_Logic\.json")
@@ -135,7 +135,7 @@ def _options(meeting, day, count, issues):
     if snapshots.is_symlink():
         raise ValueError("symlinked snapshot root")
     for path in sorted(snapshots.glob("*/manifest.json")):
-        if path.parent.name.startswith("."):
+        if is_snapshot_staging_dir(path.parent):
             continue
         try:
             seal = _seal(meeting, path)

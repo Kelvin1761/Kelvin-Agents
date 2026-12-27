@@ -34,8 +34,14 @@ def check_availability(day, root, folder, tags, now):
     if not path.exists():
         return 0
     payload = json.loads(path.read_text())
+    errors = []
     for arm in payload['arms']:
-        availability.check(folder, payload['arms'][arm], tags, now=now, filename=availability_file(arm))
+        try:
+            availability.check(folder, payload['arms'][arm], tags, now=now, filename=availability_file(arm))
+        except OSError as exc:
+            errors.append(f'{arm}: {type(exc).__name__}: {exc}')
+    if errors:
+        raise OSError('; '.join(errors))
     return sum(len(picks) for picks in payload['arms'].values())
 
 

@@ -1137,9 +1137,14 @@ class _PaperSgmJob:
                     [sys.executable, '-c', code, self.day, str(self.snapshot), str(self.folder), str(NBA_ANALYSIS)],
                     cwd=HERE, capture_output=True, encoding="utf-8", errors="replace", timeout=600, check=True)
                 outcome = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else 'unknown'
-                self.done.append((step, 'ok', {'result': outcome}))
+                self.done.append((step, 'failed' if outcome == 'ineligible_snapshot' else 'ok', {'result': outcome}))
             except subprocess.TimeoutExpired:
                 self.done.append((step, 'shadow_timeout', {}))
+            except subprocess.CalledProcessError as exc:
+                if 'record_window_missed:' in (exc.stderr or ''):
+                    self.done.append((step, 'failed', {'reason': 'record_window_missed'}))
+                else:
+                    self.done.append((step, 'failed', {'error': f'{type(exc).__name__}: {exc}'}))
             except Exception as exc:  # noqa: BLE001 — 紙上單失敗唔可以影響出單
                 self.done.append((step, 'failed', {'error': f'{type(exc).__name__}: {exc}'}))
 
@@ -1583,6 +1588,12 @@ def _captured_before_tipoff(odds_path: Path, starts_at: datetime, check_now: dat
     return True
 
 
+def _require_featured_availability(tracking):
+    if any(str(w).startswith('publication_read_warning:') and str(w).endswith(':availability')
+           for w in tracking.get('warnings') or []):
+        raise OSError('featured availability state unavailable')
+
+
 def _check_featured_availability(
     target_date: str,
     folder: Path,
@@ -1612,12 +1623,6 @@ def _check_featured_availability(
             log.step("featured_shadow_availability", "ok", checked=checked)
         except Exception as exc:  # noqa: BLE001 — shadow must not block the live check
             log.step("featured_shadow_availability", "failed", error=f"{type(exc).__name__}: {exc}")
-        rows = [r for r in export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date).get("featured_records") or []
-                if r.get("day") == target_date and r.get("state") == "pending" and r.get("legs")]
-        picks = [{**r["legs"][0], "game_tag": r.get("game_tag")} for r in rows]
-        newly = featured_availability.check(folder, picks, eligible_tags, now=check_now)
-        log.step("featured_availability", "ok", checked=len(picks),
-                 withdrawn=sorted(str(p.get("game_tag")) for p in newly))
         try:
             # Shadow card uses the same frozen production picks, with its own silent record.
             import importlib.util
@@ -1637,6 +1642,14 @@ def _check_featured_availability(
                                             filename="Featured_Availability_Legacy.json")
         except Exception as exc:  # noqa: BLE001 — shadow must not block the live notice
             log.step("featured_availability_legacy", "failed", error=f"{type(exc).__name__}: {exc}")
+        tracking = export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date)
+        _require_featured_availability(tracking)
+        rows = [r for r in tracking.get("featured_records") or []
+                if r.get("day") == target_date and r.get("state") == "pending" and r.get("legs")]
+        picks = [{**r["legs"][0], "game_tag": r.get("game_tag")} for r in rows]
+        newly = featured_availability.check(folder, picks, eligible_tags, now=check_now)
+        log.step("featured_availability", "ok", checked=len(picks),
+                 withdrawn=sorted(str(p.get("game_tag")) for p in newly))
         if not newly:
             return
         log.step("dashboard", _deploy("NBA Wong Choi featured market withdrawn", folder))
@@ -1652,6 +1665,7 @@ def _featured_postgame_text(target_date: str, log: Any) -> str | None:
     try:
         from services.nba_tracking import export_tracking
         tracking = export_tracking(PROJECT_ROOT, cards_only=True, target_date=target_date)
+        _require_featured_availability(tracking)
     except Exception as exc:  # noqa: BLE001 — keep tracking failures distinct from verified zero picks
         log.step("featured_postgame", "failed", reason="tracking_read_failed", error=type(exc).__name__)
         return None
@@ -2243,6 +2257,7 @@ def _record_roi_board(target_date: str, log: RunLog) -> bool:
         import wongchoi_roi
         from services.nba_tracking import export_tracking
         tracking = export_tracking(PROJECT_ROOT, cards_only=True)
+        _require_featured_availability(tracking)
         log.step("bet_tracking", str(tracking.get("status")), records=len(tracking.get("records") or []))
         nba_combo_roi.require_board_coverage(tracking, target_date)
         entry = wongchoi_roi.record_days("nba", nba_combo_roi.tracking_days(tracking), day=target_date,

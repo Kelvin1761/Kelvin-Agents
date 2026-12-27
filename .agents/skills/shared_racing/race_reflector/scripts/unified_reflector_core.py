@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 PROJECT_ROOT = Path(__file__).resolve().parents[5]
 import sys as _sys; _sys.path.insert(0, str(PROJECT_ROOT))
-from wongchoi_paths import AU_RACING, HK_RACING, prediction_snapshot_dir
+from wongchoi_paths import AU_RACING, HK_RACING, is_snapshot_staging_dir, prediction_snapshot_dir
 SHARED_ROOT = Path(__file__).resolve().parent
 _sys.path.insert(0, str(SHARED_ROOT.parent.parent / "scripts"))
 from sealed_snapshot import SealedSnapshot, SnapshotCorrupt, load_manifest  # noqa: E402
@@ -203,7 +203,7 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
     # 壞咗嘅 manifest／scope 一律拋 SnapshotCorrupt：跳過 = 靜靜用咗舊版。
     for name in names:
         for manifest in prediction_snapshot_dir(meeting_dir, name).glob("*/manifest.json"):
-            if manifest.parent.name.startswith("."):  # 封存緊嘅臨時資料夾，未係正式快照
+            if is_snapshot_staging_dir(manifest.parent):  # 封存緊嘅臨時資料夾，未係正式快照
                 continue
             try:
                 created = datetime.fromisoformat(load_manifest(manifest)[0]["created_at"])

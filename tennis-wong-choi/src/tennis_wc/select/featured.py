@@ -28,6 +28,18 @@ from datetime import datetime, timezone
 
 from tennis_wc.model import match
 
+def frozen_market_probability(evidence_json):
+    """Return the market probability sealed with the pick, never a later price."""
+    try:
+        value = json.loads(evidence_json or "{}")["prop"]["market_prob_fair"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        return value if math.isfinite(value) and 0 <= value <= 1 else None
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
 # Score-settled families only (Kelvin 2026-11-05). Aces, double faults, match
 # aces and exact set score are paused: thin samples, and stat-settled.
 FAMILIES = frozenset({
@@ -314,6 +326,7 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
         (match_date, 1 if pending_only else 0),
     ).fetchall()
     out: list[Candidate] = []
+    has_captures = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_captures'").fetchone()
     for r in rows:
         if pending_only:
             start, fixture_status = _utc(r["start_time_utc"]), r["fixture_status"]
@@ -330,8 +343,22 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             continue
         if start is None or priced is None or not (priced < start) or now >= start:
             continue
-        if fixture_status == "DISPUTED" or r["source_provider"] == "mock":
+        if fixture_status != "ACTIVE" or r["source_provider"] == "mock":
             continue
+        if has_captures:
+            caps = conn.execute("""SELECT * FROM market_captures WHERE match_id=?
+                AND source_provider IN ('sportsbet','sportsbet_scrape')
+                AND target_table='market_odds_snapshots' ORDER BY id DESC""", (r["match_id"],)).fetchall()
+            cap = next((c for c in caps if _utc(c["captured_at"]) is not None
+                          and _utc(c["captured_at"]) <= now), None)
+            if cap and not cap["listed"]:
+                continue
+            from tennis_wc.select.visible_price import visible_price
+            quote = visible_price(conn, {"match_id": r["match_id"],
+                "feed_market_name": r["feed_market_name"], "feed_selection_name": r["feed_selection_name"],
+                "featured_at": _iso(priced)}, as_of=now)
+            if quote["status"] == "withdrawn":
+                continue
         if family_for_market(r["market_key"] or "") not in FAMILIES:
             continue
         if not meets_formal_profile(
@@ -418,12 +445,13 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     existing = conn.execute(
         "SELECT match_id, rank FROM featured_picks WHERE match_date = ?", (match_date,)
     ).fetchall()
-    taken = {int(r["match_id"]) for r in existing}
+    taken = {int(r[0]) for r in conn.execute("SELECT match_id FROM featured_picks")}
+    used_props = {int(r[0]) for r in conn.execute("SELECT prop_id FROM featured_picks")}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
     pool = live_candidates(conn, match_date, now) if pool is None else pool
     if max20_active():
         pool = [c for c in pool if c.edge <= MAX_DISAGREEMENT]
-    picks = choose(pool, taken, MAX_PER_DAY - len(existing))
+    picks = choose([c for c in pool if c.prop_id not in used_props], taken, MAX_PER_DAY - len(existing))
     added = []
     for offset, c in enumerate(picks):
         row = {
@@ -603,6 +631,78 @@ def forward_verdict(perf: dict) -> str | None:
         # No further extension: still unproven means no real money.
         return "NOT_PROVEN"
     return "CONTINUE_TO_600"
+
+
+FIRST_TERMINAL = frozenset({"REJECT", "ELIGIBLE_FOR_RELEASE_REVIEW"})
+
+
+def frozen_core():
+    """共用凍結判決核心（.agents/skills/shared_wong_choi/frozen_verdict.py）。"""
+    import sys
+    from pathlib import Path
+    shared = str(Path(__file__).resolve().parents[4] / ".agents" / "skills" / "shared_wong_choi")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import frozen_verdict
+    return frozen_verdict
+
+
+def shadow_spec(milestone: int):
+    """shadow arm 250／600 凍結判決：樣本數三方一致，判決由凍結表現重算吻合。"""
+    fv = frozen_core()
+
+    def again(r):
+        fv.need(r["settled"] == r["performance"]["settled"] == len(r["sample"]), "凍結樣本數唔一致")
+        fv.need(all(isinstance(x, list) and len(x) == 3 and x[0] is not None and
+                    x[1] in ("WON", "LOST") and type(x[2]) in (int, float) and math.isfinite(x[2])
+                    for x in r["sample"]), "凍結樣本內容唔啱")
+        fv.need(r["performance"]["ci_low"] <= r["performance"]["ci_high"], "CI 次序倒轉")
+        fv.need(len({str(x[0]) for x in r["sample"]}) == len(r["sample"]), "樣本 ID 重複")
+        fv.need(all((x[1] == "LOST" and x[2] == -1) or (x[1] == "WON" and x[2] > 0)
+                    for x in r["sample"]), "賽果同盈虧唔一致")
+        calculated = performance([{"result_status": x[1], "unit_profit": x[2]} for x in r["sample"]])
+        for field in ("wins", "pnl", "roi", "ci_low", "ci_high"):
+            fv.need(field in r["performance"] and math.isclose(r["performance"][field], calculated[field], rel_tol=1e-9, abs_tol=1e-9),
+                    f"{field} 同樣本唔一致")
+        return forward_verdict(r["performance"])
+    return fv.Spec(f"tennis-shadow-{milestone}-v1", (
+        ("verdict", "str"), ("settled", "int"), ("sample", "list"), ("message", "str"),
+        ("performance.settled", "int"), ("performance.ci_low", "num"), ("performance.ci_high", "num")),
+        again, minimum=(("settled", milestone),))
+
+
+def cap3_spec():
+    """EXP-20261212-03 cap3 300 注凍結判決：CI 上限 < 0 = 建議撤回，否則保留。"""
+    fv = frozen_core()
+
+    def again(r):
+        fv.need(r["comparison"]["live_settled"] == r["settled"], "凍結樣本數唔一致")
+        fv.need(r["comparison"]["ci_low"] <= r["comparison"]["ci_high"], "CI 次序倒轉")
+        return "建議撤回 cap3（等 Kelvin）" if r["comparison"]["ci_high"] < 0 else "保留"
+    return fv.Spec("tennis-cap3-300-v1", (
+        ("verdict", "str"), ("settled", "int"), ("message", "str"), ("comparison.live_settled", "int"),
+        ("comparison.ci_low", "num"), ("comparison.ci_high", "num")), again, minimum=(("settled", ODDS_CAP_VERDICT),))
+
+
+def frozen_arm_reading(state: dict | None, arm: str):
+    """shadow arm 凍結判決經共用核心驗：250 終判優先，否則 600 先過 250；冇就「未判」。"""
+    fv = frozen_core()
+    first, final = ((state or {}).get(f"{arm}:{n}") for n in (FORWARD_FIRST_VERDICT, FORWARD_FINAL_VERDICT))
+    one = fv.check(first, shadow_spec(FORWARD_FIRST_VERDICT)) if first is not None else fv.Reading(fv.UNJUDGED)
+    if final is None or (arm == "cap3" and one.valid and one.result["verdict"] in FIRST_TERMINAL):
+        return one
+    return fv.check(final, shadow_spec(FORWARD_FINAL_VERDICT))
+
+
+def frozen_is_final(arm: str, frozen: dict) -> bool:
+    """總板同 dashboard 共用：有效凍結判決係咪終判（600 注，或者 cap3 250 注 REJECT／ELIGIBLE）；否則係中期判決，照收集。"""
+    return frozen["settled"] >= FORWARD_FINAL_VERDICT or (arm == "cap3" and frozen["verdict"] in FIRST_TERMINAL)
+
+
+def frozen_arm_verdict(state: dict | None, arm: str) -> dict:
+    """總板同 dashboard 共用：只回「有效」嘅凍結判決；殘缺／舊格式一律當冇。"""
+    reading = frozen_arm_reading(state, arm)
+    return reading.result if reading.valid else {}
 
 
 def display_verdict(perf: dict, state: dict | None) -> str | None:

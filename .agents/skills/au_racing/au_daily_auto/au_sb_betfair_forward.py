@@ -133,9 +133,10 @@ def _ranking_at_snapshot(base: Path, meeting: str, race: int, when: datetime) ->
             sys.path.insert(0, path)
     from sealed_snapshot import SealedSnapshot, SnapshotCorrupt, load_manifest  # noqa: PLC0415
     from au_window_review import snapshot_races  # noqa: PLC0415 — 逐場快照只認自己嗰場（同一個定義）
+    from wongchoi_paths import is_snapshot_staging_dir  # noqa: PLC0415
     earlier = []
     for snap in base.iterdir():
-        if not snap.is_dir():
+        if not snap.is_dir() or is_snapshot_staging_dir(snap):
             continue
         try:
             manifest, manifest_raw = load_manifest(snap / "manifest.json")

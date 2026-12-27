@@ -25,6 +25,7 @@ import argparse
 import contextlib
 import copy
 import json
+import logging
 import math
 import os
 import sys
@@ -132,11 +133,15 @@ load = load_board
 
 def _validate(data: dict, path: Path) -> None:
     def valid_row(row):
-        return isinstance(row, dict) and all(k in row and isinstance(row[k], (int, float))
+        return (isinstance(row, dict) and ("settled_bets" not in row or
+                (isinstance(row["settled_bets"], list)
+                 and all(isinstance(x, str) for x in row["settled_bets"])
+                 and len(set(row["settled_bets"])) == len(row["settled_bets"])
+                 and len(row["settled_bets"]) == row.get("bets"))) and all(k in row and isinstance(row[k], (int, float))
                                              and not isinstance(row[k], bool)
                                              and math.isfinite(row[k])
                                              and (k not in ("bets", "hits") or row[k] == int(row[k]))
-                                             for k in ("bets", "hits", "stake", "pnl"))
+                                             for k in ("bets", "hits", "stake", "pnl")))
 
     if not isinstance(data, dict) or not isinstance(data.get("domains"), dict):
         raise ValueError(f"ROI ledger {path}: missing or invalid domains")
@@ -206,11 +211,18 @@ def _date(value: str, name: str) -> str:
 
 
 def _row(row: Mapping[str, Any], *, complete: bool = False) -> dict:
-    fields = {"bets", "hits", "stake", "pnl"}
+    fields = {"bets", "hits", "stake", "pnl", "settled_bets"}
     if (not isinstance(row, Mapping) or set(row) - fields
             or (complete and any(k not in row or row[k] is None for k in ("bets", "hits", "pnl")))):
         raise ValueError("invalid or incomplete ROI row")
-    return make_row(**row)
+    ids = row.get("settled_bets")
+    if ids is not None and (not isinstance(ids, list) or any(not isinstance(x, str) for x in ids)
+                            or len(ids) != len(set(ids)) or len(ids) != row.get("bets")):
+        raise ValueError("invalid settled bet identities")
+    result = make_row(**{k: v for k, v in row.items() if k != "settled_bets"})
+    if ids is not None:
+        result["settled_bets"] = sorted(ids)
+    return result
 
 
 def _days(days: Mapping[str, Mapping[str, Any]]) -> dict:
@@ -349,6 +361,125 @@ def known_days(domain: str, path: Path | None = None) -> set[str]:
     return set((entry or {}).get("days", {}))
 
 
+# ── 舊帳更正（D23）────────────────────────────────────────────────────────
+# 唔改結算 code、唔改每日原帳：累計顯示 = 原帳累計 + 固定更正清單合計。
+# ROI 板（render）同 dashboard Portfolio（roi_board_export）都只經 `corrected_cumulative`。
+# 拎走清單入面嘅項目即還原；最近結算日（latest）永遠唔加更正。
+
+CORRECTIONS_PATH = HERE.parent / "resources" / "roi_corrections.json"
+CORRECTIONS_SCHEMA = "roi-corrections/v1"
+_CORRECTION_TOTALS = {"A": (11, 4, -1.41), "B": (3, 0, -3.0)}
+_CORRECTION_KEYS = ("domain", "group", "date", "venue", "race", "horse", "reason",
+                    "d_bets", "d_hits", "d_stake", "d_pnl", "evidence")
+
+
+def load_corrections(path: Path | None = None) -> list[dict]:
+    """讀固定更正清單；任何格式問題一律 ValueError（呼叫者顯示原帳加警告）。"""
+    path = Path(path or CORRECTIONS_PATH)
+    try:
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(f"duplicate key: {key}")
+                result[key] = value
+            return result
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise ValueError(f"更正清單 {path}：{exc}") from exc
+    if (not isinstance(data, dict) or data.get("schema") != CORRECTIONS_SCHEMA
+            or not isinstance(data.get("corrections"), list)):
+        raise ValueError(f"更正清單 {path}：schema 或 corrections 無效")
+    out, seen = [], set()
+    for i, item in enumerate(data["corrections"]):
+        where = f"更正清單 {path} 第 {i + 1} 項"
+        if not isinstance(item, dict) or set(item) != set(_CORRECTION_KEYS):
+            raise ValueError(f"{where}：欄位唔啱（要 {', '.join(_CORRECTION_KEYS)}）")
+        if item["domain"] != "au":
+            raise ValueError(f"{where}：未知旺財 {item['domain']}")
+        _date(item["date"], "correction date")
+        if item["group"] not in ("A", "B"):
+            raise ValueError(f"{where}：組別無效")
+        if (not all(isinstance(item[k], str) and item[k].strip() for k in ("group", "venue", "horse", "reason", "evidence"))
+                or isinstance(item["race"], bool) or not isinstance(item["race"], int)):
+            raise ValueError(f"{where}：馬場／場／馬／原因／證據無效")
+        if item["horse"].strip().casefold() in {"thurmond", "reddivo"} or "待核實" in item["evidence"]:
+            raise ValueError(f"{where}：待核實項目唔可以入帳")
+        for k in ("d_bets", "d_hits", "d_stake", "d_pnl"):
+            if isinstance(item[k], bool) or not isinstance(item[k], (int, float)) or not math.isfinite(item[k]) \
+                    or (k in ("d_bets", "d_hits") and not isinstance(item[k], int)):
+                raise ValueError(f"{where}：{k} 無效")
+        if (item["d_bets"] != 1 or item["d_stake"] != 1 or item["d_hits"] not in (0, 1)
+                or (item["d_hits"] == 0 and item["d_pnl"] != -1)
+                or (item["d_hits"] == 1 and item["d_pnl"] < 0.25)
+                or (item["group"] == "B" and item["d_hits"] != 0)):
+            raise ValueError(f"{where}：更正數字無效")
+        key = (item["domain"], item["date"], item["venue"], item["race"], item["horse"])
+        if key in seen:
+            raise ValueError(f"{where}：同一注重複")
+        seen.add(key)
+        out.append(dict(item))
+    if out:
+        for group, target in _CORRECTION_TOTALS.items():
+            rows = [item for item in out if item["group"] == group]
+            actual = (len(rows), sum(item["d_hits"] for item in rows),
+                      round(math.fsum(item["d_pnl"] for item in rows), 2))
+            if actual != target:
+                raise ValueError(f"更正清單 {path}：{group} 組合計唔符已批准數字")
+    return out
+
+
+def corrected_cumulative(domain: str, entry: Mapping[str, Any] | None, *,
+                         corrections_path: Path | None = None) -> dict:
+    """唯一計更正累計嘅函數。回傳 raw（原帳累計）、cumulative（顯示用）、applied、total、warnings。
+
+    清單壞 → cumulative = raw，warnings 講明；更正日期唔喺板上（冇呢日、或喺 since..day 之外）→ 唔計嗰項並警告。"""
+    entry = entry if isinstance(entry, Mapping) else {}
+    raw = make_row(**{k: (entry.get("cumulative") or {}).get(k) for k in ("bets", "hits", "stake", "pnl")})
+    result = {"raw": raw, "cumulative": dict(raw), "applied": [], "total": make_row(), "warnings": []}
+    if domain != "au":   # 清單只收澳洲舊帳；壞檔唔應該警告其他旺財
+        return result
+    try:
+        items = [c for c in load_corrections(corrections_path) if c["domain"] == domain]
+    except ValueError as exc:
+        logging.getLogger(__name__).warning("更正清單讀取失敗：%s", exc)
+        result["warnings"].append("更正清單讀唔到，顯示原帳")
+        return result
+    days = entry.get("days") if isinstance(entry.get("days"), Mapping) else {}
+    since, last = entry.get("since") or "", entry.get("day") or ""
+    for c in items:
+        if c["date"] not in days or not (since <= c["date"] <= last):
+            result["warnings"].append(
+                f"更正 {c['date']} {c['venue']} R{c['race']} {c['horse']} 唔喺板上，唔計")
+            continue
+        result["applied"].append(c)
+    if result["applied"]:
+        total = result["total"]
+        for c in result["applied"]:
+            total["bets"] += int(c["d_bets"])
+            total["hits"] += int(c["d_hits"])
+            total["stake"] = round(total["stake"] + float(c["d_stake"]), 4)
+            total["pnl"] = round(total["pnl"] + float(c["d_pnl"]), 4)
+        result["cumulative"] = {"bets": raw["bets"] + total["bets"], "hits": raw["hits"] + total["hits"],
+                                "stake": round(raw["stake"] + total["stake"], 4),
+                                "pnl": round(raw["pnl"] + total["pnl"], 4)}
+    return result
+
+
+def correction_lines(fix: Mapping[str, Any]) -> list[str]:
+    """板上「已更正 N 注，合計 ±X u」連逐注原因，同警告。"""
+    lines = []
+    if fix["applied"]:
+        lines.append(f"  已更正 {len(fix['applied'])} 注，合計 {_money(fix['total']['pnl'])}"
+                     f"（原帳累計 {_money(fix['raw']['pnl'])}）")
+        lines += [f"    · {c['date'][5:]} {c['venue']} R{c['race']} {c['horse']}："
+                  f"{c['reason']}（{_money(float(c['d_pnl']))}）" for c in fix["applied"]]
+    lines += [f"  ⚠️ {w}" for w in fix["warnings"]]
+    return lines
+
+
 # ── 出訊息 ──────────────────────────────────────────────────────────────
 
 def _money(value: float) -> str:
@@ -388,14 +519,15 @@ def _day_word(day: str, today: str) -> str:
 
 
 def render(*, updated: str | None = None, today: str | None = None,
-           path: Path | None = None, title: str = "📊 旺財 ROI") -> str:
+           path: Path | None = None, title: str = "📊 旺財 ROI",
+           corrections_path: Path | None = None) -> str:
     data = load_board(path)
     today = today or date.today().isoformat()
     lines = [f"{title}｜{today}"]
     if updated in DOMAIN_LABELS:
         lines.append(f"🆕 啱啱結算：{DOMAIN_LABELS[updated]}")
-    totals = []
-    ordered = [d for d in DOMAINS if d[0] not in TRACK_ONLY] + [d for d in DOMAINS if d[0] in TRACK_ONLY]
+    totals, shown = [], set()
+    ordered =[d for d in DOMAINS if d[0] not in TRACK_ONLY] + [d for d in DOMAINS if d[0] in TRACK_ONLY]
     for key, label in ordered:
         entry = data["domains"].get(key)
         lines.append("")
@@ -409,10 +541,14 @@ def render(*, updated: str | None = None, today: str | None = None,
         lines.append(format_row(f"{_day_word(day, today)}（{_short(day)}）",
                                 entry.get("latest") or {}))
         since = entry.get("since")
-        lines.append(format_row(f"累計（{since} 起）" if since else "累計",
-                                entry.get("cumulative") or {}))
+        fix = corrected_cumulative(key, entry, corrections_path=corrections_path)
+        lines.append(format_row(f"累計（{since} 起）" if since else "累計", fix["cumulative"]))
+        for line in correction_lines(fix):
+            if line not in shown:          # 壞檔警告每個旺財都一樣，只出一次
+                shown.add(line)
+                lines.append(line)
         if key not in TRACK_ONLY:
-            totals.append(entry.get("cumulative") or {})
+            totals.append(fix["cumulative"])
     if len(totals) > 1:
         lines.append("")
         lines.append(format_row("合共累計", add_rows(totals)).strip())

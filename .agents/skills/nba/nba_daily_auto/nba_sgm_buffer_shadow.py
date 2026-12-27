@@ -233,7 +233,8 @@ def record(day, snapshot, root, *, now=None, quote=None):
         return rows, ('recorded' if selected else 'no_selections')
 
     return _record_day_jsonl(root / 'forward' / 'sgm_buffer_v1.jsonl', '.sgm_buffer_v1.lock', day, build_rows,
-                             allow_blank_lines=False)
+                             allow_blank_lines=False, window_end=window_end,
+                             clock=(lambda: now) if now is not None else None)
 
 
 def settle(day, root, ledger):

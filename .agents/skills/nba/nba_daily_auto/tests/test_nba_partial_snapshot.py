@@ -327,5 +327,6 @@ def test_shadow_withdrawal_uses_partial_snapshot_across_roots(tmp_path, monkeypa
     monkeypatch.setattr(schedule, 'notify_once', lambda *a, **kw: pytest.fail('shadow must not notify'))
     schedule._check_featured_availability(DATE, folder, {'X'}, _Log())
     assert len(calls) == 2
-    assert calls[1][1]['filename'] == 'Featured_Availability_Legacy.json'
-    assert calls[1][0][1][0]['player'] == 'A'
+    legacy = [c for c in calls if c[1].get('filename') == 'Featured_Availability_Legacy.json']
+    assert len(legacy) == 1
+    assert legacy[0][0][1][0]['player'] == 'A'

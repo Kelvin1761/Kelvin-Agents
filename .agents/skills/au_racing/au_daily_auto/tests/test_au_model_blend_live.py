@@ -604,7 +604,7 @@ def test_both_morning_entries_block_uncreated_meeting(board, tmp_path, monkeypat
         S.step_refresh_active(log, today)
     else:
         monkeypatch.setattr(S, 'analyse_one_meeting', lambda *a, **k: (board.folder, True, True))
-        discovered = {'target': today.isoformat(), 'planned': [{'venue': 'Randwick'}, {'venue': 'Newcastle'}], 'first_starts': {}, 'race_starts': {}}
+        discovered = {'target': today.isoformat(), 'planned': [{'venue': 'Randwick', 'races': []}, {'venue': 'Newcastle', 'races': []}], 'first_starts': {}, 'race_starts': {}}
         S.step_analyse_next_day(log, today, discovered=discovered, only_venues={'Randwick'})
     assert not board.cloud
     assert log.data['model_blend']['meetings'][board.folder.name]['result'] == 'no_time'

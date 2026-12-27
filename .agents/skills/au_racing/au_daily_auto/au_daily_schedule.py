@@ -63,6 +63,7 @@ for _p in (str(PROJECT_ROOT), str(AU_SKILL)):
         sys.path.insert(0, _p)
 
 from wongchoi_paths import (  # noqa: E402
+    is_snapshot_staging_dir,
     prediction_snapshot_dir,
     AU_RACING,
     AU_RACING_MIRROR,
@@ -91,6 +92,7 @@ from shared_wong_choi.contracts import Domain  # noqa: E402
 from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock, serialized_publication  # noqa: E402
 from shared_wong_choi.dashboard_payload_digest import dashboard_digest, payload_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
+    ScoringCSVMismatch,
     record_prediction_decision_if_configured,
     record_settlement_for_event,
     scoring_recommendations,
@@ -1231,6 +1233,22 @@ def save_mapping(mapping: dict) -> dict:
     return merged
 
 
+def repair_postponed_mapping(meeting_id: str) -> dict:
+    """抽價前清走舊改期重複（清理只喺 save_mapping 做；覆核／已配對路徑唔會行 ensure_mapping）。
+
+    身份檢查見到持久表同一 meeting ID 有兩條就拒絕抽價，所以要喺 `race_page_plan` 之前清。
+    """
+    mapping = load_mapping()
+    matches = [v for v in mapping.values() if isinstance(v, dict)
+               and str(v.get("meetingId")) == str(meeting_id)]
+    if len(matches) <= 1:
+        return mapping
+    try:
+        return save_mapping({})
+    except OSError as exc:
+        raise TemporaryFailure(f"對應表改期清理寫入失敗：{exc}") from exc
+
+
 def ensure_mapping(runlog: RunLog, key: str, day: str, slug: str,
                    meeting_id: str, races: list[str]) -> bool:
     """把場次寫入對應表。同名覆寫 = idempotent，唔會出重複 entry。"""
@@ -1296,27 +1314,8 @@ def build_results_file(runlog: RunLog, folder: Path, key: str) -> dict:
     if rc != 0 or not dest.exists():
         return {"ok": False, "detail": error_excerpt(out, rc),
                 "empty_cache": rc == 1 and "cache 冇任何賽果" in out}
-    from au_betting import RE_FINISH
-    from odds_quality import starter_count
-
-    text = dest.read_text(encoding="utf-8")
-    parts = re.split(r"^## Race (\d+)\s*$", text, flags=re.M)
-    found, incomplete = set(), set()
-    for i in range(1, len(parts), 2):
-        race = int(parts[i])
-        rows = RE_FINISH.findall(parts[i + 1])
-        positions = sorted(int(pos) for pos, _ in rows)
-        # 一個標題甚至只得第五名都唔等於已齊。容許平頭，例如 1,1,3。
-        need = min(3, starter_count(folder, race) or 3)
-        if (race in found or len({int(n) for _, n in rows}) != len(rows)
-                or len(positions) < need
-                or any(pos != rank and (rank == 1 or pos != positions[rank - 2])
-                       for rank, pos in enumerate(positions[:need], 1))):
-            incomplete.add(race)
-        else:
-            found.add(race)
-    return {"ok": True, "races_with_results": sorted(found - incomplete),
-            "incomplete_races": sorted(incomplete)}
+    from au_betting import verified_result_races
+    return verified_result_races(folder, dest.read_text(encoding="utf-8"))
 
 
 # ── 步驟 1：覆盤 + 歸檔 ─────────────────────────────────────────────────────
@@ -3115,6 +3114,18 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                                   f"分析失敗，今次唔會再試：\n{type(exc).__name__}: "
                                   f"{str(exc)[:300]}")
                 continue
+            if folder is not None:
+                expected_map, _ = _race_id_map(plan)
+                expected = set(expected_map)
+                scored = {int(m.group(1)) for p in folder.glob("Race_*_Auto_Analysis.md")
+                          if (m := re.fullmatch(r"Race_(\d+)_Auto_Analysis\.md", p.name))}
+                eligible = (complete and len(expected_map) == len(plan["races"])
+                            and expected and expected == set(race_numbers(folder)) == scored)
+                if not hasattr(runlog, "_first_card_expected"):
+                    runlog._first_card_expected = {}
+                runlog._first_card_expected.pop(folder, None)
+                if eligible:
+                    runlog._first_card_expected[folder] = expected
             progress = progress or gained
             record_race_start_times(runlog, folder, plan["venue"], race_starts)
             if folder is not None and folder not in analysed:
@@ -3548,6 +3559,7 @@ def analyse_one_meeting(runlog: RunLog, day: str, plan: dict, *, force_reanalyse
     else:
         folder = existing if existing is not None \
             else AU_RACING / meeting_key(day, venue, expected)
+        repair_postponed_mapping(plan["meetingId"])
         with _timed(runlog, f"{day} {venue}", "race_pages"), race_page_plan(day, plan):
             ready = warm_race_pages(runlog, plan["meetingId"], races, f"{day} {venue}",
                                     **({"force": True} if stale_prewarm else {}))
@@ -3963,10 +3975,12 @@ def _check_refresh_cutoffs(runlog: RunLog) -> bool:
 def _sealed_official(folder: Path, race: int) -> str | None:
     """最新一個涵蓋呢場嘅封存快照，正式排名用緊邊份收據（sha256）；純引擎 = None。"""
     root = prediction_snapshot_dir(folder)
-    if not any(root.glob(f"*/{blend_receipt.receipt_name(race)}")):
+    if not any(not is_snapshot_staging_dir(p.parent) for p in root.glob(f"*/{blend_receipt.receipt_name(race)}")):
         return None
     for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):
         snapshot = manifest_path.parent
+        if is_snapshot_staging_dir(snapshot):
+            continue
         try:
             names = {item["name"] for item in json.loads(bounded_regular_read(manifest_path))["files"]}
             if "Race_Snapshot_Scope.json" in names:
@@ -4027,6 +4041,22 @@ def _ensure_blend_receipts_sealed(runlog: RunLog, folders) -> bool:
     return not missing
 
 
+def _has_meeting_seal(folder: Path) -> bool:
+    """呢個場次封過全場快照未（逐場快照帶 `Race_Snapshot_Scope.json`，唔計）。"""
+    return any(not is_snapshot_staging_dir(manifest.parent)
+               and not (manifest.parent / "Race_Snapshot_Scope.json").exists()
+               for manifest in prediction_snapshot_dir(folder).glob("*/manifest.json"))
+
+
+def _first_card_complete(runlog: RunLog, folder: Path) -> bool:
+    expected = getattr(runlog, "_first_card_expected", {}).get(folder)
+    return bool(expected) and expected == set(race_numbers(folder))
+
+
+class FirstCardTimingError(ValueError):
+    pass
+
+
 def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early: bool = False) -> bool:
     """Freeze and register every meeting before its recommendations may publish."""
     if not meeting_dirs:
@@ -4042,7 +4072,7 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
     written = []
     for folder in meeting_dirs:
         per_race = per_race_map.get(folder.name)
-        if per_race:
+        if per_race and folder not in getattr(runlog, "_first_cards", ()):
             for race_no in sorted({int(r) for r in per_race}):
                 if not _race_is_future(folder, race_no):
                     continue
@@ -4076,7 +4106,16 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
                     return False
             continue
         try:
-            recommendations = blend_receipt.scoring_recommendations(folder)
+            try:
+                recommendations = blend_receipt.scoring_recommendations(folder)
+            except ScoringCSVMismatch as exc:
+                if folder not in getattr(runlog, "_first_cards", ()):
+                    raise
+                runlog.warn(f"{folder.name} 全場評分資料不一致，改逐場封印：{exc}")
+                runlog._first_cards.discard(folder)
+                if not step_prediction_evidence(runlog, [folder], early=early):
+                    return False
+                continue
             captured_at = (
                 datetime.now(ZoneInfo(TIMEZONE))
                 if ZoneInfo is not None
@@ -4090,9 +4129,19 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
             sealed_times = _sealed_race_start_times(folder, captured_at, timetable_raw or b"")
             captured_starts = json.loads(sealed_times).get("races", {})
 
+            first_card = folder in getattr(runlog, "_first_cards", ())
+
             def validate_meeting_seal(completed_at: datetime) -> None:
                 # A race that was still ahead at capture must remain ahead until
                 # the immutable snapshot is complete, including timetable changes.
+                if first_card:
+                    for race in per_race:
+                        start = _parse_start_timestamp(captured_starts.get(str(race)))
+                        if (not start or captured_at >= start or completed_at >= start
+                                or _race_start_status(folder, int(race), now=captured_at) != "future"
+                                or _race_start_status(folder, int(race), now=completed_at) != "future"):
+                            raise FirstCardTimingError(f"{folder.name} R{race}: 全場封印時間不合資格")
+                    return
                 for race, raw_start in captured_starts.items():
                     start = _parse_start_timestamp(raw_start)
                     if start and captured_at < start and (
@@ -4101,6 +4150,8 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
                     ):
                         raise ValueError(f"{folder.name} R{race}: 封印期間開跑或時間無法核實")
 
+            if first_card:
+                validate_meeting_seal(captured_at)
             snapshot = create_immutable_snapshot(
                 folder,
                 domain="au",
@@ -4126,6 +4177,11 @@ def step_prediction_evidence(runlog: RunLog, meeting_dirs: list[Path], *, early:
                 decision_state=DecisionState.RECOMMEND,
                 recommendations=recommendations,
             )
+        except FirstCardTimingError:
+            runlog._first_cards.discard(folder)
+            if not step_prediction_evidence(runlog, [folder], early=early):
+                return False
+            continue
         except Exception as exc:  # noqa: BLE001
             runlog.error(
                 "prediction-evidence",
@@ -4382,7 +4438,10 @@ def live_race_state(runlog: RunLog, folder: Path) -> tuple[dict[int, dict], str]
             "個站今次 run 已經拒絕，唔再敲門攞最新頁面",
             "本機網絡今輪未恢復，冷卻後再攞最新頁面",
         ))
-    meta = load_mapping().get(key)
+    mapping = load_mapping()
+    meta = mapping.get(key)
+    if meta is not None:
+        meta = repair_postponed_mapping(meta.get("meetingId")).get(key)
     if meta is None:
         raise TemporaryFailure(f"對應表已移除舊場次：{key}")
     state: dict[int, dict] = {}
@@ -5265,7 +5324,6 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
         hist = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         hist = {}
-    stamp_label = f"{datetime.now().isoformat(timespec='seconds')}|{label}"
     added = 0
     snapshot_pages = []
     for rid in meta["races"]:
@@ -5299,8 +5357,6 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                 # 唔寫：入錯場嘅價會直接去到落注單（2026-11-21 Cranbourne）。
                 runlog.warn(f"{folder.name} R{i}：早更賠率{wrong}，疑似入錯場，冇寫入")
                 continue
-            hist.setdefault(str(i), {})[stamp_label] = prices
-            added += 1
             try:
                 # A stale API sidecar must not inherit a newer HTML timestamp.
                 from claw_sportsbet_form import parse_odds_html, _odds_sidecar, cached_page_data
@@ -5310,10 +5366,17 @@ def record_odds_from_cache(runlog: RunLog, folder: Path, key: str,
                     if side.get("captured_at"):
                         side_time = datetime.fromisoformat(side["captured_at"].replace("Z", "+00:00")).timestamp()
                         if side_time < page_time - 2:
+                            stamp_label = f"{datetime.fromtimestamp(side_time).isoformat(timespec='seconds')}|{label}"
+                            hist.setdefault(str(i), {})[stamp_label] = prices
+                            added += 1
                             continue
-                        page_time = max(page_time, side_time)
+                        page_time = side_time
                     # The API quote is cached separately after the HTML page.
-                    page_time = max(page_time, cache.with_suffix(".odds.json").stat().st_mtime)
+                    if not side.get("captured_at"):
+                        page_time = cache.with_suffix(".odds.json").stat().st_mtime
+                stamp_label = f"{datetime.fromtimestamp(page_time).isoformat(timespec='seconds')}|{label}"
+                hist.setdefault(str(i), {})[stamp_label] = prices
+                added += 1
                 _, status = cached_page_data(cache)
                 page_meta = {"odds": live}
                 if status is not None:
@@ -5811,7 +5874,8 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
             runlog.data.setdefault("display_odds", {})[str(folder)] = sorted(set(stored).intersection(live))
         confirmed = confirm_unchanged_going(folder, going) if going else []
         runlog.meeting(folder.name, "unchanged", races=len(stored),
-                       going_confirmed=going or None, audited=confirmed)
+                       going_confirmed=going or None, audited=confirmed,
+                       refresh_complete=not missing)
         return False
 
     # ⚠️ 兩條唔同嘅路，逐場按變動層級喺隔離暫存目錄重建未開跑場次：
@@ -5908,8 +5972,6 @@ def refresh_one_meeting(runlog: RunLog, folder: Path, api: dict) -> bool:
     else:
         reason = "new Lpos snapshot" if lpos_races and not going_moved else "going change only"
 
-    # 重建之後再影一次 —— 追加，唔覆寫，所以分析時嗰個價永遠留住。
-    record_odds_snapshot(folder, "morning-rebuild")
     runlog.meeting(folder.name, "rescored", races=updated_races,
                    going=going or None, rebuilt=bool(field_rebuilt),
                    skipped_started=skipped_started or None,
@@ -6060,7 +6122,7 @@ def race_content_fingerprint(entry: object) -> list:
                         str(race.get("going") or ""),
                         str(race.get("confidence") or ""),
                         race.get("horses_count"), picks, sb_priced, bf_priced, lpos_tags,
-                        race.get("start_time"), bool(race.get("abandoned"))])
+                        race.get("start_time"), bool(race.get("abandoned")), race.get("ticket_preview")])
     return out
 
 
@@ -7168,8 +7230,19 @@ def push_reflection(runlog: RunLog) -> None:
                         detail=f"{type(exc).__name__}: {exc}")
 
 
-def push_betting(runlog: RunLog, day: str, mode: str) -> None:
+def _seal_morning_day(day: str, args) -> bool:
+    """只准真正賽日嘅正式早更封存。"""
+    return (not args.skip_deploy and (not getattr(args, "today", None)
+            or getattr(args, "scheduled_date", False) is True) and day == local_today().isoformat())
+
+
+def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False,
+                 reuse_only: bool = False) -> None:
     """落注相關嘅三條訊息。`mode` = list / update / settle。
+
+    `seal=True` 只由早更正式出單傳入（AU-2）：逐場次第一次出單就封存注單，同日再出照封存版；
+    `--no-notify`／預覽唔會行到呢度，所以唔會封。封存出錯會 warn，該場唔出單。
+    `update` 冇 `seal` = 唔係當日正式早更，唔發（I398）。
 
     ⚠️ 實測 7 日 487 注：贏注 ≥2 ROI −23.3%、位注 ≥1.5 −12.1%，最好嗰個變體
     （位注 ≥1.5 剔走飛起 >25%）都係 −8.3%。差距係抽水。所以每條訊息都會帶住
@@ -7187,13 +7260,26 @@ def push_betting(runlog: RunLog, day: str, mode: str) -> None:
             return
         excluded = (
             _failed_meeting_names(runlog) | set(runlog.data.get("unplanned_excluded_meetings") or ())
-            if mode == "list" else set()
+            if mode in ("list", "update") else set()
         )
+        problems: list[str] = []
+        if mode == "update" and not seal:
+            # I398：非當日正式早更（--today 重播、--skip-deploy…）冇封存，唔准當正式注單發出去
+            runlog.step("betting-push", "skipped", mode=mode, day=day,
+                        detail="唔係當日正式早更，冇封存，唔發注單")
+            return
         if mode == "list" and excluded:
             text = au_betting.bet_list(day, "first", exclude_meetings=excluded)
+        elif mode == "update":
+            if excluded:
+                runlog.warn(f"AU 注單未包括覆核失敗場次：{', '.join(sorted(excluded))}")
+            text = au_betting.bet_list(day, "last", seal=True, problems=problems,
+                                       **({"exclude_meetings": excluded} if excluded else {}),
+                                       **({"reuse_only": True} if reuse_only else {}))
         else:
-            text = ({"list": lambda d: au_betting.bet_list(d, "first"),
-                     "update": lambda d: au_betting.bet_list(d, "last")}[mode])(day)
+            text = {"list": lambda d: au_betting.bet_list(d, "first")}[mode](day)
+        for problem in problems:
+            runlog.warn(f"AU 注單封存：{problem}")
         if not text:
             return
         # 落注單同觀察名單係內容 —— heison 一齊收。
@@ -7217,8 +7303,16 @@ def push_roi_board(runlog: RunLog, day: str) -> None:
         import wongchoi_roi
 
         entry = au_betting.record_roi(day)
-        if not (entry.get("latest") or {}).get("bets"):
-            runlog.step("roi-board", "skipped", day=day, detail="當日冇已結算注")
+        pending = entry.get("pending") or {}
+        if pending:   # 未結算嗰注冇寫入 ROI（唔當 0），要見到
+            items = [f"{d} {m[11:]} {f'R{r} ' if r else ''}{h}：{w}"
+                     for d, rows in sorted(pending.items()) for m, r, h, w in rows]
+            runlog.warn(f"AU ROI：{len(pending)} 日 {len(items)} 項未結算問題，未完成部分未寫入 ROI，下次再試："
+                        + "；".join(items[:6]) + ("…" if len(items) > 6 else ""))
+        latest = entry.get("latest") or {}
+        if not latest.get("bets") or (day in pending and not entry.get("target_written", False)):
+            runlog.step("roi-board", "skipped", day=day,
+                        detail="當日有注未結算" if day in pending else "當日冇已結算注")
             return
         result = wongchoi_roi.publish("au")
         runlog.step("roi-board", "ok" if result.get("ok") else "failed", day=day,
@@ -7631,7 +7725,13 @@ def _failed_meeting_keys(runlog: RunLog) -> set[tuple[str, str]]:
         ident = _meeting_identity(str(entry["meeting"]))
         if ident is None:
             continue
-        latest[ident] = str(entry.get("status") or "")
+        status = str(entry.get("status") or "")
+        if status == "skipped_already_analysed":
+            continue
+        complete_unchanged = status == "unchanged" and entry.get("refresh_complete") is True
+        if latest.get(ident) == "refresh_deferred" and not complete_unchanged and status not in (_BAD_MEETING_STATUSES | {"rescored", "analysed"}):
+            continue
+        latest[ident] = status
     return {ident for ident, status in latest.items() if status in _BAD_MEETING_STATUSES}
 
 
@@ -7645,12 +7745,22 @@ def _failed_meeting_names(runlog: RunLog) -> set[str]:
         raw = str(entry["meeting"])
         if _meeting_identity(raw) in bad_keys:
             names.add(raw)
+    processed_keys = {_meeting_identity(str(entry["meeting"]))
+                      for entry in (runlog.data.get("meetings_processed") or [])
+                      if isinstance(entry, dict) and entry.get("meeting")
+                      and entry.get("status") not in (None, "", "skipped_already_analysed")}
+    latest_added = {}
     for entry in (runlog.data.get("races_added") or []):
         if not isinstance(entry, dict) or not entry.get("meeting"):
             continue
         raw = str(entry["meeting"])
-        if entry.get("complete") is False or _meeting_identity(raw) in bad_keys:
+        ident = _meeting_identity(raw)
+        latest_added[ident or raw] = entry
+        if ident in bad_keys:
             names.add(raw)
+    for ident, entry in latest_added.items():
+        if ident not in processed_keys and entry.get("complete") is False:
+            names.add(str(entry["meeting"]))
     return names
 
 
@@ -8008,6 +8118,15 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         if races:
             per_race[folder.name] = races
             evidence_meetings.append(folder)
+    # 早更先補出單嘅場次（前一晚冇封過）要封全場快照：覆盤、校準同前向測試只認全場快照，
+    # 淨係封逐場就成日冇計（2026-12-21 Tamworth 9 場）。有場次已開跑或者做過即時封印就照逐場封。
+    refreshed = {folder for folder, _ in getattr(runlog, "_refresh_attempts", ())}
+    runlog._first_cards = {
+        folder for folder in filled
+        if folder in evidence_meetings and folder not in refreshed
+        and _first_card_complete(runlog, folder)
+        and set(per_race[folder.name]) == {int(r) for r in race_numbers(folder)}
+        and not _has_meeting_seal(folder)}
     # A new or re-timed timetable only reaches the board when its meeting is
     # merged again, even if nothing in the analysis changed.
     for raw in runlog.data.get("timetables_changed") or []:
@@ -8032,7 +8151,9 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
         step_mirror_reports(runlog, updated)
         push_run_summary(runlog, "morning")
     if updated and publishable:
-        push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update")
+        push_betting(runlog, sorted({f.name[:10] for f in updated})[0], "update",
+                     seal=_seal_morning_day(sorted({f.name[:10] for f in updated})[0], args),
+                     reuse_only=args.skip_refresh)
     return finish_run(runlog, ok, temporary)
 
 
@@ -8240,6 +8361,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="AU Wong Choi 每日自動排程 runner")
     parser.add_argument("--mode", choices=("evening-analyse", "evening", "morning"), required=True)
+    parser.add_argument("--scheduled-date", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--today", help="覆寫今日日期（YYYY-MM-DD），測試用")
     parser.add_argument("--skip-review", action="store_true",
                         help="evening：唔做覆盤／歸檔")

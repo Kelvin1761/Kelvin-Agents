@@ -97,7 +97,23 @@ def _make_au_meeting(base: Path, day: str = "2026-12-23", venue: str = "Randwick
     return meeting
 
 
+def test_fixture_uses_safe_script_path_even_when_workspace_contains_token(tmp_path, monkeypatch):
+    """I218：工作區名有「token」都唔影響測試；上傳守門本身照擋。"""
+    blocked = tmp_path / "ui-tokens" / "cloud.py"
+    blocked.parent.mkdir()
+    blocked.write_bytes(paper.CLOUD.read_bytes())
+    monkeypatch.setattr(paper, "CLOUD", blocked)
+    with pytest.raises(ValueError):
+        colab_job.validate_file(blocked)
+    _make_frozen_env(tmp_path, monkeypatch)
+    colab_job.validate_file(paper.CLOUD)
+
+
 def _make_frozen_env(tmp_path: Path, monkeypatch):
+    # I218：用 tmp 固定路徑嘅副本，唔受工作資料夾名影響
+    cloud = tmp_path / "cloud.py"
+    cloud.write_bytes(paper.CLOUD.read_bytes())
+    monkeypatch.setattr(paper, "CLOUD", cloud)
     train_dir = tmp_path / "train"
     train_dir.mkdir(parents=True, exist_ok=True)
     cols = feat.feature_columns(MATRIX_KEYS, FEATURE_KEYS)
@@ -478,6 +494,30 @@ def test_trial_feed_whitelists_and_hides_raw_scores(tmp_path):
     h = feed["meetings"][0]["races"][0]["horses"][0]
     assert "ability" not in h and "features" not in h and "odds" not in h
     assert {"no", "name", "p_win", "p_top3", "rank_mix", "rank_engine", "rank_tabicl"} <= set(h)
+    assert len(feed["meetings"][0]["races"][0]["score_key"]) == 64
+
+
+def test_trial_feed_binds_the_sealed_raw_scores():
+    seal = {"race_no": 1, "horses": {
+        "1": {"horse_name": "Alpha", "ability": 75.0, "engine_p": .4, "mix_p": .5, "tabicl_p_win": .45, "tabicl_p_top3": .8}}}
+    race = trial_feed._format_race(seal)
+    assert race["score_key"] == trial_feed.score_key({1: 75.0}) != trial_feed.score_key({1: 75.0001})
+    assert "ability" not in race["horses"][0]
+    del seal["horses"]["1"]["ability"]
+    assert trial_feed._format_race(seal)["score_key"] is None        # 封存冇原始分 = dashboard 當唔同版
+
+
+def test_trial_feed_rejects_boolean_probabilities():
+    values = {"engine_p": .4, "mix_p": .5, "tabicl_p_win": .45, "tabicl_p_top3": .8}
+    seal = {"race_no": 1, "horses": {"1": {"horse_name": "Alpha", **values}}}
+    assert trial_feed._format_race(seal) is not None
+    for key in values:
+        for invalid in (True, False, None):
+            bad = {"race_no": 1, "horses": {"1": {"horse_name": "Alpha", **values, key: invalid}}}
+            assert trial_feed._format_race(bad) is None
+    for boundary in (0.0, 1.0):
+        assert trial_feed._prob(boundary) == boundary
+    assert trial_feed._format_race(seal) is not None
 
 
 def test_structured_results_scratches_unplaced_and_mismatch():
@@ -976,6 +1016,19 @@ def test_feed_missed_fallback_deduplicates_sealed(tmp_path):
     assert feed._count_missed(tmp_path) == 1
     paper.write_atomic(tmp_path / "seals/2026-12-23/a.json", {"schema": "au-tabicl-seal/v1", "race_id": rid})
     assert feed._count_missed(tmp_path) == 0
+
+
+def test_trial_feed_keeps_todays_open_races_when_two_later_days_are_sealed(tmp_path, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 25, 9, tzinfo=tz)
+    monkeypatch.setattr(trial_feed, "datetime", Clock)
+    horse = {"horse_name": "A", "tabicl_p_win": .5, "tabicl_p_top3": .6, "mix_p": .5, "engine_p": .5}
+    for day in ("2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"):
+        paper.write_atomic(tmp_path / f"seals/{day}/1.json", {"schema": "au-tabicl-seal/v1", "race_id": day, "date": day,
+                                                             "meeting": f"{day} Test Race 1-1", "race_no": 1, "horses": {"1": horse}})
+    assert [m["date"] for m in trial_feed.build(tmp_path)["meetings"]] == ["2026-12-27", "2026-12-26", "2026-12-25", "2026-12-24"]
 
 
 def test_run_day_partial_and_health_alert(tmp_path, monkeypatch):

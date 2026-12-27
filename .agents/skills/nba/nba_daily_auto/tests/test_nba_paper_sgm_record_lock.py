@@ -132,3 +132,19 @@ def test_blank_line_rule_kept_per_arm(tmp_path):
     path.write_text(good + '[1, 2]\n')
     with pytest.raises(ValueError, match='invalid_jsonl_row'):
         edge._record_day_jsonl(path, '.x.lock', DAY, build)
+
+
+def test_record_lock_acquired_after_deadline_does_not_write(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from nba_daily_auto import nba_sgm_edge as edge
+    end = datetime(2026, 12, 25, 11, tzinfo=timezone.utc)
+    path = tmp_path / 'forward.jsonl'
+    monkeypatch.setattr(edge, '_acquire_lock', lambda *a, **kw: True)
+    with pytest.raises(edge.RecordWindowMissed):
+        edge._record_day_jsonl(path, '.lock', '2026-12-26', lambda: ([{'row_type': 'snapshot'}], 'recorded'),
+                               window_end=end, clock=lambda: end)
+    assert not path.exists()
+    assert edge._record_day_jsonl(path, '.lock', '2026-12-26', lambda: ([{'row_type': 'snapshot', 'day': '2026-12-26'}], 'recorded'),
+                                  window_end=end, clock=lambda: end - timedelta(microseconds=1)) == 'recorded'
+    assert edge._record_day_jsonl(path, '.lock', '2026-12-26', lambda: ([], 'bad'),
+                                  window_end=end, clock=lambda: end) == 'already_recorded'

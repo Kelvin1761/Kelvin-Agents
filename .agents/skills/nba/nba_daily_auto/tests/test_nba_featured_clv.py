@@ -65,7 +65,7 @@ def test_close_uses_only_latest_capture_even_when_old_line_is_balanced():
 def test_latest_game_market_capture_excludes_withdrawn_player(monkeypatch):
     q = {json.dumps(['A_B', 'Player', 'pts', 19.5]): ['2026-11-24T10:01:00+00:00', 1.9, 1.9],
          json.dumps(['A_B', 'Other', 'pts', 15.5]): ['2026-11-24T10:55:00+00:00', 1.9, 1.9]}
-    monkeypatch.setattr(clv, 'quotes', lambda *args: {'2026-11-24': q})
+    monkeypatch.setattr(clv, 'quotes', lambda *args, **kwargs: {'2026-11-24': q})
     records = [{'day': '2026-11-24', 'legs': [PICK]}]
     clv.annotate(records, '/unused', '/unused', NOW)
     assert records[0]['clv']['status'] == 'unavailable'
@@ -102,3 +102,153 @@ def test_old_cache_is_rebuilt_and_boundary_quotes_excluded(tmp_path):
     first = clv.quotes(ledger, [day], cache)
     assert clv.clv_for(PICK, first[day], NOW)['status'] == 'same_line'
     assert clv.quotes(ledger, [day], cache) == first
+
+
+def test_cache_rebuild_read_failure_does_not_persist_empty(tmp_path, monkeypatch):
+    import pytest
+    ledger = tmp_path / 'ledger'; ledger.mkdir()
+    path = ledger / '2026-11-24.jsonl'
+    path.write_text(json.dumps(row()))
+    cache = tmp_path / 'cache'; cache.mkdir()
+    cache_path = cache / 'nba-featured-clv-cache.json'
+    original = json.dumps({'2026-11-24': {'version': 1, 'quotes': {'old': 1}}})
+    cache_path.write_text(original)
+    open_file = Path.open
+    def failed(self, *args, **kwargs):
+        if self == path:
+            raise OSError('temporary failure')
+        return open_file(self, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'open', failed)
+        with pytest.raises(OSError):
+            clv.quotes(ledger, ['2026-11-24'], cache)
+    assert cache_path.read_text() == original
+    assert clv.quotes(ledger, ['2026-11-24'], cache)['2026-11-24']
+
+
+def test_annotate_reports_unreadable_ledger(monkeypatch, caplog):
+    monkeypatch.setattr(clv, 'quotes', lambda *a, **kw: (_ for _ in ()).throw(OSError('ledger unavailable')))
+    clv.annotate([{'day': '2026-11-24'}], '/unused', '/unused', NOW)
+    assert 'ledger unavailable' in caplog.text
+
+
+def test_unreadable_day_does_not_hide_other_days(tmp_path, monkeypatch, caplog):
+    ledger = tmp_path / 'ledger'; ledger.mkdir()
+    for day in ('2026-11-23', '2026-11-24'):
+        (ledger / (day + '.jsonl')).write_text(json.dumps(row()))
+    cache = tmp_path / 'cache'; cache.mkdir()
+    cache_path = cache / 'nba-featured-clv-cache.json'
+    old = {'2026-11-23': {'version': 1, 'quotes': {'old': 1}}}
+    cache_path.write_text(json.dumps(old))
+    records = [{'day': day, 'legs': [PICK]} for day in ('2026-11-23', '2026-11-24')]
+    open_file = Path.open
+    def failed(self, *args, **kwargs):
+        if self.name == '2026-11-23.jsonl':
+            raise PermissionError('ledger denied')
+        return open_file(self, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'open', failed)
+        clv.annotate(records, ledger, cache, NOW)
+    assert 'clv' not in records[0]
+    assert records[1]['clv']['status'] == 'same_line'
+    assert json.loads(cache_path.read_text())['2026-11-23'] == old['2026-11-23']
+    assert 'ledger denied' in caplog.text
+    clv.annotate(records, ledger, cache, NOW)
+    assert records[0]['clv']['status'] == 'same_line'
+
+
+def test_shared_cache_read_error_preserves_cache_and_batch_reads_once(tmp_path, monkeypatch):
+    ledger = tmp_path / 'ledger'; ledger.mkdir()
+    cache = tmp_path / 'cache'; cache.mkdir()
+    path = cache / 'nba-featured-clv-cache.json'
+    original = json.dumps({'old': {'version': 2, 'quotes': {'retained': 1}}})
+    path.write_text(original)
+    for day in ('2026-11-23', '2026-11-24'):
+        (ledger / (day + '.jsonl')).write_text(json.dumps(row()))
+    records = [{'day': day, 'legs': [PICK]} for day in ('2026-11-23', '2026-11-24')]
+    read = Path.read_text
+    calls = []
+    def fail(self, *args, **kwargs):
+        if self == path:
+            calls.append(self)
+            raise OSError('cache denied')
+        return read(self, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_text', fail)
+        clv.annotate(records, ledger, cache, NOW)
+    assert len(calls) == 1
+    assert path.read_text() == original
+    clv.annotate(records, ledger, cache, NOW)
+    assert all(r['clv']['status'] == 'same_line' for r in records)
+    assert 'old' in json.loads(path.read_text())
+
+
+def test_cache_write_failure_preserves_old_file_and_reports(tmp_path, monkeypatch, caplog):
+    import os
+    ledger = tmp_path / 'ledger'; ledger.mkdir()
+    (ledger / '2026-11-24.jsonl').write_text(json.dumps(row()))
+    cache = tmp_path / 'cache'; cache.mkdir()
+    path = cache / 'nba-featured-clv-cache.json'
+    original = json.dumps({'old': {'version': 1, 'quotes': {'old': 1}}})
+    path.write_text(original)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'replace', lambda *args: (_ for _ in ()).throw(OSError('disk full')))
+        records = [{'day': '2026-11-24', 'legs': [PICK]}]
+        clv.annotate(records, ledger, cache, NOW)
+    assert path.read_text() == original
+    assert 'disk full' in caplog.text
+    assert records[0]['clv']['status'] == 'same_line'
+    clv.annotate(records, ledger, cache, NOW)
+    assert records[0]['clv']['status'] == 'same_line'
+    assert 'old' in json.loads(path.read_text())
+
+
+def test_corrupt_cache_preserved_and_ledger_still_used(tmp_path, caplog):
+    ledger = tmp_path / 'ledger'; ledger.mkdir()
+    (ledger / '2026-11-24.jsonl').write_text(json.dumps(row()))
+    cache = tmp_path / 'cache'; cache.mkdir()
+    path = cache / 'nba-featured-clv-cache.json'
+    path.write_text('{truncated')
+    records = [{'day': '2026-11-24', 'legs': [PICK]},
+               {'day': '2026-11-23', 'legs': [PICK]}]
+    clv.annotate(records, ledger, cache, NOW)
+    assert records[0]['clv']['status'] == 'same_line'
+    assert records[1]['clv']['status'] == 'unavailable'
+    assert path.read_text() == '{truncated'
+    assert 'cache' in caplog.text.lower()
+    clv.annotate(records, ledger, cache, NOW)
+    assert records[0]['clv']['status'] == 'same_line'
+    assert path.read_text() == '{truncated'
+
+
+def test_partial_cache_write_keeps_original_and_cleans_temp(tmp_path, monkeypatch, caplog):
+    import os
+    ledger = tmp_path / 'ledger'; ledger.mkdir()
+    (ledger / '2026-11-24.jsonl').write_text(json.dumps(row()))
+    cache = tmp_path / 'cache'; cache.mkdir()
+    path = cache / 'nba-featured-clv-cache.json'
+    original = json.dumps({'old': {'version': 1, 'quotes': {'old': 1}}})
+    path.write_text(original)
+    fdopen = os.fdopen
+    class PartialWrite:
+        def __init__(self, handle):
+            self.handle = handle
+        def __enter__(self):
+            self.handle.__enter__()
+            return self
+        def __exit__(self, *args):
+            return self.handle.__exit__(*args)
+        def write(self, text):
+            self.handle.write(text[:10])
+            raise OSError('disk full during write')
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'fdopen', lambda *a, **kw: PartialWrite(fdopen(*a, **kw)))
+        records = [{'day': '2026-11-24', 'legs': [PICK]}]
+        clv.annotate(records, ledger, cache, NOW)
+    assert records[0]['clv']['status'] == 'same_line'
+    assert path.read_text() == original
+    assert list(cache.iterdir()) == [path]
+    assert 'disk full during write' in caplog.text
+    clv.annotate(records, ledger, cache, NOW)
+    assert records[0]['clv']['status'] == 'same_line'
+    assert '2026-11-24' in json.loads(path.read_text())

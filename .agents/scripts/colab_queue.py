@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Bounded, file-backed Colab queue; all execution goes through colab_job."""
 import argparse
+import ast
 import gzip
 import csv
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 import fcntl
 import hashlib
@@ -80,7 +81,16 @@ def process_start(pid):
         raise RuntimeError('cannot inspect process start time') from exc
 
 
+def redact_errors(value):
+    if isinstance(value, dict):
+        return {k: colab_job.redact(v) if isinstance(v, str) and (k == 'error' or k.endswith('_error')) else redact_errors(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_errors(v) for v in value]
+    return value
+
+
 def atomic(path, obj):
+    obj = redact_errors(obj)
     tmp = path.with_name('.' + path.name + '.' + uuid.uuid4().hex)
     try:
         with tmp.open('x', encoding='utf-8') as f:
@@ -202,6 +212,29 @@ def forgive_disconnect(job):
     job['attempts'] = max(0, job['attempts'] - 1)
     job['next_try_at'] = time.time() + 300 * 2 ** (job['disconnect_retries'] - 1)
     return True
+
+
+CAPACITY_ERROR = re.compile(r'too many active sessions|\b503\b|allocation refused|precondition failed', re.I)
+
+
+def capacity_failure(record, error=None):
+    """開機冇機位（run_once 同 recover 共用同一個判斷）。"""
+    text = error if error is not None else record.get('error')
+    return record.get('error_stage') == 'new' and bool(CAPACITY_ERROR.search(text or ''))
+
+
+def refund_capacity(job, longest=7200):
+    """容量失敗唔計嘗試次數，改計容量重試同退避。呼叫方要確保每次失敗只退一次。"""
+    job['attempts'] -= 1
+    job['capacity_retries'] += 1
+    job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+
+
+def research_target(job, ok, infra, capacity):
+    """研究單去向（run_once 同 recover 共用）：基建錯只經 forgive_disconnect 豁免，其餘照原有次數規則。"""
+    forgiven = not ok and infra and not job.get('disconnect_retries', 0) and forgive_disconnect(job)
+    pending = forgiven or (capacity and job['capacity_retries'] < 20) or (not capacity and job['attempts'] < job['max_attempts'])
+    return ('done' if ok else 'pending' if pending else 'failed'), forgiven
 
 
 def uses_gpu(job):
@@ -343,6 +376,33 @@ def validate_domain_csv(path, domain, cutoff, blocked):
             raise ValueError('domain CSV is empty')
 
 
+def check_declared_outputs(script, outputs):
+    """Only reject when the complete script is one literal write; otherwise warn."""
+    try:
+        tree = ast.parse(Path(script).read_text(encoding='utf-8'))
+        expr, = tree.body
+        call = expr.value
+        op = call.func.value
+        if not (isinstance(expr, ast.Expr) and isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute) and call.func.attr == 'write'
+                and isinstance(op, ast.Call) and isinstance(op.func, ast.Name)
+                and op.func.id == 'open' and len(op.args) == 2
+                and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in op.args)
+                and op.args[1].value in ('w', 'wt') and not op.keywords
+                and len(call.args) == 1 and isinstance(call.args[0], ast.Constant)
+                and isinstance(call.args[0].value, str) and not call.keywords):
+            raise ValueError
+        written = op.args[0].value
+        if not written.startswith('/content/') or '..' in Path(written).parts:
+            raise ValueError
+    except (OSError, UnicodeError, SyntaxError, ValueError, AttributeError, TypeError):
+        if outputs:
+            print('提示：未能靜態核實 output，請人手核對', file=sys.stderr)
+        return
+    if any(remote != written for remote in outputs):
+        raise ValueError('output includes a file the script does not write')
+
+
 def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, scan_directories=True):
     if (not isinstance(args, dict) or not isinstance(title, str) or not title.strip()
             or type(priority) is not int or type(max_attempts) is not int or max_attempts < 1
@@ -377,6 +437,7 @@ def validate_job(args, title, priority, est_cu, max_attempts, *, clock=None, sca
         names.append(colab_job.output_key(p.name))
     if len(names) != len(set(names)):
         raise ValueError('duplicate output filename')
+    check_declared_outputs(args['script'], args['output'])
     if args['repo_commit'] and not re.fullmatch(r'[0-9a-f]{40}', args['repo_commit']):
         raise ValueError('repo_commit must be a full lowercase SHA-1')
     if args['repo_bundle']:
@@ -570,35 +631,39 @@ class Queue:
             os.replace(path, self.root / state / path.name)
             return True
 
-    def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None):
-        args = with_defaults(args)
-        pin_head = ''
-        if args['repo_bundle'] and not args['repo_commit']:
-            pin_head = colab_job.git(Path.cwd(), 'rev-parse', 'HEAD').decode().strip()
-        before = hashes(args)
-        if expected_members is not None and [x for x in before if 'input_dir' in x] != expected_members:
-            raise ValueError('corpus changed since replay validation')
-        args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
-        if before != hashes(args):
-            raise ValueError('input changed during validation')
-        if args['repo_bundle'] and not args['repo_commit']:
-            repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
-            if colab_job.git(repo, 'rev-parse', 'HEAD').decode().strip() != pin_head:
-                raise ValueError('HEAD changed during validation')
-            args['repo_commit'] = pin_head
-            # Check paths again after resolving HEAD, so a concurrent checkout fails closed.
-            validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock, scan_directories=False)
-        if args['repo_bundle']:
-            repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
-            with tempfile.TemporaryDirectory(prefix='wc-bundle-preflight-') as tmp:
-                archive = Path(tmp) / 'repo.tar.gz'
-                colab_job.build_bundle(repo, args['repo_bundle'], archive, False, args['repo_commit'],
-                                       hkjc_static_metadata=args['hkjc_static_metadata'])
-                forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
-                colab_job.check_tar(archive, colab_job.BUNDLE_MAX, date.fromisoformat(args['holdout_after']),
-                                    hkjc_static_metadata=args['hkjc_static_metadata'],
-                                    scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden,
-                                    strict_formats=True)
+    def add(self, args, title, priority, est_cu, max_attempts, ident=None, expected_members=None, *, _add_locked=False, _prepared=None):
+        if _prepared is not None:
+            args, est_cu, before = _prepared
+        else:
+            args = with_defaults(args)
+        if _prepared is None:
+            pin_head = ''
+            if args['repo_bundle'] and not args['repo_commit']:
+                pin_head = colab_job.git(Path.cwd(), 'rev-parse', 'HEAD').decode().strip()
+            before = hashes(args)
+            if expected_members is not None and [x for x in before if 'input_dir' in x] != expected_members:
+                raise ValueError('corpus changed since replay validation')
+            args, est_cu = validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock)
+            if before != hashes(args):
+                raise ValueError('input changed during validation')
+            if args['repo_bundle'] and not args['repo_commit']:
+                repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
+                if colab_job.git(repo, 'rev-parse', 'HEAD').decode().strip() != pin_head:
+                    raise ValueError('HEAD changed during validation')
+                args['repo_commit'] = pin_head
+                # Check paths again after resolving HEAD, so a concurrent checkout fails closed.
+                validate_job(args, title, priority, est_cu, max_attempts, clock=self.clock, scan_directories=False)
+            if args['repo_bundle']:
+                repo = Path(colab_job.git(Path.cwd(), 'rev-parse', '--show-toplevel').decode().strip())
+                with tempfile.TemporaryDirectory(prefix='wc-bundle-preflight-') as tmp:
+                    archive = Path(tmp) / 'repo.tar.gz'
+                    colab_job.build_bundle(repo, args['repo_bundle'], archive, False, args['repo_commit'],
+                                           hkjc_static_metadata=args['hkjc_static_metadata'])
+                    forbidden = frozenset(date.fromisoformat(x) for item in args['holdout_dates'] for x in item.split(','))
+                    colab_job.check_tar(archive, colab_job.BUNDLE_MAX, date.fromisoformat(args['holdout_after']),
+                                        hkjc_static_metadata=args['hkjc_static_metadata'],
+                                        scan_all_values=args['hkjc_static_metadata'], forbidden_dates=forbidden,
+                                        strict_formats=True)
         ident = ident or uuid.uuid4().hex
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', ident):
             raise ValueError('invalid id')
@@ -625,7 +690,7 @@ class Queue:
                     dir_manifest=dict(sha256=digest, count=len(members), bytes=sum(x['bytes'] for x in members)), charges=[],
                     attempt_outputs=[remote + ':' + str(self.root / 'results' / ident / 'attempt-1' / Path(remote).name)
                                      for remote in args['output']])
-        with self.add_lock():
+        with nullcontext() if _add_locked else self.add_lock():
             if any((self.root / state / (ident + '.json')).exists() for state in STATES):
                 raise ValueError('duplicate id')
             atomic(self.root / 'pending' / (ident + '.json'), item)
@@ -725,13 +790,18 @@ class Queue:
             atomic(self.root / 'running' / (item['id'] + '.json'), item)
         args.clock = self.clock
         args.ownership_callback = persist_ownership
+        if not item['args'].get('job_category'):
+            def persist_result(record):
+                item.update(outcome=record['outcome'], outputs=record['outputs'], error=record['error'])
+                atomic(self.root / 'running' / (item['id'] + '.json'), item)
+            args.result_callback = persist_result
         start = time.monotonic()
         try:
             args.expected_hashes = self.expected_hashes(item)
             code = self.job_runner(args)
             error = getattr(args, 'result_record', {}).get('error') or ''
         except Exception as exc:
-            code, error = 1, f'{type(exc).__name__}: {exc}'
+            code, error = 1, colab_job.redact(f'{type(exc).__name__}: {exc}')
         return code, error, time.monotonic() - start, args.gpu, getattr(args, 'result_record', {})
 
     def run_once(self, limit=2, only=None, deadline=None):
@@ -786,6 +856,9 @@ class Queue:
                         fresh = not (signature and seen and seen[:2] == (signature, json.dumps(job, sort_keys=True)))
                         before = json.dumps(job, sort_keys=True)
                         try:
+                            if fresh and any(not Path(p).exists() for p in [job['args'].get('script', ''), *job['args'].get('input', [])]):
+                                import research_supply
+                                research_supply.restore_for_job(self.root, job['id'])
                             job['args'], job['est_cu'] = seen[2:] if not fresh else validate_job(job['args'], job['title'], job['priority'], job['est_cu'], job['max_attempts'], clock=self.clock, scan_directories=False)
                         except Exception as exc:
                             if code_version() != version:      # 可能只係舊規則唔識新單，留返下一轉
@@ -839,6 +912,9 @@ class Queue:
                             print(f"⏳ {job['id']} 未開：{why}", flush=True)
                             low = usage and usage['balance'] < MIN_BALANCE
                             if futures and not low:
+                                if usage and occupied < MACHINE_CAP:       # 只係呢張掂到保留時段先得一部：後面短啲嘅單仲開得
+                                    waiting_gpu.add(job['id'])
+                                    continue
                                 attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
                                 break
                             if low or not usage:
@@ -861,7 +937,7 @@ class Queue:
                             continue
                         # 上次寫完 pending 未搬去 running 就死機：嗰次未開工但已扣咗一次，唔再扣。
                         counted = job.get('move_to') == 'running'
-                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected'):
+                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected', 'outcome'):
                             job.pop(key, None)
                         job.update(pid=os.getpid(), process_start=start, started=time.time(), reserved_day=today(),
                                    session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8],
@@ -905,6 +981,12 @@ class Queue:
                         job.update(error=error, exit_code=code, outputs=record.get('outputs', []))
                         if disconnected(record):
                             job['disconnected'] = True      # 核實停機期間死機，帳簿又寫唔到，recover 都知係斷線
+                        capacity = capacity_failure(record, error or '')
+                        if not job['args'].get('job_category'):
+                            job['outcome'] = record.get('outcome')     # 研究單：分類先落盤，核實停機期間死機 recover 都用得
+                            if capacity:
+                                refund_capacity(job)
+                                job['outcome'] = 'capacity'
                         path = self.root / 'running' / (job['id'] + '.json')
                         atomic(path, job)  # Save charge before checking shutdown.
                         status = ('unverified' if record.get('unverified') else
@@ -913,12 +995,23 @@ class Queue:
                         if status != 'stopped':
                             self.block(status, job['session_name'], record.get('owned', False))
                             result = 3
-                        capacity = record.get('error_stage') == 'new' and bool(re.search(r'too many active sessions|\b503\b|allocation refused|precondition failed', error, re.I))
-                        if capacity:
-                            job['attempts'] -= 1
-                            job['capacity_retries'] += 1
-                            longest = CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200
-                            job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+                        if capacity and job['args'].get('job_category'):
+                            refund_capacity(job, CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200)
+                        if not job['args'].get('job_category'):
+                            # 研究單：只信 colab_job 分好嘅三類，唔睇錯誤文字；冇分類（例如未開工已拋錯）就照退出碼
+                            outcome = record.get('outcome')
+                            ok = (outcome == 'ok' if outcome else record.get('execution_ok', code == 0)) and self.outputs_ok(job, record)
+                            job.pop('disconnected', None)
+                            if status != 'stopped':
+                                # 停機未核實：留喺 running，recover 核實部機停咗先用已存結果判
+                                job.update(process_start='ended', outcome='capacity' if capacity else outcome)
+                                atomic(path, job)
+                                continue
+                            target, forgiven = research_target(job, ok, outcome == 'infra' and not capacity, capacity)
+                            self.move(path, target, job)
+                            if code and target != 'done' and not forgiven and not (capacity and target == 'pending') and result != 3:
+                                result = 1
+                            continue
                         outputs_ok = self.outputs_ok(job, record)
                         execution_ok = record.get('execution_ok', code == 0) and outputs_ok
                         lost = not execution_ok and disconnected(record)
@@ -1026,6 +1119,30 @@ class Queue:
                                   and self.outputs_ok(job, record))
                 if status != 'stopped':
                     return 3
+                if not job['args'].get('job_category'):
+                    # 研究單：用 run_once 已存（冇就帳簿）嘅分類判；兩邊都冇而又未存退出碼＝做緊就死＝基建錯；
+                    # 有退出碼但冇分類＝未開工已拋錯（守門），同 run_once 一樣照計次數
+                    src = record if job.get('outcome') != 'capacity' and record and record.get('outcome') else job
+                    outcome = src.get('outcome')
+                    if src is record:
+                        job.update(outcome=outcome, error=record.get('error'))
+                        if capacity_failure(record):
+                            # 結果寫咗但主程序未來得及退次數就中斷：補退一次（job.outcome 已係 capacity 就唔會行到呢度）
+                            refund_capacity(job)
+                            outcome = job['outcome'] = 'capacity'
+                    ok = (outcome == 'ok' and self.outputs_ok(job, src)) if outcome else outputs_ok
+                    legacy_disconnect = job.pop('disconnected', False) if outcome is None else False
+                    legacy_exec_error = bool(record and record.get('error_stage') == 'exec'
+                                             and record.get('execution_ok') is False
+                                             and not disconnected(record))
+                    job.pop('disconnected', None)
+                    if ok:
+                        job['outputs'] = src.get('outputs', [])
+                    else:
+                        job['error'] = job.get('error') or 'worker died; reservation retained'
+                    job['shutdown'] = status
+                    self.move(path, research_target(job, ok, outcome == 'infra' or (outcome is None and (legacy_disconnect or ('exit_code' not in job and not legacy_exec_error))), outcome == 'capacity')[0], job)
+                    continue
                 if outputs_ok:
                     job['outputs'] = record.get('outputs', [])
                     target = 'done'
@@ -1107,6 +1224,9 @@ def tick(q, send=notify):
                 stop.set()
                 thread.join()
             after = snapshot()
+        doc['work_started'] = max((j.get('started', 0) for i, j in after['done'].items()
+                                   if i not in before['done'] and isinstance(j.get('started'), (int, float))
+                                   and not isinstance(j.get('started'), bool)), default=None)
         lines = [f"✅ {j['title']}" for i, j in after['done'].items() if i not in doc['reported']]
         failed = [j for i, j in after['failed'].items() if i not in doc['reported']]
         lines += [f"❌ {j['title']}：{str(j.get('error') or '輸出未齊')[:160]}" for j in failed]
@@ -1115,8 +1235,16 @@ def tick(q, send=notify):
         doc['pending'] = len(after['pending'])
         if (q.root / 'blocked.json').exists():
             return finish('blocked', 3, ('blocked', '隊列停咗：核實唔到上一部 Colab 機已經停。下次會自動再核實；未核實之前唔會開新工。'))
-        if broken or set(after['failed']) - set(before['failed']):
+        new_failed = [j for i, j in after['failed'].items() if i not in before['failed']]
+        retried = [j for i, j in after['pending'].items()
+                   if j.get('attempts', 0) > before['pending'].get(i, {}).get('attempts', 0) and j.get('error')]
+        # I248：失敗原因寫入 latest.json（只計今轉新失敗／新重試，唔混舊單）
+        reasons = '; '.join(f"{j.get('title') or j.get('id')}: {str(j.get('error') or '輸出未齊')}" for j in new_failed + retried)
+        if broken or new_failed:
+            doc['error'] = reasons or '壞單已隔離'
             return finish('failed', rc or 1)
+        if rc:
+            doc['error'] = reasons or f'隊列執行失敗（退出碼 {rc}），未有更詳細原因'
         if after['pending']:
             if getattr(q, 'usage_unavailable', False):
                 return finish('failed', 1, ('usage', '有工排隊，但重試後仍讀唔到 Colab 用量，可能要重新登入；下一轉會再試。'))
@@ -1197,10 +1325,10 @@ def main(argv=None):
         else:
             with q.add_lock():
                 data = {s: [j for _, j in q.items(s)] for s in STATES}
-            print(json.dumps(data if a.command == 'list' else {'day': today(), 'cu': q.total(snapshot=data), 'counts': {k: len(v) for k, v in data.items()}}, ensure_ascii=False))
+            print(json.dumps(redact_errors(data) if a.command == 'list' else {'day': today(), 'cu': q.total(snapshot=data), 'counts': {k: len(v) for k, v in data.items()}}, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
-        print(f'queue error: {exc}')
+        print(f'queue error: {colab_job.redact(str(exc))}')
         return 1
 
 

@@ -320,6 +320,28 @@ def test_witnessed_rows_equal_price_date_on_a_real_pricing_run(conn):
     assert {json.loads(r["pricing_evidence_json"])["match_prediction_id"] for r in plain} == {latest}
 
 
+def test_pricing_output_ignores_later_ledger_entry(conn, monkeypatch):
+    from tennis_wc.pricing import props
+    from tennis_wc.pricing.families import ValueProfile
+    from tennis_wc.store.ledger import record_rows
+
+    def price_match(*args):
+        return props._Side(.38, 1.95, 1.48, .1, ValueProfile()).rows(
+            row(), {"selection": "Ann"}, {"selection": "Bea", "subject_player_id": 2})
+
+    monkeypatch.setattr(props.q, "rows_for_date", lambda *args: [
+        {"match_id": 1, "bookmaker": "Sportsbet", "source_provider": "sportsbet"}])
+    monkeypatch.setattr(props, "_match_probabilities_witnessed", lambda *args: ({}, {}))
+    monkeypatch.setattr(props, "_price_match", price_match)
+    before = props.price_date(conn, DATE, NOW)
+    assert len(before) == 1 and all("update_only" not in r for r in before)
+    record_rows(conn, [row(selection="Bea", subject_player_id=2)], "2026-12-10T09:00:00Z")
+    assert props.price_date(conn, DATE, NOW) == before
+    assert props.price_date_witnessed(conn, DATE, NOW)[0] == before
+    conn.execute("UPDATE prop_tracker SET result_status='WON'")
+    assert props.price_date(conn, DATE, NOW) == before
+
+
 def test_start_between_write_and_publish_is_not_eligible(conn, tmp_path):
     from tennis_wc.select.prop_seal import first_sealed_rows
 

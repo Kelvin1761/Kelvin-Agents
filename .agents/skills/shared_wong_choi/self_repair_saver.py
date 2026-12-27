@@ -122,6 +122,18 @@ def run(control, repo, dry_run=False):
                 worker.atomic_json(path, record)
                 proc = subprocess.run(cmd, cwd=wt, capture_output=True, text=True, timeout=21600)
                 if proc.returncode:
+                    try:
+                        blocked = json.loads(proc.stdout)
+                    except (ValueError, TypeError):
+                        blocked = None
+                    # 更新前建立嘅舊工作區，其 release_manager 只輸出下面呢句（同一發佈前攔截點），冇 error_code
+                    if (isinstance(blocked, dict) and blocked.get('status') == 'blocked'
+                            and (blocked.get('error_code') == 'stale_release_base'
+                                 or ('error_code' not in blocked
+                                     and blocked.get('error') == 'release branch does not descend from fresh origin/main'))):
+                        record.pop('saving_at', None)
+                        record.pop('saving_pid', None)
+                        return escalate(root, path, record, 'release base advanced before release; retry repair on current main')
                     raise RuntimeError('save failed: ' + (proc.stderr + proc.stdout)[-1000:])
                 try:
                     release = json.loads(proc.stdout)

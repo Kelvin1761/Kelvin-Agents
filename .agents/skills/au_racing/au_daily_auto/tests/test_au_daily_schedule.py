@@ -2830,3 +2830,12 @@ def test_partial_results_are_retried_before_archive(monkeypatch, tmp_path):
         S.review_one_meeting(log, folder, today=date(2026, 12, day), no_archive=True)
         refresh.assert_called_once()
         assert log.meeting.call_args_list[0].args[1] == expected
+
+
+def test_snapshot_signature_tracks_ticket_calibration():
+    import copy
+    a = {'races': {'k': {'races_by_analyst': {'Kelvin': [{'race_number': 1, 'ticket_preview': {'borrowed_fit_day': '2026-12-19', 'legs': [1]}}]}}}}
+    b = copy.deepcopy(a)
+    b['races']['k']['races_by_analyst']['Kelvin'][0]['ticket_preview'] = {'legs': [2]}
+    assert S.snapshot_signature(a) != S.snapshot_signature(b)
+    assert S.snapshot_signature(a) == S.snapshot_signature(copy.deepcopy(a))

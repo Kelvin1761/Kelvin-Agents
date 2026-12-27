@@ -72,6 +72,7 @@ from wongchoi_paths import (  # noqa: E402
     HK_RACING,
     HK_RACING_MIRROR,
     is_materialized_file,
+    is_snapshot_staging_dir,
     snapshot_offload_marker,
 )
 
@@ -882,7 +883,8 @@ def _create_prediction_snapshot_once(meeting_dir: Path, *, at: datetime | None =
     # Preserve the original decision clock when all timetable inputs are unchanged.
     reuse_files = None
     reuse_signature = None
-    manifests = sorted((meeting_dir / "Prediction_Snapshots").glob("*/manifest.json"), reverse=True)
+    manifests = sorted((p for p in (meeting_dir / "Prediction_Snapshots").glob("*/manifest.json")
+                        if not is_snapshot_staging_dir(p.parent)), reverse=True)
     if manifests:
         try:
             previous = manifests[0].parent / "Race_Start_Times.sealed.json"
@@ -1215,6 +1217,15 @@ def update_post_review_async(meeting_dirs) -> None:
         log(f"post-review: 開唔到：{exc}")
 
 
+def results_database_digest(root: Path) -> str:
+    digest = hashlib.sha256()
+    for season in sorted(root.glob('hkjc results *')):
+        for path in sorted(season.glob('*/full_day_results.json')):
+            digest.update(str(path.relative_to(root)).encode('utf-8') + b'\0')
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def store_meeting_results(meeting_dir: Path) -> dict:
     """Put this meeting's results into the canonical database, then restat.
 
@@ -1237,12 +1248,32 @@ def store_meeting_results(meeting_dir: Path) -> dict:
         outcome["stored"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
         log(f"results-db: 寫入失敗 {meeting_dir.name}：{exc}")
         return outcome
-    if (outcome["stored"] or {}).get("copied"):
+    try:
+        db_root = get_results_database_root()
+        digest = results_database_digest(db_root)
+        marker = db_root / 'comprehensive_stats' / '.results_digest'
+        previous = marker.read_text(encoding='utf-8').strip() if marker.exists() else None
+    except OSError as exc:
+        outcome['stats'] = {'error': f'{type(exc).__name__}: {exc}'}
+        log(f'results-db: 無法核對資料庫：{exc}')
+        return outcome
+    if digest != previous:
         code, output = run_cmd([sys.executable, str(COMPREHENSIVE_STATS_SCRIPT), "--write"],
                                timeout=1800)
         outcome["stats"] = {"exit": code}
         if code != 0:
             log(f"results-db: 重建 comprehensive_stats 失敗（rc={code}）：{output[-300:]}")
+        else:
+            try:
+                if results_database_digest(db_root) == digest:
+                    marker.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=marker.parent, delete=False) as tmp:
+                        tmp.write(digest + '\n')
+                        temp_name = tmp.name
+                    os.replace(temp_name, marker)
+            except OSError as exc:
+                outcome['stats']['error'] = f'{type(exc).__name__}: {exc}'
+                log(f'results-db: 無法記錄重建狀態：{exc}')
         try:
             outcome["mirror"] = mirror_results_database(get_results_database_root())
         except Exception as exc:  # noqa: BLE001
@@ -1435,6 +1466,9 @@ def readiness_digest(meeting_dir: Path) -> str:
         if reason:
             head += f"：{reason[:120]}"
         lines.append(head)
+    if data.get("trackwork_error"):
+        reason = " ".join(str(data["trackwork_error"]).split())[:120]
+        lines.append(f"⚠️ 晨操刷新失敗；上面數字為現有檔案：{reason}")
     if not data.get("trackwork_ready") and (data.get("expected_races") or 0):
         # 講明佢唔阻塞，唔好令人以為要處理。
         lines.append("（晨操 0 —— 唔喺發佈閘條件內，唔會阻住上板）")
@@ -2370,7 +2404,29 @@ def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path],
     )
 
 
+def log_incomplete_results() -> None:
+    if str(RESULTS_DB_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(RESULTS_DB_SCRIPTS))
+    from hkjc_results_db import load_full_day_results, valid_races
+    today = hk_today()
+    for meeting in HK_RACING.glob("????-??-??_*"):
+        day = meeting_date_from_dir(meeting)
+        if day is None or not 0 <= (today - day).days <= 14:
+            continue
+        wanted = {p.stem.split("_")[1] for p in meeting.glob("Race_*_Logic.json")}
+        if not wanted:
+            continue
+        files = sorted(meeting.glob("*全日賽果.json"))
+        try:
+            valid = valid_races(load_full_day_results(files[0])) if len(files) == 1 else set()
+        except (OSError, ValueError, AttributeError):
+            valid = set()
+        if wanted - valid:
+            log(f"賽果未齊 {meeting.name}: {sorted(wanted - valid)}")
+
+
 def run_postrace(state: dict, state_path: Path) -> int:
+    log_incomplete_results()
     step_benter_stage2(benter_retry_meetings())
     pending = pending_postrace_meetings(state=state)
     retry_payload = state.get("pending_dashboard_refresh") or {}

@@ -455,6 +455,7 @@ def main(
                               "target_date": target.isoformat(), "scheduled_slot": slot}))
             return 0
     metadata = {
+        "date_inferred": args.target_date is None,
         "freshness_role": args.freshness_role,
         "meeting_url": args.meeting_url,
         "force": args.force,

@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from hkjc_result_position import result_position, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, settlement_conflict
+from hkjc_result_position import result_position, is_dead_heat, normalize_horse_name, is_confirmed_race, is_unsealed_withdrawal, settlement_conflict
 
 HK = ZoneInfo("Asia/Hong_Kong")
 WIN_CODE_VERSION = 'hkjc-win-code-v2'
@@ -210,6 +210,8 @@ def match_result(runners: dict[str, str], results: list[dict]) -> str | None:
     if set(matched) != set(runners):
         raise ValueError('runner field changed')
     winners = [n for n, row in matched.items() if row.get('placing') == 1]
+    if len(winners) == 1 and matched[winners[0]].get('dead_heat') is True:
+        raise ValueError('incomplete dead heat')
     if not winners and any(r['status'] == 'scratched' for r in matched.values()):
         raise UnsettledRace('missing winner')
     if len(winners) > 1 and all(matched[n].get('dead_heat') is True for n in winners):
@@ -245,7 +247,7 @@ def official_rows(race, sealed_names):
                            'name': row.get('horse_name'),
                            'status': 'finished' if placing is not None else result_status(pos),
                            'placing': placing,
-                           'dead_heat': placing is not None and pos.endswith('平頭馬')})
+                           'dead_heat': is_dead_heat(pos)})
     return normalized
 
 
@@ -436,9 +438,12 @@ def compute_stage2(arm, meeting, race, cutoff):
 def scoring_candidates(snapshot_root, *, as_of=None, reject_conflicts=True):
     """Return verified T-10 candidates, excluding races with conflicting post times."""
     from learning_racing_time import sealed_race_times
+    from wongchoi_paths import is_snapshot_staging_dir
 
     candidates = {}
     for manifest_path in sorted(snapshot_root.glob('*/manifest.json')) if snapshot_root else []:
+        if is_snapshot_staging_dir(manifest_path.parent):
+            continue
         try:
             manifest = json.loads(manifest_path.read_bytes())
             if manifest.get('immutable_prediction_snapshot') is not True:

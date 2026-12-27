@@ -47,10 +47,57 @@ def test_sports_existing_keys_and_market(monkeypatch):
         'date': row['date'], 'y': row['hit3'], 'p': row['p_top3'], 'cohorts': set(row['cohorts'])}
 
 
+def test_tennis_featured_uses_frozen_probabilities(monkeypatch):
+    import post_review_sports as S
+    row = {'date': '2026-12-01', 'key': 42, 'hit3': 0, 'p_top3': .6206, 'm_top3': .6373,
+           'cohorts': ['family:讓分', 'featured:精選'], 'featured': True,
+           'featured_prob': .626, 'featured_market': .5}
+    monkeypatch.setattr(S, 'tennis_rows', lambda *args: [row])
+    for _ in range(2):
+        rows = J.sports_rows('tennis', '2026-11-30', '2026-12-01')
+        ordinary, featured = rows
+        assert ordinary['p'] == .6206 and ordinary['p_mkt'] == .6373 and ordinary['cohorts'] == {'family:讓分'}
+        assert featured['p'] == .626 and featured['p_mkt'] == .5 and featured['cohorts'] == {'family:讓分', 'featured:精選', 'fav:市場熱門（≥50%）', 'gap:' + S._gap_band(.626 - .5)}
+        assert ordinary['event_id'] == featured['event_id'] == 'tennis|42'
+    row['featured_prob'] = None
+    assert len(J.sports_rows('tennis', '2026-11-30', '2026-12-01')) == 1
+
+
+def test_racing_rows_use_calibration_eligibility(monkeypatch):
+    """I376 後續：同日一場頭三齊、一場 [1,3,3,...]；假設樣本只可以有校準合資格嗰場（以前 12 匹）。"""
+    import model_probability as M
+    import post_review as PR
+    rng = np.random.default_rng(3)
+    races, d0 = [], date(2026, 10, 1)
+    for i in range(20):
+        d = (d0 + timedelta(days=i)).isoformat()
+        for k in (1, 2):
+            size = 5 + k
+            pos = rng.permutation(size) + 1
+            races.append({"date": d, "meeting": f"{d} W", "race": k, "published_at": "x",
+                          "rows": [{"n": n, "ability": float(70 - 3 * n + rng.normal(0, 4)), "pos": int(pos[n - 1]),
+                                    "sp": 2.0 + n} for n in range(1, size + 1)]})
+    day = "2026-10-21"
+    for k, pos in ((1, [1, 2, 3, 4, 5, 6]), (2, [1, 3, 3, 4, 5, 6])):
+        races.append({"date": day, "meeting": f"{day} T", "race": k, "published_at": "x",
+                      "rows": [{"n": n, "ability": 70.0 - 3 * n, "pos": p, "sp": 2.0 + n}
+                               for n, p in zip(range(1, 7), pos)]})
+    monkeypatch.setattr(M, "default_root", lambda p: None)
+    monkeypatch.setattr(M, "collect", lambda *a, **kw: (races, {}))
+    monkeypatch.setattr(M, "meeting_list", lambda *a: [SimpleNamespace(name=f"{day} T")])
+    monkeypatch.setattr(PR, "_core", lambda: None)
+    monkeypatch.setattr(PR, "meeting_detail", lambda plat, m, core: (
+        {(r["race"], x["n"]): {"rank": x["n"], "cohorts": ["tag:A"]}
+         for r in races if r["meeting"] == m.name for x in r["rows"]}, {}))
+    rows = J.racing_rows("au", "2026-10-20", day)
+    assert len(rows) == 6 and {r["event_id"].split("|")[2] for r in rows} == {"1"}
+
+
 def test_racing_existing_top3_market_and_identity(monkeypatch):
     race = {'date': '2026-12-01', 'meeting': 'meeting', 'race': 2, 'published_at': 'yes'}
     model = SimpleNamespace(default_root=lambda p: None, collect=lambda *a, **kw: ([race], None),
                             walk_forward=lambda *a: {'2026-12-01': {}}, engine_races=lambda r: r,
+                            eligible=lambda r, p: r,
                             meeting_list=lambda *a: [SimpleNamespace(name='meeting')])
     review = SimpleNamespace(_core=lambda: None,
                              meeting_detail=lambda *a: ({(2, 3): {'rank': 1, 'cohorts': ['tag:A']}}, None),
@@ -330,3 +377,19 @@ def test_sent_judgement_telegram_reports_sent(tmp_path, monkeypatch, capsys):
     out = J.run("2026-11-15", telegram=True, rows_fn=lambda *a: rows)
     assert out["telegram_status"] == "sent"
     assert "Telegram 未送出" not in capsys.readouterr().err
+
+
+def test_tennis_featured_combined_conditions_use_frozen_evidence(monkeypatch):
+    import post_review_sports as S
+    row = {'date': '2026-12-01', 'key': 42, 'hit3': 1, 'p_top3': .8, 'm_top3': .7,
+           'cohorts': ['family:首盤勝出', 'tier:ITF', 'fav:市場熱門（≥50%）', 'gap:舊', 'dq:資料質素 ≥70', 'featured:精選'],
+           'featured': True, 'featured_prob': .4, 'featured_market': .3, 'featured_dq': 40}
+    monkeypatch.setattr(S, 'tennis_rows', lambda *args: [row])
+    rows = J.sports_rows('tennis', '2026-11-30', '2026-12-01')
+    h = dict(H, domain='tennis', cohort=['featured:精選', 'family:首盤勝出', 'tier:ITF', 'fav:市場冷門（<50%）', 'dq:資料質素 <50'])
+    assert J.judge(h, rows)['progress']['n'] == 1
+    assert J.judge(dict(h, cohort=['family:首盤勝出']), rows)['progress']['n'] == 1
+    assert J.judge(dict(h, cohort=['featured:精選', 'fav:市場熱門（≥50%）']), rows)['progress']['n'] == 0
+    row['featured_market'] = row['featured_dq'] = None
+    rows = J.sports_rows('tennis', '2026-11-30', '2026-12-01')
+    assert J.judge(h, rows)['progress']['n'] == 0

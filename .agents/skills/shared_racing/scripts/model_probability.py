@@ -87,12 +87,31 @@ def top3_xy(race: dict, platform: str):
 
 
 def eligible(races: list[dict], platform: str) -> list[dict]:
-    """AU = `au_logloss_ruler.eligible`（乾淨語料起點 2026-08-05）；HKJC 同一套條件但冇起點。"""
-    if platform == "au":
-        return L.eligible(races)
+    """AU = `au_logloss_ruler.eligible`（乾淨語料起點 2026-08-05）再加頭三齊；HKJC 同一套頭三條件但冇起點。
+
+    I376：AU 判決尺只要求「有頭馬兼 ≥3 匹入三甲」，`[1,3,3]` 呢類欠第二名嘅場都收；校準樣本改用同 HKJC
+    一樣嘅 `complete_top_three`（平頭照佢現有規則）。判決尺本身唔郁。"""
     from eval_metrics import complete_top_three
-    out = [r for r in races if complete_top_three([{'horse_no': x.get('n', i), 'placing': x['pos']} for i, x in enumerate(r['rows'], 1)])]
+
+    def top_three_ok(r):
+        return complete_top_three([{'horse_no': x.get('n', i), 'placing': x['pos']} for i, x in enumerate(r['rows'], 1)])
+    if platform == "au":
+        return [r for r in L.eligible(races) if top_three_ok(r)]
+    out = [r for r in races if top_three_ok(r)]
     return sorted(out, key=lambda r: (r["date"], r["meeting"], r["race"]))
+
+
+def ineligible(races: list[dict], platform: str) -> list[dict]:
+    """`eligible` 剔走嘅場次（唯一合資格清單嘅補集）→ [{meeting, date, race, reason}]，俾覆盤核數另列。"""
+    kept = {id(r) for r in eligible(races, platform)}
+    out = []
+    for r in races:
+        if id(r) in kept:
+            continue
+        reason = ("before_clean_since" if platform == "au" and str(r.get("date") or "") < L.CLEAN_SINCE
+                  else "incomplete_top_three")
+        out.append({"meeting": r["meeting"], "date": r["date"], "race": r["race"], "reason": reason})
+    return out
 
 
 def fit_top3(races: list[dict], platform: str):
@@ -364,7 +383,8 @@ def collect_meeting(platform: str, meeting_dir: Path, core=None) -> tuple[list[d
         if len(rows) < 2 or len(rows) != len(actual):
             continue
         from eval_metrics import complete_top_three
-        if platform == "hkjc" and not complete_top_three(list(actual.values())):   # AU 會少 30 場、郁勝率：另外量完先套
+        # AU 唔喺收集度剔（會郁顯示用勝率）；校準樣本由 `eligible` 剔（I376）
+        if platform == "hkjc" and not complete_top_three(list(actual.values())):
             continue
         races.append({"date": date_s, "meeting": meeting_dir.name, "race": int(race_num), "rows": rows,
                       "published_at": created.isoformat() if created else None,

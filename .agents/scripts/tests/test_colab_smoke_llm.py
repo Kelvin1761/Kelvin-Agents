@@ -28,6 +28,8 @@ def test_score_invalid_json_counts_as_wrong():
 def test_smoke_fake_runner_stops_and_records(tmp_path, monkeypatch):
     monkeypatch.setenv('WONGCHOI_CONTROL_STATE_ROOT', str(tmp_path))
     calls = []
+    from test_colab_job import finished
+
     def runner(cmd, **kwargs):
         calls.append(cmd)
         if cmd[1] == 'usage':
@@ -35,7 +37,7 @@ def test_smoke_fake_runner_stops_and_records(tmp_path, monkeypatch):
         if cmd[1] == 'download':
             Path(cmd[-1]).write_text(json.dumps({'load_seconds': 1, 'results': [{'raw': json.dumps(smoke.SAMPLES[0]['answer']), 'answer': smoke.SAMPLES[0]['answer'], 'seconds': 2}]}))
         return Mock(returncode=0, stdout='', stderr='')
-    assert smoke.run('qwen38', 1, runner=runner) == 0
+    assert smoke.run('qwen38', 1, runner=finished(runner)) == 0
     assert any(cmd[1] == 'stop' for cmd in calls)
     record = json.loads((tmp_path / 'colab_llm_smoke.jsonl').read_text())
     assert record['field_accuracy'] == 1 and record['cu_before']['balance'] == 80

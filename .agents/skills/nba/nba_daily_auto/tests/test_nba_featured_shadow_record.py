@@ -236,3 +236,20 @@ def test_stopped_strategy_arms_keep_the_v2_rollback_monitor_fed(tmp_path, monkey
     result = json.loads((tmp_path / 'research/featured_shadow/2026-12-15.results.json').read_text())
     assert set(decision['arms']) == {'v1_shadow'}
     assert set(result['arms']) == {'baseline', 'v1_shadow'}
+
+
+def test_availability_one_arm_failure_does_not_block_other_arms(tmp_path, monkeypatch):
+    import pytest
+    import nba_featured_availability as availability
+    path = tmp_path / 'research/featured_shadow/2026-12-24.json'
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'arms': {'v1_shadow': [{}], 'v2_card': [{}], 'v3_card': [{}]}}))
+    calls = []
+    def check(*args, filename, **kwargs):
+        calls.append(filename)
+        if 'v1_shadow' in filename:
+            raise PermissionError('denied')
+    monkeypatch.setattr(availability, 'check', check)
+    with pytest.raises(OSError, match='v1_shadow'):
+        shadow.check_availability('2026-12-24', tmp_path, tmp_path, set(), datetime.now(timezone.utc))
+    assert calls == [shadow.availability_file(a) for a in ('v1_shadow', 'v2_card', 'v3_card')]

@@ -728,3 +728,291 @@ def test_identity_failure_cleared_when_same_race_retry_succeeds(tmp_path, monkey
         assert fetcher.identity_missed
         fetcher._write_odds_sidecar(RACE, good)
     assert not fetcher.identity_missed
+
+
+# ---- I395：API 當日有其他澳洲場次但冇呢個馬場 = 身份配唔到；API 全日冇場次／馬場有列但冇價 = 未開盤 ----
+def test_i395_venue_absent_from_populated_api_is_identity_miss(tmp_path, monkeypatch):
+    from au_horse_meetings import race_page_plan
+    sys.path.insert(0, str(HERE / 'au_daily_auto'))
+    from odds_quality import split_unopened_markets
+    logs = []
+    # API 當日只有 Wyong、Kyneton；頁面／時間表係 Esperance Bay／Esperance
+    fetcher, plan, html = _named_case('Esperance Bay', 'Wyong', 'Esperance', 'esperance_bay')
+    fetcher.log = logs.append
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+        key, reason = fetcher._api_identity_miss
+        assert key == '2026-11-17|Esperance|R1'
+        assert 'Kyneton、Wyong' in reason and '核實別名' in reason      # 列出 API 當日場名畀人核實
+        assert not any('RacecardWithContext' in c for c in fetcher.api_session.calls)  # 唔自動猜別名攞價
+        fetcher._write_odds_sidecar(RACE, html)
+    assert fetcher.identity_missed == ['2026-11-17|Esperance|R1']
+    assert any('場名身份配唔到' in line and '唔係未開盤' in line for line in logs)
+    horses = lambda win, place, count: [{'market_win_odds': win, 'market_place_odds': place} for _ in range(count)]
+    payload = {'meetings': [{'region': 'AU', 'date': '2026-11-17', 'venue': venue}
+                            for venue in ('Esperance', 'Wyong')],
+               'races': {f'2026-11-17|{venue}': {'races_by_analyst': {'auto': [
+                   {'race_number': 1, 'horses': runners}]}} for venue, runners in
+                   [('Esperance', horses(None, None, 2)), ('Wyong', horses(3, 1.5, 5))]}}
+    issues, unopened = split_unopened_markets(payload, identity_missed=fetcher.identity_missed)
+    assert not unopened
+    assert any('Esperance: Sportsbet 場名身份配唔到' in issue for issue in issues)
+
+
+def test_i395_empty_api_day_stays_unopened():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Esperance Bay', 'Esperance Bay', 'Esperance', 'esperance_bay')
+    fetcher.api_session.api['AllRacing/2026-11-17'] = {}
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss is None
+
+
+def test_i395_listed_venue_without_this_race_stays_unopened():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Scone', 'Scone', 'scone')
+    scone = fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][0]
+    scone['events'] = [e for e in scone['events'] if e['raceNumber'] != 1]
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss is None
+
+
+def test_i395_retry_matching_card_without_prices_clears_identity_miss(tmp_path, monkeypatch):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Wyong', 'Scone', 'scone')
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+        assert fetcher.identity_missed
+        fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][0]['name'] = 'Scone'
+        fetcher._allracing.clear()
+        fetcher.api_session.api['Events/111/RacecardWithContext']['racecardEvent']['markets'] = []
+        fetcher._write_odds_sidecar(RACE, html)
+        assert not fetcher.identity_missed
+
+
+def test_i395_other_day_meetings_do_not_prove_today_identity_miss():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Wyong', 'Scone', 'scone')
+    for meeting in fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings']:
+        for event in meeting['events']:
+            event['startTime'] += 86400
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss is None
+
+
+@pytest.mark.parametrize('failure', ['http', 'contradictory_card', 'missing_card'])
+def test_i395_retry_unverified_card_clears_absence_but_preserves_conflict(tmp_path, monkeypatch, failure):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Wyong', 'Scone', 'scone')
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+        fetcher._identity_missed['conflict'] = '2026-11-17|Scone|R9'
+        fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][0]['name'] = 'Scone'
+        fetcher._allracing.clear()
+        if failure == 'http':
+            original_get = fetcher.api_session.get
+            monkeypatch.setattr(fetcher.api_session, 'get', lambda url, timeout=None:
+                                Resp(503) if 'RacecardWithContext' in url else original_get(url, timeout))
+        elif failure == 'contradictory_card':
+            fetcher.api_session.api['Events/111/RacecardWithContext']['racecardEvent']['id'] = 999
+        else:
+            fetcher.api_session.api['Events/111/RacecardWithContext'] = {}
+        fetcher._write_odds_sidecar(RACE, html)
+        assert fetcher.identity_missed == ['2026-11-17|Scone|R9']
+
+
+def test_i395_expired_cache_listed_race_card_503_clears_other_races(tmp_path, monkeypatch):
+    import copy
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Wyong', 'Scone', 'scone')
+    plan['races'] = ['3475113', '3475114']
+    now = [1000.0]
+    monkeypatch.setattr(H.time, 'time', lambda: now[0])
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+        assert fetcher.identity_missed == ['2026-11-17|Scone|R1']
+        fresh = copy.deepcopy(fetcher.api_session.api['AllRacing/2026-11-17'])
+        meeting = fresh['dates'][0]['sections'][0]['meetings'][0]
+        meeting['name'] = 'Scone'
+        meeting['events'][0]['raceNumber'] = 2
+        fetcher.api_session.api['AllRacing/2026-11-17'] = fresh
+        original_get = fetcher.api_session.get
+        monkeypatch.setattr(fetcher.api_session, 'get', lambda url, timeout=None:
+                            Resp(503) if 'RacecardWithContext' in url else original_get(url, timeout))
+        now[0] += 300
+        fetcher._write_odds_sidecar(RACE.replace('3475113', '3475114'), html.replace('Race 1', 'Race 2'))
+        assert not fetcher.identity_missed
+
+@pytest.mark.parametrize('title,api_name,plan_venue,slug,missing_race', [
+    ('Beaumont', 'Newcastle', 'Newcastle', 'beaumont', False),
+    ('Scone', 'Scone', 'Scone', 'scone', True),
+])
+def test_i395_retry_listed_without_market_or_race_clears_absence(tmp_path, monkeypatch, title, api_name, plan_venue, slug, missing_race):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case(title, 'Wyong', plan_venue, slug)
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+        assert fetcher.identity_missed
+        meeting = fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][0]
+        meeting['name'] = api_name
+        if missing_race:
+            meeting['events'] = [event for event in meeting['events'] if event['raceNumber'] != 1]
+        else:
+            fetcher.api_session.api['Events/111/RacecardWithContext']['racecardEvent']['markets'] = []
+        fetcher._allracing.clear()
+        fetcher._write_odds_sidecar(RACE, html)
+        assert not fetcher.identity_missed
+
+
+def test_i395_empty_events_listed_venue_is_not_absent():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Scone', 'Scone', 'scone')
+    fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][0]['events'] = []
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss is None
+
+
+def test_i395_malformed_other_event_does_not_block_valid_odds():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Scone', 'Scone', 'scone')
+    fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][1]['events'] = [None]
+    with race_page_plan('2026-11-17', plan):
+        odds, _ = fetcher.api_odds(RACE, html)
+    assert odds
+
+
+def test_i395_listed_retry_keeps_existing_runner_identity_conflict(tmp_path, monkeypatch):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Beaumont', 'Newcastle', 'Newcastle', 'beaumont',
+                                     ('First Horse', 'Wrong Horse'))
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+        assert fetcher.identity_missed
+        fetcher.api_session.api['Events/111/RacecardWithContext']['racecardEvent']['markets'] = []
+        fetcher._write_odds_sidecar(RACE, html)
+        assert fetcher.identity_missed == ['2026-11-17|Newcastle|R1']
+
+
+def test_i395_expired_cache_clears_same_venue_across_races(tmp_path, monkeypatch):
+    import copy
+    from au_horse_meetings import race_page_plan
+    sys.path.insert(0, str(HERE / 'au_daily_auto'))
+    from odds_quality import split_unopened_markets
+    fetcher, plan, html = _named_case('Scone', 'Wyong', 'Scone', 'scone')
+    plan['races'] = ['3475113', '3475114', '3475115']
+    now = [1000.0]
+    monkeypatch.setattr(H.time, 'time', lambda: now[0])
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    url2 = RACE.replace('3475113', '3475114')
+    url3 = RACE.replace('3475113', '3475115')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+        now[0] += 25
+        fetcher._write_odds_sidecar(url2, html.replace('Race 1', 'Race 2'))
+        assert len(fetcher.identity_missed) == 2
+        # 保留另一日及逐場名單矛盾，唔可以一併清除。
+        fetcher._venue_absent['other-day'] = '2026-11-18|Scone|R1'
+        fetcher._identity_missed['conflict'] = '2026-11-17|Scone|R9'
+        fresh = copy.deepcopy(fetcher.api_session.api['AllRacing/2026-11-17'])
+        fresh['dates'][0]['sections'][0]['meetings'][0]['name'] = 'Scone'
+        fetcher.api_session.api['AllRacing/2026-11-17'] = fresh
+        now[0] += 275
+        fetcher._write_odds_sidecar(url3, html.replace('Race 1', 'Race 3'))
+        assert set(fetcher.identity_missed) == {'2026-11-18|Scone|R1', '2026-11-17|Scone|R9'}
+        fetcher._identity_missed.clear()
+        horses = lambda win: [{'market_win_odds': win, 'market_place_odds': win} for _ in range(5)]
+        payload = {'meetings': [{'region': 'AU', 'date': '2026-11-17', 'venue': v} for v in ('Scone', 'Wyong')],
+                   'races': {f'2026-11-17|{v}': {'races_by_analyst': {'auto': [
+                       {'race_number': 1, 'horses': horses(price)}]}} for v, price in [('Scone', None), ('Wyong', 3)]}}
+        issues, unopened = split_unopened_markets(payload, identity_missed=fetcher.identity_missed)
+        assert not issues and unopened
+        fetcher._write_odds_sidecar(url3, html.replace('Race 1', 'Race 3'))
+        assert fetcher.identity_missed == ['2026-11-18|Scone|R1']
+
+
+def test_i395_malformed_events_on_other_meeting_preserves_valid_odds():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Scone', 'Scone', 'scone')
+    fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][1]['events'] = 1
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html)[0]
+
+
+def test_i395_matching_venue_with_unreadable_times_is_not_absent():
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Scone', 'Scone', 'Scone', 'scone')
+    fetcher.api_session.api['AllRacing/2026-11-17']['dates'][0]['sections'][0]['meetings'][0]['events'] = [{'raceNumber': 1}]
+    with race_page_plan('2026-11-17', plan):
+        assert fetcher.api_odds(RACE, html) == ({}, None)
+    assert fetcher._api_identity_miss is None
+
+@pytest.mark.parametrize('listed_name,events,clears', [
+    ('Scone', [{'id': 112, 'raceNumber': 2, 'startTime': START}], True),
+    ('Scone', [], True),
+    ('Scone', 1, False),
+    ('Scone', [{'id': 112, 'raceNumber': 2, 'startTime': START + 86400}], False),
+    ('Murray Bdge', [], True),
+])
+def test_i395_refresh_other_venue_reconciles_absences(tmp_path, monkeypatch, listed_name, events, clears):
+    import copy
+    from au_horse_meetings import race_page_plan
+    sys.path.insert(0, str(HERE / 'au_daily_auto'))
+    from odds_quality import split_unopened_markets
+    fetcher, plan, html = _named_case('Scone', 'Wyong', 'Scone', 'scone')
+    now = [1000.0]
+    monkeypatch.setattr(H.time, 'time', lambda: now[0])
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+    absent = 'Murray Bridge' if listed_name == 'Murray Bdge' else 'Scone'
+    fetcher._venue_absent = {'a': f'2026-11-17|{absent}|R1', 'b': f'2026-11-17|{absent}|R2',
+                             'other-day': f'2026-11-18|{absent}|R1'}
+    fetcher._identity_missed['conflict'] = f'2026-11-17|{absent}|R9'
+    fresh = copy.deepcopy(ALLRACING)
+    fresh['dates'][0]['sections'][0]['meetings'][0] = {
+        'name': listed_name, 'regionName': 'Australia', 'events': events}
+    fetcher.api_session.api['AllRacing/2026-11-17'] = fresh
+    other_plan = dict(plan, venue='Kyneton', slug='kyneton')
+    now[0] += 300
+    with race_page_plan('2026-11-17', other_plan):
+        fetcher._write_odds_sidecar(RACE, '<title>Kyneton Race 1</title>')
+        fetcher._write_odds_sidecar(RACE, '<title>Kyneton Race 1</title>')
+    assert (f'2026-11-17|{absent}|R1' not in fetcher.identity_missed) is clears
+    assert f'2026-11-18|{absent}|R1' in fetcher.identity_missed
+    assert f'2026-11-17|{absent}|R9' in fetcher.identity_missed
+    fetcher._identity_missed.clear()
+    horses = lambda price: [{'market_win_odds': price, 'market_place_odds': price} for _ in range(5)]
+    payload = {'meetings': [{'region': 'AU', 'date': '2026-11-17', 'venue': v} for v in (absent, 'Kyneton')],
+               'races': {f'2026-11-17|{v}': {'races_by_analyst': {'auto': [
+                   {'race_number': 1, 'horses': horses(price)}]}} for v, price in [(absent, None), ('Kyneton', 3)]}}
+    issues, unopened = split_unopened_markets(payload, identity_missed=fetcher.identity_missed)
+    assert bool(unopened) is clears
+    assert bool(issues) is not clears
+
+@pytest.mark.parametrize('other_first', [False, True])
+def test_i395_unverified_page_name_survives_other_meeting_and_races(tmp_path, monkeypatch, other_first):
+    from au_horse_meetings import race_page_plan
+    fetcher, plan, html = _named_case('Kensington', 'Randwick-Kensington', 'Randwick-Kensington', 'kensington')
+    plan['races'] = ['3475113', '3475114']
+    monkeypatch.setattr(H, 'odds_sidecar_path', lambda _url: tmp_path / 'odds.json')
+    other = dict(plan, venue='Kyneton', slug='kyneton')
+    def grab_other():
+        with race_page_plan('2026-11-17', other):
+            fetcher._write_odds_sidecar(RACE, '<title>Kyneton Race 1</title>')
+    if other_first:
+        grab_other()
+    with race_page_plan('2026-11-17', plan):
+        fetcher._write_odds_sidecar(RACE, html)
+        fetcher._write_odds_sidecar(RACE.replace('3475113', '3475114'), html.replace('Race 1', 'Race 2'))
+    if not other_first:
+        grab_other()
+    assert set(fetcher.identity_missed) >= {'2026-11-17|Randwick-Kensington|R1', '2026-11-17|Randwick-Kensington|R2'}

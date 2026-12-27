@@ -17,6 +17,30 @@ sys.path.insert(0, str(HERE.parent))
 import hkjc_daily_schedule as schedule  # noqa: E402
 
 
+def test_stats_rebuild_after_reflector_already_synced(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(schedule.RESULTS_DB_SCRIPTS))
+    import hkjc_results_db as db
+    root = tmp_path / 'db'
+    target = root / 'hkjc results 2026 27' / '2026-12-26' / 'full_day_results.json'
+    target.parent.mkdir(parents=True)
+    target.write_text('{"1": {}}')
+    monkeypatch.setattr(db, 'get_results_database_root', lambda: root)
+    monkeypatch.setattr(db, 'sync_meeting_results', lambda _: {'status': 'already_present', 'copied': 0})
+    calls = []
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (calls.append(1) or 0, ''))
+    monkeypatch.setattr(schedule, 'mirror_results_database', lambda _: {})
+    schedule.store_meeting_results(tmp_path)
+    assert calls == [1]
+    schedule.store_meeting_results(tmp_path)
+    assert calls == [1]
+    target.write_text('{"1": {}, "2": {}}')
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (calls.append(1) or 1, 'failed'))
+    assert schedule.store_meeting_results(tmp_path)['stats']['exit'] == 1
+    monkeypatch.setattr(schedule, 'run_cmd', lambda *a, **k: (calls.append(1) or 0, ''))
+    schedule.store_meeting_results(tmp_path)
+    assert calls == [1, 1, 1]
+
+
 def test_health_status_distinguishes_evidence_from_policy_neutral(tmp_path: Path) -> None:
     report = {
         "platform": "hkjc",

@@ -130,6 +130,8 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in without_place_result))
         assert freshness._hkjc_benter_place_health(tmp_path, date(2026, 12, 16))[0] == 'bad'
         ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records))
+    if scenario == 'normal':
+        _late_evidence_keeps_frozen_verdict(tmp_path, ledger, records, snap)
     before_forward = forward.evaluate(tmp_path, minimum=1)
     before_health = freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16))
     if scenario == 'recovered':
@@ -139,6 +141,82 @@ def test_full_day_and_win_isolation(tmp_path, monkeypatch, scenario, expected):
     ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in records if not r['kind'].startswith('place_')))
     assert forward.evaluate(tmp_path, minimum=1) == before_forward
     assert freshness._hkjc_benter_win_health(tmp_path, date(2026, 12, 16)) == before_health
+
+
+def _late_evidence_keeps_frozen_verdict(root, ledger, records, snap):
+    """第九輪 3-forward 第 8 項：截點後壞資料只報警；原證據損毀先撤回；撤回咗唔自動復判。"""
+    import dataclasses
+    import hkjc_forward_tracker as tracker
+    from wongchoi_paths import SnapshotArchiveOffline
+    import wongchoi_paths
+    test = dataclasses.replace(next(t for t in tracker.FORWARD_TESTS if t.key == 'benter_place'), minimum=1, since='')
+    state, sent = {}, []
+
+    def judge():
+        tracker._judge_benter_place(test, state, root, lambda: 'now', lambda m: sent.append(m) or True, None)
+        return state['judged'].get(test.key)
+
+    def write(extra, tail=''):
+        ledger.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in [*records, *extra]) + tail)
+    first = judge()
+    assert first['verdict'] == 'FAIL' and not sent
+    extra_seal = dict(next(r for r in records if r['kind'] == 'place_seal'), race=2, model_version='later')
+    write([extra_seal])
+    assert judge() == first and not state['benter_place_revoked']
+    same_day = [dict(r, race=2) for r in records if r['kind'] in ('place_seal', 'place_result')]
+    from unittest.mock import patch
+    verify = place.verify_settlement
+    def verify_later(root, seal, result):
+        if seal['race'] == 2:
+            raise OSError('補場讀取失敗')
+        return verify(root, seal, result)
+    write(same_day)
+    with patch.object(place, 'verify_settlement', side_effect=verify_later):
+        assert judge() == first and '判決後新資料異常' in state['benter_progress'][test.key]['late_issue']
+    conflict = dict(same_day[1], kind='place_settle_error')
+    write([*same_day, conflict])
+    assert judge() == first and not state['benter_place_revoked']
+    assert '判決後新資料異常' in state['benter_progress'][test.key]['late_issue']
+    write([])
+    assert judge() == first and not state['benter_place_alerts']
+    sent.clear()
+    write([])
+    path = Path(__file__).resolve().parents[5] / 'docs/experiments/patches/hkjc_benter_place_ci/recompute.py'
+    spec = importlib.util.spec_from_file_location('hkjc_place_ci', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    tool.SINCE = ''
+    before = ledger.read_bytes()
+    assert tool.verified_days(root)[1] == {'2026-12-16': [0]} and ledger.read_bytes() == before
+    late = [dict(r, date='2026-12-20', snapshot_sha256='0' * 64) if r['kind'] == 'place_seal' else dict(r, date='2026-12-20')
+            for r in records if r['kind'] in ('place_seal', 'place_result')]
+    write(late)
+    assert judge() == first and judge() == first
+    assert len(sent) == 1 and '判決保留' in sent[0] and not state['benter_place_revoked']
+    assert '判決後新資料異常' in tracker.progress(test, root=root, ledger={}, state={tracker.STATE_KEY: state})['note']
+    write([{'kind': 'place_result', 'arm': 'hkjc_pla_t10', 'date': '2026-12-20', 'venue': [], 'race': 1}])
+    assert judge() == first and not state['benter_place_revoked']
+    write([], '{"kind": "place_se')   # 寫到一半斷電嘅新行
+    assert judge() == first
+    assert state['benter_place_alerts']
+    write([{'kind': 'place_seal', 'arm': 'hkjc_pla_t10', 'date': []}])
+    assert judge() == first and state['benter_place_alerts']
+    write([])
+    assert judge() == first and not state['benter_place_alerts']
+
+    real = wongchoi_paths.prediction_snapshot_dir
+    wongchoi_paths.prediction_snapshot_dir = lambda *a, **k: (_ for _ in ()).throw(SnapshotArchiveOffline('x'))
+    try:
+        assert judge() == first and '外置碟' in sent[-1]
+    finally:
+        wongchoi_paths.prediction_snapshot_dir = real
+
+    manifest = snap / 'manifest.json'
+    original = manifest.read_bytes()
+    manifest.write_bytes(original + b' ')
+    assert judge() is None and state['benter_place_revoked'][test.key] == first and '判決已撤回' in sent[-1]
+    manifest.write_bytes(original)
+    assert judge() is None and state['benter_progress'][test.key]['error'] == 'evidence_missing'
 
 
 @pytest.mark.parametrize('change,valid', [(None, True), ('sealed', False), ('pos', False), ('time', False),
@@ -268,3 +346,19 @@ def test_unconfirmed_result_is_not_settled_by_either_arm(tmp_path, monkeypatch):
     (meeting / '全日賽果.json').write_text(json.dumps({'1': race}))
     m.run_for_meeting(meeting, data_root=tmp_path)
     assert {r['kind'] for r in m._read_records(output)} == {'seal', 'place_seal', 'settle_error', 'place_settle_error'}
+
+
+def test_recheck_offline_does_not_hide_same_day_corruption(tmp_path, monkeypatch):
+    import hkjc_benter_place_forward as forward_place
+    day = '2026-12-20'
+    saved = {day: ['offline_hash', 'damaged_hash']}
+    def evaluate(root, since, minimum, include, frozen_evidence=None):
+        if include(day):
+            return {'evidence': {}, 'offline_days': [day], 'error': 'settle_error',
+                    'rejected_evidence': [{'date': day, 'offline': True, 'evidence_hash': 'offline_hash'},
+                                          {'date': day, 'offline': False, 'evidence_hash': 'damaged_hash'}]}
+        return {'evidence': {}, 'rejected_evidence': []}
+    monkeypatch.setattr(forward_place, 'evaluate', evaluate)
+    result, offline, _ = forward_place.recheck(tmp_path, saved, day, 1)
+    assert result.get('error') == 'settle_error'
+    assert not offline

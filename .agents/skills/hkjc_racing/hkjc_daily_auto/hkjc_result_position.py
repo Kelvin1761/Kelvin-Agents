@@ -1,10 +1,21 @@
 """Official HKJC finishing positions, including Chinese dead heats."""
 import re
+import sys
+from pathlib import Path
+
+_reflector = Path(__file__).resolve().parents[1] / "hkjc_reflector" / "scripts"
+if str(_reflector) not in sys.path:
+    sys.path.insert(0, str(_reflector))
+from pit_sources import strict_venue_key
 
 
 def result_position(pos):
     match = re.fullmatch(r"(\d+)(?:\s+平頭馬|\s*DH)?", str(pos or "").strip(), re.IGNORECASE)
     return int(match.group(1)) if match and int(match.group(1)) >= 1 else None
+
+
+def is_dead_heat(pos):
+    return result_position(pos) is not None and bool(re.search(r'(?:平頭馬|DH)$', str(pos).strip(), re.I))
 
 
 def normalize_horse_name(name):
@@ -38,14 +49,15 @@ def is_confirmed_race(race, day, venue, number):
     """
     try:
         if (not isinstance(race, dict) or race.get('provisional', False) is not False
-                or race['racedate'] != day or race['venue'] != venue
+                or race['racedate'] != day or strict_venue_key(venue) not in {'沙田', '跑馬地'}
+                or strict_venue_key(race['venue']) != strict_venue_key(venue)
                 or type(race['race_no']) is not int or str(race['race_no']) != str(number) or not isinstance(race['results'], list)):
             return False
         ranks = {}
         for row in race['results']:
             rank = result_position(row.get('pos'))
             if rank is not None:
-                ranks.setdefault(rank, []).append(str(row['pos']).strip().endswith('平頭馬'))
+                ranks.setdefault(rank, []).append(is_dead_heat(row['pos']))
         expected = 1
         for rank, flags in sorted(ranks.items()):
             if rank != expected or any(flag != (len(flags) > 1) for flag in flags):

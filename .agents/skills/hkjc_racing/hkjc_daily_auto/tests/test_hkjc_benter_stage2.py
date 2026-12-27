@@ -318,6 +318,45 @@ def test_full_field_required(tmp_path, monkeypatch, change):
     assert [x['kind'] for x in m._read_records(tmp_path / 'HKJC_Benter_Stage2.jsonl')] == ['seal', 'settle_error']
 
 
+def test_rerun_after_results_superseded_adds_no_ledger_rows(tmp_path, monkeypatch):
+    """補抓更齊取代正式檔（舊名改正式名、加咗一場冇封印嘅場次）：已結算事件 key 已存在，重跑兩次都唔加行。"""
+    db_path = path.parents[1] / 'hkjc_reflector' / 'scripts' / 'hkjc_results_db.py'
+    db_spec = importlib.util.spec_from_file_location('_hkjc_results_db_benter', db_path)
+    db = importlib.util.module_from_spec(db_spec)
+    db_spec.loader.exec_module(db)
+    import hashlib
+    meeting = _integration_meeting(tmp_path, monkeypatch, '甲')
+    original = meeting / '全日賽果.json'
+    payload = json.loads(original.read_text())
+    payload['1']['results'].append({'horse_no': '3', 'horse_name': '丙', 'pos': '3'})
+    original.write_text(json.dumps(payload))
+    snap = meeting / 'Prediction_Snapshots' / 'one'
+    logic_path = snap / 'Race_1_Logic.json'
+    logic = json.loads(logic_path.read_text())
+    logic['horses']['3'] = {'horse_name': '丙', 'python_auto': {'ability_score_raw': 3, 'scoring_contract_id': 'v1'}}
+    logic_path.write_text(json.dumps(logic))
+    manifest_path = snap / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text())
+    next(item for item in manifest['files'] if item['name'] == logic_path.name)['sha256'] = hashlib.sha256(logic_path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    odds_path = meeting / 'HKJC_Odds_History.json'
+    odds = json.loads(odds_path.read_text())
+    odds['snapshots'][0]['races']['1']['runners']['3'] = {'win': 5}
+    odds_path.write_text(json.dumps(odds))
+    monkeypatch.setattr(m, 'model_probabilities', lambda *a: {'1': .4, '2': .4, '3': .2})
+    assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 1
+    ledger = tmp_path / 'HKJC_Benter_Stage2.jsonl'
+    before = ledger.read_bytes()
+    extra = {'2': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 2, 'results': [
+        {'horse_no': str(n), 'horse_name': f'馬{n}', 'pos': str(n)} for n in (1, 2, 3)]}}
+    target = meeting / f'{meeting.name}_全日賽果.json'
+    assert db.install_results(target, extra)
+    assert [p.name for p in meeting.glob('*全日賽果.json')] == [target.name]
+    for _ in range(2):
+        assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 0
+    assert ledger.read_bytes() == before
+
+
 def test_normalized_name_settles(tmp_path, monkeypatch):
     meeting = _integration_meeting(tmp_path, monkeypatch, ' 甲 (J123) ')
     assert m.run_for_meeting(meeting, data_root=tmp_path)['settled'] == 1
@@ -684,6 +723,20 @@ def _dead_heat_rows(second='1 平頭馬'):
     return {'1': {'racedate': '2026-12-16', 'venue': 'HappyValley', 'race_no': 1,
                   'results': [{'horse_no': '1', 'horse_name': '甲', 'pos': '1 平頭馬'},
                               {'horse_no': '2', 'horse_name': '乙', 'pos': second}]}}
+
+
+def test_english_dead_heat_and_incomplete_marker():
+    from hkjc_result_position import is_confirmed_race
+    race = _dead_heat_rows('1DH')['1']
+    race['results'][0]['pos'] = '1DH'
+    assert is_confirmed_race(race, '2026-12-16', 'HappyValley', 1)
+    normalized = m.official_rows(race, ['甲', '乙'])
+    with pytest.raises(m.DeadHeatWinner):
+        m.match_result({'1': '甲', '2': '乙'}, normalized)
+    race['results'][1]['pos'] = '2'
+    assert not is_confirmed_race(race, '2026-12-16', 'HappyValley', 1)
+    with pytest.raises(ValueError):
+        m.match_result({'1': '甲', '2': '乙'}, m.official_rows(race, ['甲', '乙']))
 
 
 def test_official_dead_heat_is_excluded_not_an_error(tmp_path, monkeypatch):

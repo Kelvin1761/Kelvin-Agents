@@ -176,7 +176,8 @@ def market_check(rows):
 def evaluate(member, rows, family_size):
     domain, atoms, direction = member
     target = set(atoms)
-    xs = [r for r in rows if target <= set(mechanism_key(domain, list(r.get('cohorts') or []), direction)[1])]
+    xs = [r for r in rows if judge.cohort_row_allowed(r, target)
+          and target <= set(mechanism_key(domain, list(r.get('cohorts') or []), direction)[1])]
     groups = defaultdict(list)
     invalid = False
     for r in xs:

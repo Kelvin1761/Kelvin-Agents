@@ -28,5 +28,7 @@ class AUAdapter(ManifestCommandAdapter):
             identity.target_date.isoformat(),
             "--json",
         ]
+        if request.metadata.get("date_inferred") is True:
+            command.append("--scheduled-date")
         command.extend(str(item) for item in request.metadata.get("scheduler_args", ()))
         return command

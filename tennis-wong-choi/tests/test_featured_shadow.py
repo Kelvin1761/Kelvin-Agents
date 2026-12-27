@@ -19,6 +19,9 @@ def conn():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.execute("CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, result_status TEXT, actual_value REAL)")
+    c.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id INTEGER, player_b_id INTEGER)")
+    c.execute("CREATE TABLE match_results (id INTEGER PRIMARY KEY, match_id INTEGER, winner_player_id INTEGER, "
+              "source_provider TEXT, score_json TEXT, created_at TEXT)")
     return c
 
 
@@ -60,7 +63,7 @@ def test_milestone_sends_once_per_arm(tmp_path, monkeypatch, conn):
     from contextlib import contextmanager
 
     S.record(conn, "2026-11-07", "21:00", NOW, candidates=[cand(1, 1, 0.2)])
-    rows = [{"match_date": "2026-11-07", "result_status": "WON", "unit_profit": 1.0}] * 250
+    rows = [{"prop_id": i, "match_date": "2026-11-07", "result_status": "WON", "unit_profit": 1.0} for i in range(250)]
 
     @contextmanager
     def fake_conn():
@@ -117,7 +120,7 @@ def test_max_disagree20_reaches_milestone(tmp_path, monkeypatch, conn):
     import tennis_wc.store.db as db
     from contextlib import contextmanager
 
-    rows = [{"match_date": "2026-11-07", "result_status": "WON", "unit_profit": 1.0}] * 250
+    rows = [{"prop_id": i, "match_date": "2026-11-07", "result_status": "WON", "unit_profit": 1.0} for i in range(250)]
 
     @contextmanager
     def fake_conn():
@@ -229,14 +232,22 @@ def test_cap_board_uses_300_and_frozen_revert_verdict(tmp_path, monkeypatch, con
     monkeypatch.setattr(db, 'get_connection', fake_conn)
     monkeypatch.setattr(S, 'picks_with_results', lambda *a, **kw: [])
     monkeypatch.setattr(SF, 'picks_with_results', lambda *a: [])
-    (tmp_path / T.FORWARD_STATE).write_text(json.dumps({'no_odds_cap:300': {'verdict': '建議撤回 cap3（等 Kelvin）'}}))
-    T.publish_forward_board(tmp_path)
-    rows = json.loads((tmp_path / 'board' / 'tennis.json').read_text())['tests']
-    row = next(r for r in rows if r['key'] == 'shadow_no_odds_cap')
-    assert (row['minimum'], row['status'], row['verdict']) == (300, 'decided', '建議撤回 cap3（等 Kelvin）')
+    def row(item):
+        (tmp_path / T.FORWARD_STATE).write_text(json.dumps({'no_odds_cap:300': item}))
+        T.publish_forward_board(tmp_path)
+        rows = json.loads((tmp_path / 'board' / 'tennis.json').read_text())['tests']
+        return next(r for r in rows if r['key'] == 'shadow_no_odds_cap')
+    full = {'verdict': '建議撤回 cap3（等 Kelvin）', 'settled': 300, 'message': 'm',
+            'comparison': {'live_settled': 300, 'ci_low': -2.0, 'ci_high': -1.0}}
+    got = row(full)
+    assert (got['minimum'], got['status'], got['verdict'], got['count']) == (300, 'decided', '建議撤回 cap3（等 Kelvin）', 300)
+    # 舊格式（得 verdict）／同 CI 唔吻合：唔顯示判決
+    for bad in ({'verdict': '建議撤回 cap3（等 Kelvin）'}, {**full, 'verdict': '保留'}):
+        got = row(bad)
+        assert got['status'] == 'error' and not got.get('verdict') and '凍結判決' in got['note']
 
 
-def test_cap_send_failure_is_logged_and_not_retried(tmp_path, monkeypatch, conn, caplog):
+def test_cap_send_failure_retries_the_frozen_message(tmp_path, monkeypatch, conn, caplog):
     monkeypatch.delenv("WC_TELEGRAM_DISABLE", raising=False)
     from contextlib import contextmanager
     import tennis_wc.publish.telegram as T
@@ -250,13 +261,18 @@ def test_cap_send_failure_is_logged_and_not_retried(tmp_path, monkeypatch, conn,
     monkeypatch.setattr(S, 'picks_with_results', lambda *a, **kw: [])
     sent = []
     def fail(*args, **kwargs):
-        assert 'no_odds_cap:300' in json.loads((tmp_path / T.FORWARD_STATE).read_text())
-        sent.append(1)
-        return False
+        item = json.loads((tmp_path / T.FORWARD_STATE).read_text())['no_odds_cap:300']
+        assert item['notification_pending'] and 'sent_at' not in item
+        sent.append(args[0])
+        return len(sent) > 1
     monkeypatch.setattr(T, 'notify', fail)
     T.shadow_forward_milestones(tmp_path)
-    T.shadow_forward_milestones(tmp_path)
-    assert len(sent) == 1
+    monkeypatch.setattr(F, 'gate_comparison', lambda *a, **kw: {'verdict': 'UNDECIDED', 'ci_low': -1, 'ci_high': 1, 'live_settled': 350, 'days': 12})
+    for _ in range(2):
+        T.shadow_forward_milestones(tmp_path)
+    item = json.loads((tmp_path / T.FORWARD_STATE).read_text())['no_odds_cap:300']
+    assert len(sent) == 2 and sent[0] == sent[1]
+    assert item['verdict'].startswith('建議撤回') and item['settled'] == 300 and item['sent_at']
     assert 'no_odds_cap' in caplog.text
 
 
@@ -532,3 +548,271 @@ def test_cross_date_unique_conflicts_are_not_reported_as_added(conn, monkeypatch
     assert all(r["prop_id"] == 4 for rows in new.values() for r in rows)
     assert F.record(conn, "2026-11-08", "09:00", NOW) == []
     assert all(not rows for rows in S.record(conn, "2026-11-08", "09:00", NOW, candidates=next_pool).values())
+
+
+def test_shadow_verdict_frozen_at_first_milestone(tmp_path, monkeypatch, conn):
+    """第九輪 3-forward 第 5 項：通知失敗之後再結算嘅注，唔准改 250／600 嘅判決。"""
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.select.sharp_forward as SF
+    import tennis_wc.store.db as db
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+    def rows(wins, total):
+        return [{"prop_id": i, "match_date": "2026-11-07", "result_status": "WON" if i < wins else "LOST",
+                 "unit_profit": 1.0 if i < wins else -1.0} for i in range(total)]
+    now = {"rows": rows(105, 250), "ok": False}
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    monkeypatch.setattr(S, "picks_with_results", lambda c, arm, **kw: now["rows"] if arm == "cap3" else [])
+    monkeypatch.setattr(F, "picks_with_results", lambda *a, **kw: [])
+    monkeypatch.setattr(SF, "picks_with_results", lambda c: [])
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda message, audience: sent.append(message) or now["ok"])
+
+    def board():
+        T.publish_forward_board(tmp_path)
+        tests = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
+        return next(t for t in tests if t["key"] == "shadow_cap3")
+
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] == "REJECT"
+    now.update(rows=rows(115, 260), ok=True)
+    assert F.forward_verdict(F.performance(now["rows"])) == "CONTINUE_TO_600"
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] == "REJECT"
+    assert len(sent) == 2 and sent[0] == sent[1] and T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    state = json.loads((tmp_path / T.FORWARD_STATE).read_text())["cap3:250"]
+    assert state["settled"] == len(state["sample"]) == 250 and state["performance"]["roi"] == pytest.approx(-.16)
+    shown = board()   # 終判凍結：只用凍結內容，唔再讀最新帳
+    assert (shown["verdict"], shown["status"], shown["count"]) == ("REJECT", "stop", 250)
+    assert shown["roi"] == pytest.approx(-.16) and "260" not in shown["note"]
+
+    now["rows"] = rows(455, 600)
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    now["rows"] = rows(420, 750)
+    assert F.forward_verdict(F.performance(now["rows"])) == "ELIGIBLE_FOR_RELEASE_REVIEW"
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    assert board()["verdict"] == "REJECT" and board()["roi"] == pytest.approx(-.16)
+    assert "cap3:600" not in json.loads((tmp_path / T.FORWARD_STATE).read_text())
+
+    # 舊 state 冇樣本同訊息：唔重發、唔重判、唔改 state；總板顯示「舊格式，未能重驗」，唔當判決。
+    legacy = {"cap3:600": {"verdict": "NOT_PROVEN", "settled": 601, "sent_at": "x"}}
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps(legacy))
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    shown = board()
+    assert shown["status"] == "error" and not shown.get("verdict") and "舊格式，未能重驗" in shown["note"]
+    assert json.loads((tmp_path / T.FORWARD_STATE).read_text()) == legacy
+
+
+def test_pending_frozen_verdict_that_does_not_recompute_is_never_sent(tmp_path, monkeypatch, conn):
+    """只有「有效」先可以通知：待發判決同凍結 CI 重算唔吻合，唔發、唔改 state。"""
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.store.db as db
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    monkeypatch.setattr(S, "picks_with_results", lambda c, arm, **kw: [])
+    monkeypatch.setattr(S, "gate_inputs", lambda *a: {"live": [], "shadow": [], "paired_days": []})
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda message, **kw: sent.append(message) or True)
+    state = {"cap3:250": {"verdict": "ELIGIBLE_FOR_RELEASE_REVIEW", "settled": 250, "sample": [[1, "WON", 1.0]] * 250,
+                          "message": "m", "notification_pending": True,
+                          "performance": {"settled": 250, "ci_low": -0.1, "ci_high": 0.1}}}
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps(state))
+    assert T.shadow_forward_milestones(tmp_path)["cap3"] is None
+    assert not sent and json.loads((tmp_path / T.FORWARD_STATE).read_text()) == state
+
+
+def test_shadow_terminal_is_per_arm_and_bad_state_isolated(tmp_path, monkeypatch):
+    """只有 cap3 嘅 250 注判決終止；壞資料唔可以阻斨其他里程碑。"""
+    import tennis_wc.publish.telegram as T
+    calls = []
+    monkeypatch.setattr(T, '_send_frozen', lambda path, state, key, spec: calls.append(key))
+    T._send_shadow(tmp_path, {'no_game_hcp:250': {'verdict': 'REJECT'}}, 'no_game_hcp')
+    assert calls == ['no_game_hcp:250', 'no_game_hcp:600']
+    calls.clear()
+    T._send_shadow(tmp_path, {'cap3:250': ['壞資料']}, 'cap3')
+    assert calls == ['cap3:250', 'cap3:600']
+
+
+def test_frozen_shadow_rejects_bad_samples_and_inverted_ci():
+    fv = F.frozen_core()
+    record = {'verdict': 'ELIGIBLE_FOR_RELEASE_REVIEW', 'settled': 250,
+              'sample': [[i, 'WON', 1.0] for i in range(250)], 'message': 'm',
+              'performance': F.performance([{'result_status': 'WON', 'unit_profit': 1.0} for _ in range(250)])}
+    assert fv.check(record, F.shadow_spec(250)).valid
+    assert not fv.check({**record, 'sample': [None] * 250}, F.shadow_spec(250)).valid
+    assert not fv.check({**record, 'performance': {'settled': 250, 'ci_low': .2, 'ci_high': -.03}}, F.shadow_spec(250)).valid
+    cap = {'verdict': '保留', 'settled': 300, 'message': 'm',
+           'comparison': {'live_settled': 300, 'ci_low': .2, 'ci_high': -.03}}
+    assert not fv.check(cap, F.cap3_spec()).valid
+
+
+def test_frozen_shadow_rejects_contradictory_or_duplicate_samples():
+    rows = [{'prop_id': i, 'result_status': 'LOST', 'unit_profit': -1.0} for i in range(250)]
+    perf = F.performance(rows)
+    result = {'settled': 250, 'sample': [[r['prop_id'], r['result_status'], r['unit_profit']] for r in rows],
+              'performance': perf, 'verdict': F.forward_verdict(perf), 'message': '測試'}
+    fv = F.frozen_core()
+    assert fv.check(result, F.shadow_spec(250)).valid
+    bad = {**result, 'performance': {**perf, 'ci_low': .1, 'ci_high': .2}, 'verdict': 'ELIGIBLE_FOR_RELEASE_REVIEW'}
+    assert not fv.check(bad, F.shadow_spec(250)).valid
+    duplicate = {**result, 'sample': [result['sample'][0]] * 250}
+    assert not fv.check(duplicate, F.shadow_spec(250)).valid
+
+
+def test_interim_reject_does_not_stop_nonterminal_arm(tmp_path, monkeypatch, conn):
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.select.sharp_forward as SF
+    import tennis_wc.store.db as db
+    from contextlib import contextmanager
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setenv('WC_FORWARD_BOARD_ROOT', str(tmp_path / 'board'))
+    monkeypatch.setattr(db, 'get_connection', fake_conn)
+    monkeypatch.setattr(F, 'picks_with_results', lambda c, **kw: [])
+    monkeypatch.setattr(SF, 'picks_with_results', lambda c: [])
+    rows = [{'prop_id': i, 'match_date': '2026-11-07', 'result_status': 'WON' if i < 105 else 'LOST', 'unit_profit': 1.0 if i < 105 else -1.0} for i in range(250)]
+    monkeypatch.setattr(S, 'picks_with_results', lambda c, arm, **kw: rows)
+    perf = F.performance(rows)
+    state = {'max_disagree20:250': {'settled': 250, 'sample': [[r['prop_id'], r['result_status'], r['unit_profit']] for r in rows], 'performance': perf, 'verdict': F.forward_verdict(perf), 'message': '測試'}}
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps(state))
+    T.publish_forward_board(tmp_path)
+    board = json.loads((tmp_path / 'board' / 'tennis.json').read_text())['tests']
+    row = next(r for r in board if r['key'] == 'shadow_max_disagree20')
+    assert row['status'] == 'collecting' and row.get('verdict') != 'REJECT'
+    rows.extend({'prop_id': i, 'match_date': '2026-11-08', 'result_status': 'WON', 'unit_profit': 1.0} for i in range(250, 380))
+    T.publish_forward_board(tmp_path)
+    board = json.loads((tmp_path / 'board' / 'tennis.json').read_text())['tests']
+    row = next(r for r in board if r['key'] == 'shadow_max_disagree20')
+    assert row['count'] == 250 and row['roi'] == perf['roi']
+    # 中期判決唔係終判：row 標 interim，健康報告照顯示中期判決＋最新 380 注
+    assert row['status'] == 'collecting' and row.get('interim') is True
+    assert '250 注中期判決 REJECT' in row['note'] and '最新 380 注' in row['note']
+
+
+def test_rescheduled_match_does_not_consume_new_day_slots(conn):
+    old = [cand(1, 1, .19)]
+    F.record(conn, '2026-11-07', '21:00', NOW, pool=old)
+    S.record(conn, '2026-11-07', '21:00', NOW, candidates=old)
+    pool = [cand(100, 1, .19)] + [cand(i, i, .1) for i in range(2, 12)]
+    live = F.record(conn, '2026-11-08', '21:00', NOW, pool=pool)
+    shadow = S.record(conn, '2026-11-08', '21:00', NOW, candidates=pool)['cap3']
+    assert len(live) == len(shadow) == 10
+    assert [r['rank'] for r in live] == list(range(1, 11))
+    assert [r['rank'] for r in shadow] == list(range(1, 11))
+    assert F.record(conn, '2026-11-08', '23:00', NOW, pool=pool) == []
+    assert S.record(conn, '2026-11-08', '23:00', NOW, candidates=pool)['cap3'] == []
+
+
+# ---- 有爭議賽果：shadow 同同期正式精選剔同一批（match 5、6 兩個來源勝方唔同）
+DISPUTED = (5, 6)
+
+
+def _disputed_db(conn, shadow_n):
+    F.ensure_schema(conn)
+    S.ensure_schema(conn)
+    day = "2026-11-07"
+    conn.executemany("INSERT INTO matches VALUES (?, 1, 2)", [(i,) for i in range(1, shadow_n + 1)])
+    for m in DISPUTED:
+        conn.execute("INSERT INTO match_results (match_id, winner_player_id, source_provider) VALUES (?, 1, 'a')", (m,))
+        conn.execute("INSERT INTO match_results (match_id, winner_player_id, source_provider) VALUES (?, 2, 'b')", (m,))
+    for i in range(1, shadow_n + 1):
+        conn.execute("INSERT INTO prop_tracker VALUES (?, 'WON', NULL)", (i,))
+        conn.execute("INSERT INTO featured_shadow_picks (arm, prop_id, match_id, match_date, rank, run_label, market_key, "
+                     "selection, start_time_utc, odds, featured_at) VALUES ('cap3', ?, ?, ?, ?, '21:00', 'k', 'A', "
+                     "'2026-11-07T01:00:00Z', 2.0, 't')", (i, i, day, i))
+    for pid, match_id, status in ((1001, 5, "WON"), (1002, 6, "WON"), (1003, 7, "LOST")):
+        conn.execute("INSERT INTO prop_tracker VALUES (?, ?, NULL)", (pid, status))
+        conn.execute("INSERT INTO featured_picks (prop_id, match_id, match_date, rank, run_label, market_key, selection, "
+                     "start_time_utc, odds, featured_at) VALUES (?, ?, ?, 1, '21:00', 'k', 'A', 't', 2.0, 't')",
+                     (pid, match_id, day))
+    conn.commit()
+
+
+def _milestones_and_board(tmp_path, monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.select.sharp_forward as SF
+    import tennis_wc.store.db as db
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    monkeypatch.setattr(S, "ARMS", {"cap3": S.ARMS["cap3"]})
+    monkeypatch.setattr(SF, "picks_with_results", lambda c: [])
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda message, audience: sent.append(message) or True)
+    out = T.shadow_forward_milestones(tmp_path)
+    T.publish_forward_board(tmp_path)
+    board = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
+    state_path = tmp_path / T.FORWARD_STATE
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    return out, next(t for t in board if t["key"] == "shadow_cap3"), state, sent
+
+
+def test_shared_function_returns_same_disputed_batch_for_both_sides(conn):
+    _disputed_db(conn, 10)
+    shadow = S.picks_with_results(conn, "cap3", read_only=True)
+    real = F.picks_with_results(conn, read_only=True)
+    assert sorted(r["match_id"] for r in S.disputed_picks(conn, shadow)) == list(DISPUTED)
+    assert sorted(r["match_id"] for r in S.disputed_picks(conn, real)) == list(DISPUTED)
+    baseline = S.real_arm_same_dates(conn, shadow, "cap3")
+    assert (baseline["settled"], baseline["roi"]) == (1, -1.0)
+    assert [x["prop_id"] for x in baseline["disputed_exclusion"]["excluded"]] == [1001, 1002]
+    # 正式帳本唔郁
+    assert conn.execute("SELECT COUNT(*) FROM prop_tracker WHERE result_status='WON'").fetchone()[0] == 12
+
+
+def test_disputed_results_excluded_before_250_freeze_and_recorded(tmp_path, monkeypatch, conn):
+    _disputed_db(conn, 252)
+    out, row, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    frozen = state["cap3:250"]
+    assert out["cap3"] == "ELIGIBLE_FOR_RELEASE_REVIEW"
+    assert frozen["settled"] == frozen["performance"]["settled"] == len(frozen["sample"]) == 250
+    assert {x[0] for x in frozen["sample"]}.isdisjoint(DISPUTED)
+    record = frozen["disputed_exclusion"]
+    assert record["reason"] == "conflicting_result"
+    assert [x["prop_id"] for x in record["excluded"]] == list(DISPUTED)
+    assert (record["settled_before"], record["settled_after"]) == (252, 250)
+    assert frozen["baseline"]["settled"] == 1
+    assert F.frozen_core().check(frozen, F.shadow_spec(250)).valid
+    assert row["count"] == 250 and any("252→250" in m for m in sent)
+
+
+def test_under_250_after_exclusion_is_not_frozen(tmp_path, monkeypatch, conn):
+    _disputed_db(conn, 251)   # 剔前 251，剔後 249
+    out, row, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    assert out["cap3"] is None and "cap3:250" not in state and not sent
+    assert row["count"] == 249
+
+
+def test_missing_match_results_errors_and_does_not_freeze(tmp_path, monkeypatch, conn, caplog):
+    _disputed_db(conn, 260)
+    conn.execute("DROP TABLE match_results")
+    out, row, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    assert out["cap3"] is None and "cap3:250" not in state and not sent
+    assert row["status"] == "error" and "爭議賽果讀唔到" in row["note"]
+    assert "shadow verdict not frozen" in caplog.text
+    with pytest.raises(S.DisputeCheckUnavailable):
+        S.disputed_picks(conn, [])
+
+
+def test_existing_frozen_verdict_is_not_rewritten(tmp_path, monkeypatch, conn):
+    import tennis_wc.publish.telegram as T
+    _disputed_db(conn, 252)
+    rows = [{"prop_id": i, "result_status": "WON", "unit_profit": 1.0} for i in range(1, 253)]
+    perf = F.performance(rows)
+    old = {"cap3:250": {"verdict": F.forward_verdict(perf), "settled": 252, "performance": perf,
+                        "sample": [[r["prop_id"], "WON", 1.0] for r in rows], "message": "舊",
+                        "notification_pending": False}}
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps(old))
+    _, _, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    assert state == old and not sent

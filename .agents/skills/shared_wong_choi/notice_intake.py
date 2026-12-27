@@ -227,6 +227,43 @@ def daily_digest(control, now):
                  'needs_opus': 'failed', 'regressed': 'failed', 'unconfirmed': 'failed'}
         fresh = {key: item for key, item in incidents.items()
                  if kinds.get(item.get('status')) and kinds[item['status']] != reported.get(key)}
+        # A failed repair can be overtaken by a later successful scheduled run.
+        # Keep the original incident intact; only suppress when the exact bundle
+        # and a completed, current run both provide unambiguous timestamps.
+        recovered = dict(state.get('recovered', {}))
+        from shared_wong_choi import self_repair_worker
+        scripts_dir = str(Path(__file__).resolve().parents[2] / 'scripts')
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import job_freshness
+        for key, item in list(fresh.items()):
+            if (item.get('status') != 'needs_opus'
+                    or any(item.get(field) for field in ('saving_at', 'saving_pid', 'commit', 'commit_sha', 'verify_after'))):
+                continue
+            previous = recovered.get(key)
+            if isinstance(previous, dict) and item.get('bundle_at') and previous.get('bundle_at') == item['bundle_at']:
+                del fresh[key]
+                continue
+            packet = _packet(item)
+            try:
+                if (not item.get('bundle_at') or packet.get('at') != item['bundle_at']
+                        or packet.get('label') != item.get('label')):
+                    continue
+                at = datetime.fromisoformat(item['bundle_at'])
+                check = job_freshness.check(item['label'])
+                completed = datetime.fromisoformat(check['completed_at'])
+                started = datetime.fromisoformat(check['started_at'])
+                if (at.tzinfo and started.tzinfo and completed.tzinfo
+                        and at < started <= completed <= now
+                        and self_repair_worker._healthy_run_after(lambda _: check, item['label'], at, ran=True)
+                        == 'healthy run after release'):
+                    recovered[key] = {'bundle_at': item['bundle_at'], 'completed_at': completed.isoformat()}
+                    del fresh[key]
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+        if recovered != state.get('recovered', {}):
+            state['recovered'] = recovered
+            _atomic(state_path, state)
         groups = {kind: [i for i in fresh.values() if kinds[i['status']] == kind]
                   for kind in ('fixed', 'no_fix', 'failed', 'kelvin')}
         # 處理完再壞，診斷包會換新時間；舊結果唔可以遮住新故障（舊格式冇時間就照當已知）
@@ -264,6 +301,6 @@ def daily_digest(control, now):
         if result.get('ok') and result.get('status') == 'sent':
             reported = {key: value for key, value in reported.items() if key in incidents}
             reported.update({key: kinds[item['status']] for key, item in fresh.items()})
-            _atomic(state_path, {'sent_day': day, 'reported': reported})
+            _atomic(state_path, {'sent_day': day, 'reported': reported, 'recovered': recovered})
             return True
     return False

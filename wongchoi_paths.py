@@ -457,6 +457,15 @@ def read_snapshot_offload_marker(marker: Path) -> dict:
             os.close(fd)
 
 
+def is_snapshot_staging_dir(path: Path | str) -> bool:
+    """快照根底下嘅隱藏目錄唔係正式快照。
+
+    `immutable_snapshot` 先寫 `.snapshot-*.tmp`、寫齊 manifest 再原子改名；封存途中或中斷遺留嘅
+    暫存目錄可能冇 manifest、亦可能已有 manifest 但未改名。所有遍歷快照根嘅讀者都用呢個排除。
+    """
+    return Path(path).name.startswith(".")
+
+
 def prediction_snapshot_dir(
     meeting_dir: Path,
     name: str = "_prediction_snapshots",

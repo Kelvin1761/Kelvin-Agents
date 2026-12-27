@@ -162,8 +162,9 @@ def test_shadow_checkpoint_notifies_and_publishes(tmp_path, monkeypatch):
     monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
     tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,),
                   loader=lambda _: Script(), notify=lambda key, message: sent.append((key, message)))
-    assert sent[0][0] == 'forward-ready:shadow_buffer_500'
-    assert 'STOP' in sent[0][1] and published[0]['verdict'] == 'STOP'
+    # 未登記規格：只報夠數，唔顯示判決。
+    assert sent[0][0] == 'forward-ready:shadow_buffer_500:unverified' and '判決：' not in sent[0][1]
+    assert '未登記' in published[0]['note']
 
 
 def test_not_ready_never_evaluates_or_notifies(tmp_path):
@@ -179,9 +180,10 @@ def test_ready_evaluates_once_and_notifies(tmp_path):
                            notify=lambda k, m: sent.append((k, m)), loader=lambda s: fake,
                            tests=tuple(replace(t, stopped=False) for t in tracker.FORWARD_TESTS))
     assert fake.evaluated == ["M"]
-    assert [k for k, _ in sent] == ["forward-ready:minutes_risk"]
-    assert "未過" in sent[0][1] and "上唔上線係你決定" in sent[0][1]
-    assert report["minutes_risk"]["checkpoint"]["days"] == 21
+    # M 未登記規格：只報夠數通知，唔顯示判決。
+    assert [k for k, _ in sent] == ["forward-ready:minutes_risk:unverified"]
+    assert "上唔上線係你決定" in sent[0][1] and "判決：" not in sent[0][1]
+    assert "未登記" in report["minutes_risk"]["spec_note"]
 
 
 def test_loader_failure_is_reported_not_raised(tmp_path):
@@ -202,7 +204,8 @@ def test_evaluation_error_does_not_block_later_test_or_board(tmp_path, monkeypat
         def evaluate(self, ledger, analysis, reports, only=None):
             if only == 'AST':
                 raise ValueError('bad locked JSON')
-            return {only: {"test": only, "verdict": "undecided", "ci95": [0, 0], "sides": {}}}
+            return {only: {"test": only, "verdict": "undecided", "n_legs": 3000, "days": 30,
+                           "primary_delta": 0.0, "ci95": [-0.02, 0.02], "sides": {}}}
     class Board:
         def row(self, *args, **kwargs):
             return {"key": args[0], **kwargs}
@@ -310,7 +313,8 @@ def _load_featured():
 
 def test_recal_tracker_numbers_summary_and_check(tmp_path):
     test = next(t for t in tracker.FORWARD_TESTS if t.test == "RC")
-    result = {"n_legs": 10000, "days": 14, "logloss": {"pub": 0.5, "rw": 0.49},
+    result = {"experiment": "EXP-20261124-61", "test": "RC", "complete": True,
+              "n_legs": 10000, "days": 14, "logloss": {"pub": 0.5, "rw": 0.49},
               "primary_delta": -0.01, "ci95": [-0.02, -0.001], "pass": True,
               "secondary": {"rw_minus_mkt": {"delta": 0.002}}, "interrupted": "2026-12-10"}
     msg = tracker._numbers(test, result)
@@ -870,3 +874,69 @@ def test_invalid_stopped_evidence_is_isolated(tmp_path):
         assert receipt["stopped_verified"] == 0 and receipt["stopped_unverified"] == 1
         row = tracker._board_row(tracker._forward_board(), stopped, report[stopped.key])
         assert row["status"] == "stop" and row["count"] is None and "讀取失敗" in row["note"]
+
+
+def test_segmented_versions_judge_and_notify_separately(tmp_path, monkeypatch):
+    """EXP-20261202-06：每個模型版本自己夠數、自己凍結、自己通知；舊嘅唔分版本凍結檔照讀唔重判。"""
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'MP')
+    fb, published, sent, judged = tracker._forward_board(), [], [], []
+    class Board:
+        row = staticmethod(fb.row)
+        def publish(self, domain, rows, **kwargs): published[:] = rows
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    cp = {'days': 28, 'bets': 600}
+    old, new = 'nba_engine:ms2:a', 'nba_engine:ms2m3:c'
+    versions = {old: {'days': 28, 'bets': 610, 'checkpoint': cp, 'ready': True, 'probability_model_id': old},
+                new: {'days': 3, 'bets': 40, 'checkpoint': cp, 'ready': False, 'probability_model_id': new}}
+    class Script:
+        def status(self, *args):
+            return {'MP': {**versions[new], 'versions': versions, 'anomalies': [{'day': 'x'}]}}
+        def evaluate(self, ledger, analysis, reports, only=None, version=None):
+            judged.append(version)
+            return {'MP': {'test': 'MP', 'verdict': 'worse', 'n_bets': 610, 'days': 28, 'probability_model_id': version,
+                           'primary_delta': -0.05, 'ci95': [-0.1, -0.01]}}
+    run = lambda: tracker.check(ledger=tmp_path, analysis=tmp_path, reports=tmp_path, tests=(test,), loader=lambda _: Script(),
+                                notify=lambda k, m: sent.append((k, m)))
+    run()
+    assert judged == [old] and [k for k, _ in sent] == [f'forward-ready:ms2_profit:{old}'] and '模型 ms2' in sent[0][1]
+    assert [(r['key'], r['status'], r['count']) for r in published] == [
+        ('ms2_profit', 'collecting', 3), (f'ms2_profit@{old}', 'decided', 28)]
+    assert 'ms2 610 注／28 日' in published[0]['note'] and '1 項模型版本異常' in published[0]['note']
+    # 舊嘅唔分版本凍結檔：自己一行「舊格式，未能重驗」；唔改檔、唔佔現役版本主列、唔發判決
+    path = tmp_path / 'EXP-20261127-41-MP-result.json'
+    path.write_text(json.dumps({'test': 'MP', 'verdict': 'no_difference', 'n_bets': 600, 'days': 30}))
+    before = path.read_bytes()
+    sent.clear()
+    run()
+    rows = {r['key']: r for r in published}
+    assert rows['ms2_profit']['status'] == 'collecting' and rows['ms2_profit']['count'] == 3
+    legacy = rows[f'ms2_profit@{path.name}']
+    assert legacy['status'] == 'error' and '舊格式，未能重驗' in legacy['note'] and not legacy.get('verdict')
+    assert 'forward-ready:ms2_profit' not in [k for k, _ in sent] and path.read_bytes() == before
+
+
+def test_past_missing_day_shows_as_blocked(monkeypatch):
+    test = next(t for t in tracker.FORWARD_TESTS if t.test == 'FEATURED_V2_ROLLBACK')
+    base = {'bets': 8, 'days': 3, 'checkpoint': {'bets': 150}, 'ready': False}
+    class Script:
+        def status(self, *args): return {test.test: {**base, 'missing': missing}}
+    published = []
+    fb = tracker._forward_board()
+    class Board:
+        row = staticmethod(fb.row)
+        def publish(self, domain, rows, **kwargs): published[:] = rows
+    monkeypatch.setattr(tracker, '_forward_board', lambda: Board())
+    run = lambda: tracker.check(ledger=Path('/x'), analysis=Path('/x'), reports=Path('/x'), tests=(test,), loader=lambda _: Script(), notify=None)
+    missing = {'date': '2026-12-20', 'reason': 'missing_decision_or_result', 'has_decision': False, 'has_result': False}
+    report = run()
+    assert published[0]['status'] == 'stalled' and '2026-12-20（冇賽前決定檔' in published[0]['note']
+    assert '阻塞：2026-12-20' in tracker.summary_line(report)
+    missing = {**missing, 'date': '2099-01-01'}   # 今日／之後未齊係正常等賽果
+    run()
+    assert published[0]['status'] == 'collecting'
+
+
+def test_frozen_file_names_match_the_scripts():
+    for test in tracker.FORWARD_TESTS:
+        source = (REPO / test.script).read_text(encoding='utf-8')
+        assert test.experiment.split()[0] in source and '-result.json' in source, test.key

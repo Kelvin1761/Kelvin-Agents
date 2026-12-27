@@ -258,11 +258,16 @@ def intake(control, now):
         live = {item['key']: item for item in found['items'] if item['route'] == 'repair'}
         # 排緊隊而板上已經冇咗（好返，或者前向測試已夠數改由 Kelvin 決定）就收單；嗰份板讀唔到就唔好當好返
         for key, entry in list(pending.items()):
-            if key not in live and _readable(found, entry['item']):
+            if (key not in live and _readable(found, entry['item'])
+                    and (entry['item']['board'] != 'gaps' or _clean_since(control, entry['item'], now) is not None
+                         or _retired(control, entry['item']))):      # 已確認退役：收單，但唔當修好
                 del pending[key]
         for path, item in _unfinished(root):
-            if item['key'] not in live and _readable(found, item):
-                notice_intake._atomic(notice_intake.done_marker(path), {'status': 'cleared_on_board'})
+            if (item['key'] not in live and _readable(found, item)
+                    and (item['board'] != 'gaps' or _clean_since(control, item, now) is not None or _retired(control, item))):
+                retired = item['board'] == 'gaps' and _clean_since(control, item, now) is None
+                notice_intake._atomic(notice_intake.done_marker(path),
+                                      {'status': 'retired_confirmed' if retired else 'cleared_on_board'})
                 handled.pop(item['key'], None)
         busy = {item['key'] for _, item in _unfinished(root)}
         busy |= {item['key'] for incident, item in _incidents(root) if incident.get('status') in ACTIVE}
@@ -458,6 +463,17 @@ def observations(control, now):
 def _finished(review):
     """成份調查做完，而且冇一單個案出錯（搵唔到場次都會寫 ok，淨係個案有 error）。"""
     return review.get('status') == 'ok' and all(isinstance(c, dict) and not c.get('error') for c in review.get('cases') or [])
+
+
+def _retired(control, item):
+    """呢欄已經喺已登記退役清單（改善空間報告隱藏）：唯一正面證據係報告列咗佢喺 known_retired_hidden。"""
+    if item['board'] != 'gaps':
+        return False
+    try:
+        row = _load(control, 'learning/gap_report.json')['domains'].get(item['domain']) or {}
+        return item['identity'].split(':', 1)[-1] in (row.get('known_retired_hidden') or ())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def _clean_since(control, item, now):

@@ -18,6 +18,7 @@ Sportsbet 係固定賠率，所以落注嗰刻嘅位賠就係派彩價 —— �
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -93,11 +94,17 @@ def official_top_two(folder: Path, race_no: int) -> list[tuple[int, str]]:
     return top_two(folder, race_no) if picks is None else [(n, name) for _r, n, name in picks]
 
 
-def odds_at(folder: Path, race_no: int, which: str = "first") -> tuple[str, dict]:
+def odds_at(folder: Path, race_no: int, which: str = "first", *, strict: bool = False, history=None) -> tuple[str, dict]:
     """`first` = 最早捕捉（晚更分析時）；`last` = 最新捕捉（早更）。"""
     try:
-        hist = json.loads((folder / "odds_history.json").read_text(encoding="utf-8"))
+        hist = history if history is not None else json.loads((folder / "odds_history.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if strict:
+            raise
+        return "", {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return "", {}
     snaps = hist.get(str(race_no)) or {}
     if not snaps:
@@ -119,7 +126,13 @@ def race_bets(folder: Path, race_no: int, which: str = "first"):
     ⚠️ 用**位賠**做篩選 —— 門檻 2.0 同分水 3.0 都係位賠。用贏賠篩會揀出完全
     唔同嘅一批馬（位賠 ≥2 大約等於贏賠 ≥5–6）。
     """
-    when, prices = odds_at(folder, race_no, which)
+    when, _prices, picks = _race_quote(folder, race_no, which)
+    return when, picks, decide(picks)
+
+
+def _race_quote(folder: Path, race_no: int, which: str, *, strict: bool = False, history=None):
+    """(捕捉時間, 成場價表, 頭兩選連位賠)：只讀一次價，封存嘅價表同揀馬用嘅一定係同一張快照。"""
+    when, prices = odds_at(folder, race_no, which, strict=True, history=history) if strict else odds_at(folder, race_no, which)
     idx = 0 if MODE == "win" else 1
     picks = []
     for num, name in official_top_two(folder, race_no):
@@ -130,7 +143,7 @@ def race_bets(folder: Path, race_no: int, which: str = "first"):
             odds = None
         if odds:
             picks.append((num, name, odds))
-    return when, picks, decide(picks)
+    return when, prices, picks
 
 
 # 一個 snapshot key 係 `2026-09-04T10:12:25|morning-rebuild`。個 tag 就係當日
@@ -149,18 +162,20 @@ def is_morning(when: str) -> bool:
     return snapshot_tag(when) in MORNING_TAGS
 
 
-def meeting_bets(folder: Path, which: str = "first"):
+def meeting_bets(folder: Path, which: str = "first", *, strict: bool = False):
     out, when_seen, tags = [], set(), set()
     races = sorted(int(m.group(1)) for m in
                    (re.search(r"Race_(\d+)_", f.name)
                     for f in folder.glob("Race_*_Auto_Analysis.md")) if m)
+    history = json.loads((folder / "odds_history.json").read_text(encoding="utf-8")) if strict and races else None
     for rno in races:
-        when, picks, bets = race_bets(folder, rno, which)
+        when, prices, picks = _race_quote(folder, rno, which, strict=True, history=history) if strict else _race_quote(folder, rno, which)
         if when:
             when_seen.add(when.split("|")[0][:16].replace("T", " "))
             tags.add(snapshot_tag(when))
-        out.append({"race": rno, "picks": picks, "bets": bets,
-                    "watch": watch(picks)})
+        # captured／prices 只係畀封存用；舊結算路唔讀
+        out.append({"race": rno, "picks": picks, "bets": decide(picks),
+                    "watch": watch(picks), "captured": when, "prices": prices})
     return out, sorted(when_seen), sorted(tags)
 
 
@@ -185,20 +200,200 @@ def _is_incomplete_meeting(folder: Path) -> bool:
     return False
 
 
-def _folders(day: str):
+def _folders(day: str, problems=None):
     from wongchoi_paths import AU_RACING  # noqa: PLC0415
 
     root = Path(AU_RACING)
     seen = {}
     for base in (root, root / "Archive"):
-        for d in base.glob(f"{day} *"):
-            if d.is_dir() and not (d / ".analysis_pending").exists():
-                seen.setdefault(d.name, d)
+        try:
+            entries = list(os.scandir(base))
+        except FileNotFoundError:
+            if base == root:
+                raise
+            continue
+        for entry in entries:
+            if not entry.name.startswith(f"{day} "):
+                continue
+            d = Path(entry.path)
+            # 封存咗嘅場次之後先標 pending 都要留低：唔係結算會靜靜漏咗已出嘅注（AU-2）
+            try:
+                if d.is_dir() and (not (d / ".analysis_pending").exists() or (d / SLIP_NAME).exists()
+                                   or (d / SLIP_ATTEMPT).exists()):
+                    seen.setdefault(d.name, d)
+            except OSError as exc:
+                if problems is None:
+                    raise
+                problems.append(f"{d.name}：讀檔失敗（{exc}），呢場唔出單")
     return [seen[k] for k in sorted(seen)]
 
 
-def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | None = None) -> str | None:
-    """落注單。`which='last'` = 早更更新版。"""
+# ---------------------------------------------------------------- 注單封存（AU-2）
+# 封存單位 = 一個場次（meeting folder）：早更 10:00 同午間補發都會出 `update` 單，
+# 第一次出到某場就封嗰場；之後同日再出，嗰場一律用封存版出文字，唔換注。
+# 副檔名唔用 .json：唔好俾發佈凍結（au_progressive_publish.COPY_SUFFIXES）抄去 dashboard。
+SLIP_NAME = "AU_Bet_Slip.seal"
+SLIP_ATTEMPT = "AU_Bet_Slip.attempt"
+SEALED_SINCE = "2026-12-28"
+SLIP_SCHEMA = "au-bet-slip/v1"
+STRATEGY_VERSION = (f"au_betting/v1 top2-official {MODE} min={MIN_ODDS:g} "
+                    f"spread={SPREAD_ODDS:g} watch={WATCH_LOW:g} stake={STAKE:g}")
+RE_CARD_LINE = re.compile(r"^(\d+)\.\s+\S.*$", re.M)        # 同 odds_quality.field_numbers／starter_count
+RE_RESULT_SCRATCH = re.compile(r"^.*?#(\d+)\b[^\n]*(?:scratched|退出)[^\n]*$", re.M | re.I)  # 同 au_exotic_settlement
+
+
+def _shared_path() -> None:
+    shared = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+
+
+def _seal_api():
+    scripts = str(Path(__file__).resolve().parents[1] / "au_wong_choi_auto" / "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)          # 放最尾：唔好遮住 au_daily_auto 自己同名嘅模組
+    import au_prerace_evidence  # noqa: PLC0415
+    return au_prerace_evidence
+
+
+def _racecard(folder: Path, race_no: int) -> tuple[list[int] | None, set[int]]:
+    """Racecard → (出賽馬號, 標咗 status:Scratched 嘅馬號)；冇 Racecard → (None, 空)。"""
+    files = sorted(folder.glob(f"* Race {race_no} Racecard.md"))
+    if not files:
+        return None, set()
+    starters, scratched = [], set()
+    for m in RE_CARD_LINE.finditer(files[0].read_text(encoding="utf-8", errors="replace")):
+        if "status:scratched" in m.group(0).lower():
+            scratched.add(int(m.group(1)))
+        else:
+            starters.append(int(m.group(1)))
+    return sorted(starters) or None, scratched
+
+
+def _timetable(folder: Path, *, strict: bool = False) -> dict:
+    """`strict`（封存用）：讀唔到／格式唔啱就拋錯 —— 開跑時間未核實唔准當冇事照封（I398）。"""
+    try:
+        data = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise ValueError(f"時間表讀唔到，開跑時間未核實（{type(exc).__name__}: {exc}）") from exc
+        return {}
+    if strict and not isinstance(data, dict):
+        raise ValueError("時間表格式唔啱，開跑時間未核實")
+    return data if isinstance(data, dict) else {}
+
+
+def _now():
+    """而家（悉尼，有時區）。第一次封存用嚟判斷開咗跑未；測試會換走。"""
+    from datetime import datetime  # noqa: PLC0415
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+    return datetime.now(ZoneInfo("Australia/Sydney"))
+
+
+def meeting_slip(folder: Path, which: str = "first", *, strict: bool = False) -> dict:
+    """一個場次嘅注單。出單文字同封存都由呢一份砌，唔准各自再揀一次。"""
+    import au_reflect_notify as _R  # noqa: PLC0415
+    rows, whens, tags = meeting_bets(folder, which, strict=True) if strict else meeting_bets(folder, which)
+    starts = _timetable(folder, strict=strict).get("races") or {}
+    races = []
+    for r in rows:
+        field, _gone = _racecard(folder, r["race"])
+        if strict and r["bets"] and not field:
+            raise ValueError(f"R{r['race']} 有注但冇出馬名單")
+        start = starts.get(str(r["race"])) if isinstance(starts, dict) else None
+        races.append({
+            "race": r["race"],
+            "picks": [list(p) for p in r["picks"]],
+            "bets": [list(p) for p in r["bets"]],
+            "watch": [list(p) for p in r["watch"]],
+            "captured": r.get("captured") or "",
+            "prices": {str(n): p for n, p in (r.get("prices") or {}).items()},   # 成場價表（扣減用）
+            "field": field,
+            "places": _R.places_paid(len(field) if field else _R.field_size(folder, r["race"])),
+            "start": start if isinstance(start, (int, float, str)) and not isinstance(start, bool) else None,
+        })
+    return {"schema": SLIP_SCHEMA, "strategy": STRATEGY_VERSION, "day": folder.name[:10],
+            "meeting": folder.name, "venue": _venue(folder.name), "which": which,
+            "whens": whens, "tags": tags, "races": races}
+
+
+def _official_slip(folder: Path, which: str, problems: list[str]) -> dict | None:
+    """正式出單：已封存 → 用封存；未封存 → 砌一份、封存、用同一份出文字。
+    封存失敗或讀唔到 → 呢場唔出單，錯誤寫入 problems。"""
+    api = _seal_api()
+    path = folder / SLIP_NAME
+    if not path.exists():
+        if (folder / SLIP_ATTEMPT).exists():
+            problems.append(f"{folder.name}：封存檔遺失或上次封存失敗，唔准重新揀注")
+            return None
+        try:
+            slip = meeting_slip(folder, which, strict=True)
+        except Exception as exc:  # noqa: BLE001 —— 單一馬場壞資料唔阻其他馬場出單
+            problems.append(f"{folder.name}：砌單失敗（{type(exc).__name__}: {exc}），呢場唔出單")
+            return None
+        if not any(r["prices"] for r in slip["races"]):
+            return None
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        # I398：第一次封存一定要證明「封存嗰刻未開跑、價表喺開跑前攞」。開跑時間冇、讀唔到、
+        # 時區不明一律當未核實，唔准封做賽前注單（2026-12-06 模擬 21 注有 14 注封存時已過開跑）。
+        now = _now()
+        for race in slip["races"]:
+            if not (race["bets"] or race["watch"]):
+                continue
+            try:
+                start = race["start"]
+                if isinstance(start, (int, float)):
+                    start = datetime.fromtimestamp(start, ZoneInfo("Australia/Sydney"))
+                elif isinstance(start, str):
+                    start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                    if start.utcoffset() is None:
+                        raise ValueError("開跑時間冇時區")
+                else:
+                    raise ValueError("開跑時間讀唔到")
+                # 快照 key 一律係本機（悉尼）時間，冇時區照舊當悉尼
+                captured = datetime.fromisoformat(race["captured"].split("|")[0])
+                if captured.tzinfo is None:
+                    captured = captured.replace(tzinfo=ZoneInfo("Australia/Sydney"))
+                if captured >= start:
+                    raise ValueError("價表喺開跑時或之後取得")
+                if now >= start:
+                    raise ValueError("封存時已經開跑")
+            except (ValueError, TypeError, OverflowError, OSError) as exc:
+                problems.append(f"{folder.name}：R{race['race']} 未能核實係賽前（{exc}），呢場唔出注")
+                race["bets"] = []
+                race["watch"] = []
+                race["picks"] = []
+        if not any(r["bets"] or r["watch"] or r["picks"] for r in slip["races"]):
+            return None
+        try:
+            (folder / SLIP_ATTEMPT).touch(exist_ok=False)
+            api.seal(path, slip)
+            return slip
+        except api.AlreadySealed:
+            pass                              # 同一刻另一個程序封咗：用佢嗰份
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"{folder.name}：封存失敗（{type(exc).__name__}: {exc}），呢場唔出單")
+            return None
+    try:
+        return api.load(path)
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"{folder.name}：封存檔讀唔到（{type(exc).__name__}: {exc}），呢場唔出單、結算會掛住")
+        return None
+
+
+def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | None = None,
+             seal: bool = False, problems: list[str] | None = None,
+             reuse_only: bool = False) -> str | None:
+    """落注單。`which='last'` = 早更更新版。
+
+    `seal=True` 只准排程早更正式出單用（預覽、CLI、晚更觀察名單一律唔封）。
+    封存出錯寫入 `problems`（由 caller 出聲），該場唔出單。"""
+    if seal and day < SEALED_SINCE:
+        seal = False
+    if seal and which != "last":
+        raise ValueError("只有早更正式單（which='last'）先封存")
+    problems = [] if problems is None else problems
     excluded = {str(x).strip() for x in (exclude_meetings or ()) if x}
     excluded_venues = {
         re.sub(r"[^a-z0-9]", "", _venue(name).lower())
@@ -206,13 +401,26 @@ def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | Non
         if name.startswith(day)
     }
     blocks, n_bets, n_watch, when_all, tag_all = [], 0, 0, set(), set()
-    for folder in _folders(day):
-        if _is_incomplete_meeting(folder):
+    for folder in _folders(day, problems):
+        try:
+            sealed = seal and (folder / SLIP_NAME).exists()
+            if _is_incomplete_meeting(folder) and not sealed:
+                continue
+            venue_key = re.sub(r"[^a-z0-9]", "", _venue(folder.name).lower())
+            if folder.name in excluded or venue_key in excluded_venues:
+                continue
+            if seal:
+                if reuse_only and not sealed:
+                    continue
+                slip = _official_slip(folder, which, problems)
+                if slip is None:
+                    continue
+                rows, whens, tags = slip["races"], slip["whens"], slip["tags"]
+            else:
+                rows, whens, tags = meeting_bets(folder, which)
+        except OSError as exc:
+            problems.append(f"{folder.name}：讀檔失敗（{exc}），呢場唔出單")
             continue
-        venue_key = re.sub(r"[^a-z0-9]", "", _venue(folder.name).lower())
-        if folder.name in excluded or venue_key in excluded_venues:
-            continue
-        rows, whens, tags = meeting_bets(folder, which)
         when_all.update(whens)
         tag_all.update(tags)
         lines = []
@@ -289,14 +497,24 @@ def scratch_deduction(prices: dict, finished: dict, places: int) -> float:
     return min(DEDUCTION_CAP, total / max(1, places))
 
 
-def settle_data(day: str) -> dict | None:
+def settle_data(day: str, *, folders=None) -> dict | None:
     # ⚠️ 用 `last`（當朝）嘅價結算 —— 因為落注時機係當朝。用晚更價結算會報一個
     # 你實際上冇落到嘅價。
 
-    """結算數字（全日同逐個馬場）。⚠️ 用賽果檔嘅 SP，所以係精確嘅。冇注 = None。"""
+    """結算數字（全日同逐個馬場）。⚠️ 用賽果檔嘅 SP，所以係精確嘅。冇注 = None。
+
+    AU-2：當日有任何封存注單 → 只照封存結算（`_settle_sealed`）；冇封存嘅日子行下面舊路，一個數都唔變。"""
+    folders = _folders(day) if folders is None else folders
+    if day >= SEALED_SINCE or any((f / SLIP_NAME).exists() for f in folders):
+        data = _settle_sealed(folders)
+        if data is None and day >= SEALED_SINCE and folders and not any((f / SLIP_NAME).exists() for f in folders):
+            return {"rows": [], "stake": 0.0, "ret": 0.0, "refunds": [], "unsettled": [],
+                    "deducted": [], "stale_tags": set(), "hits": 0, "sealed": True,
+                    "pending": [(day, None, "全日", "冇封存，未能確認出單狀態")]}
+        return data
     rows, tot_stake, tot_ret = [], 0.0, 0.0
     refunds, unsettled, stale_tags, deducted = [], [], set(), []
-    for folder in _folders(day):
+    for folder in folders:
         res = folder / "Race_Results_Reflector.md"
         if not res.exists():
             continue
@@ -356,6 +574,229 @@ def settle_data(day: str) -> dict | None:
             "hits": sum(len(r["hits"]) for r in rows)}
 
 
+def verified_result_races(folder: Path, text: str) -> dict:
+    """共同核實賽果，歸檔同封存結算共用。"""
+    from odds_quality import starter_count
+
+    parts = re.split(r"^## Race (\d+)\s*$", text, flags=re.M)
+    found, incomplete = set(), set()
+    for i in range(1, len(parts), 2):
+        race = int(parts[i])
+        rows = RE_FINISH.findall(parts[i + 1])
+        positions = sorted(int(pos) for pos, _ in rows)
+        # 一個標題甚至只得第五名都唔等於已齊。容許平頭，例如 1,1,3。
+        need = min(3, starter_count(folder, race) or 3)
+        if (race in found or len({int(n) for _, n in rows}) != len(rows)
+                or len(positions) < need
+                or any(pos != rank and (rank == 1 or pos != positions[rank - 2])
+                       for rank, pos in enumerate(positions[:need], 1))):
+            incomplete.add(race)
+        else:
+            found.add(race)
+    return {"ok": True, "races_with_results": sorted(found - incomplete),
+            "incomplete_races": sorted(incomplete)}
+
+
+def _meeting_state(folder: Path) -> str | None:
+    """現有取消證據（`AU_Settlement_Status.json`，覆盤歸檔寫）：void／unverified；冇 = None；壞咗當 unverified。"""
+    from au_research_evidence import SETTLEMENT_STATUS_NAME, SETTLEMENT_STATUS_SCHEMA  # noqa: PLC0415
+    marker = folder / SETTLEMENT_STATUS_NAME
+    try:
+        doc = json.loads(marker.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    try:
+        ok = doc.get("schema_version") == SETTLEMENT_STATUS_SCHEMA and doc.get("event_id") == folder.name
+        return doc["settlement_state"] if ok and doc.get("settlement_state") in ("void", "unverified") else "unverified"
+    except (ValueError, AttributeError, KeyError):
+        return "unverified"
+
+
+def _odds_scratched(folder: Path) -> dict[int, set[int]]:
+    """`Odds.json` 每場最後一張有名單嘅快照標咗 scratched 嘅馬號（同 au_refund_pick._latest_scratched 同一個來源）。"""
+    try:
+        snaps = json.loads((folder / "Odds.json").read_text(encoding="utf-8")).get("snapshots") or []
+    except FileNotFoundError:
+        return {}
+    out = {}
+    for snap in snaps:
+        for race, field in ((snap or {}).get("field") or {}).items():
+            if isinstance(field, dict) and isinstance(field.get("scratched"), list) and str(race).isdigit():
+                out[int(race)] = {int(n) for n in field["scratched"] if str(n).isdigit()}
+    return out
+
+
+def _settle_sealed(folders: list[Path]) -> dict | None:
+    """只照封存注單逐注結算（AU-2／I379）。
+
+    賽果搵唔到注嗰匹馬 ≠ 退注：要有正面退出證據（Racecard／Odds 標 Scratched、賽果明列退出）先退注同計扣減；
+    冇證據、平頭 → 嗰注未結算（pending，記原因，下次再試）。其他馬漏咗唔阻結算（真賽果約 14% 場次有其他馬
+    唔見），只有令派位數唔肯定、而呢注名次又啱啱喺界線先掛起。
+    整場取消用現有證據：場次 void 標記（au_research_evidence）、逐場 `au_timetable_evidence.confirmed_abandoned`。"""
+    import au_reflect_notify as _R  # noqa: PLC0415
+    from datetime import datetime  # noqa: PLC0415
+    _shared_path()
+    from au_timetable_evidence import SYD, confirmed_abandoned  # noqa: PLC0415
+    api = _seal_api()
+    rows, refunds, deducted, pending, read_errors = [], [], [], [], []
+    tot_stake = tot_ret = 0.0
+    stale_tags = set()
+    settled_bets = []
+    for folder in folders:
+        name = folder.name
+        if not (folder / SLIP_NAME).exists():
+            # 試過封存但檔案缺失，唔可以估係失敗定遺失。
+            if (folder / SLIP_ATTEMPT).exists():
+                pending.append((name, None, "全場", "封存失敗或封存檔遺失"))
+                read_errors.append(pending[-1])
+            continue
+        try:
+            slip = api.load(folder / SLIP_NAME)
+        except Exception as exc:  # noqa: BLE001 —— 讀唔到封存一定要出聲
+            pending.append((name, None, "全場", f"封存檔讀唔到：{type(exc).__name__}: {exc}"))
+            read_errors.append(pending[-1])
+            continue
+        stale_tags |= {x for x in slip.get("tags", []) if x not in MORNING_TAGS}
+        try:
+            state = _meeting_state(folder)
+            abandoned = confirmed_abandoned(folder, datetime.now(SYD), strict=True)
+        except (OSError, ValueError) as exc:
+            read_errors.append((name, None, "全場", f"取消證據讀唔到：{exc}"))
+            continue
+        res = folder / "Race_Results_Reflector.md"
+        try:
+            if not res.exists() and state != "void" and any(
+                r["bets"] and int(r["race"]) not in abandoned for r in slip["races"]
+            ):
+                read_errors.append((name, None, "全場", "賽果檔缺失"))
+            text = res.read_text(errors="replace") if res.exists() else ""
+            parts = re.split(r"^## Race (\d+)\s*$", text, flags=re.M)
+        except OSError as exc:
+            pending.append((name, None, "全場", f"賽果或出馬表讀唔到：{exc}"))
+            read_errors.append(pending[-1])
+            continue
+        if res.exists() and (len(parts) < 3 or not text.endswith("\n")):
+            read_errors.append((name, None, "全場", "賽果檔空白、格式無效或末行未完成"))
+            continue
+        verified = set(verified_result_races(folder, text)["races_with_results"])
+        from au_research_evidence import SETTLEMENT_STATUS_NAME
+        marker = folder / SETTLEMENT_STATUS_NAME
+        if marker.exists() and state == "unverified":
+            try:
+                status = json.loads(marker.read_text(encoding="utf-8"))
+                listed = status.get("races_with_results")
+                verified &= {int(n) for n in listed} if isinstance(listed, list) else set()
+            except (OSError, ValueError, TypeError, AttributeError):
+                verified.clear()
+        sections = {int(parts[i]): parts[i + 1] for i in range(1, len(parts), 2)}
+        try:
+            odds_gone = _odds_scratched(folder)
+            odds_error = None
+            if any(r["bets"] for r in slip["races"]) and not (folder / "Odds.json").exists():
+                odds_error = "退出賠率證據缺失"
+                read_errors.append((name, None, "全場", odds_error))
+        except (OSError, ValueError, AttributeError) as exc:
+            odds_gone = {}
+            odds_error = f"退出賠率證據讀唔到：{exc}"
+            read_errors.append((name, None, "全場", odds_error))
+        m_stake = m_ret = 0.0
+        hits, bets = [], []
+        for race in slip["races"]:
+            rno = int(race["race"])
+            if not race["bets"]:
+                continue
+            if state == "void" or rno in abandoned:                 # 整場／成個場次取消
+                refunds.extend((rno, nm) for _n, nm, _o in race["bets"])
+                continue
+            if odds_error:
+                pending.extend((name, rno, nm, odds_error) for _n, nm, _o in race["bets"])
+                continue
+            body = sections.get(rno)
+            if body is not None and rno not in verified:
+                reason = "賽果場號未經歸檔核實"
+                pending.extend((name, rno, nm, reason) for _n, nm, _o in race["bets"])
+                continue
+            field = set(race.get("field") or ())
+            # unverified 標記只講「有場冇賽果」：有賽果嗰幾場照結
+            why = (("賽果逾期未核實" if state == "unverified" else "未有賽果") if body is None
+                   else "封存冇出馬名單" if not field else None)
+            if why is None:
+                found = RE_FINISH.findall(body)
+                finish = {int(n): int(pos) for pos, n in found}
+                nonfinish = {int(n) for n in re.findall(
+                    r"^(?:-\d+(?:st|nd|rd|th)|0(?:st|nd|rd|th)?|FF|PU|LR):\s*#(\d+)\b",
+                    body, re.M | re.I)}
+                try:
+                    card, card_gone = _racecard(folder, rno)
+                    if card is None:
+                        raise OSError("出馬表缺失或冇名單")
+                except OSError as exc:
+                    pending.extend((name, rno, nm, f"出馬表讀唔到：{exc}") for _n, nm, _o in race["bets"])
+                    read_errors.append((name, rno, "全場", f"出馬表讀唔到：{exc}"))
+                    continue
+                proven = (card_gone | odds_gone.get(rno, set())
+                          | {int(n) for n in RE_RESULT_SCRATCH.findall(body)})
+                conflict = (proven & (set(finish) | nonfinish)) | (set(finish) & nonfinish)
+                gone = (proven - conflict) & field                       # 封存時仲喺出馬名單、之後證實退出
+                # 賽果可能漏馬：派位數有上下限，名次喺中間先算未定
+                low, places = sorted((_R.places_paid(len(set(finish) | nonfinish)), _R.places_paid(len(field) - len(gone))))
+                if re.search(r"^\d+(?:st|nd|rd|th)=", body, re.M):
+                    why = "有平頭馬，派彩規則未定"
+                elif len(found) != len(finish):
+                    why = "賽果同一匹馬出現兩次"
+                # 派位數照檔頭現有規則按實際出賽匹數（扣已證實退出）計，同舊路 field_size 一樣
+            if why:
+                pending.extend((name, rno, nm, why) for _n, nm, _o in race["bets"])
+                continue
+            # 扣減：只計封存價表入面、封存時喺出馬名單、之後證實退出嘅馬（出單前已退出嘅唔會喺 field）
+            ded = scratch_deduction({int(n): p for n, p in race["prices"].items() if int(n) in gone},
+                                    {}, places) if gone and MODE != "win" else 0.0
+            tied = {int(pos) for pos, _ in found if sum(p == pos for p, _ in found) > 1}
+            for num, nm, odds in race["bets"]:
+                if num in conflict:
+                    pending.append((name, rno, nm, "正式名次同退出證據矛盾"))
+                    continue
+                if num in proven:                                 # 有正面退出證據先退注
+                    refunds.append((rno, nm))
+                    continue
+                if num in nonfinish:
+                    settled_bets.append(json.dumps([name, rno, num], ensure_ascii=False))
+                    m_stake += STAKE
+                    bets.append((rno, nm, odds))
+                    continue
+                fin = finish.get(num)
+                if fin in tied and any(fin <= boundary < fin + sum(int(p) == fin for p, _ in found) - 1
+                                       for boundary in (low, places)):
+                    pending.append((name, rno, nm, "平頭影響派彩"))
+                    continue
+                if fin is None or (MODE != "win" and low < fin <= places):
+                    pending.append((name, rno, nm, "唔喺賽果又冇退出證據（漏馬唔當退出）" if fin is None
+                                    else f"跑第 {fin}，賽果漏馬令派位數未定（{low} 定 {places}）"))
+                    continue
+                settled_bets.append(json.dumps([name, rno, num], ensure_ascii=False))
+                m_stake += STAKE
+                bets.append((rno, nm, odds))
+                if (fin == 1) if MODE == "win" else 1 <= fin <= places:
+                    got = 1.0 + (odds - 1.0) * (1.0 - ded)        # 封存落注價（定額）
+                    if ded:
+                        deducted.append((rno, nm, ded))
+                    m_ret += STAKE * got
+                    hits.append((rno, nm, got, fin))
+        if m_stake:
+            tot_stake += m_stake
+            tot_ret += m_ret
+            rows.append({"venue": _venue(name), "stake": m_stake, "ret": m_ret, "hits": hits, "bets": bets})
+    # 讀取故障一律當未結算：CLI、ROI 板都睇 pending；read_errors 另外留畀舊帳守衛
+    pending += [e for e in read_errors if e not in pending]
+    if not tot_stake and not pending:
+        return None
+    return {"rows": rows, "stake": tot_stake, "ret": tot_ret, "refunds": refunds,
+            "unsettled": [(r, nm) for _m, r, nm, _w in pending], "deducted": deducted,
+            "stale_tags": stale_tags, "hits": sum(len(r["hits"]) for r in rows),
+            "pending": pending, "read_errors": read_errors, "sealed": True,
+            "settled_bets": sorted(settled_bets)}
+
+
 # 統一 ROI 板（wongchoi_roi）：AU 落注策略由 2026-08-12 開始（Kelvin 定規則嗰日）。
 ROI_SINCE = "2026-08-12"
 ROI_REFRESH_DAYS = 7  # 最近幾日每次都重算 —— 遲到嘅賽果會改到嗰日嘅數
@@ -363,7 +804,10 @@ ROI_REFRESH_DAYS = 7  # 最近幾日每次都重算 —— 遲到嘅賽果會改
 
 def roi_row(day: str) -> dict:
     """一日嘅統一 ROI 格：注數、中、本金、盈虧（單位）。冇注 = 全 0。"""
-    data = settle_data(day)
+    return _roi_of(settle_data(day))
+
+
+def _roi_of(data: dict | None) -> dict:
     if not data:
         return {"bets": 0, "hits": 0, "stake": 0.0, "pnl": 0.0}
     return {"bets": int(round(data["stake"] / STAKE)), "hits": data["hits"],
@@ -383,16 +827,43 @@ def record_roi(day: str, path=None) -> dict:
     from datetime import date as _date, timedelta as _td  # noqa: PLC0415
 
     end = _date.fromisoformat(day)
-    known = wongchoi_roi.known_days("au", path)
+    board = wongchoi_roi.load_board(path)
+    old_days = board.get("domains", {}).get("au", {}).get("days", {})
+    known = set(old_days)
     fresh = {(end - _td(days=i)).isoformat() for i in range(ROI_REFRESH_DAYS)}
-    todo, cur = {}, _date.fromisoformat(ROI_SINCE)
+    todo, pending, cur = {}, {}, _date.fromisoformat(ROI_SINCE)
     while cur <= end:
         key = cur.isoformat()
-        if key not in known or key in fresh:
-            todo[key] = roi_row(key)
+        try:
+            # 逐日探測，舊日個別封存檔出錯唔影響其他日。
+            folders = _folders(key)
+            sealed = any((f / SLIP_NAME).exists() or (f / SLIP_ATTEMPT).exists()
+                         for f in folders) if key in known and key not in fresh else False
+            if key not in known or key in fresh or sealed:
+                data = settle_data(key, folders=folders)
+                if data and data.get("pending"):
+                    pending[key] = data["pending"]
+                errors = data.get("read_errors", []) if data else []
+                old = old_days.get(key)
+                ids = data.get("settled_bets") if data and data.get("sealed") else None
+                previous = old.get("settled_bets") if old else None
+                missing = (old is not None and key in pending and
+                           (previous is None or ids is None or not set(previous) <= set(ids)))
+                if missing and not errors:
+                    pending[key].append((key, None, "全日", "無法確認舊有已結算注完整，保留舊帳"))
+                if not (old is not None and (errors or missing)) and (key not in pending or data["stake"]):
+                    todo[key] = _roi_of(data)
+                    if ids is not None:
+                        todo[key]["settled_bets"] = ids
+        except (OSError, ValueError) as exc:
+            pending[key] = [(key, None, "全日", f"結算資料讀唔到：{exc}")]
         cur += _td(days=1)
-    return wongchoi_roi.record_days("au", todo, day=day, since=ROI_SINCE,
-                                    path=path, merge=True)
+    # 目標日未結算：板上「最近結算日」唔准指住佢（會顯示成 0 注），指返最近一個已結算日
+    upto = day if day not in pending or day in todo else max(
+        (k for k in set(todo) | known if k <= day), default=day)
+    entry = wongchoi_roi.record_days("au", todo, day=upto, since=ROI_SINCE,
+                                     path=path, merge=True)
+    return {**entry, "pending": pending, "target_written": day in todo}
 
 
 def settle(day: str) -> str | None:
@@ -405,17 +876,22 @@ def settle(day: str) -> str | None:
     deducted, stale_tags = data["deducted"], data["stale_tags"]
 
     def roi(r, s):
-        return 100 * (r - s) / s
+        return 100 * (r - s) / s if s else 0.0
 
     out = [f"📊 落注結算 {day}",
            f"{int(tot_stake)} 注 · 中 {sum(len(r['hits']) for r in rows)} · "
            f"回收 {tot_ret:.2f} 單位",
-           f"全日 ROI {roi(tot_ret, tot_stake):+.1f}%"]
+           (f"{'已結算部分' if data.get('pending') else '全日'} ROI {roi(tot_ret, tot_stake):+.1f}%"
+            if tot_stake or not data.get("pending") else "未有已結算注，唔計 ROI")]
     if refunds:
         out.append(f"↩️ {len(refunds)} 注退回（賽前退出，唔計入 ROI）："
                    + "、".join(f"R{a} {b}" for a, b in refunds[:4])
                    + ("…" if len(refunds) > 4 else ""))
-    if unsettled:
+    if data.get("pending"):
+        out.append(f"⏳ {len(data['pending'])} 項結算問題（未完成部分未入 ROI）："
+                   + "；".join(f"{m[11:]} {f'R{r} ' if r else ''}{h}：{w}" for m, r, h, w in data["pending"][:4])
+                   + ("…" if len(data["pending"]) > 4 else ""))
+    elif unsettled:
         out.append(f"⏳ {len(unsettled)} 注仲未有賽果，未計入")
     if deducted:
         out.append(f"✂️ {len(deducted)} 注中咗但有遲退出馬，派彩已扣減（估算）："

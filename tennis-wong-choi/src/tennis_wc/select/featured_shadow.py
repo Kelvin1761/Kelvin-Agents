@@ -30,12 +30,14 @@ live bet; its picks are written to ``featured_shadow_picks`` at the same
 moment the real 精選 runs (21:00 / 23:00 / 09:00), with the same freeze and
 top-up rules, so both arms see the same candidates at the same prices.
 
-Legacy arms use featured.forward_verdict (250 then 600 settled); pre_max20
+Legacy arms use featured.forward_verdict (250 then 600 settled, counted after
+dropping disputed results on both sides, see ``disputed_picks``); pre_max20
 uses its separate paired-day protocol (600 interim, 2500 final). Secondary, descriptive only: the real arm's ROI over the
 same match dates. Changing the arm after looking = a new arm with a new name.
 """
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -158,14 +160,17 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             "SELECT match_id, rank FROM featured_shadow_picks WHERE arm = ? AND match_date = ?",
             (arm.name, match_date),
         ).fetchall()
-        taken = {int(r["match_id"]) for r in existing}
+        frozen = conn.execute("SELECT match_id, prop_id FROM featured_shadow_picks WHERE arm = ?", (arm.name,)).fetchall()
+        taken = {int(r["match_id"]) for r in frozen}
+        used_props = {int(r["prop_id"]) for r in frozen}
         next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
         arm_pool = ((complete_pool if complete_pool is not None else featured.candidates(conn, match_date, now, require_complete=True))
                     if arm.name == "no_odds_cap" and (complete_pool is not None or candidates is None) else pool)
         if arm.name == "pre_max20":
             base = complete_pool if complete_pool is not None else (featured.live_candidates(conn, match_date, now) if candidates is None else pool)
             arm_pool = [c for c in base if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
-        picks = featured.choose(arm_candidates(arm, arm_pool), taken, featured.MAX_PER_DAY - len(existing))
+        picks = featured.choose([c for c in arm_candidates(arm, arm_pool) if c.prop_id not in used_props],
+                                taken, featured.MAX_PER_DAY - len(existing))
         rows = []
         for offset, c in enumerate(picks):
             row = {
@@ -226,7 +231,7 @@ def real_arm_same_dates(conn, shadow_rows: list[dict], arm: str | None = None) -
     """Original live rule: live before max20, paired pre_max20 afterwards."""
     dates = sorted({r["match_date"] for r in shadow_rows} - _mixed_rule_days(conn))
     if not dates:
-        return featured.performance([])
+        return {**featured.performance([]), "disputed_exclusion": exclusion_record([], [], [])}
     date_set = set(dates)
     switched = _max20_runs(conn)
     real = [r for r in featured.picks_with_results(conn, since=dates[0], until=dates[-1], read_only=True)
@@ -234,7 +239,48 @@ def real_arm_same_dates(conn, shadow_rows: list[dict], arm: str | None = None) -
     paired = set(paired_days(conn, arm, dates[0])) if arm else set()
     real += [r for r in picks_with_results(conn, "pre_max20", read_only=True)
              if r["match_date"] in date_set & paired and _run_key(r) in switched]
-    return featured.performance(real)
+    kept, disputed = without_disputed(conn, real)   # 日子照舊；只剔有爭議嘅注
+    return {**featured.performance(kept), "disputed_exclusion": exclusion_record(real, kept, disputed)}
+
+
+# 用 featured.forward_verdict（250／600）判嘅 arm；呢幾個 arm 嘅前向判決剔走有爭議賽果。
+FORWARD_VERDICT_ARMS = frozenset({"cap3", "no_game_hcp", "max_disagree20"})
+DISPUTED_RESULT_REASON = "conflicting_result"
+
+
+class DisputeCheckUnavailable(RuntimeError):
+    """讀唔到 match_results／matches：唔可以當冇爭議，唔准凍結判決。"""
+
+
+def disputed_picks(conn, rows: list[dict]) -> list[dict]:
+    """賽果有爭議（store.results.conflicting_result_matches）嘅注；shadow arm 同同期正式精選共用。
+
+    只讀；prop_tracker、結算同 ROI 板照舊。
+    """
+    from tennis_wc.store.results import conflicting_result_matches
+
+    if not (_has_table(conn, "match_results") and _has_table(conn, "matches")):
+        raise DisputeCheckUnavailable("match_results／matches 表唔存在")
+    try:
+        conflicts = conflicting_result_matches(conn)
+    except sqlite3.Error as exc:
+        raise DisputeCheckUnavailable(f"讀唔到爭議賽果：{exc}") from exc
+    return [r for r in rows if r.get("match_id") is not None and int(r["match_id"]) in conflicts]
+
+
+def without_disputed(conn, rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(剔後嘅注, 剔走嘅注)。"""
+    bad = {id(r) for r in disputed_picks(conn, rows)}
+    return [r for r in rows if id(r) not in bad], [r for r in rows if id(r) in bad]
+
+
+def exclusion_record(before: list[dict], after: list[dict], excluded: list[dict]) -> dict:
+    """凍結紀錄用：剔走邊啲注、原因、剔前剔後已結算注數。"""
+    return {"reason": DISPUTED_RESULT_REASON,
+            "excluded": [{k: r.get(k) for k in ("prop_id", "match_id", "match_date", "result_status")}
+                         for r in excluded],
+            "settled_before": featured.performance(before)["settled"],
+            "settled_after": featured.performance(after)["settled"]}
 
 
 def _has_table(conn, name: str) -> bool:

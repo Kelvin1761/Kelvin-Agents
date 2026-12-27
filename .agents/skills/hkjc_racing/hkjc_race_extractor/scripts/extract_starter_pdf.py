@@ -1,6 +1,7 @@
 import os
 os.environ.setdefault('PYTHONUTF8', '1')
 import sys
+import tempfile
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 import requests
@@ -16,9 +17,18 @@ def download_pdf(date_str):
     
     response = requests.get(url, headers=headers)
     if response.status_code == 200:
-        pdf_path = os.path.join(__import__('tempfile').gettempdir(), f"{date_str}_starter.pdf")
-        with open(pdf_path, 'wb') as f:
-            f.write(response.content)
+        # 每次一個獨立暫存檔：以前固定叫 `{date}_starter.pdf`，同日兩個進程會
+        # 互相覆蓋／喺 finally 刪走對方個檔（審計 2026-12-26 第 5 項）。
+        pdf_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                    prefix=f"{date_str}_", suffix="_starter.pdf", delete=False) as f:
+                pdf_path = f.name
+                f.write(response.content)
+        except BaseException:
+            if pdf_path and os.path.exists(pdf_path):
+                os.unlink(pdf_path)
+            raise
         return pdf_path
     else:
         print(f"Failed to download PDF from {url}. Status code: {response.status_code}")

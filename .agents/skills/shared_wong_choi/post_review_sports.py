@@ -615,10 +615,13 @@ def tennis_rows(day: str, trail: int, db: Path | None = None, meta: dict | None 
     if str(TENNIS_SRC) not in sys.path:
         sys.path.insert(0, str(TENNIS_SRC))
     from tennis_wc.pricing.props import tier_of
+    from tennis_wc.select.featured import frozen_market_probability
     lo, hi = _days(day, trail)
     con = sqlite3.connect(f"file:{db or tennis_db()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    q = """SELECT p.id, p.match_date, p.match_label, p.market_key, p.line, p.selection, p.decimal_odds,
+    has_frozen = "frozen_evidence_json" in {r[1] for r in con.execute("PRAGMA table_info(featured_picks)")}
+    frozen_column = "fp.frozen_evidence_json" if has_frozen else "NULL"
+    q = f"""SELECT {frozen_column} AS featured_evidence, p.id, p.match_date, p.match_label, p.market_key, p.line, p.selection, p.decimal_odds,
                   p.model_prob_raw AS model_prob, fp.model_prob AS featured_prob, fp.odds AS featured_odds,
                   p.market_prob_fair, p.is_point_in_time, p.result_status, p.profit_loss_units, p.pricing_evidence_json,
                   t.name AS tournament, fp.id AS featured_id
@@ -641,6 +644,13 @@ def tennis_rows(day: str, trail: int, db: Path | None = None, meta: dict | None 
             dq = (json.loads(r["pricing_evidence_json"] or "{}") or {}).get("data_quality_score")
         except ValueError:
             dq = None
+        try:
+            frozen_prop = json.loads(r["featured_evidence"] or "{}")["prop"]
+            featured_dq = json.loads(frozen_prop.get("pricing_evidence_json") or "{}").get("data_quality_score")
+            if isinstance(featured_dq, bool) or not isinstance(featured_dq, (int, float)) or not math.isfinite(featured_dq):
+                featured_dq = None
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            featured_dq = None
         fam = _family(r["market_key"])
         tier = tier_of(r["tournament"])
         coh = [f"family:{FAMILY_ZH.get(fam, fam)}", f"tier:{tier}"]
@@ -653,19 +663,42 @@ def tennis_rows(day: str, trail: int, db: Path | None = None, meta: dict | None 
         rows.append(_row(r["match_date"], int(r["id"]), p, m, y, coh, label=r["match_label"], selection=r["selection"],
                          line=r["line"], odds=r["decimal_odds"], family=FAMILY_ZH.get(fam, fam), tier=tier, dq=dq,
                          featured=bool(r["featured_id"]), featured_prob=r["featured_prob"],
-                         featured_odds=r["featured_odds"], pnl=r["profit_loss_units"]))
+                         featured_odds=r["featured_odds"],
+                         featured_market=frozen_market_probability(r["featured_evidence"]), featured_dq=featured_dq, pnl=r["profit_loss_units"]))
     con.close()
     if meta is not None:
         meta["excluded_non_point_in_time"] = excluded
     return rows
 
 
-def tennis_classify(p: float, m: float | None, dq) -> str:
+def tennis_classify(p: float, m: float | None, dq, *, require_evidence=False) -> str:
     if m is not None and m >= MARKET_AGREE:
         return "市場都估錯"
+    if require_evidence and (m is None or dq is None):
+        return "資料不足，未能分類"
     if dq is not None and dq < TENNIS_LOW_DQ:
         return "輸入資料薄"
     return "模型判錯"
+
+
+def tennis_cohort_rows(rows):
+    """普通定價和精選封存分開，避免重定價污染精選組別。"""
+    result = []
+    for x in rows:
+        result.append({**x, "cohorts": [c for c in x["cohorts"] if c != "featured:精選"]})
+        if x.get("featured") and x.get("featured_prob") is not None:
+            frozen_cohorts = [c for c in x["cohorts"] if c.startswith(("family:", "tier:"))]
+            market = x.get("featured_market")
+            if market is not None:
+                frozen_cohorts += [f"fav:{'市場熱門（≥50%）' if market >= 0.5 else '市場冷門（<50%）'}",
+                                   f"gap:{_gap_band(x['featured_prob'] - float(market))}"]
+            dq = x.get("featured_dq")
+            if dq is not None:
+                frozen_cohorts.append(f"dq:資料質素 {'<50' if dq < 50 else '50–69' if dq < 70 else '≥70'}")
+            result.append({**x, "cohorts": ["featured:精選"],
+                           "featured_cohorts": frozen_cohorts + ["featured:精選"],
+                           "p_top3": x["featured_prob"], "m_top3": market})
+    return result
 
 
 def tennis_review(day: str, trail: int = TRAIL_DAYS, db: Path | None = None) -> dict:
@@ -677,11 +710,11 @@ def tennis_review(day: str, trail: int = TRAIL_DAYS, db: Path | None = None) -> 
     feats = [x for x in today if x.get("featured")]
     feat_rows = [{"event": x["label"], "pick": f"{x['family']}：{x['selection']}",
                   "odds": x.get("featured_odds") or x["odds"], "p_model": round(float(x.get("featured_prob") or x["p_top3"]), 3),
-                  "p_fair": None if x["m_top3"] is None else round(x["m_top3"], 3),
+                  "p_fair": None if x["featured_market"] is None else round(x["featured_market"], 3),
                   "state": "won" if x["hit3"] else "lost",
                   "profit": round((float(x.get("featured_odds") or x["odds"]) - 1) if x["hit3"] else -1.0, 2),
                   "tier": x["tier"],
-                  **({} if x["hit3"] else {"miss": tennis_classify(float(x.get("featured_prob") or x["p_top3"]), x["m_top3"], x["dq"])})}
+                  **({} if x["hit3"] else {"miss": tennis_classify(float(x.get("featured_prob") or x["p_top3"]), x["featured_market"], x["featured_dq"], require_evidence=True)})}
                  for x in feats]
     misses = [{"event": x["label"], "pick": f"{x['family']}：{x['selection']}", "tier": x["tier"], "p": round(x["p_top3"], 3),
                "m": None if x["m_top3"] is None else round(x["m_top3"], 3), "dq": x["dq"],
@@ -693,13 +726,14 @@ def tennis_review(day: str, trail: int = TRAIL_DAYS, db: Path | None = None) -> 
                              for k, v in _group(today, "family").items()},
                "by_tier": {k: {"props": len(v), "hit_rate": _rate(v, "hit3"), "mean_p": _mean(v, "p_top3")}
                            for k, v in _group(today, "tier").items()}}
+    cohort_rows = tennis_cohort_rows(rows)
     return {"version": VERSION, "domain": "tennis", "date": day,
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "summary": summary, "meta": meta, "featured": feat_rows, "featured_summary": _feat_summary(feat_rows),
             "confident_misses": sorted(misses, key=lambda x: -x["p"])[:25],
             "confident_miss_classes": dict(Counter(m["miss"] for m in misses)),
             "confident_total": sum(1 for x in today if x["p_top3"] >= CONFIDENT),
-            "cohorts": _relabel(PR._cohorts(rows, day, window, np.random.default_rng(7))),
+            "cohorts": _relabel(PR._cohorts(cohort_rows, day, window, np.random.default_rng(7))),
             "window": {"days": window, "n_days": len(window)},
             "reconciliation": {"ok": True, "props_settled": len(today),
                                "note": "只計已結算（WON／LOST）；未結算／作廢唔入"},

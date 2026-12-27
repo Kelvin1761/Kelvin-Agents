@@ -160,10 +160,30 @@ def _shadow_arms(c, log_dir=None):
         real = rows("SELECT f.match_date, f.odds, p.result_status FROM featured_picks f "
                     "LEFT JOIN prop_tracker p ON p.id = f.prop_id WHERE f.match_date IN ({})".format(
                         ",".join("?" for _ in dates)), dates) if dates else []
+        old_baseline, error = None, None
+        if arm.name in featured_shadow.FORWARD_VERDICT_ARMS:
+            try:   # 同 Telegram 凍結同一個剔後數字（剔有爭議賽果，日子照舊）
+                old_baseline = featured_shadow.real_arm_same_dates(c, shadow, arm.name)
+                shadow = featured_shadow.without_disputed(c, shadow)[0]
+            except featured_shadow.DisputeCheckUnavailable as exc:
+                error, shadow = f"dispute_check_unavailable:{exc}", []   # 唔出未剔數字
         perf = featured.performance(shadow)
-        old_baseline = featured_shadow.real_arm_same_dates(c, shadow, arm.name) if arm.name in {"cap3", "no_game_hcp", "max_disagree20"} else None
-        verdict = featured.forward_verdict(perf)
+        from tennis_wc.publish.telegram import load_forward_state
+        reading = (featured.frozen_arm_reading(load_forward_state(log_dir), arm.name)
+                   if arm.name not in {"pre_max20", "no_data_gate", "no_odds_cap"} else None)
+        verdict = reading.result["verdict"] if reading and reading.valid else None
         target = featured.FORWARD_FIRST_VERDICT
+        # 同總板一樣：凍結判決分中期／終判；中期照收集，另外顯示最新帳本進度。
+        stage = verdict_settled = latest_settled = None
+        verdict_note = reading.note() if reading else None
+        if reading and reading.valid:
+            stage = "final" if featured.frozen_is_final(arm.name, reading.result) else "interim"
+            verdict_settled = reading.result["settled"]
+            if stage == "interim":
+                latest_settled, target = perf["settled"], featured.FORWARD_FINAL_VERDICT
+            perf = reading.result["performance"]
+            # 舊判決冇存同期對照就留空，唔可以用今日對照充當當時數字。
+            old_baseline = reading.result.get("baseline") or featured.performance([])
         progress = None
         if arm.name == "pre_max20":
             cmp = featured_shadow.live_max20_comparison(c)
@@ -194,21 +214,37 @@ def _shadow_arms(c, log_dir=None):
             inp = featured_shadow.gate_inputs(c, arm.name, featured.ODDS_CAP_SINCE)
             cmp = featured.gate_comparison(inp["live"], inp["shadow"], inp["paired_days"], threshold=featured.ODDS_CAP_VERDICT)
             from tennis_wc.publish.telegram import load_forward_state
-            frozen = load_forward_state(log_dir).get(f"no_odds_cap:{featured.ODDS_CAP_VERDICT}", {})
-            verdict = frozen.get("verdict")
-            if verdict is None and cmp["verdict"] is not None:
+            # 同總板同一個驗證器（cap3_spec）：殘缺／舊格式唔顯示判決，亦唔用即時重算頂上。
+            fv = featured.frozen_core()
+            key = f"no_odds_cap:{featured.ODDS_CAP_VERDICT}"
+            state = load_forward_state(log_dir)
+            cap = fv.check(state[key], featured.cap3_spec()) if key in state else fv.Reading(fv.UNJUDGED)
+            verdict, verdict_note, stage = None, cap.note(), None
+            verdict_settled = latest_settled = None
+            if cap.valid:
+                verdict, stage, verdict_settled = cap.result["verdict"], "final", cap.result["settled"]
+                latest_settled = cmp["live_settled"]
+            elif cap.state == fv.UNJUDGED and cmp["verdict"] is not None:
                 verdict = "建議撤回 cap3（等 Kelvin）" if cmp["ci_high"] < 0 else "保留"
             target = featured.ODDS_CAP_VERDICT
             shadow, real, dates = inp["shadow"], inp["live"], inp["paired_days"]
             perf = featured.performance(shadow)
-            progress = {"settled": cmp["live_settled"], "target": target, "paired_days": cmp["paired_days"], "days": cmp["days"]}
+            # 有效凍結：進度用判決時樣本數；最新帳本另列 latest_settled（只供參考）。
+            progress = {"settled": verdict_settled if cap.valid else cmp["live_settled"], "target": target,
+                        "paired_days": cmp["paired_days"], "days": cmp["days"]}
         arms.append({
             "name": arm.name, "label": arm.label or arm.name, "experiment": arm.experiment,
             "since": dates[0] if dates else None, "target": target,
             "verdict": verdict,
+            "verdict_stage": stage, "verdict_settled": verdict_settled, "latest_settled": latest_settled,
+            "verdict_note": verdict_note, "shadow_frozen": bool(reading and reading.valid),
             "shadow": summary(perf), "real_same_dates": summary(cmp["live"] if arm.name == "pre_max20" else old_baseline if old_baseline is not None else featured.performance(real)),
             "progress": progress,
         })
+        if error:
+            arms[-1]["error"] = error
+            if not reading.valid:   # 冇凍結判決：唔顯示任何未剔爭議嘅數字
+                arms[-1]["shadow"], arms[-1]["real_same_dates"] = {}, {}
     return arms
 
 

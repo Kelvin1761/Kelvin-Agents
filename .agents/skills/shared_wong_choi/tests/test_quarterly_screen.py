@@ -89,6 +89,23 @@ def test_market_same_sample_and_cluster(monkeypatch):
     assert q.market_check(rows)['status'] == 'unavailable'
 
 
+def test_featured_snapshots_do_not_duplicate_ordinary_cohorts(monkeypatch):
+    monkeypatch.setitem(q.judge.MIN_N, 'tennis', 1)
+    monkeypatch.setitem(q.SCREEN_MIN_DAYS, 'tennis', 2)
+    rows = [
+        {'date': '2026-01-01', 'p': .4, 'y': 1, 'p_mkt': .9, 'cohorts': {'market:x'}},
+        {'date': '2026-01-02', 'p': .5, 'y': 1, 'p_mkt': .9, 'cohorts': {'market:x'}},
+        {'date': '2026-01-01', 'p': .9, 'y': 1, 'featured_snapshot': True,
+         'cohorts': {'market:x', 'featured:精選'}},
+    ]
+    ordinary = q.evaluate(['tennis', ['market:x'], 'model_under'], rows, 1)
+    assert ordinary['n'] == 2
+    assert ordinary['effect'] == pytest.approx(.55)
+    assert ordinary['market_check']['status'] == 'pass'
+    featured = q.evaluate(['tennis', ['featured:精選'], 'model_under'], rows, 1)
+    assert featured['n'] == 1
+
+
 def test_screen_records_sorted_ids_and_missing_rows(tmp_path):
     q.seal('au', '2026Q3', tmp_path, datetime(2026, 10, 8, tzinfo=timezone.utc))
     now = datetime(2026, 10, 8, tzinfo=timezone.utc)

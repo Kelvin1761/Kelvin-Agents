@@ -78,6 +78,8 @@ def missing_meetings(live, candidate, *, now=None, allow_hkjc_replacement=False,
             if not groups:
                 return False
             for group in groups.values():
+                if not group:
+                    return False
                 numbers = sorted(int(race.get('race_number') or 0) for race in group)
                 if numbers != list(range(1, len(numbers) + 1)):
                     return False
