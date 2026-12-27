@@ -14,8 +14,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+_SHARED = str(Path(__file__).resolve().parents[3] / ".agents" / "skills" / "shared_racing" / "scripts")
+if _SHARED not in sys.path:
+    sys.path.insert(0, _SHARED)
+import wongchoi_roi  # noqa: E402  —— 舊帳更正（D23）同 Telegram 板共用 corrected_cumulative
 
 SCHEMA_VERSION = 1
 LEDGER_NAME = "roi_board.json"
@@ -49,8 +55,22 @@ def _row(raw) -> dict:
     }
 
 
-def export_roi_board(path: Path | None = None) -> dict:
-    """Snapshot-ready copy of the board. Raises if the ledger cannot be read."""
+def _corrections(fix: dict) -> dict:
+    return {
+        "count": len(fix["applied"]),
+        "total": fix["total"],
+        "raw_cumulative": fix["raw"],
+        "items": [{k: c[k] for k in ("date", "venue", "race", "horse", "reason",
+                                     "d_bets", "d_hits", "d_stake", "d_pnl")} for c in fix["applied"]],
+        "warnings": fix["warnings"],
+        "lines": wongchoi_roi.correction_lines(fix),
+    }
+
+
+def export_roi_board(path: Path | None = None, *, corrections_path: Path | None = None) -> dict:
+    """Snapshot-ready copy of the board. Raises if the ledger cannot be read.
+
+    `cumulative` = 原帳累計 + 舊帳更正（同 Telegram 板同一個 `corrected_cumulative`）；`days` 照抄原帳。"""
     path = Path(path or ledger_path())
     data = json.loads(path.read_text(encoding="utf-8"))
     raw_domains = data.get("domains") if isinstance(data, dict) else None
@@ -60,13 +80,15 @@ def export_roi_board(path: Path | None = None) -> dict:
     for key, label, source in DOMAINS:
         entry = raw_domains.get(key) or {}
         days = {str(day): _row(row) for day, row in sorted((entry.get("days") or {}).items())}
+        fix = wongchoi_roi.corrected_cumulative(key, entry, corrections_path=corrections_path)
         domains[key] = {
             "label": label,
             "source": source,
             "since": entry.get("since"),
             "day": entry.get("day"),
             "updated_at": entry.get("updated_at"),
-            "cumulative": _row(entry.get("cumulative")),
+            "cumulative": fix["cumulative"],
+            "corrections": _corrections(fix),
             "days": days,
             # A domain that only ever wrote its cumulative row cannot be split by
             # period; the page says so instead of inventing a daily series.

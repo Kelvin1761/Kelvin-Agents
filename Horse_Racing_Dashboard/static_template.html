@@ -4739,7 +4739,20 @@ function pfSource(key) {
   if (domain.since) parts.push(`${domain.since} 起`);
   if (board.status === 'stale') parts.push('⚠️ 板讀取失敗，顯示上次數字');
   if (!domain.has_days && Number(domain.cumulative?.bets || 0)) parts.push('只有累計，未分日');
-  return { text: parts.join(' · '), ok: board.status !== 'stale' };
+  // 舊帳更正（D23）：行文由後端 wongchoi_roi.correction_lines 出，同 Telegram 板一字不差。
+  const fix = domain.corrections;
+  if (fix?.lines?.length && pfGranularity === 'all') parts.push(...fix.lines.map(line => line.trim()));
+  else if (fix?.warnings?.length) parts.push(...fix.warnings.map(line => `⚠️ ${line}`));
+  return { text: parts.join(' · '), ok: board.status !== 'stale' && !(fix?.warnings?.length) };
+}
+
+// 只有「累計」加更正合計（後端 corrected_cumulative 計好嘅 total）；日／週／月照原帳。
+function pfWithCorrections(key, row, granularity) {
+  const total = granularity === 'all' && DASHBOARD_DATA.roi_board?.domains?.[key]?.corrections?.count
+    ? DASHBOARD_DATA.roi_board.domains[key].corrections.total : null;
+  if (!total) return row;
+  return { bets: row.bets + Number(total.bets || 0), hits: row.hits + Number(total.hits || 0),
+           stake: row.stake + Number(total.stake || 0), pnl: row.pnl + Number(total.pnl || 0) };
 }
 
 function pfAddDays(iso, n) {
@@ -6082,7 +6095,7 @@ function renderDecisionCenter(part) {
 function renderPortfolioWorkspace() {
   const anchor = pfAnchor();
   const period = pfPeriod(pfGranularity, anchor, pfOffset);
-  const rows = PF_SPORTS.map(sport => ({ ...sport, row: pfSum(pfDays(sport.key), period), source: pfSource(sport.key) }));
+  const rows = PF_SPORTS.map(sport => ({ ...sport, row: pfWithCorrections(sport.key, pfSum(pfDays(sport.key), period), pfGranularity), source: pfSource(sport.key) }));
   const total = rows.reduce((acc, { row }) => ({
     bets: acc.bets + row.bets, hits: acc.hits + row.hits, stake: acc.stake + row.stake, pnl: acc.pnl + row.pnl,
   }), { bets: 0, hits: 0, stake: 0, pnl: 0 });
@@ -6141,7 +6154,7 @@ function renderPortfolioWorkspace() {
     <div class="pf-cards">${cards}</div>
     ${renderDecisionCenter()}
     <section class="pf-panel">
-      <h2 class="pf-h2">累計盈虧走勢 <small>${pfGranularity === 'all' ? '全部日子' : pfGranularity === 'day' ? `截至 ${esc(period.end)} 最近 14 日` : esc(pfPeriodLabel(pfGranularity, period))}</small></h2>
+      <h2 class="pf-h2">累計盈虧走勢（每日原帳，未計舊帳更正） <small>${pfGranularity === 'all' ? '全部日子' : pfGranularity === 'day' ? `截至 ${esc(period.end)} 最近 14 日` : esc(pfPeriodLabel(pfGranularity, period))}</small></h2>
       ${pfCumulativeChart(pfGranularity === 'day' ? { start: pfAddDays(period.end, -13), end: period.end } : period)}
     </section>
     <section class="pf-panel">
