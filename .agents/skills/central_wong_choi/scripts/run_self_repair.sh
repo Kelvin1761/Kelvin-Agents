@@ -15,4 +15,20 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/us
 cd "$PROJECT_ROOT"
 print -r -- "== $(date '+%Y-%m-%d %H:%M:%S') self-repair ${*:-(dry-run)}"
 PY="$("$PROJECT_ROOT/.agents/scripts/wc_python.sh" self-repair 2>/dev/null || true)"; [ -x "$PY" ] || PY=/usr/bin/python3
+# 漏班核對兼補跑（2026-12-27）：自己嘅開關 WC_MISSED_SLOT_CATCHUP（預設開，0 = 關）；出錯唔阻維修
+# 參數有 --live 而冇 -h／--help 先真補跑（正式 plist：--live --allow-llm-diagnosis）；其他一律 dry-run。
+# catchup-mode-begin
+catchup_args=(--dry-run)
+catchup_live=0 catchup_help=0
+for catchup_arg in "$@"; do
+  case "$catchup_arg" in
+    --live) catchup_live=1 ;;
+    -h|--help) catchup_help=1 ;;
+  esac
+done
+if (( catchup_live && ! catchup_help )); then
+  catchup_args=()
+fi
+# catchup-mode-end
+"$PY" "$PROJECT_ROOT/.agents/scripts/missed_slot_catchup.py" "${catchup_args[@]}" || true
 exec /usr/bin/caffeinate -ims "$PY" "$PROJECT_ROOT/.agents/scripts/self_repair.py" "$@"
