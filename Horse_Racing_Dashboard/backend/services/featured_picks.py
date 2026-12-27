@@ -70,11 +70,11 @@ def _own(horse, blended=False):
 
 
 def judge(snap):
-    """一場嘅三關結果；`snap` 係 `race_snapshot.build_race` 嘅同版快照。資料唔啱就拋錯。"""
+    """一場嘅三關結果；`snap` 係 `race_snapshot.build_race` 嘅快照：香港要同版，澳洲要有合併結果。資料唔啱就拋錯。"""
     from leader_gap import classify_gap
 
     region, trial, active = snap["region"], snap["trial"], snap["active"]
-    if not snap["same_version"] or trial is None:
+    if trial is None or not (snap["same_version"] if region == "hkjc" else snap["mix"]):
         raise ValueError("card and trial come from different scoring runs")
     feed = trial["horses"]
     by_no = {str(h["no"]): h for h in feed}
@@ -82,10 +82,6 @@ def judge(snap):
         raise ValueError("field not unique")
     if region == "hkjc" and not snap["covers"]:
         raise ValueError("probabilities cover another field")
-    if region == "au":
-        cards = {str(h["horse_number"]) for h in snap["horses"]}
-        if len(cards) != len(snap["horses"]) or cards != by_no.keys():
-            raise ValueError("card and trial fields differ")
     rows = []
     for horse in active:
         no = str(horse["horse_number"])
@@ -96,19 +92,12 @@ def judge(snap):
             # 頁面顯示緊嘅獨贏率已經係合併後，用返同一個數，唔會同一匹馬兩個勝率。
             row = {"score": other["current_raw"], "tie": 0, "trial": other["p"], "win": horse["model_probability"]["win"]}
         else:
-            # 同一版先到呢度：封存原有勝率同原始分同一次序，用嚟分顯示同分
+            # 顯示同分就跟原始分名次（race_snapshot 計）
             # 開咗混合排名嘅賽卡，第一關照用原有模型分（同歷史回放、香港口徑一致）
             own = horse.get("engine_ability_score")
-            row = {"score": horse["ability_score"] if own is None else own, "tie": other["engine_p"],
-                   "trial": other["p_win"], "win": other["mix_p"]}
+            row = {"score": horse["ability_score"] if own is None else own, "tie": -snap["mix"][no]["old"],
+                   "trial": other["p_win"], "win": snap["mix"][no]["win"]}
         rows.append({"no": no, "horse": horse, **{k: _num(v) for k, v in row.items()}})
-    if region == "au":
-        # 封存包埋之後退出嘅馬；剔走後重新夾返 100%。
-        total = sum(r["win"] for r in rows)
-        if total <= 0:
-            raise ValueError("no probability")
-        for r in rows:
-            r["win"] /= total
     # 同分就跟同一版嘅次序，再唔得跟馬號：結果唔可以睇馬匹排列次序
     order = sorted(rows, key=lambda r: (-r["score"], -r["tie"], int(r["no"])))
     first, second = order[:2]
@@ -132,7 +121,7 @@ def judge(snap):
         "leader_name": first["horse"]["horse_name"],
         "gap": gap,
         "ratio": round(first["win"] / rival, 2),
-        "win": round(first["win"], 4),
+        "win": round(first["win"], 6),
         "own": _own(first["horse"], region == "au" and snap["source"] == "blend") if snap["covers"] else None,
         "source": snap["source"],
         "failed": [k for k, ok in checks.items() if not ok],
@@ -153,7 +142,7 @@ def _kept(old, start, horses):
                      and _name(h.get("horse_name")) == _name(old.get("leader_name"))]) == 1)
 
 
-_DERIVED = ("featured_pick", "late_scratched", "win_covers_field", "trial_same_version")
+_DERIVED = ("featured_pick", "late_scratched", "win_covers_field", "trial_same_version", "trial_mix", "trial_mix_note")
 
 
 def _withdraw_ticket(race, region, out, late, now):
@@ -193,6 +182,10 @@ def _attach_race(race, trial, region, out, now):
         race["win_covers_field"] = True
     if snap["same_version"]:
         race["trial_same_version"] = True
+    if snap["mix"]:
+        race["trial_mix"] = {no: {**row, "win": round(row["win"], 6)} for no, row in snap["mix"].items()}
+    elif snap["mix_note"]:
+        race["trial_mix_note"] = snap["mix_note"]
     if race.get("abandoned"):
         return
     start = _start(race)
@@ -210,7 +203,7 @@ def _attach_race(race, trial, region, out, now):
         race["featured_pick"] = {"status": "changed"}
     elif not snap["has_trial"]:
         race["featured_pick"] = {"status": "waiting"}
-    elif out is None or not snap["same_version"]:
+    elif out is None or not (snap["same_version"] if region == "hkjc" else snap["mix"]):
         race["featured_pick"] = {"status": "changed"}
     else:
         try:

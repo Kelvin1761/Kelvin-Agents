@@ -268,6 +268,10 @@ def au_race(tmp_path, *, sealed=AU_RAW, card=None, out=(), probs=(.5, .3, .2), e
     horses = _parsed_card(card or sealed)
     for h, p in zip(horses, probs):
         h["model_probability"] = {"win": p, "place": min(1, 2 * p), "places_paid": 3, "field_n": len(horses)}
+    for h, raw in zip(horses, card or sealed):
+        h["score_overlays"] = {"ability_score": raw}
+        if extra.get("model_blend"):
+            h["engine_rank"] = h["rank"]
     edit(horses)
     if race is None:
         race = {"race_number": 1, "start_time": FUTURE, **extra}
@@ -288,15 +292,77 @@ def test_au_same_sealed_logic_passes_after_one_decimal_parsing(tmp_path):
     assert race["trial_same_version"] is True and race["win_covers_field"] is True     # I214：澳洲試驗頁都有標記
 
 
+def _expected_mix(raws, p_win=(.5, .3, .2)):
+    """同 au_tabicl_paper 封存嗰條公式，獨立計一次。"""
+    frozen = json.loads((REPO / ".agents/skills/au_racing/au_daily_auto/resources/au_tabicl_frozen.json").read_text(encoding="utf-8"))
+    a, b = frozen["blend_weights"]
+    return _softmax([a * r / 10 + b * math.log(p / (1 - p)) for r, p in zip(raws, p_win)])
+
+
 @pytest.mark.parametrize("card", [
-    tuple(r + 1 for r in AU_RAW),                  # 全場平移：softmax 睇唔出
+    tuple(r + 1 for r in AU_RAW),                  # 全場平移
     (AU_RAW[0], AU_RAW[2], AU_RAW[1]),             # 第二、三名對調
-    (AU_RAW[0] + .0001, *AU_RAW[1:]),              # 顯示分一樣，原始分郁咗
+    (AU_RAW[0] + 2.5, *AU_RAW[1:]),
 ])
-def test_au_rescore_after_sealing_is_changed(tmp_path, card):
+def test_au_rescore_after_sealing_is_remixed_with_the_latest_score(tmp_path, card):
+    """封存後正式班幾乎必定重評：用最新原有分＋封存試驗機率重新合併，唔再成場「—」。"""
     race = au_race(tmp_path, card=card)
+    assert "trial_same_version" not in race and "trial_mix_note" not in race
+    want = _expected_mix(card)
+    assert [race["trial_mix"][str(i + 1)]["win"] for i in range(3)] == pytest.approx(want, abs=1e-6)
+    order = sorted(range(3), key=lambda i: -card[i])
+    assert [race["trial_mix"][str(i + 1)]["old"] for i in order] == [1, 2, 3]
+    assert race["featured_pick"]["status"] in ("pass", "no") and race["featured_pick"]["win"] == race["trial_mix"][str(race["featured_pick"]["leader"])]["win"]
+
+
+def test_au_same_version_keeps_the_sealed_mix(tmp_path):
+    assert [v["win"] for v in au_race(tmp_path)["trial_mix"].values()] == [.5, .3, .2]
+
+
+def test_au_remix_drops_withdrawn_runner_and_renormalises(tmp_path):
+    card = tuple(r + 1 for r in AU_RAW)
+    want = _expected_mix(card[1:], (.3, .2))
+    for race in (au_race(tmp_path, card=card, out={"1"}),               # 仲喺賽卡，退出名單有佢
+                 au_race(tmp_path, card=card, edit=lambda h: h.pop(0))):  # 重評後已經唔喺賽卡
+        assert set(race["trial_mix"]) == {"2", "3"}
+        assert [race["trial_mix"][n]["win"] for n in "23"] == pytest.approx(want, abs=1e-6)
+
+
+def test_au_runner_added_after_sealing_has_no_mix(tmp_path):
+    race = au_race(tmp_path, edit=lambda h: h.append({**h[0], "horse_number": 9, "horse_name": "後備"}))
+    assert race["trial_mix_note"] == "added" and "trial_mix" not in race
     assert race["featured_pick"] == {"status": "changed"}
-    assert "trial_same_version" not in race
+
+
+def test_au_unreadable_weights_still_withdraw_the_ticket(tmp_path, monkeypatch):
+    import blend_receipt
+    def boom():
+        raise PermissionError("x")
+    monkeypatch.setattr(blend_receipt, "frozen", boom)
+    race = au_race(tmp_path, card=tuple(r + 1 for r in AU_RAW), out={"2"},
+                   ticket_preview={"pools": {"Q": {"rows": [{"numbers": [1, 2]}]}}})
+    assert race["late_scratched"] == ["2"] and race["ticket_preview"]["notice"] == "scratched"
+    assert race["trial_mix_note"] == "unknown" and race["featured_pick"] == {"status": "changed"}
+
+
+def test_au_abandoned_race_has_no_mix(tmp_path):
+    race = au_race(tmp_path, abandoned=True)
+    assert race["trial_mix_note"] == "abandoned" and not {"trial_mix", "featured_pick"} & set(race)
+
+
+def test_au_receipt_wins_over_remix(tmp_path):
+    def ranks(horses):
+        for h, rank in zip(horses, (2, 1, 3)):
+            h["rank"] = rank
+    race = au_race(tmp_path, card=tuple(r + 1 for r in AU_RAW), probs=(.35, .45, .2), edit=ranks, model_blend={"label": "x"})
+    assert {n: (v["win"], v["rank"], v["old"]) for n, v in race["trial_mix"].items()} == {
+        "1": (.35, 2, 1), "2": (.45, 1, 2), "3": (.2, 3, 3)}
+
+
+@pytest.mark.parametrize("raw", [None, float("nan"), "x"])
+def test_au_rescore_without_a_raw_score_shows_nothing(tmp_path, raw):
+    race = au_race(tmp_path, card=tuple(r + 1 for r in AU_RAW), edit=lambda h: h[1]["score_overlays"].update(ability_score=raw))
+    assert race["trial_mix_note"] == "unknown" and race["featured_pick"] == {"status": "changed"}
 
 
 def test_au_blended_card_is_judged_on_the_original_model_gap(tmp_path):
@@ -365,8 +431,9 @@ def test_au_race_missing_from_scratch_feed_is_not_confirmed_empty(tmp_path):
     assert race["featured_pick"] == {"status": "changed"}
 
 
-def test_au_missing_card_runner_is_changed(tmp_path):
-    assert au_race(tmp_path, edit=lambda h: h.pop(1))["featured_pick"]["status"] == "changed"
+def test_au_renamed_runner_is_changed(tmp_path):
+    race = au_race(tmp_path, edit=lambda h: h[1].update(horse_name="改咗名"))
+    assert race["featured_pick"]["status"] == "changed" and "trial_mix" not in race
 
 
 def test_started_race_keeps_the_prestart_display_not_the_new_card(tmp_path):
@@ -607,3 +674,16 @@ def test_qp_live_usage_documents_output_argument():
     assert any(isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute)
                and node.value.attr == 'argv' and isinstance(node.slice, ast.Constant)
                and node.slice.value == 5 for node in ast.walk(tree))
+
+
+@pytest.mark.parametrize("runners,prices,want", [
+    ([1, 2, 3], {"1": {"Sportsbet-FixedWin": 2.0}}, {"2"}),                                        # runners 本身包住退出馬，正常
+    ([1, 2, 2], {"1": {"Sportsbet-FixedWin": 2.0}}, None),                                         # 兩個 2 號
+    ([1, 2, 3], {"2": {"Sportsbet-FixedWin": 9.0}}, None),                                         # 標咗退出但仲有價
+])
+def test_contradictory_scratching_is_unverified(tmp_path, runners, prices, want):
+    from services.au_refund_export import _latest_scratched
+    (tmp_path / "Odds.json").write_text(json.dumps({"snapshots": [{
+        "captured_at": "2026-12-23T12:00:00+11:00", "races": {"3": prices},
+        "field": {"3": {"runners": runners, "scratched": [2]}}}]}), encoding="utf-8")
+    assert _latest_scratched(tmp_path)["3"][1] == want

@@ -12196,7 +12196,10 @@ function trialRunners(meeting, race, region) {
   const complete = (card?.horses || []).every(x => Number.isInteger(Number(x.horse_number)) && Number(x.horse_number) > 0);
   // 同號但名唔同＝名單改過，唔當退出；賽卡冇咗呢個號或者標明退出先算。
   // covers = 正式機率覆蓋晒而家出賽馬；version = 賽卡同試驗資料係同一份評分檔（兩個都喺 race_snapshot.py 計）
-  return rows.map(x => ({...x, checked: matched, covers: card?.win_covers_field === true, version: card?.trial_same_version === true, out: region === 'hkjc' && /^(?:退出|W|WV.*|WX.*)$/.test(String(x.h.result_pos || '').trim()) || late.includes(String(x.h.no)) || matched && (x.same ? !wcActiveRunner(x.same) : complete), renamed: matched && !!x.same && !x.runner}));
+  // 澳洲：合併勝率同名次由 race_snapshot.py 計（重評後都啱最新版），頁面唔自己再合併
+  const mix = region === 'au' && card?.trial_mix || null;
+  if (mix) rows.forEach(x => { const m = mix[String(x.h.no)]; if (m) x.h = {...x.h, mix_p:m.win, rank_mix:m.rank, rank_engine:m.old}; });
+  return rows.map(x => ({...x, mixed: !!mix, note: card?.trial_mix_note || '', checked: matched, covers: card?.win_covers_field === true, version: card?.trial_same_version === true, out: region === 'hkjc' && /^(?:退出|W|WV.*|WX.*)$/.test(String(x.h.result_pos || '').trim()) || late.includes(String(x.h.no)) || matched && (x.same ? !wcActiveRunner(x.same) : complete), renamed: matched && !!x.same && !x.runner}));
 }
 function renderTrialMeetingCards(meetings, region, opts) {
   const index = Math.max(0, Math.min(trialMeetingIndex, meetings.length - 1));
@@ -12214,9 +12217,13 @@ function renderTrialMeetingCards(meetings, region, opts) {
     const named = x => esc(x.h.name || x.same?.horse_name) || '（馬名待核對）';
     const row = x => `<li><span class="trial-rank">${x.rank}</span><span class="trial-silk">${renderSilk(x.runner,'sm')}</span>
       <span class="trial-horse"><strong>${esc(x.h.no)} ${named(x)}</strong><small>原有第 ${x.old}・試驗第 ${x.trial}</small><small>${x.renamed ? '馬名同最新賽卡唔同，待核對' : opts.trialText(x.h)}</small></span>
-      <span class="trial-number"><strong>${x.win}</strong><small>合併獨贏</small></span></li>`;
+      ${x.win === '—' ? '' : `<span class="trial-number"><strong>${x.win}</strong><small>合併獨贏</small></span>`}</li>`;
     const out = all.filter(x => x.out).map(x => `${esc(x.h.no)} ${named(x)}`).join('、');
-    return `<article class="trial-card"><h3>第 ${esc(r.race)} 場 ${different ? '<span class="trial-tag">首選唔同</span>' : ''}</h3>${result ? `<p>${result}</p>` : ''}<ol>${rows.slice(0,5).map(row).join('')}</ol>${rows.length > 5 ? `<details><summary>展開睇全場 ${rows.length} 匹 <span class="trial-arrow" aria-hidden="true">▾</span></summary><ol>${rows.slice(5).map(row).join('')}</ol></details>` : ''}${out ? `<p><small>已退出：${out}${rows.some(x => x.win === '—') ? (all.some(x => x.version && Number(x.same?.model_probability?.field_n) > active.length) ? '。有馬退出，等重評' : '。資料未能核對，今場暫不判斷') : ''}</small></p>` : ''}${all.some(x => x.checked) ? '' : '<p><small>冇呢場賽卡可以核對，名單可能包括退出馬。</small></p>'}</article>`;
+    const none = rows.length && rows.every(x => x.win === '—');
+    const sealed = region === 'au' && all.some(x => x.mixed) && r.sealed_at && !Number.isNaN(Date.parse(r.sealed_at))
+      ? `試驗機率封存於 ${new Date(r.sealed_at).toLocaleTimeString('en-GB',{timeZone:'Australia/Sydney',hour:'2-digit',minute:'2-digit'})}，原有分用最新版` : '';
+    const mixNote = none ? (all.some(x => x.note === 'added') ? '封存後有新馬補上，今場未有合併數字' : all.some(x => x.note === 'abandoned') ? '賽事已取消' : '今場未有合併數字') : sealed;
+    return `<article class="trial-card"><h3>第 ${esc(r.race)} 場 ${different ? '<span class="trial-tag">首選唔同</span>' : ''}</h3>${result ? `<p>${result}</p>` : ''}<ol>${rows.slice(0,5).map(row).join('')}</ol>${rows.length > 5 ? `<details><summary>展開睇全場 ${rows.length} 匹 <span class="trial-arrow" aria-hidden="true">▾</span></summary><ol>${rows.slice(5).map(row).join('')}</ol></details>` : ''}${mixNote ? `<p><small>${mixNote}</small></p>` : ''}${out ? `<p><small>已退出：${out}${rows.some(x => x.win === '—') ? (all.some(x => x.version && Number(x.same?.model_probability?.field_n) > active.length) ? '。有馬退出，等重評' : '。資料未能核對，今場暫不判斷') : ''}</small></p>` : ''}${all.some(x => x.checked) ? '' : '<p><small>冇呢場賽卡可以核對，名單可能包括退出馬。</small></p>'}</article>`;
   }).join('') : `<p>${esc(opts.emptyRaces || '暫時未有排名。')}</p>`;
   return `${choices}<div class="trial-grid">${cards}</div>`;
 }
@@ -12237,12 +12244,12 @@ function renderTrialModel() {
     const grid = renderTrialMeetingCards(meetings, 'au', {
       mix:'rank_mix', old:'rank_engine', trial:'rank_tabicl',
       winOf: x => x.h.mix_p,
-      win: (x,total) => x.version && total > 0 ? pct(Number(x.h.mix_p) / total) : '—',   // 封存合併勝率，退出馬剔走再夾返 100%
+      win: (x,total) => x.mixed ? pct(x.h.mix_p) : !x.note && x.version && total > 0 ? pct(Number(x.h.mix_p) / total) : '—',   // 封存合併勝率，退出馬剔走再夾返 100%
       trialText: h => `試驗：贏機率 ${pct(h.p_win)}・入位機率 ${pct(h.p_top3)}`,
       labelFn: m => m.meeting ? `${m.date} ${m.meeting.replace(/^\d{4}-\d{2}-\d{2}\s+/, '').replace(/\s+Race\s+\d+-\d+$/, '')}` : m.date,
       emptyRaces: '等第一個賽日封存',
     });
-    return `<section class="trial-page"><h1>澳洲試驗模型</h1><span class="trial-tag">試驗・唔入分・未證實</span><p>每日賽前封存一次嘅澳洲 TabICL 紙上測試，唔改正式評分同排名，唔落注。</p><section class="trial-card"><h2>進度</h2>${progressHtml}</section><section><h2>封存排名</h2>${grid}</section><section class="trial-card"><h2>說明</h2><p>名次同「合併獨贏」都係將原有模型同試驗模型按凍結權重合埋；「原有」「試驗」係兩個模型各自嘅名次。贏機率、入位機率（頭三）只係試驗模型自己嘅估計。退出馬會剔走再排。</p><p>EXP-20261222-43：夠 2,000 場而且 40 個賽日先判一次並凍結。</p></section></section>`;
+    return `<section class="trial-page"><h1>澳洲試驗模型</h1><span class="trial-tag">試驗・唔入分・未證實</span><p>每日賽前封存一次嘅澳洲 TabICL 紙上測試，唔改正式評分同排名，唔落注。</p><section class="trial-card"><h2>進度</h2>${progressHtml}</section><section><h2>試驗排名</h2>${grid}</section><section class="trial-card"><h2>說明</h2><p>名次同「合併獨贏」都係將原有模型同試驗模型按凍結權重合埋；「原有」「試驗」係兩個模型各自嘅名次。贏機率、入位機率（頭三）只係試驗模型自己嘅估計。退出馬會剔走再排。</p><p>EXP-20261222-43：夠 2,000 場而且 40 個賽日先判一次並凍結。</p></section></section>`;
   }
   const feed = DASHBOARD_DATA.hkjc_trial_model || {};
   const meetings = Array.isArray(feed.meetings) ? feed.meetings : [];
@@ -12260,7 +12267,7 @@ function renderTrialModel() {
       return m ? `合併模型賽果：${m.champion ? '首選贏' : '首選未贏'}・${m.top2_any_hit ? '頭二有中' : '頭二未中'}${m.gold ? '・Gold' : m.good_positional ? '・Good' : ''}` : '';
     },
   });
-  return `<section class="trial-page"><h1>試驗模型</h1><span class="trial-tag">試驗・唔係正式排名</span><p>另一個用歷史賽事訓練嘅模型，單獨排名。正式排名有套用混合時先用混合分，否則用原有模型；呢頁只作追蹤。</p><section class="trial-card"><h2>成績</h2>${feed.status === 'unavailable' ? '<p>暫時讀唔到資料。</p>' : table}</section><section><h2>賽日排名</h2>${grid}</section><section class="trial-card"><h2>點解要睇</h2><p>有套用混合時，名次同「合併獨贏」跟正式排名；舊賽日冇保留獨贏率，或者有馬退出未重評，會寫「—」。入位機率：試驗模型自己估計馬匹跑入前三名嘅機會。Good：首兩選都跑入前三。Gold：頭四選包含實際前三名。</p><p>歷史 2,488 場：混合估得準啲，命中率改善未確認。</p></section></section>`;
+  return `<section class="trial-page"><h1>試驗模型</h1><span class="trial-tag">試驗・唔係正式排名</span><p>另一個用歷史賽事訓練嘅模型，單獨排名。正式排名有套用混合時先用混合分，否則用原有模型；呢頁只作追蹤。</p><section class="trial-card"><h2>成績</h2>${feed.status === 'unavailable' ? '<p>暫時讀唔到資料。</p>' : table}</section><section><h2>賽日排名</h2>${grid}</section><section class="trial-card"><h2>點解要睇</h2><p>有套用混合時，名次同「合併獨贏」跟正式排名；舊賽日冇保留獨贏率，或者有馬退出未重評，會寫「今場未有合併數字」。入位機率：試驗模型自己估計馬匹跑入前三名嘅機會。Good：首兩選都跑入前三。Gold：頭四選包含實際前三名。</p><p>歷史 2,488 場：混合估得準啲，命中率改善未確認。</p></section></section>`;
 }
 
 // HKJC 即場形勢 (display only: counts of placings on ONE race day, never odds or returns)

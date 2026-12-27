@@ -5158,7 +5158,7 @@ test('Trial page ranks the merged order, drops withdrawn runners and shows silks
   const html = load();
   assert.match(html, /trial-rank">1<\/span><span class="trial-silk"><span[^>]*><img src="https:\/\/x\.test\/2\.svg"/);
   assert.match(html, /2 馬2<\/strong><small>原有第 2・試驗第 1</);
-  assert.equal((html.match(/<strong>—<\/strong><small>合併獨贏/g) || []).length, 2);
+  assert.doesNotMatch(html, /合併獨贏<\/small>/); assert.match(html, /今場未有合併數字/);
   assert.match(html, /已退出：1 馬1/); assert.match(html, /首選唔同/);
   assert.doesNotMatch(html, /冇呢場賽卡/);
   race.horses.push({horse_number:1,horse_name:'改咗名'});
@@ -5176,12 +5176,22 @@ test('Trial page ranks the merged order, drops withdrawn runners and shows silks
   assert.match(load(), /冇呢場賽卡可以核對，名單可能包括退出馬/);
   race.horses = [1,2,3].map(n => ({horse_number:n,horse_name:`馬${n}`})); lost = null;
   const partial = load();   // 有一匹冇勝率：成場留空，唔寫 0%
-  assert.doesNotMatch(partial, /0\.0%<\/strong><small>合併獨贏/); assert.equal(partial.match(/<strong>—<\/strong><small>合併獨贏/g).length, 3);
+  assert.doesNotMatch(partial, /合併獨贏<\/small>/);
   // 正面：同一份評分檔（trial_same_version，race_snapshot.py 計）先顯示，退出馬剔走再夾返 100%
   lost = .3; race.horses = [1,2,3].map(n => ({horse_number:n,horse_name:`馬${n}`})); race.late_scratched = ['1']; race.trial_same_version = true;
   const shown = load();
   assert.match(shown, /2 馬2<[\s\S]*<strong>60\.0%<\/strong><small>合併獨贏[\s\S]*3 馬3<[\s\S]*<strong>40\.0%<\/strong><small>合併獨贏/);
-  assert.doesNotMatch(shown, /<strong>—<\/strong><small>合併獨贏/);
+  assert.doesNotMatch(shown, /今場未有合併數字/);
+  // 重評過：用 race_snapshot.py 重新合併嘅勝率同名次；有後備補上就講明
+  delete race.trial_same_version; delete race.late_scratched;
+  race.trial_mix = {1:{win:.2,rank:3,old:2},2:{win:.3,rank:2,old:3},3:{win:.5,rank:1,old:1}};
+  const remixed = load();
+  assert.match(remixed, /trial-rank">1<[\s\S]*3 馬3<\/strong><small>原有第 1・[\s\S]*<strong>50\.0%<\/strong>/);
+  delete race.trial_mix; race.trial_mix_note = 'added';
+  assert.match(load(), /封存後有新馬補上，今場未有合併數字/);
+  race.trial_mix_note = 'abandoned'; race.trial_same_version = true;      // 同版但已取消：唔可以退返去封存數
+  const off = load();
+  assert.match(off, /賽事已取消/); assert.doesNotMatch(off, /合併獨贏<\/small>/);
 });
 
 test('HK trial page hides win chances that no longer cover the whole field', () => {
@@ -5198,7 +5208,7 @@ test('HK trial page hides win chances that no longer cover the whole field', () 
   delete race.horses[0].scratched; race.trial_same_version = true;
   race.horses[0].scratched = true; delete race.win_covers_field;   // Python 計（test_featured_picks.py），頁面唔自己再判
   const html = load();
-  assert.match(html, /已退出：1 馬1。有馬退出，等重評/); assert.match(html, /<strong>—<\/strong><small>合併獨贏/); assert.doesNotMatch(html, /25\.0%/);
+  assert.match(html, /已退出：1 馬1。有馬退出，等重評/); assert.match(html, /今場未有合併數字/); assert.doesNotMatch(html, /25\.0%/);
   // 賽卡已經重評（機率只計現役馬），但退出名單核對唔到：唔好叫人等重評（12-27 Newcastle）
   race.horses.forEach(h => { h.model_probability.field_n = 1; }); delete race.trial_same_version;
   assert.match(load(), /資料未能核對，今場暫不判斷/); assert.doesNotMatch(load(), /等重評/);

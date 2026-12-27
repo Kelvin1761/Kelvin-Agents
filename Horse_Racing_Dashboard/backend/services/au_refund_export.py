@@ -53,7 +53,14 @@ def _latest_scratched(folder, *, strict=False):
             if isinstance(field, dict) and "scratched" in field:
                 nums = field["scratched"]
                 valid = isinstance(nums, list) and all(type(n) in (int, str) and re.fullmatch(r"[0-9]+", str(n)) and int(n) > 0 for n in nums)
-                out[str(no)] = (at, {str(int(n)) for n in nums} if valid else None)
+                nums = {str(int(n)) for n in nums} if valid else set()
+                # 同一張快照標咗退出但仲有獨贏價，或者名單有兩個同號：分唔到邊匹退出，當未核實（12-23 Hobart R3 12 號）
+                prices = quoted.get(no) if isinstance(quoted, dict) else None
+                priced = {str(n) for n, row in prices.items() if isinstance(row, dict)
+                          and any(str(k).endswith("FixedWin") and _is_price(v) for k, v in row.items())} if isinstance(prices, dict) else set()
+                runners = [str(n) for n in field.get("runners") or []] if isinstance(field.get("runners"), list) else []
+                clash = nums & priced or any(runners.count(n) > 1 for n in nums)
+                out[str(no)] = (at, nums if valid and not clash else None)
     if strict and not out:
         raise OSError(f"No verified scratching list: {folder}")
     return out

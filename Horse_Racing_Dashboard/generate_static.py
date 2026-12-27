@@ -1656,7 +1656,7 @@ def generate_html(data):
                 for races in rows:
                     for race in races if isinstance(races, list) else ():
                         if isinstance(race, dict):
-                            for key in ("featured_pick", "late_scratched", "win_covers_field", "trial_same_version"):
+                            for key in ("featured_pick", "late_scratched", "win_covers_field", "trial_same_version", "trial_mix", "trial_mix_note"):
                                 race.pop(key, None)
     # 統一 ROI 板 (AU / NBA / 網球): the Portfolio page's daily/weekly/monthly ROI.
     # Rebuilt on every deploy; on failure keep the previous copy marked stale.

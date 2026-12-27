@@ -65,6 +65,7 @@ def _format_race(seal: dict[str, Any]) -> dict[str, Any] | None:
             "no": str(no),
             "name": str(info.get("horse_name") or ""),
             "p_win": p_win,
+            "p_win_sealed": float(info["tabicl_p_win"]),     # 封存原精度，重新合併用；唔出街
             "p_top3": p_top3,
             "mix_p": mix_p,
             "engine_p": eng_p,

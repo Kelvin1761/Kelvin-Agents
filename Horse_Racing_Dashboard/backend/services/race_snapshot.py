@@ -6,11 +6,15 @@
 - 試驗資料：香港 feed 由當日評分檔、澳洲由封存，用同一條函數計 `score_key`。
 兩邊一樣先當同一版；唔用顯示分、softmax、容差或者檔案摘要反推。對唔到一律當唔同版。
 
+澳洲封存之後幾乎必定重評，所以唔同版唔等於冇數：`trial_mix` 用最新原有原始分＋封存試驗機率，
+照封存同一條凍結公式重新合併；有正式混合收據就直接用收據嘅機率同名次。香港唔重計。
+
 退出名單（澳洲 Odds.json）由 `generate_static` 每次生成讀一次，同一份交退款同呢度。
 原始分只喺記憶體用，唔寫入頁面。
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 import sys
@@ -21,6 +25,10 @@ if str(_SHARED) not in sys.path:
     sys.path.insert(0, str(_SHARED))
 
 from score_identity import score_key  # noqa: E402
+
+_AU_DAILY = _SHARED.parents[1] / "au_racing/au_daily_auto"
+if str(_AU_DAILY) not in sys.path:
+    sys.path.append(str(_AU_DAILY))
 
 _HEX = re.compile(r"[0-9a-f]{64}")
 _NAME = re.compile(r"\W+", re.UNICODE)
@@ -113,11 +121,57 @@ def _same_version(race, trial, region, late):
     return late is not None
 
 
+def _au_mix(race, active, trial, same):
+    """澳洲一場嘅合併結果：({馬號: {win, rank, old}}, None) 或者 (None, 'added'／'unknown')；取消場次唔計。
+
+    收據優先 → 同版照用封存數 → 重評過就重新合併。封存有而賽卡冇嘅馬當已退出；
+    賽卡有而封存冇（後備補上）就冇試驗機率，成場唔出。
+    """
+    from blend_receipt import frozen
+    from au_tabicl_features import logit_scalar, softmax
+
+    feed = {str(h["no"]): h for h in trial["horses"]}
+    cards = {str(h["horse_number"]): h for h in active}
+    if len(feed) != len(trial["horses"]) or len(cards) != len(active) or len(cards) < 2:
+        return None, "unknown"
+    if cards.keys() - feed.keys():
+        return None, "added"
+    if any(not _name(h.get("horse_name")) or _name(h["horse_name"]) != _name(feed[no].get("name"))
+           for no, h in cards.items()):
+        return None, "unknown"
+    if race.get("model_blend"):
+        win = {no: _num((h.get("model_probability") or {}).get("win")) for no, h in cards.items()}
+        rank_key = {no: _num(h["rank"]) for no, h in cards.items()}
+        old_key = {no: _num(h["engine_rank"]) for no, h in cards.items()}
+    else:
+        if same:
+            win = {no: _num(feed[no]["mix_p"]) for no in cards}
+            old_key = {no: -_num(feed[no]["engine_p"]) for no in cards}
+        else:
+            if card_version(race) is None:
+                return None, "unknown"
+            raw = {no: _num((h.get("score_overlays") or {}).get("ability_score")) for no, h in cards.items()}
+            params = frozen()
+            win = dict(zip(cards, softmax([params["a"] * raw[no] / 10 + params["b"] * logit_scalar(_num(feed[no]["p_win_sealed"]))
+                                           for no in cards])))
+            old_key = {no: -v for no, v in raw.items()}
+        rank_key = {no: -v for no, v in win.items()}
+    # 收據仲覆蓋晒而家成場就用返賽卡嗰個數，唔再除一次總和，免得兩頁差 0.1%
+    total = 1.0 if race.get("model_blend") and covers_field(active) else sum(win.values())
+    if total <= 0 or min(win.values()) < 0:
+        return None, "unknown"
+
+    def ranks(key):
+        return {no: i for i, no in enumerate(sorted(key, key=lambda n: (key[n], int(n))), 1)}
+    rank, old = ranks(rank_key), ranks(old_key)
+    return {no: {"win": win[no] / total, "rank": rank[no], "old": old[no]} for no in cards}, None
+
+
 def build_race(race, trial, region, late):
     """一場嘅快照。`late` = 呢場臨場退出馬號；None = 讀唔到退出名單。
 
     回傳 dict：horses（賽卡全部）、active（剔走退出）、late（仍喺賽卡而臨場退出嘅馬號；None = 唔知）、
-    trial（同版先有嘅試驗馬匹）、same_version、covers（正式機率覆蓋晒而家出賽馬）、source。
+    trial（同版或者重新合併到先有嘅試驗馬匹）、mix（澳洲合併結果）、mix_note（點解冇合併結果）、same_version、covers（正式機率覆蓋晒而家出賽馬）、source。
     """
     horses = race.get("horses") or []
     if not isinstance(horses, list):
@@ -137,12 +191,24 @@ def build_race(race, trial, region, late):
                     and bool(card_names) and all(card_names.values()) and card_names == feed_names)
         except (TypeError, KeyError, AttributeError):
             same = False
+    mix, mix_note = None, None
+    if region == "au" and race.get("abandoned"):
+        mix_note = "abandoned"
+    elif region == "au" and late is not None and isinstance(trial, dict) and isinstance(trial.get("horses"), list):
+        try:
+            mix, mix_note = _au_mix(race, active, trial, same)
+        except (ArithmeticError, AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+            # 只係冇合併數字；退出馬核實同撤票照做
+            logging.getLogger(__name__).warning("合併勝率計唔到（%s）", type(exc).__name__)
+            mix_note = "unknown"
     return {
         "region": region,
         "horses": horses,
         "active": active,
         "late": relevant,
-        "trial": trial if same else None,
+        "trial": trial if same or mix else None,
+        "mix": mix,
+        "mix_note": mix_note,
         "has_trial": isinstance(trial, dict) and isinstance(trial.get("horses"), list),
         "same_version": same,
         "covers": late is not None and (region != "hkjc" or card_version(race) is not None) and covers_field(active),
