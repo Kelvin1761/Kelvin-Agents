@@ -167,3 +167,16 @@ def test_draft_judge_does_not_cover_finished_job(root):
     cf.remind(root, root / 'judges', lambda text: sent.append(text) or True)
     cf.remind(root, root / 'judges', lambda text: sent.append(text) or True)
     assert len(sent) == 1 and 'orphan' in sent[0]
+
+
+def test_judge_registered_under_unknown_id_is_reported(root, tmp_path):
+    """主單號打錯，要用嘅結果又齊晒：半日後報一次，唔好永遠靜靜等。"""
+    cf.register(root, 'typo', judge(tmp_path), ['{result:main}'], '簡化版')
+    finish(root, 'main')
+    sent = []
+    assert cf.run(root, lambda t: sent.append(t) or True) == 0 and state(root, 'typo')['status'] == 'waiting'
+    path = root / 'judges/typo/state.json'
+    path.write_text(json.dumps({**state(root, 'typo'), 'registered': 0}))
+    assert cf.run(root, lambda t: sent.append(t) or True) == 1
+    assert state(root, 'typo')['status'] == 'error' and 'typo' in sent[-1]
+    assert cf.run(root, lambda t: sent.append(t) or True) == 0

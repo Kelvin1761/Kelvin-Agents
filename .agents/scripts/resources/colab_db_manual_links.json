@@ -1,0 +1,231 @@
+{
+  "_comment": "Colab 舊單人手對照表（只補索引同網頁顯示；原始記錄仍係真源）。逐條按 docs/experiments 核實；核唔到一律標 verified=false 並寫「未核實」。summary 同 followup_note 唔用半形斜線以免被 colab_db.clean() 濾走。",
+  "jobs": {
+    "hkjc-surface-20261223": {
+      "exp": "EXP-20261223-13",
+      "exp_link": "docs/experiments/EXP-20261223-13-hkjc-newmodel-surface-form.md",
+      "summary": "NEEDS MORE TESTING（未上線）：A 六欄 Δlog-loss −0.00032 [−0.00059, −0.00004]、97.5% 上界 +0.000000、單尾 p .013（Holm 首關要 < .0125）；B 唔過 v5.2；G 組高估只由 +5.52% 縮到 +4.90%。",
+      "followup_note": "有後續：下次有新賽季資料重訓新模型時帶住 A 六欄再判；唔再喺同一批 dev 試其他欄位組合。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261223-13-hkjc-newmodel-surface-form.md"
+    },
+    "nba-pbpabl-a-20261226": {
+      "exp": "EXP-20261226-02",
+      "exp_link": "docs/experiments/EXP-20261226-02-nba-pbp-ablation.md",
+      "summary": "只留兩組：出手來源 +0.00011、輪換 +0.00022（Holm 後過、五季同向）；機會 +0.00003、對手防守 +0.00003 未證實。更正：輸入表少計射失三分及計入全明星賽，數字未重判。",
+      "followup_note": "有後續：接 EXP-20261226-03（淨低 12 個特徵對冇逐球，及修正後再驗）。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-02-nba-pbp-ablation.md"
+    },
+    "dim-a1-explore-20261224": {
+      "exp": "I175",
+      "exp_link": null,
+      "summary": "只出假設（15 個組合拆解）：騎練、近績、試閘備戰、賽績線四個維度嘅未用資料都有「休後第幾仗／休息日數」，好可能係同一個訊號。舊嘅三個休後打折做法全部 REJECT，唔重試。",
+      "followup_note": "有線索 I175：揀一個最簡單嘅休後調整，計功效再獨立登記。",
+      "verified": true,
+      "source": "KELVIN-REQUESTS.md（資料根，唔入 git）"
+    },
+    "dim-a1-explore2-20261224": {
+      "exp": "I145",
+      "exp_link": null,
+      "summary": "只計有試閘差異嘅場次：七欄全用 −0.00307 [−0.00474, −0.00139]；單靠「上次試閘名次比例」已有 −0.00272 [−0.00412, −0.00131]。",
+      "followup_note": "有後續：試閘名次紙上測試 EXP-20261224-46（80 個賽日，只判一次）。",
+      "verified": true,
+      "source": "KELVIN-REQUESTS.md（資料根，唔入 git）"
+    },
+    "dim-r2-explore-20261224": {
+      "exp": "I188",
+      "exp_link": null,
+      "summary": "香港步速形勢未用資料拆解完，冇新候選；過往檔位已試過未證實，唔重試。",
+      "followup_note": "冇後續。",
+      "verified": true,
+      "source": "KELVIN-REQUESTS.md（資料根，唔入 git）"
+    },
+    "bias-hkjc-20261223": {
+      "exp": "K126",
+      "exp_link": "docs/experiments/EXP-20261223-25-four-domain-bias-hunt.md",
+      "summary": "REJECT（EXP-20261223-25 追市場軌，live 冇改）：HKJC 主檢定 Δlog-loss −0.00102 [−0.00182, −0.00025]（Holm p 0.019），但正式尺改善細（−0.00062）、頭二選有中 −0.72pp、同市場差距 +0.0011 冇收窄。",
+      "followup_note": "冇後續：唔開 holdout、唔調 HKJC 模型（K126 總表狀態待 repo 外核對）。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261223-25-four-domain-bias-hunt.md"
+    },
+    "tabicl-r5-20261222": {
+      "exp": "EXP-20261222-03",
+      "exp_link": "docs/experiments/EXP-20261222-03-hkjc-tabiclv2.md",
+      "summary": "基準無效，唔作判決：舊雲端包基準漏六張表（抽 92 場同正式表 0 場一致），結果作廢（單號後綴待對照真資料庫）。",
+      "followup_note": "已被取代：用修正基準重跑，見 tabicl-v2-20261222（EXP-20261222-03）。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261222-03-hkjc-tabiclv2.md"
+    },
+    "tabicl-v2-20261222": {
+      "exp": "EXP-20261222-03",
+      "exp_link": "docs/experiments/EXP-20261222-03-hkjc-tabiclv2.md",
+      "summary": "有額外資訊（唔係 KEEP）：修正基準 2,485 場，F1 混合 Δnll +0.0129 [+0.0073, +0.0184]、F2 混合 Δnll +0.0180 [+0.0116, +0.0248]，三季全正；仍輸市場 0.158。",
+      "followup_note": "有後續：轉 EXP-20261222-36 紙上 forward 及 EXP-20261222-38 混合試上線。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261222-03-hkjc-tabiclv2.md"
+    },
+    "smoke-20261222": {
+      "exp": "試機",
+      "exp_link": null,
+      "summary": "試機（非研究實驗；依任務對照，真單內容待總指揮對照生產資料庫確認）。",
+      "followup_note": "無需後續。",
+      "verified": true,
+      "source": null
+    },
+    "dim-r2-20261224-race_shape": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ❌ 放低（unused）：對底 −0.00055 [−0.00135, +0.00025]，校正 p=0.32（現行混合分已用到）。",
+      "followup_note": "冇後續：放低。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-r2-20261224-trainer_signal": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ❌ 放低（unused）：對底 −0.00018 [−0.00104, +0.00069]，校正 p=0.61，AUC 護欄下界 −0.0017。",
+      "followup_note": "冇後續：放低。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-a1-20261224-preparation": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10（2 條確認）：unused ✅ 值得跟（對底 −0.00479，p=4e-07，混合底跨零）；shape ❌ 放低（混合底 +0.00001 跨零）。",
+      "followup_note": "有後續：unused 轉 EXP-20261227-01 用正式尺再判。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-a1-20261224-stability": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟（unused）：對底 −0.00235、混合底 −0.00208，校正 p=3.8e-05。",
+      "followup_note": "有後續：轉 EXP-20261227-01 用正式尺再判。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-a1-20261224-pace_perf": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟（unused）：對底 −0.00099，校正 p=0.034，混合底跨零、AUC 護欄下界 −0.0015 貼線。",
+      "followup_note": "有後續：受 S2 時點問題影響，先等修好再另開登記（見 EXP-20261227-01）。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-n1-20261224-rate": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟舊底（unused）：對底 −0.00086，校正 p=2.3e-11；但新模型底 −0.00008 跨零。",
+      "followup_note": "冇另開單：跟 EXP-20261226-01 換底研究行。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-n1-20261224-pace": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟舊底（weight）：對底 −0.00006，校正 p=0.015；但新模型底 +0.00001 跨零。",
+      "followup_note": "冇另開單：跟 EXP-20261226-01 換底研究行。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-n1-20261224-minutes": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟舊底（shape）：對底 −0.00096，校正 p=5.4e-09；但新模型底 −0.00001 跨零。",
+      "followup_note": "冇另開單：跟 EXP-20261226-01 換底研究行。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-n1-20261224-usage": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ❌ 放低（unused）：對底 −0.00020 [−0.00041, +0.00000]，校正 p=0.32。",
+      "followup_note": "冇後續：放低。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-t1-20261224-form": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟（unused）：對底 −0.00679，校正 p=2.1e-13。",
+      "followup_note": "有後續：轉 EXP-20261226-11 合併樹模型及逐類拆走。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-t1-20261224-round": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟（unused）：對底 −0.00626，校正 p=6.5e-14。",
+      "followup_note": "有後續：轉 EXP-20261226-11 合併樹模型及逐類拆走。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-t1-20261224-level": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟（unused）：對底 −0.00531，校正 p=6.1e-10。",
+      "followup_note": "有後續：轉 EXP-20261226-11 合併樹模型及逐類拆走。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-t1-20261224-rating": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10（2 條確認）：unused ✅ 值得跟（對底 −0.00684，p=1.2e-11）；weight ❌ 放低（對底 −0.00006 跨零，p=0.61）。",
+      "followup_note": "有後續：unused 轉 EXP-20261226-11 合併樹模型及逐類拆走。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-t1-20261224-rank": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟（unused）：對底 −0.00413，校正 p=1.6e-05。",
+      "followup_note": "有後續：轉 EXP-20261226-11 合併樹模型及逐類拆走。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    },
+    "dim-t1-20261224-serve": {
+      "exp": "EXP-20261226-10",
+      "exp_link": "docs/experiments/EXP-20261226-10-dimension-confirm.md",
+      "summary": "EXP-20261226-10 ✅ 值得跟（weight）：對底 −0.00047，校正 p=0.00032。",
+      "followup_note": "有後續：轉 EXP-20261226-11 合併樹模型起點校正。",
+      "verified": true,
+      "source": "docs/experiments/EXP-20261226-10-dimension-confirm.md"
+    }
+  },
+  "prefixes": {
+    "dim-a1-20261224-": {
+      "exp": "EXP-20261224-32",
+      "exp_link": "docs/experiments/EXP-20261224-32-au-daily-dimension.md",
+      "summary": "未核實：屬澳洲馬第一轉每日維度檢查，未列入 EXP-20261226-10 整體 Holm 17 條確認；個別結論以維度檢查結果為準。",
+      "followup_note": "冇後續（未入 EXP-20261226-10 確認清單）。",
+      "verified": false,
+      "source": "docs/experiments/EXP-20261224-32-au-daily-dimension.md"
+    },
+    "dim-r2-20261224-": {
+      "exp": "EXP-20261224-01",
+      "exp_link": "docs/experiments/EXP-20261224-01-hkjc-daily-dimension.md",
+      "summary": "未核實：屬香港馬第二轉每日維度檢查，未列入 EXP-20261226-10 整體 Holm 17 條確認；個別結論以維度檢查結果為準。",
+      "followup_note": "冇後續（未入 EXP-20261226-10 確認清單）。",
+      "verified": false,
+      "source": "docs/experiments/EXP-20261224-01-hkjc-daily-dimension.md"
+    },
+    "dim-n1-20261224-": {
+      "exp": "EXP-20261224-34",
+      "exp_link": "docs/experiments/EXP-20261224-34-nba-daily-dimension.md",
+      "summary": "未核實：屬 NBA 第一轉每日維度檢查，未列入 EXP-20261226-10 整體 Holm 17 條確認；個別結論以維度檢查結果為準。",
+      "followup_note": "冇後續（未入 EXP-20261226-10 確認清單）。",
+      "verified": false,
+      "source": "docs/experiments/EXP-20261224-34-nba-daily-dimension.md"
+    },
+    "dim-t1-20261224-": {
+      "exp": "EXP-20261224-37",
+      "exp_link": "docs/experiments/EXP-20261224-37-tennis-dimension-daily.md",
+      "summary": "未核實：屬網球第一轉每日維度檢查，未列入 EXP-20261226-10 整體 Holm 17 條確認；個別結論以維度檢查結果為準。",
+      "followup_note": "冇後續（未入 EXP-20261226-10 確認清單）。",
+      "verified": false,
+      "source": "docs/experiments/EXP-20261224-37-tennis-dimension-daily.md"
+    }
+  }
+}

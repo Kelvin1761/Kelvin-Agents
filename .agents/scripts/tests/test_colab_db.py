@@ -375,3 +375,137 @@ def test_shared_judge_implicit_owner_failure(tmp_path):
     p.write_text(json.dumps({'status': 'waiting', 'args': ['{result}/dimpit.json', '{result:a}/dimpit.json']}))
     target = tmp_path / 'index.db'; db.update(tmp_path, target)
     assert {r['followup'] for r in db.rows(target)} == {'掛住'}
+
+
+def test_manual_links_resource_valid_and_clean():
+    links = db.manual_links()
+    assert links is not None
+    expected_nine = {
+        'hkjc-surface-20261223': ('EXP-20261223-13', True),
+        'nba-pbpabl-a-20261226': ('EXP-20261226-02', True),
+        'dim-a1-explore-20261224': ('I175', True),
+        'dim-a1-explore2-20261224': ('I145', True),
+        'dim-r2-explore-20261224': ('I188', True),
+        'bias-hkjc-20261223': ('K126', True),
+        'tabicl-r5-20261222': ('EXP-20261222-03', True),
+        'tabicl-v2-20261222': ('EXP-20261222-03', True),
+        'smoke-20261222': ('試機', True),
+    }
+    for ident, (exp, verified) in expected_nine.items():
+        entry = links['jobs'][ident]
+        assert entry['exp'] == exp and entry['verified'] is verified
+    # EXP-20261226-10 17 條確認覆蓋 15 張逐維度單
+    confirm_jobs = [k for k, v in links['jobs'].items() if v.get('exp') == 'EXP-20261226-10']
+    assert len(confirm_jobs) == 15
+    assert all(links['jobs'][k]['verified'] is True for k in confirm_jobs)
+    # 確保 summary 同 followup_note 唔會俾 clean() 濾走
+    for group in (links['jobs'], links['prefixes']):
+        for ident, entry in group.items():
+            assert db.clean(entry['summary']) == entry['summary'][:300] and entry['summary'], ident
+            assert db.clean(entry['followup_note']) == entry['followup_note'][:300] and entry['followup_note'], ident
+
+
+def test_manual_links_applied_to_unresolved_dim_and_export(tmp_path):
+    q = tmp_path / 'colab_queue/done'; q.mkdir(parents=True)
+    for ident in (
+        'hkjc-surface-20261223',
+        'nba-pbpabl-a-20261226',
+        'dim-a1-explore-20261224',
+        'dim-r2-20261224-race_shape',
+        'dim-a1-20261224-jockey_trainer',
+        'smoke-20261222',
+    ):
+        (q / f'{ident}.json').write_text(json.dumps({'id': ident, 'title': ident, 'args': {}}))
+    # 模擬 nba-pbpabl-a 判官出錯
+    judge = tmp_path / 'colab_queue/judges/nba-pbpabl-a-20261226/state.json'
+    judge.parent.mkdir(parents=True)
+    judge.write_text('{"status":"error"}')
+    # 模擬逐維度自判結果（兩張：一張有 -10 確認、一張冇）
+    for dim_name, ident, conc in [
+        ('race_shape', 'dim-r2-20261224-race_shape', '有線索'),
+        ('jockey_trainer', 'dim-a1-20261224-jockey_trainer', '舊自判結論'),
+    ]:
+        p = tmp_path / f'learning/dimension_checks/hkjc_daily/r2/{dim_name}.json'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({'job': ident, 'conclusion': conc}))
+    # 模擬舊嘅 fix 下一步，確認唔會蓋走人手對照
+    steps = tmp_path / 'learning/colab_next_steps.json'
+    steps.parent.mkdir(parents=True, exist_ok=True)
+    steps.write_text(json.dumps({'items': [{'id': 'dim-r2-20261224-race_shape', 'next': 'fix', 'step': '舊重跑'}]}))
+
+    target = tmp_path / 'db.sqlite'
+    db.update(tmp_path, target)
+    by_id = {r['id']: r for r in db.rows(target)}
+    exported = {r['id']: r for r in db.export(target)['rows']}
+
+    assert by_id['hkjc-surface-20261223']['followup'] == '已人手判'
+    assert by_id['hkjc-surface-20261223']['exp'] == 'EXP-20261223-13'
+    assert 'NEEDS MORE TESTING' in exported['hkjc-surface-20261223']['result']
+    assert '新賽季' in exported['hkjc-surface-20261223']['next_step']
+
+    assert by_id['nba-pbpabl-a-20261226']['followup'] == '已人手判'
+    assert '出手來源' in exported['nba-pbpabl-a-20261226']['result']
+
+    assert by_id['dim-a1-explore-20261224']['followup'] == '已人手判'
+    assert '休後' in exported['dim-a1-explore-20261224']['result']
+    assert 'I175' == by_id['dim-a1-explore-20261224']['exp']
+
+    # 17 條確認入面嘅逐維度單保留維度自判，但顯示 EXP-20261226-10 確認結論
+    assert by_id['dim-r2-20261224-race_shape']['followup'] == '維度自判'
+    assert by_id['dim-r2-20261224-race_shape']['exp'] == 'EXP-20261226-10'
+    assert '放低' in exported['dim-r2-20261224-race_shape']['result']
+    assert '舊重跑' not in exported['dim-r2-20261224-race_shape']['next_step']
+
+    # 唔喺 17 條入面嘅逐維度單：只補 EXP-20261224-32，唔覆蓋原本維度自判結論
+    assert by_id['dim-a1-20261224-jockey_trainer']['followup'] == '維度自判'
+    assert by_id['dim-a1-20261224-jockey_trainer']['exp'] == 'EXP-20261224-32'
+    assert exported['dim-a1-20261224-jockey_trainer']['result'] == '舊自判結論'
+
+    assert by_id['smoke-20261222']['followup'] == '已人手判'
+    assert by_id['smoke-20261222']['exp'] == '試機'
+    assert '無需後續' in exported['smoke-20261222']['next_step']
+
+
+def test_manual_links_missing_file_preserves_old_and_exact_beats_prefix(tmp_path, monkeypatch):
+    bad = tmp_path / 'manual.json'
+    bad.write_text(json.dumps({
+        'jobs': {'dim-a1-20261224-prep': {'exp': 'EXP-EXACT', 'summary': '精確', 'followup_note': '冇後續', 'verified': True}},
+        'prefixes': {'dim-a1-20261224-': {'exp': 'EXP-PREFIX', 'summary': '前綴', 'followup_note': '待睇', 'verified': False}},
+    }))
+    monkeypatch.setattr(db, 'MANUAL_LINKS', bad)
+    q = tmp_path / 'colab_queue/done'; q.mkdir(parents=True)
+    (q / 'dim-a1-20261224-prep.json').write_text('{"id":"dim-a1-20261224-prep","args":{}}')
+    target = tmp_path / 'db.sqlite'
+    db.update(tmp_path, target)
+    assert db.rows(target)[0]['exp'] == 'EXP-EXACT'
+    # 對照檔暫時讀唔到：保留舊紀錄，唔會倒退變回「冇登記判決」
+    bad.unlink()
+    db.update(tmp_path, target)
+    row = db.rows(target)[0]
+    assert row['exp'] == 'EXP-EXACT' and row['followup'] == '已人手判'
+
+
+def test_manual_links_respect_superseded_and_judged(tmp_path):
+    q = tmp_path / 'colab_queue/done'; q.mkdir(parents=True)
+    (q / 'tabicl-r5-20261222.json').write_text('{"id":"tabicl-r5-20261222","superseded_by":"tabicl-v2-20261222","args":{}}')
+    (q / 'tabicl-v2-20261222.json').write_text('{"id":"tabicl-v2-20261222","args":{}}')
+    j = tmp_path / 'colab_queue/judges/tabicl-v2-20261222/state.json'; j.parent.mkdir(parents=True)
+    j.write_text('{"status":"judged","text":"判決：PASS"}')
+    target = tmp_path / 'db.sqlite'
+    db.update(tmp_path, target)
+    by_id = {r['id']: r for r in db.rows(target)}
+    exported = {r['id']: r for r in db.export(target)['rows']}
+    assert by_id['tabicl-r5-20261222']['followup'] == '已被取代'
+    assert '已被取代' in exported['tabicl-r5-20261222']['result']
+    assert by_id['tabicl-v2-20261222']['followup'] == '已判'
+    assert 'PASS' in exported['tabicl-v2-20261222']['result']
+
+
+def test_unverified_manual_link_is_labelled(tmp_path, monkeypatch):
+    """未核實線索唔應顯示為「冇登記判決」，但要標明未核實。"""
+    q = tmp_path / 'colab_queue/done'; q.mkdir(parents=True)
+    (q / 'old.json').write_text(json.dumps({'id': 'old', 'title': 'old', 'args': {}}))
+    monkeypatch.setattr(db, 'manual_links', lambda: {'jobs': {'old': {'exp': 'I1', 'summary': '未核實：甲', 'followup_note': '待核實', 'verified': False}}, 'prefixes': {}})
+    db.update(tmp_path, tmp_path / 'db.sqlite')
+    row = db.export(tmp_path / 'db.sqlite')['rows'][0]
+    assert row['followup'] == db.MANUAL_UNVERIFIED and '未核實' in row['result']

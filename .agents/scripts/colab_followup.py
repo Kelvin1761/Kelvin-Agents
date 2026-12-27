@@ -117,6 +117,17 @@ def judge_one(root, folder, doc):
     return {**doc, 'status': 'error' if doc['tries'] >= MAX_TRIES else 'waiting', 'text': (err.strip().splitlines() or ['冇輸出'])[-1][:300]}
 
 
+ORPHAN_WAIT = 12 * 3600            # 先登記後入隊係正常次序，留半日先當打錯
+
+
+def orphan(root, doc):
+    """登記單號打錯：隊列冇呢張單，而佢要用嘅結果全部已經完成（12-28 網球簡化版就係咁等咗成晚）。"""
+    refs = REF.findall(' '.join(doc['args']))
+    return (doc['status'] == 'waiting' and bool(refs) and time.time() - doc.get('registered', 0) > ORPHAN_WAIT
+            and not any((root / s / f"{doc['id']}.json").exists() for s in ('pending', 'running', 'done', 'failed'))
+            and all((root / 'done' / f'{r}.json').is_file() for r in refs))
+
+
 def run(root, send):
     """回傳今次處理咗幾多張。"""
     judges = root / 'judges'
@@ -136,6 +147,10 @@ def run(root, send):
                         doc = updated
                         write(state, doc)         # 先寫低，再通知
                         count += 1
+                elif orphan(root, doc):
+                    doc = {**doc, 'status': 'error', 'text': f"登記單號 {doc['id']} 喺隊列搵唔到，但要用嘅結果全部出齊：永遠等唔到，要總指揮跟進"}
+                    write(state, doc)
+                    count += 1
                 if doc['status'] in ('judged', 'error') and not doc['sent']:
                     head = '🔬 Colab 實驗有結果（只係研究，評分冇改）' if doc['status'] == 'judged' else '⚠️ Colab 實驗跑完但判唔到'
                     if send(f"{head}\n{doc['title']}\n\n{doc['text'][-1500:]}"):

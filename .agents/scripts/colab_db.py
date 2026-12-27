@@ -12,7 +12,10 @@ from pathlib import Path
 from collections import Counter
 
 INDEX = Path(__file__).resolve().parents[2] / 'docs/experiments/INDEX.md'
+MANUAL_LINKS = Path(__file__).resolve().parent / 'resources/colab_db_manual_links.json'
 STATES = ('pending', 'running', 'done', 'failed')
+UNRESOLVED_FOLLOWUPS = ('冇登記判決', '判唔到', '失敗未處理', '掛住', '等判')
+MANUAL_UNVERIFIED = '已對照（未核實）'
 
 def read(path):
     try:
@@ -62,12 +65,38 @@ def clean(s):
     s = str(s or '')
     return '' if re.search(r'(?:~/[^\s]+|(?<![0-9])/[^\s]+|[a-f0-9]{64}|Traceback)', s, re.I) else s[:300]
 
+def manual_links():
+    """讀人手對照表（單號 → 實驗／結論／後續）；讀唔到回 None 以免抹走舊紀錄。"""
+    data = read(MANUAL_LINKS)
+    if not isinstance(data, dict):
+        return None
+    jobs = {k: v for k, v in (data.get('jobs') or {}).items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(data.get('jobs'), dict) else {}
+    prefixes = {k: v for k, v in (data.get('prefixes') or {}).items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(data.get('prefixes'), dict) else {}
+    return {'jobs': jobs, 'prefixes': prefixes}
+
+def lookup_manual(links, ident):
+    """精確單號優先；冇先睇最長前綴。"""
+    if not isinstance(links, dict) or not isinstance(ident, str):
+        return None
+    if ident in links.get('jobs', {}):
+        return links['jobs'][ident]
+    for prefix in sorted(links.get('prefixes', {}), key=len, reverse=True):
+        if ident.startswith(prefix):
+            return links['prefixes'][prefix]
+    return None
+
 def verdict_and_stale(row):
     follow = row.get('followup')
+    manual = row.get('manual_link') if isinstance(row.get('manual_link'), dict) else None
     verdicts = re.findall(r'^\s*(?:v5\.2\s+)?判決[：:].*$', str(row.get('judge_text') or ''), re.M | re.I) if follow == '已判' else []
-    verdict = verdicts[-1].strip() if verdicts else (row.get('exp_decision') if follow == '已人手判' else '')
-    # read = 上游判決句後面有說明就分唔到類，所以有正式判決時佢嘅「冇過關判決」唔啱；冇正式判決先係純分析
-    stale = follow in ('已判', '維度自判', '已人手判') and (row.get('step_kind') == 'fix' or (row.get('step_kind') == 'read' and bool(verdicts)))
+    # 已核實嘅人手對照（例如 EXP-20261226-10 確認結果）優先過較舊嘅維度自判／錯誤提示
+    if manual and manual.get('verified') is True and manual.get('summary') and follow in ('已人手判', '維度自判'):
+        verdict = manual['summary']
+        stale = row.get('step_kind') in ('fix', 'read')
+    else:
+        verdict = verdicts[-1].strip() if verdicts else (row.get('exp_decision') if follow == '已人手判' else '')
+        # read = 上游判決句後面有說明就分唔到類，所以有正式判決時佢嘅「冇過關判決」唔啱；冇正式判決先係純分析
+        stale = follow in ('已判', '維度自判', '已人手判') and (row.get('step_kind') == 'fix' or (row.get('step_kind') == 'read' and bool(verdicts)))
     return verdict, stale
 
 def output_exists(outputs):
@@ -123,6 +152,7 @@ def _update(control, path, rebuild=False):
                 if alias != d['job'] and alias in steps:
                     steps[d['job']] = steps.pop(alias)
     exp_index = index_entries()
+    manual_map = manual_links()
     sources = [(state, p, None) for state in STATES for p in sorted((queue / state).glob('*.json'))]
     present = {p.stem for _, p, _ in sources}
     for ident, old in previous.items():
@@ -150,9 +180,11 @@ def _update(control, path, rebuild=False):
                 except (OSError, UnicodeError): judge_text = judge.get('text', '')
                 title = str(job.get('title') or (job.get('args') or {}).get('title') or '')
                 match = re.search(r'EXP-\d+-\d+', title)
-                exp = match.group() if match else None
+                manual = lookup_manual(manual_map, ident) if manual_map is not None else (old.get('manual_link') if isinstance(old.get('manual_link'), dict) else None)
+                exp = match.group() if match else ((manual.get('exp') or None) if manual else None)
                 entry = exp_index.get(exp, {}) if exp_index is not None else {'link': old.get('exp_link'), 'decision': old.get('exp_decision', '')}
-                decision = entry.get('decision', '')
+                exp_link = (manual.get('exp_link') or entry.get('link')) if manual else entry.get('link')
+                decision = (manual.get('summary') or entry.get('decision', '')) if manual and manual.get('verified') is True else entry.get('decision', '')
                 status = judge.get('status')
                 dim = dims.get(ident) or old.get('dimension')
                 if job.get('superseded_by') or status == 'superseded': follow = '已被取代'
@@ -165,14 +197,19 @@ def _update(control, path, rebuild=False):
                 elif status == 'error': follow = '判唔到'
                 elif status == 'waiting': follow = '等判'
                 else: follow = '冇登記判決'
+                # 只喺未判／失敗／冇登記時補狀態；保留已被取代、已判、維度自判嘅原分類
+                if manual and follow in UNRESOLVED_FOLLOWUPS:
+                    follow = '已人手判' if manual.get('verified') is True else MANUAL_UNVERIFIED
                 charges = job.get('charges') or []
                 args = job.get('args') or {}
                 outputs = job.get('outputs') or []
                 step = steps.get(ident, {}) if follow != '已被取代' else {}
                 stale_step = follow in ('已判', '維度自判', '已人手判') and (step.get('next') if step else old.get('step_kind')) == 'fix'
                 if stale_step: step = {}
+                manual_note = manual.get('followup_note') if manual and (manual.get('verified') is True or follow == MANUAL_UNVERIFIED) else ''
+                next_step_text = manual_note if manual_note else (('；'.join(dict.fromkeys(filter(None, (step.get('next_text'), step.get('step'))))) if step else old.get('next_step', '')) if follow != '已被取代' and not stale_step else '')
                 previous[ident] = {'id': ident, 'title': title, 'domain': args.get('domain') or ('hkjc' if re.search(r'\bHKJC\b|港馬|香港', title, re.I) else ''), 'exp': exp,
-                    'exp_link': entry.get('link'), 'exp_decision': decision, 'state': state, 'followup': follow,
+                    'exp_link': exp_link, 'exp_decision': decision, 'manual_link': manual, 'state': state, 'followup': follow,
                     'started': job.get('started'), 'gpu': ', '.join(dict.fromkeys(str(c.get('gpu')) for c in charges if isinstance(c, dict) and c.get('gpu'))) or args.get('gpu'),
                     'seconds': sum(c.get('seconds', 0) or 0 for c in charges if isinstance(c, dict)),
                     'cu': 0}
@@ -182,11 +219,12 @@ def _update(control, path, rebuild=False):
                            output_exists=output_exists(outputs),
                            error=job.get('error'), superseded_by=job.get('superseded_by'), judge=judge, dimension=dim,
                            job_status=job.get('status'), cancelled=job.get('cancelled'),
-                           judge_text=judge_text or (dim or {}).get('conclusion', '') or old.get('judge_text', ''), meaning=(step.get('meaning') or old.get('meaning', '')) if follow != '已被取代' and not stale_step else '',
-                           next_step=('；'.join(dict.fromkeys(filter(None, (step.get('next_text'), step.get('step'))))) if step else old.get('next_step', '')) if follow != '已被取代' and not stale_step else '',
-                           step_kind=step.get('next') if step else (None if stale_step else old.get('step_kind')), source_missing=retained is not None)
+                           judge_text=judge_text or (dim or {}).get('conclusion', '') or old.get('judge_text', ''),
+                           meaning='' if (follow == '已被取代' or stale_step or (manual and manual.get('verified') is True)) else (step.get('meaning') or old.get('meaning', '')),
+                           next_step=next_step_text,
+                           step_kind=None if manual_note else (step.get('next') if step else (None if stale_step else old.get('step_kind'))), source_missing=retained is not None)
                 if verdict_and_stale(row)[1]:
-                    row.update(meaning='', next_step='', step_kind=None)
+                    row.update(meaning='', next_step=manual_note or '', step_kind=None)
             except (TypeError, ValueError, AttributeError, KeyError, OverflowError) as exc:
                 print(f'單格式錯誤: {p}: {exc}', file=sys.stderr)
                 if old:
@@ -216,10 +254,13 @@ def export(path):
             except (OverflowError, OSError, ValueError): item['started'] = ''
         else: item['started'] = clean(started)[:10]
         follow = r.get('followup')
-        result_text = follow if follow == '已被取代' else (r.get('judge_text') if follow in ('已判', '維度自判') else None) or (r.get('exp_decision') if follow == '已人手判' else None) or r.get('meaning') or follow
+        manual = r.get('manual_link') if isinstance(r.get('manual_link'), dict) else None
+        manual_summary = manual.get('summary') if manual and (manual.get('verified') is True or follow == MANUAL_UNVERIFIED) else None
+        manual_note = manual.get('followup_note') if manual and (manual.get('verified') is True or follow == MANUAL_UNVERIFIED) else None
+        result_text = follow if follow == '已被取代' else (r.get('judge_text') if follow == '已判' else None) or manual_summary or (r.get('judge_text') if follow == '維度自判' else None) or (r.get('exp_decision') if follow == '已人手判' else None) or r.get('meaning') or follow
         verdict, stale = verdict_and_stale(r)
         if verdict: result_text = verdict
-        step = '' if follow == '已被取代' or stale else r.get('next_step')
+        step = '' if follow == '已被取代' else (manual_note if manual_note else ('' if stale else r.get('next_step')))
         item.update(result=clean(result_text), next_step=clean(step))
         result.append(item)
     return {'rows': result, 'counts': dict(Counter(r['followup'] for r in all_rows))}
