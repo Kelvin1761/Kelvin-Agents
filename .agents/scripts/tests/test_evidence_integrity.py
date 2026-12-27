@@ -127,6 +127,34 @@ def test_lost_records_are_bad_but_first_run_is_not(tmp_path, monkeypatch, capsys
     assert "少咗 4" in capsys.readouterr().out
 
 
+def _health_first_inventory_branch(output: str) -> str:
+    """用健康.sh 原文嗰行判斷式（唔係抄一份）去分辨真輸出係「首次建立」定「冇少」。"""
+    import re
+    import subprocess
+    script = (Path(__file__).resolve().parents[3] / "健康.sh").read_text(encoding="utf-8")
+    cond = re.search(r'^\s*(if printf .%s\\n. "\$EVI" \| grep [^\n]*; then)$', script, re.M)
+    assert cond, "健康.sh 搵唔到證據首次建立嘅判斷行"
+    assert ei.FIRST_INVENTORY_MARKER in cond.group(1)
+    shell = f'{cond.group(1)} echo FIRST; else echo PLAIN; fi'
+    proc = subprocess.run(["bash", "-c", shell], env={"EVI": output, "PATH": "/usr/bin:/bin"},
+                          capture_output=True, text=True, check=True)
+    return proc.stdout.strip()
+
+
+def test_health_script_recognises_first_inventory_marker(tmp_path, monkeypatch, capsys):
+    """健康.sh 同 evidence_integrity 用同一個標記：首次唔准被報成「證據記錄冇少」，第二次先報冇少。"""
+    folder, ref = _store(tmp_path, monkeypatch)
+    _seal(folder, [ref])
+    assert ei.main([]) == 0                                               # 首次 = warn，exit 0
+    first = capsys.readouterr().out
+    assert ei.FIRST_INVENTORY_MARKER in first.splitlines()
+    assert _health_first_inventory_branch(first) == "FIRST"
+    assert ei.main([]) == 0
+    second = capsys.readouterr().out
+    assert ei.FIRST_INVENTORY_MARKER not in second
+    assert _health_first_inventory_branch(second) == "PLAIN"
+
+
 def test_first_inventory_uses_old_counts_and_never_claims_ok(tmp_path, monkeypatch, capsys):
     """覆核情境：舊版狀態有 3 份、升級首次只剩 1 份，唔可以 level=ok／first_inventory 就算。"""
     folder, ref = _store(tmp_path, monkeypatch)

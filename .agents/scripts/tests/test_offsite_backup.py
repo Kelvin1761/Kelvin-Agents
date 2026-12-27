@@ -868,3 +868,76 @@ def test_cmd_run_writes_banner_before_started_at_with_microseconds(monkeypatch, 
     assert seen_banner == [[]]
     assert len(running_docs) == 1
     assert datetime.fromisoformat(running_docs[0]['started_at']).microsecond == 543210
+
+
+import pytest  # noqa: E402
+
+
+def _utc(text):
+    from datetime import datetime, timezone
+    return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+
+
+def _health_offsite(st: dict):
+    """將 status() 真輸出交俾健康.sh 原文嘅 PYOFF 段落跑。→ (rc, 輸出)。"""
+    import json
+    import re
+    import subprocess
+    script = (Path(__file__).resolve().parents[3] / "健康.sh").read_text(encoding="utf-8")
+    body = re.search(r"<<'PYOFF'\n(.*?)\nPYOFF", script, re.S).group(1)
+    proc = subprocess.run([sys.executable, "-", json.dumps(st, ensure_ascii=False)], input=body,
+                          capture_output=True, text=True)
+    return proc.returncode, proc.stdout
+
+
+# 悉尼：2026-12 係夏令（UTC+11）；2027-04-04 星期日 03:00 轉返標準時間（UTC+10）；2027-10-03 星期日 02:00 轉夏令。
+@pytest.mark.parametrize("drill_at,now,overdue", [
+    (None, "2026-12-28 10:00", None),                     # 從未演練：照舊寫法（只報未做過，唔計逾期）
+    ("2026-12-19 22:00", "2026-12-26 18:00", False),      # 星期日 05:00 班仲跑緊備份、未到演練
+    ("2026-12-19 22:00", "2026-12-28 04:00", False),      # 星期一 15:00：部機瞓咗遲跑，仍喺寬限內
+    ("2026-12-19 22:00", "2026-12-28 06:00", True),       # 星期一 17:00：寬限過咗都冇演練 = 逾期
+    ("2026-12-27 20:00", "2026-12-29 00:00", False),      # 星期日深夜先跑、星期一 07:00 先演練完
+    ("2027-10-02 17:30", "2027-10-05 00:00", False),      # 轉夏令嗰個星期日 04:30 演練（固定 +10 會誤判逾期）
+    ("2027-04-03 18:30", "2027-04-06 00:00", False),      # 轉標準時間嗰個星期日 04:30 演練
+    ("2027-04-03 17:30", "2027-04-06 00:00", True),       # 同日 03:30（早過 04:00 班）唔算嗰班
+])
+def test_status_drill_overdue_follows_sunday_schedule(monkeypatch, tmp_path, drill_at, now, overdue):
+    import json
+    from datetime import datetime, timedelta
+
+    src = tmp_path / "src" / "A"
+    src.mkdir(parents=True)
+    (src / "one.json").write_text('{"a": 1}')
+    key = tmp_path / "k.key"
+    key.write_text("secret-key\n")
+    cfg = {"backend": f"local:{tmp_path / 'remote'}", "key_file": str(key)}
+    (tmp_path / "offsite.json").write_text(json.dumps(cfg))
+    monkeypatch.setattr(ob, "CONFIG", tmp_path / "offsite.json")
+    monkeypatch.setattr(ob, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(ob, "_workroot", lambda *args: tmp_path)
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path / "control"))
+    sources = [("data", tmp_path / "src")]
+
+    def at(when, fn):
+        class Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return when.astimezone(tz) if tz else when.astimezone().replace(tzinfo=None)
+        with monkeypatch.context() as m:
+            m.setattr(ob, "datetime", Frozen)
+            return fn()
+
+    now = _utc(now)
+    if drill_at:
+        drill_at = _utc(drill_at)
+        at(drill_at - timedelta(hours=1), lambda: ob.cmd_run(cfg=cfg, sources=sources))
+        assert at(drill_at, lambda: ob.cmd_drill(1, cfg=cfg, sources=sources))["ok"]
+    at(now - timedelta(hours=2), lambda: ob.cmd_run(cfg=cfg, sources=sources))   # 備份新鮮，只考演練
+    st = ob.status(now=now)
+    assert st["fresh"] is True
+    assert st["drill_overdue"] is overdue
+    rc, out = _health_offsite(st)
+    assert rc == (10 if overdue else 0), out
+    assert ("演練逾期" in out) is bool(overdue)
+    if drill_at is None:
+        assert "未做過" in out

@@ -45,8 +45,9 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HOME = Path.home()
 REPO = Path(__file__).resolve().parents[2]
@@ -69,6 +70,14 @@ GROUP_SPLIT_BYTES = 1024 ** 3
 KEEP_GENERATIONS = 7
 PBKDF2_ITER = 200_000
 STALE_HOURS = 30                        # 健康檢查：超過呢個鐘數冇成功 = 警號
+# 還原演練排程（跟 central_wong_choi/scripts/run_offsite_backup.sh＋launchd plist）：每朝 04:00 悉尼跑備份，
+# 星期日（`date +%u` = 7）備份完先演練。健康檢查：最近一個「已過寬限」嘅星期日 04:00 班之後冇演練紀錄 = 逾期。
+# 寬限 36 鐘（到星期一 16:00）：備份本身可以跑幾個鐘、部機瞓咗醒返先補跑都唔會誤報；
+# 真係跌咗落星期一先跑，腳本唔會演練，過咗寬限就照報。用悉尼時區逐日計，夏令時轉換日（凌晨 2–3 點）唔影響 04:00。
+DRILL_TZ = "Australia/Sydney"
+DRILL_WEEKDAY = 6                       # datetime.weekday()：星期一 = 0，星期日 = 6
+DRILL_HOUR = 4
+DRILL_GRACE_HOURS = 36
 
 # (組名前綴, 來源)。外置碟獨有嘅嘢都要包：佢同部 Mac 喺同一間屋。
 SOURCES = [
@@ -988,8 +997,22 @@ def cmd_restore(dest: Path, group: str | None = None, generation: str | None = N
 
 # ---------------------------------------------------------------- status
 
+def _drill_due(now: datetime) -> datetime:
+    """最近一個寬限已過嘅星期日 04:00（悉尼）演練班，回 UTC 時間。
+
+    逐日用悉尼牆鐘砌 04:00 再轉 UTC（唔用固定時差），寬限用絕對時間加，夏令時前後都啱。"""
+    tz = ZoneInfo(DRILL_TZ)
+    local = now.astimezone(tz)
+    day = local.date() - timedelta(days=(local.weekday() - DRILL_WEEKDAY) % 7)
+    while True:
+        slot = datetime(day.year, day.month, day.day, DRILL_HOUR, tzinfo=tz).astimezone(timezone.utc)
+        if slot + timedelta(hours=DRILL_GRACE_HOURS) <= now:
+            return slot
+        day -= timedelta(days=7)
+
+
 def status(now: datetime | None = None) -> dict:
-    """健康檢查用：configured／fresh／drill。"""
+    """健康檢查用：configured／fresh／drill（drill_overdue：未演練過 = None，照舊由 last_drill_ok 報）。"""
     now = now or datetime.now(timezone.utc)
     state = read_state()
     prof = None
@@ -1012,6 +1035,17 @@ def status(now: datetime | None = None) -> dict:
         out["fresh"] = age <= STALE_HOURS
     else:
         out["fresh"] = False
+    out["drill_overdue"] = None
+    if out["last_drill_ok"] is not None:      # 有演練紀錄；時間缺漏或者讀唔到都當逾期
+        due = _drill_due(now)
+        out["drill_due_at"] = due.isoformat()
+        try:
+            at = datetime.fromisoformat(str(out["last_drill_at"]))
+            if at.tzinfo is None:          # 演練一律寫 UTC；冇時區當 UTC
+                at = at.replace(tzinfo=timezone.utc)
+            out["drill_overdue"] = at < due
+        except ValueError:
+            out["drill_overdue"] = True    # 時間讀唔到 = 證明唔到有按時演練
     return out
 
 

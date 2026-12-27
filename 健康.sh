@@ -725,7 +725,8 @@ hdr "研究證據完整性"
 EVI=$("$PY" .agents/scripts/evidence_integrity.py --sample 100 2>&1); EVI_RC=$?
 if [ "$EVI_RC" -eq 0 ]; then
   printf '%s\n' "$EVI" | sed 's/^/  /'
-  if printf '%s\n' "$EVI" | grep -q '首次建立已見名單'; then
+  # 標記同 evidence_integrity.FIRST_INVENTORY_MARKER 一致（test_evidence_integrity 守住）
+  if printf '%s\n' "$EVI" | grep -qx 'EVIDENCE_FIRST_INVENTORY=1'; then
     ok "證據記錄已建立基準（首次，只核對咗舊版記錄數，未能逐 ID 比較歷史）；冇壞，artifact 全部搵到（或者係已知）"
   else
     ok "證據記錄冇少、冇壞，artifact 全部搵到（或者係已知）"
@@ -779,7 +780,11 @@ if not fresh:
     bad = True
 print(f"  {mark} {s.get('backend')}：上次成功 {s.get('last_success')}（{s.get('age_hours')} 鐘前），保留 {s.get('generations')} 代")
 d = s.get("last_drill_ok")
-print(f"  {'✅' if d else '⚠️ '} 還原演練：{'通過' if d else '未做過／失敗'}（{s.get('last_drill_at')}）")
+overdue = s.get("drill_overdue")
+print(f"  {'✅' if d and not overdue else '⚠️ '} 還原演練：{'通過' if d else '未做過／失敗'}（{s.get('last_drill_at')}）")
+if overdue:
+    # 星期日 04:00 班＋寬限都過咗仍冇演練紀錄（offsite_backup.status 計）；從未演練過係 None，照上面一行報
+    print(f"  ⚠️  還原演練逾期：{s.get('drill_due_at')} 嗰班（星期日 04:00 悉尼）之後未有演練紀錄"); warn = True
 if bad:
     raise SystemExit(20)
 if warn:
@@ -788,7 +793,7 @@ PYOFF
   OFF_RC=$?
   case "$OFF_RC" in
     0) ;;
-    10) warn "異地備份未有完成紀錄（睇上面）" ;;
+    10) warn "異地備份有警告：未有完成紀錄或者還原演練逾期（睇上面）" ;;
     20) note_bad "異地加密備份狀態異常（睇上面）" ;;
     *) note_bad "異地加密備份狀態檢查失敗／崩潰（rc=${OFF_RC}）" ;;
   esac

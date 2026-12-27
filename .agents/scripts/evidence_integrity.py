@@ -35,6 +35,8 @@ from urllib.parse import quote, unquote
 REPO = Path(__file__).resolve().parents[2]
 CONTROL = Path(os.environ.get("WONGCHOI_CONTROL_STATE_ROOT") or Path.home() / "WongChoiData" / "WongChoiControl")
 STATE = CONTROL / "evidence_integrity_state.json"
+# 機器可讀標記（獨立一行）：健康.sh 用佢分「首次建立名單」同「冇少」，唔好靠中文句子（以前字唔夾，首次被誤報成冇少）
+FIRST_INVENTORY_MARKER = "EVIDENCE_FIRST_INVENTORY=1"
 sys.path.insert(0, str(REPO / ".agents" / "skills"))
 from shared_wong_choi.evidence import _SHA256, _hash_payload
 
@@ -269,6 +271,8 @@ def _main(argv=None) -> int:
         print(f"證據帳 {len(report['record_ids'])} 份記錄"
               + ("（首次建立名單核對：未能逐 ID 比較歷史）" if verdict["first_inventory"] else "")
               + f"、壞記錄 {len(report['record_errors'])}、比以前少咗 {len(verdict['lost_records'])}")
+        if verdict["first_inventory"]:
+            print(FIRST_INVENTORY_MARKER)
         for s in verdict["shrunk_domains"] or verdict["inventory_shrink_pending"]:
             print("  記錄數比舊版少：" + s)
         print(f"判斷：{verdict['level']}（新冇咗 {len(verdict['new_missing'])}、已知 {verdict['known_missing']}）")
