@@ -2,15 +2,21 @@
 from __future__ import annotations
 
 import json
-import shutil
+import os
 import re
-from datetime import date
+import tempfile
+from datetime import date, datetime
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[5]
 import sys as _sys; _sys.path.insert(0, str(ROOT))
 from wongchoi_paths import HK_RACING, HORSE_RACE_ANALYSIS
+for _extra in (ROOT / ".agents/skills/shared_racing", ROOT / ".agents/skills/hkjc_racing/hkjc_daily_auto"):
+    if str(_extra) not in _sys.path:
+        _sys.path.append(str(_extra))
+from eval_metrics import complete_top_three  # noqa: E402
+from hkjc_result_position import result_position  # noqa: E402
 
 LEGACY_ANALYSIS_DB = HORSE_RACE_ANALYSIS
 HK_RACING_ANALYSIS_DB = HK_RACING
@@ -102,7 +108,7 @@ def get_combo_priors_csv() -> Path:
 
 
 def build_results_index(results_roots: list[Path] | None = None) -> dict[str, Path]:
-    roots = results_roots or get_season_results_roots()
+    roots = results_roots if results_roots is not None else get_season_results_roots()
     index: dict[str, Path] = {}
     for root in roots:
         if not root.exists():
@@ -143,9 +149,60 @@ def load_full_day_results(path: Path) -> dict:
 
 MEETING_RESULTS_GLOB = "*全日賽果.json"
 CANONICAL_RESULTS_NAME = "full_day_results.json"
+SUPERSEDED_DIR = "_superseded"
 
 
-def sync_meeting_results(meeting_dir: Path, *, overwrite: bool = False) -> dict:
+def valid_races(payload: dict) -> set[str]:
+    """逐場判有效：非 provisional、頭三名次完整（平頭、退出、`---` 照現有口徑）。一場唔齊只係嗰場唔算。"""
+    valid = set()
+    for key, race in (payload or {}).items():
+        if not isinstance(race, dict) or race.get("provisional") or not isinstance(race.get("results"), list):
+            continue
+        rows = [{"horse_no": row.get("horse_no"), "placing": result_position(row.get("pos")) or 99,
+                 "pos_text": str(row.get("pos") or "")} for row in race["results"] if isinstance(row, dict)]
+        if complete_top_three(rows):
+            valid.add(str(key))
+    return valid
+
+
+def install_results(target: Path, payload: dict) -> bool:
+    """同一賽日只得一份正式賽果檔（`target`，同名同位）；回 True = 寫咗。
+
+    已有檔：只補佢未有效嘅場次（原件有效場次、原件有而今次冇嘅場次全部照留）；
+    冇新增有效場次就唔郁。有就原子取代，舊檔移入 `_superseded/`，副檔名唔係 .json，所有讀者都掃唔到。"""
+    target = Path(target)
+    folder = target.parent
+    existing = sorted(folder.glob(MEETING_RESULTS_GLOB if target.match(MEETING_RESULTS_GLOB) else target.name))
+    if len(existing) > 1:
+        raise ValueError(f"同一賽日有多份賽果檔，唔知用邊份：{[p.name for p in existing]}")
+    old_path = existing[0] if existing else None
+    old = load_full_day_results(old_path) if old_path else {}
+    have, fresh = valid_races(old), valid_races(payload)
+    added = {key: race for key, race in payload.items() if str(key) in fresh and str(key) not in have}
+    if (old_path and not added) or not payload:
+        return False
+    merged = dict(sorted({**payload, **old, **added}.items(), key=lambda kv: (len(str(kv[0])), str(kv[0]))))
+    folder.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=folder, suffix=".tmp", delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:
+            json.dump(merged, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if old_path:
+            keep = folder / SUPERSEDED_DIR
+            keep.mkdir(exist_ok=True)
+            os.link(old_path, keep / f"{old_path.name}.{datetime.now():%Y%m%dT%H%M%S%f}.superseded")
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    if old_path and old_path.resolve() != target.resolve():
+        old_path.unlink()
+    return True
+
+
+def sync_meeting_results(meeting_dir: Path) -> dict:
     """Copy one meeting's extracted results into the canonical results database.
 
     The reflector already writes `<date>_<venue>_全日賽果.json` into the meeting
@@ -167,15 +224,10 @@ def sync_meeting_results(meeting_dir: Path, *, overwrite: bool = False) -> dict:
     except ValueError:
         return {"status": "unparsable_date", "meeting": meeting_dir.name, "copied": 0}
     target_dir = get_results_database_root() / season_folder_name(meeting_date) / meeting_date
-    target_dir.mkdir(parents=True, exist_ok=True)
     # Only the canonical name. Writing the dated name as well left two identical
     # copies per day, and any `*/*.json` reader counted every race twice
-    # (EXP-20261110-07: 350 races, 2026-05 onward).
-    copied = 0
-    target = target_dir / CANONICAL_RESULTS_NAME
-    if overwrite or not target.exists():
-        shutil.copy2(source, target)
-        copied = 1
+    # (EXP-20261110-07: 350 races, 2026-05 onward). 本地補抓更齊就同一規則取代資料庫檔。
+    copied = int(install_results(target_dir / CANONICAL_RESULTS_NAME, load_full_day_results(source)))
     return {"status": "ok" if copied else "already_present",
             "meeting": meeting_dir.name, "date": meeting_date,
             "season": season_folder_name(meeting_date),

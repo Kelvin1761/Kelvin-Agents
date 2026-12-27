@@ -180,3 +180,96 @@ def test_post_review_starts_when_dashboard_refresh_fails(tmp_path: Path) -> None
     ):
         assert schedule.run_postrace(state, state_path) == schedule.EXIT_TEMPORARY
     review.assert_called_once_with([meeting])
+
+
+def _rows():
+    return [{"pos": str(n), "horse_no": str(n), "horse_name": f"馬{n}"} for n in (1, 2, 3)]
+
+
+def _recent_meeting(root: Path, days_ago: int = 2) -> Path:
+    from datetime import timedelta
+    meeting = _meeting(root, f"{(schedule.hk_today() - timedelta(days=days_ago)).isoformat()}_ShaTin")
+    (meeting / "Race_2_Logic.json").write_text("{}", encoding="utf-8")
+    (meeting / f"{meeting.name}_全日賽果.json").write_text(json.dumps({"1": {"results": _rows()}}))  # 缺 R2
+    return meeting
+
+
+def test_refetch_supersedes_once_a_day_and_flags_only_new_races(tmp_path: Path) -> None:
+    sys.path.insert(0, str(schedule.RESULTS_DB_SCRIPTS))
+    import hkjc_results_db as db
+    meeting = _recent_meeting(tmp_path)
+    target = meeting / f"{meeting.name}_全日賽果.json"
+    state, state_path = {"meetings": {}}, tmp_path / "state.json"
+
+    def fake_run(command, **_kwargs):
+        assert Path(command[1]) == schedule.FAST_RESULTS and Path(command[3]) == target
+        db.install_results(target, {"2": {"results": _rows()}})   # 同 CLI 一樣經 install_results 寫
+        return 0, ""
+
+    with mock.patch.object(schedule, "run_cmd", side_effect=fake_run) as run, mock.patch.object(schedule, "log"):
+        schedule.refetch_incomplete_results(state, state_path, [meeting])
+        schedule.refetch_incomplete_results(state, state_path, [meeting])   # 已齊 + 今日抓過：唔再抓
+    assert run.call_count == 1
+    assert state["meetings"][meeting.name]["results_superseded"] is True
+    assert [p.name for p in meeting.glob("*全日賽果.json")] == [target.name]
+    assert len(list((meeting / db.SUPERSEDED_DIR).iterdir())) == 1
+    with mock.patch.object(schedule, "HK_RACING", tmp_path):
+        (meeting / "HKJC_Reflection_Report.md").write_text("done", encoding="utf-8")
+        assert schedule.pending_postrace_meetings(state=state) == [meeting]   # 有報告都重排覆盤
+
+
+def test_refetch_that_is_not_more_complete_changes_nothing(tmp_path: Path) -> None:
+    meeting = _recent_meeting(tmp_path)
+    before = (meeting / f"{meeting.name}_全日賽果.json").read_bytes()
+    state = {"meetings": {}}
+    with mock.patch.object(schedule, "run_cmd", return_value=(1, "network")) as run, \
+            mock.patch.object(schedule, "log"):
+        schedule.refetch_incomplete_results(state, tmp_path / "state.json", [meeting])
+        schedule.refetch_incomplete_results(state, tmp_path / "state.json", [meeting])
+    assert run.call_count == 1                                           # 每個香港日最多一次
+    assert "results_superseded" not in state["meetings"][meeting.name]
+    assert (meeting / f"{meeting.name}_全日賽果.json").read_bytes() == before
+
+
+def test_complete_or_current_meetings_are_not_refetched(tmp_path: Path) -> None:
+    complete = _recent_meeting(tmp_path)
+    (complete / f"{complete.name}_全日賽果.json").write_text(
+        json.dumps({"1": {"results": _rows()}, "2": {"results": _rows()}}))
+    today = _recent_meeting(tmp_path, days_ago=0)
+    state = {"meetings": {}}
+    with mock.patch.object(schedule, "run_cmd") as run, mock.patch.object(schedule, "log"):
+        schedule.refetch_incomplete_results(state, tmp_path / "state.json", [complete, today])
+    run.assert_not_called()
+    assert state["meetings"] == {}
+
+
+def test_rerun_after_supersede_does_not_archive_the_meeting_again(tmp_path: Path) -> None:
+    meeting = _meeting(tmp_path, "2026-10-04_ShaTin")
+    (meeting / "HKJC_Reflection_Report.md").write_text("done", encoding="utf-8")
+    (meeting / f"{meeting.name}_全日賽果.json").write_text(json.dumps({"1": {"results": _rows()}}))
+    evidence = {"settlement_id": "已封存"}
+    state = {"meetings": {meeting.name: {"settlement_evidence": evidence, "results_superseded": True}}}
+    with (
+        mock.patch.object(schedule, "benter_retry_meetings", return_value=[]),
+        mock.patch.object(schedule, "step_benter_stage2"),
+        mock.patch.object(schedule, "pending_postrace_meetings", return_value=[meeting]),
+        mock.patch.object(schedule, "run_cmd", return_value=(0, "{}")),
+        mock.patch.object(schedule, "capture_postrace_artifacts") as capture,
+        mock.patch.object(schedule, "record_settlement_for_event") as record,
+        mock.patch.object(schedule, "mirror_meeting", return_value={"status": "ok"}),
+        mock.patch.object(schedule, "store_meeting_results", return_value={"stored": {"copied": 1}}) as store,
+        mock.patch.object(schedule, "step_exotic_shadow"),
+        mock.patch.object(schedule, "update_post_review_async"),
+        mock.patch.object(schedule, "forward_tracker_remind"),
+        mock.patch.object(schedule, "refresh_dashboard_after_results", return_value=True),
+        mock.patch.object(schedule, "update_pit_sections_async"),
+        mock.patch.object(schedule, "update_calibration_shadow_async"),
+        mock.patch.object(schedule, "notify"),
+        mock.patch.object(schedule, "log"),
+    ):
+        schedule.run_postrace(state, tmp_path / "state.json")
+    capture.assert_not_called()
+    record.assert_not_called()
+    store.assert_called_once_with(meeting)                                # 資料庫照跟新檔
+    assert state["meetings"][meeting.name]["settlement_evidence"] == evidence
+    assert "results_superseded" not in state["meetings"][meeting.name]

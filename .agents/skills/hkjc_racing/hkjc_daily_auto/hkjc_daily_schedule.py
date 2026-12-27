@@ -2226,8 +2226,49 @@ def run_intraday(
     return EXIT_OK
 
 
+def refetch_incomplete_results(state: dict, state_path: Path, meetings: list[Path]) -> None:
+    """近期賽日有 Logic 但賽果未有完整名次：每個香港日最多補抓一次。
+
+    抽取器經 `hkjc_results_db.install_results` 寫同一份正式檔：更齊先取代（舊檔入 `_superseded/`），
+    唔齊就原件照留。有新增有效場次先標 `results_superseded`，等覆盤、入庫、Benter 重讀。"""
+    if str(RESULTS_DB_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(RESULTS_DB_SCRIPTS))
+    from hkjc_results_db import load_full_day_results, valid_races
+    today = hk_today()
+    for meeting_dir in meetings:
+        meeting_date = meeting_date_from_dir(meeting_dir)
+        if (meeting_date is None or meeting_date >= today
+                or (state["meetings"].get(meeting_dir.name) or {}).get("results_refetched") == today.isoformat()):
+            continue
+        target = meeting_dir / f"{meeting_dir.name}_全日賽果.json"
+        try:
+            files = sorted(meeting_dir.glob("*全日賽果.json"))
+            before = valid_races(load_full_day_results(files[0])) if len(files) == 1 else None
+            wanted = {p.stem.split("_")[1] for p in meeting_dir.glob("Race_*_Logic.json")}
+            if before is None or wanted <= before:
+                continue
+            venue = venue_from_meeting_dir(meeting_dir)
+        except (OSError, ValueError) as exc:
+            log(f"results refetch skipped {meeting_dir.name}: {exc}")
+            continue
+        record = state["meetings"].setdefault(meeting_dir.name, {})
+        record["results_refetched"] = today.isoformat()
+        save_state(state_path, state)
+        code, _output = run_cmd([sys.executable, str(FAST_RESULTS), meeting_date.isoformat(), str(target), venue],
+                               timeout=600)
+        try:
+            added = valid_races(load_full_day_results(target)) - before
+        except (OSError, ValueError) as exc:
+            log(f"results refetch unreadable {meeting_dir.name}: exit={code} {exc}")
+            continue
+        log(f"results refetch {meeting_dir.name}: exit={code} 新增有效場次 {sorted(added) or '冇'}")
+        if added:
+            record["results_superseded"] = True
+            save_state(state_path, state)
+
+
 def pending_postrace_meetings(*, today: date | None = None, state: dict | None = None) -> list[Path]:
-    """未有覆盤報告，或者有報告但賽果證據未入帳（`settlement_retry`）嘅賽日。"""
+    """未有覆盤報告，或者有報告但賽果證據未入帳（`settlement_retry`）／賽果補抓咗更齊（`results_superseded`）嘅賽日。"""
     meetings = (state or {}).get("meetings") or {}
     today = today or hk_today()
     pending = []
@@ -2245,9 +2286,10 @@ def pending_postrace_meetings(*, today: date | None = None, state: dict | None =
             continue
         if not list(path.glob("Race_*_Logic.json")):
             continue
+        record = meetings.get(path.name) or {}
         if is_materialized_file(path / "HKJC_Reflection_Report.md") and not (
-            meetings.get(path.name) or {}
-        ).get("settlement_retry"):
+            record.get("settlement_retry") or record.get("results_superseded")
+        ):
             continue
         pending.append(path)
     return sorted(pending, key=lambda path: path.name)
@@ -2337,7 +2379,9 @@ def capture_postrace_artifacts(meeting_dir: Path, *, ledgers: list[Path],
 
 
 def run_postrace(state: dict, state_path: Path) -> int:
-    step_benter_stage2(benter_retry_meetings())
+    recent = benter_retry_meetings()
+    refetch_incomplete_results(state, state_path, recent)
+    step_benter_stage2(recent)
     pending = pending_postrace_meetings(state=state)
     retry_payload = state.get("pending_dashboard_refresh") or {}
     retry_dirs = [Path(path) for path in retry_payload.get("meeting_dirs", [])]
@@ -2439,27 +2483,30 @@ def run_postrace(state: dict, state_path: Path) -> int:
                 "live_score_changed": False,
                 "updated_at": stamp(),
             }
+        # 同一賽日只封存一次：補抓更齊後重跑覆盤唔再封（ledger 時間戳一變，雜湊唔同就會封多份）
+        settlement = (state["meetings"].get(key) or {}).get("settlement_evidence")
         try:
-            event_id = f"{meeting_date.isoformat()}|{venue_from_meeting_dir(meeting_dir)}"
-            settlement_artifacts = capture_postrace_artifacts(
-                meeting_dir, ledgers=[shadow_ledger, reverse_bias_ledger], event_id=event_id,
-                warm_root=Path(os.environ.get(
-                    "WC_WARM_ARCHIVE_ROOT", "/Volumes/Kelvin Hardisk 1/WongChoi-Archive",
-                )),
-            )
-            settlement = record_settlement_for_event(
-                domain=Domain.HKJC,
-                event_id=event_id,
-                evidence_root=Path(
-                    os.environ.get(
-                        "WONGCHOI_CONTROL_STATE_ROOT",
-                        Path.home() / "WongChoiData" / "WongChoiControl",
-                    )
+            if not settlement:
+                event_id = f"{meeting_date.isoformat()}|{venue_from_meeting_dir(meeting_dir)}"
+                settlement_artifacts = capture_postrace_artifacts(
+                    meeting_dir, ledgers=[shadow_ledger, reverse_bias_ledger], event_id=event_id,
+                    warm_root=Path(os.environ.get(
+                        "WC_WARM_ARCHIVE_ROOT", "/Volumes/Kelvin Hardisk 1/WongChoi-Archive",
+                    )),
                 )
-                / "evidence",
-                summary={"meeting": key, "reflector_exit": code},
-                artifacts=settlement_artifacts,
-            )
+                settlement = record_settlement_for_event(
+                    domain=Domain.HKJC,
+                    event_id=event_id,
+                    evidence_root=Path(
+                        os.environ.get(
+                            "WONGCHOI_CONTROL_STATE_ROOT",
+                            Path.home() / "WongChoiData" / "WongChoiControl",
+                        )
+                    )
+                    / "evidence",
+                    summary={"meeting": key, "reflector_exit": code},
+                    artifacts=settlement_artifacts,
+                )
         except Exception as exc:  # noqa: BLE001
             log(f"settlement evidence pending {key}: {type(exc).__name__}: {exc}")
             overall = max(overall, EXIT_TEMPORARY)
@@ -2478,6 +2525,7 @@ def run_postrace(state: dict, state_path: Path) -> int:
         mirror = mirror_meeting(meeting_dir)
         results = store_meeting_results(meeting_dir)
         log(f"results-db {meeting_dir.name}: {results['stored']}")
+        state["meetings"][key].pop("results_superseded", None)
         state["meetings"][key]["last_mirror"] = mirror
         save_state(state_path, state)
         step_exotic_shadow(meeting_dir, "postrace")

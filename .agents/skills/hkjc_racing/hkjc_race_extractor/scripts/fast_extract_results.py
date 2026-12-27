@@ -311,8 +311,10 @@ if __name__ == '__main__':
     from functools import partial
     all_races = extract_meeting(date, ven, fetch=partial(extract_race_data, evidence_dir=Path(out).parent))
 
-    if all_races:
-        if os.path.dirname(out): os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out, 'w', encoding='utf-8') as f:
-            json.dump(all_races, f, ensure_ascii=False, indent=2)
+    # 唯一正式檔：補抓更齊先原子取代，舊檔入 `_superseded/`；唔齊過原件就原件照留
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'hkjc_reflector' / 'scripts'))
+    from hkjc_results_db import install_results
+    if install_results(Path(out), all_races):
         print(f"✅ Extracted {len(all_races)} races to {out}")
+    elif all_races:
+        print(f"ℹ️ 冇新增有效場次，保留原有賽果檔：{out}")

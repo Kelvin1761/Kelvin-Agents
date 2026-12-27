@@ -6,19 +6,17 @@ import shutil
 from pathlib import Path
 
 from hkjc_results_db import (
-    ROOT,
+    CANONICAL_RESULTS_NAME,
     ensure_results_database_dirs,
     get_analysis_archive_root,
     get_results_database_root,
+    install_results,
+    load_full_day_results,
+    season_folder_name,
 )
 
-
-def infer_season_bucket(date_text: str) -> str:
-    year = int(date_text[:4])
-    month = int(date_text[5:7])
-    if month >= 9:
-        return f"hkjc results {year} {str(year + 1)[-2:]}"
-    return f"hkjc results {year - 1} {str(year)[-2:]}"
+# 舊版自己寫 `month >= 9`，8 月賽日會入錯上一季；季度分桶只得 hkjc_results_db 一份。
+infer_season_bucket = season_folder_name
 
 
 def sync_meeting_results(meeting_dir: Path, dry_run: bool = False) -> list[tuple[Path, Path]]:
@@ -43,7 +41,12 @@ def sync_meeting_results(meeting_dir: Path, dry_run: bool = False) -> list[tuple
         else:
             dest = season_dir / source.name.replace("沙田", "ShaTin").replace("跑馬地", "HappyValley")
         copied.append((source, dest))
-        if not dry_run:
+        if dry_run:
+            continue
+        if dest.name == CANONICAL_RESULTS_NAME:
+            # 正式賽果唔覆寫：同 sync_meeting_results（hkjc_results_db）一樣，只准更齊先取代
+            install_results(dest, load_full_day_results(source))
+        else:
             shutil.copy2(source, dest)
     return copied
 

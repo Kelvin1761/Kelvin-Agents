@@ -80,19 +80,22 @@ def test_running_twice_does_not_duplicate_or_overwrite(tmp_path, monkeypatch):
     assert again["status"] == "already_present" and again["copied"] == 0
 
 
-def test_overwrite_refreshes_a_corrected_result(tmp_path, monkeypatch):
+def test_only_a_more_complete_result_replaces_the_stored_copy(tmp_path, monkeypatch):
+    # 冇 overwrite：唔齊過資料庫檔就唔郁；更齊先取代（詳細見 test_results_supersede.py）
     db_root = tmp_path / "db"
     monkeypatch.setattr(db, "get_results_database_root", lambda: db_root)
     folder = _meeting(tmp_path, "2026-09-06_ShaTin")
     db.sync_meeting_results(folder)
-    (folder / "2026-09-06_ShaTin_全日賽果.json").write_text(
-        json.dumps({"1": {"results": [{"pos": 1}]}}), encoding="utf-8")
-    out = db.sync_meeting_results(folder, overwrite=True)
-    assert out["copied"] == 1
+    source = folder / "2026-09-06_ShaTin_全日賽果.json"
+    source.write_text(json.dumps({"1": {"results": [{"pos": 1}]}}), encoding="utf-8")
+    assert db.sync_meeting_results(folder)["copied"] == 0
+    full = [{"pos": str(n), "horse_no": str(n), "horse_name": f"馬{n}"} for n in (1, 2, 3)]
+    source.write_text(json.dumps({"1": {"results": full}}), encoding="utf-8")
+    assert db.sync_meeting_results(folder)["copied"] == 1
     stored = json.loads(
         (db_root / "hkjc results 2026 27" / "2026-09-06" / "full_day_results.json")
         .read_text(encoding="utf-8"))
-    assert stored["1"]["results"] == [{"pos": 1}]
+    assert stored["1"]["results"] == full
 
 
 def test_a_meeting_with_no_results_is_reported_not_crashed(tmp_path, monkeypatch):
