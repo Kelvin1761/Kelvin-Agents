@@ -5512,7 +5512,7 @@ test('AU confirmed empty candidates stay empty and original ranks remain visible
   race.top_picks = [{horse_number: 2, horse_name: 'Densetsu', rank: 1}];
   api = loadTemplateFunctions(data);
   assert.equal(api.getRaceBettingCandidates(meeting, 6, false)[0].horse_number, 2);
-
+});
 
 test('NBA 今日表現（K178）：每類注只計自己，未結就補上個比賽日',()=>{
   const day='2099-01-02',prev='2099-01-01';
