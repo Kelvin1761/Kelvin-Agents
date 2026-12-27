@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import sys
 import unittest
+from unittest import mock
+import tempfile
 from pathlib import Path
 
 
@@ -81,6 +83,21 @@ class RenderFullFieldTests(unittest.TestCase):
 
 
 class TopFlagDefaultTests(unittest.TestCase):
+    def test_failed_replace_keeps_old_results(self):
+        import wongchoi_paths
+        import sb_backfill_archive
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "Race_Results_Reflector.md"
+            dest.write_text("舊賽果\n")
+            ids = {"meeting": {"date": "2026-12-27", "slug": "test"}}
+            with mock.patch.object(sys, "argv", ["sb_results.py", "--meeting", "meeting", "--meeting-dir", tmp]), \
+                 mock.patch.object(sb_backfill_archive, "load_meeting_ids", return_value=ids), \
+                 mock.patch.object(sb_results, "collect", return_value=({1: [(1, 1, "馬", None, None)]}, None)), \
+                 mock.patch.object(wongchoi_paths.os, "replace", side_effect=OSError("寫入失敗")):
+                with self.assertRaises(OSError):
+                    sb_results.main()
+            self.assertEqual(dest.read_text(), "舊賽果\n")
+
     def test_top_defaults_to_no_cap(self) -> None:
         """`--top` must default to 0 (= keep everything).
 

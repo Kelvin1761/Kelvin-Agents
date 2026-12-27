@@ -164,6 +164,17 @@ class ModelProbabilityTests(unittest.TestCase):
             np.testing.assert_array_equal(x1, x2)
             np.testing.assert_array_equal(y1, y2)
 
+    def test_au_calibration_needs_complete_top_three(self):
+        """I376：AU 欠第二名（`[1,3,3]`）嘅場唔入校準樣本；合法平頭照收；HKJC 結果唔變。"""
+        def race(pos, r):
+            return {"date": "2026-09-01", "meeting": "m", "race": r,
+                    "rows": [{"n": i, "ability": 60.0 + i, "pos": p} for i, p in enumerate(pos, 1)]}
+        races = [race([1, 2, 3, 4, 5], 1), race([1, 3, 3, 4, 5], 2), race([1, 1, 3, 4, 5], 3),
+                 race([1, 2, 2, 4, 5], 4), race([1, 2, 4, 5, 6], 5)]
+        self.assertEqual([r["race"] for r in L.eligible(races)], [1, 2, 3, 4])   # 判決尺照舊收 [1,3,3]
+        self.assertEqual([r["race"] for r in MP.eligible(races, "au")], [1, 3, 4])
+        self.assertEqual([r["race"] for r in MP.eligible(races, "hkjc")], [1, 3, 4])
+
     def test_field_logit_rules(self):
         self.assertEqual(MP.field_logit(8, "au"), MP.field_logit(8, "hkjc"))
         self.assertAlmostEqual(MP.field_logit(3, "hkjc"), np.log(3.0))
