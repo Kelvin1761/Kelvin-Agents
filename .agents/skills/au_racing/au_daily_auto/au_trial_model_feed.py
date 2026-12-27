@@ -2,17 +2,25 @@
 
 Reads sealed pre-race records from `<control_root>/au_tabicl_paper/seals` and the
 optional status file. Whitelists public display fields only — never exports raw
-ability scores, feature vectors, odds, SP, or mid-trial win/loss rates.
+ability scores, feature vectors, odds, SP, or mid-trial win/loss rates. The score
+identity is kept for in-process version binding; the dashboard never ships it.
 """
 from __future__ import annotations
 
 import json
 import math
+import sys
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
+
+_SHARED = Path(__file__).resolve().parents[2] / "shared_racing/scripts"
+if str(_SHARED) not in sys.path:
+    sys.path.insert(0, str(_SHARED))
+
+from score_identity import score_key  # noqa: E402
 
 SYDNEY = ZoneInfo("Australia/Sydney")
 TARGET_RACES = 2000
@@ -28,6 +36,8 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def _prob(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         fv = float(value)
     except (TypeError, ValueError):
@@ -68,6 +78,8 @@ def _format_race(seal: dict[str, Any]) -> dict[str, Any] | None:
         "race": str(seal.get("race_no") or ""),
         "start_utc": str(seal.get("start_utc") or ""),
         "sealed_at": str(seal.get("sealed_at") or ""),
+        # 封存嗰刻嘅原始分版本身份：dashboard 只認同一版賽卡（唔出街）
+        "score_key": score_key({no: h.get("ability") for no, h in horses_raw.items()}),
         "horses": rows,
     }
 
@@ -102,7 +114,11 @@ def build(paper_root: Path, status_file: Path | None = None) -> dict[str, Any]:
 
     meetings = []
     # 最近兩個賽日全部馬場（一日可以有十個；按馬場數封頂會漏）
-    recent_days = sorted({day for day, _ in by_meeting}, reverse=True)[:2]
+    # 今日起嘅全部要：提早封存咗兩日之後，都唔可以擠走今日未開跑嘅場次
+    today_date = datetime.now(SYDNEY).date()
+    yesterday = (today_date - timedelta(days=1)).isoformat()
+    every = sorted({day for day, _ in by_meeting}, reverse=True)
+    recent_days = {*every[:2], *(day for day in every if day >= yesterday)}
     for (day, meeting) in sorted((k for k in by_meeting if k[0] in recent_days), key=lambda kv: (kv[0], kv[1]), reverse=True):
         races = sorted(by_meeting[(day, meeting)], key=lambda r: int(r["race"]) if str(r["race"]).isdigit() else 999)
         meetings.append({"date": day, "meeting": meeting, "races": races})
