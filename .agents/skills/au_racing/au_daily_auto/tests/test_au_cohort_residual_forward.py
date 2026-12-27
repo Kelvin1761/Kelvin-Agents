@@ -52,7 +52,7 @@ def test_tracker_notifies_once_and_publishes(monkeypatch, tmp_path):
     for _ in range(2):
         report = tracker.check(work_dir=tmp_path / "work", tests=(test,), push=lambda msg: messages.append(msg) or True)
     assert report[test.key]["done"] and len(messages) == 1
-    board = json.loads((tmp_path / "forward_tests" / "au.json").read_text())
+    board = json.loads((tmp_path / "work" / "forward_tests" / "au.json").read_text())
     assert "wet_cohort" in json.dumps(board)
 
 

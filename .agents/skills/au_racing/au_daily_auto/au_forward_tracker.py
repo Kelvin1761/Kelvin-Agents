@@ -257,8 +257,9 @@ def progress(test: ForwardTest, *, work_dir: Path, run: Callable = _default_run)
     if test.kind == "au_tabicl_paper":
         import au_tabicl_paper
         import codex_delegate
-        paper_root = codex_delegate.control_root() / "au_tabicl_paper"
-        status_path = codex_delegate.control_root() / test.status_file
+        root = codex_delegate.control_root() if Path(work_dir).resolve() == (Path(__file__).resolve().parent / "work").resolve() else Path(work_dir)
+        paper_root = root / "au_tabicl_paper"
+        status_path = root / test.status_file
         try:
             status = au_tabicl_paper.settle(paper_root, status_out=status_path)
         except Exception as exc:  # noqa: BLE001 — isolate this arm
@@ -462,6 +463,7 @@ def _verify_sb_v2(row, snapshot, day, race, arm):
 def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
     """Count complete settled bf_t10 days; freeze the first 60-day verdict."""
     import hashlib
+    from collections import Counter
     import os
     import math
     import random
@@ -495,6 +497,7 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
         else:
             settled[key] = r
     days = {}
+    evidence = {}
     seen = set()
     rejected_evidence = 0
     settle_errors = 0
@@ -615,14 +618,26 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
             continue
         seen.add(key)
         days.setdefault(key[0], []).append(delta)
+        evidence.setdefault(key[0], []).append(hashlib.sha256(json.dumps(
+            [r, result], sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+            allow_nan=False).encode()).hexdigest())
     for day in unverifiable_days:
         days.pop(day, None)
+        evidence.pop(day, None)
     count = len(days)
     path = work_dir / f"au-benter-stage2-{arm}{'-v2' if arm == 'sb_early' else ''}-verdict.json"
     evaluation = None
+    error = "settle_error" if settle_errors else ""
     if path.exists():
         evaluation = json.loads(path.read_text(encoding="utf-8"))
-        if rejected_evidence or unverifiable_days or settle_errors:
+        saved = evaluation.get("evidence")
+        if (not isinstance(saved, dict) or len(saved) < minimum
+                or any(not isinstance(hashes, list) or not hashes
+                       or any(not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)
+                       or bool(Counter(hashes) - Counter(evidence.get(day, [])))
+                       for day, hashes in saved.items())):
+            error = error or "evidence_missing"
+        if rejected_evidence or unverifiable_days or error:
             evaluation = None
     elif count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors:
         chosen = sorted(days)[:minimum]
@@ -636,16 +651,18 @@ def _benter_progress(work_dir: Path, minimum: int, arm: str = "bf_t10") -> dict:
         lower = samples[49]
         evaluation = {"verdict": "PASS" if lower > 0 else "FAIL", "lower_95": lower,
                       "mean": statistics.mean(x for group in groups for x in group),
-                      "days": chosen, "bootstrap": 2000, "seed": 20261216}
+                      "days": chosen, "bootstrap": 2000, "seed": 20261216,
+                      "evidence": {d: sorted(evidence[d]) for d in chosen}}
         work_dir.mkdir(parents=True, exist_ok=True)
         try:
             with path.open("x", encoding="utf-8") as f_out:
                 json.dump(evaluation, f_out, ensure_ascii=False, indent=2, allow_nan=False)
         except FileExistsError:
-            evaluation = json.loads(path.read_text(encoding="utf-8"))
-    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not settle_errors,
+            evaluation = None
+            error = "verdict_conflict"
+    return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not error,
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
-            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": "settle_error" if settle_errors else ""}
+            "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error}
 
 
 def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
@@ -842,9 +859,9 @@ def _benter_place_progress(work_dir: Path, minimum: int, arm: str) -> dict:
             with path.open("x", encoding="utf-8") as f_out:
                 json.dump(evaluation, f_out, ensure_ascii=False, indent=2, allow_nan=False)
         except FileExistsError:
-            # Another run won the race; validate its evidence on the next run.
+            # Another run may still be writing; validate on the next run.
             evaluation = None
-            error = "evidence_missing"
+            error = "verdict_conflict"
     return {"count": count, "minimum": minimum, "ready": count >= minimum and not rejected_evidence and not unverifiable_days and not error,
             "done": evaluation is not None, "verdict": evaluation.get("verdict") if evaluation else None,
             "rejected_evidence": rejected_evidence, "unverifiable": sorted(unverifiable_days), "error": error}
@@ -914,7 +931,9 @@ def check(*, work_dir: Path, push: Callable[[str], bool], run: Callable = _defau
                                  note=_board_note(t, report[t.key]))
                           for t in tests]
                          + ([fb.row("learning_registry", "自學登記 arm 來源", "SL-PR3c-2", count=None, minimum=None,
-                                    unit="場", status="error", note=registry_problem)] if registry_problem else []))
+                                    unit="場", status="error", note=registry_problem)] if registry_problem else []),
+                   **({} if Path(work_dir).resolve() == (Path(__file__).resolve().parent / "work").resolve()
+                      else {"root": Path(work_dir) / "forward_tests"}))
     except Exception as exc:  # noqa: BLE001
         print(f"forward 總板寫唔到：{type(exc).__name__}: {exc}", file=sys.stderr)
     work_dir.mkdir(parents=True, exist_ok=True)
