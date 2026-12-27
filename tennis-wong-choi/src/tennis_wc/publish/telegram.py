@@ -379,12 +379,18 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                 continue
             if arm.name == "no_data_gate":
                 continue  # 判法係同日整個 arm 盈虧比較，見 gate_forward_milestone
-            rows = featured_shadow.picks_with_results(conn, arm.name)
+            state = json.loads(state_path.read_text()) if state_path.exists() else {}
+            all_rows = featured_shadow.picks_with_results(conn, arm.name)
+            try:
+                rows, disputed = featured_shadow.without_disputed(conn, all_rows)
+            except featured_shadow.DisputeCheckUnavailable as exc:
+                _LOG.error("%s shadow verdict not frozen: %s", arm.name, exc)   # 唔當冇爭議；已凍結嘅照舊重發
+                out[arm.name] = _send_shadow(state_path, state, arm.name)
+                continue
             perf = featured.performance(rows)
-            settled = perf["settled"]
+            settled = perf["settled"]   # 剔後數字；里程碑、凍結、總板、dashboard 一致
             milestone = (featured.FORWARD_FINAL_VERDICT if settled >= featured.FORWARD_FINAL_VERDICT
                          else featured.FORWARD_FIRST_VERDICT if settled >= featured.FORWARD_FIRST_VERDICT else None)
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
             key = f"{arm.name}:{milestone}"
             first = featured.frozen_core().check(state.get(f"{arm.name}:{featured.FORWARD_FIRST_VERDICT}"), featured.shadow_spec(featured.FORWARD_FIRST_VERDICT))
             if arm.name == "cap3" and first.valid and first.result["verdict"] in featured.FIRST_TERMINAL:
@@ -394,7 +400,8 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
                 out[arm.name] = _send_shadow(state_path, state, arm.name)
                 continue
             verdict = featured.forward_verdict(perf)
-            real = featured_shadow.real_arm_same_dates(conn, rows, arm.name)
+            real = featured_shadow.real_arm_same_dates(conn, all_rows, arm.name)   # 剔前日子，剔同一批爭議賽果
+            exclusion = featured_shadow.exclusion_record(all_rows, rows, disputed)
 
             def fmt(p):
                 roi = f"{p['roi']:+.1%}" if p["roi"] is not None else "—"
@@ -404,12 +411,15 @@ def shadow_forward_milestones(log_dir: Path) -> dict[str, str | None]:
             message = (f"🎾 Tennis 精選 shadow arm「{arm.name}」夠數（{milestone} 注）\n"
                        f"shadow：{fmt(perf)}\n"
                        f"同期舊現役規則：{fmt(real)}\n"
+                       f"剔走有爭議賽果：shadow {len(disputed)} 注（已結算 {exclusion['settled_before']}→{settled}）；"
+                       f"同期 {len(real['disputed_exclusion']['excluded'])} 注\n"
                        f"預先登記判決：{verdict}\n"
                        f"{arm.experiment}。紙上測試，系統唔會自動改精選規則，由 Kelvin 決定。")
             # 先凍結樣本同判決再發，之後先結算嘅注唔會改到第一次夠數嘅結果。
             state[key] = {"verdict": verdict, "settled": settled, "performance": perf, "baseline": real,
                           "sample": [[r.get("prop_id"), r["result_status"], r["unit_profit"]] for r in rows
                                      if r["unit_profit"] is not None and r["result_status"] != "VOID"],
+                          "disputed_exclusion": exclusion,
                           "message": message, "notification_pending": True}
             _atomic_json(state_path, state)
             out[arm.name] = _send_shadow(state_path, state, arm.name)
@@ -631,7 +641,14 @@ def publish_forward_board(log_dir: Path) -> int:
                                    note=f"判決凍結喺 {frozen['settled']} 注",
                                    **perf_fields(frozen["performance"], lambda _p: frozen["verdict"])))
                 continue
-            p = featured.performance(featured_shadow.picks_with_results(conn, arm.name))
+            try:   # 同凍結同一個剔後數字
+                p = featured.performance(featured_shadow.without_disputed(
+                    conn, featured_shadow.picks_with_results(conn, arm.name))[0])
+            except featured_shadow.DisputeCheckUnavailable as exc:
+                rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment,
+                                   count=frozen["settled"] if frozen else 0, minimum=featured.FORWARD_FINAL_VERDICT,
+                                   unit="注", status="error", note=f"爭議賽果讀唔到，唔計進度：{exc}"))
+                continue
             shown = {**p, "roi": None, "ci_low": None, "ci_high": None, **frozen["performance"]} if frozen else p
             latest = f"{p['roi']:+.1%}" if p["roi"] is not None else "—"
             rows.append(fb.row(f"shadow_{arm.name}", label, arm.experiment,

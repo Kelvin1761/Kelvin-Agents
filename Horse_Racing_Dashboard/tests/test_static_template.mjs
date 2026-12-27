@@ -5694,3 +5694,24 @@ test('trial field expansion has a visible arrow for both regions', () => {
     assert.match(app.renderTrialModel(), /展開睇全場 6 匹\s*<span[^>]*>[^<]*[▾▼]/);
   }
 });
+
+test('tennis shadow progress reports failed dispute checks without inventing zero', () => {
+  const html = fs.readFileSync(new URL('../static_template.html', import.meta.url), 'utf8');
+  const source = html.slice(html.indexOf('function tennisShadowArms()'), html.indexOf('function renderTennisWorkspace()'));
+  let arms = [];
+  const render = new Function('tennisTrackingFeed', 'esc', source + '\nreturn tennisShadowArms;')(
+    () => ({shadow_arms: arms}), value => String(value ?? '')
+  );
+  const arm = {name: 'cap3', label: 'cap3', experiment: 'test', target: 250};
+  arms = [{...arm, shadow: {settled: 246}, real_same_dates: {}}];
+  assert.match(render(), /246／250/);
+  arms = [{...arm, shadow: {settled: 0}, real_same_dates: {}}];
+  assert.match(render(), /0／250/);
+  arms = [{...arm, error: 'dispute_check_unavailable', shadow: {}, real_same_dates: {}}];
+  assert.match(render(), /賽果核對失敗/);
+  assert.doesNotMatch(render(), /0／250/);
+  assert.equal(render(), render());
+  arms = [{...arm, error: 'dispute_check_unavailable', verdict: '保留', shadow: {settled: 250}, real_same_dates: {}}];
+  assert.match(render(), /250／250/);
+  assert.match(render(), /保留/);
+});

@@ -39,6 +39,8 @@ def _db():
                     decimal_odds REAL, edge REAL, ev REAL, model_prob_raw REAL, blended_prob REAL,
                     pricing_evidence_json TEXT, priced_at TEXT, recorded_at TEXT, is_value INT, result_status TEXT,
                     actual_value REAL)""")
+    conn.execute("""CREATE TABLE match_results (id INTEGER PRIMARY KEY, match_id INT, winner_player_id INT,
+                    source_provider TEXT, score_json TEXT, created_at TEXT)""")
     return conn
 
 

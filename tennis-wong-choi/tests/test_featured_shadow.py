@@ -19,6 +19,9 @@ def conn():
     c = sqlite3.connect(":memory:")
     c.row_factory = sqlite3.Row
     c.execute("CREATE TABLE prop_tracker (id INTEGER PRIMARY KEY, result_status TEXT, actual_value REAL)")
+    c.execute("CREATE TABLE matches (id INTEGER PRIMARY KEY, player_a_id INTEGER, player_b_id INTEGER)")
+    c.execute("CREATE TABLE match_results (id INTEGER PRIMARY KEY, match_id INTEGER, winner_player_id INTEGER, "
+              "source_provider TEXT, score_json TEXT, created_at TEXT)")
     return c
 
 
@@ -705,3 +708,111 @@ def test_rescheduled_match_does_not_consume_new_day_slots(conn):
     assert [r['rank'] for r in shadow] == list(range(1, 11))
     assert F.record(conn, '2026-11-08', '23:00', NOW, pool=pool) == []
     assert S.record(conn, '2026-11-08', '23:00', NOW, candidates=pool)['cap3'] == []
+
+
+# ---- 有爭議賽果：shadow 同同期正式精選剔同一批（match 5、6 兩個來源勝方唔同）
+DISPUTED = (5, 6)
+
+
+def _disputed_db(conn, shadow_n):
+    F.ensure_schema(conn)
+    S.ensure_schema(conn)
+    day = "2026-11-07"
+    conn.executemany("INSERT INTO matches VALUES (?, 1, 2)", [(i,) for i in range(1, shadow_n + 1)])
+    for m in DISPUTED:
+        conn.execute("INSERT INTO match_results (match_id, winner_player_id, source_provider) VALUES (?, 1, 'a')", (m,))
+        conn.execute("INSERT INTO match_results (match_id, winner_player_id, source_provider) VALUES (?, 2, 'b')", (m,))
+    for i in range(1, shadow_n + 1):
+        conn.execute("INSERT INTO prop_tracker VALUES (?, 'WON', NULL)", (i,))
+        conn.execute("INSERT INTO featured_shadow_picks (arm, prop_id, match_id, match_date, rank, run_label, market_key, "
+                     "selection, start_time_utc, odds, featured_at) VALUES ('cap3', ?, ?, ?, ?, '21:00', 'k', 'A', "
+                     "'2026-11-07T01:00:00Z', 2.0, 't')", (i, i, day, i))
+    for pid, match_id, status in ((1001, 5, "WON"), (1002, 6, "WON"), (1003, 7, "LOST")):
+        conn.execute("INSERT INTO prop_tracker VALUES (?, ?, NULL)", (pid, status))
+        conn.execute("INSERT INTO featured_picks (prop_id, match_id, match_date, rank, run_label, market_key, selection, "
+                     "start_time_utc, odds, featured_at) VALUES (?, ?, ?, 1, '21:00', 'k', 'A', 't', 2.0, 't')",
+                     (pid, match_id, day))
+    conn.commit()
+
+
+def _milestones_and_board(tmp_path, monkeypatch, conn):
+    from contextlib import contextmanager
+    import tennis_wc.publish.telegram as T
+    import tennis_wc.select.sharp_forward as SF
+    import tennis_wc.store.db as db
+
+    @contextmanager
+    def fake_conn():
+        yield conn
+    monkeypatch.setattr(db, "get_connection", fake_conn)
+    monkeypatch.setattr(S, "ARMS", {"cap3": S.ARMS["cap3"]})
+    monkeypatch.setattr(SF, "picks_with_results", lambda c: [])
+    monkeypatch.setenv("WC_FORWARD_BOARD_ROOT", str(tmp_path / "board"))
+    sent = []
+    monkeypatch.setattr(T, "notify", lambda message, audience: sent.append(message) or True)
+    out = T.shadow_forward_milestones(tmp_path)
+    T.publish_forward_board(tmp_path)
+    board = json.loads((tmp_path / "board" / "tennis.json").read_text())["tests"]
+    state_path = tmp_path / T.FORWARD_STATE
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    return out, next(t for t in board if t["key"] == "shadow_cap3"), state, sent
+
+
+def test_shared_function_returns_same_disputed_batch_for_both_sides(conn):
+    _disputed_db(conn, 10)
+    shadow = S.picks_with_results(conn, "cap3", read_only=True)
+    real = F.picks_with_results(conn, read_only=True)
+    assert sorted(r["match_id"] for r in S.disputed_picks(conn, shadow)) == list(DISPUTED)
+    assert sorted(r["match_id"] for r in S.disputed_picks(conn, real)) == list(DISPUTED)
+    baseline = S.real_arm_same_dates(conn, shadow, "cap3")
+    assert (baseline["settled"], baseline["roi"]) == (1, -1.0)
+    assert [x["prop_id"] for x in baseline["disputed_exclusion"]["excluded"]] == [1001, 1002]
+    # 正式帳本唔郁
+    assert conn.execute("SELECT COUNT(*) FROM prop_tracker WHERE result_status='WON'").fetchone()[0] == 12
+
+
+def test_disputed_results_excluded_before_250_freeze_and_recorded(tmp_path, monkeypatch, conn):
+    _disputed_db(conn, 252)
+    out, row, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    frozen = state["cap3:250"]
+    assert out["cap3"] == "ELIGIBLE_FOR_RELEASE_REVIEW"
+    assert frozen["settled"] == frozen["performance"]["settled"] == len(frozen["sample"]) == 250
+    assert {x[0] for x in frozen["sample"]}.isdisjoint(DISPUTED)
+    record = frozen["disputed_exclusion"]
+    assert record["reason"] == "conflicting_result"
+    assert [x["prop_id"] for x in record["excluded"]] == list(DISPUTED)
+    assert (record["settled_before"], record["settled_after"]) == (252, 250)
+    assert frozen["baseline"]["settled"] == 1
+    assert F.frozen_core().check(frozen, F.shadow_spec(250)).valid
+    assert row["count"] == 250 and any("252→250" in m for m in sent)
+
+
+def test_under_250_after_exclusion_is_not_frozen(tmp_path, monkeypatch, conn):
+    _disputed_db(conn, 251)   # 剔前 251，剔後 249
+    out, row, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    assert out["cap3"] is None and "cap3:250" not in state and not sent
+    assert row["count"] == 249
+
+
+def test_missing_match_results_errors_and_does_not_freeze(tmp_path, monkeypatch, conn, caplog):
+    _disputed_db(conn, 260)
+    conn.execute("DROP TABLE match_results")
+    out, row, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    assert out["cap3"] is None and "cap3:250" not in state and not sent
+    assert row["status"] == "error" and "爭議賽果讀唔到" in row["note"]
+    assert "shadow verdict not frozen" in caplog.text
+    with pytest.raises(S.DisputeCheckUnavailable):
+        S.disputed_picks(conn, [])
+
+
+def test_existing_frozen_verdict_is_not_rewritten(tmp_path, monkeypatch, conn):
+    import tennis_wc.publish.telegram as T
+    _disputed_db(conn, 252)
+    rows = [{"prop_id": i, "result_status": "WON", "unit_profit": 1.0} for i in range(1, 253)]
+    perf = F.performance(rows)
+    old = {"cap3:250": {"verdict": F.forward_verdict(perf), "settled": 252, "performance": perf,
+                        "sample": [[r["prop_id"], "WON", 1.0] for r in rows], "message": "舊",
+                        "notification_pending": False}}
+    (tmp_path / T.FORWARD_STATE).write_text(json.dumps(old))
+    _, _, state, sent = _milestones_and_board(tmp_path, monkeypatch, conn)
+    assert state == old and not sent

@@ -160,8 +160,14 @@ def _shadow_arms(c, log_dir=None):
         real = rows("SELECT f.match_date, f.odds, p.result_status FROM featured_picks f "
                     "LEFT JOIN prop_tracker p ON p.id = f.prop_id WHERE f.match_date IN ({})".format(
                         ",".join("?" for _ in dates)), dates) if dates else []
+        old_baseline, error = None, None
+        if arm.name in featured_shadow.FORWARD_VERDICT_ARMS:
+            try:   # 同 Telegram 凍結同一個剔後數字（剔有爭議賽果，日子照舊）
+                old_baseline = featured_shadow.real_arm_same_dates(c, shadow, arm.name)
+                shadow = featured_shadow.without_disputed(c, shadow)[0]
+            except featured_shadow.DisputeCheckUnavailable as exc:
+                error, shadow = f"dispute_check_unavailable:{exc}", []   # 唔出未剔數字
         perf = featured.performance(shadow)
-        old_baseline = featured_shadow.real_arm_same_dates(c, shadow, arm.name) if arm.name in {"cap3", "no_game_hcp", "max_disagree20"} else None
         from tennis_wc.publish.telegram import load_forward_state
         reading = (featured.frozen_arm_reading(load_forward_state(log_dir), arm.name)
                    if arm.name not in {"pre_max20", "no_data_gate", "no_odds_cap"} else None)
@@ -235,6 +241,10 @@ def _shadow_arms(c, log_dir=None):
             "shadow": summary(perf), "real_same_dates": summary(cmp["live"] if arm.name == "pre_max20" else old_baseline if old_baseline is not None else featured.performance(real)),
             "progress": progress,
         })
+        if error:
+            arms[-1]["error"] = error
+            if not reading.valid:   # 冇凍結判決：唔顯示任何未剔爭議嘅數字
+                arms[-1]["shadow"], arms[-1]["real_same_dates"] = {}, {}
     return arms
 
 

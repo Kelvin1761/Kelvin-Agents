@@ -14,6 +14,7 @@ def database(path):
     INSERT INTO players VALUES(1,'Player A'),(2,'Player B');
     CREATE TABLE matches(id INTEGER PRIMARY KEY,match_date TEXT,player_a_id INTEGER,player_b_id INTEGER,start_time_utc TEXT,fixture_status TEXT,tour TEXT);
     INSERT INTO matches VALUES(1,'2026-10-26',1,2,'2026-10-26T22:00:00Z','ACTIVE','ATP');
+    CREATE TABLE match_results(id INTEGER PRIMARY KEY,match_id INTEGER,winner_player_id INTEGER,source_provider TEXT,score_json TEXT,created_at TEXT);
     CREATE TABLE prop_tracker(id INTEGER PRIMARY KEY,match_id INTEGER,match_date TEXT,is_value INTEGER,market_key TEXT,selection TEXT,decimal_odds REAL,stake_units REAL,result_status TEXT,profit_loss_units REAL,recorded_at TEXT,is_point_in_time INTEGER);
     CREATE TABLE clv_tracker(id INTEGER PRIMARY KEY,recommendation_type TEXT,source_id INTEGER,match_id INTEGER,match_date TEXT,selection_name TEXT,odds_taken REAL,result_status TEXT,recorded_at TEXT);
     CREATE TABLE combo_tracker(id INTEGER PRIMARY KEY,combo_key TEXT,match_id INTEGER,match_date TEXT,match_label TEXT,legs_json TEXT,combo_odds REAL,result_status TEXT,recorded_at TEXT);
@@ -270,6 +271,53 @@ def test_shadow_arms_sit_beside_the_real_featured_over_the_same_dates(tmp_path):
     assert arm["shadow"]["settled"] == 1 and arm["shadow"]["roi"] == 1.5
     assert arm["real_same_dates"]["settled"] == 1 and arm["real_same_dates"]["roi"] == -1.0
     assert arms["cap3"]["shadow"]["settled"] == 0 and arms["cap3"]["since"] is None
+
+
+def _disputed_shadow_db(path, *, results_table=True):
+    c = database(path)
+    c.execute("INSERT INTO matches VALUES(2,'2026-10-26',1,2,'2026-10-26T23:00:00Z','ACTIVE','ATP')")
+    c.execute("INSERT INTO match_results(match_id,winner_player_id,source_provider) VALUES(2,1,'a'),(2,2,'b')")
+    if not results_table:
+        c.execute("DROP TABLE match_results")
+    for pid, match_id, status in ((1, 1, "WON"), (2, 2, "WON"), (11, 1, "LOST"), (12, 2, "WON")):
+        c.execute("INSERT INTO prop_tracker VALUES(?,?,'2026-10-26',1,'aces','s',2.0,1,?,0,'2026-10-26T20:00:00Z',1)",
+                  (pid, match_id, status))
+    c.execute(
+        "CREATE TABLE featured_picks(id INTEGER PRIMARY KEY,prop_id INTEGER,match_id INTEGER,"
+        "match_date TEXT,rank INTEGER,run_label TEXT,market_key TEXT,selection TEXT,match_label TEXT,"
+        "feed_market_name TEXT,feed_selection_name TEXT,start_time_utc TEXT,odds REAL,edge REAL,"
+        "ev REAL,model_prob REAL,featured_at TEXT)")
+    c.execute(
+        "CREATE TABLE featured_shadow_picks(id INTEGER PRIMARY KEY,arm TEXT,prop_id INTEGER,match_id INTEGER,"
+        "match_date TEXT,rank INTEGER,run_label TEXT,market_key TEXT,selection TEXT,match_label TEXT,"
+        "start_time_utc TEXT,odds REAL,edge REAL,ev REAL,model_prob REAL,featured_at TEXT)")
+    for pid, match_id in ((11, 1), (12, 2)):
+        c.execute("INSERT INTO featured_picks VALUES(?,?,?,'2026-10-27',1,'21:00','first_set_winner_1','A','A v B','m','A',"
+                  "'2026-10-26T22:00:00Z',2.0,0.1,0.1,0.5,'2026-10-26T10:00:00Z')",
+                  (pid, pid, match_id))
+    for pid, match_id in ((1, 1), (2, 2)):
+        c.execute("INSERT INTO featured_shadow_picks VALUES(?,'cap3',?,?,'2026-10-27',1,'21:00','first_set_winner_1','A','A v B',"
+                  "'2026-10-26T22:00:00Z',2.0,0.1,0.1,0.5,'2026-10-26T10:00:00Z')",
+                  (pid, pid, match_id))
+    c.commit()
+    c.close()
+
+
+def test_shadow_progress_excludes_disputed_results_on_both_sides(tmp_path):
+    path = tmp_path / "db"
+    _disputed_shadow_db(path)
+    arm = {a["name"]: a for a in export_tennis_tracking(path)["shadow_arms"]}["cap3"]
+    assert arm["shadow"]["settled"] == 1 and arm["shadow"]["roi"] == 1.0          # match 2 爭議，剔走
+    assert arm["real_same_dates"]["settled"] == 1 and arm["real_same_dates"]["roi"] == -1.0
+    assert arm["since"] == "2026-10-27" and "error" not in arm
+
+
+def test_shadow_progress_errors_without_match_results(tmp_path):
+    path = tmp_path / "db"
+    _disputed_shadow_db(path, results_table=False)
+    arm = {a["name"]: a for a in export_tennis_tracking(path)["shadow_arms"]}["cap3"]
+    assert arm["error"].startswith("dispute_check_unavailable")
+    assert arm["shadow"] == {} and arm["real_same_dates"] == {}
 
 
 def test_shadow_arms_empty_without_the_table(tmp_path):
