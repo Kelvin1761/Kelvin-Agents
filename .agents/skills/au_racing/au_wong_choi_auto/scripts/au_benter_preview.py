@@ -81,7 +81,7 @@ def build_cache(root, day):
     atomic_json(cache_path(root, day), {'key': key, 'prior': serializable})
 
 
-def cache_supervisor(root, day, timeout=180):
+def cache_supervisor(root, day, timeout=1200):
     import fcntl
     import subprocess
     import sys

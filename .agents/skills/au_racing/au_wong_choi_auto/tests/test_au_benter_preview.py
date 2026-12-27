@@ -747,3 +747,16 @@ def test_malformed_betfair_quote_metadata_does_not_hide_sportsbet(tmp_path, monk
                                 data_root=tmp_path, log_root=tmp_path / 'logs')
     assert any(row['arm'] == 'sb_early' and row['runners'][0]['pi'] is not None for row in out['races'])
     assert all(r['pi'] is None for r in next(row for row in out['races'] if row['arm'] == 'bf_t10')['runners'])
+
+
+def test_supervisor_allows_normal_history_collection_longer_than_three_minutes(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(preview, 'read_cache', lambda *args: None)
+    def collect(cmd, *, timeout, **kwargs):
+        if timeout < 190:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+    monkeypatch.setattr(subprocess, 'run', collect)
+    preview.cache_supervisor(tmp_path, '2026-12-18')
+    status = json.loads((tmp_path / 'AU_Benter_Preview_Calibration_Status.json').read_text())
+    assert status['status'] == 'ready'
