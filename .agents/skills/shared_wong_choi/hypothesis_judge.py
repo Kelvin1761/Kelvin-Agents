@@ -371,10 +371,17 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
+    telegram_status = None                      # None = 今次冇要求發／冇嘢要發
     if telegram and judged:
         sys.path.insert(0, str(RACING))
         import racing_telegram as T
-        T.send_message(telegram_text(judged), audience="primary")
+        sent = T.send_message(telegram_text(judged), audience="primary")
+        telegram_status = sent.get("status") if isinstance(sent, dict) else None
+        if not (isinstance(sent, dict) and sent.get("ok") is True and telegram_status == "sent"):
+            # judged_at 已寫，下次唔會再發：唔可以當成功靜靜吞咗。
+            telegram_status = str(telegram_status or "unconfirmed")
+            print(f"假設判定 Telegram 未送出（{telegram_status}）：{', '.join(str(h.get('id')) for h in judged)}",
+                  file=sys.stderr)
         supported = {h["id"] for h in judged if h.get("state") == "supported"}
         if supported:
             try:
@@ -404,7 +411,8 @@ def run(today: str | None = None, telegram: bool = False, rows_fn=rows_for, ledg
                         os.fsync(dfh.fileno())
             except (OSError, TypeError, KeyError, ValueError, AttributeError) as exc:
                 print(f"研究建議通知草稿未完成 ({type(exc).__name__})", file=sys.stderr)
-    return {"judged": judged, "watching": sum(1 for h in hyps if _effective_state(h) == "watching")}
+    return {"judged": judged, "watching": sum(1 for h in hyps if _effective_state(h) == "watching"),
+            "telegram_status": telegram_status}
 
 
 def telegram_text(judged: list[dict]) -> str:

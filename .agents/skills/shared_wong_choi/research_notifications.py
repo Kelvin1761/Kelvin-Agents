@@ -26,6 +26,9 @@ from .research_safety import ResearchSafetyError, _json
 INTENT_SCHEMA = "wong-choi-research-notification-intent/v1"
 OUTCOME_SCHEMA = "wong-choi-research-notification-outcome/v1"
 _SENT = {"ok": True, "status": "sent", "sent_parts": 1, "sent_targets": 1}
+# racing_telegram.send_message() 成功時真係會多回一個 total_parts（parts × targets）。
+# 落盤嘅 helper_reply 仍然係上面 4 個 key 嘅正規化版本，舊 outcome 驗證唔受影響。
+_HELPER_SENT = {**_SENT, "total_parts": 1}
 _HELPER = Path(__file__).resolve().parents[1] / "shared_racing/scripts/racing_telegram.py"
 
 
@@ -93,6 +96,13 @@ def _valid_sent(reply):
     return (isinstance(reply, dict) and set(reply) == set(_SENT) and reply["ok"] is True
             and reply["status"] == "sent" and type(reply["sent_parts"]) is int
             and type(reply["sent_targets"]) is int and reply == _SENT)
+
+
+def _valid_helper_reply(reply):
+    """Exact success shape printed by racing_telegram.py --json for one part, one target."""
+    return (isinstance(reply, dict) and set(reply) == set(_HELPER_SENT)
+            and _valid_sent({key: reply[key] for key in _SENT})
+            and type(reply["total_parts"]) is int and reply == _HELPER_SENT)
 
 
 def _result(status, *, path=None, reason=None):
@@ -218,7 +228,7 @@ class ResearchTelegramOutbox:
                 reason = "helper_nonzero"
             else:
                 value = _json(result.stdout.encode()) if len(result.stdout) <= 65536 else None
-                reply = dict(_SENT) if _valid_sent(value) else None
+                reply = dict(_SENT) if _valid_helper_reply(value) else None
                 reason = "helper_sent" if reply else "helper_reply_unconfirmed"
         except (OSError, ValueError, subprocess.SubprocessError, ResearchSafetyError):
             # Never persist exception text / stderr: URLs can contain bot tokens.
