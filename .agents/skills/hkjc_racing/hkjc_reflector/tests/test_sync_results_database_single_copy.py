@@ -21,7 +21,7 @@ def test_json_and_md_land_once_under_the_canonical_name(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "ensure_results_database_dirs", lambda: {"root": db_root})
     meeting = tmp_path / "2026-11-08_ShaTin"
     meeting.mkdir()
-    (meeting / "2026-11-08_ShaTin_全日賽果.json").write_text(json.dumps({"1": {"results": []}}), encoding="utf-8")
+    (meeting / "2026-11-08_ShaTin_全日賽果.json").write_text(json.dumps({"1": {"racedate": "2026-11-08", "venue": "ShaTin", "race_no": 1, "results": [{"horse_no": str(n), "pos": str(n)} for n in (1, 2, 3)]}}), encoding="utf-8")
     (meeting / "2026-11-08_ShaTin_全日賽果.md").write_text("# results", encoding="utf-8")
 
     copies = sync.sync_meeting_results(meeting)
