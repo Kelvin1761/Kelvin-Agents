@@ -110,3 +110,28 @@ def test_restored_run_counts_as_not_applied_and_matches_formal_review(tmp_path):
     days, usage, rejected = model.collect(tmp_path)
     assert not days and not rejected and usage['2026-12-23'] == [False]
     assert select_prerace_snapshot(meeting)[0] == snap
+
+
+def test_decimal_tie_current_ranking_agrees_with_feed():
+    import hkjc_trial_model_feed as feed
+    scores = [('1', 64.32, 0.77, '1'), ('2', 64.54, 0.99, '2'),
+              ('3', 62, 0, '3'), ('4', 61, 0, '4')]
+    logic = {'python_auto_model_blend': {'applied': True}, 'horses': {
+        n: {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw,
+            'model_blend_delta': delta, 'model_blend_p': 0.25}}
+        for n, raw, delta, _ in scores}}
+    result = {'results': [{'horse_no': n, 'horse_name': f'Horse{n}', 'pos': pos}
+                          for n, _, _, pos in scores]}
+    assert feed.rankings(logic)['top4']['current'][0] == '1'
+    assert model._race(logic, result)['metrics']['old']['champion']
+
+
+def test_bool_score_is_rejected_not_crash(tmp_path):
+    import pytest
+    with pytest.raises(ValueError):
+        model.current_score({'ability_score_raw': True, 'model_blend_delta': 0})
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    _snapshot(meeting, scores={'1': (True, 0), '2': (10, 0), '3': (9, 0), '4': (8, 0)})
+    _result(meeting)
+    days, _, rejected = model.collect(tmp_path)     # 以前 Decimal('True') 拋 InvalidOperation 中斷
+    assert not days and rejected

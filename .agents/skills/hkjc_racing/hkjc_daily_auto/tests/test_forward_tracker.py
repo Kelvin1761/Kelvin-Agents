@@ -287,6 +287,10 @@ def test_live_nights_count_only_complete_race_nights(tmp_path):
     (live / "2026-11-04.state.json").write_text(json.dumps({"1": {"captured_at": "x"}, "2": {"captured_at": "y"}}))
     (live / "2026-11-08.state.json").write_text(json.dumps({"1": {"captured_at": "x"}, "2": {"gave_up": "y"}}))
     (live / "2026-11-11.state.json").write_text(json.dumps({"1": {"captured_at": "x"}, "2": {"attempts": 3}}))  # still running
+    for day in ("2026-11-04", "2026-11-08", "2026-11-11"):
+        meeting = tmp_path / f"{day}_HappyValley"
+        meeting.mkdir()
+        (meeting / "Extraction_Readiness.json").write_text(json.dumps({"expected_races": 2}))
     assert tracker._live_nights(tmp_path, "2026-11-04") == (1, 1)
     item = tracker.progress(_test("live_track_bias"), root=tmp_path, ledger={}, state={})
     assert item["count"] == 1 and item["status"] == "collecting" and "1 晚唔完整" in item["note"]
@@ -1691,3 +1695,215 @@ def test_pending_alert_always_refreshes_and_retired_test_queue_is_flushed(tmp_pa
     assert tracker.refresh_errors(state) == ['old_key']
     tracker.remind(state, root=tmp_path, ledger_path=None, notify=lambda m: sent.append(m) or True)
     assert sent == ['乙'] and tracker.refresh_errors(state) == []
+
+
+def test_live_nights_readiness_io_error_requires_retry(tmp_path, monkeypatch):
+    live = tmp_path / 'HKJC_Race_Results_Database' / '_live'
+    live.mkdir(parents=True)
+    (live / '2026-11-04.state.json').write_text(json.dumps({'1': {'captured_at': 'x'}}))
+    meeting = tmp_path / '2026-11-04_HappyValley'
+    meeting.mkdir()
+    readiness = meeting / 'Extraction_Readiness.json'
+    readiness.write_text(json.dumps({'expected_races': 1}))
+    import hkjc_meeting_inventory as inventory
+    original_read = inventory.bounded_regular_read
+    def fail_readiness(path, *args, **kwargs):
+        if path == readiness:
+            raise OSError('temporary read failure')
+        return original_read(path, *args, **kwargs)
+    tracker._READ_FAILURES.clear()
+    with monkeypatch.context() as m:
+        m.setattr(inventory, 'bounded_regular_read', fail_readiness)
+        tracker._live_nights(tmp_path)
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()
+    assert tracker._live_nights(tmp_path) == (1, 0)
+
+
+def test_live_nights_old_snapshot_inventory_and_failures(tmp_path, monkeypatch):
+    import hashlib
+    import hkjc_meeting_inventory as inventory
+    from wongchoi_paths import SnapshotArchiveOffline
+    live = tmp_path / 'HKJC_Race_Results_Database' / '_live'
+    live.mkdir(parents=True)
+    (live / '2026-12-06.state.json').write_text(json.dumps({str(i): {'captured_at': 'x'} for i in range(1, 4)}))
+    meeting = tmp_path / '2026-12-06_ShaTin'
+    meeting.mkdir()
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 1, 'races': [{'race': 2}]}))
+    snap = tmp_path / 'sealed' / 'stamp'
+    snap.mkdir(parents=True)
+    entries = [{'name': f'12-06 Race {i} 排位表.md', 'sha256': hashlib.sha256(b'card').hexdigest()} for i in range(1, 4)]
+    for entry in entries:
+        (snap / entry['name']).write_bytes(b'card')
+        (meeting / entry['name']).write_bytes(b'card')
+    (snap / 'manifest.json').write_text(json.dumps({'immutable_prediction_snapshot': True, 'files': entries}))
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: snap.parent, raising=False)
+    assert tracker._live_nights(tmp_path) == (1, 0)
+    assert tracker._live_nights(tmp_path, since='2026-12-07') == (0, 0)
+    (meeting / entries[-1]['name']).unlink()
+    assert tracker._live_nights(tmp_path) == (0, 1)
+    (meeting / entries[-1]['name']).write_bytes(b'card')
+    (snap / entries[-1]['name']).write_bytes(b'contradiction')
+    tracker._READ_FAILURES.clear()
+    assert tracker._live_nights(tmp_path) == (0, 0)
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()
+    (snap / entries[-1]['name']).write_bytes(b'card')
+    assert tracker._live_nights(tmp_path) == (1, 0)
+    tracker._READ_FAILURES.clear()
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: (_ for _ in ()).throw(SnapshotArchiveOffline('offline')))
+    assert tracker._live_nights(tmp_path) == (0, 0)     # 讀唔到 ≠ 已確認唔完整
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()
+
+
+def test_live_nights_sealed_read_error_requires_retry(tmp_path, monkeypatch):
+    import hkjc_meeting_inventory as inventory
+    live = tmp_path / 'HKJC_Race_Results_Database' / '_live'
+    live.mkdir(parents=True)
+    (live / '2026-12-26.state.json').write_text(json.dumps({'1': {'captured_at': 'x'}}))
+    meeting = tmp_path / '2026-12-26_ShaTin'
+    meeting.mkdir()
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 1}))
+    snap = tmp_path / 'sealed' / 'stamp'
+    snap.mkdir(parents=True)
+    (snap / 'manifest.json').write_text(json.dumps({'immutable_prediction_snapshot': True, 'files': [{'name': 'Extraction_Readiness.json', 'sha256': 'x'}]}))
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: snap.parent, raising=False)
+    read = inventory.bounded_regular_read
+    def fail(path, *args, **kwargs):
+        if path == snap / 'Extraction_Readiness.json':
+            raise OSError('temporary read error')
+        return read(path, *args, **kwargs)
+    monkeypatch.setattr(inventory, 'bounded_regular_read', fail)
+    tracker._READ_FAILURES.clear()
+    assert tracker._live_nights(tmp_path) == (0, 0)
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()
+
+
+def _full_local_night(tmp_path, day='2026-12-26', venue='ShaTin', races=3):
+    live = tmp_path / 'HKJC_Race_Results_Database' / '_live'
+    live.mkdir(parents=True, exist_ok=True)
+    (live / f'{day}.state.json').write_text(json.dumps({str(i): {'captured_at': 'x'} for i in range(1, races + 1)}))
+    meeting = tmp_path / f'{day}_{venue}'
+    meeting.mkdir()
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({
+        'status': 'ready', 'meeting_date': day.replace('-', '/'), 'expected_races': races,
+        'races': [{'race': i} for i in range(1, races + 1)]}))
+    for i in range(1, races + 1):
+        (meeting / f'{day[5:]} Race {i} 排位表.md').write_text('card')
+        (meeting / f'Race_{i}_Logic.json').write_text('{}')
+    return meeting
+
+
+def test_live_nights_full_local_inventory_ignores_offline_archive(tmp_path, monkeypatch):
+    import hkjc_meeting_inventory as inventory
+    from wongchoi_paths import SnapshotArchiveOffline
+    meeting = _full_local_night(tmp_path)
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: (_ for _ in ()).throw(SnapshotArchiveOffline('offline')))
+    tracker._READ_FAILURES.clear()
+    assert tracker._live_nights(tmp_path) == (1, 0)
+    assert not tracker._READ_FAILURES
+    # 本機唔齊（少一份 Logic）先要靠封存；封存離線 = 讀取失敗，唔計唔完整
+    (meeting / 'Race_3_Logic.json').unlink()
+    assert tracker._live_nights(tmp_path) == (0, 0)
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()
+
+
+@pytest.mark.parametrize('broken', ['bad_manifest', 'missing_sealed_readiness', 'null_meeting_date'])
+def test_live_nights_malformed_inventory_is_read_failure(tmp_path, monkeypatch, broken):
+    import hkjc_meeting_inventory as inventory
+    meeting = _full_local_night(tmp_path)
+    readiness = meeting / 'Extraction_Readiness.json'
+    readiness.write_text(json.dumps({'meeting_date': None if broken == 'null_meeting_date' else '2026/12/26',
+                                     'expected_races': 1, 'races': [{'race': 2}]}))
+    snap = tmp_path / 'sealed' / 'stamp'
+    snap.mkdir(parents=True)
+    manifest = {'immutable_prediction_snapshot': True, 'files': [{'name': 'Extraction_Readiness.json', 'sha256': 'x'}]}
+    (snap / 'manifest.json').write_text('{' if broken == 'bad_manifest' else json.dumps(manifest))
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: snap.parent, raising=False)
+    tracker._READ_FAILURES.clear()
+    assert tracker._live_nights(tmp_path) == (0, 0)
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()
+
+
+def test_sealed_single_race_readiness_is_not_a_full_day(tmp_path, monkeypatch):
+    import hashlib
+    import hkjc_meeting_inventory as inventory
+    meeting = _full_local_night(tmp_path)
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 1, 'races': [{'race': 1}]}))
+    snap = tmp_path / 'sealed' / 'stamp'
+    snap.mkdir(parents=True)
+    raw = json.dumps({'expected_races': 1, 'races': [{'race': 1}]}).encode()
+    (snap / 'Extraction_Readiness.json').write_bytes(raw)
+    (snap / 'manifest.json').write_text(json.dumps({'immutable_prediction_snapshot': True,
+        'files': [{'name': 'Extraction_Readiness.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}))
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: snap.parent, raising=False)
+    with pytest.raises(ValueError):
+        inventory.expected_races(meeting)    # 本機有 R1–R3 排位表，封存只有 R1 唔可以當全日
+
+
+def test_live_nights_read_failure_keeps_last_board_count(tmp_path, monkeypatch):
+    import hkjc_meeting_inventory as inventory
+    from wongchoi_paths import SnapshotArchiveOffline
+    meeting = _full_local_night(tmp_path)
+    (meeting / 'Race_3_Logic.json').unlink()
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: (_ for _ in ()).throw(SnapshotArchiveOffline('offline')))
+    monkeypatch.setattr(tracker, '_last_board_count', lambda key: 15)
+    test = tracker.ForwardTest('k', 'k', 'E', 'live_nights', 60)
+    tracker._READ_FAILURES.clear()
+    info = tracker.progress(test, root=tmp_path, ledger={}, state={})
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()
+    assert info['count'] == 15 and info['status'] == 'unknown' and '沿用上次總板' in info['note']
+    assert '唔完整' not in info['note']
+
+@pytest.mark.parametrize('where', ['meeting', 'snapshots'])
+def test_inventory_directory_error_requires_retry(tmp_path, monkeypatch, where):
+    import hkjc_meeting_inventory as inventory
+    meeting = tmp_path / '2026-12-06_ShaTin'
+    meeting.mkdir()
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 1, 'races': [{'race': 2}]}))
+    snapshots = tmp_path / 'snapshots'
+    snapshots.mkdir()
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: snapshots)
+    original = Path.iterdir
+    def fail(path):
+        if path == (meeting if where == 'meeting' else snapshots):
+            raise OSError('I/O error')
+        return original(path)
+    monkeypatch.setattr(Path, 'iterdir', fail)
+    with pytest.raises(inventory.InventoryReadFailure):
+        inventory.expected_races(meeting)
+
+@pytest.mark.parametrize('broken', ['empty_manifest', 'empty_readiness', 'hash'])
+def test_sealed_corruption_requires_retry(tmp_path, monkeypatch, broken):
+    import hkjc_meeting_inventory as inventory
+    meeting = tmp_path / '2026-12-06_ShaTin'
+    meeting.mkdir()
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 1, 'races': [{'race': 2}]}))
+    snap = tmp_path / 'snapshots' / 'stamp'
+    snap.mkdir(parents=True)
+    monkeypatch.setattr(inventory, 'hkjc_prediction_snapshot_dir', lambda _: snap.parent)
+    (snap / 'manifest.json').write_text('' if broken == 'empty_manifest' else json.dumps({'immutable_prediction_snapshot': True, 'files': [{'name': 'Extraction_Readiness.json', 'sha256': 'wrong'}]}))
+    (snap / 'Extraction_Readiness.json').write_text('' if broken == 'empty_readiness' else '{}')
+    with pytest.raises(inventory.InventoryReadFailure):
+        inventory.expected_races(meeting)
+
+
+def test_live_nights_meeting_root_listing_failure_requires_retry(tmp_path, monkeypatch):
+    live = tmp_path / 'HKJC_Race_Results_Database' / '_live'
+    live.mkdir(parents=True)
+    (live / '2026-12-06.state.json').write_text(json.dumps({'1': {'captured_at': 'x'}}))
+    original = Path.iterdir
+    def fail(path):
+        if path == tmp_path:
+            raise OSError('I/O error')
+        return original(path)
+    monkeypatch.setattr(Path, 'iterdir', fail)
+    tracker._READ_FAILURES.clear()
+    assert tracker._live_nights(tmp_path) == (0, 0)
+    assert tracker._READ_FAILURES
+    tracker._READ_FAILURES.clear()

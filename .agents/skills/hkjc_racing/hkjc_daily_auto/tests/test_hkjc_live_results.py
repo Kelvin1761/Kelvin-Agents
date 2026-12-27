@@ -294,3 +294,191 @@ def test_race_starts_rejects_duplicate_corrupt_or_symlink_cards(tmp_path, capsys
     assert live.race_starts(meeting) == {4: datetime(2026, 11, 4, 18, 40, tzinfo=HK)}
     err = capsys.readouterr().err
     assert "R1" in err and "R2" in err and "R3" in err
+
+
+def test_unparsed_expected_race_is_recorded_and_night_is_partial(tmp_path):
+    import hkjc_forward_tracker as tracker
+    meeting = _meeting(tmp_path)
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 2, 'racecards_valid': 2}))
+    (meeting / 'duplicate Race 2 排位表.md').write_text((meeting / '11-04 Race 2 排位表.md').read_text())
+    with mock.patch.object(live, 'HK_RACING', tmp_path), mock.patch.object(live, 'log'):
+        live.tick(START + timedelta(minutes=120), fetch=lambda d, r, v: _official(r), deploy=lambda: 0,
+                  provisional=lambda *args: None, queue_odds=False)
+    state = json.loads((tmp_path / 'HKJC_Race_Results_Database/_live/2026-11-04.state.json').read_text())
+    assert state['2']['unparsed_start']
+    assert tracker._live_nights(tmp_path) == (0, 1)
+
+
+def test_unparsed_race_resolves_on_repair_and_rerun(tmp_path):
+    import hkjc_forward_tracker as tracker
+    meeting = _meeting(tmp_path)
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 2}))
+    duplicate = meeting / 'extra Race 2 排位表.md'
+    duplicate.write_text((meeting / '11-04 Race 2 排位表.md').read_text())
+    with mock.patch.object(live, 'HK_RACING', tmp_path), mock.patch.object(live, 'log'):
+        for _ in range(2):
+            live.tick(START + timedelta(minutes=40), fetch=lambda d, r, v: _official(r), deploy=lambda: 0,
+                      provisional=lambda *args: None, queue_odds=False)
+        assert tracker._live_nights(tmp_path) == (0, 1)
+        duplicate.unlink()
+        live.tick(START + timedelta(minutes=41), fetch=lambda d, r, v: _official(r), deploy=lambda: 0,
+                  provisional=lambda *args: None, queue_odds=False)
+    assert tracker._live_nights(tmp_path) == (1, 0)
+
+
+def test_unreadable_existing_results_never_overwritten(tmp_path, monkeypatch):
+    meeting = _meeting(tmp_path)
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 2}))
+    (meeting / 'extra Race 2 排位表.md').write_text((meeting / '11-04 Race 2 排位表.md').read_text())
+    directory = tmp_path / 'HKJC_Race_Results_Database/_live'
+    directory.mkdir(parents=True)
+    path = directory / '2026-11-04.json'
+    original = json.dumps({'1': _official(1), '2': _official(2)})
+    path.write_text(original)
+    (directory / '2026-11-04.state.json').write_text(json.dumps({'1': {'captured_at': 'x'}, '2': {'captured_at': 'x'}}))
+    original_read = Path.read_text
+    def fail_results(self, *args, **kwargs):
+        if self == path:
+            raise OSError('temporary read failure')
+        return original_read(self, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(Path, 'read_text', fail_results)
+        _run(tmp_path, START + timedelta(minutes=120), lambda *a: None, lambda: 0)
+    assert path.read_text() == original
+
+
+def test_unreadable_existing_progress_never_overwritten(tmp_path, monkeypatch):
+    meeting = _meeting(tmp_path)
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 2}))
+    (meeting / 'extra Race 2 排位表.md').write_text((meeting / '11-04 Race 2 排位表.md').read_text())
+    directory = tmp_path / 'HKJC_Race_Results_Database/_live'
+    directory.mkdir(parents=True)
+    results = directory / '2026-11-04.json'
+    results.write_text(json.dumps({'1': _official(1), '2': _official(2)}))
+    state = directory / '2026-11-04.state.json'
+    original = json.dumps({'1': {'captured_at': 'old', 'attempts': 3}, '2': {'captured_at': 'old2'}})
+    state.write_text(original)
+    read = Path.read_text
+    def failing(self, *args, **kwargs):
+        if self == state:
+            raise OSError('temporary read failure')
+        return read(self, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(Path, 'read_text', failing)
+        _run(tmp_path, START + timedelta(minutes=120), lambda *a: None, lambda: 0)
+    assert state.read_text() == original
+
+
+@pytest.mark.parametrize('invalid', ['{', '[]', '{"1": null}'])
+def test_invalid_existing_progress_never_overwritten_and_recovers(tmp_path, invalid):
+    _meeting(tmp_path)
+    directory = tmp_path / 'HKJC_Race_Results_Database/_live'
+    directory.mkdir(parents=True)
+    state = directory / '2026-11-04.state.json'
+    state.write_text(invalid)
+    _run(tmp_path, START + timedelta(minutes=6), lambda d, r, v: _official(r), lambda: 0)
+    assert state.read_text() == invalid
+    state.write_text('{}')
+    _run(tmp_path, START + timedelta(minutes=6), lambda d, r, v: _official(r), lambda: 0)
+    saved = json.loads(state.read_text())
+    assert saved['1']['captured_at'] == (START + timedelta(minutes=6)).isoformat()
+    _run(tmp_path, START + timedelta(minutes=7), lambda *a: pytest.fail('captured race fetched again'), lambda: 0)
+    assert json.loads(state.read_text()) == saved
+
+
+def test_captured_race_not_rechecked_when_card_unreadable_next_day(tmp_path):
+    import hkjc_forward_tracker as tracker
+    meeting = _meeting(tmp_path)
+    (meeting / 'Extraction_Readiness.json').write_text(json.dumps({'expected_races': 2}))
+    with mock.patch.object(live, 'HK_RACING', tmp_path), mock.patch.object(live, 'log'):
+        live.tick(START + timedelta(minutes=40), fetch=lambda d, r, v: _official(r), deploy=lambda: 0,
+                  provisional=lambda *args: None, queue_odds=False)
+        assert tracker._live_nights(tmp_path) == (1, 0)
+        card = meeting / '11-04 Race 2 排位表.md'
+        card.write_text('時間: 壞咗\n', encoding='utf-8')       # 翌日暫時讀唔到時間
+        live.tick(datetime(2026, 11, 5, 23, 59, tzinfo=HK), fetch=lambda *a: pytest.fail('refetched'),
+                  deploy=lambda: 0, provisional=lambda *args: None, queue_odds=False)
+    state = json.loads((tmp_path / 'HKJC_Race_Results_Database/_live/2026-11-04.state.json').read_text())
+    assert 'unparsed_start' not in state['2']
+    assert tracker._live_nights(tmp_path) == (1, 0)
+
+
+def test_single_race_reextract_uses_sealed_full_meeting_inventory(tmp_path):
+    import hashlib
+    import hkjc_forward_tracker as tracker
+    meeting = _meeting(tmp_path)
+    full = {'meeting_date': '2026/11/04', 'expected_races': 2,
+            'races': [{'race': 1}, {'race': 2}]}
+    snapshot = meeting / 'Prediction_Snapshots' / '20261104T180000'
+    snapshot.mkdir(parents=True)
+    raw = json.dumps(full).encode()
+    (snapshot / 'Extraction_Readiness.json').write_bytes(raw)
+    (snapshot / 'manifest.json').write_text(json.dumps({
+        'immutable_prediction_snapshot': True,
+        'files': [{'name': 'Extraction_Readiness.json', 'sha256': hashlib.sha256(raw).hexdigest()}]}))
+    readiness = meeting / 'Extraction_Readiness.json'
+    readiness.write_text(json.dumps(full))
+    with mock.patch.object(live, 'HK_RACING', tmp_path), mock.patch.object(live, 'log'):
+        live.tick(START + timedelta(minutes=40), fetch=lambda d, r, v: _official(r),
+                  deploy=lambda: 0, provisional=lambda *args: None, queue_odds=False)
+        assert tracker._live_nights(tmp_path) == (1, 0)
+        readiness.write_text(json.dumps({'meeting_date': '2026/11/04', 'expected_races': 1,
+                                         'races': [{'race': 2}]}))
+        live.tick(START + timedelta(minutes=41), fetch=lambda *args: None,
+                  deploy=lambda: 0, provisional=lambda *args: None, queue_odds=False)
+        assert tracker._live_nights(tmp_path) == (1, 0)
+
+
+def test_partial_inventory_without_sealed_copy_stays_unverified(tmp_path):
+    import hkjc_meeting_inventory as inventory
+    meeting = _meeting(tmp_path)
+    readiness = meeting / 'Extraction_Readiness.json'
+    with pytest.raises(OSError):
+        inventory.expected_races(meeting)
+    readiness.write_text(json.dumps({'expected_races': 1, 'races': [{'race': 2}]}))
+    with pytest.raises(ValueError):
+        inventory.expected_races(meeting)
+    readiness.write_text(json.dumps({'expected_races': 1, 'races': [{'race': 1}]}))
+    with pytest.raises(ValueError):
+        inventory.expected_races(meeting)
+    readiness.write_text(json.dumps({'expected_races': 2, 'races': [{'race': 1}, {'race': 2}]}))
+    assert inventory.expected_races(meeting) == 2
+
+
+def test_partial_inventory_rejects_tampered_or_contradictory_snapshot(tmp_path):
+    import hashlib
+    import hkjc_meeting_inventory as inventory
+    meeting = _meeting(tmp_path)
+    readiness = meeting / 'Extraction_Readiness.json'
+    readiness.write_text(json.dumps({'expected_races': 1, 'races': [{'race': 2}]}))
+    snapshot = meeting / 'Prediction_Snapshots' / 'one'
+    snapshot.mkdir(parents=True)
+    raw = json.dumps({'meeting_date': '2026/11/04', 'expected_races': 2,
+                      'races': [{'race': 1}, {'race': 2}]}).encode()
+    (snapshot / 'Extraction_Readiness.json').write_bytes(raw)
+    manifest = snapshot / 'manifest.json'
+    def seal(digest):
+        manifest.write_text(json.dumps({'immutable_prediction_snapshot': True,
+            'files': [{'name': 'Extraction_Readiness.json', 'sha256': digest}]}))
+    seal('0' * 64)
+    with pytest.raises(inventory.InventoryReadFailure):
+        inventory.expected_races(meeting)
+    seal(hashlib.sha256(raw).hexdigest())
+    assert inventory.expected_races(meeting) == 2
+    readiness.write_text(json.dumps({'expected_races': 1, 'races': [{'race': 3}]}))
+    with pytest.raises(ValueError):
+        inventory.expected_races(meeting)
+
+
+def test_successful_capture_clears_old_unparsed_without_inventory(tmp_path):
+    meeting = _meeting(tmp_path)
+    directory = tmp_path / 'HKJC_Race_Results_Database/_live'
+    directory.mkdir(parents=True)
+    state = directory / '2026-11-04.state.json'
+    state.write_text(json.dumps({'1': {'unparsed_start': 'earlier'}}))
+    with mock.patch.object(live, 'HK_RACING', tmp_path), mock.patch.object(live, 'log'), \
+         mock.patch.object(live, 'expected_races', side_effect=OSError('temporary')):
+        live.tick(START + timedelta(minutes=40), fetch=lambda d, r, v: _official(r),
+                  deploy=lambda: 0, provisional=lambda *args: None, queue_odds=False)
+    saved = json.loads(state.read_text())
+    assert saved['1']['captured_at'] and 'unparsed_start' not in saved['1']

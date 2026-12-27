@@ -1,7 +1,6 @@
 """Read-only trial model display, based on the sealed forward-monitoring inputs."""
 import argparse
 from datetime import date, datetime
-from decimal import Decimal
 import json
 import math
 import os
@@ -43,12 +42,13 @@ def rankings(logic):
             if not all(math.isfinite(x) for x in (raw, delta, p)) or not 0 <= p <= 1:
                 return None
             rows.append(dict(no=str(no), name=str(horse.get('horse_name') or ''), p=p,
-                             current_raw=float(Decimal(str(auto['ability_score_raw'])) - Decimal(str(auto['model_blend_delta']))), blend_raw=raw))
+                             current_raw=forward.current_score(auto), blend_raw=raw))
         if not rows:
             return None
         top = {}
         for arm, field in (('new', 'p'), ('current', 'current_raw'), ('blend', 'blend_raw')):
-            ordered = sorted(rows, key=lambda r: (-r[field], _number(r['no'])))
+            by_no = {r['no']: r for r in rows}
+            ordered = [by_no[n] for n in forward.ranking_order({n: r[field] for n, r in by_no.items()})]
             for rank, row in enumerate(ordered, 1):
                 row['rank_' + arm] = rank
             top[arm] = [row['no'] for row in ordered[:4]]

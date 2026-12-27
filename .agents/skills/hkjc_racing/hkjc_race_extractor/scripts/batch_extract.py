@@ -29,6 +29,11 @@ from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse, parse_qs
 
+_ENGINE_SCRIPTS = str(Path(__file__).resolve().parents[2] / 'hkjc_wong_choi_auto' / 'scripts')
+if _ENGINE_SCRIPTS not in sys.path:
+    sys.path.insert(0, _ENGINE_SCRIPTS)
+from hkjc_racing_engine.runner_blocks import runner_blocks
+
 # Paths to existing extraction scripts
 SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
 # Cross-platform venv detection
@@ -152,25 +157,23 @@ _FORMGUIDE_MATCH_FIELDS = ('馬名', '檔位', '騎師', '負磅')
 
 def _runner_blocks(text):
     """`{馬號: {欄位: 值}}`，按 `馬號:` 切開；只讀 `_FORMGUIDE_MATCH_FIELDS`。"""
-    runners, current = {}, None
-    for line in text.splitlines():
-        m = re.match(r'^馬號:\s*(\d+)\b', line)
-        if m:
-            current = runners.setdefault(int(m.group(1)), {})
+    runners = {}
+    blocks, duplicates = runner_blocks(text)
+    for number, block in blocks.items():
+        if number in duplicates:
             continue
-        if current is None:
-            continue
-        key, sep, value = line.partition(':')
-        key = key.strip()
-        if sep and key in _FORMGUIDE_MATCH_FIELDS and key not in current:
-            value = value.strip()
-            if key == '騎師':
-                # 排位表寫「周俊樂 (-2)」（見習減磅），賽績檔寫「周俊樂」。
-                claim = re.search(r'\s*\((-?\d+)\)\s*$', value)
-                if claim:
-                    current['_claim'] = abs(int(claim.group(1)))
-                    value = value[:claim.start()]
-            current[key] = value
+        current = runners[number] = {}
+        for line in block.splitlines()[1:]:
+            key, sep, value = line.partition(':')
+            key = key.strip()
+            if sep and key in _FORMGUIDE_MATCH_FIELDS and key not in current:
+                value = value.strip()
+                if key == '騎師':
+                    claim = re.search(r'\s*\((-?\d+)\)\s*$', value)
+                    if claim:
+                        current['_claim'] = abs(int(claim.group(1)))
+                        value = value[:claim.start()]
+                current[key] = value
     return runners
 
 
@@ -204,8 +207,14 @@ def _formguide_identity_error(fg_text, date_raw, race_no=None, course=None, rc_t
     want = _COURSE_VENUES.get(str(course or '').strip().upper())
     if want and not m.group(3).startswith(want):
         return f"賽績檔場地唔同：{m.group(3) or '（空）'}，應為{want}"
+    _, duplicates = runner_blocks(fg_text)
+    if duplicates:
+        return f"賽績檔馬號重複：{sorted(duplicates)}"
     if rc_text is None:
         return None
+    _, card_duplicates = runner_blocks(rc_text)
+    if card_duplicates:
+        return f"排位表馬號重複：{sorted(card_duplicates)}"
     scratched = _scratched_numbers(rc_text)
     rc = {n: v for n, v in _runner_blocks(rc_text).items() if n not in scratched}
     fg = {n: v for n, v in _runner_blocks(fg_text).items() if n not in scratched}
