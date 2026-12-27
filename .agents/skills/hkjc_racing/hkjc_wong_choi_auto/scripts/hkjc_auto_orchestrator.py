@@ -1398,6 +1398,13 @@ class HKJCAutoOrchestrator:
             horses.update(neutral_horses)
             logic_data.pop("foreign_scored", None)
             print(f"⚠️ 外隊馬評估分失敗，採用中性分：{type(exc).__name__}: {exc}")
+        # 海外往績紙上版（D20，EXP-20261227-06）：只喺複本計，失敗唔影響正式分
+        foreign_paper = None
+        if foreign_ok and not foreign_scored.FOREIGN_SCORE_LIVE:
+            try:
+                foreign_paper = foreign_scored.paper(horses, race_context)
+            except Exception as exc:
+                print(f"⚠️ 外隊馬紙上版失敗，今場唔記錄：{type(exc).__name__}: {exc}")
         # 試閘名次＋時間（EXP-20261223-10）：外隊馬身份定咗之後先計，初出／普通馬比重同研究一樣
         barrier_trial.apply(horses, race_context)
         if foreign_ok:
@@ -1417,8 +1424,12 @@ class HKJCAutoOrchestrator:
         self._finalize_shadow_profiles(logic_data)
         # 白話重點（純顯示，排名之後先做）：點解排呢度、要留意乜、邊度冇資料。
         try:
-            from hkjc_racing_engine import foreign_scored
-            if foreign_ok:
+            logic_data.pop("foreign_scored", None)
+            if foreign_paper is not None:
+                for number, entry in foreign_paper["horses"].items():
+                    entry["official_rank"] = horses[number]["python_auto"].get("rank")
+                logic_data["foreign_scored"] = foreign_paper
+            elif foreign_ok and foreign_scored.FOREIGN_SCORE_LIVE:
                 logic_data["foreign_scored"] = foreign_scored.build(logic_data)
         except Exception as exc:
             if _joint_branch or j1_horses is not None:
