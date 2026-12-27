@@ -87,3 +87,21 @@ def test_live_prop_ledger_refuses_a_prop_that_is_not_featured(tmp_path, monkeypa
 
     with pytest.raises(ValueError, match="only 精選 picks"):
         record_live_prop_bet(prop_id=prop_id, odds_taken=1.90, stake_aud=0.50)
+
+
+def test_live_record_refuses_disputed_and_previously_settled_pending(tmp_path, monkeypatch):
+    from tennis_wc.store.db import get_connection
+    from tennis_wc.store.live_bets import record_live_prop_bet
+    from tennis_wc.settle.props import settle_props
+
+    prop_id = _seed_prop(tmp_path, monkeypatch)
+    with get_connection() as conn:
+        conn.execute("INSERT INTO match_results (match_id,winner_player_id,score_json,source_provider,created_at) VALUES (1,1,'{}','a','now'),(1,2,'{}','b','now')")
+    with pytest.raises(ValueError, match='result'):
+        record_live_prop_bet(prop_id=prop_id, odds_taken=1.9, stake_aud=0.5)
+    with get_connection() as conn:
+        conn.execute("DELETE FROM match_results")
+        settle_props(conn, today='2026-08-15')
+        conn.execute("INSERT INTO prop_settlement_audit (prop_id,changed_at,old_status,new_status,reason,results_json) VALUES (?, 'now','WON','PENDING','conflict','[]')", (prop_id,))
+    with pytest.raises(ValueError, match='result'):
+        record_live_prop_bet(prop_id=prop_id, odds_taken=1.9, stake_aud=0.5)

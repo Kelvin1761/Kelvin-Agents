@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from tennis_wc.select import sharp_forward as sf
 from tennis_wc.sources import betfair_prices as bf
 from tennis_wc.pricing.families import family_for_market
+from tennis_wc.store.results import conflicting_result_matches, result_agreement_clause
 
 MAX_AGE = timedelta(minutes=30)
 
@@ -109,6 +110,11 @@ def clv_math(bf_pick_a: float | None, bf_close_a: float | None, model_a: float |
 
 
 def _winner_a(conn, match_id: int, player_a_id: int) -> int | None:
+    if not conn.execute(
+        f"SELECT 1 FROM matches p WHERE p.id=? AND {result_agreement_clause('p', 'id')}",
+        (match_id,),
+    ).fetchone():
+        return None
     winners = {r[0] for r in conn.execute(
         "SELECT winner_player_id FROM match_results WHERE match_id = ?", (match_id,)).fetchall()}
     if len(winners) != 1:

@@ -202,3 +202,13 @@ def test_summary_rechecks_winner_after_conflict_and_correction(conn):
     conn.execute("UPDATE match_results SET winner_player_id=2 WHERE source_provider='espn'")
     assert C.summary(conn)['logloss_model'] == pytest.approx(-math.log(0.3))
     assert C.summary(conn)['n_scored'] == 1
+
+
+def test_summary_excludes_previously_recorded_winner_after_dispute(conn):
+    snap(conn, START - timedelta(minutes=5), 1.4, 1.42, 3.3, 3.35)
+    conn.execute("INSERT INTO match_results VALUES (10, 1, 'tml', '{}')")
+    C.record(conn, START + timedelta(hours=1))
+    assert C.summary(conn)['n_scored'] == 1
+    conn.execute("UPDATE match_results SET score_json=?", ('{"source_conflict": true}',))
+    assert C.summary(conn)['n_scored'] == 0
+    assert C.summary(conn)['n_result_unknown'] == 1

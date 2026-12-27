@@ -10,6 +10,7 @@ import sqlite3
 from tennis_wc.store.db import get_connection
 from tennis_wc.model.features.common import utc_now
 from tennis_wc.pricing.families import family_for_market
+from tennis_wc.store.results import conflicting_result_matches
 
 LIVE_UNIT_VALUE_AUD = 1.0
 MAX_EARLY_STAKE_UNITS = 0.5
@@ -41,7 +42,7 @@ def record_live_prop_bet(
     with get_connection() as conn:
         prop = conn.execute(
             """
-            SELECT id, match_date, market_key, selection, is_value, result_status
+            SELECT id, match_id, match_date, market_key, selection, is_value, result_status
             FROM prop_tracker WHERE id = ?
             """,
             (int(prop_id),),
@@ -53,6 +54,10 @@ def record_live_prop_bet(
             raise ValueError("only 精選 picks can be recorded as live bets")
         if prop["result_status"] != "PENDING":
             raise ValueError("cannot record a live bet after its result is known")
+        audit_exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prop_settlement_audit'").fetchone()
+        if (prop["match_id"] in conflicting_result_matches(conn) or
+                (audit_exists and conn.execute("SELECT 1 FROM prop_settlement_audit WHERE prop_id=? AND old_status IN ('WON','LOST','VOID') LIMIT 1", (int(prop_id),)).fetchone())):
+            raise ValueError("cannot record a live bet after its result is known or disputed")
 
         timestamp = placed_at or utc_now()
         try:

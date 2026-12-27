@@ -17,6 +17,7 @@ def _dispute_having(result: str, match: str) -> str:
     score = score_json_sql(result)
     return (
         f'COUNT(DISTINCT {result}.winner_player_id)>1'
+        f" OR SUM(CASE WHEN json_extract({score},'$.source_conflict') = 1 THEN 1 ELSE 0 END)>0"
         f' OR SUM(CASE WHEN {result}.winner_player_id IS NULL OR {result}.winner_player_id'
         f' NOT IN ({match}.player_a_id,{match}.player_b_id) THEN 1 ELSE 0 END)>0'
         f' OR SUM(CASE WHEN {result}.score_json IS NOT NULL AND '
