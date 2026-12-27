@@ -204,6 +204,13 @@ def forgive_disconnect(job):
     return True
 
 
+def research_target(job, ok, infra, capacity):
+    """研究單去向（run_once 同 recover 共用）：基建錯只經 forgive_disconnect 豁免，其餘照原有次數規則。"""
+    forgiven = not ok and infra and not job.get('disconnect_retries', 0) and forgive_disconnect(job)
+    pending = forgiven or (capacity and job['capacity_retries'] < 20) or (not capacity and job['attempts'] < job['max_attempts'])
+    return ('done' if ok else 'pending' if pending else 'failed'), forgiven
+
+
 def uses_gpu(job):
     return job['args'].get('gpu', 'none') != 'none' or bool(job['args'].get('gpu_fallbacks'))
 
@@ -729,6 +736,11 @@ class Queue:
             atomic(self.root / 'running' / (item['id'] + '.json'), item)
         args.clock = self.clock
         args.ownership_callback = persist_ownership
+        if not item['args'].get('job_category'):
+            def persist_result(record):
+                item.update(outcome=record['outcome'], outputs=record['outputs'], error=record['error'])
+                atomic(self.root / 'running' / (item['id'] + '.json'), item)
+            args.result_callback = persist_result
         start = time.monotonic()
         try:
             args.expected_hashes = self.expected_hashes(item)
@@ -846,6 +858,9 @@ class Queue:
                             print(f"⏳ {job['id']} 未開：{why}", flush=True)
                             low = usage and usage['balance'] < MIN_BALANCE
                             if futures and not low:
+                                if usage and occupied < MACHINE_CAP:       # 只係呢張掂到保留時段先得一部：後面短啲嘅單仲開得
+                                    waiting_gpu.add(job['id'])
+                                    continue
                                 attempted.discard(job['id'])   # 只係暫時：等手上嗰部完再試，唔好成批留到下一轉
                                 break
                             if low or not usage:
@@ -868,7 +883,7 @@ class Queue:
                             continue
                         # 上次寫完 pending 未搬去 running 就死機：嗰次未開工但已扣咗一次，唔再扣。
                         counted = job.get('move_to') == 'running'
-                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected'):
+                        for key in ('exit_code', 'error', 'shutdown', 'next_try_at', 'ownership', 'move_to', 'disconnected', 'outcome'):
                             job.pop(key, None)
                         job.update(pid=os.getpid(), process_start=start, started=time.time(), reserved_day=today(),
                                    session_name='wcq-' + job['id'] + '-' + uuid.uuid4().hex[:8],
@@ -912,6 +927,14 @@ class Queue:
                         job.update(error=error, exit_code=code, outputs=record.get('outputs', []))
                         if disconnected(record):
                             job['disconnected'] = True      # 核實停機期間死機，帳簿又寫唔到，recover 都知係斷線
+                        capacity = record.get('error_stage') == 'new' and bool(re.search(r'too many active sessions|\b503\b|allocation refused|precondition failed', error, re.I))
+                        if not job['args'].get('job_category'):
+                            job['outcome'] = record.get('outcome')     # 研究單：分類先落盤，核實停機期間死機 recover 都用得
+                            if capacity:
+                                job['attempts'] -= 1
+                                job['capacity_retries'] += 1
+                                job['next_try_at'] = time.time() + min(7200, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+                                job['outcome'] = 'capacity'
                         path = self.root / 'running' / (job['id'] + '.json')
                         atomic(path, job)  # Save charge before checking shutdown.
                         status = ('unverified' if record.get('unverified') else
@@ -920,12 +943,26 @@ class Queue:
                         if status != 'stopped':
                             self.block(status, job['session_name'], record.get('owned', False))
                             result = 3
-                        capacity = record.get('error_stage') == 'new' and bool(re.search(r'too many active sessions|\b503\b|allocation refused|precondition failed', error, re.I))
-                        if capacity:
+                        if capacity and job['args'].get('job_category'):
                             job['attempts'] -= 1
                             job['capacity_retries'] += 1
                             longest = CAPACITY_POLL if job['args'].get('job_category') in PRERACE_CATEGORIES else 7200
                             job['next_try_at'] = time.time() + min(longest, 60 * 2 ** min(job['capacity_retries'] - 1, 7))
+                        if not job['args'].get('job_category'):
+                            # 研究單：只信 colab_job 分好嘅三類，唔睇錯誤文字；冇分類（例如未開工已拋錯）就照退出碼
+                            outcome = record.get('outcome')
+                            ok = (outcome == 'ok' if outcome else record.get('execution_ok', code == 0)) and self.outputs_ok(job, record)
+                            job.pop('disconnected', None)
+                            if status != 'stopped':
+                                # 停機未核實：留喺 running，recover 核實部機停咗先用已存結果判
+                                job.update(process_start='ended', outcome='capacity' if capacity else outcome)
+                                atomic(path, job)
+                                continue
+                            target, forgiven = research_target(job, ok, outcome == 'infra' and not capacity, capacity)
+                            self.move(path, target, job)
+                            if code and target != 'done' and not forgiven and not (capacity and target == 'pending') and result != 3:
+                                result = 1
+                            continue
                         outputs_ok = self.outputs_ok(job, record)
                         execution_ok = record.get('execution_ok', code == 0) and outputs_ok
                         lost = not execution_ok and disconnected(record)
@@ -1033,6 +1070,26 @@ class Queue:
                                   and self.outputs_ok(job, record))
                 if status != 'stopped':
                     return 3
+                if not job['args'].get('job_category'):
+                    # 研究單：用 run_once 已存（冇就帳簿）嘅分類判；兩邊都冇而又未存退出碼＝做緊就死＝基建錯；
+                    # 有退出碼但冇分類＝未開工已拋錯（守門），同 run_once 一樣照計次數
+                    src = record if job.get('outcome') != 'capacity' and record and record.get('outcome') else job
+                    outcome = src.get('outcome')
+                    if src is record:
+                        job.update(outcome=outcome, error=record.get('error'))
+                    ok = (outcome == 'ok' and self.outputs_ok(job, src)) if outcome else outputs_ok
+                    legacy_disconnect = job.pop('disconnected', False) if outcome is None else False
+                    legacy_exec_error = bool(record and record.get('error_stage') == 'exec'
+                                             and record.get('execution_ok') is False
+                                             and not disconnected(record))
+                    job.pop('disconnected', None)
+                    if ok:
+                        job['outputs'] = src.get('outputs', [])
+                    else:
+                        job['error'] = job.get('error') or 'worker died; reservation retained'
+                    job['shutdown'] = status
+                    self.move(path, research_target(job, ok, outcome == 'infra' or (outcome is None and (legacy_disconnect or ('exit_code' not in job and not legacy_exec_error))), outcome == 'capacity')[0], job)
+                    continue
                 if outputs_ok:
                     job['outputs'] = record.get('outputs', [])
                     target = 'done'
