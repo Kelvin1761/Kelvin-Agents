@@ -697,3 +697,21 @@ def test_completeness_boundary_and_retry(tmp_path, status, complete):
         with pytest.raises(RuntimeError, match='processed'):
             S.refresh_one_meeting(log, folder, {})
         assert log._refresh_completeness[folder] is True
+
+
+def test_morning_refresh_passes_timetable_venue_to_fetcher(tmp_path):
+    from au_horse_meetings import active_race_plan
+    folder = tmp_path / '2026-11-17 Esperance Race 1-7'
+    meta = {'date': '2026-11-17', 'slug': 'esperance_bay',
+            'meetingId': '456227', 'races': ['3475113']}
+    runlog = RunLog()
+    runlog.site_refusing = False
+    def fetch(*args, **kwargs):
+        assert active_race_plan.get()['venue'] == 'Esperance'
+        raise S.TemporaryFailure('測試完成')
+    with patch.object(S, 'mapping_key_for', return_value=folder.name), \
+         patch.object(S, 'load_mapping', return_value={folder.name: meta}), \
+         patch.object(S, 'fetch_page', side_effect=fetch):
+        with pytest.raises(S.TemporaryFailure, match='測試完成'):
+            S.live_race_state(runlog, folder)
+    assert active_race_plan.get() is None

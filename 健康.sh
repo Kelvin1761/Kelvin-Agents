@@ -698,10 +698,14 @@ fi
 hdr "研究證據完整性"
 if EVI=$("$PY" .agents/scripts/evidence_integrity.py --sample 100 2>&1); then
   printf '%s\n' "$EVI" | sed 's/^/  /'
-  ok "證據 artifact 全部搵到（或者係已知）"
+  if printf '%s\n' "$EVI" | grep -q '首次建立已見名單'; then
+    ok "證據記錄已建立基準（首次，只核對咗舊版記錄數，未能逐 ID 比較歷史）；冇壞，artifact 全部搵到（或者係已知）"
+  else
+    ok "證據記錄冇少、冇壞，artifact 全部搵到（或者係已知）"
+  fi
 else
-  printf '%s\n' "$EVI" | sed 's/^/  /' | head -12
-  note_bad "有新嘅證據 artifact 搵唔到 —— 有 step 搬咗／刪咗預測快照（搬嘢要抄、原位留低）"
+  printf '%s\n' "$EVI" | sed 's/^/  /' | head -40
+  note_bad "研究證據有問題（睇上面：artifact 搵唔到／改咗、記錄壞咗或者少咗）—— 有 step 搬咗／刪咗證據（搬嘢要抄、原位留低）"
 fi
 
 # ── 自動覆盤（自學循環 L1，2026-11-26）──────────────────────────────────────
@@ -827,6 +831,21 @@ if [ -e "$SCHED_ROOT/.git" ]; then
     warn "生產版 git 鎖檔查唔到"
   fi
 fi
+
+# ── 通知待核對（K221 notify_once）──────────────────────────────────────────
+# 結果不明嘅通知唔會自動重發（怕重複），所以要喺度列出嚟畀人核實。
+# 核實後：racing_telegram.py --resolve-notice <key> --as sent|unsent
+hdr "通知待核對"
+NOTICE_PENDING="$("$PY" .agents/skills/shared_racing/scripts/racing_telegram.py --pending-notices 2>&1)"
+NOTICE_RC=$?
+case "$NOTICE_RC" in
+  0) ok "冇結果不明嘅通知" ;;
+  10)
+    printf '%s\n' "$NOTICE_PENDING" | cut -f2,3,4 | head -10 | sed 's/^/  /'
+    warn "有 $(printf '%s\n' "$NOTICE_PENDING" | grep -c '^PENDING') 條通知結果不明（唔會自動重發）；核實後用 racing_telegram.py --resolve-notice <key> --as sent|unsent"
+    ;;
+  *) warn "通知待核對查唔到（rc=${NOTICE_RC}）" ;;
+esac
 
 # ── 總結 ─────────────────────────────────────────────────────────────────
 printf '\n\033[1m════════ 總結 ════════\033[0m\n'

@@ -30,12 +30,13 @@ def test_probability_rejects_substitute(tmp_path, monkeypatch):
     meeting = tmp_path / '2026-12-23_ShaTin'
     meeting.mkdir()
     (meeting / '全日賽果.json').write_text('{}')
+    (meeting / 'Race_1_Logic.json').write_text('{}')
     class Core:
         def select_prerace_snapshot(self, *_):
             return meeting, None, True
         def load_structured_results(self, *_, **kwargs):
             return {1: {'results': [{'horse_no': 1, 'horse_name': '後備', 'placing': 1}, {'horse_no': 2, 'horse_name': '乙', 'placing': 2}, {'horse_no': 3, 'horse_name': '丙', 'placing': 3}]}}
-    monkeypatch.setattr(mp, '_hkjc_logic_rows', lambda *_: {1: {'name': '甲', 'ability': 10, 'model_id': None}, 2: {'name': '乙', 'ability': 9, 'model_id': None}, 3: {'name': '丙', 'ability': 8, 'model_id': None}})
+    monkeypatch.setattr(mp, '_hkjc_logic_rows', lambda *_, **__: {1: {'name': '甲', 'ability': 10, 'model_id': None}, 2: {'name': '乙', 'ability': 9, 'model_id': None}, 3: {'name': '丙', 'ability': 8, 'model_id': None}})
     core_instance = Core()
     assert mp.collect_meeting('hkjc', meeting, core=core_instance)[0] == []
     original = core_instance.load_structured_results
@@ -175,6 +176,7 @@ def test_calibration_uses_one_result_version(tmp_path, monkeypatch):
     path = meeting / '全日賽果.json'
     raw = {'1': {'results': [{'horse_no': n, 'horse_name': str(n), 'pos': str(n)} for n in range(1, 4)]}}
     path.write_text(json.dumps(raw))
+    (meeting / 'Race_1_Logic.json').write_text('{}')
     class Core:
         def select_prerace_snapshot(self, *_):
             return meeting, None, True
@@ -182,5 +184,5 @@ def test_calibration_uses_one_result_version(tmp_path, monkeypatch):
             assert data == raw
             filename.write_text('{}')  # 模擬核對期間賽果被更新
             return {1: {'results': [{'horse_no': n, 'horse_name': str(n), 'placing': n} for n in range(1, 4)]}}
-    monkeypatch.setattr(mp, '_hkjc_logic_rows', lambda *_: {n: {'name': str(n), 'ability': 10-n, 'model_id': None} for n in range(1, 4)})
+    monkeypatch.setattr(mp, '_hkjc_logic_rows', lambda *_, **__: {n: {'name': str(n), 'ability': 10-n, 'model_id': None} for n in range(1, 4)})
     assert len(mp.collect_meeting('hkjc', meeting, core=Core())[0]) == 1

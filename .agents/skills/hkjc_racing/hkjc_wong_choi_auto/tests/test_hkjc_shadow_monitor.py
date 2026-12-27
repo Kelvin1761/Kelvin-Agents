@@ -10,6 +10,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "shared_racing" / "scripts"))
 
 import hkjc_shadow_monitor as monitor  # noqa: E402
 
@@ -95,7 +96,8 @@ def test_monitor_rejects_snapshot_tampering(tmp_path: Path) -> None:
     logic = next((meeting / "Prediction_Snapshots").glob("*/Race_1_Logic.json"))
     logic.write_text(logic.read_text(encoding="utf-8") + "\n", encoding="utf-8")
 
-    with pytest.raises(RuntimeError, match="snapshot hash mismatch"):
+    from sealed_snapshot import SnapshotCorrupt
+    with pytest.raises(SnapshotCorrupt, match="Race_1_Logic.json"):
         monitor.update_ledger(meeting, tmp_path / "ledger.json")
 
 

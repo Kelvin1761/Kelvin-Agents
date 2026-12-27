@@ -453,28 +453,33 @@ def official_picks(folder, race, depth: int | None = None) -> list[tuple[int, in
     return rows[:depth] if depth else rows
 
 
-def scoring_recommendations(folder, *, limit: int = 5) -> list[dict]:
+def scoring_recommendations(folder, *, limit: int = 5, race: int | None = None, legacy: bool = False) -> list[dict]:
     """AU 版 `domain_evidence.scoring_recommendations`：有效收據嘅場次改用正式名次同 grade。
     冇收據 = 原函數原樣（同一個呼叫、同一個結果）。HKJC 唔經呢度。"""
     if str(SKILLS) not in sys.path:
         sys.path.insert(0, str(SKILLS))
-    from shared_wong_choi.domain_evidence import scoring_recommendations as base
+    from shared_wong_choi.domain_evidence import scoring_recommendations as canonical, legacy_scoring_recommendations
+    def base(folder, *, limit, race):
+        if not legacy:
+            return canonical(folder, limit=limit, race=race)
+        rows = legacy_scoring_recommendations(folder, limit=limit)
+        return rows if race is None else [row for row in rows if str(row.get("race")) == str(race)]
     folder = Path(folder)
     if not has_receipts(folder):
-        return base(folder, limit=limit)
+        return base(folder, limit=limit, race=race)
     boards = {}
     for path in folder.glob(RECEIPT_GLOB):
         m = re.fullmatch(r"Race_(\d+)_Blend_Receipt\.json", path.name)
         if m and (got := board(folder, int(m.group(1)))) is not None:
             boards[str(int(m.group(1)))] = got
     if not boards:
-        return base(folder, limit=limit)
+        return base(folder, limit=limit, race=race)
     out = []
-    for item in base(folder, limit=10 ** 6):
-        race = str(item.get("race") or "").strip()
-        race = str(int(float(race))) if re.fullmatch(r"\d+(\.0+)?", race) else race
+    for item in base(folder, limit=10 ** 6, race=race):
+        number = str(item.get("race") or "").strip()
+        number = str(int(float(number))) if re.fullmatch(r"\d+(\.0+)?", number) else number
         n = str(item.get("selection_id") or "").strip()
-        got = boards.get(race, {}).get(n)
+        got = boards.get(number, {}).get(n)
         if got is not None:
             item = {**item, "rank": got["rank"], "grade": got["grade"]}
         if item["rank"] <= limit:

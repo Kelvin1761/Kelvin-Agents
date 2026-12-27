@@ -450,7 +450,7 @@ def test_telegram_content_is_sent_to_primary_and_extra(monkeypatch) -> None:
     response = mock.MagicMock()
     response.__enter__.return_value.read.return_value = b'{"ok": true}'
     with mock.patch.object(
-        racing_telegram.urllib.request, "urlopen", return_value=response
+        racing_telegram, "_open_post", return_value=response
     ) as request:
         result = send_message("analysis done", audience="content")
     assert result["ok"] is True
@@ -497,10 +497,10 @@ def test_telegram_document_is_sent_to_primary_only_by_default(
     response = mock.MagicMock()
     response.__enter__.return_value.read.return_value = b'{"ok": true}'
     with mock.patch.object(
-        racing_telegram.urllib.request, "urlopen", return_value=response
+        racing_telegram, "_open_post", return_value=response
     ) as request:
         result = send_document(report, caption="monthly")
-    assert result == {"ok": True, "status": "sent", "sent_targets": 1}
+    assert result == {"ok": True, "status": "sent", "sent_targets": 1, "sent_parts": 1, "total_parts": 1}
     assert request.call_count == 1
     sent_request = request.call_args.args[0]
     assert sent_request.full_url.endswith("/sendDocument")
@@ -658,7 +658,7 @@ def test_send_message_study_digest_attaches_primary_inline_buttons(monkeypatch) 
     response = mock.MagicMock()
     response.__enter__.return_value.read.return_value = b'{"ok": true}'
     with mock.patch.object(
-        racing_telegram.urllib.request, "urlopen", return_value=response
+        racing_telegram, "_open_post", return_value=response
     ) as request:
         result = send_message("study proposal", audience="primary", study_digest=digest)
     assert result["ok"] is True and result["sent_targets"] == 1
@@ -678,7 +678,7 @@ def test_send_message_study_digest_attaches_primary_inline_buttons(monkeypatch) 
         send_message("x" * 5000, audience="primary", study_digest=digest)
 
     with mock.patch.object(
-        racing_telegram.urllib.request, "urlopen", return_value=response
+        racing_telegram, "_open_post", return_value=response
     ) as request:
         send_message("plain message", audience="primary")
     plain_body = json.loads(request.call_args.args[0].data.decode("utf-8"))

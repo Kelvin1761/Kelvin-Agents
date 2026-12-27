@@ -448,6 +448,29 @@ def test_ladbrokes_main_no_deploy_skips_dashboard(tmp_path, monkeypatch):
     assert deploys == []
 
 
+def test_ladbrokes_main_dry_run_previews_without_writing(tmp_path, monkeypatch, capsys):
+    """乾跑要印出「would write」預覽，而且唔寫入真 folder、唔 deploy（審計 hnbatrack #8）。"""
+    import nba_ladbrokes as mod
+    snap, out = tmp_path / 'snap', tmp_path / 'out'
+    snap.mkdir()
+    out.mkdir()
+    (snap / 'manifest.json').write_text(json.dumps({'snapshot_role': 'production'}))
+    deploys = []
+
+    def fake_arm(folder, *a, **k):
+        (Path(folder) / 'Ladbrokes_SGM_X_Y.json').write_text('{"decision": "BET"}\n')
+        return {'written': ['X_Y']}
+
+    monkeypatch.setattr(mod, 'install_runtime_limit', lambda: None)
+    monkeypatch.setattr(mod, 'capture', lambda *a, **k: {})
+    monkeypatch.setattr(mod, 'paper_arm', fake_arm)
+    monkeypatch.setattr(mod, '_deploy_dashboard', lambda folder: deploys.append(folder) or 'ok')
+    assert mod.main(['--folder', str(out), '--date', '2026-12-04', '--snapshot', str(snap), '--dry-run']) == 0
+    printed = capsys.readouterr().out
+    assert f'would write {out / "Ladbrokes_SGM_X_Y.json"}' in printed
+    assert not (out / 'Ladbrokes_SGM_X_Y.json').exists() and deploys == []
+
+
 def test_default_ladbrokes_step_does_not_chain_bet_return(tmp_path, monkeypatch):
     import nba_daily_schedule as schedule
     monkeypatch.delenv('WC_NBA_LADBROKES_DISABLED', raising=False)

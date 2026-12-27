@@ -114,6 +114,7 @@ def full_gate_slot():
     handles = []
     acquired = None
     queued = False
+    wait_started = time.monotonic()
     try:
         for index in range(count):
             handles.append((directory / f"slot-{index}.lock").open("a"))
@@ -130,6 +131,8 @@ def full_gate_slot():
                     print("⏳ gate slot busy — queued", file=sys.stderr, flush=True)
                     queued = True
                 time.sleep(0.25)
+        if queued:
+            print(f"⏱ gate slot wait: {time.monotonic() - wait_started:.2f}s", file=sys.stderr, flush=True)
         token = _held_slot.set(acquired.fileno())
         try:
             yield acquired.fileno()

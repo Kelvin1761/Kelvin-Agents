@@ -22,6 +22,10 @@ fi
 PY="${PYTHON_BIN:-python3}"
 FAILED=()
 PASSED=()
+PYTEST_DURATIONS=(--durations=5)
+if [ "${WC_TESTS_PROFILE:-}" = "1" ]; then
+  PYTEST_DURATIONS=(--durations=0 --durations-min=0)
+fi
 
 # The byte/path guards visit every ancestor on every read. macOS's default
 # /var/folders/.../T/pytest-of-... hierarchy adds substantial repeated path work.
@@ -44,9 +48,12 @@ TEST_SUITE_NUMBER=0
 HEAVY_PID=""
 FRONT_PID=""
 tree_pids() {
-  local child
+  local child children rc
   echo "$1"
-  for child in $(pgrep -P "$1" 2>/dev/null); do tree_pids "$child"; done
+  # pgrep 冇子程序會回 1（正常）；2 以上係真錯誤，要講出嚟，唔可以當冇子程序靜靜漏收。
+  children="$(pgrep -P "$1")"; rc=$?
+  [ "$rc" -gt 1 ] && echo "!! pgrep -P $1 失敗（exit ${rc}），子程序可能收唔齊" >&2
+  for child in $children; do tree_pids "$child"; done
 }
 # 前景套件都放背景再 wait：bash 等前景程序期間唔會執行 TERM trap，停唔到。
 run_front() {
@@ -58,6 +65,7 @@ run_front() {
   return $rc
 }
 cleanup_test_temp() {
+  local exit_status=$?
   # 中途停咗：前景同背景兩棵程序樹一齊收，5 秒後仲喺度就 KILL。唔開新 process group，咁發佈閘 killpg 先收得齊。
   local pids="" pid n=0
   [ -n "$FRONT_PID" ] && pids="$(tree_pids "$FRONT_PID")"
@@ -72,7 +80,7 @@ cleanup_test_temp() {
     for pid in $pids; do kill -9 "$pid" 2>/dev/null; done
     wait 2>/dev/null
   fi
-  if [ "${#FAILED[@]}" -eq 0 ]; then
+  if [ "$exit_status" -eq 0 ] && [ "${#FAILED[@]}" -eq 0 ]; then
     rm -rf "$TEST_TEMP_ROOT"
   else
     echo "Failed test artifacts retained: $TEST_TEMP_ROOT"
@@ -95,7 +103,7 @@ run_suite() {
   echo "=============================================================="
   echo "  $label"
   echo "=============================================================="
-  if run_front suite_command "$workdir" "$@" -q -p no:cacheprovider --durations=5 \
+  if run_front suite_command "$workdir" "$@" -q -p no:cacheprovider "${PYTEST_DURATIONS[@]}" \
         --basetemp="$TEST_TEMP_ROOT/$TEST_SUITE_NUMBER"; then
     PASSED+=("$label")
     rm -rf "${TEST_TEMP_ROOT:?}/$TEST_SUITE_NUMBER"
@@ -116,10 +124,18 @@ if [ -f "$HEAVY_SCOPE" ]; then
   heavy_decision="$("$PY" "$HEAVY_SCOPE")" || heavy_decision="run：判斷腳本失敗"
 fi
 heavy_suite() {
-  local heavy_files=() f
-  while IFS= read -r f; do heavy_files+=("$f"); done < <(find "$HEAVY" -type f \( -name 'test_research_*.py' \
-    -o -name 'test_runtime_installer*.py' -o -name 'test_activation_installer_process*.py' \) 2>/dev/null)
-  run_suite "Shared Wong Choi (heavy)" "$REPO_ROOT" "${heavy_files[@]:-$HEAVY}"
+  local heavy_files=() f list
+  # find 部分失敗（例如讀唔到某個目錄）會靜靜少咗測試檔；而普通 suite 已經 ignore 晒呢啲名，
+  # 所以搵唔齊／搵唔到就當 heavy 失敗，唔可以照跑一部分當過。
+  if ! list="$(find "$HEAVY" -type f \( -name 'test_research_*.py' \
+       -o -name 'test_runtime_installer*.py' -o -name 'test_activation_installer_process*.py' \))" \
+     || [ -z "$list" ]; then
+    echo "!! 搵唔齊 Shared Wong Choi (heavy) 測試檔（${HEAVY}），當失敗"
+    FAILED+=("Shared Wong Choi (heavy)")
+    return
+  fi
+  while IFS= read -r f; do heavy_files+=("$f"); done <<< "$list"
+  run_suite "Shared Wong Choi (heavy)" "$REPO_ROOT" "${heavy_files[@]}"
 }
 if [ "${heavy_decision#skip}" = "$heavy_decision" ] && [ -z "${WC_TESTS_SERIAL:-}" ]; then
   ( trap - EXIT TERM INT; HEAVY_PID=""; TEST_SUITE_NUMBER=90; FAILED=(); heavy_suite; [ "${#FAILED[@]}" -eq 0 ] ) \

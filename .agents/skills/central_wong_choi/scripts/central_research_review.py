@@ -781,7 +781,28 @@ def main() -> int:
         else run_review_pass(**options)
     )
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
-    return 0 if result["status"] in {"initialized", "verified", "succeeded", "partial", "deferred"} else 1
+    return _exit_code(result)
+
+
+# A domain that crashed or failed is a failure even when another domain
+# succeeded. Deferred, preempted and timed-out results stay non-fatal,
+# as `_overall_status` already classifies them; a timeout can be a phase deadline.
+_FAILED_DISPOSITIONS = frozenset({
+    ResearchDisposition.BLOCKED.value,
+    ResearchDisposition.FAILED.value,
+})
+
+
+def _exit_code(result: Mapping[str, Any]) -> int:
+    if result["status"] not in {"initialized", "verified", "succeeded", "partial", "deferred"}:
+        return 1
+    domains = result.get("domains")
+    if isinstance(domains, Mapping) and any(
+        isinstance(item, Mapping) and item.get("disposition") in _FAILED_DISPOSITIONS
+        for item in domains.values()
+    ):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

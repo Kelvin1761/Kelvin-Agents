@@ -31,6 +31,8 @@ def observed_values(names, fitted):
 def preflight(proposal, fitted, *, rule=None, state=None):
     state = lord.initial_state() if state is None else state
     alpha = lord.next_alpha(state)
+    if rule is not None and rule not in (*dev_judge.SCORE_RULES, 'racing_fixed_tilt_v1'):
+        return {'status': 'unmapped', 'missing_fields': [], 'power_at_dev': 'unknown', 'n_races': None, 'n_subgroup_runners': None}
     names = [proposal['field'], *proposal['condition']]
     observed = observed_values(names, fitted)
     missing = [name for name in names if not observed[name]]
@@ -51,18 +53,21 @@ def preflight(proposal, fitted, *, rule=None, state=None):
         except ValueError:
             continue
         usable.append(race)
-    if rule == dev_judge.SCORE_RULE:
+    if rule in dev_judge.SCORE_RULES:
         try:
-            _, result = dev_judge.score_preflight(fitted, proposal, alpha)
+            _, result = dev_judge.preflight_for_rule(rule)(fitted, proposal, alpha)
         except ValueError:
             return {'status': 'unmapped', 'missing_fields': [], 'power_at_dev': 'unknown', 'n_races': None, 'n_subgroup_runners': None}
         minimum = result['min_sample']
-        return {'status': 'estimated' if minimum else 'underpowered', 'missing_fields': [],
-                'power_at_dev': result['power'] if minimum else 'underpowered',
-                'n_races': result['n_races'], 'n_days': result['n_days'],
-                'n_subgroup_runners': result['n_subgroup_runners'], 'information': result['information'],
-                'excluded': result['excluded'], 'rule': rule,
-                'alpha_assumption': alpha}
+        out = {'status': 'estimated' if minimum else 'underpowered', 'missing_fields': [],
+               'power_at_dev': result['power'] if minimum else 'underpowered',
+               'n_races': result['n_races'], 'n_days': result['n_days'],
+               'n_subgroup_runners': result['n_subgroup_runners'], 'information': result['information'],
+               'excluded': result['excluded'], 'rule': rule,
+               'alpha_assumption': alpha}
+        if 'p_method' in result:  # v2：功效按實際會用嘅 p 路（MC／尾界）計
+            out['p_method'] = result['p_method']
+        return out
     original = dev_judge.walk_forward_probabilities
     try:
         dev_judge.walk_forward_probabilities = lambda records, **kwargs: usable
@@ -97,7 +102,7 @@ def prioritise(rows, fitted_by_domain, *, rule=None, state=None):
         if domain not in fitted_by_domain or fitted_by_domain[domain] is None:
             pre = {'status': 'needs_data', 'reason': 'no_dev_pack', 'missing_fields': ['dev_pack:' + domain], 'power_at_dev': 'needs_data', 'n_races': None, 'n_subgroup_runners': None}
         else:
-            pre = preflight(row, fitted_by_domain[domain], rule=rule, state=state)
+            pre = preflight(row, fitted_by_domain[domain], rule=row.get('rule') if row.get('rule') is not None else rule, state=state)
         row['power_preflight'] = pre
         row['power_at_dev'] = pre['power_at_dev']
         if not frozen:
@@ -211,7 +216,7 @@ def load_fitted(pack_dir, au_dev_dates, control_root):
 def main():
     p = argparse.ArgumentParser(); p.add_argument('--queue', type=Path, required=True); p.add_argument('--pack-dir', type=Path, required=True)
     p.add_argument('--au-dev-dates', type=Path, required=True); p.add_argument('--control-root', type=Path, required=True); p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--rule', choices=(dev_judge.SCORE_RULE,))
+    p.add_argument('--rule', choices=dev_judge.SCORE_RULES)
     p.add_argument('--ledger', type=Path, help='existing global LORD ledger; omit for initial-alpha dry run')
     a = p.parse_args()
     rows = [json.loads(x) for x in a.queue.read_text().splitlines() if x.strip()]

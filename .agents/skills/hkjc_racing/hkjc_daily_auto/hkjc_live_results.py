@@ -418,10 +418,11 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds
 
 def deploy_dashboard() -> int:
     """Redeploy so 即場形勢 is rebuilt from the results now on disk; waits on the shared publication lock."""
-    from shared_wong_choi.dashboard_publish_lock import publication_lock
+    from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock
     try:
         with publication_lock():
-            run = subprocess.run([str(DEPLOY)], cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=1800)
+            run = subprocess.run([str(DEPLOY)], cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=1800,
+                                 pass_fds=inherited_fds())
     except (TimeoutError, subprocess.TimeoutExpired, OSError) as exc:
         log(f"dashboard deploy 失敗：{exc}")
         return 1

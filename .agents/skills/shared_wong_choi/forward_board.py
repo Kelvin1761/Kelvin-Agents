@@ -78,8 +78,12 @@ def _write_payload(path: Path, payload: dict) -> None:
     for r in payload["tests"]:
         if r.get("status") not in STATUSES:
             raise ValueError(f"{payload['domain']}/{r.get('key')}: bad status {r.get('status')!r}")
+    try:   # NaN／Infinity 唔係 JSON；board() 會當成個板壞 → 寫之前拒收，舊板原封不動
+        text = json.dumps(payload, ensure_ascii=False, indent=1, allow_nan=False)
+    except ValueError as exc:
+        raise ValueError(f"{payload['domain']}: 總板有 NaN／Infinity，拒絕寫入：{exc}") from exc
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
 
 

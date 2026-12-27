@@ -7758,7 +7758,7 @@ function getRaceBettingCandidates(meeting, raceNum, isDualAnalyst) {
   } else {
     const auConsensus = meeting?.region === 'au' ? getConsensus(meeting, raceNum) : null;
     const auConsensusHorses = auConsensus?.consensus?.consensus_horses || [];
-    if (auConsensusHorses.length) {
+    if (Array.isArray(auConsensus?.consensus?.consensus_horses)) {
       auConsensusHorses.forEach(h => {
         candidates.push({
           horse_number: h.horse_number,
@@ -11036,10 +11036,11 @@ function renderSingleAnalystView(analysis, analystName) {
   html += `<div class="comparison__column comparison__column--single"><div class="comparison__header comparison__header--${isK?'kelvin':'heison'}">${esc(analystName||'Analyst')} · ${horses.length} 匹馬</div><div class="comparison__body"><div class="horse-grid" style="grid-template-columns:minmax(0, 1fr)">`;
   const fieldMarketRanks = marketRankMap(horses);
   sortedHorses.forEach((horse, idx) => {
-    const bg = idx===0?'#B45309':idx===1?'#64748B':idx===2?'#9A3412':idx===3?'#2563EB':'#F8FAFC';
-    const col = idx<4?'#fff':'var(--color-text-soft)';
+    const displayRank = horse.rank ?? picks.find(p => p.horse_number === horse.horse_number)?.rank ?? idx + 1;
+    const bg = displayRank===1?'#B45309':displayRank===2?'#64748B':displayRank===3?'#9A3412':displayRank===4?'#2563EB':'#F8FAFC';
+    const col = displayRank<=4?'#fff':'var(--color-text-soft)';
     html += `<div class="rank-card-row">
-      <div class="rank-badge" style="color:${col};background:${bg}">#${idx+1}</div>
+      <div class="rank-badge" style="color:${col};background:${bg}">#${displayRank}</div>
       <div class="rank-card-content">${renderHorseCard(horse, picks.find(p => p.horse_number === horse.horse_number)?.rank, fieldMarketRanks, analysisRefFor(analystName, analysis.race_number, horse))}</div>
     </div>`;
   });

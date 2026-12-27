@@ -87,7 +87,7 @@ if str(SHARED_RACING_SCRIPTS) not in sys.path:
 from sportsbet_race_times import (  # noqa: E402
     RACE_START_TIMES_FILE, find_venue, race_times_by_venue, write_race_start_times)
 from shared_wong_choi.contracts import Domain  # noqa: E402
-from shared_wong_choi.dashboard_publish_lock import publication_lock, serialized_publication  # noqa: E402
+from shared_wong_choi.dashboard_publish_lock import inherited_fds, publication_lock, serialized_publication  # noqa: E402
 from shared_wong_choi.dashboard_payload_digest import dashboard_digest, payload_digest  # noqa: E402
 from shared_wong_choi.domain_evidence import (  # noqa: E402
     record_prediction_decision_if_configured,
@@ -749,6 +749,7 @@ def run_cmd(cmd: list[str], *, cwd: Path | None = None, timeout: int = 3600,
                               env=merged, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=timeout,
                               check=False,
+                              pass_fds=inherited_fds(),  # 持發佈鎖時 deploy.sh 要繼承同一個鎖 fd
                               # ⚠️ 一定要 errors="replace"。`text=True` 係嚴格
                               # UTF-8，而 `stderr=STDOUT` 把兩條 stream 合併 ——
                               # 兩個寫入者交錯就可以把一個多位元組字元切開，
@@ -803,6 +804,8 @@ def close_browser(runlog: RunLog) -> None:
                 http_fallback=getattr(session, "fallback_reason", None),
                 odds_sidecars=getattr(getattr(session, "http", None), "odds_written", None),
                 odds_missed=len(getattr(getattr(session, "http", None), "odds_missed", []) or []),
+                odds_identity_missed=sorted(set(
+                    getattr(getattr(session, "http", None), "identity_missed", []) or [])),
                 stop_reason=session.stop_reason,
                 network_reason=getattr(session, "network_reason", None),
                 launch_reason=getattr(session, "launch_reason", None))
@@ -3756,11 +3759,7 @@ def _au_race_evidence_patterns(race_no: int) -> tuple[str, ...]:
 def _seal_one_race_evidence(runlog: RunLog, folder: Path, race_no: int,
                             evidence_root: Path) -> dict | None:
     """Seal a single refreshed race into its own immutable snapshot without touching prior snapshots."""
-    race_source = f"Race_{race_no}_Auto_Scoring.csv"
-    recommendations = [
-        item for item in blend_receipt.scoring_recommendations(folder)
-        if item.get("source") == race_source
-    ]
+    recommendations = blend_receipt.scoring_recommendations(folder, race=race_no)
     captured_at = (
         datetime.now(ZoneInfo(TIMEZONE))
         if ZoneInfo is not None
@@ -3878,8 +3877,7 @@ def _unchanged_refresh_seal(runlog: RunLog, folder: Path, race: int) -> bool:
     if any(hashlib.sha256(bounded_regular_read(path)).hexdigest() != hashes[name]
            for name, path in files.items() if name not in ("odds_history.json", RACE_START_TIMES_FILE)):
         return False
-    recommendations = [r for r in blend_receipt.scoring_recommendations(folder)
-                       if r.get("source") == f"Race_{race}_Auto_Scoring.csv"]
+    recommendations = blend_receipt.scoring_recommendations(folder, race=race)
     if recommendations != manifest["recommendations"]:
         return False
     at = datetime.fromisoformat(manifest["created_at"].replace("Z", "+00:00"))
@@ -4355,9 +4353,11 @@ def live_race_state(runlog: RunLog, folder: Path) -> tuple[dict[int, dict], str]
     for race_id in meta["races"]:
         # 逐場一版，`force=True` 因為要最新退出馬／場地，唔可以讀舊 cache。
         # 撞到拒絕即停 —— 半份最新資料唔可以用嚟判斷「有冇變」。
-        html = fetch_page(runlog, f"{BASE}/{meta['meetingId']}/{race_id}/",
-                          force=True,
-                          where=f"{key} 覆核重抓（raceId={race_id}）")
+        venue = venue_from_folder(folder.name)
+        with race_page_plan(meta["date"], {**meta, "venue": venue}):
+            html = fetch_page(runlog, f"{BASE}/{meta['meetingId']}/{race_id}/",
+                              force=True,
+                              where=f"{key} 覆核重抓（raceId={race_id}）")
         if not html:
             raise TemporaryFailure(f"重抓賽事頁失敗（race_id={race_id}），停止重抓")
         parsed = parse_race(html)
@@ -6433,7 +6433,13 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
     from odds_quality import split_unopened_markets
     abandoned_venues: list[str] = []
     seen_abandoned: set[str] = set()
+    # 場名身份配唔到（I353）：fetcher 仲開住就讀佢，已關就讀 close_browser 記低嗰份
+    identity_missed = set(getattr(getattr(getattr(runlog, "browser_session", None), "http", None),
+                                  "identity_missed", None) or [])
+    browser_open = getattr(getattr(runlog, "browser_session", None), "http", None) is not None
     for step_entry in runlog.data.get("steps") or []:
+        if step_entry.get("step") == "browser" and not browser_open:
+            identity_missed = set(step_entry.get("odds_identity_missed") or [])
         if (step_entry.get("step") == "discover"
                 and step_entry.get("status") == "allracing-abandoned"):
             day_text = str(step_entry.get("day") or "").strip()
@@ -6444,7 +6450,8 @@ def validate_snapshot(runlog: RunLog, snapshot: Path,
                     seen_abandoned.add(norm)
                     abandoned_venues.append(f"{day_text}|{name}" if day_text else name)
     odds_issues, odds_not_open = split_unopened_markets(
-        payload, abandoned=abandoned_venues, started=dashboard_odds_unobtainable)
+        payload, abandoned=abandoned_venues, started=dashboard_odds_unobtainable,
+        identity_missed=sorted(identity_missed))
     snapshot_au = {
         (str(m.get("date") or ""), normalise(m.get("venue") or ""))
         for m in meetings

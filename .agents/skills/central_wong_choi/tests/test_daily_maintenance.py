@@ -145,6 +145,33 @@ def test_daily_maintenance_notification_failure_preserves_backup_result(
     assert "telegram offline" in result["telegram"]["error"]
 
 
+def test_daily_maintenance_unexpected_exception_still_logs_and_alerts(
+    tmp_path: Path,
+) -> None:
+    # 2026-12-26 審計 #5：DashboardBackupError 以外嘅例外（例如 snapshots 目錄
+    # mkdir 撞 PermissionError）都要留 failed 憑證同發失敗通知。
+    sent = []
+
+    def backup(*_args, **_kwargs):
+        raise PermissionError("snapshots not writable")
+
+    result = run_maintenance(
+        tmp_path / "repo",
+        tmp_path / "state",
+        warm_root=tmp_path / "warm",
+        cold_root=None,
+        clock=datetime(2026, 8, 28, 1, tzinfo=timezone.utc),
+        backup_fn=backup,
+        notify_fn=lambda message, **_kwargs: sent.append(message) or {"ok": True},
+    )
+
+    assert result["status"] == "failed"
+    assert "PermissionError: snapshots not writable" in result["error"]
+    saved = json.loads(Path(result["run_log"]).read_text(encoding="utf-8"))
+    assert saved["status"] == "failed"
+    assert sent and sent[0].startswith("❌")
+
+
 def test_launchd_template_is_daily_and_uses_production_wrapper() -> None:
     template = (PACKAGE_ROOT / "launchd" / "com.antigravity.central-wong-choi.durability.plist.template").read_text(encoding="utf-8")
     wrapper = (PACKAGE_ROOT / "scripts" / "run_central_daily_maintenance.sh").read_text(encoding="utf-8")

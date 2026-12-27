@@ -210,6 +210,129 @@ def test_reviewed_shas_rejects_unclosed_fence_duplicates_and_unpaired_markup():
     assert aa.parse_reviewed_shas(f"````\n```\nREVIEWED_SHAS: {b}", commits) == set()
 
 
+def test_renamed_code_file_is_queued_under_real_path(tmp_path, monkeypatch):
+    """2026-12-26 審計 #4：git 預設偵測改名，numstat 會俾 `src/{old.py => new.py}`，
+    is_code() 當唔係 code，淨係改名嘅 commit 會靜靜唔入佇列。"""
+    import subprocess as sp
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_TERMINAL_PROMPT": "0"}
+
+    def run_git(*args, cwd=None, timeout=300):
+        return sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                      cwd=repo, env=env, capture_output=True, text=True, check=True,
+                      timeout=timeout).stdout
+
+    run_git("init", "-q")
+    (repo / "src" / "old.py").write_text("x = 1\n" * 20, encoding="utf-8")
+    run_git("add", "-A")
+    run_git("commit", "-q", "-m", "base")
+    base = run_git("rev-parse", "HEAD").strip()
+    run_git("mv", "src/old.py", "src/new.py")
+    run_git("commit", "-q", "-m", "rename only")
+    monkeypatch.setattr(aa, "git", run_git)
+
+    commits = aa.weekly_commits("HEAD", base)
+
+    assert [c["subject"] for c in commits] == ["rename only"]
+    assert "src/new.py" in commits[0]["files"]
+    queued = aa.extend_queue({"head": base, "pending": []}, "HEAD", commits)
+    assert [c["subject"] for c in queued["pending"]] == ["rename only"]
+
+
+
+def test_renames_do_not_displace_modified_code_from_brief(tmp_path, monkeypatch):
+    import subprocess as sp
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    def run_git(*args, cwd=None, timeout=300):
+        return sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                      cwd=repo, capture_output=True, text=True, check=True, timeout=timeout).stdout
+    run_git("init", "-q")
+    for i in range(8):
+        (repo / f"a{i}.py").write_text(f"unique {i}\n" * 20)
+    (repo / "z.py").write_text("before\n")
+    run_git("add", ".")
+    run_git("commit", "-q", "-m", "base")
+    base = run_git("rev-parse", "HEAD").strip()
+    for i in range(8):
+        run_git("mv", f"a{i}.py", f"b{i}.py")
+    (repo / "z.py").write_text("after\n")
+    run_git("add", ".")
+    run_git("commit", "-q", "-m", "mixed")
+    monkeypatch.setattr(aa, "git", run_git)
+    commits = aa.weekly_commits("HEAD", base)
+    assert len(commits[0]["files"]) == 9
+    queue = aa.extend_queue({"head": base, "pending": []}, "HEAD", commits)
+    brief = aa.build_brief(queue["pending"])
+    assert "`z.py`" in brief
+    assert all(f"`b{i}.py`" in brief for i in range(8))
+
+
+def test_pure_renames_sort_after_modified_code_beyond_15_cap(tmp_path, monkeypatch):
+    """覆核甲1：純改名（零增刪）排喺最前會擠走第 14、15 個正式改動（真實例 7f99fa548）。
+    15 個實際修改 + 2 個路徑排先嘅純改名 = 17 個有效 code 路徑，15 個修改都要入 brief。"""
+    import subprocess as sp
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def run_git(*args, cwd=None, timeout=300):
+        return sp.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                      cwd=repo, capture_output=True, text=True, check=True, timeout=timeout).stdout
+
+    run_git("init", "-q")
+    for i in range(2):
+        (repo / f"0a{i}.py").write_text(f"moved {i}\n" * 20)
+    for i in range(15):
+        (repo / f"m{i:02d}.py").write_text(f"before {i}\n")
+    run_git("add", ".")
+    run_git("commit", "-q", "-m", "base")
+    base = run_git("rev-parse", "HEAD").strip()
+    (repo / "0arch").mkdir()
+    for i in range(2):
+        run_git("mv", f"0a{i}.py", f"0arch/r{i}.py")
+    for i in range(15):
+        (repo / f"m{i:02d}.py").write_text(f"after {i}\n")
+    run_git("add", ".")
+    run_git("commit", "-q", "-m", "mixed over cap")
+    monkeypatch.setattr(aa, "git", run_git)
+
+    commits = aa.weekly_commits("HEAD", base)
+    files = commits[0]["files"]
+    assert len(files) == 17
+    assert files[:15] == [f"m{i:02d}.py" for i in range(15)]
+    assert sorted(files[15:]) == ["0arch/r0.py", "0arch/r1.py"]
+    queue = aa.extend_queue({"head": base, "pending": []}, "HEAD", commits)
+    brief = aa.build_brief(queue["pending"])
+    assert all(f"`m{i:02d}.py`" in brief for i in range(15))
+    assert "（仲有 2 個）" in brief
+
+def test_second_concurrent_run_does_not_dispatch_or_touch_queue(tmp_path, monkeypatch):
+    """2026-12-26 審計 #6：已有實例跑緊（持有鎖）時，第二個唔准再派 Codex、唔准寫 queue／latest。"""
+    import fcntl
+    monkeypatch.setenv("WONGCHOI_CONTROL_STATE_ROOT", str(tmp_path))
+    lock_path = tmp_path / "astra_audit" / ".run.lock"
+    lock_path.parent.mkdir(parents=True)
+    dispatched = []
+
+    def fake_run(cmd, **kw):
+        if str(aa.DELEGATE) in cmd:
+            dispatched.append(cmd)
+        return mock.Mock(returncode=1, stderr="")
+
+    with lock_path.open("a+") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with mock.patch.object(aa, "git", side_effect=lambda *a, **k: "f" * 40 + "\n"), \
+             mock.patch.object(aa, "weekly_commits", return_value=COMMITS), \
+             mock.patch.object(aa.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(aa, "notify", return_value=True):
+            assert aa.main([]) == 0
+    assert dispatched == []
+    assert not (tmp_path / "astra_audit" / "queue.json").exists()
+    assert not (tmp_path / "astra_audit" / "latest.json").exists()
+
+
 def test_indented_reviewed_shas_code_example_keeps_whole_batch():
     # Sol 2026-12-01：報告話只審咗 A，末行用縮排寫 `REVIEWED_SHAS: <B>` 做程式碼範例 → 唔可以出隊 B
     commits = [{"sha": "a" * 40}, {"sha": "b" * 40}]

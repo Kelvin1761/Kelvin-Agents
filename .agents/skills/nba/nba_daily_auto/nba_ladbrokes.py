@@ -376,11 +376,11 @@ def main(argv=None):
         capture_result = capture(folder, args.date, tags, odds_folder=snapshot)
         arm_result = paper_arm(folder, args.date, snapshot)
         print(json.dumps({'capture': capture_result, 'paper_arm': arm_result}, indent=2))
-        return bool(arm_result.get('written'))
         if args.dry_run:
             for path in sorted(Path(folder).glob('Ladbrokes_*.json')):
                 if not (Path(args.folder) / path.name).exists():
                     print(f'would write {Path(args.folder) / path.name}: {path.read_text()}')
+        return bool(arm_result.get('written'))
     if args.dry_run:
         with tempfile.TemporaryDirectory() as tmp:
             for p in Path(args.folder).glob('Ladbrokes_*.json'):
