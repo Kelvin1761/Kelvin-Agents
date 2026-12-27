@@ -1228,6 +1228,10 @@ def _classify_base(label: str, exit_code: int | None, now: float | None = None,
         # 新鮮但最新一次 run 自己寫住失敗 —— 有跑唔等於有做到（例：research-review 11-21 起每日 failed）
         reason = f"：{c['note']}" if c.get("note") else ""
         return "bad", f"{label} 最新 run 狀態 {c['state']}（{age}；退出碼 {exit_code}）{reason}"
+    ready_at = _parse_iso_ts(c.get("started_at"))
+    if (c.get("state") or "").lower() == "ready" and ready_at is not None and (now or time.time()) - ready_at >= 300:
+        # run manifest 停喺 ready = 登記咗但未開工就冇咗，退出碼 0 都唔算做過
+        return "bad", f"{label} 最新 run 停喺 ready，未開工就中斷（{age}；退出碼 {exit_code}）"
     if exit_code in (None, 0) or (exit_code == 1 and label in EXIT_1_BY_DESIGN):
         if label == 'au-wong-choi.benter-stage2' and output_health:
             return output_health

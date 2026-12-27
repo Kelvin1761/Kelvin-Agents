@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .artifact_archive import volume_error, volume_root
 from .dashboard_backup import collect_d1_backup_status
 
 
@@ -25,17 +26,16 @@ def _configured_path(name: str, default: Path | None = None) -> Path | None:
 
 
 def _mount_root(path: Path) -> Path:
-    parts = path.parts
-    if len(parts) >= 3 and parts[1] == "Volumes":
-        return Path("/Volumes") / parts[2]
-    return path
+    return volume_root(path) or path
 
 
 def _probe(path: Path) -> tuple[bool, str | None]:
     target = _mount_root(path)
     try:
+        if volume_error(path):
+            return False, "not_mounted"
         if not target.is_dir():
-            return False, "not_mounted" if target.parent == Path("/Volumes") else "missing"
+            return False, "missing"
         next(target.iterdir(), None)
     except PermissionError:
         return False, "permission_denied"

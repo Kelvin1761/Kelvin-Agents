@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -411,6 +411,19 @@ class JobFreshnessTests(unittest.TestCase):
         t = time.time() - age_hours * 3600
         os.utime(p, (t, t))
         return p
+
+    def test_manifest_newly_ready_is_not_interrupted(self):
+        path = self.t / "runs" / "d" / "attempt-1.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"state": "ready", "started_at": datetime.now().astimezone().isoformat()}))
+        self.assertNotEqual(jf.classify("x.manifest", 0)[0], "bad")
+
+    def test_manifest_stuck_in_ready_is_bad_even_with_exit_zero(self):
+        path = self.t / "runs" / "d" / "attempt-1.json"
+        path.parent.mkdir(parents=True)
+        started = datetime.now().astimezone() - timedelta(minutes=6)
+        path.write_text(json.dumps({"state": "ready", "started_at": started.isoformat()}))
+        self.assertEqual(jf.classify("x.manifest", 0)[0], "bad")
 
     def test_never_written_but_freshly_installed_is_pending_not_bad(self):
         self._plist("x.log", 1)                                   # 上限 2 鐘

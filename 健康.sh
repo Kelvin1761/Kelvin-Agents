@@ -202,6 +202,14 @@ for mode in ("card", "daily"):
         print(mode)
 PYEOF
 )
+# 下面淨係遍歷「仲喺度」嘅 plist，所以先由應裝清單反查邊個唔見咗（paused-launchd 有標記嘅唔計）。
+if missing_plists=$("$PY" .agents/skills/shared_wong_choi/runtime_launchd.py --missing); then
+  while IFS= read -r lbl; do
+    [ -z "$lbl" ] || note_bad "${lbl#com.antigravity.} 必要排程嘅 plist 唔見咗（要人手核實裝返；刻意停就放入 paused-launchd）"
+  done <<< "$missing_plists"
+else
+  note_bad "必要排程清單讀唔到"
+fi
 for f in "$HOME"/Library/LaunchAgents/com.antigravity.*.plist; do
   [ -e "$f" ] || continue
   lbl=$(basename "$f" .plist)

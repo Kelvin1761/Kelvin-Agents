@@ -26,6 +26,7 @@ from .artifact_archive import (
     archive_copy,
     artifact_digest,
     mirror_artifact,
+    volume_error,
 )
 
 
@@ -482,6 +483,7 @@ def collect_d1_backup_status(
         warm_verified = bool(
             archive_record
             and warm_destination.exists()
+            and volume_error(warm_destination) is None
             and archive_record.get("source_digest") == archive_record.get("destination_digest")
             and artifact_digest(warm_destination) == archive_record.get("destination_digest")
         )
@@ -504,7 +506,8 @@ def collect_d1_backup_status(
                 and destination.exists()
             ):
                 try:
-                    cold_verified = artifact_digest(destination) == event.get("digest")
+                    cold_verified = (volume_error(destination) is None
+                                     and artifact_digest(destination) == event.get("digest"))
                 except OSError:
                     cold_verified = False
                 if cold_verified:

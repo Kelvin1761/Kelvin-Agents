@@ -63,7 +63,7 @@ def wait_until_resolvable(
 
     After `delays` run out, keep polling until `max_wait` seconds of wall clock
     have passed since the start (a DNS attempt itself can take many seconds).
-    `on_long_wait` runs once, just before that extended polling begins.
+    `on_long_wait` runs once, just before that long polling phase starts.
     """
     if not hosts:
         raise ValueError("at least one host is required")
@@ -91,9 +91,9 @@ def wait_until_resolvable(
 
 
 def write_waiting_record(path: Path, mode: str, review_day: str) -> None:
-    """長等期間未有 run log；留低記錄，等重開機／被殺之後補跑檢查認得到呢班。
+    """長等期間未有 run log，留低記錄等重開機／被殺之後補跑檢查認得到；欄位同 run log 一致。
 
-    正常等完會刪；中途死咗就留低，欄位同 run log 一致。寫唔到唔可以阻住開工。
+    `waiting_pid` 係呢個等候程序，補跑檢查用嚟分辨「仲等緊」定「死咗」。等完會刪；寫唔到唔可以阻住開工。
     """
     record = {"mode": mode, "review_day": review_day, "status": "running", "completed_at": None,
               "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -120,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="after --delays, keep polling until this local time (ignored if over 6 hours away)",
     )
     parser.add_argument("--waiting-dir", type=Path,
-                        help="during the extended wait keep waiting-<mode>-<time>.json here")
+                        help="write a waiting-<mode>-*.json record here during the long wait")
     parser.add_argument("--mode", default="")
     parser.add_argument("--review-day", default="")
     return parser

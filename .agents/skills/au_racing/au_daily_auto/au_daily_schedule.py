@@ -7458,7 +7458,7 @@ def is_killed_run(run: dict) -> bool:
 
 
 def _still_waiting_for_network(run: dict) -> bool:
-    """`waiting-*.json`（network_readiness 長等記錄）嘅程序仲生存，即係未死，唔好補跑。
+    """`waiting-*.json`（等網期間嘅記錄）嘅等候程序仲生存，即係未死，唔好補跑。
 
     睇埋指令內容：重開機之後 pid 會俾其他程序用返。查唔到就當仲等緊，寧願遲補都唔好撞班。
     """
@@ -7576,7 +7576,7 @@ def find_killed_evening_run(
     entries: list[tuple[float, str, Path, dict]] = []
     # `run-evening-*.json` 同時會 match 到 `run-evening-analyse-*.json`，用 seen_paths 去重。
     seen_paths: set[Path] = set()
-    # `waiting-*`：斷網長等期間被殺，未去到寫 run log（I253）。
+    # `waiting-*`：等網期間被殺，未去到寫 run log（I253）。
     for path in (*base.glob("run-evening-*.json"), *base.glob("waiting-evening*.json")):
         if path in seen_paths:
             continue

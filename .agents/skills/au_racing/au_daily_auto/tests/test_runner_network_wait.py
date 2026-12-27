@@ -20,6 +20,11 @@ READINESS = RUNNER.parents[2] / "shared_wong_choi/network_readiness.py"
 STUB = "import json, sys\nprint({tag!r} + json.dumps(sys.argv[1:]))\nraise SystemExit({code})\n"
 
 
+def test_reused_pid_of_other_au_process_is_not_waiting(monkeypatch):
+    monkeypatch.setattr(S.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, "control_plane.py --domain au", ""))
+    assert not S._still_waiting_for_network({"waiting_pid": 123})
+
+
 @pytest.fixture
 def run(tmp_path):
     skills = tmp_path / "repo/.agents/skills"
@@ -76,10 +81,12 @@ def test_other_modes_are_unchanged(run):
 
 
 def _wait(tmp_path, **kwargs):
-    until = (datetime.now() + timedelta(hours=1)).strftime("%H:%M")
+    """一入長等就要有記錄（--until 設喺幾分鐘後，保證會長等）。"""
+    until = (datetime.now() + timedelta(minutes=10)).strftime("%H:%M")
     return subprocess.Popen(
-        [sys.executable, str(READINESS), "--host", "offline.invalid", "--delays", "0", "--until", until,
-         "--waiting-dir", str(tmp_path), "--mode", "evening", "--review-day", "2026-12-25"], **kwargs)
+        [sys.executable, str(READINESS), "--host", "offline.invalid", "--delays", "0",
+         "--until", until, "--waiting-dir", str(tmp_path), "--mode", "evening",
+         "--review-day", "2026-12-25"], **kwargs)
 
 
 def test_killed_while_waiting_is_found_but_a_live_wait_is_not(tmp_path):
@@ -88,7 +95,7 @@ def test_killed_while_waiting_is_found_but_a_live_wait_is_not(tmp_path):
         deadline = time.time() + 20
         while not (records := list(tmp_path.glob("waiting-evening-*.json"))) and time.time() < deadline:
             time.sleep(0.1)
-        assert records, "長等期間應該有記錄"
+        assert records, "長等一開始就應該有記錄"
         later = datetime.now().astimezone() + timedelta(seconds=2)
         assert S.find_killed_evening_run(later, log_dir=tmp_path) is None
     finally:
