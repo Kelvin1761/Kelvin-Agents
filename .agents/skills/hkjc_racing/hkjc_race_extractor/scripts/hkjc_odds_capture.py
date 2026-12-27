@@ -179,6 +179,8 @@ def parse_pools(payload: dict) -> dict[str, dict]:
     （`SCR` 等）就當退出，唔會寫一個假價。
     """
     meetings = ((payload.get("data") or {}).get("raceMeetings")) or []
+    if not isinstance(meetings, list) or len(meetings) > 1:
+        raise OddsCaptureError("回應有多過一個賽事日，分唔到場地")
     races: dict[str, dict] = {}
     for meeting in meetings:
         for pool in (meeting or {}).get("pmPools") or []:
@@ -187,6 +189,8 @@ def parse_pools(payload: dict) -> dict[str, dict]:
             if kind is None or len(legs) != 1:
                 continue
             race = races.setdefault(str(int(legs[0])), {"runners": {}, "scratched": []})
+            if f"{kind}_status" in race:
+                raise OddsCaptureError(f"R{int(legs[0])} {pool.get('oddsType')} 池重複")
             race[f"{kind}_status"] = pool.get("sellStatus") or pool.get("status")
             race[f"{kind}_updated"] = pool.get("oddsLastUpdateTime") or pool.get("lastUpdateTime")
             for node in pool.get("oddsNodes") or []:
