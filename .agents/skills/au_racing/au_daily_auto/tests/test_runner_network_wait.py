@@ -32,13 +32,13 @@ def run(tmp_path):
     fakebin = tmp_path / "home/.nvm/versions/node/v1/bin"
     fakebin.mkdir(parents=True)
 
-    def _run(*args, network_code=0, day="2026-12-25"):
+    def _run(*args, network_code=0, day="2026-12-25", extra=None):
         (shared / "network_readiness.py").write_text(STUB.format(tag="NET", code=network_code))
         date = fakebin / "date"
         date.write_text(f"#!/bin/sh\n[ \"$TZ\" = Australia/Sydney ] || exit 9\necho {day}\n")
         date.chmod(0o755)
         env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"],
-               "WC_AU_NO_SELF_UPDATE": "1", "WONGCHOI_AU_DATA_ROOT": str(tmp_path)}
+               "WC_AU_NO_SELF_UPDATE": "1", "WONGCHOI_AU_DATA_ROOT": str(tmp_path), **(extra or {})}
         done = subprocess.run(["/bin/zsh", "-f", str(here / RUNNER.name), *args],
                               env=env, capture_output=True, text=True, timeout=30)
         assert done.returncode == 0, done.stderr
@@ -196,3 +196,19 @@ def test_finished_wait_leaves_no_record(tmp_path):
     finally:
         N.wait_until_resolvable = original
     assert len(seen) == 1 and not list(tmp_path.iterdir())
+
+
+def test_scheduled_runs_write_blend_receipts(run, tmp_path):
+    """D11：正式排程入口開咗混合收據；程式要真係收到 1。"""
+    plane = tmp_path / "repo/.agents/skills/shared_wong_choi/control_plane.py"
+    plane.write_text("import json, os\nprint('PLANE' + json.dumps(os.environ.get('WC_AU_MODEL_BLEND_LIVE')))\n")
+    for args in (("morning",), ("morning", "--slot", "12:00", "--skip-review", "--skip-analysis"),
+                 ("evening",), ("evening-analyse",)):
+        assert run(*args)[1] == "1"
+
+
+def test_blend_switch_can_be_turned_off_from_environment(run, tmp_path):
+    """撤回第一步：環境明寫 0，排程入口唔准蓋返做 1。"""
+    plane = tmp_path / "repo/.agents/skills/shared_wong_choi/control_plane.py"
+    plane.write_text("import json, os\nprint('PLANE' + json.dumps(os.environ.get('WC_AU_MODEL_BLEND_LIVE')))\n")
+    assert run("morning", extra={"WC_AU_MODEL_BLEND_LIVE": "0"})[1] == "0"

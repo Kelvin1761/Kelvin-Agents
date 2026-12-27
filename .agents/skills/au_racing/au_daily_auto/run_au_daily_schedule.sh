@@ -120,4 +120,8 @@ if [ -z "${WC_AU_NO_SELF_UPDATE:-}" ]; then
   print -r -- "▶ 版本 $(git rev-parse --short HEAD) ($(git rev-parse --abbrev-ref HEAD))"
 fi
 
+# 澳洲混合排名試上線（D11，Kelvin 2026-12-25「D11 得」；EXP-20261224-61／-20261226-12）。
+# 改返 0 只係唔再寫新收據；已寫嘅要用 au_model_blend_live.py <場次> --withdraw N 撤回。
+export WC_AU_MODEL_BLEND_LIVE="${WC_AU_MODEL_BLEND_LIVE:-1}"
+
 exec "$PY" "$CONTROL_PLANE" --domain au --mode "$MODE" "${RUN_DAY[@]}" "$@"
