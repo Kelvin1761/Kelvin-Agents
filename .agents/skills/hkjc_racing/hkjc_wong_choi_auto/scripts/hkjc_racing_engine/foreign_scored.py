@@ -1,7 +1,8 @@
 """Foreign assessment scoring and neutral counterfactual."""
-FOREIGN_SCORE_LIVE = True
+FOREIGN_SCORE_LIVE = False  # Kelvin 2026-12-27 D20（EXP-20261227-06）：正式分用中性，海外往績只做紙上版
 FOREIGN_PROVENANCE = 'foreign_scored'
 FOREIGN_HK_STANDARD = True
+import copy
 import os
 import re
 
@@ -939,6 +940,31 @@ def apply_live(horses):
                                            'neutral': neutral_by_num[n]['raw']}
 
 
+def _ranks(raws):
+    """{馬號: 原始分} → {馬號: 名次}（同分按馬號，同正式排名一樣）。"""
+    ordered = sorted(raws.items(), key=lambda item: (-item[1], _horse_number_sort_key(item[0])))
+    return {n: i for i, (n, _) in enumerate(ordered, 1)}
+
+
+def paper(horses, race_context):
+    """紙上版（D20）：喺複本行 apply_live，正式馬匹完全唔郁。
+
+    neutral_rank／paper_rank 係未加試閘、未混合嘅同階段名次；arm_scores 照舊口徑連試閘分。
+    official_rank 要等正式排名完咗先由呼叫位填。"""
+    from . import barrier_trial
+
+    trial = copy.deepcopy(horses)
+    apply_live(trial)
+    autos = {str(n): h['python_auto'] for n, h in trial.items() if '_foreign_neutral_raw' in (h.get('python_auto') or {})}
+    neutral = _ranks({n: a['_foreign_neutral_raw'] for n, a in autos.items()})
+    scored = _ranks({n: a['ability_score_raw'] for n, a in autos.items()})
+    barrier_trial.apply(trial, race_context)
+    result = build({'horses': trial})
+    for n, entry in result['horses'].items():
+        entry.update(neutral_rank=neutral.get(n), paper_rank=scored.get(n))
+    return {**result, 'paper_only': True}
+
+
 def build(logic):
     horses = logic.get('horses') or {}
     if not any('_foreign_neutral_raw' in (h.get('python_auto') or {}) for h in horses.values()):
@@ -948,10 +974,8 @@ def build(logic):
                            or (row['foreign'] and row['replaced_dimensions'])},
                 'top4': rows[:4]}
     try:
-        neutral = sorted(((str(n), (h.get('python_auto') or {}).get('_foreign_neutral_raw'))
-                          for n, h in horses.items() if (h.get('python_auto') or {}).get('_foreign_neutral_raw') is not None),
-                         key=lambda item: (-item[1], _horse_number_sort_key(item[0])))
-        ranks = {n: i for i, (n, _) in enumerate(neutral, 1)}
+        ranks = _ranks({str(n): h['python_auto']['_foreign_neutral_raw'] for n, h in horses.items()
+                        if (h.get('python_auto') or {}).get('_foreign_neutral_raw') is not None})
         result = {}
         for n, h in horses.items():
             auto = h.get('python_auto') or {}

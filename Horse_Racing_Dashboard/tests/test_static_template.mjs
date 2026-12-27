@@ -3686,12 +3686,11 @@ test('NBA 精選 v3 正選同補位都有得分緩衝標籤，舊注冇',()=>{
 });
 
 
-test("foreign trial tag displays monitoring and its explanation", () => {
+test("foreign tag displays insufficient data and its explanation", () => {
   const { renderTagChips } = loadTemplateFunctions();
-  const html = renderTagChips({ tags: { note: [{ label: "外隊馬：試上線・forward 監察中", why: "香港標準計法（海外近3仗）；段速中性、賽績線用級別", scored: true }] } });
-  assert.match(html, /試上線・forward 監察中/);
-  assert.match(html, /香港標準計法（海外近3仗）/);
-  assert.match(html, /段速中性、賽績線用級別/);
+  const html = renderTagChips({ tags: { note: [{ label: "外隊馬・資料不足，排名參考性低", why: "冇香港往績嘅維度用中性分。紙上海外往績做法會排第 4 名", scored: false }] } });
+  assert.match(html, /外隊馬・資料不足，排名參考性低/);
+  assert.match(html, /紙上海外往績做法會排第 4 名/);
 });
 
 test('L200C note compares with the same field and hides small gaps', () => {
