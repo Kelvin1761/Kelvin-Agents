@@ -91,14 +91,15 @@ def day_close(day: date) -> datetime:
     return datetime.combine(day + timedelta(days=1), datetime.min.time(), US_EASTERN) + timedelta(hours=6)
 
 
-def fetch_summary(event_id: str, day: date, *, get=None) -> dict:
+def fetch_summary(event_id: str, day: date, *, get=None, refresh=False) -> dict:
     """The raw summary; finished days are cached for good by ``nba_espn_http``."""
     import nba_espn_http
     url = f"{SITE}/summary?event={event_id}"
     if get is not None:
         return nba_espn_http.get_json(url, get=get, timeout=20)
     closes = day_close(day)
-    fresh = closes if datetime.now(US_EASTERN) >= closes else None
+    now = datetime.now(US_EASTERN)
+    fresh = (now if refresh else closes) if now >= closes else None
     return nba_espn_http.get_json(url, timeout=20, fresh_after=fresh)
 
 

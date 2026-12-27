@@ -103,3 +103,14 @@ def test_unified_roi_board_days_match_dashboard_tracking():
     assert (today["bets"], today["hits"], today["stake"]) == (2, 1, 2.0)
     assert abs(today["pnl"] - 0.88) < 1e-9
     assert days["2026-10-26"]["bets"] == 1 and days["2026-10-26"]["hits"] == 0
+
+
+def test_banker_shadow_bet_uses_latest_production_retry(tmp_path):
+    first = dict(ROWS[0], row_type='model_obs', probability_model_id='m')
+    second = dict(first, snapshot_id='retry', snapshot_created_at='2026-10-25T21:10:00+11:00')
+    rows = [first, second]
+    for arm in ('B0', 'B1', 'B2'):
+        rows.append(dict(second, row_type='banker_shadow_obs', version='banker-ev-shadow-v1', arm=arm, eligible=False))
+    _ledger(tmp_path, rows)
+    out = roi.banker_shadow(D, tmp_path, model_id='m', version='bet')
+    assert out['recorded_game_opportunities'] == 1

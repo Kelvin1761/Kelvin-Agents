@@ -19,6 +19,7 @@ numbers against nba_api-built packages.
 """
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -103,22 +104,30 @@ def espn_roster(team_abbr: str, *, get=None):
     return rows
 
 
+# A missing／unparseable ESPN value is unknown (None), never 0: a short ``stats``
+# array (zip truncates) used to turn the last fields into zero rebounds／assists／points.
+# A real "0" or "0-0" still parses as zero.
 def _split(text):
-    made, _, attempted = str(text or "").partition("-")
+    if text is None:
+        return None, None
+    made, _, attempted = str(text).partition("-")
     try:
         return int(made), int(attempted)
     except ValueError:
-        return 0, 0
+        return None, None
 
 
 def _num(text, cast=int):
     try:
-        return cast(float(text))
+        value = float(text)
     except (TypeError, ValueError):
-        return cast(0)
+        return None
+    return cast(value) if math.isfinite(value) else None
 
 
 def _pct(made, attempted):
+    if made is None or attempted is None:
+        return None
     return round(made / attempted, 3) if attempted else 0.0
 
 

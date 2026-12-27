@@ -27,8 +27,9 @@ MIN_PRICE = 2.0
 def _offered(odds, leg):
     entry = ((odds.get("player_props") or {}).get(CATEGORY.get(leg.get("market"), "")) or {})
     key = player_name_key(leg.get("player", ""))
-    lines = next((e.get("lines") or {} for n, e in entry.items() if player_name_key(n) == key), {})
-    return any(math.isclose(float(line), float(leg["line"])) for line in lines)
+    return any(math.isclose(float(line), float(leg["line"]))
+               for name, e in entry.items() if player_name_key(name) == key
+               for line in (e.get("lines") or {}))
 
 
 def validate(report_path, odds_path, *, now=None) -> tuple[bool, list[str]]:

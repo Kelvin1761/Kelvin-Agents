@@ -181,11 +181,14 @@ def nb_median(mu: float, stat: str, cfg: dict | None = None) -> int:
     return lo
 
 
-def _games(season_log: dict) -> list[dict] | None:
-    """Usable games, newest first: not preseason, MIN > 0, every field finite and >= 0."""
+def _games(season_log: dict, stat: str | None = None) -> list[dict] | None:
+    """Usable games, newest first: not preseason, MIN > 0, every field finite and >= 0.
+
+    A None (unknown ESPN value) makes that game unusable, exactly like NaN; never 0.
+    """
     try:
         dates = list(season_log["dates"])
-        cols = {f: [float(v) for v in season_log[f]] for f in LOG_FIELDS}
+        cols = {f: [math.nan if v is None else float(v) for v in season_log[f]] for f in LOG_FIELDS}
         kinds = list(season_log.get("season_types") or [""] * len(dates))
         seasons = list(season_log.get("seasons") or [None] * len(dates))
         teams = list(season_log.get("teams") or [None] * len(dates))
@@ -194,12 +197,21 @@ def _games(season_log: dict) -> list[dict] | None:
     if (any(len(v) != len(dates) for v in (*cols.values(), kinds, seasons, teams))
             or dates != sorted(dates, reverse=True) or len(set(dates)) != len(dates)):
         return None
+    required = set(LOG_FIELDS) if stat is None else {"MIN", stat}
+    if stat == "PTS":
+        required.update(("FGA", "FG3A", "FG3M", "FGM", "FTA", "FTM"))
     return [{"date": dates[i], "season": seasons[i], "team": teams[i], **{f: cols[f][i] for f in cols}}
             for i in range(len(dates))
             if "pre" not in str(kinds[i]).lower() and cols["MIN"][i] > 0
-            and all(math.isfinite(cols[f][i]) and cols[f][i] >= 0 for f in cols)
-            and cols["FG3A"][i] <= cols["FGA"][i] and cols["FG3M"][i] <= cols["FGM"][i]
-            and cols["FGM"][i] <= cols["FGA"][i] and cols["FTM"][i] <= cols["FTA"][i]]
+            and all(math.isfinite(cols[f][i]) and cols[f][i] >= 0 for f in required)
+            and (stat != "FG3M" or all(
+                not (math.isfinite(cols[a][i]) and math.isfinite(cols[b][i]))
+                or cols[a][i] <= cols[b][i]
+                for a, b in (("FG3M", "FGM"), ("FG3A", "FGA"),
+                             ("FGM", "FGA"), ("FTM", "FTA"))))
+            and (stat not in (None, "PTS") or (
+                cols["FG3A"][i] <= cols["FGA"][i] and cols["FG3M"][i] <= cols["FGM"][i]
+                and cols["FGM"][i] <= cols["FGA"][i] and cols["FTM"][i] <= cols["FTA"][i]))]
 
 
 def season_mu(season_log: dict, stat: str, opponent: dict, season: str, team: str,
@@ -227,7 +239,7 @@ def season_fit(season_log: dict, stat: str, opponent: dict, season: str, team: s
         return None
     if not (math.isfinite(league) and league > 0 and all(math.isfinite(a) and a >= 0 for a in allowed)):
         return None
-    games = _games(season_log)
+    games = _games(season_log, stat)
     if games is None or len(games) < s["min_games"]:
         return None
     previous = [g["season"] != season for g in games]

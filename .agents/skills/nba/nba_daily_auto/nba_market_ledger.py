@@ -647,13 +647,21 @@ def record_sgm_prices(
     now: datetime | None = None,
     root: Path | None = None,
     post=None,
+    clock=None,
 ) -> dict:
     """Quote Sportsbet's SGM price for every combo rendered in ``snapshot``.
 
     Observation only: the combos are already chosen; a quote never changes
     them.  Every attempt is a row (ok or why not), so missing prices are
     visible instead of silently absent.
+
+    Three times per row: ``requested_at`` (before the request), ``captured_at`` (the clock
+    read again once the answer arrived) and ``recorded_at`` (when the rows are written).
+    ``post_tip``／``late_write`` come from the last two, so a quote that arrives after tip-off
+    is never a pre-tip price (it stays as a diagnostic row). ``clock`` is injectable for tests;
+    a fixed ``now`` keeps all three equal, as before.
     """
+    clock = clock or (lambda: now or datetime.now(timezone.utc))
     root = root or ledger_root()  # isolation check happens before any request
     if post is None:
         if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
@@ -662,6 +670,7 @@ def record_sgm_prices(
     snapshot = Path(snapshot)
     manifest = json.loads((snapshot / "manifest.json").read_text(encoding="utf-8"))
     rows: list[dict] = []
+    tips: list[datetime | None] = []
     counts: dict[str, int] = defaultdict(int)
     for odds_path in sorted(snapshot.glob("Sportsbet_Odds_*.json")):
         try:
@@ -678,7 +687,7 @@ def record_sgm_prices(
             continue
         tip, tip_source = _tip(tag, odds, event_starts)
         for combo in combos:
-            captured = now or datetime.now(timezone.utc)
+            requested = clock()
             body, status = sgm_price_request(odds, combo.get("legs") or [])
             price = quote_id = None
             http_status = None
@@ -691,13 +700,15 @@ def record_sgm_prices(
                     quoted = (payload or {}).get("price") if isinstance(payload, dict) else None
                     num = _float((quoted or {}).get("numerator"))
                     den = _float((quoted or {}).get("denominator"))
-                    if http_status == 200 and num is not None and den:
+                    if http_status == 200 and num is not None and den is not None and num > 0 and den > 0:
                         price = round(1 + num / den, 4)
                         quote_id = quoted.get("quoteId")
                         status = "ok"
                     else:
                         status = f"http_{http_status}"
+            captured = clock()      # when the answer arrived, not when it was asked for
             counts[status] += 1
+            tips.append(tip)
             rows.append({
                 "row_type": "sgm_price_obs", "schema": SCHEMA, "target_date": target_date,
                 "game_tag": tag, "snapshot_id": snapshot.name,
@@ -706,10 +717,15 @@ def record_sgm_prices(
                 "status": status, "http_status": http_status,
                 "sportsbet_sgm_price": price, "quote_id": quote_id,
                 "product_of_leg_prices": _float(combo.get("product_of_leg_prices")),
+                "requested_at": _iso(requested),
                 "captured_at": _iso(captured), "recorded_at": _iso(captured),
                 "tip_source": tip_source,
                 **_flags(tip, captured, captured),
             })
+    written = clock()
+    for row, tip in zip(rows, tips):
+        row["recorded_at"] = _iso(written)
+        row["late_write"] = _flags(tip, None, written)["late_write"]
     return {**dict(counts), "appended": append_rows(root, target_date, rows)}
 
 
@@ -1064,7 +1080,7 @@ def _choose_snapshot(rows: list[dict]) -> str | None:
 
 
 def _choose_view_snapshot(rows: list[dict], view: str = "latest") -> str | None:
-    """`latest`: the normal evaluation rule; `bet`: the latest pre-tip 21:00 publication."""
+    """`latest`: evaluation rule; `bet`: first pre-tip production publication."""
     if view == "latest":
         return _choose_snapshot(rows)
     if view != "bet":
@@ -1072,7 +1088,7 @@ def _choose_view_snapshot(rows: list[dict], view: str = "latest") -> str | None:
     eligible = [r for r in rows if _pre_tip(r) and r.get("snapshot_role") == BET_ROLE]
     if not eligible:
         return None
-    return max(eligible, key=lambda r: str(r.get("snapshot_created_at") or "")).get("snapshot_id")
+    return min(eligible, key=lambda r: (str(r.get("snapshot_created_at") or ""), str(r.get("snapshot_id") or ""))).get("snapshot_id")
 
 
 def probability_model_id(row: Mapping[str, Any]) -> str:
@@ -1125,10 +1141,11 @@ _EVAL_FIELDS = {
         'picked', 'probability_model_id', 'engine', 'price_at_model', 'tip_source', 'tip_off', 'recorded_at',
         'odds_captured_at', 'prop_training')) | frozenset(MODEL_VARIANTS),
     'settlement': _EVAL_LEG | frozenset(('y', 'outcome', 'minutes', 'settled_at', 'verify_status', 'results_sha256')),
+    'selection_obs': _EVAL_TIMING | frozenset(('snapshot_id', 'snapshot_role', 'snapshot_created_at', 'diagnostics', 'banker_formal')),
     'sgm_obs': _EVAL_TIMING | frozenset(('snapshot_id', 'snapshot_role', 'snapshot_created_at', 'legs', 'combo_id',
         'sportsbet_sgm_price', 'naive_joint_prob', 'adjusted_joint_prob', 'sim_joint_prob', 'sim_scaled_joint_prob',
         'product_of_leg_prices')),
-    'sgm_price_obs': _EVAL_TIMING | frozenset(('status', 'snapshot_id', 'combo_id', 'captured_at', 'sportsbet_sgm_price')),
+    'sgm_price_obs': _EVAL_TIMING | frozenset(('status', 'snapshot_id', 'combo_id', 'requested_at', 'captured_at', 'sportsbet_sgm_price')),
 }
 
 
@@ -1138,11 +1155,18 @@ def _evaluation_row(row: dict) -> dict:
     return {key: value for key, value in row.items() if key in fields}
 
 
-def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, sgm_quotes, outcomes, as_of):
+def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, sgm_quotes, outcomes, as_of,
+                    game_snapshots=None):
     """Join one day's observations before reading the next. Preserve file order and ties.
 
     All leg keys and exclusions include target_date. SGM prices use a snapshot id
     across days, so keep those grouped until the entire window has been read.
+
+    `picked` (and the SGM evaluation, through `game_snapshots`) comes from ONE snapshot per
+    game — the latest pre-tip published one over every model row of the game, the rule
+    nba_reliability.selection_health uses — so a leg dropped from a later snapshot can never
+    keep an old "picked" and no combo is assembled from two snapshots. Per-leg probabilities
+    still use each leg's own latest snapshot (unchanged single-leg research view).
     """
     import nba_prop_training
     rows = [_evaluation_row(row) for row in _iter_rows(root, day)]
@@ -1178,8 +1202,21 @@ def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, s
             sgms[(row.get("target_date"), row.get("game_tag"))].append(row)
         elif kind == "model_missing":
             counts["model_missing_snapshots"] += 1
-        elif kind == "sgm_price_obs" and row.get("status") == "ok" and _pre_tip(row):
+        elif (kind == "sgm_price_obs" and row.get("status") == "ok" and _pre_tip(row)
+              and _aware(row.get("requested_at")) is not None and _aware(row.get("captured_at")) is not None
+              and _aware(row.get("requested_at")) <= _aware(row.get("captured_at"))
+              and (_float(row.get("sportsbet_sgm_price")) or 0) > 1):
             sgm_quotes[(row.get("snapshot_id"), row.get("game_tag"), row.get("combo_id"))].append(row)
+
+    by_game: dict[tuple, list[dict]] = defaultdict(list)
+    for key, model_rows in models.items():
+        by_game[key[:2]].extend(model_rows)
+    for row in rows:
+        if row.get("row_type") == "selection_obs":
+            by_game[(row.get("target_date"), row.get("game_tag"))].append(row)
+    game_snapshot = {game: _choose_snapshot(game_rows) for game, game_rows in by_game.items()}
+    if game_snapshots is not None:
+        game_snapshots.update(game_snapshot)
 
     legs = []
     for key, model_rows in models.items():
@@ -1187,7 +1224,9 @@ def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, s
         if snapshot_id is None:
             counts["legs_without_pretip_model"] += 1
             continue
-        model = next(r for r in model_rows if r.get("snapshot_id") == snapshot_id)
+        model = next(r for r in model_rows if r.get("snapshot_id") == snapshot_id and _pre_tip(r))
+        official = game_snapshot.get(key[:2])
+        picked_row = next((r for r in model_rows if official is not None and r.get("snapshot_id") == official and _pre_tip(r)), None)
         pre_tip_prices = [r for r in prices.get(key, []) if _pre_tip(r)]
         observed = sorted((r for r in pre_tip_prices if r.get("price_source") != "ou_two_way"),
                           key=lambda r: r["captured_at"])
@@ -1205,7 +1244,7 @@ def _evaluation_day(root, day, *, include_preseason, counts, exclusions, sgms, s
             counts[f"legs_{settlement.get('outcome')}"] += 1
         devig_close = two_way[-1] if two_way else (close if close and close.get("complement_price") else None)
         legs.append({
-            "key": key, "market": key[3], "picked": bool(model.get("picked")), "y": y,
+            "key": key, "market": key[3], "picked": bool(picked_row and picked_row.get("picked")), "y": y,
             "snapshot_created_at": model.get("snapshot_created_at"),
             "outcome": settlement.get("outcome") if settlement else None,
             "minutes": settlement.get("minutes") if settlement else None,
@@ -1245,11 +1284,13 @@ def evaluate(
     counts = defaultdict(int)
     sgms, sgm_quotes = defaultdict(list), defaultdict(list)
     settled_by_leg, exclusions, legs, training = {}, set(), [], []
+    game_snapshots: dict[tuple, str | None] = {}
     as_of = datetime.now(timezone.utc)
     for day in _iter_dates(since, until, root):
         daily, evidence = _evaluation_day(
             root, day, include_preseason=include_preseason, counts=counts, exclusions=exclusions,
             sgms=sgms, sgm_quotes=sgm_quotes, outcomes=settled_by_leg, as_of=as_of,
+            game_snapshots=game_snapshots,
         )
         legs.extend(daily)
         training.append(evidence)
@@ -1306,11 +1347,15 @@ def evaluate(
 
     # SGMs: one chosen pre-tip snapshot per game.
     sgm_pairs = {"model_naive": [], "model_adjusted": [], "model_sim_joint": [], "model_sim_scaled": [],
-                 "product_of_legs_implied": [], "sportsbet_sgm_implied": []}
+                 "product_of_legs_implied": [], "sportsbet_sgm_implied": [], "sportsbet_sgm_bet_implied": []}
     sgm_counts = defaultdict(int)
     for (_day, _tag), combo_rows in sgms.items():
-        snapshot_id = _choose_snapshot(combo_rows)
-        for combo in (r for r in combo_rows if r.get("snapshot_id") == snapshot_id):
+        # The game's official snapshot (same as `picked`); it may hold zero combos — then
+        # nothing is evaluated, never an older snapshot's combo. Games without model rows
+        # keep the old per-combo choice.
+        snapshot_id = (game_snapshots[(_day, _tag)] if (_day, _tag) in game_snapshots
+                       else _choose_snapshot(combo_rows))
+        for combo in (r for r in combo_rows if r.get("snapshot_id") == snapshot_id and _pre_tip(r)):
             sgm_counts["combos"] += 1
             outcomes = []
             for leg in combo.get("legs") or []:
@@ -1325,9 +1370,11 @@ def evaluate(
             quotes = sorted(sgm_quotes.get((combo.get("snapshot_id"), combo.get("game_tag"),
                                             combo.get("combo_id")), []),
                             key=lambda r: r["captured_at"])
-            # Close = latest pre-tip quote of this exact combo.
-            sgm_price = combo.get("sportsbet_sgm_price") or (
-                quotes[-1]["sportsbet_sgm_price"] if quotes else None)
+            # Close = latest valid pre-tip quote of this exact combo; the price frozen at
+            # publication (bet price, ROI's input) only stands in when no later quote exists,
+            # and is also reported on its own (`sportsbet_sgm_bet_implied`).
+            bet_price = combo.get("sportsbet_sgm_price")
+            sgm_price = (quotes[-1]["sportsbet_sgm_price"] if quotes else None) or bet_price
             if sgm_price:
                 sgm_counts["settled_with_sportsbet_price"] += 1
             for name, value in (
@@ -1341,12 +1388,24 @@ def evaluate(
             ):
                 if value is not None:
                     sgm_pairs[name].append((value, realised))
+    # The bet view uses the production snapshot even when a later refresh cancels the combo.
+    for combo_rows in sgms.values():
+        bet_snapshot = _choose_view_snapshot(combo_rows, "bet")
+        if bet_snapshot is None:
+            continue
+        for combo in (r for r in combo_rows if r.get("snapshot_id") == bet_snapshot and _pre_tip(r)):
+            price = _float(combo.get("sportsbet_sgm_price"))
+            outcomes = [settled_by_leg.get((combo["target_date"], combo["game_tag"], leg.get("player"),
+                        leg.get("market"), _float(leg.get("line")), leg.get("side") or "over"))
+                        for leg in combo.get("legs") or []]
+            if price and price > 1 and outcomes and all(o is not None for o in outcomes):
+                sgm_pairs["sportsbet_sgm_bet_implied"].append((1.0 / price, int(all(outcomes))))
     sgm = {
         "counts": dict(sgm_counts),
         "sportsbet_sgm_price_status": (
             "sgm_price_obs rows: latest pre-tip public multi-pricer quote per combo "
-            "(vig-inclusive, one-sided; cannot be de-vigged); combos without a quote "
-            "fall back to product_of_legs_implied only"
+            "(vig-inclusive, one-sided; cannot be de-vigged); without a later quote the "
+            "published bet price stands in; sportsbet_sgm_bet_implied = published bet price only"
         ),
     }
     for name, pairs in sgm_pairs.items():

@@ -5,7 +5,7 @@ from itertools import combinations
 from math import prod
 import time
 
-from nba_engine.banker import c_selection_and_pool
+from nba_engine.banker import c_selection_and_pool, same_player_key
 from nba_engine.run import quote_payload
 from nba_sgm_quote import quote_combo
 
@@ -22,7 +22,7 @@ def pair_rows(odds, legs, *, target_date, game_tag, snapshot_id, model_commit,
     rows = []
     seen = set(seen)
     for pair in combinations(candidates[:5], 2):
-        if pair[0].player == pair[1].player:
+        if same_player_key(pair[0]) == same_player_key(pair[1]):
             continue
         payload = quote_payload(pair)
         from nba_sgm_quote import legs_identity

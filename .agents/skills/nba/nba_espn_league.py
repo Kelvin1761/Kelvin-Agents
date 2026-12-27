@@ -30,7 +30,9 @@ ESPN only for the days it has not seen.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -43,6 +45,8 @@ REGULAR_SEASON = 2
 POSTSEASON = 3
 SOURCE = "espn_box"
 POSSESSION_SCALE = 0.98
+_repair_retry_after = {}
+_REPAIR_RETRY_SECONDS = 300
 
 
 def cache_root() -> Path:
@@ -144,6 +148,27 @@ def parse_summary(payload: dict, day: date) -> dict | None:
             stats = dict(zip(names, athlete.get("stats") or []))
             if athlete.get("didNotPlay") or not stats.get("MIN"):
                 continue
+            # ESPN sometimes lists an inactive DNP with "--" minutes and zero stats.
+            # Skip only a fully identifiable zero placeholder; contradictory rows fail validation.
+            if athlete.get("active") is False and stats.get("MIN") == "--":
+                keys = ("PTS", "REB", "AST", "TO", "STL", "BLK", "OREB", "DREB", "PF")
+                try:
+                    if (all(float(stats[k]) == 0 for k in keys)
+                            and all(stats[k] == "0-0" for k in ("FG", "3PT", "FT"))):
+                        continue
+                except (KeyError, TypeError, ValueError):
+                    pass
+            # Every field consumed downstream must be present and numeric, including real zeroes.
+            try:
+                for key in ("MIN", "PTS", "REB", "AST", "TO", "STL", "BLK", "OREB", "DREB", "PF"):
+                    float(stats[key])
+                for key in ("FG", "3PT", "FT"):
+                    parts = str(stats[key]).split("-")
+                    if len(parts) != 2:
+                        return None
+                    float(parts[0]); float(parts[1])
+            except (KeyError, TypeError, ValueError):
+                return None
             line = {"MIN": _num(stats.get("MIN")), "PTS": _num(stats.get("PTS")),
                     "REB": _num(stats.get("REB")), "AST": _num(stats.get("AST")),
                     "TOV": _num(stats.get("TO")), "STL": _num(stats.get("STL")),
@@ -172,20 +197,75 @@ def parse_summary(payload: dict, day: date) -> dict | None:
     for abbr, totals in teams.items():
         totals["PTS"] = points[abbr]
         totals["MIN"] = float(team_minutes)
-    return {"date": day.isoformat(), "teams": teams, "players": players}
+    game = {"date": day.isoformat(), "teams": teams, "players": players}
+    return game if valid_game(game) else None
+
+
+MIN_PLAYERS = 5             # a real NBA side never finishes with fewer than five players on the floor
+MINUTES_TOLERANCE = 0.05    # whole-minute player lines sum to within a few minutes of 5 x game length
+
+
+def valid_game(game) -> bool:
+    """A complete final box score: each side has >= 5 player lines with an ESPN id and minutes,
+    those minutes add up to the side's game minutes, and FGA／REB／PTS totals are not zero.
+
+    An ESPN summary with a score but no athletes (``athletes: []``) used to pass as a game with
+    no players and zero rebounds: every regular looked absent and the opponent allowed 0 REB.
+    """
+    try:
+        teams, players = game["teams"], game["players"]
+        if not isinstance(teams, dict) or len(teams) != 2 or not isinstance(players, list):
+            return False
+        for abbr, totals in teams.items():
+            lines = [p for p in players if p.get("team") == abbr and p.get("espn_id")]
+            active = [p for p in lines if float(p["MIN"]) > 0]
+            team_minutes = float(totals["MIN"])
+            for key in ("AST", "FG3M", "FGA", "REB"):
+                if any(key not in p for p in lines):
+                    return False
+                if abs(sum(float(p[key]) for p in lines) - float(totals[key])) > 0.01:
+                    return False
+            if len(active) < MIN_PLAYERS or team_minutes <= 0:
+                return False
+            if abs(sum(float(p["MIN"]) for p in active) - team_minutes) > MINUTES_TOLERANCE * team_minutes:
+                return False
+            if min(float(totals["FGA"]), float(totals["REB"]), float(totals["PTS"])) <= 0:
+                return False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+    return True
 
 
 def _game(event_id: str, day: date, get=None) -> dict | None:
     path = cache_root() / "games" / f"{event_id}.json"
     cached = _read(path)
-    if cached is not None:
+    if cached is not None and valid_game(cached):
         return cached
+    if time.monotonic() < _repair_retry_after.get(path, 0):
+        return None
+    # A cached game that fails validation (written before the check existed) is re-read, never used.
     # One request per game, ever: the raw summary is cached by
     # nba_espn_lineups.fetch_summary, which also builds the lineups from it.
     import nba_espn_lineups
-    game = parse_summary(nba_espn_lineups.fetch_summary(event_id, day, get=get), day)
+    import requests
+    repairing = cached is not None
+    try:
+        game = parse_summary(nba_espn_lineups.fetch_summary(event_id, day, get=get), day)
+        if game is None and get is None:
+            repairing = True
+            game = parse_summary(nba_espn_lineups.fetch_summary(event_id, day, refresh=True), day)
+    except (OSError, requests.RequestException) as exc:
+        if not repairing:
+            raise
+        logging.getLogger(__name__).warning('ESPN game %s repair failed: %s', event_id, exc)
+        _repair_retry_after[path] = time.monotonic() + _REPAIR_RETRY_SECONDS
+        return None
     if game is not None:
+        _repair_retry_after.pop(path, None)
         _write(path, game)
+    else:
+        logging.getLogger(__name__).warning('ESPN game %s remains incomplete; retry later', event_id)
+        _repair_retry_after[path] = time.monotonic() + _REPAIR_RETRY_SECONDS
     return game
 
 
