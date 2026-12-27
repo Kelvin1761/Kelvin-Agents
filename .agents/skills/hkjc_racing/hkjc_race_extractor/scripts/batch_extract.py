@@ -536,9 +536,9 @@ def extract_trackwork_meeting(base_url, races, output_dir, date_prefix):
             'md_ok': _trackwork_file_ok(output_dir, r, "md", 50),
         }
     total_ok = sum(1 for v in results['races'].values() if v['json_ok'] and v['md_ok'])
-    results['ok'] = total_ok > 0
     if result is not None and result.returncode != 0 and not results['error']:
-        results['error'] = result.stderr[:200]
+        results['error'] = result.stderr[:200] or f'Extractor exited {result.returncode}'
+    results['ok'] = total_ok > 0
     return results
 
 
@@ -668,9 +668,11 @@ def main():
     if tw_results['ok']:
         print(f"   ✅ 晨操: {tw_ok_count}/{len(races)} races")
     else:
-        print(f"   ⚠️ 晨操: {tw_ok_count}/{len(races)} races (下游將使用 fallback)")
+        print(f"   ⚠️ 晨操: {tw_ok_count}/{len(races)} races 有檔案（刷新失敗或資料不足）")
         if tw_results['error']:
             print(f"      {tw_results['error']}")
+    if tw_results['ok'] and tw_results['error']:
+        print(f"   ⚠️ 晨操刷新失敗，以上為現有檔案：{tw_results['error']}")
     print()
 
     update_barrier_trials()
@@ -699,7 +701,9 @@ def main():
         # PDF 唔再阻塞，但一定要印出嚟 —— 靜靜 fallback 等於冇人知。
         print(f"   ⚠️ Starter PDF: {pdf_state} —— {pdf_err or '冇記錄原因'}"
               f"（唔阻塞；海外往績改用 fsc 後備）")
-    if tw_results['ok']:
+    if tw_results['error']:
+        print(f"   ⚠️ 晨操 Trackwork: {tw_ok_count}/{len(races)} races 有現有檔案；刷新失敗：{tw_results['error']}")
+    elif tw_results['ok']:
         print(f"   ✅ 晨操 Trackwork: {tw_ok_count}/{len(races)} races")
     else:
         print(f"   ⚠️ 晨操 Trackwork: {tw_ok_count}/{len(races)} races (fallback)")

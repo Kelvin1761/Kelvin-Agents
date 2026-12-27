@@ -89,3 +89,11 @@ def test_old_hard_gate_readiness_still_says_it_blocked(tmp_path):
         tmp_path, starter_pdf_ready=False, starter_pdf_state="missing"))
     assert digest.splitlines()[0].endswith("PDF ❌")
     assert "卡住成個場次" in digest
+
+
+def test_trackwork_refresh_failure_warns_with_existing_files(tmp_path):
+    digest = readiness_digest(_write(tmp_path, trackwork_error="disk write failed"))
+    assert "晨操 10/10" in digest
+    assert "晨操刷新失敗" in digest
+    assert "現有檔案" in digest
+    assert "disk write failed" in digest

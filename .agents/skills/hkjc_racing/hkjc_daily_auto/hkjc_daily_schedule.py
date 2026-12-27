@@ -1435,6 +1435,9 @@ def readiness_digest(meeting_dir: Path) -> str:
         if reason:
             head += f"：{reason[:120]}"
         lines.append(head)
+    if data.get("trackwork_error"):
+        reason = " ".join(str(data["trackwork_error"]).split())[:120]
+        lines.append(f"⚠️ 晨操刷新失敗；上面數字為現有檔案：{reason}")
     if not data.get("trackwork_ready") and (data.get("expected_races") or 0):
         # 講明佢唔阻塞，唔好令人以為要處理。
         lines.append("（晨操 0 —— 唔喺發佈閘條件內，唔會阻住上板）")
