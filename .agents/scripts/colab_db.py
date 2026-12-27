@@ -100,6 +100,12 @@ def _update(control, path, rebuild=False):
         row['source_missing'] = True
         row['output_exists'] = output_exists(row.get('outputs'))
     queue = control / 'colab_queue'
+    judge_refs = {}
+    for state_path in sorted((queue / 'judges').glob('*/state.json')):
+        state = read(state_path)
+        if isinstance(state, dict):
+            for ref in re.findall(r'\{result:([^{}]+)\}', ' '.join(state.get('args', []))):
+                judge_refs.setdefault(ref, state_path)
     next_data = read(control / 'learning/colab_next_steps.json') or {}
     items = next_data.get('items', []) if isinstance(next_data, dict) else []
     if not isinstance(items, list): items = []
@@ -135,6 +141,7 @@ def _update(control, path, rebuild=False):
             old = previous.get(ident, {})
             try:
                 judge_path = queue / 'judges' / ident / 'state.json'
+                if not judge_path.exists(): judge_path = judge_refs.get(ident, judge_path)
                 judge = read(judge_path) if judge_path.exists() else old.get('judge', {})
                 if not isinstance(judge, dict): judge = old.get('judge') or {}
                 text_path = judge_path.parent / 'output.txt'

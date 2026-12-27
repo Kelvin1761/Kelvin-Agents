@@ -326,3 +326,16 @@ def test_review_same_id_sensitive_judgement_filtered(tmp_path):
     spec = importlib.util.spec_from_file_location('board_sensitive', script); board = importlib.util.module_from_spec(spec); spec.loader.exec_module(board)
     text = json.dumps([board.colab_next_steps(tmp_path), db.export(path)])
     assert '/Users/private' not in text and 'b'*64 not in text
+
+
+def test_shared_judge_covers_all_jobs(tmp_path):
+    q = tmp_path / 'colab_queue'
+    (q / 'done').mkdir(parents=True)
+    for ident in ('a', 'b'):
+        (q / 'done' / f'{ident}.json').write_text(json.dumps({'id': ident, 'args': {}}))
+    state = q / 'judges/b/state.json'
+    state.parent.mkdir(parents=True)
+    state.write_text(json.dumps({'status': 'judged', 'args': ['{result:a}', '{result:b}']}))
+    target = tmp_path / 'index.db'
+    db.update(tmp_path, target)
+    assert {r['followup'] for r in db.rows(target)} == {'已判'}
