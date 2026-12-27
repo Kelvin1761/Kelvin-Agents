@@ -1515,8 +1515,41 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         return
     try:
         picks = featured_card.snapshot_picks(snapshot)
-        result = notify_once(f"featured-card:{target_date}:{snapshot.name}",
-                             featured_card.card(target_date, picks), audience="content")
+        def content_digest(rows: list[dict]) -> str:
+            identity = sorted((p["game_tag"], p["player"], p["market"], p["side"], float(p["ou_line"]))
+                              for p in rows)
+            return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+        digest = content_digest(picks)
+        prefix = f"featured-card:{target_date}:content:"
+        state = _read_json(NOTIFICATION_STATE, {})
+        versions = []
+        if isinstance(state, dict):
+            for key in state:
+                if key.startswith(prefix):
+                    version, sep, previous_digest = key[len(prefix):].partition(":")
+                    if sep and version.isdigit():
+                        versions.append((int(version), previous_digest))
+        latest = max(versions, default=(0, ""))
+        legacy_prefix = f"featured-card:{target_date}:"
+        legacy = [(value.get("sent_at", ""), key) for key, value in state.items()
+                  if key.startswith(legacy_prefix) and not key.startswith(prefix)
+                  and isinstance(value, dict)] if isinstance(state, dict) else []
+        if not latest[0] and legacy:
+            legacy_key = max(legacy)[1]
+            legacy_snapshot = snapshot.parent / legacy_key[len(legacy_prefix):]
+            if not legacy_snapshot.is_dir():
+                raise ValueError("previous featured snapshot unavailable")
+            previous_digest = content_digest(featured_card.snapshot_picks(legacy_snapshot))
+            if previous_digest == digest:
+                log.step("telegram_featured_card", "duplicate_skipped", picks=len(picks))
+                return
+            latest = (0, previous_digest)
+        version = latest[0] if latest[1] == digest else latest[0] + 1
+        message = featured_card.card(target_date, picks)
+        if latest[1] and latest[1] != digest:
+            message = "🔄 更新｜" + message
+        result = notify_once(f"{prefix}{version}:{digest}", message, audience="content")
         log.step("telegram_featured_card", str(result.get("status") or "unknown"), picks=len(picks))
     except Exception as exc:  # noqa: BLE001
         log.step("telegram_featured_card", "failed", error=f"{type(exc).__name__}: {exc}")

@@ -56,3 +56,85 @@ def test_postgame_says_when_sportsbet_pulled_the_market():
     text = fc.postgame_lines("2026-11-17", records)
     assert text.startswith("⭐ 大細盤精選（紙上盤）：1 注｜中 0｜未中 0｜作廢 1")
     assert "Sportsbet 收咗盤，作廢不計" in text
+
+
+def test_featured_notification_follows_content_not_snapshot(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+
+    monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
+    sent = []
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
+    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot: picks[:])
+    class Log:
+        def step(self, *args, **kwargs): pass
+    def run(name, day='2026-12-27'):
+        schedule._send_featured_card(day, tmp_path / name, Log())
+    run('one')
+    picks[0]['price'] = 2.1
+    picks[0]['p_model'] = .7
+    run('two')
+    assert len(sent) == 1
+    picks[0]['ou_line'] = 25.5
+    run('three')
+    assert len(sent) == 2 and '更新' in sent[-1].splitlines()[0]
+    picks[0]['ou_line'] = 24.5
+    run('four')
+    assert len(sent) == 3 and '更新' in sent[-1].splitlines()[0]
+    run('five', '2026-12-28')
+    assert len(sent) == 4 and '更新' not in sent[-1].splitlines()[0]
+    picks[0]['side'] = 'over'
+    run('six')
+    assert len(sent) == 5 and '更新' in sent[-1].splitlines()[0]
+    picks.append({**_pick('B', .1), 'game_tag': 'CHI_NYK'})
+    run('seven')
+    assert len(sent) == 6
+    picks.reverse()
+    run('eight')
+    assert len(sent) == 6
+    picks.pop()
+    run('nine')
+    assert len(sent) == 7
+
+
+def test_featured_notification_failure_retry_and_empty_update(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
+    calls = []
+    def send(text, **kwargs):
+        calls.append(text)
+        return {'ok': len(calls) != 1, 'status': 'sent' if len(calls) != 1 else 'failed'}
+    monkeypatch.setattr(schedule, 'send_message', send)
+    picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
+    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot: picks[:])
+    class Log:
+        def step(self, *args, **kwargs): pass
+    def run(): schedule._send_featured_card('2026-12-27', tmp_path, Log())
+    run()
+    assert not schedule.NOTIFICATION_STATE.exists()
+    run()
+    run()
+    assert len(calls) == 2
+    picks.clear()
+    run()
+    assert len(calls) == 3 and '更新' in calls[-1].splitlines()[0]
+    run()
+    assert len(calls) == 3
+
+
+def test_featured_legacy_receipt_uses_original_snapshot(tmp_path, monkeypatch):
+    import nba_daily_schedule as schedule
+    monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
+    schedule.NOTIFICATION_STATE.write_text(json.dumps({'featured-card:2026-12-27:old': {'sent_at': '2026-12-27T21:00:00'}}))
+    old = tmp_path / 'old'
+    old.mkdir()
+    (old / 'Game_BOS_LAL_Full_Analysis.md.market_legs.json').write_text(json.dumps({'featured': [_pick('A', .1)]}))
+    sent = []
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
+    original = fc.snapshot_picks
+    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda path: picks if path.name != 'old' else original(path))
+    class Log:
+        def step(self, *args, **kwargs): pass
+    schedule._send_featured_card('2026-12-27', tmp_path / 'new', Log())
+    assert not sent
