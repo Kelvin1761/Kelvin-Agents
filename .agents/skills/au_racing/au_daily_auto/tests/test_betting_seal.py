@@ -48,6 +48,16 @@ def results(order: list[int], extra: str = "", race: int = 1) -> str:
     return f"## Race {race}\n" + "\n".join(lines) + "\n" + extra
 
 
+def syd(hh: int, mm: int = 0, ss: int = 0):
+    """DAY 當日悉尼時間（有時區）。唔用真「今日」：時鐘一律經 B._now 換走。"""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.fromisoformat(DAY).replace(hour=hh, minute=mm, second=ss, tzinfo=ZoneInfo("Australia/Sydney"))
+
+
+SEAL_CLOCK = syd(10, 5, 30)                  # 早更封存嗰刻：快照（10:05）之後、開跑之前
+
+
 def meeting(root: Path, venue: str = "Randwick", *, analysed: bool = True, races: int = 1) -> Path:
     folder = root / f"{DAY} {venue} Race 1-{races}"
     folder.mkdir()
@@ -58,6 +68,9 @@ def meeting(root: Path, venue: str = "Randwick", *, analysed: bool = True, races
             "".join(f"{i}. Horse {i} ({i})\n" for i in range(1, 10)), encoding="utf-8")
         write_odds(folder, PRICES, race=race)
     (folder / "Odds.json").write_text('{"snapshots": []}')
+    # I398：冇開跑時間唔准封，所以每個場次都要有時間表（同 sportsbet_race_times 一樣用 epoch）
+    (folder / "Race_Start_Times.json").write_text(json.dumps({"races": {
+        str(race): int(syd(12, race).timestamp()) for race in range(1, races + 1)}}))
     return folder
 
 
@@ -68,6 +81,9 @@ class SealTestCase(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(B, "SEALED_SINCE", DAY)
         patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(B, "_now", return_value=SEAL_CLOCK)
+        self.clock = patcher.start()
         self.addCleanup(patcher.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
@@ -276,6 +292,74 @@ class IssueTests(SealTestCase):
         self.assertTrue(problems)
         (folder / "Race_Start_Times.json").write_text(json.dumps({"races": {"1": f"{DAY}T10:06:00+11:00"}}))
         self.assertIn("Alpha", self.issue())
+
+    def _not_sealed(self, folder: Path, problems: list[str], why: str) -> None:
+        self.assertFalse((folder / B.SLIP_NAME).exists())
+        self.assertFalse((folder / B.SLIP_ATTEMPT).exists())      # 未試封：之後核實到仲可以再封
+        self.assertTrue(any(why in p for p in problems), problems)
+
+    def test_race_already_started_at_first_seal_is_not_sealed(self):
+        """I398：價表喺開跑前攞，但封存嗰刻已經開跑 = 唔係賽前注單（12-06 模擬 21 注有 14 注係咁）。"""
+        folder = meeting(self.root)                                # R1 12:01 開跑；快照 10:05
+        self.clock.return_value = syd(12, 30)
+        problems = []
+        self.assertIsNone(self.issue(problems))
+        self._not_sealed(folder, problems, "封存時已經開跑")
+
+    def test_started_race_does_not_block_unstarted_races(self):
+        folder = meeting(self.root, races=2)                      # R1 12:01、R2 12:02
+        self.clock.return_value = syd(12, 1, 30)
+        problems = []
+        text = self.issue(problems)
+        self.assertNotIn("R1 ①", text)
+        self.assertIn("R2 ①", text)
+        self.assertTrue(any("R1" in p and "封存時已經開跑" in p for p in problems))
+        sealed = B._seal_api().load(folder / B.SLIP_NAME)["races"]
+        self.assertEqual(sealed[0]["bets"], [])
+        self.assertEqual(sealed[1]["bets"], [[4, "Alpha", 2.5], [7, "Bravo", 3.5]])
+
+    def test_missing_or_timezone_less_start_is_unverified(self):
+        for name, races in (("冇呢場", {}), ("冇時區", {"1": f"{DAY}T12:00:00"}),
+                            ("唔係時間", {"1": True})):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(wongchoi_paths, "AU_RACING", Path(tmp)):
+                    folder = meeting(Path(tmp))
+                    (folder / "Race_Start_Times.json").write_text(json.dumps({"races": races}))
+                    problems = []
+                    self.assertIsNone(self.issue(problems))
+                    self._not_sealed(folder, problems, "未能核實係賽前")
+
+    def test_unreadable_timetable_is_loud_and_retried_later(self):
+        for broken in ("missing", "corrupt", "not_object"):
+            with self.subTest(broken), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(wongchoi_paths, "AU_RACING", Path(tmp)):
+                    folder = meeting(Path(tmp))
+                    table = folder / "Race_Start_Times.json"
+                    good = table.read_text()
+                    if broken == "missing":
+                        table.unlink()
+                    else:
+                        table.write_text("{" if broken == "corrupt" else "[]")
+                    problems = []
+                    self.assertIsNone(self.issue(problems))
+                    self._not_sealed(folder, problems, "開跑時間未核實")
+                    table.write_text(good)
+                    self.assertIn("R1 ①#4 Alpha @2.5", self.issue())
+
+    def test_existing_seal_is_reused_and_settled_unchanged_after_jump(self):
+        """已封存嘅單唔再重核：開跑後、時間表冇咗都照封存內容出文字同結算，數字唔變。"""
+        folder = meeting(self.root)
+        first = self.issue()
+        before = (folder / B.SLIP_NAME).read_bytes()
+        (folder / "Race_Start_Times.json").unlink()
+        self.clock.return_value = syd(18)
+        problems = []
+        self.assertEqual(self.issue(problems), first)
+        self.assertEqual(problems, [])
+        self.assertEqual((folder / B.SLIP_NAME).read_bytes(), before)
+        (folder / "Race_Results_Reflector.md").write_text(results(FULL), encoding="utf-8")
+        data = B.settle_data(DAY)
+        self.assertEqual((data["stake"], data["ret"], data["hits"], data["pending"]), (2.0, 2.5, 1, []))
 
     def test_broken_seal_file_is_loud_and_leaves_the_day_pending(self):
         folder = meeting(self.root)
@@ -825,6 +909,7 @@ class SchedulePushTests(unittest.TestCase):
         fake_notify.push.return_value = ["telegram: ok"]
         with mock.patch.dict(sys.modules, {"au_betting": fake_bet, "au_notify": fake_notify}):
             S.push_betting(runlog, DAY, mode, **kw)
+        self.sent = fake_notify.push.call_args_list
         return calls, runlog
 
     def test_only_actual_sydney_day_without_override_can_seal(self):
@@ -844,9 +929,14 @@ class SchedulePushTests(unittest.TestCase):
         calls, runlog = self._push("update", seal=True)
         self.assertEqual(calls, [("last", {"seal": True, "problems": ["X：封存失敗"]})])
         runlog.warn.assert_called_once()
-        calls, runlog = self._push("update")                  # 冇 seal（例如 --skip-deploy）：照舊唔封
-        self.assertEqual(calls, [("last", {})])
-        runlog.warn.assert_not_called()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_unsealed_update_is_never_sent_as_a_slip(self):
+        """I398：非當日正式早更（--today 重播、--skip-deploy）冇封存，唔准發未封存紙上單。"""
+        calls, runlog = self._push("update")
+        self.assertEqual(calls, [])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(runlog.step.call_args[0][:2], ("betting-push", "skipped"))
 
     def test_pending_warning_counts_issues_not_bets(self):
         import au_daily_schedule as S

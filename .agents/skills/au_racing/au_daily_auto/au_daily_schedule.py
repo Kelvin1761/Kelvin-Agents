@@ -7198,6 +7198,7 @@ def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False) -> 
 
     `seal=True` 只由早更正式出單傳入（AU-2）：逐場次第一次出單就封存注單，同日再出照封存版；
     `--no-notify`／預覽唔會行到呢度，所以唔會封。封存出錯會 warn，該場唔出單。
+    `update` 冇 `seal` = 唔係當日正式早更，唔發（I398）。
 
     ⚠️ 實測 7 日 487 注：贏注 ≥2 ROI −23.3%、位注 ≥1.5 −12.1%，最好嗰個變體
     （位注 ≥1.5 剔走飛起 >25%）都係 −8.3%。差距係抽水。所以每條訊息都會帶住
@@ -7218,13 +7219,17 @@ def push_betting(runlog: RunLog, day: str, mode: str, *, seal: bool = False) -> 
             if mode == "list" else set()
         )
         problems: list[str] = []
+        if mode == "update" and not seal:
+            # I398：非當日正式早更（--today 重播、--skip-deploy…）冇封存，唔准當正式注單發出去
+            runlog.step("betting-push", "skipped", mode=mode, day=day,
+                        detail="唔係當日正式早更，冇封存，唔發注單")
+            return
         if mode == "list" and excluded:
             text = au_betting.bet_list(day, "first", exclude_meetings=excluded)
-        elif mode == "update" and seal:
+        elif mode == "update":
             text = au_betting.bet_list(day, "last", seal=True, problems=problems)
         else:
-            text = ({"list": lambda d: au_betting.bet_list(d, "first"),
-                     "update": lambda d: au_betting.bet_list(d, "last")}[mode])(day)
+            text = {"list": lambda d: au_betting.bet_list(d, "first")}[mode](day)
         for problem in problems:
             runlog.warn(f"AU 注單封存：{problem}")
         if not text:

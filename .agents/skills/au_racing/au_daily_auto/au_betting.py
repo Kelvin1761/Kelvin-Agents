@@ -270,19 +270,31 @@ def _racecard(folder: Path, race_no: int) -> tuple[list[int] | None, set[int]]:
     return sorted(starters) or None, scratched
 
 
-def _timetable(folder: Path) -> dict:
+def _timetable(folder: Path, *, strict: bool = False) -> dict:
+    """`strict`（封存用）：讀唔到／格式唔啱就拋錯 —— 開跑時間未核實唔准當冇事照封（I398）。"""
     try:
         data = json.loads((folder / "Race_Start_Times.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise ValueError(f"時間表讀唔到，開跑時間未核實（{type(exc).__name__}: {exc}）") from exc
         return {}
+    if strict and not isinstance(data, dict):
+        raise ValueError("時間表格式唔啱，開跑時間未核實")
     return data if isinstance(data, dict) else {}
+
+
+def _now():
+    """而家（悉尼，有時區）。第一次封存用嚟判斷開咗跑未；測試會換走。"""
+    from datetime import datetime  # noqa: PLC0415
+    from zoneinfo import ZoneInfo  # noqa: PLC0415
+    return datetime.now(ZoneInfo("Australia/Sydney"))
 
 
 def meeting_slip(folder: Path, which: str = "first", *, strict: bool = False) -> dict:
     """一個場次嘅注單。出單文字同封存都由呢一份砌，唔准各自再揀一次。"""
     import au_reflect_notify as _R  # noqa: PLC0415
     rows, whens, tags = meeting_bets(folder, which, strict=True) if strict else meeting_bets(folder, which)
-    starts = _timetable(folder).get("races") or {}
+    starts = _timetable(folder, strict=strict).get("races") or {}
     races = []
     for r in rows:
         field, _gone = _racecard(folder, r["race"])
@@ -323,22 +335,32 @@ def _official_slip(folder: Path, which: str, problems: list[str]) -> dict | None
             return None
         from datetime import datetime
         from zoneinfo import ZoneInfo
+        # I398：第一次封存一定要證明「封存嗰刻未開跑、價表喺開跑前攞」。開跑時間冇、讀唔到、
+        # 時區不明一律當未核實，唔准封做賽前注單（2026-12-06 模擬 21 注有 14 注封存時已過開跑）。
+        now = _now()
         for race in slip["races"]:
-            if not (race["bets"] or race["watch"]) or not race["start"]:
+            if not (race["bets"] or race["watch"]):
                 continue
             try:
                 start = race["start"]
-                start = (datetime.fromtimestamp(start, ZoneInfo("Australia/Sydney"))
-                         if isinstance(start, (int, float)) else datetime.fromisoformat(start))
+                if isinstance(start, (int, float)):
+                    start = datetime.fromtimestamp(start, ZoneInfo("Australia/Sydney"))
+                elif isinstance(start, str):
+                    start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                    if start.utcoffset() is None:
+                        raise ValueError("開跑時間冇時區")
+                else:
+                    raise ValueError("開跑時間讀唔到")
+                # 快照 key 一律係本機（悉尼）時間，冇時區照舊當悉尼
                 captured = datetime.fromisoformat(race["captured"].split("|")[0])
-                if start.tzinfo is None:
-                    start = start.replace(tzinfo=ZoneInfo("Australia/Sydney"))
                 if captured.tzinfo is None:
                     captured = captured.replace(tzinfo=ZoneInfo("Australia/Sydney"))
                 if captured >= start:
                     raise ValueError("價表喺開跑時或之後取得")
+                if now >= start:
+                    raise ValueError("封存時已經開跑")
             except (ValueError, TypeError, OverflowError, OSError) as exc:
-                problems.append(f"{folder.name}：R{race['race']} 價表時間無效（{exc}），呢場唔出單")
+                problems.append(f"{folder.name}：R{race['race']} 未能核實係賽前（{exc}），呢場唔出注")
                 race["bets"] = []
                 race["watch"] = []
                 race["picks"] = []
