@@ -688,3 +688,17 @@ def test_interim_reject_does_not_stop_nonterminal_arm(tmp_path, monkeypatch, con
     board = json.loads((tmp_path / 'board' / 'tennis.json').read_text())['tests']
     row = next(r for r in board if r['key'] == 'shadow_max_disagree20')
     assert row['count'] == 250 and row['roi'] == perf['roi']
+
+
+def test_rescheduled_match_does_not_consume_new_day_slots(conn):
+    old = [cand(1, 1, .19)]
+    F.record(conn, '2026-11-07', '21:00', NOW, pool=old)
+    S.record(conn, '2026-11-07', '21:00', NOW, candidates=old)
+    pool = [cand(100, 1, .19)] + [cand(i, i, .1) for i in range(2, 12)]
+    live = F.record(conn, '2026-11-08', '21:00', NOW, pool=pool)
+    shadow = S.record(conn, '2026-11-08', '21:00', NOW, candidates=pool)['cap3']
+    assert len(live) == len(shadow) == 10
+    assert [r['rank'] for r in live] == list(range(1, 11))
+    assert [r['rank'] for r in shadow] == list(range(1, 11))
+    assert F.record(conn, '2026-11-08', '23:00', NOW, pool=pool) == []
+    assert S.record(conn, '2026-11-08', '23:00', NOW, candidates=pool)['cap3'] == []

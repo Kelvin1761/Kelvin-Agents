@@ -343,13 +343,21 @@ def candidates(conn, match_date: str, now: datetime, *, pending_only: bool = Tru
             continue
         if start is None or priced is None or not (priced < start) or now >= start:
             continue
-        if (fixture_status != "ACTIVE" if pending_only else fixture_status == "DISPUTED") or r["source_provider"] == "mock":
+        if fixture_status != "ACTIVE" or r["source_provider"] == "mock":
             continue
-        if pending_only and has_captures:
-            cap = conn.execute("""SELECT * FROM market_captures WHERE match_id=?
+        if has_captures:
+            caps = conn.execute("""SELECT * FROM market_captures WHERE match_id=?
                 AND source_provider IN ('sportsbet','sportsbet_scrape')
-                AND target_table='market_odds_snapshots' ORDER BY id DESC LIMIT 1""", (r["match_id"],)).fetchone()
+                AND target_table='market_odds_snapshots' ORDER BY id DESC""", (r["match_id"],)).fetchall()
+            cap = next((c for c in caps if _utc(c["captured_at"]) is not None
+                          and _utc(c["captured_at"]) <= now), None)
             if cap and not cap["listed"]:
+                continue
+            from tennis_wc.select.visible_price import visible_price
+            quote = visible_price(conn, {"match_id": r["match_id"],
+                "feed_market_name": r["feed_market_name"], "feed_selection_name": r["feed_selection_name"],
+                "featured_at": _iso(priced)}, as_of=now)
+            if quote["status"] == "withdrawn":
                 continue
         if family_for_market(r["market_key"] or "") not in FAMILIES:
             continue
@@ -437,12 +445,13 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
     existing = conn.execute(
         "SELECT match_id, rank FROM featured_picks WHERE match_date = ?", (match_date,)
     ).fetchall()
-    taken = {int(r["match_id"]) for r in existing}
+    taken = {int(r[0]) for r in conn.execute("SELECT match_id FROM featured_picks")}
+    used_props = {int(r[0]) for r in conn.execute("SELECT prop_id FROM featured_picks")}
     next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
     pool = live_candidates(conn, match_date, now) if pool is None else pool
     if max20_active():
         pool = [c for c in pool if c.edge <= MAX_DISAGREEMENT]
-    picks = choose(pool, taken, MAX_PER_DAY - len(existing))
+    picks = choose([c for c in pool if c.prop_id not in used_props], taken, MAX_PER_DAY - len(existing))
     added = []
     for offset, c in enumerate(picks):
         row = {

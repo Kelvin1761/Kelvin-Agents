@@ -707,8 +707,49 @@ def test_inactive_or_delisted_fixture_cannot_create_new_pick(monkeypatch):
     _seed(c, day, True)
     c.execute("UPDATE matches SET fixture_status='ACTIVE'")
     assert len(featured.candidates(c, day, _now(day))) == 1
-    record_market_capture(c, 1, {'event_id': '1', 'listed': False}, 'sportsbet', 1, day, 'market_odds_snapshots')
+    record_market_capture(c, 1, {'event_id': '1', 'listed': False}, 'sportsbet', 1, day+'T01:30:00Z', 'market_odds_snapshots')
     assert featured.candidates(c, day, _now(day)) == []
     c.execute("DELETE FROM market_captures")
     c.execute("UPDATE matches SET fixture_status='NOT_LISTED'")
     assert featured.candidates(c, day, _now(day)) == []
+
+
+def test_replay_uses_active_and_capture_at_decision_time(monkeypatch):
+    from tennis_wc.store.markets import record_market_capture
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    c = _db(); day = '2026-12-02'; _seed(c, day, True)
+    c.execute('CREATE TABLE fixture_observations (match_id INT, fixture_json TEXT, observed_at TEXT)')
+    c.execute('INSERT INTO fixture_observations VALUES (1, ?, ?)',
+              (json.dumps({'start_time_utc': day+'T10:00:00Z', 'fixture_status': 'ACTIVE'}), day+'T01:00:00Z'))
+    record_market_capture(c, 1, {'event_id':'1', 'listed':False}, 'sportsbet', 1, day+'T01:30:00Z', 'market_odds_snapshots')
+    assert featured.candidates(c, day, _now(day), pending_only=False) == []
+    c.execute("UPDATE market_captures SET captured_at=?", (day+'T02:00:01Z',))
+    assert len(featured.candidates(c, day, _now(day), pending_only=False)) == 1
+    c.execute("UPDATE market_captures SET captured_at=?", (day+'T02:00:00Z',))
+    assert featured.candidates(c, day, _now(day), pending_only=False) == []
+    c.execute('DELETE FROM market_captures')
+    for status in ('NOT_LISTED', 'SUPERSEDED'):
+        c.execute('UPDATE matches SET fixture_status=?', (status,))
+        assert featured.candidates(c, day, _now(day), pending_only=False) == []
+
+
+def test_withdrawn_individual_market_excluded_from_live_and_shadow(monkeypatch):
+    from tennis_wc.store.markets import record_market_capture
+    monkeypatch.setattr(featured, 'meets_formal_profile', lambda *a, **k: True)
+    monkeypatch.setattr('tennis_wc.pricing.families.family_for_market', lambda *a, **k: 'first_set_winner')
+    c = _db(); day = '2026-12-02'; _seed(c, day, True)
+    c.execute("UPDATE prop_tracker SET feed_market_name='First Set Winner', feed_selection_name='A'")
+    c.executescript('''CREATE TABLE market_odds_snapshots (match_id INT, raw_response_id INT, source_provider TEXT, bookmaker TEXT, market_name TEXT, selection_name TEXT, odds REAL);
+      CREATE TABLE raw_api_responses (id INT, endpoint TEXT, response_json TEXT);''')
+    record_market_capture(c, 1, {'event_id':'1'}, 'sportsbet', 1, day+'T01:10:00Z', 'market_odds_snapshots')
+    c.execute("INSERT INTO market_odds_snapshots VALUES (1,1,'sportsbet','sportsbet','First Set Winner','A',1.9)")
+    assert len(featured.candidates(c, day, _now(day), require_complete=False)) == 1
+    record_market_capture(c, 1, {'event_id':'1'}, 'sportsbet', 2, day+'T01:30:00Z', 'market_odds_snapshots')
+    c.execute('INSERT INTO raw_api_responses VALUES (2,?,?)', ('/event-odds', json.dumps({'market_coverage': {'groups_failed': []}})))
+    assert featured.candidates(c, day, _now(day), require_complete=False) == []
+    c.execute('UPDATE raw_api_responses SET response_json=?', (json.dumps({'market_coverage': {'groups_failed': ['timeout']}}),))
+    assert len(featured.candidates(c, day, _now(day), require_complete=False)) == 1
+    c.execute('UPDATE raw_api_responses SET response_json=?', (json.dumps({'market_coverage': {'groups_failed': []}}),))
+    assert not featured.record(c, day, '21:00', _now(day))
+    assert all(not rows for rows in featured_shadow.record(c, day, '21:00', _now(day)).values())

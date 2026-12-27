@@ -158,14 +158,17 @@ def record(conn, match_date: str, run_label: str, now: datetime | None = None,
             "SELECT match_id, rank FROM featured_shadow_picks WHERE arm = ? AND match_date = ?",
             (arm.name, match_date),
         ).fetchall()
-        taken = {int(r["match_id"]) for r in existing}
+        frozen = conn.execute("SELECT match_id, prop_id FROM featured_shadow_picks WHERE arm = ?", (arm.name,)).fetchall()
+        taken = {int(r["match_id"]) for r in frozen}
+        used_props = {int(r["prop_id"]) for r in frozen}
         next_rank = max((int(r["rank"]) for r in existing), default=0) + 1
         arm_pool = ((complete_pool if complete_pool is not None else featured.candidates(conn, match_date, now, require_complete=True))
                     if arm.name == "no_odds_cap" and (complete_pool is not None or candidates is None) else pool)
         if arm.name == "pre_max20":
             base = complete_pool if complete_pool is not None else (featured.live_candidates(conn, match_date, now) if candidates is None else pool)
             arm_pool = [c for c in base if match_date < featured.ODDS_CAP_SINCE or c.odds < featured.ODDS_CAP]
-        picks = featured.choose(arm_candidates(arm, arm_pool), taken, featured.MAX_PER_DAY - len(existing))
+        picks = featured.choose([c for c in arm_candidates(arm, arm_pool) if c.prop_id not in used_props],
+                                taken, featured.MAX_PER_DAY - len(existing))
         rows = []
         for offset, c in enumerate(picks):
             row = {
