@@ -6122,7 +6122,7 @@ def race_content_fingerprint(entry: object) -> list:
                         str(race.get("going") or ""),
                         str(race.get("confidence") or ""),
                         race.get("horses_count"), picks, sb_priced, bf_priced, lpos_tags,
-                        race.get("start_time"), bool(race.get("abandoned"))])
+                        race.get("start_time"), bool(race.get("abandoned")), race.get("ticket_preview")])
     return out
 
 

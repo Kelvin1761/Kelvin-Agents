@@ -957,3 +957,67 @@ def test_au_missing_start_preserves_verified_ticket_until_original_time_returns(
     assert restored['ticket_preview'] == ticket and restored['verified_scratchings'] == ['3']
     changed = merge(missing, 1200, 1101)
     assert 'ticket_preview' not in changed and 'verified_scratchings' not in changed
+
+
+@pytest.mark.parametrize('day,venue', [('2026-12-26', 'ShaTin'), ('2026-12-30', 'HappyValley')])
+def test_incremental_empty_hkjc_card_fails_without_changing_previous(tmp_path, monkeypatch, day, venue):
+    meeting = SimpleNamespace(region=generate_static.Region.HKJC, date=day, venue=venue)
+    monkeypatch.setattr(generate_static, '_meeting_from_directory', lambda _: meeting)
+    monkeypatch.setattr(generate_static, '_collect_meeting', lambda _: ({'region': 'HKJC', 'date': meeting.date, 'venue': meeting.venue}, f'{day}|{venue}', {'races_by_analyst': {'Kelvin': []}}, {}))
+    monkeypatch.setattr(generate_static, '_attach_meeting_context', lambda *args: None)
+    old = {'meetings': [{'region': 'HKJC', 'date': '2026-12-26', 'venue': 'ShaTin'}], 'races': {}, 'consensus': {}}
+    data = copy.deepcopy(old)
+    with pytest.raises(ValueError, match='未讀到分析'):
+        generate_static._merge_incremental_meeting(data, tmp_path)
+    assert data == old
+
+
+def test_incremental_hkjc_retry_accepts_recovered_analysis(tmp_path, monkeypatch):
+    meeting = SimpleNamespace(region=generate_static.Region.HKJC, date='2026-12-26', venue='ShaTin')
+    monkeypatch.setattr(generate_static, '_meeting_from_directory', lambda _: meeting)
+    rows = []
+    monkeypatch.setattr(generate_static, '_collect_meeting', lambda _: (
+        {'region': 'HKJC', 'date': meeting.date, 'venue': meeting.venue},
+        '2026-12-26|ShaTin', {'races_by_analyst': {'Kelvin': rows}}, {}))
+    monkeypatch.setattr(generate_static, '_attach_meeting_context', lambda *args: None)
+    monkeypatch.setattr(generate_static, '_carry_prestart_featured', lambda *args: None)
+    monkeypatch.setattr(generate_static, '_build_snapshot_meta', lambda data: {})
+    data = {'meetings': [], 'races': {}, 'consensus': {}}
+    with pytest.raises(ValueError, match='未讀到分析'):
+        generate_static._merge_incremental_meeting(data, tmp_path)
+    rows.append({'race_number': 1})
+    result = generate_static._merge_incremental_meeting(data, tmp_path)
+    assert result['races']['2026-12-26|ShaTin']['races_by_analyst']['Kelvin'] == rows
+
+
+def test_au_publication_projection_excludes_scratches_without_changing_snapshot():
+    key = '2026-12-27|Newcastle'
+    race = {'race_number': 4, 'late_scratched': ['1'], 'horses': [
+        {'horse_number': 1, 'horse_name': 'Banner Banner', 'model_probability': {'win': .154, 'place': .447}},
+        {'horse_number': 2, 'horse_name': 'Other', 'model_probability': {'win': .846, 'place': .553}}],
+        'top_picks': [{'horse_number': 1}, {'horse_number': 2}], 'win_covers_field': True}
+    data = {'meetings': [{'date': '2026-12-27', 'venue': 'Newcastle', 'region': 'au'}],
+            'races': {key: {'races_by_analyst': {'Kelvin': [race]}}},
+            'consensus': {key + '|4': {'consensus': {'consensus_horses': [{'horse_number': 1}, {'horse_number': 2}]}}}}
+    before = copy.deepcopy(data)
+    public = generate_static._publication_scratch_projection(data)
+    shown = public['races'][key]['races_by_analyst']['Kelvin'][0]
+    assert shown['horses'][0]['scratched']
+    assert all('model_probability' not in h for h in shown['horses'])
+    assert [h['horse_number'] for h in public['consensus'][key + '|4']['consensus']['consensus_horses']] == [2]
+    assert [h['horse_number'] for h in shown['top_picks']] == [2]
+    assert data == before
+    assert generate_static._publication_scratch_projection(data) == public
+
+
+def test_publication_projection_preserves_normal_and_refreshed_probabilities():
+    key = '2099-01-01|Example'
+    horse = {'horse_number': 2, 'horse_name': 'Active', 'model_probability': {'win': 1.0, 'field_n': 1}}
+    race = {'race_number': 1, 'horses': [horse], 'win_covers_field': True}
+    data = {'meetings': [{'date': '2099-01-01', 'venue': 'Example', 'region': 'au'}],
+            'races': {key: {'races_by_analyst': {'Kelvin': [race]}}}, 'consensus': {}}
+    assert generate_static._publication_scratch_projection(data) == data
+    race['late_scratched'] = ['1']
+    shown = generate_static._publication_scratch_projection(data)['races'][key]['races_by_analyst']['Kelvin'][0]
+    assert shown['horses'][0]['model_probability']['win'] == 1.0
+    assert not shown.get('probabilities_unupdated')

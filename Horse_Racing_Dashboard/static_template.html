@@ -8426,7 +8426,7 @@ function renderBattlefieldOverview(text, horses = [], geometry = null, analysis 
   const hkjcItems = analysis && analysis.race_summary && (analysis.race_summary.items || []).length;
   let notes = overview.notes;
   if (hkjcItems && notes) notes = notes.replace(/\*\*📝\s*全場重點\*\*[\s\S]*?(?=\n\s*\n|\n\s*\*\*|$)/, '').trim();
-  if (analysis) html += renderTicketPreview(analysis) + renderRunnerChances(horses);
+  if (analysis) html += renderTicketPreview(analysis) + (analysis.probabilities_unupdated ? '<div class="wc-small">有馬退出，模型機率未更新。</div>' : renderRunnerChances(horses));
   const background = hkjcItems && wcLeaderPair(analysis) ? renderHkjcRaceSummary(analysis.race_summary) : '';
   if (background || (notes && analysis?.leader_gap)) {
     html += `<details class="wc-fold"><summary>跑法、檔位同其他場地資料</summary>${background}${notes ? formatRichSection(notes) : ''}</details>`;
@@ -12183,7 +12183,7 @@ function trialRunners(meeting, race, region) {
   const complete = (card?.horses || []).every(x => Number.isInteger(Number(x.horse_number)) && Number(x.horse_number) > 0);
   // 同號但名唔同＝名單改過，唔當退出；賽卡冇咗呢個號或者標明退出先算。
   // covers = 正式機率覆蓋晒而家出賽馬；version = 賽卡同試驗資料係同一份評分檔（兩個都喺 race_snapshot.py 計）
-  return rows.map(x => ({...x, checked: matched, covers: card?.win_covers_field === true, version: card?.trial_same_version === true, out: late.includes(String(x.h.no)) || matched && (x.same ? !wcActiveRunner(x.same) : complete), renamed: matched && !!x.same && !x.runner}));
+  return rows.map(x => ({...x, checked: matched, covers: card?.win_covers_field === true, version: card?.trial_same_version === true, out: region === 'hkjc' && /^(?:退出|W|WV.*|WX.*)$/.test(String(x.h.result_pos || '').trim()) || late.includes(String(x.h.no)) || matched && (x.same ? !wcActiveRunner(x.same) : complete), renamed: matched && !!x.same && !x.runner}));
 }
 function renderTrialMeetingCards(meetings, region, opts) {
   const index = Math.max(0, Math.min(trialMeetingIndex, meetings.length - 1));

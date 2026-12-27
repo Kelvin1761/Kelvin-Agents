@@ -1002,6 +1002,8 @@ def _merge_incremental_meeting(data, meeting_dir):
         return data
     meeting = _meeting_from_directory(meeting_dir)
     meeting_data, meeting_key, races_data, consensus = _collect_meeting(meeting)
+    if meeting.region == Region.HKJC and not any((races_data.get("races_by_analyst") or {}).values()):
+        raise ValueError(f"香港賽日未讀到分析，停止合併：{meeting.date} {meeting.venue}")
     _attach_meeting_context(meeting, meeting_data, races_data)
 
     if meeting.region == Region.HKJC:
@@ -1475,6 +1477,42 @@ def _merge_sports_feed(cached, fresh, today=None):
     return merged
 
 
+def _publication_scratch_projection(data):
+    """Apply verified late scratchings to the page copy, never the source snapshot."""
+    from services.race_snapshot import covers_field
+
+    public = copy.deepcopy(data)
+    for meeting in public.get("meetings") or []:
+        if str(meeting.get("region", "")).lower() not in ("au", "australia"):
+            continue
+        key = f"{meeting.get('date')}|{meeting.get('venue')}"
+        groups = ((public.get("races") or {}).get(key) or {}).get("races_by_analyst") or {}
+        for races in groups.values():
+            for race in races:
+                out = {str(n) for n in race.get("late_scratched") or []}
+                if not out:
+                    continue
+                horses = race.get("horses") or []
+                active = [h for h in horses if str(h.get("horse_number")) not in out
+                          and not (h.get("scratched") or h.get("withdrawn") or h.get("is_scratched"))]
+                covered = race.get("win_covers_field") is True and covers_field(active)
+                for horse in horses:
+                    if str(horse.get("horse_number")) in out:
+                        horse["scratched"] = True
+                    if not covered:
+                        horse.pop("model_probability", None)
+                if not covered:
+                    race.pop("win_covers_field", None)
+                    race["probabilities_unupdated"] = True
+                race["top_picks"] = [p for p in race.get("top_picks") or [] if str(p.get("horse_number")) not in out]
+                consensus = (public.get("consensus") or {}).get(f"{key}|{race.get('race_number')}") or {}
+                for obj, fields in ((consensus.get("consensus") or {}, ("consensus_horses", "kelvin_only", "heison_only")), (consensus, ("betting_suggestions",))):
+                    for field in fields:
+                        if isinstance(obj.get(field), list):
+                            obj[field] = [h for h in obj[field] if str(h.get("horse_number")) not in out]
+    return public
+
+
 def generate_html(data):
     """Generate self-contained HTML dashboard."""
     apply_au_display_policy(data)
@@ -1655,7 +1693,7 @@ def generate_html(data):
     css_content = css_path.read_text(encoding="utf-8") if css_path.exists() else ""
     
     # The page restores packed fields before its first render (unpackDashboardData).
-    data_json = json.dumps(pack_for_transport(data), ensure_ascii=False, default=str).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    data_json = json.dumps(pack_for_transport(_publication_scratch_projection(data)), ensure_ascii=False, default=str).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
     generated_time = datetime.now().strftime("%Y-%m-%d %H:%M")
     
     html_template_path = Path(__file__).resolve().parent / "static_template.html"

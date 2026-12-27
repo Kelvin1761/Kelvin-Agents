@@ -5675,3 +5675,12 @@ test("borrowed calibration stops promising updates at start", () => {
   assert.doesNotMatch(renderTicketPreview(race, start), /計好會自動更新/);
   assert.match(renderTicketPreview(race, start), /12 月 18 日/);
 });
+
+test('HK trial ranking excludes verified withdrawn results', () => {
+  const day = '2099-01-01', m = {date:day,region:'hkjc',venue:'ShaTin'};
+  const race = {race_number:1,horses:[1,2].map(n => ({horse_number:n,horse_name:`馬${n}`}))};
+  const data = {...EMPTY_DASHBOARD_DATA,meetings:[m],races:{[day+'|ShaTin']:{meeting:m,races_by_analyst:{Kelvin:[race]}}},hkjc_trial_model:{meetings:[{date:day,meeting:'ShaTin',races:[{race:'1',horses:[{no:'1',name:'馬1',rank_blend:1,rank_new:1,rank_current:1,result_pos:'WV'},{no:'2',name:'馬2',rank_blend:2,rank_new:2,rank_current:2,result_pos:'1'}]}]}]}};
+  const html = loadTemplateFunctions(data).renderTrialModel();
+  assert.match(html, /已退出：1 馬1/);
+  assert.match(html, /trial-rank">1<[^]*2 馬2/);
+});
