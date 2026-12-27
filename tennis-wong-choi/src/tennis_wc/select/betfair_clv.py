@@ -231,7 +231,6 @@ def summary(conn, since: str = "2000-01-01") -> dict:
     kinds = {r["match_id"]: result_kind(r["match_id"]) for r in rows}
     # winner_a 只喺第一次見到單一勝方時寫入；之後第二個來源報相反勝方（或比分對唔上），
     # 呢場就變咗有爭議。同 store.results 嘅規矩一致：有爭議嘅賽果唔入分，當「結果狀態未知」。
-    from tennis_wc.store.results import conflicting_result_matches
     disputed = conflicting_result_matches(conn) if "score_json" in result_columns else set()  # 冇 score_json 已經全部 unknown
     for match_id in kinds:
         if match_id in disputed:

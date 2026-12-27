@@ -493,7 +493,7 @@ def test_shadow_dashboard_uses_frozen_performance(tmp_path, monkeypatch):
 def _shadow_db():
     c = sqlite3.connect(':memory:')
     c.row_factory = sqlite3.Row
-    c.executescript('CREATE TABLE featured_shadow_picks(id INTEGER); CREATE TABLE featured_picks(match_date TEXT, odds REAL, prop_id INTEGER); CREATE TABLE prop_tracker(id INTEGER, result_status TEXT);')
+    c.executescript('CREATE TABLE matches(id INTEGER, player_a_id INTEGER, player_b_id INTEGER); CREATE TABLE match_results(match_id INTEGER, winner_player_id INTEGER, source_provider TEXT, score_json TEXT); CREATE TABLE featured_shadow_picks(id INTEGER); CREATE TABLE featured_picks(match_date TEXT, odds REAL, prop_id INTEGER); CREATE TABLE prop_tracker(id INTEGER, result_status TEXT);')
     return c
 
 
