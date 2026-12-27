@@ -443,6 +443,8 @@ def _results_races(meeting_dir: Path) -> dict:
 
 def _live_nights(root: Path, since: str = "") -> tuple[int, int]:
     """Race nights the live job captured completely (every race has `captured_at`), and partial ones."""
+    from wongchoi_paths import SnapshotArchiveOffline
+    from hkjc_meeting_inventory import InventoryReadFailure, expected_races
     complete = partial = 0
     for path in sorted((root / "HKJC_Race_Results_Database" / "_live").glob("????-??-??.state.json")):
         if path.name[:10] < since:
@@ -455,16 +457,34 @@ def _live_nights(root: Path, since: str = "") -> tuple[int, int]:
         records = [r for r in races.values() if isinstance(r, dict)] if isinstance(races, dict) else []
         if not records:
             continue
-        if all(r.get("captured_at") for r in records):
+        try:
+            meetings = [m for m in _meetings(root, strict=True) if m.name[:10] == path.name[:10]]
+        except OSError as exc:
+            _note_read_failure(exc)
+            continue
+        try:
+            if len(meetings) != 1:
+                raise ValueError("ambiguous meeting")
+            expected = expected_races(meetings[0])
+        except (OSError, ValueError, TypeError, KeyError, SnapshotArchiveOffline) as exc:
+            _note_read_failure(exc)
+            if not isinstance(exc, InventoryReadFailure):   # 讀唔到唔等於已確認唔完整
+                partial += 1
+            continue
+        expected_keys = {str(n) for n in range(1, expected + 1)}
+        if (set(races) == expected_keys and all(isinstance(races[n], dict) and races[n].get("captured_at")
+                and not races[n].get("unparsed_start") for n in expected_keys)):
             complete += 1
-        elif all(r.get("captured_at") or r.get("gave_up") for r in records):
+        elif (set(races) != expected_keys or any(r.get("unparsed_start") for r in records)
+              or all(r.get("captured_at") or r.get("gave_up") for r in records)):
             partial += 1
     return complete, partial
 
 
-def _meetings(root: Path, since: str = "") -> list[Path]:
+def _meetings(root: Path, since: str = "", *, strict: bool = False) -> list[Path]:
     out = []
-    for path in sorted(root.glob("20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]_*")):
+    paths = (p for p in root.iterdir() if re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}_.*", p.name)) if strict else root.glob("20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]_*")
+    for path in sorted(paths):
         if path.is_dir() and path.name[:10] >= since and path.name.endswith(("_ShaTin", "_HappyValley")):
             out.append(path)
     return out
@@ -986,8 +1006,12 @@ def progress(test: ForwardTest, *, root: Path, ledger: dict, state: dict) -> dic
         count = len(rival_cases(root, test.since))
         note = ""
     elif test.kind == "live_nights":
+        failures_before = len(_READ_FAILURES)
         count, partial = _live_nights(root, test.since)
-        note = f"另有 {partial} 晚唔完整（有場次 90 分鐘內抓唔到）" if partial else ""
+        if len(_READ_FAILURES) > failures_before:   # 例如外置碟離線：唔可以將讀唔到當成漏場上板
+            return {"count": _last_board_count(test.key), "minimum": test.minimum, "status": "unknown",
+                    "note": "讀取失敗、進度沿用上次總板"}
+        note = f"另有 {partial} 晚唔完整（賽果或場次資料未齊）" if partial else ""
     elif test.kind == "rail_ledger":
         per_venue = _rail_meetings(root)
         if per_venue is None:
@@ -1809,6 +1833,15 @@ def _frozen_core():
     import frozen_specs
     import frozen_verdict
     return frozen_verdict, frozen_specs
+
+
+def _last_board_count(key: str):
+    """上次總板（hkjc）對應 forward 嘅數；讀唔到就 None。"""
+    try:
+        payload = json.loads((_forward_board().board_dir() / "hkjc.json").read_text(encoding="utf-8"))
+        return next((r.get("count") for r in payload.get("tests", []) if r.get("key") == key), None)
+    except Exception:  # noqa: BLE001 — 總板壞咗都唔阻計算
+        return None
 
 
 def _forward_board():

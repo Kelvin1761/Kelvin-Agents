@@ -481,3 +481,10 @@ def test_first_navigation_timeout_consumes_default_retry_budget(tmp_path, monkey
     result = batch.extract_single_race(1, 'https://x/?racedate=2026/12/07&Racecourse=ST', str(tmp_path), '12-07')
     assert len(calls) == 2 and result['formguide_attempts'] == 1
     assert 'Page.goto' in result['errors'][-1]
+
+
+def test_formguide_duplicate_runner_rejected_for_fresh_and_kept():
+    text = ('賽事日期 / 場次 / 跑道及場地狀況: 26/12/2026 / 第2場 / 沙田\n'
+            '#### 全場馬匹分析\n馬號: 1\n馬名: 家傳之寶\n'
+            '馬號: 1\n馬名: 家傳之寶\n無往績紀錄\n')
+    assert '重複' in batch._formguide_identity_error(text, '2026/12/26', 2, 'ST')

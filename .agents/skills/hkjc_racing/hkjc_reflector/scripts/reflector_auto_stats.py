@@ -23,6 +23,11 @@ Exit codes:
 import sys, io, re, json, os, pathlib, argparse, csv
 from dataclasses import dataclass, field, asdict
 
+_daily = pathlib.Path(__file__).resolve().parents[2] / "hkjc_daily_auto"
+if str(_daily) not in sys.path:
+    sys.path.insert(0, str(_daily))
+from hkjc_result_position import result_position
+
 if sys.stdout.encoding != 'utf-8':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
 
@@ -216,11 +221,11 @@ def parse_results_file(results_file: str) -> dict:
                 rows = []
                 for item in rows_data:
                     try:
-                        pos = int(item.get("finish_position"))
+                        pos = result_position(item.get("finish_position"))
                         num = int(item.get("competitor_number"))
                     except (TypeError, ValueError):
                         continue
-                    if pos <= 0 or item.get("is_scratched"):
+                    if pos is None or item.get("is_scratched"):
                         continue
                     rows.append((pos, num, str(item.get("horse_name", "")).strip()))
                 rows.sort(key=lambda x: x[0])
@@ -237,14 +242,15 @@ def parse_results_file(results_file: str) -> dict:
             rows = []
             for item in race_data.get("results", []):
                 try:
-                    pos = int(item.get("pos"))
+                    pos = result_position(item.get("pos"))
                     num = int(item.get("horse_no"))
                 except (TypeError, ValueError):
                     continue
-                rows.append((pos, num, str(item.get("horse_name", "")).strip()))
+                if pos is not None:
+                    rows.append((pos, num, str(item.get("horse_name", "")).strip()))
             rows.sort(key=lambda x: x[0])
             if rows:
-                race_results[race_num] = rows[:4]
+                race_results[race_num] = [row for i, row in enumerate(rows) if i < 4 or row[0] <= 3]
         return race_results
 
     with open(path, 'r', encoding='utf-8') as f:
@@ -347,7 +353,7 @@ def compute_race_stats(picks: list, results: list, grades: dict) -> RaceStats:
         return stats
     
     actual_top3_nums = {r[1] for r in stats.actual_top3}
-    actual_1st = results[0][1] if results else None
+    winners = {num for pos, num, _ in results if pos == 1}
     
     pick_nums = [p[1] for p in picks]
     
@@ -360,8 +366,8 @@ def compute_race_stats(picks: list, results: list, grades: dict) -> RaceStats:
                          pick_nums[1] in actual_top3_nums)
     stats.min_threshold = hits_in_top3 >= 2
     stats.single_hit = hits_in_top3 >= 1
-    stats.champion_hit = (pick_nums[0] == actual_1st) if pick_nums else False
-    stats.top3_has_champ = actual_1st in set(pick_nums[:3])
+    stats.champion_hit = bool(pick_nums and pick_nums[0] in winners)
+    stats.top3_has_champ = bool(winners.intersection(pick_nums[:3]))
     
     # Pick 3/4 beat Pick 1/2 analysis
     if len(picks) >= 3:

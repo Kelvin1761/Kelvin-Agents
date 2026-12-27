@@ -1,6 +1,7 @@
 """Prospective paired monitoring of the live blend; no model changes or writes."""
 from collections import defaultdict
 from datetime import datetime
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -55,6 +56,21 @@ def _candidates(meeting):
     return candidates
 
 
+def ranking_order(values):
+    return sorted(values, key=lambda n: (-values[n], (0, int(n), n) if n.isdigit() else (1, n, n)))
+
+
+def _score(value):
+    # bool 會過到 float()，但 Decimal('True') 會拋 InvalidOperation；一律當壞分數
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)) or not math.isfinite(float(value)):
+        raise ValueError('invalid score')
+    return Decimal(str(value))
+
+
+def current_score(auto):
+    return float(_score(auto['ability_score_raw']) - _score(auto['model_blend_delta']))
+
+
 def _race(logic, result):
     horses = logic['horses']
     rows = result['results']
@@ -76,9 +92,7 @@ def _race(logic, result):
     scores = {'old': {}, 'new': {}}
     for n in starters:
         auto = horses[n]['python_auto']
-        raw, delta = float(auto['ability_score_raw']), float(auto['model_blend_delta'])
-        if not math.isfinite(raw) or not math.isfinite(delta):
-            raise ValueError('invalid score')
+        raw, delta = float(_score(auto['ability_score_raw'])), float(_score(auto['model_blend_delta']))
         scores['old'][n], scores['new'][n] = raw - delta, raw
     metrics = {}
     losses = {}
@@ -87,7 +101,9 @@ def _race(logic, result):
         maximum = max(logits.values())
         log_z = maximum + math.log(sum(math.exp(v - maximum) for v in logits.values()))
         losses[arm] = sum(log_z - logits[n] for n in winners) / len(winners)
-        picks = sorted(values, key=lambda n: (-values[n], (0, int(n)) if n.isdigit() else (1, n)))
+        rank_values = ({n: current_score(horses[n]['python_auto']) for n in values}
+                       if arm == 'old' else values)
+        picks = ranking_order(rank_values)
         m = race_metrics(picks, [n for n, pos in numeric.items() if pos <= 3], actual_pos=numeric)
         metrics[arm] = {k: m[k] for k in ('gold', 'good_positional', 'top2_any_hit', 'champion')}
     return {'delta': losses['old'] - losses['new'], 'metrics': metrics}
