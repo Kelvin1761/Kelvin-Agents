@@ -1,6 +1,8 @@
 """人馬紀錄顯示唔可以張冠李戴（2026-12-01：鋼鐵安防換上紀仁安，讀數寫咗黃寶妮嘅 4 仗）。"""
 from __future__ import annotations
 
+from datetime import date
+
 import sys
 from pathlib import Path
 
@@ -115,7 +117,7 @@ def test_profile_history_uses_racecard_id_without_trackwork(monkeypatch):
         return {'entries': [{'date': '14/11/2026', 'venue_track': '沙田草地'}]}
     monkeypatch.setattr(auto, '_get_profile_scraper', lambda: scrape)
     horse = {'hkjc_horse_id': 'HK_2026_M123'}
-    auto._enrich_profile_history({'1': horse})
+    auto._enrich_profile_history({'1': horse}, as_of_date=date(2026, 12, 3))
     assert seen == ['HK_2026_M123']
     assert horse['_data']['hk_history'][0]['surface'] == '田草'
 

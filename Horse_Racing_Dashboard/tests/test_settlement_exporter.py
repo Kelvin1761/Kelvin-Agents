@@ -228,3 +228,38 @@ def test_nba_unfinished_game_is_not_settled(tmp_path, monkeypatch):
     result = s.export_nba_settlements(folder)
     assert result['settlements'] == []
     assert 'nba_result_unconfirmed:pick' in result['warnings']
+
+
+def test_alias_identity_reaches_dashboard_proposals(tmp_path, monkeypatch):
+    from services import settlement_exporter as s
+    from services.multisport_exporter import nba_combos, _build_nba_bankers
+
+    folder = tmp_path / '2026-12-21 NBA Analysis'
+    folder.mkdir()
+    brief = {'games': [{'away': {'team': 'HOU'}, 'home': {'team': 'TOR'}, 'status': 'Final',
+                        'players': [{'name': 'Jabari Smith Jr.', 'team': 'HOU', 'minutes': '25', 'reb': 4}]}]}
+    result = folder / 'Results_Brief_2026-12-21.json'
+    result.write_text(json.dumps(brief))
+    leg = {'player': 'Jabari Smith', 'roster_name': 'Jabari Smith Jr.', 'player_id': '4432639',
+           'team': 'HOU', 'market': 'reb', 'line': 6, 'price': 1.5, 'p_final': .8}
+    combo = nba_combos({'combos': [{'combo_id': '1', 'sportsbet_sgm_price': 2.1, 'legs': [leg]}]},
+                       '2026-12-21', 'HOU_TOR', [])[0]
+    banker = _build_nba_bankers([combo])[0]
+    monkeypatch.setattr(s, 'export_nba_snapshot', lambda *a, **kw: {'recommendations': [combo, banker]})
+    monkeypatch.setattr(s.nba_market_ledger, 'read_rows', lambda *a: [])
+    def proposals():
+        return s.export_nba_settlements(folder)['settlements']
+    assert [p['status'] for p in proposals()] == ['lost', 'lost']
+    assert [p['status'] for p in proposals()] == ['lost', 'lost']
+    combo['legs'][0]['player_id'] = 'wrong'
+    banker['settlement_contract']['player_id'] = 'wrong'
+    assert proposals() == []
+    combo['legs'][0]['player_id'] = '4432639'
+    banker['settlement_contract']['player_id'] = '4432639'
+    brief['games'][0]['status'] = 'In Progress'
+    result.write_text(json.dumps(brief))
+    assert proposals() == []
+    brief['games'][0]['status'] = 'Final'
+    brief['games'][0]['players'] = []
+    result.write_text(json.dumps(brief))
+    assert proposals() == []

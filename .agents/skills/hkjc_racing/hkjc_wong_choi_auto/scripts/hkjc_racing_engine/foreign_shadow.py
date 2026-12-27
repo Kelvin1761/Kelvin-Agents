@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
@@ -212,24 +212,33 @@ def formsheet_rows(text, horse_no, horse_name, as_of):
 def _parse_race_date(raw):
     """Facts 用 20/07/2024，formsheet 轉咗 ISO；亦兼容 2026/05/01；其他（空、'-'）當冇日期。"""
     if isinstance(raw, datetime):
-        return raw.date()
+        return raw.astimezone(timezone(timedelta(hours=8))).date() if raw.utcoffset() is not None else raw.date()
     if isinstance(raw, date):
         return raw
     text = str(raw or '').strip()
     if not text:
         return None
-    if len(text) >= 10 and text[4] in ('-', '/') and text[7] == text[4]:
-        head = text[:10]
-        for fmt in ('%Y-%m-%d', '%Y/%m/%d'):
-            try:
-                return datetime.strptime(head, fmt).date()
-            except ValueError:
-                pass
-    for fmt in ('%Y-%m-%d', '%Y/%m/%d', '%d/%m/%Y', '%d/%m/%y'):
+    formats = (
+        (r"\d{4}-\d{2}-\d{2}", "%Y-%m-%d"),
+        (r"\d{4}/\d{1,2}/\d{1,2}", "%Y/%m/%d"),
+        (r"\d{1,2}/\d{1,2}/\d{4}", "%d/%m/%Y"),
+        (r"\d{1,2}/\d{1,2}/\d{2}", "%d/%m/%y"),
+        (r"\d{8}", "%Y%m%d"),
+        (r"\d{8}T\d{6}", "%Y%m%dT%H%M%S"),
+        (r"\d{1,2}-\d{1,2}-\d{4}", "%d-%m-%Y"),
+        (r"\d{4}\.\d{2}\.\d{2}", "%Y.%m.%d"),
+    )
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?", text):
         try:
-            return datetime.strptime(text, fmt).date()
+            return _parse_race_date(datetime.fromisoformat(text.replace('Z', '+00:00')))
         except ValueError:
-            pass
+            return None
+    for pattern, fmt in formats:
+        if re.fullmatch(pattern, text):
+            try:
+                return datetime.strptime(text, fmt).date()
+            except ValueError:
+                return None
     return None
 
 
@@ -253,22 +262,27 @@ def past_rows(rows, as_of):
     return pre_race_rows(rows, as_of)
 
 
+def _drop_same_day_and_future(rows, race_date):
+    """所有馬共用嚴格賽前日期過濾。"""
+    return pre_race_rows(rows, race_date)
+
+
 def truncate_foreign_overseas_rows(horses, race_date):
-    """喺本地引擎（騎練／近績／段速）讀 horse dict 之前，只對外隊馬（VIS／零港績 PP）
-    經單一入口 `pre_race_rows` 截斷 `pdf_overseas_races`；本地馬完全唔郁。"""
+    """喺本地引擎（騎練／近績／段速）讀 horse dict 之前截斷 `pdf_overseas_races`：
+    本地及外隊馬一律只留日期可確認、嚴格早過賽日嘅列。"""
     if not isinstance(horses, dict):
         return
     from . import foreign_scored
     for h in horses.values():
         if not isinstance(h, dict):
             continue
-        if not (is_visitor(h) or foreign_scored.is_zero_hk_pp(h)):
-            continue
+        cut = (pre_race_rows if (is_visitor(h) or foreign_scored.is_zero_hk_pp(h))
+               else _drop_same_day_and_future)
         data = h.get('_data')
         if isinstance(data, dict) and 'pdf_overseas_races' in data:
-            data['pdf_overseas_races'] = pre_race_rows(data.get('pdf_overseas_races'), race_date)
+            data['pdf_overseas_races'] = cut(data.get('pdf_overseas_races'), race_date)
         if 'pdf_overseas_races' in h:
-            h['pdf_overseas_races'] = pre_race_rows(h.get('pdf_overseas_races'), race_date)
+            h['pdf_overseas_races'] = cut(h.get('pdf_overseas_races'), race_date)
 
 
 def rating_score(value, top_rating):

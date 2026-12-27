@@ -1,7 +1,6 @@
 """Read-only trial model display, based on the sealed forward-monitoring inputs."""
 import argparse
 from datetime import date, datetime
-from decimal import Decimal
 import json
 import math
 import os
@@ -43,12 +42,13 @@ def rankings(logic):
             if not all(math.isfinite(x) for x in (raw, delta, p)) or not 0 <= p <= 1:
                 return None
             rows.append(dict(no=str(no), name=str(horse.get('horse_name') or ''), p=p,
-                             current_raw=float(Decimal(str(auto['ability_score_raw'])) - Decimal(str(auto['model_blend_delta']))), blend_raw=raw))
+                             current_raw=forward.current_score(auto), blend_raw=raw))
         if not rows:
             return None
         top = {}
         for arm, field in (('new', 'p'), ('current', 'current_raw'), ('blend', 'blend_raw')):
-            ordered = sorted(rows, key=lambda r: (-r[field], _number(r['no'])))
+            by_no = {r['no']: r for r in rows}
+            ordered = [by_no[n] for n in forward.ranking_order({n: r[field] for n, r in by_no.items()})]
             for rank, row in enumerate(ordered, 1):
                 row['rank_' + arm] = rank
             top[arm] = [row['no'] for row in ordered[:4]]
@@ -72,8 +72,8 @@ def _sealed(candidates, number):
         return None
 
 
-def _positions_and_starters(result):
-    positions = {str(r['horse_no']): str(r['pos']).strip().upper() for r in result['results']}
+def _positions_and_starters(logic, result):
+    positions = forward._positions(result['results'], logic['horses'])
     withdrawn = {n for n, p in positions.items() if p in {'退出', 'W'} or p.startswith(('WV', 'WX'))}
     return positions, set(positions) - withdrawn
 
@@ -81,7 +81,7 @@ def _positions_and_starters(result):
 def _outcome(logic, result):
     # _race owns completeness, withdrawal, dead heat and scoring definitions.
     paired = forward._race(logic, result)
-    positions, starters = _positions_and_starters(result)
+    positions, starters = _positions_and_starters(logic, result)
     numeric = {n: p for n in starters if (p := forward.result_position(positions[n])) is not None}
     picks = sorted(starters, key=lambda n: (-float(logic['horses'][n]['python_auto']['model_blend_p']), _number(n)))
     m = forward.race_metrics(picks, [n for n, pos in numeric.items() if pos <= 3], actual_pos=numeric)
@@ -125,7 +125,7 @@ def meeting_feed(meeting, today=None):
                         metrics = _outcome(sealed, results[number])
                         # 場次顯示必須同賽果採用同一個完整排名；累計仍計封存結果。
                         row['_sealed_metrics'] = metrics
-                        _, starters = _positions_and_starters(results[number])
+                        _, starters = _positions_and_starters(sealed, results[number])
                         if (starters == {h['no'] for h in rank['horses']} and all([(h['no'], h['name']) for h in sorted(rank['horses'], key=lambda h: h['rank_' + arm])]
                                == [(h['no'], h['name']) for h in sorted(sealed_rank['horses'], key=lambda h: h['rank_' + arm])]
                                for arm in ARMS)):

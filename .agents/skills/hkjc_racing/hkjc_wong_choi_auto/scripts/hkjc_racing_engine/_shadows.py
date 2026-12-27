@@ -59,7 +59,20 @@ class ShadowProfiles:
             return None
         v2 = self._distance_suitability_v2_component()
         if not v2["available"]:
-            return None
+            # 缺 V2 資料：沿用正式分留喺排名，唔准匹馬喺影子排名消失（審計 #8）。
+            base_raw = float(auto.get("ability_score_raw", self._ability_score(matrix_scores)))
+            base_score = float(auto.get("ability_score", to_display_scale(base_raw)))
+            return {
+                "profile": "distance_suitability_v2",
+                "applied": False,
+                "ability_score": round(base_score, 2),
+                "ability_score_raw": round(base_raw, 4),
+                "ability_delta": 0.0,
+                "grade": auto.get("grade", compute_grade(base_score)),
+                "matrix_scores": dict(matrix_scores),
+                "reason": "冇 V2 路程資料；沿用正式評分。",
+                "evidence_status": "prospective_shadow_pending_primary_gate",
+            }
         profile = scoring.DISTANCE_SUITABILITY_V2_PROFILES[v2["surface"]]
         weight = float(profile["weight"])
         cap = float(profile["cap"])

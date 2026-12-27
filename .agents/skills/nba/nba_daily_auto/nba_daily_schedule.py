@@ -1227,11 +1227,13 @@ def _settle_market_ledger(archive: Path, target_date: str, log: Any) -> None:
             return {"status": "results_brief_missing", "path": results.name}
         with _timed_settlement(log, "settlement_ledger_settle"):
             settled = market_ledger.settle(target_date, results, root=root)
+        if getattr(log, '_catch_up_defer_evaluation', False):
+            log._catch_up_evaluation_needed = True
+            return settled
         with _timed_settlement(log, "settlement_ledger_evaluate"):
             report = market_ledger.evaluate(root=root)
         with _timed_settlement(log, "settlement_ledger_write_evaluation"):
             market_ledger.write_evaluation(report, root=root)
-        _slips_shadow(target_date, root, log)
         return {**settled, "verdict_status": report.get("verdict_status")}
 
     _market_ledger(log, "settle", call)
@@ -1241,9 +1243,11 @@ def _slips_shadow(target_date: str, root: Path, log: Any) -> None:
     """Best effort only; target_date is the postgame's previous game day."""
     if not SLIPS_SHADOW:
         return
-    if getattr(log, '_slips_shadow_attempted', False):
+    attempted = getattr(log, '_slips_shadow_attempted_days', set())
+    if target_date in attempted:
         return
-    log._slips_shadow_attempted = True
+    attempted.add(target_date)
+    log._slips_shadow_attempted_days = attempted
     try:
         if _time.monotonic() - getattr(log, '_postgame_started', _time.monotonic()) > 5400:
             log.payload['warnings'].append('slips shadow skipped: budget')
@@ -1252,7 +1256,7 @@ def _slips_shadow(target_date: str, root: Path, log: Any) -> None:
         started = _time.monotonic()
         result = subprocess.run(
             [sys.executable, "-m", "nba_engine.slips.reconcile", "--day", target_date,
-             "--root", str(root / "slips" / "v1"), "--write", "--independent"],
+             "--root", str(root / "slips" / "v1"), "--write", "--independent", "--pending-only"],
             cwd=NBA_SKILL, capture_output=True, encoding="utf-8", errors="replace", timeout=90, check=False,
         )
         report = _last_json_line(result.stdout) or {}
@@ -1360,9 +1364,8 @@ def _run_orchestrator_refresh(
     waiting: set[str] = set()
     for command in commands:
         tag = command[-1] if "--game" in command else "all"
-        # K221：明確悉尼鐘，唔跟主機時區。同一 tzinfo 相減係牆鐘差，同舊 naive 寫法喺悉尼主機一樣
-        # （包括夏令時嗰個鐘都一樣差 3600s；只影響下面慢警告，見 docs/plans/2026-12-26-k221-nbatime.md）。
-        started = now_sydney()
+        # 量耗時用單調鐘：牆鐘相減遇夏令時轉換嗰晚會錯一個鐘（只影響下面慢警告）。時間戳照用悉尼牆鐘。
+        started = _time.monotonic()
         try:
             result = _run(command)
         except subprocess.TimeoutExpired as exc:
@@ -1373,7 +1376,7 @@ def _run_orchestrator_refresh(
                      games_with_reports=done)
             raise TemporaryFailure(
                 f"orchestrator_timeout:{tag}:{len(done)}_reports_cached") from exc
-        elapsed = (now_sydney() - started).total_seconds()
+        elapsed = _time.monotonic() - started
         if elapsed > ORCHESTRATOR_BUDGET_WARN * RUN_TIMEOUT:
             # 預警：用咗超過一半預算，下一個大 slate 就會逾時。
             log.step("orchestrator_slow", "warning", game=tag, elapsed_seconds=round(elapsed),
@@ -1512,8 +1515,41 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
         return
     try:
         picks = featured_card.snapshot_picks(snapshot)
-        result = notify_once(f"featured-card:{target_date}:{snapshot.name}",
-                             featured_card.card(target_date, picks), audience="content")
+        def content_digest(rows: list[dict]) -> str:
+            identity = sorted((p["game_tag"], p["player"], p["market"], p["side"], float(p["ou_line"]))
+                              for p in rows)
+            return hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+
+        digest = content_digest(picks)
+        prefix = f"featured-card:{target_date}:content:"
+        state = _read_json(NOTIFICATION_STATE, {})
+        versions = []
+        if isinstance(state, dict):
+            for key in state:
+                if key.startswith(prefix):
+                    version, sep, previous_digest = key[len(prefix):].partition(":")
+                    if sep and version.isdigit():
+                        versions.append((int(version), previous_digest))
+        latest = max(versions, default=(0, ""))
+        legacy_prefix = f"featured-card:{target_date}:"
+        legacy = [(value.get("sent_at", ""), key) for key, value in state.items()
+                  if key.startswith(legacy_prefix) and not key.startswith(prefix)
+                  and isinstance(value, dict)] if isinstance(state, dict) else []
+        if not latest[0] and legacy:
+            legacy_key = max(legacy)[1]
+            legacy_snapshot = snapshot.parent / legacy_key[len(legacy_prefix):]
+            if not legacy_snapshot.is_dir():
+                raise ValueError("previous featured snapshot unavailable")
+            previous_digest = content_digest(featured_card.snapshot_picks(legacy_snapshot))
+            if previous_digest == digest:
+                log.step("telegram_featured_card", "duplicate_skipped", picks=len(picks))
+                return
+            latest = (0, previous_digest)
+        version = latest[0] if latest[1] == digest else latest[0] + 1
+        message = featured_card.card(target_date, picks)
+        if latest[1] and latest[1] != digest:
+            message = "🔄 更新｜" + message
+        result = notify_once(f"{prefix}{version}:{digest}", message, audience="content")
         log.step("telegram_featured_card", str(result.get("status") or "unknown"), picks=len(picks))
     except Exception as exc:  # noqa: BLE001
         log.step("telegram_featured_card", "failed", error=f"{type(exc).__name__}: {exc}")
@@ -1533,6 +1569,22 @@ def _settle_featured_shadow(target_date: str, sources: list[Path], log: Any) -> 
         log.step("featured_shadow_settle", status)
     except Exception as exc:  # noqa: BLE001
         log.step("featured_shadow_settle", "failed", error=f"{type(exc).__name__}: {exc}")
+
+
+def _settle_postgame(archive: Path, target_date: str, log: Any) -> None:
+    """Run the same independent settlement steps for fresh and archived days."""
+    for name, call in (
+        ("ledger", lambda: _settle_market_ledger(archive, target_date, log)),
+        ("featured", lambda: _settle_featured_shadow(target_date, [archive], log)),
+        ("sgm_edge", lambda: _sgm_edge_step(target_date, log)),
+        ("sgm_buffer", lambda: _sgm_buffer_step(target_date, log)),
+        ("ou_sgm", lambda: _ou_sgm_step(target_date, log)),
+        ("slips", lambda: _slips_shadow(target_date, market_ledger.ledger_root(), log)),
+    ):
+        try:
+            call()
+        except Exception as exc:  # One shadow failure must not block the other steps.
+            log.step("postgame_settlement", "failed", action=name, error=f"{type(exc).__name__}: {exc}")
 
 
 MARKET_LABEL = market_ledger.MARKET_LABEL
@@ -2489,11 +2541,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
                 else:
                     _record_settlement_evidence(archives[0], target_date, log)
                     _record_no_prediction_ledger(written_off, target_date, log)
-                    _settle_market_ledger(archives[0], target_date, log)
-                    _settle_featured_shadow(target_date, archives, log)
-                    _sgm_edge_step(target_date, log)
-                    _sgm_buffer_step(target_date, log)
-                    _ou_sgm_step(target_date, log)
+                    _settle_postgame(archives[0], target_date, log)
                     _retry_archived_reports(target_date, log)
                     _forward_tracker(log)
             else:
@@ -2552,11 +2600,7 @@ def run_postgame(target_date: str, log: RunLog) -> str:
     else:
         _record_settlement_evidence(archive, target_date, log)
         _record_no_prediction_ledger(written_off, target_date, log)
-        _settle_market_ledger(archive if archive.is_dir() else folder, target_date, log)
-        _settle_featured_shadow(target_date, [archive if archive.is_dir() else folder], log)
-        _sgm_edge_step(target_date, log)
-        _sgm_buffer_step(target_date, log)
-        _ou_sgm_step(target_date, log)
+        _settle_postgame(archive if archive.is_dir() else folder, target_date, log)
         _forward_tracker(log)
         _post_review(target_date, log)
     board_has_bets = False
@@ -2634,6 +2678,15 @@ def run_postgame(target_date: str, log: RunLog) -> str:
 CATCH_UP_DAYS = 7
 
 
+def _catch_up_outputs(day: str) -> dict[str, str]:
+    """Content fingerprints of settlement inputs shown on the dashboard."""
+    root = market_ledger.ledger_root()
+    paths = [root / 'ledger' / f'{day}.jsonl',
+             NBA_ANALYSIS / 'research' / 'featured_shadow' / f'{day}.results.json']
+    paths.extend((NBA_ANALYSIS / 'forward').glob('*.jsonl'))
+    return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
+
+
 def catch_up_postgame(target_date: str, log: RunLog) -> list[str]:
     """Re-run postgame for earlier days that kept a prediction but were never archived.
 
@@ -2670,9 +2723,28 @@ def catch_up_postgame(target_date: str, log: RunLog) -> list[str]:
                 pending.unlink(missing_ok=True)
         except (TemporaryFailure, RuntimeError) as exc:
             log.step("dashboard_pending", "failed", date=day, error=str(exc))
+    log._catch_up_defer_evaluation = True
+    log._catch_up_evaluation_needed = False
     for back in range(CATCH_UP_DAYS, 0, -1):
         day = (today - timedelta(days=back)).isoformat()
         folder = live_dir(day)
+        archives = archived_dirs(day)
+        if len(archives) == 1:
+            try:
+                if not no_prediction.covers_date(archives[0]):
+                    results = market_ledger.results_brief_for(archives[0], day)
+                    if results.is_file():
+                        # Retry shadows even when the ledger already settled before a crash.
+                        before = _catch_up_outputs(day)
+                        pending_path = STATE_DIR / f"dashboard_pending_{day}.json"
+                        already_pending = pending_path.exists()
+                        if not already_pending:
+                            _write_json(pending_path, {"target_date": day})
+                        _settle_postgame(archives[0], day, log)
+                        if not already_pending and _catch_up_outputs(day) == before:
+                            pending_path.unlink(missing_ok=True)
+            except Exception as exc:  # A stale archive must not block today's postgame.
+                log.step("archived_ledger_retry", "failed", date=day, error=str(exc))
         if not is_live(folder) or latest_snapshot(folder) is None:
             continue
         try:
@@ -2682,6 +2754,13 @@ def catch_up_postgame(target_date: str, log: RunLog) -> list[str]:
             continue
         log.step("postgame_catch_up", status, date=day)
         done.append(day)
+    log._catch_up_defer_evaluation = False
+    if log._catch_up_evaluation_needed:
+        try:
+            root = market_ledger.ledger_root()
+            market_ledger.write_evaluation(market_ledger.evaluate(root=root), root=root)
+        except Exception as exc:
+            log.step("market_ledger", "failed", action="catch_up_evaluate", error=f"{type(exc).__name__}: {exc}")
     return done
 
 

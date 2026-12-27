@@ -244,6 +244,24 @@ for f in "$HOME"/Library/LaunchAgents/com.antigravity.*.plist; do
     esac
   fi
 done
+# 上面只睇「已安裝」嘅 plist；必要嘅獨立 job 冇咗 plist 就完全唔會出現，要逐個點名核。
+REQ_AUX=$("$PY" - <<'PYAUX'
+import sys
+sys.path.insert(0, ".agents/skills/shared_wong_choi")
+from runtime_launchd import required_auxiliary_status
+for item in required_auxiliary_status():
+    if item["status"] in ("missing", "invalid"):
+        print(f"{item['label'].removeprefix('com.antigravity.')}\t{item['status']}")
+PYAUX
+) || REQ_AUX="必要排程清單"$'\t'"check_failed"
+while IFS=$'\t' read -r req_label req_status; do
+  [ -n "$req_label" ] || continue
+  case "$req_status" in
+    missing) note_bad "$req_label 必要排程冇安裝（LaunchAgents 冇 plist）" ;;
+    invalid) note_bad "$req_label plist 讀唔到" ;;
+    *) note_bad "$req_label 檢查失敗" ;;
+  esac
+done <<< "$REQ_AUX"
 
 # Benter is a step inside the AU evening job, not a launchd label.
 benter_fresh=$($PY .agents/scripts/job_freshness.py --classify au-wong-choi.benter-stage2 0)
@@ -696,13 +714,17 @@ fi
 # ── 研究證據完整性（第二輪第 2 項，2026-11-25）────────────────────────────────
 # 證據記錄指住嘅預測快照仲搵唔搵到。NBA 歸檔搬走快照令 research-review 壞咗一個月先有人知；而家第二日就紅。
 hdr "研究證據完整性"
-if EVI=$("$PY" .agents/scripts/evidence_integrity.py --sample 100 2>&1); then
+EVI=$("$PY" .agents/scripts/evidence_integrity.py --sample 100 2>&1); EVI_RC=$?
+if [ "$EVI_RC" -eq 0 ]; then
   printf '%s\n' "$EVI" | sed 's/^/  /'
   if printf '%s\n' "$EVI" | grep -q '首次建立已見名單'; then
     ok "證據記錄已建立基準（首次，只核對咗舊版記錄數，未能逐 ID 比較歷史）；冇壞，artifact 全部搵到（或者係已知）"
   else
     ok "證據記錄冇少、冇壞，artifact 全部搵到（或者係已知）"
   fi
+elif [ "$EVI_RC" -eq 10 ]; then
+  printf '%s\n' "$EVI" | sed 's/^/  /'
+  warn "外置碟離線，offload 證據未核對（唔係通過）—— 插返碟再跑"
 else
   printf '%s\n' "$EVI" | sed 's/^/  /' | head -40
   note_bad "研究證據有問題（睇上面：artifact 搵唔到／改咗、記錄壞咗或者少咗）—— 有 step 搬咗／刪咗證據（搬嘢要抄、原位留低）"

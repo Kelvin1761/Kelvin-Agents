@@ -255,6 +255,8 @@ class SnapshotTagTests(unittest.TestCase):
                 fresh = B.bet_list("2026-08-27", "last")
         self.assertIn("用緊前一晚嘅價", stale)
         self.assertIn("早更未跑到", stale)
+        self.assertIn("紙上對照", fresh.splitlines()[0])
+        self.assertIn("紙上對照", stale.splitlines()[0])
         self.assertIn("當朝定價", fresh)
         self.assertNotIn("早更未跑到", fresh)
 

@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import date, datetime
 from functools import lru_cache
 from pathlib import Path
 from .starts import is_valid_start
+from .runner_blocks import runner_blocks
 
 # .agents/skills/hkjc_racing/hkjc_wong_choi_auto/scripts/hkjc_racing_engine/past_runs.py → .agents/
 _AGENTS = Path(__file__).resolve().parents[5]
@@ -90,9 +92,9 @@ def _norm_name(value) -> str:
 def parse_formguide(text: str) -> dict[int, dict]:
     """{馬號: {"name": str, "today_weight": int|None, "runs": [run, ...]}}，run 由新到舊（照檔案次序）。"""
     out: dict[int, dict] = {}
-    for block in re.split(r"\n(?=馬號:\s*\d+)", str(text or "")):
-        m = re.match(r"\s*馬號:\s*(\d+)", block)
-        if not m:
+    blocks, duplicates = runner_blocks(text)
+    for number, block in blocks.items():
+        if number in duplicates:
             continue
         name = re.search(r"^馬名:[ \t]*(.+?)[ \t]*$", block, re.M)
         today = re.search(r"^負磅:\s*(\d+)", block, re.M)
@@ -123,7 +125,7 @@ def parse_formguide(text: str) -> dict[int, dict]:
             if not cur["splits"] and "分段時間:" in line:
                 s = _RUN_SPLITS.search(line)
                 cur["splits"] = [float(x) for x in re.findall(r"\d+\.\d+", s.group(1))] if s else []
-        out[int(m.group(1))] = {"name": name.group(1) if name else "",
+        out[number] = {"name": name.group(1) if name else "",
                                 "today_weight": int(today.group(1)) if today else None, "runs": runs}
     return out
 
@@ -195,6 +197,7 @@ def attach(formguide_text: str, horses: dict, race_context: dict, race_date: dat
                 horse["_data"].pop(key, None)
     race_context.pop("past_runs_rejected", None)
     race_context.pop("past_runs_name_mismatch", None)
+    race_context.pop("past_runs_duplicate_numbers", None)
     if race_date is None:
         return 0
     problem = identity_error(formguide_header(formguide_text), race_context, race_date)
@@ -205,6 +208,10 @@ def attach(formguide_text: str, horses: dict, race_context: dict, race_date: dat
                     horse["_data"].pop(key, None)
         race_context["past_runs_rejected"] = problem
         return 0
+    _, duplicates = runner_blocks(formguide_text)
+    if duplicates:
+        race_context["past_runs_duplicate_numbers"] = sorted(duplicates)
+        print(f"賽績檔馬號重複，未核實：{sorted(duplicates)}", file=sys.stderr)
     parsed = parse_formguide(formguide_text)
     today_class = class_code(race_context.get("race_class"))
     count = 0

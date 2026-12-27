@@ -157,12 +157,16 @@ def team_features(games: list[dict], team: str, game_day: date, starters_of, abs
         weights = [0.5 ** (i / HALF_LIFE) for i in range(len(mins))]
         last_five = [r[3] for r in rows][-5:]
         known_five = [v for v in last_five if v is not None]
+        # M3 bench role as trained (fit_m3.minority): this team's last five appearances only,
+        # never games for a previous team. M2's start_share above stays cross-team, unchanged.
+        team_five = [v for v in [r[3] for r in rows if r[1] == team][-5:] if v is not None]
         out[pid] = {
             "m_hl": sum(w * m for w, m in zip(weights, mins)) / sum(weights),
             "m_season": sum(mins) / len(mins), "m_l10": sum(mins[:10]) / len(mins[:10]), "m_last": mins[0],
             "games": len(mins), "started_prev": rows[-1][3],
             "start_share": sum(known_five) / len(known_five) if known_five else None,
-            "m3_start_share": sum(known_five) / len(known_five) if known_five else 1.0,
+            "m3_start_share": sum(team_five) / len(team_five) if team_five else 1.0,
+            "m3_start_known": len(team_five),
             "start_known": len(known_five),
             "starters_unknown": len(last_five) - len(known_five),
             "rest": (game_day - date.fromisoformat(previous[0])).days if previous else 9,
@@ -288,7 +292,13 @@ def minutes_ratio(f: dict | None, spread, favourite: bool, coefficients: list[fl
 def game_context(season: str, date_to: str, game_day: date, teams, *, get=None) -> dict:
     """`package["minutes_context"]`: {team: {espn_id: features}} for both sides of one game."""
     import nba_espn_league
-    games = nba_espn_league.season_games(season, date_to, get=get)
+    # Regular season + completed postseason games (ESPN types 2 and 3, the same types the S
+    # model's opponent context reads): a playoff run must not leave minutes frozen at the last
+    # regular-season game. Still only US dates <= date_to. Play-in: nba_team_context says the
+    # scoreboard files it under 3, nba_season says 5 — unverified, see audit 2026-12-26 item 2.
+    games = nba_espn_league.season_games(
+        season, date_to, get=get,
+        season_types=(nba_espn_league.REGULAR_SEASON, nba_espn_league.POSTSEASON))
     cache: dict[str, set] = {}
 
     def starters_of(game):

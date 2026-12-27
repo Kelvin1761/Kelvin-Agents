@@ -98,7 +98,8 @@ NBA／網球 `field_health_sports`）同假設帳，回覆要列「查過咩＋�
   悉尼 `central_wong_choi/install_roi_summary.sh` 嘅 launchd job 發總結。
   只報四樣嘢：注數、中、ROI（u）、ROI%；時間窗 = 最近結算日 + 累計。
   **唔准再喺各旺財自己嘅訊息度另加 ROI 段。** HKJC 未有落注定義，暫時唔喺板上。
-  口徑：AU = `au_betting` 位注策略（2026-08-12 起）；**NBA 嘅 ROI 以 `nba_featured`（大細盤精選紙上盤，`featured_records`，
+  口徑：AU = `au_betting` 位注策略（2026-08-12 起），2026-12-27 起只做「紙上對照」、
+  屬 `TRACK_ONLY` 唔計入合共（Kelvin 照改，K243；Portfolio 照列）；**NBA 嘅 ROI 以 `nba_featured`（大細盤精選紙上盤，`featured_records`，
   2026-11-11 起）為準**；`nba`（dashboard tracking 21:00 穩膽 SGM $1）照記照列，但係 `TRACK_ONLY`：排喺板最尾、
   唔計入「合共累計」，dashboard Portfolio 亦唔再顯示（Kelvin 2026-11-16）；網球 = 正式推薦紙上盤。
 

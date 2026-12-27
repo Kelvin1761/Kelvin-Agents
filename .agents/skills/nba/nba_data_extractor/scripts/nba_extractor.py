@@ -65,8 +65,21 @@ TEAM_ABBR_ESPN_MAP = {standard: espn for espn, standard in TEAM_ALIASES.items()}
 # ==========================================
 # 工具函數
 # ==========================================
+def _known(values):
+    """List of a frame column with unknown (NaN／None) kept as None, never 0."""
+    out = []
+    for v in list(values):
+        try:
+            missing = v is None or (isinstance(v, float) and math.isnan(v))
+        except TypeError:
+            missing = False
+        out.append(None if missing else v)
+    return out
+
+
 def calc_stats(arr):
-    """計算 AVG, MED, SD, CoV"""
+    """計算 AVG, MED, SD, CoV（unknown／None 唔計入）"""
+    arr = [x for x in (arr or []) if x is not None]
     if not arr or len(arr) == 0:
         return {"avg": 0, "med": 0, "sd": 0, "cov": 0}
     n = len(arr)
@@ -323,11 +336,14 @@ def compute_fit_inputs(df, game_season):
         out = {
             "season": game_season,
             "same_season_rs_games": int(len(same)),
-            "totals": {stat: float(pd.to_numeric(same[stat], errors="coerce").fillna(0).sum()) for stat in FIT_STATS},
+            "totals": {stat: (float(pd.to_numeric(same[stat], errors="coerce").sum())
+                              if pd.to_numeric(same[stat], errors="coerce").notna().all() and len(same) else None)
+                       for stat in FIT_STATS},
             "minutes_total": float(mins.sum()),
             "prior10_games": int(len(last10)),
             "prior10_mean_min": round(float(pd.to_numeric(last10["MIN"], errors="coerce").mean()), 3) if len(last10) else None,
-            "prior10_mean": {stat: round(float(pd.to_numeric(last10[stat], errors="coerce").mean()), 3) if len(last10) else None
+            "prior10_mean": {stat: round(float(pd.to_numeric(last10[stat], errors="coerce").mean()), 3)
+                             if len(last10) and pd.to_numeric(last10[stat], errors="coerce").notna().any() else None
                              for stat in FIT_STATS},
         }
         return out
@@ -354,7 +370,8 @@ def compact_season_log(df):
             # Team per game (first token of MATCHUP): S_v4 needs to know who moved.
             out["teams"] = [str(m).split()[0] if str(m).split() else "" for m in df["MATCHUP"]]
         for stat in SEASON_LOG_STATS:
-            out[stat] = [float(x) for x in pd.to_numeric(df[stat], errors="coerce").fillna(0)]
+            # Unknown stays None (the S model skips that game); never fillna(0).
+            out[stat] = [None if pd.isna(x) else float(x) for x in pd.to_numeric(df[stat], errors="coerce")]
         return out
     except Exception as exc:  # shadow data must never break extraction
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -465,21 +482,10 @@ def fetch_player_gamelog(player_id, player_name, n=10, season=None, as_of=None, 
             "l10_dates": df_l10['GAME_DATE'].tolist(),
             "l10_matchups": df_l10['MATCHUP'].tolist(),
             "l10_wl": df_l10['WL'].tolist(),
-            "PTS": df_l10['PTS'].tolist(),
-            "REB": df_l10['REB'].tolist(),
-            "AST": df_l10['AST'].tolist(),
-            "STL": df_l10['STL'].tolist(),
-            "BLK": df_l10['BLK'].tolist(),
-            "TOV": df_l10['TOV'].tolist(),
-            "MIN": df_l10['MIN'].tolist(),
-            "FGM": df_l10['FGM'].tolist(),
-            "FGA": df_l10['FGA'].tolist(),
-            "FG_PCT": df_l10['FG_PCT'].tolist(),
-            "FG3M": df_l10['FG3M'].tolist(),
-            "FG3A": df_l10['FG3A'].tolist(),
-            "FTM": df_l10['FTM'].tolist(),
-            "FTA": df_l10['FTA'].tolist(),
-            "PLUS_MINUS": df_l10['PLUS_MINUS'].tolist(),
+            # Unknown ESPN values stay None (the engine skips that stat's legs), never 0.
+            **{col: _known(df_l10[col].tolist()) for col in (
+                "PTS", "REB", "AST", "STL", "BLK", "TOV", "MIN", "FGM", "FGA", "FG_PCT",
+                "FG3M", "FG3A", "FTM", "FTA", "PLUS_MINUS")},
         }
         # ESPN is the only feed (it has no PLUS_MINUS; written as 0).
         record["source"] = "espn"

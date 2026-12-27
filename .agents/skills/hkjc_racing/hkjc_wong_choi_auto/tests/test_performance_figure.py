@@ -77,6 +77,33 @@ class FigureTest(unittest.TestCase):
         self.assertEqual({run[3] for run in t["A"]}, {"2026-01-01", "2026-02-01"})   # 唔包今仗
         pf._CACHE.clear()
 
+    def test_empty_results_source_keeps_sectional(self):
+        """審計 #6：賽果庫空白（正常返回 {}）唔可以照扣 0.1285 × 段速偏差，令 62.57／57.43 兩匹都變 60。"""
+        import pandas as pd
+        hs = {"1": horse("A", 123, 80.0, raw=62.57), "2": horse("B", 123, 40.0, raw=57.43)}
+        old_rows = pf._ROWS
+        pf._CACHE.clear()
+        pf._ROWS = pd.DataFrame()
+        try:
+            self.assertEqual(pf.apply(hs, {"race_date": "2026-12-26"}), 0)
+            self.assertEqual(hs["1"]["python_auto"]["ability_score_raw"], 62.57)
+            self.assertEqual(hs["2"]["python_auto"]["ability_score_raw"], 57.43)
+            self.assertNotIn("performance_figure_delta", hs["1"]["python_auto"])
+        finally:
+            pf._ROWS = old_rows
+            pf._CACHE.clear()
+
+    def test_field_without_figures_still_replaces_sectional_when_source_available(self):
+        """資料源有料、只係呢場冇馬有表現數字：照登記公式拆段速（同回放一樣）。"""
+        hs = {"1": horse("A", 123, 80.0, raw=62.57), "2": horse("B", 123, 40.0, raw=57.43)}
+        pf._CACHE["2026-12-26"] = {"OTHER": [(1.0, 123, 1.2, "d"), (1.0, 123, 1.2, "d")]}
+        try:
+            self.assertEqual(pf.apply(hs, {"race_date": "2026-12-26"}), 2)
+            self.assertAlmostEqual(hs["1"]["python_auto"]["ability_score_raw"], 60.0, places=4)
+            self.assertAlmostEqual(hs["2"]["python_auto"]["ability_score_raw"], 60.0, places=4)
+        finally:
+            pf._CACHE.clear()
+
     def test_apply_tag_and_disable(self):
         hs = {"1": horse("A", 123, 60.0), "2": horse("B", 123, 90.0)}
         pf._CACHE["2026-11-22"] = {"A": [(1.6, 123, 1.2, "d"), (1.6, 123, 1.2, "d")],

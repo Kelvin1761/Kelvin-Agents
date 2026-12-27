@@ -3016,6 +3016,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
                           target_day: str | None = None,
                           on_complete=None,
                           force_reanalyse: bool = False,
+                          quarantine_unplanned: bool = False,
                           only_venues: set[str] | None = None,
                           discovered: dict | None = None,
                           force_index: bool = False) -> list[Path]:
@@ -3033,7 +3034,7 @@ def step_analyse_next_day(runlog: RunLog, review_day: date, *,
         )
     target = discovered["target"]
     full_planned = list(discovered["planned"])
-    if force_reanalyse and only_venues is None:
+    if (force_reanalyse or quarantine_unplanned) and only_venues is None:
         _quarantine_unplanned_meetings(runlog, target, full_planned)
     planned = list(full_planned)
     first_starts = discovered["first_starts"]
@@ -3977,7 +3978,19 @@ def _sealed_official(folder: Path, race: int) -> str | None:
     root = prediction_snapshot_dir(folder)
     if not any(not is_snapshot_staging_dir(p.parent) for p in root.glob(f"*/{blend_receipt.receipt_name(race)}")):
         return None
-    for manifest_path in sorted(root.glob("*/manifest.json"), reverse=True):
+    from sealed_snapshot import sort_snapshot_candidates
+    candidates = []
+    for manifest_path in root.glob("*/manifest.json"):
+        if manifest_path.parent.name.startswith("."):
+            continue
+        try:
+            created = datetime.fromisoformat(json.loads(bounded_regular_read(manifest_path))["created_at"])
+            if created.utcoffset() is None:
+                continue
+            candidates.append((created, manifest_path))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    for _created, manifest_path in sort_snapshot_candidates(candidates):
         snapshot = manifest_path.parent
         if is_snapshot_staging_dir(snapshot):
             continue
@@ -7918,6 +7931,7 @@ def _evening_card(runlog: RunLog, args, review_day: date) -> tuple[bool, bool]:
                     "rounds": args.rounds,
                     "round_gap": args.round_gap,
                     "force_reanalyse": True,
+                    "quarantine_unplanned": True,
                     "force_index": True,
                 }
                 if publisher is not None:
@@ -8109,9 +8123,14 @@ def run_morning(runlog: RunLog, args, today: date) -> int:
 
     _settle_ranking_moves(runlog)
     per_race = runlog.data.setdefault("per_race_refreshed", {})
+    filled_names = {folder.name for folder in filled}
+    for entry in runlog.data.get("races_added", []):
+        name = entry.get("meeting")
+        if name in filled_names:
+            per_race[name] = sorted(set(per_race.get(name, ())) | set(entry.get("races") or ()))
     for folder in filled:
-        if folder.name not in already_analysed or not per_race.get(folder.name):
-            per_race[folder.name] = sorted(set(per_race.get(folder.name, ())) | set(race_numbers(folder)))
+        if not per_race.get(folder.name):
+            per_race[folder.name] = race_numbers(folder)
     evidence_meetings = []
     for folder in updated:
         races = [int(r) for r in per_race.get(folder.name, ()) if _race_is_future(folder, int(r))]

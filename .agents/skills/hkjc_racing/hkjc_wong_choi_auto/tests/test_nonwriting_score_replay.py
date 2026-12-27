@@ -35,12 +35,29 @@ def model_fingerprint(value):
                                      allow_nan=False).encode()).hexdigest()
 
 
+@pytest.mark.parametrize('extra', ['2023-12-26', '2023-12-27', 'bad date', '99/99/9999'])
+def test_profile_future_only_preserves_fallback_full_scoring(tmp_path, extra):
+    path, logic = fixture(tmp_path)
+    horse = logic['horses']['1']
+    horse['hkjc_horse_id'] = 'HK_2023_J001'
+    horse['_data']['hk_history'] = [{'date': '2023-12-01', 'distance': 1200, 'surface': '谷草'}]
+    horse['_data'].pop('prev_distance', None)
+    runner = auto.HKJCAutoOrchestrator(path)
+    results = []
+    for entries in ([], [{'date': extra, 'distance': 2000, 'venue_track': '沙田'}]):
+        with patch.object(auto, '_get_profile_scraper', return_value=lambda _: {'entries': entries}):
+            results.append(runner.score_logic_data(path, logic))
+    assert results[0]['horses']['1']['_data']['prev_distance'] == 1200
+    assert model_fingerprint(results[0]) == model_fingerprint(results[1])
+    assert results[0]['python_auto_verdict'] == results[1]['python_auto_verdict']
+
+
 def test_complete_scoring_api_preserves_inputs_and_production_result(tmp_path):
     path, logic = fixture(tmp_path)
     runner = auto.HKJCAutoOrchestrator(path)
     original = path.read_bytes()
     assert hashlib.sha256(json.dumps(logic, ensure_ascii=False).encode()).hexdigest() == \
-        'b1155cc5488ce404a3a17c2d0b02ee757b9d0c33682dd918f7a18b53c8a43e3b'
+        '4cad426625b23dfb0533909ca250d11f2d9b8eb1ca1d311fbe9b6f2d5d1a028b'
     with patch.object(auto, '_get_profile_scraper', return_value=None):
         before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
         result = runner.score_logic_data(path, logic)

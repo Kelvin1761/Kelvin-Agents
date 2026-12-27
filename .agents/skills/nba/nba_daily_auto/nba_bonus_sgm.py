@@ -17,6 +17,7 @@ from nba_engine.slips.joint import outcomes
 from nba_engine.slips.payout import expected_value, profit as slip_profit
 from nba_engine.legs import MARKET, build_legs
 from nba_sgm_quote import quote_combo
+from nba_identity import leg_identity
 from nba_daily_auto import nba_ladbrokes, nba_market_ledger
 
 RULE = 'bet_return_sgm_v1'
@@ -48,7 +49,7 @@ def _payload(combo, frozen, platform, price_for):
         price = price_for(l)
         if not isinstance(price, (int, float)) or isinstance(price, bool) or not math.isfinite(price) or price <= 1:
             price = None
-        result.append({'player': l.player, 'team': l.team, 'market': MARKET[l.stat], 'line': l.line,
+        result.append({'player': l.player, 'team': l.team, **leg_identity(l), 'market': MARKET[l.stat], 'line': l.line,
                        'side': 'over', 'price': price, 'leg_price': price, 'price_book': platform,
                        'leg_edge': p - 1 / price if price is not None else None, 'p_final': p})
     return result

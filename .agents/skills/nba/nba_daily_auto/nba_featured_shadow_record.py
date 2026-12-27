@@ -196,6 +196,7 @@ def settle(day, root, ledger, sources):
 
 def _settle_locked(day, root, ledger, sources):
     from services.nba_tracking import _featured_records, _key, _verified_settlement
+    import nba_featured_availability as availability
     base = Path(root) / 'research' / 'featured_shadow'
     path = base / f'{day}.json'
     payload = json.loads(path.read_text())
@@ -217,20 +218,49 @@ def _settle_locked(day, root, ledger, sources):
             if (row.get('target_date') == day and row.get('row_type') == 'settlement'
                     and row.get('outcome') in {'hit', 'miss', 'void'} and _verified_settlement(row)):
                 actuals.setdefault(_key(row.get('game_tag'), row)[:3], row)
-    result = {'date': day, 'decision_sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'arms': {}}
+    decision_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    out = base / f'{day}.results.json'
+    previous = json.loads(out.read_text()) if out.exists() else None
+    if previous and (previous.get('date') != day or previous.get('decision_sha256') != decision_hash):
+        raise ValueError('shadow result does not match decision')
+    if previous and not set(previous.get('arms', {})).issubset({'baseline', *payload['arms']}):
+        raise ValueError('unexpected previous shadow arm')
+    result = {'date': day, 'decision_sha256': decision_hash, 'arms': {}}
+    def identity(tag, pick):
+        return (tag, *(pick.get(k) for k in ('player', 'market', 'ou_line', 'side', 'price')))
     for arm, picks in {'baseline': payload['baseline'], **payload['arms']}.items():
         rows = []
+        source = 'v2_card' if arm == 'baseline' and 'v2_card' in payload['arms'] else arm
+        filename = availability_file(source) if source in ARMS else availability.FILE
+        availability.withdrawn(sources, filename=filename, strict=True)
+        old_rows = (previous or {}).get('arms', {}).get(arm, [])
+        old = {}
+        for row in old_rows:
+            legs = row.get('legs') or []
+            if len(legs) != 1:
+                raise ValueError('invalid previous shadow result')
+            key = identity(row.get('game_tag'), legs[0])
+            if key in old:
+                raise ValueError('duplicate previous shadow result')
+            old[key] = row
+        if not set(old).issubset({identity(p['game_tag'], p) for p in picks}):
+            raise ValueError('previous shadow result does not match picks')
         for pick in picks:
             tag = pick['game_tag']
+            saved = old.get(identity(tag, pick))
+            if saved and saved.get('state') in ('won', 'lost', 'void'):
+                rows.append(saved)
+                continue
+            if saved and saved.get('state') != 'pending':
+                raise ValueError('invalid previous shadow state')
             report = snapshot / f'Game_{tag}_Full_Analysis.md'
             odds = json.loads((snapshot / f'Sportsbet_Odds_{tag}.json').read_text())
             # v3 上卡後 baseline（v2 正選）唔再係發佈注，收盤要跟 v2_card 自己嗰份紀錄
-            source = 'v2_card' if arm == 'baseline' and 'v2_card' in payload['arms'] else arm
-            filename = availability_file(source) if source in ARMS else None
             rows.extend(_featured_records(day, [(pick, tag, report, odds, payload['created_at'])], actuals, sources,
-                                          availability_filename=filename))
+                                          availability_filename=filename, strict_availability=True))
         result['arms'][arm] = rows
-    out = base / f'{day}.results.json'
+    if result == previous:
+        return 'settled'
     temp = out.with_suffix('.tmp')
     temp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     temp.replace(out)

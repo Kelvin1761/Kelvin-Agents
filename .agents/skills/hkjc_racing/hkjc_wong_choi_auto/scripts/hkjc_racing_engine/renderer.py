@@ -446,7 +446,7 @@ def _is_all_weather(race: dict) -> bool:
 
 
 def _track_label(race: dict) -> str:
-    venue = str(race.get("venue") or "").replace("AWT", "").strip()
+    venue = str(race.get("venue") or "").replace("AWT", "").replace("全天候", "").strip()
     if _is_all_weather(race):
         return f"{venue}全天候跑道" if venue else "全天候跑道"
     course = str(race.get("course") or "").strip()

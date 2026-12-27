@@ -41,9 +41,11 @@ except ImportError:  # pragma: no cover
 
 HERE = Path(__file__).resolve().parent
 
+AU_PAPER_LABEL = "紙上對照"
+
 # 顯示次序 = 呢個 tuple 嘅次序。加新旺財只要加一行。
 DOMAINS: tuple[tuple[str, str], ...] = (
-    ("au", "🇦🇺 AU 賽馬位注（紙上盤）"),
+    ("au", f"🇦🇺 AU 賽馬位注（{AU_PAPER_LABEL}）"),
     ("nba", "🏀 NBA SGM"),
     ("nba_featured", "🏀 NBA 大細盤精選（紙上盤）"),
     ("tennis", "🎾 網球"),
@@ -51,7 +53,8 @@ DOMAINS: tuple[tuple[str, str], ...] = (
 DOMAIN_LABELS = dict(DOMAINS)
 # 照記照列，但唔計入「合共累計」：NBA SGM 由 2026-11-16 起只係獨立追蹤，
 # NBA 嘅 ROI 以大細盤精選為準（Kelvin 2026-11-16）。
-TRACK_ONLY = frozenset({"nba"})
+# AU 位注 2026-12-27 起只做紙上對照（Kelvin「照改」，K243）；dashboard Portfolio 讀同一個名單。
+TRACK_ONLY = frozenset({"nba", "au"})
 LEDGER_NAME = "roi_board.json"
 
 
@@ -532,7 +535,7 @@ def render(*, updated: str | None = None, today: str | None = None,
         entry = data["domains"].get(key)
         lines.append("")
         if key in TRACK_ONLY:
-            label += "（只追蹤，唔計入合共）"
+            label = label[:-1] + "，唔計入合共）" if label.endswith("）") else label + "（只追蹤，唔計入合共）"
         lines.append(label + (" 🆕" if updated and (key == updated or (updated == "nba" and key == "nba_featured")) else ""))
         if not entry:
             lines.append("  未有紀錄")
@@ -543,7 +546,8 @@ def render(*, updated: str | None = None, today: str | None = None,
         since = entry.get("since")
         fix = corrected_cumulative(key, entry, corrections_path=corrections_path)
         lines.append(format_row(f"累計（{since} 起）" if since else "累計", fix["cumulative"]))
-        for line in correction_lines(fix):
+        # 逐注原因只喺 dashboard 列；每朝訊息淨係一行，唔好日日重複成張清單。
+        for line in (x for x in correction_lines(fix) if not x.startswith("    · ")):
             if line not in shown:          # 壞檔警告每個旺財都一樣，只出一次
                 shown.add(line)
                 lines.append(line)

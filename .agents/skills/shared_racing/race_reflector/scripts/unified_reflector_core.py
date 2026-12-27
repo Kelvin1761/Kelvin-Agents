@@ -22,7 +22,7 @@ import sys as _sys; _sys.path.insert(0, str(PROJECT_ROOT))
 from wongchoi_paths import AU_RACING, HK_RACING, is_snapshot_staging_dir, prediction_snapshot_dir
 SHARED_ROOT = Path(__file__).resolve().parent
 _sys.path.insert(0, str(SHARED_ROOT.parent.parent / "scripts"))
-from sealed_snapshot import SealedSnapshot, SnapshotCorrupt, load_manifest  # noqa: E402
+from sealed_snapshot import SealedSnapshot, SnapshotCorrupt, load_manifest, sort_snapshot_candidates  # noqa: E402
 _sys.path.insert(0, str(SHARED_ROOT.parent.parent))
 AU_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "au_racing" / "au_reflector" / "scripts"
 HKJC_REFLECTOR_SCRIPTS = PROJECT_ROOT / ".agents" / "skills" / "hkjc_racing" / "hkjc_reflector" / "scripts"
@@ -214,9 +214,7 @@ def select_prerace_snapshot(meeting_dir: Path, platform: str = "hkjc", *, names=
             if created < post:
                 candidates.append((created, manifest.parent))
 
-    # Stable timestamp order preserves the original first match on ties.
-    # Older scopes and score directories cannot change a newer valid choice.
-    candidates.sort(key=lambda item: item[0], reverse=True)
+    candidates = sort_snapshot_candidates(candidates)
     for created, directory in candidates:
         scope_path = directory / "Race_Snapshot_Scope.json"
         sealed = SealedSnapshot(directory)

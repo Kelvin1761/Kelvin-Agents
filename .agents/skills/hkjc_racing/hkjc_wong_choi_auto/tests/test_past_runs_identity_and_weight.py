@@ -130,7 +130,7 @@ class OrchestratorPathTests(unittest.TestCase):
             logic_path = folder / "Race_1_Logic.json"
             (folder / "10-19 Race 1 排位表.md").write_text(card, encoding="utf-8")
             (folder / "10-19 Race 1 賽績.md").write_text(formguide, encoding="utf-8")
-            horses = {"1": {"horse_name": "舊名", "jockey": "黃智弘", "trainer": "T", "weight": "122",
+            horses = {"1": {"horse_name": "禾道威", "jockey": "黃智弘", "trainer": "T", "weight": "122",
                             "barrier": "3", "_data": {"raw_l400": "23.56"}}}
             ctx = dict(CTX)
             self.auto._align_runner_headers(logic_path, ctx, horses)
@@ -180,5 +180,21 @@ class RerunRegressionTests(unittest.TestCase):
             self.assertEqual(horses['1']['_data']['sectional_ft'], {'points': 4})    # 冇賽績檔 = 照舊；錯日／錯馬先清走
 
 
+class RunnerBlockBoundaryTests(unittest.TestCase):
+    def test_suffixed_number_is_not_horse_one(self):
+        from hkjc_racing_engine.runner_blocks import runner_blocks
+        blocks, duplicates = runner_blocks("馬號: 1\n馬名: 甲\n馬號: 1A\n馬名: 乙\n馬號: 2\n馬名: 丙")
+        self.assertEqual(sorted(blocks), [1, 2])
+        self.assertEqual(duplicates, set())
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_duplicate_runner_is_unverified_and_warned():
+    text = _formguide() + '\n馬號: 1\n馬名: 禾道威\n無往績紀錄\n'
+    horses, ctx = _horses(), dict(CTX)
+    assert past_runs.attach(text, horses, ctx, RACE_DAY) == 0
+    assert 'l400_last_run' not in horses['1']['_data']
+    assert ctx.get('past_runs_duplicate_numbers') == [1]

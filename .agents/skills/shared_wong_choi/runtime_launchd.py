@@ -103,6 +103,18 @@ CENTRAL_LABELS = {
 }
 
 
+# 獨立安裝（唔經 install_production_runtime.sh），所以刻意唔放入 DOMAIN_LABELS／CENTRAL_LABELS：
+# 嗰兩個係 cutover 嘅硬 gate，加入去會令 release 啟動因為一個獨立 job 冇裝而 rollback。
+# 健康檢查（健康.sh）逐個核 plist 喺唔喺度；載入同輸出新鮮度由原有 launchd 迴圈＋job_freshness 負責。
+REQUIRED_AUXILIARY_LABELS: tuple[str, ...] = (
+    "com.antigravity.central-wong-choi.offsite-backup",
+    "com.antigravity.central-wong-choi.self-repair",
+    "com.antigravity.central-wong-choi.data-health",
+    "com.antigravity.au-wong-choi.betfair-snapshot",
+    "com.antigravity.au-wong-choi.betfair-settle",
+)
+
+
 PAUSED_DIRNAME = "paused-launchd"
 OK_STATUSES = frozenset({"aligned", "paused"})
 
@@ -222,6 +234,27 @@ def _label_status(
         "working_directory": working or None,
         "mismatches": mismatches,
     }
+
+
+def required_auxiliary_status(
+    launch_agents_root: Path | None = None,
+    *,
+    paused_labels: frozenset[str] | None = None,
+) -> list[dict[str, str]]:
+    """Each required auxiliary job: installed / missing / invalid / paused (never mutates)."""
+    paused = paused_launchd_labels() if paused_labels is None else paused_labels
+    agents = Path(launch_agents_root or Path.home() / "Library" / "LaunchAgents").expanduser()
+    out = []
+    for label in REQUIRED_AUXILIARY_LABELS:
+        path = agents / f"{label}.plist"
+        if label in paused:
+            status = "paused"
+        elif not path.exists():
+            status = "missing"
+        else:
+            status = "installed" if _load_plist(path)[0] is not None else "invalid"
+        out.append({"label": label, "status": status, "plist": str(path)})
+    return out
 
 
 def collect_runtime_alignment(

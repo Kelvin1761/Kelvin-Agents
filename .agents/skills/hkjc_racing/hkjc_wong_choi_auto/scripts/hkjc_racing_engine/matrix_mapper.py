@@ -27,6 +27,17 @@ def map_features_to_matrix(features):
 DEBUT_MATRIX_FORMULAS = dimensions.debut_formulas()
 
 
+def debut_matrix_formula_manifest():
+    """初出馬實際用嘅 leaf 組合（只 class_advantage 唔同）；契約要同時寫兩份（審計 #10）。"""
+    return {
+        key: [
+            {"feature": feature, "weight": weight}
+            for feature, weight in components
+        ]
+        for key, components in DEBUT_MATRIX_FORMULAS.items()
+    }
+
+
 def map_features_to_matrix_scores(features, debut=False):
     """Each dimension = Σ leaf × share, clipped to 0–100 and rounded to 2 dp.
 

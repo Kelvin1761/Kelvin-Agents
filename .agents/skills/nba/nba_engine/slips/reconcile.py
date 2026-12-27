@@ -224,9 +224,13 @@ def _raw_evidence(day):
             'availability': availability}, errors
 
 
-def reconcile(day, root, groups, incomplete=(), cards=(), *, independent=False, evidence=None, as_of=None):
+def reconcile(day, root, groups, incomplete=(), cards=(), *, independent=False, evidence=None, as_of=None, pending_only=False, evidence_failed=False):
     date.fromisoformat(day)
     expected, legacy_expected, conflicts = {}, {}, []
+    missing_games = {reason.split(':', 1)[0].removeprefix('ladbrokes incomplete game ')
+                     for reason in incomplete if reason.startswith('ladbrokes incomplete game ')}
+    existing = {row['decision']['slip_id']: row['settlement']
+                for row in ledger.project(root, day)} if pending_only else {}
     for kind, rows in groups.items():
         for row in rows:
             decision, event = adapters.adapt(kind, row)
@@ -235,6 +239,11 @@ def reconcile(day, root, groups, incomplete=(), cards=(), *, independent=False, 
                 conflicts.append({'slip_id': key, 'reason': 'duplicate legacy slot'})
                 continue
             legacy_expected[key] = (decision, event)
+            previous = existing.get(key)
+            if pending_only and (evidence_failed or (kind == 'ladbrokes' and row.get('game_tag') in missing_games)):
+                if previous:
+                    expected[key] = (decision, previous)
+                continue
             if independent and decision['source'].get('decision') != 'NO_BET':
                 from .settlement import settle
                 new_event = settle(decision, evidence or {}, as_of or datetime.now(timezone.utc))
@@ -272,6 +281,11 @@ def reconcile(day, root, groups, incomplete=(), cards=(), *, independent=False, 
                                           'legs': new_legs})
                 event = new_event
             expected[key] = (decision, event)
+            previous_source = (previous or {}).get('source', {})
+            if (pending_only and previous and previous_source.get('state') not in (None, 'pending')
+                    and not any(leg.get('state') == 'pending' for leg in previous_source.get('legs', [])
+                                if isinstance(leg, dict))):
+                continue
             result = ledger.append_decision(root, decision)
             if result == 'conflict':
                 conflicts.append({'slip_id': key, 'reason': 'decision hash conflict'})
@@ -286,6 +300,12 @@ def reconcile(day, root, groups, incomplete=(), cards=(), *, independent=False, 
         event = {'day': day, 'slip_id': identity, 'source': {}}
         if identity in expected:
             conflicts.append({'slip_id': identity, 'reason': 'duplicate legacy card'})
+            continue
+        previous = existing.get(identity)
+        if pending_only and (evidence_failed or previous):
+            if previous:
+                expected[identity] = (decision, previous)
+            legacy_expected[identity] = (decision, event)
             continue
         expected[identity] = (decision, event)
         legacy_expected[identity] = (decision, event)
@@ -329,6 +349,7 @@ def main(argv=None):
     parser.add_argument('--day', required=True, type=lambda x: date.fromisoformat(x).isoformat())
     parser.add_argument('--root', type=Path)
     parser.add_argument('--independent', action='store_true')
+    parser.add_argument('--pending-only', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', action='store_true')
     mode.add_argument('--write', action='store_true')
@@ -340,19 +361,22 @@ def main(argv=None):
             groups, cards = {}, []
             incomplete = [f'legacy source unavailable: {type(exc).__name__}: {exc}']
         evidence = None
+        evidence_failed = False
         if args.independent:
             try:
                 evidence, errors = _raw_evidence(args.day)
                 incomplete.extend(errors)
+                evidence_failed = bool(errors)
             except (OSError, ValueError, TypeError) as exc:
                 incomplete.append(f'raw evidence unavailable: {type(exc).__name__}: {exc}')
+                evidence_failed = True
         if not args.write:
-            report = reconcile(args.day, tmp, groups, incomplete, cards, independent=args.independent, evidence=evidence)
+            report = reconcile(args.day, tmp, groups, incomplete, cards, independent=args.independent, evidence=evidence, pending_only=args.pending_only, evidence_failed=evidence_failed)
         else:
             from nba_daily_auto import nba_market_ledger
             root = args.root or nba_market_ledger.ledger_root() / 'slips' / 'v1'
             print(f'write root: {root}', file=sys.stderr)
-            report = reconcile(args.day, root, groups, incomplete, cards, independent=args.independent, evidence=evidence)
+            report = reconcile(args.day, root, groups, incomplete, cards, independent=args.independent, evidence=evidence, pending_only=args.pending_only, evidence_failed=evidence_failed)
     print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     return 0 if report['status'] == 'matched' else 1
 

@@ -133,9 +133,11 @@ def append_settlement(root, event):
     root = Path(root)
     with _lock(root, day):
         path = root / 'settlements' / (day + '.jsonl')
-        for old in _rows(path):
-            if (old['slip_id'], old['evidence_hash']) == (value['slip_id'], value['evidence_hash']):
-                return 'duplicate'
+        for old in reversed(_rows(path)):
+            if old['slip_id'] == value['slip_id']:
+                if old['evidence_hash'] == value['evidence_hash']:
+                    return 'duplicate'
+                break
         _append(path, value)
     return 'appended'
 

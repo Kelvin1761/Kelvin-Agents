@@ -4712,7 +4712,7 @@ function renderSportsWorkspace(sport = activeSport) {
 // bets recorded in the app (D1, /api/portfolio days.hkjc). Rows are {bets, hits, stake, pnl}.
 const PF_SPORTS = [
   { key: 'hkjc', label: '香港賽馬', emoji: '🇭🇰', color: '#2a78d6' },
-  { key: 'au', label: 'AU 賽馬', emoji: '🇦🇺', color: '#eb6834' },
+  { key: 'au', label: DASHBOARD_DATA.roi_board?.domains?.au?.label || 'AU 賽馬', emoji: '🇦🇺', color: '#eb6834' },
   // NBA SGM is tracked on the NBA page only, not in the portfolio (Kelvin 2026-11-16).
   { key: 'nba_featured', label: 'NBA 大細盤精選', emoji: '🏀', color: '#4a3aa7' },
   { key: 'tennis', label: '網球', emoji: '🎾', color: '#eda100' },
@@ -4923,7 +4923,7 @@ function pfCumulativeChart(period) {
     s.points.forEach((v, i) => { if (v !== null) d += `${d ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`; });
     return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
-  const endMarks = ends.map(({ s, last, yy }) => `<circle cx="${x(days.length - 1).toFixed(1)}" cy="${y(last).toFixed(1)}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/><text x="${(W - R + 8).toFixed(1)}" y="${(yy + 4).toFixed(1)}" class="pf-endlabel">${esc(narrow ? s.label.replace("NBA 大細盤精選","NBA").replace("AU 賽馬","澳馬").replace("香港賽馬","港馬") : s.label)} ${pfMoney(last)}</text>`).join('');
+  const endMarks = ends.map(({ s, last, yy }) => `<circle cx="${x(days.length - 1).toFixed(1)}" cy="${y(last).toFixed(1)}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/><text x="${(W - R + 8).toFixed(1)}" y="${(yy + 4).toFixed(1)}" class="pf-endlabel">${esc(s.key === "au" ? (narrow ? "澳馬" : "AU 賽馬") : narrow ? s.label.replace("NBA 大細盤精選","NBA").replace("香港賽馬","港馬") : s.label)} ${pfMoney(last)}</text>`).join('');
   const payload = esc(JSON.stringify({ days, series: series.map(s => ({ label: s.label, color: s.color, points: s.points })) }));
   return `<div class="pf-chart" data-pf="${payload}" data-l="${L}" data-r="${R}" data-w="${W}" onmousemove="pfHover(event, this)" onmouseleave="pfHover(null, this)">
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="各旺財累計盈虧走勢（單位 u）">${grid.join('')}${labels}${lines}${endMarks}<line class="pf-cross" x1="0" x2="0" y1="${T}" y2="${H - B}" style="display:none"/></svg>
@@ -5444,6 +5444,7 @@ function lbDayHtml(key, d, open) {
     `<li>${esc(h.title)} <span class="lb-tag ${h.verdict === '值得驗證' ? 'lb-tag--good' : h.verdict === '洩漏' ? 'lb-tag--bad' : ''}">${esc(h.verdict)}</span></li>`).join('')}</ul>` : '';
   return `<details class="lb-day"${open ? ' open' : ''}><summary>${esc(d.date)}${d.error ? ` <span class="lb-tag lb-tag--bad">${esc(d.error)}</span>` : ''}${d.reconciliation_ok === false ? ' <span class="lb-tag lb-tag--bad">核數有缺</span>' : ''}</summary>
     <div class="lb-kpis">${kpis}</div>${ai}
+    ${(d.reconciliation_meetings || []).map(m => `<p class="calib-card__meta">${esc(m.meeting)} 缺 ${esc(m.missing)}（${esc(m.reason_text || '原因未知（舊覆盤未細分）')}）</p>`).join('')}
     ${misses ? `<h4 class="pf-h2" style="font-size:var(--text-sm);margin:10px 0 2px">失手場（每場一匹高估／低估）</h4><ul class="lb-list">${misses}</ul>` : ''}
     ${favSecond ? `<h4 class="pf-h2" style="font-size:var(--text-sm);margin:10px 0 2px">🔬 大熱贏、我哋排第二：點解冇揀佢（逐項拆分差；只係解釋，唔改模型）</h4>${favSecond}` : ''}
     ${ivHtml ? `<h4 class="pf-h2" style="font-size:var(--text-sm);margin:10px 0 2px">賽前有咩線索</h4>${ivHtml}` : ''}
@@ -6092,11 +6093,14 @@ function renderDecisionCenter(part) {
 }
 
 
+// 邊個旺財唔計入合計，由後端 wongchoi_roi.TRACK_ONLY 決定（同 Telegram 板一樣）。
+const pfCounted = (key) => !DASHBOARD_DATA.roi_board?.domains?.[key]?.track_only;
+
 function renderPortfolioWorkspace() {
   const anchor = pfAnchor();
   const period = pfPeriod(pfGranularity, anchor, pfOffset);
   const rows = PF_SPORTS.map(sport => ({ ...sport, row: pfWithCorrections(sport.key, pfSum(pfDays(sport.key), period), pfGranularity), source: pfSource(sport.key) }));
-  const total = rows.reduce((acc, { row }) => ({
+  const total = rows.filter(({ key }) => pfCounted(key)).reduce((acc, { row }) => ({
     bets: acc.bets + row.bets, hits: acc.hits + row.hits, stake: acc.stake + row.stake, pnl: acc.pnl + row.pnl,
   }), { bets: 0, hits: 0, stake: 0, pnl: 0 });
   const hitRate = (row) => row.bets ? `${Math.round(100 * row.hits / row.bets)}%` : '—';
@@ -6123,7 +6127,7 @@ function renderPortfolioWorkspace() {
   const recent = pfRecentPeriods(pfGranularity, anchor, pfGranularity === 'day' ? 14 : pfGranularity === 'all' ? 6 : 8);
   const tableRows = recent.map(({ period: p, label }) => {
     const cells = PF_SPORTS.map(sport => pfSum(pfDays(sport.key), p));
-    const sum = cells.reduce((a, r) => ({ bets: a.bets + r.bets, hits: a.hits + r.hits, stake: a.stake + r.stake, pnl: a.pnl + r.pnl }), { bets: 0, hits: 0, stake: 0, pnl: 0 });
+    const sum = cells.filter((_, i) => pfCounted(PF_SPORTS[i].key)).reduce((a, r) => ({ bets: a.bets + r.bets, hits: a.hits + r.hits, stake: a.stake + r.stake, pnl: a.pnl + r.pnl }), { bets: 0, hits: 0, stake: 0, pnl: 0 });
     const cell = (r) => r.bets ? `<td><span class="pf-${pfTone(r)}">${pfRoi(r)}</span><small>${pfMoney(r.pnl)} · ${r.bets}注</small></td>` : '<td class="pf-muted">—</td>';
     const current = p.start === period.start && p.end === period.end;
     return `<tr${current ? ' class="is-current"' : ''}><th scope="row">${esc(label)}</th>${cells.map(cell).join('')}${cell(sum)}</tr>`;
@@ -6137,7 +6141,7 @@ function renderPortfolioWorkspace() {
       <div>
         <div class="pf-eyebrow">WONG CHOI PORTFOLIO</div>
         <h1 class="pf-title">各項目回報</h1>
-        <p class="pf-intro">只計已結算注單。NBA 只計大細盤精選，每週由星期一開始。</p>
+        <p class="pf-intro">只計已結算注單。NBA 只計大細盤精選，每週由星期一開始。${pfCounted('au') ? '' : '澳洲位注只做紙上對照，唔計入合計。'}</p>
       </div>
       <div class="pf-controls">
         <div class="pf-segs" role="group" aria-label="時間範圍">${tabs}</div>

@@ -8,7 +8,7 @@ Kelvin 2026-08-11 明確要求：嗰晚網絡斷咗令五個 08-12 場次冇分�
   * 只有已授權 chat 叫得到（`main()` 層擋，其他人零回應）；
   * 有 run 跑緊就唔開 —— 兩個 run 同時郁同一批 folder、同一個 Chrome profile、
     同一個 dashboard，正正係把鎖要防嗰件事；
-  * 唔會重抽已分析嘅場次，所以亂叫都唔會浪費網絡配額。
+  * 清楚告知補跑會重抽已分析嘅場次。
 """
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -51,6 +53,8 @@ class RetryGuardTests(unittest.TestCase):
         # bot 每兩分鐘就退出，所以一定要 detach，否則個 run 會跟住死。
         self.assertTrue(started["kw"].get("start_new_session"))
         self.assertIn("--skip-review", started["cmd"])
+        self.assertNotIn("--retry-incomplete", started["cmd"])
+        self.assertIn("會重新抽取", reply)
         slot = started["cmd"][started["cmd"].index("--slot") + 1]
         self.assertTrue(slot.startswith("telegram-retry-"))
         self.assertNotEqual(slot, "22:00")
@@ -72,6 +76,45 @@ class RetryGuardTests(unittest.TestCase):
             B.cmd_retry()
         self.assertTrue(str(started["cmd"][1]).endswith("run_au_daily_schedule.sh"))
         self.assertIn("evening", started["cmd"])
+
+    def _retry_cmd(self, history, now=None):
+        import au_healthcheck
+        started = {}
+
+        class _P:
+            def __init__(self, cmd, **kw):
+                started["cmd"] = cmd
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             unittest.mock.patch.object(B, "RETRY_LOG", Path(tmp) / "retry.out"), \
+             unittest.mock.patch.object(B, "runs", lambda n=4: history), \
+             unittest.mock.patch.object(B, "_retry_now", lambda: now or datetime(2031, 5, 7, 1, tzinfo=ZoneInfo("Australia/Sydney"))), \
+             unittest.mock.patch.object(au_healthcheck, "run_in_progress",
+                                        lambda: False), \
+             unittest.mock.patch("subprocess.Popen", _P):
+            B.cmd_retry()
+        return started["cmd"]
+
+    def test_retry_after_midnight_keeps_failed_runs_race_day(self):
+        # 過咗午夜 runner 會用「今日」；要沿用失敗嗰個 evening run 嘅 review_day。
+        cmd = self._retry_cmd([
+            {"mode": "morning", "status": "ok", "review_day": "2031-05-07"},
+            {"mode": "evening", "status": "partial", "review_day": "2031-05-06", "started_at": "2031-05-06T22:30:00+10:00"},
+        ])
+        self.assertEqual(cmd[cmd.index("--date") + 1], "2031-05-06")
+
+    def test_retry_without_failed_evening_lets_runner_pick_day(self):
+        for history in ([], [{"mode": "evening", "status": "ok", "review_day": "2031-05-06"},
+                             {"mode": "evening", "status": "failed", "review_day": "2031-05-05"}],
+                        [{"mode": "evening", "status": "failed", "review_day": "bad"}]):
+            self.assertNotIn("--date", self._retry_cmd(history))
+
+    def test_stale_evening_date_is_not_used_in_daytime(self):
+        history = [{"mode": "evening", "status": "partial", "review_day": "2031-05-06",
+                    "started_at": "2031-05-07T01:08:00+10:00"}]
+        for hour in (2, 17):
+            cmd = self._retry_cmd(history, datetime(2031, 5, 7, hour, tzinfo=ZoneInfo("Australia/Sydney")))
+            self.assertNotIn("--date", cmd)
 
     def test_retry_is_on_the_whitelist(self):
         self.assertIn("/retry", B.COMMANDS)

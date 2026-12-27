@@ -483,19 +483,9 @@ class FutureAppendInvarianceTests(unittest.TestCase):
         self._assert_invariant("tier_table")
 
     def test_master_stats_when_logic_has_no_meeting_date(self):
-        """已修（EXP-20261015-02）：未知賽日 fail-closed（中性）＋ stderr 警告。
-
-        原記錄 —— LEAK（EXP-20260902-03 嘅形狀仍然存在）：temporal guard **fail-open**。
-
-        `temporal_source_is_safe` 收到 `race_date=None` 回 True；而 race_date 只由
-        Logic 欄位或者資料夾名 `YYYY-MM-DD` 推出（`_meeting_date_for_logic`）。
-        歸檔 Logic 冇 race_date（repo memory：264 份零份有）＋資料夾冇日期前綴
-        → latest-season master stats（含 F）直接入分。
-        fixture 量度：jockey_score 12 匹全郁（最多 0.95）、trainer_signal 0.52、
-        綜合分 0.28（F 只加 30 場對 200+ 場基數，故幅度細；方向係結構性）。
-        另：同一場、同一份檔，有冇日期前綴本身已經令排名唔同。
-        """
-        self._assert_invariant("master_stats", dated_folder=False)
+        """無法確認賽日就拒絕評分，不能以未知截點繼續。"""
+        with self.assertRaisesRegex(ValueError, "missing meeting date"):
+            score_meeting_d(self.root / "undated", frozenset(), dated_folder=False)
 
 
 if __name__ == "__main__":

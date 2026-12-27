@@ -68,6 +68,32 @@ def test_dead_heat_uses_mean_nll():
     assert abs(dead - (first + second) / 2) < 1e-12
 
 
+def _field_logic():
+    return {'horses': {str(n): {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': 10 - n, 'model_blend_delta': 0}} for n in range(1, 5)}}
+
+
+def _rows(*extra):
+    rows = [{'horse_no': str(n), 'horse_name': f'Horse{n}', 'pos': p} for n, p in enumerate(('1', '2', '3'), 1)]
+    return {'results': rows + list(extra)}
+
+
+def test_unnumbered_withdrawal_is_proven_by_name_or_still_rejected():
+    blank = {'draw': '', 'lbw': '', 'running_positions': '', 'finish_time': '', 'win_odds': ''}
+    # 封盤後先退出：官方列冇馬號，退出碼＋馬名對到封盤馬 4 → 當退出
+    assert 'delta' in model._race(_field_logic(), _rows({'horse_no': '', 'horse_name': 'Horse4', 'pos': 'WV'}))
+    # 封盤外嘅退出馬（冇馬號、名次空白、五欄齊空白）→ 唔影響場；封盤馬 4 照舊要有賽果列
+    unsealed = {'horse_no': '', 'horse_name': 'Other', 'pos': '', **blank}
+    assert 'delta' in model._race(_field_logic(), _rows({'horse_no': '4', 'horse_name': 'Horse4', 'pos': '退出'}, unsealed))
+    # 證實唔到（名次空白、欠退出證據）→ 照舊拒場
+    for extra in ({'horse_no': '', 'horse_name': 'Horse4', 'pos': ''},      # 證實唔到
+                  {'horse_no': '', 'horse_name': 'Other', 'pos': 'WV'}):    # 封盤馬 4 冇交代
+        try:
+            model._race(_field_logic(), _rows(extra))
+        except ValueError:
+            continue
+        raise AssertionError('field must still be rejected')
+
+
 def _days(value, n):
     metrics = {arm: {k: False for k in ('gold', 'good_positional', 'top2_any_hit', 'champion')} for arm in ('old', 'new')}
     return {f'2027-01-{i+1:02}': [{'delta': value, 'metrics': metrics} for _ in range(n // 2)] for i in range(2)}
@@ -110,3 +136,28 @@ def test_restored_run_counts_as_not_applied_and_matches_formal_review(tmp_path):
     days, usage, rejected = model.collect(tmp_path)
     assert not days and not rejected and usage['2026-12-23'] == [False]
     assert select_prerace_snapshot(meeting)[0] == snap
+
+
+def test_decimal_tie_current_ranking_agrees_with_feed():
+    import hkjc_trial_model_feed as feed
+    scores = [('1', 64.32, 0.77, '1'), ('2', 64.54, 0.99, '2'),
+              ('3', 62, 0, '3'), ('4', 61, 0, '4')]
+    logic = {'python_auto_model_blend': {'applied': True}, 'horses': {
+        n: {'horse_name': f'Horse{n}', 'python_auto': {'ability_score_raw': raw,
+            'model_blend_delta': delta, 'model_blend_p': 0.25}}
+        for n, raw, delta, _ in scores}}
+    result = {'results': [{'horse_no': n, 'horse_name': f'Horse{n}', 'pos': pos}
+                          for n, _, _, pos in scores]}
+    assert feed.rankings(logic)['top4']['current'][0] == '1'
+    assert model._race(logic, result)['metrics']['old']['champion']
+
+
+def test_bool_score_is_rejected_not_crash(tmp_path):
+    import pytest
+    with pytest.raises(ValueError):
+        model.current_score({'ability_score_raw': True, 'model_blend_delta': 0})
+    meeting = tmp_path / '2026-12-23_ShaTin'
+    _snapshot(meeting, scores={'1': (True, 0), '2': (10, 0), '3': (9, 0), '4': (8, 0)})
+    _result(meeting)
+    days, _, rejected = model.collect(tmp_path)     # 以前 Decimal('True') 拋 InvalidOperation 中斷
+    assert not days and rejected

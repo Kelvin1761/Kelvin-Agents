@@ -28,6 +28,7 @@ _NBA_SKILL = Path(__file__).resolve().parents[3] / ".agents" / "skills" / "nba"
 if str(_NBA_SKILL) not in sys.path:
     sys.path.insert(0, str(_NBA_SKILL))
 from nba_engine.slips.payout import expected_value  # noqa: E402  single EV definition
+from nba_identity import leg_identity  # noqa: E402
 
 
 SCHEMA_VERSION = 2
@@ -205,6 +206,8 @@ def _nba_leg(leg: Dict[str, Any], reference: Dict[str, Any]) -> Dict[str, Any]:
         "market": f"Player {stat}" if stat else "NBA player/team milestone",
         "odds": price,
         "player": leg.get("player") or "",
+        "team": leg.get("team") or "",
+        **leg_identity(leg),
         "stat": stat,
         "line": _safe_float(leg.get("line")),
         "metrics": {
@@ -357,6 +360,8 @@ def _build_nba_bankers(combos: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]
                 "validation_status": "valid",
                 "settlement_contract": {
                     "player": leg.get("player") or "",
+                    "team": leg.get("team") or "",
+                    **leg_identity(leg),
                     "stat": leg.get("stat") or "",
                     "line": leg.get("line"),
                     "direction": "over_or_milestone",

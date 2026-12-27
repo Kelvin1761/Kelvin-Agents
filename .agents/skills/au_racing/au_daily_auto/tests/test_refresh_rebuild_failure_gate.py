@@ -463,6 +463,7 @@ def test_mixed_meeting_unknown_start_or_failed_unstarted_still_marks_partial(tmp
     r1_before = {name: _sha(path) for name, path in r1.items()}
     r3_before = {name: _sha(path) for name, path in r3.items()}
     log = S.RunLog('morning', date(2026, 8, 5), tmp_path / 'run.json', notify=False)
+    log.data.setdefault('per_race_refreshed', {})[folder.name] = [3]
     live = {
         1: {'going': 'Soft 5', 'field': ['1', '2'], 'jockeys': {'1': 'Fixture Rider', '2': 'Fixture Rider'}, 'barriers': {'1': '1', '2': '2'}},
         2: {'going': 'Soft 5', 'field': ['1', '2'], 'jockeys': {'1': 'Fixture Rider', '2': 'Fixture Rider'}, 'barriers': {'1': '1', '2': '2'}},
@@ -479,6 +480,7 @@ def test_mixed_meeting_unknown_start_or_failed_unstarted_still_marks_partial(tmp
          patch.object(S, 'record_odds_snapshot', return_value=3), \
          patch.object(S, 'run_cmd', side_effect=runner):
         assert S.refresh_one_meeting(log, folder, {}) is True
+    assert log.data['per_race_refreshed'][folder.name] == [2, 3]
     assert {name: _sha(path) for name, path in r1.items()} == r1_before
     assert {name: _sha(path) for name, path in r3.items()} == r3_before
     assert 'soft5_new' in (folder / 'Race_2_Auto_Analysis.md').read_text(encoding='utf-8')

@@ -38,3 +38,13 @@ def test_export_raises_on_unreadable_board(tmp_path):
     bad.write_text('{"nope": 1}', encoding='utf-8')
     with pytest.raises(ValueError):
         export_roi_board(bad)
+
+
+def test_au_paper_comparison_label_reaches_portfolio(tmp_path):
+    ledger = tmp_path / "board.json"
+    ledger.write_text('{"domains": {}}')
+    domains = export_roi_board(ledger)["domains"]
+    assert "紙上對照" in domains["au"]["label"]
+    assert [k for k, v in domains.items() if v["track_only"]] == ["au", "nba"]
+    template = (Path(__file__).resolve().parents[1] / "static_template.html").read_text()
+    assert "DASHBOARD_DATA.roi_board?.domains?.au?.label" in template

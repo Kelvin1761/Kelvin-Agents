@@ -45,7 +45,7 @@ class SurfaceMoveTest(unittest.TestCase):
         future = {"date": "20/12/26", "race_date_full": "20/12/2026", "venue_track": '沙田草地"A"', "placing": 1, "placing_raw": "1", "distance": 1200}
         withdrawn = {**future, "date": "01/11/26", "race_date_full": "01/11/2026", "placing": None, "placing_raw": "WV"}
         overseas = {**future, "date": "01/11/26", "race_date_full": "01/11/2026", "venue_track": "蘭域/草地"}
-        for entries, kept in (([future], False), ([withdrawn], False), ([overseas], False), ([], True)):   # 空白 = 讀唔到，沿用
+        for entries, kept in (([future], False), ([withdrawn], False), ([overseas], False), ([], False)):   # 無日期後備紀錄不可證明是賽前
             h = {"hkjc_horse_id": "A001", "_data": {"hk_history": [{"surface": "田草"}], "prev_distance": 1200, "profile_runs": [{}]}}
             orch._enrich_profile_history({"1": h}, as_of_date=dt.date(2026, 12, 6), reader=lambda _hid, e=entries: {"horse_id": "A001", "entries": e})
             self.assertEqual("prev_distance" in h["_data"], kept, entries)

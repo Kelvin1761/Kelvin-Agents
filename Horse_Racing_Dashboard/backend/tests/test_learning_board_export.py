@@ -61,7 +61,7 @@ def test_fav_second_export():
     c = fs["cases"][0]
     assert c["gap"] == 4.76 and "parts" not in c and c["top_reasons"][0]["contribution"] == 7.76
     assert c["top_reasons"][0]["win_weak"] is True and c["top_reasons"][0]["top_weak"] is False
-    assert _fav_second({"pair_autopsy": {"error": "boom"}}) == {"error": "boom"}
+    assert _fav_second({"pair_autopsy": {"error": "OSError: /Users/imac/private/manifest.json"}}) == {"error": "深入覆盤失敗，請查看內部記錄"}
     assert _fav_second({}) is None
     assert _day("au", rv, None)["fav_second"]["cases"][0]["winner"]["name"] == "B"
     assert "fav_second" not in _day("nba", rv, None)
@@ -393,3 +393,24 @@ def test_rebuilt_scorecard_preserves_observation_time(tmp_path):
     (folder / '2026-12-21.json').write_text(json.dumps(card))
     row = export_learning_board(tmp_path)['weekly_scorecards'][0]
     assert row['rebuilt'] is True and row['generated_at'] == card['generated_at']
+def test_racing_reconciliation_meetings_are_exported():
+    from services.learning_board_export import _day
+    rv = {'reconciliation': {'ok': False, 'meetings': [
+        {'meeting': 'Kilcoy', 'missing': 7, 'reason_text': '全場快照遲過截止（最早 11:39）'},
+        {'meeting': '其他', 'missing': 0, 'reason_text': '預測唔齊'},
+    ]}}
+    result = _day('au', rv, None)
+    assert result['reconciliation_meetings'] == [
+        {'meeting': 'Kilcoy', 'missing': 7, 'reason_text': '全場快照遲過截止（最早 11:39）'}]
+
+
+def test_reconciliation_export_legacy_and_private_errors():
+    from services.learning_board_export import _day
+    rv = {'reconciliation': {'meetings': [
+        {'meeting': 'old', 'missing': 1, 'reason': 'no_snapshot'},
+        {'meeting': 'broken', 'missing': 1, 'reason': '封存快照壞咗：/Users/imac/private/manifest.json',
+         'reason_text': '封存快照壞咗：/Users/imac/private/manifest.json'},
+    ]}}
+    rows = _day('au', rv, None)['reconciliation_meetings']
+    assert rows[0]['reason_text'] == '未有合資格快照（舊覆盤未細分）'
+    assert rows[1]['reason_text'] == '封存快照損壞／讀取失敗'

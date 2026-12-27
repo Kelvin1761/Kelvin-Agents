@@ -24,7 +24,7 @@ def test_precedence_and_later_void():
     missing = evidence([{'name': 'A One', 'minutes': '25', 'pts': 5}])
     assert state(decision(), missing)['state'] == 'lost'
     assert state(decision('return'), missing)['state'] == 'pending'
-    void = evidence([{'name': 'A One', 'minutes': '0'}])
+    void = evidence([{'name': 'A One', 'minutes': '0', 'comment': 'DNP'}])
     assert state(decision(), void)['state'] == 'void'
     assert state(decision('return'), void)['state'] == 'void_refund'
     assert state(decision(), {})['state'] == 'pending'
@@ -84,7 +84,7 @@ def test_wrong_team_same_name_stays_pending():
 
 def test_null_player_and_minutes_stay_pending():
     leg = {'player': 'A One', 'market': 'pts', 'line': 10}
-    for players in ([None], [{'name': 'A One', 'minutes': None, 'pts': 20}]):
+    for players in ([None], [{'name': 'A One', 'minutes': None, 'pts': 0}]):
         result = state(decision(legs=[leg]), evidence(players))['legs'][0]
         assert result['state'] == 'pending' and result['reason']
 
@@ -286,3 +286,66 @@ def test_broken_team_identity_does_not_raise_or_void():
         game = dict(old['games'][0], home=malformed)
         assert settlement._archived_inactive(
             game, {'player':'A One'}, ev, '2026-12-15', '2026-12-14', NOW) is None
+
+
+def test_independent_settlement_verified_alias_and_missing_identity():
+    leg = {'player': 'Jabari Smith', 'roster_name': 'Jabari Smith Jr.', 'player_id': '4432639', 'team': 'BOS', 'market': 'pts', 'line': 10}
+    players = [{'name': 'Jabari Smith Jr.', 'team': 'BOS', 'minutes': '30', 'pts': 20}]
+    assert state(decision(legs=[leg]), evidence(players))['legs'][0]['state'] == 'won'
+    for change in ({'player_id': None}, {'team': 'LAL'}, {'roster_name': 'Wrong Name'}):
+        assert state(decision(legs=[{**leg, **change}]), evidence(players))['legs'][0]['state'] == 'pending'
+    wrong = state(decision(legs=[{**leg, 'player_id': '1'}]), evidence(players))['legs'][0]
+    assert wrong['reason'] == 'player_identity_unverified'
+
+
+def test_legacy_alias_leg_without_identity_keeps_old_matching():
+    """舊單冇 roster_name／player_id：沿用舊配對（名前綴 + 同姓唯一），唔會卡住。"""
+    old = {'player': 'Cam Johnson', 'team': 'BOS', 'market': 'pts', 'line': 10}
+    players = [{'name': 'Cameron Johnson', 'team': 'BOS', 'minutes': '30', 'pts': 14}]
+    result = state(decision('return', legs=[old]), evidence(players))
+    assert result['state'] == 'won' and result['legs'][0]['actual'] == 14
+    # 舊配對本身都對唔上（Jr. 後綴）就同以前一樣 pending，唔會變差
+    jabari = {'player': 'Jabari Smith', 'team': 'BOS', 'market': 'pts', 'line': 10}
+    out = state(decision(legs=[jabari]), evidence([{'name': 'Jabari Smith Jr.', 'team': 'BOS', 'minutes': '30', 'pts': 20}]))
+    assert out['legs'][0]['state'] == 'pending'
+
+
+def test_verified_alias_inactive_archive_voids():
+    ev, old = inactive_briefs()
+    inactive = dict(old['games'][0]['players'][0], name='Jabari Smith Jr.')
+    old = {**old, 'games': [{**old['games'][0], 'players': [inactive] + old['games'][0]['players'][1:]}]}
+    add_version(ev, old)
+    leg = {'player': 'Jabari Smith', 'roster_name': 'Jabari Smith Jr.', 'player_id': '4432639',
+           'team': 'BOS', 'market': 'pts', 'line': 10}
+    assert state(decision(legs=[leg]), ev)['state'] == 'void'
+    assert state(decision(legs=[{**leg, 'player_id': '1'}]), ev)['state'] == 'pending'
+
+
+def test_zero_minutes_with_activity_settles_and_without_evidence_waits():
+    leg = {'player': 'A One', 'market': 'ast', 'line': 4.5}
+    player = {'name': 'A One', 'minutes': '0:00', 'ast': 0, 'stl': 1}
+    assert state(decision(legs=[leg]), evidence([player]))['legs'][0]['state'] == 'lost'
+    player.pop('stl')
+    assert state(decision(legs=[leg]), evidence([player]))['legs'][0]['state'] == 'pending'
+
+
+def test_zero_minutes_no_stats_voids_after_deadline_with_reason():
+    from datetime import timedelta
+    leg = {'player': 'A One', 'market': 'ast', 'line': 4.5}
+    player = {'name': 'A One', 'minutes': '0:00', 'comment': '', 'pts': 0, 'reb': 0, 'ast': 0, 'stl': 0, 'plus_minus': 0}
+    for hours, expected in ((47, 'pending'), (49, 'void')):
+        e = evidence([player])
+        brief = json.loads(e['results_bytes'])
+        brief['games'][0]['original_start_time'] = (NOW - timedelta(hours=hours)).isoformat()
+        raw = json.dumps(brief).encode()
+        e.update(results_bytes=raw, results_sha256=hashlib.sha256(raw).hexdigest())
+        result = state(decision(legs=[leg]), e)['legs'][0]
+        assert result['state'] == expected
+    assert result['reason'] == 'zero_minutes_no_stats_48h'
+
+
+def test_missing_minutes_with_activity_settles():
+    leg = {'player': 'A One', 'market': 'ast', 'line': 2.5}
+    for minutes in ('--', 0, None):
+        player = {'name': 'A One', 'minutes': minutes, 'ast': 3}
+        assert state(decision(legs=[leg]), evidence([player]))['legs'][0]['state'] == 'won'

@@ -40,6 +40,7 @@ from hkjc_racing_engine.renderer import _shadow_flag_candidates, render_race_csv
 def _minimal_logic() -> dict:
     return {
         "race_analysis": {
+            "race_date": "2023-12-26",
             "race_number": 1,
             "race_class": "第四班",
             "venue": "跑馬地",
@@ -558,12 +559,13 @@ class PipelineIntegrityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             card.write_text(
-                "班次: 第四班\n馬號: 1\n馬名: 官方馬名\n負磅: 126\n"
+                "班次: 第四班\n馬號: 1\n馬名: 官方馬名\n烙號: J100\n負磅: 126\n"
                 "騎師: 鍾易禮 (-2)\n檔位: 3\n練馬師: 官方練馬師\n評分: 67\n",
                 encoding="utf-8",
             )
             logic = _minimal_logic()
             logic["horses"]["1"]["horse_name"] = "舊馬名"
+            logic["horses"]["1"]["hkjc_horse_id"] = "HK_2023_J100"
             auto._align_runner_headers(
                 logic_path, logic["race_analysis"], logic["horses"]
             )
@@ -599,6 +601,7 @@ class PipelineIntegrityTests(unittest.TestCase):
                 "馬號: 1\n馬名: 馬一\n評分: 60\n", encoding="utf-8",
             )
             logic = _minimal_logic()
+            logic["horses"]["1"]["horse_name"] = "馬一"
             logic["horses"]["2"] = copy.deepcopy(logic["horses"]["1"])
             logic["horses"]["2"]["horse_name"] = "退出馬"
             auto._align_runner_headers(logic_path, logic["race_analysis"], logic["horses"])

@@ -82,3 +82,9 @@ class SealedSnapshot:
             for name in self.names(pattern):
                 self.read(name)
         return self.verified
+
+
+def sort_snapshot_candidates(candidates):
+    """Newest aware manifest timestamp first; break ties by path."""
+    from datetime import timezone
+    return sorted(candidates, key=lambda item: (item[0].astimezone(timezone.utc), str(item[1])), reverse=True)

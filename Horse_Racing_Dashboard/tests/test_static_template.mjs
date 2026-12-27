@@ -141,7 +141,7 @@ function loadTemplateFunctions(dashboardData = EMPTY_DASHBOARD_DATA, template = 
       setFocusedElementForTest: (value) => { document.activeElement = value; },
       setSeenAutoVersionForTest: (value) => { sessionStorage.setItem('wc_nba_auto_version', value); },
       calcProfit,
-      pfPeriod, pfSum, renderPortfolioWorkspace, renderDailyProblemBoard, lbFollow: typeof lbFollow === 'function' ? lbFollow : null, renderLearningBoard,
+      pfPeriod, pfSum, pfCumulativeChart, setWidthForTest: (width) => { window.innerWidth = width; }, renderPortfolioWorkspace, renderDailyProblemBoard, lbFollow: typeof lbFollow === 'function' ? lbFollow : null, renderLearningBoard,
       setPortfolioForTest: (value) => { portfolioSnapshot = value; },
       setPfViewForTest: (granularity, offset = 0) => { pfGranularity = granularity; pfOffset = offset; },
       mergeBetStateMaps,
@@ -1229,6 +1229,33 @@ test("portfolio shows all four sports: board for AU/NBA 大細/tennis, D1 for HK
   t.setPfViewForTest("all");
   assert.match(t.renderPortfolioWorkspace(), /<span>注數<\/span><strong>19<\/strong>/);
   assert.equal(t.pfSum(data.roi_board.domains.au.days, { start: "2026-11-01", end: "2026-11-30" }).pnl, -2);
+  // 紙上對照：後端標 track_only 就照列但唔計入合計（Kelvin 2026-12-27）。
+  data.roi_board.domains.au.track_only = true;
+  const paper = loadTemplateFunctions(data);
+  paper.setPortfolioForTest({ days: { hkjc: { "2026-11-04": { bets: 4, hits: 1, stake: 4, pnl: 0.5 } } } });
+  paper.setPfViewForTest("all");
+  const page = paper.renderPortfolioWorkspace();
+  assert.match(page, /<span>注數<\/span><strong>4<\/strong>/);
+  assert.match(page, /data-sport="au"/);
+  assert.match(page, /唔計入合計/);
+});
+
+test("portfolio chart keeps AU end label short and tooltip label complete", () => {
+  const data = { ...EMPTY_DASHBOARD_DATA, roi_board: { domains: {
+    au: { label: "AU 賽馬（紙上對照）", days: {
+      "2026-12-25": { bets: 1, pnl: -600 }, "2026-12-26": { bets: 1, pnl: -92.1634 },
+    } },
+  } } };
+  const t = loadTemplateFunctions(data);
+  const period = { start: "2026-12-25", end: "2026-12-26" };
+  for (const [width, name] of [[375, "澳馬"], [1024, "AU 賽馬"]]) {
+    t.setWidthForTest(width);
+    const html = t.pfCumulativeChart(period);
+    assert.match(html, new RegExp(`class="pf-endlabel">${name} −692\\.16u</text>`));
+    assert.match(html, /AU 賽馬（紙上對照）/); // chart tooltip payload
+    assert.equal(t.pfCumulativeChart(period), html);
+  }
+  assert.match(t.pfCumulativeChart({ start: "2026-12-26", end: "2026-12-26" }), /未夠兩日/);
 });
 
 test("sports ledger exposes per-leg settlement controls and D1 audit history", () => {

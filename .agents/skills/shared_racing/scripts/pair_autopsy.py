@@ -1342,7 +1342,14 @@ def _open_meeting_prerace(platform: str, meeting_dir: Path) -> tuple[str | None,
     if cutoff is None:
         return "缺開跑時間", results, None
     if snapshot is None:
-        return "no_snapshot", results, None
+        from post_review import snapshot_reason
+        try:
+            diagnosis = snapshot_reason(meeting_dir, core, cutoff)
+        except SnapshotArchiveOffline:
+            return "offline", results, None
+        except SnapshotCorrupt as exc:
+            return f"封存快照壞咗：{exc}", results, None
+        return diagnosis['reason'], results, None
     return None, results, Path(snapshot)
 
 

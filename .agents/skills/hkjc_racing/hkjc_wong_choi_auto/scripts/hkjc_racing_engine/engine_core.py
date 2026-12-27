@@ -16,6 +16,7 @@ from .live_priors import (
     temporal_source_is_safe,
 )
 from .matrix_mapper import (
+    debut_matrix_formula_manifest,
     map_features_to_matrix_scores,
     matrix_formula_manifest,
 )
@@ -35,6 +36,7 @@ def scoring_run_contract():
         "standard_matrix_weights": dict(MATRIX_WEIGHTS),
         "debut_matrix_weights": dict(DEBUT_MATRIX_WEIGHTS),
         "matrix_formulas": matrix_formula_manifest(),
+        "debut_matrix_formulas": debut_matrix_formula_manifest(),
         "race_shape_formula": scoring.race_shape_contract_manifest(),
         "distance_suitability": scoring.distance_suitability_contract_manifest(),
         "dimension_evidence_blends": {},

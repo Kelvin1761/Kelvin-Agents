@@ -90,6 +90,18 @@ def test_untrained_post_adjustments_never_reach_the_new_model(tmp_path):
     assert paper.prepare(meeting, tmp_path / 'out')['races']['1']['engine_raw'] == {'1': 60.0}
 
 
+def test_surface_move_keeps_existing_paper_forward_input(tmp_path):
+    # 維持已登記紙上 forward 口徑，轉場另單處理。
+    meeting, _, _ = meeting_fixture(tmp_path)
+    logic_path = meeting / 'Race_1_Logic.json'
+    logic = json.loads(logic_path.read_text())
+    auto = logic['horses']['1']['python_auto']
+    auto['ability_score_raw'] = 57.4615
+    auto['surface_move_delta'] = -1.7036
+    logic_path.write_text(json.dumps(logic))
+    assert paper.prepare(meeting, tmp_path / 'out')['races']['1']['engine_raw'] == {'1': 57.4615}
+
+
 def test_retains_withdrawn_history(tmp_path):
     meeting, _, cache = meeting_fixture(tmp_path)
     data = json.loads(cache.read_text())

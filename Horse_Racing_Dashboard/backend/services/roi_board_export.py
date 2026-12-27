@@ -28,7 +28,7 @@ LEDGER_NAME = "roi_board.json"
 
 # Display order + where each number comes from (shown under each card).
 DOMAINS = (
-    ("au", "AU 賽馬（紙上盤）", "au_betting 位注策略紙上盤（平注 1u；2026-11-24 起唔建議落真錢）｜"
+    ("au", f"AU 賽馬（{wongchoi_roi.AU_PAPER_LABEL}）", "au_betting 位注策略紙上盤（平注 1u；2026-11-24 起唔建議落真錢）｜"
             "市場尺：現行模型對收市 SP 冇額外資訊（EXP-20261124-90）"),
     ("nba", "NBA SGM", "dashboard tracking（21:00 穩膽 $1）"),
     ("nba_featured", "NBA 大細盤精選", "大細盤精選紙上盤（平注 1u，2026-11-11 起）"),
@@ -83,6 +83,7 @@ def export_roi_board(path: Path | None = None, *, corrections_path: Path | None 
         fix = wongchoi_roi.corrected_cumulative(key, entry, corrections_path=corrections_path)
         domains[key] = {
             "label": label,
+            "track_only": key in wongchoi_roi.TRACK_ONLY,   # 照列但唔計入合計
             "source": source,
             "since": entry.get("since"),
             "day": entry.get("day"),

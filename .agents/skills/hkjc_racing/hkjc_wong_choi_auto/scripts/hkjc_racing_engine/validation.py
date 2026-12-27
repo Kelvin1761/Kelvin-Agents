@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .matrix_mapper import matrix_formula_manifest
+from .matrix_mapper import debut_matrix_formula_manifest, matrix_formula_manifest
 from .scoring import (
     DEBUT_MATRIX_WEIGHTS,
     DISPLAY_SCALE,
@@ -72,6 +72,10 @@ def validate_logic_data(logic_data: dict) -> list[str]:
             errors.append("SCHEMA-007 run contract debut weights mismatch")
         if contract.get("matrix_formulas") != matrix_formula_manifest():
             errors.append("SCHEMA-009 run contract matrix formulas mismatch")
+        # 初出馬用另一份 leaf 組合；舊存檔契約冇呢欄唔當錯，有就一定要對（審計 #10）。
+        if ("debut_matrix_formulas" in contract
+                and contract.get("debut_matrix_formulas") != debut_matrix_formula_manifest()):
+            errors.append("SCHEMA-017 run contract debut matrix formulas mismatch")
         if contract.get("race_shape_formula") != race_shape_contract_manifest():
             errors.append("SCHEMA-016 run contract race-shape formula mismatch")
         expected_blends = {}

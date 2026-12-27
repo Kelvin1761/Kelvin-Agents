@@ -24,6 +24,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+_shared_scripts = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+if _shared_scripts not in sys.path:
+    sys.path.insert(0, _shared_scripts)
+from wongchoi_roi import AU_PAPER_LABEL
 
 MIN_ODDS = 2.0      # 位賠低過呢個唔落
 SPREAD_ODDS = 3.0   # 兩隻都落嘅前提：至少一隻位賠高過呢個
@@ -94,6 +98,47 @@ def official_top_two(folder: Path, race_no: int) -> list[tuple[int, str]]:
     return top_two(folder, race_no) if picks is None else [(n, name) for _r, n, name in picks]
 
 
+
+def _published_top_two(folder: Path, race_no: int):
+    """Return verified published picks, or None only when no pointer exists."""
+    shared = str(Path(__file__).resolve().parents[2] / "shared_racing" / "scripts")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    import au_race_versions as versions
+    if not versions.INDEX_PATH.exists():
+        return None
+    index = versions.RaceVersions(versions.INDEX_PATH, readonly=True)
+    pointer = index.get_published(folder.name, race_no)
+    if pointer is None:
+        return None
+    snapshot = versions.resolve_snapshot(folder, pointer["snapshot_name"], pointer["manifest_sha"])
+    from sealed_snapshot import SealedSnapshot
+    import blend_receipt
+    sealed = SealedSnapshot(snapshot)
+    doc = json.loads((snapshot / "manifest.json").read_bytes())
+    if (not sealed.verified or sealed.manifest_sha256 != pointer["manifest_sha"]
+            or doc.get("event_id") != folder.name or doc.get("domain") != "au"
+            or not doc.get("append_only")):
+        raise ValueError("published snapshot identity invalid")
+    analysis = f"Race_{race_no}_Auto_Analysis.md"
+    receipt = blend_receipt.receipt_name(race_no)
+    board = None
+    if receipt in sealed.names(receipt):
+        # 核對封存內容完整後，跟發佈端一樣：無效收據回落純引擎。
+        sealed.read(receipt)
+        sealed.read(f"Race_{race_no}_Logic.json")
+        official = blend_receipt.official(snapshot, race_no, meeting=folder.name)
+        if official is not None:
+            board = blend_receipt.board(snapshot, race_no, official)
+    if board is None:
+        result = parse_top_two(sealed.read(analysis).decode("utf-8"))
+    else:
+        result = [(int(n), row["name"]) for n, row in sorted(board.items(), key=lambda item: item[1]["rank"])[:2]]
+    if not result or index.get_published(folder.name, race_no) != pointer:
+        raise ValueError("published ranking missing or changed")
+    return result
+
+
 def odds_at(folder: Path, race_no: int, which: str = "first", *, strict: bool = False, history=None) -> tuple[str, dict]:
     """`first` = 最早捕捉（晚更分析時）；`last` = 最新捕捉（早更）。"""
     try:
@@ -135,7 +180,8 @@ def _race_quote(folder: Path, race_no: int, which: str, *, strict: bool = False,
     when, prices = odds_at(folder, race_no, which, strict=True, history=history) if strict else odds_at(folder, race_no, which)
     idx = 0 if MODE == "win" else 1
     picks = []
-    for num, name in official_top_two(folder, race_no):
+    published = _published_top_two(folder, race_no) if strict else None
+    for num, name in (published if published is not None else official_top_two(folder, race_no)):
         p = prices.get(num)
         try:
             odds = float(p[idx]) if p else None
@@ -452,12 +498,12 @@ def bet_list(day: str, which: str = "first", *, exclude_meetings: set[str] | Non
     # 形勢。所以晚更嗰張要明確講「唔好落」，唔可以睇落似一張可以照抄嘅單。
     # Kelvin 2026-11-24：轉做紙上盤（EXP-20261124-23）—— 08-12→11-23 2,379 注 ROI −22.3%，每個賠率段、
     # 每個月、metro／非 metro 實際入位率都低過價錢隱含 7–10pp。照揀照結算照上 ROI 板，但唔再叫人落真錢。
-    tag = "紙上位注（當朝定價）" if which == "last" else "觀察名單"
+    tag = f"位注・{AU_PAPER_LABEL}（當朝定價）" if which == "last" else "觀察名單"
     # 張單自己要講得出啲價幾時捕捉 —— 「當朝定價」呢個標題喺早更冇跑到嗰陣係
     # 錯嘅，而張單上面本身睇唔出分別。
     stale = sorted(x for x in tag_all if x not in MORNING_TAGS)
     if which == "last" and stale:
-        tag = "紙上位注（⚠️ 用緊前一晚嘅價）"
+        tag = f"位注・{AU_PAPER_LABEL}（⚠️ 用緊前一晚嘅價）"
     head = "\n".join([
         f"📝 {tag} {day}",
         f"{n_bets} 注 · 平注 · 只落{'贏' if MODE == 'win' else '位'}"

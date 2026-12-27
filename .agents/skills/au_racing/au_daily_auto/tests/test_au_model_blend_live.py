@@ -391,7 +391,8 @@ def _seal(folder, names, *, scope=None, stamp="20991231T000000.000000+0000-aaaaa
         (snap / "Race_Snapshot_Scope.json").write_text(json.dumps({"scope": "per_race", "race": scope}))
         files.append({"name": "Race_Snapshot_Scope.json",
                       "sha256": hashlib.sha256((snap / "Race_Snapshot_Scope.json").read_bytes()).hexdigest()})
-    (snap / "manifest.json").write_text(json.dumps({"files": files}))
+    created = dt.datetime.strptime(stamp.rsplit("-", 1)[0], "%Y%m%dT%H%M%S.%f%z").isoformat()
+    (snap / "manifest.json").write_text(json.dumps({"created_at": created, "files": files}))
     return snap
 
 

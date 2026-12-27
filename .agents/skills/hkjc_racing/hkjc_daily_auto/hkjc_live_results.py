@@ -45,6 +45,7 @@ for path in (PROJECT_ROOT, PROJECT_ROOT / ".agents/skills", PROJECT_ROOT / ".age
 
 from wongchoi_paths import HK_RACING  # noqa: E402
 from hkjc_live_windows import WINDOWS, next_short_delay  # noqa: E402
+from hkjc_meeting_inventory import expected_races  # noqa: E402
 from shared_wong_choi.immutable_snapshot import bounded_regular_read  # noqa: E402
 from shared_wong_choi.learning_racing_time import parse_hkjc_card  # noqa: E402
 
@@ -371,15 +372,53 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds
         starts = race_starts(meeting_dir)
         if queue_odds:
             capture_live_odds(meeting_dir, starts, now)
-        if not starts:
-            continue
         results_path, state_path = live_dir() / f"{day}.json", live_dir() / f"{day}.state.json"
-        results, progress = _read(results_path), _read(state_path)
+        try:
+            results = json.loads(results_path.read_text(encoding="utf-8"))
+            if not isinstance(results, dict):
+                raise ValueError("live results must be an object")
+        except FileNotFoundError:
+            results = {}
+        except (OSError, ValueError) as exc:
+            log(f"{day} 即場賽果讀取失敗，保留原檔並等待重試：{exc}")
+            continue
+        try:
+            progress = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(progress, dict) or any(not isinstance(v, dict) for v in progress.values()):
+                raise ValueError("live progress must contain race objects")
+        except FileNotFoundError:
+            progress = {}
+        except (OSError, ValueError) as exc:
+            log(f"{day} 即場進度讀取失敗，保留原檔並等待重試：{exc}")
+            continue
         changed = False
+        for record in progress.values():
+            if record.get("captured_at") and record.pop("unparsed_start", None):
+                changed = True
+        results_changed = False
+        try:
+            expected = expected_races(meeting_dir)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            log(f"{day} 全日場數未能核實：{exc}")
+            expected = None
+        if type(expected) is int and 0 < expected <= 100:
+            for race in range(1, expected + 1):
+                record = progress.setdefault(str(race), {})
+                if record.get("captured_at"):
+                    continue   # 已抓到正式賽果：翌日排位表暫時讀唔到都唔可以追溯剔除
+                if race not in starts and not record.get("unparsed_start"):
+                    record["unparsed_start"] = now.isoformat()
+                    summary["pending"].append(f"{day} R{race}")
+                    log(f"{day} R{race} 未能解析開跑時間")
+                    changed = True
+                elif race in starts and record.pop("unparsed_start", None):
+                    changed = True
         for race, start in starts.items():
             record = progress.setdefault(str(race), {})
             if str(race) in results and is_official(results[str(race)]) and not record.get("captured_at"):
                 record["captured_at"] = now.isoformat()
+                record.pop("unparsed_start", None)
+                changed = True
             if now > start + GIVE_UP and not record.get("captured_at") and not record.get("gave_up"):
                 record["gave_up"] = now.isoformat()
                 summary["gave_up"].append(f"{day} R{race}")
@@ -393,7 +432,9 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds
             changed = True
             if is_official(race_data):
                 results[str(race)] = race_data
+                results_changed = True
                 record["captured_at"] = now.isoformat()
+                record.pop("unparsed_start", None)
                 summary["captured"].append(f"{day} R{race}")
                 log(f"{day} R{race} 賽果已抓（第 {record['attempts']} 次，開跑後 {int((now - start).total_seconds() // 60)} 分鐘）")
             elif str(race) in results:
@@ -401,6 +442,7 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds
                 log(f"{day} R{race} 已有臨時頭四名，等正式賽果，第 {record['attempts']} 次")
             elif (early := provisional(day, race, VENUE_ZH[venue], meeting_dir)):
                 results[str(race)] = early
+                results_changed = True
                 record["provisional_at"] = now.isoformat()
                 summary["captured"].append(f"{day} R{race}")
                 summary["pending"].append(f"{day} R{race}")
@@ -408,8 +450,9 @@ def tick(now: datetime, *, fetch=None, deploy=None, provisional=None, queue_odds
             else:
                 summary["pending"].append(f"{day} R{race}")
                 log(f"{day} R{race} 未有賽果，第 {record['attempts']} 次")
-        if changed:
+        if results_changed:
             _write(results_path, results)
+        if changed:
             _write(state_path, progress)
     if summary["captured"]:
         summary["deployed"] = (deploy or deploy_dashboard)() == 0

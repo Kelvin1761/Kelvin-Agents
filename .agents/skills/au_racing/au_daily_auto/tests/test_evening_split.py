@@ -565,6 +565,38 @@ def test_full_reanalyse_failure_marks_pending_partial_and_skips_betting(
     assert seen_exclude and any("Flemington" in name for name in seen_exclude[0])
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_telegram_retry_quarantines_when_refresh_fails(tmp_path, monkeypatch, partial):
+    folder, _ = _make_complete_meeting(tmp_path, with_evidence=False)
+    if partial:
+        next(folder.glob("Race_*_Auto_Analysis.md")).unlink()
+    monkeypatch.setattr(S, "AU_RACING", tmp_path)
+    monkeypatch.setattr(S, "ARCHIVE_ROOT", tmp_path / "Archive")
+    monkeypatch.setattr(S, "find_meeting_dir", lambda *_: folder)
+    monkeypatch.setattr(S, "record_race_start_times", lambda *_a, **_k: False)
+    monkeypatch.setattr(S, "step_model_blend", lambda *_: None)
+    quarantine = mock.Mock()
+    monkeypatch.setattr(S, "_quarantine_unplanned_meetings", quarantine)
+    monkeypatch.setattr(S, "alert_now", lambda *_a, **_k: None)
+    monkeypatch.setattr(S, "warm_race_pages", mock.Mock(side_effect=S.TemporaryFailure("offline")))
+    monkeypatch.setattr(S, "_discover_target_day_plan", lambda *_a, **_k: {
+        "target": "2026-12-22", "planned": [{"venue": "Randwick", "meetingId": "m", "races": ["r1", "r2"]}],
+        "first_starts": {}, "race_starts": {},
+    })
+    _patch_evening_pre_steps(monkeypatch)
+    for name in ("step_au_tabicl_paper_health", "step_exotic_settlement", "step_refund_pick_settlement",
+                 "step_trainer_residual_table", "step_trainer_residual_shadow", "step_prediction_evidence",
+                 "step_dashboard", "_seal_evening_paper"):
+        monkeypatch.setattr(S, name, mock.Mock(return_value=True))
+    monkeypatch.setattr(S, "_card_delivery", lambda *_a, **_k: (False, True))
+    log = S.RunLog("evening", date(2026, 12, 21), tmp_path / "run.json", notify=False)
+    S._evening_card(log, _args(skip_review=True, skip_results_ingest=True, skip_speed_shadow=True,
+                               skip_deploy=True), date(2026, 12, 21))
+    assert (folder / S.ANALYSIS_PENDING).exists()
+    S.warm_race_pages.assert_called_once()
+    quarantine.assert_called_once()
+
+
 def test_analyse_one_meeting_force_reanalyse_does_not_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1076,3 +1108,54 @@ def test_followup_error_neither_reruns_the_card_nor_stops_other_steps(tmp_path, 
     finish.assert_called_once_with(log, True, False)
     alert.assert_called_once()
     assert days == ['2026-12-21'] * 19 and 'WC_AU_RUN_DAY' not in S.os.environ
+
+
+def test_retry_completed_card_notifies_only_after_verified_publication(tmp_path, monkeypatch):
+    import au_run_summary
+
+    folder, _ = _make_complete_meeting(tmp_path, with_evidence=False)
+    monkeypatch.setenv("WC_AU_PROGRESSIVE_PUBLISH", "0")
+    _patch_evening_pre_steps(monkeypatch)
+    for name in ("step_au_tabicl_paper_health", "step_refund_pick_settlement",
+                 "step_prediction_evidence", "_seal_evening_paper"):
+        monkeypatch.setattr(S, name, mock.Mock(return_value=True))
+
+    def analyse(log, *_a, **_kw):
+        assert _kw["force_reanalyse"] is True
+        log.meeting(folder.name, "analysed", races=[1, 2], expected=2)
+        log.data["races_added"].append({"meeting": folder.name, "races": [1, 2], "complete": True})
+        return [folder]
+
+    monkeypatch.setattr(S, "step_analyse_next_day", analyse)
+    verified = {"value": False}
+    def dashboard(log, *_a, **_kw):
+        start = datetime.fromisoformat(log.data["started_at"])
+        stamp = start.isoformat()
+        log.data["cloudflare_deployment"] = {
+            "ok": True, "completed_at": stamp, "shadow_payload_sha256": "a" * 64,
+            "verified": {"ok": verified["value"], "generated_at": stamp,
+                         "live_payload_sha256": "a" * 64},
+        }
+        return True
+    monkeypatch.setattr(S, "step_dashboard", dashboard)
+    summaries = []
+    monkeypatch.setattr(S, "push_run_summary", lambda log, _mode: summaries.append(au_run_summary.evening_content(log.data)))
+    args = _args(skip_review=True, skip_results_ingest=True, skip_speed_shadow=True)
+    log = S.RunLog("evening", date(2026, 12, 21), tmp_path / "first.json", notify=False)
+    S._evening_card(log, args, date(2026, 12, 21))
+    assert summaries == []
+    S.push_betting.assert_not_called()
+    verified["value"] = True
+    log = S.RunLog("evening", date(2026, 12, 21), tmp_path / "retry.json", notify=False)
+    S._evening_card(log, args, date(2026, 12, 21))
+    assert summaries and "Randwick" in summaries[0]
+    S.push_betting.assert_called_once_with(log, "2026-12-22", "list")
+
+    def unchanged(log, *_a, **_kw):
+        log.data["cloudflare_deployment"] = {"ok": True, "skipped": "no-change"}
+        return True
+    monkeypatch.setattr(S, "step_dashboard", unchanged)
+    log = S.RunLog("evening", date(2026, 12, 21), tmp_path / "again.json", notify=False)
+    S._evening_card(log, args, date(2026, 12, 21))
+    assert len(summaries) == 1
+    S.push_betting.assert_called_once()
