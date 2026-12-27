@@ -252,7 +252,8 @@ def tennis_group_activity(now: float, group: str, db: Path | None = None) -> tup
 def tennis_import_warning(now: float, runs: Path | None = None, group: str | None = None) -> str | None:
     rows, bad = scan_manifests("tennis", now, runs, ACTIVITY_MODES["tennis"])
     def result(obj):
-        found = []
+        """None = 冇記錄；False = 正常；字串 = 警告。匯入成功但有場次因身份撞名扣起，唔可以叫「匯入失敗」。"""
+        found, held = [], []
         def visit(value):
             if isinstance(value, dict):
                 name = value.get("stage") or value.get("step") or value.get("source")
@@ -260,7 +261,9 @@ def tennis_import_warning(now: float, runs: Path | None = None, group: str | Non
                     kind = str(value.get("kind") or "").upper()
                     applies = not kind or group is None or (kind == "CHALLENGER") == (group == "CHALLENGER")
                     if applies:
-                        if value.get("status") in ("failed", "error") or value.get("error") or value.get("warning"):
+                        if value.get("warning") in ("identity_conflicts_summary", "identity_conflict_held") and not value.get("error"):
+                            held.append(int(value.get("held_identity_conflicts") or 0))
+                        elif value.get("status") in ("failed", "error") or value.get("error") or value.get("warning"):
                             found.append(True)
                         elif value.get("status") in ("ok", "succeeded", "success", "complete", "completed"):
                             found.append(False)
@@ -270,7 +273,11 @@ def tennis_import_warning(now: float, runs: Path | None = None, group: str | Non
                 for child in value:
                     visit(child)
         visit(obj)
-        return any(found) if found else None
+        if any(found):
+            return "最新 history_lowtier 匯入失敗"
+        if held:
+            return "最新 history_lowtier 有匯入，但有場次因球員身份撞名扣起" + (f"（全部組別合共 {max(held)} 場）" if max(held) else "")
+        return False if found else None
 
     events = []
     for row in rows:
@@ -294,7 +301,7 @@ def tennis_import_warning(now: float, runs: Path | None = None, group: str | Non
     latest = max(events, default=None, key=lambda event: event[0])
     if bad and (latest is None or max(t for t, _ in bad) > latest[0]):
         return "最新網球 manifest 讀唔到"
-    return "最新 history_lowtier 匯入失敗" if latest and latest[1] else None
+    return (latest[1] or None) if latest else None
 
 
 def tennis_latest_row(table: str, column: str, db: Path | None = None) -> float | None:
@@ -953,7 +960,8 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
         }
         for name, query in queries.items():
             counts = dict(con.execute(query, (start, end)).fetchall())
-            bad = scheduled and not counts.get(end, 0) and any(v for d, v in counts.items() if d < end)
+            # 有賽程就應該有行；唔可以要求「之前七日有行」，否則來源斷滿七日就會自己變返「休眠」。
+            bad = scheduled and not counts.get(end, 0)
             checks.append((name, "dead" if bad else ("ok" if counts.get(end, 0) else "dormant"),
                            f"{end} 有效行 {counts.get(end, 0)}；之前七日 {sum(v for d, v in counts.items() if d < end)}"))
         rows = con.execute("""SELECT match_date, COUNT(*),
@@ -966,7 +974,9 @@ def tennis_output_checks(day: str, db: Path | None = None, now: float | None = N
         baseline = median(prior) if prior else None
         sufficient = current_total >= 20
         bad = sufficient and current is not None and baseline is not None and current < .5 and baseline > .8
-        warn = sufficient and current is not None and baseline is not None and current < .8 and baseline - current > .15
+        # 絕對下限：滾動中位數會跟住故障跌（12-27 試過結算率 0% 都報 ok）。
+        warn = sufficient and current is not None and (current < .5 or (
+            baseline is not None and current < .8 and baseline - current > .15))
         detail = f"{end} 結算率 {current:.1%}" if current is not None else f"{end} 沒有 prop 記錄"
         if not sufficient:
             detail += f"，樣本不足（{current_total}/20）"

@@ -927,7 +927,32 @@ def test_tennis_import_warning_reads_partial_success_manifest(tmp_path, monkeypa
                 'errors': [], 'warnings': [{'source': 'history_lowtier', 'warning': 'identity_conflicts_summary'}],
                 'error_count': 0, 'warning_count': 1}
     _manifest(tmp_path, 'tennis', '2026-12-01', 'a', 'succeeded', now, 'daily', {'source_analyses': [analysis]})
-    assert D.tennis_import_warning(now.timestamp(), tmp_path)
+    message = D.tennis_import_warning(now.timestamp(), tmp_path)
+    assert '身份撞名扣起' in message and '匯入失敗' not in message
+    analysis['warnings'] += [{'source': 'history_lowtier', 'warning': 'csv_not_found', 'kind': 'CHALLENGER'}]
+    _manifest(tmp_path, 'tennis', '2026-12-01', 'a', 'succeeded', now, 'daily', {'source_analyses': [analysis]})
+    assert '匯入失敗' in D.tennis_import_warning(now.timestamp(), tmp_path)
+
+
+def test_tennis_output_checks_stay_red_after_outage_outlasts_baseline(tmp_path):
+    """來源斷超過七日，基線自己都變 0：唔可以變返 ok／休眠。"""
+    import sqlite3
+    db = tmp_path / 'tennis.db'
+    con = sqlite3.connect(db)
+    con.executescript('''
+        CREATE TABLE matches(id INTEGER, match_date TEXT);
+        CREATE TABLE match_results(match_id INTEGER, source_provider TEXT, winner_player_id INTEGER);
+        CREATE TABLE player_match_history(match_date TEXT, source_provider TEXT, history_status TEXT);
+        CREATE TABLE prop_tracker(match_date TEXT, result_status TEXT);
+    ''')
+    con.executemany('INSERT INTO prop_tracker VALUES (?, ?)',
+                    [(f'2026-12-{day}', 'PENDING') for day in range(18, 26) for _ in range(25)])
+    con.commit()
+    con.close()
+    now = datetime.fromisoformat('2026-12-27T07:46:00+11:00').timestamp()
+    checks = D.tennis_output_checks('2026-12-27', db, now=now)
+    assert [row['status'] for row in checks] == ['dead', 'dead', 'warn']
+    assert '2026-12-25' in checks[2]['error']
 
 
 def test_tennis_output_checks_detect_zero_and_prop_collapse(tmp_path):
