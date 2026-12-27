@@ -617,3 +617,47 @@ def test_unconfirmed_production_empty_is_not_trusted_offline(production):
 def test_invalid_utf8_production_log_does_not_block_confirmed_empty(production):
     (production.dir / 'run-20261224-210005-pregame.json').write_bytes(b'\xff')
     assert job.run_day(DAY) == 'no_games'
+
+
+def test_legacy_notification_unreadable_does_not_allow_send(tmp_path, monkeypatch):
+    monkeypatch.setattr(job.schedule, 'STATE_DIR', tmp_path)
+    path = tmp_path / 'bet_return_notifications.json'
+    assert not job._legacy_sent('key')
+    path.write_text('{"key": true}')
+    assert job._legacy_sent('key')
+    path.write_text('{broken')
+    with pytest.raises(ValueError):
+        job._legacy_sent('key')
+    path.write_text('{"key": true}')
+    assert job._legacy_sent('key')
+
+
+def test_partial_espn_page_with_game_never_falls_back_to_dormant(setup_job, monkeypatch):
+    import io
+    import nba_schedule
+    valid = {'date': '2026-12-25T01:00Z', 'competitions': [{'competitors': [
+        {'homeAway': 'home', 'team': {'abbreviation': 'BOS'}},
+        {'homeAway': 'away', 'team': {'abbreviation': 'LAL'}}]}]}
+    payload = {'events': [valid, {'date': valid['date'], 'competitions': []}]}
+    monkeypatch.setattr(nba_schedule.request, 'urlopen', lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()))
+    events, complete = nba_schedule.load_espn_events('2026-12-25')
+    assert events and not complete
+    monkeypatch.setattr(job.schedule, 'load_espn_events', nba_schedule.load_espn_events)
+    monkeypatch.setattr(job.schedule, 'latest_snapshot', lambda *a, **kw: None)
+    monkeypatch.setattr(job, 'production_dormant', lambda day: True)
+    with pytest.raises(RuntimeError, match='official schedule unavailable'):
+        job.run_day('2026-12-25')
+
+
+def test_broken_legacy_blocks_new_content_but_not_error_or_already_sent(setup_job, tmp_path):
+    calls, _ = setup_job
+    sent_key = 'bet-return:2026-12-08:settled'
+    assert job.notify_once(sent_key, 'settled', audience='content') == 'sent'
+    (tmp_path / 'bet_return_notifications.json').write_text('{broken')
+    assert job.notify_once(sent_key, 'settled', audience='content') == 'sent'
+    with pytest.raises(ValueError):
+        job.notify_once('bet-return:2026-12-09:settled', 'settled', audience='content')
+    error_key = 'bet-return:2026-12-08:error:legacy unavailable'
+    assert job.notify_once(error_key, 'error', audience='primary') == 'sent'
+    assert job.notify_once(error_key, 'error', audience='primary') == 'sent'
+    assert len(calls) == 2

@@ -90,7 +90,10 @@ def matches(entry: dict | None, pick: dict) -> bool:
 def check(folder: Path, picks: Iterable[dict], tags: set[str], *, now: datetime, filename: str = FILE) -> list[dict]:
     """Classify each pending pick of a game in ``tags``; persist; return the newly withdrawn."""
     folder = Path(folder)
-    state = read(folder, filename)
+    def unavailable():
+        raise OSError(f"availability_unavailable:{folder / filename}")
+
+    state = read(folder, filename, on_unavailable=unavailable)
     newly = []
     for pick in picks:
         tag = pick.get("game_tag")

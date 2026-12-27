@@ -271,7 +271,8 @@ def record(day, snapshot, folder, root, *, now=None, quote=None):
         rows.extend(dict(row_type='decision', **{**item, 'status': 'selected'}) for item in selected)
         return rows, ('recorded' if selected else 'no_selections')
 
-    return _record_day_jsonl(root / 'forward' / FILE, LOCK, day, build_rows)
+    return _record_day_jsonl(root / 'forward' / FILE, LOCK, day, build_rows, window_end=window_end,
+                             clock=(lambda: now) if now is not None else None)
 
 
 def settle(day, root, ledger):

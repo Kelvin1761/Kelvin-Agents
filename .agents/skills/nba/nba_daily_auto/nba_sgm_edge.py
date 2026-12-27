@@ -122,7 +122,11 @@ class RecordLockTimeout(TimeoutError):
     """record 等唔到 forward 檔鎖：當失敗處理，等排程重試。"""
 
 
-def _record_day_jsonl(path, lock_name, day, build_rows, *, allow_blank_lines=True):
+class RecordWindowMissed(RuntimeError):
+    """The quote window closed while waiting for the record lock."""
+
+
+def _record_day_jsonl(path, lock_name, day, build_rows, *, allow_blank_lines=True, window_end=None, clock=None):
     """Wait for `lock_name`, skip if `day` already has a snapshot row, else append `build_rows()` atomically.
 
     `allow_blank_lines=False` keeps the stricter arms' original rule: a blank line is a corrupt file, not a gap.
@@ -146,6 +150,11 @@ def _record_day_jsonl(path, lock_name, day, build_rows, *, allow_blank_lines=Tru
                 existing.append(row)
         if any(row.get('row_type') == 'snapshot' and row.get('day') == day for row in existing):
             return 'already_recorded'
+        if window_end is not None:
+            from datetime import timezone
+            current = clock() if clock is not None else datetime.now(timezone.utc)
+            if current >= window_end:
+                raise RecordWindowMissed(f'record_window_missed:{lock_name}')
         rows, outcome = build_rows()
         _atomic_rows(path, existing + rows)
         return outcome

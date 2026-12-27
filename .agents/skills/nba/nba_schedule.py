@@ -141,6 +141,11 @@ def load_espn_events(
             continue
         if not isinstance(payload, dict) or "error" in payload or payload.get("errors") or not isinstance(payload.get("events"), list):
             continue
+        parsed = events_for_sydney_date(payload, target_date)
+        for tag, starts_at in parsed.items():
+            current = events.get(tag)
+            if current is None or starts_at < current:
+                events[tag] = starts_at
         if any(not isinstance(event, dict) or event_sydney_date(event) is None
                or (event_sydney_date(event) == target and not events_for_sydney_date({'events': [event]}, target_date))
                for event in payload['events']):
@@ -148,10 +153,6 @@ def load_espn_events(
         if confirm_empty and not _every_event_is_another_day(payload, target_date):
             continue
         successful_queries += 1
-        for tag, starts_at in events_for_sydney_date(payload, target_date).items():
-            current = events.get(tag)
-            if current is None or starts_at < current:
-                events[tag] = starts_at
     return events, successful_queries == 2
 
 

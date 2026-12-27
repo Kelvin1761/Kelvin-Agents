@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import os
 import signal
 from datetime import date, timedelta
@@ -25,15 +26,21 @@ def _alarm(_signum, _frame):
 
 def _legacy_sent(key):
     """舊版 bet_return_notifications.json 有呢個 key＝當已發（只讀，唔再寫）。"""
-    state = schedule._read_json(schedule.STATE_DIR / 'bet_return_notifications.json', {})
-    return isinstance(state, dict) and key in state
+    try:
+        state = json.loads((schedule.STATE_DIR / 'bet_return_notifications.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return False
+    if not isinstance(state, dict):
+        raise ValueError('invalid legacy notification state')
+    return key in state
 
 
 def notify_once(key, message, *, audience):
     """經共用 racing_telegram.notify_once：佢自己攞每個 key 嘅鎖、讀寫三態狀態。
     回傳 sent／pending／unsent；傳輸用 schedule.send_message（同 NBA 排程同一個出口）。"""
     return racing_telegram.notify_once(
-        key, message, audience=audience, legacy_sent=_legacy_sent(key),
+        key, message, audience=audience,
+        legacy_sent=False if audience == 'primary' and ':error:' in key else lambda: _legacy_sent(key),
         sender=lambda text, **kw: schedule.send_message(text, **kw))
 
 
