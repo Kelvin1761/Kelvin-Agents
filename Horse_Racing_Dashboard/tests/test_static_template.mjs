@@ -5684,3 +5684,13 @@ test('HK trial ranking excludes verified withdrawn results', () => {
   assert.match(html, /已退出：1 馬1/);
   assert.match(html, /trial-rank">1<[^]*2 馬2/);
 });
+
+test('trial field expansion has a visible arrow for both regions', () => {
+  const horses = Array.from({length: 6}, (_, i) => ({no:String(i+1), name:`Horse ${i+1}`, rank_mix:i+1, rank_engine:i+1, rank_tabicl:i+1, mix_p:1/6, p_win:1/6, p_top3:.5, rank_blend:i+1, rank_current:i+1, rank_new:i+1, p:1/6}));
+  for (const region of ['au', 'hkjc']) {
+    const feed = {meetings:[{date:'2099-01-01', meeting:'Test', races:[{race:'1', horses}]}]};
+    const app = loadTemplateFunctions({...EMPTY_DASHBOARD_DATA, [region === 'au' ? 'au_trial_model' : 'hkjc_trial_model']:feed});
+    app.showTrial(region);
+    assert.match(app.renderTrialModel(), /展開睇全場 6 匹\s*<span[^>]*>[^<]*[▾▼]/);
+  }
+});
