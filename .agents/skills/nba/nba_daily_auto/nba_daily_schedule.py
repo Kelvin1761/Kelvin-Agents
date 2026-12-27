@@ -9,12 +9,14 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as _datetime
+import fcntl
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time as _time
 from contextlib import contextmanager
@@ -336,23 +338,109 @@ def _write_json(path: Path, payload: Any) -> None:
     temp.replace(path)
 
 
-def notify_once(key: str, message: str, *, audience: str = "primary") -> dict[str, Any]:
-    """Send one Telegram notification once; failed sends remain retryable."""
-    state = _read_json(NOTIFICATION_STATE, {})
-    if not isinstance(state, dict):
-        state = {}
-    if key in state:
-        return {"ok": True, "status": "duplicate_skipped", "key": key}
+# 收據檔（NOTIFICATION_STATE）由 pregame／postgame 排程同 forward tracker 背景程序共用，兩邊各自攞
+# 唔同嘅工作鎖，所以收據本身要有自己嘅跨程序鎖：獨立 `<收據>.lock` 檔 flock，鎖住「讀→發→寫」成段。
+# 等鎖有上限；等唔到就照發（唔可以令出單失敗），但唔寫共用收據，避免同持鎖寫手互相覆蓋。
+NOTIFICATION_LOCK_WAIT_SECONDS = 60.0
+NOTIFICATION_LOCK_POLL_SECONDS = 0.2
 
-    result = send_message(message, audience=audience)
-    if isinstance(result, dict) and result.get("ok") and result.get("status") == "sent":
-        state[key] = {
-            "audience": audience,
-            "sent_at": datetime.now(SYDNEY).isoformat(),
-            "status": result.get("status") or "sent",
-        }
-        _write_json(NOTIFICATION_STATE, state)
-    return result if isinstance(result, dict) else {"ok": False, "status": "invalid_result"}
+
+def _receipt_lock_path(path: Path) -> Path:
+    return path.with_name(path.name + ".lock")
+
+
+@contextmanager
+def _notification_receipt_lock(path: Path):
+    """yield True＝攞到鎖；False＝等夠上限／開唔到鎖檔（呼叫者照做，只係冇鎖保護）。永遠唔 raise。"""
+    handle = None
+    acquired = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(_receipt_lock_path(path), "a")
+        deadline = None  # 第一次就攞到鎖（絕大部分情況）就唔使睇鐘
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError:
+                now = _time.monotonic()
+                deadline = now + NOTIFICATION_LOCK_WAIT_SECONDS if deadline is None else deadline
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                _time.sleep(min(NOTIFICATION_LOCK_POLL_SECONDS, remaining))
+    except OSError as exc:
+        print(f"NBA notify_once: receipt lock unavailable ({type(exc).__name__}); sending without lock",
+              file=sys.stderr)
+    else:
+        if not acquired:
+            print(f"NBA notify_once: receipt lock wait exceeded {NOTIFICATION_LOCK_WAIT_SECONDS:g}s; "
+                  "sending without lock", file=sys.stderr)
+    try:
+        yield acquired
+    finally:
+        if handle is not None:
+            try:
+                if acquired:
+                    fcntl.flock(handle, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            finally:
+                handle.close()
+
+
+def _write_json_atomic(path: Path, payload: Any) -> None:
+    """唯一 tmp 名＋fsync＋os.replace：讀者永遠見到完整檔，兩個寫者亦唔會撞同一個 tmp。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def _read_receipts() -> dict[str, Any]:
+    state = _read_json(NOTIFICATION_STATE, {})
+    return state if isinstance(state, dict) else {}
+
+
+def notify_once(key: str, message: str, *, audience: str = "primary") -> dict[str, Any]:
+    """Send one Telegram notification once; failed sends remain retryable.
+
+    讀→發→寫收據成段喺跨程序收據鎖入面做（見 _notification_receipt_lock）；鎖或者收據寫入出事都唔會 raise。
+    """
+    with _notification_receipt_lock(NOTIFICATION_STATE) as locked:
+        state = _read_receipts()
+        if key in state:
+            return {"ok": True, "status": "duplicate_skipped", "key": key}
+
+        result = send_message(message, audience=audience)
+        if not isinstance(result, dict):
+            return {"ok": False, "status": "invalid_result"}
+        if locked and result.get("ok") and result.get("status") == "sent":
+            # 持鎖期間沿用第一次讀到嘅狀態，避免重讀失敗清走舊收據。
+            state[key] = {
+                "audience": audience,
+                "sent_at": datetime.now(SYDNEY).isoformat(),
+                "status": result.get("status") or "sent",
+            }
+            try:
+                _write_json_atomic(NOTIFICATION_STATE, state)
+            except OSError as exc:
+                print(f"NBA notify_once: receipt write failed ({type(exc).__name__}) for {key}", file=sys.stderr)
+                result = {**result, "receipt_error": type(exc).__name__}
+        if not locked:
+            result = {**result, "receipt_lock": "unlocked"}
+        return result
 
 
 def _pct(value: Any) -> str:
@@ -1509,12 +1597,28 @@ def _freeze_partial_snapshot(
     return snapshot
 
 
+# 精選卡讀快照 sidecar：讀唔到就短暫重試；重試完仍然唔齊而之前已發過一版，就唔發「更新」。
+FEATURED_READ_ATTEMPTS = 3
+FEATURED_READ_RETRY_SECONDS = 0.5
+
+
 def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
     """EXP-20261110-01 大細盤精選紙上盤 card; a failure never blocks the betting card."""
     if target_date < FEATURED_START_DATE:
         return
     try:
-        picks = featured_card.snapshot_picks(snapshot)
+        def read_picks(path: Path) -> tuple[list[dict], list[str]]:
+            """讀快照精選；有 sidecar 讀唔到就短暫重試，回傳 (picks, 仍然讀唔到嘅檔)。"""
+            for attempt in range(FEATURED_READ_ATTEMPTS):
+                errors: list[str] = []
+                rows = featured_card.snapshot_picks(path, errors=errors)
+                if not errors:
+                    break
+                if attempt + 1 < FEATURED_READ_ATTEMPTS:
+                    _time.sleep(FEATURED_READ_RETRY_SECONDS)
+            return rows, errors
+
+        picks, unreadable = read_picks(snapshot)
         def content_digest(rows: list[dict]) -> str:
             identity = sorted((p["game_tag"], p["player"], p["market"], p["side"], float(p["ou_line"]))
                               for p in rows)
@@ -1540,11 +1644,22 @@ def _send_featured_card(target_date: str, snapshot: Path, log: Any) -> None:
             legacy_snapshot = snapshot.parent / legacy_key[len(legacy_prefix):]
             if not legacy_snapshot.is_dir():
                 raise ValueError("previous featured snapshot unavailable")
-            previous_digest = content_digest(featured_card.snapshot_picks(legacy_snapshot))
+            legacy_picks, legacy_unreadable = read_picks(legacy_snapshot)
+            if legacy_unreadable:
+                # 舊快照讀唔齊，個 digest 唔可信：寧可今次唔發，都唔好誤發「更新」
+                log.step("telegram_featured_card", "update_skipped_read_error",
+                         unreadable=sorted(legacy_unreadable), snapshot=str(legacy_snapshot))
+                return
+            previous_digest = content_digest(legacy_picks)
             if previous_digest == digest:
                 log.step("telegram_featured_card", "duplicate_skipped", picks=len(picks))
                 return
             latest = (0, previous_digest)
+        if unreadable and latest[1] and latest[1] != digest:
+            # 已經發過一版，今次快照有場讀唔到 → 少咗場唔等於內容變咗，唔發「更新」；下次讀到再比較
+            log.step("telegram_featured_card", "update_skipped_read_error",
+                     unreadable=sorted(unreadable), picks=len(picks))
+            return
         version = latest[0] if latest[1] == digest else latest[0] + 1
         message = featured_card.card(target_date, picks)
         if latest[1] and latest[1] != digest:

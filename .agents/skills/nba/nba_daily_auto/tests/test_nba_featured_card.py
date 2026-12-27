@@ -65,7 +65,7 @@ def test_featured_notification_follows_content_not_snapshot(tmp_path, monkeypatc
     sent = []
     monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
-    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot: picks[:])
+    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot, **kw: picks[:])
     class Log:
         def step(self, *args, **kwargs): pass
     def run(name, day='2026-12-27'):
@@ -106,7 +106,7 @@ def test_featured_notification_failure_retry_and_empty_update(tmp_path, monkeypa
         return {'ok': len(calls) != 1, 'status': 'sent' if len(calls) != 1 else 'failed'}
     monkeypatch.setattr(schedule, 'send_message', send)
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
-    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot: picks[:])
+    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda snapshot, **kw: picks[:])
     class Log:
         def step(self, *args, **kwargs): pass
     def run(): schedule._send_featured_card('2026-12-27', tmp_path, Log())
@@ -133,8 +133,92 @@ def test_featured_legacy_receipt_uses_original_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
     picks = [{**_pick('A', .1), 'game_tag': 'BOS_LAL'}]
     original = fc.snapshot_picks
-    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda path: picks if path.name != 'old' else original(path))
+    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', lambda path, **kw: picks if path.name != 'old' else original(path, **kw))
     class Log:
         def step(self, *args, **kwargs): pass
     schedule._send_featured_card('2026-12-27', tmp_path / 'new', Log())
     assert not sent
+
+
+def _write_game(folder, tag, player):
+    folder.mkdir(exist_ok=True)
+    (folder / f'Game_{tag}_Full_Analysis.md.market_legs.json').write_text(json.dumps({'featured': [_pick(player, .1)]}))
+
+
+class _StepLog:
+    def __init__(self): self.steps = []
+    def step(self, name, status, **kw): self.steps.append((name, status, kw))
+
+
+def test_snapshot_picks_reports_unreadable_sidecars(tmp_path):
+    _write_game(tmp_path, 'BOS_LAL', 'A')
+    (tmp_path / 'Game_CHI_NYK_Full_Analysis.md.market_legs.json').write_text('{broken')
+    errors = []
+    picks = fc.snapshot_picks(tmp_path, errors=errors)
+    assert [p['player'] for p in picks] == ['A']            # 結果同舊版一樣：壞檔照跳過
+    assert errors == ['Game_CHI_NYK_Full_Analysis.md.market_legs.json']
+    assert fc.snapshot_picks(tmp_path) == picks              # 唔傳 errors 行為不變
+
+
+def test_featured_transient_read_failure_never_sends_update(tmp_path, monkeypatch):
+    """發咗一版之後，下一次快照有一場短暫讀唔到 → 唔發「更新」；讀返齊、內容一樣 → 都唔發。"""
+    import nba_daily_schedule as schedule
+    monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
+    monkeypatch.setattr(schedule, 'FEATURED_READ_RETRY_SECONDS', 0)
+    sent = []
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    snap = tmp_path / 'snap'
+    _write_game(snap, 'BOS_LAL', 'A')
+    _write_game(snap, 'CHI_NYK', 'B')
+    log = _StepLog()
+    schedule._send_featured_card('2026-12-27', snap, log)
+    assert len(sent) == 1 and '更新' not in sent[0]
+
+    broken = snap / 'Game_CHI_NYK_Full_Analysis.md.market_legs.json'
+    good = broken.read_text()
+    broken.write_text('{half-written')                       # 一直讀唔到（重試都唔得）
+    schedule._send_featured_card('2026-12-27', snap, log)
+    assert len(sent) == 1
+    assert log.steps[-1][:2] == ('telegram_featured_card', 'update_skipped_read_error')
+    assert log.steps[-1][2]['unreadable'] == [broken.name]
+
+    broken.write_text(good)
+    schedule._send_featured_card('2026-12-27', snap, log)
+    assert len(sent) == 1                                    # 內容其實冇變
+
+
+def test_featured_read_retry_recovers_without_update(tmp_path, monkeypatch):
+    """第一次讀失敗、重試讀到 → 照常比較，內容冇變就唔發。"""
+    import nba_daily_schedule as schedule
+    monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
+    monkeypatch.setattr(schedule, 'FEATURED_READ_RETRY_SECONDS', 0)
+    sent = []
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    snap = tmp_path / 'snap'
+    _write_game(snap, 'BOS_LAL', 'A')
+    _write_game(snap, 'CHI_NYK', 'B')
+    schedule._send_featured_card('2026-12-27', snap, _StepLog())
+    original, calls = fc.snapshot_picks, []
+    def flaky(path, *, errors=None):
+        calls.append(path)
+        if len(calls) == 1:
+            errors.append('Game_CHI_NYK_Full_Analysis.md.market_legs.json')
+            return [p for p in original(path) if p['game_tag'] != 'CHI_NYK']
+        return original(path, errors=errors)
+    monkeypatch.setattr(schedule.featured_card, 'snapshot_picks', flaky)
+    schedule._send_featured_card('2026-12-27', snap, _StepLog())
+    assert len(calls) == 2 and len(sent) == 1
+
+
+def test_featured_first_card_still_sent_when_a_game_unreadable(tmp_path, monkeypatch):
+    """未發過任何一版：讀唔齊都照出第一張卡（唔可以令出單失敗），只係唔會當「更新」。"""
+    import nba_daily_schedule as schedule
+    monkeypatch.setattr(schedule, 'NOTIFICATION_STATE', tmp_path / 'receipts.json')
+    monkeypatch.setattr(schedule, 'FEATURED_READ_RETRY_SECONDS', 0)
+    sent = []
+    monkeypatch.setattr(schedule, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    snap = tmp_path / 'snap'
+    _write_game(snap, 'BOS_LAL', 'A')
+    (snap / 'Game_CHI_NYK_Full_Analysis.md.market_legs.json').write_text('{broken')
+    schedule._send_featured_card('2026-12-27', snap, _StepLog())
+    assert len(sent) == 1 and '更新' not in sent[0]

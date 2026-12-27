@@ -18,14 +18,20 @@ HOW_TO_FIND = ("Sportsbet 搵法：Basketball → NBA → 揀返場波 → All �
 PRICE_NOTE = "報價係 21:00 發佈快照，唔係即時可投注確認；盤口之後可能停開／移除。搵唔到原盤就跳過，唔好換線或用 N+ 代替 Under。"
 
 
-def snapshot_picks(snapshot: Path) -> list[dict]:
-    """Every game's featured pick in this snapshot, then the same-day cap."""
+def snapshot_picks(snapshot: Path, *, errors: list[str] | None = None) -> list[dict]:
+    """Every game's featured pick in this snapshot, then the same-day cap.
+
+    errors：傳入 list 就記低讀唔到嘅 sidecar 檔名（照舊跳過嗰場，結果唔變）；呼叫者用嚟分辨
+    「內容真係變咗」定「短暫讀失敗少咗場」。
+    """
     picks, baseline = [], []
     for sidecar in sorted(Path(snapshot).glob("Game_*_Full_Analysis.md.market_legs.json")):
         tag = sidecar.name[len("Game_"):-len("_Full_Analysis.md.market_legs.json")]
         try:
             payload = json.loads(sidecar.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            if errors is not None:
+                errors.append(sidecar.name)
             continue
         for pick in payload.get("featured") or []:
             if isinstance(pick, dict) and isinstance(pick.get("edge"), (int, float)):
