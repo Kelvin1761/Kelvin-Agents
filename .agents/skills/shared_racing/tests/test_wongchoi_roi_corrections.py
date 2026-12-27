@@ -47,7 +47,10 @@ def test_cumulative_adds_correction_once_and_latest_day_is_untouched(tmp_path, m
     assert "  累計（2026-08-12 起）：20 注｜中 10｜ROI −1.50u｜−7.5%" in text
     assert "  昨日（11-04）：8 注｜中 5｜ROI +1.20u｜+15.0%" in text
     assert "  已更正 2 注，合計 −0.20u（原帳累計 −1.30u）" in text
-    assert "11-03 Ballarat R3 Winner：漏馬當退注，其實跑第 5（+0.80u）" in text
+    # 逐注明細唔入每朝訊息，只喺 dashboard 嘅 correction_lines
+    assert "Ballarat R3 Winner" not in text
+    detail = roi.correction_lines(roi.corrected_cumulative("au", roi.load(board)["domains"]["au"], corrections_path=fixes))
+    assert any("11-03 Ballarat R3 Winner：漏馬當退注，其實跑第 5（+0.80u）" in x for x in detail)
     assert text.count("已更正") == 1
     # 合共累計用更正後 AU：20 + 57
     assert "合共累計：77 注" in text

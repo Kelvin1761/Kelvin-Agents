@@ -543,7 +543,8 @@ def render(*, updated: str | None = None, today: str | None = None,
         since = entry.get("since")
         fix = corrected_cumulative(key, entry, corrections_path=corrections_path)
         lines.append(format_row(f"累計（{since} 起）" if since else "累計", fix["cumulative"]))
-        for line in correction_lines(fix):
+        # 逐注原因只喺 dashboard 列；每朝訊息淨係一行，唔好日日重複成張清單。
+        for line in (x for x in correction_lines(fix) if not x.startswith("    · ")):
             if line not in shown:          # 壞檔警告每個旺財都一樣，只出一次
                 shown.add(line)
                 lines.append(line)
