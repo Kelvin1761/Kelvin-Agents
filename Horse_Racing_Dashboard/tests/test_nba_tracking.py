@@ -8,6 +8,8 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'backend'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'.agents'/'skills'/'nba'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'.agents'/'skills'/'nba'/'nba_daily_auto'))
 from services.nba_tracking import build_tracking
 
 DAY='2026-10-25'
@@ -1143,3 +1145,67 @@ def test_a_cached_settlement_is_still_verified_every_time(tmp_path, monkeypatch)
     assert _state(build(tmp_path))[0] == 'won'
     monkeypatch.setattr(module, '_verified_settlement', lambda row: False)
     assert _state(build(tmp_path))[0] == 'pending'
+
+
+
+def test_missing_settlement_warns_without_new_board_rejection(tmp_path):
+    from nba_daily_auto import nba_combo_roi
+    publication(tmp_path)
+    tracking = build(tmp_path)
+    assert f'settlement_file_missing:{DAY}' in tracking['warnings']
+    nba_combo_roi.require_board_coverage(tracking, DAY)
+    results(tmp_path)
+    assert f'settlement_file_missing:{DAY}' not in build(tmp_path)['warnings']
+
+
+def test_unreadable_manifest_warns_without_new_board_rejection(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_combo_roi
+    folder = publication(tmp_path)
+    results(tmp_path)
+    original = Path.read_text
+    def read(path, *args, **kwargs):
+        if path == folder / 'manifest.json':
+            raise OSError('temporary failure')
+        return original(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_text', read)
+        tracking = build(tmp_path)
+        assert any(w.startswith(f'publication_read_warning:{DAY}:') for w in tracking['warnings'])
+        nba_combo_roi.require_board_coverage(tracking, DAY)
+    assert not any(w.startswith('publication_read_warning:') for w in build(tmp_path)['warnings'])
+
+
+def test_unreadable_availability_warns_without_new_board_rejection(tmp_path, monkeypatch):
+    from nba_daily_auto import nba_combo_roi
+    _featured(tmp_path)
+    _box(tmp_path, 22)
+    path = tmp_path / f'{FDAY} NBA Analysis' / 'Featured_Availability.json'
+    path.write_text(json.dumps({TAG: {'pick': ['First Player', 'pts', 24.5, 'under'], 'withdrawn_at': '2026-11-07T12:00:00Z'}}))
+    original = Path.read_text
+    def read(file, *args, **kwargs):
+        if file == path:
+            raise OSError('temporary failure')
+        return original(file, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_text', read)
+        tracking = build(tmp_path)
+        assert f'publication_read_warning:{FDAY}:availability' in tracking['warnings']
+        nba_combo_roi.require_board_coverage(tracking, FDAY)
+    tracking = build(tmp_path)
+    assert tracking['featured_records'][0]['state'] == 'void'
+    assert not any(w.startswith('publication_read_warning:') for w in tracking['warnings'])
+
+
+@pytest.mark.parametrize('answer, expected', [
+    ((None, ['validator_error:OSError']), True),
+    ((False, ['unreadable: OSError']), True),
+    ((False, ['invalid content']), False),
+    ((True, []), False),
+])
+def test_firewall_read_failure_warns_without_new_board_rejection(tmp_path, answer, expected):
+    from nba_daily_auto import nba_combo_roi
+    publication(tmp_path)
+    results(tmp_path)
+    tracking = build_tracking([tmp_path], tmp_path, lambda *a, **kw: answer)
+    assert any(w.startswith('publication_read_warning:') for w in tracking['warnings']) == expected
+    nba_combo_roi.require_board_coverage(tracking, DAY)

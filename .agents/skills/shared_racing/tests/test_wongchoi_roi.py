@@ -461,3 +461,18 @@ def test_recovery_rejects_incomplete_row(tmp_path):
     with pytest.raises(ValueError):
         roi.recover_missing_day('2026-11-06', {'nba': {'2026-11-05': roi.make_row(1), '2026-11-06': {'bets': 3}}}, path=path)
     assert path.read_bytes() == before
+
+
+def test_nba_history_can_be_corrected_without_rewinding_board(tmp_path):
+    path = tmp_path / 'board.json'
+    old, latest = '2026-12-23', '2026-12-24'
+    rows = {old: roi.make_row(1, 0, pnl=-1), latest: roi.make_row(1, 1, pnl=1)}
+    roi.record_days('nba', rows, day=latest, path=path)
+    rows[old] = roi.make_row(1, 1, pnl=0.5)
+    roi.record_days('nba', rows, day=old, path=path)
+    entry = roi.load(path)['domains']['nba']
+    assert entry['day'] == latest
+    assert entry['days'][old] == rows[old]
+    assert entry['cumulative']['pnl'] == 1.5
+    roi.record_days('nba', rows, day=old, path=path)
+    assert roi.load(path)['domains']['nba']['cumulative']['pnl'] == 1.5
