@@ -187,3 +187,106 @@ class RacecardMetadataTests(unittest.TestCase):
         out = supplement_rows(self.base, [self.result_path], [logic], [self.card])
         self.assertEqual(int(out.loc[0, "Distance"]), 1200)
         self.assertEqual(out.loc[0, "RaceClass"], "第三班")
+
+
+def test_supplement_uses_actual_season_at_august_boundary(tmp_path):
+    import json
+    import pandas as pd
+    from pit_sources import supplement_rows
+    base = pd.DataFrame([dict(Date='2020-09-01', Horse='基準', Venue='沙田', Distance=None)])
+    for day, expected in [('2023-07-31', '22_23'), ('2023-08-01', '23_24')]:
+        path = tmp_path / f'{day}_全日賽果.json'
+        path.write_text(json.dumps({'1': {'racedate': day, 'venue': '沙田', 'results': [{'horse_name': '測試', 'pos': '1'}]}}))
+        result = supplement_rows(base, [path], [])
+        assert result.loc[result.Date == day, 'SeasonTag'].iloc[0] == expected
+
+
+class SupplementSchemaTests(unittest.TestCase):
+    """審計 #6：主表缺咗 12-23，後補賽果要同正常入庫一樣 —— 季度 26_27、有 HorseID、有 Odds、
+    平頭馬唔剔走。舊版：平頭馬被正則剔走、季度硬編碼 25_26、HorseID／Odds 全空。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        md = Path(self.temp.name) / "2026-12-23_HappyValley"
+        md.mkdir()
+        self.result_path = md / "2026-12-23_HappyValley_全日賽果.json"
+        self.result_path.write_text(json.dumps({"1": dict(
+            racedate="2026-12-23", venue="HappyValley", race_no=1,
+            results=[
+                dict(horse_no="1", horse_name="甲馬(L001)", pos="1 DH", jockey="J1",
+                     trainer="T1", win_odds="3.5", draw="4"),
+                dict(horse_no="2", horse_name="乙馬(L002)", pos="1 DH", jockey="J2",
+                     trainer="T2", win_odds="6.1", draw="2"),
+                dict(horse_no="3", horse_name="丙馬(K003)", pos="3", jockey="J3",
+                     trainer="T3", win_odds="12", draw="7"),
+                dict(horse_no="4", horse_name="丁馬(K004)", pos="WV", jockey="J4",
+                     trainer="T4", win_odds="---"),
+            ])}), encoding="utf-8")
+        # 主表只有早一日，12-23 冇（模擬抽走主表紀錄）
+        self.base = pd.DataFrame([dict(Date="2026-12-20", Horse="戊馬(M005)", Rank=1, Win=1,
+            Place=1, Jockey="J", Trainer="T", Venue="沙田", Distance=1200, SeasonTag="26_27",
+            HorseID="M005", Odds=2.0)])
+
+    def test_supplemented_day_matches_normal_schema(self):
+        out = supplement_rows(self.base, [self.result_path], [])
+        day = out[out.Date == "2026-12-23"].set_index("Horse")
+        self.assertEqual(sorted(day.index), ["丙馬(K003)", "乙馬(L002)", "甲馬(L001)"])
+        self.assertEqual(set(day.SeasonTag), {"26_27"})
+        self.assertEqual(day.loc["甲馬(L001)", "HorseID"], "L001")
+        self.assertEqual(day.loc["丙馬(K003)", "HorseID"], "K003")
+        self.assertAlmostEqual(day.loc["乙馬(L002)", "Odds"], 6.1)
+        self.assertEqual((day.loc["甲馬(L001)", "Rank"], day.loc["甲馬(L001)", "Win"]), (1, 1))
+        self.assertEqual((day.loc["乙馬(L002)", "Rank"], day.loc["乙馬(L002)", "Win"]), (1, 1))
+        self.assertEqual(day.loc["甲馬(L001)", "Venue"], "跑馬地")
+        self.assertTrue(pd.isna(day.loc["甲馬(L001)", "Distance"]))   # 路程仍只由 Logic／排位表補
+        self.assertEqual(out.attrs["source_audit"]["counts"]["non_finish_rows_excluded"], 1)
+
+    def test_season_tag_is_shared_and_dynamic(self):
+        from pit_sources import season_tag
+        self.assertEqual(season_tag("2025-07-15"), "24_25")
+        self.assertEqual(season_tag("2025-09-07"), "25_26")
+        self.assertEqual(season_tag("2026-12-23"), "26_27")
+        self.assertEqual(season_tag("2027-08-01"), "27_28")
+
+
+def test_two_supplement_sources_fill_missing_and_reject_odds_conflict(tmp_path):
+    import pytest
+    meeting = tmp_path / '2026-06-01_ShaTin'
+    meeting.mkdir()
+    paths = [meeting / 'a.json', meeting / 'b.json']
+    def write(path, horse, odds):
+        path.write_text(json.dumps({'1': dict(racedate='2026-06-01', venue='ShaTin', race_no=1,
+            results=[dict(horse_no='1', horse_name=horse, pos='2', jockey='J', trainer='T', win_odds=odds)])}))
+    write(paths[0], '測試馬', None)
+    write(paths[1], '測試馬(H123)', 3.5)
+    base = pd.DataFrame(columns=['Date', 'Horse', 'Venue', 'Distance'])
+    out = supplement_rows(base, paths, [])
+    assert out.iloc[0].HorseID == 'H123' and out.iloc[0].Odds == 3.5
+    write(paths[0], '測試馬(H123)', 6.1)
+    with pytest.raises(ValueError, match='Odds'):
+        supplement_rows(base, paths, [])
+
+
+def test_supplement_rejects_malformed_placing(tmp_path):
+    import pytest
+    md = tmp_path / '2026-06-01_ShaTin'
+    md.mkdir()
+    fp = md / 'results.json'
+    base = pd.DataFrame(columns=['Date', 'Horse', 'Venue', 'Distance'])
+    for pos in ('WV(2)', '2 (1)'):
+        fp.write_text(json.dumps({'1': dict(racedate='2026-06-01', venue='ShaTin', race_no=1,
+            results=[dict(horse_no='1', horse_name='測試馬(H123)', pos=pos, jockey='J', trainer='T')])}))
+        with pytest.raises(ValueError, match='placing'):
+            supplement_rows(base, [fp], [])
+
+
+def test_supplement_odds_updates_derived_fields(tmp_path):
+    meeting = tmp_path / '2026-06-01_ShaTin'
+    meeting.mkdir()
+    paths = [meeting / 'a.json', meeting / 'b.json']
+    for path, odds in zip(paths, (None, 3.5)):
+        path.write_text(json.dumps({'1': dict(racedate='2026-06-01', venue='ShaTin', race_no=1,
+            results=[dict(horse_no='1', horse_name='測試馬(H123)', pos='1', jockey='J', trainer='T', win_odds=odds)])}))
+    row = supplement_rows(pd.DataFrame(columns=['Date', 'Horse', 'Venue', 'Distance']), paths, []).iloc[0]
+    assert (row.Odds, row.OddsBucket, row.Profit) == (3.5, 'Fav (3-6)', 2.5)

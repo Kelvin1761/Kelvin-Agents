@@ -61,7 +61,7 @@ def test_reserve_id_does_not_leak_to_previous_runner():
     assert info['後備']['hkjc_horse_id'] == 'HK_2024_K205'
 
 
-def test_profile_prefers_trackwork_id_and_warns_on_conflict(monkeypatch, caplog):
+def test_profile_prefers_card_id_and_warns_on_conflict(monkeypatch, caplog):
     seen = []
     monkeypatch.setattr(orch, '_get_profile_scraper', lambda: lambda hid: seen.append(hid) or {})
     orch._enrich_profile_history({
@@ -69,5 +69,5 @@ def test_profile_prefers_trackwork_id_and_warns_on_conflict(monkeypatch, caplog)
         '2': {'hkjc_horse_id': 'HK_2024_K206', 'trackwork': {}},
         '3': {'trackwork': {'horseid': 'HK_2023_J124'}},
     })
-    assert seen == ['HK_2023_J123', 'HK_2024_K206', 'HK_2023_J124']
+    assert seen == ['HK_2024_K205', 'HK_2024_K206', 'HK_2023_J124']
     assert '不一致' in caplog.text

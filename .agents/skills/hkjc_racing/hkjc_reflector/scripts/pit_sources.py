@@ -50,6 +50,29 @@ def venue_key(value):
     return value
 
 
+def season_tag(day: str) -> str:
+    """HKJC 季度標籤（8 月起計新季）：2026-12-23 → `26_27`。主表、舊季、後補共用。"""
+    year, month = int(day[:4]), int(day[5:7])
+    start = year if month >= 8 else year - 1
+    return f"{start % 100:02d}_{(start + 1) % 100:02d}"
+
+
+_BCS = None
+
+
+def _result_schema():
+    """`build_comprehensive_stats`（主表 append 用嘅 `result_row`／`race_header`），按路徑載入一次。"""
+    global _BCS
+    if _BCS is None:
+        import importlib.util
+        path = Path(__file__).resolve().parents[4] / "scripts" / "build_comprehensive_stats.py"
+        spec = importlib.util.spec_from_file_location("build_comprehensive_stats", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _BCS = module
+    return _BCS
+
+
 RACECARD_NAME = re.compile(r"Race\s*(\d+)\s*排位表\.md$", re.I)
 
 
@@ -134,6 +157,7 @@ def supplement_rows(base, result_paths, logic_paths, racecard_paths=()):
         row["Venue"] = venue_key(row["Venue"])
         rows[key] = row
 
+    base_keys = set(rows)
     contexts = {}
     for path in sorted(map(Path, logic_paths)):
         day = path.parent.name[:10]
@@ -179,12 +203,22 @@ def supplement_rows(base, result_paths, logic_paths, racecard_paths=()):
                 raise ValueError(f"Conflicting result race: {path} R{rn}")
             if fallback and day != fallback[0]:
                 raise ValueError(f"Conflicting result date: {path}")
+            bcs = _result_schema()
+            try:
+                header = bcs.race_header(race)
+            except (TypeError, ValueError):
+                header = {"RaceClass": None, "Going": "Unknown", "Course": "Unknown"}
             for result in race.get("results", []):
-                position = re.fullmatch(r"(\d+)(?:\s*\(.*\))?", str(result.get("pos", "")).strip())
-                if not position or int(position[1]) < 1:
+                # 同主表 append 共用 `result_row`（審計 #6）：平頭馬「1 DH」照收，
+                # HorseID／Odds／檔位等欄齊全；季度由日期計，唔再硬編碼 25_26。
+                pos = str(result.get("pos") or "").strip()
+                if re.search(r"\d", pos) and not re.fullmatch(r"[1-9]\d*(?:\s+(?:DH|平頭馬))?", pos, re.I):
+                    raise ValueError(f"Invalid result placing: {pos!r} in {path}")
+                row = bcs.result_row(day, race_key, race, result, header)
+                if row is None:
                     counts["non_finish_rows_excluded"] += 1
                     continue
-                rank = int(position[1])
+                rank = int(row["Rank"])
                 name = horse_key(result.get("horse_name"))
                 if not name:
                     raise ValueError(f"Empty result identity: {path} R{rn}")
@@ -192,11 +226,11 @@ def supplement_rows(base, result_paths, logic_paths, racecard_paths=()):
                 inferred_venue = venue_key(race.get("venue") or path.parent.name)
                 if inferred_venue not in ("沙田", "跑馬地"):
                     inferred_venue = ""
-                incoming = dict(Date=day, Horse=result["horse_name"], RaceNo=rn,
-                    Venue=inferred_venue, Rank=rank, Win=int(rank == 1),
-                    Place=int(rank <= 3), Jockey=str(result.get("jockey", "")).strip(),
-                    Trainer=str(result.get("trainer", "")).strip(), Distance=None,
-                    SeasonTag="24_25" if day < "2025-08-01" else "25_26")
+                # 身份／metadata 欄沿用原有紀律：場地照推斷、路程同班次只由 Logic／排位表核對後補。
+                incoming = {**row, "Horse": result["horse_name"], "RaceNo": rn,
+                            "Venue": inferred_venue, "Rank": rank, "Win": int(rank == 1),
+                            "Place": int(rank <= 3), "Distance": None, "RaceClass": None,
+                            "SeasonTag": season_tag(day)}
                 if key in rows:
                     current = rows[key]
                     old_id, new_id = horse_id(current["Horse"]), horse_id(incoming["Horse"])
@@ -211,6 +245,18 @@ def supplement_rows(base, result_paths, logic_paths, racecard_paths=()):
                     if pd.notna(current.get("RaceNo")) and int(current["RaceNo"]) != rn:
                         raise ValueError(f"Conflicting result race identity: {key}")
                     current["RaceNo"] = rn
+                    if key not in base_keys:
+                        for field in ("HorseID", "Odds"):
+                            old, new = current.get(field), incoming.get(field)
+                            if pd.notna(old) and pd.notna(new) and old != new:
+                                raise ValueError(f"Conflicting result {key} {field}: {old} != {new}")
+                            if pd.isna(old) and pd.notna(new):
+                                current[field] = new
+                                if field == "HorseID":
+                                    current["Horse"] = incoming["Horse"]
+                                elif field == "Odds":
+                                    current["OddsBucket"] = incoming["OddsBucket"]
+                                    current["Profit"] = incoming["Profit"]
                     counts["duplicate_rows_verified"] += 1
                 else:
                     rows[key] = incoming

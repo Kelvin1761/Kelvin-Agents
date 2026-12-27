@@ -229,22 +229,40 @@ def _enrich_profile_history(horses, *, as_of_date=None, reader=None, observed=No
         if isinstance(h_obj, dict) and isinstance(h_obj.get("_data"), dict):
             h_obj["_data"].pop("rating_history", None)
     scrape_horse_profile = reader if reader is not None else _get_profile_scraper()
-    if scrape_horse_profile is None:
-        return
     for h_obj in horses.values():
         if not isinstance(h_obj, dict):
             continue
         data = h_obj.get("_data")
-        if isinstance(data, dict):
-            for key in ("prev_jockey", "jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
-                data.pop(key, None)
         tw = h_obj.get("trackwork")
         tw_id = tw.get("horseid") if isinstance(tw, dict) else None
         card_id = h_obj.get("hkjc_horse_id")
+        brand = _horse_brand(h_obj)
+        code = str(h_obj.get("horse_code") or "").strip().upper()
+        card_match = re.fullmatch(r"HK_\d{4}_([A-Z]\d{3})", str(card_id or "").strip().upper())
+        stale_card = bool(code and card_match and code != card_match.group(1))
+        if stale_card:
+            card_id = None
+            brand = code
+        track_match = re.fullmatch(r"HK_\d{4}_([A-Z]\d{3})", str(tw_id or "").strip().upper())
+        conflict = stale_card or bool(tw_id and ((card_id and str(tw_id).upper() != str(card_id).upper())
+                                  or (brand and track_match and brand != track_match.group(1))))
+        if conflict:
+            if isinstance(data, dict):
+                for key in ("prev_jockey", "jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
+                    data.pop(key, None)
+            _drop_stale_history(h_obj)
+            if isinstance(data, dict):
+                data.pop("age", None)
+            if not card_id and not (stale_card and track_match and brand == track_match.group(1)):
+                continue
+        if isinstance(data, dict) and (conflict or scrape_horse_profile is not None):
+            for key in ("prev_jockey", "jockey_prior_rides", "jockey_prior_rides_for", "jockey_change_note"):
+                data.pop(key, None)
         if tw_id and card_id and str(tw_id).upper() != str(card_id).upper():
-            logging.warning("晨操 ID %s 與排位 ID %s 不一致，沿用晨操 ID", tw_id, card_id)
-        hid = tw_id or card_id
-        if not hid:
+            # 排位 ID 係呢匹出賽馬自己嘅身份；晨操配錯馬時用晨操 ID 會將另一匹馬嘅往績寫入（審計 #4）。
+            logging.warning("晨操 ID %s 與排位 ID %s 不一致，改用排位 ID", tw_id, card_id)
+        hid = card_id or tw_id
+        if not hid or scrape_horse_profile is None:
             continue
         try:
             prof = scrape_horse_profile(hid) or {}
@@ -926,6 +944,12 @@ def _align_runner_headers(logic_path, race_context, horses):
             for field in ("horse_name", "jockey", "trainer", "weight", "barrier"):
                 if info.get(field) not in (None, ""):
                     horse_obj[field] = info[field]
+            if info.get("horse_code") or info.get("hkjc_horse_id"):
+                old_brand = _horse_brand(horse_obj)
+                new_brand = _horse_brand(info)
+                if info.get("hkjc_horse_id") or not old_brand or old_brand != new_brand:
+                    for field in ("horse_code", "hkjc_horse_id", "horse_profile_url"):
+                        horse_obj.pop(field, None)
             for field in ("horse_code", "hkjc_horse_id", "horse_profile_url"):
                 if info.get(field):
                     horse_obj[field] = info[field]
@@ -934,8 +958,7 @@ def _align_runner_headers(logic_path, race_context, horses):
                 horse_obj.setdefault("_data", {})["declared_weight"] = (
                     int(info["weight"]) + int(info.get("jockey_claim") or 0)
                 )
-                # 今仗實際負磅（已扣見習減磅）：段速 L400 負磅換算用呢個，唔用賽績檔頂部
-                # 嗰個（換騎後賽績檔仍係舊騎師負磅，審計 #5）。
+                # 今仗實際負磅供段速換算使用。
                 horse_obj["_data"]["racecard_carried_weight"] = int(info["weight"])
             if info.get("rating") is not None:
                 data = horse_obj.setdefault("_data", {})
@@ -1090,6 +1113,16 @@ def _load_official_injury_records(logic_path, meeting_date, horses):
         if records:
             out[str(h_num)] = records
     return out
+
+
+def _horse_brand(horse):
+    """排位表烙號（`烙號:` 或 `HKJC馬匹ID` 尾四位）；兩者都有但唔一致 = 身份未明 → None。"""
+    code = str(horse.get("horse_code") or "").strip().upper()
+    hid = re.fullmatch(r"HK_\d{4}_([A-Z]\d{3})", str(horse.get("hkjc_horse_id") or "").strip().upper())
+    from_id = hid.group(1) if hid else ""
+    if code and from_id and code != from_id:
+        return None
+    return code or from_id or None
 
 
 DEFAULT_SHADOW_PROFILES = SHADOW_PROFILES

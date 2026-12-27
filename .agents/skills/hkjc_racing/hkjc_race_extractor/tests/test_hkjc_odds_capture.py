@@ -494,3 +494,18 @@ def test_corrupt_backup_uses_hong_kong_time(tmp_path, monkeypatch):
     oc._write_snapshot_unlocked(tmp_path, race_date='2026-12-16', venue='HappyValley',
                                 venue_code='HV', races={}, label='manual', captured_at=AT)
     assert (tmp_path / (oc.ODDS_HISTORY + '.corrupt-20261216T223000')).exists()
+
+
+def test_conflicting_meetings_and_duplicate_pools_are_rejected():
+    payload = _payload()
+    meeting = payload['data']['raceMeetings'][0]
+    payload['data']['raceMeetings'].append(copy.deepcopy(meeting))
+    with pytest.raises(oc.OddsCaptureError):
+        oc.parse_pools(payload)
+    payload['data']['raceMeetings'].pop()
+    meeting['pmPools'].append(copy.deepcopy(meeting['pmPools'][0]))
+    with pytest.raises(oc.OddsCaptureError):
+        oc.parse_pools(payload)
+    meeting['pmPools'].pop()
+    assert oc.parse_pools(payload)['1']['runners']['1']['win'] == 4.9
+    assert oc.parse_pools(payload) == oc.parse_pools(payload)

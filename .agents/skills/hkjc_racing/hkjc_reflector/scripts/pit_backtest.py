@@ -95,9 +95,9 @@ def _eb_score(wins, starts, places, g_win, g_place, neg_scale, floor):
 
 
 def _season_tag(day: str) -> str:
-    year, month = int(day[:4]), int(day[5:7])
-    start = year if month >= 8 else year - 1
-    return f"{start % 100:02d}_{(start + 1) % 100:02d}"
+    # 單一定義喺 pit_sources（後補賽果都用同一個，審計 #6）。
+    from pit_sources import season_tag
+    return season_tag(day)
 
 
 def _season_weight_fn(group: str, current_tag: str):
