@@ -241,7 +241,7 @@ def load_gear(meeting_dir: Path | None, race_no) -> dict:
             continue
         for block in text.split("\n\n"):
             no = re.search(r"^馬號:\s*(\d+)", block, re.M)
-            g = re.search(r"^配備:\s*(.*)$", block, re.M)
+            g = re.search(r"^配備:[ \t]*(.*)$", block, re.M)
             if no and g:
                 out[no.group(1)] = [x.strip() for x in g.group(1).split("/") if x.strip()]
         break
