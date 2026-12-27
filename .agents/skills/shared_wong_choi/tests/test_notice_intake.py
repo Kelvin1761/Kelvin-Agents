@@ -301,3 +301,94 @@ def test_waiting_quota_only_means_every_model_is_out():
     assert n.waiting_quota({'status': 'needs_opus', 'reason': 'no reviewer quota'})
     assert not n.waiting_quota({'status': 'no_fix', 'reason': 'no quota on upstream API'})
     assert not n.waiting_quota({'status': 'needs_opus', 'reason': 'command failed (1): x'})
+
+
+def test_digest_rechecks_recovered_job(tmp_path, monkeypatch):
+    import racing_telegram
+    sent = []
+    monkeypatch.setattr(racing_telegram, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    root = tmp_path / 'self_repair'
+    bundle = root / '2026-12-23/job.json'
+    n._atomic(bundle, {'label': 'au-wong-choi.evening-analyse', 'at': (NOW - timedelta(hours=2)).isoformat()})
+    incident = {'incident_id': '2026-12-23-abc', 'status': 'needs_opus', 'label': 'au-wong-choi.evening-analyse',
+                'bundle': str(bundle), 'bundle_at': (NOW - timedelta(hours=2)).isoformat()}
+    n._atomic(root / 'needs_opus/2026-12-23-abc.json', incident)
+    import job_freshness
+    monkeypatch.setattr(job_freshness, 'check', lambda label: {'registered': True, 'current_run_evidence': True, 'state': 'success', 'started_at': (NOW - timedelta(hours=1)).isoformat(), 'completed_at': (NOW - timedelta(minutes=30)).isoformat()})
+    n.daily_digest(tmp_path, NOW)
+    assert not sent or '自動修唔到 1 件' not in sent[0]
+    state = json.loads((root / 'notice-digest-state.json').read_text())
+    assert state['recovered'][incident['incident_id']] == {'bundle_at': incident['bundle_at'], 'completed_at': (NOW - timedelta(minutes=30)).isoformat()}
+    n.daily_digest(tmp_path, NOW)
+    assert not sent
+
+
+def test_digest_keeps_failures_when_recovery_is_uncertain(tmp_path, monkeypatch):
+    import racing_telegram
+    import job_freshness
+    sent = []
+    monkeypatch.setattr(racing_telegram, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    root = tmp_path / 'self_repair'
+    at = NOW - timedelta(hours=2)
+    bundle = root / '2026-12-23/job.json'
+    n._atomic(bundle, {'label': 'job', 'at': at.isoformat()})
+    incident = {'incident_id': '2026-12-23-abc', 'status': 'needs_opus', 'label': 'job',
+                'bundle': str(bundle), 'bundle_at': at.isoformat()}
+    n._atomic(root / 'needs_opus/2026-12-23-abc.json', incident)
+    good = {'registered': True, 'current_run_evidence': True, 'state': 'success',
+            'started_at': (at + timedelta(minutes=1)).isoformat(), 'completed_at': NOW.isoformat()}
+    for check in ({}, {**good, 'state': 'failed'}, {**good, 'started_at': at.isoformat()},
+                  {**good, 'completed_at': (at + timedelta(seconds=1)).isoformat()},
+                  {**good, 'completed_at': (NOW + timedelta(seconds=1)).isoformat()}):
+        monkeypatch.setattr(job_freshness, 'check', lambda label, check=check: check)
+        assert n.daily_digest(tmp_path, NOW)
+        assert '自動修唔到 1 件' in sent[-1]
+        (root / 'notice-digest-state.json').unlink()
+    n._atomic(bundle, {'label': 'job', 'at': NOW.isoformat()})  # bundle overwritten by another incident
+    monkeypatch.setattr(job_freshness, 'check', lambda label: good)
+    assert n.daily_digest(tmp_path, NOW) and '自動修唔到 1 件' in sent[-1]
+
+
+def test_digest_recovery_is_stable_for_same_incident_and_time(tmp_path, monkeypatch):
+    import racing_telegram
+    import job_freshness
+    sent = []
+    monkeypatch.setattr(racing_telegram, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    root = tmp_path / 'self_repair'
+    at = NOW - timedelta(hours=2)
+    bundle = root / '2026-12-23/job.json'
+    n._atomic(bundle, {'label': 'job', 'at': at.isoformat()})
+    item = {'incident_id': '2026-12-23-abc', 'status': 'needs_opus', 'label': 'job', 'bundle': str(bundle), 'bundle_at': at.isoformat()}
+    n._atomic(root / 'needs_opus/2026-12-23-abc.json', item)
+    check = {'registered': True, 'current_run_evidence': True, 'state': 'success', 'started_at': (at + timedelta(minutes=1)).isoformat(), 'completed_at': NOW.isoformat()}
+    monkeypatch.setattr(job_freshness, 'check', lambda label: check)
+    assert not n.daily_digest(tmp_path, NOW)
+    state_path = root / 'notice-digest-state.json'
+    original = json.loads(state_path.read_text())['recovered'][item['incident_id']]
+    check['completed_at'] = (NOW + timedelta(days=1)).isoformat()
+    assert not n.daily_digest(tmp_path, NOW + timedelta(days=1))
+    assert json.loads(state_path.read_text())['recovered'][item['incident_id']] == original
+    check['state'] = 'partial'
+    assert not n.daily_digest(tmp_path, NOW + timedelta(days=2))
+    assert not sent
+    item['bundle_at'] = (NOW + timedelta(days=2)).isoformat()
+    n._atomic(bundle, {'label': 'job', 'at': item['bundle_at']})
+    n._atomic(root / 'needs_opus/2026-12-23-abc.json', item)
+    assert n.daily_digest(tmp_path, NOW + timedelta(days=3))
+    assert '自動修唔到 1 件' in sent[-1]
+
+
+def test_digest_does_not_hide_interrupted_save(tmp_path, monkeypatch):
+    import racing_telegram
+    import job_freshness
+    sent = []
+    monkeypatch.setattr(racing_telegram, 'send_message', lambda text, **kw: sent.append(text) or {'ok': True, 'status': 'sent'})
+    root = tmp_path / 'self_repair'
+    at = NOW - timedelta(hours=2)
+    bundle = root / '2026-12-23/job.json'
+    n._atomic(bundle, {'label': 'job', 'at': at.isoformat()})
+    item = {'incident_id': '2026-12-23-abc', 'status': 'needs_opus', 'label': 'job', 'bundle': str(bundle), 'bundle_at': at.isoformat(), 'saving_at': NOW.isoformat(), 'saving_pid': 123, 'reason': 'save interrupted; outcome requires Opus investigation'}
+    n._atomic(root / 'needs_opus/2026-12-23-abc.json', item)
+    monkeypatch.setattr(job_freshness, 'check', lambda label: {'registered': True, 'current_run_evidence': True, 'state': 'success', 'started_at': (at + timedelta(minutes=1)).isoformat(), 'completed_at': (NOW - timedelta(minutes=1)).isoformat()})
+    assert n.daily_digest(tmp_path, NOW)
+    assert '自動修唔到 1 件' in sent[-1]
