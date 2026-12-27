@@ -235,12 +235,12 @@ Grade 只係一個閱讀標籤，排名純粹按分數高低，唔會因為 Grad
 
 ## 呢份文件由邊度嚟
 
-- 生成時間：`2026-12-27 19:58 AEDT`
-- Git commit：`59deea115`
+- 生成時間：`2026-12-27 21:30 AEDT`
+- Git commit：`5bad88510`
 - Scoring contract：`HKJC_9D_CONTRACT_2026_10_10_REGISTRY_TRACKWORK_DISTANCE_FIT_RACE_SHAPE_ROBUST_WINSOR10_PIT_RAIL_DRAW_V2_DISTANCE_COMPONENT_V1`
 - `scoring.py` 指紋：`c3694e7f8367`
-- `matrix_mapper.py` 指紋：`a675ec199a4c`
-- `renderer.py` 指紋：`d184b90664e2`
+- `matrix_mapper.py` 指紋：`20782f9a15de`
+- `renderer.py` 指紋：`c74cfdbd542b`
 - 實測樣本：**229 場、2849 匹馬**，由 `2026-10-11_ShaTin` 到 `2026-12-26_ShaTin`（跳過 351 個舊格式檔案）
 
 重新生成：
