@@ -344,3 +344,114 @@ def test_archive_failure_discards_all_unpaired_observation_times(tmp_path, monke
     result, errors = reconcile._raw_evidence('2026-12-15')
     assert len(calls) == 2 and errors
     assert result['previous_results'] == result['previous_observed_at'] == {}
+
+
+def test_pending_only_preserves_settled_on_evidence_failure_and_recovers(tmp_path):
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    previous_day = (now.date() - timedelta(days=1)).isoformat()
+    row = {'day': day, 'target_date': day, 'game_tag': 'BOS_LAL', 'odds': 3,
+           'state': 'won', 'legs': [{'player': 'A One', 'team': 'BOS', 'market': 'pts',
+                                     'line': 10, 'outcome': 'hit', 'actual': 20}]}
+    def evidence(players):
+        raw = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': previous_day,
+                          'games': [{'away': {'team': 'BOS'}, 'home': {'team': 'LAL'},
+                                     'status': 'Final', 'players': players}]}).encode()
+        return {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest(),
+                'observed_at': now.isoformat()}
+    complete = evidence([{'name': 'A One', 'team': 'BOS', 'minutes': '20', 'pts': 20}])
+    missing = evidence([])
+    groups = {'return': [row]}
+    reconcile.reconcile(day, tmp_path, groups, independent=True, evidence=complete, pending_only=True, as_of=now)
+    path = tmp_path / 'settlements' / (day + '.jsonl')
+    original = path.read_bytes()
+    report = reconcile.reconcile(day, tmp_path, groups, ['invalid availability'],
+                                 independent=True, evidence=None, pending_only=True, evidence_failed=True, as_of=now)
+    assert report['status'] == 'incomplete'
+    assert path.read_bytes() == original
+    reconcile.reconcile(day, tmp_path, groups, independent=True, evidence=complete, pending_only=True, as_of=now)
+    assert path.read_bytes() == original
+
+    pending_root = tmp_path / 'pending'
+    reconcile.reconcile(day, pending_root, groups, independent=True, evidence=missing, pending_only=True, as_of=now)
+    assert ledger.project(pending_root, day)[0]['settlement']['source']['state'] == 'pending'
+    reconcile.reconcile(day, pending_root, groups, independent=True, evidence=complete, pending_only=True, as_of=now)
+    assert ledger.project(pending_root, day)[0]['settlement']['source']['state'] == 'won'
+
+
+def test_recover_when_correct_event_already_exists_in_history(tmp_path):
+    from datetime import date
+    day = date.today().isoformat()
+    decision, won = adapters.adapt('featured', {'day': day, 'game_tag': 'BOS_LAL', 'state': 'won'})
+    pending = {**won, 'source': {**won['source'], 'state': 'pending'}}
+    ledger.append_decision(tmp_path, decision)
+    ledger.append_settlement(tmp_path, won)
+    ledger.append_settlement(tmp_path, pending)
+    assert ledger.append_settlement(tmp_path, won) == 'appended'
+    assert ledger.project(tmp_path, day)[0]['settlement']['source']['state'] == 'won'
+    assert ledger.append_settlement(tmp_path, won) == 'duplicate'
+
+
+def test_pending_only_rechecks_settled_legs_without_writing(tmp_path):
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    row = {'day': day, 'game_tag': 'BOS_LAL', 'odds': 3, 'state': 'lost', 'profit': -1,
+           'legs': [{'player': 'A One', 'team': 'BOS', 'market': 'ast', 'line': 4,
+                     'state': 'won', 'actual': 4},
+                    {'player': 'B Two', 'team': 'BOS', 'market': 'pts', 'line': 10,
+                     'state': 'lost', 'actual': 2}]}
+    def evidence(assists):
+        raw = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': (now.date() - timedelta(days=1)).isoformat(),
+                          'games': [{'away': {'team': 'BOS'}, 'home': {'team': 'LAL'}, 'status': 'Final',
+                                     'players': [{'name': 'A One', 'team': 'BOS', 'minutes': '20', 'ast': assists},
+                                                 {'name': 'B Two', 'team': 'BOS', 'minutes': '20', 'pts': 2}]}]}).encode()
+        return {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest(), 'observed_at': now.isoformat()}
+    groups = {'ladbrokes': [row]}
+    reconcile.reconcile(day, tmp_path, groups, independent=True, evidence=evidence(4), pending_only=True, as_of=now)
+    assert ledger.project(tmp_path, day)[0]['settlement']['source']['state'] == 'lost'
+    path = tmp_path / 'settlements' / (day + '.jsonl')
+    original = path.read_bytes()
+    for _ in range(2):
+        report = reconcile.reconcile(day, tmp_path, groups, independent=True, evidence=evidence(3), pending_only=True, as_of=now)
+        assert report['status'] == 'different'
+        assert {'legs[0].state', 'legs[0].actual'} <= {d.get('field') for d in report['differences']}
+        assert path.read_bytes() == original
+
+
+def test_pending_only_revisits_lost_slip_with_pending_leg(tmp_path):
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    start = now - timedelta(hours=49)
+    row = {'day': day, 'game_tag': 'BOS_LAL', 'odds': 3, 'state': 'lost', 'profit': -1,
+           'legs': [{'player': 'A One', 'team': 'BOS', 'market': 'pts', 'line': 10, 'state': 'pending', 'actual': None},
+                    {'player': 'B Two', 'team': 'BOS', 'market': 'pts', 'line': 10, 'state': 'lost', 'actual': 2}]}
+    raw = json.dumps({'_version': 'RESULTS_BRIEF_V1', 'date': (now.date() - timedelta(days=1)).isoformat(),
+                      'games': [{'away': {'team': 'BOS'}, 'home': {'team': 'LAL'}, 'status': 'Final',
+                                 'original_start_time': start.isoformat(),
+                                 'players': [{'name': 'A One', 'team': 'BOS', 'minutes': '0:00', 'pts': 0},
+                                             {'name': 'B Two', 'team': 'BOS', 'minutes': '20', 'pts': 2}]}]}).encode()
+    evidence = {'results_bytes': raw, 'results_sha256': hashlib.sha256(raw).hexdigest(),
+                'observed_at': (start + timedelta(hours=1)).isoformat()}
+    groups = {'ladbrokes': [row]}
+    reconcile.reconcile(day, tmp_path, groups, independent=True, evidence=evidence, as_of=start + timedelta(hours=5), pending_only=True)
+    initial = ledger.project(tmp_path, day)[0]['settlement']['source']
+    assert initial['state'] == 'lost' and initial['legs'][0]['state'] == 'pending'
+    reconcile.reconcile(day, tmp_path, groups, independent=True, evidence=evidence, as_of=now, pending_only=True)
+    result = ledger.project(tmp_path, day)[0]['settlement']['source']
+    assert result['state'] == 'void' and result['legs'][0]['state'] == 'void'
+
+
+def test_incomplete_ladbrokes_game_does_not_block_other_slips(tmp_path, groups):
+    day = '2026-12-14'
+    report = reconcile.reconcile(day, tmp_path, groups,
+                                 ['ladbrokes incomplete game ladbrokes: missing valid SGM result'],
+                                 pending_only=True)
+    assert report['status'] == 'incomplete'
+    assert {r['decision']['kind'] for r in ledger.project(tmp_path, day)} == {'sgm', 'featured', 'return'}

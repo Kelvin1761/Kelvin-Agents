@@ -167,7 +167,7 @@ def test_immutable_record_and_shared_settlement(tmp_path, monkeypatch):
         'A_B': {'pick': ['P', 'pts', 9.5, 'over'], 'withdrawn_at': '2026-12-15T03:00:00+00:00'}}))
     shadow.settle(day, tmp_path, ledger, [folder])
     result = json.loads(path.with_name(f'{day}.results.json').read_text())
-    assert result['arms']['ou_balanced'][0]['state'] == 'void'
+    assert result['arms']['ou_balanced'][0]['state'] == 'won'  # 已結清，後來資料唔覆寫
     assert result['arms']['baseline'][0]['state'] == 'won'
 
 

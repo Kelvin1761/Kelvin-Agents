@@ -77,7 +77,7 @@ class SettlementNamesV3Tests(unittest.TestCase):
             {"player": "Duncan Robinson", "stat": "3PM", "line": 4},
             {"player": "Chris Lanier", "stat": "PTS", "line": 5},
         ]
-        out = verify_legs(legs, {"players": self.players, "final_score": "x"})
+        out = verify_legs(legs, {"players": self.players, "final_score": "x", "status": "Final"})
         self.assertEqual([r["status"] for r in out], ["✅ HIT", "❌ MISS", "↩️ VOID_DNP"])
         self.assertEqual(out[0]["actual"], 7)
 
@@ -98,3 +98,22 @@ class SettlementNamesV3Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_verified_alias_settles_only_on_matching_team():
+    from nba_reflector.scripts.verify_props_hits import verify_legs
+    leg = {'player': 'Jabari Smith', 'roster_name': 'Jabari Smith Jr.', 'player_id': '4432639', 'team': 'HOU', 'stat': 'pts', 'line': 10}
+    game = {'status': 'Final', 'players': [{'name': 'Jabari Smith Jr.', 'team': 'HOU', 'minutes': '30', 'pts': 15}]}
+    assert verify_legs([leg], game)[0]['actual'] == 15
+    game['players'][0]['team'] = 'CHI'
+    assert verify_legs([leg], game)[0]['actual'] is None
+
+
+def test_alias_requires_identity_and_team_even_when_missing():
+    players = [{'name': 'Cameron Johnson', 'team': 'CHI', 'minutes': '30', 'pts': 20}]
+    leg = {'player': 'Cam Johnson', 'team': 'DEN', 'stat': 'pts', 'line': 10}
+    assert verify_legs([leg], {'status': 'Final', 'players': players})[0]['actual'] is None
+    leg.update(team='CHI', roster_name='Cameron Johnson', player_id='3138196')
+    assert verify_legs([leg], {'status': 'Final', 'players': players})[0]['actual'] == 20
+    leg['player_id'] = 'wrong'
+    assert verify_legs([leg], {'status': 'Final', 'players': players})[0]['actual'] is None

@@ -14,6 +14,7 @@ import sys
 from types import SimpleNamespace
 
 from .nba_published_analysis import verified_published_reports
+from .multisport_exporter import leg_identity
 
 
 TRACKING_START_DATE = "2026-10-25"
@@ -128,16 +129,16 @@ def _daily_top(picks):
     return daily_top(picks)
 
 
-def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None):
+def _withdrawn(sources, *, legacy=False, filename=None, on_unavailable=None, strict=False):
     """game_tag → availability entry for 精選 whose Sportsbet O/U was pulled before tip-off."""
     auto = Path(__file__).resolve().parents[3] / '.agents' / 'skills' / 'nba' / 'nba_daily_auto'
     if str(auto) not in sys.path:
         sys.path.insert(0, str(auto))
     import nba_featured_availability as availability
-    return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE), on_unavailable=on_unavailable)
+    return availability, availability.withdrawn(sources, filename=filename or ('Featured_Availability_Legacy.json' if legacy else availability.FILE), on_unavailable=on_unavailable, strict=strict)
 
 
-def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None, guard_unavailable=False):
+def _featured_records(day, day_picks, actuals, sources=(), *, availability_filename=None, on_unavailable=None, guard_unavailable=False, strict_availability=False):
     """First verified publication per game, then the same-day cap; settled from the box score.
 
     Kelvin 2026-11-17: a pick whose Sportsbet O/U market was withdrawn before tip-off could
@@ -151,8 +152,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
         unavailable = True
         if on_unavailable:
             on_unavailable()
-    availability, pulled = (_withdrawn(sources, filename=availability_filename, on_unavailable=read_failed)
-                            if availability_filename else _withdrawn(sources, on_unavailable=read_failed))
+    availability, pulled = _withdrawn(sources, filename=availability_filename, on_unavailable=read_failed, strict=strict_availability)
     meta = {id(p): (tag, report, odds, published) for p, tag, report, odds, published in day_picks}
     out = []
     for pick in _daily_top([{**p, 'game_tag': tag} for p, tag, *_ in day_picks]):
@@ -183,7 +183,7 @@ def _featured_records(day, day_picks, actuals, sources=(), *, availability_filen
                     **({'availability_unverified': True} if guard_unavailable and unavailable and not gone and state != 'void' else {}),
                     **({'void_reason': 'market_withdrawn', 'withdrawn_at': gone.get('withdrawn_at')} if gone else
                        {'void_reason': row['void_reason']} if row.get('void_reason') else {}),
-                    'legs': [{'player': pick['player'], 'team': pick.get('team') or '', 'market': pick['market'],
+                    'legs': [{'player': pick['player'], 'team': pick.get('team') or '', **leg_identity(pick), 'market': pick['market'],
                               'stat': pick.get('stat'), 'ou_line': pick['ou_line'], 'side': pick['side'],
                               'price': pick['price'], 'state': state, 'actual': actual, 'signed_buffer': buffer,
                               'mu': pick.get('mu'), 'median': pick.get('median'),
@@ -908,6 +908,7 @@ def build_tracking(roots, ledger_root, firewall, clv_cache_dir=None, cache_dir=N
                                 why.pop('price', None)
                                 why.pop('p_market', None)
                             legs.append({**{k: leg.get(k) for k in ('player', 'team', 'market', 'line', 'lb_price', 'p_final')},
+                                         **leg_identity(leg),
                                          'price_book': 'ladbrokes', 'price': leg.get('lb_price'),
                                          'stat': LADBROKES_STAT.get(leg.get('market'), leg.get('market')),
                                          'why': why,

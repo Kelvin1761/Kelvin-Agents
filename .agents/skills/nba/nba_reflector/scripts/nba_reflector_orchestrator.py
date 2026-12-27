@@ -204,10 +204,10 @@ def sidecar_rows(sidecar: dict, report_file: str, analysis_date: str, us_game_da
 
     Field provenance (a field the sidecar does not carry stays None -- never a default):
       combo leg : combo_id, player, team, stat, line, odds (price), predicted_prob (p_final)
-      leg entry : l10_hit_rate (p_l10_base_rate)
+      leg entry : l10_hit_rate and explain L10 statistics
       derived   : implied_prob = 100/odds, edge_pct = predicted - implied (2 dp, as the
                   old reports printed them)
-      NOT in any sidecar (None): l10 hits/total, l10 avg/med/sd, cov_label, raw L10 values
+      Missing or malformed L10 data stays None; cov_label is not supplied.
     """
     references = {(l.get("player"), l.get("market"), _num(l.get("line"))): l
                   for l in sidecar.get("legs") or [] if isinstance(l, dict)}
@@ -223,7 +223,18 @@ def sidecar_rows(sidecar: dict, report_file: str, analysis_date: str, us_game_da
             if line is None:
                 continue
             odds, p_final = _num(leg.get("price")), _num(leg.get("p_final"))
-            l10 = _num(references.get((leg.get("player"), leg.get("market"), line), {}).get("p_l10_base_rate"))
+            reference = references.get((leg.get("player"), leg.get("market"), line), {})
+            l10 = _num(reference.get("p_l10_base_rate"))
+            explain = reference.get("explain") or {}
+            raw = explain.get("l10") if isinstance(explain, dict) else None
+            values = [_num(v) for v in raw] if isinstance(raw, list) and raw else None
+            if values is not None and any(v is None or not math.isfinite(v) for v in values):
+                values = None
+            avg = _num(explain.get("avg")) if isinstance(explain, dict) else None
+            median = _num(explain.get("median")) if isinstance(explain, dict) else None
+            avg = avg if avg is not None and math.isfinite(avg) else None
+            median = median if median is not None and math.isfinite(median) else None
+            sd = math.sqrt(sum((v - sum(values) / len(values)) ** 2 for v in values) / len(values)) if values else None
             implied = round(100 / odds, 2) if odds else None
             predicted = round(p_final * 100, 2) if p_final is not None else None
             rows.append({
@@ -241,13 +252,13 @@ def sidecar_rows(sidecar: dict, report_file: str, analysis_date: str, us_game_da
                 "predicted_prob": predicted,
                 "edge_pct": round(predicted - implied, 2) if predicted is not None and implied is not None else None,
                 "l10_hit_rate": round(l10 * 100, 2) if l10 is not None else None,
-                "l10_hits": None,
-                "l10_total": None,
-                "l10_avg": None,
-                "l10_med": None,
-                "l10_sd": None,
+                "l10_hits": sum(v >= line for v in values) if values else None,
+                "l10_total": len(values) if values else None,
+                "l10_avg": avg,
+                "l10_med": median,
+                "l10_sd": sd,
                 "cov_label": None,
-                "raw_l10_json": None,
+                "raw_l10_json": json.dumps(values) if values else None,
                 "odds_source": odds_source,
                 "model_version": model_version,
                 "source_run_key": analysis_date,
@@ -808,12 +819,19 @@ def main() -> None:
 
     if not args.skip_fetch or not os.path.exists(results_path):
         run_script(FETCH_RESULTS, ["--date", us_game_date, "--sydney-date", analysis_date, "--dir", target_dir], "Fetch Results")
-    if not args.skip_fetch or not os.path.exists(verification_path):
-        run_script(
-            VERIFY_PROPS,
-            ["--results", results_path, "--predictions", target_dir, "--output", verification_path],
-            "Verify Props",
-        )
+    # Check even cached briefs before verification or any DB/training writes.
+    from nba_daily_review_archive import results_are_final
+    report_names = [p.name for p in Path(target_dir).glob("Game_*_Full_Analysis.*")
+                    if p.suffix in (".md", ".txt")]
+    ready, reason = results_are_final(Path(results_path), report_names=report_names)
+    if not ready:
+        raise SystemExit(f"❌ Results not final: {reason}")
+    # Verification must match the current results, including --skip-fetch.
+    run_script(
+        VERIFY_PROPS,
+        ["--results", results_path, "--predictions", target_dir, "--output", verification_path],
+        "Verify Props",
+    )
     if not args.skip_pbp and (not os.path.exists(pbp_path) or not args.skip_fetch):
         if should_fetch_pbp(results_path, verification_path):
             # PBP (ESPN play-by-play) is optional (pbp_path is None without it);
@@ -832,6 +850,9 @@ def main() -> None:
         raise SystemExit("❌ No analysable NBA reports found in target directory.")
     verification_index = load_verification_index(verification_path)
     rows = attach_verification(rows, verification_index)
+    if not args.no_record and any(row.get("cleared") is None
+                                  and "VOID" not in str(row.get("status") or "") for row in rows):
+        raise SystemExit("❌ Unverified player stats; retry when results are complete.")
 
     if args.no_record or no_combos:
         # no_prediction day: reports were never frozen pre-tip, so they are not

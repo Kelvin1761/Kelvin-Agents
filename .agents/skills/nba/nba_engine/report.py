@@ -17,6 +17,7 @@ from .slips.pricing import MIN_SGM_PRICE
 from .slips.joint import all_hit
 from .slips.payout import expected_value
 from .legs import MARKET, Leg
+from nba_identity import leg_identity
 
 SCHEMA = "nba-market-eval-legs/v1"
 ENGINE_ID = "nba_engine:ms2+b2"
@@ -134,7 +135,7 @@ def research_record(proposal, quote, verified, paused=None) -> dict:
             "analysis_only": True, "decision": "OBSERVE", "odds": price, "sgm_quote": quote or {},
             "quote_verified_at_generation": bool(verified), "model_probability": round(p, 6),
             "expected_value": ev, "reasons": reasons,
-            "legs": [{"player": l.player, "team": l.team, "market": MARKET[l.stat], "category": l.label,
+            "legs": [{"player": l.player, "team": l.team, **leg_identity(l), "market": MARKET[l.stat], "category": l.label,
                       "line": l.line, "side": "over", "price": l.price, "odds": l.price, "selection": l.desc,
                       "model_probability": round(l.p_final, 4), "l10_hit_rate": l.hit_l10} for l in proposal]}
 
@@ -151,7 +152,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         combos.append({
             "combo_id": "1", "selection_rule": diagnostics.get("rule"),
             "heading": heading(combo, quote["decimal_odds"]),
-            "legs": [{"market_type": "PLAYER_MILESTONE", "player": l.player, "team": l.team,
+            "legs": [{"market_type": "PLAYER_MILESTONE", "player": l.player, "team": l.team, **leg_identity(l),
                       "market": MARKET[l.stat], "line": l.line, "side": "over", "price": l.price,
                       "p_final": round(l.p_final, 4), "desc": l.desc} for l in combo],
             "product_of_leg_prices": round(math.prod(l.price for l in combo), 4),
@@ -164,7 +165,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "report_sha256": hashlib.sha256(report_text.encode("utf-8")).hexdigest(),
         "odds_extraction_time": odds.get("extraction_time"),
         "captured_at_utc": odds.get("captured_at_utc"),
-        "two_way_legs": [{"player": c["player"], "team": c["team"], "market": c["market"],
+        "two_way_legs": [{"player": c["player"], "team": c["team"], **leg_identity(c), "market": c["market"],
                           "line": c["ou_line"], "side": c["side"], "price": c["price"],
                           "p_final": c["p_model"], "engine": ENGINE_ID,
                           "probability_model_id": next((l.probability_model_id for l in legs if l.player == c["player"] and l.team == c["team"] and MARKET[l.stat] == c["market"] and l.line == c["milestone_line"]), model_id)}
@@ -174,7 +175,7 @@ def sidecar(report_text, odds, package, legs, combo, quote, diagnostics) -> dict
         "game_date": meta.get("date"), "away": odds["away_team"], "home": odds["home_team"],
         "season_phase": meta.get("season_phase"), "strategy_profile": STRATEGY_PROFILE,
         "sgm_rule": diagnostics.get("sgm_rule"),
-        "legs": [{"player": l.player, "team": l.team, "market": MARKET[l.stat], "line": l.line, "side": "over",
+        "legs": [{"player": l.player, "team": l.team, **leg_identity(l), "market": MARKET[l.stat], "line": l.line, "side": "over",
                   "price": l.price, "p_final": _round(l.p_final), "p_market": _round(l.market),
                   "p_c": _round(l.p_c), "p_s": _round(l.p_s), "p_ms": _round(l.p_ms),
                   "p_s2": _round(l.p_s2), "p_ms2": _round(l.p_ms2), "p_legacy": _round(l.p_legacy), "minutes_ratio": l.minutes_ratio,

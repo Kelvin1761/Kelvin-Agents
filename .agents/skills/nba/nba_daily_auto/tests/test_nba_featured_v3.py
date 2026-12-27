@@ -138,3 +138,42 @@ def test_equal_profit_is_not_a_rollback(tmp_path):
     for day in ('2026-12-24', '2026-12-25'):
         write_day(tmp_path, day, 80, .1, .1)
     assert forward.evaluate(analysis=tmp_path, out_dir=tmp_path)[forward.TEST]['verdict'] == 'continue'
+
+
+def test_shadow_retry_preserves_settled_and_rejects_unreadable_availability(tmp_path, monkeypatch):
+    folder, _ = record(tmp_path, monkeypatch, {'A_B': V3_SIDE}, [('A_B', 'featured_backfill', FILL)])
+    availability = folder / shadow.availability_file('v2_card')
+    availability.write_text(json.dumps({'A_B': {'pick': ['P', 'pts', 9.5, 'over'], 'withdrawn_at': '2026-12-15T03:00:00+00:00'}}))
+    shadow.settle(DAY, tmp_path, tmp_path / 'ledger', [folder])
+    result = tmp_path / f'research/featured_shadow/{DAY}.results.json'
+    before = result.read_bytes()
+    original = Path.read_text
+    def fail_read(path, *args, **kwargs):
+        if path == availability:
+            raise OSError('simulated read failure')
+        return original(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_text', fail_read)
+        with pytest.raises(OSError, match='simulated read failure'):
+            shadow.settle(DAY, tmp_path, tmp_path / 'ledger', [folder])
+    assert result.read_bytes() == before
+    availability.write_text('{invalid')
+    with pytest.raises(ValueError):
+        shadow.settle(DAY, tmp_path, tmp_path / 'ledger', [folder])
+    assert result.read_bytes() == before
+    availability.write_text(json.dumps({'A_B': {'pick': ['P', 'pts', 9.5, 'over'], 'withdrawn_at': '2026-12-15T03:00:00+00:00'}}))
+    shadow.settle(DAY, tmp_path, tmp_path / 'ledger', [folder])
+    assert result.read_bytes() == before
+    availability.write_text('{}')
+    shadow.settle(DAY, tmp_path, tmp_path / 'ledger', [folder])
+    assert json.loads(result.read_text())['arms']['v2_card'][0]['state'] == 'void'
+    ledger = tmp_path / 'ledger'
+    ledger.mkdir()
+    (ledger / f'{DAY}.jsonl').write_text(json.dumps({'target_date': DAY, 'row_type': 'settlement',
+        'game_tag': 'A_B', 'player': 'Q', 'market': 'reb', 'outcome': 'hit', 'actual': 12}) + '\n')
+    monkeypatch.setattr('services.nba_tracking._verified_settlement', lambda row: True)
+    settled = json.loads(result.read_text())['arms']['v2_card'][0]
+    shadow.settle(DAY, tmp_path, ledger, [folder])
+    updated = json.loads(result.read_text())['arms']
+    assert updated['v2_card'][0] == settled
+    assert updated['v3_card'][0]['state'] == 'won'

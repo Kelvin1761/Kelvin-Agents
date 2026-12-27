@@ -281,7 +281,7 @@ def quote_sgm(event_id, combos, *, get=_get):
 
 def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, select=None):
     """Create write-once paper records from a production snapshot."""
-    from nba_identity import cross_book_key
+    from nba_identity import cross_book_key, leg_identity
     from nba_engine.legs import MARKET, build_legs
     from nba_engine.banker import select_c
     from nba_engine.slips.pricing import ODDS_KEY, bettable, reprice, ladbrokes_lookup   # 同 Sportsbet 穩膽同一套（Kelvin 2026-12-03）
@@ -341,7 +341,7 @@ def paper_arm(folder, target_date, snapshot, *, quote=quote_sgm, build=None, sel
                 continue
             reason = 'no_c_combo' if not selected else None if bettable(price) else 'quote_under_2'
             sb_prices = {key(l.player, l.stat, l.line): l.price for l in legs}
-            rows = [{'player': l.player, 'team': l.team, 'market': MARKET[l.stat], 'line': l.line,
+            rows = [{'player': l.player, 'team': l.team, **leg_identity(l), 'market': MARKET[l.stat], 'line': l.line,
                      'side': 'over', 'lb_price': l.price, 'sb_price': sb_prices[key(l.player, l.stat, l.line)],
                      'p_final': l.p_final} for l in selected]
             payload = {'rule': 'banker-c-ms2-ladbrokes-v1', 'schema_version': 1, 'target_date': target_date,

@@ -8,7 +8,8 @@ import re
 from nba_game_void import game_void_reason
 from nba_daily_auto.nba_bonus_sgm import REFUND
 from nba_schedule import canonical_team_abbr
-from nba_reflector.scripts.verify_props_hits import get_player_actual, parse_minutes, compute_actual_value, normalize_stat
+from nba_identity import leg_box_name
+from nba_reflector.scripts.verify_props_hits import get_player_actual, get_leg_player_actual, compute_actual_value, normalize_stat, participation, NO_STATS_VOID_REASON
 
 from .ledger import evidence_hash
 from .payout import profit
@@ -39,6 +40,9 @@ def _archived_inactive(game, leg, evidence, day, expected_date, as_of):
             or game.get('sydney_date') != day or not isinstance(score, str)
             or not re.search(r'\d+\s*-\s*\d+', score)
             or not isinstance(name, str) or len(name.split()) < 2):
+        return None
+    box_name = leg_box_name(leg)  # verified roster name for alias legs; provider name otherwise
+    if box_name is None:
         return None
     teams = tuple(game[side].get('team') if isinstance(game.get(side), dict) else None
                   for side in ('away', 'home'))
@@ -91,8 +95,8 @@ def _archived_inactive(game, leg, evidence, day, expected_date, as_of):
         if not isinstance(players, list) or any(not isinstance(p, dict) or not isinstance(p.get('name'), str)
                                                 for p in players):
             return None
-        exact = [p for p in players if p['name'] == name]
-        if not exact and get_player_actual(players, name) is None:
+        exact = [p for p in players if p['name'] == box_name]
+        if not exact and get_player_actual(players, box_name) is None:
             continue
         if len(exact) != 1:
             return None
@@ -158,7 +162,9 @@ def settle(decision, evidence, as_of):
                 state = 'void'
             elif final and leg.get('player'):
                 players = [p for p in (game.get('players') or []) if isinstance(p, dict) and isinstance(p.get('name'), str)]
-                player = get_player_actual(players, leg['player']) if isinstance(leg['player'], str) else None
+                player = get_leg_player_actual(players, leg)
+                if leg_box_name(leg) is None:
+                    pending_reason = 'player_identity_unverified'
                 if player is None and isinstance(game.get('players'), list) and len(players) == len(game['players']):
                     archived = _archived_inactive(game, leg, evidence, decision['day'], expected_date, as_of)
                     if archived:
@@ -169,10 +175,11 @@ def settle(decision, evidence, as_of):
                     player = None
                     pending_reason = 'player_team_mismatch_or_missing'
                 if player:
-                    minutes = parse_minutes(player.get('minutes'))
-                    if minutes is not None and minutes <= 0:
+                    played, void_reason = participation(player, game, now=as_of)
+                    if played == 'dnp':
                         state = 'void'
-                    elif minutes is None or not math.isfinite(minutes):
+                        pending_reason = void_reason
+                    elif played == 'unconfirmed':
                         pending_reason = 'minutes_missing_or_invalid'
                     else:
                         market = leg.get('stat') or leg.get('market') or ''
@@ -204,7 +211,7 @@ def settle(decision, evidence, as_of):
         results.append({'player': leg.get('player'), 'market': leg.get('stat') or leg.get('market'),
                         'line': leg.get('ou_line') if kind == 'featured' else leg.get('line'),
                         'side': leg.get('side') or 'over', 'state': state, 'actual': actual,
-                        **({'reason': pending_reason} if state == 'pending' else {})})
+                        **({'reason': pending_reason} if state == 'pending' or (state == 'void' and pending_reason == NO_STATS_VOID_REASON) else {})})
     states = [r['state'] for r in results]
     if not states:
         state = 'pending'

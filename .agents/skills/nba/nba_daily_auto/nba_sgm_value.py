@@ -8,6 +8,7 @@ import time
 from nba_engine.banker import c_selection_and_pool, same_player_key
 from nba_engine.run import quote_payload
 from nba_sgm_quote import quote_combo
+from nba_identity import leg_identity
 
 
 def pair_rows(odds, legs, *, target_date, game_tag, snapshot_id, model_commit,
@@ -44,7 +45,8 @@ def pair_rows(odds, legs, *, target_date, game_tag, snapshot_id, model_commit,
             'game_tag': game_tag, 'event_id': event_id, 'snapshot_id': snapshot_id, 'pair_id': pair_id,
             'model_commit': model_commit, 'pool_rule': rule,
             'legs': [{**item, 'team': leg.team, 'p_final': leg.p_final,
-                      'probability_model_id': leg.probability_model_id}
+                      'probability_model_id': leg.probability_model_id,
+                      **leg_identity(leg)}
                      for item, leg in zip(payload, pair)],
             'independence_product': prod(leg.p_final for leg in pair),
             'quote_odds': result.get('decimal_odds'), 'quote_id': result.get('quote_id'),
