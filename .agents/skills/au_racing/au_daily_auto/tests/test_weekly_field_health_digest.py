@@ -13,10 +13,16 @@ import au_healthcheck as H  # noqa: E402
 
 
 class WeeklyDigestTests(unittest.TestCase):
+    @staticmethod
+    def create_results(root):
+        (root / "AU_Historical_Raw_Race_Results.csv").write_text(
+            "Date,Time\n2026-10-12,60\n", encoding="utf-8")
+
     def test_sends_once_per_iso_week(self):
         sent = []
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
+            self.create_results(root)
             first = H.weekly_field_health_digest(date(2026, 10, 13), root=root, send=sent.append)
             again = H.weekly_field_health_digest(date(2026, 10, 15), root=root, send=sent.append)
             next_week = H.weekly_field_health_digest(date(2026, 10, 20), root=root, send=sent.append)
@@ -33,8 +39,18 @@ class WeeklyDigestTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
+            self.create_results(root)
             with self.assertRaises(RuntimeError):
                 H.weekly_field_health_digest(date(2026, 10, 13), root=root, send=boom)
+            self.assertFalse((root / H.DIGEST_MARKER).exists())
+
+    def test_missing_csv_does_not_send_or_mark(self):
+        sent = []
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            with self.assertRaises(FileNotFoundError):
+                H.weekly_field_health_digest(date(2026, 10, 13), root=root, send=sent.append)
+            self.assertEqual(sent, [])
             self.assertFalse((root / H.DIGEST_MARKER).exists())
 
 

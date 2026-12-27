@@ -37,7 +37,6 @@ import argparse
 import csv
 import datetime as dt
 import json
-import os
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -45,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import data_contract as dc  # noqa: E402
+import ledger_io  # noqa: E402
 
 LAGGED_FIELDS = {("results_csv", "Time"): 3}
 
@@ -141,8 +141,8 @@ def _evidence_and_provenance(paths) -> tuple[dict, dict, int]:
         try:
             with open(path, encoding="utf-8") as handle:
                 data = json.load(handle)
-        except Exception:
-            continue  # data_contract.observe 已經會報 unreadable
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Logic 檔讀唔到 {path}: {exc}") from exc
         horses = [h.get("python_auto") or {} for h in (data.get("horses") or {}).values()]
         horses = [pa for pa in horses if pa.get("feature_scores")]
         if len(horses) < 3:
@@ -169,8 +169,8 @@ def _adjustment_presence(paths, factors) -> tuple[Counter, int, int]:
         try:
             with open(path, encoding="utf-8") as handle:
                 data = json.load(handle)
-        except Exception:
-            continue
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"Logic 檔讀唔到 {path}: {exc}") from exc
         autos = [h.get("python_auto") or {} for h in (data.get("horses") or {}).values() if isinstance(h, dict)]
         autos = [pa for pa in autos if pa.get("feature_scores")]
         if not autos:
@@ -188,7 +188,10 @@ def _adjustment_presence(paths, factors) -> tuple[Counter, int, int]:
 
 def measure_logic_week(week: str, paths, platform: str) -> list[dict]:
     rows = []
-    fields, races, _horses, _unreadable = dc.observe(paths, platform)
+    fields, races, _horses, unreadable = dc.observe(paths, platform)
+    if unreadable:
+        path, error = unreadable[0]
+        raise ValueError(f"{len(unreadable)} 個 Logic 檔讀唔到，首個 {path}: {error}")
     for name, obs in sorted(fields.items()):
         summary = obs.summarise()
         rows.append({
@@ -235,13 +238,14 @@ def results_csv_path(platform: str, root: Path | None = None) -> Path | None:
     try:
         import wongchoi_paths
         return Path(wongchoi_paths.au_historical_results_csv(root))
-    except Exception:
-        return None
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"搵唔到 AU 結果 CSV 路徑：{exc}") from exc
 
 
 def measure_results_csv(csv_path: Path, since: str | None = None) -> list[dict]:
     if not csv_path or not Path(csv_path).exists():
-        return []
+        # 只有 Time 係 lagged，其餘欄位「今週冇行」唔會出警報（見 trend），所以喺度講明。
+        raise FileNotFoundError(f"AU 結果 CSV 唔存在（{csv_path or '冇路徑'}），今次冇量 results_csv")
     counts: dict[str, Counter] = defaultdict(Counter)
     with open(csv_path, encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
@@ -289,34 +293,18 @@ def _key(row: dict) -> tuple:
 
 
 def read_ledger(path: Path) -> list[dict]:
-    if not Path(path).exists():
-        return []
-    rows = []
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return rows
+    """只讀（--trend／digest 用）：壞行略過，唔郁檔。"""
+    return ledger_io.read_jsonl(path)
 
 
 def write_ledger(path: Path, new_rows: list[dict]) -> None:
-    """同一個 (week, source, field) 只留最新一行。原子寫入。"""
-    merged = {_key(row): row for row in read_ledger(path)}
-    for row in new_rows:
-        merged[_key(row)] = row
-    ordered = sorted(merged.values(), key=lambda r: (r["week"], r["source"], r["field"]))
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
-        for row in ordered:
-            handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
-    os.replace(tmp, path)
+    """同一個 (week, source, field) 只留最新一行。揸鎖＋原子寫入；壞行抄去 .corrupt（ledger_io）。"""
+    def build(old_rows):
+        merged = {_key(row): row for row in old_rows}
+        for row in new_rows:
+            merged[_key(row)] = row
+        return sorted(merged.values(), key=lambda r: (r["week"], r["source"], r["field"]))
+    ledger_io.rewrite_jsonl(path, build)
 
 
 # ── 趨勢判斷 ──────────────────────────────────────────────────────────────────
@@ -581,7 +569,11 @@ def main(argv=None) -> int:
 
     if args.record:
         since = args.since or default_since(dt.date.today())
-        rows = record(args.platform, root, since, out)
+        try:
+            rows = record(args.platform, root, since, out)
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"欄位健康記錄失敗：{exc}", file=sys.stderr)
+            return 1
         weeks = sorted({r["week"] for r in rows})
         span = f"{weeks[0]} → {weeks[-1]}" if weeks else "冇"
         print(f"已記錄 {len(rows)} 行（{span}）→ {out}")
