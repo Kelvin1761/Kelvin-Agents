@@ -223,3 +223,46 @@ def test_lock_timeout_reports_failure(tmp_path, monkeypatch, capsys):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         assert ei.main([]) == 1
     assert "等鎖逾時" in capsys.readouterr().err
+
+
+def test_offline_preserves_baseline_and_tracks_new_ids(tmp_path, monkeypatch):
+    folder, ref = _store(tmp_path, monkeypatch)
+    _seal(folder, [ref], name='old')
+    assert ei.main([]) == 0
+    old = json.loads(ei.STATE.read_text())
+    meeting = tmp_path / 'meeting'
+    meeting.mkdir()
+    (meeting / '_prediction_snapshots.offloaded.json').write_text(json.dumps({'archive_relpath': 'au/meeting'}))
+    _seal(folder, [{'path': str(meeting / '_prediction_snapshots' / 'x'), 'sha256': '0' * 64}], name='new')
+    monkeypatch.setattr(ei, '_archive_mounted', lambda root: False, raising=False)
+    assert ei.main(['--accept-current']) == 10
+    state = json.loads(ei.STATE.read_text())
+    assert state['missing'] == old['missing']
+    assert len(state['record_ids']) == 2
+    assert ei.main([]) == 10
+    (folder / 'wc%3Anba%3Aprediction%3Anew.json').unlink()
+    assert ei.main([]) == 1
+
+
+def test_offline_marker_online_missing_and_bad_priority(tmp_path, monkeypatch):
+    import wongchoi_paths
+    folder, ref = _store(tmp_path, monkeypatch)
+    meeting = tmp_path / 'meeting'
+    meeting.mkdir()
+    marker = meeting / '_prediction_snapshots.offloaded.json'
+    marker.write_text(json.dumps({'archive_relpath': 'au/meeting'}))
+    missing = {'path': str(meeting / '_prediction_snapshots' / 'x'), 'sha256': '0' * 64}
+    _seal(folder, [ref, missing])
+    monkeypatch.setattr(wongchoi_paths, 'SNAPSHOT_ARCHIVE_ROOT', tmp_path / 'archive')
+    monkeypatch.setattr(ei, '_archive_mounted', lambda root: False)
+    report = ei.scan(sample=10)
+    assert report['offline_total'] == 1 and report['missing_total'] == 0
+    assert report['sha_checked'] == 1 and not report['sha_mismatch']
+    assert ei.compare(report, {'record_ids': report['record_ids']})['level'] == 'offline'
+    report['sha_mismatch'].append('bad')
+    assert ei.compare(report, {'record_ids': report['record_ids']})['level'] == 'bad'
+    monkeypatch.setattr(ei, '_archive_mounted', lambda root: True)
+    assert ei.scan(sample=0)['missing_total'] == 1
+    monkeypatch.setattr(ei, '_archive_mounted', lambda root: False)
+    marker.write_text(json.dumps({'archive_relpath': '../escape'}))
+    assert ei.scan(sample=0)['missing_total'] == 1

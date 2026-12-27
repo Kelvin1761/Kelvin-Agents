@@ -895,7 +895,10 @@ def test_morning_new_meeting_keeps_all_races_after_odds_rescore(tmp_path, monkey
     log = S.RunLog('morning', S.date(2026, 10, 24), tmp_path / 'run.json', notify=False)
     monkeypatch.setattr(S, 'step_refresh_active', lambda *a, **k: [])
     monkeypatch.setattr(S, 'step_race_start_times', lambda *a: None)
-    monkeypatch.setattr(S, 'step_analyse_next_day', lambda *a, **k: [folder])
+    def analyse(log, *args, **kwargs):
+        log.data['races_added'].append({'meeting': folder.name, 'races': [1, 2, 3]})
+        return [folder]
+    monkeypatch.setattr(S, 'step_analyse_next_day', analyse)
     def fill(log, folders, today):
         log.data['per_race_refreshed'] = {folder.name: [3]}
         return True

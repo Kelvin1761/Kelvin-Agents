@@ -16,6 +16,115 @@ sys.path.insert(0, str(SCRIPTS))
 import post_review as P  # noqa: E402
 
 
+def test_snapshot_diagnosis_io_error_does_not_interrupt_reviews(monkeypatch, tmp_path):
+    import errno
+    import pair_autopsy
+    import wongchoi_paths
+    from datetime import datetime, timezone
+
+    core = P._core()
+    results = {1: []}
+    monkeypatch.setattr(core, 'find_existing_results_file', lambda *a: tmp_path / 'results.json')
+    monkeypatch.setattr(core, 'load_structured_results', lambda *a: results)
+    monkeypatch.setattr(core, 'select_prerace_snapshot', lambda *a: (None, None, datetime.now(timezone.utc)))
+    monkeypatch.setattr(pair_autopsy, '_core', lambda: core)
+    def broken_scandir(path):
+        raise OSError(errno.EIO, 'disk error', '/private/secret')
+    monkeypatch.setattr(P.os, 'scandir', broken_scandir)
+    for _ in range(2):
+        _, recon = P.meeting_detail('au', tmp_path, core)
+        reason, got_results, snapshot = pair_autopsy._open_meeting_prerace('au', tmp_path)
+        assert recon['reason'] == reason == 'snapshot_read_error'
+        assert recon['results_races'] == 1 and got_results == results and snapshot is None
+        assert P.reason_text(recon) == '快照讀取失敗'
+
+
+def test_snapshot_diagnosis_sealed_names_io_error(monkeypatch, tmp_path):
+    import json
+    core = P._core()
+    meeting = tmp_path / '2026-12-18 Test Race 1-7'
+    snap = meeting / '_prediction_snapshots' / 'one'
+    snap.mkdir(parents=True)
+    (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T11:39:00+11:00'}))
+    def fail(*args):
+        raise OSError('disk read failed')
+    monkeypatch.setattr(P.SealedSnapshot, 'names', fail)
+    assert P.snapshot_reason(meeting, core, core.au_prerace_cutoff(meeting)) == {'reason': 'snapshot_read_error'}
+
+
+@pytest.mark.parametrize("failure", ["directory", "manifest"])
+def test_snapshot_diagnosis_permission_denied(monkeypatch, tmp_path, failure):
+    import json
+    import os
+    core = P._core()
+    meeting = tmp_path / '2026-12-18 Test Race 1-7'
+    root = meeting / '_prediction_snapshots'
+    for name, time in [('early', '11:39:00'), ('late', '12:54:19')]:
+        snap = root / name
+        snap.mkdir(parents=True)
+        (snap / 'manifest.json').write_text(json.dumps({'created_at': f'2026-12-18T{time}+11:00'}))
+        (snap / 'Race_1_Auto_Scoring.csv').write_text('')
+    cutoff = core.au_prerace_cutoff(meeting)
+    assert P.snapshot_reason(meeting, core, cutoff)['earliest_snapshot'].endswith('11:39:00+11:00')
+    if failure == 'directory':
+        original = os.scandir
+        def denied(path):
+            if Path(path) == root:
+                raise PermissionError('denied')
+            return original(path)
+        monkeypatch.setattr(os, 'scandir', denied)
+    else:
+        original = Path.stat
+        def denied(self, *args, **kwargs):
+            if self == root / 'early' / 'manifest.json':
+                raise PermissionError('denied')
+            return original(self, *args, **kwargs)
+        monkeypatch.setattr(Path, 'stat', denied)
+    for _ in range(2):
+        assert P.snapshot_reason(meeting, core, cutoff) == {'reason': 'snapshot_read_error'}
+
+
+def test_snapshot_reason_classification(tmp_path):
+    import json
+    from datetime import datetime
+    core = P._core()
+    meeting = tmp_path / '2026-12-18 Test Race 1-7'
+    meeting.mkdir()
+    cutoff = core.au_prerace_cutoff(meeting)
+    assert P.snapshot_reason(meeting, core, cutoff)['reason'] == 'no_snapshot'
+    snap = meeting / '_prediction_snapshots' / 'one'
+    snap.mkdir(parents=True)
+    (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T11:39:00+11:00'}))
+    (snap / 'Race_1_Auto_Scoring.csv').write_text('')
+    result = P.snapshot_reason(meeting, core, cutoff)
+    assert result['reason'] == 'late_snapshot'
+    assert datetime.fromisoformat(result['earliest_snapshot']).hour == 11
+    (snap / 'Race_Snapshot_Scope.json').write_text('{"scope":"per_race"}')
+    assert P.snapshot_reason(meeting, core, cutoff)['reason'] == 'per_race_only'
+    (snap / 'Race_Snapshot_Scope.json').unlink()
+    (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T11:30:00+11:00'}))
+    assert P.snapshot_reason(meeting, core, cutoff)['reason'] == 'late_snapshot'
+    assert P.snapshot_reason(meeting, core, cutoff) == P.snapshot_reason(meeting, core, cutoff)
+    (snap / 'manifest.json').write_text(json.dumps({'created_at': '2026-12-18T11:29:59+11:00'}))
+    assert core.select_prerace_snapshot(meeting, 'au')[0] == snap
+    assert P.snapshot_reason(meeting, core, cutoff)['reason'] == 'snapshot_unusable'
+    (snap / 'Race_Snapshot_Scope.json').write_text('[]')
+    from sealed_snapshot import SnapshotCorrupt
+    with pytest.raises(SnapshotCorrupt):
+        P.snapshot_reason(meeting, core, cutoff)
+
+
+def test_exclusion_report_does_not_change_counts(monkeypatch, tmp_path):
+    import live_record_exclusions
+    monkeypatch.setattr(live_record_exclusions, 'exclusion', lambda *args: {'reason': 'bad', 'detail': '原因'})
+    monkeypatch.setattr(P, '_meeting_detail', lambda *a, **kw: ({}, {'meeting': 'm', 'results_races': 7, 'detail_races': 0, 'reason': None}))
+    _, row = P.meeting_detail('hkjc', tmp_path, None)
+    assert row['reason'] == 'excluded' and row['exclusion_reason'] == '原因'
+    result = P._reconcile([row], [], 'date')
+    assert result['missing_races'] == 7 and result['meetings'][0]['prob_races'] == 0
+    assert '原因' in result['meetings'][0]['reason_text']
+
+
 def _row(day, meeting, race, n, rank, pos, sp, p3=0.3, m3=0.3, cohorts=(), tags=()):
     return {"date": day, "meeting": meeting, "race": race, "n": n, "name": f"H{n}", "rank": rank, "pos": pos,
             "sp": sp, "p_top3": p3, "m_top3": m3, "p_win": 0.1, "m_win": 0.1, "hit3": int(pos <= 3),
@@ -649,3 +758,12 @@ def test_sports_reconciliation_failure_does_not_claim_zero_races(tmp_path, monke
     ok, lines = P.health('2026-12-20')
     nba = next(line for line in lines if line.startswith('nba'))
     assert not ok and '核數' in nba and '0 場用唔到' not in nba
+
+
+def test_reconciliation_reason_text_complete_legacy_and_corrupt():
+    rc = P._reconcile([{'meeting': 'A', 'results_races': 1, 'reason': None}],
+                      [{'meeting': 'A', 'date': 'd'}], 'd')
+    assert rc['meetings'][0]['reason_text'] == ''
+    assert P.reason_text({'reason': 'no_snapshot', 'missing': 1}) == '未有合資格快照（舊覆盤未細分）'
+    assert P.reason_text({'reason': 'no_snapshot', 'reason_text': '完全冇快照', 'missing': 1}) == '完全冇快照'
+    assert P.reason_text({'reason': '封存快照壞咗：/Users/imac/private/manifest.json', 'missing': 1}) == '封存快照損壞／讀取失敗'

@@ -170,7 +170,7 @@ def _fav_second(rv: dict) -> dict | None:
     if not isinstance(pa, dict):
         return None
     if pa.get("error"):
-        return {"error": str(pa["error"])[:200]}
+        return {"error": "深入覆盤失敗，請查看內部記錄"}
 
     def part(p: dict) -> dict:
         return {"key": p.get("key"), "label": p.get("label") or p.get("key"), "kind": p.get("kind"),
@@ -308,6 +308,14 @@ def _day(domain: str, rv: dict, ai: dict | None) -> dict:
     out = {"date": rv.get("date"), "summary": rv.get("summary") or {}, "cohorts": _cohorts(rv),
            "reconciliation_ok": (rv.get("reconciliation") or {}).get("ok")}
     if domain in ("au", "hkjc"):
+        out["reconciliation_meetings"] = [
+            {"meeting": m.get("meeting"), "missing": m.get("missing"), "reason_text":
+             ('封存快照損壞／讀取失敗' if str(m.get('reason') or '').startswith('封存快照壞咗')
+              or str(m.get('reason_text') or '').startswith('封存快照壞咗') else
+              m.get('reason_text') or ('未有合資格快照（舊覆盤未細分）' if m.get('reason') == 'no_snapshot'
+                                       else '原因未知（舊覆盤未細分）'))}
+            for m in (rv.get("reconciliation") or {}).get("meetings", []) if m.get("missing")
+        ]
         out["misses"] = _racing_misses(rv)
         labels: dict = {}
         for m in rv.get("meetings") or []:

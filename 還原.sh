@@ -102,24 +102,38 @@ if [ "$HOME" != "/Users/imac" ]; then
 fi
 
 step "6. Python／Node 環境"
-[ -x "$REPO/tennis-wong-choi/.venv/bin/python" ] || {
-  /usr/bin/python3 -m venv "$REPO/tennis-wong-choi/.venv"
-  "$REPO/tennis-wong-choi/.venv/bin/pip" install -q -e "$REPO/tennis-wong-choi"
-}
+# 只認「裝完」標記：淨係有 python 可能係上次 pip 中途斷咗嘅半裝 venv。
+VENV="$REPO/tennis-wong-choi/.venv"
+if [ ! -x "$VENV/bin/python" ] || [ ! -f "$VENV/.wongchoi-restore-complete" ]; then
+  /usr/bin/python3 -m venv "$VENV"
+  "$VENV/bin/python" -m pip install -q -e "$REPO/tennis-wong-choi"
+  : > "$VENV/.wongchoi-restore-complete"
+else
+  print -r -- "已有 ${VENV}（跳過）"
+fi
 /usr/bin/python3 -m pip install -q --user -r "$REPO/requirements.txt" || print -r -- "⚠️  requirements.txt 有部分裝唔到，睇 SETUP.md"
 (cd "$REPO/Horse_Racing_Dashboard" && npm ci --silent) || print -r -- "⚠️  dashboard npm ci 失敗，睇 SETUP.md"
 
 step "7. 排程（launchd）"
+LAUNCH_FAILED=()
 for f in "$HOME"/Library/LaunchAgents/com.antigravity.*.plist; do
   [ -f "$f" ] || continue
   label="$(basename "$f" .plist)"
   launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 && continue
-  launchctl bootstrap "gui/$(id -u)" "$f" && print -r -- "已載入 $label"
+  if launchctl bootstrap "gui/$(id -u)" "$f"; then
+    print -r -- "已載入 $label"
+  else
+    print -r -- "❌ 載入失敗：$label"; LAUNCH_FAILED+=("$label")
+  fi
 done
 print -r -- "（research-review 係暫停咗嘅，plist 喺 $DATA/WongChoiControl/paused-launchd/，唔會自動載入）"
 
 step "8. 驗證"
 (cd "$SCHED" && ./健康.sh) || true
 print -r -- ""
+if (( ${#LAUNCH_FAILED} )); then
+  print -r -- "❌ 還原未完成：${#LAUNCH_FAILED} 個排程載入失敗（${LAUNCH_FAILED[*]}）—— 睇上面 launchctl 錯誤，修好再重跑"
+  exit 1
+fi
 print -r -- "✅ 還原完成。仲要人手做嘅：Full Disk Access（系統設定 → 私隱與安全性 → 完整磁碟取用，加 /bin/zsh 同 /usr/bin/python3）、"
 print -r -- "   Cloudflare 登入（cd $REPO/Horse_Racing_Dashboard && npx wrangler login）—— 詳見 docs/RESTORE.md"

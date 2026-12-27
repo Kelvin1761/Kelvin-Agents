@@ -60,6 +60,78 @@ def _core():
     return M._core()
 
 
+def snapshot_reason(meeting_dir: Path, core, cutoff) -> dict:
+    """Display diagnosis only; selection and statistical eligibility stay unchanged."""
+    try:
+        return _snapshot_reason(meeting_dir, core, cutoff)
+    except OSError:
+        return {'reason': 'snapshot_read_error'}
+    except SnapshotCorrupt as exc:
+        if isinstance(exc.__cause__, OSError):
+            return {'reason': 'snapshot_read_error'}
+        raise
+
+
+def _snapshot_reason(meeting_dir: Path, core, cutoff) -> dict:
+    from wongchoi_paths import prediction_snapshot_dir
+    from sealed_snapshot import load_manifest
+
+    full, per_race, other = [], False, False
+    for name in core.SNAPSHOT_DIRS:
+        root = prediction_snapshot_dir(meeting_dir, name)
+        try:
+            entries = list(os.scandir(root))
+        except FileNotFoundError:
+            continue
+        for entry in entries:
+            if entry.name.startswith('.') or not entry.is_dir():
+                continue
+            manifest = Path(entry.path) / 'manifest.json'
+            try:
+                manifest.stat()
+            except FileNotFoundError:
+                continue
+            # Path.glob/is_file can hide access errors; check every entry explicitly.
+            with os.scandir(entry.path) as files:
+                for file in files:
+                    file.stat()
+            try:
+                created = datetime.fromisoformat(load_manifest(manifest)[0]['created_at'])
+                if created.tzinfo is None:
+                    raise ValueError('missing timezone')
+                sealed = SealedSnapshot(manifest.parent)
+                scope = json.loads(sealed.read('Race_Snapshot_Scope.json')) if sealed.names('Race_Snapshot_Scope.json') else {}
+                if not isinstance(scope, dict):
+                    raise ValueError('invalid scope')
+                if scope.get('scope') == 'per_race':
+                    per_race = True
+                elif sealed.names('Race_*_Auto_Scoring.csv'):
+                    full.append(created)
+                else:
+                    other = True
+            except (ValueError, KeyError, TypeError) as exc:
+                raise SnapshotCorrupt(f'{manifest}：快照資料壞咗') from exc
+    if full and min(full) >= cutoff:
+        return {'reason': 'late_snapshot', 'earliest_snapshot': min(full).isoformat()}
+    if full or other:
+        return {'reason': 'snapshot_unusable'}
+    return {'reason': 'per_race_only' if per_race else 'no_snapshot'}
+
+
+def reason_text(row: dict) -> str:
+    reason = row.get('reason')
+    if isinstance(reason, str) and reason.startswith('封存快照壞咗'):
+        return '封存快照損壞／讀取失敗'
+    if reason == 'no_snapshot' and 'reason_text' not in row:
+        return '未有合資格快照（舊覆盤未細分）'
+    if reason == 'late_snapshot':
+        return '全場快照遲過截止（最早 ' + row.get('earliest_snapshot', '時間未知') + '）'
+    if reason == 'excluded':
+        return '刻意剔走（' + row.get('exclusion_reason', '原因未知') + '）'
+    return {'per_race_only': '只有逐場快照', 'no_snapshot': '完全冇快照', 'snapshot_read_error': '快照讀取失敗',
+            'snapshot_unusable': '快照資料不完整'}.get(reason, reason or ('預測唔齊' if row.get('missing') else ''))
+
+
 def _logic_doc(analysis_dir: Path, race_num: int):
     p = Path(analysis_dir) / f"Race_{race_num}_Logic.json"
     if not p.exists():
@@ -183,8 +255,13 @@ def hkjc_incidents(results_file: Path) -> dict[int, dict[int, dict]]:
 
 def meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None) -> tuple[dict, dict]:
     from learning_snapshot_observer import observation_batch
+    from live_record_exclusions import exclusion
     with observation_batch():
-        return _meeting_detail(platform, meeting_dir, core, snapshot_out=snapshot_out)
+        details, recon = _meeting_detail(platform, meeting_dir, core, snapshot_out=snapshot_out)
+    excluded = exclusion(platform, meeting_dir)
+    if excluded:
+        recon.update(reason='excluded', exclusion_reason=excluded.get('detail') or excluded['reason'])
+    return details, recon
 
 
 def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None) -> tuple[dict, dict]:
@@ -213,7 +290,12 @@ def _meeting_detail(platform: str, meeting_dir: Path, core, *, snapshot_out=None
         recon["reason"] = "缺開跑時間"
         return {}, recon
     if snapshot is None:
-        recon["reason"] = "no_snapshot"
+        try:
+            recon.update(snapshot_reason(meeting_dir, core, _cut))
+        except SnapshotArchiveOffline:
+            recon['reason'] = 'offline'
+        except SnapshotCorrupt as exc:
+            recon['reason'] = f'封存快照壞咗：{exc}'
         return {}, recon
     if snapshot_out is not None:
         snapshot_out[meeting_dir.name] = Path(snapshot)
@@ -427,10 +509,13 @@ def _reconcile(recon: list[dict], races: list[dict], day: str, join_missing: Cou
         missing += max(gap, 0)
         unjoined += join_missing.get(rc["meeting"], 0)
         bad = ineligible.get(rc["meeting"], [])
-        rows.append(dict(rc, prob_races=n_used, missing=max(gap, 0),
-                         unjoined_horses=join_missing.get(rc["meeting"], 0), ineligible_races=bad,
-                         reason=rc["reason"] or ("no_snapshot" if no_snapshot.get(rc["meeting"]) else None)
-                         or ("ineligible:" + "、".join(sorted({b["reason"] for b in bad})) if bad else None)))
+        row = dict(rc, prob_races=n_used, missing=max(gap, 0),
+                   unjoined_horses=join_missing.get(rc["meeting"], 0), ineligible_races=bad,
+                   reason=rc["reason"] or ("no_snapshot" if no_snapshot.get(rc["meeting"]) else None)
+                   or ("ineligible:" + "、".join(sorted({b["reason"] for b in bad})) if bad else None))
+        row['reason_text'] = ''
+        row['reason_text'] = reason_text(row)
+        rows.append(row)
     return {"meetings": rows, "missing_races": missing, "unjoined_horses": unjoined, "ok": missing == 0 and unjoined == 0,
             "note": "missing = 有賽果但機率／配對用唔到嘅場（冇賽前快照、斷碟、預測唔齊、唔合校準資格，後者逐場列喺 ineligible_races）；"
                     "unjoined = 有機率但搵唔到排名／tags 嘅馬（唔入低估／高估表）。機率只喺完賽馬入面計（同校準板）。"}
@@ -624,7 +709,7 @@ def render_md(rv: dict) -> str:
         L += [f"> ⚠️ 核數：{rc['unjoined_horses']} 匹馬有機率但配唔到排名／tags（唔入低估／高估表）", ""]
     if rc["missing_races"]:
         L += [f"> ⚠️ 核數：有 {rc['missing_races']} 場有賽果但用唔到（" +
-              "、".join(f"{m['meeting']} 缺 {m['missing']}（{m['reason'] or '預測唔齊'}）" for m in rc["meetings"] if m["missing"]) + "）", ""]
+              "、".join(f"{m['meeting']} 缺 {m['missing']}（{reason_text(m)}）" for m in rc["meetings"] if m["missing"]) + "）", ""]
     if s["races"]:
         L += ["| | 模型 | 市場（SP） |", "|---|---|---|",
               f"| 頭三入前三 | {s['model_top3_hits']}/{s['slots']} | {s['market_top3_hits']}/{s['slots']} |",
